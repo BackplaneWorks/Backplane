@@ -174,14 +174,35 @@ fn has_many_models(row: &Value) -> bool {
     arr(row, "models").filter(|m| !string(m, "value").is_empty()).count() > MODEL_SEARCH_THRESHOLD
 }
 
-/// Filter a swarm member's model choices by multi-word case-insensitive query across label, value, and note,
+/// Visible swarm model chip label: surfaces the versioned display name from `note` (e.g. `"Opus 5.6"` or `"Claude Opus 5.6"` from `"Opus 5.6 · claude-opus-5-6"`)
+/// when `label` is a bare family alias, preserving any `[1m]`-style context-window tag when absent from the display name, while leaving `"default"` and full model IDs unchanged.
+pub fn model_chip_label(value: &str, label: &str, note: &str) -> String {
+    if value.is_empty() || label == "default" { return trs("default"); }
+    let head = note.split(" \u{b7} ").next().map(str::trim).unwrap_or("");
+    let base = label.split('[').next().unwrap_or(label).to_ascii_lowercase();
+    let head_low = head.to_ascii_lowercase();
+    let cmp = head_low.strip_prefix("claude ").unwrap_or(&head_low);
+    if !base.is_empty() && cmp.starts_with(&format!("{base} ")) { // i18n-ok: model alias prefix check
+        let tag = value.find('[').or_else(|| label.find('[')).map(|i| {
+            let src = if value.contains('[') { value } else { label };
+            src[i..].trim_matches(['[', ']']).to_uppercase()
+        }).filter(|t| !t.is_empty());
+        if let Some(t) = tag {
+            if !head_low.contains(&t.to_ascii_lowercase()) {
+                return format!("{head} ({t})"); // i18n-ok: model display name and context window tag
+            }
+        }
+        return head.to_string();
+    }
+    label.to_string()
+}
+
+/// Filter a swarm member's model choices by multi-word case-insensitive query across label, value, and note (normalizing version hyphens and dots),
 /// returning `(original_index, model)` pairs so element IDs remain stable while filtering.
 pub fn filter_models<'a>(models: &'a [Value], q: &str) -> Vec<(usize, &'a Value)> {
-    let words: Vec<String> = q.trim().to_lowercase().split_whitespace().map(str::to_string).collect();
-    if words.is_empty() { return models.iter().enumerate().collect(); }
+    if q.trim().is_empty() { return models.iter().enumerate().collect(); }
     models.iter().enumerate().filter(|(_, m)| {
-        let hay = format!("{} {} {}", string(m, "value"), string(m, "label"), string(m, "note")).to_lowercase();
-        words.iter().all(|w| hay.contains(w.as_str()))
+        super::picker::matches_model_query(q, &format!("{} {} {}", string(m, "value"), string(m, "label"), string(m, "note")))
     }).collect()
 }
 
@@ -277,9 +298,9 @@ fn picks(cx: &mut Context<Backplane>, light: bool, id: &str, row: &Value, fields
         models_el = models_el.child(div().px_1().py_1().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Nothing matches")));
     } else {
         models_el = models_el.children(shown.into_iter().map(|(orig_idx, m)| {
-            let (label, note) = (string(m, "label"), string(m, "note"));
-            let label = if label == "default" { trs("default") } else { label };
-            let el = button(cx, light, format!("{id}-m{orig_idx}"), label, m["on"] == true, ma, format!("{pre}{}", string(m, "value")));
+            let (value, raw_label, note) = (string(m, "value"), string(m, "label"), string(m, "note"));
+            let label = model_chip_label(&value, &raw_label, &note);
+            let el = button(cx, light, format!("{id}-m{orig_idx}"), label, m["on"] == true, ma, format!("{pre}{value}"));
             if note.is_empty() { el } else { div().id(SharedString::from(format!("{id}-mt{orig_idx}"))).tooltip(crate::keys::tip(&note, "", light)).child(el).into_any_element() }
         }).collect::<Vec<_>>());
     }
@@ -867,5 +888,22 @@ mod tests {
         assert_eq!(ps[5].text, "@opus"); assert!(ps[5].style.link.is_some() && !ps[5].style.bold, "link unchanged");
         let Block::List { items, .. } = &out[1] else { panic!() };
         assert_eq!(items[0].spans[1].text, "@neon"); assert!(items[0].spans[1].style.bold);
+    }
+    #[test] fn swarm_model_chips_show_versioned_alias_names_and_filter_accurately() {
+        assert_eq!(model_chip_label("opus", "opus", "Opus 5.6 \u{b7} claude-opus-5-6"), "Opus 5.6");
+        assert_eq!(model_chip_label("opus[1m]", "opus[1m]", "Opus 5.6 \u{b7} claude-opus-5-6"), "Opus 5.6 (1M)");
+        assert_eq!(model_chip_label("opus[1m]", "opus[1m]", "Opus 5.6 (1M context) \u{b7} claude-opus-5-6[1m]"), "Opus 5.6 (1M context)");
+        assert_eq!(model_chip_label("opus", "opus", "Claude Opus 5.6 \u{b7} claude-opus-5-6"), "Claude Opus 5.6");
+        assert_eq!(model_chip_label("opus[1m]", "opus[1m]", "Claude Opus 5.6 \u{b7} claude-opus-5-6"), "Claude Opus 5.6 (1M)");
+        assert_eq!(model_chip_label("gpt-6.1-sol", "gpt-6.1-sol", "GPT-6.1-Sol \u{b7} Latest"), "gpt-6.1-sol");
+        assert_eq!(model_chip_label("", "default", "Default (recommended) \u{b7} claude-opus-5-6"), trs("default"));
+        let rows = vec![
+            json!({"value": "", "label": "default", "note": "Default (recommended) \u{b7} claude-opus-5-6"}),
+            json!({"value": "opus", "label": "opus", "note": "Opus 5.6 \u{b7} claude-opus-5-6"}),
+            json!({"value": "haiku", "label": "haiku", "note": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001"}),
+        ];
+        let got = |q: &str| filter_models(&rows, q).into_iter().map(|(_, m)| string(m, "value")).collect::<Vec<_>>();
+        assert_eq!(got("opus 5.6"), vec!["", "opus"]);
+        assert!(got("haiku 5.2").is_empty());
     }
 }

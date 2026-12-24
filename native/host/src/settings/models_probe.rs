@@ -55,6 +55,48 @@ pub fn claude_extend(mut xs: Vec<Value>, api: &Value) -> Vec<Value> {
     xs
 }
 fn gs<'a>(o: &'a Value, k: &str) -> &'a str { o.get(k).and_then(Value::as_str).unwrap_or("") }
+/// A Claude row's name, with its version where the CLI gives the family alone (Claude Code 2.1.357 says "Opus" for claude-opus-5-6): "Opus 5.6". "" with no name.
+/// Preserves names that already carry a version ("Sonnet 5", "Claude Opus 5.5") and non-family titles ("Default (recommended)"),
+/// while inserting the version before parenthetical suffixes like "(1M context)" when the family alone precedes them.
+pub fn claude_name(o: &Value) -> String {
+    let d = gs(o, "displayName").trim();
+    if d.is_empty() { return String::new() }
+    let resolved = gs(o, "resolvedModel");
+    let source = if resolved.is_empty() { gs(o, "value") } else { resolved };
+    let full = crate::present::keys::model_short(source);
+    let (base, suffix) = match d.find(" (") { Some(i) => (&d[..i], &d[i..]), None => (d, "") };
+    let full_base = full.split(" (").next().unwrap_or(&full);
+    let versioned = |p: &str| full_base.strip_prefix(p).is_some_and(|v| v.starts_with(' ') && v[1..].starts_with(|c: char| c.is_ascii_digit()));
+    if versioned(base) {
+        if suffix.is_empty() { full } else { format!("{full_base}{suffix}") }
+    } else if base.strip_prefix("Claude ").is_some_and(versioned) {
+        if suffix.is_empty() { format!("Claude {full}") } else { format!("Claude {full_base}{suffix}") }
+    } else {
+        d.to_string()
+    }
+}
+/// A Claude row's label for a saved account's catalog (at most `max_chars` chars): `claude_name` (falling back to `value`),
+/// paired with `resolvedModel` when it differs from `value`. Reserves the complete ` · <resolvedModel>` suffix before
+/// truncating the display name so `agents::speed::resolved` never reads a truncated model id.
+pub fn claude_catalog_label(o: &Value, max_chars: usize) -> String {
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string();
+    let v = clean(gs(o, "value"));
+    let r = clean(gs(o, "resolvedModel"));
+    let d = clean(&claude_name(o));
+    let name = if d.is_empty() { v.clone() } else { d };
+    if name.is_empty() { return String::new() }
+    if r.is_empty() || r == v {
+        return name.chars().take(max_chars).collect::<String>().trim().to_string();
+    }
+    let sep = " \u{b7} ";
+    let tail_len = sep.chars().count() + r.chars().count();
+    if tail_len >= max_chars {
+        return name.chars().take(max_chars).collect::<String>().trim().to_string();
+    }
+    let keep = max_chars - tail_len;
+    let short_name: String = name.chars().take(keep).collect::<String>().trim().to_string();
+    if short_name.is_empty() { r } else { format!("{short_name}{sep}{r}") }
+}
 /// At most this many of a gateway's models are offered (OpenRouter lists hundreds; the catalog travels in every accounts snapshot).
 pub const GATEWAY_MAX_MODELS: usize = 200;
 /// A gateway account's catalog (`{id, label, efforts}` rows, accounts_io.rs `GATEWAY`): the gateway's own models list (`api`, `GET <base>/v1/models`: OpenRouter's
@@ -74,8 +116,17 @@ pub fn gateway_catalog(cli: &[Value], api: &Value) -> Vec<Value> {
     }).take(GATEWAY_MAX_MODELS).collect();
     if !listed.is_empty() { return listed }
     cli.iter().filter(|o| !gs(o, "value").is_empty() && gs(o, "value") != "default").take(GATEWAY_MAX_MODELS).map(|o| {
-        let (v, d) = (tidy(gs(o, "value")), tidy(gs(o, "displayName")));
-        json!({"id":v,"label":if d.is_empty() || d == v { v.clone() } else { format!("{d} \u{b7} {v}") },"efforts":efforts(gs(o, "value"))})
+        let (v, d) = (tidy(gs(o, "value")), tidy(&claude_name(o)));
+        let r = tidy(gs(o, "resolvedModel"));
+        let lbl = if !r.is_empty() && r != v {
+            let head = if d.is_empty() || d == r { v.clone() } else { d };
+            format!("{head} \u{b7} {r}")
+        } else if d.is_empty() || d == v {
+            v.clone()
+        } else {
+            format!("{d} \u{b7} {v}")
+        };
+        json!({"id":v,"label":lbl,"efforts":efforts(gs(o, "value"))})
     }).collect()
 }
 /// Claude.values: what a thread may pick ("default" is the picker's own first row).
@@ -90,8 +141,8 @@ pub fn claude_about(cli: &str, xs: &[Value]) -> Value {
     for o in xs {
         let v = gs(o, "value"); if v.is_empty() { continue }
         let tail = if v == gs(o, "resolvedModel") { gs(o, "description") } else { gs(o, "resolvedModel") };
-        let name = { let d = gs(o, "displayName"); if d.is_empty() { v } else { d } };
-        labels.insert(v.into(), json!(if tail.is_empty() { name.to_string() } else { format!("{name} · {tail}") }));
+        let name = { let d = claude_name(o); if d.is_empty() { v.to_string() } else { d } };
+        labels.insert(v.into(), json!(if tail.is_empty() { name } else { format!("{name} · {tail}") }));
         efforts.insert(v.into(), o.get("supportedEffortLevels").cloned().filter(Value::is_array).unwrap_or(json!([])));
     }
     json!({"cli": cli, "labels": labels, "efforts": efforts})
@@ -412,6 +463,66 @@ pub fn start(hub: Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_claude_row_named_by_its_family_alone_says_its_version() {
+        let row = |v: &str, r: &str, d: &str| json!({"value": v, "resolvedModel": r, "displayName": d, "description": "From gateway"});
+        let xs = [
+            row("default", "claude-opus-5-6", "Default (recommended)"),
+            row("opus", "claude-opus-5-6", "Opus"),
+            row("opus[1m]", "claude-opus-5-6[1m]", "Opus (1M context)"),
+            row("fable[1m]", "claude-fable-5-2[1m]", "Fable"),
+            row("haiku", "claude-haiku-4-5-20251001", "Haiku"),
+            row("sonnet", "claude-sonnet-5", "Sonnet 5"),
+            row("claude-opus-5-5", "claude-opus-5-5", "Claude Opus 5.5"),
+            row("opus-prefixed", "claude-opus-5-6", "Claude Opus"),
+            json!({"value": "fable", "displayName": "Fable"}),
+            json!({"value": "claude-opus-5-6", "displayName": "Opus"}),
+            json!({"value": "opus-bare", "resolvedModel": "claude-opus-5-6", "displayName": ""}),
+        ];
+        let labels = claude_about("2.1.357", &xs)["labels"].clone();
+        assert_eq!(labels, json!({
+            "default": "Default (recommended) \u{b7} claude-opus-5-6",
+            "opus": "Opus 5.6 \u{b7} claude-opus-5-6",
+            "opus[1m]": "Opus 5.6 (1M context) \u{b7} claude-opus-5-6[1m]",
+            "fable[1m]": "Fable 5.2 (1M) \u{b7} claude-fable-5-2[1m]",
+            "haiku": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001",
+            "sonnet": "Sonnet 5 \u{b7} claude-sonnet-5",
+            "claude-opus-5-5": "Claude Opus 5.5 \u{b7} From gateway",
+            "opus-prefixed": "Claude Opus 5.6 \u{b7} claude-opus-5-6",
+            "fable": "Fable",
+            "claude-opus-5-6": "Opus 5.6",
+            "opus-bare": "opus-bare \u{b7} claude-opus-5-6",
+        }));
+        assert_eq!(claude_name(&row("opus[1m]", "claude-opus-5-6[1m]", "Opus 5.6 (1M context)")), "Opus 5.6 (1M context)");
+        assert_eq!(claude_name(&row("opus[1m]", "claude-opus-5-6", "Opus (1M context)")), "Opus 5.6 (1M context)");
+        assert_eq!(claude_name(&row("opus[1m]", "claude-opus-5-6", "Opus")), "Opus 5.6");
+        assert_eq!(claude_name(&row("sonnet", "claude-sonnet-5-5", "Sonnet 5")), "Sonnet 5", "an existing version is not overwritten");
+        assert_eq!(claude_catalog_label(&xs[0], 64), "Default (recommended) \u{b7} claude-opus-5-6");
+        assert_eq!(claude_catalog_label(&xs[1], 64), "Opus 5.6 \u{b7} claude-opus-5-6");
+        assert_eq!(claude_catalog_label(&xs[6], 64), "Claude Opus 5.5");
+        assert_eq!(claude_catalog_label(&xs[8], 64), "Fable");
+        assert_eq!(claude_catalog_label(&xs[10], 64), "opus-bare \u{b7} claude-opus-5-6");
+        // Long Unicode display name reserves the full resolvedModel suffix within the 64-char cap
+        let long_row = json!({"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "日本語の長いモデル表示名と詳しい説明テキストが続く名前の確認テスト用の文字列です"});
+        let capped = claude_catalog_label(&long_row, 64);
+        assert!(capped.chars().count() <= 64, "capped len: {}", capped.chars().count());
+        assert!(capped.ends_with(" \u{b7} claude-opus-5-6"), "resolved id suffix preserved: {capped}");
+        // Gateway fallback keeps resolvedModel (with ` · ` separator even when displayName is empty or equals resolvedModel) so speed::resolved recognizes Fast-capable aliases
+        let gw_rows = [
+            xs[1].clone(),
+            xs[2].clone(),
+            json!({"value": "opus-empty", "resolvedModel": "claude-opus-5-6", "displayName": ""}),
+            json!({"value": "opus-same", "resolvedModel": "claude-opus-5-6", "displayName": "claude-opus-5-6"}),
+        ];
+        let gw = gateway_catalog(&gw_rows, &Value::Null);
+        assert_eq!(gw[0]["label"], "Opus 5.6 \u{b7} claude-opus-5-6");
+        assert_eq!(gw[1]["label"], "Opus 5.6 (1M context) \u{b7} claude-opus-5-6[1m]");
+        assert_eq!(gw[2]["label"], "opus-empty \u{b7} claude-opus-5-6");
+        assert_eq!(gw[3]["label"], "opus-same \u{b7} claude-opus-5-6");
+        let gw_info = crate::present::keys::with_catalog(&json!({"claude":[],"about":{"claude":{"cli":"2.1.357","labels":{}}}}), "claude", &gw);
+        assert_eq!(crate::agents::speed::takes(&gw_info, "claude", "opus"), ["fast"]);
+        assert_eq!(crate::agents::speed::takes(&gw_info, "claude", "opus-empty"), ["fast"]);
+        assert_eq!(crate::agents::speed::takes(&gw_info, "claude", "opus-same"), ["fast"]);
+    }
     #[cfg(unix)] #[tokio::test] async fn ask_waits_for_graceful_exit_before_killing() {
         use crate::plat::fs::PermissionsExt as _;
         let dir = crate::plat::tmp::dir("probe-grace");

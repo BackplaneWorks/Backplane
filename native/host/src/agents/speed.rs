@@ -163,4 +163,11 @@ mod tests {
         assert_eq!(how(&i, "codex", "gpt-6.1-sol", ""), How::default(), "Normal adds nothing");
         assert_eq!(claude_settings("fast"), r#"{"fastMode":true}"#); assert_eq!(claude_settings(""), r#"{"fastMode":false}"#);
     }
+    #[test] fn claude_opus_5_6_versioned_labels_resolve_fast_mode() {
+        let mut i = info();
+        i["about"]["claude"]["labels"]["default"] = json!("Default (recommended) \u{b7} claude-opus-5-6");
+        i["about"]["claude"]["labels"]["opus"] = json!("Opus 5.6 \u{b7} claude-opus-5-6");
+        assert_eq!(takes(&i, "claude", "opus"), ["fast"]);
+        assert_eq!(takes(&i, "claude", ""), ["fast"]);
+    }
 }

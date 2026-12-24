@@ -14,7 +14,7 @@ import { t, trs } from "./i18n";
 import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
 import { renderMarkdown } from "./md";
 import { formatAge } from "./sidebar";
-import { parsePickerResponse, type PickerProviderGroup } from "./model-picker-model";
+import { compactModelLabel, matchesModelQuery, parsePickerResponse, type PickerProviderGroup } from "./model-picker-model";
 
 export interface SwarmRoom {
   id: string;
@@ -847,26 +847,27 @@ export class SwarmView {
     const agents = this.addAgents ?? [];
     const group = agents.find((g) => g.provider === f.provider);
     const provRow = agents.length > 0 ? pickRow("bp-swarm-add-agents", "swarm-add-provider", agents.map((g) => ({ value: g.provider, label: g.label || g.provider, ok: g.ok, why: g.why })), f.provider, (v) => { f.provider = v; f.model = ""; f.modelQuery = ""; }) : null;
-    const models = [{ value: "", label: trs("default"), ok: true, why: "", note: "" }, ...(group?.models ?? []).filter((m) => m.value).map((m) => ({ value: m.value, label: m.label || m.value, ok: m.ok, why: m.why, note: m.note || "" }))];
+    const hubDefault = group?.models.find((m) => m.value === "");
+    const models = [
+      { value: "", label: trs("default"), ok: hubDefault ? hubDefault.ok : true, why: hubDefault?.why ?? "", note: hubDefault?.note ?? "" },
+      ...(group?.models ?? []).filter((m) => m.value).map((m) => ({ value: m.value, label: m.label || m.value, ok: m.ok, why: m.why, note: m.note || "" })),
+    ];
     let modelSection: HTMLElement | null = null;
     if (group && models.length > 1) {
       modelSection = el("div", "bp-swarm-add-model-section");
       const listEl = el("div", "bp-swarm-add-machines bp-swarm-add-models");
       const renderModels = () => {
         listEl.replaceChildren();
-        const words = f.modelQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const filtered = words.length === 0
+        const filtered = !f.modelQuery.trim()
           ? models
-          : models.filter((c) => {
-              const hay = `${c.value} ${c.label} ${c.note}`.toLowerCase();
-              return words.every((w) => hay.includes(w));
-            });
+          : models.filter((c) => matchesModelQuery(f.modelQuery, `${c.value} ${c.label} ${c.note}`));
         if (filtered.length === 0) {
           listEl.appendChild(el("span", "bp-swarm-add-empty", t("gpui.nothing.matches", "Nothing matches")));
           return;
         }
         for (const c of filtered) {
-          const btn = el("button", "bp-swarm-pick" + (c.value === f.model ? " on" : ""), c.label);
+          const chipLabel = c.value ? compactModelLabel(c.value, c.label, c.note) : c.label;
+          const btn = el("button", "bp-swarm-pick" + (c.value === f.model ? " on" : ""), chipLabel);
           btn.type = "button";
           btn.disabled = !c.ok;
           if (c.why) btn.title = c.why;

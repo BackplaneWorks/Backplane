@@ -232,13 +232,60 @@ data class DNewThreadChoice(val provider: String? = null, val model: String? = n
     fun into(p: JSONObject, skipEmpty: Boolean = false): JSONObject { listOf("provider" to provider, "model" to model, "effort" to effort, "runtime" to runtime, "speed" to speed).forEach { (k, v) -> if (v != null && (v.isNotEmpty() || !skipEmpty)) p.put(k, v) }; return p }
 }
 fun parsePicker(o: JSONObject) = DPicker(o.str("chip"), o.optJSONArray("sections").list { s -> DPickerSection(s.str("title"), s.str("action"), s.optJSONArray("choices").list { c -> DChoice(c.str("label").ifEmpty { c.str("value") }, c.str("value"), c.optBoolean("on"), c.optBoolean("ok", true), c.str("why"), c.str("cost"), c.str("note")) }, s.optBoolean("dial")) })
-/** Multi-word case-insensitive filter shared by composer and swarm model pickers (never truncates). */
+/** Multi-word case-insensitive filter shared by composer and swarm model pickers (never truncates; normalizes version hyphens and dots with digit boundaries). */
 object ModelFilter {
+    private fun isAsciiDigit(c: Char): Boolean = c in '0'..'9'
+    fun normalizeVersions(s: String): String {
+        val low = s.lowercase()
+        val out = StringBuilder(low.length)
+        var i = 0
+        while (i < low.length) {
+            val ch = low[i]
+            if (ch == '-' && i > 0 && i + 1 < low.length && isAsciiDigit(low[i - 1]) && isAsciiDigit(low[i + 1])) {
+                var l = i
+                while (l > 0 && isAsciiDigit(low[l - 1])) l--
+                var r = i + 1
+                while (r < low.length && isAsciiDigit(low[r])) r++
+                val llen = i - l
+                val rlen = r - (i + 1)
+                var afterYear = false
+                if (l >= 2 && low[l - 1] == '-') {
+                    var y = l - 1
+                    while (y > 0 && isAsciiDigit(low[y - 1])) y--
+                    afterYear = (l - 1 - y) >= 4
+                }
+                if (llen in 1..3 && rlen in 1..3 && !afterYear) {
+                    out.append('.')
+                    i++
+                    continue
+                }
+            }
+            out.append(ch)
+            i++
+        }
+        return out.toString()
+    }
+    private fun containsWord(hay: String, w: String): Boolean {
+        if (!w.contains('.')) return hay.contains(w)
+        val lb = isAsciiDigit(w.first())
+        val rb = isAsciiDigit(w.last())
+        var from = 0
+        while (from <= hay.length - w.length) {
+            val start = hay.indexOf(w, from)
+            if (start < 0) return false
+            val end = start + w.length
+            val okL = !lb || start == 0 || !isAsciiDigit(hay[start - 1])
+            val okR = !rb || end == hay.length || !isAsciiDigit(hay[end])
+            if (okL && okR) return true
+            from = start + 1
+        }
+        return false
+    }
     fun matches(query: String, vararg fields: String): Boolean {
-        val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = normalizeVersions(query).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (words.isEmpty()) return true
-        val hay = fields.joinToString(" ").lowercase()
-        return words.all { hay.contains(it) }
+        val hay = normalizeVersions(fields.joinToString(" "))
+        return words.all { containsWord(hay, it) }
     }
     fun filterChoices(choices: List<DChoice>, query: String): List<DChoice> =
         choices.filter { matches(query, it.value, it.label, it.note) }
