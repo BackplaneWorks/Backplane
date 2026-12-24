@@ -1448,7 +1448,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         price_fn: Some(&crate::agents::prices::estimate),
         effort: effort_s, quota_left, quota_window: &quota_window, quota_reset: &quota_reset, quota_stop_on };
     let mut out = ts::usage(&x);
-    let spent_nano = ts::totals(self_tv).1;
+    let spent_nano = ts::effective_cost_nano(self_tv, &[self_mix], Some(&crate::agents::prices::estimate));
     let b = if budget_on {
         crate::agents::budget::usage_summary(
             get_s(crate::agents::budget::DEFAULT_KEY),
