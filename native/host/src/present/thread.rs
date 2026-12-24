@@ -1829,6 +1829,42 @@ impl Drop for CachedPageGuard {
     }
 }
 
+thread_local! {
+    static CACHED_SUB_LOG: std::cell::RefCell<Option<std::sync::Arc<Value>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard binding a cached `subLog` `Arc<Value>` on the presenter thread so `rpc.view.update`
+/// avoids deep-cloning the entire subagent log into `params["subLog"]` on every view update.
+pub(crate) struct CachedSubLogGuard {
+    prev: Option<std::sync::Arc<Value>>,
+}
+
+impl CachedSubLogGuard {
+    pub(crate) fn set(sub_log: Option<std::sync::Arc<Value>>) -> Self {
+        let prev = CACHED_SUB_LOG.with(|c| std::mem::replace(&mut *c.borrow_mut(), sub_log));
+        Self { prev }
+    }
+}
+
+impl Drop for CachedSubLogGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        CACHED_SUB_LOG.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
+
+#[inline]
+fn with_cached_sub_log<R>(fallback: &Value, f: impl FnOnce(&Value) -> R) -> R {
+    if !fallback.is_null() {
+        return f(fallback);
+    }
+    let arc = CACHED_SUB_LOG.with(|c| c.borrow().as_ref().cloned());
+    match arc.as_deref() {
+        Some(v) => f(v),
+        None => f(fallback),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn clear_timeline_only_for_test() {
     if let Ok(mut guard) = timeline_cache().lock() {
@@ -1945,7 +1981,9 @@ pub(super) fn thread_with_projects(
     let running = t.turn == Turn::Running;
     let now_ms = params["now"].as_u64().unwrap_or(0);
     let end = match t.turn { Turn::Interrupted => 1, Turn::Failed => 3, _ => 0 };
-    let subs = super::panels::subs_at(st, thread, &params["subLog"], now_ms / 1000);
+    let subs = with_cached_sub_log(&params["subLog"], |sub_log| {
+        super::panels::subs_at(st, thread, sub_log, now_ms / 1000)
+    });
     // Signal.out: the turn ended but the thread waits on work it started (a subagent, a background shell, a watched job, a delegated task)
     let waiting = subs["live"].as_u64().unwrap_or(0) > 0 || st.pebble.has_active_task(thread);
     let mut kbuf = String::with_capacity(24 + thread.len());

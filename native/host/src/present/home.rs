@@ -90,6 +90,9 @@ fn web(origin: &str) -> String {
 /// ticks), links into the project's `origin` when that is a web repository, and has no link ("") otherwise.
 pub fn refs(text: &str, origin: &str) -> Vec<Value> {
     if text.is_empty() { return vec![] }
+    if !text.contains('#') && !text.contains("http") && !text.contains('@') && !text.bytes().any(|b| b.is_ascii_digit()) {
+        return vec![];
+    }
     let base = web(origin);
     let mut out: Vec<(String, String)> = vec![];
     let mut add = |label: String, url: String| -> bool {
@@ -140,7 +143,28 @@ const ASKS: &[&str] = &["needs your", "need your", "needs you", "need you to", "
 /// The line of a reply that asks the person something (a question, "your call", "should I …"): the last one, since a reply ends on what it wants.
 /// "" when it asks nothing.
 pub fn next(text: &str) -> String {
-    text.lines().rev().map(plain).find(|l| { let t = l.to_lowercase(); l.chars().any(char::is_alphanumeric) && (l.ends_with('?') || ASKS.iter().any(|w| t.contains(w))) }).map(|l| cut(&l, LINE)).unwrap_or_default()
+    for raw in text.lines().rev() {
+        let trimmed = raw.trim().trim_start_matches(['#', '*', '-', '>', ' ']).trim();
+        if trimmed.is_empty() || !trimmed.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let l = if trimmed.contains("**") || trimmed.contains('`') {
+            std::borrow::Cow::Owned(trimmed.replace("**", "").replace('`', "").trim().to_string())
+        } else {
+            std::borrow::Cow::Borrowed(trimmed)
+        };
+        if !l.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        if l.ends_with('?') {
+            return cut(&l, LINE);
+        }
+        let t = l.to_lowercase();
+        if ASKS.iter().any(|w| t.contains(w)) {
+            return cut(&l, LINE);
+        }
+    }
+    String::new()
 }
 
 /// Put a thread's words on its row: `detail`, `refs`, `checks`, `next` and its `model`. A row from another machine's registry (no state) gets the

@@ -163,11 +163,31 @@ pub fn find(w: &World, sel: &str, word: &str) -> Option<(Hit, String)> {
     match kind {
         "bot" => { let sel_bot = w.bot(sel).to_string(); let mut bs: Vec<(&String, &(String, String, bool))> = w.bots.iter().filter(|(_, b)| !b.2 && !b.0.is_empty()).collect(); bs.sort();
             bs.into_iter().find(|(id, b)| slug_of(&b.0) == slug && !(**id == sel_bot || b.1 == sel)).map(|(id, b)| (Hit { kind: "bot", id: id.clone(), name: b.0.clone() }, format!("@{}", b.0))) }
-        "thread" => { let here = w.threads.get(sel).map(|t| t.project.clone()).unwrap_or_default();
-            let mut ts: Vec<(&String, &super::world::T)> = w.threads.iter().filter(|(id, t)| !t.project.is_empty() && !t.archived && !t.deleted && thread_slug_matches(&t.title, id, &slug)).collect();
-            ts.sort_by(|a, b| a.0.cmp(b.0)); // Map.values: by id, then the stable sort by nearness and recency
-            ts.sort_by(|a, b| ((b.1.project == here) as u8, b.1.act).cmp(&((a.1.project == here) as u8, a.1.act)));
-            ts.first().map(|(id, t)| (Hit { kind: "thread", id: (*id).clone(), name: t.title.clone() }, format!(">{slug}"))) }
+        "thread" => {
+            let here = w.threads.get(sel).map(|t| t.project.as_str()).unwrap_or("");
+            let mut best: Option<(&String, &super::world::T)> = None;
+            for (id, t) in &w.threads {
+                if t.project.is_empty() || t.archived || t.deleted || !thread_slug_matches(&t.title, id, &slug) {
+                    continue;
+                }
+                let replace = match best {
+                    None => true,
+                    Some((bid, bt)) => {
+                        let key_new = ((t.project.as_str() == here) as u8, t.act);
+                        let key_old = ((bt.project.as_str() == here) as u8, bt.act);
+                        match key_new.cmp(&key_old) {
+                            std::cmp::Ordering::Greater => true,
+                            std::cmp::Ordering::Less => false,
+                            std::cmp::Ordering::Equal => id.as_str() < bid.as_str(),
+                        }
+                    }
+                };
+                if replace {
+                    best = Some((id, t));
+                }
+            }
+            best.map(|(id, t)| (Hit { kind: "thread", id: id.clone(), name: t.title.clone() }, format!(">{slug}")))
+        }
         "project" => { let mut ps: Vec<(&String, &(String, bool))> = w.projects.iter().filter(|(_, p)| !p.1).collect(); ps.sort();
             ps.into_iter().find(|(id, p)| thread_slug(&p.0, id) == slug).map(|(id, p)| (Hit { kind: "project", id: id.clone(), name: p.0.clone() }, format!("%{slug}"))) }
         _ => { let mut rs: Vec<(&String, &(String, bool))> = w.rooms.iter().filter(|(id, r)| !r.1 && !w.eph_rooms.contains(*id)).collect(); rs.sort();
@@ -235,10 +255,23 @@ pub(crate) fn mask_header_mentions(text: &str) -> Cow<'_, str> {
 /// The sigil words of a text, in order (split on space, tab, line break), the same hit once.
 /// Only an outgoing message can name recipients. Incoming notes still have thread and project references.
 pub fn found(w: &World, sel: &str, text: &str, outgoing: bool) -> Vec<(Hit, String)> {
+    if !text.contains(['@', '>', '%', '#']) {
+        return Vec::new();
+    }
     let text = if outgoing { mask_header_mentions(text) } else { Cow::Borrowed(text) };
     let mut out: Vec<(Hit, String)> = vec![];
+    let mut tried: crate::state::FastSet<(u8, String)> = Default::default();
     for word in text.split(|c: char| c == ' ' || c == '\n' || c == '\t' || c == '\r').filter(|x| !x.is_empty()) {
-        if !outgoing && word.starts_with(['@', '#']) { continue }
+        let Some(first) = word.as_bytes().first().copied() else { continue };
+        if !matches!(first, b'@' | b'>' | b'%' | b'#') { continue }
+        if !outgoing && matches!(first, b'@' | b'#') { continue }
+        let taken = slug_take(&word[1..]);
+        if taken.is_empty() { continue }
+        let after = &word[1 + taken.len()..];
+        if first == b'>' && after.starts_with(':') && !slug_take(&after[1..]).is_empty() { continue }
+        if first == b'@' && after.starts_with('@') && !slug_take(&after[1..]).is_empty() { continue }
+        let slug = slug_of(taken);
+        if !tried.insert((first, slug)) { continue }
         if let Some(h) = find(w, sel, word) { if !out.iter().any(|(o, _)| o.id == h.0.id) { out.push(h) } }
     }
     out

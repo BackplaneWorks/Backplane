@@ -500,11 +500,14 @@ pub(crate) fn setting_affects_jump(k: &str) -> bool {
         || k.starts_with("sidebar.pane.")
         || k.starts_with("sidebar.archived.")
         || k.starts_with("sidebar.quiet.")
+        || k.starts_with("sidebar.wait.")
         || k.starts_with("sidebar.swept")
         || k == "sidebar.attention"
         || k == "sidebar.view"
         || k == "sidebar.tabs"
         || k.starts_with("autosettle.unread.")
+        || k.starts_with("autosettle.output.")
+        || k.starts_with("autosettle.read.")
         || k.starts_with("project.color.")
         || k.starts_with("project.icon.")
         || k.starts_with("project.pick.")
@@ -1470,7 +1473,22 @@ impl State {
                             self.rooms_nav.get(rid).is_some_and(|r| r.kind == "swarm")
                         }
                         "RoomDeleted" => was_swarm_room,
-                        "MessagePosted" | "TurnChanged" | "PendingChanged"
+                        "MessagePosted" => {
+                            // `sections::jump` never reads `ext.sum` (reply/summary) or `autosettle.unread`;
+                            // only `role == "user"` updates `t.activity` / `t.unsettled_at`.
+                            if e.get("role").and_then(Value::as_str) != Some("user") {
+                                false
+                            } else {
+                                let tid = e.get("thread").and_then(Value::as_str)
+                                    .filter(|t| !t.is_empty())
+                                    .or_else(|| e.get("id").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                tid.is_empty()
+                                    || self.swarm_of.contains_key(tid)
+                                    || !(self.run_hidden(tid) || is_mail_run_id(tid) || self.pebble.is_bot_thread(tid))
+                            }
+                        }
+                        "TurnChanged" | "PendingChanged"
                         | "AskOpened"
                         | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke"
                         | "ThreadPinned" | "ThreadArchived" | "ThreadDeleted" => {
@@ -1644,7 +1662,7 @@ impl State {
                     && self.pebble.is_bot_thread(th)
                     && !self.swarm_of.contains_key(th)
                     && !visible::wants_person(self, th);
-                if (self.run_hidden(th) || ended_swarm_member || bot_assistant_noop) && from_ok {
+                if role == "system" || ((self.run_hidden(th) || ended_swarm_member || bot_assistant_noop) && from_ok) {
                     sidebar_skip = true;
                 }
                 let check_assistant_skip = !sidebar_skip && role == "assistant" && from_ok;
@@ -2263,5 +2281,21 @@ mod tests {
         assert_eq!(s.pebble.project_best_live("p1"), Some("t1"));
         s.apply(&serde_json::json!({"$":"ThreadDeleted","id":"t1","at":1000}));
         assert_eq!(s.pebble.project_best_live("p1"), None, "deleting the best thread invalidates cache for safe fallback");
+
+        // 11. Assistant MessagePosted never bumps jump_rev; system MessagePosted skips both sidebar_rev and jump_rev;
+        //     autosettle.output.*/autosettle.read.*/sidebar.wait.* never bump jump_rev.
+        s.apply(&serde_json::json!({"$":"ThreadCreated","id":"tj","project":"p1","title":"JumpTest","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1010}));
+        let (sr, jr) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"tj","msg":"sys1","role":"system","text":"sys note","at":1011}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "system MessagePosted must not bump sidebar_rev or jump_rev");
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"tj","msg":"ast1","role":"assistant","text":"assistant reply","at":1012}));
+        assert_ne!(s.sidebar_rev, sr, "assistant MessagePosted on visible thread bumps sidebar_rev");
+        assert_eq!(s.jump_rev, jr, "assistant MessagePosted must not bump jump_rev");
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"autosettle.output.tj","value":"1012","at":1012}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"autosettle.read.tj","value":"1013","at":1013}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"sidebar.wait.p1","value":"fab|1010|2000","at":1013}));
+        assert_eq!(s.jump_rev, jr, "autosettle.output/read and sidebar.wait must not bump jump_rev");
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"tj","msg":"usr1","role":"user","text":"hello","at":1014}));
+        assert_ne!(s.jump_rev, jr, "user MessagePosted updates activity and must bump jump_rev");
     }
 }

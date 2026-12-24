@@ -245,44 +245,26 @@ impl Agents {
         Ok(ag)
     }
 
-    fn preload_tail(&self) -> Option<(usize, Vec<String>)> {
-        let cur = self.world_seen.load(Acquire);
-        let total = self.hub.store.len();
-        let behind = total.saturating_sub(cur);
-        if behind > 0 && behind <= 4096 {
-            #[cfg(test)]
-            self.preload_calls.fetch_add(1, Relaxed);
-            self.hub.store.range(cur, total).ok().map(|lines| (cur, lines))
+    async fn preload_range(&self, cur: usize, end: usize) -> Option<Vec<String>> {
+        if end <= cur {
+            return None;
+        }
+        #[cfg(test)]
+        self.preload_calls.fetch_add(1, Relaxed);
+        let store = self.hub.store.clone();
+        if end - cur > 64 {
+            tokio::task::spawn_blocking(move || store.range(cur, end).ok())
+                .await
+                .ok()
+                .flatten()
         } else {
-            None
-        }
-    }
-    async fn sync_world_locked(&self, g: &mut World, preloaded: Option<(usize, Vec<String>)>) {
-        if let Some((from, lines)) = preloaded {
-            if g.seen() >= from && g.seen() < from + lines.len() {
-                prof!("agents.world.sync");
-                g.apply_preloaded(&self.hub.store, from, &lines);
-                self.world_seen.store(g.seen(), Release);
-            }
-        }
-        let behind = self.hub.store.len().saturating_sub(g.seen());
-        if behind > 4096 {
-            let store = self.hub.store.clone();
-            let mut w = std::mem::take(&mut *g);
-            *g = tokio::task::spawn_blocking(move || {
-                if let Err(e) = w.sync(&store) { eprintln!("agents: reading the log: {e:#}") }
-                w
-            }).await.unwrap_or_default();
-        } else if behind > 0 {
-            prof!("agents.world.sync");
-            if let Err(e) = g.sync(&self.hub.store) { eprintln!("agents: reading the log: {e:#}") }
-        }
-        if behind > 0 {
-            self.world_seen.store(g.seen(), Release);
+            store.range(cur, end).ok()
         }
     }
     /// The world, caught up with the log. Shared across concurrent readers.
-    /// Single-flight `preloading` guard deduplicates `store.range` across concurrent catch-up callers.
+    /// Single-flight `preloading` guard deduplicates `store.range` across concurrent catch-up callers,
+    /// and reads every log chunk strictly OFF-LOCK so `agents.world.write()` never performs disk I/O
+    /// or waits on `store` locks.
     pub async fn world(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
         struct PreloadClaim<'a> {
             flag: &'a std::sync::atomic::AtomicBool,
@@ -303,21 +285,16 @@ impl Agents {
             }
             if self.preloading.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
                 let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
-                // For large catch-ups (>4096 lines), read chunks of 4096 lines off-lock via `spawn_blocking`
-                // and acquire `agents.world.write()` only to fold each in-memory chunk (zero disk I/O under lock).
+                // Read every chunk (up to 4096 lines) OFF-LOCK, and acquire `agents.world.write()`
+                // ONLY to fold the already-loaded in-memory lines (zero disk I/O under lock).
                 loop {
                     let cur = self.world_seen.load(Acquire);
                     let total = self.hub.store.len();
-                    if total.saturating_sub(cur) <= 4096 {
+                    if total <= cur {
                         break;
                     }
                     let end = (cur + 4096).min(total);
-                    let store = self.hub.store.clone();
-                    let chunk = tokio::task::spawn_blocking(move || store.range(cur, end).ok())
-                        .await
-                        .ok()
-                        .flatten();
-                    let Some(lines) = chunk else { break };
+                    let Some(lines) = self.preload_range(cur, end).await else { break };
                     if lines.is_empty() { break; }
                     let mut g = prof_lock!("agents.world", self.world.write().await);
                     if g.seen() >= cur && g.seen() < cur + lines.len() {
@@ -326,13 +303,10 @@ impl Agents {
                         self.world_seen.store(g.seen(), Release);
                     } else {
                         self.world_seen.store(g.seen(), Release);
-                        break;
+                        if g.seen() >= total {
+                            break;
+                        }
                     }
-                }
-                let pre = self.preload_tail();
-                if pre.is_some() || self.hub.store.len() > self.world_seen.load(Acquire) {
-                    let mut g = prof_lock!("agents.world", self.world.write().await);
-                    self.sync_world_locked(&mut g, pre).await;
                 }
                 drop(_claim);
                 return prof_lock!("agents.world", self.world.read().await);
@@ -1780,6 +1754,8 @@ impl Actor {
         // ordinary local project matches here would contradict its destination.
         let ref_block = if origin.is_some() && text.ends_with("\n</references>") && text.contains("\n\n<references>\n") {
             String::new()
+        } else if !words.contains(['@', '>', '%', '#']) && (!words.contains('~') || routes.is_empty()) {
+            if model_lines.is_empty() { String::new() } else { format!("\n\n<references>\n{}\n</references>", model_lines.join("\n")) }
         } else {
             let w = self.ag.world().await;
             refs::routed_block(&w, &th, &words, &model_lines, outgoing, routes, &targets)

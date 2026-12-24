@@ -210,6 +210,9 @@ impl InvValues {
         let static_bytes = crate::json_budget::weight(&rooms) + crate::json_budget::weight(&groups_to);
         Self { rooms, groups_to, jump, static_bytes }
     }
+    pub(crate) fn new_with_bytes(rooms: Arc<Value>, groups_to: Arc<Value>, jump: crate::retained::Packed, static_bytes: usize) -> Self {
+        Self { rooms, groups_to, jump, static_bytes }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,25 +380,22 @@ impl From<serde_json::Map<String, Value>> for SidebarMap {
     }
 }
 impl SidebarMap {
-    /// Maximum JSON nodes walked synchronously on `state.read` when attempting to reuse an
-    /// unchanged small sidebar field (`bots`, `sideTabs`, `olderProjects`, `sidebarPages`, etc.).
-    /// Large/frequently-mutated fields (`sections`, `projects`) are skipped outright so
-    /// `present.unified.pack` stays strictly O(1) while holding `state.read`.
-    const REUSE_NODE_BUDGET: usize = 512;
+    /// Maximum JSON nodes walked off-lock in `finish_deferred_pack` when attempting to reuse an
+    /// unchanged sidebar field (`bots`, `sideTabs`, `olderProjects`, `sidebarPages`, `conversationHistory`,
+    /// `sections`, `projects`, etc.) so `view.delta` skips unchanged subtrees in O(1) via `Arc::ptr_eq`.
+    const REUSE_NODE_BUDGET: usize = 16_384;
 
     fn from_reusing(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>) -> Self {
         let Some(prev) = prev else { return Self::from(fields) };
         let mut reused: Vec<(String, crate::retained::Packed)> = Vec::with_capacity(fields.len());
         let mut fresh = serde_json::Map::new();
         for (k, v) in fields {
-            if !matches!(k.as_str(), "sections" | "projects") {
-                if let Some(p) = prev.field(&k) {
-                    if p.is_hot() {
-                        let mut budget = Self::REUSE_NODE_BUDGET;
-                        if crate::delta::value_eq_ordered_bounded(&p.get_hot(), &v, &mut budget) {
-                            reused.push((k, p.clone()));
-                            continue;
-                        }
+            if let Some(p) = prev.field(&k) {
+                if p.is_hot() {
+                    let mut budget = Self::REUSE_NODE_BUDGET;
+                    if crate::delta::value_eq_ordered_bounded(&p.get_hot(), &v, &mut budget) {
+                        reused.push((k, p.clone()));
+                        continue;
                     }
                 }
             }
@@ -726,7 +726,7 @@ struct ChatsCacheEntry {
 
 #[derive(Default)]
 struct RecentCache {
-    rooms: Option<(RoomsCacheKey, Arc<Value>)>,
+    rooms: Option<(RoomsCacheKey, Arc<Value>, usize)>,
     chats: Option<ChatsCacheEntry>,
     jump: Option<JumpCacheEntry>,
     invariant: Option<Arc<InvariantEntry>>,
@@ -2941,12 +2941,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     hub: hub.to_string(),
                 };
                 let rooms_arc = env.cache
-                    .and_then(|cm| cm.lock().ok().and_then(|c| c.rooms.as_ref().filter(|(k, _)| *k == rkey).map(|(_, v)| Arc::clone(v))))
+                    .and_then(|cm| cm.lock().ok().and_then(|c| c.rooms.as_ref().filter(|(k, _, _)| *k == rkey).map(|(_, v, _)| Arc::clone(v))))
                     .unwrap_or_else(|| {
                         let v = Arc::new(Value::Array(rooms(st, far, un, hub)));
+                        let w = crate::json_budget::weight(&v);
                         if let Some(cm) = env.cache {
                             if let Ok(mut c) = cm.lock() {
-                                c.rooms = Some((rkey, Arc::clone(&v)));
+                                c.rooms = Some((rkey, Arc::clone(&v), w));
                             }
                         }
                         v
@@ -3172,9 +3173,33 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                           (p, vu)
                       }
                   };
-                  let prev_groups_to: Option<Arc<Value>> = cm.lock().ok()
-                      .and_then(|guard| guard.invariant.as_ref().map(|e| Arc::clone(&e.values.groups_to)));
+                  let (prev_inv_vals, cached_rooms_bytes): (Option<Arc<InvValues>>, Option<(Arc<Value>, usize)>) = cm.lock().ok()
+                      .map(|guard| (
+                          guard.invariant.as_ref().map(|e| Arc::clone(&e.values)),
+                          guard.rooms.as_ref().map(|(_, v, w)| (Arc::clone(v), *w)),
+                      ))
+                      .unwrap_or((None, None));
+                  let prev_groups_to = prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to));
                   let new_id = next_cache_id();
+                  let make_inv = |rooms_shared: Arc<Value>, groups_shared: Arc<Value>, jump_packed: crate::retained::Packed| -> Arc<InvValues> {
+                      let static_bytes = if let Some(prev) = prev_inv_vals.as_ref() {
+                          if Arc::ptr_eq(&prev.rooms, &rooms_shared) && Arc::ptr_eq(&prev.groups_to, &groups_shared) {
+                              Some(prev.static_bytes)
+                          } else {
+                              None
+                          }
+                      } else {
+                          None
+                      };
+                      let static_bytes = static_bytes.unwrap_or_else(|| {
+                          let rw = match cached_rooms_bytes.as_ref() {
+                              Some((rv, w)) if Arc::ptr_eq(rv, &rooms_shared) => *w,
+                              _ => crate::json_budget::weight(&rooms_shared),
+                          };
+                          rw + crate::json_budget::weight(&groups_shared)
+                      });
+                      Arc::new(InvValues::new_with_bytes(rooms_shared, groups_shared, jump_packed, static_bytes))
+                  };
                   if zero_clone_inv {
                       // Zero-clone path: share `rooms` and unchanged `groupsTo` `Arc<Value>` and move `jump` directly into shared `Arc<InvValues>`.
                       let rooms_shared = rooms_arc.unwrap_or_else(|| {
@@ -3185,7 +3210,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                           Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
                           _ => Arc::new(groups_to_val),
                       };
-                      let inv_vals = Arc::new(InvValues::new(rooms_shared, groups_shared, jump_packed));
+                      let inv_vals = make_inv(rooms_shared, groups_shared, jump_packed);
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
                           key: ik,
@@ -3205,11 +3230,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                           Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
                           _ => Arc::new(groups_to_val.clone()),
                       };
-                      let inv_vals = Arc::new(InvValues::new(
-                          rooms_shared,
-                          groups_shared,
-                          jump_packed,
-                      ));
+                      let inv_vals = make_inv(rooms_shared, groups_shared, jump_packed);
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
                           key: ik,

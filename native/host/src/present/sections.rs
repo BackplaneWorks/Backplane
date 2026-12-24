@@ -109,7 +109,8 @@ fn facts_here_fast_pre<'a>(t: &'a MergedThread<'a>, uber: Option<&str>, pre: Opt
                 return Th { t, word: "idle", show: false, needs: false, kid: false, settled: false };
             };
             let bits = th.pebble_bits;
-            // Zero-hash-lookup fast path for completed/idle threads (including delegated task children and ended-swarm members).
+            // Zero-hash-lookup fast path for completed/idle threads and settled failed/interrupted threads
+            // (including delegated task children and ended-swarm members).
             const FAST_NON_PLAIN: u32 = crate::state::PB_WANTS_PERSON
                 | crate::state::PB_LIMIT_HELD
                 | crate::state::PB_OWNS_WORK
@@ -117,16 +118,32 @@ fn facts_here_fast_pre<'a>(t: &'a MergedThread<'a>, uber: Option<&str>, pre: Opt
                 | crate::state::PB_SIDEBAR_CUT
                 | crate::state::PB_LIVE_SWARM_MEMBER
                 | crate::state::PB_RUN;
-            if (bits & FAST_NON_PLAIN) == 0 && th.pending == 0 && !th.deleted && !th.pinned && matches!(th.turn, Turn::Completed | Turn::Idle) {
-                let w = if th.turn == Turn::Completed { "done" } else { "idle" };
-                return Th {
-                    t,
-                    word: w,
-                    show: false,
-                    needs: false,
-                    kid: (bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0,
-                    settled: settled_of_thread(th),
-                };
+            if (bits & FAST_NON_PLAIN) == 0 && th.pending == 0 && !th.deleted && !th.pinned {
+                match th.turn {
+                    Turn::Completed | Turn::Idle => {
+                        let w = if th.turn == Turn::Completed { "done" } else { "idle" };
+                        return Th {
+                            t,
+                            word: w,
+                            show: false,
+                            needs: false,
+                            kid: (bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0,
+                            settled: settled_of_thread(th),
+                        };
+                    }
+                    Turn::Failed | Turn::Interrupted if settled_of_thread(th) => {
+                        let w = if th.turn == Turn::Failed { "failed" } else { "interrupted" };
+                        return Th {
+                            t,
+                            word: w,
+                            show: false,
+                            needs: false,
+                            kid: (bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0,
+                            settled: true,
+                        };
+                    }
+                    _ => {}
+                }
             }
             let id = t.id.as_ref();
             let w = match pre {
@@ -210,6 +227,8 @@ fn thread_row(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
     thread_row_inner(hub, now, p, f, None, &[], "", false, false, None)
 }
 fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, pre_wn: Option<&'static str>, folders: &[TaskFolder], folder_id: &str, for_concise: bool, skip_detail_next: bool, peering_live: Option<&[(String, String)]>) -> Value {
+    use std::sync::OnceLock;
+    static ROW_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
     let t = f.t; let off = t.src.is_none();
     let th_ref = t.thread.or_else(|| t.src.and_then(|s| s.threads.get(t.id.as_ref())));
     let provider = th_ref.map_or("", |x| x.provider.as_str());
@@ -219,36 +238,71 @@ fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, pre_wn: Opti
     let q = qid(hub, &t.id);
     let hide = if t.machine.is_empty() { String::new() } else { q.clone() };
     let lead = if hide.is_empty() { Value::Array(Vec::new()) } else { json!([{"label":"Hide","action":"thread-hide","value":&hide,"tone":"settle","options":[]}]) };
-    let mut rm = serde_json::Map::with_capacity(34);
-    rm.insert("id".into(), Value::String(q.clone()));
-    rm.insert("title".into(), Value::String(if t.title.is_empty() { "New thread".into() } else { t.title.as_ref().into() }));
-    rm.insert("provider".into(), Value::String(provider.into()));
-    rm.insert("word".into(), Value::String(f.word.into()));
-    rm.insert("say".into(), Value::String(say(f.word).into()));
-    rm.insert("want".into(), Value::String(wn.into()));
-    rm.insert("status".into(), Value::String(dot_word(f.word).into()));
-    rm.insert("state".into(), Value::String(turn_word(f.word).into()));
-    rm.insert("depth".into(), json!(0));
-    rm.insert("children".into(), json!(0));
-    rm.insert("expanded".into(), Value::Bool(false));
-    rm.insert("agents".into(), Value::String(String::new()));
-    rm.insert("ago".into(), Value::String(crate::sidebar::ago(now, t.activity)));
-    rm.insert("activity".into(), json!(t.activity));
-    rm.insert("pinned".into(), Value::Bool(t.pinned));
-    rm.insert("machine".into(), Value::String(t.machine.as_ref().into()));
-    rm.insert("mark".into(), mark_of(p, &t.machine));
-    rm.insert("project".into(), Value::String(p.name.clone()));
-    rm.insert("projectKey".into(), Value::String(p.key.clone()));
-    rm.insert("off".into(), Value::Bool(off));
-    rm.insert("nav".into(), Value::String(if off { String::new() } else { q.clone() }));
-    rm.insert("hide".into(), Value::String(hide));
-    rm.insert("lead".into(), lead);
-    rm.insert("label".into(), Value::String(lbl.into()));
-    rm.insert("tone".into(), Value::String(tone.into()));
-    rm.insert("glyph".into(), Value::String(glyph(f.word, wn).into()));
-    rm.insert("snooze".into(), snooze_of_q(&q, f));
-    rm.insert("settle".into(), Value::String(settle_of_q(&q, f)));
-    rm.insert("menu".into(), thread_menu_for_q(&q, f, p, folders, folder_id, peering_live));
+    let mut rm = ROW_TMPL.get_or_init(|| {
+        let mut m = serde_json::Map::with_capacity(34);
+        m.insert("id".into(), Value::String(String::new()));
+        m.insert("title".into(), Value::String(String::new()));
+        m.insert("provider".into(), Value::String(String::new()));
+        m.insert("word".into(), Value::String(String::new()));
+        m.insert("say".into(), Value::String(String::new()));
+        m.insert("want".into(), Value::String(String::new()));
+        m.insert("status".into(), Value::String(String::new()));
+        m.insert("state".into(), Value::String(String::new()));
+        m.insert("depth".into(), json!(0));
+        m.insert("children".into(), json!(0));
+        m.insert("expanded".into(), Value::Bool(false));
+        m.insert("agents".into(), Value::String(String::new()));
+        m.insert("ago".into(), Value::String(String::new()));
+        m.insert("activity".into(), json!(0));
+        m.insert("pinned".into(), Value::Bool(false));
+        m.insert("machine".into(), Value::String(String::new()));
+        m.insert("mark".into(), Value::Null);
+        m.insert("project".into(), Value::String(String::new()));
+        m.insert("projectKey".into(), Value::String(String::new()));
+        m.insert("off".into(), Value::Bool(false));
+        m.insert("nav".into(), Value::String(String::new()));
+        m.insert("hide".into(), Value::String(String::new()));
+        m.insert("lead".into(), Value::Array(Vec::new()));
+        m.insert("label".into(), Value::String(String::new()));
+        m.insert("tone".into(), Value::String(String::new()));
+        m.insert("glyph".into(), Value::String(String::new()));
+        m.insert("snooze".into(), Value::Array(Vec::new()));
+        m.insert("settle".into(), Value::String(String::new()));
+        m.insert("menu".into(), Value::Array(Vec::new()));
+        m
+    }).clone();
+    {
+        let mut it = rm.values_mut();
+        *it.next().unwrap() = Value::String(q.clone());
+        *it.next().unwrap() = Value::String(if t.title.is_empty() { "New thread".into() } else { t.title.as_ref().into() });
+        *it.next().unwrap() = Value::String(provider.into());
+        *it.next().unwrap() = Value::String(f.word.into());
+        *it.next().unwrap() = Value::String(say(f.word).into());
+        *it.next().unwrap() = Value::String(wn.into());
+        *it.next().unwrap() = Value::String(dot_word(f.word).into());
+        *it.next().unwrap() = Value::String(turn_word(f.word).into());
+        let _ = it.next(); // depth 0
+        let _ = it.next(); // children 0
+        let _ = it.next(); // expanded false
+        let _ = it.next(); // agents ""
+        *it.next().unwrap() = Value::String(crate::sidebar::ago(now, t.activity));
+        *it.next().unwrap() = json!(t.activity);
+        *it.next().unwrap() = Value::Bool(t.pinned);
+        *it.next().unwrap() = Value::String(t.machine.as_ref().into());
+        *it.next().unwrap() = mark_of(p, &t.machine);
+        *it.next().unwrap() = Value::String(p.name.clone());
+        *it.next().unwrap() = Value::String(p.key.clone());
+        *it.next().unwrap() = Value::Bool(off);
+        *it.next().unwrap() = Value::String(if off { String::new() } else { q.clone() });
+        *it.next().unwrap() = Value::String(hide);
+        *it.next().unwrap() = lead;
+        *it.next().unwrap() = Value::String(lbl.into());
+        *it.next().unwrap() = Value::String(tone.into());
+        *it.next().unwrap() = Value::String(glyph(f.word, wn).into());
+        *it.next().unwrap() = snooze_of_q(&q, f);
+        *it.next().unwrap() = Value::String(settle_of_q(&q, f));
+        *it.next().unwrap() = thread_menu_for_q(&q, f, p, folders, folder_id, peering_live);
+    }
     let mut row = Value::Object(rm);
     // what it asks, the step it is on or what it did, with the pull requests and commits it names (present/home.rs)
     if for_concise {
@@ -822,23 +876,43 @@ pub fn project_menu(st: &State, p: &MergedProject, gid: &str, groups: &Groups, n
     project_menu_with_wait(st, p, gid, &glist, now, wait_for(st, p).as_ref(), None)
 }
 fn project_menu_with_wait(st: &State, p: &MergedProject, gid: &str, groups_list: &[(String, String)], now: u64, wait: Option<&Wait>, lookups: Option<&SidebarLookups<'_>>) -> Value {
+    use std::sync::OnceLock;
+    static MENU_IT_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static MENU_SUB_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
     let key = &p.key; let pid = pid_of(p);
     let pinned = lookups.map_or_else(|| pinned_at(st, key), |l| l.pinned_at(key)) > 0;
     let it = |id: &str, label: &str, action: &str, value: &str| -> Value {
-        let mut m = serde_json::Map::with_capacity(4);
-        m.insert("id".into(), Value::String(id.into()));
-        m.insert("label".into(), Value::String(label.into()));
-        m.insert("action".into(), Value::String(action.into()));
-        m.insert("value".into(), Value::String(value.into()));
+        let mut m = MENU_IT_TMPL.get_or_init(|| {
+            let mut m = serde_json::Map::with_capacity(4);
+            m.insert("id".into(), Value::String(String::new()));
+            m.insert("label".into(), Value::String(String::new()));
+            m.insert("action".into(), Value::String(String::new()));
+            m.insert("value".into(), Value::String(String::new()));
+            m
+        }).clone();
+        let mut iter = m.values_mut();
+        *iter.next().unwrap() = Value::String(id.into());
+        *iter.next().unwrap() = Value::String(label.into());
+        *iter.next().unwrap() = Value::String(action.into());
+        *iter.next().unwrap() = Value::String(value.into());
         Value::Object(m)
     };
     let it_sub = |id: &str, label: &str, sub: Vec<Value>| -> Value {
-        let mut m = serde_json::Map::with_capacity(5);
-        m.insert("id".into(), Value::String(id.into()));
-        m.insert("label".into(), Value::String(label.into()));
-        m.insert("action".into(), Value::String(String::new()));
-        m.insert("value".into(), Value::String(String::new()));
-        m.insert("sub".into(), Value::Array(sub));
+        let mut m = MENU_SUB_TMPL.get_or_init(|| {
+            let mut m = serde_json::Map::with_capacity(5);
+            m.insert("id".into(), Value::String(String::new()));
+            m.insert("label".into(), Value::String(String::new()));
+            m.insert("action".into(), Value::String(String::new()));
+            m.insert("value".into(), Value::String(String::new()));
+            m.insert("sub".into(), Value::Array(Vec::new()));
+            m
+        }).clone();
+        let mut iter = m.values_mut();
+        *iter.next().unwrap() = Value::String(id.into());
+        *iter.next().unwrap() = Value::String(label.into());
+        let _ = iter.next(); // action ""
+        let _ = iter.next(); // value ""
+        *iter.next().unwrap() = Value::Array(sub);
         Value::Object(m)
     };
     let mut v = Vec::with_capacity(11);
@@ -2005,6 +2079,7 @@ pub fn build_and_jump_cached_with_page(
         let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
         let mut fflags: Vec<ProjFlags> = Vec::with_capacity(rows.len());
         let mut fj_overrides: HashMap<usize, Vec<Th>> = HashMap::new();
+        let has_sel = !c.selected.is_empty();
         for (pi, p) in rows.iter().enumerate() {
             let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
             let mut pf = ProjFlags::default();
@@ -2082,20 +2157,23 @@ pub fn build_and_jump_cached_with_page(
                     if let Some(jv) = j_vec.as_mut() {
                         jv.push(Th { t: unhid.t, word: unhid.word, show: unhid.show, needs: unhid.needs, kid: unhid.kid, settled: unhid.settled });
                     }
-                    if unhid.needs { pf.has_needs = true; pf.needs_count_unsnoozed += 1; }
-                    if matches!(unhid.word, "running" | "monitoring" | "limit")
-                        || (unhid.word == "needs" && unhid.t.thread.or_else(|| unhid.t.src.and_then(|s| s.threads.get(unhid.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))
-                    {
-                        pf.running_count_unsnoozed += 1;
-                    }
-                    if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
-                    if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
                     let idx = b_vec.len() as u32;
-                    if unhid.needs || unhid.show {
-                        pf.special_count += 1;
-                        pf.special_indices.push(idx);
+                    // Fast path for the 99%+ plain done/idle/settled threads: skip all 5 special/running flag checks.
+                    if unhid.needs || unhid.show || matches!(unhid.word, "running" | "monitoring" | "limit") {
+                        if unhid.needs { pf.has_needs = true; pf.needs_count_unsnoozed += 1; }
+                        if matches!(unhid.word, "running" | "monitoring" | "limit")
+                            || (unhid.word == "needs" && unhid.t.thread.or_else(|| unhid.t.src.and_then(|s| s.threads.get(unhid.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))
+                        {
+                            pf.running_count_unsnoozed += 1;
+                        }
+                        if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
+                        if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
+                        if unhid.needs || unhid.show {
+                            pf.special_count += 1;
+                            pf.special_indices.push(idx);
+                        }
                     }
-                    if !c.selected.is_empty() && unhid.t.id == c.selected {
+                    if has_sel && pf.selected_idx.is_none() && unhid.t.id == c.selected {
                         pf.selected_idx = Some(idx);
                     }
                     let act = unhid.t.activity;
@@ -3048,6 +3126,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
     // and O(special_count) special threads first so `top_cands.len()` (and `need3`) is finalized before
     // any rank-3 thread scan begins.
     if let Some((pf, ov, Some(ff))) = pre_facts {
+        let has_sel = !c.selected.is_empty();
         for (pi, p) in rows.iter().enumerate() {
             if let Some(all) = pre_swarms {
                 for x in &all[pi] {
@@ -3126,6 +3205,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             }
         }
     } else {
+        let has_sel = !c.selected.is_empty();
         for (pi, p) in rows.iter().enumerate() {
             if let Some(all) = pre_swarms {
                 for x in &all[pi] {
