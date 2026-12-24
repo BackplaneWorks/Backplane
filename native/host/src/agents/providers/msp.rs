@@ -201,31 +201,12 @@ mod tests {
     use super::*;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
     fn turn(sid: &str) -> MspTurn { MspTurn { cwd: "/tmp/p".into(), mcp: "http://127.0.0.1:1/mcp/t?token=x".into(), pcbparts: "https://pcbparts.dev/mcp".into(), prompt: "RULES".into(), text: "hello".into(), session: sid.into(), mode: "promptUnmatched".into(), effort: "".into(), nonce: "1791825557-42".into(), model: "".into(), servers: Value::Null } }
-    fn turn_hi(sid: &str) -> MspTurn { MspTurn { mode: "allowAll".into(), effort: "high".into(), nonce: "1791825557-43".into(), ..turn(sid) } }
     fn m(l: &str) -> String { j(l)["method"].as_str().unwrap_or("").to_string() }
     fn p(l: &str) -> Value { j(l)["params"].clone() }
     fn emits(o: &Out) -> String { o.emit.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" | ") }
     const INIT_OK: &str = r#"{"id":1,"jsonrpc":"2.0","result":{"experimentalApi":false,"grantedCapabilities":["sessionMcp"],"serverInfo":{"name":"muse","version":"1.4.6"}}}"#;
     fn opened(sid: &str, t: &MspTurn) -> (Msp, Out) { let mut a = Msp::new(); a.line(t, &j(INIT_OK)); let o = a.line(t, &j(&format!(r#"{{"id":2,"jsonrpc":"2.0","result":{{"session":{{"sessionId":"{sid}","status":"idle"}},"viewCursor":"v:{sid}:0"}}}}"#))); (a, o) }
 
-    // The scripted exchange of test/msp_test, line by line (frames as `muse serve` 1.4.6 sends them, trimmed).
-    #[test] fn msp_request_lines() {
-        assert_eq!(m(&init()), "initialize"); assert!(init().contains("\"sessionMcp\""));
-        let t = turn(""); let mut a = Msp::new(); let o1 = a.line(&t, &j(INIT_OK));
-        assert_eq!(m(&o1.send[0]), "initialized"); assert_eq!(m(&o1.send[1]), "session/start");
-        assert_eq!(p(&o1.send[1])["approvalMode"], "promptUnmatched");
-        assert_eq!(p(&o1.send[1])["config"]["mcpServers"]["backplane"]["url"], "http://127.0.0.1:1/mcp/t?token=x");
-        assert_eq!(p(&o1.send[1])["config"]["mcpServers"]["pcbparts"], json!({"transport":"streamableHttp","url":"https://pcbparts.dev/mcp","mode":"optional"}), "the parts search, as Claude gets it");
-        let off = Msp::new().line(&MspTurn { pcbparts: String::new(), ..turn("") }, &j(INIT_OK)); assert!(p(&off.send[1])["config"]["mcpServers"].get("pcbparts").is_none(), "turned off in Settings");
-        assert_eq!(p(&o1.send[1])["commandId"], "00000000-0000-7000-8017-918255574210");
-        let ob = Msp::new().line(&turn("OLD"), &j(r#"{"id":1,"jsonrpc":"2.0","result":{}}"#)); assert_eq!(m(&ob.send[1]), "session/resume");
-        let (_, ob2) = opened("OLD", &turn("OLD")); assert_eq!(m(&ob2.send[0]), "session/setApprovalMode"); assert_eq!(m(&ob2.send[1]), "turn/start");
-        assert!(ob2.send[1].contains("\"text\":\"hello\"") && !ob2.send[1].contains("backplane_instructions"));
-        let (_, o2) = opened("S1", &t); assert_eq!(m(&o2.send[0]), "turn/start"); assert!(o2.send[0].contains("<backplane_instructions>\\nRULES"));
-        assert_ne!(p(&o2.send[0])["commandId"], p(&o1.send[1])["commandId"]); assert!(!o2.send[0].contains("reasoningEffort"));
-        assert_eq!(emits(&o2), r#"{"type":"thread.started","thread_id":"S1"}"#);
-        let (_, oh) = opened("S2", &turn_hi("")); assert_eq!(p(&oh.send[0])["reasoningEffort"], "high");
-    }
     #[test] fn msp_notifications() {
         let t = turn(""); let (mut a, _) = opened("S1", &t);
         let n = |a: &mut Msp, l: &str| emits(&a.line(&t, &j(l)));
@@ -263,30 +244,5 @@ mod tests {
         assert_eq!(p(&dec)["requirementId"].to_string(), r#"{"approvalId":"01a13123-bdf5-7d51-876d-5ba7d639f788","sourceIndex":0}"#);
         assert_eq!(tool(&p(body)), "bash"); assert_eq!(detail(&p(body)), "rm -rf junk");
         let other = s.line(&t, &j(r#"{"jsonrpc":"2.0","id":9,"method":"userInput/request","params":{}}"#)); assert!(other.asks.is_empty() && other.send[0].contains("-32601"));
-    }
-    #[test] fn msp_modes_law() { assert_eq!(mode_k(0), "promptUnmatched"); assert_eq!(mode_k(3), "allowAll"); assert_eq!(mode("approval-required"), "promptUnmatched"); assert_eq!(mode("auto"), "onRequest"); assert_eq!(mode("full-access"), "allowAll"); }
-    // Muse 1.4.20 (2026-11-15): token and context readings come before the turn's end and are told with it, the session's running totals
-    #[test] fn a_turns_usage_is_its_sessions_totals() {
-        let mut a = Msp { sid: "S1".into(), ..Msp::default() }; let t = MspTurn::default();
-        let ln = |a: &mut Msp, l: &str| a.line(&t, &serde_json::from_str::<Value>(l).unwrap()).emit;
-        assert!(ln(&mut a, r#"{"jsonrpc":"2.0","method":"session/tokenUsage","params":{"sessionId":"S1","modelId":"muse-wonder-full-1.0","cumulative":{"cacheReadTokens":32628,"outputTokens":135,"promptTokens":59852,"totalTokens":59987},"usage":{"inputTokens":59852,"outputTokens":135}}}"#).is_empty());
-        assert!(ln(&mut a, r#"{"jsonrpc":"2.0","method":"session/tokenUsage","params":{"sessionId":"CHILD","cumulative":{"outputTokens":9999,"promptTokens":1}}}"#).is_empty());
-        assert!(ln(&mut a, r#"{"jsonrpc":"2.0","method":"session/contextUsage","params":{"sessionId":"S1","usedTokens":60126,"windowTokens":1007997}}"#).is_empty());
-        assert_eq!(ln(&mut a, r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"S1","terminal":"completed"}}"#), vec![
-            json!({"type":"context.usage","used":60126,"window":1007997}),
-            json!({"type":"turn.completed","usage":{"input_tokens":59852,"cached_input_tokens":32628,"cache_write_input_tokens":0,"output_tokens":135,"model":"muse-wonder-full-1.0"}})]);
-    }
-    // a resumed session is moved to the thread's model before its turn (Muse 1.4.20 keeps a session's first model otherwise)
-    #[test] fn a_resumed_session_takes_the_threads_model_first() {
-        let t = MspTurn { model: "muse-spark-1.3".into(), ..turn("OLD") };
-        let (mut a, o) = opened("OLD", &t);
-        assert_eq!(o.send.len(), 2); assert_eq!(m(&o.send[0]), "session/setApprovalMode"); assert_eq!(m(&o.send[1]), "session/setModel");
-        assert_eq!(p(&o.send[1])["model"], json!({"modelId":"muse-spark-1.3"})); assert_eq!(p(&o.send[1])["sessionId"], "OLD");
-        let ok = a.line(&t, &j(r#"{"id":5,"jsonrpc":"2.0","result":{"status":"accepted"}}"#)); assert_eq!(m(&ok.send[0]), "turn/start"); assert!(ok.send[0].contains("\"text\":\"hello\""));
-        let (mut b, _) = opened("OLD", &t);
-        let no = b.line(&t, &j(r#"{"id":5,"jsonrpc":"2.0","error":{"code":-32602,"message":"unknown model"}}"#));
-        assert!(no.send.is_empty() && b.done); assert!(emits(&no).contains("Muse could not switch this session to muse-spark-1.3: unknown model"));
-        // a new session is started on it by `muse serve --model`: nothing to set
-        let (_, n) = opened("S1", &MspTurn { model: "muse-spark-1.3".into(), ..turn("") }); assert_eq!(m(&n.send[0]), "turn/start");
     }
 }

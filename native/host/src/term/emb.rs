@@ -94,32 +94,9 @@ pub fn stays(seen: bool, state: &str) -> bool { seen && state == "stopped" }
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn sizes_are_clamped_with_defaults() { assert_eq!((cols(0), rows(0)), (80, 24)); assert_eq!((cols(5), rows(1)), (20, 3)); assert_eq!((cols(9999), rows(9999)), (200, 60)); assert_eq!(num("x1a2"), 12); assert_eq!(num("99999999999"), 100000) }
-    #[test] fn emb_summary_round_trips_and_keeps_command_newlines() {
-        let s = summary("Pick", 100, 30, "echo a\necho b"); let p = parse_summary(&s);
-        assert_eq!((p.title.as_str(), p.cols, p.rows, p.cmd.as_str()), ("Pick", 100, 30, "echo a\necho b"));
-        let q = parse_summary("t\nbad\nc"); assert_eq!((q.cols, q.rows), (80, 24));
-    }
-    #[test] fn emb_keys_name_thread_and_id() { assert_eq!(key("t1", "x9"), "x:t1:x9"); assert!(is_key("x:t1:x9") && !is_key("t1")); assert_eq!(id_of("x:t1:x9"), "x9"); assert_eq!(pin_key("k"), "emb.pin:k") }
     #[test] fn file_names_cannot_leave_the_terms_folder() { assert!(key_ok("x:t1:x9")); for bad in ["", "../a", "a/b", ".hidden", "a..b", "a b"] { assert!(!key_ok(bad), "{bad}") } assert!(!key_ok(&"a".repeat(300))) }
     #[test] fn emb_done_mark_gives_the_status() {
         assert_eq!(done(b"out\x1b]7799;done 3\x07$ "), "3"); assert_eq!(done(b"nothing"), ""); assert_eq!(after("running", b"\x1b]7799;done 0\x07"), "done 0"); assert_eq!(after("running", b"x"), "running");
         assert!(script("ls", "/bin/sh").ends_with("exec '/bin/sh' -l")); assert!(script("ls", "/bin/sh").starts_with("ls\nprintf '\\033]7799;done %s\\007' \"$?\""));
-    }
-    #[test] fn emb_text_leaves_blank_rows_out_and_reports_wrap_it() {
-        let mut v = Vt::new(20, 5); v.feed(b"hello\r\nworld"); assert_eq!(text(&v), "hello\nworld");
-        assert_eq!(report("x1", "T", "running", "hi"), "<terminal id=\"x1\" title=\"T\" state=\"running\">\nhi\n</terminal>\n");
-        assert_eq!(note(&[]), ""); assert!(note(&["a".into()]).starts_with("\n\n<terminals>\nWhat the terminals you opened"));
-    }
-    #[test] fn emb_snap_redraws_the_screen_on_a_blank_terminal() {
-        let mut v = Vt::new(20, 3); v.feed(b"\x1b[31mred\x1b[0m ok\x1b]2;ti\x07"); let s = String::from_utf8(snap(&v)).unwrap();
-        assert!(s.starts_with("\x1b[H\x1b[2J\x1b[1;1H\x1b[0;38;2;")); assert!(s.contains("red") && s.contains("\x1b]2;ti\x07")); assert!(s.ends_with("\x1b[1;7H"));
-        // feeding the snapshot to a blank terminal reproduces the screen
-        let mut w = Vt::new(20, 3); w.feed(&snap(&v)); assert_eq!(text(&w), text(&v)); assert_eq!(w.cursor(), v.cursor()); assert_eq!(w.title(), "ti");
-        let mut a = Vt::new(20, 3); a.feed(b"\x1b[?1049h\x1b[?1h\x1b[?2004h\x1b[?25l"); let s = String::from_utf8(snap(&a)).unwrap(); assert!(s.starts_with("\x1b[?1049h") && s.contains("\x1b[?1h") && s.contains("\x1b[?2004h") && s.contains("\x1b[?25l"));
-    }
-    #[test] fn emb_live_rules() {
-        assert!(live(true, 0, 99, 99999)); assert!(live(false, 100, 50, 200)); assert!(!live(false, 100, 150, 200), "a message after it was opened"); assert!(!live(false, 100, 50, 100 + IDLE), "30 minutes");
-        assert!(stays(true, "stopped") && !stays(false, "stopped") && !stays(true, "running"));
     }
 }

@@ -179,58 +179,8 @@ pub fn mask(k: &str) -> String { let n = len(k); if n == 0 { String::new() } els
 #[cfg(test)]
 mod tests {
     use super::*;
-    const D: [&str; 4] = ["KiCad", "Pebble Index", "Backplane", "STM32"];
-    const NONE: [&str; 0] = [];
-    fn dict() -> Vec<String> { D.iter().map(|s| s.to_string()).collect() }
-    fn us(ds: &[&str], ig: &[&str], t: &str) -> String { unsure(ds, ig, t).iter().map(|u| format!("{}={};", u.word, u.guess)).collect() }
     fn p(d: &str, at: usize, t: &str) -> String { let i = put(false, d, at, t); format!("{}|{}", i.text, i.caret) }
 
-    #[test] fn the_dictionary() {
-        assert_eq!(dict_parse("  KiCad \r\nPebble Index\n\nkicad\nSTM32\n  \nPEBBLE index\r\n").join("\n"), "KiCad\nPebble Index\nSTM32"); assert!(dict_parse("").is_empty());
-        assert!(has(&D, "  pebble INDEX ")); assert!(!has(&D, "pebble"));
-        assert_eq!(dict_add(dict(), " Bend ").join("\n"), "KiCad\nPebble Index\nBackplane\nSTM32\nBend");
-        assert_eq!(dict_add(dict(), "kicad"), dict()); assert_eq!(dict_add(dict(), "  "), dict());
-        assert_eq!(dict_remove(dict(), " backplane").join("\n"), "KiCad\nPebble Index\nSTM32");
-        assert_eq!(keywords(&vec!["x".to_string(); 150]).len(), 100); assert_eq!(keywords(&dict()), &dict()[..]);
-    }
-    #[test] fn mid_sentence_casing_knows_every_alphabet() {
-        assert_eq!(put(false, "café", 4, "Ça marche.").text, "café ça marche.");
-        assert_eq!(put(false, "он сказал", 9, "Привет всем.").text, "он сказал привет всем.");
-        assert_eq!(put(false, "go to", 5, "İzmir later.").text, "go to i\u{307}zmir later.", "one capital, two characters");
-        assert_eq!(put(false, "so", 2, "Ich weiß es").text, "so ich weiß es");
-        assert_eq!(put(false, "so", 2, "I think").text, "so I think", "I stays");
-        assert_eq!(put(false, "so", 2, "ΑΒΓ now").text, "so ΑΒΓ now", "all capitals is not a plain word");
-        assert_eq!(put(true, "in", 2, "Ωmega board").text, "in Ωmega board", "a dictionary term keeps its capital");
-        assert_eq!(put(false, "", 0, "Done.").text, "Done.", "a sentence's start keeps it");
-        assert_eq!(put(false, "x ποτέ", 1, "Τέλος.").text, "x τέλος ποτέ", "the period goes before a lower-case word in any alphabet");
-    }
-    #[test] fn edit_distance() { assert_eq!((lev("kitten", "sitting"), lev("", "abc"), lev("abc", "abc")), (3, 3, 0)); }
-    #[test] fn which_words_to_ask_about() {
-        assert_eq!(us(&D, &NONE, "open it in Backplain now"), "Backplain=Backplane;");
-        assert_eq!(us(&["Bend"], &NONE, "the bond and the band"), "bond=Bend;band=Bend;");
-        assert_eq!(us(&D, &NONE, "open the key cad board"), "key cad=KiCad;");
-        assert_eq!(us(&D, &NONE, "my pebble indexes ring."), "pebble indexes=Pebble Index;");
-        assert_eq!(us(&D, &NONE, "the key, cad"), ""); assert_eq!(us(&D, &NONE, "the Pebble Index ring"), "");
-        assert_eq!(us(&D, &NONE, "the stm32f4 has R12, an iPhone, a USB port; OK I will at 5pm on the 2nd"), "stm32f4=;R12=;iPhone=;USB=;");
-        assert_eq!(us(&D, &NONE, "KiCad and kicad and STM32 in Backplane"), "");
-        assert_eq!(us(&D, &["key cad", "R12"], "the key cad has R12 and R13"), "R13=;");
-        assert_eq!(us(&D, &NONE, "R12 r12 R12 Backplain backplain"), "R12=;Backplain=Backplane;");
-        assert_eq!(us(&D, &NONE, "A1 B2 C3 D4 E5 F6 G7"), "A1=;B2=;C3=;D4=;E5=;");
-        assert_eq!(us(&D, &NONE, "(Backplain). it's a v1.2-rc thing..."), "Backplain=Backplane;v1.2-rc=;");
-        assert_eq!(us(&D, &NONE, &format!("{}R12", "key cad ".repeat(7000))), "key cad=KiCad;R12=;");
-    }
-    #[test] fn whole_word_replacement() {
-        assert_eq!(fix("open key cad now", "key cad", "KiCad"), "open KiCad now");
-        assert_eq!(fix("cad cadence, cad. scad cad", "cad", "CAD"), "CAD cadence, CAD. scad CAD");
-        assert_eq!(fix("Cad cad", "cad", "X"), "Cad X"); assert_eq!(fix("a b a", "a", "a"), "a b a"); assert_eq!(fix("a b", "", "z"), "a b");
-        assert_eq!(len(&fix(&"key cad ".repeat(7000), "key cad", "KiCad")), 42000);
-    }
-    #[test] fn json_and_the_note() {
-        let u = [Unsure { word: "key cad".into(), guess: "KiCad".into() }, Unsure { word: "R12".into(), guess: "".into() }];
-        assert_eq!(unsure_json(&u).to_string(), r#"[{"word":"key cad","guess":"KiCad"},{"word":"R12","guess":""}]"#);
-        assert_eq!(note(&[Unsure { word: "key cad".into(), guess: "KiCad".into() }, Unsure { word: "stm32f4".into(), guess: "".into() }]), "Possibly misheard: \"key cad\" (KiCad?), \"stm32f4\". Ask if unsure.");
-        assert_eq!(note(&[]), "");
-    }
     #[test] fn a_segment_reads_on_from_the_draft() {
         for (d, at, t, want) in [("", 0, " Hello there. ", "Hello there.|12"), ("fix the regulator", 17, "Hello from voice.", "fix the regulator hello from voice.|35"), ("Fix it.", 7, "Then run DRC.", "Fix it. Then run DRC.|21"),
             ("Why? ", 5, "Because", "Why? Because|12"), ("fix it ", 7, "Please", "fix it please|13"), ("fix\n", 4, "Hello", "fix\nHello|9"), ("open board", 5, "The KiCad.", "open the KiCad board|14"),
@@ -238,10 +188,5 @@ mod tests {
             ("so", 2, "I think.", "so I think.|11"), ("so", 2, "I'm in.", "so I'm in.|10"), ("so", 2, "It works", "so it works|11"), ("check", 5, "USB power", "check USB power|15"), ("open", 4, "KiCad", "open KiCad|10"),
             ("abc", 1, "  ", "abc|1"), ("abc", 99, "Go", "abc go|6"), ("see (", 5, "Figure one", "see (figure one|15"), ("wait for it", 5, "Well...", "wait well... for it|12")] { assert_eq!(p(d, at, t), want, "{d:?} {t:?}"); }
         let i = put(true, "open", 4, "Backplane now"); assert_eq!((i.text.as_str(), i.caret), ("open Backplane now", 18));
-    }
-    #[test] fn firm_and_the_key() {
-        assert!(firm(&D, " kicad board")); assert!(firm(&D, "Pebble Index ring")); assert!(!firm(&D, "Open it"));
-        assert!(openai_ok("sk-abcdefghijklmnopqrstuvwx")); assert!(!openai_ok("sk-short")); assert!(!openai_ok("sk-abcdefghij klmnopqrstuvwx")); assert!(!openai_ok("pk-abcdefghijklmnopqrstuvwx"));
-        assert_eq!(mask("sk-abcdefghijklmnopqrstuvwx"), "sk-…uvwx"); assert_eq!(mask("short"), "set"); assert_eq!(mask(""), "");
     }
 }

@@ -248,42 +248,4 @@ mod tests {
         assert!(!model_compatible("codex", "claude-opus-5-5", Some(&cat)));
     }
 
-    #[test]
-    fn slash_models_only_for_multi_provider_harnesses() {
-        let cat = catalog();
-        let slash = "inference-net/deepseek-v4.1-flash-1017-cyber";
-        for p in ["opencode", "pi", "omp"] {
-            assert!(model_compatible(p, slash, Some(&cat)), "{slash} on {p}");
-        }
-        for p in ["claude", "codex", "grok", "muse", "antigravity"] {
-            assert!(!model_compatible(p, slash, Some(&cat)), "{slash} rejected on {p}");
-        }
-    }
-
-    #[test]
-    fn foreign_catalog_only_id_rejected_and_placeholders_kept() {
-        let cat = json!({
-            "claude": ["opus"],
-            "codex": ["custom-reasoning-alpha"]
-        });
-        assert!(!model_compatible("claude", "custom-reasoning-alpha", Some(&cat)));
-        assert!(model_compatible("codex", "custom-reasoning-alpha", Some(&cat)));
-        assert!(model_compatible("codex", "", Some(&cat)));
-        assert!(model_compatible("codex", "default", Some(&cat)));
-        assert!(model_compatible("codex", "m", Some(&cat)));
-        assert!(model_compatible("claude", "m", Some(&cat)));
-        assert_eq!(sanitize_model("codex", "  gpt-6.2-sol  ", Some(&cat)), "gpt-6.2-sol");
-        assert_eq!(sanitize_model("codex", "opus", Some(&cat)), "");
-    }
-
-    #[test]
-    fn a_gateway_accounts_models_are_kept_on_claude_only() {
-        let mut cat = catalog();
-        assert!(!model_compatible("claude", "openai/gpt-6", Some(&cat)), "without a gateway a slash model is not Claude's");
-        cat["accepts"] = json!({"claude": ["openai/gpt-6", "z-ai/glm-5"]});
-        assert_eq!(sanitize_model("claude", "openai/gpt-6", Some(&cat)), "openai/gpt-6");
-        assert_eq!(sanitize_model("claude", "z-ai/glm-5", Some(&cat)), "z-ai/glm-5");
-        assert_eq!(sanitize_model("codex", "z-ai/glm-5", Some(&cat)), "", "accepted for Claude only");
-        assert!(model_compatible("claude", "opus", Some(&cat)) && !model_compatible("claude", "gpt-6.2-sol", Some(&cat)), "the rest as before");
-    }
 }

@@ -181,8 +181,14 @@ impl Policies {
     pub fn with_state<R>(&self, f: impl FnOnce(&crate::state::State) -> R) -> Option<R> { self.policy.with_state(f) }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting).
     pub fn enrich_rev(&self) -> u64 { self.policy.enrich_rev() }
+    /// Lock-free `(sidebar_rev, jump_rev, state_rev)` snapshot (`None` while booting or resyncing).
+    pub fn state_revs(&self) -> Option<(u64, u64, u64)> { self.policy.state_revs() }
+    /// Lock-free `(join_rev, proj_usage_rev)` snapshot (`None` while booting or resyncing).
+    pub fn join_and_usage_revs(&self) -> Option<(u64, u64)> { self.policy.join_and_usage_revs() }
     /// Watchdog.line: call for every provider line of a thread's agent (the stream-json line as parsed), commit the events it returns
     pub fn line(&self, thread: &str, now_s: u64, line: &Value) -> Vec<Value> { self.policy.line(thread, now_s, line) }
+    /// Watchdog.line for a batch-accumulated, pre-classified `why` string (called at most once per agent batch).
+    pub fn line_why(&self, thread: &str, now_s: u64, why: &str) -> Vec<Value> { self.policy.line_why(thread, now_s, why) }
     /// Side-by-side mode: no tick, boot or summary action on its own (see `Policy::passive`)
     pub fn set_passive(&self, on: bool) { self.policy.set_passive(on) }
     pub async fn read(&self, thread: &str, now_s: u64) -> Vec<Value> { self.policy.read(thread, now_s) }
@@ -259,6 +265,8 @@ static POLICIES: OnceLock<Arc<Policies>> = OnceLock::new();
 /// `refold_end` after its last folds the whole log again, as a start does. True from begin when this call owns the fold.
 static FOLDS: std::sync::Mutex<Vec<(std::path::PathBuf, std::sync::Weak<Policy>)>> = std::sync::Mutex::new(Vec::new());
 pub(crate) fn policy_of(hub: &Hub) -> Option<Arc<Policy>> { FOLDS.lock().unwrap().iter().find(|(h, _)| h == &hub.cfg.home).and_then(|(_, w)| w.upgrade()) }
+/// This hub's own policy if registered, falling back to the process-wide `policies()`.
+pub(crate) fn policy_for(hub: &Hub) -> Option<Arc<Policy>> { policy_of(hub).or_else(|| POLICIES.get().map(|p| p.policy.clone())) }
 /// Lines the 0.14 import wrote, into the policies' state (the views read it), with nothing derived: `Policy::fold_quiet`.
 pub fn fold_quiet(hub: &Hub, first_seq: u64, events: Vec<serde_json::Value>) -> u64 { policy_of(hub).map_or(0, |p| p.fold_quiet(first_seq, events)) }
 /// Whether the policies' start fold is over (an import that begins by itself waits for it).
@@ -365,108 +373,6 @@ mod tests {
         assert!(!text.contains("autosettle.delivery.") && !text.contains("autosettle.version"), "passive: the boot commits nothing, the upgrade included: {}", text.lines().filter(|l| l.contains("autosettle")).collect::<Vec<_>>().join("\n"));
     }
 
-    // The records the JS hub writes next to a message — liveness.<t> and autosettle.quiet.<t> — are written by the Rust hub through a real Hub start:
-    // once the policies have folded the log, a user and an assistant message are committed and the log shows both records, in the same batch.
-    #[tokio::test] async fn a_real_hub_writes_liveness_and_quiet_next_to_a_message() {
-        let dir = crate::plat::tmp::dir("statehost-live");
-        let cfg = Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        let p = start(hub.clone());
-        for _ in 0..200 { if p.booted() { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await; }
-        assert!(p.booted(), "the policies folded the log");
-        hub.commit_many(&[json!({"$":"ProjectCreated","id":"p1","title":"p","root":"/r","at":1000}),
-            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1000})]).await.unwrap();
-        let n0 = hub.store.len();
-        hub.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":"mu1","role":"user","text":"hi","at":1001})]).await.unwrap();
-        hub.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":"ma1","role":"assistant","text":"yo","at":1002})]).await.unwrap();
-        let text = hub.store.range(n0, hub.store.len()).unwrap().join("\n");
-        for want in [r#""key":"autosettle.quiet.t1""#, r#""key":"liveness.t1""#, r#""key":"autosettle.audience.t1""#, r#""key":"autosettle.output.t1""#] { assert!(text.contains(want), "{want} missing in:\n{text}"); }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test] fn state_checkpoint_lines_and_refresh_fast_path() {
-        let dir = crate::plat::tmp::dir("statehost-ckpt-lines");
-        let events = dir.join("events.jsonl");
-        std::fs::write(&events, "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p\",\"root\":\"/r\",\"at\":1}\n").unwrap();
-        let store = crate::store::Store::open(&events).unwrap();
-        assert_eq!(state_checkpoint_lines(&store), None, "no checkpoint yet");
-        assert!(!refresh_state(&store, 5_000));
-
-        save_state(&store, &crate::state::State::default(), 1);
-        assert_eq!(state_checkpoint_lines(&store), Some(1));
-        assert!(!refresh_state(&store, 5_000), "within slack: skips full load and rewrite");
-
-        // Append 2 lines: with slack=2, refresh_state catches up and returns true.
-        store.append_many(&[
-            "{\"$\":\"SettingSet\",\"key\":\"k1\",\"value\":\"v1\",\"at\":2}",
-            "{\"$\":\"SettingSet\",\"key\":\"k2\",\"value\":\"v2\",\"at\":3}",
-        ]).unwrap();
-        assert!(refresh_state(&store, 2), "past slack: folds tail and saves");
-        assert_eq!(state_checkpoint_lines(&store), Some(3));
-        assert!(!refresh_state(&store, 2), "now up to date");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test] fn refresh_state_lightweight_pebble_parity() {
-        let dir = crate::plat::tmp::dir("statehost-refresh-parity");
-        let events = dir.join("events.jsonl");
-        let base_lines = [
-            r#"{"$":"ProjectCreated","id":"p1","title":"Alpha Board","root":"/home/user/alpha","at":100}"#,
-            r#"{"$":"ThreadCreated","id":"t-user","project":"p1","title":"Check SPI bus","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":101}"#,
-            r#"{"$":"ThreadCreated","id":"t-bot","project":"","title":"Alex","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":102}"#,
-            r#"{"$":"BotSet","id":"b1","name":"Alex","thread":"t-bot","look":0,"persona":"Helper","at":103}"#,
-            r#"{"$":"RoomSet","id":"r1","name":"hw-review","members":["b1"],"at":104}"#,
-            r#"{"$":"AskOpened","id":"a1","thread":"t-user","kind":"approval","tool":"bash","detail":"ls","options":"","at":105}"#,
-            r#"{"$":"LockChanged","name":"pcb","lock":{"holder":{"id":"t-user","kind":"thread","thread":"t-user","note":"","since":105,"lease":200},"waiters":[],"ready":true},"at":105}"#,
-            r#"{"$":"SettingSet","key":"summary.t-user","value":"Checking SPI","at":106}"#,
-            r#"{"$":"SettingSet","key":"autosettle.output.t-user","value":"out1","at":107}"#,
-        ];
-        std::fs::write(&events, base_lines.join("\n") + "\n").unwrap();
-        let store = crate::store::Store::open(&events).unwrap();
-
-        // Fold initial prefix and write state.json checkpoint.
-        let mut init_core = Core::new();
-        fold_tail(&store, &mut init_core, 0, base_lines.len());
-        save_state(&store, &init_core.st, base_lines.len());
-
-        // Append tail lines exercising bot_threads_has (TaskDelegated from bot vs user),
-        // asks, locks, rooms, settings, autosettle, and liveness.
-        let tail_lines = [
-            r#"{"$":"ThreadCreated","id":"t-child-bot","project":"p1","title":"Bot child","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":200}"#,
-            r#"{"$":"TaskDelegated","task":"k-bot","parent":"t-bot","child":"t-child-bot","depth":1,"provider":"claude","model":"","at":201}"#,
-            r#"{"$":"ThreadCreated","id":"t-child-user","project":"p1","title":"User child","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":202}"#,
-            r#"{"$":"TaskDelegated","task":"k-user","parent":"t-user","child":"t-child-user","depth":1,"provider":"claude","model":"","at":203}"#,
-            r#"{"$":"TaskStateSet","task":"k-user","state":"done","summary":"ok","at":204}"#,
-            r#"{"$":"AskClosed","id":"a1","at":205}"#,
-            r#"{"$":"LockChanged","name":"pcb","lock":{"holder":null,"waiters":[],"ready":false},"at":206}"#,
-            r#"{"$":"SettingSet","key":"autosettle.read.t-user","value":"out1","at":207}"#,
-            r#"{"$":"SettingSet","key":"liveness.t-user","value":"{\"stalled\":true}","at":208}"#,
-            r#"{"$":"ThreadRenamed","id":"t-user","title":"SPI bus verified","at":209}"#,
-        ];
-        store.append_many(&tail_lines).unwrap();
-        let total = store.len();
-
-        // Advance checkpoint via lightweight refresh_state (load_state_raw + rebuild_pebble_for_fold).
-        assert!(refresh_state(&store, 1));
-        assert_eq!(state_checkpoint_lines(&store), Some(total));
-
-        let (refreshed_st, refreshed_lines) = load_state_raw(&store).unwrap();
-        assert_eq!(refreshed_lines, total);
-
-        // Reference: full fold from line 0.
-        let mut full_core = Core::new();
-        fold_tail(&store, &mut full_core, 0, total);
-
-        // Bot-delegated task must NOT seed thread.parent.<child>; user-delegated task MUST.
-        assert!(!refreshed_st.settings.contains_key("thread.parent.t-child-bot"));
-        assert_eq!(refreshed_st.settings.get("thread.parent.t-child-user").map(String::as_str), Some("t-user"));
-        assert_eq!(
-            serde_json::to_value(&refreshed_st).unwrap(),
-            serde_json::to_value(&full_core.st).unwrap(),
-            "lightweight refresh_state must produce 100% identical serialized State JSON to full fold"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]

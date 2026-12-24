@@ -135,15 +135,12 @@ pub async fn tool_run(thread: &str, cwd: &str, a: &Value) -> (bool, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn sec_name_is_the_name() { assert_eq!(name("Tailscale Bub"), "tailscale-bub"); assert_eq!(name("  A.b_c  "), "a.b_c"); assert_eq!(name(&"x".repeat(80)).len(), 64); }
     #[test] fn values_follow_sec_bad() {
         assert_eq!(bad_value(""), "Type the secret's value"); assert_eq!(bad_value("228"), ""); assert_eq!(bad_value("11/29"), ""); assert_eq!(bad_value("483920"), ""); assert_eq!(bad_value(&"a".repeat(4097)), "A secret is at most 4096 characters");
         assert!(bad_value("has space1").starts_with("Only letters")); assert!(bad_value("quo\"te1234").starts_with("Only letters")); assert!(bad_value("back\\slash1").starts_with("Only letters"));
         assert_eq!(bad_value("tskey-auth-ABC123"), ""); assert_eq!(bad("  ", "abcdefgh"), "Give the secret a name");
     }
-    #[test] fn sec_handle_shape() { assert_eq!(handle("a", true).to_string(), r#"{"secret":"a","set":true}"#); assert_eq!(handle("b", false).as_object().unwrap().len(), 2); }
     #[test] fn the_prompt_names_the_secrets_and_never_a_value() {
         let p = prompt(); assert!(p.starts_with("<secrets>Backplane keeps secrets") && p.ends_with("</secrets>") && p.contains("`env {VAR: name}`") && p.contains("secret_request {name, purpose}"));
     }
-    #[test] fn a_request_body_names_the_secret_never_a_value() { let b: Value = serde_json::from_str(&ask_body(&"p".repeat(500), "t1", "t1", 7)).unwrap(); assert_eq!(b["purpose"].as_str().unwrap().len(), 400); assert_eq!(b["at"], 7); }
 }

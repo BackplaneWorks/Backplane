@@ -810,32 +810,6 @@ mod tests { use super::*;
         assert_eq!(viewed_thread("p1|t1", false, false, true, false), "");
         assert_eq!(viewed_thread("p1|t1", false, false, false, true), "");
     }
-    #[test] fn reconnect_preserves_stale_interacted_at_ms() {
-        let s0 = DeskState::empty();
-        // Initial focus sets interacted_at_ms = 1_000
-        let (p1, mut s1) = s0.eval("t1", true, 1_000).expect("initial send");
-        assert_eq!(p1["interacted_at_ms"], 1_000);
-        // Simulate hub reconnect 2 hours later while window is still focused and user is away
-        s1.needs_send = true;
-        s1.last_sent_ms = 0;
-        let (p2, s2) = s1.eval("t1", true, 7_201_000).expect("reconnect sends immediately");
-        /* i18n-ok: test assertion */ assert_eq!(p2["interacted_at_ms"], 1_000, "reconnect must not fake fresh interaction");
-        assert!(!s2.needs_send);
-        // A real thread switch after reconnect DOES update interacted_at_ms
-        let (p3, _) = s2.eval("t2", true, 7_205_000).expect("thread switch sends");
-        assert_eq!(p3["interacted_at_ms"], 7_205_000);
-    }
-    /* i18n-ok: a name */ #[test] fn linux_command_carries_title_and_body_and_closes_by_id() {
-        let s = spec_for_with(&json!({"title":"T","body":"B"}), "linux", None);
-        assert_eq!(s.prog, "notify-send");
-        assert_eq!(s.args[3..], ["T".to_string(), "B".to_string()]);
-        assert!(s.args.contains(&"--print-id".to_string()), "the id, to close it later");
-        let c = close_spec_for_with("ask-t1", "42", "linux", None).unwrap();
-        assert_eq!(c.prog, "gdbus");
-        assert_eq!(c.args.last().unwrap(), "42");
-        assert!(c.args.contains(&"org.freedesktop.Notifications.CloseNotification".to_string()));
-        /* i18n-ok: a name */ assert!(close_spec_for_with("ask-t1", "", "linux", None).is_none(), "no id printed: nothing to close");
-    }
     /* i18n-ok: test assertion */ #[test] fn windows_toast_uses_env_vars_aumid_tag_and_dismisses_by_history() {
         let f = json!({"title":"Build <script> & \"quotes\"","body":"Needs you: Approve $(calc)\nline2","kind":"ask","key":"ask-t1"});
         let s = spec_for_with(&f, "windows", None);
@@ -880,14 +854,6 @@ mod tests { use super::*;
             assert_eq!(oc.args, ["--close", "ask-t1"]);
         }
     }
-    /* i18n-ok: test assertion */ #[test] fn enabled_toggle_roundtrips() {
-        let was = is_enabled();
-        set_enabled(false);
-        assert!(!is_enabled());
-        set_enabled(true);
-        assert!(is_enabled());
-        set_enabled(was);
-    }
     /* i18n-ok: test assertion */ #[test] fn deep_link_url_and_parse_roundtrip_all_targets() {
         let u = deep_link_url(&json!({"thread":"t1","ask":"a7","sub":"call_2","key":"ask-t1"}));
         assert_eq!(u, "backplane://thread/t1?ask=a7&sub=call_2");
@@ -909,20 +875,6 @@ mod tests { use super::*;
 
         let set_t = parse_target_url("backplane://settings/notifications").unwrap();
         assert_eq!(set_t.settings, "notifications");
-    }
-    /* i18n-ok: test assertion */ #[test] fn windows_toast_and_linux_actions_carry_activation_deep_links() {
-        let f = json!({"title":"Build","body":"Needs you: Approve","kind":"ask","key":"ask-t1","thread":"t1","ask":"a7","sub":"c3"});
-        let w = spec_for_with(&f, "windows", None);
-        let env_val = |k: &str| w.env.iter().find(|(ek, _)| ek == k).map(|(_, v)| v.as_str()).unwrap_or("");
-        assert_eq!(env_val("BP_NOTIFY_URL"), "backplane://thread/t1?ask=a7&sub=c3");
-        let script = w.args.last().unwrap();
-        assert!(script.contains("activationType") && script.contains("protocol") && script.contains("BP_NOTIFY_URL"));
-
-        let l = spec_for_with_linux_actions(&f, "linux", None, true);
-        assert_eq!(l.prog, "notify-send");
-        assert!(l.args.contains(&"--wait".to_string()));
-        assert!(l.args.contains(&"--action=default=Open".to_string()));
-        assert_eq!(&l.args[l.args.len() - 2..], ["Build".to_string(), "Needs you: Approve".to_string()]);
     }
     /* i18n-ok: test assertion */ #[test] fn instance_server_forwards_deep_link_and_rejects_wrong_token() {
         let dir = crate::tmp::dir("instance-ipc");

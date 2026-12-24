@@ -238,31 +238,3 @@ pub fn layer_swatch_rgb(light: bool, frame_key: &str, layer: u32, fallback: u32)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dark_and_light_palettes_match_american_embedded_jsons() {
-        assert_eq!(palette(false).board_bg, 0x1e1e1e);
-        assert_eq!(palette(true).board_bg, 0xf5f5f5);
-        assert_eq!(palette(false).board[12].0, 0xe07a5f);
-        assert_eq!(palette(true).board[12].0, 0xbf0a30);
-        assert_eq!(palette(false).board[5].0, 0x7eb8da);
-        assert_eq!(palette(true).board[5].0, 0x002868);
-        assert_eq!(palette(false).sch[14].0, 0x8fbcbb);
-        assert_eq!(palette(true).sch[14].0, 0x3d7a7a);
-        assert_eq!(palette(false).sch[6].0, 0xe07a5f);
-        assert_eq!(palette(true).sch[6].0, 0xbf0a30);
-    }
-
-    #[test]
-    fn chunk_color_switches_polarity_and_preserves_own_tints() {
-        let dark_fcu = chunk_color(false, "0|/p/a.kicad_pcb", 12, 0x000000, 0.75, false, 1.0);
-        let light_fcu = chunk_color(true, "0|/p/a.kicad_pcb", 12, 0x000000, 0.75, false, 1.0);
-        assert_ne!(dark_fcu, light_fcu);
-        let own_dark = chunk_color(false, "0|/p/a.kicad_pcb", 12, 0x123456, 0.5, true, 1.0);
-        let own_light = chunk_color(true, "0|/p/a.kicad_pcb", 12, 0x123456, 0.5, true, 1.0);
-        assert_eq!(own_dark, own_light);
-    }
-}

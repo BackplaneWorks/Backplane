@@ -30,6 +30,18 @@ pub trait Inbox: Send + Sync {
     fn defer<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { self.note(thread, id, text) }
     /// a thread as a swarm sees it: None when there is no such thread
     fn info<'a>(&'a self, _thread: &'a str) -> Fut<'a, Option<super::swarm::ThreadInfo>> { Box::pin(async { None }) }
+    /// Batch lookup of multiple local threads in one lock acquisition.
+    fn info_many<'a>(&'a self, threads: &'a [String]) -> Fut<'a, std::collections::HashMap<String, super::swarm::ThreadInfo>> {
+        Box::pin(async move {
+            let mut out = std::collections::HashMap::with_capacity(threads.len());
+            for th in threads {
+                if let Some(info) = self.info(th).await {
+                    out.insert(th.clone(), info);
+                }
+            }
+            out
+        })
+    }
     /// thread_launch as `by` ("" for the person): the new thread's id
     fn launch<'a>(&'a self, _by: &'a str, _args: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async { Err(json!({"error":"no threads here"})) }) }
     /// a claim's locks: one per file (a KiCad document's own design lock, else `file-<hash>`), taken as `thread`: (lock, file, held, holder)
@@ -71,6 +83,38 @@ impl Inbox for Arc<Agents> {
         let wakes = crate::statehost::with_state_of(&self.hub, |st| st.settings.get(&format!("wakes.by.{thread}")).map_or(0, |v| v.split('\n').filter(|l| !l.is_empty()).count())).unwrap_or(0);
         let busy = (w.work(thread).0 + wakes) as u64;
         Some(super::swarm::ThreadInfo { busy, provider: t.provider.clone(), model: t.model.clone(), title: t.title.clone(), turn: t.turn.clone(), asking: asks, gone: t.archived || t.deleted, project: t.project.clone(), root: w.roots.get(&t.project).cloned().unwrap_or_default(), why: t.why.clone() })
+    }) }
+    fn info_many<'a>(&'a self, threads: &'a [String]) -> Fut<'a, std::collections::HashMap<String, super::swarm::ThreadInfo>> { Box::pin(async move {
+        if threads.is_empty() { return std::collections::HashMap::new() }
+        // Read wakes for all requested threads in ONE state.read before taking agents.world.
+        let wakes_map: std::collections::HashMap<String, usize> = crate::statehost::with_state_of(&self.hub, |st| {
+            threads.iter().filter_map(|th| {
+                let n = st.settings.get(&format!("wakes.by.{th}")).map_or(0, |v| v.split('\n').filter(|l| !l.is_empty()).count());
+                (n > 0).then(|| (th.clone(), n))
+            }).collect()
+        }).unwrap_or_default();
+        let w = self.world().await;
+        let asking_threads: std::collections::HashSet<&str> = w.asks.values().map(|a| a.thread.as_str()).collect();
+        let mut out = std::collections::HashMap::with_capacity(threads.len());
+        for th in threads {
+            let Some(t) = w.threads.get(th.as_str()) else { continue };
+            let asks = asking_threads.contains(th.as_str());
+            let wakes = wakes_map.get(th.as_str()).copied().unwrap_or(0);
+            let busy = (w.work(th).0 + wakes) as u64;
+            out.insert(th.clone(), super::swarm::ThreadInfo {
+                busy,
+                provider: t.provider.clone(),
+                model: t.model.clone(),
+                title: t.title.clone(),
+                turn: t.turn.clone(),
+                asking: asks,
+                gone: t.archived || t.deleted,
+                project: t.project.clone(),
+                root: w.roots.get(&t.project).cloned().unwrap_or_default(),
+                why: t.why.clone(),
+            });
+        }
+        out
     }) }
     fn launch<'a>(&'a self, by: &'a str, args: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move {
         let (ok, r) = self.tool_launch(by, &args).await;
@@ -122,7 +166,9 @@ pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, pub(super) xs: super::xswarm
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
     pub(crate) view_meta_cache: std::sync::Mutex<Option<super::api::ViewMetaCached>>,
     pub(super) room_news_cache: std::sync::Mutex<super::tools::NewsCache>,
-    pub(super) context_cache: std::sync::Mutex<super::mail::tools::ContextCache>,
+    pub(super) context_cache: Arc<std::sync::Mutex<super::mail::tools::ContextCache>>,
+    pub(super) told_cache: Arc<std::sync::Mutex<super::ledger::PrefixCache<super::ledger::Told>>>,
+    pub(super) board_cache: Arc<std::sync::Mutex<super::ledger::PrefixCache<super::ledger::Item>>>,
     /// each project's goal as its `.backplane/intent.md` last gave it (the uberbot's project index)
     pub(crate) intents: Arc<super::projindex::Intents>,
     #[cfg(test)] pub(crate) quiet: super::mail::run::Quiet,
@@ -229,6 +275,7 @@ impl Bots {
         super::ubsync::start(&hub);
         agents.add_tools(Arc::new(super::tools::BotToolSet(b.clone()))); // the bots' own MCP tools join Backplane's in a bot's thread
         agents.add_tools(Arc::new(super::focus_tools::FocusTools(Arc::downgrade(&b)))); // Executive Focus tools (Uberbot only, opt-in)
+        agents.add_tools(Arc::new(crate::push::widgets::Tools(Arc::downgrade(&hub)))); // the person's phone widgets, in every thread
         agents.add_tools(Arc::new(super::mail::tools::MailTools(b.clone()))); // the mailroom's, listed by what the thread is
         agents.set_mailroom(Arc::new(super::mail::funnel::Room(Arc::downgrade(&b))));
         // the memory tree (bots/recall): every bot's thread runs with infinite context unless its Settings turn it off; the compactor writes the lines in the background
@@ -249,7 +296,7 @@ impl Bots {
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), context_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), context_cache: Default::default(), told_cache: Default::default(), board_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         super::projindex::register_hub(&hub, &b);
         { let mut g = b.world.write().await; g.ensure_recall_threads_seeded(); b.refresh_threads(&g, super::world::DIRTY_ALL); }
         { let me = b.clone(); crate::ckpt::register(move |store| {

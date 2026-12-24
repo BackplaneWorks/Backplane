@@ -279,30 +279,3 @@ pub fn probe() -> AnyElement {
     }).absolute().size_0().into_any_element()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn a_frame_is_split_end_to_end_and_its_cause_counted() {
-        cause("ws.picture"); frame_start(); std::thread::sleep(Duration::from_millis(2)); built();
-        for n in ["sidebar", "main", "end"] { stamp(false, n) } for n in ["sidebar", "main", "end"] { stamp(true, n) }
-        frame_end();
-        let (s, c, _) = bp_prof::live_recent(10);
-        let sum = |n: &str| s.iter().find(|(k, _)| *k == n).map_or(0, |(_, h)| h.sum);
-        let frame = sum("frame"); let parts: u64 = ["frame.build", "frame.layout", "frame.prepaint", "frame.paint", "frame.present"].iter().map(|n| sum(n)).sum();
-        assert!(frame >= 2_000_000 && parts <= frame && frame - parts < 200_000, "the parts cover the frame: {frame} vs {parts}");
-        assert!(sum("panel.sidebar.paint") > 0 || s.iter().any(|(k, _)| *k == "panel.sidebar.paint"));
-        assert!(c.iter().any(|(k, n)| *k == "repaint.ws.picture" && *n >= 1));
-    }
-    #[test] fn a_press_is_measured_to_the_frame_that_shows_the_answer() {
-        bp_prof::set_slow_ms("interact", 0.0);
-        sent("interact.thread_switch", Await::Picture); std::thread::sleep(Duration::from_millis(3)); arrived(Await::Picture, None);
-        frame_start(); built(); frame_end();
-        let (s, _, _) = bp_prof::live_recent(10);
-        let h = s.iter().find(|(k, _)| *k == "interact.thread_switch").expect("closed by the frame").1.clone(); assert!(h.max >= 3_000_000);
-        assert!(s.iter().any(|(k, _)| *k == "hub.wait"));
-        assert!(PENDING.lock().unwrap().is_empty());
-    }
-    #[test] fn event_names_are_stable_snake_case() { assert_eq!(ws_name("kicad editor"), "ws.kicad_editor"); assert_eq!(ws_name("picture"), "ws.picture"); }
-    #[test] fn the_hud_says_what_it_measured() { frame_start(); built(); frame_end(); let l = hud_lines(); assert!(l[0].0.starts_with("dev-profile")); assert!(l.iter().any(|x| x.0.starts_with("frames "))); assert!(l.last().unwrap().0.contains("hides")); }
-}

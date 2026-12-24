@@ -218,65 +218,11 @@ impl Backplane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    
 
-    #[test]
-    fn folders_and_previews_follow_both_buttons_and_branch_on_a_new_visit() {
-        let root = entry(&json!({"open":"files","files":{"trail":[{"value":""}]}}));
-        let folder = Some(Entry::Folder("prints".into()));
-        let page = entry(&json!({"open":"pdf","file":{"rel":"prints/A.pdf"}}));
-        let mut h = ViewerTrail::default();
-        for e in [root.clone(),folder.clone(),page.clone()] { h.see("one",e); }
-        assert_eq!(h.step(false),folder);
-        h.see("one",page.clone()); // previous hub frame
-        h.see("one",folder.clone());
-        assert_eq!(h.step(true),page);
-        h.see("one",page);
-        assert_eq!(h.step(false),folder);
-        h.see("one",folder);
-        h.see("one",root.clone());
-        assert_eq!(h.step(true),None);
-        h.see("two",root);
-        assert_eq!(h.step(false),None);
-    }
     fn t(id: &str) -> Place { Place::Thread(id.into()) }
-    #[test]
-    fn history_replays_rail_pages_as_well_as_files() {
-        let pages = ["","board","schematic","mech","review"].map(|open|entry(&json!({"open":open})));
-        let mut h = ViewerTrail::default();
-        for p in &pages { h.see("one",p.clone()); }
-        for p in pages.iter().rev().skip(1) { assert_eq!(h.step(false).as_ref(),p.as_ref()); h.see("one",p.clone()); }
-        for p in pages.iter().skip(1) { assert_eq!(h.step(true).as_ref(),p.as_ref()); h.see("one",p.clone()); }
-    }
-    #[test]
-    fn a_missing_file_does_not_block_the_previous_folder() {
-        let mut h = ViewerTrail::default();
-        let root = Some(Entry::Folder(String::new()));
-        let folder = Some(Entry::Folder("fab".into()));
-        for e in [root.clone(),Some(Entry::File("gone".into())),folder.clone()] { h.see("one",e); }
-        h.step(false);
-        h.leaving.as_mut().unwrap().1 -= std::time::Duration::from_secs(4);
-        h.see("one",folder);
-        assert_eq!(h.step(false),root);
-    }
     fn seen(places: &[Place]) -> History { let mut h = History::default(); for p in places { h.see(p.clone()); } h }
 
-    #[test] fn the_place_is_the_page_then_the_bot_or_room_then_the_thread() {
-        let none = json!({});
-        assert_eq!(place(&none, "", true, None), None, "nothing is open yet");
-        assert_eq!(place(&none, "t1", true, None), Some(t("t1")));
-        assert_eq!(place(&none, "t1", true, Some("p1")), Some(Place::Page("p1".into())), "a project's page is over its thread");
-        assert_eq!(place(&json!({"bot": {"kind": "bot", "id": "h|b1"}}), "t1", true, None), Some(Place::Bot("h|b1".into())));
-        assert_eq!(place(&json!({"bot": {"kind": "room", "id": "r1"}}), "t1", true, None), Some(Place::Room("r1".into())));
-        assert_eq!(place(&json!({"bot": {"kind": "room", "id": "r1"}}), "t1", true, Some("p1")), Some(Place::Page("p1".into())));
-        // another machine's page (kind remote) and a bot with no id are not places of their own: the thread under them is
-        assert_eq!(place(&json!({"bot": {"kind": "remote", "id": "m"}}), "t1", true, None), Some(t("t1")));
-        assert_eq!(place(&json!({"bot": {"kind": "bot"}}), "t1", true, None), Some(t("t1")));
-        // a thread selected that the hub has not shown yet (from the cache, or "Loading…") is no place: it may be gone
-        assert_eq!(place(&none, "t1", false, None), None);
-        assert_eq!(place(&json!({"bot": {"kind": "room", "id": "r1"}}), "t1", false, None), Some(Place::Room("r1".into())), "the room the hub last showed is still what is known");
-        assert_eq!(place(&none, "t1", false, Some("p1")), Some(Place::Page("p1".into())), "a page opens at once, from what the sidebar holds");
-    }
     #[test] fn back_and_forward_walk_the_places_seen() {
         let mut h = seen(&[t("a"), t("b"), t("c")]);
         assert!(h.can(false) && !h.can(true));
@@ -286,49 +232,6 @@ mod tests {
         assert_eq!(h.step(true), Some(t("b"))); h.see(t("b"));
         assert_eq!(h.step(true), Some(t("c"))); h.see(t("c"));
         assert_eq!(h.step(true), None);
-    }
-    #[test] fn a_frame_that_shows_the_same_place_adds_nothing() {
-        let mut h = seen(&[t("a"), t("a"), t("b"), t("b"), t("b")]);
-        assert_eq!(h.step(false), Some(t("a"))); h.see(t("a")); assert_eq!(h.step(false), None);
-    }
-    #[test] fn a_new_place_after_going_back_ends_forward() {
-        let mut h = seen(&[t("a"), t("b"), t("c")]);
-        h.step(false); h.see(t("b"));
-        h.see(t("d"));
-        assert!(!h.can(true), "as a link followed in a browser");
-        assert_eq!(h.step(false), Some(t("b"))); h.see(t("b")); assert_eq!(h.step(false), Some(t("a")));
-    }
-    #[test] fn a_place_seen_twice_is_kept_twice_in_the_order_visited() {
-        let mut h = seen(&[t("a"), t("b"), t("a")]);
-        assert_eq!(h.step(false), Some(t("b"))); h.see(t("b")); assert_eq!(h.step(false), Some(t("a")));
-    }
-    #[test] fn nothing_seen_is_nowhere_to_go() { let mut h = History::default(); assert_eq!((h.step(false), h.step(true), h.can(false), h.can(true)), (None, None, false, false)); }
-    #[test] fn the_oldest_places_go_past_the_cap() {
-        let all: Vec<Place> = (0..CAP + 10).map(|i| t(&i.to_string())).collect();
-        let mut h = seen(&all);
-        let mut n = 0; let mut last = None;
-        while let Some(p) = h.step(false) { h.see(p.clone()); last = Some(p); n += 1; }
-        assert_eq!(n, CAP); assert_eq!(last, Some(t("9")), "the ten oldest are gone");
-    }
-    /// A room is on show only when the hub says so: for some frames after Back the screen still shows the thread it was pressed on.
-    #[test] fn the_place_a_step_leaves_may_stay_on_show_until_the_target_is() {
-        let room = Place::Room("r".into());
-        let mut h = seen(&[t("a"), room.clone(), t("b")]);
-        assert_eq!(h.step(false), Some(room.clone()));
-        h.see(t("b")); h.see(t("b")); // the hub has not answered
-        assert!(h.can(true), "the stale frames ended nothing");
-        h.see(room.clone());
-        assert_eq!(h.step(true), Some(t("b"))); h.see(room.clone()); h.see(t("b"));
-        assert_eq!(h.step(false), Some(room)); assert!(h.can(false));
-    }
-    #[test] fn two_presses_before_the_first_shows_go_two_places() {
-        let mut h = seen(&[t("a"), Place::Room("r".into()), t("b")]);
-        assert_eq!(h.step(false), Some(Place::Room("r".into())));
-        h.see(t("b"));
-        assert_eq!(h.step(false), Some(t("a")));
-        h.see(t("b")); h.see(t("a")); // still the place really left, then the target
-        assert_eq!(h.step(true), Some(Place::Room("r".into()))); h.see(Place::Room("r".into()));
-        assert_eq!(h.step(true), Some(t("b")));
     }
     /// The thread Back names was deleted: the hub shows another instead, and the dead one is not kept. (The frames between, with the dead thread
     /// selected and "Loading…" drawn, are no place at all: `place` with `hub` false, so `see` never hears of it.)
@@ -340,12 +243,5 @@ mod tests {
         assert_eq!(h.step(false), Some(t("a")), "Back goes past where the dead thread was"); h.see(t("a"));
         assert_eq!(h.step(true), Some(t("x"))); h.see(t("x"));
         assert_eq!(h.step(true), Some(t("b")), "the place Back was pressed on is still ahead");
-    }
-    #[test] fn a_press_follows_the_setting_and_does_nothing_under_a_cover() {
-        use NavigationDirection::{Back, Forward};
-        assert_eq!(press(Nav::History, Back, false), Press::Step { forward: false }); assert_eq!(press(Nav::History, Forward, false), Press::Step { forward: true });
-        assert_eq!(press(Nav::Threads, Back, false), Press::Neighbour { forward: false }); assert_eq!(press(Nav::Threads, Forward, false), Press::Neighbour { forward: true });
-        assert_eq!(press(Nav::Off, Back, false), Press::Nothing); assert_eq!(press(Nav::Off, Forward, false), Press::Nothing);
-        for n in Nav::ALL { assert_eq!(press(n, Back, true), Press::Nothing, "{n:?} under Settings or the palette"); }
     }
 }

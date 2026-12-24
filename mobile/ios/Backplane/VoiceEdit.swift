@@ -1,5 +1,5 @@
 // Dictation's draft edits as the hub sends them (docs/PHONE-DATA.md, "Dictation"). Pure: Foundation only, so
-// scripts/mobile/ios-voice-edit-test.sh compiles it alone and checks it against test/fixtures/voice-edits.json.
+// scripts/mobile/ios-unit-tests.sh compiles it alone and checks it against test/fixtures/voice-edits.json.
 import Foundation
 
 /// The hub's edit and the typing rule, in characters (Unicode scalars, as the hub counts). Pure; the same vectors as the hub's place.rs.

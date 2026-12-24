@@ -1,5 +1,5 @@
 {
-  "_": "The phones' list of paired hubs and the addresses an invitation is tried at. Android's HubListTest and iOS's Tests/HubListTests.swift (scripts/mobile/ios-hub-list-test.sh) read this table. A hub's key is its host:port; the first link is the hub in use.",
+  "_": "The phones' list of paired hubs and the addresses an invitation is tried at. Android's HubListTest and iOS's Tests/HubListTests.swift (scripts/mobile/ios-unit-tests.sh) read this table. A hub's key is its host:port; the first link is the hub in use.",
   "adopt": [
     {"name": "the first hub", "links": [], "link": "http://a:1/#token=0123456789abcdef0123456789abcdef", "want": ["http://a:1/#token=0123456789abcdef0123456789abcdef"]},
     {"name": "a second hub goes first and keeps the first", "links": ["http://a:1/#token=0123456789abcdef0123456789abcdef"], "link": "https://b.ts.net:8451/#token=0123456789abcdef0123456789abcdef", "want": ["https://b.ts.net:8451/#token=0123456789abcdef0123456789abcdef", "http://a:1/#token=0123456789abcdef0123456789abcdef"]},

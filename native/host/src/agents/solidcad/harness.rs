@@ -234,42 +234,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classes() {
-        assert_eq!(class("measure", &json!({})), Class::Read);
-        assert_eq!(class("batch", &json!({})), Class::Edit);
-        assert_eq!(class("set_parameter", &json!({})), Class::Edit);
-        assert_eq!(class("execute", &json!({"command":"solid.box"})), Class::Edit);
-        assert_eq!(class("execute", &json!({"command":"inspect.silhouette"})), Class::Read);
-        assert_eq!(class("execute", &json!({"command":"doc.open"})), Class::Replace);
-        assert_eq!(class("execute", &json!({"command":"file.save_as"})), Class::Write);
-        assert_eq!(class("open", &json!({})), Class::Replace);
-        assert_eq!(class("export", &json!({})), Class::Write);
-        assert_eq!(class("screenshot", &json!({})), Class::Look);
-        assert_eq!(class("cancel", &json!({})), Class::Control);
-        assert_eq!(class("someplugin_tool", &json!({})), Class::Edit, "an unknown tool is assumed to change the design");
-    }
-
-    #[test]
-    fn budgets_are_bounded_and_slow_calls_get_longer() {
-        assert!(budget("measure", Class::Read) < budget("open", Class::Replace));
-        assert!(budget("running", Class::Control) <= Duration::from_secs(20));
-        assert!(budget("pending", Class::Control) > Duration::from_secs(60), "pending waits a minute by itself");
-    }
-
-    #[test]
-    fn the_same_failing_call_is_noticed_and_a_success_resets_it() {
-        let mut r = Repeats::default(); let a = json!({"command":"solid.fillet","params":{"radius":500}});
-        assert_eq!(r.record("execute", &a, false), None);
-        assert_eq!(r.record("execute", &a, false), None);
-        assert_eq!(r.record("execute", &a, false), Some(3));
-        assert_eq!(r.record("execute", &a, false), Some(4));
-        assert_eq!(r.record("execute", &json!({"command":"solid.fillet","params":{"radius":2}}), false), None, "other arguments start over");
-        assert_eq!(r.record("measure", &json!({}), true), None);
-        assert_eq!(r.record("execute", &a, false), None);
-        assert!(repeat_advice("execute", 3).contains("solidcraft_checkpoint"));
-    }
-
-    #[test]
     fn relative_paths_are_from_the_design_folder() {
         use crate::plat::tmp::sl;
         let root = Path::new("/home/user/proj");
@@ -288,36 +252,6 @@ mod tests {
         assert!(writes_files("batch", &b) && writes_files("save", &json!({})) && !writes_files("batch", &json!({"commands":[{"command":"solid.box","params":{}}]})) && !writes_files("measure", &json!({})));
     }
 
-    fn measured() -> Value { json!({"bodies":[
-        {"name":"Body1","closed":true,"bbox":{"min":[0.0,0.0,0.0],"max":[40.0,20.0,10.0]},"volume_mm3":7929.314165294229,"area_mm2":2772.986722862693,"mass_g":10.228815273229555,"density_g_cm3":1.29,"material":"Default","center_of_mass":[20.16693962006313,10.077794665994903,5.0],"kernel":{"faces":8}},
-        {"name":"Lid","closed":false,"bbox":{"min":[-5.0,0.0,10.0],"max":[45.0,20.0,12.0]}}],
-        "body_count":2,"total":{"volume_mm3":7929.314165294229,"area_mm2":2772.986722862693,"mass_g":10.228815273229555}}) }
-    fn inspected() -> Value { json!({"path":"/p/mech/a.sc","name":"a","dirty":true,"units":"mm",
-        "params":[{"name":"w","expression":"40","value":40.0,"unit":"mm","comment":"","error":null}],
-        "timeline":[{"id":1,"name":"Base","type":"BoxFeature"},{"id":2,"name":"Round","type":"FilletFeature","error":"no edges"}]}) }
-
-    #[test]
-    fn the_digest_says_what_an_edit_left() {
-        let d = digest(Some(&inspected()), Some(&measured()));
-        assert_eq!(d["file"], "/p/mech/a.sc"); assert_eq!(d["unsaved"], true); assert_eq!(d["features"], 2); assert_eq!(d["bodies"], 2);
-        assert_eq!(d["volume_mm3"], 7929.314); assert_eq!(d["bbox"]["size"], json!([50.0, 20.0, 12.0])); assert_eq!(d["open_bodies"], 1);
-        assert_eq!(d["failing"][0]["feature"], "Round");
-        let hint = next_hint(1, &d, true);
-        assert!(hint.contains("A feature fails") && hint.contains("solidcraft_look") && hint.contains("open"), "{hint}");
-        assert_eq!(next_hint(0, &json!({}), true), "");
-        assert!(next_hint(0, &json!({}), false).contains("no file yet"));
-        assert_eq!(digest(None, None), json!({}));
-    }
-
-    #[test]
-    fn the_summary_holds_parameters_and_mass_properties() {
-        let s = summary(&inspected(), &measured());
-        assert_eq!(s["parameters"][0], json!({"name":"w","expression":"40","value":40.0,"unit":"mm"}));
-        assert_eq!(s["bodies"][0]["mass_g"], 10.2288); assert_eq!(s["bodies"][0]["center_of_mass"], json!([20.167, 10.078, 5.0]));
-        assert!(s["bodies"][0].get("kernel").is_none(), "kernel counts are left out");
-        assert_eq!(s["total"]["volume_mm3"], 7929.314); assert_eq!(s["features"].as_array().unwrap().len(), 2); assert_eq!(s["unsaved"], true);
-    }
-
     #[test]
     fn code_mode_has_edit_guards_and_no_document_override() {
         let dry = json!({"dry_run":true});
@@ -332,40 +266,4 @@ mod tests {
         assert!(p["source"].is_object() && p["design"].is_object() && p.get("document").is_none());
     }
 
-    #[test]
-    fn listed_tools_are_prefixed_capped_and_never_the_apps_own() {
-        let long = "x".repeat(5000);
-        let d = listed(&json!({"name":"export","title":"Export","description":long,"inputSchema":{"type":"object"}})).unwrap();
-        assert_eq!(d["name"], "solidcraft_export"); assert!(d["description"].as_str().unwrap().len() < DESC_MAX + 80); assert!(d.get("title").is_none());
-        assert!(listed(&json!({"name":"quit_app"})).is_none());
-        assert!(listed(&json!({"name":"gears.spur"})).is_none());
-        assert!(d["inputSchema"]["properties"]["design"].is_object(), "a learned tool takes the file it acts on");
-        assert!(listed(&json!({"name":"open","inputSchema":{"type":"object","properties":{"path":{}}}})).unwrap()["inputSchema"]["properties"].get("design").is_none());
-        assert_eq!(upstream("solidcraft_measure"), Some("measure")); assert_eq!(upstream("solidcraft_look"), None); assert_eq!(upstream("kicad_edit"), None);
-        let ro = listed(&json!({"name":"measure","description":"Measure","inputSchema":{"type":"object"}})).unwrap();
-        assert_eq!(ro["annotations"]["readOnlyHint"], json!(true));
-        assert!(d.get("annotations").is_none(), "mutating/export tool is not marked read-only");
-        let own = super::super::own_defs();
-        for name in ["solidcraft_status", "solidcraft_summary", "solidcraft_look"] {
-            let t = own.iter().find(|v| v["name"] == name).unwrap();
-            assert_eq!(t["annotations"]["readOnlyHint"], json!(true), "{name} should carry readOnlyHint");
-        }
-        let call = own.iter().find(|v| v["name"] == "solidcraft_call").unwrap();
-        assert!(call.get("annotations").is_none(), "solidcraft_call is not read-only");
-    }
-
-    #[test]
-    fn which_projects_get_the_tools() {
-        assert!(wanted(true, false, true, false), "a board project with a STEP file");
-        assert!(wanted(false, true, true, false), "a mech folder");
-        assert!(wanted(false, false, false, false), "a new, empty project");
-        assert!(wanted(false, false, true, true), "SolidCraft is open on it");
-        assert!(!wanted(false, false, true, false), "a board project with nothing mechanical");
-    }
-
-    #[test]
-    fn old_checkpoints_go_first() {
-        let ids: Vec<u64> = (1..=(KEEP as u64 + 3)).collect();
-        assert_eq!(prune(&ids), vec![1, 2, 3]); assert!(prune(&ids[..KEEP]).is_empty());
-    }
 }

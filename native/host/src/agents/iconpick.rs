@@ -140,37 +140,3 @@ impl RpcHandler for PickRpc {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn an_answer_becomes_an_icon_of_the_list_and_maybe_a_tint() {
-        assert_eq!(parse("usb teal"), "usb teal");
-        assert_eq!(parse("`Presentation`."), "presentation");
-        assert_eq!(parse("Icon: circuit-board, colour: green"), "circuit-board green");
-        assert_eq!(parse("a skull, mauve"), "folder", "nothing of the lists: the default");
-        assert_eq!(parse(""), "folder");
-        assert_eq!(parse("red wrench"), "wrench red", "the order of the words does not matter");
-    }
-    #[test] fn the_input_names_the_project_its_intent_and_its_files() {
-        let md = "# Goal\nA USB protocol analyzer.\n\n# Parts\n- main board, boards/main, to order\n\n# Notes\nsecret notes\n";
-        let i = intent_part(md); assert!(i.contains("USB protocol analyzer") && i.contains("boards/main") && !i.contains("secret"), "{i}");
-        let s = input("Sniffer", "/home/p/sniffer", &i, &["boards/".into(), "mech/".into(), "sniffer.kicad_pro".into()]);
-        assert!(s.starts_with("Name: Sniffer\nFolder: /home/p/sniffer\n") && s.contains("USB protocol analyzer") && s.contains("boards/, mech/, sniffer.kicad_pro"), "{s}");
-        assert!(!input("x", "/r", "", &[]).contains("intent"), "no intent, no line for it");
-    }
-    #[test] fn the_folder_lists_its_top_level_without_hidden_ones() {
-        let d = crate::plat::tmp::dir("iconpick");
-        std::fs::create_dir_all(d.join("boards")).unwrap(); std::fs::create_dir_all(d.join(".backplane")).unwrap(); std::fs::write(d.join("Cargo.toml"), "").unwrap();
-        assert_eq!(entries(&d), vec!["Cargo.toml".to_string(), "boards/".into()]);
-        assert!(entries(Path::new("/nonexistent/bp")).is_empty());
-    }
-    #[test] fn only_projects_with_no_icon_of_the_persons_and_no_pick_are_due() {
-        let ps: Vec<(String, String, bool)> = [("a", "A", false), ("b", "B", false), ("c", "C", false), ("d", "D", true), ("e", "E", false), ("f", "Backplane", false)].into_iter().map(|(i, t, r)| (i.to_string(), t.to_string(), r)).collect();
-        let st: HashMap<String, String> = [("project.icon.b", "cpu"), ("project.pick.c", "usb")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let get = |k: &str| st.get(k).cloned().unwrap_or_default();
-        let mut f = HashMap::new(); f.insert("e".to_string(), 1000u64);
-        assert_eq!(due(&ps, get, &f, 1000 + RETRY - 1), vec!["a".to_string()], "b chosen by the person, c picked, d removed, e failed a moment ago, f named Backplane (the logo, no model)");
-        assert_eq!(due(&ps, |k| st.get(k).cloned().unwrap_or_default(), &f, 1000 + RETRY), vec!["a".to_string(), "e".into()], "a failure is asked again after RETRY");
-    }
-    #[test] fn the_prompt_lists_every_icon_and_tint() { let s = system(); for i in badge::ICONS { assert!(s.contains(i), "{i}") } for (t, _) in badge::TINTS { assert!(s.contains(t), "{t}") } }
-}

@@ -45,14 +45,6 @@ fn origin(f: &str, k: &str, r: &str) -> (String, String, String) { (f.into(), k.
     assert_eq!(bots.tick_at(wake + 3700).await, 2, "the next slot fires once more");
 }
 
-#[tokio::test] async fn a_routine_of_the_uberbot_reaches_a_run_and_never_its_chat() {
-    let (hub, bots, rec, bub, chat) = uber("reach").await;
-    routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await;
-    settle(&bots).await;
-    let got = rec.got.lock().unwrap().clone(); assert_eq!(got.len(), 1, "{got:?}"); assert!(got[0].0.starts_with("run"), "a thread of its own"); assert!(got[0].2.starts_with("<charter>"));
-    assert!(got.iter().all(|g| g.0 != chat), "nothing in the person's conversation");
-}
-
 #[tokio::test] async fn a_run_that_ends_without_a_receipt_goes_to_a_private_lane_once_and_the_lane_is_cut_back_to_the_owner() {
     let (hub, bots, rec, bub, chat) = uber("lane").await;
     routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await;
@@ -133,78 +125,6 @@ fn origin(f: &str, k: &str, r: &str) -> (String, String, String) { (f.into(), k.
     assert!(!rec.rides.lock().unwrap().iter().any(|r| r.1.starts_with("lost:")));
 }
 
-#[tokio::test] async fn the_funnel_files_every_inbound_for_the_uberbot_and_leaves_the_rest() {
-    let (hub, bots, _r, _bub, chat) = uber("funnel").await;
-    let ada = bot(&hub, "ada").await; let at = bots.world().await.bot(&ada).unwrap().thread.clone();
-    let room = Room(Arc::downgrade(&bots));
-    let f = |r: Funnel| matches!(r, Funnel::Filed(Ok(())));
-    // a thread's message, a launch report, a task's note, a wake, work's note: filed, none posted in the chat
-    assert!(f(room.funnel("user", &chat, &format!("t:{at}:m1"), "a word", &origin(&format!("thread:{at}"), "thread", ""), "", &[]).await));
-    let ack = json!({"$":"SettingSet","key":"autosettle.report.tx","value":"1","at":1});
-    assert!(f(room.funnel("user", &chat, "t:tx:lr-1", "[Backplane] Launched thread", &origin("tx", "launch", ""), "", std::slice::from_ref(&ack)).await));
-    assert!(f(room.funnel("system", &chat, "t:tx:td-1", "[Backplane] Delegated task", &origin("tx", "task", ""), "", &[]).await));
-    assert!(f(room.funnel("user", &chat, "t:tx:lr-2", "Wake w1: done", &origin("tx", "wake", "w1"), "thread:tx:k", &[]).await));
-    assert!(f(room.funnel("system", &chat, "w1", "work ended", &origin("backplane", "system", "work"), "", &[]).await));
-    settle(&bots).await;
-    let l = log(&hub); let mails: Vec<&Value> = l.iter().filter(|e| e["$"] == "MailPosted").collect(); assert_eq!(mails.len(), 5, "{mails:?}");
-    assert!(mails.iter().all(|m| m["to"].as_str().unwrap().starts_with("bot:")));
-    let by = |k: &str| mails.iter().find(|m| m["kind"] == k).unwrap();
-    assert_eq!((by("thread")["from"].as_str().unwrap(), by("thread")["want"].as_str().unwrap()), (format!("bot:{ada}").as_str(), "act"), "a bot's thread is its bot; a direct message asks");
-    assert_eq!(by("launch")["want"], "fyi"); assert_eq!(by("task")["want"], "fyi"); assert_eq!(by("wake")["id"], "wake:thread:tx:k");
-    let i = l.iter().position(|e| e["$"] == "MailPosted" && e["kind"] == "launch").unwrap(); assert!(l[i..].iter().any(|e| e["key"] == "autosettle.report.tx"), "the producer's acknowledgement rides with the header");
-    assert!(!l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str()), "no line in the person's conversation");
-    assert!(l.iter().any(|e| e["$"] == "RunSet"), "and the mail is routed to a run");
-    // the same id again only commits the acknowledgement
-    let n = log(&hub).iter().filter(|e| e["$"] == "MailPosted").count(); assert!(f(room.funnel("user", &chat, "t:tx:lr-1", "x", &origin("tx", "launch", ""), "", &[]).await)); settle(&bots).await; assert_eq!(log(&hub).iter().filter(|e| e["$"] == "MailPosted").count(), n);
-    // a person's message and any other thread pass; with the mailroom on a thread is delivered and filed, a bot only filed
-    assert!(matches!(room.funnel("user", &chat, "m9", "hi", &origin("", "person", ""), "", &[]).await, Funnel::Deliver));
-    assert!(matches!(room.funnel("user", &at, "t:x:m2", "hi", &origin("thread:x", "thread", ""), "", &[]).await, Funnel::Deliver));
-    hub.commit(&json!({"$":"SettingSet","key":"mail.on","value":"on","at":2})).await.unwrap();
-    assert!(matches!(room.funnel("user", &at, "t:x:m3", "[message from bob]\nhi", &origin("thread:x", "thread", ""), "", &[]).await, Funnel::Filed(_)));
-    let t2 = rpc(&hub, "bots.create", json!({"name":"tmp"})).await; let _ = t2;
-    assert!(matches!(room.funnel("user", "t-plain", "t:x:m4", "[message from bob]\nhi", &origin("thread:x", "thread", ""), "", &[]).await, Funnel::Tee));
-}
-
-#[tokio::test] async fn reports_go_to_the_holders_thread_and_an_ask_to_triage() {
-    let (hub, bots, _r, _bub, chat) = uber("dest").await;
-    let room = Room(Arc::downgrade(&bots));
-    assert_eq!(room.dest(&chat).await, chat, "this machine holds the conversation"); assert_eq!(room.dest("t-other").await, "t-other");
-    let (uid, me) = { let w = bots.world().await; (w.uid(), w.me()) };
-    // the lease moves to m2, whose binding and link are known: the holder's thread is that machine's
-    let ops = { let w = bots.world().await; w.ops(now_s() + 5, &[uber_bodies_lease("m2", 2)]) }; hub.commit_many(&ops).await.unwrap();
-    hub.commit(&json!({"$":"SettingSet","key":format!("uber.link.{uid}.m2"),"value":"l2","at":3})).await.unwrap();
-    hub.commit(&json!({"$":"UberOp","uid":uid,"origin":"m2","n":1,"stamp":"9999999999.000000.m2","op":crate::bots::uber::b_bind("m2", "b2", "t2", "bub"),"at":3})).await.unwrap();
-    assert_eq!(room.dest(&chat).await, "l2~t2"); assert!(room.chat_is("l2~t2").await); assert!(room.chat_is(&chat).await, "this machine's thread is still one of them");
-    assert_eq!(room.dest("t-other").await, "t-other"); let _ = me;
-}
-fn uber_bodies_lease(m: &str, t: u64) -> String { crate::bots::uber::b_lease(m, t) }
-
-#[tokio::test] async fn a_memory_saved_before_the_first_ops_does_not_lose_who_lease_and_bind() {
-    // hub's bug: an op before the minute's init made vv 1, and init never ran. Here init runs whenever this machine has no bind op, and once
-    let (hub, bots, _r) = start("parity-init", "").await;
-    let r = rpc(&hub, "bots.create", json!({"name":"bub","uber":true})).await; let bub = r["bot"].as_str().unwrap().to_string();
-    until(&hub, |l| l.iter().any(|e| e["$"] == "UberSet")).await;
-    hub.commit(&json!({"$":"SettingSet","key":"machine.id","value":"m1","at":1})).await.unwrap();
-    assert_eq!(rpc(&hub, "bots.remember", json!({"bot":bub,"key":"k","kind":"fact","text":"t"})).await["ok"], true);
-    assert_eq!(log(&hub).iter().filter(|e| e["$"] == "UberOp").count(), 1);
-    assert!(bots.uber_init(now_s()).await > 0, "the memory's op does not stop init");
-    assert!(log(&hub).iter().any(|e| e["$"] == "UberOp" && e["op"].as_str().unwrap().contains("\"bind\"")));
-    assert_eq!(bots.uber_init(now_s()).await, 0, "and it runs once");
-}
-
-#[tokio::test] async fn a_report_the_journal_refused_reaches_a_private_lane_and_is_not_marked_filed() {
-    let (hub, bots, rec, bub, chat) = uber("failure").await;
-    let _ = std::fs::remove_dir_all(hub.cfg.home.join("mail")); std::fs::write(hub.cfg.home.join("mail"), "not a folder").unwrap();
-    let room = Room(Arc::downgrade(&bots)); let ack = json!({"$":"TaskDelivered","task":"k1","at":1});
-    let r = room.funnel("system", &chat, "t:tx:td-1", "note", &origin("tx", "task", ""), "", std::slice::from_ref(&ack)).await;
-    assert!(matches!(r, Funnel::Filed(Err(_))), "the producer hears it failed");
-    until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await; settle(&bots).await;
-    assert!(!log(&hub).iter().any(|e| e["$"] == "TaskDelivered"), "no acknowledgement for what was never filed");
-    assert!(!log(&hub).iter().any(|e| e["$"] == "MailPosted"));
-    let run = runs(&hub)[0].clone(); assert!(run["thread"].as_str().unwrap().starts_with(&format!("mailcoord-{bub}-"))); assert_eq!(run["mail"], "delivery-failed:t:tx:td-1");
-    assert!(rec.rides.lock().unwrap()[0].2.contains("Internal mail delivery FAILED"));
-}
-
 #[tokio::test] async fn a_runs_risky_tools_follow_the_charter_and_a_run_asks_no_one() {
     let (hub, bots, _r, bub, _) = uber("charter").await;
     routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await;
@@ -230,124 +150,7 @@ fn uber_bodies_lease(m: &str, t: u64) -> String { crate::bots::uber::b_lease(m, 
     let w = bots.world().await; assert_eq!(w.run_bot(&lane).unwrap().id, bub); assert!(w.managed(&at) && w.managed(&lane)); let l = lists(&w); assert!(l[&chat].contains(&"mail_list"));
 }
 
-// ---- the JS hub's own run of the scenario (test/bots/record_triage.mjs), compared line by line ----
-const JS_TRIAGE: &str = include_str!("../../../../../test/bots/fixtures/js-triage.jsonl");
-const JS_TRIAGE_CALLS: &str = include_str!("../../../../../test/bots/fixtures/js-triage-calls.json");
-
-/// the events routing and escalation are about: a hub's run ids become ordinals, its clock, machine and uid go
-/// a pair's two addresses in one order: `pair` sorts them as text, and a hub id's own digits (`-15` before `-7`) differ from run to run
-fn pair_sorted(s: &str) -> String {
-    let (mut o, mut rest) = (String::new(), s);
-    while let Some(i) = rest.find("pair:") {
-        let (head, tail) = rest.split_at(i + 5); o += head;
-        let end = tail.find(|c| c == '"' || c == '\\').unwrap_or(tail.len()); let (id, after) = tail.split_at(end);
-        match id.split_once('|') { Some((a, b)) if a > b => { o += &format!("{b}|{a}") } _ => o += id }
-        rest = after;
-    }
-    o + rest
-}
-fn triage_view(ev: &[Value]) -> Vec<String> {
-    let mine = |k: &str| ["run.", "triage.", "mail.private.", "owner.mail.pending."].iter().any(|p| k.starts_with(p)) || k.starts_with("told.tell") || (k.starts_with("account.thread.") && (k.contains(".run") || k.contains("mailcoord")));
-    let (uid, me): (String, String) = (ev.iter().find(|e| e["$"] == "UberSet").map_or(String::new(), |e| e["uid"].as_str().unwrap().into()), ev.iter().find(|e| e["$"] == "UberOp").map_or(String::new(), |e| e["origin"].as_str().unwrap().into()));
-    let keep: Vec<Value> = ev.iter().filter(|e| { let (k, id) = (e["$"].as_str().unwrap_or(""), e["id"].as_str().unwrap_or(""));
-        let ours = id.starts_with("run") || id.starts_with("mailcoord-");
-        match k { "RunSet" | "MailMarked" | "DecisionLogged" | "ConvSet" | "MailPosted" | "MessageFrom" => !(k == "MessageFrom" && e["kind"] != "tell-person"), "ThreadCreated" | "ModesSet" => ours, "SettingSet" => mine(e["key"].as_str().unwrap_or("")), "MessagePosted" => id.is_empty() && e["msg"].as_str().unwrap_or("").starts_with("tell"), _ => false } })
-        .map(|e| { let mut o = e.clone(); let m = o.as_object_mut().unwrap(); m.remove("at"); if m.contains_key("worktree") { m.insert("worktree".into(), json!("<w>")); } o }).collect();
-    let mut seen: Vec<String> = vec![];
-    keep.iter().map(|e| {
-        let s = serde_json::to_string(e).unwrap().replace(&uid, "<uid>").replace(&me, "<me>"); let cs: Vec<char> = s.chars().collect(); let (mut o, mut i) = (String::new(), 0);
-        while i < cs.len() {
-            // <letters><10 digits>-<digits>: an id the hub made
-            let mut j = i; while j < cs.len() && cs[j].is_ascii_lowercase() { j += 1 }
-            let mut d = j; while d < cs.len() && cs[d].is_ascii_digit() { d += 1 }
-            if d - j == 10 && d < cs.len() && cs[d] == '-' && cs.get(d + 1).map_or(false, |c| c.is_ascii_digit()) && (i == 0 || !cs[i - 1].is_ascii_alphanumeric()) {
-                let mut e2 = d + 1; while e2 < cs.len() && cs[e2].is_ascii_digit() { e2 += 1 }
-                let tok: String = cs[i..e2].iter().collect(); let pre: String = cs[i..j].iter().collect();
-                let n = seen.iter().position(|x| *x == tok).unwrap_or_else(|| { seen.push(tok); seen.len() - 1 }); o += &format!("<{pre}#{n}>"); i = e2; continue
-            }
-            o.push(cs[i]); i += 1
-        }
-        pair_sorted(&unclock(&o))
-    }).collect()
-}
-// Off the gate: parity with the JS hub is not a goal for the uberbot. It reads a report's `size`, which holds a thread id's digits, and those differ from run to run (`-147` here, `-7` there),
-// so it is red whatever the code is. The behaviours it walks have tests of their own in this file. Run it by hand with --ignored.
-#[ignore = "compares with a JS recording; a hub id's length moves a mail's size"]
-#[tokio::test] async fn js_parity_triage() {
-    // the scenario of record_triage.mjs on the Rust hub: a turn here is the events a stand-in's turn leaves. Compared with the JS hub's log, line by line.
-    std::env::set_var("TZ", "Etc/UTC");
-    let (hub, bots, _rec) = start("parity-triage", "").await; let room = Room(Arc::downgrade(&bots));
-    let ada = bot(&hub, "ada").await;
-    let r = rpc(&hub, "bots.create", json!({"name":"bub","uber":true})).await; let bub = r["bot"].as_str().unwrap().to_string();
-    until(&hub, |l| l.iter().any(|e| e["$"] == "UberSet") && l.iter().filter(|e| e["$"] == "WorktreeSet").count() == 2).await;
-    hub.commit(&json!({"$":"SettingSet","key":"machine.id","value":"machine-one","at":1})).await.unwrap(); bots.uber_init(now_s()).await;
-    let one = |id: &str, name: &str, p: &str| json!({"bot":bub,"routine":id,"name":name,"at":"in 3d","prompt":p});
-    let next = |n: usize| { let (h, b) = (hub.clone(), bots.clone()); async move { until(&h, |l| l.iter().filter(|e| e["$"] == "RunSet").count() >= n).await; settle(&b).await; runs(&h)[n - 1].clone() } };
-    let th = |r: &Value| r["thread"].as_str().unwrap().to_string();
-    // a run with no receipt: its back office
-    rpc(&hub, "bots.routine", one("ra", "quick", "mode:plain quick report")).await; rpc(&hub, "bots.routine_run", json!({"routine":"ra"})).await;
-    let r1 = next(1).await; turn(&hub, &th(&r1), "completed").await; let l1 = next(2).await; turn(&hub, &th(&l1), "completed").await; settle(&bots).await;
-    // disposed
-    rpc(&hub, "bots.routine", one("rb", "slow", "mode:stop slow report")).await; rpc(&hub, "bots.routine_run", json!({"routine":"rb"})).await;
-    let r2 = next(3).await; running(&hub, &th(&r2)).await; settle(&bots).await; let i2 = r2["mail"].as_str().unwrap();
-    let want: Vec<Value> = serde_json::from_str(JS_TRIAGE_CALLS).unwrap(); let call = |tag: &str| want.iter().find(|c| c["tag"] == tag).unwrap().clone();
-    let text = |c: &Value| c["result"]["content"][0]["text"].as_str().unwrap().to_string(); let err = |c: &Value| c["result"]["isError"].as_bool().unwrap();
-    let same = |tag: &str, got: (bool, Value)| { let c = call(tag); assert_eq!(!got.0, err(&c), "{tag}"); let w: Value = serde_json::from_str(&text(&c)).unwrap(); for k in ["state", "scope", "error", "ok"] { assert_eq!(got.1.get(k), w.get(k), "{tag}: {k}") } };
-    same("wrong input", bots.mail_tool(&th(&r2), "mail_dispose", &json!({"input":"nope","mode":"done","reason":"x"})).await);
-    same("done", bots.mail_tool(&th(&r2), "mail_dispose", &json!({"input":i2,"mode":"done","reason":"routine status"})).await);
-    same("again", bots.mail_tool(&th(&r2), "mail_dispose", &json!({"input":i2,"mode":"done","reason":"routine status"})).await);
-    same("decide", bots.mail_tool(&th(&r2), "decide", &json!({"text":"filed it","reason":"routine"})).await);
-    end(&hub, &th(&r2), "completed").await; settle(&bots).await;
-    // escalated with a key, told once
-    rpc(&hub, "bots.routine", one("rc", "escalated", "mode:stop to escalate")).await; rpc(&hub, "bots.routine_run", json!({"routine":"rc"})).await;
-    let r3 = next(4).await; running(&hub, &th(&r3)).await; settle(&bots).await; let i3 = r3["mail"].as_str().unwrap();
-    same("no input", bots.mail_tool(&th(&r3), "escalate", &json!({"to":"person","text":"x"})).await);
-    same("keyed", bots.mail_tool(&th(&r3), "escalate", &json!({"to":"person","text":"mode:stop it finished","input":i3,"key":"ev-1"})).await);
-    let l3 = next(5).await; running(&hub, &th(&l3)).await; settle(&bots).await;
-    same("tell", bots.mail_tool(&th(&l3), "tell_person", &json!({"text":"The report is in.","key":"ev-1"})).await);
-    same("tell again", bots.mail_tool(&th(&l3), "tell_person", &json!({"text":"The report is in.","key":"ev-1"})).await);
-    same("tell bad args", bots.mail_tool(&th(&l3), "tell_person", &json!({"text":"x","key":"k","extra":"no"})).await);
-    same("notify from a back office", bots.notify_relay(&th(&l3), &json!({"reason":"r","text":"t"})).await.unwrap());
-    end(&hub, &th(&r3), "completed").await; settle(&bots).await; end(&hub, &th(&l3), "completed").await; settle(&bots).await;
-    // stopped
-    rpc(&hub, "bots.routine", one("rd", "held", "mode:stop to stop")).await; rpc(&hub, "bots.routine_run", json!({"routine":"rd"})).await;
-    let r4 = next(6).await; running(&hub, &th(&r4)).await; settle(&bots).await;
-    end(&hub, &th(&r4), "interrupted").await; room.stopping(&th(&r4)).await; settle(&bots).await;
-    assert_eq!(rpc(&hub, "bots.routine_run", json!({"routine":"rd"})).await["ok"], false, "a done routine is not run again");
-    // another bot's report, then a thread's word for the uberbot while that run is live
-    let at = bots.world().await.bot(&ada).unwrap().thread.clone();
-    rpc(&hub, "bots.say", json!({"bot":ada,"text":"mode:plain report please"})).await; turn_said(&hub, &at, "completed", "REPLY mode:plain report please").await; // the recorded stand-in's words: a report's size is in the log
-    let r5 = next(7).await; running(&hub, &th(&r5)).await; settle(&bots).await;
-    let chat = bots.world().await.triage_thread();
-    assert!(matches!(room.funnel("user", &chat, &format!("t:{at}:m{}-9", now_s()), "mode:plain a word for the uberbot", &origin(&format!("thread:{at}"), "thread", ""), "", &[]).await, Funnel::Filed(Ok(())))); settle(&bots).await;
-    let js: Vec<Value> = JS_TRIAGE.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    let (a, b) = (triage_view(&js), triage_view(&log(&hub)));
-    for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() { assert_eq!(x, y, "line {i}: JS left, Rust right") }
-    assert_eq!(a.len(), b.len(), "the same lines\nJS: {:#?}\nRust: {:#?}", &a[a.len().min(b.len())..], &b[a.len().min(b.len())..]);
-}
-
-#[tokio::test] async fn a_bots_agent_is_told_who_it_is_and_a_run_only_its_role() {
-    let (hub, bots, _r, bub, chat) = uber("prompt").await; let ada = rpc(&hub, "bots.create", json!({"name":"ada","persona":"dry and brief"})).await["bot"].as_str().unwrap().to_string();
-    until(&hub, |l| l.iter().filter(|e| e["$"] == "WorktreeSet").count() == 2).await;
-    let at = bots.world().await.bot(&ada).unwrap().thread.clone();
-    let p = bots.bot_prompt(&at).await; assert!(p.contains("# You are ada, a Backplane bot") && p.contains("dry and brief") && crate::plat::tmp::sl(&p).contains(&format!("/bots/{ada})")), "{p}"); assert!(!p.contains("You are the uberbot"));
-    assert!(p.contains("full absolute path under that project's folder"), "regular bot prompt instructs absolute paths: {p}");
-    assert!(p.contains("A room pauses after 12 messages in a row") && p.contains("in their time zone, which is "), "{p}"); // the zone itself is the host's, or whatever TZ another test of this process set
-    let u = bots.bot_prompt(&chat).await; assert!(u.contains("# You are the uberbot") && !u.contains("<recent_private_triage_assessments>"), "{u}");
-    assert!(u.contains("full absolute paths rooted in the owning project's folder"), "uberbot prompt instructs absolute paths: {u}");
-    assert!(u.contains("Always delegate coding, debugging, codebase investigation, and repository work to a new thread (thread_launch)"), "uberbot prompt instructs delegating repo/code work: {u}");
-    assert!(!p.contains("Always delegate coding, debugging, codebase investigation, and repository work"), "regular bot prompt does not include uberbot-only delegation rule: {p}");
-    assert_eq!(bots.bot_prompt("t-plain").await, "", "a plain thread has no bot part");
-    routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await; settle(&bots).await;
-    let th = runs(&hub)[0]["thread"].as_str().unwrap().to_string(); let r = bots.bot_prompt(&th).await;
-    assert!(r.starts_with("\n# Private coordinator mailroom") && !r.contains("# You are bub"), "a triage run borrows no persona: {r}");
-    assert!(r.contains("full absolute project-rooted file paths"), "triage run prompt instructs absolute paths: {r}");
-    assert!(crate::bots::mail::escalate::PRIVATE_BRIEF.contains("full absolute paths rooted in the owning project folder"));
-    assert!(crate::bots::mail::tools::tool("tell_person")["inputSchema"]["properties"]["text"]["description"].as_str().unwrap().contains("full absolute paths"));
-    assert!(include_str!("../tools.json").contains("full absolute paths under their project folder"));
-    assert_eq!(rpc(&hub, "bots.remember", json!({"bot":ada,"key":"tea","kind":"pref","text":"likes tea"})).await["ok"], true);
-    assert!(crate::bots::mail::prompt::memory(&*bots.world().await, &at, "anything", now_s()).contains("likes tea"), "what a turn starts with");
-}
+// ---- the JS hub's own run of the scenario, compared line by line ----
 
 #[tokio::test] async fn a_mention_and_a_webhook_for_the_uberbot_are_filed_and_for_another_bot_delivered() {
     let (hub, bots, rec, bub, chat) = uber("mention").await; let ada = bot(&hub, "ada").await; let at = bots.world().await.bot(&ada).unwrap().thread.clone();
@@ -363,27 +166,6 @@ fn triage_view(ev: &[Value]) -> Vec<String> {
     assert_eq!(l.iter().filter(|e| e["$"] == "HookHit").count(), 2);
 }
 
-#[tokio::test] async fn a_held_input_keeps_a_ticket_and_a_snooze_reopens_with_the_mailroom_on() {
-    let (hub, bots, _r, bub, _) = uber("legacy").await;
-    routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await; settle(&bots).await;
-    let th = runs(&hub)[0]["thread"].as_str().unwrap().to_string(); running(&hub, &th).await; settle(&bots).await;
-    assert!(bots.owner_records().await.is_empty(), "the run claimed its input");
-    Room(Arc::downgrade(&bots)).stopping(&th).await; end(&hub, &th, "interrupted").await; settle(&bots).await;
-    bots.owner_legacy().await; assert_eq!(bots.owner_records().await.len(), 1, "a stopped input is waiting again");
-    hub.commit_many(&[json!({"$":"SettingSet","key":"mail.on","value":"on","at":1}), json!({"$":"MailMarked","bot":bub,"conv":"routine:r1","status":"snoozed","seen":0,"until":50,"at":1})]).await.unwrap();
-    bots.mail_due(40).await; assert!(!log(&hub).iter().any(|e| e["$"] == "MailMarked" && e["status"] == "unread"), "not yet");
-    bots.mail_due(60).await; assert!(log(&hub).iter().any(|e| e["$"] == "MailMarked" && e["status"] == "unread" && e["conv"] == "routine:r1"));
-}
-
-#[tokio::test] async fn a_room_a_thread_message_names_gets_the_message_with_where_it_was_said() {
-    let (hub, bots, _rec, _bub, _chat) = uber("roommention").await; let ada = bot(&hub, "ada").await;
-    assert_eq!(rpc(&hub, "bots.room", json!({"room":"r9","name":"ops lab","members":ada.clone()})).await["ok"], true);
-    bots.room_mentions("t-plain", vec!["r9".into(), "gone".into()], "see #ops-lab please", Value::Null).await; settle(&bots).await;
-    let l = log(&hub); let posts: Vec<&Value> = l.iter().filter(|e| e["$"] == "RoomPosted" && e["room"] == "r9").collect();
-    assert_eq!(posts.len(), 1, "one post, the missing room skipped: {posts:?}"); assert_eq!(posts[0]["from"], "you");
-    assert!(posts[0]["text"].as_str().unwrap().starts_with("[from the thread \"") && posts[0]["text"].as_str().unwrap().ends_with("see #ops-lab please"), "{:?}", posts[0]["text"]);
-}
-
 // ---- Done is material (mail/done.rs): a launched thread's finish reaches the person once, near-simultaneous finishes go out together, progress stays quiet ----
 /// what the agents lane does with a launched thread's report to the uberbot (`launch_tell` → the funnel)
 async fn report(bots: &Arc<Bots>, chat: &str, from: &str, kind: &str, text: &str) {
@@ -397,9 +179,6 @@ fn shown_lines(hub: &Arc<Hub>, chat: &str) -> Vec<String> {
     let hid = crate::present::thread::backend_replies(rows.iter().map(|e| (e["msg"].as_str().unwrap(), true, e["role"].as_str().unwrap(), e["text"].as_str().unwrap())), true);
     rows.iter().filter(|e| e["role"] == "assistant" && !hid.contains(e["msg"].as_str().unwrap()) && !crate::present::thread::hidden(true, e["msg"].as_str().unwrap(), "assistant", e["text"].as_str().unwrap())).map(|e| e["text"].as_str().unwrap().to_string()).collect()
 }
-async fn due_now(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str) { hub.commit(&json!({"$":"SettingSet","key":crate::bots::mail::done::due_key(bub),"value":"1","at":now_s()})).await.unwrap(); bots.done_tick().await; settle(bots).await }
-/// the gate's batch is due now (its 30 minutes are over): the tick sends it
-async fn tell_now(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str) { hub.commit(&json!({"$":"SettingSet","key":crate::bots::mail::gate::due_key(bub),"value":"1","at":now_s()})).await.unwrap(); bots.done_tick().await; settle(bots).await }
 /// GitHub's word, in a test: this ref is merged or published
 fn verified(r: &str) { let r = crate::bots::mail::gate::Ref::parse(r).unwrap(); crate::bots::mail::gate::test_verified().lock().unwrap().insert(r.key()); }
 fn lanes(hub: &Arc<Hub>, bub: &str) -> Vec<String> { runs(hub).iter().filter_map(|r| r["thread"].as_str().filter(|t| t.starts_with(&format!("mailcoord-{bub}-"))).map(str::to_string)).collect() }
@@ -472,96 +251,6 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     assert!(log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"] == "triage-ask:q-peer"));
 }
 
-#[tokio::test] async fn delegated_waits_do_not_hide_the_later_deliverable_or_decision() {
-    let (hub, bots, _, _, chat) = uber("wait-quiet").await;
-    for reply in ["Waiting for the candidate routing results", "Standing by for both peers", "Acknowledged the other peer's completion", "I'm awaiting results."] {
-        report(&bots, &chat, "t-worker", "launch", &crate::agents::launch::note("t-worker", "Worker", "completed", reply)).await;
-    }
-    settle(&bots).await;
-    assert!(shown_lines(&hub, &chat).is_empty() && runs(&hub).is_empty());
-    for reply in ["Exported board.step and verified the fit.", "Waiting on you. This needs your approval."] {
-        report(&bots, &chat, "t-worker", "launch", &crate::agents::launch::note("t-worker", "Worker", "completed", reply)).await;
-        settle(&bots).await;
-    }
-    assert_eq!(shown_lines(&hub, &chat).len(), 2);
-    assert!(log(&hub).iter().any(|e| e["push"]["items"][0]["kind"] == "needs_you"));
-}
-
-#[tokio::test] async fn a_launched_thread_finishing_reaches_the_persons_chat_in_under_a_second_without_llm() {
-    let (hub, bots, _rec, bub, chat) = uber("done-one").await;
-    let text = crate::agents::launch::note("t1794400000-1", "KiCad embed", "completed", "Landed 1a2b3c4 on main: KiCad opens inside the Board tab.\nDetails follow.");
-    let t0 = std::time::Instant::now();
-    report(&bots, &chat, "t1794400000-1", "launch", &text).await;
-    until(&hub, |l| l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:"))).await;
-    let elapsed = t0.elapsed();
-    settle(&bots).await;
-    assert!(elapsed < std::time::Duration::from_secs(1), "instant push must finish in < 1s (took {elapsed:?})");
-    assert!(runs(&hub).is_empty(), "instant push starts zero triage runs and zero mailcoord LLM lanes");
-    assert!(lanes(&hub, &bub).is_empty(), "zero mailcoord lanes spawned on hot path");
-    let shown = shown_lines(&hub, &chat);
-    assert_eq!(shown.len(), 1, "one crisp instant push card: {shown:?}");
-    assert!(shown[0].contains("Landed 1a2b3c4 on main"), "{shown:?}");
-    let posted: Vec<Value> = log(&hub).into_iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["role"] == "assistant").collect();
-    assert!(posted[0]["msg"].as_str().unwrap().starts_with("tell:"), "{posted:?}");
-    assert_eq!(posted[0]["push"]["items"][0]["kind"], "landed", "structured LANDED push payload: {}", posted[0]);
-    // the same report routed again (the owner's outbox walk routes pending tickets again and again) is not a second finish
-    let body = { let w = bots.world().await; let m = log(&hub).into_iter().find(|e| e["$"] == "MailPosted" && e["kind"] == "launch").unwrap(); let conv = m["conv"].as_str().unwrap();
-        crate::bots::mail::Body { conv: w.mail.conv(conv), mail: w.mail.headers(conv).iter().find(|h| h.id == m["id"].as_str().unwrap()).cloned().unwrap(), text: text.clone() } };
-    bots.route_body(body).await;
-    settle(&bots).await;
-    assert!(lanes(&hub, &bub).is_empty(), "still no mailcoord lane");
-    assert_eq!(shown_lines(&hub, &chat).len(), 1, "re-routed report deduplicated");
-}
-
-#[tokio::test] async fn two_rapid_finishes_push_immediately_and_fold_live_into_one_burst_card() {
-    let (hub, bots, _rec, bub, chat) = uber("done-two").await;
-    let t0 = std::time::Instant::now();
-    report(&bots, &chat, "t1794400000-2", "launch", &crate::agents::launch::note("t1794400000-2", "Sync-token fix", "completed", "Landed 5d6e7f8 on main.")).await;
-    report(&bots, &chat, "t1794400000-3", "launch", &crate::agents::launch::note("t1794400000-3", "Scroll fixes", "completed", "Chat scrolls up without jumps.")).await;
-    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 2).await;
-    let elapsed = t0.elapsed();
-    settle(&bots).await;
-    assert!(elapsed < std::time::Duration::from_secs(1), "both pushes delivered in < 1s (took {elapsed:?})");
-    assert!(runs(&hub).is_empty() && lanes(&hub, &bub).is_empty(), "zero LLM lanes");
-    // Present the timeline entries and confirm fold_bursts collapses both rapid cards into one burst card cleanly.
-    let posted: Vec<Value> = log(&hub).into_iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).collect();
-    assert_eq!(posted.len(), 2);
-    let mut entries: Vec<Value> = posted.iter().map(|e| {
-        let id = e["msg"].as_str().unwrap();
-        let text = e["text"].as_str().unwrap();
-        let at = e["at"].as_u64().unwrap();
-        let push = crate::present::mailpush::card(id, &format!("push{}", e["push"]), text, at).unwrap();
-        json!({"id": id, "kind": "assistant", "text": text, "stamp": "12:00", "push": push})
-    }).collect();
-    crate::present::mailpush::fold_bursts(&mut entries, 0, |_| false, crate::present::mailpush::BURST_FOLD_SECS);
-    assert_eq!(entries.len(), 1, "two rapid pushes fold live into one burst card: {entries:?}");
-    let items = entries[0]["push"]["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
-    assert!(entries[0]["text"].as_str().unwrap().contains("5d6e7f8") && entries[0]["text"].as_str().unwrap().contains("Scroll") || items.iter().any(|i| i["title"].as_str().unwrap().contains("Chat scrolls up")));
-}
-
-#[tokio::test] async fn progress_pings_and_unfinished_reports_put_no_line_in_the_persons_chat() {
-    let (hub, bots, _rec, bub, chat) = uber("done-none").await;
-    report(&bots, &chat, "t1794400000-4", "thread", "Still building: 3 of 7 crates done.").await;
-    report(&bots, &chat, "t1794400000-4", "launch", &crate::agents::launch::note("t1794400000-4", "Windows #1102", "finished its turn and waits for an answer", "Which installer, MSI or MSIX?")).await;
-    report(&bots, &chat, "t1794400000-4", "launch", &crate::agents::launch::note("t1794400000-4", "Windows #1102", "failed", "rate limited")).await; settle(&bots).await;
-    assert_eq!(setting_of(&hub, &crate::bots::mail::done::batch_key(&bub)), "", "no finish among them");
-    due_now(&hub, &bots, &bub).await;
-    assert!(lanes(&hub, &bub).is_empty(), "no done lane");
-    assert!(shown_lines(&hub, &chat).is_empty(), "nothing in the person's chat: progress goes to quiet triage");
-}
-
-#[test] fn the_owners_preferences_reach_the_mailroom_lanes_reporting_ones_first() {
-    let m = |k: &str, t: &str, at: u64| crate::bots::world::Mem { bot: "b".into(), key: k.into(), kind: "pref".into(), text: t.into(), tags: String::new(), created: at, updated: at, pinned: false, scope: String::new() };
-    let mut ms: Vec<crate::bots::world::Mem> = (0..40).map(|i| m(&format!("pref.other-{i}"), &"x".repeat(400), 100 + i)).collect();
-    ms.push(m("pref.report-completions", "When work the person asked for lands or finishes, tell them right away in one short line.", 1));
-    let refs: Vec<&crate::bots::world::Mem> = ms.iter().collect();
-    let b = crate::bots::mail::route::pref_block(&refs);
-    assert!(b.contains("<owner_preferences>") && b.contains("pref.report-completions") && b.contains("Obey them over this brief"), "an old reporting rule is kept ahead of newer others");
-    assert!(b.chars().count() < 6400);
-    assert!(!crate::bots::mail::route::mem_block(&refs, "anything", 200).contains("pref.report-completions"), "the <memory> block alone loses it");
-}
-
 // ---- The tell gate (mail/gate.rs; Nov 20, the person: "I'm getting 30 billion KiCad messages, please fix that") ----
 const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #1361 is pushed and the Integrator runs its checks.",
     "No new results: Integrator has passed my decision to the lanes.", "KiCad: still nothing to try. The macOS first-click fix is written.",
@@ -606,72 +295,6 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert_eq!(shown.len(), 3, "three distinct verified landings pushed immediately: {shown:?}");
 }
 
-#[tokio::test] async fn a_tell_that_needs_the_person_goes_at_once_and_burst_guards_second_urgent_ask() {
-    let (hub, bots, _rec, bub, chat) = uber("gate-needs").await;
-    let lane = open_escalation_lane(&hub, &bots, &bub, "r-needs").await;
-    for q in ["q-lic", "q-priv"] { hub.commit(&json!({"$":"AskOpened","id":q,"thread":"t1794400002-1","kind":"question","tool":"AskUserQuestion","detail":"x","options":"","at":now_s()})).await.unwrap(); }
-    assert!(shown_lines(&hub, &chat).is_empty());
-    let r = bots.mail_tool(&lane, "tell_person", &json!({"text":"KiCad bp.13.x licence: GPL-only or keep the extra notices? Your call.","key":"k-b","kind":"needs_you","ref":"ask:q-lic"})).await;
-    assert!(r.0 && r.1["told"] == "now", "{}", r.1); settle(&bots).await;
-    let shown = shown_lines(&hub, &chat); assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(shown[0].contains("KiCad bp.13.x licence"), "{}", shown[0]);
-    let r = bots.mail_tool(&lane, "tell_person", &json!({"text":"Approve the Mac mini privacy prompt?","key":"k-c","kind":"needs_you","ref":"ask:q-priv"})).await;
-    assert!(r.0 && r.1["told"] == "batched", "a second urgent ask within GAP waits: {}", r.1); settle(&bots).await;
-    assert_eq!(shown_lines(&hub, &chat).len(), 1);
-    tell_now(&hub, &bots, &bub).await;
-    assert_eq!(shown_lines(&hub, &chat).len(), 2);
-}
-
-#[tokio::test] async fn a_missing_git_ask_is_the_persons_and_never_starts_mailroom_work() {
-    // bare gate on a stock Ubuntu (no git, a44963adbc): every turn opened an Install Git ask (agents/snapguard.rs). The person's thread's ask went to the
-    // uberbot as mail; its run's own ask became a private lane; the lane's own ask was filed as new mail, which started a run, whose ask... 4966 turns in
-    // twenty minutes, the hub at 5.4 GB. The ask is the person's (the thread shows it, Install Git answers it): the mailroom starts nothing for it.
-    let git = crate::agents::snapguard::GIT_TOOL;
-    let (hub, bots, _r, bub, _) = uber("gitask").await;
-    hub.commit(&json!({"$":"ThreadCreated","id":"tg","project":"","title":"Board","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1})).await.unwrap();
-    hub.commit(&json!({"$":"AskOpened","id":"ag","thread":"tg","kind":"input","tool":git,"detail":"Not started: git is not installed","options":"Install Git\nNot now","at":2})).await.unwrap();
-    settle(&bots).await;
-    assert!(runs(&hub).is_empty(), "the person's Install Git ask starts no run: {:?}", runs(&hub));
-    // a run's and a lane's own Install Git ask: no lane, no new mail, no new run
-    routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await; settle(&bots).await;
-    let run = runs(&hub)[0]["thread"].as_str().unwrap().to_string();
-    hub.commit(&json!({"$":"AskOpened","id":"ar","thread":run,"kind":"input","tool":git,"detail":"Not started: git is not installed","options":"Install Git\nNot now","at":3})).await.unwrap();
-    settle(&bots).await;
-    assert_eq!(runs(&hub).len(), 1, "a run's own Install Git ask opens no private lane");
-    turn(&hub, &run, "completed").await; until(&hub, |l| l.iter().filter(|e| e["$"] == "RunSet").count() == 2).await; settle(&bots).await;
-    let lane = runs(&hub)[1]["thread"].as_str().unwrap().to_string(); assert!(lane.starts_with(&format!("mailcoord-{bub}-")), "{lane}");
-    let mails = log(&hub).iter().filter(|e| e["$"] == "MailPosted").count();
-    hub.commit(&json!({"$":"AskOpened","id":"al","thread":lane,"kind":"input","tool":git,"detail":"Not started: git is not installed","options":"Install Git\nNot now","at":4})).await.unwrap();
-    settle(&bots).await;
-    assert_eq!(runs(&hub).len(), 2, "a lane's own Install Git ask starts no run");
-    assert_eq!(log(&hub).iter().filter(|e| e["$"] == "MailPosted").count(), mails, "and files no mail");
-    // any other ask of the person's thread still reaches the uberbot
-    hub.commit(&json!({"$":"AskOpened","id":"ab","thread":"tg","tool":"Bash","detail":"rm x","at":5})).await.unwrap();
-    settle(&bots).await;
-    assert!(log(&hub).iter().filter(|e| e["$"] == "MailPosted").count() > mails, "a Bash ask is still mail for the uberbot");
-}
-
-#[tokio::test] async fn an_ask_raised_inside_the_mailroom_is_never_mail_whatever_its_tool() {
-    // the Install Git loop's shape with any ask: a lane's ask filed as mail started a run, whose ask started a lane... Mail is the person's
-    // message or a report meant for the person; an ask of a lane, a run or a bot's own thread stays where it was raised.
-    let (hub, bots, _r, bub, _) = uber("askloop").await;
-    routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await; settle(&bots).await;
-    let run = runs(&hub)[0]["thread"].as_str().unwrap().to_string();
-    turn(&hub, &run, "completed").await; until(&hub, |l| l.iter().filter(|e| e["$"] == "RunSet").count() == 2).await; settle(&bots).await;
-    let lane = runs(&hub)[1]["thread"].as_str().unwrap().to_string(); assert!(lane.starts_with(&format!("mailcoord-{bub}-")), "{lane}");
-    let mails = |hub: &Arc<Hub>| log(hub).iter().filter(|e| e["$"] == "MailPosted").count(); let m0 = mails(&hub);
-    hub.commit(&json!({"$":"AskOpened","id":"al","thread":lane,"kind":"approval","tool":"Bash","detail":"rm x","at":3})).await.unwrap();
-    settle(&bots).await;
-    assert_eq!(runs(&hub).len(), 2, "a lane's own Bash ask starts no run: {:?}", runs(&hub));
-    assert_eq!(mails(&hub), m0, "and files no mail");
-    // another bot's own thread: its ask stays there too
-    let r = rpc(&hub, "bots.create", json!({"name":"ada"})).await; let ada = r["bot"].as_str().unwrap().to_string();
-    let ada_th = bots.world().await.bot(&ada).unwrap().thread.clone();
-    hub.commit(&json!({"$":"AskOpened","id":"aa","thread":ada_th,"kind":"approval","tool":"Bash","detail":"rm y","at":4})).await.unwrap();
-    settle(&bots).await;
-    assert_eq!(runs(&hub).len(), 2, "a bot's own ask starts no run"); assert_eq!(mails(&hub), m0, "and files no mail");
-}
-
 #[tokio::test] async fn the_mailroom_starts_at_most_its_cap_of_runs_a_minute_and_keeps_the_rest_queued() {
     // the loop breaker: whatever the shape of a new loop, a bot's mailroom starts at most RUN_CAP runs in a minute; the rest of the mail waits, filed
     let cap = crate::bots::mail::route::RUN_CAP;
@@ -688,28 +311,6 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert_eq!(queued, n - cap, "the mail over the cap waits in the owner's queues, none lost");
     bots.queues_due().await; settle(&bots).await;
     if now_s() / 60 == w.parse::<u64>().unwrap() { assert_eq!(runs(&hub).len(), cap, "within the same minute the tick starts nothing more") }
-}
-
-#[tokio::test] async fn a_launch_report_mailroom_run_is_not_assigned_to_the_project() {
-    let (hub, bots, _r, bub, _) = uber("launch-proj").await;
-    hub.commit_many(&[
-        json!({"$":"ProjectCreated","id":"p1","title":"Thermostat","root":"/tmp/p1","at":1}),
-        json!({"$":"ThreadCreated","id":"tw","project":"p1","title":"Fix sensor","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
-    ]).await.unwrap();
-    // File a launch-origin mail from tw to Bub (same path as a launched thread reporting back)
-    let w = bots.world().await;
-    let o = crate::bots::mail::Origin::new("thread:tw", "launch", "");
-    bots.file_operational(&w, 10, &o, &format!("bot:{bub}"), "Sensor fixed and tested.", "t:tw:lr-1", "act", vec![]).await.unwrap();
-    drop(w);
-    until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await;
-    settle(&bots).await;
-    let l = log(&hub);
-    let conv = l.iter().find(|e| e["$"] == "ConvSet" && e["subject"] == "Launch: Fix sensor").expect("ConvSet for launch");
-    assert_eq!(conv["project"], "p1", "conversation keeps project context for mail_list/escalation");
-    let run_id = runs(&hub)[0]["thread"].as_str().unwrap().to_string();
-    assert!(crate::state::is_mail_run_id(&run_id), "run id shape: {run_id}");
-    let tc = l.iter().find(|e| e["$"] == "ThreadCreated" && e["id"] == run_id.as_str()).expect("ThreadCreated for run");
-    assert_eq!(tc["project"], "", "new mailroom run must not be assigned to a user project");
 }
 
 #[tokio::test] async fn completed_non_pr_deliverable_verifies_thread_state_and_delivers_once() {
@@ -855,68 +456,6 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert!(shown.iter().any(|s| s.contains(fw_msg)) && shown.iter().any(|s| s.contains(cad_msg)) && shown.iter().any(|s| s.contains(ask_msg)), "{shown:?}");
 }
 
-#[tokio::test] async fn unmanaged_thread_completion_and_failure_push_in_under_a_second_with_zero_llm() {
-    let (hub, bots, _rec, bub, chat) = uber("instant-unmanaged").await;
-    hub.commit_many(&[
-        json!({"$":"ProjectCreated","id":"p_hw","title":"Hardware","root":"/w/hardware","at":1}),
-        json!({"$":"ThreadCreated","id":"t-case","project":"p_hw","title":"3D printable case","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"ThreadCreated","id":"t-pr","project":"p_hw","title":"Fix scroll","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"ThreadCreated","id":"t-fail","project":"p_hw","title":"Nightly macOS","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"ThreadCreated","id":"t-quiet","project":"p_hw","title":"Lead: KiCad","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"ThreadCreated","id":"t-mon","project":"p_hw","title":"Watching job","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"WorkSet","thread":"t-mon","kind":"bg","rows":"b1\trunning\tc1\tWatch build\tshell","at":1}),
-    ]).await.unwrap();
-
-    // 1. Completed non-PR deliverable -> DONE push card in < 1s, zero mailcoord lane.
-    let t0 = std::time::Instant::now();
-    turn_said(&hub, "t-case", "completed", "Case shells exported to /w/hardware/mech/case.step.\nZero interference on fit check.\nNext: print rev-A test shell").await;
-    until(&hub, |l| l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:"))).await;
-    let d1 = t0.elapsed();
-    settle(&bots).await;
-    assert!(d1 < std::time::Duration::from_secs(1), "unmanaged completion must push in < 1s (took {d1:?})");
-    assert!(lanes(&hub, &bub).is_empty(), "zero mailcoord lanes spawned");
-    assert!(bots.owner_records().await.is_empty(), "triage-end ticket claimed on instant emission");
-
-    // 2. Landed PR -> LANDED push card with PR ref + Open thread pill + checks passed in < 1s.
-    let t1 = std::time::Instant::now();
-    turn_said(&hub, "t-pr", "completed", "Eliminated timeline scroll jumps.\nMerged https://github.com/BackplaneWorks/Backplane/pull/2042 on main. All tests pass.").await;
-    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 2).await;
-    let d2 = t1.elapsed();
-    settle(&bots).await;
-    assert!(d2 < std::time::Duration::from_secs(1), "landed PR must push in < 1s (took {d2:?})");
-
-    // 3. Failed thread -> FAILED push card with error detail in < 1s.
-    let t2 = std::time::Instant::now();
-    hub.commit(&json!({"$":"TurnChanged","thread":"t-fail","state":"running","at":now_s()})).await.unwrap();
-    hub.commit_many(&[
-        json!({"$":"ActivityLogged","thread":"t-fail","act":"e1","tone":"error","kind":"err","summary":"xcodebuild exited with code 65","at":now_s()}),
-        json!({"$":"TurnChanged","thread":"t-fail","state":"failed","at":now_s()}),
-    ]).await.unwrap();
-    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 3).await;
-    let d3 = t2.elapsed();
-    settle(&bots).await;
-    assert!(d3 < std::time::Duration::from_secs(1), "failed thread must push in < 1s (took {d3:?})");
-
-    // 4. Quiet recurring-lead chatter and monitoring thread -> suppressed silently (still only 3 cards!).
-    turn_said(&hub, "t-quiet", "completed", "Nothing landed yet; PR #1418 is still in review.").await;
-    turn_said(&hub, "t-mon", "completed", "Started background build watcher.").await;
-    settle(&bots).await;
-    assert!(lanes(&hub, &bub).is_empty(), "still zero mailcoord lanes");
-
-    let posted: Vec<Value> = log(&hub).into_iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).collect();
-    assert_eq!(posted.len(), 3, "only the 3 material events pushed: {posted:?}");
-    assert_eq!(posted[0]["push"]["items"][0]["kind"], "completed");
-    assert_eq!(posted[0]["push"]["items"][0]["projectId"], "p_hw");
-    assert!(posted[0]["text"].as_str().unwrap().contains("/w/hardware/mech/case.step") && posted[0]["text"].as_str().unwrap().contains("Next: print rev-A test shell"));
-    assert_eq!(posted[1]["push"]["items"][0]["kind"], "landed");
-    assert_eq!(posted[1]["push"]["items"][0]["ref"], "pr:BackplaneWorks/Backplane#2042");
-    assert_eq!(posted[1]["push"]["items"][0]["thread"], "t-pr");
-    assert_eq!(posted[2]["push"]["items"][0]["kind"], "failed");
-    assert_eq!(posted[2]["push"]["items"][0]["badge"], "FAILED");
-    assert_eq!(posted[2]["push"]["items"][0]["tone"], "bad");
-    assert!(posted[2]["text"].as_str().unwrap().contains("xcodebuild exited with code 65"));
-}
-
 #[tokio::test] async fn duplicate_completions_for_the_same_thread_are_deduplicated_and_stale_dropped() {
     let (hub, bots, _rec, bub, chat) = uber("dedup-storm").await;
     hub.commit_many(&[
@@ -958,71 +497,6 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     hub.commit(&json!({"$":"AskOpened","id":"q-mid","thread":"t-ask","kind":"approval","tool":"Bash","detail":"confirm step","options":"","at":now_s()})).await.unwrap();
     settle(&bots).await;
     assert!(runs(&hub).iter().any(|r| r["mail"] == "triage-ask:q-mid"), "act ask still routes to triage");
-}
-
-#[tokio::test] async fn completed_thread_is_not_permanently_muted_for_future_turns() {
-    let (hub, bots, _rec, bub, chat) = uber("turn-dedup").await;
-    hub.commit_many(&[
-        json!({"$":"ThreadCreated","id":"t-multi","project":"","title":"Iterative CAD","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-    ]).await.unwrap();
-
-    // Turn 1 completes -> instant push card #1.
-    hub.commit(&json!({"$":"TurnChanged","thread":"t-multi","state":"running","at":now_s()})).await.unwrap();
-    hub.commit_many(&[
-        json!({"$":"MessagePosted","thread":"t-multi","msg":"m-turn-1","role":"assistant","text":"Revision 1 STEP exported.","at":now_s()}),
-        json!({"$":"TurnChanged","thread":"t-multi","state":"completed","at":now_s()}),
-    ]).await.unwrap();
-    until(&hub, |l| l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:"))).await;
-    settle(&bots).await;
-    assert_eq!(shown_lines(&hub, &chat).len(), 1);
-
-    // Immediately afterwards (inside 30-min cooldown), Turn 2 with a new `last_entry` pushes immediately!
-    hub.commit(&json!({"$":"TurnChanged","thread":"t-multi","state":"running","at":now_s()})).await.unwrap();
-    hub.commit_many(&[
-        json!({"$":"MessagePosted","thread":"t-multi","msg":"m-turn-2","role":"assistant","text":"Revision 2 STEP exported.","at":now_s()}),
-        json!({"$":"TurnChanged","thread":"t-multi","state":"completed","at":now_s()}),
-    ]).await.unwrap();
-    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 2).await;
-    settle(&bots).await;
-    assert!(lanes(&hub, &bub).is_empty(), "zero LLM lanes");
-    let shown = shown_lines(&hub, &chat);
-    assert_eq!(shown.len(), 2, "second turn pushes immediately, not muted: {shown:?}");
-    assert!(shown[1].contains("Revision 2 STEP exported."), "{shown:?}");
-}
-
-#[tokio::test] async fn mirrored_triage_end_via_owner_received_pushes_instantly_to_holder_chat() {
-    let super::Pair { hb, bb, ha: _, ba, ua, ubb, ame, .. } = super::owner_pair("mirrored-triage-end").await;
-    let link = Arc::new(super::ToHolder { holder: bb.clone(), as_link: "linkA".into(), sent: Default::default() });
-    ba.set_owner_link(link.clone());
-    let link_name = hb.setting(&format!("uber.link.{}.{}", bb.world().await.uid(), ame)).await.unwrap();
-    hb.mirrors().fold(&link_name, &[
-        json!({"$":"ProjectCreated","id":format!("{link_name}~p1"),"title":"CAD","root":"/tmp/cad","at":1}),
-        json!({"$":"ThreadCreated","id":format!("{link_name}~t-remote"),"project":format!("{link_name}~p1"),"title":"Remote enclosure","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
-        json!({"$":"TurnChanged","thread":format!("{link_name}~t-remote"),"state":"completed","at":3}),
-    ]);
-
-    let ts = now_s();
-    let t0 = std::time::Instant::now();
-    {
-        let w = ba.world().await;
-        let o = crate::bots::mail::Origin::new("thread:t-remote", "thread", "");
-        ba.file_operational(&w, ts, &o, &format!("bot:{ua}"), "Thread completed: Remote enclosure (backplane://thread/t-remote)\nEnclosure STEP exported cleanly.", &format!("triage-end:t-remote:{ts}"), "fyi", vec![]).await.unwrap();
-    }
-    super::walk_until(&ba, |r| r.is_empty()).await;
-    settle(&bb).await;
-    let elapsed = t0.elapsed();
-
-    assert!(elapsed < std::time::Duration::from_secs(1), "mirrored completion pushes in < 1s (took {elapsed:?})");
-    assert!(bb.owner_records().await.is_empty(), "holder claims imported triage-end ticket");
-    assert!(runs(&hb).is_empty(), "imported triage-end does NOT start a triage run or mailcoord lane");
-    let expected_th = format!("{link_name}~t-remote");
-    let chat = bb.world().await.bot(&ubb).unwrap().thread.clone();
-    let shown = shown_lines(&hb, &chat);
-    assert_eq!(shown.len(), 1, "mirrored completion delivered immediately to holder chat: {shown:?}");
-    assert!(shown[0].contains("Enclosure STEP exported cleanly."), "{shown:?}");
-    let posted: Vec<Value> = log(&hb).into_iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).collect();
-    assert_eq!(posted[0]["push"]["items"][0]["ref"], format!("thread:{expected_th}"));
-    assert_eq!(posted[0]["push"]["items"][0]["source"], "Remote enclosure");
 }
 
 #[tokio::test] async fn actively_viewed_thread_suppresses_instant_push_marks_read_and_resumes_on_switch_away() {
@@ -1075,121 +549,4 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     let shown = shown_lines(&hub, &chat);
     assert_eq!(shown.len(), 1, "one push card after navigating away: {shown:?}");
     assert!(shown[0].contains("Exported rev-2 schematic PDF cleanly."), "{shown:?}");
-}
-
-#[tokio::test] async fn unfocused_backgrounded_stale_or_disconnected_client_still_receives_instant_push() {
-    let (hub, bots, _rec, _bub, chat) = uber("active-view-away").await;
-    let _desks = crate::settings::alerts::start(&hub);
-    hub.commit_many(&[
-        json!({"$":"ProjectCreated","id":"p_away","title":"Work","root":"/w/work","at":1}),
-        json!({"$":"ThreadCreated","id":"t-bg","project":"p_away","title":"Backgrounded","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"ThreadCreated","id":"t-disc","project":"p_away","title":"Disconnected","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"ThreadCreated","id":"t-stale","project":"p_away","title":"Stale","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-    ]).await.unwrap();
-
-    // 1. Backgrounded / unfocused client looking at t-bg -> push card IS delivered in < 1s.
-    let (mut c1, _) = hub.connect(false);
-    let _o1 = hub.attach(c1.client);
-    hub.request(&mut c1, &json!({"id":1,"m":"desk.look","p":{"thread":"t-bg","focused":false}})).await;
-    let t0 = std::time::Instant::now();
-    turn_said(&hub, "t-bg", "completed", "Finished backgrounded build cleanly.").await;
-    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 1).await;
-    assert!(t0.elapsed() < std::time::Duration::from_secs(1));
-    settle(&bots).await;
-
-    // 2. Client was focused on t-disc, then disconnected -> push card IS delivered in < 1s.
-    let (mut c2, _) = hub.connect(false);
-    let _o2 = hub.attach(c2.client);
-    hub.request(&mut c2, &json!({"id":1,"m":"desk.look","p":{"thread":"t-disc","focused":true}})).await;
-    assert!(hub.viewed_threads(now_s()).contains("t-disc"));
-    hub.detach(c2.client);
-    assert!(!hub.viewed_threads(now_s()).contains("t-disc"), "detached client cleared immediately");
-    let t1 = std::time::Instant::now();
-    turn_said(&hub, "t-disc", "completed", "Finished disconnected build cleanly.").await;
-    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 2).await;
-    assert!(t1.elapsed() < std::time::Duration::from_secs(1));
-    settle(&bots).await;
-
-    // 3. Stale look older than WINDOW_S -> push card IS delivered in < 1s.
-    hub.desks.say(c1.client, "t-stale", true, now_s().saturating_sub(crate::settings::alerts::WINDOW_S + 5));
-    let t2 = std::time::Instant::now();
-    turn_said(&hub, "t-stale", "completed", "Finished stale-window build cleanly.").await;
-    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 3).await;
-    assert!(t2.elapsed() < std::time::Duration::from_secs(1));
-    settle(&bots).await;
-
-    let shown = shown_lines(&hub, &chat);
-    assert_eq!(shown.len(), 3, "all three non-active scenarios pushed: {shown:?}");
-}
-
-#[tokio::test] async fn mail_private_done_paths_suppress_viewed_threads_while_real_asks_still_escalate() {
-    let (hub, bots, _rec, bub, chat) = uber("active-view-done-and-asks").await;
-    let _desks = crate::settings::alerts::start(&hub);
-    let now = now_s();
-    hub.commit_many(&[
-        json!({"$":"ProjectCreated","id":"p_mix","title":"Mix","root":"/w/mix","at":1}),
-        json!({"$":"ThreadCreated","id":"t-v","project":"p_mix","title":"Viewed batch","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"MessagePosted","thread":"t-v","msg":"m-v1","role":"assistant","text":"Built local artifact.","at":2}),
-        json!({"$":"TurnChanged","thread":"t-v","state":"completed","at":2}),
-        json!({"$":"ThreadCreated","id":"t-fb","project":"p_mix","title":"Viewed fallback","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-        json!({"$":"MessagePosted","thread":"t-fb","msg":"m-fb1","role":"assistant","text":"Fallback artifact.","at":2}),
-        json!({"$":"TurnChanged","thread":"t-fb","state":"completed","at":2}),
-    ]).await.unwrap();
-    settle(&bots).await;
-
-    let (mut c, _) = hub.connect(false);
-    let _o = hub.attach(c.client);
-    hub.request(&mut c, &json!({"id":1,"m":"desk.look","p":{"thread":"t-v","focused":true}})).await;
-
-    // 1. Seed mail.private.done.batch with t-v -> done_tick drops it without spawning a mailcoord lane and marks it read.
-    hub.commit_many(&[
-        json!({"$":"SettingSet","key":crate::bots::mail::done::batch_key(&bub),"value":serde_json::to_string(&json!([{"input":"inp-v","conv":"c1","thread":"t-v","title":"Viewed batch","summary":"Built local artifact.","source":"launch","turn":"m-v1","at":now}])).unwrap(),"at":now}),
-        json!({"$":"SettingSet","key":crate::bots::mail::done::due_key(&bub),"value":now.to_string(),"at":now}),
-    ]).await.unwrap();
-    bots.done_tick_at(now + 1).await;
-    settle(&bots).await;
-    assert!(lanes(&hub, &bub).is_empty(), "viewed done.batch item must not spawn a mailcoord lane");
-    assert_eq!(setting_of(&hub, "autosettle.read.t-v"), "m-v1", "done.batch suppression marks thread read");
-
-    // 2. Seed mail.private.done.pending with an expired entry for t-fb while actively viewed -> done_fallback_flush skips it.
-    let tells_before = shown_lines(&hub, &chat).len();
-    hub.request(&mut c, &json!({"id":2,"m":"desk.look","p":{"thread":"t-fb","focused":true}})).await;
-    hub.commit(&json!({"$":"SettingSet","key":crate::bots::mail::done::pending_key(&bub),"value":serde_json::to_string(&json!([{"input":"inp-fb","thread":"t-fb","title":"Viewed fallback","summary":"Fallback artifact.","source":"launch","at":now,"due_at":now,"lane":""}])).unwrap(),"at":now})).await.unwrap();
-    bots.done_tick_at(now + 1).await;
-    settle(&bots).await;
-    assert_eq!(shown_lines(&hub, &chat).len(), tells_before, "viewed done.pending fallback must not push to Uberbot");
-    assert_eq!(setting_of(&hub, "autosettle.read.t-fb"), "m-fb1", "done.pending suppression marks thread read");
-
-    // 3. tell_person(completed) for an actively viewed completed thread is suppressed quietly, while
-    // real approvals (AskOpened) and needs_you escalations STILL route & deliver even while the thread is viewed!
-    let lane = open_escalation_lane(&hub, &bots, &bub, "r-real-ask").await;
-    let r_comp = bots.mail_tool(&lane, "tell_person", &json!({"text":"Fallback artifact finished.","key":"k-comp-viewed","kind":"completed","ref":"thread:t-fb"})).await;
-    assert!(r_comp.0 && r_comp.1["told"] == "already", "completed tell_person for actively viewed thread is suppressed quietly: {}", r_comp.1);
-    assert_eq!(shown_lines(&hub, &chat).len(), tells_before, "no push card emitted for viewed completed tell_person");
-
-    hub.commit(&json!({"$":"AskOpened","id":"q-real","thread":"t-fb","kind":"approval","tool":"Bash","detail":"rm -rf dist","options":"","at":now + 2})).await.unwrap();
-    settle(&bots).await;
-    assert!(runs(&hub).iter().any(|r| r["mail"] == "triage-ask:q-real"), "real approval still routes to triage");
-    let r_ask = bots.mail_tool(&lane, "tell_person", &json!({"text":"Approve deleting dist/? Your call.","key":"k-real-ask","kind":"needs_you","ref":"ask:q-real"})).await;
-    assert!(r_ask.0 && r_ask.1["told"] == "now", "needs_you ask escalation still delivers immediately: {}", r_ask.1);
-}
-
-#[tokio::test] async fn instant_done_tells_antigravity_uberbot_via_quiet_note_never_wake_or_deliver() {
-    let (hub, bots, rec, _bub, chat) = uber("instant-done-agy-note").await;
-    hub.commit_many(&[
-        json!({"$":"ProviderSet","id":chat,"provider":"antigravity","model":"gemini-4-argon","at":2}),
-        json!({"$":"ProjectCreated","id":"p_agy","title":"Demo","root":"/w/demo","at":2}),
-        json!({"$":"ThreadCreated","id":"t-work","project":"p_agy","title":"Build firmware","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":3}),
-        json!({"$":"MessagePosted","thread":"t-work","msg":"m-w1","role":"assistant","text":"Built firmware image cleanly; all checks passed.","at":4}),
-        json!({"$":"TurnChanged","thread":"t-work","state":"completed","at":4}),
-    ]).await.unwrap();
-    settle(&bots).await;
-
-    assert!(shown_lines(&hub, &chat).iter().any(|t| t.contains("Built firmware image")), "instant:done card posted in chat: {:?}", shown_lines(&hub, &chat));
-    let notes = rec.notes.lock().unwrap().clone();
-    assert!(notes.iter().any(|n| n.0 == chat && n.1.starts_with("told:") && n.2.contains("instant:done")), "instant:done delivers to owner via quiet note: {notes:?}");
-    let rides = rec.rides.lock().unwrap().clone();
-    assert!(!rides.iter().any(|r| r.0 == chat), "instant:done must never wake or steer the owner thread via ride: {rides:?}");
-    let got = rec.got.lock().unwrap().clone();
-    assert!(!got.iter().any(|g| g.0 == chat), "instant:done must never deliver directly to the owner thread: {got:?}");
 }

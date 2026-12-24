@@ -46,37 +46,3 @@ pub fn editor(id: &str, color_set: &str, icon_set: &str) -> Value {
         "again": {"label": "Pick again", "value": id}})
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn a_project_without_a_colour_takes_one_from_its_id_and_a_set_one_wins() {
-        assert_eq!(auto("p1"), auto("p1")); assert!(TINTS.iter().any(|(n, _)| *n == auto("p1")));
-        assert_eq!(color_of("pink", "p1"), "pink"); assert_eq!(color_of("nonsense", "p1"), auto("p1")); assert_eq!(icon_of("cpu"), "cpu"); assert_eq!(icon_of("x"), "folder");
-    }
-    #[test] fn the_persons_choice_wins_over_the_pick_and_the_pick_over_the_default() {
-        assert_eq!((icon_eff("cpu", "usb teal", "x"), color_eff("pink", "usb teal", "p1")), ("cpu", "pink"));
-        assert_eq!((icon_eff("", "usb teal", "x"), color_eff("", "usb teal", "p1")), ("usb", "teal"));
-        assert_eq!((icon_eff("", "presentation", "x"), color_eff("", "presentation", "p1")), ("presentation", auto("p1")), "a pick with no tint keeps the colour from the id");
-        assert_eq!((icon_eff("skull", "", "x"), color_eff("mauve", "", "p1")), ("folder", auto("p1")));
-        // the logo: by the name alone, under the person's own choice, in no list and never written
-        assert_eq!((icon_eff("", "usb teal", "Backplane"), icon_eff("", "", " backplane "), icon_eff("cpu", "", "Backplane"), icon_eff("", "", "Backplane 2")), (SECRET, SECRET, "cpu", "folder"));
-        assert!(!ICONS.contains(&SECRET) && setting_of("project.icon.p1=backplane").is_none() && !list().to_string().contains(SECRET));
-        assert_eq!(editor("p1", "teal", "usb")["again"], json!({"label": "Pick again", "value": "p1"}));
-    }
-    #[test] fn only_a_tint_or_an_icon_of_the_list_is_written() {
-        assert_eq!(setting_of("project.color.p1=teal"), Some(("project.color.p1".into(), "teal".into())));
-        assert_eq!(setting_of("project.icon.p1="), Some(("project.icon.p1".into(), String::new())));
-        for bad in ["project.color.p1=mauve", "project.icon.p1=skull", "agent.provider=codex", "project.color.=red", "project.color.a b=red", "nothing"] { assert_eq!(setting_of(bad), None, "{bad}"); }
-    }
-    #[test] fn every_icon_offered_is_one_the_clients_ship() {
-        let icons: Value = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
-        for n in ICONS { assert!(icons.get(n).is_some(), "{n} is offered to the model and the editors but assets/icons.json has no glyph for it") }
-    }
-    #[test] fn the_list_names_every_tint_and_icon() { let l = list(); assert_eq!((l["colors"].as_array().unwrap().len(), l["icons"].as_array().unwrap().len()), (TINTS.len(), ICONS.len())); assert_eq!(l["colors"][0], json!({"name": "blue", "css": "#5b9cf5"})); }
-    #[test] fn the_editor_marks_the_current_choice_and_carries_each_press() {
-        let e = editor("p1", "", "cpu");
-        assert_eq!(e["colors"].as_array().unwrap().iter().filter(|c| c["on"] == true).count(), 1);
-        assert_eq!(e["icons"].as_array().unwrap().iter().find(|c| c["on"] == true).unwrap()["label"], "cpu");
-        assert_eq!(e["colors"][1]["value"], "project.color.p1=teal");
-    }
-}

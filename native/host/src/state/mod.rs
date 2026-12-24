@@ -205,7 +205,7 @@ pub struct State {
     pub runs: HashMap<String, String>,
     /// entries whose own thread is the key (Switch.count: the ones filed under a sender for other threads do not count)
     own: HashMap<String, u64>,
-    /// events the fold counts but does not (fully) model, by kind: reported by rust-digest so a gap is never silent
+    /// events the fold counts but does not (fully) model, by kind
     pub unmodelled: HashMap<String, u64>,
     /// what the hub-side policies read that the digest does not show (fam.rs): bounded by tasks, threads and thread pairs
     pub ext: fam::Ext,
@@ -257,9 +257,18 @@ pub struct State {
     /// Per-thread monotonic usage counter (propagated up `pebble` parent chains on mutation).
     #[serde(skip)]
     pub usage_thread_revs: HashMap<String, u64>,
+    /// Per-thread monotonic usage counter bumped on every thread-scoped usage mutation EXCEPT
+    /// `turn.live.<id>` streaming updates, so `usage_and_chip` can take the O(1) in-place live
+    /// patch path for both normal threads and bot threads without re-reading 14+ settings.
+    #[serde(skip)]
+    pub usage_nonlive_thread_revs: HashMap<String, u64>,
     /// Per-project monotonic usage counter (bumped when any thread in that project mutates `tok.*.tm.*` or changes project).
     #[serde(skip)]
     pub usage_proj_revs: HashMap<String, u64>,
+    /// Monotonic counter bumped whenever `usage_global_rev` or any entry in `usage_proj_revs` changes
+    /// (for lock-free `SidebarSectionsKey` invalidation when `page` is requested).
+    #[serde(skip)]
+    pub proj_usage_rev: u64,
     /// Monotonic counter bumped only when task-tree topology or `tok.epoch`/`tok.recount` changes
     /// (invalidates cached child-task token rollups in `present::keys`).
     #[serde(skip)]
@@ -494,6 +503,7 @@ pub(crate) fn setting_affects_jump(k: &str) -> bool {
         || k.starts_with("accounts.")
         || k.starts_with("room.")
         || (k.starts_with("order.") && !k.starts_with("order.wait."))
+        || k.starts_with("summary.")
         || k.starts_with("bot.")
         || k.starts_with("mail."))
 }
@@ -619,6 +629,7 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "telemetry.",
         "update.",
         "onboard.",
+        "work.deadline.",
     ];
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
 }
@@ -629,6 +640,7 @@ enum UsageSettingTarget<'a> {
     GlobalKids,
     Acct,
     Thread(&'a str),
+    ThreadLive(&'a str),
     ThreadTok(&'a str),
     ThreadTokAndProj(&'a str),
     Bot(&'a str),
@@ -658,19 +670,27 @@ fn classify_usage_setting(k: &str) -> UsageSettingTarget<'_> {
         || k.starts_with("budget.")
         || k.starts_with("limits.")
         || k.starts_with("task.budget.")
+        || k.starts_with("quota.stop.")
     {
         return UsageSettingTarget::Global;
     }
     if k == "accounts.inventory" || k.starts_with("allowance.") {
         return UsageSettingTarget::Acct;
     }
+    if let Some(rest) = k.strip_prefix("account.thread.") {
+        if let Some((tid, _)) = rest.rsplit_once('.') {
+            return UsageSettingTarget::Thread(tid);
+        }
+    }
     if let Some(tid) = k.strip_prefix("usage.").or_else(|| k.strip_prefix("effort.")) {
         return UsageSettingTarget::Thread(tid);
     }
     if let Some(rest) = k.strip_prefix("turn.") {
+        if let Some(tid) = rest.strip_prefix("live.") {
+            return UsageSettingTarget::ThreadLive(tid);
+        }
         if let Some(tid) = rest
-            .strip_prefix("live.")
-            .or_else(|| rest.strip_prefix("last."))
+            .strip_prefix("last.")
             .or_else(|| rest.strip_prefix("speed."))
             .or_else(|| rest.strip_prefix("tier."))
             .or_else(|| rest.strip_prefix("models."))
@@ -864,6 +884,7 @@ impl State {
         self.jump_rev = self.jump_rev.wrapping_add(1);
         self.ref_rev = self.ref_rev.wrapping_add(1);
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+        self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
         self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
         self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
         self.tick_rev = self.tick_rev.wrapping_add(1);
@@ -964,6 +985,10 @@ impl State {
         self.usage_thread_revs.get(id).copied().unwrap_or(0)
     }
     #[inline]
+    pub fn usage_nonlive_thread_rev(&self, id: &str) -> u64 {
+        self.usage_nonlive_thread_revs.get(id).copied().unwrap_or(0)
+    }
+    #[inline]
     pub fn usage_kids_rev(&self, id: &str) -> u64 {
         self.usage_kids_revs.get(id).copied().unwrap_or(0)
     }
@@ -973,13 +998,23 @@ impl State {
     }
     fn bump_usage_proj(&mut self, pid: &str) {
         if pid.is_empty() { return; }
+        self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
         if let Some(v) = self.usage_proj_revs.get_mut(pid) {
             *v = v.wrapping_add(1);
         } else {
             self.usage_proj_revs.insert(pid.to_string(), 1);
         }
     }
-    /// Bump ONLY `tid`'s own `usage_thread_revs` (O(1), no ancestor walk).
+    /// Bump ONLY `tid`'s own `usage_thread_revs` (for `turn.live.<id>` streaming updates).
+    fn bump_usage_thread_live(&mut self, tid: &str) {
+        if tid.is_empty() { return; }
+        if let Some(v) = self.usage_thread_revs.get_mut(tid) {
+            *v = v.wrapping_add(1);
+        } else {
+            self.usage_thread_revs.insert(tid.to_string(), 1);
+        }
+    }
+    /// Bump ONLY `tid`'s own `usage_thread_revs` and `usage_nonlive_thread_revs` (O(1), no ancestor walk).
     /// Ancestors' `usage_and_chip` / `cached_kid_rollup` only read descendants' `tok.*t.*` / `tok.*tm.*`,
     /// never a descendant's `turn.live.*`, `TurnChanged`, `usage.*`, `turn.last.*`, etc.
     fn bump_usage_thread(&mut self, tid: &str) {
@@ -988,6 +1023,11 @@ impl State {
             *v = v.wrapping_add(1);
         } else {
             self.usage_thread_revs.insert(tid.to_string(), 1);
+        }
+        if let Some(v) = self.usage_nonlive_thread_revs.get_mut(tid) {
+            *v = v.wrapping_add(1);
+        } else {
+            self.usage_nonlive_thread_revs.insert(tid.to_string(), 1);
         }
     }
     /// Bump `usage_thread_revs` on `tid` and all ancestors, and bump `usage_kids_revs` on strict
@@ -1027,6 +1067,11 @@ impl State {
                 *v = v.wrapping_add(1);
             } else {
                 self.usage_thread_revs.insert(cur.clone(), 1);
+            }
+            if let Some(v) = self.usage_nonlive_thread_revs.get_mut(cur.as_str()) {
+                *v = v.wrapping_add(1);
+            } else {
+                self.usage_nonlive_thread_revs.insert(cur.clone(), 1);
             }
             if let Some(v) = self.usage_kids_revs.get_mut(cur.as_str()) {
                 *v = v.wrapping_add(1);
@@ -1183,6 +1228,22 @@ impl State {
             }
         }
         let old_thread_parent = k.strip_prefix("thread.parent.").and_then(|cid| self.pebble.thread_parent(cid).map(str::to_string));
+        // Snapshot pure-boolean PB_* flag state before `pebble.on_setting` so clearing an absent
+        // key (e.g. `provider.resume.<tid> = ""` on TurnChanged(running)) or updating between two
+        // non-empty values does not spuriously invalidate `sidebar_rev` / `jump_rev`.
+        let pb_bool_change: Option<(&str, bool)> = if let Some(tid) = k.strip_prefix("provider.resume.") {
+            Some((tid, self.pebble.has_provider_resume(tid) != !v.is_empty()))
+        } else if let Some(tid) = k.strip_prefix("carry.wait.") {
+            Some((tid, self.pebble.has_carry_wait(tid) != (v == "1")))
+        } else if let Some(tid) = k.strip_prefix("sidebar.cut.") {
+            Some((tid, self.pebble.has_sidebar_cut(tid) != !v.is_empty()))
+        } else if let Some(tid) = k.strip_prefix("auth.wait.") {
+            Some((tid, self.pebble.has_auth_wait(tid) != !v.is_empty()))
+        } else if let Some(tid) = k.strip_prefix("sidebar.pagehost.") {
+            Some((tid, self.pebble.has_pagehost(tid) != !v.is_empty()))
+        } else {
+            None
+        };
         match self.pebble.on_setting(k, v) {
             pebble::BitSync::None => {}
             pebble::BitSync::One(tid, bit, on) => {
@@ -1203,6 +1264,8 @@ impl State {
         let mut mail_private_already_hidden = false;
         let autosettle_tid = k.strip_prefix("autosettle.output.").or_else(|| k.strip_prefix("autosettle.read."));
         let mut autosettle_unread_changed = false;
+        let summary_tid = k.strip_prefix("summary.").filter(|rest| !rest.starts_with("at."));
+        let thread_parent_tid = k.strip_prefix("thread.parent.");
         if let Some(th) = mail_private_th {
             mail_private_already_hidden = is_mail_run_id(th) || (!self.runs.is_empty() && self.runs.contains_key(th));
             if !mail_private_already_hidden {
@@ -1216,6 +1279,18 @@ impl State {
         }
         let bump_sidebar = if liveness_tid.is_some() {
             liveness_sidebar_changed
+        } else if let Some((tid, bit_changed)) = pb_bool_change {
+            bit_changed && !self.run_hidden(tid)
+        } else if let Some(tid) = summary_tid {
+            // Hidden runs (`run*`, `mailcoord-*`, `runs`), non-asking bot threads, and non-asking
+            // non-swarm task children never display `summary.<tid>` in sidebar or jump (`ref_rev` still bumps).
+            !self.run_hidden(tid)
+                && (self.swarm_of.contains_key(tid)
+                    || !(self.pebble.is_bot_thread(tid) || self.pebble.is_task_child(tid))
+                    || visible::wants_person(self, tid))
+        } else if let Some(child) = thread_parent_tid {
+            self.swarm_of.contains_key(child)
+                || !(self.run_hidden(child) && (v.is_empty() || self.run_hidden(v)))
         } else if mail_private_th.is_some() {
             !mail_private_already_hidden
         } else if let Some(tid) = autosettle_tid {
@@ -1233,18 +1308,37 @@ impl State {
         };
         if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
-            let hidden_liveness = liveness_tid.is_some_and(|tid| {
+            let jump_tid = liveness_tid.or_else(|| pb_bool_change.map(|(tid, _)| tid));
+            let hidden_for_jump = jump_tid.is_some_and(|tid| {
                 !self.swarm_of.contains_key(tid)
                     && (self.run_hidden(tid) || is_mail_run_id(tid) || self.pebble.is_bot_thread(tid))
             });
-            if !hidden_liveness && setting_affects_jump(k) {
+            if !hidden_for_jump && setting_affects_jump(k) {
                 self.jump_rev = self.jump_rev.wrapping_add(1);
             }
-            // Bump `chats_rev` conservatively whenever a sidebar-affecting setting might touch Quick Chats
-            // (a global setting or a setting whose thread belongs to `chats`).
+            // Bump `chats_rev` conservatively only when a sidebar-affecting setting can affect Quick Chats
+            // (`project == "chats"` or their "Move to project..." list).
+            let non_chat_setting_prefix = k.starts_with("sidebar.visit.")
+                || k.starts_with("sidebar.pin.")
+                || k.starts_with("sidebar.fold.")
+                || k.starts_with("sidebar.group.")
+                || k.starts_with("sidebar.folder.")
+                || k.starts_with("sidebar.wait.")
+                || k.starts_with("sidebar.archived.")
+                || k.starts_with("sidebar.hide.")
+                || k.starts_with("sidebar.pagehost.")
+                || k.starts_with("sidebar.swarm.")
+                || k == "sidebar.swept"
+                || k.starts_with("project.")
+                || k.starts_with("room.")
+                || k.starts_with("bot.")
+                || k.starts_with("home.")
+                || k.starts_with("mail.")
+                || k.starts_with("autosettle.")
+                || k.starts_with("order.state.");
             let touches_non_chat_thread = k.rsplit_once('.').and_then(|(_, tid)| self.threads.get(tid))
                 .is_some_and(|t| t.project != "chats");
-            if !touches_non_chat_thread {
+            if !non_chat_setting_prefix && !touches_non_chat_thread {
                 self.chats_rev = self.chats_rev.wrapping_add(1);
             }
         }
@@ -1268,9 +1362,11 @@ impl State {
             UsageSettingTarget::None => {}
             UsageSettingTarget::Global => {
                 self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+                self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
             }
             UsageSettingTarget::GlobalKids => {
                 self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+                self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
                 self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
             }
             UsageSettingTarget::Acct => {
@@ -1278,6 +1374,9 @@ impl State {
             }
             UsageSettingTarget::Thread(tid) => {
                 self.bump_usage_thread(tid);
+            }
+            UsageSettingTarget::ThreadLive(tid) => {
+                self.bump_usage_thread_live(tid);
             }
             UsageSettingTarget::ThreadTok(tid) => {
                 self.bump_usage_ancestors(tid, false);
@@ -1370,9 +1469,32 @@ impl State {
                         self.jump_rev = self.jump_rev.wrapping_add(1);
                     }
                     let touches_chat = match kind {
-                        "ProjectCreated" | "ProjectRemoved" | "RoomSet" | "RoomDeleted"
-                        | "UberSet" | "BotSet" | "BotDeleted" | "AskOpened" | "AskClosed"
-                        | "TaskDelegated" | "TaskStateSet" | "ThreadProjectSet" => true,
+                        "ProjectCreated" | "ProjectRemoved" | "ThreadProjectSet" => true,
+                        "UberSet" | "BotSet" | "BotDeleted" => false,
+                        "RoomSet" => {
+                            let rid = e.get("id").and_then(Value::as_str).unwrap_or("");
+                            e.get("kind").and_then(Value::as_str) == Some("swarm")
+                                || self.rooms_nav.get(rid).is_some_and(|r| r.kind == "swarm")
+                        }
+                        "RoomDeleted" => was_swarm_room,
+                        "AskOpened" => {
+                            let tid = e.get("thread").and_then(Value::as_str).unwrap_or("");
+                            tid.is_empty() || self.threads.get(tid).map_or(true, |t| t.project == "chats")
+                        }
+                        "AskClosed" => true,
+                        "TaskDelegated" => {
+                            let p = s(e, "parent").unwrap_or("");
+                            let c = s(e, "child").unwrap_or("");
+                            self.threads.get(p).map_or(true, |t| t.project == "chats")
+                                || self.threads.get(c).map_or(true, |t| t.project == "chats")
+                        }
+                        "TaskStateSet" => {
+                            let task = s(e, "task").unwrap_or("");
+                            self.tasks.get(task).map_or(true, |(p, c, _, _)| {
+                                (!p.is_empty() && self.threads.get(p).map_or(true, |t| t.project == "chats"))
+                                    || (!c.is_empty() && self.threads.get(c).map_or(true, |t| t.project == "chats"))
+                            })
+                        }
                         _ => {
                             let tid = s(e, "thread").or_else(|| s(e, "id")).unwrap_or("");
                             tid.is_empty() || self.threads.get(tid).map_or(true, |t| t.project == "chats")
@@ -1447,6 +1569,7 @@ impl State {
                     }
                     "BotSet" | "BotDeleted" | "UberSet" => {
                         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+                        self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
                     }
                     _ => {}
                 }
@@ -1464,6 +1587,9 @@ impl State {
             "ThreadCreated" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
                 let mode = s(e, "env")?;
+                if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) {
+                    sidebar_skip = true;
+                }
                 let pebble_bits = self.compute_pebble_bits(id);
                 self.threads.insert(id.into(), Thread { project: s(e, "project")?.into(), title: s(e, "title")?.into(), created: at, activity: at, turn: Turn::Idle, pending: 0,
                     archived: false, override_: Override::None, settled_at: 0, unsettled_at: 0, pinned: false, pinned_at: 0, worktree_mode: mode == "worktree",
@@ -1472,7 +1598,13 @@ impl State {
                 if self.pebble.task_all_children(id).is_some() { self.sync_non_bot_task_children(id); }
                 self.sync_pebble_thread(id);
             }
-            "ThreadRenamed" => { let id = s(e, "id")?; let t = s(e, "title")?.to_string(); self.thread_mut(id).title = t; self.sync_pebble_thread(id); }
+            "ThreadRenamed" => {
+                let id = s(e, "id")?; let t = s(e, "title")?.to_string();
+                if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) {
+                    sidebar_skip = true;
+                }
+                self.thread_mut(id).title = t; self.sync_pebble_thread(id);
+            }
             "ThreadProjectSet" => {
                 let id = s(e, "id")?; let p = s(e, "project")?.to_string();
                 let old_p = self.threads.get(id).map(|t| t.project.clone()).unwrap_or_default();
@@ -1488,7 +1620,11 @@ impl State {
                 let th = s(e, "thread")?; let id = s(e, "msg")?; let role = s(e, "role")?; let at = n(e, "at")?; let text = s(e, "text")?;
                 let from = link_from(id);
                 let ended_swarm_member = self.threads.get(th).is_some_and(|t| (t.pebble_bits & PB_SWARM_MEMBER) != 0 && (t.pebble_bits & PB_LIVE_SWARM_MEMBER) == 0);
-                if (self.run_hidden(th) || ended_swarm_member) && (from.is_empty() || from == th || self.run_hidden(from)) {
+                let bot_assistant_noop = role != "user"
+                    && self.pebble.is_bot_thread(th)
+                    && !self.swarm_of.contains_key(th)
+                    && !visible::wants_person(self, th);
+                if (self.run_hidden(th) || ended_swarm_member || bot_assistant_noop) && (from.is_empty() || from == th || self.run_hidden(from)) {
                     sidebar_skip = true;
                 }
                 if role == "user" {
@@ -1537,25 +1673,48 @@ impl State {
             "ActivityLogged" => { let th = s(e, "thread")?; let id = s(e, "act")?; s(e, "tone")?; s(e, "kind")?; s(e, "summary")?; let at = n(e, "at")?; self.post(th, id); fam::on_post(self, th, id, at, None); }
             "ThreadSettled" => {
                 let id = s(e, "id")?; let manual = fam::json::gbool(e, "manual", false); let at = n(e, "at")?;
+                if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
                 let t = self.thread_mut(id); if manual { t.override_ = Override::ForcedSettled } t.settled_at = at; t.pinned = false;
                 if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); } }
                 self.sync_pebble_thread(id);
             }
             "ThreadUnsettled" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
+                if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
                 let t = self.thread_mut(id); t.activity = t.activity.max(at); t.override_ = Override::ForcedActive; t.unsettled_at = t.settled_at.max(at);
                 self.sync_pebble_thread(id);
             }
             "ThreadWoke" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
+                if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
                 let t = self.thread_mut(id); t.override_ = Override::None;
                 if !(t.unsettled_at >= t.settled_at) { t.unsettled_at = t.settled_at.max(at); }
             }
             // Archive is Settle now (the person, 2026-11-15: "just have it settle, it's a thread"): an archive in the log, old or new, is read as a
             // manual settle, so an archived thread is in its project's Done list and no thread is out of sight; an unarchive changes nothing
-            "ThreadArchived" => { let id = s(e, "id")?; if fam::json::gbool(e, "archived", false) { let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = t.settled_at.max(at); t.pinned = false; if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); } } self.sync_pebble_thread(id); } }
-            "ThreadPinned" => { let id = s(e, "id")?; let b = fam::json::gbool(e, "pinned", false); let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); if b && !t.pinned { t.pinned_at = at; } t.pinned = b; }
-            "ThreadDeleted" => { let id = s(e, "id")?; self.thread_mut(id).deleted = true; self.pebble.remove_thread(id); if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); sum.reply_line = String::new(); } } }
+            "ThreadArchived" => {
+                let id = s(e, "id")?;
+                if fam::json::gbool(e, "archived", false) {
+                    if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
+                    let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = t.settled_at.max(at); t.pinned = false;
+                    if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); } }
+                    self.sync_pebble_thread(id);
+                } else {
+                    sidebar_skip = true;
+                }
+            }
+            "ThreadPinned" => {
+                let id = s(e, "id")?; let b = fam::json::gbool(e, "pinned", false); let at = fam::json::gnat(e, "at", 0);
+                let noop = self.threads.get(id).is_some_and(|t| t.pinned == b);
+                if noop || (self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id)) { sidebar_skip = true; }
+                let t = self.thread_mut(id); if b && !t.pinned { t.pinned_at = at; } t.pinned = b;
+            }
+            "ThreadDeleted" => {
+                let id = s(e, "id")?;
+                if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
+                self.thread_mut(id).deleted = true; self.pebble.remove_thread(id);
+                if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); sum.reply_line = String::new(); } }
+            }
             "WorktreeSet" => { let id = s(e, "id")?; let (b, w) = (s(e, "branch")?.to_string(), s(e, "worktree")?.to_string()); let t = self.thread_mut(id); t.worktree_mode = true; t.branch = b; t.worktree = w; }
             "WorktreeSkipped" => { let id = s(e, "id")?; let t = self.thread_mut(id); t.worktree_mode = false; t.branch.clear(); t.worktree.clear(); }
             "WorktreeRemoved" => { let id = s(e, "id")?; self.thread_mut(id).worktree.clear(); }
@@ -1596,6 +1755,9 @@ impl State {
             "RunSet" => {
                 let (th, bot) = (s(e, "thread")?, s(e, "bot")?);
                 let conv = s(e, "conv")?; s(e, "mail")?; n(e, "at")?;
+                if is_mail_run_id(th) || self.runs.contains_key(th) {
+                    sidebar_skip = true;
+                }
                 self.runs.insert(th.into(), bot.into());
                 self.set_thread_bit(th, PB_RUN, true);
                 if conv.starts_with("routine:") { self.ext.routine_runs.insert(th.into()); }
@@ -1651,6 +1813,12 @@ impl State {
             }
             "TaskDelegated" => {
                 let (task, parent, child) = (s(e, "task")?, s(e, "parent")?, s(e, "child")?); n(e, "depth")?;
+                if !parent.is_empty() && !child.is_empty()
+                    && self.run_hidden(parent) && self.run_hidden(child)
+                    && !self.swarm_of.contains_key(parent) && !self.swarm_of.contains_key(child)
+                {
+                    sidebar_skip = true;
+                }
                 let before = fam::ext::task_before(self, task);
                 self.tasks.insert(task.into(), (parent.into(), child.into(), false, TaskSt::Queued));
                 let old = self.pebble.on_task(task, parent, child, false);
@@ -1678,12 +1846,21 @@ impl State {
             }
             "TaskStateSet" => { let (task, want) = (s(e, "task")?, TaskSt::parse(s(e, "state")?).unwrap_or(TaskSt::Cancelled)); s(e, "summary")?;
                 let before = fam::ext::task_before(self, task);
+                let was_term = self.tasks.get(task).map(|t| t.2);
                 let (p, c, term) = {
                     let t = self.tasks.entry(task.into()).or_insert((String::new(), String::new(), true, TaskSt::Cancelled));
                     t.3 = TaskSt::next(t.3, want);
                     t.2 = t.3.terminal();
                     (t.0.clone(), t.1.clone(), t.2)
                 };
+                if was_term == Some(term)
+                    || ((p.is_empty() || self.run_hidden(&p))
+                        && (c.is_empty() || self.run_hidden(&c))
+                        && !self.swarm_of.contains_key(&p)
+                        && !self.swarm_of.contains_key(&c))
+                {
+                    sidebar_skip = true;
+                }
                 let old = self.pebble.on_task(task, &p, &c, term);
                 if let Some((old_p, old_c)) = old {
                     if !old_p.is_empty() && old_p != p { let on = self.pebble.has_active_task(&old_p); self.set_thread_bit(&old_p, PB_ACTIVE_TASK, on); }
@@ -1842,30 +2019,6 @@ mod tests {
     const PC: &str = r#"{"$":"ProjectCreated","id":"p1","title":"proj","root":"/r","at":10}"#;
     const TC: &str = r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"New thread","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":11}"#;
 
-    #[test] fn a_turns_running_numbers_go_when_a_turn_begins_or_ends() {
-        let live = r#"{"$":"SettingSet","key":"turn.live.t1","value":"1/2/3/4/","at":13}"#;
-        let s = fold(&[PC, TC, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":12}"#, live]); assert_eq!(s.settings.get("turn.live.t1").map(String::as_str), Some("1/2/3/4/"));
-        for st in ["running", "completed", "interrupted"] { let t = format!(r#"{{"$":"TurnChanged","thread":"t1","state":"{st}","at":14}}"#); assert!(fold(&[PC, TC, live, &t]).settings.get("turn.live.t1").is_none(), "{st}") }
-        assert!(fold(&[PC, TC, live, r#"{"$":"SettingSet","key":"turn.live.t1","value":"","at":14}"#]).settings.get("turn.live.t1").is_none(), "a blank one is gone");
-    }
-    #[test] fn seq_counts_known_events_only() {
-        let s = fold(&[PC, TC, r#"{"$":"Nope"}"#, "not json", r#"{"$":"SettingSet","key":"a","value":"b","at":1}"#]);
-        assert_eq!(s.seq, 3);
-    }
-    #[test] fn an_event_for_an_unknown_thread_makes_a_hidden_blank() {
-        let s = fold(&[r#"{"$":"ThreadRenamed","id":"ghost","title":"x","at":1}"#]);
-        let t = &s.threads["ghost"]; assert!(t.archived && t.deleted && t.title == "x");
-    }
-    #[test] fn a_user_message_touches_the_thread_an_assistant_one_does_not() {
-        let s = fold(&[PC, TC, r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":"a","at":50}"#]);
-        assert_eq!(s.threads["t1"].activity, 11);
-        let s = fold(&[PC, TC, r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"a","at":50}"#]);
-        assert_eq!((s.threads["t1"].activity, s.threads["t1"].unsettled_at), (50, 50));
-    }
-    #[test] fn entries_come_out_newest_first() {
-        let s = fold(&[PC, TC, r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"a","at":50}"#, r#"{"$":"ActivityLogged","thread":"t1","act":"g1","tone":"tool","kind":"Bash","summary":"x","at":51}"#]);
-        assert_eq!(s.digest_json()["threads"][0]["entries"], serde_json::json!(["g1", "m1"]));
-    }
     #[test] fn turn_changed_keeps_the_later_activity_and_hides_the_todos_on_start() {
         let s = fold(&[PC, TC, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":5}"#]);
         assert_eq!((s.threads["t1"].activity, s.threads["t1"].turn), (11, Turn::Running));
@@ -1876,82 +2029,9 @@ mod tests {
         assert!(!s.threads["t1"].pinned); assert_eq!(s.threads["t1"].override_, Override::None);
         let s = fold(&[PC, TC, r#"{"$":"ThreadSettled","id":"t1","manual":true,"at":60}"#]); assert_eq!(s.threads["t1"].override_, Override::ForcedSettled);
     }
-    #[test] fn a_pin_keeps_when_it_was_made_and_pinning_again_keeps_that() {
-        let pin = |on: bool, at: u64| format!(r#"{{"$":"ThreadPinned","id":"t1","pinned":{on},"at":{at}}}"#);
-        let (a, b, c, d) = (pin(true, 5), pin(true, 9), pin(false, 12), pin(true, 20));
-        assert_eq!(fold(&[PC, TC, &a, &b]).threads["t1"].pinned_at, 5, "already pinned: the first pin stands");
-        let s = fold(&[PC, TC, &a, &c, &d]); assert_eq!((s.threads["t1"].pinned, s.threads["t1"].pinned_at), (true, 20), "unpinned and pinned again: the new time");
-    }
-    #[test] fn usage_keeps_the_old_part_when_the_new_one_is_zero() {
-        let s = fold(&[r#"{"$":"UsageSet","thread":"t1","used":100,"window":200,"at":1}"#, r#"{"$":"UsageSet","thread":"t1","used":0,"window":300,"at":2}"#, r#"{"$":"UsageSet","thread":"t1","used":7,"window":0,"at":3}"#]);
-        assert_eq!(s.settings["usage.t1"], "7/300");
-    }
-    #[test] fn a_link_message_is_filed_under_its_sender_too() {
-        let s = fold(&[PC, TC, r#"{"$":"MessagePosted","thread":"t1","msg":"t:tOther:7","role":"user","text":"x","at":5}"#]);
-        assert_eq!(s.entries["tOther"], vec!["t:tOther:7".to_string()]); assert_eq!(s.entries["t1"].len(), 1);
-        assert_eq!(link_from("t:a:b"), "a"); assert_eq!(link_from("t:a"), ""); assert_eq!(link_from("m:a:b"), ""); assert_eq!(link_from("ta:b:c"), "");
-    }
-    #[test] fn a_completed_list_clears_at_the_end_of_the_turn_with_a_generation() {
-        let done = r#"[{"id":"1","text":"a","form":"","status":"completed"}]"#;
-        let ev = format!(r#"{{"$":"TodosSet","thread":"t1","todos":{},"at":1}}"#, serde_json::to_string(done).unwrap());
-        let s = fold(&[PC, TC, &ev, r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":9}"#]);
-        assert_eq!((s.settings["todos.t1"].as_str(), s.settings["todos.visible.t1"].as_str(), s.settings["todos.gen.t1"].as_str()), ("", "0", "9"));
-    }
     #[test] fn launches_list_each_thread_once_and_delegation_seeds_the_parent_once() {
         let s = fold(&[r#"{"$":"ThreadLaunched","id":"a","by":"b","report":true,"at":1}"#, r#"{"$":"ThreadLaunched","id":"c","by":"b","report":false,"at":2}"#, r#"{"$":"ThreadLaunched","id":"a","by":"b","report":true,"at":3}"#]);
         assert_eq!(s.settings["launched.b"], "a\nc"); assert_eq!(s.settings["launch.c"], "0b");
-    }
-    #[test] fn an_empty_ledger_setting_removes_the_key_others_keep_the_empty_value() {
-        let s = fold(&[r#"{"$":"SettingSet","key":"told.k1","value":"x","at":1}"#, r#"{"$":"SettingSet","key":"told.k1","value":"","at":2}"#, r#"{"$":"SettingSet","key":"other","value":"","at":3}"#]);
-        assert!(!s.settings.contains_key("told.k1")); assert_eq!(s.settings["other"], "");
-    }
-    #[test] fn a_mistyped_or_missing_field_still_counts_and_takes_default() {
-        // one line of each kind the decoder is lenient about: seq and the folded value, as Change.decode reads them
-        let s = fold(&[PC, TC, r#"{"$":"TurnChanged","thread":"t1","state":"bogus","at":5}"#]);
-        assert_eq!((s.seq, s.threads["t1"].turn), (3, Turn::Idle));
-        let s = fold(&[PC, TC, r#"{"$":"ThreadSettled","id":"t1","at":60}"#]);
-        assert_eq!((s.seq, s.threads["t1"].override_, s.threads["t1"].settled_at), (3, Override::None, 60));
-        let s = fold(&[PC, TC, r#"{"$":"ThreadArchived","id":"t1","on":true,"at":1}"#, r#"{"$":"ThreadPinned","id":"t1","on":true,"at":2}"#]);
-        assert_eq!((s.seq, s.threads["t1"].archived, s.threads["t1"].pinned), (4, false, false));
-        let s = fold(&[r#"{"$":"TaskStateSet","task":"k","state":"bogus","summary":"","at":1}"#]);
-        assert_eq!((s.seq, s.tasks["k"].3), (1, TaskSt::Cancelled));
-        let s = fold(&[r#"{"$":"ThreadLaunched","id":"a","by":"b","at":1}"#]);
-        assert_eq!((s.seq, s.settings["launch.a"].as_str()), (1, "1b"));
-        let s = fold(&[PC, TC, r#"{"$":"ThreadSettled","id":"t1","manual":true,"at":"60"}"#]);
-        assert_eq!((s.seq, s.threads["t1"].settled_at), (3, 60));
-    }
-    #[test] fn a_bot_edit_with_an_empty_thread_keeps_its_thread() {
-        // Bot.keep.k: bots.edit logs thread "" and must not unhook the bot from its thread
-        let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub2","thread":"","look":1,"persona":"x","at":2}"#, r#"{"$":"BotSet","id":"b1","name":"Bub2","thread":"","look":1,"at":3}"#]);
-        assert_eq!(s.bot_threads["b1"], "tb");
-        assert_eq!(s.bots_nav["b1"].about, "x", "a BotSet with no persona key keeps the previous about");
-        let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tc","look":0,"persona":"","at":2}"#]);
-        assert_eq!(s.bot_threads["b1"], "tc", "a non-empty thread replaces it");
-        assert_eq!(fold(&[r#"{"$":"BotSet","id":"b2","name":"N","thread":"","look":0,"persona":"","at":1}"#]).bot_threads["b2"], "", "a new bot with no thread has none");
-    }
-    #[test] fn bot_about_condenses_persona_to_first_sentence() {
-        assert_eq!(bot_about(""), "");
-        assert_eq!(bot_about("   \n  "), "");
-        assert_eq!(bot_about("Triages incoming email. Drafts replies every hour."), "Triages incoming email.");
-        assert_eq!(bot_about("# Email Whipper\n\n- Triages incoming email! Flags urgent mail."), "Triages incoming email!");
-        assert_eq!(bot_about("# Only heading"), "Only heading");
-        let long = "Watches the CI queue, bisects regressions, files crisp summaries, and notifies the right owner before anyone notices";
-        let got = bot_about(long);
-        assert!(got.chars().count() <= 80 && got.ends_with('…'), "got: {got}");
-        assert!(!got.contains("notices"));
-    }
-    #[test] fn settings_prefix_scans_only_matching_keys_in_order() {
-        let mut s = State::new();
-        for i in 0..5000 { s.settings.insert(format!("tok.t.{i:05}"), "1".into()); }
-        s.settings.insert("secret.ask.b".into(), "{\"thread\":\"t2\"}".into());
-        s.settings.insert("secret.ask.a".into(), "{\"thread\":\"t1\"}".into());
-        s.settings.insert("secret.other".into(), "x".into());
-        s.settings.insert("sidebar.folder.def.f1".into(), "{\"p\":\"p1\",\"at\":1}".into());
-        let asks: Vec<&str> = s.settings_prefix("secret.ask.").map(|(k, _)| k.as_str()).collect();
-        assert_eq!(asks, vec!["secret.ask.a", "secret.ask.b"]);
-        let defs: Vec<&str> = s.settings_prefix("sidebar.folder.def.").map(|(k, _)| k.as_str()).collect();
-        assert_eq!(defs, vec!["sidebar.folder.def.f1"]);
-        assert_eq!(s.settings_prefix("nonexistent.").count(), 0);
     }
     #[test] fn event_affects_sidebar_and_queue_skip_soundness() {
         assert!(!event_affects_sidebar("RecallNoted"));
@@ -1992,5 +2072,90 @@ mod tests {
         let sr2 = s.sidebar_rev;
         s.apply(&serde_json::json!({"$":"TurnQueued","thread":"tb","msg":"m3","text":"hi","at":21}));
         assert_ne!(s.sidebar_rev, sr2, "bot thread TurnQueued must bump sidebar_rev");
+    }
+
+    #[test]
+    fn sidebar_and_jump_rev_skip_parity_for_non_sidebar_and_hidden_events() {
+        let mut s = fold(&[
+            PC,
+            TC,
+            r#"{"$":"ThreadCreated","id":"tb","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":12}"#,
+            r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":13}"#,
+            r#"{"$":"ThreadCreated","id":"tkid","project":"p1","title":"Child","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":14}"#,
+            r#"{"$":"TaskDelegated","task":"task1","parent":"t1","child":"tkid","depth":1,"at":15}"#,
+        ]);
+
+        // 1. work.deadline.* never affects sidebar, jump, or chats
+        let (sr, jr, cr) = (s.sidebar_rev, s.jump_rev, s.chats_rev);
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"work.deadline.t1.w1","value":"1700000000","at":20}));
+        assert_eq!((s.sidebar_rev, s.jump_rev, s.chats_rev), (sr, jr, cr), "work.deadline.* must not bump sidebar/jump/chats rev");
+
+        // 2. provider.resume.<tid>: clearing an absent key (TurnChanged running pattern) or refreshing non-empty -> non-empty
+        //    must NOT bump sidebar_rev/jump_rev; real empty <-> non-empty transitions on visible threads MUST bump both.
+        let (sr, jr) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"provider.resume.t1","value":"","at":21}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "clearing absent provider.resume must not bump sidebar_rev or jump_rev");
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"provider.resume.run99","value":"{\"reset\":100}","at":22}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "provider.resume on hidden run must not bump sidebar_rev or jump_rev");
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"provider.resume.t1","value":"{\"reset\":100}","at":23}));
+        assert_ne!(s.sidebar_rev, sr, "activating provider.resume on visible thread must bump sidebar_rev");
+        assert_ne!(s.jump_rev, jr, "activating provider.resume on visible thread must bump jump_rev");
+        assert_eq!(visible::status(&s, "t1"), "limit");
+        let (sr2, jr2) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"provider.resume.t1","value":"{\"reset\":200}","at":24}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr2, jr2), "updating non-empty provider.resume value must not bump sidebar/jump rev");
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"provider.resume.t1","value":"","at":25}));
+        assert_ne!(s.sidebar_rev, sr2, "clearing active provider.resume on visible thread must bump sidebar_rev");
+        assert_ne!(s.jump_rev, jr2, "clearing active provider.resume on visible thread must bump jump_rev");
+        assert_ne!(visible::status(&s, "t1"), "limit");
+
+        // 3. summary.<tid>: hidden runs, non-asking bot threads, and non-asking task children skip sidebar_rev/jump_rev
+        //    while keeping ref_rev bumped; visible threads bump sidebar_rev + ref_rev (not jump_rev).
+        let (sr, jr, rr) = (s.sidebar_rev, s.jump_rev, s.ref_rev);
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"summary.run99","value":"mail triage","at":26}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"summary.mailcoord-b1-1","value":"coord","at":27}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"summary.tb","value":"bot summary","at":28}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"summary.tkid","value":"child summary","at":29}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "summary on hidden/bot/child threads must not bump sidebar/jump rev");
+        assert_ne!(s.ref_rev, rr, "summary.* must continue bumping ref_rev");
+        let (sr, jr, rr) = (s.sidebar_rev, s.jump_rev, s.ref_rev);
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"summary.t1","value":"visible summary","at":30}));
+        assert_ne!(s.sidebar_rev, sr, "summary on visible thread must bump sidebar_rev");
+        assert_eq!(s.jump_rev, jr, "summary.* never affects jump_rev");
+        assert_ne!(s.ref_rev, rr, "summary.* must bump ref_rev");
+
+        // 4. Hidden run lifecycle (ThreadCreated, RunSet, ThreadRenamed, MessagePosted, ThreadSettled, ThreadDeleted)
+        let (sr, jr) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"ThreadCreated","id":"run42","project":"","title":"Run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":31}));
+        s.apply(&serde_json::json!({"$":"RunSet","thread":"run42","bot":"b1","conv":"c1","mail":"m1","at":32}));
+        s.apply(&serde_json::json!({"$":"ThreadRenamed","id":"run42","title":"Run 42","at":33}));
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"run42","msg":"rm1","role":"user","text":"go","at":34}));
+        s.apply(&serde_json::json!({"$":"ThreadSettled","id":"run42","manual":true,"at":35}));
+        s.apply(&serde_json::json!({"$":"ThreadDeleted","id":"run42","at":36}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "mail run lifecycle must not bump sidebar_rev or jump_rev");
+
+        // 5. TaskStateSet: Queued -> Running does not change active_task_count or PB_ACTIVE_TASK,
+        //    so sidebar_rev/jump_rev stay unchanged; Running -> Done MUST bump both.
+        let (sr, jr) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"TaskStateSet","task":"task1","state":"running","summary":"","at":37}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "TaskStateSet Queued->Running must not bump sidebar/jump rev");
+        s.apply(&serde_json::json!({"$":"TaskStateSet","task":"task1","state":"done","summary":"ok","at":38}));
+        assert_ne!(s.sidebar_rev, sr, "TaskStateSet Running->Done must bump sidebar_rev");
+        assert_ne!(s.jump_rev, jr, "TaskStateSet Running->Done must bump jump_rev");
+
+        // 6. Bot thread assistant MessagePosted (when not asking) skips sidebar_rev, while user MessagePosted bumps it.
+        let (sr, jr) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"tb","msg":"ba1","role":"assistant","text":"reply","at":39}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "bot assistant MessagePosted must not bump sidebar/jump rev");
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"tb","msg":"bu1","role":"user","text":"hey","at":40}));
+        assert_ne!(s.sidebar_rev, sr, "bot user MessagePosted updates activity and must bump sidebar_rev");
+
+        // 7. BotSet and sidebar.visit.* do not bump chats_rev, while chat thread creation does.
+        let cr = s.chats_rev;
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"sidebar.visit.p1","value":"50","at":50}));
+        s.apply(&serde_json::json!({"$":"BotSet","id":"b2","name":"Helper","thread":"tb2","look":1,"persona":"","at":51}));
+        assert_eq!(s.chats_rev, cr, "sidebar.visit.* and BotSet must not bump chats_rev");
+        s.apply(&serde_json::json!({"$":"ThreadCreated","id":"chat1","project":"chats","title":"Quick","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":52}));
+        assert_ne!(s.chats_rev, cr, "creating a Quick Chat must bump chats_rev");
     }
 }

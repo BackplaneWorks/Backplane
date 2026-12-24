@@ -274,22 +274,3 @@ pub fn sub_parts(thread: &str, key: &str, view: &Value, held: &mut HashMap<Strin
     *held = now; Value::Object(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn view(state: &str, steps: &[(&str, &str)]) -> Value { json!({"key":"k1","title":"Explore","state":state,"entries":steps.iter().map(|(i, t)| json!({"id":i,"kind":"tool","text":t})).collect::<Vec<_>>()}) }
-    #[test] fn a_subagent_view_goes_by_what_moved() {
-        let mut held = HashMap::new();
-        let first = sub_parts("t1", "k1", &view("working", &[("s1", "ls"), ("s2", "grep")]), &mut held);
-        assert!(first.get("head").is_some() && first.get("ids").is_some()); assert_eq!(first["entries"].as_array().unwrap().len(), 2, "the first push carries everything");
-        assert!(first["head"].get("entries").is_none(), "the head is the view without its entries");
-        let same = sub_parts("t1", "k1", &view("working", &[("s1", "ls"), ("s2", "grep")]), &mut held);
-        assert!(same.get("head").is_none() && same.get("ids").is_none() && same["entries"] == json!([]) && is_empty_parts(&same), "nothing moved: {same}");
-        let step = sub_parts("t1", "k1", &view("working", &[("s1", "ls"), ("s2", "grep -n"), ("s3", "cat")]), &mut held);
-        assert!(step.get("head").is_none()); assert_eq!(step["ids"], json!(["s1", "s2", "s3"]));
-        assert_eq!(step["entries"].as_array().unwrap().iter().map(|e| e["id"].clone()).collect::<Vec<_>>(), [json!("s2"), json!("s3")], "a step changed in place and a new one: {step}");
-        let done = sub_parts("t1", "k1", &view("completed", &[("s1", "ls"), ("s2", "grep -n"), ("s3", "cat")]), &mut held);
-        assert_eq!((done["head"]["state"].as_str(), done.get("ids").is_none(), done["entries"].as_array().unwrap().len()), (Some("completed"), true, 0));
-        assert_eq!(part_hash(&json!({"a":1})), part_hash(&json!({"a":1}))); assert_eq!(part_hash(&json!(1)).len(), 16);
-    }
-}

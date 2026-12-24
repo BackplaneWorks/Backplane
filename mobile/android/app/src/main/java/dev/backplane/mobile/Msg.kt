@@ -4350,6 +4350,207 @@ object Msg {
     "android.diff.discard.what.lines",
     "android.diff.discard.undo",
     "android.diff.narrow",
+    "native.permission.speech",
+    "surface.unpaired",
+    "surface.offline",
+    "surface.stale",
+    "surface.stale.short",
+    "surface.done.short",
+    "surface.active",
+    "surface.needs.count",
+    "surface.more",
+    "surface.brief.waiting",
+    "surface.brief.first",
+    "surface.brief.running",
+    "surface.brief.thread",
+    "surface.brief.idle",
+    "surface.brief.away",
+    "surface.ask.hidden",
+    "surface.ask.question",
+    "surface.ask.says",
+    "surface.ask.risky",
+    "surface.say.code",
+    "surface.say.link",
+    "surface.say.more",
+    "surface.talk.nobody",
+    "surface.sent",
+    "surface.sending",
+    "surface.not.sent",
+    "surface.allowed",
+    "surface.denied",
+    "surface.stopped",
+    "surface.allowing",
+    "surface.denying",
+    "surface.stopping",
+    "surface.seen",
+    "surface.stop.keep",
+    "surface.stop.again",
+    "surface.voice.mic.off",
+    "surface.voice.speech.off",
+    "surface.voice.silent",
+    "surface.share.lost",
+    "surface.doing.command",
+    "surface.doing.read",
+    "surface.doing.edit",
+    "surface.doing.helper",
+    "surface.doing.web",
+    "surface.risk.high",
+    "surface.hidden",
+    "surface.hidden.note",
+    "surface.hidden.thread",
+    "surface.needs",
+    "surface.needs.you",
+    "surface.needs.none",
+    "surface.agents",
+    "surface.threads.none",
+    "surface.pulse",
+    "surface.quiet",
+    "surface.open.thread",
+    "surface.mute.hour",
+    "surface.talk",
+    "surface.talk.hold",
+    "surface.voice.reply",
+    "surface.voice.listening",
+    "surface.voice.thinking",
+    "surface.voice.speaking",
+    "surface.voice.idle",
+    "surface.voice.release",
+    "surface.voice.with",
+    "surface.voice.interrupt",
+    "surface.voice.hint.send",
+    "surface.voice.hint.interrupt",
+    "surface.voice.mic",
+    "surface.voice.speech",
+    "surface.voice.unheard",
+    "surface.voice.settings",
+    "surface.voice.long",
+    "surface.voice.done",
+    "surface.recent",
+    "surface.voice.end",
+    "surface.widget.asked",
+    "surface.widget.fresh",
+    "surface.widget.hidden",
+    "surface.widget.gone",
+    "surface.widget.gone.note",
+    "surface.widget.choose",
+    "surface.widget.choose.note",
+    "surface.size.small",
+    "surface.size.medium",
+    "surface.size.large",
+    "surface.size.lock",
+    "surface.studio",
+    "surface.studio.subtitle",
+    "surface.studio.yours",
+    "surface.studio.empty",
+    "surface.studio.make",
+    "surface.studio.make.go",
+    "surface.studio.hint",
+    "surface.studio.asked",
+    "surface.studio.change",
+    "surface.studio.change.hint",
+    "surface.studio.remove.ask",
+    "surface.studio.add",
+    "surface.set.title",
+    "surface.set.subtitle",
+    "surface.set.voice",
+    "surface.set.talk",
+    "surface.set.talk.note",
+    "surface.set.bub",
+    "surface.set.last",
+    "surface.set.readback",
+    "surface.set.readback.note",
+    "surface.set.button",
+    "surface.set.step1",
+    "surface.set.step2",
+    "surface.set.step3",
+    "surface.set.button.note",
+    "surface.set.try",
+    "surface.set.island",
+    "surface.set.island.note",
+    "surface.set.preview",
+    "surface.set.preview.on",
+    "surface.set.car",
+    "surface.set.car.on",
+    "surface.set.car.off",
+    "surface.set.car.note",
+    "surface.preview.off",
+    "surface.preview.first",
+    "surface.preview.second",
+    "surface.preview.third",
+    "surface.preview.summary",
+    "surface.siri.hidden",
+    "surface.siri.working",
+    "surface.siri.review",
+    "surface.siri.sure",
+    "surface.siri.deny",
+    "surface.siri.which",
+    "surface.car.talk",
+    "surface.car.active",
+    "surface.car.projects",
+    "surface.car.talk.to",
+    "surface.car.talk.note",
+    "surface.car.last",
+    "surface.car.brief",
+    "surface.car.read",
+    "surface.car.answer",
+    "surface.car.steer",
+    "surface.car.defer",
+    "surface.car.deferred",
+    "surface.car.risky",
+    "surface.car.stop.ask",
+    "surface.car.unpaired",
+    "surface.car.offline",
+    "surface.car.connecting",
+    "surface.car.retry",
+    "surface.car.noprojects",
+    "surface.computer",
+    "surface.car.phone",
+    "surface.quick.talk",
+    "surface.quick.new",
+    "surface.quick.resume",
+    "surface.needs.waiting",
+    "surface.project.away",
+    "surface.focus.urgent",
+    "surface.focus.voice",
+    "surface.focus.projects",
+    "surface.focus.none",
+    "surface.focus.now",
+    "surface.focus.hides",
+    "surface.focus.hides.note",
+    "surface.focus.filtered",
+    "surface.focus.left",
+    "surface.set.focus",
+    "surface.set.focus.note",
+    "surface.set.focus.step1",
+    "surface.set.focus.step2",
+    "surface.set.share",
+    "surface.set.share.note",
+    "surface.set.share.step1",
+    "surface.set.share.step2",
+    "surface.car.pair",
+    "surface.share.title",
+    "surface.share.reading",
+    "surface.share.unpaired",
+    "surface.share.nothing",
+    "surface.share.nothing.note",
+    "surface.share.text",
+    "surface.share.bub",
+    "surface.share.threads",
+    "surface.share.projects",
+    "surface.share.new",
+  )
+  private fun keys18(): Array<String> = arrayOf(
+    "surface.share.to",
+    "surface.share.words",
+    "surface.share.words.hint",
+    "surface.share.model",
+    "surface.share.model.own",
+    "surface.share.limit",
+    "surface.share.away",
+    "surface.share.second",
+    "surface.share.kept",
+    "surface.share.hidden",
+    "surface.share.hidden.project",
     "ios.sections.running",
     "ios.alerts.ask",
     "ios.alerts.allow",
@@ -4538,8 +4739,6 @@ object Msg {
     "ios.hub.address.field",
     "ios.badge.icon",
     "ios.improvements",
-  )
-  private fun keys18(): Array<String> = arrayOf(
     "ios.quiet.note",
     "ios.term.end",
     "ios.browser.keys",
@@ -4591,6 +4790,8 @@ object Msg {
     "ios.term.shell",
     "ios.thread.empty",
     "ios.improve.send.note",
+  )
+  private fun keys19(): Array<String> = arrayOf(
     "ios.state",
     "ios.photo.take",
     "ios.terminals",
@@ -4790,8 +4991,6 @@ object Msg {
     "gpui.swarm.held",
     "gpui.swarm.state.why",
     "gpui.swarm.new",
-  )
-  private fun keys19(): Array<String> = arrayOf(
     "gpui.swarm.add.member",
     "gpui.swarm.start",
     "gpui.swarm.topic",
@@ -4843,6 +5042,8 @@ object Msg {
     "hub.acct.this.hubs.sign.in",
     "hub.acct.no.usage.reading.yet",
     "hub.acct.this.hubs.claude.sign.in",
+  )
+  private fun keys20(): Array<String> = arrayOf(
     "hub.acct.this.hubs.codex.sign.in",
     "hub.acct.claude.cli.login",
     "hub.acct.codex.cli.login",
@@ -5042,8 +5243,6 @@ object Msg {
     "gpui.clone.private",
     "gpui.clone.loading",
     "gpui.clone.signin.list",
-  )
-  private fun keys20(): Array<String> = arrayOf(
     "gpui.clone.signin.code",
     "gpui.clone.signin.asking",
     "gpui.clone.signin.done",
@@ -5095,6 +5294,8 @@ object Msg {
     "gpui.usage.defaultmodel",
     "gpui.usage.notby",
     "gpui.usage.tokensheld",
+  )
+  private fun keys21(): Array<String> = arrayOf(
     "gpui.usage.tokensheld.tip",
     "gpui.usage.note",
     "gpui.usage.lanes.note",
@@ -5113,6 +5314,231 @@ object Msg {
     "gpui.usage.project.tip",
     "gpui.usage.project.note",
     "gpui.usage.model.unrecorded",
+    "gpui.shell.selected",
+    "gpui.shell.w.neon",
+    "gpui.theme.saved",
+    "gpui.shell.w.themes",
+    "gpui.shell.w.shape",
+    "gpui.shell.w.contrast",
+    "gpui.shell.w.brightness",
+    "gpui.shell.w.depth",
+    "gpui.shell.w.corners",
+    "gpui.shell.w.spacing",
+    "gpui.shell.w.row.height",
+    "gpui.shell.w.lit.edges",
+    "gpui.shell.w.raised",
+    "gpui.shell.w.underlined",
+    "gpui.shell.w.text.font",
+    "gpui.shell.w.headings",
+    "gpui.shell.w.as.the.text",
+    "gpui.shell.w.mono",
+    "gpui.shell.w.board.colours",
+    "gpui.shell.w.vivid",
+    "gpui.shell.w.colours",
+    "gpui.shell.w.accent",
+    "gpui.shell.w.panels",
+    "gpui.shell.w.lines",
+    "gpui.shell.w.dividers",
+    "gpui.shell.w.quiet.text",
+    "gpui.shell.w.faint.text",
+    "gpui.shell.w.text.on.accent",
+    "gpui.shell.w.good",
+    "gpui.shell.w.error",
+    "gpui.shell.w.hue",
+    "gpui.shell.w.saturation",
+    "gpui.shell.w.lightness",
+    "gpui.shell.w.undo.changes",
+    "gpui.shell.w.save.as.new",
+    "gpui.shell.w.theme.files",
+    "gpui.shell.w.my.theme",
+    "gpui.shell.w.workbench",
+    "gpui.shell.w.orange",
+    "gpui.shell.w.amber",
+    "gpui.shell.w.pink",
+    "gpui.shell.w.cyan",
+    "gpui.shell.w.layout.agent.like.classic",
+    "gpui.shell.w.panels.at.the.left",
+    "gpui.shell.w.panels.at.the.right",
+    "gpui.shell.w.board.only",
+    "gpui.shell.w.layout.workbench",
+    "gpui.shell.w.layout.agent.first",
+    "gpui.shell.w.layout.checks.beside.the.board",
+    "gpui.shell.w.layout.board.only",
+    "gpui.shell.w.close.it.is.in.the.window.menu",
+    "gpui.shell.w.unfold",
+    "gpui.shell.w.fold.to.its.tabs",
+    "gpui.shell.w.back.among.the.other.panels",
+    "gpui.shell.w.fill.the.window",
+    "gpui.shell.w.kicad.has.this.design.open.in.another",
+    "gpui.shell.w.save.all",
+    "gpui.shell.w.board.setup.open",
+    "gpui.shell.w.schematic.setup.open",
+    "gpui.shell.w.page.and.title.open",
+    "gpui.shell.w.import.netlist.open",
+    "gpui.shell.w.export.step.open",
+    "gpui.shell.w.fabrication.outputs.open",
+    "gpui.shell.w.plot.open",
+    "gpui.shell.w.print.open",
+    "gpui.shell.w.find.open",
+    "gpui.shell.w.find.and.replace.open",
+    "gpui.shell.w.tracks.and.vias.open",
+    "gpui.shell.w.text.and.graphics.open",
+    "gpui.shell.w.symbol.fields.open",
+    "gpui.shell.w.fit.to.window",
+    "gpui.shell.w.fit.the.board",
+    "gpui.shell.w.fit.the.selection",
+    "gpui.shell.w.grid",
+    "gpui.shell.w.millimetres.or.inches",
+    "gpui.shell.w.flip.the.board.view",
+    "gpui.shell.w.ratsnest",
+    "gpui.shell.w.zone.fills",
+    "gpui.shell.w.tracks.as.outlines",
+    "gpui.shell.w.vias.as.outlines",
+    "gpui.shell.w.hidden.pins",
+    "gpui.shell.w.left.panel",
+    "gpui.shell.w.right.panel",
+    "gpui.shell.w.canvas.only",
+    "gpui.shell.w.footprint.open",
+    "gpui.shell.w.via",
+    "gpui.shell.w.zone",
+    "gpui.shell.w.keep.out.area",
+    "gpui.shell.w.line",
+    "gpui.shell.w.arc",
+    "gpui.shell.w.rectangle",
+    "gpui.shell.w.circle",
+    "gpui.shell.w.text",
+    "gpui.shell.w.dimension",
+    "gpui.shell.w.origin.for.drill.and.place.files",
+    "gpui.shell.w.symbol.open",
+    "gpui.shell.w.power.symbol.open",
+    "gpui.shell.w.bus",
+    "gpui.shell.w.junction",
+    "gpui.shell.w.no.connection",
+    "gpui.shell.w.global.label",
+    "gpui.shell.w.hierarchical.label",
+    "gpui.shell.w.track",
+    "gpui.shell.w.differential.pair",
+    "gpui.shell.w.tune.length",
+    "gpui.shell.w.tune.pair.length",
+    "gpui.shell.w.tune.pair.skew",
+    "gpui.shell.w.route.the.selection",
+    "gpui.shell.w.unroute.the.selection",
+    "gpui.shell.w.select.the.whole.track",
+    "gpui.shell.w.refill.all.zones",
+    "gpui.shell.w.unfill.all.zones",
+    "gpui.shell.w.clean.up.tracks.and.vias.open",
+    "gpui.shell.w.router.settings.open",
+    "gpui.shell.w.run.the.checks",
+    "gpui.shell.w.next.marker",
+    "gpui.shell.w.previous.marker",
+    "gpui.shell.w.design.rules.check.window.open",
+    "gpui.shell.w.electrical.rules.check.window.open",
+    "gpui.shell.w.clearance.between.two.items",
+    "gpui.shell.w.board.statistics.open",
+    "gpui.shell.w.measure",
+    "gpui.shell.w.net.inspector",
+    "gpui.shell.w.datasheet.of.the.selection",
+    "gpui.shell.w.ask.about.the.selection",
+    "gpui.shell.w.the.thread",
+    "gpui.shell.w.projects.and.threads",
+    "gpui.shell.w.jump.or.run.a.command.open",
+    "gpui.shell.w.update.the.board.from.the.schematic.open",
+    "gpui.shell.w.update.the.schematic.from.the.board.open",
+    "gpui.shell.w.annotate.open",
+    "gpui.shell.w.assign.footprints.open",
+    "gpui.shell.w.symbol.editor",
+    "gpui.shell.w.footprint.editor",
+    "gpui.shell.w.symbol.libraries.open",
+    "gpui.shell.w.footprint.libraries.open",
+    "gpui.shell.w.kicad.preferences.open",
+    "gpui.shell.w.backplane.settings.open",
+    "gpui.shell.w.kicad.in.its.own.window",
+    "gpui.shell.w.classic.interface",
+    "gpui.shell.w.from.the.top",
+    "gpui.shell.w.from.the.bottom",
+    "gpui.shell.w.from.the.front",
+    "gpui.shell.w.from.the.back",
+    "gpui.shell.w.from.the.left",
+    "gpui.shell.w.from.the.right",
+    "gpui.shell.w.orthographic",
+    "gpui.shell.w.raytracing",
+    "gpui.shell.w.place",
+    "gpui.shell.w.route",
+    "gpui.shell.w.tools",
+    "gpui.shell.w.help",
+    "gpui.shell.w.kicad.hotkeys.open",
+    "gpui.shell.w.backplane.shortcuts",
+    "gpui.shell.w.route.a.track",
+    "gpui.shell.w.route.a.differential.pair",
+    "gpui.shell.w.symbol",
+    "gpui.shell.w.power.symbol",
+    "gpui.shell.w.chips",
+    "gpui.shell.w.connectors",
+    "gpui.shell.w.capacitors",
+    "gpui.shell.w.resistors",
+    "gpui.shell.w.inductors",
+    "gpui.shell.w.diodes",
+    "gpui.shell.w.transistors",
+    "gpui.shell.w.crystals",
+    "gpui.shell.w.switches",
+    "gpui.shell.w.test.points",
+    "gpui.shell.w.mechanical",
+    "gpui.shell.w.copper",
+    "gpui.shell.w.technical",
+    "gpui.shell.w.not.saved",
+    "gpui.shell.w.update.from.schematic",
+    "gpui.shell.w.bring.the.schematics.changes.onto.the.board",
+    "gpui.shell.w.refill.zones",
+    "gpui.shell.w.annotate",
+    "gpui.shell.w.number.the.parts.that.have.no.number",
+    "gpui.shell.w.fields",
+    "gpui.shell.w.every.symbols.fields.in.one.table",
+    "gpui.shell.w.run.the.designs.rule.checks",
+    "gpui.shell.w.kicad.is.working.open",
+    "gpui.shell.w.what.a.board.house.needs.and.what",
+    "gpui.shell.w.outline",
+    "gpui.shell.w.hide.this.panel",
+    "gpui.shell.w.reading.the.board.open",
+    "gpui.shell.w.show.or.hide.this.layer.alt.only",
+    "gpui.shell.w.inactive.layers",
+    "gpui.shell.w.find.a.part.or.net",
+    "gpui.shell.w.nets",
+    "gpui.shell.w.inspector",
+    "gpui.shell.w.side",
+    "gpui.shell.w.zones",
+    "gpui.shell.w.click.a.part.track.or.zone.to",
+    "gpui.shell.w.selected",
+    "gpui.shell.w.pad",
+    "gpui.shell.w.position",
+    "gpui.shell.w.rotation",
+    "gpui.shell.w.length",
+    "gpui.shell.w.size",
+    "gpui.shell.w.drill",
+    "gpui.shell.w.clearance",
+    "gpui.shell.w.value",
+    "gpui.shell.w.footprint",
+    "gpui.shell.w.fitted",
+    "gpui.shell.w.yes",
+    "gpui.shell.w.pins.and.nets",
+    "gpui.shell.w.ask.the.agent.about.the.selection",
+    "gpui.shell.w.tracks",
+    "gpui.shell.w.other.items",
+    "gpui.shell.w.rotate",
+    "gpui.shell.w.flip.to.the.other.side",
+    "gpui.shell.w.lock.or.unlock",
+    "gpui.shell.w.properties.open",
+    "gpui.shell.w.kicads.own.window.for.it",
+    "gpui.shell.w.show.the.left.panel",
+    "gpui.shell.w.the.layer.drawn.on.press.for.the",
+    "gpui.shell.w.draw.the.copper.zones.filled.or.as",
+    "gpui.shell.w.flip.view",
+    "gpui.shell.w.see.the.board.from.the.back",
+    "gpui.shell.w.show.the.right.panel",
+    "gpui.shell.w.flip",
+    "gpui.shell.w.properties",
+    "gpui.shell.w.editor.interface",
+    "gpui.shell.w.classic",
+    "gpui.shell.w.studio.puts.kicads.canvas.inside.backplanes.own",
     "gpui.mgmt.bom.summary",
     "gpui.mgmt.bom.more",
     "gpui.mgmt.dock.right",
@@ -5120,6 +5546,8 @@ object Msg {
     "gpui.mgmt.close",
     "gpui.proposal.title",
     "gpui.proposal.title.many",
+  )
+  private fun keys22(): Array<String> = arrayOf(
     "gpui.proposal.from",
     "gpui.proposal.accept",
     "gpui.proposal.accept.all",
@@ -5294,8 +5722,6 @@ object Msg {
     "gpui.mgmt.bom.class",
     "gpui.mgmt.life.unknown.n",
     "gpui.mgmt.life.unknown.tip",
-  )
-  private fun keys21(): Array<String> = arrayOf(
     "gpui.mgmt.bom.stock.out",
     "gpui.mgmt.bom.stock.low",
     "gpui.gerbers.boardonly",
@@ -5372,6 +5798,8 @@ object Msg {
     "mouse.apresetsetseveryinputbeloweach8",
     "mouse.legacy10",
     "mouse.leftdrag11",
+  )
+  private fun keys23(): Array<String> = arrayOf(
     "mouse.middledrag12",
     "mouse.rightdrag13",
     "mouse.shiftleftdrag14",
@@ -5409,6 +5837,8 @@ object Msg {
     "mouse.nav.history",
     "mouse.natural.label",
     "mouse.natural.note",
+    "mouse.pan.label",
+    "mouse.pan.note",
     "gpui.review.mark",
     "gpui.review.mark.tip",
     "gpui.review.why",
@@ -5546,8 +5976,6 @@ object Msg {
     "thread.context.skills",
     "thread.context.mcp",
     "thread.context.mcp.short",
-  )
-  private fun keys22(): Array<String> = arrayOf(
     "thread.context.reading",
     "thread.context.none.instructions",
     "thread.context.none.mcp",
@@ -5622,6 +6050,8 @@ object Msg {
     "gpui.mgmt.plan.unlock",
     "gpui.mgmt.plan.layer.move",
     "gpui.mgmt.plan.width",
+  )
+  private fun keys24(): Array<String> = arrayOf(
     "gpui.mgmt.plan.addnote",
     "gpui.mgmt.plan.note.placeholder",
     "gpui.mgmt.plan.hint",
@@ -5798,8 +6228,6 @@ object Msg {
     "quota.paused.stop",
     "ask.other.multi",
     "ask.type.answer",
-  )
-  private fun keys23(): Array<String> = arrayOf(
     "native.demo.try",
     "native.demo.badge",
     "native.demo.exit",
@@ -5874,6 +6302,8 @@ object Msg {
     "enterprise.autolink.link",
     "enterprise.autolink.unlink",
     "enterprise.seat.full",
+  )
+  private fun keys25(): Array<String> = arrayOf(
     "enterprise.seat.botonly",
     "enterprise.policy.label",
     "enterprise.policy.revoked",
@@ -6050,8 +6480,6 @@ object Msg {
     "onboard.enterprise.google",
     "onboard.enterprise.browser",
     "onboard.enterprise.server.label",
-  )
-  private fun keys24(): Array<String> = arrayOf(
     "onboard.enterprise.token.toggle",
     "onboard.enterprise.token.hide",
     "onboard.enterprise.token.cta",
@@ -6126,6 +6554,8 @@ object Msg {
     "onboard.tools.subhead",
     "onboard.uber.subhead",
     "onboard.welcome.usage.off",
+  )
+  private fun keys26(): Array<String> = arrayOf(
     "onboard.welcome.usage.on",
     "gpui.tray.show",
     "gpui.tray.show.note",
@@ -6302,8 +6732,6 @@ object Msg {
     "gpui.mgmt.plan.inspectblocker",
     "gpui.mgmt.plan.noteprefix",
     "gpui.mech.more",
-  )
-  private fun keys25(): Array<String> = arrayOf(
     "gpui.mech.open.parent",
     "gpui.mech.links",
     "gpui.mech.usedin",
@@ -6378,6 +6806,8 @@ object Msg {
     "fleet.state.failed",
     "fleet.state.updated",
     "fleet.state.uptodate",
+  )
+  private fun keys27(): Array<String> = arrayOf(
     "fleet.state.waiting",
     "gpui.b.files.replaced",
     "gpui.b.files.saved.file",
@@ -6554,8 +6984,6 @@ object Msg {
     "gpui.acct.changed",
     "gpui.redline.arrow",
     "gpui.redline.ellipse",
-  )
-  private fun keys26(): Array<String> = arrayOf(
     "gpui.redline.polygon",
     "gpui.redline.pan",
     "gpui.redline.issue",
@@ -6630,6 +7058,8 @@ object Msg {
     "gpui.editor.failed",
     "gpui.editor.close",
     "gpui.editor.choose",
+  )
+  private fun keys28(): Array<String> = arrayOf(
     "sandbox.title",
     "sandbox.now",
     "sandbox.recheck",
@@ -6806,8 +7236,6 @@ object Msg {
     "settings.row.auto.gives.each.thread.its.own",
     "settings.row.only.threads.that.need.attention",
     "settings.row.idle.workers.settle.is.never",
-  )
-  private fun keys27(): Array<String> = arrayOf(
     "settings.row.idle.personal.threads.settle.is.never",
     "settings.row.read.replies.use.the.worker.grace",
     "settings.row.caps.swarms.rooms.tasks.and.unattended",
@@ -6882,6 +7310,8 @@ object Msg {
     "settings.row.needs.a.linux.hub.with.sandbox",
     "settings.row.setup.migration",
     "settings.row.agents.adding.scripted.skills",
+  )
+  private fun keys29(): Array<String> = arrayOf(
     "settings.row.skills.with.scripts.wait.for.your",
     "settings.row.auto.uses.the.local.model.else",
     "settings.row.none.yet.use.fix.on.a",
@@ -6921,7 +7351,7 @@ object Msg {
     "settings.row.fleet.scope",
     "web.media.copy.unsupported",
   )
-  internal val keys: Array<String> by lazy { arrayOf(*keys0(), *keys1(), *keys2(), *keys3(), *keys4(), *keys5(), *keys6(), *keys7(), *keys8(), *keys9(), *keys10(), *keys11(), *keys12(), *keys13(), *keys14(), *keys15(), *keys16(), *keys17(), *keys18(), *keys19(), *keys20(), *keys21(), *keys22(), *keys23(), *keys24(), *keys25(), *keys26(), *keys27()) }
+  internal val keys: Array<String> by lazy { arrayOf(*keys0(), *keys1(), *keys2(), *keys3(), *keys4(), *keys5(), *keys6(), *keys7(), *keys8(), *keys9(), *keys10(), *keys11(), *keys12(), *keys13(), *keys14(), *keys15(), *keys16(), *keys17(), *keys18(), *keys19(), *keys20(), *keys21(), *keys22(), *keys23(), *keys24(), *keys25(), *keys26(), *keys27(), *keys28(), *keys29()) }
   private fun en0(): Array<String> = arrayOf(
     "Cancel",
     "Delete",
@@ -11269,6 +11699,207 @@ object Msg {
     "The picked lines are discarded:",
     "The lines go back to how they were. You can undo this from the Diff page.",
     "Split needs a wider screen: showing Unified",
+    "Backplane turns your speech into text on this phone when you talk to an agent.",
+    "Pair Backplane with a computer first: open the app and scan its code.",
+    "Your computer did not answer. Check that it is on and reachable.",
+    "Not up to date",
+    "Offline",
+    "Done",
+    "{n, plural, one {# running} other {# running}}",
+    "{n, plural, one {# needs you} other {# need you}}",
+    "{n, plural, one {and # more} other {and # more}}",
+    "{n, plural, one {One request is waiting for you.} other {# requests are waiting for you.}}",
+    "The first is from {title}.",
+    "{n, plural, one {One agent is running.} other {# agents are running.}}",
+    "{title}: {doing}.",
+    "Nothing is running and nothing needs you.",
+    "{n, plural, one {One computer did not answer.} other {# computers did not answer.}}",
+    "Request hidden by Streamer Mode",
+    "{title} asks: {text}",
+    "{title} wants to run: {text}",
+    "This one can change things you cannot undo. Review it on your phone.",
+    "There is code in the thread.",
+    "a link",
+    "The rest is in the thread.",
+    "There is no thread to talk to yet. Start one in Backplane.",
+    "Sent",
+    "Sending",
+    "Not sent",
+    "Allowed",
+    "Denied",
+    "Stopped",
+    "Allowing",
+    "Denying",
+    "Stopping",
+    "Last seen {ago}",
+    "Keep running",
+    "Press Stop again to stop",
+    "Microphone is off",
+    "Speech recognition is off",
+    "Nothing heard",
+    "{n, plural, one {# item could not be read and will not be sent.} other {# items could not be read and will not be sent.}}",
+    "Running a command",
+    "Reading files",
+    "Editing files",
+    "Running a helper",
+    "Searching the web",
+    "Read before allowing",
+    "Hidden by Streamer Mode",
+    "It shows again when Streamer Mode is off.",
+    "Private thread",
+    "Needs you",
+    "Needs you",
+    "Nothing needs you",
+    "Active agents",
+    "Nothing is running",
+    "Projects",
+    "No activity",
+    "Open thread",
+    "Mute for 1 hour",
+    "Talk",
+    "Talk, or hold to speak",
+    "Reply by voice",
+    "Listening",
+    "Thinking",
+    "Speaking",
+    "Tap to talk",
+    "Release to send",
+    "Talking to",
+    "Interrupt",
+    "It sends when you pause. Tap to send now.",
+    "Tap to interrupt and speak",
+    "Backplane cannot use the microphone. Allow it in the phone's Settings.",
+    "Speech recognition is off or not available for this language. Check the phone's Settings.",
+    "I did not hear anything. Tap the microphone to try again.",
+    "Open Settings",
+    "It is still working. I will notify you when it is done.",
+    "Done.",
+    "Recent",
+    "End conversation",
+    "Asked for fresh data",
+    "Widgets refreshed",
+    "Private widget",
+    "This widget was deleted",
+    "Touch and hold to choose another.",
+    "Choose a widget",
+    "Touch and hold, then Edit Widget. Tap to make one.",
+    "Small",
+    "Medium",
+    "Large",
+    "Lock Screen",
+    "Widgets",
+    "Your own widgets, made by asking",
+    "Your widgets",
+    "None yet. Say what you want to see and Bub makes it.",
+    "Make a widget",
+    "Ask Bub to make it",
+    "Tests passing on each project, with a week of history",
+    "Bub is on it. The widget appears here when it is ready.",
+    "Say what should change.",
+    "Make the number bigger and add open pull requests",
+    "Delete the widget “{title}”?",
+    "To put one on the Home Screen: touch and hold the Home Screen, tap Edit, Add Widget, then Backplane. Choose Personal widget, and touch and hold it to pick which one.",
+    "Action Button & CarPlay",
+    "Voice, Dynamic Island, the car",
+    "Voice",
+    "Talk goes to",
+    "For the Action button, Control Center, Siri and the car",
+    "Bub",
+    "Last active thread",
+    "Read answers aloud",
+    "After each answer it listens again",
+    "Action button",
+    "Open the phone's Settings and tap Action Button.",
+    "Swipe to Shortcut and tap Choose a Shortcut.",
+    "Pick Backplane, then Talk.",
+    "On a phone without the button, add Talk to Backplane to Control Center or the Lock Screen (iOS 18).",
+    "Try it now",
+    "Dynamic Island",
+    "See where running agents and requests will show. The preview uses example names and its buttons are safe to press.",
+    "Preview Live Activity",
+    "It is on. Go to the Home Screen or lock the phone; a request comes in a few seconds.",
+    "CarPlay",
+    "Ready for CarPlay",
+    "CarPlay is not in this build yet",
+    "Talk, hear what needs you, and answer simple requests. Risky ones wait for your phone.",
+    "Live Activities are off for Backplane. Turn them on in the phone's Settings, Backplane.",
+    "USB-C power board, revision F layout review",
+    "Bootloader recovery tests",
+    "Battery charger sourcing",
+    "All 214 checks pass. The charger footprint matches the datasheet, and revision F is ready to order.",
+    "Done. The answer is hidden by Streamer Mode.",
+    "Still working on it. I will notify you when it is done.",
+    "Open it to decide.",
+    "Allow it?",
+    "Deny it?",
+    "Which one should I stop?",
+    "Talk",
+    "Active",
+    "Projects",
+    "Talk to {name}",
+    "Speak, and hear the answer",
+    "Last thread",
+    "Read me the status",
+    "Read",
+    "Answer",
+    "Speak",
+    "Later",
+    "It waits on your phone",
+    "Review this on your phone",
+    "Stop {title}?",
+    "Not paired yet",
+    "Computer unreachable",
+    "Connecting",
+    "Try again",
+    "No projects yet",
+    "Computer {n, number}",
+    "You can do that when parked.",
+    "Talk to Bub",
+    "New thread",
+    "Resume last project",
+    "{n, plural, one {# request waiting} other {# requests waiting}}",
+    "Project on a computer that is away",
+    "Only what needs you",
+    "Voice first",
+    "{n, plural, one {# priority project} other {# priority projects}}",
+    "No filter",
+    "On now:",
+    "Names hidden",
+    "A Focus is hiding names on this iPhone now. Your own setting is kept and returns when the Focus ends.",
+    "Filtered by Focus",
+    "{n, plural, one {# thread not shown} other {# threads not shown}}",
+    "Focus filter",
+    "A Focus can hide names, let only what needs you or chosen projects through, and read answers aloud. It holds for this iPhone only. A request waiting for you always comes through.",
+    "Open Settings, Focus, and choose a Focus, such as Work or Driving.",
+    "Under Focus Filters, tap Add Filter, then Backplane.",
+    "Share to Backplane",
+    "Send a PDF, picture, link or text from any app to Bub, a thread or a project.",
+    "In any app, tap Share, then Backplane.",
+    "Not in the row? Tap More at its end and add Backplane.",
+    "Open Backplane on your phone when parked",
+    "Share to Backplane",
+    "Looking for your computers",
+    "Open the Backplane app and scan your computer''s code. Then share again.",
+    "Nothing to send",
+    "This app shared nothing Backplane can take. Try sharing the file itself.",
+    "Text",
+    "Bub",
+    "Active and recent threads",
+    "New thread in a project",
+    "new thread",
+  )
+  private fun en18(): Array<String> = arrayOf(
+    "Send to",
+    "Message",
+    "What should happen with it? (optional)",
+    "Model",
+    "Your usual model",
+    "Files up to {mb, number} MB",
+    "Not reachable now: {names}",
+    "The first message may have arrived after all. Send now and the changed one goes as a second message.",
+    "Your message and files are still here.",
+    "Names are hidden. The two letters tell them apart.",
+    "Private project",
     "{n, number} running",
     "Bub can alert you when a thread needs you.",
     "Allow alerts",
@@ -11457,8 +12088,6 @@ object Msg {
     "Hub address",
     "Icon",
     "Improvements",
-  )
-  private fun en18(): Array<String> = arrayOf(
     "In your time zone, on every phone. Held alerts arrive as one when quiet hours end.",
     "Jump to the end",
     "Keys",
@@ -11510,6 +12139,8 @@ object Msg {
     "Shell",
     "Start a conversation.",
     "Starts a thread on your hub in the chosen project with this text.",
+  )
+  private fun en19(): Array<String> = arrayOf(
     "State",
     "Take a photo",
     "Terminals",
@@ -11709,8 +12340,6 @@ object Msg {
     "held: {why}",
     "{state}: {why}",
     "New swarm",
-  )
-  private fun en19(): Array<String> = arrayOf(
     "Add member",
     "Start",
     "Topic",
@@ -11762,6 +12391,8 @@ object Msg {
     "This hub's sign-in",
     "no usage reading yet",
     "This hub's Claude sign-in",
+  )
+  private fun en20(): Array<String> = arrayOf(
     "This hub's Codex sign-in",
     "Claude CLI login",
     "Codex CLI login",
@@ -11961,8 +12592,6 @@ object Msg {
     "private",
     "Loading your GitHub repositories…",
     "Sign in to GitHub to see your repositories here",
-  )
-  private fun en20(): Array<String> = arrayOf(
     "Sign in to GitHub: enter this code at the address below, on any device.",
     "Asking GitHub for a sign-in code…",
     "Signed in to GitHub. Try again.",
@@ -12014,6 +12643,8 @@ object Msg {
     "Default model",
     "{provider} does not report its context.",
     "tokens held",
+  )
+  private fun en21(): Array<String> = arrayOf(
     "{used} tokens held; {provider} does not say its window",
     "Costs are estimates at the model's API rates.",
     "Mail, routines and reports run in sessions of their own: they never fill this chat's context.",
@@ -12032,6 +12663,231 @@ object Msg {
     "Tokens and estimated cost of every thread of this project",
     "An estimate at each model's API rates, for every thread of the project.",
     "Model not recorded",
+    "{n} selected",
+    "Neon",
+    "Saved as {file}",
+    "Themes",
+    "Shape",
+    "Contrast",
+    "Brightness",
+    "Depth",
+    "Corners",
+    "Spacing",
+    "Row height",
+    "Lit edges",
+    "Raised",
+    "Underlined",
+    "Text font",
+    "Headings",
+    "As the text",
+    "Mono",
+    "Board colours",
+    "Vivid",
+    "Colours",
+    "Accent",
+    "Panels",
+    "Lines",
+    "Dividers",
+    "Quiet text",
+    "Faint text",
+    "Text on accent",
+    "Good",
+    "Error",
+    "Hue",
+    "Saturation",
+    "Lightness",
+    "Undo changes",
+    "Save as new",
+    "Theme files",
+    "My theme",
+    "Workbench",
+    "Orange",
+    "Amber",
+    "Pink",
+    "Cyan",
+    "Layout: Agent, like Classic",
+    "Panels at the left",
+    "Panels at the right",
+    "Board only",
+    "Layout: Workbench",
+    "Layout: Agent first",
+    "Layout: Checks beside the board",
+    "Layout: Board only",
+    "Close (it is in the Window menu)",
+    "Unfold",
+    "Fold to its tabs",
+    "Back among the other panels",
+    "Fill the window",
+    "KiCad has this design open in another window. Edit takes it over.",
+    "Save all",
+    "Board setup…",
+    "Schematic setup…",
+    "Page and title…",
+    "Import netlist…",
+    "Export STEP…",
+    "Fabrication outputs…",
+    "Plot…",
+    "Print…",
+    "Find…",
+    "Find and replace…",
+    "Tracks and vias…",
+    "Text and graphics…",
+    "Symbol fields…",
+    "Fit to window",
+    "Fit the board",
+    "Fit the selection",
+    "Grid",
+    "Millimetres or inches",
+    "Flip the board view",
+    "Ratsnest",
+    "Zone fills",
+    "Tracks as outlines",
+    "Vias as outlines",
+    "Hidden pins",
+    "Left panel",
+    "Right panel",
+    "Canvas only",
+    "Footprint…",
+    "Via",
+    "Zone",
+    "Keep-out area",
+    "Line",
+    "Arc",
+    "Rectangle",
+    "Circle",
+    "Text",
+    "Dimension",
+    "Origin for drill and place files",
+    "Symbol…",
+    "Power symbol…",
+    "Bus",
+    "Junction",
+    "No connection",
+    "Global label",
+    "Hierarchical label",
+    "Track",
+    "Differential pair",
+    "Tune length",
+    "Tune pair length",
+    "Tune pair skew",
+    "Route the selection",
+    "Unroute the selection",
+    "Select the whole track",
+    "Refill all zones",
+    "Unfill all zones",
+    "Clean up tracks and vias…",
+    "Router settings…",
+    "Run the checks",
+    "Next marker",
+    "Previous marker",
+    "Design rules check window…",
+    "Electrical rules check window…",
+    "Clearance between two items",
+    "Board statistics…",
+    "Measure",
+    "Net inspector",
+    "Datasheet of the selection",
+    "Ask about the selection",
+    "The thread",
+    "Projects and threads",
+    "Jump or run a command…",
+    "Update the board from the schematic…",
+    "Update the schematic from the board…",
+    "Annotate…",
+    "Assign footprints…",
+    "Symbol editor",
+    "Footprint editor",
+    "Symbol libraries…",
+    "Footprint libraries…",
+    "KiCad preferences…",
+    "Backplane settings…",
+    "KiCad in its own window",
+    "Classic interface",
+    "From the top",
+    "From the bottom",
+    "From the front",
+    "From the back",
+    "From the left",
+    "From the right",
+    "Orthographic",
+    "Raytracing",
+    "Place",
+    "Route",
+    "Tools",
+    "Help",
+    "KiCad hotkeys…",
+    "Backplane shortcuts",
+    "Route a track",
+    "Route a differential pair",
+    "Symbol",
+    "Power symbol",
+    "Chips",
+    "Connectors",
+    "Capacitors",
+    "Resistors",
+    "Inductors",
+    "Diodes",
+    "Transistors",
+    "Crystals",
+    "Switches",
+    "Test points",
+    "Mechanical",
+    "Copper",
+    "Technical",
+    "Not saved",
+    "Update from schematic",
+    "Bring the schematic's changes onto the board",
+    "Refill zones",
+    "Annotate",
+    "Number the parts that have no number yet",
+    "Fields",
+    "Every symbol's fields in one table",
+    "Run the design's rule checks",
+    "KiCad is working…",
+    "What a board house needs, and what is missing",
+    "Outline",
+    "Hide this panel",
+    "Reading the board…",
+    "Show or hide this layer (Alt: only this one)",
+    "Inactive layers",
+    "Find a part or net",
+    "Nets",
+    "Inspector",
+    "Side",
+    "Zones",
+    "Click a part, track or zone to see it here.",
+    "Selected",
+    "Pad",
+    "Position",
+    "Rotation",
+    "Length",
+    "Size",
+    "Drill",
+    "Clearance",
+    "Value",
+    "Footprint",
+    "Fitted",
+    "Yes",
+    "Pins and nets",
+    "Ask the agent about the selection",
+    "Tracks",
+    "Other items",
+    "Rotate",
+    "Flip to the other side",
+    "Lock or unlock",
+    "Properties…",
+    "KiCad's own window for it",
+    "Show the left panel",
+    "The layer drawn on: press for the layers",
+    "Draw the copper zones filled or as outlines",
+    "Flip view",
+    "See the board from the back",
+    "Show the right panel",
+    "Flip",
+    "Properties",
+    "Editor interface",
+    "Classic",
+    "Studio puts KiCad's canvas inside Backplane's own menus, tools and panels. Classic keeps KiCad's own window parts.",
     "{parts, plural, one {# part} other {# parts}} in {lines, plural, one {# line} other {# lines}}",
     "{n, plural, one {# more line not shown} other {# more lines not shown}}",
     "Dock at the right",
@@ -12039,6 +12895,8 @@ object Msg {
     "Close the panel",
     "Suggested setting",
     "Suggested settings",
+  )
+  private fun en22(): Array<String> = arrayOf(
     "from {who}",
     "Accept",
     "Accept all",
@@ -12213,8 +13071,6 @@ object Msg {
     "Class",
     "lifecycle unknown for {n}",
     "Not checked yet: {a}. The distributors state none: {b}.",
-  )
-  private fun en21(): Array<String> = arrayOf(
     "out {n}",
     "low {n}",
     "board only",
@@ -12291,6 +13147,8 @@ object Msg {
     "A preset sets every input below. Each input does one thing: choosing an action for an input replaces what it did.",
     "Legacy",
     "Left drag",
+  )
+  private fun en23(): Array<String> = arrayOf(
     "Middle drag",
     "Right drag",
     "Shift + left drag",
@@ -12328,6 +13186,8 @@ object Msg {
     "history",
     "Trackpad natural scroll",
     "Direction of two-finger scroll pan in board, schematic, and 3D viewers.",
+    "Pan direction",
+    "Two-finger scroll and wheel pan, in every viewer.",
     "Read-only",
     "Review mode: the design files are read-only for this thread",
     "Read-only: this request looked like a review, so Backplane refuses changes to the design files.",
@@ -12465,8 +13325,6 @@ object Msg {
     "Skills",
     "Project MCPs",
     "MCPs",
-  )
-  private fun en22(): Array<String> = arrayOf(
     "Reading thread context…",
     "No project instructions found.",
     "No project MCP configurations found.",
@@ -12541,6 +13399,8 @@ object Msg {
     "Unlock",
     "Move to layer",
     "Width",
+  )
+  private fun en24(): Array<String> = arrayOf(
     "Add note",
     "Steering note for router…",
     "Drag waypoints to steer · Click + on edge to insert · Right-click vertex to remove",
@@ -12717,8 +13577,6 @@ object Msg {
     "Stop",
     "Or type another answer",
     "Type your answer",
-  )
-  private fun en23(): Array<String> = arrayOf(
     "Try demo",
     "DEMO",
     "Connect hub",
@@ -12793,6 +13651,8 @@ object Msg {
     "Link desktop",
     "Unlink desktop",
     "Enterprise Full",
+  )
+  private fun en25(): Array<String> = arrayOf(
     "Persistent Bot-Only",
     "Organization policy",
     "Sign-in expired or revoked — governed actions are blocked until you sign in again.",
@@ -12969,8 +13829,6 @@ object Msg {
     "Continue with Google",
     "Sign in with browser",
     "Server address",
-  )
-  private fun en24(): Array<String> = arrayOf(
     "Use API token",
     "Hide API token",
     "Connect with token",
@@ -13045,6 +13903,8 @@ object Msg {
     "KiCad for boards and schematics; SolidCraft and FreeCAD for mechanical parts.",
     "Name your main assistant and pick its cat.",
     "Anonymous usage: Off",
+  )
+  private fun en26(): Array<String> = arrayOf(
     "Anonymous usage: On",
     "Show tray icon",
     "Keep a Backplane icon in the system tray or menu bar, so you can see what's running and what needs you while the window is closed.",
@@ -13221,8 +14081,6 @@ object Msg {
     "Inspect blocker",
     "Note:",
     "{n} more: type to find them",
-  )
-  private fun en25(): Array<String> = arrayOf(
     "Open {name}",
     "{n, plural, one {# file in it} other {# files in it}}",
     "Used in {n}",
@@ -13297,6 +14155,8 @@ object Msg {
     "failed",
     "Updated",
     "Up to date",
+  )
+  private fun en27(): Array<String> = arrayOf(
     "Waiting for idle",
     "Replaced {n, plural, one {# match} other {# matches}}",
     "Saved {name}",
@@ -13473,8 +14333,6 @@ object Msg {
     "Sign-in changed",
     "Arrow",
     "Ellipse",
-  )
-  private fun en26(): Array<String> = arrayOf(
     "Polygon",
     "Pan",
     "Issue",
@@ -13549,6 +14407,8 @@ object Msg {
     "Could not start editor",
     "Esc to close",
     "Choose editor",
+  )
+  private fun en28(): Array<String> = arrayOf(
     "Sandbox",
     "Now",
     "Check again",
@@ -13725,8 +14585,6 @@ object Msg {
     "Auto gives each thread its own git worktree.",
     "Only threads that need attention",
     "Idle workers settle. 0 is never.",
-  )
-  private fun en27(): Array<String> = arrayOf(
     "Idle personal threads settle. 0 is never.",
     "Read replies use the worker grace.",
     "Caps swarms, rooms, tasks and unattended runs. Off removes every cap.",
@@ -13801,6 +14659,8 @@ object Msg {
     "Needs a Linux hub with sandbox support.",
     "Setup & migration",
     "Agents adding scripted skills",
+  )
+  private fun en29(): Array<String> = arrayOf(
     "Skills with scripts wait for your OK unless their project allows them.",
     "Auto uses the local model, else OpenAI.",
     "None yet. Use Fix on a misheard word.",
@@ -13840,7 +14700,7 @@ object Msg {
     "Backplane and agent CLIs, on this computer and paired machines.",
     "This browser cannot copy this file type.",
   )
-  internal val en: Array<String> by lazy { arrayOf(*en0(), *en1(), *en2(), *en3(), *en4(), *en5(), *en6(), *en7(), *en8(), *en9(), *en10(), *en11(), *en12(), *en13(), *en14(), *en15(), *en16(), *en17(), *en18(), *en19(), *en20(), *en21(), *en22(), *en23(), *en24(), *en25(), *en26(), *en27()) }
+  internal val en: Array<String> by lazy { arrayOf(*en0(), *en1(), *en2(), *en3(), *en4(), *en5(), *en6(), *en7(), *en8(), *en9(), *en10(), *en11(), *en12(), *en13(), *en14(), *en15(), *en16(), *en17(), *en18(), *en19(), *en20(), *en21(), *en22(), *en23(), *en24(), *en25(), *en26(), *en27(), *en28(), *en29()) }
   private fun ja0(): Array<String> = arrayOf(
     "キャンセル",
     "削除",
@@ -18188,6 +19048,207 @@ object Msg {
     "選んだ行を破棄します:",
     "行は元の状態に戻ります。差分ページから元に戻せます。",
     "分割表示にはもっと広い画面が必要です: 統合表示にしています",
+    "エージェントに話しかけるとき、このiPhoneで音声を文字にします。",
+    "先にコンピューターとペアリングしてください。アプリを開いてコードを読み取ります。",
+    "コンピューターから応答がありません。電源と接続を確認してください。",
+    "最新ではありません",
+    "オフライン",
+    "完了",
+    "{n, plural, other {#件 実行中}}",
+    "{n, plural, other {#件 確認待ち}}",
+    "{n, plural, other {ほか#件}}",
+    "{n, plural, other {#件の確認待ちがあります。}}",
+    "最初は「{title}」からです。",
+    "{n, plural, other {#件のエージェントが実行中です。}}",
+    "{title}：{doing}。",
+    "実行中も確認待ちもありません。",
+    "{n, plural, other {#台のコンピューターから応答がありません。}}",
+    "配信モードのため内容を隠しています",
+    "{title}からの質問：{text}",
+    "{title}が実行の許可を求めています：{text}",
+    "元に戻せない変更の可能性があります。iPhoneで確認してください。",
+    "コードはスレッドにあります。",
+    "リンク",
+    "続きはスレッドにあります。",
+    "話しかけるスレッドがまだありません。Backplaneで作成してください。",
+    "送信済み",
+    "送信中",
+    "未送信",
+    "許可しました",
+    "拒否しました",
+    "停止",
+    "許可を送信中",
+    "拒否を送信中",
+    "停止中",
+    "最終確認 {ago}",
+    "続ける",
+    "もう一度押すと停止します",
+    "マイクがオフです",
+    "音声認識がオフです",
+    "聞き取れませんでした",
+    "{n, plural, other {#件を読み取れませんでした。送信されません。}}",
+    "コマンドを実行中",
+    "ファイルを読み取り中",
+    "ファイルを編集中",
+    "補助エージェントを実行中",
+    "ウェブを検索中",
+    "許可の前に内容を確認",
+    "配信モードで非表示",
+    "配信モードを切ると表示されます。",
+    "非公開スレッド",
+    "要対応",
+    "要対応",
+    "対応待ちなし",
+    "実行中のエージェント",
+    "実行中のスレッドはありません",
+    "プロジェクト",
+    "動きなし",
+    "スレッドを開く",
+    "1時間ミュート",
+    "話す",
+    "タップか長押しで話す",
+    "声で返信",
+    "聞き取り中",
+    "考えています",
+    "話しています",
+    "タップして話す",
+    "離すと送信",
+    "話し相手",
+    "さえぎる",
+    "話し終えると送信します。タップですぐ送信。",
+    "タップでさえぎって話す",
+    "マイクを使えません。iPhoneの設定で許可してください。",
+    "音声認識がオフか、この言語に対応していません。iPhoneの設定を確認してください。",
+    "聞き取れませんでした。マイクをタップしてもう一度お試しください。",
+    "設定を開く",
+    "まだ作業中です。終わったら通知します。",
+    "完了しました。",
+    "最近",
+    "会話を終了",
+    "最新データを依頼しました",
+    "ウィジェットを更新しました",
+    "非公開ウィジェット",
+    "このウィジェットは削除されました",
+    "長押しして別のものを選んでください。",
+    "ウィジェットを選択",
+    "長押しして「ウィジェットを編集」。タップで作成できます。",
+    "小",
+    "標準",
+    "大",
+    "ロック画面",
+    "ウィジェット",
+    "言葉で作る自分だけのウィジェット",
+    "自分のウィジェット",
+    "まだありません。見たいものを伝えるとBubが作ります。",
+    "ウィジェットを作る",
+    "Bubに頼む",
+    "プロジェクトごとのテスト合格率と1週間の推移",
+    "Bubが作業中です。できるとここに表示されます。",
+    "変えたいことを伝えてください。",
+    "数字を大きくして、未対応のプルリクエストも表示",
+    "ウィジェット「{title}」を削除しますか？",
+    "ホーム画面に置くには、ホーム画面を長押しして「編集」「ウィジェットを追加」からBackplaneを選びます。Personal widgetを置いたら、長押しして表示するものを選びます。",
+    "アクションボタンとCarPlay",
+    "音声、Dynamic Island、車",
+    "音声",
+    "話しかける相手",
+    "アクションボタン、コントロールセンター、Siri、車で共通",
+    "Bub",
+    "最後に動いたスレッド",
+    "回答を読み上げる",
+    "回答のあと、また聞き取ります",
+    "アクションボタン",
+    "iPhoneの設定で「アクションボタン」を開きます。",
+    "「ショートカット」までスワイプし、「ショートカットを選択」をタップします。",
+    "Backplaneを選び、「Talk」を選びます。",
+    "ボタンのない機種では、コントロールセンターかロック画面にTalk to Backplaneを追加できます（iOS 18）。",
+    "今すぐ試す",
+    "Dynamic Island",
+    "実行中のエージェントと確認待ちの表示場所を確かめられます。名前は例で、ボタンを押しても何も実行されません。",
+    "ライブアクティビティを試す",
+    "開始しました。ホーム画面に戻るかロックしてください。数秒後に確認待ちが届きます。",
+    "CarPlay",
+    "CarPlayに対応しています",
+    "このビルドはまだCarPlayに対応していません",
+    "会話、確認待ちの読み上げ、簡単な許可ができます。慎重な判断が必要なものはiPhoneに残します。",
+    "Backplaneのライブアクティビティがオフです。iPhoneの設定のBackplaneでオンにしてください。",
+    "USB-C電源基板 Rev Fのレイアウト確認",
+    "ブートローダー復旧テスト",
+    "充電回路の部品選定",
+    "214件のチェックに合格。充電ICのフットプリントはデータシートと一致し、Rev Fは発注できます。",
+    "完了しました。回答は配信モードで隠しています。",
+    "作業中です。終わったら通知します。",
+    "開いて判断してください。",
+    "許可しますか？",
+    "拒否しますか？",
+    "どれを停止しますか？",
+    "話す",
+    "進行中",
+    "プロジェクト",
+    "{name}と話す",
+    "話しかけて回答を聞く",
+    "最後のスレッド",
+    "状況を読み上げる",
+    "読む",
+    "答える",
+    "話す",
+    "後で",
+    "iPhoneに残しました",
+    "iPhoneで確認してください",
+    "{title}を停止しますか？",
+    "未ペアリング",
+    "コンピューターに接続できません",
+    "接続中",
+    "再試行",
+    "プロジェクトはまだありません",
+    "コンピュータ{n, number}",
+    "停車中に設定できます。",
+    "Bubと話す",
+    "新しいスレッド",
+    "前回のプロジェクトを再開",
+    "{n}件が待機中",
+    "接続できないコンピュータのプロジェクト",
+    "対応が必要なものだけ",
+    "音声優先",
+    "優先プロジェクト{n}件",
+    "フィルタなし",
+    "現在オン:",
+    "名前を非表示",
+    "集中モードがこのiPhoneで名前を隠しています。元の設定は保たれ、集中モードが終わると戻ります。",
+    "集中モードで絞り込み中",
+    "{n}件のスレッドを非表示",
+    "集中モードフィルタ",
+    "集中モードで名前を隠したり、対応が必要なものや選んだプロジェクトだけを通したり、回答を読み上げたりできます。このiPhoneだけに適用されます。あなたを待つリクエストは必ず届きます。",
+    "「設定」の「集中モード」を開き、仕事や運転などを選びます。",
+    "「集中モードフィルタ」の「フィルタを追加」から「Backplane」を選びます。",
+    "Backplaneに共有",
+    "どのアプリからでもPDF、画像、リンク、テキストをBub、スレッド、プロジェクトに送れます。",
+    "アプリで「共有」をタップし、「Backplane」を選びます。",
+    "見つからない場合は、列の最後の「その他」から追加します。",
+    "停車中にiPhoneでBackplaneを開いてください",
+    "Backplaneに共有",
+    "コンピュータを探しています",
+    "Backplaneアプリを開いてコンピュータのコードを読み取り、もう一度共有してください。",
+    "送信できるものがありません",
+    "Backplaneが受け取れる内容がありません。ファイル自体を共有してみてください。",
+    "テキスト",
+    "Bub",
+    "実行中と最近のスレッド",
+    "プロジェクトに新しいスレッド",
+    "新しいスレッド",
+  )
+  private fun ja18(): Array<String> = arrayOf(
+    "送信先",
+    "メッセージ",
+    "どうしてほしいですか？（任意）",
+    "モデル",
+    "いつものモデル",
+    "1ファイル{mb, number} MBまで",
+    "現在接続できません: {names}",
+    "最初のメッセージは届いている可能性があります。今送信すると、変更後の内容は2通目として送られます。",
+    "メッセージとファイルはそのまま残っています。",
+    "名前は非表示です。2文字の記号で見分けられます。",
+    "非公開プロジェクト",
     "{n, number}件実行中",
     "スレッドがあなたを必要とするとき、Bub が通知できます。",
     "通知を許可",
@@ -18376,8 +19437,6 @@ object Msg {
     "ハブのアドレス",
     "アイコン",
     "改善の提案",
-  )
-  private fun ja18(): Array<String> = arrayOf(
     "あなたのタイムゾーンで、すべての端末に適用されます。保留された通知は通知停止時間の終わりにまとめて届きます。",
     "末尾へ移動",
     "キー入力",
@@ -18429,6 +19488,8 @@ object Msg {
     "シェル",
     "会話を始めましょう。",
     "選んだプロジェクトで、この内容のスレッドをハブで始めます。",
+  )
+  private fun ja19(): Array<String> = arrayOf(
     "状態",
     "写真を撮る",
     "ターミナル",
@@ -18628,8 +19689,6 @@ object Msg {
     "保留：{why}",
     "{state}：{why}",
     "新しいスウォーム",
-  )
-  private fun ja19(): Array<String> = arrayOf(
     "メンバーを追加",
     "開始",
     "トピック",
@@ -18681,6 +19740,8 @@ object Msg {
     "このハブのサインイン",
     "使用量はまだ読めていません",
     "このハブの Claude サインイン",
+  )
+  private fun ja20(): Array<String> = arrayOf(
     "このハブの Codex サインイン",
     "Claude CLI ログイン",
     "Codex CLI ログイン",
@@ -18880,8 +19941,6 @@ object Msg {
     "非公開",
     "GitHubのリポジトリを読み込み中…",
     "GitHubにサインインするとリポジトリがここに出ます",
-  )
-  private fun ja20(): Array<String> = arrayOf(
     "GitHubにサインイン: どの端末からでも、下のアドレスでこのコードを入力してください。",
     "GitHubにサインインコードを求めています…",
     "GitHubにサインインしました。もう一度お試しください。",
@@ -18933,6 +19992,8 @@ object Msg {
     "デフォルトモデル",
     "{provider}はコンテキストを報告しません。",
     "保持トークン",
+  )
+  private fun ja21(): Array<String> = arrayOf(
     "保持トークン{used}（{provider}は上限ウィンドウを返しません）",
     "費用はモデルのAPI料金での見積もりです。",
     "メール、ルーティン、報告はそれぞれ別のセッションで動くため、このチャットのコンテキストを使いません。",
@@ -18951,6 +20012,231 @@ object Msg {
     "このプロジェクトの全スレッドのトークンと推定費用",
     "各モデルのAPI料金での見積もりです（プロジェクトの全スレッド）。",
     "モデルの記録なし",
+    "{n}個選択中",
+    "ネオン",
+    "{file} として保存しました",
+    "テーマ一覧",
+    "形",
+    "コントラスト",
+    "明るさ",
+    "立体感",
+    "角の丸み",
+    "間隔",
+    "行の高さ",
+    "縁の光",
+    "浮き出し",
+    "下線",
+    "本文の書体",
+    "見出し",
+    "本文と同じ",
+    "等幅",
+    "基板の配色",
+    "鮮やか",
+    "色",
+    "アクセント",
+    "パネル",
+    "線",
+    "区切り線",
+    "控えめな文字",
+    "薄い文字",
+    "アクセント上の文字",
+    "良好",
+    "エラー",
+    "色相",
+    "彩度",
+    "明度",
+    "変更を戻す",
+    "新規保存",
+    "テーマファイル",
+    "マイテーマ",
+    "ワークベンチ",
+    "オレンジ",
+    "アンバー",
+    "ピンク",
+    "シアン",
+    "レイアウト: エージェント中心（クラシック風）",
+    "左側のパネル",
+    "右側のパネル",
+    "基板のみ",
+    "レイアウト：ワークベンチ",
+    "レイアウト：エージェント中心",
+    "レイアウト：基板の横にチェック",
+    "レイアウト：基板のみ",
+    "閉じる（ウィンドウメニューから開けます）",
+    "広げる",
+    "タブだけにたたむ",
+    "ほかのパネルの間に戻す",
+    "ウィンドウいっぱいに表示",
+    "KiCadは別のウィンドウでこの設計を開いています。「編集」でこちらに移せます。",
+    "すべて保存",
+    "基板の設定…",
+    "回路図の設定…",
+    "用紙とタイトル…",
+    "ネットリストを読み込む…",
+    "STEPを書き出す…",
+    "製造データ…",
+    "プロット…",
+    "印刷…",
+    "検索…",
+    "検索と置換…",
+    "配線とビア…",
+    "文字と図形…",
+    "シンボルのフィールド…",
+    "画面に合わせる",
+    "基板に合わせる",
+    "選択範囲に合わせる",
+    "グリッド",
+    "ミリとインチの切り替え",
+    "基板の表示を裏返す",
+    "ラッツネスト",
+    "ゾーンの塗りつぶし",
+    "配線を輪郭で表示",
+    "ビアを輪郭で表示",
+    "非表示のピン",
+    "左のパネル",
+    "右のパネル",
+    "キャンバスのみ",
+    "フットプリント…",
+    "ビア",
+    "ゾーン",
+    "禁止エリア",
+    "線",
+    "円弧",
+    "長方形",
+    "円",
+    "文字",
+    "寸法",
+    "ドリルと実装データの原点",
+    "シンボル…",
+    "電源シンボル…",
+    "バス",
+    "接続点",
+    "未接続",
+    "グローバルラベル",
+    "階層ラベル",
+    "配線",
+    "差動ペア",
+    "配線長の調整",
+    "ペアの配線長の調整",
+    "ペアのスキュー調整",
+    "選択部分を配線",
+    "選択部分の配線を削除",
+    "配線全体を選択",
+    "すべてのゾーンを塗り直す",
+    "すべてのゾーンの塗りを消す",
+    "配線とビアの整理…",
+    "配線の設定…",
+    "チェックを実行",
+    "次のマーカー",
+    "前のマーカー",
+    "デザインルールチェック画面…",
+    "電気ルールチェック画面…",
+    "2つの要素の間隔",
+    "基板の統計…",
+    "計測",
+    "ネットの一覧",
+    "選択部品のデータシート",
+    "選択部分について聞く",
+    "スレッド",
+    "プロジェクトとスレッド",
+    "移動またはコマンド実行…",
+    "回路図から基板を更新…",
+    "基板から回路図を更新…",
+    "番号付け…",
+    "フットプリントの割り当て…",
+    "シンボルエディター",
+    "フットプリントエディター",
+    "シンボルライブラリ…",
+    "フットプリントライブラリ…",
+    "KiCadの環境設定…",
+    "Backplaneの設定…",
+    "KiCadを別ウィンドウで表示",
+    "クラシック表示",
+    "上から",
+    "下から",
+    "前から",
+    "後ろから",
+    "左から",
+    "右から",
+    "平行投影",
+    "レイトレーシング",
+    "配置",
+    "配線",
+    "ツール",
+    "ヘルプ",
+    "KiCadのショートカット…",
+    "Backplaneのショートカット",
+    "配線を引く",
+    "差動ペアを引く",
+    "シンボル",
+    "電源シンボル",
+    "IC",
+    "コネクタ",
+    "コンデンサ",
+    "抵抗",
+    "インダクタ",
+    "ダイオード",
+    "トランジスタ",
+    "水晶振動子",
+    "スイッチ",
+    "テストポイント",
+    "機構部品",
+    "銅箔",
+    "技術レイヤー",
+    "未保存",
+    "回路図から更新",
+    "回路図の変更を基板に反映",
+    "ゾーンを塗り直す",
+    "番号付け",
+    "番号のない部品に番号を付ける",
+    "フィールド",
+    "全シンボルのフィールドを表で表示",
+    "設計のルールチェックを実行",
+    "KiCadが処理中…",
+    "製造に必要なものと不足しているもの",
+    "アウトライン",
+    "このパネルを隠す",
+    "基板を読み込み中…",
+    "このレイヤーの表示を切り替え（Alt：これだけ表示）",
+    "非アクティブなレイヤー",
+    "部品やネットを検索",
+    "ネット",
+    "インスペクター",
+    "面",
+    "ゾーン",
+    "部品・配線・ゾーンをクリックするとここに表示します。",
+    "選択中",
+    "パッド",
+    "位置",
+    "回転",
+    "長さ",
+    "サイズ",
+    "ドリル",
+    "クリアランス",
+    "値",
+    "フットプリント",
+    "実装",
+    "はい",
+    "ピンとネット",
+    "選択部分についてエージェントに聞く",
+    "配線",
+    "その他の要素",
+    "回転",
+    "反対の面へ移す",
+    "ロックの切り替え",
+    "プロパティ…",
+    "KiCadの設定画面を開く",
+    "左のパネルを表示",
+    "作業レイヤー：押すとレイヤー一覧",
+    "銅箔ゾーンの塗りと輪郭を切り替え",
+    "表示を裏返す",
+    "基板を裏から見る",
+    "右のパネルを表示",
+    "裏返す",
+    "プロパティ",
+    "エディター画面",
+    "クラシック",
+    "Studioは、KiCadのキャンバスをBackplaneのメニュー・ツール・パネルの中に表示します。クラシックはKiCadの画面部品をそのまま使います。",
     "部品{parts}点・{lines}行",
     "ほか{n}行は表示していません",
     "右に置く",
@@ -18958,6 +20244,8 @@ object Msg {
     "パネルを閉じる",
     "おすすめの設定",
     "おすすめの設定",
+  )
+  private fun ja22(): Array<String> = arrayOf(
     "{who} より",
     "適用",
     "すべて適用",
@@ -19132,8 +20420,6 @@ object Msg {
     "区分",
     "{n}点はライフサイクル不明",
     "まだ確認していない: {a}。代理店の記載なし: {b}。",
-  )
-  private fun ja21(): Array<String> = arrayOf(
     "欠品 {n}",
     "少 {n}",
     "基板だけ",
@@ -19210,6 +20496,8 @@ object Msg {
     "プリセットは下のすべての操作を設定します。各操作は1つの動作だけを持ちます。動作を選ぶと、それまでの動作が置き換わります。",
     "従来",
     "左ドラッグ",
+  )
+  private fun ja23(): Array<String> = arrayOf(
     "中ボタンドラッグ",
     "右ドラッグ",
     "Shift + 左ドラッグ",
@@ -19247,6 +20535,8 @@ object Msg {
     "履歴",
     "トラックパッドのナチュラルスクロール",
     "基板・回路図・3Dビューアでの2本指パン操作の方向。",
+    "パンの向き",
+    "すべてのビューアでの2本指スクロールとホイールパン。",
     "読み取り専用",
     "レビューモード：このスレッドでは設計ファイルは読み取り専用です",
     "読み取り専用：この依頼はレビューと判断されたため、Backplaneは設計ファイルへの変更を拒否します。",
@@ -19384,8 +20674,6 @@ object Msg {
     "スキル",
     "プロジェクトの MCP",
     "MCP",
-  )
-  private fun ja22(): Array<String> = arrayOf(
     "スレッドのコンテキストを読み込み中…",
     "プロジェクトの指示が見つかりません。",
     "プロジェクトの MCP 設定が見つかりません。",
@@ -19460,6 +20748,8 @@ object Msg {
     "ロック解除",
     "レイヤー移動",
     "幅",
+  )
+  private fun ja24(): Array<String> = arrayOf(
     "メモを追加",
     "ルーターへの指示メモ…",
     "頂点をドラッグして誘導 · 辺の + をクリックで追加 · 頂点を右クリックで削除",
@@ -19636,8 +20926,6 @@ object Msg {
     "停止",
     "または別の回答を入力",
     "回答を入力",
-  )
-  private fun ja23(): Array<String> = arrayOf(
     "デモを試す",
     "デモ",
     "ハブに接続",
@@ -19712,6 +21000,8 @@ object Msg {
     "デスクトップをリンク",
     "デスクトップのリンクを解除",
     "Enterprise Full",
+  )
+  private fun ja25(): Array<String> = arrayOf(
     "ボット専用",
     "組織ポリシー",
     "サインインの期限切れまたは取消済み — 再サインインまで管理対象の操作はブロックされます。",
@@ -19888,8 +21178,6 @@ object Msg {
     "Googleで続ける",
     "ブラウザーでサインイン",
     "サーバーアドレス",
-  )
-  private fun ja24(): Array<String> = arrayOf(
     "APIトークンを使用",
     "APIトークンを隠す",
     "トークンで接続",
@@ -19964,6 +21252,8 @@ object Msg {
     "基板・回路図にはKiCad、機構部品にはSolidCraftやFreeCADを使用します。",
     "メインアシスタントの名前と猫アイコンを選びます。",
     "匿名利用データ: オフ",
+  )
+  private fun ja26(): Array<String> = arrayOf(
     "匿名利用データ: オン",
     "トレイアイコンを表示",
     "ウィンドウを閉じている間も実行中の作業や確認が必要な項目がわかるよう、システムトレイまたはメニューバーに Backplane アイコンを表示します。",
@@ -20140,8 +21430,6 @@ object Msg {
     "ブロッカーを確認",
     "メモ:",
     "ほか{n}件：入力して検索",
-  )
-  private fun ja25(): Array<String> = arrayOf(
     "{name} を開く",
     "含まれるファイル {n}",
     "使用先 {n}",
@@ -20216,6 +21504,8 @@ object Msg {
     "件失敗",
     "更新済み",
     "最新",
+  )
+  private fun ja27(): Array<String> = arrayOf(
     "アイドル待機中",
     "{n} 件を置換しました",
     "{name}を保存しました",
@@ -20392,8 +21682,6 @@ object Msg {
     "ログイン情報が変更されました",
     "矢印",
     "楕円",
-  )
-  private fun ja26(): Array<String> = arrayOf(
     "多角形",
     "移動",
     "問題",
@@ -20468,6 +21756,8 @@ object Msg {
     "エディターを起動できませんでした",
     "Esc で閉じる",
     "エディターを選択",
+  )
+  private fun ja28(): Array<String> = arrayOf(
     "サンドボックス",
     "現在",
     "再確認",
@@ -20644,8 +21934,6 @@ object Msg {
     "「自動」は各スレッドに専用のgit worktreeを割り当てます。",
     "対応が必要なスレッドのみ",
     "待機中のワーカーを片付けます。0は無効です。",
-  )
-  private fun ja27(): Array<String> = arrayOf(
     "待機中の個人スレッドを片付けます。0は無効です。",
     "既読の返信にはワーカーの猶予時間を使います。",
     "スウォーム、ルーム、タスク、無人実行に上限を設けます。オフにするとすべての上限がなくなります。",
@@ -20720,6 +22008,8 @@ object Msg {
     "サンドボックスに対応したLinuxのハブが必要です。",
     "セットアップと移行",
     "エージェントによるスクリプト付きスキルの追加",
+  )
+  private fun ja29(): Array<String> = arrayOf(
     "スクリプト付きスキルは、プロジェクトが許可していない限り、あなたの承認を待ちます。",
     "「自動」はローカルモデルを使い、なければOpenAIを使います。",
     "まだありません。聞き間違えた語で「修正」を使ってください。",
@@ -20759,7 +22049,7 @@ object Msg {
     "このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。",
     "このブラウザではこの種類のファイルをコピーできません。",
   )
-  internal val ja: Array<String> by lazy { arrayOf(*ja0(), *ja1(), *ja2(), *ja3(), *ja4(), *ja5(), *ja6(), *ja7(), *ja8(), *ja9(), *ja10(), *ja11(), *ja12(), *ja13(), *ja14(), *ja15(), *ja16(), *ja17(), *ja18(), *ja19(), *ja20(), *ja21(), *ja22(), *ja23(), *ja24(), *ja25(), *ja26(), *ja27()) }
+  internal val ja: Array<String> by lazy { arrayOf(*ja0(), *ja1(), *ja2(), *ja3(), *ja4(), *ja5(), *ja6(), *ja7(), *ja8(), *ja9(), *ja10(), *ja11(), *ja12(), *ja13(), *ja14(), *ja15(), *ja16(), *ja17(), *ja18(), *ja19(), *ja20(), *ja21(), *ja22(), *ja23(), *ja24(), *ja25(), *ja26(), *ja27(), *ja28(), *ja29()) }
   private fun es0(): Array<String> = arrayOf(
     "Cancelar",
     "Eliminar",
@@ -25107,6 +26397,207 @@ object Msg {
     "Se descartan las líneas elegidas:",
     "Las líneas vuelven a como estaban. Puedes deshacerlo desde la página Diff.",
     "La vista dividida necesita una pantalla más ancha: se muestra la unificada",
+    "Backplane convierte tu voz en texto en este teléfono cuando hablas con un agente.",
+    "Primero vincula Backplane con un ordenador: abre la app y escanea su código.",
+    "Tu ordenador no respondió. Comprueba que esté encendido y accesible.",
+    "Sin actualizar",
+    "Sin conexión",
+    "Hecho",
+    "{n, plural, one {# en marcha} other {# en marcha}}",
+    "{n, plural, one {# te espera} other {# te esperan}}",
+    "{n, plural, one {y # más} other {y # más}}",
+    "{n, plural, one {Una solicitud te espera.} other {# solicitudes te esperan.}}",
+    "La primera es de {title}.",
+    "{n, plural, one {Un agente está trabajando.} other {# agentes están trabajando.}}",
+    "{title}: {doing}.",
+    "Nada en marcha y nada te espera.",
+    "{n, plural, one {Un ordenador no respondió.} other {# ordenadores no respondieron.}}",
+    "Solicitud oculta por el modo Streamer",
+    "{title} pregunta: {text}",
+    "{title} quiere ejecutar: {text}",
+    "Esta puede hacer cambios irreversibles. Revísala en el teléfono.",
+    "Hay código en el hilo.",
+    "un enlace",
+    "El resto está en el hilo.",
+    "Aún no hay un hilo con el que hablar. Crea uno en Backplane.",
+    "Enviado",
+    "Enviando",
+    "No enviado",
+    "Permitido",
+    "Denegado",
+    "Detenido",
+    "Permitiendo",
+    "Denegando",
+    "Deteniendo",
+    "Visto {ago}",
+    "Seguir",
+    "Pulsa Detener otra vez para parar",
+    "El micrófono está desactivado",
+    "El reconocimiento de voz está desactivado",
+    "No se oyó nada",
+    "{n, plural, one {No se pudo leer # elemento y no se enviará.} other {No se pudieron leer # elementos y no se enviarán.}}",
+    "Ejecutando un comando",
+    "Leyendo archivos",
+    "Editando archivos",
+    "Usando un ayudante",
+    "Buscando en la web",
+    "Léela antes de permitir",
+    "Oculto por el modo Streamer",
+    "Volverá a verse al apagar el modo Streamer.",
+    "Hilo privado",
+    "Te necesita",
+    "Te necesita",
+    "Nada te necesita",
+    "Agentes activos",
+    "Nada en marcha",
+    "Proyectos",
+    "Sin actividad",
+    "Abrir hilo",
+    "Silenciar 1 hora",
+    "Hablar",
+    "Hablar, o mantén pulsado",
+    "Responder por voz",
+    "Escuchando",
+    "Pensando",
+    "Hablando",
+    "Toca para hablar",
+    "Suelta para enviar",
+    "Hablando con",
+    "Interrumpir",
+    "Se envía cuando haces una pausa. Toca para enviar ya.",
+    "Toca para interrumpir y hablar",
+    "Backplane no puede usar el micrófono. Permítelo en los Ajustes del teléfono.",
+    "El reconocimiento de voz está apagado o no existe para este idioma. Revisa los Ajustes del teléfono.",
+    "No oí nada. Toca el micrófono para intentarlo de nuevo.",
+    "Abrir Ajustes",
+    "Sigue trabajando. Te avisaré cuando termine.",
+    "Listo.",
+    "Recientes",
+    "Terminar conversación",
+    "Datos nuevos pedidos",
+    "Widgets actualizados",
+    "Widget privado",
+    "Este widget se eliminó",
+    "Mantén pulsado para elegir otro.",
+    "Elige un widget",
+    "Mantén pulsado y elige Editar widget. Toca para crear uno.",
+    "Pequeño",
+    "Medio",
+    "Grande",
+    "Pantalla bloqueada",
+    "Widgets",
+    "Tus widgets, creados con palabras",
+    "Tus widgets",
+    "Aún no hay. Di qué quieres ver y Bub lo crea.",
+    "Crear un widget",
+    "Pedírselo a Bub",
+    "Pruebas superadas por proyecto, con una semana de historial",
+    "Bub está en ello. El widget aparecerá aquí cuando esté listo.",
+    "Di qué debe cambiar.",
+    "Agranda el número y añade las solicitudes abiertas",
+    "¿Eliminar el widget «{title}»?",
+    "Para ponerlo en la pantalla de inicio: mantenla pulsada, toca Editar, Añadir widget y Backplane. Elige Widget personal y mantenlo pulsado para decidir cuál.",
+    "Botón de acción y CarPlay",
+    "Voz, Dynamic Island, el coche",
+    "Voz",
+    "Hablar va a",
+    "Para el botón de acción, el centro de control, Siri y el coche",
+    "Bub",
+    "Último hilo activo",
+    "Leer las respuestas",
+    "Tras cada respuesta vuelve a escuchar",
+    "Botón de acción",
+    "Abre los Ajustes del teléfono y toca Botón de acción.",
+    "Desliza hasta Atajo y toca Elegir un atajo.",
+    "Elige Backplane y luego Talk.",
+    "Sin ese botón, añade Talk to Backplane al centro de control o a la pantalla bloqueada (iOS 18).",
+    "Probar ahora",
+    "Dynamic Island",
+    "Mira dónde aparecerán los agentes y las solicitudes. La muestra usa nombres de ejemplo y sus botones no hacen nada real.",
+    "Ver una muestra",
+    "Está en marcha. Ve a la pantalla de inicio o bloquea el teléfono; en unos segundos llega una solicitud.",
+    "CarPlay",
+    "Listo para CarPlay",
+    "Esta versión aún no incluye CarPlay",
+    "Habla, escucha qué te espera y responde solicitudes sencillas. Las delicadas esperan al teléfono.",
+    "Las actividades en vivo están apagadas para Backplane. Actívalas en Ajustes, Backplane.",
+    "Placa de alimentación USB-C, revisión F",
+    "Pruebas de recuperación del arranque",
+    "Componentes del cargador",
+    "Las 214 comprobaciones pasan. La huella del cargador coincide con la hoja de datos y la revisión F está lista para pedir.",
+    "Listo. El modo Streamer oculta la respuesta.",
+    "Sigue en ello. Te avisaré cuando termine.",
+    "Ábrela para decidir.",
+    "¿La permito?",
+    "¿La deniego?",
+    "¿Cuál detengo?",
+    "Hablar",
+    "Activos",
+    "Proyectos",
+    "Hablar con {name}",
+    "Habla y escucha la respuesta",
+    "Último hilo",
+    "Léeme el estado",
+    "Leer",
+    "Responder",
+    "Hablar",
+    "Más tarde",
+    "Te espera en el teléfono",
+    "Revísala en el teléfono",
+    "¿Detener {title}?",
+    "Sin vincular",
+    "Ordenador inaccesible",
+    "Conectando",
+    "Intentar de nuevo",
+    "Sin proyectos aún",
+    "Ordenador {n, number}",
+    "Puedes hacerlo al aparcar.",
+    "Hablar con Bub",
+    "Hilo nuevo",
+    "Volver al último proyecto",
+    "{n, plural, one {# solicitud en espera} other {# solicitudes en espera}}",
+    "Proyecto en un ordenador sin conexión",
+    "Solo lo que te necesita",
+    "Primero la voz",
+    "{n, plural, one {# proyecto prioritario} other {# proyectos prioritarios}}",
+    "Sin filtro",
+    "Activo ahora:",
+    "Nombres ocultos",
+    "Un modo de concentración oculta los nombres en este iPhone. Tu ajuste se conserva y vuelve cuando termine.",
+    "Filtrado por Concentración",
+    "{n, plural, one {# hilo sin mostrar} other {# hilos sin mostrar}}",
+    "Filtro de concentración",
+    "Un modo de concentración puede ocultar nombres, dejar pasar solo lo que te necesita o los proyectos elegidos, y leer las respuestas en voz alta. Solo afecta a este iPhone. Una solicitud que te espera siempre llega.",
+    "Abre Ajustes, Concentración, y elige un modo, como Trabajo o Conducir.",
+    "En Filtros de concentración, toca Añadir filtro y luego Backplane.",
+    "Compartir en Backplane",
+    "Envía un PDF, una imagen, un enlace o un texto desde cualquier app a Bub, a un hilo o a un proyecto.",
+    "En cualquier app, toca Compartir y luego Backplane.",
+    "¿No aparece? Toca Más al final de la fila y añade Backplane.",
+    "Abre Backplane en el teléfono cuando estés aparcado",
+    "Compartir en Backplane",
+    "Buscando tus ordenadores",
+    "Abre la app Backplane y escanea el código de tu ordenador. Después, comparte de nuevo.",
+    "No hay nada que enviar",
+    "Esta app no compartió nada que Backplane pueda recibir. Prueba a compartir el archivo.",
+    "Texto",
+    "Bub",
+    "Hilos activos y recientes",
+    "Hilo nuevo en un proyecto",
+    "hilo nuevo",
+  )
+  private fun es18(): Array<String> = arrayOf(
+    "Enviar a",
+    "Mensaje",
+    "¿Qué hay que hacer con esto? (opcional)",
+    "Modelo",
+    "Tu modelo habitual",
+    "Archivos de hasta {mb, number} MB",
+    "Sin conexión ahora: {names}",
+    "Puede que el primer mensaje sí haya llegado. Si envías ahora, el cambiado irá como un segundo mensaje.",
+    "Tu mensaje y tus archivos siguen aquí.",
+    "Los nombres están ocultos. Las dos letras los distinguen.",
+    "Proyecto privado",
     "{n, number} ejecutándose",
     "Bub puede avisarte cuando un hilo te necesite.",
     "Permitir alertas",
@@ -25295,8 +26786,6 @@ object Msg {
     "Dirección del hub",
     "Ícono",
     "Mejoras",
-  )
-  private fun es18(): Array<String> = arrayOf(
     "En tu zona horaria, en cada teléfono. Las alertas retenidas llegan juntas cuando terminan las horas de silencio.",
     "Ir al final",
     "Teclas",
@@ -25348,6 +26837,8 @@ object Msg {
     "Shell",
     "Inicia una conversación.",
     "Inicia un hilo en tu hub en el proyecto elegido con este texto.",
+  )
+  private fun es19(): Array<String> = arrayOf(
     "Estado",
     "Hacer una foto",
     "Terminales",
@@ -25547,8 +27038,6 @@ object Msg {
     "retenido: {why}",
     "{state}: {why}",
     "Nuevo enjambre",
-  )
-  private fun es19(): Array<String> = arrayOf(
     "Añadir miembro",
     "Iniciar",
     "Tema",
@@ -25600,6 +27089,8 @@ object Msg {
     "Sesión de este hub",
     "sin lectura de uso aún",
     "Sesión de Claude de este hub",
+  )
+  private fun es20(): Array<String> = arrayOf(
     "Sesión de Codex de este hub",
     "Sesión de Claude CLI",
     "Sesión de Codex CLI",
@@ -25799,8 +27290,6 @@ object Msg {
     "privado",
     "Cargando tus repositorios de GitHub…",
     "Inicia sesión en GitHub para ver aquí tus repositorios",
-  )
-  private fun es20(): Array<String> = arrayOf(
     "Inicia sesión en GitHub: introduce este código en la dirección de abajo, desde cualquier dispositivo.",
     "Pidiendo a GitHub un código de inicio de sesión…",
     "Sesión iniciada en GitHub. Reinténtalo.",
@@ -25852,6 +27341,8 @@ object Msg {
     "Modelo por defecto",
     "{provider} no reporta su contexto.",
     "tokens en contexto",
+  )
+  private fun es21(): Array<String> = arrayOf(
     "{used} tokens en contexto; {provider} no indica su ventana",
     "Los costes son estimaciones según las tarifas API del modelo.",
     "El correo, rutinas e informes se ejecutan en sus propias sesiones: nunca llenan el contexto de este chat.",
@@ -25870,6 +27361,231 @@ object Msg {
     "Tokens y coste estimado de todos los hilos de este proyecto",
     "Una estimación según las tarifas API de cada modelo, para todos los hilos del proyecto.",
     "Modelo no registrado",
+    "{n} seleccionados",
+    "Neón",
+    "Guardado como {file}",
+    "Temas",
+    "Forma",
+    "Contraste",
+    "Brillo",
+    "Relieve",
+    "Esquinas",
+    "Separación",
+    "Altura de fila",
+    "Bordes iluminados",
+    "En relieve",
+    "Subrayadas",
+    "Fuente del texto",
+    "Títulos",
+    "Como el texto",
+    "Mono",
+    "Colores de la placa",
+    "Vivos",
+    "Colores",
+    "Acento",
+    "Paneles",
+    "Líneas",
+    "Divisores",
+    "Texto secundario",
+    "Texto tenue",
+    "Texto sobre acento",
+    "Correcto",
+    "Error",
+    "Tono",
+    "Saturación",
+    "Luminosidad",
+    "Deshacer cambios",
+    "Guardar como nuevo",
+    "Archivos de temas",
+    "Mi tema",
+    "Banco de trabajo",
+    "Naranja",
+    "Ámbar",
+    "Rosa",
+    "Cian",
+    "Disposición: agente, como en Clásica",
+    "Paneles de la izquierda",
+    "Paneles de la derecha",
+    "Solo la placa",
+    "Disposición: banco de trabajo",
+    "Disposición: agente en primer plano",
+    "Disposición: comprobaciones junto a la placa",
+    "Disposición: solo la placa",
+    "Cerrar (sigue en el menú Ventana)",
+    "Desplegar",
+    "Plegar a sus pestañas",
+    "Volver con los demás paneles",
+    "Llenar la ventana",
+    "KiCad tiene este diseño abierto en otra ventana. Editar lo trae aquí.",
+    "Guardar todo",
+    "Configuración de la placa…",
+    "Configuración del esquema…",
+    "Página y título…",
+    "Importar lista de redes…",
+    "Exportar STEP…",
+    "Archivos de fabricación…",
+    "Trazar…",
+    "Imprimir…",
+    "Buscar…",
+    "Buscar y reemplazar…",
+    "Pistas y vías…",
+    "Texto y gráficos…",
+    "Campos de símbolos…",
+    "Ajustar a la ventana",
+    "Ajustar la placa",
+    "Ajustar la selección",
+    "Rejilla",
+    "Milímetros o pulgadas",
+    "Voltear la vista de la placa",
+    "Líneas de conexión",
+    "Relleno de zonas",
+    "Pistas como contornos",
+    "Vías como contornos",
+    "Pines ocultos",
+    "Panel izquierdo",
+    "Panel derecho",
+    "Solo el lienzo",
+    "Huella…",
+    "Vía",
+    "Zona",
+    "Área prohibida",
+    "Línea",
+    "Arco",
+    "Rectángulo",
+    "Círculo",
+    "Texto",
+    "Cota",
+    "Origen para taladrado y colocación",
+    "Símbolo…",
+    "Símbolo de alimentación…",
+    "Bus",
+    "Unión",
+    "Sin conexión",
+    "Etiqueta global",
+    "Etiqueta jerárquica",
+    "Pista",
+    "Par diferencial",
+    "Ajustar longitud",
+    "Ajustar longitud del par",
+    "Ajustar desfase del par",
+    "Trazar la selección",
+    "Quitar pistas de la selección",
+    "Seleccionar toda la pista",
+    "Rellenar todas las zonas",
+    "Vaciar todas las zonas",
+    "Limpiar pistas y vías…",
+    "Ajustes del enrutador…",
+    "Ejecutar las comprobaciones",
+    "Marcador siguiente",
+    "Marcador anterior",
+    "Ventana de reglas de diseño…",
+    "Ventana de reglas eléctricas…",
+    "Separación entre dos elementos",
+    "Estadísticas de la placa…",
+    "Medir",
+    "Inspector de redes",
+    "Hoja de datos de la selección",
+    "Preguntar por la selección",
+    "El hilo",
+    "Proyectos e hilos",
+    "Ir a o ejecutar un comando…",
+    "Actualizar la placa desde el esquema…",
+    "Actualizar el esquema desde la placa…",
+    "Numerar…",
+    "Asignar huellas…",
+    "Editor de símbolos",
+    "Editor de huellas",
+    "Bibliotecas de símbolos…",
+    "Bibliotecas de huellas…",
+    "Preferencias de KiCad…",
+    "Ajustes de Backplane…",
+    "KiCad en su propia ventana",
+    "Interfaz clásica",
+    "Desde arriba",
+    "Desde abajo",
+    "Desde el frente",
+    "Desde atrás",
+    "Desde la izquierda",
+    "Desde la derecha",
+    "Ortográfica",
+    "Trazado de rayos",
+    "Colocar",
+    "Trazar",
+    "Herramientas",
+    "Ayuda",
+    "Atajos de KiCad…",
+    "Atajos de Backplane",
+    "Trazar una pista",
+    "Trazar un par diferencial",
+    "Símbolo",
+    "Símbolo de alimentación",
+    "Chips",
+    "Conectores",
+    "Condensadores",
+    "Resistencias",
+    "Inductores",
+    "Diodos",
+    "Transistores",
+    "Cristales",
+    "Interruptores",
+    "Puntos de prueba",
+    "Mecánica",
+    "Cobre",
+    "Técnicas",
+    "Sin guardar",
+    "Actualizar desde el esquema",
+    "Llevar los cambios del esquema a la placa",
+    "Rellenar zonas",
+    "Numerar",
+    "Numerar las piezas que aún no tienen número",
+    "Campos",
+    "Los campos de todos los símbolos en una tabla",
+    "Ejecutar las comprobaciones del diseño",
+    "KiCad está trabajando…",
+    "Lo que necesita el fabricante y lo que falta",
+    "Esquema del diseño",
+    "Ocultar este panel",
+    "Leyendo la placa…",
+    "Mostrar u ocultar esta capa (Alt: solo esta)",
+    "Capas inactivas",
+    "Buscar una pieza o red",
+    "Redes",
+    "Inspector",
+    "Cara",
+    "Zonas",
+    "Haz clic en una pieza, pista o zona para verla aquí.",
+    "Seleccionado",
+    "Pad",
+    "Posición",
+    "Rotación",
+    "Longitud",
+    "Tamaño",
+    "Taladro",
+    "Separación",
+    "Valor",
+    "Huella",
+    "Montada",
+    "Sí",
+    "Pines y redes",
+    "Preguntar al agente por la selección",
+    "Pistas",
+    "Otros elementos",
+    "Girar",
+    "Pasar a la otra cara",
+    "Bloquear o desbloquear",
+    "Propiedades…",
+    "La ventana propia de KiCad",
+    "Mostrar el panel izquierdo",
+    "Capa activa: pulsa para ver las capas",
+    "Mostrar las zonas de cobre rellenas o como contornos",
+    "Voltear vista",
+    "Ver la placa por detrás",
+    "Mostrar el panel derecho",
+    "Voltear",
+    "Propiedades",
+    "Interfaz del editor",
+    "Clásica",
+    "Studio coloca el lienzo de KiCad dentro de los menús, herramientas y paneles de Backplane. Clásica conserva las partes de la ventana de KiCad.",
     "{parts, plural, one {# pieza} other {# piezas}} en {lines, plural, one {# línea} other {# líneas}}",
     "{n, plural, one {# línea más no mostrada} other {# líneas más no mostradas}}",
     "Acoplar a la derecha",
@@ -25877,6 +27593,8 @@ object Msg {
     "Cerrar el panel",
     "Ajuste sugerido",
     "Ajustes sugeridos",
+  )
+  private fun es22(): Array<String> = arrayOf(
     "de {who}",
     "Aceptar",
     "Aceptar todo",
@@ -26051,8 +27769,6 @@ object Msg {
     "Clase",
     "ciclo de vida desconocido para {n}",
     "Aún no comprobadas: {a}. Los distribuidores no indican ninguno: {b}.",
-  )
-  private fun es21(): Array<String> = arrayOf(
     "sin {n}",
     "bajo {n}",
     "solo placa",
@@ -26129,6 +27845,8 @@ object Msg {
     "Un preajuste fija todas las entradas de abajo. Cada entrada hace una sola cosa: elegir una acción para una entrada sustituye la anterior.",
     "Anterior",
     "Arrastrar con el izquierdo",
+  )
+  private fun es23(): Array<String> = arrayOf(
     "Arrastrar con el central",
     "Arrastrar con el derecho",
     "Mayús + arrastrar con el izquierdo",
@@ -26166,6 +27884,8 @@ object Msg {
     "historial",
     "Desplazamiento natural del trackpad",
     "Dirección del desplazamiento con dos dedos en los visores de placa, esquemático y 3D.",
+    "Dirección del desplazamiento",
+    "Desplazamiento con dos dedos y con la rueda, en todos los visores.",
     "Solo lectura",
     "Modo revisión: los archivos de diseño son de solo lectura en este hilo",
     "Solo lectura: esta petición parecía una revisión, así que Backplane rechaza cambios en los archivos de diseño.",
@@ -26303,8 +28023,6 @@ object Msg {
     "Habilidades",
     "MCP del proyecto",
     "MCP",
-  )
-  private fun es22(): Array<String> = arrayOf(
     "Leyendo el contexto del hilo…",
     "No se encontraron instrucciones del proyecto.",
     "No se encontraron configuraciones MCP del proyecto.",
@@ -26379,6 +28097,8 @@ object Msg {
     "Desbloquear",
     "Mover a capa",
     "Ancho",
+  )
+  private fun es24(): Array<String> = arrayOf(
     "Añadir nota",
     "Nota de guiado para el router…",
     "Arrastra vértices para guiar · Clic en + del borde para insertar · Clic derecho en vértice para quitar",
@@ -26555,8 +28275,6 @@ object Msg {
     "Detener",
     "O escribe otra respuesta",
     "Escribe tu respuesta",
-  )
-  private fun es23(): Array<String> = arrayOf(
     "Probar demo",
     "DEMO",
     "Conectar hub",
@@ -26631,6 +28349,8 @@ object Msg {
     "Vincular escritorio",
     "Desvincular escritorio",
     "Enterprise Full",
+  )
+  private fun es25(): Array<String> = arrayOf(
     "Bot Persistente",
     "Política de la organización",
     "La sesión caducó o fue revocada: las acciones reguladas están bloqueadas hasta iniciar sesión de nuevo.",
@@ -26807,8 +28527,6 @@ object Msg {
     "Continuar con Google",
     "Iniciar sesión en el navegador",
     "Dirección del servidor",
-  )
-  private fun es24(): Array<String> = arrayOf(
     "Usar token de API",
     "Ocultar token de API",
     "Conectar con token",
@@ -26883,6 +28601,8 @@ object Msg {
     "KiCad para placas y esquemáticos; SolidCraft y FreeCAD para piezas mecánicas.",
     "Ponle nombre a tu asistente principal y elige su gato.",
     "Uso anónimo: Desactivado",
+  )
+  private fun es26(): Array<String> = arrayOf(
     "Uso anónimo: Activado",
     "Mostrar icono en la bandeja",
     "Mantén un icono de Backplane en la bandeja del sistema o en la barra de menús para ver qué se está ejecutando y qué te necesita mientras la ventana está cerrada.",
@@ -27059,8 +28779,6 @@ object Msg {
     "Inspeccionar bloqueo",
     "Nota:",
     "{n} más: escribe para encontrarlos",
-  )
-  private fun es25(): Array<String> = arrayOf(
     "Abrir {name}",
     "{n, plural, one {# archivo dentro} other {# archivos dentro}}",
     "Usado en {n}",
@@ -27135,6 +28853,8 @@ object Msg {
     "con error",
     "Actualizado",
     "Al día",
+  )
+  private fun es27(): Array<String> = arrayOf(
     "Esperando inactividad",
     "Reemplazadas {n, plural, one {# coincidencia} other {# coincidencias}}",
     "Guardado {name}",
@@ -27311,8 +29031,6 @@ object Msg {
     "Cambió el inicio de sesión",
     "Flecha",
     "Elipse",
-  )
-  private fun es26(): Array<String> = arrayOf(
     "Polígono",
     "Desplazar",
     "Problema",
@@ -27387,6 +29105,8 @@ object Msg {
     "No se pudo iniciar el editor",
     "Esc para cerrar",
     "Elegir editor",
+  )
+  private fun es28(): Array<String> = arrayOf(
     "Sandbox",
     "Ahora",
     "Comprobar de nuevo",
@@ -27563,8 +29283,6 @@ object Msg {
     "Automático da a cada hilo su propio worktree de git.",
     "Solo hilos que requieren atención",
     "Los trabajadores inactivos se archivan. 0 es nunca.",
-  )
-  private fun es27(): Array<String> = arrayOf(
     "Los hilos personales inactivos se archivan. 0 es nunca.",
     "Las respuestas leídas usan el margen de los trabajadores.",
     "Limita enjambres, salas, tareas y ejecuciones desatendidas. Desactivado quita todos los límites.",
@@ -27639,6 +29357,8 @@ object Msg {
     "Necesita un hub Linux compatible con el sandbox.",
     "Configuración y migración",
     "Agentes que añaden habilidades con scripts",
+  )
+  private fun es29(): Array<String> = arrayOf(
     "Las habilidades con scripts esperan tu aprobación salvo que su proyecto las permita.",
     "Automático usa el modelo local y, si no, OpenAI.",
     "Ninguna todavía. Usa Corregir en una palabra mal entendida.",
@@ -27678,7 +29398,7 @@ object Msg {
     "Backplane y las CLI de agentes, en este equipo y en los emparejados.",
     "Este navegador no puede copiar este tipo de archivo.",
   )
-  internal val es: Array<String> by lazy { arrayOf(*es0(), *es1(), *es2(), *es3(), *es4(), *es5(), *es6(), *es7(), *es8(), *es9(), *es10(), *es11(), *es12(), *es13(), *es14(), *es15(), *es16(), *es17(), *es18(), *es19(), *es20(), *es21(), *es22(), *es23(), *es24(), *es25(), *es26(), *es27()) }
+  internal val es: Array<String> by lazy { arrayOf(*es0(), *es1(), *es2(), *es3(), *es4(), *es5(), *es6(), *es7(), *es8(), *es9(), *es10(), *es11(), *es12(), *es13(), *es14(), *es15(), *es16(), *es17(), *es18(), *es19(), *es20(), *es21(), *es22(), *es23(), *es24(), *es25(), *es26(), *es27(), *es28(), *es29()) }
   private fun exactText0(): Array<String> = arrayOf(
     "Cancel",
     "Delete",
@@ -30751,6 +32471,159 @@ object Msg {
     "The picked lines are discarded:",
     "The lines go back to how they were. You can undo this from the Diff page.",
     "Split needs a wider screen: showing Unified",
+    "Backplane turns your speech into text on this phone when you talk to an agent.",
+    "Pair Backplane with a computer first: open the app and scan its code.",
+    "Your computer did not answer. Check that it is on and reachable.",
+    "Not up to date",
+    "Nothing is running and nothing needs you.",
+    "Request hidden by Streamer Mode",
+    "This one can change things you cannot undo. Review it on your phone.",
+    "There is code in the thread.",
+    "a link",
+    "The rest is in the thread.",
+    "There is no thread to talk to yet. Start one in Backplane.",
+    "Sending",
+    "Not sent",
+    "Allowed",
+    "Denied",
+    "Allowing",
+    "Denying",
+    "Stopping",
+    "Keep running",
+    "Press Stop again to stop",
+    "Microphone is off",
+    "Speech recognition is off",
+    "Nothing heard",
+    "Running a command",
+    "Reading files",
+    "Editing files",
+    "Running a helper",
+    "Searching the web",
+    "Read before allowing",
+    "Hidden by Streamer Mode",
+    "It shows again when Streamer Mode is off.",
+    "Private thread",
+    "Active agents",
+    "Nothing is running",
+    "No activity",
+    "Mute for 1 hour",
+    "Talk",
+    "Talk, or hold to speak",
+    "Reply by voice",
+    "Thinking",
+    "Speaking",
+    "Tap to talk",
+    "Release to send",
+    "Talking to",
+    "Interrupt",
+    "It sends when you pause. Tap to send now.",
+    "Tap to interrupt and speak",
+    "Backplane cannot use the microphone. Allow it in the phone's Settings.",
+    "Speech recognition is off or not available for this language. Check the phone's Settings.",
+    "I did not hear anything. Tap the microphone to try again.",
+    "It is still working. I will notify you when it is done.",
+    "Done.",
+    "Recent",
+    "End conversation",
+    "Asked for fresh data",
+    "Widgets refreshed",
+    "Private widget",
+    "This widget was deleted",
+    "Touch and hold to choose another.",
+    "Choose a widget",
+    "Touch and hold, then Edit Widget. Tap to make one.",
+    "Small",
+    "Medium",
+    "Large",
+    "Lock Screen",
+    "Widgets",
+    "Your own widgets, made by asking",
+    "Your widgets",
+    "None yet. Say what you want to see and Bub makes it.",
+    "Make a widget",
+    "Ask Bub to make it",
+    "Tests passing on each project, with a week of history",
+    "Bub is on it. The widget appears here when it is ready.",
+    "Say what should change.",
+    "Make the number bigger and add open pull requests",
+    "To put one on the Home Screen: touch and hold the Home Screen, tap Edit, Add Widget, then Backplane. Choose Personal widget, and touch and hold it to pick which one.",
+    "Action Button & CarPlay",
+    "Voice, Dynamic Island, the car",
+    "Talk goes to",
+    "For the Action button, Control Center, Siri and the car",
+    "Bub",
+    "Last active thread",
+    "Read answers aloud",
+    "After each answer it listens again",
+    "Action button",
+    "Open the phone's Settings and tap Action Button.",
+    "Swipe to Shortcut and tap Choose a Shortcut.",
+    "Pick Backplane, then Talk.",
+    "On a phone without the button, add Talk to Backplane to Control Center or the Lock Screen (iOS 18).",
+    "Try it now",
+    "Dynamic Island",
+    "See where running agents and requests will show. The preview uses example names and its buttons are safe to press.",
+    "Preview Live Activity",
+    "It is on. Go to the Home Screen or lock the phone; a request comes in a few seconds.",
+    "CarPlay",
+    "Ready for CarPlay",
+    "CarPlay is not in this build yet",
+    "Talk, hear what needs you, and answer simple requests. Risky ones wait for your phone.",
+    "Live Activities are off for Backplane. Turn them on in the phone's Settings, Backplane.",
+    "USB-C power board, revision F layout review",
+    "Bootloader recovery tests",
+    "Battery charger sourcing",
+    "All 214 checks pass. The charger footprint matches the datasheet, and revision F is ready to order.",
+    "Done. The answer is hidden by Streamer Mode.",
+    "Still working on it. I will notify you when it is done.",
+    "Open it to decide.",
+    "Allow it?",
+    "Deny it?",
+    "Which one should I stop?",
+    "Speak, and hear the answer",
+    "Last thread",
+    "Read me the status",
+    "Answer",
+    "Speak",
+    "It waits on your phone",
+    "Review this on your phone",
+    "Not paired yet",
+    "Computer unreachable",
+    "You can do that when parked.",
+    "Talk to Bub",
+    "Resume last project",
+    "Project on a computer that is away",
+    "Only what needs you",
+    "Voice first",
+    "No filter",
+    "On now:",
+    "Names hidden",
+    "A Focus is hiding names on this iPhone now. Your own setting is kept and returns when the Focus ends.",
+    "Filtered by Focus",
+    "Focus filter",
+    "A Focus can hide names, let only what needs you or chosen projects through, and read answers aloud. It holds for this iPhone only. A request waiting for you always comes through.",
+    "Open Settings, Focus, and choose a Focus, such as Work or Driving.",
+    "Under Focus Filters, tap Add Filter, then Backplane.",
+    "Share to Backplane",
+    "Send a PDF, picture, link or text from any app to Bub, a thread or a project.",
+    "In any app, tap Share, then Backplane.",
+    "Not in the row? Tap More at its end and add Backplane.",
+    "Open Backplane on your phone when parked",
+    "Looking for your computers",
+    "Open the Backplane app and scan your computer's code. Then share again.",
+    "Nothing to send",
+    "This app shared nothing Backplane can take. Try sharing the file itself.",
+    "Text",
+    "Active and recent threads",
+    "New thread in a project",
+    "new thread",
+    "Send to",
+    "What should happen with it? (optional)",
+    "Your usual model",
+    "The first message may have arrived after all. Send now and the changed one goes as a second message.",
+    "Your message and files are still here.",
+    "Names are hidden. The two letters tell them apart.",
+    "Private project",
     "Colour",
     "Behind Mech parts and the 3D board, on this phone. Auto follows the appearance.",
     "Loading the thread…",
@@ -30801,6 +32674,8 @@ object Msg {
     "Expires ",
     "Folder on the hub's computer",
     "From",
+  )
+  private fun exactText13(): Array<String> = arrayOf(
     "gone",
     "Hub address",
     "Icon",
@@ -30836,7 +32711,6 @@ object Msg {
     "Every machine",
     "Marked message",
     "Close find",
-    "Sending",
     "NOTIFICATIONS",
     "Settings, Keyboard changes them. Esc closes this.",
     "Keyboard shortcuts: this list. ? outside a text box, F1 anywhere",
@@ -30942,7 +32816,6 @@ object Msg {
     "Bench",
     "All clear",
     "Nothing needs you and nothing is running.",
-    "Talk to Bub",
     "Jump back in",
     "Open Bench",
     "Open Projects",
@@ -30954,8 +32827,6 @@ object Msg {
     "Waiting",
     "All projects",
     "Snooze for",
-  )
-  private fun exactText13(): Array<String> = arrayOf(
     "Reconnecting…",
     "Enterprise alerts",
     "The server address must start with https://",
@@ -31001,7 +32872,6 @@ object Msg {
     "Alerts for this phone are registered with this account.",
     "Quiet",
     "Nothing for two weeks",
-    "Recent",
     "Waiting for a usage reset",
     "Cut by a restart",
     "Working in the background",
@@ -31056,6 +32926,8 @@ object Msg {
     "Asking GitHub for a sign-in code…",
     "Signed in to GitHub. Try again.",
     "pick",
+  )
+  private fun exactText14(): Array<String> = arrayOf(
     "Assembly",
     "README",
     "Bot chat",
@@ -31097,6 +32969,230 @@ object Msg {
     "Tokens and estimated cost of every thread of this project",
     "An estimate at each model's API rates, for every thread of the project.",
     "Model not recorded",
+    "Neon",
+    "Themes",
+    "Shape",
+    "Contrast",
+    "Brightness",
+    "Depth",
+    "Corners",
+    "Spacing",
+    "Row height",
+    "Lit edges",
+    "Raised",
+    "Underlined",
+    "Text font",
+    "Headings",
+    "As the text",
+    "Mono",
+    "Board colours",
+    "Vivid",
+    "Colours",
+    "Accent",
+    "Panels",
+    "Lines",
+    "Dividers",
+    "Quiet text",
+    "Faint text",
+    "Text on accent",
+    "Good",
+    "Error",
+    "Hue",
+    "Saturation",
+    "Lightness",
+    "Undo changes",
+    "Save as new",
+    "Theme files",
+    "My theme",
+    "Workbench",
+    "Orange",
+    "Amber",
+    "Pink",
+    "Cyan",
+    "Layout: Agent, like Classic",
+    "Panels at the left",
+    "Panels at the right",
+    "Board only",
+    "Layout: Workbench",
+    "Layout: Agent first",
+    "Layout: Checks beside the board",
+    "Layout: Board only",
+    "Close (it is in the Window menu)",
+    "Unfold",
+    "Fold to its tabs",
+    "Back among the other panels",
+    "Fill the window",
+    "KiCad has this design open in another window. Edit takes it over.",
+    "Save all",
+    "Board setup…",
+    "Schematic setup…",
+    "Page and title…",
+    "Import netlist…",
+    "Export STEP…",
+    "Fabrication outputs…",
+    "Plot…",
+    "Print…",
+    "Find…",
+    "Find and replace…",
+    "Tracks and vias…",
+    "Text and graphics…",
+    "Symbol fields…",
+    "Fit to window",
+    "Fit the board",
+    "Fit the selection",
+    "Grid",
+    "Millimetres or inches",
+    "Flip the board view",
+    "Ratsnest",
+    "Zone fills",
+    "Tracks as outlines",
+    "Vias as outlines",
+    "Hidden pins",
+    "Left panel",
+    "Right panel",
+    "Canvas only",
+    "Footprint…",
+    "Via",
+    "Zone",
+    "Keep-out area",
+    "Line",
+    "Arc",
+    "Rectangle",
+    "Circle",
+    "Dimension",
+    "Origin for drill and place files",
+    "Symbol…",
+    "Power symbol…",
+    "Bus",
+    "Junction",
+    "No connection",
+    "Global label",
+    "Hierarchical label",
+    "Track",
+    "Differential pair",
+    "Tune length",
+    "Tune pair length",
+    "Tune pair skew",
+    "Route the selection",
+    "Unroute the selection",
+    "Select the whole track",
+    "Refill all zones",
+    "Unfill all zones",
+    "Clean up tracks and vias…",
+    "Router settings…",
+    "Run the checks",
+    "Next marker",
+    "Previous marker",
+    "Design rules check window…",
+    "Electrical rules check window…",
+    "Clearance between two items",
+    "Board statistics…",
+    "Measure",
+    "Net inspector",
+    "Datasheet of the selection",
+    "Ask about the selection",
+    "The thread",
+    "Projects and threads",
+    "Jump or run a command…",
+    "Update the board from the schematic…",
+    "Update the schematic from the board…",
+    "Annotate…",
+    "Assign footprints…",
+    "Symbol editor",
+    "Footprint editor",
+    "Symbol libraries…",
+    "Footprint libraries…",
+    "KiCad preferences…",
+    "Backplane settings…",
+    "KiCad in its own window",
+    "Classic interface",
+    "From the top",
+    "From the bottom",
+    "From the front",
+    "From the back",
+    "From the left",
+    "From the right",
+    "Orthographic",
+    "Raytracing",
+    "Place",
+    "Route",
+    "Tools",
+    "Help",
+    "KiCad hotkeys…",
+    "Backplane shortcuts",
+    "Route a track",
+    "Route a differential pair",
+    "Symbol",
+    "Power symbol",
+    "Chips",
+    "Connectors",
+    "Capacitors",
+    "Resistors",
+    "Inductors",
+    "Diodes",
+    "Transistors",
+    "Crystals",
+    "Switches",
+    "Test points",
+    "Mechanical",
+    "Copper",
+    "Technical",
+    "Not saved",
+    "Update from schematic",
+    "Bring the schematic's changes onto the board",
+    "Refill zones",
+    "Annotate",
+    "Number the parts that have no number yet",
+    "Fields",
+    "Every symbol's fields in one table",
+    "Run the design's rule checks",
+    "KiCad is working…",
+    "What a board house needs, and what is missing",
+    "Outline",
+    "Hide this panel",
+    "Reading the board…",
+    "Show or hide this layer (Alt: only this one)",
+    "Inactive layers",
+    "Find a part or net",
+    "Nets",
+    "Inspector",
+    "Side",
+    "Zones",
+    "Click a part, track or zone to see it here.",
+    "Selected",
+    "Pad",
+    "Position",
+    "Rotation",
+    "Length",
+    "Size",
+    "Drill",
+    "Clearance",
+    "Value",
+    "Footprint",
+    "Fitted",
+    "Yes",
+    "Pins and nets",
+    "Ask the agent about the selection",
+    "Tracks",
+    "Other items",
+    "Rotate",
+    "Flip to the other side",
+    "Lock or unlock",
+  )
+  private fun exactText15(): Array<String> = arrayOf(
+    "Properties…",
+    "KiCad's own window for it",
+    "Show the left panel",
+    "The layer drawn on: press for the layers",
+    "Draw the copper zones filled or as outlines",
+    "Flip view",
+    "See the board from the back",
+    "Show the right panel",
+    "Flip",
+    "Properties",
+    "Editor interface",
+    "Classic",
+    "Studio puts KiCad's canvas inside Backplane's own menus, tools and panels. Classic keeps KiCad's own window parts.",
     "Dock at the right",
     "Dock at the bottom",
     "Close the panel",
@@ -31206,8 +33302,6 @@ object Msg {
     "Unit price",
     "NRND",
     "EOL",
-  )
-  private fun exactText14(): Array<String> = arrayOf(
     "Unknown",
     "No line has an MPN or a fab part number to follow yet.",
     "No reading of the fab's stock yet: the BOM panel's lookups start it.",
@@ -31324,6 +33418,8 @@ object Msg {
     "history",
     "Trackpad natural scroll",
     "Direction of two-finger scroll pan in board, schematic, and 3D viewers.",
+    "Pan direction",
+    "Two-finger scroll and wheel pan, in every viewer.",
     "Read-only",
     "Review mode: the design files are read-only for this thread",
     "Read-only: this request looked like a review, so Backplane refuses changes to the design files.",
@@ -31334,6 +33430,8 @@ object Msg {
     "Switch review mode back on: the design files are read-only again",
     "No board in this project",
     "No schematic in this project",
+  )
+  private fun exactText16(): Array<String> = arrayOf(
     "Split needs a board and a schematic",
     "No mechanical parts in this project",
     "Open a thread to use this",
@@ -31417,7 +33515,6 @@ object Msg {
     "No messages yet. Type below to start a turn.",
     "Streaming…",
     "Type answer…",
-    "Answer",
     "Review mode",
     "Attach file",
     "Voice dictation",
@@ -31458,8 +33555,6 @@ object Msg {
     "Plan · 1t",
     "Plan mode (1 turn) — explores and proposes a plan before editing",
     "Plan mode — explores and proposes a plan before editing",
-  )
-  private fun exactText15(): Array<String> = arrayOf(
     "Planning — drafting a plan before edits",
     "Proposed plan awaits review below",
     "Building the approved plan",
@@ -31587,6 +33682,8 @@ object Msg {
     "Restore the chat and sidebar (Esc)",
     "SolidCraft: Full screen",
     "SolidCraft: Exit full screen",
+  )
+  private fun exactText17(): Array<String> = arrayOf(
     "View in Backplane",
     "Show this part in Backplane's own 3D viewer (view only)",
     "View and edit this part in SolidCraft",
@@ -31710,8 +33807,6 @@ object Msg {
     "Stays",
     "Reconnecting",
     "Not installed",
-  )
-  private fun exactText16(): Array<String> = arrayOf(
     "Installing",
     "Waiting for browser",
     "Verifying",
@@ -31769,7 +33864,6 @@ object Msg {
     "All calls in this thread",
     "All calls in this project",
     "Queued — retrying",
-    "Not sent",
     "Agents that design boards, schematics, and mechanical parts with you.",
     "Get started",
     "How will you sign in?",
@@ -31840,6 +33934,8 @@ object Msg {
     "Phone notifications are off",
     "Approvals & questions",
     "Bot messages",
+  )
+  private fun exactText18(): Array<String> = arrayOf(
     "Turns finished or failed",
     "Swarms finished or paused",
     "Sign-in & connection errors",
@@ -31962,8 +34058,6 @@ object Msg {
     "Editors",
     "EDA backend",
     "Use either automatically, or prefer one when a project has both.",
-  )
-  private fun exactText17(): Array<String> = arrayOf(
     "Either (auto)",
     "Proposed",
     "issues",
@@ -32092,6 +34186,8 @@ object Msg {
     "Checked",
     "refreshing",
     "Stock checked:",
+  )
+  private fun exactText19(): Array<String> = arrayOf(
     "Search fab catalog (MPN, value, Fab PN)…",
     "Issues",
     "Out",
@@ -32203,7 +34299,6 @@ object Msg {
     "✎  Mark up",
     "Resume markup",
     "Finish polygon",
-    "Medium",
     "Bold",
     "Fine",
     "Redo",
@@ -32214,8 +34309,6 @@ object Msg {
     "Keybinds",
     "Connection busy. Try again.",
     "Already used by",
-  )
-  private fun exactText18(): Array<String> = arrayOf(
     "actions",
     "Fixed",
     "No matching shortcuts",
@@ -32345,6 +34438,8 @@ object Msg {
     "Cutting mat",
     "Depth of field",
     "Close-up",
+  )
+  private fun exactText20(): Array<String> = arrayOf(
     "Corner",
     "Edge",
     "Studio",
@@ -32466,8 +34561,6 @@ object Msg {
     "A script runs code on this machine.",
     "Built in",
     "Built-in skills",
-  )
-  private fun exactText19(): Array<String> = arrayOf(
     "Custom paths",
     "Threads & git",
     "Mouse & trackpad",
@@ -32505,10 +34598,10 @@ object Msg {
     "Backplane and agent CLIs, on this computer and paired machines.",
     "This browser cannot copy this file type.",
   )
-  internal val exactText: Array<String> by lazy { arrayOf(*exactText0(), *exactText1(), *exactText2(), *exactText3(), *exactText4(), *exactText5(), *exactText6(), *exactText7(), *exactText8(), *exactText9(), *exactText10(), *exactText11(), *exactText12(), *exactText13(), *exactText14(), *exactText15(), *exactText16(), *exactText17(), *exactText18(), *exactText19()) }
-  internal val exactKey: IntArray by lazy { intArrayOf(0, 1, 4181, 3, 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 3489, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 4060, 60, 61, 62, 63, 3918, 66, 68, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 84, 85, 4099, 87, 88, 98, 99, 100, 3418, 4098, 4179, 104, 106, 107, 108, 110, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 156, 157, 158, 160, 162, 163, 164, 3538, 166, 167, 3540, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 3499, 184, 188, 190, 194, 195, 196, 198, 199, 200, 201, 202, 203, 207, 210, 214, 216, 217, 218, 220, 221, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 235, 236, 3305, 238, 239, 240, 241, 4059, 243, 244, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 263, 265, 266, 267, 268, 269, 270, 273, 274, 275, 276, 278, 282, 283, 284, 285, 289, 290, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 303, 304, 3510, 308, 309, 310, 311, 312, 313, 314, 316, 317, 318, 320, 322, 336, 4107, 339, 4106, 4109, 343, 4119, 345, 346, 347, 348, 357, 3487, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 4182, 374, 375, 376, 3308, 379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 3300, 3301, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 457, 458, 459, 3517, 461, 462, 463, 464, 465, 3290, 467, 468, 469, 3420, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 2062, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 553, 554, 555, 556, 557, 558, 560, 561, 562, 563, 564, 565, 566, 567, 569, 570, 571, 572, 573, 574, 575, 576, 577, 578, 579, 580, 581, 582, 596, 632, 633, 634, 3525, 3526, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 655, 656, 4172, 658, 660, 661, 663, 667, 668, 669, 670, 671, 672, 673, 674, 675, 676, 677, 678, 679, 680, 681, 682, 684, 685, 686, 687, 688, 690, 691, 693, 694, 696, 697, 698, 699, 702, 708, 728, 732, 733, 734, 735, 736, 4104, 738, 739, 740, 741, 3524, 743, 744, 745, 746, 747, 748, 749, 750, 751, 752, 753, 754, 755, 756, 757, 758, 759, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778, 779, 780, 781, 782, 783, 784, 785, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 803, 804, 805, 4087, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 834, 835, 836, 837, 838, 839, 840, 841, 842, 843, 845, 846, 847, 849, 850, 3520, 852, 854, 855, 856, 859, 860, 861, 862, 863, 864, 865, 866, 867, 868, 869, 4097, 871, 872, 873, 874, 875, 876, 877, 878, 879, 880, 881, 882, 883, 884, 885, 886, 887, 888, 889, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899, 900, 901, 902, 903, 4174, 905, 906, 909, 910, 911, 912, 913, 914, 915, 916, 917, 918, 919, 920, 921, 922, 923, 924, 925, 926, 927, 928, 929, 930, 931, 932, 933, 934, 935, 936, 937, 938, 939, 940, 941, 942, 943, 944, 945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 960, 961, 962, 963, 964, 3490, 966, 967, 968, 969, 970, 971, 4122, 973, 3345, 3402, 976, 977, 978, 980, 981, 989, 990, 991, 993, 994, 995, 997, 998, 999, 1000, 1001, 1002, 1003, 1004, 1005, 1007, 1008, 1009, 1010, 1011, 1013, 1015, 1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 4125, 1026, 1027, 1028, 1031, 1035, 1036, 1037, 3297, 3371, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049, 1051, 1052, 1055, 1056, 1057, 1058, 1059, 1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1078, 1080, 1088, 1089, 1092, 1093, 1094, 1096, 1097, 1098, 4139, 1100, 1101, 1104, 1105, 1106, 3519, 1108, 1109, 1110, 1111, 1112, 1113, 1114, 1116, 1117, 1118, 1119, 1120, 1121, 1122, 4124, 1126, 1129, 1130, 1131, 1133, 1134, 1135, 1136, 1137, 1138, 1139, 1140, 1141, 1142, 1143, 1144, 1145, 1146, 1147, 1148, 1149, 1150, 1151, 1152, 1156, 1157, 1158, 1159, 1160, 1161, 1164, 1168, 1169, 1171, 1176, 1177, 1178, 1179, 1182, 1184, 1186, 1187, 1188, 1190, 1191, 1192, 1193, 1194, 1195, 1196, 1197, 1198, 1199, 1200, 1201, 1203, 1204, 1205, 1206, 1207, 1208, 1209, 1212, 1213, 1214, 1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222, 1223, 1225, 1227, 1228, 3299, 1230, 1231, 1232, 1233, 1234, 1235, 1236, 1237, 1238, 1239, 1240, 1241, 1242, 1245, 1246, 1249, 1250, 1251, 1252, 1253, 1255, 1258, 1259, 1260, 1261, 1262, 1263, 1265, 1266, 1267, 1268, 1269, 1270, 1271, 1272, 1274, 1275, 1276, 1277, 1278, 1279, 1280, 1282, 1283, 1284, 1285, 1286, 1293, 1294, 1295, 1296, 1299, 1301, 1302, 1303, 1304, 1306, 1310, 1311, 1313, 1314, 1315, 1316, 1320, 1321, 1323, 1324, 1325, 1327, 1328, 1329, 1330, 1331, 1332, 1333, 1334, 1335, 1340, 1343, 1344, 1345, 1346, 1349, 1352, 1353, 1362, 1363, 3837, 1367, 1368, 1369, 1370, 1371, 1372, 3904, 1379, 1381, 1386, 1391, 1392, 1393, 1394, 3375, 1396, 1397, 1398, 1399, 1400, 1401, 1402, 1403, 1404, 1405, 1406, 1407, 1408, 1409, 1410, 1411, 1412, 1413, 1414, 1415, 1416, 1417, 1418, 1419, 1420, 1421, 3302, 1426, 1427, 1428, 1429, 1430, 1431, 1432, 1433, 1434, 1435, 1436, 1437, 1438, 1439, 1440, 1441, 1442, 1443, 1444, 1445, 1446, 1447, 3419, 3915, 1450, 1452, 1453, 1454, 1455, 1456, 1457, 1458, 1459, 1460, 1461, 1462, 1463, 1464, 1465, 1466, 1467, 1468, 1469, 1470, 1471, 1472, 1473, 1474, 1475, 1476, 1477, 1478, 1479, 1480, 1481, 1482, 1483, 3917, 1487, 1488, 1489, 1491, 1492, 1493, 1494, 1495, 1496, 1497, 1498, 1499, 1500, 1501, 1502, 1503, 1504, 1507, 1508, 4062, 1510, 1511, 1512, 1513, 4074, 4080, 1516, 1517, 1518, 1519, 1520, 1522, 1523, 1524, 1525, 1526, 1527, 1528, 1529, 1530, 1531, 1538, 1540, 1541, 1583, 1586, 1587, 1588, 4207, 1592, 4166, 1597, 1598, 1599, 1600, 1601, 1602, 1603, 1604, 1605, 1634, 1636, 1640, 1643, 1652, 1653, 1654, 1655, 4145, 1658, 1659, 1660, 1661, 1673, 3962, 1686, 1687, 1691, 1692, 1694, 1697, 1698, 1699, 1700, 1701, 1702, 1703, 1704, 1705, 4190, 1707, 1708, 1709, 1710, 1711, 1712, 1713, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1734, 1735, 1736, 1737, 1738, 1739, 1740, 1741, 1742, 1743, 1744, 1745, 1746, 1748, 1749, 1750, 1751, 1753, 1754, 1755, 1756, 1757, 1760, 1761, 1762, 1763, 1764, 1765, 1766, 1767, 1769, 1770, 1771, 1772, 1773, 1774, 1775, 1776, 1777, 1778, 1779, 1780, 1781, 1782, 1783, 1784, 1785, 1786, 1787, 1788, 1789, 1790, 1791, 1792, 1793, 1794, 1795, 1796, 1797, 1798, 1799, 1800, 1802, 1803, 1804, 1805, 1806, 1807, 1808, 1809, 3378, 1811, 1812, 1813, 1814, 1815, 1816, 1817, 1818, 1819, 1820, 1821, 5780, 1823, 1825, 1826, 1827, 1828, 1829, 1830, 1831, 1836, 1837, 1838, 1839, 1840, 1841, 1842, 1843, 3791, 1845, 1846, 1847, 1848, 3792, 1850, 1851, 1852, 1853, 1854, 1855, 1856, 1857, 1858, 1859, 1860, 1861, 3311, 1867, 1869, 1870, 1871, 1872, 1874, 1876, 1880, 1884, 1890, 1892, 1893, 1894, 1896, 1897, 1898, 1899, 1900, 1901, 1903, 1905, 1906, 1907, 1908, 1909, 1911, 1912, 4086, 1914, 1915, 1916, 1917, 1918, 1919, 1920, 1922, 1923, 1925, 1926, 1927, 1928, 1929, 1930, 1931, 1932, 1933, 1934, 1935, 1936, 1937, 1938, 1939, 1940, 1941, 1942, 1943, 1944, 1945, 1946, 1947, 1948, 1949, 1950, 1953, 1954, 1955, 1956, 1957, 1958, 1959, 1960, 1961, 1962, 1963, 1964, 1965, 1966, 1967, 1968, 1969, 1970, 1971, 1972, 1973, 1974, 1975, 1976, 1977, 1978, 1979, 1980, 1981, 1982, 1983, 1984, 1985, 1986, 1987, 1988, 1989, 1990, 1991, 1992, 1993, 1994, 1995, 1996, 1997, 1998, 1999, 2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2018, 2019, 3354, 2028, 2030, 2034, 3336, 2036, 2037, 3337, 2039, 2040, 2044, 3401, 2046, 2047, 2048, 2049, 2050, 2051, 2052, 2053, 2054, 2056, 2061, 2063, 2064, 2065, 2066, 2067, 2068, 3416, 2070, 2071, 2074, 2075, 2076, 2077, 2078, 2079, 2080, 2081, 2082, 2084, 2085, 2086, 2087, 2088, 2089, 2090, 2091, 2093, 2094, 2104, 2105, 2109, 2110, 2111, 2112, 2113, 2114, 2115, 2116, 2118, 2119, 2120, 2121, 2122, 2123, 2124, 2125, 2126, 2127, 2128, 2129, 2130, 2131, 2132, 2133, 2138, 2139, 2140, 2141, 2142, 2143, 2144, 2145, 2146, 2147, 2148, 2149, 2150, 2151, 2152, 2153, 2154, 2155, 2156, 2157, 2158, 2159, 2160, 2161, 2162, 2163, 2164, 2165, 2166, 2167, 2168, 2169, 2170, 2171, 2172, 2173, 2174, 2175, 2176, 2177, 2178, 2180, 2181, 2182, 2183, 2184, 2185, 2186, 2187, 2188, 2189, 2190, 2192, 2193, 2194, 2195, 2197, 2198, 2200, 2201, 2211, 2213, 2214, 2217, 2218, 2221, 2222, 2223, 2225, 2226, 2227, 2228, 2229, 2230, 2231, 2232, 2233, 2234, 2235, 2236, 2237, 2238, 2239, 2240, 2241, 2243, 2249, 2250, 2251, 2252, 2256, 2257, 2260, 2261, 2263, 2264, 2265, 2266, 2267, 2272, 2273, 2274, 2275, 3477, 2281, 2282, 2285, 2286, 2287, 4132, 4133, 2296, 2298, 2299, 2300, 2302, 2303, 2304, 2305, 2306, 2307, 2308, 2309, 2310, 2313, 2314, 2316, 2317, 2320, 2321, 3462, 3463, 3464, 2329, 3692, 2331, 2333, 2334, 2335, 2336, 2337, 2338, 2339, 2340, 2341, 2342, 2343, 2344, 2345, 2348, 2349, 2350, 2351, 2352, 2353, 2357, 2358, 2359, 2360, 2361, 2362, 2363, 2364, 2365, 2366, 2367, 2368, 2369, 2370, 2371, 2372, 2373, 2374, 2376, 2377, 2378, 2379, 2380, 2381, 2382, 2383, 2384, 2386, 2392, 2393, 2394, 2395, 2396, 2397, 2398, 2399, 2401, 2402, 2403, 2404, 2405, 3404, 2409, 2410, 2411, 2413, 2415, 2416, 2417, 2418, 3327, 3452, 3453, 3454, 3455, 3456, 2425, 2426, 2427, 2429, 3329, 3330, 3320, 3319, 2435, 3321, 2437, 3325, 2439, 3690, 2444, 2448, 2450, 2451, 2452, 2453, 2454, 2455, 2456, 2457, 2458, 2459, 2460, 3355, 2464, 2465, 2466, 2467, 3388, 2469, 2470, 2471, 2472, 2473, 2474, 2475, 2476, 2477, 2480, 3703, 2482, 2483, 2484, 2485, 3370, 2487, 2488, 2489, 2490, 3318, 2492, 3433, 2495, 2499, 2500, 3981, 2502, 2503, 4068, 4069, 2507, 3515, 2510, 4057, 2513, 2514, 2515, 2516, 2517, 4117, 2519, 3485, 2521, 3484, 2523, 2525, 2527, 2528, 2529, 2533, 2536, 2538, 2540, 2541, 2542, 2543, 2544, 2545, 2546, 2547, 2548, 2549, 2550, 2551, 2552, 2553, 2555, 2556, 2557, 4075, 2559, 2560, 2562, 3362, 3360, 3364, 2568, 2570, 2571, 2577, 2578, 2579, 2580, 3400, 2585, 2586, 2587, 2588, 2589, 2590, 2591, 2592, 2593, 2595, 2596, 2597, 2598, 2599, 2600, 2601, 2602, 2603, 2604, 2605, 2606, 2607, 2608, 2609, 2610, 2611, 2612, 2613, 2614, 2615, 2616, 2617, 2619, 2624, 2625, 3344, 3916, 3307, 3306, 3309, 3429, 3432, 2638, 2639, 2641, 2642, 2643, 2644, 2645, 2646, 2647, 2648, 2649, 2650, 2652, 2653, 2654, 2655, 2656, 2657, 2658, 2659, 2660, 4136, 2664, 2665, 2666, 2667, 2668, 2669, 2670, 2671, 2672, 2673, 2674, 2675, 2676, 2677, 2678, 2683, 2685, 2686, 2687, 2691, 2692, 2695, 2696, 2703, 2704, 2705, 2706, 2707, 2708, 2709, 2710, 2711, 2712, 2713, 2714, 2715, 2716, 2717, 2719, 2720, 2721, 2722, 2723, 2724, 2746, 2747, 2750, 2751, 2752, 2753, 2754, 2755, 2756, 2766, 2770, 2771, 2772, 2773, 2774, 2775, 2776, 2777, 2778, 2780, 2781, 2782, 2783, 2785, 2786, 2787, 2789, 2792, 2793, 2794, 2797, 2798, 2799, 2800, 2801, 2802, 2803, 2804, 2810, 2811, 2812, 2813, 2814, 2815, 2816, 2817, 2818, 2819, 2820, 2821, 2822, 2823, 2824, 2825, 2826, 2827, 2828, 2829, 2830, 2831, 2832, 2833, 2834, 2836, 2837, 2838, 2839, 2840, 2841, 2842, 2843, 2844, 2845, 2846, 2847, 2848, 2849, 2850, 2851, 2852, 2853, 2854, 2855, 2856, 2857, 2858, 2859, 2861, 2862, 2863, 2864, 3466, 2866, 2868, 2869, 2871, 2872, 2873, 2874, 2875, 2876, 2877, 2880, 2881, 2882, 2883, 2886, 2887, 2888, 2889, 2890, 2891, 2892, 2893, 2894, 2902, 2903, 2904, 2905, 2908, 2909, 2910, 2911, 2912, 2913, 2914, 2915, 2916, 2918, 2919, 2920, 2921, 2922, 2923, 2924, 2925, 2926, 2929, 2931, 2932, 2935, 2936, 2937, 2938, 2939, 2940, 2941, 2942, 2943, 2944, 2946, 2947, 2949, 2950, 2951, 2952, 2953, 2954, 2955, 2956, 2957, 2958, 2959, 2961, 2963, 2966, 2968, 4065, 2973, 2974, 2975, 2976, 2977, 2978, 2979, 2983, 2984, 2986, 2987, 2988, 2989, 2990, 2991, 2992, 2994, 2995, 2996, 3001, 3002, 3003, 3005, 3006, 3007, 3008, 3010, 3011, 3012, 3013, 3014, 3015, 3016, 3017, 3018, 3019, 3020, 3021, 3022, 4038, 3024, 3025, 3027, 4035, 3029, 3030, 4039, 4036, 3042, 3046, 4046, 3539, 4047, 3050, 4048, 3052, 3054, 4050, 3056, 4051, 3058, 3060, 4055, 4033, 4026, 4034, 3079, 3080, 3082, 3083, 3093, 3094, 3096, 3097, 3098, 3099, 3100, 3101, 3102, 3103, 3104, 3108, 3111, 3114, 3116, 3118, 3124, 3125, 3126, 3127, 3128, 3129, 3130, 3132, 3133, 3135, 3136, 3712, 3138, 3139, 3140, 3141, 3142, 3144, 3146, 3147, 3744, 3153, 3154, 3155, 3156, 3157, 3158, 3159, 3160, 3161, 3162, 3163, 3164, 3166, 3167, 3168, 3169, 3172, 3173, 3175, 3176, 3177, 3178, 3334, 3180, 3182, 3183, 3185, 3186, 3187, 3188, 3189, 3191, 3192, 3196, 3199, 3200, 3201, 3203, 3204, 3205, 3207, 3208, 3209, 3210, 3212, 3213, 3216, 3219, 3220, 3221, 3222, 3223, 3225, 3227, 3228, 3230, 3231, 3232, 3233, 3234, 3235, 3236, 3237, 3239, 3240, 3241, 3242, 3243, 3244, 3245, 3246, 3247, 3248, 3249, 3250, 3251, 3252, 3253, 3254, 3255, 3256, 3257, 3258, 3264, 3265, 3266, 3268, 3269, 3270, 3274, 3275, 3276, 3277, 3278, 3282, 3283, 3286, 3287, 3288, 3289, 3291, 3292, 3293, 3294, 3295, 3296, 3298, 3303, 3304, 3310, 3315, 3317, 3322, 3323, 3324, 3326, 3328, 3331, 3332, 3333, 3335, 3339, 3346, 3347, 3348, 3349, 3350, 3351, 3352, 3353, 3356, 3357, 3358, 3359, 3363, 3365, 3366, 3367, 3368, 3372, 3373, 3377, 3379, 3380, 3381, 3383, 3384, 3385, 3386, 3387, 3390, 3391, 3392, 3393, 3394, 3395, 3396, 3397, 3398, 3405, 3406, 3407, 3408, 3413, 3414, 3415, 3417, 3421, 3422, 3423, 3424, 3425, 3428, 3430, 3431, 3434, 3435, 3436, 3437, 3438, 3439, 3440, 3441, 3442, 3444, 3446, 3447, 3448, 3449, 3450, 3451, 3457, 3458, 3459, 3460, 3461, 3465, 3467, 3468, 3469, 3470, 3471, 3472, 3473, 3475, 3476, 3479, 3481, 3482, 3483, 3486, 3491, 3492, 3493, 3495, 3498, 3500, 3501, 3503, 3504, 3505, 3507, 3508, 3509, 3511, 3512, 3513, 3514, 3518, 3523, 3528, 3529, 3530, 3531, 3532, 3533, 3534, 3536, 3541, 3542, 3543, 3544, 3545, 3546, 3547, 3548, 3549, 3550, 3551, 3552, 3553, 3556, 3557, 3560, 3561, 3562, 3563, 3564, 3565, 3566, 3567, 3570, 3571, 3572, 3573, 3574, 3575, 3576, 3577, 3578, 3579, 3580, 3583, 3584, 3586, 3587, 3588, 3589, 3590, 3591, 3592, 3593, 3594, 3595, 3596, 3597, 3598, 3599, 3600, 3601, 3602, 3603, 3604, 3605, 3606, 3607, 3608, 3609, 3610, 3611, 3612, 3615, 3616, 3617, 3618, 3619, 3620, 3621, 3622, 3623, 3624, 3626, 3627, 3628, 3629, 3630, 3631, 3632, 3633, 3634, 3635, 3636, 3637, 3638, 3639, 3640, 3641, 3642, 3643, 3644, 3645, 3646, 3647, 3648, 3649, 3650, 3651, 3652, 3653, 3654, 3655, 3656, 3657, 3658, 3662, 3663, 3664, 3665, 3666, 3667, 3668, 3669, 3670, 3671, 3672, 3673, 3674, 3675, 3676, 3677, 3678, 3679, 3680, 3681, 3682, 3683, 3684, 3686, 3687, 3691, 3693, 3694, 3695, 3697, 3698, 3699, 3702, 3704, 3705, 3706, 3707, 3708, 3711, 3713, 3716, 3718, 3719, 3724, 3725, 3726, 3727, 3730, 3737, 3738, 3739, 3740, 3741, 3742, 3745, 3746, 3747, 3748, 3751, 3752, 3753, 3754, 3755, 3756, 3757, 3758, 3759, 3760, 3762, 3763, 3764, 3765, 3766, 3767, 3768, 3770, 3771, 3773, 3774, 3775, 3776, 3777, 3783, 3784, 3785, 3786, 3787, 3788, 3789, 3790, 3793, 3796, 3799, 3800, 3801, 3802, 3803, 3804, 3805, 3806, 3807, 3808, 3809, 3810, 3811, 3812, 3813, 3814, 3815, 3816, 3817, 3819, 3820, 3821, 3822, 3823, 3824, 3825, 3827, 3828, 3829, 3830, 3831, 3832, 3833, 3834, 3836, 3841, 3847, 3849, 3850, 3851, 3852, 3853, 3854, 3855, 3856, 3857, 3858, 3859, 3860, 3861, 3862, 3863, 3865, 3866, 3867, 3868, 3869, 3870, 3874, 3875, 3879, 3880, 3886, 3887, 3888, 3889, 3890, 3891, 3892, 3893, 3894, 3896, 3897, 3898, 3899, 3902, 3903, 3905, 3906, 3919, 3920, 3921, 3922, 3923, 3924, 3925, 3926, 3927, 3928, 3929, 3930, 3931, 3932, 3933, 3934, 3935, 3937, 3938, 3939, 3943, 3944, 3945, 3946, 3952, 3953, 3954, 3955, 3959, 3961, 3963, 3965, 3968, 3969, 3973, 3980, 3982, 3985, 3987, 3988, 3989, 3990, 3991, 3992, 3994, 3995, 3996, 3997, 3998, 3999, 4000, 4001, 4002, 4003, 4004, 4005, 4006, 4007, 4008, 4009, 4010, 4011, 4012, 4013, 4014, 4015, 4016, 4017, 4018, 4019, 4020, 4021, 4022, 4023, 4024, 4025, 4043, 4058, 4061, 4063, 4064, 4066, 4070, 4072, 4076, 4085, 4088, 4089, 4090, 4091, 4092, 4093, 4095, 4101, 4102, 4105, 4108, 4110, 4111, 4112, 4113, 4114, 4115, 4118, 4121, 4123, 4127, 4128, 4129, 4130, 4131, 4134, 4135, 4137, 4138, 4140, 4141, 4142, 4143, 4144, 4146, 4147, 4149, 4150, 4151, 4152, 4153, 4154, 4155, 4156, 4157, 4158, 4159, 4160, 4161, 4162, 4163, 4164, 4165, 4169, 4171, 4173, 4176, 4177, 4178, 4180, 4183, 4186, 4187, 4188, 4189, 4191, 4192, 4193, 4194, 4195, 4201, 4202, 4206, 4209, 4211, 4212, 4216, 4217, 4221, 4224, 4226, 4227, 4236, 4238, 4239, 4240, 4241, 4242, 4243, 4246, 4247, 4248, 4249, 4250, 4251, 4252, 4253, 4254, 4257, 4258, 4259, 4264, 4265, 4266, 4267, 4268, 4269, 4270, 4271, 4272, 4273, 4274, 4275, 4276, 4277, 4278, 4279, 4280, 4281, 4282, 4283, 4284, 4285, 4287, 4289, 4290, 4291, 4292, 4298, 4299, 4300, 4301, 4304, 4306, 4307, 4308, 4309, 4310, 4311, 4319, 4320, 4322, 4323, 4332, 4338, 4344, 4353, 4355, 4356, 4357, 4358, 4361, 4362, 4364, 4370, 4378, 4383, 4384, 4386, 4387, 4388, 4390, 4391, 4392, 4397, 4398, 4399, 4400, 4401, 4402, 4403, 4404, 4405, 4408, 4409, 4410, 4455, 4456, 4461, 4463, 4464, 4466, 4472, 4475, 4490, 4491, 4492, 4493, 4494, 4495, 4497, 4498, 4500, 4501, 4503, 4505, 4506, 4519, 4522, 4523, 4525, 4526, 4530, 4535, 4538, 4539, 4541, 4542, 4548, 4550, 4551, 4554, 4556, 4561, 4562, 4563, 4568, 4579, 4602, 4618, 4626, 4635, 4636, 4640, 4645, 4661, 4662, 4663, 4664, 4666, 4668, 4669, 4671, 4674, 4678, 4681, 4684, 4685, 4686, 4687, 4688, 4689, 4693, 4694, 4695, 4696, 4699, 4700, 4701, 4702, 4703, 4704, 4705, 4706, 4707, 4708, 4709, 4710, 4711, 4712, 4713, 4714, 4715, 4716, 4717, 4718, 4719, 4720, 4721, 4722, 4723, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731, 4732, 4733, 4734, 4735, 4738, 4739, 4740, 4741, 4742, 4743, 4744, 4745, 4753, 4756, 4757, 4758, 4759, 4765, 4770, 4771, 4772, 4773, 4777, 4781, 4783, 4784, 4785, 4786, 4787, 4788, 4789, 4790, 4791, 4793, 4794, 4795, 4796, 4798, 4799, 4800, 4801, 4802, 4803, 4804, 4814, 4823, 4824, 4826, 4827, 4828, 4829, 4830, 4831, 4832, 4833, 4840, 4842, 4843, 4844, 4847, 4848, 4850, 4851, 4852, 4853, 4854, 4855, 4856, 4857, 4858, 4859, 4860, 4861, 4862, 4863, 4864, 4865, 4866, 4867, 4868, 4869, 4870, 4871, 4872, 4873, 4874, 4875, 4876, 4877, 4878, 4879, 4880, 4881, 4882, 4884, 4885, 4886, 4887, 4889, 4890, 4891, 4893, 4899, 4900, 4901, 4902, 4907, 4908, 4910, 4911, 4912, 4913, 4917, 4918, 4919, 4920, 4921, 4922, 4924, 4925, 4926, 4932, 4933, 4935, 4938, 4940, 4941, 4943, 4944, 4948, 4951, 4954, 4955, 4958, 4959, 4960, 4961, 4962, 4963, 4964, 4965, 4969, 4974, 4975, 4976, 4977, 4978, 4979, 4982, 4983, 4984, 4985, 4986, 4987, 4991, 4995, 4996, 4998, 4999, 5000, 5001, 5002, 5004, 5014, 5016, 5021, 5022, 5023, 5024, 5025, 5026, 5027, 5028, 5029, 5030, 5031, 5032, 5033, 5034, 5035, 5036, 5037, 5038, 5039, 5040, 5041, 5042, 5043, 5045, 5046, 5047, 5048, 5050, 5052, 5053, 5054, 5055, 5056, 5057, 5062, 5063, 5066, 5067, 5068, 5071, 5072, 5073, 5074, 5075, 5077, 5078, 5082, 5083, 5084, 5085, 5086, 5087, 5088, 5089, 5091, 5092, 5093, 5094, 5095, 5096, 5097, 5098, 5099, 5100, 5102, 5103, 5104, 5106, 5107, 5109, 5112, 5113, 5114, 5116, 5117, 5118, 5120, 5121, 5122, 5123, 5124, 5125, 5127, 5129, 5132, 5133, 5134, 5135, 5137, 5138, 5139, 5140, 5141, 5142, 5143, 5144, 5145, 5146, 5147, 5151, 5153, 5154, 5155, 5156, 5157, 5161, 5162, 5166, 5167, 5168, 5170, 5172, 5173, 5174, 5175, 5176, 5177, 5178, 5180, 5181, 5182, 5183, 5184, 5185, 5186, 5193, 5194, 5195, 5196, 5197, 5198, 5199, 5200, 5201, 5202, 5203, 5204, 5205, 5206, 5207, 5208, 5209, 5210, 5211, 5217, 5218, 5220, 5221, 5222, 5223, 5224, 5225, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5239, 5240, 5241, 5242, 5244, 5245, 5246, 5247, 5252, 5253, 5258, 5259, 5260, 5261, 5262, 5263, 5264, 5265, 5266, 5267, 5268, 5269, 5270, 5271, 5273, 5274, 5275, 5276, 5285, 5286, 5287, 5288, 5289, 5290, 5292, 5295, 5296, 5297, 5299, 5300, 5301, 5302, 5303, 5304, 5305, 5306, 5307, 5308, 5309, 5310, 5311, 5312, 5313, 5314, 5315, 5316, 5317, 5318, 5319, 5320, 5321, 5322, 5323, 5324, 5325, 5326, 5327, 5328, 5329, 5330, 5331, 5332, 5333, 5334, 5335, 5336, 5337, 5338, 5339, 5340, 5341, 5342, 5343, 5344, 5345, 5346, 5347, 5348, 5349, 5350, 5351, 5352, 5353, 5354, 5355, 5356, 5357, 5358, 5359, 5360, 5361, 5362, 5363, 5364, 5365, 5366, 5367, 5368, 5369, 5370, 5371, 5372, 5373, 5374, 5375, 5376, 5379, 5380, 5381, 5382, 5383, 5384, 5385, 5386, 5387, 5388, 5389, 5390, 5391, 5392, 5393, 5394, 5395, 5396, 5397, 5398, 5399, 5400, 5401, 5402, 5403, 5404, 5405, 5406, 5407, 5408, 5409, 5410, 5411, 5412, 5413, 5414, 5415, 5416, 5417, 5418, 5419, 5420, 5421, 5422, 5423, 5428, 5429, 5430, 5436, 5449, 5453, 5454, 5455, 5456, 5457, 5458, 5459, 5460, 5461, 5462, 5463, 5464, 5465, 5466, 5467, 5468, 5470, 5471, 5472, 5473, 5474, 5476, 5477, 5478, 5479, 5480, 5481, 5482, 5485, 5486, 5488, 5489, 5490, 5493, 5494, 5495, 5496, 5497, 5498, 5499, 5500, 5501, 5502, 5503, 5504, 5505, 5506, 5507, 5508, 5509, 5510, 5511, 5512, 5513, 5514, 5515, 5516, 5517, 5518, 5519, 5521, 5522, 5523, 5524, 5525, 5526, 5527, 5528, 5529, 5530, 5531, 5532, 5533, 5534, 5535, 5536, 5537, 5538, 5539, 5540, 5541, 5542, 5543, 5544, 5545, 5546, 5547, 5548, 5549, 5550, 5551, 5552, 5554, 5555, 5556, 5558, 5560, 5562, 5563, 5564, 5565, 5568, 5570, 5571, 5572, 5573, 5575, 5576, 5577, 5578, 5579, 5580, 5581, 5582, 5583, 5584, 5585, 5586, 5587, 5588, 5589, 5590, 5593, 5597, 5598, 5602, 5603, 5604, 5605, 5606, 5608, 5609, 5612, 5613, 5614, 5615, 5616, 5618, 5619, 5620, 5621, 5623, 5625, 5626, 5629, 5630, 5631, 5632, 5633, 5634, 5635, 5636, 5637, 5638, 5639, 5640, 5641, 5642, 5643, 5644, 5645, 5646, 5648, 5649, 5650, 5651, 5652, 5653, 5654, 5655, 5656, 5657, 5658, 5659, 5660, 5665, 5668, 5670, 5671, 5672, 5673, 5677, 5678, 5679, 5680, 5681, 5683, 5685, 5688, 5690, 5694, 5695, 5696, 5697, 5698, 5699, 5700, 5701, 5702, 5703, 5704, 5705, 5706, 5707, 5708, 5709, 5710, 5711, 5712, 5713, 5714, 5715, 5717, 5718, 5719, 5720, 5721, 5722, 5723, 5724, 5725, 5726, 5727, 5732, 5736, 5737, 5738, 5739, 5740, 5741, 5742, 5746, 5748, 5749, 5750, 5751, 5752, 5753, 5754, 5755, 5756, 5760, 5761, 5762, 5763, 5764, 5765, 5766, 5767, 5768, 5769, 5770, 5772, 5773, 5774, 5775, 5777, 5779, 5781, 5782, 5783, 5784, 5785, 5786, 5787, 5788, 5789, 5791, 5792, 5793, 5794, 5795, 5796, 5797, 5798, 5799, 5800, 5803, 5808, 5810, 5811, 5812, 5814, 5817, 5819, 5820, 5821, 5822, 5823, 5824, 5825, 5826, 5827, 5828, 5829, 5830, 5831, 5832, 5833, 5834, 5835, 5836, 5839, 5840, 5841, 5842, 5845, 5846, 5847, 5849, 5850, 5851, 5852, 5858, 5863, 5864, 5866, 5867, 5870, 5873, 5874, 5877, 5878, 5879, 5880, 5881, 5883, 5884, 5887, 5888, 5890, 5893, 5894, 5895, 5897, 5898, 5899, 5900, 5901, 5902, 5904, 5905, 5906, 5909, 5913, 5914, 5920, 5921, 5922, 5923, 5924, 5925, 5928, 5929, 5930, 5933, 5934, 5935, 5936, 5939, 5940, 5941, 5942, 5943, 5950, 5959, 5961, 5962, 5963, 5965, 5966, 5967, 5968, 5969, 5975, 5977, 5978, 5979, 5984, 5985, 5986, 5987, 5989, 5992, 5994, 5995, 5998, 6003, 6004, 6008, 6009, 6016, 6017, 6018, 6019, 6020, 6021, 6023, 6024, 6025, 6026, 6027, 6029, 6030, 6031, 6032, 6033, 6034, 6035, 6036, 6037, 6038, 6039, 6040, 6041, 6042, 6043, 6044, 6045, 6046, 6047, 6048, 6049, 6050, 6051, 6052, 6053, 6054, 6055, 6056, 6057, 6058, 6060, 6061, 6063, 6064, 6069, 6070, 6071, 6072, 6073, 6074, 6075, 6076, 6078, 6079, 6080, 6081, 6082, 6083, 6084, 6085, 6088, 6089, 6090, 6091, 6092, 6093, 6094, 6095, 6100, 6101, 6103, 6104, 6105, 6106, 6109, 6110, 6112, 6113, 6114, 6115, 6116, 6117, 6118, 6119, 6120, 6121, 6122, 6123, 6124, 6125, 6126, 6127, 6131, 6133, 6134, 6135, 6136, 6137, 6138, 6139, 6140, 6141, 6142, 6143, 6144, 6145, 6146, 6147, 6148, 6149, 6150, 6151, 6152, 6154, 6158, 6159, 6161, 6164, 6165, 6166, 6167, 6168, 6169, 6170, 6172, 6175, 6176, 6177, 6178, 6179, 6180, 6181, 6182, 6183, 6184, 6185, 6186, 6187, 6188, 6189, 6190, 6191, 6192, 6195, 6196, 6198, 6199, 6200, 6201, 6202, 6203, 6204, 6205, 6206, 6207, 6208, 6209, 6210, 6211, 6212, 6213, 6214, 6215, 6216, 6217, 6218, 6219, 6220, 6221, 6222, 6223, 6224, 6225, 6226, 6227, 6228, 6229, 6230, 6231, 6232, 6233, 6234, 6235, 6236, 6237, 6238, 6239, 6240, 6241, 6242, 6243, 6244, 6245, 6246, 6247, 6248, 6255, 6256, 6257, 6258, 6259, 6260, 6261, 6262, 6263, 6264, 6265, 6266, 6268, 6269, 6270, 6271, 6272, 6274, 6275, 6276, 6277, 6280, 6281, 6283, 6284, 6285, 6286, 6287, 6288, 6289, 6290, 6295, 6298, 6300, 6303, 6304, 6305, 6306, 6309, 6311, 6312, 6313, 6314, 6315, 6316, 6317, 6322, 6323, 6324, 6331, 6332, 6333, 6334, 6335, 6336, 6337, 6338, 6339, 6340, 6341, 6342, 6343, 6344, 6346, 6347, 6348, 6349, 6350, 6351, 6353, 6354, 6356, 6357, 6358, 6359, 6360, 6362, 6363, 6364, 6365, 6366, 6367, 6368, 6369, 6370, 6371, 6372, 6373, 6374, 6375, 6376, 6377, 6378, 6379, 6380, 6381, 6382, 6384, 6385, 6386, 6389, 6391, 6392, 6393, 6394, 6395, 6396, 6397, 6398, 6399, 6400, 6401, 6402, 6403, 6404, 6405, 6406, 6407, 6408, 6409, 6410, 6411, 6412, 6413, 6414, 6415, 6416, 6417, 6418, 6419, 6420, 6421, 6422, 6423, 6424, 6425, 6426, 6427, 6428, 6429, 6430, 6431, 6432, 6433, 6434, 6435, 6436, 6437, 6438, 6439, 6440, 6441, 6442, 6443, 6444, 6445, 6446, 6447, 6448, 6449, 6450, 6451, 6452, 6453, 6454, 6455, 6456, 6457, 6458, 6459, 6460, 6461, 6462, 6463, 6464, 6465, 6466, 6467, 6468, 6469, 6470, 6471, 6472, 6473, 6474, 6475, 6476, 6477, 6478, 6479, 6480, 6481, 6482, 6483, 6484, 6485, 6486, 6487, 6488, 6489, 6490, 6491, 6492, 6493, 6494, 6495, 6496, 6497, 6498, 6499, 6500, 6501, 6502, 6503, 6504, 6505, 6506, 6507, 6508, 6509, 6510, 6511, 6512, 6513, 6514, 6515, 6516, 6517, 6518, 6522, 6523, 6524, 6525, 6526, 6527, 6528, 6529, 6530, 6531, 6532, 6533, 6534, 6535, 6536, 6537, 6538, 6539, 6540, 6541, 6542, 6543, 6544, 6545, 6546, 6547, 6548, 6549, 6551, 6552, 6553, 6554, 6555, 6556, 6557, 6558, 6559, 6560, 6561, 6562, 6563, 6566, 6567, 6570, 6571, 6572, 6573, 6574, 6575, 6577, 6578, 6579, 6580, 6581, 6582, 6583, 6584, 6585, 6587, 6588, 6589, 6590, 6591, 6592, 6593, 6594, 6596, 6597, 6598, 6599, 6600, 6601, 6602, 6603, 6604, 6605, 6606, 6607, 6608, 6609, 6610, 6611, 6612, 6613, 6614, 6615, 6616, 6617, 6618, 6619, 6620, 6621, 6622, 6623, 6624, 6625, 6626, 6628, 6629, 6630, 6631, 6632, 6634, 6636, 6637, 6638, 6640, 6641, 6642, 6643, 6644, 6645, 6646, 6648, 6649, 6650, 6651, 6652, 6654, 6655, 6656, 6657, 6658, 6659, 6660, 6661, 6662, 6663, 6664, 6665, 6666, 6667, 6668, 6669, 6672, 6673, 6674, 6675, 6677, 6678, 6679, 6680, 6681, 6682, 6683, 6684, 6685, 6686, 6687, 6688, 6689, 6690, 6691, 6692, 6693, 6694, 6695, 6696, 6697, 6698, 6699, 6700, 6701, 6702, 6712, 6713, 6714, 6715, 6716, 6717, 6718, 6719, 6720, 6721, 6722, 6723, 6724, 6725, 6726, 6727, 6728, 6729, 6730, 6731, 6732, 6734, 6735, 6736, 6737, 6738, 6740, 6741, 6742, 6743, 6744, 6745, 6746, 6747, 6748, 6749, 6750, 6751, 6752, 6753, 6754, 6755, 6756, 6757, 6758, 6759, 6760, 6761, 6762, 6763, 6764, 6765, 6766, 6769, 6770, 6771, 6772, 6773, 6774, 6775, 6776, 6777, 6778, 6779, 6780, 6781, 6782, 6783, 6784, 6785, 6786, 6787, 6788, 6789, 6795, 6796, 6797, 6798, 6799, 6800, 6802, 6803, 6804, 6806, 6807, 6808, 6809, 6810, 6811, 6813, 6816, 6817, 6818, 6819, 6820, 6821, 6822, 6823, 6824, 6825, 6826, 6827, 6828, 6829, 6833, 6834, 6837, 6838, 6839, 6840, 6841, 6842, 6843, 6846, 6848, 6849, 6850, 6851, 6852, 6853, 6854, 6858, 6859, 6860, 6861) }
-  internal val templates: IntArray by lazy { intArrayOf(2684, 3170, 2982, 2981, 2980, 3202, 3224, 3710, 2945, 422, 3115, 3113, 3009, 2693, 2699, 3117, 5674, 4199, 2928, 3214, 4200, 2927, 288, 2651, 3119, 5981, 3226, 3558, 1578, 4650, 2867, 1580, 4256, 5744, 5607, 4214, 5745, 1628, 2917, 4255, 2324, 5982, 2689, 4045, 2389, 3045, 5675, 1569, 2694, 5662, 4244, 5667, 3559, 1582, 1581, 5861, 1341, 4670, 1574, 4692, 4044, 1568, 1575, 2885, 3043, 2059, 6832, 4286, 1570, 1571, 6267, 1572, 1576, 4665, 3661, 4229, 2400, 2443, 2449, 5213, 1579, 286, 2390, 5148, 3722, 3743, 4204, 2347, 2662, 5647, 5730, 4205, 1577, 1613, 4041, 4245, 456, 3077, 3109, 3110, 3723, 4215, 4261, 4040, 3078, 3972, 613, 1889, 6831, 4049, 1642, 2060, 3053, 6739, 4052, 1641, 3059, 3714, 620, 621, 1573, 1627, 3095, 3410, 4027, 1834, 3112, 3971, 306, 618, 2191, 4237, 69, 715, 1614, 625, 2661, 4690, 1127, 1551, 2805, 3794, 4167, 1247, 1610, 2478, 2896, 5854, 3715, 4235, 2441, 5860, 4056, 718, 1951, 2219, 3065, 3074, 3285, 4697, 5972, 3717, 3729, 4230, 137, 598, 600, 2884, 3040, 5853, 1550, 1565, 1611, 2057, 4683, 3361, 614, 1547, 1612, 2565, 2907, 4341, 5686, 6193, 1307, 1535, 4682, 5666, 6830, 3840, 3977, 3978, 159, 1637, 2354, 2356, 2391, 3165, 4927, 2447, 2688, 2835, 5661, 3966, 215, 287, 1281, 2106, 2288, 5469, 6194, 3835, 3844, 3845, 4294, 67, 83, 219, 623, 5249, 3864, 1366, 1546, 1619, 4805, 3688, 4054, 4305, 730, 1029, 1378, 1533, 1534, 1684, 2702, 2796, 3063, 4972, 6022, 6299, 89, 1549, 1564, 2701, 2718, 3238, 6733, 4293, 628, 1832, 2209, 3152, 5136, 6835, 3736, 4218, 1622, 1752, 2375, 2569, 2898, 5188, 3731, 3798, 3848, 4231, 654, 1623, 1624, 2099, 4396, 5892, 6015, 6130, 3494, 3839, 3885, 3949, 4168, 4297, 1322, 1607, 2058, 2073, 2319, 2742, 3034, 4324, 5214, 5903, 6129, 3750, 3797, 1532, 1552, 1556, 1621, 1650, 2033, 2055, 5051, 5855, 6327, 3685, 597, 1297, 1351, 1377, 1548, 1689, 2208, 6128, 3826, 4028, 4260, 222, 1545, 1625, 1879, 3066, 3263, 5971, 5973, 3412, 3480, 3772, 261, 595, 1032, 1385, 1566, 2220, 2244, 2594, 4603, 3769, 3895, 4234, 4303, 659, 1347, 1626, 1688, 1895, 2325, 3488, 3689, 3951, 3970, 714, 1288, 1376, 1567, 1670, 1833, 1910, 2690, 2795, 2897, 4411, 4691, 5058, 6568, 3749, 3818, 3964, 653, 703, 1050, 1608, 2933, 5049, 5687, 6011, 3506, 3625, 4031, 4302, 109, 185, 610, 725, 1087, 1554, 1555, 1560, 1663, 2224, 2323, 2385, 2445, 2728, 2809, 3070, 3106, 3150, 4416, 5119, 5492, 6296, 6301, 6302, 3709, 3781, 3942, 161, 627, 705, 1337, 1338, 1350, 1544, 1562, 1620, 1629, 1671, 1835, 2083, 2442, 2446, 2539, 2727, 2960, 4658, 5149, 6845, 3443, 3535, 3582, 3660, 3877, 4032, 4042, 707, 1189, 1558, 1747, 2108, 2534, 2537, 2808, 3071, 3091, 3092, 3260, 3261, 4426, 4446, 4679, 5110, 5475, 5491, 5663, 5669, 5743, 5844, 6519, 6569, 3950, 3967, 4073, 4225, 4295, 1384, 1506, 1543, 1759, 1881, 2210, 2748, 2760, 3090, 4622, 4680, 5150, 5248, 5729, 3409, 3411, 3426, 3947, 3960, 4126, 4210, 4222, 4288, 727, 1030, 1584, 1681, 2024, 2414, 2479, 2738, 3086, 3087, 4431, 4677, 4780, 4792, 6097, 6249, 6767, 3613, 3735, 91, 93, 599, 719, 1033, 1361, 1539, 2294, 2640, 2743, 3033, 3085, 3089, 4393, 5189, 5553, 5859, 5862, 6099, 6390, 3340, 3341, 3846, 3910, 4053, 4296, 94, 1256, 1264, 1359, 1383, 1645, 1668, 1758, 2072, 2462, 2494, 2788, 2806, 3061, 4333, 4334, 4676, 4988, 5070, 5557, 5691, 3659, 3700, 3701, 3780, 3936, 302, 603, 622, 704, 1115, 1123, 1181, 1373, 1390, 1536, 1537, 1557, 1561, 1609, 1801, 2203, 2258, 2406, 2412, 2430, 2497, 2758, 2763, 2765, 2993, 3026, 3084, 3262, 3279, 3280, 4647, 4673, 4818, 5664, 5676, 5856, 5857, 6171, 3342, 3496, 3876, 3909, 4078, 4233, 4262, 212, 589, 594, 609, 721, 724, 908, 992, 1090, 1165, 1339, 1484, 1563, 1656, 1664, 1683, 1690, 1883, 2097, 2117, 2137, 2216, 2246, 2346, 2623, 2741, 2807, 3267, 4360, 4412, 4630, 5190, 5215, 5216, 5440, 5610, 5735, 5970, 6013, 6388, 6768, 3403, 3761, 3957, 3958, 4213, 4219, 4220, 92, 96, 272, 607, 652, 716, 982, 1336, 1559, 1616, 1669, 1682, 1885, 2098, 2199, 2388, 2736, 2762, 2764, 2767, 2860, 2999, 3035, 3217, 3229, 4746, 5064, 5192, 5378, 5452, 5731, 6325, 6805, 3316, 3581, 3614, 3696, 3795, 3914, 3948, 4198, 209, 280, 319, 332, 333, 1292, 1358, 1382, 1590, 1606, 1630, 1665, 1675, 2204, 2259, 2293, 2318, 2387, 2496, 2524, 2575, 2730, 2745, 2757, 3036, 3039, 3120, 3121, 4331, 5081, 5212, 5377, 5435, 5617, 5865, 6098, 6293, 6801, 3338, 3728, 3732, 3782, 3838, 3993, 4030, 4083, 6, 247, 307, 604, 608, 1053, 1226, 1291, 1360, 1365, 1649, 1886, 1887, 2095, 2212, 2215, 2292, 2295, 2428, 2463, 2511, 2729, 2737, 2962, 3068, 3107, 3184, 4328, 4329, 4389, 4646, 5438, 5450, 5451, 5628, 6012, 6792, 3779, 3901, 3908, 3913, 3975, 3983, 4208, 271, 321, 325, 334, 587, 711, 726, 1082, 1166, 1170, 1289, 1290, 1317, 1617, 1678, 1888, 2020, 2100, 2262, 2283, 2498, 2504, 2698, 2726, 2732, 2759, 2895, 2997, 4394, 4619, 4672, 4736, 4737, 4762, 4980, 5069, 5080, 5298, 5439, 5622, 5974, 5976, 6107, 6330, 6387, 6520, 6791, 3389, 3474, 3842, 3843, 3941, 3974, 4223, 65, 211, 277, 591, 612, 617, 712, 717, 986, 1081, 1173, 1375, 1646, 1666, 1667, 1891, 1921, 2021, 2026, 2041, 2096, 2322, 2355, 2554, 2572, 2581, 2725, 2779, 2791, 3088, 4657, 6014, 6173, 6361, 6815, 3369, 3721, 3907, 3976, 3984, 4029, 4232, 90, 208, 291, 323, 326, 327, 352, 601, 611, 713, 857, 907, 1172, 1175, 1257, 1451, 1553, 1631, 1648, 1679, 1685, 2101, 2279, 2289, 2731, 2740, 2784, 3067, 3105, 3259, 3273, 4366, 5065, 5483, 5484, 5487, 5591, 5843, 6108, 6251, 6254, 6790, 6814, 6857, 3343, 3374, 3427, 3497, 3555, 3568, 3569, 3734, 3883, 3884, 3956, 3979, 3986, 4037, 4228, 4263, 111, 187, 191, 192, 213, 324, 330, 331, 355, 378, 584, 586, 593, 629, 731, 853, 979, 1083, 1124, 1153, 1248, 1309, 1319, 1542, 1924, 2022, 2023, 2031, 2205, 2206, 2207, 2315, 2530, 2532, 2561, 2573, 2574, 2627, 2697, 2733, 2734, 2790, 2900, 2901, 2985, 3000, 3032, 3037, 3038, 3075, 3122, 3123, 4312, 4330, 4376, 4430, 4675, 4797, 4815, 4849, 4970, 5061, 5111, 5163, 5187, 5255, 5256, 5520, 5611, 5627, 5689, 5693, 5728, 5734, 5917, 5918, 5919, 5954, 5957, 5980, 6253, 6292, 6297, 6676, 6844, 3376, 3478, 3502, 3516, 3537, 3720, 3733, 3878, 3882, 3912, 3940, 4071, 4081, 4082, 4094, 4096, 4103, 5, 8, 82, 186, 189, 193, 260, 279, 328, 329, 351, 354, 359, 602, 624, 662, 700, 709, 858, 987, 1054, 1128, 1154, 1155, 1174, 1185, 1244, 1389, 1505, 1647, 1824, 1868, 1882, 2042, 2092, 2202, 2248, 2268, 2280, 2301, 2526, 2531, 2584, 2621, 2622, 2629, 2744, 2934, 2971, 3145, 4377, 4385, 4415, 4432, 4599, 4634, 4648, 4698, 4763, 4816, 4923, 4967, 4968, 5079, 5164, 5191, 5624, 5916, 5953, 6028, 6252, 6294, 6521, 6564, 6847, 6856, 3399, 3445, 3521, 3522, 3527, 3585, 3872, 4184, 4203, 155, 262, 264, 350, 353, 356, 583, 606, 616, 706, 710, 984, 1084, 1355, 1387, 1674, 1768, 2025, 2136, 2242, 2245, 2582, 2626, 2700, 2749, 2899, 2948, 3190, 4335, 4382, 4448, 4615, 5160, 5254, 5257, 5684, 5944, 5956, 6326, 6328, 6329, 6794, 6855, 3778, 3871, 3873, 3881, 3900, 3911, 4079, 4100, 4120, 4185, 95, 197, 204, 205, 206, 245, 246, 349, 585, 590, 605, 619, 626, 630, 631, 695, 720, 729, 985, 988, 1091, 1095, 1167, 1180, 1210, 1354, 1485, 1521, 1863, 1864, 1866, 1904, 2043, 2102, 2269, 2270, 2509, 2618, 2628, 2739, 2761, 2769, 3281, 4601, 4631, 4632, 4747, 4774, 4813, 4947, 4949, 4950, 4953, 4971, 5059, 5076, 5130, 5171, 5559, 5592, 5955, 6153, 6155, 6156, 6157, 6250, 6565, 6793, 6812) }
-  internal val argNames: Map<Int, Array<String>> by lazy { mapOf(5 to arrayOf("n"), 6 to arrayOf("n"), 7 to arrayOf("who"), 8 to arrayOf("title"), 65 to arrayOf("state"), 67 to arrayOf("listen"), 69 to arrayOf("listen"), 82 to arrayOf("version"), 83 to arrayOf("count", "plural"), 89 to arrayOf("size", "limit"), 90 to arrayOf("name"), 91 to arrayOf("dir"), 92 to arrayOf("dir"), 93 to arrayOf("name"), 94 to arrayOf("name"), 95 to arrayOf("path"), 96 to arrayOf("path"), 97 to arrayOf("name"), 109 to arrayOf("first"), 111 to arrayOf("n"), 137 to arrayOf("count", "plural"), 155 to arrayOf("tool"), 159 to arrayOf("n"), 161 to arrayOf("name"), 185 to arrayOf("pid", "cmd"), 186 to arrayOf("title", "ago"), 187 to arrayOf("name", "who", "n"), 189 to arrayOf("line"), 191 to arrayOf("n"), 192 to arrayOf("n"), 193 to arrayOf("n"), 197 to arrayOf("name"), 204 to arrayOf("when"), 205 to arrayOf("text", "when"), 206 to arrayOf("when"), 208 to arrayOf("count", "plural"), 209 to arrayOf("count", "plural"), 211 to arrayOf("took", "ago"), 212 to arrayOf("ago"), 213 to arrayOf("kind"), 215 to arrayOf("kind", "code", "why"), 219 to arrayOf("clock"), 222 to arrayOf("build"), 245 to arrayOf("step"), 246 to arrayOf("turn"), 247 to arrayOf("branch"), 260 to arrayOf("step", "total"), 261 to arrayOf("step", "total"), 262 to arrayOf("when"), 264 to arrayOf("tool"), 271 to arrayOf("count", "plural"), 272 to arrayOf("count", "total"), 277 to arrayOf("old", "new"), 279 to arrayOf("version"), 280 to arrayOf("count"), 281 to arrayOf("tag"), 286 to arrayOf("version"), 287 to arrayOf("old", "version"), 288 to arrayOf("version"), 291 to arrayOf("version"), 302 to arrayOf("project", "location"), 306 to arrayOf("account"), 307 to arrayOf("account"), 319 to arrayOf("n"), 321 to arrayOf("n"), 323 to arrayOf("minute"), 324 to arrayOf("time"), 325 to arrayOf("time"), 326 to arrayOf("clock"), 327 to arrayOf("clock", "took"), 328 to arrayOf("clock"), 329 to arrayOf("clock", "took"), 330 to arrayOf("clock"), 331 to arrayOf("clock", "took"), 332 to arrayOf("clock"), 333 to arrayOf("clock", "took"), 334 to arrayOf("clock"), 349 to arrayOf("target"), 350 to arrayOf("target"), 351 to arrayOf("target"), 352 to arrayOf("target"), 353 to arrayOf("target"), 354 to arrayOf("target"), 355 to arrayOf("target"), 356 to arrayOf("target"), 359 to arrayOf("name"), 378 to arrayOf("t"), 422 to arrayOf("minutes", "plural"), 456 to arrayOf("path"), 583 to arrayOf("count"), 584 to arrayOf("count"), 585 to arrayOf("title"), 586 to arrayOf("path"), 587 to arrayOf("path", "error"), 588 to arrayOf("first", "last", "count"), 589 to arrayOf("task", "step"), 590 to arrayOf("count"), 591 to arrayOf("path"), 592 to arrayOf("count", "plural"), 593 to arrayOf("label"), 594 to arrayOf("provider"), 595 to arrayOf("version"), 597 to arrayOf("key"), 598 to arrayOf("device"), 599 to arrayOf("kind", "device"), 600 to arrayOf("status"), 601 to arrayOf("kind", "title"), 602 to arrayOf("layer"), 603 to arrayOf("error"), 604 to arrayOf("page"), 605 to arrayOf("page", "kind", "total"), 606 to arrayOf("reason"), 607 to arrayOf("tag"), 608 to arrayOf("tag"), 609 to arrayOf("title"), 610 to arrayOf("title"), 611 to arrayOf("text", "time"), 612 to arrayOf("kind", "device"), 613 to arrayOf("device"), 614 to arrayOf("device"), 615 to arrayOf("word"), 616 to arrayOf("word", "kind", "count"), 617 to arrayOf("error"), 618 to arrayOf("count"), 619 to arrayOf("time", "relative", "rel", "zoned", "zone"), 620 to arrayOf("zone"), 621 to arrayOf("zone"), 622 to arrayOf("id", "state", "count", "age"), 623 to arrayOf("id"), 624 to arrayOf("name"), 625 to arrayOf("name"), 626 to arrayOf("clock", "count", "plural"), 627 to arrayOf("name"), 628 to arrayOf("name"), 629 to arrayOf("name"), 630 to arrayOf("count"), 631 to arrayOf("count"), 635 to arrayOf("name", "state"), 636 to arrayOf("author", "place", "state"), 637 to arrayOf("title", "state"), 652 to arrayOf("error"), 653 to arrayOf("error"), 654 to arrayOf("host"), 659 to arrayOf("email"), 662 to arrayOf("version"), 664 to arrayOf("first", "last", "count"), 665 to arrayOf("n"), 666 to arrayOf("n"), 695 to arrayOf("ref"), 700 to arrayOf("name"), 701 to arrayOf("name"), 703 to arrayOf("name"), 704 to arrayOf("name"), 705 to arrayOf("action"), 706 to arrayOf("label"), 707 to arrayOf("count", "plural"), 709 to arrayOf("path"), 710 to arrayOf("word", "kind", "count"), 711 to arrayOf("name"), 712 to arrayOf("name"), 713 to arrayOf("name"), 714 to arrayOf("name"), 715 to arrayOf("url"), 716 to arrayOf("count"), 717 to arrayOf("count"), 718 to arrayOf("device"), 719 to arrayOf("device"), 720 to arrayOf("count"), 721 to arrayOf("label"), 722 to arrayOf("label"), 723 to arrayOf("label"), 724 to arrayOf("title"), 725 to arrayOf("title"), 726 to arrayOf("state"), 727 to arrayOf("open", "kind"), 729 to arrayOf("count"), 730 to arrayOf("email"), 731 to arrayOf("email"), 853 to arrayOf("at", "count"), 857 to arrayOf("name"), 858 to arrayOf("name"), 907 to arrayOf("name"), 908 to arrayOf("name"), 979 to arrayOf("count"), 982 to arrayOf("name"), 983 to arrayOf("name", "count"), 984 to arrayOf("label", "n"), 985 to arrayOf("action"), 986 to arrayOf("count", "plural"), 987 to arrayOf("count"), 988 to arrayOf("waiting", "busy", "done"), 992 to arrayOf("count", "plural"), 1029 to arrayOf("name"), 1030 to arrayOf("name"), 1032 to arrayOf("seconds", "long"), 1033 to arrayOf("size", "triangles", "delayed", "waited", "built"), 1034 to arrayOf("size", "delayed", "waited"), 1050 to arrayOf("name"), 1053 to arrayOf("name"), 1054 to arrayOf("count"), 1081 to arrayOf("state"), 1082 to arrayOf("bytes"), 1083 to arrayOf("count"), 1084 to arrayOf("when"), 1085 to arrayOf("state", "name"), 1086 to arrayOf("name", "state"), 1087 to arrayOf("reason", "code"), 1090 to arrayOf("kind", "code"), 1091 to arrayOf("number"), 1095 to arrayOf("x", "y"), 1102 to arrayOf("state"), 1103 to arrayOf("label", "example"), 1115 to arrayOf("text"), 1123 to arrayOf("error"), 1124 to arrayOf("kind", "count"), 1127 to arrayOf("name"), 1128 to arrayOf("n"), 1153 to arrayOf("ago"), 1154 to arrayOf("name"), 1155 to arrayOf("kind", "place", "hub"), 1165 to arrayOf("label"), 1166 to arrayOf("word"), 1167 to arrayOf("count"), 1170 to arrayOf("hub"), 1172 to arrayOf("count"), 1173 to arrayOf("state"), 1174 to arrayOf("label"), 1175 to arrayOf("label"), 1180 to arrayOf("state", "text"), 1181 to arrayOf("text"), 1183 to arrayOf("question"), 1185 to arrayOf("label"), 1189 to arrayOf("title"), 1210 to arrayOf("count"), 1211 to arrayOf("name", "counts"), 1224 to arrayOf("n"), 1226 to arrayOf("mode"), 1243 to arrayOf("first", "last", "total"), 1244 to arrayOf("count"), 1247 to arrayOf("n"), 1248 to arrayOf("who", "name"), 1256 to arrayOf("name"), 1257 to arrayOf("when"), 1264 to arrayOf("why"), 1281 to arrayOf("name"), 1288 to arrayOf("kind"), 1289 to arrayOf("title"), 1290 to arrayOf("title"), 1291 to arrayOf("title"), 1292 to arrayOf("title"), 1297 to arrayOf("name"), 1307 to arrayOf("heard"), 1308 to arrayOf("out", "heard"), 1309 to arrayOf("heard"), 1317 to arrayOf("name", "mb"), 1319 to arrayOf("name"), 1322 to arrayOf("platform"), 1326 to arrayOf("heard", "out", "yes"), 1336 to arrayOf("name", "done", "total", "percent"), 1337 to arrayOf("name", "done"), 1338 to arrayOf("name"), 1339 to arrayOf("error"), 1341 to arrayOf("mb"), 1347 to arrayOf("mb"), 1350 to arrayOf("n"), 1351 to arrayOf("n"), 1354 to arrayOf("n"), 1355 to arrayOf("n"), 1356 to arrayOf("pct"), 1357 to arrayOf("px"), 1358 to arrayOf("version"), 1359 to arrayOf("tag"), 1360 to arrayOf("tag"), 1361 to arrayOf("hub"), 1365 to arrayOf("tag"), 1366 to arrayOf("tag"), 1373 to arrayOf("when"), 1375 to arrayOf("tag"), 1376 to arrayOf("tag", "when"), 1377 to arrayOf("tag"), 1378 to arrayOf("tag", "when"), 1382 to arrayOf("channel"), 1383 to arrayOf("tag"), 1384 to arrayOf("app", "hub"), 1385 to arrayOf("hub", "app"), 1387 to arrayOf("key"), 1388 to arrayOf("key"), 1389 to arrayOf("why"), 1390 to arrayOf("key", "what"), 1451 to arrayOf("n"), 1484 to arrayOf("title"), 1485 to arrayOf("note"), 1505 to arrayOf("title"), 1506 to arrayOf("more"), 1521 to arrayOf("bots"), 1532 to arrayOf("name"), 1533 to arrayOf("name", "time"), 1534 to arrayOf("name", "n"), 1535 to arrayOf("name", "time", "n"), 1536 to arrayOf("to"), 1537 to arrayOf("to", "step"), 1539 to arrayOf("note"), 1542 to arrayOf("bot", "home"), 1543 to arrayOf("bot"), 1544 to arrayOf("bot", "home"), 1545 to arrayOf("bot", "home", "time"), 1546 to arrayOf("bot", "home", "n"), 1547 to arrayOf("bot", "home", "time", "n"), 1548 to arrayOf("bot", "home"), 1549 to arrayOf("bot", "home", "time"), 1550 to arrayOf("bot", "home", "n"), 1551 to arrayOf("bot", "home", "time", "n"), 1552 to arrayOf("home", "bot"), 1553 to arrayOf("bot", "to"), 1554 to arrayOf("bot"), 1555 to arrayOf("bot", "done", "total", "pct"), 1556 to arrayOf("bot", "to"), 1557 to arrayOf("bot", "to"), 1558 to arrayOf("bot", "to"), 1559 to arrayOf("bot", "to", "done", "total", "pct"), 1560 to arrayOf("bot", "to"), 1561 to arrayOf("bot", "to", "done", "total", "pct"), 1562 to arrayOf("bot", "to"), 1563 to arrayOf("bot", "to"), 1564 to arrayOf("to", "bot", "home"), 1565 to arrayOf("bot", "to"), 1566 to arrayOf("bot", "to", "home"), 1567 to arrayOf("bot", "home"), 1568 to arrayOf("bot", "to", "home"), 1569 to arrayOf("bot", "to", "home"), 1570 to arrayOf("bot", "to", "home"), 1571 to arrayOf("bot", "to", "home"), 1572 to arrayOf("bot", "to", "home"), 1573 to arrayOf("bot", "provider", "to", "home"), 1574 to arrayOf("bot", "home"), 1575 to arrayOf("bot", "home"), 1576 to arrayOf("bot", "home"), 1577 to arrayOf("bot", "to", "home"), 1578 to arrayOf("bot", "to", "home"), 1579 to arrayOf("bot", "to", "home"), 1580 to arrayOf("bot", "to", "home"), 1581 to arrayOf("bot", "to", "home"), 1582 to arrayOf("bot", "to", "home"), 1584 to arrayOf("bot"), 1590 to arrayOf("home"), 1591 to arrayOf("home", "kind"), 1606 to arrayOf("current", "total", "version"), 1607 to arrayOf("current", "total", "version", "next"), 1608 to arrayOf("machine"), 1609 to arrayOf("machine", "version"), 1610 to arrayOf("until"), 1611 to arrayOf("until"), 1612 to arrayOf("machine"), 1613 to arrayOf("this", "min"), 1614 to arrayOf("this"), 1615 to arrayOf("machine", "version"), 1616 to arrayOf("machine", "version"), 1617 to arrayOf("machine"), 1618 to arrayOf("machine", "version"), 1619 to arrayOf("this", "current", "total", "version"), 1620 to arrayOf("machine"), 1621 to arrayOf("bot"), 1622 to arrayOf("bot"), 1623 to arrayOf("bot"), 1624 to arrayOf("machine", "bot"), 1625 to arrayOf("machine"), 1626 to arrayOf("bot"), 1627 to arrayOf("bot"), 1628 to arrayOf("bot"), 1629 to arrayOf("bot"), 1630 to arrayOf("bot", "at"), 1631 to arrayOf("bot", "at"), 1637 to arrayOf("bot", "home", "machine"), 1641 to arrayOf("machine"), 1642 to arrayOf("plan", "cpu", "memory", "hourly", "monthly"), 1645 to arrayOf("machine"), 1646 to arrayOf("machine"), 1647 to arrayOf("machine"), 1648 to arrayOf("machine"), 1649 to arrayOf("machine"), 1650 to arrayOf("machine"), 1656 to arrayOf("project"), 1662 to arrayOf("tool"), 1663 to arrayOf("machine", "project", "revision"), 1664 to arrayOf("machine", "project"), 1665 to arrayOf("bot", "person", "action", "machine"), 1666 to arrayOf("bot", "action", "machine"), 1667 to arrayOf("thread", "action", "machine"), 1668 to arrayOf("bot", "person", "to"), 1669 to arrayOf("bot", "to"), 1670 to arrayOf("bot", "person", "secret", "machine"), 1671 to arrayOf("bot", "secret", "machine"), 1674 to arrayOf("until"), 1675 to arrayOf("project"), 1678 to arrayOf("until"), 1679 to arrayOf("project"), 1681 to arrayOf("until"), 1682 to arrayOf("approver"), 1683 to arrayOf("approver", "until"), 1684 to arrayOf("approver"), 1685 to arrayOf("approver"), 1688 to arrayOf("key", "first", "second"), 1689 to arrayOf("key", "count"), 1690 to arrayOf("machine"), 1747 to arrayOf("why"), 1752 to arrayOf("e"), 1758 to arrayOf("max"), 1759 to arrayOf("secs", "max", "mib"), 1768 to arrayOf("path"), 1801 to arrayOf("secs"), 1824 to arrayOf("pct", "scope"), 1832 to arrayOf("n"), 1833 to arrayOf("n"), 1834 to arrayOf("n"), 1835 to arrayOf("n"), 1863 to arrayOf("d", "h"), 1864 to arrayOf("h", "m"), 1865 to arrayOf("m"), 1866 to arrayOf("window", "pct"), 1868 to arrayOf("when"), 1873 to arrayOf("label", "e"), 1875 to arrayOf("from", "to", "total"), 1879 to arrayOf("messages", "lines", "left"), 1881 to arrayOf("pct", "view", "max"), 1882 to arrayOf("pct"), 1883 to arrayOf("done", "total"), 1885 to arrayOf("n"), 1886 to arrayOf("n"), 1887 to arrayOf("time"), 1888 to arrayOf("view", "max"), 1889 to arrayOf("view", "max"), 1891 to arrayOf("more"), 1895 to arrayOf("n"), 1904 to arrayOf("n"), 1910 to arrayOf("page"), 1921 to arrayOf("title"), 1924 to arrayOf("n"), 1951 to arrayOf("name"), 2020 to arrayOf("line"), 2021 to arrayOf("quote"), 2022 to arrayOf("n"), 2023 to arrayOf("n"), 2024 to arrayOf("n"), 2025 to arrayOf("n"), 2026 to arrayOf("n"), 2031 to arrayOf("held"), 2032 to arrayOf("machine"), 2033 to arrayOf("machine"), 2041 to arrayOf("count", "total"), 2042 to arrayOf("count"), 2043 to arrayOf("n"), 2055 to arrayOf("name"), 2057 to arrayOf("n", "c", "total"), 2058 to arrayOf("n", "c"), 2059 to arrayOf("n", "c", "total", "before"), 2060 to arrayOf("n", "c", "before"), 2072 to arrayOf("name"), 2073 to arrayOf("name"), 2083 to arrayOf("total"), 2092 to arrayOf("path"), 2095 to arrayOf("file"), 2096 to arrayOf("path", "n"), 2097 to arrayOf("why"), 2098 to arrayOf("n"), 2099 to arrayOf("name"), 2100 to arrayOf("name"), 2101 to arrayOf("name"), 2102 to arrayOf("n"), 2103 to arrayOf("shown", "n"), 2106 to arrayOf("path"), 2108 to arrayOf("n"), 2117 to arrayOf("status"), 2134 to arrayOf("name", "pct"), 2135 to arrayOf("name", "mb"), 2136 to arrayOf("name"), 2137 to arrayOf("name", "why"), 2191 to arrayOf("secs"), 2199 to arrayOf("machine"), 2202 to arrayOf("n"), 2203 to arrayOf("ref"), 2204 to arrayOf("ref", "sheet"), 2205 to arrayOf("name"), 2206 to arrayOf("name"), 2207 to arrayOf("file", "folder"), 2208 to arrayOf("name", "error"), 2209 to arrayOf("name", "status"), 2210 to arrayOf("name", "error"), 2212 to arrayOf("name"), 2215 to arrayOf("code"), 2216 to arrayOf("error"), 2219 to arrayOf("error"), 2220 to arrayOf("error"), 2224 to arrayOf("error"), 2242 to arrayOf("done", "of"), 2244 to arrayOf("why"), 2245 to arrayOf("path"), 2246 to arrayOf("error"), 2247 to arrayOf("secs"), 2248 to arrayOf("secs"), 2258 to arrayOf("current", "next"), 2259 to arrayOf("view"), 2262 to arrayOf("mode"), 2268 to arrayOf("n"), 2269 to arrayOf("n"), 2270 to arrayOf("n"), 2279 to arrayOf("code"), 2280 to arrayOf("code"), 2283 to arrayOf("state"), 2288 to arrayOf("hide", "copy", "paste"), 2289 to arrayOf("n"), 2292 to arrayOf("name"), 2293 to arrayOf("name", "folder"), 2294 to arrayOf("name"), 2295 to arrayOf("name", "percent"), 2301 to arrayOf("folder"), 2311 to arrayOf("w", "h"), 2315 to arrayOf("path"), 2318 to arrayOf("why"), 2319 to arrayOf("mb"), 2322 to arrayOf("n"), 2323 to arrayOf("delete", "undo"), 2324 to arrayOf("delete", "undo"), 2325 to arrayOf("undo"), 2346 to arrayOf("what", "secs"), 2347 to arrayOf("file", "holder"), 2354 to arrayOf("what"), 2355 to arrayOf("what"), 2356 to arrayOf("editor", "why"), 2375 to arrayOf("files"), 2385 to arrayOf("why"), 2387 to arrayOf("title"), 2388 to arrayOf("title"), 2389 to arrayOf("version"), 2390 to arrayOf("version", "size", "folder"), 2391 to arrayOf("version", "size", "folder"), 2400 to arrayOf("title"), 2406 to arrayOf("dir", "files"), 2412 to arrayOf("why"), 2414 to arrayOf("code"), 2428 to arrayOf("origin"), 2430 to arrayOf("why"), 2441 to arrayOf("dir"), 2442 to arrayOf("path"), 2443 to arrayOf("home", "other"), 2445 to arrayOf("path"), 2446 to arrayOf("code", "log"), 2447 to arrayOf("log"), 2449 to arrayOf("addr"), 2462 to arrayOf("home"), 2463 to arrayOf("addr"), 2478 to arrayOf("dir", "why"), 2479 to arrayOf("dir"), 2494 to arrayOf("phase"), 2496 to arrayOf("why"), 2497 to arrayOf("what"), 2498 to arrayOf("code"), 2504 to arrayOf("label"), 2509 to arrayOf("kind"), 2511 to arrayOf("project"), 2524 to arrayOf("what"), 2526 to arrayOf("when"), 2530 to arrayOf("n"), 2531 to arrayOf("n"), 2532 to arrayOf("n"), 2534 to arrayOf("agent"), 2535 to arrayOf("effort"), 2537 to arrayOf("n"), 2539 to arrayOf("model"), 2554 to arrayOf("word"), 2561 to arrayOf("more", "step"), 2565 to arrayOf("name"), 2569 to arrayOf("max", "skipped"), 2572 to arrayOf("name"), 2573 to arrayOf("n"), 2574 to arrayOf("name"), 2575 to arrayOf("name"), 2581 to arrayOf("n"), 2582 to arrayOf("name"), 2584 to arrayOf("price"), 2594 to arrayOf("max"), 2618 to arrayOf("name"), 2620 to arrayOf("name"), 2621 to arrayOf("name"), 2622 to arrayOf("name"), 2623 to arrayOf("text"), 2626 to arrayOf("key"), 2627 to arrayOf("key"), 2628 to arrayOf("pct"), 2629 to arrayOf("when"), 2640 to arrayOf("n", "upstream"), 2651 to arrayOf("mb"), 2661 to arrayOf("path"), 2662 to arrayOf("path"), 2684 to arrayOf("id"), 2688 to arrayOf("model"), 2689 to arrayOf("platform"), 2690 to arrayOf("version"), 2693 to arrayOf("version", "from", "into"), 2694 to arrayOf("version", "from"), 2697 to arrayOf("version", "path"), 2698 to arrayOf("version", "path"), 2699 to arrayOf("version", "pin", "from"), 2700 to arrayOf("path"), 2701 to arrayOf("version", "path"), 2702 to arrayOf("version", "path", "set"), 2718 to arrayOf("turns", "input", "cread", "cwrite", "output", "cost"), 2725 to arrayOf("tool"), 2726 to arrayOf("tool"), 2727 to arrayOf("tool", "word"), 2728 to arrayOf("tool", "word"), 2729 to arrayOf("tool"), 2730 to arrayOf("tool"), 2731 to arrayOf("due"), 2732 to arrayOf("due"), 2733 to arrayOf("due"), 2734 to arrayOf("due"), 2735 to arrayOf("zone"), 2736 to arrayOf("zone"), 2737 to arrayOf("zone"), 2738 to arrayOf("zone"), 2739 to arrayOf("n"), 2740 to arrayOf("who"), 2741 to arrayOf("n", "who"), 2742 to arrayOf("harness"), 2743 to arrayOf("path"), 2744 to arrayOf("path"), 2745 to arrayOf("path"), 2748 to arrayOf("error", "line"), 2749 to arrayOf("label"), 2757 to arrayOf("who"), 2758 to arrayOf("who"), 2759 to arrayOf("label", "left", "when"), 2760 to arrayOf("left"), 2761 to arrayOf("name", "left"), 2762 to arrayOf("used"), 2763 to arrayOf("used", "limit"), 2764 to arrayOf("used", "reason"), 2765 to arrayOf("used", "limit", "reason"), 2767 to arrayOf("provider"), 2768 to arrayOf("used", "window", "pct"), 2769 to arrayOf("rate"), 2779 to arrayOf("n", "r"), 2784 to arrayOf("time", "n"), 2788 to arrayOf("n", "m"), 2790 to arrayOf("pct"), 2791 to arrayOf("cost", "n"), 2795 to arrayOf("in", "out", "cread", "cwrite"), 2796 to arrayOf("in", "out", "cread", "cwrite", "n"), 2805 to arrayOf("turns", "input", "cread", "cwrite", "output"), 2806 to arrayOf("left", "when"), 2807 to arrayOf("left", "when"), 2808 to arrayOf("left", "when"), 2809 to arrayOf("left", "when"), 2835 to arrayOf("n"), 2860 to arrayOf("when"), 2867 to arrayOf("phrase", "now"), 2878 to arrayOf("s"), 2884 to arrayOf("now"), 2885 to arrayOf("now", "nudge", "sent", "undone"), 2895 to arrayOf("e"), 2896 to arrayOf("a", "ams", "b", "bms"), 2897 to arrayOf("ms"), 2898 to arrayOf("e"), 2899 to arrayOf("t"), 2900 to arrayOf("t"), 2901 to arrayOf("t"), 2907 to arrayOf("why"), 2917 to arrayOf("apps"), 2927 to arrayOf("n"), 2928 to arrayOf("n", "k"), 2933 to arrayOf("stt", "conf"), 2934 to arrayOf("words"), 2945 to arrayOf("into"), 2948 to arrayOf("origin"), 2960 to arrayOf("url"), 2962 to arrayOf("url"), 2970 to arrayOf("i", "n"), 2971 to arrayOf("d", "n"), 2980 to arrayOf("version"), 2981 to arrayOf("version"), 2982 to arrayOf("version"), 2985 to arrayOf("path"), 2993 to arrayOf("addr"), 2997 to arrayOf("label"), 2999 to arrayOf("label"), 3000 to arrayOf("label"), 3004 to arrayOf("label"), 3009 to arrayOf("from"), 3026 to arrayOf("done", "of"), 3032 to arrayOf("n"), 3033 to arrayOf("t", "m"), 3034 to arrayOf("m"), 3035 to arrayOf("b", "m"), 3036 to arrayOf("r", "p"), 3037 to arrayOf("n"), 3038 to arrayOf("n"), 3039 to arrayOf("n"), 3040 to arrayOf("n"), 3043 to arrayOf("n"), 3045 to arrayOf("n"), 3053 to arrayOf("n"), 3059 to arrayOf("name", "gb", "path"), 3061 to arrayOf("path", "why"), 3063 to arrayOf("names"), 3065 to arrayOf("why"), 3066 to arrayOf("p", "pn", "t", "tn", "e", "en"), 3067 to arrayOf("done", "total"), 3068 to arrayOf("n"), 3069 to arrayOf("what"), 3070 to arrayOf("n"), 3071 to arrayOf("n"), 3074 to arrayOf("what"), 3075 to arrayOf("n"), 3077 to arrayOf("why", "from"), 3078 to arrayOf("why"), 3084 to arrayOf("path"), 3085 to arrayOf("path", "who"), 3086 to arrayOf("path"), 3087 to arrayOf("path", "cmd"), 3088 to arrayOf("version", "path"), 3089 to arrayOf("version", "path"), 3090 to arrayOf("version", "path", "who"), 3091 to arrayOf("version", "path"), 3092 to arrayOf("version", "path", "cmd"), 3095 to arrayOf("cmd"), 3105 to arrayOf("name", "version", "path"), 3106 to arrayOf("path", "why"), 3107 to arrayOf("name"), 3109 to arrayOf("version", "cli"), 3110 to arrayOf("cli"), 3112 to arrayOf("version"), 3113 to arrayOf("version"), 3115 to arrayOf("version"), 3117 to arrayOf("version"), 3119 to arrayOf("computer"), 3120 to arrayOf("version", "cli"), 3121 to arrayOf("cli"), 3122 to arrayOf("version", "cli"), 3123 to arrayOf("cli"), 3145 to arrayOf("n"), 3150 to arrayOf("code"), 3152 to arrayOf("e"), 3165 to arrayOf("n"), 3170 to arrayOf("channel"), 3184 to arrayOf("project"), 3190 to arrayOf("n"), 3202 to arrayOf("m"), 3214 to arrayOf("m"), 3217 to arrayOf("m"), 3224 to arrayOf("pages"), 3226 to arrayOf("name"), 3229 to arrayOf("name"), 3238 to arrayOf("d", "n"), 3259 to arrayOf("n", "tools"), 3260 to arrayOf("n", "tools", "d"), 3261 to arrayOf("n", "d"), 3262 to arrayOf("n", "what"), 3263 to arrayOf("n", "d", "what"), 3267 to arrayOf("head"), 3273 to arrayOf("name", "path"), 3279 to arrayOf("page", "net", "near"), 3280 to arrayOf("page", "what"), 3281 to arrayOf("ref"), 3285 to arrayOf("page"), 3312 to arrayOf("n"), 3313 to arrayOf("n"), 3314 to arrayOf("n"), 3316 to arrayOf("hub"), 3338 to arrayOf("project"), 3340 to arrayOf("n"), 3341 to arrayOf("n"), 3342 to arrayOf("word"), 3343 to arrayOf("n"), 3361 to arrayOf("name"), 3369 to arrayOf("answer"), 3374 to arrayOf("why"), 3376 to arrayOf("hub"), 3382 to arrayOf("from", "to"), 3389 to arrayOf("project"), 3399 to arrayOf("name"), 3403 to arrayOf("n"), 3409 to arrayOf("code"), 3410 to arrayOf("hub"), 3411 to arrayOf("hub"), 3412 to arrayOf("hub"), 3426 to arrayOf("n"), 3427 to arrayOf("n"), 3443 to arrayOf("status"), 3445 to arrayOf("status"), 3474 to arrayOf("project"), 3478 to arrayOf("code"), 3480 to arrayOf("why"), 3488 to arrayOf("title"), 3494 to arrayOf("title"), 3496 to arrayOf("q"), 3497 to arrayOf("title"), 3502 to arrayOf("room"), 3506 to arrayOf("q"), 3516 to arrayOf("title"), 3521 to arrayOf("n"), 3522 to arrayOf("n"), 3527 to arrayOf("at"), 3535 to arrayOf("size"), 3537 to arrayOf("n", "total"), 3554 to arrayOf("n"), 3555 to arrayOf("what"), 3558 to arrayOf("device"), 3559 to arrayOf("device"), 3568 to arrayOf("word", "count"), 3569 to arrayOf("heard"), 3581 to arrayOf("files"), 3582 to arrayOf("files"), 3585 to arrayOf("name"), 3613 to arrayOf("n"), 3614 to arrayOf("n"), 3625 to arrayOf("n"), 3659 to arrayOf("root"), 3660 to arrayOf("path"), 3661 to arrayOf("path"), 3685 to arrayOf("name"), 3688 to arrayOf("until"), 3689 to arrayOf("error"), 3696 to arrayOf("url"), 3700 to arrayOf("name"), 3701 to arrayOf("name"), 3709 to arrayOf("code", "hub", "until"), 3710 to arrayOf("url"), 3714 to arrayOf("kinds"), 3715 to arrayOf("address"), 3717 to arrayOf("address"), 3720 to arrayOf("url"), 3721 to arrayOf("url"), 3722 to arrayOf("url"), 3723 to arrayOf("url", "via"), 3728 to arrayOf("name"), 3729 to arrayOf("url", "check", "left"), 3731 to arrayOf("check"), 3732 to arrayOf("address"), 3733 to arrayOf("name"), 3734 to arrayOf("error"), 3735 to arrayOf("url"), 3736 to arrayOf("url"), 3743 to arrayOf("code", "address", "left"), 3749 to arrayOf("name"), 3750 to arrayOf("name"), 3761 to arrayOf("address"), 3769 to arrayOf("code", "body"), 3772 to arrayOf("code", "body"), 3778 to arrayOf("window", "used"), 3779 to arrayOf("window", "used", "when"), 3780 to arrayOf("window", "used"), 3781 to arrayOf("window", "used", "when"), 3782 to arrayOf("provider"), 3794 to arrayOf("label"), 3795 to arrayOf("when"), 3797 to arrayOf("provider"), 3798 to arrayOf("provider", "title", "why"), 3818 to arrayOf("reason"), 3826 to arrayOf("code"), 3835 to arrayOf("name"), 3838 to arrayOf("version"), 3839 to arrayOf("version"), 3840 to arrayOf("version"), 3842 to arrayOf("version"), 3843 to arrayOf("version"), 3844 to arrayOf("version"), 3845 to arrayOf("version", "why"), 3846 to arrayOf("version"), 3848 to arrayOf("code"), 3864 to arrayOf("name"), 3871 to arrayOf("count"), 3872 to arrayOf("title"), 3873 to arrayOf("name"), 3876 to arrayOf("n", "holder"), 3877 to arrayOf("n", "title"), 3878 to arrayOf("title"), 3881 to arrayOf("n"), 3882 to arrayOf("n"), 3883 to arrayOf("n"), 3884 to arrayOf("n"), 3885 to arrayOf("harness", "typed", "type", "remote", "host", "wt", "branch"), 3895 to arrayOf("pid"), 3900 to arrayOf("left"), 3901 to arrayOf("left"), 3907 to arrayOf("left"), 3908 to arrayOf("left"), 3909 to arrayOf("left"), 3910 to arrayOf("left"), 3911 to arrayOf("label", "left"), 3912 to arrayOf("when"), 3913 to arrayOf("used"), 3914 to arrayOf("used", "limit"), 3936 to arrayOf("tracking"), 3940 to arrayOf("total"), 3941 to arrayOf("price"), 3942 to arrayOf("price"), 3947 to arrayOf("n"), 3948 to arrayOf("parts"), 3949 to arrayOf("note"), 3950 to arrayOf("error"), 3951 to arrayOf("error", "parts"), 3956 to arrayOf("state"), 3957 to arrayOf("name", "path"), 3958 to arrayOf("name", "path", "why"), 3960 to arrayOf("code"), 3964 to arrayOf("detail"), 3966 to arrayOf("why"), 3967 to arrayOf("parts"), 3970 to arrayOf("build", "to"), 3971 to arrayOf("build"), 3972 to arrayOf("build", "skip"), 3974 to arrayOf("why"), 3975 to arrayOf("why"), 3976 to arrayOf("build"), 3977 to arrayOf("build", "why"), 3978 to arrayOf("build"), 3979 to arrayOf("build"), 3983 to arrayOf("build"), 3984 to arrayOf("build"), 3986 to arrayOf("build"), 3993 to arrayOf("build"), 4027 to arrayOf("step"), 4028 to arrayOf("p", "pt", "t", "tt", "e", "et"), 4029 to arrayOf("done", "total"), 4030 to arrayOf("n"), 4031 to arrayOf("n"), 4032 to arrayOf("n"), 4037 to arrayOf("n"), 4040 to arrayOf("why"), 4041 to arrayOf("why", "from"), 4042 to arrayOf("error"), 4044 to arrayOf("n"), 4045 to arrayOf("n"), 4049 to arrayOf("n"), 4052 to arrayOf("name", "gb", "path"), 4053 to arrayOf("path", "why"), 4054 to arrayOf("names"), 4056 to arrayOf("why"), 4067 to arrayOf("n", "total"), 4071 to arrayOf("title"), 4073 to arrayOf("n"), 4077 to arrayOf("name"), 4078 to arrayOf("title"), 4079 to arrayOf("note"), 4081 to arrayOf("machine"), 4082 to arrayOf("machines"), 4083 to arrayOf("machine"), 4094 to arrayOf("n"), 4096 to arrayOf("n"), 4100 to arrayOf("name"), 4103 to arrayOf("name"), 4120 to arrayOf("why"), 4126 to arrayOf("project"), 4167 to arrayOf("path"), 4168 to arrayOf("path"), 4170 to arrayOf("have", "total"), 4184 to arrayOf("files", "added", "removed"), 4185 to arrayOf("added", "removed"), 4196 to arrayOf("pct"), 4198 to arrayOf("name"), 4199 to arrayOf("name"), 4200 to arrayOf("name"), 4203 to arrayOf("name"), 4204 to arrayOf("name"), 4205 to arrayOf("name"), 4208 to arrayOf("name"), 4210 to arrayOf("name"), 4213 to arrayOf("name"), 4214 to arrayOf("name"), 4215 to arrayOf("name"), 4218 to arrayOf("name"), 4219 to arrayOf("name"), 4220 to arrayOf("name"), 4222 to arrayOf("err"), 4223 to arrayOf("step"), 4225 to arrayOf("note"), 4228 to arrayOf("name"), 4229 to arrayOf("name"), 4230 to arrayOf("name"), 4231 to arrayOf("name", "error"), 4232 to arrayOf("list"), 4233 to arrayOf("list"), 4234 to arrayOf("list"), 4235 to arrayOf("name"), 4237 to arrayOf("name"), 4244 to arrayOf("name"), 4245 to arrayOf("url", "via"), 4255 to arrayOf("name"), 4256 to arrayOf("name"), 4260 to arrayOf("error"), 4261 to arrayOf("name"), 4262 to arrayOf("name"), 4263 to arrayOf("agent"), 4286 to arrayOf("name"), 4288 to arrayOf("code"), 4293 to arrayOf("name"), 4294 to arrayOf("name"), 4295 to arrayOf("name"), 4296 to arrayOf("name"), 4297 to arrayOf("agent", "agent2", "name"), 4302 to arrayOf("bot", "name"), 4303 to arrayOf("bot", "name"), 4305 to arrayOf("bot", "name"), 4312 to arrayOf("n"), 4321 to arrayOf("hub"), 4324 to arrayOf("title"), 4328 to arrayOf("project"), 4329 to arrayOf("project"), 4330 to arrayOf("n"), 4331 to arrayOf("hub"), 4333 to arrayOf("n"), 4334 to arrayOf("n"), 4335 to arrayOf("model"), 4341 to arrayOf("name"), 4360 to arrayOf("word"), 4366 to arrayOf("answer"), 4376 to arrayOf("version", "build"), 4377 to arrayOf("hub"), 4382 to arrayOf("name"), 4385 to arrayOf("when", "who", "mark"), 4389 to arrayOf("who"), 4393 to arrayOf("time"), 4394 to arrayOf("address"), 4396 to arrayOf("kind", "name"), 4411 to arrayOf("title"), 4412 to arrayOf("query"), 4415 to arrayOf("room"), 4416 to arrayOf("query"), 4418 to arrayOf("n"), 4419 to arrayOf("n"), 4420 to arrayOf("n"), 4426 to arrayOf("size"), 4430 to arrayOf("n"), 4431 to arrayOf("n"), 4432 to arrayOf("n"), 4446 to arrayOf("status"), 4448 to arrayOf("status"), 4599 to arrayOf("code"), 4601 to arrayOf("n"), 4603 to arrayOf("why"), 4615 to arrayOf("done", "of"), 4619 to arrayOf("thread"), 4622 to arrayOf("n"), 4630 to arrayOf("title"), 4631 to arrayOf("note"), 4632 to arrayOf("label"), 4633 to arrayOf("machine"), 4634 to arrayOf("machine"), 4641 to arrayOf("at", "total"), 4642 to arrayOf("at", "total"), 4646 to arrayOf("machine"), 4647 to arrayOf("machine"), 4648 to arrayOf("machines"), 4650 to arrayOf("device"), 4657 to arrayOf("price"), 4658 to arrayOf("price"), 4665 to arrayOf("home"), 4670 to arrayOf("from"), 4672 to arrayOf("note"), 4673 to arrayOf("note"), 4675 to arrayOf("v"), 4676 to arrayOf("v"), 4677 to arrayOf("v", "who"), 4679 to arrayOf("who"), 4680 to arrayOf("v"), 4682 to arrayOf("v", "cmd"), 4683 to arrayOf("cmd"), 4690 to arrayOf("v", "path"), 4691 to arrayOf("v", "note"), 4692 to arrayOf("v"), 4697 to arrayOf("tool"), 4698 to arrayOf("tool"), 4736 to arrayOf("email", "org"), 4737 to arrayOf("email"), 4746 to arrayOf("n", "w"), 4747 to arrayOf("why"), 4748 to arrayOf("state", "why"), 4762 to arrayOf("project"), 4763 to arrayOf("n"), 4774 to arrayOf("why"), 4780 to arrayOf("name"), 4792 to arrayOf("project"), 4797 to arrayOf("n"), 4805 to arrayOf("names"), 4813 to arrayOf("dest"), 4815 to arrayOf("repo"), 4816 to arrayOf("repo"), 4818 to arrayOf("url"), 4849 to arrayOf("time"), 4923 to arrayOf("group"), 4927 to arrayOf("project"), 4945 to arrayOf("n"), 4946 to arrayOf("n"), 4947 to arrayOf("n"), 4949 to arrayOf("n"), 4950 to arrayOf("n"), 4953 to arrayOf("n"), 4956 to arrayOf("n"), 4957 to arrayOf("n"), 4966 to arrayOf("n"), 4967 to arrayOf("n"), 4968 to arrayOf("n"), 4970 to arrayOf("n"), 4971 to arrayOf("n"), 4972 to arrayOf("n"), 4980 to arrayOf("n"), 4988 to arrayOf("n"), 5049 to arrayOf("provider"), 5051 to arrayOf("used", "provider"), 5058 to arrayOf("n"), 5059 to arrayOf("n"), 5060 to arrayOf("a", "b"), 5061 to arrayOf("n"), 5064 to arrayOf("model"), 5065 to arrayOf("cost"), 5069 to arrayOf("parts", "lines"), 5070 to arrayOf("n"), 5076 to arrayOf("who"), 5079 to arrayOf("n"), 5080 to arrayOf("n", "m"), 5081 to arrayOf("n"), 5110 to arrayOf("what", "project", "fab"), 5111 to arrayOf("rev", "day"), 5119 to arrayOf("n"), 5130 to arrayOf("layer"), 5131 to arrayOf("n"), 5136 to arrayOf("board"), 5148 to arrayOf("others"), 5149 to arrayOf("must", "should", "notes"), 5150 to arrayOf("id", "w"), 5160 to arrayOf("what"), 5163 to arrayOf("why"), 5164 to arrayOf("why"), 5171 to arrayOf("n"), 5187 to arrayOf("price", "n"), 5188 to arrayOf("n", "need"), 5189 to arrayOf("n"), 5190 to arrayOf("n"), 5191 to arrayOf("cost"), 5192 to arrayOf("cost"), 5212 to arrayOf("day", "n"), 5213 to arrayOf("day"), 5214 to arrayOf("cost", "n", "lines"), 5215 to arrayOf("stock", "price"), 5216 to arrayOf("lines"), 5237 to arrayOf("host"), 5248 to arrayOf("n"), 5249 to arrayOf("a", "b"), 5250 to arrayOf("n"), 5251 to arrayOf("n"), 5254 to arrayOf("day"), 5255 to arrayOf("n"), 5256 to arrayOf("n"), 5257 to arrayOf("n"), 5298 to arrayOf("turn"), 5377 to arrayOf("n"), 5378 to arrayOf("n"), 5435 to arrayOf("text"), 5438 to arrayOf("repo", "dest"), 5439 to arrayOf("repo", "dest"), 5440 to arrayOf("repo"), 5445 to arrayOf("dir"), 5446 to arrayOf("dir"), 5450 to arrayOf("editor", "job", "secs"), 5451 to arrayOf("editor", "secs"), 5452 to arrayOf("editor"), 5469 to arrayOf("time"), 5475 to arrayOf("status"), 5483 to arrayOf("time"), 5484 to arrayOf("time", "dur"), 5487 to arrayOf("answer"), 5491 to arrayOf("type"), 5492 to arrayOf("max"), 5520 to arrayOf("bytes", "tokens"), 5553 to arrayOf("what"), 5557 to arrayOf("n"), 5559 to arrayOf("n"), 5591 to arrayOf("n"), 5592 to arrayOf("done", "total"), 5600 to arrayOf("v"), 5601 to arrayOf("x", "y"), 5607 to arrayOf("machine"), 5610 to arrayOf("days"), 5611 to arrayOf("warnings"), 5617 to arrayOf("n"), 5622 to arrayOf("n"), 5624 to arrayOf("found", "total", "q"), 5627 to arrayOf("model"), 5628 to arrayOf("model", "conf"), 5647 to arrayOf("version", "mb"), 5661 to arrayOf("v", "path"), 5662 to arrayOf("v", "n", "from"), 5663 to arrayOf("v", "step"), 5664 to arrayOf("why"), 5666 to arrayOf("v", "cli"), 5667 to arrayOf("v", "cli"), 5669 to arrayOf("v"), 5674 to arrayOf("v", "n", "from", "folder"), 5675 to arrayOf("v", "from"), 5676 to arrayOf("done", "total"), 5684 to arrayOf("name"), 5686 to arrayOf("n"), 5687 to arrayOf("step"), 5689 to arrayOf("name"), 5691 to arrayOf("pct"), 5693 to arrayOf("name"), 5728 to arrayOf("limit"), 5729 to arrayOf("limit"), 5730 to arrayOf("spent"), 5731 to arrayOf("limit"), 5734 to arrayOf("q"), 5735 to arrayOf("q"), 5743 to arrayOf("limit", "window"), 5744 to arrayOf("window", "used", "reserve"), 5745 to arrayOf("window", "used", "reset", "reserve"), 5843 to arrayOf("name"), 5844 to arrayOf("name"), 5853 to arrayOf("here"), 5854 to arrayOf("here"), 5855 to arrayOf("here", "name"), 5856 to arrayOf("to"), 5857 to arrayOf("to", "step"), 5859 to arrayOf("note"), 5860 to arrayOf("name"), 5861 to arrayOf("name", "n"), 5862 to arrayOf("here"), 5865 to arrayOf("reason"), 5892 to arrayOf("here"), 5903 to arrayOf("here"), 5916 to arrayOf("n"), 5917 to arrayOf("n"), 5918 to arrayOf("n"), 5919 to arrayOf("n"), 5944 to arrayOf("name"), 5952 to arrayOf("name"), 5953 to arrayOf("name"), 5954 to arrayOf("name"), 5955 to arrayOf("name"), 5956 to arrayOf("name"), 5957 to arrayOf("name"), 5970 to arrayOf("machine", "project"), 5971 to arrayOf("tool"), 5972 to arrayOf("tool"), 5973 to arrayOf("tool", "project"), 5974 to arrayOf("thread"), 5976 to arrayOf("project"), 5980 to arrayOf("why"), 5981 to arrayOf("name", "device"), 5982 to arrayOf("name"), 6011 to arrayOf("org"), 6012 to arrayOf("org"), 6013 to arrayOf("org"), 6014 to arrayOf("org"), 6015 to arrayOf("org"), 6022 to arrayOf("org"), 6028 to arrayOf("n", "total"), 6097 to arrayOf("kind", "timeout"), 6098 to arrayOf("count"), 6099 to arrayOf("count", "in"), 6107 to arrayOf("time"), 6108 to arrayOf("status", "time"), 6128 to arrayOf("count"), 6129 to arrayOf("count"), 6130 to arrayOf("sent", "failed"), 6153 to arrayOf("code"), 6155 to arrayOf("n"), 6156 to arrayOf("n"), 6157 to arrayOf("n"), 6162 to arrayOf("n"), 6163 to arrayOf("n"), 6171 to arrayOf("what"), 6173 to arrayOf("what"), 6193 to arrayOf("provider"), 6194 to arrayOf("provider"), 6249 to arrayOf("n"), 6250 to arrayOf("name"), 6251 to arrayOf("n"), 6252 to arrayOf("n"), 6253 to arrayOf("n"), 6254 to arrayOf("path"), 6267 to arrayOf("file"), 6291 to arrayOf("label", "text"), 6292 to arrayOf("name"), 6293 to arrayOf("name"), 6294 to arrayOf("name"), 6296 to arrayOf("name", "done", "total"), 6297 to arrayOf("n", "total"), 6299 to arrayOf("name"), 6301 to arrayOf("name"), 6302 to arrayOf("name", "pct"), 6325 to arrayOf("n"), 6326 to arrayOf("name"), 6327 to arrayOf("name"), 6328 to arrayOf("n"), 6329 to arrayOf("line", "col"), 6330 to arrayOf("n", "cols"), 6361 to arrayOf("machine", "title"), 6387 to arrayOf("target"), 6388 to arrayOf("net"), 6390 to arrayOf("net"), 6519 to arrayOf("tool"), 6520 to arrayOf("n"), 6521 to arrayOf("n"), 6564 to arrayOf("count"), 6565 to arrayOf("name"), 6568 to arrayOf("names"), 6569 to arrayOf("name"), 6633 to arrayOf("hub"), 6676 to arrayOf("step", "total", "seconds"), 6733 to arrayOf("what"), 6739 to arrayOf("name"), 6767 to arrayOf("path"), 6768 to arrayOf("name"), 6790 to arrayOf("n"), 6791 to arrayOf("tokens", "cost"), 6792 to arrayOf("turns", "tokens", "cost"), 6793 to arrayOf("tokens", "cost"), 6794 to arrayOf("turns", "tokens", "cost"), 6801 to arrayOf("n"), 6805 to arrayOf("n"), 6812 to arrayOf("name"), 6814 to arrayOf("n"), 6815 to arrayOf("name"), 6830 to arrayOf("apps"), 6831 to arrayOf("n"), 6832 to arrayOf("n", "all"), 6835 to arrayOf("now", "nudge", "sent", "undone"), 6836 to arrayOf("now"), 6844 to arrayOf("when"), 6845 to arrayOf("n"), 6847 to arrayOf("found", "all", "word"), 6855 to arrayOf("name"), 6856 to arrayOf("done", "all"), 6857 to arrayOf("day")) }
+  internal val exactText: Array<String> by lazy { arrayOf(*exactText0(), *exactText1(), *exactText2(), *exactText3(), *exactText4(), *exactText5(), *exactText6(), *exactText7(), *exactText8(), *exactText9(), *exactText10(), *exactText11(), *exactText12(), *exactText13(), *exactText14(), *exactText15(), *exactText16(), *exactText17(), *exactText18(), *exactText19(), *exactText20()) }
+  internal val exactKey: IntArray by lazy { intArrayOf(0, 1, 4181, 3, 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 3489, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 4060, 60, 61, 62, 63, 3918, 66, 68, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 84, 85, 4099, 87, 88, 98, 99, 100, 3418, 4098, 4179, 104, 106, 107, 108, 110, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 156, 157, 158, 160, 162, 163, 164, 3538, 166, 167, 3540, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 3499, 184, 188, 190, 194, 195, 196, 198, 199, 200, 201, 202, 203, 207, 210, 214, 216, 217, 218, 220, 221, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 235, 236, 3305, 238, 239, 240, 241, 4059, 243, 244, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 263, 265, 266, 267, 268, 269, 270, 273, 274, 275, 276, 278, 282, 283, 284, 285, 289, 290, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 303, 304, 3510, 308, 309, 310, 311, 312, 313, 314, 316, 317, 318, 320, 322, 336, 4107, 339, 4106, 4109, 343, 4119, 345, 346, 347, 348, 357, 3487, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 4182, 374, 375, 376, 3308, 379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 3300, 3301, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 457, 458, 459, 3517, 461, 462, 463, 464, 465, 3290, 467, 468, 469, 3420, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 2062, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 553, 554, 555, 556, 557, 558, 560, 561, 562, 563, 564, 565, 566, 567, 569, 570, 571, 572, 573, 574, 575, 576, 577, 578, 579, 580, 581, 582, 596, 632, 633, 634, 3525, 3526, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 655, 656, 4172, 658, 660, 661, 663, 667, 668, 669, 670, 671, 672, 673, 674, 675, 676, 677, 678, 679, 680, 681, 682, 684, 685, 686, 687, 688, 690, 691, 693, 694, 696, 697, 698, 699, 702, 708, 728, 732, 733, 734, 735, 736, 4104, 738, 739, 740, 741, 3524, 743, 744, 745, 746, 747, 748, 749, 750, 751, 752, 753, 754, 755, 756, 757, 758, 759, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778, 779, 780, 781, 782, 783, 784, 785, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 803, 804, 805, 4087, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 2930, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 834, 835, 836, 837, 838, 839, 840, 841, 842, 843, 845, 846, 847, 849, 850, 3520, 852, 854, 855, 856, 859, 860, 861, 862, 863, 864, 865, 866, 867, 868, 869, 4097, 871, 872, 873, 874, 875, 876, 877, 878, 879, 880, 881, 882, 883, 884, 885, 886, 887, 888, 889, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899, 900, 901, 902, 903, 4174, 905, 906, 909, 910, 911, 912, 913, 914, 915, 916, 917, 918, 919, 920, 921, 922, 923, 924, 925, 926, 927, 928, 929, 930, 931, 932, 933, 934, 935, 936, 937, 938, 939, 940, 941, 942, 943, 944, 945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 960, 961, 962, 963, 964, 3490, 966, 967, 968, 969, 970, 971, 4122, 973, 3345, 3402, 976, 977, 978, 980, 981, 989, 990, 991, 993, 994, 995, 997, 998, 999, 1000, 1001, 1002, 1003, 1004, 1005, 1007, 1008, 1009, 1010, 1011, 1013, 1015, 1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 4125, 1026, 1027, 1028, 1031, 1035, 1036, 1037, 3297, 3371, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049, 1051, 1052, 1055, 1056, 1057, 1058, 1059, 1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1078, 1080, 1088, 1089, 1092, 1093, 1094, 1096, 1097, 1098, 4139, 1100, 1101, 1104, 1105, 1106, 3519, 1108, 1109, 1110, 1111, 1112, 1113, 1114, 1116, 1117, 1118, 1119, 1120, 1121, 1122, 4124, 1126, 1129, 1130, 1131, 1133, 1134, 1135, 1136, 1137, 1138, 1139, 1140, 1141, 1142, 1143, 1144, 1145, 1146, 1147, 1148, 1149, 1150, 1151, 1152, 1156, 1157, 1158, 1159, 1160, 1161, 1164, 1168, 1169, 1171, 1176, 1177, 1178, 1179, 1182, 1184, 1186, 1187, 1188, 1190, 1191, 1192, 1193, 1194, 1195, 1196, 1197, 1198, 1199, 1200, 1201, 1203, 1204, 1205, 1206, 1207, 1208, 1209, 1212, 1213, 1214, 1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222, 1223, 1225, 1227, 1228, 3299, 1230, 1231, 1232, 1233, 1234, 1235, 1236, 1237, 1238, 1239, 1240, 1241, 1242, 1245, 1246, 1249, 1250, 1251, 1252, 1253, 1255, 1258, 1259, 1260, 1261, 1262, 1263, 1265, 1266, 1267, 1268, 1269, 1270, 1271, 1272, 1274, 1275, 1276, 1277, 1278, 1279, 1280, 1282, 1283, 1284, 1285, 1286, 1293, 1294, 1295, 1296, 1299, 1301, 1302, 1303, 1304, 1306, 1310, 1311, 1313, 1314, 1315, 1316, 1320, 1321, 1323, 1324, 1325, 1327, 1328, 1329, 1330, 1331, 1332, 1333, 1334, 1335, 1340, 1343, 1344, 1345, 1346, 1349, 1352, 1353, 1362, 1363, 3837, 1367, 1368, 1369, 1370, 1371, 1372, 3904, 1379, 1381, 1386, 1391, 1392, 1393, 1394, 3375, 1396, 1397, 1398, 1399, 1400, 1401, 1402, 1403, 1404, 1405, 1406, 1407, 1408, 1409, 1410, 1411, 1412, 1413, 1414, 1415, 1416, 1417, 1418, 1419, 1420, 1421, 3302, 1426, 1427, 1428, 1429, 1430, 1431, 1432, 1433, 1434, 1435, 1436, 1437, 1438, 1439, 1440, 1441, 1442, 1443, 1444, 1445, 1446, 1447, 3419, 3915, 1450, 1452, 1453, 1454, 1455, 1456, 1457, 1458, 1459, 1460, 1461, 1462, 1463, 1464, 1465, 1466, 1467, 1468, 1469, 1470, 1471, 1472, 1473, 1474, 1475, 1476, 1477, 1478, 1479, 1480, 1481, 1482, 1483, 3917, 1487, 1488, 1489, 1491, 1492, 1493, 1494, 1495, 1496, 1497, 1498, 1499, 1500, 1501, 1502, 1503, 1504, 1507, 1508, 4062, 1510, 1511, 1512, 1513, 4074, 4080, 1516, 1517, 1518, 1519, 1520, 1522, 1523, 1524, 1525, 1526, 1527, 1528, 1529, 1530, 1531, 1538, 1540, 1541, 1583, 1586, 1587, 1588, 4207, 1592, 4166, 1597, 1598, 1599, 1600, 1601, 1602, 1603, 1604, 1605, 1634, 1636, 1640, 1643, 1652, 1653, 1654, 1655, 4145, 1658, 1659, 1660, 1661, 1673, 3962, 1686, 1687, 1691, 1692, 1694, 1697, 1698, 1699, 1700, 1701, 1702, 1703, 1704, 1705, 4190, 1707, 1708, 1709, 1710, 1711, 1712, 1713, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1734, 1735, 1736, 1737, 1738, 1739, 1740, 1741, 1742, 1743, 1744, 1745, 1746, 1748, 1749, 1750, 1751, 1753, 1754, 1755, 1756, 1757, 1760, 1761, 1762, 1763, 1764, 1765, 1766, 1767, 1769, 1770, 1771, 1772, 1773, 1774, 1775, 1776, 1777, 1778, 1779, 1780, 1781, 1782, 1783, 1784, 1785, 1786, 1787, 1788, 1789, 1790, 1791, 1792, 1793, 1794, 1795, 1796, 1797, 1798, 1799, 1800, 1802, 1803, 1804, 1805, 1806, 1807, 1808, 1809, 3378, 1811, 1812, 1813, 1814, 1815, 1816, 1817, 1818, 1819, 1820, 1821, 6206, 1823, 1825, 1826, 1827, 1828, 1829, 1830, 1831, 1836, 1837, 1838, 1839, 1840, 1841, 1842, 1843, 3791, 1845, 1846, 1847, 1848, 3792, 1850, 1851, 1852, 1853, 1854, 1855, 1856, 1857, 1858, 1859, 1860, 1861, 3311, 1867, 1869, 1870, 1871, 1872, 1874, 1876, 1880, 1884, 1890, 1892, 1893, 1894, 1896, 1897, 1898, 1899, 1900, 1901, 1903, 1905, 1906, 1907, 1908, 1909, 1911, 1912, 4086, 1914, 1915, 1916, 1917, 1918, 1919, 1920, 1922, 1923, 1925, 1926, 1927, 1928, 1929, 1930, 1931, 1932, 1933, 1934, 1935, 1936, 1937, 1938, 1939, 1940, 1941, 1942, 1943, 1944, 1945, 1946, 1947, 1948, 1949, 1950, 1953, 1954, 1955, 1956, 1957, 1958, 1959, 1960, 1961, 1962, 1963, 1964, 1965, 1966, 1967, 1968, 1969, 1970, 1971, 1972, 1973, 1974, 1975, 1976, 1977, 1978, 1979, 1980, 1981, 1982, 1983, 1984, 1985, 1986, 1987, 1988, 1989, 1990, 1991, 1992, 1993, 1994, 1995, 1996, 1997, 1998, 1999, 2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2018, 2019, 3354, 2028, 2030, 2034, 3336, 2036, 2037, 3337, 2039, 2040, 2044, 3401, 2046, 2047, 2048, 2049, 2050, 2051, 2052, 2053, 2054, 2056, 2061, 2063, 2064, 2065, 2066, 2067, 2068, 3416, 2070, 2071, 2074, 2075, 2076, 2077, 2078, 2079, 2080, 2081, 2082, 2084, 2085, 2086, 2087, 2088, 2089, 2090, 2091, 2093, 2094, 2104, 2105, 2109, 2110, 2111, 2112, 2113, 2114, 2115, 2116, 2118, 2119, 2120, 2121, 2122, 2123, 2124, 2125, 2126, 2127, 2128, 2129, 2130, 2131, 2132, 2133, 2138, 2139, 2140, 2141, 2142, 2143, 2144, 2145, 2146, 2147, 2148, 2149, 2150, 2151, 2152, 2153, 2154, 2155, 2156, 2157, 2158, 2159, 2160, 2161, 2162, 2163, 2164, 2165, 2166, 2167, 2168, 2169, 2170, 2171, 2172, 2173, 2174, 2175, 2176, 2177, 2178, 2180, 2181, 2182, 2183, 2184, 2185, 2186, 2187, 2188, 2189, 2190, 2192, 2193, 2194, 2195, 2197, 2198, 2200, 2201, 2211, 2213, 2214, 2217, 2218, 2221, 2222, 2223, 2225, 2226, 2227, 2228, 2229, 2230, 2231, 2232, 2233, 2234, 2235, 2236, 2237, 2238, 2239, 2240, 2241, 2243, 2249, 2250, 2251, 2252, 2256, 2257, 2260, 2261, 2263, 2264, 2265, 2266, 2267, 2272, 2273, 2274, 2275, 3477, 2281, 2282, 2285, 2286, 2287, 4132, 4133, 2296, 2298, 2299, 2300, 2302, 2303, 2304, 2305, 2306, 2307, 2308, 2309, 2310, 2313, 2314, 2316, 2317, 2320, 2321, 3462, 3463, 3464, 2329, 3692, 2331, 2333, 2334, 2335, 2336, 2337, 2338, 2339, 2340, 2341, 2342, 2343, 2344, 2345, 2348, 2349, 2350, 2351, 2352, 2353, 2357, 2358, 2359, 2360, 2361, 2362, 2363, 2364, 2365, 2366, 2367, 2368, 2369, 2370, 2371, 2372, 2373, 2374, 2376, 2377, 2378, 2379, 2380, 2381, 2382, 2383, 2384, 2386, 2392, 2393, 2394, 2395, 2396, 2397, 2398, 2399, 2401, 2402, 2403, 2404, 2405, 3404, 2409, 2410, 2411, 2413, 2415, 2416, 2417, 2418, 3327, 3452, 3453, 3454, 3455, 3456, 2425, 2426, 2427, 2429, 3329, 3330, 3320, 3319, 2435, 3321, 2437, 3325, 2439, 3690, 2444, 2448, 2450, 2451, 2452, 2453, 2454, 2455, 2456, 2457, 2458, 2459, 2460, 3355, 2464, 2465, 2466, 2467, 3388, 2469, 2470, 2471, 2472, 2473, 2474, 2475, 2476, 2477, 2480, 3703, 2482, 2483, 2484, 2485, 3370, 2487, 2488, 2489, 2490, 3318, 2492, 3433, 2495, 2499, 2500, 3981, 2502, 2503, 4068, 4069, 2507, 3515, 2510, 4057, 2513, 2514, 2515, 2516, 2517, 4117, 2519, 3485, 2521, 3484, 2523, 2525, 2527, 2528, 2529, 2533, 2536, 2538, 2540, 2541, 2542, 2543, 2544, 2545, 2546, 2547, 2548, 2549, 2550, 2551, 2552, 2553, 2555, 2556, 2557, 4075, 2559, 2560, 2562, 3362, 3360, 3364, 2568, 2570, 2571, 2577, 2578, 2579, 2580, 3400, 2585, 2586, 2587, 2588, 2589, 2590, 2591, 2592, 2593, 2595, 2596, 2597, 2598, 2599, 2600, 2601, 2602, 2603, 2604, 2605, 2606, 2607, 2608, 2609, 2610, 2611, 2612, 2613, 2614, 2615, 2616, 2617, 2619, 2624, 2625, 3344, 3916, 3307, 3306, 3309, 3429, 3432, 2638, 2639, 2641, 2642, 2643, 2644, 2645, 2646, 2647, 2648, 2649, 2650, 2652, 2653, 2654, 2655, 2656, 2657, 2658, 2659, 2660, 4136, 2664, 2665, 2666, 2667, 2668, 2669, 2670, 2671, 2672, 2673, 2674, 2675, 2676, 2677, 2678, 2683, 2685, 2686, 2687, 2691, 2692, 2695, 2696, 2703, 2704, 2705, 2706, 2707, 2708, 2709, 2710, 2711, 2712, 2713, 2714, 2715, 2716, 2717, 2719, 2720, 2721, 2722, 2723, 2724, 2746, 2747, 2750, 2751, 2752, 2753, 2754, 2755, 2756, 2766, 2770, 2771, 2772, 2773, 2774, 2775, 2776, 2777, 2778, 2780, 2781, 2782, 2783, 2785, 2786, 2787, 2789, 2792, 2793, 2794, 2797, 2798, 2799, 2800, 2801, 2802, 2803, 2804, 2810, 2811, 2812, 2813, 2814, 2815, 2816, 2817, 2818, 2819, 2820, 2821, 2822, 2823, 2824, 2825, 2826, 2827, 2828, 2829, 2830, 2831, 2832, 2833, 2834, 2836, 2837, 2838, 2839, 2840, 2841, 2842, 2843, 2844, 2845, 2846, 2847, 2848, 2849, 2850, 2851, 2852, 2853, 2854, 2855, 2856, 2857, 2858, 2859, 2861, 2862, 2863, 2864, 3466, 2866, 2868, 2869, 2871, 2872, 2873, 2874, 2875, 2876, 2877, 2880, 2881, 2882, 2883, 2886, 2887, 2888, 2889, 2890, 2891, 2892, 2893, 2894, 2902, 2903, 2904, 2905, 2908, 2909, 2910, 2911, 2912, 2913, 2914, 2915, 2916, 2918, 2919, 2920, 2921, 2922, 2923, 2924, 2925, 2926, 2929, 2931, 2932, 2935, 2936, 2937, 2938, 2939, 2940, 2941, 2942, 2943, 2944, 2946, 2947, 2949, 2950, 2951, 2952, 2953, 2954, 2955, 2956, 2957, 2958, 2959, 2961, 2963, 2966, 2968, 4065, 2973, 2974, 2975, 2976, 2977, 2978, 2979, 2983, 2984, 2986, 2987, 2988, 2989, 2990, 2991, 2992, 2994, 2995, 2996, 3001, 3002, 3003, 3005, 3006, 3007, 3008, 3010, 3011, 3012, 3013, 3014, 3015, 3016, 3017, 3018, 3019, 3020, 3021, 3022, 4038, 3024, 3025, 3027, 4035, 3029, 3030, 4039, 4036, 3042, 3046, 4046, 3539, 4047, 3050, 4048, 3052, 3054, 4050, 3056, 4051, 3058, 3060, 4055, 4033, 4026, 4034, 3079, 3080, 3082, 3083, 3093, 3094, 3096, 3097, 3098, 3099, 3100, 3101, 3102, 3103, 3104, 3108, 3111, 3114, 3116, 3118, 3124, 3125, 3126, 3127, 3128, 3129, 3130, 3132, 3133, 3135, 3136, 3712, 3138, 3139, 3140, 3141, 3142, 3144, 3146, 3147, 3744, 3153, 3154, 3155, 3156, 3157, 3158, 3159, 3160, 3161, 3162, 3163, 3164, 3166, 3167, 3168, 3169, 3172, 3173, 3175, 3176, 3177, 3178, 3334, 3180, 3182, 3183, 3185, 3186, 3187, 3188, 3189, 3191, 3192, 3196, 3199, 3200, 3201, 3203, 3204, 3205, 3207, 3208, 3209, 3210, 3212, 3213, 3216, 3219, 3220, 3221, 3222, 3223, 3225, 3227, 3228, 3230, 3231, 3232, 3233, 3234, 3235, 3236, 3237, 3239, 3240, 3241, 3242, 3243, 3244, 3245, 3246, 3247, 3248, 3249, 3250, 3251, 3252, 3253, 3254, 3255, 3256, 3257, 3258, 3264, 3265, 3266, 3268, 3269, 3270, 3274, 3275, 3276, 3277, 3278, 3282, 3283, 3286, 3287, 3288, 3289, 3291, 3292, 3293, 3294, 3295, 3296, 3298, 3303, 3304, 3310, 3315, 3317, 3322, 3323, 3324, 3326, 3328, 3331, 3332, 3333, 3335, 3339, 3346, 3347, 3348, 3349, 3350, 3351, 3352, 3353, 3356, 3357, 3358, 3359, 3363, 3365, 3366, 3367, 3368, 3372, 3373, 3377, 3379, 3380, 3381, 3383, 3384, 3385, 3386, 3387, 3390, 3391, 3392, 3393, 3394, 3395, 3396, 3397, 3398, 3405, 3406, 3407, 3408, 3413, 3414, 3415, 3417, 3421, 3422, 3423, 3424, 3425, 3428, 3430, 3431, 3434, 3435, 3436, 3437, 3438, 3439, 3440, 3441, 3442, 3444, 3446, 3447, 3448, 3449, 3450, 3451, 3457, 3458, 3459, 3460, 3461, 3465, 3467, 3468, 3469, 3470, 3471, 3472, 3473, 3475, 3476, 3479, 3481, 3482, 3483, 3486, 3491, 3492, 3493, 3495, 3498, 3500, 3501, 3503, 3504, 3505, 3507, 3508, 3509, 3511, 3512, 3513, 3514, 3518, 3523, 3528, 3529, 3530, 3531, 3532, 3533, 3534, 3536, 3541, 3542, 3543, 3544, 3545, 3546, 3547, 3548, 3549, 3550, 3551, 3552, 3553, 3556, 3557, 3560, 3561, 3562, 3563, 3564, 3565, 3566, 3567, 3570, 3571, 3572, 3573, 3574, 3575, 3576, 3577, 3578, 3579, 3580, 3583, 3584, 3586, 3587, 3588, 3589, 3590, 3591, 3592, 3593, 3594, 3595, 3596, 3597, 3598, 3599, 3600, 3601, 3602, 3603, 3604, 3605, 3606, 3607, 3608, 3609, 3610, 3611, 3612, 3615, 3616, 3617, 3618, 3619, 3620, 3621, 3622, 3623, 3624, 3626, 3627, 3628, 3629, 3630, 3631, 3632, 3633, 3634, 3635, 3636, 3637, 3638, 3639, 3640, 3641, 3642, 3643, 3644, 3645, 3646, 3647, 3648, 3649, 3650, 3651, 3652, 3653, 3654, 3655, 3656, 3657, 3658, 3662, 3663, 3664, 3665, 3666, 3667, 3668, 3669, 3670, 3671, 3672, 3673, 3674, 3675, 3676, 3677, 3678, 3679, 3680, 3681, 3682, 3683, 3684, 3686, 3687, 3691, 3693, 3694, 3695, 3697, 3698, 3699, 3702, 3704, 3705, 3706, 3707, 3708, 3711, 3713, 3716, 3718, 3719, 3724, 3725, 3726, 3727, 3730, 3737, 3738, 3739, 3740, 3741, 3742, 3745, 3746, 3747, 3748, 3751, 3752, 3753, 3754, 3755, 3756, 3757, 3758, 3759, 3760, 3762, 3763, 3764, 3765, 3766, 3767, 3768, 3770, 3771, 3773, 3774, 3775, 3776, 3777, 3783, 3784, 3785, 3786, 3787, 3788, 3789, 3790, 3793, 3796, 3799, 3800, 3801, 3802, 3803, 3804, 3805, 3806, 3807, 3808, 3809, 3810, 3811, 3812, 3813, 3814, 3815, 3816, 3817, 3819, 3820, 3821, 3822, 3823, 3824, 3825, 3827, 3828, 3829, 3830, 3831, 3832, 3833, 3834, 3836, 3841, 3847, 3849, 3850, 3851, 3852, 3853, 3854, 3855, 3856, 3857, 3858, 3859, 3860, 3861, 3862, 3863, 3865, 3866, 3867, 3868, 3869, 3870, 3874, 3875, 3879, 3880, 3886, 3887, 3888, 3889, 3890, 3891, 3892, 3893, 3894, 3896, 3897, 3898, 3899, 3902, 3903, 3905, 3906, 3919, 3920, 3921, 3922, 3923, 3924, 3925, 3926, 3927, 3928, 3929, 3930, 3931, 3932, 3933, 3934, 3935, 3937, 3938, 3939, 3943, 3944, 3945, 3946, 3952, 3953, 3954, 3955, 3959, 3961, 3963, 3965, 3968, 3969, 3973, 3980, 3982, 3985, 3987, 3988, 3989, 3990, 3991, 3992, 3994, 3995, 3996, 3997, 3998, 3999, 4000, 4001, 4002, 4003, 4004, 4005, 4006, 4007, 4008, 4009, 4010, 4011, 4012, 4013, 4014, 4015, 4016, 4017, 4018, 4019, 4020, 4021, 4022, 4023, 4024, 4025, 4043, 4058, 4061, 4063, 4064, 4066, 4070, 4072, 4076, 4085, 4088, 4089, 4090, 4091, 4092, 4093, 4095, 4101, 4102, 4105, 4108, 4110, 4111, 4112, 4113, 4114, 4115, 4118, 4121, 4123, 4127, 4128, 4129, 4130, 4131, 4134, 4135, 4137, 4138, 4140, 4141, 4142, 4143, 4144, 4146, 4147, 4149, 4150, 4151, 4152, 4153, 4154, 4155, 4156, 4157, 4158, 4159, 4160, 4161, 4162, 4163, 4164, 4165, 4169, 4171, 4173, 4176, 4177, 4178, 4180, 4183, 4186, 4187, 4188, 4189, 4191, 4192, 4193, 4194, 4195, 4201, 4202, 4206, 4209, 4211, 4212, 4216, 4217, 4221, 4224, 4226, 4227, 4236, 4238, 4239, 4240, 4241, 4242, 4243, 4246, 4247, 4248, 4249, 4250, 4251, 4252, 4253, 4254, 4257, 4258, 4259, 4264, 4265, 4266, 4267, 4268, 4269, 4270, 4271, 4272, 4273, 4274, 4275, 4276, 4277, 4278, 4279, 4280, 4281, 4282, 4283, 4284, 4285, 4287, 4289, 4290, 4291, 4292, 4298, 4299, 4300, 4301, 4304, 4306, 4307, 4308, 4309, 4310, 4311, 4312, 4313, 4314, 4315, 4325, 4327, 4330, 4331, 4332, 4333, 4334, 4336, 4337, 4338, 4339, 4341, 4342, 4343, 4345, 4346, 4347, 4348, 4349, 4351, 4352, 4353, 4354, 4355, 4356, 4357, 4358, 4359, 4363, 4364, 4366, 4368, 4369, 4370, 4371, 4373, 4374, 4375, 4376, 4377, 4378, 4379, 4380, 4381, 4382, 4383, 4385, 4386, 4387, 4388, 4389, 4390, 4391, 4392, 4393, 4394, 4395, 4396, 4397, 4398, 4399, 4400, 4401, 4402, 4403, 4404, 4405, 4406, 4407, 4408, 4409, 4411, 4412, 4413, 4415, 4416, 4417, 4418, 4419, 4420, 4421, 4422, 4423, 4424, 4425, 4426, 4427, 4428, 4429, 4430, 4431, 4432, 4433, 4434, 4435, 4436, 4437, 4438, 4439, 4440, 4441, 4442, 4443, 4444, 4445, 4450, 4451, 4452, 4454, 4455, 4457, 4458, 4460, 4461, 4466, 4467, 4469, 4471, 4472, 4473, 4475, 4476, 4477, 4478, 4479, 4481, 4482, 4483, 4484, 4485, 4486, 4487, 4488, 4489, 4491, 4492, 4493, 4494, 4495, 4497, 4498, 4499, 4500, 4502, 4504, 4507, 4508, 4509, 4510, 4518, 4519, 4521, 4522, 4531, 4537, 4543, 4552, 4554, 4555, 4556, 4557, 4560, 4561, 4563, 4569, 4577, 4582, 4583, 4585, 4586, 4587, 4589, 4590, 4591, 4596, 4597, 4598, 4599, 4600, 4601, 4602, 4603, 4604, 4607, 4608, 4609, 4654, 4655, 4660, 4662, 4663, 4665, 4671, 4674, 4689, 4690, 4691, 4692, 4693, 4694, 4696, 4697, 4699, 4700, 4702, 4704, 4705, 4718, 4721, 4722, 4724, 4725, 4729, 4734, 4737, 4738, 4740, 4741, 4747, 4749, 4750, 4753, 4755, 4760, 4761, 4762, 4767, 4778, 4801, 4817, 4825, 4834, 4835, 4839, 4860, 4861, 4862, 4863, 4865, 4867, 4868, 4870, 4873, 4877, 4880, 4883, 4884, 4885, 4886, 4887, 4888, 4892, 4893, 4894, 4895, 4898, 4899, 4900, 4901, 4902, 4903, 4904, 4905, 4906, 4907, 4908, 4909, 4910, 4911, 4912, 4913, 4914, 4915, 4916, 4917, 4918, 4919, 4920, 4921, 4922, 4923, 4924, 4925, 4926, 4927, 4928, 4929, 4930, 4931, 4932, 4933, 4934, 4937, 4938, 4939, 4940, 4941, 4942, 4943, 4944, 4952, 4955, 4956, 4957, 4958, 4964, 4969, 4970, 4971, 4972, 4976, 4980, 4982, 4983, 4984, 4985, 4986, 4987, 4988, 4989, 4990, 4992, 4993, 4994, 4995, 4997, 4998, 4999, 5000, 5001, 5002, 5003, 5013, 5022, 5023, 5025, 5026, 5027, 5028, 5030, 5031, 5032, 5039, 5041, 5042, 5043, 5046, 5047, 5049, 5050, 5051, 5052, 5053, 5054, 5055, 5056, 5057, 5058, 5059, 5060, 5061, 5062, 5063, 5064, 5065, 5066, 5067, 5068, 5069, 5070, 5071, 5072, 5073, 5074, 5075, 5076, 5077, 5078, 5079, 5080, 5081, 5083, 5084, 5085, 5086, 5088, 5089, 5090, 5092, 5098, 5099, 5100, 5101, 5106, 5107, 5110, 5111, 5112, 5116, 5117, 5118, 5119, 5120, 5121, 5123, 5124, 5125, 5131, 5132, 5134, 5137, 5139, 5140, 5142, 5143, 5147, 5150, 5153, 5154, 5157, 5158, 5159, 5160, 5161, 5162, 5163, 5164, 5168, 5173, 5174, 5175, 5176, 5177, 5178, 5181, 5182, 5183, 5184, 5185, 5186, 5190, 5194, 5195, 5197, 5198, 5199, 5200, 5201, 5203, 5213, 5215, 5220, 5221, 5222, 5223, 5224, 5225, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236, 5237, 5238, 5239, 5240, 5241, 5242, 5244, 5245, 5246, 5247, 5249, 5251, 5252, 5253, 5254, 5255, 5256, 5261, 5262, 5265, 5266, 5267, 5269, 5271, 5272, 5273, 5274, 5275, 5276, 5277, 5278, 5279, 5280, 5281, 5282, 5283, 5284, 5285, 5286, 5287, 5288, 5289, 5290, 5291, 5292, 5293, 5294, 5295, 5296, 5297, 5298, 5299, 5300, 5301, 5302, 5303, 5304, 5305, 5306, 5307, 5308, 5309, 5310, 5311, 5312, 5313, 5314, 5315, 5316, 5317, 5318, 5319, 5320, 5321, 5322, 5323, 5324, 5325, 5326, 5327, 5328, 5329, 5330, 5331, 5332, 5333, 5334, 5335, 5336, 5337, 5338, 5339, 5340, 5341, 5342, 5343, 5344, 5345, 5346, 5347, 5348, 5349, 5350, 5351, 5352, 5353, 5354, 5355, 5356, 5357, 5358, 5359, 5361, 5362, 5363, 5364, 5365, 5366, 5367, 5368, 5369, 5370, 5371, 5372, 5373, 5374, 5375, 5376, 5377, 5378, 5379, 5380, 5381, 5382, 5383, 5384, 5385, 5386, 5387, 5388, 5389, 5390, 5391, 5392, 5393, 5394, 5395, 5396, 5397, 5398, 5399, 5400, 5401, 5402, 5403, 5404, 5405, 5406, 5407, 5408, 5409, 5410, 5411, 5412, 5413, 5414, 5415, 5416, 5417, 5418, 5419, 5420, 5421, 5422, 5423, 5424, 5425, 5426, 5427, 5428, 5429, 5430, 5431, 5432, 5433, 5434, 5435, 5436, 5437, 5438, 5439, 5440, 5441, 5442, 5443, 5444, 5445, 5446, 5447, 5448, 5449, 5450, 5451, 5452, 5453, 5454, 5455, 5456, 5457, 5458, 5459, 5460, 5461, 5462, 5463, 5464, 5465, 5466, 5467, 5468, 5469, 5470, 5471, 5472, 5473, 5474, 5475, 5476, 5477, 5478, 5479, 5480, 5481, 5482, 5483, 5484, 5485, 5486, 5487, 5488, 5489, 5490, 5491, 5492, 5495, 5496, 5497, 5498, 5499, 5501, 5502, 5506, 5507, 5508, 5509, 5510, 5511, 5512, 5513, 5515, 5516, 5517, 5518, 5519, 5520, 5521, 5522, 5523, 5524, 5526, 5527, 5528, 5530, 5531, 5533, 5536, 5537, 5538, 5540, 5541, 5542, 5544, 5545, 5546, 5547, 5548, 5549, 5551, 5553, 5556, 5557, 5558, 5559, 5561, 5562, 5563, 5564, 5565, 5566, 5567, 5568, 5569, 5570, 5571, 5575, 5577, 5578, 5579, 5580, 5581, 5585, 5586, 5590, 5591, 5592, 5594, 5596, 5597, 5598, 5599, 5600, 5601, 5602, 5604, 5605, 5606, 5607, 5608, 5609, 5610, 5617, 5618, 5619, 5620, 5621, 5622, 5623, 5624, 5625, 5626, 5627, 5628, 5629, 5630, 5631, 5632, 5633, 5634, 5635, 5641, 5642, 5644, 5645, 5646, 5647, 5648, 5649, 5650, 5651, 5652, 5653, 5654, 5655, 5656, 5657, 5658, 5659, 5663, 5664, 5665, 5666, 5668, 5669, 5670, 5671, 5676, 5677, 5682, 5683, 5684, 5685, 5686, 5687, 5688, 5689, 5690, 5691, 5692, 5693, 5694, 5695, 5697, 5698, 5699, 5700, 5709, 5710, 5711, 5712, 5713, 5714, 5716, 5719, 5720, 5721, 5723, 5724, 5725, 5726, 5727, 5728, 5729, 5730, 5731, 5732, 5733, 5734, 5735, 5736, 5737, 5738, 5739, 5740, 5741, 5742, 5743, 5744, 5745, 5746, 5747, 5748, 5749, 5750, 5751, 5752, 5753, 5754, 5755, 5756, 5757, 5758, 5759, 5760, 5761, 5762, 5763, 5764, 5765, 5766, 5767, 5768, 5769, 5770, 5771, 5772, 5773, 5774, 5775, 5776, 5777, 5778, 5779, 5780, 5781, 5782, 5783, 5784, 5785, 5786, 5787, 5788, 5789, 5790, 5791, 5792, 5793, 5794, 5795, 5796, 5797, 5798, 5799, 5800, 5801, 5802, 5805, 5806, 5807, 5808, 5809, 5810, 5811, 5812, 5813, 5814, 5815, 5816, 5817, 5818, 5819, 5820, 5821, 5822, 5823, 5824, 5825, 5826, 5827, 5828, 5829, 5830, 5831, 5832, 5833, 5834, 5835, 5836, 5837, 5838, 5839, 5840, 5841, 5842, 5843, 5844, 5845, 5846, 5847, 5848, 5849, 5854, 5855, 5856, 5862, 5875, 5879, 5880, 5881, 5882, 5883, 5884, 5885, 5886, 5887, 5888, 5889, 5890, 5891, 5892, 5893, 5894, 5896, 5897, 5898, 5899, 5900, 5902, 5903, 5904, 5905, 5906, 5907, 5908, 5911, 5914, 5915, 5916, 5919, 5920, 5921, 5922, 5923, 5924, 5925, 5926, 5927, 5928, 5929, 5930, 5931, 5932, 5933, 5934, 5935, 5936, 5937, 5938, 5939, 5940, 5941, 5942, 5943, 5944, 5945, 5947, 5948, 5949, 5950, 5951, 5952, 5953, 5954, 5955, 5956, 5957, 5958, 5959, 5960, 5961, 5962, 5963, 5964, 5965, 5966, 5967, 5968, 5969, 5970, 5971, 5972, 5973, 5974, 5975, 5976, 5977, 5978, 5980, 5981, 5982, 5984, 5986, 5988, 5989, 5990, 5991, 5994, 5996, 5997, 5998, 5999, 6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010, 6011, 6012, 6013, 6014, 6015, 6016, 6019, 6023, 6024, 6028, 6029, 6030, 6031, 6032, 6034, 6035, 6038, 6039, 6040, 6041, 6042, 6044, 6045, 6046, 6047, 6049, 6051, 6052, 6055, 6056, 6057, 6058, 6059, 6060, 6061, 6062, 6063, 6064, 6065, 6066, 6067, 6068, 6069, 6070, 6071, 6072, 6074, 6075, 6076, 6077, 6078, 6079, 6080, 6081, 6082, 6083, 6084, 6085, 6086, 6091, 6094, 6096, 6097, 6098, 6099, 6103, 6104, 6105, 6106, 6107, 6109, 6111, 6114, 6116, 6120, 6121, 6122, 6123, 6124, 6125, 6126, 6127, 6128, 6129, 6130, 6131, 6132, 6133, 6134, 6135, 6136, 6137, 6138, 6139, 6140, 6141, 6143, 6144, 6145, 6146, 6147, 6148, 6149, 6150, 6151, 6152, 6153, 6158, 6162, 6163, 6164, 6165, 6166, 6167, 6168, 6172, 6174, 6175, 6176, 6177, 6178, 6179, 6180, 6181, 6182, 6186, 6187, 6188, 6189, 6190, 6191, 6192, 6193, 6194, 6195, 6196, 6198, 6199, 6200, 6201, 6203, 6205, 6207, 6208, 6209, 6210, 6211, 6212, 6213, 6214, 6215, 6217, 6218, 6219, 6220, 6221, 6222, 6223, 6224, 6225, 6226, 6229, 6234, 6236, 6237, 6238, 6240, 6243, 6245, 6246, 6247, 6248, 6249, 6250, 6251, 6252, 6253, 6254, 6255, 6256, 6257, 6258, 6259, 6260, 6261, 6262, 6265, 6266, 6267, 6268, 6271, 6272, 6273, 6275, 6276, 6277, 6278, 6284, 6289, 6290, 6292, 6293, 6296, 6299, 6300, 6303, 6304, 6305, 6306, 6307, 6309, 6310, 6313, 6314, 6316, 6319, 6320, 6321, 6323, 6324, 6325, 6326, 6327, 6328, 6330, 6331, 6332, 6335, 6339, 6340, 6346, 6347, 6348, 6349, 6350, 6351, 6354, 6355, 6356, 6359, 6360, 6361, 6362, 6365, 6366, 6367, 6368, 6369, 6376, 6385, 6387, 6388, 6389, 6391, 6392, 6393, 6394, 6395, 6401, 6403, 6404, 6410, 6411, 6412, 6413, 6415, 6418, 6420, 6421, 6424, 6429, 6430, 6434, 6435, 6442, 6443, 6444, 6445, 6446, 6447, 6449, 6450, 6451, 6452, 6453, 6455, 6456, 6457, 6458, 6459, 6460, 6461, 6462, 6463, 6464, 6465, 6466, 6467, 6468, 6469, 6470, 6471, 6472, 6473, 6474, 6475, 6476, 6477, 6478, 6479, 6480, 6481, 6482, 6483, 6484, 6486, 6487, 6489, 6490, 6495, 6496, 6497, 6498, 6499, 6500, 6501, 6502, 6504, 6505, 6506, 6507, 6508, 6509, 6510, 6511, 6514, 6515, 6516, 6517, 6518, 6519, 6520, 6521, 6526, 6527, 6529, 6530, 6531, 6532, 6535, 6536, 6538, 6539, 6540, 6541, 6542, 6543, 6544, 6545, 6546, 6547, 6548, 6549, 6550, 6551, 6552, 6553, 6557, 6559, 6560, 6561, 6562, 6563, 6564, 6565, 6566, 6567, 6568, 6569, 6570, 6571, 6572, 6573, 6574, 6575, 6576, 6577, 6578, 6580, 6584, 6585, 6587, 6590, 6591, 6592, 6593, 6594, 6595, 6596, 6598, 6601, 6602, 6603, 6604, 6605, 6606, 6607, 6608, 6609, 6610, 6611, 6612, 6613, 6614, 6615, 6616, 6617, 6618, 6621, 6622, 6624, 6625, 6626, 6627, 6628, 6629, 6630, 6631, 6632, 6633, 6634, 6635, 6636, 6637, 6638, 6639, 6640, 6641, 6642, 6643, 6644, 6645, 6646, 6647, 6648, 6649, 6650, 6651, 6652, 6653, 6654, 6655, 6656, 6657, 6658, 6659, 6660, 6661, 6662, 6663, 6664, 6665, 6666, 6667, 6668, 6669, 6670, 6671, 6672, 6673, 6674, 6681, 6682, 6683, 6684, 6685, 6686, 6687, 6688, 6689, 6690, 6691, 6692, 6694, 6695, 6696, 6697, 6698, 6700, 6701, 6702, 6703, 6706, 6707, 6709, 6710, 6711, 6712, 6713, 6714, 6715, 6716, 6721, 6724, 6726, 6729, 6730, 6731, 6732, 6735, 6737, 6738, 6739, 6740, 6741, 6742, 6743, 6748, 6749, 6750, 6757, 6758, 6759, 6760, 6761, 6762, 6763, 6764, 6765, 6766, 6767, 6768, 6769, 6770, 6772, 6773, 6774, 6775, 6776, 6777, 6779, 6780, 6782, 6783, 6784, 6785, 6786, 6788, 6789, 6790, 6791, 6792, 6793, 6794, 6795, 6796, 6797, 6798, 6799, 6800, 6801, 6802, 6803, 6804, 6805, 6806, 6807, 6808, 6810, 6811, 6812, 6815, 6817, 6818, 6819, 6820, 6821, 6822, 6823, 6824, 6825, 6826, 6827, 6828, 6829, 6830, 6831, 6832, 6833, 6834, 6835, 6836, 6837, 6838, 6839, 6840, 6841, 6842, 6843, 6844, 6845, 6846, 6847, 6848, 6849, 6850, 6851, 6852, 6853, 6854, 6855, 6856, 6857, 6858, 6859, 6860, 6861, 6862, 6863, 6864, 6865, 6866, 6867, 6868, 6869, 6870, 6871, 6872, 6873, 6874, 6875, 6876, 6877, 6878, 6879, 6880, 6881, 6882, 6883, 6884, 6885, 6886, 6887, 6888, 6889, 6890, 6891, 6892, 6893, 6894, 6895, 6896, 6897, 6898, 6899, 6900, 6901, 6902, 6903, 6904, 6905, 6906, 6907, 6908, 6909, 6910, 6911, 6912, 6913, 6914, 6915, 6916, 6917, 6918, 6919, 6920, 6921, 6922, 6923, 6924, 6925, 6926, 6927, 6928, 6929, 6930, 6931, 6932, 6933, 6934, 6935, 6936, 6938, 6939, 6940, 6941, 6942, 6943, 6944, 6948, 6949, 6950, 6951, 6952, 6953, 6954, 6955, 6956, 6957, 6958, 6959, 6960, 6961, 6962, 6963, 6964, 6965, 6966, 6967, 6968, 6969, 6970, 6971, 6972, 6973, 6974, 6975, 6977, 6978, 6979, 6980, 6981, 6982, 6983, 6984, 6985, 6986, 6987, 6988, 6989, 6992, 6993, 6996, 6997, 6998, 6999, 7000, 7001, 7003, 7004, 7005, 7006, 7007, 7008, 7009, 7010, 7011, 7013, 7014, 7015, 7016, 7017, 7018, 7019, 7020, 7022, 7023, 7024, 7025, 7026, 7027, 7028, 7029, 7030, 7031, 7032, 7033, 7034, 7035, 7036, 7037, 7038, 7039, 7040, 7041, 7042, 7043, 7044, 7045, 7046, 7047, 7048, 7049, 7050, 7051, 7052, 7054, 7055, 7056, 7057, 7058, 7060, 7062, 7063, 7064, 7066, 7067, 7068, 7069, 7070, 7071, 7072, 7074, 7075, 7076, 7077, 7078, 7080, 7081, 7082, 7083, 7084, 7085, 7086, 7087, 7088, 7089, 7090, 7091, 7092, 7093, 7094, 7095, 7098, 7099, 7100, 7101, 7103, 7104, 7105, 7106, 7107, 7108, 7109, 7110, 7111, 7112, 7113, 7114, 7115, 7116, 7117, 7118, 7119, 7120, 7121, 7122, 7123, 7124, 7125, 7126, 7127, 7128, 7138, 7139, 7140, 7141, 7142, 7143, 7144, 7145, 7146, 7147, 7148, 7149, 7150, 7151, 7152, 7153, 7154, 7155, 7156, 7157, 7158, 7160, 7161, 7162, 7163, 7164, 7166, 7167, 7168, 7169, 7170, 7171, 7172, 7173, 7174, 7175, 7176, 7177, 7178, 7179, 7180, 7181, 7182, 7183, 7184, 7185, 7186, 7187, 7188, 7189, 7190, 7191, 7192, 7195, 7196, 7197, 7198, 7199, 7200, 7201, 7202, 7203, 7204, 7205, 7206, 7207, 7208, 7209, 7210, 7211, 7212, 7213, 7214, 7215, 7221, 7222, 7223, 7224, 7225, 7226, 7228, 7229, 7230, 7232, 7233, 7234, 7235, 7236, 7237, 7239, 7242, 7243, 7244, 7245, 7246, 7247, 7248, 7249, 7250, 7251, 7252, 7253, 7254, 7255, 7259, 7260, 7263, 7264, 7265, 7266, 7267, 7268, 7269, 7272, 7274, 7275, 7276, 7277, 7278, 7279, 7280, 7284, 7285, 7286, 7287) }
+  internal val templates: IntArray by lazy { intArrayOf(2684, 3170, 2982, 2981, 2980, 3202, 3224, 3710, 2945, 422, 3115, 3113, 3009, 2693, 2699, 3117, 6100, 4199, 2928, 3214, 4200, 2927, 288, 2651, 3119, 6407, 3226, 3558, 1578, 4849, 2867, 1580, 4256, 6170, 6033, 4214, 6171, 1628, 2917, 4255, 2324, 6408, 2689, 4045, 2389, 3045, 6101, 1569, 2694, 6088, 4244, 6093, 3559, 1582, 1581, 6287, 1341, 4869, 1574, 4891, 4044, 1568, 1575, 2885, 3043, 2059, 7258, 4286, 1570, 1571, 6693, 1572, 1576, 4864, 3661, 4229, 2400, 2443, 2449, 5637, 1579, 286, 2390, 5572, 3722, 3743, 4204, 2347, 2662, 6073, 6156, 4205, 1577, 1613, 4041, 4245, 456, 3077, 3109, 3110, 3723, 4215, 4261, 4040, 3078, 3972, 613, 1889, 7257, 4049, 1642, 2060, 3053, 7165, 4052, 1641, 3059, 3714, 620, 621, 1573, 1627, 3095, 3410, 4027, 1834, 3112, 3971, 306, 618, 2191, 4237, 69, 715, 1614, 625, 2661, 4889, 1127, 1551, 2805, 3794, 4167, 1247, 1610, 2478, 2896, 6280, 3715, 4235, 2441, 6286, 4056, 718, 1951, 2219, 3065, 3074, 3285, 4896, 6398, 3717, 3729, 4230, 137, 598, 600, 2884, 3040, 6279, 1550, 1565, 1611, 2057, 4882, 3361, 614, 1547, 1612, 2565, 2907, 4540, 6112, 6619, 1307, 1535, 4881, 6092, 7256, 3840, 3977, 3978, 159, 1637, 2354, 2356, 2391, 3165, 5126, 2447, 2688, 2835, 6087, 3966, 215, 287, 1281, 2106, 2288, 5895, 6620, 3835, 3844, 3845, 4294, 67, 83, 219, 623, 5673, 3864, 1366, 1546, 1619, 5004, 3688, 4054, 4305, 730, 1029, 1378, 1533, 1534, 1684, 2702, 2796, 3063, 5171, 6448, 6725, 89, 1549, 1564, 2701, 2718, 3238, 4350, 7159, 4293, 628, 1832, 2209, 3152, 5560, 7261, 3736, 4218, 1622, 1752, 2375, 2569, 2898, 5612, 3731, 3798, 3848, 4231, 654, 1623, 1624, 2099, 4595, 6318, 6441, 6556, 3494, 3839, 3885, 3949, 4168, 4297, 1322, 1607, 2058, 2073, 2319, 2742, 3034, 4523, 5638, 6329, 6555, 3750, 3797, 1532, 1552, 1556, 1621, 1650, 2033, 2055, 5250, 6281, 6753, 3685, 597, 1297, 1351, 1377, 1548, 1689, 2208, 6554, 3826, 4028, 4260, 222, 1545, 1625, 1879, 3066, 3263, 6397, 6399, 3412, 3480, 3772, 261, 595, 1032, 1385, 1566, 2220, 2244, 2594, 4802, 3769, 3895, 4234, 4303, 659, 1347, 1626, 1688, 1895, 2325, 3488, 3689, 3951, 3970, 714, 1288, 1376, 1567, 1670, 1833, 1910, 2690, 2795, 2897, 4321, 4610, 4890, 5257, 6994, 3749, 3818, 3964, 653, 703, 1050, 1608, 2933, 5248, 6113, 6437, 3506, 3625, 4031, 4302, 109, 185, 610, 725, 1087, 1554, 1555, 1560, 1663, 2224, 2323, 2385, 2445, 2728, 2809, 3070, 3106, 3150, 4615, 5543, 5918, 6722, 6727, 6728, 3709, 3781, 3942, 161, 627, 705, 1337, 1338, 1350, 1544, 1562, 1620, 1629, 1671, 1835, 2083, 2442, 2446, 2539, 2727, 2960, 4326, 4857, 5573, 7271, 3443, 3535, 3582, 3660, 3877, 4032, 4042, 707, 1189, 1558, 1747, 2108, 2534, 2537, 2808, 3071, 3091, 3092, 3260, 3261, 4625, 4645, 4878, 5534, 5901, 5917, 6089, 6095, 6169, 6270, 6945, 6995, 3950, 3967, 4073, 4225, 4295, 1384, 1506, 1543, 1759, 1881, 2210, 2748, 2760, 3090, 4821, 4879, 5574, 5672, 6155, 3409, 3411, 3426, 3947, 3960, 4126, 4210, 4222, 4288, 727, 1030, 1584, 1681, 2024, 2414, 2479, 2738, 3086, 3087, 4630, 4876, 4979, 4991, 6523, 6675, 7193, 3613, 3735, 91, 93, 599, 719, 1033, 1361, 1539, 2294, 2640, 2743, 3033, 3085, 3089, 4592, 5613, 5979, 6285, 6288, 6525, 6816, 3340, 3341, 3846, 3910, 4053, 4296, 94, 1256, 1264, 1359, 1383, 1645, 1668, 1758, 2072, 2462, 2494, 2788, 2806, 3061, 4323, 4532, 4533, 4875, 5187, 5494, 5983, 6117, 3659, 3700, 3701, 3780, 3936, 302, 603, 622, 704, 1115, 1123, 1181, 1373, 1390, 1536, 1537, 1557, 1561, 1609, 1801, 2203, 2258, 2406, 2412, 2430, 2497, 2758, 2763, 2765, 2993, 3026, 3084, 3262, 3279, 3280, 4410, 4474, 4506, 4846, 4872, 5017, 6090, 6102, 6282, 6283, 6597, 3342, 3496, 3876, 3909, 4078, 4233, 4262, 212, 589, 594, 609, 721, 724, 908, 992, 1090, 1165, 1339, 1484, 1563, 1656, 1664, 1683, 1690, 1883, 2097, 2117, 2137, 2216, 2246, 2346, 2623, 2741, 2807, 3267, 4322, 4470, 4480, 4559, 4611, 4829, 5614, 5639, 5640, 5866, 6036, 6161, 6396, 6439, 6814, 7194, 3403, 3761, 3957, 3958, 4213, 4219, 4220, 92, 96, 272, 607, 652, 716, 982, 1336, 1559, 1616, 1669, 1682, 1885, 2098, 2199, 2388, 2736, 2762, 2764, 2767, 2860, 2999, 3035, 3217, 3229, 4945, 5263, 5616, 5804, 5878, 6157, 6751, 7231, 3316, 3581, 3614, 3696, 3795, 3914, 3948, 4198, 209, 280, 319, 332, 333, 1292, 1358, 1382, 1590, 1606, 1630, 1665, 1675, 2204, 2259, 2293, 2318, 2387, 2496, 2524, 2575, 2730, 2745, 2757, 3036, 3039, 3120, 3121, 4530, 5505, 5636, 5803, 5861, 6043, 6291, 6524, 6719, 7227, 3338, 3728, 3732, 3782, 3838, 3993, 4030, 4083, 6, 247, 307, 604, 608, 1053, 1226, 1291, 1360, 1365, 1649, 1886, 1887, 2095, 2212, 2215, 2292, 2295, 2428, 2463, 2511, 2729, 2737, 2962, 3068, 3107, 3184, 4505, 4527, 4528, 4588, 4845, 5864, 5876, 5877, 6054, 6438, 7218, 3779, 3901, 3908, 3913, 3975, 3983, 4208, 271, 321, 325, 334, 587, 711, 726, 1082, 1166, 1170, 1289, 1290, 1317, 1617, 1678, 1888, 2020, 2100, 2262, 2283, 2498, 2504, 2698, 2726, 2732, 2759, 2895, 2997, 4329, 4593, 4818, 4871, 4935, 4936, 4961, 5179, 5493, 5504, 5722, 5865, 6048, 6400, 6402, 6533, 6756, 6813, 6946, 7217, 3389, 3474, 3842, 3843, 3941, 3974, 4223, 65, 211, 277, 591, 612, 617, 712, 717, 986, 1081, 1173, 1375, 1646, 1666, 1667, 1891, 1921, 2021, 2026, 2041, 2096, 2322, 2355, 2554, 2572, 2581, 2725, 2779, 2791, 3088, 4856, 6440, 6599, 6787, 7241, 3369, 3721, 3907, 3976, 3984, 4029, 4232, 90, 208, 291, 323, 326, 327, 352, 601, 611, 713, 857, 907, 1172, 1175, 1257, 1451, 1553, 1631, 1648, 1679, 1685, 2101, 2279, 2289, 2731, 2740, 2784, 3067, 3105, 3259, 3273, 4344, 4465, 4565, 5264, 5268, 5909, 5910, 5913, 6017, 6269, 6534, 6677, 6680, 7216, 7240, 7283, 3343, 3374, 3427, 3497, 3555, 3568, 3569, 3734, 3883, 3884, 3956, 3979, 3986, 4037, 4228, 4263, 111, 187, 191, 192, 213, 324, 330, 331, 355, 378, 584, 586, 593, 629, 731, 853, 979, 1083, 1124, 1153, 1248, 1309, 1319, 1542, 1924, 2022, 2023, 2031, 2205, 2206, 2207, 2315, 2530, 2532, 2561, 2573, 2574, 2627, 2697, 2733, 2734, 2790, 2900, 2901, 2985, 3000, 3032, 3037, 3038, 3075, 3122, 3123, 4318, 4319, 4320, 4511, 4529, 4575, 4629, 4874, 4996, 5014, 5048, 5169, 5260, 5270, 5535, 5587, 5611, 5679, 5680, 5946, 6037, 6053, 6115, 6119, 6154, 6160, 6343, 6344, 6345, 6380, 6383, 6406, 6679, 6718, 6723, 7102, 7270, 3376, 3478, 3502, 3516, 3537, 3720, 3733, 3878, 3882, 3912, 3940, 4071, 4081, 4082, 4094, 4096, 4103, 5, 8, 82, 186, 189, 193, 260, 279, 328, 329, 351, 354, 359, 602, 624, 662, 700, 709, 858, 987, 1054, 1128, 1154, 1155, 1174, 1185, 1244, 1389, 1505, 1647, 1824, 1868, 1882, 2042, 2092, 2202, 2248, 2268, 2280, 2301, 2526, 2531, 2584, 2621, 2622, 2629, 2744, 2934, 2971, 3145, 4449, 4576, 4584, 4614, 4631, 4798, 4833, 4847, 4897, 4962, 5015, 5122, 5166, 5167, 5503, 5588, 5615, 6050, 6342, 6379, 6454, 6678, 6720, 6947, 6990, 7273, 7282, 3399, 3445, 3521, 3522, 3527, 3585, 3872, 4184, 4203, 155, 262, 264, 350, 353, 356, 583, 606, 616, 706, 710, 984, 1084, 1355, 1387, 1674, 1768, 2025, 2136, 2242, 2245, 2582, 2626, 2700, 2749, 2899, 2948, 3190, 4534, 4581, 4647, 4814, 5584, 5678, 5681, 6110, 6370, 6382, 6752, 6754, 6755, 7220, 7281, 3778, 3871, 3873, 3881, 3900, 3911, 4079, 4100, 4120, 4185, 95, 197, 204, 205, 206, 245, 246, 349, 585, 590, 605, 619, 626, 630, 631, 695, 720, 729, 985, 988, 1091, 1095, 1167, 1180, 1210, 1354, 1485, 1521, 1863, 1864, 1866, 1904, 2043, 2102, 2269, 2270, 2509, 2618, 2628, 2739, 2761, 2769, 3281, 4328, 4459, 4800, 4830, 4831, 4946, 4973, 5012, 5146, 5148, 5149, 5152, 5170, 5258, 5500, 5554, 5595, 5985, 6018, 6381, 6579, 6581, 6582, 6583, 6676, 6991, 7219, 7238) }
+  internal val argNames: Map<Int, Array<String>> by lazy { mapOf(5 to arrayOf("n"), 6 to arrayOf("n"), 7 to arrayOf("who"), 8 to arrayOf("title"), 65 to arrayOf("state"), 67 to arrayOf("listen"), 69 to arrayOf("listen"), 82 to arrayOf("version"), 83 to arrayOf("count", "plural"), 89 to arrayOf("size", "limit"), 90 to arrayOf("name"), 91 to arrayOf("dir"), 92 to arrayOf("dir"), 93 to arrayOf("name"), 94 to arrayOf("name"), 95 to arrayOf("path"), 96 to arrayOf("path"), 97 to arrayOf("name"), 109 to arrayOf("first"), 111 to arrayOf("n"), 137 to arrayOf("count", "plural"), 155 to arrayOf("tool"), 159 to arrayOf("n"), 161 to arrayOf("name"), 185 to arrayOf("pid", "cmd"), 186 to arrayOf("title", "ago"), 187 to arrayOf("name", "who", "n"), 189 to arrayOf("line"), 191 to arrayOf("n"), 192 to arrayOf("n"), 193 to arrayOf("n"), 197 to arrayOf("name"), 204 to arrayOf("when"), 205 to arrayOf("text", "when"), 206 to arrayOf("when"), 208 to arrayOf("count", "plural"), 209 to arrayOf("count", "plural"), 211 to arrayOf("took", "ago"), 212 to arrayOf("ago"), 213 to arrayOf("kind"), 215 to arrayOf("kind", "code", "why"), 219 to arrayOf("clock"), 222 to arrayOf("build"), 245 to arrayOf("step"), 246 to arrayOf("turn"), 247 to arrayOf("branch"), 260 to arrayOf("step", "total"), 261 to arrayOf("step", "total"), 262 to arrayOf("when"), 264 to arrayOf("tool"), 271 to arrayOf("count", "plural"), 272 to arrayOf("count", "total"), 277 to arrayOf("old", "new"), 279 to arrayOf("version"), 280 to arrayOf("count"), 281 to arrayOf("tag"), 286 to arrayOf("version"), 287 to arrayOf("old", "version"), 288 to arrayOf("version"), 291 to arrayOf("version"), 302 to arrayOf("project", "location"), 306 to arrayOf("account"), 307 to arrayOf("account"), 319 to arrayOf("n"), 321 to arrayOf("n"), 323 to arrayOf("minute"), 324 to arrayOf("time"), 325 to arrayOf("time"), 326 to arrayOf("clock"), 327 to arrayOf("clock", "took"), 328 to arrayOf("clock"), 329 to arrayOf("clock", "took"), 330 to arrayOf("clock"), 331 to arrayOf("clock", "took"), 332 to arrayOf("clock"), 333 to arrayOf("clock", "took"), 334 to arrayOf("clock"), 349 to arrayOf("target"), 350 to arrayOf("target"), 351 to arrayOf("target"), 352 to arrayOf("target"), 353 to arrayOf("target"), 354 to arrayOf("target"), 355 to arrayOf("target"), 356 to arrayOf("target"), 359 to arrayOf("name"), 378 to arrayOf("t"), 422 to arrayOf("minutes", "plural"), 456 to arrayOf("path"), 583 to arrayOf("count"), 584 to arrayOf("count"), 585 to arrayOf("title"), 586 to arrayOf("path"), 587 to arrayOf("path", "error"), 588 to arrayOf("first", "last", "count"), 589 to arrayOf("task", "step"), 590 to arrayOf("count"), 591 to arrayOf("path"), 592 to arrayOf("count", "plural"), 593 to arrayOf("label"), 594 to arrayOf("provider"), 595 to arrayOf("version"), 597 to arrayOf("key"), 598 to arrayOf("device"), 599 to arrayOf("kind", "device"), 600 to arrayOf("status"), 601 to arrayOf("kind", "title"), 602 to arrayOf("layer"), 603 to arrayOf("error"), 604 to arrayOf("page"), 605 to arrayOf("page", "kind", "total"), 606 to arrayOf("reason"), 607 to arrayOf("tag"), 608 to arrayOf("tag"), 609 to arrayOf("title"), 610 to arrayOf("title"), 611 to arrayOf("text", "time"), 612 to arrayOf("kind", "device"), 613 to arrayOf("device"), 614 to arrayOf("device"), 615 to arrayOf("word"), 616 to arrayOf("word", "kind", "count"), 617 to arrayOf("error"), 618 to arrayOf("count"), 619 to arrayOf("time", "relative", "rel", "zoned", "zone"), 620 to arrayOf("zone"), 621 to arrayOf("zone"), 622 to arrayOf("id", "state", "count", "age"), 623 to arrayOf("id"), 624 to arrayOf("name"), 625 to arrayOf("name"), 626 to arrayOf("clock", "count", "plural"), 627 to arrayOf("name"), 628 to arrayOf("name"), 629 to arrayOf("name"), 630 to arrayOf("count"), 631 to arrayOf("count"), 635 to arrayOf("name", "state"), 636 to arrayOf("author", "place", "state"), 637 to arrayOf("title", "state"), 652 to arrayOf("error"), 653 to arrayOf("error"), 654 to arrayOf("host"), 659 to arrayOf("email"), 662 to arrayOf("version"), 664 to arrayOf("first", "last", "count"), 665 to arrayOf("n"), 666 to arrayOf("n"), 695 to arrayOf("ref"), 700 to arrayOf("name"), 701 to arrayOf("name"), 703 to arrayOf("name"), 704 to arrayOf("name"), 705 to arrayOf("action"), 706 to arrayOf("label"), 707 to arrayOf("count", "plural"), 709 to arrayOf("path"), 710 to arrayOf("word", "kind", "count"), 711 to arrayOf("name"), 712 to arrayOf("name"), 713 to arrayOf("name"), 714 to arrayOf("name"), 715 to arrayOf("url"), 716 to arrayOf("count"), 717 to arrayOf("count"), 718 to arrayOf("device"), 719 to arrayOf("device"), 720 to arrayOf("count"), 721 to arrayOf("label"), 722 to arrayOf("label"), 723 to arrayOf("label"), 724 to arrayOf("title"), 725 to arrayOf("title"), 726 to arrayOf("state"), 727 to arrayOf("open", "kind"), 729 to arrayOf("count"), 730 to arrayOf("email"), 731 to arrayOf("email"), 853 to arrayOf("at", "count"), 857 to arrayOf("name"), 858 to arrayOf("name"), 907 to arrayOf("name"), 908 to arrayOf("name"), 979 to arrayOf("count"), 982 to arrayOf("name"), 983 to arrayOf("name", "count"), 984 to arrayOf("label", "n"), 985 to arrayOf("action"), 986 to arrayOf("count", "plural"), 987 to arrayOf("count"), 988 to arrayOf("waiting", "busy", "done"), 992 to arrayOf("count", "plural"), 1029 to arrayOf("name"), 1030 to arrayOf("name"), 1032 to arrayOf("seconds", "long"), 1033 to arrayOf("size", "triangles", "delayed", "waited", "built"), 1034 to arrayOf("size", "delayed", "waited"), 1050 to arrayOf("name"), 1053 to arrayOf("name"), 1054 to arrayOf("count"), 1081 to arrayOf("state"), 1082 to arrayOf("bytes"), 1083 to arrayOf("count"), 1084 to arrayOf("when"), 1085 to arrayOf("state", "name"), 1086 to arrayOf("name", "state"), 1087 to arrayOf("reason", "code"), 1090 to arrayOf("kind", "code"), 1091 to arrayOf("number"), 1095 to arrayOf("x", "y"), 1102 to arrayOf("state"), 1103 to arrayOf("label", "example"), 1115 to arrayOf("text"), 1123 to arrayOf("error"), 1124 to arrayOf("kind", "count"), 1127 to arrayOf("name"), 1128 to arrayOf("n"), 1153 to arrayOf("ago"), 1154 to arrayOf("name"), 1155 to arrayOf("kind", "place", "hub"), 1165 to arrayOf("label"), 1166 to arrayOf("word"), 1167 to arrayOf("count"), 1170 to arrayOf("hub"), 1172 to arrayOf("count"), 1173 to arrayOf("state"), 1174 to arrayOf("label"), 1175 to arrayOf("label"), 1180 to arrayOf("state", "text"), 1181 to arrayOf("text"), 1183 to arrayOf("question"), 1185 to arrayOf("label"), 1189 to arrayOf("title"), 1210 to arrayOf("count"), 1211 to arrayOf("name", "counts"), 1224 to arrayOf("n"), 1226 to arrayOf("mode"), 1243 to arrayOf("first", "last", "total"), 1244 to arrayOf("count"), 1247 to arrayOf("n"), 1248 to arrayOf("who", "name"), 1256 to arrayOf("name"), 1257 to arrayOf("when"), 1264 to arrayOf("why"), 1281 to arrayOf("name"), 1288 to arrayOf("kind"), 1289 to arrayOf("title"), 1290 to arrayOf("title"), 1291 to arrayOf("title"), 1292 to arrayOf("title"), 1297 to arrayOf("name"), 1307 to arrayOf("heard"), 1308 to arrayOf("out", "heard"), 1309 to arrayOf("heard"), 1317 to arrayOf("name", "mb"), 1319 to arrayOf("name"), 1322 to arrayOf("platform"), 1326 to arrayOf("heard", "out", "yes"), 1336 to arrayOf("name", "done", "total", "percent"), 1337 to arrayOf("name", "done"), 1338 to arrayOf("name"), 1339 to arrayOf("error"), 1341 to arrayOf("mb"), 1347 to arrayOf("mb"), 1350 to arrayOf("n"), 1351 to arrayOf("n"), 1354 to arrayOf("n"), 1355 to arrayOf("n"), 1356 to arrayOf("pct"), 1357 to arrayOf("px"), 1358 to arrayOf("version"), 1359 to arrayOf("tag"), 1360 to arrayOf("tag"), 1361 to arrayOf("hub"), 1365 to arrayOf("tag"), 1366 to arrayOf("tag"), 1373 to arrayOf("when"), 1375 to arrayOf("tag"), 1376 to arrayOf("tag", "when"), 1377 to arrayOf("tag"), 1378 to arrayOf("tag", "when"), 1382 to arrayOf("channel"), 1383 to arrayOf("tag"), 1384 to arrayOf("app", "hub"), 1385 to arrayOf("hub", "app"), 1387 to arrayOf("key"), 1388 to arrayOf("key"), 1389 to arrayOf("why"), 1390 to arrayOf("key", "what"), 1451 to arrayOf("n"), 1484 to arrayOf("title"), 1485 to arrayOf("note"), 1505 to arrayOf("title"), 1506 to arrayOf("more"), 1521 to arrayOf("bots"), 1532 to arrayOf("name"), 1533 to arrayOf("name", "time"), 1534 to arrayOf("name", "n"), 1535 to arrayOf("name", "time", "n"), 1536 to arrayOf("to"), 1537 to arrayOf("to", "step"), 1539 to arrayOf("note"), 1542 to arrayOf("bot", "home"), 1543 to arrayOf("bot"), 1544 to arrayOf("bot", "home"), 1545 to arrayOf("bot", "home", "time"), 1546 to arrayOf("bot", "home", "n"), 1547 to arrayOf("bot", "home", "time", "n"), 1548 to arrayOf("bot", "home"), 1549 to arrayOf("bot", "home", "time"), 1550 to arrayOf("bot", "home", "n"), 1551 to arrayOf("bot", "home", "time", "n"), 1552 to arrayOf("home", "bot"), 1553 to arrayOf("bot", "to"), 1554 to arrayOf("bot"), 1555 to arrayOf("bot", "done", "total", "pct"), 1556 to arrayOf("bot", "to"), 1557 to arrayOf("bot", "to"), 1558 to arrayOf("bot", "to"), 1559 to arrayOf("bot", "to", "done", "total", "pct"), 1560 to arrayOf("bot", "to"), 1561 to arrayOf("bot", "to", "done", "total", "pct"), 1562 to arrayOf("bot", "to"), 1563 to arrayOf("bot", "to"), 1564 to arrayOf("to", "bot", "home"), 1565 to arrayOf("bot", "to"), 1566 to arrayOf("bot", "to", "home"), 1567 to arrayOf("bot", "home"), 1568 to arrayOf("bot", "to", "home"), 1569 to arrayOf("bot", "to", "home"), 1570 to arrayOf("bot", "to", "home"), 1571 to arrayOf("bot", "to", "home"), 1572 to arrayOf("bot", "to", "home"), 1573 to arrayOf("bot", "provider", "to", "home"), 1574 to arrayOf("bot", "home"), 1575 to arrayOf("bot", "home"), 1576 to arrayOf("bot", "home"), 1577 to arrayOf("bot", "to", "home"), 1578 to arrayOf("bot", "to", "home"), 1579 to arrayOf("bot", "to", "home"), 1580 to arrayOf("bot", "to", "home"), 1581 to arrayOf("bot", "to", "home"), 1582 to arrayOf("bot", "to", "home"), 1584 to arrayOf("bot"), 1590 to arrayOf("home"), 1591 to arrayOf("home", "kind"), 1606 to arrayOf("current", "total", "version"), 1607 to arrayOf("current", "total", "version", "next"), 1608 to arrayOf("machine"), 1609 to arrayOf("machine", "version"), 1610 to arrayOf("until"), 1611 to arrayOf("until"), 1612 to arrayOf("machine"), 1613 to arrayOf("this", "min"), 1614 to arrayOf("this"), 1615 to arrayOf("machine", "version"), 1616 to arrayOf("machine", "version"), 1617 to arrayOf("machine"), 1618 to arrayOf("machine", "version"), 1619 to arrayOf("this", "current", "total", "version"), 1620 to arrayOf("machine"), 1621 to arrayOf("bot"), 1622 to arrayOf("bot"), 1623 to arrayOf("bot"), 1624 to arrayOf("machine", "bot"), 1625 to arrayOf("machine"), 1626 to arrayOf("bot"), 1627 to arrayOf("bot"), 1628 to arrayOf("bot"), 1629 to arrayOf("bot"), 1630 to arrayOf("bot", "at"), 1631 to arrayOf("bot", "at"), 1637 to arrayOf("bot", "home", "machine"), 1641 to arrayOf("machine"), 1642 to arrayOf("plan", "cpu", "memory", "hourly", "monthly"), 1645 to arrayOf("machine"), 1646 to arrayOf("machine"), 1647 to arrayOf("machine"), 1648 to arrayOf("machine"), 1649 to arrayOf("machine"), 1650 to arrayOf("machine"), 1656 to arrayOf("project"), 1662 to arrayOf("tool"), 1663 to arrayOf("machine", "project", "revision"), 1664 to arrayOf("machine", "project"), 1665 to arrayOf("bot", "person", "action", "machine"), 1666 to arrayOf("bot", "action", "machine"), 1667 to arrayOf("thread", "action", "machine"), 1668 to arrayOf("bot", "person", "to"), 1669 to arrayOf("bot", "to"), 1670 to arrayOf("bot", "person", "secret", "machine"), 1671 to arrayOf("bot", "secret", "machine"), 1674 to arrayOf("until"), 1675 to arrayOf("project"), 1678 to arrayOf("until"), 1679 to arrayOf("project"), 1681 to arrayOf("until"), 1682 to arrayOf("approver"), 1683 to arrayOf("approver", "until"), 1684 to arrayOf("approver"), 1685 to arrayOf("approver"), 1688 to arrayOf("key", "first", "second"), 1689 to arrayOf("key", "count"), 1690 to arrayOf("machine"), 1747 to arrayOf("why"), 1752 to arrayOf("e"), 1758 to arrayOf("max"), 1759 to arrayOf("secs", "max", "mib"), 1768 to arrayOf("path"), 1801 to arrayOf("secs"), 1824 to arrayOf("pct", "scope"), 1832 to arrayOf("n"), 1833 to arrayOf("n"), 1834 to arrayOf("n"), 1835 to arrayOf("n"), 1863 to arrayOf("d", "h"), 1864 to arrayOf("h", "m"), 1865 to arrayOf("m"), 1866 to arrayOf("window", "pct"), 1868 to arrayOf("when"), 1873 to arrayOf("label", "e"), 1875 to arrayOf("from", "to", "total"), 1879 to arrayOf("messages", "lines", "left"), 1881 to arrayOf("pct", "view", "max"), 1882 to arrayOf("pct"), 1883 to arrayOf("done", "total"), 1885 to arrayOf("n"), 1886 to arrayOf("n"), 1887 to arrayOf("time"), 1888 to arrayOf("view", "max"), 1889 to arrayOf("view", "max"), 1891 to arrayOf("more"), 1895 to arrayOf("n"), 1904 to arrayOf("n"), 1910 to arrayOf("page"), 1921 to arrayOf("title"), 1924 to arrayOf("n"), 1951 to arrayOf("name"), 2020 to arrayOf("line"), 2021 to arrayOf("quote"), 2022 to arrayOf("n"), 2023 to arrayOf("n"), 2024 to arrayOf("n"), 2025 to arrayOf("n"), 2026 to arrayOf("n"), 2031 to arrayOf("held"), 2032 to arrayOf("machine"), 2033 to arrayOf("machine"), 2041 to arrayOf("count", "total"), 2042 to arrayOf("count"), 2043 to arrayOf("n"), 2055 to arrayOf("name"), 2057 to arrayOf("n", "c", "total"), 2058 to arrayOf("n", "c"), 2059 to arrayOf("n", "c", "total", "before"), 2060 to arrayOf("n", "c", "before"), 2072 to arrayOf("name"), 2073 to arrayOf("name"), 2083 to arrayOf("total"), 2092 to arrayOf("path"), 2095 to arrayOf("file"), 2096 to arrayOf("path", "n"), 2097 to arrayOf("why"), 2098 to arrayOf("n"), 2099 to arrayOf("name"), 2100 to arrayOf("name"), 2101 to arrayOf("name"), 2102 to arrayOf("n"), 2103 to arrayOf("shown", "n"), 2106 to arrayOf("path"), 2108 to arrayOf("n"), 2117 to arrayOf("status"), 2134 to arrayOf("name", "pct"), 2135 to arrayOf("name", "mb"), 2136 to arrayOf("name"), 2137 to arrayOf("name", "why"), 2191 to arrayOf("secs"), 2199 to arrayOf("machine"), 2202 to arrayOf("n"), 2203 to arrayOf("ref"), 2204 to arrayOf("ref", "sheet"), 2205 to arrayOf("name"), 2206 to arrayOf("name"), 2207 to arrayOf("file", "folder"), 2208 to arrayOf("name", "error"), 2209 to arrayOf("name", "status"), 2210 to arrayOf("name", "error"), 2212 to arrayOf("name"), 2215 to arrayOf("code"), 2216 to arrayOf("error"), 2219 to arrayOf("error"), 2220 to arrayOf("error"), 2224 to arrayOf("error"), 2242 to arrayOf("done", "of"), 2244 to arrayOf("why"), 2245 to arrayOf("path"), 2246 to arrayOf("error"), 2247 to arrayOf("secs"), 2248 to arrayOf("secs"), 2258 to arrayOf("current", "next"), 2259 to arrayOf("view"), 2262 to arrayOf("mode"), 2268 to arrayOf("n"), 2269 to arrayOf("n"), 2270 to arrayOf("n"), 2279 to arrayOf("code"), 2280 to arrayOf("code"), 2283 to arrayOf("state"), 2288 to arrayOf("hide", "copy", "paste"), 2289 to arrayOf("n"), 2292 to arrayOf("name"), 2293 to arrayOf("name", "folder"), 2294 to arrayOf("name"), 2295 to arrayOf("name", "percent"), 2301 to arrayOf("folder"), 2311 to arrayOf("w", "h"), 2315 to arrayOf("path"), 2318 to arrayOf("why"), 2319 to arrayOf("mb"), 2322 to arrayOf("n"), 2323 to arrayOf("delete", "undo"), 2324 to arrayOf("delete", "undo"), 2325 to arrayOf("undo"), 2346 to arrayOf("what", "secs"), 2347 to arrayOf("file", "holder"), 2354 to arrayOf("what"), 2355 to arrayOf("what"), 2356 to arrayOf("editor", "why"), 2375 to arrayOf("files"), 2385 to arrayOf("why"), 2387 to arrayOf("title"), 2388 to arrayOf("title"), 2389 to arrayOf("version"), 2390 to arrayOf("version", "size", "folder"), 2391 to arrayOf("version", "size", "folder"), 2400 to arrayOf("title"), 2406 to arrayOf("dir", "files"), 2412 to arrayOf("why"), 2414 to arrayOf("code"), 2428 to arrayOf("origin"), 2430 to arrayOf("why"), 2441 to arrayOf("dir"), 2442 to arrayOf("path"), 2443 to arrayOf("home", "other"), 2445 to arrayOf("path"), 2446 to arrayOf("code", "log"), 2447 to arrayOf("log"), 2449 to arrayOf("addr"), 2462 to arrayOf("home"), 2463 to arrayOf("addr"), 2478 to arrayOf("dir", "why"), 2479 to arrayOf("dir"), 2494 to arrayOf("phase"), 2496 to arrayOf("why"), 2497 to arrayOf("what"), 2498 to arrayOf("code"), 2504 to arrayOf("label"), 2509 to arrayOf("kind"), 2511 to arrayOf("project"), 2524 to arrayOf("what"), 2526 to arrayOf("when"), 2530 to arrayOf("n"), 2531 to arrayOf("n"), 2532 to arrayOf("n"), 2534 to arrayOf("agent"), 2535 to arrayOf("effort"), 2537 to arrayOf("n"), 2539 to arrayOf("model"), 2554 to arrayOf("word"), 2561 to arrayOf("more", "step"), 2565 to arrayOf("name"), 2569 to arrayOf("max", "skipped"), 2572 to arrayOf("name"), 2573 to arrayOf("n"), 2574 to arrayOf("name"), 2575 to arrayOf("name"), 2581 to arrayOf("n"), 2582 to arrayOf("name"), 2584 to arrayOf("price"), 2594 to arrayOf("max"), 2618 to arrayOf("name"), 2620 to arrayOf("name"), 2621 to arrayOf("name"), 2622 to arrayOf("name"), 2623 to arrayOf("text"), 2626 to arrayOf("key"), 2627 to arrayOf("key"), 2628 to arrayOf("pct"), 2629 to arrayOf("when"), 2640 to arrayOf("n", "upstream"), 2651 to arrayOf("mb"), 2661 to arrayOf("path"), 2662 to arrayOf("path"), 2684 to arrayOf("id"), 2688 to arrayOf("model"), 2689 to arrayOf("platform"), 2690 to arrayOf("version"), 2693 to arrayOf("version", "from", "into"), 2694 to arrayOf("version", "from"), 2697 to arrayOf("version", "path"), 2698 to arrayOf("version", "path"), 2699 to arrayOf("version", "pin", "from"), 2700 to arrayOf("path"), 2701 to arrayOf("version", "path"), 2702 to arrayOf("version", "path", "set"), 2718 to arrayOf("turns", "input", "cread", "cwrite", "output", "cost"), 2725 to arrayOf("tool"), 2726 to arrayOf("tool"), 2727 to arrayOf("tool", "word"), 2728 to arrayOf("tool", "word"), 2729 to arrayOf("tool"), 2730 to arrayOf("tool"), 2731 to arrayOf("due"), 2732 to arrayOf("due"), 2733 to arrayOf("due"), 2734 to arrayOf("due"), 2735 to arrayOf("zone"), 2736 to arrayOf("zone"), 2737 to arrayOf("zone"), 2738 to arrayOf("zone"), 2739 to arrayOf("n"), 2740 to arrayOf("who"), 2741 to arrayOf("n", "who"), 2742 to arrayOf("harness"), 2743 to arrayOf("path"), 2744 to arrayOf("path"), 2745 to arrayOf("path"), 2748 to arrayOf("error", "line"), 2749 to arrayOf("label"), 2757 to arrayOf("who"), 2758 to arrayOf("who"), 2759 to arrayOf("label", "left", "when"), 2760 to arrayOf("left"), 2761 to arrayOf("name", "left"), 2762 to arrayOf("used"), 2763 to arrayOf("used", "limit"), 2764 to arrayOf("used", "reason"), 2765 to arrayOf("used", "limit", "reason"), 2767 to arrayOf("provider"), 2768 to arrayOf("used", "window", "pct"), 2769 to arrayOf("rate"), 2779 to arrayOf("n", "r"), 2784 to arrayOf("time", "n"), 2788 to arrayOf("n", "m"), 2790 to arrayOf("pct"), 2791 to arrayOf("cost", "n"), 2795 to arrayOf("in", "out", "cread", "cwrite"), 2796 to arrayOf("in", "out", "cread", "cwrite", "n"), 2805 to arrayOf("turns", "input", "cread", "cwrite", "output"), 2806 to arrayOf("left", "when"), 2807 to arrayOf("left", "when"), 2808 to arrayOf("left", "when"), 2809 to arrayOf("left", "when"), 2835 to arrayOf("n"), 2860 to arrayOf("when"), 2867 to arrayOf("phrase", "now"), 2878 to arrayOf("s"), 2884 to arrayOf("now"), 2885 to arrayOf("now", "nudge", "sent", "undone"), 2895 to arrayOf("e"), 2896 to arrayOf("a", "ams", "b", "bms"), 2897 to arrayOf("ms"), 2898 to arrayOf("e"), 2899 to arrayOf("t"), 2900 to arrayOf("t"), 2901 to arrayOf("t"), 2907 to arrayOf("why"), 2917 to arrayOf("apps"), 2927 to arrayOf("n"), 2928 to arrayOf("n", "k"), 2933 to arrayOf("stt", "conf"), 2934 to arrayOf("words"), 2945 to arrayOf("into"), 2948 to arrayOf("origin"), 2960 to arrayOf("url"), 2962 to arrayOf("url"), 2970 to arrayOf("i", "n"), 2971 to arrayOf("d", "n"), 2980 to arrayOf("version"), 2981 to arrayOf("version"), 2982 to arrayOf("version"), 2985 to arrayOf("path"), 2993 to arrayOf("addr"), 2997 to arrayOf("label"), 2999 to arrayOf("label"), 3000 to arrayOf("label"), 3004 to arrayOf("label"), 3009 to arrayOf("from"), 3026 to arrayOf("done", "of"), 3032 to arrayOf("n"), 3033 to arrayOf("t", "m"), 3034 to arrayOf("m"), 3035 to arrayOf("b", "m"), 3036 to arrayOf("r", "p"), 3037 to arrayOf("n"), 3038 to arrayOf("n"), 3039 to arrayOf("n"), 3040 to arrayOf("n"), 3043 to arrayOf("n"), 3045 to arrayOf("n"), 3053 to arrayOf("n"), 3059 to arrayOf("name", "gb", "path"), 3061 to arrayOf("path", "why"), 3063 to arrayOf("names"), 3065 to arrayOf("why"), 3066 to arrayOf("p", "pn", "t", "tn", "e", "en"), 3067 to arrayOf("done", "total"), 3068 to arrayOf("n"), 3069 to arrayOf("what"), 3070 to arrayOf("n"), 3071 to arrayOf("n"), 3074 to arrayOf("what"), 3075 to arrayOf("n"), 3077 to arrayOf("why", "from"), 3078 to arrayOf("why"), 3084 to arrayOf("path"), 3085 to arrayOf("path", "who"), 3086 to arrayOf("path"), 3087 to arrayOf("path", "cmd"), 3088 to arrayOf("version", "path"), 3089 to arrayOf("version", "path"), 3090 to arrayOf("version", "path", "who"), 3091 to arrayOf("version", "path"), 3092 to arrayOf("version", "path", "cmd"), 3095 to arrayOf("cmd"), 3105 to arrayOf("name", "version", "path"), 3106 to arrayOf("path", "why"), 3107 to arrayOf("name"), 3109 to arrayOf("version", "cli"), 3110 to arrayOf("cli"), 3112 to arrayOf("version"), 3113 to arrayOf("version"), 3115 to arrayOf("version"), 3117 to arrayOf("version"), 3119 to arrayOf("computer"), 3120 to arrayOf("version", "cli"), 3121 to arrayOf("cli"), 3122 to arrayOf("version", "cli"), 3123 to arrayOf("cli"), 3145 to arrayOf("n"), 3150 to arrayOf("code"), 3152 to arrayOf("e"), 3165 to arrayOf("n"), 3170 to arrayOf("channel"), 3184 to arrayOf("project"), 3190 to arrayOf("n"), 3202 to arrayOf("m"), 3214 to arrayOf("m"), 3217 to arrayOf("m"), 3224 to arrayOf("pages"), 3226 to arrayOf("name"), 3229 to arrayOf("name"), 3238 to arrayOf("d", "n"), 3259 to arrayOf("n", "tools"), 3260 to arrayOf("n", "tools", "d"), 3261 to arrayOf("n", "d"), 3262 to arrayOf("n", "what"), 3263 to arrayOf("n", "d", "what"), 3267 to arrayOf("head"), 3273 to arrayOf("name", "path"), 3279 to arrayOf("page", "net", "near"), 3280 to arrayOf("page", "what"), 3281 to arrayOf("ref"), 3285 to arrayOf("page"), 3312 to arrayOf("n"), 3313 to arrayOf("n"), 3314 to arrayOf("n"), 3316 to arrayOf("hub"), 3338 to arrayOf("project"), 3340 to arrayOf("n"), 3341 to arrayOf("n"), 3342 to arrayOf("word"), 3343 to arrayOf("n"), 3361 to arrayOf("name"), 3369 to arrayOf("answer"), 3374 to arrayOf("why"), 3376 to arrayOf("hub"), 3382 to arrayOf("from", "to"), 3389 to arrayOf("project"), 3399 to arrayOf("name"), 3403 to arrayOf("n"), 3409 to arrayOf("code"), 3410 to arrayOf("hub"), 3411 to arrayOf("hub"), 3412 to arrayOf("hub"), 3426 to arrayOf("n"), 3427 to arrayOf("n"), 3443 to arrayOf("status"), 3445 to arrayOf("status"), 3474 to arrayOf("project"), 3478 to arrayOf("code"), 3480 to arrayOf("why"), 3488 to arrayOf("title"), 3494 to arrayOf("title"), 3496 to arrayOf("q"), 3497 to arrayOf("title"), 3502 to arrayOf("room"), 3506 to arrayOf("q"), 3516 to arrayOf("title"), 3521 to arrayOf("n"), 3522 to arrayOf("n"), 3527 to arrayOf("at"), 3535 to arrayOf("size"), 3537 to arrayOf("n", "total"), 3554 to arrayOf("n"), 3555 to arrayOf("what"), 3558 to arrayOf("device"), 3559 to arrayOf("device"), 3568 to arrayOf("word", "count"), 3569 to arrayOf("heard"), 3581 to arrayOf("files"), 3582 to arrayOf("files"), 3585 to arrayOf("name"), 3613 to arrayOf("n"), 3614 to arrayOf("n"), 3625 to arrayOf("n"), 3659 to arrayOf("root"), 3660 to arrayOf("path"), 3661 to arrayOf("path"), 3685 to arrayOf("name"), 3688 to arrayOf("until"), 3689 to arrayOf("error"), 3696 to arrayOf("url"), 3700 to arrayOf("name"), 3701 to arrayOf("name"), 3709 to arrayOf("code", "hub", "until"), 3710 to arrayOf("url"), 3714 to arrayOf("kinds"), 3715 to arrayOf("address"), 3717 to arrayOf("address"), 3720 to arrayOf("url"), 3721 to arrayOf("url"), 3722 to arrayOf("url"), 3723 to arrayOf("url", "via"), 3728 to arrayOf("name"), 3729 to arrayOf("url", "check", "left"), 3731 to arrayOf("check"), 3732 to arrayOf("address"), 3733 to arrayOf("name"), 3734 to arrayOf("error"), 3735 to arrayOf("url"), 3736 to arrayOf("url"), 3743 to arrayOf("code", "address", "left"), 3749 to arrayOf("name"), 3750 to arrayOf("name"), 3761 to arrayOf("address"), 3769 to arrayOf("code", "body"), 3772 to arrayOf("code", "body"), 3778 to arrayOf("window", "used"), 3779 to arrayOf("window", "used", "when"), 3780 to arrayOf("window", "used"), 3781 to arrayOf("window", "used", "when"), 3782 to arrayOf("provider"), 3794 to arrayOf("label"), 3795 to arrayOf("when"), 3797 to arrayOf("provider"), 3798 to arrayOf("provider", "title", "why"), 3818 to arrayOf("reason"), 3826 to arrayOf("code"), 3835 to arrayOf("name"), 3838 to arrayOf("version"), 3839 to arrayOf("version"), 3840 to arrayOf("version"), 3842 to arrayOf("version"), 3843 to arrayOf("version"), 3844 to arrayOf("version"), 3845 to arrayOf("version", "why"), 3846 to arrayOf("version"), 3848 to arrayOf("code"), 3864 to arrayOf("name"), 3871 to arrayOf("count"), 3872 to arrayOf("title"), 3873 to arrayOf("name"), 3876 to arrayOf("n", "holder"), 3877 to arrayOf("n", "title"), 3878 to arrayOf("title"), 3881 to arrayOf("n"), 3882 to arrayOf("n"), 3883 to arrayOf("n"), 3884 to arrayOf("n"), 3885 to arrayOf("harness", "typed", "type", "remote", "host", "wt", "branch"), 3895 to arrayOf("pid"), 3900 to arrayOf("left"), 3901 to arrayOf("left"), 3907 to arrayOf("left"), 3908 to arrayOf("left"), 3909 to arrayOf("left"), 3910 to arrayOf("left"), 3911 to arrayOf("label", "left"), 3912 to arrayOf("when"), 3913 to arrayOf("used"), 3914 to arrayOf("used", "limit"), 3936 to arrayOf("tracking"), 3940 to arrayOf("total"), 3941 to arrayOf("price"), 3942 to arrayOf("price"), 3947 to arrayOf("n"), 3948 to arrayOf("parts"), 3949 to arrayOf("note"), 3950 to arrayOf("error"), 3951 to arrayOf("error", "parts"), 3956 to arrayOf("state"), 3957 to arrayOf("name", "path"), 3958 to arrayOf("name", "path", "why"), 3960 to arrayOf("code"), 3964 to arrayOf("detail"), 3966 to arrayOf("why"), 3967 to arrayOf("parts"), 3970 to arrayOf("build", "to"), 3971 to arrayOf("build"), 3972 to arrayOf("build", "skip"), 3974 to arrayOf("why"), 3975 to arrayOf("why"), 3976 to arrayOf("build"), 3977 to arrayOf("build", "why"), 3978 to arrayOf("build"), 3979 to arrayOf("build"), 3983 to arrayOf("build"), 3984 to arrayOf("build"), 3986 to arrayOf("build"), 3993 to arrayOf("build"), 4027 to arrayOf("step"), 4028 to arrayOf("p", "pt", "t", "tt", "e", "et"), 4029 to arrayOf("done", "total"), 4030 to arrayOf("n"), 4031 to arrayOf("n"), 4032 to arrayOf("n"), 4037 to arrayOf("n"), 4040 to arrayOf("why"), 4041 to arrayOf("why", "from"), 4042 to arrayOf("error"), 4044 to arrayOf("n"), 4045 to arrayOf("n"), 4049 to arrayOf("n"), 4052 to arrayOf("name", "gb", "path"), 4053 to arrayOf("path", "why"), 4054 to arrayOf("names"), 4056 to arrayOf("why"), 4067 to arrayOf("n", "total"), 4071 to arrayOf("title"), 4073 to arrayOf("n"), 4077 to arrayOf("name"), 4078 to arrayOf("title"), 4079 to arrayOf("note"), 4081 to arrayOf("machine"), 4082 to arrayOf("machines"), 4083 to arrayOf("machine"), 4094 to arrayOf("n"), 4096 to arrayOf("n"), 4100 to arrayOf("name"), 4103 to arrayOf("name"), 4120 to arrayOf("why"), 4126 to arrayOf("project"), 4167 to arrayOf("path"), 4168 to arrayOf("path"), 4170 to arrayOf("have", "total"), 4184 to arrayOf("files", "added", "removed"), 4185 to arrayOf("added", "removed"), 4196 to arrayOf("pct"), 4198 to arrayOf("name"), 4199 to arrayOf("name"), 4200 to arrayOf("name"), 4203 to arrayOf("name"), 4204 to arrayOf("name"), 4205 to arrayOf("name"), 4208 to arrayOf("name"), 4210 to arrayOf("name"), 4213 to arrayOf("name"), 4214 to arrayOf("name"), 4215 to arrayOf("name"), 4218 to arrayOf("name"), 4219 to arrayOf("name"), 4220 to arrayOf("name"), 4222 to arrayOf("err"), 4223 to arrayOf("step"), 4225 to arrayOf("note"), 4228 to arrayOf("name"), 4229 to arrayOf("name"), 4230 to arrayOf("name"), 4231 to arrayOf("name", "error"), 4232 to arrayOf("list"), 4233 to arrayOf("list"), 4234 to arrayOf("list"), 4235 to arrayOf("name"), 4237 to arrayOf("name"), 4244 to arrayOf("name"), 4245 to arrayOf("url", "via"), 4255 to arrayOf("name"), 4256 to arrayOf("name"), 4260 to arrayOf("error"), 4261 to arrayOf("name"), 4262 to arrayOf("name"), 4263 to arrayOf("agent"), 4286 to arrayOf("name"), 4288 to arrayOf("code"), 4293 to arrayOf("name"), 4294 to arrayOf("name"), 4295 to arrayOf("name"), 4296 to arrayOf("name"), 4297 to arrayOf("agent", "agent2", "name"), 4302 to arrayOf("bot", "name"), 4303 to arrayOf("bot", "name"), 4305 to arrayOf("bot", "name"), 4318 to arrayOf("n"), 4319 to arrayOf("n"), 4320 to arrayOf("n"), 4321 to arrayOf("n"), 4322 to arrayOf("title"), 4323 to arrayOf("n"), 4324 to arrayOf("title", "doing"), 4326 to arrayOf("n"), 4328 to arrayOf("title", "text"), 4329 to arrayOf("title", "text"), 4344 to arrayOf("ago"), 4350 to arrayOf("n"), 4410 to arrayOf("title"), 4449 to arrayOf("name"), 4459 to arrayOf("title"), 4465 to arrayOf("n"), 4470 to arrayOf("n"), 4474 to arrayOf("n"), 4480 to arrayOf("n"), 4505 to arrayOf("mb"), 4506 to arrayOf("names"), 4511 to arrayOf("n"), 4520 to arrayOf("hub"), 4523 to arrayOf("title"), 4527 to arrayOf("project"), 4528 to arrayOf("project"), 4529 to arrayOf("n"), 4530 to arrayOf("hub"), 4532 to arrayOf("n"), 4533 to arrayOf("n"), 4534 to arrayOf("model"), 4540 to arrayOf("name"), 4559 to arrayOf("word"), 4565 to arrayOf("answer"), 4575 to arrayOf("version", "build"), 4576 to arrayOf("hub"), 4581 to arrayOf("name"), 4584 to arrayOf("when", "who", "mark"), 4588 to arrayOf("who"), 4592 to arrayOf("time"), 4593 to arrayOf("address"), 4595 to arrayOf("kind", "name"), 4610 to arrayOf("title"), 4611 to arrayOf("query"), 4614 to arrayOf("room"), 4615 to arrayOf("query"), 4617 to arrayOf("n"), 4618 to arrayOf("n"), 4619 to arrayOf("n"), 4625 to arrayOf("size"), 4629 to arrayOf("n"), 4630 to arrayOf("n"), 4631 to arrayOf("n"), 4645 to arrayOf("status"), 4647 to arrayOf("status"), 4798 to arrayOf("code"), 4800 to arrayOf("n"), 4802 to arrayOf("why"), 4814 to arrayOf("done", "of"), 4818 to arrayOf("thread"), 4821 to arrayOf("n"), 4829 to arrayOf("title"), 4830 to arrayOf("note"), 4831 to arrayOf("label"), 4832 to arrayOf("machine"), 4833 to arrayOf("machine"), 4840 to arrayOf("at", "total"), 4841 to arrayOf("at", "total"), 4845 to arrayOf("machine"), 4846 to arrayOf("machine"), 4847 to arrayOf("machines"), 4849 to arrayOf("device"), 4856 to arrayOf("price"), 4857 to arrayOf("price"), 4864 to arrayOf("home"), 4869 to arrayOf("from"), 4871 to arrayOf("note"), 4872 to arrayOf("note"), 4874 to arrayOf("v"), 4875 to arrayOf("v"), 4876 to arrayOf("v", "who"), 4878 to arrayOf("who"), 4879 to arrayOf("v"), 4881 to arrayOf("v", "cmd"), 4882 to arrayOf("cmd"), 4889 to arrayOf("v", "path"), 4890 to arrayOf("v", "note"), 4891 to arrayOf("v"), 4896 to arrayOf("tool"), 4897 to arrayOf("tool"), 4935 to arrayOf("email", "org"), 4936 to arrayOf("email"), 4945 to arrayOf("n", "w"), 4946 to arrayOf("why"), 4947 to arrayOf("state", "why"), 4961 to arrayOf("project"), 4962 to arrayOf("n"), 4973 to arrayOf("why"), 4979 to arrayOf("name"), 4991 to arrayOf("project"), 4996 to arrayOf("n"), 5004 to arrayOf("names"), 5012 to arrayOf("dest"), 5014 to arrayOf("repo"), 5015 to arrayOf("repo"), 5017 to arrayOf("url"), 5048 to arrayOf("time"), 5122 to arrayOf("group"), 5126 to arrayOf("project"), 5144 to arrayOf("n"), 5145 to arrayOf("n"), 5146 to arrayOf("n"), 5148 to arrayOf("n"), 5149 to arrayOf("n"), 5152 to arrayOf("n"), 5155 to arrayOf("n"), 5156 to arrayOf("n"), 5165 to arrayOf("n"), 5166 to arrayOf("n"), 5167 to arrayOf("n"), 5169 to arrayOf("n"), 5170 to arrayOf("n"), 5171 to arrayOf("n"), 5179 to arrayOf("n"), 5187 to arrayOf("n"), 5248 to arrayOf("provider"), 5250 to arrayOf("used", "provider"), 5257 to arrayOf("n"), 5258 to arrayOf("n"), 5259 to arrayOf("a", "b"), 5260 to arrayOf("n"), 5263 to arrayOf("model"), 5264 to arrayOf("cost"), 5268 to arrayOf("n"), 5270 to arrayOf("file"), 5493 to arrayOf("parts", "lines"), 5494 to arrayOf("n"), 5500 to arrayOf("who"), 5503 to arrayOf("n"), 5504 to arrayOf("n", "m"), 5505 to arrayOf("n"), 5534 to arrayOf("what", "project", "fab"), 5535 to arrayOf("rev", "day"), 5543 to arrayOf("n"), 5554 to arrayOf("layer"), 5555 to arrayOf("n"), 5560 to arrayOf("board"), 5572 to arrayOf("others"), 5573 to arrayOf("must", "should", "notes"), 5574 to arrayOf("id", "w"), 5584 to arrayOf("what"), 5587 to arrayOf("why"), 5588 to arrayOf("why"), 5595 to arrayOf("n"), 5611 to arrayOf("price", "n"), 5612 to arrayOf("n", "need"), 5613 to arrayOf("n"), 5614 to arrayOf("n"), 5615 to arrayOf("cost"), 5616 to arrayOf("cost"), 5636 to arrayOf("day", "n"), 5637 to arrayOf("day"), 5638 to arrayOf("cost", "n", "lines"), 5639 to arrayOf("stock", "price"), 5640 to arrayOf("lines"), 5661 to arrayOf("host"), 5672 to arrayOf("n"), 5673 to arrayOf("a", "b"), 5674 to arrayOf("n"), 5675 to arrayOf("n"), 5678 to arrayOf("day"), 5679 to arrayOf("n"), 5680 to arrayOf("n"), 5681 to arrayOf("n"), 5722 to arrayOf("turn"), 5803 to arrayOf("n"), 5804 to arrayOf("n"), 5861 to arrayOf("text"), 5864 to arrayOf("repo", "dest"), 5865 to arrayOf("repo", "dest"), 5866 to arrayOf("repo"), 5871 to arrayOf("dir"), 5872 to arrayOf("dir"), 5876 to arrayOf("editor", "job", "secs"), 5877 to arrayOf("editor", "secs"), 5878 to arrayOf("editor"), 5895 to arrayOf("time"), 5901 to arrayOf("status"), 5909 to arrayOf("time"), 5910 to arrayOf("time", "dur"), 5913 to arrayOf("answer"), 5917 to arrayOf("type"), 5918 to arrayOf("max"), 5946 to arrayOf("bytes", "tokens"), 5979 to arrayOf("what"), 5983 to arrayOf("n"), 5985 to arrayOf("n"), 6017 to arrayOf("n"), 6018 to arrayOf("done", "total"), 6026 to arrayOf("v"), 6027 to arrayOf("x", "y"), 6033 to arrayOf("machine"), 6036 to arrayOf("days"), 6037 to arrayOf("warnings"), 6043 to arrayOf("n"), 6048 to arrayOf("n"), 6050 to arrayOf("found", "total", "q"), 6053 to arrayOf("model"), 6054 to arrayOf("model", "conf"), 6073 to arrayOf("version", "mb"), 6087 to arrayOf("v", "path"), 6088 to arrayOf("v", "n", "from"), 6089 to arrayOf("v", "step"), 6090 to arrayOf("why"), 6092 to arrayOf("v", "cli"), 6093 to arrayOf("v", "cli"), 6095 to arrayOf("v"), 6100 to arrayOf("v", "n", "from", "folder"), 6101 to arrayOf("v", "from"), 6102 to arrayOf("done", "total"), 6110 to arrayOf("name"), 6112 to arrayOf("n"), 6113 to arrayOf("step"), 6115 to arrayOf("name"), 6117 to arrayOf("pct"), 6119 to arrayOf("name"), 6154 to arrayOf("limit"), 6155 to arrayOf("limit"), 6156 to arrayOf("spent"), 6157 to arrayOf("limit"), 6160 to arrayOf("q"), 6161 to arrayOf("q"), 6169 to arrayOf("limit", "window"), 6170 to arrayOf("window", "used", "reserve"), 6171 to arrayOf("window", "used", "reset", "reserve"), 6269 to arrayOf("name"), 6270 to arrayOf("name"), 6279 to arrayOf("here"), 6280 to arrayOf("here"), 6281 to arrayOf("here", "name"), 6282 to arrayOf("to"), 6283 to arrayOf("to", "step"), 6285 to arrayOf("note"), 6286 to arrayOf("name"), 6287 to arrayOf("name", "n"), 6288 to arrayOf("here"), 6291 to arrayOf("reason"), 6318 to arrayOf("here"), 6329 to arrayOf("here"), 6342 to arrayOf("n"), 6343 to arrayOf("n"), 6344 to arrayOf("n"), 6345 to arrayOf("n"), 6370 to arrayOf("name"), 6378 to arrayOf("name"), 6379 to arrayOf("name"), 6380 to arrayOf("name"), 6381 to arrayOf("name"), 6382 to arrayOf("name"), 6383 to arrayOf("name"), 6396 to arrayOf("machine", "project"), 6397 to arrayOf("tool"), 6398 to arrayOf("tool"), 6399 to arrayOf("tool", "project"), 6400 to arrayOf("thread"), 6402 to arrayOf("project"), 6406 to arrayOf("why"), 6407 to arrayOf("name", "device"), 6408 to arrayOf("name"), 6437 to arrayOf("org"), 6438 to arrayOf("org"), 6439 to arrayOf("org"), 6440 to arrayOf("org"), 6441 to arrayOf("org"), 6448 to arrayOf("org"), 6454 to arrayOf("n", "total"), 6523 to arrayOf("kind", "timeout"), 6524 to arrayOf("count"), 6525 to arrayOf("count", "in"), 6533 to arrayOf("time"), 6534 to arrayOf("status", "time"), 6554 to arrayOf("count"), 6555 to arrayOf("count"), 6556 to arrayOf("sent", "failed"), 6579 to arrayOf("code"), 6581 to arrayOf("n"), 6582 to arrayOf("n"), 6583 to arrayOf("n"), 6588 to arrayOf("n"), 6589 to arrayOf("n"), 6597 to arrayOf("what"), 6599 to arrayOf("what"), 6619 to arrayOf("provider"), 6620 to arrayOf("provider"), 6675 to arrayOf("n"), 6676 to arrayOf("name"), 6677 to arrayOf("n"), 6678 to arrayOf("n"), 6679 to arrayOf("n"), 6680 to arrayOf("path"), 6693 to arrayOf("file"), 6717 to arrayOf("label", "text"), 6718 to arrayOf("name"), 6719 to arrayOf("name"), 6720 to arrayOf("name"), 6722 to arrayOf("name", "done", "total"), 6723 to arrayOf("n", "total"), 6725 to arrayOf("name"), 6727 to arrayOf("name"), 6728 to arrayOf("name", "pct"), 6751 to arrayOf("n"), 6752 to arrayOf("name"), 6753 to arrayOf("name"), 6754 to arrayOf("n"), 6755 to arrayOf("line", "col"), 6756 to arrayOf("n", "cols"), 6787 to arrayOf("machine", "title"), 6813 to arrayOf("target"), 6814 to arrayOf("net"), 6816 to arrayOf("net"), 6945 to arrayOf("tool"), 6946 to arrayOf("n"), 6947 to arrayOf("n"), 6990 to arrayOf("count"), 6991 to arrayOf("name"), 6994 to arrayOf("names"), 6995 to arrayOf("name"), 7059 to arrayOf("hub"), 7102 to arrayOf("step", "total", "seconds"), 7159 to arrayOf("what"), 7165 to arrayOf("name"), 7193 to arrayOf("path"), 7194 to arrayOf("name"), 7216 to arrayOf("n"), 7217 to arrayOf("tokens", "cost"), 7218 to arrayOf("turns", "tokens", "cost"), 7219 to arrayOf("tokens", "cost"), 7220 to arrayOf("turns", "tokens", "cost"), 7227 to arrayOf("n"), 7231 to arrayOf("n"), 7238 to arrayOf("name"), 7240 to arrayOf("n"), 7241 to arrayOf("name"), 7256 to arrayOf("apps"), 7257 to arrayOf("n"), 7258 to arrayOf("n", "all"), 7261 to arrayOf("now", "nudge", "sent", "undone"), 7262 to arrayOf("now"), 7270 to arrayOf("when"), 7271 to arrayOf("n"), 7273 to arrayOf("found", "all", "word"), 7281 to arrayOf("name"), 7282 to arrayOf("done", "all"), 7283 to arrayOf("day")) }
 
   val common_cancel: String get() = Tr.s(0)
   val common_delete: String get() = Tr.s(1)
@@ -36822,2554 +38915,2980 @@ object Msg {
   val android_diff_discard_what_lines: String get() = Tr.s(4309)
   val android_diff_discard_undo: String get() = Tr.s(4310)
   val android_diff_narrow: String get() = Tr.s(4311)
-  fun ios_sections_running(n: Number): String = Tr.f(4312, arrayOf<Any>(n))
-  val ios_alerts_ask: String get() = Tr.s(4313)
-  val ios_alerts_allow: String get() = Tr.s(4314)
-  val ios_alerts_later: String get() = Tr.s(4315)
-  val ios_viewerbg: String get() = Tr.s(4316)
-  val ios_viewerbg_auto: String get() = Tr.s(4317)
-  val ios_viewerbg_custom: String get() = Tr.s(4318)
-  val ios_viewerbg_color: String get() = Tr.s(4319)
-  val ios_viewerbg_note: String get() = Tr.s(4320)
-  fun ios_hub_use(hub: Any): String = Tr.f(4321, arrayOf<Any>(hub))
-  val ios_thread_loading: String get() = Tr.s(4322)
-  val ios_hub_connecting: String get() = Tr.s(4323)
-  fun ios_project_remove_ask(title: Any): String = Tr.f(4324, arrayOf<Any>(title))
-  val ios_side_room: String get() = Tr.s(4325)
-  val ios_side_bot: String get() = Tr.s(4326)
-  val ios_side_uber: String get() = Tr.s(4327)
-  fun ios_project_terms(project: Any): String = Tr.f(4328, arrayOf<Any>(project))
-  fun ios_project_newthread(project: Any): String = Tr.f(4329, arrayOf<Any>(project))
-  fun ios_lock_waiting(n: Number): String = Tr.f(4330, arrayOf<Any>(n))
-  fun ios_conn_connecting(hub: Any): String = Tr.f(4331, arrayOf<Any>(hub))
-  val ios_conn_offline: String get() = Tr.s(4332)
-  fun ios_kids_hide(n: Number): String = Tr.f(4333, arrayOf<Any>(n))
-  fun ios_kids_show(n: Number): String = Tr.f(4334, arrayOf<Any>(n))
-  fun ios_model_label(model: Any): String = Tr.f(4335, arrayOf<Any>(model))
-  val ios_model_default: String get() = Tr.s(4336)
-  val ios_start: String get() = Tr.s(4337)
-  val ios_starting: String get() = Tr.s(4338)
-  val ios_room_missing: String get() = Tr.s(4339)
-  val ios_secret_new: String get() = Tr.s(4340)
-  fun ios_secret_named(name: Any): String = Tr.f(4341, arrayOf<Any>(name))
-  val ios_secret_refused: String get() = Tr.s(4342)
-  val ios_find_gone: String get() = Tr.s(4343)
-  val ios_thread: String get() = Tr.s(4344)
-  val ios_state_working: String get() = Tr.s(4345)
-  val ios_state_inactive: String get() = Tr.s(4346)
-  val ios_state_blocked: String get() = Tr.s(4347)
-  val ios_state_stalled: String get() = Tr.s(4348)
-  val ios_state_monitoring: String get() = Tr.s(4349)
-  val ios_state_finished: String get() = Tr.s(4350)
-  val ios_state_active: String get() = Tr.s(4351)
-  val ios_composer_hint: String get() = Tr.s(4352)
-  val ios_dictate_stop: String get() = Tr.s(4353)
-  val ios_dictate: String get() = Tr.s(4354)
-  val ios_attach_pictures: String get() = Tr.s(4355)
-  val ios_attach_pictures_no: String get() = Tr.s(4356)
-  val ios_draw_no: String get() = Tr.s(4357)
-  val ios_attach_no: String get() = Tr.s(4358)
-  val ios_command_failed: String get() = Tr.s(4359)
-  fun ios_work_head(word: Any): String = Tr.f(4360, arrayOf<Any>(word))
-  val ios_fold_open: String get() = Tr.s(4361)
-  val ios_fold_shut: String get() = Tr.s(4362)
-  val ios_step_design: String get() = Tr.s(4363)
-  val ios_ask_asks: String get() = Tr.s(4364)
-  val ios_ask_asked: String get() = Tr.s(4365)
-  fun ios_ask_answered(answer: Any): String = Tr.f(4366, arrayOf<Any>(answer))
-  val ios_improve_sent: String get() = Tr.s(4367)
-  val ios_on: String get() = Tr.s(4368)
-  val ios_off: String get() = Tr.s(4369)
-  val ios_system: String get() = Tr.s(4370)
-  val ios_light: String get() = Tr.s(4371)
-  val ios_dark: String get() = Tr.s(4372)
-  val ios_conn_online: String get() = Tr.s(4373)
-  val ios_conn_connectingword: String get() = Tr.s(4374)
-  val ios_conn_offlineword: String get() = Tr.s(4375)
-  fun ios_version(version: Any, build: Any): String = Tr.f(4376, arrayOf<Any>(version, build))
-  fun ios_hub_forget_ask(hub: Any): String = Tr.f(4377, arrayOf<Any>(hub))
-  val ios_hub_this: String get() = Tr.s(4378)
-  val ios_update_stable: String get() = Tr.s(4379)
-  val ios_update_beta: String get() = Tr.s(4380)
-  val ios_order: String get() = Tr.s(4381)
-  fun ios_order_named(name: Any): String = Tr.f(4382, arrayOf<Any>(name))
-  val ios_invite_machine: String get() = Tr.s(4383)
-  val ios_invite_device: String get() = Tr.s(4384)
-  fun ios_link_used(`when`: Any, who: Any, mark: String): String = Tr.f(4385, arrayOf<Any>(`when`, who, mark))
-  val ios_link_amachine: String get() = Tr.s(4386)
-  val ios_link_adevice: String get() = Tr.s(4387)
-  val ios_link_revoked_never: String get() = Tr.s(4388)
-  fun ios_link_revoked_with(who: Any): String = Tr.f(4389, arrayOf<Any>(who))
-  val ios_link_machine_linked: String get() = Tr.s(4390)
-  val ios_link_device_paired: String get() = Tr.s(4391)
-  val ios_link_expired: String get() = Tr.s(4392)
-  fun ios_link_open(time: Any): String = Tr.f(4393, arrayOf<Any>(time))
-  fun ios_hub_address(address: Any): String = Tr.f(4394, arrayOf<Any>(address))
-  val ios_share: String get() = Tr.s(4395)
-  fun ios_link_revoke_used(kind: String, name: Any): String = Tr.f(4396, arrayOf<Any>(kind, name))
-  val ios_unnamed: String get() = Tr.s(4397)
-  val ios_link_revoke_open: String get() = Tr.s(4398)
-  val ios_devices_loadfail: String get() = Tr.s(4399)
-  val ios_invite_creating: String get() = Tr.s(4400)
-  val ios_invite_fail: String get() = Tr.s(4401)
-  val ios_invite_ready: String get() = Tr.s(4402)
-  val ios_invite_fail_conn: String get() = Tr.s(4403)
-  val ios_revoke_device_fail: String get() = Tr.s(4404)
-  val ios_revoke_link_fail: String get() = Tr.s(4405)
-  val ios_pair_repair: String get() = Tr.s(4406)
-  val ios_pair_connect_title: String get() = Tr.s(4407)
-  val ios_pair_paste: String get() = Tr.s(4408)
-  val ios_pair_paste_hint: String get() = Tr.s(4409)
-  val ios_pair_invalid: String get() = Tr.s(4410)
-  fun ios_thread_delete_ask(title: Any): String = Tr.f(4411, arrayOf<Any>(title))
-  fun ios_search_none(query: Any): String = Tr.f(4412, arrayOf<Any>(query))
-  val ios_you: String get() = Tr.s(4413)
-  val ios_agent: String get() = Tr.s(4414)
-  fun ios_room_post_to(room: Any): String = Tr.f(4415, arrayOf<Any>(room))
-  fun ios_find_none(query: Any): String = Tr.f(4416, arrayOf<Any>(query))
-  val ios_ago_now: String get() = Tr.s(4417)
-  fun ios_ago_m(n: Any): String = Tr.f(4418, arrayOf<Any>(n))
-  fun ios_ago_h(n: Any): String = Tr.f(4419, arrayOf<Any>(n))
-  fun ios_ago_d(n: Any): String = Tr.f(4420, arrayOf<Any>(n))
-  val ios_mic_off: String get() = Tr.s(4421)
-  val ios_mic_failed: String get() = Tr.s(4422)
-  val ios_link_update: String get() = Tr.s(4423)
-  val ios_link_nothere: String get() = Tr.s(4424)
-  val ios_hub_notconnected: String get() = Tr.s(4425)
-  fun ios_preview_none(size: Any): String = Tr.f(4426, arrayOf<Any>(size))
-  val ios_review_resolved: String get() = Tr.s(4427)
-  val ios_review_reopen: String get() = Tr.s(4428)
-  val ios_review_resolve: String get() = Tr.s(4429)
-  fun ios_settled_count(n: Any): String = Tr.f(4430, arrayOf<Any>(n))
-  fun ios_history_count(n: Any): String = Tr.f(4431, arrayOf<Any>(n))
-  fun ios_pad_colour(n: Any): String = Tr.f(4432, arrayOf<Any>(n))
-  val ios_pad_pen: String get() = Tr.s(4433)
-  val ios_pad_box: String get() = Tr.s(4434)
-  val ios_pad_eraser: String get() = Tr.s(4435)
-  val ios_hub_restart: String get() = Tr.s(4436)
-  val ios_hub_refused_pairing: String get() = Tr.s(4437)
-  val ios_hub_asking: String get() = Tr.s(4438)
-  val ios_hub_restart_none: String get() = Tr.s(4439)
-  val ios_hub_status_fail: String get() = Tr.s(4440)
-  val ios_hub_sent: String get() = Tr.s(4441)
-  val ios_hub_refused: String get() = Tr.s(4442)
-  val ios_hub_cannot: String get() = Tr.s(4443)
-  val ios_hub_machine_unreachable: String get() = Tr.s(4444)
-  val ios_hub_noanswer: String get() = Tr.s(4445)
-  fun ios_hub_still(status: Any): String = Tr.f(4446, arrayOf<Any>(status))
-  val ios_hub_waiting: String get() = Tr.s(4447)
-  fun ios_hub_is(status: Any): String = Tr.f(4448, arrayOf<Any>(status))
-  val ios_hub_down: String get() = Tr.s(4449)
-  val ios_hub_up_safe_degraded: String get() = Tr.s(4450)
-  val ios_hub_up_degraded: String get() = Tr.s(4451)
-  val ios_hub_up_safe: String get() = Tr.s(4452)
-  val ios_hub_up: String get() = Tr.s(4453)
-  val ios_star: String get() = Tr.s(4454)
-  val ios_pad_length_example: String get() = Tr.s(4455)
-  val ios_pair_code_field: String get() = Tr.s(4456)
-  val ios_accounts: String get() = Tr.s(4457)
-  val ios_devices_add: String get() = Tr.s(4458)
-  val ios_hub_add: String get() = Tr.s(4459)
-  val ios_accounts_addsignin: String get() = Tr.s(4460)
-  val ios_devices_intro: String get() = Tr.s(4461)
-  val ios_project_add_first: String get() = Tr.s(4462)
-  val ios_settings_alerts: String get() = Tr.s(4463)
-  val ios_settings_sound: String get() = Tr.s(4464)
-  val ios_pair_ask_note: String get() = Tr.s(4465)
-  val ios_projects_none_note: String get() = Tr.s(4466)
-  val ios_review_comment_field: String get() = Tr.s(4467)
-  val ios_project_badge: String get() = Tr.s(4468)
-  val ios_order_buy: String get() = Tr.s(4469)
-  val ios_diff_head: String get() = Tr.s(4470)
-  val ios_photo_choose: String get() = Tr.s(4471)
-  val ios_close_lower: String get() = Tr.s(4472)
-  val ios_compare_close: String get() = Tr.s(4473)
-  val ios_badge_colour: String get() = Tr.s(4474)
-  val ios_pair_code_connect: String get() = Tr.s(4475)
-  val ios_history: String get() = Tr.s(4476)
-  val ios_copied: String get() = Tr.s(4477)
-  val ios_copy_code: String get() = Tr.s(4478)
-  val ios_copy_run: String get() = Tr.s(4479)
-  val ios_term_fullscreen: String get() = Tr.s(4480)
-  val ios_delete_dots: String get() = Tr.s(4481)
-  val ios_devices: String get() = Tr.s(4482)
-  val ios_pad_hint_eraser: String get() = Tr.s(4483)
-  val ios_pad_hint_pen: String get() = Tr.s(4484)
-  val ios_pad_hint_box: String get() = Tr.s(4485)
-  val ios_pad_paper: String get() = Tr.s(4486)
-  val ios_pair_invite_incomplete: String get() = Tr.s(4487)
-  val ios_pair_enter: String get() = Tr.s(4488)
-  val ios_pair_code_needhub: String get() = Tr.s(4489)
-  val ios_devices_none: String get() = Tr.s(4490)
-  val ios_invite_expired: String get() = Tr.s(4491)
-  val ios_invite_expires: String get() = Tr.s(4492)
-  val ios_project_folder: String get() = Tr.s(4493)
-  val ios_quiet_from: String get() = Tr.s(4494)
-  val ios_term_gone: String get() = Tr.s(4495)
-  val ios_hub: String get() = Tr.s(4496)
-  val ios_hub_address_field: String get() = Tr.s(4497)
-  val ios_badge_icon: String get() = Tr.s(4498)
-  val ios_improvements: String get() = Tr.s(4499)
-  val ios_quiet_note: String get() = Tr.s(4500)
-  val ios_term_end: String get() = Tr.s(4501)
-  val ios_browser_keys: String get() = Tr.s(4502)
-  val ios_devices_lastseen: String get() = Tr.s(4503)
-  val ios_pad_length_ask: String get() = Tr.s(4504)
-  val ios_licences: String get() = Tr.s(4505)
-  val ios_links_none: String get() = Tr.s(4506)
-  val ios_thread_older: String get() = Tr.s(4507)
-  val ios_mech_loading: String get() = Tr.s(4508)
-  val ios_thread_detach: String get() = Tr.s(4509)
-  val ios_accounts_name: String get() = Tr.s(4510)
-  val ios_term_newshell: String get() = Tr.s(4511)
-  val ios_accounts_none: String get() = Tr.s(4512)
-  val ios_browser_none: String get() = Tr.s(4513)
-  val ios_diff_none: String get() = Tr.s(4514)
-  val ios_review_comments_none: String get() = Tr.s(4515)
-  val ios_mech_none: String get() = Tr.s(4516)
-  val ios_projects_none: String get() = Tr.s(4517)
-  val ios_notconnected: String get() = Tr.s(4518)
-  val ios_term_none: String get() = Tr.s(4519)
-  val ios_threads_none: String get() = Tr.s(4520)
-  val ios_secret_notneeded: String get() = Tr.s(4521)
-  val ios_notpaired: String get() = Tr.s(4522)
-  val ios_send_failed: String get() = Tr.s(4523)
-  val ios_compare_none: String get() = Tr.s(4524)
-  val ios_settings_alerts_note: String get() = Tr.s(4525)
-  val ios_pair_howto: String get() = Tr.s(4526)
-  val ios_improve_github: String get() = Tr.s(4527)
-  val ios_signin_open: String get() = Tr.s(4528)
-  val ios_devices_paired: String get() = Tr.s(4529)
-  val ios_links: String get() = Tr.s(4530)
-  val ios_pair_ask: String get() = Tr.s(4531)
-  val ios_paste: String get() = Tr.s(4532)
-  val ios_signin_code_field: String get() = Tr.s(4533)
-  val ios_secret_value: String get() = Tr.s(4534)
-  val ios_viewer_picked: String get() = Tr.s(4535)
-  val ios_room_post: String get() = Tr.s(4536)
-  val ios_quiet: String get() = Tr.s(4537)
-  val ios_reconnect: String get() = Tr.s(4538)
-  val ios_picture_remove: String get() = Tr.s(4539)
-  val ios_project_rename: String get() = Tr.s(4540)
-  val ios_revoke_ask: String get() = Tr.s(4541)
-  val ios_revoke_link_ask: String get() = Tr.s(4542)
-  val ios_review_run: String get() = Tr.s(4543)
-  val ios_find: String get() = Tr.s(4544)
-  val ios_search_field: String get() = Tr.s(4545)
-  val ios_signin_send: String get() = Tr.s(4546)
-  val ios_improve_send: String get() = Tr.s(4547)
-  val ios_term_shell: String get() = Tr.s(4548)
-  val ios_thread_empty: String get() = Tr.s(4549)
-  val ios_improve_send_note: String get() = Tr.s(4550)
-  val ios_state: String get() = Tr.s(4551)
-  val ios_photo_take: String get() = Tr.s(4552)
-  val ios_terminals: String get() = Tr.s(4553)
-  val ios_term_screen: String get() = Tr.s(4554)
-  val ios_voice_spelling: String get() = Tr.s(4555)
-  val ios_revoke_note: String get() = Tr.s(4556)
-  val ios_file_unread: String get() = Tr.s(4557)
-  val ios_hub_proto: String get() = Tr.s(4558)
-  val ios_hub_forget_note: String get() = Tr.s(4559)
-  val ios_diff_nogit: String get() = Tr.s(4560)
-  val ios_thread_actions: String get() = Tr.s(4561)
-  val ios_quiet_to: String get() = Tr.s(4562)
-  val ios_pair_code_type: String get() = Tr.s(4563)
-  val ios_pad_undo: String get() = Tr.s(4564)
-  val ios_updates: String get() = Tr.s(4565)
-  val ios_quiet_urgent: String get() = Tr.s(4566)
-  val ios_use: String get() = Tr.s(4567)
-  val ios_pair_fresh: String get() = Tr.s(4568)
-  val ios_newthread_hint: String get() = Tr.s(4569)
-  val ios_improve_ask: String get() = Tr.s(4570)
-  val ios_find_field: String get() = Tr.s(4571)
-  val ios_browser_driving: String get() = Tr.s(4572)
-  val ios_ask_answer: String get() = Tr.s(4573)
-  val ios_pair_wrongcode: String get() = Tr.s(4574)
-  val ios_pair_expired: String get() = Tr.s(4575)
-  val ios_pair_used: String get() = Tr.s(4576)
-  val ios_pair_revoked: String get() = Tr.s(4577)
-  val ios_pair_ratelimited: String get() = Tr.s(4578)
-  val ios_pair_storage: String get() = Tr.s(4579)
-  val ios_pair_required: String get() = Tr.s(4580)
-  val ios_pair_unreachable: String get() = Tr.s(4581)
-  val ios_connecting: String get() = Tr.s(4582)
-  val ios_offline: String get() = Tr.s(4583)
-  val ios_hub_refused_plain: String get() = Tr.s(4584)
-  val ios_thinking: String get() = Tr.s(4585)
-  val ios_tab_board: String get() = Tr.s(4586)
-  val ios_tab_schematic: String get() = Tr.s(4587)
-  val ios_tab_split: String get() = Tr.s(4588)
-  val ios_tab_mech: String get() = Tr.s(4589)
-  val ios_tab_files: String get() = Tr.s(4590)
-  val ios_tab_diff: String get() = Tr.s(4591)
-  val ios_tab_review: String get() = Tr.s(4592)
-  val ios_tab_browser: String get() = Tr.s(4593)
-  val ios_review_checks: String get() = Tr.s(4594)
-  val ios_review_bom: String get() = Tr.s(4595)
-  val ios_review_comments: String get() = Tr.s(4596)
-  val ios_board_none: String get() = Tr.s(4597)
-  val ios_schematic_none: String get() = Tr.s(4598)
-  fun ios_term_exited(code: Any): String = Tr.f(4599, arrayOf<Any>(code))
-  val ios_term_failed: String get() = Tr.s(4600)
-  fun ios_island_more(n: Number): String = Tr.f(4601, arrayOf<Any>(n))
-  val ios_island_stale: String get() = Tr.s(4602)
-  fun ios_plot_previous(why: Any): String = Tr.f(4603, arrayOf<Any>(why))
-  val ios_plot_decoding: String get() = Tr.s(4604)
-  val ios_plot_undecodable: String get() = Tr.s(4605)
-  val ios_plot_badref: String get() = Tr.s(4606)
-  val ios_plot_badmodel: String get() = Tr.s(4607)
-  val ios_plot_incomplete: String get() = Tr.s(4608)
-  val ios_plot_unexpected: String get() = Tr.s(4609)
-  val ios_part_bad: String get() = Tr.s(4610)
-  val ios_part_placement: String get() = Tr.s(4611)
-  val ios_part_triangles: String get() = Tr.s(4612)
-  val ios_part_incomplete: String get() = Tr.s(4613)
-  val ios_part_unexpected: String get() = Tr.s(4614)
-  fun ios_parts_progress(done: Number, of: Number): String = Tr.f(4615, arrayOf<Any>(done, of))
-  val ios_hub_timeout: String get() = Tr.s(4616)
-  val ios_pair_local: String get() = Tr.s(4617)
-  val ios_search_messages: String get() = Tr.s(4618)
-  fun ios_sub_of(thread: Any): String = Tr.f(4619, arrayOf<Any>(thread))
-  val ios_sub_thread: String get() = Tr.s(4620)
-  val ios_sub_gone: String get() = Tr.s(4621)
-  fun ios_sub_more(n: Number): String = Tr.f(4622, arrayOf<Any>(n))
-  val ios_sub_none: String get() = Tr.s(4623)
-  val ios_sub_title: String get() = Tr.s(4624)
-  val ios_sub_tool: String get() = Tr.s(4625)
-  val ios_sub_reported: String get() = Tr.s(4626)
-  val ios_sub_ended: String get() = Tr.s(4627)
-  val ios_state_completed: String get() = Tr.s(4628)
-  val ios_handoff_open: String get() = Tr.s(4629)
-  fun ios_handoff_from(title: Any): String = Tr.f(4630, arrayOf<Any>(title))
-  fun ios_handoff_note(note: Any): String = Tr.f(4631, arrayOf<Any>(note))
-  fun ios_machine_away(label: Any): String = Tr.f(4632, arrayOf<Any>(label))
-  fun ios_machine_on(machine: Any): String = Tr.f(4633, arrayOf<Any>(machine))
-  fun ios_machine_runs(machine: Any): String = Tr.f(4634, arrayOf<Any>(machine))
-  val ios_machine_every: String get() = Tr.s(4635)
-  val ios_thread_marked: String get() = Tr.s(4636)
-  val ios_find_bar: String get() = Tr.s(4637)
-  val ios_find_prev: String get() = Tr.s(4638)
-  val ios_find_next: String get() = Tr.s(4639)
-  val ios_find_close: String get() = Tr.s(4640)
-  fun ios_find_count(at: Number, total: Number): String = Tr.f(4641, arrayOf<Any>(at, total))
-  fun ios_find_countmore(at: Number, total: Number): String = Tr.f(4642, arrayOf<Any>(at, total))
-  val ios_queue_unsent: String get() = Tr.s(4643)
-  val ios_queue_refused: String get() = Tr.s(4644)
-  val ios_queue_sending: String get() = Tr.s(4645)
-  fun ios_newon(machine: Any): String = Tr.f(4646, arrayOf<Any>(machine))
-  fun ios_newon_away(machine: Any): String = Tr.f(4647, arrayOf<Any>(machine))
-  fun ios_machine_also(machines: Any): String = Tr.f(4648, arrayOf<Any>(machines))
-  val ios_voice_mic_note: String get() = Tr.s(4649)
-  fun ios_voice_mic_note_device(device: Any): String = Tr.f(4650, arrayOf<Any>(device))
-  val ios_voice_dict_empty: String get() = Tr.s(4651)
-  val ios_voice_learned_empty: String get() = Tr.s(4652)
-  val ios_voice_pebble: String get() = Tr.s(4653)
-  val ios_voice_pebble_note: String get() = Tr.s(4654)
-  val ios_devices_add_note: String get() = Tr.s(4655)
-  val ios_buy: String get() = Tr.s(4656)
-  fun ios_buy_from(price: Any): String = Tr.f(4657, arrayOf<Any>(price))
-  fun ios_buy_last(price: Any): String = Tr.f(4658, arrayOf<Any>(price))
-  val ios_buy_incomplete: String get() = Tr.s(4659)
-  val ios_improve_search: String get() = Tr.s(4660)
-  val android_notify_head: String get() = Tr.s(4661)
-  val gpui_keysheet_note: String get() = Tr.s(4662)
-  val gpui_keys_help: String get() = Tr.s(4663)
-  val gpui_f2_welcome_body: String get() = Tr.s(4664)
-  fun gpui_f2_data_folder_note(home: Any): String = Tr.f(4665, arrayOf<Any>(home))
-  val gpui_f2_choose_another: String get() = Tr.s(4666)
-  val gpui_f2_usage_note: String get() = Tr.s(4667)
-  val gpui_f2_v014: String get() = Tr.s(4668)
-  val gpui_f2_v014_copied: String get() = Tr.s(4669)
-  fun gpui_f2_v014_found(from: Any): String = Tr.f(4670, arrayOf<Any>(from))
-  val gpui_f2_agents_body: String get() = Tr.s(4671)
-  fun gpui_f2_installing(note: Any): String = Tr.f(4672, arrayOf<Any>(note))
-  fun gpui_f2_install_failed(note: Any): String = Tr.f(4673, arrayOf<Any>(note))
-  val gpui_f2_installed: String get() = Tr.s(4674)
-  fun gpui_f2_version(v: Any): String = Tr.f(4675, arrayOf<Any>(v))
-  fun gpui_f2_v_connected(v: Any): String = Tr.f(4676, arrayOf<Any>(v))
-  fun gpui_f2_v_connected_as(v: Any, who: Any): String = Tr.f(4677, arrayOf<Any>(v, who))
-  val gpui_f2_i_connected: String get() = Tr.s(4678)
-  fun gpui_f2_i_connected_as(who: Any): String = Tr.f(4679, arrayOf<Any>(who))
-  fun gpui_f2_v_notconnected(v: Any): String = Tr.f(4680, arrayOf<Any>(v))
-  val gpui_f2_i_notconnected: String get() = Tr.s(4681)
-  fun gpui_f2_v_runcmd(v: Any, cmd: Any): String = Tr.f(4682, arrayOf<Any>(v, cmd))
-  fun gpui_f2_i_runcmd(cmd: Any): String = Tr.f(4683, arrayOf<Any>(cmd))
-  val gpui_f2_more_agents: String get() = Tr.s(4684)
-  val gpui_f2_check_after: String get() = Tr.s(4685)
-  val gpui_f2_spend_budget: String get() = Tr.s(4686)
-  val gpui_f2_spend_budget_note: String get() = Tr.s(4687)
-  val gpui_f2_tools: String get() = Tr.s(4688)
-  val gpui_f2_tools_body: String get() = Tr.s(4689)
-  fun gpui_f2_kicad_ok(v: Any, path: Any): String = Tr.f(4690, arrayOf<Any>(v, path))
-  fun gpui_f2_kicad_installing(v: Any, note: Any): String = Tr.f(4691, arrayOf<Any>(v, note))
-  fun gpui_f2_kicad_auto(v: Any): String = Tr.f(4692, arrayOf<Any>(v))
-  val gpui_f2_kicad_nopkg: String get() = Tr.s(4693)
-  val gpui_f2_freecad_notfound: String get() = Tr.s(4694)
-  val gpui_f2_locate_kicad: String get() = Tr.s(4695)
-  val gpui_f2_locate_freecad: String get() = Tr.s(4696)
-  fun gpui_f2_locate_note(tool: Any): String = Tr.f(4697, arrayOf<Any>(tool))
-  fun gpui_f2_path_to(tool: Any): String = Tr.f(4698, arrayOf<Any>(tool))
-  val gpui_f2_alwayson: String get() = Tr.s(4699)
-  val gpui_f2_alwayson_body: String get() = Tr.s(4700)
-  val gpui_f2_aon_here: String get() = Tr.s(4701)
-  val gpui_f2_aon_here_note: String get() = Tr.s(4702)
-  val gpui_f2_aon_boat: String get() = Tr.s(4703)
-  val gpui_f2_aon_boat_note: String get() = Tr.s(4704)
-  val gpui_f2_aon_machine: String get() = Tr.s(4705)
-  val gpui_f2_aon_machine_note: String get() = Tr.s(4706)
-  val gpui_f2_chosen: String get() = Tr.s(4707)
-  val gpui_f2_choose: String get() = Tr.s(4708)
-  val gpui_f2_coming: String get() = Tr.s(4709)
-  val gpui_f2_coming_note: String get() = Tr.s(4710)
-  val gpui_f2_project_body: String get() = Tr.s(4711)
-  val gpui_f2_first_message_note: String get() = Tr.s(4712)
-  val gpui_f2_what_agent: String get() = Tr.s(4713)
-  val gpui_f2_folder_note: String get() = Tr.s(4714)
-  val gpui_f2_pair_phone: String get() = Tr.s(4715)
-  val gpui_f2_pair_phone_note: String get() = Tr.s(4716)
-  val gpui_f2_pair_phone_shown: String get() = Tr.s(4717)
-  val gpui_f2_show_code: String get() = Tr.s(4718)
-  val gpui_f2_done_body: String get() = Tr.s(4719)
-  val gpui_f2_done_body_open: String get() = Tr.s(4720)
-  val gpui_f2_open_uber: String get() = Tr.s(4721)
-  val gpui_f2_setup_phone: String get() = Tr.s(4722)
-  val gpui_f2_setup_five: String get() = Tr.s(4723)
-  val gpui_f2_cloud: String get() = Tr.s(4724)
-  val gpui_f2_cloud_body: String get() = Tr.s(4725)
-  val gpui_f2_cloud_signin: String get() = Tr.s(4726)
-  val gpui_f2_cloud_signin_note: String get() = Tr.s(4727)
-  val gpui_f2_cloud_other: String get() = Tr.s(4728)
-  val gpui_f2_cloud_finish_note: String get() = Tr.s(4729)
-  val gpui_f2_cloud_open: String get() = Tr.s(4730)
-  val gpui_f2_cloud_failed: String get() = Tr.s(4731)
-  val gpui_f2_cloud_local: String get() = Tr.s(4732)
-  val gpui_f2_cloud_local_note: String get() = Tr.s(4733)
-  val gpui_f2_cloud_skip: String get() = Tr.s(4734)
-  val gpui_f2_cloud_account: String get() = Tr.s(4735)
-  fun gpui_f2_cloud_who_org(email: Any, org: Any): String = Tr.f(4736, arrayOf<Any>(email, org))
-  fun gpui_f2_cloud_who(email: Any): String = Tr.f(4737, arrayOf<Any>(email))
-  val gpui_f2_cloud_linked: String get() = Tr.s(4738)
-  val gpui_f2_cloud_linking: String get() = Tr.s(4739)
-  val gpui_f2_cloud_unlinked: String get() = Tr.s(4740)
-  val gpui_f2_cloud_notyet: String get() = Tr.s(4741)
-  val gpui_f2_cloud_phone: String get() = Tr.s(4742)
-  val gpui_f2_cloud_phone_note: String get() = Tr.s(4743)
-  val gpui_f2_cloud_vm: String get() = Tr.s(4744)
-  val gpui_f2_cloud_vm_note: String get() = Tr.s(4745)
-  fun gpui_swarm_row(n: Number, w: Number): String = Tr.f(4746, arrayOf<Any>(n, w))
-  fun gpui_swarm_held(why: Any): String = Tr.f(4747, arrayOf<Any>(why))
-  fun gpui_swarm_state_why(state: Any, why: Any): String = Tr.f(4748, arrayOf<Any>(state, why))
-  val gpui_swarm_new: String get() = Tr.s(4749)
-  val gpui_swarm_add_member: String get() = Tr.s(4750)
-  val gpui_swarm_start: String get() = Tr.s(4751)
-  val gpui_swarm_topic: String get() = Tr.s(4752)
-  val gpui_swarm_goal: String get() = Tr.s(4753)
-  val gpui_swarm_seed: String get() = Tr.s(4754)
-  val gpui_swarm_role: String get() = Tr.s(4755)
-  val gpui_swarm_needs_topic: String get() = Tr.s(4756)
-  val gpui_swarm_needs_members: String get() = Tr.s(4757)
-  val gpui_swarm_remove: String get() = Tr.s(4758)
-  val gpui_swarm_over: String get() = Tr.s(4759)
-  val gpui_swarm_none: String get() = Tr.s(4760)
-  val ios_swarm_new: String get() = Tr.s(4761)
-  fun ios_swarm_new_in(project: Any): String = Tr.f(4762, arrayOf<Any>(project))
-  fun ios_swarm_members(n: Number): String = Tr.f(4763, arrayOf<Any>(n))
-  val ios_swarm_state_paused: String get() = Tr.s(4764)
-  val ios_swarm_state_removed: String get() = Tr.s(4765)
-  val ios_swarm_tag_idea: String get() = Tr.s(4766)
-  val ios_swarm_tag_critique: String get() = Tr.s(4767)
-  val ios_swarm_tag_claim: String get() = Tr.s(4768)
-  val ios_swarm_tag_synthesis: String get() = Tr.s(4769)
-  val ios_swarm_reason_circular: String get() = Tr.s(4770)
-  val ios_swarm_reason_budget: String get() = Tr.s(4771)
-  val ios_swarm_reason_person: String get() = Tr.s(4772)
-  val ios_swarm_reason_chatter: String get() = Tr.s(4773)
-  fun ios_swarm_held(why: Any): String = Tr.f(4774, arrayOf<Any>(why))
-  val ios_swarm_topic: String get() = Tr.s(4775)
-  val ios_swarm_goal: String get() = Tr.s(4776)
-  val ios_swarm_seed: String get() = Tr.s(4777)
-  val ios_swarm_role: String get() = Tr.s(4778)
-  val ios_swarm_add: String get() = Tr.s(4779)
-  fun ios_swarm_remove_ask(name: Any): String = Tr.f(4780, arrayOf<Any>(name))
-  val ios_swarm_stop_ask: String get() = Tr.s(4781)
-  val ios_swarm_post: String get() = Tr.s(4782)
-  val ios_image_save: String get() = Tr.s(4783)
-  val ios_image_saved: String get() = Tr.s(4784)
-  val ios_image_denied: String get() = Tr.s(4785)
-  val ios_image_failed: String get() = Tr.s(4786)
-  val ios_image_incoming: String get() = Tr.s(4787)
-  val ios_image_loadfail: String get() = Tr.s(4788)
-  val ios_image_unavailable: String get() = Tr.s(4789)
-  val native_permission_photos_add: String get() = Tr.s(4790)
-  val native_permission_local_network: String get() = Tr.s(4791)
-  fun ios_buy_ask(project: Any): String = Tr.f(4792, arrayOf<Any>(project))
-  val ios_settings_accounts_usage: String get() = Tr.s(4793)
-  val ios_settings_machines_devices: String get() = Tr.s(4794)
-  val ios_settings_alerts_on: String get() = Tr.s(4795)
-  val ios_settings_alerts_off: String get() = Tr.s(4796)
-  fun ios_settings_accounts_n(n: Number): String = Tr.f(4797, arrayOf<Any>(n))
-  val hub_acct_this_hubs_sign_in: String get() = Tr.s(4798)
-  val hub_acct_no_usage_reading_yet: String get() = Tr.s(4799)
-  val hub_acct_this_hubs_claude_sign_in: String get() = Tr.s(4800)
-  val hub_acct_this_hubs_codex_sign_in: String get() = Tr.s(4801)
-  val hub_acct_claude_cli_login: String get() = Tr.s(4802)
-  val hub_acct_codex_cli_login: String get() = Tr.s(4803)
-  val hub_acct_fable_weekly: String get() = Tr.s(4804)
-  fun ios_acct_also(names: Any): String = Tr.f(4805, arrayOf<Any>(names))
-  val ios_clone_mode: String get() = Tr.s(4806)
-  val ios_clone_repo_hint: String get() = Tr.s(4807)
-  val ios_clone_signin: String get() = Tr.s(4808)
-  val ios_clone_change: String get() = Tr.s(4809)
-  val ios_clone_name: String get() = Tr.s(4810)
-  val ios_clone_thread: String get() = Tr.s(4811)
-  val ios_clone_go: String get() = Tr.s(4812)
-  fun ios_clone_into(dest: Any): String = Tr.f(4813, arrayOf<Any>(dest))
-  val ios_clone_same: String get() = Tr.s(4814)
-  fun ios_clone_title(repo: Any): String = Tr.f(4815, arrayOf<Any>(repo))
-  fun ios_clone_cloned(repo: Any): String = Tr.f(4816, arrayOf<Any>(repo))
-  val ios_clone_cancelled: String get() = Tr.s(4817)
-  fun ios_clone_code(url: Any): String = Tr.f(4818, arrayOf<Any>(url))
-  val ios_clone_signin_starting: String get() = Tr.s(4819)
-  val ios_clone_signin_done: String get() = Tr.s(4820)
-  val ios_clone_signin_open: String get() = Tr.s(4821)
-  val ios_clone_loading: String get() = Tr.s(4822)
-  val mobile_tab_inbox: String get() = Tr.s(4823)
-  val mobile_tab_focus: String get() = Tr.s(4824)
-  val mobile_tab_projects: String get() = Tr.s(4825)
-  val mobile_tab_crew: String get() = Tr.s(4826)
-  val mobile_tab_bench: String get() = Tr.s(4827)
-  val mobile_inbox_clear: String get() = Tr.s(4828)
-  val mobile_inbox_clear_note: String get() = Tr.s(4829)
-  val mobile_inbox_talk_bub: String get() = Tr.s(4830)
-  val mobile_inbox_jump_in: String get() = Tr.s(4831)
-  val mobile_inbox_open_bench: String get() = Tr.s(4832)
-  val mobile_inbox_open_projects: String get() = Tr.s(4833)
-  val sidebar_tab_focus: String get() = Tr.s(4834)
-  val sidebar_tab_projects: String get() = Tr.s(4835)
-  val sidebar_tab_crew: String get() = Tr.s(4836)
-  val sidebar_idle: String get() = Tr.s(4837)
-  val sidebar_crew_bots: String get() = Tr.s(4838)
-  val sidebar_crew_rooms: String get() = Tr.s(4839)
-  val sidebar_crew_asks: String get() = Tr.s(4840)
-  val sidebar_crew_working: String get() = Tr.s(4841)
-  val sidebar_crew_dock_expand: String get() = Tr.s(4842)
-  val sidebar_crew_dock_collapse: String get() = Tr.s(4843)
-  val sidebar_focus_clear: String get() = Tr.s(4844)
-  val sidebar_needs: String get() = Tr.s(4845)
-  val sidebar_running_lower: String get() = Tr.s(4846)
-  val mobile_badge_pcb: String get() = Tr.s(4847)
-  val mobile_pill_waiting: String get() = Tr.s(4848)
-  fun mobile_snooze_wakes(time: Any): String = Tr.f(4849, arrayOf<Any>(time))
-  val mobile_bench_all: String get() = Tr.s(4850)
-  val mobile_snooze_for: String get() = Tr.s(4851)
-  val mobile_conn_reconnecting: String get() = Tr.s(4852)
-  val ios_enterprise_alerts: String get() = Tr.s(4853)
-  val ios_enterprise_url_https: String get() = Tr.s(4854)
-  val ios_enterprise_token_enter: String get() = Tr.s(4855)
-  val ios_enterprise_url_invalid: String get() = Tr.s(4856)
-  val ios_enterprise_token_unsaved: String get() = Tr.s(4857)
-  val ios_enterprise_token_refused: String get() = Tr.s(4858)
-  val ios_enterprise_too_many: String get() = Tr.s(4859)
-  val ios_enterprise_server_answered: String get() = Tr.s(4860)
-  val ios_enterprise_registered: String get() = Tr.s(4861)
-  val ios_enterprise_registered_muted: String get() = Tr.s(4862)
-  val ios_enterprise_expired: String get() = Tr.s(4863)
-  val mobile_crew_empty: String get() = Tr.s(4864)
-  val ios_offline_empty: String get() = Tr.s(4865)
-  val ios_pair_field: String get() = Tr.s(4866)
-  val ios_accounts_usage_unavailable: String get() = Tr.s(4867)
-  val ios_picker_title: String get() = Tr.s(4868)
-  val ios_thread_agent_stopped: String get() = Tr.s(4869)
-  val ios_effort_xhigh: String get() = Tr.s(4870)
-  val mobile_enterprise_title: String get() = Tr.s(4871)
-  val mobile_enterprise_blurb: String get() = Tr.s(4872)
-  val mobile_enterprise_signin: String get() = Tr.s(4873)
-  val mobile_enterprise_server: String get() = Tr.s(4874)
-  val mobile_enterprise_org: String get() = Tr.s(4875)
-  val mobile_enterprise_org_hint: String get() = Tr.s(4876)
-  val mobile_enterprise_sso: String get() = Tr.s(4877)
-  val mobile_enterprise_google: String get() = Tr.s(4878)
-  val mobile_enterprise_github: String get() = Tr.s(4879)
-  val mobile_enterprise_token_use: String get() = Tr.s(4880)
-  val mobile_enterprise_token_hide: String get() = Tr.s(4881)
-  val mobile_enterprise_token_signin: String get() = Tr.s(4882)
-  val mobile_enterprise_signout: String get() = Tr.s(4883)
-  val mobile_enterprise_signing: String get() = Tr.s(4884)
-  val mobile_enterprise_cancelled: String get() = Tr.s(4885)
-  val mobile_enterprise_failed: String get() = Tr.s(4886)
-  val mobile_enterprise_org_unknown: String get() = Tr.s(4887)
-  val mobile_enterprise_expired: String get() = Tr.s(4888)
-  val mobile_enterprise_hubs: String get() = Tr.s(4889)
-  val mobile_enterprise_hubs_none: String get() = Tr.s(4890)
-  val mobile_enterprise_hub_online: String get() = Tr.s(4891)
-  val mobile_enterprise_hub_starting: String get() = Tr.s(4892)
-  val mobile_enterprise_hub_stopping: String get() = Tr.s(4893)
-  val mobile_enterprise_hub_stopped: String get() = Tr.s(4894)
-  val mobile_enterprise_hub_wake: String get() = Tr.s(4895)
-  val mobile_enterprise_hub_connect: String get() = Tr.s(4896)
-  val mobile_enterprise_hub_inuse: String get() = Tr.s(4897)
-  val mobile_enterprise_refresh: String get() = Tr.s(4898)
-  val mobile_enterprise_err_unreachable: String get() = Tr.s(4899)
-  val mobile_enterprise_err_wake: String get() = Tr.s(4900)
-  val mobile_enterprise_err_notyours: String get() = Tr.s(4901)
-  val mobile_enterprise_push_note: String get() = Tr.s(4902)
-  val mobile_enterprise_cloud: String get() = Tr.s(4903)
-  val sidebar_sections_needs: String get() = Tr.s(4904)
-  val sidebar_sections_pinned: String get() = Tr.s(4905)
-  val sidebar_sections_active: String get() = Tr.s(4906)
-  val sidebar_sections_quiet: String get() = Tr.s(4907)
-  val sidebar_sections_quiet_hint: String get() = Tr.s(4908)
-  val sidebar_sections_running_word: String get() = Tr.s(4909)
-  val sidebar_sections_recent: String get() = Tr.s(4910)
-  val sidebar_sections_limit: String get() = Tr.s(4911)
-  val sidebar_sections_cut: String get() = Tr.s(4912)
-  val sidebar_sections_monitoring: String get() = Tr.s(4913)
-  val sidebar_sections_stopped: String get() = Tr.s(4914)
-  val sidebar_sections_done: String get() = Tr.s(4915)
-  val sidebar_sections_failed: String get() = Tr.s(4916)
-  val sidebar_sections_rename: String get() = Tr.s(4917)
-  val sidebar_sections_pin: String get() = Tr.s(4918)
-  val sidebar_sections_unpin: String get() = Tr.s(4919)
-  val sidebar_sections_quiet_make: String get() = Tr.s(4920)
-  val sidebar_sections_quiet_back: String get() = Tr.s(4921)
-  val sidebar_sections_quiet_hint2: String get() = Tr.s(4922)
-  fun gpui_sections_move_to(group: Any): String = Tr.f(4923, arrayOf<Any>(group))
-  val sidebar_sections_move: String get() = Tr.s(4924)
-  val sidebar_sections_new_group: String get() = Tr.s(4925)
-  val sidebar_sections_new_group_title: String get() = Tr.s(4926)
-  fun sidebar_sections_remove_ask(project: Any): String = Tr.f(4927, arrayOf<Any>(project))
-  val sidebar_life_waiting: String get() = Tr.s(4928)
-  val sidebar_life_background: String get() = Tr.s(4929)
-  val sidebar_life_limit: String get() = Tr.s(4930)
-  val sidebar_life_new: String get() = Tr.s(4931)
-  val sidebar_life_wait_on: String get() = Tr.s(4932)
-  val sidebar_life_fab: String get() = Tr.s(4933)
-  val sidebar_life_parts: String get() = Tr.s(4934)
-  val sidebar_life_print: String get() = Tr.s(4935)
-  val sidebar_life_review: String get() = Tr.s(4936)
-  val sidebar_life_bench: String get() = Tr.s(4937)
-  val sidebar_life_other: String get() = Tr.s(4938)
-  val sidebar_life_resume: String get() = Tr.s(4939)
-  val sidebar_life_more: String get() = Tr.s(4940)
-  val sidebar_life_more_days3: String get() = Tr.s(4941)
-  val sidebar_life_more_week1: String get() = Tr.s(4942)
-  val sidebar_life_more_week2: String get() = Tr.s(4943)
-  val sidebar_life_plus3: String get() = Tr.s(4944)
-  fun sidebar_life_in_d(n: Number): String = Tr.f(4945, arrayOf<Any>(n))
-  fun sidebar_life_in_w(n: Number): String = Tr.f(4946, arrayOf<Any>(n))
-  fun sidebar_life_in_mo(n: Number): String = Tr.f(4947, arrayOf<Any>(n))
-  val sidebar_life_results: String get() = Tr.s(4948)
-  fun sidebar_life_more_n(n: Number): String = Tr.f(4949, arrayOf<Any>(n))
-  fun sidebar_life_undo_n(n: Number): String = Tr.f(4950, arrayOf<Any>(n))
-  val sidebar_life_undo_hint: String get() = Tr.s(4951)
-  val sidebar_life_project: String get() = Tr.s(4952)
-  fun sidebar_life_idle_n(n: Number): String = Tr.f(4953, arrayOf<Any>(n))
-  val sidebar_life_quiet_sum: String get() = Tr.s(4954)
-  val sidebar_life_kind_other: String get() = Tr.s(4955)
-  fun sidebar_life_in_h(n: Number): String = Tr.f(4956, arrayOf<Any>(n))
-  fun sidebar_life_in_m(n: Number): String = Tr.f(4957, arrayOf<Any>(n))
-  val sidebar_life_ask_fab: String get() = Tr.s(4958)
-  val sidebar_life_ask_parts: String get() = Tr.s(4959)
-  val sidebar_life_ask_print: String get() = Tr.s(4960)
-  val sidebar_life_ask_review: String get() = Tr.s(4961)
-  val sidebar_life_ask_test: String get() = Tr.s(4962)
-  val sidebar_life_ask_other: String get() = Tr.s(4963)
-  val sidebar_life_today: String get() = Tr.s(4964)
-  val sidebar_life_due: String get() = Tr.s(4965)
-  fun sidebar_life_due_n(n: Number): String = Tr.f(4966, arrayOf<Any>(n))
-  fun sidebar_life_unread_n(n: Number): String = Tr.f(4967, arrayOf<Any>(n))
-  fun sidebar_life_settle_n(n: Number): String = Tr.f(4968, arrayOf<Any>(n))
-  val sidebar_life_settle_hint: String get() = Tr.s(4969)
-  fun gpui_sections_running(n: Number): String = Tr.f(4970, arrayOf<Any>(n))
-  fun gpui_sections_done(n: Number): String = Tr.f(4971, arrayOf<Any>(n))
-  fun gpui_sections_rest(n: Number): String = Tr.f(4972, arrayOf<Any>(n))
-  val gpui_sections_folder_new: String get() = Tr.s(4973)
-  val gpui_sections_folder_new_menu: String get() = Tr.s(4974)
-  val gpui_sections_folder_rename: String get() = Tr.s(4975)
-  val gpui_sections_folder_delete: String get() = Tr.s(4976)
-  val gpui_sections_folder_delete_tip: String get() = Tr.s(4977)
-  val gpui_sections_folder_move_to: String get() = Tr.s(4978)
-  val gpui_sections_folder_remove_from: String get() = Tr.s(4979)
-  fun gpui_projects_mech(n: Any): String = Tr.f(4980, arrayOf<Any>(n))
-  val gpui_open_folder: String get() = Tr.s(4981)
-  val gpui_picker_none: String get() = Tr.s(4982)
-  val gpui_picker_key_select: String get() = Tr.s(4983)
-  val gpui_picker_key_into: String get() = Tr.s(4984)
-  val gpui_picker_key_complete: String get() = Tr.s(4985)
-  val gpui_picker_key_open: String get() = Tr.s(4986)
-  val gpui_picker_added: String get() = Tr.s(4987)
-  fun gpui_picker_more_typed(n: Any): String = Tr.f(4988, arrayOf<Any>(n))
-  val gpui_clone_tab: String get() = Tr.s(4989)
-  val gpui_clone_change: String get() = Tr.s(4990)
-  val gpui_clone_thread: String get() = Tr.s(4991)
-  val gpui_clone_retry: String get() = Tr.s(4992)
-  val gpui_clone_signin: String get() = Tr.s(4993)
-  val gpui_clone_back: String get() = Tr.s(4994)
-  val gpui_clone_open_thread: String get() = Tr.s(4995)
-  val gpui_clone_open_project: String get() = Tr.s(4996)
-  val gpui_clone_private: String get() = Tr.s(4997)
-  val gpui_clone_loading: String get() = Tr.s(4998)
-  val gpui_clone_signin_list: String get() = Tr.s(4999)
-  val gpui_clone_signin_code: String get() = Tr.s(5000)
-  val gpui_clone_signin_asking: String get() = Tr.s(5001)
-  val gpui_clone_signin_done: String get() = Tr.s(5002)
-  val gpui_clone_cancel: String get() = Tr.s(5003)
-  val gpui_picker_key_pick: String get() = Tr.s(5004)
-  val gpui_clone_phase_connecting: String get() = Tr.s(5005)
-  val gpui_clone_phase_receiving: String get() = Tr.s(5006)
-  val gpui_clone_phase_resolving: String get() = Tr.s(5007)
-  val gpui_clone_phase_updating: String get() = Tr.s(5008)
-  val gpui_clone_phase_counting: String get() = Tr.s(5009)
-  val gpui_clone_phase_compressing: String get() = Tr.s(5010)
-  val gpui_clone_phase_lfs: String get() = Tr.s(5011)
-  val gpui_clone_phase_adding: String get() = Tr.s(5012)
-  val gpui_clone_phase_starting: String get() = Tr.s(5013)
-  val gpui_assembly: String get() = Tr.s(5014)
-  val gpui_mech: String get() = Tr.s(5015)
-  val gpui_readme: String get() = Tr.s(5016)
-  val gpui_board: String get() = Tr.s(5017)
-  val gpui_schematic: String get() = Tr.s(5018)
-  val gpui_view_three_d: String get() = Tr.s(5019)
-  val gpui_files: String get() = Tr.s(5020)
-  val gpui_usage_bot: String get() = Tr.s(5021)
-  val gpui_usage_tokens: String get() = Tr.s(5022)
-  val gpui_usage_accounts_tip: String get() = Tr.s(5023)
-  val gpui_usage_feeds: String get() = Tr.s(5024)
-  val gpui_usage_lanes: String get() = Tr.s(5025)
-  val gpui_usage_turn_live: String get() = Tr.s(5026)
-  val gpui_usage_chat: String get() = Tr.s(5027)
-  val gpui_usage_today: String get() = Tr.s(5028)
-  val gpui_usage_prefs: String get() = Tr.s(5029)
-  val gpui_usage_handover: String get() = Tr.s(5030)
-  val gpui_usage_none_waiting: String get() = Tr.s(5031)
-  val gpui_usage_session: String get() = Tr.s(5032)
-  val gpui_usage_last_handover: String get() = Tr.s(5033)
-  val gpui_usage_triage: String get() = Tr.s(5034)
-  val gpui_usage_office: String get() = Tr.s(5035)
-  val gpui_usage_sheet_title: String get() = Tr.s(5036)
-  val gpui_usage_models_roles: String get() = Tr.s(5037)
-  val gpui_usage_tokens_cost: String get() = Tr.s(5038)
-  val gpui_usage_empty: String get() = Tr.s(5039)
-  val gpui_usage_loading: String get() = Tr.s(5040)
-  val gpui_usage_main_chat: String get() = Tr.s(5041)
-  val gpui_usage_main_thread: String get() = Tr.s(5042)
-  val gpui_usage_office_lower: String get() = Tr.s(5043)
-  val gpui_usage_compact: String get() = Tr.s(5044)
-  val gpui_usage_compact_tip: String get() = Tr.s(5045)
-  val gpui_usage_switch: String get() = Tr.s(5046)
-  val gpui_usage_switch_tip: String get() = Tr.s(5047)
-  val gpui_usage_defaultmodel: String get() = Tr.s(5048)
-  fun gpui_usage_notby(provider: Any): String = Tr.f(5049, arrayOf<Any>(provider))
-  val gpui_usage_tokensheld: String get() = Tr.s(5050)
-  fun gpui_usage_tokensheld_tip(used: Any, provider: Any): String = Tr.f(5051, arrayOf<Any>(used, provider))
-  val gpui_usage_note: String get() = Tr.s(5052)
-  val gpui_usage_lanes_note: String get() = Tr.s(5053)
-  val gpui_usage_lanes_routines: String get() = Tr.s(5054)
-  val gpui_usage_turns_many: String get() = Tr.s(5055)
-  val gpui_usage_turns_full: String get() = Tr.s(5056)
-  val gpui_usage_turns_one: String get() = Tr.s(5057)
-  fun gpui_usage_turns_n(n: Any): String = Tr.f(5058, arrayOf<Any>(n))
-  fun gpui_usage_left(n: Any): String = Tr.f(5059, arrayOf<Any>(n))
-  fun gpui_usage_of(a: Any, b: Any): String = Tr.f(5060, arrayOf<Any>(a, b))
-  fun gpui_usage_context(n: Any): String = Tr.f(5061, arrayOf<Any>(n))
-  val gpui_usage_noread: String get() = Tr.s(5062)
-  val gpui_usage_byagent: String get() = Tr.s(5063)
-  fun gpui_usage_nocost(model: Any): String = Tr.f(5064, arrayOf<Any>(model))
-  fun gpui_usage_cost_unpriced(cost: Any): String = Tr.f(5065, arrayOf<Any>(cost))
-  val gpui_usage_project_tip: String get() = Tr.s(5066)
-  val gpui_usage_project_note: String get() = Tr.s(5067)
-  val gpui_usage_model_unrecorded: String get() = Tr.s(5068)
-  fun gpui_mgmt_bom_summary(parts: Number, lines: Number): String = Tr.f(5069, arrayOf<Any>(parts, lines))
-  fun gpui_mgmt_bom_more(n: Number): String = Tr.f(5070, arrayOf<Any>(n))
-  val gpui_mgmt_dock_right: String get() = Tr.s(5071)
-  val gpui_mgmt_dock_bottom: String get() = Tr.s(5072)
-  val gpui_mgmt_close: String get() = Tr.s(5073)
-  val gpui_proposal_title: String get() = Tr.s(5074)
-  val gpui_proposal_title_many: String get() = Tr.s(5075)
-  fun gpui_proposal_from(who: Any): String = Tr.f(5076, arrayOf<Any>(who))
-  val gpui_proposal_accept: String get() = Tr.s(5077)
-  val gpui_proposal_accept_all: String get() = Tr.s(5078)
-  fun gpui_proposal_accept_n(n: Any): String = Tr.f(5079, arrayOf<Any>(n))
-  fun gpui_proposal_selected(n: Any, m: Any): String = Tr.f(5080, arrayOf<Any>(n, m))
-  fun gpui_proposal_expires(n: Any): String = Tr.f(5081, arrayOf<Any>(n))
-  val gpui_proposal_stale: String get() = Tr.s(5082)
-  val gpui_mgmt_bom_saved: String get() = Tr.s(5083)
-  val gpui_mgmt_bom_reading: String get() = Tr.s(5084)
-  val gpui_mgmt_bom_nomatch: String get() = Tr.s(5085)
-  val gpui_mgmt_bom_nompn: String get() = Tr.s(5086)
-  val gpui_mgmt_filter: String get() = Tr.s(5087)
-  val gpui_mgmt_bom_noparts: String get() = Tr.s(5088)
-  val gpui_mgmt_bom_dnp: String get() = Tr.s(5089)
-  val gpui_mgmt_fab_tab: String get() = Tr.s(5090)
-  val gpui_mgmt_fab_drc_current: String get() = Tr.s(5091)
-  val gpui_mgmt_fab_drc_stale: String get() = Tr.s(5092)
-  val gpui_mgmt_fab_drc_update: String get() = Tr.s(5093)
-  val gpui_mgmt_fab_drc_none: String get() = Tr.s(5094)
-  val gpui_mgmt_fab_drc_write: String get() = Tr.s(5095)
-  val gpui_mgmt_fab_drc_noproject: String get() = Tr.s(5096)
-  val gpui_mgmt_fab_tier_extra: String get() = Tr.s(5097)
-  val gpui_mgmt_fab_tier_free: String get() = Tr.s(5098)
-  val gpui_mgmt_fab_reading: String get() = Tr.s(5099)
-  val gpui_mgmt_fab_thefab: String get() = Tr.s(5100)
-  val gpui_mgmt_fab_refresh: String get() = Tr.s(5101)
-  val gpui_mgmt_fab_apply: String get() = Tr.s(5102)
-  val gpui_mgmt_fab_changed: String get() = Tr.s(5103)
-  val gpui_mgmt_fab_seen: String get() = Tr.s(5104)
-  val gpui_mgmt_fab_limit: String get() = Tr.s(5105)
-  val gpui_mgmt_fab_free: String get() = Tr.s(5106)
-  val gpui_mgmt_fab_extra: String get() = Tr.s(5107)
-  val gpui_mgmt_fab_readcol: String get() = Tr.s(5108)
-  val gpui_mgmt_fab_derived: String get() = Tr.s(5109)
-  fun gpui_mgmt_fab_suggestion(what: Any, project: Any, fab: Any): String = Tr.f(5110, arrayOf<Any>(what, project, fab))
-  fun gpui_mgmt_fab_read(rev: Any, day: Any): String = Tr.f(5111, arrayOf<Any>(rev, day))
-  val gpui_mgmt_fab_reviewing: String get() = Tr.s(5112)
-  val gpui_mgmt_fab_noreview: String get() = Tr.s(5113)
-  val gpui_mgmt_fab_findings: String get() = Tr.s(5114)
-  val gpui_mgmt_fab_reviewbtn: String get() = Tr.s(5115)
-  val gpui_mgmt_fab_judge: String get() = Tr.s(5116)
-  val gpui_mgmt_plan_reading: String get() = Tr.s(5117)
-  val gpui_mgmt_plan_none: String get() = Tr.s(5118)
-  fun gpui_mgmt_plan_awaiting(n: Number): String = Tr.f(5119, arrayOf<Any>(n))
-  val gpui_mgmt_plan_nothing: String get() = Tr.s(5120)
-  val gpui_mgmt_plan_saved: String get() = Tr.s(5121)
-  val gpui_mgmt_plan_all: String get() = Tr.s(5122)
-  val gpui_mgmt_plan_stop: String get() = Tr.s(5123)
-  val gpui_mgmt_plan_hide: String get() = Tr.s(5124)
-  val gpui_mgmt_plan_show: String get() = Tr.s(5125)
-  val gpui_mgmt_plan_done: String get() = Tr.s(5126)
-  val gpui_mgmt_plan_layer: String get() = Tr.s(5127)
-  val gpui_mgmt_plan_reject: String get() = Tr.s(5128)
-  val gpui_mgmt_plan_keysnote: String get() = Tr.s(5129)
-  fun gpui_mgmt_plan_reference(layer: Any): String = Tr.f(5130, arrayOf<Any>(layer))
-  fun gpui_mgmt_plan_nets(n: Number): String = Tr.f(5131, arrayOf<Any>(n))
-  val gpui_mgmt_plan_tab: String get() = Tr.s(5132)
-  val gpui_mgmt_plan_before: String get() = Tr.s(5133)
-  val gpui_mgmt_plan_onwords: String get() = Tr.s(5134)
-  val gpui_mgmt_plan_offwords: String get() = Tr.s(5135)
-  fun gpui_mgmt_plan_elsewhere(board: Any): String = Tr.f(5136, arrayOf<Any>(board))
-  val gpui_mgmt_plan_openboard: String get() = Tr.s(5137)
-  val gpui_mgmt_plan_noboard: String get() = Tr.s(5138)
-  val gpui_mgmt_plan_drawn: String get() = Tr.s(5139)
-  val gpui_pick_planonce: String get() = Tr.s(5140)
-  val gpui_pick_planonce_note: String get() = Tr.s(5141)
-  val hub_view_board_unlisted: String get() = Tr.s(5142)
-  val gpui_mgmt_bom_stocknote: String get() = Tr.s(5143)
-  val hub_order_pick_more: String get() = Tr.s(5144)
-  val hub_order_pick_phone: String get() = Tr.s(5145)
-  val hub_order_pick_go: String get() = Tr.s(5146)
-  val gpui_plan_before_routing_desc: String get() = Tr.s(5147)
-  fun gpui_mgmt_bom_shared(others: Any): String = Tr.f(5148, arrayOf<Any>(others))
-  fun gpui_mgmt_fab_review(must: Any, should: Any, notes: Any): String = Tr.f(5149, arrayOf<Any>(must, should, notes))
-  fun gpui_mgmt_fab_stackup(id: Any, w: Any): String = Tr.f(5150, arrayOf<Any>(id, w))
-  val gpui_mgmt_fab_proposed: String get() = Tr.s(5151)
-  val gpui_mgmt_fab_use: String get() = Tr.s(5152)
-  val gpui_keys_mgmt_bom: String get() = Tr.s(5153)
-  val gpui_keys_mgmt_checks: String get() = Tr.s(5154)
-  val gpui_keys_mgmt_life: String get() = Tr.s(5155)
-  val gpui_mgmt_checks_reading: String get() = Tr.s(5156)
-  val gpui_mgmt_checks_searching: String get() = Tr.s(5157)
-  val gpui_mgmt_checks_run: String get() = Tr.s(5158)
-  val gpui_mgmt_checks_running: String get() = Tr.s(5159)
-  fun gpui_mgmt_checks_behind(what: Any): String = Tr.f(5160, arrayOf<Any>(what))
-  val gpui_mgmt_checks_stale: String get() = Tr.s(5161)
-  val gpui_mgmt_checks_liveunsaved: String get() = Tr.s(5162)
-  fun gpui_mgmt_checks_waiting(why: Any): String = Tr.f(5163, arrayOf<Any>(why))
-  fun gpui_mgmt_checks_failed(why: Any): String = Tr.f(5164, arrayOf<Any>(why))
-  val gpui_mgmt_checks_all: String get() = Tr.s(5165)
-  val gpui_mgmt_checks_errors: String get() = Tr.s(5166)
-  val gpui_mgmt_checks_warnings: String get() = Tr.s(5167)
-  val gpui_mgmt_checks_excluded: String get() = Tr.s(5168)
-  val gpui_mgmt_checks_fix: String get() = Tr.s(5169)
-  val gpui_mgmt_checks_reexport: String get() = Tr.s(5170)
-  fun gpui_mgmt_checks_more(n: Number): String = Tr.f(5171, arrayOf<Any>(n))
-  val gpui_mgmt_checks_fewer: String get() = Tr.s(5172)
-  val gpui_mgmt_checks_none: String get() = Tr.s(5173)
-  val gpui_mgmt_checks_nomatch: String get() = Tr.s(5174)
-  val gpui_mgmt_checks_library: String get() = Tr.s(5175)
-  val gpui_mgmt_checks_withlib: String get() = Tr.s(5176)
-  val gpui_mgmt_checks_fullrun: String get() = Tr.s(5177)
-  val gpui_mgmt_checks_allsources: String get() = Tr.s(5178)
-  val gpui_mgmt_checks_judged: String get() = Tr.s(5179)
-  val gpui_mgmt_bom_dnp_tip: String get() = Tr.s(5180)
-  val gpui_mgmt_bom_writing: String get() = Tr.s(5181)
-  val gpui_mgmt_bom_inkicad: String get() = Tr.s(5182)
-  val gpui_mgmt_bom_saved_file: String get() = Tr.s(5183)
-  val gpui_mgmt_bom_fab: String get() = Tr.s(5184)
-  val gpui_mgmt_bom_mpn_ph: String get() = Tr.s(5185)
-  val gpui_mgmt_bom_fab_ph: String get() = Tr.s(5186)
-  fun gpui_mgmt_bom_each(price: Any, n: Any): String = Tr.f(5187, arrayOf<Any>(price, n))
-  fun gpui_mgmt_bom_out(n: Any, need: Any): String = Tr.f(5188, arrayOf<Any>(n, need))
-  fun gpui_mgmt_bom_low(n: Any): String = Tr.f(5189, arrayOf<Any>(n))
-  fun gpui_mgmt_bom_in(n: Any): String = Tr.f(5190, arrayOf<Any>(n))
-  fun gpui_mgmt_bom_cost(cost: Any): String = Tr.f(5191, arrayOf<Any>(cost))
-  fun gpui_mgmt_bom_cost_least(cost: Any): String = Tr.f(5192, arrayOf<Any>(cost))
-  val gpui_mgmt_bom_checking: String get() = Tr.s(5193)
-  val gpui_mgmt_bom_notknown: String get() = Tr.s(5194)
-  val gpui_mgmt_bom_stock: String get() = Tr.s(5195)
-  val gpui_mgmt_bom_alts: String get() = Tr.s(5196)
-  val gpui_mgmt_bom_alts_looking: String get() = Tr.s(5197)
-  val gpui_mgmt_bom_alts_none: String get() = Tr.s(5198)
-  val gpui_mgmt_bom_alts_use: String get() = Tr.s(5199)
-  val gpui_mgmt_bom_alts_filter_ph: String get() = Tr.s(5200)
-  val gpui_mgmt_bom_alts_nomatch: String get() = Tr.s(5201)
-  val gpui_mgmt_bom_ctx_copy_component: String get() = Tr.s(5202)
-  val gpui_mgmt_bom_ctx_copy_part: String get() = Tr.s(5203)
-  val gpui_mgmt_bom_ctx_copy_all_alts: String get() = Tr.s(5204)
-  val gpui_mgmt_bom_ctx_ask_ai: String get() = Tr.s(5205)
-  val gpui_mgmt_bom_ctx_search_web: String get() = Tr.s(5206)
-  val gpui_mgmt_bom_class_basic: String get() = Tr.s(5207)
-  val gpui_mgmt_bom_class_extended: String get() = Tr.s(5208)
-  val gpui_mgmt_bom_class_preferred: String get() = Tr.s(5209)
-  val gpui_mgmt_bom_notinstock: String get() = Tr.s(5210)
-  val gpui_mgmt_bom_off: String get() = Tr.s(5211)
-  fun gpui_mgmt_life_since(day: Any, n: Number): String = Tr.f(5212, arrayOf<Any>(day, n))
-  fun gpui_mgmt_life_one(day: Any): String = Tr.f(5213, arrayOf<Any>(day))
-  fun gpui_mgmt_life_now(cost: Any, n: Any, lines: Any): String = Tr.f(5214, arrayOf<Any>(cost, n, lines))
-  fun gpui_mgmt_life_part_now(stock: Any, price: Any): String = Tr.f(5215, arrayOf<Any>(stock, price))
-  fun gpui_mgmt_life_instock(lines: Any): String = Tr.f(5216, arrayOf<Any>(lines))
-  val gpui_mgmt_life_board: String get() = Tr.s(5217)
-  val gpui_mgmt_life_price: String get() = Tr.s(5218)
-  val gpui_mgmt_life_active: String get() = Tr.s(5219)
-  val gpui_mgmt_life_nrnd: String get() = Tr.s(5220)
-  val gpui_mgmt_life_eol: String get() = Tr.s(5221)
-  val gpui_mgmt_life_unknown: String get() = Tr.s(5222)
-  val gpui_mgmt_life_nolines: String get() = Tr.s(5223)
-  val gpui_mgmt_life_noread: String get() = Tr.s(5224)
-  val gpui_mgmt_life_reading: String get() = Tr.s(5225)
-  val gpui_mgmt_life_nopart: String get() = Tr.s(5226)
-  val gpui_mgmt_life_tab: String get() = Tr.s(5227)
-  val gpui_mgmt_bom_paused: String get() = Tr.s(5228)
-  val gpui_mgmt_bom_paused_tip: String get() = Tr.s(5229)
-  val gpui_keys_mgmt_fab: String get() = Tr.s(5230)
-  val gpui_mgmt_bom_putback: String get() = Tr.s(5231)
-  val gpui_mgmt_bom_nochange: String get() = Tr.s(5232)
-  val gpui_mgmt_bom_deferred: String get() = Tr.s(5233)
-  val gpui_mgmt_bom_inkicad_save: String get() = Tr.s(5234)
-  val gpui_mgmt_bom_undo_tip: String get() = Tr.s(5235)
-  val gpui_mgmt_bom_undo: String get() = Tr.s(5236)
-  fun gpui_mgmt_checks_on(host: Any): String = Tr.f(5237, arrayOf<Any>(host))
-  val gpui_gerbers: String get() = Tr.s(5238)
-  val gpui_gerbers_vs: String get() = Tr.s(5239)
-  val gpui_gerbers_vs_tip: String get() = Tr.s(5240)
-  val gpui_gerbers_gerbview: String get() = Tr.s(5241)
-  val gpui_gerbers_gerbview_tip: String get() = Tr.s(5242)
-  val gpui_mgmt_bom_saved_state: String get() = Tr.s(5243)
-  val gpui_mgmt_bom_live_tip: String get() = Tr.s(5244)
-  val gpui_mgmt_bom_saved_tip: String get() = Tr.s(5245)
-  val gpui_mgmt_bom_price: String get() = Tr.s(5246)
-  val gpui_mgmt_bom_class: String get() = Tr.s(5247)
-  fun gpui_mgmt_life_unknown_n(n: Any): String = Tr.f(5248, arrayOf<Any>(n))
-  fun gpui_mgmt_life_unknown_tip(a: Any, b: Any): String = Tr.f(5249, arrayOf<Any>(a, b))
-  fun gpui_mgmt_bom_stock_out(n: Any): String = Tr.f(5250, arrayOf<Any>(n))
-  fun gpui_mgmt_bom_stock_low(n: Any): String = Tr.f(5251, arrayOf<Any>(n))
-  val gpui_gerbers_boardonly: String get() = Tr.s(5252)
-  val gpui_gerbers_gerbersonly: String get() = Tr.s(5253)
-  fun gpui_mgmt_life_price_since(day: Any): String = Tr.f(5254, arrayOf<Any>(day))
-  fun gpui_streamer_account(n: Any): String = Tr.f(5255, arrayOf<Any>(n))
-  fun gpui_streamer_project(n: Any): String = Tr.f(5256, arrayOf<Any>(n))
-  fun gpui_streamer_group(n: Any): String = Tr.f(5257, arrayOf<Any>(n))
-  val gpui_streamer_mode: String get() = Tr.s(5258)
-  val gpui_streamer_section: String get() = Tr.s(5259)
-  val gpui_streamer_off: String get() = Tr.s(5260)
-  val gpui_streamer_on: String get() = Tr.s(5261)
-  val gpui_streamer_tip: String get() = Tr.s(5262)
-  val gpui_streamer_shared: String get() = Tr.s(5263)
-  val gpui_streamer_qr: String get() = Tr.s(5264)
-  val gpui_streamer_note: String get() = Tr.s(5265)
-  val gpui_streamer_share: String get() = Tr.s(5266)
-  val gpui_streamer_apps: String get() = Tr.s(5267)
-  val gpui_streamer_apps_note: String get() = Tr.s(5268)
-  val gpui_streamer_linux: String get() = Tr.s(5269)
-  val gpui_streamer_mac: String get() = Tr.s(5270)
-  val gpui_streamer_win: String get() = Tr.s(5271)
-  val gpui_f2_uber_title: String get() = Tr.s(5272)
-  val gpui_f2_uber_body: String get() = Tr.s(5273)
-  val gpui_f2_uber_say: String get() = Tr.s(5274)
-  val gpui_f2_uber_here: String get() = Tr.s(5275)
-  val gpui_f2_uber_err_name: String get() = Tr.s(5276)
-  val gpui_f2_uber_err_color: String get() = Tr.s(5277)
-  val gpui_f2_uber_color: String get() = Tr.s(5278)
-  val gpui_f2_uber_own: String get() = Tr.s(5279)
-  val gpui_f2_uber_custom: String get() = Tr.s(5280)
-  val gpui_f2_uber_hex: String get() = Tr.s(5281)
-  val gpui_f2_uber_use: String get() = Tr.s(5282)
-  val gpui_f2_uber_shuffle: String get() = Tr.s(5283)
-  val gpui_f2_uber_auto: String get() = Tr.s(5284)
-  val gpui_f2_uber_savename: String get() = Tr.s(5285)
-  val gpui_f2_uber_p_ginger: String get() = Tr.s(5286)
-  val gpui_f2_uber_p_cream: String get() = Tr.s(5287)
-  val gpui_f2_uber_p_smoke: String get() = Tr.s(5288)
-  val gpui_f2_uber_p_midnight: String get() = Tr.s(5289)
-  val gpui_f2_uber_p_cocoa: String get() = Tr.s(5290)
-  val gpui_f2_uber_p_sky: String get() = Tr.s(5291)
-  val gpui_f2_uber_p_lilac: String get() = Tr.s(5292)
-  val gpui_f2_uber_p_rose: String get() = Tr.s(5293)
-  val gpui_f2_uber_p_mint: String get() = Tr.s(5294)
-  val gpui_f2_uber_p_cherry: String get() = Tr.s(5295)
-  val gpui_simulation: String get() = Tr.s(5296)
-  val gpui_c_sheets_find: String get() = Tr.s(5297)
-  fun history_snap(turn: Any): String = Tr.f(5298, arrayOf<Any>(turn))
-  val history_ref_snap: String get() = Tr.s(5299)
-  val thread_restore_action: String get() = Tr.s(5300)
-  val thread_restore_ask: String get() = Tr.s(5301)
-  val thread_restore_note: String get() = Tr.s(5302)
-  val thread_restore_go: String get() = Tr.s(5303)
-  val thread_msg_delete: String get() = Tr.s(5304)
-  val thread_msg_delete_ask: String get() = Tr.s(5305)
-  val thread_msg_delete_note: String get() = Tr.s(5306)
-  val room_post_delete_ask: String get() = Tr.s(5307)
-  val thread_msg_delete_streaming: String get() = Tr.s(5308)
-  val thread_msg_delete_inturn: String get() = Tr.s(5309)
-  val thread_msg_delete_queued: String get() = Tr.s(5310)
-  val thread_msg_delete_gone: String get() = Tr.s(5311)
-  val thread_msg_delete_kind: String get() = Tr.s(5312)
-  val thread_msg_delete_elsewhere: String get() = Tr.s(5313)
-  val thread_msg_delete_nopost: String get() = Tr.s(5314)
-  val mouse_mouseandtrackpad0: String get() = Tr.s(5315)
-  val mouse_zoomdirection1: String get() = Tr.s(5316)
-  val mouse_appliestothewheelandatrackpads2: String get() = Tr.s(5317)
-  val mouse_normal3: String get() = Tr.s(5318)
-  val mouse_inverted4: String get() = Tr.s(5319)
-  val mouse_boardandschematic5: String get() = Tr.s(5320)
-  val mouse_k3dandstep6: String get() = Tr.s(5321)
-  val mouse_changedfromitspreseteachinputd7: String get() = Tr.s(5322)
-  val mouse_apresetsetseveryinputbeloweach8: String get() = Tr.s(5323)
-  val mouse_legacy10: String get() = Tr.s(5324)
-  val mouse_leftdrag11: String get() = Tr.s(5325)
-  val mouse_middledrag12: String get() = Tr.s(5326)
-  val mouse_rightdrag13: String get() = Tr.s(5327)
-  val mouse_shiftleftdrag14: String get() = Tr.s(5328)
-  val mouse_ctrlleftdrag15: String get() = Tr.s(5329)
-  val mouse_altleftdrag16: String get() = Tr.s(5330)
-  val mouse_wheel17: String get() = Tr.s(5331)
-  val mouse_shiftwheel18: String get() = Tr.s(5332)
-  val mouse_ctrlwheel19: String get() = Tr.s(5333)
-  val mouse_altwheel20: String get() = Tr.s(5334)
-  val mouse_nothing21: String get() = Tr.s(5335)
-  val mouse_pan22: String get() = Tr.s(5336)
-  val mouse_pansideways23: String get() = Tr.s(5337)
-  val mouse_panupanddown24: String get() = Tr.s(5338)
-  val mouse_zoom25: String get() = Tr.s(5339)
-  val mouse_rotate26: String get() = Tr.s(5340)
-  val mouse_roll27: String get() = Tr.s(5341)
-  val mouse_select28: String get() = Tr.s(5342)
-  val mouse_aclickwithoutmovingwithnokeyhe29: String get() = Tr.s(5343)
-  val mouse_leftbutton30: String get() = Tr.s(5344)
-  val mouse_middlebutton31: String get() = Tr.s(5345)
-  val mouse_rightbutton32: String get() = Tr.s(5346)
-  val mouse_twofingerscroll33: String get() = Tr.s(5347)
-  val mouse_atrackpadstwofingerswithctrlhe34: String get() = Tr.s(5348)
-  val mouse_pans35: String get() = Tr.s(5349)
-  val mouse_isthewheel36: String get() = Tr.s(5350)
-  val mouse_pinch37: String get() = Tr.s(5351)
-  val mouse_atrackpadpinch38: String get() = Tr.s(5352)
-  val mouse_zooms39: String get() = Tr.s(5353)
-  val mouse_chooseaninputforitabove41: String get() = Tr.s(5354)
-  val mouse_nothingissettopan42: String get() = Tr.s(5355)
-  val mouse_nothingissettozoom43: String get() = Tr.s(5356)
-  val mouse_nothingissettorotate44: String get() = Tr.s(5357)
-  val mouse_nav_buttons: String get() = Tr.s(5358)
-  val mouse_nav_note: String get() = Tr.s(5359)
-  val mouse_nav_history: String get() = Tr.s(5360)
-  val mouse_natural_label: String get() = Tr.s(5361)
-  val mouse_natural_note: String get() = Tr.s(5362)
-  val gpui_review_mark: String get() = Tr.s(5363)
-  val gpui_review_mark_tip: String get() = Tr.s(5364)
-  val gpui_review_why: String get() = Tr.s(5365)
-  val gpui_review_allow: String get() = Tr.s(5366)
-  val gpui_review_allow_tip: String get() = Tr.s(5367)
-  val gpui_review_off: String get() = Tr.s(5368)
-  val gpui_review_again: String get() = Tr.s(5369)
-  val gpui_review_again_tip: String get() = Tr.s(5370)
-  val gpui_rail_no_board: String get() = Tr.s(5371)
-  val gpui_rail_no_schematic: String get() = Tr.s(5372)
-  val gpui_rail_split_needs_both: String get() = Tr.s(5373)
-  val gpui_rail_no_mech: String get() = Tr.s(5374)
-  val gpui_rail_no_thread: String get() = Tr.s(5375)
-  val gpui_rail_no_review: String get() = Tr.s(5376)
-  fun gpui_rail_badge_diff(n: Number): String = Tr.f(5377, arrayOf<Any>(n))
-  fun gpui_rail_badge_review(n: Any): String = Tr.f(5378, arrayOf<Any>(n))
-  val gpui_rail_badge_terminal: String get() = Tr.s(5379)
-  val gpui_rail_badge_browser: String get() = Tr.s(5380)
-  val gpui_rail_add_beside: String get() = Tr.s(5381)
-  val gpui_panestate_next_board: String get() = Tr.s(5382)
-  val gpui_panestate_next_schematic: String get() = Tr.s(5383)
-  val gpui_panestate_next_solid: String get() = Tr.s(5384)
-  val gpui_panestate_empty_gerbers: String get() = Tr.s(5385)
-  val gpui_panestate_next_gerbers: String get() = Tr.s(5386)
-  val gpui_panestate_gerbers_noboard: String get() = Tr.s(5387)
-  val gpui_panestate_gerbers_noboard_next: String get() = Tr.s(5388)
-  val gpui_panestate_empty_mech: String get() = Tr.s(5389)
-  val gpui_panestate_next_mech: String get() = Tr.s(5390)
-  val gpui_panestate_loading_split: String get() = Tr.s(5391)
-  val gpui_panestate_retrying: String get() = Tr.s(5392)
-  val gpui_hub_view_notready: String get() = Tr.s(5393)
-  val gpui_hub_view_staleconn: String get() = Tr.s(5394)
-  val gpui_hub_view_unavailable: String get() = Tr.s(5395)
-  val settings_designmode_label: String get() = Tr.s(5396)
-  val settings_designmode_viewer: String get() = Tr.s(5397)
-  val settings_designmode_kicad: String get() = Tr.s(5398)
-  val settings_designmode_note: String get() = Tr.s(5399)
-  val review_empty_title: String get() = Tr.s(5400)
-  val review_empty_next: String get() = Tr.s(5401)
-  val viewer_diff_threadchanges: String get() = Tr.s(5402)
-  val viewer_layout_refusal_locked: String get() = Tr.s(5403)
-  val viewer_layout_refusal_toosmall: String get() = Tr.s(5404)
-  val viewer_layout_refusal_onekicad: String get() = Tr.s(5405)
-  val viewer_layout_refusal_incompatibleoverlay: String get() = Tr.s(5406)
-  val viewer_layout_refusal_notfound: String get() = Tr.s(5407)
-  val viewer_layout_refusal_nooverlay: String get() = Tr.s(5408)
-  val viewer_layout_refusal_invalidsource: String get() = Tr.s(5409)
-  val viewer_layout_refusal_sametile: String get() = Tr.s(5410)
-  val viewer_layout_refusal_invalidratio: String get() = Tr.s(5411)
-  val viewer_layout_refusal_duplicateid: String get() = Tr.s(5412)
-  val viewer_layout_refusal_unknownframe: String get() = Tr.s(5413)
-  val viewer_layout_refusal_invalidinput: String get() = Tr.s(5414)
-  val viewer_layout_refusal_toomany: String get() = Tr.s(5415)
-  val viewer_layout_refusal_toomanysources: String get() = Tr.s(5416)
-  val viewer_layout_refusal_unresolvedversion: String get() = Tr.s(5417)
-  val viewer_layout_refusal_nohistory: String get() = Tr.s(5418)
-  val viewer_layout_refusal_linked: String get() = Tr.s(5419)
-  val viewer_layout_refusal_notondevice: String get() = Tr.s(5420)
-  val viewer_layout_refusal_starting: String get() = Tr.s(5421)
-  val viewer_footprinteditor: String get() = Tr.s(5422)
-  val viewer_symboleditor: String get() = Tr.s(5423)
-  val web_clone_tab: String get() = Tr.s(5424)
-  val web_clone_repo_placeholder: String get() = Tr.s(5425)
-  val web_clone_private: String get() = Tr.s(5426)
-  val web_clone_signin: String get() = Tr.s(5427)
-  val web_clone_signin_wait: String get() = Tr.s(5428)
-  val web_clone_signin_enter: String get() = Tr.s(5429)
-  val web_clone_signin_done: String get() = Tr.s(5430)
-  val web_clone_copied: String get() = Tr.s(5431)
-  val web_clone_change_folder: String get() = Tr.s(5432)
-  val web_clone_folder_name: String get() = Tr.s(5433)
-  val web_clone_start_thread: String get() = Tr.s(5434)
-  fun web_clone_first(text: Any): String = Tr.f(5435, arrayOf<Any>(text))
-  val web_clone_same: String get() = Tr.s(5436)
-  val web_clone_go: String get() = Tr.s(5437)
-  fun web_clone_cloning(repo: Any, dest: Any): String = Tr.f(5438, arrayOf<Any>(repo, dest))
-  fun web_clone_cloned(repo: Any, dest: Any): String = Tr.f(5439, arrayOf<Any>(repo, dest))
-  fun web_clone_stopped(repo: Any): String = Tr.f(5440, arrayOf<Any>(repo))
-  val web_clone_retry: String get() = Tr.s(5441)
-  val web_clone_back: String get() = Tr.s(5442)
-  val web_clone_open_thread: String get() = Tr.s(5443)
-  val web_clone_open_project: String get() = Tr.s(5444)
-  fun web_clone_add_dir(dir: Any): String = Tr.f(5445, arrayOf<Any>(dir))
-  fun web_clone_use_dir(dir: Any): String = Tr.f(5446, arrayOf<Any>(dir))
-  val web_clone_up: String get() = Tr.s(5447)
-  val web_clone_loading: String get() = Tr.s(5448)
-  val web_clone_no_folders: String get() = Tr.s(5449)
-  fun gpui_c_kicad_opening(editor: Any, job: Any, secs: Any): String = Tr.f(5450, arrayOf<Any>(editor, job, secs))
-  fun gpui_c_kicad_openingbare(editor: Any, secs: Any): String = Tr.f(5451, arrayOf<Any>(editor, secs))
-  fun gpui_c_kicad_openfailed(editor: Any): String = Tr.f(5452, arrayOf<Any>(editor))
-  val viewer_tile_rail_add: String get() = Tr.s(5453)
-  val viewer_tile_add: String get() = Tr.s(5454)
-  val viewer_tile_maximize: String get() = Tr.s(5455)
-  val viewer_tile_restore: String get() = Tr.s(5456)
-  val viewer_tile_focus: String get() = Tr.s(5457)
-  val viewer_tile_embedded: String get() = Tr.s(5458)
-  val viewer_tile_simulation_single: String get() = Tr.s(5459)
-  val viewer_tile_add_tip: String get() = Tr.s(5460)
-  val viewer_tile_left: String get() = Tr.s(5461)
-  val viewer_tile_right: String get() = Tr.s(5462)
-  val viewer_tile_top: String get() = Tr.s(5463)
-  val viewer_tile_bottom: String get() = Tr.s(5464)
-  val web_pair_subtitle: String get() = Tr.s(5465)
-  val web_pair_name: String get() = Tr.s(5466)
-  val web_pair_request: String get() = Tr.s(5467)
-  val web_pair_code: String get() = Tr.s(5468)
-  fun web_pair_approve_in(time: Any): String = Tr.f(5469, arrayOf<Any>(time))
-  val web_pair_expired: String get() = Tr.s(5470)
-  val web_pair_approved: String get() = Tr.s(5471)
-  val web_pair_denied: String get() = Tr.s(5472)
-  val web_pair_cancelled: String get() = Tr.s(5473)
-  val web_pair_requesting: String get() = Tr.s(5474)
-  fun web_pair_failed(status: Any): String = Tr.f(5475, arrayOf<Any>(status))
-  val web_pair_ratelimited: String get() = Tr.s(5476)
-  val web_pair_nocode: String get() = Tr.s(5477)
-  val web_pair_unreachable: String get() = Tr.s(5478)
-  val web_chat_loading: String get() = Tr.s(5479)
-  val web_chat_choose: String get() = Tr.s(5480)
-  val web_chat_empty: String get() = Tr.s(5481)
-  val web_chat_streaming: String get() = Tr.s(5482)
-  fun web_chat_finished(time: Any): String = Tr.f(5483, arrayOf<Any>(time))
-  fun web_chat_finished_dur(time: Any, dur: Any): String = Tr.f(5484, arrayOf<Any>(time, dur))
-  val web_chat_answer_placeholder: String get() = Tr.s(5485)
-  val web_chat_answer_btn: String get() = Tr.s(5486)
-  fun web_chat_answered(answer: Any): String = Tr.f(5487, arrayOf<Any>(answer))
-  val web_chat_review_mode: String get() = Tr.s(5488)
-  val web_composer_attach: String get() = Tr.s(5489)
-  val web_composer_voice: String get() = Tr.s(5490)
-  fun web_composer_unsupported(type: Any): String = Tr.f(5491, arrayOf<Any>(type))
-  fun web_composer_maximages(max: Any): String = Tr.f(5492, arrayOf<Any>(max))
-  val web_logout_failed: String get() = Tr.s(5493)
-  val thread_context_title: String get() = Tr.s(5494)
-  val thread_context_instructions: String get() = Tr.s(5495)
-  val thread_context_system: String get() = Tr.s(5496)
-  val thread_context_skills: String get() = Tr.s(5497)
-  val thread_context_mcp: String get() = Tr.s(5498)
-  val thread_context_mcp_short: String get() = Tr.s(5499)
-  val thread_context_reading: String get() = Tr.s(5500)
-  val thread_context_none_instructions: String get() = Tr.s(5501)
-  val thread_context_none_mcp: String get() = Tr.s(5502)
-  val thread_context_native_note: String get() = Tr.s(5503)
-  val thread_context_copy: String get() = Tr.s(5504)
-  val thread_context_copied: String get() = Tr.s(5505)
-  val thread_context_base: String get() = Tr.s(5506)
-  val thread_context_injected_label: String get() = Tr.s(5507)
-  val thread_context_index: String get() = Tr.s(5508)
-  val thread_context_scope_user: String get() = Tr.s(5509)
-  val thread_context_scope_bundled: String get() = Tr.s(5510)
-  val thread_context_native: String get() = Tr.s(5511)
-  val thread_context_injected: String get() = Tr.s(5512)
-  val thread_context_cross: String get() = Tr.s(5513)
-  val thread_context_explicit: String get() = Tr.s(5514)
-  val thread_context_untrusted: String get() = Tr.s(5515)
-  val thread_context_invalid: String get() = Tr.s(5516)
-  val thread_context_trust: String get() = Tr.s(5517)
-  val thread_context_enable: String get() = Tr.s(5518)
-  val thread_context_disable: String get() = Tr.s(5519)
-  fun thread_context_size(bytes: Any, tokens: Any): String = Tr.f(5520, arrayOf<Any>(bytes, tokens))
-  val thread_context_unreachable: String get() = Tr.s(5521)
-  val gpui_planmode_top_once: String get() = Tr.s(5522)
-  val gpui_planmode_top_planning: String get() = Tr.s(5523)
-  val gpui_planmode_top_pending: String get() = Tr.s(5524)
-  val gpui_planmode_top_executing: String get() = Tr.s(5525)
-  val gpui_planmode_tip: String get() = Tr.s(5526)
-  val gpui_planmode_chip_building: String get() = Tr.s(5527)
-  val gpui_planmode_chip_once: String get() = Tr.s(5528)
-  val gpui_planmode_bar_once: String get() = Tr.s(5529)
-  val gpui_planmode_bar_always: String get() = Tr.s(5530)
-  val gpui_planmode_bar_planning: String get() = Tr.s(5531)
-  val gpui_planmode_bar_pending: String get() = Tr.s(5532)
-  val gpui_planmode_bar_executing: String get() = Tr.s(5533)
-  val gpui_planmode_scope_once: String get() = Tr.s(5534)
-  val gpui_planmode_scope_always: String get() = Tr.s(5535)
-  val gpui_ask_plan_ready: String get() = Tr.s(5536)
-  val gpui_ask_plan_revise: String get() = Tr.s(5537)
-  val gpui_ask_plan_sendrev: String get() = Tr.s(5538)
-  val gpui_ask_plan_reviseph: String get() = Tr.s(5539)
-  val gpui_mgmt_plan_st_blocked: String get() = Tr.s(5540)
-  val gpui_mgmt_plan_st_routing: String get() = Tr.s(5541)
-  val gpui_mgmt_plan_st_awaiting: String get() = Tr.s(5542)
-  val gpui_mgmt_plan_st_verified: String get() = Tr.s(5543)
-  val gpui_mgmt_plan_st_routed: String get() = Tr.s(5544)
-  val gpui_mgmt_plan_st_approved: String get() = Tr.s(5545)
-  val gpui_mgmt_plan_st_partial: String get() = Tr.s(5546)
-  val gpui_mgmt_plan_st_rejected: String get() = Tr.s(5547)
-  val gpui_mgmt_plan_st_empty: String get() = Tr.s(5548)
-  val gpui_mgmt_plan_refused: String get() = Tr.s(5549)
-  val gpui_mgmt_plan_emptysub: String get() = Tr.s(5550)
-  val gpui_mgmt_plan_verify: String get() = Tr.s(5551)
-  val gpui_mgmt_plan_reqplain: String get() = Tr.s(5552)
-  fun gpui_mgmt_plan_requested(what: Any): String = Tr.f(5553, arrayOf<Any>(what))
-  val gpui_mgmt_plan_stackup: String get() = Tr.s(5554)
-  val gpui_keys_planmode: String get() = Tr.s(5555)
-  val gpui_keys_mgmt_plan: String get() = Tr.s(5556)
-  fun web_plan_awaiting(n: Any): String = Tr.f(5557, arrayOf<Any>(n))
-  val web_plan_net_one: String get() = Tr.s(5558)
-  fun web_plan_nets(n: Any): String = Tr.f(5559, arrayOf<Any>(n))
-  val gpui_mgmt_plan_view_canvas: String get() = Tr.s(5560)
-  val gpui_mgmt_plan_view_split: String get() = Tr.s(5561)
-  val gpui_mgmt_plan_view_list: String get() = Tr.s(5562)
-  val gpui_mgmt_plan_grid_all: String get() = Tr.s(5563)
-  val gpui_mgmt_plan_grid_pair: String get() = Tr.s(5564)
-  val gpui_mgmt_plan_grid_single: String get() = Tr.s(5565)
-  val gpui_mgmt_plan_expand: String get() = Tr.s(5566)
-  val gpui_mgmt_plan_compact: String get() = Tr.s(5567)
-  val gpui_mgmt_plan_sync: String get() = Tr.s(5568)
-  val gpui_mgmt_plan_fit: String get() = Tr.s(5569)
-  val gpui_mgmt_plan_lock: String get() = Tr.s(5570)
-  val gpui_mgmt_plan_unlock: String get() = Tr.s(5571)
-  val gpui_mgmt_plan_layer_move: String get() = Tr.s(5572)
-  val gpui_mgmt_plan_width: String get() = Tr.s(5573)
-  val gpui_mgmt_plan_addnote: String get() = Tr.s(5574)
-  val gpui_mgmt_plan_note_placeholder: String get() = Tr.s(5575)
-  val gpui_mgmt_plan_hint: String get() = Tr.s(5576)
-  val gpui_mgmt_plan_seed_generate: String get() = Tr.s(5577)
-  val gpui_mgmt_plan_seed_banner: String get() = Tr.s(5578)
-  val gpui_mgmt_plan_seed_use: String get() = Tr.s(5579)
-  val gpui_mgmt_plan_seed_redo: String get() = Tr.s(5580)
-  val gpui_mgmt_plan_tool_group: String get() = Tr.s(5581)
-  val gpui_mgmt_plan_tool_zone: String get() = Tr.s(5582)
-  val gpui_mgmt_plan_parts: String get() = Tr.s(5583)
-  val gpui_mgmt_plan_group_hint: String get() = Tr.s(5584)
-  val gpui_mgmt_plan_rejectlayer: String get() = Tr.s(5585)
-  val gpui_mgmt_plan_edited: String get() = Tr.s(5586)
-  val gpui_mgmt_plan_locked: String get() = Tr.s(5587)
-  val gpui_mgmt_plan_noitems: String get() = Tr.s(5588)
-  val gpui_mgmt_plan_stackup_short: String get() = Tr.s(5589)
-  val gpui_mgmt_plan_layer_short: String get() = Tr.s(5590)
-  fun gpui_mgmt_plan_awaiting_short(n: Any): String = Tr.f(5591, arrayOf<Any>(n))
-  fun gpui_mgmt_plan_done_of(done: Any, total: Any): String = Tr.f(5592, arrayOf<Any>(done, total))
-  val gpui_planmode_chip_review: String get() = Tr.s(5593)
-  val mobile_plan_steer: String get() = Tr.s(5594)
-  val mobile_plan_details: String get() = Tr.s(5595)
-  val mobile_plan_reset: String get() = Tr.s(5596)
-  val mobile_plan_removepoint: String get() = Tr.s(5597)
-  val mobile_plan_touchhint: String get() = Tr.s(5598)
-  val mobile_plan_copied: String get() = Tr.s(5599)
-  fun mobile_plan_widthmm(v: Any): String = Tr.f(5600, arrayOf<Any>(v))
-  fun mobile_plan_coord(x: Any, y: Any): String = Tr.f(5601, arrayOf<Any>(x, y))
-  val provider_notice_head: String get() = Tr.s(5602)
-  val provider_notice_text_none: String get() = Tr.s(5603)
-  val provider_notice_text_signedout: String get() = Tr.s(5604)
-  val provider_notice_button: String get() = Tr.s(5605)
-  val provider_notice_senderr: String get() = Tr.s(5606)
-  fun provider_notice_senderr_remote(machine: Any): String = Tr.f(5607, arrayOf<Any>(machine))
-  val web_settings_providers: String get() = Tr.s(5608)
-  val web_settings_providers_browser: String get() = Tr.s(5609)
-  fun order_lead_days(days: Number): String = Tr.f(5610, arrayOf<Any>(days))
-  fun order_estimate_warnings(warnings: Any): String = Tr.f(5611, arrayOf<Any>(warnings))
-  val web_home_open: String get() = Tr.s(5612)
-  val web_home_fold: String get() = Tr.s(5613)
-  val web_home_unfold: String get() = Tr.s(5614)
-  val web_home_loading: String get() = Tr.s(5615)
-  val web_home_error: String get() = Tr.s(5616)
-  fun web_home_lead(n: Any): String = Tr.f(5617, arrayOf<Any>(n))
-  val web_home_lead_one: String get() = Tr.s(5618)
-  val web_ring_unavailable: String get() = Tr.s(5619)
-  val web_ring_loading: String get() = Tr.s(5620)
-  val web_ring_error: String get() = Tr.s(5621)
-  fun web_ring_count(n: Any): String = Tr.f(5622, arrayOf<Any>(n))
-  val web_ring_count_one: String get() = Tr.s(5623)
-  fun web_ring_found(found: Any, total: Any, q: Any): String = Tr.f(5624, arrayOf<Any>(found, total, q))
-  val web_ring_not_heard: String get() = Tr.s(5625)
-  val web_ring_app_words: String get() = Tr.s(5626)
-  fun web_ring_heard_by(model: Any): String = Tr.f(5627, arrayOf<Any>(model))
-  fun web_ring_heard_by_sure(model: Any, conf: Any): String = Tr.f(5628, arrayOf<Any>(model, conf))
-  val web_ring_state_sent: String get() = Tr.s(5629)
-  val web_ring_state_new: String get() = Tr.s(5630)
-  val web_ring_state_heard: String get() = Tr.s(5631)
-  val web_ring_state_failed: String get() = Tr.s(5632)
-  val web_ring_state_busy: String get() = Tr.s(5633)
-  val web_ring_no_words: String get() = Tr.s(5634)
-  val gpui_c_solidcraft_needs_hub: String get() = Tr.s(5635)
-  val gpui_c_solidcraft_local_only: String get() = Tr.s(5636)
-  val gpui_c_solidcraft_opening: String get() = Tr.s(5637)
-  val gpui_c_solidcraft_waiting: String get() = Tr.s(5638)
-  val gpui_c_solidcraft_starting: String get() = Tr.s(5639)
-  val gpui_c_solidcraft_not_responding: String get() = Tr.s(5640)
-  val gpui_c_solidcraft_could_not_start: String get() = Tr.s(5641)
-  val gpui_c_solidcraft_could_not_start_prefix: String get() = Tr.s(5642)
-  val gpui_c_solidcraft_no_embed: String get() = Tr.s(5643)
-  val gpui_c_solidcraft_no_container: String get() = Tr.s(5644)
-  val gpui_c_solidcraft_own_window: String get() = Tr.s(5645)
-  val gpui_c_solidcraft_not_installed: String get() = Tr.s(5646)
-  fun gpui_c_solidcraft_install_desc(version: Any, mb: Any): String = Tr.f(5647, arrayOf<Any>(version, mb))
-  val gpui_c_solidcraft_install_desc_nosize: String get() = Tr.s(5648)
-  val gpui_c_solidcraft_install_btn: String get() = Tr.s(5649)
-  val gpui_c_solidcraft_installing: String get() = Tr.s(5650)
-  val gpui_c_solidcraft_downloading: String get() = Tr.s(5651)
-  val gpui_c_solidcraft_closed: String get() = Tr.s(5652)
-  val gpui_c_solidcraft_open_btn: String get() = Tr.s(5653)
-  val gpui_c_solidcraft_window_err: String get() = Tr.s(5654)
-  val gpui_c_solidcraft_install_failed: String get() = Tr.s(5655)
-  val gpui_c_solidcraft_open: String get() = Tr.s(5656)
-  val gpui_c_solidcraft_new_part: String get() = Tr.s(5657)
-  val gpui_c_solidcraft_new_short: String get() = Tr.s(5658)
-  val gpui_c_solidcraft_popout_cmd: String get() = Tr.s(5659)
-  val gpui_f2_solidcraft_looking: String get() = Tr.s(5660)
-  fun gpui_f2_solidcraft_ok(v: Any, path: Any): String = Tr.f(5661, arrayOf<Any>(v, path))
-  fun gpui_f2_solidcraft_notfound(v: Any, n: Any, from: Any): String = Tr.f(5662, arrayOf<Any>(v, n, from))
-  fun gpui_f2_solidcraft_installing(v: Any, step: Any): String = Tr.f(5663, arrayOf<Any>(v, step))
-  fun gpui_f2_solidcraft_failed(why: Any): String = Tr.f(5664, arrayOf<Any>(why))
-  val gpui_f2_solidcraft_nopkg: String get() = Tr.s(5665)
-  fun gpui_f2_solidcraft_cli(v: Any, cli: Any): String = Tr.f(5666, arrayOf<Any>(v, cli))
-  fun gpui_f2_solidcraft_cli_nowin(v: Any, cli: Any): String = Tr.f(5667, arrayOf<Any>(v, cli))
-  val gpui_c_solidcraft_settings_ask: String get() = Tr.s(5668)
-  fun gpui_c_solidcraft_settings_installing(v: Any): String = Tr.f(5669, arrayOf<Any>(v))
-  val gpui_c_solidcraft_settings_folder_hint: String get() = Tr.s(5670)
-  val gpui_c_solidcraft_settings_notfound_dir: String get() = Tr.s(5671)
-  val gpui_c_solidcraft_settings_notfound: String get() = Tr.s(5672)
-  val gpui_c_solidcraft_settings_nopkg: String get() = Tr.s(5673)
-  fun gpui_c_solidcraft_settings_confirm(v: Any, n: Any, from: Any, folder: Any): String = Tr.f(5674, arrayOf<Any>(v, n, from, folder))
-  fun gpui_c_solidcraft_settings_offer(v: Any, from: Any): String = Tr.f(5675, arrayOf<Any>(v, from))
-  fun gpui_c_solidcraft_settings_downloading(done: Any, total: Any): String = Tr.f(5676, arrayOf<Any>(done, total))
-  val gpui_c_solidcraft_bring_back_cmd: String get() = Tr.s(5677)
-  val gpui_c_solidcraft_cli_only: String get() = Tr.s(5678)
-  val gpui_c_solidcraft_mech_hint: String get() = Tr.s(5679)
-  val solidcraft_web_open: String get() = Tr.s(5680)
-  val solidcraft_web_preview: String get() = Tr.s(5681)
-  val solidcraft_web_save: String get() = Tr.s(5682)
-  val solidcraft_web_saving: String get() = Tr.s(5683)
-  fun solidcraft_web_saved(name: Any): String = Tr.f(5684, arrayOf<Any>(name))
-  val solidcraft_web_install_btn: String get() = Tr.s(5685)
-  fun solidcraft_web_install_prompt(n: Any): String = Tr.f(5686, arrayOf<Any>(n))
-  fun solidcraft_web_installing(step: Any): String = Tr.f(5687, arrayOf<Any>(step))
-  val solidcraft_web_loading: String get() = Tr.s(5688)
-  fun solidcraft_web_stage_fetch(name: Any): String = Tr.f(5689, arrayOf<Any>(name))
-  val solidcraft_web_stage_engine: String get() = Tr.s(5690)
-  fun solidcraft_web_stage_wasm(pct: Any): String = Tr.f(5691, arrayOf<Any>(pct))
-  val solidcraft_web_stage_init: String get() = Tr.s(5692)
-  fun solidcraft_web_stage_open(name: Any): String = Tr.f(5693, arrayOf<Any>(name))
-  val solidcraft_web_copied: String get() = Tr.s(5694)
-  val solidcraft_web_not_installed: String get() = Tr.s(5695)
-  val solidcraft_web_readonly: String get() = Tr.s(5696)
-  val gpui_c_solidcraft_full_tip: String get() = Tr.s(5697)
-  val gpui_c_solidcraft_exit_full_tip: String get() = Tr.s(5698)
-  val gpui_c_solidcraft_full_cmd: String get() = Tr.s(5699)
-  val gpui_c_solidcraft_exit_full_cmd: String get() = Tr.s(5700)
-  val gpui_c_mech_view_native: String get() = Tr.s(5701)
-  val gpui_c_mech_view_native_tip: String get() = Tr.s(5702)
-  val gpui_c_mech_view_solidcraft_tip: String get() = Tr.s(5703)
-  val gpui_c_solidcraft_view_native: String get() = Tr.s(5704)
-  val gpui_c_solidcraft_native_always: String get() = Tr.s(5705)
-  val settings_cad_mech_tab: String get() = Tr.s(5706)
-  val settings_cad_mech_tab_note: String get() = Tr.s(5707)
-  val settings_cad_mech_solidcraft: String get() = Tr.s(5708)
-  val settings_cad_mech_backplane: String get() = Tr.s(5709)
-  val common_cut: String get() = Tr.s(5710)
-  val menu_copy_message: String get() = Tr.s(5711)
-  val settings_channel_beta: String get() = Tr.s(5712)
-  val settings_channel_note2: String get() = Tr.s(5713)
-  val settings_threadenv_local: String get() = Tr.s(5714)
-  val settings_zoom_inverted: String get() = Tr.s(5715)
-  val settings_skills: String get() = Tr.s(5716)
-  val settings_skills_loading: String get() = Tr.s(5717)
-  val settings_skills_managed_detail: String get() = Tr.s(5718)
-  val settings_skills_managed_title: String get() = Tr.s(5719)
-  val settings_skills_custom: String get() = Tr.s(5720)
-  val settings_budget_label: String get() = Tr.s(5721)
-  val settings_budget_note: String get() = Tr.s(5722)
-  val settings_budget_hint: String get() = Tr.s(5723)
-  val settings_budget_bad: String get() = Tr.s(5724)
-  val budget_title: String get() = Tr.s(5725)
-  val budget_unlimited: String get() = Tr.s(5726)
-  val budget_usedefault: String get() = Tr.s(5727)
-  fun budget_raiseto(limit: Any): String = Tr.f(5728, arrayOf<Any>(limit))
-  fun budget_reached_head(limit: Any): String = Tr.f(5729, arrayOf<Any>(limit))
-  fun budget_reached_text(spent: Any): String = Tr.f(5730, arrayOf<Any>(spent))
-  fun budget_reached_raise(limit: Any): String = Tr.f(5731, arrayOf<Any>(limit))
-  val budget_reached_unlimited: String get() = Tr.s(5732)
-  val budget_reached_stop: String get() = Tr.s(5733)
-  fun gpui_settings_matches(q: Any): String = Tr.f(5734, arrayOf<Any>(q))
-  fun gpui_settings_empty_title(q: Any): String = Tr.f(5735, arrayOf<Any>(q))
-  val gpui_settings_empty_hint: String get() = Tr.s(5736)
-  val settings_zone_search: String get() = Tr.s(5737)
-  val settings_quota_fivehour_label: String get() = Tr.s(5738)
-  val settings_quota_fivehour_note: String get() = Tr.s(5739)
-  val settings_quota_weekly_label: String get() = Tr.s(5740)
-  val settings_quota_weekly_note: String get() = Tr.s(5741)
-  val settings_quota_bad: String get() = Tr.s(5742)
-  fun quota_paused_head(limit: Any, window: Any): String = Tr.f(5743, arrayOf<Any>(limit, window))
-  fun quota_paused_text(window: Any, used: Any, reserve: Any): String = Tr.f(5744, arrayOf<Any>(window, used, reserve))
-  fun quota_paused_text_reset(window: Any, used: Any, reset: Any, reserve: Any): String = Tr.f(5745, arrayOf<Any>(window, used, reset, reserve))
-  val quota_paused_continue: String get() = Tr.s(5746)
-  val quota_paused_stop: String get() = Tr.s(5747)
-  val ask_other_multi: String get() = Tr.s(5748)
-  val ask_type_answer: String get() = Tr.s(5749)
-  val native_demo_try: String get() = Tr.s(5750)
-  val native_demo_badge: String get() = Tr.s(5751)
-  val native_demo_exit: String get() = Tr.s(5752)
-  val native_demo_banner: String get() = Tr.s(5753)
-  val native_demo_readonly: String get() = Tr.s(5754)
-  val native_demo_project_title: String get() = Tr.s(5755)
-  val native_demo_project_subtitle: String get() = Tr.s(5756)
-  val native_demo_tab_thread: String get() = Tr.s(5757)
-  val native_demo_tab_board: String get() = Tr.s(5758)
-  val native_demo_tab_model: String get() = Tr.s(5759)
-  val native_demo_thread_title: String get() = Tr.s(5760)
-  val native_demo_thread_prompt: String get() = Tr.s(5761)
-  val native_demo_thread_reply: String get() = Tr.s(5762)
-  val native_demo_tools_header: String get() = Tr.s(5763)
-  val native_demo_tools_kicad_summary: String get() = Tr.s(5764)
-  val native_demo_tools_drc_summary: String get() = Tr.s(5765)
-  val native_demo_tools_cad_summary: String get() = Tr.s(5766)
-  val native_demo_board_meta: String get() = Tr.s(5767)
-  val native_demo_board_hint: String get() = Tr.s(5768)
-  val native_demo_model_meta: String get() = Tr.s(5769)
-  val native_demo_model_hint: String get() = Tr.s(5770)
-  val native_demo_model_shaded: String get() = Tr.s(5771)
-  val native_demo_model_wireframe: String get() = Tr.s(5772)
-  val native_demo_model_reset: String get() = Tr.s(5773)
-  val native_demo_zoom_in: String get() = Tr.s(5774)
-  val native_demo_zoom_out: String get() = Tr.s(5775)
-  val enterprise_title: String get() = Tr.s(5776)
-  val enterprise_subtitle: String get() = Tr.s(5777)
-  val enterprise_status_connected: String get() = Tr.s(5778)
-  val enterprise_status_disconnected: String get() = Tr.s(5779)
-  val enterprise_status_expired: String get() = Tr.s(5780)
-  val enterprise_status_error: String get() = Tr.s(5781)
-  val enterprise_url_label: String get() = Tr.s(5782)
-  val enterprise_org_label: String get() = Tr.s(5783)
-  val enterprise_org_optional: String get() = Tr.s(5784)
-  val enterprise_org_placeholder: String get() = Tr.s(5785)
-  val enterprise_signin_browser: String get() = Tr.s(5786)
-  val enterprise_signin_waiting: String get() = Tr.s(5787)
-  val enterprise_paste_placeholder: String get() = Tr.s(5788)
-  val enterprise_paste_finish: String get() = Tr.s(5789)
-  val enterprise_cancel: String get() = Tr.s(5790)
-  val enterprise_token_advanced: String get() = Tr.s(5791)
-  val enterprise_token_hide: String get() = Tr.s(5792)
-  val enterprise_token_placeholder: String get() = Tr.s(5793)
-  val enterprise_token_connect: String get() = Tr.s(5794)
-  val enterprise_token_empty: String get() = Tr.s(5795)
-  val enterprise_sync_label: String get() = Tr.s(5796)
-  val enterprise_sync_now: String get() = Tr.s(5797)
-  val enterprise_sync_never: String get() = Tr.s(5798)
-  val enterprise_sync_synced: String get() = Tr.s(5799)
-  val enterprise_sync_done: String get() = Tr.s(5800)
-  val enterprise_refresh: String get() = Tr.s(5801)
-  val enterprise_signout: String get() = Tr.s(5802)
-  val enterprise_signout_confirm: String get() = Tr.s(5803)
-  val enterprise_remote_label: String get() = Tr.s(5804)
-  val enterprise_remote_cloud_vm: String get() = Tr.s(5805)
-  val enterprise_remote_online: String get() = Tr.s(5806)
-  val enterprise_remote_offline: String get() = Tr.s(5807)
-  val enterprise_remote_configured: String get() = Tr.s(5808)
-  val enterprise_err_hub_unreachable: String get() = Tr.s(5809)
-  val enterprise_web_manage_desktop: String get() = Tr.s(5810)
-  val enterprise_autolink_label: String get() = Tr.s(5811)
-  val enterprise_autolink_this_desktop: String get() = Tr.s(5812)
-  val enterprise_autolink_connected: String get() = Tr.s(5813)
-  val enterprise_autolink_linking: String get() = Tr.s(5814)
-  val enterprise_autolink_reconnecting: String get() = Tr.s(5815)
-  val enterprise_autolink_starting: String get() = Tr.s(5816)
-  val enterprise_autolink_unlinked: String get() = Tr.s(5817)
-  val enterprise_autolink_auth_expired: String get() = Tr.s(5818)
-  val enterprise_autolink_error: String get() = Tr.s(5819)
-  val enterprise_autolink_reconnect: String get() = Tr.s(5820)
-  val enterprise_autolink_link: String get() = Tr.s(5821)
-  val enterprise_autolink_unlink: String get() = Tr.s(5822)
-  val enterprise_seat_full: String get() = Tr.s(5823)
-  val enterprise_seat_botonly: String get() = Tr.s(5824)
-  val enterprise_policy_label: String get() = Tr.s(5825)
-  val enterprise_policy_revoked: String get() = Tr.s(5826)
-  val enterprise_policy_invalid: String get() = Tr.s(5827)
-  val enterprise_policy_unverified: String get() = Tr.s(5828)
-  val enterprise_policy_botonly_note: String get() = Tr.s(5829)
-  val enterprise_policy_dropped: String get() = Tr.s(5830)
-  val enterprise_policy_effortcap: String get() = Tr.s(5831)
-  val enterprise_policy_zdr: String get() = Tr.s(5832)
-  val enterprise_policy_noexternal: String get() = Tr.s(5833)
-  val enterprise_policy_restricted: String get() = Tr.s(5834)
-  val inbox_recent: String get() = Tr.s(5835)
-  val inbox_agenda: String get() = Tr.s(5836)
-  val inbox_task_doing: String get() = Tr.s(5837)
-  val inbox_task_blocked: String get() = Tr.s(5838)
-  val inbox_task_todo: String get() = Tr.s(5839)
-  val inbox_reminder_due: String get() = Tr.s(5840)
-  val web_accounts_title: String get() = Tr.s(5841)
-  val web_accounts_note: String get() = Tr.s(5842)
-  fun web_accounts_title_on(name: Any): String = Tr.f(5843, arrayOf<Any>(name))
-  fun web_accounts_note_on(name: Any): String = Tr.f(5844, arrayOf<Any>(name))
-  val web_machines_sub: String get() = Tr.s(5845)
-  val web_machines_where: String get() = Tr.s(5846)
-  val web_machines_none: String get() = Tr.s(5847)
-  val web_machines_state_online: String get() = Tr.s(5848)
-  val web_machines_state_away: String get() = Tr.s(5849)
-  val web_machines_state_moving: String get() = Tr.s(5850)
-  val web_machines_state_failed: String get() = Tr.s(5851)
-  val web_machines_kind_peer: String get() = Tr.s(5852)
-  fun web_machines_local(here: Any): String = Tr.f(5853, arrayOf<Any>(here))
-  fun web_machines_cloud(here: Any): String = Tr.f(5854, arrayOf<Any>(here))
-  fun web_machines_peer(here: Any, name: Any): String = Tr.f(5855, arrayOf<Any>(here, name))
-  fun web_machines_moving(to: Any): String = Tr.f(5856, arrayOf<Any>(to))
-  fun web_machines_moving_step(to: Any, step: Any): String = Tr.f(5857, arrayOf<Any>(to, step))
-  val web_machines_failed: String get() = Tr.s(5858)
-  fun web_machines_failed_note(note: Any): String = Tr.f(5859, arrayOf<Any>(note))
-  fun web_machines_away(name: Any): String = Tr.f(5860, arrayOf<Any>(name))
-  fun web_machines_away_queued(name: Any, n: Any): String = Tr.f(5861, arrayOf<Any>(name, n))
-  fun web_machines_move_back(here: Any): String = Tr.f(5862, arrayOf<Any>(here))
-  val machines_setup_ui_sync: String get() = Tr.s(5863)
-  val machines_setup_ui_moveback: String get() = Tr.s(5864)
-  fun machines_setup_ui_disconnected(reason: Any): String = Tr.f(5865, arrayOf<Any>(reason))
-  val machines_setup_ui_moves: String get() = Tr.s(5866)
-  val machines_setup_ui_stays: String get() = Tr.s(5867)
-  val machines_setup_ui_available: String get() = Tr.s(5868)
-  val machines_setup_ui_connecting: String get() = Tr.s(5869)
-  val machines_setup_ui_reconnecting: String get() = Tr.s(5870)
-  val machines_setup_ui_failed: String get() = Tr.s(5871)
-  val machines_setup_ui_paired: String get() = Tr.s(5872)
-  val machines_setup_ui_absent: String get() = Tr.s(5873)
-  val machines_setup_ui_installing: String get() = Tr.s(5874)
-  val machines_setup_ui_installed: String get() = Tr.s(5875)
-  val machines_setup_ui_signing: String get() = Tr.s(5876)
-  val machines_setup_ui_waiting: String get() = Tr.s(5877)
-  val machines_setup_ui_verifying: String get() = Tr.s(5878)
-  val machines_setup_ui_signed: String get() = Tr.s(5879)
-  val machines_setup_ui_ready: String get() = Tr.s(5880)
-  val machines_setup_ui_attention: String get() = Tr.s(5881)
-  val machines_setup_ui_unknown: String get() = Tr.s(5882)
-  val machines_setup_ui_readonly: String get() = Tr.s(5883)
-  val machines_setup_ui_busy_moving: String get() = Tr.s(5884)
-  val machines_setup_ui_busy_sending: String get() = Tr.s(5885)
-  val machines_setup_ui_busy_starting: String get() = Tr.s(5886)
-  val machines_setup_ui_busy_installing: String get() = Tr.s(5887)
-  val machines_setup_ui_busy_checking: String get() = Tr.s(5888)
-  val machines_setup_ui_busy_connecting: String get() = Tr.s(5889)
-  val web_machines_steps: String get() = Tr.s(5890)
-  val web_machines_yours: String get() = Tr.s(5891)
-  fun web_machines_hint_title(here: Any): String = Tr.f(5892, arrayOf<Any>(here))
-  val web_machines_hint: String get() = Tr.s(5893)
-  val web_machines_footnote: String get() = Tr.s(5894)
-  val web_machines_do: String get() = Tr.s(5895)
-  val web_machines_kind_here: String get() = Tr.s(5896)
-  val web_machines_hint_pair: String get() = Tr.s(5897)
-  val web_machines_hint_pair_note: String get() = Tr.s(5898)
-  val web_machines_hint_sign: String get() = Tr.s(5899)
-  val web_machines_hint_sign_note: String get() = Tr.s(5900)
-  val web_machines_hint_move: String get() = Tr.s(5901)
-  val web_machines_hint_move_note: String get() = Tr.s(5902)
-  fun web_machines_hint_move_stays(here: Any): String = Tr.f(5903, arrayOf<Any>(here))
-  val web_accounts_loading: String get() = Tr.s(5904)
-  val web_accounts_below: String get() = Tr.s(5905)
-  val web_accounts_manage: String get() = Tr.s(5906)
-  val web_accounts_signin: String get() = Tr.s(5907)
-  val web_accounts_open: String get() = Tr.s(5908)
-  val signin_opencopy: String get() = Tr.s(5909)
-  val web_accounts_copycode: String get() = Tr.s(5910)
-  val web_accounts_copied: String get() = Tr.s(5911)
-  val web_accounts_copylink: String get() = Tr.s(5912)
-  val web_accounts_pasteaddress: String get() = Tr.s(5913)
-  val web_accounts_pastecode: String get() = Tr.s(5914)
-  val web_accounts_send: String get() = Tr.s(5915)
-  fun push_card_unread(n: Any): String = Tr.f(5916, arrayOf<Any>(n))
-  fun push_card_needyou(n: Any): String = Tr.f(5917, arrayOf<Any>(n))
-  fun push_card_needyou_caps(n: Any): String = Tr.f(5918, arrayOf<Any>(n))
-  fun push_card_updates(n: Any): String = Tr.f(5919, arrayOf<Any>(n))
-  val push_card_markallread: String get() = Tr.s(5920)
-  val push_card_markread: String get() = Tr.s(5921)
-  val push_card_markunread: String get() = Tr.s(5922)
-  val push_card_jump: String get() = Tr.s(5923)
-  val push_card_more: String get() = Tr.s(5924)
-  val push_card_less: String get() = Tr.s(5925)
-  val push_card_expand: String get() = Tr.s(5926)
-  val push_card_collapse: String get() = Tr.s(5927)
-  val push_card_next: String get() = Tr.s(5928)
-  val push_card_checks_passed: String get() = Tr.s(5929)
-  val push_card_checks_failed: String get() = Tr.s(5930)
-  val push_mail_all: String get() = Tr.s(5931)
-  val push_mail_unread: String get() = Tr.s(5932)
-  val push_mail_act: String get() = Tr.s(5933)
-  val push_mail_act_caps: String get() = Tr.s(5934)
-  val push_mail_snoozed: String get() = Tr.s(5935)
-  val push_mail_none: String get() = Tr.s(5936)
-  val push_mail_open: String get() = Tr.s(5937)
-  val push_mail_done: String get() = Tr.s(5938)
-  val skill_pill_kind: String get() = Tr.s(5939)
-  val skill_pill_missing: String get() = Tr.s(5940)
-  val skill_pill_file: String get() = Tr.s(5941)
-  val skill_pill_ok: String get() = Tr.s(5942)
-  val skill_pill_open: String get() = Tr.s(5943)
-  fun skill_pill_label(name: Any): String = Tr.f(5944, arrayOf<Any>(name))
-  val pill_kind_bot: String get() = Tr.s(5945)
-  val pill_kind_thread: String get() = Tr.s(5946)
-  val pill_kind_project: String get() = Tr.s(5947)
-  val pill_kind_room: String get() = Tr.s(5948)
-  val pill_kind_model: String get() = Tr.s(5949)
-  val pill_kind_machine: String get() = Tr.s(5950)
-  val pill_open: String get() = Tr.s(5951)
-  fun pill_label_bot(name: Any): String = Tr.f(5952, arrayOf<Any>(name))
-  fun pill_label_thread(name: Any): String = Tr.f(5953, arrayOf<Any>(name))
-  fun pill_label_project(name: Any): String = Tr.f(5954, arrayOf<Any>(name))
-  fun pill_label_room(name: Any): String = Tr.f(5955, arrayOf<Any>(name))
-  fun pill_label_model(name: Any): String = Tr.f(5956, arrayOf<Any>(name))
-  fun pill_label_machine(name: Any): String = Tr.f(5957, arrayOf<Any>(name))
-  val approval_grants_head: String get() = Tr.s(5958)
-  val approval_grants_empty: String get() = Tr.s(5959)
-  val approval_grants_active: String get() = Tr.s(5960)
-  val approval_grants_expired: String get() = Tr.s(5961)
-  val approval_grants_revoked: String get() = Tr.s(5962)
-  val approval_grants_until_revoked: String get() = Tr.s(5963)
-  val approval_grants_revoke: String get() = Tr.s(5964)
-  val approval_grants_confirm: String get() = Tr.s(5965)
-  val approval_grants_load_failed: String get() = Tr.s(5966)
-  val approval_grants_revoke_failed: String get() = Tr.s(5967)
-  val approval_action_allow_longer: String get() = Tr.s(5968)
-  val task_history: String get() = Tr.s(5969)
-  fun task_predispatch_statement(machine: Any, project: Any): String = Tr.f(5970, arrayOf<Any>(machine, project))
-  fun approval_action_session_tool(tool: Any): String = Tr.f(5971, arrayOf<Any>(tool))
-  fun approval_action_longer_tool(tool: Any): String = Tr.f(5972, arrayOf<Any>(tool))
-  fun approval_action_project_tool(tool: Any, project: Any): String = Tr.f(5973, arrayOf<Any>(tool, project))
-  fun approval_grants_thread_named(thread: Any): String = Tr.f(5974, arrayOf<Any>(thread))
-  val approval_grants_thread_scope: String get() = Tr.s(5975)
-  fun approval_grants_project_named(project: Any): String = Tr.f(5976, arrayOf<Any>(project))
-  val approval_grants_project_scope: String get() = Tr.s(5977)
-  val send_queued_retrying: String get() = Tr.s(5978)
-  val send_failed: String get() = Tr.s(5979)
-  fun send_failed_why(why: Any): String = Tr.f(5980, arrayOf<Any>(why))
-  fun gpui_b_files_win_reserved(name: Any, device: Any): String = Tr.f(5981, arrayOf<Any>(name, device))
-  fun gpui_b_files_win_trailing(name: Any): String = Tr.f(5982, arrayOf<Any>(name))
-  val onboard_welcome_title: String get() = Tr.s(5983)
-  val onboard_welcome_subhead: String get() = Tr.s(5984)
-  val onboard_welcome_cta: String get() = Tr.s(5985)
-  val onboard_choice_title: String get() = Tr.s(5986)
-  val onboard_choice_subhead: String get() = Tr.s(5987)
-  val onboard_choice_enterprise_title: String get() = Tr.s(5988)
-  val onboard_choice_enterprise_desc: String get() = Tr.s(5989)
-  val onboard_choice_enterprise_cta: String get() = Tr.s(5990)
-  val onboard_choice_local_title: String get() = Tr.s(5991)
-  val onboard_choice_local_desc: String get() = Tr.s(5992)
-  val onboard_choice_local_cta: String get() = Tr.s(5993)
-  val onboard_enterprise_title: String get() = Tr.s(5994)
-  val onboard_enterprise_subhead: String get() = Tr.s(5995)
-  val onboard_enterprise_github: String get() = Tr.s(5996)
-  val onboard_enterprise_google: String get() = Tr.s(5997)
-  val onboard_enterprise_browser: String get() = Tr.s(5998)
-  val onboard_enterprise_server_label: String get() = Tr.s(5999)
-  val onboard_enterprise_token_toggle: String get() = Tr.s(6000)
-  val onboard_enterprise_token_hide: String get() = Tr.s(6001)
-  val onboard_enterprise_token_cta: String get() = Tr.s(6002)
-  val onboard_enterprise_waiting_title: String get() = Tr.s(6003)
-  val onboard_enterprise_waiting_desc: String get() = Tr.s(6004)
-  val onboard_enterprise_waiting_open: String get() = Tr.s(6005)
-  val onboard_enterprise_waiting_cancel: String get() = Tr.s(6006)
-  val onboard_enterprise_error_title: String get() = Tr.s(6007)
-  val onboard_enterprise_error_expired: String get() = Tr.s(6008)
-  val onboard_enterprise_error_unreachable: String get() = Tr.s(6009)
-  val onboard_enterprise_retry: String get() = Tr.s(6010)
-  fun onboard_enterprise_configured_both(org: Any): String = Tr.f(6011, arrayOf<Any>(org))
-  fun onboard_enterprise_configured_policy(org: Any): String = Tr.f(6012, arrayOf<Any>(org))
-  fun onboard_enterprise_configured_providers(org: Any): String = Tr.f(6013, arrayOf<Any>(org))
-  fun onboard_enterprise_configured_org(org: Any): String = Tr.f(6014, arrayOf<Any>(org))
-  fun onboard_enterprise_configured_cloud(org: Any): String = Tr.f(6015, arrayOf<Any>(org))
-  val onboard_enterprise_seat_full: String get() = Tr.s(6016)
-  val onboard_enterprise_seat_botonly: String get() = Tr.s(6017)
-  val onboard_enterprise_pricing_full: String get() = Tr.s(6018)
-  val onboard_enterprise_pricing_botonly: String get() = Tr.s(6019)
-  val onboard_ready_title: String get() = Tr.s(6020)
-  val onboard_ready_subhead_local: String get() = Tr.s(6021)
-  fun onboard_ready_subhead_enterprise(org: Any): String = Tr.f(6022, arrayOf<Any>(org))
-  val onboard_ready_cta: String get() = Tr.s(6023)
-  val mobile_onboard_local_title: String get() = Tr.s(6024)
-  val mobile_onboard_local_subhead: String get() = Tr.s(6025)
-  val mobile_onboard_server_custom: String get() = Tr.s(6026)
-  val mobile_onboard_switch_local: String get() = Tr.s(6027)
-  fun mobile_onboard_step(n: Any, total: Any): String = Tr.f(6028, arrayOf<Any>(n, total))
-  val onboard_enterprise_error_unreachable_title: String get() = Tr.s(6029)
-  val onboard_enterprise_policy_revoked_title: String get() = Tr.s(6030)
-  val onboard_enterprise_policy_revoked_body: String get() = Tr.s(6031)
-  val onboard_enterprise_policy_unverified_title: String get() = Tr.s(6032)
-  val onboard_enterprise_policy_unverified_body: String get() = Tr.s(6033)
-  val onboard_enterprise_policy_invalid_title: String get() = Tr.s(6034)
-  val onboard_enterprise_policy_invalid_body: String get() = Tr.s(6035)
-  val onboard_enterprise_token_label: String get() = Tr.s(6036)
-  val settings_accounts_lead: String get() = Tr.s(6037)
-  val settings_google_unconfigured: String get() = Tr.s(6038)
-  val settings_header_accounts: String get() = Tr.s(6039)
-  val settings_header_enterprise: String get() = Tr.s(6040)
-  val settings_header_agents: String get() = Tr.s(6041)
-  val settings_header_voice: String get() = Tr.s(6042)
-  val settings_header_machines: String get() = Tr.s(6043)
-  val settings_header_editors: String get() = Tr.s(6044)
-  val settings_header_about: String get() = Tr.s(6045)
-  val settings_sub_accounts: String get() = Tr.s(6046)
-  val settings_sub_enterprise: String get() = Tr.s(6047)
-  val settings_sub_notifications: String get() = Tr.s(6048)
-  val settings_sub_agents: String get() = Tr.s(6049)
-  val settings_sub_voice: String get() = Tr.s(6050)
-  val settings_sub_machines: String get() = Tr.s(6051)
-  val settings_sub_editors: String get() = Tr.s(6052)
-  val settings_sub_about: String get() = Tr.s(6053)
-  val settings_accounts_notsetup: String get() = Tr.s(6054)
-  val settings_about_pkg: String get() = Tr.s(6055)
-  val onboard_agents_subhead: String get() = Tr.s(6056)
-  val onboard_alwayson_subhead: String get() = Tr.s(6057)
-  val onboard_enterprise_back: String get() = Tr.s(6058)
-  val onboard_enterprise_server_custom: String get() = Tr.s(6059)
-  val onboard_enterprise_server_hide: String get() = Tr.s(6060)
-  val onboard_project_subhead: String get() = Tr.s(6061)
-  val onboard_rail_agents: String get() = Tr.s(6062)
-  val onboard_rail_alwayson: String get() = Tr.s(6063)
-  val onboard_rail_assistant: String get() = Tr.s(6064)
-  val onboard_rail_project: String get() = Tr.s(6065)
-  val onboard_rail_ready: String get() = Tr.s(6066)
-  val onboard_rail_signin: String get() = Tr.s(6067)
-  val onboard_rail_tools: String get() = Tr.s(6068)
-  val onboard_rail_welcome: String get() = Tr.s(6069)
-  val onboard_skip_setup: String get() = Tr.s(6070)
-  val onboard_tools_subhead: String get() = Tr.s(6071)
-  val onboard_uber_subhead: String get() = Tr.s(6072)
-  val onboard_welcome_usage_off: String get() = Tr.s(6073)
-  val onboard_welcome_usage_on: String get() = Tr.s(6074)
-  val gpui_tray_show: String get() = Tr.s(6075)
-  val gpui_tray_show_note: String get() = Tr.s(6076)
-  val push_ui_page_title: String get() = Tr.s(6077)
-  val push_ui_sec_categories: String get() = Tr.s(6078)
-  val push_ui_all_off_title: String get() = Tr.s(6079)
-  val push_ui_cat_needs_title: String get() = Tr.s(6080)
-  val push_ui_cat_mailroom_title: String get() = Tr.s(6081)
-  val push_ui_cat_turns_title: String get() = Tr.s(6082)
-  val push_ui_cat_swarm_title: String get() = Tr.s(6083)
-  val push_ui_cat_system_title: String get() = Tr.s(6084)
-  val push_ui_cat_reminders_title: String get() = Tr.s(6085)
-  val push_ui_on: String get() = Tr.s(6086)
-  val push_ui_off: String get() = Tr.s(6087)
-  val push_ui_sec_active: String get() = Tr.s(6088)
-  val push_ui_timeout_label: String get() = Tr.s(6089)
-  val push_ui_timeout_note: String get() = Tr.s(6090)
-  val push_ui_timeout_off_note: String get() = Tr.s(6091)
-  val push_ui_timeout_s30: String get() = Tr.s(6092)
-  val push_ui_timeout_s60: String get() = Tr.s(6093)
-  val push_ui_timeout_s120: String get() = Tr.s(6094)
-  val push_ui_timeout_s300: String get() = Tr.s(6095)
-  val push_ui_timeout_s0: String get() = Tr.s(6096)
-  fun push_ui_active_now(kind: Any, timeout: Any): String = Tr.f(6097, arrayOf<Any>(kind, timeout))
-  fun push_ui_active_deferred(count: Number): String = Tr.f(6098, arrayOf<Any>(count))
-  fun push_ui_active_deferred_in(count: Number, `in`: Any): String = Tr.f(6099, arrayOf<Any>(count, `in`))
-  val push_ui_kind_desktop: String get() = Tr.s(6100)
-  val push_ui_kind_web: String get() = Tr.s(6101)
-  val push_ui_sec_devices: String get() = Tr.s(6102)
-  val push_ui_devices_empty_title: String get() = Tr.s(6103)
-  val push_ui_devices_empty_note: String get() = Tr.s(6104)
-  val push_ui_devices_empty_mobile_title: String get() = Tr.s(6105)
-  val push_ui_devices_empty_mobile_note: String get() = Tr.s(6106)
-  fun push_ui_device_registered(time: Any): String = Tr.f(6107, arrayOf<Any>(time))
-  fun push_ui_device_last_push(status: Any, time: Any): String = Tr.f(6108, arrayOf<Any>(status, time))
-  val push_ui_device_last_none: String get() = Tr.s(6109)
-  val push_ui_device_muted: String get() = Tr.s(6110)
-  val push_ui_device_active: String get() = Tr.s(6111)
-  val push_ui_device_mute_btn: String get() = Tr.s(6112)
-  val push_ui_device_unmute_btn: String get() = Tr.s(6113)
-  val push_ui_env_production: String get() = Tr.s(6114)
-  val push_ui_env_sandbox: String get() = Tr.s(6115)
-  val push_ui_env_fcm: String get() = Tr.s(6116)
-  val push_ui_platform_ios: String get() = Tr.s(6117)
-  val push_ui_platform_android: String get() = Tr.s(6118)
-  val push_ui_transport_apns: String get() = Tr.s(6119)
-  val push_ui_transport_enterprise: String get() = Tr.s(6120)
-  val push_ui_transport_sink: String get() = Tr.s(6121)
-  val push_ui_transport_unconfigured: String get() = Tr.s(6122)
-  val push_ui_test_btn: String get() = Tr.s(6123)
-  val push_ui_test_sending: String get() = Tr.s(6124)
-  val push_ui_test_anyway: String get() = Tr.s(6125)
-  val push_ui_test_disabled_nodevices: String get() = Tr.s(6126)
-  val push_ui_test_suppressed: String get() = Tr.s(6127)
-  fun push_ui_test_sent(count: Number): String = Tr.f(6128, arrayOf<Any>(count))
-  fun push_ui_test_failed(count: Number): String = Tr.f(6129, arrayOf<Any>(count))
-  fun push_ui_test_mixed(sent: Any, failed: Any): String = Tr.f(6130, arrayOf<Any>(sent, failed))
-  val push_ui_status_ok: String get() = Tr.s(6131)
-  val push_ui_status_error: String get() = Tr.s(6132)
-  val push_ui_status_dead: String get() = Tr.s(6133)
-  val push_ui_status_none: String get() = Tr.s(6134)
-  val push_ui_status_suppressed: String get() = Tr.s(6135)
-  val push_ui_status_deferred: String get() = Tr.s(6136)
-  val push_ui_status_no_devices: String get() = Tr.s(6137)
-  val push_ui_err_baddevicetoken: String get() = Tr.s(6138)
-  val push_ui_err_unregistered: String get() = Tr.s(6139)
-  val push_ui_err_devicetokennotfortopic: String get() = Tr.s(6140)
-  val push_ui_err_invalidprovidertoken: String get() = Tr.s(6141)
-  val push_ui_err_expiredprovidertoken: String get() = Tr.s(6142)
-  val push_ui_err_topicdisallowed: String get() = Tr.s(6143)
-  val push_ui_err_badtopic: String get() = Tr.s(6144)
-  val push_ui_err_apnsunconfigured: String get() = Tr.s(6145)
-  val push_ui_err_toomanyrequests: String get() = Tr.s(6146)
-  val push_ui_err_badcollapseid: String get() = Tr.s(6147)
-  val push_ui_err_enterpriseauthexpired: String get() = Tr.s(6148)
-  val push_ui_err_enterpriseratelimited: String get() = Tr.s(6149)
-  val push_ui_err_enterprisedeliveryfailed: String get() = Tr.s(6150)
-  val push_ui_err_networkerror: String get() = Tr.s(6151)
-  val push_ui_err_unknown: String get() = Tr.s(6152)
-  fun push_ui_err_code(code: Any): String = Tr.f(6153, arrayOf<Any>(code))
-  val push_ui_time_justnow: String get() = Tr.s(6154)
-  fun push_ui_time_mins(n: Any): String = Tr.f(6155, arrayOf<Any>(n))
-  fun push_ui_time_hours(n: Any): String = Tr.f(6156, arrayOf<Any>(n))
-  fun push_ui_time_days(n: Any): String = Tr.f(6157, arrayOf<Any>(n))
-  val push_ui_time_never: String get() = Tr.s(6158)
-  val push_ui_load_failed: String get() = Tr.s(6159)
-  val push_ui_retry: String get() = Tr.s(6160)
-  val push_ui_device_unnamed: String get() = Tr.s(6161)
-  fun push_ui_in_secs(n: Any): String = Tr.f(6162, arrayOf<Any>(n))
-  fun push_ui_in_mins(n: Any): String = Tr.f(6163, arrayOf<Any>(n))
-  val push_ui_reason_active: String get() = Tr.s(6164)
-  val push_ui_reason_viewing: String get() = Tr.s(6165)
-  val push_ui_reason_catoff: String get() = Tr.s(6166)
-  val push_ui_reason_deferred: String get() = Tr.s(6167)
-  val push_ui_scope_phone: String get() = Tr.s(6168)
-  val push_ui_scope_phone_note: String get() = Tr.s(6169)
-  val push_ui_scope_all: String get() = Tr.s(6170)
-  fun gpui_detach_window_title(what: Any): String = Tr.f(6171, arrayOf<Any>(what))
-  val gpui_detach_window_title_none: String get() = Tr.s(6172)
-  fun gpui_window_title(what: Any): String = Tr.f(6173, arrayOf<Any>(what))
-  val gpui_window_title_none: String get() = Tr.s(6174)
-  val gpui_detach_dock: String get() = Tr.s(6175)
-  val gpui_detach_dock_tip: String get() = Tr.s(6176)
-  val gpui_detach_dock_where: String get() = Tr.s(6177)
-  val gpui_detach_popout_tip: String get() = Tr.s(6178)
-  val gpui_detach_empty: String get() = Tr.s(6179)
-  val gpui_detach_empty_next: String get() = Tr.s(6180)
-  val gpui_detach_nothread: String get() = Tr.s(6181)
-  val gpui_detach_nothread_next: String get() = Tr.s(6182)
-  val gpui_detach_chat: String get() = Tr.s(6183)
-  val gpui_detach_chat_tip: String get() = Tr.s(6184)
-  val gpui_detach_front_tip: String get() = Tr.s(6185)
-  val gpui_detach_failed: String get() = Tr.s(6186)
-  val gpui_detach_cmd_dock: String get() = Tr.s(6187)
-  val gpui_detach_cmd_show: String get() = Tr.s(6188)
-  val gpui_detach_cmd_popout: String get() = Tr.s(6189)
-  val gpui_detach_key: String get() = Tr.s(6190)
-  val gpui_detach_cef_stranded: String get() = Tr.s(6191)
-  val gpui_detach_focus: String get() = Tr.s(6192)
-  fun gpui_machines_provider_ready(provider: Any): String = Tr.f(6193, arrayOf<Any>(provider))
-  fun gpui_machines_provider_required(provider: Any): String = Tr.f(6194, arrayOf<Any>(provider))
-  val focus_title: String get() = Tr.s(6195)
-  val focus_role: String get() = Tr.s(6196)
-  val focus_nav: String get() = Tr.s(6197)
-  val focus_settings_toggle: String get() = Tr.s(6198)
-  val focus_settings_rhythm: String get() = Tr.s(6199)
-  val focus_settings_rhythm_adaptive: String get() = Tr.s(6200)
-  val focus_settings_rhythm_manual: String get() = Tr.s(6201)
-  val focus_settings_solo: String get() = Tr.s(6202)
-  val focus_guardrails_default: String get() = Tr.s(6203)
-  val focus_guardrails_solo: String get() = Tr.s(6204)
-  val focus_guardrails_android_default: String get() = Tr.s(6205)
-  val focus_guardrails_android_solo: String get() = Tr.s(6206)
-  val focus_brief_morning: String get() = Tr.s(6207)
-  val focus_brief_eod: String get() = Tr.s(6208)
-  val focus_brief_eod_full: String get() = Tr.s(6209)
-  val focus_rhythm_manual: String get() = Tr.s(6210)
-  val focus_rhythm_adaptive: String get() = Tr.s(6211)
-  val focus_brief_morning_empty: String get() = Tr.s(6212)
-  val focus_brief_morning_empty_mobile: String get() = Tr.s(6213)
-  val focus_brief_eod_empty: String get() = Tr.s(6214)
-  val focus_brief_eod_empty_mobile: String get() = Tr.s(6215)
-  val focus_overnight_run: String get() = Tr.s(6216)
-  val focus_overnight_running: String get() = Tr.s(6217)
-  val focus_zone_pillars: String get() = Tr.s(6218)
-  val focus_zone_pillars_empty: String get() = Tr.s(6219)
-  val focus_zone_pillars_empty_short: String get() = Tr.s(6220)
-  val focus_zone_decisions: String get() = Tr.s(6221)
-  val focus_zone_decisions_empty: String get() = Tr.s(6222)
-  val focus_zone_radar: String get() = Tr.s(6223)
-  val focus_zone_radar_empty: String get() = Tr.s(6224)
-  val focus_act_delegate: String get() = Tr.s(6225)
-  val focus_act_drop: String get() = Tr.s(6226)
-  val focus_act_park: String get() = Tr.s(6227)
-  val eda_editors: String get() = Tr.s(6228)
-  val eda_backend: String get() = Tr.s(6229)
-  val eda_backend_detail: String get() = Tr.s(6230)
-  val eda_auto: String get() = Tr.s(6231)
-  val gpui_mgmt_plan_proposed: String get() = Tr.s(6232)
-  val gpui_mgmt_plan_issues: String get() = Tr.s(6233)
-  val gpui_mgmt_plan_preview: String get() = Tr.s(6234)
-  val gpui_mgmt_plan_verified: String get() = Tr.s(6235)
-  val gpui_mgmt_plan_route_one: String get() = Tr.s(6236)
-  val gpui_mgmt_plan_route_many: String get() = Tr.s(6237)
-  val gpui_mgmt_plan_toreview: String get() = Tr.s(6238)
-  val gpui_mgmt_plan_routed: String get() = Tr.s(6239)
-  val gpui_mgmt_plan_actor_you: String get() = Tr.s(6240)
-  val gpui_mgmt_plan_actor_routing: String get() = Tr.s(6241)
-  val gpui_mgmt_plan_actor_waiting: String get() = Tr.s(6242)
-  val gpui_mgmt_plan_actor_savedrouting: String get() = Tr.s(6243)
-  val gpui_mgmt_plan_previewfloorplan: String get() = Tr.s(6244)
-  val gpui_mgmt_plan_editswin: String get() = Tr.s(6245)
-  val gpui_mgmt_plan_failedhint: String get() = Tr.s(6246)
-  val gpui_mgmt_plan_inspectblocker: String get() = Tr.s(6247)
-  val gpui_mgmt_plan_noteprefix: String get() = Tr.s(6248)
-  fun gpui_mech_more(n: Any): String = Tr.f(6249, arrayOf<Any>(n))
-  fun gpui_mech_open_parent(name: Any): String = Tr.f(6250, arrayOf<Any>(name))
-  fun gpui_mech_links(n: Number): String = Tr.f(6251, arrayOf<Any>(n))
-  fun gpui_mech_usedin(n: Any): String = Tr.f(6252, arrayOf<Any>(n))
-  fun gpui_mech_missing(n: Any): String = Tr.f(6253, arrayOf<Any>(n))
-  fun gpui_mech_gone(path: Any): String = Tr.f(6254, arrayOf<Any>(path))
-  val gpui_mech_in_assembly: String get() = Tr.s(6255)
-  val gpui_mech_used_in: String get() = Tr.s(6256)
-  val gpui_mech_state_missing: String get() = Tr.s(6257)
-  val gpui_mech_state_stale: String get() = Tr.s(6258)
-  val gpui_mech_hide: String get() = Tr.s(6259)
-  val gpui_mech_pin: String get() = Tr.s(6260)
-  val gpui_mech_emptyshelf: String get() = Tr.s(6261)
-  val gpui_mech_allfiles: String get() = Tr.s(6262)
-  val gpui_mech_onlyshelf: String get() = Tr.s(6263)
-  val gpui_mech_ask: String get() = Tr.s(6264)
-  val gpui_mech_draft: String get() = Tr.s(6265)
-  val gpui_mech_request: String get() = Tr.s(6266)
-  fun gpui_preview_failed(file: Any): String = Tr.f(6267, arrayOf<Any>(file))
-  val gpui_preview_copypath: String get() = Tr.s(6268)
-  val gpui_preview_clearsearch: String get() = Tr.s(6269)
-  val gpui_mech_nomatch: String get() = Tr.s(6270)
-  val mech_group_assemblies: String get() = Tr.s(6271)
-  val mech_group_subassemblies: String get() = Tr.s(6272)
-  val mech_group_parts: String get() = Tr.s(6273)
-  val mech_group_models: String get() = Tr.s(6274)
-  val mech_group_broken: String get() = Tr.s(6275)
-  val mech_group_exports: String get() = Tr.s(6276)
-  val mech_group_build: String get() = Tr.s(6277)
-  val mech_group_files: String get() = Tr.s(6278)
-  val mech_kind_assembly: String get() = Tr.s(6279)
-  val mech_kind_subassembly: String get() = Tr.s(6280)
-  val mech_kind_part: String get() = Tr.s(6281)
-  val mech_kind_model: String get() = Tr.s(6282)
-  val mech_kind_broken: String get() = Tr.s(6283)
-  val mech_kind_export: String get() = Tr.s(6284)
-  val mech_kind_build: String get() = Tr.s(6285)
-  val mech_kind_file: String get() = Tr.s(6286)
-  val gpui_mech_code_open: String get() = Tr.s(6287)
-  val gpui_mech_code_close: String get() = Tr.s(6288)
-  val gpui_mech_code_dry: String get() = Tr.s(6289)
-  val gpui_mech_code_running: String get() = Tr.s(6290)
-  fun gpui_mech_code_result(label: Any, text: Any): String = Tr.f(6291, arrayOf<Any>(label, text))
-  fun gpui_mech_opening(name: Any): String = Tr.f(6292, arrayOf<Any>(name))
-  fun gpui_mech_broken_head(name: Any): String = Tr.f(6293, arrayOf<Any>(name))
-  fun gpui_mech_broken_back(name: Any): String = Tr.f(6294, arrayOf<Any>(name))
-  val gpui_mech_broken_other: String get() = Tr.s(6295)
-  fun solidcraft_web_stage_links(name: Any, done: Any, total: Any): String = Tr.f(6296, arrayOf<Any>(name, done, total))
-  fun gpui_mech_matches(n: Any, total: Any): String = Tr.f(6297, arrayOf<Any>(n, total))
-  val gpui_mech_empty_title: String get() = Tr.s(6298)
-  fun gpui_mech_broken_still(name: Any): String = Tr.f(6299, arrayOf<Any>(name))
-  val gpui_mech_current: String get() = Tr.s(6300)
-  fun solidcraft_web_stage_engine_for(name: Any): String = Tr.f(6301, arrayOf<Any>(name))
-  fun solidcraft_web_stage_wasm_for(name: Any, pct: Any): String = Tr.f(6302, arrayOf<Any>(name, pct))
-  val fleet_title: String get() = Tr.s(6303)
-  val fleet_desc: String get() = Tr.s(6304)
-  val fleet_start: String get() = Tr.s(6305)
-  val fleet_updating: String get() = Tr.s(6306)
-  val fleet_cancel: String get() = Tr.s(6307)
-  val fleet_retry: String get() = Tr.s(6308)
-  val fleet_retry_failed: String get() = Tr.s(6309)
-  val fleet_offline: String get() = Tr.s(6310)
-  val fleet_offline_skipped: String get() = Tr.s(6311)
-  val fleet_silent_title: String get() = Tr.s(6312)
-  val fleet_silent_app: String get() = Tr.s(6313)
-  val fleet_silent_app_desc: String get() = Tr.s(6314)
-  val fleet_silent_providers: String get() = Tr.s(6315)
-  val fleet_silent_providers_desc: String get() = Tr.s(6316)
-  val fleet_silent_peers: String get() = Tr.s(6317)
-  val fleet_off: String get() = Tr.s(6318)
-  val fleet_on: String get() = Tr.s(6319)
-  val fleet_app: String get() = Tr.s(6320)
-  val fleet_state_failed: String get() = Tr.s(6321)
-  val fleet_state_updated: String get() = Tr.s(6322)
-  val fleet_state_uptodate: String get() = Tr.s(6323)
-  val fleet_state_waiting: String get() = Tr.s(6324)
-  fun gpui_b_files_replaced(n: Number): String = Tr.f(6325, arrayOf<Any>(n))
-  fun gpui_b_files_saved_file(name: Any): String = Tr.f(6326, arrayOf<Any>(name))
-  fun gpui_b_files_conflict(name: Any): String = Tr.f(6327, arrayOf<Any>(name))
-  fun gpui_b_files_matches(n: Number): String = Tr.f(6328, arrayOf<Any>(n))
-  fun gpui_b_files_caret(line: Any, col: Any): String = Tr.f(6329, arrayOf<Any>(line, col))
-  fun gpui_b_files_csv_rows(n: Number, cols: Any): String = Tr.f(6330, arrayOf<Any>(n, cols))
-  val gpui_files_ed_against: String get() = Tr.s(6331)
-  val gpui_files_ed_asking: String get() = Tr.s(6332)
-  val gpui_files_ed_csv_hint: String get() = Tr.s(6333)
-  val gpui_files_ed_copy_rel: String get() = Tr.s(6334)
-  val gpui_files_ed_duplicate: String get() = Tr.s(6335)
-  val gpui_files_ed_duplicated: String get() = Tr.s(6336)
-  val gpui_files_ed_find: String get() = Tr.s(6337)
-  val gpui_files_ed_nohead: String get() = Tr.s(6338)
-  val gpui_files_ed_trash: String get() = Tr.s(6339)
-  val gpui_files_ed_trashed: String get() = Tr.s(6340)
-  val gpui_files_ed_unlisted: String get() = Tr.s(6341)
-  val gpui_files_ed_nochanges: String get() = Tr.s(6342)
-  val gpui_files_ed_open_folder: String get() = Tr.s(6343)
-  val gpui_files_ed_open_default: String get() = Tr.s(6344)
-  val gpui_files_ed_overwrite: String get() = Tr.s(6345)
-  val gpui_files_ed_readonly: String get() = Tr.s(6346)
-  val gpui_files_ed_replace_with: String get() = Tr.s(6347)
-  val gpui_files_ed_reveal_finder: String get() = Tr.s(6348)
-  val gpui_files_ed_reveal_explorer: String get() = Tr.s(6349)
-  val gpui_files_ed_revealed: String get() = Tr.s(6350)
-  val gpui_files_ed_table: String get() = Tr.s(6351)
-  val gpui_files_ed_changed: String get() = Tr.s(6352)
-  val gpui_files_ed_binary: String get() = Tr.s(6353)
-  val gpui_files_ed_table_empty: String get() = Tr.s(6354)
-  val gpui_files_ed_unsaved: String get() = Tr.s(6355)
-  val gpui_files_ed_unsaved_changes: String get() = Tr.s(6356)
-  val eda_tscircuit_cli: String get() = Tr.s(6357)
-  val sidebar_tabs: String get() = Tr.s(6358)
-  val sidebar_tabs_move_top: String get() = Tr.s(6359)
-  val sidebar_tabs_move_bottom: String get() = Tr.s(6360)
-  fun mobile_handoff_moved(machine: Any, title: Any): String = Tr.f(6361, arrayOf<Any>(machine, title))
-  val gpui_theme_night: String get() = Tr.s(6362)
-  val gpui_theme_daylight: String get() = Tr.s(6363)
-  val gpui_theme_warm: String get() = Tr.s(6364)
-  val settings_limits_budgets_label: String get() = Tr.s(6365)
-  val settings_limits_budgets_note: String get() = Tr.s(6366)
-  val web_browser_navigation: String get() = Tr.s(6367)
-  val web_browser_address: String get() = Tr.s(6368)
-  val web_browser_go: String get() = Tr.s(6369)
-  val web_browser_more: String get() = Tr.s(6370)
-  val web_browser_type: String get() = Tr.s(6371)
-  val web_browser_text: String get() = Tr.s(6372)
-  val web_browser_keyboard: String get() = Tr.s(6373)
-  val web_browser_frame: String get() = Tr.s(6374)
-  val web_browser_loading: String get() = Tr.s(6375)
-  val web_browser_retry: String get() = Tr.s(6376)
-  val web_browser_close: String get() = Tr.s(6377)
-  val web_browser_paused: String get() = Tr.s(6378)
-  val web_browser_you: String get() = Tr.s(6379)
-  val web_browser_agent: String get() = Tr.s(6380)
-  val web_browser_offline: String get() = Tr.s(6381)
-  val web_browser_reconnect: String get() = Tr.s(6382)
-  val web_browser_empty: String get() = Tr.s(6383)
-  val web_browser_unavailable: String get() = Tr.s(6384)
-  val web_browser_interrupted: String get() = Tr.s(6385)
-  val web_browser_dismiss: String get() = Tr.s(6386)
-  fun gpui_plot_ctx_send_item(target: Any): String = Tr.f(6387, arrayOf<Any>(target))
-  fun gpui_plot_ctx_reroute_net(net: Any): String = Tr.f(6388, arrayOf<Any>(net))
-  val gpui_plot_ctx_optimize_track: String get() = Tr.s(6389)
-  fun gpui_plot_ctx_optimize_net(net: Any): String = Tr.f(6390, arrayOf<Any>(net))
-  val gpui_plot_ctx_send_region: String get() = Tr.s(6391)
-  val gpui_plot_ctx_copy_info: String get() = Tr.s(6392)
-  val gpui_kicad_unattached: String get() = Tr.s(6393)
-  val gpui_usage_insights: String get() = Tr.s(6394)
-  val gpui_usage_guardrails: String get() = Tr.s(6395)
-  val gpui_usage_guardrails_tip: String get() = Tr.s(6396)
-  val gpui_mgmt_bom_checked: String get() = Tr.s(6397)
-  val gpui_mgmt_bom_refreshing: String get() = Tr.s(6398)
-  val gpui_mgmt_bom_stock_checked: String get() = Tr.s(6399)
-  val gpui_mgmt_bom_search_ph: String get() = Tr.s(6400)
-  val gpui_mgmt_bom_filter_issues: String get() = Tr.s(6401)
-  val gpui_mgmt_bom_filter_out: String get() = Tr.s(6402)
-  val gpui_mgmt_bom_filter_unmatched: String get() = Tr.s(6403)
-  val gpui_mgmt_bom_filter_extended: String get() = Tr.s(6404)
-  val gpui_mgmt_bom_recheck_tip: String get() = Tr.s(6405)
-  val gpui_mgmt_bom_recheck: String get() = Tr.s(6406)
-  val gpui_mgmt_bom_fix_ai_tip: String get() = Tr.s(6407)
-  val gpui_mgmt_bom_fix_ai: String get() = Tr.s(6408)
-  val gpui_mgmt_bom_no_pn: String get() = Tr.s(6409)
-  val gpui_mgmt_bom_search_tip: String get() = Tr.s(6410)
-  val gpui_mgmt_bom_search_btn: String get() = Tr.s(6411)
-  val gpui_mgmt_bom_search_nofee: String get() = Tr.s(6412)
-  val gpui_mgmt_bom_search_instock: String get() = Tr.s(6413)
-  val gpui_mgmt_bom_search_pkg: String get() = Tr.s(6414)
-  val gpui_mgmt_bom_search_loading: String get() = Tr.s(6415)
-  val gpui_mgmt_bom_search_empty: String get() = Tr.s(6416)
-  val gpui_mgmt_bom_search_apply_tip: String get() = Tr.s(6417)
-  val gpui_order_bom_not_in_stock: String get() = Tr.s(6418)
-  val gpui_order_bom_missing_pn: String get() = Tr.s(6419)
-  val gpui_order_bom_parts_check: String get() = Tr.s(6420)
-  val gpui_order_bom_checking: String get() = Tr.s(6421)
-  val gpui_order_bom_nofee: String get() = Tr.s(6422)
-  val gpui_order_bom_in_stock: String get() = Tr.s(6423)
-  val gpui_order_bom_review: String get() = Tr.s(6424)
-  val gpui_streamer_cover: String get() = Tr.s(6425)
-  val gpui_streamer_counts: String get() = Tr.s(6426)
-  val gpui_streamer_reveal: String get() = Tr.s(6427)
-  val gpui_streamer_conceal: String get() = Tr.s(6428)
-  val onboard_welcome_change_folder: String get() = Tr.s(6429)
-  val onboard_rail_setup: String get() = Tr.s(6430)
-  val onboard_rail_start: String get() = Tr.s(6431)
-  val onboard_start_create_open: String get() = Tr.s(6432)
-  val onboard_start_create_start: String get() = Tr.s(6433)
-  val onboard_start_open: String get() = Tr.s(6434)
-  val onboard_start_skip_project: String get() = Tr.s(6435)
-  val onboard_start_customize: String get() = Tr.s(6436)
-  val onboard_setup_done_managing: String get() = Tr.s(6437)
-  val onboard_empty_shortcuts: String get() = Tr.s(6438)
-  val onboard_empty_first_title: String get() = Tr.s(6439)
-  val onboard_empty_first_sub: String get() = Tr.s(6440)
-  val onboard_empty_pick_title: String get() = Tr.s(6441)
-  val onboard_empty_pick_sub: String get() = Tr.s(6442)
-  val onboard_starter_blinky: String get() = Tr.s(6443)
-  val onboard_starter_review: String get() = Tr.s(6444)
-  val onboard_starter_enclosure: String get() = Tr.s(6445)
-  val onboard_starter_bot_help: String get() = Tr.s(6446)
-  val onboard_starter_bot_remind: String get() = Tr.s(6447)
-  val onboard_starter_bot_new: String get() = Tr.s(6448)
-  val gpui_browser_confirm: String get() = Tr.s(6449)
-  val gpui_browser_offline: String get() = Tr.s(6450)
-  val gpui_browser_canceled: String get() = Tr.s(6451)
-  val gpui_browser_checkpoint: String get() = Tr.s(6452)
-  val gpui_browser_clear: String get() = Tr.s(6453)
-  val gpui_browser_click: String get() = Tr.s(6454)
-  val gpui_browser_copyimageurl: String get() = Tr.s(6455)
-  val gpui_browser_copylink: String get() = Tr.s(6456)
-  val gpui_browser_copypage: String get() = Tr.s(6457)
-  val gpui_browser_imageerror: String get() = Tr.s(6458)
-  val gpui_browser_interrupted: String get() = Tr.s(6459)
-  val gpui_browser_downloads: String get() = Tr.s(6460)
-  val gpui_browser_editnote: String get() = Tr.s(6461)
-  val gpui_browser_neednote: String get() = Tr.s(6462)
-  val gpui_browser_needname: String get() = Tr.s(6463)
-  val gpui_browser_goto: String get() = Tr.s(6464)
-  val gpui_browser_inspect: String get() = Tr.s(6465)
-  val gpui_browser_empty: String get() = Tr.s(6466)
-  val gpui_browser_hint: String get() = Tr.s(6467)
-  val gpui_browser_openimage: String get() = Tr.s(6468)
-  val gpui_browser_openlink: String get() = Tr.s(6469)
-  val gpui_browser_press: String get() = Tr.s(6470)
-  val gpui_browser_recording: String get() = Tr.s(6471)
-  val gpui_browser_savelink: String get() = Tr.s(6472)
-  val gpui_browser_savepage: String get() = Tr.s(6473)
-  val gpui_browser_savetask: String get() = Tr.s(6474)
-  val gpui_browser_search: String get() = Tr.s(6475)
-  val gpui_browser_showsteps: String get() = Tr.s(6476)
-  val gpui_browser_review: String get() = Tr.s(6477)
-  val gpui_browser_taskname: String get() = Tr.s(6478)
-  val gpui_browser_teach: String get() = Tr.s(6479)
-  val gpui_browser_type: String get() = Tr.s(6480)
-  val gpui_browser_wait: String get() = Tr.s(6481)
-  val gpui_browser_waittext: String get() = Tr.s(6482)
-  val onboard_agents_label: String get() = Tr.s(6483)
-  val onboard_agents_found_ready: String get() = Tr.s(6484)
-  val onboard_agents_found_todo: String get() = Tr.s(6485)
-  val onboard_agents_install_another: String get() = Tr.s(6486)
-  val onboard_assistant_label: String get() = Tr.s(6487)
-  val onboard_assistant_role: String get() = Tr.s(6488)
-  val onboard_assistant_name_blank: String get() = Tr.s(6489)
-  val onboard_assistant_name_hint: String get() = Tr.s(6490)
-  val onboard_assistant_what: String get() = Tr.s(6491)
-  val onboard_guide_assistant_desc: String get() = Tr.s(6492)
-  val gpui_startup_title: String get() = Tr.s(6493)
-  val gpui_startup_workspace: String get() = Tr.s(6494)
-  val gpui_startup_bots: String get() = Tr.s(6495)
-  val gpui_startup_hub: String get() = Tr.s(6496)
-  val gpui_acct_changed: String get() = Tr.s(6497)
-  val gpui_redline_arrow: String get() = Tr.s(6498)
-  val gpui_redline_ellipse: String get() = Tr.s(6499)
-  val gpui_redline_polygon: String get() = Tr.s(6500)
-  val gpui_redline_pan: String get() = Tr.s(6501)
-  val gpui_redline_issue: String get() = Tr.s(6502)
-  val gpui_redline_keepout: String get() = Tr.s(6503)
-  val gpui_redline_placement: String get() = Tr.s(6504)
-  val gpui_redline_pour: String get() = Tr.s(6505)
-  val gpui_redline_corridor: String get() = Tr.s(6506)
-  val gpui_redline_label: String get() = Tr.s(6507)
-  val gpui_redline_open: String get() = Tr.s(6508)
-  val gpui_redline_resume: String get() = Tr.s(6509)
-  val gpui_redline_finish: String get() = Tr.s(6510)
-  val gpui_redline_medium: String get() = Tr.s(6511)
-  val gpui_redline_bold: String get() = Tr.s(6512)
-  val gpui_redline_fine: String get() = Tr.s(6513)
-  val gpui_redline_redo: String get() = Tr.s(6514)
-  val gpui_redline_move: String get() = Tr.s(6515)
-  val gpui_redline_send: String get() = Tr.s(6516)
-  val gpui_redline_error: String get() = Tr.s(6517)
-  val gpui_redline_saved: String get() = Tr.s(6518)
-  fun gpui_redline_drag(tool: Any): String = Tr.f(6519, arrayOf<Any>(tool))
-  fun gpui_redline_count(n: Any): String = Tr.f(6520, arrayOf<Any>(n))
-  fun gpui_redline_points(n: Any): String = Tr.f(6521, arrayOf<Any>(n))
-  val gpui_keybinds_title: String get() = Tr.s(6522)
-  val gpui_keybinds_busy: String get() = Tr.s(6523)
-  val gpui_keybinds_conflict: String get() = Tr.s(6524)
-  val gpui_keybinds_count: String get() = Tr.s(6525)
-  val gpui_keybinds_fixed: String get() = Tr.s(6526)
-  val gpui_keybinds_none: String get() = Tr.s(6527)
-  val gpui_keybinds_input: String get() = Tr.s(6528)
-  val gpui_keybinds_record: String get() = Tr.s(6529)
-  val gpui_keybinds_reopen: String get() = Tr.s(6530)
-  val gpui_keybinds_click: String get() = Tr.s(6531)
-  val gpui_keybinds_press: String get() = Tr.s(6532)
-  val gpui_keybinds_add: String get() = Tr.s(6533)
-  val gpui_keybinds_scope: String get() = Tr.s(6534)
-  val gpui_keybinds_show: String get() = Tr.s(6535)
-  val gpui_keybinds_global: String get() = Tr.s(6536)
-  val gpui_keybinds_files: String get() = Tr.s(6537)
-  val gpui_keybinds_shadow: String get() = Tr.s(6538)
-  val gpui_keybinds_conflicts: String get() = Tr.s(6539)
-  val gpui_keybinds_restore: String get() = Tr.s(6540)
-  val gpui_keybinds_confirm: String get() = Tr.s(6541)
-  val gpui_keybinds_navigate: String get() = Tr.s(6542)
-  val gpui_keybinds_swap: String get() = Tr.s(6543)
-  val gpui_keybinds_chat: String get() = Tr.s(6544)
-  val gpui_keybinds_viewer: String get() = Tr.s(6545)
-  val gpui_keybinds_synced: String get() = Tr.s(6546)
-  val gpui_keybinds_defaults: String get() = Tr.s(6547)
-  val gpui_keybinds_common: String get() = Tr.s(6548)
-  val gpui_keybinds_sketch: String get() = Tr.s(6549)
-  val gpui_keybinds_inspect: String get() = Tr.s(6550)
-  val gpui_keybinds_written: String get() = Tr.s(6551)
-  val gpui_keybinds_apply: String get() = Tr.s(6552)
-  val gpui_keybinds_cancel: String get() = Tr.s(6553)
-  val gpui_keybinds_matches: String get() = Tr.s(6554)
-  val gpui_keybinds_broken: String get() = Tr.s(6555)
-  val android_streamer_clipboard: String get() = Tr.s(6556)
-  val mobile_streamer_note: String get() = Tr.s(6557)
-  val ios_streamer_activity: String get() = Tr.s(6558)
-  val editor_open: String get() = Tr.s(6559)
-  val editor_desktop: String get() = Tr.s(6560)
-  val editor_share: String get() = Tr.s(6561)
-  val editor_failed: String get() = Tr.s(6562)
-  val editor_preview: String get() = Tr.s(6563)
-  fun gpui_editor_images(count: Any): String = Tr.f(6564, arrayOf<Any>(count))
-  fun gpui_editor_auto(name: Any): String = Tr.f(6565, arrayOf<Any>(name))
-  val gpui_editor_default: String get() = Tr.s(6566)
-  val gpui_editor_test: String get() = Tr.s(6567)
-  fun gpui_editor_empty(names: Any): String = Tr.f(6568, arrayOf<Any>(names))
-  fun gpui_editor_gone(name: Any): String = Tr.f(6569, arrayOf<Any>(name))
-  val gpui_editor_opened: String get() = Tr.s(6570)
-  val gpui_editor_failed: String get() = Tr.s(6571)
-  val gpui_editor_close: String get() = Tr.s(6572)
-  val gpui_editor_choose: String get() = Tr.s(6573)
-  val sandbox_title: String get() = Tr.s(6574)
-  val sandbox_now: String get() = Tr.s(6575)
-  val sandbox_recheck: String get() = Tr.s(6576)
-  val sandbox_profile: String get() = Tr.s(6577)
-  val sandbox_strict: String get() = Tr.s(6578)
-  val sandbox_workspace_allows: String get() = Tr.s(6579)
-  val sandbox_strict_allows: String get() = Tr.s(6580)
-  val sandbox_rw_title: String get() = Tr.s(6581)
-  val sandbox_ro_title: String get() = Tr.s(6582)
-  val sandbox_rw_add: String get() = Tr.s(6583)
-  val sandbox_ro_add: String get() = Tr.s(6584)
-  val sandbox_machine: String get() = Tr.s(6585)
-  val sandbox_this_machine: String get() = Tr.s(6586)
-  val sandbox_own: String get() = Tr.s(6587)
-  val sandbox_partly: String get() = Tr.s(6588)
-  val sandbox_writable_now: String get() = Tr.s(6589)
-  val sandbox_set_by: String get() = Tr.s(6590)
-  val sandbox_enforced_by: String get() = Tr.s(6591)
-  val sandbox_writes: String get() = Tr.s(6592)
-  val sandbox_reads: String get() = Tr.s(6593)
-  val sandbox_blocked_thread: String get() = Tr.s(6594)
-  val sandbox_blocked_count: String get() = Tr.s(6595)
-  val sandbox_not_changed: String get() = Tr.s(6596)
-  val sandbox_checking: String get() = Tr.s(6597)
-  val sandbox_off_badge: String get() = Tr.s(6598)
-  val sandbox_settings: String get() = Tr.s(6599)
-  val sandbox_no_answer: String get() = Tr.s(6600)
-  val sandbox_search_detail: String get() = Tr.s(6601)
-  val sandbox_applies: String get() = Tr.s(6602)
-  val sandbox_blurb_off: String get() = Tr.s(6603)
-  val sandbox_blurb_workspace: String get() = Tr.s(6604)
-  val sandbox_blurb_strict: String get() = Tr.s(6605)
-  val sandbox_net_on: String get() = Tr.s(6606)
-  val sandbox_net_off: String get() = Tr.s(6607)
-  val sandbox_rw_none: String get() = Tr.s(6608)
-  val sandbox_ro_none: String get() = Tr.s(6609)
-  val sandbox_rw_some: String get() = Tr.s(6610)
-  val sandbox_ro_some: String get() = Tr.s(6611)
-  val sandbox_path_note: String get() = Tr.s(6612)
-  val sandbox_projects_note: String get() = Tr.s(6613)
-  val sandbox_headline_off: String get() = Tr.s(6614)
-  val sandbox_headline_blocked: String get() = Tr.s(6615)
-  val sandbox_not_enforced: String get() = Tr.s(6616)
-  val ios_island_overdue: String get() = Tr.s(6617)
-  val ios_island_outdated: String get() = Tr.s(6618)
-  val mobile_kicad_code_title: String get() = Tr.s(6619)
-  val mobile_kicad_code_detail: String get() = Tr.s(6620)
-  val mobile_kicad_code_linux: String get() = Tr.s(6621)
-  val mobile_kicad_code_load: String get() = Tr.s(6622)
-  val mobile_kicad_code_save: String get() = Tr.s(6623)
-  val project_create: String get() = Tr.s(6624)
-  val project_create_menu: String get() = Tr.s(6625)
-  val project_create_detail: String get() = Tr.s(6626)
-  val project_create_group: String get() = Tr.s(6627)
-  val machines_switch_all: String get() = Tr.s(6628)
-  val machines_switch_show: String get() = Tr.s(6629)
-  val machines_switch_hub: String get() = Tr.s(6630)
-  val machines_switch_add: String get() = Tr.s(6631)
-  val machines_switch_manage: String get() = Tr.s(6632)
-  fun machines_switch_via(hub: Any): String = Tr.f(6633, arrayOf<Any>(hub))
-  val machines_switch_this: String get() = Tr.s(6634)
-  val cloud_onboard_phase_signing_in: String get() = Tr.s(6635)
-  val cloud_onboard_phase_creating: String get() = Tr.s(6636)
-  val cloud_onboard_phase_booting: String get() = Tr.s(6637)
-  val cloud_onboard_phase_pairing: String get() = Tr.s(6638)
-  val cloud_onboard_phase_ready: String get() = Tr.s(6639)
-  val cloud_onboard_create: String get() = Tr.s(6640)
-  val cloud_onboard_wake_open: String get() = Tr.s(6641)
-  val cloud_onboard_waking: String get() = Tr.s(6642)
-  val cloud_onboard_creating: String get() = Tr.s(6643)
-  val cloud_onboard_booting: String get() = Tr.s(6644)
-  val cloud_onboard_pairing: String get() = Tr.s(6645)
-  val cloud_onboard_sleeping: String get() = Tr.s(6646)
-  val cloud_onboard_retry: String get() = Tr.s(6647)
-  val cloud_onboard_err_create: String get() = Tr.s(6648)
-  val cloud_onboard_err_admin: String get() = Tr.s(6649)
-  val cloud_onboard_err_quota: String get() = Tr.s(6650)
-  val cloud_onboard_err_timeout: String get() = Tr.s(6651)
-  val cloud_onboard_err_unsafe_url: String get() = Tr.s(6652)
-  val cloud_onboard_attention: String get() = Tr.s(6653)
-  val cloud_onboard_wake: String get() = Tr.s(6654)
-  val cloud_onboard_reconnect: String get() = Tr.s(6655)
-  val cloud_onboard_setup_title: String get() = Tr.s(6656)
-  val cloud_onboard_setup_failed: String get() = Tr.s(6657)
-  val cloud_onboard_setup_incomplete: String get() = Tr.s(6658)
-  val cloud_onboard_use_local: String get() = Tr.s(6659)
-  val cloud_onboard_move_uberbot: String get() = Tr.s(6660)
-  val sexcrandr_realtime: String get() = Tr.s(6661)
-  val sexcrandr_trace: String get() = Tr.s(6662)
-  val sexcrandr_exposure: String get() = Tr.s(6663)
-  val sexcrandr_aperture: String get() = Tr.s(6664)
-  val sexcrandr_mat: String get() = Tr.s(6665)
-  val sexcrandr_dof: String get() = Tr.s(6666)
-  val sexcrandr_shot_closeup: String get() = Tr.s(6667)
-  val sexcrandr_shot_corner: String get() = Tr.s(6668)
-  val sexcrandr_shot_edge: String get() = Tr.s(6669)
-  val sexcrandr_copied: String get() = Tr.s(6670)
-  val sexcrandr_saved: String get() = Tr.s(6671)
-  val sexcrandr_studio: String get() = Tr.s(6672)
-  val sexcrandr_starting: String get() = Tr.s(6673)
-  val sexcrandr_failed: String get() = Tr.s(6674)
-  val sexcrandr_ready: String get() = Tr.s(6675)
-  fun sexcrandr_step(step: Any, total: Any, seconds: Any): String = Tr.f(6676, arrayOf<Any>(step, total, seconds))
-  val sexcrandr_open: String get() = Tr.s(6677)
-  val sexcrandr_check: String get() = Tr.s(6678)
-  val sexcrandr_cached: String get() = Tr.s(6679)
-  val sexcrandr_geometry: String get() = Tr.s(6680)
-  val sexcrandr_parts: String get() = Tr.s(6681)
-  val sexcrandr_maps: String get() = Tr.s(6682)
-  val sexcrandr_solder: String get() = Tr.s(6683)
-  val sexcrandr_launch: String get() = Tr.s(6684)
-  val sexcrandr_opened: String get() = Tr.s(6685)
-  val sexcrandr_phone_title: String get() = Tr.s(6686)
-  val sexcrandr_phone_unavailable: String get() = Tr.s(6687)
-  val sexcrandr_phone_busy: String get() = Tr.s(6688)
-  val sexcrandr_phone_error: String get() = Tr.s(6689)
-  val sexcrandr_phone_mode: String get() = Tr.s(6690)
-  val sexcrandr_phone_deferred: String get() = Tr.s(6691)
-  val sexcrandr_phone_pathtrace: String get() = Tr.s(6692)
-  val sexcrandr_phone_shot: String get() = Tr.s(6693)
-  val sexcrandr_phone_hdri: String get() = Tr.s(6694)
-  val sexcrandr_phone_default: String get() = Tr.s(6695)
-  val sexcrandr_phone_high: String get() = Tr.s(6696)
-  val sexcrandr_phone_render: String get() = Tr.s(6697)
-  val sexcrandr_phone_denoise: String get() = Tr.s(6698)
-  val sexcrandr_phone_encode: String get() = Tr.s(6699)
-  val sexcrandr_phone_download: String get() = Tr.s(6700)
-  val sexcrandr_phone_savefailed: String get() = Tr.s(6701)
-  val sexcrandr_phone_hero: String get() = Tr.s(6702)
-  val sexcrandr_phone_closeup: String get() = Tr.s(6703)
-  val sexcrandr_phone_corner: String get() = Tr.s(6704)
-  val sexcrandr_phone_edge: String get() = Tr.s(6705)
-  val sexcrandr_phone_top: String get() = Tr.s(6706)
-  val sexcrandr_phone_bottom: String get() = Tr.s(6707)
-  val sexcrandr_phone_front: String get() = Tr.s(6708)
-  val sexcrandr_phone_back: String get() = Tr.s(6709)
-  val sexcrandr_phone_left: String get() = Tr.s(6710)
-  val sexcrandr_phone_right: String get() = Tr.s(6711)
-  val composer_command_attachments: String get() = Tr.s(6712)
-  val settings_row_sandbox_by_project: String get() = Tr.s(6713)
-  val settings_row_what_the_sandbox_allows: String get() = Tr.s(6714)
-  val settings_row_network_and_updates: String get() = Tr.s(6715)
-  val settings_row_display: String get() = Tr.s(6716)
-  val settings_row_auto_uses_the_dedicated_gpu_for: String get() = Tr.s(6717)
-  val settings_row_at_launch: String get() = Tr.s(6718)
-  val settings_row_hides_accounts_projects_paths_and_keys: String get() = Tr.s(6719)
-  val settings_row_sees_screens_shared_through_the_desktop: String get() = Tr.s(6720)
-  val settings_row_macos_does_not_report_sharing_use: String get() = Tr.s(6721)
-  val settings_row_windows_does_not_report_sharing_use: String get() = Tr.s(6722)
-  val settings_row_unattended_runs_have_no_stop: String get() = Tr.s(6723)
-  val settings_row_changes_apply_when_an_agent_next: String get() = Tr.s(6724)
-  val settings_row_agents_can_change_any_file_you: String get() = Tr.s(6725)
-  val settings_row_agents_write_only_their_project_and: String get() = Tr.s(6726)
-  val settings_row_agents_see_only_their_project_and: String get() = Tr.s(6727)
-  val settings_row_in_every_project: String get() = Tr.s(6728)
-  val settings_row_system_folders_and_folders_with_logins: String get() = Tr.s(6729)
-  val settings_row_datasets_or_mnt_parts: String get() = Tr.s(6730)
-  val settings_row_default_follows_the_profile_above: String get() = Tr.s(6731)
-  val settings_row_every_agent_gets_these_from_its: String get() = Tr.s(6732)
-  fun settings_row_every_agent_gets_these_from_its2(what: Any): String = Tr.f(6733, arrayOf<Any>(what))
-  val settings_row_agents_summarize_files_and_threads_in: String get() = Tr.s(6734)
-  val settings_row_agents_adding_servers: String get() = Tr.s(6735)
-  val settings_row_ask_me_first: String get() = Tr.s(6736)
-  val settings_row_a_server_runs_code_on_this: String get() = Tr.s(6737)
-  val settings_row_adds_without_asking: String get() = Tr.s(6738)
-  fun settings_row_its_threads_bots_and_projects_leave(name: Any): String = Tr.f(6739, arrayOf<Any>(name))
-  val settings_row_a_one_time_code: String get() = Tr.s(6740)
-  val settings_row_the_name_agents_and_mentions_use: String get() = Tr.s(6741)
-  val settings_row_hub_default_theme: String get() = Tr.s(6742)
-  val settings_row_for_the_web_and_devices_that: String get() = Tr.s(6743)
-  val settings_row_briefs_commitments_and_an_end_of: String get() = Tr.s(6744)
-  val settings_row_adaptive_follows_your_activity_manual_runs: String get() = Tr.s(6745)
-  val settings_row_blocks_with_no_guests_email_and: String get() = Tr.s(6746)
-  val settings_row_auto_gives_each_thread_its_own: String get() = Tr.s(6747)
-  val settings_row_only_threads_that_need_attention: String get() = Tr.s(6748)
-  val settings_row_idle_workers_settle_is_never: String get() = Tr.s(6749)
-  val settings_row_idle_personal_threads_settle_is_never: String get() = Tr.s(6750)
-  val settings_row_read_replies_use_the_worker_grace: String get() = Tr.s(6751)
-  val settings_row_caps_swarms_rooms_tasks_and_unattended: String get() = Tr.s(6752)
-  val settings_row_autonomous_turns_pause_here: String get() = Tr.s(6753)
-  val settings_row_when_a_task_names_none: String get() = Tr.s(6754)
-  val settings_row_custom_limits: String get() = Tr.s(6755)
-  val settings_row_enter_an_http_or_https_url: String get() = Tr.s(6756)
-  val settings_row_empty_is_off: String get() = Tr.s(6757)
-  val settings_row_signs_each_request_empty_uses_the: String get() = Tr.s(6758)
-  val settings_row_they_go_to_refs_backplane: String get() = Tr.s(6759)
-  val settings_row_approvals_and_questions: String get() = Tr.s(6760)
-  val settings_row_done_failed_or_merged: String get() = Tr.s(6761)
-  val settings_row_every_turn_that_ends: String get() = Tr.s(6762)
-  val settings_row_notification_sounds: String get() = Tr.s(6763)
-  val settings_row_use_hour_hh_mm_start_and: String get() = Tr.s(6764)
-  val settings_row_approvals_that_block_an_agent: String get() = Tr.s(6765)
-  val settings_row_clears_setup_s_progress_and_starts: String get() = Tr.s(6766)
-  fun settings_row_in_on_the_hub_s_machine(path: Any): String = Tr.f(6767, arrayOf<Any>(path))
-  fun settings_row_is_not_installed(name: Any): String = Tr.f(6768, arrayOf<Any>(name))
-  val settings_row_sends_size_layers_and_finish_never: String get() = Tr.s(6769)
-  val settings_row_backplane_and_agent_clis_on_every: String get() = Tr.s(6770)
-  val settings_row_restarts_only_when_idle: String get() = Tr.s(6771)
-  val settings_row_agent_clis_when_idle: String get() = Tr.s(6772)
-  val settings_row_update_log: String get() = Tr.s(6773)
-  val settings_row_sent_with_every_agent_turn: String get() = Tr.s(6774)
-  val settings_row_agents_in_every_thread_read_and: String get() = Tr.s(6775)
-  val settings_row_install_and_usage_counts_never_code: String get() = Tr.s(6776)
-  val settings_row_privacy_support: String get() = Tr.s(6777)
-  val settings_row_wheel_and_pinch_in_every_viewer: String get() = Tr.s(6778)
-  val settings_row_a_web_page_keeps_its_own: String get() = Tr.s(6779)
-  val settings_row_changed_from_its_preset: String get() = Tr.s(6780)
-  val settings_row_click_with_no_key_held: String get() = Tr.s(6781)
-  val settings_row_with_ctrl_it_zooms: String get() = Tr.s(6782)
-  val settings_row_the_provider_s_light_model: String get() = Tr.s(6783)
-  val settings_row_edits_the_board_open_in_kicad: String get() = Tr.s(6784)
-  val settings_row_complex_boards_ask_first: String get() = Tr.s(6785)
-  val settings_row_kept_in_this_hub_s_vault: String get() = Tr.s(6786)
-  val settings_row_when_a_usage_limit_is_hit: String get() = Tr.s(6787)
-  val settings_row_not_installed_skipped: String get() = Tr.s(6788)
-  val settings_row_account: String get() = Tr.s(6789)
-  fun settings_row_accounts(n: Any): String = Tr.f(6790, arrayOf<Any>(n))
-  fun settings_row_turn_tokens(tokens: Any, cost: Any): String = Tr.f(6791, arrayOf<Any>(tokens, cost))
-  fun settings_row_turns_tokens(turns: Any, tokens: Any, cost: Any): String = Tr.f(6792, arrayOf<Any>(turns, tokens, cost))
-  fun settings_row_turn(tokens: Any, cost: Any): String = Tr.f(6793, arrayOf<Any>(tokens, cost))
-  fun settings_row_turns(turns: Any, tokens: Any, cost: Any): String = Tr.f(6794, arrayOf<Any>(turns, tokens, cost))
-  val settings_row_by_model: String get() = Tr.s(6795)
-  val settings_row_top_threads_by_spend: String get() = Tr.s(6796)
-  val settings_row_token_breakdown: String get() = Tr.s(6797)
-  val settings_row_every_provider: String get() = Tr.s(6798)
-  val settings_row_choose_a_project: String get() = Tr.s(6799)
-  val settings_row_all_follow_the_profile_above: String get() = Tr.s(6800)
-  fun settings_row_with_their_own(n: Any): String = Tr.f(6801, arrayOf<Any>(n))
-  val settings_row_give_a_project_its_own_profile: String get() = Tr.s(6802)
-  val settings_row_server_changes: String get() = Tr.s(6803)
-  val settings_row_ask_first: String get() = Tr.s(6804)
-  fun settings_row_without_asking(n: Any): String = Tr.f(6805, arrayOf<Any>(n))
-  val settings_row_add_tool_servers_without_asking: String get() = Tr.s(6806)
-  val settings_row_a_server_runs_code_on_this2: String get() = Tr.s(6807)
-  val settings_row_add_scripted_skills_without_asking: String get() = Tr.s(6808)
-  val settings_row_a_script_runs_code_on_this: String get() = Tr.s(6809)
-  val settings_row_built_in: String get() = Tr.s(6810)
-  val settings_row_built_in_skills: String get() = Tr.s(6811)
-  fun settings_row_path(name: Any): String = Tr.f(6812, arrayOf<Any>(name))
-  val settings_row_custom_paths: String get() = Tr.s(6813)
-  fun settings_row_paths_set(n: Any): String = Tr.f(6814, arrayOf<Any>(n))
-  fun settings_row_each_input(name: Any): String = Tr.f(6815, arrayOf<Any>(name))
-  val settings_row_threads_git: String get() = Tr.s(6816)
-  val settings_row_mouse_trackpad: String get() = Tr.s(6817)
-  val settings_row_failover: String get() = Tr.s(6818)
-  val settings_row_titles_commit_messages: String get() = Tr.s(6819)
-  val settings_row_agents_read_and_edit_kicad_designs: String get() = Tr.s(6820)
-  val settings_row_needs_a_linux_hub_with_sandbox: String get() = Tr.s(6821)
-  val settings_row_setup_migration: String get() = Tr.s(6822)
-  val settings_row_agents_adding_scripted_skills: String get() = Tr.s(6823)
-  val settings_row_skills_with_scripts_wait_for_your: String get() = Tr.s(6824)
-  val settings_row_auto_uses_the_local_model_else: String get() = Tr.s(6825)
-  val settings_row_none_yet_use_fix_on_a: String get() = Tr.s(6826)
-  val settings_row_each_applies_by_itself_once_made: String get() = Tr.s(6827)
-  val settings_row_keeps_this_machine_s_microphone_open: String get() = Tr.s(6828)
-  val settings_row_the_microphone_is_closed_meanwhile: String get() = Tr.s(6829)
-  fun settings_row_the_microphone_is_closed_meanwhile_not(apps: Any): String = Tr.f(6830, arrayOf<Any>(apps))
-  fun settings_row_only_your_voice_starts_a_message(n: Any): String = Tr.f(6831, arrayOf<Any>(n))
-  fun settings_row_learning_your_voice_from_dictation_of(n: Any, all: Any): String = Tr.f(6832, arrayOf<Any>(n, all))
-  val settings_row_only_your_voice_starts_a_message2: String get() = Tr.s(6833)
-  val settings_row_say_a_thread_s_name_first: String get() = Tr.s(6834)
-  fun settings_row_now_learned_from_your_undos_sent(now: Any, nudge: Any, sent: Any, undone: Any): String = Tr.f(6835, arrayOf<Any>(now, nudge, sent, undone))
-  fun settings_row_now(now: Any): String = Tr.f(6836, arrayOf<Any>(now))
-  val settings_row_s_to_undo: String get() = Tr.s(6837)
-  val settings_row_key_saved_each_pause_sends_the: String get() = Tr.s(6838)
-  val settings_row_needs_a_typesafe_api_key_each: String get() = Tr.s(6839)
-  val settings_row_makes_the_pebble_bot_and_its: String get() = Tr.s(6840)
-  val settings_row_set_up: String get() = Tr.s(6841)
-  val settings_row_in_the_pebble_app_index_settings: String get() = Tr.s(6842)
-  val settings_row_in_the_pebble_app_index_settings2: String get() = Tr.s(6843)
-  fun settings_row_arrived(`when`: Any): String = Tr.f(6844, arrayOf<Any>(`when`))
-  fun settings_row_recordings_newest_shown(n: Any): String = Tr.f(6845, arrayOf<Any>(n))
-  val settings_row_recording_newest_shown: String get() = Tr.s(6846)
-  fun settings_row_of_have(found: Any, all: Any, word: Any): String = Tr.f(6847, arrayOf<Any>(found, all, word))
-  val settings_row_managed_on_the_hub: String get() = Tr.s(6848)
-  val settings_row_set_these_in_the_desktop_app: String get() = Tr.s(6849)
-  val settings_row_browser_session: String get() = Tr.s(6850)
-  val settings_row_signs_out_and_revokes_this_browser: String get() = Tr.s(6851)
-  val settings_row_labs: String get() = Tr.s(6852)
-  val settings_row_enterprise: String get() = Tr.s(6853)
-  val settings_row_done_tasks: String get() = Tr.s(6854)
-  fun settings_row_set_up_name(name: Any): String = Tr.f(6855, arrayOf<Any>(name))
-  fun settings_row_steps_done(done: Any, all: Any): String = Tr.f(6856, arrayOf<Any>(done, all))
-  fun settings_row_last_seen(day: Any): String = Tr.f(6857, arrayOf<Any>(day))
-  val settings_row_local_handler: String get() = Tr.s(6858)
-  val settings_row_managed_app: String get() = Tr.s(6859)
-  val settings_row_fleet_scope: String get() = Tr.s(6860)
-  val web_media_copy_unsupported: String get() = Tr.s(6861)
+  val native_permission_speech: String get() = Tr.s(4312)
+  val surface_unpaired: String get() = Tr.s(4313)
+  val surface_offline: String get() = Tr.s(4314)
+  val surface_stale: String get() = Tr.s(4315)
+  val surface_stale_short: String get() = Tr.s(4316)
+  val surface_done_short: String get() = Tr.s(4317)
+  fun surface_active(n: Number): String = Tr.f(4318, arrayOf<Any>(n))
+  fun surface_needs_count(n: Number): String = Tr.f(4319, arrayOf<Any>(n))
+  fun surface_more(n: Number): String = Tr.f(4320, arrayOf<Any>(n))
+  fun surface_brief_waiting(n: Number): String = Tr.f(4321, arrayOf<Any>(n))
+  fun surface_brief_first(title: Any): String = Tr.f(4322, arrayOf<Any>(title))
+  fun surface_brief_running(n: Number): String = Tr.f(4323, arrayOf<Any>(n))
+  fun surface_brief_thread(title: Any, doing: Any): String = Tr.f(4324, arrayOf<Any>(title, doing))
+  val surface_brief_idle: String get() = Tr.s(4325)
+  fun surface_brief_away(n: Number): String = Tr.f(4326, arrayOf<Any>(n))
+  val surface_ask_hidden: String get() = Tr.s(4327)
+  fun surface_ask_question(title: Any, text: Any): String = Tr.f(4328, arrayOf<Any>(title, text))
+  fun surface_ask_says(title: Any, text: Any): String = Tr.f(4329, arrayOf<Any>(title, text))
+  val surface_ask_risky: String get() = Tr.s(4330)
+  val surface_say_code: String get() = Tr.s(4331)
+  val surface_say_link: String get() = Tr.s(4332)
+  val surface_say_more: String get() = Tr.s(4333)
+  val surface_talk_nobody: String get() = Tr.s(4334)
+  val surface_sent: String get() = Tr.s(4335)
+  val surface_sending: String get() = Tr.s(4336)
+  val surface_not_sent: String get() = Tr.s(4337)
+  val surface_allowed: String get() = Tr.s(4338)
+  val surface_denied: String get() = Tr.s(4339)
+  val surface_stopped: String get() = Tr.s(4340)
+  val surface_allowing: String get() = Tr.s(4341)
+  val surface_denying: String get() = Tr.s(4342)
+  val surface_stopping: String get() = Tr.s(4343)
+  fun surface_seen(ago: Any): String = Tr.f(4344, arrayOf<Any>(ago))
+  val surface_stop_keep: String get() = Tr.s(4345)
+  val surface_stop_again: String get() = Tr.s(4346)
+  val surface_voice_mic_off: String get() = Tr.s(4347)
+  val surface_voice_speech_off: String get() = Tr.s(4348)
+  val surface_voice_silent: String get() = Tr.s(4349)
+  fun surface_share_lost(n: Number): String = Tr.f(4350, arrayOf<Any>(n))
+  val surface_doing_command: String get() = Tr.s(4351)
+  val surface_doing_read: String get() = Tr.s(4352)
+  val surface_doing_edit: String get() = Tr.s(4353)
+  val surface_doing_helper: String get() = Tr.s(4354)
+  val surface_doing_web: String get() = Tr.s(4355)
+  val surface_risk_high: String get() = Tr.s(4356)
+  val surface_hidden: String get() = Tr.s(4357)
+  val surface_hidden_note: String get() = Tr.s(4358)
+  val surface_hidden_thread: String get() = Tr.s(4359)
+  val surface_needs: String get() = Tr.s(4360)
+  val surface_needs_you: String get() = Tr.s(4361)
+  val surface_needs_none: String get() = Tr.s(4362)
+  val surface_agents: String get() = Tr.s(4363)
+  val surface_threads_none: String get() = Tr.s(4364)
+  val surface_pulse: String get() = Tr.s(4365)
+  val surface_quiet: String get() = Tr.s(4366)
+  val surface_open_thread: String get() = Tr.s(4367)
+  val surface_mute_hour: String get() = Tr.s(4368)
+  val surface_talk: String get() = Tr.s(4369)
+  val surface_talk_hold: String get() = Tr.s(4370)
+  val surface_voice_reply: String get() = Tr.s(4371)
+  val surface_voice_listening: String get() = Tr.s(4372)
+  val surface_voice_thinking: String get() = Tr.s(4373)
+  val surface_voice_speaking: String get() = Tr.s(4374)
+  val surface_voice_idle: String get() = Tr.s(4375)
+  val surface_voice_release: String get() = Tr.s(4376)
+  val surface_voice_with: String get() = Tr.s(4377)
+  val surface_voice_interrupt: String get() = Tr.s(4378)
+  val surface_voice_hint_send: String get() = Tr.s(4379)
+  val surface_voice_hint_interrupt: String get() = Tr.s(4380)
+  val surface_voice_mic: String get() = Tr.s(4381)
+  val surface_voice_speech: String get() = Tr.s(4382)
+  val surface_voice_unheard: String get() = Tr.s(4383)
+  val surface_voice_settings: String get() = Tr.s(4384)
+  val surface_voice_long: String get() = Tr.s(4385)
+  val surface_voice_done: String get() = Tr.s(4386)
+  val surface_recent: String get() = Tr.s(4387)
+  val surface_voice_end: String get() = Tr.s(4388)
+  val surface_widget_asked: String get() = Tr.s(4389)
+  val surface_widget_fresh: String get() = Tr.s(4390)
+  val surface_widget_hidden: String get() = Tr.s(4391)
+  val surface_widget_gone: String get() = Tr.s(4392)
+  val surface_widget_gone_note: String get() = Tr.s(4393)
+  val surface_widget_choose: String get() = Tr.s(4394)
+  val surface_widget_choose_note: String get() = Tr.s(4395)
+  val surface_size_small: String get() = Tr.s(4396)
+  val surface_size_medium: String get() = Tr.s(4397)
+  val surface_size_large: String get() = Tr.s(4398)
+  val surface_size_lock: String get() = Tr.s(4399)
+  val surface_studio: String get() = Tr.s(4400)
+  val surface_studio_subtitle: String get() = Tr.s(4401)
+  val surface_studio_yours: String get() = Tr.s(4402)
+  val surface_studio_empty: String get() = Tr.s(4403)
+  val surface_studio_make: String get() = Tr.s(4404)
+  val surface_studio_make_go: String get() = Tr.s(4405)
+  val surface_studio_hint: String get() = Tr.s(4406)
+  val surface_studio_asked: String get() = Tr.s(4407)
+  val surface_studio_change: String get() = Tr.s(4408)
+  val surface_studio_change_hint: String get() = Tr.s(4409)
+  fun surface_studio_remove_ask(title: Any): String = Tr.f(4410, arrayOf<Any>(title))
+  val surface_studio_add: String get() = Tr.s(4411)
+  val surface_set_title: String get() = Tr.s(4412)
+  val surface_set_subtitle: String get() = Tr.s(4413)
+  val surface_set_voice: String get() = Tr.s(4414)
+  val surface_set_talk: String get() = Tr.s(4415)
+  val surface_set_talk_note: String get() = Tr.s(4416)
+  val surface_set_bub: String get() = Tr.s(4417)
+  val surface_set_last: String get() = Tr.s(4418)
+  val surface_set_readback: String get() = Tr.s(4419)
+  val surface_set_readback_note: String get() = Tr.s(4420)
+  val surface_set_button: String get() = Tr.s(4421)
+  val surface_set_step1: String get() = Tr.s(4422)
+  val surface_set_step2: String get() = Tr.s(4423)
+  val surface_set_step3: String get() = Tr.s(4424)
+  val surface_set_button_note: String get() = Tr.s(4425)
+  val surface_set_try: String get() = Tr.s(4426)
+  val surface_set_island: String get() = Tr.s(4427)
+  val surface_set_island_note: String get() = Tr.s(4428)
+  val surface_set_preview: String get() = Tr.s(4429)
+  val surface_set_preview_on: String get() = Tr.s(4430)
+  val surface_set_car: String get() = Tr.s(4431)
+  val surface_set_car_on: String get() = Tr.s(4432)
+  val surface_set_car_off: String get() = Tr.s(4433)
+  val surface_set_car_note: String get() = Tr.s(4434)
+  val surface_preview_off: String get() = Tr.s(4435)
+  val surface_preview_first: String get() = Tr.s(4436)
+  val surface_preview_second: String get() = Tr.s(4437)
+  val surface_preview_third: String get() = Tr.s(4438)
+  val surface_preview_summary: String get() = Tr.s(4439)
+  val surface_siri_hidden: String get() = Tr.s(4440)
+  val surface_siri_working: String get() = Tr.s(4441)
+  val surface_siri_review: String get() = Tr.s(4442)
+  val surface_siri_sure: String get() = Tr.s(4443)
+  val surface_siri_deny: String get() = Tr.s(4444)
+  val surface_siri_which: String get() = Tr.s(4445)
+  val surface_car_talk: String get() = Tr.s(4446)
+  val surface_car_active: String get() = Tr.s(4447)
+  val surface_car_projects: String get() = Tr.s(4448)
+  fun surface_car_talk_to(name: Any): String = Tr.f(4449, arrayOf<Any>(name))
+  val surface_car_talk_note: String get() = Tr.s(4450)
+  val surface_car_last: String get() = Tr.s(4451)
+  val surface_car_brief: String get() = Tr.s(4452)
+  val surface_car_read: String get() = Tr.s(4453)
+  val surface_car_answer: String get() = Tr.s(4454)
+  val surface_car_steer: String get() = Tr.s(4455)
+  val surface_car_defer: String get() = Tr.s(4456)
+  val surface_car_deferred: String get() = Tr.s(4457)
+  val surface_car_risky: String get() = Tr.s(4458)
+  fun surface_car_stop_ask(title: Any): String = Tr.f(4459, arrayOf<Any>(title))
+  val surface_car_unpaired: String get() = Tr.s(4460)
+  val surface_car_offline: String get() = Tr.s(4461)
+  val surface_car_connecting: String get() = Tr.s(4462)
+  val surface_car_retry: String get() = Tr.s(4463)
+  val surface_car_noprojects: String get() = Tr.s(4464)
+  fun surface_computer(n: Number): String = Tr.f(4465, arrayOf<Any>(n))
+  val surface_car_phone: String get() = Tr.s(4466)
+  val surface_quick_talk: String get() = Tr.s(4467)
+  val surface_quick_new: String get() = Tr.s(4468)
+  val surface_quick_resume: String get() = Tr.s(4469)
+  fun surface_needs_waiting(n: Number): String = Tr.f(4470, arrayOf<Any>(n))
+  val surface_project_away: String get() = Tr.s(4471)
+  val surface_focus_urgent: String get() = Tr.s(4472)
+  val surface_focus_voice: String get() = Tr.s(4473)
+  fun surface_focus_projects(n: Number): String = Tr.f(4474, arrayOf<Any>(n))
+  val surface_focus_none: String get() = Tr.s(4475)
+  val surface_focus_now: String get() = Tr.s(4476)
+  val surface_focus_hides: String get() = Tr.s(4477)
+  val surface_focus_hides_note: String get() = Tr.s(4478)
+  val surface_focus_filtered: String get() = Tr.s(4479)
+  fun surface_focus_left(n: Number): String = Tr.f(4480, arrayOf<Any>(n))
+  val surface_set_focus: String get() = Tr.s(4481)
+  val surface_set_focus_note: String get() = Tr.s(4482)
+  val surface_set_focus_step1: String get() = Tr.s(4483)
+  val surface_set_focus_step2: String get() = Tr.s(4484)
+  val surface_set_share: String get() = Tr.s(4485)
+  val surface_set_share_note: String get() = Tr.s(4486)
+  val surface_set_share_step1: String get() = Tr.s(4487)
+  val surface_set_share_step2: String get() = Tr.s(4488)
+  val surface_car_pair: String get() = Tr.s(4489)
+  val surface_share_title: String get() = Tr.s(4490)
+  val surface_share_reading: String get() = Tr.s(4491)
+  val surface_share_unpaired: String get() = Tr.s(4492)
+  val surface_share_nothing: String get() = Tr.s(4493)
+  val surface_share_nothing_note: String get() = Tr.s(4494)
+  val surface_share_text: String get() = Tr.s(4495)
+  val surface_share_bub: String get() = Tr.s(4496)
+  val surface_share_threads: String get() = Tr.s(4497)
+  val surface_share_projects: String get() = Tr.s(4498)
+  val surface_share_new: String get() = Tr.s(4499)
+  val surface_share_to: String get() = Tr.s(4500)
+  val surface_share_words: String get() = Tr.s(4501)
+  val surface_share_words_hint: String get() = Tr.s(4502)
+  val surface_share_model: String get() = Tr.s(4503)
+  val surface_share_model_own: String get() = Tr.s(4504)
+  fun surface_share_limit(mb: Number): String = Tr.f(4505, arrayOf<Any>(mb))
+  fun surface_share_away(names: Any): String = Tr.f(4506, arrayOf<Any>(names))
+  val surface_share_second: String get() = Tr.s(4507)
+  val surface_share_kept: String get() = Tr.s(4508)
+  val surface_share_hidden: String get() = Tr.s(4509)
+  val surface_share_hidden_project: String get() = Tr.s(4510)
+  fun ios_sections_running(n: Number): String = Tr.f(4511, arrayOf<Any>(n))
+  val ios_alerts_ask: String get() = Tr.s(4512)
+  val ios_alerts_allow: String get() = Tr.s(4513)
+  val ios_alerts_later: String get() = Tr.s(4514)
+  val ios_viewerbg: String get() = Tr.s(4515)
+  val ios_viewerbg_auto: String get() = Tr.s(4516)
+  val ios_viewerbg_custom: String get() = Tr.s(4517)
+  val ios_viewerbg_color: String get() = Tr.s(4518)
+  val ios_viewerbg_note: String get() = Tr.s(4519)
+  fun ios_hub_use(hub: Any): String = Tr.f(4520, arrayOf<Any>(hub))
+  val ios_thread_loading: String get() = Tr.s(4521)
+  val ios_hub_connecting: String get() = Tr.s(4522)
+  fun ios_project_remove_ask(title: Any): String = Tr.f(4523, arrayOf<Any>(title))
+  val ios_side_room: String get() = Tr.s(4524)
+  val ios_side_bot: String get() = Tr.s(4525)
+  val ios_side_uber: String get() = Tr.s(4526)
+  fun ios_project_terms(project: Any): String = Tr.f(4527, arrayOf<Any>(project))
+  fun ios_project_newthread(project: Any): String = Tr.f(4528, arrayOf<Any>(project))
+  fun ios_lock_waiting(n: Number): String = Tr.f(4529, arrayOf<Any>(n))
+  fun ios_conn_connecting(hub: Any): String = Tr.f(4530, arrayOf<Any>(hub))
+  val ios_conn_offline: String get() = Tr.s(4531)
+  fun ios_kids_hide(n: Number): String = Tr.f(4532, arrayOf<Any>(n))
+  fun ios_kids_show(n: Number): String = Tr.f(4533, arrayOf<Any>(n))
+  fun ios_model_label(model: Any): String = Tr.f(4534, arrayOf<Any>(model))
+  val ios_model_default: String get() = Tr.s(4535)
+  val ios_start: String get() = Tr.s(4536)
+  val ios_starting: String get() = Tr.s(4537)
+  val ios_room_missing: String get() = Tr.s(4538)
+  val ios_secret_new: String get() = Tr.s(4539)
+  fun ios_secret_named(name: Any): String = Tr.f(4540, arrayOf<Any>(name))
+  val ios_secret_refused: String get() = Tr.s(4541)
+  val ios_find_gone: String get() = Tr.s(4542)
+  val ios_thread: String get() = Tr.s(4543)
+  val ios_state_working: String get() = Tr.s(4544)
+  val ios_state_inactive: String get() = Tr.s(4545)
+  val ios_state_blocked: String get() = Tr.s(4546)
+  val ios_state_stalled: String get() = Tr.s(4547)
+  val ios_state_monitoring: String get() = Tr.s(4548)
+  val ios_state_finished: String get() = Tr.s(4549)
+  val ios_state_active: String get() = Tr.s(4550)
+  val ios_composer_hint: String get() = Tr.s(4551)
+  val ios_dictate_stop: String get() = Tr.s(4552)
+  val ios_dictate: String get() = Tr.s(4553)
+  val ios_attach_pictures: String get() = Tr.s(4554)
+  val ios_attach_pictures_no: String get() = Tr.s(4555)
+  val ios_draw_no: String get() = Tr.s(4556)
+  val ios_attach_no: String get() = Tr.s(4557)
+  val ios_command_failed: String get() = Tr.s(4558)
+  fun ios_work_head(word: Any): String = Tr.f(4559, arrayOf<Any>(word))
+  val ios_fold_open: String get() = Tr.s(4560)
+  val ios_fold_shut: String get() = Tr.s(4561)
+  val ios_step_design: String get() = Tr.s(4562)
+  val ios_ask_asks: String get() = Tr.s(4563)
+  val ios_ask_asked: String get() = Tr.s(4564)
+  fun ios_ask_answered(answer: Any): String = Tr.f(4565, arrayOf<Any>(answer))
+  val ios_improve_sent: String get() = Tr.s(4566)
+  val ios_on: String get() = Tr.s(4567)
+  val ios_off: String get() = Tr.s(4568)
+  val ios_system: String get() = Tr.s(4569)
+  val ios_light: String get() = Tr.s(4570)
+  val ios_dark: String get() = Tr.s(4571)
+  val ios_conn_online: String get() = Tr.s(4572)
+  val ios_conn_connectingword: String get() = Tr.s(4573)
+  val ios_conn_offlineword: String get() = Tr.s(4574)
+  fun ios_version(version: Any, build: Any): String = Tr.f(4575, arrayOf<Any>(version, build))
+  fun ios_hub_forget_ask(hub: Any): String = Tr.f(4576, arrayOf<Any>(hub))
+  val ios_hub_this: String get() = Tr.s(4577)
+  val ios_update_stable: String get() = Tr.s(4578)
+  val ios_update_beta: String get() = Tr.s(4579)
+  val ios_order: String get() = Tr.s(4580)
+  fun ios_order_named(name: Any): String = Tr.f(4581, arrayOf<Any>(name))
+  val ios_invite_machine: String get() = Tr.s(4582)
+  val ios_invite_device: String get() = Tr.s(4583)
+  fun ios_link_used(`when`: Any, who: Any, mark: String): String = Tr.f(4584, arrayOf<Any>(`when`, who, mark))
+  val ios_link_amachine: String get() = Tr.s(4585)
+  val ios_link_adevice: String get() = Tr.s(4586)
+  val ios_link_revoked_never: String get() = Tr.s(4587)
+  fun ios_link_revoked_with(who: Any): String = Tr.f(4588, arrayOf<Any>(who))
+  val ios_link_machine_linked: String get() = Tr.s(4589)
+  val ios_link_device_paired: String get() = Tr.s(4590)
+  val ios_link_expired: String get() = Tr.s(4591)
+  fun ios_link_open(time: Any): String = Tr.f(4592, arrayOf<Any>(time))
+  fun ios_hub_address(address: Any): String = Tr.f(4593, arrayOf<Any>(address))
+  val ios_share: String get() = Tr.s(4594)
+  fun ios_link_revoke_used(kind: String, name: Any): String = Tr.f(4595, arrayOf<Any>(kind, name))
+  val ios_unnamed: String get() = Tr.s(4596)
+  val ios_link_revoke_open: String get() = Tr.s(4597)
+  val ios_devices_loadfail: String get() = Tr.s(4598)
+  val ios_invite_creating: String get() = Tr.s(4599)
+  val ios_invite_fail: String get() = Tr.s(4600)
+  val ios_invite_ready: String get() = Tr.s(4601)
+  val ios_invite_fail_conn: String get() = Tr.s(4602)
+  val ios_revoke_device_fail: String get() = Tr.s(4603)
+  val ios_revoke_link_fail: String get() = Tr.s(4604)
+  val ios_pair_repair: String get() = Tr.s(4605)
+  val ios_pair_connect_title: String get() = Tr.s(4606)
+  val ios_pair_paste: String get() = Tr.s(4607)
+  val ios_pair_paste_hint: String get() = Tr.s(4608)
+  val ios_pair_invalid: String get() = Tr.s(4609)
+  fun ios_thread_delete_ask(title: Any): String = Tr.f(4610, arrayOf<Any>(title))
+  fun ios_search_none(query: Any): String = Tr.f(4611, arrayOf<Any>(query))
+  val ios_you: String get() = Tr.s(4612)
+  val ios_agent: String get() = Tr.s(4613)
+  fun ios_room_post_to(room: Any): String = Tr.f(4614, arrayOf<Any>(room))
+  fun ios_find_none(query: Any): String = Tr.f(4615, arrayOf<Any>(query))
+  val ios_ago_now: String get() = Tr.s(4616)
+  fun ios_ago_m(n: Any): String = Tr.f(4617, arrayOf<Any>(n))
+  fun ios_ago_h(n: Any): String = Tr.f(4618, arrayOf<Any>(n))
+  fun ios_ago_d(n: Any): String = Tr.f(4619, arrayOf<Any>(n))
+  val ios_mic_off: String get() = Tr.s(4620)
+  val ios_mic_failed: String get() = Tr.s(4621)
+  val ios_link_update: String get() = Tr.s(4622)
+  val ios_link_nothere: String get() = Tr.s(4623)
+  val ios_hub_notconnected: String get() = Tr.s(4624)
+  fun ios_preview_none(size: Any): String = Tr.f(4625, arrayOf<Any>(size))
+  val ios_review_resolved: String get() = Tr.s(4626)
+  val ios_review_reopen: String get() = Tr.s(4627)
+  val ios_review_resolve: String get() = Tr.s(4628)
+  fun ios_settled_count(n: Any): String = Tr.f(4629, arrayOf<Any>(n))
+  fun ios_history_count(n: Any): String = Tr.f(4630, arrayOf<Any>(n))
+  fun ios_pad_colour(n: Any): String = Tr.f(4631, arrayOf<Any>(n))
+  val ios_pad_pen: String get() = Tr.s(4632)
+  val ios_pad_box: String get() = Tr.s(4633)
+  val ios_pad_eraser: String get() = Tr.s(4634)
+  val ios_hub_restart: String get() = Tr.s(4635)
+  val ios_hub_refused_pairing: String get() = Tr.s(4636)
+  val ios_hub_asking: String get() = Tr.s(4637)
+  val ios_hub_restart_none: String get() = Tr.s(4638)
+  val ios_hub_status_fail: String get() = Tr.s(4639)
+  val ios_hub_sent: String get() = Tr.s(4640)
+  val ios_hub_refused: String get() = Tr.s(4641)
+  val ios_hub_cannot: String get() = Tr.s(4642)
+  val ios_hub_machine_unreachable: String get() = Tr.s(4643)
+  val ios_hub_noanswer: String get() = Tr.s(4644)
+  fun ios_hub_still(status: Any): String = Tr.f(4645, arrayOf<Any>(status))
+  val ios_hub_waiting: String get() = Tr.s(4646)
+  fun ios_hub_is(status: Any): String = Tr.f(4647, arrayOf<Any>(status))
+  val ios_hub_down: String get() = Tr.s(4648)
+  val ios_hub_up_safe_degraded: String get() = Tr.s(4649)
+  val ios_hub_up_degraded: String get() = Tr.s(4650)
+  val ios_hub_up_safe: String get() = Tr.s(4651)
+  val ios_hub_up: String get() = Tr.s(4652)
+  val ios_star: String get() = Tr.s(4653)
+  val ios_pad_length_example: String get() = Tr.s(4654)
+  val ios_pair_code_field: String get() = Tr.s(4655)
+  val ios_accounts: String get() = Tr.s(4656)
+  val ios_devices_add: String get() = Tr.s(4657)
+  val ios_hub_add: String get() = Tr.s(4658)
+  val ios_accounts_addsignin: String get() = Tr.s(4659)
+  val ios_devices_intro: String get() = Tr.s(4660)
+  val ios_project_add_first: String get() = Tr.s(4661)
+  val ios_settings_alerts: String get() = Tr.s(4662)
+  val ios_settings_sound: String get() = Tr.s(4663)
+  val ios_pair_ask_note: String get() = Tr.s(4664)
+  val ios_projects_none_note: String get() = Tr.s(4665)
+  val ios_review_comment_field: String get() = Tr.s(4666)
+  val ios_project_badge: String get() = Tr.s(4667)
+  val ios_order_buy: String get() = Tr.s(4668)
+  val ios_diff_head: String get() = Tr.s(4669)
+  val ios_photo_choose: String get() = Tr.s(4670)
+  val ios_close_lower: String get() = Tr.s(4671)
+  val ios_compare_close: String get() = Tr.s(4672)
+  val ios_badge_colour: String get() = Tr.s(4673)
+  val ios_pair_code_connect: String get() = Tr.s(4674)
+  val ios_history: String get() = Tr.s(4675)
+  val ios_copied: String get() = Tr.s(4676)
+  val ios_copy_code: String get() = Tr.s(4677)
+  val ios_copy_run: String get() = Tr.s(4678)
+  val ios_term_fullscreen: String get() = Tr.s(4679)
+  val ios_delete_dots: String get() = Tr.s(4680)
+  val ios_devices: String get() = Tr.s(4681)
+  val ios_pad_hint_eraser: String get() = Tr.s(4682)
+  val ios_pad_hint_pen: String get() = Tr.s(4683)
+  val ios_pad_hint_box: String get() = Tr.s(4684)
+  val ios_pad_paper: String get() = Tr.s(4685)
+  val ios_pair_invite_incomplete: String get() = Tr.s(4686)
+  val ios_pair_enter: String get() = Tr.s(4687)
+  val ios_pair_code_needhub: String get() = Tr.s(4688)
+  val ios_devices_none: String get() = Tr.s(4689)
+  val ios_invite_expired: String get() = Tr.s(4690)
+  val ios_invite_expires: String get() = Tr.s(4691)
+  val ios_project_folder: String get() = Tr.s(4692)
+  val ios_quiet_from: String get() = Tr.s(4693)
+  val ios_term_gone: String get() = Tr.s(4694)
+  val ios_hub: String get() = Tr.s(4695)
+  val ios_hub_address_field: String get() = Tr.s(4696)
+  val ios_badge_icon: String get() = Tr.s(4697)
+  val ios_improvements: String get() = Tr.s(4698)
+  val ios_quiet_note: String get() = Tr.s(4699)
+  val ios_term_end: String get() = Tr.s(4700)
+  val ios_browser_keys: String get() = Tr.s(4701)
+  val ios_devices_lastseen: String get() = Tr.s(4702)
+  val ios_pad_length_ask: String get() = Tr.s(4703)
+  val ios_licences: String get() = Tr.s(4704)
+  val ios_links_none: String get() = Tr.s(4705)
+  val ios_thread_older: String get() = Tr.s(4706)
+  val ios_mech_loading: String get() = Tr.s(4707)
+  val ios_thread_detach: String get() = Tr.s(4708)
+  val ios_accounts_name: String get() = Tr.s(4709)
+  val ios_term_newshell: String get() = Tr.s(4710)
+  val ios_accounts_none: String get() = Tr.s(4711)
+  val ios_browser_none: String get() = Tr.s(4712)
+  val ios_diff_none: String get() = Tr.s(4713)
+  val ios_review_comments_none: String get() = Tr.s(4714)
+  val ios_mech_none: String get() = Tr.s(4715)
+  val ios_projects_none: String get() = Tr.s(4716)
+  val ios_notconnected: String get() = Tr.s(4717)
+  val ios_term_none: String get() = Tr.s(4718)
+  val ios_threads_none: String get() = Tr.s(4719)
+  val ios_secret_notneeded: String get() = Tr.s(4720)
+  val ios_notpaired: String get() = Tr.s(4721)
+  val ios_send_failed: String get() = Tr.s(4722)
+  val ios_compare_none: String get() = Tr.s(4723)
+  val ios_settings_alerts_note: String get() = Tr.s(4724)
+  val ios_pair_howto: String get() = Tr.s(4725)
+  val ios_improve_github: String get() = Tr.s(4726)
+  val ios_signin_open: String get() = Tr.s(4727)
+  val ios_devices_paired: String get() = Tr.s(4728)
+  val ios_links: String get() = Tr.s(4729)
+  val ios_pair_ask: String get() = Tr.s(4730)
+  val ios_paste: String get() = Tr.s(4731)
+  val ios_signin_code_field: String get() = Tr.s(4732)
+  val ios_secret_value: String get() = Tr.s(4733)
+  val ios_viewer_picked: String get() = Tr.s(4734)
+  val ios_room_post: String get() = Tr.s(4735)
+  val ios_quiet: String get() = Tr.s(4736)
+  val ios_reconnect: String get() = Tr.s(4737)
+  val ios_picture_remove: String get() = Tr.s(4738)
+  val ios_project_rename: String get() = Tr.s(4739)
+  val ios_revoke_ask: String get() = Tr.s(4740)
+  val ios_revoke_link_ask: String get() = Tr.s(4741)
+  val ios_review_run: String get() = Tr.s(4742)
+  val ios_find: String get() = Tr.s(4743)
+  val ios_search_field: String get() = Tr.s(4744)
+  val ios_signin_send: String get() = Tr.s(4745)
+  val ios_improve_send: String get() = Tr.s(4746)
+  val ios_term_shell: String get() = Tr.s(4747)
+  val ios_thread_empty: String get() = Tr.s(4748)
+  val ios_improve_send_note: String get() = Tr.s(4749)
+  val ios_state: String get() = Tr.s(4750)
+  val ios_photo_take: String get() = Tr.s(4751)
+  val ios_terminals: String get() = Tr.s(4752)
+  val ios_term_screen: String get() = Tr.s(4753)
+  val ios_voice_spelling: String get() = Tr.s(4754)
+  val ios_revoke_note: String get() = Tr.s(4755)
+  val ios_file_unread: String get() = Tr.s(4756)
+  val ios_hub_proto: String get() = Tr.s(4757)
+  val ios_hub_forget_note: String get() = Tr.s(4758)
+  val ios_diff_nogit: String get() = Tr.s(4759)
+  val ios_thread_actions: String get() = Tr.s(4760)
+  val ios_quiet_to: String get() = Tr.s(4761)
+  val ios_pair_code_type: String get() = Tr.s(4762)
+  val ios_pad_undo: String get() = Tr.s(4763)
+  val ios_updates: String get() = Tr.s(4764)
+  val ios_quiet_urgent: String get() = Tr.s(4765)
+  val ios_use: String get() = Tr.s(4766)
+  val ios_pair_fresh: String get() = Tr.s(4767)
+  val ios_newthread_hint: String get() = Tr.s(4768)
+  val ios_improve_ask: String get() = Tr.s(4769)
+  val ios_find_field: String get() = Tr.s(4770)
+  val ios_browser_driving: String get() = Tr.s(4771)
+  val ios_ask_answer: String get() = Tr.s(4772)
+  val ios_pair_wrongcode: String get() = Tr.s(4773)
+  val ios_pair_expired: String get() = Tr.s(4774)
+  val ios_pair_used: String get() = Tr.s(4775)
+  val ios_pair_revoked: String get() = Tr.s(4776)
+  val ios_pair_ratelimited: String get() = Tr.s(4777)
+  val ios_pair_storage: String get() = Tr.s(4778)
+  val ios_pair_required: String get() = Tr.s(4779)
+  val ios_pair_unreachable: String get() = Tr.s(4780)
+  val ios_connecting: String get() = Tr.s(4781)
+  val ios_offline: String get() = Tr.s(4782)
+  val ios_hub_refused_plain: String get() = Tr.s(4783)
+  val ios_thinking: String get() = Tr.s(4784)
+  val ios_tab_board: String get() = Tr.s(4785)
+  val ios_tab_schematic: String get() = Tr.s(4786)
+  val ios_tab_split: String get() = Tr.s(4787)
+  val ios_tab_mech: String get() = Tr.s(4788)
+  val ios_tab_files: String get() = Tr.s(4789)
+  val ios_tab_diff: String get() = Tr.s(4790)
+  val ios_tab_review: String get() = Tr.s(4791)
+  val ios_tab_browser: String get() = Tr.s(4792)
+  val ios_review_checks: String get() = Tr.s(4793)
+  val ios_review_bom: String get() = Tr.s(4794)
+  val ios_review_comments: String get() = Tr.s(4795)
+  val ios_board_none: String get() = Tr.s(4796)
+  val ios_schematic_none: String get() = Tr.s(4797)
+  fun ios_term_exited(code: Any): String = Tr.f(4798, arrayOf<Any>(code))
+  val ios_term_failed: String get() = Tr.s(4799)
+  fun ios_island_more(n: Number): String = Tr.f(4800, arrayOf<Any>(n))
+  val ios_island_stale: String get() = Tr.s(4801)
+  fun ios_plot_previous(why: Any): String = Tr.f(4802, arrayOf<Any>(why))
+  val ios_plot_decoding: String get() = Tr.s(4803)
+  val ios_plot_undecodable: String get() = Tr.s(4804)
+  val ios_plot_badref: String get() = Tr.s(4805)
+  val ios_plot_badmodel: String get() = Tr.s(4806)
+  val ios_plot_incomplete: String get() = Tr.s(4807)
+  val ios_plot_unexpected: String get() = Tr.s(4808)
+  val ios_part_bad: String get() = Tr.s(4809)
+  val ios_part_placement: String get() = Tr.s(4810)
+  val ios_part_triangles: String get() = Tr.s(4811)
+  val ios_part_incomplete: String get() = Tr.s(4812)
+  val ios_part_unexpected: String get() = Tr.s(4813)
+  fun ios_parts_progress(done: Number, of: Number): String = Tr.f(4814, arrayOf<Any>(done, of))
+  val ios_hub_timeout: String get() = Tr.s(4815)
+  val ios_pair_local: String get() = Tr.s(4816)
+  val ios_search_messages: String get() = Tr.s(4817)
+  fun ios_sub_of(thread: Any): String = Tr.f(4818, arrayOf<Any>(thread))
+  val ios_sub_thread: String get() = Tr.s(4819)
+  val ios_sub_gone: String get() = Tr.s(4820)
+  fun ios_sub_more(n: Number): String = Tr.f(4821, arrayOf<Any>(n))
+  val ios_sub_none: String get() = Tr.s(4822)
+  val ios_sub_title: String get() = Tr.s(4823)
+  val ios_sub_tool: String get() = Tr.s(4824)
+  val ios_sub_reported: String get() = Tr.s(4825)
+  val ios_sub_ended: String get() = Tr.s(4826)
+  val ios_state_completed: String get() = Tr.s(4827)
+  val ios_handoff_open: String get() = Tr.s(4828)
+  fun ios_handoff_from(title: Any): String = Tr.f(4829, arrayOf<Any>(title))
+  fun ios_handoff_note(note: Any): String = Tr.f(4830, arrayOf<Any>(note))
+  fun ios_machine_away(label: Any): String = Tr.f(4831, arrayOf<Any>(label))
+  fun ios_machine_on(machine: Any): String = Tr.f(4832, arrayOf<Any>(machine))
+  fun ios_machine_runs(machine: Any): String = Tr.f(4833, arrayOf<Any>(machine))
+  val ios_machine_every: String get() = Tr.s(4834)
+  val ios_thread_marked: String get() = Tr.s(4835)
+  val ios_find_bar: String get() = Tr.s(4836)
+  val ios_find_prev: String get() = Tr.s(4837)
+  val ios_find_next: String get() = Tr.s(4838)
+  val ios_find_close: String get() = Tr.s(4839)
+  fun ios_find_count(at: Number, total: Number): String = Tr.f(4840, arrayOf<Any>(at, total))
+  fun ios_find_countmore(at: Number, total: Number): String = Tr.f(4841, arrayOf<Any>(at, total))
+  val ios_queue_unsent: String get() = Tr.s(4842)
+  val ios_queue_refused: String get() = Tr.s(4843)
+  val ios_queue_sending: String get() = Tr.s(4844)
+  fun ios_newon(machine: Any): String = Tr.f(4845, arrayOf<Any>(machine))
+  fun ios_newon_away(machine: Any): String = Tr.f(4846, arrayOf<Any>(machine))
+  fun ios_machine_also(machines: Any): String = Tr.f(4847, arrayOf<Any>(machines))
+  val ios_voice_mic_note: String get() = Tr.s(4848)
+  fun ios_voice_mic_note_device(device: Any): String = Tr.f(4849, arrayOf<Any>(device))
+  val ios_voice_dict_empty: String get() = Tr.s(4850)
+  val ios_voice_learned_empty: String get() = Tr.s(4851)
+  val ios_voice_pebble: String get() = Tr.s(4852)
+  val ios_voice_pebble_note: String get() = Tr.s(4853)
+  val ios_devices_add_note: String get() = Tr.s(4854)
+  val ios_buy: String get() = Tr.s(4855)
+  fun ios_buy_from(price: Any): String = Tr.f(4856, arrayOf<Any>(price))
+  fun ios_buy_last(price: Any): String = Tr.f(4857, arrayOf<Any>(price))
+  val ios_buy_incomplete: String get() = Tr.s(4858)
+  val ios_improve_search: String get() = Tr.s(4859)
+  val android_notify_head: String get() = Tr.s(4860)
+  val gpui_keysheet_note: String get() = Tr.s(4861)
+  val gpui_keys_help: String get() = Tr.s(4862)
+  val gpui_f2_welcome_body: String get() = Tr.s(4863)
+  fun gpui_f2_data_folder_note(home: Any): String = Tr.f(4864, arrayOf<Any>(home))
+  val gpui_f2_choose_another: String get() = Tr.s(4865)
+  val gpui_f2_usage_note: String get() = Tr.s(4866)
+  val gpui_f2_v014: String get() = Tr.s(4867)
+  val gpui_f2_v014_copied: String get() = Tr.s(4868)
+  fun gpui_f2_v014_found(from: Any): String = Tr.f(4869, arrayOf<Any>(from))
+  val gpui_f2_agents_body: String get() = Tr.s(4870)
+  fun gpui_f2_installing(note: Any): String = Tr.f(4871, arrayOf<Any>(note))
+  fun gpui_f2_install_failed(note: Any): String = Tr.f(4872, arrayOf<Any>(note))
+  val gpui_f2_installed: String get() = Tr.s(4873)
+  fun gpui_f2_version(v: Any): String = Tr.f(4874, arrayOf<Any>(v))
+  fun gpui_f2_v_connected(v: Any): String = Tr.f(4875, arrayOf<Any>(v))
+  fun gpui_f2_v_connected_as(v: Any, who: Any): String = Tr.f(4876, arrayOf<Any>(v, who))
+  val gpui_f2_i_connected: String get() = Tr.s(4877)
+  fun gpui_f2_i_connected_as(who: Any): String = Tr.f(4878, arrayOf<Any>(who))
+  fun gpui_f2_v_notconnected(v: Any): String = Tr.f(4879, arrayOf<Any>(v))
+  val gpui_f2_i_notconnected: String get() = Tr.s(4880)
+  fun gpui_f2_v_runcmd(v: Any, cmd: Any): String = Tr.f(4881, arrayOf<Any>(v, cmd))
+  fun gpui_f2_i_runcmd(cmd: Any): String = Tr.f(4882, arrayOf<Any>(cmd))
+  val gpui_f2_more_agents: String get() = Tr.s(4883)
+  val gpui_f2_check_after: String get() = Tr.s(4884)
+  val gpui_f2_spend_budget: String get() = Tr.s(4885)
+  val gpui_f2_spend_budget_note: String get() = Tr.s(4886)
+  val gpui_f2_tools: String get() = Tr.s(4887)
+  val gpui_f2_tools_body: String get() = Tr.s(4888)
+  fun gpui_f2_kicad_ok(v: Any, path: Any): String = Tr.f(4889, arrayOf<Any>(v, path))
+  fun gpui_f2_kicad_installing(v: Any, note: Any): String = Tr.f(4890, arrayOf<Any>(v, note))
+  fun gpui_f2_kicad_auto(v: Any): String = Tr.f(4891, arrayOf<Any>(v))
+  val gpui_f2_kicad_nopkg: String get() = Tr.s(4892)
+  val gpui_f2_freecad_notfound: String get() = Tr.s(4893)
+  val gpui_f2_locate_kicad: String get() = Tr.s(4894)
+  val gpui_f2_locate_freecad: String get() = Tr.s(4895)
+  fun gpui_f2_locate_note(tool: Any): String = Tr.f(4896, arrayOf<Any>(tool))
+  fun gpui_f2_path_to(tool: Any): String = Tr.f(4897, arrayOf<Any>(tool))
+  val gpui_f2_alwayson: String get() = Tr.s(4898)
+  val gpui_f2_alwayson_body: String get() = Tr.s(4899)
+  val gpui_f2_aon_here: String get() = Tr.s(4900)
+  val gpui_f2_aon_here_note: String get() = Tr.s(4901)
+  val gpui_f2_aon_boat: String get() = Tr.s(4902)
+  val gpui_f2_aon_boat_note: String get() = Tr.s(4903)
+  val gpui_f2_aon_machine: String get() = Tr.s(4904)
+  val gpui_f2_aon_machine_note: String get() = Tr.s(4905)
+  val gpui_f2_chosen: String get() = Tr.s(4906)
+  val gpui_f2_choose: String get() = Tr.s(4907)
+  val gpui_f2_coming: String get() = Tr.s(4908)
+  val gpui_f2_coming_note: String get() = Tr.s(4909)
+  val gpui_f2_project_body: String get() = Tr.s(4910)
+  val gpui_f2_first_message_note: String get() = Tr.s(4911)
+  val gpui_f2_what_agent: String get() = Tr.s(4912)
+  val gpui_f2_folder_note: String get() = Tr.s(4913)
+  val gpui_f2_pair_phone: String get() = Tr.s(4914)
+  val gpui_f2_pair_phone_note: String get() = Tr.s(4915)
+  val gpui_f2_pair_phone_shown: String get() = Tr.s(4916)
+  val gpui_f2_show_code: String get() = Tr.s(4917)
+  val gpui_f2_done_body: String get() = Tr.s(4918)
+  val gpui_f2_done_body_open: String get() = Tr.s(4919)
+  val gpui_f2_open_uber: String get() = Tr.s(4920)
+  val gpui_f2_setup_phone: String get() = Tr.s(4921)
+  val gpui_f2_setup_five: String get() = Tr.s(4922)
+  val gpui_f2_cloud: String get() = Tr.s(4923)
+  val gpui_f2_cloud_body: String get() = Tr.s(4924)
+  val gpui_f2_cloud_signin: String get() = Tr.s(4925)
+  val gpui_f2_cloud_signin_note: String get() = Tr.s(4926)
+  val gpui_f2_cloud_other: String get() = Tr.s(4927)
+  val gpui_f2_cloud_finish_note: String get() = Tr.s(4928)
+  val gpui_f2_cloud_open: String get() = Tr.s(4929)
+  val gpui_f2_cloud_failed: String get() = Tr.s(4930)
+  val gpui_f2_cloud_local: String get() = Tr.s(4931)
+  val gpui_f2_cloud_local_note: String get() = Tr.s(4932)
+  val gpui_f2_cloud_skip: String get() = Tr.s(4933)
+  val gpui_f2_cloud_account: String get() = Tr.s(4934)
+  fun gpui_f2_cloud_who_org(email: Any, org: Any): String = Tr.f(4935, arrayOf<Any>(email, org))
+  fun gpui_f2_cloud_who(email: Any): String = Tr.f(4936, arrayOf<Any>(email))
+  val gpui_f2_cloud_linked: String get() = Tr.s(4937)
+  val gpui_f2_cloud_linking: String get() = Tr.s(4938)
+  val gpui_f2_cloud_unlinked: String get() = Tr.s(4939)
+  val gpui_f2_cloud_notyet: String get() = Tr.s(4940)
+  val gpui_f2_cloud_phone: String get() = Tr.s(4941)
+  val gpui_f2_cloud_phone_note: String get() = Tr.s(4942)
+  val gpui_f2_cloud_vm: String get() = Tr.s(4943)
+  val gpui_f2_cloud_vm_note: String get() = Tr.s(4944)
+  fun gpui_swarm_row(n: Number, w: Number): String = Tr.f(4945, arrayOf<Any>(n, w))
+  fun gpui_swarm_held(why: Any): String = Tr.f(4946, arrayOf<Any>(why))
+  fun gpui_swarm_state_why(state: Any, why: Any): String = Tr.f(4947, arrayOf<Any>(state, why))
+  val gpui_swarm_new: String get() = Tr.s(4948)
+  val gpui_swarm_add_member: String get() = Tr.s(4949)
+  val gpui_swarm_start: String get() = Tr.s(4950)
+  val gpui_swarm_topic: String get() = Tr.s(4951)
+  val gpui_swarm_goal: String get() = Tr.s(4952)
+  val gpui_swarm_seed: String get() = Tr.s(4953)
+  val gpui_swarm_role: String get() = Tr.s(4954)
+  val gpui_swarm_needs_topic: String get() = Tr.s(4955)
+  val gpui_swarm_needs_members: String get() = Tr.s(4956)
+  val gpui_swarm_remove: String get() = Tr.s(4957)
+  val gpui_swarm_over: String get() = Tr.s(4958)
+  val gpui_swarm_none: String get() = Tr.s(4959)
+  val ios_swarm_new: String get() = Tr.s(4960)
+  fun ios_swarm_new_in(project: Any): String = Tr.f(4961, arrayOf<Any>(project))
+  fun ios_swarm_members(n: Number): String = Tr.f(4962, arrayOf<Any>(n))
+  val ios_swarm_state_paused: String get() = Tr.s(4963)
+  val ios_swarm_state_removed: String get() = Tr.s(4964)
+  val ios_swarm_tag_idea: String get() = Tr.s(4965)
+  val ios_swarm_tag_critique: String get() = Tr.s(4966)
+  val ios_swarm_tag_claim: String get() = Tr.s(4967)
+  val ios_swarm_tag_synthesis: String get() = Tr.s(4968)
+  val ios_swarm_reason_circular: String get() = Tr.s(4969)
+  val ios_swarm_reason_budget: String get() = Tr.s(4970)
+  val ios_swarm_reason_person: String get() = Tr.s(4971)
+  val ios_swarm_reason_chatter: String get() = Tr.s(4972)
+  fun ios_swarm_held(why: Any): String = Tr.f(4973, arrayOf<Any>(why))
+  val ios_swarm_topic: String get() = Tr.s(4974)
+  val ios_swarm_goal: String get() = Tr.s(4975)
+  val ios_swarm_seed: String get() = Tr.s(4976)
+  val ios_swarm_role: String get() = Tr.s(4977)
+  val ios_swarm_add: String get() = Tr.s(4978)
+  fun ios_swarm_remove_ask(name: Any): String = Tr.f(4979, arrayOf<Any>(name))
+  val ios_swarm_stop_ask: String get() = Tr.s(4980)
+  val ios_swarm_post: String get() = Tr.s(4981)
+  val ios_image_save: String get() = Tr.s(4982)
+  val ios_image_saved: String get() = Tr.s(4983)
+  val ios_image_denied: String get() = Tr.s(4984)
+  val ios_image_failed: String get() = Tr.s(4985)
+  val ios_image_incoming: String get() = Tr.s(4986)
+  val ios_image_loadfail: String get() = Tr.s(4987)
+  val ios_image_unavailable: String get() = Tr.s(4988)
+  val native_permission_photos_add: String get() = Tr.s(4989)
+  val native_permission_local_network: String get() = Tr.s(4990)
+  fun ios_buy_ask(project: Any): String = Tr.f(4991, arrayOf<Any>(project))
+  val ios_settings_accounts_usage: String get() = Tr.s(4992)
+  val ios_settings_machines_devices: String get() = Tr.s(4993)
+  val ios_settings_alerts_on: String get() = Tr.s(4994)
+  val ios_settings_alerts_off: String get() = Tr.s(4995)
+  fun ios_settings_accounts_n(n: Number): String = Tr.f(4996, arrayOf<Any>(n))
+  val hub_acct_this_hubs_sign_in: String get() = Tr.s(4997)
+  val hub_acct_no_usage_reading_yet: String get() = Tr.s(4998)
+  val hub_acct_this_hubs_claude_sign_in: String get() = Tr.s(4999)
+  val hub_acct_this_hubs_codex_sign_in: String get() = Tr.s(5000)
+  val hub_acct_claude_cli_login: String get() = Tr.s(5001)
+  val hub_acct_codex_cli_login: String get() = Tr.s(5002)
+  val hub_acct_fable_weekly: String get() = Tr.s(5003)
+  fun ios_acct_also(names: Any): String = Tr.f(5004, arrayOf<Any>(names))
+  val ios_clone_mode: String get() = Tr.s(5005)
+  val ios_clone_repo_hint: String get() = Tr.s(5006)
+  val ios_clone_signin: String get() = Tr.s(5007)
+  val ios_clone_change: String get() = Tr.s(5008)
+  val ios_clone_name: String get() = Tr.s(5009)
+  val ios_clone_thread: String get() = Tr.s(5010)
+  val ios_clone_go: String get() = Tr.s(5011)
+  fun ios_clone_into(dest: Any): String = Tr.f(5012, arrayOf<Any>(dest))
+  val ios_clone_same: String get() = Tr.s(5013)
+  fun ios_clone_title(repo: Any): String = Tr.f(5014, arrayOf<Any>(repo))
+  fun ios_clone_cloned(repo: Any): String = Tr.f(5015, arrayOf<Any>(repo))
+  val ios_clone_cancelled: String get() = Tr.s(5016)
+  fun ios_clone_code(url: Any): String = Tr.f(5017, arrayOf<Any>(url))
+  val ios_clone_signin_starting: String get() = Tr.s(5018)
+  val ios_clone_signin_done: String get() = Tr.s(5019)
+  val ios_clone_signin_open: String get() = Tr.s(5020)
+  val ios_clone_loading: String get() = Tr.s(5021)
+  val mobile_tab_inbox: String get() = Tr.s(5022)
+  val mobile_tab_focus: String get() = Tr.s(5023)
+  val mobile_tab_projects: String get() = Tr.s(5024)
+  val mobile_tab_crew: String get() = Tr.s(5025)
+  val mobile_tab_bench: String get() = Tr.s(5026)
+  val mobile_inbox_clear: String get() = Tr.s(5027)
+  val mobile_inbox_clear_note: String get() = Tr.s(5028)
+  val mobile_inbox_talk_bub: String get() = Tr.s(5029)
+  val mobile_inbox_jump_in: String get() = Tr.s(5030)
+  val mobile_inbox_open_bench: String get() = Tr.s(5031)
+  val mobile_inbox_open_projects: String get() = Tr.s(5032)
+  val sidebar_tab_focus: String get() = Tr.s(5033)
+  val sidebar_tab_projects: String get() = Tr.s(5034)
+  val sidebar_tab_crew: String get() = Tr.s(5035)
+  val sidebar_idle: String get() = Tr.s(5036)
+  val sidebar_crew_bots: String get() = Tr.s(5037)
+  val sidebar_crew_rooms: String get() = Tr.s(5038)
+  val sidebar_crew_asks: String get() = Tr.s(5039)
+  val sidebar_crew_working: String get() = Tr.s(5040)
+  val sidebar_crew_dock_expand: String get() = Tr.s(5041)
+  val sidebar_crew_dock_collapse: String get() = Tr.s(5042)
+  val sidebar_focus_clear: String get() = Tr.s(5043)
+  val sidebar_needs: String get() = Tr.s(5044)
+  val sidebar_running_lower: String get() = Tr.s(5045)
+  val mobile_badge_pcb: String get() = Tr.s(5046)
+  val mobile_pill_waiting: String get() = Tr.s(5047)
+  fun mobile_snooze_wakes(time: Any): String = Tr.f(5048, arrayOf<Any>(time))
+  val mobile_bench_all: String get() = Tr.s(5049)
+  val mobile_snooze_for: String get() = Tr.s(5050)
+  val mobile_conn_reconnecting: String get() = Tr.s(5051)
+  val ios_enterprise_alerts: String get() = Tr.s(5052)
+  val ios_enterprise_url_https: String get() = Tr.s(5053)
+  val ios_enterprise_token_enter: String get() = Tr.s(5054)
+  val ios_enterprise_url_invalid: String get() = Tr.s(5055)
+  val ios_enterprise_token_unsaved: String get() = Tr.s(5056)
+  val ios_enterprise_token_refused: String get() = Tr.s(5057)
+  val ios_enterprise_too_many: String get() = Tr.s(5058)
+  val ios_enterprise_server_answered: String get() = Tr.s(5059)
+  val ios_enterprise_registered: String get() = Tr.s(5060)
+  val ios_enterprise_registered_muted: String get() = Tr.s(5061)
+  val ios_enterprise_expired: String get() = Tr.s(5062)
+  val mobile_crew_empty: String get() = Tr.s(5063)
+  val ios_offline_empty: String get() = Tr.s(5064)
+  val ios_pair_field: String get() = Tr.s(5065)
+  val ios_accounts_usage_unavailable: String get() = Tr.s(5066)
+  val ios_picker_title: String get() = Tr.s(5067)
+  val ios_thread_agent_stopped: String get() = Tr.s(5068)
+  val ios_effort_xhigh: String get() = Tr.s(5069)
+  val mobile_enterprise_title: String get() = Tr.s(5070)
+  val mobile_enterprise_blurb: String get() = Tr.s(5071)
+  val mobile_enterprise_signin: String get() = Tr.s(5072)
+  val mobile_enterprise_server: String get() = Tr.s(5073)
+  val mobile_enterprise_org: String get() = Tr.s(5074)
+  val mobile_enterprise_org_hint: String get() = Tr.s(5075)
+  val mobile_enterprise_sso: String get() = Tr.s(5076)
+  val mobile_enterprise_google: String get() = Tr.s(5077)
+  val mobile_enterprise_github: String get() = Tr.s(5078)
+  val mobile_enterprise_token_use: String get() = Tr.s(5079)
+  val mobile_enterprise_token_hide: String get() = Tr.s(5080)
+  val mobile_enterprise_token_signin: String get() = Tr.s(5081)
+  val mobile_enterprise_signout: String get() = Tr.s(5082)
+  val mobile_enterprise_signing: String get() = Tr.s(5083)
+  val mobile_enterprise_cancelled: String get() = Tr.s(5084)
+  val mobile_enterprise_failed: String get() = Tr.s(5085)
+  val mobile_enterprise_org_unknown: String get() = Tr.s(5086)
+  val mobile_enterprise_expired: String get() = Tr.s(5087)
+  val mobile_enterprise_hubs: String get() = Tr.s(5088)
+  val mobile_enterprise_hubs_none: String get() = Tr.s(5089)
+  val mobile_enterprise_hub_online: String get() = Tr.s(5090)
+  val mobile_enterprise_hub_starting: String get() = Tr.s(5091)
+  val mobile_enterprise_hub_stopping: String get() = Tr.s(5092)
+  val mobile_enterprise_hub_stopped: String get() = Tr.s(5093)
+  val mobile_enterprise_hub_wake: String get() = Tr.s(5094)
+  val mobile_enterprise_hub_connect: String get() = Tr.s(5095)
+  val mobile_enterprise_hub_inuse: String get() = Tr.s(5096)
+  val mobile_enterprise_refresh: String get() = Tr.s(5097)
+  val mobile_enterprise_err_unreachable: String get() = Tr.s(5098)
+  val mobile_enterprise_err_wake: String get() = Tr.s(5099)
+  val mobile_enterprise_err_notyours: String get() = Tr.s(5100)
+  val mobile_enterprise_push_note: String get() = Tr.s(5101)
+  val mobile_enterprise_cloud: String get() = Tr.s(5102)
+  val sidebar_sections_needs: String get() = Tr.s(5103)
+  val sidebar_sections_pinned: String get() = Tr.s(5104)
+  val sidebar_sections_active: String get() = Tr.s(5105)
+  val sidebar_sections_quiet: String get() = Tr.s(5106)
+  val sidebar_sections_quiet_hint: String get() = Tr.s(5107)
+  val sidebar_sections_running_word: String get() = Tr.s(5108)
+  val sidebar_sections_recent: String get() = Tr.s(5109)
+  val sidebar_sections_limit: String get() = Tr.s(5110)
+  val sidebar_sections_cut: String get() = Tr.s(5111)
+  val sidebar_sections_monitoring: String get() = Tr.s(5112)
+  val sidebar_sections_stopped: String get() = Tr.s(5113)
+  val sidebar_sections_done: String get() = Tr.s(5114)
+  val sidebar_sections_failed: String get() = Tr.s(5115)
+  val sidebar_sections_rename: String get() = Tr.s(5116)
+  val sidebar_sections_pin: String get() = Tr.s(5117)
+  val sidebar_sections_unpin: String get() = Tr.s(5118)
+  val sidebar_sections_quiet_make: String get() = Tr.s(5119)
+  val sidebar_sections_quiet_back: String get() = Tr.s(5120)
+  val sidebar_sections_quiet_hint2: String get() = Tr.s(5121)
+  fun gpui_sections_move_to(group: Any): String = Tr.f(5122, arrayOf<Any>(group))
+  val sidebar_sections_move: String get() = Tr.s(5123)
+  val sidebar_sections_new_group: String get() = Tr.s(5124)
+  val sidebar_sections_new_group_title: String get() = Tr.s(5125)
+  fun sidebar_sections_remove_ask(project: Any): String = Tr.f(5126, arrayOf<Any>(project))
+  val sidebar_life_waiting: String get() = Tr.s(5127)
+  val sidebar_life_background: String get() = Tr.s(5128)
+  val sidebar_life_limit: String get() = Tr.s(5129)
+  val sidebar_life_new: String get() = Tr.s(5130)
+  val sidebar_life_wait_on: String get() = Tr.s(5131)
+  val sidebar_life_fab: String get() = Tr.s(5132)
+  val sidebar_life_parts: String get() = Tr.s(5133)
+  val sidebar_life_print: String get() = Tr.s(5134)
+  val sidebar_life_review: String get() = Tr.s(5135)
+  val sidebar_life_bench: String get() = Tr.s(5136)
+  val sidebar_life_other: String get() = Tr.s(5137)
+  val sidebar_life_resume: String get() = Tr.s(5138)
+  val sidebar_life_more: String get() = Tr.s(5139)
+  val sidebar_life_more_days3: String get() = Tr.s(5140)
+  val sidebar_life_more_week1: String get() = Tr.s(5141)
+  val sidebar_life_more_week2: String get() = Tr.s(5142)
+  val sidebar_life_plus3: String get() = Tr.s(5143)
+  fun sidebar_life_in_d(n: Number): String = Tr.f(5144, arrayOf<Any>(n))
+  fun sidebar_life_in_w(n: Number): String = Tr.f(5145, arrayOf<Any>(n))
+  fun sidebar_life_in_mo(n: Number): String = Tr.f(5146, arrayOf<Any>(n))
+  val sidebar_life_results: String get() = Tr.s(5147)
+  fun sidebar_life_more_n(n: Number): String = Tr.f(5148, arrayOf<Any>(n))
+  fun sidebar_life_undo_n(n: Number): String = Tr.f(5149, arrayOf<Any>(n))
+  val sidebar_life_undo_hint: String get() = Tr.s(5150)
+  val sidebar_life_project: String get() = Tr.s(5151)
+  fun sidebar_life_idle_n(n: Number): String = Tr.f(5152, arrayOf<Any>(n))
+  val sidebar_life_quiet_sum: String get() = Tr.s(5153)
+  val sidebar_life_kind_other: String get() = Tr.s(5154)
+  fun sidebar_life_in_h(n: Number): String = Tr.f(5155, arrayOf<Any>(n))
+  fun sidebar_life_in_m(n: Number): String = Tr.f(5156, arrayOf<Any>(n))
+  val sidebar_life_ask_fab: String get() = Tr.s(5157)
+  val sidebar_life_ask_parts: String get() = Tr.s(5158)
+  val sidebar_life_ask_print: String get() = Tr.s(5159)
+  val sidebar_life_ask_review: String get() = Tr.s(5160)
+  val sidebar_life_ask_test: String get() = Tr.s(5161)
+  val sidebar_life_ask_other: String get() = Tr.s(5162)
+  val sidebar_life_today: String get() = Tr.s(5163)
+  val sidebar_life_due: String get() = Tr.s(5164)
+  fun sidebar_life_due_n(n: Number): String = Tr.f(5165, arrayOf<Any>(n))
+  fun sidebar_life_unread_n(n: Number): String = Tr.f(5166, arrayOf<Any>(n))
+  fun sidebar_life_settle_n(n: Number): String = Tr.f(5167, arrayOf<Any>(n))
+  val sidebar_life_settle_hint: String get() = Tr.s(5168)
+  fun gpui_sections_running(n: Number): String = Tr.f(5169, arrayOf<Any>(n))
+  fun gpui_sections_done(n: Number): String = Tr.f(5170, arrayOf<Any>(n))
+  fun gpui_sections_rest(n: Number): String = Tr.f(5171, arrayOf<Any>(n))
+  val gpui_sections_folder_new: String get() = Tr.s(5172)
+  val gpui_sections_folder_new_menu: String get() = Tr.s(5173)
+  val gpui_sections_folder_rename: String get() = Tr.s(5174)
+  val gpui_sections_folder_delete: String get() = Tr.s(5175)
+  val gpui_sections_folder_delete_tip: String get() = Tr.s(5176)
+  val gpui_sections_folder_move_to: String get() = Tr.s(5177)
+  val gpui_sections_folder_remove_from: String get() = Tr.s(5178)
+  fun gpui_projects_mech(n: Any): String = Tr.f(5179, arrayOf<Any>(n))
+  val gpui_open_folder: String get() = Tr.s(5180)
+  val gpui_picker_none: String get() = Tr.s(5181)
+  val gpui_picker_key_select: String get() = Tr.s(5182)
+  val gpui_picker_key_into: String get() = Tr.s(5183)
+  val gpui_picker_key_complete: String get() = Tr.s(5184)
+  val gpui_picker_key_open: String get() = Tr.s(5185)
+  val gpui_picker_added: String get() = Tr.s(5186)
+  fun gpui_picker_more_typed(n: Any): String = Tr.f(5187, arrayOf<Any>(n))
+  val gpui_clone_tab: String get() = Tr.s(5188)
+  val gpui_clone_change: String get() = Tr.s(5189)
+  val gpui_clone_thread: String get() = Tr.s(5190)
+  val gpui_clone_retry: String get() = Tr.s(5191)
+  val gpui_clone_signin: String get() = Tr.s(5192)
+  val gpui_clone_back: String get() = Tr.s(5193)
+  val gpui_clone_open_thread: String get() = Tr.s(5194)
+  val gpui_clone_open_project: String get() = Tr.s(5195)
+  val gpui_clone_private: String get() = Tr.s(5196)
+  val gpui_clone_loading: String get() = Tr.s(5197)
+  val gpui_clone_signin_list: String get() = Tr.s(5198)
+  val gpui_clone_signin_code: String get() = Tr.s(5199)
+  val gpui_clone_signin_asking: String get() = Tr.s(5200)
+  val gpui_clone_signin_done: String get() = Tr.s(5201)
+  val gpui_clone_cancel: String get() = Tr.s(5202)
+  val gpui_picker_key_pick: String get() = Tr.s(5203)
+  val gpui_clone_phase_connecting: String get() = Tr.s(5204)
+  val gpui_clone_phase_receiving: String get() = Tr.s(5205)
+  val gpui_clone_phase_resolving: String get() = Tr.s(5206)
+  val gpui_clone_phase_updating: String get() = Tr.s(5207)
+  val gpui_clone_phase_counting: String get() = Tr.s(5208)
+  val gpui_clone_phase_compressing: String get() = Tr.s(5209)
+  val gpui_clone_phase_lfs: String get() = Tr.s(5210)
+  val gpui_clone_phase_adding: String get() = Tr.s(5211)
+  val gpui_clone_phase_starting: String get() = Tr.s(5212)
+  val gpui_assembly: String get() = Tr.s(5213)
+  val gpui_mech: String get() = Tr.s(5214)
+  val gpui_readme: String get() = Tr.s(5215)
+  val gpui_board: String get() = Tr.s(5216)
+  val gpui_schematic: String get() = Tr.s(5217)
+  val gpui_view_three_d: String get() = Tr.s(5218)
+  val gpui_files: String get() = Tr.s(5219)
+  val gpui_usage_bot: String get() = Tr.s(5220)
+  val gpui_usage_tokens: String get() = Tr.s(5221)
+  val gpui_usage_accounts_tip: String get() = Tr.s(5222)
+  val gpui_usage_feeds: String get() = Tr.s(5223)
+  val gpui_usage_lanes: String get() = Tr.s(5224)
+  val gpui_usage_turn_live: String get() = Tr.s(5225)
+  val gpui_usage_chat: String get() = Tr.s(5226)
+  val gpui_usage_today: String get() = Tr.s(5227)
+  val gpui_usage_prefs: String get() = Tr.s(5228)
+  val gpui_usage_handover: String get() = Tr.s(5229)
+  val gpui_usage_none_waiting: String get() = Tr.s(5230)
+  val gpui_usage_session: String get() = Tr.s(5231)
+  val gpui_usage_last_handover: String get() = Tr.s(5232)
+  val gpui_usage_triage: String get() = Tr.s(5233)
+  val gpui_usage_office: String get() = Tr.s(5234)
+  val gpui_usage_sheet_title: String get() = Tr.s(5235)
+  val gpui_usage_models_roles: String get() = Tr.s(5236)
+  val gpui_usage_tokens_cost: String get() = Tr.s(5237)
+  val gpui_usage_empty: String get() = Tr.s(5238)
+  val gpui_usage_loading: String get() = Tr.s(5239)
+  val gpui_usage_main_chat: String get() = Tr.s(5240)
+  val gpui_usage_main_thread: String get() = Tr.s(5241)
+  val gpui_usage_office_lower: String get() = Tr.s(5242)
+  val gpui_usage_compact: String get() = Tr.s(5243)
+  val gpui_usage_compact_tip: String get() = Tr.s(5244)
+  val gpui_usage_switch: String get() = Tr.s(5245)
+  val gpui_usage_switch_tip: String get() = Tr.s(5246)
+  val gpui_usage_defaultmodel: String get() = Tr.s(5247)
+  fun gpui_usage_notby(provider: Any): String = Tr.f(5248, arrayOf<Any>(provider))
+  val gpui_usage_tokensheld: String get() = Tr.s(5249)
+  fun gpui_usage_tokensheld_tip(used: Any, provider: Any): String = Tr.f(5250, arrayOf<Any>(used, provider))
+  val gpui_usage_note: String get() = Tr.s(5251)
+  val gpui_usage_lanes_note: String get() = Tr.s(5252)
+  val gpui_usage_lanes_routines: String get() = Tr.s(5253)
+  val gpui_usage_turns_many: String get() = Tr.s(5254)
+  val gpui_usage_turns_full: String get() = Tr.s(5255)
+  val gpui_usage_turns_one: String get() = Tr.s(5256)
+  fun gpui_usage_turns_n(n: Any): String = Tr.f(5257, arrayOf<Any>(n))
+  fun gpui_usage_left(n: Any): String = Tr.f(5258, arrayOf<Any>(n))
+  fun gpui_usage_of(a: Any, b: Any): String = Tr.f(5259, arrayOf<Any>(a, b))
+  fun gpui_usage_context(n: Any): String = Tr.f(5260, arrayOf<Any>(n))
+  val gpui_usage_noread: String get() = Tr.s(5261)
+  val gpui_usage_byagent: String get() = Tr.s(5262)
+  fun gpui_usage_nocost(model: Any): String = Tr.f(5263, arrayOf<Any>(model))
+  fun gpui_usage_cost_unpriced(cost: Any): String = Tr.f(5264, arrayOf<Any>(cost))
+  val gpui_usage_project_tip: String get() = Tr.s(5265)
+  val gpui_usage_project_note: String get() = Tr.s(5266)
+  val gpui_usage_model_unrecorded: String get() = Tr.s(5267)
+  fun gpui_shell_selected(n: Any): String = Tr.f(5268, arrayOf<Any>(n))
+  val gpui_shell_w_neon: String get() = Tr.s(5269)
+  fun gpui_theme_saved(file: Any): String = Tr.f(5270, arrayOf<Any>(file))
+  val gpui_shell_w_themes: String get() = Tr.s(5271)
+  val gpui_shell_w_shape: String get() = Tr.s(5272)
+  val gpui_shell_w_contrast: String get() = Tr.s(5273)
+  val gpui_shell_w_brightness: String get() = Tr.s(5274)
+  val gpui_shell_w_depth: String get() = Tr.s(5275)
+  val gpui_shell_w_corners: String get() = Tr.s(5276)
+  val gpui_shell_w_spacing: String get() = Tr.s(5277)
+  val gpui_shell_w_row_height: String get() = Tr.s(5278)
+  val gpui_shell_w_lit_edges: String get() = Tr.s(5279)
+  val gpui_shell_w_raised: String get() = Tr.s(5280)
+  val gpui_shell_w_underlined: String get() = Tr.s(5281)
+  val gpui_shell_w_text_font: String get() = Tr.s(5282)
+  val gpui_shell_w_headings: String get() = Tr.s(5283)
+  val gpui_shell_w_as_the_text: String get() = Tr.s(5284)
+  val gpui_shell_w_mono: String get() = Tr.s(5285)
+  val gpui_shell_w_board_colours: String get() = Tr.s(5286)
+  val gpui_shell_w_vivid: String get() = Tr.s(5287)
+  val gpui_shell_w_colours: String get() = Tr.s(5288)
+  val gpui_shell_w_accent: String get() = Tr.s(5289)
+  val gpui_shell_w_panels: String get() = Tr.s(5290)
+  val gpui_shell_w_lines: String get() = Tr.s(5291)
+  val gpui_shell_w_dividers: String get() = Tr.s(5292)
+  val gpui_shell_w_quiet_text: String get() = Tr.s(5293)
+  val gpui_shell_w_faint_text: String get() = Tr.s(5294)
+  val gpui_shell_w_text_on_accent: String get() = Tr.s(5295)
+  val gpui_shell_w_good: String get() = Tr.s(5296)
+  val gpui_shell_w_error: String get() = Tr.s(5297)
+  val gpui_shell_w_hue: String get() = Tr.s(5298)
+  val gpui_shell_w_saturation: String get() = Tr.s(5299)
+  val gpui_shell_w_lightness: String get() = Tr.s(5300)
+  val gpui_shell_w_undo_changes: String get() = Tr.s(5301)
+  val gpui_shell_w_save_as_new: String get() = Tr.s(5302)
+  val gpui_shell_w_theme_files: String get() = Tr.s(5303)
+  val gpui_shell_w_my_theme: String get() = Tr.s(5304)
+  val gpui_shell_w_workbench: String get() = Tr.s(5305)
+  val gpui_shell_w_orange: String get() = Tr.s(5306)
+  val gpui_shell_w_amber: String get() = Tr.s(5307)
+  val gpui_shell_w_pink: String get() = Tr.s(5308)
+  val gpui_shell_w_cyan: String get() = Tr.s(5309)
+  val gpui_shell_w_layout_agent_like_classic: String get() = Tr.s(5310)
+  val gpui_shell_w_panels_at_the_left: String get() = Tr.s(5311)
+  val gpui_shell_w_panels_at_the_right: String get() = Tr.s(5312)
+  val gpui_shell_w_board_only: String get() = Tr.s(5313)
+  val gpui_shell_w_layout_workbench: String get() = Tr.s(5314)
+  val gpui_shell_w_layout_agent_first: String get() = Tr.s(5315)
+  val gpui_shell_w_layout_checks_beside_the_board: String get() = Tr.s(5316)
+  val gpui_shell_w_layout_board_only: String get() = Tr.s(5317)
+  val gpui_shell_w_close_it_is_in_the_window_menu: String get() = Tr.s(5318)
+  val gpui_shell_w_unfold: String get() = Tr.s(5319)
+  val gpui_shell_w_fold_to_its_tabs: String get() = Tr.s(5320)
+  val gpui_shell_w_back_among_the_other_panels: String get() = Tr.s(5321)
+  val gpui_shell_w_fill_the_window: String get() = Tr.s(5322)
+  val gpui_shell_w_kicad_has_this_design_open_in_another: String get() = Tr.s(5323)
+  val gpui_shell_w_save_all: String get() = Tr.s(5324)
+  val gpui_shell_w_board_setup_open: String get() = Tr.s(5325)
+  val gpui_shell_w_schematic_setup_open: String get() = Tr.s(5326)
+  val gpui_shell_w_page_and_title_open: String get() = Tr.s(5327)
+  val gpui_shell_w_import_netlist_open: String get() = Tr.s(5328)
+  val gpui_shell_w_export_step_open: String get() = Tr.s(5329)
+  val gpui_shell_w_fabrication_outputs_open: String get() = Tr.s(5330)
+  val gpui_shell_w_plot_open: String get() = Tr.s(5331)
+  val gpui_shell_w_print_open: String get() = Tr.s(5332)
+  val gpui_shell_w_find_open: String get() = Tr.s(5333)
+  val gpui_shell_w_find_and_replace_open: String get() = Tr.s(5334)
+  val gpui_shell_w_tracks_and_vias_open: String get() = Tr.s(5335)
+  val gpui_shell_w_text_and_graphics_open: String get() = Tr.s(5336)
+  val gpui_shell_w_symbol_fields_open: String get() = Tr.s(5337)
+  val gpui_shell_w_fit_to_window: String get() = Tr.s(5338)
+  val gpui_shell_w_fit_the_board: String get() = Tr.s(5339)
+  val gpui_shell_w_fit_the_selection: String get() = Tr.s(5340)
+  val gpui_shell_w_grid: String get() = Tr.s(5341)
+  val gpui_shell_w_millimetres_or_inches: String get() = Tr.s(5342)
+  val gpui_shell_w_flip_the_board_view: String get() = Tr.s(5343)
+  val gpui_shell_w_ratsnest: String get() = Tr.s(5344)
+  val gpui_shell_w_zone_fills: String get() = Tr.s(5345)
+  val gpui_shell_w_tracks_as_outlines: String get() = Tr.s(5346)
+  val gpui_shell_w_vias_as_outlines: String get() = Tr.s(5347)
+  val gpui_shell_w_hidden_pins: String get() = Tr.s(5348)
+  val gpui_shell_w_left_panel: String get() = Tr.s(5349)
+  val gpui_shell_w_right_panel: String get() = Tr.s(5350)
+  val gpui_shell_w_canvas_only: String get() = Tr.s(5351)
+  val gpui_shell_w_footprint_open: String get() = Tr.s(5352)
+  val gpui_shell_w_via: String get() = Tr.s(5353)
+  val gpui_shell_w_zone: String get() = Tr.s(5354)
+  val gpui_shell_w_keep_out_area: String get() = Tr.s(5355)
+  val gpui_shell_w_line: String get() = Tr.s(5356)
+  val gpui_shell_w_arc: String get() = Tr.s(5357)
+  val gpui_shell_w_rectangle: String get() = Tr.s(5358)
+  val gpui_shell_w_circle: String get() = Tr.s(5359)
+  val gpui_shell_w_text: String get() = Tr.s(5360)
+  val gpui_shell_w_dimension: String get() = Tr.s(5361)
+  val gpui_shell_w_origin_for_drill_and_place_files: String get() = Tr.s(5362)
+  val gpui_shell_w_symbol_open: String get() = Tr.s(5363)
+  val gpui_shell_w_power_symbol_open: String get() = Tr.s(5364)
+  val gpui_shell_w_bus: String get() = Tr.s(5365)
+  val gpui_shell_w_junction: String get() = Tr.s(5366)
+  val gpui_shell_w_no_connection: String get() = Tr.s(5367)
+  val gpui_shell_w_global_label: String get() = Tr.s(5368)
+  val gpui_shell_w_hierarchical_label: String get() = Tr.s(5369)
+  val gpui_shell_w_track: String get() = Tr.s(5370)
+  val gpui_shell_w_differential_pair: String get() = Tr.s(5371)
+  val gpui_shell_w_tune_length: String get() = Tr.s(5372)
+  val gpui_shell_w_tune_pair_length: String get() = Tr.s(5373)
+  val gpui_shell_w_tune_pair_skew: String get() = Tr.s(5374)
+  val gpui_shell_w_route_the_selection: String get() = Tr.s(5375)
+  val gpui_shell_w_unroute_the_selection: String get() = Tr.s(5376)
+  val gpui_shell_w_select_the_whole_track: String get() = Tr.s(5377)
+  val gpui_shell_w_refill_all_zones: String get() = Tr.s(5378)
+  val gpui_shell_w_unfill_all_zones: String get() = Tr.s(5379)
+  val gpui_shell_w_clean_up_tracks_and_vias_open: String get() = Tr.s(5380)
+  val gpui_shell_w_router_settings_open: String get() = Tr.s(5381)
+  val gpui_shell_w_run_the_checks: String get() = Tr.s(5382)
+  val gpui_shell_w_next_marker: String get() = Tr.s(5383)
+  val gpui_shell_w_previous_marker: String get() = Tr.s(5384)
+  val gpui_shell_w_design_rules_check_window_open: String get() = Tr.s(5385)
+  val gpui_shell_w_electrical_rules_check_window_open: String get() = Tr.s(5386)
+  val gpui_shell_w_clearance_between_two_items: String get() = Tr.s(5387)
+  val gpui_shell_w_board_statistics_open: String get() = Tr.s(5388)
+  val gpui_shell_w_measure: String get() = Tr.s(5389)
+  val gpui_shell_w_net_inspector: String get() = Tr.s(5390)
+  val gpui_shell_w_datasheet_of_the_selection: String get() = Tr.s(5391)
+  val gpui_shell_w_ask_about_the_selection: String get() = Tr.s(5392)
+  val gpui_shell_w_the_thread: String get() = Tr.s(5393)
+  val gpui_shell_w_projects_and_threads: String get() = Tr.s(5394)
+  val gpui_shell_w_jump_or_run_a_command_open: String get() = Tr.s(5395)
+  val gpui_shell_w_update_the_board_from_the_schematic_open: String get() = Tr.s(5396)
+  val gpui_shell_w_update_the_schematic_from_the_board_open: String get() = Tr.s(5397)
+  val gpui_shell_w_annotate_open: String get() = Tr.s(5398)
+  val gpui_shell_w_assign_footprints_open: String get() = Tr.s(5399)
+  val gpui_shell_w_symbol_editor: String get() = Tr.s(5400)
+  val gpui_shell_w_footprint_editor: String get() = Tr.s(5401)
+  val gpui_shell_w_symbol_libraries_open: String get() = Tr.s(5402)
+  val gpui_shell_w_footprint_libraries_open: String get() = Tr.s(5403)
+  val gpui_shell_w_kicad_preferences_open: String get() = Tr.s(5404)
+  val gpui_shell_w_backplane_settings_open: String get() = Tr.s(5405)
+  val gpui_shell_w_kicad_in_its_own_window: String get() = Tr.s(5406)
+  val gpui_shell_w_classic_interface: String get() = Tr.s(5407)
+  val gpui_shell_w_from_the_top: String get() = Tr.s(5408)
+  val gpui_shell_w_from_the_bottom: String get() = Tr.s(5409)
+  val gpui_shell_w_from_the_front: String get() = Tr.s(5410)
+  val gpui_shell_w_from_the_back: String get() = Tr.s(5411)
+  val gpui_shell_w_from_the_left: String get() = Tr.s(5412)
+  val gpui_shell_w_from_the_right: String get() = Tr.s(5413)
+  val gpui_shell_w_orthographic: String get() = Tr.s(5414)
+  val gpui_shell_w_raytracing: String get() = Tr.s(5415)
+  val gpui_shell_w_place: String get() = Tr.s(5416)
+  val gpui_shell_w_route: String get() = Tr.s(5417)
+  val gpui_shell_w_tools: String get() = Tr.s(5418)
+  val gpui_shell_w_help: String get() = Tr.s(5419)
+  val gpui_shell_w_kicad_hotkeys_open: String get() = Tr.s(5420)
+  val gpui_shell_w_backplane_shortcuts: String get() = Tr.s(5421)
+  val gpui_shell_w_route_a_track: String get() = Tr.s(5422)
+  val gpui_shell_w_route_a_differential_pair: String get() = Tr.s(5423)
+  val gpui_shell_w_symbol: String get() = Tr.s(5424)
+  val gpui_shell_w_power_symbol: String get() = Tr.s(5425)
+  val gpui_shell_w_chips: String get() = Tr.s(5426)
+  val gpui_shell_w_connectors: String get() = Tr.s(5427)
+  val gpui_shell_w_capacitors: String get() = Tr.s(5428)
+  val gpui_shell_w_resistors: String get() = Tr.s(5429)
+  val gpui_shell_w_inductors: String get() = Tr.s(5430)
+  val gpui_shell_w_diodes: String get() = Tr.s(5431)
+  val gpui_shell_w_transistors: String get() = Tr.s(5432)
+  val gpui_shell_w_crystals: String get() = Tr.s(5433)
+  val gpui_shell_w_switches: String get() = Tr.s(5434)
+  val gpui_shell_w_test_points: String get() = Tr.s(5435)
+  val gpui_shell_w_mechanical: String get() = Tr.s(5436)
+  val gpui_shell_w_copper: String get() = Tr.s(5437)
+  val gpui_shell_w_technical: String get() = Tr.s(5438)
+  val gpui_shell_w_not_saved: String get() = Tr.s(5439)
+  val gpui_shell_w_update_from_schematic: String get() = Tr.s(5440)
+  val gpui_shell_w_bring_the_schematics_changes_onto_the_board: String get() = Tr.s(5441)
+  val gpui_shell_w_refill_zones: String get() = Tr.s(5442)
+  val gpui_shell_w_annotate: String get() = Tr.s(5443)
+  val gpui_shell_w_number_the_parts_that_have_no_number: String get() = Tr.s(5444)
+  val gpui_shell_w_fields: String get() = Tr.s(5445)
+  val gpui_shell_w_every_symbols_fields_in_one_table: String get() = Tr.s(5446)
+  val gpui_shell_w_run_the_designs_rule_checks: String get() = Tr.s(5447)
+  val gpui_shell_w_kicad_is_working_open: String get() = Tr.s(5448)
+  val gpui_shell_w_what_a_board_house_needs_and_what: String get() = Tr.s(5449)
+  val gpui_shell_w_outline: String get() = Tr.s(5450)
+  val gpui_shell_w_hide_this_panel: String get() = Tr.s(5451)
+  val gpui_shell_w_reading_the_board_open: String get() = Tr.s(5452)
+  val gpui_shell_w_show_or_hide_this_layer_alt_only: String get() = Tr.s(5453)
+  val gpui_shell_w_inactive_layers: String get() = Tr.s(5454)
+  val gpui_shell_w_find_a_part_or_net: String get() = Tr.s(5455)
+  val gpui_shell_w_nets: String get() = Tr.s(5456)
+  val gpui_shell_w_inspector: String get() = Tr.s(5457)
+  val gpui_shell_w_side: String get() = Tr.s(5458)
+  val gpui_shell_w_zones: String get() = Tr.s(5459)
+  val gpui_shell_w_click_a_part_track_or_zone_to: String get() = Tr.s(5460)
+  val gpui_shell_w_selected: String get() = Tr.s(5461)
+  val gpui_shell_w_pad: String get() = Tr.s(5462)
+  val gpui_shell_w_position: String get() = Tr.s(5463)
+  val gpui_shell_w_rotation: String get() = Tr.s(5464)
+  val gpui_shell_w_length: String get() = Tr.s(5465)
+  val gpui_shell_w_size: String get() = Tr.s(5466)
+  val gpui_shell_w_drill: String get() = Tr.s(5467)
+  val gpui_shell_w_clearance: String get() = Tr.s(5468)
+  val gpui_shell_w_value: String get() = Tr.s(5469)
+  val gpui_shell_w_footprint: String get() = Tr.s(5470)
+  val gpui_shell_w_fitted: String get() = Tr.s(5471)
+  val gpui_shell_w_yes: String get() = Tr.s(5472)
+  val gpui_shell_w_pins_and_nets: String get() = Tr.s(5473)
+  val gpui_shell_w_ask_the_agent_about_the_selection: String get() = Tr.s(5474)
+  val gpui_shell_w_tracks: String get() = Tr.s(5475)
+  val gpui_shell_w_other_items: String get() = Tr.s(5476)
+  val gpui_shell_w_rotate: String get() = Tr.s(5477)
+  val gpui_shell_w_flip_to_the_other_side: String get() = Tr.s(5478)
+  val gpui_shell_w_lock_or_unlock: String get() = Tr.s(5479)
+  val gpui_shell_w_properties_open: String get() = Tr.s(5480)
+  val gpui_shell_w_kicads_own_window_for_it: String get() = Tr.s(5481)
+  val gpui_shell_w_show_the_left_panel: String get() = Tr.s(5482)
+  val gpui_shell_w_the_layer_drawn_on_press_for_the: String get() = Tr.s(5483)
+  val gpui_shell_w_draw_the_copper_zones_filled_or_as: String get() = Tr.s(5484)
+  val gpui_shell_w_flip_view: String get() = Tr.s(5485)
+  val gpui_shell_w_see_the_board_from_the_back: String get() = Tr.s(5486)
+  val gpui_shell_w_show_the_right_panel: String get() = Tr.s(5487)
+  val gpui_shell_w_flip: String get() = Tr.s(5488)
+  val gpui_shell_w_properties: String get() = Tr.s(5489)
+  val gpui_shell_w_editor_interface: String get() = Tr.s(5490)
+  val gpui_shell_w_classic: String get() = Tr.s(5491)
+  val gpui_shell_w_studio_puts_kicads_canvas_inside_backplanes_own: String get() = Tr.s(5492)
+  fun gpui_mgmt_bom_summary(parts: Number, lines: Number): String = Tr.f(5493, arrayOf<Any>(parts, lines))
+  fun gpui_mgmt_bom_more(n: Number): String = Tr.f(5494, arrayOf<Any>(n))
+  val gpui_mgmt_dock_right: String get() = Tr.s(5495)
+  val gpui_mgmt_dock_bottom: String get() = Tr.s(5496)
+  val gpui_mgmt_close: String get() = Tr.s(5497)
+  val gpui_proposal_title: String get() = Tr.s(5498)
+  val gpui_proposal_title_many: String get() = Tr.s(5499)
+  fun gpui_proposal_from(who: Any): String = Tr.f(5500, arrayOf<Any>(who))
+  val gpui_proposal_accept: String get() = Tr.s(5501)
+  val gpui_proposal_accept_all: String get() = Tr.s(5502)
+  fun gpui_proposal_accept_n(n: Any): String = Tr.f(5503, arrayOf<Any>(n))
+  fun gpui_proposal_selected(n: Any, m: Any): String = Tr.f(5504, arrayOf<Any>(n, m))
+  fun gpui_proposal_expires(n: Any): String = Tr.f(5505, arrayOf<Any>(n))
+  val gpui_proposal_stale: String get() = Tr.s(5506)
+  val gpui_mgmt_bom_saved: String get() = Tr.s(5507)
+  val gpui_mgmt_bom_reading: String get() = Tr.s(5508)
+  val gpui_mgmt_bom_nomatch: String get() = Tr.s(5509)
+  val gpui_mgmt_bom_nompn: String get() = Tr.s(5510)
+  val gpui_mgmt_filter: String get() = Tr.s(5511)
+  val gpui_mgmt_bom_noparts: String get() = Tr.s(5512)
+  val gpui_mgmt_bom_dnp: String get() = Tr.s(5513)
+  val gpui_mgmt_fab_tab: String get() = Tr.s(5514)
+  val gpui_mgmt_fab_drc_current: String get() = Tr.s(5515)
+  val gpui_mgmt_fab_drc_stale: String get() = Tr.s(5516)
+  val gpui_mgmt_fab_drc_update: String get() = Tr.s(5517)
+  val gpui_mgmt_fab_drc_none: String get() = Tr.s(5518)
+  val gpui_mgmt_fab_drc_write: String get() = Tr.s(5519)
+  val gpui_mgmt_fab_drc_noproject: String get() = Tr.s(5520)
+  val gpui_mgmt_fab_tier_extra: String get() = Tr.s(5521)
+  val gpui_mgmt_fab_tier_free: String get() = Tr.s(5522)
+  val gpui_mgmt_fab_reading: String get() = Tr.s(5523)
+  val gpui_mgmt_fab_thefab: String get() = Tr.s(5524)
+  val gpui_mgmt_fab_refresh: String get() = Tr.s(5525)
+  val gpui_mgmt_fab_apply: String get() = Tr.s(5526)
+  val gpui_mgmt_fab_changed: String get() = Tr.s(5527)
+  val gpui_mgmt_fab_seen: String get() = Tr.s(5528)
+  val gpui_mgmt_fab_limit: String get() = Tr.s(5529)
+  val gpui_mgmt_fab_free: String get() = Tr.s(5530)
+  val gpui_mgmt_fab_extra: String get() = Tr.s(5531)
+  val gpui_mgmt_fab_readcol: String get() = Tr.s(5532)
+  val gpui_mgmt_fab_derived: String get() = Tr.s(5533)
+  fun gpui_mgmt_fab_suggestion(what: Any, project: Any, fab: Any): String = Tr.f(5534, arrayOf<Any>(what, project, fab))
+  fun gpui_mgmt_fab_read(rev: Any, day: Any): String = Tr.f(5535, arrayOf<Any>(rev, day))
+  val gpui_mgmt_fab_reviewing: String get() = Tr.s(5536)
+  val gpui_mgmt_fab_noreview: String get() = Tr.s(5537)
+  val gpui_mgmt_fab_findings: String get() = Tr.s(5538)
+  val gpui_mgmt_fab_reviewbtn: String get() = Tr.s(5539)
+  val gpui_mgmt_fab_judge: String get() = Tr.s(5540)
+  val gpui_mgmt_plan_reading: String get() = Tr.s(5541)
+  val gpui_mgmt_plan_none: String get() = Tr.s(5542)
+  fun gpui_mgmt_plan_awaiting(n: Number): String = Tr.f(5543, arrayOf<Any>(n))
+  val gpui_mgmt_plan_nothing: String get() = Tr.s(5544)
+  val gpui_mgmt_plan_saved: String get() = Tr.s(5545)
+  val gpui_mgmt_plan_all: String get() = Tr.s(5546)
+  val gpui_mgmt_plan_stop: String get() = Tr.s(5547)
+  val gpui_mgmt_plan_hide: String get() = Tr.s(5548)
+  val gpui_mgmt_plan_show: String get() = Tr.s(5549)
+  val gpui_mgmt_plan_done: String get() = Tr.s(5550)
+  val gpui_mgmt_plan_layer: String get() = Tr.s(5551)
+  val gpui_mgmt_plan_reject: String get() = Tr.s(5552)
+  val gpui_mgmt_plan_keysnote: String get() = Tr.s(5553)
+  fun gpui_mgmt_plan_reference(layer: Any): String = Tr.f(5554, arrayOf<Any>(layer))
+  fun gpui_mgmt_plan_nets(n: Number): String = Tr.f(5555, arrayOf<Any>(n))
+  val gpui_mgmt_plan_tab: String get() = Tr.s(5556)
+  val gpui_mgmt_plan_before: String get() = Tr.s(5557)
+  val gpui_mgmt_plan_onwords: String get() = Tr.s(5558)
+  val gpui_mgmt_plan_offwords: String get() = Tr.s(5559)
+  fun gpui_mgmt_plan_elsewhere(board: Any): String = Tr.f(5560, arrayOf<Any>(board))
+  val gpui_mgmt_plan_openboard: String get() = Tr.s(5561)
+  val gpui_mgmt_plan_noboard: String get() = Tr.s(5562)
+  val gpui_mgmt_plan_drawn: String get() = Tr.s(5563)
+  val gpui_pick_planonce: String get() = Tr.s(5564)
+  val gpui_pick_planonce_note: String get() = Tr.s(5565)
+  val hub_view_board_unlisted: String get() = Tr.s(5566)
+  val gpui_mgmt_bom_stocknote: String get() = Tr.s(5567)
+  val hub_order_pick_more: String get() = Tr.s(5568)
+  val hub_order_pick_phone: String get() = Tr.s(5569)
+  val hub_order_pick_go: String get() = Tr.s(5570)
+  val gpui_plan_before_routing_desc: String get() = Tr.s(5571)
+  fun gpui_mgmt_bom_shared(others: Any): String = Tr.f(5572, arrayOf<Any>(others))
+  fun gpui_mgmt_fab_review(must: Any, should: Any, notes: Any): String = Tr.f(5573, arrayOf<Any>(must, should, notes))
+  fun gpui_mgmt_fab_stackup(id: Any, w: Any): String = Tr.f(5574, arrayOf<Any>(id, w))
+  val gpui_mgmt_fab_proposed: String get() = Tr.s(5575)
+  val gpui_mgmt_fab_use: String get() = Tr.s(5576)
+  val gpui_keys_mgmt_bom: String get() = Tr.s(5577)
+  val gpui_keys_mgmt_checks: String get() = Tr.s(5578)
+  val gpui_keys_mgmt_life: String get() = Tr.s(5579)
+  val gpui_mgmt_checks_reading: String get() = Tr.s(5580)
+  val gpui_mgmt_checks_searching: String get() = Tr.s(5581)
+  val gpui_mgmt_checks_run: String get() = Tr.s(5582)
+  val gpui_mgmt_checks_running: String get() = Tr.s(5583)
+  fun gpui_mgmt_checks_behind(what: Any): String = Tr.f(5584, arrayOf<Any>(what))
+  val gpui_mgmt_checks_stale: String get() = Tr.s(5585)
+  val gpui_mgmt_checks_liveunsaved: String get() = Tr.s(5586)
+  fun gpui_mgmt_checks_waiting(why: Any): String = Tr.f(5587, arrayOf<Any>(why))
+  fun gpui_mgmt_checks_failed(why: Any): String = Tr.f(5588, arrayOf<Any>(why))
+  val gpui_mgmt_checks_all: String get() = Tr.s(5589)
+  val gpui_mgmt_checks_errors: String get() = Tr.s(5590)
+  val gpui_mgmt_checks_warnings: String get() = Tr.s(5591)
+  val gpui_mgmt_checks_excluded: String get() = Tr.s(5592)
+  val gpui_mgmt_checks_fix: String get() = Tr.s(5593)
+  val gpui_mgmt_checks_reexport: String get() = Tr.s(5594)
+  fun gpui_mgmt_checks_more(n: Number): String = Tr.f(5595, arrayOf<Any>(n))
+  val gpui_mgmt_checks_fewer: String get() = Tr.s(5596)
+  val gpui_mgmt_checks_none: String get() = Tr.s(5597)
+  val gpui_mgmt_checks_nomatch: String get() = Tr.s(5598)
+  val gpui_mgmt_checks_library: String get() = Tr.s(5599)
+  val gpui_mgmt_checks_withlib: String get() = Tr.s(5600)
+  val gpui_mgmt_checks_fullrun: String get() = Tr.s(5601)
+  val gpui_mgmt_checks_allsources: String get() = Tr.s(5602)
+  val gpui_mgmt_checks_judged: String get() = Tr.s(5603)
+  val gpui_mgmt_bom_dnp_tip: String get() = Tr.s(5604)
+  val gpui_mgmt_bom_writing: String get() = Tr.s(5605)
+  val gpui_mgmt_bom_inkicad: String get() = Tr.s(5606)
+  val gpui_mgmt_bom_saved_file: String get() = Tr.s(5607)
+  val gpui_mgmt_bom_fab: String get() = Tr.s(5608)
+  val gpui_mgmt_bom_mpn_ph: String get() = Tr.s(5609)
+  val gpui_mgmt_bom_fab_ph: String get() = Tr.s(5610)
+  fun gpui_mgmt_bom_each(price: Any, n: Any): String = Tr.f(5611, arrayOf<Any>(price, n))
+  fun gpui_mgmt_bom_out(n: Any, need: Any): String = Tr.f(5612, arrayOf<Any>(n, need))
+  fun gpui_mgmt_bom_low(n: Any): String = Tr.f(5613, arrayOf<Any>(n))
+  fun gpui_mgmt_bom_in(n: Any): String = Tr.f(5614, arrayOf<Any>(n))
+  fun gpui_mgmt_bom_cost(cost: Any): String = Tr.f(5615, arrayOf<Any>(cost))
+  fun gpui_mgmt_bom_cost_least(cost: Any): String = Tr.f(5616, arrayOf<Any>(cost))
+  val gpui_mgmt_bom_checking: String get() = Tr.s(5617)
+  val gpui_mgmt_bom_notknown: String get() = Tr.s(5618)
+  val gpui_mgmt_bom_stock: String get() = Tr.s(5619)
+  val gpui_mgmt_bom_alts: String get() = Tr.s(5620)
+  val gpui_mgmt_bom_alts_looking: String get() = Tr.s(5621)
+  val gpui_mgmt_bom_alts_none: String get() = Tr.s(5622)
+  val gpui_mgmt_bom_alts_use: String get() = Tr.s(5623)
+  val gpui_mgmt_bom_alts_filter_ph: String get() = Tr.s(5624)
+  val gpui_mgmt_bom_alts_nomatch: String get() = Tr.s(5625)
+  val gpui_mgmt_bom_ctx_copy_component: String get() = Tr.s(5626)
+  val gpui_mgmt_bom_ctx_copy_part: String get() = Tr.s(5627)
+  val gpui_mgmt_bom_ctx_copy_all_alts: String get() = Tr.s(5628)
+  val gpui_mgmt_bom_ctx_ask_ai: String get() = Tr.s(5629)
+  val gpui_mgmt_bom_ctx_search_web: String get() = Tr.s(5630)
+  val gpui_mgmt_bom_class_basic: String get() = Tr.s(5631)
+  val gpui_mgmt_bom_class_extended: String get() = Tr.s(5632)
+  val gpui_mgmt_bom_class_preferred: String get() = Tr.s(5633)
+  val gpui_mgmt_bom_notinstock: String get() = Tr.s(5634)
+  val gpui_mgmt_bom_off: String get() = Tr.s(5635)
+  fun gpui_mgmt_life_since(day: Any, n: Number): String = Tr.f(5636, arrayOf<Any>(day, n))
+  fun gpui_mgmt_life_one(day: Any): String = Tr.f(5637, arrayOf<Any>(day))
+  fun gpui_mgmt_life_now(cost: Any, n: Any, lines: Any): String = Tr.f(5638, arrayOf<Any>(cost, n, lines))
+  fun gpui_mgmt_life_part_now(stock: Any, price: Any): String = Tr.f(5639, arrayOf<Any>(stock, price))
+  fun gpui_mgmt_life_instock(lines: Any): String = Tr.f(5640, arrayOf<Any>(lines))
+  val gpui_mgmt_life_board: String get() = Tr.s(5641)
+  val gpui_mgmt_life_price: String get() = Tr.s(5642)
+  val gpui_mgmt_life_active: String get() = Tr.s(5643)
+  val gpui_mgmt_life_nrnd: String get() = Tr.s(5644)
+  val gpui_mgmt_life_eol: String get() = Tr.s(5645)
+  val gpui_mgmt_life_unknown: String get() = Tr.s(5646)
+  val gpui_mgmt_life_nolines: String get() = Tr.s(5647)
+  val gpui_mgmt_life_noread: String get() = Tr.s(5648)
+  val gpui_mgmt_life_reading: String get() = Tr.s(5649)
+  val gpui_mgmt_life_nopart: String get() = Tr.s(5650)
+  val gpui_mgmt_life_tab: String get() = Tr.s(5651)
+  val gpui_mgmt_bom_paused: String get() = Tr.s(5652)
+  val gpui_mgmt_bom_paused_tip: String get() = Tr.s(5653)
+  val gpui_keys_mgmt_fab: String get() = Tr.s(5654)
+  val gpui_mgmt_bom_putback: String get() = Tr.s(5655)
+  val gpui_mgmt_bom_nochange: String get() = Tr.s(5656)
+  val gpui_mgmt_bom_deferred: String get() = Tr.s(5657)
+  val gpui_mgmt_bom_inkicad_save: String get() = Tr.s(5658)
+  val gpui_mgmt_bom_undo_tip: String get() = Tr.s(5659)
+  val gpui_mgmt_bom_undo: String get() = Tr.s(5660)
+  fun gpui_mgmt_checks_on(host: Any): String = Tr.f(5661, arrayOf<Any>(host))
+  val gpui_gerbers: String get() = Tr.s(5662)
+  val gpui_gerbers_vs: String get() = Tr.s(5663)
+  val gpui_gerbers_vs_tip: String get() = Tr.s(5664)
+  val gpui_gerbers_gerbview: String get() = Tr.s(5665)
+  val gpui_gerbers_gerbview_tip: String get() = Tr.s(5666)
+  val gpui_mgmt_bom_saved_state: String get() = Tr.s(5667)
+  val gpui_mgmt_bom_live_tip: String get() = Tr.s(5668)
+  val gpui_mgmt_bom_saved_tip: String get() = Tr.s(5669)
+  val gpui_mgmt_bom_price: String get() = Tr.s(5670)
+  val gpui_mgmt_bom_class: String get() = Tr.s(5671)
+  fun gpui_mgmt_life_unknown_n(n: Any): String = Tr.f(5672, arrayOf<Any>(n))
+  fun gpui_mgmt_life_unknown_tip(a: Any, b: Any): String = Tr.f(5673, arrayOf<Any>(a, b))
+  fun gpui_mgmt_bom_stock_out(n: Any): String = Tr.f(5674, arrayOf<Any>(n))
+  fun gpui_mgmt_bom_stock_low(n: Any): String = Tr.f(5675, arrayOf<Any>(n))
+  val gpui_gerbers_boardonly: String get() = Tr.s(5676)
+  val gpui_gerbers_gerbersonly: String get() = Tr.s(5677)
+  fun gpui_mgmt_life_price_since(day: Any): String = Tr.f(5678, arrayOf<Any>(day))
+  fun gpui_streamer_account(n: Any): String = Tr.f(5679, arrayOf<Any>(n))
+  fun gpui_streamer_project(n: Any): String = Tr.f(5680, arrayOf<Any>(n))
+  fun gpui_streamer_group(n: Any): String = Tr.f(5681, arrayOf<Any>(n))
+  val gpui_streamer_mode: String get() = Tr.s(5682)
+  val gpui_streamer_section: String get() = Tr.s(5683)
+  val gpui_streamer_off: String get() = Tr.s(5684)
+  val gpui_streamer_on: String get() = Tr.s(5685)
+  val gpui_streamer_tip: String get() = Tr.s(5686)
+  val gpui_streamer_shared: String get() = Tr.s(5687)
+  val gpui_streamer_qr: String get() = Tr.s(5688)
+  val gpui_streamer_note: String get() = Tr.s(5689)
+  val gpui_streamer_share: String get() = Tr.s(5690)
+  val gpui_streamer_apps: String get() = Tr.s(5691)
+  val gpui_streamer_apps_note: String get() = Tr.s(5692)
+  val gpui_streamer_linux: String get() = Tr.s(5693)
+  val gpui_streamer_mac: String get() = Tr.s(5694)
+  val gpui_streamer_win: String get() = Tr.s(5695)
+  val gpui_f2_uber_title: String get() = Tr.s(5696)
+  val gpui_f2_uber_body: String get() = Tr.s(5697)
+  val gpui_f2_uber_say: String get() = Tr.s(5698)
+  val gpui_f2_uber_here: String get() = Tr.s(5699)
+  val gpui_f2_uber_err_name: String get() = Tr.s(5700)
+  val gpui_f2_uber_err_color: String get() = Tr.s(5701)
+  val gpui_f2_uber_color: String get() = Tr.s(5702)
+  val gpui_f2_uber_own: String get() = Tr.s(5703)
+  val gpui_f2_uber_custom: String get() = Tr.s(5704)
+  val gpui_f2_uber_hex: String get() = Tr.s(5705)
+  val gpui_f2_uber_use: String get() = Tr.s(5706)
+  val gpui_f2_uber_shuffle: String get() = Tr.s(5707)
+  val gpui_f2_uber_auto: String get() = Tr.s(5708)
+  val gpui_f2_uber_savename: String get() = Tr.s(5709)
+  val gpui_f2_uber_p_ginger: String get() = Tr.s(5710)
+  val gpui_f2_uber_p_cream: String get() = Tr.s(5711)
+  val gpui_f2_uber_p_smoke: String get() = Tr.s(5712)
+  val gpui_f2_uber_p_midnight: String get() = Tr.s(5713)
+  val gpui_f2_uber_p_cocoa: String get() = Tr.s(5714)
+  val gpui_f2_uber_p_sky: String get() = Tr.s(5715)
+  val gpui_f2_uber_p_lilac: String get() = Tr.s(5716)
+  val gpui_f2_uber_p_rose: String get() = Tr.s(5717)
+  val gpui_f2_uber_p_mint: String get() = Tr.s(5718)
+  val gpui_f2_uber_p_cherry: String get() = Tr.s(5719)
+  val gpui_simulation: String get() = Tr.s(5720)
+  val gpui_c_sheets_find: String get() = Tr.s(5721)
+  fun history_snap(turn: Any): String = Tr.f(5722, arrayOf<Any>(turn))
+  val history_ref_snap: String get() = Tr.s(5723)
+  val thread_restore_action: String get() = Tr.s(5724)
+  val thread_restore_ask: String get() = Tr.s(5725)
+  val thread_restore_note: String get() = Tr.s(5726)
+  val thread_restore_go: String get() = Tr.s(5727)
+  val thread_msg_delete: String get() = Tr.s(5728)
+  val thread_msg_delete_ask: String get() = Tr.s(5729)
+  val thread_msg_delete_note: String get() = Tr.s(5730)
+  val room_post_delete_ask: String get() = Tr.s(5731)
+  val thread_msg_delete_streaming: String get() = Tr.s(5732)
+  val thread_msg_delete_inturn: String get() = Tr.s(5733)
+  val thread_msg_delete_queued: String get() = Tr.s(5734)
+  val thread_msg_delete_gone: String get() = Tr.s(5735)
+  val thread_msg_delete_kind: String get() = Tr.s(5736)
+  val thread_msg_delete_elsewhere: String get() = Tr.s(5737)
+  val thread_msg_delete_nopost: String get() = Tr.s(5738)
+  val mouse_mouseandtrackpad0: String get() = Tr.s(5739)
+  val mouse_zoomdirection1: String get() = Tr.s(5740)
+  val mouse_appliestothewheelandatrackpads2: String get() = Tr.s(5741)
+  val mouse_normal3: String get() = Tr.s(5742)
+  val mouse_inverted4: String get() = Tr.s(5743)
+  val mouse_boardandschematic5: String get() = Tr.s(5744)
+  val mouse_k3dandstep6: String get() = Tr.s(5745)
+  val mouse_changedfromitspreseteachinputd7: String get() = Tr.s(5746)
+  val mouse_apresetsetseveryinputbeloweach8: String get() = Tr.s(5747)
+  val mouse_legacy10: String get() = Tr.s(5748)
+  val mouse_leftdrag11: String get() = Tr.s(5749)
+  val mouse_middledrag12: String get() = Tr.s(5750)
+  val mouse_rightdrag13: String get() = Tr.s(5751)
+  val mouse_shiftleftdrag14: String get() = Tr.s(5752)
+  val mouse_ctrlleftdrag15: String get() = Tr.s(5753)
+  val mouse_altleftdrag16: String get() = Tr.s(5754)
+  val mouse_wheel17: String get() = Tr.s(5755)
+  val mouse_shiftwheel18: String get() = Tr.s(5756)
+  val mouse_ctrlwheel19: String get() = Tr.s(5757)
+  val mouse_altwheel20: String get() = Tr.s(5758)
+  val mouse_nothing21: String get() = Tr.s(5759)
+  val mouse_pan22: String get() = Tr.s(5760)
+  val mouse_pansideways23: String get() = Tr.s(5761)
+  val mouse_panupanddown24: String get() = Tr.s(5762)
+  val mouse_zoom25: String get() = Tr.s(5763)
+  val mouse_rotate26: String get() = Tr.s(5764)
+  val mouse_roll27: String get() = Tr.s(5765)
+  val mouse_select28: String get() = Tr.s(5766)
+  val mouse_aclickwithoutmovingwithnokeyhe29: String get() = Tr.s(5767)
+  val mouse_leftbutton30: String get() = Tr.s(5768)
+  val mouse_middlebutton31: String get() = Tr.s(5769)
+  val mouse_rightbutton32: String get() = Tr.s(5770)
+  val mouse_twofingerscroll33: String get() = Tr.s(5771)
+  val mouse_atrackpadstwofingerswithctrlhe34: String get() = Tr.s(5772)
+  val mouse_pans35: String get() = Tr.s(5773)
+  val mouse_isthewheel36: String get() = Tr.s(5774)
+  val mouse_pinch37: String get() = Tr.s(5775)
+  val mouse_atrackpadpinch38: String get() = Tr.s(5776)
+  val mouse_zooms39: String get() = Tr.s(5777)
+  val mouse_chooseaninputforitabove41: String get() = Tr.s(5778)
+  val mouse_nothingissettopan42: String get() = Tr.s(5779)
+  val mouse_nothingissettozoom43: String get() = Tr.s(5780)
+  val mouse_nothingissettorotate44: String get() = Tr.s(5781)
+  val mouse_nav_buttons: String get() = Tr.s(5782)
+  val mouse_nav_note: String get() = Tr.s(5783)
+  val mouse_nav_history: String get() = Tr.s(5784)
+  val mouse_natural_label: String get() = Tr.s(5785)
+  val mouse_natural_note: String get() = Tr.s(5786)
+  val mouse_pan_label: String get() = Tr.s(5787)
+  val mouse_pan_note: String get() = Tr.s(5788)
+  val gpui_review_mark: String get() = Tr.s(5789)
+  val gpui_review_mark_tip: String get() = Tr.s(5790)
+  val gpui_review_why: String get() = Tr.s(5791)
+  val gpui_review_allow: String get() = Tr.s(5792)
+  val gpui_review_allow_tip: String get() = Tr.s(5793)
+  val gpui_review_off: String get() = Tr.s(5794)
+  val gpui_review_again: String get() = Tr.s(5795)
+  val gpui_review_again_tip: String get() = Tr.s(5796)
+  val gpui_rail_no_board: String get() = Tr.s(5797)
+  val gpui_rail_no_schematic: String get() = Tr.s(5798)
+  val gpui_rail_split_needs_both: String get() = Tr.s(5799)
+  val gpui_rail_no_mech: String get() = Tr.s(5800)
+  val gpui_rail_no_thread: String get() = Tr.s(5801)
+  val gpui_rail_no_review: String get() = Tr.s(5802)
+  fun gpui_rail_badge_diff(n: Number): String = Tr.f(5803, arrayOf<Any>(n))
+  fun gpui_rail_badge_review(n: Any): String = Tr.f(5804, arrayOf<Any>(n))
+  val gpui_rail_badge_terminal: String get() = Tr.s(5805)
+  val gpui_rail_badge_browser: String get() = Tr.s(5806)
+  val gpui_rail_add_beside: String get() = Tr.s(5807)
+  val gpui_panestate_next_board: String get() = Tr.s(5808)
+  val gpui_panestate_next_schematic: String get() = Tr.s(5809)
+  val gpui_panestate_next_solid: String get() = Tr.s(5810)
+  val gpui_panestate_empty_gerbers: String get() = Tr.s(5811)
+  val gpui_panestate_next_gerbers: String get() = Tr.s(5812)
+  val gpui_panestate_gerbers_noboard: String get() = Tr.s(5813)
+  val gpui_panestate_gerbers_noboard_next: String get() = Tr.s(5814)
+  val gpui_panestate_empty_mech: String get() = Tr.s(5815)
+  val gpui_panestate_next_mech: String get() = Tr.s(5816)
+  val gpui_panestate_loading_split: String get() = Tr.s(5817)
+  val gpui_panestate_retrying: String get() = Tr.s(5818)
+  val gpui_hub_view_notready: String get() = Tr.s(5819)
+  val gpui_hub_view_staleconn: String get() = Tr.s(5820)
+  val gpui_hub_view_unavailable: String get() = Tr.s(5821)
+  val settings_designmode_label: String get() = Tr.s(5822)
+  val settings_designmode_viewer: String get() = Tr.s(5823)
+  val settings_designmode_kicad: String get() = Tr.s(5824)
+  val settings_designmode_note: String get() = Tr.s(5825)
+  val review_empty_title: String get() = Tr.s(5826)
+  val review_empty_next: String get() = Tr.s(5827)
+  val viewer_diff_threadchanges: String get() = Tr.s(5828)
+  val viewer_layout_refusal_locked: String get() = Tr.s(5829)
+  val viewer_layout_refusal_toosmall: String get() = Tr.s(5830)
+  val viewer_layout_refusal_onekicad: String get() = Tr.s(5831)
+  val viewer_layout_refusal_incompatibleoverlay: String get() = Tr.s(5832)
+  val viewer_layout_refusal_notfound: String get() = Tr.s(5833)
+  val viewer_layout_refusal_nooverlay: String get() = Tr.s(5834)
+  val viewer_layout_refusal_invalidsource: String get() = Tr.s(5835)
+  val viewer_layout_refusal_sametile: String get() = Tr.s(5836)
+  val viewer_layout_refusal_invalidratio: String get() = Tr.s(5837)
+  val viewer_layout_refusal_duplicateid: String get() = Tr.s(5838)
+  val viewer_layout_refusal_unknownframe: String get() = Tr.s(5839)
+  val viewer_layout_refusal_invalidinput: String get() = Tr.s(5840)
+  val viewer_layout_refusal_toomany: String get() = Tr.s(5841)
+  val viewer_layout_refusal_toomanysources: String get() = Tr.s(5842)
+  val viewer_layout_refusal_unresolvedversion: String get() = Tr.s(5843)
+  val viewer_layout_refusal_nohistory: String get() = Tr.s(5844)
+  val viewer_layout_refusal_linked: String get() = Tr.s(5845)
+  val viewer_layout_refusal_notondevice: String get() = Tr.s(5846)
+  val viewer_layout_refusal_starting: String get() = Tr.s(5847)
+  val viewer_footprinteditor: String get() = Tr.s(5848)
+  val viewer_symboleditor: String get() = Tr.s(5849)
+  val web_clone_tab: String get() = Tr.s(5850)
+  val web_clone_repo_placeholder: String get() = Tr.s(5851)
+  val web_clone_private: String get() = Tr.s(5852)
+  val web_clone_signin: String get() = Tr.s(5853)
+  val web_clone_signin_wait: String get() = Tr.s(5854)
+  val web_clone_signin_enter: String get() = Tr.s(5855)
+  val web_clone_signin_done: String get() = Tr.s(5856)
+  val web_clone_copied: String get() = Tr.s(5857)
+  val web_clone_change_folder: String get() = Tr.s(5858)
+  val web_clone_folder_name: String get() = Tr.s(5859)
+  val web_clone_start_thread: String get() = Tr.s(5860)
+  fun web_clone_first(text: Any): String = Tr.f(5861, arrayOf<Any>(text))
+  val web_clone_same: String get() = Tr.s(5862)
+  val web_clone_go: String get() = Tr.s(5863)
+  fun web_clone_cloning(repo: Any, dest: Any): String = Tr.f(5864, arrayOf<Any>(repo, dest))
+  fun web_clone_cloned(repo: Any, dest: Any): String = Tr.f(5865, arrayOf<Any>(repo, dest))
+  fun web_clone_stopped(repo: Any): String = Tr.f(5866, arrayOf<Any>(repo))
+  val web_clone_retry: String get() = Tr.s(5867)
+  val web_clone_back: String get() = Tr.s(5868)
+  val web_clone_open_thread: String get() = Tr.s(5869)
+  val web_clone_open_project: String get() = Tr.s(5870)
+  fun web_clone_add_dir(dir: Any): String = Tr.f(5871, arrayOf<Any>(dir))
+  fun web_clone_use_dir(dir: Any): String = Tr.f(5872, arrayOf<Any>(dir))
+  val web_clone_up: String get() = Tr.s(5873)
+  val web_clone_loading: String get() = Tr.s(5874)
+  val web_clone_no_folders: String get() = Tr.s(5875)
+  fun gpui_c_kicad_opening(editor: Any, job: Any, secs: Any): String = Tr.f(5876, arrayOf<Any>(editor, job, secs))
+  fun gpui_c_kicad_openingbare(editor: Any, secs: Any): String = Tr.f(5877, arrayOf<Any>(editor, secs))
+  fun gpui_c_kicad_openfailed(editor: Any): String = Tr.f(5878, arrayOf<Any>(editor))
+  val viewer_tile_rail_add: String get() = Tr.s(5879)
+  val viewer_tile_add: String get() = Tr.s(5880)
+  val viewer_tile_maximize: String get() = Tr.s(5881)
+  val viewer_tile_restore: String get() = Tr.s(5882)
+  val viewer_tile_focus: String get() = Tr.s(5883)
+  val viewer_tile_embedded: String get() = Tr.s(5884)
+  val viewer_tile_simulation_single: String get() = Tr.s(5885)
+  val viewer_tile_add_tip: String get() = Tr.s(5886)
+  val viewer_tile_left: String get() = Tr.s(5887)
+  val viewer_tile_right: String get() = Tr.s(5888)
+  val viewer_tile_top: String get() = Tr.s(5889)
+  val viewer_tile_bottom: String get() = Tr.s(5890)
+  val web_pair_subtitle: String get() = Tr.s(5891)
+  val web_pair_name: String get() = Tr.s(5892)
+  val web_pair_request: String get() = Tr.s(5893)
+  val web_pair_code: String get() = Tr.s(5894)
+  fun web_pair_approve_in(time: Any): String = Tr.f(5895, arrayOf<Any>(time))
+  val web_pair_expired: String get() = Tr.s(5896)
+  val web_pair_approved: String get() = Tr.s(5897)
+  val web_pair_denied: String get() = Tr.s(5898)
+  val web_pair_cancelled: String get() = Tr.s(5899)
+  val web_pair_requesting: String get() = Tr.s(5900)
+  fun web_pair_failed(status: Any): String = Tr.f(5901, arrayOf<Any>(status))
+  val web_pair_ratelimited: String get() = Tr.s(5902)
+  val web_pair_nocode: String get() = Tr.s(5903)
+  val web_pair_unreachable: String get() = Tr.s(5904)
+  val web_chat_loading: String get() = Tr.s(5905)
+  val web_chat_choose: String get() = Tr.s(5906)
+  val web_chat_empty: String get() = Tr.s(5907)
+  val web_chat_streaming: String get() = Tr.s(5908)
+  fun web_chat_finished(time: Any): String = Tr.f(5909, arrayOf<Any>(time))
+  fun web_chat_finished_dur(time: Any, dur: Any): String = Tr.f(5910, arrayOf<Any>(time, dur))
+  val web_chat_answer_placeholder: String get() = Tr.s(5911)
+  val web_chat_answer_btn: String get() = Tr.s(5912)
+  fun web_chat_answered(answer: Any): String = Tr.f(5913, arrayOf<Any>(answer))
+  val web_chat_review_mode: String get() = Tr.s(5914)
+  val web_composer_attach: String get() = Tr.s(5915)
+  val web_composer_voice: String get() = Tr.s(5916)
+  fun web_composer_unsupported(type: Any): String = Tr.f(5917, arrayOf<Any>(type))
+  fun web_composer_maximages(max: Any): String = Tr.f(5918, arrayOf<Any>(max))
+  val web_logout_failed: String get() = Tr.s(5919)
+  val thread_context_title: String get() = Tr.s(5920)
+  val thread_context_instructions: String get() = Tr.s(5921)
+  val thread_context_system: String get() = Tr.s(5922)
+  val thread_context_skills: String get() = Tr.s(5923)
+  val thread_context_mcp: String get() = Tr.s(5924)
+  val thread_context_mcp_short: String get() = Tr.s(5925)
+  val thread_context_reading: String get() = Tr.s(5926)
+  val thread_context_none_instructions: String get() = Tr.s(5927)
+  val thread_context_none_mcp: String get() = Tr.s(5928)
+  val thread_context_native_note: String get() = Tr.s(5929)
+  val thread_context_copy: String get() = Tr.s(5930)
+  val thread_context_copied: String get() = Tr.s(5931)
+  val thread_context_base: String get() = Tr.s(5932)
+  val thread_context_injected_label: String get() = Tr.s(5933)
+  val thread_context_index: String get() = Tr.s(5934)
+  val thread_context_scope_user: String get() = Tr.s(5935)
+  val thread_context_scope_bundled: String get() = Tr.s(5936)
+  val thread_context_native: String get() = Tr.s(5937)
+  val thread_context_injected: String get() = Tr.s(5938)
+  val thread_context_cross: String get() = Tr.s(5939)
+  val thread_context_explicit: String get() = Tr.s(5940)
+  val thread_context_untrusted: String get() = Tr.s(5941)
+  val thread_context_invalid: String get() = Tr.s(5942)
+  val thread_context_trust: String get() = Tr.s(5943)
+  val thread_context_enable: String get() = Tr.s(5944)
+  val thread_context_disable: String get() = Tr.s(5945)
+  fun thread_context_size(bytes: Any, tokens: Any): String = Tr.f(5946, arrayOf<Any>(bytes, tokens))
+  val thread_context_unreachable: String get() = Tr.s(5947)
+  val gpui_planmode_top_once: String get() = Tr.s(5948)
+  val gpui_planmode_top_planning: String get() = Tr.s(5949)
+  val gpui_planmode_top_pending: String get() = Tr.s(5950)
+  val gpui_planmode_top_executing: String get() = Tr.s(5951)
+  val gpui_planmode_tip: String get() = Tr.s(5952)
+  val gpui_planmode_chip_building: String get() = Tr.s(5953)
+  val gpui_planmode_chip_once: String get() = Tr.s(5954)
+  val gpui_planmode_bar_once: String get() = Tr.s(5955)
+  val gpui_planmode_bar_always: String get() = Tr.s(5956)
+  val gpui_planmode_bar_planning: String get() = Tr.s(5957)
+  val gpui_planmode_bar_pending: String get() = Tr.s(5958)
+  val gpui_planmode_bar_executing: String get() = Tr.s(5959)
+  val gpui_planmode_scope_once: String get() = Tr.s(5960)
+  val gpui_planmode_scope_always: String get() = Tr.s(5961)
+  val gpui_ask_plan_ready: String get() = Tr.s(5962)
+  val gpui_ask_plan_revise: String get() = Tr.s(5963)
+  val gpui_ask_plan_sendrev: String get() = Tr.s(5964)
+  val gpui_ask_plan_reviseph: String get() = Tr.s(5965)
+  val gpui_mgmt_plan_st_blocked: String get() = Tr.s(5966)
+  val gpui_mgmt_plan_st_routing: String get() = Tr.s(5967)
+  val gpui_mgmt_plan_st_awaiting: String get() = Tr.s(5968)
+  val gpui_mgmt_plan_st_verified: String get() = Tr.s(5969)
+  val gpui_mgmt_plan_st_routed: String get() = Tr.s(5970)
+  val gpui_mgmt_plan_st_approved: String get() = Tr.s(5971)
+  val gpui_mgmt_plan_st_partial: String get() = Tr.s(5972)
+  val gpui_mgmt_plan_st_rejected: String get() = Tr.s(5973)
+  val gpui_mgmt_plan_st_empty: String get() = Tr.s(5974)
+  val gpui_mgmt_plan_refused: String get() = Tr.s(5975)
+  val gpui_mgmt_plan_emptysub: String get() = Tr.s(5976)
+  val gpui_mgmt_plan_verify: String get() = Tr.s(5977)
+  val gpui_mgmt_plan_reqplain: String get() = Tr.s(5978)
+  fun gpui_mgmt_plan_requested(what: Any): String = Tr.f(5979, arrayOf<Any>(what))
+  val gpui_mgmt_plan_stackup: String get() = Tr.s(5980)
+  val gpui_keys_planmode: String get() = Tr.s(5981)
+  val gpui_keys_mgmt_plan: String get() = Tr.s(5982)
+  fun web_plan_awaiting(n: Any): String = Tr.f(5983, arrayOf<Any>(n))
+  val web_plan_net_one: String get() = Tr.s(5984)
+  fun web_plan_nets(n: Any): String = Tr.f(5985, arrayOf<Any>(n))
+  val gpui_mgmt_plan_view_canvas: String get() = Tr.s(5986)
+  val gpui_mgmt_plan_view_split: String get() = Tr.s(5987)
+  val gpui_mgmt_plan_view_list: String get() = Tr.s(5988)
+  val gpui_mgmt_plan_grid_all: String get() = Tr.s(5989)
+  val gpui_mgmt_plan_grid_pair: String get() = Tr.s(5990)
+  val gpui_mgmt_plan_grid_single: String get() = Tr.s(5991)
+  val gpui_mgmt_plan_expand: String get() = Tr.s(5992)
+  val gpui_mgmt_plan_compact: String get() = Tr.s(5993)
+  val gpui_mgmt_plan_sync: String get() = Tr.s(5994)
+  val gpui_mgmt_plan_fit: String get() = Tr.s(5995)
+  val gpui_mgmt_plan_lock: String get() = Tr.s(5996)
+  val gpui_mgmt_plan_unlock: String get() = Tr.s(5997)
+  val gpui_mgmt_plan_layer_move: String get() = Tr.s(5998)
+  val gpui_mgmt_plan_width: String get() = Tr.s(5999)
+  val gpui_mgmt_plan_addnote: String get() = Tr.s(6000)
+  val gpui_mgmt_plan_note_placeholder: String get() = Tr.s(6001)
+  val gpui_mgmt_plan_hint: String get() = Tr.s(6002)
+  val gpui_mgmt_plan_seed_generate: String get() = Tr.s(6003)
+  val gpui_mgmt_plan_seed_banner: String get() = Tr.s(6004)
+  val gpui_mgmt_plan_seed_use: String get() = Tr.s(6005)
+  val gpui_mgmt_plan_seed_redo: String get() = Tr.s(6006)
+  val gpui_mgmt_plan_tool_group: String get() = Tr.s(6007)
+  val gpui_mgmt_plan_tool_zone: String get() = Tr.s(6008)
+  val gpui_mgmt_plan_parts: String get() = Tr.s(6009)
+  val gpui_mgmt_plan_group_hint: String get() = Tr.s(6010)
+  val gpui_mgmt_plan_rejectlayer: String get() = Tr.s(6011)
+  val gpui_mgmt_plan_edited: String get() = Tr.s(6012)
+  val gpui_mgmt_plan_locked: String get() = Tr.s(6013)
+  val gpui_mgmt_plan_noitems: String get() = Tr.s(6014)
+  val gpui_mgmt_plan_stackup_short: String get() = Tr.s(6015)
+  val gpui_mgmt_plan_layer_short: String get() = Tr.s(6016)
+  fun gpui_mgmt_plan_awaiting_short(n: Any): String = Tr.f(6017, arrayOf<Any>(n))
+  fun gpui_mgmt_plan_done_of(done: Any, total: Any): String = Tr.f(6018, arrayOf<Any>(done, total))
+  val gpui_planmode_chip_review: String get() = Tr.s(6019)
+  val mobile_plan_steer: String get() = Tr.s(6020)
+  val mobile_plan_details: String get() = Tr.s(6021)
+  val mobile_plan_reset: String get() = Tr.s(6022)
+  val mobile_plan_removepoint: String get() = Tr.s(6023)
+  val mobile_plan_touchhint: String get() = Tr.s(6024)
+  val mobile_plan_copied: String get() = Tr.s(6025)
+  fun mobile_plan_widthmm(v: Any): String = Tr.f(6026, arrayOf<Any>(v))
+  fun mobile_plan_coord(x: Any, y: Any): String = Tr.f(6027, arrayOf<Any>(x, y))
+  val provider_notice_head: String get() = Tr.s(6028)
+  val provider_notice_text_none: String get() = Tr.s(6029)
+  val provider_notice_text_signedout: String get() = Tr.s(6030)
+  val provider_notice_button: String get() = Tr.s(6031)
+  val provider_notice_senderr: String get() = Tr.s(6032)
+  fun provider_notice_senderr_remote(machine: Any): String = Tr.f(6033, arrayOf<Any>(machine))
+  val web_settings_providers: String get() = Tr.s(6034)
+  val web_settings_providers_browser: String get() = Tr.s(6035)
+  fun order_lead_days(days: Number): String = Tr.f(6036, arrayOf<Any>(days))
+  fun order_estimate_warnings(warnings: Any): String = Tr.f(6037, arrayOf<Any>(warnings))
+  val web_home_open: String get() = Tr.s(6038)
+  val web_home_fold: String get() = Tr.s(6039)
+  val web_home_unfold: String get() = Tr.s(6040)
+  val web_home_loading: String get() = Tr.s(6041)
+  val web_home_error: String get() = Tr.s(6042)
+  fun web_home_lead(n: Any): String = Tr.f(6043, arrayOf<Any>(n))
+  val web_home_lead_one: String get() = Tr.s(6044)
+  val web_ring_unavailable: String get() = Tr.s(6045)
+  val web_ring_loading: String get() = Tr.s(6046)
+  val web_ring_error: String get() = Tr.s(6047)
+  fun web_ring_count(n: Any): String = Tr.f(6048, arrayOf<Any>(n))
+  val web_ring_count_one: String get() = Tr.s(6049)
+  fun web_ring_found(found: Any, total: Any, q: Any): String = Tr.f(6050, arrayOf<Any>(found, total, q))
+  val web_ring_not_heard: String get() = Tr.s(6051)
+  val web_ring_app_words: String get() = Tr.s(6052)
+  fun web_ring_heard_by(model: Any): String = Tr.f(6053, arrayOf<Any>(model))
+  fun web_ring_heard_by_sure(model: Any, conf: Any): String = Tr.f(6054, arrayOf<Any>(model, conf))
+  val web_ring_state_sent: String get() = Tr.s(6055)
+  val web_ring_state_new: String get() = Tr.s(6056)
+  val web_ring_state_heard: String get() = Tr.s(6057)
+  val web_ring_state_failed: String get() = Tr.s(6058)
+  val web_ring_state_busy: String get() = Tr.s(6059)
+  val web_ring_no_words: String get() = Tr.s(6060)
+  val gpui_c_solidcraft_needs_hub: String get() = Tr.s(6061)
+  val gpui_c_solidcraft_local_only: String get() = Tr.s(6062)
+  val gpui_c_solidcraft_opening: String get() = Tr.s(6063)
+  val gpui_c_solidcraft_waiting: String get() = Tr.s(6064)
+  val gpui_c_solidcraft_starting: String get() = Tr.s(6065)
+  val gpui_c_solidcraft_not_responding: String get() = Tr.s(6066)
+  val gpui_c_solidcraft_could_not_start: String get() = Tr.s(6067)
+  val gpui_c_solidcraft_could_not_start_prefix: String get() = Tr.s(6068)
+  val gpui_c_solidcraft_no_embed: String get() = Tr.s(6069)
+  val gpui_c_solidcraft_no_container: String get() = Tr.s(6070)
+  val gpui_c_solidcraft_own_window: String get() = Tr.s(6071)
+  val gpui_c_solidcraft_not_installed: String get() = Tr.s(6072)
+  fun gpui_c_solidcraft_install_desc(version: Any, mb: Any): String = Tr.f(6073, arrayOf<Any>(version, mb))
+  val gpui_c_solidcraft_install_desc_nosize: String get() = Tr.s(6074)
+  val gpui_c_solidcraft_install_btn: String get() = Tr.s(6075)
+  val gpui_c_solidcraft_installing: String get() = Tr.s(6076)
+  val gpui_c_solidcraft_downloading: String get() = Tr.s(6077)
+  val gpui_c_solidcraft_closed: String get() = Tr.s(6078)
+  val gpui_c_solidcraft_open_btn: String get() = Tr.s(6079)
+  val gpui_c_solidcraft_window_err: String get() = Tr.s(6080)
+  val gpui_c_solidcraft_install_failed: String get() = Tr.s(6081)
+  val gpui_c_solidcraft_open: String get() = Tr.s(6082)
+  val gpui_c_solidcraft_new_part: String get() = Tr.s(6083)
+  val gpui_c_solidcraft_new_short: String get() = Tr.s(6084)
+  val gpui_c_solidcraft_popout_cmd: String get() = Tr.s(6085)
+  val gpui_f2_solidcraft_looking: String get() = Tr.s(6086)
+  fun gpui_f2_solidcraft_ok(v: Any, path: Any): String = Tr.f(6087, arrayOf<Any>(v, path))
+  fun gpui_f2_solidcraft_notfound(v: Any, n: Any, from: Any): String = Tr.f(6088, arrayOf<Any>(v, n, from))
+  fun gpui_f2_solidcraft_installing(v: Any, step: Any): String = Tr.f(6089, arrayOf<Any>(v, step))
+  fun gpui_f2_solidcraft_failed(why: Any): String = Tr.f(6090, arrayOf<Any>(why))
+  val gpui_f2_solidcraft_nopkg: String get() = Tr.s(6091)
+  fun gpui_f2_solidcraft_cli(v: Any, cli: Any): String = Tr.f(6092, arrayOf<Any>(v, cli))
+  fun gpui_f2_solidcraft_cli_nowin(v: Any, cli: Any): String = Tr.f(6093, arrayOf<Any>(v, cli))
+  val gpui_c_solidcraft_settings_ask: String get() = Tr.s(6094)
+  fun gpui_c_solidcraft_settings_installing(v: Any): String = Tr.f(6095, arrayOf<Any>(v))
+  val gpui_c_solidcraft_settings_folder_hint: String get() = Tr.s(6096)
+  val gpui_c_solidcraft_settings_notfound_dir: String get() = Tr.s(6097)
+  val gpui_c_solidcraft_settings_notfound: String get() = Tr.s(6098)
+  val gpui_c_solidcraft_settings_nopkg: String get() = Tr.s(6099)
+  fun gpui_c_solidcraft_settings_confirm(v: Any, n: Any, from: Any, folder: Any): String = Tr.f(6100, arrayOf<Any>(v, n, from, folder))
+  fun gpui_c_solidcraft_settings_offer(v: Any, from: Any): String = Tr.f(6101, arrayOf<Any>(v, from))
+  fun gpui_c_solidcraft_settings_downloading(done: Any, total: Any): String = Tr.f(6102, arrayOf<Any>(done, total))
+  val gpui_c_solidcraft_bring_back_cmd: String get() = Tr.s(6103)
+  val gpui_c_solidcraft_cli_only: String get() = Tr.s(6104)
+  val gpui_c_solidcraft_mech_hint: String get() = Tr.s(6105)
+  val solidcraft_web_open: String get() = Tr.s(6106)
+  val solidcraft_web_preview: String get() = Tr.s(6107)
+  val solidcraft_web_save: String get() = Tr.s(6108)
+  val solidcraft_web_saving: String get() = Tr.s(6109)
+  fun solidcraft_web_saved(name: Any): String = Tr.f(6110, arrayOf<Any>(name))
+  val solidcraft_web_install_btn: String get() = Tr.s(6111)
+  fun solidcraft_web_install_prompt(n: Any): String = Tr.f(6112, arrayOf<Any>(n))
+  fun solidcraft_web_installing(step: Any): String = Tr.f(6113, arrayOf<Any>(step))
+  val solidcraft_web_loading: String get() = Tr.s(6114)
+  fun solidcraft_web_stage_fetch(name: Any): String = Tr.f(6115, arrayOf<Any>(name))
+  val solidcraft_web_stage_engine: String get() = Tr.s(6116)
+  fun solidcraft_web_stage_wasm(pct: Any): String = Tr.f(6117, arrayOf<Any>(pct))
+  val solidcraft_web_stage_init: String get() = Tr.s(6118)
+  fun solidcraft_web_stage_open(name: Any): String = Tr.f(6119, arrayOf<Any>(name))
+  val solidcraft_web_copied: String get() = Tr.s(6120)
+  val solidcraft_web_not_installed: String get() = Tr.s(6121)
+  val solidcraft_web_readonly: String get() = Tr.s(6122)
+  val gpui_c_solidcraft_full_tip: String get() = Tr.s(6123)
+  val gpui_c_solidcraft_exit_full_tip: String get() = Tr.s(6124)
+  val gpui_c_solidcraft_full_cmd: String get() = Tr.s(6125)
+  val gpui_c_solidcraft_exit_full_cmd: String get() = Tr.s(6126)
+  val gpui_c_mech_view_native: String get() = Tr.s(6127)
+  val gpui_c_mech_view_native_tip: String get() = Tr.s(6128)
+  val gpui_c_mech_view_solidcraft_tip: String get() = Tr.s(6129)
+  val gpui_c_solidcraft_view_native: String get() = Tr.s(6130)
+  val gpui_c_solidcraft_native_always: String get() = Tr.s(6131)
+  val settings_cad_mech_tab: String get() = Tr.s(6132)
+  val settings_cad_mech_tab_note: String get() = Tr.s(6133)
+  val settings_cad_mech_solidcraft: String get() = Tr.s(6134)
+  val settings_cad_mech_backplane: String get() = Tr.s(6135)
+  val common_cut: String get() = Tr.s(6136)
+  val menu_copy_message: String get() = Tr.s(6137)
+  val settings_channel_beta: String get() = Tr.s(6138)
+  val settings_channel_note2: String get() = Tr.s(6139)
+  val settings_threadenv_local: String get() = Tr.s(6140)
+  val settings_zoom_inverted: String get() = Tr.s(6141)
+  val settings_skills: String get() = Tr.s(6142)
+  val settings_skills_loading: String get() = Tr.s(6143)
+  val settings_skills_managed_detail: String get() = Tr.s(6144)
+  val settings_skills_managed_title: String get() = Tr.s(6145)
+  val settings_skills_custom: String get() = Tr.s(6146)
+  val settings_budget_label: String get() = Tr.s(6147)
+  val settings_budget_note: String get() = Tr.s(6148)
+  val settings_budget_hint: String get() = Tr.s(6149)
+  val settings_budget_bad: String get() = Tr.s(6150)
+  val budget_title: String get() = Tr.s(6151)
+  val budget_unlimited: String get() = Tr.s(6152)
+  val budget_usedefault: String get() = Tr.s(6153)
+  fun budget_raiseto(limit: Any): String = Tr.f(6154, arrayOf<Any>(limit))
+  fun budget_reached_head(limit: Any): String = Tr.f(6155, arrayOf<Any>(limit))
+  fun budget_reached_text(spent: Any): String = Tr.f(6156, arrayOf<Any>(spent))
+  fun budget_reached_raise(limit: Any): String = Tr.f(6157, arrayOf<Any>(limit))
+  val budget_reached_unlimited: String get() = Tr.s(6158)
+  val budget_reached_stop: String get() = Tr.s(6159)
+  fun gpui_settings_matches(q: Any): String = Tr.f(6160, arrayOf<Any>(q))
+  fun gpui_settings_empty_title(q: Any): String = Tr.f(6161, arrayOf<Any>(q))
+  val gpui_settings_empty_hint: String get() = Tr.s(6162)
+  val settings_zone_search: String get() = Tr.s(6163)
+  val settings_quota_fivehour_label: String get() = Tr.s(6164)
+  val settings_quota_fivehour_note: String get() = Tr.s(6165)
+  val settings_quota_weekly_label: String get() = Tr.s(6166)
+  val settings_quota_weekly_note: String get() = Tr.s(6167)
+  val settings_quota_bad: String get() = Tr.s(6168)
+  fun quota_paused_head(limit: Any, window: Any): String = Tr.f(6169, arrayOf<Any>(limit, window))
+  fun quota_paused_text(window: Any, used: Any, reserve: Any): String = Tr.f(6170, arrayOf<Any>(window, used, reserve))
+  fun quota_paused_text_reset(window: Any, used: Any, reset: Any, reserve: Any): String = Tr.f(6171, arrayOf<Any>(window, used, reset, reserve))
+  val quota_paused_continue: String get() = Tr.s(6172)
+  val quota_paused_stop: String get() = Tr.s(6173)
+  val ask_other_multi: String get() = Tr.s(6174)
+  val ask_type_answer: String get() = Tr.s(6175)
+  val native_demo_try: String get() = Tr.s(6176)
+  val native_demo_badge: String get() = Tr.s(6177)
+  val native_demo_exit: String get() = Tr.s(6178)
+  val native_demo_banner: String get() = Tr.s(6179)
+  val native_demo_readonly: String get() = Tr.s(6180)
+  val native_demo_project_title: String get() = Tr.s(6181)
+  val native_demo_project_subtitle: String get() = Tr.s(6182)
+  val native_demo_tab_thread: String get() = Tr.s(6183)
+  val native_demo_tab_board: String get() = Tr.s(6184)
+  val native_demo_tab_model: String get() = Tr.s(6185)
+  val native_demo_thread_title: String get() = Tr.s(6186)
+  val native_demo_thread_prompt: String get() = Tr.s(6187)
+  val native_demo_thread_reply: String get() = Tr.s(6188)
+  val native_demo_tools_header: String get() = Tr.s(6189)
+  val native_demo_tools_kicad_summary: String get() = Tr.s(6190)
+  val native_demo_tools_drc_summary: String get() = Tr.s(6191)
+  val native_demo_tools_cad_summary: String get() = Tr.s(6192)
+  val native_demo_board_meta: String get() = Tr.s(6193)
+  val native_demo_board_hint: String get() = Tr.s(6194)
+  val native_demo_model_meta: String get() = Tr.s(6195)
+  val native_demo_model_hint: String get() = Tr.s(6196)
+  val native_demo_model_shaded: String get() = Tr.s(6197)
+  val native_demo_model_wireframe: String get() = Tr.s(6198)
+  val native_demo_model_reset: String get() = Tr.s(6199)
+  val native_demo_zoom_in: String get() = Tr.s(6200)
+  val native_demo_zoom_out: String get() = Tr.s(6201)
+  val enterprise_title: String get() = Tr.s(6202)
+  val enterprise_subtitle: String get() = Tr.s(6203)
+  val enterprise_status_connected: String get() = Tr.s(6204)
+  val enterprise_status_disconnected: String get() = Tr.s(6205)
+  val enterprise_status_expired: String get() = Tr.s(6206)
+  val enterprise_status_error: String get() = Tr.s(6207)
+  val enterprise_url_label: String get() = Tr.s(6208)
+  val enterprise_org_label: String get() = Tr.s(6209)
+  val enterprise_org_optional: String get() = Tr.s(6210)
+  val enterprise_org_placeholder: String get() = Tr.s(6211)
+  val enterprise_signin_browser: String get() = Tr.s(6212)
+  val enterprise_signin_waiting: String get() = Tr.s(6213)
+  val enterprise_paste_placeholder: String get() = Tr.s(6214)
+  val enterprise_paste_finish: String get() = Tr.s(6215)
+  val enterprise_cancel: String get() = Tr.s(6216)
+  val enterprise_token_advanced: String get() = Tr.s(6217)
+  val enterprise_token_hide: String get() = Tr.s(6218)
+  val enterprise_token_placeholder: String get() = Tr.s(6219)
+  val enterprise_token_connect: String get() = Tr.s(6220)
+  val enterprise_token_empty: String get() = Tr.s(6221)
+  val enterprise_sync_label: String get() = Tr.s(6222)
+  val enterprise_sync_now: String get() = Tr.s(6223)
+  val enterprise_sync_never: String get() = Tr.s(6224)
+  val enterprise_sync_synced: String get() = Tr.s(6225)
+  val enterprise_sync_done: String get() = Tr.s(6226)
+  val enterprise_refresh: String get() = Tr.s(6227)
+  val enterprise_signout: String get() = Tr.s(6228)
+  val enterprise_signout_confirm: String get() = Tr.s(6229)
+  val enterprise_remote_label: String get() = Tr.s(6230)
+  val enterprise_remote_cloud_vm: String get() = Tr.s(6231)
+  val enterprise_remote_online: String get() = Tr.s(6232)
+  val enterprise_remote_offline: String get() = Tr.s(6233)
+  val enterprise_remote_configured: String get() = Tr.s(6234)
+  val enterprise_err_hub_unreachable: String get() = Tr.s(6235)
+  val enterprise_web_manage_desktop: String get() = Tr.s(6236)
+  val enterprise_autolink_label: String get() = Tr.s(6237)
+  val enterprise_autolink_this_desktop: String get() = Tr.s(6238)
+  val enterprise_autolink_connected: String get() = Tr.s(6239)
+  val enterprise_autolink_linking: String get() = Tr.s(6240)
+  val enterprise_autolink_reconnecting: String get() = Tr.s(6241)
+  val enterprise_autolink_starting: String get() = Tr.s(6242)
+  val enterprise_autolink_unlinked: String get() = Tr.s(6243)
+  val enterprise_autolink_auth_expired: String get() = Tr.s(6244)
+  val enterprise_autolink_error: String get() = Tr.s(6245)
+  val enterprise_autolink_reconnect: String get() = Tr.s(6246)
+  val enterprise_autolink_link: String get() = Tr.s(6247)
+  val enterprise_autolink_unlink: String get() = Tr.s(6248)
+  val enterprise_seat_full: String get() = Tr.s(6249)
+  val enterprise_seat_botonly: String get() = Tr.s(6250)
+  val enterprise_policy_label: String get() = Tr.s(6251)
+  val enterprise_policy_revoked: String get() = Tr.s(6252)
+  val enterprise_policy_invalid: String get() = Tr.s(6253)
+  val enterprise_policy_unverified: String get() = Tr.s(6254)
+  val enterprise_policy_botonly_note: String get() = Tr.s(6255)
+  val enterprise_policy_dropped: String get() = Tr.s(6256)
+  val enterprise_policy_effortcap: String get() = Tr.s(6257)
+  val enterprise_policy_zdr: String get() = Tr.s(6258)
+  val enterprise_policy_noexternal: String get() = Tr.s(6259)
+  val enterprise_policy_restricted: String get() = Tr.s(6260)
+  val inbox_recent: String get() = Tr.s(6261)
+  val inbox_agenda: String get() = Tr.s(6262)
+  val inbox_task_doing: String get() = Tr.s(6263)
+  val inbox_task_blocked: String get() = Tr.s(6264)
+  val inbox_task_todo: String get() = Tr.s(6265)
+  val inbox_reminder_due: String get() = Tr.s(6266)
+  val web_accounts_title: String get() = Tr.s(6267)
+  val web_accounts_note: String get() = Tr.s(6268)
+  fun web_accounts_title_on(name: Any): String = Tr.f(6269, arrayOf<Any>(name))
+  fun web_accounts_note_on(name: Any): String = Tr.f(6270, arrayOf<Any>(name))
+  val web_machines_sub: String get() = Tr.s(6271)
+  val web_machines_where: String get() = Tr.s(6272)
+  val web_machines_none: String get() = Tr.s(6273)
+  val web_machines_state_online: String get() = Tr.s(6274)
+  val web_machines_state_away: String get() = Tr.s(6275)
+  val web_machines_state_moving: String get() = Tr.s(6276)
+  val web_machines_state_failed: String get() = Tr.s(6277)
+  val web_machines_kind_peer: String get() = Tr.s(6278)
+  fun web_machines_local(here: Any): String = Tr.f(6279, arrayOf<Any>(here))
+  fun web_machines_cloud(here: Any): String = Tr.f(6280, arrayOf<Any>(here))
+  fun web_machines_peer(here: Any, name: Any): String = Tr.f(6281, arrayOf<Any>(here, name))
+  fun web_machines_moving(to: Any): String = Tr.f(6282, arrayOf<Any>(to))
+  fun web_machines_moving_step(to: Any, step: Any): String = Tr.f(6283, arrayOf<Any>(to, step))
+  val web_machines_failed: String get() = Tr.s(6284)
+  fun web_machines_failed_note(note: Any): String = Tr.f(6285, arrayOf<Any>(note))
+  fun web_machines_away(name: Any): String = Tr.f(6286, arrayOf<Any>(name))
+  fun web_machines_away_queued(name: Any, n: Any): String = Tr.f(6287, arrayOf<Any>(name, n))
+  fun web_machines_move_back(here: Any): String = Tr.f(6288, arrayOf<Any>(here))
+  val machines_setup_ui_sync: String get() = Tr.s(6289)
+  val machines_setup_ui_moveback: String get() = Tr.s(6290)
+  fun machines_setup_ui_disconnected(reason: Any): String = Tr.f(6291, arrayOf<Any>(reason))
+  val machines_setup_ui_moves: String get() = Tr.s(6292)
+  val machines_setup_ui_stays: String get() = Tr.s(6293)
+  val machines_setup_ui_available: String get() = Tr.s(6294)
+  val machines_setup_ui_connecting: String get() = Tr.s(6295)
+  val machines_setup_ui_reconnecting: String get() = Tr.s(6296)
+  val machines_setup_ui_failed: String get() = Tr.s(6297)
+  val machines_setup_ui_paired: String get() = Tr.s(6298)
+  val machines_setup_ui_absent: String get() = Tr.s(6299)
+  val machines_setup_ui_installing: String get() = Tr.s(6300)
+  val machines_setup_ui_installed: String get() = Tr.s(6301)
+  val machines_setup_ui_signing: String get() = Tr.s(6302)
+  val machines_setup_ui_waiting: String get() = Tr.s(6303)
+  val machines_setup_ui_verifying: String get() = Tr.s(6304)
+  val machines_setup_ui_signed: String get() = Tr.s(6305)
+  val machines_setup_ui_ready: String get() = Tr.s(6306)
+  val machines_setup_ui_attention: String get() = Tr.s(6307)
+  val machines_setup_ui_unknown: String get() = Tr.s(6308)
+  val machines_setup_ui_readonly: String get() = Tr.s(6309)
+  val machines_setup_ui_busy_moving: String get() = Tr.s(6310)
+  val machines_setup_ui_busy_sending: String get() = Tr.s(6311)
+  val machines_setup_ui_busy_starting: String get() = Tr.s(6312)
+  val machines_setup_ui_busy_installing: String get() = Tr.s(6313)
+  val machines_setup_ui_busy_checking: String get() = Tr.s(6314)
+  val machines_setup_ui_busy_connecting: String get() = Tr.s(6315)
+  val web_machines_steps: String get() = Tr.s(6316)
+  val web_machines_yours: String get() = Tr.s(6317)
+  fun web_machines_hint_title(here: Any): String = Tr.f(6318, arrayOf<Any>(here))
+  val web_machines_hint: String get() = Tr.s(6319)
+  val web_machines_footnote: String get() = Tr.s(6320)
+  val web_machines_do: String get() = Tr.s(6321)
+  val web_machines_kind_here: String get() = Tr.s(6322)
+  val web_machines_hint_pair: String get() = Tr.s(6323)
+  val web_machines_hint_pair_note: String get() = Tr.s(6324)
+  val web_machines_hint_sign: String get() = Tr.s(6325)
+  val web_machines_hint_sign_note: String get() = Tr.s(6326)
+  val web_machines_hint_move: String get() = Tr.s(6327)
+  val web_machines_hint_move_note: String get() = Tr.s(6328)
+  fun web_machines_hint_move_stays(here: Any): String = Tr.f(6329, arrayOf<Any>(here))
+  val web_accounts_loading: String get() = Tr.s(6330)
+  val web_accounts_below: String get() = Tr.s(6331)
+  val web_accounts_manage: String get() = Tr.s(6332)
+  val web_accounts_signin: String get() = Tr.s(6333)
+  val web_accounts_open: String get() = Tr.s(6334)
+  val signin_opencopy: String get() = Tr.s(6335)
+  val web_accounts_copycode: String get() = Tr.s(6336)
+  val web_accounts_copied: String get() = Tr.s(6337)
+  val web_accounts_copylink: String get() = Tr.s(6338)
+  val web_accounts_pasteaddress: String get() = Tr.s(6339)
+  val web_accounts_pastecode: String get() = Tr.s(6340)
+  val web_accounts_send: String get() = Tr.s(6341)
+  fun push_card_unread(n: Any): String = Tr.f(6342, arrayOf<Any>(n))
+  fun push_card_needyou(n: Any): String = Tr.f(6343, arrayOf<Any>(n))
+  fun push_card_needyou_caps(n: Any): String = Tr.f(6344, arrayOf<Any>(n))
+  fun push_card_updates(n: Any): String = Tr.f(6345, arrayOf<Any>(n))
+  val push_card_markallread: String get() = Tr.s(6346)
+  val push_card_markread: String get() = Tr.s(6347)
+  val push_card_markunread: String get() = Tr.s(6348)
+  val push_card_jump: String get() = Tr.s(6349)
+  val push_card_more: String get() = Tr.s(6350)
+  val push_card_less: String get() = Tr.s(6351)
+  val push_card_expand: String get() = Tr.s(6352)
+  val push_card_collapse: String get() = Tr.s(6353)
+  val push_card_next: String get() = Tr.s(6354)
+  val push_card_checks_passed: String get() = Tr.s(6355)
+  val push_card_checks_failed: String get() = Tr.s(6356)
+  val push_mail_all: String get() = Tr.s(6357)
+  val push_mail_unread: String get() = Tr.s(6358)
+  val push_mail_act: String get() = Tr.s(6359)
+  val push_mail_act_caps: String get() = Tr.s(6360)
+  val push_mail_snoozed: String get() = Tr.s(6361)
+  val push_mail_none: String get() = Tr.s(6362)
+  val push_mail_open: String get() = Tr.s(6363)
+  val push_mail_done: String get() = Tr.s(6364)
+  val skill_pill_kind: String get() = Tr.s(6365)
+  val skill_pill_missing: String get() = Tr.s(6366)
+  val skill_pill_file: String get() = Tr.s(6367)
+  val skill_pill_ok: String get() = Tr.s(6368)
+  val skill_pill_open: String get() = Tr.s(6369)
+  fun skill_pill_label(name: Any): String = Tr.f(6370, arrayOf<Any>(name))
+  val pill_kind_bot: String get() = Tr.s(6371)
+  val pill_kind_thread: String get() = Tr.s(6372)
+  val pill_kind_project: String get() = Tr.s(6373)
+  val pill_kind_room: String get() = Tr.s(6374)
+  val pill_kind_model: String get() = Tr.s(6375)
+  val pill_kind_machine: String get() = Tr.s(6376)
+  val pill_open: String get() = Tr.s(6377)
+  fun pill_label_bot(name: Any): String = Tr.f(6378, arrayOf<Any>(name))
+  fun pill_label_thread(name: Any): String = Tr.f(6379, arrayOf<Any>(name))
+  fun pill_label_project(name: Any): String = Tr.f(6380, arrayOf<Any>(name))
+  fun pill_label_room(name: Any): String = Tr.f(6381, arrayOf<Any>(name))
+  fun pill_label_model(name: Any): String = Tr.f(6382, arrayOf<Any>(name))
+  fun pill_label_machine(name: Any): String = Tr.f(6383, arrayOf<Any>(name))
+  val approval_grants_head: String get() = Tr.s(6384)
+  val approval_grants_empty: String get() = Tr.s(6385)
+  val approval_grants_active: String get() = Tr.s(6386)
+  val approval_grants_expired: String get() = Tr.s(6387)
+  val approval_grants_revoked: String get() = Tr.s(6388)
+  val approval_grants_until_revoked: String get() = Tr.s(6389)
+  val approval_grants_revoke: String get() = Tr.s(6390)
+  val approval_grants_confirm: String get() = Tr.s(6391)
+  val approval_grants_load_failed: String get() = Tr.s(6392)
+  val approval_grants_revoke_failed: String get() = Tr.s(6393)
+  val approval_action_allow_longer: String get() = Tr.s(6394)
+  val task_history: String get() = Tr.s(6395)
+  fun task_predispatch_statement(machine: Any, project: Any): String = Tr.f(6396, arrayOf<Any>(machine, project))
+  fun approval_action_session_tool(tool: Any): String = Tr.f(6397, arrayOf<Any>(tool))
+  fun approval_action_longer_tool(tool: Any): String = Tr.f(6398, arrayOf<Any>(tool))
+  fun approval_action_project_tool(tool: Any, project: Any): String = Tr.f(6399, arrayOf<Any>(tool, project))
+  fun approval_grants_thread_named(thread: Any): String = Tr.f(6400, arrayOf<Any>(thread))
+  val approval_grants_thread_scope: String get() = Tr.s(6401)
+  fun approval_grants_project_named(project: Any): String = Tr.f(6402, arrayOf<Any>(project))
+  val approval_grants_project_scope: String get() = Tr.s(6403)
+  val send_queued_retrying: String get() = Tr.s(6404)
+  val send_failed: String get() = Tr.s(6405)
+  fun send_failed_why(why: Any): String = Tr.f(6406, arrayOf<Any>(why))
+  fun gpui_b_files_win_reserved(name: Any, device: Any): String = Tr.f(6407, arrayOf<Any>(name, device))
+  fun gpui_b_files_win_trailing(name: Any): String = Tr.f(6408, arrayOf<Any>(name))
+  val onboard_welcome_title: String get() = Tr.s(6409)
+  val onboard_welcome_subhead: String get() = Tr.s(6410)
+  val onboard_welcome_cta: String get() = Tr.s(6411)
+  val onboard_choice_title: String get() = Tr.s(6412)
+  val onboard_choice_subhead: String get() = Tr.s(6413)
+  val onboard_choice_enterprise_title: String get() = Tr.s(6414)
+  val onboard_choice_enterprise_desc: String get() = Tr.s(6415)
+  val onboard_choice_enterprise_cta: String get() = Tr.s(6416)
+  val onboard_choice_local_title: String get() = Tr.s(6417)
+  val onboard_choice_local_desc: String get() = Tr.s(6418)
+  val onboard_choice_local_cta: String get() = Tr.s(6419)
+  val onboard_enterprise_title: String get() = Tr.s(6420)
+  val onboard_enterprise_subhead: String get() = Tr.s(6421)
+  val onboard_enterprise_github: String get() = Tr.s(6422)
+  val onboard_enterprise_google: String get() = Tr.s(6423)
+  val onboard_enterprise_browser: String get() = Tr.s(6424)
+  val onboard_enterprise_server_label: String get() = Tr.s(6425)
+  val onboard_enterprise_token_toggle: String get() = Tr.s(6426)
+  val onboard_enterprise_token_hide: String get() = Tr.s(6427)
+  val onboard_enterprise_token_cta: String get() = Tr.s(6428)
+  val onboard_enterprise_waiting_title: String get() = Tr.s(6429)
+  val onboard_enterprise_waiting_desc: String get() = Tr.s(6430)
+  val onboard_enterprise_waiting_open: String get() = Tr.s(6431)
+  val onboard_enterprise_waiting_cancel: String get() = Tr.s(6432)
+  val onboard_enterprise_error_title: String get() = Tr.s(6433)
+  val onboard_enterprise_error_expired: String get() = Tr.s(6434)
+  val onboard_enterprise_error_unreachable: String get() = Tr.s(6435)
+  val onboard_enterprise_retry: String get() = Tr.s(6436)
+  fun onboard_enterprise_configured_both(org: Any): String = Tr.f(6437, arrayOf<Any>(org))
+  fun onboard_enterprise_configured_policy(org: Any): String = Tr.f(6438, arrayOf<Any>(org))
+  fun onboard_enterprise_configured_providers(org: Any): String = Tr.f(6439, arrayOf<Any>(org))
+  fun onboard_enterprise_configured_org(org: Any): String = Tr.f(6440, arrayOf<Any>(org))
+  fun onboard_enterprise_configured_cloud(org: Any): String = Tr.f(6441, arrayOf<Any>(org))
+  val onboard_enterprise_seat_full: String get() = Tr.s(6442)
+  val onboard_enterprise_seat_botonly: String get() = Tr.s(6443)
+  val onboard_enterprise_pricing_full: String get() = Tr.s(6444)
+  val onboard_enterprise_pricing_botonly: String get() = Tr.s(6445)
+  val onboard_ready_title: String get() = Tr.s(6446)
+  val onboard_ready_subhead_local: String get() = Tr.s(6447)
+  fun onboard_ready_subhead_enterprise(org: Any): String = Tr.f(6448, arrayOf<Any>(org))
+  val onboard_ready_cta: String get() = Tr.s(6449)
+  val mobile_onboard_local_title: String get() = Tr.s(6450)
+  val mobile_onboard_local_subhead: String get() = Tr.s(6451)
+  val mobile_onboard_server_custom: String get() = Tr.s(6452)
+  val mobile_onboard_switch_local: String get() = Tr.s(6453)
+  fun mobile_onboard_step(n: Any, total: Any): String = Tr.f(6454, arrayOf<Any>(n, total))
+  val onboard_enterprise_error_unreachable_title: String get() = Tr.s(6455)
+  val onboard_enterprise_policy_revoked_title: String get() = Tr.s(6456)
+  val onboard_enterprise_policy_revoked_body: String get() = Tr.s(6457)
+  val onboard_enterprise_policy_unverified_title: String get() = Tr.s(6458)
+  val onboard_enterprise_policy_unverified_body: String get() = Tr.s(6459)
+  val onboard_enterprise_policy_invalid_title: String get() = Tr.s(6460)
+  val onboard_enterprise_policy_invalid_body: String get() = Tr.s(6461)
+  val onboard_enterprise_token_label: String get() = Tr.s(6462)
+  val settings_accounts_lead: String get() = Tr.s(6463)
+  val settings_google_unconfigured: String get() = Tr.s(6464)
+  val settings_header_accounts: String get() = Tr.s(6465)
+  val settings_header_enterprise: String get() = Tr.s(6466)
+  val settings_header_agents: String get() = Tr.s(6467)
+  val settings_header_voice: String get() = Tr.s(6468)
+  val settings_header_machines: String get() = Tr.s(6469)
+  val settings_header_editors: String get() = Tr.s(6470)
+  val settings_header_about: String get() = Tr.s(6471)
+  val settings_sub_accounts: String get() = Tr.s(6472)
+  val settings_sub_enterprise: String get() = Tr.s(6473)
+  val settings_sub_notifications: String get() = Tr.s(6474)
+  val settings_sub_agents: String get() = Tr.s(6475)
+  val settings_sub_voice: String get() = Tr.s(6476)
+  val settings_sub_machines: String get() = Tr.s(6477)
+  val settings_sub_editors: String get() = Tr.s(6478)
+  val settings_sub_about: String get() = Tr.s(6479)
+  val settings_accounts_notsetup: String get() = Tr.s(6480)
+  val settings_about_pkg: String get() = Tr.s(6481)
+  val onboard_agents_subhead: String get() = Tr.s(6482)
+  val onboard_alwayson_subhead: String get() = Tr.s(6483)
+  val onboard_enterprise_back: String get() = Tr.s(6484)
+  val onboard_enterprise_server_custom: String get() = Tr.s(6485)
+  val onboard_enterprise_server_hide: String get() = Tr.s(6486)
+  val onboard_project_subhead: String get() = Tr.s(6487)
+  val onboard_rail_agents: String get() = Tr.s(6488)
+  val onboard_rail_alwayson: String get() = Tr.s(6489)
+  val onboard_rail_assistant: String get() = Tr.s(6490)
+  val onboard_rail_project: String get() = Tr.s(6491)
+  val onboard_rail_ready: String get() = Tr.s(6492)
+  val onboard_rail_signin: String get() = Tr.s(6493)
+  val onboard_rail_tools: String get() = Tr.s(6494)
+  val onboard_rail_welcome: String get() = Tr.s(6495)
+  val onboard_skip_setup: String get() = Tr.s(6496)
+  val onboard_tools_subhead: String get() = Tr.s(6497)
+  val onboard_uber_subhead: String get() = Tr.s(6498)
+  val onboard_welcome_usage_off: String get() = Tr.s(6499)
+  val onboard_welcome_usage_on: String get() = Tr.s(6500)
+  val gpui_tray_show: String get() = Tr.s(6501)
+  val gpui_tray_show_note: String get() = Tr.s(6502)
+  val push_ui_page_title: String get() = Tr.s(6503)
+  val push_ui_sec_categories: String get() = Tr.s(6504)
+  val push_ui_all_off_title: String get() = Tr.s(6505)
+  val push_ui_cat_needs_title: String get() = Tr.s(6506)
+  val push_ui_cat_mailroom_title: String get() = Tr.s(6507)
+  val push_ui_cat_turns_title: String get() = Tr.s(6508)
+  val push_ui_cat_swarm_title: String get() = Tr.s(6509)
+  val push_ui_cat_system_title: String get() = Tr.s(6510)
+  val push_ui_cat_reminders_title: String get() = Tr.s(6511)
+  val push_ui_on: String get() = Tr.s(6512)
+  val push_ui_off: String get() = Tr.s(6513)
+  val push_ui_sec_active: String get() = Tr.s(6514)
+  val push_ui_timeout_label: String get() = Tr.s(6515)
+  val push_ui_timeout_note: String get() = Tr.s(6516)
+  val push_ui_timeout_off_note: String get() = Tr.s(6517)
+  val push_ui_timeout_s30: String get() = Tr.s(6518)
+  val push_ui_timeout_s60: String get() = Tr.s(6519)
+  val push_ui_timeout_s120: String get() = Tr.s(6520)
+  val push_ui_timeout_s300: String get() = Tr.s(6521)
+  val push_ui_timeout_s0: String get() = Tr.s(6522)
+  fun push_ui_active_now(kind: Any, timeout: Any): String = Tr.f(6523, arrayOf<Any>(kind, timeout))
+  fun push_ui_active_deferred(count: Number): String = Tr.f(6524, arrayOf<Any>(count))
+  fun push_ui_active_deferred_in(count: Number, `in`: Any): String = Tr.f(6525, arrayOf<Any>(count, `in`))
+  val push_ui_kind_desktop: String get() = Tr.s(6526)
+  val push_ui_kind_web: String get() = Tr.s(6527)
+  val push_ui_sec_devices: String get() = Tr.s(6528)
+  val push_ui_devices_empty_title: String get() = Tr.s(6529)
+  val push_ui_devices_empty_note: String get() = Tr.s(6530)
+  val push_ui_devices_empty_mobile_title: String get() = Tr.s(6531)
+  val push_ui_devices_empty_mobile_note: String get() = Tr.s(6532)
+  fun push_ui_device_registered(time: Any): String = Tr.f(6533, arrayOf<Any>(time))
+  fun push_ui_device_last_push(status: Any, time: Any): String = Tr.f(6534, arrayOf<Any>(status, time))
+  val push_ui_device_last_none: String get() = Tr.s(6535)
+  val push_ui_device_muted: String get() = Tr.s(6536)
+  val push_ui_device_active: String get() = Tr.s(6537)
+  val push_ui_device_mute_btn: String get() = Tr.s(6538)
+  val push_ui_device_unmute_btn: String get() = Tr.s(6539)
+  val push_ui_env_production: String get() = Tr.s(6540)
+  val push_ui_env_sandbox: String get() = Tr.s(6541)
+  val push_ui_env_fcm: String get() = Tr.s(6542)
+  val push_ui_platform_ios: String get() = Tr.s(6543)
+  val push_ui_platform_android: String get() = Tr.s(6544)
+  val push_ui_transport_apns: String get() = Tr.s(6545)
+  val push_ui_transport_enterprise: String get() = Tr.s(6546)
+  val push_ui_transport_sink: String get() = Tr.s(6547)
+  val push_ui_transport_unconfigured: String get() = Tr.s(6548)
+  val push_ui_test_btn: String get() = Tr.s(6549)
+  val push_ui_test_sending: String get() = Tr.s(6550)
+  val push_ui_test_anyway: String get() = Tr.s(6551)
+  val push_ui_test_disabled_nodevices: String get() = Tr.s(6552)
+  val push_ui_test_suppressed: String get() = Tr.s(6553)
+  fun push_ui_test_sent(count: Number): String = Tr.f(6554, arrayOf<Any>(count))
+  fun push_ui_test_failed(count: Number): String = Tr.f(6555, arrayOf<Any>(count))
+  fun push_ui_test_mixed(sent: Any, failed: Any): String = Tr.f(6556, arrayOf<Any>(sent, failed))
+  val push_ui_status_ok: String get() = Tr.s(6557)
+  val push_ui_status_error: String get() = Tr.s(6558)
+  val push_ui_status_dead: String get() = Tr.s(6559)
+  val push_ui_status_none: String get() = Tr.s(6560)
+  val push_ui_status_suppressed: String get() = Tr.s(6561)
+  val push_ui_status_deferred: String get() = Tr.s(6562)
+  val push_ui_status_no_devices: String get() = Tr.s(6563)
+  val push_ui_err_baddevicetoken: String get() = Tr.s(6564)
+  val push_ui_err_unregistered: String get() = Tr.s(6565)
+  val push_ui_err_devicetokennotfortopic: String get() = Tr.s(6566)
+  val push_ui_err_invalidprovidertoken: String get() = Tr.s(6567)
+  val push_ui_err_expiredprovidertoken: String get() = Tr.s(6568)
+  val push_ui_err_topicdisallowed: String get() = Tr.s(6569)
+  val push_ui_err_badtopic: String get() = Tr.s(6570)
+  val push_ui_err_apnsunconfigured: String get() = Tr.s(6571)
+  val push_ui_err_toomanyrequests: String get() = Tr.s(6572)
+  val push_ui_err_badcollapseid: String get() = Tr.s(6573)
+  val push_ui_err_enterpriseauthexpired: String get() = Tr.s(6574)
+  val push_ui_err_enterpriseratelimited: String get() = Tr.s(6575)
+  val push_ui_err_enterprisedeliveryfailed: String get() = Tr.s(6576)
+  val push_ui_err_networkerror: String get() = Tr.s(6577)
+  val push_ui_err_unknown: String get() = Tr.s(6578)
+  fun push_ui_err_code(code: Any): String = Tr.f(6579, arrayOf<Any>(code))
+  val push_ui_time_justnow: String get() = Tr.s(6580)
+  fun push_ui_time_mins(n: Any): String = Tr.f(6581, arrayOf<Any>(n))
+  fun push_ui_time_hours(n: Any): String = Tr.f(6582, arrayOf<Any>(n))
+  fun push_ui_time_days(n: Any): String = Tr.f(6583, arrayOf<Any>(n))
+  val push_ui_time_never: String get() = Tr.s(6584)
+  val push_ui_load_failed: String get() = Tr.s(6585)
+  val push_ui_retry: String get() = Tr.s(6586)
+  val push_ui_device_unnamed: String get() = Tr.s(6587)
+  fun push_ui_in_secs(n: Any): String = Tr.f(6588, arrayOf<Any>(n))
+  fun push_ui_in_mins(n: Any): String = Tr.f(6589, arrayOf<Any>(n))
+  val push_ui_reason_active: String get() = Tr.s(6590)
+  val push_ui_reason_viewing: String get() = Tr.s(6591)
+  val push_ui_reason_catoff: String get() = Tr.s(6592)
+  val push_ui_reason_deferred: String get() = Tr.s(6593)
+  val push_ui_scope_phone: String get() = Tr.s(6594)
+  val push_ui_scope_phone_note: String get() = Tr.s(6595)
+  val push_ui_scope_all: String get() = Tr.s(6596)
+  fun gpui_detach_window_title(what: Any): String = Tr.f(6597, arrayOf<Any>(what))
+  val gpui_detach_window_title_none: String get() = Tr.s(6598)
+  fun gpui_window_title(what: Any): String = Tr.f(6599, arrayOf<Any>(what))
+  val gpui_window_title_none: String get() = Tr.s(6600)
+  val gpui_detach_dock: String get() = Tr.s(6601)
+  val gpui_detach_dock_tip: String get() = Tr.s(6602)
+  val gpui_detach_dock_where: String get() = Tr.s(6603)
+  val gpui_detach_popout_tip: String get() = Tr.s(6604)
+  val gpui_detach_empty: String get() = Tr.s(6605)
+  val gpui_detach_empty_next: String get() = Tr.s(6606)
+  val gpui_detach_nothread: String get() = Tr.s(6607)
+  val gpui_detach_nothread_next: String get() = Tr.s(6608)
+  val gpui_detach_chat: String get() = Tr.s(6609)
+  val gpui_detach_chat_tip: String get() = Tr.s(6610)
+  val gpui_detach_front_tip: String get() = Tr.s(6611)
+  val gpui_detach_failed: String get() = Tr.s(6612)
+  val gpui_detach_cmd_dock: String get() = Tr.s(6613)
+  val gpui_detach_cmd_show: String get() = Tr.s(6614)
+  val gpui_detach_cmd_popout: String get() = Tr.s(6615)
+  val gpui_detach_key: String get() = Tr.s(6616)
+  val gpui_detach_cef_stranded: String get() = Tr.s(6617)
+  val gpui_detach_focus: String get() = Tr.s(6618)
+  fun gpui_machines_provider_ready(provider: Any): String = Tr.f(6619, arrayOf<Any>(provider))
+  fun gpui_machines_provider_required(provider: Any): String = Tr.f(6620, arrayOf<Any>(provider))
+  val focus_title: String get() = Tr.s(6621)
+  val focus_role: String get() = Tr.s(6622)
+  val focus_nav: String get() = Tr.s(6623)
+  val focus_settings_toggle: String get() = Tr.s(6624)
+  val focus_settings_rhythm: String get() = Tr.s(6625)
+  val focus_settings_rhythm_adaptive: String get() = Tr.s(6626)
+  val focus_settings_rhythm_manual: String get() = Tr.s(6627)
+  val focus_settings_solo: String get() = Tr.s(6628)
+  val focus_guardrails_default: String get() = Tr.s(6629)
+  val focus_guardrails_solo: String get() = Tr.s(6630)
+  val focus_guardrails_android_default: String get() = Tr.s(6631)
+  val focus_guardrails_android_solo: String get() = Tr.s(6632)
+  val focus_brief_morning: String get() = Tr.s(6633)
+  val focus_brief_eod: String get() = Tr.s(6634)
+  val focus_brief_eod_full: String get() = Tr.s(6635)
+  val focus_rhythm_manual: String get() = Tr.s(6636)
+  val focus_rhythm_adaptive: String get() = Tr.s(6637)
+  val focus_brief_morning_empty: String get() = Tr.s(6638)
+  val focus_brief_morning_empty_mobile: String get() = Tr.s(6639)
+  val focus_brief_eod_empty: String get() = Tr.s(6640)
+  val focus_brief_eod_empty_mobile: String get() = Tr.s(6641)
+  val focus_overnight_run: String get() = Tr.s(6642)
+  val focus_overnight_running: String get() = Tr.s(6643)
+  val focus_zone_pillars: String get() = Tr.s(6644)
+  val focus_zone_pillars_empty: String get() = Tr.s(6645)
+  val focus_zone_pillars_empty_short: String get() = Tr.s(6646)
+  val focus_zone_decisions: String get() = Tr.s(6647)
+  val focus_zone_decisions_empty: String get() = Tr.s(6648)
+  val focus_zone_radar: String get() = Tr.s(6649)
+  val focus_zone_radar_empty: String get() = Tr.s(6650)
+  val focus_act_delegate: String get() = Tr.s(6651)
+  val focus_act_drop: String get() = Tr.s(6652)
+  val focus_act_park: String get() = Tr.s(6653)
+  val eda_editors: String get() = Tr.s(6654)
+  val eda_backend: String get() = Tr.s(6655)
+  val eda_backend_detail: String get() = Tr.s(6656)
+  val eda_auto: String get() = Tr.s(6657)
+  val gpui_mgmt_plan_proposed: String get() = Tr.s(6658)
+  val gpui_mgmt_plan_issues: String get() = Tr.s(6659)
+  val gpui_mgmt_plan_preview: String get() = Tr.s(6660)
+  val gpui_mgmt_plan_verified: String get() = Tr.s(6661)
+  val gpui_mgmt_plan_route_one: String get() = Tr.s(6662)
+  val gpui_mgmt_plan_route_many: String get() = Tr.s(6663)
+  val gpui_mgmt_plan_toreview: String get() = Tr.s(6664)
+  val gpui_mgmt_plan_routed: String get() = Tr.s(6665)
+  val gpui_mgmt_plan_actor_you: String get() = Tr.s(6666)
+  val gpui_mgmt_plan_actor_routing: String get() = Tr.s(6667)
+  val gpui_mgmt_plan_actor_waiting: String get() = Tr.s(6668)
+  val gpui_mgmt_plan_actor_savedrouting: String get() = Tr.s(6669)
+  val gpui_mgmt_plan_previewfloorplan: String get() = Tr.s(6670)
+  val gpui_mgmt_plan_editswin: String get() = Tr.s(6671)
+  val gpui_mgmt_plan_failedhint: String get() = Tr.s(6672)
+  val gpui_mgmt_plan_inspectblocker: String get() = Tr.s(6673)
+  val gpui_mgmt_plan_noteprefix: String get() = Tr.s(6674)
+  fun gpui_mech_more(n: Any): String = Tr.f(6675, arrayOf<Any>(n))
+  fun gpui_mech_open_parent(name: Any): String = Tr.f(6676, arrayOf<Any>(name))
+  fun gpui_mech_links(n: Number): String = Tr.f(6677, arrayOf<Any>(n))
+  fun gpui_mech_usedin(n: Any): String = Tr.f(6678, arrayOf<Any>(n))
+  fun gpui_mech_missing(n: Any): String = Tr.f(6679, arrayOf<Any>(n))
+  fun gpui_mech_gone(path: Any): String = Tr.f(6680, arrayOf<Any>(path))
+  val gpui_mech_in_assembly: String get() = Tr.s(6681)
+  val gpui_mech_used_in: String get() = Tr.s(6682)
+  val gpui_mech_state_missing: String get() = Tr.s(6683)
+  val gpui_mech_state_stale: String get() = Tr.s(6684)
+  val gpui_mech_hide: String get() = Tr.s(6685)
+  val gpui_mech_pin: String get() = Tr.s(6686)
+  val gpui_mech_emptyshelf: String get() = Tr.s(6687)
+  val gpui_mech_allfiles: String get() = Tr.s(6688)
+  val gpui_mech_onlyshelf: String get() = Tr.s(6689)
+  val gpui_mech_ask: String get() = Tr.s(6690)
+  val gpui_mech_draft: String get() = Tr.s(6691)
+  val gpui_mech_request: String get() = Tr.s(6692)
+  fun gpui_preview_failed(file: Any): String = Tr.f(6693, arrayOf<Any>(file))
+  val gpui_preview_copypath: String get() = Tr.s(6694)
+  val gpui_preview_clearsearch: String get() = Tr.s(6695)
+  val gpui_mech_nomatch: String get() = Tr.s(6696)
+  val mech_group_assemblies: String get() = Tr.s(6697)
+  val mech_group_subassemblies: String get() = Tr.s(6698)
+  val mech_group_parts: String get() = Tr.s(6699)
+  val mech_group_models: String get() = Tr.s(6700)
+  val mech_group_broken: String get() = Tr.s(6701)
+  val mech_group_exports: String get() = Tr.s(6702)
+  val mech_group_build: String get() = Tr.s(6703)
+  val mech_group_files: String get() = Tr.s(6704)
+  val mech_kind_assembly: String get() = Tr.s(6705)
+  val mech_kind_subassembly: String get() = Tr.s(6706)
+  val mech_kind_part: String get() = Tr.s(6707)
+  val mech_kind_model: String get() = Tr.s(6708)
+  val mech_kind_broken: String get() = Tr.s(6709)
+  val mech_kind_export: String get() = Tr.s(6710)
+  val mech_kind_build: String get() = Tr.s(6711)
+  val mech_kind_file: String get() = Tr.s(6712)
+  val gpui_mech_code_open: String get() = Tr.s(6713)
+  val gpui_mech_code_close: String get() = Tr.s(6714)
+  val gpui_mech_code_dry: String get() = Tr.s(6715)
+  val gpui_mech_code_running: String get() = Tr.s(6716)
+  fun gpui_mech_code_result(label: Any, text: Any): String = Tr.f(6717, arrayOf<Any>(label, text))
+  fun gpui_mech_opening(name: Any): String = Tr.f(6718, arrayOf<Any>(name))
+  fun gpui_mech_broken_head(name: Any): String = Tr.f(6719, arrayOf<Any>(name))
+  fun gpui_mech_broken_back(name: Any): String = Tr.f(6720, arrayOf<Any>(name))
+  val gpui_mech_broken_other: String get() = Tr.s(6721)
+  fun solidcraft_web_stage_links(name: Any, done: Any, total: Any): String = Tr.f(6722, arrayOf<Any>(name, done, total))
+  fun gpui_mech_matches(n: Any, total: Any): String = Tr.f(6723, arrayOf<Any>(n, total))
+  val gpui_mech_empty_title: String get() = Tr.s(6724)
+  fun gpui_mech_broken_still(name: Any): String = Tr.f(6725, arrayOf<Any>(name))
+  val gpui_mech_current: String get() = Tr.s(6726)
+  fun solidcraft_web_stage_engine_for(name: Any): String = Tr.f(6727, arrayOf<Any>(name))
+  fun solidcraft_web_stage_wasm_for(name: Any, pct: Any): String = Tr.f(6728, arrayOf<Any>(name, pct))
+  val fleet_title: String get() = Tr.s(6729)
+  val fleet_desc: String get() = Tr.s(6730)
+  val fleet_start: String get() = Tr.s(6731)
+  val fleet_updating: String get() = Tr.s(6732)
+  val fleet_cancel: String get() = Tr.s(6733)
+  val fleet_retry: String get() = Tr.s(6734)
+  val fleet_retry_failed: String get() = Tr.s(6735)
+  val fleet_offline: String get() = Tr.s(6736)
+  val fleet_offline_skipped: String get() = Tr.s(6737)
+  val fleet_silent_title: String get() = Tr.s(6738)
+  val fleet_silent_app: String get() = Tr.s(6739)
+  val fleet_silent_app_desc: String get() = Tr.s(6740)
+  val fleet_silent_providers: String get() = Tr.s(6741)
+  val fleet_silent_providers_desc: String get() = Tr.s(6742)
+  val fleet_silent_peers: String get() = Tr.s(6743)
+  val fleet_off: String get() = Tr.s(6744)
+  val fleet_on: String get() = Tr.s(6745)
+  val fleet_app: String get() = Tr.s(6746)
+  val fleet_state_failed: String get() = Tr.s(6747)
+  val fleet_state_updated: String get() = Tr.s(6748)
+  val fleet_state_uptodate: String get() = Tr.s(6749)
+  val fleet_state_waiting: String get() = Tr.s(6750)
+  fun gpui_b_files_replaced(n: Number): String = Tr.f(6751, arrayOf<Any>(n))
+  fun gpui_b_files_saved_file(name: Any): String = Tr.f(6752, arrayOf<Any>(name))
+  fun gpui_b_files_conflict(name: Any): String = Tr.f(6753, arrayOf<Any>(name))
+  fun gpui_b_files_matches(n: Number): String = Tr.f(6754, arrayOf<Any>(n))
+  fun gpui_b_files_caret(line: Any, col: Any): String = Tr.f(6755, arrayOf<Any>(line, col))
+  fun gpui_b_files_csv_rows(n: Number, cols: Any): String = Tr.f(6756, arrayOf<Any>(n, cols))
+  val gpui_files_ed_against: String get() = Tr.s(6757)
+  val gpui_files_ed_asking: String get() = Tr.s(6758)
+  val gpui_files_ed_csv_hint: String get() = Tr.s(6759)
+  val gpui_files_ed_copy_rel: String get() = Tr.s(6760)
+  val gpui_files_ed_duplicate: String get() = Tr.s(6761)
+  val gpui_files_ed_duplicated: String get() = Tr.s(6762)
+  val gpui_files_ed_find: String get() = Tr.s(6763)
+  val gpui_files_ed_nohead: String get() = Tr.s(6764)
+  val gpui_files_ed_trash: String get() = Tr.s(6765)
+  val gpui_files_ed_trashed: String get() = Tr.s(6766)
+  val gpui_files_ed_unlisted: String get() = Tr.s(6767)
+  val gpui_files_ed_nochanges: String get() = Tr.s(6768)
+  val gpui_files_ed_open_folder: String get() = Tr.s(6769)
+  val gpui_files_ed_open_default: String get() = Tr.s(6770)
+  val gpui_files_ed_overwrite: String get() = Tr.s(6771)
+  val gpui_files_ed_readonly: String get() = Tr.s(6772)
+  val gpui_files_ed_replace_with: String get() = Tr.s(6773)
+  val gpui_files_ed_reveal_finder: String get() = Tr.s(6774)
+  val gpui_files_ed_reveal_explorer: String get() = Tr.s(6775)
+  val gpui_files_ed_revealed: String get() = Tr.s(6776)
+  val gpui_files_ed_table: String get() = Tr.s(6777)
+  val gpui_files_ed_changed: String get() = Tr.s(6778)
+  val gpui_files_ed_binary: String get() = Tr.s(6779)
+  val gpui_files_ed_table_empty: String get() = Tr.s(6780)
+  val gpui_files_ed_unsaved: String get() = Tr.s(6781)
+  val gpui_files_ed_unsaved_changes: String get() = Tr.s(6782)
+  val eda_tscircuit_cli: String get() = Tr.s(6783)
+  val sidebar_tabs: String get() = Tr.s(6784)
+  val sidebar_tabs_move_top: String get() = Tr.s(6785)
+  val sidebar_tabs_move_bottom: String get() = Tr.s(6786)
+  fun mobile_handoff_moved(machine: Any, title: Any): String = Tr.f(6787, arrayOf<Any>(machine, title))
+  val gpui_theme_night: String get() = Tr.s(6788)
+  val gpui_theme_daylight: String get() = Tr.s(6789)
+  val gpui_theme_warm: String get() = Tr.s(6790)
+  val settings_limits_budgets_label: String get() = Tr.s(6791)
+  val settings_limits_budgets_note: String get() = Tr.s(6792)
+  val web_browser_navigation: String get() = Tr.s(6793)
+  val web_browser_address: String get() = Tr.s(6794)
+  val web_browser_go: String get() = Tr.s(6795)
+  val web_browser_more: String get() = Tr.s(6796)
+  val web_browser_type: String get() = Tr.s(6797)
+  val web_browser_text: String get() = Tr.s(6798)
+  val web_browser_keyboard: String get() = Tr.s(6799)
+  val web_browser_frame: String get() = Tr.s(6800)
+  val web_browser_loading: String get() = Tr.s(6801)
+  val web_browser_retry: String get() = Tr.s(6802)
+  val web_browser_close: String get() = Tr.s(6803)
+  val web_browser_paused: String get() = Tr.s(6804)
+  val web_browser_you: String get() = Tr.s(6805)
+  val web_browser_agent: String get() = Tr.s(6806)
+  val web_browser_offline: String get() = Tr.s(6807)
+  val web_browser_reconnect: String get() = Tr.s(6808)
+  val web_browser_empty: String get() = Tr.s(6809)
+  val web_browser_unavailable: String get() = Tr.s(6810)
+  val web_browser_interrupted: String get() = Tr.s(6811)
+  val web_browser_dismiss: String get() = Tr.s(6812)
+  fun gpui_plot_ctx_send_item(target: Any): String = Tr.f(6813, arrayOf<Any>(target))
+  fun gpui_plot_ctx_reroute_net(net: Any): String = Tr.f(6814, arrayOf<Any>(net))
+  val gpui_plot_ctx_optimize_track: String get() = Tr.s(6815)
+  fun gpui_plot_ctx_optimize_net(net: Any): String = Tr.f(6816, arrayOf<Any>(net))
+  val gpui_plot_ctx_send_region: String get() = Tr.s(6817)
+  val gpui_plot_ctx_copy_info: String get() = Tr.s(6818)
+  val gpui_kicad_unattached: String get() = Tr.s(6819)
+  val gpui_usage_insights: String get() = Tr.s(6820)
+  val gpui_usage_guardrails: String get() = Tr.s(6821)
+  val gpui_usage_guardrails_tip: String get() = Tr.s(6822)
+  val gpui_mgmt_bom_checked: String get() = Tr.s(6823)
+  val gpui_mgmt_bom_refreshing: String get() = Tr.s(6824)
+  val gpui_mgmt_bom_stock_checked: String get() = Tr.s(6825)
+  val gpui_mgmt_bom_search_ph: String get() = Tr.s(6826)
+  val gpui_mgmt_bom_filter_issues: String get() = Tr.s(6827)
+  val gpui_mgmt_bom_filter_out: String get() = Tr.s(6828)
+  val gpui_mgmt_bom_filter_unmatched: String get() = Tr.s(6829)
+  val gpui_mgmt_bom_filter_extended: String get() = Tr.s(6830)
+  val gpui_mgmt_bom_recheck_tip: String get() = Tr.s(6831)
+  val gpui_mgmt_bom_recheck: String get() = Tr.s(6832)
+  val gpui_mgmt_bom_fix_ai_tip: String get() = Tr.s(6833)
+  val gpui_mgmt_bom_fix_ai: String get() = Tr.s(6834)
+  val gpui_mgmt_bom_no_pn: String get() = Tr.s(6835)
+  val gpui_mgmt_bom_search_tip: String get() = Tr.s(6836)
+  val gpui_mgmt_bom_search_btn: String get() = Tr.s(6837)
+  val gpui_mgmt_bom_search_nofee: String get() = Tr.s(6838)
+  val gpui_mgmt_bom_search_instock: String get() = Tr.s(6839)
+  val gpui_mgmt_bom_search_pkg: String get() = Tr.s(6840)
+  val gpui_mgmt_bom_search_loading: String get() = Tr.s(6841)
+  val gpui_mgmt_bom_search_empty: String get() = Tr.s(6842)
+  val gpui_mgmt_bom_search_apply_tip: String get() = Tr.s(6843)
+  val gpui_order_bom_not_in_stock: String get() = Tr.s(6844)
+  val gpui_order_bom_missing_pn: String get() = Tr.s(6845)
+  val gpui_order_bom_parts_check: String get() = Tr.s(6846)
+  val gpui_order_bom_checking: String get() = Tr.s(6847)
+  val gpui_order_bom_nofee: String get() = Tr.s(6848)
+  val gpui_order_bom_in_stock: String get() = Tr.s(6849)
+  val gpui_order_bom_review: String get() = Tr.s(6850)
+  val gpui_streamer_cover: String get() = Tr.s(6851)
+  val gpui_streamer_counts: String get() = Tr.s(6852)
+  val gpui_streamer_reveal: String get() = Tr.s(6853)
+  val gpui_streamer_conceal: String get() = Tr.s(6854)
+  val onboard_welcome_change_folder: String get() = Tr.s(6855)
+  val onboard_rail_setup: String get() = Tr.s(6856)
+  val onboard_rail_start: String get() = Tr.s(6857)
+  val onboard_start_create_open: String get() = Tr.s(6858)
+  val onboard_start_create_start: String get() = Tr.s(6859)
+  val onboard_start_open: String get() = Tr.s(6860)
+  val onboard_start_skip_project: String get() = Tr.s(6861)
+  val onboard_start_customize: String get() = Tr.s(6862)
+  val onboard_setup_done_managing: String get() = Tr.s(6863)
+  val onboard_empty_shortcuts: String get() = Tr.s(6864)
+  val onboard_empty_first_title: String get() = Tr.s(6865)
+  val onboard_empty_first_sub: String get() = Tr.s(6866)
+  val onboard_empty_pick_title: String get() = Tr.s(6867)
+  val onboard_empty_pick_sub: String get() = Tr.s(6868)
+  val onboard_starter_blinky: String get() = Tr.s(6869)
+  val onboard_starter_review: String get() = Tr.s(6870)
+  val onboard_starter_enclosure: String get() = Tr.s(6871)
+  val onboard_starter_bot_help: String get() = Tr.s(6872)
+  val onboard_starter_bot_remind: String get() = Tr.s(6873)
+  val onboard_starter_bot_new: String get() = Tr.s(6874)
+  val gpui_browser_confirm: String get() = Tr.s(6875)
+  val gpui_browser_offline: String get() = Tr.s(6876)
+  val gpui_browser_canceled: String get() = Tr.s(6877)
+  val gpui_browser_checkpoint: String get() = Tr.s(6878)
+  val gpui_browser_clear: String get() = Tr.s(6879)
+  val gpui_browser_click: String get() = Tr.s(6880)
+  val gpui_browser_copyimageurl: String get() = Tr.s(6881)
+  val gpui_browser_copylink: String get() = Tr.s(6882)
+  val gpui_browser_copypage: String get() = Tr.s(6883)
+  val gpui_browser_imageerror: String get() = Tr.s(6884)
+  val gpui_browser_interrupted: String get() = Tr.s(6885)
+  val gpui_browser_downloads: String get() = Tr.s(6886)
+  val gpui_browser_editnote: String get() = Tr.s(6887)
+  val gpui_browser_neednote: String get() = Tr.s(6888)
+  val gpui_browser_needname: String get() = Tr.s(6889)
+  val gpui_browser_goto: String get() = Tr.s(6890)
+  val gpui_browser_inspect: String get() = Tr.s(6891)
+  val gpui_browser_empty: String get() = Tr.s(6892)
+  val gpui_browser_hint: String get() = Tr.s(6893)
+  val gpui_browser_openimage: String get() = Tr.s(6894)
+  val gpui_browser_openlink: String get() = Tr.s(6895)
+  val gpui_browser_press: String get() = Tr.s(6896)
+  val gpui_browser_recording: String get() = Tr.s(6897)
+  val gpui_browser_savelink: String get() = Tr.s(6898)
+  val gpui_browser_savepage: String get() = Tr.s(6899)
+  val gpui_browser_savetask: String get() = Tr.s(6900)
+  val gpui_browser_search: String get() = Tr.s(6901)
+  val gpui_browser_showsteps: String get() = Tr.s(6902)
+  val gpui_browser_review: String get() = Tr.s(6903)
+  val gpui_browser_taskname: String get() = Tr.s(6904)
+  val gpui_browser_teach: String get() = Tr.s(6905)
+  val gpui_browser_type: String get() = Tr.s(6906)
+  val gpui_browser_wait: String get() = Tr.s(6907)
+  val gpui_browser_waittext: String get() = Tr.s(6908)
+  val onboard_agents_label: String get() = Tr.s(6909)
+  val onboard_agents_found_ready: String get() = Tr.s(6910)
+  val onboard_agents_found_todo: String get() = Tr.s(6911)
+  val onboard_agents_install_another: String get() = Tr.s(6912)
+  val onboard_assistant_label: String get() = Tr.s(6913)
+  val onboard_assistant_role: String get() = Tr.s(6914)
+  val onboard_assistant_name_blank: String get() = Tr.s(6915)
+  val onboard_assistant_name_hint: String get() = Tr.s(6916)
+  val onboard_assistant_what: String get() = Tr.s(6917)
+  val onboard_guide_assistant_desc: String get() = Tr.s(6918)
+  val gpui_startup_title: String get() = Tr.s(6919)
+  val gpui_startup_workspace: String get() = Tr.s(6920)
+  val gpui_startup_bots: String get() = Tr.s(6921)
+  val gpui_startup_hub: String get() = Tr.s(6922)
+  val gpui_acct_changed: String get() = Tr.s(6923)
+  val gpui_redline_arrow: String get() = Tr.s(6924)
+  val gpui_redline_ellipse: String get() = Tr.s(6925)
+  val gpui_redline_polygon: String get() = Tr.s(6926)
+  val gpui_redline_pan: String get() = Tr.s(6927)
+  val gpui_redline_issue: String get() = Tr.s(6928)
+  val gpui_redline_keepout: String get() = Tr.s(6929)
+  val gpui_redline_placement: String get() = Tr.s(6930)
+  val gpui_redline_pour: String get() = Tr.s(6931)
+  val gpui_redline_corridor: String get() = Tr.s(6932)
+  val gpui_redline_label: String get() = Tr.s(6933)
+  val gpui_redline_open: String get() = Tr.s(6934)
+  val gpui_redline_resume: String get() = Tr.s(6935)
+  val gpui_redline_finish: String get() = Tr.s(6936)
+  val gpui_redline_medium: String get() = Tr.s(6937)
+  val gpui_redline_bold: String get() = Tr.s(6938)
+  val gpui_redline_fine: String get() = Tr.s(6939)
+  val gpui_redline_redo: String get() = Tr.s(6940)
+  val gpui_redline_move: String get() = Tr.s(6941)
+  val gpui_redline_send: String get() = Tr.s(6942)
+  val gpui_redline_error: String get() = Tr.s(6943)
+  val gpui_redline_saved: String get() = Tr.s(6944)
+  fun gpui_redline_drag(tool: Any): String = Tr.f(6945, arrayOf<Any>(tool))
+  fun gpui_redline_count(n: Any): String = Tr.f(6946, arrayOf<Any>(n))
+  fun gpui_redline_points(n: Any): String = Tr.f(6947, arrayOf<Any>(n))
+  val gpui_keybinds_title: String get() = Tr.s(6948)
+  val gpui_keybinds_busy: String get() = Tr.s(6949)
+  val gpui_keybinds_conflict: String get() = Tr.s(6950)
+  val gpui_keybinds_count: String get() = Tr.s(6951)
+  val gpui_keybinds_fixed: String get() = Tr.s(6952)
+  val gpui_keybinds_none: String get() = Tr.s(6953)
+  val gpui_keybinds_input: String get() = Tr.s(6954)
+  val gpui_keybinds_record: String get() = Tr.s(6955)
+  val gpui_keybinds_reopen: String get() = Tr.s(6956)
+  val gpui_keybinds_click: String get() = Tr.s(6957)
+  val gpui_keybinds_press: String get() = Tr.s(6958)
+  val gpui_keybinds_add: String get() = Tr.s(6959)
+  val gpui_keybinds_scope: String get() = Tr.s(6960)
+  val gpui_keybinds_show: String get() = Tr.s(6961)
+  val gpui_keybinds_global: String get() = Tr.s(6962)
+  val gpui_keybinds_files: String get() = Tr.s(6963)
+  val gpui_keybinds_shadow: String get() = Tr.s(6964)
+  val gpui_keybinds_conflicts: String get() = Tr.s(6965)
+  val gpui_keybinds_restore: String get() = Tr.s(6966)
+  val gpui_keybinds_confirm: String get() = Tr.s(6967)
+  val gpui_keybinds_navigate: String get() = Tr.s(6968)
+  val gpui_keybinds_swap: String get() = Tr.s(6969)
+  val gpui_keybinds_chat: String get() = Tr.s(6970)
+  val gpui_keybinds_viewer: String get() = Tr.s(6971)
+  val gpui_keybinds_synced: String get() = Tr.s(6972)
+  val gpui_keybinds_defaults: String get() = Tr.s(6973)
+  val gpui_keybinds_common: String get() = Tr.s(6974)
+  val gpui_keybinds_sketch: String get() = Tr.s(6975)
+  val gpui_keybinds_inspect: String get() = Tr.s(6976)
+  val gpui_keybinds_written: String get() = Tr.s(6977)
+  val gpui_keybinds_apply: String get() = Tr.s(6978)
+  val gpui_keybinds_cancel: String get() = Tr.s(6979)
+  val gpui_keybinds_matches: String get() = Tr.s(6980)
+  val gpui_keybinds_broken: String get() = Tr.s(6981)
+  val android_streamer_clipboard: String get() = Tr.s(6982)
+  val mobile_streamer_note: String get() = Tr.s(6983)
+  val ios_streamer_activity: String get() = Tr.s(6984)
+  val editor_open: String get() = Tr.s(6985)
+  val editor_desktop: String get() = Tr.s(6986)
+  val editor_share: String get() = Tr.s(6987)
+  val editor_failed: String get() = Tr.s(6988)
+  val editor_preview: String get() = Tr.s(6989)
+  fun gpui_editor_images(count: Any): String = Tr.f(6990, arrayOf<Any>(count))
+  fun gpui_editor_auto(name: Any): String = Tr.f(6991, arrayOf<Any>(name))
+  val gpui_editor_default: String get() = Tr.s(6992)
+  val gpui_editor_test: String get() = Tr.s(6993)
+  fun gpui_editor_empty(names: Any): String = Tr.f(6994, arrayOf<Any>(names))
+  fun gpui_editor_gone(name: Any): String = Tr.f(6995, arrayOf<Any>(name))
+  val gpui_editor_opened: String get() = Tr.s(6996)
+  val gpui_editor_failed: String get() = Tr.s(6997)
+  val gpui_editor_close: String get() = Tr.s(6998)
+  val gpui_editor_choose: String get() = Tr.s(6999)
+  val sandbox_title: String get() = Tr.s(7000)
+  val sandbox_now: String get() = Tr.s(7001)
+  val sandbox_recheck: String get() = Tr.s(7002)
+  val sandbox_profile: String get() = Tr.s(7003)
+  val sandbox_strict: String get() = Tr.s(7004)
+  val sandbox_workspace_allows: String get() = Tr.s(7005)
+  val sandbox_strict_allows: String get() = Tr.s(7006)
+  val sandbox_rw_title: String get() = Tr.s(7007)
+  val sandbox_ro_title: String get() = Tr.s(7008)
+  val sandbox_rw_add: String get() = Tr.s(7009)
+  val sandbox_ro_add: String get() = Tr.s(7010)
+  val sandbox_machine: String get() = Tr.s(7011)
+  val sandbox_this_machine: String get() = Tr.s(7012)
+  val sandbox_own: String get() = Tr.s(7013)
+  val sandbox_partly: String get() = Tr.s(7014)
+  val sandbox_writable_now: String get() = Tr.s(7015)
+  val sandbox_set_by: String get() = Tr.s(7016)
+  val sandbox_enforced_by: String get() = Tr.s(7017)
+  val sandbox_writes: String get() = Tr.s(7018)
+  val sandbox_reads: String get() = Tr.s(7019)
+  val sandbox_blocked_thread: String get() = Tr.s(7020)
+  val sandbox_blocked_count: String get() = Tr.s(7021)
+  val sandbox_not_changed: String get() = Tr.s(7022)
+  val sandbox_checking: String get() = Tr.s(7023)
+  val sandbox_off_badge: String get() = Tr.s(7024)
+  val sandbox_settings: String get() = Tr.s(7025)
+  val sandbox_no_answer: String get() = Tr.s(7026)
+  val sandbox_search_detail: String get() = Tr.s(7027)
+  val sandbox_applies: String get() = Tr.s(7028)
+  val sandbox_blurb_off: String get() = Tr.s(7029)
+  val sandbox_blurb_workspace: String get() = Tr.s(7030)
+  val sandbox_blurb_strict: String get() = Tr.s(7031)
+  val sandbox_net_on: String get() = Tr.s(7032)
+  val sandbox_net_off: String get() = Tr.s(7033)
+  val sandbox_rw_none: String get() = Tr.s(7034)
+  val sandbox_ro_none: String get() = Tr.s(7035)
+  val sandbox_rw_some: String get() = Tr.s(7036)
+  val sandbox_ro_some: String get() = Tr.s(7037)
+  val sandbox_path_note: String get() = Tr.s(7038)
+  val sandbox_projects_note: String get() = Tr.s(7039)
+  val sandbox_headline_off: String get() = Tr.s(7040)
+  val sandbox_headline_blocked: String get() = Tr.s(7041)
+  val sandbox_not_enforced: String get() = Tr.s(7042)
+  val ios_island_overdue: String get() = Tr.s(7043)
+  val ios_island_outdated: String get() = Tr.s(7044)
+  val mobile_kicad_code_title: String get() = Tr.s(7045)
+  val mobile_kicad_code_detail: String get() = Tr.s(7046)
+  val mobile_kicad_code_linux: String get() = Tr.s(7047)
+  val mobile_kicad_code_load: String get() = Tr.s(7048)
+  val mobile_kicad_code_save: String get() = Tr.s(7049)
+  val project_create: String get() = Tr.s(7050)
+  val project_create_menu: String get() = Tr.s(7051)
+  val project_create_detail: String get() = Tr.s(7052)
+  val project_create_group: String get() = Tr.s(7053)
+  val machines_switch_all: String get() = Tr.s(7054)
+  val machines_switch_show: String get() = Tr.s(7055)
+  val machines_switch_hub: String get() = Tr.s(7056)
+  val machines_switch_add: String get() = Tr.s(7057)
+  val machines_switch_manage: String get() = Tr.s(7058)
+  fun machines_switch_via(hub: Any): String = Tr.f(7059, arrayOf<Any>(hub))
+  val machines_switch_this: String get() = Tr.s(7060)
+  val cloud_onboard_phase_signing_in: String get() = Tr.s(7061)
+  val cloud_onboard_phase_creating: String get() = Tr.s(7062)
+  val cloud_onboard_phase_booting: String get() = Tr.s(7063)
+  val cloud_onboard_phase_pairing: String get() = Tr.s(7064)
+  val cloud_onboard_phase_ready: String get() = Tr.s(7065)
+  val cloud_onboard_create: String get() = Tr.s(7066)
+  val cloud_onboard_wake_open: String get() = Tr.s(7067)
+  val cloud_onboard_waking: String get() = Tr.s(7068)
+  val cloud_onboard_creating: String get() = Tr.s(7069)
+  val cloud_onboard_booting: String get() = Tr.s(7070)
+  val cloud_onboard_pairing: String get() = Tr.s(7071)
+  val cloud_onboard_sleeping: String get() = Tr.s(7072)
+  val cloud_onboard_retry: String get() = Tr.s(7073)
+  val cloud_onboard_err_create: String get() = Tr.s(7074)
+  val cloud_onboard_err_admin: String get() = Tr.s(7075)
+  val cloud_onboard_err_quota: String get() = Tr.s(7076)
+  val cloud_onboard_err_timeout: String get() = Tr.s(7077)
+  val cloud_onboard_err_unsafe_url: String get() = Tr.s(7078)
+  val cloud_onboard_attention: String get() = Tr.s(7079)
+  val cloud_onboard_wake: String get() = Tr.s(7080)
+  val cloud_onboard_reconnect: String get() = Tr.s(7081)
+  val cloud_onboard_setup_title: String get() = Tr.s(7082)
+  val cloud_onboard_setup_failed: String get() = Tr.s(7083)
+  val cloud_onboard_setup_incomplete: String get() = Tr.s(7084)
+  val cloud_onboard_use_local: String get() = Tr.s(7085)
+  val cloud_onboard_move_uberbot: String get() = Tr.s(7086)
+  val sexcrandr_realtime: String get() = Tr.s(7087)
+  val sexcrandr_trace: String get() = Tr.s(7088)
+  val sexcrandr_exposure: String get() = Tr.s(7089)
+  val sexcrandr_aperture: String get() = Tr.s(7090)
+  val sexcrandr_mat: String get() = Tr.s(7091)
+  val sexcrandr_dof: String get() = Tr.s(7092)
+  val sexcrandr_shot_closeup: String get() = Tr.s(7093)
+  val sexcrandr_shot_corner: String get() = Tr.s(7094)
+  val sexcrandr_shot_edge: String get() = Tr.s(7095)
+  val sexcrandr_copied: String get() = Tr.s(7096)
+  val sexcrandr_saved: String get() = Tr.s(7097)
+  val sexcrandr_studio: String get() = Tr.s(7098)
+  val sexcrandr_starting: String get() = Tr.s(7099)
+  val sexcrandr_failed: String get() = Tr.s(7100)
+  val sexcrandr_ready: String get() = Tr.s(7101)
+  fun sexcrandr_step(step: Any, total: Any, seconds: Any): String = Tr.f(7102, arrayOf<Any>(step, total, seconds))
+  val sexcrandr_open: String get() = Tr.s(7103)
+  val sexcrandr_check: String get() = Tr.s(7104)
+  val sexcrandr_cached: String get() = Tr.s(7105)
+  val sexcrandr_geometry: String get() = Tr.s(7106)
+  val sexcrandr_parts: String get() = Tr.s(7107)
+  val sexcrandr_maps: String get() = Tr.s(7108)
+  val sexcrandr_solder: String get() = Tr.s(7109)
+  val sexcrandr_launch: String get() = Tr.s(7110)
+  val sexcrandr_opened: String get() = Tr.s(7111)
+  val sexcrandr_phone_title: String get() = Tr.s(7112)
+  val sexcrandr_phone_unavailable: String get() = Tr.s(7113)
+  val sexcrandr_phone_busy: String get() = Tr.s(7114)
+  val sexcrandr_phone_error: String get() = Tr.s(7115)
+  val sexcrandr_phone_mode: String get() = Tr.s(7116)
+  val sexcrandr_phone_deferred: String get() = Tr.s(7117)
+  val sexcrandr_phone_pathtrace: String get() = Tr.s(7118)
+  val sexcrandr_phone_shot: String get() = Tr.s(7119)
+  val sexcrandr_phone_hdri: String get() = Tr.s(7120)
+  val sexcrandr_phone_default: String get() = Tr.s(7121)
+  val sexcrandr_phone_high: String get() = Tr.s(7122)
+  val sexcrandr_phone_render: String get() = Tr.s(7123)
+  val sexcrandr_phone_denoise: String get() = Tr.s(7124)
+  val sexcrandr_phone_encode: String get() = Tr.s(7125)
+  val sexcrandr_phone_download: String get() = Tr.s(7126)
+  val sexcrandr_phone_savefailed: String get() = Tr.s(7127)
+  val sexcrandr_phone_hero: String get() = Tr.s(7128)
+  val sexcrandr_phone_closeup: String get() = Tr.s(7129)
+  val sexcrandr_phone_corner: String get() = Tr.s(7130)
+  val sexcrandr_phone_edge: String get() = Tr.s(7131)
+  val sexcrandr_phone_top: String get() = Tr.s(7132)
+  val sexcrandr_phone_bottom: String get() = Tr.s(7133)
+  val sexcrandr_phone_front: String get() = Tr.s(7134)
+  val sexcrandr_phone_back: String get() = Tr.s(7135)
+  val sexcrandr_phone_left: String get() = Tr.s(7136)
+  val sexcrandr_phone_right: String get() = Tr.s(7137)
+  val composer_command_attachments: String get() = Tr.s(7138)
+  val settings_row_sandbox_by_project: String get() = Tr.s(7139)
+  val settings_row_what_the_sandbox_allows: String get() = Tr.s(7140)
+  val settings_row_network_and_updates: String get() = Tr.s(7141)
+  val settings_row_display: String get() = Tr.s(7142)
+  val settings_row_auto_uses_the_dedicated_gpu_for: String get() = Tr.s(7143)
+  val settings_row_at_launch: String get() = Tr.s(7144)
+  val settings_row_hides_accounts_projects_paths_and_keys: String get() = Tr.s(7145)
+  val settings_row_sees_screens_shared_through_the_desktop: String get() = Tr.s(7146)
+  val settings_row_macos_does_not_report_sharing_use: String get() = Tr.s(7147)
+  val settings_row_windows_does_not_report_sharing_use: String get() = Tr.s(7148)
+  val settings_row_unattended_runs_have_no_stop: String get() = Tr.s(7149)
+  val settings_row_changes_apply_when_an_agent_next: String get() = Tr.s(7150)
+  val settings_row_agents_can_change_any_file_you: String get() = Tr.s(7151)
+  val settings_row_agents_write_only_their_project_and: String get() = Tr.s(7152)
+  val settings_row_agents_see_only_their_project_and: String get() = Tr.s(7153)
+  val settings_row_in_every_project: String get() = Tr.s(7154)
+  val settings_row_system_folders_and_folders_with_logins: String get() = Tr.s(7155)
+  val settings_row_datasets_or_mnt_parts: String get() = Tr.s(7156)
+  val settings_row_default_follows_the_profile_above: String get() = Tr.s(7157)
+  val settings_row_every_agent_gets_these_from_its: String get() = Tr.s(7158)
+  fun settings_row_every_agent_gets_these_from_its2(what: Any): String = Tr.f(7159, arrayOf<Any>(what))
+  val settings_row_agents_summarize_files_and_threads_in: String get() = Tr.s(7160)
+  val settings_row_agents_adding_servers: String get() = Tr.s(7161)
+  val settings_row_ask_me_first: String get() = Tr.s(7162)
+  val settings_row_a_server_runs_code_on_this: String get() = Tr.s(7163)
+  val settings_row_adds_without_asking: String get() = Tr.s(7164)
+  fun settings_row_its_threads_bots_and_projects_leave(name: Any): String = Tr.f(7165, arrayOf<Any>(name))
+  val settings_row_a_one_time_code: String get() = Tr.s(7166)
+  val settings_row_the_name_agents_and_mentions_use: String get() = Tr.s(7167)
+  val settings_row_hub_default_theme: String get() = Tr.s(7168)
+  val settings_row_for_the_web_and_devices_that: String get() = Tr.s(7169)
+  val settings_row_briefs_commitments_and_an_end_of: String get() = Tr.s(7170)
+  val settings_row_adaptive_follows_your_activity_manual_runs: String get() = Tr.s(7171)
+  val settings_row_blocks_with_no_guests_email_and: String get() = Tr.s(7172)
+  val settings_row_auto_gives_each_thread_its_own: String get() = Tr.s(7173)
+  val settings_row_only_threads_that_need_attention: String get() = Tr.s(7174)
+  val settings_row_idle_workers_settle_is_never: String get() = Tr.s(7175)
+  val settings_row_idle_personal_threads_settle_is_never: String get() = Tr.s(7176)
+  val settings_row_read_replies_use_the_worker_grace: String get() = Tr.s(7177)
+  val settings_row_caps_swarms_rooms_tasks_and_unattended: String get() = Tr.s(7178)
+  val settings_row_autonomous_turns_pause_here: String get() = Tr.s(7179)
+  val settings_row_when_a_task_names_none: String get() = Tr.s(7180)
+  val settings_row_custom_limits: String get() = Tr.s(7181)
+  val settings_row_enter_an_http_or_https_url: String get() = Tr.s(7182)
+  val settings_row_empty_is_off: String get() = Tr.s(7183)
+  val settings_row_signs_each_request_empty_uses_the: String get() = Tr.s(7184)
+  val settings_row_they_go_to_refs_backplane: String get() = Tr.s(7185)
+  val settings_row_approvals_and_questions: String get() = Tr.s(7186)
+  val settings_row_done_failed_or_merged: String get() = Tr.s(7187)
+  val settings_row_every_turn_that_ends: String get() = Tr.s(7188)
+  val settings_row_notification_sounds: String get() = Tr.s(7189)
+  val settings_row_use_hour_hh_mm_start_and: String get() = Tr.s(7190)
+  val settings_row_approvals_that_block_an_agent: String get() = Tr.s(7191)
+  val settings_row_clears_setup_s_progress_and_starts: String get() = Tr.s(7192)
+  fun settings_row_in_on_the_hub_s_machine(path: Any): String = Tr.f(7193, arrayOf<Any>(path))
+  fun settings_row_is_not_installed(name: Any): String = Tr.f(7194, arrayOf<Any>(name))
+  val settings_row_sends_size_layers_and_finish_never: String get() = Tr.s(7195)
+  val settings_row_backplane_and_agent_clis_on_every: String get() = Tr.s(7196)
+  val settings_row_restarts_only_when_idle: String get() = Tr.s(7197)
+  val settings_row_agent_clis_when_idle: String get() = Tr.s(7198)
+  val settings_row_update_log: String get() = Tr.s(7199)
+  val settings_row_sent_with_every_agent_turn: String get() = Tr.s(7200)
+  val settings_row_agents_in_every_thread_read_and: String get() = Tr.s(7201)
+  val settings_row_install_and_usage_counts_never_code: String get() = Tr.s(7202)
+  val settings_row_privacy_support: String get() = Tr.s(7203)
+  val settings_row_wheel_and_pinch_in_every_viewer: String get() = Tr.s(7204)
+  val settings_row_a_web_page_keeps_its_own: String get() = Tr.s(7205)
+  val settings_row_changed_from_its_preset: String get() = Tr.s(7206)
+  val settings_row_click_with_no_key_held: String get() = Tr.s(7207)
+  val settings_row_with_ctrl_it_zooms: String get() = Tr.s(7208)
+  val settings_row_the_provider_s_light_model: String get() = Tr.s(7209)
+  val settings_row_edits_the_board_open_in_kicad: String get() = Tr.s(7210)
+  val settings_row_complex_boards_ask_first: String get() = Tr.s(7211)
+  val settings_row_kept_in_this_hub_s_vault: String get() = Tr.s(7212)
+  val settings_row_when_a_usage_limit_is_hit: String get() = Tr.s(7213)
+  val settings_row_not_installed_skipped: String get() = Tr.s(7214)
+  val settings_row_account: String get() = Tr.s(7215)
+  fun settings_row_accounts(n: Any): String = Tr.f(7216, arrayOf<Any>(n))
+  fun settings_row_turn_tokens(tokens: Any, cost: Any): String = Tr.f(7217, arrayOf<Any>(tokens, cost))
+  fun settings_row_turns_tokens(turns: Any, tokens: Any, cost: Any): String = Tr.f(7218, arrayOf<Any>(turns, tokens, cost))
+  fun settings_row_turn(tokens: Any, cost: Any): String = Tr.f(7219, arrayOf<Any>(tokens, cost))
+  fun settings_row_turns(turns: Any, tokens: Any, cost: Any): String = Tr.f(7220, arrayOf<Any>(turns, tokens, cost))
+  val settings_row_by_model: String get() = Tr.s(7221)
+  val settings_row_top_threads_by_spend: String get() = Tr.s(7222)
+  val settings_row_token_breakdown: String get() = Tr.s(7223)
+  val settings_row_every_provider: String get() = Tr.s(7224)
+  val settings_row_choose_a_project: String get() = Tr.s(7225)
+  val settings_row_all_follow_the_profile_above: String get() = Tr.s(7226)
+  fun settings_row_with_their_own(n: Any): String = Tr.f(7227, arrayOf<Any>(n))
+  val settings_row_give_a_project_its_own_profile: String get() = Tr.s(7228)
+  val settings_row_server_changes: String get() = Tr.s(7229)
+  val settings_row_ask_first: String get() = Tr.s(7230)
+  fun settings_row_without_asking(n: Any): String = Tr.f(7231, arrayOf<Any>(n))
+  val settings_row_add_tool_servers_without_asking: String get() = Tr.s(7232)
+  val settings_row_a_server_runs_code_on_this2: String get() = Tr.s(7233)
+  val settings_row_add_scripted_skills_without_asking: String get() = Tr.s(7234)
+  val settings_row_a_script_runs_code_on_this: String get() = Tr.s(7235)
+  val settings_row_built_in: String get() = Tr.s(7236)
+  val settings_row_built_in_skills: String get() = Tr.s(7237)
+  fun settings_row_path(name: Any): String = Tr.f(7238, arrayOf<Any>(name))
+  val settings_row_custom_paths: String get() = Tr.s(7239)
+  fun settings_row_paths_set(n: Any): String = Tr.f(7240, arrayOf<Any>(n))
+  fun settings_row_each_input(name: Any): String = Tr.f(7241, arrayOf<Any>(name))
+  val settings_row_threads_git: String get() = Tr.s(7242)
+  val settings_row_mouse_trackpad: String get() = Tr.s(7243)
+  val settings_row_failover: String get() = Tr.s(7244)
+  val settings_row_titles_commit_messages: String get() = Tr.s(7245)
+  val settings_row_agents_read_and_edit_kicad_designs: String get() = Tr.s(7246)
+  val settings_row_needs_a_linux_hub_with_sandbox: String get() = Tr.s(7247)
+  val settings_row_setup_migration: String get() = Tr.s(7248)
+  val settings_row_agents_adding_scripted_skills: String get() = Tr.s(7249)
+  val settings_row_skills_with_scripts_wait_for_your: String get() = Tr.s(7250)
+  val settings_row_auto_uses_the_local_model_else: String get() = Tr.s(7251)
+  val settings_row_none_yet_use_fix_on_a: String get() = Tr.s(7252)
+  val settings_row_each_applies_by_itself_once_made: String get() = Tr.s(7253)
+  val settings_row_keeps_this_machine_s_microphone_open: String get() = Tr.s(7254)
+  val settings_row_the_microphone_is_closed_meanwhile: String get() = Tr.s(7255)
+  fun settings_row_the_microphone_is_closed_meanwhile_not(apps: Any): String = Tr.f(7256, arrayOf<Any>(apps))
+  fun settings_row_only_your_voice_starts_a_message(n: Any): String = Tr.f(7257, arrayOf<Any>(n))
+  fun settings_row_learning_your_voice_from_dictation_of(n: Any, all: Any): String = Tr.f(7258, arrayOf<Any>(n, all))
+  val settings_row_only_your_voice_starts_a_message2: String get() = Tr.s(7259)
+  val settings_row_say_a_thread_s_name_first: String get() = Tr.s(7260)
+  fun settings_row_now_learned_from_your_undos_sent(now: Any, nudge: Any, sent: Any, undone: Any): String = Tr.f(7261, arrayOf<Any>(now, nudge, sent, undone))
+  fun settings_row_now(now: Any): String = Tr.f(7262, arrayOf<Any>(now))
+  val settings_row_s_to_undo: String get() = Tr.s(7263)
+  val settings_row_key_saved_each_pause_sends_the: String get() = Tr.s(7264)
+  val settings_row_needs_a_typesafe_api_key_each: String get() = Tr.s(7265)
+  val settings_row_makes_the_pebble_bot_and_its: String get() = Tr.s(7266)
+  val settings_row_set_up: String get() = Tr.s(7267)
+  val settings_row_in_the_pebble_app_index_settings: String get() = Tr.s(7268)
+  val settings_row_in_the_pebble_app_index_settings2: String get() = Tr.s(7269)
+  fun settings_row_arrived(`when`: Any): String = Tr.f(7270, arrayOf<Any>(`when`))
+  fun settings_row_recordings_newest_shown(n: Any): String = Tr.f(7271, arrayOf<Any>(n))
+  val settings_row_recording_newest_shown: String get() = Tr.s(7272)
+  fun settings_row_of_have(found: Any, all: Any, word: Any): String = Tr.f(7273, arrayOf<Any>(found, all, word))
+  val settings_row_managed_on_the_hub: String get() = Tr.s(7274)
+  val settings_row_set_these_in_the_desktop_app: String get() = Tr.s(7275)
+  val settings_row_browser_session: String get() = Tr.s(7276)
+  val settings_row_signs_out_and_revokes_this_browser: String get() = Tr.s(7277)
+  val settings_row_labs: String get() = Tr.s(7278)
+  val settings_row_enterprise: String get() = Tr.s(7279)
+  val settings_row_done_tasks: String get() = Tr.s(7280)
+  fun settings_row_set_up_name(name: Any): String = Tr.f(7281, arrayOf<Any>(name))
+  fun settings_row_steps_done(done: Any, all: Any): String = Tr.f(7282, arrayOf<Any>(done, all))
+  fun settings_row_last_seen(day: Any): String = Tr.f(7283, arrayOf<Any>(day))
+  val settings_row_local_handler: String get() = Tr.s(7284)
+  val settings_row_managed_app: String get() = Tr.s(7285)
+  val settings_row_fleet_scope: String get() = Tr.s(7286)
+  val web_media_copy_unsupported: String get() = Tr.s(7287)
 }

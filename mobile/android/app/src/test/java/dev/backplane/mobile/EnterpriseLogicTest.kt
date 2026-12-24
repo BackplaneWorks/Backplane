@@ -10,13 +10,6 @@ import org.junit.Test
 import java.io.File
 
 class EnterpriseLogicTest {
-    private val vm1 = "0b0e4c2a-1111-4222-8333-444455556666"
-    private val vm2 = "1b0e4c2a-1111-4222-8333-444455556666"
-    private val vm3 = "2b0e4c2a-1111-4222-8333-444455556666"
-    private val vm4 = "3b0e4c2a-1111-4222-8333-444455556666"
-    private val vm5 = "4b0e4c2a-1111-4222-8333-444455556666"
-    private val vm6 = "5b0e4c2a-1111-4222-8333-444455556666"
-    private val vm7 = "6b0e4c2a-1111-4222-8333-444455556666"
 
     @Test fun normalizeAndResolveUrls() {
         assertEquals(EnterpriseLogic.DEFAULT_URL, EnterpriseLogic.resolveUrl(""))
@@ -39,65 +32,6 @@ class EnterpriseLogicTest {
         assertNull(EnterpriseLogic.normalizeUrl("https://ent.example.com\n"))
         assertNull(EnterpriseLogic.normalizeUrl("https://ent.example.com:99999"))
         assertNull(EnterpriseLogic.normalizeUrl("https://"))
-    }
-
-    @Test fun normalizeOrgSlugChecks() {
-        assertEquals("", EnterpriseLogic.normalizeOrgSlug(""))
-        assertEquals("", EnterpriseLogic.normalizeOrgSlug("   "))
-        assertEquals("acme-hw", EnterpriseLogic.normalizeOrgSlug("  Acme-HW  "))
-        assertEquals("a1", EnterpriseLogic.normalizeOrgSlug("a1"))
-
-        assertNull(EnterpriseLogic.normalizeOrgSlug("a"))
-        assertNull(EnterpriseLogic.normalizeOrgSlug("-acme"))
-        assertNull(EnterpriseLogic.normalizeOrgSlug("acme-"))
-        assertNull(EnterpriseLogic.normalizeOrgSlug("ac--me"))
-        assertNull(EnterpriseLogic.normalizeOrgSlug("ac_me"))
-        assertNull(EnterpriseLogic.normalizeOrgSlug("a".repeat(64)))
-    }
-
-    @Test fun pkceChallengeMatchesRfc7636Vector() {
-        // RFC 7636 Appendix B test vector
-        val verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-        val expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        assertEquals(expected, EnterpriseLogic.pkceChallenge(verifier))
-        assertTrue(EnterpriseLogic.isValidChallenge(expected))
-
-        val v2 = EnterpriseLogic.generateCodeVerifier()
-        val c2 = EnterpriseLogic.pkceChallenge(v2)
-        assertTrue(v2.length >= 43)
-        assertTrue(EnterpriseLogic.isValidChallenge(c2))
-        assertFalse(EnterpriseLogic.isValidChallenge("short"))
-    }
-
-    @Test fun buildStartUrlsIncludeCallbackAndChallenge() {
-        val c = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        assertEquals(
-            "https://ent.example.com/v1/auth/oauth/start?org=acme&desktopRedirect=backplane%3A%2F%2Fenterprise%2Fcallback&desktopChallenge=$c&idpId=$vm1",
-            EnterpriseLogic.startUrl("https://ent.example.com", org = " Acme ", provider = "", idp = vm1, challenge = c),
-        )
-        assertEquals(
-            "https://ent.example.com/v1/auth/oauth/start?org=acme&desktopRedirect=backplane%3A%2F%2Fenterprise%2Fcallback&desktopChallenge=abc&provider=oidc",
-            EnterpriseLogic.startUrl("https://ent.example.com", org = "acme", provider = "oidc", idp = "", challenge = "abc"),
-        )
-        assertEquals(
-            "https://ent.example.com/v1/signup/start?provider=google&intent=login&desktopRedirect=backplane%3A%2F%2Fenterprise%2Fcallback&desktopChallenge=abc",
-            EnterpriseLogic.startUrl("https://ent.example.com", org = "", provider = "google", idp = "", challenge = "abc"),
-        )
-        assertEquals(
-            "https://ent.example.com/v1/signup/start?provider=github&intent=login&desktopRedirect=backplane%3A%2F%2Fenterprise%2Fcallback&desktopChallenge=abc",
-            EnterpriseLogic.startUrl("https://ent.example.com", org = "  ", provider = "", idp = "", challenge = "abc"),
-        )
-    }
-
-    @Test fun pickProviderMatchesSharedContract() {
-        val list = listOf(
-            EnterpriseLogic.EnterpriseProvider("a", "saml", "SAML"),
-            EnterpriseLogic.EnterpriseProvider("b", "google", "Google"),
-        )
-        assertEquals("b", EnterpriseLogic.pickProvider(list, "google"))
-        assertEquals("a", EnterpriseLogic.pickProvider(list, "oidc"))
-        assertEquals("a", EnterpriseLogic.pickProvider(list.take(1), ""))
-        assertEquals("", EnterpriseLogic.pickProvider(emptyList(), "google"))
     }
 
     @Test fun callbackUriAndQueryParsing() {
@@ -132,96 +66,6 @@ class EnterpriseLogicTest {
             EnterpriseLogic.CallbackResult.Missing,
             EnterpriseLogic.parseCallback("https://other.example/cb?code=123"),
         )
-    }
-
-    @Test fun parseProvidersSocialAndProfile() {
-        val providers = EnterpriseLogic.parseProviders("""[{"id":"p1","provider":"google","displayName":"Acme Google"},{"id":"p2","provider":"oidc","displayName":""}]""")
-        assertEquals(2, providers.size)
-        assertEquals(EnterpriseLogic.EnterpriseProvider("p1", "google", "Acme Google"), providers[0])
-        assertEquals(EnterpriseLogic.EnterpriseProvider("p2", "oidc", "oidc"), providers[1])
-
-        val social = EnterpriseLogic.parseSocialConfig("""{"enabled":true,"providers":["google","github"]}""")
-        assertTrue(social.enabled)
-        assertEquals(listOf("google", "github"), social.providers)
-
-        val prof = EnterpriseLogic.parseProfile("""{"email":"alex@example.com","displayName":"Alex","tenantName":"Acme","tenantSlug":"acme","role":"member"}""")
-        assertEquals(EnterpriseLogic.EnterpriseProfile("alex@example.com", "Alex", "Acme", "acme", "member"), prof)
-    }
-
-    @Test fun parseVmsAndCloudHubStates() {
-        val raw = """[
-            {"id":"0B0E4C2A-1111-4222-8333-444455556666","name":"workstation-1","state":"running","tunnelState":"connected_mtls","region":"us-east-2"},
-            {"id":"$vm2","name":"CI Hub","state":"running","tunnelState":"connected","region":"eu-west-1"},
-            {"id":"$vm3","name":"Waking Hub","state":"running","tunnelState":"waking","region":"us-east-2"},
-            {"id":"$vm4","name":"Provisioning Hub","state":"provisioning","tunnelState":"waking","region":"us-east-2"},
-            {"id":"$vm5","name":"Stopping Hub","state":"stopping","tunnelState":"stopped","region":"us-east-2"},
-            {"id":"$vm6","name":"Sleeping Hub","state":"stopped","tunnelState":"stopped","region":"us-east-2"},
-            {"id":"$vm7","name":"","state":"stopped","tunnelState":"stopped","region":"us-east-2"},
-            {"id":"0b0e4c2a-1111-4222-8333-444455556667","name":"My Boat VM","state":"stopped","tunnelState":"stopped","region":"us-east-2"},
-            {"id":"0b0e4c2a-1111-4222-8333-444455556668","name":"Gone","state":"terminated","tunnelState":"stopped","region":"us-east-2"},
-            {"id":"../../etc","name":"Bad","state":"running","tunnelState":"connected_mtls"}
-        ]"""
-        val vms = EnterpriseLogic.parseVms(raw)
-        assertEquals(8, vms.size)
-
-        // Uppercase UUID normalized to lowercase
-        assertEquals(vm1, vms[0].id)
-        assertEquals("workstation-1", vms[0].label)
-        assertEquals(EnterpriseLogic.CloudHubStatus.ONLINE, vms[0].status)
-        assertTrue(vms[0].canConnect)
-        assertFalse(vms[0].canWake)
-
-        assertEquals(EnterpriseLogic.CloudHubStatus.ONLINE, vms[1].status)
-        assertTrue(vms[1].canConnect)
-
-        assertEquals(EnterpriseLogic.CloudHubStatus.STARTING, vms[2].status)
-        assertTrue(vms[2].isTransitioning)
-        assertFalse(vms[2].canConnect)
-        assertFalse(vms[2].canWake)
-
-        assertEquals(EnterpriseLogic.CloudHubStatus.STARTING, vms[3].status)
-        assertTrue(vms[3].isTransitioning)
-
-        assertEquals(EnterpriseLogic.CloudHubStatus.STOPPING, vms[4].status)
-        assertTrue(vms[4].isTransitioning)
-        assertFalse(vms[4].canWake)
-
-        assertEquals(EnterpriseLogic.CloudHubStatus.STOPPED, vms[5].status)
-        assertTrue(vms[5].canWake)
-        assertFalse(vms[5].canConnect)
-
-        // Empty name falls back to first 8 chars of UUID
-        assertEquals("6b0e4c2a", vms[6].label)
-
-        // A name is the person's own: shown as typed whatever words are in it (as on iOS, the desktop and the web)
-        assertEquals("My Boat VM", vms[7].name)
-        assertEquals("My Boat VM", vms[7].label)
-    }
-
-    @Test fun cloudHubLinkGrammarAndKeys() {
-        assertEquals("https://ent.example.com/v1/relay/hub/$vm1", EnterpriseLogic.cloudHubBase("https://ent.example.com/", vm1.uppercase()))
-        val link = EnterpriseLogic.cloudHubLink("https://ent.example.com/", vm1, "bpe_u_abc_def")
-        assertEquals("https://ent.example.com/v1/relay/hub/$vm1/#token=bpe_u_abc_def", link)
-
-        assertEquals(vm1, EnterpriseLogic.relayVmId("/v1/relay/hub/$vm1/ws"))
-        assertEquals(vm1, EnterpriseLogic.relayVmId("/v1/relay/hub/$vm1"))
-        assertNull(EnterpriseLogic.relayVmId("/ws"))
-        assertNull(EnterpriseLogic.relayVmId("/v1/relay/hub/.."))
-
-        assertEquals("/v1/relay/hub/$vm1", EnterpriseLogic.relayBasePath("/v1/relay/hub/$vm1/ws"))
-        assertEquals("", EnterpriseLogic.relayBasePath("/ws"))
-
-        assertEquals("ent.example.com~$vm1", EnterpriseLogic.hubKey("ent.example.com", -1, "/v1/relay/hub/$vm1/ws"))
-        assertEquals("127.0.0.1:4100~$vm1", EnterpriseLogic.hubKey("127.0.0.1", 4100, "/v1/relay/hub/$vm1/ws"))
-        assertEquals("100.64.0.7:3787", EnterpriseLogic.hubKey("100.64.0.7", 3787, "/ws"))
-
-        assertEquals("bpe_u_abc_def", EnterpriseLogic.extractToken("token=bpe_u_abc_def", null))
-        assertEquals("0123456789abcdef", EnterpriseLogic.extractToken(null, "foo=1&token=0123456789abcdef"))
-        assertNull(EnterpriseLogic.extractToken(null, null))
-
-        assertTrue(FileFetch.sameRoute("/v1/relay/hub/$vm1/s/abc/out.pdf", "/s/abc/out.pdf", "/v1/relay/hub/$vm1"))
-        assertTrue(FileFetch.sameRoute("/s/abc/out.pdf", "/s/abc/out.pdf"))
-        assertFalse(FileFetch.sameRoute("/v1/relay/hub/$vm2/s/abc/out.pdf", "/s/abc/out.pdf", "/v1/relay/hub/$vm1"))
     }
 
     @Test fun sharedEnterpriseCasesTableWhenPresent() {

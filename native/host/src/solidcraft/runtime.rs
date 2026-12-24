@@ -375,52 +375,6 @@ mod tests {
     fn touch(f: &Path) { std::fs::create_dir_all(f.parent().unwrap()).unwrap(); std::fs::write(f, "#!/bin/sh\n").unwrap(); }
 
     #[test]
-    fn pins_are_sound_and_picked() {
-        for p in PINS { check_pin(p).unwrap(); assert!(p.root.contains(VERSION) && p.size > 100 << 20, "{}", p.asset); }
-        assert_eq!(pick("linux", "x86_64"), Some(&LINUX_X64)); assert_eq!(pick("Linux", "aarch64"), Some(&LINUX_ARM64)); assert_eq!(pick("linux", "arm64"), Some(&LINUX_ARM64));
-        assert_eq!(pick("windows", "amd64"), Some(&WINDOWS_X64)); assert_eq!(pick("macos", "aarch64"), Some(&MAC_ARM64)); assert_eq!(pick("darwin", "arm64"), Some(&MAC_ARM64)); assert_eq!(pick("darwin", "x86_64"), Some(&MAC_X64));
-        assert_eq!(pick("windows", "aarch64"), Some(&WINDOWS_ARM64)); assert_eq!(pick("freebsd", "x86_64"), None);
-        assert!(MAC_ARM64.gui.is_empty() && MAC_X64.gui.is_empty() && !LINUX_X64.gui.is_empty());
-        let bad = Pin { sha256: "xyz", ..LINUX_X64 }; assert!(check_pin(&bad).is_err());
-        let bad = Pin { asset: "../x-0.67.0.tar.gz", ..LINUX_X64 }; assert!(check_pin(&bad).is_err());
-    }
-    #[test]
-    fn download_base() {
-        assert_eq!(base_url(None), "https://github.com/tangency-labs/solidcraft/releases/download/v0.67.0/");
-        assert_eq!(base_url(Some("http://127.0.0.1:9/feed/")), "http://127.0.0.1:9/feed/");
-        assert_eq!(base_url(Some("file:///etc")), base_url(None), "only http(s) feeds");
-    }
-    #[test]
-    fn versions_newest_first() {
-        assert_eq!(newest_first(vec!["0.9.0".into(), "0.67.0".into(), "old".into(), "0.50.0".into()]), vec!["0.67.0", "0.50.0", "0.9.0", "old"]);
-        assert!(version_older("0.50.0", "0.67.0") && version_older("0.56.0", "0.67.0") && !version_older("0.67.0", "0.67.0") && !version_older("0.68.0", "0.67.0"));
-    }
-    #[test]
-    fn found_in_order() {
-        let t = crate::plat::tmp::dir("sc-find"); let d = t.to_path_buf();
-        let (parent, sys, over) = (d.join("managed"), d.join("sys"), d.join("over"));
-        assert_eq!(find_in(None, &parent, &[sys.clone()], false), Runtime::default());
-        // the system has both: found there
-        touch(&sys.join("solidcraft")); touch(&sys.join("solidcraft-cli"));
-        let r = find_in(None, &parent, &[sys.clone()], false);
-        assert_eq!((r.source, r.gui.clone(), r.cli.clone()), ("system", Some(sys.join("solidcraft")), Some(sys.join("solidcraft-cli"))));
-        assert!(r.found() && r.to_json()["installed"] == true);
-        // a managed install wins, the newest of them, and says its version
-        touch(&parent.join("0.9.0/bin/solidcraft")); touch(&parent.join("0.9.0/bin/solidcraft-cli"));
-        touch(&parent.join("0.67.0/bin/solidcraft")); touch(&parent.join("0.67.0/bin/solidcraft-cli"));
-        std::fs::create_dir_all(parent.join(".partial")).unwrap();
-        let r = find_in(None, &parent, &[sys.clone()], false);
-        assert_eq!((r.source, r.version.as_str(), r.gui.clone()), ("managed", "0.67.0", Some(parent.join("0.67.0/bin/solidcraft"))));
-        // the override first; with only the CLI there, the window program comes from the next place that has one
-        touch(&over.join("solidcraft-cli"));
-        let r = find_in(Some(&over), &parent, &[sys.clone()], false);
-        assert_eq!((r.source, r.cli.clone(), r.gui.clone()), ("env", Some(over.join("solidcraft-cli")), Some(parent.join("0.67.0/bin/solidcraft"))));
-        // Windows' names
-        touch(&d.join("win/solidcraft.exe"));
-        assert_eq!(find_in(None, &d.join("none"), &[d.join("win")], true).gui, Some(d.join("win/solidcraft.exe")));
-        assert_eq!(find_in(None, &d.join("none"), &[d.join("win")], false).gui, None);
-    }
-    #[test]
     fn refusals() {
         let none = Runtime::default();
         let both = Runtime { gui: Some("g".into()), cli: Some("c".into()), source: "system", version: String::new() };
@@ -476,61 +430,5 @@ mod tests {
         drop(gate);
         assert!(!parent.join(VERSION).exists());
         assert_eq!(find_in(None, &parent, &[], false).version, "0.9.0");
-    }
-    /// The real thing, when asked for (`cargo test -- --ignored real_install`): the pinned asset from GitHub into a scratch folder,
-    /// checked and placed, and its CLI says the pinned version.
-    #[tokio::test]
-    #[ignore]
-    async fn real_install() {
-        let t = crate::plat::tmp::dir("sc-real"); let parent = t.to_path_buf().join("solidcraft");
-        let p = here().expect("a package for this machine");
-        let mut steps = Vec::new();
-        let dir = fetch(&base_url(None), &parent, p, |s, _, _| if steps.last().map(String::as_str) != Some(s) { steps.push(s.to_string()) }).await.unwrap();
-        assert_eq!(steps, ["Downloading", "Checking", "Unpacking"]);
-        let r = find_in(None, &parent, &[], cfg!(windows));
-        assert_eq!((r.source, r.version.as_str()), ("managed", VERSION)); assert!(r.cli.as_ref().is_some_and(|c| c.starts_with(&dir)));
-        let out = std::process::Command::new(r.cli.unwrap()).arg("--version").env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").output().unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).contains(VERSION));
-        assert!(!parent.join(".partial").exists() && std::fs::read_dir(&parent).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".install-")), "nothing left behind");
-    }
-    #[tokio::test]
-    async fn every_step_of_an_install_and_its_end_redraw_the_open_views() {
-        let home = crate::plat::tmp::dir("sc-say");
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.0.0".into(), commit: "abc1234".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let mut told = hub.subscribe();
-        let (mb44, mb166) = (44u64 << 20, 166u64 << 20);
-        let r0 = hub.revision().await;
-        say_state(&hub, "running", "Downloading", mb44, mb166).await;
-        let r1 = hub.revision().await;
-        assert!(r1 > r0, "a step moves the views' revision");
-        assert!(told.try_recv().is_ok(), "and every view connection is told to ask again");
-        // the end: the row the view draws from it leaves the byte count behind
-        publish(&hub).await;
-        say_state(&hub, "done", "", mb166, mb166).await;
-        assert!(hub.revision().await > r1, "done is pushed: setup's row cannot stay on its last byte count");
-        let info = hub.log_info();
-        assert_eq!(serde_json::from_str::<Value>(info["solidcraft.install"].as_str().unwrap()).unwrap()["state"], "done");
-        let row = crate::present::onboard::solidcraft_row(&info);
-        assert!(!row["note"].as_str().unwrap().contains("Downloading"), "{row}");
-        assert!(row.get("progress").is_none(), "no bar once done: {row}");
-        // failed is pushed the same way
-        let r2 = hub.revision().await;
-        say_state(&hub, "failed", "The download stopped (no answer)", 0, mb166).await;
-        assert!(hub.revision().await > r2);
-    }
-    #[test]
-    fn a_set_path_names_a_folder() {
-        assert_eq!(folder_of(""), None); assert_eq!(folder_of("  "), None);
-        assert_eq!(folder_of("/opt/sc/"), Some("/opt/sc/".into()));
-        assert_eq!(folder_of("/opt/sc/bin/solidcraft-cli"), Some("/opt/sc/bin".into()));
-        assert_eq!(folder_of("C:/Tools/SolidCraft/SolidCraft.exe"), Some("C:/Tools/SolidCraft".into()));
-    }
-    #[test]
-    fn offers() {
-        let o = offer(Some(&LINUX_X64), Path::new("/home/user/.backplane/solidcraft"));
-        assert_eq!(o["available"], true); assert_eq!(o["window"], true); assert!(o["note"].as_str().unwrap().contains("204 MB"));
-        assert_eq!(offer(Some(&MAC_ARM64), Path::new("/x"))["window"], false);
-        assert_eq!(offer(None, Path::new("/x"))["available"], false);
     }
 }

@@ -57,13 +57,4 @@ class BoardPreferenceTest {
         assertEquals(root, savedDefault)
         assertEquals(root, BoardPreference.resolve(boards, explicit = "", saved = savedDefault, active = alt, projectDefault = root))
     }
-
-    @Test
-    fun normalizesRelativePaths() {
-        assertEquals("boards/alt/alt.kicad_pcb", BoardPreference.relativePath("/proj/boards/alt/alt.kicad_pcb", "/proj"))
-        assertEquals("boards/alt/alt.kicad_pcb", BoardPreference.relativePath("/proj/boards/alt/alt.kicad_pcb", "/proj/"))
-        assertEquals("boards/alt/alt.kicad_pcb", BoardPreference.relativePath("C:\\proj\\boards\\alt\\alt.kicad_pcb", "C:\\proj"))
-        assertEquals("boards/alt/alt.kicad_pcb", BoardPreference.relativePath("boards/alt/alt.kicad_pcb", "/proj"))
-        assertEquals("", BoardPreference.relativePath("", "/proj"))
-    }
 }

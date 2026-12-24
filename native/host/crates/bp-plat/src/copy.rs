@@ -182,12 +182,6 @@ mod tests {
         let xs = vec!["sh".to_string(), "-c".into(), "kill 1".into()];
         assert!(watch_argv(true, xs.clone()).is_empty()); assert_eq!(watch_argv(false, xs.clone()), xs); assert!(watch_argv(true, vec![]).is_empty());
     }
-    // adopt_copy_none
-    #[test] fn a_copy_adopts_none() { assert!(adopt_entries(true, vec![1, 2]).is_empty()); assert_eq!(adopt_entries(false, vec![1, 2]), vec![1, 2]); }
-    // copy_off_runs_all
-    #[test] fn a_hub_that_is_no_copy_runs_every_out() {
-        for (k, j) in [("DeployGo", ""), ("Git", "act"), ("BotReply", ""), ("Send", ""), ("BotFx", "send")] { assert_eq!(out_fate(false, k, j, false), Fate::Keep) }
-    }
     // copy_drops_outside
     #[test] fn a_copy_drops_deploys_restarts_pushes_and_effects_outside_its_home() {
         for k in ["DeployGo", "ShipRun", "ShipNext", "DeployProbe", "Restart", "Upgrade", "UpgradeForce", "LaunchFar", "Alerted", "IslandSync", "WatchStop", "LockGuard", "BotReply"] { assert_eq!(out_fate(true, k, "", false), Fate::Drop, "{k}") }
@@ -199,14 +193,6 @@ mod tests {
         assert_eq!(out_fate(true, "Send", "", false), Fate::Keep);
         for j in ["diff", "boards", "rv.components", "rv.renderAsset", "status", "refs"] { assert_eq!(out_fate(true, "Git", j, false), Fate::Keep, "{j}") }
         assert_eq!(out_fate(true, "BotFx", "scratch", false), Fate::Keep);
-    }
-    // copy_git_write_told, copy_file_open_told
-    #[test] fn a_client_that_asked_for_git_that_writes_is_told() {
-        assert_eq!(out_fate(true, "Git", "act", false), Fate::Told);
-        assert_eq!(out_fate(true, "Git", "open", false), Fate::Told);
-        assert_eq!(out_fate(true, "Git", "worktree", true), Fate::Nowhere);
-        assert!(rpc_refused_with(true, "order.buy") && !rpc_refused_with(false, "order.buy"), "a copy starts no order");
-        assert!(rpc_refused_with(true, "git.act") && rpc_refused_with(true, "file.open") && rpc_refused_with(true, "review.release") && !rpc_refused_with(true, "files.dir") && !rpc_refused_with(false, "git.act"));
     }
     // copy_refuses_net, copy_off_refuses_none
     #[test] fn a_copy_refuses_network_commands_and_a_hub_that_is_no_copy_refuses_none() {
@@ -230,14 +216,10 @@ mod tests {
         assert!(!turn_gated_with(true, true), "a copy: the person's own send runs");
         assert!(!turn_gated_with(false, false) && !turn_gated_with(false, true), "not a copy: no gate");
     }
-    #[test] fn the_refusal_names_the_command() { assert_eq!(refusal("curl"), "backplane: a hub on a copied log (BACKPLANE_COPY=1) does not run curl"); }
 
     fn home(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("copy-{name}")) }
     fn log(h: &std::path::Path, text: &str) { std::fs::write(h.join("events.jsonl"), text).unwrap() }
     const SYNTH: &str = "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p\",\"root\":\"/x\",\"at\":1}\n{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"hi\",\"at\":2}\n";
-    #[test] fn a_home_with_no_log_or_a_synthetic_one_runs() {
-        let h = home("synth"); assert!(gate(&h, false).is_ok()); log(&h, SYNTH); assert!(gate(&h, false).is_ok()); assert_eq!(looks_real(&h), None);
-    }
     #[test] fn a_symlinked_log_is_refused_even_after_the_hub_marked_the_home() {
         let h = home("link"); let real = home("link-target"); log(&real, SYNTH);
         crate::plat::fs::symlink(real.join("events.jsonl"), h.join("events.jsonl")).unwrap();

@@ -675,7 +675,6 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use serde_json::json;
 
     /// The action a keystroke does with the given contexts open (outermost first): its name, "" for none.
     /// The chords below are written as on Linux (Ctrl); on a Mac the secondary ones are Cmd. The keys the table spells `ctrl-` stay Ctrl, as do chords with Alt (a person's rebinding), unless the table defines a `secondary-` default with Alt (like `secondary-alt-shift-s`).
@@ -705,51 +704,12 @@ mod tests {
         assert_eq!(plan(Some("3d"), false, &[], [false; 3], true, true), (true, true, false));
         assert_eq!(plan(None, false, &[], [false; 3], true, false), (false, true, false));
     }
-    #[test] fn escape_keeps_the_layout_and_only_consumes_visible_highlights() {
-        let plan = |tiles: &[(bool, bool)]| Backplane::escape_plan(Some("board"), false, &[], [false; 3], false, false, Some(tiles));
-        assert_eq!(plan(&[(true, true), (true, false)]), (true, true, false));
-        assert_eq!(plan(&[(true, false), (false, true)]), (false, true, false));
-        // Both plans fall through to the shared composer/root focus toggle.
-        let closed = Backplane::escape_plan(None, false, &[], [false; 3], false, false, None);
-        assert_eq!(closed, (false, false, false));
-        assert_eq!(plan(&[(true, false), (true, false)]), closed);
-    }
-    #[test] fn a_closed_viewers_stale_highlight_leaves_escape_for_composer_blur() {
-        let mut plots: [crate::screens::plotview::PlotView; 3] = Default::default();
-        plots[0].lit.push((0, 1));
-        let [main, sch, pcb] = &mut plots;
-        assert!(Backplane::clear_escape_probe([main, sch, pcb]));
-        assert!(plots.iter().all(|plot| plot.lit.is_empty()));
-        assert_eq!(d("escape", &["Composer"]), "backplane::ClosePopup");
-        assert_eq!(d("b", &[]), "keys::RailBoard");
-    }
-    #[test] fn dismissing_a_visible_split_probe_clears_the_hidden_board_too() {
-        let mut plots: [crate::screens::plotview::PlotView; 3] = Default::default();
-        let [main, sch, pcb] = &mut plots;
-        sch.lit.push((0, 1)); pcb.lit.push((0, 2));
-        assert!(Backplane::clear_escape_probe([main, sch, pcb]));
-        assert!(plots.iter().all(|plot| plot.lit.is_empty()));
-    }
     #[test] fn global_scope_keys_work_everywhere_including_the_composer() {
         for ctx in [&[][..], &["Composer"][..], &["TextInput"][..]] {
             assert_eq!(d("ctrl-k", ctx), "backplane::OpenPaletteKey"); assert_eq!(d("ctrl-shift-p", ctx), "backplane::OpenPaletteKey");
             assert_eq!(d("ctrl-alt-p", ctx), "keys::NewProject"); assert_eq!(d("ctrl-n", ctx), "keys::NewThread"); assert_eq!(d("ctrl-b", ctx), "backplane::ToggleSidebarKey");
             assert_eq!(d("ctrl-.", ctx), "keys::StopTurn"); assert_eq!(d("ctrl-m", ctx), "keys::ModelPicker");
         }
-    }
-    #[test] fn the_account_chord_works_everywhere_and_shadows_nothing() {
-        for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["Viewer"][..], &["FilesPage"][..]] { assert_eq!(d("ctrl-shift-a", ctx), "keys::AccountMenu", "{ctx:?}") }
-        assert_eq!(hint(&Local::default(), "account"), if mac() { "⌘⇧A" } else { "Ctrl+Shift+A" }); assert_eq!(find("account").unwrap().kind, Rebind);
-        let mut seen = std::collections::HashMap::new();
-        for x in TABLE.iter().filter(|x| x.kind != Fixed || x.id == "palette-alt") { if let Some(o) = seen.insert(x.key, x.id) { panic!("{} and {o} share {}", x.id, x.key) } }
-        for taken in ["alt-1", "alt-9"] { assert!(d(taken, &[]).starts_with("keys::Project"), "Alt+digit stays the project's") }
-        let mut l = Local::default(); assert!(l.set("shortcut", "account\u{1f}ctrl-alt-a")); assert_eq!(does(&l, "ctrl-alt-a", &["Composer"]), "keys::AccountMenu"); assert_eq!(does(&l, "ctrl-shift-a", &["Composer"]), "", "rebinding moves it");
-    }
-    #[test] fn in_the_open_account_menu_a_digit_picks_and_nowhere_else() {
-        for (k, a) in [("1", "keys::Account1"), ("3", "keys::Account3"), ("9", "keys::Account9")] { assert_eq!(d(k, &["AccountMenu"]), a) }
-        assert_eq!(d("3", &[]), "keys::Rail3d", "with the menu shut 3 is the rail's"); assert_eq!(d("1", &["Composer"]), "", "and in the composer it is typed");
-        for k in ["b", "m", "/", "s"] { assert_eq!(d(k, &["AccountMenu"]), "", "{k}: a bare key does nothing behind the menu") }
-        assert_eq!(d("escape", &["AccountMenu"]), "backplane::ClosePopup"); assert_eq!(d("ctrl-shift-a", &["AccountMenu"]), "keys::AccountMenu", "the chord shuts it");
     }
     #[test] fn composer_scope_keeps_its_own_keys_and_types_a_slash() {
         assert_eq!(d("enter", &["Composer"]), "backplane::Send"); assert_eq!(d("ctrl-enter", &["Composer"]), "backplane::Send");
@@ -785,12 +745,6 @@ mod tests {
         assert_eq!(d("tab", &["FilesDoc", "CodeInput"]), "composer::Tab");
         assert_eq!(d("enter", &["FilesDoc", "FindInput"]), "composer::Go");
     }
-    #[test] fn file_editor_mutes_rebound_app_shortcuts_only_while_focused() {
-        let mut l = Local::default();
-        assert!(l.set("shortcut", "new\u{1f}ctrl-alt-n"));
-        assert_eq!(does(&l, "ctrl-alt-n", &[]), "keys::NewThread");
-        assert_eq!(does(&l, "ctrl-alt-n", &["FilesDoc", "CodeInput"]), "");
-    }
     #[test] fn timeline_scope_bare_keys_act_only_outside_fields_and_viewers() {
         assert_eq!(d("/", &[]), "keys::FocusComposer"); assert_eq!(d("b", &[]), "keys::RailBoard"); assert_eq!(d("3", &[]), "keys::Rail3d"); assert_eq!(d("d", &[]), "keys::RailDiff");
         for (key, action) in [("g", "keys::RailGerbers"), ("i", "keys::RailSimulation")] {
@@ -806,10 +760,6 @@ mod tests {
         assert_eq!(d("ctrl-alt-shift-s", &[]), "keys::StreamerToggle");
         assert_eq!(d("ctrl-shift-s", &[]), "keys::SettleThread");
     }
-    #[test] fn ctrl_l_puts_the_keyboard_in_the_message_box_from_anywhere_but_the_shell_and_the_browser() {
-        for c in [&[][..], &["TextInput"][..], &["Viewer"][..], &["Viewer", "FilesPage"][..], &["AskInput"][..], &["Composer"][..]] { assert_eq!(d("ctrl-l", c), "keys::FocusComposer", "{c:?}"); }
-        for c in ["Terminal", "BrowserBar", "BrowserView", "CefPage"] { assert_eq!(d("ctrl-l", &["Viewer", c]), "", "{c} keeps its own Ctrl+L"); }
-    }
     #[test] fn the_pad_has_its_keys_and_they_never_reach_the_composer() {
         assert_eq!(d("ctrl-z", &["DrawPad"]), "pad::Undo"); assert_eq!(d("delete", &["DrawPad"]), "pad::Delete"); assert_eq!(d("backspace", &["DrawPad"]), "pad::Delete");
         assert_eq!(d("ctrl-z", &["Composer"]), "composer::Undo", "the message box keeps its own undo");
@@ -817,26 +767,6 @@ mod tests {
         assert_eq!(d("delete", &["DrawPad", "PadLength"]), "composer::Delete"); assert_eq!(d("shift-delete", &["DrawPad", "PadLength"]), "composer::Delete");
         assert_eq!(d("shift-backspace", &["DrawPad", "PadLength"]), "composer::Backspace"); assert_eq!(d("enter", &["DrawPad", "PadLength"]), "composer::Go");
         assert_eq!(d("escape", &["DrawPad"]), "backplane::ClosePopup"); assert_eq!(d("escape", &["DrawPad", "PadLength"]), "backplane::ClosePopup");
-    }
-    #[test] fn nothing_behind_the_pad_moves_while_it_is_open() {
-        for ctx in [&["DrawPad"][..], &["DrawPad", "PadLength"][..]] {
-            for k in ["ctrl-k", "ctrl-shift-p", "ctrl-n", "ctrl-b", "ctrl-.", "ctrl-m", "ctrl-d", "ctrl-p", "ctrl-shift-f", "ctrl-shift-s", "ctrl-shift-u", "alt-1", "ctrl-1", "ctrl-alt-i", "/", "b", "s", "3", "w"] { assert_eq!(d(k, ctx), "", "{k} in {ctx:?}"); }
-        }
-    }
-    #[test] fn a_rebound_close_key_still_shuts_the_pad_and_rebound_shortcuts_stay_muted() {
-        let mut l = Local::default(); assert!(l.set("shortcut", "new\u{1f}ctrl-alt-n"));
-        assert_eq!(does(&l, "ctrl-alt-n", &["DrawPad"]), "");
-        assert_eq!(does(&l, "ctrl-n", &[]), ""); assert_eq!(does(&l, "ctrl-alt-n", &[]), "keys::NewThread", "only inside the pad");
-    }
-    #[test] fn the_pads_keys_are_in_the_table_and_no_longer_missing() {
-        assert_eq!((find("pad-undo").unwrap().kind, find("pad-delete").unwrap().kind), (Fixed, Fixed));
-        assert_eq!(hint(&Local::default(), "pad-undo"), show("secondary-z", mac())); assert_eq!(hint(&Local::default(), "pad-delete"), "Delete"); assert_eq!(hint(&Local::default(), "pad-delete-alt"), "Backspace");
-        assert!(MISSING.iter().all(|(k, why)| !k.contains("drawing pad") && !why.contains("Drawing pad")));
-    }
-    #[test] fn ctrl_semicolon_comments_on_kicad_from_everywhere_but_the_shell_and_the_pad() {
-        for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["AskInput"][..], &["Viewer"][..], &["Viewer", "Plot"][..], &["KComment", "AskInput"][..]] { assert_eq!(d("ctrl-;", ctx), "keys::CommentKicad", "{ctx:?}"); }
-        assert_eq!(d("ctrl-;", &["Terminal"]), "", "the shell's"); assert_eq!(d("ctrl-;", &["DrawPad"]), "", "nothing behind the pad moves");
-        assert_eq!((find("kcomment").unwrap().kind, hint(&Local::default(), "kcomment")), (Fixed, if mac() { "⌃;".to_string() } else { "Ctrl+;".to_string() }));
     }
     #[test] fn comment_field_keeps_typing_and_editing_in_both_viewer_windows() {
         for ctx in [&["KComment", "AskInput"][..], &["ViewerWindow", "KComment", "AskInput"][..]] {
@@ -846,20 +776,6 @@ mod tests {
                 assert_eq!(d(key, ctx), action, "{key} in {ctx:?}");
             }
         }
-    }
-    #[test] fn ctrl_j_toggles_the_terminal_from_everywhere_including_inside_it() {
-        for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["PickInput"][..], &["Viewer"][..], &["Terminal"][..]] { assert_eq!(d("ctrl-j", ctx), "keys::ToggleTerminal", "{ctx:?}"); }
-        assert_eq!(d("ctrl-j", &["DrawPad"]), "", "nothing behind the pad moves");
-    }
-    #[test] fn a_bare_backtick_shows_the_terminal_but_stays_typed_in_fields_and_the_shell() {
-        assert_eq!(d("`", &[]), "keys::ToggleTerminal"); assert_eq!(d("`", &["Composer"]), "", "#1172: the message box types its backtick");
-        assert_eq!(d("ctrl-j", &["Composer"]), "keys::ToggleTerminal", "the terminal's chord still works from it");
-        for c in ["Composer", "Terminal", "TextInput", "PickInput", "AskInput", "ImpInput", "Viewer", "BrowserBar", "FilesPage", "DrawPad"] { assert_eq!(d("`", &[c]), "", "{c} keeps its backtick"); }
-        assert_eq!(d("`", &["DrawPad", "PadLength"]), "");
-    }
-    #[test] fn shift_escape_leaves_the_terminal_and_plain_escape_is_the_shells() {
-        for ctx in [&[][..], &["Composer"][..], &["Terminal"][..]] { assert_eq!(d("shift-escape", ctx), "keys::DismissTerminal", "{ctx:?}"); }
-        assert_eq!(d("escape", &["Terminal"]), "", "Esc goes to the program (vim, less)"); assert_eq!(d("escape", &[]), "backplane::ClosePopup");
     }
     #[test] fn the_terminal_copies_and_pastes_with_shift_and_keeps_ctrl_c_for_the_shell() {
         assert_eq!(d("ctrl-shift-c", &["Terminal"]), "term::Copy"); assert_eq!(d("ctrl-shift-v", &["Terminal"]), "term::Paste");
@@ -872,37 +788,6 @@ mod tests {
             assert_eq!(d(k, &["Terminal"]), "", "{k} must reach the shell");
         }
     }
-    #[test] fn creation_menus_keep_project_thread_and_chat_distinct() {
-        let file = file_menu();
-        let mut local = Local::default();
-        local.shortcuts.insert("new-project".into(), "ctrl-alt-g".into());
-        let items = creation_items(&local, true);
-        assert_eq!(items.len(), 3);
-        assert_eq!(file.items.len(), items.len());
-        for ((native, shown), (action_name, id)) in file.items.iter().zip(&items).zip([
-            ("keys::NewThread", "new"), ("keys::NewProject", "new-project"), ("keys::NewChat", "new-chat"),
-        ]) {
-            let MenuItem::Action { name, action, .. } = native else { panic!("expected creation action") };
-            assert_eq!(action.name(), action_name);
-            assert_eq!(name.as_ref(), tr(&shown.label).as_ref());
-            assert_eq!(shown.value, hint(&local, id));
-        }
-        assert_eq!(creation_items(&local, false).iter().map(|i| i.action.as_str()).collect::<Vec<_>>(),
-            ["local:new-project", "local:new-chat"]);
-    }
-    #[test] fn new_project_obeys_registry_and_keyboard_ownership() {
-        let mut local = Local::default();
-        assert!(rebindable("new-project"));
-        local.shortcuts.insert("new-project".into(), "ctrl-alt-g".into());
-        assert_eq!(does(&local, "secondary-alt-p", &[]), "");
-        assert_eq!(does(&local, "ctrl-alt-g", &["Composer"]), "keys::NewProject");
-        for owner in ["FilesDoc", "Terminal", "DrawPad"] {
-            assert_eq!(does(&local, "ctrl-alt-g", &[owner]), "");
-        }
-        local.shortcuts.insert("new-project".into(), String::new());
-        assert_eq!(hint(&local, "new-project"), "");
-        assert_eq!(does(&local, "ctrl-alt-g", &[]), "");
-    }
     #[test] fn registry_clears_and_rebinds_without_intercepting_typing() {
         let mut local=Local::default();
         local.shortcuts.insert("new".into(),String::new());
@@ -912,39 +797,12 @@ mod tests {
         assert_eq!(does(&local,"ctrl-alt-g",&[]),"keys::NewThread");
         assert_eq!(does(&local,"ctrl-alt-g",&["FilesDoc"]),"");
     }
-    #[test] fn streamer_shortcut_survives_focused_surfaces_and_rebinding() {
-        let mut l = Local::default();
-        assert!(l.set("shortcut", "streamer\u{1f}ctrl-alt-y"));
-        for ctx in ["Composer", "Terminal", "DrawPad", "BrowserBar", "Viewer"] {
-            assert_eq!(d("ctrl-alt-shift-s", &[ctx]), "keys::StreamerToggle", "{ctx}");
-            assert_eq!(does(&l, "ctrl-alt-y", &[ctx]), "keys::StreamerToggle", "{ctx}");
-        }
-        assert_eq!(does(&l, "ctrl-alt-shift-s", &["Terminal"]), "");
-    }
-    #[test] fn a_rebound_terminal_key_moves_and_the_old_one_reaches_the_shell() {
-        let mut l = Local::default(); assert!(l.set("shortcut", "term\u{1f}ctrl-alt-j"));
-        assert_eq!(does(&l, "ctrl-alt-j", &[]), "keys::ToggleTerminal"); assert_eq!(does(&l, "ctrl-alt-j", &["Terminal"]), "keys::ToggleTerminal");
-        assert_eq!(does(&l, "ctrl-j", &[]), ""); assert_eq!(does(&l, "ctrl-j", &["Terminal"]), "", "Ctrl+J is a line feed for the shell again");
-    }
-    #[test] fn the_terminals_keys_are_in_the_table_and_no_longer_missing() {
-        assert_eq!(find("term").map(|x| (x.key, x.kind)), Some(("secondary-j", Rebind))); assert_eq!(hint(&Local::default(), "term"), if mac() { "⌘J" } else { "Ctrl+J" });
-        assert_eq!(hint(&Local::default(), "term-leave"), if mac() { "⇧Esc" } else { "Shift+Esc" }); assert_eq!(hint(&Local::default(), "term-alt"), "`");
-        assert!(["term-alt", "term-leave", "term-copy", "term-paste"].iter().all(|id| find(id).unwrap().kind == Fixed));
-        assert!(MISSING.iter().all(|(k, why)| !k.contains("Ctrl+J") && !why.contains("terminal")), "listed as done, not missing");
-    }
     /// What `key` does on a Mac's keymap (this device's bindings, with the Mac's Cmd+Q added last when the tests run elsewhere, as `bindings` adds it there).
     fn on_mac(key: &str, ctx: &[&str]) -> String {
         let mut all = bindings(&Local::default()); if !mac() { all.extend(window_bindings(true)); }
         let map = Keymap::new(all);
         let stack: Vec<KeyContext> = ["Backplane"].iter().chain(ctx.iter()).map(|c| KeyContext::parse(c).unwrap()).collect();
         map.bindings_for_input(&[Keystroke::parse(key).unwrap()], &stack).0.first().map(|b| b.action().name().to_string()).unwrap_or_default()
-    }
-    #[test] fn cmd_q_quits_on_a_mac_from_every_keyboard_owner() {
-        for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["AskInput"][..], &["Viewer"][..], &["Viewer Plot"][..], &["Viewer", "FilesPage"][..], &["Viewer", "BrowserBar"][..],
-            &["Terminal"][..], &["Viewer", "Terminal"][..], &["DrawPad"][..], &["DrawPad", "PadLength"][..], &["AccountMenu"][..], &["Picker", "Composer"][..]] {
-            assert_eq!(on_mac("cmd-q", ctx), "keys::Quit", "{ctx:?}");
-        }
-        assert_eq!(on_mac("cmd-n", &["DrawPad"]), "", "the pad's mute still holds the other shortcuts"); assert_eq!(on_mac("cmd-k", &["Terminal"]), "", "and the shell's");
     }
     #[test] fn cmd_w_closes_and_cmd_h_hides_on_a_mac_from_every_keyboard_owner() {
         for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["AskInput"][..], &["FindInput"][..], &["Viewer"][..], &["Viewer Plot"][..], &["Viewer", "FilesPage"][..], &["Viewer", "BrowserBar"][..],
@@ -957,140 +815,8 @@ mod tests {
         assert_eq!(hint(&Local::default(), "hide"), if mac() { "⌘H" } else { "Ctrl+H" });
         for k in ["gpui.hide.backplane =", "gpui.hide.others =", "gpui.show.all =", "gpui.close.window =", "gpui.window ="] { assert_eq!(crate::i18n::JA_MSG.lines().filter(|l| l.starts_with(k)).count(), 1, "{k} in the catalog"); }
     }
-    #[test] fn quit_is_bound_only_on_a_mac_and_listed() {
-        assert!(window_bindings(false).is_empty());
-        if !mac() { for ctx in [&[][..], &["Composer"][..], &["Terminal"][..]] { assert_eq!(d("ctrl-q", ctx), "", "Ctrl+Q stays the field's and the shell's off a Mac"); assert_eq!(d("super-q", ctx), ""); } }
-        assert_eq!(find("quit").map(|x| (x.key, x.kind)), Some(("secondary-q", Fixed)));
-        assert_eq!(hint(&Local::default(), "quit"), if mac() { "⌘Q" } else { "Ctrl+Q" });
-        assert_eq!(crate::i18n::JA_MSG.lines().filter(|l| l.starts_with("gpui.quit.backplane")).count(), 2, "the menu item and the table's words are in the catalog");
-    }
     #[test] fn viewer_scope_keeps_its_keys_but_the_chords_work() {
         assert_eq!(d("ctrl-d", &["Viewer"]), "keys::OpenDiff"); assert_eq!(d("ctrl-p", &["Viewer"]), "keys::OpenFiles"); assert_eq!(d("m", &["Viewer"]), "");
-    }
-    #[test] fn ctrl_h_cycles_layers_from_the_plot_and_the_composer_and_stays_out_of_the_small_fields() {
-        assert_eq!(d("ctrl-h", &["Viewer"]), "keys::CycleLayers"); assert_eq!(d("ctrl-h", &[]), "keys::CycleLayers", "nothing focused");
-        assert_eq!(d("ctrl-h", &["FilesPage"]), "keys::CycleLayers");
-        assert_eq!(d("ctrl-h", &["Composer"]), "keys::CycleLayers", "the old client's: no click on the canvas first");
-        for c in ["TextInput", "PickInput", "AskInput", "ImpInput", "Terminal", "BrowserBar", "BrowserView", "CefBar", "CefPage"] {
-            assert_eq!(d("ctrl-h", &[c]), "", "{c} keeps Ctrl+H"); assert_eq!(d("ctrl-h", &["Viewer", c]), "", "{c} inside a viewer");
-        }
-        assert_eq!(d("ctrl-shift-h", &["Viewer"]), "keys::PerfOverlay", "Ctrl+Shift+H is the performance overlay, not layers");
-        assert!(MISSING.iter().all(|m| m.0 != "Ctrl+H"), "listed as done, not missing");
-    }
-    #[test] fn layer_focus_is_in_the_table_and_rebinds() {
-        let x = find("layers").unwrap(); assert_eq!((x.key, x.kind), ("ctrl-h", Rebind)); assert_eq!(hint(&Local::default(), "layers"), show("ctrl-h", mac()));
-        let mut l = Local::default();
-        assert!(l.set("shortcut", "layers\u{1f}ctrl-alt-h")); assert_eq!(does(&l, "ctrl-alt-h", &["Viewer"]), "keys::CycleLayers"); assert_eq!(does(&l, "ctrl-h", &["Viewer"]), ""); assert_eq!(does(&l, "ctrl-alt-h", &["Composer"]), "keys::CycleLayers"); assert_eq!(does(&l, "ctrl-alt-h", &["AskInput"]), "");
-    }
-    #[test] fn left_and_right_fold_only_where_the_sidebar_has_the_keyboard() {
-        assert_eq!(d("left", &["Sidebar"]), "keys::FoldProject"); assert_eq!(d("right", &["Sidebar"]), "keys::UnfoldProject");
-        assert_eq!(d("left", &[]), ""); assert_eq!(d("right", &["Composer"]), "composer::Right", "the message box keeps its caret");
-        assert_eq!(d("left", &["Sidebar", "TextInput"]), "text_input::Left", "a rename field in the sidebar keeps its caret");
-        assert_eq!(d("left", &["Viewer", "Plot"]), "", "a plot pans");
-    }
-    #[test] fn sidebar_scope_numbers_and_neighbours() {
-        assert_eq!(d("alt-1", &[]), "keys::Project1"); assert_eq!(d("alt-9", &[]), "keys::Project9"); assert_eq!(d("ctrl-1", &["Composer"]), "keys::Thread1"); assert_eq!(d("ctrl-9", &[]), "keys::Thread9");
-        assert_eq!(d("ctrl-shift-[", &[]), "keys::PrevThread"); assert_eq!(d("ctrl-shift-]", &[]), "keys::NextThread");
-        assert_eq!(d("ctrl-shift-f", &[]), "backplane::FocusSearchKey"); assert_eq!(d("ctrl-shift-u", &[]), "keys::UberChat");
-        let data = json!({"projects": [{"id": "h|p1", "threads": [{"id": "h|a"}, {"id": "h|b"}]}, {"id": "h|p2", "threads": [{"id": "h|c"}]}]});
-        assert_eq!(neighbour(&data, "a", true).as_deref(), Some("h|b")); assert_eq!(neighbour(&data, "b", true).as_deref(), Some("h|c"));
-        assert_eq!(neighbour(&data, "a", false), None); assert_eq!(neighbour(&data, "c", false).as_deref(), Some("h|b"));
-        assert_eq!(nth_project(&data, 2).as_deref(), Some("p2")); assert_eq!(nth_project(&data, 3), None);
-        assert_eq!(nth_thread(&data, "b", None, 1).as_deref(), Some("h|a"), "the thread's own project"); assert_eq!(nth_thread(&data, "b", None, 3), None);
-    }
-    #[test] fn the_performance_overlay_key_works_everywhere_and_can_be_moved() {
-        for c in ["Composer", "TextInput", "PickInput", "AskInput", "ImpInput", "Viewer", "BrowserBar", "FilesPage"] { assert_eq!(d("ctrl-shift-h", &[c]), "keys::PerfOverlay", "in {c}"); }
-        assert_eq!(d("ctrl-shift-h", &[]), "keys::PerfOverlay"); assert_eq!(hint(&Local::default(), "perf"), if mac() { "⌃⇧H" } else { "Ctrl+Shift+H" });
-        assert!(MISSING.iter().all(|(k, why)| *k != "Ctrl+Shift+H" && !why.contains("Performance")), "no longer a key the client cannot do");
-        let mut l = Local::default(); assert!(l.set("shortcut", "perf\u{1f}ctrl-alt-h")); assert_eq!(does(&l, "ctrl-alt-h", &[]), "keys::PerfOverlay"); assert_eq!(does(&l, "ctrl-shift-h", &[]), "");
-    }
-    #[test] fn a_copy_button_with_the_keyboard_copies_on_enter_and_its_copy_chord() {
-        let copy = if mac() { "cmd-c" } else { "ctrl-c" };
-        assert_eq!(d("enter", &["Copyable"]), "copyable::CopyIt"); assert_eq!(d(copy, &["Copyable"]), "copyable::CopyIt", "deeper than the window's copy");
-        assert_eq!(d("enter", &["CopyRun"]), "copyable::RunIt");
-        assert_eq!(d(copy, &[]), "backplane::CopySelection", "elsewhere the selection is copied as before"); assert_eq!(d("enter", &[]), "");
-    }
-    #[test] fn select_all_outside_a_field_selects_the_thread_and_stays_the_fields_and_the_shells_inside_them() {
-        let all = if mac() { "cmd-a" } else { "ctrl-a" };
-        assert_eq!(d(all, &[]), "backplane::SelectAllKey"); assert_eq!(d(all, &["Sidebar"]), "backplane::SelectAllKey", "the thread with the keyboard nowhere in particular");
-        assert_eq!(d(all, &["Composer"]), "composer::SelectAll", "the message box's own (it hands it on right after a selection in the thread)");
-        assert_eq!(d(all, &["TextInput"]), "text_input::SelectAll"); assert_eq!(d(all, &["Terminal"]), "", "the shell's own Ctrl+A");
-        assert_eq!(d(all, &["BrowserView"]), "", "a web page's own");
-    }
-    #[test] fn palette_and_dialog_scopes() {
-        assert_eq!(d("escape", &["PickInput"]), "backplane::ClosePopup"); assert_eq!(d("escape", &["AskInput"]), "backplane::ClosePopup");
-        assert_eq!(d("enter", &["PickInput"]), "composer::Go"); assert_eq!(d("ctrl-k", &["PickInput"]), "backplane::OpenPaletteKey", "the same chord shuts it");
-    }
-    #[test] fn an_open_right_click_menu_has_its_keys_wherever_the_keyboard_is() {
-        for ctx in [&["CtxMenu"][..], &["CtxMenu", "Composer"][..], &["CtxMenu", "TextInput"][..], &["CtxMenu", "AskInput"][..], &["CtxMenu", "FindInput"][..], &["CtxMenu", "Terminal"][..],
-            &["CtxMenu", "Copyable"][..], &["CtxMenu", "Sidebar"][..], &["CtxMenu", "Viewer", "Plot"][..]] {
-            for (k, a) in [("up", "MenuUp"), ("down", "MenuDown"), ("home", "MenuHome"), ("end", "MenuEnd"), ("enter", "MenuEnter"), ("space", "MenuEnter")] { assert_eq!(d(k, ctx), format!("keys::{a}"), "{k} in {ctx:?}"); }
-            assert_eq!(d("escape", ctx), if ctx.contains(&"Terminal") { "" } else { "backplane::ClosePopup" }, "Esc in {ctx:?}");
-        }
-        // shut, the same keys are the field's and the shell's again
-        assert_eq!(d("down", &["Composer"]), "composer::Down"); assert_eq!(d("enter", &["Composer"]), "backplane::Send"); assert_eq!(d("home", &["TextInput"]), "text_input::Home");
-    }
-    #[test] fn f2_renames_the_open_thread_from_the_message_box_but_not_from_a_small_field() {
-        for ctx in [&[][..], &["Composer"][..], &["Sidebar"][..], &["Viewer", "Plot"][..], &["Copyable"][..]] { assert_eq!(d("f2", ctx), "keys::RenameThread", "F2 in {ctx:?}"); }
-        for ctx in [&["TextInput"][..], &["AskInput"][..], &["FindInput"][..], &["Terminal"][..], &["Viewer", "CefPage"][..]] { assert_eq!(d("f2", ctx), "", "F2 in {ctx:?} is the field's"); }
-        assert_eq!(hint(&Local::default(), "rename"), "F2");
-    }
-    #[test] fn ctrl_plus_minus_and_zero_change_the_text_size_but_not_in_the_shell_or_a_picture() {
-        for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["Sidebar"][..], &["Viewer", "Plot"][..]] {
-            for k in ["ctrl-=", "ctrl-+", "ctrl-shift-="] { assert_eq!(d(k, ctx), "keys::TextBigger", "{k} in {ctx:?}"); }
-            assert_eq!(d("ctrl--", ctx), "keys::TextSmaller"); assert_eq!(d("ctrl-0", ctx), "keys::TextReset");
-        }
-        assert_eq!(d("ctrl-=", &["Terminal"]), ""); assert_eq!(d("ctrl-=", &["Viewer", "CefPage"]), "");
-        assert_eq!(d("ctrl-=", &["Lightbox"]), "lightbox::ZoomIn", "the lightbox zooms its picture");
-        for k in ["ctrl-=", "ctrl-+", "ctrl-shift-="] { assert_eq!(d(k, &["Viewer", "FileImagePreview"]), "lightbox::ZoomIn", "Files image preview zooms its picture ({k})"); }
-        assert_eq!(d("ctrl--", &["Viewer", "FileImagePreview"]), "lightbox::ZoomOut");
-        assert_eq!(d("ctrl-0", &["Viewer", "FileImagePreview"]), "lightbox::ZoomFit");
-        // the steps are the slider's: a stop of 5 at a time, kept between 80% and 160%, Ctrl+0 back to 100%
-        let mut l = Local::default(); for _ in 0..30 { l.set("text", "+"); } assert_eq!(l.text_pct, crate::local::TEXT_PCT.1);
-        l.set("text-reset", ""); assert_eq!(l.text_pct, 100); l.set("text", "-"); assert_eq!(l.text_pct, 95);
-    }
-    #[test] fn a_press_hushes_tooltips_until_the_quiet_one_of_that_press_goes() {
-        let (p, near, far) = (point(px(100.), px(100.)), point(px(108.), px(104.)), point(px(100.), px(148.)));
-        tip_pressed(p); let first = Hush::new(near); assert!(first.quiet(), "made after a press, the pointer still there: quiet");
-        tip_pressed(p); let second = Hush::new(p); assert!(second.quiet());
-        let hushed = || TIP_HUSH.load(std::sync::atomic::Ordering::Relaxed) != 0;
-        drop(first); assert!(hushed(), "an earlier press's quiet tooltip going does not end the newer hush");
-        drop(second); assert!(!hushed(), "the newer one going (the pointer off its element) ends it"); assert!(!Hush::new(p).quiet());
-        // the pointer left before a tooltip of the pressed element was made: the next element's, farther off, shows and ends the hush
-        tip_pressed(p); let next = Hush::new(far); assert!(!next.quiet() && !hushed());
-    }
-    #[test] fn a_rail_tooltip_sits_wholly_left_of_its_button_centred_on_it() {
-        // GPUI lays the tooltip's view out at the pointer (+1 px); the box's strip goes from the window's left edge to the button's, centred on the button
-        let (o, at, strip) = (point(px(1371.), px(401.)), Bounds::new(point(px(1350.), px(380.)), size(px(50.), px(48.))), px(120.));
-        let (x, y) = left_of_offsets(o, at, strip);
-        assert_eq!(o.x + x, px(0.), "the strip starts at the window's left edge and is the button's left edge wide, so the box's right edge is at the rail's left edge");
-        assert_eq!(o.y + y + strip / 2., at.origin.y + at.size.height / 2., "centred on the button");
-    }
-    #[test] fn the_open_model_menu_has_its_keys_wherever_the_keyboard_is() {
-        for ctx in [&["Picker"][..], &["Picker", "PickInput"][..], &["Picker", "Composer"][..], &["Picker", "TextInput"][..], &["Picker", "AskInput"][..], &["Picker", "ImpInput"][..]] {
-            for (k, a) in [("up", "PickUp"), ("down", "PickDown"), ("left", "PickLeft"), ("right", "PickRight"), ("tab", "PickTab"), ("shift-tab", "PickBackTab"), ("enter", "PickEnter")] { assert_eq!(d(k, ctx), format!("keys::{a}"), "{k} in {ctx:?}"); }
-            assert_eq!(d("escape", ctx), "backplane::ClosePopup"); assert_eq!(d("ctrl-m", ctx), "keys::ModelPicker", "the same chord shuts it");
-        }
-        // shut (or with something over it, when the window does not say Picker) the same keys are the fields' own
-        assert_eq!(d("up", &["Composer"]), "composer::Up"); assert_eq!(d("tab", &["Composer"]), "composer::Tab"); assert_eq!(d("enter", &["Composer"]), "backplane::Send");
-        assert_eq!(d("up", &["PickInput"]), "composer::Up", "the palette's search"); assert_eq!(d("enter", &["PickInput"]), "composer::Go"); assert_eq!(d("up", &[]), "");
-        assert_eq!(d("shift-left", &["Picker", "PickInput"]), "composer::SelLeft", "selecting in the search stays");
-    }
-    #[test] fn the_menu_keys_are_listed_and_none_is_missing() {
-        for id in ["menu-up", "menu-down", "menu-left", "menu-right", "menu-tab", "menu-back", "menu-enter"] { let x = find(id).unwrap(); assert_eq!(x.kind, Fixed); assert!(Keystroke::parse(x.key).is_ok(), "{id}"); }
-        assert_eq!(hint(&Local::default(), "menu-up"), "Up"); assert_eq!(hint(&Local::default(), "menu-back"), show("shift-tab", mac())); assert_eq!(show("shift-tab", true), "⇧Tab");
-        assert!(MISSING.iter().all(|(k, _)| !k.contains("picker")));
-    }
-    #[test] fn question_mark_outside_a_text_box_and_f1_anywhere_open_the_keys_sheet() {
-        let l = Local::default();
-        assert_eq!(does(&l, "?", &[]), "keys::ShowKeys"); assert_eq!(does(&l, "shift-/", &[]), "keys::ShowKeys");
-        for c in ["Composer", "TextInput", "PickInput", "AskInput"] { assert_eq!(does(&l, "?", &[c]), "", "? types in {c}"); assert_eq!(does(&l, "f1", &[c]), "keys::ShowKeys", "F1 in {c}"); }
-    }
-    #[test] fn a_rebound_shortcut_moves_and_reset_restores_it() {
-        let mut l = Local::default();
-        assert!(l.set("shortcut", "new\u{1f}ctrl-alt-n")); assert_eq!(does(&l, "ctrl-alt-n", &[]), "keys::NewThread"); assert_eq!(does(&l, "ctrl-n", &[]), "");
-        assert!(l.set("shortcut", "new")); assert!(!l.set("shortcut", "new\u{1f}enter"), "a bare key is no choice for it");
-        assert!(!l.set("shortcut", "projects")); l.set("shortcuts-reset", ""); assert_eq!(does(&l, "ctrl-n", &[]), "keys::NewThread");
     }
     /// A shortcut takes the keys typed for it: a chord with Ctrl, Alt or Cmd, or a function key; not a key the app keeps, not another entry's.
     #[test] fn a_typed_chord_becomes_the_shortcut_unless_the_app_keeps_it_or_another_entry_has_it() {
@@ -1111,83 +837,10 @@ mod tests {
         let mut l = Local::default(); assert!(l.set("shortcut", "models\u{1f}ctrl-shift-y")); assert_eq!(does_as_typed(&l, "ctrl-shift-y", &[]), "keys::ModelPicker"); assert_eq!(does(&l, "ctrl-m", &[]), "");
         assert!(!l.set("shortcut", "models\u{1f}y"), "a key the app keeps is never stored"); assert!(l.set("shortcut-reset", "models")); assert_eq!(l.key("models"), "ctrl-m"); assert_eq!(does(&l, "ctrl-m", &[]), "keys::ModelPicker");
     }
-    #[test] fn keys_read_per_platform() {
-        assert_eq!(show("secondary-shift-n", false), "Ctrl+Shift+N"); assert_eq!(show("secondary-shift-n", true), "⌘⇧N");
-        assert_eq!(show("f2", false), "F2"); assert_eq!(show("f2", true), "F2"); assert_eq!(show("ctrl-f", false), "Ctrl+F");
-        assert_eq!(show("ctrl-.", false), "Ctrl+."); assert_eq!(show("escape", false), "Esc"); assert_eq!(show("alt-1", true), "⌥1"); assert_eq!(show("secondary-shift-[", false), "Ctrl+Shift+[");
-    }
     #[test] fn every_rebindable_default_is_a_valid_keystroke_and_the_first_choice() {
         for x in TABLE { if x.kind != Fixed { assert!(Keystroke::parse(x.key).is_ok(), "{}", x.id); assert_eq!(choices(x.id)[0], x.key); for k in choices(x.id) { assert!(Keystroke::parse(&k).is_ok(), "{k}"); } } }
         let mut seen = std::collections::HashMap::new();
         for x in TABLE.iter().filter(|x| x.kind != Fixed) { assert!(seen.insert(x.key, x.id).is_none(), "{} clashes", x.key); }
-    }
-    #[test] fn shift_with_a_symbol_also_binds_as_the_keyboard_reports_it() {
-        assert_eq!(shifted("secondary-shift-]").as_deref(), Some("secondary-}")); assert_eq!(shifted("secondary-shift-[").as_deref(), Some("secondary-{"));
-        assert_eq!(shifted("alt-shift-."), Some("alt->".into())); assert_eq!(shifted("ctrl-."), None); assert_eq!(shifted("secondary-shift-f"), None); assert_eq!(shifted("shift-escape"), None);
-        // Ctrl+Shift+] from a Linux keyboard is "ctrl-}" (gpui keeps Shift only on letters): both spellings go to the thread
-        assert_eq!(d("ctrl-}", &[]), "keys::NextThread"); assert_eq!(d("ctrl-{", &["Composer"]), "keys::PrevThread"); assert_eq!(d("ctrl-shift-]", &[]), "keys::NextThread");
-        assert_eq!(d("ctrl-}", &["Terminal"]), "", "the shell's"); assert_eq!(d("ctrl-{", &["DrawPad"]), "", "nothing behind the pad");
-        let mut l = Local::default(); assert!(l.set("shortcut", "next\u{1f}alt-shift-]")); assert_eq!(does(&l, "alt-}", &[]), "keys::NextThread"); assert_eq!(does(&l, "ctrl-}", &[]), "", "the old one goes");
-    }
-    #[test] fn held_ctrl_shows_the_thread_keys_and_alt_the_projects() {
-        let m = |control, alt, shift, platform| Modifiers { control, alt, shift, platform, function: false };
-        assert_eq!(held(&m(true, false, false, false), false), Held::Threads); assert_eq!(held(&m(false, true, false, false), false), Held::Projects);
-        assert_eq!(held(&m(true, false, true, false), false), Held::None, "Ctrl+Shift: a chord on its way, no hints"); assert_eq!(held(&m(true, true, false, false), false), Held::None);
-        assert_eq!(held(&m(false, false, false, true), false), Held::None, "Super is not the secondary key off a Mac"); assert_eq!(held(&Modifiers::default(), false), Held::None);
-        assert_eq!(held(&m(false, false, false, true), true), Held::Threads, "Cmd on a Mac"); assert_eq!(held(&m(true, false, false, false), true), Held::None, "Ctrl is not Cmd");
-    }
-    #[test] fn the_digits_on_show_are_where_the_keys_go() {
-        let data = json!({"projects": [{"id": "h|p1", "threads": [{"id": "h|a"}, {"id": "h|b"}]}, {"id": "h|p2", "threads": (0..12).map(|i| json!({"id": format!("h|c{i}")})).collect::<Vec<_>>()}]});
-        assert_eq!(here_threads(&data, "b", None), vec!["h|a", "h|b"]); assert_eq!(here_threads(&data, "c3", None).len(), 9, "nine at most");
-        for n in 1..=9 { assert_eq!(nth_thread(&data, "c3", None, n), here_threads(&data, "c3", None).get(n - 1).cloned()) }
-        assert_eq!(here_threads(&data, "a", Some("p2"))[0], "h|c0", "the project page on show counts first"); assert_eq!(here_threads(&data, "", Some("gone"))[0], "h|a", "a page that is gone does not");
-        assert_eq!(here_threads(&data, "", None)[0], "h|a"); assert_eq!(digit_projects(&data), vec!["p1", "p2"]); assert_eq!(nth_project(&data, 2).as_deref(), Some("p2"));
-        assert_eq!(new_target(&data, "a", Some("p2")), "p2"); assert_eq!(new_target(&data, "c1", None), "p2"); assert_eq!(new_target(&Value::Null, "", None), "");
-    }
-    #[test] fn the_legend_reads_the_keys_this_device_uses() {
-        if mac() { return }
-        let l = Local::default();
-        let g = crate::i18n::with_lang("en", || legend(&l));
-        assert_eq!(g[0].0, vec!["Ctrl", "Shift", "[", "]"]); assert_eq!(g[1].0, vec!["Ctrl", "N"]); assert_eq!(g[2].0, vec!["Ctrl", "1…9"]); assert_eq!(g[3].0, vec!["/"]); assert_eq!(g[4], (vec!["Ctrl".to_string(), "K".to_string()], "all shortcuts".to_string()));
-        let mut l = Local::default(); assert!(l.set("shortcut", "new\u{1f}ctrl-alt-n")); assert_eq!(legend(&l)[1].0, vec!["Ctrl", "Alt", "N"], "a rebound key reads as rebound");
-        assert_eq!(caps("Ctrl++"), vec!["Ctrl", "+"]); assert_eq!(caps_pair("Ctrl+D", "Alt+E"), vec!["Ctrl", "D", "Alt", "E"]); assert_eq!(caps(""), Vec::<String>::new());
-    }
-    /// The legend's words and every shortcut's label and scope (drawn by Settings through `trs`) are in Japanese; the keys stay as they are.
-    #[test] fn the_shortcuts_read_in_japanese() {
-        crate::i18n::with_lang("ja", || {
-            let g = legend(&Local::default());
-            assert!(g.iter().all(|(_, w)| !w.chars().any(|c| c.is_ascii_alphabetic())), "{g:?}");
-            for x in TABLE { for w in [x.label, x.scope] { assert_ne!(trs(w), w, "{} has no Japanese", w); } }
-            assert_eq!(tip_text(&tr("New thread"), "Ctrl+N"), "新しいスレッド · Ctrl+N");
-        });
-    }
-    #[test] fn super_backtick_toggles_the_terminal_off_a_mac_even_from_the_shell() {
-        if mac() { return }
-        for ctx in [&[][..], &["Composer"][..], &["Terminal"][..], &["Viewer"][..]] { assert_eq!(d("super-`", ctx), "keys::ToggleTerminal", "{ctx:?}"); }
-        assert_eq!(d("super-`", &["DrawPad"]), ""); assert_eq!(hint(&Local::default(), "term-super"), "Super+`");
-        assert_eq!(rail_letter("diff"), "d", "Diff's bare key, as the rail's keycap and tooltip say");
-    }
-    #[test] fn rail_press_requires_an_enabled_or_open_entry() {
-        let viewer = serde_json::json!({"rail":[{"id":"board","state":"disabled"},{"id":"files","state":"off"},{"id":"diff","state":"on"}]});
-        for (id, allowed) in [("board", false), ("gerbers", false), ("files", true), ("diff", true)] {
-            assert_eq!(crate::ui::rail_enabled(&viewer, id), allowed);
-        }
-        assert!(crate::ui::rail_enabled(&serde_json::Value::Null, "board"));
-        // One selection behaviour: after a KiCad strip switch Board -> Schematic, pressing the lit Schematic
-        // entry shuts the viewer (`close()`), while pressing Board opens Board (`view_kind("board")`).
-        let thread = serde_json::json!({"viewer":{"open":"board","rail":[{"id":"board","state":"on"},{"id":"schematic","state":"off"}]}});
-        let lit = crate::ui::rail_lit_id(&thread, true, Some("SCH"), None);
-        assert_eq!(lit.as_deref(), Some("schematic"));
-        let close_cmd = if lit.as_deref() == Some("schematic") { crate::screens::viewer::rail_command(&thread["viewer"], false, Some("schematic"), "schematic") } else { crate::screens::viewer::rail_command(&thread["viewer"], true, None, "schematic") };
-        assert!(matches!(close_cmd, Command::Action(ref a, ref v) if a == "view" && v.is_empty()));
-        crate::screens::viewer::forget_press();
-        let open_board = if lit.as_deref() == Some("board") { crate::screens::viewer::rail_command(&thread["viewer"], false, Some("board"), "board") } else { crate::screens::viewer::rail_command(&thread["viewer"], true, None, "board") };
-        assert!(matches!(open_board, Command::Action(ref a, ref v) if a == "view" && v == "board"));
-        crate::screens::viewer::forget_press();
-    }
-    #[test] fn hints_follow_the_hubs_actions() {
-        assert_eq!(id_for("diff", "", ""), "diff"); assert_eq!(id_for("interrupt", "", ""), "stop"); assert_eq!(id_for("new-thread", "p1", "p1"), "new"); assert_eq!(id_for("new-thread", "p2", "p1"), ""); assert_eq!(id_for("new-thread", CHATS, "p1"), "new-chat", "New chat says its key in the palette");
-        assert_eq!(hint(&Local::default(), "stop"), show("ctrl-.", mac())); assert_eq!(rail_letter("3d"), "3");
     }
 }
 

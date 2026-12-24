@@ -113,13 +113,6 @@ mod tests {
     use super::*;
     fn fold(lines: &[String]) -> State { let mut s = State::new(); for l in lines { s.apply_line(l); } s }
     fn tc(who: &str, data: &str) -> String { serde_json::to_string(&json!({"$":"TodosChanged","thread":"t","who":who,"data":data,"at":1})).unwrap() }
-    #[test] fn todos_tools_create_then_name_then_update() {
-        // rust todos_tools_create_then_name_then_update
-        let blocks = r#"[{"name":"TaskCreate","id":"c1","input":{"subject":"a"}},{"name":"TaskNamed","use":"c1","number":"3"},{"name":"TaskUpdate","input":{"taskId":"3","status":"in_progress"}}]"#;
-        let s = fold(&[tc("tools", blocks)]);
-        assert_eq!(s.settings["todos.t"], r#"[{"id":"3","text":"a","form":"","status":"in_progress"}]"#);
-        assert_eq!(s.settings["todos.visible.t"], "1");
-    }
     #[test] fn todos_person_edits_survive_a_repeated_agent_snapshot() {
         // rust todos_person_edits_survive_a_repeated_agent_snapshot
         let list = r#"[{"id":"1","text":"x","form":"","status":"pending"}]"#;

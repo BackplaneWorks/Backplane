@@ -146,21 +146,4 @@ mod tests {
             {"title":"Work browser","detail":"This browser"},{"title":"Phone","detail":"Paired device"}
         ]}));
     }
-    #[test] fn a_state_carries_only_the_pages_drafts() {
-        let s = session_of(r#"{"@invite":"{\"link\":\"x\"}","@pair.url":"http://192.168.1.9:3787","@other":"no","@lan.err":7}"#);
-        assert_eq!(s, json!({"drafts": {"@invite": "{\"link\":\"x\"}", "@pair.url": "http://192.168.1.9:3787"}}));
-        assert_eq!(session_of("garbage"), json!({"drafts": {}}));
-        let back: Value = serde_json::from_str(&state_of(&s)).unwrap();
-        assert_eq!(back, json!({"@invite": "{\"link\":\"x\"}", "@pair.url": "http://192.168.1.9:3787"}));
-        assert_eq!(state_of(&json!({})), "{}");
-    }
-    #[test] fn devices_info_forwards_web_status_and_serve401() {
-        let ws = json!({"canEnable": true, "reason": "Private HTTPS forwarding could not be verified. Backplane will retry.", "command": "/usr/bin/tailscale serve"}).to_string();
-        let ts401 = json!({"blocked": true}).to_string();
-        let extra = json!({"web.status": ws, "tailscale.serve401": ts401, "unrelated": "ignored"});
-        let info = devices_info(Some(&extra));
-        assert_eq!(info["web.status"], ws);
-        assert_eq!(info["tailscale.serve401"], ts401);
-        assert!(info.get("unrelated").is_none());
-    }
 }

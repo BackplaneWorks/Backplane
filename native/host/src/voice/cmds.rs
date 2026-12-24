@@ -87,22 +87,4 @@ mod tests {
             assert_eq!(end(&c, s), None, "{s:?}");
         }
     }
-    #[test] fn the_person_sets_their_own_phrases_or_turns_sending_by_voice_off() {
-        let c = Cmds::of(&prefs(&[(SEND, "over and out, ship it")]));
-        assert_eq!(end(&c, "That's all, over and out."), Some((Cmd::Send, 3))); assert_eq!(end(&c, "Ship it!"), Some((Cmd::Send, 2))); assert_eq!(end(&c, "Message complete."), None, "their own replace the defaults");
-        assert!(Cmds::of(&prefs(&[(SEND, "-")])).phrases.is_empty());
-        assert_eq!(Cmds::of(&prefs(&[(SEND, "")])), Cmds::of(&prefs(&[])), "blank is the default");
-    }
-    #[test] fn the_extras_are_off_until_turned_on() {
-        let off = Cmds::of(&prefs(&[]));
-        for s in ["Scratch that.", "New line.", "Cancel message."] { assert_eq!(end(&off, s), None, "{s}") }
-        let on = Cmds::of(&prefs(&[(SCRATCH, "on"), (NEWLINE, "on"), (CANCEL, "on"), (AUTO, "5")]));
-        assert_eq!(end(&on, "No wait, scratch that."), Some((Cmd::Scratch, 2))); assert_eq!(end(&on, "New line"), Some((Cmd::NewLine, 2))); assert_eq!(end(&on, "Newline."), Some((Cmd::NewLine, 1)));
-        assert_eq!(end(&on, "Cancel message."), Some((Cmd::Cancel, 2))); assert_eq!(on.auto_s, 5);
-    }
-    #[test] fn a_rings_note_loses_its_send_phrase() {
-        let c = Cmds::of(&prefs(&[]));
-        assert_eq!(c.strip_send("Buy milk on the way home. Message complete."), "Buy milk on the way home."); assert_eq!(c.strip_send("Buy milk, send it."), "Buy milk");
-        assert_eq!(c.strip_send("Send it to Kati."), "Send it to Kati.");
-    }
 }

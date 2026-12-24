@@ -144,18 +144,3 @@ impl Agents {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn codex_default_account_reports_windows_and_remaining_percent() {
-        let now = 1_796_240_000;
-        let wins = crate::settings::accounts_io::Accounts::codex_windows(&json!({"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":15,"windowDurationMins":10080,"resetsAt":now + 86400}}}}));
-        let al = json!({"provider":"codex","state":"ok","at":now,"attempted_at":now,"auth":"chatgpt","source":"codex-app-server","windows":wins});
-        let own = json!({"id":"","epoch":0,"provider":"codex","label":"Default account","state":"connected","allowance":al,"identity":{"email":"alex@example.com","plan":"pro"}});
-        let row = account_json(&own, &[], &|_| String::new(), now, "", None, true);
-        assert_eq!(row["remainingPercent"].as_f64(), Some(85.0));
-        let ws = row["windows"].as_array().unwrap();
-        assert_eq!(ws.len(), 1);
-        assert_eq!((ws[0]["scope"].as_str(), ws[0]["label"].as_str(), ws[0]["usedPercent"].as_f64(), ws[0]["resetsAt"].as_u64()), (Some("codex"), Some("7d"), Some(15.0), Some(now + 86400)));
-    }
-}

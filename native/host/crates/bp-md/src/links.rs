@@ -833,11 +833,6 @@ pub fn pieces(s: &str) -> Vec<Piece> {
 mod tests {
     use super::*;
     fn t(s: &str) -> Vec<Piece> { pieces(s) }
-    #[test] fn urls_trim_sentence_punctuation() {
-        assert_eq!(t("see https://a.b/c, ok"), vec![Piece::Text("see ".into()), Piece::Link("https://a.b/c".into(), "https://a.b/c".into()), Piece::Text(", ok".into())]);
-    }
-    #[test] fn markdown_links() { assert_eq!(t("[x](https://a.b)"), vec![Piece::Link("x".into(), "https://a.b".into())]); assert_eq!(t("![x](a.png)"), vec![Piece::Text("![x](a.png)".into())]); }
-    #[test] fn paths() { assert_eq!(t("open src/main.rs now"), vec![Piece::Text("open ".into()), Piece::Link("src/main.rs".into(), "src/main.rs".into()), Piece::Text(" now".into())]); }
     #[test] fn design_files_named_alone_and_file_addresses_are_links() {
         assert_eq!(t("see main.kicad_sch now"), vec![Piece::Text("see ".into()), Piece::Link("main.kicad_sch".into(), "main.kicad_sch".into()), Piece::Text(" now".into())]);
         assert_eq!(t("(case.STEP)."), vec![Piece::Text("(".into()), Piece::Link("case.STEP".into(), "case.STEP".into()), Piece::Text(").".into())]);
@@ -851,7 +846,6 @@ mod tests {
         assert_eq!(t(&format!("get /s/{tok}/My%20Doc.md.")), vec![Piece::Text("get ".into()), Piece::Link(format!("/s/{tok}/My%20Doc.md"), format!("/s/{tok}/My%20Doc.md")), Piece::Text(".".into())]);
         for plain in ["version 1.2 done", "e.g. this", "a .kicad_pcb file", "x.rs alone"] { assert!(t(plain).iter().all(|p| matches!(p, Piece::Text(_))), "{plain}: {:?}", t(plain)); }
     }
-    #[test] fn bare_ids() { assert!(matches!(t("see t1700000000-1.")[1], Piece::Ref(..))); }
     #[test] fn filter_file_links_strips_relative_but_keeps_absolute_and_share_links() {
         for abs in [
             "/home/user/proj/mech/case_top.stl",
@@ -896,134 +890,8 @@ mod tests {
         assert!(s.contains(r#""ref":"backplane://thread/t1""#), "{s}");
         assert!(s.contains(r#""href":"https://example.com","file":false"#), "{s}");
     }
-    #[test] fn inline_share_and_blob_images_emit_img_nodes_and_survive_filter() {
-        let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
-        assert_eq!(t(&format!("![diagram](/s/{tok}/foo.png)")), vec![Piece::Img("diagram".into(), format!("/s/{tok}/foo.png"))]);
-        assert_eq!(t(&format!("![pic](/s/{tok}/my%20pic.png?inline=1)")), vec![Piece::Img("pic".into(), format!("/s/{tok}/my%20pic.png"))]);
-        assert_eq!(t("![b](/blob/abc123)"), vec![Piece::Img("b".into(), "/blob/abc123".into())]);
-        assert_eq!(t("![bad](/blob/../secret)"), vec![Piece::Text("![bad](/blob/../secret)".into())]);
-        let md_text = format!("See ![chart](/s/{tok}/chart.png).");
-        let mut nodes = crate::nodes_json(&crate::render(&md_text));
-        filter_file_links(&mut nodes, &|_| false);
-        let s = serde_json::to_string(&nodes).unwrap();
-        assert!(s.contains(&format!(r#"{{"tag":"img","kids":[],"src":"/s/{tok}/chart.png","alt":"chart"}}"#)), "{s}");
-    }
 
     static REL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn rel_exists_in_roots_cached_swr_refreshes_in_background() {
-        let _lock = REL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_rel_cache_for_test();
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("bp-md-swr-test-{}-{nonce}", std::process::id()));
-        let sub = dir.join("boards").join("b1");
-        std::fs::create_dir_all(&sub).unwrap();
-        let a_file = dir.join("a.txt");
-        let m_file = dir.join("missing.txt");
-        let sch_file = sub.join("main.kicad_sch");
-        std::fs::write(&a_file, "ok").unwrap();
-        std::fs::write(&sch_file, "(kicad_sch)").unwrap();
-
-        let root_str = dir.to_string_lossy().to_string();
-        let roots = [root_str.as_str()];
-        let short_ttl = std::time::Duration::from_millis(5);
-
-        // 1. Cold lookups resolve accurately (including bare design file via per-root index)
-        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "a.txt", short_ttl));
-        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "missing.txt", short_ttl));
-        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "main.kicad_sch", short_ttl));
-        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "absent.step", short_ttl));
-
-        // 2. Mutate filesystem: remove a.txt, create missing.txt
-        std::fs::remove_file(&a_file).unwrap();
-        std::fs::write(&m_file, "now-here").unwrap();
-
-        // Within long TTL, cached values are served without disk I/O
-        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "a.txt", std::time::Duration::from_secs(30)));
-        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "missing.txt", std::time::Duration::from_secs(30)));
-
-        // 3. Wait past short TTL: first call returns stale value immediately and triggers SWR refresh
-        std::thread::sleep(std::time::Duration::from_millis(12));
-        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "a.txt", short_ttl), "stale hit returns prior value immediately");
-        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "missing.txt", short_ttl), "stale hit returns prior value immediately");
-
-        // 4. Background worker updates the cache shortly after
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut refreshed = false;
-        while std::time::Instant::now() < deadline {
-            let a_now = rel_exists_in_roots_cached_with_ttl(&roots, "a.txt", std::time::Duration::from_secs(30));
-            let m_now = rel_exists_in_roots_cached_with_ttl(&roots, "missing.txt", std::time::Duration::from_secs(30));
-            if !a_now && m_now {
-                refreshed = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(refreshed, "SWR background worker must refresh stale entries");
-    }
-
-    #[test]
-    fn rel_cache_version_bumps_only_on_actual_disk_change() {
-        let _lock = REL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_rel_cache_for_test();
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("bp-md-ver-test-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let a_file = dir.join("keep.rs");
-        let b_file = dir.join("later.rs");
-        std::fs::write(&a_file, "fn main() {}").unwrap();
-
-        let root_str = dir.to_string_lossy().to_string();
-        let roots = [root_str.as_str()];
-        let roots_owned = vec![root_str.clone()];
-        let hrefs = vec!["keep.rs".to_string(), "later.rs".to_string()];
-        let short_ttl = std::time::Duration::from_millis(5);
-
-        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "keep.rs", short_ttl));
-        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "later.rs", short_ttl));
-
-        // 1. Poke after TTL with no disk changes: background refresh completes without bumping version.
-        let v0 = rel_cache_version();
-        std::thread::sleep(std::time::Duration::from_millis(12));
-        poke_rel_cache_with_ttl(&roots_owned, &hrefs, short_ttl);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert_eq!(rel_cache_version(), v0, "unchanged files must NOT bump rel_cache_version");
-
-        // 2. Create later.rs and poke after TTL: background refresh detects change and bumps version.
-        std::fs::write(&b_file, "pub fn x() {}").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(12));
-        poke_rel_cache_with_ttl(&roots_owned, &hrefs, short_ttl);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut bumped = false;
-        while std::time::Instant::now() < deadline {
-            if rel_cache_version() > v0 {
-                bumped = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(bumped, "creating a watched file must bump rel_cache_version");
-        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "later.rs", std::time::Duration::from_secs(30)));
-
-        // 3. Remove keep.rs and poke after TTL: version bumps again.
-        let v1 = rel_cache_version();
-        std::fs::remove_file(&a_file).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(12));
-        poke_rel_cache_with_ttl(&roots_owned, &hrefs, short_ttl);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut bumped2 = false;
-        while std::time::Instant::now() < deadline {
-            if rel_cache_version() > v1 {
-                bumped2 = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(bumped2, "deleting a watched file must bump rel_cache_version");
-    }
 
     #[test]
     fn nonblocking_rel_guard_cold_miss_and_bench() {

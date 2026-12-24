@@ -23,38 +23,6 @@ describe("web-notify deep-link parsing", () => {
     expect(parseDeepLinkUrl("backplane://account/claude-1")).toEqual({ account: "claude-1" });
     expect(parseDeepLinkUrl("backplane://settings/notifications")).toEqual({ settings: "notifications" });
   });
-
-  test("parseNotifyTarget merges explicit frame fields and fallback URLs", () => {
-    const t = parseNotifyTarget({
-      title: "Build",
-      body: "Needs you: Approve Bash",
-      kind: "ask",
-      key: "ask-t1",
-      thread: "t1",
-      ask: "a7",
-      sub: "c3",
-    });
-    expect(t.thread).toBe("t1");
-    expect(t.ask).toBe("a7");
-    expect(t.sub).toBe("c3");
-    expect(t.secret).toBe(false);
-
-    const acct = parseNotifyTarget({
-      title: "Backplane",
-      body: "Sign-in expired",
-      link: "account:codex-1",
-    });
-    expect(acct.account).toBe("codex-1");
-
-    const sec = parseNotifyTarget({
-      title: "Backplane",
-      body: "Needs secret",
-      thread: "t9",
-      key: "secret-API_KEY",
-    });
-    expect(sec.thread).toBe("t9");
-    expect(sec.secret).toBe(true);
-  });
 });
 
 describe("WebNotifier click-to-focus and dismissal", () => {

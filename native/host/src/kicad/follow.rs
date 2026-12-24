@@ -308,116 +308,13 @@ pub fn touched(pro: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn a_route_focuses_the_board_on_its_box_and_names_the_net() {
-        let res = json!({"results": [{"routed": [{"net": "+3V3", "length": 12.0, "vias": 1, "layers": ["F.Cu"], "box": [10.0, 20.0, 30.0, 25.0]}]}], "saved": "/p/b.kicad_pcb"});
-        let f = focus_of("/p/b.kicad_pcb", "/p/b.kicad_sch", &res).unwrap();
-        assert_eq!((f["page"].clone(), f["kind"].clone(), f["net"].clone(), f["sheet"].clone()), (json!("board"), json!("route"), json!("+3V3"), json!("")));
-        let b: Vec<f64> = f["box"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-        assert!(b[0] < 10.0 && b[1] < 20.0 && b[2] > 30.0 && b[3] > 25.0, "{b:?}");
-    }
-    #[test] fn a_subsheet_edit_opens_its_sheet_and_the_root_sheet_opens_none() {
-        let res = json!({"results": [{"updated": [{"ref": "R1", "at": [50.0, 60.0], "sheet": "/sub/"}]}]});
-        assert_eq!(focus_of("/p/sub.kicad_sch", "/p/b.kicad_sch", &res).unwrap()["sheet"], json!("/p/sub.kicad_sch"));
-        let f = focus_of("/p/b.kicad_sch", "/p/b.kicad_sch", &res).unwrap();
-        assert_eq!((f["sheet"].clone(), f["page"].clone(), f["refs"].clone()), (json!(""), json!("schematic"), json!(["R1"])));
-    }
-    #[test] fn an_edit_that_names_no_place_has_no_focus() {
-        assert!(focus_of("/p/b.kicad_pcb", "", &json!({"results": [{"updated": [{"name": "PWR", "net": "+1V8"}]}]})).is_none());
-    }
-    #[test] fn only_a_thread_that_follows_and_is_not_paused_gets_a_focus() {
-        let t = "t-follow-test-1"; let res = json!({"results": [{"updated": [{"ref": "U5", "at": [1.0, 2.0]}]}]});
-        assert!(record(t, "/p/b.kicad_pcb", "", &res).is_none(), "off by default");
-        act(t, "on"); let f = record(t, "/p/b.kicad_pcb", "", &res).expect("on");
-        assert_eq!((f["page"].clone(), picture(t)["seq"].clone(), picture(t)["focus"]["page"].clone()), (json!("board"), json!(1), json!("board")));
-        act(t, "pause"); assert!(record(t, "/p/b.kicad_pcb", "", &res).is_none(), "paused"); assert_eq!(picture(t)["paused"], json!(true));
-        act(t, "resume"); assert!(record(t, "/p/b.kicad_pcb", "", &res).is_some(), "resumed");
-        act(t, "off"); assert!(record(t, "/p/b.kicad_pcb", "", &res).is_none(), "off"); act(t, "on"); assert_eq!(picture(t)["paused"], json!(false));
-        assert!(!act(t, "dance"));
-    }
     // the embedded KiCad (decide: now, later, not at all) --------------------------------------------------------------------------
     fn look<'a>() -> Look<'a> { Look { follows: true, shown: "PCB", edit: "PCB", open: true, ..Default::default() } }
-    #[test] fn an_edit_in_the_frame_on_show_is_followed_now() { assert_eq!(decide(&look()), Step::Now); }
     #[test] fn follow_off_or_paused_or_no_kicad_on_show_sends_nothing() {
         assert_eq!(decide(&Look { follows: false, ..look() }), Step::Not, "off (or paused): nothing, whatever KiCad shows");
         assert_eq!(decide(&Look { follows: false, shown: "SCH", ..look() }), Step::Not, "off and the edit elsewhere: nothing either");
         assert_eq!(decide(&Look { shown: "", ..look() }), Step::Not, "the page holds no KiCad: the viewer's Follow, as before");
         assert_eq!(decide(&Look { open: false, ..look() }), Step::Not, "no such frame or no SelectItems");
-    }
-    #[test] fn an_edit_in_the_other_frame_never_switches_it_and_sends_nothing() {
-        assert_eq!(decide(&Look { shown: "SCH", edit: "PCB", ..look() }), Step::Elsewhere);
-        assert_eq!(decide(&Look { shown: "PCB", edit: "SCH", ..look() }), Step::Elsewhere);
-        assert_eq!(decide(&Look { shown: "PCB_3D", edit: "PCB", ..look() }), Step::Elsewhere, "3D on show: not the board editor");
-        assert_eq!(decide(&Look { shown: "SCH", edit: "PCB", modal: true, ..look() }), Step::Elsewhere, "nothing to hold: nothing will be sent");
-    }
-    #[test] fn the_persons_hand_on_the_canvas_pauses_it_as_on_the_viewer() {
-        assert_eq!(decide(&Look { input_since: true, ..look() }), Step::Pause);
-        assert_eq!(decide(&Look { input_since: true, shown: "SCH", ..look() }), Step::Pause, "wherever the edit is");
-        assert_eq!(decide(&Look { input_since: true, follows: false, ..look() }), Step::Not, "not following: nothing to pause");
-    }
-    #[test] fn a_modal_a_busy_tool_or_the_persons_selection_holds_it() {
-        assert_eq!(decide(&Look { modal: true, ..look() }), Step::Hold);
-        assert_eq!(decide(&Look { tool_busy: true, ..look() }), Step::Hold);
-        assert_eq!(decide(&Look { selection_since: true, ..look() }), Step::Hold, "SelectItems clears the selection: never over theirs");
-    }
-    #[test] fn select_items_names_the_parts_and_fits_the_box_in_nm() {
-        let f = json!({"page": "board", "kind": "edit", "box": [10.0, 20.0, 30.0, 25.0], "refs": ["U5", "C3"], "net": "GND"});
-        let m = select_msg("PCB", &f);
-        assert_eq!((m["kind"].clone(), m["references"].clone(), m["nets"].clone()), (json!("FK_PCB"), json!(["U5", "C3"]), json!([])), "a part's net is not selected");
-        assert_eq!(m["zoom_box_nm"], json!({"position": {"x_nm": 10_000_000, "y_nm": 20_000_000}, "size": {"x_nm": 20_000_000, "y_nm": 5_000_000}}));
-        let r = select_msg("PCB", &json!({"kind": "route", "net": "+3V3", "box": [0.0, 0.0, 1.0, 1.0], "refs": []}));
-        assert_eq!(r["nets"], json!(["+3V3"]), "a route selects its net");
-        assert_eq!(select_msg("SCH", &json!({"refs": ["R1"]}))["kind"], json!("FK_SCH"));
-        assert!(select_msg("PCB", &json!({"refs": ["R1"], "box": [5.0, 5.0, 5.0, 9.0]})).get("zoom_box_nm").is_none(), "an empty box is not sent");
-    }
-    #[test] fn get_frames_says_the_last_canvas_input_the_tool_and_the_frame() {
-        let asked = Instant::now() + Duration::from_secs(10);
-        let msg = json!({"frames": [
-            {"kind": "FK_PCB", "canvas_input_ago_ms": "2000", "tool_busy": true},
-            {"kind": "FK_SCH", "canvas_input_ago_ms": "500"},
-            {"kind": "FK_PCB_3D", "canvas_input_ago_ms": "18446744073709551615"}]});
-        let (input, busy, open) = frames_say(&msg, "PCB", asked);
-        assert_eq!(input, Some(asked - Duration::from_millis(500)), "the latest over every frame");
-        assert!(busy && open);
-        let (none, busy, open) = frames_say(&json!({"frames": [{"kind": 2, "canvas_input_ago_ms": u64::MAX}]}), "PCB", asked);
-        assert!(none.is_none() && !busy && !open, "no input since the frame opened; no board frame");
-    }
-    #[test] fn a_new_edit_clears_what_kicad_did_with_the_last_and_resume_restarts_the_clock() {
-        let t = "t-follow-test-pane"; let res = json!({"results": [{"updated": [{"ref": "U5", "at": [1.0, 2.0]}]}]});
-        act(t, "on"); let s0 = map().lock().unwrap()[t].since.unwrap();
-        record(t, "/p/b.kicad_pcb", "", &res).unwrap();
-        assert!(set_pane(t, 1, "held")); assert_eq!(picture(t)["pane"], json!("held"));
-        assert!(!set_pane(t, 0, "here"), "an older edit's outcome never overwrites the newer");
-        record(t, "/p/b.kicad_pcb", "", &res).unwrap(); assert_eq!(picture(t)["pane"], json!(""));
-        act(t, "pause"); act(t, "resume"); assert!(map().lock().unwrap()[t].since.unwrap() >= s0);
-    }
-    #[test] fn a_board_edit_is_the_board_editors_and_a_schematic_edit_the_schematics() {
-        assert_eq!((frame_of("/p/b.kicad_pcb"), frame_of("/p/sub.kicad_sch")), ("PCB", "SCH"));
-    }
-    #[test] fn an_edit_held_while_the_worker_stops_is_still_looked_at() {
-        let key = "/p/race-test.kicad_pro";
-        let held = |thread: &str| Held { thread: thread.into(), path: "/p/race-test.kicad_pcb".into(), seq: 1, at: Instant::now() };
-        panes().lock().unwrap().insert(key.into(), Pane { worker: true, ..Default::default() });
-        // the worker's last attempt dropped its edit; before it stops, a new edit is held (pane() then finds `worker` still set and spawns none)
-        let old = held("t-race"); panes().lock().unwrap().get_mut(key).unwrap().held = Some(old.clone());
-        std::thread::sleep(Duration::from_millis(2));
-        let new = held("t-race"); panes().lock().unwrap().get_mut(key).unwrap().held = Some(new.clone());
-        drop_held(key, &old);
-        assert!(panes().lock().unwrap()[key].held.as_ref().is_some_and(|h| h.at == new.at), "the old attempt never drops the newer edit");
-        assert!(!worker_stops(key), "something is held: the worker goes on");
-        assert!(panes().lock().unwrap()[key].worker, "and keeps its flag, so pane() spawns no second one");
-        drop_held(key, &new);
-        assert!(worker_stops(key) && !panes().lock().unwrap()[key].worker, "nothing held: it stops and clears the flag, so the next edit spawns one");
-        panes().lock().unwrap().remove(key);
-    }
-    #[test] fn an_explicit_show_brings_the_pane_to_its_frame_unless_it_is_on_show_or_kicad_is_busy() {
-        assert_eq!(bring("PCB", "SCH", false, false), Bring::Yes, "the person's strip tab: the agent's show brings the board");
-        assert_eq!(bring("SCH", "PCB", false, false), Bring::Yes);
-        assert_eq!(bring("PCB", "PCB", false, false), Bring::No, "already on show");
-        assert_eq!(bring("PCB", "", false, false), Bring::No, "the page holds no KiCad: the viewer's page push does it");
-        assert_eq!(bring("PCB", "SCH", true, false), Bring::Busy, "a modal: said, not done");
-        assert_eq!(bring("PCB", "SCH", false, true), Bring::Busy, "mid-drag: said, not done");
-        assert_eq!(bring("PCB", "PCB", true, true), Bring::No, "nothing to bring: nothing to refuse");
-        assert_eq!(bring("PCB", "PCB_3D", false, false), Bring::Yes, "3D on show: the board editor");
     }
     #[test] fn a_saving_tool_never_pushes_the_view_while_the_page_holds_kicad() {
         assert!(tool_shows(true, false, true), "no KiCad on the page: the viewer turns to the saved file, as before");

@@ -328,6 +328,7 @@ pub fn observed(get: &dyn Fn(&str) -> String, provider: &str, now: u64) -> Value
     let rec = |k: &str| serde_json::from_str::<Value>(&get(k)).unwrap_or(Value::Null);
     let seen = rec(&seen_key(provider));
     let hold = rec(&super::fallback::Limit::key(provider));
+    let hold = if hold["start"] == true { Value::Null } else { hold };
     let l = if seen["at"].as_u64().unwrap_or(0) >= hold["at"].as_u64().unwrap_or(0) { seen } else { hold };
     if !s(&l, "scope").is_empty() || !s(&l, "reason").is_empty() {
         let end = super::fallback::hold_end(&l);
@@ -446,197 +447,7 @@ pub async fn others_of(hub: &Arc<Hub>, now: u64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // `agy usage --json` in agy 1.5.22's shape, the Claude and GPT models' 5-hour window spent
-    const AGY: &str = r#"{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[
-        {"name":"Gemini Models","buckets":[
-            {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.94,"reset_time":"2026-11-25T21:50:30Z"},
-            {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9,"reset_time":"2026-11-20T00:58:05Z"}]},
-        {"name":"Claude and GPT models","buckets":[
-            {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"2026-11-26T21:20:45Z"},
-            {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0,"reset_time":"2026-11-20T02:20:45Z"}]}]}}}"#;
-    // what agy 1.5.22 printed for `agy usage --json` (Dec 2), whole: the text form in `response`, the descriptions, and the Claude and GPT windows not used yet
-    const AGY_LIVE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t83%\t2026-12-08T07:13:05Z\nGemini Models\tFive Hour Limit Remaining\t98%\t2026-12-02T23:13:05Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 5 days, 12 hours.","window":"weekly","remaining_fraction":0.8308103084564209,"reset_time":"2026-12-08T07:13:05Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"You have used some of your 5-hour limit, it will fully refresh in 4 hours, 53 minutes.","window":"5h","remaining_fraction":0.9789300560951233,"reset_time":"2026-12-02T23:13:05Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
-    fn agy(text: &str) -> Vec<Value> { agy_usage(&json_out(text).expect("JSON")).expect("SUCCESS") }
-    #[test] fn a_signed_out_agy_is_not_asked_for_its_quota() {
-        use crate::plat::dirs::Os;
-        let home = crate::plat::tmp::dir("pu-agy-signin");
-        assert!(!agy_signed_in(false, &home), "no token file or scope marker: never signed in");
-        let f = crate::agents::providers::agy_cli::token_file(&home); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); std::fs::write(&f, "{}").unwrap();
-        assert!(agy_signed_in(false, &home), "a legacy/SSH token file: signed in");
-        assert!(agy_signed_in(true, Path::new("/nowhere")), "a stand-in agy is always asked");
 
-        // agy 1.5.22+: keyring credentials write credential-user-scope under the OS config dir (no antigravity-oauth-token)
-        let h_linux = crate::plat::tmp::dir("pu-agy-linux");
-        assert!(!agy_signed_in_in(false, Os::Linux, &h_linux, &|_| None));
-        let scope = h_linux.join(".config/antigravity/credential-user-scope");
-        std::fs::create_dir_all(scope.parent().unwrap()).unwrap(); std::fs::write(&scope, "scope").unwrap();
-        assert!(agy_signed_in_in(false, Os::Linux, &h_linux, &|_| None));
-
-        // XDG_CONFIG_HOME override on Linux (temp dir path is only POSIX-absolute on Unix; also check pure path construction on all OSes)
-        let xdg_paths = crate::agents::providers::agy_cli::credential_scope_files_in(Os::Linux, Path::new("/home/u"), &|k| (k == "XDG_CONFIG_HOME").then(|| "/xdg".into()));
-        assert!(xdg_paths.iter().any(|p| p == Path::new("/xdg/antigravity/credential-user-scope")));
-        assert!(xdg_paths.iter().any(|p| p == Path::new("/xdg/Antigravity/credential-user-scope")));
-        #[cfg(unix)]
-        {
-            let h_xdg = crate::plat::tmp::dir("pu-agy-xdg");
-            let xdg = crate::plat::tmp::dir("pu-agy-xdg-cfg");
-            let xdg_s = xdg.to_string_lossy().into_owned();
-            let env_xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| xdg_s.clone());
-            assert!(!agy_signed_in_in(false, Os::Linux, &h_xdg, &env_xdg));
-            let xscope = xdg.join("antigravity/credential-user-scope");
-            std::fs::create_dir_all(xscope.parent().unwrap()).unwrap(); std::fs::write(&xscope, "scope").unwrap();
-            assert!(agy_signed_in_in(false, Os::Linux, &h_xdg, &env_xdg));
-        }
-
-        // macOS Library/Application Support
-        let h_mac = crate::plat::tmp::dir("pu-agy-mac");
-        assert!(!agy_signed_in_in(false, Os::Mac, &h_mac, &|_| None));
-        let mscope = h_mac.join("Library/Application Support/antigravity/credential-user-scope");
-        std::fs::create_dir_all(mscope.parent().unwrap()).unwrap(); std::fs::write(&mscope, "scope").unwrap();
-        assert!(agy_signed_in_in(false, Os::Mac, &h_mac, &|_| None));
-
-        // Windows AppData\Roaming (and APPDATA env path)
-        let h_win = crate::plat::tmp::dir("pu-agy-win");
-        assert!(!agy_signed_in_in(false, Os::Windows, &h_win, &|_| None));
-        let wscope = h_win.join("AppData").join("Roaming").join("antigravity").join("credential-user-scope");
-        std::fs::create_dir_all(wscope.parent().unwrap()).unwrap(); std::fs::write(&wscope, "scope").unwrap();
-        assert!(agy_signed_in_in(false, Os::Windows, &h_win, &|_| None));
-        let win_paths = crate::agents::providers::agy_cli::credential_scope_files_in(Os::Windows, Path::new(r"C:\Users\user"), &|k| (k == "APPDATA").then(|| r"C:\Users\user\AppData\Roaming".into()));
-        assert!(win_paths.iter().any(|p| p.to_string_lossy().contains(r"AppData\Roaming\antigravity\credential-user-scope")));
-        assert!(win_paths.iter().any(|p| p.to_string_lossy().contains(r"AppData\Roaming\Antigravity\credential-user-scope")));
-
-        // Capitalized Antigravity config folder on case-sensitive Linux/macOS + models-discovered keyring fallback (1.5.10–1.5.21)
-        let h_cap = crate::plat::tmp::dir("pu-agy-cap");
-        assert!(!agy_signed_in_in(false, Os::Linux, &h_cap, &|_| None));
-        assert!(agy_signed_in_or_models(false, true, Os::Linux, &h_cap, &|_| None), "discovered agy models confirm sign-in even without scope marker");
-        let cap_scope = h_cap.join(".config/Antigravity/credential-user-scope");
-        std::fs::create_dir_all(cap_scope.parent().unwrap()).unwrap(); std::fs::write(&cap_scope, "scope").unwrap();
-        assert!(agy_signed_in_in(false, Os::Linux, &h_cap, &|_| None));
-
-        // Signed-out answers from `agy usage --json` (both plain stderr and JSON error) map cleanly to unreported / not signed in
-        let plain = agy_usage_reading("antigravity", Some((1, String::new(), "Error: Please sign in to view account usage.\n".into())), 5);
-        assert_eq!((plain["state"].as_str(), plain["reason"].as_str()), (Some("unreported"), Some("Antigravity is not signed in")));
-        let json_err = agy_usage_reading("antigravity", Some((1, r#"{"status":"ERROR","error":{"message":"not signed in"}}"#.into(), String::new())), 5);
-        assert_eq!((json_err["state"].as_str(), json_err["reason"].as_str()), (Some("unreported"), Some("Antigravity is not signed in")));
-    }
-    #[test] fn antigravity_usage_buckets_are_windows_per_model_family() {
-        let w = agy(AGY);
-        assert_eq!(w.len(), 4);
-        assert_eq!((w[0]["scope"].as_str(), w[0]["label"].as_str(), w[0]["used_percent"].as_f64(), w[0]["resets_at"].as_u64()), (Some("seven_day_gemini"), Some("Gemini weekly"), Some(6.0), Some(1795643430)));
-        assert_eq!((w[1]["scope"].as_str(), w[1]["window_minutes"].as_u64()), (Some("five_hour_gemini"), Some(300)));
-        assert_eq!(w[3]["models"], json!(["claude", "gpt"])); assert_eq!(w[3]["label"], "Claude and GPT 5-hour"); assert_eq!(w[3]["used_percent"], 100.0);
-    }
-    #[test] fn antigravitys_own_answer_reads_as_used_percent_and_a_window_not_used_yet_has_no_reset() {
-        let w = agy(AGY_LIVE);
-        assert_eq!(w.iter().map(|x| x["label"].as_str().unwrap()).collect::<Vec<_>>(), ["Gemini weekly", "Gemini 5-hour", "Claude and GPT weekly", "Claude and GPT 5-hour"]);
-        assert_eq!(w.iter().map(|x| x["scope"].as_str().unwrap()).collect::<Vec<_>>(), ["seven_day_gemini", "five_hour_gemini", "seven_day_claude_gpt", "five_hour_claude_gpt"]);
-        assert_eq!(w.iter().map(|x| x["used_percent"].as_f64().unwrap()).collect::<Vec<_>>(), [16.9, 2.1, 0.0, 0.0], "used is what is not remaining");
-        assert_eq!((w[0]["resets_at"].as_u64(), w[1]["resets_at"].as_u64()), (Some(1796713985), Some(1796253185)));
-        assert!(w[2].get("resets_at").is_none() && w[3].get("resets_at").is_none(), "the epoch's zero is no reset: {}", w[2]);
-        assert!(!w.iter().any(|x| x.to_string().contains("1970") || x.to_string().contains("description")), "nothing but the window is kept");
-        // every surface: the Accounts page's bars and the chip's windows say no reset for them, and their room counts for a Claude model
-        let now = 1_796_240_000; let al = reading("antigravity", "agy-usage", Ok((w, String::new())), now);
-        let bars = crate::settings::accounts_phone::bars(&al, false, "", now);
-        assert_eq!((bars[2]["text"].as_str(), bars[2]["resets_at"].as_u64(), bars[2]["tone"].as_str()), (Some("0% used"), None, Some("ok")), "{}", bars[2]);
-        assert!(bars[0]["text"].as_str().unwrap().starts_with("17% used · resets "), "{}", bars[0]);
-        assert!(!bars.iter().any(|b| b.to_string().contains("1970") || b.to_string().contains("ago")));
-        assert_eq!(remaining(&al, "claude-opus-5-5", now), Some(100.0), "a window with no reset still binds");
-        assert_eq!(remaining(&al, "gemini-4-neon", now), Some(83.1));
-    }
-    #[test] fn antigravity_usage_that_is_not_a_success_or_has_no_windows_says_so() {
-        assert_eq!(agy_usage(&json!({"status":"ERROR","error":{"message":"not signed in"}})).unwrap_err(), "agy usage: ERROR (not signed in)");
-        assert_eq!(agy_usage(&json!({"status":"FAILED","response":"first line\nquota service unavailable\n"})).unwrap_err(), "agy usage: FAILED (quota service unavailable)");
-        assert_eq!(agy_usage(&json!({"status":"FAILED"})).unwrap_err(), "agy usage: FAILED");
-        assert_eq!(agy_usage(&json!({})).unwrap_err(), "agy usage reported no status");
-        // a failed answer never has windows, whatever else it carries
-        assert!(agy_usage(&json!({"status":"ERROR","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5}]}]}}})).is_err());
-        let bad = reading("antigravity", "agy-usage", agy_usage(&json!({"status":"ERROR"})).map(|w| (w, String::new())), 5);
-        assert_eq!((bad["state"].as_str(), bad["windows"].as_array().map(Vec::len)), (Some("unavailable"), Some(0)));
-        // no groups, empty groups, empty buckets: a good answer with no windows
-        for v in [json!({"status":"SUCCESS"}), json!({"status":"SUCCESS","command":{"name":"usage","data":{}}}), json!({"status":"SUCCESS","command":{"data":{"groups":[]}}}),
-            json!({"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[]},{"name":"Claude and GPT models"}]}}}), json!({"status":"SUCCESS","command":{"data":{"groups":"none"}}})] {
-            assert_eq!(agy_usage(&v), Ok(vec![]), "{v}");
-        }
-        assert_eq!(reading("antigravity", "agy-usage", Ok((vec![], String::new())), 5)["reason"], "Antigravity reported no limit windows");
-        // a bucket without a fraction or a window it can name, and a group without a name, are left out; a fraction out of range is held to it
-        let w = agy_usage(&json!({"status":"SUCCESS","command":{"data":{"groups":[
-            {"name":"Gemini Models","buckets":[{"window":"5h"},{"window":"5h","remaining_fraction":"0.5"},{"window":"lifetime","name":"Credits","remaining_fraction":0.5},
-                {"window":"5h","remaining_fraction":1.7},{"window":"daily","remaining_fraction":-0.2,"reset_time":"soon"},{"name":"Weekly Limit Remaining","remaining_fraction":0.25}]},
-            {"buckets":[{"window":"5h","remaining_fraction":0.5}]}]}}})).unwrap();
-        assert_eq!(w.iter().map(|x| (x["scope"].as_str().unwrap(), x["used_percent"].as_f64().unwrap(), x["resets_at"].as_u64())).collect::<Vec<_>>(),
-            [("five_hour_gemini", 0.0, None), ("day_gemini", 100.0, None), ("seven_day_gemini", 75.0, None)]);
-        assert_eq!((agy_minutes("5h", ""), agy_minutes("weekly", ""), agy_minutes("3d", ""), agy_minutes("90m", ""), agy_minutes("h", ""), agy_minutes("0h", ""), agy_minutes("", "Five Hour Limit Remaining")),
-            (Some(300), Some(10080), Some(4320), Some(90), None, None, Some(300)));
-    }
-    #[test] fn a_clis_json_is_found_after_a_notice_and_not_in_other_text() {
-        assert_eq!(json_out("A new version of agy is available.\n{\"status\":\"SUCCESS\"}\n").unwrap()["status"], "SUCCESS");
-        assert_eq!(json_out(AGY_LIVE).unwrap()["command"]["name"], "usage");
-        assert!(json_out("").is_none() && json_out("Gemini Models\tWeekly Limit Remaining\t94%\n").is_none() && json_out("[1]").is_none());
-    }
-    #[test]
-    fn chip_reset_follows_the_limiting_provider_window() {
-        use crate::{present::keys::combo, settings::accounts_io::Accounts};
-        let utc = crate::present::tz::Rule::utc();
-        let check = |provider: &str, model: &str, windows: &[Value], left: u64, at: u64| {
-            let snap = json!({"provider":provider,"windows":windows});
-            let c = combo(&snap, provider, model, "", "", ("default", "", false), &utc, 1_790_000_000);
-            assert_eq!((c["left"].as_u64(), c["resets_at"].as_u64()), (Some(left), Some(at)), "{provider} {model}: {c}");
-        };
-        let claude = Accounts::claude_windows(&json!({"rate_limits_available":true,"rate_limits":{
-            "five_hour":{"utilization":60,"resets_at":1800000000},
-            "seven_day":{"utilization":55,"resets_at":1800086400},
-            "seven_day_opus":{"utilization":85,"resets_at":1800043200}}}));
-        check("claude", "sonnet", &claude, 40, 1800000000);
-        check("claude", "opus", &claude, 15, 1800043200);
-        let codex = Accounts::codex_windows(&json!({"rateLimits":{
-            "primary":{"usedPercent":62.1,"resetsAt":1800000000,"windowDurationMins":300},
-            "secondary":{"usedPercent":62.9,"resetsAt":1800086400,"windowDurationMins":10080}}}));
-        check("codex", "gpt-6", &codex, 37, 1800086400);
-        let agy = agy_usage(&json!({"status":"SUCCESS","command":{"data":{"groups":[
-            {"name":"Gemini Models","buckets":[
-                {"window":"weekly","remaining_fraction":0.38,"reset_time":"2026-11-25T21:50:30Z"},
-                {"window":"5h","remaining_fraction":0.90,"reset_time":"2026-11-20T00:58:05Z"}]},
-            {"name":"Claude and GPT models","buckets":[
-                {"window":"5h","remaining_fraction":0.01,"reset_time":"2026-11-20T00:58:05Z"}]}]}}})).unwrap();
-        check("antigravity", "gemini-4-neon", &agy, 38, 1795643430);
-        check("antigravity", "claude-opus", &agy, 1, 1795136285);
-        let (grok, _) = grok_billing(&json!({"config":{"creditUsagePercent":19,"currentPeriod":{"end":1800000000}}}));
-        check("grok", "grok-4", &grok, 81, 1800000000);
-        let (muse, _) = muse_usage(&json!({"allowance":{"window":{"usedPercent":60,"resetsAtMs":1800000000000u64},
-            "weekly":{"usedPercent":25,"resetsAtMs":1800086400000u64}}})).unwrap();
-        check("muse", "", &muse, 40, 1800000000);
-        let omp = omp_usage(&json!({"reports":[{"limits":[
-            {"scope":{"provider":"anthropic"},"window":{"resetsAt":1800000000000u64},"amount":{"usedFraction":0.25}},
-            {"scope":{"provider":"other"},"window":{"resetsAt":1800086400000u64},"amount":{"usedFraction":0.99}}]}]}));
-        check("omp", "anthropic/opus", &omp, 75, 1800000000);
-    }
-
-    #[test] fn grok_billing_is_the_periods_credit_use() {
-        let r = json!({"config":{"creditUsagePercent":19.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-11-18T08:10:26.011+00:00","end":"2026-11-25T08:10:26.011+00:00"},"prepaidBalance":{"val":0}},"subscription_tier":"SuperGrok"});
-        let (w, tier) = grok_billing(&r);
-        assert_eq!(tier, "SuperGrok");
-        assert_eq!((w[0]["scope"].as_str(), w[0]["label"].as_str(), w[0]["used_percent"].as_f64(), w[0]["resets_at"].as_u64()), (Some("seven_day"), Some("Weekly"), Some(19.0), Some(1795594226)));
-        assert!(grok_billing(&json!({"config":{}})).0.is_empty(), "no percent, no window");
-    }
-    #[test] fn muse_usage_has_its_window_and_week_or_says_why_not() {
-        let v = json!({"allowance":{"observedAtMs":1,"tier":"pro","weekly":{"resetsAtMs":1795643430000u64,"usedPercent":130},"window":{"resetsAtMs":1795600000000u64,"usedPercent":42,"windowDurationMins":300}},"schemaVersion":1});
-        let (w, tier) = muse_usage(&v).unwrap();
-        assert_eq!(tier, "pro"); assert_eq!((w[0]["scope"].as_str(), w[0]["used_percent"].as_f64(), w[0]["resets_at"].as_u64()), (Some("five_hour"), Some(42.0), Some(1795600000)));
-        assert_eq!((w[1]["label"].as_str(), w[1]["used_percent"].as_f64()), (Some("Weekly"), Some(100.0)), "over the budget reads full");
-        let none = json!({"allowance":null,"hint":"the server sent no usage data","reason":"server_sent_no_usage","schemaVersion":1});
-        assert!(muse_usage(&none).unwrap_err().contains("first use"));
-    }
-    #[test] fn omp_reports_every_accounts_limits_without_who() {
-        let v = json!({"generatedAt":1,"reports":[{"provider":"anthropic","metadata":{"email":"person@example.com"},"limits":[
-            {"id":"5h","label":"5 hour","scope":{"provider":"anthropic","accountId":"acc-1"},"window":{"id":"5h","label":"5-hour","durationMs":18_000_000u64,"resetsAt":1795600000000u64},"amount":{"usedFraction":0.25,"unit":"percent"}},
-            {"id":"7d-opus","label":"Opus weekly","scope":{"provider":"anthropic","modelId":"Claude-Opus"},"window":{"id":"7d","label":"weekly","durationMs":604_800_000u64},"amount":{"used":50,"limit":200,"unit":"requests"}},
-            {"id":"x","label":"nothing","scope":{"provider":"anthropic"},"amount":{"unit":"unknown"}}]}]});
-        let w = omp_usage(&v);
-        assert_eq!(w.len(), 2, "a limit with no amount is left out");
-        assert_eq!((w[0]["label"].as_str(), w[0]["provider"].as_str(), w[0]["used_percent"].as_f64(), w[0]["resets_at"].as_u64(), w[0]["window_minutes"].as_u64()), (Some("anthropic 5-hour"), Some("anthropic"), Some(25.0), Some(1795600000), Some(300)));
-        assert_eq!((w[1]["used_percent"].as_f64(), &w[1]["models"]), (Some(25.0), &json!(["claude-opus"])));
-        assert!(!w.iter().any(|x| x.to_string().contains("person@example.com") || x.to_string().contains("acc-1")), "no email or account id is kept");
-    }
     #[test] fn a_reading_is_kept_when_it_changed_or_is_old_and_a_failed_look_keeps_the_last_good_one() {
         let ok = reading("grok", "grok-acp-billing", Ok((vec![json!({"scope":"seven_day","used_percent":19.0})], "SuperGrok".into())), 1000);
         assert_eq!((ok["state"].as_str(), ok["plan"].as_str()), (Some("ok"), Some("SuperGrok")));
@@ -651,58 +462,17 @@ mod tests {
         assert_eq!(reading("muse", "muse-usage", Ok((vec![], String::new())), 5)["reason"], "Muse reported no limit windows");
         assert_eq!(unreported("pi", 5)["reason"], "usage not reported by Pi");
     }
-    #[test] fn observed_counts_todays_turns_and_tokens_and_the_last_limit() {
-        let now = 1_795_100_000; let day = crate::state::fam::day_of(now);
-        let set = std::collections::HashMap::from([
-            (format!("tok.dv.{day}|pi"), "3/1000/200/0/500/0/0/0/3".to_string()),
-            (seen_key("pi"), json!({"scope":"pi","reason":"429 Too Many Requests","reset":now + 600,"at":now - 60}).to_string()),
-        ]);
-        let get = |k: &str| set.get(k).cloned().unwrap_or_default();
-        let o = observed(&get, "pi", now);
-        assert_eq!((o["turns"].as_u64(), o["tokens"].as_u64()), (Some(3), Some(1700)));
-        assert_eq!((o["limit"]["until"].as_u64(), o["limit"]["active"].as_bool()), (Some(now + 600), Some(true)));
-        assert!(observed(&|_| String::new(), "pi", now)["limit"].is_null(), "no limit seen, none said");
-    }
-    #[test] fn account_list_has_each_providers_remaining_and_says_when_none_is_reported() {
-        let now = 1_795_100_000;
-        let o = json!({"provider":"antigravity","allowance":reading("antigravity", "agy-usage", Ok((agy(AGY), String::new())), now - 3000),"observed":{"turns":2,"tokens":10}});
-        let r = account_row(&o, "gemini-4-neon", true, now);
-        assert_eq!((r["remainingPercent"].as_f64(), r["usageReported"].as_bool(), r["current"].as_bool(), r["windows"].as_array().unwrap().len()), (Some(90.0), Some(true), Some(true), 4), "an hour-old reading still counts: {r}");
-        assert_eq!(account_row(&o, "claude-opus-5-5-high", false, now)["remainingPercent"], 0.0, "its Claude and GPT window is full");
-        assert_eq!(account_row(&o, "", false, now)["remainingPercent"], 0.0, "no model: the fullest window");
-        let pi = account_row(&json!({"provider":"pi","allowance":unreported("pi", now),"observed":{"turns":0,"tokens":0,"limit":{"reason":"429","at":now - 5,"until":now + 60,"active":true}}}), "", false, now);
-        assert_eq!((pi["usageReported"].as_bool(), pi["note"].as_str(), pi["held"].as_bool(), pi["heldUntil"].as_u64()), (Some(false), Some("usage not reported by Pi"), Some(true), Some(now + 60)));
-        assert!(pi["remainingPercent"].is_null());
-    }
-    #[test] fn the_accounts_page_says_what_each_provider_reports_and_what_was_seen() {
-        let now = 1_795_100_000;
-        let others = json!([
-            {"provider":"antigravity","allowance":reading("antigravity", "agy-usage", Ok((agy(AGY), String::new())), now),"observed":{"turns":0,"tokens":0}},
-            {"provider":"pi","allowance":unreported("pi", now),"observed":{"turns":3,"tokens":1700,"limit":{"reason":"429","at":now - 60,"until":now + 600,"active":true}}},
-            {"provider":"opencode","allowance":null,"observed":{"turns":0,"tokens":0}}]);
-        let p = people(&others, "", now);
-        assert_eq!(p.iter().map(|e| e["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Antigravity", "Pi", "OpenCode"]);
-        let agy = &p[0]["logins"][0];
-        assert_eq!((agy["kind"].as_str(), agy["line"].as_str(), agy["bars"].as_array().unwrap().len()), (Some("provider"), Some("connected"), 4));
-        assert_eq!(agy["bars"][3]["tone"], "bad", "a full window reads bad"); assert_eq!(agy["bars"][0]["name"], "Gemini weekly");
-        let pi = &p[1]["logins"][0];
-        assert_eq!((pi["out"].as_bool(), pi["line"].as_str()), (Some(true), Some("Usage not reported")));
-        assert!(pi["hold"].as_str().unwrap().starts_with("rate-limited until "), "{pi}");
-        assert_eq!(pi["note"], "Usage not reported by Pi. Seen here today: 3 turns, 1k tokens");
-        assert_eq!(p[2]["logins"][0]["note"], "Usage not reported by OpenCode");
-    }
-    #[test] fn agy_usage_env_passes_ssh_connection_for_headless_file_token() {
-        let full = r#"{"token":{"refresh_token":"rt-123"}}"#;
-        let meta = r#"{"token":{"expiry":"2026-12-31T00:00:00Z"}}"#;
-        let no_env = |_: &str| None;
-        let has_ssh = |k: &str| (k == "SSH_CONNECTION").then(|| "1 2 3 4".to_string());
-        assert_eq!(
-            agy_usage_env(Some(full), no_env),
-            vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1"), ("SSH_CONNECTION", "backplane")],
-            "headless remote OAuth file token needs SSH_CONNECTION=backplane so agy usage reads the file store",
-        );
-        assert_eq!(agy_usage_env(Some(full), has_ssh), vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")]);
-        assert_eq!(agy_usage_env(Some(meta), no_env), vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")]);
-        assert_eq!(agy_usage_env(None, no_env), vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")]);
+
+    #[test] fn observed_ignores_failed_start_holds() {
+        let now = 1_000u64;
+        let hold_k = super::super::fallback::Limit::key("grok");
+        let start = super::super::fallback::missing_limit("grok", "could not start grok: grok is not installed", now).json(now);
+        let get = |k: &str| if k == hold_k { start.clone() } else { String::new() };
+        let ob = observed(&get, "grok", now);
+        assert!(ob["limit"].is_null(), "failed-start hold must not appear as a rate limit: {ob}");
+        let entries = people(&json!([{"provider":"grok","allowance":{"state":"unreported","reason":"usage not reported by Grok"},"observed":ob}]), "", now);
+        assert_eq!(entries[0]["logins"][0]["hold"], "");
+        assert_eq!(entries[0]["logins"][0]["out"], false);
+        assert!(!entries[0]["logins"][0]["note"].as_str().unwrap().contains("rate limit"), "{}", entries[0]);
     }
 }

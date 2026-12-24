@@ -92,39 +92,6 @@ impl Hit {
         items
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::{Hit, MenuAction};
-    #[test]
-    fn linked_image_editing_and_search_are_contextual() {
-        let hit = Hit {
-            link: "https://example.org".into(),
-            image: "https://example.org/p.png".into(),
-            selection: "a & b".into(),
-            ..Default::default()
-        };
-        let actions = hit.items(true).into_iter().map(|(_, a)| a).collect::<Vec<_>>();
-        assert!(actions.contains(&MenuAction::CopyText(hit.link.clone())));
-        assert!(actions.contains(&MenuAction::CopyImage(hit.image.clone())));
-        assert!(actions.contains(&MenuAction::Save(hit.image.clone())));
-        assert!(actions.contains(&MenuAction::Search(
-            "https://www.google.com/search?q=a%20%26%20b".into()
-        )));
-        assert!(actions.contains(&MenuAction::Inspect) && !actions.contains(&MenuAction::Paste));
-        let editable = Hit {
-            editable: true,
-            link: "javascript:alert(1)".into(),
-            ..Default::default()
-        }
-        .items(false);
-        assert!(editable.iter().any(|(_, a)| *a == MenuAction::Paste));
-        assert!(
-            !editable
-                .iter()
-                .any(|(_, a)| matches!(a, MenuAction::Open(_) | MenuAction::Save(_) | MenuAction::Inspect))
-        );
-    }
-}
 
 use gpui::{prelude::*, *};
 

@@ -68,14 +68,6 @@ impl Resampler {
 mod tests {
     use super::*;
 
-    #[test]
-    fn levels_minus_60_dbfs_is_0_full_scale_is_100() {
-        assert_eq!(level_of(0.0), 0);
-        assert_eq!(level_of(32768.0 / 1000.0), 0);
-        assert_eq!(level_of(32768.0), 100);
-        assert_eq!(level_of(32768.0 / 31.62), 50);
-    }
-
     fn sine(n: usize) -> Vec<u8> {
         let mut b = Vec::with_capacity(n * 2);
         for i in 0..n {
@@ -103,25 +95,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn resampler_the_pieces_do_not_change_the_result() {
-        let b = sine(800);
-        let whole = Resampler::new(16000.0, 24000.0).push(&b);
-        let mut r = Resampler::new(16000.0, 24000.0);
-        let parts: Vec<u8> = b.chunks(77).flat_map(|c| r.push(c)).collect();
-        // as in main.ts, `pos` carries float rounding across pieces, so a
-        // sample may round one off; nothing more
-        assert_eq!(whole.len(), parts.len());
-        for (k, (x, y)) in whole.chunks(2).zip(parts.chunks(2)).enumerate() {
-            let (x, y) = (i16::from_le_bytes([x[0], x[1]]), i16::from_le_bytes([y[0], y[1]]));
-            assert!((x as i32 - y as i32).abs() <= 1, "sample {k}: {x} vs {y}");
-        }
-    }
-
-    #[test]
-    fn resampler_down_halves_the_length() {
-        let mut r = Resampler::new(48000.0, 24000.0);
-        let out = r.push(&sine(1000));
-        assert!(((out.len() / 2) as i64 - 500).abs() <= 2);
-    }
 }

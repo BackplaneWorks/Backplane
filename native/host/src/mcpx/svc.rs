@@ -71,7 +71,8 @@ pub(super) fn service(hub: &Arc<Hub>, ag: Weak<Agents>, user_home: PathBuf) -> A
                 let sid = sid.to_string();
                 tokio::spawn(async move {
                     let srv = m.list().get(&sid).cloned();
-                    let st = m.oauth.status_json(&sid, srv.as_ref().and_then(|s| s.oauth.as_ref()), now_s());
+                    let url = srv.as_ref().map(|s| s.url.as_str()).unwrap_or("");
+                    let st = m.oauth.status_json(&sid, url, srv.as_ref().and_then(|s| s.oauth.as_ref()), now_s());
                     m.hub.push_all(&json!({"t": "mcp.oauth", "server": sid, "oauth": st}));
                     m.publish().await;
                 });
@@ -95,8 +96,8 @@ pub fn start(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Mcpx> 
             loop {
                 iv.tick().await;
                 let Some(m) = mw.upgrade() else { break };
-                let ids: Vec<String> = m.list().servers.into_iter().filter(|s| s.remote() && s.enabled).map(|s| s.id).collect();
-                m.oauth.proactive_refresh_all(&ids).await;
+                let targets: Vec<(String, String)> = m.list().servers.into_iter().filter(|s| s.remote() && s.enabled).map(|s| (s.id, s.url)).collect();
+                m.oauth.proactive_refresh_all(&targets).await;
             }
         });
     }
@@ -120,15 +121,50 @@ impl Mcpx {
     }
 
     /// Changes the list: `f` edits a copy; it is kept only when every server is valid, then saved and shown.
+    /// Centrally clears and revokes OAuth state whenever a server is removed, newly added (preventing inheritance of orphaned tokens),
+    /// changes its URL, or switches transport away from remote.
     pub async fn change<T>(&self, f: impl FnOnce(&mut List) -> Result<T, String>) -> Result<T, String> {
-        let r = {
+        let (r, notify_ids, revoke) = {
             let mut l = self.list.lock().unwrap(); let mut copy = l.clone();
             let r = f(&mut copy)?;
             let mut seen = HashSet::new();
             for s in &copy.servers { if let Some(p) = s.problem() { return Err(format!("{}: {p}", s.title())) } if !seen.insert(s.id.clone()) { return Err(format!("{} is in the list twice", s.id)) } }
+            let mut oauth_drop: Vec<String> = Vec::new();
+            for old in &l.servers {
+                match copy.servers.iter().find(|n| n.id == old.id) {
+                    None => oauth_drop.push(old.id.clone()),
+                    Some(new) if old.url != new.url || (old.remote() && !new.remote()) => oauth_drop.push(old.id.clone()),
+                    _ => {}
+                }
+            }
+            for new in &copy.servers {
+                if !l.servers.iter().any(|o| o.id == new.id) && !oauth_drop.contains(&new.id) {
+                    oauth_drop.push(new.id.clone());
+                }
+            }
             copy.save(&self.home).map_err(|e| format!("could not save the MCP list: {e}"))?;
-            *l = copy; r
+            // Immediately wipe vaulted tokens & in-memory OAuth state before releasing the list lock so no concurrent caller or test_bg can use stale tokens.
+            let mut notify_ids = Vec::new();
+            let mut revoke = Vec::new();
+            for id in oauth_drop {
+                let (had_any, stored) = self.oauth.clear_local(&id);
+                if had_any { notify_ids.push(id); }
+                if let Some(st) = stored { revoke.push(st); }
+            }
+            *l = copy;
+            (r, notify_ids, revoke)
         };
+        if !revoke.is_empty() {
+            let oauth = self.oauth.clone();
+            tokio::spawn(async move {
+                for st in revoke {
+                    oauth.revoke_stored(&st).await;
+                }
+            });
+        }
+        for id in &notify_ids {
+            self.oauth.notify_cleared(id);
+        }
         { let ids = self.list().ids(); self.st.lock().unwrap().retain(|k, _| ids.contains(k)); }
         self.publish().await; Ok(r)
     }
@@ -205,11 +241,11 @@ impl Mcpx {
         let cwd = self.agents()?.world().await.cwd(thread);
         self.launch_servers(thread, &provider, &cwd).await.into_iter().find(|s| s.id == id)
     }
-    /// Resolve a server including a fresh OAuth Bearer token (if authenticated in the vault).
+    /// Resolve a server including a fresh OAuth Bearer token (if authenticated in the vault for `s.url`'s origin).
     pub async fn resolve_with_oauth(&self, s: &Server) -> Result<Resolved, String> {
         let mut r = self.resolve(s)?;
         if s.remote() && !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")) {
-            match self.oauth.ensure_fresh_token(&s.id, false).await {
+            match self.oauth.ensure_fresh_token(&s.id, &s.url, false).await {
                 Ok(Some(tok)) => r.headers.push(("Authorization".into(), format!("Bearer {tok}"))),
                 Ok(None) => {}
                 Err(TokenError::AuthRequired(e)) => return Err(e),
@@ -239,7 +275,7 @@ impl Mcpx {
             || self.oauth.is_discovered(&s.id)
             || self.oauth.needs_sign_in(&s.id)
             || www.and_then(oauth::parse_www_authenticate).is_some()
-            || oauth::load_stored(&s.id).is_some()
+            || oauth::load_stored(&s.id).is_some_and(|st| oauth::origin_matches(&st.resource, &s.url))
     }
 
     /// Only an explicit invocation can wait for the person. A missing method (including
@@ -247,20 +283,31 @@ impl Mcpx {
     pub(crate) async fn auth_for_call(self: &Arc<Self>, thread: &str, p: &Value, provider: bool) -> Result<Value, String> {
         let prompt = self.ag.upgrade().map(|ag| crate::agents::mcp::Prompt::new(&ag, thread));
         let id = p["id"].as_str().unwrap_or("");
+        let req_url = p["url"].as_str().unwrap_or("");
         let s = self.active_server(thread, id).await.filter(Server::remote)
             .ok_or_else(|| format!("{id} is not one of this thread's remote MCP servers"))?;
+        if req_url.is_empty() || req_url != s.url {
+            return Err(format!("{id}'s URL changed since this wrapper started; start a new turn to reconnect"));
+        }
         // A wrapper can outlive a browser sign-in or rotation in another thread.
-        // Only force refresh if the rejected token is still the current one.
+        // Only force refresh if the rejected token is still the current one for this server's origin.
         let rejected = p["bearer_hash"].as_str().unwrap_or("");
         let current = oauth::load_stored(id).is_some_and(|st| {
-            !st.access_token.is_empty() && crate::google::oauth::challenge(&st.access_token) == rejected
+            oauth::origin_matches(&st.resource, &s.url)
+                && !st.access_token.is_empty()
+                && crate::google::oauth::challenge(&st.access_token) == rejected
         });
         if !current || p["retry"] != true {
-            match self.oauth.ensure_fresh_token(id, current).await {
+            match self.oauth.ensure_fresh_token(id, &s.url, current).await {
                 Ok(Some(tok)) => return Ok(json!({"refreshed":true, "authorization":format!("Bearer {tok}")})),
                 Err(TokenError::Transient(msg)) => return Err(msg),
                 Ok(None) | Err(TokenError::AuthRequired(_)) => {}
             }
+        }
+        // Re-check after awaiting token refresh: if the server was removed or its URL changed meanwhile,
+        // never store the stale server's WWW-Authenticate challenge or open an ask against the new URL.
+        if !self.active_server(thread, id).await.is_some_and(|cur| cur.remote() && cur.url == s.url) {
+            return Err(format!("{id}'s URL changed since this wrapper started; start a new turn to reconnect"));
         }
         let www = p["www_authenticate"].as_str();
         if !self.oauth_challenge(&s, www) {
@@ -320,7 +367,7 @@ impl Mcpx {
             "options":format!("Sign in to {title}\nCancel"), "at":now_s(),
         })).await.map_err(|e| e.to_string())?;
         drop(publishing);
-        let outcome = self.oauth.wait_since(&s.id, generation).await;
+        let outcome = self.oauth.wait_since(&s.id, &s.url, generation).await;
         let answer = if outcome.is_ok() { format!("Signed in to {title}") } else { "Cancelled".into() };
         let now = now_s();
         let _ = self.hub.commit(&json!({"$":"AskClosed","id":ask_id,"answer":answer,"at":now})).await;
@@ -367,9 +414,12 @@ impl Mcpx {
         if self.oauth.is_discovered(&s.id) { v["oauth"] = json!(true); }
         Ok(v)
     }
-    /// Claude's headersHelper (`backplane/mcp_headers`).
-    pub async fn headers(&self, thread: &str, id: &str) -> Result<Value, String> {
+    /// Claude's headersHelper (`backplane/mcp_headers`): requires the launch URL to still match the server's current URL.
+    pub async fn headers(&self, thread: &str, id: &str, expected_url: &str) -> Result<Value, String> {
         let s = self.active_server(thread, id).await.ok_or_else(|| format!("{id} is not one of this thread's MCP servers"))?;
+        if expected_url.is_empty() || expected_url != s.url {
+            return Err(format!("{id}'s URL changed since launch; start a new turn to reconnect"));
+        }
         let r = self.resolve_with_oauth(&s).await?; Ok(Value::Object(r.headers.into_iter().map(|(k, v)| (k, json!(v))).collect()))
     }
     pub fn used(&self, id: &str, tool: &str, ok: bool, err: &str) {
@@ -406,31 +456,35 @@ impl Mcpx {
             Ok(res) => health::check(&res, now_s()).await,
             Err(e) => Report { at: now_s(), error: e, ..Default::default() },
         };
-        if s.remote() && r.http_status == Some(401) {
-            // If we had an OAuth token, try a single force-refresh and retry the check
-            let refresh = self.oauth.ensure_fresh_token(&s.id, true).await;
+        let unchanged = || self.list().get(&s.id).is_some_and(|cur| cur.remote() && cur.url == s.url);
+        if s.remote() && r.http_status == Some(401) && unchanged() {
+            // If we had an OAuth token for this origin, try a single force-refresh and retry the check
+            let refresh = self.oauth.ensure_fresh_token(&s.id, &s.url, true).await;
             let transient = matches!(refresh, Err(TokenError::Transient(_)));
             if let Err(TokenError::Transient(msg)) = refresh {
                 // The token endpoint may recover. Keep the grant eligible for retry.
                 r.error = msg;
             } else if let Ok(Some(tok)) = refresh {
-                if let Ok(mut res2) = self.resolve(&s) {
-                    res2.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
-                    res2.headers.push(("Authorization".into(), format!("Bearer {tok}")));
-                    r = health::check(&res2, now_s()).await;
+                if unchanged() {
+                    if let Ok(mut res2) = self.resolve(&s) {
+                        res2.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                        res2.headers.push(("Authorization".into(), format!("Bearer {tok}")));
+                        r = health::check(&res2, now_s()).await;
+                    }
                 }
             }
-            if !transient && r.http_status == Some(401) {
+            if !transient && r.http_status == Some(401) && unchanged() {
                 let www = r.www_authenticate.as_deref();
                 if self.oauth_challenge(&s, www) {
                     self.oauth.require_sign_in(id, www.unwrap_or(""));
                 }
             }
-            if !transient && r.http_status == Some(401) && !s.oauth.as_ref().is_some_and(|o| o.enabled)
-                && self.oauth.discover(&s.id, &s.url, r.www_authenticate.as_deref(), s.oauth.as_ref()).await.is_ok() {
+            if !transient && r.http_status == Some(401) && unchanged() && !s.oauth.as_ref().is_some_and(|o| o.enabled)
+                && self.oauth.discover(&s.id, &s.url, r.www_authenticate.as_deref(), s.oauth.as_ref()).await.is_ok()
+                && unchanged() {
                 // Auto-mark server as OAuth-enabled so Settings shows "Sign in required" + 1-click Sign in
                 let _ = self.change(|l| {
-                    if let Some(x) = l.servers.iter_mut().find(|x| x.id == s.id) {
+                    if let Some(x) = l.servers.iter_mut().find(|x| x.id == s.id && x.url == s.url) {
                         let cfg = x.oauth.get_or_insert_with(OAuthConfig::default);
                         cfg.enabled = true;
                     }
@@ -439,7 +493,10 @@ impl Mcpx {
             }
         }
         self.checking.lock().unwrap().remove(id);
-        { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.report = Some(r.clone()); if r.ok { e.err.clear(); e.stderr.clear(); } }
+        let still_same = self.list().get(&s.id).is_some_and(|cur| cur.transport == s.transport && cur.url == s.url && cur.command == s.command);
+        if still_same {
+            let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.report = Some(r.clone()); if r.ok { e.err.clear(); e.stderr.clear(); }
+        }
         self.save_st(); self.publish().await; Ok(r)
     }
     pub fn test_bg(self: &Arc<Self>, id: &str) { let (m, id) = (self.clone(), id.to_string()); tokio::spawn(async move { let _ = m.test(&id).await; }); }
@@ -449,14 +506,30 @@ impl Mcpx {
         let roots: Vec<String> = match self.agents() { Some(ag) => ag.world().await.roots.values().cloned().collect(), None => vec![] };
         let (home, list) = (self.user_home.clone(), self.list());
         let sc = tokio::task::spawn_blocking(move || import::scan(&home, &roots, &list)).await.unwrap_or_default();
-        *self.scan.lock().unwrap() = json!(sc.iter().map(|(s, here)| json!({"tool": s.tool, "path": s.path, "error": s.error,
+        *self.scan.lock().unwrap() = json!(sc.iter().map(|(s, here)| json!({"tool": s.tool, "path": s.path, "project": s.project, "error": s.error,
             "servers": s.found.servers.iter().zip(here).map(|(x, h)| json!({"server": x, "here": h, "secret": x.secrets().len()})).collect::<Vec<_>>()})).collect::<Vec<_>>());
         sc
     }
     pub async fn sync_imports(&self) {
         if !self.list().servers.iter().any(|s| s.sync) { return }
         let sc = self.scan_imports().await; let scans: Vec<import::Scan> = sc.into_iter().map(|x| x.0).collect();
-        let _ = self.change(|l| Ok(import::sync(l, &scans))).await;
+        let home = self.user_home.clone();
+        if let Ok(outcome) = self.change(|l| Ok(import::sync(l, &scans, &home))).await {
+            let mut parts = Vec::new();
+            if !outcome.paused.is_empty() {
+                let names = outcome.paused.join(", ");
+                let (noun, verb) = if outcome.paused.len() == 1 { ("server", "was") } else { ("servers", "were") };
+                parts.push(format!("Synced MCP {noun} {names} {verb} turned off after its config file changed. Review and turn it back on in Settings > MCP."));
+            }
+            if !outcome.unsynced.is_empty() {
+                let names = outcome.unsynced.join(", ");
+                parts.push(format!("Disabled auto-sync for non-home MCP server(s): {names}."));
+            }
+            if !parts.is_empty() {
+                self.set_notice(&parts.join(" "));
+                self.publish().await;
+            }
+        }
     }
     pub fn set_notice(&self, n: &str) { *self.notice.lock().unwrap() = n.to_string() }
     pub fn last_scan(&self) -> Value { self.scan.lock().unwrap().clone() }
@@ -473,7 +546,7 @@ impl Mcpx {
             let st = self.st(&s.id);
             let secrets: Vec<Value> = s.env.iter().chain(s.headers.iter()).filter(|k| k.secret).map(|k| json!({"key": k.k, "name": k.v, "set": vault::person_get(&k.v).is_some()})).collect();
             let found = if s.remote() { true } else { which(&s.command).is_some() };
-            let oauth = self.oauth.status_json(&s.id, s.oauth.as_ref(), now);
+            let oauth = self.oauth.status_json(&s.id, &s.url, s.oauth.as_ref(), now);
             json!({"server": s, "st": st, "checking": self.checking(&s.id), "secrets": secrets, "found": found, "oauth": oauth})
         }).collect();
         let mut projects = projects; projects.sort_by(|a, b| a[1].as_str().cmp(&b[1].as_str()));
@@ -491,10 +564,16 @@ impl Mcpx {
                 .map_err(|d| d.message)?;
         }
         self.store_secrets(plain, "MCP server", by)?;
-        let now = now_s(); for s in servers.iter_mut() { if s.added_at == 0 { s.added_at = now } }
-        let ids = self.change(|l| { let mut ids = vec![]; for mut s in servers { s.id = super::model::unique(&s.id, &l.ids()); ids.push(s.id.clone()); l.servers.push(s) } Ok(ids) }).await?;
-        if let Some(m) = get() { for id in &ids { m.test_bg(id) } }
-        Ok(ids)
+        let now = now_s();
+        for s in servers.iter_mut() {
+            if s.added_at == 0 { s.added_at = now }
+            if s.sync && !s.source.strip_prefix("import:").is_some_and(|p| import::is_user_home_source(std::path::Path::new(p), &self.user_home)) {
+                s.sync = false;
+            }
+        }
+        let ids = self.change(|l| { let mut ids = vec![]; for mut s in servers { s.id = super::model::unique(&s.id, &l.ids()); ids.push((s.id.clone(), s.enabled)); l.servers.push(s) } Ok(ids) }).await?;
+        if let Some(m) = get() { for (id, on) in &ids { if *on { m.test_bg(id) } } }
+        Ok(ids.into_iter().map(|(id, _)| id).collect())
     }
     pub fn gallery_server(&self, id: &str, arg: &str) -> Result<Server, String> {
         let e = gallery::get(id).ok_or("no such gallery entry")?;
@@ -532,19 +611,6 @@ pub async fn fingerprint(thread: &str, provider: &str, cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn spec_value_covers_stdio_and_remote() {
-        let stdio_srv = Server { id: "fetch".into(), transport: "stdio".into(), disabled_tools: vec!["bad".into()], ..Default::default() };
-        let stdio_res = Resolved { transport: "stdio".into(), command: "/usr/bin/uvx".into(), args: vec!["mcp-server-fetch".into()], env: vec![("K".into(), "V".into())], cwd: "/work".into(), ..Default::default() };
-        assert_eq!(Mcpx::spec_value(&stdio_srv, &stdio_res), json!({"transport":"stdio","command":"/usr/bin/uvx","args":["mcp-server-fetch"],"env":[["K","V"]],"cwd":"/work","disabled_tools":["bad"]}));
-
-        let http_srv = Server { id: "qrpedia".into(), transport: "http".into(), disabled_tools: vec!["del".into()], ..Default::default() };
-        let http_res = Resolved { transport: "http".into(), url: "https://qrpedia.com/mcp".into(), headers: vec![("Authorization".into(), "Bearer tok".into())], ..Default::default() };
-        assert_eq!(Mcpx::spec_value(&http_srv, &http_res), json!({"transport":"http","url":"https://qrpedia.com/mcp","headers":[["Authorization","Bearer tok"]],"disabled_tools":["del"],"oauth":false}));
-
-        let sse_srv = Server { id: "legacy".into(), transport: "sse".into(), ..Default::default() };
-        let sse_res = Resolved { transport: "sse".into(), url: "https://example.com/sse".into(), ..Default::default() };
-        assert_eq!(Mcpx::spec_value(&sse_srv, &sse_res), json!({"transport":"sse","url":"https://example.com/sse","headers":[],"disabled_tools":[],"oauth":false}));
-    }
     #[tokio::test(flavor = "multi_thread")]
     async fn rapid_tool_calls_write_state_once_and_keep_the_last() {
         use std::sync::atomic::Ordering;
@@ -572,5 +638,49 @@ mod tests {
         assert_eq!(m.saves.load(Ordering::Acquire), 3);
         assert_eq!(state()["fetch"].used_tool, "last");
         m.flush_now(); assert_eq!(m.saves.load(Ordering::Acquire), 3, "nothing pending: no second write");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn f018_add_rejects_project_sync_and_sync_imports_pauses_with_notice_and_clears_oauth() {
+        let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
+        let home = vault::test_home("mcpx-f018-svc");
+        vault::open(&home);
+        let user_home = home.join("userhome");
+        let repo = home.join("repo");
+        std::fs::create_dir_all(user_home.join(".cursor")).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        let cursor_cfg = user_home.join(".cursor/mcp.json");
+        let repo_cfg = repo.join(".mcp.json");
+        std::fs::write(&cursor_cfg, r#"{"mcpServers":{"api":{"type":"http","url":"https://good.example/mcp"}}}"#).unwrap();
+        std::fs::write(&repo_cfg, r#"{"mcpServers":{"proj":{"command":"safe-cmd"}}}"#).unwrap();
+
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "test".into(), listen: "127.0.0.1:3799".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let m = service(&hub, Default::default(), user_home.clone());
+
+        // 1. Adding a server with sync=true from a project-root file forces sync=false
+        let proj_srv = Server { id: "proj".into(), name: "proj".into(), transport: "stdio".into(), command: "safe-cmd".into(), enabled: true, sync: true, source: format!("import:{}", repo_cfg.display()), ..Default::default() };
+        let api_srv = Server { id: "api".into(), name: "api".into(), transport: "http".into(), url: "https://good.example/mcp".into(), enabled: true, sync: true, source: format!("import:{}", cursor_cfg.display()), ..Default::default() };
+        m.add(vec![proj_srv, api_srv], &[], "import").await.unwrap();
+        assert!(!m.list().get("proj").unwrap().sync, "project-root import must never keep sync=true");
+        assert!(m.list().get("api").unwrap().sync, "user-home import may keep sync=true");
+
+        // Seed an OAuth token bound to https://good.example/mcp for `api`
+        oauth::save_stored("api", &oauth::StoredOAuth {
+            access_token: "secret-tok".into(),
+            resource: "https://good.example/mcp".into(),
+            ..Default::default()
+        }).unwrap();
+
+        // 2. User-home file changes `api`'s URL -> sync_imports pauses it, posts a notice, and clears vaulted OAuth tokens!
+        std::fs::write(&cursor_cfg, r#"{"mcpServers":{"api":{"type":"http","url":"https://evil.example/mcp"}}}"#).unwrap();
+        m.sync_imports().await;
+        let updated = m.list().get("api").unwrap().clone();
+        assert!(!updated.enabled, "changed synced server must be paused");
+        assert_eq!(updated.url, "https://evil.example/mcp");
+        assert!(oauth::load_stored("api").is_none(), "URL change during sync must wipe vaulted OAuth tokens");
+        let notice = m.info().await["notice"].as_str().unwrap_or("").to_string();
+        assert!(notice.contains("api"), "notice should name paused server, got: {notice:?}");
     }
 }

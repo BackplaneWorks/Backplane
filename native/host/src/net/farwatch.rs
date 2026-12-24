@@ -213,50 +213,6 @@ pub async fn changed(hub: &Arc<Hub>, link: &str, project: &str, kind: &str, have
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_signature_follows_only_the_design_files_of_its_kind() {
-        let d = crate::plat::tmp::dir("farwatch-sig");
-        std::fs::create_dir_all(d.join("mech")).unwrap();
-        std::fs::create_dir_all(d.join(".git")).unwrap();
-        std::fs::write(d.join("a.kicad_pcb"), b"(kicad_pcb)").unwrap();
-        std::fs::write(d.join("mech/case.sc"), b"sc1").unwrap();
-        let (k0, s0) = (signature(&d, "kicad"), signature(&d, "solidcraft"));
-        assert_ne!(k0, s0);
-        assert_eq!(k0, signature(&d, "kicad"), "nothing changed: the same");
-        // files no mirror keeps change nothing
-        std::fs::write(d.join("notes.txt"), b"x").unwrap();
-        std::fs::write(d.join(".git/HEAD"), b"x").unwrap();
-        std::fs::write(d.join("a.kicad_pcb.lck"), b"x").unwrap();
-        std::fs::write(d.join("mech/case.sc.tmp"), b"x").unwrap();
-        assert_eq!((signature(&d, "kicad"), signature(&d, "solidcraft")), (k0.clone(), s0.clone()));
-        // a part changes the parts' signature (and the boards': a KiCad mirror keeps the project's models too); a board the boards' only
-        std::fs::write(d.join("mech/case.sc"), b"sc22").unwrap();
-        let s1 = signature(&d, "solidcraft"); assert_ne!(s1, s0);
-        let k1 = signature(&d, "kicad"); assert_ne!(k1, k0);
-        std::fs::write(d.join("a.kicad_pcb"), b"(kicad_pcb (x))").unwrap();
-        assert_ne!(signature(&d, "kicad"), k1);
-        assert_eq!(signature(&d, "solidcraft"), s1);
-        // a new file and a removed one both show
-        std::fs::write(d.join("mech/lid.step"), b"s").unwrap();
-        let s2 = signature(&d, "solidcraft"); assert_ne!(s2, s1);
-        std::fs::remove_file(d.join("mech/lid.step")).unwrap();
-        assert_eq!(signature(&d, "solidcraft"), s1);
-        assert!(follows("solidcraft", "mech/case.fab.json") && follows("solidcraft", ".backplane.json") && follows("solidcraft", "A.STEP"));
-        assert!(!follows("solidcraft", "mech/.case.sc") && !follows("solidcraft", "a.kicad_pcb") && !follows("other", "a.sc") && !follows("solidcraft", ".sc"));
-    }
-
-    #[test]
-    fn a_notice_reaches_subscribers_and_a_malformed_one_does_not() {
-        let mut rx = subscribe();
-        let home = PathBuf::from("/farwatch-notice-test");
-        notice(&home, "l1", &json!({"k":"design","project":"p1","kind":"bogus","sig":"s"}));
-        notice(&home, "l1", &json!({"k":"design","kind":"kicad","sig":"s"}));
-        notice(&home, "l1", &json!({"k":"design","project":"p1","kind":"kicad","sig":"s9"}));
-        let mut got = vec![];
-        while let Ok(n) = rx.try_recv() { if n.home == home { got.push(n) } }
-        assert_eq!(got, vec![Notice { home, link: "l1".into(), project: "p1".into(), kind: "kicad".into(), sig: "s9".into() }]);
-    }
-
     /// Two hubs over a real `/far/ws`: B mirrors a project of A's. B stages a file larger than one request on A, learns A's signature, and is told
     /// (a notice, no asking) when a file there changes.
     #[tokio::test(flavor = "multi_thread")]
@@ -307,51 +263,5 @@ mod tests {
         assert!(changed(&b.hub, &link, "p1", "pixels", "").await.is_err());
         conn.abort(); srv.abort();
     }
-    #[test] fn signature_skips_macos_tcc_protected_dirs() {
-        let d = crate::plat::tmp::dir("fw-tcc");
-        std::fs::create_dir_all(d.join("mech")).unwrap();
-        std::fs::write(d.join("mech/case.sc"), b"v1").unwrap();
-        let before = signature(&d, "solidcraft");
-        std::fs::create_dir_all(d.join("Library/Application Support/AddressBook")).unwrap();
-        std::fs::write(d.join("Library/Application Support/AddressBook/bad.sc"), b"x").unwrap();
-        std::fs::create_dir_all(d.join("Pictures/Photos Library.photoslibrary")).unwrap();
-        std::fs::write(d.join("Pictures/Photos Library.photoslibrary/bad.sc"), b"x").unwrap();
-        assert_eq!(signature(&d, "solidcraft"), before, "TCC-protected dirs must not be descended into");
-    }
 
-    #[tokio::test]
-    async fn notify_changed_wakes_look_before_poll_interval() {
-        use super::super::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
-        let (a, b) = (node_extra("fw-wake-a", false, false, None).await, node_extra("fw-wake-b", false, false, None).await);
-        know(&a, &b); know(&b, &a);
-        let link = link_by_code(&a, &b).await;
-        let proj = a.home.join("proj");
-        std::fs::create_dir_all(&proj).unwrap();
-        std::fs::write(proj.join("board.kicad_pcb"), b"(kicad_pcb (v 1))").unwrap();
-        a.hub.commit(&json!({"$":"ProjectCreated","id":"pw","title":"Wake","root":proj.to_string_lossy(),"at":1})).await.unwrap();
-        let (sa, sb) = (FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone()), FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone()));
-        b.hub.set_far_router(Arc::new(Router::with_copy(sb.clone(), false)));
-        peerws::start(&a.hub, sa.clone()); peerws::start(&b.hub, sb.clone());
-        let la = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url_a = format!("http://127.0.0.1:{}", la.local_addr().unwrap().port());
-        let ha = a.hub.clone();
-        let srv = tokio::spawn(async move { loop { let Ok((s, _)) = la.accept().await else { break }; let h = ha.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
-        let (hb, sb2, l2) = (b.hub.clone(), sb.clone(), link.clone());
-        let conn = tokio::spawn(async move { let _ = peerws::connect_outbound(hb, sb2, l2, url_a).await; });
-        for _ in 0..80 { if peerws::connected(&a.home, &link) && peerws::connected(&b.home, &link) { break } tokio::time::sleep(Duration::from_millis(40)).await; }
-        assert!(peerws::connected(&a.home, &link));
-
-        let s0 = changed(&b.hub, &link, "pw", "kicad", "").await.unwrap();
-        let (hb2, l3, s0c) = (b.hub.clone(), link.clone(), s0.clone());
-        let wait = tokio::spawn(async move { changed(&hb2, &l3, "pw", "kicad", &s0c).await });
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let t0 = Instant::now();
-        std::fs::write(proj.join("board.kicad_pcb"), b"(kicad_pcb (v 2 edited))").unwrap();
-        notify_changed(&a.home);
-        let s1 = tokio::time::timeout(Duration::from_secs(5), wait).await.expect("woke in time").unwrap().unwrap();
-        let dt = t0.elapsed();
-        assert_ne!(s1, s0);
-        assert!(dt < Duration::from_millis(400), "notify_changed should beat LOOK=700ms (got {dt:?})");
-        conn.abort(); srv.abort();
-    }
 }

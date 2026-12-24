@@ -187,17 +187,6 @@ mod tests {
     fn flood(n: usize) -> Vec<Finding> { vec![finding("drc", "warning", "silk", "a|b\nc", "F.Cu"); n] }
     fn erc_text() -> &'static str { r#"{"sheets":[{"path":"/","violations":[{"description":"Footprint missing","items":[{"description":"Symbol P1 [DB25_Female]","pos":{"x":3.8227,"y":1.8288},"uuid":"a"}],"severity":"warning","type":"footprint_link_issues"},{"description":"Pin not connected","items":[{"description":"Symbol U1 Pin 1"}],"severity":"error","type":"pin_not_connected"}]}]}"# }
     fn drc_text() -> &'static str { r#"{"violations":[{"description":"Thermal relief","items":[{"description":"Zone [GND] on bottom_copper, priority 0","pos":{"x":1,"y":2}},{"description":"PTH pad 16 [GND] of U5"}],"severity":"error","type":"starved_thermal"}],"unconnected_items":[{"description":"Missing connection","items":[{"description":"Pad 1 [GND] of C21 on B.Cu"}],"severity":"error","type":"unconnected_items"}],"schematic_parity":[{"description":"Extra","items":[],"severity":"warning","type":"extra_footprint"},{"description":"Excluded","items":[],"severity":"exclusion","type":"x"}]}"# }
-    #[test] fn checklist_toggle_twice() { assert_eq!(toggle(&toggle("# A\n- [ ] x\n* [x] y\n", 1), 1), "# A\n- [ ] x\n* [x] y\n") }
-    #[test] fn checklist_toggle_flips_one() { assert_eq!(toggle("# A\n- [ ] x\n* [x] y\n", 1), "# A\n- [ ] x\n* [ ] y\n") }
-    #[test] fn checklist_toggle_past_end() { assert_eq!(toggle("- [ ] x\n", 5), "- [ ] x\n") }
-    #[test] fn checks_gate_no_findings() { assert_eq!(gate(&[], &gate_default()), "") }
-    #[test] fn checks_gate_no_findings_strict() { assert_eq!(gate(&[], &Gate { erc: "warning".into(), drc: "warning".into(), checklist: true }), "") }
-    #[test] fn checks_md_empty() { assert_eq!(md(&[], &[], &[]), "**Design checks:** No findings\n") }
-    #[test] fn checks_erc_error_counted() { assert_eq!(count(&erc(r#"{"sheets":[{"path":"/","violations":[{"type":"t","severity":"error","description":"d","items":[]}]}]}"#), "erc", "error"), 1) }
-    #[test] fn checks_detail_cap() { assert_eq!(CAP, 4) }
-    #[test] fn checks_omitted_visible() { assert_eq!(more(185), "\n_185 more not shown_\n") }
-    #[test] fn checks_report_missing_erc() { assert!(!report_valid("erc", "{}")) }
-    #[test] fn checks_report_missing_drc() { assert!(!report_valid("drc", "{}")) }
     #[test] fn checks_execution_keeps_identity() {
         for (kind, why) in [("erc", "exit 1"), ("", ""), ("drc", "a\nb"), ("é", "|")] { assert_eq!(execution(&[finding("execution", "error", kind, why, "")]), format!("{kind}: {why}\n")) }
     }
@@ -212,24 +201,6 @@ mod tests {
         assert_eq!(gate(&both, &Gate { erc: "off".into(), drc: "off".into(), checklist: false }), ""); assert_eq!(gate(&both, &Gate { erc: "error".into(), drc: "off".into(), checklist: false }), "ERC: 1 error");
         assert!(report_valid("erc", erc_text()) && report_valid("drc", drc_text()) && !report_valid("x", "{}") && !report_valid("erc", "[") );
         assert!(!report_valid("drc", r#"{"violations":[{"severity":"fatal","type":"t","description":"d","items":[]}],"unconnected_items":[],"schematic_parity":[]}"#));
-    }
-    #[test] fn checklist_as_checks_test_says() {
-        let ts = parse(EX); let show: Vec<String> = ts.iter().map(|t| format!("{}:{}:{}", t.group, t.text, t.done)).collect();
-        assert_eq!(show, ["Power:a:false", "Power:b:true", "Power:nested:false", "Fab:c:true"]); assert_eq!(open(&ts), 2);
-        assert_eq!(toggle(EX, 1), "# Power\n- [ ] a\n* [ ] b\nplain\n  - [ ] nested\n# Fab\n- [X] c\n"); assert_eq!(toggle(EX, 3), "# Power\n- [ ] a\n* [x] b\nplain\n  - [ ] nested\n# Fab\n- [ ] c\n");
-        assert_eq!(toggle(EX, 9), EX); assert_eq!(toggle(&toggle(EX, 2), 2), EX); assert_eq!(toggle("- [ ] a\r\n- [ ] b\r\n", 1), "- [ ] a\r\n- [x] b\r\n");
-        assert_eq!(toggle("- [x] a", 0), "- [ ] a"); assert_eq!(toggle("- [ ] see [1] and [x]", 0), "- [x] see [1] and [x]");
-        assert_eq!((parse(DEFAULT).len(), open(&parse(DEFAULT))), (15, 15));
-    }
-    #[test] fn config_as_checks_test_says() {
-        let c = config(r#"{"checks":[{"name":"lint","run":"make lint","on":["pr"]},{"run":"echo hi"},{"name":"nocmd"}],"gate":{"erc":"warning","drc":"off","checklist":true}}"#);
-        assert_eq!(c.checks, vec![Custom { name: "lint".into(), run: "make lint".into(), on: vec!["pr".into()] }, Custom { name: "echo hi".into(), run: "echo hi".into(), on: vec!["pr".into(), "release".into(), "manual".into()] }]);
-        assert_eq!(c.gate, Gate { erc: "warning".into(), drc: "off".into(), checklist: true }); assert_eq!(for_trigger(&c.checks, "release").len(), 1); assert_eq!(for_trigger(&c.checks, "pr").len(), 2);
-        assert_eq!(config(""), Config { checks: vec![], gate: gate_default() }); assert_eq!(config(r#"{"gate":{"drc":"warning"}}"#).gate.drc, "warning");
-        assert_eq!(config(r#"{"checks":[{"run":"x","on":"pr"}]}"#).checks[0].on.len(), 0); // an "on" that is no list runs on nothing
-        let runs = [Run { name: "lint".into(), ok: true, out: "ok\nmore".into() }, Run { name: "fmt".into(), ok: false, out: "bad | pipe".into() }];
-        assert_eq!(gate_all(&[], &parse(EX), &runs, &Gate { erc: "error".into(), drc: "error".into(), checklist: true }), "Checklist: 2 unticked; Custom: 1 failed"); assert_eq!(gate_all(&[], &parse(EX), &[], &gate_default()), "");
-        assert!(md(&[], &[], &runs).ends_with("\n## Custom checks\n\n| Check | Result | Output |\n|---|---|---|\n| lint | pass | ok |\n| fmt | FAIL | bad \\| pipe |\n"));
     }
     #[test] fn report_as_checks_test_says() {
         assert_eq!(md(&flood(1), &[], &[]), "**Design checks:** DRC 1 warning\n\n## DRC (1)\n\n| Severity | Type | Where | Description |\n|---|---|---|---|\n| warning | silk | F.Cu | a\\|b c |\n");

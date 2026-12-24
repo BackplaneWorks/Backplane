@@ -4,6 +4,14 @@
 <dict>
 	<key>BPScheme</key>
 	<string>$(URL_SCHEME)</string>
+	<key>BPShared</key>
+	<string>$(AppIdentifierPrefix)$(BASE_BUNDLE_ID).shared</string>
+	<!-- the hub is reached over the tailnet (WireGuard), as plain ws://, like the app -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

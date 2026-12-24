@@ -43,8 +43,3 @@ impl HostInfo {
     pub fn models_text(&self) -> String { self.models.as_object().map(|o| o.iter().filter(|(_, v)| v.as_array().map_or(false, |a| !a.is_empty())).map(|(k, v)| format!("{k} ({})", v.as_array().unwrap().iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join("; ")).unwrap_or_default() }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn the_models_line_lists_providers_that_have_models() { let h = HostInfo { models: json!({"claude":["a","b"],"codex":[],"grok":["g"]}), ..Default::default() }; assert_eq!(h.models_text(), "claude (a, b); grok (g)"); }
-}

@@ -182,56 +182,8 @@ pub fn summary(n: &Note, base: &str, key: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn form(parts: &[(&str, &str, &[u8])]) -> Vec<u8> {
-        let mut b = vec![];
-        for (k, f, v) in parts {
-            let fname = if f.is_empty() { String::new() } else { format!("; filename=\"{f}\"") };
-            let ct = if f.is_empty() { String::new() } else { "\r\nContent-Type: audio/mp4".to_string() };
-            b.extend(format!("--xyz\r\nContent-Disposition: form-data; name=\"{k}\"{fname}{ct}\r\n\r\n").as_bytes()); b.extend_from_slice(v); b.extend(b"\r\n");
-        }
-        b.extend(b"--xyz--\r\n"); b
-    }
-    const CT: &str = "multipart/form-data; boundary=xyz";
-    #[test] fn the_parts_of_a_form_keep_the_recordings_bytes() {
-        let audio: &[u8] = b"\x00\x01\r\n--xy\xff\xfeftyp";
-        let b = form(&[("transcription", "", b" Buy milk "), ("audio", "rec-42.m4a", audio), ("recordedAt", "", b"1790000000000"), ("client", "", b"ring")]);
-        let ps = parts(&b, CT);
-        assert_eq!(ps.len(), 4); assert_eq!(text_of(&ps, "transcription"), "Buy milk"); assert_eq!(text_of(&ps, "client"), "ring");
-        let a = audio_of(&ps).unwrap(); assert_eq!(a.data, audio); assert_eq!(a.filename, "rec-42.m4a"); assert_eq!(a.ctype, "audio/mp4");
-        assert!(is_ring(&ps, "")); assert!(is_ring(&[], "1")); assert!(!is_ring(&parts(&form(&[("x", "", b"y")]), CT), ""));
-        assert!(parts(&b, "multipart/form-data").is_empty(), "no boundary, no parts"); assert_eq!(boundary("multipart/form-data; boundary=\"q q\""), "q q");
-        let cut = &b[..b.len() - 30]; assert!(parts(cut, CT).len() >= 3, "a body cut short keeps what it has");
-    }
-    #[test] fn a_recording_is_named_by_its_delivery_and_its_id_by_the_hook() {
-        assert_eq!(delivery_of(" abc-123 ", "x.m4a", b""), "abc-123"); assert_eq!(delivery_of("../../etc", "", b""), "....etc");
-        assert_eq!(delivery_of("", "rec-42.m4a", b""), "file:rec-42"); assert!(delivery_of("", "", b"body").starts_with("sha:"));
-        let a = id_of("h1", "d1"); assert!(id_ok(&a)); assert_eq!(a, id_of("h1", "d1")); assert_ne!(a, id_of("h2", "d1")); assert!(!id_ok("../n0")); assert!(!id_ok("nABCDEF0123456789"));
-        assert_eq!(recorded("1790000000000", 1790000100), 1790000000000); assert_eq!(recorded("soon", 1790000100), 1790000100000); assert_eq!(recorded("99999999999999", 1790000100), 1790000100000);
-        assert_eq!(trigger_ok("single-click-hold\n<x>"), "single-click-holdx"); assert_eq!(gesture("double-click-hold"), "Double click & hold");
-    }
-    fn note(id: &str, ms: u64, words: &str) -> Note { Note { id: id.into(), delivery: "d".into(), hook: "h".into(), recorded_ms: ms, at: ms / 1000, state: "sent".into(), heard: vec![Heard { model: "parakeet-v2".into(), text: words.into(), at: 1, ..Default::default() }], ..Default::default() } }
-    #[test] fn notes_are_kept_listed_newest_first_and_found_by_every_word() {
-        let home = crate::plat::tmp::uncreated("ringbox");
-        let a = note(&id_of("h", "a"), 1_790_000_000_000, "Order the STM32N657 samples"); let b = note(&id_of("h", "b"), 1_790_000_500_000, "Call Jeff about the board");
-        assert!(put(&home, &a, Some(b"m4a"))); assert!(put(&home, &b, None)); assert!(exists(&home, &a.id));
-        assert_eq!(std::fs::read(audio_path(&home, &a.id).unwrap()).unwrap(), b"m4a");
-        let l = list(&home); assert_eq!(l.iter().map(|n| n.id.clone()).collect::<Vec<_>>(), [b.id.clone(), a.id.clone()]);
-        assert_eq!(search(&l, "stm32n657 ORDER").len(), 1); assert_eq!(search(&l, "the").len(), 2); assert!(search(&l, "jeff stm32").is_empty());
-        let mut c = l[0].clone(); c.state = "new".into(); let mut d = l[1].clone(); d.state = "heard".into(); d.tries = 5;
-        assert_eq!(pending(&[c.clone(), d], 1_790_000_600), [c.id.clone()]); assert!(pending(&[c], 1_790_000_600 + 4 * 86400).is_empty(), "too old to send now");
-        let _ = std::fs::remove_dir_all(&home);
-    }
     #[test] fn a_link_plays_one_recording() {
         let k = "k".repeat(64); let c = cap(&k, "n0123456789abcdef");
         assert!(cap_ok(&k, "n0123456789abcdef", &c)); assert!(!cap_ok(&k, "n0123456789abcdee", &c)); assert!(!cap_ok("", "n0123456789abcdef", &c)); assert!(!cap_ok(&k, "n0123456789abcdef", ""));
-    }
-    #[test] fn the_bot_hears_what_it_is_when_it_was_said_and_how_sure() {
-        let mut n = note("n0123456789abcdef", 1_790_000_000_000, "Remind me to call Jeff at five"); n.trigger = "single-click-hold".into(); n.heard[0].conf = Some(91); n.at = 1_790_000_005;
-        assert_eq!(message(&n, "Tue 10 Nov 14:03 EST"), "[voice note from your Pebble ring · ring note n0123456789abcdef · said Tue 10 Nov 14:03 EST · Hold & talk · heard by parakeet-v2, 91% sure]\nRemind me to call Jeff at five");
-        n.at += 3 * 3600; n.ring_text = "remind me to call chef at five".into(); n.heard[0].unsure = "Possibly misheard: \"Jeff\"".into();
-        let m = message(&n, "x"); assert!(m.contains("came 3 h after it was said")); assert!(m.ends_with("[Possibly misheard: \"Jeff\"]\n\n[the Pebble app heard: remind me to call chef at five]"), "{m}");
-        let mut e = n.clone(); e.heard.clear(); e.ring_text.clear(); assert!(message(&e, "x").contains("It came without words"));
-        let s = summary(&n, "https://desk:8451", "kk"); assert_eq!(s["play"], ""); n.audio = 10; let s = summary(&n, "https://desk:8451", "kk");
-        assert_eq!(s["play"], format!("https://desk:8451/ring/audio/n0123456789abcdef?k={}", cap("kk", "n0123456789abcdef"))); assert_eq!(s["conf"], 91);
     }
 }

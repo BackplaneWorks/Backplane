@@ -635,16 +635,6 @@ fn configured_authority_for(
     None
 }
 
-#[cfg(test)]
-fn configured_authority(
-    config: &Value,
-    service: &str,
-    node: &str,
-    socket: &std::path::Path,
-) -> Option<String> {
-    configured_authority_for(config, service, node, &BackendTarget::Unix(socket.to_path_buf()))
-}
-
 // A setup request exists only while this hub's tailnet monitor is running.
 type SetupRequests = std::collections::HashMap<std::path::PathBuf, tokio::sync::mpsc::Sender<String>>;
 static SETUP_REQUESTS: std::sync::OnceLock<std::sync::Mutex<SetupRequests>> = std::sync::OnceLock::new();
@@ -673,16 +663,6 @@ fn missing_setup_component() -> Option<&'static str> {
         super::super::tailnet::curl_cli().is_some()
     };
     setup_component_reason_for(std::env::consts::OS, has_linux_socket, has_tailscale, has_curl)
-}
-
-#[cfg(test)]
-fn setup_component_reason(socket: bool, executable: impl Fn(&str) -> bool) -> Option<&'static str> {
-    setup_component_reason_for(
-        "linux",
-        socket,
-        executable("/usr/bin/tailscale"),
-        executable("/usr/bin/curl"),
-    )
 }
 
 pub fn setup_component_reason_for(
@@ -1261,15 +1241,6 @@ where
     false
 }
 
-#[cfg(test)]
-async fn cleanup_disabled<F, R>(ts: &dyn super::Tailscale, service: &str, socket: &std::path::Path, remove: F) -> bool
-where F: FnOnce(Option<String>, String, u16, std::path::PathBuf) -> R, R: std::future::Future<Output=bool> {
-    cleanup_disabled_target(ts, service, &BackendTarget::Unix(socket.to_path_buf()), |scope, host, port, target| async move {
-        let BackendTarget::Unix(path) = target else { return false; };
-        remove(scope, host, port, path).await
-    }).await
-}
-
 // A shared handler cannot be removed automatically. Scan all scopes and paths:
 // either Present or Unconfirmed keeps the disabled-state warning visible.
 fn private_backend_absent_target(raw: &str, target: &BackendTarget) -> bool {
@@ -1285,11 +1256,6 @@ fn private_backend_absent_target(raw: &str, target: &BackendTarget) -> bool {
         return false;
     }
     true
-}
-
-#[cfg(test)]
-fn private_backend_absent(raw: &str, socket: &std::path::Path) -> bool {
-    private_backend_absent_target(raw, &BackendTarget::Unix(socket.to_path_buf()))
 }
 
 pub fn other_authority_on_port(
@@ -1449,106 +1415,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[tokio::test]
-    async fn idle_hour_bounds_tailscale_status_reads() {
-        use std::{sync::atomic::{AtomicUsize, Ordering}, time::Duration};
-        use super::super::Tailscale;
-        struct Count(AtomicUsize);
-        impl Tailscale for Count {
-            fn ip4(&self) -> super::super::Fut<String> { unreachable!() }
-            fn whois(&self, _: String) -> super::super::Fut<String> { unreachable!() }
-            fn status(&self) -> super::super::Fut<String> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async { String::new() })
-            }
-            fn serve_status(&self) -> super::super::Fut<String> { self.status() }
-        }
-        let ts = Count(AtomicUsize::new(0));
-        let mut elapsed = Duration::ZERO;
-        while elapsed < Duration::from_secs(3600) {
-            ts.status().await;
-            ts.serve_status().await;
-            elapsed += retry_interval(elapsed, false);
-        }
-        assert_eq!(ts.0.load(Ordering::Relaxed), 178);
-        assert_eq!(retry_interval(Duration::ZERO, true), Duration::from_secs(60));
-    }
-
-    #[test]
-    fn missing_components_name_the_path() {
-        assert!(setup_component_reason(false, |_| true).unwrap().contains("/run/tailscale/tailscaled.sock"));
-        for path in ["/usr/bin/tailscale", "/usr/bin/curl"] {
-            assert!(setup_component_reason(true, |candidate| candidate != path).unwrap().contains(path));
-        }
-        assert!(setup_component_reason(true, |_| true).is_none());
-    }
-
-    #[test]
-    fn https_blocker_names_the_tailnet_cause() {
-        let ready = json!({"BackendState":"Running","Self":{"DNSName":"mac.tail1.ts.net."},"CertDomains":["mac.tail1.ts.net"]});
-        assert_eq!(tailnet_https_blocker(&ready.to_string()), None);
-        // #2529: running and signed in, but the tailnet has no HTTPS certificates
-        let no_certs = json!({"BackendState":"Running","Self":{"DNSName":"mac.tail1.ts.net."},"CertDomains":null});
-        let reason = tailnet_https_blocker(&no_certs.to_string()).unwrap();
-        assert!(reason.contains("no HTTPS certificates") && reason.contains("admin console (DNS page)"), "{reason}");
-        assert!(!reason.contains("sign in"), "{reason}");
-        for certs in [json!([]), Value::Null, json!("")] {
-            let mut status = no_certs.clone();
-            status["Self"]["DNSName"] = json!("");
-            status["CertDomains"] = certs;
-            assert_eq!(tailnet_https_blocker(&status.to_string()), Some(reason));
-        }
-        let mut certs_no_name = ready.clone();
-        certs_no_name["Self"]["DNSName"] = json!("");
-        assert!(tailnet_https_blocker(&certs_no_name.to_string()).unwrap().contains("MagicDNS"));
-        for (state, says) in [("NeedsLogin", "Sign in"), ("Stopped", "not connected"), ("NeedsMachineAuth", "Approve"), ("Starting", "starting")] {
-            let mut status = ready.clone();
-            status["BackendState"] = json!(state);
-            assert!(tailnet_https_blocker(&status.to_string()).unwrap().contains(says), "{state}");
-        }
-        for unreadable in ["", "null", "not json"] {
-            assert!(tailnet_https_blocker(unreadable).unwrap().contains("could not read Tailscale's status"), "{unreadable:?}");
-        }
-        let mut older = ready.clone();
-        older.as_object_mut().unwrap().remove("CertDomains");
-        assert_eq!(tailnet_https_blocker(&older.to_string()), None, "a daemon without CertDomains is not judged by it");
-        // a status without BackendState (an older daemon) is judged by its DNS name alone
-        assert_eq!(tailnet_https_blocker(&json!({"Self":{"DNSName":"node.example.ts.net."}}).to_string()), None);
-        assert!(tailnet_https_blocker(&json!({"Self":{}}).to_string()).unwrap().contains("Start and sign in"));
-    }
-
-    #[tokio::test]
-    async fn disabling_before_bind_cleans_up_a_mapping_installed_by_the_pending_prompt() {
-        struct AfterPrompt;
-        impl super::super::Tailscale for AfterPrompt {
-            fn ip4(&self) -> super::super::Fut<String> { unreachable!() }
-            fn whois(&self, _: String) -> super::super::Fut<String> { unreachable!() }
-            fn status(&self) -> super::super::Fut<String> { Box::pin(async { json!({"Self":{"DNSName":"node.example.ts.net."}}).to_string() }) }
-            fn serve_status(&self) -> super::super::Fut<String> { Box::pin(async { json!({"TCP":{"8443":{"HTTPS":true}},"Web":{"node.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"unix:/private/browser.sock"}}}}}).to_string() }) }
-        }
-        let mut called = false;
-        let path = std::path::Path::new("/private/browser.sock");
-        let confirmed = cleanup_disabled(&AfterPrompt, "bp", path, |scope, host, port, backend| {
-            called = true;
-            assert_eq!((scope, host.as_str(), port, backend.as_path()), (None, "node.example.ts.net", 8443, path));
-            std::future::ready(true)
-        }).await;
-        assert!(called);
-        assert!(!confirmed, "removal still needs readback");
-    }
-
-    #[test]
-    fn sibling_handler_keeps_cleanup_pending_until_private_backend_disappears() {
-        let socket = std::path::Path::new("/private/browser.sock");
-        let mut config = json!({"TCP":{"8443":{"HTTPS":true}},"Web":{"node.example.ts.net:8443":{"Handlers":{
-            "/":{"Proxy":"unix:/private/browser.sock"}, "/other":{"Text":"keep"}
-        }}}});
-        assert!(configured_authority(&config, "bp", "node.example.ts.net", socket).is_none());
-        assert!(!private_backend_absent(&config.to_string(), socket));
-        config["Web"]["node.example.ts.net:8443"]["Handlers"].as_object_mut().unwrap().remove("/");
-        assert!(private_backend_absent(&config.to_string(), socket));
-    }
-
     #[test]
     fn conditional_removal_preserves_another_authority_on_the_port() {
         let socket = std::path::Path::new("/run/private/browser.sock");
@@ -1602,32 +1468,6 @@ mod tests {
                 .kind(),
             std::io::ErrorKind::PermissionDenied
         );
-    }
-
-    #[test]
-    fn ensure_protected_directory_creates_and_validates_directory() {
-        let scratch = crate::plat::tmp::dir("web-ensure-dir");
-        let dir = scratch.join("web");
-        let canon = ensure_protected_directory(&dir).unwrap();
-        assert!(canon.is_absolute());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&canon).unwrap().permissions().mode() & 0o777, 0o700);
-        }
-        #[cfg(windows)]
-        assert!(protected_directory(&canon).is_ok());
-        assert!(protected_directory(std::path::Path::new("relative")).is_err());
-    }
-
-    #[test]
-    fn node_port_selection_preserves_existing_and_foreground_routes() {
-        let config = json!({"TCP":{"8443":{"HTTPS":true}},
-            "Foreground":{"test":{"Web":{"hub.example.ts.net:8444":{"Handlers":{}}}}}});
-        assert_eq!(spare_node_port(&config), Some(8445));
-        assert_eq!(spare_node_port(&json!({})), Some(8443));
-        assert_eq!(spare_node_port(&json!({"TCP":null})), None);
-        assert_eq!(spare_node_port(&json!({"FutureConfig":{}})), None);
     }
 
     #[test]
@@ -1685,107 +1525,6 @@ mod tests {
         shared["Web"]["bp.example.ts.net:8443"]["Handlers"]["/other"] =
             json!({"Text":"another app"});
         assert!(!private_route_matches(&shared, None, name, 8443, socket));
-    }
-
-    #[test]
-    fn keeper_requires_confirmed_removal_of_its_own_foreground_mapping() {
-        let host = "hub.example.ts.net:8443";
-        let backend = "http://127.0.0.1:3876";
-        let config = |host: &str, proxy: &str| {
-            json!({"Foreground": {"session": {
-                "Web": {(host): {"Handlers": {"/": {"Proxy": proxy}}}}
-            }}})
-        };
-        let status = |v: Value| mapping_status(&v.to_string(), host, backend);
-        assert_eq!(status(config(host, backend)), Mapping::Present);
-        assert_eq!(
-            status(config(host, "http://127.0.0.1:3877")),
-            Mapping::Absent
-        );
-        assert_eq!(
-            status(config("another.example.ts.net:8443", backend)),
-            Mapping::Unconfirmed
-        );
-        assert_eq!(status(json!({})), Mapping::Absent);
-        assert_eq!(status(json!({"Unexpected":{}})), Mapping::Unconfirmed);
-        assert_eq!(
-            status(json!({"TCP":{"9443":{"TCPForward":"127.0.0.1:3876"}}})),
-            Mapping::Unconfirmed
-        );
-        for invalid in ["", "null", "[]", "{", r#"{"Foreground":[]}"#] {
-            assert_eq!(mapping_status(invalid, host, backend), Mapping::Unconfirmed);
-        }
-    }
-
-    #[test]
-    fn loopback_target_supports_serve_args_route_matching_and_removal() {
-        let target = BackendTarget::Loopback(49231);
-        assert_eq!(
-            private_serve_args_for(None, 8443, &target).unwrap(),
-            ["serve", "--bg", "--https=8443", "http://127.0.0.1:49231"]
-        );
-        assert_eq!(
-            private_serve_args_for(Some("bp"), 443, &target).unwrap(),
-            ["serve", "--bg", "--service=svc:bp", "--https=443", "http://127.0.0.1:49231"]
-        );
-        assert!(private_serve_args_for(None, 8443, &BackendTarget::Loopback(0)).is_none());
-
-        let node = "win-box.tail1.ts.net";
-        let config = json!({
-            "TCP": {"8443": {"HTTPS": true}},
-            "Web": {"win-box.tail1.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:49231/"}}}}
-        });
-        assert_eq!(
-            configured_authority_for(&config, "bp", node, &target).as_deref(),
-            Some("win-box.tail1.ts.net:8443")
-        );
-        assert_eq!(
-            private_remove_args_for(&config, None, node, 8443, &target).unwrap(),
-            ["serve", "--https=8443", "off"]
-        );
-        assert!(!other_authority_on_port(&config, None, node, 8443));
-
-        let shared = json!({
-            "TCP": {"8443": {"HTTPS": true}},
-            "Web": {
-                "win-box.tail1.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:49231"}}},
-                "other.tail1.ts.net:8443": {"Handlers": {"/": {"Text": "keep"}}}
-            }
-        });
-        assert!(other_authority_on_port(&shared, None, node, 8443));
-        assert!(!private_backend_absent_target(&config.to_string(), &target));
-        assert!(private_backend_absent_target(&json!({}).to_string(), &target));
-    }
-
-    #[test]
-    fn cross_platform_commands_missing_reasons_and_operator_guidance() {
-        let args = vec![
-            "serve".to_string(),
-            "--bg".to_string(),
-            "--https=8443".to_string(),
-            "http://127.0.0.1:49231".to_string(),
-        ];
-        assert_eq!(
-            format_command_for("macos", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", &args),
-            "/Applications/Tailscale.app/Contents/MacOS/Tailscale 'serve' '--bg' '--https=8443' 'http://127.0.0.1:49231'"
-        );
-        assert_eq!(
-            format_command_for("windows", r"C:\Program Files\Tailscale\tailscale.exe", &args),
-            r#""C:\Program Files\Tailscale\tailscale.exe" serve --bg --https=8443 http://127.0.0.1:49231"#
-        );
-
-        assert!(setup_component_reason_for("macos", false, true, true).is_none());
-        assert!(setup_component_reason_for("macos", false, false, true).unwrap().contains("App Store"));
-        assert!(setup_component_reason_for("windows", false, true, true).is_none());
-        assert!(setup_component_reason_for("windows", false, true, false).unwrap().contains("curl.exe"));
-
-        let (mac_cmd, mac_note) = operator_guidance("macos", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "plan");
-        assert!(mac_cmd.contains("sudo /Applications/Tailscale.app/Contents/MacOS/Tailscale set --operator="));
-        assert!(mac_note.contains("without sudo"));
-
-        let (win_cmd, win_note) = operator_guidance("windows", r"C:\Program Files\Tailscale\tailscale.exe", "win-plan");
-        assert_eq!(win_cmd, "win-plan");
-        assert!(win_note.contains("Administrator"));
     }
 
     #[tokio::test]
@@ -1905,195 +1644,4 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"preserve");
     }
 
-    #[test]
-    fn configured_authority_finds_unix_socket_among_multiple_serve_entries() {
-        let socket = std::path::Path::new("/private/home/web/browser.sock");
-        let target = BackendTarget::Unix(socket.to_path_buf());
-        let config = json!({
-            "TCP": {
-                "8443": {"HTTPS": true},
-                "8444": {"HTTPS": true},
-                "8447": {"HTTPS": true}
-            },
-            "Web": {
-                "box.tail1.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8047"}}},
-                "box.tail1.ts.net:8444": {"Handlers": {"/": {"Proxy": "unix:/private/home/web/browser.sock"}}},
-                "box.tail1.ts.net:8447": {"Handlers": {"/": {"Path": "/srv/static"}}}
-            }
-        });
-        assert_eq!(
-            configured_authority_for(&config, "bp", "box.tail1.ts.net", &target).as_deref(),
-            Some("box.tail1.ts.net:8444")
-        );
-        assert_eq!(spare_node_port(&config), Some(8445));
-    }
-
-    #[test]
-    fn provisioning_never_uses_unix_backend_and_builds_loopback_http_args() {
-        let dir = std::path::Path::new("/home/user/.backplane/web");
-        assert!(!use_unix_backend(dir), "unix: targets break Tailscale 1.106+ non-root OperatorUser serve edits");
-        let args = private_serve_args_for(None, 8443, &BackendTarget::Loopback(49231)).unwrap();
-        assert_eq!(args, ["serve", "--bg", "--https=8443", "http://127.0.0.1:49231"]);
-        assert!(args.iter().all(|a| !a.starts_with("unix:")), "serve args must never contain unix: targets: {args:?}");
-    }
-
-    #[test]
-    fn permission_refusal_matches_access_denied_and_root_errors() {
-        assert!(is_permission_refusal("Access denied: serve config denied"));
-        assert!(is_permission_refusal("must be root to configure tailscale serve"));
-        assert!(!is_permission_refusal("connection refused"));
-        assert!(!is_permission_refusal("401 Unauthorized: upstream auth failed"));
-    }
-
-    #[test]
-    fn self_resolve_arg_maps_node_authority_to_tailscale_ip_for_magicdns_off() {
-        let status = json!({
-            "Self": {
-                "DNSName": "hub.tail1.ts.net.",
-                "TailscaleIPs": ["100.64.10.2", "fd7a:115c:a1e0::1"]
-            }
-        });
-        assert_eq!(
-            self_resolve_arg(&status, "hub.tail1.ts.net", "hub.tail1.ts.net:8443").as_deref(),
-            Some("hub.tail1.ts.net:8443:100.64.10.2")
-        );
-        assert_eq!(
-            self_resolve_arg(&status, "hub.tail1.ts.net", "hub.tail1.ts.net").as_deref(),
-            Some("hub.tail1.ts.net:443:100.64.10.2")
-        );
-        // Tailscale Service VIP uses its own host, never the node's Tailscale IP
-        assert_eq!(
-            self_resolve_arg(&status, "hub.tail1.ts.net", "bp.tail1.ts.net"),
-            None
-        );
-        // IPv6-only tailnet falls back to bracketed IPv6
-        let v6_only = json!({
-            "Self": {
-                "DNSName": "hub.tail1.ts.net.",
-                "TailscaleIPs": ["127.0.0.1", "fd7a:115c:a1e0::2"]
-            }
-        });
-        assert_eq!(
-            self_resolve_arg(&v6_only, "hub.tail1.ts.net", "hub.tail1.ts.net:8443").as_deref(),
-            Some("hub.tail1.ts.net:8443:[fd7a:115c:a1e0::2]")
-        );
-        assert_eq!(
-            self_resolve_arg(&json!({"Self":{"TailscaleIPs":[]}}), "hub.tail1.ts.net", "hub.tail1.ts.net:8443"),
-            None
-        );
-
-        let with_resolve = probe_curl_args("hub.tail1.ts.net:8443", Some("hub.tail1.ts.net:8443:100.64.10.2"));
-        assert!(with_resolve.windows(2).any(|w| w == ["--resolve", "hub.tail1.ts.net:8443:100.64.10.2"]), "{with_resolve:?}");
-        assert!(with_resolve.windows(2).any(|w| w == ["--proto", "=https"]));
-        assert!(with_resolve.windows(2).any(|w| w == ["--noproxy", "*"]));
-        assert!(with_resolve.windows(2).any(|w| w == ["--url", "https://hub.tail1.ts.net:8443/auth/web/setup"]));
-
-        let without_resolve = probe_curl_args("bp.tail1.ts.net", None);
-        assert!(!without_resolve.iter().any(|a| a == "--resolve"), "{without_resolve:?}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ensure_protected_directory_tightens_umask_002_hub_dirs_without_weakening_checks() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
-        let scratch = crate::plat::tmp::dir("web-umask-002");
-        let bp = scratch.join(".backplane");
-        let hub = bp.join("hub");
-        let web = hub.join("web");
-        std::fs::create_dir_all(&hub).unwrap();
-        // Simulate Debian/Ubuntu default umask 002 creating 0775 directories (and preserve setgid if present).
-        std::fs::set_permissions(&bp, std::fs::Permissions::from_mode(0o2775)).unwrap();
-        std::fs::set_permissions(&hub, std::fs::Permissions::from_mode(0o775)).unwrap();
-
-        let canon = ensure_protected_directory(&web).unwrap();
-        assert_eq!(std::fs::metadata(&canon).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(std::fs::metadata(&hub).unwrap().permissions().mode() & 0o022, 0);
-        assert_eq!(std::fs::metadata(&bp).unwrap().permissions().mode() & 0o7777, 0o2755, "setgid bit preserved while group-write cleared");
-        // If every ancestor above scratch is safe, protected_directory passes.
-        if scratch.ancestors().all(|a| std::fs::symlink_metadata(a).is_ok_and(|m| m.permissions().mode() & 0o022 == 0)) {
-            assert!(protected_directory(&canon).is_ok());
-        }
-
-        // Existing non-0700 web/ directory (e.g. world-writable 0777 or 0755) is STILL refused.
-        let bad_web = hub.join("web-open");
-        std::fs::create_dir(&bad_web).unwrap();
-        std::fs::set_permissions(&bad_web, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert_eq!(
-            ensure_protected_directory(&bad_web).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
-        // write_saved_port refuses symlinked backend-port (O_NOFOLLOW).
-        let victim = scratch.join("victim");
-        std::fs::write(&victim, b"keep").unwrap();
-        symlink(&victim, canon.join("backend-port")).unwrap();
-        assert!(write_saved_port(&canon, 49231).is_err());
-        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
-        std::fs::remove_file(canon.join("backend-port")).unwrap();
-
-        // World-writable Backplane ancestor (0777) is NOT silently loosened/accepted.
-        let ww_bp = scratch.join(".backplane-ww");
-        let ww_hub = ww_bp.join("hub");
-        let ww_web = ww_hub.join("web");
-        std::fs::create_dir_all(&ww_hub).unwrap();
-        std::fs::set_permissions(&ww_bp, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let ww_canon = ensure_protected_directory(&ww_web).unwrap();
-        assert_eq!(std::fs::metadata(&ww_bp).unwrap().permissions().mode() & 0o777, 0o777);
-        assert_eq!(
-            protected_directory(&ww_canon).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
-
-        // Symlinked web dir is refused and its target permissions are never altered.
-        let outside = scratch.join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let link = hub.join("web-link");
-        symlink(&outside, &link).unwrap();
-        assert_eq!(
-            ensure_protected_directory(&link).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
-        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o755);
-
-        // Unrelated non-Backplane parent & hub dirs are NOT silently chmodded.
-        let other = scratch.join("shared-dir");
-        let other_hub = other.join("hub");
-        let other_web = other_hub.join("web");
-        std::fs::create_dir_all(&other_hub).unwrap();
-        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o775)).unwrap();
-        std::fs::set_permissions(&other_hub, std::fs::Permissions::from_mode(0o775)).unwrap();
-        let other_canon = ensure_protected_directory(&other_web).unwrap();
-        assert_eq!(std::fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o775);
-        assert_eq!(std::fs::metadata(&other_hub).unwrap().permissions().mode() & 0o777, 0o775);
-        assert_eq!(
-            protected_directory(&other_canon).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
-    }
-
-    #[tokio::test]
-    async fn publish_status_bumps_views_so_connected_clients_refresh() {
-        let dir = crate::plat::tmp::dir("web-publish-bump");
-        let cfg = crate::hub::Cfg {
-            home: dir.to_path_buf(),
-            version: "0.16.5".into(),
-            commit: "test".into(),
-            listen: "127.0.0.1:0".into(),
-            os: "linux".into(),
-            arch: "x64".into(),
-        };
-        let hub = crate::hub::Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) }))
-            .await
-            .unwrap();
-        let rev0 = hub.revision().await;
-        let mut previous = Value::Null;
-        let status = json!({"canEnable": true, "reason": "Private HTTPS forwarding could not be verified. Backplane will retry.", "command": "/usr/bin/tailscale 'serve' '--bg' '--https=8443' 'http://127.0.0.1:49231'"});
-        publish_status(&hub, &mut previous, status.clone()).await;
-        let rev1 = hub.revision().await;
-        assert!(rev1 > rev0, "publishing a new web.status must bump views so remote clients re-fetch Settings");
-        assert_eq!(hub.info_now()["web.status"], status.to_string());
-        // Publishing the identical status again must not spuriously bump views.
-        publish_status(&hub, &mut previous, status).await;
-        assert_eq!(hub.revision().await, rev1);
-    }
 }

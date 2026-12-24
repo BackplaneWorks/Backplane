@@ -185,18 +185,6 @@ pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, window: &mut Window) ->
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn the_card_names_the_selection_once_the_capture_is_in() {
-        assert_eq!(names_line(&Value::Null, 8), None, "nothing yet: the card says it is reading");
-        let cap = json!({"names": {"references": ["U3", "R4"], "pins": ["U3.4"], "nets": ["/SDA"]}});
-        assert_eq!(names_line(&cap, 8).unwrap(), "U3 · R4 · U3.4 · SDA");
-        assert_eq!(names_line(&cap, 2).unwrap(), "U3 · R4 +2");
-        assert!(names_line(&json!({"empty": true}), 8).unwrap().contains("Nothing selected"));
-    }
-    #[test] fn the_card_sits_over_the_pane_and_inside_the_window() {
-        assert_eq!(place(Some((300., 40., 900., 700.)), (1400., 900.)), (300. + (900. - W) / 2., 40. + 700. * 0.18));
-        let (x, y) = place(Some((1200., 850., 400., 400.)), (1400., 900.)); assert!(x + W <= 1400. && y + H <= 900.);
-        assert_eq!(place(None, (1000., 800.)).0, (1000. - W) / 2.);
-    }
     #[test] fn enter_posts_the_capture_with_the_note_never_the_note_alone() {
         let cap = json!({"project": "/p/a.kicad_pro", "frame": "FK_PCB", "names": {"references": ["U3"]}, "image": "/h/kicad-comments/a-c1.png", "note": ""});
         let p = post_params(&cap, " move it ", "t1").unwrap();

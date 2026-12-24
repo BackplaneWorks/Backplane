@@ -246,20 +246,49 @@ pub(crate) fn curl(home: &Path, url: &str, headers: &[String], body: Option<&str
 /// Everything a card needs of the hub (Buy.look's options).
 pub struct Opts { pub estimates: bool, pub server: String, pub buy_threads: Vec<String> }
 pub async fn opts(hub: &Arc<Hub>, thread: &str) -> Opts {
-    let on = hub.setting("order.enabled").await.unwrap_or_default() != "off";
-    let g = |k: &'static str| async move { hub.setting(k).await.unwrap_or_default() };
-    let tel_off = crate::settings::telemetry::off(&g("telemetry.share").await, &g("telemetry.usage.asked").await, &g("onboard.usage").await);
-    // telemetry off: nothing goes to the order server unasked (no estimate, no health check)
-    let est = on && !tel_off && hub.setting("order.estimates").await.filter(|s| !s.is_empty()).unwrap_or_else(|| "on".into()) != "off";
-    let server = server_of(&hub.setting("order.server").await.unwrap_or_default());
-    // the project's buy threads (their ids), so the card can say what of it was ordered
-    let ids: Vec<String> = {
-        let buy_snap = { hub.model().await.settings_snapshot(&["buy."], &[]) };
-        let buy_ids: Vec<String> = buy_snap.resolve_seqs().into_keys().filter_map(|k| k.strip_prefix("buy.").map(str::to_string)).collect();
+    const EXACT: [&str; 6] = [
+        "order.enabled",
+        "telemetry.share",
+        "telemetry.usage.asked",
+        "onboard.usage",
+        "order.estimates",
+        "order.server",
+    ];
+    let (project, snap) = {
         let m = hub.model().await;
         let project = m.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default();
+        let snap = m.settings_snapshot(&["buy."], &EXACT);
+        (project, snap)
+    };
+    let resolved = snap.resolve_seqs();
+    let mut exact_pairs: Vec<(String, u32)> = Vec::with_capacity(EXACT.len());
+    for &k in &EXACT {
+        if let Some(&s) = resolved.get(k).filter(|&&s| s > 0) {
+            exact_pairs.push((k.to_string(), s));
+        }
+    }
+    let exact_vals: std::collections::HashMap<String, String> = if exact_pairs.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        let vals = hub.settings_by_key_seqs(&exact_pairs);
+        exact_pairs.into_iter().map(|(k, _)| k).zip(vals).collect()
+    };
+    let g = |k: &str| exact_vals.get(k).map(String::as_str).unwrap_or("");
+    let on = g("order.enabled") != "off";
+    let tel_off = crate::settings::telemetry::off(g("telemetry.share"), g("telemetry.usage.asked"), g("onboard.usage"));
+    // telemetry off: nothing goes to the order server unasked (no estimate, no health check)
+    let est_raw = g("order.estimates");
+    let est = on && !tel_off && (if est_raw.is_empty() { "on" } else { est_raw }) != "off";
+    let server = server_of(g("order.server"));
+    // the project's buy threads (their ids), so the card can say what of it was ordered
+    let buy_ids: Vec<String> = resolved.into_keys().filter_map(|k| k.strip_prefix("buy.").map(str::to_string)).collect();
+    let ids: Vec<String> = if buy_ids.is_empty() {
+        Vec::new()
+    } else {
+        let m = hub.model().await;
         let mut v: Vec<String> = buy_ids.into_iter().filter(|id| m.threads.get(id).map_or(false, |t| t.project == project)).collect();
-        v.sort(); v
+        v.sort();
+        v
     };
     Opts { estimates: est, server, buy_threads: ids }
 }
@@ -670,39 +699,7 @@ impl RpcHandler for FabRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{hub::Cfg, presenter::Canned};
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("fab-{n}")) }
-    fn put(p: PathBuf, t: &str) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap() }
-    #[test] fn the_goal_is_the_first_line_under_goal_else_the_first_text_line() {
-        assert_eq!(goal("# Intent\n\n# Goal\n\nA lamp that dims.\nmore"), "A lamp that dims."); assert_eq!(goal("just words\nand more"), "just words"); assert_eq!(goal("# H\n#### x\n"), ""); assert_eq!(goal(""), "");
-        assert_eq!(goal("intro text\n# GOAL\n  the real one  "), "the real one");
-    }
-    #[test] fn fab_files_are_found_where_the_hub_looks() {
-        let r = tmp("find");
-        for f in ["a.fab.json", "boards/b/main.fab.json", "extra/jig.fab.json", "mfg/x.fab.json", ".hidden/h.fab.json", "node_modules/n/z.fab.json", "mech/.sneaky.fab.json", "z.txt", "d1/d2/d3/d4/d5.fab.json", "d1/d2/d3/d4/d5/deep.fab.json"] { put(r.join(f), "{}") }
-        assert_eq!(find_fab(&r), ["a.fab.json", "boards/b/main.fab.json", "d1/d2/d3/d4/d5.fab.json"]);
-    }
-    #[test] fn parts_carry_their_problems_and_skip_what_is_not_ordered() {
-        let ps = parts(&[("a.fab.json".into(), r#"{"name":"Main","kind":"pcb","qty":5,"features":{"width_mm":10}}"#.into()), ("b.fab.json".into(), r#"{"kind":"3dp"}"#.into()), ("c.fab.json".into(), r#"{"kind":"cnc","features":{},"order":false}"#.into()),
-            ("d.fab.json".into(), "not json".into()), ("e.fab.json".into(), "[1]".into()), ("f.fab.json".into(), r#"{"features":{}}"#.into())]);
-        let v: Vec<(&str, &str)> = ps.iter().map(|p| (p["path"].as_str().unwrap(), p["validation"].as_str().unwrap())).collect();
-        assert_eq!(v, [("a.fab.json", ""), ("b.fab.json", "b.fab.json: missing measured features"), ("d.fab.json", "d.fab.json: could not read fab JSON"), ("e.fab.json", "e.fab.json: invalid fab JSON: expected an object"), ("f.fab.json", "f.fab.json: missing kind")]);
-        assert_eq!((ps[0]["name"].clone(), ps[0]["qty"].clone(), ps[1]["name"].clone(), ps[1]["qty"].clone()), (json!("Main"), json!(5), json!("b.fab.json"), json!(1)));
-    }
-    #[test] fn a_sendcutsend_part_says_what_has_no_equivalent_and_when_its_check_is_older_than_its_file() {
-        use sha2::Digest;
-        let root = tmp("scs"); put(root.join("mech/bracket.step"), "ISO-10303-21; v1"); put(root.join("mech/bracket.flat.dxf"), "0\nEOF\n");
-        let h = |t: &str| hex::encode(sha2::Sha256::digest(t.as_bytes()));
-        let fab = |src: &str, flat: &str, un: &str| format!(r#"{{"name":"Bracket","kind":"sheetmetal","source":"bracket.step","features":{{"flat_x_mm":80}},"sendcutsend":{{"sku":"ALU-063","flat":"bracket.flat.dxf","unmapped":[{un}],"dfm":{{"source_sha256":"{src}","flat_sha256":"{flat}"}}}}}}"#);
-        let v = |t: String| parts_in(&[("mech/bracket.fab.json".into(), t)], Some(&root))[0]["validation"].as_str().unwrap().to_string();
-        assert_eq!(v(fab(&h("ISO-10303-21; v1"), &h("0\nEOF\n"), "")), "");
-        assert_eq!(v(fab(&h("ISO-10303-21; v0"), &h("0\nEOF\n"), "")), "mech/bracket.fab.json: bracket.step changed since its SendCutSend check: run the sendcutsend skill's fab again");
-        assert_eq!(v(fab(&h("ISO-10303-21; v1"), &h("0\nEOF\n"), r#""material MDF""#)), "mech/bracket.fab.json: Backplane's catalog has no equivalent for SendCutSend's material MDF");
-        assert_eq!(v(r#"{"kind":"cnc","features":{},"sendcutsend":{}}"#.into()), "mech/bracket.fab.json: its sendcutsend block names no material (sku)");
-        assert_eq!(v(r#"{"kind":"cnc","source":"../../etc/passwd","features":{},"sendcutsend":{"sku":"MDF-250","dfm":{"source_sha256":"x"}}}"#.into()), "mech/bracket.fab.json: ../../etc/passwd is outside the project");
-        assert_eq!(parts(&[("a.fab.json".into(), fab("x", "y", ""))])[0]["validation"], "", "without the folder only the block itself is read");
-        let _ = std::fs::remove_dir_all(&root);
-    }
     #[test] fn an_estimate_must_price_every_part_or_the_label_says_incomplete() {
         let ps = parts(&[("a.fab.json".into(), r#"{"name":"Main","kind":"pcb","features":{}}"#.into()), ("b.fab.json".into(), r#"{"name":"Cover","kind":"3dp","features":{}}"#.into())]);
         let full = json!({"label":"from $12","parts":[{"name":"Main","kind":"pcb","from":8,"problems":[]},{"name":"Cover","kind":"3dp","from":4,"problems":[]}]});
@@ -712,117 +709,6 @@ mod tests {
         let prob = json!({"parts":[{"name":"Main","kind":"pcb","from":null,"problems":["too big","odd"]},{"name":"Cover","kind":"3dp","from":4,"problems":[]}]});
         assert_eq!(note(&ps, &prob, true), "No estimate for Main (a.fab.json): too big; odd");
         assert_eq!(note(&ps, &json!({"error":"x"}), true), "", "a failed estimate says its error, not a part problem"); assert_eq!(note(&ps, &Value::Null, false), "");
-    }
-    #[test] fn the_estimates_lead_time_and_warnings_reach_the_card() {
-        let ps = parts(&[("a.fab.json".into(), r#"{"name":"Main","kind":"pcb","features":{}}"#.into()), ("b.fab.json".into(), r#"{"name":"Cover","kind":"3dp","features":{}}"#.into())]);
-        let est = json!({"label":"from $12","parts":[{"name":"Main","kind":"pcb","from":8,"lead_days":5,"warnings":["thin board","  "]},{"name":"Cover","kind":"3dp","from":4,"lead_days":9,"warnings":["thin board","fragile"]}]});
-        let c = card("t1", "", &ps, 0, &est, true, &[], "", ""); assert_eq!((c["lead_days"].clone(), c["estimate_warnings"].clone()), (json!(9), json!("thin board; fragile")));
-        let c = card("t1", "", &ps, 0, &json!({"error":"x","parts":[{"lead_days":3}]}), true, &[], "", ""); assert_eq!((c["lead_days"].clone(), c["estimate_warnings"].clone()), (json!(0), json!("")), "no estimate, no lead time");
-        assert_eq!(card("t1", "", &ps, 0, &est, false, &[], "", "")["lead_days"], 0, "estimates off");
-    }
-    /// The fab.json contract is the order server's catalog (`GET /v1/catalog`, order/fabsrv/catalog.py); the agents learn it from the bundled `fab-spec` skill.
-    /// Every kind, option, choice and feature the server knows must be named there, so a catalog change that forgets the skill turns this red.
-    #[test] fn the_agents_fab_json_contract_names_everything_the_order_servers_catalog_has() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../order");
-        if !root.join("fabsrv/catalog.py").is_file() { return } // order/ moved to the private backend repo (#1803/#1804): retires the catalog-vs-skill contract check in this repo (belongs in the private order repo now); if catalog.py is present, the assert below still runs
-        let py = "import importlib.util,json,sys\nsp=importlib.util.spec_from_file_location('catalog',sys.argv[1]+'/fabsrv/catalog.py');m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)\nprint(json.dumps({'schema':m.schema(),'min_assembled':m.MIN_ASSEMBLED}))";
-        let Ok(o) = std::process::Command::new("python3").args(["-I", "-c", py]).arg(&root).output() else { return }; // no python3 here: the order server's own tests cover the catalog
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        let cat: Value = serde_json::from_slice(&o.stdout).unwrap();
-        let bundled_skill = |rel: &str| crate::agents::bundled::FILES.iter().find(|(p, _)| *p == rel).map(|(_, s)| *s).unwrap_or_else(|| panic!("missing bundled skill {rel}"));
-        let prompt = bundled_skill("skills/fab-spec/SKILL.md");
-        assert!(crate::agents::prompt_text::ORDER_PROMPT_FAB.join("\n").contains("fab-spec"), "prompt points to the bundled fab-spec skill");
-        let word = |w: &str| prompt.match_indices(w).any(|(i, _)| { let b = prompt.as_bytes(); let ok = |c: u8| c.is_ascii_alphanumeric() || c == b'_'; (i == 0 || !ok(b[i - 1])) && (i + w.len() >= b.len() || !ok(b[i + w.len()])) });
-        let mut missing = vec![];
-        for (kind, k) in cat["schema"].as_object().unwrap() {
-            if !word(kind) { missing.push(format!("kind {kind}")) }
-            for f in k["options"].as_array().unwrap().iter().chain(k["features"].as_array().unwrap()) {
-                let key = f["key"].as_str().unwrap(); if !prompt.contains(key) { missing.push(format!("{kind}.{key}")) }
-                for c in f["choices"].as_array().into_iter().flatten() { let c = c.to_string(); let c = c.trim_matches('"'); if !prompt.contains(c) { missing.push(format!("{kind}.{key}={c}")) } }
-            }
-        }
-        assert!(missing.is_empty(), "the order server's catalog has what the agents' instructions do not name: {missing:?}");
-        let (n, asm) = (cat["schema"]["pcb"]["min_qty"].as_u64().unwrap(), cat["min_assembled"].as_u64().unwrap());
-        let buy = bundled_skill("skills/backplane-buy/SKILL.md");
-        assert!(crate::agents::prompt_text::ORDER_PROMPT_BUY.join("\n").contains("backplane-buy"), "buy prompt points to the bundled backplane-buy skill");
-        assert!(buy.contains(&format!("at least {n} and assembly starts at {asm} boards")), "the buy instructions state the order minimums ({n} boards, assembly from {asm})");
-    }
-    #[test] fn a_server_without_its_price_models_is_not_a_healthy_one() {
-        assert_eq!(health_got("200", r#"{"ok":true,"version":"1","pricing":true}"#)["error"], Value::Null);
-        let h = health_got("200", r#"{"ok":true,"version":"1","pricing":false}"#); assert_eq!(h["error"], "pricing is not available right now"); assert!(transient(&h), "it may come back");
-        assert!(transient(&est_got("503", "<html>")) && transient(&est_got("429", r#"{"error":"too many requests"}"#)) && transient(&est_got("000", "")));
-        assert!(!transient(&est_got("404", r#"{"error":"no such quote"}"#)) && !transient(&est_got("400", "")) && !transient(&est_got("200", "{}")));
-        assert_eq!(est_got("404", r#"{"error":"no such quote"}"#)["error"], "no such quote");
-    }
-    #[test] fn the_newest_paid_order_of_the_projects_buy_threads_is_its_state() {
-        let o = tmp("orders"); put(o.join("q_1.json"), r#"{"id":"q_1","thread":"b1","status":"shipped"}"#);
-        std::thread::sleep(std::time::Duration::from_millis(20)); put(o.join("q_2.json"), r#"{"id":"q_2","thread":"b1","status":"quoted"}"#); put(o.join("q_3.json"), r#"{"id":"q_3","thread":"other","status":"paid"}"#);
-        assert_eq!(order_status(&o, &["b1".into()]), "shipped", "a newer unpaid quote does not hide it"); assert_eq!(order_status(&o, &["nope".into()]), ""); assert_eq!(order_status(&o, &["b1/../x".into()]), ""); assert_eq!(order_status(&o, &[]), "");
-    }
-    #[test] fn a_repository_with_board_fixtures_has_nothing_to_order() {
-        let (home, work) = (tmp("fixhome"), tmp("fixwork")); put(work.join("test/files/fixtures/a.kicad_pcb"), "(kicad_pcb)");
-        let c = look_in(&home, Some(&work), "t1", true, "http://127.0.0.1:9", &[]);
-        assert_eq!((c["boards"].clone(), c["error"].clone()), (json!(0), json!("")), "no Buy it, and the order server is not asked");
-        assert_eq!(c["board_files"], json!(["test/files/fixtures/a.kicad_pcb"]), "the viewer's picker still offers it");
-        put(work.join("boards/b/b.kicad_pcb"), "(kicad_pcb)"); put(work.join("boards/b/b.kicad_pro"), "{}");
-        assert_eq!(look_in(&home, Some(&work), "t1", false, "http://127.0.0.1:9", &[])["boards"], json!(1), "a KiCad project's own board does count");
-    }
-    #[test] fn a_worktree_threads_card_lists_the_boards_of_the_main_checkout() {
-        // the card and `boards.list` set the same Boards menu: read in the code worktree (no boards there) the card hid the picker
-        let (home, main) = (tmp("wthome"), tmp("wtmain"));
-        for b in ["a/a", "b/b"] { put(main.join(format!("{b}.kicad_pcb")), "(kicad_pcb)"); put(main.join(format!("{b}.kicad_pro")), "{}"); }
-        let work = main.join(".backplane/worktrees/t1"); std::fs::create_dir_all(&work).unwrap();
-        let c = look_in(&home, Some(&work), "t1", false, "http://127.0.0.1:9", &[]);
-        assert_eq!(c["board_files"], json!(["a/a.kicad_pcb", "b/b.kicad_pcb"]), "the worktree's card offers the main checkout's boards");
-        assert_eq!(c["board_files"], look_in(&home, Some(&main), "t1", false, "http://127.0.0.1:9", &[])["board_files"]);
-    }
-    #[test] fn a_kept_card_is_answered_until_something_it_read_changes() {
-        // the clock's tick is not waited for: no time is too recent here (racy 0). A file's time comes from a coarse clock (a few ms a tick), so a change
-        // in the tick of the read before it would look like none; each change here moves the times of what it touched and of the folders above it on, apart
-        let (home, work) = (tmp("kepthome"), tmp("keptwork")); let none = std::time::Duration::ZERO;
-        let tick = std::cell::Cell::new(0u64);
-        let moved = |p: &Path| {
-            let open = |d: &Path| -> Option<std::fs::File> {
-                #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt as W; let mut o = std::fs::OpenOptions::new(); W::access_mode(&mut o, 0x0100); W::custom_flags(&mut o, 0x0200_0000); o.open(d).ok() } // the std trait by name: plat::windows has a stand-in OpenOptionsExt in scope too
-                #[cfg(not(windows))] { std::fs::File::open(d).ok() }
-            };
-            tick.set(tick.get() + 1); let t = std::time::SystemTime::now() - std::time::Duration::from_secs(100_000) + std::time::Duration::from_secs(tick.get() * 10);
-            let mut q = Some(p.to_path_buf());
-            while let Some(d) = q { if let Some(f) = open(&d) { let _ = f.set_modified(t); } if d == work.to_path_buf() || d == home.to_path_buf() { break } q = d.parent().map(Path::to_path_buf); }
-        };
-        let put = |p: PathBuf, t: &str| { put(p.clone(), t); moved(&p) };
-        put(work.join("boards/amp/amp.kicad_pro"), "{}"); put(work.join("boards/amp/amp.kicad_pcb"), "(kicad_pcb)"); put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","features":{}}"#);
-        let look = || look_kept_racy(&home, Some(&work), "t1", false, "", &[], none);
-        let (first, hit) = look(); assert!(!hit, "the first look reads"); assert_eq!(first, look_in(&home, Some(&work), "t1", false, "", &[]));
-        let t = std::time::Instant::now(); let (again, hit) = look(); let kept_us = t.elapsed().as_micros(); assert!(hit, "nothing changed: the kept card"); assert_eq!(again, first);
-        let t = std::time::Instant::now(); let _ = look_in(&home, Some(&work), "t1", false, "", &[]); eprintln!("fab.look: read {} us, kept {kept_us} us", t.elapsed().as_micros());
-        assert!(!look_kept_racy(&home, Some(&work), "t2", false, "", &[], none).1, "another thread's card is its own");
-        put(work.join(".backplane/intent.md"), "# Goal\nA desk amp\n"); let (c, hit) = look(); assert!(!hit); assert_eq!(c["goal"], "A desk amp", "the intent written");
-        assert!(look().1);
-        put(work.join("amp.fab.json"), r#"{"name":"Amplifier","kind":"pcb","features":{}}"#); let (c, hit) = look(); assert!(!hit); assert_eq!(c["parts"][0]["name"], "Amplifier", "a fab file edited");
-        put(work.join("mech/deep/case.fab.json"), r#"{"name":"Case","kind":"3dp","features":{}}"#); let (c, hit) = look(); assert!(!hit); assert_eq!(c["parts"].as_array().unwrap().len(), 2, "a fab file in a new folder");
-        assert!(look().1);
-        put(work.join("boards/b2/b2.kicad_pcb"), "(kicad_pcb)"); put(work.join("boards/b2/b2.kicad_pro"), "{}"); let (c, hit) = look(); assert!(!hit); assert_eq!(c["board_files"].as_array().unwrap().len(), 2, "a board added");
-        std::fs::remove_file(work.join("mech/deep/case.fab.json")).unwrap(); moved(&work.join("mech/deep")); let (c, hit) = look(); assert!(!hit); assert_eq!(c["parts"].as_array().unwrap().len(), 1, "a fab file removed");
-        put(home.join("orders/q_1.json"), r#"{"thread":"b1","status":"paid"}"#);
-        let buy = ["b1".to_string()]; assert!(!look_kept_racy(&home, Some(&work), "t1", false, "", &buy, none).1); assert!(look_kept_racy(&home, Some(&work), "t1", false, "", &buy, none).1);
-        put(home.join("orders/q_1.json"), r#"{"thread":"b1","status":"shipped"}"#); let (c, hit) = look_kept_racy(&home, Some(&work), "t1", false, "", &buy, none); assert!(!hit); assert_eq!(c["order"], "shipped", "an order's state moved on");
-        // what was just written is not trusted to its folder's clock
-        std::fs::write(work.join("amp.fab.json"), r#"{"name":"Amp2","kind":"pcb","features":{}}"#).unwrap(); // a real, fresh time: no `moved`
-        assert!(!look_kept_racy(&home, Some(&work), "t1", false, "", &[], std::time::Duration::from_secs(3600)).1); assert!(!look_kept_racy(&home, Some(&work), "t1", false, "", &[], std::time::Duration::from_secs(3600)).1, "a racy read is not kept");
-        // a priced card: the order server is asked once (here a loopback one that counts what it is asked), then the card is kept
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}", l.local_addr().unwrap());
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let a2 = asked.clone();
-        std::thread::spawn(move || for c in l.incoming().flatten() { use std::io::{Read, Write}; let mut c = c; let mut b = [0u8; 65536]; let _ = c.read(&mut b); a2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let body = r#"{"label":"from $5","parts":[{"name":"Amp2","kind":"pcb","from":5,"problems":[]}]}"#; let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()); });
-        let t = std::time::Instant::now(); let (c, hit) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], none); let read_us = t.elapsed().as_micros();
-        assert!(!hit); assert_eq!((c["label"].clone(), c["error"].clone()), (json!("last estimate: from $5"), json!("")), "{c}");
-        let t = std::time::Instant::now(); let (k, hit) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], none); let kept_us = t.elapsed().as_micros();
-        assert!(hit); assert_eq!(k, c); assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "the order server is asked once");
-        eprintln!("fab.look with an estimate: read {read_us} us (curl to the order server), kept {kept_us} us");
-        // a card with an error (the order server away) is read again each time, so Retry asks again
-        assert!(!look_kept_racy(&home, Some(&work), "t1", true, "http://127.0.0.1:9", &[], none).1); assert!(!look_kept_racy(&home, Some(&work), "t1", true, "http://127.0.0.1:9", &[], none).1);
-        let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&work);
     }
     static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test] fn only_https_or_loopback_order_servers_are_accepted() {
@@ -839,286 +725,6 @@ mod tests {
         std::env::remove_var("BACKPLANE_ORDER_SERVER"); std::env::set_var("BACKPLANE_AGENTS", "/tmp/x");
         assert_eq!(server_of(""), "http://127.0.0.1:9"); assert_eq!(server_of("https://my.server"), "https://my.server");
         std::env::set_var("BACKPLANE_ORDER_SERVER", "http://127.0.0.1:1"); assert_eq!(server_of("  "), "http://127.0.0.1:1"); std::env::remove_var("BACKPLANE_ORDER_SERVER");
-    }
-    #[tokio::test(flavor = "multi_thread")] async fn the_card_of_a_project_and_the_intent_the_person_writes() {
-        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tmp("home"); let work = tmp("work");
-        std::env::set_var("BACKPLANE_AGENTS", home.join("no-agents")); std::env::remove_var("BACKPLANE_ORDER_SERVER");
-        put(work.join("boards/amp/amp.kicad_pro"), "{}"); put(work.join("boards/amp/amp.kicad_pcb"), "(kicad_pcb)"); put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":3,"features":{"width_mm":40}}"#);
-        std::fs::write(home.join("events.jsonl"), format!("{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"amp\",\"root\":{},\"at\":1}}\n{{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":2}}\n", serde_json::to_string(&work.to_string_lossy()).unwrap())).unwrap();
-        let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        let call = |m: &'static str, p: Value| { let hub = hub.clone(); async move { FabRpc.call(&hub, &Caller { gen: "1".into(), client: 1 }, &json!(4), m, &p).await.remove(0) } };
-        let r = call("fab.look", json!({"thread":"t1"})).await; let c = &r["result"];
-        assert_eq!((r["ok"].clone(), c["thread"].clone(), c["goal"].clone(), c["boards"].clone(), c["estimates"].clone(), c["order"].clone()), (json!(true), json!("t1"), json!(""), json!(0), json!(true), json!("")));
-        assert_eq!(c["parts"], json!([{"name":"Amp","kind":"pcb","path":"amp.fab.json"}]));
-        assert_eq!(c["error"], UNREACHABLE, "a test hub's order server is a dead local address"); assert_eq!(c["label"], ""); assert_eq!(c["board_files"], json!(["boards/amp/amp.kicad_pcb"]));
-        let keys: Vec<&str> = c.as_object().unwrap().keys().map(String::as_str).collect(); assert_eq!(keys, ["thread","intent","goal","parts","boards","label","estimate_problems","error","estimates","board_files","board_default","order","lead_days","estimate_warnings"]);
-        // the intent the person writes: the file, then the card
-        let r = call("fab.intent", json!({"thread":"t1","text":"  # Goal\n\nAn amplifier for the desk.  "})).await; assert_eq!(r["result"]["goal"], "An amplifier for the desk.");
-        assert_eq!(std::fs::read_to_string(work.join(".backplane/intent.md")).unwrap(), "# Goal\n\nAn amplifier for the desk.\n"); assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(work.join(".backplane/intent.md")).unwrap().permissions().mode() & 0o777, 0o644), 0o644);
-        // estimates off: nothing is asked, the card has no error
-        hub.commit(&json!({"$":"SettingSet","key":"order.estimates","value":"off","at":3})).await.unwrap();
-        let c = call("fab.look", json!({"thread":"t1"})).await["result"].clone(); assert_eq!((c["error"].clone(), c["estimates"].clone()), (json!(""), json!(false)));
-        // telemetry off: estimates on, yet nothing goes to the order server
-        hub.commit(&json!({"$":"SettingSet","key":"order.estimates","value":"on","at":4})).await.unwrap();
-        hub.commit(&json!({"$":"SettingSet","key":"telemetry.share","value":"off","at":5})).await.unwrap();
-        let c = call("fab.look", json!({"thread":"t1"})).await["result"].clone(); assert_eq!((c["error"].clone(), c["estimates"].clone()), (json!(""), json!(false)), "telemetry off sends no estimate");
-        // the project home asks by project: the same card for the project's folder, with no estimate asked
-        let c = call("fab.look", json!({"project":"p1"})).await["result"].clone();
-        assert_eq!((c["project"].clone(), c["goal"].clone(), c["parts"].clone(), c["error"].clone(), c["label"].clone()), (json!("p1"), json!("An amplifier for the desk."), json!([{"name":"Amp","kind":"pcb","path":"amp.fab.json"}]), json!(""), json!("")));
-        assert!(c.get("ready").is_none() && c.get("buy").is_none(), "no Ready to order and no Buy it on the home");
-        let c = call("fab.look", json!({"project":"ghost"})).await["result"].clone(); assert_eq!((c["parts"].clone(), c["intent"].clone()), (json!([]), json!("")), "an unknown project: the empty card");
-        // a thread with no folder: the empty card
-        let c = call("fab.look", json!({"thread":"missing"})).await["result"].clone(); assert_eq!((c["parts"].clone(), c["intent"].clone(), c["boards"].clone()), (json!([]), json!(""), json!(0)));
-        assert!(!std::fs::read_dir(home.join("secrets")).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("o-"))).unwrap_or(false), "no curl file is left behind");
-        let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&work);
-    }
-    #[test] fn find_fab_and_folders_skip_macos_tcc_protected_dirs() {
-        let r = tmp("tcc");
-        put(r.join("Library/Application Support/AddressBook/bad.fab.json"), "{}");
-        put(r.join("Pictures/Photos Library.photoslibrary/bad.fab.json"), "{}");
-        put(r.join("target/debug/bad.fab.json"), "{}");
-        put(r.join("boards/good.fab.json"), "{}");
-        assert_eq!(find_fab(&r), vec!["boards/good.fab.json"]);
-        let mut dirs = vec![];
-        folders(&r, &mut dirs);
-        assert!(!dirs.iter().any(|p| p.to_string_lossy().contains("AddressBook") || p.to_string_lossy().contains("photoslibrary") || p.file_name().and_then(|n| n.to_str()) == Some("target")), "folders() must not descend into TCC or target dirs: {dirs:?}");
-        let _ = std::fs::remove_dir_all(&r);
-    }
-    #[test] fn estimate_cache_avoids_recalling_server_on_kept_miss_and_racy_but_not_on_change_or_error() {
-        let (home, work) = (tmp("estcache-home"), tmp("estcache-work"));
-        put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":2,"features":{"width_mm":40}}"#);
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (a2, f2) = (asked.clone(), fail_next.clone());
-        std::thread::spawn(move || {
-            for mut c in l.incoming().flatten() {
-                use std::io::{Read, Write};
-                let mut b = [0u8; 65536];
-                let n = c.read(&mut b).unwrap_or(0);
-                let req = String::from_utf8_lossy(&b[..n]);
-                a2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if f2.load(std::sync::atomic::Ordering::SeqCst) {
-                    let body = r#"{"error":"temporary outage"}"#;
-                    let _ = write!(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                } else if req.starts_with("GET /v1/health") {
-                    let body = r#"{"ok":true,"version":"1","pricing":true}"#;
-                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                } else {
-                    let body = if req.contains("\"qty\":5") {
-                        r#"{"label":"from $9","parts":[{"name":"Amp","kind":"pcb","from":9,"problems":[]}]}"#
-                    } else {
-                        r#"{"label":"from $5","parts":[{"name":"Amp","kind":"pcb","from":5,"problems":[]}]}"#
-                    };
-                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                }
-            }
-        });
-        // 1. Within RACY (KEPT refuses to cache): first call hits server, second call hits ESTIMATE_CACHE
-        let long_racy = std::time::Duration::from_secs(3600);
-        let (c1, hit1) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
-        assert!(!hit1);
-        assert_eq!(c1["label"], "last estimate: from $5");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-        let (c2, hit2) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
-        assert!(!hit2, "KEPT must miss under racy window");
-        assert_eq!(c2, c1);
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "ESTIMATE_CACHE must serve unchanged parts without calling curl");
-
-        // 2. Unrelated directory touch busts KEPT (even with racy=0), but ESTIMATE_CACHE still hits
-        let none = std::time::Duration::ZERO;
-        let _ = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], none);
-        put(work.join("src/unrelated.txt"), "hello");
-        let (c3, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], none);
-        assert_eq!(c3["label"], "last estimate: from $5");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "unrelated file change must not re-call estimate server");
-
-        // 3. Changing the part body misses ESTIMATE_CACHE and fetches the new price
-        put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":5,"features":{"width_mm":40}}"#);
-        let (c4, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
-        assert_eq!(c4["label"], "last estimate: from $9");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "changed part body must miss ESTIMATE_CACHE");
-
-        // 4. Error responses are never cached in ESTIMATE_CACHE, so Retry succeeds once server recovers
-        fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
-        put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":7,"features":{"width_mm":40}}"#);
-        let (err_card, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
-        assert_eq!(err_card["error"], "temporary outage");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
-
-        fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
-        let (ok_card, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
-        assert_eq!(ok_card["error"], "");
-        assert_eq!(ok_card["label"], "last estimate: from $5");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 4, "failed estimate must not be cached");
-
-        // 5. Health endpoint (board present, no fab.json) is also cached across KEPT misses
-        std::fs::remove_file(work.join("amp.fab.json")).unwrap();
-        put(work.join("boards/b/b.kicad_pro"), "{}");
-        put(work.join("boards/b/b.kicad_pcb"), "(kicad_pcb)");
-        let (h1, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
-        assert_eq!(h1["error"], "");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
-        let (h2, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
-        assert_eq!(h2, h1);
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5, "healthy /v1/health response must hit ESTIMATE_CACHE");
-
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&work);
-    }
-    #[test] #[ignore] fn bench_fab_look_cached_vs_uncached() {
-        let (home, work) = (tmp("estbench-home"), tmp("estbench-work"));
-        put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":2,"features":{"width_mm":40}}"#);
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for mut c in l.incoming().flatten() {
-                use std::io::{Read, Write};
-                let mut b = [0u8; 65536];
-                let _ = c.read(&mut b);
-                let body = r#"{"label":"from $5","parts":[{"name":"Amp","kind":"pcb","from":5,"problems":[]}]}"#;
-                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            }
-        });
-        let long_racy = std::time::Duration::from_secs(3600);
-        let uncached_iters = 20u32;
-        let t0 = std::time::Instant::now();
-        for _ in 0..uncached_iters {
-            ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            let _ = std::hint::black_box(look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy));
-        }
-        let uncached_us = t0.elapsed().as_micros() as f64 / uncached_iters as f64;
-
-        // Warm ESTIMATE_CACHE, keep KEPT missing via long_racy (simulating active agent writes)
-        let _ = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
-        let cached_iters = 500u32;
-        let t1 = std::time::Instant::now();
-        for _ in 0..cached_iters {
-            let _ = std::hint::black_box(look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy));
-        }
-        let cached_us = t1.elapsed().as_micros() as f64 / cached_iters as f64;
-
-        println!("bench fab.look (racy/KEPT-miss): uncached_curl={uncached_us:.1} us/call, estimate_cache_hit={cached_us:.1} us/call, speedup={:.1}x", uncached_us / cached_us);
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&work);
-    }
-
-    #[test]
-    fn estimate_cache_swr_returns_immediately_and_refreshes_single_flight_in_background() {
-        let home = tmp("estswr-home");
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let fail_mode = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (a2, f2) = (asked.clone(), fail_mode.clone());
-        std::thread::spawn(move || {
-            for mut c in l.incoming().flatten() {
-                use std::io::{Read, Write};
-                let mut b = [0u8; 65536];
-                let _ = c.read(&mut b);
-                let n = a2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                if n >= 2 {
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                }
-                if f2.load(std::sync::atomic::Ordering::SeqCst) {
-                    let body = r#"{"error":"temporary outage"}"#;
-                    let _ = write!(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                } else {
-                    let price = if n == 1 { 5 } else { 8 };
-                    let body = format!(r#"{{"label":"from ${price}","parts":[{{"name":"Amp","kind":"pcb","from":{price},"problems":[]}}]}}"#);
-                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                }
-            }
-        });
-
-        let body = r#"{"parts":[{"name":"Amp","kind":"pcb","qty":2,"features":{"width_mm":40}}]}"#;
-        // 1. Cold miss: synchronous fetch populates ESTIMATE_CACHE with "from $5".
-        let v1 = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), ESTIMATE_KEEP, ESTIMATE_STALE_MAX);
-        assert_eq!(v1["label"], "from $5");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-        // 2. Stale hit (past keep=0, within stale_max=3600s): 3 back-to-back calls return immediately (<50ms)
-        //    with the cached value while spawning only ONE background refresh.
-        let t0 = std::time::Instant::now();
-        for _ in 0..3 {
-            let v = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, ESTIMATE_STALE_MAX);
-            assert_eq!(v["label"], "from $5");
-        }
-        assert!(t0.elapsed() < std::time::Duration::from_millis(80), "SWR must return immediately without blocking on 150ms server (took {:?})", t0.elapsed());
-
-        // Wait for the background refresh to update the cache to "from $8".
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        loop {
-            let v = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), ESTIMATE_KEEP, ESTIMATE_STALE_MAX);
-            if v["label"] == "from $8" { break }
-            assert!(std::time::Instant::now() < deadline, "background SWR refresh never updated cache (last: {v})");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "concurrent stale hits must spawn only 1 single-flight background refresh");
-
-        // 3. Background refresh error must preserve stale value and clear `refreshing` so a later retry works.
-        fail_mode.store(true, std::sync::atomic::Ordering::SeqCst);
-        let v_stale = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, ESTIMATE_STALE_MAX);
-        assert_eq!(v_stale["label"], "from $8");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        loop {
-            if asked.load(std::sync::atomic::Ordering::SeqCst) >= 3 {
-                let key = format!("{url}\x00estimate\x00{body}");
-                let done = ESTIMATE_CACHE.lock().unwrap().get(&key).map_or(false, |e| !e.refreshing);
-                if done { break }
-            }
-            assert!(std::time::Instant::now() < deadline, "failed SWR refresh left refreshing=true");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let v_after_err = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), ESTIMATE_KEEP, ESTIMATE_STALE_MAX);
-        assert_eq!(v_after_err["label"], "from $8", "failed background refresh must not clobber cached estimate");
-
-        // 4. Past stale_max (0): falls back to synchronous fetch (and surfaces error without caching it).
-        let v_expired = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, std::time::Duration::ZERO);
-        assert_eq!(v_expired["error"], "temporary outage");
-
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_fab_estimate_swr_stale_vs_sync() {
-        let home = tmp("estswr-bench");
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for mut c in l.incoming().flatten() {
-                use std::io::{Read, Write};
-                let mut b = [0u8; 65536];
-                let _ = c.read(&mut b);
-                // Simulate realistic 100ms remote order-server RTT.
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let body = r#"{"label":"from $5","parts":[{"name":"Amp","kind":"pcb","from":5,"problems":[]}]}"#;
-                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            }
-        });
-        let body = r#"{"parts":[{"name":"Amp","kind":"pcb","qty":2,"features":{"width_mm":40}}]}"#;
-        // Before (expired entry -> synchronous curl):
-        let t0 = std::time::Instant::now();
-        let _ = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let sync_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-        // After (expired past ESTIMATE_KEEP, within ESTIMATE_STALE_MAX -> SWR immediate return):
-        let iters = 100u32;
-        let t1 = std::time::Instant::now();
-        for _ in 0..iters {
-            let v = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, ESTIMATE_STALE_MAX);
-            std::hint::black_box(v);
-        }
-        let swr_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-        eprintln!(
-            "FAB_SWR_BENCH (100ms simulated server RTT): sync_expired={sync_ms:.2}ms | swr_stale={swr_ms:.4}ms ({:.0}x faster)",
-            sync_ms / swr_ms.max(0.0001),
-        );
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

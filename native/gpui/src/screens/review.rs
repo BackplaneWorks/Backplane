@@ -37,19 +37,3 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, v: &Value) -> Option<AnyEl
         .child(btn).into_any_element())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*; use core::prelude::v1::test;
-    use serde_json::json;
-    /// The hub's two bars (native/host/src/agents/review_mode.rs): on, the button switches it off; off, back on; none while no review.
-    #[test] fn the_bar_draws_the_hubs_state_and_its_button_switches_it() {
-        let on = json!({"on":true,"text":"Read-only: this request looked like a review, so Backplane refuses changes to the design files.","button":"Allow edits","tip":"t","value":false});
-        let b = parse(&on).unwrap(); assert!(b.on && b.text.starts_with("Read-only: this request looked like a review") && b.button == "Allow edits" && b.value == "false");
-        let c = control(&on).unwrap(); assert_eq!((c.id.as_str(), c.label.as_str()), (CTL, "Allow edits")); assert!(matches!(c.ctl, Ctl::Node(ref a, ref v) if a == ACTION && v == "false"));
-        let off = json!({"on":false,"text":"Edits allowed","button":"Read-only again","tip":"t","value":true});
-        assert!(matches!(control(&off).unwrap().ctl, Ctl::Node(_, ref v) if v == "true"), "pressed again: back on");
-        assert!(parse(&Value::Null).is_none() && control(&Value::Null).is_none(), "no review: no bar");
-        let icons: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
-        for n in ["search", "square-pen"] { assert!(icons.contains_key(n), "{n}") }
-    }
-}

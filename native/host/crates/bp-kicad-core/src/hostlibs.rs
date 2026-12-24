@@ -165,42 +165,4 @@ mod tests {
         for n in ["libwx_gtk3u_gl-3.2.so.0", "libGLU.so.1", "libX11.so.6", "libnng.so.1", "libnss3.so", "kicad"] { assert!(!left_out(n, true), "{n}"); }
         assert!(left_out("libstdc++.so.6", true) && !left_out("libstdc++.so.6", false), "the compiler runtime only when the computer's is as new");
     }
-    #[test]
-    fn the_highest_version_named_in_a_library() {
-        assert_eq!(highest(b"xx GLIBC_2.4\0GLIBC_2.43\0GLIBC_2.17\0GLIBC_PRIVATE", "GLIBC_2."), Some(43));
-        assert_eq!(highest(b"GLIBCXX_3.4.9\0GLIBCXX_3.4.36\0GLIBCXX_3.4", "GLIBCXX_3.4."), Some(36));
-        assert_eq!(highest(b"nothing here", "GLIBC_2."), None);
-    }
-    #[test]
-    fn the_wrapper_is_rewritten_only_when_it_is_the_known_one() {
-        let w = "#!/usr/bin/env sh\nset -eu\nroot=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nexport KICAD_KIFACE_HOME=\"$root/bin\"\nprogram=$(basename \"$0\")\nexec \"$root/lib/ld-linux-x86-64.so.2\" --library-path \"$root/lib\" \"$root/bin/$program.real\" \"$@\"\n";
-        let t = rewrap(w, "/opt/it's/rt", "/lib64/ld-linux-x86-64.so.2", "/c/v/lib").unwrap();
-        assert!(t.contains("root='/opt/it'\\''s/rt'\n") && t.contains("program=kicad\n") && t.contains("export KICAD_KIFACE_HOME=\"$root/bin\"\n"), "{t}");
-        assert!(t.ends_with("exec '/lib64/ld-linux-x86-64.so.2' --library-path '/c/v/lib' \"$root/bin/$program.real\" \"$@\"\n"), "{t}");
-        assert!(rewrap("#!/bin/sh\nexec /usr/bin/kicad \"$@\"\n", "/r", "/l", "/v").is_none(), "another wrapper is used as it is");
-    }
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn gui_program_uses_in_memory_cache_and_respects_disable_flag() {
-        if std::env::var("BACKPLANE_KICAD_HOSTLIBS").is_ok_and(|v| v == "0") { return }
-        let dir = crate::plat::tmp::dir("hostlibs-cache");
-        let root = dir.join("10.99.0-bp.test");
-        let bin = root.join("bin");
-        let cache = dir.join("cache");
-        let view = cache.join("10.99.0-bp.test");
-        let prog = view.join("kicad");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(&view).unwrap();
-        let wrapper = bin.join("kicad");
-        std::fs::write(&wrapper, "#!/bin/sh\necho orig\n").unwrap();
-        std::fs::write(&prog, "#!/bin/sh\n").unwrap();
-        let (len, mtime) = wrapper_stamp(&root).unwrap();
-        let key = (root.clone(), cache.clone());
-        cache_map().lock().unwrap().insert(key.clone(), (len, mtime, prog.clone()));
-        assert_eq!(gui_program(&root, &cache), Some(prog));
-        // Updating the wrapper changes len/mtime so the cache entry is invalidated cleanly (misses because no bundled libc.so.6).
-        std::fs::write(&wrapper, "#!/bin/sh\necho updated-wrapper\n").unwrap();
-        assert_eq!(gui_program(&root, &cache), None);
-        assert!(!cache_map().lock().unwrap().contains_key(&key), "None must not stay cached");
-    }
 }

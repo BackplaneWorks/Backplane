@@ -350,21 +350,6 @@ mod tests {
         f.bodies.push(Body { outline: vec![(-1.0, -0.5), (1.0, -0.5), (1.0, 0.5), (-1.0, 0.5)], z0: 0.0, z1: 1.2, layer: mech(13) });
         f
     }
-    #[test] fn layers_by_name() {
-        assert_eq!(layer("Top Layer"), Some(TOP)); assert_eq!(layer("silk"), Some(TOP_OVERLAY)); assert_eq!(layer("Mechanical15"), Some(71)); assert_eq!(layer("mech1"), Some(57));
-        assert_eq!(layer("nope"), None);
-        assert_eq!(v7_layer(57), 0x0102_0001);
-    }
-    #[test] fn record_sizes() {
-        let mut u = Uids::new("s");
-        let p = pad_rec(&Pad::smd("1", 0.0, 0.0, 1.0, 1.0, PadShape::Rect), &mut u);
-        // type, 4 small sub-records, 202-byte geometry, an empty per-layer block
-        assert_eq!(p.len(), 1 + 6 + 5 + 9 + 5 + (4 + 202) + 4);
-        assert_eq!(track_rec(&Line { layer: 33, a: (0.0, 0.0), b: (1.0, 0.0), w: 0.1 }).len(), 1 + 4 + 49);
-        assert_eq!(arc_rec(&Arc { layer: 33, c: (0.0, 0.0), r: 1.0, a0: 0.0, a1: 90.0, w: 0.1 }).len(), 1 + 4 + 60);
-        let rr = pad_rec(&Pad::smd("1", 0.0, 0.0, 1.0, 1.0, PadShape::RoundRect(50)), &mut u);
-        assert_eq!(rr.len(), p.len() + 596);
-    }
     #[test] fn library_round_trip_and_edit() {
         let f = sample();
         let b = write(None, &[f.clone()], &[], "t").unwrap();

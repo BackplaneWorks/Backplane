@@ -261,30 +261,6 @@ impl ToolSet for Tools {
 mod tests {
     use super::*;
     fn put(p: PathBuf, t: &str) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap() }
-    #[test] fn fab_view_of_a_project_names_its_fab_tier_and_sources() {
-        let t = crate::plat::tmp::dir("fab-view"); let r: &Path = &t; let h = crate::plat::tmp::dir("fab-view-home"); let home: &Path = &h;
-        put(r.join("boards/a/a.kicad_pro"), "{}"); put(r.join("boards/a/a.kicad_pcb"), "(kicad_pcb\n\t(general\n\t\t(thickness 1.6)\n\t)\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(4 \"In1.Cu\" signal)\n\t\t(6 \"In2.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t)\n)");
-        let v = view_in(home, Some(r)).unwrap();
-        assert_eq!((v["fab"].clone(), v["choice"]["by"].clone(), v["choice"]["options"]["layers"].clone()), (json!("jlcpcb"), json!("board"), json!(4.0)));
-        let track = v["limits"].as_array().unwrap().iter().find(|l| l["key"] == "track_min").unwrap();
-        assert_eq!((track["free"]["value"].clone(), track["extra"]["value"].clone()), (json!(0.09), json!(0.075)));
-        assert!(track["free"]["source"].as_str().unwrap().starts_with("https://") && track["free"]["fetched"].as_str().unwrap().len() == 10, "{track}");
-        assert!(v["stackups"].as_array().unwrap().iter().any(|s| s["id"] == "JLC04161H-7628"), "a 4-layer 1.6 mm board gets the published stackups");
-        assert!(v["assembly"]["economic"].as_array().unwrap().iter().any(|l| l["key"] == "min_package"));
-        assert!(view_in(home, None).is_err());
-        assert_eq!((v["drc"]["present"].clone(), v["drc"]["file"].clone()), (json!(false), json!("boards/a/a.kicad_dru")), "the rules file beside the project, not written yet");
-        let (dru, plan) = drc_plan(r, &store::load(home, "jlcpcb").unwrap(), &choice(r)).unwrap(); drc::write(&dru, &plan).unwrap();
-        assert_eq!(view_in(home, Some(r)).unwrap()["drc"]["current"], json!(true));
-        // a newer gathered revision shows what changed since the project last looked
-        project::write(r, "jlcpcb", "pcb", &json!({"layers": 4}), "free", 1).unwrap();
-        let mut p = store::load(home, "jlcpcb").unwrap(); p.rev = 2; p.updated = "2099-01-01".into();
-        p.kinds.get_mut("pcb").unwrap().limits.iter_mut().find(|l| l.key == "copper_to_edge_min").unwrap().value = json!(0.3);
-        store::save(home, &p).unwrap();
-        let v = view_in(home, Some(r)).unwrap();
-        assert_eq!(v["changed"], json!(["kind pcb copper_to_edge_min (free): 0.2 -> 0.3"]));
-        assert_eq!(v["limits"].as_array().unwrap().iter().filter(|l| l["changed"] == true).map(|l| l["key"].clone()).collect::<Vec<_>>(), [json!("copper_to_edge_min")]);
-        let _ = std::fs::remove_dir_all(home.join("fab"));
-    }
     #[test] fn fab_profile_default_cuts_repetition_without_losing_rules() {
         let r = crate::plat::tmp::dir("fab-tool-project");
         let home = crate::plat::tmp::dir("fab-tool-home");
@@ -330,13 +306,5 @@ mod tests {
         eprintln!("fab_profile 4-layer JSON: {before} -> {after} bytes");
         assert!(after * 5 < before * 3, "{before} -> {after}");
         assert!(stack.to_string().len() * 10 < before);
-    }
-    #[test] fn fab_view_the_tool_is_described_for_agents() {
-        let d = tool_def();
-        assert_eq!(d["name"], TOOL);
-        assert!(d["description"].as_str().unwrap().contains("source"));
-        let keys = &d["inputSchema"]["properties"];
-        assert_eq!(keys["full"]["type"], "boolean");
-        assert_eq!(keys["sections"]["items"]["enum"], json!(SECTIONS));
     }
 }

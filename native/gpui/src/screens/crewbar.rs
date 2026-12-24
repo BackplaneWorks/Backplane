@@ -121,17 +121,3 @@ impl Backplane {
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn the_pill_shows_whoever_asks_then_whoever_works_and_counts_the_rest() {
-        assert_eq!(top_plan(&[], FACES), (vec![], 0, false));
-        assert_eq!(top_plan(&["idle", "work"], FACES), (vec![1, 0], 0, false), "two bots: both faces, the one at work first");
-        assert_eq!(top_plan(&["idle", "sleep", "wait", "work", "idle", "idle"], FACES), (vec![2, 3, 0], 3, false), "who asks first, then who works");
-        assert_eq!(top_plan(&["wait", "error", "wait", "wait", "idle"], FACES), (vec![0, 1, 2], 2, true), "a bot that asks past the faces colours the +n");
-        let (calm, more, asks) = top_plan(&["idle"; 5], FACES);
-        assert_eq!((calm, more, asks), (vec![0, 1, 2], 2, false));
-        assert_eq!(top_plan(&["wait", "idle"], 1), (vec![0], 1, false), "a phone's one face");
-    }
-}

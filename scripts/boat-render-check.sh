@@ -1,5 +1,5 @@
 #!/bin/sh
-# Why did the e2e render job show a black screen? Same setup as test/e2e/lib/capture.mjs (Xvfb :62, the e2e i3 conf, process env + lavapipe),
+# Why did the e2e render job show a black screen? The setup that job used (Xvfb :62, the e2e i3 conf, process env + lavapipe),
 # variants: A plain, B HOME=a missing dir (the harness sets HOME to the hub's fakehome), C against the Rust hub without its policy helper (canned presenter).
 # Needs test/hubbin/{gpui,assets,backplane-hub} (untracked). Output build/gpui-render/ (stderr, screenshot, RSS per variant).
 set -u

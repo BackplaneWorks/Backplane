@@ -139,7 +139,7 @@ def home_snapshot():
     except (ParseError, subprocess.TimeoutExpired): return None
 
 def hub_menu(t):
-    return find(t, '^(Add a hub|Terminals)$')
+    return find(t, '^(Add a hub\u2026?|Terminals)$')
 
 def home_toolbar(t):
     # The picker has its own scroller. The toolbar can still be visible behind it.

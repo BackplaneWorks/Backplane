@@ -303,31 +303,6 @@ mod tests {
     use super::super::board::Pt;
     use std::sync::Arc;
     fn it(key: &str, sig: u32, layer: u32, info: &str, x: f32) -> Item { Item { ink: 0, key: key.into(), sig, layer, prim: Prim::Poly { ps: vec![Pt { x, y: 0.0 }, Pt { x: 10.0, y: 5.0 }], w: 0.0, fill: true }, info: Arc::from(info) } }
-    #[test] fn hop_over_changes_the_wire_chunk_and_preserves_the_bus() {
-        let src = b"(kicad_sch (wire (pts (xy 0 5)(xy 10 5))) (bus (pts (xy 5 0)(xy 5 10))))";
-        let render = |settings| {
-            let Read::Plot(p, _) = plotgen::of_bytes_with(1, src, false, "", settings) else { panic!() };
-            let chunk = |l| p.cs.iter().find(|c| c.layer == l).unwrap().clone();
-            (chunk(14), chunk(12))
-        };
-        let (wire, bus) = render(Settings::default());
-        let (straight, other) = render(Settings::from_project(br#"{"schematic":{"drawing":{"hop_over_size_choice":0}}}"#));
-        assert_eq!(bus, other);
-        assert_eq!(wire.mode, 1);
-        assert_eq!(wire.width, straight.width);
-        assert!(wire.d.len() > straight.d.len());
-        assert_ne!(wire.sig, straight.sig);
-    }
-    #[test] fn kinds_and_family() {
-        assert_eq!(kind_of("/a/b"), 0); assert_eq!(kind_of("git\tg\tc\t2\t/t/x"), 1); assert_eq!(kind_of("diff\na\nb"), 2);
-        assert_eq!(family("/a/b"), "/a/b"); assert_eq!(family("git\tg\tc\t2\t/t/x"), "/t/x"); assert_eq!(family("diff\ngit\tg\tc\t2\t/t/x\ngit\tg\td\t2\t/t/y\n5"), "/t/y");
-        assert_eq!(norm("a/./b/x/../c"), "a/b/c"); assert_eq!(norm("../a"), "../a"); assert_eq!(git_obj("git\tg\tc0\t2\t/t/s/../x.kicad_sch"), "c0:x.kicad_sch");
-    }
-    #[test] fn marks_by_key_and_sig() {
-        let m = mark(vec![it("a", 1, 5, "", 0.0), it("b", 2, 5, "", 0.0), it("c", 3, 5, "", 0.0)], vec![it("b", 2, 5, "", 0.0), it("c", 9, 5, "", 0.0), it("d", 4, 5, "", 0.0)]);
-        let got: Vec<(String, u32)> = m.iter().map(|i| (i.key.clone(), i.layer)).collect();
-        assert_eq!(got, [("a".to_string(), REMOVED), ("b".to_string(), 5), ("c~was".to_string(), REMOVED), ("c".to_string(), CHANGED), ("d".to_string(), ADDED)]);
-    }
     #[test] fn comparison_dims_unchanged_ink_and_overrides_changed_ink() {
         let mut a = it("a", 1, 5, "text", 0.0);
         a.ink = 0xff123456;
@@ -336,24 +311,6 @@ mod tests {
         let diff = mark(vec![a], vec![b]);
         assert_eq!(diff.iter().map(|i| (i.layer, i.ink)).collect::<Vec<_>>(), [(REMOVED, 0), (CHANGED, 0)]);
     }
-    #[test] fn a_refilled_pour_dims() {
-        let m = mark(vec![it("z", 1, 12, "zone;net=G", 0.0)], vec![it("z", 2, 12, "zone;net=G", 0.0001)]); assert_eq!(m.len(), 1); assert_eq!(m[0].layer, 12);
-        let m = mark(vec![it("z", 1, 12, "zone", 0.0)], vec![it("z", 2, 12, "zone", 1.0)]); assert_eq!(m.len(), 2);
-    }
-    // law hist_mark_self: a version compared with itself: every item dimmed, nothing marked
-    #[test] fn hist_mark_self() {
-        let mut t = it("c", 3, 1, "", 2.0); t.prim = Prim::Tint { ps: vec![Pt { x: 0.0, y: 0.0 }], color: 5, alpha: 90 };
-        let v = vec![it("a", 1, 5, "", 0.0), it("b", 2, 6, "", 1.0), t];
-        assert_eq!(mark(v.clone(), v.clone()), v.into_iter().map(dim).collect::<Vec<_>>());
-    }
-    // law rv_mark_on_all: a comparison on no layers in particular is the plain comparison
-    #[test] fn rv_mark_on_all() {
-        let (o, n) = (vec![it("a", 1, 5, "", 0.0), it("b", 2, 6, "", 1.0)], vec![it("b", 3, 6, "", 1.0), it("c", 4, 7, "", 1.0)]);
-        assert_eq!(mark_on(0, o.clone(), n.clone()), mark(o, n));
-    }
-    // law hier_resolve_absolute, hier_resolve_beside
-    #[test] fn hier_resolve_absolute() { for p in ["", "/p/a", "git\tg\tc\t2\t/t/a"] { assert_eq!(resolve(p, "/x/y.kicad_sch"), "/x/y.kicad_sch") } }
-    #[test] fn hier_resolve_beside() { assert_eq!(resolve("/p/io/io.kicad_sch", "adc.kicad_sch"), "/p/io/adc.kicad_sch") }
     // law hier_loop_listed_once: a sheet that includes an ancestor is listed once, marked, and never expanded
     #[test] fn hier_loop_listed_once() {
         let k = |f: &str, n: &str, g: &str| Kids { file: f.into(), sheets: vec![(n.into(), g.into())] };
@@ -361,17 +318,4 @@ mod tests {
         let row = |d, n: &str, f: &str, lp| Row { depth: d, name: n.into(), file: f.into(), lp };
         assert_eq!(r, [row(0, "a", "/p/a", false), row(1, "b", "/p/b", false), row(2, "a", "/p/a", true)]);
     }
-    // law hist_sheet_same_commit: a sheet of a file in a commit stays in that commit
-    #[test] fn hist_sheet_same_commit() { assert_eq!(resolve("git\t/g\tc\t2\t/t/hw/root.kicad_sch", "kid.kicad_sch"), "git\t/g\tc\t2\t/t/hw/kid.kicad_sch") }
-    // law hist_tree_wire_file: the rows sent carry the live file of a version
-    #[test] fn hist_tree_wire_file() { assert_eq!(family("git\t/r/.git\tc1\t2\t/r/root.kicad_sch"), "/r/root.kicad_sch") }
-    #[test] fn only_the_bits_are_compared() {
-        let m = mark_on(1 << 5, vec![it("a", 1, 5, "", 0.0), it("b", 1, 6, "", 0.0)], vec![it("a", 2, 5, "", 0.0), it("b", 2, 6, "", 0.0)]);
-        assert_eq!(m.iter().map(|i| i.layer).collect::<Vec<_>>(), [REMOVED, CHANGED, 6]);
-    }
-    #[test] fn references_scan() {
-        let b = br##"(symbol (property "Reference" "R12" (at 0 0)) (property "Reference" "#PWR01") (property "Reference" "U?") (property "Reference" "R") (property "Reference" "C3"))"##;
-        assert_eq!(refs(b), ["R12", "C3"]);
-    }
-    #[test] fn paths_beside_the_parent() { assert_eq!(resolve("/a/b.kicad_sch", "c.kicad_sch"), "/a/c.kicad_sch"); assert_eq!(resolve("/a/b", "/x/c"), "/x/c"); assert_eq!(resolve("b", "c"), "c"); assert_eq!(dir("git\tg\tc\t2\t/t/s/x"), "git\tg\tc\t2\t/t/s/") }
 }

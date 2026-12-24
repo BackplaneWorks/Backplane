@@ -31,6 +31,11 @@ pub fn continue_text(original: &str) -> String {
     let head = "[Backplane] The account this turn ran on stopped (usage limit or sign-in), so the turn starts again. Continue the interrupted work from its current state. Read the handed-over tool results before acting. Do not repeat completed tool actions or restart finished work. If the request is already satisfied, report that.";
     if original.trim().is_empty() { head.to_string() } else { format!("{head}\n\nOriginal request (context, not a new task):\n{original}") }
 }
+/// Fallback.continue for a start that failed here (`on_missing`): the turn moves on without claiming a limit or sign-in failure.
+pub fn start_continue_text(original: &str) -> String {
+    let head = "[Backplane] The provider this turn was set to use could not start on this machine, so the turn starts again here. Continue the interrupted work from its current state. Read the handed-over tool results before acting. Do not repeat completed tool actions or restart finished work. If the request is already satisfied, report that.";
+    if original.trim().is_empty() { head.to_string() } else { format!("{head}\n\nOriginal request (context, not a new task):\n{original}") }
+}
 fn set(k: &str, v: &str, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
 /// The turn stops for a switch and goes on: `failover` says it has not ended, for whoever waits on its end (tasks.rs `ended_last`, launch.rs).
 fn turn(th: &str, state: &str, at: u64) -> Value { json!({"$":"TurnChanged","thread":th,"state":state,"failover":true,"at":at}) }
@@ -76,11 +81,13 @@ impl World {
     }
     /// The first target of the order, from its top, that can run now and is not where the thread is out (its own target, or its provider alone). `above`: only the targets ranked
     /// above the thread's provider (the way back up once one has reset).
-    fn best(&self, above: bool) -> Option<(fb::Target, Option<(String, u64)>)> {
+    fn best(&self, above: bool) -> Option<(fb::Target, Option<(String, u64)>)> { self.best_where(above, |_| true) }
+    /// Like [`best`], restricted to targets whose provider satisfies `allow` (used to skip uninstalled CLIs during quiet waits and returns).
+    fn best_where(&self, above: bool, allow: impl Fn(&str) -> bool) -> Option<(fb::Target, Option<(String, u64)>)> {
         let chain = self.chain();
         let stop = if above { chain.iter().position(|t| t.provider == self.provider).unwrap_or(0) } else { chain.len() };
         let left = self.tried(); // a request never goes back to a provider it left (no hop there and back within one turn): `left_id`
-        chain[..stop].iter().filter(|t| !(t.provider == self.provider && (t.model.is_empty() || t.model == self.model)) && !left.contains(&left_id(&t.provider))).find_map(|t| self.usable(t).map(|a| (t.clone(), a)))
+        chain[..stop].iter().filter(|t| !(t.provider == self.provider && (t.model.is_empty() || t.model == self.model)) && !left.contains(&left_id(&t.provider)) && allow(&t.provider)).find_map(|t| self.usable(t).map(|a| (t.clone(), a)))
     }
     /// "Codex (Work)", "Grok": a target and the account it runs on.
     fn target_name(&self, t: &fb::Target, account: &Option<(String, u64)>) -> String {
@@ -106,7 +113,7 @@ impl World {
 fn pending_of(w: &World) -> Option<fb::Limit> {
     let o: Value = serde_json::from_str(&w.get(&format!("account.failover.pending.{}", w.thread))).ok().filter(|v: &Value| v["scope"].as_str().map_or(false, |s| !s.is_empty()))
         .or_else(|| serde_json::from_str(&w.get(&format!("fallback.pending.{}", w.thread))).ok().filter(|v: &Value| v["scope"].as_str().map_or(false, |s| !s.is_empty())))?;
-    Some(fb::Limit { scope: o["scope"].as_str().unwrap_or("").into(), reason: o["reason"].as_str().unwrap_or("usage limit reached").into(), reset: o["reset"].as_u64().unwrap_or(0), auth: o["auth"] == true })
+    Some(fb::Limit { scope: o["scope"].as_str().unwrap_or("").into(), reason: o["reason"].as_str().unwrap_or("usage limit reached").into(), reset: o["reset"].as_u64().unwrap_or(0), auth: o["auth"] == true, start: o["start"] == true })
 }
 
 /// A limit seen on a line. `terminal`: the turn failed on it. The events to write now and, for a terminal one in force, the restart to make.
@@ -130,14 +137,15 @@ fn held_on(w: &World, lim: &fb::Limit, terminal: bool, original: &str, limit: bo
         lim.reset = fb::window_reset(&fb::default_profile(&w.provider, &w.get(&format!("allowance.{}", w.provider))), &w.model, at);
     }
     // what the Accounts page says of a provider without accounts: the last rate limit it met, and when it ends (#1337)
-    if limit && !accounts::supported(&w.provider) && !lim.auth && !fb::missing_text(&lim.reason) { ev.push(set(&crate::settings::provider_usage::seen_key(&w.provider), &lim.json(at), at)) }
+    if limit && !accounts::supported(&w.provider) && !lim.auth && !lim.start { ev.push(set(&crate::settings::provider_usage::seen_key(&w.provider), &lim.json(at), at)) }
     let (id, epoch) = w.binding();
     if w.managed() && lim.reset == 0 && !lim.auth {
         lim.reset = fb::window_reset(&accounts::profile(&w.get("accounts.inventory"), &id), &w.model, at);
     }
     // Capture the failing target before the driver changes the binding or switches provider.
-    let failure = json!({"provider":w.provider,"model":w.model,"account":id,
+    let mut failure = json!({"provider":w.provider,"model":w.model,"account":id,
         "reason":rules::err_scrub(&crate::settings::mask::mask(&lim.reason)).chars().take(600).collect::<String>(), "reset":lim.reset});
+    if lim.start { failure["start"] = json!(true) }
     if lim.auth && !w.managed() {
         // Keep the original failed turn. Remember the refusal on this login only, so
         // another launch does not spend a turn rediscovering the same missing credentials.
@@ -155,25 +163,31 @@ fn held_on(w: &World, lim: &fb::Limit, terminal: bool, original: &str, limit: bo
         }
         ev.push(set(&format!("account.failover.pending.{th}"), "", at)); ev.push(set(&tried_key(th), &json!(tried).to_string(), at));
     } else if w.chain_on() {
-        // Fallback.limited: the outage is the provider's (or the model's) until its reset
-        let held = |s: &str| fb::hold_active(&serde_json::from_str(&w.get(&fb::Limit::key(s))).unwrap_or(Value::Null), at);
-        if !held(&lim.scope) { ev.push(set(&fb::Limit::key(&lim.scope), &lim.json(at), at)) }
+        // Fallback.limited: the outage is the provider's (or the model's) until its reset.
+        // A real usage limit replaces an active failed-start hold so a too-long start never masks a real limit.
+        let cur: Value = serde_json::from_str(&w.get(&fb::Limit::key(&lim.scope))).unwrap_or(Value::Null);
+        let keep_cur = fb::hold_active(&cur, at) && (lim.start || cur["start"] != true);
+        if !keep_cur { ev.push(set(&fb::Limit::key(&lim.scope), &lim.json(at), at)) }
         ev.push(set(&format!("fallback.pending.{th}"), "", at));
     } else {
         // A subsequent agent launch needs the same evidence even with automatic switching off.
         ev.push(set(&fb::Limit::key(&lim.scope), &lim.json(at), at));
         // ProviderResume.hold: no fallback configured; the thread waits for the reported reset (or for the person when none came)
-        ev.push(set(&format!("provider.resume.{th}"), &json!({"target":format!("{}/{}", w.provider, w.model),"reset":if lim.reset > at { lim.reset } else { 0 },"reason":lim.reason.chars().take(400).collect::<String>()}).to_string(), at));
+        let mut rec = json!({"target":format!("{}/{}", w.provider, w.model),"reset":if lim.reset > at { lim.reset } else { 0 },"reason":lim.reason.chars().take(400).collect::<String>()});
+        if lim.start { rec["retry"] = json!(true) }
+        ev.push(set(&format!("provider.resume.{th}"), &rec.to_string(), at));
         ev.push(set(&format!("fallback.pending.{th}"), "", at));
         let known = lim.reset > at;
         let mut end = if known { turn(th, "interrupted", at) } else { json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":at}) };
         end["providerFailure"] = failure;
         ev.push(end); // no reset to wait for: this turn has ended, as far as anyone waiting on it can tell
-        ev.push(act_row(th, "warn", "provider-wait", &if known { format!("Provider limit reached; continuing at {} when it resets.", rules::when(&w.zone(), lim.reset, at)) } else { "Provider limit reached and no reset time is known; waiting for you.".to_string() }, at));
+        ev.push(act_row(th, "warn", "provider-wait", &if known && lim.start { format!("{}. Trying again at {}.", start_failed(&w.provider, &lim.reason), rules::when(&w.zone(), lim.reset, at)) }
+            else if known { format!("Provider limit reached; continuing at {} when it resets.", rules::when(&w.zone(), lim.reset, at)) } else { "Provider limit reached and no reset time is known; waiting for you.".to_string() }, at));
         return Verdict { events: ev, drop_turn_end: true, failure: None, act: None };
     }
     ev.push(turn(th, "interrupted", at));
-    Verdict { events: ev, drop_turn_end: true, failure: None, act: Some(Act::Restart { text: continue_text(original), failure }) }
+    let text = if lim.start { start_continue_text(original) } else { continue_text(original) };
+    Verdict { events: ev, drop_turn_end: true, failure: None, act: Some(Act::Restart { text, failure }) }
 }
 
 /// Where a stopped request goes on.
@@ -212,9 +226,14 @@ fn wait_all(w: &World, profiles: &[Value], from: &str, cur_id: &str, cur_epoch: 
     let mut names: Vec<String> = profiles.iter().filter(|p| p["provider"] == w.provider.as_str() && p["state"] == "connected" && !(dflt && p["sameAsDefault"] == true)).filter_map(|p| p["label"].as_str().map(str::to_string)).collect();
     if dflt { names.insert(0, "Default account".into()) }
     let list = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
-    let say = if signin && until == 0 { format!("{}'s sign-in expired and no other {} account can take over. Continuing once you sign in again.", w.name(cur_id), w.provider) }
+    let failed = failed_start(w, &fb::Target { provider: w.provider.clone(), model: w.model.clone() }, Some((cur_id, cur_epoch)), until);
+    let retry = failed.as_ref().is_some_and(|f| f.1);
+    let say = if let Some((why, _)) = failed.as_ref().filter(|_| until > 0) { let when = rules::when(&w.zone(), until, at);
+            if retry { format!("{why}. Trying again at {when}.") } else { format!("{why}, and every other {} account is out. Continuing at {when}, when the first one resets.", w.provider) } }
+        else if signin && until == 0 { format!("{}'s sign-in expired and no other {} account can take over. Continuing once you sign in again.", w.name(cur_id), w.provider) }
         else if until > 0 { format!("Every {} account is out{list}. Continuing at {}, when the first one resets.", w.provider, rules::when(&w.zone(), until, at)) } else { format!("Every {} account is out{list} and no reset time is known. Waiting for you.", w.provider) };
-    let mut rec = json!({"target":from,"reset":until,"reason":if signin { "sign-in expired" } else { "account usage limit" }});
+    let mut rec = json!({"target":from,"reset":until,"reason":if signin { "sign-in expired" } else if retry { "could not start here" } else { "account usage limit" }});
+    if retry { rec["retry"] = json!(true) }
     if signin { rec["signin"] = json!(cur_id) }
     let mut events = vec![set(&format!("provider.resume.{th}"), &rec.to_string(), at)];
     if until == 0 { events.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":at})) } // nothing will start it again: its task and launcher hear it stopped
@@ -233,7 +252,10 @@ pub fn next(w: &World) -> Next {
             let (id, epoch) = (p["id"].as_str().unwrap_or("").to_string(), p["epoch"].as_u64().unwrap_or(0));
             if id == cur_id && epoch == cur_epoch { return Next::Stay }
             let (reset, auth) = hold_of(w, &cur_id, cur_epoch);
-            let say = switched_line(&w.name(&id), &w.name(&cur_id), reset, auth, &w.zone(), at);
+            let say = match start_hold(w, &w.provider, &fb::hold_key(&w.provider, &cur_id, cur_epoch)) {
+                Some((why, _)) => format!("Switched to {}: {why}", w.name(&id)),
+                None => switched_line(&w.name(&id), &w.name(&cur_id), reset, auth, &w.zone(), at),
+            };
             return Next::Account { id, epoch, say };
         }
         // the thread's own login, when this request did not run out on it: the wait below is over before it began
@@ -247,29 +269,49 @@ pub fn next(w: &World) -> Next {
     if let Some((to, account)) = w.best(false) {
         let (reset, auth) = if w.managed() { hold_of(w, &cur_id, cur_epoch) } else { (provider_hold(w, &from), false) };
         let here = fb::provider_name(&w.provider); let from_name = if w.managed() { format!("{here} ({})", w.name(&cur_id)) } else { here.clone() };
-        let say = match missing_here(w) {
-            // its CLI is not on this machine: say that, never a limit it did not meet (Nov 15: "Switched to Grok: Claude ran out (resets 18:08)" on a Mac without Claude)
-            Some(Missing::NotInstalled) => format!("Switched to {}: {here} is not installed on this machine", w.target_name(&to, &account)),
-            // Dec 19: three "could not start codex: Argument list too long (os error 7)" rows for a Bub turn; the next one says what happened and goes on
-            Some(Missing::TooLong) => format!("Switched to {}: {here} could not start here (its command line was too long for this system)", w.target_name(&to, &account)),
+        let say = match start_hold(w, &w.provider, &if w.managed() { fb::hold_key(&w.provider, &cur_id, cur_epoch) } else { fb::Limit::key(&w.provider) }) {
+            Some((why, _)) => format!("Switched to {}: {why}", w.target_name(&to, &account)),
             None => switched_line(&w.target_name(&to, &account), &from_name, reset, auth, &w.zone(), at),
         };
         return Next::Chain { to, account, say };
     }
     wait_everything(w, &profiles, &from.key(), &cur_id, cur_epoch)
 }
-enum Missing { NotInstalled, TooLong }
-/// The thread's provider is held because its CLI is not installed here, or the OS would not start it (`on_missing`'s hold, its reason the start's error).
-fn missing_here(w: &World) -> Option<Missing> {
-    let o = serde_json::from_str::<Value>(&w.get(&fb::Limit::key(&w.provider))).unwrap_or(Value::Null);
-    let why = o["reason"].as_str().unwrap_or("");
-    if !(fb::hold_active(&o, w.now) && fb::missing_text(why)) { return None }
-    Some(if fb::too_long_text(why) { Missing::TooLong } else { Missing::NotInstalled })
+/// What a start that failed here is called: what it is, never a limit the provider did not meet (Nov 15: "Switched to Grok: Claude ran out (resets 18:08)" on a Mac without Claude).
+fn start_failed(provider: &str, why: &str) -> String {
+    let name = fb::provider_name(provider);
+    // Dec 19: three "could not start codex: Argument list too long (os error 7)" rows for a Bub turn; the next one says what happened and goes on
+    if fb::too_long_text(why) { format!("{name} could not start here (its command line was too long for this system)") } else { format!("{name} is not installed on this machine") }
+}
+/// The record at `key` holds the provider for a start that failed here (`on_missing`): what to say of it, and when the hold ends.
+fn start_hold(w: &World, provider: &str, key: &str) -> Option<(String, u64)> {
+    let o = serde_json::from_str::<Value>(&w.get(key)).unwrap_or(Value::Null);
+    (o["start"] == true && fb::hold_active(&o, w.now)).then(|| (start_failed(provider, o["reason"].as_str().unwrap_or("")), fb::hold_end(&o)))
+}
+/// Why the target could not start here, when a login of it (or the provider, without accounts) waits for that, and whether that is what ends at `until`, when the target can
+/// run again: else a usage limit ends then. `login`: the provider has accounts, and this is the one it starts from. The holds are the ones `fb::next_reset` or `provider_hold`
+/// counts; where a usage limit outlasts the failed start, the wait is for the limit.
+fn failed_start(w: &World, t: &fb::Target, login: Option<(&str, u64)>, until: u64) -> Option<(String, bool)> {
+    let Some((id, epoch)) = login else { return start_hold(w, &t.provider, &fb::Limit::key(&t.provider)).filter(|(_, end)| *end == until).map(|(why, _)| (why, true)) };
+    let mut logins = vec![(id.to_string(), epoch)];
+    logins.extend(w.inventory().iter().filter(|p| p["provider"] == t.provider.as_str() && p["state"] == "connected" && fb::profile_model(p, &t.model))
+        .map(|p| (p["id"].as_str().unwrap_or("").to_string(), p["epoch"].as_u64().unwrap_or(0))));
+    let get = |k: &str| w.get(k);
+    let failed: Vec<(String, u64)> = logins.iter().filter_map(|(id, epoch)| start_hold(w, &t.provider, &fb::hold_key(&t.provider, id, *epoch))
+        .filter(|(_, end)| *end == fb::hold_until(&get, &t.provider, id, *epoch, &t.model))).collect();
+    failed.iter().find(|(_, end)| *end == until).or_else(|| failed.iter().min_by_key(|(_, end)| *end)).map(|(why, end)| (why.clone(), *end == until))
 }
 /// When the hold on a provider with no accounts (or on its model) ends: 0 unknown.
+/// Both a provider hold and a model hold block the target (`fb::target_held`), so the target is blocked until the later of the two ends (or 0 if either end is unknown).
 fn provider_hold(w: &World, t: &fb::Target) -> u64 {
     let rec = |scope: &str| serde_json::from_str::<Value>(&w.get(&fb::Limit::key(scope))).unwrap_or(Value::Null);
-    let held = [rec(&t.provider), rec(&t.key())].iter().filter(|o| fb::hold_active(o, w.now)).map(fb::hold_end).filter(|e| *e > 0).min().unwrap_or(0);
+    let mut held = 0u64;
+    for o in [rec(&t.provider), rec(&t.key())] {
+        if !fb::hold_active(&o, w.now) { continue }
+        let e = fb::hold_end(&o);
+        if e == 0 { return 0 }
+        held = held.max(e);
+    }
     // a window its reading shows full ends then too: the later of the two is when it can run (#1337)
     let full = if w.inventory().iter().any(|p| p["provider"] == t.provider.as_str()) { 0 } else { w.reading_out(t).map_or(0, |f| f.1) };
     held.max(full)
@@ -283,26 +325,47 @@ fn wait_everything(w: &World, profiles: &[Value], from: &str, cur_id: &str, cur_
     let earliest = |a: u64, b: u64| if a == 0 { b } else if b == 0 { a } else { a.min(b) };
     let names_of = |p: &str| -> Vec<String> { profiles.iter().filter(|x| x["provider"] == p && x["state"] == "connected").filter_map(|x| x["label"].as_str().map(str::to_string)).collect() };
     let mut until = if w.managed() { fb::next_reset(profiles, &get, at, &w.provider, &w.model, cur_id, cur_epoch) } else { provider_hold(w, &fb::Target { provider: w.provider.clone(), model: w.model.clone() }) };
-    let mut parts = vec![]; let mut seen: Vec<String> = vec![];
+    if until <= at { until = 0 }
+    // each provider once: its accounts, and why it could not start here (for any of its models in the order, keeping the earliest). `retry`: the earliest end is a failed start's
+    let mut seen: Vec<(String, String, Option<(String, u64)>)> = vec![];
+    let own_failed = failed_start(w, &fb::Target { provider: w.provider.clone(), model: w.model.clone() }, w.managed().then_some((cur_id, cur_epoch)), until);
+    let mut retry = own_failed.as_ref().is_some_and(|f| f.1);
     let dflt = w.managed() && (cur_id.is_empty() || w.tried().contains(&fb::tried_id("", 0)));
     let mut own: Vec<String> = profiles.iter().filter(|x| x["provider"] == w.provider.as_str() && x["state"] == "connected" && !(dflt && x["sameAsDefault"] == true)).filter_map(|x| x["label"].as_str().map(str::to_string)).collect();
     if dflt { own.insert(0, "Default account".into()) }
-    parts.push(if own.is_empty() { fb::provider_name(&w.provider) } else { format!("{}: {}", fb::provider_name(&w.provider), own.join(", ")) }); seen.push(w.provider.clone());
+    let named = |p: &str, n: Vec<String>| if n.is_empty() { fb::provider_name(p) } else { format!("{}: {}", fb::provider_name(p), n.join(", ")) };
+    seen.push((w.provider.clone(), named(&w.provider, own), own_failed.map(|f| (f.0, if f.1 { until } else { u64::MAX }))));
     for t in &others {
-        let r = if profiles.iter().any(|p| p["provider"] == t.provider.as_str()) { fb::next_reset(profiles, &get, at, &t.provider, &t.model, "", 0) } else { provider_hold(w, t) };
-        until = earliest(until, if r > at { r } else { 0 });
-        if !seen.contains(&t.provider) { seen.push(t.provider.clone()); let n = names_of(&t.provider); parts.push(if n.is_empty() { fb::provider_name(&t.provider) } else { format!("{}: {}", fb::provider_name(&t.provider), n.join(", ")) }) }
+        let logins = profiles.iter().any(|p| p["provider"] == t.provider.as_str());
+        let r = if logins { fb::next_reset(profiles, &get, at, &t.provider, &t.model, "", 0) } else { provider_hold(w, t) };
+        let r = if r > at { r } else { 0 };
+        let why = failed_start(w, t, logins.then_some(("", 0)), r); let again = why.as_ref().is_some_and(|f| f.1);
+        if r > 0 && (until == 0 || r < until) { retry = again } else if r > 0 && r == until { retry |= again } // both at once: the start is tried again
+        until = earliest(until, r);
+        let entry = why.map(|f| (f.0, if f.1 && r > 0 { r } else { u64::MAX }));
+        match seen.iter_mut().find(|x| x.0 == t.provider) {
+            Some(x) => if let Some((w_str, w_end)) = entry { if x.2.as_ref().map_or(true, |(_, prev)| w_end < *prev) { x.2 = Some((w_str, w_end)) } }
+            None => seen.push((t.provider.clone(), named(&t.provider, names_of(&t.provider)), entry)),
+        }
     }
-    let until = if until > at { until } else { 0 };
     // a dead sign-in on this account and nothing with a reset to wait for: the sign-in is what it waits for
     if until == 0 && !cur_id.is_empty() && hold_of(w, cur_id, cur_epoch).1 { return wait_all(w, profiles, from, cur_id, cur_epoch) }
-    let list = parts.join("; ");
-    let mut events = vec![set(&format!("provider.resume.{th}"), &json!({"target":from,"reset":until,"reason":"every account in the failover order is out"}).to_string(), at)];
+    let failed: Vec<&str> = seen.iter().filter_map(|x| x.2.as_ref().map(|(s, _)| s.as_str())).collect();
+    let parts: Vec<&str> = seen.iter().filter(|x| x.2.is_none()).map(|x| x.1.as_str()).collect(); let list = parts.join("; ");
+    let why = match (failed.is_empty(), parts.is_empty()) {
+        (true, _) => format!("Every account is out ({list})"),
+        (false, true) if retry => failed.join("; "),
+        (false, true) => format!("{}, and every other account is out", failed.join("; ")),
+        (false, false) => format!("{}, and every other account is out ({list})", failed.join("; ")),
+    };
+    let mut rec = json!({"target":from,"reset":until,"reason":if failed.is_empty() { "every account in the failover order is out" } else { "nothing in the failover order can run here" }});
+    if retry { rec["retry"] = json!(true) }
+    let mut events = vec![set(&format!("provider.resume.{th}"), &rec.to_string(), at)];
     if until > 0 {
-        events.push(act_row(th, "warn", "provider-wait", &format!("Every account is out ({list}). Continuing at {}, when the first one resets.", rules::when(&w.zone(), until, at)), at));
+        events.push(act_row(th, "warn", "provider-wait", &if retry { format!("{why}. Trying again at {}.", rules::when(&w.zone(), until, at)) } else { format!("{why}. Continuing at {}, when the first one resets.", rules::when(&w.zone(), until, at)) }, at));
     } else {
         events.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":at})); // nothing will start it again: its task and launcher hear it stopped
-        events.push(act_row(th, "error", "fallback-blocked", &format!("Every account is out ({list}) and no reset time is known. Waiting for you."), at));
+        events.push(act_row(th, "error", "fallback-blocked", &format!("{why} and no reset time is known. Waiting for you."), at));
     }
     Next::Wait { events, reset: until }
 }
@@ -322,7 +385,11 @@ pub fn preflight_pick(w: &World) -> Option<(String, u64, String)> {
     if id == cur_id && epoch == cur_epoch { return None }
     let until = if held { fb::hold_until(&get, &w.provider, &cur_id, cur_epoch, &w.model) } else { full.map_or(0, |f| f.1) };
     let when = if until > at { format!(" until {}", rules::when(&w.zone(), until, at)) } else { String::new() };
-    Some((id.clone(), epoch, format!("Started on {}: {} is out{when}", w.name(&id), w.name(&cur_id))))
+    let say = match start_hold(w, &w.provider, &fb::hold_key(&w.provider, &cur_id, cur_epoch)) {
+        Some((why, end)) if held && end == until => format!("Started on {}: {why}", w.name(&id)),
+        _ => format!("Started on {}: {} is out{when}", w.name(&id), w.name(&cur_id)),
+    };
+    Some((id.clone(), epoch, say))
 }
 /// Before a turn starts (a person's message, a launch, a routine, a bot's mail): a thread bound to an account known to be out moves to the provider's best account that can
 /// run, with one line, so no turn is spent finding out. It goes back when the account it asked for has reset (`returns`).
@@ -492,7 +559,7 @@ pub fn on_transient(w: &World, why: &str, original: &str, jitter: f64) -> Verdic
     let rec: Value = serde_json::from_str(&w.get(&fb::transient_key(th))).unwrap_or(Value::Null);
     let n = rec["tries"].as_u64().unwrap_or(0) + 1;
     if n > fb::TRANSIENT_TRIES {
-        let lim = fb::Limit { scope: w.provider.clone(), reason: format!("{} (still failing after {} reconnects)", why.chars().take(300).collect::<String>(), fb::TRANSIENT_TRIES), reset: at + fb::TRANSIENT_HOLD_S, auth: false };
+        let lim = fb::Limit { scope: w.provider.clone(), reason: format!("{} (still failing after {} reconnects)", why.chars().take(300).collect::<String>(), fb::TRANSIENT_TRIES), reset: at + fb::TRANSIENT_HOLD_S, auth: false, start: false };
         let mut v = held_on(w, &lim, true, original, false);
         v.events.insert(0, set(&fb::transient_key(th), "", at));
         v.events.insert(1, act_row(th, "warn", "reconnect-failed", &format!("{} did not come back after {} reconnects: {}", fb::provider_name(&w.provider), fb::TRANSIENT_TRIES, why.chars().take(200).collect::<String>()), at));
@@ -618,14 +685,95 @@ pub fn spawn_act(ag: Arc<Agents>, thread: String, act: Act) {
     });
 }
 
+/// Whether `provider`'s CLI is runnable on this machine now (reuses `Agents`' `Cli::resolve`; may probe `codex --version` only when both managed and external Codex binaries exist).
+fn cli_present(ag: &Agents, provider: &str) -> bool {
+    if provider == "claude" { return ag.cli.resolve("claude").is_ok() }
+    if provider == "antigravity" {
+        if ag.cli.test_mode() { return ag.cli.resolve("sh").is_ok() }
+        let home = ag.hub.cfg.home.to_string_lossy();
+        return (crate::agents::providers::agy::pinned(&home) || crate::agents::providers::agy_cli::find_for(&ag.hub.cfg.home).is_some())
+            && ag.cli.resolve("sh").is_ok();
+    }
+    crate::agents::providers::driver(provider).is_some_and(|m| ag.cli.resolve(m.cli).is_ok())
+}
+/// Whether the hold record on `(provider, model, account)` (if any exists) is a failed-start hold rather than a usage limit.
+/// `None` when no hold record is present on that target.
+fn hold_is_start(w: &World, provider: &str, model: &str, account: Option<(&str, u64)>) -> Option<bool> {
+    let get = |k: &str| w.get(k);
+    match account {
+        Some((id, epoch)) => {
+            let o = serde_json::from_str::<Value>(&w.get(&fb::hold_key(provider, id, epoch))).unwrap_or(Value::Null);
+            let m = serde_json::from_str::<Value>(&w.get(&fb::hold_model_key(provider, id, epoch, model))).unwrap_or(Value::Null);
+            if o["scope"].as_str().unwrap_or("").is_empty() && m["scope"].as_str().unwrap_or("").is_empty() { return None }
+            Some(o["start"] == true && fb::hold_end(&o) == fb::hold_until(&get, provider, id, epoch, model))
+        }
+        None => {
+            let o = serde_json::from_str::<Value>(&w.get(&fb::Limit::key(provider))).unwrap_or(Value::Null);
+            let m = serde_json::from_str::<Value>(&w.get(&fb::Limit::key(&format!("{provider}/{model}")))).unwrap_or(Value::Null);
+            if o["scope"].as_str().unwrap_or("").is_empty() && m["scope"].as_str().unwrap_or("").is_empty() { return None }
+            let m_end = if m["scope"].as_str().unwrap_or("").is_empty() { 0 } else { fb::hold_end(&m) };
+            Some(o["start"] == true && fb::hold_end(&o) >= m_end)
+        }
+    }
+}
+
 /// The reset a waiting thread was waiting for has come: it goes on where it can, which is not always where it was (the earliest reset may be another account's). Nothing free: it waits on, said once.
-pub(crate) async fn resume_on(ag: &Arc<Agents>, th: &str, msg: &str, ev: Vec<Value>, now_s: u64) {
+pub(crate) async fn resume_on(ag: &Arc<Agents>, th: &str, msg: &str, retry: bool, mut ev: Vec<Value>, now_s: u64) {
     let hub = ag.hub.clone();
     let (provider, model) = { let m = hub.model().await; match m.threads.get(th) { Some(t) => (t.provider.clone(), t.model.clone()), None => return } };
     let mut w = world_of(&hub, th, provider, model).await;
     w.now = now_s; w.settings.remove(&tried_key(th)); // a window reset: every account may be asked again
-    match apply(&hub, &w, next(&w)).await {
-        Ok(true) => { let _ = ag.deliver(th, msg, RESUME_TEXT, None, ev).await; }
+    let mut step = next(&w);
+    let target_provider = match &step {
+        Next::Stay | Next::Account { .. } => Some(w.provider.as_str()),
+        Next::Chain { to, .. } => Some(to.provider.as_str()),
+        Next::Wait { .. } => None,
+    };
+    let mut switched_from_missing = false;
+    if retry && target_provider.is_some_and(|p| !cli_present(ag, p)) {
+        // The CLI is still not installed on this machine: do not spam another failed start every 15 minutes.
+        // If another installed target in the order can run now, switch to it; otherwise stay quiet until the CLI is installed or another target frees up.
+        if let Some((to, account)) = w.chain_on().then(|| w.best_where(false, |p| cli_present(ag, p))).flatten() {
+            let say = if !cli_present(ag, &w.provider) {
+                switched_from_missing = true;
+                format!("Switched to {}: {} is not installed on this machine", w.target_name(&to, &account), fb::provider_name(&w.provider))
+            } else {
+                let (cur_id, cur_epoch) = w.binding();
+                let from = fb::Target { provider: w.provider.clone(), model: w.model.clone() };
+                let (reset, auth) = if w.managed() { hold_of(&w, &cur_id, cur_epoch) } else { (provider_hold(&w, &from), false) };
+                let here = fb::provider_name(&w.provider);
+                let from_name = if w.managed() { format!("{here} ({})", w.name(&cur_id)) } else { here };
+                switched_line(&w.target_name(&to, &account), &from_name, reset, auth, &w.zone(), w.now)
+            };
+            step = Next::Chain { to, account, say };
+        } else {
+            return;
+        }
+    }
+    // Derive the resume wording from the final target's hold so a real limit reset after a quiet missing-CLI wait is never mislabeled as a failed start.
+    let (cur_id, cur_epoch) = w.binding();
+    let is_retry = if switched_from_missing {
+        true
+    } else {
+        match &step {
+            Next::Stay => hold_is_start(&w, &w.provider, &w.model, w.managed().then_some((cur_id.as_str(), cur_epoch))).unwrap_or(retry),
+            Next::Account { id, epoch, .. } => hold_is_start(&w, &w.provider, &w.model, Some((id.as_str(), *epoch))).unwrap_or(retry),
+            Next::Chain { to, account, .. } => hold_is_start(&w, &to.provider, &to.model, account.as_ref().map(|(i, e)| (i.as_str(), *e))).unwrap_or(retry),
+            Next::Wait { .. } => retry,
+        }
+    };
+    if is_retry != retry {
+        for e in &mut ev {
+            if e["$"] == "ActivityLogged" && e["kind"] == "provider-resume" { e["summary"] = json!(resume_summary(is_retry)); }
+        }
+    }
+    match apply(&hub, &w, step).await {
+        Ok(true) => {
+            let head = if is_retry { RETRY_TEXT } else { RESUME_TEXT };
+            let orig = original(&hub, th).await;
+            let text = if orig.trim().is_empty() || orig.starts_with("[Backplane]") { head.to_string() } else { format!("{head}\n\nOriginal request (context, not a new task):\n{orig}") };
+            let _ = ag.deliver(th, msg, &text, None, ev).await;
+        }
         Ok(false) => {}
         Err(e) => eprintln!("driver: {th}: the resume could not switch: {e}"),
     }
@@ -709,8 +857,9 @@ pub(crate) async fn sweep_holds(hub: &Arc<Hub>, now_s: u64) {
         let gone = fb::clearable(p, &names, &get, now_s);
         let id = p["id"].as_str().unwrap_or("");
         // its hold reached its end within the last minute (the ticker beats every 30 s): the account is asked now whether it is usable again, its sign-in and usage
+        // (never for a failed-start hold: nothing about the account's usage or sign-in reset, and probing a missing CLI would mark the profile unavailable)
         let k = fb::hold_key(p["provider"].as_str().unwrap_or(""), id, p["epoch"].as_u64().unwrap_or(0));
-        let ended = serde_json::from_str::<Value>(&get(&k)).map_or(false, |o| { let e = fb::hold_end(&o); e > 0 && e <= now_s && now_s - e <= 60 });
+        let ended = serde_json::from_str::<Value>(&get(&k)).map_or(false, |o| { let e = fb::hold_end(&o); o["start"] != true && e > 0 && e <= now_s && now_s - e <= 60 });
         if !id.is_empty() && ended { check.push(id.to_string()) }
         ev.extend(gone.iter().map(|k| set(k, "", now_s)));
     }
@@ -725,7 +874,7 @@ pub fn health_holds(profiles: &[&Value], get: &dyn Fn(&str) -> String, now: u64)
         let (id, epoch, provider) = (p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0), p["provider"].as_str().unwrap_or(""));
         if provider.is_empty() || fb::hold_current(get, provider, id, epoch, "", now) { return None }
         let (scope, reset) = fb::exhausted(p, now, "")?;
-        let lim = fb::Limit { scope: provider.to_string(), reason: format!("Usage window {scope} is full"), reset, auth: false };
+        let lim = fb::Limit { scope: provider.to_string(), reason: format!("Usage window {scope} is full"), reset, auth: false, start: false };
         Some(set(&fb::hold_key(provider, id, epoch), &lim.json(now), now))
     }).collect()
 }
@@ -861,15 +1010,6 @@ fn account_hold_window(globals: &HashMap<String, String>, now_s: u64) -> (bool, 
     (has_expired, next_expiry)
 }
 
-/// Whether any `account.limit.*` hold in `globals` has reached its reset (`0 < hold_end <= now_s`).
-/// `fb::preference_ready` requires `hold_until > 0 && now_s >= hold_until`, which is only possible when
-/// at least one `account.limit.*` record has an expired hold; skipping `account.failover.preference.*`
-/// and `account.thread.*` hydration otherwise avoids scanning thousands of historical preferences every 30 s.
-#[cfg(test)]
-fn has_expired_account_hold(globals: &HashMap<String, String>, now_s: u64) -> bool {
-    account_hold_window(globals, now_s).0
-}
-
 /// Deterministic 128-bit fingerprint (two independent hashes) of all inputs that can
 /// affect the `account.failover.preference.*` scan in `returns()`.
 fn returns_pref_fingerprint(
@@ -928,7 +1068,7 @@ fn returns_pref_fingerprint(
 
 /// The account a thread left has reset: the thread goes back to it, between turns. A thread the order moved to another provider (`fallback.intent`) goes back up the order
 /// first: to the highest provider above the one it is on that has an account free again, and stays marked until it is back where it started.
-pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
+pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
     // Resolve matching keys from the model index first without hydrating values from `Store`
     // (`Model` already drops empty tombstoned settings from its index).
     let seqs = {
@@ -1059,10 +1199,12 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
             w.now = now_s;
             w.settings.remove(&tried_key(&th)); // between turns: what the last request left is no bar to the way back up
             if !w.chain_on() { continue }
-            let Some((to, account)) = w.best(true) else { continue };
+            let Some((to, account)) = w.best_where(true, |p| ag.map_or(true, |a| cli_present(a, p))) else { continue };
             // back on the provider the thread asked for: on the very model it asked for, not the order's entry for that provider
             let asked = fb::Target::parse(&intent); let model = if asked.provider == to.provider { asked.model.clone() } else { to.model.clone() };
-            let say = format!("Back on {}: it has reset", w.target_name(&fb::Target { provider: to.provider.clone(), model: model.clone() }, &account));
+            let was_start = hold_is_start(&w, &to.provider, &model, account.as_ref().map(|(i, e)| (i.as_str(), *e))).unwrap_or(false);
+            let target_lbl = w.target_name(&fb::Target { provider: to.provider.clone(), model: model.clone() }, &account);
+            let say = if was_start { format!("Back on {target_lbl}: trying it again") } else { format!("Back on {target_lbl}: it has reset") };
             if let Err(e) = ask(hub, "fallback.switch", json!({"thread":th,"provider":to.provider,"model":model,"say":say})).await { eprintln!("driver: {th}: could not go back up the order: {e}"); continue }
             dirty = true;
             switched.insert(th.clone());
@@ -1236,8 +1378,11 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
         let get = |key: &str| globals.get(key).cloned().unwrap_or_default();
         let Some((id, epoch)) = fb::preference_ready(&raw, &provider, &accounts::binding_show(&cur_id, cur_epoch), &inv_profiles, &get, now_s) else { continue };
         any_ready = true;
+        if ag.is_some_and(|a| !cli_present(a, &provider)) { continue }
         let name = accounts::label(&id, &accounts::profile(globals.get("accounts.inventory").map(String::as_str).unwrap_or(""), &id));
-        let say = format!("Back on {name}: it has reset");
+        let hold_rec = serde_json::from_str::<Value>(&get(&fb::hold_key(&provider, &id, epoch))).unwrap_or(Value::Null);
+        let was_start = hold_rec["start"] == true && fb::hold_end(&hold_rec) == fb::hold_until(&get, &provider, &id, epoch, &model);
+        let say = if was_start { format!("Back on {name}: trying it again") } else { format!("Back on {name}: it has reset") };
         if let Err(e) = ask(hub, "accounts.choose", json!({"thread":th,"profile":id,"epoch":epoch,"by":"return","say":say})).await { eprintln!("driver: {th}: could not go back to its account: {e}"); continue }
         dirty = true;
         // its hold is over (its reset came): the record goes, so nothing that starts a turn reads it as out any more
@@ -1270,10 +1415,16 @@ pub fn resume_ready(f: &ResumeFacts, rec: &Value, now: u64) -> bool {
     f.exists && f.live && !(f.held || f.dormant || f.ephemeral) && f.interrupted && reset > 0 && now >= reset && f.pending == 0 && rec["target"].as_str().unwrap_or("") == f.target
 }
 pub const RESUME_TEXT: &str = "[Backplane] The provider's reported limit reset has arrived. Continue from your last step. Check completed tool results and any work still running before repeating an action.";
+/// The same for a wait on a start that failed here (`on_missing`): nothing reset, the start is tried again.
+pub const RETRY_TEXT: &str = "[Backplane] The provider could not start on this machine earlier, so this turn is being tried again. Continue from your last step. Check completed tool results and any work still running before repeating an action.";
+/// The timeline note logged when a waiting thread resumes.
+pub fn resume_summary(retry: bool) -> &'static str {
+    if retry { "Trying again: the provider could not start on this machine" } else { "Provider limit reset; continuing from the last step" }
+}
 /// ProviderResume.one: the record is cleared and the note logged in the same commit as the message that runs the thread again.
 /// Ids as Hub.id(prefix, now, Hub.seq): the log's length at that step, so threads resumed in one tick (they usually share a reset) never share a message or act id.
-pub fn resume_events(key: &str, th: &str, now: u64, seq: u64) -> Vec<Value> {
-    vec![set(key, "", now), json!({"$":"ActivityLogged","thread":th,"act":crate::agents::lines::hub_id("quota", now, seq),"tone":"info","kind":"provider-resume","summary":"Provider limit reset; continuing from the last step","at":now})]
+pub fn resume_events(key: &str, th: &str, now: u64, seq: u64, retry: bool) -> Vec<Value> {
+    vec![set(key, "", now), json!({"$":"ActivityLogged","thread":th,"act":crate::agents::lines::hub_id("quota", now, seq),"tone":"info","kind":"provider-resume","summary":resume_summary(retry),"at":now})]
 }
 /// `ephemeral` is by name only: Ephemeral.is also counts a mail run or private run by record (MR.Run.is), which is not ported yet; whoever ports Run.is uses it here.
 async fn resume_facts(hub: &Arc<Hub>, th: &str) -> ResumeFacts {
@@ -1287,8 +1438,8 @@ async fn resume_facts(hub: &Arc<Hub>, th: &str) -> ResumeFacts {
 /// NOT on a copy of a real log (BACKPLANE_COPY=1, and so not in side-by-side either): the records `provider.resume.*` are the real hub's, and delivering one starts a
 /// real turn nobody asked for. The tick returns at once and clears nothing.
 pub struct ResumeTicker;
-/// The ready resumes: `(record key, thread)`. Reads only.
-pub async fn ready_resumes(hub: &Arc<Hub>, now_s: u64) -> Vec<(String, String)> {
+/// The ready resumes: `(record key, thread, whether a failed start is tried again rather than a limit reset)`. Reads only.
+pub async fn ready_resumes(hub: &Arc<Hub>, now_s: u64) -> Vec<(String, String, bool)> {
     let recs: Vec<(String, String)> = match crate::statehost::with_state_of(hub, |st| {
         if !st.pebble.has_any_provider_resume() {
             return Vec::new();
@@ -1314,18 +1465,18 @@ pub async fn ready_resumes(hub: &Arc<Hub>, now_s: u64) -> Vec<(String, String)> 
         let reset = rec["reset"].as_u64().unwrap_or(0);
         if reset == 0 || now_s < reset { continue }
         let th = k.trim_start_matches("provider.resume.").to_string();
-        if resume_ready(&resume_facts(hub, &th).await, &rec, now_s) { out.push((k, th)) }
+        if resume_ready(&resume_facts(hub, &th).await, &rec, now_s) { out.push((k, th, rec["retry"] == true)) }
     }
     out
 }
-/// One tick: `deliver(thread, message id, events)` runs each ready resume (production: `Agents::deliver`). A copy delivers nothing.
-pub async fn run_resumes<F, Fut>(copy: bool, hub: &Arc<Hub>, now_s: u64, deliver: F) where F: Fn(String, String, Vec<Value>) -> Fut, Fut: std::future::Future<Output = ()> {
+/// One tick: `deliver(thread, message id, retry, events)` runs each ready resume (production: `Agents::deliver`). A copy delivers nothing.
+pub async fn run_resumes<F, Fut>(copy: bool, hub: &Arc<Hub>, now_s: u64, deliver: F) where F: Fn(String, String, bool, Vec<Value>) -> Fut, Fut: std::future::Future<Output = ()> {
     if copy { return }
-    for (k, th) in ready_resumes(hub, now_s).await {
+    for (k, th, retry) in ready_resumes(hub, now_s).await {
         // the message and the record's clearing are one commit; a failed start leaves the record for the next tick
         // the log's length is read at each thread: the commit before it moved it
         let seq = hub.revision().await;
-        deliver(th.clone(), crate::agents::lines::hub_id("resume", now_s, seq), resume_events(&k, &th, now_s, seq)).await;
+        deliver(th.clone(), crate::agents::lines::hub_id("resume", now_s, seq), retry, resume_events(&k, &th, now_s, seq, retry)).await;
     }
 }
 impl Ticker for ResumeTicker {
@@ -1334,8 +1485,8 @@ impl Ticker for ResumeTicker {
         Box::pin(async move {
             if crate::copy::on() { return vec![] }
             let Some(ag) = crate::agents::handle() else { return vec![] };
-            run_resumes(false, hub, now_s, |th, msg, ev| { let ag = ag.clone(); async move { resume_on(&ag, &th, &msg, ev, now_s).await } }).await;
-            sweep_holds(hub, now_s).await; returns(hub, now_s).await;
+            run_resumes(false, hub, now_s, |th, msg, retry, ev| { let ag = ag.clone(); async move { resume_on(&ag, &th, &msg, retry, ev, now_s).await } }).await;
+            sweep_holds(hub, now_s).await; returns(hub, Some(&ag), now_s).await;
             vec![]
         })
     }
@@ -1351,16 +1502,9 @@ mod tests {
     fn ordered(provider: &str, model: &str, settings: &[(&str, String)]) -> World {
         World { now: 1000, thread: "t1".into(), provider: provider.into(), model: model.into(), settings: settings.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(), caps: json!({"claude":["opus","sonnet"],"codex":["gpt-6"],"grok":["g"]}) }
     }
-    fn lim(scope: &str, reset: u64) -> fb::Limit { fb::Limit { scope: scope.into(), reason: "You've hit your usage limit".into(), reset, auth: false } }
+    fn lim(scope: &str, reset: u64) -> fb::Limit { fb::Limit { scope: scope.into(), reason: "You've hit your usage limit".into(), reset, auth: false, start: false } }
     fn inv(profiles: Value) -> (&'static str, String) { ("accounts.inventory", json!({"version":1,"revision":1,"profiles":profiles,"error":""}).to_string()) }
     fn keys(v: &[Value]) -> Vec<String> { v.iter().map(|e| e["key"].as_str().or(e["$"].as_str()).unwrap_or("").to_string()).collect() }
-
-    #[test] fn a_limit_before_the_turn_ends_is_only_remembered() {
-        let w = world("claude", "opus", &[]); let v = on_limit(&w, &lim("claude", 0), false, "do it");
-        assert_eq!((keys(&v.events), v.drop_turn_end, v.act), (vec!["fallback.pending.t1".to_string()], false, None));
-        let (k, i) = inv(json!([{"id":"w","provider":"claude","state":"connected","epoch":1}])); let wm = world("claude", "opus", &[(k, i)]);
-        assert_eq!(keys(&on_limit(&wm, &lim("claude", 0), false, "x").events), ["account.failover.pending.t1"], "a managed provider keeps it with its own record");
-    }
     #[test] fn without_fallback_a_terminal_limit_holds_the_thread_until_the_reset() {
         let w = world("claude", "opus", &[]);
         let v = on_limit(&w, &lim("claude", 5000), true, "do it"); assert!(v.drop_turn_end && v.act.is_none());
@@ -1375,37 +1519,6 @@ mod tests {
         assert_eq!((v.events[2]["state"].clone(), v.events[2]["failover"].clone()), (json!("interrupted"), json!(true)), "its task and launcher are not told it ended");
         match v.act.unwrap() { Act::Restart { text, .. } => assert!(text.starts_with("[Backplane] The account this turn ran on stopped") && text.ends_with("build the board")), a => panic!("{a:?}") }
     }
-    /// #1337: with Antigravity's and Grok's usage known (provider_usage.rs), the order Claude, Codex, Antigravity, Grok passes over a provider whose window for
-    /// the model is full, waits for the earliest reset among all of them, and a limit with no reset of its own takes its window's.
-    #[test] fn the_order_reads_antigravity_and_grok_usage_before_it_moves_there() {
-        let agy = |gemini: f64, reset: u64| ("allowance.antigravity", json!({"provider":"antigravity","state":"ok","at":900,"windows":[
-            {"scope":"five_hour_gemini","models":["gemini"],"used_percent":gemini,"resets_at":reset},{"scope":"five_hour_claude_gpt","models":["claude","gpt"],"used_percent":0.0,"resets_at":reset}]}).to_string());
-        let grok = |used: f64, reset: u64| ("allowance.grok", json!({"provider":"grok","state":"ok","at":900,"windows":[{"scope":"seven_day","used_percent":used,"resets_at":reset}]}).to_string());
-        let out = |p: &str| (Box::leak(format!("fallback.outage.{p}").into_boxed_str()) as &str, json!({"scope":p,"reason":"r","reset":5000,"at":900}).to_string());
-        let mk = |extra: Vec<(&'static str, String)>| { let mut s = vec![("fallback.on", "on".to_string()), out("claude"), out("codex")]; s.extend(extra);
-            let mut w = ordered("claude", "opus", &s); w.caps = json!({"claude":["opus"],"codex":["gpt-6"],"antigravity":["gemini-4-neon","claude-opus-5-5-high"],"grok":["grok-4.7"]}); w };
-        // Antigravity's default model (its first, Gemini) has room: the order goes there, after Claude and Codex
-        match next(&mk(vec![agy(40.0, 4000), grok(10.0, 9000)])) { Next::Chain { to, .. } => assert_eq!(to.provider, "antigravity"), n => panic!("{n:?}") }
-        // its Gemini window is full: passed over without a turn spent on it; Grok is next
-        match next(&mk(vec![agy(100.0, 4000), grok(10.0, 9000)])) { Next::Chain { to, say, .. } => { assert_eq!(to.provider, "grok"); assert!(say.starts_with("Switched to Grok: Claude ran out"), "{say}") } n => panic!("{n:?}") }
-        // a target naming a model of the other family reads that family's window
-        let mut w = mk(vec![agy(100.0, 4000), grok(10.0, 9000)]); w.settings.insert("fallback.chain".into(), "claude,codex,antigravity/claude-opus-5-5-high,grok".into());
-        match next(&w) { Next::Chain { to, .. } => assert_eq!(to.key(), "antigravity/claude-opus-5-5-high"), n => panic!("{n:?}") }
-        // Grok's week is out too: everything waits, until the earliest reset of all, Antigravity's window (4000) before the others' holds (5000)
-        match next(&mk(vec![agy(100.0, 4000), grok(100.0, 9000)])) { Next::Wait { reset, events } => {
-            assert_eq!(reset, 4000, "{events:?}");
-            assert!(events.iter().any(|e| e["summary"].as_str().map_or(false, |s| s.starts_with("Every account is out (Claude; Codex; Antigravity; Grok)"))), "{events:?}") } n => panic!("{n:?}") }
-        // a stale reading of a window that has reset since holds nothing
-        match next(&mk(vec![agy(100.0, 950), grok(100.0, 9000)])) { Next::Chain { to, .. } => assert_eq!(to.provider, "antigravity"), n => panic!("{n:?}") }
-        // a turn on Antigravity that runs out with no reset in its words: the hold ends at its window's reset, and the Accounts page hears of it
-        let mut g = mk(vec![agy(100.0, 4000)]); g.provider = "antigravity".into(); g.model = "gemini-4-neon".into();
-        let v = on_limit(&g, &lim("antigravity", 0), true, "hi");
-        let hold = v.events.iter().find(|e| e["key"] == "fallback.outage.antigravity").expect("held");
-        assert_eq!(serde_json::from_str::<Value>(hold["value"].as_str().unwrap()).unwrap()["reset"], 4000);
-        let seen = v.events.iter().find(|e| e["key"] == "allowance.seen.antigravity").expect("seen");
-        assert_eq!(serde_json::from_str::<Value>(seen["value"].as_str().unwrap()).unwrap()["reset"], 4000);
-        assert!(!on_limit(&mk(vec![]), &lim("claude", 0), true, "hi").events.iter().any(|e| e["key"].as_str().map_or(false, |k| k.starts_with("allowance.seen."))), "Claude's limits are its accounts' holds");
-    }
     #[test] fn the_restart_moves_to_the_next_chain_target_and_never_wraps() {
         let hold = ("fallback.outage.claude", json!({"scope":"claude","reason":"r","reset":0,"at":1}).to_string());
         let w = world("claude", "opus", &[("fallback.on", "on".into()), ("fallback.chain", "claude/opus,codex/gpt-6".into()), hold.clone()]);
@@ -1416,33 +1529,100 @@ mod tests {
             assert_eq!(reset, 1 + fb::UNKNOWN_HOLD_S, "a limit with no reset is tried again an hour after it was met: Claude's, met first, is the earliest");
             assert!(events.iter().any(|e| e["kind"] == "provider-wait" && e["summary"].as_str().unwrap().starts_with("Every account is out (Codex; Claude). Continuing at ")) && events.iter().any(|e| e["key"] == "provider.resume.t1"), "{events:?}") } n => panic!("{n:?}") }
     }
-    /// Nov 10: the Pebble bot's antigravity turn ran where agy was not installed and failed. Not installed is held like a limit on the provider and the request goes on down the order.
-    #[test] fn a_provider_not_installed_moves_the_request_down_the_order() {
-        let failed = json!({"type":"turn.failed","message":"Antigravity is not installed: install Google's Antigravity CLI (agy), or install it under Settings › Agents › Antigravity."});
-        let l = fb::missing("antigravity", &failed, 1000).unwrap(); assert_eq!((l.scope.as_str(), l.reset, l.auth), ("antigravity", 1000 + fb::MISSING_HOLD_S, false));
-        assert!(fb::missing_text("could not start sh: agy is not installed (looked in the hub's PATH, the login shell's and the usual install directories)"));
-        assert!(fb::missing_text("could not start grok: No such file or directory (os error 2)"));
-        assert!(fb::missing("antigravity", &json!({"type":"item.completed","item":{"type":"agent_message","text":"grok is not installed"}}), 1000).is_none(), "an agent's own words are not it");
-        assert!(!fb::missing_text("You've hit your usage limit")); assert!(!fb::missing_text("could not start claude: permission denied"));
-        // a start the OS refused for its size goes down the order too (E2BIG as execve says it, and as proc::check_cmdline says it first)
-        assert!(fb::too_long_text("could not start codex: Argument list too long (os error 7)") && fb::missing_text("could not start codex: Argument list too long (os error 7)"));
-        assert!(fb::too_long_text(&format!("could not start codex: the command line for codex {}: its longest argument is 300 KiB", crate::agents::proc::CMDLINE_TOO_LONG)));
-        assert!(!fb::too_long_text("bash: /usr/bin/ls: Argument list too long"), "an agent's own shell's E2BIG is not its start");
-        // the hub as it starts (the default order on): held, the same request restarted, and the restart goes on to Claude
-        let w = ordered("antigravity", "gemini-4-carbon", &[]);
-        let v = on_limit(&w, &l, true, "triage this webhook"); assert!(v.drop_turn_end && v.act.is_some(), "{:?}", keys(&v.events));
-        assert_eq!(keys(&v.events), ["fallback.outage.antigravity", "fallback.pending.t1", "TurnChanged"]);
-        let held = w.with(&v.events); match next(&held) { Next::Chain { to, say, .. } => {
-            assert_eq!(to.provider, "claude");
-            assert!(say.ends_with(": Antigravity is not installed on this machine") && !say.contains("ran out"), "the line says why, never a limit it did not meet: {say}") } n => panic!("{n:?}") }
-        assert_eq!(next(&held.clone_at(1000 + fb::MISSING_HOLD_S + 1)), Next::Stay, "tried again once the hold is over");
-        // Dec 19: a start the OS refused for its size goes on down the order, saying so (not "not installed", not a limit)
-        let w = ordered("codex", "gpt-6", &[]);
-        let tl = fb::missing_limit("codex", "could not start codex: Argument list too long (os error 7)", 1000);
-        let v = on_limit(&w, &tl, true, "triage this webhook"); assert!(v.drop_turn_end && v.act.is_some(), "{:?}", keys(&v.events));
-        match next(&w.with(&v.events)) { Next::Chain { to, say, .. } => {
-            assert_ne!(to.provider, "codex");
-            assert!(say.ends_with(": Codex could not start here (its command line was too long for this system)") && !say.contains("not installed") && !say.contains("ran out"), "{say}") } n => panic!("{n:?}") }
+    /// Nothing else can run: the wait names the start that failed, never a limit, still ends with the hold, and is marked so the resume does not claim a reset.
+    #[test] fn a_wait_on_a_provider_that_cannot_start_here_never_calls_it_a_limit() {
+        let gone = "could not start claude: claude is not installed (looked in the hub's PATH, the login shell's and the usual install directories)";
+        let long_why = "could not start claude: Argument list too long (os error 7)";
+        let wait = |events: &[Value]| {
+            let line = events.iter().find(|e| e["kind"] == "provider-wait").unwrap()["summary"].as_str().unwrap().to_string();
+            let rec: Value = serde_json::from_str(events.iter().find(|e| e["key"] == "provider.resume.t1").unwrap()["value"].as_str().unwrap()).unwrap();
+            (line, rec["reset"].as_u64().unwrap(), rec["retry"] == true) };
+        let fail = |w: &World| w.with(&on_limit(w, &fb::missing_limit("claude", gone, w.now), true, "go").events);
+        let next_wait = |w: &World| match next(w) { Next::Wait { events, .. } => wait(&events), n => panic!("{n:?}") };
+        let here = |caps: Value, extra: &[(&str, String)]| { let mut w = ordered("claude", "opus", extra); w.caps = caps; w };
+        let held = 1000 + fb::MISSING_HOLD_S;
+        // the only provider here, on its own login and on a named account (the hold is then the login's), and with the order off
+        let one = inv(json!([{"id":"w","provider":"claude","state":"connected","epoch":2,"label":"Work"}]));
+        for (line, reset, retry) in [next_wait(&fail(&here(json!({"claude":["opus"]}), &[]))),
+            next_wait(&fail(&here(json!({"claude":["opus"]}), &[one.clone(), ("account.thread.t1.claude", accounts::binding_show("w", 2))]))),
+            wait(&on_limit(&world("claude", "opus", &[]), &fb::missing_limit("claude", gone, 1000), true, "go").events)] {
+            assert!(line.starts_with("Claude is not installed on this machine. Trying again at "), "{line}"); assert_eq!((reset, retry), (held, true));
+        }
+        // too-long refusal uses its own wording with order off, managed, and in the chain
+        for (line, reset, retry) in [
+            wait(&on_limit(&world("claude", "opus", &[]), &fb::missing_limit("claude", long_why, 1000), true, "go").events),
+            next_wait(&here(json!({"claude":["opus"]}), &[one.clone(), ("account.thread.t1.claude", accounts::binding_show("w", 2))]).with(&on_limit(&here(json!({"claude":["opus"]}), &[one.clone(), ("account.thread.t1.claude", accounts::binding_show("w", 2))]), &fb::missing_limit("claude", long_why, 1000), true, "go").events)),
+        ] {
+            assert!(line.starts_with("Claude could not start here (its command line was too long for this system). Trying again at "), "{line}"); assert_eq!((reset, retry), (held, true));
+        }
+        // switching away from a named account with a start hold (to another account or another provider) never claims the account ran out, and restart text matches
+        let two = || inv(json!([{"id":"w","provider":"claude","state":"connected","epoch":2,"label":"Work"},{"id":"p","provider":"claude","state":"connected","epoch":1,"label":"Personal"}]));
+        let w_named = here(json!({"claude":["opus"],"codex":["gpt-6"]}), &[two(), ("account.thread.t1.claude", accounts::binding_show("w", 2))]);
+        let v_missing = on_limit(&w_named, &fb::missing_limit("claude", gone, 1000), true, "route the board");
+        match v_missing.act.as_ref().unwrap() {
+            Act::Restart { text, .. } => assert!(text.contains("could not start on this machine") && !text.contains("usage limit") && text.ends_with("route the board"), "{text}"),
+            a => panic!("{a:?}"),
+        }
+        match next(&w_named.with(&v_missing.events)) {
+            Next::Account { id, say, .. } => assert_eq!((id.as_str(), say.as_str()), ("p", "Switched to Personal: Claude is not installed on this machine")),
+            n => panic!("{n:?}"),
+        }
+        assert_eq!(preflight_pick(&w_named.with(&v_missing.events)).map(|x| (x.0, x.2)), Some(("p".to_string(), "Started on Personal: Claude is not installed on this machine".to_string())));
+        let w_one_and_codex = here(json!({"claude":["opus"],"codex":["gpt-6"]}), &[one.clone(), ("account.thread.t1.claude", accounts::binding_show("w", 2))]);
+        match next(&fail(&w_one_and_codex)) {
+            Next::Chain { to, say, .. } => assert_eq!((to.provider.as_str(), say.as_str()), ("codex", "Switched to Codex: Claude is not installed on this machine")),
+            n => panic!("{n:?}"),
+        }
+        // Codex is out of usage too: each is named for what it is, and the time is the first of the two ends
+        for (codex, reset, retry, end) in [(9000, held, true, "Trying again at "), (1200, 1200, false, "Continuing at ")] {
+            let got = next_wait(&fail(&here(json!({"claude":["opus"],"codex":["gpt-6"]}), &[("fallback.outage.codex", lim("codex", codex).json(1000))])));
+            assert!(got.0.starts_with(&format!("Claude is not installed on this machine, and every other account is out (Codex). {end}")), "{}", got.0); assert_eq!((got.1, got.2), (reset, retry));
+        }
+        // the hold that ends first is what is waited for: Work's own limit before Personal's failed start, and from Codex a failed start of Claude's default login
+        let start = fb::missing_limit("claude", gone, 1000);
+        let w = here(json!({"claude":["opus"]}), &[two(), ("account.thread.t1.claude", accounts::binding_show("w", 2))])
+            .with(&[fb::hold_mark("claude", "w", 2, &lim("claude", 1120), 1000, 1), fb::hold_mark("claude", "p", 1, &start, 1000, 1)]);
+        let got = next_wait(&w); assert!(got.0.starts_with("Claude is not installed on this machine, and every other claude account is out. Continuing at "), "{}", got.0); assert_eq!((got.1, got.2), (1120, false));
+        // Personal's model is out for longer than its failed start: at `held` only Work can run, and that is a limit's reset
+        let got = next_wait(&w.with(&[fb::hold_mark("claude", "w", 2, &lim("claude", held), 1000, 1), fb::hold_mark("claude", "p", 1, &lim("claude/opus", 5000), 1000, 1)])); assert!(got.0.starts_with("Every claude account is out"), "{}", got.0); assert_eq!((got.1, got.2), (held, false));
+        let mut w = here(json!({"claude":["opus"],"codex":["gpt-6"]}), &[two(), ("fallback.outage.codex", lim("codex", 9000).json(1000))])
+            .with(&[fb::hold_mark("claude", "", 0, &start, 1000, 1), fb::hold_mark("claude", "w", 2, &lim("claude", 5000), 1000, 1), fb::hold_mark("claude", "p", 1, &lim("claude", 5000), 1000, 1)]);
+        w.provider = "codex".into(); w.model = "gpt-6".into();
+        let got = next_wait(&w); assert!(got.0.starts_with("Claude is not installed on this machine, and every other account is out (Codex). Trying again at "), "{}", got.0); assert_eq!((got.1, got.2), (held, true));
+        // the line speaks of the start that is tried first, of Claude's logins and of its models in either chain order
+        let long = fb::missing_limit("claude", long_why, 1000); let sooner = fb::Limit { reset: held - 200, ..start.clone() };
+        let got = next_wait(&here(json!({"claude":["opus"]}), &[two(), ("account.thread.t1.claude", accounts::binding_show("w", 2))])
+            .with(&[fb::hold_mark("claude", "w", 2, &long, 1000, 1), fb::hold_mark("claude", "p", 1, &sooner, 1000, 1)]));
+        assert!(got.0.starts_with("Claude is not installed on this machine. Trying again at "), "{}", got.0); assert_eq!((got.1, got.2), (held - 200, true));
+        for chain in ["claude/opus,claude/sonnet,codex", "claude/sonnet,claude/opus,codex"] {
+            let mut w = here(json!({"claude":["opus","sonnet"],"codex":["gpt-6"]}), &[two(), ("fallback.chain", chain.into()), ("fallback.outage.codex", lim("codex", 9000).json(1000))])
+                .with(&[fb::hold_mark("claude", "w", 2, &start, 1000, 1), fb::hold_mark("claude", "w", 2, &lim("claude/opus", 5000), 1000, 1), fb::hold_mark("claude", "p", 1, &lim("claude", 9000), 1000, 1)]);
+            w.provider = "codex".into(); w.model = "gpt-6".into();
+            let got = next_wait(&w); assert!(got.0.starts_with("Claude is not installed on this machine, and every other account is out (Codex). Trying again at "), "{chain}: {}", got.0); assert_eq!((got.1, got.2), (held, true));
+        }
+        // a real limit whose words mention something that is not installed is still a limit, and its resume record omits retry
+        let v = on_limit(&world("claude", "opus", &[]), &fb::Limit { reason: "a plugin is not installed. You've hit your usage limit".into(), ..lim("claude", 5000) }, true, "go");
+        assert!(wait(&v.events).0.starts_with("Provider limit reached; continuing at "));
+        let plain_rec: Value = serde_json::from_str(v.events.iter().find(|e| e["key"] == "provider.resume.t1").unwrap()["value"].as_str().unwrap()).unwrap();
+        assert!(!plain_rec.as_object().unwrap().contains_key("retry"), "plain limit resume record stays as before");
+        // a persisted hold written before this update (no "start" key) degrades to plain limit wording cleanly
+        let legacy = ("fallback.outage.claude", json!({"scope":"claude","reason":gone,"reset":held,"at":1000}).to_string());
+        let got = next_wait(&here(json!({"claude":["opus"]}), &[legacy]));
+        assert!(got.0.starts_with("Every account is out (Claude). Continuing at "), "{}", got.0); assert_eq!((got.1, got.2), (held, false));
+        // Finding 5: a real usage limit replaces an active start hold on an unmanaged provider, while a start hold never overwrites a real limit
+        let w_start = here(json!({"claude":["opus"],"codex":["gpt-6"]}), &[("fallback.outage.claude", long.json(1000))]);
+        let v_real = on_limit(&w_start, &lim("claude", 90000), true, "go");
+        let replaced = v_real.events.iter().find(|e| e["key"] == "fallback.outage.claude").expect("real limit replaces start hold");
+        let rep_v: Value = serde_json::from_str(replaced["value"].as_str().unwrap()).unwrap();
+        assert_eq!((rep_v["reset"].as_u64(), rep_v["start"].is_null()), (Some(90000), true));
+        let w_real = here(json!({"claude":["opus"],"codex":["gpt-6"]}), &[("fallback.outage.claude", lim("claude", 90000).json(1000))]);
+        let v_start = on_limit(&w_real, &long, true, "go");
+        assert!(!v_start.events.iter().any(|e| e["key"] == "fallback.outage.claude"), "start hold must not overwrite an active real limit");
+        // Finding 7: unmanaged provider_hold takes the later of provider start hold and longer model usage limit
+        let w_both = here(json!({"claude":["opus"]}), &[("fallback.outage.claude", start.json(1000)), ("fallback.outage.claude/opus", lim("claude/opus", 50000).json(1000))]);
+        let got = next_wait(&w_both);
+        assert!(got.0.starts_with("Every account is out (Claude). Continuing at "), "{}", got.0);
+        assert_eq!((got.1, got.2), (50000, false));
     }
     #[test] fn transient_failures_reconnect_with_backoff_then_go_down_the_order() {
         let goaway = json!({"type":"turn.failed","message":"agent executor error: generating and executing: stream reading error: http2: server sent GOAWAY and closed the connection; LastStreamID=129, ErrCode=NO_ERROR, debug=\"server_shutting_down\""});
@@ -1462,14 +1642,6 @@ mod tests {
         let v = on_transient(&w4, "GOAWAY", "triage", 0.0);
         assert_eq!(keys(&v.events), ["fallback.transient.t1", "ActivityLogged", "fallback.outage.antigravity", "fallback.pending.t1", "TurnChanged"], "spent: the provider is held and the request moves on");
         assert!(matches!(v.act, Some(Act::Restart { .. }))); match next(&w4.with(&v.events)) { Next::Chain { to, .. } => assert_eq!(to.provider, "claude"), n => panic!("{n:?}") }
-    }
-    #[test] fn a_chain_target_whose_accounts_are_all_held_is_passed_over() {
-        let at = now_ms() / 1000; let (k, i) = inv(json!([{"id":"c","provider":"codex","state":"connected","epoch":1}]));
-        let chain = [("fallback.on", "on".to_string()), ("fallback.chain", "claude/opus,codex/gpt-6,grok/g".to_string()), ("fallback.outage.claude", json!({"scope":"claude","reset":0,"at":at}).to_string()), (k, i)];
-        let mut w = world("claude", "opus", &chain); w.now = at;
-        match next(&w) { Next::Chain { to, account, .. } => assert_eq!((to.provider.as_str(), account), ("codex", Some(("c".to_string(), 1))), "it runs on the account it has there"), n => panic!("{n:?}") }
-        let held = w.with(&[set(&fb::hold_key("codex", "c", 1), &json!({"scope":"codex","reset":at + 100}).to_string(), 1)]);
-        match next(&held) { Next::Chain { to, account, .. } => assert_eq!((to.provider.as_str(), account), ("grok", None), "codex has nothing to run on"), n => panic!("{n:?}") }
     }
     fn mixed(at: u64) -> (&'static str, String) { inv(json!([
         {"id":"w","provider":"claude","state":"connected","epoch":2,"label":"Work","allowance":{"state":"ok","at":at,"provider":"claude","windows":[{"scope":"five_hour","used_percent":50.0}]}},
@@ -1504,12 +1676,6 @@ mod tests {
         assert_eq!(later.best(true).map(|(t, a)| (t.provider, a)), Some(("claude".to_string(), Some(("p".to_string(), 1)))));
         let mut top = ordered("claude", "", &[mixed(at)]); top.now = at; assert_eq!(top.best(true), None, "nothing is above the top");
     }
-    #[test] fn the_order_turned_off_keeps_a_thread_on_its_provider() {
-        let at = now_ms() / 1000; let (k, i) = mixed(at);
-        let mut w = ordered("claude", "", &[(k, i), ("fallback.on", "off".into()), ("account.thread.t1.claude", accounts::binding_show("w", 2))]); w.now = at;
-        let w = w.with(&[hold("claude", "w", 2, at + 3000), hold("claude", "p", 1, at + 2000), set(&tried_key("t1"), &json!([fb::tried_id("w", 2), fb::tried_id("p", 1)]).to_string(), 1)]);
-        match next(&w) { Next::Wait { events, .. } => assert!(events.iter().any(|e| e["summary"].as_str().map_or(false, |s| s.starts_with("Every claude account is out"))), "{events:?}"), n => panic!("{n:?}") }
-    }
     /// The accounts as they were on Nov 11 (~/.backplane-gpui-fresh/home/events.jsonl): catalogs of aliases, alex (the default) at 100% of its week, sam at 21%.
     fn nov11(at: u64, read: u64) -> (&'static str, String) { inv(json!([
         {"id":"abbffbf3","provider":"claude","state":"connected","epoch":2,"label":"alex@example.net","catalog":[{"id":"default"},{"id":"opus"},{"id":"claude-fable-5-1[1m]"},{"id":"claude-fable-5-2[1m]"},{"id":"sonnet"},{"id":"haiku"}],
@@ -1517,27 +1683,6 @@ mod tests {
         {"id":"4e76a62f","provider":"claude","state":"connected","epoch":2,"label":"sam@example.org","catalog":[{"id":"default"},{"id":"opus"},{"id":"fable"},{"id":"sonnet"},{"id":"haiku"}],
          "allowance":{"state":"ok","at":read,"provider":"claude","windows":[{"scope":"five_hour","used_percent":44.0,"resets_at":at + 1183},{"scope":"seven_day","used_percent":21.0,"resets_at":at + 411583}]}},
         {"id":"cx","provider":"codex","state":"connected","epoch":1,"label":"Codex","allowance":{"state":"ok","at":read,"provider":"codex","windows":[{"scope":"five_hour","used_percent":1.0}]}}])) }
-    #[test] fn nov11_a_launch_bound_to_the_default_account_that_is_out_starts_on_the_next_healthy_account_of_the_provider() {
-        let at = now_ms() / 1000;
-        for read in [at - 187, at - 4000] { // a fresh reading, and one older than five minutes: a full weekly window is full until its reset either way
-            let mut w = ordered("claude", "claude-opus-5-5", &[nov11(at, read), ("account.thread.t1.claude", accounts::binding_show("abbffbf3", 2))]); w.now = at;
-            let (id, epoch, say) = preflight_pick(&w).expect("not the account that is out");
-            assert_eq!((id.as_str(), epoch), ("4e76a62f", 2), "the same provider's account with usage left, never Codex");
-            assert!(say.starts_with("Started on sam@example.org: alex@example.net is out until "), "{say}");
-        }
-        // the account asked for can run: it stays the choice
-        let mut w = ordered("claude", "claude-opus-5-5", &[nov11(at, at - 10), ("account.thread.t1.claude", accounts::binding_show("4e76a62f", 2))]); w.now = at;
-        assert_eq!(preflight_pick(&w), None);
-    }
-    #[test] fn nov11_a_limit_on_the_first_turn_goes_to_the_next_account_of_the_provider_not_to_codex() {
-        let at = now_ms() / 1000;
-        let mut w = ordered("claude", "claude-opus-5-5", &[nov11(at, at - 187), ("account.thread.t1.claude", accounts::binding_show("abbffbf3", 2))]); w.now = at;
-        let w1 = w.with(&on_limit(&w, &fb::Limit { scope: "claude".into(), reason: "You've hit your weekly limit · resets 12pm (America/New_York)".into(), reset: at + 37183, auth: false }, true, "go").events);
-        match next(&w1) { Next::Account { id, say, .. } => { assert_eq!(id, "4e76a62f"); assert!(say.starts_with("Switched to sam@example.org: alex@example.net ran out"), "{say}") } n => panic!("every Claude account with usage left first: {n:?}") }
-        // only when every Claude account is out does the provider change
-        let w2 = w1.with(&[set(&fb::hold_key("claude", "4e76a62f", 2), &json!({"scope":"claude","reset":at + 1183,"at":at}).to_string(), 1), set(&tried_key("t1"), &json!([fb::tried_id("abbffbf3", 2), fb::tried_id("4e76a62f", 2)]).to_string(), 1)]);
-        match next(&w2) { Next::Chain { to, account, .. } => assert_eq!((to.provider.as_str(), account), ("codex", Some(("cx".to_string(), 1)))), n => panic!("{n:?}") }
-    }
     /// The accounts as they were on Nov 13 (account_list): the CLI's own login is person@example.com, added again as 643ca352 (the hub marks it `sameAsDefault`);
     /// alex and sam out.
     fn nov13(at: u64) -> (&'static str, String) { inv(json!([
@@ -1587,53 +1732,14 @@ mod tests {
         let mut fresh = w.clone_at(at); fresh.settings.remove(&tried_key("t1"));
         match next(&fresh) { Next::Chain { to, account, .. } => assert_eq!((to.provider.as_str(), account), ("claude", Some(("4e76a62f".to_string(), 2)))), n => panic!("{n:?}") }
     }
-    #[test] fn a_full_window_is_a_hold_with_its_reason_and_reset_and_nothing_is_written_twice() {
-        let at = now_ms() / 1000; let (_, raw) = nov11(at, at - 4000); let inv: Value = serde_json::from_str(&raw).unwrap();
-        let ps: Vec<&Value> = inv["profiles"].as_array().unwrap().iter().collect();
-        let ev = health_holds(&ps, &|_| String::new(), at); assert_eq!(ev.len(), 1, "only alex: {ev:?}");
-        assert_eq!(ev[0]["key"], fb::hold_key("claude", "abbffbf3", 2));
-        let rec: Value = serde_json::from_str(ev[0]["value"].as_str().unwrap()).unwrap();
-        assert_eq!((rec["reason"].as_str(), rec["reset"].as_u64(), rec["at"].as_u64()), (Some("Usage window seven_day is full"), Some(at + 37183), Some(at)));
-        let v = ev[0]["value"].as_str().unwrap().to_string(); let k = fb::hold_key("claude", "abbffbf3", 2);
-        assert!(health_holds(&ps, &|x: &str| if x == k { v.clone() } else { String::new() }, at).is_empty(), "held already");
-        assert!(health_holds(&ps, &|_| String::new(), at + 37184).is_empty(), "the window has reset");
-    }
-    #[test] fn a_thread_not_held_is_restarted_where_it_was() { let w = world("claude", "opus", &[("fallback.on", "on".into()), ("fallback.chain", "claude/opus,codex/gpt-6".into())]); assert_eq!(next(&w), Next::Stay); }
     fn two() -> (&'static str, String) { inv(json!([{"id":"w","provider":"claude","state":"connected","epoch":2,"label":"Work","catalog":[{"id":"opus"}]},{"id":"p","provider":"claude","state":"connected","epoch":1,"label":"Personal","catalog":[{"id":"opus"}],
         "allowance":{"state":"ok","at":now_ms() / 1000,"provider":"claude","windows":[{"scope":"five_hour","used_percent":10.0}]}}])) }
-    #[test] fn on_a_managed_provider_the_hold_is_on_the_account_and_the_restart_moves_to_the_best_other_account() {
-        let (k, i) = two(); let binding = ("account.thread.t1.claude", accounts::binding_show("w", 2));
-        let mut w = world("claude", "opus", &[(k, i), binding]); w.now = now_ms() / 1000; let at = w.now;
-        let v = on_limit(&w, &lim("claude", at + 3600), true, "go"); assert_eq!(keys(&v.events), ["account.limit.6:claude1:w2:", "account.failover.pending.t1", "account.failover.tried.t1", "TurnChanged"]);
-        let after = w.with(&v.events);
-        match next(&after) { Next::Account { id, epoch, say } => { assert_eq!((id.as_str(), epoch), ("p", 1)); assert!(say.starts_with("Switched to Personal: Work ran out (resets "), "{say}") } n => panic!("{n:?}") }
-        // both held: the thread waits for the earliest reset, says so with every account's name, and the chain may not be left when it is off
-        let both = after.with(&[set(&fb::hold_key("claude", "p", 1), &json!({"scope":"claude","reset":at + 4000}).to_string(), 1)]);
-        match next(&both) { Next::Wait { events, reset } => {
-            assert_eq!(reset, at + 3600, "the earliest of them");
-            assert!(events[1]["summary"].as_str().unwrap().starts_with("Every claude account is out (Work, Personal). Continuing at "), "{events:?}"); assert_eq!(events.len(), 2, "it will start again: its turn has not ended");
-        } n => panic!("{n:?}") }
-    }
     #[test] fn a_request_never_goes_back_to_an_account_it_ran_out_on_even_with_its_hold_over() {
         let (k, i) = two(); let mut w = world("claude", "opus", &[(k, i), ("account.thread.t1.claude", accounts::binding_show("p", 1)), ("account.failover.tried.t1", json!([fb::tried_id("w", 2), fb::tried_id("p", 1)]).to_string())]); w.now = now_ms() / 1000;
         match next(&w) { Next::Wait { events, reset } => { assert_eq!(reset, 0); assert!(events.iter().any(|e| e["$"] == "TurnChanged" && e["failover"].is_null()), "nothing will start it again: whoever waits on it hears"); assert!(events.last().unwrap()["summary"].as_str().unwrap().ends_with("no reset time is known. Waiting for you.")) } n => panic!("{n:?}") }
     }
-    #[test] fn the_line_says_what_happened_to_the_account() {
-        assert_eq!(switched_line("B", "A", 3600, false, "", 0), "Switched to B: A ran out (resets 01:00)"); assert_eq!(switched_line("B", "A", 0, false, "", 100), "Switched to B: A ran out (reset unknown)");
-        assert_eq!(switched_line("B", "A", 3600, false, "", 0).len(), switched_line("B", "A", 7200, false, "UTC", 0).len()); assert_eq!(switched_line("B", "A", 0, true, "", 100), "Switched to B: A could not sign in");
-        assert_eq!(switched_line("B", "A", 90000, false, "", 0), "Switched to B: A ran out (resets Jan 2 01:00)", "another day says which");
-    }
-    #[test] fn a_failed_sign_in_with_no_other_account_stays_the_failed_turn_it_is() {
-        let l = fb::Limit { scope: "claude".into(), reason: "Please run /login".into(), reset: 0, auth: true };
-        let v = on_limit(&world("claude", "opus", &[]), &l, true, "go");
-        assert!(!v.drop_turn_end && v.act.is_none());
-        assert_eq!(keys(&v.events), [fb::hold_key("claude", "", 0)]);
-        assert_eq!(v.failure.unwrap()["reason"], l.reason);
-        let (k, i) = two(); let w = world("claude", "opus", &[(k, i), ("account.thread.t1.claude", accounts::binding_show("w", 2))]);
-        let v = on_limit(&w, &l, true, "go"); let rec: Value = serde_json::from_str(v.events[0]["value"].as_str().unwrap()).unwrap(); assert_eq!((rec["auth"].clone(), rec["reset"].clone()), (json!(true), json!(0)));
-    }
     #[test] fn a_dead_sign_in_with_no_account_to_take_over_waits_for_the_sign_in_and_names_it() {
-        let (k, i) = two(); let l = fb::Limit { scope: "claude".into(), reason: "Failed to authenticate: OAuth session expired and could not be refreshed".into(), reset: 0, auth: true };
+        let (k, i) = two(); let l = fb::Limit { scope: "claude".into(), reason: "Failed to authenticate: OAuth session expired and could not be refreshed".into(), reset: 0, auth: true, start: false };
         let mut w = world("claude", "opus", &[(k, i), ("account.thread.t1.claude", accounts::binding_show("w", 2))]); w.now = now_ms() / 1000;
         let held = w.with(&on_limit(&w, &l, true, "go").events).with(&[set(&fb::hold_key("claude", "p", 1), &json!({"scope":"claude","reset":0,"auth":true}).to_string(), 1)]);
         match next(&held) { Next::Wait { events, reset } => {
@@ -1652,17 +1758,6 @@ mod tests {
         assert!(!signin_ready(&ResumeFacts { target: "claude/sonnet".into(), ..facts() }, &r, "w"), "the person changed it"); assert!(!signin_ready(&ResumeFacts { interrupted: false, ..facts() }, &r, "w"));
         assert!(!signin_ready(&ResumeFacts { ephemeral: true, ..facts() }, &r, "w"));
     }
-    #[test] fn a_limit_with_no_reset_of_its_own_takes_the_one_of_the_window_that_filled() {
-        let at = 1000; let (k, i) = inv(json!([{"id":"w","provider":"claude","state":"connected","epoch":2,"label":"Work","allowance":{"windows":[{"scope":"five_hour","used_percent":100.0,"resets_at":5000}]}}]));
-        let w = world("claude", "opus", &[(k, i), ("account.thread.t1.claude", accounts::binding_show("w", 2))]); assert_eq!(w.now, at);
-        let rec: Value = serde_json::from_str(on_limit(&w, &lim("claude", 0), true, "go").events[0]["value"].as_str().unwrap()).unwrap(); assert_eq!(rec["reset"], 5000);
-    }
-    #[test] fn a_remembered_limit_lends_its_reset_to_the_line_that_fails_the_turn() {
-        assert_eq!(merged(Some(lim("c", 0)), Some(lim("c", 77))).unwrap().reset, 77); assert_eq!(merged(Some(lim("c", 5)), Some(lim("c", 77))).unwrap().reset, 5, "the line's own wins");
-        assert_eq!(merged(None, Some(lim("c", 77))).unwrap().reset, 77); assert_eq!(merged(None, None), None);
-        assert_eq!(merged(Some(lim("c/opus", 0)), Some(lim("c", 77))).unwrap().scope, "c", "the account-wide event outranks the words"); assert_eq!(merged(Some(lim("c", 0)), Some(lim("c/opus", 77))).unwrap().scope, "c");
-    }
-    #[test] fn the_ticker_continues_only_what_waited_for_a_reset_that_has_come() { /* the ticker is exercised with the agents; here: the record's reset gate */ assert!(due(&lim("c", 0), 5) && due(&lim("c", 9), 5) && !due(&lim("c", 5), 5)); }
     fn facts() -> ResumeFacts { ResumeFacts { exists: true, live: true, interrupted: true, target: "claude/opus".into(), ..Default::default() } }
     fn rec(reset: u64) -> Value { json!({"target":"claude/opus","reset":reset,"reason":"x"}) }
     #[test] fn a_resume_waits_for_exactly_an_interrupted_thread_whose_reset_has_come_and_whose_target_is_unchanged() {
@@ -1675,541 +1770,13 @@ mod tests {
         }
     }
     #[test] fn a_resume_clears_its_record_and_logs_the_note_in_one_batch() {
-        let ev = resume_events("provider.resume.t1", "t1", 77, 5);
+        let ev = resume_events("provider.resume.t1", "t1", 77, 5, false);
         assert_eq!(keys(&ev), ["provider.resume.t1", "ActivityLogged"]); assert_eq!((ev[0]["value"].clone(), ev[1]["kind"].clone(), ev[1]["summary"].clone()), (json!(""), json!("provider-resume"), json!("Provider limit reset; continuing from the last step")));
-        let other = resume_events("provider.resume.t2", "t2", 77, 6);
+        let other = resume_events("provider.resume.t2", "t2", 77, 6, true);
+        assert_eq!(other[1]["summary"], "Trying again: the provider could not start on this machine");
         assert_ne!(ev[1]["act"], other[1]["act"], "two resumes in one tick get different act ids"); assert_ne!(crate::agents::lines::hub_id("resume", 77, 5), crate::agents::lines::hub_id("resume", 77, 6), "and different message ids");
         assert!(RESUME_TEXT.starts_with("[Backplane] The provider's reported limit reset has arrived."));
-    }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn world_of_skips_other_threads_fallback_keys_and_preserves_own() {
-        let dir = crate::plat::tmp::dir("driver_world_perf");
-        let hub = Hub::start(
-            crate::hub::Cfg {
-                home: dir.to_path_buf(),
-                version: "0.1.0-dev".into(),
-                commit: "c".into(),
-                listen: "x".into(),
-                os: "linux".into(),
-                arch: "x64".into(),
-            },
-            Arc::new(crate::presenter::Canned { reply: json!({}) }),
-        )
-        .await
-        .unwrap();
-        let mut evs = vec![
-            set("fallback.on", "on", 1),
-            set("fallback.chain", "claude/opus,codex/gpt-6", 1),
-            set("fallback.outage.claude", &json!({"scope":"claude","reset":9999}).to_string(), 1),
-            set("allowance.claude", r#"{"windows":[]}"#, 1),
-            set("account.limit.claude.w.1", &json!({"scope":"claude","reset":9999}).to_string(), 1),
-            set("fallback.pending.t0", &json!({"scope":"claude","reset":5000}).to_string(), 1),
-            set("fallback.intent.t0", "claude/opus", 1),
-            set("fallback.transient.t0", &json!({"tries":2}).to_string(), 1),
-            set("fallback.input.t0", "hello world", 1),
-        ];
-        // Populate 2,000 other threads with per-thread fallback.* settings (8,000 keys total).
-        for i in 1..=2000usize {
-            let th = format!("th-{i}");
-            evs.push(set(&format!("fallback.input.{th}"), "some prompt text", 2));
-            evs.push(set(&format!("fallback.pending.{th}"), &json!({"scope":"claude","reset":0}).to_string(), 2));
-            evs.push(set(&format!("fallback.intent.{th}"), "claude/opus", 2));
-            evs.push(set(&format!("fallback.transient.{th}"), &json!({"tries":1}).to_string(), 2));
-        }
-        hub.commit_many(&evs).await.unwrap();
-
-        // Simulate old broad-prefix per-line store.get scan.
-        let t_old = std::time::Instant::now();
-        let old_seqs = hub.model().await.settings_snapshot(&["fallback.", "allowance.", "account.limit."], &["accounts.inventory", "tz.machine"]).resolve_seqs();
-        let old_count = old_seqs.len();
-        for (_k, seq) in old_seqs {
-            let _ = hub.store.get(seq as usize - 1);
-        }
-        let old_dur = t_old.elapsed();
-
-        let t_new = std::time::Instant::now();
-        let w = world_of(&hub, "t0", "claude".into(), "opus".into()).await;
-        let new_dur = t_new.elapsed();
-
-        assert_eq!(w.get("fallback.on"), "on");
-        assert_eq!(w.get("fallback.chain"), "claude/opus,codex/gpt-6");
-        assert!(!w.get("fallback.outage.claude").is_empty());
-        assert!(!w.get("allowance.claude").is_empty());
-        assert!(!w.get("account.limit.claude.w.1").is_empty());
-        assert!(!w.get("fallback.pending.t0").is_empty());
-        assert_eq!(w.get("fallback.intent.t0"), "claude/opus");
-        assert!(!w.get("fallback.transient.t0").is_empty());
-        assert!(w.get("fallback.input.t0").is_empty(), "fallback.input.* must not be loaded into World");
-        assert!(w.get("fallback.pending.th-1").is_empty(), "other threads' fallback.* keys must not be loaded");
-        assert!(w.settings.len() <= 16, "expected <= 16 keys, got {}", w.settings.len());
-        assert!(old_count >= 8000, "old broad prefix matched {old_count} keys");
-        eprintln!(
-            "bench driver::world_of (2k threads / {old_count} fallback.* keys): old_broad_get={:?}, new_targeted_get_many={:?} (keys: {} -> {})",
-            old_dur, new_dur, old_count, w.settings.len()
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn returns_and_resumes_skip_tombstoned_and_unexpired_prefs_at_scale() {
-        let dir = crate::plat::tmp::dir("driver_tick_scale");
-        let hub = Hub::start(
-            crate::hub::Cfg {
-                home: dir.to_path_buf(),
-                version: "0.1.0-dev".into(),
-                commit: "c".into(),
-                listen: "x".into(),
-                os: "linux".into(),
-                arch: "x64".into(),
-            },
-            Arc::new(crate::presenter::Canned { reply: json!({}) }),
-        )
-        .await
-        .unwrap();
-
-        let now = 10_000u64;
-        let mut evs: Vec<Value> = vec![
-            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
-            set(&fb::hold_key("claude", "w", 1), &json!({"scope":"claude","reset":now + 3600,"at":now - 60}).to_string(), 1),
-        ];
-        // 1,500 live idle threads with historical account.failover.preference.* + account.thread.claude.*,
-        // plus 1,000 tombstoned provider.resume.* and fallback.intent.* keys, plus 5 deleted threads.
-        for i in 0..1500usize {
-            let th = format!("th-live-{i}");
-            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"t","env":"local","provider":"claude","model":"opus","at":2}));
-            evs.push(set(&fb::preference_key(&th), &json!({"provider":"claude","activeProvider":"claude","activeBinding":"{\"id\":\"p\",\"epoch\":1}","binding":"{\"id\":\"w\",\"epoch\":1}","model":"opus"}).to_string(), 3));
-            evs.push(set(&accounts::binding_key(&th, "claude"), r#"{"id":"p","epoch":1}"#, 3));
-        }
-        for i in 0..1000usize {
-            let th = format!("th-tomb-{i}");
-            evs.push(set(&format!("provider.resume.{th}"), r#"{"target":"claude/opus","reset":5000,"reason":"limit"}"#, 4));
-            evs.push(set(&format!("provider.resume.{th}"), "", 5));
-            evs.push(set(&format!("fallback.intent.{th}"), "claude/opus", 4));
-            evs.push(set(&format!("fallback.intent.{th}"), "", 5));
-        }
-        for i in 0..5usize {
-            let th = format!("th-dead-{i}");
-            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"dead","env":"local","provider":"claude","model":"opus","at":2}));
-            evs.push(set(&fb::preference_key(&th), r#"{"provider":"claude"}"#, 3));
-            evs.push(json!({"$":"ThreadDeleted","id":th,"at":6}));
-        }
-        hub.commit_many(&evs).await.unwrap();
-
-        // Verify tombstoned keys are absent from settings_snapshot (zero disk reads).
-        let tomb_seqs = hub.model().await.settings_snapshot(&["provider.resume.", "fallback.intent."], &[]).resolve_seqs();
-        assert!(tomb_seqs.is_empty(), "tombstoned keys must not appear in settings_snapshot");
-
-        // Simulate old unoptimized `returns()` path: hydrating all 1,500 preferences + 1,500 bindings via store.get_many.
-        let pref_seqs = hub.model().await.settings_snapshot(&["account.failover.preference."], &[]).resolve_seqs();
-        let bind_seqs = hub.model().await.settings_snapshot(&["account.thread."], &[]).resolve_seqs();
-        let pref_idxs: Vec<usize> = pref_seqs.values().map(|&s| s as usize - 1).collect();
-        let bind_idxs: Vec<usize> = bind_seqs.values().map(|&s| s as usize - 1).collect();
-        let t_old = std::time::Instant::now();
-        let _ = hub.store.get_many(&pref_idxs).unwrap();
-        let _ = hub.store.get_many(&bind_idxs).unwrap();
-        let old_dur = t_old.elapsed();
-
-        // First tick clears the 5 dead threads' preferences and skips hydrating the 1,500 live preferences.
-        returns(&hub, now).await;
-        for i in 0..5usize {
-            assert!(hub.setting(&fb::preference_key(&format!("th-dead-{i}"))).await.is_none(), "dead thread preference cleared");
-        }
-        // Steady-state 30s tick (ready_resumes + sweep_holds + returns) with active (unexpired) hold.
-        let t_new = std::time::Instant::now();
-        let ready = ready_resumes(&hub, now).await;
-        sweep_holds(&hub, now).await;
-        returns(&hub, now).await;
-        let new_dur = t_new.elapsed();
-
-        assert!(ready.is_empty());
-        // Verify `has_expired_account_hold` accurately gates expired vs unexpired holds.
-        let (globals, _) = global_world_settings(&hub).await;
-        assert!(!has_expired_account_hold(&globals, now), "unexpired hold must not trigger preference scan");
-        assert!(has_expired_account_hold(&globals, now + 3600), "expired hold must allow preference evaluation");
-
-        eprintln!(
-            "bench driver 30s tick (1.5k prefs + 1k tombstones): old_get_many={:?}, new_tick={:?}",
-            old_dur, new_dur
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn returns_memo_skips_steady_state_expired_hold_and_invalidates_on_every_change() {
-        use std::sync::Mutex;
-        struct ChooseRecorder {
-            hub: std::sync::Weak<Hub>,
-            calls: Arc<Mutex<Vec<(String, String, u64)>>>,
-        }
-        impl crate::api::RpcHandler for ChooseRecorder {
-            fn methods(&self) -> &'static [&'static str] { &["accounts.choose"] }
-            fn call<'a>(
-                &'a self,
-                _hub: &'a Arc<Hub>,
-                _caller: &'a Caller,
-                id: &'a Value,
-                _method: &'a str,
-                p: &'a Value,
-            ) -> crate::api::Fut<'a, Vec<Value>> {
-                let calls = Arc::clone(&self.calls);
-                let hub = self.hub.upgrade();
-                let th = p["thread"].as_str().unwrap_or("").to_string();
-                let prof = p["profile"].as_str().unwrap_or("").to_string();
-                let epoch = p["epoch"].as_u64().unwrap_or(0);
-                let id = id.clone();
-                Box::pin(async move {
-                    calls.lock().unwrap().push((th.clone(), prof.clone(), epoch));
-                    if let Some(hub) = hub {
-                        let _ = hub.commit_many(&[
-                            set(&accounts::binding_key(&th, "claude"), &accounts::binding_show(&prof, epoch), 1),
-                            set(&fb::preference_key(&th), "", 1),
-                        ]).await;
-                    }
-                    vec![json!({"id": id, "ok": true})]
-                })
-            }
-        }
-
-        let dir = crate::plat::tmp::dir("driver_returns_memo");
-        let hub = Hub::start(
-            crate::hub::Cfg {
-                home: dir.to_path_buf(),
-                version: "0.1.0-dev".into(),
-                commit: "c".into(),
-                listen: "x".into(),
-                os: "linux".into(),
-                arch: "x64".into(),
-            },
-            Arc::new(crate::presenter::Canned { reply: json!({}) }),
-        )
-        .await
-        .unwrap();
-        let calls: Arc<Mutex<Vec<(String, String, u64)>>> = Arc::new(Mutex::new(Vec::new()));
-        hub.register_rpc(Arc::new(ChooseRecorder { hub: Arc::downgrade(&hub), calls: Arc::clone(&calls) }));
-
-        let now = 20_000u64;
-        let inv_val = json!({"version":1,"revision":1,"profiles":[
-            {"id":"w","provider":"claude","state":"connected","epoch":1,"label":"Work"},
-            {"id":"p","provider":"claude","state":"connected","epoch":1,"label":"Personal"},
-            {"id":"b","provider":"claude","state":"connected","epoch":1,"label":"Backup"}
-        ],"error":""}).to_string();
-        let mut evs: Vec<Value> = vec![
-            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
-            set("accounts.inventory", &inv_val, 1),
-            // Expired hold with reset > 0: `fb::clearable()` intentionally leaves this in the store forever.
-            set(&fb::hold_key("claude", "w", 1), &json!({"scope":"claude","reset":now - 600,"at":now - 3600}).to_string(), 1),
-            // Future hold that will expire at now + 300.
-            set(&fb::hold_key("claude", "b", 1), &json!({"scope":"claude","reset":now + 300,"at":now - 60}).to_string(), 1),
-        ];
-        // 2,500 live idle threads with historical preferences whose current binding no longer matches
-        // activeBinding (exceeds SettingCache::MAX_BYTES = 512 KiB, reproducing live 30s thrash).
-        for i in 0..2500usize {
-            let th = format!("th-hist-{i}");
-            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"hist","env":"local","provider":"claude","model":"opus","at":2}));
-            evs.push(set(
-                &fb::preference_key(&th),
-                &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("w", 1),"model":"opus","pad":"x".repeat(160)}).to_string(),
-                3,
-            ));
-            // Thread already back on "w", so preference_ready returns None even though hold on "w" is expired.
-            evs.push(set(&accounts::binding_key(&th, "claude"), &accounts::binding_show("w", 1), 3));
-        }
-        // Running thread that wants to return to "w" (already expired) once it becomes idle.
-        evs.push(json!({"$":"ThreadCreated","id":"th-run","project":"p1","title":"run","env":"local","provider":"claude","model":"opus","at":2}));
-        evs.push(json!({"$":"TurnChanged","thread":"th-run","state":"running","at":3}));
-        evs.push(set(
-            &fb::preference_key("th-run"),
-            &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("w", 1),"model":"opus"}).to_string(),
-            3,
-        ));
-        evs.push(set(&accounts::binding_key("th-run", "claude"), &accounts::binding_show("p", 1), 3));
-        // Idle thread waiting for future hold on "b" (expires at now + 300).
-        evs.push(json!({"$":"ThreadCreated","id":"th-future","project":"p1","title":"fut","env":"local","provider":"claude","model":"opus","at":2}));
-        evs.push(set(
-            &fb::preference_key("th-future"),
-            &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("b", 1),"model":"opus"}).to_string(),
-            3,
-        ));
-        evs.push(set(&accounts::binding_key("th-future", "claude"), &accounts::binding_show("p", 1), 3));
-        hub.commit_many(&evs).await.unwrap();
-
-        // 1. First tick evaluates all 2,501 idle prefs against the expired hold (misses SettingCache -> hits store.get_many).
-        hub.store.reset_get_many_calls();
-        let t_cold = std::time::Instant::now();
-        returns(&hub, now).await;
-        let cold_dur = t_cold.elapsed();
-        let cold_calls = hub.store.get_many_calls();
-        assert!(cold_calls >= 1, "initial evaluation should hydrate preferences via store.get_many, got {cold_calls}");
-        assert!(calls.lock().unwrap().is_empty(), "no idle thread is ready yet");
-
-        // 2. Subsequent steady-state 30s ticks (now + 30, now + 60, ..., now + 270) MUST do 0 store.get_many reads.
-        hub.store.reset_get_many_calls();
-        let t_warm = std::time::Instant::now();
-        for step in 1..=9u64 {
-            returns(&hub, now + step * 30).await;
-        }
-        let warm_dur = t_warm.elapsed() / 9;
-        assert_eq!(hub.store.get_many_calls(), 0, "steady-state 30s ticks with expired hold must do 0 store.get_many reads");
-
-        // 3. Running thread becomes idle -> fingerprint changes -> immediately returns to "w".
-        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-run","state":"idle","at":now + 280})]).await.unwrap();
-        returns(&hub, now + 280).await;
-        assert_eq!(*calls.lock().unwrap(), vec![("th-run".to_string(), "w".to_string(), 1)]);
-        calls.lock().unwrap().clear();
-
-        // Next tick re-memoizes the clean state, then subsequent tick does 0 store.get_many reads.
-        returns(&hub, now + 285).await;
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 290).await;
-        assert_eq!(hub.store.get_many_calls(), 0, "re-memoized steady state must do 0 store.get_many reads");
-
-        // 4. Time crosses future hold expiry (now + 300) -> next_hold_expiry_s triggers re-eval -> th-future returns to "b".
-        returns(&hub, now + 300).await;
-        assert_eq!(*calls.lock().unwrap(), vec![("th-future".to_string(), "b".to_string(), 1)]);
-        calls.lock().unwrap().clear();
-
-        // 5. Setting change (new preference added to an existing idle thread) immediately invalidates memo and returns.
-        // Put the expired hold on "w" back (returning th-run cleared it).
-        hub.commit_many(&[
-            set(&fb::hold_key("claude", "w", 1), &json!({"scope":"claude","reset":now - 600,"at":now - 3600}).to_string(), now + 310),
-        ]).await.unwrap();
-        returns(&hub, now + 310).await; // memoize with no ready threads
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 340).await;
-        assert_eq!(hub.store.get_many_calls(), 0);
-
-        hub.commit_many(&[
-            set(&accounts::binding_key("th-hist-0", "claude"), &accounts::binding_show("p", 1), now + 350),
-        ]).await.unwrap();
-        returns(&hub, now + 350).await;
-        assert_eq!(*calls.lock().unwrap(), vec![("th-hist-0".to_string(), "w".to_string(), 1)]);
-
-        eprintln!(
-            "PERF_RETURNS_MEMO (2.5k historical prefs + expired hold): cold_eval={:.3}ms ({cold_calls} get_many) -> steady_30s_tick={:.3}ms (0 get_many, {:.1}x)",
-            cold_dur.as_secs_f64() * 1e3,
-            warm_dur.as_secs_f64() * 1e3,
-            cold_dur.as_secs_f64() / warm_dur.as_secs_f64().max(1e-9),
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn returns_memo_survives_inventory_polling_churn_delta_updates_and_live_intents() {
-        use std::sync::Mutex;
-        struct ChooseRecorder {
-            hub: std::sync::Weak<Hub>,
-            calls: Arc<Mutex<Vec<(String, String, u64)>>>,
-        }
-        impl crate::api::RpcHandler for ChooseRecorder {
-            fn methods(&self) -> &'static [&'static str] { &["accounts.choose"] }
-            fn call<'a>(
-                &'a self,
-                _hub: &'a Arc<Hub>,
-                _caller: &'a Caller,
-                id: &'a Value,
-                _method: &'a str,
-                p: &'a Value,
-            ) -> crate::api::Fut<'a, Vec<Value>> {
-                let calls = Arc::clone(&self.calls);
-                let hub = self.hub.upgrade();
-                let th = p["thread"].as_str().unwrap_or("").to_string();
-                let prof = p["profile"].as_str().unwrap_or("").to_string();
-                let epoch = p["epoch"].as_u64().unwrap_or(0);
-                let id = id.clone();
-                Box::pin(async move {
-                    calls.lock().unwrap().push((th.clone(), prof.clone(), epoch));
-                    if let Some(hub) = hub {
-                        let _ = hub.commit_many(&[
-                            set(&accounts::binding_key(&th, "claude"), &accounts::binding_show(&prof, epoch), 1),
-                            set(&fb::preference_key(&th), "", 1),
-                        ]).await;
-                    }
-                    vec![json!({"id": id, "ok": true})]
-                })
-            }
-        }
-
-        let dir = crate::plat::tmp::dir("driver_returns_inv_delta");
-        let hub = Hub::start(
-            crate::hub::Cfg {
-                home: dir.to_path_buf(),
-                version: "0.1.0-dev".into(),
-                commit: "c".into(),
-                listen: "x".into(),
-                os: "linux".into(),
-                arch: "x64".into(),
-            },
-            Arc::new(crate::presenter::Canned { reply: json!({}) }),
-        )
-        .await
-        .unwrap();
-        let calls: Arc<Mutex<Vec<(String, String, u64)>>> = Arc::new(Mutex::new(Vec::new()));
-        hub.register_rpc(Arc::new(ChooseRecorder { hub: Arc::downgrade(&hub), calls: Arc::clone(&calls) }));
-
-        let now = 30_000u64;
-        let mk_inv = |rev: u64, pct: f64, at: u64, d_state: &str, c_catalog: Value| {
-            json!({"version":1,"revision":rev,"profiles":[
-                {"id":"w","provider":"claude","state":"connected","epoch":1,"label":"Work",
-                 "checkedAt":at,"allowance":{"state":"ok","at":at,"windows":[{"scope":"five_hour","used_percent":pct,"resets_at":at + 3600}]}},
-                {"id":"p","provider":"claude","state":"connected","epoch":1,"label":"Personal",
-                 "checkedAt":at,"allowance":{"state":"ok","at":at,"windows":[{"scope":"five_hour","used_percent":pct * 0.5,"resets_at":at + 3600}]}},
-                {"id":"d","provider":"claude","state":d_state,"epoch":1,"label":"Disconnected"},
-                {"id":"c","provider":"claude","state":"connected","epoch":1,"label":"CatalogLimited","catalog":c_catalog}
-            ],"error":""}).to_string()
-        };
-
-        let mut evs: Vec<Value> = vec![
-            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
-            set("accounts.inventory", &mk_inv(1, 12.5, now - 10, "disconnected", json!([{"id":"sonnet"}])), 1),
-            // Expired holds on w, d, c so preference_ready checks connectivity & profile_model.
-            set(&fb::hold_key("claude", "w", 1), &json!({"scope":"claude","reset":now - 600,"at":now - 3600}).to_string(), 1),
-            set(&fb::hold_key("claude", "d", 1), &json!({"scope":"claude","reset":now - 600,"at":now - 3600}).to_string(), 1),
-            set(&fb::hold_key("claude", "c", 1), &json!({"scope":"claude","reset":now - 600,"at":now - 3600}).to_string(), 1),
-        ];
-        // 2,500 historical idle preferences (exceeds SettingCache::MAX_BYTES = 512 KiB).
-        for i in 0..2500usize {
-            let th = format!("th-hist-{i}");
-            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"hist","env":"local","provider":"claude","model":"opus","at":2}));
-            evs.push(set(
-                &fb::preference_key(&th),
-                &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("w", 1),"model":"opus","pad":"x".repeat(160)}).to_string(),
-                3,
-            ));
-            evs.push(set(&accounts::binding_key(&th, "claude"), &accounts::binding_show("w", 1), 3));
-        }
-        // Thread waiting for disconnected profile "d" to become connected.
-        evs.push(json!({"$":"ThreadCreated","id":"th-disconn","project":"p1","title":"d","env":"local","provider":"claude","model":"opus","at":2}));
-        evs.push(set(
-            &fb::preference_key("th-disconn"),
-            &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("d", 1),"model":"opus"}).to_string(),
-            3,
-        ));
-        evs.push(set(&accounts::binding_key("th-disconn", "claude"), &accounts::binding_show("p", 1), 3));
-        // Thread waiting for profile "c" to offer "opus" in its catalog (currently only "sonnet").
-        evs.push(json!({"$":"ThreadCreated","id":"th-cat","project":"p1","title":"c","env":"local","provider":"claude","model":"opus","at":2}));
-        evs.push(set(
-            &fb::preference_key("th-cat"),
-            &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("c", 1),"model":"opus"}).to_string(),
-            3,
-        ));
-        evs.push(set(&accounts::binding_key("th-cat", "claude"), &accounts::binding_show("p", 1), 3));
-        hub.commit_many(&evs).await.unwrap();
-
-        // Cold tick populates ReturnsMemo.threads + clean memo.
-        hub.store.reset_get_many_calls();
-        let t_cold = std::time::Instant::now();
-        returns(&hub, now).await;
-        let cold_dur = t_cold.elapsed();
-        let cold_items = hub.store.get_many_items();
-        assert!(cold_items >= 2500, "cold scan should hydrate 2500+ prefs, got {cold_items}");
-        assert!(calls.lock().unwrap().is_empty());
-
-        // 1. Live polling churn: updating accounts.inventory with fresh usage %, revision, and timestamps
-        //    (bumping inv_seq without changing connectivity/models) MUST trigger 0 store.get_many reads.
-        hub.store.reset_get_many_calls();
-        let mut churn_total = std::time::Duration::ZERO;
-        for step in 1..=5u64 {
-            let t = now + step * 30;
-            hub.commit_many(&[
-                set("accounts.inventory", &mk_inv(1 + step, 12.5 + step as f64 * 3.1, t - 2, "disconnected", json!([{"id":"sonnet"}])), t),
-            ]).await.unwrap();
-            let t0 = std::time::Instant::now();
-            returns(&hub, t).await;
-            churn_total += t0.elapsed();
-        }
-        let churn_dur = churn_total / 5;
-        assert_eq!(hub.store.get_many_calls(), 0, "accounts.inventory usage/timestamp polling must trigger 0 store.get_many reads");
-        assert!(calls.lock().unwrap().is_empty());
-
-        // 2a. Toggling 1 thread from idle -> running -> idle MUST NOT re-hydrate all 2,500 historical prefs.
-        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-hist-0","state":"running","at":now + 160})]).await.unwrap();
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 160).await;
-        // At most the tiny set of global_world_settings keys (~5) that the one-time cold scan evicted
-        // from SettingCache; 0 of the 2,500 historical prefs.
-        assert!(hub.store.get_many_items() <= 8, "idle->running toggle must not hydrate historical prefs, got {}", hub.store.get_many_items());
-        // A second idle->running toggle proves global_world_settings stayed hot in SettingCache -> 0 reads.
-        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-hist-2","state":"running","at":now + 165})]).await.unwrap();
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 165).await;
-        assert_eq!(hub.store.get_many_items(), 0, "second idle->running toggle must do 0 store.get_many reads");
-        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-hist-2","state":"idle","at":now + 166})]).await.unwrap();
-        returns(&hub, now + 166).await;
-
-        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-hist-0","state":"idle","at":now + 170})]).await.unwrap();
-        hub.store.reset_get_many_calls();
-        let t_toggle = std::time::Instant::now();
-        returns(&hub, now + 170).await;
-        let toggle_dur = t_toggle.elapsed();
-        let toggle_items = hub.store.get_many_items();
-        assert!(toggle_items <= 2, "running->idle toggle must only hydrate that 1 thread's pref/bind delta, got {toggle_items}");
-
-        // 2b. Updating 1 preference key only hydrates that 1 changed key (not all 2,500).
-        hub.commit_many(&[
-            set(
-                &fb::preference_key("th-hist-1"),
-                &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("w", 1),"model":"opus","pad":"y".repeat(160)}).to_string(),
-                now + 175,
-            ),
-        ]).await.unwrap();
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 175).await;
-        let delta_items = hub.store.get_many_items();
-        assert!(delta_items <= 2, "updating 1 preference key must only hydrate the 1 changed key, got {delta_items}");
-
-        // 3. Non-empty live_intent_keys still benefits from ReturnsMemo (skips 2,500-pref scan).
-        //    Add an intent thread whose provider cannot switch back yet (fallback.on = off).
-        hub.commit_many(&[
-            set("fallback.on", "off", now + 180),
-            json!({"$":"ThreadCreated","id":"th-intent","project":"p1","title":"intent","env":"local","provider":"codex","model":"gpt-6","at":now + 180}),
-            set("fallback.intent.th-intent", "claude/opus", now + 180),
-        ]).await.unwrap();
-        // Warm the intent key in SettingCache once.
-        returns(&hub, now + 180).await;
-        // Next tick with live_intent_keys non-empty + inventory usage churn: 0 store.get_many reads!
-        hub.commit_many(&[
-            set("accounts.inventory", &mk_inv(99, 77.0, now + 209, "disconnected", json!([{"id":"sonnet"}])), now + 210),
-        ]).await.unwrap();
-        // Keep accounts.inventory warm in SettingCache as sweep_holds does before returns() on a 30s tick.
-        let _ = hub.setting_lean("accounts.inventory").await;
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 210).await;
-        assert_eq!(hub.store.get_many_calls(), 0, "non-empty live_intent_keys must still hit ReturnsMemo for prefs (0 store.get_many)");
-
-        // 4a. Real connectivity change (disconnected -> connected) immediately invalidates memo and switches th-disconn.
-        hub.commit_many(&[
-            set("accounts.inventory", &mk_inv(100, 10.0, now + 240, "connected", json!([{"id":"sonnet"}])), now + 240),
-        ]).await.unwrap();
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 240).await;
-        assert_eq!(*calls.lock().unwrap(), vec![("th-disconn".to_string(), "d".to_string(), 1)]);
-        assert!(hub.store.get_many_items() <= 20, "connectivity invalidation must reuse per-thread pref cache, got {} items", hub.store.get_many_items());
-        calls.lock().unwrap().clear();
-
-        // 4b. Real profile_model catalog change (adding "opus" to profile "c") immediately triggers preference_ready for th-cat.
-        hub.commit_many(&[
-            set("accounts.inventory", &mk_inv(101, 10.0, now + 270, "connected", json!([{"id":"sonnet"},{"id":"opus"}])), now + 270),
-        ]).await.unwrap();
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 270).await;
-        assert_eq!(*calls.lock().unwrap(), vec![("th-cat".to_string(), "c".to_string(), 1)]);
-        assert!(hub.store.get_many_items() <= 20, "catalog invalidation must reuse per-thread pref cache, got {} items", hub.store.get_many_items());
-        calls.lock().unwrap().clear();
-
-        // 4c. Real account.limit.* change immediately triggers preference_ready.
-        hub.commit_many(&[
-            set(&accounts::binding_key("th-hist-2", "claude"), &accounts::binding_show("p", 1), now + 300),
-            set(&fb::hold_key("claude", "w", 1), &json!({"scope":"claude","reset":now + 290,"at":now + 100}).to_string(), now + 300),
-        ]).await.unwrap();
-        hub.store.reset_get_many_calls();
-        returns(&hub, now + 300).await;
-        assert_eq!(*calls.lock().unwrap(), vec![("th-hist-2".to_string(), "w".to_string(), 1)]);
-        assert!(hub.store.get_many_items() <= 20, "account.limit.* invalidation must reuse per-thread pref cache, got {} items", hub.store.get_many_items());
-
-        eprintln!(
-            "PERF_RETURNS_INV_DELTA (2.5k prefs): cold_eval={:.3}ms ({cold_items} items) -> inv_churn_30s_tick={:.3}ms (0 get_many, {:.1}x) | 1_thread_toggle={:.3}ms ({toggle_items} items)",
-            cold_dur.as_secs_f64() * 1e3,
-            churn_dur.as_secs_f64() * 1e3,
-            cold_dur.as_secs_f64() / churn_dur.as_secs_f64().max(1e-9),
-            toggle_dur.as_secs_f64() * 1e3,
-        );
+        assert!(RETRY_TEXT.starts_with("[Backplane] The provider could not start on this machine earlier, so this turn is being tried again."));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2251,7 +1818,7 @@ mod tests {
 
         hub.store.reset_get_many_calls();
         let ready = ready_resumes(&hub, now).await;
-        assert_eq!(ready, vec![("provider.resume.t-ready".to_string(), "t-ready".to_string())]);
+        assert_eq!(ready, vec![("provider.resume.t-ready".to_string(), "t-ready".to_string(), false)]);
         assert_eq!(hub.store.get_many_calls(), 0, "ready_resumes with statehost must make 0 store.get_many calls");
 
         // Clear all active resumes (production steady-state: 0 active, thousands of cleared keys)

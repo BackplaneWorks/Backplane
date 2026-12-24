@@ -403,7 +403,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     }
 }
 
-/** What a page row says that is the phone's own business. Pure: DevicesPageTest. */
+/** What a page row says that is the phone's own business. Pure. */
 object PageRow {
     /** The row's code: its rows when they draw a square of '0'/'1' (anything else draws nothing, never half a code). */
     fun qr(r: JSONObject): List<String> {

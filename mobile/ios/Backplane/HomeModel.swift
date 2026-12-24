@@ -3,7 +3,7 @@ import Foundation
 // The phone's home (docs/ALWAYS-ON.md section 8 on a phone): three tabs over the hub's sections (present/sections.rs through data/1
 // `sidebar.sections`). Inbox is what needs the person, what runs and what they put off; Crew is Bub, the bots and the rooms; Bench is the
 // projects. The hub decides what is in each section; this file only says which tab draws it and how a row's status reads. No SwiftUI here:
-// HomeModelTests compiles it alone. The same rules as the Android app's HomeModel.kt.
+// Foundation only. The same rules as the Android app's HomeModel.kt.
 
 enum HomeTab: String, CaseIterable {
     case inbox, bench, crew

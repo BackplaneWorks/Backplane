@@ -75,6 +75,10 @@ mod tests {
         m.info("mgmt.checks.d", &json!({"project": m.project, "badge": {"n": 12, "tone": "warn"}, "total": 12, "drc": ran(12), "erc": ran(0), "groups": [
             {"source": "drc", "rule": "footprint_symbol_mismatch", "excluded": false, "n": 10, "rows": [row("a", "C1"), row("b", "C2"), row("c", "P5")]},
             {"source": "drc", "rule": "silk_edge_clearance", "excluded": false, "n": 2, "rows": [row("d", "P1")]}]}).to_string());
+        m.info("mgmt.bom.d", &json!({"project": m.project, "source": "file", "parts": 11, "boards": 5, "lines": [
+            {"id": "l1", "refs": ["C1", "C2"], "qty": 2, "value": "10uF", "footprint": "Capacitor_SMD:C_0603_1608Metric", "mpn": "CL10A106KP8NNNC", "fab": "C19702", "dnp": false, "stock": {"status": "in", "stock": 50000, "price": 0.012, "class": "basic", "need": 10}},
+            {"id": "l2", "refs": ["R1"], "qty": 1, "value": "10k", "footprint": "Resistor_SMD:R_0603_1608Metric", "mpn": "", "fab": "", "dnp": false, "stock": null}
+        ]}).to_string());
     }
 
     /// Keyboard's rows (the hub answers `keybinds.list` with them): long chords, one changed, one fixed, one with no key.
@@ -119,6 +123,15 @@ mod tests {
         for name in all.as_object().unwrap().keys().filter(|n| n.starts_with("viewer-")) {
             rig.frame(cx, name, |a, _, cx| show(a, picture(all, name), cx));
         }
+        rig.frame(cx, "viewer-review-bom", |a, _, cx| {
+            let mut p = picture(all, "viewer-review");
+            if let Some(tabs) = p["thread"]["viewer"]["review"]["tabs"].as_array_mut() {
+                for tab in tabs {
+                    tab["on"] = json!(tab["page"] == "bom");
+                }
+            }
+            show(a, p, cx);
+        });
         // the menu first, drawn: the nav is taken from it
         rig.draw(cx, |a, _, cx| { a.open_settings(cx); show(a, menu(all), cx); });
         for (name, page) in [("settings-open", "general"), ("settings-notifications", "notifications"), ("settings-accounts", "accounts"), ("settings-agents", "agents"),

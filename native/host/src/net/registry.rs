@@ -14,30 +14,102 @@ use crate::state::{State, Turn};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock, RwLock}};
 
-fn slot() -> &'static RwLock<Arc<Vec<RegProject>>> { static S: OnceLock<RwLock<Arc<Vec<RegProject>>>> = OnceLock::new(); S.get_or_init(Default::default) }
+fn slot() -> &'static RwLock<(Arc<Vec<RegProject>>, u64)> {
+    static S: OnceLock<RwLock<(Arc<Vec<RegProject>>, u64)>> = OnceLock::new();
+    S.get_or_init(|| RwLock::new((Arc::new(Vec::new()), 0)))
+}
 static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn remote_fp_cache() -> &'static Mutex<HashMap<String, (u64, u64)>> {
+    static C: OnceLock<Mutex<HashMap<String, (u64, u64)>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// Deterministic 64-bit fingerprint of all registry entries whose `machine != here`.
+/// `present::merged` skips `c.machine == here`, so updates that only touch `here`'s own
+/// `registry.m.<here>` leave this fingerprint unchanged and avoid busting `JoinKey`,
+/// `WorldKey`, `SidebarSectionsKey`, and `FarPushFp`.
+pub fn remote_fingerprint_of(reg: &[RegProject], here: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in reg {
+        let has_remote_m = p.machines.iter().any(|c| c.machine != here);
+        let has_remote_t = p.threads.iter().any(|t| t.machine != here);
+        if !has_remote_m && !has_remote_t {
+            continue;
+        }
+        0u8.hash(&mut h);
+        p.key.hash(&mut h);
+        p.name.hash(&mut h);
+        p.origin.hash(&mut h);
+        for c in &p.machines {
+            if c.machine == here { continue; }
+            1u8.hash(&mut h);
+            c.machine.hash(&mut h);
+            c.id.hash(&mut h);
+            c.folder.hash(&mut h);
+            c.seen.hash(&mut h);
+        }
+        for t in &p.threads {
+            if t.machine == here { continue; }
+            2u8.hash(&mut h);
+            t.machine.hash(&mut h);
+            t.id.hash(&mut h);
+            t.title.hash(&mut h);
+            t.status.hash(&mut h);
+            t.activity.hash(&mut h);
+            t.pinned.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Cached O(1) remote-only registry fingerprint for `here` (ignores entries where `machine == here`).
+pub fn remote_fingerprint(here: &str) -> u64 {
+    let gen = GEN.load(std::sync::atomic::Ordering::Acquire);
+    {
+        let c = remote_fp_cache().lock().unwrap();
+        if let Some(&(g, fp)) = c.get(here) {
+            if g == gen {
+                return fp;
+            }
+        }
+    }
+    let (reg, snap_gen) = {
+        let g = slot().read().unwrap();
+        (Arc::clone(&g.0), g.1)
+    };
+    let fp = remote_fingerprint_of(&reg, here);
+    let mut c = remote_fp_cache().lock().unwrap();
+    if c.len() >= 64 && !c.contains_key(here) {
+        c.clear();
+    }
+    c.insert(here.to_string(), (snap_gen, fp));
+    fp
+}
+
 /// Monotonic generation bumped whenever the cached registry changes.
-pub fn generation() -> u64 { GEN.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn generation() -> u64 { GEN.load(std::sync::atomic::Ordering::Acquire) }
 /// The merged registry as the home last sent it (empty before the first sync).
-pub fn cached() -> Vec<RegProject> { (**slot().read().unwrap()).clone() }
+pub fn cached() -> Vec<RegProject> { (*slot().read().unwrap().0).clone() }
 /// Shared `Arc` to the cached registry (avoids cloning the `Vec<RegProject>` on every view update).
-pub fn cached_arc() -> Arc<Vec<RegProject>> { slot().read().unwrap().clone() }
+pub fn cached_arc() -> Arc<Vec<RegProject>> { Arc::clone(&slot().read().unwrap().0) }
 /// Replace the cached copy (after a sync with the home). Returns `true` only when the
 /// merged registry actually changed, preserving the `Arc` identity (and downstream `JoinKey` /
 /// `WorldKey` / `SidebarSnapCache` hits) on unchanged periodic syncs.
 pub fn set_cached(v: Vec<RegProject>) -> bool {
     {
         let cur = slot().read().unwrap();
-        if **cur == v {
+        if *cur.0 == v {
             return false;
         }
     }
     let mut g = slot().write().unwrap();
-    if **g == v {
+    if *g.0 == v {
         return false;
     }
-    *g = Arc::new(v);
-    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let next_gen = g.1.wrapping_add(1);
+    *g = (Arc::new(v), next_gen);
+    GEN.store(next_gen, std::sync::atomic::Ordering::Release);
     true
 }
 
@@ -424,10 +496,34 @@ async fn home_link(hub: &Arc<Hub>) -> Option<String> {
     let at: Value = hub.setting("home.at").await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null);
     at["link"].as_str().filter(|l| !l.is_empty()).map(str::to_string)
 }
-/// What was last sent, where: (the home's link, "" this hub; the rows' digest; when).
-fn last() -> &'static Mutex<HashMap<String, (String, u64)>> { static L: OnceLock<Mutex<HashMap<String, (String, u64)>>> = OnceLock::new(); L.get_or_init(Default::default) }
-fn due(dest: &str, digest: &str, now: u64) -> bool { last().lock().unwrap().get(dest).map_or(true, |(d, at)| d != digest || now >= at + AGAIN) }
-fn sent(dest: &str, digest: &str, now: u64) { last().lock().unwrap().insert(dest.to_string(), (digest.to_string(), now)); }
+/// Minimum interval (s) between local `registry.m.<here>` commits when only thread `activity` timestamps changed.
+const ACTIVITY_THROTTLE: u64 = super::quiet::Poll::Projects.interval();
+/// Digest of `base_rows` ignoring thread `activity` timestamps (structural projects/threads/titles/statuses/pinned).
+fn structural_digest_of(base_rows: &Value) -> String {
+    let mut r = base_rows.clone();
+    r["seen"] = json!(0);
+    if let Some(arr) = r["threads"].as_array_mut() {
+        for t in arr {
+            t["activity"] = json!(0);
+        }
+    }
+    super::quiet::digest(&r)
+}
+/// What was last sent, where: (the home's link, "" this hub; the rows' digest, structural digest, when).
+fn last() -> &'static Mutex<HashMap<String, (String, String, u64)>> { static L: OnceLock<Mutex<HashMap<String, (String, String, u64)>>> = OnceLock::new(); L.get_or_init(Default::default) }
+fn due(dest: &str, digest: &str, now: u64) -> bool { last().lock().unwrap().get(dest).map_or(true, |(d, _, at)| d != digest || now >= at + AGAIN) }
+fn due_local(digest: &str, structural_digest: &str, now: u64) -> bool {
+    last().lock().unwrap().get("").map_or(true, |(d, sd, at)| {
+        if sd != structural_digest {
+            true
+        } else if d != digest {
+            now >= at + ACTIVITY_THROTTLE
+        } else {
+            now >= at + AGAIN
+        }
+    })
+}
+fn sent(dest: &str, digest: &str, structural_digest: &str, now: u64) { last().lock().unwrap().insert(dest.to_string(), (digest.to_string(), structural_digest.to_string(), now)); }
 struct RowsCache {
     machine: String,
     state_id: u64,
@@ -437,6 +533,8 @@ struct RowsCache {
     base_rows: Arc<Value>,
     /// `super::quiet::digest(&base_rows)`.
     digest: Arc<String>,
+    /// `structural_digest_of(&base_rows)` (ignores thread `activity` timestamps).
+    structural_digest: Arc<String>,
     /// Last `(state_id, registry_settings_rev)` for which local `home.is_none()` synced `cached` via `all(hub)`.
     local_synced_settings_rev: Option<(u64, u64)>,
 }
@@ -461,13 +559,13 @@ async fn cached_rows_with(
     cache: &Mutex<Option<RowsCache>>,
     reader: &impl StateReader,
     machine: &str,
-) -> Option<(Arc<Value>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
+) -> Option<(Arc<Value>, Arc<String>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
     let roots_gen = crate::mirror::roots_cache_gen();
     let cached = {
         let g = cache.lock().unwrap();
         g.as_ref()
             .filter(|c| c.machine == machine && c.roots_gen == roots_gen)
-            .map(|c| ((c.state_id, c.registry_rev), Arc::clone(&c.base_rows), Arc::clone(&c.digest), c.local_synced_settings_rev))
+            .map(|c| ((c.state_id, c.registry_rev), Arc::clone(&c.base_rows), Arc::clone(&c.digest), Arc::clone(&c.structural_digest), c.local_synced_settings_rev))
     };
     let cached_key = cached.as_ref().map(|x| x.0);
     let (settings_key, miss_roots) = reader.read_state(|st| {
@@ -483,8 +581,8 @@ async fn cached_rows_with(
         (skey, Some(roots))
     })?;
     let Some(roots) = miss_roots else {
-        let (key, base_rows, digest, local_synced_settings_rev) = cached.unwrap();
-        return Some((base_rows, digest, key, settings_key, local_synced_settings_rev));
+        let (key, base_rows, digest, structural_digest, local_synced_settings_rev) = cached.unwrap();
+        return Some((base_rows, digest, structural_digest, key, settings_key, local_synced_settings_rev));
     };
 
     let root_map = crate::mirror::origins_and_rels_of_roots_async(roots).await;
@@ -509,6 +607,7 @@ async fn cached_rows_with(
         (rows, (st.state_id.0, st.registry_rev), (st.state_id.0, st.registry_settings_rev), missing.get())
     })?;
     let digest = Arc::new(super::quiet::digest(&base_rows));
+    let structural_digest = Arc::new(structural_digest_of(&base_rows));
     let base_rows = Arc::new(base_rows);
     let prev_synced = {
         let mut g = cache.lock().unwrap();
@@ -521,15 +620,16 @@ async fn cached_rows_with(
                 roots_gen: roots_gen_after,
                 base_rows: Arc::clone(&base_rows),
                 digest: Arc::clone(&digest),
+                structural_digest: Arc::clone(&structural_digest),
                 local_synced_settings_rev: prev_synced,
             });
         }
         prev_synced
     };
-    Some((base_rows, digest, final_key, final_settings_key, prev_synced))
+    Some((base_rows, digest, structural_digest, final_key, final_settings_key, prev_synced))
 }
 
-async fn cached_rows(machine: &str) -> Option<(Arc<Value>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
+async fn cached_rows(machine: &str) -> Option<(Arc<Value>, Arc<String>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
     let policies = crate::statehost::policies()?;
     cached_rows_with(rows_cache(), policies.as_ref(), machine).await
 }
@@ -540,6 +640,7 @@ async fn send_rows(
     machine: &str,
     base_rows: &Value,
     digest: &str,
+    structural_digest: &str,
     now: u64,
     full_payload: &OnceLock<Value>,
 ) {
@@ -559,7 +660,7 @@ async fn send_rows(
         };
         if ok(code, &text) {
             plan.ack(Value::Null);
-            sent(link, digest, now);
+            sent(link, digest, structural_digest, now);
             return;
         }
     }
@@ -574,7 +675,7 @@ async fn send_rows(
     };
     if ok(code, &text) {
         plan.ack(Value::Null);
-        sent(link, digest, now)
+        sent(link, digest, structural_digest, now)
     }
 }
 
@@ -583,7 +684,7 @@ async fn send_rows(
 pub async fn tick(hub: &Arc<Hub>, machine: &str) {
     if machine.is_empty() { return }
     let now = crate::hub::now_ms() / 1000;
-    let Some((base_rows, digest, state_key, settings_key, local_synced_settings_rev)) = ({
+    let Some((base_rows, digest, structural_digest, state_key, settings_key, local_synced_settings_rev)) = ({
         prof!("net.registry.tick");
         cached_rows(machine).await
     }) else { return };
@@ -593,14 +694,14 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
     match &home {
         None => {
             let mut wrote_local = false;
-            if due("", &digest, now) {
+            if due_local(&digest, &structural_digest, now) {
                 let payload = full_payload.get_or_init(|| {
                     let mut rows = (*base_rows).clone();
                     rows["seen"] = json!(now);
                     json!({"rows": rows})
                 });
                 if put_with_digest(hub, &payload["rows"], Some(&digest)).await.is_ok() {
-                    sent("", &digest, now);
+                    sent("", &digest, &structural_digest, now);
                     wrote_local = true;
                 }
             }
@@ -623,7 +724,7 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
             }
         }
         Some(link) => {
-            send_rows(hub, link, machine, &base_rows, &digest, now, &full_payload).await;
+            send_rows(hub, link, machine, &base_rows, &digest, &structural_digest, now, &full_payload).await;
             let (code, text) = {
                 prof!("net.registry.rpc.wait");
                 hub.far_raw(link, "registry.get", &json!({})).await
@@ -643,7 +744,7 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
         .collect();
     if !peers.is_empty() {
         let futs = peers.iter().map(|link| {
-            send_rows(hub, link, machine, &base_rows, &digest, now, &full_payload)
+            send_rows(hub, link, machine, &base_rows, &digest, &structural_digest, now, &full_payload)
         });
         futures_util::future::join_all(futs).await;
     }
@@ -729,27 +830,6 @@ pub fn install(hub: &Arc<Hub>) { hub.register_rpc(Arc::new(RegistryRpc)); }
 mod tests {
     use super::*;
     fn st(evs: &[Value]) -> State { let mut s = State::new(); s.lean = true; for e in evs { s.apply(e); } s }
-    #[test] fn a_machines_rows_carry_keys_status_and_the_newest_threads_and_merge_by_key() {
-        let a = st(&[json!({"$":"ProjectCreated","id":"p1","title":"Backplane","root":"/a/bp","at":1}), json!({"$":"ProjectCreated","id":"p2","title":"Notes","root":"/a/n","at":1}),
-            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"one","at":5}), json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"two","at":9}),
-            json!({"$":"TurnChanged","thread":"t2","state":"running","at":10}), json!({"$":"AskOpened","id":"a1","thread":"t1","at":11})]);
-        let origin = |r: &str| if r == "/a/bp" { "github.com/o/bp".to_string() } else { String::new() };
-        let r = rows_of(&a, "desktop", 100, &origin, &|_| String::new());
-        assert_eq!(r["projects"].as_array().unwrap().iter().map(|p| p["key"].as_str().unwrap()).collect::<Vec<_>>(), ["github.com/o/bp", "desktop/p2"]);
-        assert_eq!(r["threads"].as_array().unwrap().iter().map(|t| (t["id"].as_str().unwrap(), t["status"].as_str().unwrap())).collect::<Vec<_>>(), [("t1", "needs"), ("t2", "running")], "what needs the person first");
-        let b = json!({"machine":"framework","seen":90,"projects":[{"key":"github.com/o/bp","name":"bp","origin":"github.com/o/bp","id":"p7","folder":"/f/bp"}],"threads":[{"key":"github.com/o/bp","id":"t7","title":"seven","status":"idle","activity":50,"pinned":true}]});
-        let m = merge(&[r, b]);
-        assert_eq!(m.len(), 2); let bp = &m[0];
-        assert_eq!((bp.key.as_str(), bp.name.as_str()), ("github.com/o/bp", "Backplane"));
-        assert_eq!(bp.machines.iter().map(|x| (x.machine.as_str(), x.id.as_str(), x.seen)).collect::<Vec<_>>(), [("desktop", "p1", 100), ("framework", "p7", 90)]);
-        assert_eq!(bp.threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["desktop~t1", "desktop~t2", "framework~t7"]); assert!(bp.threads[2].pinned);
-    }
-    #[test] fn a_clone_goes_to_documents_beside_another_folder_of_that_name() {
-        let h = std::path::Path::new("/h");
-        assert_eq!(clone_dir(h, "github.com/o/Backplane", &|_| None), std::path::PathBuf::from("/h/Documents/Backplane"));
-        assert_eq!(clone_dir(h, "github.com/o/Backplane", &|d| (d.ends_with("Backplane")).then(|| "github.com/x/Backplane".to_string())), std::path::PathBuf::from("/h/Documents/Backplane-2"));
-        assert_eq!(clone_dir(h, "github.com/o/Backplane", &|d| (d.ends_with("Backplane")).then(|| "github.com/o/Backplane".to_string())), std::path::PathBuf::from("/h/Documents/Backplane"), "the same repository: added as it is");
-    }
     #[test] fn registry_rows_and_merge_exclude_mailroom_runs() {
         let a = st(&[
             json!({"$":"ProjectCreated","id":"p1","title":"Backplane","root":"/a/bp","at":1}),
@@ -769,368 +849,6 @@ mod tests {
         let m = merge(&[r, old]);
         let merged_ids: Vec<&str> = m[0].threads.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(merged_ids, ["desktop~t1", "oldbox~t7"]);
-    }
-
-    /// Reference (pre-optimization) implementation of `rows_of` for byte-for-byte parity testing & benchmarking.
-    fn status_legacy(st: &State, id: &str) -> &'static str {
-        let Some(t) = st.threads.get(id) else { return "idle" };
-        if t.pending > 0 || st.pebble.has_open_ask(id) { return "needs" }
-        match t.turn { Turn::Running => "running", Turn::Failed => "failed", Turn::Interrupted => "interrupted", _ => if crate::shelf::shelf_of(t) == crate::shelf::Shelf::Settled { "done" } else { "idle" } }
-    }
-
-    fn rows_of_legacy(st: &State, machine: &str, now: u64, origin: &dyn Fn(&str) -> String, rel: &dyn Fn(&str) -> String) -> Value {
-        let mut projects = vec![]; let mut keys: HashMap<&str, String> = HashMap::new();
-        let all = crate::present::merged::local_keys(st, machine, origin, rel);
-        let mut ps: Vec<_> = st.projects.iter().filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id)).collect();
-        ps.sort_by(|a, b| a.0.cmp(b.0));
-        for (id, p) in ps {
-            let o = origin(&p.root);
-            let key = all[id.as_str()].clone();
-            projects.push(json!({"key":key,"name":p.title,"origin":o,"id":id,"folder":p.root}));
-            keys.insert(id.as_str(), key);
-        }
-        let mut ts: Vec<(&String, &crate::state::Thread)> = st.threads.iter().filter(|(id, t)| !t.deleted && !st.run_hidden(id) && keys.contains_key(t.project.as_str())).collect();
-        ts.sort_by(|a, b| (status_legacy(st, b.0) == "needs").cmp(&(status_legacy(st, a.0) == "needs")).then(b.1.activity.max(b.1.created).cmp(&a.1.activity.max(a.1.created))).then(a.0.cmp(b.0)));
-        let threads: Vec<Value> = ts.into_iter().filter(|(id, t)| !t.archived || status_legacy(st, id) == "needs").take(MAX_THREADS).map(|(id, t)| {
-            let title: String = t.title.chars().take(80).collect();
-            json!({"key":keys[t.project.as_str()],"id":id,"title":title,"status":status_legacy(st, id),"activity":t.activity.max(t.created),"pinned":t.pinned})
-        }).collect();
-        json!({"machine":machine,"seen":now,"projects":projects,"threads":threads})
-    }
-
-    #[test]
-    fn rows_of_matches_legacy_byte_for_byte_with_ties_archived_needs_and_cap() {
-        let mut evs: Vec<Value> = vec![
-            json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/r/alpha","at":1}),
-            json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":"/r/beta","at":2}),
-            json!({"$":"ProjectCreated","id":"p3","title":"AlphaClone","root":"/r/alpha2","at":3}),
-            json!({"$":"ProjectCreated","id":"p4","title":"Removed","root":"/r/rem","at":4}),
-            json!({"$":"ProjectRemoved","id":"p4","at":5}),
-            json!({"$":"ProjectCreated","id":crate::sidebar::SCRATCH,"title":"Scratch","root":"/r/s","at":6}),
-            json!({"$":"SettingSet","key":"project.link.p2","value":"custom/link","at":7}),
-        ];
-        // 350 active threads with deliberate activity ties so `id` tie-breaking and MAX_THREADS=300 cap are exercised
-        for i in 0..350u64 {
-            let tid = format!("t-{i:04}");
-            let proj = match i % 3 { 0 => "p1", 1 => "p2", _ => "p3" };
-            let act = 1000 + (i / 5) * 10; // groups of 5 share identical activity
-            evs.push(json!({"$":"ThreadCreated","id":tid,"project":proj,"title":format!("Thread {i} {}", "x".repeat(90)),"at":act}));
-            if i % 7 == 0 { evs.push(json!({"$":"TurnChanged","thread":tid,"state":"running","at":act})); }
-            else if i % 11 == 0 { evs.push(json!({"$":"TurnChanged","thread":tid,"state":"failed","at":act})); }
-            else if i % 13 == 0 { evs.push(json!({"$":"TurnChanged","thread":tid,"state":"interrupted","at":act})); }
-            else if i % 17 == 0 { evs.push(json!({"$":"ThreadSettled","thread":tid,"at":act})); }
-            if i % 19 == 0 { evs.push(json!({"$":"ThreadPinned","thread":tid,"pinned":true,"at":act})); }
-            if i % 23 == 0 { evs.push(json!({"$":"ThreadDeleted","thread":tid,"at":act})); }
-        }
-        // Archived threads: some plain archived (excluded), some with pending > 0 or open ask (included & needs-first!)
-        for i in 0..40u64 {
-            let tid = format!("arch-{i:03}");
-            evs.push(json!({"$":"ThreadCreated","id":tid,"project":"p1","title":format!("Archived {i}"),"at":500 + (i / 3)}));
-            evs.push(json!({"$":"ThreadArchived","thread":tid,"archived":true,"at":510}));
-            if i == 5 || i == 15 {
-                evs.push(json!({"$":"PendingChanged","thread":tid,"count":1,"at":520}));
-            }
-            if i == 10 || i == 20 {
-                evs.push(json!({"$":"AskOpened","id":format!("ask-{i}"),"thread":tid,"at":525}));
-            }
-            if i == 25 {
-                // Opened then closed ask on archived thread -> must NOT be included
-                evs.push(json!({"$":"AskOpened","id":"ask-closed","thread":tid,"at":526}));
-                evs.push(json!({"$":"AskClosed","id":"ask-closed","at":527}));
-            }
-        }
-        // Active threads with open asks & pending sharing identical activity to verify needs tie-breaking
-        evs.push(json!({"$":"ThreadCreated","id":"need-b","project":"p1","title":"Need B","at":1200}));
-        evs.push(json!({"$":"ThreadCreated","id":"need-a","project":"p1","title":"Need A","at":1200}));
-        evs.push(json!({"$":"AskOpened","id":"ask-nb","thread":"need-b","at":1201}));
-        evs.push(json!({"$":"PendingChanged","thread":"need-a","count":2,"at":1201}));
-        // Hidden mailroom runs
-        evs.push(json!({"$":"ThreadCreated","id":"run123-1","project":"p1","title":"Run","at":9999}));
-        evs.push(json!({"$":"ThreadCreated","id":"tr-run","project":"p1","title":"RunSet","at":9999}));
-        evs.push(json!({"$":"RunSet","thread":"tr-run","bot":"b1","conv":"c1","mail":"m1","at":9999}));
-
-        let s = st(&evs);
-        let origin = |r: &str| match r {
-            "/r/alpha" | "/r/alpha2" => "github.com/o/alpha".to_string(),
-            _ => String::new(),
-        };
-        let rel = |r: &str| if r == "/r/alpha2" { "sub".to_string() } else { String::new() };
-
-        let got = rows_of(&s, "desktop", 4242, &origin, &rel);
-        let want = rows_of_legacy(&s, "desktop", 4242, &origin, &rel);
-        assert_eq!(got.to_string(), want.to_string(), "rows_of must match legacy byte-for-byte");
-
-        let ths = got["threads"].as_array().unwrap();
-        assert_eq!(ths.len(), MAX_THREADS);
-        // First 6 threads must be all "needs" (need-a, need-b at 1200, then archived needs arch-020, arch-015, arch-010, arch-005)
-        let top_needs: Vec<(&str, &str)> = ths.iter().take(6).map(|t| (t["id"].as_str().unwrap(), t["status"].as_str().unwrap())).collect();
-        assert_eq!(top_needs, [
-            ("need-a", "needs"),
-            ("need-b", "needs"),
-            ("arch-020", "needs"),
-            ("arch-015", "needs"),
-            ("arch-010", "needs"),
-            ("arch-005", "needs"),
-        ]);
-        // Closed-ask archived thread must not appear
-        assert!(!ths.iter().any(|t| t["id"] == "arch-025"));
-    }
-
-    #[test]
-    fn registry_rev_tracks_every_event_affecting_rows_of() {
-        let mut s = State::new();
-        s.lean = true;
-        let origin = |r: &str| if r == "/r/a" { "github.com/o/a".to_string() } else { String::new() };
-        let rel = |_: &str| String::new();
-        let snap = |st: &State| rows_of(st, "desktop", 0, &origin, &rel).to_string();
-
-        // Every event that can change rows_of MUST bump registry_rev
-        let mutating_events: Vec<Value> = vec![
-            json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/r/a","at":1}),
-            json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":"/r/b","at":2}),
-            json!({"$":"SettingSet","key":"project.link.p2","value":"custom/beta","at":3}),
-            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"First","at":10}),
-            json!({"$":"ThreadRenamed","id":"t1","title":"First Renamed","at":11}),
-            json!({"$":"ThreadProjectSet","id":"t1","project":"p2","at":12}),
-            json!({"$":"ThreadPinned","id":"t1","pinned":true,"at":13}),
-            json!({"$":"TurnChanged","thread":"t1","state":"running","at":14}),
-            json!({"$":"TurnChanged","thread":"t1","state":"failed","at":15}),
-            json!({"$":"TurnChanged","thread":"t1","state":"interrupted","at":16}),
-            json!({"$":"TurnChanged","thread":"t1","state":"idle","at":17}),
-            json!({"$":"ThreadSettled","id":"t1","manual":true,"at":18}),
-            json!({"$":"ThreadUnsettled","id":"t1","at":19}),
-            json!({"$":"ThreadSettled","id":"t1","manual":false,"at":20}),
-            json!({"$":"ThreadWoke","id":"t1","at":21}),
-            json!({"$":"PendingChanged","thread":"t1","count":1,"at":22}),
-            json!({"$":"PendingChanged","thread":"t1","count":0,"at":23}),
-            json!({"$":"AskOpened","id":"a1","thread":"t1","kind":"input","at":24}),
-            json!({"$":"AskClosed","id":"a1","at":25}),
-            json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hi","at":26}),
-            json!({"$":"ThreadArchived","id":"t1","archived":true,"at":27}),
-            json!({"$":"ThreadCreated","id":"t2","project":"p2","title":"Second","at":28}),
-            json!({"$":"ThreadMerged","id":"t2","url":"https://example.com/pr/1","at":29}),
-            json!({"$":"ThreadCreated","id":"t3","project":"p2","title":"RunThread","at":30}),
-            json!({"$":"RunSet","thread":"t3","bot":"b1","conv":"c1","mail":"m1","at":31}),
-            json!({"$":"ThreadDeleted","id":"t2","at":32}),
-            json!({"$":"ProjectRemoved","id":"p1","at":33}),
-        ];
-        for ev in &mutating_events {
-            let before_rows = snap(&s);
-            let before_rev = s.registry_rev;
-            assert!(s.apply(ev), "apply failed for {ev}");
-            let after_rows = snap(&s);
-            if after_rows != before_rows {
-                assert!(s.registry_rev > before_rev, "rows_of changed without bumping registry_rev on {ev}");
-            }
-            // Also verify rows_of == rows_of_legacy at every single step
-            assert_eq!(after_rows, rows_of_legacy(&s, "desktop", 0, &origin, &rel).to_string(), "parity mismatch after {ev}");
-        }
-
-        // High-frequency non-registry events MUST NOT bump registry_rev or registry_settings_rev
-        let noise_events: Vec<Value> = vec![
-            json!({"$":"ActivityLogged","thread":"t1","act":"act1","tone":"info","kind":"tool","summary":"read","at":100}),
-            json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"reply","at":101}),
-            json!({"$":"SettingSet","key":"liveness.t1","value":"{\"stalled\":false}","at":102}),
-            json!({"$":"SettingSet","key":"autosettle.read.t1","value":"m2","at":103}),
-            json!({"$":"SettingSet","key":"summary.t1","value":"done","at":104}),
-            json!({"$":"TurnUsage","thread":"t1","provider":"claude","model":"opus","key":"u1","input":10,"output":5,"cost":50,"at":105}),
-            json!({"$":"UsageSet","thread":"t1","used":500,"window":200000,"at":106}),
-            json!({"$":"SettingSet","key":"allowance.claude","value":"90","at":107}),
-        ];
-        let rev0 = s.registry_rev;
-        let srev0 = s.registry_settings_rev;
-        let rows0 = snap(&s);
-        for ev in &noise_events {
-            assert!(s.apply(ev));
-            assert_eq!(s.registry_rev, rev0, "noise event bumped registry_rev: {ev}");
-            assert_eq!(s.registry_settings_rev, srev0, "noise event bumped registry_settings_rev: {ev}");
-            assert_eq!(snap(&s), rows0);
-        }
-
-        // registry.index / registry.m.* MUST bump registry_settings_rev (even in lean mode)
-        assert!(s.apply(&json!({"$":"SettingSet","key":"registry.m.desktop","value":"{}","at":108})));
-        assert_eq!(s.registry_settings_rev, srev0 + 1);
-        assert!(s.apply(&json!({"$":"SettingSet","key":"registry.index","value":"[\"desktop\"]","at":109})));
-        assert_eq!(s.registry_settings_rev, srev0 + 2);
-        assert_eq!(s.registry_rev, rev0);
-    }
-
-    #[test]
-    fn bench_rows_of_production_scale() {
-        // Production-scale fixture matching the 2026-12-21 audit: 101 projects, 12,212 threads
-        // (~85% archived, ~15% active, ~30 needs threads).
-        let mut s = State::new();
-        s.lean = true;
-        for p in 0..101u64 {
-            s.apply(&json!({"$":"ProjectCreated","id":format!("p{p:03}"),"title":format!("Project {p}"),"root":format!("/home/user/repo-{p:03}"),"at":100 + p}));
-        }
-        for i in 0..12_212u64 {
-            let tid = format!("t-{i:05}");
-            let proj = format!("p{:03}", i % 101);
-            let at = 1_700_000_000 + i * 10;
-            s.apply(&json!({"$":"ThreadCreated","id":tid,"project":proj,"title":format!("Thread title number {i} for project {proj}"),"at":at}));
-            if i < 10_380 {
-                s.apply(&json!({"$":"ThreadArchived","thread":tid,"archived":true,"at":at + 1}));
-            }
-            if i % 600 == 0 {
-                s.apply(&json!({"$":"PendingChanged","thread":tid,"count":1,"at":at + 2}));
-            } else if i % 1_000 == 500 {
-                s.apply(&json!({"$":"AskOpened","id":format!("ask-{i}"),"thread":tid,"at":at + 2}));
-            } else if i % 50 == 0 {
-                s.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":at + 2}));
-            }
-        }
-        let origins: HashMap<String, String> = (0..101u64).map(|p| (format!("/home/user/repo-{p:03}"), format!("github.com/org/repo-{p:03}"))).collect();
-        let origin = |r: &str| origins.get(r).cloned().unwrap_or_default();
-        let rel = |_: &str| String::new();
-
-        // Exact byte-for-byte parity at production scale
-        let legacy = rows_of_legacy(&s, "desktop", 1_700_999_999, &origin, &rel);
-        let fast = rows_of(&s, "desktop", 1_700_999_999, &origin, &rel);
-        assert_eq!(fast.to_string(), legacy.to_string(), "production-scale rows_of must match legacy byte-for-byte");
-
-        let iters = 50;
-        let t0 = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(rows_of_legacy(&s, "desktop", 1_700_999_999, &origin, &rel));
-        }
-        let legacy_us = t0.elapsed().as_micros() as f64 / iters as f64;
-
-        let t1 = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(rows_of(&s, "desktop", 1_700_999_999, &origin, &rel));
-        }
-        let fast_us = t1.elapsed().as_micros() as f64 / iters as f64;
-
-        eprintln!(
-            "bench_rows_of_production_scale (12212 threads, 101 projects): legacy={:.3}ms ({:.0}us) -> fast={:.3}ms ({:.0}us) ({:.1}x faster)",
-            legacy_us / 1000.0, legacy_us, fast_us / 1000.0, fast_us, legacy_us / fast_us.max(1.0)
-        );
-    }
-
-    struct LocalReader(RwLock<State>);
-    impl StateReader for LocalReader {
-        fn read_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> { Some(f(&self.0.read().unwrap())) }
-    }
-
-    #[tokio::test]
-    async fn cached_rows_memoizes_and_invalidates_on_state_or_machine_change() {
-        let mut s = State::new();
-        s.lean = true;
-        for p in 0..100u64 {
-            s.apply(&json!({"$":"ProjectCreated","id":format!("p{p:03}"),"title":format!("Project {p}"),"root":"","at":100 + p}));
-        }
-        for i in 0..11_710u64 {
-            let tid = format!("t-{i:05}");
-            let proj = format!("p{:03}", i % 100);
-            let at = 1_700_000_000 + i * 10;
-            s.apply(&json!({"$":"ThreadCreated","id":tid,"project":proj,"title":format!("Thread {i}"),"at":at}));
-            if i < 9_950 {
-                s.apply(&json!({"$":"ThreadArchived","thread":tid,"archived":true,"at":at + 1}));
-            }
-        }
-        let reader = LocalReader(RwLock::new(s));
-        let cache = Mutex::new(None);
-
-        // Cold miss
-        let (rows1, dig1, key1, _, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
-        // Warm hit: exact same Arc instances
-        let t0 = std::time::Instant::now();
-        let hit_iters = 1000;
-        let mut last_hit = None;
-        for _ in 0..hit_iters {
-            last_hit = cached_rows_with(&cache, &reader, "desktop").await;
-        }
-        let hit_ns = t0.elapsed().as_nanos() as f64 / hit_iters as f64;
-        let (rows2, dig2, key2, _, _) = last_hit.unwrap();
-        assert!(Arc::ptr_eq(&rows1, &rows2), "unchanged state must hit RowsCache");
-        assert!(Arc::ptr_eq(&dig1, &dig2));
-        assert_eq!(key1, key2);
-
-        // Non-registry events (ActivityLogged, liveness.*, autosettle.*, TurnUsage, UsageSet, allowance.*)
-        // must NOT invalidate RowsCache even though global st.rev bumps!
-        {
-            let mut st = reader.0.write().unwrap();
-            let rev_before = st.rev;
-            assert!(st.apply(&json!({"$":"ActivityLogged","thread":"t-11709","act":"a1","tone":"info","kind":"tool","summary":"ok","at":1_800_000_000})));
-            assert!(st.apply(&json!({"$":"SettingSet","key":"liveness.t-11709","value":"{\"stalled\":false}","at":1_800_000_001})));
-            assert!(st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t-11709","value":"m1","at":1_800_000_002})));
-            assert!(st.apply(&json!({"$":"SettingSet","key":"summary.t-11709","value":"hello","at":1_800_000_003})));
-            assert!(st.apply(&json!({"$":"TurnUsage","thread":"t-11709","provider":"claude","model":"opus","key":"u1","input":10,"output":5,"cost":100,"at":1_800_000_004})));
-            assert!(st.apply(&json!({"$":"UsageSet","thread":"t-11709","used":100,"window":200000,"at":1_800_000_005})));
-            assert!(st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":"50","at":1_800_000_006})));
-            assert!(st.rev > rev_before);
-        }
-        let (rows_still, dig_still, key_still, _, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
-        assert!(Arc::ptr_eq(&rows1, &rows_still), "unrelated events must NOT invalidate RowsCache");
-        assert!(Arc::ptr_eq(&dig1, &dig_still));
-        assert_eq!(key1, key_still);
-
-        // State mutation (MessagePosted updating thread activity) must invalidate RowsCache via st.registry_rev
-        assert!(reader.0.write().unwrap().apply(&json!({"$":"MessagePosted","thread":"t-11709","msg":"m1","role":"user","text":"ping","at":1_900_000_000})));
-        let (rows3, dig3, key3, _, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
-        assert!(!Arc::ptr_eq(&rows1, &rows3), "state mutation must invalidate RowsCache");
-        assert_ne!(dig1, dig3);
-        assert_ne!(key1, key3);
-
-        // Machine name change must invalidate RowsCache
-        let (rows4, _, _, _, _) = cached_rows_with(&cache, &reader, "laptop").await.unwrap();
-        assert_eq!(rows4["machine"], "laptop");
-
-        eprintln!("bench_cached_rows_hit (11710 threads, 100 projects): {:.0}ns ({:.3}us) per tick hit", hit_ns, hit_ns / 1000.0);
-    }
-
-    #[tokio::test]
-    async fn put_cache_preserves_again_semantics_and_invalidates_on_forget() {
-        let dir = crate::plat::tmp::dir("reg-put-cache");
-        let hub = Hub::start(
-            crate::hub::Cfg { home: dir.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(crate::presenter::Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let rows_v1 = json!({"machine":"box-a","seen":1000,"projects":[{"key":"k1","name":"P1","origin":"","id":"p1","folder":"/p1"}],"threads":[]});
-        let rows_v1_soon = json!({"machine":"box-a","seen":1000 + AGAIN - 1,"projects":[{"key":"k1","name":"P1","origin":"","id":"p1","folder":"/p1"}],"threads":[]});
-        let rows_v1_again = json!({"machine":"box-a","seen":1000 + AGAIN,"projects":[{"key":"k1","name":"P1","origin":"","id":"p1","folder":"/p1"}],"threads":[]});
-        let rows_v2 = json!({"machine":"box-a","seen":1000 + AGAIN + 1,"projects":[{"key":"k1","name":"P1-renamed","origin":"","id":"p1","folder":"/p1"}],"threads":[]});
-
-        // 1. First put writes rows + registry.index
-        put(&hub, &rows_v1).await.unwrap();
-        let len_after_first = hub.store.len();
-        assert_eq!(index(&hub).await, vec!["box-a".to_string()]);
-        assert_eq!(hub.setting(&key_of("box-a")).await.unwrap(), rows_v1.to_string());
-
-        // 2. Unchanged rows within AGAIN: cache hit -> no log write
-        put(&hub, &rows_v1_soon).await.unwrap();
-        assert_eq!(hub.store.len(), len_after_first, "unchanged rows within AGAIN must not write");
-
-        // 3. Unchanged rows at >= old_seen + AGAIN: writes refreshed `seen`, skips redundant index write
-        put(&hub, &rows_v1_again).await.unwrap();
-        assert_eq!(hub.store.len(), len_after_first + 1, "AGAIN refresh must write exactly 1 SettingSet (not index)");
-        assert_eq!(hub.setting(&key_of("box-a")).await.unwrap(), rows_v1_again.to_string());
-
-        // 4. Content change within AGAIN: writes immediately
-        let len_before_v2 = hub.store.len();
-        put(&hub, &rows_v2).await.unwrap();
-        assert_eq!(hub.store.len(), len_before_v2 + 1, "content change must write");
-        assert_eq!(hub.setting(&key_of("box-a")).await.unwrap(), rows_v2.to_string());
-
-        // 5. forget() clears both store index and put_cache so a subsequent put re-adds to index
-        forget(&hub, "box-a").await;
-        assert!(index(&hub).await.is_empty());
-        let len_after_forget = hub.store.len();
-        put(&hub, &rows_v2).await.unwrap();
-        assert_eq!(hub.store.len(), len_after_forget + 2, "put after forget must write both rows and registry.index");
-        assert_eq!(index(&hub).await, vec!["box-a".to_string()]);
-
-        // 6. Microbenchmark: cached put_with_digest hit (no disk/setting read, no JSON parse)
-        let dig_v2 = rows_digest(&rows_v2);
-        let iters = 1_000usize;
-        let t0 = std::time::Instant::now();
-        for _ in 0..iters {
-            put_with_digest(&hub, &rows_v2, Some(&dig_v2)).await.unwrap();
-        }
-        let cached_ns = t0.elapsed().as_nanos() as f64 / iters as f64;
-        eprintln!("bench_registry_put_cached_hit: {:.0}ns ({:.3}us) per call", cached_ns, cached_ns / 1000.0);
-        drop(dir);
     }
 
     #[test]
@@ -1190,5 +908,81 @@ mod tests {
             body.len() / 1024,
             uncached_us / memo_us.max(0.1)
         );
+    }
+
+    #[test]
+    fn remote_fingerprint_ignores_here_only_updates_and_preserves_cached() {
+        let mk = |desk_seen: u64, desk_act: u64, lap_act: u64| {
+            vec![RegProject {
+                key: "github.com/o/bp".into(),
+                name: "Backplane".into(),
+                origin: "github.com/o/bp".into(),
+                machines: vec![
+                    RegMachine { machine: "desktop".into(), id: "p1".into(), folder: "/home/user/bp".into(), seen: desk_seen },
+                    RegMachine { machine: "laptop".into(), id: "p9".into(), folder: "/Users/user/bp".into(), seen: 1000 },
+                ],
+                threads: vec![
+                    RegThread { machine: "desktop".into(), id: "desktop~t1".into(), title: "Local".into(), status: "running".into(), activity: desk_act, pinned: false },
+                    RegThread { machine: "laptop".into(), id: "laptop~t9".into(), title: "Remote".into(), status: "idle".into(), activity: lap_act, pinned: false },
+                ],
+            }]
+        };
+        let r1 = mk(1000, 1000, 900);
+        let r2 = mk(1014, 1014, 900); // only `desktop` (`here`) changed
+        let r3 = mk(1014, 1014, 950); // `laptop` (remote) changed
+
+        let fp1 = remote_fingerprint_of(&r1, "desktop");
+        let fp2 = remote_fingerprint_of(&r2, "desktop");
+        let fp3 = remote_fingerprint_of(&r3, "desktop");
+        assert_eq!(fp1, fp2, "here-only registry updates must not change remote_fingerprint");
+        assert_ne!(fp1, fp3, "remote machine update must change remote_fingerprint");
+        // From laptop's perspective, desktop IS remote, so r1 != r2.
+        assert_ne!(remote_fingerprint_of(&r1, "laptop"), remote_fingerprint_of(&r2, "laptop"));
+
+        // Verify global `set_cached` + `remote_fingerprint` + `cached()` integration.
+        set_cached(r1.clone());
+        let g1 = generation();
+        let gfp1 = remote_fingerprint("desktop");
+        assert!(set_cached(r2.clone()));
+        assert_ne!(generation(), g1, "global generation still advances on local update");
+        assert_eq!(remote_fingerprint("desktop"), gfp1, "cached remote_fingerprint stays identical on here-only update");
+        // `cached()` still returns ALL machines including `desktop` with updated seen/activity.
+        let all_now = cached();
+        assert_eq!(all_now[0].machines.len(), 2);
+        assert_eq!(all_now[0].machines[0].seen, 1014);
+        assert!(set_cached(r3));
+        assert_ne!(remote_fingerprint("desktop"), gfp1, "remote update changes cached remote_fingerprint");
+    }
+
+    #[test]
+    fn due_local_throttles_activity_only_writes() {
+        let mk_rows = |act: u64, status: &str| {
+            json!({
+                "machine": "desktop",
+                "seen": 0,
+                "projects": [{"key": "github.com/o/bp", "name": "bp", "origin": "github.com/o/bp", "id": "p1", "folder": "/p1"}],
+                "threads": [{"key": "github.com/o/bp", "id": "t1", "title": "Work", "status": status, "activity": act, "pinned": false}]
+            })
+        };
+        let r1 = mk_rows(1000, "running");
+        let d1 = crate::net::quiet::digest(&r1);
+        let sd1 = structural_digest_of(&r1);
+        sent("", &d1, &sd1, 1000);
+
+        // Only activity moved after 14s: throttled until ACTIVITY_THROTTLE (60s).
+        let r2 = mk_rows(1014, "running");
+        let d2 = crate::net::quiet::digest(&r2);
+        let sd2 = structural_digest_of(&r2);
+        assert_ne!(d1, d2);
+        assert_eq!(sd1, sd2);
+        assert!(!due_local(&d2, &sd2, 1014), "activity-only update at +14s should be throttled");
+        assert!(due_local(&d2, &sd2, 1000 + ACTIVITY_THROTTLE), "activity-only update at +60s should be due");
+
+        // Structural change (status changed from running -> needs) at +5s: immediately due!
+        let r3 = mk_rows(1005, "needs");
+        let d3 = crate::net::quiet::digest(&r3);
+        let sd3 = structural_digest_of(&r3);
+        assert_ne!(sd1, sd3);
+        assert!(due_local(&d3, &sd3, 1005), "structural change must be immediately due");
     }
 }

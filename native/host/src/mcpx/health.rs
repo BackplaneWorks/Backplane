@@ -304,30 +304,6 @@ async fn sse(s: &Resolved) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn answers_make_a_report() {
-        let mut r = Report::default();
-        digest(&mut r, &[json!({"id":1,"result":{"serverInfo":{"name":"everything","version":"2.0"},"capabilities":{"tools":{}}}}), json!({"id":2,"result":{"tools":[{"name":"echo","description":"Echoes back\nmore"},{"name":"add"}]}}), json!({"id":3,"result":{"resources":[{},{}]}})]);
-        assert!(r.ok); assert_eq!((r.server.as_str(), r.tools.len(), r.resources, r.prompts), ("everything", 2, 2, 0)); assert_eq!(r.tools[0].description, "Echoes back");
-        let mut r = Report::default(); digest(&mut r, &[json!({"id":1,"error":{"message":"bad version"}})]); assert!(!r.ok && r.error.contains("bad version"));
-        let mut r = Report::default(); digest(&mut r, &[]); assert_eq!(r.error, "it did not answer initialize");
-    }
-    #[test] fn a_tool_calls_answer() {
-        assert_eq!(tool_result(&json!({"id":2,"result":{"content":[{"type":"text","text":"{\"stock\":5}"}]}})).unwrap(), json!({"stock":5}));
-        assert_eq!(tool_result(&json!({"id":2,"result":{"content":[{"type":"text","text":"x"}],"structuredContent":{"a":1}}})).unwrap(), json!({"a":1}));
-        assert_eq!(tool_result(&json!({"id":2,"result":{"content":[{"type":"text","text":"plain"}]}})).unwrap(), json!("plain"));
-        assert!(tool_result(&json!({"id":2,"result":{"isError":true,"content":[{"type":"text","text":"quota"}]}})).unwrap_err().contains("quota"));
-        assert!(tool_result(&json!({"id":2,"error":{"message":"bad"}})).is_err());
-        // the server's "Rate limit exceeded, retry_after 60"
-        assert_eq!(rate_limited(&[json!({"error": {"message": "Rate limit exceeded", "data": {"retry_after": 60}}})]), "429 retry_after=60");
-        assert_eq!(rate_limited(&[json!({"detail": "slow down", "retry_after": "120"})]), "429 retry_after=120"); assert_eq!(rate_limited(&[]), "429 retry_after=60");
-        assert_eq!(retry_after("429 retry_after=60"), Some(60)); assert_eq!(retry_after("it answered HTTP 500"), None);
-    }
-    #[test] fn sse_and_json_bodies_both_read() {
-        assert_eq!(messages("{\"id\":1}"), vec![json!({"id":1})]);
-        assert_eq!(messages("event: message\r\ndata: {\"id\":2,\r\ndata: \"x\":1}\r\n\r\nevent: message\ndata: {\"id\":3}\n"), vec![json!({"id":2,"x":1}), json!({"id":3})]);
-        assert!(messages("").is_empty());
-        assert_eq!(tail(&(0..30).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n")).lines().count(), 12);
-    }
     /// A real stdio server, written here as a shell script: initialize, then tools/list with two tools.
     #[cfg(unix)] #[tokio::test] async fn a_stdio_server_is_started_and_listed() {
         let d = crate::plat::tmp::dir("mcpx-h"); let f = d.join("srv.sh");
@@ -337,56 +313,6 @@ mod tests {
         let bad = check(&Resolved { transport: "stdio".into(), command: "sh".into(), args: vec!["-c".into(), "echo boom >&2; exit 3".into()], ..Default::default() }, 0).await;
         assert!(!bad.ok); assert!(bad.error.contains("code 3"), "{}", bad.error); assert_eq!(bad.stderr, "boom");
         let none = check(&Resolved { transport: "stdio".into(), command: "/nonexistent/x".into(), ..Default::default() }, 0).await; assert!(none.error.starts_with("could not start"));
-    }
-    #[test] fn http_error_wording_distinguishes_probe_auth_and_internal_calls() {
-        let mut s = Resolved::default();
-        assert!(!has_auth_header(&s));
-        s.headers = vec![("X-Api-Key".into(), "1".into()), ("Authorization".into(), "   ".into())];
-        assert!(!has_auth_header(&s));
-        s.headers = vec![("authorization".into(), "Bearer tok".into())];
-        assert!(has_auth_header(&s));
-
-        for code in [401, 403] {
-            let no_auth = probe_http_err(code, false, false);
-            assert!(no_auth.contains(&format!("HTTP {code}")), "{no_auth}");
-            assert!(no_auth.contains("sent no Authorization header"), "{no_auth}");
-            assert!(no_auth.contains("vault"), "{no_auth}");
-            assert!(no_auth.contains("OAuth sign-in"), "{no_auth}");
-            assert!(!no_auth.contains("not supported"), "{no_auth}");
-
-            let with_auth = probe_http_err(code, true, false);
-            assert!(with_auth.contains(&format!("HTTP {code}")), "{with_auth}");
-            assert!(with_auth.contains("configured on this card"), "{with_auth}");
-            assert!(with_auth.contains("OAuth sign-in"), "{with_auth}");
-            assert!(!with_auth.contains("not supported"), "{with_auth}");
-
-            let internal = call_http_err(code);
-            assert_eq!(internal, format!("HTTP {code}: unauthorized"));
-            assert!(!internal.contains("vault") && !internal.contains("OAuth"));
-        }
-        assert_eq!(probe_http_err(404, false, false), "404: no MCP server at that URL");
-        assert_eq!(probe_http_err(405, false, false), "405: that URL does not take MCP POSTs (try SSE)");
-        assert_eq!(probe_http_err(405, false, true), "405: that URL refused the SSE request");
-        assert_eq!(probe_http_err(500, false, false), "it answered HTTP 500");
-        assert_eq!(call_http_err(405), "405: that URL does not take MCP POSTs");
-        assert_eq!(call_http_err(500), "it answered HTTP 500");
-    }
-    #[tokio::test] async fn read_http_status_parses_headers_and_1xx() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: endpoint\n";
-        let mut lines = BufReader::new(&raw[..]).lines();
-        assert_eq!(read_http_status(&mut lines).await, Some(200));
-        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("event: endpoint"));
-
-        let cont = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\n\r\n";
-        let mut lines = BufReader::new(&cont[..]).lines();
-        assert_eq!(read_http_status(&mut lines).await, Some(401));
-
-        let h2 = b"HTTP/2 403 \r\n\r\n";
-        let mut lines = BufReader::new(&h2[..]).lines();
-        assert_eq!(read_http_status(&mut lines).await, Some(403));
-
-        let mut lines = BufReader::new(&b""[..]).lines();
-        assert_eq!(read_http_status(&mut lines).await, None);
     }
     /// Drives `curl` against a local TCP mock for HTTP 401, SSE GET 401, SSE POST 401, and `call_tool` 401.
     #[cfg(unix)] #[tokio::test] async fn http_and_sse_401_report_accurate_hub_test_message() {

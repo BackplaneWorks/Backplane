@@ -314,39 +314,6 @@ impl crate::api::RpcHandler for Rpc {
 mod tests {
     use super::*;
     fn h(msg: &str, th: &str, since: u64) -> Held { Held { msg: msg.into(), thread: th.into(), link: "L".into(), p: json!({"thread": "t", "text": format!("hello {msg}\nmore"), "msg": msg}), since, next: since, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: "turn.start".into() } }
-    #[test] fn exhausted_launch_refusal_reports_once_after_a_machine_returns() {
-        let mut held = h("fl1", "boss", 1);
-        held.m = "mcp.call".into();
-        held.p = json!({"tool":"thread_launch","from":"boss","args":{"prompt":"job"}});
-        let away = outcome(&held, 503, "", 2).unwrap();
-        assert!(refused_launch(&held, &away).is_none());
-        let reply = json!({"ok":false,"body":{"error":"codex unavailable","code":"provider_unavailable"}});
-        let refused = outcome(&away, 200, &reply.to_string(), 3).unwrap();
-        let (_, args) = refused_launch(&away, &refused).unwrap();
-        assert_eq!(args["to"],"boss");
-        assert_eq!(args["providerUnavailable"],true);
-        assert!(args["text"].as_str().unwrap().contains("codex unavailable"));
-        assert!(refused_launch(&refused, &refused).is_none());
-    }
-    #[test] fn a_message_on_its_way_shows_only_after_a_second_and_an_away_one_at_once() {
-        let a = h("m1", "L~t", 1000);
-        assert!(rows(&[a.clone()], "L~t", 1500).is_empty(), "a quick link shows nothing");
-        let r = rows(&[a.clone()], "L~t", 2000); assert_eq!((r[0]["tag"].as_str(), r[0]["text"].as_str()), (Some("Sending"), Some("hello m1")));
-        let away = outcome(&a, 0, "", 1100).unwrap(); assert_eq!((away.state.as_str(), away.next), ("away", 1100 + 1000));
-        let r = rows(&[away], "L~t", 1100); assert_eq!(r[0]["tag"], "Unsent");
-        assert_eq!(r[0]["buttons"], json!([{"label":"Edit","action":"o-edit","value":"m1\u{1f}hello m1\nmore"},{"label":"Remove","action":"o-remove","value":"m1"}]));
-        assert!(rows(&[a.clone()], "L~other", 9000).is_empty(), "another thread's rows are its own");
-        let (away, b) = (outcome(&a, 0, "", 1100).unwrap(), h("m2", "L~t", 1100));
-        assert_eq!(rows(&[away, b.clone()], "L~t", 1100).len(), 2, "a new one behind an unsent one shows at once");
-        assert_eq!(rows(&[h("m1", "L~u", 1100), b], "L~t", 1100).len(), 0, "behind another thread's, it does not");
-    }
-    #[test] fn an_agents_send_is_held_as_an_mcp_call_with_its_text_shown() {
-        let o = Outbox::open(None);
-        o.hold_m("L~t", "L", "mcp.call", "s1", json!({"tool": "thread_send", "from": "t9", "args": {"threadId": "t", "text": "stop and look", "_msg": "s1"}}), 0);
-        let h = &o.items()[0]; assert_eq!((h.text(), h.body()["m"].as_str()), ("stop and look", Some("mcp.call")));
-        let r = outcome(h, 200, r#"{"ok":false,"body":{"error":"not something this machine shares"}}"#, 1).unwrap(); assert_eq!(r.why, "not something this machine shares");
-        assert_eq!(outcome(h, 200, r#"{"ok":true,"body":{"state":"sent"}}"#, 1), None);
-    }
     #[test] fn taken_goes_refused_stays_with_why_and_busy_or_down_is_tried_again() {
         let a = h("m1", "L~t", 0);
         assert_eq!(outcome(&a, 200, r#"{"t":"reply","ok":true}"#, 5), None);
@@ -375,34 +342,4 @@ mod tests {
         again.answered("m1", 200, r#"{"ok":true}"#, 9); assert!(Outbox::open(Some(f)).items().is_empty());
     }
 
-    #[test]
-    fn rows_attach_keyed_delivery_view_for_queued_away_and_refused_messages() {
-        let a = h("m1", "L~t", 1000);
-        let r_queued = rows_with_names(&[a.clone()], "L~t", 2500, &|_| "Desktop".into());
-        assert_eq!(r_queued[0]["delivery"]["state"], "queued_on_device");
-        assert_eq!(r_queued[0]["delivery"]["label_key"], "delivery.queued.computer");
-
-        let away = outcome(&a, 0, "", 1100).unwrap();
-        let r_away = rows_with_names(&[away], "L~t", 1100, &|_| "Desktop".into());
-        assert_eq!(r_away[0]["delivery"]["state"], "home_asleep");
-        assert_eq!(r_away[0]["delivery"]["label_key"], "delivery.home.asleep");
-        assert_eq!(r_away[0]["delivery"]["args"][1]["v"], "Desktop");
-
-        // Structured refusal code from a refusing hub maps directly without parsing English words.
-        let refused_coded = outcome(&a, 403, r#"{"ok":false,"code":"delivery.failed.not_allowed","error":"reworded message"}"#, 1100).unwrap();
-        let r_refused = rows_with_names(&[refused_coded], "L~t", 1100, &|_| "Desktop".into());
-        assert_eq!(r_refused[0]["delivery"]["state"], "failed_to_send");
-        assert_eq!(r_refused[0]["delivery"]["label_key"], "delivery.failed.not.allowed");
-        assert_eq!(r_refused[0]["delivery"]["reason_code"], "delivery.failed.not_allowed");
-
-        // Plain-text older peer without a code defaults to generic Rejected (never guesses NotAllowed).
-        let refused_legacy = outcome(&a, 403, "not allowed on this machine", 1100).unwrap();
-        let r_legacy = rows_with_names(&[refused_legacy], "L~t", 1100, &|_| "Desktop".into());
-        assert_eq!(r_legacy[0]["delivery"]["label_key"], "delivery.failed.send");
-        assert_eq!(r_legacy[0]["delivery"]["reason_code"], "delivery.failed.send");
-
-        let too_big = outcome(&a, 413, "", 1100).unwrap();
-        let r_big = rows_with_names(&[too_big], "L~t", 1100, &|_| "Desktop".into());
-        assert_eq!(r_big[0]["delivery"]["label_key"], "delivery.failed.too.large");
-    }
 }

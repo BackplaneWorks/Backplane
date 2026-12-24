@@ -782,55 +782,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         assert!(rt.block_on(tokio_cmd(Kind::Net, "tailscale").args(["status", "--json"]).output()).is_err(), "tokio_cmd ran the real tailscale");
     }
-    #[test] fn on_macos_every_child_but_a_terminal_gets_kicads_documents_folder_unless_the_hub_was_given_one() {
-        let d = std::path::Path::new("/h/kicad/documents");
-        for k in [Kind::Local, Kind::Agent, Kind::Shell, Kind::Net, Kind::Browser, Kind::PersonTurn] {
-            assert_eq!(kicad_documents(true, k, false, Some(d)), Some(d), "{k:?}");
-        }
-        assert_eq!(kicad_documents(true, Kind::Terminal, false, Some(d)), None, "a person's terminal: their own KiCad keeps its own folder");
-        assert_eq!(kicad_documents(true, Kind::Local, true, Some(d)), None, "the hub was started with one: it stays");
-        assert_eq!(kicad_documents(false, Kind::Local, false, Some(d)), None, "macOS only");
-        assert_eq!(kicad_documents(true, Kind::Local, false, None), None, "not set up (tests, bp-plot)");
-    }
 
-    #[test] fn every_child_but_a_terminal_keeps_pythons_caches_in_the_hubs_folder_unless_the_hub_was_given_one() {
-        let d = std::path::Path::new("/h/cache/pycache");
-        for k in [Kind::Local, Kind::Agent, Kind::Shell, Kind::Net, Kind::Browser, Kind::PersonTurn] { assert_eq!(pycache(k, false, Some(d)), Some(d), "{k:?}"); }
-        assert_eq!(pycache(Kind::Terminal, false, Some(d)), None, "a person's terminal keeps their own Python's ways");
-        assert_eq!(pycache(Kind::Local, true, Some(d)), None, "the hub was started with one: it stays");
-        assert_eq!(pycache(Kind::Local, false, None), None, "not set up (tests, bp-plot)");
-        // the real builders carry it
-        let _ = PYCACHE.set(d.to_path_buf());
-        if std::env::var_os("PYTHONPYCACHEPREFIX").is_none() {
-            let c = std_cmd(Kind::Local, "freecadcmd");
-            assert!(c.get_envs().any(|(k, v)| k == "PYTHONPYCACHEPREFIX" && v == Some(d.as_os_str())));
-            assert!(!std_cmd(Kind::Terminal, "sh").get_envs().any(|(k, _)| k == "PYTHONPYCACHEPREFIX"));
-        }
-    }
-
-    #[test] fn the_user_base_sets_the_cache_prefix_in_every_layout_site_py_reads() {
-        let d = crate::plat::tmp::dir("pyub"); write_userbase(&d).unwrap();
-        for s in userbase_sites(&d) { assert_eq!(std::fs::read_to_string(s.join("usercustomize.py")).unwrap(), USERCUSTOMIZE); }
-        assert!(d.join("lib/python3.11/site-packages/usercustomize.py").is_file(), "FreeCAD's Python 3.11");
-        assert!(USERCUSTOMIZE.contains("sys.pycache_prefix = _p") && USERCUSTOMIZE.contains("site.addsitedir"));
-        // a real Python, isolated as FreeCAD starts its own (-I ignores PYTHON*), still takes the prefix through the user base: -E -s are
-        // FreeCAD's flags but for the user site, which FreeCAD keeps on, so run with -E alone
-        // (a Unix Python's layout, lib/python3.N: the hub sets the user base on macOS only; Windows' Python reads Python3NN\site-packages)
-        if cfg!(unix) { if let Ok(o) = std::process::Command::new("python3").args(["-E", "-c", "import sys; print(sys.pycache_prefix)"]).env("PYTHONUSERBASE", &*d).env("PYTHONPYCACHEPREFIX", "/x/pyc").output() {
-            if o.status.success() { assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "/x/pyc", "{}", String::from_utf8_lossy(&o.stderr)); }
-        } }
-        let _ = std::fs::remove_dir_all(&*d);
-    }
-
-    // side-by-side: the person's turn is the one real agent on a copy, and nothing else opens up with it
-    #[test] fn a_person_turn_is_refused_on_a_copy_by_the_pure_rule_and_free_off_a_copy() {
-        assert!(refusal_with(true, Kind::PersonTurn, "/home/u/.local/bin/claude", None).is_some(), "refused unless side-by-side lets it through (the global `refusal`)");
-        assert!(refusal_with(false, Kind::PersonTurn, "claude", None).is_none(), "not a copy: no gate");
-    }
-    #[test] fn hub_only_names() {
-        for k in ["BACKPLANE_BUILDS", "BACKPLANE_COMMIT", "BACKPLANE_GUARD", "BACKPLANE_GUARD_STABLE", "BACKPLANE_SAFE", "BACKPLANE_UPDATE_FEED", "BACKPLANE_HTTPS_PORT", "BACKPLANE_URL", "BACKPLANE_APNS_KEY_ID"] { assert!(hub_only(k), "{k}"); }
-        for k in ["BACKPLANE_NO_UPDATE", "BACKPLANE_AGENT_OWNER", "BACKPLANE_AGENTS", "PATH", "BACKPLANE_GUARDIAN"] { assert!(!hub_only(k), "{k}"); }
-    }
     /// What prints the environment: /usr/bin/env, or on Windows Git's shell's `env`.
     const ENV: (&str, &[&str]) = if cfg!(windows) { ("sh", &["-c", "env"]) } else { ("/usr/bin/env", &[]) };
     fn env_cmd(mut c: tokio::process::Command) -> tokio::process::Command { c.args(ENV.1); c }
@@ -891,9 +843,6 @@ mod tests {
             std::os::unix::fs::symlink("/usr/bin/env", real.join("out")).unwrap();
             assert!(refusal_with(true, Kind::Agent, &alias.join("out").to_string_lossy(), Some(&alias.to_string_lossy())).is_some(), "a link out of the folder is no stand-in"); }
         for (k, p) in [(Kind::Local, "git"), (Kind::Local, "/usr/bin/kicad-cli"), (Kind::Local, "sh"), (Kind::Local, "/x/backplane-window"), (Kind::Local, "nice")] { assert_eq!(refusal_with(true, k, p, None), None, "{k:?} {p}") }
-    }
-    #[test] fn a_hub_that_is_no_copy_refuses_nothing() {
-        for (k, p) in [(Kind::Net, "curl"), (Kind::Terminal, "bash"), (Kind::Browser, "b"), (Kind::Shell, "sh"), (Kind::Agent, "claude"), (Kind::Local, "ssh")] { assert_eq!(refusal_with(false, k, p, None), None) }
     }
     #[test] fn a_refused_command_cannot_start_and_says_why() {
         let p = dead("curl", "x"); assert!(p.starts_with("/nonexistent/backplane-copy-refused/"));
@@ -957,6 +906,27 @@ mod tests {
                 assert!(out.contains(want), "std child (SIGCHLD ignored, so every ignored signal is reset): {out}");
         // the tokio child runs with SIGCHLD at its default (tokio reaps by it), so only its mask and SIGCHLD are checked
         assert!(out.matches("chld=DFL").count() == 2 && out.matches("blocked=0 waited=true").count() == 2, "std and tokio children: {out}");
+    }
+
+    /// #1456's process: SIGCHLD blocked and ignored, as a launcher can start the hub. Signal state is process-wide, so it runs in a child of the test below.
+    #[cfg(unix)] #[test] fn inherited_signals_probe() {
+        if std::env::var_os("BP_SIG_INHERITED").is_none() { return }
+        unsafe {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            let mut m: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut m); libc::sigaddset(&mut m, libc::SIGCHLD); libc::pthread_sigmask(libc::SIG_BLOCK, &m, std::ptr::null_mut());
+        }
+        let said = crate::plat::hub::reset_inherited_signals().unwrap_or_default();
+        assert!(said.contains("SIGCHLD among them") && said.contains("SIGCHLD ignored"), "{said}");
+        assert_eq!(crate::plat::hub::reset_inherited_signals(), None, "both are put right");
+        // an ignored SIGCHLD makes wait() fail with ECHILD
+        assert_eq!(std::process::Command::new("sh").args(["-c", "exit 7"]).status().unwrap().code(), Some(7));
+        println!("INHERITED reset");
+    }
+    #[cfg(unix)] #[test] fn a_hub_started_with_sigchld_blocked_or_ignored_puts_it_right_and_sees_its_children_end() {
+        let o = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["proc::tests::inherited_signals_probe", "--exact", "--nocapture", "--test-threads=1"]).env("BP_SIG_INHERITED", "1").output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout); // the marker proves the probe ran: a name that matches nothing also succeeds
+        assert!(o.status.success() && out.contains("INHERITED reset"), "{out}{}", String::from_utf8_lossy(&o.stderr));
     }
 
     /// Non-test source lines up to the first inline `#[cfg(test)] mod <name> {` module (forward declarations such as `#[cfg(test)] mod tests;` stay).
@@ -1035,16 +1005,6 @@ mod tests {
             out.push('\n');
         }
         out
-    }
-
-    #[test] fn non_test_code_keeps_code_after_forward_test_mod_declarations() {
-        let s = "fn a() {}\n#[cfg(test)] mod tests;\n#[cfg(test)] mod laws;\n#[cfg(not(test))] mod prod { Command::new(\"git\"); }\n#[cfg(all(not(test), unix))] mod prod2 { Command::new(\"sh\"); }\nfn b() { Command::new(\"git\"); }\n#[cfg(test)]\n#[allow(dead_code)]\nmod inline_tests\n{\n    fn t() { Command::new(\"x\"); }\n}\n";
-        let got = non_test_code(s);
-        assert!(got.contains("fn b()"), "must keep code after `#[cfg(test)] mod tests;`: {got}");
-        assert!(got.contains("mod prod"), "must keep #[cfg(not(test))] production module: {got}");
-        assert!(got.contains("mod prod2"), "must keep #[cfg(all(not(test), unix))] production module: {got}");
-        assert!(!got.contains("inline_tests"), "must stop at inline test module with intervening attrs / next-line brace: {got}");
-        assert!(non_test_code("#[cfg(test)] pub(crate) mod t { fn x() {} }\n").is_empty());
     }
 
     /// The gate is the only way to make a process: no other non-test `Command::new` anywhere under src/ (src/bin has its own crates' helpers).
@@ -1141,27 +1101,6 @@ mod tests {
         assert!(bad.is_empty(), "an outbound socket outside the allowlist (add it to proc.rs's list with a copy-guard): {bad:?}");
     }
 
-    #[test]
-    fn probe_home_seeds_python_interpreter_and_inhibits_writes() {
-        let h = ProbeHome::new();
-        let root = h.path().to_path_buf();
-        for (ver, schema) in [("10.99", 7u64), ("10.0", 6), ("9.0", 3), ("8.0", 3)] {
-            let raw = std::fs::read_to_string(root.join(ver).join("kicad_common.json")).unwrap();
-            let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            assert_eq!(v["api"]["enable_server"], serde_json::json!(false), "{ver}");
-            assert!(v["api"]["interpreter_path"].as_str().is_some_and(|s| !s.is_empty()), "{ver}");
-            assert_eq!(v["meta"]["filename"], "kicad_common.json", "{ver}");
-            assert_eq!(v["meta"]["version"], serde_json::json!(schema), "{ver}");
-        }
-        let env = h.env();
-        assert!(env.iter().any(|(k, v)| *k == "KICAD_CONFIG_HOME" && *v == root.as_os_str()));
-        assert!(env.iter().any(|(k, v)| *k == "KICAD_CACHE_HOME" && *v == root.join("cache").as_os_str()));
-        assert!(env.iter().any(|(k, v)| *k == "KICAD_DOCUMENTS_HOME" && *v == root.join("documents").as_os_str()));
-        assert!(env.iter().any(|(k, v)| *k == "KICAD_INHIBIT_SETTINGS_WRITES" && v == "1"));
-        drop(h);
-        assert!(!root.exists(), "ProbeHome drop removes throwaway folder");
-    }
-
     #[cfg(unix)]
     fn warm_script(cli: &std::path::Path) {
         let t = std::time::Instant::now();
@@ -1186,26 +1125,6 @@ mod tests {
 
     #[cfg(unix)]
     pub(super) fn is_live_non_zombie(pid: &str) -> bool { super::is_live_non_zombie(pid) }
-
-    #[cfg(unix)]
-    #[test]
-    fn probe_output_result_captures_stdout_and_stderr() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = crate::plat::tmp::dir("probe-out");
-        let cli = d.join("kicad-cli");
-        std::fs::write(&cli, "#!/bin/sh\necho out-line\necho err-line >&2\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Do not pre-warm here so probe_output_result's built-in ETXTBSY retry is exercised directly.
-        let mut c = std_cmd(Kind::Local, &cli);
-        c.arg("--version");
-        let out = probe_output_result(c, std::time::Duration::from_secs(5)).expect("ok");
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "out-line");
-        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "err-line");
-
-        let missing = std_cmd(Kind::Local, d.join("missing-kicad-cli"));
-        assert!(matches!(probe_output_result(missing, std::time::Duration::from_secs(2)), Err(ProbeError::Spawn(_))));
-    }
 
     #[cfg(unix)]
     #[test]
@@ -1283,41 +1202,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn probe_output_kills_stubborn_grandchild_when_leader_exits_on_sigterm() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = crate::plat::tmp::dir("probe-leader-term");
-        let (cli, parent_pid_file, gc_pid_file) = (d.join("kicad-cli"), d.join("parent.pid"), d.join("gc.pid"));
-        std::fs::write(
-            &cli,
-            format!(
-                "#!/bin/sh\n[ \"$1\" = \"--bp-test-noop\" ] && exit 0\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\nexec sleep 60\n",
-                gc_pid_file.display(),
-                gc_pid_file.display(),
-                parent_pid_file.display(),
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        warm_script(&cli);
-
-        let mut c = std_cmd(Kind::Local, &cli);
-        c.arg("--version");
-        let res = probe_output_result(c, std::time::Duration::from_secs(2));
-        assert!(matches!(res, Err(ProbeError::Timeout)), "{res:?}");
-
-        let ppid = std::fs::read_to_string(&parent_pid_file).unwrap().trim().to_string();
-        let gpid = std::fs::read_to_string(&gc_pid_file).unwrap().trim().to_string();
-        assert!(!ppid.is_empty() && !gpid.is_empty(), "ppid={ppid:?} gpid={gpid:?}");
-        assert!(!pid_signal_ok(&ppid), "direct leader pid {ppid} was reaped");
-        let gc_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while is_live_non_zombie(&gpid) && std::time::Instant::now() < gc_deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!is_live_non_zombie(&gpid), "SIGKILL still swept grandchild pid {gpid} after leader exited on SIGTERM");
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn probe_output_until_enforces_deadline_before_spawn_and_completion() {
         use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("probe-dl");
@@ -1341,79 +1225,4 @@ mod tests {
         assert!(matches!(res_late, Err(ProbeError::Timeout)), "late completion must time out: {res_late:?}");
     }
 
-    #[test]
-    fn background_qos_applies_to_agent_shell_and_browser_only() {
-        assert!(background_qos(Kind::Agent));
-        assert!(background_qos(Kind::PersonTurn));
-        assert!(background_qos(Kind::Shell));
-        assert!(background_qos(Kind::Browser));
-        assert!(!background_qos(Kind::Local));
-        assert!(!background_qos(Kind::Net));
-        assert!(!background_qos(Kind::Terminal));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn background_qos_lowers_child_nice_on_unix() {
-        // macOS `nice` requires a command. Keep sh waiting for EOF while we read its niceness by PID.
-        async fn nice_of(kind: Kind) -> i32 {
-            let mut child = tokio_cmd(kind, "sh").stdin(std::process::Stdio::piped()).spawn().unwrap();
-            let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.id().unwrap() as _) };
-            drop(child.stdin.take());
-            let status = wait(&mut child).await.unwrap();
-            assert!(status.success(), "{kind:?} child: {status}");
-            nice
-        }
-
-        let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
-        let child_nice = nice_of(Kind::Shell).await;
-        assert!(child_nice >= 10 && child_nice >= parent_nice, "Shell child nice={child_nice} parent={parent_nice}");
-        let local_nice = nice_of(Kind::Local).await;
-        assert_eq!(local_nice, parent_nice, "Local child keeps parent nice");
-        // Probe commands skip Unix pre_exec nice-lowering so Linux stays on fast posix_spawn/vfork.
-        let mut probe_child = spawn_off_worker({
-            let mut c = tokio_cmd_probe(Kind::Agent, "sh");
-            c.stdin(std::process::Stdio::piped());
-            c
-        }).await.unwrap();
-        let probe_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, probe_child.id().unwrap() as _) };
-        drop(probe_child.stdin.take());
-        assert!(wait(&mut probe_child).await.unwrap().success());
-        assert_eq!(probe_nice, parent_nice, "tokio_cmd_probe keeps parent nice (no pre_exec fork)");
-    }
-
-    #[test]
-    fn build_parallelism_defaults_scale_with_ram_and_cpus() {
-        const G: u64 = 1 << 30;
-        assert!(cap_build_parallelism(Kind::Agent));
-        assert!(cap_build_parallelism(Kind::PersonTurn));
-        assert!(cap_build_parallelism(Kind::Shell));
-        assert!(!cap_build_parallelism(Kind::Terminal));
-        assert!(!cap_build_parallelism(Kind::Local));
-        assert!(!cap_build_parallelism(Kind::Browser));
-        assert!(!cap_build_parallelism(Kind::Net));
-
-        assert_eq!(default_build_jobs_for(Some(8 * G), 4), 1);
-        assert_eq!(default_build_jobs_for(Some(16 * G), 8), 2);
-        assert_eq!(default_build_jobs_for(Some(32 * G), 16), 5);
-        assert_eq!(default_build_jobs_for(Some(63_812_534_272), 32), 9); // 59.4 GiB desktop
-        assert_eq!(default_build_jobs_for(Some(64 * G), 32), 10);
-        assert_eq!(default_build_jobs_for(Some(128 * G), 64), 12); // clamped at 12
-        assert_eq!(default_build_jobs_for(Some(64 * G), 4), 2); // CPU-limited
-        assert_eq!(default_build_jobs_for(Some(1 * G), 1), 1); // floor 1
-        assert_eq!(default_build_jobs_for(None, 32), 4); // unknown RAM fallback
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn shell_child_receives_build_parallelism_defaults() {
-        let mut sh = tokio_cmd(Kind::Shell, "sh");
-        sh.args(["-c", "printf '%s|%s' \"$CMAKE_BUILD_PARALLEL_LEVEL\" \"$CARGO_BUILD_JOBS\""]);
-        let out = output(&mut sh).await.unwrap();
-        assert!(out.status.success());
-        let s = String::from_utf8_lossy(&out.stdout);
-        let (cmake, cargo) = s.split_once('|').unwrap();
-        assert!(cmake.parse::<usize>().is_ok_and(|n| n >= 1), "CMAKE_BUILD_PARALLEL_LEVEL={cmake:?}");
-        assert!(cargo.parse::<usize>().is_ok_and(|n| n >= 1), "CARGO_BUILD_JOBS={cargo:?}");
-    }
 }

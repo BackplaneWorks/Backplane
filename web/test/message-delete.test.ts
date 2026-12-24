@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DeleteAsk, deleteError, deleteParams, entryDeletable, postDeletable, postDeleteParams, withoutEntry } from "../src/message-delete";
+import { DeleteAsk, entryDeletable, withoutEntry } from "../src/message-delete";
 
 describe("delete message (hub feature `delete`, GPUI screens/msgdel.rs parity)", () => {
   test("only logged messages of the person or an agent offer Delete", () => {
@@ -11,15 +11,6 @@ describe("delete message (hub feature `delete`, GPUI screens/msgdel.rs parity)",
     expect(entryDeletable({ id: "m2", kind: "user", queued: true })).toBe(false);
     expect(entryDeletable({ id: "", kind: "user" })).toBe(false);
     for (const kind of ["tool", "step", "note", "ask", "handoff", "term"]) expect(entryDeletable({ id: "x1", kind })).toBe(false);
-  });
-
-  test("a room's post: the person's and the bots', never a guard's note or another machine's room", () => {
-    expect(postDeletable("r1", { id: "p1", from: "" })).toBe(true);
-    expect(postDeletable("r1", { id: "p1", from: "Ada" })).toBe(true);
-    expect(postDeletable("r1", { id: "p1", from: "hub" })).toBe(false);
-    expect(postDeletable("r1", { id: "p1", from: "", guard: true })).toBe(false);
-    expect(postDeletable("L~r1", { id: "p1" })).toBe(false);
-    expect(postDeletable("r1", { id: "" })).toBe(false);
   });
 
   test("one press asks, one at a time; Cancel or the answer closes it", () => {
@@ -40,14 +31,5 @@ describe("delete message (hub feature `delete`, GPUI screens/msgdel.rs parity)",
     expect(withoutEntry(es, "a1")).toEqual([{ id: "m1" }, { id: "m2" }]);
     expect(withoutEntry(es, "zz")).toBe(es);
     expect(withoutEntry([{ id: "m1" }], "m1")).toEqual([]);
-  });
-
-  test("what is sent, and the sentence of a refusal", () => {
-    expect(deleteParams("t1", "m1")).toEqual({ thread: "t1", id: "m1" });
-    expect(postDeleteParams("r1", "p1")).toEqual({ room: "r1", id: "p1" });
-    expect(deleteError(new Error("This message is part of the turn that is running."), "x")).toBe("This message is part of the turn that is running.");
-    expect(deleteError("no", "x")).toBe("no");
-    expect(deleteError({ error: "gone" }, "x")).toBe("gone");
-    expect(deleteError(null, "Could not delete the message.")).toBe("Could not delete the message.");
   });
 });

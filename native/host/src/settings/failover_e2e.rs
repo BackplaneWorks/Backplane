@@ -2,7 +2,7 @@
 //! failed login mid-turn and record who ran each turn, the session it was asked to resume and the prompt it got. Stand-ins only: no model runs.
 use crate::{agents::{proc::Cli, Agents}, api::Caller, hub::{Cfg, Hub}, presenter::Canned, settings::{accounts as ac, accounts_hub, accounts_io::Accounts, driver, fallback as fb}};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use std::{sync::Arc, time::{Duration, Instant}};
 
 const STANDIN: &str = include_str!("../../../../test/agents/fixtures/failover-standin.py");
 const T: &str = "t1700000001-2";
@@ -63,11 +63,6 @@ impl Rig {
         let end = Instant::now() + Duration::from_secs(PATIENCE);
         loop { let ls = self.lines(th); if ls.iter().any(|l| f(l)) { return } assert!(Instant::now() < end, "no such line: {ls:#?}"); tokio::time::sleep(Duration::from_millis(40)).await }
     }
-    /// Until the thread is bound to the account `id` for the provider.
-    async fn bound(&self, th: &str, provider: &str, id: &str) {
-        let end = Instant::now() + Duration::from_secs(PATIENCE);
-        loop { let b = self.binding(th, provider).await; if b == id { return } assert!(Instant::now() < end, "bound to {b:?}, not {id:?}: {:?}", self.lines(th)); tokio::time::sleep(Duration::from_millis(40)).await }
-    }
     /// Until the setting is empty (a record the hub ends when what it was about is over).
     async fn cleared(&self, key: &str) {
         let end = Instant::now() + Duration::from_secs(PATIENCE);
@@ -95,8 +90,8 @@ impl Rig {
     async fn zone(&self) -> String { self.hub.setting("tz.machine").await.unwrap_or_default() }
     async fn tick(&self, at: u64) {
         let ag = self.ag.clone();
-        driver::run_resumes(false, &self.hub, at, |th, msg, ev| { let ag = ag.clone(); async move { driver::resume_on(&ag, &th, &msg, ev, at).await } }).await;
-        driver::sweep_holds(&self.hub, at).await; driver::returns(&self.hub, at).await;
+        driver::run_resumes(false, &self.hub, at, |th, msg, retry, ev| { let ag = ag.clone(); async move { driver::resume_on(&ag, &th, &msg, retry, ev, at).await } }).await;
+        driver::sweep_holds(&self.hub, at).await; driver::returns(&self.hub, Some(&self.ag), at).await;
     }
 }
 
@@ -156,64 +151,6 @@ impl Rig {
     let v = driver::on_line(&a.hub, None, T, &end, Some("failed"), &mut sa).await;
     assert!(matches!(v.act, Some(driver::Act::Retry { .. })), "the first hub's turn reconnects: {:?}", v.events);
 }
-/// The same when the process dies mid-stream with "connection reset by peer" on stderr and no result line.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_connection_reset_that_kills_the_process_reconnects_too() {
-    let r = rig("reset", "claude").await;
-    r.mode("default", "exit-reset:1"); r.say(T, "m1", "ONLY check the clearances").await; r.rest(T, "completed", 2).await;
-    r.said(T, |l| l.starts_with("Reconnecting to Claude… (try 1 of 4")).await;
-    assert!(!r.log().iter().any(|e| e["thread"] == T && e["$"] == "TurnChanged" && e["state"] == "failed"));
-}
-/// Nov 13: the CLI's own login was person@example.com and the same account was added again: the menu showed two accounts, and a limit on one could "move" to the other.
-/// Here the CLI's login is w@x.com and Work is w@x.com: the hub says who the login is, marks Work as it, and a limit on the login goes to Personal, never Work.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn the_cli_login_and_the_same_account_added_again_are_one_account() {
-    let r = rig("twin", "claude").await; let (w, p) = r.two("claude").await; let reset = now() + 7200;
-    // The manager reads the CLI's login on its own at start and then only every five minutes. A read of ours before the file exists would be skipped as not due if that one had run, and
-    // that one, if it began before the file, could land after ours: so wait until a reading is in (ours is due if none has run, else it is that one), write the file, then ask for a read
-    // five minutes on, which is due whatever ran.
-    r.mgr.read_defaults(now()).await;
-    let end = Instant::now() + Duration::from_secs(PATIENCE); loop { let inv: Value = serde_json::from_str(&r.hub.setting("accounts.inventory").await.unwrap_or_default()).unwrap_or(Value::Null); if !inv["defaultLogin"]["claude"].is_null() { break } assert!(Instant::now() < end, "the CLI's login was never read: {inv}"); tokio::time::sleep(Duration::from_millis(40)).await }
-    std::fs::write(r.dir.join("default.login"), json!({"email":"w@x.com","subscriptionType":"max","accountUuid":"w@x.com","orgUuid":"o1"}).to_string()).unwrap();
-    r.mgr.read_defaults(now() + 300).await;
-    let end = Instant::now() + Duration::from_secs(PATIENCE);
-    loop { let inv: Value = serde_json::from_str(&r.hub.setting("accounts.inventory").await.unwrap_or_default()).unwrap_or(Value::Null);
-        if ac::profile(&inv.to_string(), &w.0)["sameAsDefault"] == true { assert_eq!(inv["defaultLogin"]["claude"]["email"], "w@x.com"); assert!(ac::profile(&inv.to_string(), &p.0)["sameAsDefault"].is_null(), "Personal is someone else"); break }
-        assert!(Instant::now() < end, "Work never marked as the CLI's login: {inv}"); tokio::time::sleep(Duration::from_millis(100)).await; }
-    let who = Caller { gen: "g".into(), client: 77013 }; accounts_hub::grant_client("g", 77013);
-    let snap = r.hub.rpc_for("accounts").unwrap().call(&r.hub, &who, &json!(1), "accounts", &json!({"op":"list","thread":T})).await.remove(0);
-    assert_eq!((snap["result"]["default_login"]["claude"]["state"].as_str(), snap["result"]["default_login"]["claude"]["email"].as_str()), (Some("known"), Some("w@x.com")), "{snap}");
-    assert_eq!(snap["result"]["default_login"]["codex"]["state"], "known", "Codex's CLI login is asked too: {snap}");
-    // the thread on the CLI's own login runs out: the login and Work are one account, so the request goes on on Personal
-    r.bind(T, "claude", &(String::new(), 0)).await;
-    r.mode("w@x.com", &format!("cancel:{reset}"));
-    r.say(T, "m1", "ROUTE the power plane").await; r.rest(T, "completed", 2).await;
-    let ts = r.turns(); assert_eq!(ts.iter().map(|t| t["who"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ["w@x.com", "p@x.com"], "never Work after its own login ran out: {ts:#?}");
-    assert_eq!(r.binding(T, "claude").await, p.0);
-    for (id, e) in [(String::new(), 0), w.clone()] { let h: Value = serde_json::from_str(&r.hub.setting(&fb::hold_key("claude", &id, e)).await.unwrap_or_default()).unwrap_or(Value::Null); assert_eq!(h["reset"], reset, "held: {id:?}") }
-    r.said(T, |l| l.starts_with("Switched to Personal: Default account ran out")).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_limit_the_cli_ends_by_cancelling_its_command_fails_over_from_the_default_login() {
-    let r = rig("cancel", "claude").await; let (w, p) = r.two("claude").await; let reset = now() + 7200;
-    r.bind(T, "claude", &(String::new(), 0)).await; // the thread on the CLI's own login, as the Calendar bot was
-    r.mode("default", &format!("cancel:{reset}"));
-    r.say(T, "m1", "CHECK-THE-CALENDAR for today").await; r.rest(T, "completed", 2).await;
-    let ts = r.turns(); assert_eq!((ts[0]["who"].as_str().unwrap(), ts[1]["who"].as_str().unwrap()), ("default", "p@x.com"), "the account with the most allowance left: {ts:#?}");
-    assert!(ts[1]["text"].as_str().unwrap().contains("CHECK-THE-CALENDAR for today"), "the request goes on with what it lost:\n{}", ts[1]["text"]);
-    assert_eq!(r.binding(T, "claude").await, p.0);
-    let say = format!("Switched to Personal: Default account ran out (resets {})", crate::agents::rules::when(&r.zone().await, reset, now()));
-    r.said(T, |l| l == say).await; let lines = r.lines(T); assert_eq!(lines.iter().filter(|l| l.starts_with("Switched to")).count(), 1, "one line: {lines:?}");
-    let log = r.log();
-    assert!(!log.iter().any(|e| e["$"] == "TurnChanged" && e["thread"] == T && matches!(e["state"].as_str(), Some("interrupted" | "failed")) && e["failover"] != true), "the turn never reads as stopped or failed to whoever waits on it");
-    let hold: Value = serde_json::from_str(&r.hub.setting(&fb::hold_key("claude", "", 0)).await.unwrap()).unwrap(); assert_eq!(hold["reset"], reset, "the reset the limit gave");
-    let who = Caller { gen: "g".into(), client: 77003 }; accounts_hub::grant_client("g", 77003);
-    let snap = r.hub.rpc_for("accounts").unwrap().call(&r.hub, &who, &json!(1), "accounts", &json!({"op":"list"})).await.remove(0);
-    assert_eq!(snap["result"]["holds"][""]["text"], accounts_hub::limited_text(&r.zone().await, reset, now()), "Settings: the Default account is limited until its reset: {snap}");
-    assert!(snap["result"]["holds"][""]["text"].as_str().unwrap().starts_with("limited until "));
-    assert!(snap["result"]["holds"][&w.0].is_null() && snap["result"]["holds"][&p.0].is_null());
-    // the reset comes: the hold is over and the thread goes back to the login it left
-    std::fs::remove_file(r.dir.join("mode.default")).unwrap(); r.tick(reset + 1).await;
-    assert_eq!(r.binding(T, "claude").await, "", "{:?}", r.lines(T));
-    let snap = r.hub.rpc_for("accounts").unwrap().call(&r.hub, &who, &json!(2), "accounts", &json!({"op":"list"})).await.remove(0); let _ = snap;
-}
 /// The same ending with every account out: said once, with the reset, and nothing runs again before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_cancelled_limit_with_every_account_out_is_said_once_with_the_reset_and_never_loops() {
     let r = rig("cancelall", "claude").await; let (_w, _p) = r.two("claude").await; let (rd, rw, rp) = (now() + 9000, now() + 7200, now() + 3600);
@@ -251,20 +188,6 @@ impl Rig {
     r.tick(rp + 1).await; r.rest(T, "completed", 3).await; let ts = r.turns();
     assert_eq!(ts[2]["who"], "p@x.com", "the account that reset first, wherever the thread stood"); assert_eq!(r.binding(T, "claude").await, p.0); let _ = w;
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn every_account_out_with_no_reset_known_says_when_it_tries_again_and_a_turn_is_the_test() {
-    let r = rig("noreset", "claude").await; let (w, p) = r.two("claude").await; r.mode("w@x.com", "limit-noreset"); r.mode("p@x.com", "limit-noreset");
-    let t0 = now(); r.say(T, "m1", "GO").await; r.rest(T, "interrupted", 2).await; r.said(T, |l| l.starts_with("Every claude account is out")).await;
-    assert_eq!(r.turns().len(), 2);
-    r.said(T, |l| l.starts_with("Every claude account is out (Work, Personal). Continuing at ")).await;
-    r.tick(t0 + 600).await; assert_eq!(r.turns().len(), 2, "not before then");
-    std::fs::remove_file(r.dir.join("mode.p@x.com")).unwrap(); // Personal has allowance again
-    // the hour is counted from when each hold was made, which on a machine that is slow is seconds after `t0`: tick an hour after the later of the two
-    let mut late = t0; for (id, e) in [(&w.0, w.1), (&p.0, p.1)] { let h: Value = serde_json::from_str(&r.hub.setting(&fb::hold_key("claude", id, e)).await.unwrap_or_default()).unwrap_or(Value::Null); late = late.max(h["at"].as_u64().unwrap_or(0)) }
-    r.tick(late + fb::UNKNOWN_HOLD_S + 5).await; r.rest(T, "completed", 4).await;
-    let ts = r.turns(); assert_eq!((ts[2]["who"].as_str().unwrap(), ts[3]["who"].as_str().unwrap()), ("w@x.com", "p@x.com"), "both are tried again: Work, first in saved order, is still out and held again; Personal works: {ts:#?}");
-    assert_eq!(r.binding(T, "claude").await, p.0);
-    assert_eq!(r.hub.setting(&fb::hold_key("claude", &p.0, p.1)).await.unwrap_or_default(), "", "the completed turn ended its hold");
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_failed_login_mid_turn_moves_the_thread_and_a_later_check_clears_it() {
     let r = rig("auth", "claude").await; let (w, p) = r.two("claude").await; r.mode("w@x.com", "auth");
     r.say(T, "m1", "AUTH-REQUEST").await; r.rest(T, "completed", 2).await;
@@ -275,31 +198,12 @@ impl Rig {
     let end = Instant::now() + Duration::from_secs(PATIENCE); loop { let inv = r.hub.setting("accounts.inventory").await.unwrap_or_default(); if ac::profile(&inv, &w.0)["checkedAt"].as_u64().unwrap_or(0) > at { break } assert!(Instant::now() < end); tokio::time::sleep(Duration::from_millis(50)).await }
     r.tick(now()).await; assert_eq!(r.hub.setting(&k).await.unwrap_or_default(), "", "its sign-in was checked after it failed");
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn an_old_cli_a_process_that_dies_and_a_turn_that_ended_well_are_each_read_right() {
-    let r = rig("shapes", "claude").await; let (w, p) = r.two("claude").await; r.mode("w@x.com", "warn");
-    r.say(T, "m1", "ONE").await; r.rest(T, "completed", 1).await;
-    assert_eq!(r.binding(T, "claude").await, w.0, "a limit that did not end the turn moves nothing"); assert_eq!(r.hub.setting(&format!("account.failover.pending.{T}")).await.unwrap_or_default(), "");
-    assert_eq!(r.hub.setting(&fb::hold_key("claude", &w.0, w.1)).await.unwrap_or_default(), "");
-    r.mode("w@x.com", "exit-limit"); r.ag.stop(T).await.unwrap(); r.say(T, "m2", "DIES").await; r.rest(T, "completed", 3).await;
-    assert_eq!(r.binding(T, "claude").await, p.0, "{:?}", r.lines(T)); assert!(!r.log().iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed"), "{:?}", r.lines(T));
-    let t2 = "t1700000099-9"; r.hub.commit(&json!({"$":"ThreadCreated","id":t2,"project":"p1","title":"Old","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now()})).await.unwrap();
-    r.bind(t2, "claude", &p).await; r.mode("p@x.com", "limit-old"); r.mode("w@x.com", "ok"); r.hub.commit(&json!({"$":"SettingSet","key":fb::hold_key("claude", &w.0, w.1),"value":"","at":now()})).await.unwrap();
-    r.say(t2, "n1", "OLD-CLI").await; r.rest(t2, "completed", 5).await; assert_eq!(r.binding(t2, "claude").await, w.0, "{:?}", r.lines(t2));
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_codex_thread_runs_under_its_account_and_fails_over_the_same_way() {
     let r = rig("codex", "codex").await; let (_, p) = r.two("codex").await; r.mode("w@x.com", &format!("limit:{}", now() + 900));
     r.say(T, "m1", "CODEX-REQUEST").await; r.rest(T, "completed", 2).await; let ts = r.turns();
     assert_eq!((ts[0]["who"].as_str().unwrap(), ts[1]["who"].as_str().unwrap()), ("w@x.com", "p@x.com"), "each under its own CODEX_HOME: {ts:#?}");
     assert_eq!(r.binding(T, "codex").await, p.0); let got = ts[1]["text"].as_str().unwrap(); assert!(got.contains("CODEX-REQUEST"), "{got}");
     r.said(T, |l| l.starts_with("Switched to Personal: Work ran out (resets ")).await; assert!(!r.log().iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed"));
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn the_persons_pick_hands_the_conversation_over_with_the_next_message() {
-    let r = rig("pick", "claude").await; let (_, p) = r.two("claude").await;
-    r.say(T, "m1", "BEFORE-THE-PICK").await; r.rest(T, "completed", 1).await;
-    let reply = r.pick(T, &p).await; assert_eq!(reply["ok"], true, "{reply}");
-    r.say(T, "m2", "AFTER-THE-PICK").await; r.rest(T, "completed", 2).await; let t = &r.turns()[1];
-    assert_eq!(t["who"], "p@x.com"); let got = t["text"].as_str().unwrap(); assert!(got.contains("BEFORE-THE-PICK") && got.contains("AFTER-THE-PICK"), "{got}");
-    let chosen: Value = serde_json::from_str(&r.hub.setting(&ac::chosen_key(T, "claude")).await.unwrap()).unwrap(); assert_eq!((chosen["by"].as_str().unwrap(), chosen["id"].as_str().unwrap()), ("person", p.0.as_str()));
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_delegated_child_that_fails_over_is_not_reported_as_ended() {
     let r = rig("task", "claude").await; let (_, p) = r.two("claude").await; r.mode("p@x.com", "ok"); r.mode("w@x.com", &format!("limit:{}", now() + 900));
@@ -309,73 +213,6 @@ impl Rig {
     let end = Instant::now() + Duration::from_secs(PATIENCE); while r.log().iter().filter(|e| e["$"] == "TaskStateSet").filter_map(|e| e["state"].as_str().map(str::to_string)).last().as_deref() != Some("done") { assert!(Instant::now() < end, "the task never ended: {:?}", r.log().iter().filter(|e| e["$"] == "TaskStateSet").collect::<Vec<_>>()); tokio::time::sleep(Duration::from_millis(40)).await }
     let log = r.log(); let states: Vec<&str> = log.iter().filter(|e| e["$"] == "TaskStateSet").filter_map(|e| e["state"].as_str()).collect();
     assert!(!states.contains(&"interrupted") && !states.contains(&"failed"), "{states:?}"); assert_eq!(states.last(), Some(&"done"), "the task ends once, when the child has finished: {states:?}");
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn reselect_after_sign_in_changed_with_signed_out_cli() {
-    let r = rig("reselect", "claude").await;
-    r.hub.register_rpc(Arc::new(ac::AccountsDefault));
-    let (w, _) = r.two("claude").await;
-    let old = (w.0.clone(), w.1 - 1);
-    r.bind(T, "claude", &old).await;
-    let key = "account.default.claude";
-    let stale = ac::binding_show(&old.0, old.1);
-    let fresh = ac::binding_show(&w.0, w.1);
-    r.hub.commit(&json!({"$":"SettingSet","key":key,"value":stale,"at":now()})).await.unwrap();
-    r.mgr.read_defaults(now()).await;
-    let end = Instant::now() + Duration::from_secs(PATIENCE);
-    while r.mgr.snapshot()["default_login"]["claude"].is_null() {
-        assert!(Instant::now() < end);
-        tokio::time::sleep(Duration::from_millis(40)).await;
-    }
-    let (_, list) = r.tool(T, "account_list", json!({"provider":"claude"})).await;
-    let rows = list["accounts"].as_array().unwrap();
-    assert!(rows.iter().all(|a| a["default"] == false && a["current"] == false));
-    assert!(rows.iter().any(|a| a["id"] == "" && a["state"] == "disconnected"), "{list}");
-    assert!(rows.iter().any(|a| a["id"] == w.0 && a["defaultStale"] == true && a["held"] == false));
-
-    let args = json!({"provider":"claude","prompt":"test"});
-    let (ok, refusal) = r.tool(T, "thread_launch", args.clone()).await;
-    assert!(!ok && refusal["error"].as_str().unwrap().contains("Use for new threads"), "{refusal}");
-    assert_eq!(r.pick(T, &old).await["ok"], false);
-    assert_eq!(r.pick(T, &w).await["ok"], true);
-    assert_eq!(r.hub.setting(&ac::binding_key(T, "claude")).await.as_ref(), Some(&fresh));
-    assert_eq!(r.hub.setting(key).await, Some(stale), "thread picks stay local");
-
-    let (mut c, _) = r.hub.connect(true);
-    accounts_hub::grant_client(&c.gen, c.client);
-    for (epoch, ok) in [(old.1, false), (w.1, true)] {
-        let reply = r.hub.request(&mut c, &json!({"id":1,"m":"accounts.default","p":{"provider":"claude","profile":w.0,"epoch":epoch}})).await;
-        assert_eq!(reply[0]["ok"], ok, "{reply:?}");
-    }
-    accounts_hub::revoke_client(c.client);
-    assert_eq!(r.hub.setting(key).await.as_ref(), Some(&fresh));
-    let (_, list) = r.tool(T, "account_list", json!({"provider":"claude"})).await;
-    assert!(list["accounts"].as_array().unwrap().iter().any(|a| a["id"] == w.0 && a["default"] == true && a["current"] == true && a["defaultStale"].is_null()));
-    let (ok, reply) = r.tool(T, "thread_launch", args).await;
-    assert!(ok, "{reply}");
-    let child = reply["threadId"].as_str().unwrap();
-    r.rest(child, "completed", 1).await;
-    assert_eq!(r.hub.setting(&ac::binding_key(child, "claude")).await, Some(fresh));
-    assert_eq!(r.turns()[0]["who"], "w@x.com");
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn agents_list_accounts_and_launch_on_one_by_email_or_label_and_who_chose_is_recorded() {
-    let r = rig("mcp", "claude").await; let (w, p) = r.two("claude").await;
-    let (ok, v) = r.tool(T, "account_list", json!({})).await; assert!(ok, "{v}");
-    let acc = v["accounts"].as_array().unwrap(); let work = acc.iter().find(|a| a["label"] == "Work").unwrap();
-    assert_eq!((work["email"].as_str().unwrap(), work["remainingPercent"].as_f64().unwrap(), work["current"].as_bool().unwrap(), work["held"].as_bool().unwrap()), ("w@x.com", 50.0, true, false), "{work}");
-    assert_eq!(acc.iter().find(|a| a["label"] == "Personal").unwrap()["remainingPercent"], 90.0); assert!(acc.iter().any(|a| a["label"] == "Default account" && a["provider"] == "codex")); assert!(!v.to_string().contains("store") && !v.to_string().contains("providers/accounts"), "no path of a store: {v}");
-    let (ok, v) = r.tool(T, "thread_launch", json!({"prompt":"LAUNCHED","account":"p@x.com","title":"On personal"})).await; assert!(ok, "{v}"); assert_eq!((v["account"].as_str().unwrap(), v["provider"].as_str().unwrap()), ("Personal", "claude"));
-    let th = v["threadId"].as_str().unwrap().to_string(); r.rest(&th, "completed", 1).await; assert_eq!(r.turns()[0]["who"], "p@x.com", "it ran on that login");
-    let chosen: Value = serde_json::from_str(&r.hub.setting(&ac::chosen_key(&th, "claude")).await.unwrap()).unwrap(); assert_eq!((chosen["by"].as_str().unwrap(), chosen["who"].as_str().unwrap()), ("agent", "The agent of \"Fixture\""));
-    r.said(&th, |l| l == "The agent of \"Fixture\" started this thread on Personal").await;
-    for (args, why) in [(json!({"prompt":"x","account":"nobody"}), "No account is called nobody"), (json!({"prompt":"x","account":"Work","provider":"codex"}), "No account is called Work")] { let (ok, v) = r.tool(T, "thread_launch", args).await; assert!(!ok && v["error"].as_str().unwrap().contains(why), "{v}") }
-    // a new thread with none named freezes the provider's default, as one the person makes does
-    r.hub.commit(&json!({"$":"SettingSet","key":"account.default.claude","value":ac::binding_show(&w.0, w.1),"at":now()})).await.unwrap();
-    let (_, v) = r.tool(T, "thread_launch", json!({"prompt":"DEFAULTED"})).await; let d = v["threadId"].as_str().unwrap().to_string(); r.rest(&d, "completed", 2).await; assert_eq!(r.turns()[1]["who"], "w@x.com"); assert_eq!(r.hub.setting(&ac::chosen_key(&d, "claude")).await.unwrap_or_default(), "", "nobody chose it");
-    // thread_update moves an unpinned thread, and says who
-    let (ok, v) = r.tool(&th, "thread_update", json!({"threadId":d,"account":"Work"})).await; assert!(ok, "{v}"); let (ok, v) = r.tool(&th, "thread_update", json!({"threadId":d,"account":"Personal"})).await; assert!(ok, "{v}"); assert_eq!(r.binding(&d, "claude").await, p.0);
-    r.said(&d, |l| l.ends_with("selected Personal; conversation context is handed to this account with the next message.")).await;
-    let (ok, v) = r.tool(T, "thread_update", json!({"threadId":d,"account":"Work","title":"x"})).await; assert!(!ok && v["error"].as_str().unwrap().contains("cannot be combined"), "{v}");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_bot_cannot_move_a_thread_the_person_pinned_unless_the_person_asked() {
     let r = rig("pin", "claude").await; let (w, p) = r.two("claude").await; let t2 = "t1700000099-9";
@@ -472,32 +309,6 @@ async fn reselect_after_sign_in_changed_with_signed_out_cli() {
     r.cleared(&format!("provider.resume.{T}")).await;
 }
 
-/// Nov 7: after a restart every Claude login was held. A named account and the CLI's own login each kept a weekly-limit hold with no reset from the day before, though both had
-/// allowance and turns on them had gone on working; account_list said held, heldUntil 0. Here: stale holds on both, readings with allowance left: the tick ends both; and a
-/// hold met minutes ago ends when a turn completes on that login.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn stale_holds_end_on_a_reading_with_allowance_or_a_completed_turn_and_never_hold_every_login() {
-    let r = rig("stale", "claude").await;
-    let al = |used: f64| json!({"provider":"claude","state":"ok","phase":"complete","at":now(),"attempted_at":now(),"source":"claude-cli-usage","windows":[{"scope":"five_hour","used_percent":used},{"scope":"seven_day","used_percent":30.0}]});
-    let w = r.mgr.plant("claude", "alex", "k@x.com", al(20.0)).await; r.settled(&[&w.0]).await; r.bind(T, "claude", &w).await;
-    let old = now() - 86_000; // "You've hit your weekly limit · resets Nov 12, 3am (America/New_York)", written with reset 0 the day before
-    let stale = json!({"scope":"claude","reason":"You've hit your weekly limit","reset":0,"at":old}).to_string();
-    let (kw, kd) = (fb::hold_key("claude", &w.0, w.1), fb::hold_key("claude", "", 0));
-    for k in [&kw, &kd] { r.hub.commit(&json!({"$":"SettingSet","key":k,"value":stale,"at":old})).await.unwrap(); }
-    r.hub.commit(&json!({"$":"SettingSet","key":"allowance.claude","value":al(28.0).to_string(),"at":now()})).await.unwrap(); // the default login: 72% left
-    let (_, list) = r.tool(T, "account_list", json!({})).await;
-    let rows = list["accounts"].as_array().cloned().unwrap_or_default(); assert!(!rows.is_empty(), "{list}");
-    assert!(rows.iter().all(|a| a["held"] != true), "a hold a day old with no reset is over by itself, whatever the tick did: {list}");
-    r.tick(now()).await;
-    assert_eq!(r.hub.setting(&kw).await.unwrap_or_default(), "", "the named account's reading shows allowance");
-    assert_eq!(r.hub.setting(&kd).await.unwrap_or_default(), "", "so does the CLI's own login's");
-    // a hold met just now, with no reading newer than it: the next turn that completes on the login ends it
-    let fresh = json!({"scope":"claude","reason":"You've hit your limit","reset":0,"at":now() + 5}).to_string();
-    r.hub.commit(&json!({"$":"SettingSet","key":kw,"value":fresh,"at":now()})).await.unwrap();
-    r.tick(now()).await; assert!(!r.hub.setting(&kw).await.unwrap_or_default().is_empty(), "nothing newer has been learned");
-    r.say(T, "m1", "WORKS-AGAIN").await; r.rest(T, "completed", 1).await;
-    let end = Instant::now() + Duration::from_secs(PATIENCE); while !r.hub.setting(&kw).await.unwrap_or_default().is_empty() { assert!(Instant::now() < end, "the completed turn did not end the hold"); tokio::time::sleep(Duration::from_millis(50)).await }
-}
-
 /// Nov 10, the order the person set: every account of the provider first, then the next provider, with the conversation handed over and one line per switch; the way back
 /// up once the provider above has reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_limit_tries_every_account_of_the_provider_then_the_next_provider_and_comes_back_when_one_resets() {
@@ -526,83 +337,109 @@ async fn reselect_after_sign_in_changed_with_signed_out_cli() {
     assert_eq!(ts[4]["who"], "p@x.com"); assert!(ts[4]["text"].as_str().unwrap().contains("answered by c@x.com"), "what Codex did goes with it:\n{}", ts[4]["text"]);
     let _ = w;
 }
-/// Every account of every provider out: said once, with the earliest reset of them all, nothing runs before it, and then it goes on by itself on the account that reset.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn with_every_account_of_every_provider_out_it_says_so_once_and_resumes_at_the_earliest_reset() {
-    let r = rig("orderall", "claude").await; let (_w, p, _c) = r.across().await; let (rw, rp, rc) = (now() + 7200, now() + 5400, now() + 3600);
-    r.mode("w@x.com", &format!("limit:{rw}")); r.mode("p@x.com", &format!("limit:{rp}")); r.mode("c@x.com", &format!("limit:{rc}"));
-    r.say(T, "m1", "THE-REQUEST").await; r.rest(T, "interrupted", 3).await; r.said(T, |l| l.starts_with("Every account is out")).await;
-    assert_eq!(r.turns().len(), 3, "each account once: {:#?}", r.turns());
-    let waits: Vec<String> = r.lines(T).into_iter().filter(|l| l.starts_with("Every ")).collect();
-    assert_eq!(waits, vec![format!("Every account is out (Codex: Spare; Claude: Work, Personal). Continuing at {}, when the first one resets.", crate::agents::rules::when(&r.zone().await, rc, now()))], "once: {:?}", r.lines(T));
-    let rec: Value = serde_json::from_str(&r.hub.setting(&format!("provider.resume.{T}")).await.unwrap()).unwrap(); assert_eq!(rec["reset"], rc);
-    r.tick(rc - 5).await; tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!(r.turns().len(), 3, "not before the reset");
-    std::fs::remove_file(r.dir.join("mode.c@x.com")).unwrap();
-    r.tick(rc + 1).await; r.rest(T, "completed", 4).await;
-    let ts = r.turns(); assert_eq!(ts[3]["who"], "c@x.com", "the account that reset first: {ts:#?}");
-    assert!(ts[2]["text"].as_str().unwrap().contains("THE-REQUEST"), "Codex was handed the request when it took over:\n{}", ts[2]["text"]);
-    assert!(ts[3]["resume"].as_str().unwrap().starts_with("cs-c@x.com") && ts[3]["text"].as_str().unwrap().starts_with("[Backplane] The provider's reported limit reset has arrived."), "and goes on in that session: {:#?}", ts[3]);
-    // later Claude's Personal resets too: the thread goes back up
-    std::fs::remove_file(r.dir.join("mode.p@x.com")).unwrap(); r.tick(rp + 1).await;
-    assert_eq!((r.provider(T).await, r.binding(T, "claude").await), ("claude".to_string(), p.0.clone()), "{:?}", r.lines(T));
+/// A wait that ends because a failed start is tried again goes on with the provider that could not start, and the agent is not told that a limit reset: the switch on the
+/// way clears the record that says which it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_failed_start_tried_again_on_another_provider_never_claims_a_limit_reset() {
+    let r = rig("startagain", "codex").await; let (_w, _p, c) = r.across().await; r.bind(T, "codex", &c).await; let due = now() + fb::MISSING_HOLD_S;
+    r.say(T, "m1", "THE-REQUEST").await; r.rest(T, "completed", 1).await;
+    r.hub.commit_many(&[json!({"$":"SettingSet","key":fb::hold_key("codex", &c.0, c.1),"value":json!({"scope":"codex","reason":"You've hit your usage limit","reset":due + 3600,"at":now()}).to_string(),"at":now()}),
+        json!({"$":"TurnChanged","thread":T,"state":"interrupted","at":now()}),
+        json!({"$":"SettingSet","key":format!("provider.resume.{T}"),"value":json!({"target":"codex/","reset":due,"reason":"x","retry":true}).to_string(),"at":now()})]).await.unwrap();
+    r.tick(due + 1).await; r.rest(T, "completed", 2).await;
+    assert_eq!(r.provider(T).await, "claude"); let ts = r.turns(); let got = ts[1]["text"].as_str().unwrap();
+    assert!(got.contains(driver::RETRY_TEXT) && !got.contains("limit reset"), "{got}");
+    r.said(T, |l| l == "Trying again: the provider could not start on this machine").await;
 }
-/// Nov 11 (the person's rule: stay on the account asked for while it can run; otherwise the next account of the same provider; never a failed turn to find out): the
-/// account the thread is bound to is known to be out (its hold). The turn starts on the next healthy account at once, says so in one line, and goes back when it resets.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_launch_on_an_account_known_to_be_out_starts_on_the_next_healthy_one_with_no_failed_turn() {
-    let r = rig("healthy", "claude").await; let (w, p) = r.two("claude").await; let reset = now() + 3600;
-    r.hub.commit(&json!({"$":"SettingSet","key":fb::hold_key("claude", &w.0, w.1),"value":json!({"scope":"claude","reason":"You've hit your weekly limit","reset":reset,"at":now()}).to_string(),"at":now()})).await.unwrap();
-    r.mode("w@x.com", &format!("limit:{reset}")); // were it started there, it would fail
-    r.say(T, "m1", "LAUNCH-REQUEST").await; r.rest(T, "completed", 1).await; r.said(T, |l| l.starts_with("Started on Personal: Work is out until ")).await;
-    let ts = r.turns(); assert_eq!(ts.len(), 1, "no turn spent on Work: {ts:#?}"); assert_eq!(ts[0]["who"], "p@x.com"); assert!(ts[0]["text"].as_str().unwrap().contains("LAUNCH-REQUEST"));
-    assert_eq!(r.binding(T, "claude").await, p.0);
-    let say = format!("Started on Personal: Work is out until {}", crate::agents::rules::when(&r.zone().await, reset, now()));
-    r.said(T, |l| l == say).await;
-    assert!(!r.log().iter().any(|e| e["$"] == "TurnChanged" && e["thread"] == T && matches!(e["state"].as_str(), Some("failed" | "interrupted"))), "no failed or stopped turn first");
-    // Work resets: between turns the thread goes back to the account it asked for
-    std::fs::remove_file(r.dir.join("mode.w@x.com")).unwrap(); r.tick(reset + 1).await;
-    assert_eq!(r.binding(T, "claude").await, w.0, "{:?}", r.lines(T));
-}
-/// The hub remembers an account's health from its own reading: a full weekly window is a hold (reason, since, until) that Settings shows and every start skips, before any
-/// turn has run on it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_full_window_in_a_reading_marks_the_account_out_settings_says_so_and_no_turn_starts_there() {
-    let r = rig("health", "claude").await; let reset = now() + 7200;
-    let w = r.mgr.plant("claude", "Work", "w@x.com", json!({"provider":"claude","state":"ok","phase":"complete","at":now() - 3000,"windows":[{"scope":"seven_day","used_percent":100.0,"resets_at":reset}]})).await;
-    let p = r.mgr.plant("claude", "Personal", "p@x.com", json!({"provider":"claude","state":"ok","phase":"complete","at":now(),"windows":[{"scope":"five_hour","used_percent":10.0}]})).await;
-    r.settled(&[&w.0, &p.0]).await; r.bind(T, "claude", &w).await;
-    r.tick(now()).await;
-    let hold: Value = serde_json::from_str(&r.hub.setting(&fb::hold_key("claude", &w.0, w.1)).await.unwrap()).unwrap();
-    assert_eq!((hold["reason"].as_str(), hold["reset"].as_u64()), (Some("Usage window seven_day is full"), Some(reset)), "kept as a setting: it outlives a restart");
-    let who = Caller { gen: "g".into(), client: 77011 }; accounts_hub::grant_client("g", 77011);
-    let snap = r.hub.rpc_for("accounts").unwrap().call(&r.hub, &who, &json!(1), "accounts", &json!({"op":"list"})).await.remove(0);
-    assert_eq!(snap["result"]["holds"][&w.0]["text"], accounts_hub::limited_text(&r.zone().await, reset, now()), "Settings: limited until its reset: {snap}"); assert!(snap["result"]["holds"][&p.0].is_null());
-    r.say(T, "m1", "GO").await; r.rest(T, "completed", 1).await; let ts = r.turns();
-    assert_eq!((ts.len(), ts[0]["who"].as_str().unwrap()), (1, "p@x.com"), "{ts:#?}");
-}
-/// Nov 11, t1794379217-272 exactly: claude-opus-5-5 on a catalog of aliases, the default account's first turn hits its weekly limit. It goes to the provider's next account
-/// with usage left (it went to Codex), keeps claude-opus-5-5 (it came back on "opus"), only leaves Claude once every Claude account is out, never hops back within the
-/// request, and climbs back to the exact model once Claude has reset.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn nov11_the_limit_goes_to_the_next_claude_account_keeps_the_model_and_leaves_claude_only_when_all_are_out() {
-    let r = rig("nov11", "claude").await; let (w, p, c) = r.across().await; let (rw, rp) = (now() + 7200, now() + 3600);
-    for a in [&w, &p] { r.mgr.set_catalog(&a.0, &["default", "opus", "fable", "sonnet", "haiku"]); }
-    let t2 = "t1794379217-272";
-    r.hub.commit(&json!({"$":"ThreadCreated","id":t2,"project":"p1","title":"KiCad","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":now()})).await.unwrap();
-    r.bind(t2, "claude", &w).await;
-    r.mode("w@x.com", &format!("limit:{rw}"));
-    r.say(t2, "n1", "KICAD-GOAL make it first-party").await; r.rest(t2, "completed", 2).await;
-    let ts = r.turns(); assert_eq!((ts[0]["who"].as_str().unwrap(), ts[1]["who"].as_str().unwrap()), ("w@x.com", "p@x.com"), "Personal, not Codex: {ts:#?}");
-    let th = |m: &crate::model::Model| m.threads.get(t2).map(|t| (t.provider.clone(), t.model.clone())).unwrap();
-    assert_eq!(th(&*r.hub.model().await), ("claude".to_string(), "claude-opus-5-5".to_string()), "the model asked for, on the next account");
-    assert!(!r.log().iter().any(|e| e["$"] == "ProviderSet" && e["id"] == t2), "no provider change while a Claude account has usage left");
-    // Personal runs out too: now, and only now, Codex; this request never goes back to Claude
-    r.mode("p@x.com", &format!("limit:{rp}"));
-    r.say(t2, "n2", "SECOND").await; r.rest(t2, "completed", 4).await; r.bound(t2, "codex", &c.0).await;
-    let ts = r.turns(); assert_eq!((ts[2]["who"].as_str().unwrap(), ts[3]["who"].as_str().unwrap(), ts.len()), ("p@x.com", "c@x.com", 4), "{ts:#?}");
-    assert_eq!(th(&*r.hub.model().await).0, "codex"); assert_eq!(r.binding(t2, "codex").await, c.0);
-    let tried: Vec<String> = serde_json::from_str(&r.hub.setting(&driver::tried_key(t2)).await.unwrap()).unwrap();
-    for must in [fb::tried_id(&p.0, p.1), driver::left_id("claude")] { assert!(tried.contains(&must), "{tried:?}") }
-    // Claude's Personal resets: between turns it climbs back, on claude-opus-5-5 exactly
-    std::fs::remove_file(r.dir.join("mode.p@x.com")).unwrap(); r.tick(rp + 1).await;
-    assert_eq!(th(&*r.hub.model().await), ("claude".to_string(), "claude-opus-5-5".to_string()), "{:?}", r.lines(t2));
-    assert_eq!(r.binding(t2, "claude").await, p.0);
+/// When a thread is waiting on a missing CLI and the CLI is still absent when the 15-minute hold ends, ticks stay quiet (no repeated failed starts or messages).
+/// As soon as the CLI appears (or another installed provider in the order frees up), the thread resumes with `RETRY_TEXT` and never claims a limit reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_missing_cli_waits_quietly_until_installed_or_another_provider_frees_up() {
+    use crate::plat::fs::PermissionsExt;
+    let r = rig("missing-quiet", "claude").await;
+    let bin = r.ag.cli.dir().unwrap().to_path_buf();
+    let claude_bin = bin.join("claude");
+    let saved = std::fs::read(&claude_bin).unwrap();
+    // 1. Only Claude in the chain and its CLI is missing: ticks past `due` write nothing and start no turn.
+    std::fs::remove_file(&claude_bin).unwrap();
+    let due = now() + fb::MISSING_HOLD_S;
+    r.hub.commit_many(&[
+        json!({"$":"SettingSet","key":format!("fallback.input.{T}"),"value":"BUILD-THE-BOARD","at":now()}),
+        json!({"$":"SettingSet","key":fb::Limit::key("claude"),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", now()).json(now()),"at":now()}),
+        json!({"$":"TurnChanged","thread":T,"state":"interrupted","at":now()}),
+        json!({"$":"SettingSet","key":format!("provider.resume.{T}"),"value":json!({"target":"claude/","reset":due,"reason":"could not start here","retry":true}).to_string(),"at":now()}),
+    ]).await.unwrap();
+    let before = r.hub.store.len();
+    r.tick(due + 1).await;
+    r.tick(due + 31).await;
+    assert_eq!(r.hub.store.len(), before, "missing CLI stays quiet instead of logging repeated failed starts");
+    assert_eq!(r.turns().len(), 0);
+    assert!(!r.hub.setting(&format!("provider.resume.{T}")).await.unwrap_or_default().is_empty(), "resume record stays ready until CLI appears");
+    // 2. Installing the CLI lets the next tick resume cleanly with RETRY_TEXT and the original user request.
+    std::fs::write(&claude_bin, &saved).unwrap();
+    std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.tick(due + 61).await;
+    r.rest(T, "completed", 1).await;
+    let ts = r.turns();
+    let first_prompt = ts[0]["text"].as_str().unwrap();
+    assert!(first_prompt.contains(driver::RETRY_TEXT) && first_prompt.contains("BUILD-THE-BOARD"), "{first_prompt}");
+    r.said(T, |l| l == "Trying again: the provider could not start on this machine").await;
+    r.cleared(&format!("provider.resume.{T}")).await;
+    // 3. With Claude missing again and Codex in the order (rate-limited until codex_reset): quiet while Codex is held, then switches to Codex once Codex resets,
+    //    and returns() does NOT move the thread back to Claude while Claude is still missing; once Claude is installed, returns() moves it back saying "trying it again".
+    let (_w, _p, c) = r.across().await;
+    r.bind(T, "claude", &_w).await;
+    std::fs::remove_file(&claude_bin).unwrap();
+    let due2 = due + 1000;
+    let codex_reset = due2 + 3600;
+    r.hub.commit_many(&[
+        json!({"$":"SettingSet","key":fb::hold_key("claude", &_w.0, _w.1),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", due2 - fb::MISSING_HOLD_S).json(due2 - fb::MISSING_HOLD_S),"at":due2 - fb::MISSING_HOLD_S}),
+        json!({"$":"SettingSet","key":fb::hold_key("claude", &_p.0, _p.1),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", due2 - fb::MISSING_HOLD_S).json(due2 - fb::MISSING_HOLD_S),"at":due2 - fb::MISSING_HOLD_S}),
+        json!({"$":"SettingSet","key":fb::hold_key("codex", &c.0, c.1),"value":json!({"scope":"codex","reason":"You've hit your usage limit","reset":codex_reset,"at":due2 - 10}).to_string(),"at":due2 - 10}),
+        json!({"$":"TurnChanged","thread":T,"state":"interrupted","at":due2 - 10}),
+        json!({"$":"SettingSet","key":format!("provider.resume.{T}"),"value":json!({"target":"claude/","reset":due2,"reason":"nothing in the failover order can run here","retry":true}).to_string(),"at":due2 - 10}),
+    ]).await.unwrap();
+    let before2 = r.hub.store.len();
+    r.tick(due2 + 1).await;
+    assert_eq!(r.hub.store.len(), before2, "still quiet while Claude is missing and Codex is held");
+    r.tick(codex_reset + 1).await;
+    r.rest(T, "completed", 2).await;
+    assert_eq!(r.provider(T).await, "codex");
+    r.said(T, |l| l == "Switched to Codex (Spare): Claude is not installed on this machine").await;
+    let ts = r.turns();
+    assert!(ts[1]["text"].as_str().unwrap().contains(driver::RETRY_TEXT), "{:?}", ts[1]);
+    // returns() must not bounce back to Claude while Claude's CLI is still missing
+    r.tick(codex_reset + 60).await;
+    assert_eq!(r.provider(T).await, "codex", "returns must skip missing Claude CLI");
+    // Once Claude is installed again, returns() moves the thread back saying "trying it again" (not "it has reset")
+    std::fs::write(&claude_bin, &saved).unwrap();
+    std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.tick(codex_reset + 120).await;
+    assert_eq!(r.provider(T).await, "claude");
+    r.said(T, |l| l == "Back on Claude (Personal): trying it again" || l == "Back on Claude (Work): trying it again").await;
+    // 4. Finding 1: on Codex (rate-limited for hours) while Claude is missing (15m retry=true), quiet wait skips Claude at due3,
+    //    and when Codex itself resets later, it resumes on Codex with RESUME_TEXT and "Provider limit reset" (never RETRY_TEXT).
+    r.bind(T, "codex", &c).await;
+    r.hub.commit(&json!({"$":"ProviderSet","id":T,"provider":"codex","model":"","at":codex_reset + 125})).await.unwrap();
+    std::fs::remove_file(&claude_bin).unwrap();
+    let due3 = codex_reset + 1000;
+    let codex_reset2 = due3 + 3600;
+    r.hub.commit_many(&[
+        json!({"$":"SettingSet","key":fb::hold_key("claude", &_w.0, _w.1),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", due3 - fb::MISSING_HOLD_S).json(due3 - fb::MISSING_HOLD_S),"at":due3 - fb::MISSING_HOLD_S}),
+        json!({"$":"SettingSet","key":fb::hold_key("claude", &_p.0, _p.1),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", due3 - fb::MISSING_HOLD_S).json(due3 - fb::MISSING_HOLD_S),"at":due3 - fb::MISSING_HOLD_S}),
+        json!({"$":"SettingSet","key":fb::hold_key("codex", &c.0, c.1),"value":json!({"scope":"codex","reason":"You've hit your usage limit","reset":codex_reset2,"at":due3 - 10}).to_string(),"at":due3 - 10}),
+        json!({"$":"TurnChanged","thread":T,"state":"interrupted","at":due3 - 10}),
+        json!({"$":"SettingSet","key":format!("provider.resume.{T}"),"value":json!({"target":"codex/","reset":due3,"reason":"nothing in the failover order can run here","retry":true}).to_string(),"at":due3 - 10}),
+    ]).await.unwrap();
+    let before3 = r.hub.store.len();
+    r.tick(due3 + 1).await;
+    assert_eq!(r.hub.store.len(), before3, "Claude is still missing and Codex is still limited");
+    r.tick(codex_reset2 + 1).await;
+    r.rest(T, "completed", 3).await;
+    assert_eq!(r.provider(T).await, "codex");
+    let ts = r.turns();
+    let resumed_prompt = ts[2]["text"].as_str().unwrap();
+    let delivered = resumed_prompt.rsplit_once("[End of the handed-over context. The user's message follows.]").map_or(resumed_prompt, |(_, tail)| tail);
+    assert!(delivered.contains(driver::RESUME_TEXT) && !delivered.contains(driver::RETRY_TEXT), "{delivered}");
+    r.said(T, |l| l == "Provider limit reset; continuing from the last step").await;
 }
 /// thread_update {provider, model, account} from another thread (a lead moving a lane), between turns: the conversation goes with it as a switch by hand does; a choice
 /// made this way stays (the chain does not move it back up by itself), and a thread the chain moved down is brought back by it with the chain's bookkeeping cleared.

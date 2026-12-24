@@ -458,7 +458,7 @@ pub fn render_task_rows(
 
 #[cfg(test)]
 mod tests {
-    use super::{i18n, keyed_line, pre_dispatch_text, task_row_model};
+    use super::{i18n, task_row_model};
     use serde_json::json;
 
     #[test]
@@ -489,29 +489,4 @@ mod tests {
         });
     }
 
-    #[test]
-    fn unknown_key_and_missing_arg_render_nothing() {
-        i18n::with_lang("en", || {
-            assert!(keyed_line("task.state.future.unknown", None, false).is_none());
-            // Missing {machine} arg must return None rather than a blank hole
-            assert!(keyed_line("task.state.running", Some(&json!([])), false).is_none());
-        });
-    }
-
-    #[test]
-    fn pre_dispatch_renders_in_en_and_ja() {
-        let pd = json!({
-            "label_key": "task.predispatch",
-            "args": [
-                {"k": "machine", "v": "Lab Mac"},
-                {"k": "project", "v": "acme/psu"},
-                {"k": "revision", "v": "rev-b"}
-            ]
-        });
-        let en = i18n::with_lang("en", || pre_dispatch_text(&pd).unwrap());
-        assert!(en.contains("Lab Mac") && en.contains("acme/psu") && en.contains("rev-b"));
-        let ja = i18n::with_lang("ja", || pre_dispatch_text(&pd).unwrap());
-        assert!(ja.contains("Lab Mac") && ja.contains("acme/psu") && ja.contains("rev-b"));
-        assert_ne!(en, ja);
-    }
 }

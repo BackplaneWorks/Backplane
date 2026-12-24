@@ -72,7 +72,7 @@ internal fun SettingsIndexChips(ix: SettingsIndex, scroll: ScrollState) {
     DLine()
 }
 
-/** What Settings' index and fold decide. Pure: SettingsNavTest. */
+/** What Settings' index and fold decide. Pure. */
 object SettingsNav {
     /** The sections measured so far, top to bottom: (id, title). */
     fun order(titles: Map<String, String>, ys: Map<String, Int>): List<Pair<String, String>> =

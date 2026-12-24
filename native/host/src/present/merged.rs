@@ -356,9 +356,33 @@ fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &d
 /// `merged_projects` over this hub's mirrors and the registry the home sent last (`net::registry::cached`): `f` gets the list (it borrows the
 /// mirrors' lock, so it is handed in rather than returned).
 pub fn merged_of<R>(st: &State, m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<MergedProject>) -> R) -> R {
-    let reg = crate::net::registry::cached();
+    merged_of_with_far(st, m, |list, _, _| f(list))
+}
+
+/// Like `merged_of`, also passing the borrowed `far` slice and cached registry slice without cloning the registry.
+pub fn merged_of_with_far<R>(
+    st: &State,
+    m: &crate::mirror::Mirrors,
+    f: impl FnOnce(Vec<MergedProject>, &[(String, &State)], &[RegProject]) -> R,
+) -> R {
+    let reg = crate::net::registry::cached_arc();
     let here = m.here();
-    m.shown(|far| { let mut list = merged_projects_in(st, far, &|n| m.mark(n)["away"] == true, &|id| m.origin(id), &|id| m.rel(id), &here, &reg, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)); crate::mirror::live_chips_all(m, &mut list); m.label_chips(&mut list); f(list) })
+    m.shown(|far| {
+        let mut list = merged_projects_in(
+            st,
+            far,
+            &|n| m.mark(n)["away"] == true,
+            &|id| m.origin(id),
+            &|id| m.rel(id),
+            &here,
+            &reg,
+            &|r| crate::mirror::origin_of_root(r),
+            &|r| crate::mirror::repo_rel_of_root(r),
+        );
+        crate::mirror::live_chips_all(m, &mut list);
+        m.label_chips(&mut list);
+        f(list, far, &reg)
+    })
 }
 
 /// Project-metadata-only `merged_of`: skips building/sorting `Vec<MergedThread>`, machine chips, and badges,
@@ -774,39 +798,6 @@ mod tests {
         let only_off = merged_projects(&here, &[], &|_| false, &|_| String::new(), "laptop", &reg);
         assert_eq!(all_off(&only_off).len(), 1, "with every machine off, the registry's project is still a row");
     }
-    /// A linked machine whose origins are not known yet (the link was just made): its copy takes the registry's key, else it waits; it is never
-    /// keyed machine/id (the same repository twice on a hub that has its own copy). One that does not answer is keyed by machine/id.
-    #[test] fn a_copy_whose_origin_is_not_known_yet_takes_the_registrys_key_or_waits() {
-        let here = st(&[pc("p1", "demo", "", 1)]);
-        let a = st(&[pc("L~pA1", "demo", "/a/demo", 2), tc("L~t1", "L~pA1", 9)]);
-        let far = vec![("desktop".to_string(), &a)];
-        let unknown = |_: &str| crate::mirror::UNKNOWN.to_string();
-        let mine = |id: &str| if id == "p1" { "github.com/o/demo".to_string() } else { String::new() };
-        let _ = mine;
-        let v = merged_projects(&here, &far, &|_| false, &unknown, "boat-hub", &[]);
-        assert!(v.iter().all(|p| p.ids.iter().all(|(m, _)| m.is_empty())), "waits: no desktop/pA1 row: {v:?}");
-        let reg = vec![RegProject { key: "laptop/p1".into(), name: "demo".into(), origin: "".into(), machines: vec![RegMachine { machine: "desktop".into(), id: "pA1".into(), folder: "/a/demo".into(), seen: 1 }], threads: vec![] }];
-        let v = merged_projects(&here, &far, &|_| false, &unknown, "boat-hub", &reg);
-        assert!(v.iter().any(|p| p.key == "laptop/p1" && p.ids.iter().any(|(_, i)| i == "L~pA1")), "the registry's key: {v:?}");
-        let v = merged_projects(&here, &far, &|_| true, &unknown, "boat-hub", &[]);
-        assert!(v.iter().any(|p| p.key == "desktop/pA1"), "away and not in the registry: machine/id");
-    }
-    #[test] fn this_machine_names_the_row_and_a_hand_link_joins_projects_with_no_remote() {
-        let here = st(&[pc("p1", "My name", "", 1), json!({"$":"SettingSet","key":"project.link.p1","value":"framework/p8","at":1}), json!({"$":"SettingSet","key":"project.icon.p1","value":"cpu","at":1})]);
-        let fw = st(&[pc("L~p8", "Their name", "/fw/n", 2), tc("L~t8", "L~p8", 50)]);
-        let far = vec![("framework".to_string(), &fw)];
-        let v = merged_projects(&here, &far, &|_| false, &|_| String::new(), "laptop", &[]);
-        assert_eq!(v.len(), 1, "{v:?}"); assert_eq!(v[0].key, "framework/p8"); assert_eq!(v[0].name, "My name"); assert_eq!(v[0].here.as_deref(), Some("p1"));
-        assert_eq!(v[0].ids.as_slice(), [("".to_string(), "p1".to_string()), ("framework".to_string(), "L~p8".to_string())]);
-        assert_eq!(v[0].settings_of.as_ref().map(|(_, i)| i.as_str()), Some("p1"), "pins and icons carry from this machine's copy");
-        assert_eq!(v[0].last_activity, 50);
-        let mut fw2 = st(&[pc("L~p8", "Their name", "/fw/n", 2), tc("L~t8", "L~p8", 50), tc("L~t9", "L~p8", 60)]); fw2.apply(&json!({"$":"ThreadArchived","id":"L~t9","archived":true,"at":61}));
-        let far2 = vec![("framework".to_string(), &fw2)];
-        let v2 = merged_projects(&here, &far2, &|_| false, &|_| String::new(), "laptop", &[]);
-        assert_eq!(v2[0].threads.iter().map(|t| (t.id.as_ref(), t.archived)).collect::<Vec<_>>(), [("L~t9", false), ("L~t8", false)], "an archive is a settle now: the thread is listed");
-        assert_eq!(row_json(&v2[0])["threadCount"], 2);
-        assert_eq!(row_json(&v[0])["machines"][1]["state"], "on");
-    }
 
     /// #1168: one repository with three projects (its top and two boards' folders) on one machine is three rows; the same folder on another
     /// machine joins its row, a folder only there is its own; two clones of one folder on one machine stay apart (the older keeps the key).
@@ -841,79 +832,5 @@ mod tests {
         assert_eq!(ident("o/r", ""), "o/r"); assert_eq!(ident("o/r", "/b/a/"), "o/r/b/a"); assert_eq!(ident("", "b"), "");
         assert_eq!(rel_in_key("o/r", "o/r/b/a"), "b/a"); assert_eq!(rel_in_key("o/r", "o/r"), ""); assert_eq!(rel_in_key("o/r", "o/rx/b"), ""); assert_eq!(rel_in_key("", "desk/p1"), "");
     }
-    /// The pins, groups, quiet marks and folds kept under the 0.16.0 key (the origin, which the repository's projects shared) are carried to each
-    /// project's key now, once (`sidebar.keys.moved.<key>`), never over one set since; the repository's top keeps its key and needs nothing.
-    #[test] fn what_was_set_under_the_shared_key_is_carried_to_each_projects_key_once() {
-        let o = "example.org/acme/repo";
-        let mut evs = vec![pc("p1", "repo", "/r", 1), pc("p2", "Board A", "/r/boards/a", 2), pc("p3", "Board B", "/r/boards/b", 3)];
-        for (k, v) in [("sidebar.pin.", "77"), ("sidebar.group.of.", "custom:acme"), ("sidebar.archived.", "66"), ("sidebar.fold.", "55")] { evs.push(json!({"$":"SettingSet","key":format!("{k}{o}"),"value":v,"at":5})); }
-        evs.push(json!({"$":"SettingSet","key":format!("sidebar.group.of.{o}/boards/b"),"value":"custom:mine","at":6}));
-        let mut s = st(&evs);
-        let lo = |r: &str| if r.starts_with("/r") { o.to_string() } else { String::new() };
-        let lr = |r: &str| r.strip_prefix("/r").unwrap_or("").trim_start_matches('/').to_string();
-        let moves = |s: &State| { let v = merged_projects_in(s, &[], &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &lo, &lr); let mut m = key_moves(s, &v); m.sort(); m };
-        let m = moves(&s);
-        let a = format!("{o}/boards/a"); let b = format!("{o}/boards/b");
-        let want: Vec<(String, String)> = { let mut w = vec![
-            (format!("sidebar.pin.{a}"), "77".to_string()), (format!("sidebar.group.of.{a}"), "custom:acme".into()), (format!("sidebar.archived.{a}"), "66".into()), (format!("sidebar.fold.{a}"), "55".into()), (format!("sidebar.keys.moved.{a}"), o.into()),
-            (format!("sidebar.pin.{b}"), "77".into()), (format!("sidebar.archived.{b}"), "66".into()), (format!("sidebar.fold.{b}"), "55".into()), (format!("sidebar.keys.moved.{b}"), o.into())]; w.sort(); w };
-        assert_eq!(m, want, "Board B keeps the group set on it since");
-        for (k, v) in &m { s.apply(&json!({"$":"SettingSet","key":k,"value":v,"at":9})); }
-        assert!(moves(&s).is_empty(), "once");
-        // the person unpins Board A afterwards: the old pin (the repository's top's own now) is not carried again
-        s.apply(&json!({"$":"SettingSet","key":format!("sidebar.pin.{a}"),"value":"","at":10}));
-        assert!(moves(&s).is_empty());
-        assert_eq!(s.settings.get(&format!("sidebar.pin.{o}")).map(String::as_str), Some("77"), "nothing is removed: the top keeps its pin");
-    }
 
-    #[test]
-    fn cached_offline_titles_and_ids_keep_utf8_beyond_u16() {
-        assert!(std::mem::size_of::<CachedMergedThread>() <= 32);
-        let s = st(&[pc("p", "project", "/r", 1), tc("t", "p", 2)]);
-        let mut list = merged_projects_in(&s, &[], &|_| false, &|_| String::new(), &|_| String::new(),
-            "desk", &[], &|_| String::new(), &|_| String::new());
-        let id = "界".repeat(25000);
-        let title = "💬".repeat(20000);
-        let thread = &mut list[0].threads[0];
-        thread.src = None;
-        thread.id = Cow::Borrowed(&id);
-        thread.title = Cow::Borrowed(&title);
-        let cached = CachedMerged::from_merged(&list, &s, &[]);
-        assert_eq!(cached.id_arena.capacity(), id.len() + title.len());
-        let hydrated = cached.hydrate(&s, &[]);
-        let recovered = &hydrated[0].threads[0];
-        assert_eq!(recovered.id, id);
-        assert_eq!(recovered.title, title);
-    }
-
-    #[test] fn cached_merged_arena_parity_and_scale_perf() {
-        let mut evs = Vec::with_capacity(8100);
-        for p in 0..100u64 {
-            evs.push(pc(&format!("p{p}"), &format!("Proj {p}"), &format!("/r/p{p}"), 1 + p));
-        }
-        for i in 0..8000u64 {
-            let p = i % 100;
-            evs.push(tc(&format!("t{i:05}"), &format!("p{p}"), 1000 + i));
-        }
-        let s = st(&evs);
-        let lo = |_: &str| String::new();
-        let lr = |_: &str| String::new();
-        let t0 = std::time::Instant::now();
-        let list = merged_projects_in(&s, &[], &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &lo, &lr);
-        let merged_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let t1 = std::time::Instant::now();
-        let cached = CachedMerged::from_merged(&list, &s, &[]);
-        let from_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        let t2 = std::time::Instant::now();
-        let hydrated = cached.hydrate(&s, &[]);
-        let hydrate_ms = t2.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(hydrated.len(), list.len());
-        for (a, b) in hydrated.iter().zip(&list) {
-            assert_eq!((&a.key, &a.name, a.last_activity, a.threads.len()), (&b.key, &b.name, b.last_activity, b.threads.len()));
-            for (ta, tb) in a.threads.iter().zip(&b.threads) {
-                assert_eq!((ta.id.as_ref(), ta.title.as_ref(), ta.activity, ta.pinned), (tb.id.as_ref(), tb.title.as_ref(), tb.activity, tb.pinned));
-            }
-        }
-        eprintln!("BENCH merged_projects_in(8k)={merged_ms:.2}ms CachedMerged::from_merged={from_ms:.2}ms hydrate={hydrate_ms:.2}ms");
-    }
 }

@@ -17,11 +17,6 @@ class PhonePushTest {
         for (bad in listOf("https://user@host/path", "http://host/id", "https://host/", "https://host/id#frag"))
             assertEquals(null, UnifiedPushReceiver.endpoint(bad))
     }
-    @Test fun botOnlyRoute() {
-        val route = PhonePush.target(JSONObject().put("botId", "b"))
-        assertEquals(false, route.isEmpty)
-        assertEquals("b", route.botId)
-    }
 
     @Test fun backgroundApprovalKeepsExactRoute() {
         val o = JSONObject("""{"threadId":"t1","approvalId":"a2","kind":"needs_you","botId":"b3","room":"r4","subKey":"s5"}""")

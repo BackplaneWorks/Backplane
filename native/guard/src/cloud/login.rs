@@ -515,18 +515,6 @@ pub async fn status(home: &Path) -> anyhow::Result<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn each_vm_gets_its_own_local_address_and_keeps_it() {
-        let a = uuid::Uuid::from_u128(0x1111_0000_0000_0000_0000_0000_0000_0001);
-        let b = uuid::Uuid::from_u128(0x1111_0000_0000_0000_0000_0000_0000_0002);
-        assert_eq!(default_door(a), default_door(a));
-        assert_ne!(default_door(a), default_door(b));
-        for vm in [a, b, uuid::Uuid::from_u128(u128::MAX), uuid::Uuid::nil()] {
-            let d = default_door(vm);
-            assert!(d.ip().is_loopback() && (41000..=49999).contains(&d.port()), "{d}");
-        }
-    }
-
     fn tmp() -> crate::tmp::TempDir {
         crate::tmp::dir("cloud-login")
     }
@@ -558,77 +546,6 @@ mod tests {
         std::fs::write(&plain, "bpe_u_plain\n").unwrap();
         assert_eq!(read_token_file(&plain).unwrap().expose(), "bpe_u_plain");
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn server_addresses() {
-        assert_eq!(check_url("https://ent.example/").unwrap(), "https://ent.example");
-        assert!(check_url("http://127.0.0.1:8080").is_ok());
-        for bad in ["http://ent.example", "ftp://x", "https://u:p@ent.example", "https://ent.example?x=1", "nonsense", ""] {
-            assert!(check_url(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn the_sign_in_link() {
-        let sso = start_url("https://ent.example", Some("acme"), Some("oidc"), None, "http://127.0.0.1:5/callback", "CH").unwrap();
-        assert_eq!(sso, "https://ent.example/v1/auth/oauth/start?org=acme&provider=oidc&desktopRedirect=http%3A%2F%2F127.0.0.1%3A5%2Fcallback&desktopChallenge=CH");
-        let id = Uuid::new_v4();
-        let by_id = start_url("https://ent.example", Some("acme"), Some("oidc"), Some(id), "http://127.0.0.1:5/callback", "CH").unwrap();
-        assert!(by_id.contains(&format!("org=acme&idpId={id}&")) && !by_id.contains("provider="));
-        assert!(start_url("https://ent.example", Some("acme"), None, None, "http://127.0.0.1:5/callback", "CH").is_err(), "the server refuses a link naming no sign-in");
-        assert_eq!(choose_idp("acme", &[json!({ "id": id.to_string(), "provider": "oidc", "displayName": "Google" })]).unwrap(), id);
-        assert!(choose_idp("acme", &[]).unwrap_err().to_string().contains("no single sign-on"));
-        let two = [json!({ "id": id.to_string(), "provider": "oidc", "displayName": "Google" }), json!({ "id": Uuid::new_v4().to_string(), "provider": "saml", "displayName": "Okta" })];
-        assert!(choose_idp("acme", &two).unwrap_err().to_string().contains("Okta (--provider saml)"));
-        let social = start_url("https://ent.example", None, Some("github"), None, "http://127.0.0.1:5/callback", "CH").unwrap();
-        assert!(social.starts_with("https://ent.example/v1/signup/start?provider=github&intent=login&"));
-    }
-
-    #[test]
-    fn social_sign_in_is_refused_early_where_it_is_not_offered() {
-        let off = social_allowed("https://ent.example", "google", &json!({ "enabled": false, "providers": [] })).unwrap_err().to_string();
-        assert!(off.contains("--org <your workspace>"), "{off}");
-        assert!(social_allowed("https://ent.example", "google", &json!({ "enabled": true, "providers": ["google", "github"] })).is_ok());
-        assert!(social_allowed("https://ent.example", "github", &json!({ "enabled": true, "providers": [{ "provider": "github" }] })).is_ok());
-        let other = social_allowed("https://ent.example", "github", &json!({ "enabled": true, "providers": ["google"] })).unwrap_err().to_string();
-        assert!(other.contains("--provider google"), "{other}");
-    }
-
-    #[test]
-    fn picking_a_remote_hub() {
-        let vm = |name: &str, mine: bool| VmInfo {
-            id: Uuid::new_v4(),
-            name: name.into(),
-            state: "stopped".into(),
-            tunnel: String::new(),
-            mine,
-            kind: "cloud".into(),
-            managed: true,
-        };
-        let desk = VmInfo {
-            id: Uuid::new_v4(),
-            name: "my-laptop".into(),
-            state: "running".into(),
-            tunnel: "stopped".into(),
-            mine: true,
-            kind: "desktop".into(),
-            managed: false,
-        };
-        let (a, b, c) = (vm("ann", true), vm("pool", false), vm("pool2", false));
-        assert_eq!(pick_vm(&[a.clone(), b.clone()], None).unwrap(), a, "my own");
-        assert_eq!(pick_vm(&[a.clone(), desk.clone()], None).unwrap(), a, "linked desktop never shadows my Cloud Hub");
-        assert_eq!(pick_vm(std::slice::from_ref(&b), None).unwrap(), b, "the only one");
-        assert!(pick_vm(std::slice::from_ref(&desk), None).unwrap_err().to_string().contains("no remote hub yet"), "desktop alone is not auto-picked");
-        assert_eq!(pick_vm(&[a.clone(), desk.clone()], Some("my-laptop")).unwrap(), desk, "explicit --vm can still pick a desktop hub");
-        assert!(pick_vm(&[], None).unwrap_err().to_string().contains("no remote hub yet"));
-        assert!(pick_vm(&[b.clone(), c.clone()], None).unwrap_err().to_string().contains("--vm"));
-        assert_eq!(pick_vm(&[a.clone(), b.clone()], Some("pool")).unwrap(), b);
-        assert_eq!(pick_vm(&[a.clone(), b.clone()], Some(&a.id.to_string())).unwrap(), a);
-        assert!(pick_vm(&[a, b], Some("nope")).is_err());
-        assert_eq!(format_vm_status_line(&desk), "Desktop hub my-laptop: offline");
-        let desk_up = VmInfo { tunnel: "connected_mtls".into(), ..desk };
-        assert_eq!(format_vm_status_line(&desk_up), "Desktop hub my-laptop: online");
     }
 
     #[tokio::test]

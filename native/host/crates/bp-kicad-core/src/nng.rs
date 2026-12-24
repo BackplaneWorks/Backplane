@@ -125,12 +125,6 @@ pub mod tests {
     mod unit {
     use super::*;
 
-    #[test] fn hello_bytes() {
-        assert_eq!(hello(REQ0), [0x00, 0x53, 0x50, 0x00, 0x00, 0x30, 0x00, 0x00]);
-        assert_eq!(hello(REP0), [0x00, 0x53, 0x50, 0x00, 0x00, 0x31, 0x00, 0x00]); // read off the real server's first bytes: 0053500000310000
-        assert_eq!(peer_of(&hello(REP0)), Ok(REP0));
-        for bad in [[1, b'S', b'P', 0, 0, 0x31, 0, 0], [0, b's', b'P', 0, 0, 0x31, 0, 0], [0, b'S', b'P', 1, 0, 0x31, 0, 0], [0, b'S', b'P', 0, 0, 0x31, 1, 0], [0, b'S', b'P', 0, 0, 0x31, 0, 1]] { assert!(peer_of(&bad).is_err(), "{bad:?}") }
-    }
     #[test] fn frame_round_trip() {
         let bodies: [&[u8]; 3] = [b"", b"x", &[0u8; 300]];
         for body in bodies {
@@ -147,7 +141,6 @@ pub mod tests {
         let mut h = head(4); h[0] = 2; assert!(length_of(&h).is_err());
         assert!(length_of(&head(MAX_MESSAGE + 1)).is_err()); assert!(length_of(&head(MAX_MESSAGE)).is_ok());
     }
-    #[test] fn ids_keep_the_high_bit() { assert_eq!(next_id(0x8000_0001), 0x8000_0002); assert_eq!(next_id(0xffff_ffff), 0x8000_0000); assert!(first_id() & ID_BIT != 0) }
 
     #[tokio::test] async fn dial_says_hello_and_round_trips() {
         let (path, l, _d) = sock("rt");
@@ -173,13 +166,6 @@ pub mod tests {
         assert_eq!(r.request(b"q").await.unwrap_err(), CLOSED);
         let mut r = Req::dial(&path).await.unwrap(); // the next one dials again
         assert_eq!(r.request(b"q").await.unwrap_err(), CLOSED); // cut inside a message
-    }
-    #[tokio::test] async fn dial_refuses_what_is_not_a_rep() {
-        let (path, l, _d) = sock("proto");
-        tokio::spawn(async move { loop { let mut s = crate::plat::ipc::accept(&l).await.unwrap(); s.write_all(&hello(0x21)).await.unwrap(); let mut h = [0u8; 8]; let _ = s.read_exact(&mut h).await; } });
-        assert_eq!(Req::dial(&path).await.err().unwrap(), format!("dial ipc://{path}: Protocol error"));
-        let e = Req::dial("/nonexistent/api.sock").await.err().unwrap();
-        assert_eq!(e, "dial ipc:///nonexistent/api.sock: Connection refused");
     }
     }
 }

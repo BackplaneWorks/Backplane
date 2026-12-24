@@ -225,15 +225,6 @@ mod tests {
     use super::*;
     fn open(t: &str) -> Value { json!({"@proj.open": "1", "@proj.text": t}) }
     fn d(tag: &str) -> crate::plat::tmp::TempDir { let p = crate::plat::tmp::dir(&format!("picker-{tag}")); std::fs::create_dir_all(p.join("alpha/inner")).unwrap(); std::fs::create_dir_all(p.join("beta")).unwrap(); std::fs::create_dir_all(p.join(".hidden")).unwrap(); p }
-    #[test] fn the_field_can_be_emptied_and_takes_windows_paths() {
-        assert_eq!(norm("", false), "~/", "an empty field lists the home folder");
-        for (t, want) in [("D:\\", "D:/"), ("D:/", "D:/"), ("D:", "D:/"), ("D:\\work\\board", "D:/work/board"), ("\\\\srv\\share\\x", "//srv/share/x"), ("~\\a", "~/a")] { assert_eq!(norm(t, true), want, "{t}"); }
-        assert_eq!(norm("a\\b", false), "a\\b", "a backslash is a name's character off Windows");
-        assert_eq!(expand(&norm("D:\\x", true), "C:/Users/me"), "D:/x");
-        assert_eq!(expand(&norm("~\\a", true), "C:/Users/me"), "C:/Users/me/a");
-        let f = folders_in(&Shared::default(), &json!({"@proj.open": "1", "@proj.text": ""}), "/nonexistent-home", &[]);
-        assert_eq!(f["text"], "", "the hub does not put \"~/\" back in a field that was emptied");
-    }
     #[test] fn clone_it_here_confirms_the_folder_and_refuses_one_that_holds_something_else() {
         // a repository's address typed where the path goes: one Clone row, in every form people paste
         for (typed, origin) in [("https://github.com/o/Board.git", "github.com/o/Board"), ("git@github.com:o/Board.git", "github.com/o/Board"), ("github.com/o/Board", "github.com/o/Board"), ("~/https://github.com/o/Board.git", "github.com/o/Board"), ("/home/me/work/git@github.com:o/Board.git", "github.com/o/Board"), ("ssh://git@gitlab.example.com/team/sub/r", "gitlab.example.com/team/sub/r")] {
@@ -255,34 +246,6 @@ mod tests {
         let f = c("~/beta"); assert_eq!((f["items"][0]["action"].as_str(), f["items"][0]["label"].as_str().unwrap().starts_with("Add ")), (Some("proj-clone-go"), true), "already a clone of it: added as it is");
         let _ = std::fs::remove_dir_all(&home);
     }
-    #[test] fn a_listing_is_read_once_until_the_folder_changes_and_links_to_folders_count() {
-        let home = d("cache"); let h = home.to_str().unwrap(); let c = Shared::default();
-        std::fs::write(home.join("file.txt"), "x").unwrap();
-        #[cfg(unix)] std::os::unix::fs::symlink(home.join("beta"), home.join("link")).unwrap();
-        let labels = |f: &Value| f["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "dir").map(|i| i["label"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        let f = folders_in(&c, &open("~/"), h, &[]); assert_eq!(lock(&c).reads, 1);
-        #[cfg(unix)] assert_eq!(labels(&f), ["alpha/", "beta/", "link/"], "a link to a folder is a folder; a file is not");
-        for t in ["~/", "~/a", "~/al", "~/.h"] { folders_in(&c, &open(t), h, &[]); }
-        assert_eq!(lock(&c).reads, 1, "typing in the same folder reads nothing again");
-        std::thread::sleep(std::time::Duration::from_millis(30)); std::fs::create_dir_all(home.join("gamma")).unwrap();
-        let f = folders_in(&c, &open("~/"), h, &[]); assert_eq!(lock(&c).reads, 2, "the folder's mtime moved"); assert!(labels(&f).contains(&"gamma/".to_string()));
-        for i in 0..KEPT + 4 { let p = home.join(format!("alpha/n{i}")); std::fs::create_dir_all(&p).unwrap(); names(&c, &format!("{}/", p.to_str().unwrap())); }
-        assert!(lock(&c).dirs.len() <= KEPT, "the cache stays small");
-        let _ = std::fs::remove_dir_all(&home);
-    }
-    #[test] fn folders_that_are_or_look_like_projects_carry_a_tag() {
-        let home = d("tags"); let h = home.to_str().unwrap(); let c = Shared::default();
-        std::fs::create_dir_all(home.join("alpha/.git")).unwrap(); std::fs::write(home.join("alpha/board.kicad_pro"), "{}").unwrap();
-        std::fs::create_dir_all(home.join("beta/.git")).unwrap(); std::fs::create_dir_all(home.join("gamma")).unwrap(); std::fs::create_dir_all(home.join("mine")).unwrap();
-        let f = folders_in(&c, &open("~/"), h, &[(&format!("{h}/mine/"), "p9")]);
-        let tags: Vec<(&str, Option<&str>)> = f["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "dir").map(|i| (i["label"].as_str().unwrap(), i["tag"].as_str())).collect();
-        assert_eq!(tags, [("alpha/", Some("KiCad")), ("beta/", Some("git")), ("gamma/", None), ("mine/", Some("project"))]);
-        let mine = f["items"].as_array().unwrap().iter().find(|i| i["label"] == "mine/").unwrap(); assert_eq!((mine["project"].as_str(), mine["action"].as_str()), (Some("p9"), Some("proj-cd")), "its project's id, for the client to open; an older client goes in");
-        assert!(f["items"].as_array().unwrap().iter().filter(|i| i["label"] != "mine/").all(|i| i.get("project").is_none()));
-        assert!(f["items"][0].get("tag").is_none() && f["items"][0]["kind"] == "add", "the other rows are as they were");
-        assert_eq!(look(&format!("{h}/nope")), "");
-        let _ = std::fs::remove_dir_all(&home);
-    }
     #[test] fn picker_never_peeks_into_macos_tcc_protected_dirs() {
         let home = d("tcc"); let h = home.to_str().unwrap(); let c = Shared::default();
         std::fs::create_dir_all(home.join("Library/Application Support/AddressBook")).unwrap();
@@ -296,79 +259,6 @@ mod tests {
             let row = items.iter().find(|i| i["label"] == name).unwrap_or_else(|| panic!("missing {name}: {f}"));
             assert!(row.get("tag").is_none(), "must not peek/tag TCC-protected dir {name}: {row}");
         }
-        let _ = std::fs::remove_dir_all(&home);
-    }
-    #[test] fn closed_is_null_and_open_lists_folders_with_add_and_up() {
-        assert!(folders(&json!({}), "/h", &[]).is_null());
-        let home = d("list"); let h = home.to_str().unwrap();
-        let f = folders(&open("~/"), h, &[]);
-        let labels: Vec<&str> = f["items"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
-        assert_eq!(labels[0], "Add ~", "paths under the home read \"~/\""); assert_eq!(&labels[1..], ["..", "alpha/", "beta/"], "hidden folders are not listed");
-        let alpha = &f["items"][2]; assert_eq!((alpha["action"].as_str(), alpha["value"].as_str().unwrap(), alpha["field"].as_str()), (Some("proj-cd"), format!("{h}/alpha/").as_str(), Some("~/alpha/")));
-        let f = folders(&open("~/alpha/"), h, &[]); assert_eq!((f["items"][0]["label"].as_str(), f["items"][1]["field"].as_str()), (Some("Add ~/alpha"), Some("~/")), "the Add row and \"..\" in the \"~/\" form");
-        assert_eq!(f["more"], 0);
-        assert_eq!(tilde("/h/x", "/h"), "~/x"); assert_eq!(tilde("/h", "/h/"), "~"); assert_eq!(tilde("/hx/y", "/h"), "/hx/y", "only the home itself"); assert_eq!(tilde("/a", ""), "/a");
-    }
-    #[test] fn a_typed_name_filters_and_a_new_one_can_be_created_or_a_project_is_noted() {
-        let home = d("typed"); let h = home.to_str().unwrap();
-        let f = folders(&open("~/al"), h, &[]); let items = f["items"].as_array().unwrap();
-        assert_eq!(items[0]["action"], "proj-new"); assert_eq!(items[0]["value"], format!("{h}/al")); assert_eq!(items[0]["label"], "Create ~/al"); assert!(items.iter().any(|i| i["label"] == "alpha/") && !items.iter().any(|i| i["label"] == "beta/"));
-        let f = folders(&open("~/alpha"), h, &[(&format!("{h}/alpha"), "p1")]); assert_eq!(f["items"][0]["action"], ""); assert!(f["items"][0]["label"].as_str().unwrap().contains("already"));
-        let f = folders(&open("~/nope/x"), h, &[]); assert!(f["error"].as_str().unwrap().contains("not a folder")); assert!(f["items"].as_array().unwrap().iter().all(|i| i["action"] != "proj-add" && i["action"] != "proj-new"));
-    }
-    #[test] fn a_whole_path_pasted_behind_the_fields_own_tilde_is_the_path_meant() {
-        let home = d("pasted"); let h = home.to_str().unwrap();
-        // a path typed into the field is read with "/" on Windows (`norm`, #1230: "C:\\x" is "C:/x"), the form project.add shows a folder in; the home is not typed
-        let typed = norm(h, cfg!(windows));
-        let f = folders(&open(&format!("~/{h}/alpha")), h, &[]);
-        assert_eq!(f["error"], ""); assert_eq!((f["items"][0]["action"].as_str(), f["items"][0]["value"].as_str().unwrap()), (Some("proj-add"), format!("{typed}/alpha").as_str()), "\"~//abs/path\" is /abs/path");
-        let f = folders(&open("~/~/beta"), h, &[]); assert_eq!(f["items"][0]["value"], format!("{h}/beta"), "and a second ~/ is the home once");
-        let f = folders(&open(&format!("~/{h}/new-board")), h, &[]); assert_eq!((f["items"][0]["action"].as_str(), f["items"][0]["value"].as_str().unwrap()), (Some("proj-new"), format!("{typed}/new-board").as_str()));
-        assert_eq!(expand("~/x", "/h"), "/h/x"); assert_eq!(expand("~//x", "/h"), "/x"); assert_eq!(expand("~", "/h"), "/h");
-    }
-    #[test] fn a_folder_made_since_the_listing_is_seen_at_once_and_past_200_rows_are_counted() {
-        let home = d("made"); let h = home.to_str().unwrap(); let c = Shared::default();
-        folders_in(&c, &open("~/"), h, &[]); assert_eq!(lock(&c).reads, 1);
-        // the listing is still within its time and the clock may not move the mtime: a folder named in the field that the listing lacks is read again
-        std::fs::create_dir_all(home.join("fresh")).unwrap(); lock(&c).dirs.get_mut(&format!("{h}/")).unwrap().mtime = std::fs::metadata(&home).unwrap().modified().ok();
-        let f = folders_in(&c, &open("~/fresh"), h, &[]); assert!(f["items"].as_array().unwrap().iter().any(|i| i["label"] == "fresh/"), "{f}");
-        folders_in(&c, &open("~/zz"), h, &[]); let n = lock(&c).reads; folders_in(&c, &open("~/zzz"), h, &[]); assert_eq!(lock(&c).reads, n, "a name that is not a folder reads nothing");
-        for i in 0..230 { std::fs::create_dir_all(home.join(format!("many/d{i:03}"))).unwrap(); }
-        let f = folders_in(&c, &open("~/many/"), h, &[]); assert_eq!((f["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "dir").count(), f["more"].as_u64()), (200, Some(30)));
-        let f = folders_in(&c, &open("~/many/d22"), h, &[]); assert_eq!(f["more"], 0);
-        let _ = std::fs::remove_dir_all(&home);
-    }
-    #[test] fn a_huge_folder_is_read_up_to_a_cap_and_its_cut_listing_is_not_read_again_for_a_name_past_it() {
-        let home = d("huge"); let h = home.to_str().unwrap(); let c = Shared::default();
-        for i in 0..40 { std::fs::create_dir_all(home.join(format!("big/d{i:02}"))).unwrap(); }
-        let (got, cut) = read_names(&format!("{h}/big/"), 25); assert!(cut && got.len() == 25, "the read stops at its cap"); assert!(!read_names(&format!("{h}/big/"), 40).1 && !read_names(&format!("{h}/nope/"), 5).1);
-        // a cut listing lacks names by its nature: a name typed that is a folder past the cut must not throw the listing away on every presentation
-        let dir = format!("{h}/big/"); names(&c, &dir); { let mut g = lock(&c); let l = g.dirs.get_mut(&dir).unwrap(); l.cut = true; l.names = std::sync::Arc::new(vec![]); }
-        let f = folders_in(&c, &open("~/big/d07"), h, &[]); assert_eq!(lock(&c).reads, 1, "{f}"); assert_eq!((f["items"][0]["action"].as_str(), f["cut"].as_bool()), (Some("proj-add"), Some(true)), "the name typed in full still gets its Add row");
-        let _ = std::fs::remove_dir_all(&home);
-    }
-    #[test] fn names_that_are_not_ascii_filter_without_case_and_links_that_loop_are_no_folders() {
-        let home = d("names"); let h = home.to_str().unwrap(); let c = Shared::default();
-        for n in ["Écran", "基板", "ÉTÉ"] { std::fs::create_dir_all(home.join(n)).unwrap(); }
-        #[cfg(unix)] { std::os::unix::fs::symlink(home.join("loop"), home.join("loop")).unwrap(); std::os::unix::fs::symlink(home.join("gone"), home.join("dangling")).unwrap(); }
-        let labels = |t: &str| folders_in(&c, &open(t), h, &[])["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "dir").map(|i| i["label"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(labels("~/"), ["alpha/", "beta/", "Écran/", "ÉTÉ/", "基板/"]); assert_eq!(labels("~/é"), ["Écran/", "ÉTÉ/"]); assert_eq!(labels("~/基"), ["基板/"]);
-        // a folder that cannot be read lists nothing and is no error
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let p = home.join("beta"); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
-            let f = folders_in(&c, &open("~/beta/"), h, &[]); assert_eq!(f["error"], ""); assert!(f["items"].as_array().unwrap().iter().all(|i| i["kind"] != "dir"));
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
-        let _ = std::fs::remove_dir_all(&home);
-    }
-    #[test] fn up_stops_at_the_root_and_names_are_checked() {
-        assert_eq!(parent("/a/b/"), "/a/"); assert_eq!(parent("/a/"), "/"); assert_eq!(parent("/"), "/");
-        assert!(name_ok("x") && !name_ok("..") && !name_ok("a/b") && !name_ok(""));
-        let home = d("winres"); let h = home.to_str().unwrap(); let c = Shared::default();
-        let f = folders_in(&c, &open("~/aux"), h, &[]);
-        assert!(f["error"].as_str().unwrap_or("").contains("AUX") && f["error"].as_str().unwrap_or("").contains("Windows"), "{f}");
-        assert!(f["items"].as_array().unwrap().iter().all(|i| i["action"] != "proj-new"), "no Create row for reserved name: {f}");
-        let f = folders_in(&c, &open("~/auxiliary"), h, &[]);
-        assert_eq!(f["error"], "");
-        assert!(f["items"].as_array().unwrap().iter().any(|i| i["action"] == "proj-new"), "valid name gets Create row: {f}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

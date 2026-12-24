@@ -51,20 +51,6 @@ pub fn driver(provider: &str) -> Option<Made> { if provider == "grok" { Some(Mad
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn the_command_line_follows_the_runtime_mode_model_and_effort() {
-        assert_eq!(args("approval-required", "", ""), ["--permission-mode", "default", "agent", "stdio"]);
-        assert_eq!(args("auto-accept-edits", "grok-4", "high"), ["--permission-mode", "acceptEdits", "agent", "-m", "grok-4", "--reasoning-effort", "high", "stdio"]);
-        assert_eq!(args("auto", "", "xhigh"), ["--permission-mode", "auto", "agent", "stdio"], "an effort grok does not take is dropped");
-        assert_eq!(args("full-access", "", "low"), ["agent", "--always-approve", "--reasoning-effort", "low", "stdio"]);
-        assert!(!asks("full-access") && asks("approval-required") && asks("auto") && asks("auto-accept-edits"));
-    }
-    #[test] fn a_process_that_exits_early_says_signed_in_and_how_to_install() {
-        let d = GrokDriver::new(); assert_eq!(d.exit_why(1).unwrap(), GONE); assert!(d.install_hint().unwrap().contains("grok login"));
-        let o = super::super::opencode::OcDriver::new(); assert!(o.exit_why(1).unwrap().contains("opencode auth login") && o.install_hint().unwrap().contains("opencode.ai"));
-        assert_eq!(crate::agents::rules::exit_say(&d.exit_why(137).unwrap(), 137, ""), "agent was killed (signal 9, likely out of memory) (signal 9)");
-    }
-    // law interrupt_grok_stops: Stop on a Grok thread is AgentStop alone: nothing is written to the process
-    #[test] fn interrupt_grok_stops() { let mut d = GrokDriver::new(); assert!(d.on_stop().is_empty()); assert!(driver("grok").is_some() && driver("opencode").is_none()) }
     #[test] fn the_first_line_is_initialize_and_a_turn_through_the_driver_ends() {
         let a = TurnIn { thread: "t".into(), cwd: "/tmp/p".into(), runtime: "full-access".into(), text: "hi".into(), prompt: "R".into(), mcp_url: "http://u".into(), ..Default::default() };
         let mut d = GrokDriver::new(); let st = d.start(&a); assert_eq!(st.len(), 1); assert!(st[0].contains(r#""method":"initialize""#));

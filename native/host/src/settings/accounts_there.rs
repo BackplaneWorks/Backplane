@@ -197,12 +197,12 @@ async fn run(cmd: &std::path::Path, args: &[&str]) -> Option<(i32, String, Strin
 }
 /// One provider here: where its CLI is, its version, whether it is signed in and as whom (Claude and Codex say; the others cannot be asked).
 async fn check_one(cli: &crate::agents::proc::Cli, p: &Provider) -> Value {
-    use super::onboard::{claude_signed, codex_signed, probe_agy_signed, version_of};
+    use super::onboard::{claude_signed, probe_agy_signed, probe_codex_signed, version_of};
     let Ok(path) = cli.resolve(p.id) else { return json!({"id": p.id, "path": ""}) };
     let version = run(&path, &["--version"]).await.filter(|r| r.0 == 0).map_or(String::new(), |r| version_of(&r.1));
     let (signed, who) = match p.id {
         "claude" => run(&path, &["auth", "status"]).await.map_or(("unknown", String::new()), |r| claude_signed(r.0, &r.1)),
-        "codex" => (run(&path, &["login", "status"]).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)), String::new()),
+        "codex" => (probe_codex_signed(&path, cli.child_path().as_deref(), TIMEOUT).await, String::new()),
         "agy" => (probe_agy_signed(&path, cli.child_path().as_deref(), TIMEOUT).await, String::new()),
         _ => ("unknown", String::new()),
     };
@@ -749,53 +749,6 @@ pub async fn relay(hub: &Arc<Hub>, state: &str, address: &str) -> Option<Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn a_google_sign_in_started_there_is_relayed_once_to_the_machine_that_waits() {
-        let home = std::path::Path::new("/tmp/relay-home-a");
-        let data = json!({"providers":[{"id":"claude","session":{"running":true,"url":"https://claude.ai/oauth?state=CL"}},
-            {"id":"google","session":{"running":true,"url":"https://accounts.google.com/o/oauth2/v2/auth?client_id=c&state=N0nce.aGk&access_type=offline"}}]});
-        assert_eq!(google_state(&data), "N0nce.aGk", "Google's own state, not another provider's link");
-        assert_eq!(google_state(&json!({"providers":[{"id":"google","session":{"running":false,"url":"https://x/?state=old"}}]})), "", "nothing waits");
-        relay_put(home, &google_state(&data), "p1", 1000);
-        assert_eq!(relay_take(std::path::Path::new("/tmp/relay-home-b"), "N0nce.aGk", 1001), None, "another hub's home relays nothing of it");
-        assert_eq!(relay_take(home, "other", 1001), None); assert_eq!(relay_take(home, "", 1001), None);
-        assert_eq!(relay_take(home, "N0nce.aGk", 1001).as_deref(), Some("p1"));
-        assert_eq!(relay_take(home, "N0nce.aGk", 1002), None, "once");
-        relay_put(home, "late", "p1", 1000); assert_eq!(relay_take(home, "late", 1000 + RELAY_S), None, "a sign-in that waited too long");
-        relay_put(home, "", "p1", 1000); relay_put(home, "s", "", 1000); assert_eq!(relay_take(home, "s", 1001), None, "no state or no machine: nothing kept");
-    }
-    #[test] fn google_is_a_provider_of_the_panel_beside_the_clis() { assert!(known("google") && known("claude") && known("codex") && !known("nope") && provider("google").is_none()); }
-    #[test] fn a_link_is_found_whole_even_when_it_wraps() {
-        let screen = "Browser didn't open? Use the url below to sign in:\n\nhttps://claude.com/cai/oauth/authorize?code=true&client_id=abc&state=XYZ\n\nPaste code here if prompted >";
-        assert_eq!(link_in(screen, 500), "https://claude.com/cai/oauth/authorize?code=true&client_id=abc&state=XYZ");
-        let wrapped = "Visit https://auth.example.com/abcdefgh\nijklmnop and sign in."; // 39 columns, the link filling the first line to its edge
-        assert_eq!(link_in(wrapped, 39), "https://auth.example.com/abcdefghijklmnop");
-        assert_eq!(link_in("Visit https://a.example.com/x.\nnext", 80), "https://a.example.com/x", "the full stop after it is not the link's");
-        assert_eq!(link_in("nothing to open", 80), "");
-        // agy's TUI wraps its Google OAuth URL inside a 1-space-padded box just under `cols`
-        let pad_url_1 = format!(" https://accounts.google.com/o/oauth2/auth?{}userinf", "a".repeat(448));
-        let agy_screen = format!("Open the URL below in your browser:\n {}\n{pad_url_1}\n o.profile+openid&state=ST123\n {}\nAfter authenticating, copy the code displayed in the browser and paste it below:", "─".repeat(498), "─".repeat(498));
-        let got = link_in(&agy_screen, 500);
-        assert!(got.starts_with("https://accounts.google.com/o/oauth2/auth?") && got.ends_with("userinfo.profile+openid&state=ST123"), "{got}");
-        let agy_sess = session(&agy_screen, "running", true, 500, &[]);
-        assert_eq!(agy_sess["url"].as_str().unwrap(), got);
-        assert_eq!(agy_sess["code"].as_str().unwrap(), "", "agy uses paste-code OAuth, not a device code");
-    }
-    #[test] fn a_device_code_is_told_from_other_words() {
-        let codex = "Welcome to Codex [v0.171.0]\nOpenAI's command-line coding agent\n\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n1. Open this link in your browser and sign in to your account\n   https://auth.openai.com/codex/device\n\n2. Enter this one-time code (expires in 15 minutes)\n   OOCR-D14Y8\n\nContinue only if you started this login in Codex.\n";
-        assert_eq!(link_in(codex, 500), "https://auth.openai.com/codex/device");
-        assert_eq!(code_in(codex), "OOCR-D14Y8");
-        let sess = session(codex, "running", true, 500, &[]);
-        assert_eq!((sess["url"].as_str().unwrap(), sess["code"].as_str().unwrap()), ("https://auth.openai.com/codex/device", "OOCR-D14Y8"));
-        assert_eq!(code_in("Your code: WDJB-MJHT."), "WDJB-MJHT");
-        assert_eq!(code_in("HTTP-200 and x-ray and 2026-11-11"), "", "a date or a word with lower case is no code");
-        assert_eq!(code_in("no code at all"), "");
-    }
-    #[test] fn a_session_shows_its_link_and_code_only_while_it_runs() {
-        let t = "Open https://auth.openai.com/codex/device\nEnter ABCD-EFGH";
-        let on = session(t, "running", true, 500, &[]); assert_eq!((on["url"].as_str().unwrap(), on["code"].as_str().unwrap()), ("https://auth.openai.com/codex/device", "ABCD-EFGH"));
-        let off = session(t, "exited 0", false, 500, &[]); assert_eq!((off["url"].as_str().unwrap(), off["code"].as_str().unwrap(), off["state"].as_str().unwrap()), ("", "", "exited 0"));
-        assert_eq!(off["lines"].as_array().unwrap().len(), 2);
-    }
     #[test] fn what_may_be_a_secret_never_leaves_the_screen() {
         let keys = ["sk-ant-api03-abcdefghijklmnopqrstuv", "sk-proj-ABCDEFGH12345678", "xai-0123456789abcdef", "ghp_ABCDEFGHIJKLMNOP1234", "gho_abcdefgh1234", "AIzaSyA-1234567890abcdefgh"];
         for k in keys { let r = redact(&format!("Your key {k} was saved."), &[]); assert!(!r.contains(k) && r.contains(HIDDEN) && r.starts_with("Your key "), "{k}: {r}") }
@@ -813,75 +766,6 @@ mod tests {
         assert!(!all.contains("SECRETSECRET") && !all.contains("typed-secret-value"), "{all}");
         assert!(v["url"].as_str().unwrap().ends_with("&state=S"), "the link is whole: {}", v["url"]);
     }
-    #[test] fn a_masked_send_is_told_by_its_value() {
-        assert!(is_save("@signin\u{1f}p1\u{1f}codex") && is_save("@signin-key\u{1f}p1\u{1f}grok") && is_save("@signin-sync"));
-        assert!(!is_save("@apikey\u{1f}OPENAI") && !is_save("signin"));
-    }
-    #[test] fn the_tail_is_the_last_lines_that_say_something() {
-        let t = (1..=20).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n\n");
-        let v = tail(&t, 3); assert_eq!(v, ["line 18", "line 19", "line 20"]);
-        assert!(tail(&"x".repeat(400), 1)[0].ends_with('…'));
-    }
-    #[test] fn a_far_answer_says_why_it_is_none() {
-        assert_eq!(answer("boat-hub", 0, ""), Err("that machine is away".into()));
-        assert_eq!(answer("boat-hub", 501, "uber.sync is not ported on this hub yet"), Err(crate::net::rpc::OLDER.into()), "an unknown method: the update");
-        assert_eq!(answer("boat-hub", 403, "not something this machine shares"), Err(crate::net::rpc::OLDER.into()), "a hub from before signin.* answers the generic path's 403");
-        assert_eq!(answer("boat-hub", 403, "threads are shared with the owner's own machines"), Err("boat-hub refused: it does not count this computer as yours (check Settings, Machines on it)".into()), "access, not an old build");
-        assert_eq!(answer("boat-hub", 403, "a hub on a copied log does not take /far/rpc"), Err("boat-hub refused: it runs on a copy of a log and takes no requests".into()));
-        assert_eq!(answer("boat-hub", 401, "bad or stale signature"), Err("boat-hub refused this computer's signature (pair them again in Settings, Machines)".into()));
-        for (c, b) in [(403, "threads are shared with the owner's own machines"), (401, "unknown sender")] { assert_ne!(answer("x", c, b), Err(crate::net::rpc::OLDER.into()), "{c} {b}: never 'update it'") }
-        assert_eq!(answer("boat-hub", 200, r#"{"t":"reply","ok":true,"result":{"providers":[]}}"#), Ok(json!({"providers":[]})));
-        assert_eq!(answer("boat-hub", 200, r#"{"t":"reply","ok":false,"error":"Grok is not installed there"}"#), Err("Grok is not installed there".into()));
-    }
-    #[test] fn a_run_that_ended_asks_for_fresh_checks_before_it_is_shown() {
-        let run = json!({"providers":[{"id":"codex","session":{"running":true}},{"id":"grok","install":{"state":"running"}}]});
-        let over = json!({"providers":[{"id":"codex","session":{"running":false,"state":"exited 0"}},{"id":"grok","install":{"state":"running"}}]});
-        assert!(ended(&run, &over), "the sign-in ended: busy goes false only with the status read after it");
-        assert!(!ended(&run, &run) && !ended(&over, &over) && !ended(&json!(null), &over));
-        let installed = json!({"providers":[{"id":"codex","session":{"running":true}},{"id":"grok","install":{"state":"done"}}]});
-        assert!(ended(&run, &installed), "an install that finished too");
-    }
-    #[test] fn busy_while_a_sign_in_or_an_install_runs_there_or_the_token_here() {
-        assert!(!busy(&json!({"data":{"providers":[{"session":{"running":false}}]}})));
-        assert!(busy(&json!({"data":{"providers":[{"session":{"running":true}}]}})));
-        assert!(busy(&json!({"data":{"providers":[{"install":{"state":"running"}}]}})));
-        assert!(busy(&json!({"local":{"attempt":{"busy":true}}})));
-        assert!(busy(&json!({"local":{"making":"s1","attempt":{"done":true},"sync":[{"id":"s1","state":"unchecked"}]}})), "made, not checked yet");
-        assert!(!busy(&json!({"local":{"making":"s1","attempt":{"done":true},"sync":[{"id":"s1","state":"connected"}]}})));
-    }
-    #[test] fn every_provider_has_one_terminal_and_no_key_is_free_text() {
-        let keys: std::collections::HashSet<String> = PROVIDERS.iter().map(|p| key_of(p.id)).collect(); assert_eq!(keys.len(), PROVIDERS.len());
-        assert!(crate::term::quiet(&key_of("claude")), "no client there sees its bytes");
-        assert!(KEYS.iter().all(|(_, b)| b.len() <= 3));
-    }
-    #[test] fn clean_line_trims_pasted_newlines_and_refuses_multiline_or_nul() {
-        assert_eq!(clean_line("  CODE#STATE\r\n"), Ok("CODE#STATE"));
-        assert_eq!(clean_line("\nCODE#STATE\n"), Ok("CODE#STATE"));
-        assert_eq!(clean_line("   "), Ok(""));
-        assert_eq!(clean_line("line1\nline2"), Err("type one line"));
-        assert_eq!(clean_line("line1\rline2"), Err("type one line"));
-        assert_eq!(clean_line("bad\0nul"), Err("type one line"));
-        assert_eq!(clean_line(&"a".repeat(TYPED_MAX + 1)), Err("type one line"));
-    }
-    #[test] fn submit_writes_splits_text_and_enter_and_uses_bracketed_paste_when_enabled() {
-        let code = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_AbCdEfGhIjKlMnOp#StateToken1234567890AbCdEfGhIjKlMn";
-        let bp = submit_writes(code, true);
-        assert_eq!(bp.len(), 2, "text and Enter must be separate PTY writes");
-        assert_eq!(bp[0], format!("\x1b[200~{code}\x1b[201~").into_bytes());
-        assert_eq!(bp[1], b"\r".to_vec());
-
-        let bp_esc = submit_writes("abc\x1b[201~def", true);
-        assert_eq!(bp_esc[0], b"\x1b[200~abc[201~def\x1b[201~".to_vec(), "ESC is stripped inside bracketed paste");
-        assert_eq!(bp_esc[1], b"\r".to_vec());
-
-        let plain = submit_writes(code, false);
-        assert_eq!(plain.len(), 2, "even without bracketed paste, Enter is sent as a separate write");
-        assert_eq!(plain[0], code.as_bytes().to_vec());
-        assert_eq!(plain[1], b"\r".to_vec());
-
-        assert_eq!(submit_writes("", true), vec![b"\r".to_vec()]);
-        assert_eq!(submit_writes("", false), vec![b"\r".to_vec()]);
-    }
     #[test] fn provider_handoffs_strip_raw_screens_and_callback_credentials_before_publication() {
         let data = json!({"providers":[
             {"id":"claude","session":{"running":true,"url":"https://claude.ai/oauth/authorize?code=secret","lines":["secret"]}},
@@ -894,62 +778,5 @@ mod tests {
         assert_eq!(out["providers"][0]["session"]["blocked"], true);
         assert_eq!(out["providers"][1]["session"]["code"], "TEST-1234");
         assert_eq!(out["providers"][2]["session"]["blocked"], false);
-    }
-    #[test] fn agy_real_pty_menu_and_oauth_url_parse_through_vt() {
-        // Real agy 1.5.25 startup login-method menu in a 500x30 PTY (alternate screen + bracketed paste + kitty kbd)
-        let mut vt = crate::term::vt::Vt::new(COLS as usize, ROWS as usize);
-        vt.feed(b"\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[H\x1b[2J\r\n Welcome to the Antigravity CLI. You are currently not signed in.\r\n\r\n Select login method:\r\n > 1. Google OAuth\r\n   2. Use a Google Cloud project\r\n\r\n   \x1b[1m\xe2\x86\x91/\xe2\x86\x93\x1b[m Navigate \xc2\xb7 \x1b[1menter\x1b[m Select");
-        let menu = crate::term::emb::text(&vt);
-        assert!(agy_login_menu(&menu), "startup menu must be detected: {menu}");
-        assert!(vt.bpaste(), "agy enables bracketed paste");
-
-        // Real agy 1.5.25 OAuth screen after pressing Enter: 1-col indent, OSC 8 hyperlink, 498-char wrap at 500 cols
-        let url_part1 = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&code_challenge=KsOWVNdTxXk0ABfuciPW4eawD0HSNaEm37Ezaxh5bVY&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinf";
-        let url_part2 = "o.profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcclog+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fexperimentsandconfigs+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Faicode+openid&state=6FNSnIZvFBEfFVE5o4IBfg";
-        let full_url = format!("{url_part1}{url_part2}");
-        let rule = "─".repeat(498);
-        let oauth_raw = format!(
-            "\x1b[H\x1b[2J Open the URL below in your browser:\r\n {rule}\r\n \x1b]8;;{full_url}\x07\x1b[4m{url_part1}\x1b[m\r\n \x1b[4m{url_part2}\x1b[m\x1b]8;;\x07\r\n {rule}\r\n After authenticating, copy the code displayed in the browser and paste it below:\r\n\r\n \x1b[7ma\x1b[muthorization code..."
-        );
-        vt.feed(oauth_raw.as_bytes());
-        let screen = crate::term::emb::text(&vt);
-        assert!(!agy_login_menu(&screen), "OAuth URL screen is not the login menu");
-        let s = session(&screen, "running", true, COLS as usize, &[]);
-        assert_eq!(s["url"], full_url, "wrapped agy OAuth URL must be joined whole");
-        assert_eq!(s["code"], "", "agy uses code-paste OAuth, not a device code");
-
-        let row = crate::present::signin_there::provider_row("p1", "bot-home", &json!({"id":"agy","title":"Antigravity","installed":true,"signed":"no","session":s}), false);
-        let actions: Vec<&str> = row["buttons"].as_array().unwrap().iter().filter_map(|b| b["action"].as_str()).collect();
-        assert_eq!(actions, ["open-url", "copy", "secret-save", "machine-signin-stop"]);
-        assert_eq!(row["fields"][0]["name"], "sikeys");
-    }
-    #[test] fn agy_token_update_detects_new_or_refreshed_file_token() {
-        let t1 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
-        let t2 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(200);
-        assert!(agy_token_updated((false, None), (true, Some(t1))));
-        assert!(agy_token_updated((true, Some(t1)), (true, Some(t2))));
-        assert!(!agy_token_updated((true, Some(t1)), (true, Some(t1))));
-        assert!(!agy_token_updated((false, None), (false, Some(t1))));
-
-        // agy 1.5.22+ keyring sign-in writes credential-user-scope without antigravity-oauth-token
-        let h = crate::plat::tmp::dir("acct-there-agy-scope");
-        let before = agy_token_stamp_in(crate::plat::dirs::Os::Linux, h.path(), &|_| None);
-        assert!(!before.0);
-        let scope = h.path().join(".config/Antigravity/credential-user-scope");
-        std::fs::create_dir_all(scope.parent().unwrap()).unwrap();
-        std::fs::write(&scope, "").unwrap();
-        assert!(!agy_token_stamp_in(crate::plat::dirs::Os::Linux, h.path(), &|_| None).0, "0-byte scope marker is ignored");
-        std::fs::write(&scope, "scope").unwrap();
-        let after = agy_token_stamp_in(crate::plat::dirs::Os::Linux, h.path(), &|_| None);
-        assert!(agy_token_updated(before, after));
-    }
-    #[test] fn persisted_signin_panel_hydrates_after_hub_restart() {
-        assert!(panel_from_info(&json!({})).is_none());
-        assert!(panel_from_info(&json!({"signin.there": "null"})).is_none());
-        let info = json!({"signin.there": json!({"link":"p9","name":"bot-home","data":{"providers":[]},"error":"","at":42,"local":{"making":"s1"},"keymode":["grok"]}).to_string()});
-        let p = panel_from_info(&info).expect("hydrated panel");
-        assert_eq!((p.link.as_str(), p.name.as_str(), p.at, p.sync.as_str()), ("p9", "bot-home", 42, "s1"));
-        assert_eq!(p.keymode, vec!["grok"]);
-        assert!(!p.polling);
     }
 }

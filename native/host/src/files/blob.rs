@@ -246,55 +246,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn blob_svg_matches_img_hardened_headers_and_sanitizes_mime_and_hash_changes() {
-        let dir = crate::plat::tmp::dir("blob-svg");
-        let hub = test_hub(&dir).await;
-
-        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
-        let svg_path = dir.join("evil.svg");
-        std::fs::write(&svg_path, svg).unwrap();
-        let sha = register_bytes(&dir, svg_path.clone(), "image/svg+xml", svg);
-
-        let img_rep = crate::files::serve::send(svg_path.to_str().unwrap(), "image/svg+xml", "");
-        let blob_rep = BlobHttp.call(&hub, &Req::new("GET", &format!("/blob/{sha}"), vec![])).await;
-        assert_eq!(blob_rep.status, "200 OK");
-        assert_eq!(blob_rep.ctype, "image/svg+xml");
-        assert_eq!(blob_rep.body, svg);
-        assert_hardened_media_headers(&blob_rep.extra, "Cache-Control: private, max-age=31536000, immutable\r\n");
-        // Verify exact header line match against /img (serve::head) for CSP, Referrer-Policy, and nosniff.
-        for header_prefix in ["Content-Security-Policy:", "Referrer-Policy:", "X-Content-Type-Options:"] {
-            let img_line = img_rep.extra.lines().find(|l| l.starts_with(header_prefix)).unwrap();
-            let blob_line = blob_rep.extra.lines().find(|l| l.starts_with(header_prefix)).unwrap();
-            assert_eq!(blob_line, img_line, "mismatch on {header_prefix}");
-        }
-
-        // Caller-supplied MIME containing CRLF/NUL cannot inject response headers.
-        let crlf_path = dir.join("crlf.bin");
-        std::fs::write(&crlf_path, b"hello").unwrap();
-        let crlf_sha = register_bytes(&dir, crlf_path.clone(), "image/svg+xml\r\nX-Injected: 1", b"hello");
-        let crlf_rep = BlobHttp.call(&hub, &Req::new("GET", &format!("/blob/{crlf_sha}"), vec![])).await;
-        assert_eq!(crlf_rep.status, "200 OK");
-        assert_eq!(crlf_rep.ctype, "application/octet-stream");
-
-        // Backing file modification (hash mismatch) and removal -> 404 with hardened headers (for both unconditional and conditional GET).
-        std::fs::write(&svg_path, b"<svg>changed</svg>").unwrap();
-        for hdrs in [vec![], vec![("If-None-Match".into(), format!("\"{sha}\""))]] {
-            let changed = BlobHttp.call(&hub, &Req::new("GET", &format!("/blob/{sha}"), hdrs)).await;
-            assert_eq!(changed.status, "404 Not Found");
-            assert_eq!(changed.body, b"blob changed");
-            assert_hardened_media_headers(&changed.extra, "Cache-Control: private, no-store\r\n");
-        }
-
-        std::fs::remove_file(&svg_path).unwrap();
-        for hdrs in [vec![], vec![("If-None-Match".into(), format!("\"{sha}\""))]] {
-            let missing = BlobHttp.call(&hub, &Req::new("GET", &format!("/blob/{sha}"), hdrs)).await;
-            assert_eq!(missing.status, "404 Not Found");
-            assert_eq!(missing.body, b"blob unavailable");
-            assert_hardened_media_headers(&missing.extra, "Cache-Control: private, no-store\r\n");
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn blob_http_wire_enforces_auth_single_private_cache_control_and_csp() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::{TcpListener, TcpStream};

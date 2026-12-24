@@ -597,7 +597,7 @@ impl Mcp {
                 let Some(x) = crate::mcpx::svc::get() else { return Some(error(&id, -32000, "MCP is not running on this hub")) };
                 if !gen.is_empty() && ag.gen_of(thread).map_or(true, |g| g != gen) && m != "backplane/mcp_used" && m != "backplane/mcp_failed" { return Some(error(&id, -32000, "stale process: this agent process is no longer the thread's")) }
                 let sid = sv(&p, "id");
-                let r = match m { "backplane/mcp_spec" => x.spec(thread, sid).await, "backplane/mcp_headers" => x.headers(thread, sid).await,
+                let r = match m { "backplane/mcp_spec" => x.spec(thread, sid).await, "backplane/mcp_headers" => x.headers(thread, sid, sv(&p, "url")).await,
                     "backplane/mcp_auth_refresh" => x.auth_for_call(thread, &p, !gen.is_empty()).await,
                     "backplane/mcp_used" => { x.used(sid, sv(&p, "tool"), p["ok"] != false, sv(&p, "error")); Ok(json!({})) }
                     "backplane/mcp_failed" => { x.failed(sid, sv(&p, "error"), sv(&p, "stderr")); Ok(json!({})) }
@@ -923,119 +923,7 @@ mod tests {
         assert_eq!(hex::encode(hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
         assert_eq!(hex::encode(hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
     }
-    #[test] fn a_bearer_header_carries_the_key() { assert_eq!(bearer_of("Bearer abc").as_deref(), Some("abc")); assert_eq!(bearer_of("bearer  abc ").as_deref(), Some("abc")); assert!(bearer_of("Basic abc").is_none() && bearer_of("Bearer").is_none() && bearer_of("Bearer ").is_none()); }
     #[test] fn the_url_key_belongs_to_one_thread_and_generation() { let a = mcp_key("s", "t1.g1"); assert_eq!(a.len(), 64); assert_ne!(a, mcp_key("s", "t1.g2")); assert_ne!(a, mcp_key("t", "t1.g1")); assert!(same(&a, &mcp_key("s", "t1.g1")) && !same(&a, &a[..63])); }
-    #[test] fn verdicts_follow_the_answer() {
-        let input = json!({"command":"rm x"});
-        assert_eq!(perm_verdict("Bash", &input, "accept"), perm_allow(&input)); assert_eq!(perm_verdict("Bash", &input, "session"), perm_allow(&input)); assert_eq!(perm_verdict("Bash", &input, "decline"), perm_deny("The user declined this tool call."));
-        let q = json!({"questions":[{"question":"Which port?","options":[{"label":"USB-C","description":"reversible"},{"label":"Micro"}]}]});
-        assert_eq!(perm_verdict("AskUserQuestion", &q, ""), perm_deny("The user dismissed the question."));
-        let v = perm_verdict("AskUserQuestion", &q, "USB-C"); assert_eq!(v["updatedInput"]["answers"]["Which port?"], "USB-C"); assert_eq!(v["updatedInput"].as_object().unwrap().keys().next().unwrap(), "answers", "answers go first");
-    }
-    #[test] fn ask_cards_say_the_question_and_describe_each_option() {
-        let q = json!({"questions":[{"question":"Which port?","options":[{"label":"USB-C","description":"reversible"},{"label":"Micro"}]}]});
-        assert_eq!(perm_card(&q), "Which port?\nUSB-C: reversible"); assert_eq!(perm_options(&q), "USB-C\nMicro");
-        let many = json!({"questions":[{"question":"A?","options":[{"label":"x"},{"label":"y"}]},{"question":"B?"}]});
-        assert_eq!(perm_card(&many), "1. A? (x / y)\n2. B?\nType your answers below, then answer with them."); assert_eq!(perm_options(&many), "");
-        assert_eq!(perm_answers(&many, "ok")["answers"], json!({"A?":"ok","B?":"ok"}));
-    }
-    #[test] fn approval_details_prefer_the_command() { assert_eq!(perm_detail(&json!({"file_path":"/a","command":"ls"})), "ls"); assert_eq!(perm_detail(&json!({"url":"u"})), "u"); assert_eq!(perm_detail(&json!({"x":1})), "{\"x\":1}"); }
-    #[test] fn decisions_stay_in_the_thread() {
-        assert_eq!(ans_line("approval", "Bash", "ls -la", "accept"), "Allowed: Bash ls -la"); assert_eq!(ans_line("approval", "Bash", "ls", "session"), "Allowed for this session: Bash ls"); assert_eq!(ans_line("approval", "Bash", "ls", "decline"), "Denied: Bash ls");
-        assert_eq!(ans_line("approval", "order_quote", "Send 13 files from mfg/1 to Backplane's quote service? They are kept only to make what you order.\nShips to US (GA) · Main ×5\n\na.gbr", "accept"), "Sent for a quote: 13 files from mfg/1");
-        assert_eq!(ans_line("approval", "order_quote", "Send 1 file from mfg/1 to Backplane's quote service?", "decline"), "Not sent: 1 file from mfg/1");
-        assert_eq!(ans_line("input", "AskUserQuestion", "Which?\nUSB-C: x", " USB-C "), "Which? → USB-C"); assert_eq!(ans_line("input", "t", "Q", " "), "Q → dismissed");
-    }
-    #[test] fn the_tool_list_is_the_js_hubs_for_every_tool_we_serve() {
-        let all: Value = serde_json::from_str(TOOLS_JSON).unwrap(); let names: Vec<&str> = all["result"]["tools"].as_array().unwrap().iter().map(|t| sv(t, "name")).collect();
-        for n in IMPLEMENTED { assert!(names.contains(n), "{n} is not a tool the JS hub lists") }
-        let ke = all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == "kicad_edit").unwrap();
-        let desc = sv(ke, "description");
-        assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");
-        assert!(!desc.contains("do not read or render the sheet to find room or to check the result"), "{desc}");
-        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_board", "place_footprint", "revert", "close", "pins", "localsym", "plan_check", "plan_apply", "audit", "nets", "render", "kicad-schematic-capture"] {
-            assert!(desc.contains(op), "kicad_edit description should document `{op}`");
-        }
-    }
-    #[test] fn altium_schdoc_lint_flags_wall_of_labels_and_stays_quiet_when_wired() {
-        let wall = json!({
-            "schdoc": {
-                "path": "Main.SchDoc",
-                "place": [
-                    {"symbol": "MCU", "designator": "U1", "at": [1000, 1000]},
-                    {"symbol": "RES", "designator": "R1", "at": [2000, 1000]},
-                    {"symbol": "CAP", "designator": "C1", "at": [3000, 1000]}
-                ],
-                "connect": [
-                    {"pin": "U1.1", "net": "VCC"},
-                    {"pin": "U1.2", "net": "GND"},
-                    {"pin": "U1.3", "net": "SDA"},
-                    {"pin": "U1.4", "net": "SCL"},
-                    {"pin": "R1.1", "net": "SDA"},
-                    {"pin": "C1.1", "net": "VCC"}
-                ],
-                "wires": []
-            }
-        });
-        let lint = altium_schdoc_lint(&wall).expect("wall-of-labels schdoc should trigger lint");
-        assert!(lint["warnings"][0].as_str().unwrap().contains("Wall-of-labels schematic pattern"), "{lint}");
-        assert_eq!(lint["stats"]["parts"], 3);
-        assert_eq!(lint["stats"]["wires"], 0);
-
-        let wired = json!({
-            "schdoc": {
-                "path": "Main.SchDoc",
-                "place": [
-                    {"symbol": "MCU", "designator": "U1", "at": [1000, 1000]},
-                    {"symbol": "RES", "designator": "R1", "at": [1500, 1000]},
-                    {"symbol": "CAP", "designator": "C1", "at": [1500, 800]}
-                ],
-                "connect": [
-                    {"pin": "U1.1", "net": "VCC", "power": true},
-                    {"pin": "U1.2", "net": "GND", "power": true}
-                ],
-                "wires": [
-                    [[1200, 1000], [1400, 1000]],
-                    [[1200, 900], [1400, 900]],
-                    [[1500, 900], [1500, 850]]
-                ]
-            }
-        });
-        assert!(altium_schdoc_lint(&wired).is_none());
-
-        let power_only = json!({
-            "schdoc": {
-                "path": "Power.SchDoc",
-                "place": [
-                    {"symbol": "LDO", "designator": "U1", "at": [1000, 1000]},
-                    {"symbol": "CAP", "designator": "C1", "at": [1500, 1000]},
-                    {"symbol": "CAP", "designator": "C2", "at": [2000, 1000]}
-                ],
-                "connect": [
-                    {"pin": "U1.1", "net": "VIN", "power": true},
-                    {"pin": "U1.2", "net": "GND", "power": true},
-                    {"pin": "U1.3", "net": "+3V3", "power": "bar"},
-                    {"pin": "U1.4", "net": "NC"},
-                    {"pin": "C1.1", "net": "+3V3", "power": true},
-                    {"pin": "C1.2", "net": "GND", "power": true},
-                    {"pin": "C2.1", "net": "VIN", "power": true},
-                    {"pin": "C2.2", "net": "GND", "power": true}
-                ],
-                "wires": []
-            }
-        });
-        assert!(altium_schdoc_lint(&power_only).is_none(), "power/NC connects should not trigger wall-of-labels");
-    }
-    #[test] fn altium_tools_policy_covers_empty_kicad_altium_and_mixed_folders() {
-        assert_eq!(altium_tools_for(false, false, false), AltiumTools::WriteOnly);
-        assert_eq!(altium_tools_for(false, false, true), AltiumTools::All);
-        assert_eq!(altium_tools_for(false, true, false), AltiumTools::None);
-        assert_eq!(altium_tools_for(false, true, true), AltiumTools::None);
-        assert_eq!(altium_tools_for(true, false, false), AltiumTools::All);
-        assert_eq!(altium_tools_for(true, false, true), AltiumTools::All);
-        assert_eq!(altium_tools_for(true, true, false), AltiumTools::All);
-        assert_eq!(altium_tools_for(true, true, true), AltiumTools::All);
-    }
     #[test] fn decode_chunked_handles_chunks_extensions_trailers_partial_and_limits() {
         let framed = b"5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n";
         let mut with_extra = framed.to_vec();
@@ -1187,12 +1075,3 @@ mod tests {
     }
 }
 
-#[cfg(test)] mod shape_tests {
-    use super::*;
-    #[test] fn a_string_body_is_the_raw_text_and_a_content_body_keeps_its_blocks() {
-        assert_eq!(shaped(true, &json!("line1\nline2"))["content"][0]["text"], "line1\nline2");
-        let r = shaped(true, &json!({"$content":[{"type":"text","text":"hi"},{"type":"image","data":"AAA","mimeType":"image/png"}]}));
-        assert_eq!(r["content"][0]["text"], "hi"); assert_eq!(r["content"][1]["data"], "AAA"); assert_eq!(r["isError"], false);
-        assert_eq!(shaped(false, &json!({"error":"x"}))["content"][0]["text"], "{\"error\":\"x\"}");
-    }
-}

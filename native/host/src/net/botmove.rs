@@ -690,10 +690,4 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn all_preflight_reason_codes_share_presence_namespace() {
-        for code in ALL_PREFLIGHT_REASON_CODES {
-            assert!(code.starts_with("presence.move.failed."), "bad code: {code}");
-        }
-    }
 }

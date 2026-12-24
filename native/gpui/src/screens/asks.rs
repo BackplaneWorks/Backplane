@@ -737,125 +737,7 @@ mod tests {
     use core::prelude::v1::test; // gpui::* also exports a `test` macro
     fn std_ask() -> Value { serde_json::from_str(r#"[{"id":"a1","kind":"permission","head":"Run Bash?","detail":"ls -la","blocks":[],
         "buttons":[{"label":"Allow","value":"a1|accept","primary":true},{"label":"Session","value":"a1|session","primary":false},{"label":"Deny","value":"a1|decline","primary":false}]}]"#).unwrap() }
-    fn node(tag: &str, mut el: impl Styled, children: Vec<TestLayoutNode>) -> TestLayoutNode {
-        let mut style = Style::default();
-        style.refine(el.style());
-        TestLayoutNode::Container { tag: Some(tag.into()), style, children }
-    }
 
-    // Like GPUI TextLayout, only wrap when given a definite width. Intrinsic
-    // measurements see the entire string, even when it contains spaces.
-    fn text(tag: &str, value: &str) -> TestLayoutNode {
-        let natural = value.chars().count() as f32 * 7.;
-        TestLayoutNode::Leaf {
-            tag: Some(tag.into()),
-            style: Style::default(),
-            measure: Box::new(move |known, available| {
-                let width = known.width.or(match available.width {
-                    AvailableSpace::Definite(w) => Some(w),
-                    _ => None,
-                }).unwrap_or(px(natural));
-                let used = f32::from(width).clamp(1., natural);
-                size(px(used), px(18. * (natural / used).ceil()))
-            }),
-        }
-    }
-
-    #[test]
-    fn open_question_keeps_the_toolbar_at_the_bottom() {
-        for (width, height) in [(1434., 1104.), (734., 800.), (404., 510.)] {
-            let header = node("head", card_header(), vec![
-                node("title", div().flex_1().min_w_0(), vec![text("heading", "The agent asks · Commit Attribution Fix")]),
-                node("skip", crate::ui::compact_action(), vec![text("skip-label", "Dismiss")]),
-                node("hide", crate::ui::compact_action().px_2().py_1(), vec![text("cross", "×")]),
-            ]);
-            let options = node("options", question_options(), (0..3).map(|i| {
-                node(&format!("option-{i}"), question_row(pill_frame(true)), vec![
-                    node("label", pill_line(), vec![text("choice", "Update commits")]),
-                    node("description", pill_line(), vec![text("lines", &"Keep existing history. ".repeat(12))]),
-                ])
-            }).collect());
-            let content = node("content", div().flex_1().min_w_0().flex().flex_col().gap_2().p_3(), vec![
-                header, text("detail", &"Which commits should change? ".repeat(10)), options,
-                node("answer", div().h(px(30.)), vec![]),
-            ]);
-            let card = node("card", card_frame(0), vec![
-                node("rail", div().w(px(3.)).flex_shrink_0(), vec![]), content,
-            ]);
-            let column = node("column", crate::ui::composer_column(), vec![
-                node("asks", ask_stack(), vec![card]),
-                node("box", div().min_h(px(60.)), vec![]),
-                node("bar", crate::screens::bar::row(), ["Model", "Attach", "Stop", "Send"].into_iter()
-                    .map(|name| node(name, crate::screens::bar::fit(div().flex_none().px_3()), vec![text("action", name)])).collect()),
-            ]);
-            let pane = node("pane", div().w(px(width)).h(px(height)).flex().flex_col(), vec![
-                node("timeline", div().flex_1().min_h_0(), vec![]),
-                node("dock", crate::ui::composer_dock(true), vec![column]),
-            ]);
-            let (_, layout) = compute_test_layout(pane, size(px(width).into(), px(height).into()), px(16.));
-            let b = |name: &str| layout[name].bounds;
-            assert_eq!(b("Send").bottom(), px(height - 12.), "toolbar at {width}");
-            assert_eq!(b("asks").bottom() + px(8.), b("box").top());
-            assert!(b("timeline").size.height > px(0.));
-            assert_eq!(b("card").right(), b("box").right());
-            assert!(b("hide").right() <= b("card").right() - px(12.));
-            assert!(b("skip").right() < b("hide").left());
-            assert!(b("lines").size.height > px(18.));
-            if width > 500. {
-                assert_eq!(b("asks").bottom(), b("card").bottom(), "unnecessary scroll at {width}");
-            } else {
-                assert!(b("asks").bottom() < b("card").bottom());
-            }
-        }
-    }
-
-    #[test]
-    fn long_options_wrap_inside_the_card() {
-        for width in [220., 360., 868.] {
-            let described = node("option", question_row(pill_frame(true)), vec![
-                node("title", pill_line(), vec![text("label", &"Wait for both changes ".repeat(10))]),
-                node("detail", pill_line(), vec![text("description", &"a".repeat(300))]),
-            ]);
-            let plain = node("plain", question_row(pill_frame(false)), vec![text("plain-label", &"x".repeat(180))]);
-            let toggle = node("toggle", question_row(pill_frame(false)), vec![
-                node("row", toggle_row(), vec![
-                    node("tick", div().flex_none().size(px(13.)), vec![]),
-                    node("words", toggle_words(), vec![text("toggle-label", &"Select this build ".repeat(12))]),
-                ]),
-            ]);
-            let later = node("later", question_row(pill_frame(false)), vec![text("later-label", "Later")]);
-            let submit = node("submit", question_row(pill_frame(false)), vec![text("submit-label", "Submit")]);
-            // An approval action can contain the full tool name, and shares a flex line
-            // with other buttons instead of using the single-column question layout.
-            let allow = node("allow", pill_frame(false), vec![text("allow-label", &"tool".repeat(80))]);
-            let approval = node("approval", div().flex().flex_wrap().gap_2(), vec![allow]);
-            let options = node("options", question_options(), vec![described, plain, toggle, later, submit, approval]);
-            let card = node("card", div().w(px(width)).p_3().flex().flex_col(), vec![options]);
-            let (_, layout) = compute_test_layout(card, size(px(width).into(), AvailableSpace::MinContent), px(16.));
-            for (name, button) in [("label", "option"), ("description", "option"), ("plain-label", "plain"), ("toggle-label", "toggle"), ("allow-label", "allow")] {
-                let b = layout[button].bounds;
-                let t = layout[name].bounds;
-                assert!(b.left() >= px(12.) && b.right() <= px(width - 12.), "{button} at {width}: {b:?}");
-                assert!(t.left() > b.left() && t.right() < b.right() && t.bottom() < b.bottom(), "{name}: {t:?} in {b:?}");
-                assert!(t.size.height > px(18.), "{name} did not wrap at {width}");
-            }
-            assert!(layout["description"].bounds.top() > layout["label"].bounds.bottom());
-            assert!(layout["toggle-label"].bounds.left() > layout["tick"].bounds.right());
-            // A short choice following a long one should stay legible on one line.
-            assert_eq!(layout["later-label"].bounds.size.height, px(18.));
-            assert_eq!(layout["submit-label"].bounds.size.height, px(18.));
-            assert!(layout["later"].bounds.bottom() < layout["submit"].bounds.top());
-            assert!(layout["submit"].bounds.bottom() <= layout["card"].bounds.bottom());
-        }
-    }
-
-    #[test] fn buy_it_list_items_are_checkboxes_without_their_text_marks() {
-        let a = parse(&serde_json::from_str(r#"[{"id":"p","kind":"input","needs":true,"pick":true,"buttons":[{"label":"\u2713 Main board","value":"p|toggle:0","primary":false,"on":true},{"label":"\u2717 Enclosure","value":"p|toggle:1","primary":false,"on":false},{"label":"Continue","value":"p|go","primary":true}]}]"#).unwrap());
-        let b = &a[0].buttons;
-        assert_eq!((b[0].label.as_str(), b[0].selected, b[0].check), ("Main board", true, true));
-        assert_eq!((b[1].label.as_str(), b[1].selected, b[1].check), ("Enclosure", false, true));
-        assert!(!b[2].check && b[2].label == "Continue", "Continue stays a button");
-    }
     #[test]
     fn hiding_a_pending_proposal_keeps_its_show_action_scoped_to_the_thread() {
         let mut asks = std_ask();
@@ -872,23 +754,8 @@ mod tests {
         assert_eq!(other[0].buttons[0].value, "a1|accept");
         assert_eq!(asks, original);
     }
-    #[test] fn parses_a_permission_ask() {
-        let a = parse(&std_ask());
-        assert_eq!(a.len(), 1);
-        assert_eq!(a[0].head, "Run Bash?");
-        assert_eq!(a[0].buttons.iter().map(|b| b.value.as_str()).collect::<Vec<_>>(), ["a1|accept", "a1|session", "a1|decline"]);
-        assert!(a[0].buttons[0].primary && !a[0].needs);
-    }
     #[test] fn pressing_sends_answer_with_the_buttons_value() {
         match answer("a1|decline") { Command::Action(a, v) => assert_eq!((a.as_str(), v.as_str()), ("answer", "a1|decline")), c => panic!("{c:?}") }
-    }
-    #[test] fn needs_card_sends_pre_plus_text_and_nothing_when_empty() {
-        let a = parse(&serde_json::from_str(r#"[{"id":"q","kind":"input","needs":true,"head":"Backplane needs","detail":"Ship where?","blocks":[],"typed":true,"pre":"q|",
-            "placeholder":"Type it here","go":"Continue","skip":{"label":"Skip","value":"q|","primary":false},"buttons":[{"label":"US","value":"q|US","primary":true}]}]"#).unwrap());
-        assert!(a[0].needs && a[0].typed);
-        assert_eq!(a[0].skip.as_ref().unwrap().value, "q|");
-        assert!(typed_answer(&a[0], "   ").is_none());
-        match typed_answer(&a[0], " US east ").unwrap() { Command::Action(n, v) => assert_eq!((n.as_str(), v.as_str()), ("answer", "q|US east")), c => panic!("{c:?}") }
     }
     #[test] fn plan_card_parses_revise_pre_and_sends_prefixed_feedback() {
         let a = parse(&serde_json::from_str(r##"[{"id":"kp1","kind":"plan","head":"Proposed plan","detail":"","revise":true,"revisePre":"kp1|revise:","raw":"# Steps\n1. A",

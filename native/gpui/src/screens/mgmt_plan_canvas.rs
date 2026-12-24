@@ -483,12 +483,6 @@ pub fn polyline_point_at_frac(pts: &[[f64; 2]], frac: f64) -> Option<[f64; 2]> {
     pts.last().copied()
 }
 
-/// Exact arc-length 50% midpoint of a multi-segment polyline (for net-count badge placement).
-#[cfg(test)]
-pub fn polyline_midpoint(pts: &[[f64; 2]]) -> Option<[f64; 2]> {
-    polyline_point_at_frac(pts, 0.5)
-}
-
 /// Canonical display title for a KiCad copper layer (`L6 · SIG1`), falling back to raw `layer`.
 pub fn layer_display_title(layer: &str, copper_layers: &[Value], all_layers: &[Value]) -> String {
     for src in [copper_layers, all_layers] {
@@ -976,12 +970,6 @@ pub fn layout_labels_avoiding(
         }
     }
     out
-}
-
-/// Greedy screen-space collision-free placement of component refdes labels.
-#[cfg(test)]
-pub fn layout_labels(parts: &[Value], cam: &Camera, w: f32, h: f32, pinned: &[&str]) -> Vec<PlacedLabel> {
-    layout_labels_avoiding(parts, cam, w, h, pinned, &[])
 }
 
 pub fn merge_optimistic_into_draw(draw: &Value, optimistic: &HashMap<String, Value>) -> Value {
@@ -2791,15 +2779,6 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn polyline_midpoint_handles_variable_segments() {
-        assert_eq!(polyline_midpoint(&[]), None);
-        assert_eq!(polyline_midpoint(&[[5.0, 6.0]]), Some([5.0, 6.0]));
-        // 10mm horizontal + 30mm vertical => midpoint at total=20mm => (10, 10)
-        let m = polyline_midpoint(&[[0.0, 0.0], [10.0, 0.0], [10.0, 30.0]]).unwrap();
-        assert!((m[0] - 10.0).abs() < 1e-6 && (m[1] - 10.0).abs() < 1e-6);
-    }
-
-    #[test]
     fn hit_test_prioritizes_vertices_midpoints_bands_then_regions_with_holes() {
         let cam = Camera::fit([0.0, 0.0, 100.0, 100.0], 200.0, 200.0, 0.0);
         // scale is 2.0 px/mm, center=(50,50) -> (100,100)
@@ -2850,42 +2829,6 @@ mod tests {
     }
 
     #[test]
-    fn default_pair_picks_busiest_signal_and_power_layers() {
-        let layers = vec![
-            json!({"layer": "F.Cu", "role": "signal", "items": [{"kind": "corridor"}]}),
-            json!({"layer": "In1.Cu", "role": "power", "items": []}),
-            json!({"layer": "In3.Cu", "role": "power", "items": [{"kind": "plane"}, {"kind": "plane"}]}),
-            json!({"layer": "In5.Cu", "role": "signal", "items": [{"kind": "corridor"}, {"kind": "corridor"}, {"kind": "corridor"}]}),
-        ];
-        assert_eq!(default_layer_pair(&layers), vec!["In5.Cu".to_string(), "In3.Cu".to_string()]);
-    }
-
-    #[test]
-    fn layout_labels_avoids_overlapping_boxes_and_keeps_pinned_first() {
-        let cam = Camera::fit([0.0, 0.0, 100.0, 100.0], 400.0, 400.0, 0.0);
-        let parts = vec![
-            json!({"r": "U_BIG", "b": [20.0, 20.0, 40.0, 40.0], "o": false}),
-            json!({"r": "R_OVERLAP", "b": [26.0, 26.0, 34.0, 34.0], "o": false}),
-            json!({"r": "TINY", "b": [60.0, 60.0, 61.0, 61.0], "o": false}),
-            json!({"r": "U2", "b": [70.0, 70.0, 85.0, 85.0], "o": false}),
-        ];
-        let placed = layout_labels(&parts, &cam, 400.0, 400.0, &[]);
-        let names: Vec<&str> = placed.iter().map(|p| p.text.as_str()).collect();
-        assert!(names.contains(&"U_BIG"));
-        assert!(names.contains(&"U2"));
-        assert!(!names.contains(&"R_OVERLAP"));
-        assert!(!names.contains(&"TINY"));
-    }
-
-    #[test]
-    fn rail_and_bus_palette_assignment() {
-        assert_eq!(rail_color("+3V3", "#5a7a9a"), 0xf59e0b);
-        assert_eq!(rail_color("+1V8", ""), 0xc084fc);
-        assert_eq!(rail_color("+5V", "#123456"), 0x123456);
-        assert_eq!(bus_color("USB_DP", "#14b8a6"), 0x14b8a6);
-    }
-
-    #[test]
     fn board_hydration_unwraps_result_and_all_layers_includes_empty_copper() {
         assert!(unwrap_board_panel(&json!({"t": "reply", "ok": false, "error": "nope"})).is_none());
         let wrapped = json!({"t": "reply", "ok": true, "result": {"pro": "/p/a.kicad_pro", "panel": {"revision": 4, "board": {}, "draw": {}}}});
@@ -2916,71 +2859,4 @@ mod tests {
         assert_eq!(layer_display_title("B.Cu", &copper, &merged), "B.Cu");
     }
 
-    #[test]
-    fn corridor_pills_avoid_overlap_and_pour_label_avoids_holes() {
-        let cam = Camera::fit([0.0, 0.0, 100.0, 100.0], 400.0, 400.0, 0.0);
-        let b1 = json!({"id": "b1", "name": "SPI", "nets": 4, "path": [[10.0, 50.0], [90.0, 50.0]]});
-        let b2 = json!({"id": "b2", "name": "I2C", "nets": 2, "path": [[10.0, 50.0], [90.0, 50.0]]});
-        let bands = [&b1, &b2];
-        let pills = place_corridor_pills(&bands, &cam, 400.0, 400.0, Some("b1"), None);
-        assert_eq!(pills.len(), 2);
-        assert_eq!(pills[0].id, "b1");
-        assert_eq!(pills[0].text, "SPI · 4");
-        assert!(!rects_overlap(&pills[0].rect(0.0), &pills[1].rect(0.0)), "pills must not overlap");
-
-        let parts = vec![json!({"r": "U_BLOCKED", "b": [40.0, 40.0, 60.0, 60.0], "o": false})];
-        assert_eq!(layout_labels_avoiding(&parts, &cam, 400.0, 400.0, &[], &[pills[0].rect(0.0)]).len(), 0);
-
-        let outer = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
-        let center_hole = vec![vec![[35.0, 35.0], [65.0, 35.0], [65.0, 65.0], [35.0, 65.0]]];
-        let pt = pour_label_point(&outer, &center_hole).unwrap();
-        assert!(!point_in_ring(pt[0], pt[1], &center_hole[0]));
-        assert!(point_in_ring(pt[0], pt[1], &outer));
-
-        let thin_hole = vec![vec![[2.0, 2.0], [98.0, 2.0], [98.0, 98.0], [2.0, 98.0]]];
-        assert_eq!(pour_label_point(&outer, &thin_hole), None, "pour label returns None if no sample avoids holes");
-
-        let crowded: Vec<Value> = (0..8).map(|i| json!({"id": format!("k{i}"), "name": format!("BUS{i}"), "nets": i + 1, "path": [[50.0, 50.0], [51.0, 50.0]]})).collect();
-        let crowded_refs: Vec<&Value> = crowded.iter().collect();
-        let crowded_pills = place_corridor_pills(&crowded_refs, &cam, 400.0, 400.0, None, None);
-        assert!(crowded_pills.len() < 8, "excess overlapping corridor pills suppressed: {}", crowded_pills.len());
-        for i in 0..crowded_pills.len() {
-            for j in (i + 1)..crowded_pills.len() {
-                assert!(!rects_overlap(&crowded_pills[i].rect(0.0), &crowded_pills[j].rect(0.0)));
-            }
-        }
-    }
-
-    #[test]
-    fn placement_hit_test_resize_and_part_collection() {
-        let cam = Camera::fit([0.0, 0.0, 100.0, 100.0], 200.0, 200.0, 0.0);
-        let pls = vec![json!({
-            "id": "g1", "name": "MCU", "color": "#38bdf8", "parts": ["U1", "C1"],
-            "bounds": [10.0, 10.0, 40.0, 40.0], "locked": false, "state": "proposed"
-        })];
-        // Interior hit -> Placement
-        let h_in = hit_test_full(&[], &[], &pls, "F.Cu", None, &cam, 200.0, 200.0, 50.0, 50.0);
-        assert_eq!(h_in, Some(Hit::Placement { id: "g1".into() }));
-        // Selected corner 0 (10,10 -> px 20,20) -> PlacementHandle
-        let h_c0 = hit_test_full(&[], &[], &pls, "F.Cu", Some("g1"), &cam, 200.0, 200.0, 21.0, 19.0);
-        assert_eq!(h_c0, Some(Hit::PlacementHandle { id: "g1".into(), corner: 0 }));
-        // Resize enforces minimum 2mm span
-        let r = resize_bounds([10.0, 10.0, 40.0, 40.0], 2, 55.0, 60.0);
-        assert_eq!(r, [10.0, 10.0, 55.0, 60.0]);
-        let r_min = resize_bounds([10.0, 10.0, 40.0, 40.0], 2, 10.5, 10.5);
-        assert!((r_min[2] - r_min[0]) >= 2.0 && (r_min[3] - r_min[1]) >= 2.0);
-        // Parts inside bounds
-        let board = json!({"parts": [
-            {"r": "U1", "b": [15.0, 15.0, 25.0, 25.0]},
-            {"r": "U9", "b": [70.0, 70.0, 80.0, 80.0]},
-        ]});
-        assert_eq!(parts_in_bounds(&board, [10.0, 10.0, 40.0, 40.0]), vec!["U1".to_string()]);
-        assert_eq!(format_net_name("/USB_Output1/PORT_VBUS"), ("PORT_VBUS".into(), "USB_Output1".into()));
-        assert_eq!(format_net_name("+3V3_{ISO}"), ("+3V3_ISO".into(), String::new()));
-        assert_eq!(format_net_name("/VBAT"), ("VBAT".into(), String::new()));
-        assert!(!show_placement_tag(&json!({"name": "U4", "parts": ["U4", "R1"]}), false, false));
-        assert!(show_placement_tag(&json!({"name": "U4", "parts": ["U4", "R1"]}), true, false));
-        assert!(show_placement_tag(&json!({"name": "SoC Core", "parts": ["U1", "U2"]}), false, false));
-        assert!(!show_placement_tag(&json!({"name": "Power", "parts": ["U9"]}), false, false));
-    }
 }

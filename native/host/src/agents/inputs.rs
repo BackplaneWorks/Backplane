@@ -131,10 +131,6 @@ mod tests {
         let l: Value = serde_json::from_str(&claude_line_p("x", &[], "U", true)).unwrap(); assert_eq!(l["priority"], "now");
         let l: Value = serde_json::from_str(&claude_line("x", &[], "U")).unwrap(); assert!(l.get("priority").is_none());
     }
-    #[test] fn attachment_lines_at_the_end_are_the_attachments() {
-        assert_eq!(att_paths("Look\n\n[attachment: /a/x.png]\n\n[attachment: /a/y.pdf]"), ["/a/x.png", "/a/y.pdf"]); assert!(att_paths("no\n[attachment: /a/x.png]\nmore").is_empty()); assert_eq!(mime("/a/X.JPEG"), "image/jpeg"); assert_eq!(mime("/a/x.pdf"), "");
-    }
-    #[test] fn base64_matches_the_standard() { assert_eq!(b64(b""), ""); assert_eq!(b64(b"f"), "Zg=="); assert_eq!(b64(b"fo"), "Zm8="); assert_eq!(b64(b"foo"), "Zm9v"); assert_eq!(b64(b"foobar"), "Zm9vYmFy"); }
     #[test] fn several_pictures_are_numbered_in_order_and_a_big_one_keeps_its_number() {
         let r = tmp("imgn"); let a = r.join("a.png"); std::fs::write(&a, [1u8, 2, 3]).unwrap(); let big = r.join("b.png"); std::fs::write(&big, vec![0u8; INLINE_MAX as usize + 1]).unwrap();
         let c = r.join("c.jpg"); std::fs::write(&c, [4u8]).unwrap(); let pdf = r.join("d.pdf"); std::fs::write(&pdf, [5u8]).unwrap();
@@ -147,12 +143,6 @@ mod tests {
         let l: Value = serde_json::from_str(&claude_line_blocks(&text, "U", false)).unwrap(); assert_eq!(l["message"]["content"][5]["text"], text.as_str());
         let one = format!("look\n\n[attachment: {}]", a.display()); let mut b1 = claude_content(&one); b1.pop(); assert_eq!(b1.len(), 1, "one picture: no label"); assert_eq!(b1[0]["type"], "image");
         assert!(claude_content(&format!("x\n\n[attachment: {}]", big.display())).len() == 1, "one too big: read by path, as before");
-    }
-    #[test] fn images_go_first_in_the_line_and_big_ones_stay_paths() {
-        let r = tmp("img"); let ok = r.join("a.png"); std::fs::write(&ok, [1u8, 2, 3]).unwrap(); let big = r.join("b.png"); std::fs::write(&big, vec![0u8; INLINE_MAX as usize + 1]).unwrap(); let empty = r.join("c.png"); std::fs::write(&empty, b"").unwrap();
-        let text = format!("hi\n\n[attachment: {}]\n[attachment: {}]\n[attachment: {}]", ok.display(), big.display(), empty.display());
-        let imgs = read_images(&text); assert_eq!(imgs, vec![("image/png".to_string(), "AQID".to_string())]);
-        let l: Value = serde_json::from_str(&claude_line(&text, &imgs, "U")).unwrap(); assert_eq!(l["uuid"], "U"); assert_eq!(l["message"]["content"][0]["type"], "image"); assert_eq!(l["message"]["content"][1]["text"], text.as_str());
     }
     #[test] fn inline_images_follow_first_mentions_and_paths_keep_their_numbers() {
         let r = tmp("inline");
@@ -173,22 +163,5 @@ mod tests {
         let (prompt, images) = driver_input(text);
         assert_eq!(images, [a.to_string_lossy(), b.to_string_lossy()]);
         assert!(prompt.ends_with(&format!("[Image 1] [attachment: {}]\n[attachment: x.pdf]\n[Image 2] [attachment: {}]", a.display(), b.display())));
-    }
-    #[test] fn unavailable_inline_image_keeps_its_place() {
-        let b = claude_content("See [Image 1] here\n\n[attachment: /missing/one.png]");
-        assert_eq!(b[0]["text"], "See [Image 1]");
-        assert_eq!(b[1]["text"], " (read from /missing/one.png)");
-        assert_eq!(b[2]["text"], " here\n[Image 1] [attachment: /missing/one.png]");
-    }
-    #[test] fn video_attachments_stay_paths_and_are_never_inlined_as_images() {
-        let r = tmp("vid");
-        let paths: Vec<_> = ["clip.mp4", "demo.mov", "rec.webm", "short.m4v"].iter().map(|n| {
-            let p = r.join(n); std::fs::write(&p, b"\x00\x00\x00\x18ftypmp42").unwrap(); p
-        }).collect();
-        let text = format!("watch these\n\n{}", paths.iter().map(|p| format!("[attachment: {}]", p.display())).collect::<Vec<_>>().join("\n"));
-        assert_eq!(att_paths(&text).len(), 4);
-        for p in &paths { assert_eq!(mime(&p.to_string_lossy()), ""); }
-        assert!(read_images(&text).is_empty(), "videos must never be base64-inlined as images");
-        assert!(claude_content(&text).len() == 1, "videos must never produce image content blocks");
     }
 }

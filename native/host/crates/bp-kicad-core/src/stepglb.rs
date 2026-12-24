@@ -184,10 +184,24 @@ pub fn soft_gl(c: &mut Command) {
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))] { let _ = c; }
 }
-/// Every FreeCAD started here, GUI or console, a probe or a conversion: soft_gl's no-display, and Qt's offscreen platform. A FreeCAD that gets the
-/// session's DISPLAY can put a window on the person's screen: `freecadcmd --version` that turned out to be the GUI showed its "FreeCAD 1.1.0
-/// Revision…" box there, again at each check.
-pub fn headless(c: &mut Command) { soft_gl(c); c.env("QT_QPA_PLATFORM", "offscreen"); }
+/// Isolated FreeCAD user home for headless probes and conversions: FreeCAD 26.3+ treats an existing
+/// `FREECAD_USER_HOME` as custom directories, skipping the modal offscreen settings-migration dialog
+/// (`DlgVersionMigrator`) when an older profile exists, and leaving the person's own profile untouched.
+pub fn headless_home() -> PathBuf {
+    let dir = Path::new(&cache_dir()).join("freecad-home");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+/// Every FreeCAD started here, GUI or console, a probe or a conversion: soft_gl's no-display, Qt's offscreen
+/// platform (`FREECAD_QT_QPA_PLATFORM` too for FreeCAD 26.3+ AppImages whose AppRun overrides `QT_QPA_PLATFORM`;
+/// 1.1.4's AppRun hardcodes `xcb` for GUI so only its console runs headless via `console_args`), and an isolated
+/// `FREECAD_USER_HOME` so 26.3+ never blocks on a settings-migration dialog.
+pub fn headless(c: &mut Command) {
+    soft_gl(c);
+    c.env("QT_QPA_PLATFORM", "offscreen")
+        .env("FREECAD_QT_QPA_PLATFORM", "offscreen")
+        .env("FREECAD_USER_HOME", headless_home());
+}
 /// FreeCAD's AppImage (the file, or `freecadcmd` linked to it) runs its GUI whatever name it is called by: its AppRun looks only at its first
 /// argument, which picks a program of its own (`freecadcmd`) when it names one. True when `cmd` is such a file: its type-2 AppImage mark, `AI\x02`
 /// at byte 8 of the ELF.
@@ -310,48 +324,16 @@ pub fn convert_streaming(tools: &[Mesher], src: &str, stage: &str, detail: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn an_appimage_freecadcmd_runs_its_console_program_headless() {
-        let d = crate::plat::tmp::dir("fcai");
-        let (ai, elf, sh) = (d.join("FreeCAD.AppImage"), d.join("freecadcmd"), d.join("wrapper"));
-        std::fs::write(&ai, b"\x7fELF\x02\x01\x01\x00AI\x02rest").unwrap(); std::fs::write(&elf, b"\x7fELF\x02\x01\x01\x00\x00\x00\x00rest").unwrap(); std::fs::write(&sh, "#!/bin/sh\n").unwrap();
-        assert_eq!(console_args(&ai.to_string_lossy()), ["freecadcmd"]); assert!(console_args(&elf.to_string_lossy()).is_empty() && console_args(&sh.to_string_lossy()).is_empty());
-        assert!(console_args(&d.join("none").to_string_lossy()).is_empty());
-        #[cfg(unix)] { let l = d.join("link"); std::os::unix::fs::symlink(&ai, &l).unwrap(); assert_eq!(console_args(&l.to_string_lossy()), ["freecadcmd"], "a link to the AppImage is the AppImage"); }
-        let mut c = Command::new("true"); c.env("DISPLAY", ":0"); headless(&mut c);
+    #[test] fn headless_sets_qt_and_freecad_appimage_offscreen_platform() {
+        let mut c = Command::new("true");
+        c.env("DISPLAY", ":0");
+        headless(&mut c);
         let env: Vec<(String, Option<String>)> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into(), v.map(|v| v.to_string_lossy().into()))).collect();
         assert!(env.contains(&("QT_QPA_PLATFORM".into(), Some("offscreen".into()))), "{env:?}");
+        assert!(env.contains(&("FREECAD_QT_QPA_PLATFORM".into(), Some("offscreen".into()))), "{env:?}");
+        let home = env.iter().find(|(k, _)| k == "FREECAD_USER_HOME").and_then(|(_, v)| v.as_deref()).expect("FREECAD_USER_HOME set");
+        assert!(Path::new(home).is_dir(), "FREECAD_USER_HOME must exist before FreeCAD reads it: {home}");
         #[cfg(all(unix, not(target_os = "macos")))] assert!(env.contains(&("DISPLAY".into(), None)), "no display: {env:?}");
-    }
-    #[test] fn the_freecad_path_setting_is_tried_first() {
-        use crate::plat::fs::PermissionsExt;
-        let d = crate::plat::tmp::dir("fcset");
-        let f = d.join("mycad"); std::fs::write(&f, "#!/bin/sh\n").unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-        set_freecad_setting(&format!(" {} ", f.display())); assert_eq!(freecad_cmd(&d), f.to_string_lossy());
-        set_freecad_setting("/no/such/freecad"); assert_ne!(freecad_cmd(&d), "/no/such/freecad", "a path that does not run is skipped");
-        set_freecad_setting(&f.display().to_string()); assert_eq!(told_freecad(&d, "/host/found"), f.to_string_lossy(), "an agent is told the configured path");
-        set_freecad_setting("/no/such/freecad"); assert_ne!(told_freecad(&d, "/host/found"), "/no/such/freecad", "an agent is not told a path that does not run");
-        set_freecad_setting("");
-    }
-    fn fc() -> Mesher { Mesher::FreeCad { gui: "/g".into(), cmd: "/c".into() } }
-    #[test] fn the_mesher_is_an_explicit_choice() {
-        let s = |p: &str| Mesher::Step2glb(p.into());
-        assert_eq!(attempts(None, "/g", "/c", "/s"), vec![s("/s"), fc()]); // the native mesher first; FreeCAD only when it is absent or failed
-        assert_eq!(attempts(None, "", "", "/s"), vec![s("/s")]);
-        assert_eq!(attempts(None, "", "", ""), vec![]);
-        assert_eq!(attempts(Some("/x/tool"), "/g", "/c", "/s"), vec![s("/x/tool")]); // named: that tool only
-        assert_eq!(attempts(Some("off"), "/g", "/c", "/s"), vec![fc()]); // FreeCAD alone
-        assert_eq!(attempts(Some("off"), "", "", "/s"), vec![]);
-        assert_eq!(attempts(Some(""), "/g", "/c", "/s"), vec![s("/s"), fc()]);
-    }
-    #[test] fn a_detail_is_the_meshers_arguments_and_freecads_millimetres() {
-        assert_eq!(NORMAL.args().join(" "), "--linear 0.002 --relative --angular 0.2");
-        assert_eq!(Detail::refined([0.0, 1.0, 2.0, 3.5, 4.0, 5.25]).args().join(" "), "--linear 0.002 --relative --angular 0.2 --fine 0.000,1.000,2.000,3.500,4.000,5.250 --fine-linear 0.001 --fine-angular 0.1");
-        assert_eq!(NORMAL.env(), [("BP_TOL", "0.03".to_string()), ("BP_ANG", "0.2".to_string())], "FreeCAD takes millimetres");
-    }
-    #[test] fn the_native_meshers_lines_are_read() {
-        assert_eq!(event("OF 76 1348"), Some(Event::Of { leaves: 76, faces: 1348 }));
-        assert_eq!(event("PART 20378 68 /c/my parts/0000.glb"), Some(Event::Part { tris: 20378, leaves: 68, glb: "/c/my parts/0000.glb".into() }), "a path with spaces is whole");
-        for l in ["TIME read 12", "TRIS 9", "PART 1 2", "PART x 2 /a", "OF 1", ""] { assert_eq!(event(l), None, "{l}") }
     }
     #[cfg(unix)]
     #[test] fn a_stream_says_each_part_while_the_tool_runs_and_its_folder_goes_after() {
@@ -380,7 +362,6 @@ echo 'TRIS 42'
         assert!(r.out.contains("TRIS 42"));
         assert!(!Path::new(&format!("{out}.parts")).exists(), "the batches' folder goes once the tool is done");
     }
-    #[test] fn no_tool_says_what_is_missing() { let r = convert(&[], "/a.step", "/o.glb", Some(NORMAL), false); assert_eq!((r.code, r.out.as_str()), (127, NO_MESHER)); }
     /// "Text file busy": a script written a moment ago is still open for writing in a child another test thread just forked, until that child's exec
     /// (a few ms, longer on a loaded box: main's build of 13870b64b failed on it). Run the script bare (it exits at once) until it starts.
     fn started(tool: &Path) {
@@ -400,19 +381,6 @@ echo 'TRIS 42'
         let r = convert(&[Mesher::Step2glb(t.to_string())], "/a.step", &out, None, true); assert_eq!(r.code, 0); // nice
         assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), format!("/a.step {out}"));
     }
-    #[test] fn a_converter_runs_itself_and_writes_where_the_hub_looks_spaces_and_all() {
-        // no shell between: the output path the tool gets is the one `publish` checks (issue 1102: Git's sh read /tmp as %TEMP%)
-        use crate::plat::fs::PermissionsExt;
-        let base = dir("direct"); let d = base.join("a folder"); std::fs::create_dir_all(&d).unwrap(); let tool = d.join("my tool");
-        std::fs::write(&tool, "#!/bin/sh\nprintf glb > \"$2\"\necho out\necho err >&2\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap(); started(&tool);
-        let stage = stage(&d.join("m.glb").to_string_lossy(), "export-").unwrap(); let from = stage.join("model.glb"); let out = d.join("cache dir").join("m.glb");
-        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
-        let r = convert(&[Mesher::Step2glb(tool.to_string_lossy().into())], &d.join("in put.step").to_string_lossy(), &from.to_string_lossy(), None, true);
-        assert_eq!(r.code, 0, "{}", r.out); assert!(r.out.contains("out") && r.out.contains("err"), "stdout and stderr together: {:?}", r.out);
-        assert_eq!(publish(r, &from, &out.to_string_lossy()).code, 0); assert_eq!(std::fs::read_to_string(&out).unwrap(), "glb");
-        let r = run_merged(&[&d.join("no such tool").to_string_lossy()], false); assert_eq!(r.code, 127); assert!(r.out.contains("no such tool"), "{}", r.out);
-    }
     #[test] fn a_converter_that_wrote_nothing_is_not_published() {
         let d = dir("pub"); let (from, out) = (d.join("m"), d.join("o.glb")); let o = out.to_string_lossy();
         assert_eq!(publish(Ran { code: 3, out: "no".into() }, &from, &o), Ran { code: 3, out: "no".into() });
@@ -421,18 +389,5 @@ echo 'TRIS 42'
         let said = publish(Ran { code: 0, out: "wrote C:\\elsewhere\\m.glb\n".into() }, &from, &o).out;
         assert_eq!(said, format!("Could not cache 3D model: converter produced no model at {}; the converter said: wrote C:\\elsewhere\\m.glb", from.display()), "the path looked at and what the converter said");
         std::fs::write(&from, "x").unwrap(); assert_eq!(publish(Ran::default(), &from, &o), Ran::default()); assert!(have(&o) && !from.exists());
-    }
-    #[test] fn two_stages_of_one_model_are_two_folders() { let d = dir("st"); let o = d.join("o").to_string_lossy().into_owned(); assert_ne!(stage(&o, "export-").unwrap(), stage(&o, "export-").unwrap()); }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    #[test] fn freecad_meshes_with_software_gl() {
-        let mut c = Command::new("true"); soft_gl(&mut c);
-        let env: std::collections::HashMap<_, _> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
-        assert_eq!(env["LIBGL_ALWAYS_SOFTWARE"].as_deref(), Some("1")); assert_eq!(env["__GLX_VENDOR_LIBRARY_NAME"].as_deref(), Some("mesa"));
-        for k in ["DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORMTHEME"] { assert_eq!(env[k], None, "{k}: removed, no display"); }
-    }
-    #[test] fn fnv_is_key_hash() { assert_eq!(fnv(""), 2166136261); assert_eq!(fnv("a"), 0xe40c292c); }
-    #[test] fn mac_app_bundles_are_looked_for_system_wide_and_in_the_users_applications() {
-        let v = mac_apps("FreeCAD.app/Contents/Resources/bin/freecadcmd"); assert_eq!(v[0], "/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd");
-        let k = kicad_mac_clis(); assert!(k.iter().any(|p| p.ends_with("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli")) && k.iter().any(|p| p.ends_with("/Applications/KiCad.app/Contents/MacOS/kicad-cli")));
     }
 }

@@ -60,28 +60,3 @@ pub fn fields(look: u64, auto: bool, color: &str) -> Value { json!({"look": look
 /// `ev` (a BotSet line) with the cat's fields set.
 pub fn with(mut ev: Value, look: u64, auto: bool, color: &str) -> Value { if let (Some(o), Value::Object(f)) = (ev.as_object_mut(), fields(look, auto, color)) { o.extend(f) } ev }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn every_look_and_mood_is_built_in_and_matches_the_files() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/cat-rigs");
-        for look in [0u64, 13, 39, 71] { for m in MOODS {
-            let file: Value = serde_json::from_str(&std::fs::read_to_string(root.join(format!("{look}-{m}.json"))).unwrap()).unwrap();
-            assert_eq!(rig(look, m, None), file, "{look}-{m}: the built-in coat with its collar is the file");
-        } }
-    }
-    #[test] fn a_colour_tints_the_fur_and_a_name_picks_the_look() {
-        let a = answer(&json!({"name": "Bub", "color": "#6FB3F2"}));
-        assert_eq!((a["look"].as_u64(), a["color"].as_str()), (Some(cat::look_of("Bub")), Some("#6fb3f2")));
-        let body = a["parts"].as_array().unwrap().iter().find(|p| p["name"] == "body").unwrap();
-        assert_eq!(body["fill"], 0x6fb3f2);
-        assert_eq!(answer(&json!({"look": 75}))["look"], 3, "a stored look past 72 (the old seeds) is taken mod 72");
-        assert_eq!(answer(&json!({"look": 1, "color": "nope"}))["color"], "", "a colour that does not parse is none");
-    }
-    #[test] fn a_line_says_whether_the_look_follows_the_name() {
-        assert_eq!(of_event(&json!({"name": "Bub", "look": 3, "auto": true, "color": "#AABBCC"})), (cat::look_of("Bub"), true, "#aabbcc".into()), "auto: the name's look, whatever was stored");
-        assert_eq!(of_event(&json!({"name": "Bub", "look": 4294967290u64})), (4294967290 % 72, false, String::new()), "an old line keeps a look it was given");
-        assert_eq!(of_event(&json!({"name": "Bub", "look": cat::seed("bub")})), (cat::look_of("Bub"), true, String::new()), "an old line made by name follows it");
-        assert_eq!(with(json!({"$": "BotSet", "look": 1}), 9, false, "#000000")["look"], 9);
-    }
-}

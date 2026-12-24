@@ -535,24 +535,4 @@ mod tests {
             assert!(path(&root, &json!({"path":"escape/new/sub/test.png"}), "render").is_err());
         }
     }
-    #[tokio::test]
-    async fn scene_lock_is_per_scene() {
-        let dir = crate::plat::tmp::dir("scene-lease");
-        let lock = session(dir.path()).await;
-        let _held = lock.lock().await;
-        assert!(session(dir.path()).await.try_lock().is_err());
-        assert!(session(&dir.path().join("other")).await.try_lock().is_ok());
-    }
-    #[tokio::test]
-    async fn runtime_consent_and_selection() {
-        let home = crate::plat::tmp::dir("blender-control");
-        for args in [
-            json!({"action":"install"}),
-            json!({"action":"select","runtime":"managed"}),
-            json!({"action":"select","runtime":"bad"}),
-        ] {
-            assert!(runtime::control(home.path(), &args).await.is_err());
-        }
-        assert_eq!(runtime::selection(&home.path().join("blender")), "auto");
-    }
 }

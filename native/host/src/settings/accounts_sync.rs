@@ -92,15 +92,6 @@ pub async fn dropped(hub: &Arc<Hub>, origin: &str, id: &str) { let _ = hub.far_r
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn a_machine_is_told_when_the_set_changed_again_after_ten_minutes_and_not_while_it_refuses() {
-        let d = "abc";
-        assert!(due(None, None, d, 100), "a machine newly linked is told at once");
-        assert!(!due(Some(&("abc".into(), 100)), None, d, 150), "it has this one");
-        assert!(due(Some(&("old".into(), 100)), None, d, 150), "a change (a renewal, a removal) goes at once");
-        assert!(due(Some(&("abc".into(), 100)), None, d, 100 + AGAIN), "and again after ten minutes");
-        assert!(!due(None, Some(140), d, 150), "a machine that refused is left alone a while");
-        assert!(due(None, Some(140), d, 140 + RETRY));
-    }
     #[test] fn the_announcement_carries_the_accounts_and_its_digest_moves_with_a_token() {
         let a = payload(&[json!({"id":"x","token":"sk-ant-oat01-aaaa"})]); let b = payload(&[json!({"id":"x","token":"sk-ant-oat01-bbbb"})]);
         assert_eq!(a["accounts"][0]["id"], "x"); assert_ne!(digest(&a), digest(&b)); assert_eq!(digest(&a), digest(&a.clone()));

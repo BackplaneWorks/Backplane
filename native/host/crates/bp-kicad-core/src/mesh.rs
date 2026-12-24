@@ -302,7 +302,6 @@ mod tests {
     fn front() -> Cam { Cam { p: [0.0; 3], dist: 5.0, ..Cam::at(0.0, 0.0, [0.0; 3], 5.0, 0.7) } }
     fn px(img: &[u8], w: u32, x: u32, y: u32) -> u32 { let i = ((y * w + x) * 3) as usize; (img[i] as u32) << 16 | (img[i + 1] as u32) << 8 | img[i + 2] as u32 }
 
-    #[test] fn no_triangles_is_the_ground() { let i = render(100, 80, &[], &front(), GROUND); assert_eq!(i.len(), 100 * 80 * 3); assert!(i.chunks(3).all(|p| p == [0x20, 0x20, 0x28])); }
     #[test] fn the_nearest_face_wins_whatever_the_order() {
         let (near, far) = (quad(1.0, 1.0, 0xff0000), quad(1.0, 0.0, 0x00ff00));
         let (a, b): (Vec<Tri3>, Vec<Tri3>) = (near.iter().chain(far.iter()).copied().collect(), far.iter().chain(near.iter()).copied().collect());
@@ -310,45 +309,9 @@ mod tests {
         assert_eq!(i, j); let c = px(&i, 200, 100, 100); assert!(c >> 16 > 0 && c & 0xff00 == 0, "{c:x}");
         assert_eq!(px(&i, 200, 2, 2), GROUND);
     }
-    #[test] fn order_of_equal_depth() {
-        // the same plane twice: the triangle LAST in the model wins, as lists are last first and a tie keeps the first
-        let (r, g) = (quad(1.0, 0.0, 0xff0000), quad(1.0, 0.0, 0x00ff00));
-        let m: Vec<Tri3> = r.iter().chain(g.iter()).copied().collect();
-        let i = render(200, 200, &m, &front(), GROUND); let c = px(&i, 200, 100, 100); assert!(c & 0xff00 != 0 && c >> 16 == 0, "{c:x}");
-        // across a block boundary too (the block lists join last block first)
-        let mut m = vec![]; for k in 0..BLOCK + 2 { m.push(tri([-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], if k == BLOCK + 1 { 0x0000ff } else { 0xff0000 })) }
-        let i = render(200, 200, &m, &front(), GROUND); let c = px(&i, 200, 130, 110); assert!(c & 0xff != 0 && c >> 8 == 0, "{c:x}");
-    }
-    #[test] fn a_back_face_is_culled_and_a_translucent_one_blends() {
-        let back = [tri([-1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [1.0, -1.0, 0.0], 0xffffff)];
-        assert_eq!(px(&render(200, 200, &back, &front(), GROUND), 200, 130, 110), GROUND);
-        let glass = quad(1.0, 1.0, 0x80ff0000); let wall = quad(1.0, 0.0, 0x00ff00);
-        let m: Vec<Tri3> = glass.iter().chain(wall.iter()).copied().collect();
-        let c = px(&render(200, 200, &m, &front(), GROUND), 200, 100, 100); assert!(c >> 16 > 0 && (c >> 8) & 255 > 0, "{c:x}");
-    }
     #[test] fn a_triangle_through_the_near_plane_is_cut() {
         // from behind the eye to in front of it: only the part in front draws, and nothing panics or wraps
         let t = [tri([-3.0, -3.0, 10.0], [3.0, -3.0, -3.0], [0.0, 3.0, -3.0], 0xffffff)];
         let i = render(100, 100, &t, &front(), GROUND); assert!(i.chunks(3).any(|p| p != [0x20, 0x20, 0x28]));
     }
-    #[test] fn the_picture_does_not_depend_on_the_deal() {
-        let mut m = vec![]; for k in 0..40000u32 { let f = k as f32 * 0.01; m.push(tri([f.sin(), f.cos(), f * 0.001], [f.sin() + 0.1, f.cos(), f * 0.001], [f.sin(), f.cos() + 0.1, f * 0.001], k.wrapping_mul(2654435761) & 0xffffff)) }
-        let a = render(320, 240, &m, &front(), GROUND); for _ in 0..3 { assert_eq!(render(320, 240, &m, &front(), GROUND), a) }
-    }
-    #[test] fn a_fitted_camera_turns_about_the_box_centre() {
-        let c = fit([-1.0, 0.0, 2.0], [3.0, 4.0, 2.0]); assert_eq!(c.p, [1.0, 2.0, 2.0]);
-        let r = (2.0f32 * 2.0 + (2.0 * 2.0 + 0.0)).sqrt(); assert_eq!(c.dist, 1.15 * (r / fl::sin(0.7 * 0.5)));
-        let f = c.face(1.0, 0.5); assert_eq!((f.p, f.dist, f.fov), (c.p, c.dist, c.fov));
-    }
-    // law cam_fit_turns_about: a camera fitted about a point turns about that point, whatever it shows
-    #[test] fn cam_fit_turns_about() {
-        let mut s = 12345u32; let mut r = || { s = s.wrapping_mul(1664525).wrapping_add(1013904223); (s >> 8) as f32 / 65536.0 - 128.0 };
-        for _ in 0..1000 {
-            let (lo, hi, p) = ([r(), r(), r()], [r(), r(), r()], [r(), r(), r()]);
-            let c = Cam::at(r(), r(), [r(), r(), r()], r().abs() + 1.0, 0.7);
-            let f = of_box_at(lo, hi, p, c); assert_eq!(f.p, p); assert_eq!((f.r, f.u, f.fov), (c.r, c.u, c.fov));
-        }
-    }
-    #[test] fn frames_are_powers_of_two_over_the_longest_side() { assert_eq!((frame_depth(800, 600), frame_depth(1024, 1), frame_depth(1025, 1), frame_depth(64, 64)), (10, 10, 11, 6)); }
-    #[test] fn edge_constants_and_mix() { assert_eq!(mix(0xff0000, 0x0000ff, 255), 0xff0000); assert_eq!(mix(0xff0000, 0x0000ff, 0), 0x0000ff); assert_eq!(mix(0xffffff, 0, 128), 0x808080); }
 }

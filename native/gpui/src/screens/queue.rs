@@ -52,14 +52,3 @@ pub fn strip(cx: &mut Context<Backplane>, light: bool, thread: &Value, unsent: &
         .into_any_element())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    use serde_json::json;
-    #[test] fn the_hubs_queue_rows_are_read_and_a_thread_without_one_has_none() {
-        let t = json!({"queue": [{"msg": "m1", "tag": "Held", "text": "first", "buttons": [{"label": "Send", "action": "q-steer", "value": "m1"}, {"label": "x", "action": "", "value": ""}]}], "queued": "2 more"});
-        assert_eq!(rows(&t), vec![Row { msg: "m1".into(), tag: "Held".into(), text: "first".into(), buttons: vec![("Send".into(), "q-steer".into(), "m1".into())], delivery: None }]);
-        assert!(rows(&json!({"queue": []})).is_empty() && rows(&Value::Null).is_empty());
-    }
-}

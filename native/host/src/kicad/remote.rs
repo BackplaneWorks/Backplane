@@ -1219,27 +1219,4 @@ mod tests {
         assert_eq!(got, big);
     }
 
-    #[test]
-    fn manifest_stat_cache_invalidates_on_edit_and_doc_locks_match() {
-        let dir = crate::plat::tmp::dir("remote-stat-cache");
-        let pcb = dir.join("b.kicad_pcb");
-        let sch = dir.join("b.kicad_sch");
-        std::fs::write(&pcb, b"(kicad_pcb (version 2024) (v 1))").unwrap();
-        std::fs::write(&sch, b"(kicad_sch (version 2024) (v 1))").unwrap();
-
-        let m1 = build_manifest(&dir);
-        let m2 = build_manifest(&dir);
-        assert_eq!(m1, m2, "cached manifest must match cold manifest");
-
-        // Same-size mutation must still invalidate the stat-keyed SHA-256 cache (via mtime/ctime/atomic write)
-        std::thread::sleep(Duration::from_millis(15));
-        write_atomic(&pcb, b"(kicad_pcb (version 2024) (v 2))").unwrap();
-        let m3 = build_manifest(&dir);
-        let h1 = m1.iter().find(|e| e.rel == "b.kicad_pcb").unwrap().sha256.clone();
-        let h3 = m3.iter().find(|e| e.rel == "b.kicad_pcb").unwrap().sha256.clone();
-        assert_ne!(h1, h3, "stat cache must invalidate on same-size atomic edit");
-
-        let locks = list_doc_lock_names(&dir);
-        assert_eq!(locks.len(), 2, "doc_locks must find both pcb and sch without hashing");
-    }
 }

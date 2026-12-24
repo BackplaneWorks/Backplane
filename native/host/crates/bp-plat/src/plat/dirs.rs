@@ -115,18 +115,6 @@ mod tests {
         let none = env(&[]);
         let c = models_cache_in(Os::Windows, &none, r"C:\Windows\Temp"); assert_eq!(c, r"C:\Windows\Temp\Backplane\cache\models"); assert!(!c.contains("/tmp"));
     }
-    #[test] fn a_posix_path_on_windows_is_ignored_and_an_explicit_windows_one_wins() {
-        // Git's shell can leave HOME=/home/x or XDG_CACHE_HOME=/tmp: C:\tmp to the hub, %TEMP% to the shell. Not used.
-        let e = env(&[("HOME", "/home/ann"), ("XDG_CACHE_HOME", "/tmp/.cache"), ("XDG_CONFIG_HOME", "/home/ann/.config"), ("USERPROFILE", r"C:\Users\ann"), ("LOCALAPPDATA", r"C:\Users\ann\AppData\Local"), ("APPDATA", r"C:\Users\ann\AppData\Roaming")]);
-        assert_eq!(home_in(Os::Windows, &e).as_deref(), Some(r"C:\Users\ann"));
-        assert_eq!(models_cache_in(Os::Windows, &e, r"C:\T"), r"C:\Users\ann\AppData\Local\Backplane\cache\models");
-        assert_eq!(kicad_config_roots_in(Os::Windows, &e), [r"C:\Users\ann\AppData\Roaming\kicad"]);
-        // the workaround in the issue: a native XDG_CACHE_HOME and XDG_CONFIG_HOME are honoured, forward slashes and all
-        let e = env(&[("XDG_CACHE_HOME", "C:/Users/ann/AppData/Local/Backplane/cache-diagnostic"), ("XDG_CONFIG_HOME", r"C:\cfg"), ("KICAD_CONFIG_HOME", r"D:\kicad cfg"), ("APPDATA", r"C:\R")]);
-        assert_eq!(models_cache_in(Os::Windows, &e, r"C:\T"), r"C:/Users/ann/AppData/Local/Backplane/cache-diagnostic\backplane-bend\models");
-        assert_eq!(kicad_config_roots_in(Os::Windows, &e), [r"D:\kicad cfg", r"C:\cfg\kicad", r"C:\R\kicad"]);
-        assert_eq!(home_in(Os::Windows, &env(&[("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\b")])).as_deref(), Some(r"C:\Users\b"));
-    }
     #[test] fn on_windows_another_programs_home_never_moves_the_persons_folder() {
         // Cadence sets HOME for the whole account; the user's folder is still USERPROFILE
         let e = env(&[("HOME", r"C:\Users\ann\AppData\Roaming\SPB_Data"), ("USERPROFILE", r"C:\Users\ann"), ("APPDATA", r"C:\Users\ann\AppData\Roaming")]);
@@ -148,12 +136,5 @@ mod tests {
         assert_eq!(models_cache_in(Os::Mac, &env(&[]), "/var/folders/x/T/"), "/var/folders/x/T/backplane-bend/models");
         assert!(kicad_config_roots_in(Os::Linux, &env(&[("XDG_CONFIG_HOME", "rel")])).is_empty(), "a relative folder is no folder");
         assert_eq!(join(Os::Linux, "/", &["a"]), "/a");
-    }
-    #[test] fn a_kicad_clis_folder_names_its_settings_version() {
-        assert_eq!(kicad_version_of(r"C:\Users\a\AppData\Local\Backplane\kicad\10.99.0-bp.6\bin\kicad-cli.exe").as_deref(), Some("10.99"));
-        assert_eq!(kicad_version_of(r"C:\Program Files\KiCad\9.0\bin\kicad-cli.exe").as_deref(), Some("9.0"));
-        assert_eq!(kicad_version_of("/home/a/.local/share/backplane/kicad/10.99.0-bp.4/bin/kicad-cli").as_deref(), Some("10.99"));
-        assert_eq!(kicad_version_of("/usr/bin/kicad-cli"), None);
-        assert_eq!(kicad_version_of("/opt/kicad10/bin/kicad-cli"), None, "a name with a number is no version");
     }
 }

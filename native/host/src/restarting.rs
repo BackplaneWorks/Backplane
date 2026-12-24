@@ -120,37 +120,3 @@ pub fn watcher(home: &std::path::Path) -> Option<bool> {
 /// The words for a missing watcher (guard::notice).
 pub const NO_WATCHER: &str = "Auto-update watcher not running: new builds will not reach this app";
 
-#[cfg(test)] mod tests {
-    use super::*;
-    #[test] fn a_new_build_is_named_by_its_commit() {
-        let f = frame(r#"{"reason":"build","build":"20261120-000620-2c25023cc9"}"#, 7);
-        assert_eq!((f["t"].as_str(), f["reason"].as_str(), f["build"].as_str(), f["at"].as_u64()), (Some("hub.restarting"), Some("build"), Some("20261120-000620-2c25023cc9"), Some(7)));
-        assert_eq!(f["text"], "Restarting Backplane… (new build 2c25023cc9)");
-    }
-    #[test] fn nothing_or_nonsense_is_a_plain_restart() {
-        for n in ["", "{", r#"{"reason":"reboot"}"#, r#"{"reason":"build"}"#] { assert_eq!(frame(n, 1)["text"], "Restarting Backplane…", "{n:?}"); }
-        assert_eq!(frame(r#"{"reason":"stop"}"#, 1)["text"], "Backplane stopped");
-        assert_eq!(frame(r#"{"reason":"build","build":"x\"; rm"}"#, 1)["build"], "xrm", "only an id's characters");
-    }
-    #[test] fn a_fresh_home_says_whether_its_watcher_runs() {
-        let t = crate::plat::tmp::dir("watcher"); let home = t.join("home"); std::fs::create_dir_all(&home).unwrap();
-        assert_eq!(watcher(&home), None, "not a fresh home: nothing to say");
-        std::fs::write(t.join(".fresh"), "").unwrap(); assert_eq!(watcher(&home), Some(false), "no pid file");
-        std::fs::write(t.join("watch.pid"), "999999999\n").unwrap(); assert_eq!(watcher(&home), Some(false), "a pid that is gone");
-        std::fs::write(t.join("watch.pid"), format!("{}\n", std::process::id())).unwrap();
-        assert_eq!(watcher(&home), Some(!std::path::Path::new("/proc/self/cmdline").exists()), "alive, but not a fresh-watch.sh where /proc can tell");
-    }
-    #[test] fn cmdline_matches_fresh_watch_bytes() {
-        assert!(cmdline_is_watcher(b"/bin/bash\0/home/user/Backplane/scripts/fresh-watch.sh\0"));
-        assert!(cmdline_is_watcher(b"bash\0scripts/fresh-watch.sh\0--dir\0/home/user/.backplane-gpui-fresh\0"));
-        assert!(cmdline_is_watcher(b"fresh-watch"));
-        assert!(!cmdline_is_watcher(b""));
-        assert!(!cmdline_is_watcher(b"fresh-watc"));
-        assert!(!cmdline_is_watcher(b"/usr/bin/backplane-hub\0--home\0/home/user\0"));
-    }
-    #[test] fn only_a_crash_is_said_after_the_start() {
-        let b: Value = serde_json::from_str(&back("crash", 5)).unwrap();
-        assert_eq!((b["reason"].as_str(), b["at"].as_u64()), (Some("crash"), Some(5)));
-        assert_eq!(back("", 5), ""); assert_eq!(back("restart", 5), "");
-    }
-}

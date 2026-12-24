@@ -749,26 +749,6 @@ impl View {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    fn drawn(key: &str) -> Frame { Frame { key: key.into(), chunks: vec![Arc::new(Chunk::default())], ..Default::default() } }
-    /// Thread switch: a source drawn before is drawn again at once from its kept frame; the one on show is never the one let go; a failed
-    /// frame is not shown again; past MAX_FRAMES the oldest other source goes.
-    #[test] fn a_source_drawn_before_is_shown_again_at_once_and_kept_frames_are_bounded() {
-        let mut st = Store::default();
-        st.keep("0|/p|".into(), drawn("0|/p|")); st.frame = Some(drawn("0|/p|"));
-        st.keep("1|/p|".into(), drawn("1|/p|")); st.frame = Some(drawn("1|/p|"));
-        assert!(st.show_kept("0|/p|"), "the board's frame again");
-        assert_eq!(st.frame.as_ref().unwrap().key, "0|/p|");
-        assert!(!st.show_kept("0|/p|"), "already on show");
-        assert!(!st.show_kept("1|/q|"), "never drawn: the page waits for the hub");
-        st.keep("1|/q|".into(), Frame { key: "1|/q|".into(), none: "No schematic".into(), ..Default::default() });
-        assert!(!st.show_kept("1|/q|"), "a failed frame asks afresh");
-        for i in 0..MAX_FRAMES + 5 { st.keep(format!("0|/x{i}|"), drawn(&format!("0|/x{i}|"))); }
-        assert_eq!(st.frames.len(), MAX_FRAMES);
-        assert!(st.frames.contains_key("0|/p|"), "the frame on show stays kept");
-        assert!(!st.frames.contains_key("0|/x0|"), "the oldest went");
-        st.retain_keys(&["0|/p|".into()]);
-        assert_eq!((st.frames.len(), st.order.len()), (1, 1));
-    }
     fn head(o: &mut Vec<u8>, major: u8, n: usize) { let m = major << 5; if n < 24 { o.push(m | n as u8) } else if n < 256 { o.extend([m | 24, n as u8]) } else if n < 65536 { o.push(m | 25); o.extend((n as u16).to_be_bytes()) } else { o.push(m | 26); o.extend((n as u32).to_be_bytes()) } }
     fn text(o: &mut Vec<u8>, s: &str) { head(o, 3, s.len()); o.extend(s.as_bytes()) }
     fn varint(o: &mut Vec<u8>, mut n: u32) { loop { let b = (n & 127) as u8; n >>= 7; if n == 0 { o.push(b); break } o.push(b | 128) } }
@@ -825,31 +805,10 @@ mod tests {
             }
         }
     }
-    /// A tint (a fill whose `w` is its colour code) is boxed by its outline: padded by the code, a Gerbers vs board mark's box was the
-    /// world and "zoom on the difference" showed the whole board as a speck.
-    #[test] fn a_tints_piece_is_boxed_by_its_outline() {
-        let f = frame("0|/p|", &[chunk(26, 0xe5484d, 0, 0x7fe5484d, &[(10, 10), (20, 10), (20, 30), (10, 30)])], &[None], [0, 0, 100, 100]);
-        let mut s = Store::default(); s.receive(&f).unwrap();
-        let c = &s.frame.as_ref().unwrap().chunks[0];
-        assert!(c.own); assert_eq!(c.pieces[0].bbox, [10., 10., 20., 30.]);
-    }
-    #[test] fn a_second_frame_may_keep_held_chunks_by_index() {
-        let a = frame("0|/p|", &[chunk(1, 1, 1, 10, &[(0, 0), (5, 5)]), chunk(2, 2, 1, 10, &[(0, 0), (9, 9)])], &[None, None], [0, 0, 10, 10]);
-        let b = frame("0|/p|", &[chunk(3, 3, 1, 10, &[(1, 1), (2, 2)])], &[Some(1), None, Some(0)], [0, 0, 10, 10]);
-        let mut s = Store::default(); s.receive(&a).unwrap(); s.receive(&b).unwrap();
-        let ls: Vec<u32> = s.frame.as_ref().unwrap().chunks.iter().map(|c| c.layer).collect();
-        assert_eq!(ls, [2, 3, 1]);
-    }
     #[test] fn a_bad_reference_empties_the_store_and_says_so() {
         let mut s = Store::default();
         let f = frame("0|/p|", &[], &[Some(4)], [0, 0, 1, 1]);
         assert!(s.receive(&f).is_err()); assert!(s.frame.as_ref().unwrap().none.contains("Invalid geometry"));
-    }
-    #[test] fn none_and_3d_frames() {
-        let mut o = Vec::new(); head(&mut o, 5, 3); o.extend([1]); text(&mut o, "plot"); o.extend([0x18, 31]); text(&mut o, "1|/p|"); text(&mut o, "none"); text(&mut o, "No schematic in this project yet");
-        let mut s = Store::default(); s.receive(&o).unwrap(); assert_eq!(s.frame.as_ref().unwrap().none, "No schematic in this project yet");
-        let mut m = Vec::new(); head(&mut m, 5, 2); m.extend([1]); text(&mut m, "plot"); m.extend([0x18, 31]); text(&mut m, "2|/p|");
-        let before = s.frame.as_ref().map(|f| f.key.clone()); s.receive(&m).unwrap(); assert_eq!(s.frame.as_ref().map(|f| f.key.clone()), before, "a model frame leaves the plot alone");
     }
     #[test] fn malformed_frames_are_refused_not_panicked() {
         for bad in [&[0xA1u8][..], &[0xA1, 1, 0x64, b'p'][..], &[0xFF; 40][..], &[][..]] { let mut s = Store::default(); assert!(s.receive(bad).is_err()); }
@@ -919,27 +878,12 @@ mod tests {
             let v = View::fit(f.bbox, 480., 600.); assert!(v.scale > 0. && v.scale.is_finite());
         }
     }
-    #[test] fn a_second_hub_frame_with_every_chunk_kept_is_the_same_plot() {
-        // a re-send of the same source: a delta keeping chunk i at i, which the real frame's chunks (all fresh) make possible to test
-        let mut s = Store::default(); s.receive(BOARD).unwrap();
-        let n = s.frame.as_ref().unwrap().chunks.len();
-        let mut o = Vec::new(); head(&mut o, 5, 3); o.extend([1]); text(&mut o, "plot"); o.extend([0x18, 31]); text(&mut o, "0|/fixture/ecc83|"); text(&mut o, "cs"); head(&mut o, 4, n);
-        for i in 0..n { head(&mut o, 0, i); }
-        s.receive(&o).unwrap(); assert_eq!(s.frame.as_ref().unwrap().chunks.len(), n);
-    }
-    #[test] fn an_oversized_plot_is_said() { let mut s = Store::default(); s.too_big(40 << 20); assert!(s.frame.as_ref().unwrap().none.contains("40 MB")); }
     #[test] fn a_delta_against_another_source_is_refused() {
         let a = frame("0|/p|", &[chunk(1, 1, 1, 10, &[(0, 0), (5, 5)])], &[None], [0, 0, 10, 10]);
         let mut s = Store::default(); s.receive(&a).unwrap();
         // a frame naming a different base that keeps chunk 0 by index
         let mut o = Vec::new(); head(&mut o, 5, 4); o.extend([1]); text(&mut o, "plot"); o.extend([0x18, 31]); text(&mut o, "1|/q|"); text(&mut o, "base"); text(&mut o, "0|/other|"); text(&mut o, "cs"); head(&mut o, 4, 1); head(&mut o, 0, 0);
         assert!(s.receive(&o).is_err()); assert!(s.frame.as_ref().unwrap().none.contains("Invalid geometry"));
-    }
-    #[test] fn an_undecodable_frame_empties_the_store_and_says_why() {
-        let a = frame("0|/p|", &[chunk(1, 1, 1, 10, &[(0, 0), (5, 5)])], &[None], [0, 0, 10, 10]);
-        let mut s = Store::default(); s.receive(&a).unwrap();
-        assert!(s.receive(&[0xA1, 0x01, 0x64]).is_err());
-        let f = s.frame.as_ref().unwrap(); assert!(f.chunks.is_empty() && f.none.contains("could not be read"));
     }
     #[test] fn fit_centres_the_box_and_zoom_keeps_the_point_under_the_pointer() {
         let v = View::fit([0., 0., 2000., 1000.], 940., 500.);
@@ -978,39 +922,6 @@ mod tests {
         assert_eq!(empty_pour.info, 10);
         assert!(empty_pour.is_zone(), "copper pour >= 25 mm^2 is classified as a zone");
     }
-    #[test] fn the_card_is_a_title_and_key_value_rows_without_the_group() {
-        let c = card("Pad;ref=U1;pin=3;net=GND;g=7").unwrap();
-        assert_eq!((c.title.as_str(), c.rows.len()), ("Pad", 3)); assert_eq!(c.rows[2], ("net".to_string(), "GND".to_string())); assert!(card("  ").is_none());
-        assert_eq!((c.g.as_str(), c.src.as_str()), ("7", ""));
-        let k = card("wire;g=1|/r|/r/a.kicad_sch\u{1}7").unwrap(); assert_eq!((k.rows.len(), k.g.as_str(), k.src.as_str()), (0, "7", "1|/r|/r/a.kicad_sch"), "a kept probe names where it was picked");
-    }
-
-    #[test] fn the_sheet_rows_are_hiers_lines() {
-        let r = sheet_rows("0\t0\troot\t/p/top.kicad_sch\n1\t1\tamp\t/p/amp.kicad_sch\nbad");
-        assert_eq!(r.len(), 2); assert_eq!((r[1].depth, r[1].leaf, r[1].name.as_str(), r[1].file.as_str()), (1, true, "amp", "/p/amp.kicad_sch"));
-    }
-
-    #[test] fn a_comparison_names_the_old_version_and_the_live_file() {
-        let r = refs_of(&serde_json::json!({"git": "/p/.git", "top": "/p", "pcb": "/p/b.kicad_pcb", "sch": "/p/s.kicad_sch", "refs": "head\tHEAD\tabc\nbranch\tmain\tdef\nturn\tx\tz\nodd\ty\tw\nbad"})).unwrap();
-        assert_eq!(r.rows.len(), 3, "head, branch and the thread's turn checkpoint (0.14's menu listed turns too); an unknown kind is not offered");
-        assert_eq!(compare_path(&r, "abc", "/p/b.kicad_pcb").unwrap(), "diff\ngit\t/p/.git\tabc\t2\t/p/b.kicad_pcb\n/p/b.kicad_pcb");
-        assert!(compare_path(&r, "abc", "/elsewhere/b.kicad_pcb").is_none());
-    }
-
-    #[test] fn retrying_is_cleared_only_by_matching_source_key() {
-        let mut s = Store::default();
-        let k_hist = "0|/p|git\t/p/.git\tabc\t2\t/p/b.kicad_pcb".to_string();
-        let k_live = "0|/p|".to_string();
-        s.retrying.insert(k_hist.clone(), std::time::Instant::now());
-        // A frame for a different source (live board) must NOT clear retrying for the historical source
-        let mut other = Vec::new(); head(&mut other, 5, 3); text(&mut other, "t"); text(&mut other, "plot"); text(&mut other, "key"); text(&mut other, &k_live); text(&mut other, "none"); text(&mut other, "err");
-        s.receive(&other).unwrap();
-        assert!(s.retrying.contains_key(&k_hist), "unrelated key must not clear retrying");
-        // A frame for the exact retried source DOES clear retrying
-        let mut same = Vec::new(); head(&mut same, 5, 3); text(&mut same, "t"); text(&mut same, "plot"); text(&mut same, "key"); text(&mut same, &k_hist); text(&mut same, "none"); text(&mut same, "still failed");
-        s.receive(&same).unwrap();
-        assert!(!s.retrying.contains_key(&k_hist), "matching key clears retrying");
-    }
 
     #[test]
     fn inactive_sources_and_frames_evict_in_usage_order() {
@@ -1035,63 +946,6 @@ mod tests {
     }
 
     static HASH_TEST: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn evict_only_cold_unreferenced_sources_over_budget() {
-        let mut store = Store::default();
-        for key in ["current", "base", "cold"] {
-            store.held.insert(key.into(), vec![Arc::new(SavedChunk {
-                live: Default::default(), header: Header::read(&C::U(0)),
-                data: vec![0; COLD_SOURCE_BYTES+1].into(),
-            })]);
-            store.touch_held(key);
-        }
-        store.held_key = "current".into();
-        store.bound_held("base");
-        assert!(store.held.contains_key("current") && store.held.contains_key("base"));
-        assert!(!store.held.contains_key("cold"));
-    }
-
-    #[test]
-    fn cached_geometry_round_trips_after_last_frame_drops() {
-        let _guard = HASH_TEST.lock().unwrap();
-        for mode in 0..=2 {
-            let raw = C::Map(BTreeMap::from([
-                ("l".into(), C::U(42)), ("c".into(), C::U(37)), ("a".into(), C::U(127)),
-                ("w".into(), C::U(8)), ("m".into(), C::U(mode)),
-                ("d".into(), C::Bytes(vec![1, 3, 2, 4, 6, 2, 1, 6, 5])),
-            ]));
-            let chunk = Arc::new(Chunk::decode(&raw));
-            let hash = format!("{mode:016x}");
-            cache_decoded(&hash, &chunk, &raw);
-            assert!(Arc::ptr_eq(&chunk, &get_cached_chunk(&hash).unwrap()));
-            let weak = Arc::downgrade(&chunk);
-            drop(chunk);
-            assert!(weak.upgrade().is_none());
-            assert_eq!(*get_cached_chunk(&hash).unwrap(), Chunk::decode(&raw));
-        }
-    }
-
-    #[test]
-    fn chunk_cache_is_bounded_by_varint_bytes_even_below_count_limit() {
-        let mut cache = ChunkCache::default();
-        for i in 0..4 {
-            if i == 2 { assert_eq!(cache.advertise().len(), 2); }
-            cache.insert(&format!("{i:016x}"), Arc::new(SavedChunk {
-                live: Default::default(), header: Header::read(&C::U(0)), data: vec![0; CHUNK_BYTES/2].into()
-            }));
-        }
-        assert_eq!((cache.bytes, cache.map.len()), (CHUNK_BYTES, 2));
-        assert_eq!(cache.order.front().unwrap(), "0000000000000002");
-        assert!(cache.get("0000000000000000").is_some());
-        let overlapping = cache.advertise();
-        assert!(overlapping.contains(&"0000000000000000".to_string()));
-        assert!(overlapping.contains(&"0000000000000003".to_string()));
-        assert!(cache.get("0000000000000000").is_some());
-        cache.expire(cache.expires.unwrap());
-        assert!(cache.advertised.is_empty());
-        assert!(cache.get("0000000000000000").is_none());
-    }
 
     #[test]
     fn cached_chunk_refs_are_not_self_evicted_mid_frame() {

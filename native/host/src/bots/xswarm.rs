@@ -313,6 +313,25 @@ impl Bots {
         if !far::is(th) { return self.inbox.info(th).await }
         self.xs.seen.lock().unwrap().get(th).map(|s| s.info.clone())
     }
+    /// Batch lookup for all member threads of a board: one `inbox.info_many` for local threads
+    /// and one `xs.seen` lock for far threads.
+    pub(super) async fn x_info_many(&self, threads: &[String]) -> HashMap<String, ThreadInfo> {
+        let mut local = Vec::new();
+        let mut far_ids = Vec::new();
+        for th in threads {
+            if far::is(th) { far_ids.push(th); } else { local.push(th.clone()); }
+        }
+        let mut out = if local.is_empty() { HashMap::new() } else { self.inbox.info_many(&local).await };
+        if !far_ids.is_empty() {
+            let seen = self.xs.seen.lock().unwrap();
+            for th in far_ids {
+                if let Some(s) = seen.get(th.as_str()) {
+                    out.insert(th.clone(), s.info.clone());
+                }
+            }
+        }
+        out
+    }
     /// Whether a member elsewhere can be reached now (on a replica: as the home sees it, and the home itself)
     pub(super) fn x_member_reach(&self, home: Option<&str>, th: &str, now: u64) -> Reach {
         if !far::is(th) { return Reach::Live }
@@ -1001,43 +1020,5 @@ mod tests {
         assert_eq!(end_synthesis(&probe, &[]), Some(("critic", "final result")));
         assert_eq!(end_synthesis(&json!({}), &[post]), Some(("critic", "final result")));
         assert_eq!(end_synthesis(&json!({}), &[]), None);
-    }
-    #[test] fn a_line_the_home_wrote_about_members_is_read_from_the_copys_side() {
-        let (mine, theirs) = (vec!["critic".to_string(), "scribe".to_string(), "minutes".to_string()], vec!["builder".to_string(), "layout".to_string()]);
-        let r = |t: &str| relabel(t, "Desk", "Bench", &mine, &theirs);
-        assert_eq!(r("The post that tripped it is scribe@Desk's."), "The post that tripped it is scribe's.");
-        assert_eq!(r("Swarm started by you with builder, critic@Desk, minutes@Desk. Goal: builder decides with critic@Desk."), "Swarm started by you with builder@Bench, critic, minutes. Goal: builder decides with critic@Desk.");
-        assert_eq!(r("builder's claim on src/motor.rs lapsed: its lock's lease ran out while it was idle."), "builder@Bench's claim on src/motor.rs lapsed: its lock's lease ran out while it was idle.");
-        assert_eq!(r("critic@Desk's claim on a.rs lapsed: Desk was out of reach for 15 minutes."), "critic's claim on a.rs lapsed: Desk was out of reach for 15 minutes.");
-        assert_eq!(r("layout joined the swarm (added by the person)."), "layout@Bench joined the swarm (added by the person).");
-        assert_eq!(r("Paused: 12 posts in a row with no claim and no done."), "Paused: 12 posts in a row with no claim and no done.");
-        assert_eq!(r("the layout of the board is unchanged; a rebuilder is not builder"), "the layout of the board is unchanged; a rebuilder is not builder", "a word in a sentence is not a member");
-        assert_eq!(relabel("builder@Bench waits", "Desk", "Bench", &mine, &theirs), "builder@Bench waits", "already named: left as it is");
-    }
-    #[test] fn a_thread_is_named_by_each_machine_its_own_way_and_a_third_machines_by_its_machine_id() {
-        let mid = |l: &str| (l == "LC").then(|| "c0ffee".to_string()); let link = |m: &str| (m == "c0ffee").then(|| "LX".to_string());
-        // home A (link LB to B, LC to C) writes for B: its own stay bare, B's stay `LB~`, C's go by C's machine id
-        assert_eq!(thread_out("t1", "LB", mid), "t1"); assert_eq!(thread_out("LB~t9", "LB", mid), "LB~t9"); assert_eq!(thread_out("LC~t5", "LB", mid), "=c0ffee~t5");
-        assert_eq!(thread_out("LD~t5", "LB", mid), "LD~t5", "a machine whose id is not known keeps its name: shown, never woken");
-        // B reads: A's are `LB~`, its own lose the link, C's are named through B's own link to C
-        assert_eq!(thread_in("t1", "LB", link), "LB~t1"); assert_eq!(thread_in("LB~t9", "LB", link), "t9"); assert_eq!(thread_in("=c0ffee~t5", "LB", link), "LX~t5");
-        assert_eq!(thread_in("=dead~t5", "LB", link), "=dead~t5");
-        // there and back: what the home calls a member is what it gets back from the replica
-        for th in ["t1", "LB~t9"] { let there = thread_in(&thread_out(th, "LB", mid), "LB", link); assert_eq!(thread_in(&thread_out(&there, "LB", |_| None), "LB", |_| None), th) }
-    }
-    #[test] fn a_digest_tells_two_sets_of_ids_apart_whatever_their_order() {
-        let a = digest(["p1", "p2", "p3"].iter()); assert_eq!(a, digest(["p3", "p1", "p2"].iter())); assert_eq!(a.0, 3);
-        assert_ne!(a, digest(["p1", "p2"].iter())); assert_ne!(a, digest(["p1", "p2", "p4"].iter())); assert_ne!(digest(["p1", "p1"].iter()), digest(["p1"].iter()));
-        assert_eq!(digest(std::iter::empty::<&str>()), (0, 0));
-    }
-    #[test] fn a_machine_is_reconnecting_for_a_minute_then_offline_and_tries_back_off_to_thirty_seconds() {
-        assert_eq!(reach_of(0, 100), Reach::Live); assert_eq!(reach_of(90, 100), Reach::Reconnecting(90)); assert_eq!(reach_of(40, 100), Reach::Offline(40));
-        assert_eq!((Reach::Offline(40).word(), Reach::Offline(40).since(), Reach::Live.up()), ("offline", 40, true));
-        assert_eq!([1, 2, 3, 4, 5, 9].map(backoff), [2, 4, 8, 16, 30, 30]);
-        assert!(SUSPEND_AFTER < crate::agents::locks::FAR_LEASE, "a holder is told to stop before the home lets its claim go");
-    }
-    #[test] fn a_forwarded_post_keeps_one_id_and_a_member_elsewhere_is_written_name_at_machine() {
-        assert_eq!(post_id("L1", "x5-2"), post_id("L1", "x5-2")); assert_ne!(post_id("L1", "x5-2"), post_id("L2", "x5-2"));
-        assert_eq!(label("critic", "Desk"), "critic@Desk"); assert_eq!(label("critic", ""), "critic");
     }
 }

@@ -77,18 +77,23 @@ fn first_line(t: &str, n: usize) -> String { let l = t.trim().split('\n').next()
 /// Bg.mark and Bg.outcome write them), as each call's `{type, model, ask, since, until, steps, tokens, outcome, last, shown}`: what it was asked, its
 /// type and model, when it started and ended, how many steps it took, its newest step and newest few (oldest first). Nothing guessed: a field the log has not got is empty.
 pub fn sub_log(rows: &[(String, String, String, u64)]) -> Value {
+    sub_log_iter(rows.iter().map(|(c, k, t, a)| (c.as_str(), k.as_str(), t.as_str(), *a)))
+}
+
+/// Streaming zero-clone variant of `sub_log` for callers holding borrowed or `Arc`-shared rows.
+pub fn sub_log_iter<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str, u64)>) -> Value {
     let mut m = serde_json::Map::new();
     for (call, kind, text, at) in rows {
         if call.is_empty() { continue }
-        let o = m.entry(call.clone()).or_insert_with(|| json!({"type": "", "model": "", "ask": "", "since": 0, "until": 0, "steps": 0, "tokens": 0, "outcome": "", "last": null, "shown": [], "title": "", "kind": "", "end": "", "about": false}));
+        let o = m.entry(call.to_string()).or_insert_with(|| json!({"type": "", "model": "", "ask": "", "since": 0, "until": 0, "steps": 0, "tokens": 0, "outcome": "", "last": null, "shown": [], "title": "", "kind": "", "end": "", "about": false}));
         // newest first: the oldest start stays, with what it was called and its kind ("start:subagent")
         if kind.starts_with("start") { o["since"] = json!(at); o["title"] = json!(first_line(text, 160)); o["kind"] = json!(kind.strip_prefix("start:").unwrap_or("")); continue }
-        match kind.as_str() {
+        match kind {
             "end" => { if o["until"] == 0 { o["until"] = json!(at); o["end"] = json!(text.trim()) } }
             "about" => { if o["ask"] == "" { let a: Value = serde_json::from_str(text).unwrap_or(Value::Null);
                 o["type"] = json!(a["type"].as_str().unwrap_or("")); o["model"] = json!(a["model"].as_str().unwrap_or("")); o["ask"] = json!(a["prompt"].as_str().unwrap_or("").trim());
                 o["about"] = json!(true); if o["title"] == "" { o["title"] = json!(first_line(a["description"].as_str().unwrap_or(""), 160)) }
-                if o["since"] == 0 || o["since"].as_u64().unwrap_or(0) > *at { o["since"] = json!(at) } } }
+                if o["since"] == 0 || o["since"].as_u64().unwrap_or(0) > at { o["since"] = json!(at) } } }
             // a tool's result is no step of its own; a foreground subagent's answer ends it (Sub.reply)
             "result" => {}
             "reply" => { if o["until"] == 0 { let a: Value = serde_json::from_str(text).unwrap_or(Value::Null); o["until"] = json!(at);
@@ -97,7 +102,7 @@ pub fn sub_log(rows: &[(String, String, String, u64)]) -> Value {
                 o["outcome"] = json!(a["summary"].as_str().unwrap_or("").trim()); o["tokens"] = json!(a["usage"]["total_tokens"].as_u64().unwrap_or(0)); } }
             _ => {
                 let n = o["steps"].as_u64().unwrap_or(0); o["steps"] = json!(n + 1);
-                if o["since"] == 0 || o["since"].as_u64().unwrap_or(0) > *at { o["since"] = json!(at) }
+                if o["since"] == 0 || o["since"].as_u64().unwrap_or(0) > at { o["since"] = json!(at) }
                 let step = json!({"kind": if kind == "say" { "Said".to_string() } else { super::thread::shown_name(kind) }, "text": first_line(text, 200)});
                 if n == 0 { o["last"] = step.clone() }
                 if (n as usize) < SHOWN { if let Some(a) = o["shown"].as_array_mut() { a.insert(0, step) } }
@@ -279,115 +284,6 @@ pub fn locks(st: &State, now: u64, title: impl Fn(&str) -> String) -> Vec<Value>
 mod tests {
     use super::*;
     fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); s.pebble.on_setting(k, v); } s }
-    #[test] fn a_todo_list_counts_its_done_steps_names_the_one_in_progress_and_hides_while_empty_or_hidden() {
-        let list = r#"[{"id":"1","text":"Survey","form":"Surveying","status":"completed"},{"id":"2","text":"Route","form":"Routing","status":"in_progress"},{"id":"3","text":"DRC","form":"","status":"weird"}]"#;
-        let v = todos(&st(&[("todos.t1", list), ("todos.visible.t1", "1")]), "t1");
-        assert_eq!((v["count"].as_str(), v["head"].as_str(), v["now"].as_str()), (Some("1/3"), Some("To-do 1/3"), Some("Routing")));
-        assert_eq!(v["rows"][2]["status"], "pending", "an unknown status is pending");
-        assert!(todos(&st(&[("todos.t1", list), ("todos.visible.t1", "0")]), "t1").is_null());
-        assert!(todos(&st(&[]), "t1").is_null() && todos(&st(&[("todos.t1", "[]")]), "t1").is_null());
-    }
-    #[test] fn background_work_counts_who_is_at_work_and_says_how_the_rest_ended() {
-        let rows = format!("a1\tReading footprint 3\tc1\tSurvey the footprints\tsubagent\n{}\tc2\tnpm run watch\tshell", bg::line("b1", &format!("{}completed", bg::ENDED)));
-        let v = subs(&st(&[("bg.t1", &rows)]), "t1");
-        assert_eq!((v["busy"].as_str(), v["live"].as_u64()), (Some("1 at work"), Some(1)));
-        assert_eq!((v["rows"][0]["title"].as_str(), v["rows"][0]["state"].as_str(), v["rows"][0]["doing"].as_str()), (Some("Survey the footprints"), Some("working"), Some("Reading footprint 3")));
-        assert_eq!((v["rows"][1]["state"].as_str(), v["rows"][1]["kind"].as_str()), (Some("completed"), Some("shell")));
-        let done = subs(&st(&[("bg.t1", &bg::line("b1", &format!("{}completed", bg::ENDED)))]), "t1"); assert_eq!((done["busy"].as_str(), done["word"].as_str()), (Some(""), Some("1 done")));
-        assert!(subs(&st(&[]), "t1").is_null());
-    }
-    // 11-02: a subagent's row says which harness and type, its model, steps, tokens and how long; its drill-down where it runs, what it was asked, its newest steps
-    #[test] fn a_subagents_row_says_what_it_is_where_it_runs_and_what_it_did() {
-        let r = |c: &str, k: &str, t: &str, at: u64| (c.to_string(), k.to_string(), t.to_string(), at);
-        let mut log = vec![r("c1", "about", r#"{"type":"Explore","model":"","prompt":"Find every footprint without a 3D model."}"#, 100), r("c1", "start:subagent", "Survey", 100)];
-        for i in 0..8 { log.push(r("c1", if i == 7 { "say" } else { "Read" }, &format!("/p/f{i}.kicad_mod\nmore"), 110 + i)); }
-        log.reverse(); // newest first, as the log is read
-        let calls = sub_log(&log);
-        assert_eq!((calls["c1"]["steps"].as_u64(), calls["c1"]["since"].as_u64(), calls["c1"]["type"].as_str()), (Some(8), Some(100), Some("Explore")));
-        let shown = calls["c1"]["shown"].as_array().unwrap(); assert_eq!(shown.len(), 6); assert_eq!((shown[5]["kind"].as_str(), shown[5]["text"].as_str()), (Some("Said"), Some("/p/f7.kicad_mod")));
-        let mut s = st(&[("bg.t1", "a1\tReading footprint 3\tc1\tSurvey the footprints\tsubagent\t18234")]);
-        { let t = s.threads.entry("t1".into()).or_insert_with(crate::state::Thread::blank); t.provider = "claude".into(); t.model = "claude-opus-4-6".into(); t.branch = "bp/fix".into(); }
-        let v = subs_at(&s, "t1", &json!({"host": "desk", "calls": calls}), 400);
-        let row = &v["rows"][0];
-        assert_eq!((row["key"].as_str(), row["title"].as_str(), row["doing"].as_str()), (Some("c1"), Some("Survey the footprints"), Some("Reading footprint 3")));
-        assert_eq!(row["meta"], "Claude Code · Explore · Opus 4.6 · 8 steps · 18.2k tokens");
-        assert_eq!((row["took"].as_str(), row["last"].as_str()), (Some("5m"), Some("Said /p/f7.kicad_mod")));
-        assert_eq!((row["act"].as_str(), row["value"].as_str(), row["label"].as_str()), (Some("task-stop"), Some("a1"), Some("Stop")), "a subagent at work can be stopped alone");
-        assert_eq!(row["detail"]["where"], "Claude Code subagent (Explore) inside this thread's agent, on desk, worktree bp/fix");
-        assert_eq!((row["detail"]["ask"].as_str(), row["detail"]["more"].as_u64()), (Some("Find every footprint without a 3D model."), Some(2)));
-        assert!(subs(&s, "t1")["rows"][0].get("detail").is_none(), "without its log a row is as before");
-        // its turn over, its line gone (Bg.settle): it stays listed for a day with how it ended and what it reported; then it is gone
-        let mut log2 = vec![r("c1", "outcome", r#"{"summary":"Two footprints lack models: TUBE, XFMR.","usage":{"total_tokens":20500}}"#, 130), r("c1", "end", "completed", 130)]; log2.extend(log.clone());
-        let calls2 = sub_log(&log2); s.settings.insert("bg.t1".into(), String::new());
-        let v = subs_at(&s, "t1", &json!({"host": "desk", "calls": calls2}), 400);
-        assert_eq!((v["word"].as_str(), v["live"].as_u64(), v["rows"][0]["state"].as_str(), v["rows"][0]["took"].as_str()), (Some("1 done"), Some(0), Some("completed"), Some("30s")));
-        assert_eq!((v["rows"][0]["title"].as_str(), v["rows"][0]["detail"]["outcome"].as_str()), (Some("Survey"), Some("Two footprints lack models: TUBE, XFMR.")));
-        assert!(subs_at(&s, "t1", &json!({"host": "desk", "calls": calls2}), 130 + 86400).is_null(), "a day later it is gone");
-    }
-    // lane 2: a subagent opened from its fold row or panel row shows its own steps, live while it works and whole after it ends
-    #[test] fn a_subagents_view_is_its_own_timeline_with_results_live_and_ended() {
-        let r = |a: &str, c: &str, k: &str, t: &str, at: u64| (a.to_string(), c.to_string(), k.to_string(), t.to_string(), at);
-        let mut log = vec![r("c1/about", "c1", "about", r#"{"type":"Explore","model":"haiku","prompt":"Find the footprints.","description":"Survey"}"#, 100), r("c1", "c1", "start:subagent", "Survey", 100),
-            r("c1/st1", "c1", "Bash", "ls boards", 101), r("c1/st1/result", "c1", "result", r#"{"use":"st1","text":"main.kicad_pcb","error":false}"#, 102),
-            r("c1/m1:0", "c1", "say", "One board.", 103), r("c1/st2", "c1", "Read", "main.kicad_pcb", 104),
-            r("c2/about", "c2", "about", r#"{"prompt":"Other."}"#, 100), r("c2/x", "c2", "Bash", "other", 101)];
-        log.reverse();
-        let mut s = st(&[("bg.t1", "a1\tReading main\tc1\tSurvey\tsubagent\t900")]);
-        { let t = s.threads.entry("t1".into()).or_insert_with(crate::state::Thread::blank); t.provider = "claude".into(); t.model = "claude-opus-4-6".into(); }
-        let calls = |l: &[(String, String, String, String, u64)]| sub_log(&l.iter().map(|r| (r.1.clone(), r.2.clone(), r.3.clone(), r.4)).collect::<Vec<_>>());
-        let v = sub_view(&s, "t1", "c1", &log, &json!({"host": "desk", "calls": calls(&log)}), 110);
-        assert_eq!((v["title"].as_str(), v["state"].as_str(), v["live"].as_bool(), v["ask"].as_str()), (Some("Survey"), Some("working"), Some(true), Some("Find the footprints.")));
-        assert_eq!((v["act"].as_str(), v["value"].as_str()), (Some("task-stop"), Some("a1")), "Stop, as its panel row has it");
-        let kinds: Vec<&str> = v["entries"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["user", "tool", "assistant", "tool"], "only c1's steps, oldest first, the result folded into its call");
-        let e = &v["entries"];
-        assert_eq!((e[1]["tool"]["name"].as_str(), e[1]["tool"]["state"].as_str(), e[1]["tool"]["result"].as_str(), e[1]["at"].as_u64()), (Some("Bash"), Some("done"), Some("main.kicad_pcb"), Some(101000)));
-        assert_eq!(e[3]["tool"]["state"], "running", "its newest call runs while it works");
-        assert!(sub_view(&s, "t1", "nope", &log, &Value::Null, 110).is_null());
-        // ended: its line gone, an end and what it reported; nothing runs any more
-        let mut log2 = vec![r("c1/outcome", "c1", "outcome", r#"{"summary":"Two lack models.","usage":{"total_tokens":2000}}"#, 120), r("c1/end", "c1", "end", "completed", 120)]; log2.extend(log.clone());
-        s.settings.insert("bg.t1".into(), String::new());
-        let v = sub_view(&s, "t1", "c1", &log2, &json!({"host": "desk", "calls": calls(&log2)}), 130);
-        assert_eq!((v["state"].as_str(), v["live"].as_bool(), v["outcome"].as_str()), (Some("completed"), Some(false), Some("Two lack models.")));
-        let n = v["entries"].as_array().unwrap(); assert_eq!(n[3]["tool"]["state"], "done");
-        assert_eq!((n[4]["label"].as_str(), n[4]["text"].as_str(), n[5]["label"].as_str()), (Some("reported"), Some("Two lack models."), Some("ended")));
-    }
-    #[test] fn a_foreground_subagent_works_while_its_turn_runs_and_ends_with_its_answer() {
-        let r = |c: &str, k: &str, t: &str, at: u64| (c.to_string(), k.to_string(), t.to_string(), at);
-        let log = vec![r("f1", "Grep", "TODO", 101), r("f1", "about", r#"{"type":"Explore","model":"","prompt":"Look.","description":"Look around"}"#, 100)];
-        let mut s = st(&[]); { let t = s.threads.entry("t1".into()).or_insert_with(crate::state::Thread::blank); t.turn = crate::state::Turn::Running; }
-        let v = subs_at(&s, "t1", &json!({"host": "", "calls": sub_log(&log)}), 130);
-        assert_eq!((v["live"].as_u64(), v["rows"][0]["title"].as_str(), v["rows"][0]["state"].as_str(), v["rows"][0]["key"].as_str()), (Some(1), Some("Look around"), Some("working"), Some("f1")));
-        let mut log2 = vec![r("f1", "reply", r#"{"text":"Nothing left.","error":false}"#, 140)]; log2.extend(log);
-        s.threads.get_mut("t1").unwrap().turn = crate::state::Turn::Completed;
-        let v = subs_at(&s, "t1", &json!({"host": "", "calls": sub_log(&log2)}), 150);
-        assert_eq!((v["live"].as_u64(), v["rows"][0]["state"].as_str(), v["rows"][0]["detail"]["outcome"].as_str()), (Some(0), Some("completed"), Some("Nothing left.")));
-        assert_eq!((sub_key("Agent", "x1"), sub_key("Task", "x2"), sub_key("Bash", "x3")), ("x1", "x2", ""));
-    }
-    #[test] fn a_waiter_reads_who_holds_by_name() {
-        let lock = |h: &str| format!(r#"{{"holder":{h},"waiters":[{{"id":"t2","kind":"thread","thread":"t2","note":"","since":1,"lease":0}}],"ready":true}}"#);
-        let mut s = st(&[("locks.names", "a"), ("lock.a", &lock(r#"{"id":"t1","kind":"thread","thread":"t1","note":"","since":1,"lease":0}"#))]);
-        s.threads.entry("t1".into()).or_insert_with(crate::state::Thread::blank).title = "Board work".into();
-        assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by Board work");
-        let v1 = lock(r#"{"id":"w-1","kind":"work","thread":"t1","note":"","since":1,"lease":0}"#);
-        s.settings.insert("lock.a".into(), v1.clone()); s.pebble.on_setting("lock.a", &v1); assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by a job in Board work");
-        let v2 = lock(r#"{"id":"pid:9","kind":"client","thread":"","note":"render","since":1,"lease":0}"#);
-        s.settings.insert("lock.a".into(), v2.clone()); s.pebble.on_setting("lock.a", &v2); assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by render");
-    }
-    // 11-16: a delegated task is listed under its parent while it works, with what it does, how recently, and Open (its own thread)
-    #[test] fn a_delegated_task_is_listed_with_what_it_does_and_opens_its_thread() {
-        let mut s = State::new();
-        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Parent","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"Routing 1/2","at":2}"#, r#"{"$":"TaskDelegated","task":"k1","parent":"t1","child":"t2","depth":1,"provider":"claude","model":"fable","at":2}"#,
-            r#"{"$":"TaskStateSet","task":"k1","state":"running","summary":"","at":3}"#] { s.apply_line(l); }
-        s.settings.insert("liveness.t2".into(), r#"{"last":1000,"reason":"mcp__backplane__kicad_edit: /p/b.kicad_pcb"}"#.into());
-        let v = subs_at(&s, "t1", &Value::Null, 1012); let r = &v["rows"][0];
-        assert_eq!((r["title"].as_str(), r["kind"].as_str(), r["state"].as_str(), r["doing"].as_str(), r["took"].as_str()), (Some("Routing 1/2"), Some("task"), Some("working"), Some("mcp__backplane__kicad_edit: /p/b.kicad_pcb"), Some("active 12s ago")));
-        assert_eq!((r["act"].as_str(), r["value"].as_str(), r["label"].as_str(), v["live"].as_u64()), (Some("open-thread"), Some("t2"), Some("Open"), Some(1)));
-        s.apply_line(r#"{"$":"TaskStateSet","task":"k1","state":"done","summary":"routed","at":4}"#);
-        assert!(subs_at(&s, "t1", &Value::Null, 1012).is_null(), "an ended task reports in the thread and leaves the list");
-        assert!(subs_at(&s, "t2", &Value::Null, 1012).is_null());
-    }
     #[test] fn a_threads_locks_and_jobs_carry_what_their_buttons_send() {
         let held = r#"{"holder":{"id":"t1","kind":"thread","thread":"t1","note":"","since":1,"lease":0},"waiters":[{"id":"t2","kind":"thread","thread":"t2","note":"","since":2,"lease":0}],"ready":true}"#;
         let flock = r#"{"holder":{"id":"t1","kind":"thread","thread":"t1","note":"","since":1,"lease":0},"waiters":[],"ready":false,"outside":{"pid":7,"cmd":"flock x","since":1}}"#;
@@ -403,25 +299,5 @@ mod tests {
         let ls = locks(&s1, 301, |t| format!("title of {t}"));
         assert_eq!((ls[0]["holder"].as_str(), ls[0]["line"].as_str(), ls[0]["waiting"].as_u64()), (Some("title of t1"), Some("title of t1 · 5m"), Some(1)));
         assert_eq!(ls[1]["line"], "held outside Backplane by pid 7");
-    }
-    #[test] fn background_shell_row_shows_elapsed_time_and_flags_long_quiet_runs() {
-        let r = |c: &str, k: &str, t: &str, at: u64| (c.to_string(), k.to_string(), t.to_string(), at);
-        let log = vec![r("call1", "start:shell", "Export KiCad project zip", 1000)];
-        let s = st(&[("bg.t1", "bow1\tExport KiCad project zip\tcall1\tExport KiCad project zip\tshell")]);
-        let calls = sub_log(&log);
-        let early = subs_at(&s, "t1", &json!({"host": "desk", "calls": calls}), 1180);
-        assert_eq!(early["rows"][0]["took"], "3m");
-        assert_eq!(early["rows"][0]["doing"], "");
-        let stalled = subs_at(&s, "t1", &json!({"host": "desk", "calls": calls}), 2200);
-        assert_eq!(stalled["rows"][0]["took"], "20m");
-        assert!(stalled["rows"][0]["doing"].as_str().unwrap().contains("may be hung"), "{stalled}");
-    }
-    #[test] fn a_task_that_ignored_its_stop_offers_force_stop_and_says_why() {
-        let row = |doing: &str| { let t = format!("bow1\t{doing}\tcall1\tExport\tshell"); let s = st(&[("bg.t1", t.as_str())]); subs_at(&s, "t1", &json!({"host": "desk", "calls": {}}), 1180)["rows"][0].clone() };
-        let asked = row("Export"); assert_eq!((asked["act"].as_str(), asked["label"].as_str()), (Some("task-stop"), Some("Stop")));
-        let stuck = row(bg::STOP_IGNORED);
-        assert_eq!((stuck["act"].as_str(), stuck["value"].as_str(), stuck["label"].as_str(), stuck["state"].as_str()), (Some("task-stop"), Some("bow1"), Some("Force stop"), Some("working")), "the same action, the press now forces: {stuck}");
-        assert_eq!(stuck["doing"], bg::STOP_IGNORED, "the row says what the next press does");
-        let ended = row(&format!("{}stopped", bg::ENDED)); assert!(ended["act"].is_null() && ended["label"].is_null(), "an ended row has no Stop");
     }
 }

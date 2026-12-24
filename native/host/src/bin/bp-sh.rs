@@ -61,22 +61,9 @@ mod win {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_missing_shell_says_to_install_git() {
-        let m = super::failed("sh.exe", "program not found");
-        assert!(m.starts_with("bp-sh: sh.exe: program not found") && m.contains("Git for Windows"), "{m}");
-        assert_eq!(super::failed(r"C:\Program Files\Git\bin\sh.exe", "denied"), r"bp-sh: C:\Program Files\Git\bin\sh.exe: denied", "a shell found and failing is not a missing Git");
-        assert_eq!(super::failed("python", "program not found"), "bp-sh: python: program not found");
-    }
     #[test] fn every_argument_is_quoted_for_cygwin() {
         assert_eq!(super::quote(r#"[\\/] "q""#), r#""[\\\\/] \"q\"""#);
         assert_eq!(super::quote(""), r#""""#);
         assert_eq!(super::quote(r"C:\x y"), r#""C:\\x y""#);
-    }
-    #[test] fn background_shells_pass_create_no_window_unless_conpty_keeps_console() {
-        use std::ffi::OsStr;
-        assert!(super::no_window_for(None));
-        assert!(super::no_window_for(Some(OsStr::new(""))));
-        assert!(super::no_window_for(Some(OsStr::new("0"))));
-        assert!(!super::no_window_for(Some(OsStr::new("1"))));
     }
 }

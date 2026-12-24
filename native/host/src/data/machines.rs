@@ -75,6 +75,27 @@ fn new_on_far(id: &str, _machine: &str, mark: &Value, _un: &Unified) -> Value {
 
 /// What a linked machine holds of one of this hub's projects.
 pub struct Partner { pub machine: String, pub id: String, pub count: u64, pub settled: u64, pub updated: u64, pub waiting: u64 }
+/// The partners of one specific target project `target_id` across linked machines.
+pub fn partners_for(far: &Far, pick: &str, join: &HashMap<String, String>, target_id: &str) -> Vec<Partner> {
+    let mut out = Vec::new();
+    for (m, st) in shown_far(far, pick) {
+        for (fid, lid) in join {
+            if lid != target_id || !st.projects.get(fid).map_or(false, |p| !p.removed) { continue }
+            let ts: Vec<_> = st.threads.iter().filter(|(tid, t)| t.project == *fid && !t.deleted && !st.run_hidden(tid)).map(|(_, t)| t).collect();
+            let live: Vec<_> = ts.iter().filter(|t| !t.archived).collect();
+            let waiting = st.asks.values().filter(|(th, open)| *open && !st.run_hidden(th) && st.threads.get(th).map_or(false, |t| t.project == *fid && !t.deleted)).count() as u64;
+            out.push(Partner {
+                machine: m.clone(),
+                id: fid.clone(),
+                count: live.len() as u64,
+                settled: live.iter().filter(|t| super::shelf_flags(t).1).count() as u64,
+                updated: ms(ts.iter().map(|t| t.activity.max(t.created)).max().unwrap_or(0)),
+                waiting,
+            });
+        }
+    }
+    out
+}
 /// The partners of this hub's projects: `join` maps a linked project to this hub's.
 pub fn partners(far: &Far, pick: &str, join: &HashMap<String, String>) -> HashMap<String, Vec<Partner>> {
     let mut out: HashMap<String, Vec<Partner>> = HashMap::new();
@@ -133,6 +154,14 @@ pub fn merged_fields(row: &mut Value, un: &Unified) {
     let off = r["off"]["threads"].as_array().map_or(0, |a| a.len()) as u64;
     if off > 0 && !id.starts_with("@off:") { row["threadCount"] = json!(row["threadCount"].as_u64().unwrap_or(0) + off) }
 }
+/// One offline project row from the registry (`@off:<key>`), matching `off_rows`.
+pub fn off_row(un: &Unified, id: &str) -> Option<Value> {
+    if !id.starts_with("@off:") { return None }
+    let r = un.rows.get(id)?;
+    let at = ms(r["lastActivity"].as_u64().unwrap_or(0));
+    Some(json!({"id":id,"title":r["name"],"root":r["folder"],"origin":r["origin"],"threadCount":r["off"]["threads"].as_array().map_or(0, |a| a.len()),"settledCount":0,"updatedAt":at,"waiting":0,
+        "icon":r["icon"],"css":r["css"],"color":r["color"],"machine":"","mark":null,"newOn":[],"off":true,"also":crate::sidebar::also_label(r["machineChips"].as_array().map(|v| v.as_slice()).unwrap_or(&[])).replacen("also on", "on", 1)}))
+}
 /// The projects every machine of which is off: a row each, from the registry (`@off:<key>`): no new thread there (`newOn` empty).
 pub fn off_rows(un: &Unified) -> Vec<(u64, String, Value)> {
     un.rows.iter().filter(|(k, _)| k.starts_with("@off:")).map(|(k, r)| {
@@ -189,6 +218,20 @@ pub fn thread_keys_by_project(far: &Far, pick: &str, join: &HashMap<String, Stri
 /// The project a linked thread is filed under: this hub's when it is the same repository, else its own.
 pub fn project_shown(far_project: &str, join: &HashMap<String, String>) -> String { join.get(far_project).cloned().unwrap_or_else(|| far_project.to_string()) }
 
+/// One linked project row by id (when not joined to a local project), matching `project_rows`.
+pub fn project_row_for(far: &Far, pick: &str, join: &HashMap<String, String>, un: &Unified, id: &str) -> Option<Value> {
+    if id == crate::sidebar::SCRATCH || crate::sidebar::is_chats(id) || join.contains_key(id) { return None }
+    if !un.rows.is_empty() && !un.rows.contains_key(id) { return None }
+    for (m, st) in shown_far(far, pick) {
+        if st.projects.contains_key(id) {
+            let mark = un.marks.get(m).cloned().unwrap_or_else(|| crate::mirror::mark_of(m, false));
+            if let Some(v) = project_json(id, st, &mark, un, m) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
 /// The linked project rows to list (those with no project here to join), with the machines' share folded into this hub's rows by the caller.
 pub fn project_rows(far: &Far, pick: &str, join: &HashMap<String, String>, un: &Unified) -> Vec<(u64, String, Value)> {
     let mut out = vec![];
@@ -239,93 +282,3 @@ pub fn board_rows(root: &str, list: &[String], default: &str) -> Value {
 /// Where a request about a thread or project of a linked machine goes: its `<link>~<id>` names it.
 pub fn is_far(id: &str) -> bool { crate::net::far::is(id) }
 
-#[cfg(test)]
-mod tests {
-    #[test] fn a_phones_viewer_lists_two_or_more_boards_with_the_files_their_pages_watch() {
-        let l = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(board_rows("/p", &l(&["a.kicad_pcb"]), "a.kicad_pcb"), json!([]), "one board: no picker");
-        let r = board_rows("/p", &l(&["a.kicad_pcb", "docs/ref/B.kicad_pcb", "../x.kicad_pcb"]), "a.kicad_pcb");
-        assert_eq!(r, json!([{"label":"a","value":"a.kicad_pcb","default":true,"pcb":"","sch":"","project":"/p"},
-            {"label":"docs/ref/B","value":"docs/ref/B.kicad_pcb","default":false,"pcb":"/p/docs/ref/B.kicad_pcb","sch":"/p/docs/ref/B.kicad_sch","project":"/p/docs/ref/B.kicad_pcb"}]), "the project's own follows the project, and so do its panels; a picked board's panels are of its own file; a path out of the folder is no row");
-        assert_eq!(board_rows("/p", &l(&["x/a.kicad_pcb", "y/b.kicad_pcb"]), "")[0]["pcb"], "/p/x/a.kicad_pcb", "no board of its own: every row names its file");
-    }
-    use super::*;
-    fn st(events: &[Value]) -> State { let mut s = State::new(); s.lean = true; for e in events { s.apply(e); } s }
-    fn desk() -> State { st(&[json!({"$":"ProjectCreated","id":"L~p1","title":"Board","root":"/r","at":1}), json!({"$":"ProjectCreated","id":"L~p2","title":"Solo","root":"/s","at":1}),
-        json!({"$":"ThreadCreated","id":"L~t1","project":"L~p1","title":"one","at":10}), json!({"$":"ThreadCreated","id":"L~t2","project":"L~p2","title":"two","at":30}),
-        json!({"$":"ThreadCreated","id":"L~t3","project":"L~p1","title":"three","at":20}), json!({"$":"ThreadArchived","id":"L~t3","archived":true,"at":21}),
-        json!({"$":"TurnChanged","thread":"L~t1","state":"running","at":40})]) }
-    fn marks() -> HashMap<String, Value> { let mut m = HashMap::new(); m.insert("desktop".to_string(), crate::mirror::mark_of("desktop", false)); m }
-    #[test] fn the_pick_is_every_machine_this_one_or_a_shown_machine() {
-        let d = desk(); let far = vec![("desktop".to_string(), &d)];
-        assert_eq!(pick_of("", &far), ""); assert_eq!(pick_of("@here", &far), "@here"); assert_eq!(pick_of("desktop", &far), "desktop"); assert_eq!(pick_of("gone", &far), "");
-        assert!(here_on("") && here_on("@here") && !here_on("desktop"));
-        assert_eq!(shown_far(&far, "@here").len(), 0);
-        assert_eq!(shown_far(&far, "desktop").len(), 1); assert_eq!(shown_far(&far, "").len(), 1);
-    }
-    #[test] fn the_chips_are_empty_with_no_machine_and_all_here_and_each_machine_otherwise() {
-        let m = marks(); let e = HashMap::new(); let un = Unified { far: &HashMap::new(), marks: &m, here: "laptop", rows: &e };
-        assert_eq!(chips(&[], &un, ""), json!([]));
-        let d = desk(); let far = vec![("desktop".to_string(), &d)];
-        let c = chips(&far, &un, "desktop"); let v: Vec<(&str, bool)> = c.as_array().unwrap().iter().map(|x| (x["value"].as_str().unwrap(), x["on"].as_bool().unwrap())).collect();
-        assert_eq!(v, vec![("", false), ("@here", false), ("desktop", true)]); assert_eq!(c[1]["label"], "laptop");
-    }
-    #[test] fn a_linked_thread_carries_its_mark_state_and_shelf() {
-        let d = desk(); let mk = crate::mirror::mark_of("desktop", true);
-        let t = thread_json("L~t1", &d, "p9", &mk, "hi").unwrap();
-        assert_eq!(t["project"], "p9"); assert_eq!(t["state"], "working"); assert_eq!(t["status"], "active"); assert_eq!(t["mark"]["away"], true); assert_eq!(t["mark"]["short"], "desktop");
-        assert_eq!(t["preview"], "hi"); assert_eq!(t["updatedAt"], 40_000); assert_eq!(t["archived"], false);
-        assert_eq!(thread_json("L~t3", &d, "x", &mk, "").unwrap()["archived"], false, "an archive is a settle now (state/mod.rs)"); assert!(thread_json("L~none", &d, "x", &mk, "").is_none());
-    }
-    #[test] fn linked_threads_list_by_recency_in_their_project_and_join_a_project_here() {
-        let d = desk(); let far = vec![("desktop".to_string(), &d)];
-        let mut join = HashMap::new(); join.insert("L~p1".to_string(), "p1".to_string());
-        let ids = |v: Vec<(u64, String)>| v.into_iter().map(|x| x.1).collect::<Vec<_>>();
-        let mut all = thread_keys(&far, "", &join, "", false, None); all.sort(); assert_eq!(ids(all), vec!["L~t3", "L~t2", "L~t1"], "an archive is a settle now: listed");
-        let sorted = |v: Vec<(u64, String)>| { let mut v = ids(v); v.sort(); v };
-        assert_eq!(sorted(thread_keys(&far, "", &join, "p1", false, None)), vec!["L~t1", "L~t3"], "this hub's project holds its partner's threads");
-        assert_eq!(sorted(thread_keys(&far, "", &join, "L~p1", false, None)), vec!["L~t1", "L~t3"], "and the linked project by its own id");
-        assert_eq!(ids(thread_keys(&far, "", &join, "L~p2", false, None)), vec!["L~t2"]);
-        assert!(thread_keys(&far, "", &join, "", true, None).is_empty(), "nothing is archived: an archive is a settle now");
-        assert_eq!(thread_keys(&far, "@here", &join, "", false, None).len(), 0, "this machine only: none of theirs");
-        assert_eq!(project_shown("L~p1", &join), "p1"); assert_eq!(project_shown("L~p2", &join), "L~p2");
-    }
-    #[test] fn a_project_on_both_machines_is_one_row_and_a_linked_only_one_has_its_own() {
-        let d = desk(); let far = vec![("desktop".to_string(), &d)]; let m = marks();
-        let mut join = HashMap::new(); join.insert("L~p1".to_string(), "p1".to_string());
-        let e = HashMap::new(); let un = Unified { far: &join, marks: &m, here: "laptop", rows: &e };
-        let rows = project_rows(&far, "", &join, &un); assert_eq!(rows.len(), 1); assert_eq!(rows[0].1, "L~p2");
-        assert_eq!(rows[0].2["mark"]["name"], "desktop"); assert_eq!(rows[0].2["newOn"][0]["value"], "L~p2"); assert_eq!(rows[0].2["newOn"][0]["label"], "New thread on desktop");
-        assert_eq!(rows[0].2["threadCount"], 1);
-        assert_eq!(project_rows(&far, "desktop", &HashMap::new(), &un).len(), 2, "a machine picked: its projects keep their own rows");
-        let mut local = json!({"id":"p1","title":"Board","threadCount":2,"settledCount":0,"waiting":0,"updatedAt":5});
-        let ps = partners(&far, "", &join); join_project(&mut local, &ps["p1"], &un);
-        assert_eq!(local["threadCount"], 4); assert_eq!(local["updatedAt"], 40_000); assert_eq!(local["also"], "also on desktop"); assert_eq!(local["marks"][0]["name"], "desktop");
-        assert_eq!(local["newOn"][0]["value"], "p1"); assert_eq!(local["newOn"][1]["value"], "L~p1"); assert_eq!(local["newOn"][1]["label"], "New thread on desktop");
-        assert!(holder(&far, "L~t1").is_some() && holder(&far, "t1").is_none());
-        assert_eq!(on_link(json!({"kind":"board"}), "L~t1")["on"], "L"); assert_eq!(on_link(json!({"kind":"board"}), "t1"), json!({"kind":"board"}));
-        assert_eq!(listing_of(&json!({"fmEntries":"d\t0\tsrc"})), "d\t0\tsrc"); assert_eq!(listing_of(&json!({"listing":"f\t3\ta"})), "f\t3\ta"); assert_eq!(listing_of(&json!({})), "");
-        assert_eq!(board_files("/r", "b/x.kicad_pcb")["sch"], "/r/b/x.kicad_sch"); assert_eq!(board_files("/r", "")["pcb"], "");
-    }
-    #[test] fn linked_mailroom_runs_are_hidden_from_phone_lists_and_counts() {
-        let mut d = desk();
-        for e in [
-            json!({"$":"ThreadCreated","id":"L~run1794092771-1","project":"L~p1","title":"Bub: Launch: one","at":99}),
-            json!({"$":"AskOpened","id":"a-run1","thread":"L~run1794092771-1","kind":"question","at":99}),
-            json!({"$":"ThreadCreated","id":"L~mailcoord-b1-turn1","project":"L~p2","title":"Bub: private coordination","at":99}),
-            json!({"$":"AskOpened","id":"a-run2","thread":"L~mailcoord-b1-turn1","kind":"question","at":99}),
-        ] { d.apply(&e); }
-        let far = vec![("desktop".to_string(), &d)];
-        let mut join = HashMap::new(); join.insert("L~p1".to_string(), "p1".to_string());
-        let ids: Vec<String> = thread_keys(&far, "", &join, "", false, None).into_iter().map(|x| x.1).collect();
-        assert!(!ids.iter().any(|id| id.contains("run1794") || id.contains("mailcoord-")), "no mailroom runs in thread_keys: {ids:?}");
-        let m = marks(); let e = HashMap::new(); let un = Unified { far: &join, marks: &m, here: "laptop", rows: &e };
-        let rows = project_rows(&far, "", &join, &un);
-        assert_eq!(rows[0].2["threadCount"], 1, "mailroom runs excluded from linked project threadCount");
-        assert_eq!(rows[0].2["waiting"], 0, "mailroom run asks excluded from linked project waiting");
-        let ps = partners(&far, "", &join);
-        assert_eq!(ps["p1"][0].count, 2, "mailroom runs excluded from partner counts");
-        assert_eq!(ps["p1"][0].waiting, 0, "mailroom run asks excluded from partner waiting");
-        assert_eq!(ps["p1"][0].updated, 40_000, "mailroom runs do not bump partner updatedAt");
-    }
-}

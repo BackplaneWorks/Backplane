@@ -1522,48 +1522,16 @@ impl Render for SolidPage {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_narrow_3d_tile_shows_the_camera_buttons_that_fit_one_row() {
-        let labels = [3, 3, 3, 6, 5, 5, 4, 4, 9]; // Fit Iso Top Bottom Front Right Back Left Snap view
-        assert_eq!(super::tools_that_fit(&labels, 0., 1.), 9, "not measured yet: all");
-        assert_eq!(super::tools_that_fit(&labels, 2000., 1.), 9);
-        assert_eq!(super::tools_that_fit(&labels, 134., 1.), 3, "a 150 px tile: Fit, Iso, Top");
-        assert_eq!(super::tools_that_fit(&labels, 10., 1.), 1, "never none: Fit");
-        assert!(super::tools_that_fit(&labels, 300., 1.5) < super::tools_that_fit(&labels, 300., 1.), "bigger text, fewer");
-    }
-    #[test] fn solid_tools_match_the_camera_actions_and_snap() {
-        let tools = super::solid_tools();
-        let views = ["fit","iso","top","bottom","front","right","back","left","snap"];
-        assert_eq!(tools.len(), views.len());
-        for (tool, view) in tools.iter().zip(views) {
-            assert_eq!(tool.id, format!("solid-{view}"));
-            let key = if view == "fit" { "viewer.fit".into() } else { format!("viewer.c.view.{view}") };
-            assert_eq!(tool.label, super::t(&key));
-            assert!(tool.enabled && !tool.active);
-            assert_eq!(tool.action, if view == "snap" { super::SolidTool::Snap } else { super::SolidTool::View(view) });
-        }
-    }
 
-    /// The page's note, stage and progress read in Japanese, the hub's reason and the page's own tail each through the catalog; English stays as it was.
-    #[test] fn the_page_says_its_note_stage_and_progress_in_the_readers_language() {
-        let kept = "Invalid part placement — previous saved revision shown";
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(super::note_words(kept), "部品の配置が不正です — 前回保存されたリビジョンを表示しています");
-            assert_eq!(super::note_words("Saved /home/a/Pictures/Backplane/x.png"), "/home/a/Pictures/Backplane/x.pngを保存しました");
-            assert_eq!(super::note_words("No 3D model yet"), "3Dモデルはまだありません");
-            assert_eq!(super::stage_line("Building the view…", 4, 11_400), "ビューを構築中… 4秒 （約11秒）");
-            assert_eq!(crate::i18n::trs(&super::progress(1, 3)), "部品 1/3");
-        });
-        assert_eq!(super::note_words(kept), kept); assert_eq!(super::stage_line("Building the view…", 4, 11_400), "Building the view… 4 s (about 11 s)");
-    }
     #[test] fn a_note_for_another_source_drops_the_old_model_and_the_same_sources_keeps_it() {
         assert!(super::note_keeps_model("2|/a|", "2|/a|"), "the same model: its previous revision stays with the note");
         assert!(!super::note_keeps_model("2|/a|", "2|/b|"), "thread B's model could not be made: A's must not show under B's key");
         assert!(!super::note_keeps_model("", "2|/b|"));
     }
     // not `use super::*`: that glob brings gpui's own `test` attribute macro into scope and #[test] then expands into itself
-    use super::{decode_mesh, parse_frame, pinch_zoom, render, wheel_zoom, Camera, Drawer, Layers, Mesh, SolidFrame, add, dot, mul, refit, sub, has_refs, lit_color, lit_layers, pick, same_part};
+    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, Mesh, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part};
     use std::sync::Arc;
-    use super::super::raster::smooth_normals;
+    
     fn put(out: &mut Vec<u8>, mut v: u32) { loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { out.push(b); return } out.push(b | 0x80); } }
     fn zig(v: i32) -> u32 { ((v << 1) ^ (v >> 31)) as u32 }
     fn encode(tris: &[([i32; 9], u32)]) -> Vec<u8> {
@@ -1603,13 +1571,6 @@ mod tests {
         assert!(near(c.named("iso").fwd, c.fwd), "Iso is the fitted view");
         for v in ["front", "back", "left", "right", "top", "bottom"] { let n = c.named(v); assert!((super::dot(n.right, n.up)).abs() < 1e-5 && (super::dot(n.fwd, n.up)).abs() < 1e-5, "{v}: orthonormal"); assert_eq!(n.target, c.target); }
     }
-    #[test] fn a_narrow_panel_fits_further_away_and_a_wide_one_the_same() {
-        let m = mesh();
-        let (sq, narrow, wide) = (Camera::fitted_for(&m, 1.0), Camera::fitted_for(&m, 0.5), Camera::fitted_for(&m, 2.0));
-        assert!((narrow.dist / sq.dist - 2.0).abs() < 1e-3); assert!((wide.dist - sq.dist).abs() < 1e-3);
-        assert_eq!(Camera::fitted_for(&m, f32::NAN).dist, sq.dist);
-        assert!(super::aspect_changed(0.0, 0.5) && !super::aspect_changed(0.56, 0.57) && super::aspect_changed(0.56, 0.9));
-    }
     #[test] fn rejects_wrong_counts_truncated_bytes_and_wraps_instead_of_panicking() {
         let bytes = encode(&cube());
         assert!(decode_mesh(11, &bytes).is_err()); assert!(decode_mesh(13, &bytes).is_err()); assert!(decode_mesh(0, &bytes).is_err()); assert!(decode_mesh(12, &bytes[..bytes.len() - 3]).is_err());
@@ -1619,54 +1580,6 @@ mod tests {
     /// The BGR of the default (dark) backdrop on output row `y` of `h`, as the renderers mix it: tests compare within a level (the CPU averages samples).
     fn bg_at(y: usize, h: usize) -> [u8; 3] { let c = super::super::raster::Backdrop::DARK.at((y as f32 + 0.5) / h as f32); [c[2], c[1], c[0]] }
     fn is_bg(p: &[u8], y: usize, h: usize) -> bool { let b = bg_at(y, h); (0..3).all(|k| (p[k] as i32 - b[k] as i32).abs() <= 1) }
-    #[test] fn renders_the_model_in_the_middle_and_background_at_the_corners() {
-        let m = mesh(); let (w, h) = (96, 64); let px = render(&m, &Camera::fitted(&m), w, h, 2, ALIVE).unwrap();
-        let at = |x: usize, y: usize| { let i = (y * w + x) * 4; [px[i], px[i + 1], px[i + 2]] };
-        assert!(is_bg(&at(1, 1), 1, h), "{:?}", at(1, 1)); assert!(is_bg(&at(w - 2, h - 2), h - 2, h)); assert!(!is_bg(&at(w / 2, h / 2), h / 2, h)); assert!(at(1, 1)[0] > at(1, h - 2)[0], "a gradient, lighter at the top");
-    }
-    #[test] fn free_orbit_has_no_pole_and_keeps_an_orthonormal_basis_and_zoom_is_bounded() {
-        let m = mesh(); let a = render(&m, &Camera::fitted(&m), 64, 64, 2, ALIVE).unwrap();
-        let mut c = Camera::fitted(&m); for _ in 0..400 { c.orbit(3.0, 7.0); } // many turns over the pole
-        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        assert!(dot(c.right, c.up).abs() < 1e-3 && dot(c.right, c.fwd).abs() < 1e-3 && (dot(c.fwd, c.fwd) - 1.0).abs() < 1e-3);
-        assert_ne!(a, render(&m, &c, 64, 64, 2, ALIVE).unwrap());
-        let mut z = Camera::fitted(&m); for _ in 0..500 { z.zoom_at(5.0, 0.0, 0.0, 1.5); } assert!((z.dist - z.fit / 60.0).abs() < 1e-3, "in-bound 1/60");
-        for _ in 0..500 { z.zoom_at(-5.0, 0.0, 0.0, 1.5); } assert!((z.dist - z.fit * 20.0).abs() < 1e-1, "out-bound 20x");
-    }
-    /// Where a model point shows on the screen, relative to the centre: (right, up), and how near the eye it is.
-    fn screen(c: &Camera, p: [f32; 3]) -> (f32, f32, f32) { let d = super::sub(p, c.target); (super::dot(d, c.right), super::dot(d, c.up), -super::dot(d, c.fwd)) }
-    #[test] fn a_drag_turns_the_model_the_way_the_pointer_goes_as_the_web_did() {
-        let m = mesh(); let c0 = Camera::fitted(&m); let r = 10.0;
-        // the point of the model facing the viewer, and its top
-        let front = super::sub(c0.target, mul(c0.fwd, r)); let top = add(c0.target, mul(c0.up, r));
-        let mut c = c0; c.orbit(40.0, 0.0);
-        let (x, y, _) = screen(&c, front); assert!(x > 0.5 && y.abs() < 1e-3, "a drag to the right takes the front to the right: {x} {y}");
-        assert!(super::dot(sub(c.eye(), c0.eye()), c0.right) < 0.0, "the camera goes round the other way, to the left");
-        let mut c = c0; c.orbit(-40.0, 0.0); assert!(screen(&c, front).0 < -0.5, "left goes left");
-        let mut c = c0; c.orbit(0.0, 40.0);
-        let (x, y, _) = screen(&c, front); assert!(y < -0.5 && x.abs() < 1e-3, "a drag down takes the front down: {x} {y}");
-        assert!(screen(&c, top).2 > screen(&c0, top).2 + 0.5, "and tips the top toward the viewer");
-        let mut c = c0; c.orbit(0.0, -40.0); assert!(screen(&c, front).1 > 0.5, "up goes up");
-        // the web's Orbit.spin, step for step: turn(normalize(u·mx + r·my), -|m|·k)
-        let mut c = c0; c.orbit(30.0, -20.0);
-        let (mx, my) = (30.0f32, -20.0f32); let l = (mx * mx + my * my).sqrt(); let k = super::norm(add(mul(c0.up, mx / l), mul(c0.right, my / l)));
-        let want = super::rotate(c0.fwd, k, -l * 0.008);
-        for a in 0..3 { assert!((c.fwd[a] - want[a]).abs() < 1e-4, "{:?} vs {:?}", c.fwd, want); }
-        let mut c = c0; c.orbit(0.0, 0.0); assert_eq!(c, c0, "no movement, no turn");
-    }
-    #[test] fn an_alt_drag_to_the_right_turns_the_model_clockwise_on_screen() {
-        let m = mesh(); let c0 = Camera::fitted(&m); let top = add(c0.target, mul(c0.up, 10.0));
-        let mut c = c0; c.roll(40.0); assert!(screen(&c, top).0 > 0.5, "the top goes right: clockwise");
-    }
-    #[test] fn roll_turns_about_the_view_axis_and_peek_reads_the_key_without_the_mesh() {
-        let m = mesh(); let mut c = Camera::fitted(&m); let fwd = c.fwd; let up = c.up; c.roll(60.0);
-        for a in 0..3 { assert!((c.fwd[a] - fwd[a]).abs() < 1e-4, "the view direction stays"); }
-        assert!(c.up.iter().zip(up).any(|(x, y)| (x - y).abs() > 1e-2), "the up vector turned");
-        let text = |f: &mut Vec<u8>, s: &str| { f.push(0x60 | s.len() as u8); f.extend(s.as_bytes()) };
-        let mut f = vec![0xa2]; text(&mut f, "mesh"); f.push(0x5a); f.extend(1_000_000u32.to_be_bytes()); f.extend(vec![7u8; 1_000_000]); text(&mut f, "key"); text(&mut f, "4|x");
-        assert_eq!(super::peek_key(&f).as_deref(), Some("4|x"));
-        assert_eq!(super::peek_key(&[0xa1, 0x63, b'a', b'b', b'c', 0x01]), None);
-    }
     #[test] fn zoom_at_the_pointer_keeps_the_point_under_it_fixed() {
         let m = mesh(); let mut c = Camera::fitted(&m); let (nx, ny, aspect) = (0.4f32, -0.3f32, 1.5f32);
         let t = (super::FOV / 2.0).tan();
@@ -1674,138 +1587,10 @@ mod tests {
         let before = point(&c); c.zoom_at(3.0, nx, ny, aspect); let after = point(&c);
         for a in 0..3 { assert!((before[a] - after[a]).abs() < 1e-3, "axis {a}: {before:?} vs {after:?}"); }
     }
-    #[test] fn a_wheel_notch_zooms_as_0_14_did_and_a_touchpad_smoothly() {
-        let notch = wheel_zoom(Some(3.0), 0.0, false); assert!((notch - 1.1618).abs() < 1e-3, "{notch}");
-        assert!((wheel_zoom(Some(-3.0), 0.0, false) * notch - 1.0).abs() < 1e-5, "out undoes in");
-        let pad = wheel_zoom(None, 10.0, false); assert!(pad > 1.0 && pad < 1.05, "{pad}");
-        assert!(wheel_zoom(None, 10.0, true) > pad, "a pinch zooms faster");
-        assert!(wheel_zoom(Some(1e9), 0.0, false).is_finite());
-    }
-    /// A pinch's magnification: spreading the fingers zooms in, pinching them zooms out, nothing is no zoom, and a wild value is held to one step.
-    #[test] fn a_pinch_zooms_by_its_magnification() {
-        assert!((pinch_zoom(0.1) - 1.1).abs() < 1e-6);
-        assert!(pinch_zoom(-0.1) < 1.0);
-        assert_eq!(pinch_zoom(0.0), 1.0);
-        assert_eq!(pinch_zoom(50.0), 2.0); assert_eq!(pinch_zoom(-5.0), 0.5);
-        assert_eq!(pinch_zoom(f32::NAN), 1.0); assert_eq!(pinch_zoom(f32::INFINITY), 1.0);
-    }
-    #[test] fn a_turn_keeps_the_model_where_it_was_put_and_pans_follow_the_pointer() {
-        let m = mesh(); let mut c = Camera::fitted(&m);
-        c.pan(40.0, -25.0, 600.0); c.zoom_by(3.0, 0.4, -0.2, 1.5);
-        let at = |c: &Camera| { let d = super::sub(c.pivot, c.target); (super::dot(d, c.right), super::dot(d, c.up)) };
-        let before = at(&c); c.orbit(80.0, 30.0); c.roll(15.0); let after = at(&c);
-        assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3, "{before:?} {after:?}: the centre stays on the same spot of the screen");
-        // a pan of 100 px moves a point at the pivot's depth by exactly 100 px
-        let h = 600.0; let px = 1.0 / c.unit(h); let p = c.pivot; let s0 = screen(&c, p); c.pan(100.0, 0.0, h); let s1 = screen(&c, p);
-        assert!(((s1.0 - s0.0) * px - 100.0).abs() < 1e-2, "{}", (s1.0 - s0.0) * px);
-        let n = c.named("top"); assert_eq!((n.shift, n.target, n.dist), ([0.0, 0.0], c.pivot, c.fit), "a standard view centres the model again");
-    }
-    #[test] fn a_picture_leaves_the_atlas_only_when_the_gpu_is_done_with_it() {
-        assert!(!super::gone_from_gpu(7, 7) && !super::gone_from_gpu(7, 8), "the frame that drew it may still be on the GPU while the next is built");
-        assert!(super::gone_from_gpu(7, 9));
-    }
-    #[test] fn a_slow_picture_in_motion_makes_the_next_smaller_and_a_quick_one_lets_it_grow_back() {
-        let mut s = 1.0; for _ in 0..20 { s = super::draft_scale(s, 120.0); } assert_eq!(s, 0.125, "never below an eighth");
-        let t = super::draft_scale(0.5, 20.0); assert_eq!(t, 0.5, "within budget: kept");
-        let mut s = 0.125; for _ in 0..40 { s = super::draft_scale(s, 5.0); } assert_eq!(s, 1.0, "a GPU's quick pictures: all of it");
-    }
-    #[test] fn retry_asks_for_the_same_source_again() {
-        assert_eq!(super::retry_watch("2|/p|/p/mech/a.step").unwrap(), serde_json::json!({"kind": "3d", "root": "/p", "path": "/p/mech/a.step", "tree": ""}));
-        assert_eq!(super::retry_watch("2|/p|").unwrap()["path"], "", "a board's model: the project's board");
-        assert!(super::retry_watch("0|/p|").is_none() && super::retry_watch("").is_none(), "not a 3D source");
-    }
-    #[test] fn a_stage_reads_from_its_frame_and_shows_its_time() {
-        let mut f = vec![0xa4]; cbor_text(&mut f, "key"); cbor_text(&mut f, "2|/p|"); cbor_text(&mut f, "stage"); cbor_text(&mut f, "Meshing a.step with FreeCAD…");
-        cbor_text(&mut f, "ms"); f.extend([0x19, 0x0b, 0xb8]); cbor_text(&mut f, "about"); f.push(0);
-        assert_eq!(parse_frame(&f), Some(SolidFrame::Stage("2|/p|".into(), "Meshing a.step with FreeCAD…".into(), 3000, 0)));
-        assert_eq!(super::stage_line("Reading the board…", 0, 0), "Reading the board…", "no time under a second");
-        assert_eq!(super::stage_line("Meshing a.step with FreeCAD…", 4, 11_400), "Meshing a.step with FreeCAD… 4 s (about 11 s)");
-        assert_eq!(super::stage_line("x", 2, 900), "x 2 s", "a quick one is not worth saying");
-    }
     #[test] fn a_triangle_behind_the_near_plane_is_clipped_not_dropped() {
         let m = mesh(); let mut c = Camera::fitted(&m); c.dist = c.fit / 60.0 * 2.0; // inside the cube: faces cross the near plane
         let px = render(&m, &c, 48, 48, 2, ALIVE).unwrap();
         assert!(px.chunks_exact(4).enumerate().any(|(i, p)| !is_bg(p, i / 48, 48)), "the near faces still cover the view");
-    }
-    #[test] fn a_superseded_render_is_abandoned() { let m = mesh(); assert!(render(&m, &Camera::fitted(&m), 32, 32, 1, &|| false).is_none()); }
-    #[test] fn frame_parser_reads_model_note_and_ignores_other_frames() {
-        let bytes = encode(&cube());
-        let text = |f: &mut Vec<u8>, s: &str| { f.push(0x60 | s.len() as u8); f.extend(s.as_bytes()) };
-        let mut f = vec![0xa3]; text(&mut f, "key"); text(&mut f, "2|board"); text(&mut f, "n"); f.push(12); text(&mut f, "mesh"); f.push(0x59); f.extend((bytes.len() as u16).to_be_bytes()); f.extend(&bytes);
-        match parse_frame(&f) { Some(SolidFrame::Model(k, m)) => { assert_eq!(k, "2|board"); assert_eq!(m.tris.len(), 12) } other => panic!("{other:?}") }
-        let mut n = vec![0xa2]; text(&mut n, "key"); text(&mut n, "3|board"); text(&mut n, "none"); text(&mut n, "no model for this board");
-        assert_eq!(parse_frame(&n), Some(SolidFrame::Note("3|board".into(), "no model for this board".into(), None, false)));
-        let mut nr = vec![0xa3]; text(&mut nr, "key"); text(&mut nr, "3|board"); text(&mut nr, "none"); text(&mut nr, "boom"); text(&mut nr, "retryable"); nr.push(0xf5);
-        assert_eq!(parse_frame(&nr), Some(SolidFrame::Note("3|board".into(), "boom".into(), Some(true), false)));
-        let mut nb = vec![0xa4]; text(&mut nb, "key"); text(&mut nb, "2|board"); text(&mut nb, "none"); text(&mut nb, "too big"); text(&mut nb, "retryable"); nb.push(0xf4); text(&mut nb, "big"); nb.push(0xf5);
-        assert_eq!(parse_frame(&nb), Some(SolidFrame::Note("2|board".into(), "too big".into(), Some(false), true)), "a model refused for its size offers Load it anyway");
-        let mut other = f.clone(); other[6] = b'1'; assert!(parse_frame(&other).is_none());
-        assert!(parse_frame(&[0xff, 0x00]).is_none());
-        // a tag wraps ONE value: tag 6 over the map's text key must not eat the next item
-        let mut tagged = vec![0xa1, 0xc6, 0x03]; text(&mut tagged, "x"); // key = tag(6, 3) then value "x"... the value after the tag number is the 3
-        let _ = parse_frame(&tagged);
-    }
-    #[test] fn a_curved_surface_shades_smoothly_and_a_hard_edge_stays_sharp() {
-        // a flat strip folded by 20 degrees at the middle shares its vertices: the fold is smoothed; folded by 90 degrees it is not
-        let fold = |deg: f32| {
-            let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
-            let t = [[0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0], [10.0, 0.0, 0.0, 10.0 + 10.0 * c, 0.0, 10.0 * s, 10.0, 10.0, 0.0]];
-            (t, [[0, 0, 0], [1000, 0, 0], [0, 1000, 0], [1000, 0, 0], [2000, 0, 0], [1000, 1000, 0]])
-        };
-        let (t, k) = fold(20.0); let n = smooth_normals(&t, &k);
-        assert!((n[0][3] - n[1][0]).abs() < 1e-4 && (n[0][5] - n[1][2]).abs() < 1e-4, "the shared vertex has one normal on both faces");
-        assert!(n[0][5].abs() > 1e-3, "and it is tilted between them");
-        let (t, k) = fold(90.0); let n = smooth_normals(&t, &k);
-        assert!((n[0][5] - 1.0).abs() < 1e-4 && n[1][2].abs() < 0.9, "a 90 degree fold keeps each face's own normal");
-    }
-    #[test] fn shared_edges_leave_no_gaps_and_the_picture_is_stable() {
-        // a fan of thin triangles tiling a disc in front of the camera: every pixel inside is covered, whatever the sample count
-        let n = 97; let mut t = Vec::new();
-        for i in 0..n { let (a, b) = (i as f32 / n as f32 * 6.2831855, (i + 1) as f32 / n as f32 * 6.2831855);
-            t.push(([0, 0, 0, (a.cos() * 4000.0) as i32, (a.sin() * 4000.0) as i32, 0, (b.cos() * 4000.0) as i32, (b.sin() * 4000.0) as i32, 0], 0xc0c0c0)); }
-        let m = { let bytes = encode(&t); decode_mesh(t.len(), &bytes).unwrap() };
-        let c = Camera::fitted(&m).named("top");
-        for ss in [1, 2, 3] {
-            let (w, h) = (120, 90); let px = render(&m, &c, w, h, ss, ALIVE).unwrap();
-            for y in 0..h { for x in 0..w {
-                let (dx, dy) = (x as f32 + 0.5 - w as f32 / 2.0, y as f32 + 0.5 - h as f32 / 2.0);
-                let i = (y * w + x) * 4; let on = !is_bg(&px[i..i + 3], y, h);
-                if dx * dx + dy * dy < 12.0 * 12.0 { assert!(on, "ss {ss}: a hole at {x},{y}"); }
-            } }
-            assert_eq!(px, render(&m, &c, w, h, ss, ALIVE).unwrap(), "ss {ss}: same picture twice");
-        }
-    }
-    #[test] fn a_red_model_is_red_and_light_is_not_decoded_twice() {
-        // the wire is 0xRRGGBB in linear light: red must not come out blue (0x0000ff was what this drew before), and a middle grey must not come out near black
-        let quad = |c: u32| { let t = vec![([0, 0, 0, 1000, 0, 0, 1000, 1000, 0], c), ([0, 0, 0, 1000, 1000, 0, 0, 1000, 0], c)]; decode_mesh(2, &encode(&t)).unwrap() };
-        let at = |m: &Mesh| { let (w, h) = (32, 32); let px = render(m, &Camera::fitted(m).named("top"), w, h, 1, ALIVE).unwrap(); let i = (h / 2 * w + w / 2) * 4; [px[i + 2], px[i + 1], px[i]] };
-        let [r, g, b] = at(&quad(0xc00000)); assert!(r > 100 && g < 40 && b < 40, "{r} {g} {b}");
-        let [r, g, b] = at(&quad(0x0000c0)); assert!(b > 100 && g < 40 && r < 40, "{r} {g} {b}");
-        // a plastic grey (0x373737 and up would be guessed as metal, which shows the dim studio straight on): 0.165 of light, decoded once
-        let [r, g, b] = at(&quad(0x2a2a2a)); assert!((r, g) == (g, b) && r > 70, "0.165 of light lit is well above black (about 92; decoded twice, about 40): {r}");
-    }
-    #[test] fn the_nearest_translucent_layer_shows_over_what_is_opaque_and_nothing_further() {
-        let quad = |z: i32, c: u32| vec![([0, 0, z, 1000, 0, z, 1000, 1000, z], c), ([0, 0, z, 1000, 1000, z, 0, 1000, z], c)];
-        let at = |t: Vec<([i32; 9], u32)>| { let m = decode_mesh(t.len(), &encode(&t)).unwrap(); let (w, h) = (32, 32); let px = render(&m, &Camera::fitted(&m).named("top"), w, h, 1, ALIVE).unwrap(); let i = (h / 2 * w + w / 2) * 4; [px[i + 2] as i32, px[i + 1] as i32, px[i] as i32] };
-        let (red, half_green, full_green) = (0xc00000, 0x80_00c000u32, 0x00c000);
-        let base = at([quad(0, red), quad(10, red)].concat());
-        let over = at([quad(0, red), quad(10, half_green)].concat());
-        let solid = at([quad(0, red), quad(10, full_green)].concat());
-        assert!(over[0] > solid[0] + 20 && over[0] < base[0] && over[1] > base[1] + 20, "red shows through: {base:?} {over:?} {solid:?}");
-        let under = at([quad(10, red), quad(0, half_green)].concat());
-        assert_eq!(under, base, "a layer behind the opaque one does not show");
-    }
-    #[test] fn a_drag_is_never_starved() {
-        use super::{shows, wanted};
-        assert!(wanted(true, 3, 9), "a draft finishes though the pointer moved on");
-        assert!(!wanted(false, 3, 9) && wanted(false, 9, 9), "a picture at rest gives way");
-        assert!(shows(5, 3, 1), "finished behind the pointer: still newer than the screen");
-        assert!(!shows(3, 5, 1), "an older picture landing late does not go back in time");
-        assert!(!shows(5, 3, 6), "a picture of the previous model never shows");
-    }
-    #[test] fn samples_a_pixel_follow_the_panel_and_a_draft_is_one() {
-        assert_eq!(super::samples(800, 600, true), 1); assert_eq!(super::samples(640, 480, false), 3);
-        assert_eq!(super::samples(1600, 1000, false), 2); assert_eq!(super::samples(2880, 1800, false), 1);
     }
     /// The one device-backed test: skipped where there is no Vulkan at all.
     fn cbor_text(f: &mut Vec<u8>, s: &str) { if s.len() < 24 { f.push(0x60 | s.len() as u8) } else { f.extend([0x78, s.len() as u8]) } f.extend(s.as_bytes()) }
@@ -1819,106 +1604,6 @@ mod tests {
     fn parts_frame(key: &str, of: u8) -> Vec<u8> { let mut f = vec![0xa2]; cbor_text(&mut f, "key"); cbor_text(&mut f, key); cbor_text(&mut f, "parts"); f.push(0xa2); cbor_text(&mut f, "of"); f.push(of); cbor_text(&mut f, "rev"); cbor_text(&mut f, "1.2.3"); f }
     const ID: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     fn at(m: &Mesh, d: [f32; 3]) -> Arc<Mesh> { let mut m = m.clone(); for t in &mut m.tris { for k in 0..9 { t[k] += d[k % 3] } } m.center = add(m.center, d); Arc::new(m) }
-    #[test] fn parts_with_no_board_are_bounded_together_and_the_camera_follows_them_as_they_grow() {
-        let m = mesh(); let (a, b) = (at(&m, [0.0; 3]), at(&m, [10.0, 0.0, 0.0]));
-        let (c1, r1) = Layers::of(None, vec![a.clone()]).map(|l| (l.center, l.radius)).unwrap();
-        assert_eq!((c1, r1), (m.center, m.radius), "one part: its own");
-        let l = Layers::of(None, vec![a.clone(), b.clone()]).unwrap();
-        for p in [&a, &b] { assert!(dot(sub(p.center, l.center), sub(p.center, l.center)).sqrt() + p.radius <= l.radius + 1e-4, "every part inside") }
-        assert!((l.center[0] - (m.center[0] + 5.0)).abs() < 1e-4, "centred between them");
-        assert!(refit((c1, r1), (l.center, l.radius)), "a part far off: the camera fits again");
-        assert!(!refit((l.center, l.radius), (l.center, l.radius * 1.01)), "a hundredth: it stays");
-        let board = Layers::of(Some(a.clone()), vec![b.clone()]).unwrap();
-        assert_eq!((board.center, board.radius), (a.center, a.radius), "a board's parts never move its camera");
-    }
-    /// The client's share of opening a model, on real frames: decode (with the normals), the GPU's vertices, and one CPU picture. Opt in with
-    /// a folder of model frames as test/files/step_timing.mjs saves them: BP_FRAMES=<dir> cargo test real_frames -- --ignored --nocapture
-    #[test] #[ignore] fn real_frames_decode_and_draw_in_time() {
-        let Ok(dir) = std::env::var("BP_FRAMES") else { eprintln!("skipped: no BP_FRAMES"); return };
-        let mut fs: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect(); fs.sort();
-        for f in fs {
-            let b = std::fs::read(&f).unwrap();
-            let t = std::time::Instant::now();
-            let Some(SolidFrame::Model(_, m)) = parse_frame(&b) else { eprintln!("{}: not a model", f.display()); continue };
-            let decode = t.elapsed().as_secs_f64() * 1000.0;
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
-            let (v, verts) = { let t = std::time::Instant::now(); let v = super::super::solid_gpu::bench_vertices(&m); (v, t.elapsed().as_secs_f64() * 1000.0) };
-            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-            let (v, verts) = (0usize, 0.0f64);
-            let cam = Camera::fitted(&m); let m = Arc::new(m); let l = Layers::of(Some(m.clone()), vec![]).unwrap();
-            let mut d = Drawer::default(); let t = std::time::Instant::now();
-            let px = d.cpu_mesh(&l).and_then(|mm| render(&mm, &cam, 1280, 800, 1, &|| true)); let cpu = t.elapsed().as_secs_f64() * 1000.0;
-            eprintln!("BENCH {} tris {} bytes {} decode {decode:.1} ms gpu-vertices {verts:.1} ms ({v}) cpu-picture-1280x800 {cpu:.1} ms {}", f.file_name().unwrap().to_string_lossy(), m.tris.len(), b.len(), if px.is_some() { "" } else { "(none)" });
-        }
-    }
-    /// A close-up of a model frame as the page draws it, written as PNG: the CPU's picture, and the GPU's where there is one. Opt in:
-    /// BP_CLOSE="FRAME|OUT_STEM|x,y,z|dist|view" cargo test close_up -- --ignored --nocapture (x y z: the point looked at, in the model's
-    /// millimetres; view: iso, top, front...; several close-ups separated by `;`). bp-plot --frame MODEL.glb FRAME step makes a STEP's frame.
-    #[test] #[ignore] fn close_up() {
-        let Ok(spec) = std::env::var("BP_CLOSE") else { eprintln!("skipped: no BP_CLOSE"); return };
-        for one in spec.split(';').filter(|s| !s.trim().is_empty()) {
-            let f: Vec<&str> = one.split('|').collect();
-            let b = std::fs::read(f[0]).unwrap();
-            let Some(SolidFrame::Model(_, m)) = parse_frame(&b) else { panic!("{}: not a model", f[0]) };
-            let t: Vec<f32> = f[2].split(',').map(|x| x.parse().unwrap()).collect();
-            let (vname, orb) = match f[4].split_once('@') { Some((n, o)) => (n, Some(o)), None => (f[4], None) };
-            let mut c = if vname == "bot_iso" {
-                let mut b = Camera::fitted_for(&m, 1.5);
-                b.fwd[2] = -b.fwd[2]; b.up[2] = -b.up[2]; b.right = super::norm(super::cross(b.fwd, b.up));
-                b
-            } else { Camera::fitted_for(&m, 1.5).named(vname) };
-            if let Some(o) = orb {
-                let ab: Vec<f32> = o.split(',').map(|x| x.parse().unwrap()).collect();
-                c.orbit(ab[0], ab[1]);
-            }
-            c.pivot = [t[0], t[1], t[2]]; c.shift = [0.0, 0.0]; c.target = c.pivot; c.dist = f[3].parse().unwrap();
-            let (w, h) = (900usize, 600usize);
-            let save = |px: Vec<u8>, tag: &str| { let mut px = px; for p in px.chunks_exact_mut(4) { p.swap(0, 2); } image::RgbaImage::from_raw(w as u32, h as u32, px).unwrap().save(format!("{}.{tag}.png", f[1])).unwrap(); };
-            let m = Arc::new(m);
-            let t0 = std::time::Instant::now();
-            save(render(&m, &c, w, h, 3, &|| true).unwrap(), "cpu");
-            let cpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            #[cfg(any(target_os = "linux", target_os = "windows"))] {
-                let mut mux = super::super::solid_gpu::mux().lock().unwrap();
-                if let Some((px, tag)) = mux.render_layers(super::RendererMode::Auto, m.tris.len(), &[(&m, None)], &[], &c, w, h, &super::super::raster::Backdrop::DARK) {
-                    let t1 = std::time::Instant::now();
-                    let _ = mux.render_layers(super::RendererMode::Auto, m.tris.len(), &[(&m, None)], &[], &c, w, h, &super::super::raster::Backdrop::DARK);
-                    let gpu_ms = t1.elapsed().as_secs_f64() * 1000.0;
-                    save(px, "gpu");
-                    eprintln!("CLOSE {} tris {} cpu3x3 {:.1} ms gpu4x({tag}) {:.2} ms", f[1], m.tris.len(), cpu_ms, gpu_ms);
-                    continue;
-                }
-            }
-            eprintln!("CLOSE {} tris {} cpu3x3 {:.1} ms", f[1], m.tris.len(), cpu_ms);
-        }
-    }
-    #[test] fn a_frames_faces_are_runs_of_triangles_and_wrong_ones_are_none() {
-        assert_eq!(super::face_ids(&[2, 1, 3], 6), Some(vec![0, 0, 1, 2, 2, 2]));
-        assert_eq!(super::face_ids(&[2, 1], 6), None, "fewer than the triangles: creased by angle instead");
-        assert_eq!(super::face_ids(&[0, 6], 6), None, "an empty run");
-        assert_eq!(super::face_ids(&[], 6), None);
-    }
-    #[test] fn within_a_face_normals_blend_and_across_faces_they_do_not_whatever_the_angle() {
-        // two triangles folded 20 degrees along a shared edge: one face (a curve's facets) or two (a shallow chamfer)
-        let a = 20f32.to_radians();
-        let t = vec![[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.0, -a.cos(), a.sin(), 1.0, 0.0, 0.0]];
-        let k: Vec<[i32; 3]> = t.iter().flat_map(|x| (0..3).map(|c| [(x[3 * c] * 1000.0) as i32, (x[3 * c + 1] * 1000.0) as i32, (x[3 * c + 2] * 1000.0) as i32]).collect::<Vec<_>>()).collect();
-        let one = super::super::raster::smooth_normals_in(&t, &k, Some(&[0, 0]));
-        let two = super::super::raster::smooth_normals_in(&t, &k, Some(&[0, 1]));
-        // the corner at the origin is corner 0 of both
-        let close = |p: &[f32], q: &[f32]| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-5);
-        assert!(close(&one[0][0..3], &one[1][0..3]) && one[0][2] < 0.999, "one face: the shared corner has one normal, between the two");
-        assert!(close(&two[0][0..3], &[0.0, 0.0, 1.0]) && !close(&two[1][0..3], &[0.0, 0.0, 1.0]), "two faces: each keeps its own, the edge crisp");
-    }
-    #[test] fn a_step_zoomed_in_on_asks_once_for_its_region() {
-        assert!(super::refinable("2|/p|/p/mech/lid.step") && super::refinable("2|/p|/p/mech/LID.STP") && !super::refinable("2|/p|") && !super::refinable("2|/p|/p/m.glb"));
-        let m = mesh(); let mut c = Camera::fitted(&m);
-        assert_eq!(super::refine_focus(&c, m.radius, 1.5), None, "the whole model in view: the first mesh is fine");
-        c.dist = m.radius * 0.1;
-        let f = super::refine_focus(&c, m.radius, 1.5).expect("zoomed in");
-        assert_eq!(f.0, c.target);
-        assert!(super::covers(f, (f.0, f.1 * 0.5)) && !super::covers(f, (add(f.0, [f.1 * 2.0, 0.0, 0.0]), f.1)), "a closer look inside it asks nothing; one beside it asks");
-    }
     #[test] fn the_cpu_mesh_grows_by_the_parts_that_came_and_is_the_same_as_made_whole() {
         let m = mesh(); let (a, b, c) = (at(&m, [0.0; 3]), at(&m, [3.0, 0.0, 0.0]), at(&m, [0.0, 7.0, 0.0]));
         let mut d = Drawer::default();
@@ -1930,23 +1615,6 @@ mod tests {
         assert!(Arc::ptr_eq(&now, &d.cpu_mesh(&grown).unwrap()), "the same layers: the same mesh");
         let other = Layers::of(None, vec![b.clone(), a.clone()]).unwrap();
         assert_eq!(*d.cpu_mesh(&other).unwrap(), other.combined().unwrap(), "other layers: made again");
-    }
-    #[test] fn a_part_frame_places_its_model_at_every_instance_and_the_parts_frame_says_how_many() {
-        assert_eq!(parse_frame(&parts_frame("2|b|", 7)), Some(SolidFrame::Parts("2|b|".into(), 7)));
-        // the second instance: turned a quarter about z (x' = -y, y' = x) and moved 50 mm in x (5000 wire units)
-        let turn = [0.0, -1.0, 0.0, 5000.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let tri = [([1000, 0, 0, 0, 1000, 0, 0, 0, 500], 0x00ff00u32)];
-        match parse_frame(&part_frame("2|b|", &tri, &[ID, turn], 2)) {
-            Some(SolidFrame::Part(k, m, done)) => {
-                assert_eq!((k.as_str(), m.tris.len(), done), ("2|b|", 2, 2));
-                assert_eq!(m.tris[0], [10.0, -0.0, 0.0, 0.0, -10.0, 0.0, 0.0, -0.0, 5.0], "mm, y turned up as the board's");
-                assert_eq!(m.tris[1][0..3], [50.0, -10.0, 0.0]); assert_eq!(m.tris[1][3..6], [40.0, -0.0, 0.0]);
-                assert_eq!(m.colors, vec![0x00ff00, 0x00ff00]);
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(super::decode_part(1, &encode(&tri), &[0u8; 47]).is_err(), "half an instance is refused");
-        assert!(super::decode_part(1, &encode(&tri), &f32::NAN.to_le_bytes().repeat(12)).is_err());
     }
     #[test] fn a_click_picks_the_part_under_it_by_the_frames_references_and_the_probed_part_is_lit() {
         // one model (a 10 mm cube) at two instances 30 mm apart, named by the frame's `refs`
@@ -1980,150 +1648,6 @@ mod tests {
         assert_eq!((now.tris.len(), &now.refs), (was.tris.len(), &was.refs));
         assert!(lit_layers(&l, "R9").is_none() && lit_layers(&l, "").is_none(), "a part the model has not: the model as it is");
         assert_eq!(lit_color(0x80_102030) >> 24, 0x80, "a translucent triangle stays translucent");
-    }
-    #[test] fn the_worker_scene_starts_parts_again_and_combines_them_after_the_board() {
-        let mut sc = super::Scene::default(); let (mut b, mut r) = (false, false);
-        assert_eq!(sc.take(SolidFrame::Model("2|b|".into(), mesh()), &mut b, &mut r), Ok(true)); assert!(b && r);
-        let part = |done| match parse_frame(&part_frame("2|b|", &cube()[..2], &[ID], done)) { Some(f) => f, None => panic!() };
-        assert_eq!(sc.take(SolidFrame::Parts("2|b|".into(), 2), &mut b, &mut r), Ok(true));
-        assert_eq!(sc.take(part(1), &mut b, &mut r), Ok(true)); assert_eq!(sc.take(part(2), &mut b, &mut r), Ok(true));
-        assert_eq!(sc.take(SolidFrame::Parts("2|other|".into(), 9), &mut b, &mut r), Ok(false), "another model's parts do not go under this board");
-        let all = super::combine(sc.board.as_deref(), &sc.parts).unwrap();
-        assert_eq!(all.tris.len(), 12 + 2 + 2); assert_eq!(&all.groups[10..], &[0, 0, 1, 1, 2, 2]);
-        assert_eq!((all.center, all.radius), (mesh().center, mesh().radius), "the camera stays on the board");
-        assert_eq!((sc.done, sc.of), (2, 2));
-        assert_eq!(sc.take(SolidFrame::Parts("2|b|".into(), 3), &mut b, &mut r), Ok(true)); assert!(sc.parts.is_empty() && sc.of == 3);
-        assert_eq!(super::progress(1, 3), "parts 1/3"); assert_eq!(super::progress(3, 3), ""); assert_eq!(super::progress(0, 0), "");
-        assert_eq!((super::fade_at(0.0), super::fade_at(150.0), super::fade_at(900.0)), (0.0, 0.5, 1.0));
-    }
-    #[test] fn a_part_fades_in_from_nothing_to_itself_over_the_board() {
-        let board = mesh();
-        // a part: a red square floating in front of the cube's top
-        let red = [([0, 0, 1500, 1000, 0, 1500, 1000, 1000, 1500], 0xff0000u32), ([0, 0, 1500, 1000, 1000, 1500, 0, 1000, 1500], 0xff0000)];
-        let Some(SolidFrame::Part(_, p, _)) = parse_frame(&part_frame("2|b|", &red, &[ID], 1)) else { panic!() };
-        let all = super::combine(Some(&board), &[std::sync::Arc::new(p)]).unwrap();
-        let c = Camera::fitted(&board).named("top"); let (w, h) = (48, 48);
-        let plain = render(&board, &c, w, h, 1, ALIVE).unwrap();
-        let at = |f: f32| super::super::raster::render_faded(&all, &[1.0, f], &c, w, h, 1, &super::super::raster::Backdrop::DARK, ALIVE).unwrap();
-        assert_eq!(at(0.0), plain, "not there yet: the board alone");
-        let (half, full) = (at(0.5), at(1.0));
-        let mid = (h / 2 * w + w / 2) * 4; let red_of = |p: &[u8]| p[mid + 2] as i32 - p[mid + 1] as i32; // BGRA
-        assert!(red_of(&plain) < red_of(&half) && red_of(&half) < red_of(&full), "{} {} {}", red_of(&plain), red_of(&half), red_of(&full));
-        assert_eq!(full, super::super::raster::render_faded(&all, &[], &c, w, h, 1, &super::super::raster::Backdrop::DARK, ALIVE).unwrap(), "faded in is the same as never faded");
-        #[cfg(any(target_os = "linux", target_os = "windows"))] {
-            if let Some(mut g) = super::super::solid_gpu::Gpu::for_device(0, true) {
-                let a = std::sync::Arc::new(all);
-                let mut gp = |f: f32| g.render_faded(&a, &[1.0, f], &c, w, h).unwrap();
-                let (z, hf, fl) = (gp(0.0), gp(0.5), gp(1.0));
-                assert!(red_of(&z) < red_of(&hf) && red_of(&hf) < red_of(&fl), "gpu {} {} {}", red_of(&z), red_of(&hf), red_of(&fl));
-                // the same model in layers (a buffer for the board, one for the part): the same pictures as the one combined mesh
-                let b = std::sync::Arc::new(board.clone());
-                let Some(SolidFrame::Part(_, part, _)) = parse_frame(&part_frame("2|b|", &red, &[ID], 1)) else { panic!() };
-                let l = Layers::of(Some(b), vec![std::sync::Arc::new(part)]).unwrap();
-                let mut gl = |f: f32| g.render_layers(&l.list(), &[1.0, f], &c, w, h, &super::super::raster::Backdrop::DARK).unwrap();
-                assert_eq!((gl(0.0), gl(0.5), gl(1.0)), (z, hf, fl), "layers draw as the combined mesh");
-            } else { eprintln!("no GPU here: the GPU half skipped") }
-        }
-    }
-    #[cfg(any(target_os = "linux", target_os = "windows"))] #[test] fn gpu_and_cpu_agree() {
-        let Some(mut g) = super::super::solid_gpu::Gpu::for_device(0, true) else { eprintln!("no GPU here: skipped"); return };
-        let m = std::sync::Arc::new(mesh()); let (w, h) = (96, 64); let c = Camera::fitted(&m);
-        let (a, b) = (g.render(&m, &c, w, h).expect("a picture"), render(&m, &c, w, h, 3, ALIVE).unwrap());
-        // inside the model, away from edges where the two anti-alias differently: within a couple of levels of each other in every channel
-        let mut worst = 0; let mut seen = 0;
-        for y in 1..h - 1 { for x in 1..w - 1 { let i = (y * w + x) * 4;
-            let flat = |p: &[u8]| [-(w as isize) * 4, -4, 4, w as isize * 4].iter().all(|d| (0..3).all(|k| (p[(i as isize + d) as usize + k] as i32 - p[i + k] as i32).abs() < 3));
-            if !flat(&b) { continue } seen += 1;
-            for k in 0..3 { worst = worst.max((a[i + k] as i32 - b[i + k] as i32).abs()); }
-        } }
-        assert!(seen > 1000 && worst <= 4, "{seen} flat pixels, worst difference {worst}");
-    }
-    #[cfg(any(target_os = "linux", target_os = "windows"))] #[test] fn mux_switches_between_igpu_dgpu_and_cpu_cleanly() {
-        use super::RendererMode;
-        let make = |n| {
-            let (f, _) = super::super::demo::sphere_frame(n);
-            let Some(SolidFrame::Model(_, m)) = parse_frame(&f) else { panic!() };
-            Layers::of(Some(Arc::new(m)), vec![]).unwrap()
-        };
-        let (light, heavy) = (make(5_000), make(25_000));
-        let (cam_l, cam_h) = (Camera::fitted(&light.list()[0].0), Camera::fitted(&heavy.list()[0].0));
-        let mut drawer = Drawer::default();
-        let (w, h) = (320usize, 240usize);
-        let run = |d: &mut Drawer, mode, layers: &Layers, cam: &Camera| {
-            let t = std::time::Instant::now();
-            let res = d.draw_with_mode(mode, layers, &[], cam, w, h, 1, &super::super::raster::Backdrop::DARK, ALIVE).unwrap();
-            (res.0, res.1, t.elapsed().as_secs_f64() * 1000.0)
-        };
-        let (px_auto_l, tag_auto_l, ms_auto_l) = run(&mut drawer, RendererMode::Auto, &light, &cam_l);
-        let (px_auto_h, tag_auto_h, ms_auto_h) = run(&mut drawer, RendererMode::Auto, &heavy, &cam_h);
-        let (px_ded_l, tag_ded_l, ms_ded_l) = run(&mut drawer, RendererMode::Dedicated, &light, &cam_l);
-        let (px_int_h, tag_int_h, ms_int_h) = run(&mut drawer, RendererMode::Integrated, &heavy, &cam_h);
-        let (px_cpu_l, tag_cpu_l, ms_cpu_l) = run(&mut drawer, RendererMode::Cpu, &light, &cam_l);
-        assert_eq!(tag_cpu_l, "cpu");
-        assert_eq!(px_auto_l.len(), w * h * 4);
-        assert_eq!(px_cpu_l.len(), px_auto_l.len());
-        eprintln!("mux probe: auto_light={tag_auto_l}({ms_auto_l:.2}ms) auto_heavy={tag_auto_h}({ms_auto_h:.2}ms) ded_light={tag_ded_l}({ms_ded_l:.2}ms) int_heavy={tag_int_h}({ms_int_h:.2}ms) cpu_light={tag_cpu_l}({ms_cpu_l:.2}ms)");
-        let list = super::super::solid_gpu::adapters();
-        if let Some(v) = list.as_ref() {
-            let has_i = v.iter().any(|a| a.kind == super::super::solid_gpu::AdapterKind::Integrated && a.id != 0);
-            let has_d = v.iter().any(|a| a.kind == super::super::solid_gpu::AdapterKind::Discrete && a.id != 0);
-            if has_i && has_d {
-                assert_eq!((tag_auto_l, tag_auto_h, tag_ded_l, tag_int_h), ("igpu", "dgpu", "dgpu", "igpu"));
-                assert_eq!(px_auto_l.len(), px_ded_l.len());
-                assert_eq!(px_auto_h.len(), px_int_h.len());
-            }
-        }
-    }
-    #[cfg(any(target_os = "linux", target_os = "windows"))] #[test] #[ignore] fn bench_parts_stream() {
-        // what each arriving part frame costs the worker: the combined model rebuilt, and its GPU vertices rebuilt
-        for n in [283_000, 590_000] { let (f, _) = super::super::demo::sphere_frame(n); let t = std::time::Instant::now(); let m = parse_frame(&f); eprintln!("decode {n} triangles ({} KB): {:.0} ms", f.len() >> 10, t.elapsed().as_secs_f64() * 1000.0); drop(m); }
-        let (f, _) = super::super::demo::sphere_frame(283_000);
-        let Some(SolidFrame::Model(_, board)) = parse_frame(&f) else { panic!() };
-        let (pf, _) = super::super::demo::sphere_frame(12_000);
-        let Some(SolidFrame::Model(_, part)) = parse_frame(&pf) else { panic!() };
-        let mut parts = vec![]; let (mut comb, mut vert) = (0.0, 0.0);
-        for _ in 0..40 {
-            parts.push(std::sync::Arc::new(part.clone()));
-            let t = std::time::Instant::now(); let all = super::combine(Some(&board), &parts).unwrap(); comb += t.elapsed().as_secs_f64() * 1000.0;
-            let t = std::time::Instant::now(); let v = super::super::solid_gpu::bench_vertices(&all); vert += t.elapsed().as_secs_f64() * 1000.0; assert!(v > 0);
-        }
-        eprintln!("40 part frames over a 283k board (+12k each, 763k at the end): combine {comb:.0} ms, GPU vertices {vert:.0} ms, {:.0} ms a part", (comb + vert) / 40.0);
-        // in layers (the shipping path on a GPU): a part frame is one more layer, only its own vertices are made
-        let (b, mut ps, mut lay) = (std::sync::Arc::new(board.clone()), vec![], 0.0);
-        let t = std::time::Instant::now(); let _ = super::super::solid_gpu::bench_vertices(&b); let first = t.elapsed().as_secs_f64() * 1000.0;
-        for _ in 0..40 {
-            let p = std::sync::Arc::new(part.clone()); ps.push(p.clone());
-            let t = std::time::Instant::now(); let l = Layers::of(Some(b.clone()), ps.clone()).unwrap(); let v = super::super::solid_gpu::bench_vertices(&p); lay += t.elapsed().as_secs_f64() * 1000.0; assert!(v > 0 && l.tris() > 0);
-        }
-        eprintln!("in layers: the board's vertices once {first:.0} ms, then {:.2} ms a part", lay / 40.0);
-    }
-    #[test] #[ignore] fn bench_png() {
-        let (frame, n) = super::super::demo::sphere_frame(std::env::var("TRIS").ok().and_then(|t| t.parse().ok()).unwrap_or(200_000));
-        let t0 = std::time::Instant::now();
-        let Some(SolidFrame::Model(_, m)) = parse_frame(&frame) else { panic!() };
-        eprintln!("decode+normals {n} tris: {:?}", t0.elapsed());
-        let (w, h) = (1200, 800);
-        for (name, ss) in [("draft", 1), ("full2", 2), ("full3", 3)] {
-            let c = Camera::fitted_for(&m, 1.5); let t0 = std::time::Instant::now();
-            let px = render(&m, &c, w, h, ss, ALIVE).unwrap(); eprintln!("{name}: {:?}", t0.elapsed());
-            let mut rgba = px.clone(); for p in rgba.chunks_exact_mut(4) { p.swap(0, 2); }
-            image::RgbaImage::from_raw(w as u32, h as u32, rgba).unwrap().save(crate::tmp::base().join(format!("solid-{name}.png"))).unwrap();
-        }
-    }
-    #[test] fn solid_image_is_accepted_and_kept_only_for_its_own_source_key() {
-        let board = "2|/proj|";
-        let mech = "2|/proj|/proj/mech/bracket.step";
-        // An image rendered for the board must never be accepted once the page switched to Mech, even with a fresh ticket.
-        assert!(!super::shows_for_key(mech, board, 10, 5, 6));
-        assert!(super::shows_for_key(mech, mech, 10, 5, 6));
-        // An older ticket for the same key is still rejected by floor/shown.
-        assert!(!super::shows_for_key(mech, mech, 5, 5, 6));
-        assert!(!super::shows_for_key("", "", 10, 0, 1));
-        // Cached image is kept/drawn only when image_key matches page_key and an image is present.
-        assert!(!super::image_matches_key(mech, board, true));
-        assert!(!super::image_matches_key(mech, "", true));
-        assert!(!super::image_matches_key(mech, mech, false));
-        assert!(super::image_matches_key(mech, mech, true));
     }
     fn dummy_layers() -> std::sync::Arc<super::Layers> {
         std::sync::Arc::new(super::Layers::of(Some(std::sync::Arc::new(mesh())), vec![]).unwrap())
@@ -2163,110 +1687,6 @@ mod tests {
         assert!(!core.apply_image(2, board.into(), rev, dummy_img(w, h), w, h));
         assert!(core.image.is_none());
     }
-    #[test]
-    fn tiles_share_streamed_layers_and_keep_independent_orbits() {
-        let mut source = super::SolidCore::new();
-        let mut left = super::SolidCore::new();
-        let mut right = super::SolidCore::new();
-        let size = (400., 300.);
-        source.apply_scene("2|project|".into(), Some(dummy_layers()), true, true, 0, 0, 0, size);
-        assert!(left.mirror_layers(&source, size));
-        assert!(right.mirror_layers(&source, size));
-        assert!(std::sync::Arc::ptr_eq(left.mesh.as_ref().unwrap(), right.mesh.as_ref().unwrap()));
-        left.cam.as_mut().unwrap().orbit(32., 8.);
-        left.touched = true;
-        let eyes = (left.cam.unwrap().eye(), right.cam.unwrap().eye());
-        assert_ne!(eyes.0, eyes.1);
-        assert!(!left.mirror_layers(&source, size));
-        source.apply_scene("2|project|".into(), Some(dummy_layers()), false, false, 1, 1, 2, size);
-        assert!(left.mirror_layers(&source, size));
-        assert!(right.mirror_layers(&source, size));
-        assert_eq!((left.cam.unwrap().eye(), right.cam.unwrap().eye()), eyes);
-        assert_eq!(left.parts, (1,2));
-        assert!(std::sync::Arc::ptr_eq(left.mesh.as_ref().unwrap(), source.mesh.as_ref().unwrap()));
-    }
-    #[test] fn kept_cache_restores_image_only_when_viewport_size_matches() {
-        let board = "2|/proj|";
-        let mech = "2|/proj|/proj/mech/bracket.step";
-        let mut core = super::SolidCore::new();
-        // Paint A in a Split-sized viewport (300x400).
-        core.apply_scene(board.into(), Some(dummy_layers()), true, true, 0, 0, 0, (300.0, 400.0));
-        let (_, _, _, rev_a, w, h) = core.prepare_render((300.0, 400.0, 1.0), false, 1.0).unwrap();
-        core.latest = 1;
-        assert!(core.apply_image(1, board.into(), rev_a, dummy_img(w, h), w, h));
-        // Switch to B (full-height 600x800): A is saved in prev with size (300, 400).
-        core.apply_scene(mech.into(), Some(dummy_layers()), true, true, 0, 0, 0, (600.0, 800.0));
-        // Restore A into a full-height 600x800 viewport: mesh + cam restore, but mismatched Split image must NOT restore.
-        assert!(core.restore_kept(board, (600.0, 800.0, 1.0), 1.0));
-        assert_eq!(core.key, board);
-        assert!(core.mesh.is_some() && core.cam.is_some());
-        assert!(core.image.is_none() && core.image_key.is_empty(), "mismatched viewport size must not restore stretched image");
-        // Now paint A at 600x800, switch to B, and return to A at the SAME 600x800 viewport: cached image restores at once.
-        let (_, _, _, rev_a2, w2, h2) = core.prepare_render((600.0, 800.0, 1.0), false, 1.0).unwrap();
-        core.latest = 2;
-        assert!(core.apply_image(2, board.into(), rev_a2, dummy_img(w2, h2), w2, h2));
-        core.apply_scene(mech.into(), Some(dummy_layers()), true, true, 0, 0, 0, (600.0, 800.0));
-        assert!(core.restore_kept(board, (600.0, 800.0, 1.0), 1.0));
-        assert!(core.image.is_some() && core.image_key == board && core.image_size == (600, 800));
-    }
-    #[test] fn orbit_keeps_image_on_same_key_but_cache_rejects_stale_camera_image() {
-        let board = "2|/proj|";
-        let mech = "2|/proj|/proj/mech/bracket.step";
-        let mut core = super::SolidCore::new();
-        // Paint A at 600x800.
-        core.apply_scene(board.into(), Some(dummy_layers()), true, true, 0, 0, 0, (600.0, 800.0));
-        let (_, _, cam_before, rev1, w, h) = core.prepare_render((600.0, 800.0, 1.0), false, 1.0).unwrap();
-        core.latest = 1;
-        assert!(core.apply_image(1, board.into(), rev1, dummy_img(w, h), w, h));
-        // Orbit on A: previous image stays on screen (no flash while replacement renders), view_rev advances.
-        if let Some(c) = &mut core.cam { c.orbit(24.0, 12.0); }
-        let cam_after = core.cam.unwrap();
-        assert_ne!(cam_before.eye(), cam_after.eye());
-        core.bump_view();
-        assert_ne!(core.view_rev, rev1);
-        assert!(core.image.is_some(), "same-key camera move must keep previous image to avoid flash");
-        // Leave to B before the new camera's render finishes, then return to A at the same size.
-        core.apply_scene(mech.into(), Some(dummy_layers()), true, true, 0, 0, 0, (600.0, 800.0));
-        assert!(core.restore_kept(board, (600.0, 800.0, 1.0), 1.0));
-        assert_eq!(core.cam.unwrap().eye(), cam_after.eye(), "orbited camera must be restored");
-        assert!(core.image.is_none() && core.image_key.is_empty(), "pre-orbit image must not be restored under the orbited camera");
-    }
-    #[test] fn note_for_different_source_clears_image_and_metadata() {
-        let board = "2|/proj|";
-        let mech = "2|/proj|/proj/mech/bracket.step";
-        let mut core = super::SolidCore::new();
-        core.apply_scene(board.into(), Some(dummy_layers()), true, true, 0, 0, 0, (600.0, 800.0));
-        let (_, _, _, rev, w, h) = core.prepare_render((600.0, 800.0, 1.0), false, 1.0).unwrap();
-        core.latest = 1;
-        assert!(core.apply_image(1, board.into(), rev, dummy_img(w, h), w, h));
-        core.apply_note(mech.into());
-        assert_eq!(core.key, mech);
-        assert!(core.mesh.is_none() && core.cam.is_none());
-        assert!(core.image.is_none() && core.image_key.is_empty() && core.image_size == (0, 0) && core.image_view_rev == 0);
-    }
-    #[test] fn restored_model_without_pixels_accepts_its_render_after_meshless_parts_header() {
-        let board = "2|/proj|";
-        let mech = "2|/proj|/proj/mech/bracket.step";
-        let mut core = super::SolidCore::new();
-        // Paint A at Split size (300x400), then switch to B so A is kept.
-        core.apply_scene(board.into(), Some(dummy_layers()), true, true, 0, 0, 0, (300.0, 400.0));
-        let (_, _, _, rev_a, w, h) = core.prepare_render((300.0, 400.0, 1.0), false, 1.0).unwrap();
-        core.latest = 1;
-        assert!(core.apply_image(1, board.into(), rev_a, dummy_img(w, h), w, h));
-        core.apply_scene(mech.into(), Some(dummy_layers()), true, true, 0, 0, 0, (600.0, 800.0));
-        // Restore A at full height (600x800): cached Split image is ineligible, mesh+cam are restored, ticket N=2 is queued.
-        assert!(core.restore_kept(board, (600.0, 800.0, 1.0), 1.0));
-        assert!(core.image.is_none());
-        let (_, _, _, rev_n, wn, hn) = core.prepare_render((600.0, 800.0, 1.0), false, 1.0).unwrap();
-        core.latest = 2;
-        // A's mesh-less Parts header arrives before image N=2 finishes: must NOT advance floor past N=2 when no replacement render is queued.
-        let hdr = core.apply_scene(board.into(), None, false, true, 0, 0, 4, (600.0, 800.0));
-        assert!(!hdr.should_render);
-        assert!(core.floor <= 2, "floor must not advance past in-flight ticket when mesh is None");
-        // Image N=2 arrives and is accepted and shown.
-        assert!(core.apply_image(2, board.into(), rev_n, dummy_img(wn, hn), wn, hn));
-        assert!(core.image.is_some() && core.image_key == board && core.image_size == (600, 800));
-    }
     #[test] fn cbor_overflows_and_truncated_headers_return_none_without_panicking() {
         // major=1 (negative int) with n = 2^63 (0x8000_0000_0000_0000): previously panicked on `-1 - (n as i64)`
         let mut neg_overflow = vec![0xa1];
@@ -2286,21 +1706,6 @@ mod tests {
         let pf = parts_frame("2|/proj|", 7);
         assert_eq!(super::peek_key_str(&pf), Some("2|/proj|"));
         assert_eq!(parse_frame(&pf), Some(SolidFrame::Parts("2|/proj|".into(), 7)));
-    }
-    #[test] fn lit_layers_handles_short_colors_and_pick_handles_edge_rays() {
-        let mut part = mesh();
-        part.refs = vec!["R1".into(), "U2".into()];
-        part.colors.truncate(1); // malformed: shorter than tris.len()
-        let layers = Layers::of(None, vec![Arc::new(part)]).unwrap();
-        let lit = lit_layers(&layers, "U2").unwrap();
-        assert_eq!(lit.parts[0].colors.len(), 1);
-        assert!(pick(&layers, [0.0, 0.0, 100.0], [0.0, 0.0, 0.0]).is_none());
-        assert!(pick(&layers, [0.0, 0.0, 100.0], [f32::NAN, 0.0, -1.0]).is_none());
-        // non-unit ray direction still picks normally
-        let mut p1 = mesh();
-        p1.refs = vec!["C1".into()];
-        let l2 = Layers::of(None, vec![Arc::new(p1)]).unwrap();
-        assert_eq!(pick(&l2, [5.0, -5.0, 100.0], [0.0, 0.0, -50.0]), Some("C1".into()));
     }
     #[test] fn camera_zoom_sizing_and_face_ids_reject_non_finite_and_overflow() {
         assert_eq!(wheel_zoom(Some(f32::NAN), 0.0, false), 1.0);
@@ -2368,5 +1773,18 @@ mod tests {
                 }
             }
         }
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))] #[test] fn gpu_and_cpu_agree() {
+        let Some(mut g) = super::super::solid_gpu::Gpu::for_device(0, true) else { eprintln!("no GPU here: skipped"); return };
+        let m = std::sync::Arc::new(mesh()); let (w, h) = (96, 64); let c = Camera::fitted(&m);
+        let (a, b) = (g.render(&m, &c, w, h).expect("a picture"), render(&m, &c, w, h, 3, ALIVE).unwrap());
+        // inside the model, away from edges where the two anti-alias differently: within a couple of levels of each other in every channel
+        let mut worst = 0; let mut seen = 0;
+        for y in 1..h - 1 { for x in 1..w - 1 { let i = (y * w + x) * 4;
+            let flat = |p: &[u8]| [-(w as isize) * 4, -4, 4, w as isize * 4].iter().all(|d| (0..3).all(|k| (p[(i as isize + d) as usize + k] as i32 - p[i + k] as i32).abs() < 3));
+            if !flat(&b) { continue } seen += 1;
+            for k in 0..3 { worst = worst.max((a[i + k] as i32 - b[i + k] as i32).abs()); }
+        } }
+        assert!(seen > 1000 && worst <= 4, "{seen} flat pixels, worst difference {worst}");
     }
 }

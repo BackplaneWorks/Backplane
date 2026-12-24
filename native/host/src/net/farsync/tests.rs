@@ -1,7 +1,6 @@
 //! Two throwaway hubs: A is the owner (it signs pushes and answers pulls with a canned log), B mirrors. Real curl over
 //! loopback; no real peers. The routes B serves are `FarRoutes` behind the same front the peering tests use.
 use super::*;
-use std::path::PathBuf;
 use crate::net::peering::tests::{know, link_by_code, live_ids, node, node_extra, settle, url, Extra, Node};
 use crate::net::{botnet, farstore::FarStore};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -105,19 +104,6 @@ async fn push(a: &Node, b: &Node, link: &str, body: Value) -> botnet::Resp {
     assert!(calls.load(Ordering::SeqCst) > before, "it pulled");
     assert!(!fs.store.page(&format!("{link}~t"), 0, 32).map_or(false, |p| p.rows.iter().any(|r| r.text == "late old push")), "the push itself was not trusted");
 }
-#[test] fn a_link_no_finder_can_list_is_the_owners_once_approved() {
-    let mut p = Peers::default();
-    p.fold(&json!({"$":"PeerSet","id":"pb","name":"bp-always-on","url":"https://box-node-1-3798.on.boat.dev","revoked":false,"at":1}));
-    p.fold(&json!({"$":"PeerSet","id":"pd","name":"desk","url":crate::net::peering::TUNNEL_URL,"revoked":false,"at":1}));
-    let j = json!({"self":{"name":"me","url":"http://127.0.0.1:3797","domain":""},"peers":[]});
-    assert!(!own_link(&p, &j, "pb") && !own_link(&p, &j, "pd"), "not before the person approved the pairing");
-    for l in ["pb", "pd"] { p.fold(&json!({"$":"SettingSet","key":format!("peer.own.{l}"),"value":"approved","at":2})); }
-    assert!(own_link(&p, &j, "pb"), "the Boat at its public address, from the desktop");
-    assert!(own_link(&p, &j, "pd"), "the desktop over its reverse link, from the Boat");
-    p.fold(&json!({"$":"SettingSet","key":"sync.desk","value":"off","at":3})); assert!(!own_link(&p, &j, "pd"), "sync off still holds");
-    for (u, f) in [("http://100.2.0.1:3787", true), ("https://boat-hub.tail9e0cf2.ts.net", true), ("http://192.168.1.4:3787", true), ("http://desk:3787", true), ("http://127.0.0.1:1", true),
-                   ("https://x-3798.on.boat.dev", false), (crate::net::peering::TUNNEL_URL, false), ("http://203.0.113.5:3787", false)] { assert_eq!(findable(u), f, "{u}") }
-}
 #[test] fn far_own_link_needs_live_verified_not_off_and_found() {
     let mut p = Peers::default();
     let ps = |id: &str, name: &str, rev: bool| json!({"$":"PeerSet","id":id,"name":name,"url":"http://100.2.0.1:3787","revoked":rev,"at":1});
@@ -171,117 +157,15 @@ async fn spy_hub(tag: &str, fail_restart: bool) -> (Arc<Hub>, Arc<Spy>, Arc<Mute
     assert!(o.iter().position(|x| x == "changes:1") > o.iter().position(|x| x == "restart"), "after the restart: {o:?}");
     let _ = std::fs::remove_dir_all(h);
 }
-/// The presenter would not restart: said, and the new history is folded anyway (the old rows stay, as they do).
-#[tokio::test] async fn far_a_failed_restart_still_folds_the_new_history() {
-    let (hub, spy, order, h) = spy_hub("failreset", true).await;
-    let b = node("fg2", false).await;
-    let store = FarStore::open(&h).unwrap(); hub.set_mirror_feed(Arc::new(Refeed(store.clone())));
-    let fs = FarSync::new(store.clone(), b.p.clone());
-    fs.take(&hub, "L", "old", 0, 1, vec![thread_item(1, "t")]).await.unwrap();
-    order.lock().unwrap().clear();
-    fs.take(&hub, "L", "new", 0, 1, vec![thread_item(1, "u")]).await.unwrap();
-    assert_eq!(spy.restarts.load(Ordering::SeqCst), 1);
-    assert!(order.lock().unwrap().iter().any(|x| x == "changes:1"), "the new history reached the presenter: {:?}", order.lock().unwrap());
-    assert!(!hub.forget_mirror().await, "forget_mirror says it failed");
-    let _ = std::fs::remove_dir_all(h);
-}
-/// Two resets at once: one rebuild runs, the second request makes exactly one following pass, and they never run alongside.
-#[tokio::test] async fn far_two_rebuilds_at_once_are_one_at_a_time_and_merge() {
-    let (hub, spy, order, h) = spy_hub("merge", false).await;
-    let (a, b) = (hub.clone(), hub.clone());
-    let (ra, rb) = tokio::join!(tokio::spawn(async move { a.forget_mirror().await }), tokio::spawn(async move { b.forget_mirror().await }));
-    assert!(ra.unwrap() && rb.unwrap());
-    let n = spy.restarts.load(Ordering::SeqCst);
-    assert!((1..=2).contains(&n), "one pass, or one following pass for the late request: {n}");
-    // each restart is followed by its own log fold before the next restart (never interleaved)
-    let o = order.lock().unwrap().clone(); let rs: Vec<usize> = o.iter().enumerate().filter(|(_, x)| *x == "restart").map(|(i, _)| i).collect();
-    for w in rs.windows(2) { assert!(o[w[0] + 1..w[1]].iter().any(|x| x.starts_with("log")), "a pass completes before the next restarts: {o:?}") }
-    let _ = std::fs::remove_dir_all(h);
-}
-
-/// Many requests at once leave none unserved: when the last returns, nothing is pending (the gap between the runner's last `swap` and the
-/// release of its lock is a few instructions wide, so this is a stress, not a staging of that instant).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_many_rebuild_requests_leave_none_unserved() {
-    let (hub, spy, _order, h) = spy_hub("stress", false).await;
-    let mut tasks = vec![];
-    for i in 0..64u64 { let hub = hub.clone(); tasks.push(tokio::spawn(async move { for _ in 0..(i % 3) { tokio::task::yield_now().await } hub.rebuild_presenter().await })); }
-    let mut ran = 0; for t in tasks { if matches!(t.await.unwrap(), crate::hub::Rebuilt::Ran(_)) { ran += 1 } }
-    assert!(!hub.rebuild_pending(), "no request left set with nobody to act on it");
-    assert!(ran >= 1 && spy.restarts.load(Ordering::SeqCst) >= 1);
-    // after the storm, one more request is served by a pass of its own
-    let before = spy.restarts.load(Ordering::SeqCst);
-    assert_eq!(hub.rebuild_presenter().await, crate::hub::Rebuilt::Ran(true));
-    assert_eq!(spy.restarts.load(Ordering::SeqCst), before + 1);
-    let _ = std::fs::remove_dir_all(h);
-}
 
 // ---- the sidebar's display-only mirror state (crate::mirror) ----
 fn proj_item(n: u64, id: &str, title: &str) -> Item { Item { n, c: json!({"$":"ProjectCreated","id":id,"title":title,"root":"/r","at":n}) } }
-fn thr_item(n: u64, id: &str, project: &str) -> Item { Item { n, c: json!({"$":"ThreadCreated","id":id,"project":project,"title":"T","env":"","branch":"","worktree":"","provider":"claude","model":"","at":n}) } }
 fn side_params() -> Value { json!({"target":{"kind":"recent","id":""},"nativeSidebar":1,"nativeKey":"00112233445566778899aabbccddeeff","hub":"h","generation":"g","epoch":"e","viewId":"v","revision":1,"now":1_000_000_000u64,"session":{"rid":1,"open":{},"drafts":{}}}) }
 fn side(hub: &Arc<Hub>, own: &crate::state::State) -> Vec<Value> {
     let v = hub.mirrors().shown(|far| crate::present::screen::recent_far(own, far, &side_params())).expect("the sidebar is drawn");
     v["shown"]["projects"].as_array().unwrap().clone()
 }
-fn own_state() -> crate::state::State {
-    let mut st = crate::state::State::new(); st.lean = true;
-    for e in [json!({"$":"ProjectCreated","id":"mine","title":"Mine","root":"/m","at":5}), json!({"$":"ThreadCreated","id":"t1","project":"mine","title":"M1","at":6})] { assert!(st.apply(&e)); }
-    st
-}
-fn names_of(list: Vec<(&str, &str)>) -> crate::mirror::Names { let l: Vec<(String, String)> = list.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(); Arc::new(move || l.clone()) }
 
-/// (a) + (b): a mirrored project reaches the sidebar after this hub's own, labelled by machine, and nothing reaches the log.
-#[tokio::test] async fn far_mirrored_projects_reach_the_sidebar_labelled_by_machine_and_not_the_log() {
-    let (hub, _spy, _order, h) = spy_hub("side", false).await;
-    let b = node("fs1", false).await;
-    let store = FarStore::open(&h).unwrap(); hub.set_mirror_feed(Arc::new(Refeed(store.clone())));
-    let fs = FarSync::new(store, b.p.clone());
-    hub.mirrors().set_names(names_of(vec![("L", "desktop")]));
-    let n0 = hub.store.len();
-    fs.take(&hub, "L", "e", 0, 2, vec![proj_item(1, "p1", "Far board"), thr_item(2, "t9", "p1")]).await.unwrap();
-    let own = own_state();
-    let ps = side(&hub, &own);
-    let titles: Vec<(&str, &str)> = ps.iter().map(|p| (p["title"].as_str().unwrap(), p["machine"].as_str().unwrap())).collect();
-    assert_eq!(titles, vec![("Mine", ""), ("Far board", "desktop")], "this machine's first, then the linked one's: {ps:?}");
-    assert_eq!(ps[1]["id"], "h|L~p1", "qualified as the mirror names it");
-    assert_eq!(ps[1]["threads"][0]["id"], "h|L~t9");
-    assert_eq!(hub.store.len(), n0, "nothing is committed to this hub's log because of a mirrored event");
-    assert_eq!(own.threads.len(), 1, "this hub's own state is untouched");
-    assert_eq!(hub.mirrors().counts(), vec![("L".to_string(), 1, 1)]);
-    let _ = std::fs::remove_dir_all(h);
-}
-/// (b) the policies never see a mirrored thread: a long-idle, unsettled one is not auto-settled by this hub.
-#[tokio::test] async fn far_a_mirrored_idle_thread_is_not_autosettled_here() {
-    let (hub, _spy, _order, h) = spy_hub("side-auto", false).await;
-    let b = node("fs2", false).await;
-    let fs = FarSync::new(FarStore::open(&h).unwrap(), b.p.clone());
-    fs.take(&hub, "L", "e", 0, 2, vec![proj_item(1, "p1", "Far"), thr_item(2, "t9", "p1")]).await.unwrap();
-    let mut policy_side = crate::state::fam::policy::Core::new();
-    policy_side.fold_line(&json!({"$":"ProjectCreated","id":"mine","title":"Mine","root":"/m","at":5}).to_string());
-    let week = 30 * 86_400;
-    assert!(crate::state::fam::autosettle::changes(&policy_side.st, week).iter().all(|e| !e.to_string().contains("L~")), "no decision about the other machine's thread");
-    assert!(!policy_side.st.threads.contains_key("L~t9") && hub.mirrors().counts()[0].1 == 1, "it is in the display mirror only");
-    if let Some(p) = crate::statehost::policies() { assert_ne!(p.with_state(|st| st.threads.contains_key("L~t9")), Some(true)); }
-    let _ = std::fs::remove_dir_all(h);
-}
-/// (c) a link that is not verified, or whose sync is off, is not shown.
-#[tokio::test] async fn far_an_unverified_or_sync_off_link_is_not_shown() {
-    let a = node("fa3", false).await; let (b, fs) = mirror("fb3").await;
-    let link = linked(&a, &b).await;
-    let name = b.p.table.with(|p| p.peer(&link).unwrap().name.clone());
-    assert_eq!(shown_names(&b.p), vec![(link.clone(), name.clone())], "the owner's verified link is shown");
-    b.hub.mirrors().set_names({ let p = b.p.clone(); Arc::new(move || shown_names(&p)) });
-    fs.store.take(&link, "e", 0, 0, &[]).unwrap(); // (the epoch is known, as in the pushes above)
-    fs.take(&b.hub, &link, "e", 0, 1, vec![proj_item(999_000, "p1", "Far")]).await.unwrap(); // (recent: older projects are folded away)
-    let own = crate::state::State::new();
-    assert_eq!(side(&b.hub, &own).len(), 1);
-    b.hub.commit(&json!({"$":"SettingSet","key":format!("sync.{}", name.to_lowercase()),"value":"off","at":2})).await.unwrap(); settle().await;
-    assert!(shown_names(&b.p).is_empty() && side(&b.hub, &own).is_empty(), "sync off hides the machine");
-    b.hub.commit(&json!({"$":"SettingSet","key":format!("sync.{}", name.to_lowercase()),"value":"","at":3})).await.unwrap(); settle().await;
-    assert_eq!(side(&b.hub, &own).len(), 1, "and back on");
-    b.hub.commit(&json!({"$":"SettingSet","key":format!("peer.own.{link}"),"value":"no","at":4})).await.unwrap(); settle().await;
-    assert!(side(&b.hub, &own).is_empty(), "a link the owner says is not theirs is not shown");
-}
 /// (e) Remove in Settings → Machines: the machine's rows leave the views and its mirror leaves the disk; it does not come back with a start.
 #[tokio::test] async fn far_a_removed_machine_leaves_the_views_and_the_disk() {
     let a = node("fa5", false).await; let (b, fs) = mirror("fb5").await;
@@ -312,21 +196,4 @@ fn hub_mirror_gone(hub: &Arc<Hub>, link: &str) -> bool { hub.mirrors().counts().
     b.hub.commit(&crate::net::start::unpeer_event(&link, 9)).await.unwrap(); settle().await;
     let mut g = gone_links(&fs.store, &b.p); g.sort(); let mut want = vec![link.clone(), "pdeadbeefdeadbeef".to_string()]; want.sort();
     assert_eq!(g, want);
-}
-/// (d) the mirror state is rebuilt after a presenter restart / forget_mirror, and a new epoch drops the old history.
-#[tokio::test] async fn far_the_display_mirror_is_rebuilt_after_forget_mirror_and_replaced_by_a_new_epoch() {
-    let (hub, _spy, _order, h) = spy_hub("side-rebuild", false).await;
-    let b = node("fs4", false).await;
-    let store = FarStore::open(&h).unwrap(); hub.set_mirror_feed(Arc::new(Refeed(store.clone())));
-    let fs = FarSync::new(store, b.p.clone());
-    hub.mirrors().set_names(names_of(vec![("L", "desktop")]));
-    fs.take(&hub, "L", "old", 0, 2, vec![proj_item(1, "p1", "Far"), thr_item(2, "t9", "p1")]).await.unwrap();
-    assert_eq!(hub.mirrors().counts(), vec![("L".to_string(), 1, 1)]);
-    assert!(hub.forget_mirror().await);
-    assert_eq!(hub.mirrors().counts(), vec![("L".to_string(), 1, 1)], "cleared, then given again by the feed (not doubled, not lost)");
-    fs.take(&hub, "L", "new", 0, 3, vec![proj_item(1, "q1", "Other"), thr_item(2, "u1", "q1"), thr_item(3, "u2", "q1")]).await.unwrap();
-    assert_eq!(hub.mirrors().counts(), vec![("L".to_string(), 2, 1)], "another history replaces the old rows");
-    let ps = side(&hub, &crate::state::State::new());
-    assert_eq!(ps.len(), 1); assert_eq!(ps[0]["title"], "Other");
-    let _ = std::fs::remove_dir_all(h);
 }

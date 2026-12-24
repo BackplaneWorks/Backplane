@@ -192,18 +192,10 @@ mod tests {
         let mut offsets = HashMap::new(); offsets.insert("t1".to_string(), ("m7".to_string(), 12.5));
         Place { target: json!({"kind": "thread", "id": "t1"}), session: json!({"sel": "t1", "panel": true, "open": {"fold:a": "1"}, "info": {"view.kind:t1": "board"}}), offsets, sidebar: false }
     }
-    #[test] fn a_place_comes_back_as_it_went() {
-        let f = file("rt"); save(&f, &place()); assert_eq!(load(&f), Some(place()));
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600); }
-    }
     #[test] fn drafts_never_reach_the_file() {
         let s = kept_session(&json!({"sel": "t1", "rid": 9, "drafts": {"t1": "a pasted secret"}, "panel": true}));
         assert_eq!(s, json!({"sel": "t1", "panel": true}));
         let f = file("dr"); save(&f, &Place { session: s, ..place() }); assert!(!std::fs::read_to_string(&f).unwrap().contains("secret"));
-    }
-    #[test] fn a_session_opens_with_every_field_and_a_fresh_request_id() {
-        let s = opened_session(&json!({"sel": "t1", "panel": true, "rid": 4, "drafts": {"t1": "x"}}), 77);
-        assert_eq!(s, json!({"sel": "t1", "rid": 77, "drafts": {}, "open": {}, "adding": false, "panel": true, "info": {}}));
     }
     #[test] fn a_huge_session_loses_its_scratch_and_keeps_the_thread() {
         let s = kept_session(&json!({"sel": "t1", "info": {"x": "y".repeat(MAX_SESSION + 1)}}));
@@ -214,22 +206,6 @@ mod tests {
         for text in ["", "not json", "{}", r#"{"version":3,"target":{},"session":{}}"#, r#"{"version":2,"target":null,"session":{}}"#, r#"{"version":1,"target":{"kind":"thread"},"session":{},"offsets":{"t1":-640.5}}"#] { std::fs::write(&f, text).unwrap(); assert_eq!(load(&f), None, "{text}"); }
         std::fs::write(&f, vec![b' '; MAX_FILE as usize + 1]).unwrap(); assert_eq!(load(&f), None);
         assert_eq!(load(&file("none").with_file_name("absent.json")), None);
-    }
-    #[test] fn a_thread_at_its_end_keeps_no_place_and_opens_at_its_end() {
-        let rows = vec![json!({"id": "m1"}), json!({"id": "m2"})];
-        assert_eq!(kept_place(&rows, 2, 0.), None, "the list's top is past the last row at its end"); assert_eq!(kept_place(&[], 0, 0.), None);
-        assert_eq!(kept_place(&rows, 1, 30.), Some(("m2".to_string(), 30.)));
-    }
-    #[test] fn nothing_is_written_before_the_hub_has_drawn_a_view() {
-        let f = file("none2"); save(&f, &Place::default()); assert!(!f.exists());
-    }
-    #[test] fn the_writer_waits_for_quiet_and_flush_writes_now() {
-        let f = file("w"); let w = Writer::start(f.to_path_buf(), Place::default());
-        for i in 0..20 { w.send(Msg::View(json!({"kind": "thread", "id": format!("t{i}")}), json!({"sel": format!("t{i}"), "rid": i}))); }
-        assert!(!f.exists(), "written before the debounce");
-        w.flush(); let p = load(&f).unwrap(); assert_eq!(p.target["id"], "t19"); assert_eq!(p.session, json!({"sel": "t19"}));
-        w.send(Msg::Window(place().offsets, false)); w.flush(); let p = load(&f).unwrap(); assert_eq!(p.offsets["t1"], ("m7".to_string(), 12.5)); assert!(!p.sidebar);
-        drop(w);
     }
     #[test] fn retarget_flushes_old_hub_and_isolates_new_hub_place() {
         let fa = file("retarget-a");

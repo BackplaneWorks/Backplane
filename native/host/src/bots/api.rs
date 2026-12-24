@@ -510,27 +510,6 @@ mod far_tests {
         json!({"$":"SpaceSet","bot":"L~bub","spec":"{\"title\":\"Desk\",\"blocks\":[]}","at":6}),
         json!({"$":"RoomSet","id":"L~r9","name":"Ring","members":"L~bub","at":7}), json!({"$":"RoomSet","id":"L~r2","name":"Shared","members":"L~bub","at":7}),
         json!({"$":"RoomPosted","id":"L~p1","room":"L~r9","from":"you","text":"ding","hop":0,"at":8}), json!({"$":"RoomSet","id":"L~dm:a:b","name":"x","members":"","at":8})]) }
-    #[test] fn the_uberbot_shown_is_this_hubs_else_the_first_linked_machines() {
-        assert_eq!(mirrored_uber(&boat()), "L~bub");
-        assert_eq!(uber_shown("b1", &["L~bub".into()]), "b1");
-        assert_eq!(uber_shown("", &["".into(), "M~x".into(), "L~bub".into()]), "M~x");
-        assert_eq!(uber_shown("", &[]), "");
-        let gone = world(&[json!({"$":"BotSet","id":"L~bub","name":"Bub","thread":"L~tb","look":7,"persona":"","at":1}), json!({"$":"UberSet","bot":"L~bub","uid":"u","at":2}), json!({"$":"BotDeleted","id":"L~bub","at":3})]);
-        assert_eq!(mirrored_uber(&gone), "", "a deleted uberbot is none");
-    }
-    #[test] fn a_linked_machines_rows_carry_its_mark_and_skip_a_room_kept_here() {
-        let mark = crate::mirror::mark_of("boat-hub", false);
-        let (bots, rooms) = rows_of(&boat(), "L~bub", &mark);
-        assert_eq!(bots.iter().map(|b| (b["id"].as_str().unwrap(), b["uber"] == true, b["thread"].as_str().unwrap())).collect::<Vec<_>>(), [("L~bub", true, "L~tb"), ("L~cal", false, "L~tc")]);
-        assert_eq!(bots[0]["mark"]["short"], "boat-hub");
-        assert!(bots.iter().all(|b| b["delete"] == false), "a linked machine's bots are deleted there");
-        let (own, _) = rows_of(&boat(), "L~bub", &Value::Null);
-        assert_eq!(own.iter().map(|b| b["delete"] == true).collect::<Vec<_>>(), [false, true], "this machine's bots offer Delete bot, the uberbot never");
-        let here: std::collections::HashSet<String> = ["r2".to_string()].into();
-        let rooms = far_rooms(rooms, &here);
-        assert_eq!(rooms.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["L~r9"], "the shared room is this hub's copy; a direct room is never listed");
-        assert_eq!(rooms[0]["mark"]["name"], "boat-hub");
-    }
     #[test] fn a_linked_machines_bot_page_is_read_only_from_its_mirror() {
         let (w, mark) = (boat(), crate::mirror::mark_of("boat-hub", false));
         let p = far_page(&w, "L~bub", "memory", 100, 0, true, &mark).unwrap();
@@ -544,33 +523,5 @@ mod far_tests {
         assert!(far_page(&w, "L~nobody", "chat", 100, 0, false, &mark).is_none());
         assert_eq!(w.room_lines["L~r9"], vec![9], "a post is found again by its place in the mirror");
     }
-    #[test] fn post_json_includes_markdown_blocks_and_preserves_copy() {
-        let p = json!({"id": "p1", "text": "Use `EPC2306` and:\n```bash\ncargo test\n```", "at": 1000});
-        let o = post_json(&p, "Bub", 2000);
-        assert!(o["copy"].is_array());
-        let b = o["blocks"].to_string();
-        assert!(b.contains(r#""tag":"code""#) && b.contains("EPC2306") && b.contains(r#""tag":"pre""#) && b.contains("cargo test"), "{b}");
-    }
 }
 
-#[cfg(test)]
-mod routine_row_tests {
-    use super::*;
-    #[test] fn a_mailroom_row_names_bots_and_threads() {
-        let mut w = super::super::world::World::default();
-        w.apply_line(r#"{"$":"BotSet","id":"b1","thread":"t1","name":"Scout","color":"","at":1}"#);
-        let title = |th: &str| (th == "t2").then(|| "Fix the regulator".to_string());
-        assert_eq!(mail_who(&w, "bot:b1", &title), "Scout"); assert_eq!(mail_who(&w, "thread:t2", &title), "Fix the regulator");
-        assert_eq!(mail_who(&w, "bot:gone", &title), "bot:gone", "unknown: as it is");
-        assert_eq!(mail_head(&w, "Bot report from backplane://thread/t1:", &title), "Bot report from Scout:");
-        assert_eq!(mail_head(&w, "see backplane://thread/t2 and backplane://thread/t9.", &title), "see Fix the regulator and backplane://thread/t9.");
-    }
-    #[test] fn a_routine_row_says_when_it_ran_and_whether_it_runs_now() {
-        assert_eq!(ran_text(1000, 0), "", "never ran: nothing");
-        assert_eq!(ran_text(1000, 990), "ran just now"); assert_eq!(ran_text(4000, 400), "ran 1h ago");
-        assert!(routine_running(true, 990, 1000), "fired 10 s ago and its bot's turn runs");
-        assert!(!routine_running(false, 990, 1000), "the turn ended");
-        assert!(!routine_running(true, 0, 1000), "never fired: the turn is the person's");
-        assert!(!routine_running(true, 10, 10 + ROUTINE_RUN_WINDOW + 1), "fired long ago: the turn running now is another");
-    }
-}

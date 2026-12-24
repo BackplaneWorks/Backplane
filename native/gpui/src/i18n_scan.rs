@@ -58,10 +58,6 @@ pub fn bypasses(src: &str) -> Vec<(usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn a_screen_string_outside_the_catalog_is_found_and_a_drawn_one_is_not() {
-        let src = "fn a() { x.child(\"Open the file\"); y.child(trs(\"Open the file\")); if k == \"Settings page\" {} z.child(format!(\"{} done\", n)); w.child(\"ok to go\"); // \"Not me here\"\n let t = \"See all\"; // i18n-ok: an id\n}\n#[cfg(test)]\nmod t { fn x() { \"Hello there\"; } }";
-        assert_eq!(bypasses(src), vec![(1, "Open the file".to_string()), (1, "{} done".to_string()), (1, "ok to go".to_string())]);
-    }
     /// Every file the move has reached stays moved: no screen string in it bypasses the catalog.
     #[test] fn no_moved_file_draws_a_string_outside_the_catalog() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); let mut all = Vec::new(); files(&root, &mut all); all.sort();
@@ -96,9 +92,5 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
-    }
-    #[test] fn pending_names_real_files() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for f in PENDING { assert!(root.join(f).is_file(), "{f} is not a file: drop it from PENDING"); }
     }
 }

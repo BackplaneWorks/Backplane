@@ -120,18 +120,6 @@ fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, pr
     rendered
 }
 
-#[cfg(test)]
-pub(crate) fn clear_swarm_post_caches() {
-    if let Some(c) = SWARM_EVENT_CACHE.get() {
-        let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-        *g = Default::default();
-    }
-    if let Some(c) = SWARM_POST_CACHE.get() {
-        let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-        *g = Default::default();
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum BoardMode {
     Agent,
@@ -1243,9 +1231,11 @@ impl Bots {
         let for_agent = matches!(mode, BoardMode::Agent);
         let raw_posts = self.read_room_events(&lines, limit, since);
         let color: HashMap<String, String> = members.iter().map(|(m, _, meta)| (m.clone(), meta["color"].as_str().unwrap_or("").to_string())).collect();
+        let member_threads: Vec<String> = members.iter().filter_map(|(m, _, _)| m.strip_prefix(THREAD).map(str::to_string)).collect();
+        let mut infos = self.x_info_many(&member_threads).await;
         let mut ms = vec![];
         for (i, (m, n, meta)) in members.iter().enumerate() {
-            let (thread, info) = match m.strip_prefix(THREAD) { Some(t) => (t.to_string(), self.x_info(t).await), None => (String::new(), None) };
+            let (thread, info) = match m.strip_prefix(THREAD) { Some(t) => (t.to_string(), infos.remove(t)), None => (String::new(), None) };
             let c = if meta["color"].is_string() { meta["color"].as_str().unwrap().to_string() } else { gate::color(i).to_string() };
             // a member elsewhere: its machine, whether that machine answers, and when it last reported; one out of reach shows that, not a state it may have left
             let far = farid::is(&thread); let machine = mach_of(&thread); let reach = self.x_member_reach(home.as_deref(), &thread, now_x);

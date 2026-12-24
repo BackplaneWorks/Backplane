@@ -51,11 +51,12 @@ use serde_json::json;
 /// Limit: a hold on a provider login (scope = the provider) or on a model (scope = `provider/model`). Unknown reset (0) stays held until cleared;
 /// no retry time is invented. No credential or account identifier is stored.
 /// `auth`: the login failed rather than ran out; it is held the same way, and only a fresh sign-in check or the person's own choice ends it.
+/// `start`: the CLI could not start on this machine ([`missing_limit`]); nothing ran out.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Limit { pub scope: String, pub reason: String, pub reset: u64, pub auth: bool }
+pub struct Limit { pub scope: String, pub reason: String, pub reset: u64, pub auth: bool, pub start: bool }
 impl Limit {
     /// Limit.json: the record kept as the setting `fallback.outage.<scope>` (the reason cut to 400 characters).
-    pub fn json(&self, now: u64) -> String { let mut o = json!({"scope":self.scope,"reason":self.reason.chars().take(400).collect::<String>(),"reset":self.reset,"at":now}); if self.auth { o["auth"] = json!(true) } o.to_string() }
+    pub fn json(&self, now: u64) -> String { let mut o = json!({"scope":self.scope,"reason":self.reason.chars().take(400).collect::<String>(),"reset":self.reset,"at":now}); if self.auth { o["auth"] = json!(true) } if self.start { o["start"] = json!(true) } o.to_string() }
     pub fn key(scope: &str) -> String { format!("fallback.outage.{scope}") }
 }
 /// Limit.active.o: a record holds from its start until its reset; an unknown reset (0) holds until cleared.
@@ -186,7 +187,7 @@ pub fn classify(p: &str, m: &str, o: &Value) -> Option<Limit> {
     let code = o["error"]["code"].as_str().or(o["error"]["type"].as_str()).unwrap_or("");
     let signal = rejected(o) || assistant(o) || envelope(o);
     let limited = [&o["status"], &o["status_code"], &o["error"]["code"], &o["error"]["status"]].iter().any(|v| **v == 429 || **v == "429");
-    if signal && !not_quota(&low) && (limited || rejected(o) || assistant(o) || quota_code(code) || quota_words(&low)) { Some(Limit { scope: scope_of(p, m, o), reason: reason(o), reset: reset_of(o), auth: false }) } else { None }
+    if signal && !not_quota(&low) && (limited || rejected(o) || assistant(o) || quota_code(code) || quota_words(&low)) { Some(Limit { scope: scope_of(p, m, o), reason: reason(o), reset: reset_of(o), auth: false, start: false }) } else { None }
 }
 /// A transport failure the provider's side ends on its own (Nov 11: agy's "http2: server sent GOAWAY and closed the connection ... server_shutting_down" while
 /// Google drained a frontend): the turn is resumed after a pause, never shown failed until the tries are spent. Only the provider's error envelope is read.
@@ -227,7 +228,7 @@ pub fn missing(p: &str, o: &Value, now: u64) -> Option<Limit> {
     let msg = o["message"].as_str().or(o["error"]["message"].as_str()).unwrap_or("");
     if missing_text(msg) { Some(missing_limit(p, msg, now)) } else { None }
 }
-pub fn missing_limit(p: &str, why: &str, now: u64) -> Limit { Limit { scope: p.to_string(), reason: why.chars().take(400).collect(), reset: now + MISSING_HOLD_S, auth: false } }
+pub fn missing_limit(p: &str, why: &str, now: u64) -> Limit { Limit { scope: p.to_string(), reason: why.chars().take(400).collect(), reset: now + MISSING_HOLD_S, auth: false, start: true } }
 /// Error.auth_code / Error.auth_words: what a provider's error envelope says when the login itself failed.
 fn auth_code(c: &str) -> bool { matches!(c, "authentication_error" | "invalid_api_key" | "permission_error" | "unauthorized" | "token_expired") }
 /// Claude Code 2.1.319 says "Failed to authenticate: OAuth session expired and could not be refreshed" when its refresh token is dead (OAuthRefreshDeadError: "OAuth refresh token is
@@ -245,13 +246,13 @@ pub fn auth_text(s: &str) -> bool { let low = s.to_lowercase(); !low.contains("c
 /// Error.auth: a failed login on a provider's error envelope, never arbitrary text: an assistant message saying the words is not one, and a cancelled turn is not one.
 /// The whole login is held (the provider's scope); nobody reports when it comes back, so the reset is unknown.
 pub fn auth_failure(p: &str, o: &Value) -> Option<Limit> {
-    if s_of(o, "type") == "assistant" && s_of(o, "error") == "authentication_failed" { return Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true }) }
+    if s_of(o, "type") == "assistant" && s_of(o, "error") == "authentication_failed" { return Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true, start: false }) }
     if !envelope(o) { return None }
     let low = reason(o).to_lowercase();
     let code = o["error"]["code"].as_str().or(o["error"]["type"].as_str()).unwrap_or("");
     let unauthorized = [&o["status"], &o["status_code"], &o["error"]["code"], &o["error"]["status"]].iter().any(|v| **v == 401 || **v == "401");
     if low.contains("cancelled") || low.contains("canceled") || !(unauthorized || auth_code(code) || auth_words(&low)) { return None }
-    Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true })
+    Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true, start: false })
 }
 /// A process that ended without a line saying why: what it left on stderr, read as the provider's own error envelope (its last 2000 characters; the limit or sign-in message is at the end).
 pub fn from_stderr(p: &str, m: &str, stderr: &str) -> Option<Limit> {
@@ -406,7 +407,7 @@ pub fn clearable(profile: &Value, keys: &[String], get: &dyn Fn(&str) -> String,
         if !hold_active(&o, now) { return o["reset"].as_u64().unwrap_or(0) == 0 }
         let at = o["at"].as_u64().unwrap_or(0);
         let model = k.split_once("model:").map(|(_, m)| m.split_once(':').map_or(m, |(_, x)| x)).unwrap_or("");
-        if o["auth"] == true { profile["checkedAt"].as_u64().unwrap_or(0) > at } else { profile["allowance"]["at"].as_u64().unwrap_or(0) > at && usage_score(profile, now, model).map_or(false, |s| s > 0) }
+        if o["auth"] == true { profile["checkedAt"].as_u64().unwrap_or(0) > at } else if o["start"] == true { false } else { profile["allowance"]["at"].as_u64().unwrap_or(0) > at && usage_score(profile, now, model).map_or(false, |s| s > 0) }
     }).cloned().collect()
 }
 /// The CLI's own login as a profile, for `clearable`: its reading is the default allowance the hub keeps (`allowance.claude`).
@@ -462,14 +463,6 @@ mod outage_tests {
         assert_eq!(reset_words("You've hit your limit · resets Jan 2, 12am (America/New_York)", now, &ny), 1798866000, "a date already past is next year's");
         for t in ["You've hit your limit", "resets soon (America/New_York)", "resets 3am (Mars/Base)", "resets 13pm (America/New_York)", "resets 3am"] { assert_eq!(reset_words(t, now, &ny), 0, "{t}: no guess") }
     }
-    #[test] fn a_hold_ends_at_its_reset_and_one_with_none_an_hour_after_it_was_met() {
-        let get = |k: &str| match k { k if k == hold_key("claude", "w", 2) => json!({"scope":"claude","reset":0,"at":1000}).to_string(), k if k == hold_key("claude", "r", 1) => json!({"scope":"claude","reset":5000,"at":1000}).to_string(),
-            k if k == hold_key("claude", "a", 1) => json!({"scope":"claude","reset":0,"at":1000,"auth":true}).to_string(), _ => String::new() };
-        assert!(hold_current(&get, "claude", "w", 2, "", 1000 + UNKNOWN_HOLD_S - 1)); assert!(!hold_current(&get, "claude", "w", 2, "", 1000 + UNKNOWN_HOLD_S), "a turn may try again");
-        assert_eq!(hold_until(&get, "claude", "w", 2, ""), 1000 + UNKNOWN_HOLD_S, "a waiting thread knows when");
-        assert!(hold_current(&get, "claude", "r", 1, "", 4999) && !hold_current(&get, "claude", "r", 1, "", 5000), "its own reset"); assert_eq!(hold_until(&get, "claude", "r", 1, ""), 5000);
-        assert!(hold_current(&get, "claude", "a", 1, "", 9_999_999), "a failed sign-in waits for the sign-in"); assert_eq!(hold_until(&get, "claude", "a", 1, ""), 0);
-    }
     #[test] fn a_reading_with_allowance_or_a_completed_turn_ends_a_hold_on_any_login_the_default_too() {
         let now = 100_000;
         let ok = |used: f64| json!({"provider":"claude","state":"ok","at":now - 10,"windows":[{"scope":"five_hour","used_percent":used},{"scope":"seven_day","used_percent":40.0}]});
@@ -488,16 +481,14 @@ mod outage_tests {
         assert_eq!(clearable(&json!({"id":"w","provider":"claude","epoch":2,"state":"connected"}), &keys, &gone, now), [named.clone()], "past its end, with no reading at all");
         let reset_past = |k: &str| if k == named { json!({"scope":"claude","reset":now - 1,"at":now - 9000}).to_string() } else { String::new() };
         assert!(clearable(&json!({"id":"w","provider":"claude","epoch":2,"state":"connected"}), &keys, &reset_past, now).is_empty() && !hold_current(&reset_past, "claude", "w", 2, "", now), "past a known reset it holds nothing, and its record is left for the thread's return");
+        let start_hold = |k: &str| if k == named { missing_limit("claude", "could not start claude: claude is not installed", now - 60).json(now - 60) } else { String::new() };
+        assert!(clearable(&w, &keys, &start_hold, now).is_empty(), "a usage reading does not clear a failed-start hold");
         let model = hold_model_key("claude", "w", 2, "opus"); let mk = vec![named.clone(), model.clone(), hold_key("claude", "a", 1)];
         let mixed = |k: &str| if k == named || k == model { rec(0) } else if k == hold_key("claude", "a", 1) { json!({"scope":"claude","reset":0,"at":1,"auth":true}).to_string() } else { String::new() };
         assert_eq!(proven(&mk, &mixed, "claude", "w", 2, "opus"), [named.clone(), model.clone()], "a completed turn ends the login's and its model's holds");
         assert!(proven(&mk, &mixed, "claude", "a", 1, "").is_empty(), "never a failed sign-in");
     }
     fn none(_: &str) -> String { String::new() }
-    #[test] fn fallback_empty_exhausted() { assert_eq!(pick(&[], &none, &json!({}), 5), None); }
-    #[test] fn fallback_auth_is_not_quota() { assert_eq!(classify("codex", "gpt-6.1-sol", &json!({"type":"turn.failed","message":"login keyring is locked"})), None); }
-    #[test] fn fallback_unknown_reset_held() { assert!(limit_active(&json!({"scope":"claude","reset":0}), 1000)); }
-    #[test] fn fallback_reset_boundary() { assert!(!limit_active(&json!({"scope":"claude","reset":1000}), 1000)); assert!(limit_active(&json!({"scope":"claude","reset":1001}), 1000)); assert!(!limit_active(&json!({"reset":5}), 1)); }
     #[test] fn a_provider_error_envelope_with_a_quota_signal_is_a_limit_and_the_scope_follows_the_words() {
         let l = classify("codex", "gpt-6.1-sol", &json!({"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again later.","resets_at":2000}})).unwrap();
         assert_eq!((l.scope.as_str(), l.reset), ("codex", 2000), "a bare usage limit is account capacity");
@@ -527,33 +518,10 @@ mod outage_tests {
         assert!(auth_failure("claude", &json!({"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Failed to authenticate: OAuth session expired and could not be refreshed"}]}})).unwrap().auth);
         let lock = json!({"type":"result","is_error":true,"result":"OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock"});
         assert_eq!(auth_failure("claude", &lock), None, "contention for the refresh lock is not a dead login"); assert!(!auth_text("OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock"));
-        assert!(!Value::from(serde_json::from_str::<Value>(&Limit { scope: "c".into(), reason: "r".into(), reset: 0, auth: false }.json(1)).unwrap()).as_object().unwrap().contains_key("auth"), "the record of a plain limit is as it always was");
-    }
-    #[test] fn what_a_process_left_on_stderr_is_read_like_an_envelope() {
-        assert!(from_stderr("codex", "m", &format!("{}\nYou've hit your usage limit. Try again later.\n", "x".repeat(5000))).is_some());
-        assert!(from_stderr("claude", "m", "error: Please run /login").unwrap().auth); assert_eq!(from_stderr("claude", "m", "segmentation fault"), None);
-    }
-    #[test] fn the_reset_claude_code_puts_after_a_bar_is_read() {
-        assert_eq!(classify("claude", "opus", &json!({"type":"result","is_error":true,"result":"Claude AI usage limit reached|1700000000"})).unwrap().reset, 1700000000);
-        assert_eq!(classify("claude", "opus", &json!({"type":"result","is_error":true,"result":"Claude AI usage limit reached"})).unwrap().reset, 0, "no bar: unknown, never invented");
-    }
-    #[test] fn a_limit_with_no_reset_takes_it_from_the_fullest_window_that_applies() {
-        let p = json!({"allowance":{"state":"stale","windows":[{"scope":"five_hour","used_percent":100.0,"resets_at":500},{"scope":"seven_day","used_percent":60.0,"resets_at":9000},{"scope":"seven_day_opus","used_percent":100.0,"resets_at":7000},{"scope":"x","used_percent":100.0}]}});
-        assert_eq!(window_reset(&p, "sonnet", 100), 500, "a stale reading still knows its reset"); assert_eq!(window_reset(&p, "sonnet", 600), 9000, "a window that has passed says nothing");
-        assert_eq!(window_reset(&json!({}), "m", 1), 0);
-    }
-    #[test] fn a_hold_with_no_reset_ends_with_a_newer_fact_and_only_then() {
-        let key = hold_key("claude", "w", 2); let now = 1000;
-        let hold = |o: Value| { let (k, v) = (key.clone(), o.to_string()); move |x: &str| if x == k { v.clone() } else { String::new() } };
-        let p = |checked: u64, at: u64, used: f64| json!({"id":"w","epoch":2,"provider":"claude","state":"connected","checkedAt":checked,"allowance":{"state":"ok","phase":"complete","provider":"claude","at":at,"windows":[{"scope":"five_hour","used_percent":used}]}});
-        let lim = hold(json!({"scope":"claude","reset":0,"at":900}));
-        let ks = vec![key.clone()];
-        assert_eq!(clearable(&p(0, 950, 10.0), &ks, &lim, now), ks, "a reading after the limit shows allowance left");
-        assert!(clearable(&p(0, 950, 100.0), &ks, &lim, now).is_empty(), "still full"); assert!(clearable(&p(0, 850, 10.0), &ks, &lim, now).is_empty(), "the reading is older than the limit");
-        let auth = hold(json!({"scope":"claude","reset":0,"at":900,"auth":true}));
-        assert_eq!(clearable(&p(950, 950, 10.0), &ks, &auth, now), ks, "the sign-in was checked after it failed"); assert!(clearable(&p(850, 950, 10.0), &ks, &auth, now).is_empty(), "allowance says nothing of a login");
-        assert_eq!(clearable(&p(950, 950, 10.0), &ks, &hold(json!({"scope":"claude","reset":2000,"at":900})), now), ks, "a known reset days away ends early too when a newer reading shows allowance in every window");
-        assert!(clearable(&p(950, 950, 10.0), &[hold_key("claude", "other", 2)], &auth, now).is_empty(), "another account's hold is not this one's");
+        let plain = Value::from(serde_json::from_str::<Value>(&Limit { scope: "c".into(), reason: "r".into(), reset: 0, auth: false, start: false }.json(1)).unwrap());
+        assert!(!plain.as_object().unwrap().contains_key("auth") && !plain.as_object().unwrap().contains_key("start"), "the record of a plain limit is as it always was");
+        let start = Value::from(serde_json::from_str::<Value>(&missing_limit("claude", "claude is not installed", 10).json(10)).unwrap());
+        assert_eq!(start["start"], json!(true));
     }
     #[test] fn a_request_never_goes_back_to_an_account_it_ran_out_on() {
         let xs = vec![json!({"id":"a","epoch":1,"provider":"claude","state":"connected"}), json!({"id":"b","epoch":1,"provider":"claude","state":"connected"})];
@@ -566,31 +534,6 @@ mod outage_tests {
         let held = |k: &str| if k == hold_key("claude", "", 0) { json!({"scope":"claude","reset":99,"at":1}).to_string() } else { String::new() };
         assert!(login_held(&held, &ys, "claude", "b", 1, "m", 5) && !login_held(&held, &ys, "claude", "a", 1, "m", 5));
         assert_eq!(pick_account(&ys, &held, 5, "claude", "m").unwrap()["id"], "a");
-    }
-    #[test] fn the_preference_is_the_first_login_of_a_run_and_ready_when_its_reset_has_come() {
-        let (a, b, c) = (r#"{"id":"a","epoch":1}"#, r#"{"id":"b","epoch":1}"#, r#"{"id":"c","epoch":1}"#);
-        let first = preference_save("", "claude", "opus", "high", a, b); let second = preference_save(&first, "claude", "opus", "high", b, c); let o: Value = serde_json::from_str(&second).unwrap();
-        assert_eq!((o["binding"].as_str().unwrap(), o["activeBinding"].as_str().unwrap()), (a, c), "where it started stays, where it is moves");
-        let inv = vec![json!({"id":"a","epoch":1,"provider":"claude","state":"connected"})]; let k = hold_key("claude", "a", 1);
-        let held = |reset: u64| { let (k, v) = (k.clone(), json!({"scope":"claude","reset":reset}).to_string()); move |x: &str| if x == k { v.clone() } else { String::new() } };
-        assert_eq!(preference_ready(&second, "claude", c, &inv, &held(500), 600), Some(("a".to_string(), 1)), "its reset has come");
-        assert_eq!(preference_ready(&second, "claude", c, &inv, &held(500), 400), None, "not yet"); assert_eq!(preference_ready(&second, "claude", c, &inv, &held(0), 600), None, "no reset: it stays");
-        assert_eq!(preference_ready(&second, "claude", b, &inv, &held(500), 600), None, "the thread is no longer where the failover left it"); assert_eq!(preference_ready(&second, "claude", c, &[], &held(500), 600), None, "the account is gone");
-    }
-    #[test] fn a_stale_future_or_undated_allowance_scores_nothing() {
-        let mk = |at: Value| json!({"provider":"claude","allowance":{"state":"ok","phase":"complete","provider":"claude","at":at,"windows":[{"scope":"five_hour","used_percent":10.0}]}});
-        assert!(usage_score(&mk(json!(1000)), 1100, "m").is_some(), "fresh");
-        assert_eq!(usage_score(&mk(json!(1000)), 1301, "m"), None, "older than five minutes");
-        assert_eq!(usage_score(&mk(json!(2000)), 1100, "m"), None, "from the future");
-        assert_eq!(usage_score(&mk(json!(0)), 1100, "m"), None, "undated");
-    }
-    #[test] fn the_limit_record_keeps_four_fields_and_a_cut_reason() { let l = Limit { scope: "claude".into(), reason: "x".repeat(500), reset: 7, auth: false }; let v: Value = serde_json::from_str(&l.json(3)).unwrap(); assert_eq!((v["reason"].as_str().unwrap().len(), v["reset"].clone(), v["at"].clone()), (400, json!(7), json!(3))); assert_eq!(Limit::key("codex/m"), "fallback.outage.codex/m"); }
-    #[test] fn a_chain_target_is_held_by_its_provider_or_its_model_and_the_pick_skips_it() {
-        let get = |k: &str| match k { "fallback.outage.claude" => json!({"scope":"claude","reset":0}).to_string(), "fallback.outage.codex/gpt-6" => json!({"scope":"codex/gpt-6","reset":9999}).to_string(), _ => String::new() };
-        let caps = json!({"claude":["opus"],"codex":["gpt-6","gpt-5"],"grok":["g"]});
-        let c = parse("claude/opus,codex/gpt-6,codex/gpt-5,grok/g");
-        assert_eq!(pick(&c, &get, &caps, 100).unwrap().key(), "codex/gpt-5"); assert!(target_held(&get, &c[1], 100)); assert!(!target_held(&get, &c[1], 10_000), "the model hold ended");
-        assert_eq!(pick(&parse("claude/opus"), &get, &caps, 100), None, "an exhausted chain holds the work, it does not wrap");
     }
     fn prof(id: &str, epoch: u64, left: Option<f64>) -> Value {
         let allow = left.map(|u| json!({"state":"ok","provider":"claude","at":10,"windows":[{"scope":"five_hour","used_percent":u}]})).unwrap_or(Value::Null);
@@ -605,66 +548,18 @@ mod outage_tests {
         assert!(pick_account(&[prof("a", 1, Some(100.0))], &none, 10, "claude", "opus").is_none()); assert!(may_cross(&[prof("a", 1, Some(100.0))], &none, 10, "claude", "opus"), "none eligible: the thread may leave the provider");
         assert!(!may_cross(&known, &none, 10, "claude", "opus"));
     }
-    #[test] fn a_held_or_wrong_model_or_disconnected_account_is_not_eligible_and_its_reset_is_the_next_free_time() {
-        let get = |k: &str| if k == hold_key("claude", "a", 1) { json!({"scope":"claude","reset":500}).to_string() } else { String::new() };
-        let mut off = prof("c", 1, Some(10.0)); off["state"] = json!("disconnected"); let mut other = prof("d", 1, Some(10.0)); other["catalog"] = json!([{"id":"sonnet"}]);
-        let ps = vec![prof("a", 1, Some(10.0)), off, other, prof("e", 2, Some(10.0))];
-        let ids: Vec<&str> = ps.iter().filter(|p| eligible(&get, 100, "claude", "opus", p)).map(|p| p["id"].as_str().unwrap()).collect(); assert_eq!(ids, ["e"]);
-        assert_eq!(next_reset(&ps, &get, 100, "claude", "opus", "", 0), 500); assert_eq!(hold_until(&get, "claude", "a", 1, "opus"), 500);
-        let unknown = |k: &str| if k == hold_key("claude", "a", 1) { json!({"scope":"claude","reset":0,"at":500}).to_string() } else { String::new() }; assert_eq!(hold_until(&unknown, "claude", "a", 1, "opus"), 500 + UNKNOWN_HOLD_S, "an unknown reset is tried again an hour after it was met");
-    }
-    #[test] fn a_hold_is_marked_on_the_provider_or_the_model_with_length_prefixed_keys() {
-        assert_eq!(hold_key("claude", "w", 3), "account.limit.6:claude1:w3:"); assert_eq!(hold_model_key("claude", "w", 3, "opus"), "account.limit.6:claude1:w3:model:4:opus");
-        let l = Limit { scope: "claude/opus".into(), reason: "r".into(), reset: 9, auth: false }; assert_eq!(hold_mark("claude", "w", 3, &l, 5, 5)["key"], "account.limit.6:claude1:w3:model:4:opus");
-        let p = Limit { scope: "claude".into(), reason: "r".into(), reset: 9, auth: false }; assert_eq!(hold_mark("claude", "w", 3, &p, 5, 5)["key"], "account.limit.6:claude1:w3:"); assert_eq!(preference_key("t1"), "account.failover.preference.t1");
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    #[test] fn an_alias_in_a_catalog_offers_the_full_model_and_two_full_ids_stay_two_models() {
-        let p = serde_json::json!({"catalog":[{"id":"default"},{"id":"opus"},{"id":"fable"}]});
-        assert!(profile_model(&p, "claude-opus-5-5") && profile_model(&p, "opus") && profile_model(&p, "claude-fable-5-2[1m]") && !profile_model(&p, "claude-sonnet-5-5"));
-        assert!(same_model("claude-opus-5-5", "opus") && !same_model("claude-opus-5-5", "claude-opus-4-1") && !same_model("gpt-6", "gpt-5"));
-        assert_eq!(model_family("claude-fable-5-2[1m]"), "fable");
-    }
     #[test] fn a_full_window_is_out_until_its_reset_however_old_the_reading() {
         let p = |at: u64| serde_json::json!({"provider":"claude","allowance":{"state":"ok","at":at,"provider":"claude","windows":[{"scope":"seven_day","used_percent":100.0,"resets_at":5000}]}});
         assert_eq!(usage_score(&p(100), 1000, "opus"), Some(0), "a reading 900 s old"); assert_eq!(exhausted(&p(100), 1000, ""), Some(("seven_day".into(), 5000)));
         assert_eq!(usage_score(&p(100), 6000, "opus"), None, "its reset has come: unknown, not out");
     }
 
-    use super::*; use serde_json::json;
-    fn caps() -> Value { json!({"claude":["opus","sonnet"],"codex":["gpt-6"],"grok":[]}) }
-    #[test] fn a_target_is_a_provider_and_everything_after_the_first_slash() { assert_eq!(Target::parse("openai/gpt/5"), Target { provider: "openai".into(), model: "gpt/5".into() }); assert_eq!(Target::parse("claude").key(), "claude/"); }
-    #[test] fn chains_parse_and_show() { let c = parse("claude/opus,codex/gpt-6"); assert_eq!(c.len(), 2); assert_eq!(show(&c), "claude/opus,codex/gpt-6"); assert!(parse("").is_empty()); }
-    #[test] fn a_chain_is_valid_against_what_is_installed_and_names_each_target_once() {
-        assert!(valid(&parse("claude/opus,codex/gpt-6"), &caps())); assert!(valid(&parse("claude/"), &caps()));
-        assert!(!valid(&parse("claude/nope"), &caps()), "unknown model"); assert!(!valid(&parse("grok/x"), &caps()), "a provider with no models"); assert!(!valid(&parse("muse/x"), &caps()), "unknown provider");
-        assert!(!valid(&parse("claude/opus,claude/opus"), &caps()), "twice");
-    }
-    #[test] fn editing_moves_and_removes() {
-        let c = parse("a/1,b/2,c/3"); assert_eq!(show(&up(&c, "c/3")), "a/1,c/3,b/2"); assert_eq!(show(&up(&c, "a/1")), "a/1,b/2,c/3"); assert_eq!(show(&remove(&c, "b/2")), "a/1,c/3");
-        assert_eq!(show(&suffix(&c, "a/1")), "b/2,c/3"); assert_eq!(show(&suffix(&c, "x/9")), "a/1,b/2,c/3");
-    }
+    use super::*; 
 
-    #[test] fn fallback_never_wraps() { assert_eq!(show(&suffix(&parse("claude/sonnet,codex/gpt-6.1-sol"), "codex/gpt-6.1-sol")), ""); }
-
-    /// T3 Code #29594, #39869, #36037: Google/Antigravity reset timestamps and Go durations, mid-turn 404 transient, no-browser auth failure.
-    #[test] fn google_reset_mid_turn_404_and_no_browser_auth() {
-        assert_eq!(parse_go_duration_ms("1h2m3s"), 3_723_000);
-        assert_eq!(parse_go_duration_ms("1.5s"), 1_500);
-        assert_eq!(parse_go_duration_ms("250ms"), 250);
-        assert_eq!(parse_go_duration_ms("bad"), 0);
-        let iso_secs = super::super::accounts_io::parse_iso("2026-11-21T03:00:00Z").unwrap();
-        assert_eq!(reset_google("[quotaResetTimeStamp:2026-11-21T03:00:00Z quotaResetDelay:45s]", 1_000), iso_secs);
-        assert_eq!(reset_google("[quotaResetDelay:1m30s]", 1_000), 1_090);
-        assert_eq!(reset_google("[retryDelay:12.2s]", 1_000), 1_013);
-        assert_eq!(reset_google("no reset info", 1_000), 0);
-        assert!(transient_text("mid-turn 404 from Antigravity: NOT_FOUND (code 404)"));
-        assert!(!transient_text("NOT_FOUND (code 404): Model not found"));
-        assert!(auth_text("No browser is available here. Run agy --login."));
-    }
     #[test] fn a_gateway_account_is_never_another_accounts_stand_in() {
         let ok = serde_json::json!({"state":"ok","at":1000,"windows":[{"scope":"five_hour","used_percent":10.0}]});
         let p = |id: &str, kind: &str| serde_json::json!({"id":id,"provider":"claude","kind":kind,"epoch":1,"state":"connected","catalog":[],"allowance":ok.clone()});

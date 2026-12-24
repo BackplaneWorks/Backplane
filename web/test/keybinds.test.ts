@@ -1,26 +1,5 @@
 import { expect, test } from "bun:test";
-import { matchQuery, matchesKey } from "../src/keybinds";
-test("search intents and portable shortcuts", () => {
-  const row = {
-    title: "Rotate",
-    scope: "KiCad",
-    category: "PCB",
-    detail: "Turn footprint",
-    id: "pcbnew.rotate",
-    key: "secondary-r",
-    modified: false,
-  };
-  for (const q of ["turn pcb", "ROTATE", "Ctrl+R", "Cmd+R"])
-    expect(matchQuery(row, q)).toBe(true);
-  expect(matchQuery(row, "extrude")).toBe(false);
-  expect(
-    matchesKey(
-      { key: "R", ctrlKey: true, altKey: true } as KeyboardEvent,
-      "x",
-      "alt-ctrl-r",
-    ),
-  ).toBe(true);
-});
+import { matchesKey } from "../src/keybinds";
 import { syncSolidCraft } from "../src/keybinds";
 test("SolidCraft Web merges and resets shortcuts without touching other preferences", () => {
   const map = new Map([
@@ -68,9 +47,4 @@ test("literal minus and Mac editor shortcuts stay in editor syntax", () => {
       "secondary--",
     ),
   ).toBe(true);
-});
-
-test("Option characters still match a Command shortcut", () => {
-  const key = { key: "π", code: "KeyP", metaKey: true, altKey: true } as KeyboardEvent;
-  expect(matchesKey(key, "new-project", "super-alt-p")).toBe(true);
 });

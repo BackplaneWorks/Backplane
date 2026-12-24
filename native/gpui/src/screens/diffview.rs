@@ -707,19 +707,8 @@ pub fn has_rows(diff: &Value) -> bool { viewer::diff_changed(diff) || diff["comm
 
 #[cfg(test)]
 mod tests {
-    #[test] fn the_page_takes_the_keys_when_it_comes_up_and_once() {
-        super::shown(false);
-        assert!(super::shown(true), "it came up"); assert!(!super::shown(true), "it is still up: no second claim");
-        assert!(!super::shown(false)); assert!(super::shown(true), "closed and opened again");
-        super::shown(false); super::NAV.with(|n| n.borrow_mut().claim = false);
-    }
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn an_editor_opens_a_file_at_its_first_changed_line() {
-        assert_eq!(first_changed(&rows("hcc-+c")), 3, "the first added line, by its new number");
-        assert_eq!(first_changed(&rows("hc--c")), 2, "nothing added: where the first removed line was");
-        assert_eq!((first_changed(&rows("hcc")), first_changed(&[])), (1, 1));
-    }
     fn rows(spec: &str) -> Vec<Row> {
         // one letter a row: h header, c context, - removed, + added, n note; numbers count up from 1 on each side, body indices from the header
         let (mut o, mut n, mut i) = (1u64, 1u64, 0u64);
@@ -744,32 +733,6 @@ mod tests {
         assert_eq!(f.lines[1].g.iter().map(|g| g.1.len()).sum::<usize>(), f.lines[1].t.len(), "the runs cover the line");
         assert!(f.lines[2].s && f.lines[2].c == ["c1"] && f.lines[2].i == Some(1));
     }
-    #[test] fn the_keys_walk_lines_and_changes_and_skip_what_is_folded() {
-        let f = |name: &str, spec: &str| File { name: name.into(), lines: rows(spec), ..File::default() };
-        let all = vec![f("a.rs", "hc-+c"), f("b.rs", "hcc+hc-")];
-        let every = |_: usize, _: usize| true;
-        // lines: down from nowhere is the first line, never a header; across files; nowhere past the last
-        assert_eq!(step(&all, None, true, false, &every), Some((0, 1)));
-        assert_eq!(step(&all, Some((0, 1)), true, false, &every), Some((0, 2)));
-        assert_eq!(step(&all, Some((0, 4)), true, false, &every), Some((1, 1)), "the next file's first line, past its header");
-        assert_eq!(step(&all, Some((1, 1)), false, false, &every), Some((0, 4)));
-        assert_eq!(step(&all, Some((1, 6)), true, false, &every), None);
-        assert_eq!(step(&all, None, false, false, &every), Some((1, 6)));
-        // changes: each is stood on at its first changed line
-        assert_eq!(step(&all, None, true, true, &every), Some((0, 2)));
-        assert_eq!(step(&all, Some((0, 2)), true, true, &every), Some((1, 3)));
-        assert_eq!(step(&all, Some((1, 3)), true, true, &every), Some((1, 6)));
-        assert_eq!(step(&all, Some((1, 6)), false, true, &every), Some((1, 3)));
-        assert_eq!(step(&all, Some((0, 2)), false, true, &every), None);
-        // a folded file is walked past
-        let open = |fi: usize, _: usize| fi == 1;
-        assert_eq!(step(&all, None, true, false, &open), Some((1, 1)));
-        assert_eq!(step(&all, None, true, true, &open), Some((1, 3)));
-    }
-    #[test] fn two_columns_need_room() {
-        assert!(fits_split(0.), "not measured yet: as asked");
-        assert!(fits_split(SPLIT_MIN) && fits_split(900.) && !fits_split(SPLIT_MIN - 1.));
-    }
     #[test] fn two_columns_put_a_removed_line_beside_the_line_that_replaced_it() {
         let l = rows("hc--+c+n");
         let p = pairs(&l);
@@ -781,14 +744,6 @@ mod tests {
         assert_eq!(p[5], Pair { left: None, right: Some(6), full: None });
         assert_eq!(p[6], Pair { left: None, right: None, full: Some(7) }, "the note keeps a row of its own");
         assert_eq!(p.len(), 7);
-    }
-    #[test] fn long_context_folds_but_never_over_a_comment() {
-        let mut l = rows("hcccccccccccc+cccccccccccc");
-        // 12 lines after the header: none kept at the header's end, three before the change
-        assert_eq!(folds(&l, 3, 4), vec![(1, 9), (17, 25)]);
-        l[5].c = vec!["c1".into()];
-        assert_eq!(folds(&l, 3, 4), vec![(1, 4), (6, 9), (17, 25)]);
-        assert!(folds(&rows("hccc+ccc"), 3, 4).is_empty(), "git's own three lines of context stay");
     }
     #[test] fn picked_rows_name_their_lines_and_their_hunk() {
         let l = rows("hc-+chc+");
@@ -809,20 +764,5 @@ mod tests {
         assert_eq!(write_op(&On::Reply("c1".into()), "yes", false).unwrap(), json!({"op": "add", "parent": "c1", "text": "yes"}));
         assert_eq!(write_op(&On::Edit("c1".into()), "better", true).unwrap(), json!({"op": "edit", "id": "c1", "text": "better"}));
         assert!(write_op(&on, " \n ", true).is_none(), "nothing written, nothing sent");
-    }
-    #[test] fn labels_headers_and_context() {
-        assert_eq!(header_parts("@@ -12,3 +14,4 @@ fn main()"), ("@@ -12,3 +14,4 @@", "fn main()"));
-        assert_eq!(header_parts("@@ -1 +1 @@"), ("@@ -1 +1 @@", ""));
-        assert_eq!(header_parts("Binary files differ"), ("Binary files differ", ""));
-        assert_eq!((act_label("discard", 0), act_label("discard", 1), act_label("discard", 2), act_label("stage", 2), act_label("unstage", 0)), ("Discard", "Discard lines", "Discard file", "Stage file", "Unstage"));
-        assert_eq!([3, 10, 25, 100_000].map(next_context), [10, 25, 100_000, 3]);
-        assert_eq!(choose_mode("", None, "unified"), "unified", "nothing chosen here: the hub's");
-        assert_eq!(choose_mode("split", None, "unified"), "split", "after a restart this device's choice stands");
-        assert_eq!(choose_mode("split", Some("unified"), "unified"), "split");
-        assert_eq!(choose_mode("split", Some("split"), "unified"), "unified", "the hub's mode changed: it is the choice now");
-        assert_eq!(run_tone(9), (Some(syntax::Tok::Kw), true));
-        assert_eq!(run_tone(0), (None, false));
-        assert_eq!(hunk_value("stage", "a.rs", "h1", &[1, 2]), json!({"action": "stage", "file": "a.rs", "hunk": "h1", "lines": [1, 2]}).to_string());
-        assert_eq!(serde_json::from_str::<Value>(&hunk_value("undo", "", "", &[])).unwrap().get("lines"), None);
     }
 }

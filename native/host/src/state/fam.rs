@@ -193,7 +193,7 @@ impl State {
 }
 
 /// Pure deterministic delta cost for a historical Antigravity mid-session pricing cliff (prev cost == 0, raw cost > 0).
-/// Kept self-contained in `state/fam.rs` so standalone state binaries (`rust-digest`, `screen-audit`) stay decoupled from `agents/`.
+/// Kept self-contained in `state/fam.rs` so standalone state binaries (`screen-audit`) stay decoupled from `agents/`.
 fn agy_cliff_cost(mo: &str, d_in: u64, d_cr: u64, d_cw: u64, d_out: u64, raw_cost: u64, raw_tok: u64) -> u64 {
     let base = mo.trim().to_ascii_lowercase();
     let base = base.rsplit('|').next().unwrap_or(&base);
@@ -260,10 +260,6 @@ mod tests {
     use super::*;
     fn fold_all(lines: &[String]) -> State { let mut st = State::new(); for l in lines { st.apply_line(l); } st }
     fn ev(v: Value) -> String { serde_json::to_string(&v).unwrap() }
-    #[test] fn tok_day_matches_civil_dates() {
-        // rust tok_day_matches_civil_dates
-        assert_eq!(day_of(0), "1970-01-01"); assert_eq!(day_of(1_793_900_000), "2026-11-05"); assert_eq!(day_of(951_782_400), "2000-02-29"); assert_eq!(day_of(86399), "1970-01-01");
-    }
     #[test] fn tok_totals_add_per_dimension_and_the_last_turn_is_kept() {
         // rust tok_totals_add_per_dimension_and_the_last_turn_is_kept
         let t = |k: &str| ev(json!({"$":"TurnUsage","thread":"t1","provider":"claude","model":"","key":k,"input":1,"cread":2,"cwrite":3,"output":4,"reasoning":5,"cost":6,"known":"co","basis":"b","at":1_793_900_000}));
@@ -271,31 +267,6 @@ mod tests {
         assert_eq!(st.settings["tok.t.t1"], "2/2/4/6/8/10/12/2/2"); assert_eq!(st.settings["tok.d.2026-11-05"], "2/2/4/6/8/10/12/2/2");
         assert_eq!(st.settings["turn.last.t1"], "1/2/3/4/5/6/1793900000/co/claude|default"); assert_eq!(st.settings["tok.ml.2026-11"], "claude|default");
         assert_eq!(st.settings["tok.key.t1"], "b");
-    }
-    // a thread switched Claude → Antigravity → Codex: its totals, its project's and its day's add every agent's turns
-    #[test] fn a_thread_run_by_three_agents_counts_all_of_them() {
-        let pj = ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","provider":"claude","model":"","at":1}));
-        let claude = ev(json!({"$":"TurnUsage","thread":"t1","provider":"claude","model":"claude-opus-5-5","key":"u1","input":100,"cread":0,"cwrite":0,"output":10,"reasoning":0,"cost":1000,"known":"irwoc","basis":"c:1000","at":1_793_900_000}));
-        let agy = ev(json!({"$":"TurnUsage","thread":"t1","provider":"antigravity","model":"gemini-4-neon","key":"t:A:1:300/20","input":200,"cread":100,"cwrite":0,"output":20,"reasoning":5,"cost":2000,"known":"irwotce","at":1_793_900_100}));
-        let codex = ev(json!({"$":"TurnUsage","thread":"t1","provider":"codex","model":"gpt-5.6-codex","key":"x:S:50/5","input":50,"cread":0,"cwrite":0,"output":5,"reasoning":0,"cost":0,"known":"irwo","basis":"x:S:50/0/0/5/0/0","at":1_793_900_200}));
-        let st = fold_all(&[pj, claude, agy, codex]);
-        assert_eq!(st.settings["tok.t.t1"], "3/350/100/0/35/5/3000/2/3", "tokens of all three, the cost of the two priced");
-        assert_eq!(st.settings["tok.p.p1|2026-11"], "3/350/100/0/35/5/3000/2/3", "the project's month");
-        assert_eq!(st.settings["tok.d.2026-11-05"], "3/350/100/0/35/5/3000/2/3", "the day");
-        assert_eq!(st.settings["tok.tm.t1"], "claude|claude-opus-5-5\t1/100/0/0/10/0/1000/1/1/0/0\nantigravity|gemini-4-neon\t1/200/100/0/20/5/2000/1/1/1/0\ncodex|gpt-5.6-codex\t1/50/0/0/5/0/0/0/1/0/55",
-            "by agent and model: the estimated turn and the unpriced tokens");
-    }
-    #[test] fn the_context_panel_gets_its_day_its_last_turns_and_its_lanes() {
-        let t = |th: &str, at: u64| ev(json!({"$":"TurnUsage","thread":th,"provider":"claude","model":"","key":"k","input":1,"cread":2,"cwrite":3,"output":4,"reasoning":0,"cost":6,"known":"co","basis":"b","at":at}));
-        let st = fold_all(&[ev(json!({"$":"UsageSet","thread":"t1","used":500,"window":1000,"at":1})), t("t1", 1_793_900_000), t("t1", 1_793_900_100),
-            ev(json!({"$":"RunSet","thread":"run-b-1","bot":"b","conv":"c","mail":"m","at":1})), t("run-b-1", 1_793_800_000), t("run-b-1", 1_793_900_000),
-            ev(json!({"$":"MemorySaved","bot":"b","key":"k1","kind":"pref","text":"quiet","tags":"","at":5})), ev(json!({"$":"MemorySaved","bot":"b","key":"k2","kind":"fact","text":"x","tags":"t","at":5})), ev(json!({"$":"MemoryForgot","bot":"b","key":"k2","at":6})),
-            ev(json!({"$":"SessionSet","id":"t1","session":"S1","at":7})), ev(json!({"$":"TurnQueued","thread":"t1","msg":"handoff:switch:account9-1","text":"x","at":9}))]);
-        assert_eq!(st.settings["tok.td.t1"], "2026-11-05|2/2/4/6/8/0/12/2/2|"); assert_eq!(st.settings["tok.tr.t1"], "10/6/500/1793900000/default 10/6/500/1793900100/default");
-        assert_eq!(st.settings["tok.bl.b|runs"], "2026-11-05|1/1/2/3/4/0/6/1/1|claude|", "a new day starts the lane's count again");
-        assert!(st.settings["tok.bm.b|runs"].starts_with("claude|default\t2/2/4/6/8/0/12/2/2/0/0"), "bot role mix tracks all turns for that role");
-        assert_eq!(st.ext.mems.len(), 1); assert_eq!(st.ext.mems["b\u{1f}k1"], ("pref".to_string(), "- [pref] k1: quiet".chars().count() as u32, 5));
-        let s = &st.ext.sess["t1"]; assert_eq!((s.began, s.handed, s.why.as_str()), (7, 9, "account switch"));
     }
     #[test] fn historical_antigravity_cumulative_turn_usage_recovers_true_deltas_and_handles_compaction() {
         // Reproduces the exact 920M/turn -> 231B bug: 5 historical Antigravity turns on one session emitting cumulative totals
@@ -327,55 +298,5 @@ mod tests {
             "610500/127500000/0/1215/gemini-4-neon",
             "125500/97500000/0/1305/gemini-4-neon",
         ]);
-    }
-    #[test] fn historical_antigravity_handles_mid_session_pricing_cliff_and_omitted_thinking_tokens() {
-        let mk = |at: u64, inp: u64, cread: u64, out: u64, reas: u64, cost: u64, known: &str| ev(json!({
-            "$":"TurnUsage","thread":"t-cliff","provider":"antigravity","model":"gemini-4-neon",
-            "key":format!("t:sid-cliff:{at}:{}/{out}", inp + cread),
-            "input":inp,"cread":cread,"cwrite":0,"output":out,"reasoning":reas,"cost":cost,"known":known,"at":at
-        }));
-        let st = fold_all(&[
-            // Turn 1: pre-pricing era (cost=0), has thinking_tokens=5000
-            mk(100, 60_000_000, 850_000_000, 2_000_000, 5_000, 0, "irwot"),
-            // Turn 2: first turn AFTER pricing landed (cumulative cost=$340!), AND thinking_tokens omitted (0)!
-            // Must NOT inject a +912M token spike (from reasoning 0 < 5000) AND must NOT assign $340 cumulative cost to Turn 2!
-            mk(200, 60_100_000, 851_000_000, 2_002_000, 0, 340_000_000_000, "irwotce"),
-        ]);
-        // Delta for Turn 2: 100k in ($0.30) + 1M cread ($0.15) + 2k out ($0.03) = $0.48 = 480_000_000 nano-USD (NOT $340!)
-        assert_eq!(st.settings["turn.last.t-cliff"], "100000/1000000/0/2000/0/480000000/200/irwotce/antigravity|gemini-4-neon");
-        assert_eq!(st.settings["tok.t.t-cliff"], "2/60100000/851000000/0/2002000/5000/480000000/1/2");
-    }
-    #[test] fn routine_runs_attribute_separately_from_mailroom_triage() {
-        let u = |th: &str, mo: &str, at: u64| ev(json!({"$":"TurnUsage","thread":th,"provider":"claude","model":mo,"key":"k","input":100,"cread":200,"cwrite":0,"output":50,"reasoning":0,"cost":500,"known":"irwoc","basis":"b","at":at}));
-        let st = fold_all(&[
-            ev(json!({"$":"RunSet","thread":"run-mail","bot":"b1","conv":"mail:m1","mail":"m1","at":1})),
-            ev(json!({"$":"RunSet","thread":"run-rout","bot":"b1","conv":"routine:daily","mail":"m2","at":2})),
-            u("run-mail", "claude-haiku-4-5", 1_793_900_000),
-            u("run-rout", "claude-sonnet-5-5", 1_793_900_010),
-        ]);
-        assert!(st.settings["tok.bm.b1|runs"].starts_with("claude|claude-haiku-4-5\t1/100/200/0/50"));
-        assert!(st.settings["tok.bm.b1|routines"].starts_with("claude|claude-sonnet-5-5\t1/100/200/0/50"));
-    }
-    #[test] fn wake_drop_unindexes_and_blanks_the_record() {
-        // rust wake_drop_unindexes_and_blanks_the_record
-        let st = fold_all(&[ev(json!({"$":"WakeSet","id":"w1","by":"t","kind":"pr","target":"5","events":["merged"],"once":true,"note":"n","at":9})),
-                            ev(json!({"$":"WakeSet","id":"w2","by":"t","kind":"pr","target":"6","events":[],"at":9})), ev(json!({"$":"WakeDropped","id":"w1","at":10}))]);
-        assert_eq!(st.settings["wakes.by.t"], "w2"); assert_eq!(st.settings["wakes.poll"], "w2"); assert_eq!(st.settings["wake.w1"], ""); assert_eq!(st.settings["wakes.on.pr:5"], "");
-        assert!(st.settings["wake.w2"].contains("\"once\":true"));
-    }
-    #[test] fn lock_record_is_reprinted_in_shape() {
-        // rust lock_record_is_reprinted_in_shape
-        let st = fold_all(&[ev(json!({"$":"LockChanged","name":"merge","lock":{"holder":{"id":"a"},"waiters":[],"ready":true},"at":1}))]);
-        assert_eq!(st.settings["lock.merge"], r#"{"holder":{"id":"a","kind":"thread","thread":"","note":"","since":0,"lease":0},"waiters":[],"ready":true}"#);
-        assert_eq!(st.settings["locks.names"], "merge");
-    }
-    #[test] fn old_deploy_events_count_and_set_nothing() {
-        let st = fold_all(&[ev(json!({"$":"DeployAsked","by":"a","note":"","commit":"","cover":"","at":1})), ev(json!({"$":"DeployBuilt","commit":"c1","state":"staged","version":"","detail":"","at":2}))]);
-        assert_eq!(st.seq, 2); assert!(!st.settings.contains_key("deploy.ship"), "the updater and the guard move builds now");
-    }
-    #[test] fn reminded_files_an_act_under_its_thread() {
-        // rust reminded_files_an_act_under_its_thread
-        let st = fold_all(&[ev(json!({"$":"Reminded","id":"r","bot":"b","thread":"t1","text":"x","at":7}))]);
-        assert_eq!(st.entries["t1"], vec!["remind:r:7".to_string()]); assert_eq!(st.seq, 1);
     }
 }

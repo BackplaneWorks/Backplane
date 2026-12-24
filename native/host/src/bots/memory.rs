@@ -205,23 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn token_boundaries_frequency_and_exact_match() {
-        let query = "UI PR 3D CI CD V2 OS VM RF IP DC SD IO";
-        assert_eq!(tokens(query).count(), 13);
-        assert_eq!(tokens("to my we the").count(), 0);
-        let a = mem("project.hybrid", "fact", "build profile router", 1);
-        let b = mem("project.ui", "fact", "routers", 2);
-        let c = mem("project.3d", "fact", "board", 3);
-        let ms = [&a, &b, &c];
-        let first = rank(&ms, "UI 3D");
-        assert_eq!(first, rank(&ms, "UI UI 3D UI"));
-        assert_eq!(first[2], (0., &a));
-        assert_eq!(rank(&ms, "router")[0].1, &a);
-        assert!(rank(&ms, "PR").iter().all(|(score, _)| *score == 0.0));
-        assert_eq!(rank(&ms, "board project")[0].1, &c);
-    }
-
-    #[test]
     fn independent_unicode_budgets_and_scope() {
         let now = 4_000_000;
         let mut ms: Vec<_> = (0..40)

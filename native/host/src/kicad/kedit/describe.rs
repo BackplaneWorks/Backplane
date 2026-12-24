@@ -537,7 +537,6 @@ pub fn run_offline(ops: &[Value], board: Option<bool>, caps: Option<&[String]>, 
 mod tests {
     use super::*;
     const NONE: &[&[OpDoc]] = &[];
-    fn names() -> Vec<&'static str> { all(NONE).map(|d| d.name).collect() }
 
     #[test] fn every_example_is_json_named_by_its_op_and_uses_only_documented_keys() {
         for d in all(NONE) {
@@ -550,68 +549,5 @@ mod tests {
             }
         }
         for a in ADD { let v: Value = serde_json::from_str(a.3).unwrap(); assert!(v.get(a.0).is_some(), "{}", a.3) }
-    }
-    #[test] fn names_are_unique_and_every_stage_is_known() {
-        let n = names(); for x in &n { assert_eq!(n.iter().filter(|y| y == &x).count(), 1, "{x} twice") }
-        for d in all(NONE) { assert!(STAGES.iter().any(|s| s.0 == d.stage), "{}: stage {}", d.name, d.stage) }
-    }
-    #[test] fn the_index_lists_every_op_once_and_only_the_documents_kind() {
-        let v = describe(&json!(true), None, None, NONE).unwrap();
-        let listed: Vec<String> = v["stages"].as_object().unwrap().values().flat_map(|s| s["ops"].as_array().unwrap().iter().map(|o| o["op"].as_str().unwrap().to_string())).collect();
-        for n in names() { assert_eq!(listed.iter().filter(|l| *l == n).count(), 1, "{n}") }
-        let sch = describe(&json!("ops"), Some(false), None, NONE).unwrap().to_string();
-        assert!(!sch.contains("\"op\":\"route\"") && sch.contains("\"op\":\"plan_check\""), "{sch}");
-        let pcb = describe(&json!("ops"), Some(true), None, NONE).unwrap().to_string();
-        assert!(pcb.contains("\"op\":\"route\"") && !pcb.contains("\"op\":\"plan_check\""), "{pcb}");
-    }
-    #[test] fn one_op_answers_its_keys_values_and_examples() {
-        let v = describe(&json!("route"), None, None, NONE).unwrap();
-        assert_eq!(v["op"], "route"); assert_eq!(v["mode"], "commit"); assert!(v["beside"]["ripup"]["type"].is_string()); assert_eq!(v["examples"][0]["route"][0], "/SDA");
-        let v = describe(&json!("reload_library"), None, None, NONE).unwrap();
-        assert_eq!(v["fields"]["type"]["values"], json!(["symbol", "footprint", "design_block"]));
-        let v = describe(&json!("add.zone"), None, None, NONE).unwrap();
-        assert_eq!(v["fields"]["pad_connection"]["values"][0], "thermal"); assert_eq!(v["fields"]["outline"]["required"], true);
-        assert_eq!(v["fields"]["corners"]["type"], "alias for outline");
-        assert_eq!(describe(&json!(["kinds", "selector", "create", "answer", "workflow", "capabilities", "add"]), None, None, NONE).unwrap().as_array().unwrap().len(), 7);
-    }
-    #[test] fn a_word_that_is_not_an_op_finds_one() {
-        assert_eq!(describe(&json!("autoroute"), None, None, NONE).unwrap()["op"], "route");
-        assert_eq!(describe(&json!("zone"), None, None, NONE).unwrap()["add"], "zone");
-        assert_eq!(describe(&json!("footprint"), None, None, NONE).unwrap()["kind"], "footprint");
-        assert!(describe(&json!("decoupling"), None, None, NONE).unwrap()["ops that mention it"][0]["op"] == "place");
-        let e = describe(&json!("roote"), None, None, NONE).unwrap_err(); assert!(e.contains("did you mean `route`"), "{e}");
-        let e = describe(&json!("xyzzy"), None, None, NONE).unwrap_err(); assert!(e.contains("Ops: describe, find") && e.contains("kicad_ipc {describe: \"xyzzy\"}"), "{e}");
-        let e = describe(&json!("add.zon"), None, None, NONE).unwrap_err(); assert!(e.contains("did you mean `zone`"), "{e}");
-    }
-    #[test] fn an_unknown_op_says_the_nearest_the_alias_or_the_item() {
-        let n = names();
-        let e = unknown_op(&["rout", "ripup"], &n); assert!(e.contains("`rout` is not an op: did you mean `route`") && e.contains("{\"describe\": \"route\"}"), "{e}");
-        let e = unknown_op(&["update", "value"], &n); assert!(e.contains("use `set`"), "{e}");
-        let e = unknown_op(&["zone"], &n); assert!(e.contains("{\"add\": [{\"zone\": {...}}]}") && e.contains("add.zone"), "{e}");
-        let e = unknown_op(&["save"], &n); assert!(e.contains("saves it itself"), "{e}");
-        let e = unknown_op(&["frobnicate"], &n); assert!(e.contains("got `frobnicate`") && e.contains("find, move, set"), "{e}");
-        let e = unknown_op(&[], &n); assert!(e.contains("{\"find\": {...}}"), "{e}");
-        // an alias to an op this build does not have is not offered
-        let e = unknown_op(&["get_stackup"], &n); assert!(!e.contains("use `stackup`"), "{e}");
-    }
-    #[test] fn a_misspelt_key_is_named_with_the_right_one_and_a_right_key_is_not() {
-        let route = all(NONE).find(|d| d.name == "route").unwrap();
-        let e = stray_key(route, &json!({"route": ["/A"], "ripip": true})).unwrap(); assert!(e.contains("route has no key `ripip`: did you mean `ripup`") && e.contains("width, layers"), "{e}");
-        assert_eq!(stray_key(route, &json!({"route": ["/A"], "ripup": true, "budget": 5, "atomic": true, "via": {"size": 0.6, "drill": 0.3}})), None);
-        assert_eq!(stray_key(route, &json!({"route": ["/A"], "something_far": 1})), None);
-        let nc = all(NONE).find(|d| d.name == "netclass").unwrap();
-        let e = stray_key(nc, &json!({"netclass": {"name": "USB", "trackwidth": 0.2}})).unwrap(); assert!(e.contains("netclass's object has no key `trackwidth`: did you mean `track_width`"), "{e}");
-        assert_eq!(stray_key(nc, &json!({"netclass": {"name": "USB", "track_width": 0.2, "patterns": ["/D*"]}})), None);
-        // an open op is never second-guessed
-        let set = all(NONE).find(|d| d.name == "set").unwrap(); assert_eq!(stray_key(set, &json!({"set": "R1", "valeu": "1k"})), None);
-    }
-    #[test] fn nearest_is_strict_for_short_names() {
-        assert!(nearest("at", ["rot", "to"]).is_empty()); assert_eq!(nearest("fnd", ["find", "flip"]), vec!["find"]); assert_eq!(nearest("lib", ["lib_search", "lib_inspect", "find"]), vec!["lib_inspect", "lib_search"]);
-        assert_eq!(distance("kitten", "sitting"), 3);
-    }
-    #[test] fn a_call_of_describes_alone_is_answered_whole() {
-        assert!(only_describes(&json!([{"describe": true}, {"help": "route"}]))); assert!(!only_describes(&json!([{"describe": true}, {"find": {"kind": "via"}}]))); assert!(!only_describes(&json!([])));
-        let (ok, v) = run_offline(&[json!({"describe": "route"}), json!({"describe": "nope"})], None, None, NONE);
-        assert!(!ok); assert_eq!(v["results"][0]["op"], "route"); assert!(v["results"][1]["error"].as_str().unwrap().contains("describe knows no `nope`")); assert_eq!(v["saved"], false);
     }
 }

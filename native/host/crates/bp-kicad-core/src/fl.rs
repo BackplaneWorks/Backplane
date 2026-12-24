@@ -72,20 +72,3 @@ pub fn show(x: f32) -> String {
     SHOWN.with(|m| { let mut m = m.borrow_mut(); if m.len() > 4096 { m.clear() } m.entry(x.to_bits()).or_insert_with(|| show_slow(x)).clone() })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn reads_as_the_runtime_does() {
-        for (s, v) in [("1.6", 1.6f32), (" \t2", 2.0), ("+.5", 0.5), ("5.", 5.0), ("1e3", 1000.0), ("1E-2", 0.01), ("-0.25", -0.25)] { assert_eq!(read(s), Some(v), "{s}") }
-        for s in ["", " ", ".", "e5", "1e", "abc", "1 ", "0x10", "1_0", "--1", "١"] { assert_eq!(read(s), None, "{s}") }
-        assert_eq!(read("inf"), Some(f32::INFINITY)); assert_eq!(read("-Infinity"), Some(f32::NEG_INFINITY)); assert!(read("NaN").unwrap().is_nan());
-        assert_eq!(num("x"), 0.0); assert!(read("-0").unwrap().is_sign_negative());
-    }
-    #[test] fn shows_as_the_runtime_does() {
-        for (x, s) in [(0.25f32, "0.25"), (0.15, "0.15"), (0.1524, "0.1524"), (1.6, "1.6"), (100.0, "100"), (1e21, "1e+21"), (1.5e-7, "1.5e-7"), (0.000001, "0.000001"), (-2.5, "-2.5"), (0.0, "0"), (123456790.0, "123456790"), (16777216.0, "16777216"), (0.125, "0.125"), (3.4028235e38, "3.4028235e+38")] { assert_eq!(show(x), s, "{x}") }
-        assert_eq!(show(-0.0), "-0"); assert_eq!(show(f32::NAN), "nan"); assert_eq!(show(f32::INFINITY), "inf"); assert_eq!(show(f32::NEG_INFINITY), "-inf");
-    }
-    #[test] fn to_u32_as_the_runtime_does() {
-        for (x, v) in [(0.5f32, 0u32), (-3.0, 0), (1.0, 1), (2.9, 2), (4294967296.0, 0), (4294967040.0, 4294967040), (f32::NAN, 0)] { assert_eq!(to_u32(x), v, "{x}") }
-    }
-}

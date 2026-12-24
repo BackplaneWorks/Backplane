@@ -1,7 +1,7 @@
 import Foundation
 
 // Which threads sit under a project, and which behind its "Settled (N)" row. Pure: the hub decides what is settled (its `settled` flag and `settledAt`),
-// this only splits and orders, so the grouping is one tested function (Tests/ThreadGroupsTests.swift, scripts/mobile/ios-thread-groups-test.sh).
+// this only splits and orders, so the grouping is one tested function (Tests/ThreadGroupsTests.swift, scripts/mobile/ios-unit-tests.sh).
 protocol ShelvedThread {
     var id: String { get }
     var project: String { get }

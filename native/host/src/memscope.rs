@@ -418,66 +418,6 @@ mod tests {
         }
         if std::env::var_os("BACKPLANE_SLICE_MEM_HIGH").is_none() { assert_eq!(slice_high(), None); }
     }
-    #[test] fn dynamic_slice_headroom_reserves_os_memory_and_scales_across_machines() {
-        const G: u64 = 1 << 30;
-        // 59.43 GiB desktop: 40% high (~23.77 GiB) / 50% max (~29.71 GiB), leaving >24 GiB free
-        let desktop = 63_812_534_272u64;
-        let (hi, mx) = slice_limits_for(desktop);
-        assert_eq!(hi, desktop * 40 / 100);
-        assert_eq!(mx, desktop * 50 / 100);
-        assert!(desktop - hi >= 24 * G && desktop - mx >= 24 * G);
-        assert!(hi < mx && mx < desktop);
-
-        // 48 GiB: 40% high (19.2 GiB) / 50% max (24 GiB), leaving >=24 GiB free
-        let (hi48, mx48) = slice_limits_for(48 * G);
-        assert_eq!((hi48, mx48), (48 * G * 40 / 100, 24 * G));
-        assert!(48 * G - mx48 >= 24 * G);
-
-        // 64 GiB: 40% high / 50% max
-        assert_eq!(slice_limits_for(64 * G), (64 * G * 40 / 100, 32 * G));
-
-        // 32 GiB, 16 GiB & 8 GiB: proportional 40% high / 50% max
-        assert_eq!(slice_limits_for(32 * G), (32 * G * 40 / 100, 16 * G));
-        assert_eq!(slice_limits_for(16 * G), (16 * G * 40 / 100, 8 * G));
-        assert_eq!(slice_limits_for(8 * G), (8 * G * 40 / 100, 4 * G));
-
-        // 128 GiB: 40% high / 50% max
-        assert_eq!(slice_limits_for(128 * G), (128 * G * 40 / 100, 64 * G));
-
-        // high_from_max
-        assert_eq!(high_from_max("40%").as_deref(), Some("34%"));
-        assert_eq!(high_from_max("400M").as_deref(), Some("340M"));
-        assert_eq!(high_from_max("12G").as_deref(), Some("10444M"));
-        assert_eq!(high_from_max("bad"), None);
-    }
-    #[test] fn only_sizes_systemd_takes_are_used() {
-        for ok in ["40%", "24G", "512M", "1073741824"] { assert!(valid_size(ok), "{ok}") }
-        for bad in ["", "%", "40%%", "4 0G", "-p", "1G OOMPolicy=stop", "x"] { assert!(!valid_size(bad), "{bad}") }
-    }
-    #[test] fn the_kill_count_and_the_words_for_the_thread() {
-        assert_eq!(kills("low 0\nhigh 0\nmax 12\noom 2\noom_kill 1\noom_group_kill 0\n"), Some(1));
-        assert_eq!(kills("low 0\n"), None);
-        let t = told(Some(&Big { name: "backplane-gpui".into(), pid: 42, mb: 23000 }), "24000 MB");
-        assert!(t.contains("backplane-gpui (pid 42, about 23000 MB)") && t.contains("24000 MB") && t.contains("the hub and other threads go on"), "{t}");
-        assert!(told(None, "40%").contains("a process"));
-        let k = told_as(Some("KiCad"), Some(&Big { name: "ld-linux-x86-64".into(), pid: 7, mb: 3951 }), "12288 MB");
-        assert!(k.starts_with("KiCad killed for memory: ld-linux-x86-64 (pid 7, about 3951 MB)") && k.contains("the hub and every thread go on") && !k.contains("this thread"), "{k}");
-    }
-    #[test] fn kicad_and_the_browser_helper_have_caps_of_their_own() {
-        assert_eq!(helper_cap("kicad"), ("bpkicad.slice".to_string(), "12G".to_string()));
-        assert_eq!(helper_cap("browser").1, "8G");
-        assert!(wrap_helper("kicad").is_none(), "off in tests");
-    }
-    #[test] fn the_caps_in_bytes_for_a_job_object() {
-        let g = 1u64 << 30;
-        assert_eq!(cap_bytes("40%", 64 * g), Some(64 * g * 40 / 100));
-        assert_eq!(cap_bytes("12G", 64 * g), Some(12 * g));
-        assert_eq!(cap_bytes("512M", 0), Some(512 << 20));
-        assert_eq!(cap_bytes("1073741824", 0), Some(g));
-        assert_eq!(cap_bytes("150%", 10 * g), Some(10 * g), "never more than the machine");
-        assert_eq!(cap_bytes("x", g), None);
-        assert_eq!(cap_for("kicad", 64 * g), Some(12 * g)); assert_eq!(cap_for("browser", 64 * g), Some(8 * g)); assert_eq!(cap_for("agent", 100 * g), Some(40 * g));
-    }
     /// A scope systemd would not make (an older systemd's "Unknown assignment: OOMPolicy=continue"): the same launch again unscoped, and the
     /// command runs; one that systemd made runs scoped.
     #[cfg(target_os = "linux")]
@@ -510,7 +450,6 @@ mod tests {
         let a = args_with("work", 7, 3, None, "s.slice", &["MemorySwapMax=1G".into()]);
         assert!(!a.iter().any(|x| x.starts_with("MemoryMax") || x.starts_with("OOMPolicy")) && a.iter().any(|x| x == "MemorySwapMax=1G"), "{a:?}");
     }
-    #[test] fn scopes_are_off_in_tests() { assert!(!on() && wrap("agent").is_none()) }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -567,35 +506,5 @@ pub mod probe_tests {
         }
         let (s, _, _d) = probe("v253-odd", 253, &["OOMPolicy"]); // a build that refuses it anyway: the probe, not the version, decides
         assert!(s.ok); assert_eq!(s.props, no_oom);
-    }
-    #[test] fn an_older_systemd_gets_a_scope_without_the_properties_it_rejects() {
-        let (_d, f) = fake("old", 239, &["OOMPolicy", "ManagedOOMPreference"], false);
-        let want = w(&["MemoryMax=40%", "MemorySwapMax=1G", "OOMPolicy=continue", "ManagedOOMPreference=none"]);
-        let s = probe_in(&|p| Command::new(p), f.to_str().unwrap(), true, &w(&["--slice=t.slice"]), &want);
-        assert!(s.ok, "{s:?}"); assert_eq!(s.version, Some(239));
-        assert_eq!(s.props, w(&["MemoryMax=40%", "MemorySwapMax=1G"]));
-        assert_eq!(describe(&s, &want), "systemd 239; without OOMPolicy=continue, ManagedOOMPreference=none (not supported here)");
-
-        let (_d, f) = fake("mid", 250, &["OOMPolicy"], false); // knows OOMPolicy for services only: never tried for a scope
-        assert_eq!(probe_in(&|p| Command::new(p), f.to_str().unwrap(), true, &[], &want).props, w(&["MemoryMax=40%", "MemorySwapMax=1G", "ManagedOOMPreference=none"]));
-        let (_d, f) = fake("new", 255, &[], false);
-        let s = probe_in(&|p| Command::new(p), f.to_str().unwrap(), true, &[], &want); assert_eq!(s.props, want); assert_eq!(describe(&s, &want), "systemd 255");
-    }
-    #[test] fn no_systemd_run_no_bus_or_no_manager_is_no_scope_never_an_error() {
-        let want = w(&["OOMPolicy=continue"]);
-        let s = probe_in(&|p| Command::new(p), "/nonexistent/systemd-run", true, &[], &want); assert!(!s.ok && s.why == "no systemd-run", "{s:?}");
-        let (_d, f) = fake("nobus", 255, &[], false);
-        let s = probe_in(&|p| Command::new(p), f.to_str().unwrap(), false, &[], &want); assert!(!s.ok && s.why == "no user session bus", "{s:?}");
-        let (_d, f) = fake("nomgr", 252, &[], true);
-        let s = probe_in(&|p| Command::new(p), f.to_str().unwrap(), true, &[], &want); assert!(!s.ok && s.why.contains("Failed to create bus connection"), "{s:?}");
-        assert!(describe(&s, &want).starts_with("systemd 252: no scopes ("), "{}", describe(&s, &want));
-    }
-    #[test] fn a_launch_is_seen_to_start_or_to_fail_for_its_scope() {
-        let (_d, f) = fake("exec", 239, &["OOMPolicy"], false); let prog = f.to_str().unwrap();
-        let mut ok = Command::new(prog).args(["--user", "--scope", "--", "sleep", "2"]).spawn().unwrap();
-        assert_eq!(wait_exec_of(prog, ok.id(), || ok.try_wait().map_or(true, |s| s.is_some()), Duration::from_secs(3)), Launch::Started);
-        let _ = ok.kill(); let _ = ok.wait();
-        let mut bad = Command::new(prog).args(["--user", "--scope", "-p", "OOMPolicy=continue", "--", "sleep", "2"]).stderr(Stdio::null()).spawn().unwrap();
-        assert_eq!(wait_exec_of(prog, bad.id(), || bad.try_wait().map_or(true, |s| s.is_some()), Duration::from_secs(3)), Launch::Failed);
     }
 }

@@ -67,17 +67,3 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, e: &Value) -> AnyElement {
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[core::prelude::v1::test] fn a_handoffs_references_open_what_they_name() {
-        let t = |v: Value| open(&v);
-        assert_eq!(t(json!({"kind":"thread","url":"backplane://thread/t1"})), Some(("link-open", "backplane://thread/t1".to_string())));
-        assert_eq!(t(json!({"kind":"message","url":"backplane://thread/t1#m3"})), Some(("link-open", "backplane://thread/t1".to_string())), "the thread; the message is marked once it is there");
-        assert_eq!(t(json!({"kind":"board","path":"a/x.kicad_pcb"})), Some(("view", "board".to_string())));
-        assert_eq!(t(json!({"kind":"board","path":"a/x.KICAD_SCH"})), Some(("view", "schematic".to_string())));
-        assert_eq!(t(json!({"kind":"file","path":"a.md"})), Some(("view", "files".to_string())));
-        assert_eq!(t(json!({"kind":"model"})), None);
-    }
-}

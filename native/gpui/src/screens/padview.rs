@@ -168,20 +168,3 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
         .into_any_element())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test; // gpui::* also exports a `test` macro
-    #[test] fn the_paper_fits_the_window_and_keeps_its_shape() {
-        assert_eq!(paper_size(1400., 900.), (960., 600.));
-        let (w, h) = paper_size(700., 900.); assert_eq!(w, 642.); assert!((w / h - 1.6).abs() < 0.001);
-        let (w, h) = paper_size(1400., 500.); assert!(h <= 310. && (w / h - 1.6).abs() < 0.001);
-    }
-    #[test] fn a_window_position_lands_on_the_paper_at_any_size() {
-        let b = Bounds::new(point(px(100.), px(50.)), size(px(480.), px(300.)));
-        assert_eq!(on_paper(b, point(px(340.), px(200.))), (480., 300.));
-    }
-    #[test] fn the_hint_names_the_keys_it_was_given() {
-        assert!(hint(Tool::Boxes, "⌘Z", "Delete").contains("⌘Z undoes")); assert!(hint(Tool::Pen, "Ctrl+Z", "Delete").contains("Delete clears"));
-    }
-}

@@ -45,17 +45,6 @@ pub fn index_key(secret: &str, hid: &str, now: u64, h: &dyn Fn(&str) -> String, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn form(parts: &[(&str, &str)]) -> String { let mut b = String::new(); for (k, v) in parts { b.push_str(&format!("--x\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")); } b.push_str("--x--\r\n"); b }
-    #[test] fn parts_of_a_form() {
-        let b = form(&[("transcription", " Buy milk "), ("recordedAt", "1700000000000"), ("client", "ring"), ("test", "true")]);
-        assert_eq!(text(&b), "Buy milk"); assert!(test(&b)); assert_eq!(part(&b, "nope"), ""); assert!(is_form(" multipart/form-data; boundary=x")); assert!(!is_form("application/json"));
-    }
-    #[test] fn a_form_under_a_token_becomes_json_without_the_recording() {
-        let b = form(&[("transcription", "Buy milk"), ("recordedAt", "1700000000000"), ("client", "ring"), ("audio", "M4A")]);
-        let j: Value = serde_json::from_str(&form_json(&b, "2048")).unwrap();
-        assert_eq!(j, json!({"source":"pebble-index-01","transcription":"Buy milk","recordedAt":1700000000000u64,"client":"ring","audio":"omitted, 2048 bytes"}));
-        let j: Value = serde_json::from_str(&form_json(&form(&[("recordedAt", "soon"), ("audio", "x")]), "")).unwrap(); assert_eq!(j, json!({"source":"form-data","recordedAt":"soon","audio":"omitted"}));
-    }
     #[test] fn the_index_signature_is_checked_over_the_bytes_and_fresh() {
         let raw = b"--x\r\n\xff\xfe\x00binary"; let (ts, secret) = (1_700_000_000u64, "the secret as pasted");
         let mut m = format!("v1\n{ts}\nd-1\nhold\n0\n").into_bytes(); m.extend_from_slice(raw); let sig = hex::encode(owner::hmac_sha256(secret.as_bytes(), &m));

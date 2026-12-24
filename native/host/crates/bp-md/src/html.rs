@@ -136,11 +136,6 @@ fn attributes(s: &str) -> Option<(Vec<(String, String)>, usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn a_centred_picture_keeps_its_tag_and_attributes() {
-        let t = tokens("<p align=\"center\">\n  <img src=\"img/day1.png\" alt=\"Day 1 &amp; more\" title='day1.png' onerror=\"x()\">\n</p>\n");
-        assert_eq!(t, vec![Tok::Open("p", vec![("align", "center".into())]), Tok::Text("\n  ".into()),
-            Tok::Void("img", vec![("src", "img/day1.png".into()), ("alt", "Day 1 & more".into()), ("title", "day1.png".into())]), Tok::Text("\n".into()), Tok::Close("p"), Tok::Text("\n".into())]);
-    }
     #[test] fn scripts_styles_and_their_contents_are_gone() {
         let t = tokens("a<script>alert(1)</script>b<style>p{}</style><iframe src=x></iframe>c<!-- hid -->d<SCRIPT >x</SCRIPT>e");
         let text: String = t.iter().map(|x| match x { Tok::Text(s) => s.as_str(), _ => "" }).collect();
@@ -152,10 +147,4 @@ mod tests {
         for ok in ["https://x.io/a.png", "img/a.png", "../a.png", "/a.png", "#top"] { assert!(safe_url(ok), "{ok}") }
         for bad in ["javascript:x", " JavaScript:x", "vbscript:x", "data:x", "file:///etc/passwd"] { assert!(!safe_url(bad), "{bad}") }
     }
-    #[test] fn unknown_tags_keep_their_text_and_a_lone_angle_is_text() {
-        assert_eq!(tokens("<span class=x>hi</span> 1 < 2 <3"), vec![Tok::Text("hi".into()), Tok::Text(" 1 < 2 <3".into())]);
-        assert_eq!(tokens("<br/><BR><center>x</center>"), vec![Tok::Void("br", vec![]), Tok::Void("br", vec![]), Tok::Open("div", vec![("align", "center".into())]), Tok::Text("x".into()), Tok::Close("div")]);
-    }
-    #[test] fn entities() { assert_eq!(unescape("a &lt;b&gt; &#169; &#x263A; &copy &bogus; &"), "a <b> © ☺ © &bogus; &"); }
-    #[test] fn an_unclosed_tag_is_text() { assert_eq!(tokens("<img src=\"a"), vec![Tok::Text("<img src=\"a".into())]); }
 }

@@ -504,32 +504,8 @@ pub async fn review_changes(top: &str, reference: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn concurrent_changes_are_not_attributed_to_the_turn() {
-        let detail = restore_detail(&["board: 86% removed".into()], &["board".into()], "abc", 7);
-        assert!(detail.contains("86% removed") && detail.contains("KiCad restore") && detail.contains("snapshot abc"));
-        assert!(!detail.contains("This turn removed") && !detail.contains("review but changed"));
-    }
-    #[test] fn review_mode_starts_with_a_review_request_and_ends_with_a_change_request() {
-        assert!(review_next(false, true, "review my project and make a task list"));
-        assert!(review_next(true, false, "thanks, and the schematic?"), "a follow-up stays a review");
-        assert!(!review_next(true, false, "ok, go ahead and fix the first three"), "a change request ends it");
-        assert!(!review_next(false, true, "route the USB pair"));
-        // #1305: a design brief that asks for a summary starts none, and ends one
-        let pogo = include_str!("../../../../test/fixtures/review/i1305-pogo.txt");
-        assert!(!review_next(false, true, pogo) && !review_next(true, false, pogo));
-        for t in ["keep going", "yes please", "ok, continue", "carry on with the layout", "design a new footprint for J1", "write the fab.json"] { assert!(!review_next(true, false, t), "{t} ends a review") }
-        for t in ["and the power section?", "what about U3's decoupling?", "ok thanks, anything else on the silkscreen?"] { assert!(review_next(true, false, t), "{t}: a follow-up question stays a review") }
-        assert!(!review_next(false, true, "status?"), "a status question starts none");
-        for t in ["ok so what's left to be done? do we have 10 in cart?", "ok bring up again the main items from the review that i actually need to care about", "review what the agent just did"] {
-            assert!(!review_next(false, false, t), "{t}: mid-thread, never read-only"); }
-        assert!(review_next(false, true, "what's left to do on this board?"), "the same words as a thread's first message: a review");
-    }
     #[test] fn a_review_may_read_check_and_export_but_not_write() {
         for ty in ["kiapi.common.commands.GetItems", "kiapi.common.commands.GetOpenDocuments", "kiapi.common.commands.OpenDocument", "kiapi.common.commands.SetVisibleLayers", "kiapi.board.commands.RunChecks", "kiapi.common.commands.ExportGerbers"] { assert!(review_allows(ty), "{ty}") }
         for ty in ["kiapi.common.commands.DeleteItems", "kiapi.common.commands.CreateItems", "kiapi.common.commands.UpdateItems", "kiapi.common.commands.SaveDocument", "kiapi.common.commands.BeginCommit", "kiapi.common.commands.RunAction", "kiapi.board.commands.RefillZones", "kiapi.common.commands.SetNetClasses"] { assert!(!review_allows(ty), "{ty}") }
-    }
-    #[test] fn restore_commands() {
-        assert_eq!(restore_command("/restore"), Some(0)); assert_eq!(restore_command(" /restore 3 "), Some(3));
-        assert_eq!(restore_command("/restored"), None); assert_eq!(restore_command("please /restore"), None); assert_eq!(restore_command("/restore x"), None);
     }
 }

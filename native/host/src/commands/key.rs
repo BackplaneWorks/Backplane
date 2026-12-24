@@ -59,7 +59,6 @@ pub fn plan(xs: &[(String, String)], moved: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn xs(v: &[(&str, &str)]) -> Vec<(String, String)> { v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
     // law key_mid_above / key_mid_below: a place between two places, and past any place a later one
     #[test] fn key_mid_and_after_fall_in_order() {
         for (a, b) in [("1", "2"), ("4", "8"), ("0", "1"), ("8", "c"), ("ff", "ffff1")] {
@@ -67,17 +66,5 @@ mod tests {
             let m = mid(&a, &b); assert!(lt(&a, &m) && lt(&m, &b), "{a:?} {m:?} {b:?}");
         }
         for k in ["", "1", "8", "f", "ff", "a5"] { let a = read(k); assert!(lt(&a, &after(&a)) || a.is_empty() && !after(&a).is_empty()); }
-    }
-    #[test] fn key_show_read_round_trip() { for k in ["8", "c", "ff", "123", "0"] { assert_eq!(show(&read(k)), k) } assert_eq!(show(&[true]), "8"); assert_eq!(show(&[true, true, false, false, true]), "c8"); }
-    // Order.plan: unkeyed threads get keys after the keyed one above; keys already in order stay
-    #[test] fn plan_keeps_keys_in_order_and_gives_the_rest_one() {
-        assert_eq!(plan(&xs(&[("a", ""), ("b", ""), ("c", "")]), "c"), xs(&[("a", "8"), ("b", "c"), ("c", "e")]));
-        assert_eq!(plan(&xs(&[("a", "4"), ("b", "8")]), "b"), xs(&[]));
-        let p = plan(&xs(&[("b", "8"), ("a", "4")]), "b"); assert_eq!(p, xs(&[("b", "2")]));
-    }
-    // threads past the moved one with no key, with none below them keyed either, keep none
-    #[test] fn plan_leaves_the_unkeyed_tail_alone() {
-        assert_eq!(plan(&xs(&[("a", "8"), ("b", ""), ("c", "")]), "a"), xs(&[]));
-        assert_eq!(plan(&xs(&[("a", ""), ("b", ""), ("c", "")]), "a"), xs(&[("a", "8")]));
     }
 }

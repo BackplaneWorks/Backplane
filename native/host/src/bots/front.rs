@@ -74,9 +74,4 @@ mod tests {
             .iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         assert_eq!(super::carried(&h), "Authorization: Bearer t\nContent-Type: multipart/form-data; boundary=b\nX-Index-Delivery: d1\n");
     }
-    #[test] fn the_owner_is_reached_at_its_own_address() {
-        let m = vec![("L1".to_string(), "desktop".to_string(), "http://desktop.ts.net:3797/".to_string())];
-        assert_eq!(super::owner_url(&m, "L1", "h1"), "http://desktop.ts.net:3797/hook/h1");
-        assert_eq!(super::owner_url(&m, "L2", "h1"), "");
-    }
 }

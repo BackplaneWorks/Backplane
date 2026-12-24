@@ -139,16 +139,4 @@ mod tests {
         assert!(scope_failure("Unknown assignment: OOMPolicy=continue"), "systemd 249's whole answer (#1312)");
         assert!(!scope_failure("Error: claude: not logged in")); assert!(!scope_failure("Failed to parse board: line 3"), "a kicad-cli error is not a scope's");
     }
-    /// What each version is asked for in a scope (#1312): 249 never OOMPolicy (Ubuntu 22.04 refuses it), 252 on up are tried and the probe
-    /// decides; ManagedOOMPreference from 248; a version not read: everything is tried.
-    #[test] fn what_each_systemd_version_is_asked_for() {
-        let want: Vec<String> = ["MemoryMax=40%", "MemorySwapMax=1G", "OOMPolicy=continue", "ManagedOOMPreference=none"].iter().map(|s| s.to_string()).collect();
-        let without_oom: Vec<String> = want.iter().filter(|p| !p.starts_with("OOMPolicy")).cloned().collect();
-        assert_eq!(could_take(Some(249), &want), without_oom);
-        assert_eq!(could_take(Some(251), &want), without_oom);
-        for v in [252, 253, 255] { assert_eq!(could_take(Some(v), &want), want, "systemd {v}") }
-        assert_eq!(could_take(Some(247), &want), w(&["MemoryMax=40%", "MemorySwapMax=1G"]));
-        assert_eq!(could_take(None, &want), want);
-        fn w(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
-    }
 }

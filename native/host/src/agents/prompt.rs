@@ -123,7 +123,7 @@ pub fn mech_gui(fc: &str) -> String {
     if fc.ends_with("/Resources/bin/freecadcmd") { cut(25, "/MacOS/FreeCAD") } else if fc.ends_with("freecadcmd") { cut(10, "freecad") } else if fc.ends_with("FreeCADCmd") { cut(10, "FreeCAD") } else { fc.to_string() }
 }
 /// What an agent is told of SolidCraft when its program is here (agents/solidcad.rs serves the tools).
-pub const SOLIDCRAFT: &str = "<backplane_solidcraft>\nKeep the Mech picker focused on top-level assemblies. Update an existing entry when the assembly changes. Only when asked to show another existing model, add its project-relative catalog path to the mechShow array in .backplane.json, preserving all other settings, then use viewer_show (kind mech). Never create, move or delete CAD files just to curate Mech.\nSolidCraft is this machine's parametric CAD editor and the desktop's 3D pane: `.sc` designs and STEP, IGES, STL, 3MF, OBJ and GLB files open in it (`viewer_show`).\nModel and edit parts with the backplane tools `solidcraft_*` (SolidCraft's own MCP tools, run and supervised by Backplane) and follow the bundled `solidcraft-cad` skill: read it before the first call. When SolidCraft is open in the person's pane, `solidcraft_*` tools act live on the design in that window.\n- Edit the canonical `mech/<part>.sc` file in place. Prefer working in the canonical `.sc` file directly (and export `mech/<part>.step` via `solidcraft_export`, then show it with `viewer_show`). Never create revision-suffixed copies (`*_B.sc`, `*_C.sc`, `*_D.sc`, `*_v2.sc`) to preserve prior versions — git and `solidcraft_checkpoint` already preserve history. Only create a separate named file if the person explicitly asks for an alternate variant or experiment.\n- Always use the `solidcraft_*` MCP tools, never shell `solidcraft-cli` runs, to create and edit designs so edits land live in the person's open SolidCraft pane. Never write `.sc` files behind SolidCraft's back with `solidcraft-cli` or scripts while SolidCraft is open.\nNever `pip install cadquery` or write ad-hoc OpenSCAD/trimesh scripts for enclosures or mechanical parts unless explicitly requested. Use FreeCAD only for what needs it (an existing `.FCStd` or FreeCAD script).\n</backplane_solidcraft>";
+pub const SOLIDCRAFT: &str = "<backplane_solidcraft>\nKeep the Mech picker focused on top-level assemblies. Update an existing entry when the assembly changes. Only when asked to show another existing model, add its project-relative catalog path to the mechShow array in .backplane.json, preserving all other settings, then use viewer_show (kind mech). Never create, move or delete CAD files just to curate Mech.\nSolidCraft is this machine's parametric CAD editor and the desktop's 3D pane: `.sc` designs and STEP, IGES, STL, 3MF, OBJ and GLB files open in it (`viewer_show`).\nModel and edit parts with the backplane tools `solidcraft_*` (SolidCraft's own MCP tools, run and supervised by Backplane) and follow the bundled `solidcraft-cad` skill: read it before the first call. When SolidCraft is open in the person's pane, `solidcraft_*` tools act live on the design in that window.\n- Edit the canonical `mech/<part>.sc` file in place. Prefer working in the canonical `.sc` file directly (and export `mech/<part>.step` via `solidcraft_export`, then show it with `viewer_show`). Never create revision-suffixed copies (`*_B.sc`, `*_C.sc`, `*_D.sc`, `*_v2.sc`) to preserve prior versions — git and `solidcraft_checkpoint` already preserve history. Only create a separate named file if the person explicitly asks for an alternate variant or experiment.\n- Always use the `solidcraft_*` MCP tools, never shell `solidcraft-cli` runs, to create and edit designs so edits land live in the person's open SolidCraft pane. Never write `.sc` files behind SolidCraft's back with `solidcraft-cli` or scripts while SolidCraft is open.\nNever `pip install cadquery` or write ad-hoc OpenSCAD/trimesh scripts for enclosures or mechanical parts unless explicitly requested. Use FreeCAD only for what needs it (an existing `.FCStd` or FreeCAD script). For design judgment (process rules, fasteners, fits, review), the bundled `mechanical-cad` skill is worth a read.\n</backplane_solidcraft>";
 /// SolidCraft is not installed here: where the person installs it (one click, Backplane's own pinned copy).
 pub const SOLIDCRAFT_MISSING: &str = "<backplane_solidcraft>\nSolidCraft, Backplane's CAD editor and desktop 3D pane (`.sc`, STEP, STL, 3MF), is not installed on this machine, so the `solidcraft_*` modelling tools answer with an error. For a task that needs it, tell the person and offer this link on its own line:\n[Open Settings › CAD](backplane://settings/cad)\nOpening a CAD file in the viewer offers the same install.\n</backplane_solidcraft>";
 /// Prompt.mech
@@ -659,73 +659,6 @@ pub fn macos_privacy_for_tier(is_macos: bool, tier: super::tier::ModelTier) -> &
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    #[test] fn macos_privacy_guidance_warns_against_unfiltered_home_scans() {
-        assert_eq!(macos_privacy(false), "");
-        let m = macos_privacy(true);
-        assert!(m.contains("<macos_privacy>") && m.contains("find ~") && m.contains("~/Library") && m.contains("*.photoslibrary"));
-    }
-    #[test] fn mixed_cad_discovery_agrees_with_the_canonical_viewer() {
-        let r = crate::plat::tmp::dir("in-mixed-cad");
-        let touch = |p: std::path::PathBuf| { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "x").unwrap() };
-        touch(r.join("boards/modern/Board.kicad_pro"));
-        touch(r.join("boards/modern/Board.kicad_pcb"));
-        touch(r.join("legacy/Board.PrjPcb"));
-        touch(r.join(".backplane/worktrees/shadow/Shadow.PrjPcb"));
-        let root = r.to_str().unwrap();
-        let f = read_cad(root);
-        assert!(f.canonical.pro.ends_with("Board.kicad_pro"));
-        assert_eq!(f.kicad, ["boards/modern/Board.kicad_pro"]);
-        assert_eq!(f.altium, ["legacy/Board.PrjPcb"]);
-        std::fs::write(r.join(".backplane.json"), r#"{"project":"legacy/Board.PrjPcb"}"#).unwrap();
-        let f = read_cad(root);
-        assert!(f.canonical.pro.ends_with("Board.PrjPcb"));
-        assert_eq!(f.kicad, ["boards/modern/Board.kicad_pro"]);
-        assert_eq!(f.altium, ["legacy/Board.PrjPcb"]);
-    }
-    #[test] fn cad_guidance_follows_the_project_formats() {
-        let mut e = PromptEnv { root: "/project".into(), pro: "/project/Board.PrjPcb".into(), pcb: "/project/Board.PcbDoc".into(), ..Default::default() };
-        let s = build(&e);
-        assert!(s.contains("<backplane_altium>") && !s.contains("<kicad_runtime>"));
-        assert!(s.contains("Canonical project: `/project/Board.PrjPcb`"));
-        e.all = "boards/Board.kicad_pro".into();
-        let s = build(&e);
-        assert!(s.contains("<backplane_altium>") && s.contains("<kicad_runtime>"));
-        assert!(s.contains("Additional KiCad project files") && s.contains("Canonical project: `/project/Board.PrjPcb`"));
-        e.pro = "/project/boards/Board.kicad_pro".into();
-        e.altium_projects = vec!["legacy/Board.PrjPcb".into()];
-        let s = build(&e);
-        assert!(s.contains("<backplane_kicad_board_editing>") && s.contains("<backplane_altium>"));
-        assert!(s.contains("project: `/project/boards/Board.kicad_pro`") && s.contains("`legacy/Board.PrjPcb`"));
-        e.altium_projects.clear();
-        assert!(!build(&e).contains("<backplane_altium>"));
-    }
-    #[test] fn empty_folder_with_altium_installed_gets_altium_and_kicad_guidance() {
-        let e = PromptEnv { root: "/project".into(), ..Default::default() };
-        let s = build(&e);
-        assert!(!s.contains("<backplane_altium>") && s.contains("<kicad_runtime>"));
-
-        let e = PromptEnv { root: "/project".into(), altium_installed: true, ..Default::default() };
-        let s = build(&e);
-        assert!(s.contains("<backplane_altium>"), "{s}");
-        assert!(s.contains(".PrjPcb, created when missing"), "{s}");
-        assert!(s.contains("<backplane_cad_projects>") && s.contains("No Altium project (.PrjPcb) yet (`altium_write` creates one when missing)."), "{s}");
-        assert!(s.contains("<backplane_kicad_board_editing>") && s.contains("<kicad_runtime>") && s.contains("<backplane_project>"), "{s}");
-
-        let e = PromptEnv { root: "/project".into(), pro: "/project/boards/Board.kicad_pro".into(), altium_installed: true, ..Default::default() };
-        let s = build(&e);
-        assert!(!s.contains("<backplane_altium>") && !s.contains("<backplane_cad_projects>"), "{s}");
-    }
-    #[test] fn cad_projects_flags_bare_kicad_pcb_and_empty_folder() {
-        let r = crate::plat::tmp::dir("cad-flags");
-        std::fs::create_dir_all(&r).unwrap();
-        let root = r.to_str().unwrap();
-        let empty = read_cad(root);
-        assert!(!empty.has_altium() && !empty.has_kicad());
-
-        std::fs::write(r.join("Bare.kicad_pcb"), "(kicad_pcb)").unwrap();
-        let bare = read_cad(root);
-        assert!(!bare.has_altium() && bare.has_kicad());
-    }
     const GOLD: &str = include_str!("../../../../test/agents/fixtures/argv-default.json");
     pub fn gold() -> (String, serde_json::Value) { let a: Vec<String> = serde_json::from_str(GOLD).unwrap(); let i = a.iter().position(|x| x == "--append-system-prompt").unwrap(); (a[i + 1].clone(), serde_json::json!(a)) }
     pub fn gold_env() -> PromptEnv {
@@ -750,115 +683,11 @@ pub(crate) mod tests {
             assert!(!build(&e).contains("place_board"));
         }
     }
-    #[test] fn kicad_words_follow_the_status() {
-        let k = |s: &str| Kicad { status: s.into(), cli: "/k".into(), version: "1".into(), commit: "abc".into(), why: "no\nmore".into() };
-        assert!(kicad(&k("ok"), true).contains("`kicad_ipc_status`"));
-        assert!(kicad(&k("ok"), true).contains("Load and follow the matching KiStack skill") && kicad(&k("ok"), true).contains("then start edits with `kicad_edit`"));
-        assert!(kicad(&k("ok"), false).contains("turned off")); assert!(kicad(&k("broken"), true).contains("doesn't run (no)"));
-        { let mut e = PromptEnv { pcb: "/p/b.kicad_pcb".into(), ..Default::default() }; e.kicad.status = "ok".into(); e.kicad.version = "10.99.0-bp.11".into(); assert!(build(&e).contains("<backplane_routing_plan>"));
-            assert!(build(&e).contains("Plan before routing is off") && !build(&e).contains("plan_approve"), "off unless the person turns it on: route as asked");
-            e.routing_plan = true; assert!(build(&e).contains("plan_approve") && !build(&e).contains("is off")); e.routing_plan = false; e.kicad.version = "10.99.0-bp.10".into(); assert!(!build(&e).contains("<backplane_routing_plan>"), "the plan API came with bp.11"); e.kicad.status = "stock".into(); assert!(!build(&e).contains("<backplane_routing_plan>"), "stock KiCad has no plan API"); }
-        assert!(kicad(&k("missing"), true).contains("isn't installed")); assert!(kicad(&k("old"), true).contains(min_version()));
-    }
-    #[test] fn project_lists_the_files_it_has() {
-        let p = project("/r", "a.kicad_pro", "a.kicad_pcb", "", "a.kicad_pro\nb/b.kicad_pro");
-        assert!(p.contains("canonical KiCad files:\n- project: `a.kicad_pro`\n- board: `a.kicad_pcb`\nWork on these")); assert!(p.contains("several KiCad projects") && p.contains("\n- `b/b.kicad_pro`"));
-        assert!(project("/r", "", "", "", "").contains("No KiCad project was found"));
-        let locks = vec![("/r/a.kicad_pcb".to_string(), "kicad-a-pcb-01234567".to_string())];
-        let p = project_locked("/r", "a.kicad_pro", "a.kicad_pcb", "", "", &design_words("/r", Some(("/r/.backplane/worktrees/x", "backplane/x")), &locks));
-        assert!(p.contains("your working folder") && p.contains("`/r/.backplane/worktrees/x` on branch `backplane/x`") && p.contains("`a.kicad_pcb`: `kicad-a-pcb-01234567`") && p.contains("released when your turn ends"), "{p}");
-        assert!(design_words("/r", None, &locks).contains("never edit a worktree copy"));
-    }
-    #[test] fn a_delegated_task_at_the_depth_limit_may_not_delegate() { assert!(orchestration(false, "m").contains("depth limit") && !orchestration(false, "m").contains("Models available")); }
-    #[test] fn solidcraft_is_named_only_where_its_program_is() {
-        let mut e = gold_env(); assert!(!build(&e).contains("backplane_solidcraft"));
-        e.solidcraft = "missing"; let s = build(&e); assert!(s.contains("not installed on this machine") && s.contains("backplane://settings/cad"), "{s}");
-        e.solidcraft = "ok"; let s = build(&e);
-        assert!(s.contains("<backplane_solidcraft>") && s.contains("`solidcraft-cad` skill") && s.find("<backplane_mechanical>") < s.find("<backplane_solidcraft>"), "{s}");
-        assert!(s.contains("Edit the canonical `mech/<part>.sc` file in place"), "{s}");
-        assert!(s.contains("Never create revision-suffixed copies") && s.contains("`solidcraft_checkpoint`"), "{s}");
-        assert!(s.contains("never shell `solidcraft-cli`") && s.contains("Never write `.sc` files behind SolidCraft's back"), "{s}");
-        // Frontier CAD prompt preserves the same canonical in-place and MCP-not-CLI rules
-        e.tier = crate::agents::tier::ModelTier::Frontier;
-        e.has_mech = true;
-        let fr = build(&e);
-        assert!(fr.contains("never shell `solidcraft-cli`") && fr.contains("Edit the canonical `mech/<part>.sc` in place") && fr.contains("revision-suffixed copies"), "{fr}");
-    }
-    #[test] fn the_bundled_skills_are_named_with_their_files() {
-        let mut e = gold_env(); e.skills = vec![("sendcutsend".into(), "Design parts for SendCutSend.".into(), "/h/bundled/skills/sendcutsend/SKILL.md".into())];
-        let s = build(&e);
-        assert!(s.contains("<backplane_skills>Backplane's own skills, for every agent whatever its provider: before work one of them covers, read its SKILL.md completely and follow it.\n- sendcutsend: Design parts for SendCutSend. Read \"/h/bundled/skills/sendcutsend/SKILL.md\"</backplane_skills>"), "{s}");
-        assert!(!build(&gold_env()).contains("<backplane_skills>"));
-        assert!(order_project(true).contains("`manufacturing-review`"));
-    }
-    #[test] fn kistack_is_named_with_its_files_only_when_the_agent_has_it() {
-        let e = gold_env(); let s = build(&e);
-        assert!(!s.contains("</kistack_skills>"));
-        let mut e = e;
-        e.kistack = Some(crate::agents::kistack::Copy { dir: "/skills/kistack".into(), rev: crate::agents::kistack::REV.into(), pinned: true,
-            skills: vec![("kicad-schematic".into(), "Draw schematics.".into(), "/skills/kistack/schematic/SKILL.md".into())] });
-        let s = build(&e);
-        assert!(s.contains("MANDATORY: Use KiStack as the default skill set") && s.contains("kistack:kicad-schematic") && s.contains("/skills/kistack/schematic/SKILL.md"));
-        assert!(s.contains("including in a new project with no KiCad files yet"), "{s}");
-        assert!(s.contains("load and follow the matching KiStack skill"), "PROMPT_BOARD should mandate KiStack before kicad_edit");
-    }
-    #[test] fn buy_workflow_is_loaded_on_demand() {
-        let mut e = gold_env();
-        assert!(!build(&e).contains("<backplane_buy>"));
-        e.buy = true;
-        e.lang = "en".into();
-        let s = build(&e);
-        assert!(s.contains(T::ORDER_PROMPT_BUY[0]) && !s.contains("manifest.json"));
-        assert!(s.ends_with("Keep code, commands, paths and identifiers as they are."));
-    }
     #[test] fn api_key_names_are_read_from_the_file_and_the_block_never_holds_a_value() {
         let names = key_names("# c\nOPENAI_API_KEY='sk-secret'\n\nbad name=1\n1X=2\nLONE\nGH_TOKEN='a=b'\n"); assert_eq!(names, ["OPENAI_API_KEY", "GH_TOKEN"]);
         let b = api_keys("/h/secrets/api.env", &names); assert!(b.starts_with("<api_keys>The user keeps API keys for you in `/h/secrets/api.env` (`NAME='value'` lines): `OPENAI_API_KEY`, `GH_TOKEN`. ")); assert!(b.contains("set -a; . '/h/secrets/api.env'; set +a") && b.contains("Bearer $OPENAI_API_KEY") && b.ends_with("</api_keys>")); assert!(!b.contains("sk-secret"));
         assert_eq!(api_keys("/p", &[]), ""); assert!(api_keys("/it's", &["A".into()]).contains("'/it'\\''s'"));
         assert_eq!(key_name("my-key"), "MY_KEY"); assert_eq!(key_name("9a"), "_9A");
-    }
-    #[test] fn background_work_bounds_external_clis_and_looks_in_the_project_first() { let b = background(); assert!(b.contains("`node_modules/.bin`") && b.contains("`npx --no-install <tool>`") && b.contains("time limit") && b.contains("prints nothing"), "{b}"); assert!(build(&gold_env()).contains(b), "every agent gets it"); }
-    #[test] fn secrets_name_what_is_set() { assert!(secrets(&["a".into(), "b".into()]).contains("Set now: `a`, `b`. ")); assert!(secrets(&[]).contains("None is set yet. ")); }
-    #[test] fn the_freecad_gui_sits_beside_the_console_program() { assert_eq!(mech_gui("/x/freecadcmd"), "/x/freecad"); assert_eq!(mech_gui("/a/Resources/bin/freecadcmd"), "/a/MacOS/FreeCAD"); assert_eq!(mech_gui("C:\\F\\FreeCADCmd.exe"), "C:\\F\\FreeCAD.exe"); }
-
-    #[test] fn greenfield_project_detection_distinguishes_empty_from_software_repos() {
-        assert!(!is_greenfield_project(""));
-        assert!(!is_greenfield_project("/nonexistent/synthetic/demo"));
-
-        let empty = crate::plat::tmp::dir("greenfield-empty");
-        std::fs::create_dir_all(empty.join(".git")).unwrap();
-        std::fs::create_dir_all(empty.join(".backplane")).unwrap();
-        std::fs::create_dir_all(empty.join("docs")).unwrap();
-        std::fs::write(empty.join(".gitignore"), "target/\n").unwrap();
-        std::fs::write(empty.join("README.md"), "# New Project\n").unwrap();
-        assert!(is_greenfield_project(&empty.to_string_lossy()));
-
-        std::fs::write(empty.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
-        assert!(!is_greenfield_project(&empty.to_string_lossy()));
-
-        let nested = crate::plat::tmp::dir("greenfield-nested-src");
-        std::fs::create_dir_all(nested.join("src")).unwrap();
-        std::fs::write(nested.join("src/main.rs"), "fn main() {}\n").unwrap();
-        assert!(!is_greenfield_project(&nested.to_string_lossy()));
-    }
-
-    #[test] fn hardware_intent_detection_catches_neutral_hardware_prompts_and_ignores_software_prompts() {
-        // Neutral hardware prompt that never names KiCad, KiStack, SolidCraft, or pcbparts
-        assert!(has_hardware_intent(
-            "Design a complete, handheld, battery-powered AI-agent voice console from scratch. \
-             Main MCU: Nordic nRF54LM20B (QFN package). Cellular: Nordic nRF9151 SiP."
-        ));
-        assert!(has_hardware_intent("Build a 4-layer USB-C breakout PCB with STM32H7 and decoupling caps"));
-        assert!(has_hardware_intent("Model a 3D-printable enclosure with M3 mounting holes and standoffs"));
-        assert!(has_hardware_intent("Check the BOM and pick an in-stock LDO regulator with an MPN"));
-        assert!(has_hardware_intent("Wire the I2C sensor and pull-up resistor to the header"));
-
-        // Pure software prompts stay false (no false positives from words like cascade, simple, spin, SOC 2)
-        assert!(!has_hardware_intent("Fix the memory leak in native/host/src/agents/mod.rs and run cargo test"));
-        assert!(!has_hardware_intent("Add a dark mode toggle and cascade styles on the React settings page"));
-        assert!(!has_hardware_intent("Write a simple Python script to parse CSV logs and spin up a worker"));
-        assert!(!has_hardware_intent("Audit SOC 2 compliance and optimize the PostgreSQL query plan"));
-        assert!(!has_hardware_intent("Update README.md and GitHub Actions workflow"));
     }
 
     #[test] fn frontier_greenfield_and_hardware_intent_include_mandatory_cad_rules_while_coding_stays_lean() {

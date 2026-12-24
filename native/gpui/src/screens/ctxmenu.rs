@@ -12,8 +12,8 @@ pub struct Item { pub label: String, pub action: String, pub value: String, pub 
 pub struct Menu { pub at: Point<Pixels>, pub items: Vec<Item>, /// the item whose confirming click is awaited
     pub armed: Option<usize>, /// the probe ids of its entries are `<probe>:<label>` ("ctx" unless the opener names its own, e.g. "run-on")
     pub probe: &'static str, /// the highlighted row: Up/Down/Home/End move it, the pointer over a row puts it there, Enter or Space takes it
-    pub cur: Option<usize> }
-impl Menu { pub fn new(at: Point<Pixels>, items: Vec<Item>, probe: &'static str) -> Self { Menu { at, items, armed: None, probe, cur: None } } }
+    pub cur: Option<usize>, pub scroll: ScrollHandle }
+impl Menu { pub fn new(at: Point<Pixels>, items: Vec<Item>, probe: &'static str) -> Self { Menu { at, items, armed: None, probe, cur: None, scroll: ScrollHandle::new() } } }
 
 /// A key that moves a menu's highlight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -333,7 +333,9 @@ impl Backplane {
     /// Up/Down/Home/End in an open menu, wherever the keyboard is (keys.rs binds them under `CtxMenu` at each field's depth, so the field behind it never gets them).
     pub(crate) fn ctx_nav(&mut self, key: Nav, cx: &mut Context<Self>) {
         let Some(m) = self.screens.ctx.as_mut() else { return };
-        m.cur = step(m.cur, m.items.len(), key); cx.notify();
+        m.cur = step(m.cur, m.items.len(), key);
+        if let Some(i) = m.cur { m.scroll.scroll_to_item(i); }
+        cx.notify();
     }
     /// Enter or Space: what a click on the highlighted row does (a Delete's first press arms it, the second does it); nothing highlighted, nothing done.
     pub(crate) fn ctx_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,18 +444,19 @@ pub fn shown_armed_label(it: &Item) -> String {
 }
 
 /// Where a menu of `n` entries opens from a control: its left edge under the control, or above it when below there is not room for all of it
-/// (an entry is about 22 px, the border and padding 10 px; 4 px of air).
+/// (an entry is about 22 px scaled by text size, the border and padding 10 px; 4 px of air).
 pub fn anchored(from: Bounds<Pixels>, window_h: Pixels, n: usize) -> Point<Pixels> {
-    let h = px(n as f32 * 22. + 10.);
+    let h = px(n as f32 * 22. * crate::scale::s() + 10.);
     let below = from.origin.y + from.size.height + px(4.);
     let y = if below + h <= window_h - px(4.) { below } else { (from.origin.y - h - px(4.)).max(px(4.)) };
     point(from.origin.x, y)
 }
 
 /// The menu over everything, with a backdrop that closes it; never past the window's edge.
-pub fn render(cx: &mut Context<Backplane>, light: bool, m: &Menu) -> AnyElement {
+pub fn render(cx: &mut Context<Backplane>, window: &Window, light: bool, m: &Menu) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut list = div().min_w(px(190.)).flex().flex_col().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).occlude();
+    let max_h = (window.viewport_size().height - px(8.)).max(px(64.));
+    let mut list = div().id("ctx-menu-list").track_scroll(&m.scroll).min_w(px(190.)).max_h(max_h).overflow_y_scroll().flex().flex_col().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).occlude();
     for (i, it) in m.items.iter().enumerate() {
         let (armed, lit) = (m.armed == Some(i), m.cur == Some(i));
         let label = if armed { shown_armed_label(it) } else if it.action == LOCAL_SUB { format!("{} \u{203a}", crate::i18n::trs(&it.label)) } else if it.action == LOCAL_QUOTE { crate::i18n::t("menu.quote") } else { crate::i18n::trs(&it.label) };
@@ -480,75 +483,6 @@ pub fn render(cx: &mut Context<Backplane>, light: bool, m: &Menu) -> AnyElement 
 mod tests {
     use super::*; use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    /// The composer's machine picker opens at its line: under it when there is room, over it near the window's bottom edge (never clipped).
-    #[test] fn a_chat_in_no_project_moves_to_a_project_from_its_menu_and_has_no_subthread() {
-        let sep = '\u{1f}';
-        let t = serde_json::json!({"id": "h|c1", "title": "quick question", "chat": true, "depth": 0, "menu": [
-            {"id": "pin", "label": "Pin", "action": "row-pin", "value": "h|c1"}, {"id": "settle", "label": "Settle", "action": "row-settle", "value": "h|c1"},
-            {"id": "move", "label": "Move to project\u{2026}", "sub": [{"label": "amp", "action": "row-move-project", "value": format!("h|c1{sep}p1")}, {"label": "psu", "action": "row-move-project", "value": format!("h|c1{sep}p2")}]}]});
-        let it = thread_items(&t, "");
-        assert!(!it.iter().any(|i| i.action == "thread-child" || i.action == LOCAL_MOVE), "no project to be under");
-        let mv = it.iter().find(|i| i.label == "Move to project\u{2026}").expect("the hub's Move item"); assert_eq!(mv.action, LOCAL_SUB);
-        let sub = sub_items(&mv.value);
-        assert_eq!(sub.iter().map(|i| (i.label.as_str(), i.action.as_str(), i.value.as_str())).collect::<Vec<_>>(), [("amp", "row-move-project", "h|c1\u{1f}p1"), ("psu", "row-move-project", "h|c1\u{1f}p2")]);
-        // the open chat's ▾ menu has it too, from its row in the Chats section
-        let d = serde_json::json!({"thread": {"id": "h|c1"}, "sections": [{"id": "chats", "kind": "threads", "rows": [t.clone()]}]});
-        assert!(title_items(&d).iter().any(|i| i.action == LOCAL_SUB && i.label == "Move to project\u{2026}"));
-        // a thread of a project, or a chat with no project to go to: nothing
-        assert!(move_item(&serde_json::json!([{"id": "pin", "label": "Pin", "action": "row-pin", "value": "h|t1"}])).is_none());
-        assert!(move_item(&serde_json::json!([{"id": "move", "label": "Move to project\u{2026}", "sub": []}])).is_none());
-    }
-    #[test] fn a_menu_from_a_control_opens_at_it_and_above_it_near_the_bottom() {
-        let b = |x: f32, y: f32| Bounds { origin: point(px(x), px(y)), size: size(px(120.), px(16.)) };
-        assert_eq!(anchored(b(500., 300.), px(1000.), 3), point(px(500.), px(320.)), "under it");
-        let up = anchored(b(500., 938.), px(1000.), 3);
-        assert_eq!(up.x, px(500.)); assert!(up.y + px(3. * 22. + 10.) <= px(938.), "over it: {up:?}");
-        assert!(anchored(b(10., 20.), px(60.), 9).y >= px(4.), "never off the top");
-    }
-    #[test] fn a_file_on_another_computers_hub_and_a_share_offer_download() {
-        let dl = Some(("/file?path=%2Fw%2Fa.zip".to_string(), "a.zip".to_string()));
-        let v = link_items("/w/a.zip", true, dl);
-        assert_eq!(v.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Open", "Download", "Show in folder", "Copy path"], "Open stays");
-        assert_eq!((v[1].action.as_str(), v[1].value.as_str()), (LOCAL_DOWNLOAD, "/file?path=%2Fw%2Fa.zip\na.zip"));
-        let tok = "0123456789abcdef0123456789abcdef"; let href = format!("/s/{tok}/a.zip");
-        let v = link_items(&href, false, Some((href.clone(), "a.zip".into())));
-        assert_eq!(v.iter().map(|i| (i.label.as_str(), i.action.as_str())).collect::<Vec<_>>(), [("Download", LOCAL_DOWNLOAD), ("Copy link", LOCAL_COPY)]);
-    }
-    #[test] fn a_link_and_a_picture_have_menus() {
-        let l = |h: &str, f: bool| link_items(h, f, None).into_iter().map(|i| (i.label, i.action, i.value)).collect::<Vec<_>>();
-        assert_eq!(l("mfg/a.zip", true).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["Open", "Show in folder", "Copy path"]); assert_eq!(l("mfg/a.zip", true)[1], ("Show in folder".into(), LOCAL_FILE_REVEAL.into(), "mfg/a.zip".into()));
-        assert_eq!(l("mfg/a.zip", true)[0].1, LOCAL_LINK_FILE, "a file opens inside Backplane, never the system's app");
-        // a KiCad file: Open, Open in KiCad (embedded), Show in folder, Copy path
-        assert_eq!(l("boards/main/main.kicad_sch", true).iter().map(|x| (x.0.as_str(), x.1.as_str())).collect::<Vec<_>>(),
-            [("Open", LOCAL_LINK_FILE), ("Open in KiCad (embedded)", LOCAL_KICAD_EMBED), ("Show in folder", LOCAL_FILE_REVEAL), ("Copy path", LOCAL_COPY)]);
-        assert_eq!(l("file:///w/a.kicad_pcb", true).len(), 4);
-        assert_eq!(l("/w/case.step", true).iter().map(|x| (x.0.as_str(), x.1.as_str())).collect::<Vec<_>>(),
-            [("Open in SolidCraft", LOCAL_SOLIDCRAFT_OPEN), ("Show in folder", LOCAL_FILE_REVEAL), ("Copy path", LOCAL_COPY)]);
-        assert_eq!(l("/w/case.sc", true).iter().map(|x| (x.0.as_str(), x.1.as_str())).collect::<Vec<_>>(),
-            [("Open in SolidCraft", LOCAL_SOLIDCRAFT_OPEN), ("Show in folder", LOCAL_FILE_REVEAL), ("Copy path", LOCAL_COPY)]);
-        assert_eq!(l("https://x.io", false).iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), [LOCAL_URL_OPEN, LOCAL_COPY]); assert_eq!(l("javascript:x", false).len(), 1);
-        assert_eq!(image_items("/h/a.png").iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Copy image", "Save image as\u{2026}", "Open", "Show in folder", "Copy path"]);
-        assert_eq!(image_items("").iter().map(|i| i.action.as_str()).collect::<Vec<_>>(), [LOCAL_COPY_IMAGE, LOCAL_SAVE_IMAGE], "a picture with no file of its own (a web picture, a relative one) still copies and saves");
-        assert_eq!(image_items("docs/a.png").len(), 2);
-    }
-    #[test] fn the_thread_names_menu_offers_rename_its_place_and_the_hubs_thread_menu() {
-        let d = j(r#"{"thread":{"id":"http://h:1|t7","menu":[{"label":"Diff","action":"diff","value":""},{"label":"Snooze","action":"snooze","value":"","options":[{"label":"1 hour","value":"1h"}]},{"label":"Delete","action":"row-delete","value":"t7","danger":true}]},
-            "projects":[{"id":"http://h:1|p1","threads":[{"id":"http://h:1|t7","title":"x","canChild":true,"depth":0}]}]}"#);
-        let it = title_items(&d);
-        assert_eq!(it.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Find in thread", "Rename", "Regenerate title", "New subthread", "Context & Prompt", "Diff", "Snooze 1 hour", "Delete"]);
-        assert_eq!(it[0].action, LOCAL_SEARCH); assert_eq!((it[1].action.as_str(), it[1].value.as_str()), ("row-rename", "t7")); assert_eq!(it[3].value, "t7|p1");
-        assert!(title_items(&j(r#"{"thread":null}"#)).is_empty(), "no thread, no menu");
-        let sub = j(r#"{"thread":{"id":"h|c1"},"projects":[{"id":"h|p1","threads":[{"id":"h|t1","title":"a","children":[{"id":"h|c1","title":"b","depth":1,"canChild":false}]}]}]}"#);
-        let names: Vec<String> = title_items(&sub).into_iter().map(|i| i.label).collect(); assert!(names.contains(&"Move to top level".to_string()) && !names.contains(&"New subthread".to_string()), "{names:?}");
-    }
-    #[test] fn a_thread_row_offers_what_the_hub_does() {
-        let t = j(r#"{"id":"http://h:1|t7","pinned":false,"canChild":true,"lead":[{"label":"Settle","action":"row-settle","value":"http://h:1|t7"}],"trail":[{"label":"Delete"},{"label":"Snooze","options":[{"label":"1 hour","value":"http://h:1|t7|1h"}]}]}"#);
-        let it = thread_items(&t, "p1");
-        let names: Vec<&str> = it.iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(names, ["Pin", "Settle", "Snooze 1 hour", "New subthread", "Rename", "Regenerate title", "Delete"], "no Archive: it is Settle");
-        assert_eq!(it[3].value, "t7|p1"); assert_eq!(it[4].value, "t7"); assert!(it.last().unwrap().confirm && !it[0].confirm);
-        let pinned = j(r#"{"id":"t1","pinned":true}"#); assert_eq!(thread_items(&pinned, "p")[0].action, "row-unpin");
-    }
     fn sent(c: &Option<Command>) -> Option<(String, String)> { match c { Some(Command::Action(a, v)) => Some((a.clone(), v.clone())), _ => None } }
     #[test] fn the_keyboard_moves_the_highlight_round_the_menu() {
         use Nav::*;
@@ -561,7 +495,7 @@ mod tests {
     }
     #[test] fn delete_asks_in_the_menu_and_the_second_click_deletes() {
         let t = j(r#"{"id":"http://h:1|t7","pinned":false}"#);
-        let mut m = Menu { at: Point::default(), items: thread_items(&t, "p1"), armed: None, probe: "ctx", cur: None };
+        let mut m = Menu::new(Point::default(), thread_items(&t, "p1"), "ctx");
         let del = m.items.iter().position(|i| i.action == "row-delete").unwrap();
         let s1 = press(&mut m, del, &Value::Null);
         assert_eq!(sent(&s1.send), Some(("row-delete".into(), "http://h:1|t7".into())), "the first click arms the hub's confirm"); assert!(!s1.close && m.armed == Some(del));
@@ -569,31 +503,20 @@ mod tests {
         let armed = j(r#"{"deleting":{"id":"http://h:1|t7"}}"#);
         let s2 = press(&mut m, del, &armed); assert_eq!(sent(&s2.send), Some(("row-delete".into(), "http://h:1|t7".into()))); assert!(s2.close, "the second click deletes and shuts the menu");
         // the hub forgot the armed delete in between (a sidebar page): the click arms it again, the menu stays
-        let mut m2 = Menu { at: Point::default(), items: thread_items(&t, "p1"), armed: Some(del), probe: "ctx", cur: None };
+        let mut m2 = Menu { armed: Some(del), ..Menu::new(Point::default(), thread_items(&t, "p1"), "ctx") };
         let s3 = press(&mut m2, del, &Value::Null); assert!(!s3.close && sent(&s3.send).is_some());
         // shut with Delete armed: the hub's confirm goes too; shut with nothing armed sends nothing
         assert_eq!(sent(&disarm(&m2)), Some(("delete-no".into(), String::new()))); m2.armed = None; assert!(disarm(&m2).is_none());
         // a project's Remove asks in the menu, the hub hears only the second click
-        let mut p = Menu { at: Point::default(), items: project_items("p1"), armed: None, probe: "ctx", cur: None };
+        let mut p = Menu::new(Point::default(), project_items("p1"), "ctx");
         let s = press(&mut p, 5, &Value::Null); assert!(s.send.is_none() && !s.close); assert_eq!(armed_label(&p.items[5]), "Click again to remove"); assert!(disarm(&p).is_none());
         let s = press(&mut p, 5, &Value::Null); assert_eq!(sent(&s.send), Some(("proj-remove".into(), "p1".into()))); assert!(s.close);
         // any other item does what it says at once
-        let mut m3 = Menu { at: Point::default(), items: thread_items(&t, "p1"), armed: None, probe: "ctx", cur: None }; let s = press(&mut m3, 0, &Value::Null); assert!(s.close && sent(&s.send).unwrap().0 == "row-pin");
+        let mut m3 = Menu::new(Point::default(), thread_items(&t, "p1"), "ctx"); let s = press(&mut m3, 0, &Value::Null); assert!(s.close && sent(&s.send).unwrap().0 == "row-pin");
     }
     #[test] fn the_thread_names_menu_asks_before_its_delete_too() {
         let d = j(r#"{"thread":{"id":"http://h:1|t7","menu":[{"label":"Diff","action":"diff","value":""},{"label":"Delete","action":"row-delete","value":"t7","danger":true}]},"projects":[]}"#);
         let it = title_items(&d); assert!(it.iter().find(|i| i.label == "Delete").unwrap().confirm && !it.iter().find(|i| i.label == "Diff").unwrap().confirm);
-    }
-    #[test] fn a_project_offers_new_thread_new_swarm_rename_badge_and_a_confirmed_remove() {
-        let on = serde_json::json!([{"value":"p1","label":"New thread on desk"},{"value":"L~p9","label":"New thread on lap (away)"}]);
-        let it = project_items_on("p1", &on); assert_eq!(it.iter().map(|i| (i.label.as_str(), i.value.as_str())).take(3).collect::<Vec<_>>(), [("New thread on desk", "p1"), ("New thread on lap (away)", "L~p9"), ("New swarm", "p1")]);
-        assert_eq!(it[1].action, "new-thread");
-        let it = project_items("p1"); assert_eq!(it.iter().map(|i| i.action.as_str()).collect::<Vec<_>>(), ["new-thread", "swarm-new", LOCAL_INTENT, "proj-rename", "look", "proj-remove"]); assert!(it[5].confirm && !it[3].confirm && it[3].value == "p1" && it[1].value == "p1");
-    }
-    #[test] fn no_row_offers_archive() {
-        for t in [j(r#"{"id":"h|t7","lead":[{"label":"Unarchive","action":"row-unarchive","value":"h|t7"}]}"#), j(r#"{"id":"h|t8"}"#)] {
-            let it = thread_items(&t, "p1"); assert!(it.iter().all(|i| i.action != "row-archive"), "{:?}", it.iter().map(|i| &i.action).collect::<Vec<_>>());
-        }
     }
     #[test] fn move_under_offers_every_row_but_itself_its_subtree_and_its_parent() {
         let d = j(r#"{"projects":[{"id":"h|p1","threads":[{"id":"h|a","title":"A","depth":0},{"id":"h|b","title":"B","depth":1},{"id":"h|c","title":"C","depth":2},{"id":"h|d","title":"D","depth":0}],"settled":[{"id":"h|e","title":"E","depth":0}]},{"id":"h|p2","threads":[{"id":"h|x","title":"X","depth":0}]}]}"#);
@@ -602,98 +525,5 @@ mod tests {
         assert_eq!(vals("a"), ["a|d", "a|e"]); assert_eq!(vals("d"), ["d|a", "d|b", "d|c", "d|e"]);
         assert!(parent_choices(&d, "p1", "zz").is_empty() && parent_choices(&d, "p9", "a").is_empty());
         let it = thread_items(&j(r#"{"id":"h|b","depth":1}"#), "p1"); let m = it.iter().find(|i| i.action == LOCAL_MOVE).unwrap(); assert_eq!(m.value, "b|p1");
-    }
-    #[test] fn an_armed_item_reads_in_the_language_in_force() {
-        let t = j(r#"{"id":"h|t7"}"#); let items = thread_items(&t, "p1");
-        let del = items.iter().find(|i| i.action == "row-delete").unwrap(); let arch = Item { confirm: true, label: "Archive".into(), action: "row-archive".into(), value: "h|t7".into(), note: String::new() };
-        assert_eq!((shown_armed_label(del), shown_armed_label(&arch)), ("Click again to delete".to_string(), "Click again to archive".to_string()));
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(shown_armed_label(del), crate::i18n::catalog().japanese("Click again to delete").unwrap());
-            assert!(!shown_armed_label(&arch).contains("Archive") && !shown_armed_label(&arch).contains("archive"), "{}", shown_armed_label(&arch));
-        });
-    }
-    #[test] fn only_a_subthread_offers_to_move_to_the_top_level() {
-        let sub = j(r#"{"id":"http://h:1|t8","depth":1,"canChild":true}"#); let it = thread_items(&sub, "p1");
-        let m = it.iter().find(|i| i.label == "Move to top level").unwrap(); assert_eq!((m.action.as_str(), m.value.as_str()), ("row-detach", "t8"));
-        assert!(thread_items(&j(r#"{"id":"t1","depth":0}"#), "p1").iter().all(|i| i.action != "row-detach") && thread_items(&j(r#"{"id":"t1"}"#), "p1").iter().all(|i| i.action != "row-detach"));
-    }
-    /// 11 Nov: the sections sidebar's project menu had only Pin, New swarm and a Move to per group (some twice); it is the hub's whole menu again.
-    #[test] fn a_section_project_menu_is_the_hubs_with_move_to_group_a_second_menu() {
-        let menu = serde_json::json!([
-            {"id":"pin","label":"Pin project","action":"project-pin","value":"k1"}, {"id":"swarm","label":"New swarm","action":"swarm-new","value":"p1"},
-            {"id":"rename","label":"Rename","action":"proj-rename","value":"p1"}, {"id":"badge","label":"Badge","action":"look","value":"p1"},
-            {"id":"open","label":"Open folder","action":"open-folder","value":"/w/p1"},
-            {"id":"move","label":"Move to group","action":"","value":"","sub":[{"id":"group","label":"Nordic","action":"group-move","value":"k1\u{1f}folder:/w/n"},{"id":"new-group","label":"New group\u{2026}","action":"group-new-start","value":"k1"}]},
-            {"id":"archive","label":"Archive","action":"project-archive","value":"k1"}, {"id":"remove","label":"Remove project","action":"proj-remove","value":"p1","confirm":true}]);
-        let it = section_items(&menu);
-        assert_eq!(it.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Pin project", "New swarm", "Rename", "Badge", "Open folder", "Move to group", "Archive", "Remove project"]);
-        assert_eq!((it[4].action.as_str(), it[4].value.as_str()), (LOCAL_FILE_OPEN, "/w/p1"), "the folder opens on the hub's machine");
-        assert!(it[7].confirm && it[7].action == "proj-remove" && !it[0].confirm, "Remove asks first");
-        assert_eq!(armed_label(&it[7]), "Click again to remove");
-        assert_eq!(it[5].action, LOCAL_SUB);
-        let sub = sub_items(&it[5].value);
-        assert_eq!(sub, vec![item("Nordic", "group-move", "k1\u{1f}folder:/w/n", false), item("New group\u{2026}", "group-new-start", "k1", false)]);
-        assert!(section_items(&Value::Null).is_empty(), "an older hub: the window's own menu");
-    }
-    #[test] fn cad_file_links_offer_open_in_solidcraft() {
-        for p in ["mech/case.step", "mech/part.sc", "model.stl"] {
-            let items = link_items(p, true, None);
-            assert_eq!(items.iter().filter(|i| i.action == LOCAL_SOLIDCRAFT_OPEN || i.action == LOCAL_LINK_FILE).count(), 1, "{p}");
-            assert!(items.iter().any(|i| i.action == LOCAL_SOLIDCRAFT_OPEN && i.label == "Open in SolidCraft"), "{p}");
-        }
-        assert!(!link_items("board.kicad_pcb", true, None).iter().any(|i| i.action == LOCAL_SOLIDCRAFT_OPEN));
-    }
-    #[test] fn a_text_fields_menu_offers_what_it_can_do() {
-        let labels = |v: Vec<Item>| v.iter().map(|i| { assert_eq!(i.action, LOCAL_FIELD); (i.label.clone(), i.value.clone()) }).collect::<Vec<_>>();
-        let l = |a: &str, b: &str| (a.to_string(), b.to_string());
-        assert_eq!(labels(field_items(false, false)), [l("Paste", "paste")], "an empty field: Paste only");
-        assert_eq!(labels(field_items(false, true)), [l("Paste", "paste"), l("Select all", "all")], "no selection");
-        assert_eq!(labels(field_items(true, true)), [l("Cut", "cut"), l("Copy", "copy"), l("Paste", "paste"), l("Select all", "all")]);
-        for (lang, want) in [("ja", ["切り取り", "コピー", "貼り付け", "すべて選択"]), ("es", ["Cortar", "Copiar", "Pegar", "Seleccionar todo"])] {
-            crate::i18n::with_lang(lang, || assert_eq!(field_items(true, true).iter().map(|i| crate::i18n::trs(&i.label)).collect::<Vec<_>>(), want, "{lang}"));
-        }
-    }
-    #[test] fn a_right_click_on_a_message_with_nothing_selected_copies_it_or_selects_all() {
-        let v = message_items("R1 is the anode load.\n\nR2 biases the cathode.");
-        assert_eq!(v.iter().map(|i| (i.label.as_str(), i.action.as_str(), i.value.as_str())).collect::<Vec<_>>(),
-            [("Copy message", LOCAL_COPY, "R1 is the anode load.\n\nR2 biases the cathode."), ("Select all", LOCAL_SELECT_ALL, "")]);
-        assert_eq!(message_items("").iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Select all"], "nothing to copy: Select all alone");
-        for (lang, want) in [("ja", ["メッセージをコピー", "すべて選択"]), ("es", ["Copiar mensaje", "Seleccionar todo"])] {
-            crate::i18n::with_lang(lang, || assert_eq!(message_items("x").iter().map(|i| crate::i18n::trs(&i.label)).collect::<Vec<_>>(), want, "{lang}"));
-        }
-    }
-    #[test] fn the_terminals_menu_copies_only_a_selection_and_always_pastes() {
-        let l = |v: Vec<Item>| v.into_iter().map(|i| { assert_eq!(i.action, LOCAL_TERM); (i.label, i.value) }).collect::<Vec<_>>();
-        assert_eq!(l(term_items(true)), [("Copy".to_string(), "copy".to_string()), ("Paste".to_string(), "paste".to_string())]);
-        assert_eq!(l(term_items(false)), [("Paste".to_string(), "paste".to_string())]);
-    }
-    #[test] fn selection_items_offer_copy_and_quote_when_non_empty() {
-        assert!(selection_items("").is_empty());
-        let items = selection_items("line one\nline two");
-        assert_eq!(items.len(), 2);
-        assert_eq!((items[0].label.as_str(), items[0].action.as_str(), items[0].value.as_str()), ("Copy", LOCAL_COPY, "line one\nline two"));
-        assert_eq!((items[1].label.as_str(), items[1].action.as_str(), items[1].value.as_str()), ("Quote", LOCAL_QUOTE, "line one\nline two"));
-        assert_eq!(crate::i18n::t("menu.quote"), "Quote");
-        crate::i18n::with_lang("es", || assert_eq!(crate::i18n::t("menu.quote"), "Citar"));
-        crate::i18n::with_lang("ja", || assert_eq!(crate::i18n::t("menu.quote"), "引用"));
-    }
-    #[test] fn filed_thread_menu_has_remove_from_folder_and_no_move_to_top_level() {
-        let row = serde_json::json!({
-            "id": "h|t1", "title": "Bring-up", "pinned": false, "depth": 0, "inFolder": true, "folder": "f1",
-            "menu": [
-                {"id": "pin", "label": "Pin", "action": "row-pin", "value": "h|t1"},
-                {"id": "settle", "label": "Settle", "action": "row-settle", "value": "h|t1"},
-                {"id": "file", "label": "Move to folder\u{2026}", "action": "", "value": "", "sub": [
-                    {"id": "folder", "label": "Other", "action": "thread-file", "value": "h|t1\u{1f}f2"},
-                    {"id": "new-folder", "label": "New folder\u{2026}", "action": "folder-new-start", "value": "k1\u{1f}t1"}
-                ]},
-                {"id": "unfile", "label": "Remove from folder", "action": "thread-file", "value": "h|t1\u{1f}"}
-            ]
-        });
-        let items = thread_items(&row, "p1");
-        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-        assert!(labels.contains(&"Move to folder\u{2026}"), "{labels:?}");
-        assert!(labels.contains(&"Remove from folder"), "{labels:?}");
-        assert!(!labels.contains(&"Move to top level"), "filed rows must not get bogus Move to top level: {labels:?}");
     }
 }

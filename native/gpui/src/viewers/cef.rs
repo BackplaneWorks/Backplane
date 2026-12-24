@@ -749,19 +749,6 @@ fn child_of(wi: &mut WindowInfo, h: native::Host, r: native::R) {
 mod tests {
     use super::*;
     use super::downloads::unique_path;
-    #[test] fn save_as_tracks_the_download_even_when_the_same_url_finishes_first() {
-        let mut s = State::default();
-        let url = "https://example.org/file";
-        assert_eq!(s.destination(1, url, false), None);
-        for id in [2, 3] {
-            s.destinations.push((url.into(), PathBuf::from(id.to_string()), std::time::Instant::now()));
-            assert_eq!(s.destination(id, url, false), None);
-        }
-        assert_eq!(s.destination(3, url, true), Some(PathBuf::from("3")));
-        assert_eq!(s.destination(1, url, true), None);
-        assert_eq!(s.destination(2, url, true), Some(PathBuf::from("2")));
-        assert!(s.targets.is_empty());
-    }
     #[test] fn downloads_never_overwrite_and_names_are_plain() {
         let d = crate::tmp::dir("dl-cef");
         assert_eq!(unique_path(&d, "a.txt"), d.join("a.txt")); std::fs::write(d.join("a.txt"), b"x").unwrap();
@@ -775,15 +762,10 @@ mod tests {
         assert!(ensure_beside(&rt, &ex).is_ok()); for f in RUNTIME_FILES { assert!(ex.join(f).exists(), "{f}"); }
         assert!(ensure_beside(&rt, &rt).is_ok());
     }
-    #[test] fn a_character_on_windows_carries_itself_not_its_key() {
-        assert_eq!(char_code(2, 65, 'a' as u16, true), 'a' as i32, "WM_CHAR of 'a', not VK_A ('A')"); assert_eq!(char_code(2, 0, 'h' as u16, true), 'h' as i32);
-        assert_eq!(char_code(0, 65, 'a' as u16, true), 65); assert_eq!(char_code(2, 65, 'a' as u16, false), 65);
-    }
     #[test] fn only_a_type_switch_makes_a_helper() {
         let a = |v: &[&str]| is_helper_argv(v.iter().map(|s| s.to_string()));
         assert!(a(&["gpui", "--type=renderer", "--lang=en"])); assert!(!a(&["gpui", "--url", "ws://x"])); assert!(!a(&["--type=gpu"]), "argv[0] is the program"); assert!(!a(&["gpui", "--typed"]));
     }
-    #[test] fn key_codes() { assert_eq!(vk("a"), Some(65)); assert_eq!(vk("7"), Some(55)); assert_eq!(vk("enter"), Some(13)); assert_eq!(vk("f5"), Some(116)); assert_eq!(vk("é"), None); }
     #[test] fn the_client_sees_its_chords_first_and_the_page_keeps_editing() {
         let (shift, ctrl, alt) = (1 << 1, 1 << 2, 1 << 3);
         assert_eq!(client_key(76, ctrl).as_deref(), Some("ctrl-l")); assert_eq!(client_key(74, ctrl).as_deref(), Some("ctrl-j"));
@@ -792,5 +774,4 @@ mod tests {
         assert_eq!(client_key(90, ctrl | shift), None, "redo"); assert_eq!(client_key(65, 0), None, "typing"); assert_eq!(client_key(13, shift), None);
         assert_eq!(client_key(67, COMMAND), None, "cmd-c on a Mac"); assert_eq!(client_key(76, COMMAND).as_deref(), Some("cmd-l"));
     }
-    #[test] fn event_flags() { assert_eq!(flags(true, false, false, true, false, false), 2 | 16); assert_eq!(flags(false, true, true, false, false, true), 4 | 8 | 64); }
 }

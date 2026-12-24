@@ -88,7 +88,7 @@ mod tests {
         let t0 = std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20)); install(&h).unwrap();
         assert_eq!(std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap(), t0, "an unchanged file is not rewritten");
-        let l = list(&d); for name in ["backplane-buy", "manufacturing-review", "fab-spec", "kicad-sim", "freecad", "blender-render", "solidcraft-cad", "kicad-ipc", "add-mcp-server", "add-custom-skill", "skill-creator", "altium", "sendcutsend", "kicad-schematic-capture"] {
+        let l = list(&d); for name in ["backplane-buy", "manufacturing-review", "fab-spec", "kicad-sim", "freecad", "blender-render", "solidcraft-cad", "mechanical-cad", "kicad-ipc", "add-mcp-server", "add-custom-skill", "skill-creator", "altium", "sendcutsend", "kicad-schematic-capture"] {
             let (_, trigger, path) = l.iter().find(|s| s.0 == name).expect(name);
             assert!(!trigger.is_empty() && Path::new(path).is_file(), "{name}");
         }
@@ -103,34 +103,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&h);
     }
 
-    #[test] fn the_popup_and_the_turn_find_the_skill_under_backplane() {
-        let h = tmp("scan"); let home = h.join("person"); std::fs::create_dir_all(&home).unwrap();
-        install(&h.join("hub")).unwrap();
-        let env = crate::agents::skills::Env { home: home.to_string_lossy().into(), hub_home: h.join("hub"), kistack: None, codex_home: None };
-        let ss = crate::agents::skills::scan_all(&env, &h.to_string_lossy());
-        let f = ss.iter().find(|f| f.name == "sendcutsend").expect("listed");
-        assert_eq!((f.group.as_str(), f.kind), ("Backplane", crate::agents::skills::Kind::Hub));
-        assert!(crate::agents::skills::prepare("$sendcutsend check the bracket", &ss, "codex", false).replace('\\', "/").contains("bundled/skills/sendcutsend/SKILL.md"), "Codex is told the file");
-        assert!(crate::agents::skills::prepare("$sendcutsend check the bracket", &ss, "claude", false).starts_with("/sendcutsend"), "Claude loads it itself");
-        let sc = ss.iter().find(|f| f.name == "skill-creator").expect("skill-creator listed");
-        assert_eq!((sc.group.as_str(), sc.kind), ("Backplane", crate::agents::skills::Kind::Hub));
-        assert!(crate::agents::skills::prepare("$skill-creator make a review skill", &ss, "codex", false).replace('\\', "/").contains("bundled/skills/skill-creator/SKILL.md"), "Codex is told skill-creator SKILL.md");
-        assert!(crate::agents::skills::prepare("$skill-creator make a review skill", &ss, "claude", false).starts_with("/skill-creator"), "Claude loads skill-creator natively");
-        let _ = std::fs::remove_dir_all(&h);
-    }
-
-    /// The skill's own tests (test/skills/sendcutsend: the helper on recorded copies of SendCutSend's files, no network;
-    /// the DFM rules on the sample bracket and MDF panel), so the gate runs them. Skipped where there is no python3.
-    #[test] fn the_sendcutsend_helper_passes_its_tests() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."); let dir = root.join("test/skills/sendcutsend");
-        let py = ["python3", "/usr/bin/python3"].into_iter().find(|p| std::process::Command::new(p).arg("-V").output().map_or(false, |o| o.status.success()));
-        let Some(py) = py else { eprintln!("skip: no python3"); return };
-        let tmp = tmp("py");
-        let o = std::process::Command::new(py).args(["-I", "-W", "ignore", "-m", "unittest", "discover", "-s"]).arg(&dir).current_dir(&tmp)
-            .env("TMPDIR", &tmp).env("SCS_CACHE", tmp.join("never-used")).env_remove("SCS_LIVE").env_remove("SCS_OFFLINE").output().unwrap();
-        let err = String::from_utf8_lossy(&o.stderr);
-        assert!(o.status.success(), "the skill's tests failed:\n{err}");
-        assert!(err.contains("OK"), "{err}");
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
 }

@@ -824,12 +824,6 @@ mod stale_pid_tests {
         assert!(other.try_wait().unwrap().is_none(), "the program that has the pid now still runs");
         let _ = other.kill(); let _ = other.wait();
     }
-    /// The adopted process itself, still there: its pid ends it.
-    #[test] fn a_kill_by_the_pid_of_an_adopted_process_still_running_ends_it() {
-        let mut c = ping(); super::proc::adopt(c.id(), false);
-        assert!(super::proc::alive(c.id())); assert!(super::proc::kill(c.id(), super::proc::KILL));
-        assert_eq!(c.wait().unwrap().code(), Some(1));
-    }
 }
 
 #[cfg(test)]

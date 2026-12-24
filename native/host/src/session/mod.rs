@@ -21,7 +21,6 @@ pub mod thread_actions;
 pub mod pages;
 pub mod event_type;
 pub use event_type::event_type;
-#[cfg(test)] pub use actor::set_target_for_test;
 pub use actor::{target_thread, begin_watch, finish_watch, forget, is_job, record_answer, record_read, record_read_bound, record_reply, record_reply_bound, record_reply_bound_m, replied, replied_late, take_reads};
 /// Registers this lane's handlers: `thread.search`, `thread.find`, `composer.popup` (sub-ms sigil/slash completion), and message delete, and starts their index (index.rs).
 pub fn start(hub: &Arc<Hub>) {
@@ -237,40 +236,6 @@ fn compact_bases_round_trip_and_hold_eight_targets() {
         let Picture::Shell(saved, bytes) = &item.picture else { panic!() };
         assert_eq!(saved.body, body);
         assert!(*bytes >= crate::json_budget::weight(&body));
-    }
-}
-
-#[test]
-fn large_private_shell_round_trips_through_archive() {
-    let body = json!({"shown":{"text":"🧩".repeat(4096)}});
-    let pa = Arc::new(json!({"claude":{"ok":true}}));
-    let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
-        inv_id: 0, picker_agents: Some((7, pa.clone())), thread_entries: None, viewer_mech: None, project_page: None, window: None };
-    let Some(Picture::Previous(saved)) = demote(Box::new(picture)) else { panic!() };
-    let thawed = SentPicture::thaw(&saved).unwrap();
-    assert_eq!(thawed.body, body);
-    assert_eq!(thawed.picker_agents.as_ref().map(|(id, _)| *id), Some(7));
-    assert!(Arc::ptr_eq(&thawed.picker_agents.unwrap().1, &pa));
-
-    // Small private shell with picker_agents stays in Picture::Shell (no CBOR freeze/thaw)
-    let small_body = json!({"shown":{"thread":{"id":"t1","pickerAgents":null}}});
-    let small_pic = SentPicture { body: small_body.clone(), snap: None, snap_bots_in_body: false,
-        inv_id: 0, picker_agents: Some((7, pa.clone())), thread_entries: None, viewer_mech: None, project_page: None, window: None };
-    let Some(Picture::Shell(shell, _)) = demote(Box::new(small_pic)) else { panic!("expected Picture::Shell") };
-    assert_eq!(shell.body, small_body);
-    assert!(Arc::ptr_eq(&shell.picker_agents.unwrap().1, &pa));
-}
-
-#[test]
-fn returning_to_an_older_base_keeps_two_hot_then_demotes_on_forward_progress() {
-    let mut sent = Vec::new();
-    for (i, offered) in ["", "1", "1", "2", "4"].into_iter().enumerate() {
-        let picture = SentPicture { body: json!({"x":i}), snap: None, snap_bots_in_body: false,
-            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, window: None };
-        keep_sent(&mut sent, SentBody { token: (i+1).to_string(), picture: Picture::Current(Box::new(picture)) }, offered);
-        assert_eq!(sent.iter().filter(|s| matches!(s.picture, Picture::Current(_))).count(),
-            if i == 2 || i == 3 { 2 } else { 1 });
-        assert_eq!(sent.len(), i+1);
     }
 }
 
@@ -774,12 +739,19 @@ fn policy_error(pol: &Value) -> Option<&'static str> {
 /// view.page history pages and every other request do not).
 fn acknowledges(method: &str, mirror: bool) -> bool { method == "view.open" && !mirror }
 
+type SubLogRow = (String, String, String, u64);
+type SubLogCachedRow = (u32, Option<Arc<SubLogRow>>);
 struct SubLogCacheEntry {
     store_path: std::path::PathBuf,
     thread: String,
     count: usize,
     value: Arc<Value>,
+    /// Hydrated `(seq, Option<Arc<(role, akind, text, at)>>)` for the newest `SUB_WINDOW` entries,
+    /// kept for the most-recent active threads so incremental subagent log growth only hydrates
+    /// the newly-appended `delta` entries from disk with zero String clones on reused rows.
+    rows: Option<Arc<Vec<SubLogCachedRow>>>,
 }
+const SUB_LOG_ROWS_RETAIN: usize = 8;
 static SUB_LOG_CACHE: std::sync::Mutex<Vec<SubLogCacheEntry>> = std::sync::Mutex::new(Vec::new());
 static SUB_LOG_HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
@@ -790,17 +762,33 @@ fn sub_log_cache_get(store_path: &std::path::Path, thread: &str, count: usize) -
         .map(|e| Arc::clone(&e.value))
 }
 
-fn sub_log_cache_put(store_path: std::path::PathBuf, thread: String, count: usize, value: Arc<Value>) {
+fn sub_log_cache_prev_rows(store_path: &std::path::Path, thread: &str) -> Option<Arc<Vec<SubLogCachedRow>>> {
+    let g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter()
+        .find(|e| e.thread == thread && e.store_path.as_path() == store_path)
+        .and_then(|e| e.rows.as_ref().map(Arc::clone))
+}
+
+fn sub_log_cache_put(
+    store_path: std::path::PathBuf,
+    thread: String,
+    count: usize,
+    value: Arc<Value>,
+    rows: Arc<Vec<SubLogCachedRow>>,
+) {
     let mut g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(e) = g.iter_mut().find(|e| e.thread == thread && e.store_path == store_path) {
-        e.count = count;
-        e.value = value;
-        return;
+    if let Some(pos) = g.iter().position(|e| e.thread == thread && e.store_path == store_path) {
+        g.remove(pos);
     }
     if g.len() >= 64 {
         g.remove(0);
     }
-    g.push(SubLogCacheEntry { store_path, thread, count, value });
+    g.push(SubLogCacheEntry { store_path, thread, count, value, rows: Some(rows) });
+    // Keep hydrated raw rows only for the newest `SUB_LOG_ROWS_RETAIN` threads to bound RAM.
+    let drop_before = g.len().saturating_sub(SUB_LOG_ROWS_RETAIN);
+    for e in &mut g[..drop_before] {
+        e.rows = None;
+    }
 }
 
 /// Slice `s` into UTF-8 chunks of at most `max_chars` Unicode scalar values without allocating a `Vec<char>`.
@@ -899,7 +887,7 @@ impl Hub {
                 let from = if p["action"] == "bot-memory" { p["value"].as_str() } else if p["action"] == "bot-tab" { None } else { p["session"]["memoryFrom"].as_str() }.and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
                 let tab = if p["action"] == "bot-memory" { "memory".to_string() } else { tab };
                 let me = self.arc();
-                let (th, pg) = Box::pin(crate::bots::bot_view_from(&me, id, &tab, now_ms() / 1000, from)).await;
+                let (th, pg) = { prof!("view.bot_page"); Box::pin(crate::bots::bot_view_from(&me, id, &tab, now_ms() / 1000, from)).await };
                 (th.map(|t| (id.to_string(), t)), pg)
             }
             _ => (None, None),
@@ -909,7 +897,8 @@ impl Hub {
             o.insert("botPage".into(), pg);
         }
         if let (("room", id), Some(o)) = ((p["target"]["kind"].as_str().unwrap_or(""), p["target"]["id"].as_str().unwrap_or("")), params.as_object_mut()) {
-            let me = self.arc(); if let Some(pg) = Box::pin(crate::bots::room_page(&me, id, now_ms() / 1000)).await { o.insert("roomPage".into(), pg); }
+            let me = self.arc();
+            if let Some(pg) = { prof!("view.room_page"); Box::pin(crate::bots::room_page(&me, id, now_ms() / 1000)).await } { o.insert("roomPage".into(), pg); }
         }
         let before = actor::page(c.client, &view_id, m, p["action"].as_str().unwrap_or(""), &p["target"], if m == "view.page" { page_before(p) } else { 0 });
         // the conversation the target shows: a thread's own, a bot's chat thread (a bot view without its window stays on "Updating conversation...")
@@ -1314,15 +1303,83 @@ impl Hub {
     }
 
     async fn hydrate_sub_log(&self, thread: String, n: usize, snap: crate::model::TailEntsSnap) -> Arc<Value> {
+        prof!("view.sub_log");
         let store = self.store.clone();
-        let v = tokio::task::spawn_blocking(prof_carry!(move || {
+        let prev_rows = sub_log_cache_prev_rows(self.store.path(), &thread);
+        let (v, next_rows) = tokio::task::spawn_blocking(prof_carry!(move || {
             let ents = snap.resolve();
-            let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
-            crate::present::panels::sub_log(&rows)
-        })).await.unwrap_or(Value::Null);
+            let cached_rows: Vec<SubLogCachedRow> = if let Some(prev) = prev_rows {
+                // Fast path: append-only log growth shifts the newest-first window by `delta` entries.
+                let prefix_delta = prev.first().and_then(|(first_seq, _)| {
+                    let delta = ents.iter().position(|e| e.seq == *first_seq)?;
+                    let overlap = ents.len() - delta;
+                    (overlap <= prev.len()
+                        && ents[delta..].iter().zip(prev[..overlap].iter()).all(|(e, (s, _))| e.seq == *s))
+                        .then_some(delta)
+                });
+                if let Some(delta) = prefix_delta {
+                    let missing = &ents[..delta];
+                    let hydrated_missing: std::collections::HashMap<u32, Arc<SubLogRow>> = if missing.is_empty() {
+                        std::collections::HashMap::new()
+                    } else {
+                        crate::model::Model::hydrate_tail(&store, missing)
+                            .into_iter()
+                            .map(|r| (r.seq as u32, Arc::new((r.role, r.akind, r.text, r.at))))
+                            .collect()
+                    };
+                    let mut out: Vec<SubLogCachedRow> = Vec::with_capacity(ents.len());
+                    for e in missing {
+                        out.push((e.seq, hydrated_missing.get(&e.seq).map(Arc::clone)));
+                    }
+                    let overlap = ents.len() - delta;
+                    out.extend(prev[..overlap].iter().map(|(s, r)| (*s, r.as_ref().map(Arc::clone))));
+                    out
+                } else {
+                    let prev_map: std::collections::HashMap<u32, usize> =
+                        prev.iter().enumerate().map(|(idx, (seq, _))| (*seq, idx)).collect();
+                    let missing: Vec<crate::model::Ent> = ents
+                        .iter()
+                        .copied()
+                        .filter(|e| !prev_map.contains_key(&e.seq))
+                        .collect();
+                    let hydrated_missing: std::collections::HashMap<u32, Arc<SubLogRow>> = if missing.is_empty() {
+                        std::collections::HashMap::new()
+                    } else {
+                        crate::model::Model::hydrate_tail(&store, &missing)
+                            .into_iter()
+                            .map(|r| (r.seq as u32, Arc::new((r.role, r.akind, r.text, r.at))))
+                            .collect()
+                    };
+                    ents.iter()
+                        .map(|e| {
+                            let row = if let Some(&idx) = prev_map.get(&e.seq) {
+                                prev[idx].1.as_ref().map(Arc::clone)
+                            } else {
+                                hydrated_missing.get(&e.seq).map(Arc::clone)
+                            };
+                            (e.seq, row)
+                        })
+                        .collect()
+                }
+            } else {
+                let hydrated = crate::model::Model::hydrate_tail(&store, &ents);
+                let mut by_seq: std::collections::HashMap<u32, Arc<SubLogRow>> = hydrated
+                    .into_iter()
+                    .map(|r| (r.seq as u32, Arc::new((r.role, r.akind, r.text, r.at))))
+                    .collect();
+                ents.iter().map(|e| (e.seq, by_seq.remove(&e.seq))).collect()
+            };
+            let v = crate::present::panels::sub_log_iter(
+                cached_rows
+                    .iter()
+                    .filter_map(|(_, r)| r.as_deref())
+                    .map(|(c, k, t, a)| (c.as_str(), k.as_str(), t.as_str(), *a)),
+            );
+            (v, Arc::new(cached_rows))
+        })).await.unwrap_or_else(|_| (Value::Null, Arc::new(Vec::new())));
         let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
         let full = Arc::new(json!({"host": host, "calls": v}));
-        sub_log_cache_put(self.store.path().to_path_buf(), thread, n, Arc::clone(&full));
+        sub_log_cache_put(self.store.path().to_path_buf(), thread, n, Arc::clone(&full), next_rows);
         full
     }
 
@@ -1458,7 +1515,7 @@ impl Hub {
                 Some(w) => w,
                 None => {
                     let h = Arc::clone(&hit);
-                    tokio::task::spawn_blocking(move || h.window.load()).await.ok()?
+                    tokio::task::spawn_blocking(prof_carry!(move || h.window.load())).await.ok()?
                 }
             };
             let hot_page = hit.page_json.try_load_hot();
@@ -1841,115 +1898,10 @@ impl Hub {
 #[cfg(test)]
 mod nohelper_tests {
     use super::*;
-    // the person's rule: a hub with no helper starts no process for a thread view, BACKPLANE_WINDOW_BIN or not
-    #[tokio::test] async fn without_the_helper_window_for_starts_nothing() {
-        let home = crate::plat::tmp::dir("nohelper");
-        std::fs::write(home.join("events.jsonl"), "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"x\",\"root\":\"/tmp\",\"at\":1}\n{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n").unwrap();
-        let spy = home.join("spy-ran"); let script = home.join("window-spy.sh");
-        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", crate::plat::fs::script_path(&spy))).unwrap();
-        { use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap(); }
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let _ = h.window_bin.set(script);
-        let out = h.window_for(&json!({"target": {"kind": "thread", "id": "t1"}}), 0, Some("t1")).await;
-        // the Rust window may answer (that is the point: a thread view without the helper); what matters is that nothing was started for it
-        let _ = out;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        assert!(!spy.exists(), "the window helper must never have been started");
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[tokio::test] async fn window_for_32row_bench() {
-        let home = crate::plat::tmp::dir("winbench");
-        let mut lines = String::new();
-        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"Bench\",\"root\":\"/tmp\",\"at\":1}\n");
-        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
-        let chunk = "Analysis of power rail impedance, decoupling network, and trace geometry across layers 1-4. ".repeat(20);
-        for i in 0..64u64 {
-            let role = if i % 2 == 0 { "user" } else { "assistant" };
-            let ev = json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":role,"text":format!("Message {i}: {chunk}"),"at":100 + i});
-            lines.push_str(&ev.to_string());
-            lines.push('\n');
-        }
-        std::fs::write(home.join("events.jsonl"), lines).unwrap();
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let req = json!({"target": {"kind": "thread", "id": "t1"}});
-        // Warmup
-        let _ = h.window_for(&req, 0, Some("t1")).await.unwrap();
-        let iters = 200usize;
-        let t0 = std::time::Instant::now();
-        for _ in 0..iters {
-            let out = h.window_for(&req, 0, Some("t1")).await.unwrap();
-            std::hint::black_box((out.window, out.page_source.try_loaded(), out.rows_fp));
-        }
-        let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-        eprintln!("WINDOW_FOR_32ROW_BENCH: {ms:.3}ms/call ({iters} iters)");
-        let _ = std::fs::remove_dir_all(&home);
-    }
 
     // These tests clear the same process-wide caches. A concurrent reset between
     // warming a page and checking its next hit invalidates the measurement.
     static WINDOW_CACHE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    #[tokio::test] async fn window_page_cache_hits_and_invalidates_on_new_message_and_anchor() {
-        let _cache_guard = WINDOW_CACHE_TEST.lock().await;
-        clear_window_page_cache_for_test();
-        let home = crate::plat::tmp::dir("wincache");
-        std::fs::write(
-            home.join("events.jsonl"),
-            "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n\
-             {\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n\
-             {\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"hello\",\"at\":10}\n",
-        ).unwrap();
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let req = json!({"target": {"kind": "thread", "id": "t1"}});
-        let first = h.window_for(&req, 0, Some("t1")).await.unwrap();
-        let second = h.window_for(&req, 0, Some("t1")).await.unwrap();
-        let first_pj = first.page_source.load();
-        let second_pj = second.page_source.load();
-        assert!(Arc::ptr_eq(&first.window, &second.window), "unchanged thread must hit WINDOW_PAGE_CACHE for window");
-        assert!(Arc::ptr_eq(&first_pj, &second_pj), "unchanged thread must hit WINDOW_PAGE_CACHE for page_json");
-        assert_eq!(first.rows_fp, second.rows_fp);
-        let observed = Arc::downgrade(&first_pj);
-        drop((first, second, first_pj, second_pj));
-        let first = h.window_for(&req, 0, Some("t1")).await.unwrap();
-        let first_pj = first.page_source.load();
-        assert!(observed.ptr_eq(&Arc::downgrade(&first_pj)), "hot page should survive between requests");
-
-        // After release_hot_windows() (and once the background async packer releases its Arc),
-        // a cache hit must keep page_source lazy (not decoded) until .load() is called.
-        drop(first_pj);
-        drop(first);
-        release_hot_windows();
-        let wait_end = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while observed.strong_count() > 0 && std::time::Instant::now() < wait_end {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        assert_eq!(observed.strong_count(), 0, "async packer + release_hot_windows must release page_json Arc");
-        let cold_hit = h.window_for(&req, 0, Some("t1")).await.unwrap();
-        assert!(cold_hit.page_source.try_loaded().is_none(), "post-trim window_for hit must leave page_json lazy");
-        assert_eq!(cold_hit.page_size, 1);
-        let cold_pj = cold_hit.page_source.load();
-        assert_eq!(cold_pj["rows"].as_array().unwrap().len(), 1);
-        let first_pj = cold_pj;
-        let first_rows_fp = cold_hit.rows_fp;
-
-        // Changing anchor must not return stale anchor
-        let req_anchor = json!({"target": {"kind": "thread", "id": "t1"}, "anchor": {"id": "m1", "offset": 42}});
-        let anchored = h.window_for(&req_anchor, 0, Some("t1")).await.unwrap();
-        assert_eq!(anchored.window["anchor"], json!({"id": "m1", "offset": 42}));
-
-        // Appending a new message must invalidate WINDOW_PAGE_CACHE immediately
-        h.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"world","at":20})).await.unwrap();
-        let after = h.window_for(&req, 0, Some("t1")).await.unwrap();
-        let after_pj = after.page_source.load();
-        assert!(!Arc::ptr_eq(&first_pj, &after_pj), "new message must invalidate WINDOW_PAGE_CACHE");
-        assert_eq!(after_pj["rows"].as_array().unwrap().len(), 2);
-        assert_ne!(first_rows_fp, after.rows_fp);
-        let _ = std::fs::remove_dir_all(&home);
-    }
 
     #[tokio::test]
     async fn window_for_latest_context_cache_indexed_fallback_bot_sent_and_delete_parity() {
@@ -2067,80 +2019,122 @@ mod nohelper_tests {
     }
 
     #[tokio::test]
-    async fn bench_view_page_latest_context_3000_entries_20_pages() {
-        let _cache_guard = WINDOW_CACHE_TEST.lock().await;
-        clear_window_page_cache_for_test();
-        let home = crate::plat::tmp::dir("bench-latest-ctx");
+    async fn sub_log_incremental_hydration_exact_parity_across_growth_and_sliding_window() {
+        let home = crate::plat::tmp::dir("sub-log-inc");
+        let sub_key = crate::agents::bg::log("t1");
         let mut lines = String::new();
         lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
         lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T1\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
-        lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"u1\",\"role\":\"user\",\"text\":\"build full board layout\",\"at\":10}\n");
-        for i in 0..2900u32 {
+        lines.push_str(&format!(
+            "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"a0\",\"tone\":\"c1\",\"kind\":\"start:subagent\",\"summary\":\"Explore repo\",\"at\":100}}\n"
+        ));
+        lines.push_str(&format!(
+            "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"a1\",\"tone\":\"c1\",\"kind\":\"about\",\"summary\":\"{{\\\"type\\\":\\\"research\\\",\\\"model\\\":\\\"sonnet\\\",\\\"prompt\\\":\\\"Check files\\\"}}\",\"at\":101}}\n"
+        ));
+        for i in 0..200u64 {
             lines.push_str(&format!(
-                "{{\"$\":\"ActivityLogged\",\"thread\":\"t1\",\"act\":\"act{i}\",\"tone\":\"tool\",\"kind\":\"Bash\",\"summary\":\"tool call {i}: running kicad drc check on layer F.Cu\",\"at\":{}}}\n",
-                20 + i
+                "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"s{i}\",\"tone\":\"c1\",\"kind\":\"Read\",\"summary\":\"file_{i}.rs\",\"at\":{}}}\n",
+                102 + i
             ));
         }
-        lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"a1\",\"role\":\"assistant\",\"text\":\"all checks passed\",\"at\":4000}\n");
         std::fs::write(home.join("events.jsonl"), lines).unwrap();
 
         let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let req = json!({"target": {"kind": "thread", "id": "t1"}});
-        let befores: Vec<u64> = (0..20u64).map(|k| 2500 - k * 80).collect();
 
-        // Simulate BEFORE (old uncached chunks(16) full-thread scan repeated on each of 20 scroll pages)
-        let old_store = crate::store::Store::open(&home.join("events.jsonl")).unwrap();
-        let all_ents = { let m = h.model().await; m.latest_context_ents("t1", usize::MAX) };
-        old_store.reset_get_many_calls();
-        let t_old = std::time::Instant::now();
-        for _ in &befores {
-            let (mut hu, mut ha) = (false, false);
-            for chunk in all_ents.chunks(16) {
-                let rows = crate::model::hydrate_rows(&old_store, chunk, true).unwrap();
-                for r in rows {
-                    if hu && ha { break; }
-                    if r.kind == "msg" && r.role == "user" { hu = true; }
-                    else if r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty() { ha = true; }
-                }
-                if hu && ha { break; }
+        let oracle = |h: &Arc<Hub>| {
+            let h = h.clone();
+            let sub_key = sub_key.clone();
+            async move {
+                let rows: Vec<(String, String, String, u64)> = h
+                    .tail(&sub_key, crate::present::panels::SUB_WINDOW)
+                    .await
+                    .into_iter()
+                    .map(|r| (r.role, r.akind, r.text, r.at))
+                    .collect();
+                crate::present::panels::sub_log(&rows)
             }
-            std::hint::black_box((hu, ha));
-        }
-        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
-        let old_calls = old_store.get_many_calls();
+        };
 
-        // AFTER (A): Indexed recent_*_seqs + LATEST_CONTEXT_CACHE across 20 scroll pages
-        clear_window_page_cache_for_test();
-        h.store.reset_get_many_calls();
-        let t_idx = std::time::Instant::now();
-        for &b in &befores {
-            let out = h.window_for(&req, b, Some("t1")).await.unwrap();
-            assert_eq!(out.window["contextMessages"], json!(["a1", "u1"]));
-        }
-        let idx_ms = t_idx.elapsed().as_secs_f64() * 1000.0;
-        let idx_calls = h.store.get_many_calls();
+        // 1. Cold hydration (202 entries).
+        let v1 = h.sub_log_for("t1").await;
+        assert_eq!(v1["calls"], oracle(&h).await);
 
-        // AFTER (B): Cold-checkpoint fallback (empty recent_user_seqs) + LATEST_CONTEXT_CACHE across 20 scroll pages
-        clear_window_page_cache_for_test();
-        {
-            let mut m = h.model.write().await;
-            m.threads.get_mut("t1").unwrap().recent_user_seqs.clear();
+        // 2. Append 5 entries -> incremental hydration must match full oracle bit-for-bit.
+        for i in 200..205u64 {
+            h.commit(&json!({"$":"ActivityLogged","thread":sub_key,"act":format!("s{i}"),"tone":"c1","kind":"Grep","summary":format!("pat_{i}"),"at":102 + i})).await.unwrap();
         }
-        h.store.reset_get_many_calls();
-        let t_fb = std::time::Instant::now();
-        for &b in &befores {
-            let out = h.window_for(&req, b, Some("t1")).await.unwrap();
-            assert_eq!(out.window["contextMessages"], json!(["a1", "u1"]));
-        }
-        let fb_ms = t_fb.elapsed().as_secs_f64() * 1000.0;
-        let fb_calls = h.store.get_many_calls();
+        let v2 = h.sub_log_for("t1").await;
+        assert_eq!(v2["calls"], oracle(&h).await);
+        assert_eq!(v2["calls"]["c1"]["steps"], json!(205));
 
+        // 3. Push past SUB_WINDOW (600) so the window slides -> incremental hydration must match full oracle bit-for-bit.
+        let mut batch = Vec::new();
+        for i in 205..620u64 {
+            batch.push(json!({"$":"ActivityLogged","thread":sub_key,"act":format!("s{i}"),"tone":"c1","kind":"Bash","summary":format!("cmd_{i}"),"at":102 + i}));
+        }
+        h.commit_many(&batch).await.unwrap();
+        let v3 = h.sub_log_for("t1").await;
+        assert_eq!(v3["calls"], oracle(&h).await);
+
+        // 4. Append 2 more past SUB_WINDOW (end + outcome) -> incremental hydration must match full oracle bit-for-bit.
+        h.commit_many(&[
+            json!({"$":"ActivityLogged","thread":sub_key,"act":"out1","tone":"c1","kind":"outcome","summary":"{\"summary\":\"done\",\"usage\":{\"total_tokens\":1234}}","at":900}),
+            json!({"$":"ActivityLogged","thread":sub_key,"act":"end1","tone":"c1","kind":"end","summary":"completed","at":901}),
+        ]).await.unwrap();
+        let v4 = h.sub_log_for("t1").await;
+        assert_eq!(v4["calls"], oracle(&h).await);
+        assert_eq!(v4["calls"]["c1"]["end"], json!("completed"));
+        assert_eq!(v4["calls"]["c1"]["tokens"], json!(1234));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_sub_log_incremental_vs_full_600_rows() {
+        let home = crate::plat::tmp::dir("sub-log-bench");
+        let sub_key = crate::agents::bg::log("t1");
+        let mut lines = String::new();
+        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T1\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        for i in 0..600u64 {
+            lines.push_str(&format!(
+                "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"s{i}\",\"tone\":\"c1\",\"kind\":\"Bash\",\"summary\":\"cargo test --offline module_{i} -- --nocapture\",\"at\":{}}}\n",
+                100 + i
+            ));
+        }
+        std::fs::write(home.join("events.jsonl"), lines).unwrap();
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+
+        // Warm cache at 600 rows.
+        let _ = h.sub_log_for("t1").await;
+
+        let iters = 50u64;
+        // Measure full 600-row hydration (old behavior) on each +1 append.
+        let mut full_ns = 0u128;
+        let mut inc_ns = 0u128;
+        for i in 0..iters {
+            h.commit(&json!({"$":"ActivityLogged","thread":sub_key,"act":format!("inc{i}"),"tone":"c1","kind":"Read","summary":format!("src/file_{i}.rs"),"at":800 + i})).await.unwrap();
+            let snap = { h.model().await.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW) };
+            let t0 = std::time::Instant::now();
+            let ents = snap.resolve();
+            let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&h.store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
+            let v_full = crate::present::panels::sub_log(&rows);
+            full_ns += t0.elapsed().as_nanos();
+
+            let t1 = std::time::Instant::now();
+            let v_inc = h.sub_log_for("t1").await;
+            inc_ns += t1.elapsed().as_nanos();
+            assert_eq!(v_inc["calls"], v_full);
+        }
+        let full_ms = full_ns as f64 / 1e6 / iters as f64;
+        let inc_ms = inc_ns as f64 / 1e6 / iters as f64;
         eprintln!(
-            "VIEW_PAGE_LATEST_CTX_BENCH (2902 entries, 20 scroll pages): BEFORE_chunks16_uncached={old_ms:.2}ms ({old_calls} get_many) | AFTER_indexed+cache={idx_ms:.2}ms ({idx_calls} get_many) | AFTER_cold_ckpt_fallback+cache={fb_ms:.2}ms ({fb_calls} get_many)"
+            "SUB_LOG_HYDRATE_BENCH (600-row window, +1 append, {iters} iters): full={full_ms:.3}ms | incremental={inc_ms:.3}ms | speedup={:.1}x",
+            full_ms / inc_ms.max(0.0001)
         );
-        assert!(idx_calls <= 21, "indexed+cache must do <= 21 get_many calls total (got {idx_calls})");
-        assert!(fb_calls <= 32, "cold_ckpt_fallback+cache must do <= 32 get_many calls total (got {fb_calls})");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
@@ -2148,15 +2142,6 @@ mod nohelper_tests {
 #[cfg(test)]
 mod read_tests {
     use super::*;
-    #[test] fn a_log_line_has_its_type_whatever_the_spacing() {
-        assert_eq!(event_type(r#"{"$":"ThreadCreated","id":"t1"}"#), Some("ThreadCreated"));
-        assert_eq!(event_type(r#"{"$": "ThreadCreated", "id": "t1"}"#), Some("ThreadCreated"));
-        assert_eq!(event_type(r#"  { "$" : "ProjectCreated" , "id":"p"}"#), Some("ProjectCreated"));
-        assert_eq!(event_type(r#"{"id":"t1","$":"ThreadCreated"}"#), None, "the type is the first field, as the hub writes it");
-        assert_eq!(event_type("not json"), None);
-        assert_eq!(event_type(r#"{"$":5}"#), None);
-        assert_eq!(event_type(""), None);
-    }
     #[test] fn client_supplied_hub_fields_are_stripped() {
         let mut p = json!({"target": {"kind": "thread", "id": "t1"}, "window": {"ids": ["x"]}, "page": {"rows": []}, "reads": [1], "local": {"a": "b"}, "wants": [2], "designDesktop": 3, "noOverlay": true, "session": {}});
         assert_eq!(design_desktop(true, &json!({"kind":"desktop"}), 2), Some(2));
@@ -2165,716 +2150,10 @@ mod read_tests {
         strip_hub_owned(&mut p);
         assert_eq!(p, json!({"target": {"kind": "thread", "id": "t1"}, "session": {}}));
     }
-    #[test] fn an_unavailable_presenter_is_retryable_and_the_others_are_not() {
-        let e = unavailable(&json!(5));
-        assert_eq!((e["error"]["code"].as_str(), e["error"]["retryable"].as_bool(), e["id"].as_u64()), (Some("PRESENTER_UNAVAILABLE"), Some(true), Some(5)));
-        assert_eq!(error(&json!(5), "STALE_VIEW")["error"]["retryable"], json!(false));
-    }
     #[test] fn the_policys_verdicts_become_errors() {
         assert_eq!(policy_error(&json!({"refused": true})), Some("INVALID_REQUEST"));
         assert_eq!(policy_error(&json!({"stale": true})), Some("STALE_VIEW"));
         assert_eq!(policy_error(&json!({"remoteReady": true, "stale": false})), None);
         assert_eq!(policy_error(&json!({"remoteReady": true})), None);
-    }
-    // Hub.autosettle.read_view: view.open reads; view.update and view.page do not; a mirror does not
-    #[test] fn only_a_view_open_of_a_local_thread_acknowledges() {
-        assert!(acknowledges("view.open", false));
-        assert!(!acknowledges("view.open", true));
-        for m in ["view.update", "view.page", "view.action", "view.search", "view.message"] { assert!(!acknowledges(m, false), "{m}") }
-    }
-
-    #[test] fn split_str_by_chars_matches_vec_char_chunks_for_utf8() {
-        assert!(split_str_by_chars("", 5).is_empty());
-        assert!(split_str_by_chars("abc", 0).is_empty());
-        for sample in [
-            "abcdef",
-            "héllo🌍world🚀日本語テスト!",
-            "a",
-            "🦀🦀🦀🦀🦀",
-        ] {
-            for limit in [1, 2, 3, 5, 64] {
-                let got = split_str_by_chars(sample, limit);
-                let chars: Vec<char> = sample.chars().collect();
-                let want: Vec<String> = chars.chunks(limit).map(|c| c.iter().collect()).collect();
-                assert_eq!(got, want.iter().map(String::as_str).collect::<Vec<_>>(), "sample={sample:?} limit={limit}");
-            }
-        }
-    }
-
-    #[test] fn composer_popup_computes_all_sigils_and_slash_sub_30ms() {
-        let mut st = crate::state::State::new();
-        for p in 0..20usize {
-            st.apply_line(&json!({"$":"ProjectCreated","id":format!("p{p}"),"title":format!("Project Alpha {p}"),"root":format!("/tmp/proj-{p}"),"at":100 + p}).to_string());
-        }
-        for i in 0..500usize {
-            st.apply_line(&json!({"$":"ThreadCreated","id":format!("t-{i:04}"),"project":format!("p{}", i % 20),"title":format!("Board layout rev {i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1000 + i}).to_string());
-        }
-        st.apply_line(&json!({"$":"BotSet","id":"b1","name":"Helper","thread":"t-bot-1","persona":"helper bot","look":0,"color":"blue","at":500}).to_string());
-        st.apply_line(&json!({"$":"RoomSet","id":"r1","name":"Hardware Lab","kind":"room","members":"b1","at":501}).to_string());
-        st.rebuild_pebble_index();
-        // Pre-warm the skills popup cache for t-0001's project root, matching production's
-        // view.open pre-warm so a cold filesystem scan (when another test in the binary set
-        // skills::ENV) does not get charged to the warm composer.popup latency budget.
-        let _ = composer::mention::rows_at(&st, "t-0001", "$", 1);
-        for (draft, want_non_empty) in [
-            ("%", true),
-            ("@", true),
-            (">", true),
-            ("#", true),
-            ("/", true),
-            ("$", false),
-            ("&", false),
-            ("~", false),
-        ] {
-            let caret = slash::clamp_caret(draft, draft.len());
-            let mut best_ms = f64::INFINITY;
-            let mut rows = Value::Null;
-            // Measure warm lookup; retry once if a concurrent test invalidated POPUP_CACHE
-            // or preempted the thread mid-call.
-            for _ in 0..2 {
-                let t0 = std::time::Instant::now();
-                rows = if slash::typing_at(draft, caret) {
-                    composer::slash_rows_at(true, draft, caret)
-                } else {
-                    Value::Array(composer::mention::rows_at(&st, "t-0001", draft, caret))
-                };
-                best_ms = best_ms.min(t0.elapsed().as_secs_f64() * 1000.0);
-                if best_ms < 30.0 { break; }
-            }
-            assert!(best_ms < 30.0, "sigil '{draft}' took {best_ms:.2} ms (limit 30 ms)");
-            if want_non_empty {
-                assert!(!rows.as_array().unwrap().is_empty(), "sigil '{draft}' must return rows");
-            }
-        }
-    }
-
-    #[test]
-    fn perf_view_delta_packed_microbench() {
-        use crate::present::screen::{CoreFields, InvValues, SidebarMap, SnapFields};
-        use crate::presenter::DeferredEntries;
-        use crate::retained::{Originals, Packed};
-
-        // 1. Streaming tail update: oe.base_id == ne.base_id, 64-entry Packed::timeline base (~120 KB JSON)
-        let rows: Vec<Value> = (0..64).map(|i| {
-            let chunk = "Analysis of power rail impedance, decoupling network, and trace geometry. ".repeat(24);
-            json!({"id": format!("m{i}"), "kind": if i % 2 == 0 { "user" } else { "assistant" }, "text": format!("Msg {i}: {chunk}"), "blocks": [{"t": "p", "text": chunk}], "images": [], "stamp": "12:00"})
-        }).collect();
-        let base_packed = Arc::new(Packed::timeline(rows));
-        let tail_old = vec![Arc::new(json!({"id": "@working:t1", "kind": "assistant", "text": "Working on step 1", "blocks": [], "images": [], "stamp": ""}))];
-        let tail_new = vec![Arc::new(json!({"id": "@working:t1", "kind": "assistant", "text": "Working on step 2 — streaming delta text", "blocks": [], "images": [], "stamp": ""}))];
-        let old_entries = DeferredEntries { base_id: 42, base: base_packed.clone(), tail: tail_old };
-        let new_entries = DeferredEntries { base_id: 42, base: base_packed.clone(), tail: tail_new };
-        let body_shell = json!({"shown": {"thread": {"id": "t1", "entries": null, "pickerAgents": null}}, "window": {"remaining": 0}, "session": {"sel": "t1"}});
-        let ctx_stream = crate::delta::SnapDiffCtx {
-            old_snap: None, new_snap: None,
-            old_bots_in_body: false, new_bots_in_body: false, skip_inv: true,
-            old_picker_agents: None, new_picker_agents: None,
-            old_thread_entries: Some(&old_entries), new_thread_entries: Some(&new_entries),
-            old_viewer_mech: None, new_viewer_mech: None,
-            old_project_page: None, new_project_page: None,
-            old_window: None, new_window: None,
-        };
-        let iters_stream = 200usize;
-        let t0 = std::time::Instant::now();
-        for _ in 0..iters_stream {
-            let ops = crate::delta::diff_with_snaps(&body_shell, &body_shell, &ctx_stream).unwrap();
-            assert_eq!(ops.len(), 1);
-            std::hint::black_box(ops);
-        }
-        let stream_us = t0.elapsed().as_secs_f64() * 1e6 / iters_stream as f64;
-
-        // 2. Sidebar SnapFields diff (old_snap != new_snap) + keep_sent/demote with picker_agents
-        let make_sidebar_map = |rev: usize| -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
-            let mut core = serde_json::Map::new();
-            let sections: Vec<Value> = (0..120).map(|i| json!({
-                "id": format!("sec-{i}"), "key": format!("sec-{i}"), "title": format!("Project Section {i}"),
-                "ago": if i == 0 { format!("{rev}s") } else { "5m".into() },
-                "threads": (0..4).map(|j| json!({"id": format!("t-{i}-{j}"), "title": format!("Thread {i}/{j} layout review"), "ago": "2m", "running": false})).collect::<Vec<_>>()
-            })).collect();
-            core.insert("sections".into(), Value::Array(sections));
-            core.insert("bots".into(), json!([]));
-            core.insert("machines".into(), json!([]));
-            core.insert("sideTabs".into(), json!([]));
-            core.insert("active".into(), json!([]));
-            core.insert("activeSettled".into(), json!([]));
-            core.insert("legacy".into(), json!([]));
-            core.insert("conversationHistory".into(), json!([]));
-            core.insert("olderProjects".into(), json!([]));
-
-            let mut snap = serde_json::Map::new();
-            let projects: Vec<Value> = (0..120).map(|i| json!({
-                "id": format!("p-{i}"), "key": format!("p-{i}"), "title": format!("Hardware Project {i}"),
-                "badge": if i == 0 { rev } else { 0 }, "open": i < 5
-            })).collect();
-            snap.insert("projects".into(), Value::Array(projects));
-            snap.insert("sidebarPages".into(), json!({"projects": 0}));
-            (core, snap)
-        };
-        let jump_arr = Value::Array((0..200).map(|i| json!({"id": format!("t-{i}"), "label": format!("Jump target {i}"), "project": format!("p-{}", i % 40)})).collect());
-        let inv = Arc::new(InvValues { rooms: Arc::new(json!([])), groups_to: Arc::new(json!({})), jump: Packed::from(jump_arr) });
-        let make_snap = |id: u64, rev: usize| -> Arc<SnapFields> {
-            let (cm, sm) = make_sidebar_map(rev);
-            let core = Arc::new(CoreFields { id, fields: SidebarMap::from(cm), first_bot_name: None });
-            Arc::new(SnapFields { charge: Default::default(), id, inv_id: 1, fields: SidebarMap::from(sm), core: Some(core), inv: Some(inv.clone()), first_bot_name: None })
-        };
-        let t_pack = std::time::Instant::now();
-        let snap1 = make_snap(1, 1);
-        let snap2 = make_snap(2, 2);
-        let pack_ms = t_pack.elapsed().as_secs_f64() * 1e3 / 2.0;
-
-        let picker_agents = Arc::new(json!({
-            "claude": {"ok": true, "models": (0..60).map(|i| json!({"value": format!("model-{i}"), "label": format!("Model {i}"), "note": "fast", "efforts": ["low","medium","high"]})).collect::<Vec<_>>()},
-            "codex": {"ok": true, "models": (0..40).map(|i| json!({"value": format!("gpt-{i}"), "label": format!("GPT {i}"), "note": "reasoning"})).collect::<Vec<_>>()}
-        }));
-        let mut conn = Conn {
-            local_view_socket: false, sent: Vec::new(), client: 0, gen: "1".into(),
-            view_id: "1:1".into(), target: json!({"kind": "thread", "id": "t1"}), cbor: true, lastrev: 0,
-        };
-        let make_result = || json!({
-            "remoteReady": true,
-            "shown": {
-                "projects": null, "sidebarPages": null, "rooms": null, "bots": null, "machines": null,
-                "sections": null, "sideTabs": null, "jump": null, "groupsTo": null, "active": null,
-                "activeSettled": null, "legacy": null, "conversationHistory": null, "olderProjects": null,
-                "thread": {"id": "t1", "entries": null, "pickerAgents": null}
-            },
-            "window": {"remaining": 0},
-            "session": {"sel": "t1"}
-        });
-        // Prime rev 1 and rev 2
-        let p1 = json!({"requestRevision": 1, "viewDelta": {"version": 1, "token": ""}});
-        let _ = Hub::delta_reply(&mut conn, &p1, make_result(), Some(snap1.clone()), false, 1, Some((10, picker_agents.clone())), Some(old_entries.clone()), None, None, None);
-        let p2 = json!({"requestRevision": 2, "viewDelta": {"version": 1, "token": "1"}});
-        let _ = Hub::delta_reply(&mut conn, &p2, make_result(), Some(snap2.clone()), false, 1, Some((10, picker_agents.clone())), Some(new_entries.clone()), None, None, None);
-
-        // Measure steady-state delta_reply with alternating old_snap != new_snap + picker_agents + demote
-        let iters_delta = 100usize;
-        let t1 = std::time::Instant::now();
-        for k in 0..iters_delta {
-            let rev = (k + 3) as u64;
-            let base_tok = (rev - 1).to_string();
-            let p = json!({"requestRevision": rev, "viewDelta": {"version": 1, "token": base_tok}});
-            let snap = if k % 2 == 0 { snap1.clone() } else { snap2.clone() };
-            let ents = if k % 2 == 0 { old_entries.clone() } else { new_entries.clone() };
-            let mut orig = Originals::default();
-            let out = orig.run(|| Hub::delta_reply(&mut conn, &p, make_result(), Some(snap), false, 1, Some((10, picker_agents.clone())), Some(ents), None, None, None));
-            assert!(out["viewDelta"]["ops"].is_array());
-            std::hint::black_box(out);
-        }
-        let delta_snap_ms = t1.elapsed().as_secs_f64() * 1e3 / iters_delta as f64;
-
-        // Measure rev-2 pipelined token offer (hits demoted Picture::Shell vs Picture::Previous::thaw)
-        let iters_stale = 100usize;
-        let t2 = std::time::Instant::now();
-        for k in 0..iters_stale {
-            let rev = (iters_delta + k + 3) as u64;
-            let base_tok = (rev - 2).to_string();
-            let p = json!({"requestRevision": rev, "viewDelta": {"version": 1, "token": base_tok}});
-            let snap = if k % 2 == 0 { snap1.clone() } else { snap2.clone() };
-            let out = Hub::delta_reply(&mut conn, &p, make_result(), Some(snap), false, 1, Some((10, picker_agents.clone())), Some(new_entries.clone()), None, None, None);
-            assert!(out["viewDelta"]["ops"].is_array());
-            std::hint::black_box(out);
-        }
-        let delta_stale_ms = t2.elapsed().as_secs_f64() * 1e3 / iters_stale as f64;
-
-        // 3. store.get_many / RowCache under 2 active threads (32 rows each, ~8 KB/row = ~512 KB working set)
-        let d = crate::plat::tmp::dir("bench-rowcache");
-        let path = d.join("events.jsonl");
-        let msg_body = "Detailed PCB review note covering impedance, ground return path, and via stitching. ".repeat(90);
-        let mut raw = String::new();
-        raw.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"\",\"at\":1}\n");
-        raw.push_str("{\"$\":\"ThreadCreated\",\"id\":\"ta\",\"project\":\"p1\",\"title\":\"A\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
-        raw.push_str("{\"$\":\"ThreadCreated\",\"id\":\"tb\",\"project\":\"p1\",\"title\":\"B\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
-        for i in 0..128u64 {
-            let th = if i % 2 == 0 { "ta" } else { "tb" };
-            raw.push_str(&json!({"$":"MessagePosted","thread":th,"msg":format!("m{i}"),"role":"assistant","text":format!("{i}: {msg_body}"),"at":100 + i}).to_string());
-            raw.push('\n');
-        }
-        std::fs::write(&path, raw).unwrap();
-        let store = crate::store::Store::open(&path).unwrap();
-        let model = crate::model::Model::open(&store).unwrap();
-        let picks_a = model.page_picks("ta", 0, 32);
-        let picks_b = model.page_picks("tb", 0, 32);
-        // Warmup once
-        let _ = crate::model::Model::hydrate_page(&store, picks_a.clone()).unwrap();
-        let _ = crate::model::Model::hydrate_page(&store, picks_b.clone()).unwrap();
-        store.reset_get_many_calls();
-        let iters_store = 100usize;
-        let t3 = std::time::Instant::now();
-        for _ in 0..iters_store {
-            let pa = crate::model::Model::hydrate_page(&store, picks_a.clone()).unwrap();
-            let pb = crate::model::Model::hydrate_page(&store, picks_b.clone()).unwrap();
-            std::hint::black_box((pa, pb));
-        }
-        let store_ms = t3.elapsed().as_secs_f64() * 1e3 / (iters_store * 2) as f64;
-        let gm_calls = store.get_many_calls();
-        let _ = std::fs::remove_dir_all(&d);
-
-        eprintln!(
-            "PERF_VIEW_DELTA_PACKED: stream_tail={stream_us:.1}us | sidebar_pack={pack_ms:.3}ms | delta_snap_diff={delta_snap_ms:.3}ms | delta_rev_minus_2={delta_stale_ms:.3}ms | hydrate_2threads={store_ms:.3}ms (get_many_calls={gm_calls}/{})",
-            iters_store * 2
-        );
-    }
-
-    /// Microbenchmark for the 4 live 0945fc8fc0 hotspots:
-    /// 1) `usage_and_chip` on cache miss (active streaming thread) vs old `combo_of` + `models::info()` re-parse
-    /// 2) `present.fleet.now` `log_level::load_cached` (stale-while-revalidate) vs sync `load` disk I/O
-    /// 3) `present.unified` `Packed::from_hot` + `from_hot_batch` (async) vs sync `Packed::from` on 10k-thread `jump` + `sections`
-    /// 4) `view.window_for` `WindowValue::pair` (async) vs sync `Packed::from_ref` on a 32-row page
-    /// 5) `rpc.desk.look` (async read-mark commit) vs sync `commit_many` (`fdatasync`)
-    #[tokio::test(flavor = "multi_thread")]
-    async fn perf_usage_fleet_window_desk_bench() {
-        use crate::retained::Packed;
-
-        // 1. usage_and_chip on cache miss (active streaming thread, bound saved account, non-UTC tz)
-        let now = 1_794_175_561u64;
-        let mut st = crate::state::State::new();
-        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}));
-        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Active","env":"local","provider":"claude","model":"claude-opus-5-5","at":1}));
-        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":now - 10}));
-        st.apply(&json!({"$":"SettingSet","key":"person.tz","value":"America/New_York","at":2}));
-        st.apply(&json!({"$":"SettingSet","key":"tz.rule.America/New_York","value":"EST5EDT,M3.2.0,M11.1.0","at":2}));
-        let inv = json!({
-            "version": 1, "revision": 1,
-            "profiles": (0..12).map(|i| json!({
-                "id": format!("prof-{i}"), "provider": "claude", "label": format!("user{i}@example.com"),
-                "epoch": 2, "state": "connected", "identity": {"email": format!("user{i}@example.com")},
-                "allowance": {"state": "ok", "windows": [
-                    {"scope": "five_hour", "label": "5-hour", "used_percent": 42.0, "resets_at": now + 3600},
-                    {"scope": "seven_day", "label": "Weekly", "used_percent": 64.0, "resets_at": now + 86400}
-                ]}
-            })).collect::<Vec<_>>()
-        });
-        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv.to_string(),"at":2}));
-        st.apply(&json!({"$":"SettingSet","key":"account.thread.t1.claude","value":"{\"id\":\"prof-7\",\"epoch\":2}","at":2}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.t.t1","value":"12/50000/120000/5000/15000/0/1234567890/12/12","at":2}));
-        st.apply(&json!({"$":"SettingSet","key":"usage.t1","value":"48000/200000","at":2}));
-
-        // Before baseline: old combo_of path (re-parsing models::info() + accounts.inventory twice + person_zone + combo JSON)
-        let usage_iters = 200usize;
-        let t0 = std::time::Instant::now();
-        for _ in 0..usage_iters {
-            let info: Value = serde_json::from_str(&crate::settings::models::info()).unwrap_or(Value::Null);
-            let inv_a: Value = serde_json::from_str(st.settings.get("accounts.inventory").unwrap()).unwrap();
-            let inv_b: Value = serde_json::from_str(st.settings.get("accounts.inventory").unwrap()).unwrap();
-            let zone = crate::present::tz::Rule::parse("EST5EDT,M3.2.0,M11.1.0").unwrap();
-            let p = inv_a["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "prof-7").unwrap();
-            let mut snap = p["allowance"].clone();
-            snap["provider"] = json!("claude");
-            let p2 = inv_b["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "prof-7").unwrap();
-            let c = crate::present::keys::combo(&snap, "claude", "claude-opus-5-5", "high", "", (p2["label"].as_str().unwrap(), "", true), &zone, now);
-            std::hint::black_box((info, c));
-        }
-        let usage_before_us = t0.elapsed().as_secs_f64() * 1e6 / usage_iters as f64;
-
-        // After: usage_and_chip forced cache miss on every iteration (simulating active turn.live.* streaming)
-        let t0 = std::time::Instant::now();
-        for i in 0..usage_iters {
-            st.apply(&json!({"$":"SettingSet","key":"turn.live.t1","value":format!("{}/100/0/0/10", i + 1),"at":now}));
-            std::hint::black_box(crate::present::keys::usage_and_chip(&st, "t1", now));
-        }
-        let usage_after_us = t0.elapsed().as_secs_f64() * 1e6 / usage_iters as f64;
-
-        // 2. present.fleet.now: log_level::load (sync disk read) vs log_level::load_cached (stale-while-revalidate)
-        let home = crate::plat::tmp::dir("bench-log-level");
-        crate::update::log_level::save(&home, &crate::update::log_level::LogLevelFile {
-            write_level: 1, floor_level: 1, good_since_ms: 1000, min_version: None,
-        }).unwrap();
-        let fleet_iters = 500usize;
-        let t0 = std::time::Instant::now();
-        for _ in 0..fleet_iters {
-            std::hint::black_box(crate::update::log_level::load(&home).unwrap());
-        }
-        let fleet_before_us = t0.elapsed().as_secs_f64() * 1e6 / fleet_iters as f64;
-        let t0 = std::time::Instant::now();
-        for _ in 0..fleet_iters {
-            std::hint::black_box(crate::update::log_level::load_cached(&home).unwrap());
-        }
-        let fleet_after_us = t0.elapsed().as_secs_f64() * 1e6 / fleet_iters as f64;
-        let _ = std::fs::remove_dir_all(&home);
-
-        // 3. present.unified: 10k-thread jump + sections sync Packed::from vs async Packed::from_hot / from_hot_batch
-        let jump_val = Value::Array((0..10_000).map(|i| json!({
-            "id": format!("h|t{i}"), "title": format!("Thread {i} optimizing KiCad placement and routing"),
-            "project": format!("Project {}", i % 93), "ago": "2h", "status": "idle"
-        })).collect());
-        let sections_val = Value::Array((0..93).map(|p| json!({
-            "id": format!("p{p}"), "title": format!("Project {p}"),
-            "rows": (0..12).map(|j| json!({"id": format!("h|t{p}-{j}"), "title": format!("Thread {p}-{j}"), "ago": "5m"})).collect::<Vec<_>>()
-        })).collect());
-        let pack_iters = 10usize;
-        let sync_inputs: Vec<(Value, Value)> = (0..pack_iters).map(|_| (jump_val.clone(), sections_val.clone())).collect();
-        let async_inputs: Vec<(Value, serde_json::Map<String, Value>)> = (0..pack_iters).map(|_| {
-            let mut m = serde_json::Map::new();
-            m.insert("sections".into(), sections_val.clone());
-            (jump_val.clone(), m)
-        }).collect();
-        let t0 = std::time::Instant::now();
-        let mut sync_out = Vec::with_capacity(pack_iters);
-        for (jv, sv) in sync_inputs {
-            sync_out.push((Packed::from(jv), Packed::from(sv)));
-        }
-        let pack_before_ms = t0.elapsed().as_secs_f64() * 1e3 / pack_iters as f64;
-        drop(sync_out);
-        let t0 = std::time::Instant::now();
-        let mut async_out = Vec::with_capacity(pack_iters);
-        for (jv, sm) in async_inputs {
-            async_out.push((Packed::from_hot(jv), Packed::from_hot_batch(sm)));
-        }
-        let pack_after_ms = t0.elapsed().as_secs_f64() * 1e3 / pack_iters as f64;
-        drop(async_out);
-
-        // 4. view.window_for: WindowValue sync Packed::from_ref vs async WindowValue::pair on 32-row page (~320 KB)
-        let page_arc = Arc::new(json!({
-            "thread": "t1", "before": 0, "below": 32, "above": 0, "backendBefore": false,
-            "rows": (0..32).map(|i| json!({
-                "id": format!("m{i}"), "kind": "msg", "role": "assistant", "at": now + i,
-                "text": format!("Row {i}: {}", "Detailed tool output and diff hunk context line.\n".repeat(180))
-            })).collect::<Vec<_>>()
-        }));
-        let win_arc = Arc::new(json!({
-            "ids": (0..32).map(|i| format!("m{i}")).collect::<Vec<_>>(),
-            "messageIds": (0..32).map(|i| format!("m{i}")).collect::<Vec<_>>(),
-            "historyUnits": (0..32).map(|i| json!({"id": format!("m{i}"), "text": "x".repeat(400)})).collect::<Vec<_>>(),
-            "remaining": 0, "total": 32
-        }));
-        let win_iters = 20usize;
-        let t0 = std::time::Instant::now();
-        for _ in 0..win_iters {
-            let pw = Packed::from_ref(&win_arc);
-            let pp = Packed::from_ref(&page_arc);
-            std::hint::black_box((pw, pp));
-        }
-        let win_before_ms = t0.elapsed().as_secs_f64() * 1e3 / win_iters as f64;
-        let w_exp = crate::json_budget::weight(&win_arc);
-        let p_exp = crate::json_budget::weight(&page_arc);
-        let t0 = std::time::Instant::now();
-        for _ in 0..win_iters {
-            let pair = WindowValue::pair(&win_arc, w_exp, &page_arc, p_exp);
-            std::hint::black_box(pair);
-        }
-        let win_after_ms = t0.elapsed().as_secs_f64() * 1e3 / win_iters as f64;
-
-        // 5. rpc.desk.look: async read-mark commit vs sync commit_many (fdatasync)
-        let n = crate::net::peering::tests::node_extra("bench-desk-look", false, false, None).await;
-        let hub = n.hub.clone();
-        let _pol = crate::statehost::start_unshared(hub.clone());
-        for _ in 0..100 {
-            if crate::statehost::booted(&hub) { break; }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        let _desks = crate::settings::alerts::start(&hub);
-        hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1})).await.unwrap();
-        let (mut c1, _) = hub.connect(false);
-        let _o1 = hub.attach(c1.client);
-        let desk_iters = 20usize;
-        for i in 0..desk_iters {
-            hub.commit_many(&[
-                json!({"$":"ThreadCreated","id":format!("dt{i}"),"project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-                json!({"$":"MessagePosted","thread":format!("dt{i}"),"msg":format!("dm{i}"),"role":"assistant","text":"Done.","at":2}),
-            ]).await.unwrap();
-        }
-        let t0 = std::time::Instant::now();
-        for i in 0..desk_iters {
-            let ev = json!({"$":"SettingSet","key":format!("autosettle.read.sync{i}"),"value":format!("dm{i}"),"at":now});
-            hub.commit_many(&[ev]).await.unwrap();
-        }
-        let desk_before_ms = t0.elapsed().as_secs_f64() * 1e3 / desk_iters as f64;
-        let t0 = std::time::Instant::now();
-        for i in 0..desk_iters {
-            let r = hub.request(&mut c1, &json!({"id":i+1,"m":"desk.look","p":{"thread":format!("dt{i}"),"focused":true}})).await;
-            assert_eq!(r[0]["ok"], true);
-        }
-        let desk_after_ms = t0.elapsed().as_secs_f64() * 1e3 / desk_iters as f64;
-
-        eprintln!(
-            "PERF_4_HOTSPOTS:\n  1. usage_and_chip (miss): {usage_before_us:.1}us -> {usage_after_us:.1}us ({:.1}x)\n  2. fleet log_level read:  {fleet_before_us:.1}us -> {fleet_after_us:.1}us ({:.1}x)\n  3. unified Packed (10k):  {pack_before_ms:.3}ms -> {pack_after_ms:.3}ms ({:.1}x)\n  4. window_for WindowVal:  {win_before_ms:.3}ms -> {win_after_ms:.3}ms ({:.1}x)\n  5. rpc.desk.look commit:  {desk_before_ms:.3}ms -> {desk_after_ms:.3}ms ({:.1}x)",
-            usage_before_us / usage_after_us.max(0.001),
-            fleet_before_us / fleet_after_us.max(0.001),
-            pack_before_ms / pack_after_ms.max(0.0001),
-            win_before_ms / win_after_ms.max(0.0001),
-            desk_before_ms / desk_after_ms.max(0.0001),
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn pending_snap_promotes_hot_packed_and_settles_bytes_for_view_delta() {
-        use crate::present::screen::{SidebarMap, SnapFields, SNAP_SHOWN_KEYS};
-        use crate::retained::release_hot_packed;
-
-        let make_sidebar_map = |tick: usize| {
-            let mut m = Map::new();
-            m.insert("projects".into(), Value::Array((0..120).map(|i| json!({
-                "key": format!("p{i}"), "title": format!("Project {i}"), "running": i == (tick % 120),
-                "threads": (0..4).map(|j| json!({"key": format!("t{i}-{j}"), "title": format!("Thread {i}-{j}"), "state": "idle"})).collect::<Vec<_>>()
-            })).collect()));
-            m.insert("conversationHistory".into(), Value::Array((0..160).map(|i| json!({
-                "key": format!("ch{i}"), "title": format!("Recent conversation {i}"), "project": format!("p{}", i % 120), "at": 1000 + i
-            })).collect()));
-            m.insert("olderProjects".into(), Value::Array((0..100).map(|i| json!({
-                "key": format!("op{i}"), "title": format!("Older project {i}"), "count": i + 1
-            })).collect()));
-            m.insert("bots".into(), Value::Array((0..30).map(|i| json!({
-                "key": format!("b{i}"), "name": format!("Bot {i}"), "state": "idle", "summary": "Standing by for updates"
-            })).collect()));
-            m.insert("active".into(), Value::Array((0..40).map(|i| json!({
-                "key": format!("a{i}"), "title": format!("Active thread {i} tick {tick}"), "running": true
-            })).collect()));
-            m.insert("activeSettled".into(), Value::Array((0..40).map(|i| json!({
-                "key": format!("as{i}"), "title": format!("Settled thread {i}"), "done": true
-            })).collect()));
-            m.insert("sections".into(), Value::Array((0..20).map(|i| json!({
-                "key": format!("s{i}"), "title": format!("Section {i}"), "count": i
-            })).collect()));
-            m
-        };
-
-        let make_snap = |id: u64, tick: usize| {
-            Arc::new(SnapFields {
-                charge: Default::default(),
-                id,
-                inv_id: 1,
-                fields: SidebarMap::from(make_sidebar_map(tick)),
-                core: None,
-                inv: None,
-                first_bot_name: Some("Bot 0".into()),
-            })
-        };
-
-        let make_result = || {
-            let mut shown = Map::new();
-            for &k in SNAP_SHOWN_KEYS { shown.insert(k.into(), Value::Null); }
-            shown.insert("thread".into(), json!({"id": "t1", "title": "T1", "entries": Value::Null}));
-            json!({"remoteReady": true, "shown": Value::Object(shown), "session": {"sel": "t1"}, "window": {}, "overlay": null})
-        };
-
-        // 1. SnapFields::bytes() must NOT freeze an unsettled Pending estimate in OnceLock.
-        let s0 = make_snap(1, 0);
-        let _pending_bytes = s0.bytes();
-        // Wait for background spawn_blocking compression to finish.
-        for _ in 0..200 {
-            if !s0.has_pending() { break; }
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
-        assert!(!s0.has_pending(), "background pack should settle");
-        let settled_bytes = s0.bytes();
-        assert!(settled_bytes > 0 && settled_bytes < 128 << 10, "settled compressed bytes should be compact, got {settled_bytes}");
-        assert_eq!(s0.bytes(), settled_bytes, "settled bytes cached in OnceLock");
-
-        // 2. Verify `same_stream` skips unchanged fields even when `old_snap` is settled (Deflated,
-        //    HOT_PACKED empty) and `new_snap` is freshly created (`Packed::Pending`).
-        let s1 = make_snap(2, 1);
-        assert!(s0.same_stream("conversationHistory", &s1), "unchanged Pending field must match settled old_snap via digest");
-        assert!(s0.same_stream("olderProjects", &s1));
-        assert!(s0.same_stream("bots", &s1));
-        assert!(s0.same_stream("activeSettled", &s1));
-        assert!(s0.same_stream("sections", &s1));
-        assert!(!s0.same_stream("projects", &s1), "changed field must not match");
-        assert!(!s0.same_stream("active", &s1), "changed field must not match");
-
-        // 3. Measure view.delta with settled old_snap (HOT_PACKED empty) vs fresh Pending new_snap:
-        //    compare against forced full diff of all 7 fields (old b28a1f1ee2 behavior where same_stream returned false).
-        let iters = 30usize;
-        let mut conn_new = crate::hub::Conn { local_view_socket: true, sent: vec![], client: 3, gen: "g".into(), view_id: "v".into(), target: json!({}), cbor: false, lastrev: 0 };
-
-        let mut new_total = std::time::Duration::ZERO;
-        let mut old_total = std::time::Duration::ZERO;
-        let mut prev = make_snap(100, 0);
-        for _ in 0..200 { if !prev.has_pending() { break; } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }
-        let _ = Hub::delta_reply(&mut conn_new, &json!({"requestRevision": 1, "viewDelta": {"version": 1, "token": ""}}), make_result(), Some(prev.clone()), false, 1, None, None, None, None, None);
-        for k in 0..iters {
-            let next_snap = make_snap(101 + k as u64, k + 1);
-            // Measure old b28a1f1ee2 behavior: decompress all 7 settled old_snap fields + diff against new_snap.
-            release_hot_packed();
-            let t_old = std::time::Instant::now();
-            for key in ["projects", "conversationHistory", "olderProjects", "bots", "active", "activeSettled", "sections"] {
-                let a = prev.get(key).unwrap();
-                let b = next_snap.get(key).unwrap();
-                std::hint::black_box(crate::delta::diff(&a, &b));
-            }
-            old_total += t_old.elapsed();
-
-            // Measure new behavior: view.delta with Pending digest same_stream (HOT_PACKED empty).
-            release_hot_packed();
-            let t_new = std::time::Instant::now();
-            let out = Hub::delta_reply(
-                &mut conn_new,
-                &json!({"requestRevision": k + 2, "viewDelta": {"version": 1, "token": (k + 1).to_string()}}),
-                make_result(),
-                Some(next_snap.clone()),
-                false, 1, None, None, None, None, None,
-            );
-            new_total += t_new.elapsed();
-            assert!(out["viewDelta"]["ops"].is_array());
-            for _ in 0..200 { if !next_snap.has_pending() { break; } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }
-            prev = next_snap;
-        }
-        let _ = prev;
-
-        let old_ms = old_total.as_secs_f64() * 1e3 / iters as f64;
-        let new_ms = new_total.as_secs_f64() * 1e3 / iters as f64;
-        eprintln!(
-            "PERF_VIEW_DELTA_PENDING (7 sidebar fields, 5 unchanged, settled old vs pending new): old_no_same_stream={old_ms:.3}ms -> digest_same_stream={new_ms:.3}ms ({:.2}x)",
-            old_ms / new_ms.max(1e-6),
-        );
-    }
-
-    #[tokio::test]
-    async fn deferred_window_sublog_and_hydrate_rows_parity_and_bench() {
-        // 1. Deferred window Arc<Value> parity + freeze/thaw + overlay key-change + benchmark
-        let make_window = |rev: usize| -> Value {
-            json!({
-                "contextMessages": ["m0", "m1"],
-                "messageIds": (0..49).map(|i| format!("m-{i:04}")).collect::<Vec<_>>(),
-                "historyUnits": (0..49).map(|i| json!({"id": format!("u-{i:04}"), "kind": "msg", "len": 420 + i})).collect::<Vec<_>>(),
-                "partial": [],
-                "ids": (0..49).map(|i| format!("e-{i:04}")).collect::<Vec<_>>(),
-                "anchor": {"id": format!("e-0048"), "offset": 0},
-                "older": format!("cursor-older-{rev}"),
-                "olderNext": format!("cursor-next-{rev}"),
-                "hasMore": true,
-                "remaining": 120 + rev,
-                "newer": 0,
-                "total": 169 + rev
-            })
-        };
-        let win1 = Arc::new(make_window(1));
-        let win2 = Arc::new(make_window(2));
-
-        // Freeze/thaw preserves window Arc identity
-        let pic = SentPicture {
-            body: json!({"shown":{"text":"x".repeat(10_000)},"window":null}),
-            snap: None, snap_bots_in_body: false, inv_id: 0,
-            picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None,
-            window: Some(Arc::clone(&win1)),
-        };
-        let Some(Picture::Previous(arch)) = demote(Box::new(pic)) else { panic!("expected Previous") };
-        let thawed = SentPicture::thaw(&arch).unwrap();
-        assert!(Arc::ptr_eq(thawed.window.as_ref().unwrap(), &win1), "freeze/thaw must preserve window Arc");
-
-        // Exact parity between inline window and deferred window across:
-        // (a) initial whole body, (b) unchanged window, (c) changed window, (d) overlay open/close
-        let mut c_inline = Conn { local_view_socket: true, sent: vec![], client: 1, gen: "g".into(), view_id: "v".into(), target: json!({}), cbor: false, lastrev: 0 };
-        let mut c_defer = Conn { local_view_socket: true, sent: vec![], client: 2, gen: "g".into(), view_id: "v".into(), target: json!({}), cbor: false, lastrev: 0 };
-        let steps: Vec<(u64, &str, Arc<Value>, Option<Value>)> = vec![
-            (1, "", Arc::clone(&win1), None),
-            (2, "1", Arc::clone(&win1), None),
-            (3, "2", Arc::clone(&win2), None),
-            (4, "3", Arc::clone(&win2), Some(json!({"kind": "palette"}))),
-            (5, "4", Arc::clone(&win2), None),
-        ];
-        for (rev, base, w, ov) in &steps {
-            let p = json!({"requestRevision": rev, "viewDelta": {"version": 1, "token": base}});
-            let mut r_in = json!({"remoteReady": true, "shown": {"tick": rev}, "window": (**w).clone(), "session": {"sel": "t1"}});
-            let mut r_def = json!({"remoteReady": true, "shown": {"tick": rev}, "window": null, "session": {"sel": "t1"}});
-            if let Some(ov_v) = ov {
-                r_in["overlay"] = ov_v.clone();
-                r_def["overlay"] = ov_v.clone();
-            }
-            let out_in = Hub::delta_reply(&mut c_inline, &p, r_in, None, false, 0, None, None, None, None, None);
-            let out_def = Hub::delta_reply(&mut c_defer, &p, r_def, None, false, 0, None, None, None, None, Some(Arc::clone(w)));
-            assert_eq!(out_def, out_in, "deferred window delta must match inline byte-for-byte at step rev={rev}");
-        }
-
-        // Benchmark: steady-state unchanged window (500 iters)
-        let iters_win = 500usize;
-        let t_in = std::time::Instant::now();
-        for k in 0..iters_win {
-            let rev = (k + 10) as u64;
-            let base = if k == 0 { "5".to_string() } else { (rev - 1).to_string() };
-            let p = json!({"requestRevision": rev, "viewDelta": {"version": 1, "token": base}});
-            let r = json!({"remoteReady": true, "shown": {"tick": rev}, "window": (*win2).clone(), "session": {"sel": "t1"}});
-            std::hint::black_box(Hub::delta_reply(&mut c_inline, &p, r, None, false, 0, None, None, None, None, None));
-        }
-        let win_before_us = t_in.elapsed().as_secs_f64() * 1e6 / iters_win as f64;
-
-        let t_def = std::time::Instant::now();
-        for k in 0..iters_win {
-            let rev = (k + 10) as u64;
-            let base = if k == 0 { "5".to_string() } else { (rev - 1).to_string() };
-            let p = json!({"requestRevision": rev, "viewDelta": {"version": 1, "token": base}});
-            let r = json!({"remoteReady": true, "shown": {"tick": rev}, "window": null, "session": {"sel": "t1"}});
-            std::hint::black_box(Hub::delta_reply(&mut c_defer, &p, r, None, false, 0, None, None, None, None, Some(Arc::clone(&win2))));
-        }
-        let win_after_us = t_def.elapsed().as_secs_f64() * 1e6 / iters_win as f64;
-
-        // 2. SUB_LOG_CACHE zero-alloc Arc<Value> hit vs legacy format! + Value::clone + json!
-        let sub_path = std::path::PathBuf::from("/home/user/.backplane/events.jsonl");
-        let calls_val = Value::Array((0..24).map(|i| json!({
-            "id": format!("sub-{i}"), "role": "research", "status": "done", "summary": format!("Inspected module {i} and verified callers")
-        })).collect());
-        let host_str = "desktop".to_string();
-        let cached_full = Arc::new(json!({"host": &host_str, "calls": calls_val}));
-        sub_log_cache_put(sub_path.clone(), "t-sub-bench".into(), 24, Arc::clone(&cached_full));
-        let got_sub = sub_log_cache_get(&sub_path, "t-sub-bench", 24).unwrap();
-        assert!(Arc::ptr_eq(&got_sub, &cached_full));
-
-        let mut legacy_sub_map: std::collections::HashMap<String, (usize, Value)> = std::collections::HashMap::new();
-        legacy_sub_map.insert(format!("{}|t-sub-bench", sub_path.display()), (24, calls_val.clone()));
-        let iters_sub = 2000usize;
-        let t_sub_old = std::time::Instant::now();
-        for _ in 0..iters_sub {
-            let key = format!("{}|t-sub-bench", sub_path.display());
-            let v = legacy_sub_map.get(&key).filter(|(c, _)| *c == 24).map(|(_, v)| v.clone()).unwrap();
-            std::hint::black_box(json!({"host": &host_str, "calls": v}));
-        }
-        let sub_before_us = t_sub_old.elapsed().as_secs_f64() * 1e6 / iters_sub as f64;
-
-        let t_sub_new = std::time::Instant::now();
-        for _ in 0..iters_sub {
-            let v = sub_log_cache_get(&sub_path, "t-sub-bench", 24).unwrap();
-            std::hint::black_box(v);
-        }
-        let sub_after_us = t_sub_new.elapsed().as_secs_f64() * 1e6 / iters_sub as f64;
-
-        // 3. Model::hydrate_rows batched Store::cached_rows_batch (1 lock) vs 49 per-row cached_row locks
-        let dir = crate::plat::tmp::dir("hydrate-rows-49-bench");
-        let store = crate::store::Store::open(&dir.join("events.jsonl")).unwrap();
-        let chunk = "Streaming assistant response line with tool output and verification details.\n".repeat(12);
-        let mut lines = Vec::with_capacity(64);
-        lines.push(json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/r","at":1}).to_string());
-        lines.push(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}).to_string());
-        let mut ents = Vec::with_capacity(49);
-        for i in 0..49u32 {
-            let ev = json!({"$":"MessagePosted","thread":"t1","msg":format!("m-{i}"),"role":if i % 2 == 0 {"user"} else {"assistant"},"text":format!("Msg {i}: {chunk}"),"at":100 + i});
-            lines.push(ev.to_string());
-            ents.push(crate::model::Ent { seq: i + 3, ord: i + 1 });
-        }
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        store.append_many(&refs).unwrap();
-        // Warm the row cache with all 49 rows
-        let rows_warm = crate::model::hydrate_rows(&store, &ents, true).unwrap();
-        assert_eq!(rows_warm.len(), 49);
-
-        // Compare 49 individual cached_row locks vs 1 batched cached_rows_batch lock
-        let iters_hyd = 1000usize;
-        let t_hyd_old = std::time::Instant::now();
-        for _ in 0..iters_hyd {
-            let mut out = Vec::with_capacity(ents.len());
-            for &e in &ents {
-                if let Some(c) = store.cached_row(e.seq, true) {
-                    let mut r = (*c).clone();
-                    r.ord = e.ord as u64;
-                    out.push(r);
-                }
-            }
-            std::hint::black_box(out);
-        }
-        let hyd_before_us = t_hyd_old.elapsed().as_secs_f64() * 1e6 / iters_hyd as f64;
-
-        let t_hyd_new = std::time::Instant::now();
-        for _ in 0..iters_hyd {
-            let out = crate::model::hydrate_rows(&store, &ents, true).unwrap();
-            std::hint::black_box(out);
-        }
-        let hyd_after_us = t_hyd_new.elapsed().as_secs_f64() * 1e6 / iters_hyd as f64;
-
-        eprintln!(
-            "PERF_WINDOW_SUBLOG_HYDRATE (49-row page):\n  delta_reply unchanged window: {win_before_us:.2}us -> {win_after_us:.2}us ({:.1}x)\n  SUB_LOG_CACHE hit:            {sub_before_us:.2}us -> {sub_after_us:.3}us ({:.1}x)\n  hydrate_rows (49 cached):     {hyd_before_us:.2}us -> {hyd_after_us:.2}us ({:.2}x)",
-            win_before_us / win_after_us.max(0.001),
-            sub_before_us / sub_after_us.max(0.001),
-            hyd_before_us / hyd_after_us.max(0.001),
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

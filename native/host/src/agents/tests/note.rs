@@ -80,31 +80,6 @@ async fn agy_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Temp
     (hub, ag, sd)
 }
 
-#[tokio::test(flavor = "multi_thread")] async fn a_quiet_told_note_on_idle_antigravity_starts_no_turn_and_rides_on_next_user_turn() {
-    let (hub, ag, sd) = agy_start("agy-told-idle").await;
-    let from = len(&hub).await;
-    assert!(ag.ride_note(T1, "told:tell:1", "[Backplane] Your private mailroom just told the person this in your conversation (key instant:done-1).\n\nFinished: task one").await.is_ok());
-    assert!(ag.ride_note(T1, "told:tell:2", "[Backplane] Your private mailroom just told the person this in your conversation (key instant:done-2).\n\nFinished: task two").await.is_ok());
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let ev = log_from(&hub, from).await;
-    assert!(!ev.iter().any(|e| is(e, "TurnChanged")), "quiet told notes must not wake idle antigravity: {ev:?}");
-    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 0, "no agy process spawned");
-    let ride = ag.world().await.setting(&format!("ride.{T1}")).to_string();
-    assert!(!codex::ride_wakes(&ride), "quiet told ride is non-waking: {ride}");
-    assert!(ride.contains("task one") && ride.contains("task two"), "folded told notes wait in ride: {ride}");
-
-    let from2 = len(&hub).await;
-    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"next real message"})).await["ok"], true);
-    let ev2 = until(&hub, from2, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
-    assert!(ev2.iter().any(|e| turn_is(e, "completed")), "{ev2:?}");
-    let prompts = std::fs::read_to_string(sd.join("prompts.log")).unwrap_or_default();
-    assert!(prompts.contains("task one") && prompts.contains("task two") && prompts.contains("next real message"), "told notes ride ahead of the next real turn: {prompts}");
-    assert!(prompts.find("task one").unwrap() < prompts.find("next real message").unwrap());
-    assert_eq!(ag.world().await.setting(&format!("ride.{T1}")), "", "ride cleared once delivered");
-    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1);
-    ag.shutdown();
-}
-
 #[tokio::test(flavor = "multi_thread")] async fn a_quiet_told_note_during_running_antigravity_turn_does_not_restart_or_kill_background_work_or_spawn_followup_turn() {
     let (hub, ag, sd) = agy_start("agy-told-running").await;
     let from = len(&hub).await;

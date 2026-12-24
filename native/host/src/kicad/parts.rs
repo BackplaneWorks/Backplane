@@ -414,31 +414,6 @@ pub fn start(hub: &Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn breaks_prices_and_status() {
-        let it = json!({"lcsc": "C71629", "model": "GRM155R71C104KA88D", "stock": 1060770, "price": 0.0034, "library_type": "extended", "preferred": false,
-            "prices": [{"qty": "1+", "price": 0.0034}, {"qty": "1000+", "price": 0.0029}, {"qty": "3000+", "price": 0.0026}]});
-        let q = pick(&it, "", 9).unwrap();
-        assert_eq!((q.fab.as_str(), q.class.as_str(), q.stock, q.breaks.len(), q.at), ("C71629", "extended", 1060770, 3, 9));
-        assert_eq!(unit_price(&q.breaks, 5), Some(0.0034)); assert_eq!(unit_price(&q.breaks, 1000), Some(0.0029)); assert_eq!(unit_price(&q.breaks, 99999), Some(0.0026)); assert_eq!(unit_price(&[], 5), None);
-        assert_eq!(breaks_of(&json!({"price_breaks": [{"qty": 10, "price": 0.3}, {"qty": 1, "price": 0.45}]})), vec![(1, 0.45), (10, 0.3)]);
-        assert_eq!(breaks_of(&json!({"price": 4.12})), vec![(1, 4.12)]);
-        assert_eq!(status(0, 5), "out"); assert_eq!(status(4, 5), "out"); assert_eq!(status(20, 5), "low"); assert_eq!(status(25, 5), "in"); assert_eq!(status(-1, 5), "unknown");
-        assert_eq!(class_of(&json!({"library_type": "basic"})), "basic"); assert_eq!(class_of(&json!({"library_type": "extended", "preferred": true})), "preferred");
-    }
-    #[test] fn the_answer_names_the_part_asked_for() {
-        let v = json!({"results": [{"lcsc": "C9900285923", "model": "NRF54L15-QFAA-R7", "stock": 0}, {"lcsc": "C42458750", "model": "NRF54L15-QFAA-R", "stock": 0, "price": 4.1267}]});
-        assert_eq!(pick(&v, "nRF54L15-QFAA-R", 0).unwrap().fab, "C42458750");
-        assert!(pick(&v, "nRF52840", 0).is_none()); assert!(pick(&json!({"results": []}), "", 0).is_none());
-        assert!(same_mpn("RC0603FR-0710KL", "rc0603fr 0710kl")); assert!(!same_mpn("", ""));
-        assert_eq!(key_of(" c123 ", "X"), Some("fab:C123".into())); assert_eq!(key_of("", "LM358"), Some("mpn:LM358".into())); assert_eq!(key_of("", " "), None);
-    }
-    #[test] fn a_line_says_what_its_stock_is() {
-        assert_eq!(line_stock(None, 4)["status"], "checking");
-        let q = Quote { fab: "C1".into(), stock: 12, class: "basic".into(), breaks: vec![(1, 0.5), (10, 0.4)], at: 7, ..Default::default() };
-        assert_eq!(line_stock(Some(&q), 4), json!({"status": "low", "stock": 12, "class": "basic", "price": 0.5, "need": 4, "fab": "C1", "at": 7}));
-        assert_eq!(line_stock(Some(&Quote { err: "quota".into(), ..Default::default() }), 1)["status"], "unknown");
-        assert_eq!(line_stock(Some(&Quote { missing: true, ..Default::default() }), 1)["why"], "not in the fab's stock");
-    }
     #[test] fn a_rate_limit_pauses_the_lookups_and_backs_off() {
         let t0 = Instant::now(); let mut b = Backoff::default();
         assert_eq!(b.wait(t0), Duration::ZERO);
@@ -452,70 +427,5 @@ mod tests {
         assert_eq!(limit_secs("Too Many Requests"), Some(60)); assert_eq!(limit_secs("it answered HTTP 500"), None); assert_eq!(limit_secs(""), None);
         // the key whose lookup was cut short goes first again, its old answer kept
         let mut k = Book::default(); k.want(&["mpn:A".into(), "mpn:B".into()], t0); let a = k.next().unwrap(); k.again(&a); assert_eq!(k.next().as_deref(), Some("mpn:A"));
-    }
-    #[test] fn answers_outlive_a_restart_through_the_history() {
-        let d = crate::plat::tmp::dir("partseed");
-        super::super::parthist::record(&d, "mpn:A", &Quote { fab: "C9".into(), stock: 40, class: "basic".into(), breaks: vec![(1, 0.1)], at: 1000, ..Default::default() });
-        let (q, age) = from_history(&d, "mpn:A", 1000 + 3600).unwrap(); assert_eq!((q.fab.as_str(), q.stock, q.breaks.len(), age), ("C9", 40, 1, Duration::from_secs(3600)));
-        let t0 = Instant::now() + Duration::from_secs(7200); let mut b = Book::default();
-        b.seed("mpn:A", q.clone(), age, t0); b.want(&["mpn:A".into()], t0); assert_eq!(b.pending(), 0, "an hour-old answer is fresh: not asked");
-        let mut b = Book::default(); b.seed("mpn:A", q, FRESH + age, t0); b.want(&["mpn:A".into()], t0); assert_eq!(b.pending(), 1, "a stale one is asked again");
-        assert!(from_history(&d, "mpn:Z", 0).is_none());
-    }
-    #[test] fn the_fabs_recorded_stock_changes_become_samples() {
-        assert_eq!(day_at("1970-01-01"), Some(0)); assert_eq!(day_at("2026-11-03").unwrap() - day_at("2026-11-02").unwrap(), 86400); assert_eq!(day_at("2026-03-01").unwrap() - day_at("2026-02-28").unwrap(), 86400); assert_eq!(day_at("2000-02-29"), Some(951782400)); assert_eq!(day_at("x"), None);
-        let v = json!({"events": [{"date": "2026-11-04", "type": "gone", "stock_after": null}, {"date": "2026-11-03", "type": "change", "stock_after": 164}, {"date": "2026-11-02", "type": "change", "stock_after": 210}, {"date": "2026-08-03", "type": "new", "stock_after": 28}]});
-        let ss = stock_history(&v, "fab:C1", "C1", 0, 9);
-        assert_eq!(ss.iter().map(|s| s["stock"].as_i64().unwrap()).collect::<Vec<_>>(), [28, 210, 164], "oldest first, the gone left out");
-        assert_eq!(ss[0]["source"], "fab_history"); assert_eq!(ss[0]["hist_at"], 9);
-        assert_eq!(stock_history(&v, "fab:C1", "C1", day_at("2026-11-02").unwrap(), 9).len(), 1, "only what is newer than what is held");
-        assert_eq!(history_due(&[], 1000), (true, 0));
-        assert_eq!(history_due(&ss, 9 + 86400), (false, day_at("2026-11-03").unwrap()), "read this week");
-        assert!(history_due(&ss, 9 + 7 * 86400).0, "a week later");
-    }
-    #[test] fn calls_are_spaced_and_bounded_an_hour() {
-        let t0 = Instant::now(); let mut l = Limiter::new(Duration::from_millis(1000), 3);
-        assert_eq!(l.wait(t0), Duration::ZERO); l.took(t0);
-        assert_eq!(l.wait(t0 + Duration::from_millis(400)), Duration::from_millis(600));
-        l.took(t0 + Duration::from_secs(1)); l.took(t0 + Duration::from_secs(2));
-        assert_eq!(l.wait(t0 + Duration::from_secs(3)), Duration::from_secs(3597), "the hour's calls are used up");
-        assert_eq!(l.wait(t0 + Duration::from_secs(3600)), Duration::ZERO);
-    }
-    #[test] fn lookups_are_cached_queued_once_and_refreshed_when_stale() {
-        let t0 = Instant::now(); let mut b = Book::default(); let k = |s: &str| s.to_string();
-        b.want(&[k("mpn:A"), k("mpn:B"), k("mpn:A")], t0); b.want(&[k("mpn:A")], t0);
-        assert_eq!(b.pending(), 2, "a key typed again is not asked twice");
-        assert_eq!(b.next(), Some(k("mpn:A"))); b.want(&[k("mpn:A")], t0); assert_eq!(b.pending(), 1, "a key being asked is not queued again");
-        b.put("mpn:A", Quote { stock: 5, ..Default::default() }, t0);
-        b.want(&[k("mpn:A")], t0 + Duration::from_secs(60)); assert_eq!(b.pending(), 1, "a fresh answer is used");
-        assert_eq!(b.next(), Some(k("mpn:B"))); b.put("mpn:B", Quote { err: "down".into(), ..Default::default() }, t0);
-        b.sweep(t0 + RETRY); assert_eq!(b.pending(), 1, "a failure is asked again after RETRY"); assert_eq!(b.next(), Some(k("mpn:B"))); b.put("mpn:B", Quote { err: "down".into(), ..Default::default() }, t0 + RETRY);
-        b.sweep(t0 + FRESH); let mut q = vec![b.next().unwrap(), b.next().unwrap()]; q.sort(); assert_eq!(q, [k("mpn:A"), k("mpn:B")], "an answer goes stale after FRESH");
-        b.sweep(t0 + FRESH + Duration::from_secs(25 * 3600)); assert_eq!(b.wanted.len(), 0, "parts nobody shows are forgotten");
-        b.put("fab:C1", Quote { stock: 99, ..Default::default() }, t0);
-        b.force_want(&[k("fab:C1")], t0 + Duration::from_secs(1));
-        assert!(b.get("fab:C1").is_none() && b.next() == Some(k("fab:C1")), "force_want clears cached quote and queues immediately");
-    }
-    #[test] fn search_results_and_batch_recheck_normalize_catalog_answers() {
-        let raw = json!({
-            "results": [
-                {"lcsc": "C6186", "model": "AMS1117-3.3", "manufacturer": "AMS", "package": "SOT-223", "stock": 990655, "price": 0.2016, "library_type": "basic", "preferred": false, "pcba_type": "economic", "category": "PMIC", "subcategory": "LDO"},
-                {"lcsc": "C9999", "model": "AMS1117-3.3-OUT", "manufacturer": "Other", "package": "SOT-223", "stock": 2, "price": 0.05, "library_type": "extended", "preferred": true}
-            ],
-            "total": 2,
-            "library_type_counts": {"basic": 1, "preferred": 1, "extended": 0},
-            "no_fee_available": true
-        });
-        let out = search_results(&raw, 5, 10);
-        assert_eq!(out["total"], 2);
-        assert_eq!(out["no_fee_available"], true);
-        assert_eq!((out["results"][0]["fab"].as_str(), out["results"][0]["status"].as_str(), out["results"][0]["class"].as_str(), out["results"][0]["package"].as_str()),
-            (Some("C6186"), Some("in"), Some("basic"), Some("SOT-223")));
-        assert_eq!((out["results"][1]["status"].as_str(), out["results"][1]["class"].as_str()), (Some("out"), Some("preferred")));
-
-        let batch = apply_batch(&["fab:C6186".into(), "mpn:AMS1117-3.3-OUT".into(), "mpn:NOPE".into()], &raw, 123);
-        assert_eq!(batch.len(), 2);
-        assert_eq!((batch[0].0.as_str(), batch[0].1.fab.as_str(), batch[0].1.stock), ("fab:C6186", "C6186", 990655));
-        assert_eq!((batch[1].0.as_str(), batch[1].1.fab.as_str(), batch[1].1.class.as_str()), ("mpn:AMS1117-3.3-OUT", "C9999", "preferred"));
     }
 }

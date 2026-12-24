@@ -1,7 +1,7 @@
 package dev.backplane.mobile
 
 // The find bar's stepping and the search snippet's marks. The matches and their order are the hub's (`find`: oldest first; `search`: newest first); this only says which
-// one is current, where next and previous go, the "n of total" words and which letters of a snippet are the query's. Pure: DataFindTest.
+// one is current, where next and previous go, the "n of total" words and which letters of a snippet are the query's. Pure.
 object DataFind {
     /** The current match once results arrive: the one shown before when it is still found (the same words, a new message came), else the newest (the last). -1 for none. */
     fun pick(msgs: List<String>, before: String?): Int = when {

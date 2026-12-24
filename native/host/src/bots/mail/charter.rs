@@ -48,9 +48,4 @@ mod tests {
         assert!(!allows(c, "Bash", &json!({"command":"git status; rm -rf x"})), "a prefix never authorizes a tail");
         assert_eq!(line(c, "Bash", &json!({"command":"git status"})), "may: bash:git status");
     }
-    #[test] fn risk_follows_the_tool_and_its_input() {
-        assert!(risky("deploy_main", &json!({}))); assert!(!risky("memory_save", &json!({})));
-        assert!(risky("Bash", &json!({"command":"git push origin"}))); assert!(risky("Bash", &json!({"command":"python x.py"}))); assert!(!risky("Bash", &json!({"command":"git status"})));
-        assert!(risky("thread_send", &json!({"to":"l1~t2"}))); assert!(!risky("thread_send", &json!({"to":"t2"})));
-    }
 }

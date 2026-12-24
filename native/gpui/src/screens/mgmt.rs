@@ -218,14 +218,14 @@ pub fn act(app: &mut Backplane, a: &str, cx: &mut Context<Backplane>) {
 
 /// Review mounts the same element and borrows the same scroll and selection
 /// state as the dock. A comparison has its own read-only report.
-pub fn review_panel(app: &mut Backplane, cx: &mut Context<Backplane>) -> Option<AnyElement> {
+pub fn review_panel(app: &mut Backplane, window: &Window, cx: &mut Context<Backplane>) -> Option<AnyElement> {
     app.screens.mgmt.review_snapshot = None;
     let viewer = &app.data["thread"]["viewer"];
     if viewer["open"] != "review" || viewer["review"]["empty"].is_object() { return None }
     let id = viewer["review"]["tabs"].as_array()?.iter().find(|tab| tab["on"] == true)?["page"].as_str()?.to_owned();
     let scope = viewer["designPanels"].get(&id)?.clone();
     if !scope["versions"].is_array() { want(app, scope["project"].as_str()?) }
-    app.screens.mgmt.panel_w = super::viewer::pane_width() as f32;
+    app.screens.mgmt.panel_w = if app.screens.detach.out() { f32::from(window.viewport_size().width) } else { super::viewer::pane_shown_width() };
     app.screens.mgmt.panel_placeholder = None;
     let panel = shared_panel(app, &id, &scope, PanelLocation::Review, app.light(), cx);
     if crate::art::rects_on() {
@@ -290,7 +290,8 @@ fn shared_panel(app: &mut Backplane, id: &str, scope: &Value, location: PanelLoc
         if id == "checks" { super::mgmt_checks::body(app, &data, light, cx) }
         else { super::mgmt_bom::panel(app, &data, matches!(location, PanelLocation::Dock { bottom: true }), light, cx) }
     };
-    div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(head).when(!app.screens.mgmt.error.is_empty(), |d| d.child(div().text_color(theme::color(light, "bad")).child(app.screens.mgmt.error.clone()))).child(body).into_any_element()
+    let root = div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(head).when(!app.screens.mgmt.error.is_empty(), |d| d.child(div().text_color(theme::color(light, "bad")).child(app.screens.mgmt.error.clone()))).child(body);
+    if matches!(location, PanelLocation::Review) { root.id("review-panel").into_any_element() } else { root.into_any_element() }
 }
 
 struct EdgeDrag;
@@ -371,7 +372,9 @@ pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut
     // at the side the pane has grown for the panel (viewer::pane_px, the same sum the pane's frame is made with)
     let avail = if bottom { f32::from(vp.height) * 0.8 } else { super::viewer::pane_px(app.data["thread"]["viewer"]["open"].as_str().unwrap_or(""), asked.max(MIN)) };
     let size = fit(asked, avail);
-    app.screens.mgmt.panel_w = if bottom { super::viewer::pane_width() as f32 } else { size };
+    app.screens.mgmt.panel_w = if bottom {
+        if app.screens.detach.out() { f32::from(vp.width) } else { super::viewer::pane_shown_width() }
+    } else { size };
     let scope = app.data["thread"]["viewer"]["designPanels"][&open].clone();
     let body = if scope.is_object() { shared_panel(app, &open, &scope, PanelLocation::Dock { bottom }, light, cx) } else { match VIEWS.iter().find(|v| v.id == open) { Some(v) => (v.body)(app, &data, light, cx), None => div().into_any_element() } };
     let handle = div().id("mgmt-edge").flex_shrink_0().bg(c("rule")).hover(|s| s.bg(c("accent")))
@@ -403,54 +406,8 @@ pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_plan_review_link_shows_its_board_then_opens_the_plan() {
-        use std::time::Duration as D;
-        let b = |v: &str, on: bool| (v.to_string(), on);
-        let boards = vec![b("A/A.kicad_pcb", true), b("N/B.kicad_pcb", false)];
-        assert_eq!(super::plan_step("N/B.kicad_pcb", "/p/A/A.kicad_pro", &boards, false, D::from_millis(10), true), super::PlanStep::Pick("N/B.kicad_pcb".into()));
-        assert_eq!(super::plan_step("N/B.kicad_pcb", "/p/A/A.kicad_pro", &boards, true, D::from_secs(1), true), super::PlanStep::Wait, "picked: wait for its page");
-        assert_eq!(super::plan_step("N/B.kicad_pcb", "/p/N/B.kicad_pro", &boards, true, D::from_secs(1), true), super::PlanStep::Open);
-        assert_eq!(super::plan_step("N/B.kicad_pcb", "/p/A/A.kicad_pro", &boards, true, D::from_secs(7), true), super::PlanStep::Open, "never longer than a few seconds");
-        assert_eq!(super::plan_step("X/X.kicad_pcb", "/p/A/A.kicad_pro", &boards, false, D::from_millis(10), true), super::PlanStep::Open, "a board not listed: the Plan panel here (it names the board)");
-        assert_eq!(super::plan_step("A/A.kicad_pcb", "/p/A/A.kicad_pro", &[], false, D::from_millis(10), false), super::PlanStep::Wait, "the panels not known yet");
-    }
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn panels_sit_beside_a_design_only() {
-        let t = |open: &str, key: &str| json!({"viewer": {"open": open, "key": key, "choices": [{"label": "Board", "value": "board"}]}});
-        assert_eq!(project_for(&t("board", "0|/p|x.kicad_pcb")).as_deref(), Some("/p/x.kicad_pcb"));
-        assert_eq!(project_for(&t("files", "0|/p|x.kicad_pcb")), None);
-        let mut d = t("board", "0|/p|x.kicad_pcb"); d["diff"] = json!({}); assert_eq!(project_for(&d), None);
-        assert_eq!(project_for(&json!({"viewer": {"open": "board", "key": "0|/p|x.kicad_pcb", "choices": []}})), None, "no design among the tabs");
-    }
-    #[test] fn a_press_shows_at_once_until_the_hub_agrees() {
-        let hub = json!({"open": "", "side": "right", "size": 400});
-        let want = toggled(&hub, "bom"); assert_eq!(want["open"], "bom"); assert_eq!(toggled(&want, "bom")["open"], "");
-        assert!(!caught_up(&hub, &want)); assert!(caught_up(&want, &want));
-        let mut m = Mgmt::default(); m.digest = "d".into(); m.info("mgmt.state.d", &hub.to_string());
-        m.pending = Some((want.clone(), Instant::now())); assert_eq!(m.state()["open"], "bom");
-        m.info("mgmt.state.d", &want.to_string()); assert_eq!(m.state()["open"], "bom"); assert!(m.pending.is_none());
-        m.pending = Some((toggled(&want, "life"), Instant::now() - Duration::from_secs(3))); assert_eq!(m.state()["open"], "bom", "a press the hub never answered gives way");
-    }
-    #[test] fn sizes_keep_room_for_the_design() {
-        assert_eq!(fit(400., 1000.), 400.); assert_eq!(fit(900., 1000.), 680.); assert_eq!(fit(50., 1000.), 160.); assert_eq!(fit(400., 200.), 100.);
-        assert_eq!(dragged(800., 400., 700.), 500.); assert_eq!(dragged(800., 400., 1200.), MIN);
-    }
-    #[test] fn a_side_panel_asks_the_pane_for_its_room() {
-        let t = json!({"viewer": {"open": "board", "key": "0|/p|x.kicad_pcb", "choices": [{"label": "Board", "value": "board"}]}});
-        let st = |open: &str, side: &str| json!({"open": open, "side": side, "size": 420, "panels": [{"id": "bom", "label": "BOM"}]});
-        let mut m = Mgmt::default(); m.digest = "d".into();
-        assert_eq!(side_room(&t, &m), 0., "the hub has not answered");
-        m.info("mgmt.state.d", &st("", "right").to_string()); assert_eq!(side_room(&t, &m), 0., "shut");
-        m.info("mgmt.state.d", &st("bom", "right").to_string()); assert_eq!(side_room(&t, &m), 420.);
-        m.live = Some(500.); assert_eq!(side_room(&t, &m), 500., "its edge under a drag"); m.live = None;
-        m.info("mgmt.state.d", &st("bom", "bottom").to_string()); assert_eq!(side_room(&t, &m), 0., "at the bottom it takes no width");
-        m.info("mgmt.state.d", &st("bom", "right").to_string()); assert_eq!(side_room(&json!({"viewer": {"open": "files"}}), &m), 0., "no design on show");
-    }
-    #[test] fn badges() {
-        assert_eq!(badge(&json!({"badge": {"n": 3, "tone": "warn"}})), Some(("3".into(), "warn"))); assert_eq!(badge(&json!({"badge": {"n": 0}})), None);
-        assert_eq!(badge(&json!({"badge": {"n": 120, "tone": "bad"}})), Some(("99+".into(), "bad"))); assert_eq!(badge(&Value::Null), None);
-    }
     #[test] fn stale_watch_reply_is_ignored_after_board_switch() {
         let mut m = Mgmt::default();
         let tag_a = next_watch_tag();

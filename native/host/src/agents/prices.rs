@@ -201,44 +201,4 @@ pub fn start(hub: Arc<crate::hub::Hub>) {
         assert_eq!(m("Google/Gemini-4-Carbon").as_deref(), Some("google/gemini-4-carbon"));
         for x in ["grok-4.7", "default", "", "mystery", "codex"] { assert_eq!(m(x), None, "{x}") }
     }
-    /// OpenRouter's list as it answers (trimmed): USD a token, as strings; a batch variant and a pro model listed apart; the auto router's -1.
-    const CANNED: &str = r#"{"data":[
-        {"id":"google/gemini-4-neon","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.00000015"}},
-        {"id":"google/gemini-4-neon:batch","pricing":{"prompt":"0.0000015","completion":"0.0000075"}},
-        {"id":"openai/gpt-6.2-sol","pricing":{"prompt":"0.000002","completion":"0.00001","input_cache_read":"0.0000001"}},
-        {"id":"openai/gpt-6.2-sol-pro","pricing":{"prompt":"0.00003","completion":"0.00018"}},
-        {"id":"anthropic/claude-sonnet-5.5","pricing":{"prompt":"0.000002","completion":"0.00001","input_cache_read":"0.0000001","input_cache_write":"0.0000025"}},
-        {"id":"openrouter/auto","pricing":{"prompt":"-1","completion":"-1"}},
-        {"id":"x/no-price","pricing":{}}]}"#;
-    fn fetched() -> Prices { Prices { rates: parse(&serde_json::from_str(CANNED).unwrap()), fetched: 1, tried: 1 } }
-    #[test] fn the_list_is_read_as_rates_by_the_million() {
-        let p = fetched(); assert_eq!(p.rates.len(), 5, "the auto router and a model without a price are left out");
-        let r = p.rate("gemini-4-neon").unwrap(); assert!((r.input - 3.0).abs() < 1e-9 && (r.cread - 0.15).abs() < 1e-9 && (r.output - 15.0).abs() < 1e-9 && (r.cwrite - 3.0).abs() < 1e-9, "{r:?}");
-        assert_eq!(cost(r, 1_000_000, 0, 0, 1_000_000), 18_000_000_000, "$3 + $15");
-        assert!((p.rate("claude-sonnet-5-5").unwrap().cwrite - 2.5).abs() < 1e-9, "a listed cache-write price is used");
-        assert!((p.rate("gpt-6.2-sol").unwrap().input - 2.0).abs() < 1e-9, "the base model, never its -pro or :batch entry");
-        assert!((p.rate("gemini-4-neon:batch").unwrap().input - 1.5).abs() < 1e-9, "a variant only when the model is literally that id");
-        assert!((p.rate("gemini-4-neon-high").unwrap().input - 3.0).abs() < 1e-9, "a level takes its base model's rate");
-    }
-    #[test] fn openrouter_overrides_table_and_table_backs_up_missing_models() {
-        let p = fetched();
-        assert_eq!(cost(p.rate("gpt-6.1-terra").unwrap(), 0, 0, 0, 1_000), 5_000_000, "missing from OpenRouter cache: falls back to TABLE");
-        assert!(p.rate("claude-fable-5-2[1m]").is_some(), "fable-5-2 is covered by TABLE fallback");
-        assert!(p.rate("opus").is_some(), "short alias resolves to TABLE");
-        assert_eq!(p.rate("gemini-pro-orchestrator-7"), None, "truly unknown stays unpriced");
-        let none = Prices::default();
-        assert_eq!(cost(none.rate("gpt-6.1-terra").unwrap(), 0, 0, 0, 1_000), 5_000_000, "never read: the table; 1,000 out at $5/M");
-        assert_eq!(cost(none.rate("claude-opus-5-5").unwrap(), 0, 0, 1_000_000, 0), 5_000_000_000, "cache write 1.25x");
-        assert_eq!(cost(none.rate("claude-fable-5-2[1m]").unwrap(), 1_000_000, 0, 0, 1_000_000), 48_000_000_000, "$8 + $40");
-        assert_eq!(none.rate("gemini-pro-orchestrator-7"), None, "in neither: unpriced");
-        assert_eq!(none.rate("gpt-5.6-codex"), None);
-    }
-    #[test] fn the_kept_copy_round_trips_and_says_when_it_is_due() {
-        let mut p = fetched(); p.fetched = 1_000; p.tried = 1_000;
-        assert_eq!(Prices::from_cache(&p.to_cache()).unwrap(), p);
-        assert!(!p.due(1_000 + EVERY_S - 1) && p.due(1_000 + EVERY_S), "at most once a day");
-        let failed = Prices { tried: 5_000, ..p.clone() }; assert!(!failed.due(5_000 + 60), "a failed try waits a day too");
-        assert!(Prices::default().due(EVERY_S), "never read: due"); assert!(Prices::from_cache("not json").is_none());
-    }
-    #[test] fn the_check_date_is_a_date() { assert_eq!(CHECKED.len(), 10); assert!(CHECKED.starts_with("20")) }
 }

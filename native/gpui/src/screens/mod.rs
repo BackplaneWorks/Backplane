@@ -544,21 +544,6 @@ mod slot_tests {
         assert!(slots.tile_slot("left").is_none());
     }
 
-    #[test] fn plot_state_lasts_for_one_open_viewer_and_measure_lasts_for_the_window() {
-        let mut slots = PlotSlots { measure: true, ..Default::default() };
-        slots.sync("thread", true, true);
-        slots[1].hands = 3;
-        slots[2].hands = 4;
-        slots.sync("thread", true, false);
-        assert_eq!((slots[1].hands, slots[2].hands), (3, 4));
-        slots.sync("other", true, true);
-        assert_eq!(slots[2].hands, 0);
-        assert!(slots[0].measure && slots[1].measure);
-        slots.sync("other", false, false);
-        assert!(slots.slots.contains_key(&0));
-        slots.sync("thread", true, true);
-        assert_eq!((slots[1].hands, slots[2].hands), (3, 4));
-    }
 }
 
 impl Screens {

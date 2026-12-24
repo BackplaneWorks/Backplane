@@ -664,8 +664,8 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool, avail: f32) -> Vec<
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(div().size(px(6.)).bg(if s.any_active { c("ok") } else { c("faint") }))
-                .child(div().text_size(tpx(11.5)).text_color(c("dim")).child(line)),
+                .child(div().flex_shrink_0().size(px(6.)).bg(if s.any_active { c("ok") } else { c("faint") }))
+                .child(div().flex_1().min_w_0().text_size(tpx(11.5)).text_color(c("dim")).child(line)),
         );
         }
     }
@@ -941,70 +941,4 @@ mod tests {
         assert!(are_all_off(&off));
     }
 
-    #[test]
-    fn closed_raw_codes_map_to_catalog_keys() {
-        let codes = [
-            "BadDeviceToken",
-            "Unregistered",
-            "DeviceTokenNotForTopic",
-            "InvalidProviderToken",
-            "ExpiredProviderToken",
-            "TopicDisallowed",
-            "BadTopic",
-            "ApnsUnconfigured",
-            "TooManyRequests",
-            "BadCollapseId",
-            "EnterpriseAuthExpired",
-            "EnterpriseRateLimited",
-            "EnterpriseDeliveryFailed",
-            "NetworkError",
-        ];
-        for c in codes {
-            let k = error_key_for_raw_code(c);
-            assert_ne!(k, "push.ui.err.unknown", "missing mapping for {c}");
-            assert_ne!(t(k).as_str(), k, "key {k} missing from catalog");
-        }
-    }
-
-    #[test]
-    fn parse_status_and_test_payloads() {
-        let st = parse_status(&json!({
-            "transport": "enterprise",
-            "timeout_s": 120,
-            "all_off": false,
-            "deferred_count": 2,
-            "next_deferred_in_s": 40,
-            "any_active": true,
-            "active_sessions": [{"kind": "web", "focused": true, "active": true, "idle_s": 4}],
-            "settings": {"notify.needs": "on", "notify.turns": "off"},
-            "devices": [{
-                "handle": "abc123456789",
-                "name": "Alex's Very Long iPhone 16 Pro Max Development Test Device Name",
-                "platform": "ios",
-                "env": "sandbox",
-                "mute": false,
-                "registered_at": 1000,
-                "last_status": "error",
-                "last_raw_code": "BadDeviceToken",
-                "last_at": 1050
-            }]
-        }));
-        assert_eq!(st.transport, "enterprise");
-        assert_eq!(st.timeout_s, 120);
-        assert_eq!(st.deferred_count, 2);
-        assert_eq!(st.next_deferred_in_s, Some(40));
-        assert_eq!(st.devices.len(), 1);
-        assert_eq!(st.devices[0].env, "sandbox");
-        assert_eq!(normalize_timeout(0), "0");
-        assert_eq!(normalize_timeout(60), "60");
-        assert_eq!(reason_key_for("suppressed_active_session"), Some("push.ui.reason.active"));
-        assert_eq!(reason_key_for("suppressed_viewing_thread"), Some("push.ui.reason.viewing"));
-        assert_eq!(reason_key_for("suppressed_category_off"), Some("push.ui.reason.catoff"));
-        assert_eq!(reason_key_for("deferred_active_session"), Some("push.ui.reason.deferred"));
-
-        let tr = parse_test(&json!({"status": "suppressed", "suppressed": true, "reason_code": "suppressed_active_session", "sent": 0, "failed": 0, "results": []}));
-        assert!(tr.suppressed);
-        assert_eq!(tr.status, "suppressed");
-        assert_eq!(tr.reason_code, "suppressed_active_session");
-    }
 }

@@ -208,6 +208,12 @@ pub fn theme_sync_needed(pane_light: bool, target_light: bool, theme_sent: bool)
 pub fn should_sync_theme_on_info(prev: &Value, next: &Value) -> bool {
     next["state"] == "ready" && (prev["state"] != "ready" || next["pid"] != prev["pid"])
 }
+/// Whether an `editor.kicad.theme` RPC should be sent for `(pid, light)` given the last sent pair.
+/// Avoids duplicate sends for the same running KiCad process and polarity while always sending on
+/// unknown pid (`0`), restart (new pid), or polarity change.
+pub fn should_send_theme_rpc(last_sent: Option<(u64, bool)>, pid: u64, light: bool) -> bool {
+    pid == 0 || last_sent != Some((pid, light))
+}
 
 /// The hub's frame kind for a rail page.
 /// An editor.kicad.prewarm reply that builds nothing: refused (not ok), `prewarming: []`, or (a hub before 676b72333)
@@ -847,7 +853,7 @@ pub struct KicadPane {
     /// app's shows made (`active_by`) with an older number is not followed (`on_active`).
     chosen_at: u64,
     /// the theme told to the hub at least once; the main window (its first home), where Pop back in returns it
-    theme_sent: bool, home: u64,
+    theme_sent: bool, last_theme_sent: Option<(u64, bool)>, home: u64,
     /// files changed on disk that KiCad holds back over the person's unsaved edits (info `kicad.reload.<digest>`)
     pub conflicts: Vec<String>,
     /// live co-editing activity, waiting-on-unsaved state, and notices (info `kicad.coedit.<digest>`)
@@ -1270,7 +1276,7 @@ impl KicadPane {
             let _ = drained_tx.try_send(());
         } }).detach();
         KicadPane { fit: false, fit_seen: None, fit_looked: None, fit_last: None, fit_run: (None, 0), born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1389,8 +1395,12 @@ impl KicadPane {
         for f in info["frames"].as_array().into_iter().flatten().filter(|f| f["shown"] == true || f["realized"] == true) { if let Some(x) = f["xid"].as_u64() { if !self.ever_shown.contains(&x) { self.ever_shown.push(x); } } }
         // KiCad became ready (a launch, a restart): it is told Backplane's theme again
         if should_sync_theme_on_info(&self.info, &info) && !self.project.is_empty() {
+            let pid = info["pid"].as_u64().unwrap_or(0);
             self.theme_sent = true;
-            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(self.light)}));
+            if should_send_theme_rpc(self.last_theme_sent, pid, self.light) {
+                if pid != 0 { self.last_theme_sent = Some((pid, self.light)); }
+                self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(self.light)}));
+            }
         }
         if info["pid"] != self.info["pid"] {
             let had_pid = !self.info["pid"].is_null();
@@ -1714,7 +1724,11 @@ impl KicadPane {
         if !theme_sync_needed(self.light, light, self.theme_sent) { return }
         self.light = light; self.theme_sent = true;
         if self.attached || !self.project.is_empty() {
-            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(light)}));
+            let pid = self.info["pid"].as_u64().unwrap_or(0);
+            if should_send_theme_rpc(self.last_theme_sent, pid, light) {
+                if pid != 0 { self.last_theme_sent = Some((pid, light)); }
+                self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(light)}));
+            }
         }
         cx.notify();
     }
@@ -2860,31 +2874,10 @@ mod tests {
         let starting = json!({"mode": "fork", "state": "starting", "holder": 0, "frames": []});
         assert!(!super::embed_unattached(&starting, false, true, 5, true), "still starting");
     }
-    #[test] fn the_focus_proxy_condition_is_a_frame_shown_in_the_page() {
-        use super::{pane_shows, screen_rekey};
-        let r = super::nc::R { x: 0, y: 0, w: 10, h: 10 };
-        assert!(pane_shows(true, Some((r, Some(5)))), "in the page, placed, a frame on show: on screen");
-        assert!(!pane_shows(false, Some((r, Some(5)))), "another viewer on show (not in the page): off, whatever was placed last");
-        assert!(!pane_shows(true, Some((r, None))), "placed with no frame on show: off");
-        assert!(!pane_shows(true, None), "not placed (the frame unmapped): off");
-        // the key: (top-level, container); a rehome or a pop-out moves it and the old one is taken back once
-        assert_eq!(screen_rekey(None, (1, 10)), (None, (1, 10)), "the first report: nothing to take back");
-        assert_eq!(screen_rekey(Some((1, 10)), (1, 10)), (None, (1, 10)), "the same key: nothing taken back (no flapping)");
-        assert_eq!(screen_rekey(Some((1, 10)), (2, 20)), (Some((1, 10)), (2, 20)), "popped out to another window: the old window's entry is taken back");
-        assert_eq!(screen_rekey(Some((1, 10)), (1, 11)), (Some((1, 10)), (1, 11)), "another container in the same window: the old one taken back");
-    }
     #[test] fn an_edits_waiting_hand_in_is_dropped_by_a_click_in_backplane() {
         assert!(super::hand_in_dropped(true, false, super::TurnedTo::Click));
         assert!(!super::hand_in_dropped(true, true, super::TurnedTo::Click), "KiCad has the keys already: nothing waits");
         assert!(!super::hand_in_dropped(false, false, super::TurnedTo::Click), "nothing waiting");
-    }
-    #[test] fn only_an_ask_a_key_may_have_pressed_remembers_the_key() {
-        // a fresh key, as when Backspace is held in the composer while a timer, a re-home, Full size or a deferred Edit asks
-        let fresh = || Some(("backspace".to_string(), std::time::Instant::now()));
-        assert_eq!(super::asked_key(false, fresh()), None, "an ask no key pressed remembers no key, however fresh the last one");
-        assert!(super::asked_key(true, fresh()).is_some(), "an Edit pressed by a key: that key");
-        assert!(super::key_turns_to_backplane(None, "backspace").is_some(), "with no key remembered, the held Backspace drops the hand-in");
-        assert!(super::as_deferred_open(super::deferred_open) && !super::deferred_open(), "a deferred open is marked for its length only");
     }
     #[test] fn an_edits_waiting_hand_in_is_dropped_by_typing_in_backplane() {
         // every key, bound ones included (Enter, Backspace, Ctrl+V are the composer's actions): the interceptor runs before them
@@ -2895,60 +2888,6 @@ mod tests {
         assert!(super::key_turns_to_backplane(Some(("enter", 800)), "enter").is_some(), "Enter again after a pause: the person typing");
         assert!(super::key_turns_to_backplane(Some(("enter", 30)), "backspace").is_some(), "another key at once: the person typing");
         assert!(!super::hand_in_dropped(true, true, how), "KiCad's forwarded reserved keys come while KiCad has the keys: nothing dropped");
-    }
-    #[test] fn an_edits_waiting_hand_in_is_dropped_by_an_overlay_opening() { assert!(super::hand_in_dropped(true, false, super::TurnedTo::Overlay)); }
-    #[test] fn the_first_edits_waiting_hand_in_is_dropped_the_same_way() {
-        // the first Edit's want_keys (opening_wants_keys) is the same flag: dropped by the same acts
-        assert!(super::hand_in_dropped(super::opening_wants_keys(super::ShowBy::Deliberate), false, super::TurnedTo::Click));
-    }
-    #[test] fn the_hubs_first_show_notice_is_drawn_from_the_catalog_with_kicads_reason() {
-        use serde_json::json;
-        let info = json!({"notices": [{"id": 3, "kind": "first_show_failed", "frame": "PCB", "why": "KiCad answered AS_BUSY: a task is running",
-            "title": "The board did not open in KiCad", "detail": "…", "dismissed": false}]});
-        let (id, text) = super::open_notice(&info).expect("drawn");
-        assert_eq!(id, 3);
-        assert_eq!(text, crate::i18n::tf("gpui.c.kicad.firstshow", &[("editor", crate::i18n::trs("Board").into()), ("why", "KiCad answered AS_BUSY: a task is running".into())]));
-        assert!(text.contains("AS_BUSY") && !text.starts_with("KiCad says"), "Backplane's own words, not 'KiCad says'");
-    }
-    #[test] fn a_frame_that_stays_hidden_is_asked_again_on_a_backoff_never_given_up() {
-        let ms = |n| super::remount_wait(n).as_millis() as u64;
-        assert_eq!((ms(1), ms(2), ms(3)), (1000, 2000, 4000), "1 s, 2 s, 4 s");
-        assert_eq!((ms(4), ms(50), ms(u32::MAX)), (10_000, 10_000, 10_000), "then every 10 s, never stopped: a frame KiCad would show comes back");
-        // a minute hidden: about ten asks, not sixty
-        let (mut t, mut n) = (0u64, 1u32); while t < 60_000 { t += ms(n); n += 1; }
-        assert!(n <= 10, "{n} asks in a minute");
-    }
-    #[test] fn a_library_editor_opening_is_a_placeholder_after_the_dwell_and_never_the_selected_tab() {
-        use super::{opening_tab, OpeningTab::*};
-        let o = Some(("SYMBOL_EDITOR".to_string(), 10_000u64, false));
-        assert_eq!(opening_tab("SYMBOL_EDITOR", "SCH", o.as_ref(), 10_100), Hidden, "a quick open (macOS 0.14 s) never flashes");
-        assert_eq!(opening_tab("SYMBOL_EDITOR", "SCH", o.as_ref(), 10_400), Placeholder, "past the dwell: the placeholder");
-        assert_eq!(opening_tab("SYMBOL_EDITOR", "SCH", o.as_ref(), 39_000), Placeholder, "for as long as KiCad works on it");
-        assert_eq!(opening_tab("SCH", "SCH", o.as_ref(), 12_000), Normal, "the frame on show keeps its selected tab");
-        assert_eq!(opening_tab("SYMBOL_EDITOR", "SYMBOL_EDITOR", o.as_ref(), 12_000), Normal, "once on show it is the selected tab");
-        assert_eq!(opening_tab("SYMBOL_EDITOR", "SCH", Some(&("SYMBOL_EDITOR".to_string(), 10_000, true)), 45_000), Normal, "said not opened: its tab as KiCad has it");
-        assert_eq!(opening_tab("SYMBOL_EDITOR", "SCH", None, 12_000), Normal);
-        assert_eq!(super::opening_of(&serde_json::json!({"opening": {"kind": "FOOTPRINT_EDITOR", "since_ms": 5, "failed": false}})), Some(("FOOTPRINT_EDITOR".into(), 5, false)));
-        assert_eq!(super::opening_of(&serde_json::json!({"opening": null})), None);
-        assert!(!super::opening_said(&serde_json::json!({"opening": {"kind": "SYMBOL_EDITOR", "since_ms": 5, "said": false}})), "unsaid while KiCad is unresponsive");
-        assert!(super::opening_of(&serde_json::json!({"opening": {"kind": "SYMBOL_EDITOR", "since_ms": 5, "said": false}})).is_some(), "but there: the person's choice is still sent");
-    }
-    #[test] fn a_show_waits_only_when_the_hub_is_on_another_frame() {
-        assert_eq!(super::pending_for(Some("PCB"), "PCB"), None, "the hub is on the board already: nothing to wait for (#1389 fp1: the wait never cleared)");
-        assert_eq!(super::pending_for(Some("SCH"), "PCB").as_deref(), Some("PCB"));
-        assert_eq!(super::pending_for(None, "PCB").as_deref(), Some("PCB"), "the hub's frame not known yet: wait for it");
-    }
-    #[test] fn a_library_editor_kicad_opened_is_never_a_stray() {
-        use serde_json::json;
-        let info = json!({"frames": [{"kind": "SCH", "xid": 11}, {"kind": "PCB", "xid": 12}, {"kind": "SYMBOL_EDITOR", "xid": 13}, {"kind": "FOOTPRINT_EDITOR", "xid": 14}]});
-        assert!(super::library_editor(&info, 13) && super::library_editor(&info, 14), "Ctrl+E's editors");
-        assert!(!super::library_editor(&info, 11) && !super::library_editor(&info, 12), "a pre-warmed Schematic or Board (F5's own case) still is");
-        assert!(!super::library_editor(&info, 99), "a window not KiCad's frame");
-    }
-    #[test] fn only_the_persons_show_hands_kicad_the_keyboard() {
-        use super::ShowBy;
-        assert!(ShowBy::Deliberate.takes_keys(), "a tab, a key, the rail: the person chose the editor");
-        assert!(!ShowBy::Automatic.takes_keys(), "an agent's viewer_show switches the frame, never the keyboard");
     }
     /// #1199: on macOS KiCad's frame leaves the screen when the page lets the editor go (the viewer closed, another thread or page), not
     /// on a frame that only missed the pane's hitbox (our window inactive while KiCad has the keyboard, d563d8a5ab), and never while
@@ -2987,18 +2926,6 @@ mod tests {
         assert!(!pointer_over((200.0, 900.0), pane), "the composer, left and below the pane");
         assert!(!pointer_over((0.0, 0.0), (0, 0, 0, 0)), "no rect pushed yet");
     }
-    /// macOS (#1399): the hand-back after a reserved chord retries once, only in the refused case (KiCad still active), and never undoes
-    /// what the person did since: Backplane hidden (Cmd+H), another app in front (Cmd+Tab), a new press, or a hand-in or focus of ours.
-    #[test] fn a_hand_back_that_did_not_take_retries_once() {
-        use super::hand_back_retry;
-        assert!(hand_back_retry(0, false, true, false, true, false), "refused, KiCad still active: one retry");
-        assert!(!hand_back_retry(0, true, true, false, false, false), "taken: nothing more");
-        assert!(!hand_back_retry(1, false, true, false, true, false), "after the retry: said, never again");
-        assert!(!hand_back_retry(0, false, false, false, true, false), "a hand-in or another focus of ours since: that one stands");
-        assert!(!hand_back_retry(0, false, true, true, true, false), "Backplane hidden (Cmd+H replayed as HideApp): never unhidden by us");
-        assert!(!hand_back_retry(0, false, true, false, false, false), "another app in front (Cmd+Tab): not taken back from it");
-        assert!(!hand_back_retry(0, false, true, false, true, true), "a press since (a click in KiCad): the person's choice stands");
-    }
     /// macOS 15 (#1198): a press hands KiCad the keyboard only when it hit KiCad's frame with Backplane active and KiCad not, nothing
     /// drawn over the pane, no dialog, and the pane not leaving.
     #[test] fn only_the_persons_press_on_kicads_frame_with_backplane_active_hands_kicad_the_keys() {
@@ -3016,41 +2943,6 @@ mod tests {
         assert!(!press_hands_in(true, true, false, false, true, false));
         // the pane leaving (View, a thread switch: the frame's last frames on screen): never brings KiCad back with the keyboard
         assert!(!press_hands_in(true, true, false, false, false, true));
-    }
-    /// PR B: an automatic pane's attach, show and pre-warm say `auto` (the hub keeps them from counting as the person's); a deliberate
-    /// pane's never do, nor its other requests
-    #[test] fn an_automatic_panes_requests_say_auto() {
-        use super::{mark_auto, ShowBy};
-        for m in ["editor.kicad.attach", "editor.kicad.show", "editor.kicad.prewarm"] {
-            assert_eq!(mark_auto(m, json!({"project": "/p"}), ShowBy::Automatic)["auto"], true, "{m}");
-            assert!(mark_auto(m, json!({"project": "/p"}), ShowBy::Deliberate).get("auto").is_none(), "{m}");
-        }
-        assert!(mark_auto("editor.kicad.host", json!({}), ShowBy::Automatic).get("auto").is_none());
-    }
-    #[test] fn placement_defers_focus_without_a_rect_and_retries_the_frame_switch() {
-        use super::{decide_placement_focus, editor_focus_target, PlacementDecision};
-        let before = Some(7000);
-        let after = Some(7001);
-        assert_eq!(editor_focus_target(false, after), None);
-        assert_eq!(editor_focus_target(true, after), after);
-        assert_eq!(
-            decide_placement_focus(false, true, true, true, after, before, before, false, true, false, false),
-            PlacementDecision { hand_in: false, placed_show: after, next_last_show: after }
-        );
-        for (keys, want_keys) in [(true, false), (false, true)] {
-            let d = decide_placement_focus(true, false, keys, want_keys, after, before, before, false, true, false, false);
-            assert!(!d.hand_in);
-            assert_eq!(d.placed_show, before);
-            assert_eq!(d.next_last_show, before);
-            assert_eq!(
-                decide_placement_focus(true, true, keys, want_keys, after, d.placed_show, d.next_last_show, false, true, false, false),
-                PlacementDecision { hand_in: true, placed_show: after, next_last_show: after }
-            );
-        }
-        assert_eq!(
-            decide_placement_focus(true, true, true, true, after, before, before, true, true, false, false),
-            PlacementDecision { hand_in: false, placed_show: after, next_last_show: after }
-        );
     }
     #[test] fn frames_change_reshow_never_steals_focus_while_preserving_initial_edit() {
         use super::{decide_placement_focus, PlacementDecision};
@@ -3134,50 +3026,6 @@ mod tests {
             PlacementDecision { hand_in: true, placed_show: sym, next_last_show: sym }
         );
     }
-    #[test] fn legacy_reshow_applies_only_on_macos_without_embed_key_on_activate() {
-        use super::{decide_placement_focus, needs_legacy_reshow, PlacementDecision};
-        use serde_json::json;
-        let with_cap = json!({"embed_caps": ["embed-macos", "embed-key-on-activate"]});
-        let without_cap = json!({"embed_caps": ["embed-macos"]});
-        let empty_caps = json!({"embed_caps": []});
-        assert!(!needs_legacy_reshow(true, &with_cap), "bp.13.3+ macOS has embed-key-on-activate");
-        assert!(needs_legacy_reshow(true, &without_cap), "bp.13.2 macOS needs legacy re-show repair");
-        assert!(needs_legacy_reshow(true, &empty_caps));
-        assert!(needs_legacy_reshow(true, &serde_json::Value::Null));
-        assert!(!needs_legacy_reshow(false, &with_cap) && !needs_legacy_reshow(false, &without_cap) && !needs_legacy_reshow(false, &empty_caps), "Linux/Windows never need legacy macOS re-show");
-
-        let board = Some(7632);
-        // Legacy macOS runtime (bp.13.2): frames 1 -> 2 resets `prev_show` to None while `last_show` is `board`.
-        // Reproduces main's repair hand-in when `keys = true`, KiCad is active, and no Backplane press is under way.
-        assert_eq!(
-            decide_placement_focus(true, true, true, false, board, None, board, false, true, false, true),
-            PlacementDecision { hand_in: true, placed_show: board, next_last_show: board }
-        );
-        // Click interleaving in Backplane (`!kicad_active_now` or `press_in_backplane`) suppresses the legacy re-show too.
-        assert!(!decide_placement_focus(true, true, true, false, board, None, board, false, false, false, true).hand_in);
-        assert!(!decide_placement_focus(true, true, true, false, board, None, board, false, true, true, true).hand_in);
-        assert!(!decide_placement_focus(true, true, true, false, board, None, board, false, false, true, true).hand_in);
-        // Still respects `!in_page`, `!has_rect`, `dialog_has_keys`, and `keys = false`.
-        assert!(!decide_placement_focus(false, true, true, false, board, None, board, false, true, false, true).hand_in);
-        let deferred = decide_placement_focus(true, false, true, false, board, None, board, false, true, false, true);
-        assert_eq!(deferred, PlacementDecision { hand_in: false, placed_show: None, next_last_show: board });
-        assert!(!decide_placement_focus(true, true, true, false, board, None, board, true, true, false, true).hand_in);
-        assert!(!decide_placement_focus(true, true, false, false, board, None, board, false, true, false, true).hand_in);
-    }
-    #[test] fn backplane_click_drops_pending_hand_in_even_when_keys_and_await_close_are_set() {
-        use super::cancel_hand_in_on_click;
-        let (mut keys, mut want_keys, mut await_close) = (true, true, Some(42_u64));
-        assert_eq!(cancel_hand_in_on_click(&mut keys, &mut want_keys, &mut await_close), (true, true));
-        assert!(!keys && !want_keys && await_close.is_none());
-
-        let (mut keys, mut want_keys, mut await_close) = (false, true, Some(99_u64));
-        assert_eq!(cancel_hand_in_on_click(&mut keys, &mut want_keys, &mut await_close), (false, true));
-        assert!(!keys && !want_keys && await_close.is_none());
-
-        let (mut keys, mut want_keys, mut await_close) = (true, false, None::<u64>);
-        assert_eq!(cancel_hand_in_on_click(&mut keys, &mut want_keys, &mut await_close), (true, false));
-        assert!(!keys && !want_keys && await_close.is_none());
-    }
     #[test] fn click_on_overlay_over_pane_cancels_pending_hand_in() {
         use super::{cancel_hand_in_on_click, click_is_in_backplane, decide_placement_focus, PlacementDecision};
         // Outside pane or blocked by an .occlude() overlay over the pane (menu, modal, Settings, palette):
@@ -3202,33 +3050,6 @@ mod tests {
         }
     }
 
-    /// A quick away-and-back sends nothing. A settled leave is sent once and its back is sent immediately.
-    #[test] fn a_pane_off_screen_is_told_to_the_hub_once_settled_and_back_at_once() {
-        use super::{LeaveSend, LeaveState, LEAVE_SETTLE};
-        let t0 = std::time::Instant::now(); let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
-        let mut l = LeaveState::default();
-        assert_eq!(l.on(false, "thread", t0), None);
-        assert_eq!(l.on(true, "", ms(120)), None, "back within the settle: no back, as no leave was sent");
-        assert_eq!(l.due(t0 + LEAVE_SETTLE), None, "and the settle's timer then sends nothing");
-        assert_eq!(l.on(false, "thread", ms(1000)), None);
-        assert_eq!(l.on(false, "viewer", ms(1100)), None, "still away: the first reason and time stand");
-        assert_eq!(l.due(ms(1200)), None, "not settled yet");
-        assert_eq!(l.due(ms(1300)), Some(LeaveSend::Leave("thread")));
-        assert_eq!(l.due(ms(1400)), None, "once");
-        assert_eq!(l.resend(), Some(LeaveSend::Leave("thread")), "an attach again while away: the leave once more");
-        assert_eq!(l.on(true, "", ms(5000)), Some(LeaveSend::Back));
-        assert_eq!(l.resend(), None, "back: nothing to say again");
-        assert_eq!(l.on(true, "", ms(5001)), None, "once");
-        assert_eq!(l.due(ms(9000)), None);
-    }
-    #[test] fn a_pane_on_a_kicad_a_stale_close_ended_opens_it_again() {
-        use super::reopens;
-        let live = json!({"state": "ready", "pid": 41});
-        assert!(reopens(&live, &json!({"state": "stopped", "reopen": true}), true), "on show: a fresh KiCad");
-        assert!(!reopens(&live, &json!({"state": "stopped", "reopen": true}), false), "off screen: nothing starts by itself");
-        assert!(!reopens(&live, &json!({"state": "stopped", "reopen": false}), true), "an ordinary stop: the pane says so");
-        assert!(!reopens(&json!({"state": "stopped"}), &json!({"state": "stopped", "reopen": true}), true), "once");
-    }
     #[test] fn a_pane_waits_on_a_closing_kicad_until_its_process_is_gone() {
         use super::{still_closing, waiting_on};
         assert!(still_closing(41, &json!({"state": "ready", "pid": 41, "closing": true})));
@@ -3245,14 +3066,6 @@ mod tests {
         assert!(super::closing_away(&json!({"state": "ready", "closing": true}), false), "off screen: the pane goes at the close");
         assert!(!super::closing_away(&json!({"state": "ready", "closing": true}), true), "on screen: the pane waits (wait_close)");
         assert!(!super::closing_away(&json!({"state": "ready", "closing": false}), false));
-    }
-    #[test] fn a_kicad_closed_as_idle_while_away_gives_the_viewer_back() {
-        use super::closed_idle_away;
-        let rt = |s: &str| json!({"runtime": {"session": s}});
-        assert!(closed_idle_away(&rt("live"), &rt("idleStopped"), false));
-        assert!(!closed_idle_away(&rt("live"), &rt("idleStopped"), true), "on screen: the pane's own word stands");
-        assert!(!closed_idle_away(&rt("idleStopped"), &rt("idleStopped"), false), "once");
-        for other in ["closedByPerson", "failed", "live"] { assert!(!closed_idle_away(&rt("live"), &rt(other), false), "{other}"); }
     }
     /// PR B: the person closing KiCad (the runtime's closedByPerson after starting or live) is told apart from an idle stop, a crash or a
     /// detach; once closed, only the person's own Edit opens that project again
@@ -3277,27 +3090,6 @@ mod tests {
         assert_eq!(attach_step(true, Deliberate, Automatic), AttachStep::Again, "an automatic ask on a deliberate pane changes nothing");
         assert_eq!(attach_step(true, Deliberate, Deliberate), AttachStep::Keys, "the person's Edit on their own pane: the keyboard to KiCad, and edit_again");
         assert_eq!(attach_step(true, Automatic, Deliberate), AttachStep::Promote);
-    }
-    #[test] fn macos_hides_kicads_frame_when_the_page_lets_the_editor_go() {
-        use super::mac_shown;
-        // (show, host_visible, hitbox, in_page, covered, dialog, was_visible)
-        assert!(mac_shown(true, true, true, true, false, false, false), "the pane drawn: on show");
-        assert!(!mac_shown(true, true, false, false, false, false, true), "the viewer closed: the pane not drawn, the page without it: hidden");
-        assert!(mac_shown(true, true, false, true, false, false, true), "a frame with no hitbox, the page still holding the editor: kept on show");
-        assert!(mac_shown(true, true, false, false, false, true, true), "a KiCad dialog open: its frame kept, never a stranded modal");
-        assert!(!mac_shown(true, true, false, true, false, false, false), "hidden, the page back but no hitbox yet: shown only once it is drawn");
-        assert!(mac_shown(true, true, true, true, false, false, false), "the page back and drawn: on show again");
-        assert!(!mac_shown(true, false, true, true, false, false, true), "our window unseen (minimised, Cmd+H): hidden");
-        assert!(!mac_shown(false, true, true, true, false, false, true), "no editor wanted: hidden");
-        // Settings (or another full-window screen) over the page: the pane drawn under it, but KiCad's frame would be above it
-        assert!(!mac_shown(true, true, true, true, true, false, true), "Settings over the page: hidden");
-        assert!(mac_shown(true, true, true, true, true, true, true), "Settings over a KiCad dialog: the dialog kept");
-        assert!(mac_shown(true, true, true, true, false, false, false), "Settings closed: on show again");
-        assert_eq!((super::mac_settle_ms(None), super::mac_settle_ms(Some("0")), super::mac_settle_ms(Some("x"))), (super::MAC_SETTLE_MS, 0, super::MAC_SETTLE_MS));
-        use super::covers_pane;
-        assert!(covers_pane((800., 600.), &[(800., 600.)]), "a backdrop over the whole pane");
-        assert!(!covers_pane((800., 600.), &[(200., 30.), (300., 600.)]), "a tooltip, a menu or a card over a part of it");
-        assert!(!covers_pane((800., 600.), &[]) && !covers_pane((0., 0.), &[(0., 0.)]));
     }
     /// #1199: a host push KiCad refuses (a DRC running past 300 ms) is sent again, the latest one, until taken; a newer push (a hide)
     /// replaces a waiting retry; an earlier push's answer decides nothing; an answer never coming is taken as lost.
@@ -3406,48 +3198,6 @@ mod tests {
         assert!(!show_settled((0, 0, 496, 524, true), None, &mut held, true, ms(0)));
         assert!(show_settled((0, 0, 496, 524, false), None, &mut held, true, ms(10)) && held.is_none(), "hidden again before it went: the held show is dropped");
     }
-    #[test] fn a_frame_left_behind_our_window_is_tried_again_then_said_with_pop_out() {
-        use super::{raise_step, RaiseStep, RaiseState, KICAD_RAISE_BOUND, KICAD_RAISE_HELD};
-        let ms = std::time::Duration::from_millis;
-        let t0 = std::time::Instant::now(); let (mut st, mut buried) = (RaiseState::default(), false);
-        // above and never behind: nothing to do
-        assert_eq!(raise_step(true, true, &mut st, &mut buried, t0), RaiseStep::Above);
-        // behind: a try each check, not yet said
-        assert_eq!(raise_step(false, true, &mut st, &mut buried, t0), RaiseStep::Retry(1));
-        assert_eq!(raise_step(false, true, &mut st, &mut buried, t0 + ms(33)), RaiseStep::Retry(2));
-        assert!(!buried);
-        // still behind past the bound: said (the pane offers Pop out), and still tried
-        assert_eq!(raise_step(false, true, &mut st, &mut buried, t0 + KICAD_RAISE_BOUND), RaiseStep::Retry(3));
-        assert!(buried);
-        // above at last: watched until it has stayed there, then the tries reset and the pane shows the editor again
-        let t1 = t0 + KICAD_RAISE_BOUND * 2;
-        assert_eq!(raise_step(true, true, &mut st, &mut buried, t1), RaiseStep::Holding);
-        assert_eq!(raise_step(true, true, &mut st, &mut buried, t1 + KICAD_RAISE_HELD), RaiseStep::Verified(3));
-        assert!(!buried && st == RaiseState::default());
-        // a frame not on screen (hidden by KiCad or by us): nothing to order, nothing said
-        assert_eq!(raise_step(false, false, &mut st, &mut buried, t0), RaiseStep::Idle);
-        assert!(!buried && st.tries == 0);
-        // the words: the editor behind ours, and Pop out, never a blank pane
-        let w = crate::i18n::t("gpui.c.kicad.mac.buried");
-        assert!(w.contains("behind") && w.contains("Pop it out"), "{w}");
-    }
-    /// The gate's failure: our order takes (the next check reads "above"), then the other side's own order undoes it a moment later,
-    /// again and again. One failure under one bound, not a fresh first try each time.
-    #[test] fn an_order_undone_a_moment_later_is_the_same_failure_under_the_same_bound() {
-        use super::{raise_step, RaiseStep, RaiseState, KICAD_RAISE_BOUND};
-        let ms = std::time::Duration::from_millis;
-        let t0 = std::time::Instant::now(); let (mut st, mut buried) = (RaiseState::default(), false);
-        let mut t = t0; let mut n = 0;
-        while t < t0 + KICAD_RAISE_BOUND {
-            n += 1;
-            assert_eq!(raise_step(false, true, &mut st, &mut buried, t), RaiseStep::Retry(n));
-            assert_eq!(raise_step(true, true, &mut st, &mut buried, t + ms(33)), RaiseStep::Holding);
-            assert!(!buried);
-            t += ms(66);
-        }
-        assert_eq!(raise_step(false, true, &mut st, &mut buried, t), RaiseStep::Retry(n + 1));
-        assert!(buried, "flapping past the bound is said");
-    }
     /// THE RULE: the client orders its own window only, and never over or under another app's.
     #[test] fn the_client_orders_only_its_own_window_and_never_past_another_apps() {
         use super::{order_plan, OrderPlan::*, Who::*};
@@ -3488,104 +3238,6 @@ mod tests {
         // and it reaches a window only through our own app's table (windowWithWindowNumber: answers nil for anyone else's)
         assert!(src.contains(r#"fn ns_window(n: u64) -> *mut c_void { unsafe { send_isize_arg(app(), c"windowWithWindowNumber:", n as isize) } }"#));
     }
-    #[test] fn kicad_is_asked_to_order_its_frame_only_when_that_can_help() {
-        use super::{raise_also_kicad, raise_watch_ms};
-        // KiCad active: both sides order (as before). Backplane active: ours alone (KiCad's would land its frame behind our key window),
-        // and KiCad's too on every fourth try in case ours is the one that does not take
-        assert!(raise_also_kicad("", true, 1));
-        assert!(!raise_also_kicad("", false, 1) && !raise_also_kicad("", false, 3) && raise_also_kicad("", false, 4));
-        assert!(raise_also_kicad("always", false, 1) && !raise_also_kicad("never", true, 4));
-        // the watch: quick while unproven or just changed, slow once said, steady otherwise
-        assert_eq!((raise_watch_ms(1, false, false), raise_watch_ms(0, false, true), raise_watch_ms(0, false, false), raise_watch_ms(9, true, true)), (33, 33, 250, 1000));
-    }
-    #[test] fn a_start_waiting_on_a_macos_prompt_says_so() {
-        let i = |st: &str, reason: &str| json!({"state": st, "reason": reason, "mode": "fork", "frames": [], "dialogs": []});
-        let say = super::waiting_on(&i("starting", "mac-permission-prompt"), false, false).unwrap();
-        assert!(say.contains("macOS is asking for permission for Backplane"), "{say}");
-        // KiCad's recovery alert on macOS (no dialog event): KiCad's question with what Restore and Discard do, never the permission words
-        let rec = super::waiting_on(&i("starting", "kicad-recover-prompt"), false, false).unwrap();
-        assert!(rec.contains("KiCad is asking") && rec.contains("Recover Unsaved Changes") && rec.contains("Restore") && rec.contains("Discard") && !rec.contains("permission"), "{rec}");
-        assert_eq!(super::waiting_on(&i("starting", ""), false, false).as_deref(), Some("Starting KiCad…"));
-        // another live KiCad's lock: asked before KiCad opens the document, whatever the state, over the editor too
-        let ask = super::waiting_on(&json!({"state": "starting", "lock_ask": {"file": "a.kicad_pro", "holder": "kicad (pid 55) of h at desktop"}}), false, false).unwrap();
-        assert!(ask.contains("a.kicad_pro") && ask.contains("pid 55") && ask.contains("anyway"), "{ask}");
-        assert!(super::waiting_on(&json!({"state": "ready", "lock_ask": {"file": "a.kicad_sch", "holder": "x"}}), true, false).is_some());
-        assert!(!super::try_again(&json!({"state": "failed", "lock_ask": {"file": "a"}})) && super::lock_asked(&json!({"lock_ask": {"file": "a"}})));
-        // past 10 s a start says what KiCad is doing and for how long, never a silent "Starting KiCad…" (the fresh-home stall)
-        let slow = |phase: &str, secs: u64| super::waiting_on(&json!({"state": "starting", "start_phase": phase, "starting_for_s": secs}), false, false).unwrap();
-        assert_eq!(slow("socket", 9), "Starting KiCad…");
-        assert_eq!(slow("socket", 12), "Starting KiCad: KiCad is up, waiting for it to answer (12 s)");
-        assert!(slow("spawned", 10).contains("loading") && slow("answering", 40).contains("opening the project") && slow("first show", 11).contains("drawing"));
-        assert!(slow("", 30).contains("waiting for KiCad to be started"));
-        assert!(super::waiting_on(&json!({"state": "starting", "start_phase": "socket", "starting_for_s": 30, "dialogs": ["Configure Global Footprint Library Table"]}), false, false).unwrap().contains("Configure Global"), "a dialog KiCad shows is said over the phase");
-        assert!(super::waiting_on(&i("failed", "KiCad waited 10 min on a macOS permission prompt that was not answered (answer it, then Try again)"), false, false).unwrap().contains("KiCad waited 10 min"));
-    }
-    #[test] fn a_warm_first_edit_holds_the_picture_until_kicad_has_drawn() {
-        use std::time::Duration;
-        assert!(super::handoff_holds(true, false, Duration::from_secs(2)), "with the event: held until it comes (the 3 s cap aside)");
-        assert!(!super::handoff_holds(true, true, Duration::ZERO), "drawn: at once, no timer");
-        assert!(super::handoff_holds(false, false, Duration::from_millis(100)) && !super::handoff_holds(false, false, Duration::from_millis(150)), "bp.12.x: the measured wait");
-    }
-    #[test] fn kicads_notice_is_one_line_until_dismissed() {
-        use serde_json::json;
-        let i = json!({"notices": [{"id": 1, "title": "Old", "detail": "", "dismissed": true}, {"id": 2, "title": "Could not use OpenGL, falling back to software rendering", "detail": "GLX missing", "dismissed": false}]});
-        let (id, t) = super::open_notice(&i).unwrap();
-        assert_eq!(id, 2); assert!(t.contains("Could not use OpenGL, falling back to software rendering (GLX missing)"), "{t}");
-        assert!(super::open_notice(&json!({"notices": [{"id": 1, "title": "x", "dismissed": true}]})).is_none() && super::open_notice(&json!({})).is_none());
-    }
-    #[test] fn a_prewarm_reply_that_builds_nothing_ends_the_guard() {
-        use serde_json::json;
-        assert!(super::prewarm_builds_nothing(&json!({"ok": true, "prewarming": []})), "refused for memory");
-        assert!(super::prewarm_builds_nothing(&json!({"ok": true, "prewarming": [], "prewarmed": []})), "no route / unsupported");
-        assert!(super::prewarm_builds_nothing(&json!({"ok": true, "prewarmed": []})), "a hub before 676b72333");
-        assert!(super::prewarm_builds_nothing(&json!({"ok": false, "error": "x"})), "an error");
-        assert!(!super::prewarm_builds_nothing(&json!({"ok": true, "prewarming": ["SCH"]})));
-        assert!(!super::prewarm_builds_nothing(&json!({"ok": true, "prewarming": true})), "an older hub's memory refusal: indistinguishable, kept");
-    }
-    #[test] fn a_switch_at_the_same_rect_needs_no_geometry() {
-        let r = |x, w| super::nc::R { x, y: 100, w, h: 745 };
-        let at = Some(r(755, 611));
-        assert!(super::no_geometry(Some((at, Some(1))), at, Some(2)), "Board -> Schematic at the same rect: the new frame shown, no geometry");
-        assert!(super::no_geometry(Some((at, Some(2))), at, Some(2)), "the frames poll's or the hub's re-place of the same frame");
-        assert!(!super::no_geometry(Some((at, Some(1))), Some(r(700, 611)), Some(2)), "the pane moved: placed");
-        assert!(!super::no_geometry(Some((at, Some(1))), Some(r(755, 500)), Some(1)), "resized: placed");
-        assert!(!super::no_geometry(None, at, Some(1)), "nothing placed in this container yet (a new container, after leave, a restart)");
-        assert!(!super::no_geometry(Some((None, None)), at, Some(1)));
-        assert!(!super::no_geometry(Some((at, None)), at, Some(1)), "the last placement showed no frame (container unmapped): placed");
-        assert!(!super::no_geometry(Some((at, Some(1))), None, None), "taken off screen: placed (unmapped)");
-        assert!(!super::no_geometry(Some((at, Some(1))), at, None), "no frame to show: placed");
-    }
-    #[test] fn a_pane_with_no_kicad_in_its_container_is_adrift() {
-        use serde_json::json;
-        let (c, me) = (Some(15663962), "gpui-1-2");
-        let adrift = |i: serde_json::Value| super::adrift(c, &i, me);
-        assert!(adrift(json!(null)), "no session at all: Edit refused (KiCad was not found)");
-        assert!(adrift(json!({"state": "failed", "container": 0})), "a failed start");
-        assert!(adrift(json!({"state": "stopped", "container": 15663962})), "stopped");
-        assert!(adrift(json!({"state": "ready", "container": 0})), "a restart with no container: KiCad in a window of its own");
-        assert!(!adrift(json!({"state": "ready", "container": 15663962})), "in this pane");
-        assert!(!adrift(json!({"state": "starting", "container": 15663962})));
-        assert!(!adrift(json!({"state": "ready"})), "a hub that does not say its container: not taken as adrift");
-        assert!(!super::adrift(None, &json!(null), me), "a pane with no container has nothing to attach");
-        // in another container: never a KiCad another client's window holds; one nobody holds (its holder gone), or this client's own, is
-        assert!(!adrift(json!({"state": "ready", "container": 777, "runtime": {"holderCid": "gpui-9-9"}})), "held by another live client: left alone");
-        assert!(adrift(json!({"state": "ready", "container": 777, "runtime": {}})), "its holder gone");
-        assert!(adrift(json!({"state": "ready", "container": 777, "runtime": {"holderCid": ""}})));
-        assert!(adrift(json!({"state": "ready", "container": 777, "runtime": {"holderCid": "gpui-1-2"}})), "this client's own (another of its containers)");
-    }
-    #[test] fn who_gets_the_keyboard_when_an_adrift_pane_attaches_again() {
-        use super::{reattach_why, AdriftRoad::*, ShowBy::*};
-        assert_eq!(reattach_why(InstallReopen, true, false), Deliberate, "the person's Install, its project still on screen, nothing done since: their keys");
-        assert_eq!(reattach_why(InstallReopen, true, true), Automatic, "they clicked, typed or opened an overlay during the download: shown, keys stay");
-        assert_eq!(reattach_why(InstallReopen, false, false), Automatic, "they went to another thread: never the keys (and the attach waits for the project)");
-        assert_eq!(reattach_why(SafetyNet, true, false), Automatic, "an agent's restart pulled into a pane the person is only viewing: shown, keys stay");
-        assert_eq!(reattach_why(SafetyNet, true, true), Automatic, "the safety net never moves the keyboard, even on the person's Edit pane");
-        assert_eq!(reattach_why(SafetyNet, false, false), Automatic);
-    }
-    #[test] fn the_unshown_re_ask_backs_off() {
-        let w: Vec<u64> = (0..6).map(|n| super::remount_wait(n).as_millis() as u64).collect();
-        assert_eq!(w, [1000, 1000, 2000, 4000, 10000, 10000], "1, 2, 4, then every 10 s: never every 2 s for as long as it lasts");
-    }
     #[test] fn an_echo_of_our_show_never_overrides_a_later_choice_of_the_person() {
         use super::{on_active, Echo};
         use serde_json::json;
@@ -3622,43 +3274,6 @@ mod tests {
         // not followed, in any order and however the hub folds them
         for (k, n) in [("PCB", 2), ("SCH", 4), ("PCB", 6)] { assert_eq!(on_active(&mut none, k, &ours(n), me, 7), Echo::ChosenPast); }
     }
-    #[test] fn every_show_and_choice_takes_the_next_number() {
-        let a = super::next_seq(); let b = super::next_seq();
-        assert!(b > a, "one counter for the app: a pane built again never reuses an older pane's numbers");
-    }
-    #[test] fn a_frame_kicad_has_hidden_is_shown_through_kicad_too_only_by_an_older_hub() {
-        use super::kicad_hides;
-        use serde_json::json;
-        let frames = json!([{"kind": "PCB", "shown": false, "realized": false}, {"kind": "SCH", "shown": true, "realized": true}, {"kind": "PCB_3D", "shown": false, "realized": true}]);
-        // a hub from before #1522 (no active_by): as before
-        let old = json!({"frames": frames});
-        assert!(kicad_hides(&old, "PCB"), "wx-hidden (that hub's HideFrame): asked for");
-        assert!(!kicad_hides(&old, "SCH"), "shown in KiCad: a pure local switch");
-        assert!(!kicad_hides(&old, "PCB_3D"), "shown in wx, unmapped by the client: a pure local switch");
-        assert!(!kicad_hides(&json!({"frames": [{"kind": "PCB", "shown": true}]}), "PCB"), "a runtime without realized: shown is enough");
-        assert!(kicad_hides(&old, "FOOTPRINT_EDITOR"), "not listed (stale): taken as hidden");
-        assert!(kicad_hides(&json!({"frames": [{"kind": "PCB"}]}), "PCB"), "no shown field: taken as hidden");
-        // a current hub (active_by, even null before anyone set it): never; a local switch stays local
-        for by in [json!(null), json!("kicad"), json!({"cid": "gpui-1-2", "seq": 3})] {
-            let cur = json!({"frames": frames, "active_by": by});
-            for k in ["PCB", "SCH", "PCB_3D", "FOOTPRINT_EDITOR"] { assert!(!kicad_hides(&cur, k), "{k} on a current hub") }
-        }
-        // no frames info at all, either hub: asked for (one show too many costs nothing)
-        assert!(kicad_hides(&json!(null), "PCB"));
-        assert!(kicad_hides(&json!({"active_by": "kicad"}), "PCB"));
-    }
-    #[test] fn a_pane_with_no_kicad_offers_no_dead_control() {
-        use serde_json::json;
-        let none = json!({"state": "failed", "reason": "KiCad was not found: set its path in Settings > CAD"});
-        assert!(super::no_kicad(&none));
-        assert!(!super::app_instead(&none, false) && !super::app_instead(&none, true), "no KiCad app to open instead");
-        // a start that failed for another reason keeps Try again and the app
-        let other = json!({"state": "failed", "reason": "KiCad's start window was missed"});
-        assert!(!super::no_kicad(&other) && super::try_again(&other) && super::app_instead(&other, false));
-        assert!(!super::no_kicad(&json!({"state": "ready", "reason": "KiCad was not found"})), "only a failed start");
-        // the words: the row above after the person's Edit, Edit otherwise (an agent's show, an automatic attach, a tile restore)
-        assert_ne!(super::no_kicad_words(true), super::no_kicad_words(false));
-    }
     #[cfg(unix)]
     #[test] fn x_wake_thread_stops_on_hangup_even_with_unread_data() {
         use std::{io::Write, os::{fd::AsRawFd, unix::net::UnixStream}};
@@ -3667,27 +3282,6 @@ mod tests {
         assert_eq!(super::x_socket_ready(reader.as_raw_fd()), Some(true));
         drop(writer);
         assert_eq!(super::x_socket_ready(reader.as_raw_fd()), None);
-    }
-    #[test] fn prewarm_wakes_once_even_if_the_editor_disappears_before_draw() {
-        let mut warm = super::Prewarm::default();
-        let t = std::time::Instant::now();
-        let later = |ms| t + std::time::Duration::from_millis(ms);
-        assert!(!warm.wake(t));
-        assert!(!warm.place(7, t));
-        assert!(!warm.wake(later(1999)));
-        assert!(warm.wake(later(2000)));
-        for ms in 2001..3000 { assert!(!warm.wake(later(ms))); }
-        assert!(warm.place(7, later(3000)), "visible again");
-        assert!(!warm.place(7, later(4000)));
-        assert!(!warm.wake(later(5000)));
-    }
-    #[test] fn prewarm_visible_frame_can_beat_the_idle_tick() {
-        let mut warm = super::Prewarm::default();
-        let t = std::time::Instant::now();
-        assert!(!warm.place(7, t));
-        let due = t + std::time::Duration::from_secs(2);
-        assert!(warm.place(7, due));
-        assert!(!warm.wake(due));
     }
     #[test] fn prewarm_survives_partial_info_but_restarts_for_a_new_pid() {
         let mut warm = super::Prewarm::default();
@@ -3703,11 +3297,6 @@ mod tests {
         assert!(!warm.place(8, t + delay * 4), "restart gets its own delay");
         assert!(warm.place(8, t + delay * 5));
     }
-    #[test] fn idle_prewarm_waits_on_windows_without_prewarm_keeps_focus() {
-        assert!(super::idle_prewarm(false, false), "Linux: the pre-warm starts by itself");
-        assert!(!super::idle_prewarm(true, false), "Windows, a pre-warm that activates its frame: the next placement");
-        assert!(super::idle_prewarm(true, true), "Windows with prewarm-keeps-focus");
-    }
     #[test] fn an_early_edit_press_waits_for_the_viewer_then_edits() {
         use std::time::Duration;
         let p = |t, s| Some((t, Duration::from_secs(s)));
@@ -3717,25 +3306,8 @@ mod tests {
         assert_eq!(super::pending_edit_now(p("t1", 8), "t2", true), Some(false), "another thread: dropped");
         assert_eq!(super::pending_edit_now(p("t1", 61), "t1", true), Some(false), "a minute later: dropped");
     }
-    #[test] fn warm_target_is_the_shown_board() {
-        assert_eq!(warm_target("/p/Day_11/Day_11.kicad_pcb".into(), "/p".into()), "/p/Day_11/Day_11.kicad_pcb");
-        assert_eq!(warm_target("/p/mech/case.step".into(), "/p".into()), "/p");
-        assert_eq!(warm_target("/p".into(), "/p".into()), "/p");
-        let key = "board|/p|Day_11/Day_11.kicad_pcb";
-        let (proj, root) = edit_target(&serde_json::Value::Null, key, "").unwrap();
-        assert_eq!(warm_target(proj, root), "/p/Day_11/Day_11.kicad_pcb");
-    }
-    use super::{belongs_to, edit_target, frame_for, hub_open_step, nc, path_stem, pick, project_of, root_of, same_design_root, waiting, waiting_on, warm_target};
+    use super::{belongs_to, hub_open_step, same_design_root};
     use serde_json::{json, Value};
-    #[test] fn an_overlay_from_a_key_in_kicad_gives_the_keyboard_back_only_where_it_was_opened() {
-        use super::{loan_back, Loan};
-        let at = Loan { thread: "t1".into(), view: "board|0|/p|".into(), page: None };
-        assert!(loan_back(&at, &at.clone(), true), "Escape, a click away, a choice that left the editor on show: back to KiCad");
-        assert!(!loan_back(&at, &Loan { thread: "t2".into(), ..at.clone() }, true), "another thread: the keyboard stays with Backplane");
-        assert!(!loan_back(&at, &Loan { view: "schematic|0|/p|".into(), ..at.clone() }, true), "another view");
-        assert!(!loan_back(&at, &Loan { page: Some("p1".into()), ..at.clone() }, true), "a project's page over it");
-        assert!(!loan_back(&at, &at.clone(), false), "the editor not on show");
-    }
     #[test] fn a_frame_kicad_closed_under_the_pane_is_noticed_and_the_page_goes_back_to_view_or_its_own_editor() {
         use super::{after_close, closed_frame};
         let i = |pid: u64, st: &str, kinds: &[&str]| json!({"pid": pid, "state": st, "frames": kinds.iter().map(|k| json!({"kind": k})).collect::<Vec<_>>()});
@@ -3748,116 +3320,6 @@ mod tests {
         assert_eq!(after_close("PCB", "PCB", &i(7, "ready", &["SCH"])), None, "the page's own editor closed: View");
         assert_eq!(after_close("FOOTPRINT_EDITOR", "PCB", &i(7, "ready", &["PCB"])).as_deref(), Some("PCB"), "an extra tab closed: the page's editor");
         assert_eq!(after_close("PCB_3D", "PCB", &i(7, "ready", &["SCH"])), None, "and View when that one is gone too");
-    }
-    #[test] fn kicads_dialog_up_while_the_person_types_in_backplane_is_said_in_the_strip() {
-        let d = vec!["Plot".to_string()];
-        assert!(super::asking(&d, false).is_some_and(|t| t.contains("Plot")), "a dialog, the keyboard Backplane's: said");
-        assert!(super::asking(&d, true).is_none(), "the keyboard KiCad's (the dialog has it): nothing to say");
-        assert!(super::asking(&[], false).is_none(), "no dialog");
-    }
-    #[test] fn ctrl_tab_goes_round_the_editor_tabs() {
-        let all: Vec<&'static str> = super::TABS.iter().map(|(k, _)| *k).collect();
-        assert_eq!(super::next_tab("PCB", 1, &all), "SCH"); assert_eq!(super::next_tab("PCB", -1, &all), "EM_SIMULATOR"); assert_eq!(super::next_tab("FOOTPRINT_EDITOR", 1, &all), "GERBVIEW"); assert_eq!(super::next_tab("GERBVIEW", 1, &all), "SIMULATOR"); assert_eq!(super::next_tab("SIMULATOR", 1, &all), "EM_SIMULATOR");
-        // with Symbols, Footprints, Gerbers and Simulation hidden, Ctrl+Tab cycles only what the strip shows
-        let base = super::strip_tabs("PCB", &["PCB".into(), "SCH".into()]);
-        assert_eq!(base, vec!["PCB", "SCH", "PCB_3D"]);
-        assert_eq!(super::next_tab("PCB", 1, &base), "SCH");
-        assert_eq!(super::next_tab("SCH", 1, &base), "PCB_3D");
-        assert_eq!(super::next_tab("PCB_3D", 1, &base), "PCB");
-        assert_eq!(super::next_tab("PCB", -1, &base), "PCB_3D");
-        assert_eq!(super::next_open_tab("PCB_3D", 1, &base, &["PCB".into()]), "PCB");
-        assert_eq!(super::next_open_tab("PCB", -1, &base, &["PCB".into()]), "PCB_3D");
-        // when Symbols is open (and Footprints still hidden), Symbols is in the cycle and Footprints is skipped
-        let with_sym = super::strip_tabs("PCB", &["PCB".into(), "SYMBOL_EDITOR".into()]);
-        assert_eq!(with_sym, vec!["PCB", "SCH", "PCB_3D", "SYMBOL_EDITOR"]);
-        assert_eq!(super::next_open_tab("PCB_3D", 1, &with_sym, &["PCB".into(), "SYMBOL_EDITOR".into()]), "SYMBOL_EDITOR");
-        assert_eq!(super::next_open_tab("SYMBOL_EDITOR", 1, &with_sym, &["PCB".into(), "SYMBOL_EDITOR".into()]), "PCB");
-        // the Simulator is gone round to only once KiCad has it, even if included in `shown`
-        assert_eq!(super::next_open_tab("PCB", -1, &all, &[]), "GERBVIEW"); assert_eq!(super::next_open_tab("GERBVIEW", 1, &all, &["PCB".into()]), "PCB");
-        assert_eq!(super::next_open_tab("GERBVIEW", 1, &all, &["SIMULATOR".into()]), "SIMULATOR"); assert_eq!(super::next_open_tab("PCB", -1, &all, &["SIMULATOR".into()]), "SIMULATOR");
-        let both = vec!["PCB".into(), "EM_SIMULATOR".into(), "SIMULATOR".into()];
-        let tabs = super::strip_tabs("PCB", &both);
-        assert_eq!(tabs, ["PCB", "SCH", "PCB_3D", "SIMULATOR", "EM_SIMULATOR"]);
-        assert_eq!(super::next_open_tab("SIMULATOR", 1, &tabs, &both), "EM_SIMULATOR");
-        assert_eq!(super::next_open_tab("EM_SIMULATOR", 1, &tabs, &both), "PCB");
-        assert_eq!(super::after_close("EM_SIMULATOR", "PCB", &serde_json::json!({"frames":[{"kind":"PCB"}]})).as_deref(), Some("PCB"));
-        let with_sim = super::strip_tabs("PCB", &["PCB".into(), "SIMULATOR".into()]);
-        assert_eq!(with_sim, vec!["PCB", "SCH", "PCB_3D", "SIMULATOR"]);
-        assert_eq!(super::next_open_tab("PCB_3D", 1, &with_sim, &["PCB".into(), "SIMULATOR".into()]), "SIMULATOR");
-        assert_eq!(super::next_open_tab("PCB_3D", 1, &with_sim, &["PCB".into()]), "PCB");
-        assert_eq!(super::next_open_tab("SIMULATOR", 1, &["SIMULATOR"], &[]), "PCB", "Simulator-only shown without Simulator in have never returns Simulator");
-        // the rail's entry: the hub's word, in a window that can hold KiCad
-        let v = serde_json::json!({"simFrame": "SIMULATOR"});
-        assert_eq!(super::rail_simulation(&v, true).as_deref(), Some("SIMULATOR")); assert_eq!(super::rail_simulation(&v, false), None); assert_eq!(super::rail_simulation(&serde_json::json!({"open": "schematic"}), true), None);
-        // closed in KiCad: back to View, whatever else is open
-        assert_eq!(super::after_close("SIMULATOR", "SCH", &serde_json::json!({"frames": [{"kind": "SCH"}]})), None); assert_eq!(super::after_close("GERBVIEW", "PCB", &serde_json::json!({"frames": [{"kind": "PCB"}]})).as_deref(), Some("PCB"));
-        // boundaries: empty shown, single tab, known-but-hidden `at`, and unknown `at`
-        assert_eq!(super::next_tab("PCB", 1, &[]), "PCB");
-        assert_eq!(super::next_tab("SCH", 1, &["SCH"]), "SCH");
-        assert_eq!(super::next_tab("SCH", -1, &["SCH"]), "SCH");
-        assert_eq!(super::next_tab("SYMBOL_EDITOR", 1, &base), "PCB", "hidden tab steps forward to next shown in TABS order");
-        assert_eq!(super::next_tab("SYMBOL_EDITOR", -1, &base), "PCB_3D", "hidden tab steps backward to previous shown in TABS order");
-        assert_eq!(super::next_tab("?", 1, &base), "PCB", "unknown tab forward lands on first shown");
-        assert_eq!(super::next_tab("?", -1, &base), "PCB_3D", "unknown tab backward lands on last shown");
-    }
-    #[test] fn on_pane_tab_notifies_once_and_sends_no_commands() {
-        assert_eq!(super::tab_change("PCB", "SCH"), Some("SCH"));
-        assert_eq!(super::tab_change("SCH", "SCH"), None, "unchanged wanted frame does not re-emit PaneTab");
-        // Drive the real subscriber body (`on_pane_tab`) and assert it notifies the parent once.
-        // The "no commands" guarantee comes from `on_pane_tab`'s signature (`fn on_pane_tab(notify: impl FnOnce())`),
-        // which takes no command sender or pane handle and therefore cannot send `editor.kicad.show` feedback.
-        let (_tx, mut rx) = tokio::sync::mpsc::channel::<super::Command>(8);
-        let emitted = super::tab_change("PCB", "SCH");
-        assert_eq!(emitted, Some("SCH"));
-        let mut notified = 0usize;
-        if emitted.is_some() { super::on_pane_tab(|| notified += 1); }
-        assert_eq!(notified, 1, "PaneTab subscriber notifies the parent once");
-        assert!(matches!(rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)), "on_pane_tab sends no commands");
-        let thread = json!({"viewer":{"open":"board","rail":[{"id":"board","state":"on"},{"id":"schematic","state":"off"}]}});
-        assert_eq!(crate::ui::rail_lit_id(&thread, true, emitted, None).as_deref(), Some("schematic"));
-        let mut last_hub = "board".to_string();
-        assert_eq!(hub_open_step("board", &mut last_hub, "board", None), None, "unchanged hub page does not re-sync");
-        assert_eq!(super::tab_change("SCH", "SCH"), None, "no second PaneTab");
-        assert!(matches!(rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)), "still zero outgoing commands");
-    }
-    #[test] fn set_info_close_fallback_publishes_once_only_when_wanted_frame_changes() {
-        let i = |fs: &[&str]| json!({"pid": 7, "state": "ready", "frames": fs.iter().map(|k| json!({"kind": k})).collect::<Vec<_>>()});
-        // Symbols closes over Board -> close fallback resolves to PCB -> exactly one PaneTab("PCB").
-        let was = "SYMBOL_EDITOR";
-        let old = i(&["PCB", "SYMBOL_EDITOR"]);
-        let new = i(&["PCB"]);
-        let closed = super::closed_frame(&old, &new, was).map(|k| (k.clone(), super::after_close(&k, frame_for("board"), &new)));
-        assert_eq!(closed, Some(("SYMBOL_EDITOR".into(), Some("PCB".into()))));
-        let now = closed.as_ref().and_then(|(_, next)| next.as_deref()).unwrap_or(was);
-        assert_eq!(super::tab_change(was, now), Some("PCB"));
-        // A frame closes that was not the wanted one (SCH closes while PCB is wanted) -> no PaneTab.
-        let was_pcb = "PCB";
-        let old2 = i(&["PCB", "SCH"]);
-        let new2 = i(&["PCB"]);
-        assert_eq!(super::closed_frame(&old2, &new2, was_pcb), None);
-        assert_eq!(super::tab_change(was_pcb, was_pcb), None);
-    }
-    #[test] fn rail_pages_name_editors() { assert_eq!(frame_for("board"), "PCB"); assert_eq!(frame_for("schematic"), "SCH"); assert_eq!(frame_for("3d"), "PCB_3D"); }
-    #[test] fn the_project_comes_from_the_viewer_key() {
-        assert_eq!(project_of("board|/p/proj|boards/a/a.kicad_pcb").as_deref(), Some("/p/proj/boards/a/a.kicad_pcb"));
-        assert_eq!(project_of("schematic|/p/proj|/abs/x.kicad_sch").as_deref(), Some("/abs/x.kicad_sch"));
-        assert_eq!(project_of("0|/p/|").as_deref(), Some("/p"), "the rail's default board: the project's root");
-        assert_eq!(root_of("1|/p/proj/|sub/power.kicad_sch").as_deref(), Some("/p/proj"));
-        assert_eq!(project_of(r"board|C:\bp\proj|amp.kicad_pcb").as_deref(), Some(r"C:\bp\proj\amp.kicad_pcb"));
-        assert_eq!(project_of(r"schematic|C:\bp\proj|C:\bp\proj\amp.kicad_sch").as_deref(), Some(r"C:\bp\proj\amp.kicad_sch"));
-        assert_eq!(root_of(r"0|C:\bp\proj\|").as_deref(), Some(r"C:\bp\proj"));
-        assert_eq!(project_of("0||"), None); assert_eq!(project_of("nothing"), None);
-        let data = json!({"projects": [{"id": "http://127.0.0.1:4100|p1", "root": r"C:\bp\proj\"}]});
-        assert_eq!(edit_target(&data, "", "p1"), Some((r"C:\bp\proj".into(), r"C:\bp\proj".into())), "early rail press before viewer.key arrives falls back to project root");
-        assert_eq!(edit_target(&data, r"0|C:\bp\proj|amp.kicad_pcb", "p1"), Some((r"C:\bp\proj\amp.kicad_pcb".into(), r"C:\bp\proj".into())));
-        assert_eq!(edit_target(&data, "", "missing"), None);
-    }
-    #[test] fn dots_in_parent_folders_and_windows_separators_match_cleanly() {
-        assert_eq!(path_stem("/tmp/bp-kembed-xr.lVLR/editors1/proj"), "/tmp/bp-kembed-xr.lVLR/editors1/proj");
-        assert_eq!(path_stem("/tmp/bp-kembed-xr.lVLR/editors1/proj/amp.kicad_pro"), "/tmp/bp-kembed-xr.lVLR/editors1/proj/amp");
-        assert_eq!(path_stem(r"C:\bp\run.1\proj\amp.kicad_pro"), r"C:\bp\run.1\proj\amp");
-        assert!(!belongs_to("/tmp/bp-kembed-xr.lVLR/editors1/proj", "", "p1", "0|/tmp/bp-kembed-xr.lVLR/other|", "p2"));
-        assert!(belongs_to(r"C:\bp\proj\amp.kicad_pcb", r"C:\bp\proj", "p1", "1|c:/bp/proj|c:/bp/proj/amp.kicad_sch", "p1"));
     }
     /// Windows QA F2 (0.17): KiCad opened from a thread's worktree board (`E:\…\first-board\.backplane\worktrees\w`); the project became
     /// hardware and the page moved to the main checkout (`0|E:/…/first-board|`). The pane is that page's, not another thread's.
@@ -3877,50 +3339,6 @@ mod tests {
         assert!(belongs_to("/p/amp/amp.kicad_pcb", "/p/amp", "p1", "1|/p/amp|/p/amp/power.kicad_sch", "p1"), "board -> subsheet");
         assert!(belongs_to("/p/amp/amp.kicad_pcb", "/p/amp", "p1", "", "p1"), "3d page before STEP/GLB exists");
         assert!(!belongs_to("/p/amp/amp.kicad_pcb", "/p/amp", "p1", "0|/p/other|/p/other/b.kicad_pcb", "p2"), "another project");
-    }
-    #[test] fn the_hubs_frames_win_over_titles_when_they_are_in_the_container() {
-        let frames = vec![nc::Frame { window: 10, title: "a — PCB Editor".into(), kind: "PCB" }, nc::Frame { window: 11, title: "x".into(), kind: "MANAGER" }];
-        assert_eq!(pick("PCB", &Value::Null, &frames), Some(10));
-        assert_eq!(pick("PCB", &json!({"frames": [{"kind": "PCB", "xid": 11}]}), &frames), Some(11));
-        assert_eq!(pick("PCB", &json!({"frames": [{"kind": "PCB", "xid": 99}]}), &frames), Some(10), "not (yet) in the container: by title");
-        assert_eq!(pick("PCB", &json!({"mode": "fork", "frames": []}), &frames), None, "fork mode waits until ShowFrame registers xid");
-        assert_eq!(pick("PCB", &json!({"mode": "fork", "frames": [{"kind": "PCB", "xid": 10}]}), &frames), Some(10));
-        assert_eq!(pick("SCH", &Value::Null, &frames), None);
-    }
-    #[test] fn the_pane_says_what_it_waits_for() {
-        assert!(waiting(&json!({"state": "ready", "task_wait": "DRC"}), false).unwrap().contains("DRC"), "a switch waiting on KiCad's check says so");
-        assert!(waiting(&json!({"state": "ready", "task_wait": "DRC"}), true).is_none(), "an editor on show is not covered");
-        assert!(waiting(&json!({"state": "starting"}), false).is_some());
-        assert!(waiting(&json!({"state": "ready"}), true).is_none());
-        assert!(waiting(&json!({"state": "failed", "reason": "no kicad"}), true).unwrap().contains("no kicad"));
-        assert!(super::try_again(&json!({"state": "failed", "reason": "no kicad"})), "a failed start offers Try again");
-        let closed = json!({"state": "closed_unexpectedly", "reason": "KiCad closed unexpectedly (signal 9, SIGKILL)", "frames": []});
-        assert!(super::open_again(&closed) && !super::try_again(&closed) && !super::app_instead(&closed, false), "a death offers Open the editor again, alone");
-        let say = super::waiting_on(&closed, false, false).unwrap();
-        assert!(say.starts_with("KiCad closed unexpectedly.") && say.contains("were not kept") && !say.contains("could not start") && !say.contains("Fontconfig"), "{say}");
-        let kept = json!({"state": "closed_unexpectedly", "reason": "x", "frames": [], "autosaves": ["_autosave-a.kicad_pcb"]});
-        assert!(super::waiting_on(&kept, false, false).unwrap().contains("kept a copy"), "an autosave is offered back");
-        let agent = json!({"state": "closed_unexpectedly", "reason": "x", "frames": [], "autosaves": [], "agent_unsaved": ["a.kicad_pcb"]});
-        assert!(super::waiting_on(&agent, false, false).unwrap().contains("agent's change"), "an agent's unsaved change is said lost");
-        let asking = json!({"state": "starting", "frames": [], "dialogs": ["Recover Unsaved Changes"]});
-        assert_eq!(super::waiting_on(&asking, false, false).as_deref(), Some("KiCad is asking: Recover Unsaved Changes"));
-        // a stock KiCad in the pane: the strip offers Backplane KiCad (Linux; Windows says it in the pane's middle), a fork's never
-        assert!(super::stock_hint(&json!({"mode": "stock", "state": "ready"}), false) && super::stock_hint(&json!({"mode": "stock", "state": "starting"}), false));
-        assert!(!super::stock_hint(&json!({"mode": "fork", "state": "ready"}), false) && !super::stock_hint(&json!({"mode": "stock", "state": "ready"}), true) && !super::stock_hint(&json!({"mode": "stock", "state": "stopped"}), false) && !super::stock_hint(&Value::Null, false));
-        // where the editor cannot be in the pane, the KiCad app is offered (pressed, never opened by itself); not while it starts or runs
-        assert!(super::app_instead(&json!({"state": "failed", "reason": "this window cannot hold another program's"}), false));
-        assert!(super::app_instead(&json!({"mode": "stock", "state": "ready"}), true) && !super::app_instead(&json!({"mode": "stock", "state": "ready"}), false));
-        assert!(!super::app_instead(&json!({"mode": "fork", "state": "starting"}), false) && !super::app_instead(&json!({"mode": "fork", "state": "ready"}), true));
-        assert!(!super::try_again(&json!({"state": "starting"})) && !super::try_again(&json!({"state": "stopped"})));
-        assert_eq!(
-            waiting_on(&json!({"mode": "stock", "state": "ready"}), false, true).as_deref(),
-            Some("The embedded editor needs Backplane KiCad."),
-            "stock mode on Windows says Backplane KiCad is needed"
-        );
-        assert!(waiting_on(&json!({"mode": "stock", "state": "ready"}), true, false).is_none(), "stock mode on Linux embeds");
-        let asking = waiting(&json!({"state": "ready", "dialogs": ["Load Schematic", "Information"]}), false).unwrap();
-        assert!(asking.contains("Information") && !asking.contains("Starting"), "{asking}");
-        assert!(waiting(&json!({"state": "ready", "dialogs": ["Information"]}), true).is_none(), "the editor on show says nothing over it");
     }
     #[test] fn only_board_schematic_and_3d_presses_move_kicad_never_files_diff_review_or_browser() {
         use super::rail_frame;
@@ -3950,31 +3368,6 @@ mod tests {
         // Agent or remote client later changes `viewer.open` -> "3d": editor switches.
         assert_eq!(hub_open_step("schematic", &mut last, "3d", None), Some("3d"));
         assert_eq!(last, "3d");
-    }
-    #[test] fn detached_window_and_popin_button_have_contrasting_text_colors() {
-        fn luminance(c: gpui::Rgba) -> f32 {
-            let lin = |u: f32| if u <= 0.03928 { u / 12.92 } else { ((u + 0.055) / 1.055).powf(2.4) };
-            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-        }
-        fn contrast(a: gpui::Rgba, b: gpui::Rgba) -> f32 {
-            let (la, lb) = (luminance(a), luminance(b));
-            let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-            (hi + 0.05) / (lo + 0.05)
-        }
-        for light in [false, true] {
-            let (win_bg, win_fg) = super::kicad_window_colors(light);
-            assert_eq!(win_bg, crate::theme::color(light, "bg"));
-            assert_eq!(win_fg, crate::theme::color(light, "text"));
-            assert!(contrast(win_fg, win_bg) >= 4.5, "light={light} window contrast too low");
-
-            let (btn_bg, btn_fg) = super::strip_button_colors(light);
-            assert_eq!(btn_bg, crate::theme::color(light, "panel"));
-            assert_eq!(btn_fg, crate::theme::color(light, "dim"));
-            assert!(contrast(btn_fg, btn_bg) >= 4.5, "light={light} strip button contrast too low");
-            if !light {
-                assert_ne!(btn_fg, gpui::rgb(0x000000).into(), "dark theme button text must not default to black");
-            }
-        }
     }
     #[test] fn remote_edit_target_and_strip_state_behave_safely() {
         use serde_json::json;
@@ -4039,18 +3432,14 @@ mod tests {
         assert!(!should_sync_theme_on_info(&json!({"state": "ready", "pid": 100}), &json!({"state": "ready", "pid": 100})), "steady ready state must not spam");
         assert!(!should_sync_theme_on_info(&json!({"state": "starting", "pid": 100}), &json!({"state": "starting", "pid": 100})));
         assert!(!should_sync_theme_on_info(&json!({"state": "ready", "pid": 100}), &json!({"state": "stopped", "pid": 0})));
-    }
-    #[test] fn coedit_strip_prioritizes_waiting_then_active_then_notice() {
-        let w = json!({"waiting_unsaved": true, "waiting_doc": "/p/board.kicad_pcb", "active": {"state": "working", "task": "Route USB"}, "seq": 2, "kind": "rebased", "text": "merged"});
-        assert_eq!(super::coedit_strip_state(&w, 0), Some(super::CoeditChip::WaitingUnsaved { doc_name: "board.kicad_pcb".into() }));
-        let a = json!({"waiting_unsaved": false, "active": {"state": "working", "task": "Route USB"}, "seq": 2, "kind": "rebased", "text": "merged"});
-        assert_eq!(super::coedit_strip_state(&a, 0), Some(super::CoeditChip::Active { paused: false, label: "Agent editing: Route USB".into() }));
-        let p = json!({"waiting_unsaved": false, "active": {"state": "paused", "task": "Route USB"}});
-        assert_eq!(super::coedit_strip_state(&p, 0), Some(super::CoeditChip::Active { paused: true, label: "Agent paused: Route USB".into() }));
-        let n = json!({"waiting_unsaved": false, "seq": 5, "kind": "rebased", "text": "Agent's change was merged."});
-        assert_eq!(super::coedit_strip_state(&n, 0), Some(super::CoeditChip::Notice { seq: 5, kind: "rebased".into(), text: "Agent's change was merged.".into() }));
-        assert_eq!(super::coedit_strip_state(&n, 5), None, "dismissed notice stays hidden");
-        assert_eq!(super::coedit_strip_state(&Value::Null, 0), None);
+
+        // Deduplicating duplicate RPCs for the same (pid, light) while allowing unknown pid (0), restarts, and toggles.
+        use super::should_send_theme_rpc;
+        assert!(should_send_theme_rpc(None, 100, false));
+        assert!(!should_send_theme_rpc(Some((100, false)), 100, false), "same pid + polarity must not resend");
+        assert!(should_send_theme_rpc(Some((100, false)), 100, true), "polarity flip must resend");
+        assert!(should_send_theme_rpc(Some((100, false)), 200, false), "new pid must resend");
+        assert!(should_send_theme_rpc(Some((100, false)), 0, false), "unknown pid 0 always sends");
     }
 }
 

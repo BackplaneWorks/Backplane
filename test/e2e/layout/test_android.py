@@ -192,7 +192,7 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(drive(*args, *settled(page(form), page(form)))[:2], (1, [name, 'Improvements', prompt]))
 
     def test_project_after_picker(self):
-        menu = scroller(node('Add a hub', 140), node('Terminals', 200))
+        menu = scroller(node('Add a hub\u2026', 140), node('Terminals', 200))
         end = home_page(scroller(node('PROJECTS', 180), folder()))
         project = page(node('+ New thread in proj', 60))
         screen = page(node('New thread · proj'), node('Start', 210))
@@ -241,7 +241,7 @@ class AndroidTest(unittest.TestCase):
         # 360 x 640, font 1.3, Home below the star banner and above the gesture bar.
         def listing(*rows):
             return home_page(scroller(*rows)).replace('[0,130][600,330]', '[0,208][360,616]')
-        menu = page(node('Add a hub'), node('Terminals', 50))
+        menu = page(node('Add a hub\u2026'), node('Terminals', 50))
         top = listing(node('CREW', 220))
         middle = listing(scroller(action('proj', 280)), node('UNREAD', 400))
         end = listing(node('PROJECTS', 480), folder(578))

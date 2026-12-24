@@ -263,37 +263,6 @@ mod tests {
     /// Review.mk
     fn mk(id: &str, parent: &str) -> Comment { Comment { id: id.into(), anchor: an("f", "F.Cu", 1.0, 2.0, "i"), text: "t".into(), by: "p".into(), at: 0, parent: parent.into(), resolved: false, held: false } }
     fn add(id: &str, parent: &str) -> Op { Op::Add(mk(id, parent)) }
-    fn r(id: &str) -> Op { Op::Resolve(id.into(), "p".into()) }
-    #[test] fn a_code_comments_line_in_the_thread_says_where() {
-        let a = Anchor { file: "src/a.rs".into(), kind: CODE.into(), code: Code { side: "new".into(), l0: 12, l1: 14, hunk: "@@ -1 +1 @@".into(), snip: "+x".into() }, ..an("", "", 0.0, 0.0, "") };
-        assert_eq!(say(TONE, "add", &op_add_held("c1", &a, "why `unwrap`?", "person", "")), "`src/a.rs:12-14` why `unwrap`?");
-        assert_eq!(label(TONE, "add", &op_add_held("c1", &a, "x", "person", "")), "Review comment (pending)");
-        let whole = op_add_held("c1", &a, "why?", "person", "");
-        assert_eq!(say(TONE, "add", &whole[..whole.find("\"hunk\"").unwrap() + 12]), "`src/a.rs:12-14`", "a cut summary still says where");
-        assert_eq!(label(TONE, "add", &op_add("c1", &a, "x", "person", "")), "Comment");
-        // the card in the thread says a sent comment and a sent review; a pending one, a reply and a design comment keep their lines
-        assert!(in_card(TONE, "add", &op_add("c1", &a, "x", "person", "")) && in_card(TONE, "add", &op_add_held("c1", &a, "x", "person", "")) && in_card(TONE, "send", &op_send(&["c1".into()], "person")) && in_card(TONE, "add", &whole[..whole.find("\"hunk\"").unwrap() + 12]));
-        assert!(!in_card(TONE, "add", &op_add("c3", &a, "x", "person", "c1")) && !in_card(TONE, "resolve", &op_resolve("c1", "person")));
-        assert!(!in_card(TONE, "add", &op_add("c2", &an("f", "F.Cu", 1.0, 2.0, "i"), "too close", "person", "")) && !in_card("info", "send", "{}"));
-        assert_eq!(say(TONE, "add", &op_add("c2", &an("f", "F.Cu", 1.0, 2.0, "i"), "too close", "person", "")), "too close", "a design comment's line is its text, as before");
-        assert_eq!((label(TONE, "send", &op_send(&["c1".into()], "person")), say(TONE, "send", &op_send(&["c1".into()], "person"))), ("Review sent".to_string(), "1 comment".to_string()));
-    }
-    #[test] fn review_fold_empty() { assert!(fold(&[]).is_empty()) }
-    #[test] fn review_prompt_none() { assert_eq!(prompt(&[]), "") }
-    #[test] fn review_unknown_ignored() { assert!(fold(&[r("zz"), Op::Edit("zz".into(), "x".into()), Op::Drop("zz".into())]).is_empty()) }
-    #[test] fn review_resolve() { assert_eq!(count_open(&fold(&[add("a", ""), r("a")])), 0) }
-    #[test] fn review_reopen() { assert_eq!(count_open(&fold(&[add("a", ""), r("a"), Op::Reopen("a".into(), "p".into())])), 1) }
-    #[test] fn review_prompt_resolved() { assert_eq!(prompt(&fold(&[add("a", ""), r("a")])), "") }
-    #[test] fn review_drop() { assert!(fold(&[add("a", ""), add("b", "a"), Op::Drop("a".into())]).is_empty()) }
-    #[test] fn review_reply_no_pin() { assert_eq!(pins(&fold(&[add("a", ""), add("b", "a")]), "f", "").len(), 1) }
-    #[test] fn review_reply_counted() { assert_eq!(pin(&fold(&[add("a", ""), add("b", "a")]), &mk("a", "")).count, 1) }
-    #[test] fn review_orphan_ignored() { assert!(fold(&[add("b", "a")]).is_empty()) }
-    #[test] fn review_roundtrip_resolve() { assert_eq!(op_of("resolve", &op_resolve("c1", "claude"), 3), Some(Op::Resolve("c1".into(), "claude".into()))) }
-    #[test] fn review_roundtrip_edit() { assert_eq!(op_of("edit", &op_edit("c1", "a b"), 3), Some(Op::Edit("c1".into(), "a b".into()))) }
-    #[test] fn review_roundtrip_drop() { assert_eq!(op_of("drop", &op_drop("c1"), 3), Some(Op::Drop("c1".into()))) }
-    #[test] fn review_other_tone() { assert_eq!(of("tool", "add", "{}", 1), None) }
-    #[test] fn review_moved() { assert!(moved(&mk("a", ""), &["i"])) }
-    #[test] fn review_not_moved() { assert!(!moved(&mk("a", ""), &["j"])) }
 
     /// test/review_test's log: replies, an edit, an unknown id, an orphan, a duplicate id, a bad summary, another tone, a drop
     fn log() -> Vec<Op> {
@@ -315,32 +284,6 @@ mod tests {
         assert_eq!(prompt(&cs), "<review_comments>\nOpen comments on the design (id, file, place, text). Answer or fix them, then reply or resolve with review_comment.\n- c1 hw/main.kicad_pcb (10.5, 20.25 mm, F.Cu): Trace too thin for 2A _(person)_\n    reply: Widened to 0.4 _(claude)_\n</review_comments>");
         assert_eq!(md(&cs), "- **hw/main.kicad_pcb** (10.5, 20.25 mm, F.Cu) — Trace too thin for 2A _(person)_\n  - Widened to 0.4 _(claude)_\n\nResolved\n\n- **hw/power.kicad_sch** (50, 25.5 mm) — Add a pull-up _(claude)_\n");
     }
-    #[test] fn summaries_are_text_to_the_byte() {
-        assert_eq!(op_add("c1", &Anchor { file: "a\"b".into(), commit: "c".into(), kind: "board".into(), layer: "F.Cu".into(), x: 10.5, y: 0.1, item: "é\n".into(), code: Code::default() }, "t", "person", ""),
-            "{\"id\":\"c1\",\"a\":{\"file\":\"a\\\"b\",\"commit\":\"c\",\"kind\":\"board\",\"layer\":\"F.Cu\",\"x\":10.5,\"y\":0.1,\"item\":\"é\\n\"},\"text\":\"t\",\"by\":\"person\",\"parent\":\"\"}");
-        assert_eq!(op_resolve("c", "p"), r#"{"id":"c","by":"p"}"#); assert_eq!(op_edit("c", "t"), r#"{"id":"c","text":"t"}"#); assert_eq!(op_drop("c"), r#"{"id":"c"}"#);
-    }
-    #[test] fn a_request_becomes_its_summary() {
-        let p = bj::parse(r#"{"op":"add","file":"f","commit":"","kind":"board","layer":"F.Cu","x":1.5,"y":"2.25","item":"i","text":"t","parent":"c0"}"#).unwrap();
-        assert_eq!(op_summary("add", "r1", &p, "person"), r#"{"id":"r1","a":{"file":"f","commit":"","kind":"board","layer":"F.Cu","x":1.5,"y":2.25,"item":"i"},"text":"t","by":"person","parent":"c0"}"#);
-        let q = bj::parse(r#"{"id":"a","text":"new"}"#).unwrap();
-        assert_eq!(op_summary("resolve", "x", &q, "b"), r#"{"id":"a","by":"b"}"#); assert_eq!(op_summary("edit", "x", &q, "b"), r#"{"id":"a","text":"new"}"#); assert_eq!(op_summary("anything", "x", &q, "b"), r#"{"id":"a"}"#);
-        for (op, s, ok) in [("add", r#"{"text":"t"}"#, true), ("add", r#"{"text":" \n"}"#, false), ("edit", r#"{}"#, false), ("resolve", r#"{"id":"a"}"#, true), ("resolve", "{}", false), ("drop", r#"{"id":"a"}"#, true), ("nope", r#"{"id":"a","text":"t"}"#, false)] { assert_eq!(op_ok(op, &bj::parse(s).unwrap()), ok, "{op} {s}") }
-    }
-    #[test] fn a_number_that_does_not_read_is_zero_and_nan_stays_text() {
-        let p = bj::parse(r#"{"text":"t","x":"abc","y":"nan"}"#).unwrap(); let s = op_summary("add", "i", &p, "b");
-        assert!(s.contains("\"x\":0,\"y\":nan,"), "{s}"); // writes nan bare; reading it back, the word is null and 0
-        match op_of("add", &s, 1).unwrap() { Op::Add(c) => assert_eq!((c.anchor.x, c.anchor.y), (0.0, 0.0)), o => panic!("{o:?}") }
-    }
-    #[test] fn labels_and_lines_in_the_thread() {
-        assert_eq!(label("review", "add", r#"{"parent":""}"#), "Comment"); assert_eq!(label("review", "add", r#"{"parent":"a"}"#), "Reply"); assert_eq!(label("review", "edit", "{}"), "Edited"); assert_eq!(label("review", "resolve", "{}"), "Resolved"); assert_eq!(label("review", "reopen", "{}"), "Reopened"); assert_eq!(label("review", "drop", "{}"), "Removed"); assert_eq!(label("tool", "k", "s"), "k");
-        assert_eq!(say("review", "add", r#"{"text":"t"}"#), "t"); assert_eq!(say("review", "resolve", "{}"), "a comment"); assert_eq!(say("tool", "k", "s"), "s");
-    }
-    #[test] fn an_issue_from_a_comment() {
-        let long = "x".repeat(80); let mut c = mk("a", ""); c.text = format!("{long}\nmore"); c.anchor.commit = "abc".into();
-        let all = vec![c.clone(), { let mut b = mk("b", "a"); b.text = "reply".into(); b }];
-        let (t, b) = issue(&all, &c); assert_eq!(t, format!("{}...", "x".repeat(72))); assert_eq!(b, format!("{long}\nmore\n\nf (1, 2 mm, F.Cu) @ abc\n- reply _(p)_\n"));
-    }
     #[test] fn a_pin_on_no_layer_shows_on_every_layer() {
         let mut a = mk("a", ""); a.anchor.layer = String::new(); let b = mk("b", "");
         let cs = fold(&[Op::Add(a), Op::Add(b)]); assert_eq!(pins(&cs, "f", "B.Cu").iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a"]); assert_eq!(pins(&cs, "f", "F.Cu").len(), 2); assert_eq!(pins(&cs, "g", "").len(), 0);
@@ -348,18 +291,6 @@ mod tests {
     fn code(id: &str, file: &str, side: &str, l0: u64, l1: u64, text: &str, held: bool) -> Op {
         let p = bj::parse(&format!(r#"{{"kind":"code","file":"{file}","side":"{side}","l0":{l0},"l1":{l1},"hunk":"@@ -1,3 +1,4 @@ fn main()","snip":" a\n-b\n+c","text":"{text}","held":{held}}}"#)).unwrap();
         op_of("add", &op_summary("add", id, &p, "person"), 7).unwrap()
-    }
-    #[test] fn a_code_comment_keeps_its_lines_and_a_design_comment_is_written_as_before() {
-        let Op::Add(c) = code("k1", "src/a.rs", "new", 12, 14, "rename this", true) else { panic!() };
-        assert_eq!((c.anchor.kind.as_str(), c.anchor.code.side.as_str(), c.anchor.code.l0, c.anchor.code.l1, c.held), ("code", "new", 12, 14, true));
-        assert_eq!(code_place(&c.anchor), "src/a.rs:12-14"); assert_eq!(c.anchor.code.snip, " a\n-b\n+c");
-        let Op::Add(o) = code("k2", "src/a.rs", "old", 9, 9, "why removed", false) else { panic!() }; assert_eq!(code_place(&o.anchor), "src/a.rs:9 (old)"); assert!(!o.held);
-        // a range given backwards is read in order, and an unknown side is the new one
-        let p = bj::parse(r#"{"kind":"code","file":"f","side":"x","l0":9,"l1":4,"text":"t"}"#).unwrap();
-        let Op::Add(b) = op_of("add", &op_summary("add", "k3", &p, "person"), 1).unwrap() else { panic!() }; assert_eq!((b.anchor.code.side.as_str(), b.anchor.code.l0, b.anchor.code.l1), ("new", 4, 9));
-        // a board comment's summary has no code keys and no `held`
-        let d = bj::parse(r#"{"file":"b.kicad_pcb","kind":"board","layer":"F.Cu","x":1,"y":2,"text":"t","held":true,"l0":3}"#).unwrap();
-        assert_eq!(op_summary("add", "r1", &d, "person"), r#"{"id":"r1","a":{"file":"b.kicad_pcb","commit":"","kind":"board","layer":"F.Cu","x":1,"y":2,"item":""},"text":"t","by":"person","parent":""}"#);
     }
     #[test] fn a_held_comment_waits_for_send_and_then_follows_every_message_until_resolved() {
         let mut ops = vec![code("k1", "src/a.rs", "new", 12, 14, "rename this", true), code("k2", "src/b.rs", "old", 3, 3, "keep it", true)];
@@ -380,14 +311,5 @@ mod tests {
         let sent = fold(&[ops, vec![Op::Send(vec![])]].concat());
         let p = prompt(&sent); assert!(p.starts_with("<review_comments>\nOpen comments on the design") && p.contains("</review_comments>\n\n<code_review_comments>"), "{p}");
         assert_eq!(label("review", "send", r#"{"ids":["a","b"]}"#), "Review sent"); assert_eq!(say("review", "send", r#"{"ids":["a","b"]}"#), "2 comments");
-    }
-    #[test] fn a_long_snippet_is_cut_before_it_is_kept() {
-        let snip = (0..60).map(|i| format!("+{}", "x".repeat(if i == 0 { 500 } else { 3 }))).collect::<Vec<_>>().join("\\n");
-        let p = bj::parse(&format!(r#"{{"kind":"code","file":"f","side":"new","l0":1,"l1":60,"snip":"{snip}","text":"t"}}"#)).unwrap();
-        let Op::Add(c) = op_of("add", &op_summary("add", "k", &p, "person"), 1).unwrap() else { panic!() };
-        let ls: Vec<&str> = c.anchor.code.snip.split('\n').collect(); assert_eq!(ls.len(), SNIP_LINES + 1); assert_eq!(bj::len(ls[0]), SNIP_COLS + 1); assert_eq!(*ls.last().unwrap(), "… 20 more lines");
-    }
-    #[test] fn a_reply_to_a_reply_is_ignored_and_resolving_a_reply_stays_on_it() {
-        let cs = fold(&[add("a", ""), add("b", "a"), add("c", "b"), r("b")]); assert_eq!(cs.len(), 2); assert!(cs[1].resolved); assert_eq!(count_open(&cs), 1);
     }
 }

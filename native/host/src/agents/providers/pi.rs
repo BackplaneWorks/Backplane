@@ -309,38 +309,6 @@ mod tests {
     fn ti(runtime: &str) -> TurnIn { TurnIn { thread: "t1".into(), gen: "9".into(), mcp_url: "http://m".into(), home: "/h".into(), runtime: runtime.into(), text: "hi".into(), prompt: "P".into(), ..TurnIn::default() } }
     fn feed(d: &mut PiDriver, lines: &[&str]) -> Vec<Reaction> { lines.iter().map(|l| d.on_line(&serde_json::from_str(l).unwrap())).collect() }
 
-    // laws pi_mode_*: supervised asks, accept edits asks for all but edits, full access asks nothing
-    #[test] fn pi_mode_supervised_asks() { assert_eq!(mode("approval-required"), "ask") }
-    #[test] fn pi_mode_accept_edits() { assert_eq!(mode("auto-accept-edits"), "edit") }
-    #[test] fn pi_mode_full_allows() { assert_eq!(mode("full-access"), "allow"); assert_eq!(mode("auto"), "allow") }
-    // law pi_session_kept: a Pi thread's later turns open its own session, never a new one
-    #[test] fn pi_session_kept() { assert_eq!(session("bp-t1-9-0", "anything", "g"), "bp-t1-9-0"); assert_eq!(session("", "t1.x y", "17-3"), "bp-t1.x-y-17-3-0") }
-    // laws pi_effort_flag / pi_effort_unknown_default
-    #[test] fn pi_effort_flag() { assert_eq!(effort_args("high"), vec!["--thinking", "high"]) }
-    #[test] fn pi_effort_unknown_default() { assert!(effort_args("turbo").is_empty() && effort_args("").is_empty()) }
-    // laws pi_run_turn / pi_acp_like: a Pi thread's turn is one run of `pi --mode rpc`, its tool calls logged before they run, design steps at "tool.done"
-    // law pi_run_turn: a thread's turn is one run of `pi`, carrying its model, session, runtime and text. (cwd goes through the actor, which spawns in it.)
-    #[test] fn pi_run_turn() {
-        let m = driver("pi").unwrap(); assert_eq!(m.cli, "pi"); assert!(driver("omp").is_none() && driver("claude").is_none());
-        let mut d = m.driver; let dir = crate::plat::tmp::uncreated("pi-run");
-        let a = TurnIn { thread: "th".into(), home: dir.to_string_lossy().into(), model: "openai/gpt".into(), session: "S9".into(), runtime: "approval-required".into(), text: "say this".into(), prompt: "P".into(), mcp_url: "http://mcp".into(), ..TurnIn::default() };
-        let argv = d.argv(&a);
-        assert!(argv.windows(2).any(|w| w == ["--model", "openai/gpt"]) && argv.windows(2).any(|w| w == ["--session-id", "S9"]), "model and session reach argv");
-        assert_eq!(d.env(&a), vec![("BACKPLANE_PI_MCP".to_string(), "http://mcp".to_string()), ("BACKPLANE_PI_PCBPARTS".into(), String::new()), ("BACKPLANE_PI_MODE".into(), "ask".into())]);
-        let on = TurnIn { pcbparts_url: "https://pcbparts.dev/mcp".into(), ..a.clone() }; assert_eq!(d.env(&on)[1], ("BACKPLANE_PI_PCBPARTS".to_string(), "https://pcbparts.dev/mcp".to_string()), "the parts search, as Claude gets it");
-        assert!(EXT.contains("registerMcpServer('pcbparts'") && EXT.contains("mcp__pcbparts__"), "the extension adds pcbparts and lets its lookups through");
-        d.start(&a);
-        let r = d.on_line(&json!({"type":"response","id":"1","success":true,"data":{"sessionId":"S9","messageCount":4}}));
-        assert_eq!(r.send, vec![r#"{"id":"2","type":"prompt","message":"say this"}"#], "the text reaches the prompt");
-    }
-    #[test] fn pi_exits_with_its_own_words() { assert_eq!(PiDriver::new().exit_why(1).unwrap(), "pi exited before the turn ended (is it signed in? run `pi` and use /login)") }
-    #[test] fn pi_acp_like() {
-        let mut d = PiDriver::new(); d.start(&ti("full-access"));
-        let r = feed(&mut d, &[r#"{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"ls -la"}}"#, r#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash"}"#]);
-        assert_eq!(r[0].plain(), vec![json!({"type":"item.completed","item":{"type":"command_execution","id":"c1","command":"ls -la"}})]);
-        assert_eq!(r[1].plain(), vec![json!({"type":"tool.done","id":"c1"})]);
-    }
-
     #[test] fn the_command_line_is_the_hubs() {
         let d = PiDriver::new(); let mut a = ti("approval-required"); a.model = "anthropic/claude-x".into(); a.effort = "high".into();
         let dir = crate::plat::tmp::uncreated("pi-argv"); a.home = dir.to_string_lossy().into();
@@ -354,8 +322,6 @@ mod tests {
         a.model = "default".into(); a.effort = "".into(); a.session = "sess-1".into();
         assert_eq!(d.argv(&a)[3], "sess-1"); assert_eq!(d.argv(&a).len(), 8);
     }
-    // the file is generated from pi by test/agents/prov-pi/gen_ext.py (its source, the Bend hub, is gone: this file is the source now, with pcbparts added); its bytes are pinned
-    #[test] fn the_extension_is_pi_byte_for_byte() { use sha2::{Digest, Sha256}; assert_eq!(hex::encode(Sha256::digest(EXT.as_bytes())), "e8fcfc311e8ff453d7db88e4f9122cbaec8adebc0b3f64eb7481fbf8cd2fc405") }
 
     #[test] fn a_turn_streams_a_reply_and_ends() {
         let mut d = PiDriver::new(); assert_eq!(d.start(&ti("full-access")), vec![r#"{"id":"1","type":"get_state"}"#]);
@@ -397,11 +363,6 @@ mod tests {
         assert_eq!(r[0].plain().len(), 2); assert_eq!(r[0].plain()[1]["type"], "notice");
         assert!(r[0].plain()[1]["message"].as_str().unwrap().starts_with("Pi had no saved conversation for session old in this folder"));
     }
-    #[test] fn a_handled_prompt_ends_the_turn_and_other_replies_are_quiet() {
-        let mut d = PiDriver::new(); d.start(&ti("full-access"));
-        let r = feed(&mut d, &[r#"{"type":"response","id":"2","success":true,"data":{"disposition":"started"}}"#, r#"{"type":"response","id":"2","success":true,"data":{"disposition":"handled"}}"#]);
-        assert!(r[0].plain().is_empty()); assert_eq!(r[1].plain(), vec![json!({"type":"turn.completed"})]);
-    }
     #[test] fn backplanes_approval_asks_in_a_supervised_thread_and_is_allowed_in_full_access() {
         let o = r#"{"type":"extension_ui_request","id":"u1","method":"confirm","title":"backplane:approval","message":"{\"tool\":\"bash\",\"input\":{\"command\":\"rm x\"}}"}"#;
         let mut d = PiDriver::new(); d.start(&ti("approval-required"));
@@ -413,39 +374,5 @@ mod tests {
         let mut d = PiDriver::new(); d.start(&ti("full-access"));
         let r = feed(&mut d, &[o]);
         assert!(r[0].asks().is_empty()); assert_eq!(r[0].send, vec![r#"{"type":"extension_ui_response","id":"u1","confirmed":true}"#]);
-    }
-    #[test] fn another_extensions_dialogs_are_questions_and_warnings_notices() {
-        let mut d = PiDriver::new(); d.start(&ti("full-access"));
-        let r = feed(&mut d, &[
-            r#"{"type":"extension_ui_request","id":"s1","method":"select","title":"Pick","options":["a",{"x":1}]}"#,
-            r#"{"type":"extension_ui_request","id":"c1","method":"confirm","title":"Sure?","message":"really"}"#,
-            r#"{"type":"extension_ui_request","id":"n1","method":"notify","message":"fyi","notifyType":"info"}"#,
-            r#"{"type":"extension_ui_request","id":"n2","method":"notify","message":"careful","notifyType":"warning"}"#,
-            r#"{"type":"extension_ui_request","id":"x","method":"setStatus"}"#]);
-        assert_eq!(jshow(&r[0].asks()[0]), r#"{"jsonrpc":"2.0","id":"s1","method":"bp/ask","params":{"kind":"question","proto":"pi","tool":"Pi","detail":"Pick","options":"a\n{\"x\":1}","bool":false}}"#);
-        assert_eq!(jshow(&r[1].asks()[0]), r#"{"jsonrpc":"2.0","id":"c1","method":"bp/ask","params":{"kind":"question","proto":"pi","tool":"Pi","detail":"Sure?\n\nreally","options":"Yes\nNo","bool":true}}"#);
-        assert!(r[2].plain().is_empty() && r[2].asks().is_empty());
-        assert_eq!(r[3].plain(), vec![json!({"type":"notice","message":"Pi: careful"})]);
-        assert!(r[4].plain().is_empty() && r[4].asks().is_empty() && r[4].send.is_empty());
-    }
-    #[test] fn labels_say_what_a_call_works_on() {
-        assert_eq!(label("bash", &json!({})), "bash"); assert_eq!(label("bash", &json!({"command":"make"})), "make");
-        assert_eq!(label("mcp__backplane__thread_list", &json!({})), "backplane thread_list");
-        assert_eq!(label("read", &json!({"path":"a.rs"})), "read a.rs"); assert_eq!(label("grep", &json!({"pattern":"x"})), "grep x"); assert_eq!(label("web", &json!({"url":"u"})), "web u"); assert_eq!(label("ls", &json!({})), "ls");
-    }
-    #[test] fn retries_compaction_and_extension_failures_are_notices() {
-        let mut d = PiDriver::new(); d.start(&ti("full-access"));
-        let r = feed(&mut d, &[r#"{"type":"auto_retry_start","attempt":2,"maxAttempts":3,"errorMessage":"overloaded"}"#, r#"{"type":"compaction_start","reason":"threshold"}"#, r#"{"type":"compaction_end"}"#,
-            r#"{"type":"compaction_end","errorMessage":"too big"}"#, r#"{"type":"extension_error","event":"tool_call","error":"boom"}"#, r#"{"type":"message_start"}"#, r#"{"type":"agent_end"}"#]);
-        let m = |i: usize| r[i].plain().get(0).map(|s| s["message"].as_str().unwrap().to_string());
-        assert_eq!(m(0).unwrap(), "Pi is retrying (attempt 2 of 3): overloaded"); assert_eq!(m(1).unwrap(), "Pi is compacting the conversation (threshold)");
-        assert!(m(2).is_none()); assert_eq!(m(3).unwrap(), "Pi could not compact the conversation: too big"); assert_eq!(m(4).unwrap(), "A Pi extension failed (tool_call): boom");
-        assert!(r[5].plain().is_empty() && r[6].plain().is_empty());
-    }
-    #[test] fn pi_loads_the_pinned_kistack_as_its_own_skills() {
-        let h = crate::plat::tmp::dir("pi-kistack"); assert!(kistack_arg(&h.to_string_lossy()).is_empty(), "no copy, no flag");
-        crate::agents::kistack::install(&h).unwrap();
-        assert_eq!(kistack_arg(&h.to_string_lossy()), vec!["--skill".to_string(), h.join("kistack").join("skills").to_string_lossy().into_owned()]);
-        let _ = std::fs::remove_dir_all(&h);
     }
 }

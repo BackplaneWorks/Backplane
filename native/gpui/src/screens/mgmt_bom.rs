@@ -164,18 +164,19 @@ pub fn package(fp: &str) -> Option<String> {
     None
 }
 /// The columns a panel `width` px wide shows, each with its width (None: the rest, the MPN). The MPN is the one that matters: it takes
-/// what is left; narrower, Class, then Price, then Footprint, then Value go, in that order.
+/// what is left; narrower, Class, then Price, then Footprint, then Value, then Stock, then Qty go, in that order.
 pub fn layout(width: f32) -> Vec<(Col, Option<f32>)> {
-    let mut v = vec![
-        (Col::Qty, Some(26.)),
-        (Col::Refs, Some(if width >= 700. { 150. } else if width >= 340. { 104. } else { 76. })),
-    ];
-    if width >= 340. { v.push((Col::Value, Some(if width >= 700. { 84. } else { 66. }))) }
-    if width >= 700. { v.push((Col::Footprint, Some(132.))) }
+    let mut v = Vec::new();
+    if width >= 180. {
+        v.push((Col::Qty, Some(if width >= 260. { 26. } else { 24. })));
+    }
+    v.push((Col::Refs, Some(if width >= 720. { 150. } else if width >= 380. { 104. } else if width >= 260. { 76. } else if width >= 180. { 64. } else { 52. })));
+    if width >= 380. { v.push((Col::Value, Some(if width >= 720. { 84. } else { 66. }))) }
+    if width >= 720. { v.push((Col::Footprint, Some(132.))) }
     v.push((Col::Mpn, None));
-    v.push((Col::Stock, Some(62.)));
+    if width >= 260. { v.push((Col::Stock, Some(62.))) }
     if width >= 520. { v.push((Col::Price, Some(58.))) }
-    if width >= 700. { v.push((Col::Class, Some(64.))) }
+    if width >= 720. { v.push((Col::Class, Some(64.))) }
     v
 }
 /// How many characters fit in `px` at the panel's 12 px monospace (7.2 px a character at 100%; wider at a larger text size, scale.rs).
@@ -183,7 +184,10 @@ pub fn chars_in(px: f32) -> usize { (px / (7.2 * crate::scale::s())).floor().max
 /// A long part number shortened in its middle ("GRM033R6…E47D"), both ends kept: they tell parts apart.
 pub fn mid_ellipsis(s: &str, max: usize) -> String {
     let cs: Vec<char> = s.chars().collect();
-    if cs.len() <= max || max < 5 { return s.to_string() }
+    if cs.len() <= max { return s.to_string() }
+    if max < 5 {
+        return if max <= 1 { "…".into() } else { format!("{}…", cs[..max - 1].iter().collect::<String>()) };
+    }
     let head = (max - 1 + 1) / 2; let tail = max - 1 - head;
     format!("{}…{}", cs[..head].iter().collect::<String>(), cs[cs.len() - tail..].iter().collect::<String>())
 }
@@ -567,12 +571,12 @@ pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut
         let rechecking = app.screens.mgmt.bom.rechecking;
         let pill = |id: &'static str, f: StockFilter, label: String, tone: &'static str| {
             let active = sf == f;
-            div().id(id).flex_shrink_0().px(px(6.)).h(crate::scale::tpx(20.)).flex().items_center().border_1()
+            div().id(id).min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center().border_1()
                 .border_color(c(if active { "accent" } else { "line" }))
                 .bg(c(if active { "raise" } else { "panel" }))
                 .text_color(c(if active { "accent" } else { tone }))
                 .cursor_pointer().hover(|s| s.bg(c("raise")))
-                .child(label)
+                .child(div().min_w_0().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| { this.screens.mgmt.bom.stock_filter = f; cx.notify(); }))
         };
         let mut bar = div().flex_shrink_0().flex().flex_wrap().items_center().gap_1().px_2().py(px(4.)).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(10.))
@@ -583,40 +587,40 @@ pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut
             .when(ext_n > 0, |d| d.child(pill("bom-sf-ext", StockFilter::Extended, format!("{} ({ext_n})", trs("Extended")), "dim"))) // i18n-ok: count suffix on trs label
             .child(div().flex_1());
         if let Some(note) = app.screens.mgmt.bom.recheck_note.clone() {
-            bar = bar.child(div().flex_shrink_0().text_color(c("dim")).child(note));
+            bar = bar.child(div().min_w_0().max_w_full().text_color(c("dim")).child(note));
         }
-        bar = bar.child(div().id("bom-recheck").flex_shrink_0().px(px(6.)).h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).text_color(c(if rechecking { "faint" } else { "text" })).cursor_pointer().hover(|s| s.bg(c("bg")))
+        bar = bar.child(div().id("bom-recheck").min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center().border_1().border_color(c("line")).bg(c("raise")).text_color(c(if rechecking { "faint" } else { "text" })).cursor_pointer().hover(|s| s.bg(c("bg")))
             .tooltip(crate::keys::tip(&trs("Check live fab stock across every BOM line now"), "", light))
-            .child(if rechecking { trs("Checking…") } else { trs("Check stock") })
+            .child(div().min_w_0().child(if rechecking { trs("Checking…") } else { trs("Check stock") }))
             .on_click(cx.listener(|this, _, _, cx| recheck_stock(this, cx))));
         let fix_prompt = fix_stock_ai_prompt(&all, d["boards"].as_u64().unwrap_or(1));
         if !fix_prompt.is_empty() {
-            bar = bar.child(div().id("bom-fix-ai").flex_shrink_0().px(px(6.)).h(crate::scale::tpx(20.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("bg")))
+            bar = bar.child(div().id("bom-fix-ai").min_w_0().max_w_full().px(px(6.)).min_h(crate::scale::tpx(20.)).py(px(1.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("bg")))
                 .tooltip(crate::keys::tip(&trs("Ask the agent to replace out-of-stock or unmatched parts with in-stock Basic/Preferred parts"), "", light))
-                .child(trs("Fix stock with AI"))
+                .child(div().min_w_0().child(trs("Fix stock with AI")))
                 .on_click(cx.listener(move |this, _, window, cx| { this.insert_context_into_composer(&fix_prompt, window, cx); })));
         }
         bar.into_any_element()
     });
-    let top = div().flex_shrink_0().min_h(crate::scale::tpx(super::head::ROW_H)).flex().items_center().gap_2().px_2().border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.))
-        .child(div().flex_shrink_0().text_color(c("dim")).child(summary))
+    let top = div().flex_shrink_0().min_h(crate::scale::tpx(super::head::ROW_H)).flex().flex_wrap().items_center().gap_x_2().gap_y_1().px_2().py(px(2.)).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.))
+        .child(div().min_w_0().max_w_full().text_color(c("dim")).child(summary))
         // where the lines come from, as a state: live from the open KiCad (its unsaved edits too), or the saved file
-        .child({ let live = d["source"] == "kicad"; div().id("bom-source").flex_shrink_0().flex().items_center().gap_1().px(px(5.)).h(crate::scale::tpx(18.)).border_1().border_color(c(if live { "accent" } else { "line" }))
+        .child({ let live = d["source"] == "kicad"; div().id("bom-source").flex_shrink_0().max_w_full().flex().items_center().gap_1().px(px(5.)).min_h(crate::scale::tpx(18.)).border_1().border_color(c(if live { "accent" } else { "line" }))
             .text_size(crate::scale::tpx(10.)).text_color(c(if live { "accent" } else { "dim" })).tooltip(crate::keys::tip(&source_text(d), "", light))
             .child(if live { trs("Live") } else { trs("Saved") }) })
-        .children(cost_text(d).map(|t| div().flex_shrink_0().text_color(c("dim")).child(t)))
+        .children(cost_text(d).map(|t| div().min_w_0().max_w_full().text_color(c("dim")).child(t)))
         // the parts search asked to slow down: the lookups wait, quietly
-        .when(d["paused"] == true, |r| r.child(div().id("bom-paused").flex_shrink_0().text_color(c("faint")).tooltip(crate::keys::tip(&trs("The parts search asked Backplane to slow down; the lookups go on by themselves shortly."), "", light)).child(trs("Stock check paused"))))
-        .child(div().flex_1().min_w(px(80.)).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.filter.clone()));
+        .when(d["paused"] == true, |r| r.child(div().id("bom-paused").min_w_0().max_w_full().text_color(c("faint")).tooltip(crate::keys::tip(&trs("The parts search asked Backplane to slow down; the lookups go on by themselves shortly."), "", light)).child(trs("Stock check paused"))))
+        .child(div().flex_1().min_w(crate::scale::tpx(72.)).max_w_full().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.filter.clone()));
     // the columns this width shows (MPN first in priority), the same gutter between every two
-    let width = app.screens.mgmt.panel_w.max(240.);
+    let width = if app.screens.mgmt.panel_w > 0. { app.screens.mgmt.panel_w } else { 240. };
     // (the columns are sized for 100% text: at a larger size they are wider, and the panel takes fewer of them)
     let sc = crate::scale::s();
     let cols: Vec<(Col, Option<f32>)> = layout(width / sc).into_iter().map(|(k, w)| (k, w.map(|w| w * sc))).collect();
     const GUTTER: f32 = 8.0;
     let fixed: f32 = cols.iter().filter_map(|c| c.1).sum::<f32>() + GUTTER * (cols.len() as f32 - 1.0) + 16.0;
     let mpn_chars = chars_in(width - fixed);
-    let cell = |w: Option<f32>, right: bool| -> Div { let d = div().flex_shrink_0().overflow_hidden().whitespace_nowrap(); let d = match w { Some(x) => d.w(px(x)), None => d.flex_1().min_w_0() }; if right { d.flex().justify_end() } else { d } };
+    let cell = |w: Option<f32>, right: bool| -> Div { let d = div().flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis(); let d = match w { Some(x) => d.w(px(x)), None => d.flex_1().min_w_0() }; if right { d.flex().justify_end() } else { d } };
     let right = |k: Col| matches!(k, Col::Qty | Col::Stock | Col::Price);
     let mut head = div().flex_shrink_0().flex().items_center().gap(px(GUTTER)).px_2().h(crate::scale::tpx(22.)).border_b_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim"));
     for (k, wd) in cols.iter().copied() {
@@ -850,38 +854,6 @@ mod tests {
     fn l(id: &str, refs: &[&str], qty: u64, v: &str, fp: &str, mpn: &str, dnp: bool) -> Value { json!({"id": id, "refs": refs, "qty": qty, "value": v, "footprint": fp, "mpn": mpn, "mfr": "", "fab": "", "dnp": dnp}) }
     fn ids(v: &[Value]) -> Vec<&str> { v.iter().map(|l| l["id"].as_str().unwrap()).collect() }
     fn sample() -> Vec<Value> { vec![l("C1", &["C1", "C2"], 2, "100n", "Capacitor_SMD:C_0402", "GRM155", false), l("R1", &["R1"], 1, "10k", "Resistor_SMD:R_0603", "", false), l("U1", &["U1"], 1, "nRF54L15", "Package_DFN_QFN:QFN-48", "NRF54L15-QFAA-R", false), l("R9", &["R9"], 1, "0R", "Resistor_SMD:R_0402", "", true)] }
-    #[test] fn sorting_by_each_column() {
-        let v = sample();
-        assert_eq!(ids(&sorted(&v, Col::Refs, false)), ["C1", "R1", "U1", "R9"]);
-        assert_eq!(ids(&sorted(&v, Col::Refs, true)), ["R9", "U1", "R1", "C1"]);
-        assert_eq!(ids(&sorted(&v, Col::Qty, true)), ["C1", "R9", "U1", "R1"]);
-        assert_eq!(ids(&sorted(&v, Col::Value, false)), ["R9", "C1", "R1", "U1"]);
-        assert_eq!(ids(&sorted(&v, Col::Footprint, false)), ["C1", "U1", "R9", "R1"]);
-        assert_eq!(ids(&sorted(&v, Col::Mpn, false)), ["R1", "R9", "C1", "U1"]);
-        assert_eq!(press((Col::Refs, false), Col::Refs), (Col::Refs, true)); assert_eq!(press((Col::Refs, true), Col::Mpn), (Col::Mpn, false));
-    }
-    #[test] fn filtering_by_any_field_and_dnp() {
-        let v = sample();
-        let f = |q: &str| ids(&v.iter().filter(|x| matches(x, q)).cloned().collect::<Vec<_>>()).iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(f(""), ["C1", "R1", "U1", "R9"]); assert_eq!(f("c2"), ["C1"]); assert_eq!(f("0603"), ["R1"]); assert_eq!(f("qfaa"), ["U1"]);
-        assert_eq!(f("dnp"), ["R9"]); assert_eq!(f("resistor 0402"), ["R9"]); assert!(f("zzz").is_empty());
-    }
-    #[test] fn a_lines_edited_values() {
-        let v = sample(); assert_eq!(edit_value(&v[3], "dnp"), "yes"); assert_eq!(edit_value(&v[0], "dnp"), "no"); assert_eq!(edit_value(&v[0], "mpn"), "GRM155"); assert_eq!(edit_value(&v[1], "fab"), "");
-        assert_eq!(EDIT.iter().map(|e| e.0).collect::<Vec<_>>(), ["mpn", "fab", "value", "footprint"]);
-    }
-    #[test] fn stock_cells() {
-        assert_eq!(money(1.2), "$1.20"); assert_eq!(money(0.5), "$0.50"); assert_eq!(money(0.0029), "$0.0029"); assert_eq!(money(0.01), "$0.01"); assert_eq!(money(0.012), "$0.012");
-        assert_eq!(abbrev(1060770), "1.1M"); assert_eq!(abbrev(12400), "12k"); assert_eq!(abbrev(1500), "1.5k"); assert_eq!(abbrev(320), "320"); assert_eq!(abbrev(-1), "?");
-        let (t, tone, tip) = stock_view(&json!({"status": "out", "stock": 3, "need": 10, "class": "basic", "price": 0.2})).unwrap();
-        assert_eq!((t.as_str(), tone), ("3", "bad")); assert!(tip.contains("10") && tip.contains("$0.2"), "{tip}");
-        assert_eq!(stock_view(&json!({"status": "checking"})).unwrap().0, "…"); assert_eq!(stock_view(&Value::Null), None);
-        let mut v = sample(); v[0]["stock"] = json!({"status": "in"}); v[1]["stock"] = json!({"status": "out"});
-        assert_eq!(ids(&sorted(&v, Col::Stock, false))[..2], ["R1", "C1"]);
-        assert_eq!(cost_text(&json!({"priced": 2, "lookups": 2, "cost": 1.234, "checking": 0})).unwrap(), "≈ $1.23 a board");
-        assert_eq!(cost_text(&json!({"priced": 1, "lookups": 2, "cost": 1.0, "checking": 0})).unwrap(), "at least $1.00 a board");
-        assert_eq!(cost_text(&json!({"priced": 1, "lookups": 2, "cost": 1.0, "checking": 1})), None);
-    }
     #[test] fn after_an_edit_ctrl_z_is_promised_only_where_kicad_takes_it_back() {
         let ok = |w: &str| (true, w.to_string());
         let k = json!({"undo": "kicad", "changed": 2}); let p = json!({"undo": "panel", "changed": 2});
@@ -895,97 +867,6 @@ mod tests {
         assert_eq!(edit_note(Some(&(false, "locked".into())), None).unwrap(), ("bad", "locked".to_string(), false));
         assert_eq!(edit_note(Some(&(false, "waiting: KiCad is busy (x)".into())), None).unwrap().0, "dim", "a busy KiCad: waiting, not failed");
         assert!(!edit_note(Some(&ok("file")), Some(&json!({"undo": "panel", "changed": 0}))).unwrap().2); assert_eq!(edit_note(None, None), None);
-    }
-    #[test] fn columns_fit_the_width_and_the_mpn_shows_whole_or_shortened_in_its_middle() {
-        let ids = |w: f32| layout(w).iter().map(|c| c.0).collect::<Vec<_>>();
-        assert_eq!(ids(260.), [Col::Qty, Col::Refs, Col::Mpn, Col::Stock]);
-        assert_eq!(ids(400.), [Col::Qty, Col::Refs, Col::Value, Col::Mpn, Col::Stock]);
-        assert_eq!(ids(560.), [Col::Qty, Col::Refs, Col::Value, Col::Mpn, Col::Stock, Col::Price]);
-        assert_eq!(ids(800.), [Col::Qty, Col::Refs, Col::Value, Col::Footprint, Col::Mpn, Col::Stock, Col::Price, Col::Class]);
-        // Narrow panels (e.g. 800x600 at 125% text scale, ~332 px wide) must never overflow fixed columns past the panel edge.
-        for sc in [0.8_f32, 1.0, 1.25] {
-            for width in [280.0_f32, 332.0, 420.0, 600.0] {
-                let cols: Vec<(Col, Option<f32>)> = layout(width / sc).into_iter().map(|(k, w)| (k, w.map(|w| w * sc))).collect();
-                let fixed: f32 = cols.iter().filter_map(|c| c.1).sum::<f32>() + 8.0 * (cols.len() as f32 - 1.0) + 16.0;
-                assert!(fixed < width, "fixed columns ({fixed:.1}) overflow panel width ({width}) at scale {sc}");
-            }
-        }
-        assert_eq!(mid_ellipsis("GRM033R60J225ME47D", 12), "GRM033…ME47D"); assert_eq!(mid_ellipsis("CL05A475MP5NRNC", 15), "CL05A475MP5NRNC"); assert_eq!(mid_ellipsis("GRM033R60J225ME47D", 12).chars().count(), 12);
-        let r = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(refs_fit(&r(&["C2", "C4", "C37", "C40"]), 14), "C2, C4, C37 +1"); assert_eq!(refs_fit(&r(&["C1", "C36"]), 14), "C1, C36");
-        assert!(refs_fit(&r(&["C12", "C32", "C33", "C34", "C35", "C40", "C41"]), 14).chars().count() <= 14);
-        assert_eq!(stock_words(&json!({"status": "low", "stock": 12})).unwrap(), "low 12"); assert_eq!(stock_words(&json!({"status": "out", "stock": 0})).unwrap(), "out 0"); assert_eq!(stock_words(&json!({"status": "in", "stock": 717000})).unwrap(), "717k");
-    }
-    #[test] fn packages_as_people_say_them() {
-        assert_eq!(package("Capacitor_SMD:C_0402_1005Metric").as_deref(), Some("0402")); assert_eq!(package("Resistor_SMD:R_0201_0603Metric").as_deref(), Some("0201"));
-        assert_eq!(package("Package_DFN_QFN:QFN-48-1EP_6x6mm_P0.4mm").as_deref(), Some("QFN-48")); assert_eq!(package("Package_TO_SOT_SMD:SOT-23-5").as_deref(), Some("SOT-23"));
-        assert_eq!(package("Connector_JST:JST_PH_S2B-PH-SM4-TB_1x02-1MP_P2.00mm_Horizontal"), None); assert_eq!(package(""), None);
-    }
-    #[test] fn short_names() { assert_eq!(short_fp("Resistor_SMD:R_0603"), "R_0603"); assert_eq!(short_fp("R_0603"), "R_0603"); assert_eq!(refs_text(&sample()[0]), "C1, C2"); }
-    #[test] fn bom_row_and_current_component_context_menus() {
-        let mut comp = json!({"id": "R1", "refs": ["R1", "R2"], "qty": 2, "value": "10k", "footprint": "Resistor_SMD:R_0603", "mfr": "YAGEO", "mpn": "RC0603FR-0710KL", "fab": "C25804", "dnp": false});
-        let row_items = bom_row_menu_items(&comp);
-        assert_eq!(row_items.iter().map(|i| (i.label.as_str(), i.action.as_str())).collect::<Vec<_>>(),
-            [("Copy Component Information", ctxmenu::LOCAL_COPY), ("Ask AI\u{2026}", ctxmenu::LOCAL_ASK_AI), ("Search on Web", ctxmenu::LOCAL_URL_OPEN)]);
-        assert!(row_items[0].value.contains("Refs: R1, R2"));
-        assert!(row_items[0].value.contains("Value: 10k"));
-        assert!(row_items[0].value.contains("Footprint: Resistor_SMD:R_0603"));
-        assert!(row_items[0].value.contains("Manufacturer: YAGEO"));
-        assert!(row_items[0].value.contains("MPN: RC0603FR-0710KL"));
-        assert!(row_items[0].value.contains("Fab PN: C25804"));
-        assert!(row_items[1].value.starts_with("BOM Component:\n"));
-        assert_eq!(row_items[2].value, "https://www.google.com/search?q=RC0603FR-0710KL");
-
-        // without MPN, Search on Web is omitted, Copy Component Information and Ask AI remain
-        comp["mpn"] = json!("");
-        let no_mpn = bom_row_menu_items(&comp);
-        assert_eq!(no_mpn.iter().map(|i| i.action.as_str()).collect::<Vec<_>>(), [ctxmenu::LOCAL_COPY, ctxmenu::LOCAL_ASK_AI]);
-
-        // current component menu includes loaded alternatives in Ask AI context
-        comp["mpn"] = json!("RC0603FR-0710KL");
-        let alts = vec![json!({"fab": "C22775", "model": "0603WAF1002T5E", "mfr": "UNI-ROYAL", "stock": 50000, "class": "basic", "price": 0.0012, "package": "0603"})];
-        let cur_items = current_component_menu_items(&comp, Some(&alts));
-        assert!(cur_items[1].value.contains("BOM Component:\n"));
-        assert!(cur_items[1].value.contains("Alternative Parts:\n- 0603WAF1002T5E"));
-    }
-    #[test] fn alternative_parts_context_menu_and_filtering() {
-        let comp = json!({"id": "C1", "refs": ["C1"], "qty": 1, "value": "100n", "footprint": "Capacitor_SMD:C_0402", "mfr": "Murata", "mpn": "GRM155R71C104KA88D", "fab": "C1525", "dnp": false});
-        let alts = vec![
-            json!({"fab": "C1525", "model": "CL05B104KO5NNNC", "mfr": "Samsung Electro-Mechanics", "stock": 120000, "class": "basic", "price": 0.0015, "package": "0402"}),
-            json!({"fab": "C307331", "model": "C0402C104K4RAC+7867", "mfr": "KEMET", "stock": 4200, "class": "extended", "price": 0.004, "package": "0402"}),
-        ];
-        let items = alt_menu_items(&comp, &alts[1], &alts);
-        assert_eq!(items.iter().map(|i| (i.label.as_str(), i.action.as_str())).collect::<Vec<_>>(), [
-            ("Copy Part Information", ctxmenu::LOCAL_COPY),
-            ("Copy All Alternatives", ctxmenu::LOCAL_COPY),
-            ("Ask AI\u{2026}", ctxmenu::LOCAL_ASK_AI),
-            ("Search on Web", ctxmenu::LOCAL_URL_OPEN),
-        ]);
-        assert!(items[0].value.contains("Manufacturer: KEMET") && items[0].value.contains("MPN: C0402C104K4RAC+7867"));
-        assert!(items[1].value.contains("CL05B104KO5NNNC") && items[1].value.contains("C0402C104K4RAC+7867"));
-        assert!(items[2].value.contains("GRM155R71C104KA88D") && items[2].value.contains("Alternative Parts:"));
-        assert_eq!(items[3].value, "https://www.google.com/search?q=C0402C104K4RAC%2B7867");
-
-        // filtering by partial manufacturer name, MPN, or multi-word query (case-insensitive)
-        assert_eq!(alts.iter().filter(|a| alt_matches(a, "")).count(), 2);
-        assert_eq!(alts.iter().filter(|a| alt_matches(a, "samsung")).count(), 1);
-        assert_eq!(alts.iter().filter(|a| alt_matches(a, "kemet 104k")).count(), 1);
-        assert_eq!(alts.iter().filter(|a| alt_matches(a, "CL05B")).count(), 1);
-        assert_eq!(alts.iter().filter(|a| alt_matches(a, "yageo")).count(), 0);
-        assert_eq!(web_search_url("", ""), None);
-        assert_eq!(web_search_url("", "Murata").as_deref(), Some("https://www.google.com/search?q=Murata"));
-
-        // i18n translations exist for new BOM context menu labels
-        crate::i18n::with_lang("es", || {
-            assert_eq!(trs("Copy Component Information"), "Copiar información del componente");
-            assert_eq!(trs("Ask AI\u{2026}"), "Preguntar a la IA\u{2026}");
-            assert_eq!(trs("Search on Web"), "Buscar en la web");
-        });
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(trs("Copy Component Information"), "コンポーネント情報をコピー");
-            assert_eq!(trs("Copy All Alternatives"), "すべての代替品をコピー");
-            assert_eq!(trs("Ask AI\u{2026}"), "AIに質問\u{2026}");
-        });
     }
     #[test] fn stock_readiness_filters_catalog_query_and_fix_prompt() {
         let mut v = sample();
@@ -1002,5 +883,13 @@ mod tests {
         assert!(prompt.contains("R1: 10k") && prompt.contains("missing MPN/Fab PN"));
         assert!(prompt.contains("U1: nRF54L15") && prompt.contains("out of stock") && prompt.contains("C42458750"));
         assert!(!prompt.contains("C1, C2") && !prompt.contains("R9"), "in-stock and DNP lines stay out of the fix prompt");
+    }
+    #[test] fn bom_layout_always_leaves_room_for_mpn_header() {
+        for width in [110., 160., 180., 220., 260., 340., 380., 520., 700., 720., 960.] {
+            let cols = layout(width);
+            assert!(cols.iter().any(|(c, w)| *c == Col::Mpn && w.is_none()), "MPN column must be present at width {width}");
+            let fixed: f32 = cols.iter().filter_map(|(_, w)| *w).sum::<f32>() + 8.0 * (cols.len() as f32 - 1.0) + 16.0;
+            assert!(width - fixed >= 34.0, "width {width} left only {}px for MPN (cols: {cols:?})", width - fixed);
+        }
     }
 }

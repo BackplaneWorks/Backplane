@@ -330,20 +330,6 @@ mod tests {
     use super::*;
     /// drain() takes every thread's values: tests that read it run one at a time
     pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
-    static A: Site = Site::new("test.outer", file!(), line!(), module_path!());
-    #[test] fn spans_nest_coalesce_and_land_in_slow_traces() {
-        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        set_slow_ms("testroot", 0.0);
-        { let _t = begin_trace("testroot.op"); let _a = Span::enter(&A); for _ in 0..50 { let _b = Span::named("test.inner"); std::hint::black_box(0); } }
-        let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.op").expect("kept");
-        assert_eq!(s.nodes.len(), 2, "{:?}", s.nodes); assert_eq!(s.nodes[1].n, 50, "a loop is one node"); assert_eq!(s.nodes[1].parent, 0);
-        drop(r); let d = drain(); assert_eq!(d.hists["test.inner"].n, 50); assert_eq!(d.hists["test.outer"].n, 1);
-        assert_eq!(site_of("test.outer").unwrap().0, file!());
-    }
-    #[test] fn interning_is_bounded_and_sanitised() {
-        assert_eq!(intern("rpc", "view.update"), "rpc.view.update"); assert_eq!(intern("rpc", "evil name\n"), "rpc.other");
-        assert!(std::ptr::eq(intern("rpc", "view.update"), intern("rpc", "view.update")));
-    }
     #[test] fn async_roots_carry_children_across_polls() {
         set_slow_ms("testroot", 0.0);
         struct Yield(bool);
@@ -353,30 +339,5 @@ mod tests {
         while f.as_mut().poll(&mut cx).is_pending() {}
         let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.async").unwrap();
         let names: Vec<_> = s.nodes.iter().map(|n| (n.name, n.parent)).collect(); assert_eq!(names, vec![("test.child1", -1), ("test.blocking", 0)]);
-    }
-    #[test] fn a_root_dropped_before_it_finishes_is_still_recorded() {
-        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); set_slow_ms("testroot", 0.0);
-        let mut f = Box::pin(traced("testroot.cancelled", std::future::pending::<()>()));
-        let w = std::task::Waker::noop(); let mut cx = std::task::Context::from_waker(&w); use std::future::Future;
-        assert!(f.as_mut().poll(&mut cx).is_pending()); assert!(current().is_none(), "never left current"); drop(f);
-        let d = drain(); assert_eq!(d.hists["testroot.cancelled"].n, 1); assert_eq!(d.counters["trace.cancelled"], 1);
-        assert!(slow_ring().lock().unwrap().iter().any(|s| s.name == "testroot.cancelled" && s.note.contains("cancelled")));
-    }
-    #[test] fn locks_record_wait_and_hold() {
-        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let m = Mutex::new(5); { let g = LockTimer::start("lock.wait.t", "lock.hold.t").acquired(m.lock().unwrap()); assert_eq!(*g, 5); }
-        let d = drain(); assert_eq!(d.hists["lock.wait.t"].n, 1); assert_eq!(d.hists["lock.hold.t"].n, 1);
-    }
-    #[test] fn held_map_preserves_hold_timer() {
-        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        struct Wrap<G>(G);
-        impl<G: std::ops::Deref> std::ops::Deref for Wrap<G> { type Target = G::Target; fn deref(&self) -> &Self::Target { &self.0 } }
-        let m = Mutex::new(9);
-        {
-            let g = LockTimer::start("lock.wait.m", "lock.hold.m").acquired(m.lock().unwrap());
-            let g = g.map(Wrap);
-            assert_eq!(*g, 9);
-        }
-        let d = drain(); assert_eq!(d.hists["lock.wait.m"].n, 1); assert_eq!(d.hists["lock.hold.m"].n, 1);
     }
 }

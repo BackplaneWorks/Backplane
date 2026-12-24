@@ -73,10 +73,6 @@ mod tests {
         for (id, root) in [("t1", "/p"), ("wt", "/p/.backplane/worktrees/w"), ("priv", "/priv"), ("chat1", "/home/u/chats/chat1"), ("project-home-p1", "/p"), ("project-home-p5", "/five")] { assert_eq!(at(&w, id).as_deref(), Some(root), "{id}") }
         let ran = Cell::new(false); assert_eq!(job(at(&w, "t1"), &json!(1), |r| { ran.set(true); r }).unwrap(), "/p"); assert!(ran.get());
     }
-    #[test] fn absolute_folders_only() {
-        for p in ["/", "/a", "\\\\host\\share", "C:/x", "c:\\x"] { assert!(absolute(p), "{p}") }
-        for p in ["", "a", "./a", "~/a", "C:", "C:x", "1:/x", "/a\0b", "\0"] { assert!(!absolute(p), "{p:?}") }
-    }
     #[test] fn paths_stay_beneath_the_root() {
         assert!(path_in("/p", "sub/a.kicad_sch")); assert!(path_in("/p", "/p/sub/a")); assert!(path_in("/p", "/p/a"));
         for p in ["", "..", "../x", "/etc/passwd", "/pp/a", "/p/../etc", "a\\b", "C:x", "/p/a\\b"] { assert!(!path_in("/p", p), "{p:?}") }

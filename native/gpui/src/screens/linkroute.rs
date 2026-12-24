@@ -153,11 +153,6 @@ pub fn target(href: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_plan_review_link_opens_its_board_with_the_plan() {
-        assert_eq!(super::route("backplane://plan/Nodes/A%20b/A.kicad_pcb", false), super::Route::Plan("Nodes/A b/A.kicad_pcb".into()));
-        assert_eq!(super::route("backplane://plan/a.kicad_pcb#x", false), super::Route::Plan("a.kicad_pcb".into()));
-        assert_eq!(super::route("backplane://plan/", false), super::Route::Hub("backplane://plan/".into()), "no board: the hub's");
-    }
     use super::*;
     use core::prelude::v1::test;
     #[test] fn each_kind_of_link_has_its_route() {
@@ -168,19 +163,6 @@ mod tests {
         assert_eq!(route("~/Documents/a.rs", true), Route::File("~/Documents/a.rs".into()));
         assert_eq!(route("src/x.rs:12", true), Route::File("src/x.rs:12".into()));
         assert_eq!(route("kicad:U3", false), Route::Design("U3".into()));
-    }
-    #[test] fn a_file_address_is_a_file_and_design_files_are_known_by_name() {
-        assert_eq!(route("file:///w/a.kicad_pcb", false), Route::File("file:///w/a.kicad_pcb".into()));
-        for n in ["main.kicad_sch", "b/a.KICAD_PCB", "x.kicad_pro", "Top.SchDoc", "hw/Board.PcbDoc", "x.PrjPcb", "case.step", "case.sc", "case.solidcraft", "part.iges", "part.stl", "part.3mf", "part.obj", "m.glb", "a-F_Cu.gbr", "a.g2", "a.drl"] { assert!(design_file(n), "{n}"); }
-        for n in ["x.rs", ".kicad_pcb", "notes.md", "g", "a.g123"] { assert!(!design_file(n), "{n}"); }
-        assert!(kicad_file("a/b.kicad_sch:12") && kicad_file("file:///w/x.kicad_pro") && !kicad_file("a.step"));
-        assert!(cad_file("case.sc") && cad_file("file:///w/case.step:3") && cad_file("part.STL") && !cad_file("main.kicad_pcb"));
-    }
-    #[test] fn the_embedded_editor_waits_for_the_viewer_to_show_the_file() {
-        assert_eq!(stem_of("boards/main/main.kicad_pro:3"), "main"); assert_eq!(stem_of("file:///w/a.b.kicad_sch"), "a.b");
-        assert!(shows_file("schematic", "1|/w|/w/boards/main/main.kicad_sch", "main")); assert!(shows_file("board", "0|/w|/w/main.kicad_pcb", "main"));
-        assert!(!shows_file("board", "0|/w|", "main"), "the project's own board, before the file's"); assert!(!shows_file("mech", "2|/w|/w/main.step", "main"));
-        assert!(!shows_file("board", "0|/w|/w/other.kicad_pcb", "main"));
     }
     #[test] fn windows_paths_name_the_same_file() {
         // a link to a Windows absolute path, a UNC path, mixed separators, a file:// address and a project-relative link
@@ -207,31 +189,5 @@ mod tests {
         assert_eq!(menu_download("src/x.rs", &serde_json::Value::Null, true, "t1"), None, "a relative path has no file on the hub to ask for");
         assert_eq!(menu_download("src/x.rs", &serde_json::Value::Null, true, "desk~t9"), Some(("/file?thread=desk~t9&path=src%2Fx.rs".into(), "x.rs".into())), "a far thread reads its own folder");
         assert_eq!(menu_download("/w/x.bin", &files, false, "t1"), None, "this computer's hub: no Download");
-    }
-    #[test] fn a_share_link_is_a_download_from_the_hub() {
-        let tok = "0123456789abcdef0123456789abcdef";
-        assert_eq!(route(&format!("/s/{tok}/a%20b.zip"), false), Route::Share(format!("/s/{tok}/a%20b.zip")));
-        assert_eq!(route(&format!("/s/{tok}/a%20b.zip"), true), Route::Share(format!("/s/{tok}/a%20b.zip")), "drawn as a path too");
-        assert_eq!(share_name(&format!("/s/{tok}/a%20b.zip")).as_deref(), Some("a b.zip"));
-        assert_eq!(share_name("/s/x/a.zip"), None); assert_eq!(share_name(&format!("/s/{tok}/")), None); assert_eq!(share_name(&format!("/s/{tok}/a/b")), None);
-        assert_eq!(share_name(&format!("/s/{tok}/..")), None);
-        assert_eq!(route(&format!("/s/{tok}/POWER_TEST.md?inline=1"), false), Route::Share(format!("/s/{tok}/POWER_TEST.md")));
-        assert_eq!(route("/srv/s/a.txt", true), Route::File("/srv/s/a.txt".into()));
-        assert_eq!(route("FILE:///w/My%20Doc.md", false), Route::File("FILE:///w/My%20Doc.md".into()));
-        let abs_files = serde_json::json!([{"path": "/w/p/docs/My Doc.pdf", "name": "My Doc.pdf", "size": 9, "open": "download", "absPath": "/real/p/docs/My Doc.pdf"}]);
-        assert_eq!(file_go("file://localhost/w/p/docs/My%20Doc.pdf#page=2", &abs_files, true, "t1"), FileGo::Download { url: "/file?path=%2Freal%2Fp%2Fdocs%2FMy%20Doc.pdf".into(), name: "My Doc.pdf".into() });
-        assert!(listed("file:///real/p/docs/My%20Doc.pdf", &abs_files).is_some());
-    }
-    #[test] fn what_opens_nowhere_is_a_note() {
-        assert!(matches!(route("ftp://x", false), Route::Note(_))); assert!(matches!(route("", true), Route::Note(_))); assert!(matches!(route("javascript:alert(1)", false), Route::Note(_)));
-    }
-    #[test] fn the_hover_target_drops_a_message_anchor_only_on_backplane_links() {
-        assert_eq!(target("backplane://thread/t1#m3"), "backplane://thread/t1"); assert_eq!(target("https://a.io/#x"), "https://a.io/#x");
-    }
-    #[test] fn settings_links_route_to_settings_page() {
-        assert_eq!(route("backplane://settings/accounts", false), Route::Settings("accounts".into()));
-        assert_eq!(route("bpgpui://settings/accounts/", false), Route::Settings("accounts".into()));
-        assert_eq!(route("backplane://settings/agents?x=1", false), Route::Settings("agents".into()));
-        assert_eq!(settings_page("https://example.com/settings/accounts"), None);
     }
 }

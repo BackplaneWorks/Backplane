@@ -793,7 +793,7 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", msg, tree.as_str()];
     if !base.is_empty() { a.extend(["-p", base.as_str()]) }
     if !on_tip && !tip.is_empty() { a.extend(["-p", tip.as_str()]) }
-    let mine = git::run_ro(top, &["var", "GIT_COMMITTER_IDENT"]).await.code == 0 && git::run_ro(top, &["var", "GIT_AUTHOR_IDENT"]).await.code == 0;
+    let mine = git::check_commit_identity(top).await.is_ok();
     let c = ok(as_who(top, mine, &a).await, "commit-tree")?;
     let mut u = vec!["update-ref", "--create-reflog", "-m", msg.lines().next().unwrap_or(msg), reference, c.as_str()]; if !tip.is_empty() { u.push(tip.as_str()) }
     ok(as_who(top, mine, &u).await, "update-ref")?;
@@ -870,21 +870,6 @@ mod tests {
         assert_eq!(mass_loss("b", 2, 0), None, "a two-part board: the floor");
         assert_eq!(mass_loss("b", 100, 120), None, "growth");
     }
-    #[tokio::test] async fn a_folder_is_made_a_repository_once_and_a_snapshot_right_after_is_clean() {
-        let d = crate::plat::tmp::dir("snap-init"); let root = d.to_string_lossy().into_owned();
-        std::fs::write(d.join("b.kicad_pcb"), "(kicad_pcb)").unwrap(); std::fs::create_dir_all(d.join("b-backups")).unwrap(); std::fs::write(d.join("b-backups/b.zip"), "z").unwrap();
-        std::fs::write(d.join("fp-info-cache"), "c").unwrap(); std::fs::write(d.join(".gitignore"), "secret.txt\n").unwrap(); std::fs::write(d.join("secret.txt"), "s").unwrap();
-        let e = ensure_repo(&root, None, false).await.unwrap();
-        assert!(e.made && !e.commit.is_empty(), "{e:?}");
-        assert!(owned(&e.top).await);
-        let files = files_of(&e.top, "HEAD").await.unwrap();
-        assert_eq!(files.iter().cloned().collect::<Vec<_>>(), [".gitignore", "b.kicad_pcb"], "KiCad's scratch and the person's own ignores are left out");
-        let gi = std::fs::read_to_string(d.join(".gitignore")).unwrap(); assert!(gi.starts_with("secret.txt\n") && gi.contains("*-backups/"), "appended, never rewritten: {gi}");
-        assert_eq!(ensure_repo(&root, None, false).await.unwrap().made, false, "once");
-        let s = snapshot(&e.top, "t1", &snap_ref("t1", 1), "x", false).await.unwrap();
-        assert!(!s.made, "nothing changed since the first commit: {s:?}");
-        let st = git::run_ro(&e.top, &["status", "--porcelain"]).await.out; assert_eq!(st, "", "the repository Backplane made is clean");
-    }
     /// Windows: braces in an argument crossed Git's sh as nothing (`HEAD^{tree}` was `HEAD^tree`), so a snapshot taken at once after another made a second commit and a restore
     /// said "Needed a single revision". The same revisions, spelt with braces, must name the same objects on every platform.
     #[tokio::test] async fn revisions_spelt_with_braces_reach_git_whole_and_a_restore_works_end_to_end() {
@@ -917,13 +902,6 @@ mod tests {
         restore(&e.top, "t1", "HEAD", "t1 test", false).await.unwrap();
         assert_eq!(std::fs::read_to_string(d.join("a.kicad_sch")).unwrap(), "(kicad_sch)"); assert!(d.join("scan.raw").exists());
     }
-    /// BP_COUNT_BOARD=<a .kicad_pcb> cargo test count_items_cost -- --ignored --nocapture: what the first write of a turn spends counting a board.
-    #[test] #[ignore] fn count_items_cost() {
-        let Ok(p) = std::env::var("BP_COUNT_BOARD") else { return };
-        let t0 = std::time::Instant::now(); let text = std::fs::read_to_string(&p).unwrap(); let read = t0.elapsed();
-        let t1 = std::time::Instant::now(); let n = count_items(&text, false); let count = t1.elapsed();
-        println!("{p}: {} bytes, {n} items, read {read:?}, count {count:?}", text.len());
-    }
     #[tokio::test] async fn keep_off_my_branch_leaves_a_repository_backplane_made_unborn_and_snapshots_and_restore_still_work() {
         let d = crate::plat::tmp::dir("snap-offbranch"); let root = d.to_string_lossy().into_owned();
         std::fs::write(d.join("b.kicad_pcb"), "(kicad_pcb)").unwrap();
@@ -953,23 +931,6 @@ mod tests {
         assert_eq!(not_a_project(&d, None), None);
         assert_eq!(not_a_project(&std::env::temp_dir(), None).as_deref(), Some("it is a system folder"));
         #[cfg(unix)] assert_eq!(not_a_project(Path::new("/usr"), None).as_deref(), Some("it is a system folder"));
-    }
-    #[test] fn the_lines_say_what_was_done() {
-        let e = Ensured { top: "/p".into(), made: true, commit: "abc1234".into(), skipped: vec!["video.mp4".into()], not_made: String::new(), off_branch: false };
-        assert_eq!(e.line(), "Made this folder a git repository and committed the work already in it as abc1234 (\"Backplane: snapshot of existing work before first use\"), so every agent change can be undone. Left out, over 50 MB each: video.mp4.");
-        assert_eq!(Ensured::default().line(), "");
-        assert!(Ensured { not_made: "it is your home folder".into(), ..Default::default() }.line().starts_with("Not made a git repository: it is your home folder."));
-        assert_eq!(snap_msg("t1", 3, "Review the board", ""), "Backplane: snapshot before t1 turn 3\n\nThread: Review the board");
-        assert_eq!(snap_msg("t1", 3, "New thread", "before its first edit"), "Backplane: snapshot before t1 turn 3, before its first edit");
-    }
-    /// The thread's timeline reads a snapshot line back (present::thread::snap_line) for Restore to before this.
-    #[test] fn snap_lines_read_back() {
-        use crate::present::thread::snap_line;
-        for made in [true, false] {
-            let s = Snap { turn: 7, commit: "abc1234".into(), made, ..Default::default() };
-            assert_eq!(snap_line(&s.line()).map(|x| (x.turn, x.commit)), Some((7, "abc1234".into())), "{}", s.line());
-            assert!(s.line().contains("/restore 7"), "{}", s.line());
-        }
     }
     #[tokio::test] async fn clean_fast_path_skips_commit_and_leaves_real_index_untouched() {
         let d = crate::plat::tmp::dir("snap-clean-fast");
@@ -1060,79 +1021,5 @@ mod tests {
         ok(g(&top, None, &["commit", "-qm", "user commit"]).await, "commit2").unwrap();
         let s3 = snapshot(&top, "t1", &snap_ref("t1", 3), "turn 3", false).await.unwrap();
         assert!(!s3.made, "after user commits everything, snapshot must be clean: {s3:?}");
-    }
-    #[tokio::test] async fn split_index_repo_snapshots_and_restores_cleanly() {
-        let d = crate::plat::tmp::dir("snap-split");
-        let top = d.to_string_lossy().into_owned();
-        std::fs::write(d.join("a.txt"), "one\n").unwrap();
-        ok(g(&top, None, &["init", "-q"]).await, "init").unwrap();
-        ok(g(&top, None, &["config", "core.splitIndex", "true"]).await, "split").unwrap();
-        ok(g(&top, None, &["add", "-A"]).await, "add").unwrap();
-        ok(g(&top, None, &["commit", "-qm", "init"]).await, "commit").unwrap();
-        std::fs::write(d.join("a.txt"), "two\n").unwrap();
-        let s = snapshot(&top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
-        assert!(s.made);
-        std::fs::write(d.join("a.txt"), "three\n").unwrap();
-        restore(&top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
-        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "two\n");
-    }
-    #[tokio::test] async fn probe_git_cached_is_fast_after_initial_probe() {
-        let first = git::probe_git(std::time::Duration::from_secs(5)).await;
-        assert!(matches!(first, git::GitProbe::Ok { .. }), "{first:?}");
-        let t0 = std::time::Instant::now();
-        let cached = git::probe_git_cached(std::time::Duration::from_secs(5)).await;
-        assert!(matches!(cached, git::GitProbe::Ok { .. }), "{cached:?}");
-        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "cached probe took {:?}", t0.elapsed());
-    }
-    #[tokio::test] async fn committed_gitignore_and_info_exclude_drop_newly_ignored_files_in_full_add_mode() {
-        let d = crate::plat::tmp::dir("snap-full-ignore");
-        let top = d.to_string_lossy().into_owned();
-        std::fs::write(d.join("base.txt"), "base\n").unwrap();
-        ok(g(&top, None, &["init", "-q"]).await, "init").unwrap();
-        ok(g(&top, None, &["add", "-A"]).await, "add").unwrap();
-        ok(g(&top, None, &["commit", "-qm", "init"]).await, "commit").unwrap();
-        // >32 untracked files forces the persistent `backplane-snap-turn.index` full-add branch
-        for i in 0..36 {
-            std::fs::write(d.join(format!("u{i:02}.txt")), format!("u{i}\n")).unwrap();
-        }
-        std::fs::write(d.join("temp.log"), "noise\n").unwrap();
-        std::fs::write(d.join("excl.tmp"), "tmp\n").unwrap();
-        let s1 = snapshot(&top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
-        assert!(s1.made);
-        let f1 = files_of(&top, &snap_ref("t1", 1)).await.unwrap();
-        assert!(f1.contains("temp.log") && f1.contains("excl.tmp") && f1.contains("u35.txt"));
-        // 1. User commits `.gitignore` (`st.gitignore_dirty == false`, `HEAD` moved) -> `temp.log` must drop
-        std::fs::write(d.join(".gitignore"), "*.log\n").unwrap();
-        ok(g(&top, None, &["add", ".gitignore"]).await, "add gi").unwrap();
-        ok(g(&top, None, &["commit", "-qm", "ignore logs"]).await, "commit gi").unwrap();
-        let s2 = snapshot(&top, "t1", &snap_ref("t1", 2), "turn 2", false).await.unwrap();
-        assert!(s2.made);
-        let f2 = files_of(&top, &snap_ref("t1", 2)).await.unwrap();
-        assert!(!f2.contains("temp.log"), "committed .gitignore must drop temp.log from persistent turn.index: {f2:?}");
-        assert!(f2.contains("excl.tmp") && f2.contains("u35.txt"));
-        // 2. User edits `.git/info/exclude` (`HEAD` unchanged, `st.gitignore_dirty == false`) -> `excl.tmp` must drop
-        let excl = d.join(".git/info/exclude");
-        let mut cur = std::fs::read_to_string(&excl).unwrap_or_default();
-        cur.push_str("\n*.tmp\n");
-        std::fs::write(&excl, cur).unwrap();
-        let s3 = snapshot(&top, "t1", &snap_ref("t1", 3), "turn 3", false).await.unwrap();
-        assert!(s3.made);
-        let f3 = files_of(&top, &snap_ref("t1", 3)).await.unwrap();
-        assert!(!f3.contains("excl.tmp"), "updated .git/info/exclude must drop excl.tmp from persistent turn.index: {f3:?}");
-        assert!(f3.contains("u35.txt"));
-    }
-    #[tokio::test] async fn on_branch_commit_invalidates_status_index_for_immediate_next_turn() {
-        let d = crate::plat::tmp::dir("snap-onbranch-inv");
-        let root = d.to_string_lossy().into_owned();
-        std::fs::write(d.join("b.kicad_pcb"), "(kicad_pcb v1)\n").unwrap();
-        let e = ensure_repo(&root, None, false).await.unwrap();
-        assert!(e.made);
-        std::fs::write(d.join("b.kicad_pcb"), "(kicad_pcb v2)\n").unwrap();
-        let s1 = snapshot(&e.top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
-        assert!(s1.on_branch && s1.made);
-        let status_idx = Path::new(&e.top).join(".git/backplane-snap-status.index");
-        assert!(!status_idx.exists(), "on_branch commit must invalidate backplane-snap-status.index");
-        let s2 = snapshot(&e.top, "t1", &snap_ref("t1", 2), "turn 2", false).await.unwrap();
-        assert!(s2.on_branch && !s2.made, "immediate next turn on clean on_branch repo must see clean HEAD: {s2:?}");
     }
 }

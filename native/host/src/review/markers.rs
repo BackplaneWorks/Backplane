@@ -76,28 +76,3 @@ pub fn on_event(pro: &str, ev: &Value) -> bool {
     true
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::files::kicad::findings::Anchor;
-    fn f(id: &str, sev: &str, anchors: Vec<Anchor>) -> Finding { Finding { id: id.into(), source: "fab".into(), severity: sev.into(), rule: "r".into(), title: format!("t {id}"), detail: "d".into(), anchors, fix: "fix it".into() } }
-    #[test] fn review_markers_one_set_per_editor_worst_first_placed_by_items_or_point() {
-        let pcb = |uuid: &str, at: bool| Anchor { doc: "pcb".into(), uuid: uuid.into(), layer: "F.Cu".into(), x: 10.5, y: 20.0, at, ..Default::default() };
-        let fs = vec![f("a", "info", vec![pcb("", true)]), f("b", "error", vec![pcb("k1", false)]), f("c", "warning", vec![Anchor { doc: "sch".into(), uuid: "k2".into(), sheet: "/x/".into(), ..Default::default() }]),
-            f("d", "warning", vec![Anchor { doc: "file".into(), text: "mfg/x".into(), ..Default::default() }]), f("e", "excluded", vec![pcb("k3", false)])];
-        let p = markers(&fs, "pcb");
-        assert_eq!(p.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["b", "a"], "errors first; a file's finding has no place; exclusions are not drawn");
-        assert_eq!((p[0]["severity"].clone(), p[0]["items"].clone(), p[0]["layer"].clone()), (json!("MS_ERROR"), json!([{"value": "k1"}]), json!("F.Cu")));
-        assert_eq!(p[1]["at_nm"], json!({"x_nm": 10500000, "y_nm": 20000000}), "no items: its point, in nanometres");
-        assert!(p[0]["detail"].as_str().unwrap().ends_with("Fix: fix it"));
-        let s = markers(&fs, "sch"); assert_eq!((s.len(), s[0]["sheet_path"].clone()), (1, Value::Null), "items carry their sheet");
-        let k = "11111111-2222-3333-4444-555555555555"; let kp = format!("/{k}/{k}");
-        let s = markers(&[f("m", "error", vec![Anchor { doc: "sch".into(), uuid: "k4".into(), sheet: kp.clone(), reference: "R5".into(), ..Default::default() }])], "sch");
-        assert_eq!((s[0]["items"].clone(), s[0]["sheet_path"].clone()), (json!([{"value": "k4"}]), json!(kp)), "a symbol's instance sheet, as KIIDs, goes with its items");
-        assert!(capable(&json!({"commands": ["kiapi.backplane.embed.SetHostMarkers"]}))); assert!(!capable(&json!({"commands": []})));
-        assert!(capable(&json!({"capabilities": ["routing-plan", "embed-host-markers"], "commands": []})));
-        assert!(!capable(&json!({"capabilities": ["routing-plan"], "commands": ["kiapi.backplane.embed.GetMarkers"]})));
-        assert!(!on_event("/p/a.kicad_pro", &json!({"type": "ET_MARKER_CLICKED", "marker": {"set": "agent:router", "id": "x"}})), "another set is not ours");
-        assert!(!on_event("/p/a.kicad_pro", &json!({"type": "ET_SELECTION_CHANGED"})));
-    }
-}

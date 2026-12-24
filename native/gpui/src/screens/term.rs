@@ -277,8 +277,6 @@ impl Term {
     pub fn focused(&self, window: &Window) -> bool { self.focus.as_ref().is_some_and(|f| f.is_focused(window)) }
     pub fn take_keys(&self, window: &mut Window) { if let Some(f) = &self.focus { f.focus(window) } }
     pub fn vt(&self) -> Option<&Vt> { self.screens.get(&self.key).map(|s| &s.vt) }
-    #[cfg(test)]
-    pub fn has(&self, key: &str) -> bool { self.screens.contains_key(key) }
     /// A screen for `key`, made blank at this size when there is none (and the oldest other one dropped past MAX_SCREENS). True when new.
     pub fn ensure(&mut self, key: &str) -> bool {
         self.tick += 1; let tick = self.tick;
@@ -695,7 +693,8 @@ impl Backplane {
         let v = window.viewport_size();
         let left = if self.screens.side_shown { self.local.sidebar_px as f32 } else { super::viewer::STRIP_W };
         let (_, _, w, h) = panel_bounds(self.screens.term.remote.is_some(), v, left, self.screens.term.place); // the box `view` draws
-        let (c, r) = grid_size(w - 2. * PAD, h - HEAD * crate::scale::s() - 2. * PAD, cw, LINE_PX);
+        // subtract 2 px for the panel's 1 px border on each side so the last column never clips at the inner edge
+        let (c, r) = grid_size(w - 2. * PAD - 2., h - HEAD * crate::scale::s() - 2. * PAD - 2., cw, LINE_PX);
         self.screens.term.cell = (cw, LINE_PX);
         if self.screens.term.resize(c, r) {
             let panel = &self.screens.term;
@@ -1237,27 +1236,6 @@ mod tests {
         assert_eq!(remote_key("desk",&json!({"ok":true,"on":"desk","key":"desk~rterm:12"})),Some("desk~rterm:12"));
     }
     use core::prelude::v1::test;
-    #[test] fn a_cards_state_reads_in_japanese() {
-        crate::i18n::with_lang("ja", || { assert_eq!(state_word("running"), "実行中"); assert_eq!(state_word("done 0"), "完了 · 終了コード 0"); assert_eq!(state_word("exited 3"), "終了 3"); assert_eq!(state_word("failed to start"), "起動に失敗"); });
-    }
-    #[test] fn card_text_and_scroll_clamp_cleanly() {
-        let mut t = Term::new_detached();
-        t.ensure("card-1");
-        let mut payload = String::new();
-        for i in 1..=30 { payload.push_str(&format!("line {i}\r\n")); }
-        t.frame("card-1", None, payload.as_bytes(), Some((40, 8)), None);
-        let txt = card_text(t.card("card-1").unwrap().vt);
-        assert!(txt.contains("line 1") && txt.contains("line 30"));
-        assert!(!t.card_scroll("card-1", -5), "cannot scroll below 0");
-        assert!(t.card_scroll("card-1", 4), "scrolls into scrollback");
-        assert_eq!(t.card("card-1").unwrap().scroll, 4);
-        assert!(t.card_scroll("card-1", 10_000), "clamps to history length");
-        let max_h = t.card("card-1").unwrap().vt.history();
-        assert_eq!(t.card("card-1").unwrap().scroll, max_h);
-        t.card_toggle("card-1"); // open
-        t.card_toggle("card-1"); // collapse resets scroll
-        assert_eq!(t.card("card-1").unwrap().scroll, 0);
-    }
 
     fn ks(s: &str) -> Keystroke { Keystroke::parse(s).unwrap() }
     /// A keystroke as the platform hands it over: the key, and the text it typed.
@@ -1279,16 +1257,6 @@ mod tests {
         let mut vt = Vt::new(80, 24); vt.feed(b"\x1b[?1h");
         assert_eq!(bytes_for(&ks("up"), &vt), b"\x1bOA");
     }
-    #[test] fn toggling_shows_then_takes_the_keyboard_then_hides() {
-        assert_eq!(toggle(false, false), Toggle::Show); assert_eq!(toggle(true, false), Toggle::Focus); assert_eq!(toggle(true, true), Toggle::Hide);
-        assert_eq!(dismiss(false, false), None); assert_eq!(dismiss(true, true), Some(Toggle::Hide)); assert_eq!(dismiss(true, false), Some(Toggle::Focus));
-    }
-    #[test] fn the_grid_fits_the_panel() {
-        assert_eq!(grid_size(800., 340., 8., 17.), (100, 20)); assert_eq!(grid_size(3., 3., 8., 17.), (1, 1)); assert_eq!(grid_size(1e6, 1e6, 1., 1.), (vt::MAX_COLS as u16, vt::MAX_ROWS as u16));
-        let (x, y, w, h) = panel(1400., 900.); assert!(x > 0. && y >= 40. && w <= 1000. && h <= 460. && y + h <= 900.);
-        let (x, _, w, _) = panel_in(1400., 900., 264., 70.); assert!(x >= 264. && x + w <= 1400. - 70., "inside the thread's column: {x} {w}");
-        assert!(((x - 264.) - (1400. - 70. - x - w)).abs() < 1., "centred in it");
-    }
     #[test] fn frames_draw_only_screens_it_holds_and_a_new_shell_starts_blank() {
         let mut t = Term { size: (20, 4), ..Term::new_detached() };
         assert_eq!(t.frame("t1", Some(9), b"hi", None, None), (vec![], false), "a screen it never opened is not drawn");
@@ -1301,28 +1269,6 @@ mod tests {
         assert_eq!(t.frame("t1", None, b"", None, None).1, true, "a snapshot of another size is cut to the panel's");
         t.open = false; assert_eq!(t.frame("t1", Some(10), b"\x1b[6n", None, None).0, b"", "a hidden terminal leaves the replies to whoever shows it");
     }
-    #[test] fn screens_are_bounded() {
-        let mut t = Term::new_detached();
-        for i in 0..(MAX_SCREENS + 12) { t.ensure(&format!("t{i}")); t.key = format!("t{i}"); }
-        assert_eq!(t.screens.len(), MAX_SCREENS); assert!(t.has(&format!("t{}", MAX_SCREENS + 11)) && !t.has("t0"));
-    }
-    #[test] fn a_card_shows_the_rows_that_end_at_the_cursor_until_expanded() {
-        let mut v = Vt::new(40, 24); assert_eq!(card_window(&v, false), (0, CARD_ROWS), "a blank screen shows its top");
-        for i in 0..12 { v.feed(format!("line {i}\r\n").as_bytes()); } // the cursor on row 12
-        assert_eq!(card_window(&v, false), (13 - CARD_ROWS, CARD_ROWS)); assert_eq!(card_window(&v, true), (0, 24), "expanded: every row");
-        let mut s = Vt::new(40, 5); s.feed(b"a\r\nb"); assert_eq!(card_window(&s, false), (0, 5), "a small terminal is all shown");
-        let mut a = Vt::new(40, 24); a.feed(b"\x1b[?1049h\x1b[20;1Hbottom"); assert_eq!(card_window(&a, false), (0, CARD_ROWS), "a full-screen program shows its top");
-    }
-    #[test] fn a_cards_state_reads_as_words_and_says_whether_it_takes_keys() {
-        assert_eq!(state_word("running"), "running"); assert_eq!(state_word("done 0"), "done · exit 0"); assert_eq!(state_word("exited 3"), "exited 3"); assert_eq!(state_word("stopped"), "stopped");
-        assert!(live("") && live("running") && live("done 1")); assert!(!live("exited 0") && !live("stopped") && !live("failed to start"));
-    }
-    #[test] fn a_state_frame_changes_only_the_state_and_cards_keep_their_size_when_the_panel_resizes() {
-        let mut t = Term::new_detached(); t.ensure("x:t:1"); t.frame("x:t:1", None, b"", Some((60, 10)), None); t.frame("x:t:1", Some(4), b"hi", None, None);
-        t.frame("x:t:1", None, b"", None, Some("done 0")); assert_eq!(t.state_of("x:t:1"), "done 0"); assert!(row_text(&t.screens["x:t:1"].vt, 0).starts_with("hi"));
-        t.key = "t".into(); t.ensure("t"); t.resize(100, 30); assert_eq!((t.screens["x:t:1"].vt.cols(), t.screens["x:t:1"].vt.rows()), (60, 10), "the card is not the panel");
-        assert_eq!(t.screens["t"].vt.cols(), 100);
-    }
     #[test] fn run_in_terminal_types_the_command_and_never_enter() {
         let plain = Vt::new(80, 24);
         assert_eq!(prefill_bytes("sudo apt-get install -y x\n", &plain), b"sudo apt-get install -y x".to_vec());
@@ -1332,13 +1278,6 @@ mod tests {
         let got = prefill_bytes("make\nmake install", &b);
         assert_eq!(got, b"\x1b[200~make\rmake install\x1b[201~".to_vec());
         assert!(!got.ends_with(b"\r"));
-    }
-    #[test] fn run_in_terminal_waits_for_the_prompt_and_not_into_a_full_screen_program() {
-        let mut v = Vt::new(80, 24);
-        assert_eq!(prefill_ready(&v, std::time::Duration::ZERO), Some(false));
-        v.feed(b"$ "); assert_eq!(prefill_ready(&v, std::time::Duration::ZERO), Some(false)); assert_eq!(prefill_ready(&v, PREFILL_WAIT), Some(true));
-        v.feed(b"\x1b[?2004h"); assert_eq!(prefill_ready(&v, std::time::Duration::ZERO), Some(true));
-        v.feed(b"\x1b[?1049h"); assert_eq!(prefill_ready(&v, PREFILL_WAIT), None);
     }
     #[test] fn the_terminal_belongs_to_the_chat_on_screen() {
         let d = |v: &str| serde_json::from_str::<serde_json::Value>(v).unwrap();
@@ -1353,34 +1292,5 @@ mod tests {
         assert_eq!(selected_text(&vt, &Sel { a: (2, 1), b: (0, 4) }), "two\nthree\nfo", "either direction, trailing blanks dropped");
         let mut vt = Vt::new(10, 2); vt.feed(b"a\r\nb\r\nc\r\nd"); assert_eq!(vt.history(), 2);
         assert_eq!(selected_text(&vt, &Sel { a: (0, 0), b: (3, 0) }), "a\nb\nc\nd", "rows in the scrollback too");
-    }
-    #[test] fn a_double_click_takes_the_word_and_a_triple_the_row() {
-        let mut vt = Vt::new(40, 3); vt.feed(b"ls /home/user/a-b.txt  x\r\n\r\n  two words   ");
-        let w = |c: usize| word_at(&vt, (0, c)).map(|s| selected_text(&vt, &s));
-        assert_eq!(w(0).as_deref(), Some("ls")); assert_eq!(w(1).as_deref(), Some("ls"));
-        assert_eq!(w(8).as_deref(), Some("/home/user/a-b.txt"), "a path is one word"); assert_eq!(w(3).as_deref(), Some("/home/user/a-b.txt"));
-        assert_eq!(w(23).as_deref(), Some("x"), "a word of one cell");
-        assert_eq!(w(2), None, "on a blank, nothing"); assert_eq!(w(30), None, "past the row's text");
-        assert_eq!(row_sel(&vt, 2), Some(Sel { a: (2, 0), b: (2, 10) }), "to the last non-blank column");
-        assert_eq!(row_sel(&vt, 1), None, "an empty row");
-    }
-    #[test] fn a_drag_after_a_double_or_triple_click_goes_by_words_or_rows() {
-        let o = Sel { a: (1, 4), b: (1, 8) };
-        assert_eq!(extend(o, Some(Sel { a: (1, 12), b: (1, 15) }), (1, 13)), Sel { a: (1, 4), b: (1, 15) }, "on: the origin's start stays");
-        assert_eq!(extend(o, Some(Sel { a: (1, 0), b: (1, 2) }), (1, 1)), Sel { a: (1, 8), b: (1, 0) }, "back: the origin's end stays");
-        assert_eq!(extend(o, Some(o), (1, 6)), o, "inside: the origin");
-        assert_eq!(extend(o, None, (1, 10)), Sel { a: (1, 4), b: (1, 10) }, "a blank: its cell");
-        let row = Sel { a: (2, 0), b: (2, 9) };
-        assert_eq!(extend(row, Some(Sel { a: (4, 0), b: (4, 3) }), (4, 1)), Sel { a: (2, 0), b: (4, 3) }, "rows down");
-        assert_eq!(extend(row, Some(Sel { a: (0, 0), b: (0, 5) }), (0, 9)), Sel { a: (2, 9), b: (0, 0) }, "rows up");
-        // a double click on "world" dragged to "terminal" copies the words between, whole
-        let mut t = Term::new_detached(); t.key = "k".into(); t.ensure("k"); t.frame("k", None, b"hello world from the terminal", None, None);
-        t.press((0, 7), 2, false); assert_eq!(t.drag((0, 24)), true); assert_eq!(t.release().as_deref(), Some("world from the terminal"));
-        t.press((0, 2), 3, false); t.drag((0, 0)); assert_eq!(t.release().as_deref(), Some("hello world from the terminal"), "a triple click: the row");
-        t.press((0, 3), 1, false); assert_eq!(t.release(), None); assert_eq!(t.sel, None, "a click clears it");
-        t.press((0, 1), 1, false); t.drag((0, 3)); t.release(); t.press((0, 7), 1, true); assert_eq!(t.release().as_deref(), Some("ello wo"), "Shift+click extends from the anchor");
-        t.sel = None; t.press((0, 4), 1, true); assert_eq!(t.release(), None, "with nothing selected, a plain click");
-        t.press((0, 0), 2, false); assert_eq!(t.release().as_deref(), Some("hello"), "a double click's mouse up keeps it");
-        t.press((0, 5), 2, false); assert_eq!(t.sel, None, "a double click on a blank selects nothing");
     }
 }

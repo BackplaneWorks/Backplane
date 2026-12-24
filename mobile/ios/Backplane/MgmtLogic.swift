@@ -2,7 +2,7 @@ import Foundation
 
 // The BOM and Checks panels beside the phone's board and schematic (docs/MANAGEMENT.md, feature `mgmt`): how a row's words are made from the
 // hub's `mgmt.bom.*` and `mgmt.checks.*` info. The rules are the hub's; this only shortens for a narrow screen, the same way Android's `Mgmt`
-// (DataMgmt.kt) does. Pure: no UI, no socket (test: Tests/MgmtLogicTests.swift; scripts/mobile/ios-unit-tests.sh). Views: DataMgmt.swift.
+// (DataMgmt.kt) does. Pure: no UI, no socket. Views: DataMgmt.swift.
 enum Mgmt {
     /// The panels this app draws (one the hub has that the phone has no view for stays on the desktop).
     static let drawn: Set<String> = ["bom", "checks", "plan"]

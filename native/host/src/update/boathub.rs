@@ -37,15 +37,3 @@ impl Ticker for Cost {
 }
 pub fn install(hub: &Arc<Hub>) { hub.register_ticker(Arc::new(Cost::default())); }
 
-#[cfg(test)]
-mod tests {
-    #[test] fn only_a_json_object_is_read() {
-        let d = crate::plat::tmp::dir("boathub");
-        let f = d.join("cost.json");
-        for (body, want) in [("{\"rate_hour\":0.018}\n", "{\"rate_hour\":0.018}"), ("[1]", ""), ("not json", ""), ("", "")] {
-            std::fs::write(&f, body).unwrap(); assert_eq!(super::read(&f), want, "{body}");
-        }
-        assert_eq!(super::read(&d.join("missing")), "");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-}

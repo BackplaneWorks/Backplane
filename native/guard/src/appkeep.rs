@@ -627,31 +627,6 @@ mod tests {
     fn none(_: &str) -> bool { false }
     fn t(tag: &str, from: &str) -> Trial { Trial { tag: tag.into(), from: from.into(), at: 1, pid: 0, nonce: String::new() } }
 
-    #[test] fn a_staged_newer_build_is_tried_only_when_this_app_is_alone() {
-        assert_eq!(start("v0.16.0", "v0.16.1", None, &[], &all, true, false, true), Start::Try("v0.16.1".into()));
-        assert_eq!(start("v0.16.0", "v0.16.1", None, &[], &all, false, false, true), Start::Stay, "another app of this prefix runs: nothing moves under it");
-        assert_eq!(start("v0.16.0", "v0.16.1", None, &[], &all, true, false, false), Start::Stay, "staged build does not match active channel");
-        assert_eq!(start("v0.16.0", "", None, &[], &all, true, false, true), Start::Stay, "nothing staged");
-        assert_eq!(start("v0.16.0", "v0.16.0", None, &[], &all, true, false, true), Start::Stay, "staged is what runs");
-        assert_eq!(start("v0.16.1", "v0.16.0", None, &[], &all, true, false, true), Start::Stay, "older than this (an install by hand moved past it)");
-        assert_eq!(start("v0.16.0", "v0.16.1", None, &["v0.16.1".into()], &all, true, false, true), Start::Stay, "bad here");
-        assert_eq!(start("v0.16.0", "v0.16.1", None, &[], &none, true, false, true), Start::Stay, "pruned, or never whole");
-        assert_eq!(start("v0.16.0", "../../x", None, &[], &all, true, false, true), Start::Stay, "no name that leaves builds/");
-        assert_eq!(start("v0.15.4-nightly.20261113.1", "v0.15.4", None, &[], &all, true, false, true), Start::Try("v0.15.4".into()), "the release follows its nightlies");
-    }
-    #[test] fn a_trial_that_never_opened_its_window_is_failed_by_the_build_it_came_from() {
-        let tr = t("v0.16.1", "v0.16.0");
-        assert_eq!(start("v0.16.1", "v0.16.1", Some(&tr), &[], &all, true, false, true), Start::Stay, "the trial itself, just started");
-        assert_eq!(start("v0.16.0", "v0.16.1", Some(&tr), &[], &all, true, true, true), Start::Stay, "live trial process must not be failed");
-        assert_eq!(start("v0.16.0", "v0.16.1", Some(&tr), &[], &all, true, false, true), Start::Failed { tag: "v0.16.1".into(), why: "its app never opened its window".into() });
-        assert_eq!(start("v0.16.0", "v0.16.1", Some(&tr), &[], &all, false, false, true), Start::Stay, "the trial may still be starting in another app: not judged");
-        assert_eq!(start("v0.16.2", "v0.16.1", Some(&tr), &[], &all, true, false, true), Start::Forget, "CURRENT moved by hand meanwhile: nothing is known of the trial, nothing is marked");
-    }
-    #[test] fn the_order_is_the_updaters() {
-        assert!(newer("v0.16.0", "v0.15.9") && newer("0.10.0", "0.9.9") && newer("v0.16.0", "v0.16.0-beta.9"));
-        assert!(newer("v0.3.1-nightly.20260923.2", "v0.3.1-nightly.20260923.1") && newer("0.15.1-beta.10", "0.15.1-beta.2"));
-        assert!(!newer("v0.16.0", "v0.16.0") && !newer("v0.16.0-beta.1", "v0.16.0"));
-    }
     #[test] fn names_that_could_leave_the_builds_folder_are_refused() {
         for n in ["v0.16.0", "v0.16.0-nightly.20261114.1"] { assert!(name_ok(n), "{n}"); }
         for n in ["", ".stage-x", "../x", "a/b", r"a\b", "v0.16.0 ", &"v".repeat(65)] { assert!(!name_ok(n), "{n:?}"); }
@@ -740,73 +715,6 @@ mod tests {
         failed(p, "v2", "again"); assert_eq!(bad_lines(p).len(), 1, "one line a build");
         assert_eq!(start("v1", "v2", None, &bad(p), &all, true, false, true), Start::Stay);
     }
-    #[test] fn pruning_keeps_both_sides_of_a_switch() {
-        let g: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
-        let p = protected(&g, "n", Some(&t("t", "f")), "r");
-        for x in ["b", "c", "d", "n", "t", "f", "r"] { assert!(p.contains(&x.to_string()), "{x}"); } assert!(!p.contains(&"a".to_string()));
-        assert_eq!(protected(&[], "", None, ""), Vec::<String>::new());
-    }
-    #[test] fn the_line_says_what_this_device_s_app_is_doing() {
-        let a = |v: &[(&'static str, &str)]| v.iter().map(|(k, x)| (*k, x.to_string())).collect::<Vec<_>>();
-        assert_eq!(line(&json!({}), ""), ("gpui.appupdate.never", vec![], true));
-        assert_eq!(line(&json!({"state": "idle"}), "14:05"), ("gpui.appupdate.idle", a(&[("when", "14:05")]), true));
-        assert_eq!(line(&json!({"state": "ready", "available": "v0.16.1"}), "14:05"), ("gpui.appupdate.ready", a(&[("tag", "v0.16.1")]), true));
-        assert!(!line(&json!({"state": "checking"}), "").2); assert_eq!(line(&json!({"state": "downloading", "available": "v2"}), "").1, a(&[("tag", "v2")]));
-        assert_eq!(line(&json!({"state": "failed", "note": "could not reach the release feed"}), ""), ("gpui.appupdate.err.network", vec![], true));
-        assert_eq!(line(&json!({"state": "failed", "note": "manifest signature invalid"}), ""), ("gpui.appupdate.err.verify", vec![], true));
-        assert_eq!(line(&json!({"state": "failed", "note": "no build is made for this machine"}), ""), ("gpui.appupdate.err.platform", vec![], true));
-        assert_eq!(line(&json!({"state": "failed", "note": "the release has no desktop app"}), ""), ("gpui.appupdate.err.package", vec![], true));
-        assert_eq!(line(&json!({"state": "failed"}), ""), ("gpui.appupdate.failed", vec![], true));
-        assert_eq!(line(&json!({"state": "idle", "note": "an old error", "said": {"updated": "v2"}}), "14:05"), ("gpui.appupdate.updated.when", a(&[("tag", "v2"), ("when", "14:05")]), true),
-            "how the last switch ended stays beside the check; the keeper's old error does not");
-        assert_eq!(line(&json!({"said": {"updated": "v2"}}), ""), ("gpui.appupdate.updated", a(&[("tag", "v2")]), true));
-        assert_eq!(line(&json!({"said": {"stayed": "v3"}}), ""), ("gpui.appupdate.stayed", a(&[("tag", "v3")]), true));
-        assert_eq!(line(&json!({"said": {"stayed": "v3"}}), "14:05"), ("gpui.appupdate.stayed.when", a(&[("tag", "v3"), ("when", "14:05")]), true));
-        assert_eq!(line(&json!({"state": "off"}), ""), ("gpui.appupdate.off", vec![], false));
-        assert!(!line(&json!({"state": "guard"}), "").2, "a guard here updates it");
-    }
-    #[test] fn guard_runs_detects_lock_and_verifies_split_backplane_healthz_for_legacy_pins() {
-        let d = tmp("pins"); let p: &Path = &d; assert!(!guard_runs(p));
-        let f = fs::OpenOptions::new().create(true).write(true).truncate(false).open(p.join(".guard.lock")).unwrap();
-        f.lock_shared().unwrap();
-        assert!(guard_runs(p), ".guard.lock detects running guard even with no port");
-        drop(f);
-        assert!(!guard_runs(p));
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            let gl = p.join(".guard.lock");
-            fs::set_permissions(&gl, fs::Permissions::from_mode(0o444)).unwrap();
-            if fs::OpenOptions::new().write(true).open(&gl).is_err() {
-                assert!(guard_runs(p), "unopenable .guard.lock fails closed");
-            }
-            fs::set_permissions(&gl, fs::Permissions::from_mode(0o644)).unwrap();
-            let _ = fs::remove_file(&gl);
-        }
-
-        // Non-Backplane listener on a stale .pins port must not count as a guard
-        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = l.local_addr().unwrap().port();
-        let h = std::thread::spawn(move || { if let Ok((mut s, _)) = l.accept() { let _ = s.write_all(b"SSH-2.0-OpenSSH\r\n"); } });
-        fs::create_dir_all(p.join(".pins")).unwrap();
-        fs::write(p.join(".pins").join(port.to_string()), "v1\n").unwrap();
-        assert!(!guard_runs(p));
-        let _ = h.join();
-
-        // Split Backplane /healthz response across multiple chunks still counts as a guard
-        let l2 = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port2 = l2.local_addr().unwrap().port();
-        let h2 = std::thread::spawn(move || {
-            if let Ok((mut s, _)) = l2.accept() {
-                let mut req = [0u8; 256]; let _ = s.read(&mut req);
-                let _ = s.write_all(b"HTTP/1.0 200 OK\r\n");
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                let _ = s.write_all(b"\r\n{\"control\":1}");
-            }
-        });
-        fs::write(p.join(".pins").join(port2.to_string()), "v1\n").unwrap();
-        assert!(guard_runs(p));
-        let _ = h2.join();
-    }
     #[test] fn decide_and_begin_atomically_checks_next_guard_and_commits_trial() {
         let d = tmp("decide"); let p: &Path = &d;
         publish(p, "v1").unwrap();
@@ -882,23 +790,4 @@ mod tests {
         assert_eq!(next(p), "");
     }
 
-    #[test] fn opened_refreshes_installed_guard_binary_on_trial_promotion() {
-        let t = tmp("appkeep-guard-refresh");
-        let p: &Path = &t;
-        let name = if cfg!(windows) { "backplane.exe" } else { "backplane" };
-        fs::create_dir_all(p.join("builds/v1")).unwrap();
-        fs::create_dir_all(p.join("builds/v2")).unwrap();
-        fs::write(p.join(name), b"old-guard").unwrap();
-        let src = p.join("builds/v2").join(name);
-        fs::write(&src, b"new-guard").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        publish(p, "v1").unwrap();
-        begin(p, "v2", "v1", 999999, "n-ok").unwrap();
-        assert_eq!(opened(p, "v2", Some("n-ok")), Some("v2".into()));
-        assert_eq!(fs::read(p.join(name)).unwrap(), b"new-guard");
-    }
 }

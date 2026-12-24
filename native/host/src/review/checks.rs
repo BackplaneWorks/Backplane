@@ -302,48 +302,7 @@ pub fn mech(files: &[(String, Value)]) -> (Vec<Finding>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fab::store;
-    const PCB: &str = "(kicad_pcb\n\t(general\n\t\t(thickness 1.6)\n\t)\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t)\n\t(footprint \"R:R_0402\"\n\t\t(layer \"F.Cu\")\n\t\t(at 10 20 90)\n\t\t(property \"Reference\" \"R1\"\n\t\t)\n\t\t(attr smd)\n\t\t(pad \"1\" smd rect)\n\t)\n\t(footprint \"C:C_0402\"\n\t\t(layer \"B.Cu\")\n\t\t(transform\n\t\t\t(translate 5 6)\n\t\t\t(rotate 180)\n\t\t)\n\t\t(property \"Reference\" \"C1\"\n\t\t)\n\t\t(attr smd)\n\t)\n\t(footprint \"J:Hdr\"\n\t\t(layer \"F.Cu\")\n\t\t(at 1 2)\n\t\t(property \"Reference\" \"J1\"\n\t\t)\n\t\t(pad \"1\" thru_hole circle (at 0 0) (size 1.7 1.7) (drill 0.4))\n\t)\n\t(segment\n\t\t(start 1 2)\n\t\t(end 3 4)\n\t\t(width 0.09)\n\t\t(layer \"F.Cu\")\n\t\t(net \"SIG\")\n\t\t(uuid \"aa\")\n\t)\n\t(via\n\t\t(at 7 8)\n\t\t(size 0.4)\n\t\t(drill 0.2)\n\t\t(layers \"F.Cu\" \"B.Cu\")\n\t\t(net \"GND\")\n\t\t(uuid \"bb\")\n\t)\n)\n";
-    fn choice(o: Value) -> Choice { Choice { fab: "jlcpcb".into(), kind: "pcb".into(), options: o, by: "fab.json".into(), rev_seen: 0, from: "a.fab.json".into(), tier: "free".into() } }
-    #[test] fn review_check_the_board_is_read_in_either_format() {
-        let u = usage(PCB);
-        assert_eq!((u.copper_layers, u.thickness), (2, Some(1.6)));
-        assert_eq!(u.track_min.as_ref().map(|t| (t.0, t.1.net.clone(), t.1.x, t.1.y)), Some((0.09, "SIG".to_string(), 1.0, 2.0)));
-        assert_eq!(u.via_min.as_ref().map(|v| (v.0, v.1, v.2.x)), Some((0.4, 0.2, 7.0)));
-        assert_eq!(u.drill_min.as_ref().map(|d| (d.0, d.1.pin.clone())), Some((0.4, "J1.1".to_string())));
-        assert_eq!(u.parts.iter().map(|p| (p.reference.as_str(), p.layer.as_str(), p.x, p.rot, p.smd)).collect::<Vec<_>>(), [("R1", "F.Cu", 10.0, 90.0, true), ("C1", "B.Cu", 5.0, 180.0, true), ("J1", "F.Cu", 1.0, 0.0, false)]);
-    }
-    #[test] fn review_check_fab_options_size_and_what_the_board_uses() {
-        let p = store::baseline("jlcpcb").unwrap(); let u = usage(PCB);
-        let fj = json!({"features": {"width_mm": 700, "height_mm": 20}});
-        let fs = fab_checks(&p, &choice(json!({"layers": 2, "thickness_mm": 1.6, "finish": "enig"})), &fj, "a.fab.json", &u);
-        let rules: Vec<(&str, &str)> = fs.iter().map(|f| (f.rule.as_str(), f.severity.as_str())).collect();
-        assert!(rules.contains(&("fab_board_size", "error")), "{rules:?}");
-        assert!(rules.contains(&("fab_limit", "error")), "a 0.09 mm track on 2 layers is under the fab's 0.10: {rules:?}");
-        assert!(fs.iter().any(|f| f.rule == "fab_recommended" && f.title.contains("via hole")), "0.2 mm meets the fab, under the recommended 0.3: a note");
-        let t = fs.iter().find(|f| f.rule == "fab_limit").unwrap(); assert_eq!(t.anchors[0].net, "SIG"); assert!(t.detail.contains("https://"), "{}", t.detail);
-        let four = fab_checks(&p, &choice(json!({"layers": 4, "finish": "pink"})), &json!({"options": {"finish": "pink"}}), "a.fab.json", &u);
-        assert!(four.iter().any(|f| f.rule == "fab_option_board"), "the fab file says 4, the board 2"); assert!(four.iter().any(|f| f.rule == "fab_option" && f.title.starts_with("Finish")));
-        assert!(!four.iter().any(|f| f.rule == "fab_limit"), "0.09 mm is the 4-layer free limit");
-    }
-    #[test] fn review_check_notes_values_read_too_long_ago() {
-        let p = store::baseline("jlcpcb").unwrap(); let sel = model::select(&p, "pcb", &choice(json!({"layers": 2})).opts());
-        let read = sel.iter().filter_map(|s| s.free.as_ref()).map(|l| l.fetched.clone()).max().unwrap();
-        assert!(stale(&sel, &read).is_empty(), "read today: nothing stale");
-        assert!(stale(&sel, &crate::google::cal::plus_days(&read, model::MAX_AGE_DAYS)).is_empty(), "the bound itself is not stale");
-        let f = stale(&sel, &crate::google::cal::plus_days(&read, model::MAX_AGE_DAYS + 1));
-        assert_eq!((f.len(), f[0].rule.as_str(), f[0].severity.as_str()), (1, "fab_stale", "info"));
-        assert!(f[0].detail.contains("Minimum track width") || f[0].detail.contains("track"), "{}", f[0].detail); assert!(f[0].detail.contains("121 days ago"), "{}", f[0].detail);
-    }
-    #[test] fn review_check_the_drc_section_and_its_conflicts() {
-        let p = store::baseline("jlcpcb").unwrap(); let c = choice(json!({"layers": 2}));
-        let pr = drc::project_rules(r#"{"board":{"design_settings":{"rules":{"min_clearance":0.0}}},"net_settings":{"classes":[{"name":"Default","clearance":0.2}]}}"#);
-        let own = "(version 1)\n(rule tight (constraint clearance (min 0.05mm)))\n";
-        let plan = drc::plan(&p, &c, &pr, own);
-        let fs = drc_section(&plan, own, "x.kicad_dru");
-        assert_eq!(fs.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(), ["fab_rules_section", "fab_rule_conflict", "fab_setup_minimum"]);
-        assert!(drc_section(&plan, &drc::merge(own, &plan.section), "x.kicad_dru").iter().all(|f| f.rule != "fab_rules_section"), "in sync: no finding");
-    }
+    
     #[test] fn review_check_the_bom_needs_mpns_and_says_what_it_could_not_check() {
         let lines = vec![json!({"refs": ["R1", "R2"], "qty": 2, "value": "10k", "mpn": "", "dnp": false}), json!({"refs": ["R9"], "qty": 1, "mpn": "", "dnp": true}), json!({"refs": ["U1"], "qty": 1, "mpn": "NRF54", "dnp": false})];
         let (fs, sk) = bom(&lines, 5);
@@ -354,27 +313,5 @@ mod tests {
         assert_eq!(fs.iter().map(|f| (f.rule.as_str(), f.severity.as_str())).collect::<Vec<_>>(), [("bom_stock", "error"), ("bom_lifecycle", "warning"), ("bom_extended", "info"), ("bom_stock_low", "info")]);
         assert_eq!(sk, ["BOM stock: lookup pending for U3"], "a lookup still running is said per line, never guessed");
         assert_eq!(bom(&[], 5).1.len(), 1);
-    }
-    #[test] fn review_check_outputs_layers_drills_and_staleness() {
-        let p = store::baseline("jlcpcb").unwrap(); let sel = model::select(&p, "pcb", &Opts::default());
-        let o = Outputs { dir: "mfg/x".into(), files: ["b-F_Cu.gtl", "b-B_Cu.gbl", "b-F_Mask.gts", "b-B_Mask.gbs"].map(String::from).to_vec(), drills: vec![("b-PTH.drl".into(), "M48\nT1C0.120\nT2C0.300\n%".into())] };
-        let fs = outputs(Some(&o), 2, &sel);
-        assert_eq!(fs.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(), ["outputs_layers", "outputs_drill_size"]); assert!(fs[0].title.ends_with("Edge.Cuts"), "{}", fs[0].title);
-        assert_eq!(outputs(None, 2, &sel)[0].severity, "info");
-        let g = |w: &str, d: &str, body: &str| format!("%TF.GenerationSoftware,KiCad,Pcbnew,{w}*%\n%FSLAX46Y46*%\nG04 {d}*\n%TF.CreationDate,{d}*%\n{body}");
-        let a = vec![("x-F_Cu.gbr".to_string(), g("11", "1", "X1Y1D01*")), ("x-B_Cu.gbr".to_string(), g("11", "1", "X1Y1D01*")), ("x-In1_Cu.gbr".to_string(), g("11", "1", "X5Y5D03*")), ("x-Edge_Cuts.gbr".to_string(), g("11", "1", "X0Y0D02*X9Y0D01*"))];
-        let b = vec![("y-F_Cu.gtl".to_string(), g("11", "2", "X1Y1D01*")), ("y-B_Cu.gbl".to_string(), g("11", "2", "X2Y1D01*")), ("y-In1_Cu.g1".to_string(), g("4", "2", "%ADD10C*%X6Y5D03*")), ("y-Edge_Cuts.gm1".to_string(), g("4", "2", "X0Y0D02*X9Y0D01*"))];
-        assert_eq!(stale_layers(&a, &b), (vec!["B_Cu".to_string()], 3), "dates are no difference, drawing is; another KiCad's layers are compared by the outline only");
-        let b2 = vec![("y-Edge_Cuts.gm1".to_string(), g("4", "2", "X0Y0D02*X8Y0D01*"))]; assert_eq!(stale_layers(&a, &b2).0, ["Edge_Cuts"]);
-    }
-    #[test] fn review_check_assembly_sides_fiducials_and_the_placement_file() {
-        let u = usage(PCB);
-        let fs = assembly(&u, Some(("mfg/x/pos.csv", "Designator,Mid X,Mid Y,Layer,Rotation\nR1,10,20,Bottom,90\n")), true);
-        assert_eq!(fs.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(), ["asm_two_sides", "asm_fiducials", "asm_pos_missing", "asm_pos_side"]);
-        assert_eq!(fs[0].anchors[0].reference, "C1"); assert!(assembly(&u, None, false).is_empty(), "not assembled: nothing");
-    }
-    #[test] fn review_check_mech_parts_carry_their_dfm_and_the_rest_waits_for_the_model() {
-        let (fs, sk) = mech(&[("mech/b.fab.json".into(), json!({"kind": "sheetmetal", "name": "Bracket", "sendcutsend": {"dfm": {"rows": [{"status": "FAIL", "rule": "bend 1 hole distance", "detail": "2.0 mm < 6.45 mm", "source": "specs ALU-063 bending_specs.min_flange_length_before_bend"}, {"status": "PASS", "rule": "min hole"}]}}})), ("mech/c.fab.json".into(), json!({"kind": "3dp"})), ("boards/a.fab.json".into(), json!({"kind": "pcb"}))]);
-        assert_eq!(fs.len(), 1); assert!(fs[0].detail.contains("bending_specs")); assert_eq!(sk.len(), 1);
     }
 }

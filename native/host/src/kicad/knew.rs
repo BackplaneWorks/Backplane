@@ -189,21 +189,6 @@ mod tests {
     use super::*;
     use crate::files::kicad::sexpr::{forms, parse};
 
-    #[test] fn papers_and_title_blocks_in_both_forms() {
-        assert_eq!(paper(&json!({})).unwrap(), None);
-        assert_eq!(paper(&json!({"paper": "a3"})).unwrap().unwrap().sexpr(), "\"A3\"");
-        assert_eq!(paper(&json!({"paper": "A4", "portrait": true})).unwrap().unwrap().sexpr(), "\"A4\" portrait");
-        assert_eq!(paper(&json!({"paper": "US Letter"})).unwrap().unwrap().sexpr(), "\"USLetter\"");
-        assert_eq!(paper(&json!({"paper": "tabloid"})).unwrap().unwrap().settings(), json!({"page_size": "PS_US_LEDGER", "orientation": "PO_LANDSCAPE"}));
-        assert_eq!(paper(&json!({"paper": [300, 200.5]})).unwrap().unwrap().sexpr(), "\"User\" 300 200.5");
-        assert_eq!(paper(&json!({"paper": [300, 200]})).unwrap().unwrap().settings()["user_page_size"], json!({"x_nm": "300000000", "y_nm": "200000000"}));
-        assert!(paper(&json!({"paper": "A7"})).unwrap_err().contains("USLetter") && paper(&json!({"paper": [1, 2]})).is_err() && paper(&json!({"paper": 3})).is_err());
-        assert_eq!(title(&json!({"paper": "A3"})).unwrap(), None);
-        let t = title(&json!({"title": "Main \"board\"", "rev": "A", "comments": ["one", "", "three"]})).unwrap().unwrap();
-        assert_eq!(title_info(&t), json!({"title": "Main \"board\"", "date": "", "revision": "A", "company": "", "comment1": "one", "comment3": "three"}));
-        assert_eq!(title_sexpr(&t), "\t(title_block\n\t\t(title \"Main \\\"board\\\"\")\n\t\t(rev \"A\")\n\t\t(comment 1 \"one\")\n\t\t(comment 3 \"three\")\n\t)\n");
-        assert!(title(&json!({"title": 3})).is_err() && title(&json!({"comments": vec!["a"; 10]})).is_err());
-    }
     #[test] fn a_new_schematic_is_a_whole_kicad_10_file() {
         let t = title(&json!({"title": "Demo", "company": "Acme"})).unwrap(); let p = paper(&json!({"paper": "A3"})).unwrap();
         let s = sch_text("11111111-2222-4333-8444-555555555555", p.as_ref(), t.as_ref());

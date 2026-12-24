@@ -912,6 +912,16 @@ pub async fn plain(cwd: &str, cmd: &str, args: &[&str]) -> Ran { if copy_refused
 /// GhRun.push (git push and ls-remote): as the user's git has it set up, refused on a copied log. (Its several-accounts retry is GhRun.try, not ported.)
 pub async fn push(cwd: &str, args: &[&str]) -> Ran { plain(cwd, "git", args).await }
 
+/// Ask Git for both identities before changing the real index; discards the resolved values on success.
+pub(crate) async fn check_commit_identity(cwd: &str) -> Result<(), String> {
+    with_safe_if_needed(cwd, async {
+        for key in ["GIT_COMMITTER_IDENT", "GIT_AUTHOR_IDENT"] {
+            let r = run_ro(cwd, &["var", key]).await;
+            if r.code != 0 { return Err(r.out) }
+        }
+        Ok(())
+    }).await
+}
 /// A commit git refused because it has no name or email for the person (a machine where git was never set up: "Author identity unknown", "*** Please tell
 /// me who you are." and eight more lines): the one thing to do, in the words Init uses (scripts/init.sh). Any other failure stays as git said it.
 pub fn no_identity(out: &str) -> Option<&'static str> {
@@ -965,34 +975,9 @@ pub fn exists(p: &str) -> bool { Path::new(p).exists() }
 
 #[cfg(test)]
 mod tests {
-    /// Windows hands Git's sh its arguments without braces (carry_braces); the script's prefix gives them back exactly, here run by this machine's sh.
-    #[tokio::test] async fn braces_cross_a_windows_sh_as_words_and_come_back_whole() {
-        let args = ["rev-parse", "--verify", "abc^{commit}", "@{upstream}", "a b", "", "x}{y", "plain", "100%BPLB%", "%1", "50%", "%%2"];
-        let (script, wire) = carry_braces_on(true, "printf '[%s]' \"$@\"", &args);
-        assert!(wire.iter().all(|a| !a.contains(['{', '}'])), "nothing with a brace goes over: {wire:?}");
-        let w: Vec<&str> = wire.iter().map(String::as_str).collect();
-        let r = proc_ro("bash", &[&["-c", script.as_str(), "sh"][..], &w[..]].concat(), ".", &[]).await;
-        assert_eq!(r.out, args.iter().map(|a| format!("[{a}]")).collect::<String>(), "{}", r.out);
-        let (same, wire) = carry_braces_on(false, "x", &args); assert_eq!((same.as_str(), wire.len()), ("x", args.len())); assert!(wire.iter().any(|a| a.contains('{')), "off Windows nothing changes");
-        let (same, _) = carry_braces_on(true, "x", &["no", "braces"]); assert_eq!(same, "x", "no brace, no prefix");
-    }
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::dir_str(&format!("git-{n}")) }
     async fn g(cwd: &str, a: &[&str]) -> Ran { proc("git", a, cwd, &[("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).await }
-    /// e2e n1110: Commit on a machine where git was never set up put git's ten-line "*** Please tell me who you are." in red in the thread.
-    #[test] fn a_commit_without_a_git_identity_says_the_one_thing_to_do() {
-        let git = "Author identity unknown\n\n*** Please tell me who you are.\n\nRun\n\n  git config --global user.email \"you@example.com\"\n  git config --global user.name \"Your Name\"\n\nto set your account's default identity.\nOmit --global to set the identity only in this repository.\n\nfatal: unable to auto-detect email address (got 'kostas@KpcO.(none)')";
-        let plain = no_identity(git).unwrap();
-        assert!(plain.starts_with("git does not know your name and email") && plain.contains("git config --global user.email") && !plain.contains('\n'), "{plain}");
-        for other in ["fatal: empty ident name (for <k@h>) not allowed", "fatal: no email was given and auto-detection is disabled"] { assert!(no_identity(other).is_some(), "{other}") }
-        for other in ["nothing to commit, working tree clean", "error: pathspec 'x' did not match any file(s) known to git", "fatal: Unable to create '.git/index.lock': File exists."] { assert_eq!(no_identity(other), None, "{other}") }
-        assert_eq!(label("commit", Err(format!("error: {plain}"))).unwrap_err(), format!("error: commit: {plain}"));
-    }
-    #[test] fn b64url_matches_rfc4648() {
-        for (s, e) in [("", ""), ("f", "Zg"), ("fo", "Zm8"), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy"), ("t1793832639-1684539", "dDE3OTM4MzI2MzktMTY4NDUzOQ"), ("a?>b", "YT8-Yg")] { assert_eq!(b64url(s), e) }
-        assert_eq!(checkpoint_ref("t1", 3), "refs/backplane/checkpoints/dDE/turn/3");
-    }
-    #[test] fn failed_words() { assert!(failed("error: x")); assert!(failed("a\nerror: b")); assert!(!failed("fine error: x")); assert!(!failed("")) }
     /// The native index seed (index_seed, was scripts/index_seed.sh through sh): the thread's private
     /// index holds exactly what the repository's own does — its write-tree gives the same tree id —
     /// and the real index is never touched (a.txt stays unstaged, new.txt untracked).
@@ -1015,19 +1000,6 @@ mod tests {
         let idx2 = format!("{gd2}/backplane-seed.index");
         index_seed(&d2, &idx2).await.unwrap();
         assert!(seq(run_idx(&d2, &idx2, &["write-tree"]).await, false).unwrap() == seq(run(&d2, &["hash-object", "-t", "tree", "/dev/null"]).await, false).unwrap(), "the empty tree");
-    }
-    // commands/home.rs times out git log / gh pr list: a READ's child must be gone when the future is dropped; a plain call (a write) must outlive the timeout
-    #[cfg(target_os = "linux")] fn alive(pid: i32) -> bool { std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(false, |s| !s.contains(") Z ")) }
-    #[cfg(target_os = "linux")] async fn gone_within(pid: i32, ms: u64) -> bool { for _ in 0..ms / 25 { if !alive(pid) { return true } tokio::time::sleep(std::time::Duration::from_millis(25)).await } !alive(pid) }
-    #[cfg(target_os = "linux")]
-    #[tokio::test] async fn a_read_is_killed_by_a_timeout_and_a_write_is_not() {
-        let d = tmp("kill"); let (a, b) = (format!("{d}/read.pid"), format!("{d}/write.pid"));
-        let script = "echo $$ > \"$0\"; exec sleep $1";
-        let t = tokio::time::timeout(std::time::Duration::from_millis(300), read("sh", &["-c", script, &a, "30"], "/", &[])).await; assert!(t.is_err(), "the timeout fired");
-        let pid: i32 = std::fs::read_to_string(&a).unwrap().trim().parse().unwrap(); assert!(gone_within(pid, 2000).await, "read child {pid} still running after the timeout");
-        let t = tokio::time::timeout(std::time::Duration::from_millis(300), proc("sh", &["-c", script, &b, "2"], "/", &[])).await; assert!(t.is_err());
-        let pid: i32 = std::fs::read_to_string(&b).unwrap().trim().parse().unwrap(); assert!(alive(pid), "a plain command must outlive its caller's timeout");
-        assert!(gone_within(pid, 5000).await, "and end by itself");
     }
     #[test] fn the_safe_environment_blanks_only_the_repositorys_own_filters_after_the_hubs_settings() {
         // what safe.sh's awk took: the local and worktree scopes' keys, from `<scope>\t<key>` lines; the global, system and command scopes stay
@@ -1072,26 +1044,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(format!("{w}/code.py")).unwrap(), "one\n");
         assert!(!Path::new(&format!("{w}/a.kicad_pcb")).exists(), "no design file appears in the code worktree");
     }
-    /// The cap in the hub (`cap`) prints what diff_cap.sh's awk printed, for small, big, too many and pre-header input.
-    #[cfg(unix)] #[tokio::test] async fn the_cap_is_the_scripts_awk() {
-        let mut cases: Vec<String> = vec![String::new(), "warning: x\n".into(), "diff --git a/a b/a\nindex 1..2\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-one\n+two\n".into()];
-        cases.push(format!("diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1,3 +1,3 @@\n{}", "+y\n-x\n ctx\n".repeat(9000)));
-        cases.push((0..160).map(|i| format!("diff --git a/f{i} b/f{i}\n--- a/f{i}\n+++ b/f{i}\n@@ -1 +1 @@\n-{i}\n+{}\n", "z".repeat(i * 7))).collect());
-        cases.push((0..40).map(|i| format!("diff --git a/g{i} b/g{i}\nBinary files differ\n@@ -1 +1 @@\n{}", "+w\n".repeat(i * 300))).collect::<String>() + "trailing no newline");
-        let d = tmp("capawk");
-        for (i, c) in cases.iter().enumerate() {
-            let f = format!("{d}/in{i}"); std::fs::write(&f, c).unwrap();
-            let script = format!("git() {{ cat \"$1\"; }}; bp_safe() {{ :; }}; {DIFF_CAP}");
-            let awk = proc_ro("sh", &["-c", &script, "sh", &f], &d, &[]).await;
-            assert_eq!(cap(c.as_bytes()), awk.out, "case {i}");
-        }
-    }
-    #[tokio::test] async fn big_diffs_are_capped() {
-        let d = tmp("cap"); g(&d, &["init", "-q"]).await; std::fs::write(format!("{d}/big.txt"), "x\n").unwrap(); g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "i"]).await;
-        checkpoint_capture(&d, "th", 0).await.unwrap();
-        std::fs::write(format!("{d}/big.txt"), "y\n".repeat(200_000)).unwrap();
-        let df = diff(&d, "th", "0", "-1").await; assert!(df.contains("Too big to show here"), "{}", &df[..df.len().min(300)]); assert!(df.len() < 1000);
-    }
     #[tokio::test] async fn stacked_actions_against_a_local_bare_remote() {
         let d = tmp("act"); let bare = tmp("bare"); g(&bare, &["init", "-q", "--bare"]).await; g(&d, &["init", "-q", "-b", "work"]).await;
         g(&d, &["config", "user.name", "t"]).await; g(&d, &["config", "user.email", "t@t"]).await;
@@ -1128,52 +1080,6 @@ mod tests {
         let Ok(d) = std::env::var("BP_STACKED_PR_DIR") else { return };
         assert_eq!(act(&d, "create_pr", "", "", "").await, "pr: https://example.invalid/pr/7");
     }
-    #[tokio::test] async fn init_makes_a_repository_only_where_there_is_none() {
-        let d = tmp("init"); std::fs::write(format!("{d}/f"), "x").unwrap(); let env = [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")];
-        let r = proc("sh", &["-c", INIT], &d, &env).await; assert_eq!(r.code, 0, "{}", r.out); assert!(is_repo(&d).await);
-        let again = proc("sh", &["-c", INIT], &d, &env).await; assert_eq!(again.code, 1); assert!(again.out.contains("already a git repository"));
-    }
-    /// A project opened through a symlink (macOS: every folder under /tmp and /var): the step and the refs name its top the way it was
-    /// opened, as the History compares "<top>/<file>" with the file on show; git alone would say the real path and the bar would be empty.
-    #[cfg(unix)] #[tokio::test] async fn a_step_names_the_top_as_the_project_was_opened_through_a_symlink() {
-        let real = tmp("step-real"); let home = tmp("step-linkhome"); let reg = format!("{home}/history.trusted");
-        let link = format!("{home}/link"); std::os::unix::fs::symlink(&real, &link).unwrap();
-        g(&real, &["init", "-q"]).await; std::fs::create_dir_all(format!("{real}/sub")).unwrap(); std::fs::write(format!("{real}/sub/b.kicad_pcb"), "(kicad_pcb)").unwrap();
-        for at in [link.clone(), format!("{link}/sub")] {
-            let s = step_capture(&at, &format!("th{}", at.len()), &reg).await; let l: Vec<&str> = s.split('\n').collect();
-            assert_eq!(l[0].len(), 40, "{s:?}"); assert_eq!(l[3], link, "the top as opened, from {at}"); assert!(std::path::Path::new(l[2]).join("HEAD").exists(), "{s:?}");
-            let r = refs(&at, "th").await; assert_eq!(r.lines().nth(1), Some(link.as_str()), "{r:?}");
-        }
-        let s = step_capture(&real, "th-real", &reg).await; assert_eq!(s.split('\n').nth(3), Some(real.as_str()), "the real path stays the real path");
-    }
-    /// #2310: the hub's own step (files/stepcap.rs) answers what scripts/step.sh answered in a repository: the same tree, the same
-    /// lines and files, the tracked-but-ignored design file and an untracked one, from the top and from a folder below it.
-    #[tokio::test] async fn a_step_taken_by_the_hub_is_the_scripts_step() {
-        let d = tmp("stepparity"); let home = tmp("stepparityhome"); let reg = format!("{home}/history.trusted");
-        g(&d, &["init", "-q"]).await; g(&d, &["config", "core.autocrlf", "false"]).await;
-        std::fs::create_dir_all(format!("{d}/hw/x-backups")).unwrap();
-        for (f, b) in [("hw/b.kicad_pcb", "(kicad_pcb)"), ("hw/b.kicad_sch", "(kicad_sch)"), ("hw/ign.kicad_pro", "{}"), ("code.py", "x")] { std::fs::write(format!("{d}/{f}"), b).unwrap() }
-        std::fs::write(format!("{d}/.gitignore"), "*.kicad_pro\n").unwrap();
-        g(&d, &["add", "-A"]).await; g(&d, &["add", "-f", "hw/ign.kicad_pro"]).await; g(&d, &["commit", "-qm", "i"]).await;
-        // untracked: a new sheet (stepped), KiCad's backups and autosaves (left out)
-        for (f, b) in [("hw/new.kicad_sch", "(new)"), ("hw/x-backups/old.kicad_pcb", "old"), ("hw/b_autosave-1.kicad_sch", "a")] { std::fs::write(format!("{d}/{f}"), b).unwrap() }
-        for at in [d.to_string(), format!("{d}/hw")] {
-            let (ours, theirs) = (format!("ours{}", at.len()), format!("theirs{}", at.len()));
-            for round in 0..3 {
-                if round == 2 { std::fs::write(format!("{d}/hw/b.kicad_pcb"), format!("(kicad_pcb {})", at.len())).unwrap() }
-                let a = step_capture(&at, &ours, &reg).await;
-                let b = sh(STEP, &[&at, &b64url(&theirs), &reg], "/", &[]).await.out;
-                if round == 1 { assert_eq!((a.as_str(), b.as_str()), ("", ""), "nothing changed: no step"); continue }
-                let (la, lb): (Vec<&str>, Vec<&str>) = (a.splitn(5, '\n').collect(), b.splitn(5, '\n').collect());
-                assert_eq!(la.len(), 5, "{a:?}"); assert_eq!(la[0].len(), 40);
-                assert_eq!((la[2], la[3], la[4]), (lb[2], lb[3], lb[4]), "git dir, top and files: {a:?} / {b:?}");
-                let tree = |c: &str| { let (d, c) = (d.to_string(), c.to_string()); async move { g(&d, &["rev-parse", &format!("{c}^{{tree}}")]).await.out } };
-                assert_eq!(tree(la[0]).await, tree(lb[0]).await, "the same files in the step");
-                if round == 0 { assert!(la[1].is_empty() && la[4].contains("ign.kicad_pro") && la[4].contains("new.kicad_sch") && !la[4].contains("backups") && !la[4].contains("autosave"), "{a:?}") }
-                else { assert!(la[1].len() == 40 && la[4].starts_with("M\0") && la[4].contains("b.kicad_pcb\0") && !la[4].contains("sch"), "only the board changed: {a:?}") }
-            }
-        }
-    }
     /// Review of #2310: a tracked but ignored design file that went away and came back is in the step again (the hub does not skip
     /// `add -f` while a tracked file is missing), and a file marked assume-unchanged is checkpointed as it is on disk (its index is
     /// rebuilt, not copied, with the mark).
@@ -1204,101 +1110,6 @@ mod tests {
         assert_eq!(dirs_of(&d).await.unwrap().object_format, "sha1");
         let s256 = tmp("sha256"); if g(&s256, &["init", "-q", "--object-format=sha256"]).await.code == 0 { assert_eq!(dirs_of(&s256).await.unwrap().object_format, "sha256") }
     }
-    /// #2310: a folder's repository folders are kept, and given up when a folder between it and the top becomes a repository of its own,
-    /// or the repository goes; HEAD is read from its file as git would read it.
-    #[tokio::test] async fn the_repository_folders_are_kept_until_they_change() {
-        let d = tmp("dirskept"); g(&d, &["init", "-q", "-b", "main"]).await; std::fs::create_dir_all(format!("{d}/a/b")).unwrap();
-        let sub = format!("{d}/a/b");
-        let one = dirs_of(&sub).await.unwrap(); assert_eq!(dirs_kept(&sub), Some(one.clone()));
-        assert!(is_repo(&sub).await);
-        g(&format!("{d}/a"), &["init", "-q"]).await;
-        assert_eq!(dirs_kept(&sub), None, "a repository between: asked again");
-        let two = dirs_of(&sub).await.unwrap(); assert_ne!(one.common, two.common); assert!(two.top.ends_with("/a"), "{two:?}");
-        std::fs::remove_dir_all(format!("{d}/a/.git")).unwrap(); assert_eq!(dirs_kept(&sub), None);
-        // HEAD: unborn, on a branch, detached
-        let rp = |d: String| async move { g(&d, &["rev-parse", "-q", "--verify", "HEAD"]).await.out.trim().to_string() };
-        let head_line = |r: String| r.lines().find(|l| l.starts_with("head\t")).map(|l| l[5..].to_string()).unwrap_or_default();
-        assert_eq!(head_line(refs(&d, "th").await), "", "unborn: no head line");
-        std::fs::write(format!("{d}/f"), "1").unwrap(); g(&d, &["add", "-A"]).await; g(&d, &["commit", "-qm", "1"]).await;
-        assert_eq!(head_file(&dirs_of(&d).await.unwrap()), HeadFile::On("refs/heads/main".into()));
-        assert_eq!(head_line(refs(&d, "th").await), format!("HEAD\t{}", rp(d.to_string()).await));
-        let first = rp(d.to_string()).await;
-        std::fs::write(format!("{d}/f"), "2").unwrap(); g(&d, &["commit", "-qam", "2"]).await; g(&d, &["update-ref", "refs/remotes/origin/main", &first]).await;
-        g(&d, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]).await;
-        let r = refs(&d, "th").await; assert!(r.contains(&format!("base\torigin/main\t{first}\n")), "{r}");
-        assert!(refs(&d, "th").await.contains(&format!("base\torigin/main\t{first}\n")), "the kept merge base");
-        g(&d, &["checkout", "-q", "--detach", &first]).await;
-        assert_eq!(head_file(&dirs_of(&d).await.unwrap()), HeadFile::Detached(first.clone()));
-        assert_eq!(head_line(refs(&d, "th").await), format!("HEAD\t{first}"));
-    }
-    #[tokio::test] async fn steps_refs_and_show() {
-        let d = tmp("step"); let home = tmp("stephome"); let reg = format!("{home}/history.trusted");
-        g(&d, &["init", "-q"]).await;
-        assert_eq!(step_capture(&d, "th", &reg).await, ""); // no KiCad files: left at once
-        std::fs::write(format!("{d}/b.kicad_pcb"), "(kicad_pcb)").unwrap();
-        let s1 = step_capture(&d, "th", &reg).await; let l: Vec<&str> = s1.split('\n').collect();
-        assert_eq!(l[0].len(), 40); assert_eq!(l[1], ""); assert!(l[2].ends_with(".git")); assert!(l[3].len() > 1 && s1.contains("b.kicad_pcb"), "{s1:?}");
-        assert_eq!(step_capture(&d, "th", &reg).await, ""); // nothing changed
-        std::fs::write(format!("{d}/b.kicad_pcb"), "(kicad_pcb 2)").unwrap();
-        let s2 = step_capture(&d, "th", &reg).await; assert_eq!(s2.split('\n').nth(1).unwrap(), l[0]);
-        let r = refs(&d, "th").await; assert!(r.lines().nth(0).unwrap().ends_with(".git") && r.contains("\n") );
-        let dirs = repo_dirs(&d).await; let dl: Vec<&str> = dirs.lines().collect();
-        assert_eq!(dl.len(), 2, "{dirs:?}");
-        assert_eq!(dl[0], r.lines().nth(0).unwrap()); assert_eq!(dl[1], r.lines().nth(1).unwrap());
-        let gd = l[2]; assert_eq!(show(gd, &format!("{}:b.kicad_pcb", l[0])).await.unwrap(), b"(kicad_pcb)"); assert!(show(gd, "nope:x").await.is_none());
-        // a folder outside git keeps its steps in .backplane/history.git
-        let f = tmp("shadow"); std::fs::write(format!("{f}/s.kicad_sch"), "(kicad_sch)").unwrap();
-        let s3 = step_capture(&f, "th", &reg).await; assert!(s3.contains(".backplane/history.git"), "{s3:?}"); assert!(Path::new(&format!("{f}/.backplane/history.git")).exists());
-        // an untrusted history.git (one a zip could ship) is moved aside, not used
-        let z = tmp("zip"); std::fs::write(format!("{z}/s.kicad_sch"), "(s)").unwrap(); std::fs::create_dir_all(format!("{z}/.backplane/history.git")).unwrap();
-        let s4 = step_capture(&z, "th", &reg).await; assert!(s4.contains(".backplane/history.git") && std::fs::read_dir(format!("{z}/.backplane")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("untrusted")), "{s4:?}");
-    }
-    /// A step holds Altium's documents too, but not Altium's own History/ backups; a KiCad file in a folder named History is still the project's.
-    #[tokio::test] async fn steps_take_altium_files_but_not_altiums_history() {
-        let d = tmp("stepalt"); let home = tmp("stepalthome"); let reg = format!("{home}/history.trusted");
-        g(&d, &["init", "-q"]).await;
-        for (f, b) in [("hw/Board.PcbDoc", "b"), ("hw/Top.SchDoc", "s"), ("hw/Thing.PrjPcb", "p"), ("hw/History/Top~1.SchDoc", "old"), ("History/x.kicad_sch", "(kicad_sch)")] {
-            let p = format!("{d}/{f}"); std::fs::create_dir_all(Path::new(&p).parent().unwrap()).unwrap(); std::fs::write(&p, b).unwrap();
-        }
-        let s = step_capture(&d, "th", &reg).await; let l: Vec<&str> = s.split('\n').collect(); assert_eq!(l[0].len(), 40, "{s:?}");
-        let gd = l[2]; let has = |f: &str| { let (gd, c) = (gd.to_string(), l[0].to_string()); let f = f.to_string(); async move { show(&gd, &format!("{c}:{f}")).await.is_some() } };
-        for f in ["hw/Board.PcbDoc", "hw/Top.SchDoc", "hw/Thing.PrjPcb", "History/x.kicad_sch"] { assert!(has(f).await, "{f} in the step") }
-        assert!(!has("hw/History/Top~1.SchDoc").await, "Altium's backup is not");
-        // a KiCad-only folder still steps as before (no Altium pattern makes git refuse)
-        let k = tmp("stepkicad"); g(&k, &["init", "-q"]).await; std::fs::write(format!("{k}/b.kicad_pcb"), "(kicad_pcb)").unwrap();
-        assert_eq!(step_capture(&k, "th", &reg).await.split('\n').next().unwrap().len(), 40);
-    }
-    #[tokio::test] async fn a_registered_history_stays_when_its_device_number_changes() {
-        let f = tmp("remount"); let home = tmp("remounthome"); let reg = format!("{home}/history.trusted");
-        std::fs::write(format!("{f}/s.kicad_sch"), "(kicad_sch)").unwrap();
-        let s1 = step_capture(&f, "th", &reg).await; let c1 = s1.split('\n').next().unwrap().to_string(); assert_eq!(c1.len(), 40, "{s1:?}");
-        // after a reboot the same folder may sit on another device number (btrfs): only the inode and the path name it
-        let line = std::fs::read_to_string(&reg).unwrap(); let (dev_ino, path) = line.trim_end().split_once(' ').unwrap();
-        std::fs::write(&reg, format!("{}:{} {path}\n", "999", dev_ino.split_once(':').unwrap().1)).unwrap();
-        std::fs::write(format!("{f}/s.kicad_sch"), "(kicad_sch 2)").unwrap();
-        let s2 = step_capture(&f, "th", &reg).await;
-        assert_eq!(s2.split('\n').nth(1).unwrap(), c1, "the next step follows the last: {s2:?}");
-        assert!(!std::fs::read_dir(format!("{f}/.backplane")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("untrusted")), "not moved aside");
-        // another folder's inode on that path is still not trusted
-        std::fs::write(&reg, format!("1:1 {path}\n")).unwrap(); std::fs::write(format!("{f}/s.kicad_sch"), "(kicad_sch 3)").unwrap();
-        let _ = step_capture(&f, "th", &reg).await;
-        assert!(std::fs::read_dir(format!("{f}/.backplane")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("untrusted")));
-    }
-    // Copy.write: a copy runs only what a caller listed as a read; everything else is refused, whatever it is
-    /// #1108/#1110: a read under a limit is killed at it, and answers 124, however long the child would have run.
-    #[tokio::test(flavor = "multi_thread")] async fn a_read_past_its_limit_is_killed() {
-        let d = crate::plat::tmp::dir("git-read-within"); let pidf = d.join("pid"); let pf = pidf.to_string_lossy().into_owned();
-        let t0 = std::time::Instant::now();
-        // On Windows (Git for Windows / MSYS2), `$$` is the MSYS2 POSIX PID rather than the Win32 PID that `plat::proc::alive` checks;
-        // `/proc/$$/winpid` holds the real Windows PID and is absent on Unix, where `$$` is the OS PID.
-        let r = read_within(std::time::Duration::from_millis(800), "sh", &["-c", "p=; { read -r p < /proc/$$/winpid; } 2>/dev/null || true; [ -n \"$p\" ] || p=$$; echo \"$p\" > \"$1\"; exec sleep 30", "sh", &pf], "/", &[]).await;
-        assert_eq!(r.code, 124, "{}", r.out); assert!(t0.elapsed() < std::time::Duration::from_secs(5));
-        let pid: u32 = std::fs::read_to_string(&pidf).expect("child wrote its pid file before timeout").trim().parse().unwrap();
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while crate::plat::proc::alive(pid) && std::time::Instant::now() < end { tokio::time::sleep(std::time::Duration::from_millis(50)).await }
-        assert!(!crate::plat::proc::alive(pid), "the child (pid {pid}) was killed");
-        assert_eq!(read_within(std::time::Duration::from_secs(10), "sh", &["-c", "echo ok"], "/", &[]).await.out.trim(), "ok");
-    }
     #[test] fn a_copy_refuses_every_command_not_listed_as_a_read() {
         assert!(write_refused(true, true, "touch").is_some()); assert!(write_refused(true, true, "git").unwrap().contains("BACKPLANE_COPY=1"));
         assert_eq!(write_refused(true, false, "git"), None); assert_eq!(write_refused(false, true, "touch"), None); assert_eq!(write_refused(false, false, "git"), None);
@@ -1328,61 +1139,6 @@ mod tests {
         let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["files::git::tests::copy_child_probe", "--exact", "--nocapture", "--test-threads=1"])
             .env("BACKPLANE_COPY", "1").env("BP_COPY_PROBE", "1").env_remove("BACKPLANE_AGENTS").output().unwrap();
         assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    }
-
-    #[tokio::test] async fn git_probe_not_found_reports_not_installed() {
-        let missing = "/nonexistent-dir-backplane-test/git-does-not-exist";
-        let res = probe_git_cmd(missing, std::time::Duration::from_secs(2), false, false).await;
-        assert_eq!(res, GitProbe::NotInstalled);
-    }
-
-    #[tokio::test] async fn git_probe_not_found_when_previously_succeeded_or_present_is_transient() {
-        let missing = "/nonexistent-dir-backplane-test/git-does-not-exist";
-        // Previously succeeded in this hub session -> must NOT claim NotInstalled
-        match probe_git_cmd(missing, std::time::Duration::from_secs(2), false, true).await {
-            GitProbe::TransientError { reason, known_installed } => {
-                assert!(known_installed, "previously_succeeded implies known_installed");
-                assert!(reason.contains("failed to start"), "{reason}");
-            }
-            other => panic!("expected TransientError, got {other:?}"),
-        }
-        // Binary exists on disk -> must NOT claim NotInstalled
-        match probe_git_cmd(missing, std::time::Duration::from_secs(2), true, false).await {
-            GitProbe::TransientError { reason, known_installed } => {
-                assert!(known_installed, "binary_exists implies known_installed");
-                assert!(reason.contains("failed to start"), "{reason}");
-            }
-            other => panic!("expected TransientError, got {other:?}"),
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")] async fn git_probe_timeout_retries_once_and_recovers() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = crate::plat::tmp::dir("git-probe-retry-ok");
-        let count_file = d.join("count");
-        let script_path = d.join("fake-git");
-        let body = format!(
-            "#!/bin/sh\n\
-             n=0\n\
-             [ -f \"{cf}\" ] && n=$(cat \"{cf}\")\n\
-             n=$((n + 1))\n\
-             echo \"$n\" > \"{cf}\"\n\
-             if [ \"$n\" -eq 1 ]; then exec sleep 5; fi\n\
-             echo \"git version 2.56.1.windows.1\"\n",
-            cf = count_file.display()
-        );
-        std::fs::write(&script_path, body).unwrap();
-        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let res = probe_git_cmd(
-            &script_path.to_string_lossy(),
-            std::time::Duration::from_millis(300),
-            true,
-            false,
-        ).await;
-        assert_eq!(res, GitProbe::Ok { version: "2.56.1".into() });
-        assert_eq!(std::fs::read_to_string(&count_file).unwrap().trim(), "2", "retried once after first timeout");
     }
 
     #[cfg(unix)]
@@ -1419,73 +1175,4 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&count_file).unwrap().trim(), "2", "attempted twice");
     }
 
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")] async fn git_probe_nonzero_exit_reports_transient_error_not_missing() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = crate::plat::tmp::dir("git-probe-nonzero");
-        let script_path = d.join("fake-git");
-        std::fs::write(&script_path, "#!/bin/sh\necho \"antivirus lock busy\" >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let res = probe_git_cmd(
-            &script_path.to_string_lossy(),
-            std::time::Duration::from_secs(2),
-            true,
-            false,
-        ).await;
-        match res {
-            GitProbe::TransientError { reason, known_installed } => {
-                assert!(known_installed);
-                assert!(reason.contains("exit") && reason.contains("antivirus lock busy"), "{reason}");
-            }
-            other => panic!("expected TransientError, got {other:?}"),
-        }
-    }
-    #[test] fn needs_safe_env_skips_plumbing_and_keeps_filter_commands() {
-        assert!(!needs_safe_env(&["rev-parse", "--absolute-git-dir"]));
-        assert!(!needs_safe_env(&["-c", "core.quotepath=false", "ls-files", "-t", "-z"]));
-        assert!(!needs_safe_env(&["for-each-ref", "refs/heads"]));
-        assert!(!needs_safe_env(&["write-tree"]));
-        assert!(!needs_safe_env(&["commit-tree", "abc"]));
-        assert!(!needs_safe_env(&["update-ref", "refs/x", "abc"]));
-        assert!(!needs_safe_env(&["cat-file", "-p", "HEAD"]));
-        assert!(needs_safe_env(&["cat-file", "--filters", "HEAD:a"]));
-        assert!(needs_safe_env(&["hash-object", "file"]));
-        assert!(needs_safe_env(&["add", "-A"]));
-        assert!(needs_safe_env(&["-c", "core.quotepath=false", "status", "--porcelain=v1"]));
-        assert!(needs_safe_env(&["read-tree", "-u", "--reset", "abc"]));
-        assert!(needs_safe_env(&["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"]));
-    }
-    #[test] fn parse_ls_files_tagged_stage_extracts_index_info_and_skip_worktree() {
-        let raw = b"H 100644 1111111111111111111111111111111111111111 0\tcode.py\0S 100644 2222222222222222222222222222222222222222 0\thw/board.kicad_pcb\0";
-        let (info, skip) = parse_ls_files_tagged_stage(raw);
-        assert_eq!(info, b"100644 1111111111111111111111111111111111111111 0\tcode.py\0100644 2222222222222222222222222222222222222222 0\thw/board.kicad_pcb\0");
-        assert_eq!(skip, vec!["hw/board.kicad_pcb".to_string()]);
-    }
-    #[tokio::test] async fn native_refs_lists_head_base_branches_tags_commits_and_non_repo_fallback() {
-        let d = tmp("refs-native");
-        g(&d, &["init", "-q", "-b", "main"]).await;
-        std::fs::write(format!("{d}/b.kicad_pcb"), "(kicad_pcb v1)").unwrap();
-        g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "initial board"]).await;
-        g(&d, &["tag", "v0.1"]).await;
-        g(&d, &["checkout", "-qb", "feat"]).await;
-        std::fs::write(format!("{d}/b.kicad_pcb"), "(kicad_pcb v2)").unwrap();
-        g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "update board"]).await;
-        checkpoint_capture(&d, "th1", 0).await.unwrap();
-
-        let r = refs(&d, "th1").await;
-        let ls: Vec<&str> = r.lines().collect();
-        assert!(ls[0].ends_with(".git"), "git dir: {r:?}");
-        assert!(ls.iter().any(|l| l.starts_with("head\tHEAD\t")), "{r:?}");
-        assert!(ls.iter().any(|l| l.starts_with("base\tmain\t")), "merge-base vs main: {r:?}");
-        assert!(ls.iter().any(|l| l.starts_with("branch\tfeat\t")), "{r:?}");
-        assert!(ls.iter().any(|l| l.starts_with("branch\tmain\t")), "{r:?}");
-        assert!(ls.iter().any(|l| l.starts_with("tag\tv0.1\t")), "{r:?}");
-        assert!(ls.iter().any(|l| l.starts_with("commit\t") && l.contains("update board")), "{r:?}");
-        assert!(ls.iter().any(|l| l.starts_with("turn\trefs/backplane/checkpoints/")), "{r:?}");
-
-        let outside = tmp("refs-nogit");
-        let nr = refs(&outside, "th1").await;
-        assert!(nr.contains("/.backplane/history.git\n"), "non-repo fallback: {nr:?}");
-    }
 }

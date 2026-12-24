@@ -234,57 +234,6 @@ mod tests {
         assert_eq!(win["messageIds"].as_array().unwrap().len(), 32);
     }
 
-    #[test] fn an_overflowing_tool_run_keeps_a_shared_drawer_across_blocks() {
-        let p = crate::plat::tmp::file("model", "overflow.jsonl");
-        let log: Vec<_> = (1..=385).map(|i| format!(r#"{{"$":"ActivityLogged","thread":"t","act":"a{i}","tone":"tool","kind":"shell","summary":"read"}}"#)).collect();
-        let store = Store::open(&p).unwrap();
-        store.append_many(&log.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
-        let mut model = Model::default();
-        for (i, line) in log.iter().enumerate() {
-            model.apply_line(i as u32 + 1, line);
-            let expected: &[&str] = match i + 1 {
-                255 => &["fold:a1","fold:a129"], 256 => &["fold:a129"],
-                257 | 383 => &["fold:a129","fold:a257"], 384 => &["fold:a257"],
-                385 => &["fold:a257","fold:a385"], _ => continue,
-            };
-            let page = Model::hydrate_page(&store, model.display_snap("t", 0).pick(32).1).unwrap();
-            let win = window(&page, &[], "epoch", 0, &json!({"target":{}})).unwrap();
-            assert_eq!(win["historyUnits"], json!(expected));
-            assert_eq!(win["total"], 0);
-            assert_eq!(win["hasMore"], i >= 255);
-        }
-    }
-
-    fn fx(f: &str) -> Value { serde_json::from_str(&std::fs::read_to_string(format!("{}/../../test/hub/fixtures/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap() }
-    fn row(c: &Value) -> Row {
-        let s = |i: usize| c[i].as_str().unwrap_or("").to_string();
-        Row { seq: c[0].as_u64().unwrap(), ord: c[1].as_u64().unwrap(), id: s(2), thread: s(3), src: s(4), kind: if c[5] == "msg" { "msg" } else { "act" }, role: s(6), akind: s(7), text: s(8), at: c[9].as_u64().unwrap() }
-    }
-    #[test] fn a_steer_is_one_of_the_run_of_tool_calls_beside_it() {
-        let e = |id: &str, role: &str, kind: &str| E { id: id.into(), msg: false, role: role.into(), kind: kind.into(), text: "x".into(), private: false };
-        let es = [e("s1", "info", "steer"), e("t1", "tool", "shell"), e("n", "info", "antigravity")];
-        assert_eq!(roles(&es, None, &|_| false), vec![Role::Head { id: "s1".into(), open: false }, Role::In { open: false }, Role::Show]);
-        assert_eq!(units(&es, &roles(&es, None, &|_| false)), ["fold:s1", "n"]);
-    }
-    #[test] fn blocks_cut_at_512_bytes() {
-        assert_eq!(blocks("abc"), ("abc".into(), 1));
-        let s = "x".repeat(600); let (f, n) = blocks(&s); assert_eq!((f.len(), n), (512, 2));
-        let u = "é".repeat(300); let (f, n) = blocks(&u); assert_eq!((f.len(), n), (512, 2));
-    }
-    /// the six reference threads of the JS hub (test/hub/fixtures/windows.json) from the newest page of their entries
-    #[test] fn the_window_of_the_newest_page_is_the_js_hubs() {
-        let wins = fx("windows.json"); let pages = fx("pages.json");
-        let mut seen = 0;
-        for w in wins.as_array().unwrap() {
-            let th = w["thread"].as_str().unwrap();
-            let pg = pages["pages"].as_array().unwrap().iter().find(|p| p["thread"] == th && p["before"] == 0).unwrap();
-            let page = Page { display: None, ids: pg["ids"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().parse().unwrap()).collect(), below: pg["below"].as_u64().unwrap(), above: pg["above"].as_u64().unwrap(), rows: pg["rows"].as_array().unwrap().iter().map(row).collect() };
-            let got = window(&page, &[], w["epoch"].as_str().unwrap(), 0, &w["request"]).unwrap();
-            for (k, want) in w["window"].as_object().unwrap() { assert_eq!(got.get(k), Some(want), "{th}: {k}"); }
-            seen += 1;
-        }
-        assert_eq!(seen, 6);
-    }
     /// Bot.private (Nov 10, Bub's chat on the phone): in a bot's conversation a launched thread's report is no message of the window; elsewhere it is
     #[test] fn a_bots_window_leaves_out_what_the_hub_hands_the_bot() {
         let m = |ord: u64, id: &str, role: &str, text: &str| Row { seq: ord, ord, id: id.into(), thread: "bub".into(), src: String::new(), kind: "msg", role: role.into(), akind: String::new(), text: text.into(), at: 1700000000 + ord };

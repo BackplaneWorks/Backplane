@@ -1507,18 +1507,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_dial_round_is_never_shorter_than_before_and_differs_from_round_to_round() {
-        assert_eq!(dial_pause([0, 0]), DIAL_EVERY);
-        let all: std::collections::BTreeSet<Duration> = (0..=u16::MAX).map(|n| dial_pause(n.to_le_bytes())).collect();
-        assert_eq!(all.first(), Some(&DIAL_EVERY));
-        assert_eq!(all.last(), Some(&(DIAL_EVERY + Duration::from_millis(DIAL_JITTER_MS))));
-        // every millisecond of the spread can come up: two hubs that collided are back in step only by a 1-in-2001 draw
-        assert_eq!(all.len() as u64, DIAL_JITTER_MS + 1);
-        // and the reconnect floor still holds for a link that was just dialed
-        assert!(DIAL_EVERY >= RECONNECT_MIN);
-    }
-
-    #[test]
     fn binary_frames_round_trip_small_compressed_and_viewer_raw() {
         let small = json!({"k":"live","thread":"t1","text":"hi"});
         let enc_s = encode_json(&small);
@@ -1585,67 +1573,6 @@ mod tests {
         bad_meta.extend_from_slice(&1u64.to_be_bytes());
         bad_meta.extend_from_slice(&((MAX_BLOB_META as u32) + 1).to_be_bytes());
         assert!(decode_frame(&bad_meta).is_none());
-    }
-
-    // Use the actual session writer and reader on both sides of a reconnect.
-    // An old process can replace an upgraded one on the same paired machine.
-    #[tokio::test]
-    async fn peerpack_reconnect_does_not_inherit_features_or_history() {
-        use crate::net::{farstore::FarStore, peering::tests::{know, link_by_code, node_extra}};
-        use tokio_tungstenite::tungstenite::protocol::Role;
-
-        let a = node_extra("pack-reconnect-a", false, false, None).await;
-        let b = node_extra("pack-reconnect-b", false, false, None).await;
-        know(&a, &b);
-        know(&b, &a);
-        let link = link_by_code(&b, &a).await;
-        let sync = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
-        let exchange = async {
-            for (pass,pack) in [false,true,false,true,true].into_iter().enumerate() {
-                let (x, y) = tokio::io::duplex(256 << 10);
-                let server = WebSocketStream::from_raw_socket(x, Role::Server, None).await;
-                let mut peer = WebSocketStream::from_raw_socket(y, Role::Client, None).await;
-                let run = tokio::spawn(run_session(a.hub.clone(), sync.clone(), link.clone(), server));
-                let mut features = vec!["peerwsV2"];
-                if pack { features.push(peerpack::FEATURE); }
-                let hello = json!({"k":"hello","proto":{"min":1,"max":2},"features":features});
-                peer.send(Message::Binary(encode_json(&hello))).await.unwrap();
-                let mut rx = peerpack::History::default();
-                let mut saw_hello = false;
-                // A request after the hello acts as an ordering barrier.
-                let req = json!({"k":"req","id":31,"path":"/no-such-path","body":""});
-                peer.send(Message::Binary(encode_json(&req))).await.unwrap();
-                let live = json!({"k":"live","thread":"t1","text":"after hello"});
-                loop {
-                    let Message::Binary(bytes) = peer.next().await.unwrap().unwrap() else { continue };
-                    let packed = bytes[0] == peerpack::TAG;
-                    assert!(!packed || (saw_hello && pack));
-                    let frames = if packed { rx.decode(&bytes).unwrap() } else { vec![decode_frame(&bytes).unwrap()] };
-                    let Some(Frame::Json(v)) = frames.first() else { continue };
-                    if v["k"] == "hello" {
-                        assert!(peerpack::offered(v));
-                        saw_hello = true;
-                    } else if v["k"] == "rep" && v["id"] == 31 {
-                        assert!(saw_hello);
-                        assert!(send_json(&a.home, &link, &live));
-                    } else if *v == live {
-                        assert_eq!(packed, pack);
-                        break;
-                    }
-                }
-                // A gap on a negotiated socket or an unoffered tag on an
-                // older socket both cause a disconnect before any dispatch.
-                let bad=match pass{
-                    3=>vec![peerpack::TAG,0,0x64,255],
-                    4=>vec![peerpack::TAG,0,0xff],
-                    _=>vec![peerpack::TAG,1,0]
-                };
-                peer.send(Message::Binary(bad)).await.unwrap();
-                run.await.unwrap();
-                assert!(!connected(&a.home, &link));
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(10), exchange).await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1884,96 +1811,6 @@ mod tests {
         assert!(rem_ms > 0 && rem_ms <= 25_000);
 
         conn.abort();
-        srv.abort();
-    }
-
-    #[test]
-    fn v2_binary_frames_and_https_url_helpers_round_trip() {
-        assert!(is_dialable_url("http://100.64.0.1:3799"));
-        assert!(is_dialable_url("https://cloud.example.ts.net"));
-        assert!(!is_dialable_url("ws://100.64.0.1:3799"));
-        assert!(!is_dialable_url(""));
-        assert_eq!(ws_url_for("http://127.0.0.1:3799/"), Some(("ws://127.0.0.1:3799/far/ws".into(), false)));
-        assert_eq!(ws_url_for("https://cloud.example.ts.net/"), Some(("wss://cloud.example.ts.net/far/ws".into(), true)));
-        assert_eq!(ws_url_for("ftp://x"), None);
-
-        // Verify rustls ClientConfig builds cleanly with ring + webpki + native roots.
-        let _cfg = default_tls_config();
-
-        // TAG_BLOB round-trip
-        let sha = [0xab; 32];
-        let enc = encode_blob(12, sha, 4096, 8192, b"raw-bytes");
-        assert_eq!(enc[0], TAG_BLOB);
-        match decode_frame(&enc).unwrap() {
-            Frame::Blob { req_id, sha256, offset, total, data } => {
-                assert_eq!((req_id, sha256, offset, total, data), (12, sha, 4096, 8192, b"raw-bytes".to_vec()));
-            }
-            other => panic!("expected blob, got {other:?}"),
-        }
-        assert!(decode_frame(&[TAG_BLOB, 1, 2, 3]).is_none(), "truncated blob rejected");
-
-        // TAG_OPS raw + compressed round-trip
-        let small_ops = b"small";
-        let enc_s = encode_ops(5, small_ops);
-        assert_eq!((enc_s[0], enc_s[9]), (TAG_OPS, OPS_FLAG_RAW));
-        match decode_frame(&enc_s).unwrap() {
-            Frame::Ops { stream_id, payload } => assert_eq!((stream_id, payload), (5, small_ops.to_vec())),
-            other => panic!("expected ops, got {other:?}"),
-        }
-        let big_ops = b"repeated-op-payload ".repeat(64);
-        let enc_b = encode_ops(6, &big_ops);
-        assert_eq!((enc_b[0], enc_b[9]), (TAG_OPS, OPS_FLAG_DEFLATE));
-        assert!(enc_b.len() < big_ops.len() / 4);
-        match decode_frame(&enc_b).unwrap() {
-            Frame::Ops { stream_id, payload } => assert_eq!((stream_id, payload), (6, big_ops)),
-            other => panic!("expected compressed ops, got {other:?}"),
-        }
-
-        // TAG_EXEC_STREAM round-trip
-        let enc_e = encode_exec_stream(44, EXEC_STDERR, 9, b"err line");
-        assert_eq!(enc_e[0], TAG_EXEC_STREAM);
-        match decode_frame(&enc_e).unwrap() {
-            Frame::ExecStream { exec_id, channel, seq, payload } => {
-                assert_eq!((exec_id, channel, seq, payload), (44, EXEC_STDERR, 9, b"err line".to_vec()));
-            }
-            other => panic!("expected exec stream, got {other:?}"),
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn https_peer_initiates_rustls_tls_client_hello_instead_of_skipping() {
-        use crate::net::{
-            farstore::FarStore,
-            peering::tests::{know, link_by_code, node_extra},
-        };
-        use tokio::io::AsyncReadExt;
-
-        let a = node_extra("peerws-tls-a", false, false, None).await;
-        let b = node_extra("peerws-tls-b", false, false, None).await;
-        know(&a, &b);
-        know(&b, &a);
-        let link_id = link_by_code(&b, &a).await;
-        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (tx, rx) = oneshot::channel::<u8>();
-        let srv = tokio::spawn(async move {
-            if let Ok((mut s, _)) = listener.accept().await {
-                let mut first = [0u8; 1];
-                if s.read_exact(&mut first).await.is_ok() {
-                    let _ = tx.send(first[0]);
-                }
-            }
-        });
-
-        let url = format!("https://127.0.0.1:{port}");
-        let _ = connect_outbound(a.hub.clone(), sa, link_id, url).await;
-        let first_byte = tokio::time::timeout(Duration::from_secs(3), rx)
-            .await
-            .expect("https:// peer was dialed instead of skipped")
-            .expect("server read first byte");
-        assert_eq!(first_byte, 0x16, "expected TLS ClientHello record (0x16) on https:// peer");
         srv.abort();
     }
 

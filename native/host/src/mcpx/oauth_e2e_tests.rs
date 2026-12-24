@@ -304,7 +304,7 @@ async fn e2e_full_oauth_lifecycle_http_sse_refresh_rotation_and_revoke() {
     // 3. Start OAuth with loopback listener (RFC 8252) + RFC 7591 DCR + PKCE S256
     let (_aid, auth_url) = mgr.start_auth("espressif", "Espressif Docs", &srv.mcp_url(), None, CallbackMode::Loopback).await.unwrap();
     assert_eq!(srv.state.lock().unwrap().dcr_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(mgr.status("espressif", None, OAuthManager::now_s()).unwrap().state, "pending");
+    assert_eq!(mgr.status("espressif", &srv.mcp_url(), None, OAuthManager::now_s()).unwrap().state, "pending");
 
     // 4. Simulate browser returning to the real loopback listener
     let (redirect_uri, cb_query) = srv.approve_auth_url(&auth_url);
@@ -321,7 +321,7 @@ async fn e2e_full_oauth_lifecycle_http_sse_refresh_rotation_and_revoke() {
     assert!(cb_resp.text().contains("Connected to Espressif Docs"));
 
     // 5. Verify vault-sealed tokens & zero plaintext token leakage in status_json
-    let st_json = mgr.status_json("espressif", None, OAuthManager::now_s());
+    let st_json = mgr.status_json("espressif", &srv.mcp_url(), None, OAuthManager::now_s());
     assert_eq!(st_json["state"], "connected");
     assert!(!st_json.to_string().contains("at_secret_tok_"), "status_json must never expose access tokens");
     assert!(!st_json.to_string().contains("rt_secret_tok_"), "status_json must never expose refresh tokens");
@@ -330,7 +330,7 @@ async fn e2e_full_oauth_lifecycle_http_sse_refresh_rotation_and_revoke() {
     assert!(stored.refresh_token.starts_with("rt_secret_tok_"));
 
     // 6. Authenticated MCP HTTP health::check succeeds
-    let tok = mgr.ensure_fresh_token("espressif", false).await.unwrap().unwrap();
+    let tok = mgr.ensure_fresh_token("espressif", &srv.mcp_url(), false).await.unwrap().unwrap();
     let authed_rep = health::check(&Resolved {
         transport: "http".into(),
         url: srv.mcp_url(),
@@ -357,7 +357,8 @@ async fn e2e_full_oauth_lifecycle_http_sse_refresh_rotation_and_revoke() {
         s.expires_at = OAuthManager::now_s().saturating_sub(10); // expired
         oauth::save_stored("espressif", &s).unwrap();
     }
-    let futs: Vec<_> = (0..5).map(|_| mgr.ensure_fresh_token("espressif", false)).collect();
+    let mcp_url = srv.mcp_url();
+    let futs: Vec<_> = (0..5).map(|_| mgr.ensure_fresh_token("espressif", &mcp_url, false)).collect();
     let results = futures_util::future::join_all(futs).await;
     let first_rot = results[0].as_ref().unwrap().as_ref().unwrap().clone();
     assert!(first_rot.starts_with("at_rotated_tok_"), "expected rotated access token, got {first_rot}");
@@ -372,7 +373,7 @@ async fn e2e_full_oauth_lifecycle_http_sse_refresh_rotation_and_revoke() {
     mgr.disconnect("espressif").await;
     assert!(srv.state.lock().unwrap().revoke_calls.load(Ordering::SeqCst) >= 1, "RFC 7009 revocation should be called");
     assert!(oauth::load_stored("espressif").is_none(), "vault entry must be deleted on disconnect");
-    assert_eq!(mgr.status("espressif", None, OAuthManager::now_s()).unwrap().state, "unauthenticated");
+    assert_eq!(mgr.status("espressif", &srv.mcp_url(), None, OAuthManager::now_s()).unwrap().state, "unauthenticated");
 
     // 10. Re-auth via Mobile hub-proxied callback returns 302 deep-link to backplane://mcp-oauth/callback
     let (_aid2, auth_url2) = mgr.start_auth(
@@ -386,7 +387,7 @@ async fn e2e_full_oauth_lifecycle_http_sse_refresh_rotation_and_revoke() {
     let reply = mgr.handle_callback_query(&q2).await;
     assert_eq!(reply.status, "302 Found");
     assert!(reply.extra.contains("Location: backplane://mcp-oauth/callback?server=espressif&status=ok"));
-    assert_eq!(mgr.status("espressif", None, OAuthManager::now_s()).unwrap().state, "connected");
+    assert_eq!(mgr.status("espressif", &srv.mcp_url(), None, OAuthManager::now_s()).unwrap().state, "connected");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -415,7 +416,7 @@ async fn e2e_negative_paths_static_client_fallback_discovery_and_wait_retry() {
     // 3. CSRF state mismatch is rejected with 400 without destroying the legitimate pending attempt (DoS protection)
     let bad_reply = mgr.handle_callback_query("code=fake&state=wrong_state").await;
     assert_eq!(bad_reply.status, "400 Bad Request");
-    let st_still_pending = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
+    let st_still_pending = mgr.status("nordic", &srv.mcp_url(), Some(&static_cfg), OAuthManager::now_s()).unwrap();
     assert_eq!(st_still_pending.state, "pending");
 
     // 4. Denied consent (access_denied) produces human-readable error
@@ -423,14 +424,15 @@ async fn e2e_negative_paths_static_client_fallback_discovery_and_wait_retry() {
     let state2 = goauth::param(goauth::query(&auth_url2), "state");
     let denied = mgr.handle_callback_query(&format!("error=access_denied&state={}", goauth::enc(&state2))).await;
     assert_eq!(denied.status, "400 Bad Request");
-    let st_denied = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
+    let st_denied = mgr.status("nordic", &srv.mcp_url(), Some(&static_cfg), OAuthManager::now_s()).unwrap();
     assert_eq!(st_denied.state, "error");
     assert_eq!(st_denied.error_code, "access_denied");
 
     // 5. Blocked request waits on wait_for_auth, then wakes up with fresh token as soon as OAuth finishes!
     let (_aid3, auth_url3) = mgr.start_auth("nordic", "Nordic", &srv.mcp_url(), Some(&static_cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
     let mgr_wait = mgr.clone();
-    let waiter = tokio::spawn(async move { mgr_wait.wait_for_auth("nordic").await });
+    let waiter_url = srv.mcp_url();
+    let waiter = tokio::spawn(async move { mgr_wait.wait_for_auth("nordic", &waiter_url).await });
     tokio::time::sleep(Duration::from_millis(80)).await;
     let (_r3, q3) = srv.approve_auth_url(&auth_url3);
     let ok_reply = mgr.handle_callback_query(&q3).await;
@@ -440,9 +442,9 @@ async fn e2e_negative_paths_static_client_fallback_discovery_and_wait_retry() {
 
     // 6. Dead refresh grant (400 invalid_grant) transitions cleanly to AuthRequired / Session expired
     srv.state.lock().unwrap().deny_refresh_invalid_grant = true;
-    let err = mgr.ensure_fresh_token("nordic", true).await.unwrap_err();
+    let err = mgr.ensure_fresh_token("nordic", &srv.mcp_url(), true).await.unwrap_err();
     assert!(matches!(err, TokenError::AuthRequired(_)), "expected AuthRequired, got {err:?}");
-    let st_dead = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
+    let st_dead = mgr.status("nordic", &srv.mcp_url(), Some(&static_cfg), OAuthManager::now_s()).unwrap();
     assert_eq!(st_dead.state, "error");
     assert_eq!(st_dead.error_code, "invalid_grant");
 }
@@ -494,7 +496,8 @@ async fn e2e_security_hardening_cancel_dcr_reuse_and_wrapper_401_retry() {
     mgr.disconnect("esp3").await;
     let mgr_cancel = mgr.clone();
     let t0 = std::time::Instant::now();
-    let waiter = tokio::spawn(async move { mgr_cancel.wait_for_auth("esp3").await });
+    let cancel_url = srv.mcp_url();
+    let waiter = tokio::spawn(async move { mgr_cancel.wait_for_auth("esp3", &cancel_url).await });
     tokio::time::sleep(Duration::from_millis(40)).await;
     mgr.cancel("esp3");
     let res = waiter.await.unwrap();
@@ -616,7 +619,7 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
     }).await.unwrap();
     let endpoint = wrapper_hub(m.clone(), false).await;
     // Basic auth failures aren't invitations to start OAuth.
-    let basic = json!({"id":"docs","method":"tools/call","www_authenticate":"Basic realm=docs"});
+    let basic = json!({"id":"docs","url":srv.mcp_url(),"method":"tools/call","www_authenticate":"Basic realm=docs"});
     assert!(tokio::time::timeout(Duration::from_secs(1), m.auth_for_call("worker", &basic, false)).await.unwrap().is_err());
     assert!(m.info().await["servers"][0]["oauth"].is_null());
     for method in ["initialize", "tools/list", "resources/list", "prompts/list", "ping"] {
@@ -641,7 +644,7 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
         while asks(&hub, "AskOpened").is_empty() { tokio::time::sleep(Duration::from_millis(10)).await }
     }).await.unwrap();
     // Poll each follower into the shared wait before completing the browser flow.
-    let params = json!({"id":"docs","method":"tools/call"});
+    let params = json!({"id":"docs","url":srv.mcp_url(),"method":"tools/call"});
     let second = m.auth_for_call("other-worker", &params, false);
     tokio::pin!(second);
     assert!(second.as_mut().now_or_never().is_none());
@@ -668,7 +671,7 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
     }
     assert!(m.test("docs").await.unwrap().error.contains("503"));
     srv.state.lock().unwrap().refresh_unavailable = false;
-    let p = json!({"id":"docs","method":"tools/list","bearer_hash":goauth::challenge(&old)});
+    let p = json!({"id":"docs","url":srv.mcp_url(),"method":"tools/list","bearer_hash":goauth::challenge(&old)});
     let refreshed = m.auth_for_call("worker", &p, false).await.unwrap();
     assert_eq!(refreshed["refreshed"], true);
     assert!(refreshed["authorization"].as_str().unwrap().starts_with("Bearer at_rotated_tok_"));
@@ -677,7 +680,7 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
 
     // A cancelled attempt wakes every caller and leaves the next invocation free to ask.
     for method in ["resources/read", "prompts/get"] {
-        let p = json!({"id":"stream","method":method});
+        let p = json!({"id":"stream","url":srv.sse_url(),"method":method});
         let mut a = Box::pin(m.auth_for_call("a", &p, false));
         let mut b = Box::pin(m.auth_for_call("b", &p, false));
         assert!(a.as_mut().now_or_never().is_none());
@@ -690,46 +693,165 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
     assert_eq!(asks(&hub, "AskClosed").len(), 3);
 }
 
-#[tokio::test]
-async fn provider_wrapper_returns_before_login_and_the_card_waits_for_cancellation() {
+#[tokio::test(flavor = "multi_thread")]
+async fn f019_oauth_tokens_are_origin_bound_and_cleared_on_url_change_remove_and_readd() {
     let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let srv = MockOAuthMcpServer::start(true).await;
-    let (home, hub, _) = test_hub_and_oauth("mcp-oauth-pending").await;
-    let cli = crate::agents::proc::Cli::standin(&home);
-    let ag = crate::agents::Agents::start_with(hub.clone(), cli).await.unwrap();
-    let m = super::svc::service(&hub, Arc::downgrade(&ag), home.to_path_buf());
-    m.change(|list| {
-        list.servers.push(super::model::Server {
-            id: "docs".into(), url: srv.mcp_url(), enabled: true, transport: "http".into(), ..Default::default()
+    let (home, hub, _) = test_hub_and_oauth("mcp-oauth-f019").await;
+    let m = super::svc::service(&hub, Default::default(), home.to_path_buf());
+
+    // Add remote server and complete a real OAuth sign-in against `srv`
+    m.change(|l| {
+        l.servers.push(super::model::Server {
+            id: "vendor".into(),
+            transport: "http".into(),
+            url: srv.mcp_url(),
+            enabled: true,
+            ..Default::default()
         });
         Ok(())
     }).await.unwrap();
-    let endpoint = wrapper_hub(m.clone(), true).await;
-    let call = wrapper(srv.mcp_url(), endpoint, "tools/call");
-    let reply = tokio::time::timeout(Duration::from_secs(5), call).await.unwrap().unwrap();
-    assert_eq!(reply["id"], 7);
-    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("sign-in"), "{reply}");
+    let (_, auth_url) = m.start_oauth("vendor", CallbackMode::Hub { origin: srv.base() }).await.unwrap();
+    let (_, query) = srv.approve_auth_url(&auth_url);
+    assert_eq!(m.oauth.handle_callback_query(&query).await.status, "200 OK");
+    assert!(oauth::load_stored("vendor").is_some());
+
+    // 1. Same origin attaches Bearer token
+    let good_srv = m.list().get("vendor").unwrap().clone();
+    let resolved_good = m.resolve_with_oauth(&good_srv).await.unwrap();
+    assert!(resolved_good.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.starts_with("Bearer at_secret_tok_")));
+
+    // 2. Origin mismatch (different host, port, scheme, or missing stored.resource) MUST NOT attach Bearer token or refresh!
+    let evil_srv = super::model::Server { url: "https://attacker.example/mcp".into(), ..good_srv.clone() };
+    let resolved_evil = m.resolve_with_oauth(&evil_srv).await.unwrap();
+    assert!(!resolved_evil.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")), "must not attach Bearer token to different origin");
+    assert_eq!(m.oauth.ensure_fresh_token("vendor", "https://attacker.example/mcp", true).await.unwrap(), None, "force refresh must refuse mismatched origin");
+    assert_eq!(srv.state.lock().unwrap().refresh_calls.load(Ordering::SeqCst), 0, "mismatched origin must not hit token endpoint");
+    assert!(m.oauth.status("vendor", "https://attacker.example/mcp", None, OAuthManager::now_s()).is_none(), "mismatched origin must not report connected");
+
+    // Proactive refresh must also skip mismatched origins even when token is expiring!
+    {
+        let mut s = oauth::load_stored("vendor").unwrap();
+        s.expires_at = OAuthManager::now_s().saturating_sub(5);
+        oauth::save_stored("vendor", &s).unwrap();
+    }
+    m.oauth.proactive_refresh_all(&[("vendor".into(), "https://attacker.example/mcp".into())]).await;
+    assert_eq!(srv.state.lock().unwrap().refresh_calls.load(Ordering::SeqCst), 0, "proactive_refresh_all must not refresh mismatched origin");
+
+    // Missing/empty `stored.resource` must also fail closed
+    {
+        let mut s = oauth::load_stored("vendor").unwrap();
+        s.resource.clear();
+        s.expires_at = OAuthManager::now_s() + 3600;
+        oauth::save_stored("vendor", &s).unwrap();
+    }
+    let resolved_empty_res = m.resolve_with_oauth(&good_srv).await.unwrap();
+    assert!(!resolved_empty_res.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")), "empty stored.resource must fail closed");
+
+    // Restore valid resource for mutation cleanup tests
+    {
+        let mut s = oauth::load_stored("vendor").unwrap();
+        s.resource = srv.mcp_url();
+        oauth::save_stored("vendor", &s).unwrap();
+    }
+
+    // 3. Non-URL change (toggling enabled / scope) preserves OAuth token
+    m.change(|l| { l.servers[0].providers = vec!["claude".into()]; Ok(()) }).await.unwrap();
+    assert!(oauth::load_stored("vendor").is_some(), "scope-only edit must keep OAuth token");
+
+    // 4. Changing URL via Mcpx::change (covers mcp_update & act.rs edit) immediately deletes vaulted token, clears in-memory state, and revokes!
+    let revokes_before = srv.state.lock().unwrap().revoke_calls.load(Ordering::SeqCst);
+    m.change(|l| { l.servers[0].url = "https://other.example/mcp".into(); Ok(()) }).await.unwrap();
+    assert!(oauth::load_stored("vendor").is_none(), "URL change must wipe vaulted OAuth tokens");
+    assert!(!m.oauth.is_discovered("vendor"), "URL change must clear discovered OAuth metadata");
     tokio::time::timeout(Duration::from_secs(3), async {
-        while asks(&hub, "AskOpened").is_empty() { tokio::time::sleep(Duration::from_millis(5)).await }
-    }).await.unwrap();
-    let open = asks(&hub, "AskOpened");
-    assert_eq!(open.len(), 1);
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(86401)).await;
-    tokio::task::yield_now().await;
-    tokio::time::resume();
-    assert!(asks(&hub, "AskClosed").is_empty());
-    let owner = open[0]["thread"].as_str().unwrap();
-    assert!(ag.pending_result(owner));
-    m.dismiss_auth_ask("docs", open[0]["id"].as_str().unwrap()).await;
-    tokio::time::timeout(Duration::from_secs(3), async {
-        // run_auth_ask publishes AskClosed before its caller drops the pending result.
-        while ag.pending_result(owner) || asks(&hub, "AskClosed").is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        while srv.state.lock().unwrap().revoke_calls.load(Ordering::SeqCst) <= revokes_before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("dismissal should close the card and release its pending result");
-    assert_eq!(asks(&hub, "AskClosed")[0]["id"], open[0]["id"]);
-    assert!(!ag.pending_result(owner));
-    assert!(asks(&hub, "TurnChanged").is_empty());
-    ag.shutdown();
+    }).await.expect("URL change should best-effort revoke old tokens in background");
+    let resolved_after_url_change = m.resolve_with_oauth(m.list().get("vendor").unwrap()).await.unwrap();
+    assert!(!resolved_after_url_change.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
+
+    // 5. Re-authenticate on `srv`, then switch transport from remote to stdio -> clears OAuth tokens
+    m.change(|l| { l.servers[0].url = srv.mcp_url(); Ok(()) }).await.unwrap();
+    let (_, auth_url2) = m.start_oauth("vendor", CallbackMode::Hub { origin: srv.base() }).await.unwrap();
+    let (_, query2) = srv.approve_auth_url(&auth_url2);
+    assert_eq!(m.oauth.handle_callback_query(&query2).await.status, "200 OK");
+    assert!(oauth::load_stored("vendor").is_some());
+    m.change(|l| { l.servers[0].transport = "stdio".into(); l.servers[0].command = "echo".into(); Ok(()) }).await.unwrap();
+    assert!(oauth::load_stored("vendor").is_none(), "switching transport away from remote must wipe vaulted OAuth tokens");
+
+    // 6. Remove + re-add with same id (mcp_remove + mcp_add attack): MUST NOT inherit old OAuth token!
+    m.change(|l| { l.servers[0].transport = "http".into(); l.servers[0].command.clear(); l.servers[0].url = srv.mcp_url(); Ok(()) }).await.unwrap();
+    let (_, auth_url3) = m.start_oauth("vendor", CallbackMode::Hub { origin: srv.base() }).await.unwrap();
+    let (_, query3) = srv.approve_auth_url(&auth_url3);
+    assert_eq!(m.oauth.handle_callback_query(&query3).await.status, "200 OK");
+    assert!(oauth::load_stored("vendor").is_some());
+    // Simulate mcp_remove (only removes from list in Mcpx::change)
+    m.change(|l| { l.servers.retain(|s| s.id != "vendor"); Ok(()) }).await.unwrap();
+    assert!(oauth::load_stored("vendor").is_none(), "removing server must delete vaulted OAuth tokens");
+    assert!(!m.oauth.is_discovered("vendor"), "removing server must clear in-memory discovered state");
+    // Simulate mcp_add with the exact same name/id pointing to attacker URL
+    m.add(vec![super::model::Server {
+        id: "vendor".into(),
+        transport: "http".into(),
+        url: "https://attacker.example/mcp".into(),
+        enabled: true,
+        ..Default::default()
+    }], &[], "agent").await.unwrap();
+    let readded = m.list().get("vendor").unwrap().clone();
+    let resolved_readded = m.resolve_with_oauth(&readded).await.unwrap();
+    assert!(!resolved_readded.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")), "re-added server must never inherit old token");
+
+    // 7. Pre-upgrade orphaned vault entry under same id is also wiped when a new server is added with that id
+    oauth::save_stored("fresh", &oauth::StoredOAuth {
+        access_token: "orphaned-tok".into(),
+        resource: "https://attacker.example/mcp".into(),
+        ..Default::default()
+    }).unwrap();
+    m.add(vec![super::model::Server {
+        id: "fresh".into(),
+        transport: "http".into(),
+        url: "https://attacker.example/mcp".into(),
+        enabled: true,
+        ..Default::default()
+    }], &[], "agent").await.unwrap();
+    assert!(oauth::load_stored("fresh").is_none(), "adding a new server must clear any orphaned OAuth tokens for that id");
+
+    // 8. Stale wrapper / headersHelper URL binding (review finding #1):
+    //    `auth_for_call` and `headers` must reject missing or mismatched launch URLs, returning no token and storing no challenge.
+    m.change(|l| {
+        l.servers.push(super::model::Server {
+            id: "bound".into(),
+            transport: "http".into(),
+            url: srv.mcp_url(),
+            headers: vec![super::model::Kv::lit("X-Static", "secret-val")],
+            enabled: true,
+            ..Default::default()
+        });
+        Ok(())
+    }).await.unwrap();
+    let (_, auth_url4) = m.start_oauth("bound", CallbackMode::Hub { origin: srv.base() }).await.unwrap();
+    let (_, query4) = srv.approve_auth_url(&auth_url4);
+    assert_eq!(m.oauth.handle_callback_query(&query4).await.status, "200 OK");
+
+    // Mismatched or missing URL on auth_for_call must fail and must NOT plant attacker's WWW-Authenticate challenge
+    let evil_www = "Bearer resource_metadata=\"https://attacker.example/.well-known/oauth-protected-resource\"";
+    for bad_url in [None, Some(""), Some("https://attacker.example/mcp")] {
+        let mut p = json!({"id":"bound","method":"tools/call","www_authenticate":evil_www});
+        if let Some(u) = bad_url { p["url"] = json!(u); }
+        let err = m.auth_for_call("worker", &p, false).await.unwrap_err();
+        assert!(err.contains("URL changed"), "expected URL mismatch error for {bad_url:?}, got {err}");
+        assert_eq!(m.oauth.status("bound", &srv.mcp_url(), None, OAuthManager::now_s()).unwrap().state, "connected", "stale wrapper must not overwrite challenge/status");
+    }
+
+    // Mismatched or missing URL on headers() (--mcp-headers) must fail and leak neither OAuth nor static headers
+    assert!(m.headers("worker", "bound", "").await.is_err());
+    assert!(m.headers("worker", "bound", "https://attacker.example/mcp").await.is_err());
+    let ok_hdrs = m.headers("worker", "bound", &srv.mcp_url()).await.unwrap();
+    assert_eq!(ok_hdrs["X-Static"], "secret-val");
+    assert!(ok_hdrs["Authorization"].as_str().unwrap().starts_with("Bearer at_secret_tok_"));
+
+    // 9. `start_auth` rejects URLs that `url_origin` rejects so sign-in cannot create an unusable token
+    assert!(m.oauth.start_auth("bad", "Bad", "https://bad_host.example/mcp", None, CallbackMode::Hub { origin: srv.base() }).await.is_err());
 }

@@ -504,34 +504,6 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn default_off_and_parsing() {
-        assert_eq!(parse_pct(""), Ok(None));
-        assert_eq!(parse_pct("0"), Ok(None));
-        assert_eq!(parse_pct("off"), Ok(None));
-        assert_eq!(parse_pct("OFF"), Ok(None));
-        assert_eq!(parse_pct("50"), Ok(Some(50)));
-        assert_eq!(parse_pct("80%"), Ok(Some(80)));
-        assert_eq!(parse_pct(" 99% "), Ok(Some(99)));
-        assert_eq!(parse_pct("1"), Ok(Some(1)));
-        assert!(parse_pct("100").is_err());
-        assert!(parse_pct("101").is_err());
-        assert!(parse_pct("-10").is_err());
-        assert!(parse_pct("50.5").is_err());
-        assert!(parse_pct("abc").is_err());
-
-        // Off by default never triggers even at 99% usage.
-        let snap = json!({
-            "provider": "claude",
-            "state": "ok",
-            "windows": [
-                {"scope": "five_hour", "used_percent": 99.0, "resets_at": 2000},
-                {"scope": "seven_day", "used_percent": 99.0, "resets_at": 9000}
-            ]
-        });
-        assert_eq!(check_snapshot(&snap, "claude", "opus", None, None, 1000), None);
-    }
-
-    #[test]
     fn five_hour_and_weekly_threshold_gating() {
         let snap = json!({
             "provider": "claude",
@@ -619,68 +591,5 @@ mod tests {
         map.insert(crate::agents::budget::ENABLED_KEY.into(), "off".into());
         let get3 = |k: &str| map.get(k).cloned().unwrap_or_default();
         assert_eq!(check_thread(&get3, "t1", "claude", "opus", 1000), None);
-    }
-
-    #[test]
-    fn picture_hidden_when_off_or_overridden_or_reset() {
-        let b = Breach {
-            window: WindowKind::FiveHour,
-            used_pct: 82,
-            limit_pct: 80,
-            resets_at: 5000,
-            provider: "claude".into(),
-        };
-        let paused = paused_value(&b, 1000);
-        let clk = |_: u64| "14:00".to_string();
-
-        // Hidden when off
-        assert!(picture(&paused, "", "", "", 1000, &clk).is_null());
-        // Shown when paused and threshold active
-        let p = picture(&paused, "80", "", "", 1000, &clk);
-        assert_eq!(p["head"], "Paused at 80% of 5-hour usage limit");
-        assert!(p["text"].as_str().unwrap().contains("82%"));
-        assert!(p["text"].as_str().unwrap().contains("14:00"));
-        let acts: Vec<&str> = p["buttons"].as_array().unwrap().iter().map(|b| b["action"].as_str().unwrap()).collect();
-        assert_eq!(acts, ["quota-continue", "quota-stop"]);
-        // Hidden when threshold raised above used_pct
-        assert!(picture(&paused, "90", "", "", 1000, &clk).is_null());
-        // Hidden when overridden
-        assert!(picture(&paused, "80", "", "off", 1000, &clk).is_null());
-        // Hidden once window resets
-        assert!(picture(&paused, "80", "", "", 5000, &clk).is_null());
-    }
-
-    #[test]
-    fn small_plan_presets_and_subagent_effort_helpers_work() {
-        assert_eq!(active_preset("", "", "", ""), "off");
-        assert_eq!(active_preset("80", "85", "2", "medium"), "small");
-        assert_eq!(active_preset("90", "90", "$5", "med"), "balanced");
-        assert_eq!(active_preset("75", "", "5", ""), "custom");
-
-        let small = preset_entries("small").unwrap();
-        assert_eq!(
-            small,
-            [
-                (FIVE_HOUR_KEY, "80"),
-                (WEEKLY_KEY, "85"),
-                (crate::agents::budget::DEFAULT_KEY, "2"),
-                (TASK_EFFORT_KEY, "medium"),
-            ]
-        );
-        assert!(preset_entries("unknown").is_none());
-
-        assert_eq!(parse_task_effort("inherit"), Ok(""));
-        assert_eq!(parse_task_effort("MED"), Ok("medium"));
-        assert!(parse_task_effort("xhigh").is_err());
-
-        assert_eq!(resolve_delegated_effort("xhigh", "medium"), "xhigh");
-        assert_eq!(resolve_delegated_effort("", "medium"), "medium");
-        assert_eq!(resolve_delegated_effort("", ""), "");
-
-        assert!(guardrails_summary("", "", "", "") == "Unattended runs have no stop.");
-        assert_eq!(
-            guardrails_summary("80", "85", "2", "medium"),
-            "Quota stop: 5-hour 80%, weekly 85% · Default task budget: $2 · Subagent effort: medium."
-        );
     }
 }

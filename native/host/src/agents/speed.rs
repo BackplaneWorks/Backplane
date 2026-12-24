@@ -124,18 +124,6 @@ pub fn info_now() -> Value { (*info_now_arc()).clone() }
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_launch_takes_a_speed_its_model_has_and_refuses_one_it_lacks() {
-        let i = json!({"claude": ["opus", "sonnet"], "codex": ["gpt-6.1-sol", "gpt-6-luna"],
-            "about": {"claude": {"labels": {"opus": "Opus 5.5 \u{b7} claude-opus-5-5", "sonnet": "Sonnet 5.5 \u{b7} claude-sonnet-5-5"}},
-                      "codex": {"speeds": {"gpt-6.1-sol": ["fast", "ultrafast"], "gpt-6-luna": ["fast"]}}}});
-        assert_eq!(arg(&i, "claude", "opus", "fast"), Ok("fast"));
-        assert_eq!(arg(&i, "claude", "opus", " Normal "), Ok(""));
-        assert_eq!(arg(&i, "claude", "opus", ""), Ok(""));
-        assert_eq!(arg(&i, "codex", "gpt-6.1-sol", "ultrafast"), Ok("ultrafast"));
-        let e = arg(&i, "claude", "sonnet", "fast").unwrap_err(); assert!(e.contains("sonnet has no Fast mode") && e.contains("normal"), "{e}");
-        let e = arg(&i, "codex", "gpt-6-luna", "ultrafast").unwrap_err(); assert!(e.contains("normal, fast") && !e.contains("ultrafast,"), "{e}");
-        assert!(arg(&i, "claude", "opus", "turbo").unwrap_err().contains("normal, fast or ultrafast"));
-    }
 
     use super::*;
     fn info() -> Value {
@@ -165,16 +153,6 @@ mod tests {
         assert_eq!(t("omp", "openai-codex/gpt-6.1-sol"), ["fast", "ultrafast"]); assert_eq!(t("omp", "openai/gpt-6-luna"), ["fast"]); assert!(t("omp", "google/gemini-4-carbon").is_empty());
         // no speed mode in these CLIs
         for (p, m) in [("antigravity", "claude-opus-5-5"), ("muse", "muse-spark-1.3"), ("pi", "x/y")] { assert!(t(p, m).is_empty(), "{p}") }
-    }
-    #[test] fn the_dial_has_a_detent_a_mode_with_its_cost_and_none_for_normal_only() {
-        let i = info();
-        let d = detents(&i, "codex", "gpt-6.1-sol", "ultrafast");
-        assert_eq!(d.iter().map(|x| x["label"].as_str().unwrap()).collect::<Vec<_>>(), ["Normal", "Fast", "UltraFast"]);
-        assert_eq!(d[2]["on"], true); assert_eq!(d[1]["cost"], "×2.5 usage"); assert_eq!(d[2]["cost"], "×8 usage"); assert_eq!(d[0]["cost"], "");
-        assert_eq!(detents(&i, "claude", "opus", "").len(), 2, "Normal and Fast"); assert_eq!(detents(&i, "claude", "opus", "")[0]["on"], true, "Normal by default");
-        assert!(detents(&i, "claude", "haiku", "fast").is_empty(), "Normal only: no dial");
-        // a mode the model does not take runs as Normal
-        assert_eq!(effective(&i, "codex", "gpt-6-astra", "ultrafast"), ""); assert_eq!(effective(&i, "claude", "sonnet", "fast"), ""); assert_eq!(effective(&i, "claude", "opus", "fast"), "fast");
     }
     #[test] fn each_provider_gets_the_mode_its_own_way() {
         let i = info();

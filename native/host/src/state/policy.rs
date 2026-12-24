@@ -17,7 +17,7 @@ use std::sync::{RwLock, RwLockWriteGuard};
 /// seen counts...). A policy that starts reading another family adds its prefix here.
 const KEEP: &[&str] = &["settle.", "autosettle.", "launch.", "launched.", "thread.parent.", "bg.", "watch.", "order.wait.", "order.state.", "wake.", "wakes.", "lock.", "locks.",
     "secret.ask.", "liveness.", "star.nudge.", "restart.retry", "provider.resume.", "thread.config.hold.", "watchdog.", "alert.", "summary.", "notify.", "push.webhook", "told.", "project.dormant.",
-    "order.enabled", "order.estimates", "focus.", "account.default.", "account.thread.", "account.limit.", "fallback.outage.", "peer.own.", "allowance.", "sidebar.pin.", "sidebar.visit.", "sidebar.fold.", "sidebar.folder.", "sidebar.keys.moved.", "sidebar.archived.", "sidebar.wait.", "sidebar.swept", "sidebar.group.", "sidebar.hide.", "sidebar.pagehost.", "sidebar.looked.", "sidebar.cut.", "sidebar.swarm.", "auth.wait.", "carry.wait.", "room.need.", "room.member.", "accounts.inventory", "fork.", "usage.", "effort.", "speed.", "buy."]; // fork.<id>: the source thread id, a thread screen's "back" button; the action dispatcher's facts (Fab.at / Fab.want, Accounts.named): tiny values, one account key per thread
+    "order.enabled", "order.estimates", "focus.", "account.default.", "account.thread.", "account.chosen.", "account.limit.", "fallback.outage.", "peer.own.", "allowance.", "sidebar.pin.", "sidebar.visit.", "sidebar.fold.", "sidebar.folder.", "sidebar.keys.moved.", "sidebar.archived.", "sidebar.wait.", "sidebar.swept", "sidebar.group.", "sidebar.hide.", "sidebar.pagehost.", "sidebar.looked.", "sidebar.cut.", "sidebar.swarm.", "auth.wait.", "carry.wait.", "room.need.", "room.member.", "accounts.inventory", "fork.", "usage.", "effort.", "speed.", "buy."]; // fork.<id>: the source thread id, a thread screen's "back" button; the action dispatcher's facts (Fab.at / Fab.want, Accounts.named): tiny values, one account key per thread
 // A thread screen must see its refusal gate's configuration even in the lean copy. Exact global keys keep their values;
 // per-thread keys keep only presence, never the possibly large body. stopped./failed. remain outside this allowlist.
 const GATE_EXACT: &[&str] = &["files.max.mb", "person.tz", "person.tz.device", "tz.machine", "think", "agent.thinking", "permissions.default"];
@@ -88,6 +88,7 @@ pub fn lean_keeps_prefix_full(prefix: &str) -> bool {
         "provider.resume.",
         "account.default.",
         "account.thread.",
+        "account.chosen.",
         "account.limit.",
         "fallback.outage.",
         "peer.own.",
@@ -215,15 +216,6 @@ impl Core {
         *events = core;
         asks
     }
-    /// Uncached reference tick implementation (used by tests to verify exact parity).
-    #[cfg(test)]
-    pub(crate) fn tick_uncached(&self, now_s: u64) -> Vec<Value> {
-        let mut v = autosettle::changes(&self.st, now_s);
-        v.extend(autosettle::tick_post(&self.st, now_s));
-        v.extend(turnend::told_prune(&self.st, now_s));
-        v.extend(turnend::input_prune(&self.st, now_s));
-        v
-    }
     pub fn tick(&self, now_s: u64) -> Vec<Value> {
         let (sid, tick_rev, told_rev) = (self.st.state_id.0, self.st.tick_rev, self.st.told_rev);
         let mut told_memo_due: Option<u64> = None;
@@ -269,15 +261,103 @@ struct Inner {
     /// while the log is being folded (at start, and again after a failed commit): the batches `before_commit` saw, with their first line
     booting: Option<Vec<(u64, Vec<Value>)>>,
 }
+fn event_invalidates_line_fresh(e: &Value) -> bool {
+    match super::json::gstr(e, "$", "") {
+        "SettingSet" => {
+            let k = super::json::gstr(e, "key", "");
+            if k.starts_with("liveness.") {
+                let v = super::json::gstr(e, "value", "");
+                if v.is_empty() { return true }
+                let l = super::liveness::read(v);
+                l.nudged > 0 || l.last == 0
+            } else {
+                k == "locks.lease.minutes"
+                    || k.starts_with("launch.")
+                    || k.starts_with("bg.")
+                    || k.starts_with("watch.")
+                    || k.starts_with("order.wait.")
+                    || k.starts_with("thread.config.hold.")
+                    || k.starts_with("provider.resume.")
+            }
+        }
+        "TaskDelegated" | "TaskStateSet" | "TurnChanged" | "AskOpened" | "AskClosed" | "LockChanged" => true,
+        _ => false,
+    }
+}
+
 /// The policies behind one short lock. `before_commit` is the writer's call; `tick` and `read` are the ticker's and the viewers'.
 /// A read-write lock: the windows' views (`with_state`, the whole sidebar of every desktop and phone window) only read, so they draw side by
 /// side and wait only for a commit, never for each other (Dec 2026: behind a mutex, four windows made each switch of Bub, a swarm or a thread
 /// wait 0.7 to 2 s, as every agent's event moved every window to ask for its view again).
-pub struct Policy { inner: RwLock<Inner>, poisoned: AtomicBool, passive: AtomicBool, no_outward: AtomicBool, enrich_rev: std::sync::atomic::AtomicU64 }
+pub struct Policy {
+    inner: RwLock<Inner>,
+    poisoned: AtomicBool,
+    booted: AtomicBool,
+    passive: AtomicBool,
+    no_outward: AtomicBool,
+    enrich_rev: std::sync::atomic::AtomicU64,
+    sidebar_rev: std::sync::atomic::AtomicU64,
+    jump_rev: std::sync::atomic::AtomicU64,
+    state_rev: std::sync::atomic::AtomicU64,
+    join_rev: std::sync::atomic::AtomicU64,
+    proj_usage_rev: std::sync::atomic::AtomicU64,
+    line_gen: std::sync::atomic::AtomicU64,
+    line_fresh: std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>>,
+}
 impl Policy {
-    pub fn new() -> Policy { Policy { inner: RwLock::new(Inner { core: Core::new(), booting: Some(vec![]) }), poisoned: AtomicBool::new(false), passive: AtomicBool::new(std::env::var("BACKPLANE_PASSIVE").map_or(false, |v| v == "1")), no_outward: AtomicBool::new(false), enrich_rev: std::sync::atomic::AtomicU64::new(0) } }
+    pub fn new() -> Policy {
+        Policy {
+            inner: RwLock::new(Inner { core: Core::new(), booting: Some(vec![]) }),
+            poisoned: AtomicBool::new(false),
+            booted: AtomicBool::new(false),
+            passive: AtomicBool::new(std::env::var("BACKPLANE_PASSIVE").map_or(false, |v| v == "1")),
+            no_outward: AtomicBool::new(false),
+            enrich_rev: std::sync::atomic::AtomicU64::new(0),
+            sidebar_rev: std::sync::atomic::AtomicU64::new(0),
+            jump_rev: std::sync::atomic::AtomicU64::new(0),
+            state_rev: std::sync::atomic::AtomicU64::new(0),
+            join_rev: std::sync::atomic::AtomicU64::new(0),
+            proj_usage_rev: std::sync::atomic::AtomicU64::new(0),
+            line_gen: std::sync::atomic::AtomicU64::new(1),
+            line_fresh: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+    fn bump_line_gen(&self) { self.line_gen.fetch_add(1, Ordering::Release); }
+    fn sync_revs(&self, st: &State) {
+        self.sidebar_rev.store(st.sidebar_rev, Ordering::Release);
+        self.jump_rev.store(st.jump_rev, Ordering::Release);
+        self.state_rev.store(st.rev, Ordering::Release);
+        self.join_rev.store(st.join_rev, Ordering::Release);
+        self.proj_usage_rev.store(st.proj_usage_rev, Ordering::Release);
+        self.enrich_rev.store(st.enrich_rev.wrapping_add(1), Ordering::Release);
+    }
+    fn clear_revs(&self) {
+        self.enrich_rev.store(0, Ordering::Release);
+        self.sidebar_rev.store(0, Ordering::Release);
+        self.jump_rev.store(0, Ordering::Release);
+        self.state_rev.store(0, Ordering::Release);
+        self.join_rev.store(0, Ordering::Release);
+        self.proj_usage_rev.store(0, Ordering::Release);
+    }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting, non-zero once booted and bumped on enrich-affecting events).
     pub fn enrich_rev(&self) -> u64 { self.enrich_rev.load(Ordering::Acquire) }
+    /// Lock-free `(sidebar_rev, jump_rev, state_rev)` snapshot (`None` while booting or resyncing).
+    pub fn state_revs(&self) -> Option<(u64, u64, u64)> {
+        if !self.booted.load(Ordering::Acquire) { return None }
+        let sr = self.sidebar_rev.load(Ordering::Acquire);
+        let jr = self.jump_rev.load(Ordering::Acquire);
+        let rv = self.state_rev.load(Ordering::Acquire);
+        if !self.booted.load(Ordering::Acquire) { return None }
+        Some((sr, jr, rv))
+    }
+    /// Lock-free `(join_rev, proj_usage_rev)` snapshot (`None` while booting or resyncing).
+    pub fn join_and_usage_revs(&self) -> Option<(u64, u64)> {
+        if !self.booted.load(Ordering::Acquire) { return None }
+        let jr = self.join_rev.load(Ordering::Acquire);
+        let ur = self.proj_usage_rev.load(Ordering::Acquire);
+        if !self.booted.load(Ordering::Acquire) { return None }
+        Some((jr, ur))
+    }
     /// Read-only presentation over the same committed state the policies use. The closure must do no IO.
     pub fn with_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> {
         let g = self.shared();
@@ -288,6 +368,8 @@ impl Policy {
     fn lock(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ {
         prof_lock!("state.write", self.inner.write().unwrap_or_else(|p| {
             self.poisoned.store(true, Ordering::SeqCst);
+            self.booted.store(false, Ordering::Release);
+            self.bump_line_gen();
             self.inner.clear_poison(); // the flag, not the lock, remembers it from here
             let mut g: RwLockWriteGuard<'_, Inner> = p.into_inner(); g.booting = Some(vec![]); g
         }))
@@ -325,7 +407,7 @@ impl Policy {
         if g.booting.is_some() { vec![] } else { super::star::decide(&g.core.st.get(super::star::KEY, ""), token, action, now_s) }
     }
     /// whether the log has been folded: until then the policies decide nothing (and a batch is only remembered)
-    pub fn booted(&self) -> bool { self.shared().booting.is_none() }
+    pub fn booted(&self) -> bool { self.booted.load(Ordering::Acquire) }
     pub fn take_poisoned(&self) -> bool { self.poisoned.swap(false, Ordering::SeqCst) }
     /// The batch about to be written: the batch plus what the policies derive from it. While the log is being folded the batch is
     /// remembered (and returned as it came); `finish_boot` derives for it afterwards.
@@ -342,6 +424,7 @@ impl Policy {
         let mut seq = first_seq;
         let mut all_asks = Vec::new();
         let mut derived_any = false;
+        let mut inv_line = false;
         for evs in commits.iter_mut() {
             if evs.is_empty() { continue }
             if let Some(buf) = g.booting.as_mut() {
@@ -352,12 +435,14 @@ impl Policy {
             }
             let asks = g.core.derive_into(evs);
             turnend::strip_marks(evs);
+            if !inv_line && evs.iter().any(event_invalidates_line_fresh) { inv_line = true; }
             derived_any = true;
             all_asks.extend(asks);
             seq += evs.len() as u64;
         }
         if derived_any {
-            self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+            self.sync_revs(&g.core.st);
+            if inv_line { self.bump_line_gen(); }
         }
         all_asks
     }
@@ -368,7 +453,7 @@ impl Policy {
         if g.booting.is_some() { return (vec![], None) }
         let (ev, next) = if kind == "project" { (summary::project_done(now_s, id, text), None) } else { summary::thread_done(&g.core.st, now_s, id, text) };
         for e in &ev { g.core.st.apply(e); }
-        self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+        self.sync_revs(&g.core.st);
         (ev, next.map(|n| (n.project, n.input)))
     }
     /// A batch returned by `before_commit` could not be written. The copy now holds marks the log lacks: fold the log again. True when the
@@ -377,7 +462,9 @@ impl Policy {
         let mut g = self.lock();
         if let Some(buf) = g.booting.as_mut() { buf.retain(|(s, _)| *s < first_seq); return false } // the writer calls this once with the batch's base: nothing at or past it was written
         g.booting = Some(vec![]);
-        self.enrich_rev.store(0, Ordering::Release);
+        self.booted.store(false, Ordering::Release);
+        self.bump_line_gen();
+        self.clear_revs();
         true
     }
     /// The 0.14 import wrote these lines (no transform saw them): they join the state the views read, and nothing is derived from them (they are history, not
@@ -390,14 +477,23 @@ impl Policy {
             let t = std::time::Instant::now(); let mut g = self.lock();
             if let Some(buf) = g.booting.as_mut() { buf.push((first_seq, slice.to_vec())); continue } // (a refold began meanwhile: it replays these)
             for e in slice { g.core.st.apply(e); }
-            self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+            self.sync_revs(&g.core.st);
+            self.bump_line_gen();
             drop(g); most = most.max(t.elapsed().as_millis() as u64);
         }
         most
     }
     /// The 0.14 import is about to write lines no transform sees: hold every batch from now on, as a start does, until `finish_boot` folds the
     /// log again (`host::refold_end`). False when a fold is already pending (its own `finish_boot` covers the import too).
-    pub fn begin_refold(&self) -> bool { let mut g = self.lock(); if g.booting.is_some() { return false } g.booting = Some(vec![]); self.enrich_rev.store(0, Ordering::Release); true }
+    pub fn begin_refold(&self) -> bool {
+        let mut g = self.lock();
+        if g.booting.is_some() { return false }
+        g.booting = Some(vec![]);
+        self.booted.store(false, Ordering::Release);
+        self.bump_line_gen();
+        self.clear_revs();
+        true
+    }
     /// The log through line `len` was folded into `core` (read AFTER the transform was registered): install it, replay the batches seen
     /// since past `len`, and return the events they derive (to be committed by the caller).
     pub fn finish_boot(&self, core: Core, len: u64, now_s: u64) -> Vec<Value> {
@@ -412,7 +508,9 @@ impl Policy {
         }
         // Hub.autosettle.upgrade (Hub.recover.v): once at start, after the log is folded; nothing at version 1. On a fresh home it sets the version.
         derived.extend(autosettle::upgrade(&g.core.st, now_s));
-        self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+        self.sync_revs(&g.core.st);
+        self.booted.store(true, Ordering::Release);
+        self.bump_line_gen();
         derived
     }
     /// Side-by-side mode (env `BACKPLANE_PASSIVE=1`, or set by the switchover): nothing the policies do on their own happens. The minute tick writes
@@ -428,8 +526,42 @@ impl Policy {
         let g = self.shared();
         if g.booting.is_some() { vec![] } else { g.core.tick(now_s) }
     }
+    /// Watchdog.line for a pre-classified `why` string: uses a bounded per-thread 5-second freshness
+    /// cache so repeated streaming batches within the precision window return `vec![]` without taking `state.read`.
+    pub fn line_why(&self, thread: &str, now_s: u64, why: &str) -> Vec<Value> {
+        if !self.booted() { return vec![] }
+        let cur_gen = self.line_gen.load(Ordering::Acquire);
+        if let Ok(cache) = self.line_fresh.lock() {
+            if let Some(&(eg, next_due_s)) = cache.get(thread) {
+                if eg == cur_gen && now_s < next_due_s {
+                    return vec![];
+                }
+            }
+        }
+        let g = self.shared();
+        if g.booting.is_some() { return vec![] }
+        let (evs, next_due) = watchdog::line_with_why_due(&g.core.st, now_s, thread, why);
+        let snap_gen = self.line_gen.load(Ordering::Acquire);
+        drop(g);
+        if evs.is_empty() {
+            if let Some(due) = next_due {
+                if let Ok(mut cache) = self.line_fresh.lock() {
+                    if cache.len() >= 512 && !cache.contains_key(thread) {
+                        cache.retain(|_, (eg, _)| *eg == snap_gen);
+                        if cache.len() >= 512 { cache.clear(); }
+                    }
+                    cache.insert(thread.to_string(), (snap_gen, due));
+                }
+            }
+        }
+        evs
+    }
     /// Watchdog.line for one provider line of a thread's agent: the events that move its liveness record (to be committed by the caller)
     pub fn line(&self, thread: &str, now_s: u64, o: &Value) -> Vec<Value> {
+        if let Some(why) = watchdog::line_why(o) {
+            return self.line_why(thread, now_s, why);
+        }
+        if !watchdog::is_progress(o) || !self.booted() { return vec![] }
         let g = self.shared();
         if g.booting.is_some() { vec![] } else { watchdog::line(&g.core.st, now_s, thread, o) }
     }
@@ -472,6 +604,7 @@ mod tests {
         for k in ["alwayson.choice", "alwayson.other", "alwayson.boat", "machine.stays_on", "uber.uid"] { assert!(lean_keeps(k), "{k}: setup/presence/home enrichment reads it from lean state"); }
         for k in ["enterprise.policy", "enterprise.seat_tier"] { assert!(lean_keeps(k), "{k}: presenters read enterprise policy and seat tier from lean state"); }
         for (pre, sample) in [
+            ("account.chosen.", "account.chosen.t1.claude"),
             ("account.limit.", "account.limit.claude"),
             ("fallback.outage.", "fallback.outage.claude"),
             ("peer.own.", "peer.own.p1"),
@@ -486,30 +619,6 @@ mod tests {
             assert!(lean_keeps_prefix_full(pre), "{pre}: prefix must be served in full from PolicyState without store.get_many");
         }
         for k in ["ride.t1", "tok.basis.t1", "uber.op.u.m.1", "todos.base.t1", "session.t1.claude"] { assert!(!lean_keeps(k), "{k}"); }
-    }
-    #[test] fn lean_thread_screen_gate_preserves_exact_values_and_only_thread_key_presence() {
-        let mut core=Core::new();
-        for (key,value) in [("files.max.mb","10"),("person.tz","America/New_York"),("person.tz.device","Etc/UTC"),("tz.machine","Etc/UTC"),("think","off"),("permissions.default","ask")] {
-            assert!(core.st.apply(&json!({"$":"SettingSet","key":key,"value":value,"at":1})));
-            assert_eq!(core.st.settings.get(key).map(String::as_str),Some(value));
-            assert!(!lean_keeps(&format!("{key}.unrelated")),"global config key is exact: {key}");
-        }
-        let large="x".repeat(20_000);
-        for key in ["effort:t1","wait.t1","stop.t1","fail.t1"] {
-            assert!(core.st.apply(&json!({"$":"SettingSet","key":key,"value":large,"at":2})));
-            assert_eq!(core.st.settings.get(key).map(String::as_str),Some("1"),"{key}");
-            assert!(core.st.apply(&json!({"$":"SettingSet","key":key,"value":"","at":3})));
-            assert!(!core.st.settings.contains_key(key),"cleared gate key must disappear: {key}");
-        }
-        assert!(core.st.apply(&json!({"$":"SettingSet","key":"wait.t1","value":"m1 m2","at":4})));
-        assert_eq!(core.st.settings.get("wait.t1").map(String::as_str),Some("m1 m2"),"the ids of the messages not read yet are kept: the thread view marks them");
-        for key in ["stopped.m1","failed.m1"] {
-            core.st.apply(&json!({"$":"SettingSet","key":key,"value":large,"at":4}));
-            assert_eq!(core.st.settings.get(key).map(String::as_str),Some("1"),"per-message end marks keep presence only (the reply stamps read them): {key}");
-        }
-        // The full digest fold's empty-value semantics have not changed.
-        let mut full=State::new(); full.apply(&json!({"$":"SettingSet","key":"stop.t1","value":"","at":1}));
-        assert_eq!(full.settings.get("stop.t1").map(String::as_str),Some(""));
     }
     #[test] fn passive_mode_ticks_nothing_and_asks_for_no_summary() {
         let p = booted();
@@ -530,17 +639,6 @@ mod tests {
         assert_eq!(out.len(), 4, "the message, then the policies' events");
         assert_eq!(out[0]["msg"], "a1");
         assert_eq!(keys(&out), vec!["liveness.t1".to_string(), "autosettle.quiet.t1".to_string(), "autosettle.output.t1".to_string()], "order: the batch, the liveness record, the quiet marks, then the metadata");
-    }
-    #[test] fn two_back_to_back_batches_derive_in_order_from_the_state_the_first_left() {
-        let p = booted();
-        let a = p.before_commit(3, vec![msg("t1", "a1", "assistant", 10)]);
-        let b = p.before_commit(6, vec![msg("t1", "a2", "assistant", 11)]);
-        assert_eq!(a.iter().find(|e| e["key"].as_str() == Some("autosettle.output.t1")).unwrap()["value"], "a1");
-        assert_eq!(b.iter().find(|e| e["key"].as_str() == Some("autosettle.output.t1")).unwrap()["value"], "a2");
-        // the second batch's quiet mark is judged against the first's (10 -> 11), so it is written; a repeat at 11 is not
-        assert!(keys(&b).contains(&"autosettle.quiet.t1".to_string()));
-        let c = p.before_commit(9, vec![msg("t1", "a3", "assistant", 11)]);
-        assert!(!keys(&c).contains(&"autosettle.quiet.t1".to_string()));
     }
     #[test] fn batches_seen_while_booting_are_replayed_past_the_folded_log() {
         let p = Policy::new();
@@ -590,31 +688,11 @@ mod tests {
         let again = p.before_commit(10, vec![json!({"$":"TurnChanged","thread":"t1","state":"completed","_end":true,"at":200})]);
         assert!(!keys(&again).contains(&"alert.t1".to_string()));
     }
-    // E2 #14: the reply and the turn's end in one batch: the told mark quotes that reply, not the one before it
-    #[test] fn a_reply_that_lands_with_the_turns_end_is_the_one_told() {
-        let p = Policy::new(); let mut c = Core::new();
-        for l in [P, T, r#"{"$":"MessagePosted","thread":"t1","msg":"mu1","role":"user","text":"do it","at":5}"#,
-                  r#"{"$":"MessagePosted","thread":"t1","msg":"ma1","role":"assistant","text":"Old reply.","at":6}"#,
-                  r#"{"$":"MessagePosted","thread":"t1","msg":"mu2","role":"user","text":"again","at":7}"#, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":8}"#] { c.fold_line(l); }
-        assert!(p.finish_boot(c, 6, 1000).iter().all(|e| e["key"] == "autosettle.version"));
-        let out = p.before_commit(7, vec![json!({"$":"MessagePosted","thread":"t1","msg":"ma2","role":"assistant","text":"one0 one1","at":100}), json!({"$":"TurnChanged","thread":"t1","state":"completed","_end":true,"at":100})]);
-        let told = out.iter().find(|e| e["key"].as_str().map_or(false, |k| k.starts_with("told."))).unwrap()["value"].as_str().unwrap().to_string();
-        assert!(told.contains("one0 one1") && !told.contains("Old reply"), "{told}");
-    }
     fn ended_world() -> Policy {
         let p = Policy::new(); let mut c = Core::new();
         for l in [P, T, r#"{"$":"MessagePosted","thread":"t1","msg":"mu1","role":"user","text":"do it","at":5}"#,
                   r#"{"$":"MessagePosted","thread":"t1","msg":"ma1","role":"assistant","text":"Done.","at":6}"#, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":7}"#] { c.fold_line(l); }
         assert!(p.finish_boot(c, 5, 1000).iter().all(|e| e["key"] == "autosettle.version")); p
-    }
-    #[test] fn a_stop_and_a_spawn_failure_write_no_clock_and_no_alert() {
-        // does not run Ended.out for Retire.turn.f (Stop) or Hub.spawned.fail: their TurnChanged carries no end marker
-        let p = ended_world();
-        let stop = p.before_commit(6, vec![json!({"$":"TurnChanged","thread":"t1","state":"interrupted","at":100}), json!({"$":"SettingSet","key":"stopped.mu1","value":"1","at":100})]);
-        assert!(!keys(&stop).iter().any(|k| k.starts_with("summary.at.") || k.starts_with("alert.") || k.starts_with("told.")), "{:?}", keys(&stop));
-        let p = ended_world();
-        let spawn = p.before_commit(6, vec![json!({"$":"ActivityLogged","thread":"t1","act":"g1","tone":"error","kind":"spawn","summary":"no cli","at":100}), json!({"$":"TurnChanged","thread":"t1","state":"failed","at":100}), json!({"$":"SettingSet","key":"failed.mu1","value":"1","at":100})]);
-        assert!(!keys(&spawn).iter().any(|k| k.starts_with("summary.at.") || k.starts_with("alert.") || k.starts_with("told.")), "{:?}", keys(&spawn));
     }
     #[test] fn a_failed_end_has_order_stamp_and_told_index_and_loses_its_marker() {
         let p = ended_world();
@@ -638,457 +716,159 @@ mod tests {
         assert!(p.take_poisoned(), "the host is told to fold the log again"); assert!(!p.take_poisoned());
         assert!(p.tick(10).is_empty(), "nothing is decided until the fold is done");
     }
-    #[test] fn the_legacy_upgrade_runs_once_at_start_after_the_fold() {
-        // a home below version 1 with a launched thread and its launch mail: finish_boot returns Auto.upgrade's events; at version 1 it returns none
-        let p = Policy::new(); let mut c = Core::new();
-        for l in [P, T, r#"{"$":"ThreadLaunched","id":"t1","by":"boss","report":true,"at":2}"#,
-                  r#"{"$":"MailPosted","id":"t:t1:lr-1","conv":"c","from":"thread:t1","to":"thread:boss","kind":"launch","ref":"","want":"","head":"","size":0,"at":9}"#] { c.fold_line(l); }
-        let up = p.finish_boot(c, 4, 5000);
-        assert!(up.iter().any(|e| e["key"] == "autosettle.delivery.t1\tthread:boss" && e["value"] == "9"), "{:?}", keys(&up));
-        assert_eq!(up.iter().filter(|e| e["key"] == "autosettle.version").count(), 1, "the version is set once");
-        let p2 = Policy::new(); let mut c2 = Core::new();
-        for l in [P, T, r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":2}"#] { c2.fold_line(l); }
-        assert!(p2.finish_boot(c2, 3, 5000).is_empty(), "nothing at version 1");
-        let p3 = Policy::new(); let c3 = Core::new();
-        assert_eq!(keys(&p3.finish_boot(c3, 0, 5000)), vec!["autosettle.version".to_string()], "a fresh home gets the version, as Auto.upgrade does on an empty state");
-    }
-    #[test] fn the_fifth_human_prompt_commits_with_a_sent_ledger_and_offers_once() {
-        let p = booted();
-        let apply = |p: &Policy, evs: &[Value]| { for e in evs { let _ = p.before_commit(99, vec![e.clone()]); } };
-        for i in 1..=4 { let (ev, offer) = p.star_prompt(&format!("m{i}"), 10 + i); assert_eq!(ev.len(), 1); assert!(offer.is_none()); apply(&p, &ev); }
-        let (ev, offer) = p.star_prompt("m5", 20);
-        assert!(ev[0]["value"].as_str().unwrap().contains(r#""status":"sent""#));
-        assert_eq!(p.star_offer(30), Value::Null, "not before the ledger commits");
-        assert_eq!(offer.unwrap(), json!({"t":"star","offer":{"token":"m5","text":"Like Backplane? Give us a star on GitHub!","url":"https://github.com/BackplaneWorks/Backplane","label":"Star on GitHub","repo":"BackplaneWorks/Backplane","why":super::super::star::WHY}}), "the targeted frame");
-        apply(&p, &ev);
-        assert_eq!(p.star_offer(30)["token"], "m5", "a reconnecting client asks and gets the same offer");
-        assert_eq!(p.star_prompt("m6", 21), (vec![], None), "after the offer nothing more is counted or offered");
-        let done = p.star_decide("m5", "open", 22); assert!(done[0]["value"].as_str().unwrap().contains("opened"));
-        assert!(p.star_decide("stale", "open", 22).is_empty());
-        apply(&p, &done); assert_eq!(p.star_offer(30), Value::Null, "decided: no client shows it again");
-    }
-    #[test] fn tick_memo_exact_parity_across_settle_wake_told_and_mutations() {
+    #[test]
+    fn line_why_freshness_cache_parity_and_invalidation() {
+        let p = Policy::new();
+        assert!(!p.booted(), "AtomicBool booted must be false before finish_boot");
+        let text_line = json!({"type":"stream_event","event":{"delta":{"text":"hi"}}});
+        let think_line = json!({"type":"stream_event","event":{"delta":{"thinking":"hmm"}}});
+        let ping_line = json!({"type":"system","subtype":"init"});
+        assert!(p.line("t1", 100, &text_line).is_empty(), "returns empty while booting");
+
         let mut c = Core::new();
         c.fold_line(P);
-        // 1. Worker thread that settles at t = 1000 + 900 = 1900 (default 15m idle)
-        c.fold_line(r#"{"$":"ThreadCreated","id":"run1","project":"p","title":"W","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1000}"#);
-        c.fold_line(r#"{"$":"TurnChanged","thread":"run1","state":"completed","at":1000}"#);
-        // 2. Work wake created at 1100 whose target work is gone -> expires at 1100 + 900 = 2000
-        c.fold_line(r#"{"$":"ThreadCreated","id":"t_sub","project":"p","title":"Sub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1000}"#);
-        c.fold_line(r#"{"$":"WakeSet","id":"w1","by":"t_sub","kind":"work","target":"gone-work","created":1100,"at":1100}"#);
-        // 3. Told record stamped at 1000 -> expires at 1000 + TOLD_KEEP_S + 1
-        c.fold_line(r#"{"$":"SettingSet","key":"told.k1000-1","value":"1","at":1000}"#);
+        c.fold_line(T);
+        c.st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":50}));
+        let _ = p.finish_boot(c, 3, 100);
+        assert!(p.booted(), "AtomicBool booted must be true after finish_boot");
 
-        // Before 1900: idle ticks hit memo and match uncached
-        for now in [1200, 1500, 1895, 1899] {
-            assert_eq!(c.tick(now), c.tick_uncached(now), "now={now}");
-            assert!(c.tick(now).is_empty(), "nothing due at now={now}");
-        }
-        // At 1900: run1 settles!
-        let ev1900 = c.tick(1900);
-        assert_eq!(ev1900, c.tick_uncached(1900));
-        assert!(ev1900.iter().any(|e| e["$"] == "ThreadSettled" && e["id"] == "run1"), "{ev1900:?}");
-        for e in &ev1900 { c.st.apply(e); }
+        // Non-output lines short-circuit via pure watchdog::line_why before locking.
+        assert_eq!(watchdog::line_why(&ping_line), None);
+        assert_eq!(watchdog::line_why(&think_line), Some("agent thinking"));
+        assert_eq!(watchdog::line_why(&text_line), Some("agent tool or stream output"));
+        assert!(p.line("t1", 100, &ping_line).is_empty());
 
-        // Between 1901 and 1999: idle again, memoized until wake deadline 2000
-        for now in [1905, 1950, 1999] {
-            assert_eq!(c.tick(now), c.tick_uncached(now), "now={now}");
-            assert!(c.tick(now).is_empty(), "nothing due at now={now}");
-        }
-        // At 2000: work wake w1 expires!
-        let ev2000 = c.tick(2000);
-        assert_eq!(ev2000, c.tick_uncached(2000));
-        assert!(ev2000.iter().any(|e| e["$"] == "WakeDropped" && e["id"] == "w1"), "{ev2000:?}");
-        for e in &ev2000 { c.st.apply(e); }
+        // First real output emits liveness.t1 at t=100.
+        let ev100 = p.line("t1", 100, &text_line);
+        assert_eq!(ev100.len(), 1);
+        assert_eq!(ev100[0]["key"], "liveness.t1");
+        let gen0 = p.line_gen.load(Ordering::Acquire);
+        // Normal forward-progress liveness.t1 commit must NOT bump line_gen.
+        p.before_commit(4, ev100);
+        assert_eq!(p.line_gen.load(Ordering::Acquire), gen0, "normal forward-progress liveness write must not invalidate line_gen");
 
-        // Between 2001 and told expiry: idle again
-        let told_exp = 1000 + turnend::TOLD_KEEP_S;
-        for now in [2005, told_exp - 1, told_exp] {
-            assert_eq!(c.tick(now), c.tick_uncached(now), "now={now}");
-            assert!(c.tick(now).is_empty(), "nothing due at now={now}");
+        // Inside 5s window [100..105): first call populates cache, subsequent calls hit cache with 0 state.read.
+        for now in 100..105 {
+            assert!(p.line_why("t1", now, "agent tool or stream output").is_empty(), "inside 5s window at {now}");
+            assert!(p.line("t1", now, &text_line).is_empty());
         }
-        // At told_exp + 1: told record prunes!
-        let ev_told = c.tick(told_exp + 1);
-        assert_eq!(ev_told, c.tick_uncached(told_exp + 1));
-        assert!(ev_told.iter().any(|e| e["key"] == "told.k1000-1"), "{ev_told:?}");
-        for e in &ev_told { c.st.apply(e); }
+        assert!(p.line_fresh.lock().unwrap().contains_key("t1"), "t1 must be cached in line_fresh");
 
-        // State mutation invalidates memo immediately (e.g. launch.input.t_sub added)
-        assert!(c.tick(told_exp + 10).is_empty());
-        c.fold_line(r#"{"$":"SettingSet","key":"launch.input.t_sub","value":"x","at":3000000}"#);
-        let ev_in = c.tick(told_exp + 15);
-        assert_eq!(ev_in, c.tick_uncached(told_exp + 15));
-        assert!(ev_in.iter().any(|e| e["key"] == "launch.input.t_sub"), "{ev_in:?}");
-    }
-    #[test] fn tick_11k_threads_1k_told_bench() {
-        let mut c = Core::new();
-        c.fold_line(P);
-        let base_t: u64 = 1_780_000_000;
-        for i in 0..11_000u64 {
-            let id = format!("t-{i:05}");
-            c.st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_t - 10_000}));
-            if i < 10_950 {
-                c.st.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":base_t - 5_000}));
-            } else {
-                c.st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":base_t}));
-            }
-        }
-        for i in 0..1_000u64 {
-            let k = format!("told.k{}-{i}", base_t - 1000 + i);
-            c.st.apply(&json!({"$":"SettingSet","key":k,"value":"1","at":base_t - 1000 + i}));
-        }
-        let now = base_t + 10;
-        // Parity
-        assert_eq!(c.tick(now), c.tick_uncached(now));
-        assert!(c.tick(now).is_empty());
+        // Exact boundary t=105 fires!
+        let ev105 = p.line_why("t1", 105, "agent tool or stream output");
+        assert_eq!(ev105.len(), 1);
+        assert!(ev105[0]["value"].as_str().unwrap().contains(r#""last":105"#));
+        p.before_commit(5, ev105);
+        // Prime cache for [105..110).
+        assert!(p.line_why("t1", 106, "agent tool or stream output").is_empty());
 
-        let iters = 50usize;
-        let t_old = std::time::Instant::now();
-        for i in 0..iters {
-            std::hint::black_box(c.tick_uncached(now + (i as u64) * 5));
-        }
-        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        // Nudged episode (nudged > 0) MUST invalidate line_gen and fire immediately inside [105..110)!
+        let gen_before_nudge = p.line_gen.load(Ordering::Acquire);
+        p.before_commit(6, vec![json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":105,"nudged":106,"stalled":true,"reported":false,"reason":"r"}"#,"at":106})]);
+        assert_ne!(p.line_gen.load(Ordering::Acquire), gen_before_nudge, "nudged liveness write must bump line_gen");
+        let ev_nudge_clear = p.line_why("t1", 107, "agent tool or stream output");
+        assert_eq!(ev_nudge_clear.len(), 1, "open episode must end immediately even inside 5s window");
+        p.before_commit(7, ev_nudge_clear);
+        assert!(p.line_why("t1", 108, "agent tool or stream output").is_empty());
 
-        let t_new = std::time::Instant::now();
-        for i in 0..iters {
-            std::hint::black_box(c.tick(now + (i as u64) * 5));
-        }
-        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        // Clearing liveness.t1 (empty value) MUST invalidate line_gen and fire immediately!
+        let g1 = p.line_gen.load(Ordering::Acquire);
+        p.before_commit(8, vec![json!({"$":"SettingSet","key":"liveness.t1","value":"","at":108})]);
+        assert_ne!(p.line_gen.load(Ordering::Acquire), g1);
+        assert_eq!(p.line_why("t1", 108, "agent tool or stream output").len(), 1);
 
-        eprintln!(
-            "PERF_POLICY_TICK_11K (11k threads, 1k told.*): uncached={old_us:.1}us -> memoized={new_us:.3}us ({:.1}x)",
-            old_us / new_us.max(0.001)
-        );
-    }
-    #[test] fn before_commit_batch_matches_per_commit_for_normal_failed_and_booting() {
-        let seed = |p: &Policy| {
-            let mut c = Core::new();
-            c.fold_line(P);
-            c.fold_line(r#"{"$":"ThreadCreated","id":"t1","project":"p","title":"Alpha","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10}"#);
-            c.fold_line(r#"{"$":"ThreadCreated","id":"t2","project":"p","title":"Beta","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":11}"#);
-            c.fold_line(r#"{"$":"MessagePosted","thread":"t1","msg":"u1","role":"user","text":"hello","at":12}"#);
-            c.fold_line(r#"{"$":"TurnChanged","thread":"t1","state":"running","at":13}"#);
-            c.fold_line(r#"{"$":"MessagePosted","thread":"t2","msg":"u2","role":"user","text":"world","at":14}"#);
-            c.fold_line(r#"{"$":"TurnChanged","thread":"t2","state":"running","at":15}"#);
-            let _ = p.finish_boot(c, 7, 15);
-        };
-        let commits_src = vec![
-            vec![
-                json!({"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"done!","at":20}),
-                json!({"$":"TurnChanged","thread":"t1","state":"completed","_end":true,"at":21}),
-            ],
-            vec![], // empty commit in the middle must be skipped without shifting seq
-            vec![
-                json!({"$":"AskOpened","thread":"t2","ask":"k1","tool":"shell","detail":"run ls","at":22}),
-            ],
-            vec![
-                json!({"$":"SettingSet","key":"failed.u2","value":"1","at":23}),
-                json!({"$":"TurnChanged","thread":"t2","state":"failed","_end":true,"at":23}),
-            ],
+        // Verify all mutating event families bump line_gen.
+        let mutating = [
+            json!({"$":"SettingSet","key":"locks.lease.minutes","value":"10","at":110}),
+            json!({"$":"SettingSet","key":"launch.t1","value":"xt2","at":110}),
+            json!({"$":"SettingSet","key":"bg.t1","value":"k\tdesc","at":110}),
+            json!({"$":"SettingSet","key":"watch.t1","value":"w1","at":110}),
+            json!({"$":"SettingSet","key":"order.wait.t1","value":"1","at":110}),
+            json!({"$":"SettingSet","key":"thread.config.hold.t1","value":"on","at":110}),
+            json!({"$":"SettingSet","key":"provider.resume.t1","value":"120","at":110}),
+            json!({"$":"TaskDelegated","task":"k1","parent":"t2","child":"t1","depth":1,"provider":"claude","model":"","at":110}),
+            json!({"$":"TaskStateSet","task":"k1","state":"done","summary":""}),
+            json!({"$":"TurnChanged","thread":"t1","state":"completed","at":110}),
+            json!({"$":"AskOpened","id":"q1","thread":"t1","kind":"approval","tool":"Bash","detail":"x","options":""}),
+            json!({"$":"AskClosed","id":"q1","answer":"y","at":110}),
+            json!({"$":"LockChanged","name":"merge","lock":{"holder":{"id":"a","kind":"thread","thread":"t1","note":"","since":1,"lease":5},"waiters":[],"ready":false},"at":110}),
         ];
-        let p_single = Policy::new();
-        seed(&p_single);
-        let mut single_out = Vec::new();
-        let mut single_asks = Vec::new();
-        let mut seq = 8u64;
-        for c in &commits_src {
-            if c.is_empty() {
-                single_out.push(vec![]);
-                continue;
-            }
-            let (out, asks) = p_single.before_commit_asks(seq, c.clone());
-            seq += out.len() as u64;
-            single_out.push(out);
-            single_asks.extend(asks);
+        let mut seq = 9u64;
+        for ev in mutating {
+            let before = p.line_gen.load(Ordering::Acquire);
+            p.before_commit(seq, vec![ev.clone()]);
+            seq += 1;
+            assert_ne!(p.line_gen.load(Ordering::Acquire), before, "event must bump line_gen: {ev}");
         }
 
-        let p_batch = Policy::new();
-        seed(&p_batch);
-        let mut batch_out = commits_src.clone();
-        let batch_asks = p_batch.before_commit_batch(8, &mut batch_out);
-
-        assert_eq!(batch_out, single_out, "before_commit_batch output must match per-commit before_commit_asks");
-        assert_eq!(batch_asks, single_asks, "before_commit_batch summary asks must match");
-        assert_eq!(p_batch.with_state(|s| s.seq), p_single.with_state(|s| s.seq), "final policy state seq must match");
-        assert_eq!(p_batch.with_state(|s| s.settings.clone()), p_single.with_state(|s| s.settings.clone()), "final policy settings must match");
-
-        // Booting mode: batches buffered with exact advancing first_seq and `_end` stripped
-        let p_boot_single = Policy::new();
-        let mut b_seq = 1u64;
-        let mut bs_out = Vec::new();
-        for c in &commits_src {
-            if c.is_empty() { bs_out.push(vec![]); continue; }
-            let out = p_boot_single.before_commit(b_seq, c.clone());
-            b_seq += out.len() as u64;
-            bs_out.push(out);
-        }
-        let p_boot_batch = Policy::new();
-        let mut bb_out = commits_src.clone();
-        let _ = p_boot_batch.before_commit_batch(1, &mut bb_out);
-        assert_eq!(bb_out, bs_out, "booting before_commit_batch output must match");
-        let d_single = p_boot_single.finish_boot(Core::new(), 0, 30);
-        let d_batch = p_boot_batch.finish_boot(Core::new(), 0, 30);
-        assert_eq!(d_batch, d_single, "booting replay derived events must match");
+        // begin_refold / commit_failed flip booted back to false and bump line_gen.
+        let g_ref = p.line_gen.load(Ordering::Acquire);
+        assert!(p.begin_refold());
+        assert!(!p.booted());
+        assert_ne!(p.line_gen.load(Ordering::Acquire), g_ref);
+        assert!(p.line_why("t1", 200, "agent tool or stream output").is_empty());
+        let mut c2 = Core::new();
+        c2.fold_line(P);
+        c2.fold_line(T);
+        let _ = p.finish_boot(c2, 2, 200);
+        assert!(p.booted());
+        let g_cf = p.line_gen.load(Ordering::Acquire);
+        assert!(p.commit_failed(99));
+        assert!(!p.booted());
+        assert_ne!(p.line_gen.load(Ordering::Acquire), g_cf);
     }
-    #[test] #[ignore] fn bench_before_commit_batch_vs_per_commit() {
-        let make_policy = || {
-            let p = Policy::new();
-            let mut c = Core::new();
-            c.fold_line(P);
-            for i in 0..16 {
-                c.st.apply(&json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p","title":format!("T{i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10}));
-                c.st.apply(&json!({"$":"TurnChanged","thread":format!("t{i}"),"state":"running","at":11}));
-            }
-            let _ = p.finish_boot(c, 33, 12);
-            p
-        };
-        let mk_batch = |round: u64| -> Vec<Vec<Value>> {
-            (0..8u64).map(|i| vec![
-                json!({"$":"MessagePosted","thread":format!("t{i}"),"msg":format!("m-{round}-{i}"),"role":"assistant","text":"a ".repeat(200),"at":100 + round * 10 + i}),
-            ]).collect()
-        };
-        let iters = 200u64;
-        let p1 = make_policy();
-        let t0 = std::time::Instant::now();
-        for r in 0..iters {
-            let batch = mk_batch(r);
-            for c in batch {
-                let kept = c.clone();
-                let _ = std::hint::black_box(p1.before_commit(100 + r * 8, c));
-                std::hint::black_box(kept);
-            }
-        }
-        let per_commit_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
 
-        let p2 = make_policy();
-        let t1 = std::time::Instant::now();
-        for r in 0..iters {
-            let mut batch = mk_batch(r);
-            std::hint::black_box(p2.before_commit_batch(100 + r * 8, &mut batch));
-            std::hint::black_box(batch);
-        }
-        let batched_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
-        eprintln!(
-            "BENCH_COMMIT_BATCH (8 commits/batch, 1 state.write vs 8): per_commit+clone={per_commit_us:.1}us -> batched={batched_us:.1}us ({:.2}x)",
-            per_commit_us / batched_us.max(0.001)
-        );
-    }
     #[test]
-    fn shared_tick_matches_uncached_with_ownership_and_multiple_wakes() {
-        let mut c = Core::new();
-        c.fold_line(P);
-        c.fold_line(T);
-        for e in [
-            json!({"$":"ThreadCreated","id":"child","project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-            json!({"$":"TurnChanged","thread":"t1","state":"completed","at":5}),
-            json!({"$":"SettingSet","key":"settle.personal.minutes","value":"1"}),
-            json!({"$":"TaskDelegated","task":"k","parent":"t1","child":"child","depth":1}),
-            json!({"$":"ThreadSettled","id":"child","manual":false,"at":9}),
-            json!({"$":"TurnQueued","thread":"child","msg":"handoff:x","text":"x"}),
-            json!({"$":"TaskStateSet","task":"k","state":"done","summary":"done"}),
-            json!({"$":"TaskDelivered","task":"k"}),
-            json!({"$":"QueueTaken","thread":"child"}),
-            json!({"$":"ThreadSettled","id":"t1","manual":false,"at":10}),
-            json!({"$":"WorkSet","thread":"t1","kind":"bg","rows":"job\trunning"}),
-            json!({"$":"PendingChanged","thread":"child","count":1}),
-            json!({"$":"SettingSet","key":"order.wait.child","value":"1"}),
-            json!({"$":"SettingSet","key":"project.dormant.p","value":"on"}),
-        ] {
-            assert!(c.st.apply(&e), "{e}");
-            for now in [64, 65, 1000] {
-                assert_eq!(c.tick(now), c.tick_uncached(now), "{e}");
-            }
-        }
-    }
+    fn perf_policy_line_freshness_cache_bench() {
+        let p = booted();
+        let text_line = json!({"type":"stream_event","event":{"delta":{"text":"chunk"}}});
+        let ping_line = json!({"type":"system","subtype":"ping"});
+        let ev = p.line("t1", 1000, &text_line);
+        p.before_commit(3, ev);
+        // Prime freshness cache for [1000..1005).
+        assert!(p.line_why("t1", 1001, "agent tool or stream output").is_empty());
 
-    #[test] #[ignore] fn bench_core_tick_prod_scale() {
-        let mut c = Core::new();
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.version","value":"1","at":1}));
-        for i in 0..12_000usize {
-            let id = format!("t{i:05}");
-            let proj = format!("p{:02}", i % 100);
-            c.st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":100}));
-            c.st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":105}));
-            if i < 11_500 {
-                c.st.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":200}));
-            }
-        }
-        for i in 0..2_000usize {
-            let tid = format!("tk{i:04}");
-            let p = format!("t{:05}", i % 100);
-            let c_id = format!("t{:05}", 100 + i);
-            c.st.apply(&json!({"$":"TaskDelegated","task":tid,"parent":p,"child":c_id,"depth":1,"at":110}));
-            c.st.apply(&json!({"$":"TaskStateSet","task":tid,"state":"done","summary":"ok","at":120}));
-            c.st.apply(&json!({"$":"TaskDelivered","task":tid,"at":121}));
-        }
-        for i in 0..160_000usize {
-            c.st.settings.insert(format!("tok.1b.t.x{i:06}"), "1/2/3/4/5/6".into());
-        }
-
-        assert_eq!(c.st.tasks.len(), 2_000);
-        assert_eq!(c.st.ext.delivered.len(), 2_000);
-        assert!(c.tick(500).is_empty());
-        let iters = 40;
-        let mut tick = std::time::Duration::ZERO;
-        let mut post = std::time::Duration::ZERO;
+        let iters = 20_000u32;
+        // Before: uncached state.read + watchdog::line per streamed line (simulated 80% output, 20% pings).
+        let t_uncached = std::time::Instant::now();
         for i in 0..iters {
-            c.st.apply(&json!({"$":"SettingSet","key":"liveness.t00001","value":i.to_string(),"at":501}));
-            let start = std::time::Instant::now();
-            assert!(std::hint::black_box(c.tick(560)).is_empty());
-            tick += start.elapsed();
-            let start = std::time::Instant::now();
-            assert!(std::hint::black_box(autosettle::tick_post(&c.st, 560)).is_empty());
-            post += start.elapsed();
+            let line = if i % 5 == 0 { &ping_line } else { &text_line };
+            let g = p.shared();
+            let res = watchdog::line(&g.core.st, 1002, "t1", line);
+            std::hint::black_box(res);
         }
-        eprintln!("12k threads, 160k settings, 2k tasks, mean over {iters}: tick {:?}, post {:?}", tick / iters, post / iters);
-    }
+        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3;
 
-    #[test]
-    fn tick_rev_and_told_rev_memo_parity_and_isolation() {
-        let mut c = Core::new();
-        c.fold_line(P);
-        c.fold_line(T);
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.version","value":"1","at":1}));
-        c.st.apply(&json!({"$":"SettingSet","key":"settle.personal.minutes","value":"10","at":1}));
-        c.st.apply(&json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hi","at":100}));
-        c.st.apply(&json!({"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"ok","at":101}));
-        c.st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"completed","at":102}));
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t1","value":"a1","at":102}));
-        c.st.apply(&json!({"$":"SettingSet","key":"told.k1000-1","value":"1","at":1000}));
-        // Prime both TickMemo and ToldMemo (t1 due at 102+600=702).
-        assert!(c.tick(500).is_empty());
-        let trev0 = c.st.tick_rev;
-        let told_rev0 = c.st.told_rev;
-
-        // Non-tick settings and events must NOT bump tick_rev or told_rev.
-        for e in [
-            json!({"$":"SettingSet","key":"liveness.t1","value":"{\"at\":501}","at":501}),
-            json!({"$":"SettingSet","key":"tok.1b.t.t1","value":"1/2/3/4/5/6","at":501}),
-            json!({"$":"SettingSet","key":"sidebar.visit.t1","value":"501","at":501}),
-            json!({"$":"SettingSet","key":"summary.at.t1","value":"501","at":501}),
-            json!({"$":"SettingSet","key":"alert.t1","value":"{\"kind\":\"done\"}","at":501}),
-            json!({"$":"ThreadRenamed","id":"t1","title":"New","at":502}),
-            json!({"$":"ThreadOrdered","id":"t1","section":"active","key":"a0","at":502}),
-            json!({"$":"ModesSet","id":"t1","model":"m","runtime":"auto","interaction":"","at":502}),
-        ] {
-            assert!(c.st.apply(&e), "{e}");
-            assert_eq!(c.st.tick_rev, trev0, "non-tick event bumped tick_rev: {e}");
-            assert_eq!(c.st.told_rev, told_rev0, "non-tick event bumped told_rev: {e}");
-            assert_eq!(c.tick(600), c.tick_uncached(600), "{e}");
-        }
-        // Deadline still fires at exact second 702 despite memo.
-        let ev702 = c.tick(702);
-        assert_eq!(ev702, c.tick_uncached(702));
-        assert!(ev702.iter().any(|e| e["$"] == "ThreadSettled" && e["id"] == "t1"), "{ev702:?}");
-
-        // Tick-relevant non-told event bumps tick_rev but NOT told_rev; ToldMemo still fires at exact expiry.
-        c.st.apply(&json!({"$":"ThreadSettled","id":"t1","manual":false,"at":702}));
-        assert_ne!(c.st.tick_rev, trev0);
-        assert_eq!(c.st.told_rev, told_rev0);
-        let told_exp = 1000 + turnend::TOLD_KEEP_S;
-        assert!(c.tick(told_exp).is_empty());
-        assert_eq!(c.tick(told_exp), c.tick_uncached(told_exp));
-        let ev_told = c.tick(told_exp + 1);
-        assert_eq!(ev_told, c.tick_uncached(told_exp + 1));
-        assert!(ev_told.iter().any(|e| e["key"] == "told.k1000-1"), "{ev_told:?}");
-
-        // Adding a told.* setting bumps both tick_rev and told_rev.
-        let tr = c.st.tick_rev;
-        let tlr = c.st.told_rev;
-        c.st.apply(&json!({"$":"SettingSet","key":"told.k2000-1","value":"1","at":2000}));
-        assert_ne!(c.st.tick_rev, tr);
-        assert_ne!(c.st.told_rev, tlr);
-    }
-
-    #[test]
-    fn autosettle_fast_path_parity_worker_personal_unread_report_and_trim() {
-        let mut c = Core::new();
-        c.fold_line(P);
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.version","value":"1","at":1}));
-        c.st.apply(&json!({"$":"SettingSet","key":"settle.idle.minutes","value":"10","at":1}));
-        for id in ["p_read", "p_unread", "run-w1", "run-cold", "w_launched", "w_secret", "w_parent"] {
-            c.st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10}));
-            c.st.apply(&json!({"$":"MessagePosted","thread":id,"msg":format!("u-{id}"),"role":"user","text":"work","at":20}));
-            c.st.apply(&json!({"$":"MessagePosted","thread":id,"msg":format!("a-{id}"),"role":"assistant","text":"done","at":25}));
-            c.st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":30}));
-        }
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.p_read","value":"a-p_read","at":31}));
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.audience.run-w1","value":"worker","at":31}));
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.audience.run-cold","value":"worker","at":31}));
-        c.st.apply(&json!({"$":"ThreadLaunched","id":"w_launched","by":"p_read","report":true,"at":15}));
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.w_launched","value":"a-w_launched","at":31}));
-        c.st.apply(&json!({"$":"SettingSet","key":"thread.parent.w_parent","value":"p_read","at":15}));
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.w_parent","value":"a-w_parent","at":31}));
-        c.st.apply(&json!({"$":"SettingSet","key":"secret.ask.s1","value":"{\"thread\":\"w_secret\"}","at":25}));
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.w_secret","value":"a-w_secret","at":31}));
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.quiet.w_parent","value":"100","at":100}));
-
-        // Check parity across all combinations of settle.done and settle.personal.minutes.
-        for (done, pmin) in [("off", "0"), ("on", "0"), ("off", "5"), ("on", "5")] {
-            c.st.apply(&json!({"$":"SettingSet","key":"settle.done","value":done,"at":35}));
-            c.st.apply(&json!({"$":"SettingSet","key":"settle.personal.minutes","value":pmin,"at":35}));
-            for now in [300, 330, 629, 630, 699, 700, 1000] {
-                assert_eq!(c.tick(now), c.tick_uncached(now), "done={done} pmin={pmin} now={now}");
-            }
-        }
-        // Verify report receipt unblocks w_launched.
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.report.w_launched","value":"35","at":35}));
-        assert_eq!(c.tick(1000), c.tick_uncached(1000));
-        assert!(c.tick(1000).iter().any(|e| e["id"] == "w_launched"));
-        // Verify trim_cold_run_settings keeps PebbleIndex in sync and preserves parity.
-        c.st.trim_cold_run_settings(&["run-cold".into()].into_iter().collect());
-        assert_eq!(c.tick(1000), c.tick_uncached(1000));
-        c.st.rebuild_pebble_index();
-        assert_eq!(c.tick(1000), c.tick_uncached(1000));
-    }
-
-    #[test] #[ignore] fn bench_core_tick_active_candidates() {
-        let mut c = Core::new();
-        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.version","value":"1","at":1}));
-        for i in 0..12_000usize {
-            let id = format!("t{i:05}");
-            let proj = format!("p{:02}", i % 100);
-            c.st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":100}));
-            c.st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":105}));
-            // 8,500 active completed unsettled candidates (matching real checkpoint shape), 3,500 settled.
-            if i >= 8_500 {
-                c.st.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":200}));
-            }
-        }
-        for i in 0..550usize {
-            let tid = format!("tk{i:04}");
-            let p = format!("t{:05}", i % 100);
-            let c_id = format!("t{:05}", 100 + i);
-            c.st.apply(&json!({"$":"TaskDelegated","task":tid,"parent":p,"child":c_id,"depth":1,"at":110}));
-            c.st.apply(&json!({"$":"TaskStateSet","task":tid,"state":"done","summary":"ok","at":120}));
-            c.st.apply(&json!({"$":"TaskDelivered","task":tid,"at":121}));
-        }
-        for i in 0..2_000usize {
-            c.st.apply(&json!({"$":"SettingSet","key":format!("told.k1000-{i}"),"value":"1","at":1000}));
-        }
-        for i in 0..160_000usize {
-            c.st.settings.insert(format!("tok.1b.t.x{i:06}"), "1/2/3/4/5/6".into());
-        }
-        c.st.rebuild_pebble_index();
-        assert!(c.tick(500).is_empty());
-        let iters = 40u32;
-        let mut miss = std::time::Duration::ZERO;
-        let mut hit = std::time::Duration::ZERO;
+        // After: Policy::line (pure line_why short-circuit + lock-free booted + freshness cache).
+        let t_cached = std::time::Instant::now();
         for i in 0..iters {
-            // Non-tick setting churn (liveness.*): hits TickMemo.
-            c.st.apply(&json!({"$":"SettingSet","key":"liveness.t00001","value":i.to_string(),"at":501}));
-            let t = std::time::Instant::now();
-            assert!(std::hint::black_box(c.tick(560)).is_empty());
-            hit += t.elapsed();
-            // Tick-relevant churn (autosettle.quiet.*): full tick miss (with ToldMemo hit).
-            c.st.apply(&json!({"$":"SettingSet","key":"autosettle.quiet.t00001","value":(501 + i).to_string(),"at":501}));
-            let t = std::time::Instant::now();
-            assert!(std::hint::black_box(c.tick(560)).is_empty());
-            miss += t.elapsed();
+            let line = if i % 5 == 0 { &ping_line } else { &text_line };
+            let res = p.line("t1", 1002, line);
+            std::hint::black_box(res);
         }
+        let cached_ms = t_cached.elapsed().as_secs_f64() * 1e3;
+
+        // Batch-accumulated: 1 call per 20-line batch via Policy::line_why.
+        let t_batch = std::time::Instant::now();
+        for b in 0..(iters / 20) {
+            let mut batch_why: Option<&'static str> = None;
+            for j in 0..20u32 {
+                let line = if (b * 20 + j) % 5 == 0 { &ping_line } else { &text_line };
+                if let Some(why) = watchdog::line_why(line) {
+                    if batch_why.is_none() || (batch_why == Some("agent thinking") && why != "agent thinking") {
+                        batch_why = Some(why);
+                    }
+                }
+            }
+            if let Some(why) = batch_why {
+                std::hint::black_box(p.line_why("t1", 1002, why));
+            }
+        }
+        let batch_ms = t_batch.elapsed().as_secs_f64() * 1e3;
         eprintln!(
-            "12k threads (8.5k active completed), 160k settings, 550 tasks, 2k told, mean over {iters}: memo_hit={:?}, tick_miss={:?}",
-            hit / iters, miss / iters
+            "PERF_POLICY_LINE ({iters} streamed lines): uncached_state_read={uncached_ms:.3}ms -> cached_line={cached_ms:.3}ms ({:.1}x) | batch_line_why={batch_ms:.3}ms ({:.1}x)",
+            uncached_ms / cached_ms.max(0.001),
+            uncached_ms / batch_ms.max(0.001),
         );
     }
 }

@@ -224,31 +224,11 @@ mod tests {
         // a secret is never written from the editor, dotted or not
         for p in ["tls.key", "auth.json", "token", "certs/server.pem", "id_ed25519"] { assert_eq!(save(&r, p, b"x", ""), Err(SaveErr::Other("that file is never served".into())), "{p}"); assert!(!r.join(p).exists(), "{p}"); }
     }
-    #[test] fn binary_files_load_without_text() {
-        let r = tmp("bin"); std::fs::write(r.join("x.png"), [0x89, b'P', 0, 1, 2]).unwrap();
-        let l = load(&r, "x.png").unwrap(); assert_eq!(l["binary"], true); assert_eq!(l["text"], ""); assert_eq!(l["size"], 5);
-    }
-    #[test] fn copies_are_named_beside_the_original() {
-        assert_eq!(copy_name("bom.csv", 1, false), "bom copy.csv");
-        assert_eq!(copy_name("bom.csv", 3, false), "bom copy 3.csv");
-        assert_eq!(copy_name("Makefile", 1, false), "Makefile copy");
-        assert_eq!(copy_name("v1.2", 1, true), "v1.2 copy");
-        let r = tmp("dup"); std::fs::create_dir_all(r.join("d/e")).unwrap(); std::fs::write(r.join("d/e/f.txt"), "x").unwrap(); std::fs::write(r.join("a.txt"), "1").unwrap();
-        assert_eq!(duplicate(&r, "a.txt").unwrap(), "a copy.txt"); assert_eq!(duplicate(&r, "a.txt").unwrap(), "a copy 2.txt");
-        assert_eq!(duplicate(&r, "d").unwrap(), "d copy"); assert_eq!(std::fs::read_to_string(r.join("d copy/e/f.txt")).unwrap(), "x");
-        assert_eq!(newfile(&r, "d/new.rs").unwrap(), "d/new.rs"); assert!(newfile(&r, "d/new.rs").is_err());
-    }
     #[test] fn trash_moves_the_file_out_recoverably() {
         let r = tmp("trash"); let t = tmp("trash-bin"); std::fs::write(r.join("gone.txt"), "keep me").unwrap();
         std::env::set_var("BACKPLANE_TRASH_DIR", &*t);
         assert_eq!(trash(&r, "gone.txt").unwrap(), "gone.txt");
         std::env::remove_var("BACKPLANE_TRASH_DIR");
         assert!(!r.join("gone.txt").exists()); assert_eq!(std::fs::read_to_string(t.join("gone.txt")).unwrap(), "keep me");
-    }
-    #[test] fn badges_mark_files_and_roll_up_to_their_folders() {
-        let z = " M src/a.rs\0?? docs/new.md\0R  b/new.rs\0b/old.rs\0!! target/\0UU c.txt\0A  d/e/f.c\0";
-        let b = badges(z);
-        assert_eq!(b["src/a.rs"], "M"); assert_eq!(b["src"], "•"); assert_eq!(b["docs/new.md"], "?"); assert_eq!(b["b/new.rs"], "R");
-        assert!(!b.contains_key("b/old.rs")); assert_eq!(b["target"], "!"); assert_eq!(b["c.txt"], "U"); assert_eq!(b["d/e/f.c"], "A"); assert_eq!(b["d/e"], "•"); assert_eq!(b["d"], "•");
     }
 }

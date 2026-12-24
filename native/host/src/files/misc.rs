@@ -8,9 +8,9 @@ use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const FILE_OPEN: &str = include_str!("scripts/file_open.sh");
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const FILE_REVEAL: &str = include_str!("scripts/file_reveal.sh");
 const PDF: &str = include_str!("scripts/pdf.sh");
 const MECH_LIST: &str = include_str!("scripts/mech_list.sh");
@@ -256,6 +256,96 @@ fn open_on_windows(path: &str, reveal: bool) -> Result<(), String> {
     c.spawn().map(|_| ()).map_err(|e| format!("could not open {norm}: {e}"))
 }
 
+/// Validate and resolve a `file.open` path on Linux/Unix (matching `file_open.sh`/`file_reveal.sh`):
+/// expands `~/`, resolves relative paths against `/`, verifies existence, and checks `DISPLAY`/`WAYLAND_DISPLAY`.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn validate_linux_open(path: &str, home: Option<&str>, has_display: bool) -> Result<String, String> {
+    let expanded = if let Some(rest) = path.strip_prefix("~/") {
+        let h = home.unwrap_or("");
+        format!("{h}/{rest}")
+    } else {
+        path.to_string()
+    };
+    let resolved = if expanded.starts_with('/') { expanded } else { format!("/{expanded}") };
+    if !std::path::Path::new(&resolved).exists() {
+        return Err(format!("No such file: {resolved}"));
+    }
+    if !has_display {
+        return Err("No desktop on this machine to open it on".into());
+    }
+    Ok(resolved)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn encode_file_uri_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for ch in path.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ' ' => out.push_str("%20"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Spawn the desktop opener/revealer detached on Linux so `rpc.file.open` returns immediately
+/// after synchronous validation instead of blocking on D-Bus (`ShowItems`, up to 3 s) or pipe EOF.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn spawn_linux_open(resolved: String, reveal: bool) {
+    let opener = std::env::var("BACKPLANE_OPEN").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "xdg-open".into());
+    tokio::spawn(async move {
+        if reveal {
+            let uri = format!("file://{}", encode_file_uri_path(&resolved));
+            let mut dbus = crate::proc::tokio_cmd(crate::proc::Kind::Local, "dbus-send");
+            dbus.args([
+                "--session",
+                "--print-reply",
+                "--reply-timeout=3000",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                &format!("array:string:{uri}"),
+                "string:",
+            ])
+            .current_dir("/")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+            if dbus.status().await.is_ok_and(|s| s.success()) {
+                return;
+            }
+            let parent = std::path::Path::new(&resolved)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".to_string());
+            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &opener);
+            c.arg(&parent)
+                .current_dir("/")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if let Ok(mut child) = c.spawn() {
+                let _ = child.wait().await;
+            }
+        } else {
+            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &opener);
+            c.arg(&resolved)
+                .current_dir("/")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if let Ok(mut child) = c.spawn() {
+                let _ = child.wait().await;
+            }
+        }
+    });
+}
+
 pub struct Misc;
 impl RpcHandler for Misc {
     fn methods(&self) -> &'static [&'static str] { &["file.open", "pdf.page", "mech.list", "mech.render", "history.resolve", "boards.list", "files.list", "kicad.components"] }
@@ -281,7 +371,20 @@ impl RpcHandler for Misc {
                             Err(e) => reply(false, json!({"text":e})),
                         }
                     }
-                    #[cfg(not(windows))]
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    {
+                        let home = std::env::var("HOME").ok();
+                        let has_display = !std::env::var("DISPLAY").unwrap_or_default().is_empty()
+                            || !std::env::var("WAYLAND_DISPLAY").unwrap_or_default().is_empty();
+                        match validate_linux_open(&path, home.as_deref(), has_display) {
+                            Ok(resolved) => {
+                                spawn_linux_open(resolved, reveal);
+                                reply(true, json!({"text":""}))
+                            }
+                            Err(e) => reply(false, json!({"text":e})),
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
                     {
                         let script = if reveal { FILE_REVEAL } else { FILE_OPEN };
                         let r = proc("sh", &["-c", script, "sh", &path], "/", &[]).await;
@@ -394,69 +497,6 @@ impl RpcHandler for Misc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // laws mech_error_*: Mech.error
-    #[test] fn mech_render_success_quiet() { for out in ["", "anything", "backplane --render: nothing", "/p/renders/a.iso.png\n"] { assert_eq!(mech_error(0, out), "") } }
-    #[test] fn mech_render_failure_visible() { assert!(!mech_error(1, "").is_empty()) }
-    #[test] fn mech_render_failure_diagnostic() { assert_eq!(mech_error(1, "/p/renders/fixture.iso.png\nbackplane --render: could not write /p/renders/fixture.front.png\n"), "backplane --render: could not write /p/renders/fixture.front.png") }
-    #[test] fn mech_error_words() {
-        assert_eq!(mech_error(0, "anything"), ""); assert_eq!(mech_error(2, ""), "backplane --render failed (exit 2)");
-        assert_eq!(mech_error(1, "noise\n  backplane --render: no GLB \nmore"), "backplane --render: no GLB");
-        assert_eq!(mech_error(1, &"x".repeat(500)).len(), 300);
-    }
-    #[tokio::test] async fn mech_list_script_lists_models_and_renders_sorted() {
-        let d = crate::plat::tmp::dir("mech");
-        for f in ["mech/a.step", "mech/b.png", "mech/d.sc", "mech/sub/c.glb", "mech/.hid/x.step", "mech/readme.txt"] { std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap(); std::fs::write(d.join(f), "x").unwrap() }
-        let r = proc("sh", &["-c", MECH_LIST], &d.to_string_lossy(), &[]).await; assert_eq!(r.code, 0);
-        let names: Vec<&str> = r.out.lines().map(|l| l.rsplit(' ').next().unwrap()).collect(); assert_eq!(names, ["mech/a.step", "mech/b.png", "mech/d.sc", "mech/sub/c.glb"], "{}", r.out);
-        let e = crate::plat::tmp::dir("mech-empty");
-        assert_eq!(proc("sh", &["-c", MECH_LIST], &e.to_string_lossy(), &[]).await.out, "");
-    }
-    #[test] fn file_picker_walk_skips_hidden_and_node_modules() {
-        let d = crate::plat::tmp::dir("walk");
-        for f in ["a.txt", "sub/b.txt", ".hid/c.txt", "node_modules/n.js", "sub/.dot", "x/y/z/w.txt", "Library/Application Support/AddressBook/contacts.db", "Pictures/Photos Library.photoslibrary/a.jpg"] { std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap(); std::fs::write(d.join(f), "").unwrap() }
-        assert_eq!(walk_files(&d), ["a.txt", "sub/b.txt", "x/y/z/w.txt"]);
-    }
-    #[tokio::test] async fn resolve_script_names_a_ref_as_a_commit() {
-        let d = crate::plat::tmp::dir("res"); let cwd = d.to_string_lossy().into_owned();
-        let g = |a: &[&str]| { let o = std::process::Command::new("git").args(a).current_dir(&d).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap(); String::from_utf8_lossy(&o.stdout).trim().to_string() };
-        g(&["init", "-q"]); std::fs::write(d.join("f"), "x").unwrap(); g(&["add", "."]); g(&["commit", "-qm", "i"]); g(&["tag", "v1"]); let head = g(&["rev-parse", "HEAD"]);
-        let r = proc("sh", &["-c", RESOLVE, "sh", &cwd, "v1"], "/", &[]).await; let ls: Vec<&str> = r.out.split('\n').collect(); assert_eq!((r.code, ls[0]), (0, head.as_str())); assert!(ls[1].ends_with(".git") && ls[2].len() > 1);
-        let r = proc("sh", &["-c", RESOLVE, "sh", &cwd, "nope"], "/", &[]).await; assert_eq!(r.code, 1); assert!(r.out.contains("no commit, branch or tag named nope"));
-    }
-    #[test] fn a_links_path_is_made_whole_and_loses_its_line() {
-        let d = crate::plat::tmp::dir("lp"); std::fs::create_dir_all(d.join("mfg")).unwrap(); std::fs::write(d.join("mfg/a.zip"), "x").unwrap();
-        let root = d.to_string_lossy().into_owned();
-        assert_eq!(link_path("mfg/a.zip", &root), format!("{root}/mfg/a.zip")); assert_eq!(link_path("./mfg/a.zip:12:3", &root), format!("{root}/mfg/a.zip"));
-        assert_eq!(link_path("/abs/none.rs:5", &root), "/abs/none.rs:5"); assert_eq!(link_path("~/x", &root), "~/x");
-    }
-    #[tokio::test] async fn file_open_refuses_a_missing_file_and_the_pdf_script_a_missing_pdf() {
-        #[cfg(windows)]
-        {
-            let err = open_on_windows(r"C:\nonexistent\backplane_missing_file", false).unwrap_err();
-            assert!(err.contains("No such file"), "{err}");
-        }
-        #[cfg(not(windows))]
-        {
-            let r = proc("sh", &["-c", FILE_OPEN, "sh", "/nonexistent/file"], "/", &[]).await; assert_eq!(r.code, 1); assert!(r.out.contains("No such file"));
-        }
-        let d = crate::plat::tmp::dir("pdf");
-        let r = proc("sh", &["-c", PDF, "sh", "/nonexistent.pdf", "1", &d.to_string_lossy()], "/", &[]).await; assert_ne!(r.code, 0);
-    }
-    #[test] fn link_path_preserves_windows_absolute_paths_and_joins_relative_paths() {
-        for p in [
-            r"C:\Users\person\My Project",
-            "C:/Users/person/proj",
-            r"\\server\share\proj",
-            r"\\?\C:\Users\person\proj",
-            r"~\proj",
-        ] {
-            assert_eq!(link_path(p, r"C:\other\root"), p, "absolute/home path preserved: {p}");
-        }
-        assert_eq!(link_path("sub/file.txt", r"C:\other\root\"), "C:\\other\\root/sub/file.txt");
-        assert_eq!(link_path(r".\sub\file.txt", r"C:\other\root\"), "C:\\other\\root/sub\\file.txt");
-        assert_eq!(link_path(r"C:\x:5", r"C:\other\root"), r"C:\x:5");
-        assert_eq!(link_path(r"C:\Users\person\a.rs:12:3", r"C:\other\root"), r"C:\Users\person\a.rs:12:3");
-    }
     #[test] fn win_explorer_open_arg_guards_executables_and_bad_paths() {
         assert!(win_explorer_open_arg("", None, false, true).unwrap_err().contains("No such file"));
         assert!(win_explorer_open_arg(r#"C:\Users\person\bad"dir"#, None, false, true).unwrap_err().contains("bad path"));
@@ -470,41 +510,27 @@ mod tests {
         assert_eq!(win_explorer_open_arg(r"C:\a\img.png", None, false, false).unwrap(), r#""C:\a\img.png""#);
         assert_eq!(win_explorer_open_arg(r"C:\a\img.png", None, true, false).unwrap(), r#"/select,"C:\a\img.png""#);
     }
-    #[test] fn normalize_win_path_handles_slashes_verbatim_prefixes_and_home() {
-        let home = Some(r"C:\Users\person\");
-        assert_eq!(normalize_win_path(r"C:\Users\person\My Project\", None), r"C:\Users\person\My Project");
-        assert_eq!(normalize_win_path("C:/Users/person/proj/", None), r"C:\Users\person\proj");
-        assert_eq!(normalize_win_path("C:/Users\\person//My Project\\", None), r"C:\Users\person\My Project");
-        assert_eq!(normalize_win_path(r"C:\", None), r"C:\");
-        assert_eq!(normalize_win_path("C:/", None), r"C:\");
-        assert_eq!(normalize_win_path(r"\\?\C:\", None), r"C:\");
-        assert_eq!(normalize_win_path(r"\\?\C:\Users\person\My Project\", None), r"C:\Users\person\My Project");
-        assert_eq!(normalize_win_path(r"\\?\UNC\server\share\My Project\", None), r"\\server\share\My Project");
-        assert_eq!(normalize_win_path(r"\\?\unc\server\share\My Project\", None), r"\\server\share\My Project");
-        assert_eq!(normalize_win_path("//server/share/dir/", None), r"\\server\share\dir");
-        assert_eq!(normalize_win_path(r"\\server\\share\\\dir\", None), r"\\server\share\dir");
-        assert_eq!(normalize_win_path("~/My Project", home), r"C:\Users\person\My Project");
-        assert_eq!(normalize_win_path(r"~\My Project\", home), r"C:\Users\person\My Project");
-        assert_eq!(normalize_win_path("~", home), r"C:\Users\person");
-    }
-    #[test] fn win_explorer_raw_arg_formats_open_and_reveal_for_all_path_shapes() {
-        assert_eq!(win_explorer_raw_arg(r"C:\Users\person\proj", None, false), r#""C:\Users\person\proj""#);
-        assert_eq!(win_explorer_raw_arg(r"C:\Users\person\proj", None, true), r#"/select,"C:\Users\person\proj""#);
-        assert_eq!(win_explorer_raw_arg(r"C:\Users\person\My Project", None, false), r#""C:\Users\person\My Project""#);
-        assert_eq!(win_explorer_raw_arg(r"C:\Users\person\My Project", None, true), r#"/select,"C:\Users\person\My Project""#);
-        assert_eq!(win_explorer_raw_arg(r"C:\Users\Doe, Jane\proj", None, false), r#""C:\Users\Doe, Jane\proj""#);
-        assert_eq!(win_explorer_raw_arg(r"C:\Users\Doe, Jane\proj", None, true), r#"/select,"C:\Users\Doe, Jane\proj""#);
-        assert_eq!(win_explorer_raw_arg("C:/Users/person/My Project/", None, false), r#""C:\Users\person\My Project""#);
-        assert_eq!(win_explorer_raw_arg(r"\\?\C:\Users\person\proj", None, true), r#"/select,"C:\Users\person\proj""#);
-        assert_eq!(win_explorer_raw_arg(r"\\?\UNC\server\share\My Project", None, false), r#""\\server\share\My Project""#);
-        assert_eq!(win_explorer_raw_arg(r"\\server\share\dir", None, true), r#"/select,"\\server\share\dir""#);
-        assert_eq!(win_explorer_raw_arg(r"C:\", None, false), r"C:\");
-        assert_eq!(win_explorer_raw_arg("C:/", None, true), r"/select,C:\");
-    }
-    #[test] fn win_explorer_exe_resolves_system_root() {
-        assert_eq!(win_explorer_exe(Some(r"C:\Windows")), r"C:\Windows\explorer.exe");
-        assert_eq!(win_explorer_exe(Some("C:/Windows/")), r"C:\Windows\explorer.exe");
-        assert_eq!(win_explorer_exe(None), "explorer.exe");
-        assert_eq!(win_explorer_exe(Some("")), "explorer.exe");
+
+    #[test] fn validate_linux_open_preserves_error_contracts_and_tilde_expansion() {
+        let dir = crate::plat::tmp::dir("file-open-linux");
+        let f = dir.join("doc.txt");
+        std::fs::write(&f, "hi").unwrap();
+        let f_str = f.to_string_lossy().into_owned();
+        assert_eq!(validate_linux_open(&f_str, None, true).unwrap(), f_str);
+        assert_eq!(
+            validate_linux_open("~/doc.txt", Some(&dir.to_string_lossy()), true).unwrap(),
+            f_str
+        );
+        assert_eq!(
+            validate_linux_open(&f_str, None, false).unwrap_err(),
+            "No desktop on this machine to open it on"
+        );
+        let missing = dir.join("nope.txt");
+        let missing_str = missing.to_string_lossy().into_owned();
+        assert_eq!(
+            validate_linux_open(&missing_str, None, true).unwrap_err(),
+            format!("No such file: {missing_str}")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

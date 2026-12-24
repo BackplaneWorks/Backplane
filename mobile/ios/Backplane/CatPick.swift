@@ -1,7 +1,7 @@
 import Foundation
 
 // The cat control's decisions (feature `cats`, docs/PHONE-DATA.md): how a colour typed is read, what a rig is cached by, and what the
-// preview asks `cat.rig` while a name is typed. Foundation only, so Tests/CatPickTests.swift compiles it alone.
+// preview asks `cat.rig` while a name is typed. Foundation only.
 enum CatPick {
     /// A colour as the hub keeps it: "#rrggbb" in lower case from "#RRGGBB" or "rrggbb" (spaces around are fine); nil for anything else.
     /// (bots/cat.rs `parse_color`: the same rule, so a colour this accepts is never refused.)

@@ -6,7 +6,7 @@ bundle (`E2E.xcodeproj`, `UITests/`) drives the installed app (`dev.backplane.gp
 
 - `run.sh JOURNEY...|all` (Mac, under the `mac-heavy` lock): env `HUB_HOST HUB_PORT HUB_TOKEN_FILE SIM_UDID OUT`, optional `HUB_CTL LONG_SECS APP`.
   Writes `$OUT/<journey>.{json,mp4}`, per-step screenshots, `<journey>.xcresult`, `<journey>.assert.txt` (the XCTest failure text),
-  `long-session.mem.csv` (footprint every 30 s) and `summary.json` in `../run.mjs`'s shape (+ `gate`).
+  `long-session.mem.csv` (footprint every 30 s) and `summary.json` (+ `gate`).
 - `drive.sh JOURNEY...|all [HUB_BIN]` (desktop side, ssh and rsync only): starts `../serve-fixture.mjs` on h@backplane (never this desktop), copies the
   token to the Mac, runs `run.sh`, brings the results back to `build/gpui/results/ios/e2e/`, stops the fixture by its pid and deletes its folder.
   Start it with `work_run {lock: "mac-heavy"}`.

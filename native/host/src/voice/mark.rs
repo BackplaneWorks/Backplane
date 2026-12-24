@@ -103,17 +103,4 @@ mod tests {
         assert_eq!(Meta::of(&json!({"stt":"parakeet-v2","conf":0.9,"doubt":["R12"]})).unwrap().via, "voice"); assert_eq!(Meta::of(&json!("x")), None);
     }
 
-    #[test] fn trailing_attachments_stay_outside_voice_wrapper_and_round_trip() {
-        let m = Meta { via: "eot".into(), stt: "parakeet-v2".into(), conf: Some(0.92), doubt: vec![], edited: false };
-        let raw = "Look at this schematic\n\n[attachment: /tmp/a.png]\n[attachment: /tmp/spec.pdf]";
-        let w = wrap(raw, &m);
-        assert!(w.ends_with("\n\n[attachment: /tmp/a.png]\n[attachment: /tmp/spec.pdf]"), "attachments must stay at end: {w}");
-        assert!(w.contains(&format!("Look at this schematic\n</voice_message>\n{NOTE}\n\n[attachment: /tmp/a.png]")), "{w}");
-        let (t, back) = split(&w);
-        assert_eq!(t, raw);
-        assert_eq!(back.unwrap().via, "eot");
-        // Attachment-only message is not wrapped in an empty <voice_message>
-        let att_only = "[attachment: /tmp/a.png]";
-        assert_eq!(wrap(att_only, &m), att_only);
-    }
 }

@@ -1102,6 +1102,10 @@ impl<'a> SwarmCache<'a> {
                 }
             }
         }
+        Self::from_states(unique)
+    }
+
+    fn from_states(unique: Vec<&'a State>) -> Self {
         let mut live_by_state_proj: crate::state::FastMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav, crate::sidebar::SwarmRow)>> = Default::default();
         let mut ended_by_state_proj: crate::state::FastMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav)>> = Default::default();
         for s in &unique {
@@ -1973,7 +1977,7 @@ pub fn build_and_jump_cached_with_chats(
         };
         let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
         let pre_local = StateFactsPre::of(st);
-        let mut remote_pres: Vec<(*const State, StateFactsPre, Option<&str>)> = Vec::new();
+        let mut remote_pres: Vec<(&State, StateFactsPre, Option<&str>)> = Vec::new();
         let mut kbuf = String::with_capacity(48);
         let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
         let mut fflags: Vec<ProjFlags> = Vec::with_capacity(rows.len());
@@ -1993,13 +1997,12 @@ pub fn build_and_jump_cached_with_chats(
                 let (uber, pre_opt) = match t.src {
                     Some(ts) if std::ptr::eq(ts, st) => (uber_local, Some(pre_local)),
                     Some(ts) => {
-                        let ptr = ts as *const State;
-                        if let Some(&(_, rp, ru)) = remote_pres.iter().find(|(p, _, _)| *p == ptr) {
+                        if let Some(&(_, rp, ru)) = remote_pres.iter().find(|(p, _, _)| std::ptr::eq(*p, ts)) {
                             (ru, Some(rp))
                         } else {
                             let rp = StateFactsPre::of(ts);
                             let ru = ts.bots_nav.get(get(ts, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
-                            remote_pres.push((ptr, rp, ru));
+                            remote_pres.push((ts, rp, ru));
                             (ru, Some(rp))
                         }
                     }
@@ -2083,7 +2086,19 @@ pub fn build_and_jump_cached_with_chats(
             fflags.push(pf);
             if let Some(jv) = j_vec { fj_overrides.insert(pi, jv); }
         }
-        let sc = SwarmCache::new(rows);
+        let mut unique_states: Vec<&State> = Vec::with_capacity(1 + remote_pres.len());
+        unique_states.push(st);
+        for (rs, _, _) in &remote_pres {
+            unique_states.push(*rs);
+        }
+        for p in rows {
+            if let Some((s, _)) = &p.settings_of {
+                if !unique_states.iter().any(|x| std::ptr::eq(*x, *s)) {
+                    unique_states.push(*s);
+                }
+            }
+        }
+        let sc = SwarmCache::from_states(unique_states);
         let sbp: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| sc.swarms_of(p, c)).collect();
         let (sections, built_groups_to, built_chats) = build_with(st, rows, bub, c, &fb, Some(&fflags), &sc, &sbp, need_groups, cached_chats);
         (sections, built_groups_to, built_chats, fb, fflags, fj_overrides, sc, sbp)
@@ -2100,73 +2115,6 @@ pub fn build_and_jump_cached_with_chats(
         None => built_groups_to.unwrap_or_else(|| move_targets(st, rows)),
     };
     (sections, jump_val, groups_to_val, built_chats)
-}
-
-#[cfg(test)]
-pub(crate) fn perf_breakdown(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, iters: usize) -> String {
-    let mut t_facts = 0.0f64;
-    let mut t_swarms = 0.0f64;
-    let mut t_build = 0.0f64;
-    let mut t_jump = 0.0f64;
-    for i in 0..iters {
-        let t0 = std::time::Instant::now();
-        let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
-        let pre_local = StateFactsPre::of(st);
-        let mut kbuf = String::with_capacity(48);
-        let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
-        let mut fflags: Vec<ProjFlags> = Vec::with_capacity(rows.len());
-        let fj_overrides: HashMap<usize, Vec<Th>> = HashMap::new();
-        for p in rows {
-            let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
-            let mut pf = ProjFlags::default();
-            let mut prev_act = u64::MAX;
-            for t in &p.threads {
-                if !t.archived { pf.unarchived_count += 1; }
-                let unhid = facts_here_fast_pre(t, uber_local, Some(&pre_local), &mut kbuf);
-                if listed_pre(&unhid, pre_local.has_pagehost) {
-                    if unhid.needs { pf.has_needs = true; pf.needs_count_unsnoozed += 1; }
-                    if matches!(unhid.word, "running" | "monitoring" | "limit")
-                        || (unhid.word == "needs" && unhid.t.thread.or_else(|| unhid.t.src.and_then(|s| s.threads.get(unhid.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))
-                    {
-                        pf.running_count_unsnoozed += 1;
-                    }
-                    if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
-                    if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
-                    let idx = b_vec.len() as u32;
-                    if unhid.needs || unhid.show {
-                        pf.special_count += 1;
-                        pf.special_indices.push(idx);
-                    }
-                    if !c.selected.is_empty() && unhid.t.id == c.selected {
-                        pf.selected_idx = Some(idx);
-                    }
-                    let act = unhid.t.activity;
-                    if act > pf.max_activity { pf.max_activity = act; }
-                    if act > prev_act { pf.threads_desc = false; }
-                    prev_act = act;
-                    b_vec.push(unhid);
-                }
-            }
-            fb.push(b_vec);
-            fflags.push(pf);
-        }
-        t_facts += t0.elapsed().as_secs_f64() * 1000.0;
-
-        let t1 = std::time::Instant::now();
-        let sc = SwarmCache::new(rows);
-        let sbp: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| sc.swarms_of(p, c)).collect();
-        t_swarms += t1.elapsed().as_secs_f64() * 1000.0;
-
-        let t2 = std::time::Instant::now();
-        let _ = build_with(st, rows, bub, c, &fb, Some(&fflags), &sc, &sbp, false, None);
-        t_build += t2.elapsed().as_secs_f64() * 1000.0;
-
-        let t3 = std::time::Instant::now();
-        let _ = jump_with_overrides(st, rows, c, &fb, &fj_overrides, Some(&fflags), &sc, Some(&sbp));
-        t_jump += t3.elapsed().as_secs_f64() * 1000.0;
-    }
-    let d = iters as f64;
-    format!("facts={:.3}ms swarms={:.3}ms build_with={:.3}ms jump={:.3}ms", t_facts / d, t_swarms / d, t_build / d, t_jump / d)
 }
 
 fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], facts_flags: Option<&[ProjFlags]>, swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmEntry>], want_groups_to: bool, cached_chats: Option<Value>) -> (Value, Option<Value>, Option<Value>) {
@@ -2226,17 +2174,27 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         needs.push((if x.word == "needs" { 1 } else { 2 }, x.activity, with_project_mark(x.row.clone(), p))); } }
     // an ask outside every project (a bot's chat, a room's run, a scratch chat; a linked machine's too) is in Needs you like any other (a swarm's member is
     // not: its swarm's row says what it asks, swarm_need.rs)
-    { for &(s, machine) in &states { // (another machine's ask is believed for ACTIVE, as `far_word` has it)
+    {
+      let mut local_proj_idx: Option<HashMap<&str, usize>> = None;
+      let mut remote_proj_idx: Option<HashMap<(&str, &str), usize>> = None;
+      for &(s, machine) in &states { // (another machine's ask is believed for ACTIVE, as `far_word` has it)
       for id in s.pebble.attention_candidates() {
           let Some(t) = s.threads.get(id) else { continue };
           if t.deleted || s.run_hidden(id) || crate::state::visible::swarm_member(s, id) || !wants_person(s, id) || !(machine.is_empty() || (far_word("needs", false, c.now.saturating_sub(t.activity)) == "needs" && hidden_at(st, id) < t.activity.max(1))) { continue }
           let is_listed = if machine.is_empty() {
-              rows.iter().any(|p| p.here.as_deref() == Some(t.project.as_str()) && p.threads.iter().any(|mt| mt.id.as_ref() == id))
+              let idx = local_proj_idx.get_or_insert_with(|| {
+                  rows.iter().enumerate().filter_map(|(i, p)| p.here.as_deref().map(|h| (h, i))).collect()
+              });
+              idx.get(t.project.as_str()).is_some_and(|&pi| rows[pi].threads.iter().any(|mt| mt.id.as_ref() == id))
           } else {
-              rows.iter().any(|p| {
-                  p.ids.iter().any(|(m, pid)| m.as_str() == machine && pid.as_str() == t.project.as_str())
-                      && p.threads.iter().any(|mt| mt.id.as_ref() == id)
-              })
+              let idx = remote_proj_idx.get_or_insert_with(|| {
+                  let mut m = HashMap::new();
+                  for (i, p) in rows.iter().enumerate() {
+                      for (mach, pid) in p.ids.iter() { m.insert((mach.as_str(), pid.as_str()), i); }
+                  }
+                  m
+              });
+              idx.get(&(machine, t.project.as_str())).is_some_and(|&pi| rows[pi].threads.iter().any(|mt| mt.id.as_ref() == id))
           };
           if is_listed { continue }
           let is_chat = t.project == crate::sidebar::CHATS;
@@ -2323,7 +2281,10 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
                   // `p.threads` (and thus `ths`) is sorted by `activity` descending: once older than max_recent_age, no remaining thread can be unread or recent.
                   let age = c.now.saturating_sub(f.t.activity);
                   if age > max_recent_age { break }
-                  if f.t.archived || (any_active_snooze && snoozed(f, c.now)) || (has_swarms && st.swarm_of.contains_key(f.t.id.as_ref())) { continue }
+                  if f.t.archived
+                      || (any_active_snooze && snoozed(f, c.now))
+                      || f.t.thread.map_or_else(|| has_swarms && st.swarm_of.contains_key(f.t.id.as_ref()), |t| (t.pebble_bits & crate::state::PB_SWARM_MEMBER) != 0)
+                  { continue }
                   // a result the person has not read stays (UNREAD_KEEP) and is listed first; a read one leaves after two days
                   let un = has_unread && unread_fast(f, uber, &mut kbuf);
                   if !un && !super::home::is_recent(f.word, f.t.activity, c.now, f.kid) { continue }
@@ -2588,7 +2549,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     rest.sort_by(|a, b| a.0.cmp(&b.0));
     // which projects are on the bench follows the person's visits; where each stands on it does not: by name, so opening a thread of another
     // project moves no row under the pointer and a project is found where it was
-    active.sort_by(|a, b| a.1.p.name.to_lowercase().cmp(&b.1.p.name.to_lowercase()));
+    active.sort_by_cached_key(|a| a.1.p.name.to_lowercase());
     // Waiting, above the projects: open unless the person shut it (`sec:waiting.shut`); its head says what asks next ("Fab · in 3d": its parts are apart by " · ", each a phrase a client translates), so
     // a shut one still says when to look
     waiting.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2614,7 +2575,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         if let (Some(o), Some(x)) = (s.as_object_mut(), extra.as_object()) { for (k, v) in x { o.insert(k.clone(), v.clone()); } }
         s
     };
-    groups.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    groups.sort_by_cached_key(|a| a.1.to_lowercase());
     for (gid, name, rs) in groups {
         let sec_id = format!("group:{gid}");
         let need_rows = c.open.contains(&format!("sec:{sec_id}")) || !c.query.is_empty() || (!held.is_empty() && rs.iter().any(|it| it.p.key == held));

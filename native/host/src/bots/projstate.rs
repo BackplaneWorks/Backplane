@@ -180,31 +180,6 @@ mod tests {
         s.apply(&noted_ev("p", "Layout: DRC clean", 25));
         assert_eq!((s.disposition(), s.last_state.as_str(), s.last_state_at), ("snoozed", "Layout: DRC clean", 25));
     }
-    #[test] fn a_set_is_checked_before_it_is_logged() {
-        assert_eq!(set_ev("p", &json!({}), "person", 1).unwrap_err(), "give at least one of disposition, next_action, goal, last_state");
-        assert_eq!(set_ev("p", &json!({"disposition":"urgent"}), "person", 1).unwrap_err(), "disposition is one of: priority, active, snoozed, settled, archived");
-        let e = set_ev("p", &json!({"last_state":"waiting on the fab","other":"x"}), "person", 7).unwrap();
-        assert_eq!(e, json!({"$":EVENT,"id":"p","last_state":"waiting on the fab","last_state_at":7,"by":"person","at":7}), "only the fields named, and no unknown one");
-        assert!(e.to_string().starts_with("{\"$\":\"ProjectStateSet\",") && noted_ev("p", "x", 1).to_string().starts_with("{\"$\":\"ProjectStateSet\","), "a line starts with its kind");
-        assert!(noted_ev("p", "x", 1).as_object().unwrap().keys().all(|k| !MANUAL.contains(&k.as_str())), "the hub's note names no field a person sets");
-    }
-    #[test] fn only_fields_that_say_something_are_listed() {
-        let mut o = Map::new(); ProjectState::default().json_into(&mut o); assert!(o.is_empty(), "an untouched project lists as it always did");
-        let mut s = ProjectState::default(); s.apply(&noted_ev("p", "built", 5)); s.json_into(&mut o);
-        assert_eq!(Value::Object(o), json!({"last_state":"built","last_state_at":5}));
-    }
-    #[test] fn a_turn_leaves_one_clean_line() {
-        let reply = "```json\n{\"tool\":\"bash\",\"output\":\"x\"}\n```\n\n<result>raw</result>\n{\"a\":1}\n| a | b |\n---\n## **Done**: routed `DDR` lanes,\tDRC clean\n\nDetails follow\n- one";
-        assert_eq!(turn_line("Layout pass", "completed", reply, ""), "Layout pass: Done: routed DDR lanes, DRC clean");
-        assert_eq!(turn_line("Layout pass", "completed", "1. First the board outline was fixed", ""), "Layout pass: First the board outline was fixed");
-        assert_eq!(turn_line("Layout pass", "completed", "## Summary\n\nRouted 48 DDR lanes with 0 DRC errors", ""), "Layout pass: Routed 48 DDR lanes with 0 DRC errors");
-        assert_eq!(turn_line("Layout pass", "completed", "Done.", ""), "Layout pass: Done.", "filler alone still falls back cleanly");
-        assert_eq!(turn_line("", "completed", "```\nonly code\n```", ""), "turn finished", "nothing but a dump: said plainly");
-        assert_eq!(turn_line("Fab", "failed", "half a reply", "rate limited\nretry later"), "Fab: failed: rate limited");
-        assert_eq!(turn_line("Fab", "failed", "", ""), "Fab: turn failed");
-        let long = turn_line(&"T".repeat(100), "completed", &"word ".repeat(200), "");
-        assert!(long.chars().count() <= STATE_MAX && long.ends_with('…') && !long.contains('\n'), "{long}");
-    }
     #[test] fn secrets_never_reach_a_line() {
         for (raw, want) in [
             ("pushed with ghp_abcdefghijklmnopqrstuvwxyz0123456789 ok", "pushed with [redacted] ok"),

@@ -80,14 +80,15 @@ extension DataClient {
 struct StreamerBadge: View {
     var compact = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    private var focus: Bool { DataClient.shared.focusHides && !DataClient.shared.streamerOwn }
     var body: some View {
-        Button { DataClient.shared.setStreamer(false) } label: {
+        Button { DataClient.shared.setStreamer(false) } label: { // while a Focus hides names, only the Focus can stop it
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 5) {
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                    Text(Tr.k("gpui.streamer.mode"))
+                    Image(systemName: focus ? "moon.fill" : "dot.radiowaves.left.and.right")
+                    Text(Tr.k(focus ? "surface.focus.hides" : "gpui.streamer.mode"))
                 }.fixedSize()
-                Image(systemName: "dot.radiowaves.left.and.right")
+                Image(systemName: focus ? "moon.fill" : "dot.radiowaves.left.and.right")
             }
             .frame(maxWidth: compact || typeSize.isAccessibilitySize ? 20 : 142)
             .font(.caption.weight(.semibold)).foregroundStyle(BackplaneDesign.warn)
@@ -95,7 +96,7 @@ struct StreamerBadge: View {
             .background(BackplaneDesign.warn.opacity(0.10), in: Capsule())
             .overlay { Capsule().stroke(BackplaneDesign.warn, lineWidth: 1) }
             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-        }.accessibilityLabel(Tr.k("gpui.streamer.off")).accessibilityIdentifier("streamer.off")
+        }.disabled(focus).accessibilityLabel(Tr.k(focus ? "surface.focus.hides" : "gpui.streamer.off")).accessibilityIdentifier("streamer.off")
     }
 
 }

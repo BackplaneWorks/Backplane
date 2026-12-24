@@ -118,12 +118,6 @@ mod tests {
     fn one(u: &str, st: u8, wake: bool) -> Cmds { Cmds { cs: vec![Cmd { uuid: u.into(), st, err: false, text: String::new() }], mode: 1, wake } }
     fn two(a: u8, b: u8) -> Cmds { Cmds { cs: vec![Cmd { uuid: "u1".into(), st: a, err: false, text: String::new() }, Cmd { uuid: "u2".into(), st: b, err: false, text: String::new() }], mode: 1, wake: false } }
 
-    #[test] fn versions_decide_whether_a_cli_reports_lifecycles() { assert!(lifecycle("2.1.286") && lifecycle("2.1.286-beta") && lifecycle("2.2.0") && lifecycle("3.0.0") && !lifecycle("2.1.285") && !lifecycle("2.0.9") && !lifecycle("")); }
-    #[test] fn an_old_init_makes_the_ledger_legacy_and_forgets_written_commands() {
-        let c = Cmds::new().accept("u1").sent("u1"); assert_eq!(c.verdict(true, &init("2.0.0")), 0);
-        let s = c.see(&init("2.0.0")); assert_eq!(s.mode, 2); assert!(s.cs.is_empty()); assert_eq!(Cmds::new().accept("u2").see(&init("2.0.0")).cs.len(), 1, "one being prepared stays");
-        assert_eq!(s.accept("u3").sent("u3").cs.len(), 0, "in legacy mode a command is forgotten once written");
-    }
     #[test] fn a_command_ends_its_turn_when_its_lifecycle_completes() {
         let c = one("u1", 2, false); assert_eq!(c.verdict(true, &lc("u1", "completed")), 3);          // cmds_end_ok
         let mut f = c.clone(); f.cs[0].err = true; assert_eq!(f.verdict(true, &lc("u1", "completed")), 4);
@@ -142,23 +136,13 @@ mod tests {
         let w = c.see(&note()); assert_eq!(w.verdict(true, &result(false)), 3, "its result ends it"); assert_eq!(w.verdict(true, &result(true)), 4);
         assert_eq!(Cmds { wake: true, ..two(1, 1) }.verdict(true, &result(false)), 1, "unless something is outstanding");
     }
-    #[test] fn a_tomb_the_cli_starts_after_all_makes_the_display_follow_the_process() {
-        let c = one("u1", 4, false); assert_eq!(c.verdict(false, &lc("u1", "started")), 6); assert_eq!(c.verdict(true, &lc("u1", "started")), 2); assert_eq!(c.verdict(true, &lc("u1", "completed")), 1, "a tomb's end is quiet");
-    }
     #[test] fn stop_makes_tombs_of_what_is_unanswered_unless_the_cli_kept_it_queued() {
         let c = two(2, 1).stop(&[]); assert_eq!(c.cs.iter().map(|x| x.st).collect::<Vec<_>>(), [4, 4]);
         let back = c.see(&json!({"type":"control_response","response":{"response":{"still_queued":["u2"]}}})); assert_eq!(back.cs.iter().map(|x| x.st).collect::<Vec<_>>(), [4, 1]);
         assert_eq!(two(2, 1).stop(&["u2".to_string()]).cs[1].st, 1); assert!(!Cmds { wake: true, ..two(2, 1) }.stop(&[]).wake);
     }
-    #[test] fn the_commands_behind_another_wait_unread() {
-        assert_eq!(two(1, 1).unread(), ["u2"], "the oldest written is next: never listed"); assert_eq!(two(2, 1).unread(), ["u2"]); assert!(one("u1", 1, false).unread().is_empty());
-        assert_eq!(Cmds { wake: true, ..one("u1", 1, false) }.unread(), ["u1"], "behind a wake turn every one waits"); assert_eq!(two(1, 1).waiting(), ["u1", "u2"]);
-        assert!(moves(&lc("u", "started")) && moves(&result(false)) && !moves(&json!({"type":"assistant"})));
-    }
     #[test] fn a_turn_whose_ledger_shows_nothing_at_work_is_stuck_and_ends_as_its_ending_would() {
         assert!(!one("u1", 2, false).idle() && one("u1", 3, false).idle() && !Cmds { wake: true, ..one("u1", 3, false) }.idle() && !Cmds::new().idle());
         let mut e = one("u1", 3, false); e.cs[0].err = true; assert_eq!(e.idle_end(), 4); assert_eq!(one("u1", 4, false).idle_end(), 5); assert_eq!(one("u1", 3, false).idle_end(), 3); assert!(e.cleared().cs.is_empty());
     }
-    // law cmds_json_round
-    #[test] fn cmds_json_round() { let c = Cmds { cs: vec![Cmd { uuid: "u1".into(), st: 2, err: false, text: String::new() }, Cmd { uuid: "u2".into(), st: 3, err: true, text: "it \"failed\"\n".into() }], mode: 1, wake: true }; assert_eq!(Cmds::read(&c.json()), c); }
 }

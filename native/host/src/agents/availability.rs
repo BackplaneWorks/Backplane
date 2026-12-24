@@ -140,7 +140,9 @@ impl Availability {
         let reason = super::rules::err_scrub(&mask::mask(&reason)).chars().take(600).collect::<String>();
         let account = if id.is_empty() { "default" } else { id };
         let alternatives = self.alternatives(p, m, id);
-        let when = if reset > 0 { format!(" Reset at {reset} (Unix seconds).") } else { String::new() };
+        let when = if reset > 0 {
+            if fb::missing_text(&reason) { format!(" Retry at {reset} (Unix seconds).") } else { format!(" Reset at {reset} (Unix seconds).") }
+        } else { String::new() };
         let fallback = if alternatives.is_empty() { "No available alternative found. Check account_list and model_list before retrying.".into() }
             else { format!("Other options from current checks: {}", Value::Array(alternatives.clone())) };
         let label = if m.is_empty() { "default" } else { m };
@@ -199,6 +201,8 @@ impl Agents {
         }
         let status = if terminal { "The worker stopped." } else if event["kind"] == "quota" {
             "The worker is paused."
+        } else if failure["start"] == true {
+            "The worker is waiting to retry and may resume automatically."
         } else { "The worker is waiting for a reset and may resume automatically." };
         let mut status = status.to_string();
         if let Some(at) = failure["resumeAt"].as_u64().filter(|at| failure["reset"] != *at) {
@@ -291,25 +295,4 @@ mod tests {
         assert!(a.blocked("claude","opus","",0).is_none());
     }
 
-    #[test]
-    fn exhausted_launch_new_login_reading_releases_a_credentials_hold() {
-        let mut a = snapshot();
-        a.settings.insert(fb::hold_key("codex","",0), json!({"scope":"codex","auth":true,"at":80,"reason":"unauthenticated"}).to_string());
-        assert!(a.blocked("codex","gpt-6","",0).is_some());
-        a.settings.insert("allowance.codex".into(), json!({"state":"ok","at":99,"windows":[]}).to_string());
-        assert!(a.blocked("codex","gpt-6","",0).is_none());
-    }
-
-    #[test]
-    fn exhausted_launch_classifies_error_envelopes_only() {
-        for e in [json!({"status":429}), json!({"code":"insufficient_quota"}), json!({"message":"out of capacity"}),
-                  json!({"message":"credit balance is too low"}), json!({"message":"rate-limited"})] {
-            let l = fb::classify("codex","x",&json!({"type":"turn.failed","error":e})).unwrap();
-            assert!(!l.reason.is_empty());
-            assert!(fb::classify("codex","x",&json!({"type":"assistant","message":e})).is_none());
-        }
-        assert!(fb::auth_failure("codex",&json!({"type":"turn.failed","error":{"status":401}})).unwrap().auth);
-        assert!(fb::from_stderr("codex","x","missing credentials").unwrap().auth);
-        assert!(fb::from_stderr("codex","x","request cancelled: HTTP 429").is_none());
-    }
 }

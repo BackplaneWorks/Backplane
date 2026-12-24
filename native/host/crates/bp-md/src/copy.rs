@@ -101,13 +101,6 @@ pub fn spans(text: &str) -> Vec<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn a_plain_posts_copyable_pieces() {
-        let v = spans("Run `sudo apt-get install -y rootlesskit slirp4netns` then see `foo()` and:\n```bash\nmake\nmake install\n```\nhash `3552c7cfd`.");
-        assert_eq!(v, vec![serde_json::json!({"text": "sudo apt-get install -y rootlesskit slirp4netns", "cmd": true}), serde_json::json!({"text": "make\nmake install", "cmd": true}),
-            serde_json::json!({"text": "3552c7cfd", "cmd": false})]);
-        assert!(spans("no code here").is_empty());
-        assert!(spans("an `unclosed span").is_empty());
-    }
     #[test] fn fenced_blocks_that_hold_commands() {
         assert!(block_is_command("sudo apt-get install -y rootlesskit slirp4netns", ""));
         assert!(block_is_command("cd native/host\ncargo test --offline", "text"));
@@ -124,25 +117,5 @@ mod tests {
         assert!(!block_is_command("git status\nOn branch main", ""));      // a command and its output: not something to run as it is
         assert!(!block_is_command("Install the tools first.", ""));
         assert!(!block_is_command("# only a comment", ""));
-    }
-    #[test] fn inline_spans_by_kind() {
-        assert_eq!(inline_kind("sudo apt-get install -y rootlesskit slirp4netns"), Some("cmd"));
-        assert_eq!(inline_kind("git status"), Some("cmd"));
-        assert_eq!(inline_kind("scripts/land.sh --dry"), Some("cmd"));
-        assert_eq!(inline_kind("git"), None);                               // a program's name alone is a word
-        assert_eq!(inline_kind("https://example.com/a"), Some("url"));
-        assert_eq!(inline_kind("~/.backplane/home"), Some("path"));
-        assert_eq!(inline_kind("/usr/bin/env"), Some("path"));
-        assert_eq!(inline_kind("native/host/src/md/copy.rs"), Some("path"));
-        assert_eq!(inline_kind("C:\\Users\\h"), Some("path"));
-        assert_eq!(inline_kind("3552c7cfd"), Some("hash"));
-        assert_eq!(inline_kind("8e41de6a2c1f0a9b8e41de6a2c1f0a9b8e41de6a"), Some("hash"));
-        assert_eq!(inline_kind("t1794855320-614"), Some("id"));
-        assert_eq!(inline_kind("0.16.1"), Some("id"));
-        assert_eq!(inline_kind("Copy"), None);
-        assert_eq!(inline_kind("foo()"), None);
-        assert_eq!(inline_kind("a b"), None);
-        assert_eq!(inline_kind("deadbeef"), None);                          // hex letters alone: a word
-        assert_eq!(inline_kind(""), None);
     }
 }

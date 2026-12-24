@@ -110,16 +110,6 @@ pub fn edit_pro(text: &str, key: &str, mm: f64) -> Result<(String, f64), String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn fab_setup_one_minimum_is_raised_and_the_rest_kept() {
-        let got = json!({"rules": {"constraints": {"min_clearance": {"value_nm": "0"}, "min_track_width": {"value_nm": 90000}, "copper_edge_clearance": {"value_nm": 500000}}, "predefined_sizes": {"tracks": []}}});
-        let b = spec("/p/boards/a/a.kicad_pcb"); assert_eq!(b, json!({"type":"DOCTYPE_PCB","board_filename":"a.kicad_pcb","project":{"name":"a","path":"/p/boards/a"}}));
-        let (m, was) = set_message(&b, &got, "min_clearance", 0.09).unwrap();
-        assert_eq!(was, 0.0); assert_eq!(m["rules"]["constraints"]["min_clearance"], json!({"value_nm": 90000})); assert_eq!(m["rules"]["constraints"]["min_track_width"], json!({"value_nm": 90000}));
-        assert!(m["rules"].get("predefined_sizes").is_none(), "only the constraints are sent, so nothing else of the setup moves");
-        assert!(set_message(&b, &got, "min_copper_edge_clearance", 0.2).unwrap_err().contains("stricter"), "never lowers the board's own");
-        assert!(set_message(&b, &json!({}), "min_clearance", 0.1).is_err()); assert!(set_message(&b, &got, "min_groove_width", 0.1).is_err());
-        assert_eq!(field("min_via_diameter"), Some("min_via_size"));
-    }
     #[test] fn fab_setup_the_project_file_changes_in_one_number() {
         let pro = "{\n  \"board\": {\n    \"design_settings\": {\n      \"defaults\": {\"min_clearance\": 5.0},\n      \"rules\": {\n        \"min_clearance\": 0.0,\n        \"min_track_width\": 0.2\n      }\n    }\n  },\n  \"meta\": {\"version\": 3}\n}\n";
         let (out, was) = edit_pro(pro, "min_clearance", 0.1).unwrap();

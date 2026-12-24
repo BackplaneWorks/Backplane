@@ -320,7 +320,6 @@ pub const NOTES_MAX: usize = 2000;
 pub const LINK: &str = "order:";
 pub static PAY: LazyLock<RwLock<HashMap<String, String>>> = LazyLock::new(Default::default);
 pub fn pay_link(qid: &str) -> Option<String> { PAY.read().unwrap().get(qid).cloned() }
-#[cfg(test)] pub fn test_link(qid: &str, link: &str) { PAY.write().unwrap().insert(qid.into(), link.into()); }
 /// What a client is shown of a message: its Buy now link, real. Only the hub's drawing calls this; thread_read and the log keep `order:<quote>`.
 pub fn pay_shown(text: &str) -> String {
     let needle = format!("]({LINK}");

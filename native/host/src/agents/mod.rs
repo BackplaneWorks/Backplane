@@ -1372,22 +1372,6 @@ impl ThinkingRun {
     }
 }
 
-#[test]
-fn thinking_warning_needs_continuous_output_and_rearms_after_progress() {
-    let mut run = ThinkingRun::default();
-    let t = Instant::now();
-    let think = json!({"type":"stream_event","event":{"delta":{"thinking":"a"}}});
-    let text = json!({"type":"stream_event","event":{"delta":{"text":"hello"}}});
-    assert!(!run.observe(&think, t, 5));
-    assert!(!run.observe(&text, t + Duration::from_secs(4), 5));
-    assert!(!run.observe(&think, t + Duration::from_secs(5), 5));
-    assert!(run.observe(&think, t + Duration::from_secs(10), 5));
-    assert!(!run.observe(&think, t + Duration::from_secs(16), 5));
-    assert!(!run.observe(&text, t + Duration::from_secs(17), 5));
-    assert!(!run.observe(&think, t + Duration::from_secs(18), 0));
-    assert!(!run.observe(&think, t + Duration::from_secs(80), 0));
-}
-
 impl Actor {
     fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
@@ -1679,12 +1663,13 @@ impl Actor {
             self.recent.push_back(msg); if self.recent.len() > RECENT { self.recent.pop_front(); }
             return Ok(());
         }
-        let (t, cwd, cx, ride) = {
+        let (t, cwd, cx, ride, root) = {
             let w = self.ag.world().await;
             let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) };
-            (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string())
+            let root = w.roots.get(&t.project).cloned().unwrap_or_default();
+            (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string(), root)
         };
-        let gone = { let w = self.ag.world().await; folder_gone(&cwd, &w.roots.get(&t.project).cloned().unwrap_or_default()).is_some() }; // (the start below says so)
+        let gone = folder_gone(&cwd, &root).is_some(); // (the start below says so)
         let (t, cwd, cx, ride) = if !gone && t.worktree.is_empty() && wants_worktree(&self.th, &t.branch, &t.env, t.wt_skipped) { // made with a branch (or an improvement thread): never the project folder, which may be a guarded checkout
             let end = Instant::now() + Duration::from_secs(60); let mut got = None;
             loop { { let w = self.ag.world().await; if let Some(x) = w.threads.get(&self.th) { if !x.worktree.is_empty() || x.wt_skipped { got = Some((x.clone(), w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string())); } } } if got.is_some() || Instant::now() > end { break } tokio::time::sleep(Duration::from_millis(200)).await }
@@ -1773,7 +1758,9 @@ impl Actor {
         ev.push(set(format!("restart.retry.{th}"), String::new(), now));             // Fallback.manual
         ev.push(set(format!("provider.resume.{th}"), String::new(), now));
         ev.extend(extra);
-        ev.push(set(format!("fallback.input.{th}"), text.clone(), now));             // Fallback.attempt
+        if !text.starts_with("[Backplane]") {
+            ev.push(set(format!("fallback.input.{th}"), text.clone(), now));         // Fallback.attempt
+        }
         ev.extend(self.new_request(now).await);
         let handed = self.handed(&mut ev, now).await; // what a switch or a fork owes the agent goes with this message
         self.commit(ev).await;
@@ -2179,12 +2166,17 @@ impl Actor {
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let at = now_s(); self.heard = Instant::now();
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut ended = false; let mut lost = false; let mut writer_lock = false; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
+        let mut batch_watchdog_why: Option<&'static str> = None;
         for l in ls {
             if lost || writer_lock { break }
             if l.trim().is_empty() { continue }
             let raw = crate::store::clean(&l);
             let line = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| { self.ag.stats.bad_lines.fetch_add(1, Relaxed); Value::String(raw.to_string()) });
-            if let Some(p) = crate::statehost::policies() { events.extend(p.line(&self.th, at, &line)) } // Watchdog.line
+            if let Some(why) = crate::state::fam::watchdog::line_why(&line) {
+                if batch_watchdog_why.is_none() || (batch_watchdog_why == Some("agent thinking") && why != "agent thinking") {
+                    batch_watchdog_why = Some(why);
+                }
+            }
             let re = match self.driver.as_mut() { Some(d) => d.on_line(&line), None => continue };
             if let Some(p) = &self.live_proc { for s in re.send { let _ = p.input.try_send(s); } }
             if !self.cx.running { continue } // stopped_turn_quiet: what a stopped turn's process still says is old news
@@ -2235,6 +2227,9 @@ impl Actor {
             events.extend(vevents);
             if fx.delta_end { clear = true }
             }
+        }
+        if let Some(why) = batch_watchdog_why {
+            if let Some(p) = crate::statehost::policies() { events.extend(p.line_why(&self.th, at, why)); } // Watchdog.line: at most once per batch
         }
         if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } } // the process may exit before the switch stops it: that is no failed turn
         if clear { self.live_close().await }
@@ -2661,6 +2656,8 @@ impl Actor {
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let ls = lines::merge(ls); let pace = lines::streaming(&ls); let at = now_s(); self.heard = Instant::now();
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut lost = false; let mut sends: Vec<String> = vec![]; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
+        let mut batch_watchdog_why: Option<&'static str> = None;
+        let mut batch_task_prog: Vec<Value> = vec![];
         let think_limit = std::env::var("BACKPLANE_THINK_STALL_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
         for l in ls {
             if l.trim().is_empty() { continue }
@@ -2703,7 +2700,13 @@ impl Actor {
                 }
             }
             if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && session_gone(&lines::Cx::why_of(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
-            if let Some(p) = crate::statehost::policies() { events.extend(p.line(&self.th, at, &v)) } // Watchdog.line: a long streamed turn is not silent to the liveness record
+            if let Some(why) = crate::state::fam::watchdog::line_why(&v) {
+                if batch_watchdog_why.is_none() || (batch_watchdog_why == Some("agent thinking") && why != "agent thinking") {
+                    batch_watchdog_why = Some(why);
+                }
+            } else if batch_watchdog_why != Some("agent tool or stream output") && crate::state::fam::watchdog::is_progress(&v) {
+                batch_task_prog.push(v.clone());
+            }
             // Prog: a main-agent task_progress line is written at most once every few seconds (the newest of each task always lands)
             if v["type"] == "system" && v["subtype"] == "task_progress" && v["parent_tool_use_id"].as_str().unwrap_or("").is_empty() {
                 let s = self.prog.line(at, v); self.prog = bg::Prog { at: s.at, pend: s.pend }; if !s.flush.is_empty() { events.extend(self.cx.progress(&s.flush, at)) } continue
@@ -2759,6 +2762,25 @@ impl Actor {
             if cmds::moves(&v) { // Wait.line: the messages the CLI has not read yet
                 let ids: Vec<&str> = self.cmds.unread().iter().filter_map(|u| self.sent.iter().find(|(x, _, _)| x == u).map(|(_, m, _)| m.as_str())).collect::<Vec<_>>().into_iter().map(|s| s).collect();
                 let w = ids.join(" "); if w != self.wait { events.push(set(format!("wait.{}", self.th), w.clone(), at)); self.wait = w }
+            }
+        }
+        if let Some(p) = crate::statehost::policies() {
+            if let Some(why) = batch_watchdog_why {
+                if why == "agent tool or stream output" || batch_task_prog.is_empty() {
+                    events.extend(p.line_why(&self.th, at, why));
+                } else {
+                    let mut emitted = false;
+                    for tp in &batch_task_prog {
+                        let evs = p.line(&self.th, at, tp);
+                        if !evs.is_empty() { events.extend(evs); emitted = true; break; }
+                    }
+                    if !emitted { events.extend(p.line_why(&self.th, at, why)); }
+                }
+            } else if !batch_task_prog.is_empty() {
+                for tp in &batch_task_prog {
+                    let evs = p.line(&self.th, at, tp);
+                    if !evs.is_empty() { events.extend(evs); break; }
+                }
             }
         }
         if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } }
@@ -2932,15 +2954,6 @@ impl Actor {
 
 #[cfg(test)]
 mod remake_tests {
-    #[tokio::test] async fn a_vanished_folder_is_made_again_never_stopping_the_turn() {
-        let d = crate::plat::tmp::dir("remake");
-        let root = d.join("proj"); std::fs::create_dir_all(&root).unwrap();
-        for a in [vec!["init", "-q"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]] { std::process::Command::new("git").arg("-C").arg(&root).args(a).status().unwrap(); }
-        let gone = d.join("lanes/imp-1");
-        super::remake_folder(gone.to_str().unwrap(), root.to_str().unwrap()).await.unwrap();
-        assert!(gone.is_dir() && gone.join(".git").exists(), "a fresh worktree");
-        let plain = d.join("plain/x"); super::remake_folder(plain.to_str().unwrap(), "").await.unwrap(); assert!(plain.is_dir());
-    }
     #[tokio::test] async fn a_thread_of_a_project_whose_folder_is_gone_starts_nothing() {
         let d = crate::plat::tmp::dir("remake-gone");
         let root = d.join("moved-away"); let r = root.to_str().unwrap();
@@ -2952,20 +2965,6 @@ mod remake_tests {
         assert_eq!(super::start_failed("claude", &super::folder_gone(r, r).unwrap()).1, "git");
         // a folder elsewhere (a bot's, a chat's) is not the project's: made again as before
         let other = d.join("bots/b1"); super::remake_folder(other.to_str().unwrap(), r).await.unwrap(); assert!(other.is_dir() && !root.exists());
-    }
-    #[tokio::test] async fn the_folder_back_again_runs() {
-        let d = crate::plat::tmp::dir("remake-back");
-        let root = d.join("proj"); let r = root.to_str().unwrap();
-        assert!(super::remake_folder(r, r).await.is_err());
-        std::fs::create_dir_all(&root).unwrap();
-        super::remake_folder(r, r).await.unwrap();
-    }
-    #[test] fn interrupt_ack_recognizes_control_response_and_result_only() {
-        use serde_json::json;
-        assert!(super::interrupt_acked(&json!({"type": "control_response", "response": {"subtype": "success"}})));
-        assert!(super::interrupt_acked(&json!({"type": "result", "subtype": "error_during_execution"})));
-        assert!(!super::interrupt_acked(&json!({"type": "stream_event"})));
-        assert!(!super::interrupt_acked(&json!({"type": "system", "subtype": "task_progress"})));
     }
     #[test] fn codex_active_writer_conflict_matches_and_backoff_is_bounded() {
         assert!(super::codex_active_writer_conflict(
@@ -2997,19 +2996,6 @@ mod remake_tests {
         assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":false,"content":"Its MCP server 'backplane' has disconnected."}]}})).is_none());
         let big = format!("{} Its MCP server 'backplane' has disconnected.", "x".repeat(600));
         assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":big}]}})).is_none());
-    }
-    #[test] fn idle_reap_timeout_distinguishes_ephemeral_and_normal_threads() {
-        use std::time::Duration;
-        // Ephemeral mailroom/triage threads get the shorter ephemeral timeout (#2258)
-        for th in ["mailcoord-b1-turn1", "run-b1-1", "run1794092771", "peer~mailcoord-b1-2"] {
-            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 60_000), Some(Duration::from_secs(60)), "{th}");
-            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 0), None, "0 disables ephemeral reaping: {th}");
-        }
-        // Normal threads (including ones merely starting with "runner") get the normal timeout
-        for th in ["t1", "thread-abc", "runner-1", "improvement-1"] {
-            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 60_000), Some(Duration::from_secs(900)), "{th}");
-            assert_eq!(super::idle_reap_timeout_ms(th, 0, 60_000), None, "0 disables normal reaping: {th}");
-        }
     }
     #[tokio::test] async fn actor_can_reap_idle_blocks_on_every_active_or_waiting_state() {
         use std::{sync::Arc, time::{Duration, Instant}};

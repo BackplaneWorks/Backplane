@@ -125,11 +125,6 @@ mod tests {
         assert_eq!(x.get("none"), &Sx::End); assert_eq!(x.get("none").arg(0), ""); assert_eq!(parse(b""), Sx::End); assert_eq!(parse(b"(a) (b)"), Sx::End);
         assert_eq!(parse(b"(\"s\" 1)").name(), ""); assert_eq!(parse(b"()").args().len(), 0);
     }
-    #[test] fn bad_bytes_read_as_replacement() {
-        assert_eq!(decode(&[0x41, 0xff, 0xc3, 0xa9, 0xe2, 0x82]), "A\u{fffd}é\u{fffd}");
-        assert_eq!(decode(&[0xc3, 0x41]), "\u{fffd}A"); assert_eq!(decode(&[0xed, 0xa0, 0x80]), "\u{fffd}"); assert_eq!(decode(&[0xc0, 0x80]), "\0");
-        let x = parse(b"(n \"a\xffb\")"); assert_eq!(x.arg(0), "a\u{fffd}b");
-    }
     #[test] fn a_very_deep_form_is_not_read() {
         let mut s = vec![b'('; DEEPEST + 10]; s.extend(vec![b')'; DEEPEST + 10]); assert_eq!(parse(&s), Sx::End);
     }

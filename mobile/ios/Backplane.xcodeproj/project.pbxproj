@@ -7,10 +7,18 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D1000000000000000000000C /* BackplaneShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D10000000000000000000001 /* BackplaneShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B1000000000000000000000C /* BackplaneIsland.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* BackplaneIsland.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		D1000000000000000000000D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000000000000000000000A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D10000000000000000000004;
+			remoteInfo = BackplaneShare;
+		};
 		B1000000000000000000000D /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = A1000000000000000000000A /* Project object */;
@@ -29,6 +37,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				B1000000000000000000000C /* BackplaneIsland.appex in Embed Foundation Extensions */,
+				D1000000000000000000000C /* BackplaneShare.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -38,6 +47,7 @@
 /* Begin PBXFileReference section */
 		A10000000000000000000001 /* Backplane.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Backplane.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000001 /* BackplaneIsland.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BackplaneIsland.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D10000000000000000000001 /* BackplaneShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BackplaneShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C10000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = StreamerUI.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -45,10 +55,18 @@
 		A10000000000000000000002 /* Backplane */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Backplane; sourceTree = "<group>"; };
 		B10000000000000000000002 /* Island */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Island; sourceTree = "<group>"; };
 		B10000000000000000000003 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
+		D10000000000000000000002 /* Share */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Share; sourceTree = "<group>"; };
 		C10000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; path = StreamerUI; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		D10000000000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A10000000000000000000003 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -74,6 +92,7 @@
 				C10000000000000000000002,
 				B10000000000000000000003 /* Shared */,
 				A10000000000000000000005 /* Products */,
+				D10000000000000000000002 /* Share */,
 			);
 			sourceTree = "<group>";
 		};
@@ -82,6 +101,7 @@
 			children = (
 				A10000000000000000000001 /* Backplane.app */,
 				B10000000000000000000001 /* BackplaneIsland.appex */,
+				D10000000000000000000001 /* BackplaneShare.appex */,
 				C10000000000000000000001,
 			);
 			name = Products;
@@ -103,6 +123,7 @@
 			);
 			dependencies = (
 				B1000000000000000000000E /* PBXTargetDependency */,
+				D1000000000000000000000E /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000002 /* Backplane */,
@@ -132,6 +153,27 @@
 			name = BackplaneIsland;
 			productName = BackplaneIsland;
 			productReference = B10000000000000000000001 /* BackplaneIsland.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		D10000000000000000000004 /* BackplaneShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D10000000000000000000005 /* Build configuration list for PBXNativeTarget "BackplaneShare" */;
+			buildPhases = (
+				D10000000000000000000008 /* Sources */,
+				D10000000000000000000009 /* Frameworks */,
+				D1000000000000000000000A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				D10000000000000000000002 /* Share */,
+				B10000000000000000000003 /* Shared */,
+			);
+			name = BackplaneShare;
+			productName = BackplaneShare;
+			productReference = D10000000000000000000001 /* BackplaneShare.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 		C10000000000000000000006 /* StreamerUI */ = {
@@ -173,12 +215,20 @@
 			targets = (
 				A10000000000000000000006 /* Backplane */,
 				B10000000000000000000004 /* BackplaneIsland */,
+				D10000000000000000000004 /* BackplaneShare */,
 				C10000000000000000000006,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		D1000000000000000000000A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A10000000000000000000009 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -196,6 +246,13 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		D10000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A10000000000000000000008 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -214,6 +271,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		D1000000000000000000000E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D10000000000000000000004 /* BackplaneShare */;
+			targetProxy = D1000000000000000000000D /* PBXContainerItemProxy */;
+		};
 		B1000000000000000000000E /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = B10000000000000000000004 /* BackplaneIsland */;
@@ -230,6 +292,14 @@
 				BASE_BUNDLE_ID = dev.backplane.gpui;
 				APP_DISPLAY_NAME = Backplane;
 				URL_SCHEME = backplane-gpui;
+				BP_ENTITLEMENTS = Backplane.entitlements;
+				"BP_ENTITLEMENTS[sdk=iphonesimulator*]" = BackplaneCarPlay.entitlements;
+				BP_CARPLAY = NO;
+				"BP_CARPLAY[sdk=iphonesimulator*]" = YES;
+				BP_SHARE = NO;
+				"BP_SHARE[sdk=iphonesimulator*]" = YES;
+				BP_SHARE_LEFT_OUT_NO = BackplaneShare.appex;
+				BP_SHARE_LEFT_OUT_YES = "";
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.17.3;
 				CLANG_ENABLE_MODULES = YES;
@@ -256,6 +326,14 @@
 				BASE_BUNDLE_ID = dev.backplane.gpui;
 				APP_DISPLAY_NAME = Backplane;
 				URL_SCHEME = backplane-gpui;
+				BP_ENTITLEMENTS = Backplane.entitlements;
+				"BP_ENTITLEMENTS[sdk=iphonesimulator*]" = BackplaneCarPlay.entitlements;
+				BP_CARPLAY = NO;
+				"BP_CARPLAY[sdk=iphonesimulator*]" = YES;
+				BP_SHARE = NO;
+				"BP_SHARE[sdk=iphonesimulator*]" = YES;
+				BP_SHARE_LEFT_OUT_NO = BackplaneShare.appex;
+				BP_SHARE_LEFT_OUT_YES = "";
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.17.3;
 				CLANG_ENABLE_MODULES = YES;
@@ -278,7 +356,8 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CODE_SIGN_ENTITLEMENTS = Backplane.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(BP_ENTITLEMENTS)";
+				EXCLUDED_SOURCE_FILE_NAMES = "$(BP_SHARE_LEFT_OUT_$(BP_SHARE))";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -286,7 +365,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "$(APP_DISPLAY_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -307,7 +386,8 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CODE_SIGN_ENTITLEMENTS = Backplane.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(BP_ENTITLEMENTS)";
+				EXCLUDED_SOURCE_FILE_NAMES = "$(BP_SHARE_LEFT_OUT_$(BP_SHARE))";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -315,7 +395,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "$(APP_DISPLAY_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -334,6 +414,7 @@
 		B10000000000000000000006 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = BackplaneIsland.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
@@ -353,9 +434,35 @@
 			};
 			name = Debug;
 		};
+		D10000000000000000000006 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Share.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGNING_ALLOWED = "$(BP_SHARE)";
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ShareInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(APP_DISPLAY_NAME)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BASE_BUNDLE_ID).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		B10000000000000000000007 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = BackplaneIsland.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
@@ -367,6 +474,31 @@
 					"@executable_path/../../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BASE_BUNDLE_ID).island";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D10000000000000000000007 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Share.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGNING_ALLOWED = "$(BP_SHARE)";
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ShareInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(APP_DISPLAY_NAME)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BASE_BUNDLE_ID).share";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -423,6 +555,15 @@
 			buildConfigurations = (
 				B10000000000000000000006 /* Debug */,
 				B10000000000000000000007 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D10000000000000000000005 /* Build configuration list for PBXNativeTarget "BackplaneShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D10000000000000000000006 /* Debug */,
+				D10000000000000000000007 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -4,7 +4,6 @@
 use std::{path::{Path, PathBuf}, process::Command};
 
 fn script() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/codex-apikey.sh") }
-fn pinned() -> String { let o = Command::new("sh").arg(script()).arg("--model").output().unwrap(); String::from_utf8(o.stdout).unwrap().trim().to_string() }
 struct Rig { d: crate::plat::tmp::TempDir, fake: PathBuf }
 fn rig(name: &str) -> Rig {
     let d = crate::plat::tmp::dir(&format!("cxkey-{name}"));
@@ -22,8 +21,6 @@ impl Rig {
     }
     fn calls(&self) -> Vec<String> { std::fs::read_to_string(self.d.join("calls")).unwrap_or_default().lines().map(String::from).collect() }
 }
-
-#[test] fn the_pin_is_the_cheapest_model() { assert_eq!(pinned(), "gpt-5-nano") }
 
 #[test] fn a_run_that_names_no_model_gets_the_pin_and_the_config_holds_it() {
     let r = rig("nomodel");

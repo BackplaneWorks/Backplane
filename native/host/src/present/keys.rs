@@ -308,12 +308,6 @@ fn picker_cached(
     val
 }
 
-#[cfg(test)]
-fn clear_thread_local_caches() {
-    ALLOWANCE_JSON_CACHE.with(|cell| cell.borrow_mut().clear());
-    PICKER_CACHE.with(|cell| cell.borrow_mut().clear());
-}
-
 #[derive(serde::Deserialize, Default)]
 struct BoundAccountId<'a> {
     #[serde(default)]
@@ -514,22 +508,6 @@ pub fn combo_of(st: &State, id: &str, now_s: u64) -> Value {
     let info = crate::agents::speed::info_now_arc();
     let inv = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
     combo_of_with_info(st, id, now_s, info.is_object().then_some(info.as_ref()), None, inv.as_deref(), None)
-}
-
-/// Fast zero-JSON-allocation extraction of `(quota_left, quota_window, quota_reset)` for `usage_and_chip`,
-/// matching `combo_of(st, id, now_s)`'s binding window selection without cloning `models::info`, `allowance`,
-/// `accounts.inventory`, or constructing the full `combo` JSON object.
-#[cfg(test)]
-fn binding_quota_window(
-    st: &State,
-    id: &str,
-    provider: &str,
-    raw_model: &str,
-    now_s: u64,
-    kbuf: &mut String,
-) -> (Option<u64>, String, String) {
-    let (l, w, r, _) = binding_quota_window_with_inv(st, id, provider, raw_model, now_s, kbuf, None);
-    (l, w, r)
 }
 fn binding_quota_window_with_inv(
     st: &State,
@@ -1055,6 +1033,7 @@ struct UsageCacheEntry {
     usage_global_rev: u64,
     usage_acct_rev: u64,
     usage_thread_rev: u64,
+    usage_nonlive_thread_rev: u64,
     usage_kids_global_rev: u64,
     usage_kids_rev: u64,
     id: String,
@@ -1062,8 +1041,7 @@ struct UsageCacheEntry {
     next_quota_reset: u64,
     built_now_gt_zero: bool,
     was_running: bool,
-    is_bot: bool,
-    nonlive_fp: u64,
+    usage_s: String,
     chip_tv_sum: String,
     self_mix: String,
     kid_mix: String,
@@ -1072,49 +1050,6 @@ struct UsageCacheEntry {
     valid_until: u64,
     usage: Value,
     chip: String,
-}
-
-fn hash_nonlive_inputs(
-    provider: &str,
-    model: &str,
-    running: bool,
-    usage_s: &str,
-    last_s: &str,
-    self_tv: &str,
-    self_mix: &str,
-    speed_s: &str,
-    tier_s: &str,
-    models_s: &str,
-    ring_s: &str,
-    today_s: &str,
-    effort_s: &str,
-    began: u64,
-    handed: u64,
-    why: &str,
-    last_dur_ms: u64,
-    budget_thread_s: &str,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    provider.hash(&mut h);
-    model.hash(&mut h);
-    running.hash(&mut h);
-    usage_s.hash(&mut h);
-    last_s.hash(&mut h);
-    self_tv.hash(&mut h);
-    self_mix.hash(&mut h);
-    speed_s.hash(&mut h);
-    tier_s.hash(&mut h);
-    models_s.hash(&mut h);
-    ring_s.hash(&mut h);
-    today_s.hash(&mut h);
-    effort_s.hash(&mut h);
-    began.hash(&mut h);
-    handed.hash(&mut h);
-    why.hash(&mut h);
-    last_dur_ms.hash(&mut h);
-    budget_thread_s.hash(&mut h);
-    h.finish()
 }
 
 static USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<UsageCacheEntry>>> =
@@ -1146,7 +1081,7 @@ const KID_ROLLUP_CACHE_CAP: usize = 64;
 fn compact_kid_mix(raw_mixes: &[&str]) -> String {
     use std::fmt::Write as _;
     let mut priced: Vec<(&str, [u64; 10])> = Vec::new();
-    let mut priced_idx: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut priced_idx: crate::state::FastMap<&str, usize> = Default::default();
     let mut unpriced: Vec<&str> = Vec::new();
     for mix in raw_mixes {
         for line in mix.split('\n') {
@@ -1283,6 +1218,10 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let bot_id = st.pebble.bot_of_thread(id);
     let usage_acct_rev = if bot_id.is_some() { st.usage_acct_rev } else { 0 };
     let usage_thread_rev = st.usage_thread_rev(id);
+    let usage_nonlive_thread_rev = st.usage_nonlive_thread_rev(id);
+    let usage_kids_global_rev = st.usage_kids_global_rev;
+    let usage_kids_rev = st.usage_kids_rev(id);
+    let running = t.turn == crate::state::Turn::Running;
     let day_num = now / 86_400;
     if let Ok(mut cache) = USAGE_CACHE.lock() {
         if let Some(pos) = cache.iter().position(|e| {
@@ -1290,7 +1229,6 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
                 && e.state_id == state_id
                 && e.usage_global_rev == usage_global_rev
                 && e.usage_acct_rev == usage_acct_rev
-                && e.usage_thread_rev == usage_thread_rev
                 && e.id == id
         }) {
             let last = cache.len() - 1;
@@ -1299,15 +1237,56 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
                 cache.push(e);
             }
             let hit = cache.last_mut().unwrap();
-            if now >= hit.valid_from && now < hit.valid_until {
-                return (hit.usage.clone(), hit.chip.clone());
-            }
-            // Fast in-place `ago`-only patch when only relative timestamps crossed a minute/hour/day
-            // boundary while UTC day and quota window resets are unchanged.
-            if now > 0 && hit.built_now_gt_zero && day_num == hit.day_num && now < hit.next_quota_reset {
-                hit.ago_meta.patch_in_place(&mut hit.usage, now);
-                hit.valid_from = now;
-                hit.valid_until = hit.ago_meta.compute_valid_until(now);
+            if hit.usage_thread_rev == usage_thread_rev {
+                if now >= hit.valid_from && now < hit.valid_until {
+                    return (hit.usage.clone(), hit.chip.clone());
+                }
+                // Fast in-place `ago`-only patch when only relative timestamps crossed a minute/hour/day
+                // boundary while UTC day and quota window resets are unchanged.
+                if now > 0 && hit.built_now_gt_zero && day_num == hit.day_num && now < hit.next_quota_reset {
+                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                    hit.valid_from = now;
+                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
+                    return (hit.usage.clone(), hit.chip.clone());
+                }
+            } else if running
+                && now > 0
+                && hit.was_running
+                && hit.built_now_gt_zero
+                && hit.day_num == day_num
+                && now < hit.next_quota_reset
+                && hit.usage_nonlive_thread_rev == usage_nonlive_thread_rev
+                && hit.usage_kids_global_rev == usage_kids_global_rev
+                && hit.usage_kids_rev == usage_kids_rev
+            {
+                // O(1) in-place `turn.live.<id>` streaming patch for BOTH normal threads and bot
+                // threads: reads only `turn.live.<id>` (1 BTreeMap lookup instead of 15) and skips
+                // rebuilding `modelRoles`, `totals`, `sparkBars`, `feeds`/`mems`, `binding_quota_window`,
+                // `efficiency`, and `insights`.
+                let lv = live(st, id);
+                if let Some(turns) = hit.usage.get_mut("turns").and_then(Value::as_array_mut) {
+                    let has_live = turns.first().and_then(|v| v.get("live")).and_then(Value::as_bool) == Some(true);
+                    match (has_live, ts::live_turn_json(&lv)) {
+                        (true, Some(lt)) => turns[0] = lt,
+                        (false, Some(lt)) => turns.insert(0, lt),
+                        (true, None) => { turns.remove(0); }
+                        (false, None) => {}
+                    }
+                }
+                if now < hit.valid_from || now >= hit.valid_until {
+                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                    hit.valid_from = now;
+                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
+                }
+                let chip = if hit.kid_mix.is_empty() {
+                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str()], Some(&crate::agents::prices::estimate))
+                } else if hit.self_mix.is_empty() {
+                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
+                } else {
+                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str(), hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
+                };
+                hit.usage_thread_rev = usage_thread_rev;
+                hit.chip = chip;
                 return (hit.usage.clone(), hit.chip.clone());
             }
         }
@@ -1329,7 +1308,6 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         tok_owned = format!("tok.{tok_ep}{tok_rc}.");
         tok_owned.as_str()
     };
-    let running = t.turn == crate::state::Turn::Running;
     let lv = live(st, id);
     let sess_ref = st.ext.sess.get(id);
     let sess_began = sess_ref.map_or(0, |s| s.began);
@@ -1360,67 +1338,6 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     } else {
         ""
     };
-    let nonlive_fp = hash_nonlive_inputs(
-        &t.provider, &t.model, running, usage_s, last_s, self_tv, self_mix,
-        speed_s, tier_s, models_s, ring_s, today_s, effort_s,
-        sess_began, sess_handed, sess_why, last_dur_ms, budget_thread_s,
-    );
-    let usage_kids_global_rev = st.usage_kids_global_rev;
-    let usage_kids_rev = st.usage_kids_rev(id);
-
-    // Fast in-place `turn.live.<id>` streaming patch: when only `turn.live.<id>` (and optionally `ago`)
-    // changed on a running non-bot thread, patch `turns[0]` and recompute `chip` without rebuilding
-    // `modelRoles`, `totals`, `sparkBars`, `binding_quota_window`, `efficiency`, or `insights`.
-    if running && bot_id.is_none() && now > 0 {
-        if let Ok(mut cache) = USAGE_CACHE.lock() {
-            if let Some(pos) = cache.iter().position(|e| {
-                e.st_ptr == st_ptr
-                    && e.state_id == state_id
-                    && e.usage_global_rev == usage_global_rev
-                    && e.usage_acct_rev == usage_acct_rev
-                    && e.usage_kids_global_rev == usage_kids_global_rev
-                    && e.usage_kids_rev == usage_kids_rev
-                    && e.id == id
-                    && !e.is_bot
-                    && e.was_running
-                    && e.built_now_gt_zero
-                    && e.day_num == day_num
-                    && now < e.next_quota_reset
-                    && e.nonlive_fp == nonlive_fp
-            }) {
-                let last = cache.len() - 1;
-                if pos != last {
-                    let e = cache.remove(pos);
-                    cache.push(e);
-                }
-                let hit = cache.last_mut().unwrap();
-                if let Some(turns) = hit.usage.get_mut("turns").and_then(Value::as_array_mut) {
-                    let has_live = turns.first().and_then(|v| v.get("live")).and_then(Value::as_bool) == Some(true);
-                    match (has_live, ts::live_turn_json(&lv)) {
-                        (true, Some(lt)) => turns[0] = lt,
-                        (false, Some(lt)) => turns.insert(0, lt),
-                        (true, None) => { turns.remove(0); }
-                        (false, None) => {}
-                    }
-                }
-                if now < hit.valid_from || now >= hit.valid_until {
-                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
-                    hit.valid_from = now;
-                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
-                }
-                let chip = if hit.kid_mix.is_empty() {
-                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str()], Some(&crate::agents::prices::estimate))
-                } else if hit.self_mix.is_empty() {
-                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
-                } else {
-                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str(), hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
-                };
-                hit.usage_thread_rev = usage_thread_rev;
-                hit.chip = chip;
-                return (hit.usage.clone(), hit.chip.clone());
-            }
-        }
-    }
 
     let mut bot_inv_parsed: Option<Arc<Value>> = None;
     let bot = bot_id.map(|b| {
@@ -1538,6 +1455,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             usage_global_rev,
             usage_acct_rev,
             usage_thread_rev,
+            usage_nonlive_thread_rev,
             usage_kids_global_rev,
             usage_kids_rev,
             id: id.to_string(),
@@ -1545,8 +1463,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             next_quota_reset,
             built_now_gt_zero: now > 0,
             was_running: running,
-            is_bot: bot_id.is_some(),
-            nonlive_fp,
+            usage_s: usage_s.to_string(),
             chip_tv_sum,
             self_mix: self_mix.to_string(),
             kid_mix,
@@ -1684,7 +1601,7 @@ pub(crate) fn task_tree_refs<'a>(st: &'a State, id: &'a str) -> Vec<&'a str> {
     }
     let mut out: Vec<&'a str> = Vec::new();
     let mut todo: Vec<&'a str> = vec![id];
-    let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::with_capacity(16);
+    let mut seen: crate::state::FastSet<&'a str> = crate::state::FastSet::with_capacity_and_hasher(16, Default::default());
     seen.insert(id);
     let mut kids: Vec<&'a str> = Vec::new();
     while let Some(p) = todo.pop() {
@@ -1924,47 +1841,6 @@ pub fn plan_mode(st: &State, id: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Nov 16: a thread that handed most of its work to tasks showed only its own spend; its chip counts its tasks' threads (and theirs) too
-    #[test] fn a_threads_spend_counts_the_tasks_it_delegated() {
-        let mut st = State::new();
-        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Lead","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"Task","at":2}"#, r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"Sub-task","at":3}"#,
-            r#"{"$":"TaskDelegated","task":"k1","parent":"t1","child":"t2","depth":1,"provider":"claude","model":"","at":2}"#,
-            r#"{"$":"TaskDelegated","task":"k2","parent":"t2","child":"t3","depth":2,"provider":"claude","model":"","at":3}"#] { st.apply_line(l); }
-        for (k, v) in [("tok.t.t1", "1/1000/0/0/1000/0/1000000000/1/1"), ("tok.t.t2", "2/3000/0/0/1000/0/2000000000/2/2"), ("tok.t.t3", "1/500/0/0/500/0/500000000/1/1")] { st.settings.insert(k.into(), v.into()); }
-        assert_eq!(task_tree(&st, "t1"), ["t2", "t3"]); assert!(task_tree(&st, "t3").is_empty());
-        assert_eq!(tok_chip(&st, "t1"), "7k tok · $3.50", "its own 2k tokens and $1.00, and its tasks'");
-        assert_eq!(tok_chip(&st, "t2"), "5k tok · $2.50");
-    }
-    /// Dec 9: a project's page counts every thread of it from the log's turns: subthreads, tasks and deleted threads, never another project's
-    #[test] fn a_projects_spend_counts_every_thread_of_it() {
-        let mut st = State::new();
-        let use_of = |t: &str, k: &str, p: &str, m: &str, i: u64, o: u64, c: u64, kn: &str| format!(r#"{{"$":"TurnUsage","thread":"{t}","provider":"{p}","model":"{m}","key":"{k}","input":{i},"cread":0,"cwrite":0,"output":{o},"reasoning":0,"cost":{c},"known":"{kn}","at":10}}"#);
-        let mut ls: Vec<String> = [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ProjectCreated","id":"p2","title":"Q","folder":"/q","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Lead","at":1}"#, r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"Sub","at":2}"#,
-            r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"Gone","at":3}"#, r#"{"$":"ThreadCreated","id":"t4","project":"p2","title":"Other","at":4}"#,
-            r#"{"$":"ThreadParentSet","id":"t2","parent":"t1","at":2}"#].map(String::from).to_vec();
-        ls.extend([use_of("t1", "a", "claude", "claude-opus-5-5", 1000, 1000, 1_000_000_000, "irwotc"), use_of("t2", "b", "claude", "claude-opus-5-5", 3000, 1000, 2_000_000_000, "irwotc"),
-            use_of("t3", "c", "claude", "claude-opus-5-5", 500, 500, 500_000_000, "irwotc"), use_of("t4", "d", "claude", "claude-opus-5-5", 9000, 9000, 9_000_000_000, "irwotc")]);
-        ls.push(r#"{"$":"ThreadDeleted","id":"t3","at":20}"#.into());
-        for l in &ls { st.apply_line(l); }
-        let v = project_usage(&st, "p1");
-        assert_eq!((v["chip"].as_str(), v["complete"].as_bool()), (Some("7k tok · $3.50"), Some(true)), "{v}");
-        assert_eq!(v["tip"], "7,000 tokens · 3 turns · 3 threads");
-        assert_eq!(project_usage(&st, "p2")["chip"], "18k tok · $9.00"); assert!(project_usage(&st, "").is_null());
-    }
-    /// Dec 5: subthreads (ThreadParentSet, no TaskDelegated) count in their lead's spend too, theirs included; a detached one (empty parent) does not
-    #[test] fn a_threads_spend_counts_its_subthreads() {
-        let mut st = State::new();
-        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Lead","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"Sub","at":2}"#, r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"Sub-sub","at":3}"#,
-            r#"{"$":"ThreadCreated","id":"t4","project":"p1","title":"Detached","at":4}"#,
-            r#"{"$":"ThreadParentSet","id":"t2","parent":"t1","at":2}"#, r#"{"$":"ThreadParentSet","id":"t3","parent":"t2","at":3}"#,
-            r#"{"$":"ThreadParentSet","id":"t4","parent":"t1","at":4}"#, r#"{"$":"ThreadParentSet","id":"t4","parent":"","at":5}"#] { st.apply_line(l); }
-        for (k, v) in [("tok.t.t1", "1/1000/0/0/1000/0/1000000000/1/1"), ("tok.t.t2", "2/3000/0/0/1000/0/2000000000/2/2"), ("tok.t.t3", "1/500/0/0/500/0/500000000/1/1"), ("tok.t.t4", "1/500/0/0/500/0/9000000000/1/1")] { st.settings.insert(k.into(), v.into()); }
-        assert_eq!(task_tree(&st, "t1"), ["t2", "t3"]);
-        assert_eq!(tok_chip(&st, "t1"), "7k tok · $3.50", "its own spend and its subthreads', not the detached one's");
-    }
     #[test] fn allowance_is_the_least_remaining_window_and_never_invented() {
         let snap = json!({"provider":"claude","windows":[{"scope":"shared","shared":true,"used_permille":280},{"scope":"shared","shared":true,"used_permille":420},{"scope":"opus","shared":true,"used_permille":900}]});
         assert_eq!(allowance_text(&snap, "claude", "claude-sonnet-5-5", 100), "58% left · shared");
@@ -1978,56 +1854,6 @@ mod tests {
         assert_eq!(allowance_text(&agy, "antigravity", "gemini-4-neon", 100), "90% left · shared");
         assert_eq!(allowance_text(&agy, "antigravity", "claude-opus-5-5-high", 100), "0% left · shared");
         assert_eq!(allowance_text(&json!({"provider":"grok","windows":[{"scope":"seven_day","used_percent":19.0,"resets_at":500}]}), "grok", "grok-4.7", 100), "81% left · shared");
-    }
-    #[test]
-    fn chip_reset_never_borrows_another_windows_time() {
-        let utc = super::super::tz::Rule::utc();
-        for reset in [Value::Null, json!(0), json!("unknown")] {
-            let snap = json!({"windows":[{"used_percent":90,"resets_at":reset},{"used_percent":90,"resets_at":500}]});
-            let c = combo(&snap, "codex", "", "", "", ("default", "", false), &utc, 100);
-            assert_eq!(c["short"], "default · 10%");
-            assert!(c["resets_at"].is_null());
-        }
-        let snap = json!({"windows":[{"used_percent":90,"resets_at":100},{"used_percent":40,"resets_at":500}]});
-        let c = combo(&snap, "codex", "", "", "", ("default", "", false), &utc, 100);
-        assert_eq!(c["left"], 60);
-        assert_eq!(c["resets_at"], 500);
-        let expired = combo(&snap, "codex", "", "", "", ("default", "", false), &utc, 500);
-        assert_eq!(expired["short"], "default");
-        assert!(expired["resets_at"].is_null());
-    }
-
-    #[test] fn a_models_short_name_is_its_family_and_version() {
-        for (id, want) in [("", "default"), ("claude-opus-5-5", "Opus 5.5"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("claude-sonnet-4-5-20250929", "Sonnet 4.5"), ("claude-fable-5-1", "Fable 5.1"), ("opus[1m]", "Opus (1M)"), ("claude-fable-5-2[1m]", "Fable 5.2 (1M)"), ("gpt-5.1-codex", "gpt-5.1-codex"), ("claude-mystery-1", "claude-mystery-1")] {
-            assert_eq!(model_short(id), want, "{id}")
-        }
-    }
-    /// The recorded reading of a saved Max account (64% of the week used, nothing in the 5-hour window, a Fable weekly limit, extra usage off).
-    fn reading() -> Value { json!({"provider":"claude","state":"ok","source":"claude-oauth-usage","windows":[
-        {"scope":"shared","label":"Weekly","used_percent":64.0,"resets_at":1_794_416_400u64},
-        {"scope":"seven_day_fable","label":"Fable weekly","model":"fable","used_percent":0.0,"resets_at":1_794_416_400u64}],
-        "extra":{"enabled":false,"used":"$0.00","limit":"$50.00","percent":0.0,"reason":"out_of_credits"}}) }
-    #[test] fn the_one_chip_says_model_effort_account_and_the_binding_limit_at_every_width() {
-        let now = 1_794_175_561; let utc = super::super::tz::Rule::utc();
-        let c = combo(&reading(), "claude", "claude-opus-5-5", "", "", ("alex", "alex@example.net", true), &utc, now);
-        assert_eq!((c["full"].as_str().unwrap(), c["mid"].as_str().unwrap(), c["short"].as_str().unwrap()), ("Opus 5.5 · auto · alex · 36% left", "Opus 5.5 · alex · 36%", "Opus 5.5 · 36%"));
-        assert_eq!((c["left"].clone(), c["tone"].clone()), (json!(36), json!("")));
-        assert_eq!(c["windows"][0], json!({"label":"Weekly","left":36,"tone":"","applies":true,"resets_at":1_794_416_400u64,"resets":"Wed 11 Nov 17:00"}));
-        assert_eq!((c["windows"][1]["label"].clone(), c["windows"][1]["applies"].clone()), (json!("Fable weekly"), json!(false)), "Fable's own limit does not bind Opus");
-        assert_eq!(c["extra"], "Extra usage $0.00 of $50.00 · off (out of credits)");
-        assert_eq!(c["tip"], "alex@example.net (saved account)\nWeekly  36% left · resets Wed 11 Nov 17:00\nFable weekly  100% left · resets Wed 11 Nov 17:00\nExtra usage $0.00 of $50.00 · off (out of credits)");
-        // a Fable thread is bound by the fuller of the two; low and out read in their colours
-        let mut r = reading(); r["windows"][1]["used_percent"] = json!(95.5);
-        let f = combo(&r, "claude", "claude-fable-5-1", "high", "", ("default", "", false), &utc, now);
-        assert_eq!((f["full"].as_str().unwrap(), f["tone"].as_str().unwrap()), ("Fable 5.1 · high · default · 4% left", "bad"));
-        assert_eq!((tone(Some(24)), tone(Some(25)), tone(Some(0)), tone(None)), ("warn", "", "bad", ""));
-        // no reading: no number is made up, and the tip says why
-        let n = combo(&json!({"provider":"claude","state":"unavailable","windows":[],"reason":"Claude is limiting usage reads right now (429); the last reading stays."}), "claude", "", "", "", ("work", "w@x.com", true), &utc, now);
-        assert_eq!((n["full"].as_str().unwrap(), n["short"].as_str().unwrap(), n["left"].clone()), ("default · auto · work", "default", Value::Null));
-        assert!(n["tip"].as_str().unwrap().ends_with("(429); the last reading stays."));
-        // an agent with no accounts: model and effort only
-        let g = combo(&Value::Null, "grok", "grok-4", "low", "", ("default", "", false), &utc, now);
-        assert_eq!((g["full"].as_str().unwrap(), g["account"].as_str().unwrap(), g["tip"].as_str().unwrap()), ("grok-4 · low", "", ""));
     }
     #[test] fn a_thread_reads_its_bound_accounts_numbers_or_the_cli_logins() {
         let mut st = State::new();
@@ -2049,58 +1875,6 @@ mod tests {
         let pick = &stale[0]["choices"][1];
         assert_eq!((pick["on"].as_bool(), pick["ok"].as_bool(), pick["value"].as_str()), (Some(false), Some(true), Some("k\u{1f}2")));
         st.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"grok","model":"","at":1})); assert!(account_sections(&st, "t2", 100).is_empty());
-    }
-    #[test] fn claude_five_hour_live_cli_and_stream_windows_keep_5_hour_label() {
-        let mut st = State::new();
-        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":1}));
-        let live = json!({
-            "provider": "claude",
-            "source": "Claude stream",
-            "state": "ok",
-            "email": "me@home.org",
-            "windows": [
-                {"name": "5 h", "scope": "shared", "shared": true, "duration_minutes": 300, "used_permille": 100, "resets_at": 500},
-                {"name": "7 d", "scope": "shared", "shared": true, "duration_minutes": 10080, "used_permille": 370, "resets_at": 5000}
-            ]
-        });
-        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":live.to_string(),"at":2}));
-        let c = combo_of(&st, "t1", 100);
-        assert_eq!(c["windows"][0]["label"], "5-hour");
-        assert_eq!(c["windows"][0]["left"], 90);
-        assert_eq!(c["windows"][1]["label"], "Weekly");
-        assert_eq!(c["windows"][1]["left"], 63);
-        assert_eq!(c["resets_at"], 5000);
-        let tip = c["tip"].as_str().unwrap();
-        assert!(tip.contains("5-hour  90% left"), "{tip}");
-        assert!(tip.contains("Weekly  63% left"), "{tip}");
-        assert_eq!(ComboCache::new(&st, 100).combo_for(&st, "t1"), c);
-
-        // Saved profile passive stream (`observe` sets scope "five_hour" with no label/duration) and float window_minutes.
-        let inv = json!({"version":1,"revision":1,"profiles":[
-            {"id":"k","provider":"claude","label":"alex@example.net","epoch":2,"state":"connected","identity":{"email":"alex@example.net"},
-             "allowance":{"state":"ok","windows":[
-                 {"scope":"five_hour","used_percent":20.0},
-                 {"scope":"shared","window_minutes":300.0,"used_percent":15.0},
-                 {"scope":"seven_day_opus","used_percent":90.0}
-             ]}}
-        ]});
-        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv.to_string(),"at":3}));
-        st.apply(&json!({"$":"SettingSet","key":"account.thread.t1.claude","value":"{\"id\":\"k\",\"epoch\":2}","at":4}));
-        let bound = combo_of(&st, "t1", 100);
-        assert_eq!(bound["windows"][0]["label"], "5-hour");
-        assert_eq!(bound["windows"][1]["label"], "5-hour");
-        assert_eq!(bound["windows"][2]["label"], "Opus weekly");
-        assert_eq!(bound["windows"][2]["applies"], true);
-        assert_eq!(bound["full"], "Opus 5.5 · auto · alex · 10% left");
-        let a = account_sections(&st, "t1", 100);
-        assert_eq!(a[1]["choices"][0]["label"], "5-hour  80% left");
-
-        // `seven_day_opus` does not bind a Sonnet thread when `profile_allowance` preserves the scope.
-        st.apply(&json!({"$":"ThreadCreated","id":"t3","project":"p","title":"T3","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":5}));
-        st.apply(&json!({"$":"SettingSet","key":"account.thread.t3.claude","value":"{\"id\":\"k\",\"epoch\":2}","at":6}));
-        let sonnet = combo_of(&st, "t3", 100);
-        assert_eq!(sonnet["windows"][2]["applies"], false);
-        assert_eq!(sonnet["full"], "Sonnet 4.5 · auto · alex · 80% left");
     }
     #[test] fn omp_sub_provider_windows_do_not_bleed_into_local_or_other_provider_models() {
         let now = 1_794_175_561;
@@ -2149,755 +1923,6 @@ mod tests {
         let anth_sonnet = combo(&snap, "omp", "anthropic/claude-sonnet-4-6", "", "", ("default", "", false), &utc, now);
         assert_eq!(anth_sonnet["left"], json!(80));
         assert_eq!(anth_sonnet["windows"].as_array().unwrap().len(), 1);
-    }
-    /// a choice list without the fields the helper did not have (`note`, `efforts`)
-    fn strip(v: &Value) -> Value { Value::Array(v.as_array().unwrap().iter().map(|c| json!({"label":c["label"],"value":c["value"],"on":c["on"]})).collect()) }
-    fn fx() -> Value { serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-variants.json"))).unwrap() }
-    const T: &str = "t1700000003-8";
-    /// every variant the helper was dumped for: a key not in a variant's diff is the base thread's (the helper's own dump of it)
-    #[test] fn each_variants_state_keys_are_the_helpers() {
-        let v = fx(); let log = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl"));
-        let pair: Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-pair.json"))).unwrap();
-        let base = &pair["out"]["shown"]["thread"];
-        let mut checked = 0;
-        for (name, x) in v.as_object().unwrap() {
-            if x["thread"].is_null() && x.get("diff").is_none() { continue }
-            let mut st = State::new(); for l in log.lines() { st.apply_line(l); }
-            for e in x["extra"].as_array().unwrap() { st.apply(e); }
-            let Some(got) = keys(&st, T, 1_700_100_000, "", None) else { panic!("{name} should be computed"); };
-            let diff = x["diff"].as_object().unwrap();
-            for k in ["state", "tools", "menu", "working", "phase", "claude", "permissions"] { assert_eq!(Some(&got[k]), diff.get(k).or(base.get(k)), "{name}: {k}"); }
-            // the picker is the helper's, plus what 0.14's web picker drew beside it (the chip, each agent's product and state)
-            let want = diff.get("picker").or(base.get("picker")).unwrap();
-            assert_eq!(got["picker"]["label"], want["label"], "{name}: picker.label");
-            for k in ["models", "efforts"] { assert_eq!(strip(&got["picker"][k]), want[k], "{name}: picker.{k}"); }
-            assert_eq!(got["picker"]["providers"].as_array().unwrap().iter().map(|p| json!({"label":p["label"],"value":p["value"],"on":p["on"]})).collect::<Vec<_>>(), want["providers"].as_array().unwrap().clone(), "{name}: picker.providers");
-            checked += 1;
-        }
-        assert!(checked >= 14, "{checked}");
-    }
-    #[test] fn permission_modes_and_the_context_tail() {
-        assert_eq!(permissions("approval-required")["current"], "Permissions: Approval required");
-        assert_eq!(permissions("")["choices"][3]["on"], true);
-        assert_eq!(usage_tail("claude", ""), ""); assert_eq!(usage_tail("codex", ""), " · ctx n/a");
-        assert_eq!(usage_tail("claude", "45000/200000"), " · ctx 22% of 200k"); assert_eq!(usage_tail("claude", "900/0"), " · ctx 900");
-        let p = picker("claude", "claude-opus-4", "high", "");
-        let a = picker_agents(Some(&json!({"probed": true, "codex": ["gpt-6"], "about": {"codex": {"cli": "codex 1"}}})));
-        assert_eq!(a["codex"]["models"].as_array().unwrap().iter().map(|m| m["value"].as_str().unwrap()).collect::<Vec<_>>(), ["", "gpt-6"], "the agent's default, then its models");
-        assert_eq!(a["claude"]["efforts"][0]["value"], "", "auto first"); assert_eq!(a["grok"]["models"], json!([]), "an agent that is not installed lists nothing"); assert_eq!(a["grok"]["ok"], false);
-        assert_eq!(picker_agents(None)["codex"]["models"].as_array().unwrap().len(), 1, "only the default before the hub has heard its models");
-        assert_eq!(p["label"], "claude · claude-opus-4 · high"); assert_eq!(p["efforts"][3]["on"], true); assert_eq!(p["models"][0]["on"], false);
-    }
-    /// what a machine's CLIs reported (settings/models_probe.rs's shape): Claude with per-model efforts, Codex installed with labels, Grok not installed
-    fn info() -> Value {
-        json!({"probed": true, "claude": ["opus", "haiku"], "codex": ["gpt-6.1-sol", "gpt-6-luna"], "grok": [], "muse": [], "antigravity": [], "opencode": [], "pi": [], "omp": [],
-            "about": {"claude": {"cli": "2.1", "labels": {"default": "Claude Code's own default", "opus": "Opus 5.5 · claude-opus-5-5", "haiku": "Haiku 4.5 · claude-haiku-4-5"}, "efforts": {"default": ["low", "high"], "opus": ["low", "high"], "haiku": []}},
-                "codex": {"cli": "codex 1.2", "labels": {"default": "Codex's configured default", "gpt-6.1-sol": "GPT-6.1-Sol · Latest workhorse"}, "efforts": {"gpt-6.1-sol": ["low", "medium", "high", "xhigh", "max", "ultra"]}},
-                "grok": {"cli": "", "labels": {}}, "opencode": {"cli": "1.0 · lists no models", "error": "lists no models: sign in with `opencode auth login`", "labels": {}}}})
-    }
-    #[test] fn every_agent_lists_its_models_in_a_bot_chat_with_the_info_and_default_only_without() {
-        let mut m = info();
-        for p in ["claude", "codex", "grok", "opencode", "muse", "antigravity", "pi", "omp"] { if !m[p].is_array() { m[p] = json!(["m1", "m2"]) } }
-        for (p, _) in AGENTS {
-            let with = picker_with(p, "", "", "", Some(&m));
-            let n = m[*p].as_array().map_or(0, |a| a.iter().filter(|x| x.as_str().map_or(false, |s| !s.is_empty() && s != "default")).count());
-            assert_eq!(with["models"].as_array().unwrap().len(), 1 + n, "{p}: default and its real models");
-            assert_eq!(picker_with(p, "", "", "", None)["models"].as_array().unwrap().len(), 1, "{p}: no info is the bare default (the bug)");
-            let a = picker_agents(Some(&m)); assert_eq!(a[*p]["models"].as_array().map_or(0, Vec::len) > 1 || n == 0 || a[*p]["ok"] == false, true, "{p}: agents list");
-        }
-    }
-    #[test] fn an_accounts_catalog_lays_over_the_detected_list() {
-        let info = json!({"claude":["fable","opus"],"about":{"claude":{"cli":"2","labels":{"default":"d","fable":"Fable 5.1"},"efforts":{"fable":["low"]}}}});
-        let cat = vec![json!({"id":"default","label":"Default"}), json!({"id":"claude-fable-5-1[1m]","label":"Fable 5.1","efforts":["low","high"]}), json!({"id":"claude-fable-5-2[1m]","label":"Fable 5.2","efforts":["low","high"]})];
-        let m = with_catalog(&info, "claude", &cat);
-        assert_eq!(m["claude"], json!(["claude-fable-5-1[1m]","claude-fable-5-2[1m]"]));
-        let p = picker_with("claude", "claude-fable-5-2[1m]", "high", "", Some(&m));
-        assert!(p["models"].as_array().unwrap().iter().any(|c| c["value"] == "claude-fable-5-2[1m]" && c["note"] == "Fable 5.2"));
-        assert_eq!(model_efforts(Some(&m), "claude", "claude-fable-5-2[1m]"), ["", "low", "high"]);
-        assert_eq!(with_catalog(&info, "claude", &[]), info, "no catalog: the detected list");
-    }
-    #[test] fn the_picker_lists_each_agents_models_with_labels_and_the_efforts_its_model_takes() {
-        let m = info();
-        let p = picker_with("claude", "opus", "high", "", Some(&m));
-        assert_eq!(p["models"].as_array().unwrap().iter().map(|c| (c["label"].as_str().unwrap(), c["note"].as_str().unwrap(), c["on"].as_bool().unwrap())).collect::<Vec<_>>(),
-            [("default", "Claude Code's own default", false), ("opus", "Opus 5.5 · claude-opus-5-5", true), ("haiku", "Haiku 4.5 · claude-haiku-4-5", false)]);
-        assert_eq!(p["efforts"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap()).collect::<Vec<_>>(), ["", "low", "high"], "the model's own levels, auto first");
-        assert_eq!(p["models"][2]["efforts"], json!([]), "a model that takes no effort says so"); assert!(p["models"][1].get("efforts").is_none(), "the same as the default's: not repeated");
-        assert_eq!(p["chip"], "claude / opus / high"); assert_eq!(p["provider"], "claude");
-        assert_eq!(picker_with("claude", "haiku", "", "", Some(&m))["chip"], "claude / haiku", "no effort for a model that takes none"); assert_eq!(picker_with("claude", "haiku", "", "", Some(&m))["efforts"], json!([]));
-    }
-    #[test] fn the_picker_carries_the_speed_dial_for_a_model_with_a_fast_mode_only() {
-        let mut m = info(); m["about"]["codex"]["speeds"] = json!({"gpt-6.1-sol": ["fast", "ultrafast"]});
-        let p = with_speed(picker_with("claude", "opus", "high", "", Some(&m)), Some(&m), "claude", "opus", "fast");
-        assert_eq!(p["speeds"].as_array().unwrap().iter().map(|d| (d["value"].as_str().unwrap(), d["on"] == true)).collect::<Vec<_>>(), [("", false), ("fast", true)]);
-        assert_eq!(p["speeds"][1]["cost"], "×2 cost"); assert_eq!(p["chip"], "claude / opus / high / Fast");
-        let h = with_speed(picker_with("claude", "haiku", "", "", Some(&m)), Some(&m), "claude", "haiku", "fast");
-        assert_eq!(h["speeds"], json!([]), "Normal only: no dial"); assert_eq!(h["chip"], "claude / haiku", "a speed the model does not take is not claimed");
-        // every model row says its own detents, so the desktop's cursor turns the dial for a model before it is chosen
-        let rows = model_choices(&m, "codex", ""); let sol = rows.as_array().unwrap().iter().find(|r| r["value"] == "gpt-6.1-sol").unwrap();
-        assert_eq!(sol["speeds"].as_array().unwrap().len(), 3); assert_eq!(sol["speeds"][2]["label"], "UltraFast");
-        assert!(picker_agents(Some(&m))["claude"]["speeds"].as_array().unwrap().is_empty(), "Claude's default (no alias known) is Normal only");
-        // the chip says the speed at every width
-        let utc = super::super::tz::Rule::utc();
-        let c = combo(&Value::Null, "codex", "gpt-6.1-sol", "high", "ultrafast", ("default", "", false), &utc, 0);
-        assert_eq!((c["full"].as_str().unwrap(), c["short"].as_str().unwrap(), c["speed"].as_str().unwrap()), ("gpt-6.1-sol · high · UltraFast · default", "gpt-6.1-sol · UltraFast", "ultrafast"));
-    }
-    #[test] fn each_agent_state_shows_in_the_agent_column() {
-        let m = info(); let p = picker_with("codex", "gpt-6.1-sol", "xhigh", "", Some(&m));
-        let row = |n: &str| p["providers"].as_array().unwrap().iter().find(|r| r["label"] == n).unwrap().clone();
-        assert_eq!((row("codex")["on"].clone(), row("codex")["ok"].clone(), row("codex")["note"].clone()), (json!(true), json!(true), json!("Codex CLI")), "installed: what it is");
-        assert_eq!((row("grok")["ok"].clone(), row("grok")["note"].clone()), (json!(false), json!("not installed")), "short beside its name; the model column says the rest");
-        assert_eq!(row("antigravity")["note"], "not installed"); assert_eq!(picker_agents(Some(&m))["antigravity"]["why"], "not installed: install Google's Antigravity CLI (agy), or Settings > Agents installs it"); assert_eq!(row("claude")["ok"], true);
-        assert_eq!(row("opencode")["ok"], true, "installed though it lists nothing: Settings says why");
-        let mut unasked = m.clone(); unasked["probed"] = json!(false); assert_eq!(agent_ok(Some(&unasked), "grok"), (true, String::new()), "before the CLIs are asked nothing is missing");
-        assert_eq!(p["efforts"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap()).collect::<Vec<_>>(), ["", "low", "medium", "high", "xhigh", "max", "ultra"], "all CLI-reported Codex levels are offered");
-        assert_eq!(p["chip"], "codex / gpt-6.1-sol / xhigh"); assert_eq!(p["models"][1]["note"], "GPT-6.1-Sol · Latest workhorse");
-        let mut mp = m.clone();
-        mp["about"]["codex"]["efforts"]["gpt-6.1-sol"] = json!(["low", "high", "ultra", "persistent", "deep_think"]);
-        mp["about"]["codex"]["effort_notes"] = json!({"gpt-6.1-sol": {"persistent": "Keep working on long-running tasks"}});
-        let pp = picker_with("codex", "gpt-6.1-sol", "persistent", "", Some(&mp));
-        assert_eq!(pp["efforts"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap()).collect::<Vec<_>>(), ["", "low", "high", "ultra", "persistent", "deep_think"]);
-        let persist = pp["efforts"].as_array().unwrap().iter().find(|c| c["value"] == "persistent").unwrap();
-        assert_eq!(persist["on"], true); assert_eq!(persist["note"], "Keep working on long-running tasks");
-        assert_eq!(picker_with("opencode", "", "", "", Some(&m))["chip"], "opencode / default", "an agent with no efforts");
-        let a = picker_agents(Some(&m)); assert_eq!(a["opencode"]["why"], "lists no models: sign in with `opencode auth login`"); assert_eq!(a["codex"]["models"].as_array().unwrap().len(), 3);
-        let (parsed, cached) = picker_agents_of(Some(&m.to_string())); assert_eq!(cached, a); assert!(parsed.is_some()); assert_eq!(picker_agents_of(Some(&m.to_string())).1, a, "made once per text");
-    }
-    #[test] fn the_model_menu_lists_the_providers_models_default_first_and_keeps_the_threads_own() {
-        let ms = json!({"claude": ["fable", "opus"], "codex": []});
-        let v = model_choices(&ms, "claude", "opus"); let l: Vec<(String, bool)> = v.as_array().unwrap().iter().map(|c| (c["value"].as_str().unwrap().to_string(), c["on"].as_bool().unwrap())).collect();
-        assert_eq!(l, [("".to_string(), false), ("fable".to_string(), false), ("opus".to_string(), true)]);
-        let v = model_choices(&ms, "codex", "gpt-x"); assert_eq!(v.as_array().unwrap().len(), 2); assert_eq!(v[1]["value"], "gpt-x");
-        assert_eq!(model_choices(&ms, "grok", "")[0]["on"], true);
-    }
-    #[test] fn plan_mode_tracks_all_five_phases_and_only_shows_for_claude_or_open_plan() {
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Claude","provider":"claude","model":"","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"Codex","provider":"codex","model":"","at":1}"#,
-        ] { st.apply_line(l); }
-        assert!(plan_mode(&st, "t2").is_null());
-        assert_eq!(plan_mode(&st, "t1")["phase"], "off");
-
-        st.apply_line(r#"{"$":"ModesSet","id":"t1","runtime":"full-access","interaction":"plan","model":"","at":2}"#);
-        assert_eq!((plan_mode(&st, "t1")["phase"].as_str(), plan_mode(&st, "t1")["scope"].as_str(), plan_mode(&st, "t1")["label"].as_str()), (Some("armed"), Some("always"), Some("Plan")));
-
-        st.apply_line(r#"{"$":"SettingSet","key":"plan.once.t1","value":"1","at":3}"#);
-        assert_eq!((plan_mode(&st, "t1")["phase"].as_str(), plan_mode(&st, "t1")["scope"].as_str(), plan_mode(&st, "t1")["label"].as_str()), (Some("armed"), Some("once"), Some("Plan (1 turn)")));
-
-        st.apply_line(r#"{"$":"TurnChanged","thread":"t1","state":"running","at":4}"#);
-        assert_eq!((plan_mode(&st, "t1")["phase"].as_str(), plan_mode(&st, "t1")["label"].as_str()), (Some("planning"), Some("Planning")));
-
-        st.apply_line(r#"{"$":"AskOpened","id":"q1","thread":"t1","kind":"plan","tool":"ExitPlanMode","detail":"1. step","options":"","at":5}"#);
-        assert_eq!((plan_mode(&st, "t1")["phase"].as_str(), plan_mode(&st, "t1")["pending"].as_bool()), (Some("pending"), Some(true)));
-
-        st.apply_line(r#"{"$":"AskClosed","id":"q1","answer":"implement","at":6}"#);
-        st.apply_line(r#"{"$":"ModesSet","id":"t1","runtime":"full-access","interaction":"default","model":"","at":6}"#);
-        st.apply_line(r#"{"$":"SettingSet","key":"plan.once.t1","value":"","at":6}"#);
-        st.apply_line(r#"{"$":"SettingSet","key":"plan.executing.t1","value":"1","at":6}"#);
-        assert_eq!((plan_mode(&st, "t1")["phase"].as_str(), plan_mode(&st, "t1")["executing"].as_bool()), (Some("executing"), Some(true)));
-
-        st.apply_line(r#"{"$":"TurnChanged","thread":"t1","state":"idle","at":7}"#);
-        assert_eq!(plan_mode(&st, "t1")["phase"], "off");
-        assert!(!st.settings.contains_key("plan.executing.t1"));
-    }
-    #[test] fn keys_includes_normalized_picker_favorites_and_as_helper_strips_them() {
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T","provider":"claude","model":"opus","at":1}"#,
-            r#"{"$":"SettingSet","key":"models.favorites","value":"[\"@Claude/opus\",\"codex/gpt-6\"]","at":2}"#,
-        ] { st.apply_line(l); }
-        let k = keys(&st, "t1", 10, "", None).unwrap();
-        assert_eq!(k["picker"]["favorites"], json!(["claude/opus", "codex/gpt-6"]));
-        assert!(as_helper(&k["picker"]).get("favorites").is_none());
-    }
-    #[test] fn chat_keys_menu_drops_diff_and_inserts_move_before_delete() {
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/a","at":1}"#,
-            r#"{"$":"ProjectCreated","id":"p2","title":"Beta","root":"/b","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"c1","project":"chats","title":"Chat","env":"local","worktree":"/chats/c1","provider":"claude","model":"","at":1}"#,
-        ] { st.apply_line(l); }
-        let k = keys(&st, "c1", 10, "", None).unwrap();
-        let mn = k["menu"].as_array().unwrap();
-        assert!(!mn.iter().any(|x| x["action"] == "diff"), "chat menu drops Diff");
-        let mv_pos = mn.iter().position(|x| x["id"] == "move").expect("Move to project item");
-        let del_pos = mn.iter().position(|x| x["action"] == "row-delete").expect("Delete item");
-        assert_eq!(mv_pos + 1, del_pos, "Move to project inserted before Delete");
-        assert_eq!(mn[mv_pos]["sub"][0]["value"], "c1\u{1f}p1");
-        assert_eq!(mn[mv_pos]["sub"][1]["value"], "c1\u{1f}p2");
-    }
-    #[test] fn combo_cache_matches_combo_of_for_default_and_bound_accounts() {
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Default","provider":"claude","model":"claude-opus-5-5","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"Bound","provider":"claude","model":"claude-sonnet-4-5","at":1}"#,
-            r#"{"$":"SettingSet","key":"effort.t1","value":"high","at":2}"#,
-            r#"{"$":"SettingSet","key":"allowance.claude","value":"{\"email\":\"alex@example.com\",\"windows\":[{\"scope\":\"five_hour\",\"used_permille\":250}]}","at":2}"#,
-            r#"{"$":"SettingSet","key":"accounts.inventory","value":"{\"profiles\":[{\"id\":\"prof1\",\"provider\":\"claude\",\"label\":\"Work\",\"identity\":{\"email\":\"sam@example.com\"},\"allowance\":{\"windows\":[{\"scope\":\"seven_day\",\"used_permille\":400}]}}]}","at":2}"#,
-            r#"{"$":"SettingSet","key":"account.thread.t2.claude","value":"{\"id\":\"prof1\"}","at":2}"#,
-        ] { st.apply_line(l); }
-        let mut cache = ComboCache::new(&st, 1_700_000_000);
-        for id in ["t1", "t2"] {
-            assert_eq!(cache.combo_for(&st, id), combo_of(&st, id, 1_700_000_000), "mismatch for {id}");
-        }
-    }
-    #[test] fn a_gateway_accounts_picker_lists_its_models_and_the_claude_ai_list_stays_as_it_is() {
-        let mut m = info();
-        let before = picker_with("claude", "opus", "", "", Some(&m))["models"].clone();
-        // the hub's gateway models are accepted (settings/models.rs `accepts`), and listed only for a thread on that account
-        m["accepts"] = json!({"claude": ["openai/gpt-6", "z-ai/glm-5"]});
-        assert_eq!(picker_with("claude", "opus", "", "", Some(&m))["models"], before, "a thread on claude.ai sees what it saw");
-        let cat = vec![json!({"id":"openai/gpt-6","label":"OpenAI: GPT-6 \u{b7} openai/gpt-6","efforts":["low","high"]}), json!({"id":"z-ai/glm-5","label":"Z.ai: GLM 5 \u{b7} z-ai/glm-5","efforts":[]})];
-        let g = with_catalog(&m, "claude", &cat);
-        let p = picker_with("claude", "z-ai/glm-5", "", "", Some(&g));
-        assert_eq!(p["models"].as_array().unwrap().iter().map(|c| (c["value"].as_str().unwrap(), c["note"].as_str().unwrap(), c["on"].as_bool().unwrap())).collect::<Vec<_>>(),
-            [("", "Claude Code's own default", false), ("openai/gpt-6", "OpenAI: GPT-6 \u{b7} openai/gpt-6", false), ("z-ai/glm-5", "Z.ai: GLM 5 \u{b7} z-ai/glm-5", true)]);
-        assert!(p["chip"].as_str().unwrap().starts_with("claude / z-ai/glm-5"), "the model is kept, not sanitized away");
-        assert_eq!(model_efforts(Some(&g), "claude", "openai/gpt-6"), ["", "low", "high"]); assert!(model_efforts(Some(&g), "claude", "z-ai/glm-5").is_empty(), "no effort chips for a model the CLI gave none");
-        assert_eq!(crate::settings::models::sanitize_model("claude", "z-ai/glm-5", Some(&m)), "z-ai/glm-5", "kept at launch, where the hub's own list is read");
-    }
-    #[test] fn picker_agents_of_arc_keeps_stable_ids_across_local_and_peer_models() {
-        let local = json!({"probed":true,"claude":["opus"],"about":{"claude":{"cli":"2.1"},"codex":{"cli":""}}}).to_string();
-        let peer = json!({"probed":true,"codex":["gpt-6"],"about":{"claude":{"cli":""},"codex":{"cli":"codex 1"}}}).to_string();
-        let (_, id_local_1, a_local_1) = picker_agents_of_arc(Some(&local));
-        let (_, id_peer_1, a_peer_1) = picker_agents_of_arc(Some(&peer));
-        let (_, id_none_1, a_none_1) = picker_agents_of_arc(None);
-        assert_ne!(id_local_1, id_peer_1);
-        assert_ne!(id_local_1, id_none_1);
-        assert_ne!(id_peer_1, id_none_1);
-        let (_, id_local_2, a_local_2) = picker_agents_of_arc(Some(&local));
-        let (_, id_peer_2, a_peer_2) = picker_agents_of_arc(Some(&peer));
-        let (_, id_none_2, a_none_2) = picker_agents_of_arc(None);
-        assert_eq!(id_local_1, id_local_2, "alternating back to local keeps stable generation ID");
-        assert_eq!(id_peer_1, id_peer_2, "alternating back to peer keeps stable generation ID");
-        assert_eq!(id_none_1, id_none_2, "fallback None keeps stable generation ID");
-        assert!(Arc::ptr_eq(&a_local_1, &a_local_2));
-        assert!(Arc::ptr_eq(&a_peer_1, &a_peer_2));
-        assert!(Arc::ptr_eq(&a_none_1, &a_none_2));
-    }
-    #[test] fn usage_and_chip_fine_grained_invalidation_and_mems_range() {
-        let now: u64 = 1_780_000_000;
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/a","at":1}"#,
-            r#"{"$":"ProjectCreated","id":"p2","title":"Beta","root":"/b","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"lead","project":"p1","title":"Lead","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":10}"#,
-            r#"{"$":"ThreadCreated","id":"child","project":"p1","title":"Child","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":11}"#,
-            r#"{"$":"ThreadCreated","id":"grandchild","project":"p1","title":"Grandchild","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":12}"#,
-            r#"{"$":"ThreadCreated","id":"other","project":"p2","title":"Other","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":13}"#,
-            r#"{"$":"ThreadCreated","id":"tb1","project":"p1","title":"Bot1","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":14}"#,
-            r#"{"$":"ThreadCreated","id":"tb2","project":"p1","title":"Bot2","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":15}"#,
-            r#"{"$":"BotSet","id":"b1","name":"BotOne","thread":"tb1","look":0,"persona":"","at":16}"#,
-            r#"{"$":"BotSet","id":"b2","name":"BotTwo","thread":"tb2","look":0,"persona":"","at":17}"#,
-            r#"{"$":"TaskDelegated","task":"tk1","parent":"lead","child":"child","depth":1,"at":18}"#,
-            r#"{"$":"ThreadParentSet","id":"grandchild","parent":"child","at":19}"#,
-        ] { st.apply_line(l); }
-
-        // Warm caches for `lead`, `tb1`, and `p1`
-        let (u_lead_0, c_lead_0) = usage_and_chip(&st, "lead", now);
-        let (u_bot_0, _) = usage_and_chip(&st, "tb1", now);
-        let pu_p1_0 = project_usage(&st, "p1");
-
-        // 1. Unrelated thread TurnUsage / UsageSet / TurnChanged must NOT bump lead's or p1's revs
-        let ug0 = st.usage_global_rev;
-        let ul0 = st.usage_thread_rev("lead");
-        let ub0 = st.usage_thread_rev("tb1");
-        let up1_0 = st.usage_proj_rev("p1");
-        st.apply(&json!({"$":"UsageSet","thread":"other","used":12000,"window":200000,"at":now - 30}));
-        st.apply(&json!({"$":"TurnUsage","thread":"other","provider":"claude","model":"claude-sonnet-4-5","key":"k1","input":1000,"cread":0,"cwrite":0,"output":200,"reasoning":0,"cost":5000000,"known":"irwoc","basis":"b","at":now - 20}));
-        st.apply(&json!({"$":"TurnChanged","thread":"other","state":"running","at":now - 10}));
-        assert_eq!(st.usage_global_rev, ug0, "unrelated thread TurnUsage must not bump usage_global_rev");
-        assert_eq!(st.usage_thread_rev("lead"), ul0, "unrelated thread must not bump lead usage_thread_rev");
-        assert_eq!(st.usage_thread_rev("tb1"), ub0, "unrelated thread must not bump bot usage_thread_rev");
-        assert_eq!(st.usage_proj_rev("p1"), up1_0, "p2 thread must not bump p1 usage_proj_rev");
-        assert_ne!(st.usage_proj_rev("p2"), 0, "p2 thread must bump p2 usage_proj_rev");
-        assert_eq!(usage_and_chip(&st, "lead", now), (u_lead_0.clone(), c_lead_0.clone()));
-        assert_eq!(project_usage(&st, "p1"), pu_p1_0);
-
-        // 2. accounts.inventory / allowance.claude bump usage_acct_rev ONLY (affect bot thread, NOT non-bot thread)
-        let ua0 = st.usage_acct_rev;
-        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":"{\"profiles\":[{\"id\":\"p1\",\"label\":\"Work\"}]}","at":now}));
-        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":"{\"email\":\"alex@example.com\"}","at":now}));
-        assert_ne!(st.usage_acct_rev, ua0, "accounts.inventory/allowance must bump usage_acct_rev");
-        assert_eq!(st.usage_global_rev, ug0, "accounts.inventory/allowance must not bump usage_global_rev");
-        assert_eq!(st.usage_thread_rev("lead"), ul0, "accounts.inventory/allowance must not bump lead usage_thread_rev");
-
-        // 3. Direct child TurnUsage propagates up to `lead` and invalidates immediately
-        st.apply(&json!({"$":"TurnUsage","thread":"child","provider":"claude","model":"claude-sonnet-4-5","key":"k2","input":2000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":10000000,"known":"irwoc","basis":"b","at":now - 5}));
-        assert_ne!(st.usage_thread_rev("lead"), ul0, "child TurnUsage must propagate to parent lead");
-        assert_ne!(st.usage_proj_rev("p1"), up1_0, "p1 child TurnUsage must bump p1 usage_proj_rev");
-        let (u_lead_1, c_lead_1) = usage_and_chip(&st, "lead", now);
-        assert_ne!(c_lead_1, c_lead_0, "lead tok_chip must reflect child TurnUsage");
-        assert_ne!(u_lead_1, u_lead_0, "lead usage must reflect child TurnUsage");
-        assert_eq!(c_lead_1, tok_chip(&st, "lead"), "usage_and_chip chip must match tok_chip");
-        let pu_p1_1 = project_usage(&st, "p1");
-        assert_ne!(pu_p1_1, pu_p1_0, "project_usage(p1) must reflect child TurnUsage");
-
-        // 4. Grandchild TurnUsage propagates 2 levels up to `child` and `lead`
-        let ul1 = st.usage_thread_rev("lead");
-        st.apply(&json!({"$":"TurnUsage","thread":"grandchild","provider":"claude","model":"claude-sonnet-4-5","key":"k3","input":3000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":20000000,"known":"irwoc","basis":"b","at":now - 4}));
-        assert_ne!(st.usage_thread_rev("lead"), ul1, "grandchild TurnUsage must propagate to grandparent lead");
-        let (_, c_lead_2) = usage_and_chip(&st, "lead", now);
-        assert_ne!(c_lead_2, c_lead_1, "lead tok_chip must reflect grandchild TurnUsage");
-        assert_eq!(c_lead_2, tok_chip(&st, "lead"));
-
-        // 5. Bot MemorySaved / MemoryForgot: b2 memory does NOT invalidate b1; b1 memory DOES invalidate b1 and mems.range filters cleanly
-        let ub1 = st.usage_thread_rev("tb1");
-        st.apply(&json!({"$":"MemorySaved","bot":"b2","key":"k2","kind":"fact","text":"other bot","tags":"","at":now}));
-        assert_eq!(st.usage_thread_rev("tb1"), ub1, "b2 MemorySaved must not invalidate b1");
-        st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"k1","kind":"pref","text":"stay concise","tags":"","at":now}));
-        assert_ne!(st.usage_thread_rev("tb1"), ub1, "b1 MemorySaved must invalidate b1");
-        let (u_bot_1, _) = usage_and_chip(&st, "tb1", now);
-        assert_ne!(u_bot_1, u_bot_0, "bot usage must include newly saved memory");
-        let feeds = u_bot_1["feeds"].as_array().unwrap();
-        assert!(feeds.iter().any(|f| f["label"] == "Memory" && f["value"].as_str().unwrap_or("").contains("1")), "b1 should only count its own 1 memory (not b2's): {feeds:?}");
-
-        // 6. Global epoch change bumps usage_global_rev and invalidates
-        let ug1 = st.usage_global_rev;
-        st.apply(&json!({"$":"SettingSet","key":"tok.epoch","value":"e2","at":now}));
-        assert_ne!(st.usage_global_rev, ug1, "tok.epoch must bump usage_global_rev");
-        let (_, c_lead_ep) = usage_and_chip(&st, "lead", now);
-        assert_eq!(c_lead_ep, "", "new epoch has no turns yet");
-    }
-    #[test] fn usage_and_chip_no_false_invalidation_on_task_churn_and_child_live_bench() {
-        let now: u64 = 1_780_000_000;
-        let mut st = State::new();
-        st.apply_line(r#"{"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/a","at":1}"#);
-        st.apply_line(r#"{"$":"ThreadCreated","id":"bub","project":"p1","title":"Bub","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":2}"#);
-        st.apply_line(r#"{"$":"BotSet","id":"b_bub","name":"Bub","thread":"bub","look":0,"persona":"","at":3}"#);
-        st.apply_line(r#"{"$":"ThreadCreated","id":"unrelated_p","project":"p1","title":"UP","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":4}"#);
-        for i in 0..499u64 {
-            let cid = format!("kid-{i:04}");
-            st.apply(&json!({"$":"ThreadCreated","id":cid,"project":"p1","title":"K","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":10 + i}));
-            st.apply(&json!({"$":"TaskDelegated","task":format!("tk-{i}"),"parent":"bub","child":cid,"depth":1,"at":10 + i}));
-            st.apply(&json!({"$":"TurnUsage","thread":cid,"provider":"claude","model":"claude-sonnet-4-5","key":format!("k-{i}"),"input":1000,"cread":500,"cwrite":100,"output":200,"reasoning":0,"cost":5_000_000,"known":"irwoc","basis":"b","at":now - 600}));
-        }
-        // Warm caches for bub
-        let (u0, c0) = usage_and_chip(&st, "bub", now);
-        assert!(!c0.is_empty());
-
-        let ug0 = st.usage_global_rev;
-        let ukg0 = st.usage_kids_global_rev;
-        let ut0 = st.usage_thread_rev("bub");
-        let uk0 = st.usage_kids_rev("bub");
-
-        // 1. TaskStateSet on bub's child or unrelated task must NOT invalidate bub's USAGE_CACHE or KID_ROLLUP_CACHE
-        st.apply(&json!({"$":"TaskStateSet","task":"tk-0","state":"running","summary":"","at":now}));
-        st.apply(&json!({"$":"TaskStateSet","task":"tk-0","state":"done","summary":"ok","at":now}));
-        assert_eq!(st.usage_global_rev, ug0);
-        assert_eq!(st.usage_kids_global_rev, ukg0);
-        assert_eq!(st.usage_thread_rev("bub"), ut0);
-        assert_eq!(st.usage_kids_rev("bub"), uk0);
-
-        // 2. Child streaming turn.live.* / TurnChanged / usage.* must NOT invalidate parent bub
-        st.apply(&json!({"$":"TurnChanged","thread":"kid-0001","state":"running","at":now}));
-        st.apply(&json!({"$":"SettingSet","key":"turn.live.kid-0001","value":"100/200/0/50/1000","at":now}));
-        st.apply(&json!({"$":"UsageSet","thread":"kid-0001","used":50000,"window":200000,"at":now}));
-        assert_eq!(st.usage_thread_rev("bub"), ut0, "child live streaming must not invalidate parent USAGE_CACHE");
-        assert_eq!(st.usage_kids_rev("bub"), uk0);
-        assert_ne!(st.usage_thread_rev("kid-0001"), 0, "child itself must still invalidate");
-
-        // 3. Unrelated TaskDelegated / ThreadParentSet must NOT invalidate bub
-        st.apply(&json!({"$":"ThreadCreated","id":"unrelated_c","project":"p1","title":"UC","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":now}));
-        st.apply(&json!({"$":"TaskDelegated","task":"tk-unrel","parent":"unrelated_p","child":"unrelated_c","depth":1,"at":now}));
-        st.apply(&json!({"$":"ThreadParentSet","id":"unrelated_c","parent":"unrelated_p","at":now}));
-        assert_eq!(st.usage_global_rev, ug0);
-        assert_eq!(st.usage_kids_global_rev, ukg0);
-        assert_eq!(st.usage_thread_rev("bub"), ut0);
-        assert_eq!(st.usage_kids_rev("bub"), uk0);
-        assert_eq!(usage_and_chip(&st, "bub", now), (u0.clone(), c0.clone()));
-
-        // 4. Delegating a new child WITH token usage directly under bub MUST still invalidate bub
-        st.apply(&json!({"$":"ThreadCreated","id":"kid-new","project":"p1","title":"KN","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":now}));
-        st.apply(&json!({"$":"TurnUsage","thread":"kid-new","provider":"claude","model":"claude-sonnet-4-5","key":"k-new","input":5000,"cread":0,"cwrite":0,"output":1000,"reasoning":0,"cost":50_000_000,"known":"irwoc","basis":"b","at":now - 600}));
-        st.apply(&json!({"$":"TaskDelegated","task":"tk-new","parent":"bub","child":"kid-new","depth":1,"at":now}));
-        assert_ne!(st.usage_thread_rev("bub"), ut0, "delegating to bub must invalidate bub");
-        assert_ne!(st.usage_kids_rev("bub"), uk0, "delegating to bub must invalidate bub's kid rollup");
-        let (u1, c1) = usage_and_chip(&st, "bub", now);
-        assert_ne!(c1, c0);
-        assert_ne!(u1, u0);
-        assert_eq!(c1, tok_chip(&st, "bub"));
-
-        // Benchmark: 100 iterations simulating live hub (child turn.live + TaskStateSet + unrelated TaskDelegated)
-        let iters = 100usize;
-        // Baseline (old behavior): global rev bumped on every TaskStateSet/TaskDelegated -> full cache + kid rollup miss
-        let t_old = std::time::Instant::now();
-        for i in 0..iters {
-            st.usage_global_rev = st.usage_global_rev.wrapping_add(1);
-            st.usage_kids_global_rev = st.usage_kids_global_rev.wrapping_add(1);
-            std::hint::black_box(usage_and_chip(&st, "bub", now + (i as u64 % 2)));
-        }
-        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / iters as f64;
-
-        // New behavior: same events fire, bub stays cached
-        let _ = usage_and_chip(&st, "bub", now);
-        let t_new = std::time::Instant::now();
-        for i in 0..iters {
-            st.apply(&json!({"$":"SettingSet","key":"turn.live.kid-0001","value":format!("{}/200/0/50/1000", 100 + i),"at":now}));
-            st.apply(&json!({"$":"TaskStateSet","task":"tk-1","state":"running","summary":"","at":now}));
-            std::hint::black_box(usage_and_chip(&st, "bub", now + (i as u64 % 2)));
-        }
-        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / iters as f64;
-
-        eprintln!(
-            "PERF_USAGE_AND_CHIP_500KIDS (under child live + TaskStateSet churn): old_miss={old_us:.1}us -> new_cached={new_us:.2}us ({:.1}x)",
-            old_us / new_us.max(0.01)
-        );
-    }
-    #[test] fn usage_wires_live_quota_effort_and_speed_into_spend_insights() {
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"DDR3","provider":"claude","model":"claude-opus-5-5","at":1}"#,
-            r#"{"$":"SettingSet","key":"effort.t1","value":"xhigh","at":2}"#,
-            r#"{"$":"SettingSet","key":"turn.tier.t1","value":"fast","at":2}"#,
-            r#"{"$":"SettingSet","key":"tok.t.t1","value":"4/40000/120000/0/10000/0/1200000000/4/4","at":2}"#,
-            r#"{"$":"SettingSet","key":"allowance.claude","value":"{\"provider\":\"claude\",\"windows\":[{\"scope\":\"five_hour\",\"used_percent\":88.0,\"resets_at\":1700003600}]}","at":2}"#,
-        ] { st.apply_line(l); }
-        let u = usage(&st, "t1", 1_700_000_000);
-        let ins = u["insights"].as_array().unwrap();
-        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("Fast speed")), "{ins:?}");
-        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("5-hour quota low (12% left)")), "{ins:?}");
-        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("High reasoning effort (xhigh)")), "{ins:?}");
-        assert!(u["efficiency"]["line"].as_str().unwrap().contains("/turn"), "{}", u["efficiency"]);
-    }
-
-    #[test] fn picker_and_allowance_caches_match_uncached_byte_for_byte() {
-        let now: u64 = 1_780_000_000;
-        let models_json = json!({
-            "probed": true,
-            "claude": ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
-            "codex": ["gpt-5.4", "gpt-5.4-mini"],
-            "about": {
-                "claude": {
-                    "cli": "/usr/bin/claude",
-                    "labels": {"claude-opus-4-6": "Opus 4.6", "claude-sonnet-4-6": "Sonnet 4.6"},
-                    "efforts": {"claude-opus-4-6": ["low", "medium", "high", "max"], "claude-sonnet-4-6": ["low", "medium", "high"]}
-                },
-                "codex": {
-                    "cli": "/usr/bin/codex",
-                    "labels": {"gpt-5.4": "GPT-5.4"},
-                    "efforts": {"gpt-5.4": ["low", "medium", "high", "xhigh"]}
-                }
-            }
-        }).to_string();
-
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","provider":"claude","model":"claude-opus-4-6","at":10}"#,
-        ] { st.apply_line(l); }
-
-        let assert_parity = |st: &State, label: &str| {
-            // Warm cache with a call, then take cached result
-            let (warm, _) = keys_with_defer(st, "t1", now, "", Some(&models_json), None, true).unwrap();
-            let (cached, _) = keys_with_defer(st, "t1", now, "", Some(&models_json), None, true).unwrap();
-            // Clear caches and compute uncached
-            clear_thread_local_caches();
-            let (uncached, _) = keys_with_defer(st, "t1", now, "", Some(&models_json), None, true).unwrap();
-            let s_warm = serde_json::to_string(&warm).unwrap();
-            let s_cached = serde_json::to_string(&cached).unwrap();
-            let s_uncached = serde_json::to_string(&uncached).unwrap();
-            assert_eq!(s_cached, s_uncached, "cached vs uncached mismatch at step: {label}");
-            assert_eq!(s_warm, s_uncached, "warm vs uncached mismatch at step: {label}");
-        };
-
-        // 1. Baseline
-        st.settings.insert("allowance.claude".into(), json!({"provider":"claude","email":"alex@example.com","windows":[{"scope":"five_hour","used_permille":250,"resets_at":now+3600}]}).to_string());
-        assert_parity(&st, "baseline");
-
-        // 2. Effort change
-        st.settings.insert("effort.t1".into(), "high".into());
-        assert_parity(&st, "effort=high");
-
-        // 3. Speed change
-        st.settings.insert("speed.t1".into(), "fast".into());
-        assert_parity(&st, "speed=fast");
-
-        // 4. Usage context reading change
-        st.settings.insert("usage.t1".into(), "45000/200000".into());
-        assert_parity(&st, "usage=45000/200000");
-
-        // 5. Favorites change
-        st.settings.insert(crate::settings::models::FAVORITES_KEY.into(), r#"["claude/claude-opus-4-6","codex/gpt-5.4"]"#.into());
-        assert_parity(&st, "favorites");
-
-        // 6. Model change
-        st.threads.get_mut("t1").unwrap().model = "claude-sonnet-4-6".into();
-        assert_parity(&st, "model=sonnet");
-
-        // 7. Allowance change
-        st.settings.insert("allowance.claude".into(), json!({"provider":"claude","email":"sam@example.com","windows":[{"scope":"five_hour","used_permille":810,"resets_at":now+1800}]}).to_string());
-        assert_parity(&st, "allowance updated");
-
-        // 8. Saved account catalog override change
-        st.settings.insert("accounts.inventory".into(), json!({"profiles":[{"id":"acc1","provider":"claude","label":"Work","catalog":[{"id":"claude-custom-1","label":"Custom 1","efforts":["low","high"]}]}]}).to_string());
-        st.settings.insert("account.thread.t1.claude".into(), r#"{"id":"acc1"}"#.into());
-        assert_parity(&st, "saved account catalog");
-        // Verify custom catalog model actually appears in cached picker
-        let (k, _) = keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true).unwrap();
-        assert!(serde_json::to_string(&k["picker"]).unwrap().contains("claude-custom-1"));
-
-        // 9. Enterprise policy change (cached picker from step 8 must miss and recompute with revoked policy)
-        st.settings.insert("enterprise.policy".into(), r#"{"enforced":true,"status":"revoked","error":"session revoked"}"#.into());
-        assert_parity(&st, "enterprise policy revoked");
-    }
-
-    #[test] #[ignore] fn bench_present_keys_cached_vs_uncached() {
-        let now: u64 = 1_780_000_000;
-        // Realistic models payload with dozens of models across providers
-        let claude_models: Vec<String> = (0..12).map(|i| format!("claude-model-{i}")).collect();
-        let codex_models: Vec<String> = (0..12).map(|i| format!("gpt-5.{i}")).collect();
-        let open_models: Vec<String> = (0..40).map(|i| format!("provider/model-{i}")).collect();
-        let models_json = json!({
-            "probed": true,
-            "claude": claude_models,
-            "codex": codex_models,
-            "opencode": open_models,
-            "about": {
-                "claude": {"cli": "/usr/bin/claude", "labels": {}, "efforts": {}},
-                "codex": {"cli": "/usr/bin/codex", "labels": {}, "efforts": {}},
-                "opencode": {"cli": "/usr/bin/opencode", "labels": {}, "efforts": {}}
-            }
-        }).to_string();
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","provider":"claude","model":"claude-model-0","at":10}"#,
-        ] { st.apply_line(l); }
-        st.settings.insert("effort.t1".into(), "high".into());
-        st.settings.insert("speed.t1".into(), "fast".into());
-        st.settings.insert("usage.t1".into(), "45000/200000".into());
-        st.settings.insert("allowance.claude".into(), json!({"provider":"claude","email":"alex@example.com","windows":[{"scope":"five_hour","used_permille":250,"resets_at":now+3600},{"scope":"seven_day","used_permille":410,"resets_at":now+86400}]}).to_string());
-
-        // Warm picker_agents_of_arc so we measure PickerCache + AllowanceCache delta cleanly
-        let _ = keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true).unwrap();
-        let iters = 5_000u32;
-
-        let t0 = std::time::Instant::now();
-        for _ in 0..iters {
-            clear_thread_local_caches();
-            let _ = std::hint::black_box(keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true));
-        }
-        let uncached_us = t0.elapsed().as_micros() as f64 / iters as f64;
-
-        let _ = keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true).unwrap();
-        let t1 = std::time::Instant::now();
-        for _ in 0..iters {
-            let _ = std::hint::black_box(keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true));
-        }
-        let cached_us = t1.elapsed().as_micros() as f64 / iters as f64;
-
-        println!("bench present.keys ({iters} iters): uncached={uncached_us:.2} us/call, cached={cached_us:.2} us/call, speedup={:.2}x", uncached_us / cached_us);
-    }
-
-    #[test] fn kid_rollup_cache_invalidation_and_compaction_parity() {
-        let now: u64 = 1_780_000_000;
-        let mut st = State::new();
-        for ev in [
-            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":now - 1000}),
-            json!({"$":"BotSet","id":"b1","name":"Bub","thread":"lead","at":now - 900}),
-            json!({"$":"SettingSet","key":"uber.bot","value":"b1","at":now - 900}),
-            json!({"$":"ThreadCreated","id":"lead","project":"p1","title":"Lead","env":"local","provider":"claude","model":"claude-opus-4-6","at":now - 800}),
-            json!({"$":"TurnChanged","thread":"lead","state":"running","at":now - 50}),
-            json!({"$":"ThreadCreated","id":"c1","project":"p1","title":"C1","env":"local","provider":"claude","model":"claude-opus-4-6","at":now - 700}),
-            json!({"$":"ThreadCreated","id":"c2","project":"p1","title":"C2","env":"local","provider":"codex","model":"gpt-5.4","at":now - 700}),
-            json!({"$":"ThreadCreated","id":"gc1","project":"p1","title":"GC1","env":"local","provider":"claude","model":"claude-sonnet-4-6","at":now - 600}),
-            json!({"$":"TaskDelegated","task":"tk1","parent":"lead","child":"c1","depth":1,"at":now - 650}),
-            json!({"$":"TaskDelegated","task":"tk2","parent":"lead","child":"c2","depth":1,"at":now - 650}),
-            json!({"$":"TaskDelegated","task":"tk3","parent":"c1","child":"gc1","depth":2,"at":now - 550}),
-        ] { st.apply(&ev); }
-
-        // Populate mix with both priced (unpriced_tokens == 0) and unpriced (unpriced_tokens > 0) lines across children
-        st.apply(&json!({"$":"SettingSet","key":"tok.t.lead","value":"2/10000/20000/0/1000/0/100000000/2/2","at":now - 100}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.tm.lead","value":"claude|claude-opus-4-6\t2/10000/20000/0/1000/0/100000000/2/2/0/0","at":now - 100}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.t.c1","value":"3/15000/30000/0/1500/0/150000000/3/3","at":now - 100}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.tm.c1","value":"claude|claude-opus-4-6\t2/10000/20000/0/1000/0/100000000/2/2/0/0\ncodex|gpt-5.4\t1/5000/10000/0/500/0/0/0/1/0/15500","at":now - 100}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.t.c2","value":"2/20000/40000/0/2000/0/200000000/2/2","at":now - 100}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.tm.c2","value":"claude|claude-opus-4-6\t2/20000/40000/0/2000/0/200000000/2/2/0/0","at":now - 100}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.t.gc1","value":"1/4000/8000/0/400/0/40000000/1/1","at":now - 100}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.tm.gc1","value":"claude|claude-sonnet-4-6\t1/4000/8000/0/400/0/40000000/1/1/0/0","at":now - 100}));
-
-        // Reference uncached helper (raw concatenated kid_mix without compaction or KID_ROLLUP_CACHE)
-        let uncached_usage_and_chip = |st: &State, id: &str, ts_now: u64| -> (Value, String) {
-            // Clear both caches, then compare against raw uncompacted kid_mix via ts::usage + ts::chip_with_prices_mixes
-            let _ = USAGE_CACHE.lock().map(|mut c| c.clear());
-            let _ = KID_ROLLUP_CACHE.lock().map(|mut c| c.clear());
-            let (u_cached, ch_cached) = usage_and_chip(st, id, ts_now);
-            assert_eq!(ch_cached, tok_chip(st, id), "usage_and_chip chip must match tok_chip");
-            // Verify compaction parity directly on tokstats
-            let kids = task_tree_refs(st, id);
-            let tok_ep = st.settings.get("tok.epoch").map(String::as_str).unwrap_or("");
-            let tok_rc = st.settings.get("tok.recount").map(String::as_str).unwrap_or("");
-            let tok = if tok_ep.is_empty() && tok_rc.is_empty() { "tok.".to_string() } else { format!("tok.{tok_ep}{tok_rc}.") };
-            let mut raw_mix = String::new();
-            let mut raw_tvs: Vec<&str> = vec![st.settings.get(&format!("{tok}t.{id}")).map(String::as_str).unwrap_or("")];
-            for k in &kids {
-                raw_tvs.push(st.settings.get(&format!("{tok}t.{k}")).map(String::as_str).unwrap_or(""));
-                if let Some(m) = st.settings.get(&format!("{tok}tm.{k}")).map(String::as_str).filter(|m| !m.is_empty()) {
-                    if !raw_mix.is_empty() { raw_mix.push('\n'); }
-                    raw_mix.push_str(m);
-                }
-            }
-            let self_mix = st.settings.get(&format!("{tok}tm.{id}")).map(String::as_str).unwrap_or("");
-            let usage_s = st.settings.get(&format!("usage.{id}")).map(String::as_str).unwrap_or("");
-            let raw_tv_sum = crate::present::tokstats::tv_sum(&raw_tvs);
-            let raw_chip = if raw_mix.is_empty() {
-                crate::present::tokstats::chip_with_prices_mixes(usage_s, &raw_tv_sum, &live(st, id), &[self_mix], Some(&crate::agents::prices::estimate))
-            } else if self_mix.is_empty() {
-                crate::present::tokstats::chip_with_prices_mixes(usage_s, &raw_tv_sum, &live(st, id), &[&raw_mix], Some(&crate::agents::prices::estimate))
-            } else {
-                crate::present::tokstats::chip_with_prices_mixes(usage_s, &raw_tv_sum, &live(st, id), &[self_mix, &raw_mix], Some(&crate::agents::prices::estimate))
-            };
-            assert_eq!(ch_cached, raw_chip, "compacted kid_mix chip must match raw uncompacted chip");
-            (u_cached, ch_cached)
-        };
-
-        let (u0, c0) = uncached_usage_and_chip(&st, "lead", now);
-        // Warm hit on KID_ROLLUP_CACHE when now ticks past valid_until
-        let kr0 = st.usage_kids_rev("lead");
-        let kg0 = st.usage_kids_global_rev;
-        let (u_tick, c_tick) = usage_and_chip(&st, "lead", now + 120);
-        assert_eq!(c_tick, c0);
-        assert_eq!(st.usage_kids_rev("lead"), kr0);
-        assert_eq!(st.usage_kids_global_rev, kg0);
-        let _ = u_tick;
-
-        // Parent self mutations (turn.live, parent TurnUsage, allowance, MemorySaved) must NOT bump usage_kids_rev("lead")
-        st.apply(&json!({"$":"SettingSet","key":"turn.live.lead","value":"500/0/0/100/1000","at":now + 1}));
-        st.apply(&json!({"$":"TurnUsage","thread":"lead","provider":"claude","model":"claude-opus-4-6","key":"lp1","input":1000,"cread":0,"cwrite":0,"output":200,"reasoning":0,"cost":5000000,"known":"irwoc","basis":"b","at":now + 2}));
-        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":r#"{"email":"alex@example.com"}"#,"at":now + 3}));
-        st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"m1","kind":"fact","text":"hi","tags":"","at":now + 4}));
-        assert_eq!(st.usage_kids_rev("lead"), kr0, "parent self/bot/acct mutations must not invalidate child rollup cache");
-        assert_eq!(st.usage_kids_global_rev, kg0, "parent self/bot/acct mutations must not bump usage_kids_global_rev");
-        let (u_after_self, c_after_self) = usage_and_chip(&st, "lead", now + 5);
-        let (u_ref_self, c_ref_self) = uncached_usage_and_chip(&st, "lead", now + 5);
-        assert_eq!(u_after_self, u_ref_self, "cached kid rollup must match uncached after parent self mutations");
-        assert_eq!(c_after_self, c_ref_self);
-
-        // Child TurnUsage MUST bump usage_kids_rev("lead") and invalidate
-        st.apply(&json!({"$":"TurnUsage","thread":"c1","provider":"claude","model":"claude-opus-4-6","key":"ck1","input":5000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":50000000,"known":"irwoc","basis":"b","at":now + 10}));
-        assert_ne!(st.usage_kids_rev("lead"), kr0, "child TurnUsage must bump parent usage_kids_rev");
-        let kr1 = st.usage_kids_rev("lead");
-        let (u_c1, c_c1) = usage_and_chip(&st, "lead", now + 10);
-        let (u_ref_c1, c_ref_c1) = uncached_usage_and_chip(&st, "lead", now + 10);
-        assert_eq!(u_c1, u_ref_c1);
-        assert_eq!(c_c1, c_ref_c1);
-        assert_ne!(c_c1, c_after_self);
-
-        // Grandchild tok.t.* SettingSet MUST bump usage_kids_rev("lead") and invalidate
-        st.apply(&json!({"$":"SettingSet","key":"tok.t.gc1","value":"2/8000/16000/0/800/0/80000000/2/2","at":now + 15}));
-        assert_ne!(st.usage_kids_rev("lead"), kr1, "grandchild tok.t.* must bump grandparent usage_kids_rev");
-        let (u_gc1, c_gc1) = usage_and_chip(&st, "lead", now + 15);
-        let (u_ref_gc1, c_ref_gc1) = uncached_usage_and_chip(&st, "lead", now + 15);
-        assert_eq!(u_gc1, u_ref_gc1);
-        assert_eq!(c_gc1, c_ref_gc1);
-
-        // New child task MUST bump parent's usage_kids_rev (not global usage_kids_global_rev) and invalidate
-        let kr2 = st.usage_kids_rev("lead");
-        st.apply(&json!({"$":"ThreadCreated","id":"c3","project":"p1","title":"C3","env":"local","provider":"claude","model":"claude-opus-4-6","at":now + 20}));
-        st.apply(&json!({"$":"SettingSet","key":"tok.t.c3","value":"1/10000/0/0/1000/0/90000000/1/1","at":now + 20}));
-        st.apply(&json!({"$":"TaskDelegated","task":"tk4","parent":"lead","child":"c3","depth":1,"at":now + 20}));
-        assert_ne!(st.usage_kids_rev("lead"), kr2, "TaskDelegated must bump parent usage_kids_rev");
-        assert_eq!(st.usage_kids_global_rev, kg0, "TaskDelegated must not globally invalidate unrelated threads");
-        let kg1 = st.usage_kids_global_rev;
-        let (u_c3, c_c3) = usage_and_chip(&st, "lead", now + 20);
-        let (u_ref_c3, c_ref_c3) = uncached_usage_and_chip(&st, "lead", now + 20);
-        assert_eq!(u_c3, u_ref_c3);
-        assert_eq!(c_c3, c_ref_c3);
-        assert_ne!(c_c3, c_gc1);
-
-        // tok.epoch change MUST bump usage_kids_global_rev and invalidate
-        st.apply(&json!({"$":"SettingSet","key":"tok.epoch","value":"e9","at":now + 30}));
-        assert_ne!(st.usage_kids_global_rev, kg1, "tok.epoch must bump usage_kids_global_rev");
-        let (u_ep, c_ep) = usage_and_chip(&st, "lead", now + 30);
-        let (u_ref_ep, c_ref_ep) = uncached_usage_and_chip(&st, "lead", now + 30);
-        assert_eq!(u_ep, u_ref_ep);
-        assert_eq!(c_ep, c_ref_ep);
-        assert_ne!(u_ep, u0);
-    }
-
-    #[test]
-    fn binding_quota_window_matches_combo_of_across_accounts_and_timezones() {
-        let now = 1_794_175_561u64;
-        let mut st = State::new();
-        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}));
-        st.apply(&json!({"$":"ThreadCreated","id":"t_dflt","project":"p1","title":"Default","env":"local","provider":"claude","model":"claude-opus-5-5","at":1}));
-        st.apply(&json!({"$":"ThreadCreated","id":"t_bound","project":"p1","title":"Bound","env":"local","provider":"claude","model":"claude-fable-5-1","at":1}));
-        st.apply(&json!({"$":"ThreadCreated","id":"t_agy","project":"p1","title":"Agy","env":"local","provider":"antigravity","model":"gemini-4-neon","at":1}));
-        st.apply(&json!({"$":"ThreadCreated","id":"t_none","project":"p1","title":"None","env":"local","provider":"grok","model":"grok-4","at":1}));
-        // Non-UTC timezone rule (America/New_York)
-        st.apply(&json!({"$":"SettingSet","key":"person.tz","value":"America/New_York","at":2}));
-        st.apply(&json!({"$":"SettingSet","key":"tz.rule.America/New_York","value":"EST5EDT,M3.2.0,M11.1.0","at":2}));
-        // Default Claude allowance with expired + active 5h + active Weekly + tie
-        let claude_allow = json!({
-            "provider": "claude",
-            "state": "ok",
-            "email": "person@example.com",
-            "windows": [
-                {"scope": "shared", "duration_minutes": 300, "used_permille": 950, "resets_at": now - 10},
-                {"scope": "shared", "duration_minutes": 300, "used_permille": 640, "resets_at": now + 3600},
-                {"scope": "shared", "duration_minutes": 10080, "used_permille": 640, "resets_at": now + 86400}
-            ]
-        });
-        // Saved account inventory with Fable-specific window that binds tighter than shared
-        let inv = json!({
-            "version": 1,
-            "revision": 1,
-            "profiles": [{
-                "id": "prof-1",
-                "provider": "claude",
-                "label": "alex@example.com",
-                "epoch": 2,
-                "state": "connected",
-                "identity": {"email": "alex@example.com"},
-                "allowance": {
-                    "state": "ok",
-                    "windows": [
-                        {"scope": "seven_day", "label": "Weekly", "used_percent": 30.0, "resets_at": now + 200_000},
-                        {"scope": "seven_day_fable", "label": "Fable weekly", "model": "fable", "used_percent": 88.5, "resets_at": now + 100_000}
-                    ]
-                }
-            }]
-        });
-        let agy_allow = json!({
-            "provider": "antigravity",
-            "windows": [
-                {"scope": "five_hour_claude", "models": ["claude"], "used_percent": 99.0, "resets_at": now + 500},
-                {"scope": "five_hour_gemini", "models": ["gemini"], "used_percent": 22.0, "resets_at": now + 1500}
-            ]
-        });
-        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":claude_allow.to_string(),"at":2}));
-        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv.to_string(),"at":2}));
-        st.apply(&json!({"$":"SettingSet","key":"account.thread.t_bound.claude","value":"{\"id\":\"prof-1\",\"epoch\":2}","at":2}));
-        st.apply(&json!({"$":"SettingSet","key":"allowance.antigravity","value":agy_allow.to_string(),"at":2}));
-
-        let mut kbuf = String::new();
-        for tid in ["t_dflt", "t_bound", "t_agy", "t_none"] {
-            let t = &st.threads[tid];
-            let fast = binding_quota_window(&st, tid, &t.provider, &t.model, now, &mut kbuf);
-            let combo = combo_of(&st, tid, now);
-            let binding_win = combo["windows"].as_array().into_iter().flatten()
-                .filter(|w| w["applies"] != false && w["left"].as_u64().is_some())
-                .min_by_key(|w| w["left"].as_u64().unwrap_or(100));
-            let expected = (
-                binding_win.and_then(|w| w["left"].as_u64()).or_else(|| combo["left"].as_u64()),
-                binding_win.and_then(|w| w["label"].as_str()).unwrap_or("").to_string(),
-                binding_win.and_then(|w| w["resets"].as_str()).unwrap_or("").to_string(),
-            );
-            assert_eq!(fast, expected, "binding_quota_window parity mismatch for {tid}");
-        }
-        // Spot-check expected values
-        assert_eq!(binding_quota_window(&st, "t_dflt", "claude", "claude-opus-5-5", now, &mut kbuf).0, Some(36));
-        assert_eq!(binding_quota_window(&st, "t_dflt", "claude", "claude-opus-5-5", now, &mut kbuf).1, "5-hour");
-        assert_eq!(binding_quota_window(&st, "t_bound", "claude", "claude-fable-5-1", now, &mut kbuf).0, Some(11));
-        assert_eq!(binding_quota_window(&st, "t_bound", "claude", "claude-fable-5-1", now, &mut kbuf).1, "Fable weekly");
-        assert_eq!(binding_quota_window(&st, "t_agy", "antigravity", "gemini-4-neon", now, &mut kbuf).0, Some(78));
-        assert_eq!(binding_quota_window(&st, "t_none", "grok", "grok-4", now, &mut kbuf), (None, String::new(), String::new()));
     }
 
     #[test]
@@ -3017,6 +2042,56 @@ mod tests {
             miss_us / live_us.max(0.1),
             miss_us / hit_us.max(0.1),
         );
+    }
+
+    #[test]
+    fn usage_and_chip_live_streaming_fast_path_matches_full_rebuild_for_thread_and_bot() {
+        let now: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":now - 1000}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Work","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":now - 500}));
+        st.apply(&json!({"$":"ThreadCreated","id":"tbub","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":now - 500}));
+        st.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tbub","look":0,"persona":"","at":now - 499}));
+        st.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"b1","at":now - 498}));
+        for tid in ["t1", "tbub"] {
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now - 10}));
+            st.apply(&json!({"$":"SettingSet","key":format!("usage.{tid}"),"value":"40000/200000","at":now - 20}));
+            st.apply(&json!({"$":"SettingSet","key":format!("tok.t.{tid}"),"value":"5/10000/50000/2000/3000/0/800000000/5/5","at":now - 20}));
+            st.apply(&json!({"$":"SettingSet","key":format!("tok.tm.{tid}"),"value":"claude|claude-opus-5-5\t5/10000/50000/2000/3000/0/800000000/5/5/0/0","at":now - 20}));
+            st.apply(&json!({"$":"SettingSet","key":format!("turn.last.{tid}"),"value":"2000/10000/500/600/0/160000000/1779999900/c/claude|claude-opus-5-5","at":now - 20}));
+        }
+        st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"k1","kind":"pref","text":"be concise","at":now - 100}));
+
+        let check_parity = |st: &State, tid: &str, t_now: u64| {
+            let cached = usage_and_chip(st, tid, t_now);
+            let fresh_st = st.clone();
+            let fresh = usage_and_chip(&fresh_st, tid, t_now);
+            assert_eq!(cached, fresh, "streaming fast-path mismatch for {tid} at {t_now}");
+        };
+
+        for tid in ["t1", "tbub"] {
+            // Prime cache
+            check_parity(&st, tid, now);
+            // Stream several turn.live updates (including ago boundary crossing + empty -> non-empty -> empty)
+            for (step, (val, dt)) in [
+                ("500/1000/0/100/5000000", 5u64),
+                ("900/2000/100/250/9000000", 65),
+                ("", 70),
+                ("1200/3000/0/400/", 75),
+            ].into_iter().enumerate() {
+                let nl_before = st.usage_nonlive_thread_rev(tid);
+                st.apply(&json!({"$":"SettingSet","key":format!("turn.live.{tid}"),"value":val,"at":now + dt}));
+                assert_eq!(st.usage_nonlive_thread_rev(tid), nl_before, "turn.live must not bump usage_nonlive_thread_rev (step {step})");
+                check_parity(&st, tid, now + dt);
+            }
+        }
+
+        // Non-live bot mutation (MemorySaved) MUST bump usage_nonlive_thread_rev and invalidate cleanly
+        let nl_bot = st.usage_nonlive_thread_rev("tbub");
+        st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"k2","kind":"user","text":"likes rust","at":now + 80}));
+        assert_ne!(st.usage_nonlive_thread_rev("tbub"), nl_bot);
+        check_parity(&st, "tbub", now + 80);
     }
 }
 

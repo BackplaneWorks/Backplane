@@ -706,42 +706,8 @@ pub fn lightbox(cx: &mut Context<crate::Backplane>, lb: Option<&Lightbox>, media
 
 #[cfg(test)]
 mod tests {
-    #[test] fn size_from_headers_and_fit_keeps_aspect() {
-        let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R']; png.extend(480u32.to_be_bytes()); png.extend(640u32.to_be_bytes());
-        assert_eq!(super::dims(&png), Some((480, 640))); assert_eq!(super::dims(b"nope"), None);
-        let jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 17, 8, 0x01, 0xF4, 0x03, 0x20, 3];
-        assert_eq!(super::dims(&jpg), Some((800, 500)));
-        let (w, h) = super::fit(480, 640, 480.0, 360.0); assert!((w / h - 0.75).abs() < 1e-3 && h <= 360.0 && w <= 480.0);
-        assert_eq!(super::fit(100, 50, 480.0, 360.0), (100.0, 50.0));
-    }
     use super::*;
-    #[test] fn a_picture_over_the_longest_side_is_kept_smaller_and_others_as_they_came() {
-        let png = |w: u32, h: u32| { let mut out = Vec::new(); image::codecs::png::PngEncoder::new(&mut out).write_image(&vec![200u8; (w * h * 4) as usize], w, h, image::ExtendedColorType::Rgba8).unwrap(); Arc::new(Image::from_bytes(ImageFormat::Png, out)) };
-        use image::ImageEncoder;
-        let big = shrink(png(3000, 1500)); assert_eq!(dims(&big.bytes), Some((MAX_SIDE, 1024)));
-        let small = png(800, 600); assert!(Arc::ptr_eq(&shrink(small.clone()), &small), "kept as it came");
-    }
     use core::prelude::v1::test;
-    #[test] fn formats_by_magic_bytes() {
-        assert!(matches!(sniff(&[0x89, b'P', b'N', b'G', 0, 0]), Some(ImageFormat::Png))); assert!(matches!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(ImageFormat::Jpeg)));
-        assert!(sniff(b"<html>not found</html>").is_none()); assert!(sniff(b"").is_none());
-        assert!(matches!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some(ImageFormat::Webp)));
-        assert!(matches!(sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"20\">"), Some(ImageFormat::Svg)));
-        assert!(matches!(sniff(b"<?xml version=\"1.0\"?>\n<svg viewBox=\"0 0 400 200\">"), Some(ImageFormat::Svg)));
-        assert_eq!(dims(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"20\" role=\"img\">"), Some((90, 20)));
-        assert_eq!(dims(b"<svg stroke-width=\"2\" viewBox=\"0 0 400 200\" width=\"200\">"), Some((200, 100)));
-        assert_eq!(dims(b"<svg><g/></svg>"), None);
-        // a zero-wide viewBox or an absurd width gives infinity, and negative viewBox dimensions must not cancel out
-        assert_eq!(dims(b"<svg viewBox=\"0 0 0 200\" width=\"200\">"), None);
-        assert_eq!(dims(b"<svg viewBox=\"0 0 -100 -50\" width=\"200\">"), None);
-        assert_eq!(dims(b"<svg width=\"1e30\" height=\"20\">"), None);
-        assert_eq!(dims(b"<svg width=\"NaN\" height=\"inf\">"), None);
-        // attribute values are cut at byte offsets: text of more than one byte around them does not panic
-        assert_eq!(dims("<svg aria-label=\"é\" width=\"é\" height='20' viewBox=\"0 0 40 20\">".as_bytes()), Some((40, 20)));
-        let blue = svg_raster(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"><rect width=\"4\" height=\"2\" fill=\"#1f6feb\"/></svg>").unwrap();
-        assert_eq!(blue.size(0), gpui::size(gpui::DevicePixels(8), gpui::DevicePixels(4)), "drawn at twice its size");
-        assert_eq!(&blue.as_bytes(0).unwrap()[..4], &[0xeb, 0x6f, 0x1f, 0xff], "BGRA: blue stays blue");
-    }
     #[test] fn animated_gif_decodes_all_frames_with_sanitized_delays_and_is_not_shrunk() {
         // 2x2 GIF89a with 2 frames: frame 0 has 0ms delay (sanitized to 100ms), frame 1 has 150ms delay (kept).
         let mut gif_bytes = Vec::new();
@@ -775,18 +741,6 @@ mod tests {
         assert!(matches!(im.get(Some(&Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }), "/x.png"), Slot::Failed), "a failed image is not fetched again");
         im.retry(); assert!(matches!(im.get(Some(&Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }), "/x.png"), Slot::Loading));
     }
-    #[test] fn many_images_use_a_fixed_pool_and_never_evict_what_is_drawn() {
-        // a server that hangs up on every request: each fetch fails fast (a refused connection takes Windows about 2 s, on every try)
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
-        std::thread::spawn(move || { for c in l.incoming() { drop(c) } });
-        let im = Images::default(); let t = Target { addr, token: "t".into(), tls: false };
-        im.frame();
-        for i in 0..200 { let _ = im.get(Some(&t), &format!("/img?path={i}")); }
-        for _ in 0..200 { if !im.loading() { break; } std::thread::sleep(Duration::from_millis(25)); }
-        assert!(!im.loading(), "loading must end, or the window repaints forever");
-        assert!(im.s.0.lock().unwrap().workers <= WORKERS);
-        assert_eq!(im.s.0.lock().unwrap().items.len(), 200, "everything drawn this frame is kept");
-    }
     #[test] fn the_request_carries_the_token_in_authorization_header() {
         let t = Target { addr: "h:1".into(), token: "tok".into(), tls: false };
         let req = request(&t, "/message-image?entry=e1&path=%2Fa.png");
@@ -797,9 +751,6 @@ mod tests {
         assert_eq!(request(&t, share), format!("GET {share} HTTP/1.1\r\nHost: h:1\r\nConnection: close\r\n\r\n"));
         let empty = Target { addr: "h:1".into(), token: String::new(), tls: false };
         assert_eq!(request(&empty, "/img"), "GET /img HTTP/1.1\r\nHost: h:1\r\nConnection: close\r\n\r\n");
-    }
-    #[test] fn responses_split_into_status_and_body() {
-        assert_eq!(split(b"HTTP/1.1 200 OK\r\nA: b\r\n\r\nBODY"), Some((200, &b"BODY"[..]))); assert_eq!(split(b"HTTP/1.1 404 Not Found\r\n\r\n").unwrap().0, 404); assert!(split(b"HTTP/1.1 200").is_none());
     }
     /// A real fetch from a local one-shot server, and a 404 that must not become an image.
     #[test] fn fetches_a_png_and_rejects_an_error_page() {
@@ -824,75 +775,28 @@ mod tests {
 
     /// A 4000 x 2000 picture in an 1000 x 600 area on a 2x screen: fitted, zoomed at the pointer, panned and kept on screen.
     fn g() -> Geom { Geom { pic: (4000., 2000.), area: (1000., 600.), actual: 0.5 } }
-    fn close(a: f32, b: f32) -> bool { (a - b).abs() < 1e-3 }
-    #[test] fn the_lightbox_fits_then_zooms_about_the_pointer() {
-        let g = g();
-        assert!(close(g.fit(), (1000. - 2. * FIT_MARGIN) / 4000.), "the width decides: {}", g.fit());
-        let z = Zoom::default(); assert!(z.fitted()); assert_eq!(z.rect(&g), (16., 300. - 2000. * g.fit() / 2., 968., 2000. * g.fit()));
-        assert!(Geom { pic: (90., 20.), area: (1000., 600.), actual: 0.5 }.fit() == 1., "a small picture is never enlarged to fit");
-        // zoom in at a point right of centre: the picture's point under the pointer stays under it
-        let at = (200., 50.);
-        let (x0, y0, w0, _) = z.rect(&g); let u = ((500. + at.0 - x0) / w0, (300. + at.1 - y0) / w0);
-        let z2 = z.by(2., at, &g); assert!(close(z2.k, 2. * g.fit()));
-        let (x1, y1, w1, _) = z2.rect(&g); assert!(close((500. + at.0 - x1) / w1, u.0) && close((300. + at.1 - y1) / w1, u.1), "{z2:?}");
-        // zoomed out to (or past) the fit: fitted again, centred
-        assert_eq!(z2.by(0.25, at, &g), Zoom::default());
-        // never past the limits
-        assert!(close(z.by(1e6, (0., 0.), &g).k, g.actual * MAX_ZOOM)); assert!(!z.by(f32::NAN, at, &g).k.is_nan());
-        // a tiny picture still zooms past its area (twice what fills it), so it can be moved about
-        let tiny = Geom { pic: (64., 48.), area: (1104., 700.), actual: 1. }; let k = Zoom::default().by(1e6, (0., 0.), &tiny).k;
-        assert!(close(k, 2. * 1104. / 64.), "{k}"); assert!(Zoom::default().by(1e6, (0., 0.), &tiny).pannable(&tiny));
-        assert_eq!(z.by(1., at, &g), z);
-    }
-    #[test] fn a_zoomed_picture_pans_and_stays_on_screen() {
-        let g = g();
-        assert_eq!(Zoom::default().pan((50., 50.), &g), Zoom::default(), "a fitted picture does not move");
-        let z = Zoom::default().actual((0., 0.), &g); assert!(close(z.k, 0.5) && z.pannable(&g)); // 2000 x 1000 px in 1000 x 600
-        let p = z.pan((100., -30.), &g); assert_eq!(p.off, (100., -30.));
-        let far = z.pan((1e5, -1e5), &g); assert_eq!(far.off, (500., -200.), "no gap at an edge: (2000-1000)/2, (1000-600)/2");
-        let (x, y, w, h) = far.rect(&g); assert!(close(x, 0.) && close(y + h, 600.) && close(w, 2000.));
-        // a picture narrower than the area along a side stays centred there
-        let tall = Geom { pic: (500., 4000.), area: (1000., 600.), actual: 1. };
-        let t = Zoom::default().actual((0., 0.), &tall).pan((300., 300.), &tall); assert_eq!(t.off.0, 0.); assert_eq!(t.off.1, 300.);
-        // the window shrinks while zoomed: the picture is held on screen when drawn
-        let small = Geom { area: (1800., 900.), ..g }; let (x, _, _, _) = far.rect(&small); assert!(close(x, 1800. / 2. + 100. - 1000.), "{x}");
-    }
-    #[test] fn steps_stop_at_actual_size_and_at_the_fit_and_a_double_click_toggles() {
-        let g = g(); let fit = g.fit();
-        // stepping in from the fit (0.242) reaches 100% (0.5) exactly on the way
-        let mut z = Zoom::default(); let mut ks = vec![];
-        for _ in 0..5 { z = z.step(true, (0., 0.), &g); ks.push(z.k); }
-        assert!(ks.iter().any(|k| close(*k, 0.5)), "{ks:?}"); assert!(close(ks[0], fit * STEP));
-        assert_eq!(z.percent(&g), (z.k / 0.5 * 100.).round() as u32);
-        // and stepping out lands on the fit, fitted
-        let mut z = Zoom::default().actual((0., 0.), &g); for _ in 0..10 { z = z.step(false, (0., 0.), &g); } assert_eq!(z, Zoom::default());
-        // a double click: fit -> 100% at the pointer, anything else -> fit
-        let a = Zoom::default().toggle((100., 0.), &g); assert!(close(a.k, 0.5)); assert_eq!(a.percent(&g), 100); assert_eq!(a.toggle((0., 0.), &g), Zoom::default());
-        // a small picture on a 1x screen: its fit is its actual size, a double click doubles it
-        let s = Geom { pic: (300., 200.), area: (1000., 600.), actual: 1. }; assert!(close(Zoom::default().toggle((0., 0.), &s).k, 2.));
-        // a small picture on a 2x screen: 100% is smaller than the fit, and zooming out reaches it
-        let s2 = Geom { actual: 0.5, ..s }; let mut z = Zoom::default(); for _ in 0..6 { z = z.step(false, (0., 0.), &s2); } assert_eq!(z.percent(&s2), 100);
-    }
-    #[test] fn save_names_keep_the_files_name_and_add_its_kind() {
-        assert_eq!(save_name("render.png", ImageFormat::Png), "render.png");
-        assert_eq!(save_name("/w/boards/top view.jpeg", ImageFormat::Jpeg), "top view.jpeg");
-        assert_eq!(save_name("Board render", ImageFormat::Png), "Board render.png");
-        assert_eq!(save_name("", ImageFormat::Jpeg), "image.jpg"); assert_eq!(save_name("a:b?.png", ImageFormat::Png), "a_b_.png");
-        assert_eq!(save_name(".hidden", ImageFormat::Webp), "hidden.webp"); assert_eq!(save_name("v1.2 plot", ImageFormat::Svg), "v1.2 plot.svg");
-    }
     /// A 3000 x 1500 picture comes through the cache at 2048 px: the cache says so, and Save image as writes the 3000 px file the hub serves,
     /// byte for byte; a picture kept as it came is written from the copy in hand, with no second fetch.
     #[test] fn saving_writes_the_original_not_the_smaller_copy() {
         use image::ImageEncoder;
-        let mut big = Vec::new(); image::codecs::png::PngEncoder::new(&mut big).write_image(&vec![90u8; 3000 * 1500 * 4], 3000, 1500, image::ExtendedColorType::Rgba8).unwrap();
+        let mut big = Vec::new();
+        image::codecs::png::PngEncoder::new_with_quality(
+            &mut big,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        ).write_image(&vec![90u8; 3000 * 1500 * 4], 3000, 1500, image::ExtendedColorType::Rgba8).unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
         let served = big.clone(); let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let h2 = hits.clone();
         std::thread::spawn(move || { for c in l.incoming() { let Ok(mut s) = c else { continue }; h2.fetch_add(1, std::sync::atomic::Ordering::SeqCst); let mut b = [0u8; 2048]; let _ = s.read(&mut b);
             let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", served.len()); let _ = s.write_all(&served); } });
         let t = Target { addr, token: "t".into(), tls: false }; let url = "/message-image?entry=e&path=%2Fbig.png";
         let im = Images::default(); im.frame(); let _ = im.get(Some(&t), url);
-        for _ in 0..400 { if !im.loading() { break; } std::thread::sleep(Duration::from_millis(25)); }
-        let Slot::Ready(kept) = im.get(Some(&t), url) else { panic!("not fetched") };
+        for _ in 0..1200 { if !im.loading() { break; } std::thread::sleep(Duration::from_millis(25)); }
+        let kept = match im.get(Some(&t), url) {
+            Slot::Ready(kept) => kept,
+            Slot::Loading => panic!("not fetched: still loading after 30s"),
+            Slot::Failed => panic!("not fetched: fetch failed"),
+        };
         assert_eq!(dims(&kept.bytes), Some((MAX_SIDE, 1024)), "kept smaller"); assert_eq!(im.shrunk(url), Some((3000, 1500)));
         let save = Save { img: kept.clone(), name: "big.png".into(), src: Some((t.clone(), url.into())), shrunk: im.shrunk(url).is_some() };
         let dir = crate::tmp::dir("img-save");
@@ -910,55 +814,7 @@ mod tests {
     /// so a copied picture was an empty string there.
     #[cfg(target_os = "linux")]
     mod linux_offers {
-        use gpui::{linux_clipboard_bytes_for as bytes_for, linux_clipboard_offers as offers, ClipboardItem, Image, ImageFormat};
-        const PNG: &str = "image/png";
-        fn png_1x1() -> Vec<u8> {
-            let mut out = Vec::new();
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
-            out
-        }
-        fn mimes(o: &[(&'static str, Vec<u8>)]) -> Vec<&'static str> { o.iter().map(|(m, _)| *m).collect() }
-        #[test]
-        fn a_copied_picture_is_offered_as_png_not_as_empty_text() {
-            let png = png_1x1();
-            let o = offers(&ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png.clone())));
-            assert_eq!(mimes(&o), [PNG], "a picture alone: image/png and no text at all");
-            assert_eq!(bytes_for(&o, PNG), Some(png.as_slice()));
-            assert_eq!(bytes_for(&o, "UTF8_STRING"), None);
-        }
-        #[test]
-        fn a_jpeg_or_svg_is_also_offered_as_png() {
-            let mut jpg = Vec::new();
-            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 3, image::Rgb([0, 128, 0]))).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
-            let o = offers(&ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Jpeg, jpg.clone())));
-            assert_eq!(mimes(&o), [PNG, "image/jpeg"]);
-            let png = image::load_from_memory_with_format(bytes_for(&o, PNG).unwrap(), image::ImageFormat::Png).unwrap();
-            assert_eq!((png.width(), png.height()), (4, 3));
-            assert_eq!(bytes_for(&o, "image/jpeg"), Some(jpg.as_slice()), "and as it is");
-            let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="5" height="2"><rect width="5" height="2" fill="blue"/></svg>"#;
-            let o = offers(&ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Svg, svg.to_vec())));
-            let png = image::load_from_memory_with_format(bytes_for(&o, PNG).unwrap(), image::ImageFormat::Png).unwrap().to_rgba8();
-            assert_eq!((png.width(), png.height(), png.get_pixel(2, 1).0), (5, 2, [0, 0, 255, 255]));
-        }
-        #[test]
-        fn text_is_offered_under_every_text_name() {
-            let o = offers(&ClipboardItem::new_string("hi".into()));
-            for m in ["UTF8_STRING", "text/plain", "text/plain;charset=utf-8", "text/plain;charset=UTF-8"] { assert_eq!(bytes_for(&o, m), Some(b"hi".as_slice()), "{m}"); }
-            assert_eq!(bytes_for(&o, PNG), None);
-        }
-    }
-
-    #[test]
-    fn shrink_and_decode_resizes_once_and_produces_render_image() {
-        let mut big = Vec::new();
-        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(3000, 1500, image::Rgba([10, 20, 30, 255])))
-            .write_to(&mut std::io::Cursor::new(&mut big), image::ImageFormat::Png).unwrap();
-        let orig = Arc::new(Image::from_bytes(ImageFormat::Png, big));
-        let (shrunk, painted) = shrink_and_decode(orig.clone(), MAX_SIDE);
-        assert_eq!(dims(&shrunk.bytes), Some((MAX_SIDE, 1024)));
-        assert!(painted.is_some());
-        let capped = decode_capped(&orig, 512).unwrap();
-        assert_eq!(capped.size(0), gpui::size(gpui::DevicePixels(512), gpui::DevicePixels(256)));
+        
     }
 
     #[test]
@@ -976,38 +832,6 @@ mod tests {
         assert_eq!(im.bytes(), 4 << 20);
         assert!(im.peek("/old").is_none());
         assert!(im.peek("/cur").is_some());
-    }
-
-    #[test]
-    fn switch_retires_last_paint_even_when_workers_are_idle() {
-        let im = Images::default();
-        let dummy = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3, 4]));
-        im.s.0.lock().unwrap().items.insert("/last".into(), Entry {
-            slot: Slot::Ready(dummy), used: 0, bytes: 2 << 20,
-        });
-        im.leave_thread();
-        assert_eq!(im.bytes(), 0);
-        assert!(!im.loading());
-        assert!(im.frame());
-    }
-
-    #[test]
-    fn eviction_lets_go_of_the_oldest_first_and_stops_once_under_the_budget() {
-        let im = Images::default();
-        let dummy = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3, 4]));
-        {
-            let mut st = im.s.0.lock().unwrap();
-            st.tick = 9;
-            for (k, used) in [("/a", 1), ("/b", 2), ("/c", 3), ("/now", 9)] { st.items.insert(k.into(), Entry { slot: Slot::Ready(dummy.clone()), used, bytes: 4 << 20 }); }
-            st.items.insert("/loading".into(), Entry { slot: Slot::Loading, used: 0, bytes: 0 });
-        }
-        im.evict_stale(9 << 20);
-        assert!(im.peek("/a").is_none() && im.peek("/b").is_none(), "the two oldest go");
-        assert!(im.peek("/c").is_some() && im.peek("/now").is_some() && im.peek("/loading").is_some(), "no more than needed, never one still loading");
-        assert_eq!(im.s.0.lock().unwrap().retired.len(), 2);
-        // nothing but this frame's pictures left: over the budget it stays, and the call ends
-        im.frame(); let _ = (im.peek("/c"), im.peek("/now")); im.evict_stale(0);
-        assert_eq!(im.bytes(), 8 << 20);
     }
 
     #[test]

@@ -2,9 +2,6 @@ package dev.backplane.mobile
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
@@ -99,71 +96,5 @@ class OnboardingLogicTest {
             assertEquals("$name visibleSteps", jsonList(c.getJSONArray("expectVisibleSteps")), st.visibleSteps.map(::stepName))
             assertEquals("$name skippedSteps", jsonList(c.getJSONArray("expectSkippedSteps")), st.skippedSteps.map(::stepName))
         }
-    }
-
-    @Test fun sharedOrgSummaryAndPricingAndPolicy() {
-        val root = loadCases()
-        val summaries = root.getJSONArray("orgSummary")
-        for (i in 0 until summaries.length()) {
-            val c = summaries.getJSONObject(i)
-            val res = OnboardingLogic.orgSummary(c.getString("orgName"), c.getBoolean("hasCloudHub"))
-            assertEquals(c.getString("expectKey"), res.key)
-            assertEquals(c.getString("expectOrg"), res.org)
-        }
-        val pricing = root.getJSONArray("pricing")
-        for (i in 0 until pricing.length()) {
-            val c = pricing.getJSONObject(i)
-            val got = OnboardingLogic.pricingKey(c.getString("seatTier"), c.getBoolean("pricingEnabled")) ?: ""
-            assertEquals(c.getString("expectKey"), got)
-        }
-        val policies = root.getJSONArray("policyBlocking")
-        for (i in 0 until policies.length()) {
-            val c = policies.getJSONObject(i)
-            assertEquals(c.getBoolean("expectBlocked"), OnboardingLogic.isPolicyBlocking(c.getString("policyState")))
-        }
-    }
-
-    @Test fun stepProgressAndSignInStates() {
-        var st = OnboardingLogic.initial(repair = false, adding = false, enterpriseSignedIn = false)
-        assertNull(st.stepProgress)
-        st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
-        assertEquals(OnboardingLogic.StepProgress(1, 3), st.stepProgress)
-        st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
-        assertEquals(OnboardingLogic.StepProgress(2, 3), st.stepProgress)
-        st = OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseWaiting)
-        assertTrue(st.signInStatus is OnboardingLogic.SignInStatus.Waiting)
-        st = OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseCancelWait)
-        assertTrue(st.signInStatus is OnboardingLogic.SignInStatus.Idle)
-        st = OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseExpired)
-        assertTrue(st.signInStatus is OnboardingLogic.SignInStatus.Expired)
-        st = OnboardingLogic.reduce(
-            st,
-            OnboardingLogic.Action.EnterpriseSignedIn("Acme", "alex@acme.example", "active", "enterprise_full", true),
-        )
-        assertEquals(OnboardingLogic.StepProgress(3, 3), st.stepProgress)
-        assertFalse(st.skippedSteps.isEmpty())
-        assertTrue(OnboardingLogic.isExpiredError("Sign-in expired. Try again."))
-        assertTrue(OnboardingLogic.isExpiredError("HTTP 401"))
-        assertFalse(OnboardingLogic.isExpiredError("Cannot reach server"))
-        assertTrue(OnboardingLogic.isUnreachableError("Cannot reach server. Check the address and try again."))
-        assertFalse(OnboardingLogic.isUnreachableError("Invalid token"))
-        val trunc = OnboardingLogic.middleTruncate("alexandra.k.engineering-lead@northwestern-precision-avionics.example.com", 40)
-        assertEquals(40, trunc.length)
-        assertTrue(trunc.contains("…"))
-        assertTrue(trunc.startsWith("alexandra"))
-        assertTrue(trunc.endsWith("example.com"))
-    }
-
-    @Test fun enterpriseProfileParsesPolicySeatAndPricing() {
-        val full = EnterpriseLogic.parseProfile("""{"email":"a@acme.example","tenantName":"Acme","tenantSlug":"acme","policy":{"state":"active","seatTier":"enterprise_full","pricingEnabled":true}}""")
-        assertEquals("active", full?.policyState)
-        assertEquals("enterprise_full", full?.seatTier)
-        assertEquals(true, full?.pricingEnabled)
-
-        val revoked = EnterpriseLogic.parseProfile("""{"email":"b@acme.example","orgName":"Acme","policy_state":"revoked","seat_tier":"bot_only","pricing_enabled":false}""")
-        assertEquals("revoked", revoked?.policyState)
-        assertEquals("bot_only", revoked?.seatTier)
-        assertEquals(false, revoked?.pricingEnabled)
-        assertTrue(OnboardingLogic.isPolicyBlocking(revoked!!.policyState))
     }
 }

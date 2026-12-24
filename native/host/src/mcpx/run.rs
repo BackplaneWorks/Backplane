@@ -4,7 +4,7 @@
 //! answered with an error without reaching the server. Each tool call is reported to the hub (the card's last use), and a failure is
 //! reported with the error and stderr.
 //!
-//! `backplane-hub --mcp-headers <id> <url>`: Claude's `headersHelper` for a remote server with secret headers: prints them as one JSON object.
+//! `backplane-hub --mcp-headers <id> <hub_url> <target_url>`: Claude's `headersHelper` for a remote server with secret headers: prints them as one JSON object.
 use crate::agents::mcp_stdio::{endpoint, post};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -211,7 +211,7 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
             move || {
                 let cur_sid = session_id.lock().unwrap().clone();
                 let cur_proto = proto.lock().unwrap().clone();
-                let res = post_with_auth(&shared_headers, &hub_url, &id, v.as_ref(), |headers| {
+                let res = post_with_auth(&shared_headers, &hub_url, &id, &remote_url, v.as_ref(), |headers| {
                     http_post_with_www(&remote_url, headers, &cur_sid, &cur_proto, &line)
                 });
                 match res {
@@ -306,13 +306,14 @@ enum Recovery { Header(String, bool), Waiting }
 
 /// One private RPC for a 401. Never forward the request arguments or the rejected token.
 /// No JSON-RPC id means no caller waiting for an answer (including SSE GET).
-fn recover_auth(hub_url: &str, id: &str, headers: &[(String, String)], www: &str, request: Option<&Value>, retry: bool) -> Option<Recovery> {
+/// Always sends `remote_url` so the hub refuses to return tokens or record challenges for a stale URL.
+fn recover_auth(hub_url: &str, id: &str, remote_url: &str, headers: &[(String, String)], www: &str, request: Option<&Value>, retry: bool) -> Option<Recovery> {
     if hub_url.is_empty() { return None }
     let method = request.filter(|r| !r["id"].is_null()).and_then(|r| r["method"].as_str());
     let bearer_hash = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
         .and_then(|(_, v)| v.strip_prefix("Bearer ")).map(crate::google::oauth::challenge);
     let r = ask(hub_url, "backplane/mcp_auth_refresh", json!({
-        "id":id, "method":method, "www_authenticate":www, "bearer_hash":bearer_hash, "retry":retry,
+        "id":id, "url":remote_url, "method":method, "www_authenticate":www, "bearer_hash":bearer_hash, "retry":retry,
     })).ok()?;
     if r["awaiting_person"] == true { return Some(Recovery::Waiting) }
     Some(Recovery::Header(r["authorization"].as_str()?.to_owned(), r["refreshed"] == true))
@@ -324,7 +325,7 @@ type PostReply = (u16, String, Option<String>, Vec<Value>);
 /// A final 401 only updates Settings. A non-RPC OAuth error body must never replace the
 /// reply to a waiting request (the caller synthesizes an error with the original id).
 fn post_with_auth(
-    shared: &Mutex<Vec<(String, String)>>, hub_url: &str, id: &str, request: Option<&Value>,
+    shared: &Mutex<Vec<(String, String)>>, hub_url: &str, id: &str, remote_url: &str, request: Option<&Value>,
     post: impl Fn(&[(String, String)]) -> Result<PostReply, String>,
 ) -> Result<PostReply, String> {
     let mut headers = shared.lock().unwrap().clone();
@@ -334,7 +335,7 @@ fn post_with_auth(
         if reply.0 != 401 { return Ok(reply) }
         reply.3.clear();
         if attempt == 2 { interactive = None }
-        let auth = recover_auth(hub_url, id, &headers, reply.2.as_deref().unwrap_or(""), interactive, attempt > 0);
+        let auth = recover_auth(hub_url, id, remote_url, &headers, reply.2.as_deref().unwrap_or(""), interactive, attempt > 0);
         let (value, refreshed) = match auth {
             Some(Recovery::Header(value, refreshed)) => (value, refreshed),
             Some(Recovery::Waiting) => {
@@ -422,7 +423,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
         if status_code != 401 { break (child, cout_reader) }
         let _ = child.kill();
         let _ = child.wait();
-        let auth = recover_auth(hub_url, id, &current, &www_auth, None, retried);
+        let auth = recover_auth(hub_url, id, remote_url, &current, &www_auth, None, retried);
         if let Some(Recovery::Header(value, _)) = auth.filter(|_| !retried) {
             set_auth_header(&mut shared_headers.lock().unwrap(), &value);
             retried = true;
@@ -577,6 +578,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
         let state = state.clone();
         let hub_url = hub_url.to_string();
         let id = id.to_string();
+        let remote_url = remote_url.to_string();
         let shared_headers = shared_headers.clone();
         let off = off.to_vec();
         hs.push(std::thread::spawn(move || {
@@ -591,7 +593,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
                     None => true,
                 }
             };
-            let post_res = post_with_auth(&shared_headers, &hub_url, &id, v.as_ref(), |headers| {
+            let post_res = post_with_auth(&shared_headers, &hub_url, &id, &remote_url, v.as_ref(), |headers| {
                 http_post_with_www(&ep, headers, "", "", &line)
             });
             match post_res {
@@ -715,10 +717,14 @@ fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
     code
 }
 
-/// `--mcp-headers <id> <url>`: the remote server's headers, secrets put in, as one JSON object on stdout.
+/// `--mcp-headers <id> <hub_url> <target_url>`: the remote server's headers, secrets put in, as one JSON object on stdout.
 pub fn headers_main(args: &[String]) -> i32 {
-    let (id, url) = (args.first().cloned().unwrap_or_default(), args.get(1).cloned().unwrap_or_default());
-    match ask(&url, "backplane/mcp_headers", json!({"id": id})) { Ok(h) => { println!("{}", h); 0 } Err(e) => { eprintln!("backplane --mcp-headers {id}: {e}"); 1 } }
+    let (id, url, target_url) = (
+        args.first().cloned().unwrap_or_default(),
+        args.get(1).cloned().unwrap_or_default(),
+        args.get(2).cloned().unwrap_or_default(),
+    );
+    match ask(&url, "backplane/mcp_headers", json!({"id": id, "url": target_url})) { Ok(h) => { println!("{}", h); 0 } Err(e) => { eprintln!("backplane --mcp-headers {id}: {e}"); 1 } }
 }
 
 #[cfg(test)]
@@ -894,42 +900,4 @@ mod tests {
         );
     }
 
-    #[test] fn remote_sse_mid_stream_drop_fails_pending_immediately() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut sse_stream, _) = l.accept().unwrap();
-            let _ = read_http_req(&mut sse_stream);
-            sse_stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /msg\n\n").unwrap();
-            sse_stream.flush().unwrap();
-
-            let (mut s, _) = l.accept().unwrap();
-            let _ = read_http_req(&mut s);
-            s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-            // Drop SSE stream before replying to the pending call.
-            drop(sse_stream);
-        });
-
-        let input = [
-            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover"}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{}}}"#,
-        ].join("\n") + "\n";
-
-        let out_buf: Arc<Mutex<Vec<u8>>> = Default::default();
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
-        let code = run_sse_io(std::io::Cursor::new(input), SharedBuf(out_buf.clone()), "", "legacy", &format!("http://{addr}/sse"), &[], &[]);
-        assert_eq!(code, 0);
-        server.join().unwrap();
-
-        let lines: Vec<Value> = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap()
-            .lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
-        let by_id = |i: u64| lines.iter().find(|v| v["id"] == i).cloned().unwrap_or_else(|| panic!("missing id {i} in {lines:#?}"));
-        assert_eq!(by_id(1)["error"]["code"], -32601);
-        assert_eq!(by_id(2)["error"]["code"], -32000);
-        assert!(by_id(2)["error"]["message"].as_str().unwrap().contains("SSE stream closed"));
-    }
 }

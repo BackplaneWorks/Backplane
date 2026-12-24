@@ -16,7 +16,10 @@
 //! thread (settings/alerts.rs decides that, as it does for the desk itself; `alert` below). Each is one order, through the same respect, book and collapsing as any other;
 //! the uberbot's own orders are unchanged.
 mod android;
+pub mod glance;
+pub mod risk;
 mod island;
+pub mod widgets;
 pub mod apns;
 pub mod enterprise;
 pub mod page;
@@ -30,6 +33,9 @@ use tokio::sync::mpsc;
 
 pub const BOOK: &str = "push.book";
 pub const DIAG: &str = "push.diag";
+/// Threads the person muted for a while: `{thread: until}` in seconds. Requests still come through; news does not.
+pub const MUTES: &str = "push.mutes";
+pub const MUTE_MAX_S: u64 = 7 * 86400;
 pub const QUIET: &str = "notify.quiet";
 pub const QUIET_URGENT: &str = "notify.quiet.urgent";
 pub const SOUND: &str = "notify.sound";
@@ -166,7 +172,7 @@ pub fn alert_may(w: &World, thread: &str, kind: &str) -> bool {
 static HUB_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub fn hub_url() -> String { HUB_URL.get().cloned().unwrap_or_default() }
 pub fn set_hub_url(u: &str) { let _ = HUB_URL.set(crate::net::homemove::public_url(u)); }
-pub fn reserved(key: &str) -> bool { key == BOOK || key == DIAG || key.starts_with(SIGNIN) }
+pub fn reserved(key: &str) -> bool { key == BOOK || key == DIAG || key == MUTES || key.starts_with(widgets::KEY) || key.starts_with(SIGNIN) }
 /// The hub's record that a provider's sign-in expired with no account to take over (settings/accounts_hub.rs `signin_alert`): written, the uberbot's one needs_you alert goes
 /// (the uberbot cannot say it itself: it runs on an account too, and on Nov 7 it was the one that had expired); emptied, the alert is dealt with.
 pub const SIGNIN: &str = "account.signin.alert.";
@@ -391,7 +397,7 @@ pub struct Say { pub key: String, pub title: String, pub body: String, pub threa
 pub fn collapse(items: &[Item], title: &str, home: &str, _stamp: &str) -> Say {
     if let [i] = items {
         return Say {
-            key: collapse_id(&format!("push-{}", i.id)),
+            key: collapse_id(&if thread_news(i) { format!("push-thread-{}", i.thread) } else { format!("push-{}", i.id) }),
             title: if title.is_empty() { "Backplane".into() } else { title.into() },
             body: plain(&i.text, 180),
             thread: i.thread.clone(),
@@ -421,6 +427,36 @@ pub fn collapse(items: &[Item], title: &str, home: &str, _stamp: &str) -> Say {
         sub: if same_sub { items[0].sub.clone() } else { String::new() },
         room: if same_room { items[0].room.clone() } else { String::new() },
     }
+}
+/// How a phone treats one alert (`apns::Frame::treated`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Treat { pub category: &'static str, pub level: &'static str, pub relevance: f64, pub risk: &'static str }
+/// Allow and Deny appear only on a request that fits in the alert whole and costs little to allow (`quick`); any other approval offers Review. A question takes a typed
+/// answer. Only what waits on the person is time-sensitive; a digest is passive.
+pub fn treat(say: &Say, ask_kind: &str, risk: &'static str, quick: bool) -> Treat {
+    let t = |category, level, relevance, risk| Treat { category, level, relevance, risk };
+    if !say.ask.is_empty() {
+        return match ask_kind {
+            "question" | "input" => t("THREAD_REPLY", "time-sensitive", 0.9, "reply"),
+            _ if quick => t("APPROVAL_ASK", "time-sensitive", 1.0, risk),
+            _ => t("APPROVAL_REVIEW", "time-sensitive", 1.0, if risk.is_empty() { "high" } else { risk }),
+        };
+    }
+    match say.reason.as_str() {
+        "needs_you" => t(if say.link.is_empty() && !say.thread.is_empty() { "THREAD_REPLY" } else { "OPEN" }, "time-sensitive", 0.9, ""),
+        "digest" => t("OPEN", "passive", 0.1, ""),
+        _ if say.thread.is_empty() => t("OPEN", "active", 0.4, ""),
+        _ => t("THREAD_DONE", "active", 0.5, ""),
+    }
+}
+/// What left the book, for the phone's own clearing (`apns::Frame::dismissing`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dealt { pub ask: String, pub thread: String }
+/// A thread's own news (its alert record, not a request): the next one says what this one said and more, so it takes its place on the phone and in the book.
+fn thread_news(i: &Item) -> bool { i.ask.is_empty() && !i.thread.is_empty() && i.reason != "needs_you" && i.id.starts_with("alert-") && !i.id.starts_with("alert-ask-") }
+/// Threads still muted at `now`.
+pub fn mutes(v: Option<&str>, now: u64) -> std::collections::BTreeMap<String, u64> {
+    v.and_then(|v| serde_json::from_str::<std::collections::BTreeMap<String, u64>>(v).ok()).unwrap_or_default().into_iter().filter(|(_, until)| *until > now).collect()
 }
 /// Who hears it: a device that is not muted, and a muted one only for what the person let through.
 pub fn hears(d: &Device, through: bool) -> bool { d.kind == "alert" && d.platform == "ios" && (!d.mute || through) }
@@ -486,8 +522,8 @@ async fn persist_diag(hub: &Arc<Hub>, diag: &Arc<Mutex<Diagnostics>>, now: u64) 
     }
 }
 
-enum Msg { Devices, Order(Value), Asked(String), Spoke(String), Seen(String), Clear, Prefs, TimeoutChanged, SignIn(String, String), Secret(String, String), #[cfg(test)] RemindNow, #[cfg(test)] FlushNow, #[cfg(test)] Drained(tokio::sync::oneshot::Sender<()>) }
-pub struct Push { tx: mpsc::UnboundedSender<Msg>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, diag: Arc<Mutex<Diagnostics>> }
+enum Msg { Devices, Order(Value), Asked(String), Spoke(String), Seen(String), Clear, Prefs, TimeoutChanged, SignIn(String, String), Secret(String, String), Widget(String), #[cfg(test)] RemindNow, #[cfg(test)] FlushNow, #[cfg(test)] Drained(tokio::sync::oneshot::Sender<()>) }
+pub struct Push { tx: mpsc::UnboundedSender<Msg>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, diag: Arc<Mutex<Diagnostics>>, live: Arc<glance::Live> }
 impl Push {
     /// `push.seen`: a device opened the thread.
     pub fn seen(&self, thread: &str) { let _ = self.tx.send(Msg::Seen(thread.into())); }
@@ -788,19 +824,29 @@ impl crate::api::Observer for Watch {
             Some("SettingSet") if e["key"].as_str() == Some(crate::import014::ACK) => tx.send(Msg::Seen(String::new())),
             Some("SettingSet") if e["key"].as_str().map_or(false, |k| k.starts_with(SIGNIN)) => tx.send(Msg::SignIn(e["key"].as_str().unwrap_or("").into(), e["value"].as_str().unwrap_or("").into())),
             Some("SettingSet") if e["key"].as_str().map_or(false, |k| k.starts_with(SECRET)) => tx.send(Msg::Secret(e["key"].as_str().unwrap_or("").trim_start_matches(SECRET).into(), e["value"].as_str().unwrap_or("").into())),
+            Some("SettingSet") if e["key"].as_str().is_some_and(|k| k.starts_with(widgets::KEY)) => tx.send(Msg::Widget(e["key"].as_str().unwrap_or("").trim_start_matches(widgets::KEY).into())),
             _ => Ok(()),
         }; }
     }
 }
 
-/// `push.seen {thread}`, `push.clear`, `push.state`, `push.status`, `push.test`.
+/// `push.seen {thread}`, `push.clear`, `push.state`, `push.status`, `push.test`, `push.mute {thread, seconds}` (0 ends it), `glance.get`.
 struct PushRpc(Arc<Push>);
 impl crate::api::RpcHandler for PushRpc {
-    fn methods(&self) -> &'static [&'static str] { &["push.seen", "push.state", "push.clear", "push.status", "push.test"] }
+    fn methods(&self) -> &'static [&'static str] { &["push.seen", "push.state", "push.clear", "push.status", "push.test", "push.mute", "glance.get"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a crate::api::Caller, id: &'a Value, method: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if method == "push.clear" { self.0.clear(); return vec![json!({"t":"reply","id":id,"ok":true})] }
             if method == "push.seen" { self.0.seen(p["thread"].as_str().unwrap_or("")); return vec![json!({"t":"reply","id":id,"ok":true})] }
+            if method == "glance.get" { return vec![json!({"t":"reply","id":id,"ok":true,"result":glance::snapshot(hub, &self.0.bots, &self.0.live, p["private"] == true).await})] }
+            if method == "push.mute" {
+                let (thread, now) = (p["thread"].as_str().unwrap_or(""), now_s());
+                if thread.is_empty() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"a thread"})] }
+                let mut m = mutes(hub.setting(MUTES).await.as_deref(), now);
+                let until = match p["seconds"].as_u64().unwrap_or(3600).min(MUTE_MAX_S) { 0 => { m.remove(thread); 0 } s => { m.insert(thread.into(), now + s); now + s } };
+                let v = if m.is_empty() { String::new() } else { serde_json::to_string(&m).unwrap_or_default() };
+                return vec![match hub.commit(&json!({"$":"SettingSet","key":MUTES,"value":v,"at":now})).await { Ok(_) => json!({"t":"reply","id":id,"ok":true,"result":{"thread":thread,"until":until}}), Err(e) => json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")}) }];
+            }
             if method == "push.status" { return vec![json!({"t":"reply","id":id,"ok":true,"result":self.0.status(hub).await})] }
             if method == "push.test" {
                 let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
@@ -824,11 +870,11 @@ impl crate::api::RpcHandler for PushRpc {
                         say.title = "Backplane".into();
                         say.body = "•••".into();
                         String::new()
-                    } else { crate::data::quick_approval(hub,&say.thread,&say.ask).unwrap_or_default() };
+                    } else { crate::data::quick_approval(hub,&crate::data::thread_root(&m,&say.thread),&say.thread,&say.ask).unwrap_or_default() };
                     pending.push(json!({"quick":quick,"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
                 }
             }
-            vec![json!({"t":"reply","id":id,"ok":true,"result":{"pending":pending,"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"pending":pending,"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"mutes":mutes(hub.setting(MUTES).await.as_deref(), now_s()),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
         })
     }
 }
@@ -836,18 +882,21 @@ pub fn start(hub: &Arc<Hub>, bots: Arc<Bots>) -> Arc<Push> { start_with(hub, bot
 pub fn start_with(hub: &Arc<Hub>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>) -> Arc<Push> {
     let (tx, rx) = mpsc::unbounded_channel();
     let diag = Arc::new(Mutex::new(Diagnostics::default()));
-    let p = Arc::new(Push { tx, bots: bots.clone(), carrier: carrier.clone(), diag: diag.clone() });
-    island::start(hub, &bots, &carrier);
+    let live = Arc::new(glance::Live::default());
+    hub.register_observer(live.clone());
+    let p = Arc::new(Push { tx, bots: bots.clone(), carrier: carrier.clone(), diag: diag.clone(), live: live.clone() });
+    island::start(hub, &bots, &carrier, &live);
+    hub.register_rpc(Arc::new(widgets::Rpc(p.clone())));
     hub.register_observer(Arc::new(Watch(p.clone())));
     hub.register_rpc(Arc::new(PushRpc(p.clone())));
     hub.register_rpc(Arc::new(page::NotifyPage(bots.clone(), p.clone())));
     // said once at start, so a hub that cannot push says so in its log (never the values)
     { let hub = hub.clone(); tokio::spawn(async move { match apns::credentials(&hub).await { Some((.., from)) => eprintln!("backplane: push: APNs configured (from {from})"), None => match enterprise::credentials(&hub).await { Some((url, _)) => eprintln!("backplane: push: Enterprise push gateway configured ({url})"), None => eprintln!("backplane: push: APNs is not configured: set push.apns.key, push.apns.keyid and push.apns.team, or write ~/.config/backplane/apns.env") } } }); }
-    tokio::spawn(Worker { hub: hub.clone(), bots, carrier, book: Book::default(), diag }.run(rx));
+    tokio::spawn(Worker { hub: hub.clone(), bots, carrier, book: Book::default(), diag, widgets: Default::default() }.run(rx));
     p
 }
 
-struct Worker { hub: Arc<Hub>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, book: Book, diag: Arc<Mutex<Diagnostics>> }
+struct Worker { hub: Arc<Hub>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, book: Book, diag: Arc<Mutex<Diagnostics>>, widgets: widgets::Told }
 fn now_s() -> u64 { now_ms() / 1000 }
 impl Worker {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
@@ -862,12 +911,12 @@ impl Worker {
         self.publish_devices().await;
         loop {
             // a timer only while something is held; nothing runs otherwise
-            let wait = self.book.next().map(|t| Duration::from_secs(t.saturating_sub(now_s())));
+            let wait = self.book.next().into_iter().chain(self.widgets.due()).min().map(|t| Duration::from_secs(t.saturating_sub(now_s())));
             let msg = match wait {
                 Some(d) => tokio::select! { m = rx.recv() => m.map(Some), _ = tokio::time::sleep(d) => Some(None) },
                 None => rx.recv().await.map(Some),
             };
-            match msg { None => return, Some(None) => self.flush().await, Some(Some(m)) => self.on(m).await }
+            match msg { None => return, Some(None) => { self.tell_widgets().await; if self.book.next().is_some_and(|t| t <= now_s()) { self.flush().await } } Some(Some(m)) => self.on(m).await }
         }
     }
     /// The phones that hear a push, for the Notifications page (`info["push.devices"]`: handles, never tokens).
@@ -876,19 +925,20 @@ impl Worker {
         match m {
             Msg::Devices => self.publish_devices().await,
             Msg::Order(e) => self.order(e).await,
-            Msg::Asked(id) => self.deal(move |i| !id.is_empty() && i.ask == id).await,
+            Msg::Asked(id) => { let d = Dealt { ask: id.clone(), ..Default::default() }; self.deal(d, move |i| !id.is_empty() && i.ask == id).await }
             // an approval stays until it is answered: looking at it is not dealing with it
             // and so does a secret request: it leaves when the secret is set or dismissed (`Msg::Secret`)
-            Msg::Spoke(t) | Msg::Seen(t) => self.deal(move |i| i.thread == t && i.ask.is_empty() && !secret_item(&i.id)).await,
-            Msg::Clear => self.deal(|i| i.ask.is_empty() && !secret_item(&i.id)).await,
+            Msg::Spoke(t) | Msg::Seen(t) => self.deal(Dealt { thread: t.clone(), ..Default::default() }, move |i| i.thread == t && i.ask.is_empty() && !secret_item(&i.id)).await,
+            Msg::Clear => self.deal(Dealt::default(), |i| i.ask.is_empty() && !secret_item(&i.id)).await,
             Msg::Secret(name, v) => self.secret(&name, &v).await,
+            Msg::Widget(id) => { self.widgets.changed(&id, now_s()); self.tell_widgets().await }
             #[cfg(test)] Msg::Drained(done) => { let _ = done.send(()); }
             #[cfg(test)] Msg::RemindNow => { for i in &mut self.book.held { if i.id.ends_with("-again") { i.due = 0 } } self.flush().await }
             #[cfg(test)] Msg::FlushNow => { for i in &mut self.book.held { if !i.id.ends_with("-again") { i.due = 0 } } self.flush().await }
             // the record of an expired sign-in: the alert, once; its clearing (the account is back) takes it off every phone
             Msg::SignIn(key, v) => {
                 let provider = key.strip_prefix(SIGNIN).unwrap_or("").to_string();
-                if v.is_empty() { let pre = format!("signin-{provider}-"); return self.deal(move |i| i.id.starts_with(&pre)).await }
+                if v.is_empty() { let pre = format!("signin-{provider}-"); return self.deal(Dealt::default(), move |i| i.id.starts_with(&pre)).await }
                 let rec: Value = serde_json::from_str(&v).unwrap_or(Value::Null);
                 let e = { let w = self.bots.world_read().await; signin_order(&w, &key, &rec, now_s()) };
                 match e { Some(e) => { let _ = self.hub.commit(&e).await; } None => eprintln!("push: a sign-in expired and there is no uberbot to say so") }
@@ -926,7 +976,7 @@ impl Worker {
     /// A secret request: its alert, its line in the uberbot's conversation and its one reminder, once a request (asking again while it waits adds nothing); its end clears them.
     async fn secret(&mut self, name: &str, v: &str) {
         let pre = secret_id(name);
-        if v.is_empty() { return self.deal(move |i| i.id.starts_with(&pre)).await }
+        if v.is_empty() { return self.deal(Dealt::default(), move |i| i.id.starts_with(&pre)).await }
         if self.book.open.iter().chain(&self.book.held).any(|i| i.id.starts_with(&pre)) { return }
         let b: Value = serde_json::from_str(v).unwrap_or(Value::Null);
         let (thread, purpose) = (b["thread"].as_str().unwrap_or("").to_string(), b["purpose"].as_str().unwrap_or("").to_string());
@@ -981,6 +1031,13 @@ impl Worker {
         if !item.ask.is_empty() && crate::data::ask_thread(&self.hub, &item.ask).is_none() { return }
         // Deterministic dedup: never double-deliver or double-count across retries/reconnects/restarts.
         if self.book.is_duplicate(&item, now) { return }
+        // a thread the person muted keeps its news to itself; what waits on them still comes
+        if item.ask.is_empty() && item.reason != "needs_you" && mutes(self.hub.setting(MUTES).await.as_deref(), now).contains_key(&item.thread) {
+            self.book.remember(&item.id, now);
+            self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "suppressed".into(), reason: "The thread is muted".into(), reason_code: "suppressed_thread_muted".into(), suppressed: true, ..Default::default() });
+            self.save().await;
+            return persist_diag(&self.hub, &self.diag, now).await;
+        }
         let (quiet, allowed) = self.quiet(now).await;
         let burst = self.hub.setting(BURST).await.and_then(|v| v.parse().ok()).unwrap_or(BURST_S);
         let base_due = route(now, self.book.last, burst, quiet, allowed && item.reason == "needs_you");
@@ -1040,7 +1097,7 @@ impl Worker {
         if ready.is_empty() { return self.save().await }
         // a secret's reminder takes the place of the alert it repeats (one on the phone, one in the badge)
         let first: Vec<String> = ready.iter().filter_map(|i| i.id.strip_suffix("-again").map(str::to_string)).collect();
-        if !first.is_empty() { self.deal(move |i| first.contains(&i.id)).await }
+        if !first.is_empty() { self.deal(Dealt::default(), move |i| first.contains(&i.id)).await }
         self.deliver(ready).await
     }
     async fn deliver(&mut self, mut items: Vec<Item>) {
@@ -1053,15 +1110,23 @@ impl Worker {
             say.title = "Backplane".into();
             say.body = "•••".into();
         }
+        // a thread's newer news replaces its older on the phone (same collapse id), so the book holds one
+        self.book.open.retain(|o| !(thread_news(o) && items.iter().any(|i| thread_news(i) && i.thread == o.thread)));
         for i in &mut items { i.key = say.key.clone(); i.deferred = false; self.book.remember(&i.id, now); }
         self.book.open.extend(items.iter().cloned()); self.book.last = now; self.book.trim(now);
         let through = self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on") && say.reason == "needs_you";
         let badge = self.book.badge(self.asks());
         let sound = sound_on(self.hub.setting(SOUND).await.as_deref());
-        let frame = apns::Frame::alert_with_sound(&say, badge, sound);
+        let root = crate::data::thread_root(&*self.hub.model.read().await, &say.thread);
+        let quick = if streamer { String::new() } else { crate::data::quick_approval(&self.hub,&root,&say.thread,&say.ask).unwrap_or_default() };
+        let (kind, risk) = crate::data::ask_risk(&self.hub, &root, &say.ask);
+        let needs = !say.ask.is_empty() || say.reason == "needs_you";
+        let project = { let m = self.hub.model.read().await; m.threads.get(&say.thread).map(|t| t.project.clone()).unwrap_or_default() };
+        let frame = apns::Frame::alert_with_sound(&say, badge, sound).treated(&treat(&say, &kind, risk, !quick.is_empty()), &quick).criteria(needs, &project, streamer);
+        // for a phone whose own Focus hides names: the same alert, saying nothing
+        let hidden = { let mut s = say.clone(); s.title = "Backplane".into(); s.body = "•••".into(); apns::Frame::alert_with_sound(&s, badge, sound).treated(&treat(&s, &kind, risk, false), "").criteria(needs, &project, true) };
         let bot = self.bots.world_read().await.bots.iter().find(|(_, b)| !b.deleted && b.thread == say.thread).map(|(id,_)|id.clone()).unwrap_or_default();
         let mut android_frame = frame.clone();
-        let quick = if streamer { String::new() } else { crate::data::quick_approval(&self.hub,&say.thread,&say.ask).unwrap_or_default() };
         android_frame.payload["quick"] = json!(quick);
         android_frame.payload["botId"] = json!(bot);
         android_frame.payload["through"] = json!(through);
@@ -1071,7 +1136,8 @@ impl Worker {
         let gate = if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(&self.hub).await.is_none() { enterprise::credentials(&self.hub).await } else { None };
         let (sent, failed, why) = match &gate {
             Some((url, token)) => {
-                let (s, f, w, res) = enterprise::send_detailed(&self.hub, url, token, &frame, through).await;
+                // the gateway sends one text to every phone, so one that hides names hides them on all
+                let (s, f, w, res) = enterprise::send_detailed(&self.hub, url, token, if hearing.iter().any(|d| d.private) { &hidden } else { &frame }, through).await;
                 let mut g = self.diag.lock().unwrap();
                 for r in &res {
                     let (summary, hint) = apns::diagnose(&r.reason);
@@ -1079,7 +1145,11 @@ impl Worker {
                 }
                 (s, f, w)
             }
-            None => self.send(hearing.iter().copied(), &frame).await,
+            None => {
+                let (a, af, aw) = self.send(hearing.iter().copied().filter(|d| !d.private), &frame).await;
+                let (b, bf, bw) = self.send(hearing.iter().copied().filter(|d| d.private), &hidden).await;
+                (a + b, af + bf, aw.or(bw))
+            }
         };
         let (sent, failed, why) = (sent+a, failed+af, why.or(aw));
         {
@@ -1106,7 +1176,7 @@ impl Worker {
         if !home.is_empty() { evs.push(json!({"$":"MessagePosted","thread":home,"msg":format!("tell:push-undelivered-{now}"),"role":"assistant","text":apns::undelivered_tell(&text),"at":now})) }
         for e in evs { let _ = self.hub.commit(&e).await; }
     }
-    async fn deal(&mut self, dealt: impl Fn(&Item) -> bool) {
+    async fn deal(&mut self, what: Dealt, dealt: impl Fn(&Item) -> bool) {
         let now = now_s();
         let asks = self.asks();
         let old_badge = self.book.badge(asks);
@@ -1119,7 +1189,7 @@ impl Worker {
         // If only deferred (never-delivered) items were cancelled and the phone badge did not change, no silent clear push is needed.
         if keys.is_empty() && badge == old_badge { return }
         let devices = { let w = self.bots.world_read().await; w.devices.values().cloned().collect::<Vec<_>>() };
-        let frame = apns::Frame::clear(&keys, badge);
+        let frame = apns::Frame::clear(&keys, badge).dismissing(&what);
         let _ = self.send(devices.iter().filter(|d| android::registered(d)), &frame).await;
         // recorded first: a socket (Android, the desktop) hears the clear no later than an iOS phone does
         let _ = self.hub.commit(&json!({"$":"PushCleared","keys":keys,"badge":badge,"at":now})).await;
@@ -1127,6 +1197,17 @@ impl Worker {
             if let Some((url, token)) = enterprise::credentials(&self.hub).await { let _ = enterprise::send(&self.hub, &url, &token, &frame, false).await; return }
         }
         let _ = self.send(devices.iter().filter(|d| d.kind == "alert" && d.platform == "ios"), &frame).await;
+    }
+    /// Tell the phones which widgets changed, at most once a minute: an agent may push data far more often than a phone will redraw.
+    async fn tell_widgets(&mut self) {
+        let ids = self.widgets.take(now_s());
+        if ids.is_empty() { return }
+        let frame = apns::Frame::widgets(&ids);
+        if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(&self.hub).await.is_none() {
+            if let Some((url, token)) = enterprise::credentials(&self.hub).await { let _ = enterprise::send(&self.hub, &url, &token, &frame, false).await; return }
+        }
+        let devices: Vec<Device> = { let w = self.bots.world_read().await; w.devices.values().filter(|d| d.kind == "alert" && d.platform == "ios").cloned().collect() };
+        let _ = self.send(devices.iter(), &frame).await;
     }
     fn asks(&self) -> u64 { crate::data::open_ask_total(&self.hub) }
     /// How many phones it reached, how many failed, and why the last failure occurred (never swallows Dead/BadDeviceToken).

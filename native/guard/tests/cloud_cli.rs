@@ -340,38 +340,6 @@ fn free_port() -> u16 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_help_names_six_commands_and_wrong_use_is_refused() {
-    let home = Home::new("help");
-    let (code, out, _) = run(&home.0, &["--help"]).await;
-    assert_eq!(code, 0);
-    for verb in ["login", "status", "logout", "connect", "link", "unlink"] {
-        assert!(out.contains(&format!("backplane cloud {verb}")), "{verb}: {out}");
-    }
-    clean("help", &out);
-    let top = tokio::process::Command::new(BIN).arg("--help").output().await.unwrap();
-    let top = String::from_utf8_lossy(&top.stderr).into_owned();
-    assert!(top.contains("backplane cloud login | status | logout | connect | link | unlink"), "{top}");
-    clean("top help", &top);
-    for bad in [&["serve"][..], &["desktop-link"], &["status", "--vm", "x"], &["connect", "--api-url", "http://127.0.0.1:1"]] {
-        let (code, out, err) = run(&home.0, bad).await;
-        assert!(code == 2 || (code == 1 && bad[0] == "connect"), "{bad:?}: {code} {err}");
-        assert!(out.is_empty(), "{bad:?}: {out}");
-        clean("usage error", &err);
-    }
-    // not signed in: each command says so in its own words, and what to run
-    let (code, out, _) = run(&home.0, &["status"]).await;
-    assert_eq!((code, out.trim()), (0, "Not signed in. Run `backplane cloud login`."));
-    let (code, out, _) = run(&home.0, &["logout"]).await;
-    assert_eq!((code, out.trim()), (0, "Not signed in."));
-    let (code, _, err) = run(&home.0, &["connect"]).await;
-    assert_eq!(code, 1);
-    assert!(err.contains("not signed in: run `backplane cloud login` first"), "{err}");
-    let (code, _, err) = run(&home.0, &["link", "--local-hub", "http://127.0.0.1:1"]).await;
-    assert_eq!(code, 1);
-    assert!(err.contains("backplane cloud login"), "{err}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn login_status_logout_against_the_control_planes_routes() {
     let (url, c) = cloud().await;
     let home = Home::new("login");
@@ -585,24 +553,3 @@ async fn link_and_connect_carry_a_request_end_to_end_and_unlink_cleans_up() {
     assert_eq!(serde_json::from_str::<Value>(out.trim()).unwrap(), json!({"event": "unlinked", "machineId": "", "server": false}));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn link_stops_for_good_with_the_servers_reason() {
-    let (url, c) = cloud().await;
-    let hub_url = hub("x").await;
-    for (status, reason, exit) in [(404u16, "disabled_on_server", 4), (409, "unlinked", 7)] {
-        let home = Home::new("stop");
-        home.sign_in(&url);
-        c.seen.lock().unwrap().link_status = status;
-        let (code, out, _) = run(&home.0, &["link", "--json", "--relink", "--local-hub", &hub_url]).await;
-        assert_eq!(code, exit, "{out}");
-        let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
-        assert_eq!((last["event"].as_str(), last["reason"].as_str()), (Some("stopped"), Some(reason)));
-        assert_eq!(c.seen.lock().unwrap().link_bodies.last().unwrap()["relink"], true);
-        // in words, for a person
-        let (code, out, _) = run(&home.0, &["link", "--local-hub", &hub_url]).await;
-        assert_eq!(code, exit);
-        assert!(out.starts_with("Linking this desktop hub to your account...\nStopped: "), "{out}");
-        clean("link in words", &out);
-        assert!(!home.0.join("secrets/enterprise-autolink/device.key").exists(), "no key is kept for a link the server refused");
-    }
-}

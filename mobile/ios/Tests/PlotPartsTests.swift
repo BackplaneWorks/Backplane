@@ -1,5 +1,5 @@
 // The parts of a board's 3D model against hand-built frames. Compiled with Plot.swift and PlotParts.swift alone, outside the app:
-// scripts/ios-parts-test.sh.
+// scripts/mobile/ios-unit-tests.sh.
 import Foundation
 
 var failed = 0, passed = 0

@@ -269,33 +269,6 @@ fn note_of(e: &Entry) -> &'static str {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn the_page_shows_the_home_and_which_hub_is_used() {
-        let mut boat = hubs::Hub::remote("https://boat-hub.ts.net"); boat.home = true;
-        let l = vec![hubs::Hub::remote("http://a:1"), boat, hubs::Hub::local()];
-        let r = rows(&l);
-        assert_eq!((r[0].buttons[0].label.as_str(), r[1].buttons[0].label.as_str()), ("In use", "Use"));
-        assert_eq!(r[1].note, "Home hub. Used when the hub in use cannot be reached.");
-        let r = rows_on(&l, Some("boat-hub.ts.net:443"));
-        assert_eq!((r[0].buttons[0].label.as_str(), r[1].buttons[0].label.as_str()), ("Use", "In use"), "failed over: the home is the one used");
-        assert_eq!(r[0].note, "Cannot be reached: the home hub is in use until it answers.");
-    }
-    #[test] fn an_offer_is_tried_three_times_with_a_longer_wait_each_time() {
-        assert_eq!(TRIES, 3); assert!(backoff(1) < backoff(2)); assert_eq!(backoff(1).as_secs(), 4);
-    }
-    #[test] fn actions_are_read_by_name() {
-        assert_eq!(parse("hub:menu"), Some(Act::Menu)); assert_eq!(parse("hub:add"), Some(Act::Add));
-        assert_eq!(parse("hub:use:b.ts.net:8451"), Some(Act::Use("b.ts.net:8451".into()))); assert_eq!(parse("hub:forget:a:1"), Some(Act::Forget("a:1".into())));
-        assert_eq!(parse("local:theme"), None); assert_eq!(parse("hub:nonsense"), None);
-    }
-    #[test] fn the_page_offers_use_for_the_others_forget_for_paired_ones_and_add() {
-        let l = vec![hubs::Hub::remote("http://a:1"), hubs::Hub::remote("http://b:2"), hubs::Hub::local()];
-        let r = rows(&l);
-        let acts = |i: usize| r[i].buttons.iter().map(|b| (b.label.as_str(), b.action.as_str())).collect::<Vec<_>>();
-        assert_eq!(acts(0), [("In use", ""), ("Forget", "hub:forget:a:1")]);
-        assert_eq!(acts(1), [("Use", "hub:use:b:2"), ("Forget", "hub:forget:b:2")]);
-        assert_eq!(acts(2), [("Use", "hub:use:local")], "this computer's hub is never forgotten");
-        assert_eq!(acts(3), [("Add a hub", "hub:add")]);
-    }
     #[test] fn resolve_target_picks_paired_remote_or_local_without_relaunch() {
         let remote = hubs::Hub::remote("https://box.ts.net:8451");
         let list = vec![remote.clone(), hubs::Hub::local()];

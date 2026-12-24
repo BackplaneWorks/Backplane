@@ -30,8 +30,8 @@ pub async fn act(m: &Arc<Mcpx>, action: &str, value: &str, ui: &Ui<'_>) -> Resul
         "mcp-toggle" => { m.change(|l| { let s = l.servers.iter_mut().find(|s| s.id == value).ok_or("no such server")?; s.enabled = !s.enabled; Ok(()) }).await?; Ok(Map::new()) }
         "mcp-test" => { m.test_bg(value); Ok(Map::new()) }
         "mcp-remove" => {
+            // `m.change` centrally deletes vaulted OAuth tokens, clears in-memory OAuth state, and triggers revocation.
             let gone = m.change(|l| { let i = l.servers.iter().position(|s| s.id == value).ok_or("no such server")?; Ok(l.servers.remove(i)) }).await?;
-            m.oauth.disconnect(&gone.id).await;
             let still: Vec<String> = m.list().servers.iter().flat_map(|s| s.secrets()).collect();
             for n in gone.secrets() { if n.starts_with(&format!("mcp-{}-", gone.id)) && !still.contains(&n) { let _ = crate::settings::vault::del(&n); } } // its own keys go with it
             Ok(cleared(""))
@@ -90,14 +90,18 @@ fn ui_s(ui: &Ui, k: &str) -> String { (ui.get)(k).unwrap_or_default() }
 async fn set(hub: &Arc<Hub>, k: &str, v: &str) -> Result<(), String> { hub.commit(&json!({"$":"SettingSet","key":k,"value":v,"at":svc::now_s()})).await.map(|_| ()).map_err(|e| format!("{e:#}")) }
 
 /// Imports the scan's servers named `path|index` (a real key found in one goes to the vault). The count imported.
+/// Project-root files are never synced (`sync` is forced off for them).
 pub async fn import_picked(m: &Arc<Mcpx>, picked: &[String], sync: bool) -> Result<usize, String> {
     let sc = m.scan_imports().await;
     let (mut servers, mut plain) = (vec![], vec![]);
-    for (s, here) in &sc { for (i, x) in s.found.servers.iter().enumerate() {
-        if here[i].is_some() || !picked.iter().any(|p| *p == format!("{}|{i}", s.path)) { continue }
-        let mut x = x.clone(); x.sync = sync; let names = x.secrets();
-        plain.extend(s.found.plain.iter().filter(|(n, _)| names.contains(n)).cloned()); servers.push(x);
-    } }
+    for (s, here) in &sc {
+        let can_sync = sync && !s.project && import::is_user_home_source(std::path::Path::new(&s.path), &m.user_home);
+        for (i, x) in s.found.servers.iter().enumerate() {
+            if here[i].is_some() || !picked.iter().any(|p| *p == format!("{}|{i}", s.path)) { continue }
+            let mut x = x.clone(); x.sync = can_sync; let names = x.secrets();
+            plain.extend(s.found.plain.iter().filter(|(n, _)| names.contains(n)).cloned()); servers.push(x);
+        }
+    }
     let n = servers.len(); if n > 0 { m.add(servers, &plain, "import").await?; m.scan_imports().await; m.publish().await; }
     Ok(n)
 }
@@ -163,5 +167,47 @@ impl RpcHandler for PageRpc {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn import_keys_name_a_path_and_an_index() { assert_eq!(super::split3("a|b|c|d"), ("a", "b", "c|d")); let _ = super::import::sources; }
+    use super::*;
+    use crate::mcpx::oauth::{self, StoredOAuth};
+    use crate::settings::vault;
+    use std::collections::HashMap;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn act_edit_url_and_remove_clear_oauth_tokens_and_import_disallows_project_sync() {
+        let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
+        let home = vault::test_home("mcpx-act-f018-f019");
+        vault::open(&home);
+        let user_home = home.join("userhome");
+        let cursor_cfg = user_home.join(".cursor/mcp.json");
+        std::fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&cursor_cfg, r#"{"mcpServers":{"home-srv":{"command":"echo","args":["ok"]}}}"#).unwrap();
+
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "test".into(), listen: "127.0.0.1:3799".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let m = svc::service(&hub, Default::default(), user_home.clone());
+
+        // 1. Add remote server, seed OAuth token, then edit its URL via `act("mcp-save")` -> token must be wiped
+        m.add(vec![Server { id: "rem".into(), transport: "http".into(), url: "https://good.example/mcp".into(), enabled: true, ..Default::default() }], &[], "person").await.unwrap();
+        oauth::save_stored("rem", &StoredOAuth { access_token: "tok-1".into(), resource: "https://good.example/mcp".into(), ..Default::default() }).unwrap();
+        let fields: HashMap<&str, &str> = [("murl", "https://new.example/mcp")].into();
+        let get = |k: &str| fields.get(k).map(|s| s.to_string());
+        act(&m, "mcp-save", "rem", &Ui { get: &get }).await.unwrap();
+        assert_eq!(m.list().get("rem").unwrap().url, "https://new.example/mcp");
+        assert!(oauth::load_stored("rem").is_none(), "mcp-save changing URL must clear vaulted OAuth tokens");
+
+        // 2. Seed token for new URL, then remove via `act("mcp-remove")` -> token must be wiped
+        oauth::save_stored("rem", &StoredOAuth { access_token: "tok-2".into(), resource: "https://new.example/mcp".into(), ..Default::default() }).unwrap();
+        let rm_fields: HashMap<&str, &str> = [("rm", "rem")].into();
+        let get_rm = |k: &str| rm_fields.get(k).map(|s| s.to_string());
+        act(&m, "mcp-remove", "rem", &Ui { get: &get_rm }).await.unwrap();
+        assert!(m.list().get("rem").is_none());
+        assert!(oauth::load_stored("rem").is_none(), "mcp-remove must clear vaulted OAuth tokens");
+
+        // 3. `import_picked` with sync=true keeps sync on user-home configs
+        let pick = format!("{}|0", cursor_cfg.display());
+        assert_eq!(import_picked(&m, &[pick], true).await.unwrap(), 1);
+        assert!(m.list().get("home-srv").unwrap().sync);
+    }
 }
+

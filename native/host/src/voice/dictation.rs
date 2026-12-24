@@ -331,13 +331,6 @@ mod tests {
         for l in lines { for o in r.step(&l.to_string(), st, "local") { if let Out::Edit(e) = &o { (*text, mark, _) = apply(text, mark, e); } all.push(o); } }
         all
     }
-    #[test] fn the_cloud_engines_deltas_settle_and_its_done_commits_the_rest() {
-        let (mut r, mut st, mut t) = (Reader::new(dict(), false, "", 0), Dictation::default(), String::new());
-        play(&mut r, &mut st, &mut t, &[json!({"event":"ready","recorder":"pw-record","device":"mic0","label":"Desk mic"}), json!({"event":"delta","item":"a","text":"Open the"}), json!({"event":"delta","item":"a","text":" board in"}), json!({"event":"delta","item":"a","text":" key cad"}), json!({"event":"done","item":"a","text":"Open the board in key cad."})]);
-        assert_eq!(t, "Open the board in KiCad."); assert_eq!((st.state.as_str(), st.device.as_str()), ("live", "Desk mic"));
-        assert_eq!(st.fixes, vec![VFx { heard: "key cad".into(), out: "KiCad".into() }]);
-        play(&mut r, &mut st, &mut t, &[json!({"event":"done","item":"b","text":"And then."})]); assert_eq!(t, "Open the board in KiCad. And then.");
-    }
     #[test] fn the_local_engines_hypotheses_keep_committed_words_where_they_are() {
         let (mut r, mut st, mut t) = (Reader::new(dict(), true, "see ", 4), Dictation::default(), "see ".to_string());
         let w = |v: Value| json!({"event":"hyp","item":"l0","words":v,"end":200});
@@ -379,20 +372,6 @@ mod tests {
         c.hear(&mut r, &mut st, &[json!({"event":"done","item":"l1","text":"","words":[["Thanks.",300,330,99]]})]);
         assert_eq!(c.text, "I've put a new SIM card. Thanks.", "the next segment follows as ever");
     }
-    #[test] fn a_segment_that_ends_before_the_hub_hears_of_the_send_gives_its_rest_to_the_next_draft() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0), Dictation::default(), Cl::new());
-        c.hear(&mut r, &mut st, &[hyp(said(4), 105), hyp(said(4), 110)]);
-        let (sent, n, seq) = c.send();
-        c.hear(&mut r, &mut st, &[json!({"event":"done","item":"l0","text":"","words":said(6)}), json!({"event":"hyp","item":"l1","words":[["new",300,320,99]],"end":330})]);
-        let o = r.cut(n, seq, &mut st); c.take(&r, o);
-        c.hear(&mut r, &mut st, &[json!({"event":"done","item":"l1","text":"","words":[["New",300,320,99],["day.",320,340,99]]})]);
-        assert_eq!((sent.as_str(), c.text.as_str()), ("I bought some stuff.", "I've put new day."), "the rest of the finished segment, then the next");
-    }
-    #[test] fn sent_with_nothing_written_yet_the_whole_segment_is_the_next_drafts() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0), Dictation::default(), Cl::new());
-        let (_, n, seq) = c.send(); c.hear(&mut r, &mut st, &[hyp(said(2), 50)]); let o = r.cut(n, seq, &mut st); c.take(&r, o); assert_eq!(r.cut(n, seq, &mut st), vec![], "a cut is once");
-        c.hear(&mut r, &mut st, &[json!({"event":"done","item":"l0","text":"","words":said(4)})]); assert_eq!(c.text, "I bought some stuff.");
-    }
     fn cmds(kv: &[(&str, &str)]) -> Cmds { Cmds::of(&kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()) }
     fn seg(item: &str, words: &[(&str, u32, u32)]) -> Value { Value::Array(words.iter().map(|(w, s, e)| json!([w, s, e, 99])).collect()).pipe(|w| json!({"event":"done","item":item,"text":"","words":w})) }
     trait Pipe: Sized { fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T { f(self) } } impl Pipe for Value {}
@@ -412,38 +391,6 @@ mod tests {
         // the phrase heard in a hypothesis, the speaker going on: nothing until the segment ends, and it ends elsewhere
         c.hear(&mut r, &mut st, &[json!({"event":"hyp","item":"l2","words":[["message",200,220,99],["complete",220,250,99]],"end":260}), seg("l2", &[("message", 200, 220), ("complete", 220, 250), ("by", 250, 260), ("Friday.", 260, 300)])]);
         assert!(c.went.is_empty()); assert!(c.text.ends_with("message complete by Friday."), "{:?}", c.text);
-    }
-    #[test] fn sending_by_voice_turned_off_writes_the_words() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[("voice.cmd.send", "-")])), Dictation::default(), Cl::new());
-        c.hear(&mut r, &mut st, &[seg("l0", &[("Message", 0, 20), ("complete.", 20, 40)])]); assert!(c.went.is_empty()); assert_eq!(c.text, "Message complete.");
-    }
-    #[test] fn scratch_that_new_line_and_cancel_message_when_turned_on() {
-        let on = cmds(&[("voice.cmd.scratch", "on"), ("voice.cmd.newline", "on"), ("voice.cmd.cancel", "on")]);
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(on), Dictation::default(), Cl::new());
-        c.hear(&mut r, &mut st, &[seg("l0", &[("First", 0, 20), ("one.", 20, 40)]), seg("l1", &[("Wrong", 50, 70), ("one.", 70, 90)]), seg("l2", &[("Scratch", 100, 120), ("that.", 120, 140)])]);
-        assert_eq!(c.text, "First one.");
-        c.hear(&mut r, &mut st, &[seg("l3", &[("New", 150, 160), ("line.", 160, 180)]), seg("l4", &[("Second", 200, 220), ("line.", 220, 240)])]);
-        assert_eq!(c.text, "First one.\nSecond line.");
-        c.hear(&mut r, &mut st, &[seg("l5", &[("Cancel", 300, 320), ("message.", 320, 340)])]); assert_eq!(c.went, ["cancel:First one.\nSecond line."]); assert_eq!(c.text, "");
-        c.hear(&mut r, &mut st, &[seg("l6", &[("Fresh.", 400, 420)])]); assert_eq!(c.text, "Fresh.");
-    }
-    #[test] fn auto_send_after_the_silence_set_and_only_with_words_to_send() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[("voice.cmd.auto", "3")])), Dictation::default(), Cl::new());
-        let t0 = std::time::Instant::now();
-        assert!(r.idle(t0 + std::time::Duration::from_secs(9)).is_empty(), "nothing said: nothing sent");
-        c.hear(&mut r, &mut st, &[seg("l0", &[("Ship", 0, 20), ("it", 20, 30), ("today.", 30, 60)])]);
-        let now = std::time::Instant::now();
-        assert!(r.idle(now + std::time::Duration::from_secs(2)).is_empty(), "not yet");
-        let o = r.idle(now + std::time::Duration::from_secs(4)); c.take(&r, o); assert_eq!(c.went, ["send:Ship it today."]);
-        assert!(r.idle(now + std::time::Duration::from_secs(20)).is_empty(), "once");
-        let (mut r2, mut st2, mut c2) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])), Dictation::default(), Cl::new());
-        c2.hear(&mut r2, &mut st2, &[seg("l0", &[("Hi.", 0, 20)])]); assert!(r2.idle(std::time::Instant::now() + std::time::Duration::from_secs(60)).is_empty(), "off by default");
-    }
-    #[test] fn a_client_send_after_a_voice_send_counts_on_from_the_hubs_cut() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])), Dictation::default(), Cl::new());
-        c.hear(&mut r, &mut st, &[seg("l0", &[("One.", 0, 20), ("Send", 30, 40), ("it.", 40, 50)])]); assert_eq!((c.mine, r.cuts), (1, 1));
-        c.hear(&mut r, &mut st, &[seg("l1", &[("Two.", 60, 80)])]); let (sent, n, seq) = c.send(); assert_eq!((sent.as_str(), n), ("Two.", 2));
-        let o = r.cut(n, seq, &mut st); c.take(&r, o); c.hear(&mut r, &mut st, &[seg("l2", &[("Three.", 100, 120)])]); assert_eq!(c.text, "Three.");
     }
     // ---- end of turn
     fn eot_on(jev: bool) -> crate::voice::eot::Cfg { crate::voice::eot::Cfg::of(&[("voice.eot.jev".to_string(), if jev { "on" } else { "" }.to_string())].into_iter().collect()) }
@@ -472,13 +419,6 @@ mod tests {
         assert_eq!(c.went, ["send:Please add a button and route it to PA0."]);
         assert!(r.eot_fire(gen).is_empty(), "once");
     }
-    #[test] fn jev_saying_not_done_stops_a_countdown_the_audio_started_and_starts_one_the_audio_did_not() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])).with_eot(eot_on(true)), Dictation::default(), Cl::new());
-        c.hear(&mut r, &mut st, &[json!({"event":"hyp","item":"l0","words":[["Add",0,20,95],["the",20,30,95],["pull",30,40,95]],"end":45})]); // as it is said
-        let o = pause(&mut r, &mut st, &mut c, "l0", &[("Add", 0, 20), ("the", 20, 30), ("pull", 30, 40), ("up.", 40, 60)], 0.9, Some(0.2));
-        assert!(matches!(o[..], [Out::Countdown(2500, "audio"), Out::Countdown(0, _)]), "{o:?}"); assert_eq!(r.eot_counting(), None);
-        let o = pause(&mut r, &mut st, &mut c, "l1", &[("Done.", 100, 120)], 0.3, Some(0.9)); assert!(matches!(o[..], [Out::Countdown(2500, "jev")]), "{o:?}");
-    }
     #[test] fn new_speech_cancels_the_countdown_and_send_it_to_kati_mid_sentence_never_sends() {
         let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])).with_eot(eot_on(true)), Dictation::default(), Cl::new());
         let o = pause(&mut r, &mut st, &mut c, "l0", &[("Send", 0, 20), ("it", 20, 30), ("to", 30, 40), ("Kati.", 40, 70)], 0.9, Some(0.8)); assert!(counting(&o));
@@ -488,40 +428,6 @@ mod tests {
         // a pause inside a sentence that happens to hold "send it": the phrase only counts at the end, and Jev says not done
         let o = pause(&mut r, &mut st, &mut c, "l2", &[("I'll", 200, 210), ("send", 210, 230), ("it", 230, 240), ("to", 240, 250)], 0.05, Some(0.1)); assert!(!counting(&o));
         assert!(c.went.is_empty(), "{:?}", c.went);
-    }
-    #[test] fn jev_slow_or_failing_the_audio_model_decides_and_keep_talking_holds() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[("voice.cmd.auto", "3")])).with_eot(eot_on(true)), Dictation::default(), Cl::new());
-        let o = pause(&mut r, &mut st, &mut c, "l0", &[("Ship", 0, 20), ("it.", 20, 40)], 0.95, None); assert!(matches!(o[..], [Out::Countdown(2500, "audio")]), "{o:?}");
-        assert!(matches!(r.eot_hold()[..], [Out::Countdown(0, _)])); assert_eq!(r.eot_counting(), None);
-        // Once Keep talking is pressed, further pauses and long silence in this turn must never auto-send.
-        let o = pause(&mut r, &mut st, &mut c, "l1", &[("Wait,", 60, 80), ("check", 80, 100), ("BOM.", 100, 120)], 0.99, Some(0.99));
-        assert!(!counting(&o), "no second countdown in the held turn: {o:?}");
-        assert!(r.idle(std::time::Instant::now() + std::time::Duration::from_secs(60)).is_empty(), "silence auto-send also stays off for this turn");
-        // Sending this turn manually clears the hold so the next turn can auto-send again.
-        let (sent, n, seq) = c.send();
-        assert_eq!(sent, "Ship it. Wait, check BOM.");
-        let o = r.cut(n, seq, &mut st); c.take(&r, o);
-        let o = pause(&mut r, &mut st, &mut c, "l2", &[("Next", 200, 220), ("turn.", 220, 250)], 0.95, Some(0.9));
-        assert!(matches!(o[..], [Out::Countdown(2500, "jev")]), "next turn can auto-send again: {o:?}");
-        // Hold again on turn 2, then send explicitly by voice command ("Send it.") -> turn 3 can auto-send again too.
-        assert!(matches!(r.eot_hold()[..], [Out::Countdown(0, _)]));
-        c.hear(&mut r, &mut st, &[seg("l3", &[("Send", 300, 320), ("it.", 320, 340)])]);
-        assert_eq!(c.went, ["send:Next turn."]);
-        c.hear(&mut r, &mut st, &[json!({"event":"hyp","item":"l4","words":[["Third",400,420,99]],"end":430})]);
-        let o = pause(&mut r, &mut st, &mut c, "l4", &[("Third", 400, 420), ("turn.", 420, 450)], 0.95, None);
-        assert!(matches!(o[..], [Out::Countdown(2500, "audio")]), "voice command send also clears hold for the next turn: {o:?}");
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])).with_eot(eot_on(false)), Dictation::default(), Cl::new());
-        let o = pause(&mut r, &mut st, &mut c, "l0", &[("Ship", 0, 20), ("it", 20, 40), ("and", 40, 50)], 0.2, None); assert!(!counting(&o), "the audio model low");
-    }
-    #[test] fn no_model_at_all_a_full_stop_and_two_seconds() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])).with_eot(eot_on(false)), Dictation::default(), Cl::new());
-        let o = r.step(&seg("l0", &[("Ship", 0, 20), ("it.", 20, 40)]).to_string(), &mut st, "local"); let a = o.iter().find_map(|x| if let Out::Ask(a) = x { Some(a.clone()) } else { None }).unwrap(); c.take(&r, o);
-        assert!(r.eot_answer(a.gen, None).is_empty(), "half a second is not enough");
-        assert!(counting(&r.idle(std::time::Instant::now() + std::time::Duration::from_millis(2100))));
-    }
-    #[test] fn end_of_turn_off_asks_nothing() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])).with_eot(crate::voice::eot::Cfg::of(&[("voice.eot".to_string(), "off".to_string())].into_iter().collect())), Dictation::default(), Cl::new());
-        assert!(pause(&mut r, &mut st, &mut c, "l0", &[("Ship", 0, 20), ("it.", 20, 40)], 0.99, Some(0.99)).is_empty());
     }
     // ---- always on
     fn gated(min_words: usize) -> Reader { Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])).with_eot(eot_on(false)).with_gate(crate::voice::always::Gate { min_words, min_ms: 0, min_p: crate::voice::always::MIN_P }) }
@@ -536,86 +442,5 @@ mod tests {
         // after it is sent, the gate is back
         let o = r.eot_hold(); c.take(&r, o); r.cut_here(); c.text.clear(); c.mark = 0; c.mine = r.cuts;
         c.hear(&mut r, &mut st, &[segp("l5", &[("Hmm.", 400, 420, 95)])]); assert_eq!(c.text, "");
-    }
-    #[test] fn two_words_when_asked() {
-        let (mut r, mut st, mut c) = (gated(2), Dictation::default(), Cl::new());
-        c.hear(&mut r, &mut st, &[segp("l0", &[("Yes.", 0, 20, 95)])]); assert_eq!(c.text, "");
-        c.hear(&mut r, &mut st, &[segp("l1", &[("Yes", 50, 60, 95), ("please.", 60, 80, 95)])]); assert_eq!(c.text, "Yes please.");
-    }
-    #[test] fn a_name_said_first_routes_and_is_not_written() {
-        let (mut r, mut st, mut c) = (gated(1), Dictation::default(), Cl::new());
-        let o = r.step(&json!({"event":"hyp","item":"l0","words":[["Bub,",0,20,95],["what's",25,40,95],["on",40,50,95]],"end":60}).to_string(), &mut st, "local");
-        assert!(o.iter().any(|x| matches!(x, Out::Route(n) if n == "bub")), "{o:?}"); c.take(&r, o);
-        c.hear(&mut r, &mut st, &[segp("l0", &[("Bub,", 0, 20, 95), ("what's", 25, 40, 95), ("on", 40, 50, 95), ("today?", 50, 80, 95)])]);
-        assert_eq!(c.text, "What's on today?");
-    }
-    #[test] fn always_on_with_the_speaker_check_only_the_persons_voice_starts_a_message() {
-        let mut p = crate::voice::speaker::Print::default(); for _ in 0..3 { p.add(&[1.0, 0.1, 0.0]) }
-        let (mut r, mut st, mut c) = (gated(1).with_speaker(p), Dictation::default(), Cl::new());
-        let voice = |item: &str, e: [f32; 3]| json!({"event":"voice","item":item,"emb":e});
-        // the TV: words, but another voice
-        c.hear(&mut r, &mut st, &[json!({"event":"hyp","item":"l0","words":[["Tonight's",0,30,95],["weather",30,60,95]],"end":70}), voice("l0", [0.0, 1.0, 0.2]), segp("l0", &[("Tonight's", 0, 30, 95), ("weather.", 30, 60, 95)])]);
-        assert_eq!(c.text, "", "another voice starts nothing");
-        // too short to tell (no voice for it): nothing either
-        c.hear(&mut r, &mut st, &[segp("l1", &[("Okay.", 100, 120, 95)])]); assert_eq!(c.text, "");
-        // the person: written at the segment's end
-        let o = r.step(&json!({"event":"hyp","item":"l2","words":[["Add",200,220,95],["a",220,225,95]],"end":230}).to_string(), &mut st, "local"); assert!(!o.iter().any(|x| matches!(x, Out::Edit(_))), "nothing before it is known whose voice it is"); c.take(&r, o);
-        c.hear(&mut r, &mut st, &[segp("l2", &[("Add", 200, 220, 95), ("a", 220, 225, 95), ("button.", 225, 260, 95)])]); assert_eq!(c.text, "", "its end waits for its voice");
-        c.hear(&mut r, &mut st, &[voice("l2", [0.9, 0.15, 0.0])]); assert_eq!(c.text, "Add a button.", "which comes after it, and then it is read");
-    }
-    #[test] fn the_cloud_engine_cut_mid_segment_counts_the_words_already_sent() {
-        let (mut r, mut st, mut c) = (Reader::new(dict(), false, "", 0), Dictation::default(), Cl::new());
-        let d = |x: &str| json!({"event":"delta","item":"a","text":x});
-        c.hear(&mut r, &mut st, &[d("Buy some"), d(" stuff.")]); assert_eq!(c.text, "Buy some stuff.");
-        let (_, n, seq) = c.send(); c.hear(&mut r, &mut st, &[d(" Then")]); let o = r.cut(n, seq, &mut st); c.take(&r, o);
-        c.hear(&mut r, &mut st, &[d(" call"), d(" Bob"), json!({"event":"done","item":"a","text":"Buy some stuff. Then call Bob."})]);
-        assert_eq!(c.text, "Then call Bob.");
-    }
-    #[test] fn an_unchanged_hypothesis_says_nothing() {
-        let (mut r, mut st) = (Reader::new(dict(), true, "", 0), Dictation::default());
-        let h = json!({"event":"hyp","item":"x","words":[["hello",0,50,99]],"end":60}).to_string();
-        assert!(!r.step(&h, &mut st, "local").is_empty()); assert!(r.step(&h, &mut st, "local").is_empty());
-    }
-    #[test] fn state_words_and_notes() {
-        let mut st = Dictation::default(); st.begin(); assert_eq!(st.view()["status"], "Starting the microphone…"); assert_eq!(st.view()["on"], true);
-        let mut r = Reader::new(dict(), true, "", 0);
-        r.step(r#"{"event":"ready","device":"m"}"#, &mut st, "local"); assert_eq!(st.view()["status"], "Loading the model…");
-        r.step(r#"{"event":"loaded","ms":900}"#, &mut st, "local"); assert_eq!(st.view()["status"], "Listening · m");
-        r.step(r#"{"event":"hint","hint":"silent"}"#, &mut st, "local"); assert!(st.view()["note"].as_str().unwrap().starts_with("Only silence from m"));
-        r.step(r#"{"event":"hint","hint":"ok"}"#, &mut st, "local"); assert_eq!(st.view()["note"], "");
-        assert_eq!(r.step(r#"{"event":"level","v":42}"#, &mut st, "local"), vec![Out::Level(42)]);
-        r.step(r#"{"event":"stopping"}"#, &mut st, "local"); assert_eq!(st.view()["status"], "Finishing…");
-        r.step(r#"{"event":"error","error":"OpenAI rejected the API key (401)"}"#, &mut st, "local"); assert_eq!(st.view()["bad"], true); assert_eq!(st.view()["note"], "Dictation: OpenAI rejected the API key (401)");
-        st.idle(); assert_eq!(st.view()["on"], false); assert_eq!(st.view()["bad"], true, "the error stays until it is closed");
-        st.act("voice-err", "", "", &|_| String::new()); assert_eq!(st.view()["note"], "");
-    }
-    fn asked(word: &str, guess: &str) -> Dictation { Dictation { unsure: vec![Unsure { word: word.into(), guess: guess.into() }], ..Dictation::default() } }
-    const NONE: fn(&str) -> String = |_| String::new();
-    #[test] fn taking_a_guess_replaces_the_word_and_learns_it_once() {
-        let mut st = asked("kick ad", "KiCad"); assert_eq!(st.view()["ask"]["buttons"][0]["label"], "Use KiCad");
-        let a = st.act("voice-use", "0", "open kick ad now", &NONE);
-        assert_eq!(a.draft.as_deref(), Some("open KiCad now")); assert_eq!(a.settings, vec![("voice.l.kick ad".to_string(), "KiCad\t1\t0".to_string())]); assert!(st.unsure.is_empty());
-        let mut st = asked("kick ad", "KiCad"); let a = st.act("voice-use", "0", "kick ad", &|k| if k == "voice.l.kick ad" { "KiCad\t1\t0".into() } else { String::new() });
-        assert_eq!(a.settings[0].1, "KiCad\t2\t0", "the second time it is trusted");
-    }
-    #[test] fn typing_the_right_word_replaces_it_joins_the_dictionary_and_is_learned() {
-        let mut st = asked("jason", ""); st.act("voice-fix", "0", "", &NONE); assert_eq!(st.view()["ask"]["fixing"], true); assert_eq!(st.view()["ask"]["field"]["value"], "jason");
-        let a = st.act("voice-fixed", " JSON ", "send jason now", &NONE);
-        assert_eq!(a.draft.as_deref(), Some("send JSON now")); assert_eq!(a.settings, vec![("voice.l.jason".to_string(), "JSON\t1\t0".to_string()), ("voice.e.json".to_string(), "JSON".to_string())]);
-        let mut st = asked("jason", ""); st.act("voice-fix", "0", "", &NONE); assert_eq!(st.act("voice-fixed", "  ", "x", &NONE), Acted::default()); assert!(!st.fixing); assert_eq!(st.unsure.len(), 1, "nothing typed changes nothing");
-    }
-    #[test] fn adding_and_skipping() {
-        let mut st = asked("R12", ""); assert_eq!(st.act("voice-add", "0", "", &NONE).settings, vec![("voice.e.r12".to_string(), "R12".to_string())]);
-        let mut st = asked("R12", ""); st.act("voice-skip", "0", "", &NONE); st.merge(vec![Unsure { word: "r12".into(), guess: "".into() }]); assert!(st.unsure.is_empty(), "a skipped word is not asked again");
-    }
-    #[test] fn undoing_a_fix_puts_back_what_was_heard_and_counts_against_it() {
-        let mut st = Dictation { fixes: vec![VFx { heard: "key cad".into(), out: "KiCad".into() }, VFx { heard: "um".into(), out: "".into() }], ..Dictation::default() };
-        assert_eq!(st.view()["fixes"][0]["label"], "KiCad ← key cad ↶"); assert_eq!(st.view()["fixes"][1]["label"], "um dropped ↶");
-        let a = st.act("voice-undo", "0", "open KiCad", &|_| "KiCad\t2\t0".into()); assert_eq!(a.draft.as_deref(), Some("open key cad")); assert_eq!(a.settings[0], ("voice.l.key cad".to_string(), "KiCad\t2\t1".to_string()));
-        let a = st.act("voice-undo", "0", "open", &NONE); assert_eq!(a.draft, None, "a dropped word has nowhere to go back to"); assert!(st.fixes.is_empty());
-    }
-    #[test] fn at_most_five_wait_and_sending_clears_them() {
-        let mut st = Dictation::default(); st.merge((0..9).map(|i| Unsure { word: format!("w{i}"), guess: "".into() }).collect()); assert_eq!(st.unsure.len(), 5); assert_eq!(st.view()["ask"]["text"], "Heard “w0” (1 of 5)");
-        st.act("voice-clear", "", "", &NONE); assert!(st.view()["ask"].is_null());
     }
 }

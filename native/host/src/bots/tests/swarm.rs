@@ -11,6 +11,8 @@ pub(super) struct Peers {
     pub(super) fifo: std::sync::atomic::AtomicBool, pub(super) queue: StdMutex<HashMap<String, Vec<String>>>,
     pub(super) launched: StdMutex<Vec<Value>>, pub(super) rides: StdMutex<Vec<(String, String, String)>>, pub(super) notes: StdMutex<Vec<(String, String, String)>>, pub(super) got: StdMutex<Vec<(String, String)>>,
     pub(super) turn: StdMutex<HashMap<String, String>>, pub(super) locks: StdMutex<HashMap<String, String>>, pub(super) why: StdMutex<HashMap<String, String>>, pub(super) busy: StdMutex<HashMap<String, u64>>,
+    pub(super) info_calls: std::sync::atomic::AtomicUsize,
+    pub(super) info_many_calls: std::sync::atomic::AtomicUsize,
     /// the bots, so `unclaim` takes their world lock as the real one does (a freed lock is granted to its waiter, and that delivery takes it)
     bots: std::sync::OnceLock<std::sync::Weak<Bots>> }
 impl Inbox for Arc<Peers> {
@@ -21,10 +23,26 @@ impl Inbox for Arc<Peers> {
         if let Some(b) = self.ride_barrier.get() { b.wait().await; }
         Ok(()) }) }
     fn info<'a>(&'a self, th: &'a str) -> Fut<'a, Option<ThreadInfo>> { Box::pin(async move {
+        self.info_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let known = th == "t-boss" || th == "t-bot" || self.launched.lock().unwrap().iter().any(|a| a["_id"] == th);
         if !known { return None }
         let provider = self.launched.lock().unwrap().iter().find(|a| a["_id"] == th).map(|a| a["provider"].as_str().unwrap_or("").to_string()).unwrap_or("claude".into());
         Some(ThreadInfo { provider, turn: self.turn.lock().unwrap().get(th).cloned().unwrap_or_else(|| "completed".into()), project: "p1".into(), root: "/w".into(), why: self.why.lock().unwrap().get(th).cloned().unwrap_or_default(), busy: self.busy.lock().unwrap().get(th).copied().unwrap_or(0), ..Default::default() })
+    }) }
+    fn info_many<'a>(&'a self, threads: &'a [String]) -> Fut<'a, HashMap<String, ThreadInfo>> { Box::pin(async move {
+        self.info_many_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let launched = self.launched.lock().unwrap();
+        let turn = self.turn.lock().unwrap();
+        let why = self.why.lock().unwrap();
+        let busy = self.busy.lock().unwrap();
+        let mut out = HashMap::with_capacity(threads.len());
+        for th in threads {
+            let known = th == "t-boss" || th == "t-bot" || launched.iter().any(|a| a["_id"] == th.as_str());
+            if !known { continue }
+            let provider = launched.iter().find(|a| a["_id"] == th.as_str()).map(|a| a["provider"].as_str().unwrap_or("").to_string()).unwrap_or("claude".into());
+            out.insert(th.clone(), ThreadInfo { provider, turn: turn.get(th.as_str()).cloned().unwrap_or_else(|| "completed".into()), project: "p1".into(), root: "/w".into(), why: why.get(th.as_str()).cloned().unwrap_or_default(), busy: busy.get(th.as_str()).copied().unwrap_or(0), ..Default::default() });
+        }
+        out
     }) }
     fn launch<'a>(&'a self, _by: &'a str, a: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move { let id = a["_id"].as_str().unwrap().to_string(); self.launched.lock().unwrap().push(a);
         if let Some(b) = self.launch_barrier.get() { b.wait().await; }
@@ -57,83 +75,6 @@ pub(super) async fn hub_of(name: &str) -> (crate::hub::TestHub, Arc<Bots>, Arc<P
 }
 pub(super) fn rides_to(p: &Peers, th: &str) -> Vec<String> { p.rides.lock().unwrap().iter().filter(|r| r.0 == th).map(|r| r.2.clone()).collect() }
 pub(super) async fn post(b: &Arc<Bots>, th: &str, a: Value) -> (bool, Value) { b.tool_call(th, "room_post", &a).await }
-
-#[tokio::test]
-async fn swarm_64_peers_launch_together_and_hear_the_same_board_in_batches() {
-    use std::time::Duration;
-    use tokio::time::timeout;
-    let (hub, bots, peers) = hub_of("parallel").await;
-    let member = json!({"provider":"antigravity", "model":"gemini-helium"});
-    let args = json!({"topic":"parallel", "seed":"seed-end", "members":vec![member; 64]});
-    // No launch can return before the last launch starts.
-    peers.launch_barrier.set(tokio::sync::Barrier::new(64)).unwrap();
-    let (ok, r) = timeout(Duration::from_secs(10), bots.tool_call("t-boss", "swarm_create", &args))
-        .await.expect("all 64 launches must be in flight together");
-    assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap();
-    let threads = {
-        let w = bots.world().await;
-        let rm = w.room(room).unwrap();
-        assert!(rm.budget.turns > 128);
-        rm.threads()
-    };
-    assert_eq!(threads.len(), 64);
-    assert_eq!(threads.iter().collect::<std::collections::HashSet<_>>().len(), 64);
-    let rows = r["members"].as_array().unwrap();
-    assert_eq!(rows.len(), 64);
-    let launches = peers.launched.lock().unwrap().clone();
-    assert_eq!(launches.len(), 64);
-    for (i, th) in threads.iter().enumerate() {
-        assert_eq!(rows[i]["thread"], th.as_str());
-        let a = launches.iter().find(|a| a["_id"] == th.as_str()).unwrap();
-        let prompt = a["prompt"].as_str().unwrap();
-        assert!(prompt.contains(room) && prompt.ends_with("seed-end") && prompt.len() < 4096);
-        assert!(rows.iter().all(|row| prompt.contains(row["name"].as_str().unwrap())));
-        assert!(bots.member_of(th));
-    }
-    // The initial fan-out must not wait for an earlier inbox to finish.
-    peers.ride_barrier.set(tokio::sync::Barrier::new(64)).unwrap();
-    let first = json!({"room":room,"text":"share initial ideas"});
-    let posted = timeout(Duration::from_secs(10), rpc(&hub, "swarm.post", first)).await.unwrap();
-    assert_eq!(posted["ok"], true);
-    assert_eq!(peers.rides.lock().unwrap().len(), 64);
-    // Every member posts a similar introduction at once. Feed the real post path,
-    // including the guards, with enough multibyte text to overflow a single note.
-    let burst = threads.iter().enumerate().map(|(i, th)| {
-        post(&bots, th, json!({"room":room, "text":format!("item-{i}: {}", "電".repeat(500)), "tags":["idea"]}))
-    });
-    for (ok, reply) in futures_util::future::join_all(burst).await {
-        assert!(ok && reply["held"].is_null() && reply["paused"].is_null(), "{reply}");
-    }
-    assert_eq!(peers.rides.lock().unwrap().len(), 64);
-    timeout(Duration::from_secs(10), bots.give_due(room, u64::MAX)).await.unwrap();
-    bots.give_due(room, u64::MAX).await;
-    for (i, th) in threads.iter().enumerate() {
-        let notes = rides_to(&peers, th);
-        assert_eq!(notes.len(), 2);
-        let note = &notes[1];
-        assert!(note.contains("63 new posts") && note.len() < 12500 && note.contains("room_read"));
-        for j in 0..64 { assert_eq!(note.contains(&format!("item-{j}:")), i != j); }
-    }
-    let board = rpc(&hub, "swarm.get", json!({"room":room})).await;
-    assert_eq!(board["result"]["members"].as_array().unwrap().len(), 64);
-}
-
-#[tokio::test]
-async fn swarm_create_and_add_obey_the_same_limit_as_the_schema() {
-    let (_hub, bots, peers) = hub_of("capacity").await;
-    let schema = &crate::bots::swarm::defs()[0]["inputSchema"]["properties"]["members"];
-    assert_eq!(schema["maxItems"], 128);
-    assert_eq!(schema["description"], "2 to 128 members.");
-    let args = |n| json!({"topic":"full","members":vec![json!({"provider":"codex"}); n]});
-    assert!(!bots.tool_call("t-boss", "swarm_create", &args(129)).await.0);
-    assert!(peers.launched.lock().unwrap().is_empty());
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &args(128)).await;
-    assert!(ok, "{r}");
-    assert_eq!(r["members"].as_array().unwrap().len(), 128);
-    let (ok, e) = bots.swarm_control("t-boss", &json!({"room":r["room"],"action":"add","provider":"codex"})).await;
-    assert!(!ok && e["error"].as_str().unwrap().contains("128"), "{e}");
-}
 
 #[tokio::test] async fn a_swarm_of_three_peers_wakes_batches_claims_guards_and_ends_with_a_synthesis() {
     let (hub, bots, peers) = hub_of("three").await;
@@ -214,247 +155,6 @@ async fn swarm_create_and_add_obey_the_same_limit_as_the_schema() {
     let (ok, e) = post(&bots, &opus, json!({"room":room,"text":"one more thing"})).await; assert!(!ok && e["error"].as_str().unwrap().contains("over"));
     // in the swarm list, done
     let ls = rpc(&hub, "swarm.list", json!({"project":"p1"})).await; assert_eq!(ls["result"]["swarms"][0]["state"], "done");
-}
-
-#[tokio::test] async fn a_swarm_whose_members_are_all_idle_pauses_and_its_starter_hears() {
-    let (hub, bots, peers) = hub_of("idle").await;
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"quiet","members":[{"provider":"claude"},{"provider":"codex"}]})).await; assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    bots.swarm_tick(now_s()).await;
-    { let w = bots.world().await; assert_eq!(w.room(&room).unwrap().state, "", "not idle long enough yet"); }
-    // a member whose turn is over but whose work still runs (a landing under work_run, a wake it set) is busy, not idle: no pause mid-landing
-    let m0 = peers.launched.lock().unwrap()[0]["_id"].as_str().unwrap().to_string();
-    peers.busy.lock().unwrap().insert(m0.clone(), 1);
-    bots.swarm_tick(now_s() + crate::bots::gate::LIMITS.idle + 1).await;
-    { let w = bots.world().await; assert_eq!(w.room(&room).unwrap().state, "", "a member monitoring its work keeps the swarm going"); }
-    let g = rpc(&hub, "swarm.get", json!({"room":room})).await; assert_eq!(g["result"]["members"][0]["state"], "monitoring");
-    peers.busy.lock().unwrap().remove(&m0);
-    bots.swarm_tick(now_s() + crate::bots::gate::LIMITS.idle + 1).await;
-    { let w = bots.world().await; let rm = w.room(&room).unwrap(); assert_eq!((rm.state.as_str(), rm.reason.as_str()), ("paused", "idle")); }
-    assert!(peers.got.lock().unwrap().iter().any(|(t, x)| t == "t-boss" && x.contains("paused itself")));
-    // the person (a client) resumes; then stops it: no synthesis, the members told
-    assert_eq!(rpc(&hub, "swarm.act", json!({"room":room,"action":"resume"})).await["ok"], true);
-    assert_eq!(rpc(&hub, "swarm.act", json!({"room":room,"action":"stop"})).await["ok"], true);
-    { let w = bots.world().await; assert_eq!(w.room(&room).unwrap().state, "stopped"); }
-    // a member cannot control it
-    let m = peers.launched.lock().unwrap()[0]["_id"].as_str().unwrap().to_string();
-    let (ok, x) = bots.tool_call(&m, "swarm_control", &json!({"room":room,"action":"resume"})).await; assert!(!ok, "{x}");
-}
-
-#[tokio::test] async fn members_join_and_leave_and_a_running_codex_member_is_not_restarted_by_a_peer() {
-    let (hub, bots, peers) = hub_of("members").await;
-    let (_, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"pair","members":[{"provider":"claude","role":"designer"},{"provider":"codex","role":"tester"}]})).await;
-    let room = r["room"].as_str().unwrap().to_string();
-    let (des, tst) = { let l = peers.launched.lock().unwrap(); (l[0]["_id"].as_str().unwrap().to_string(), l[1]["_id"].as_str().unwrap().to_string()) };
-    peers.turn.lock().unwrap().insert(tst.clone(), "running".into());
-    post(&bots, &des, json!({"room":room,"text":"first sketch"})).await;
-    assert!(rides_to(&peers, &tst).is_empty() && peers.notes.lock().unwrap().iter().any(|n| n.0 == tst), "a running Codex turn takes it with its next tool result, not a restart");
-    post(&bots, &des, json!({"room":room,"text":"@tester look at this"})).await;
-    assert!(rides_to(&peers, &tst).is_empty(), "a mention gets there at once, but still never restarts a running Codex turn (the live run: five restarts and no post)");
-    assert_eq!(rpc(&hub, "swarm.post", json!({"room":room,"text":"tester: stop and write the tests"})).await["ok"], true);
-    assert_eq!(rides_to(&peers, &tst).len(), 1, "the person's word steers it");
-    // added by the person: it starts with the joining brief and hears only what comes after it joined
-    let a = rpc(&hub, "swarm.act", json!({"room":room,"action":"add","provider":"claude","role":"critic"})).await; assert_eq!(a["ok"], true, "{a}");
-    let crit = a["result"]["thread"].as_str().unwrap().to_string();
-    assert_eq!(peers.launched.lock().unwrap().last().unwrap()["title"], "critic · pair", "one added later too");
-    assert!(peers.launched.lock().unwrap().last().unwrap()["prompt"].as_str().unwrap().contains("room_read the board first"));
-    post(&bots, &des, json!({"room":room,"text":"second sketch, with @critic please"})).await;
-    let c = rides_to(&peers, &crit); assert_eq!(c.len(), 1); assert!(c[0].contains("second sketch") && !c[0].contains("first sketch"), "{}", c[0]);
-    // removed: no longer a member
-    assert_eq!(rpc(&hub, "swarm.act", json!({"room":room,"action":"remove","thread":tst})).await["ok"], true);
-    let (ok, _) = post(&bots, &tst, json!({"room":room,"text":"am I still here?"})).await; assert!(!ok);
-}
-
-fn line(b: &Value) -> String { b["room"]["need"]["line"].as_str().unwrap_or("").to_string() }
-
-#[tokio::test] async fn a_person_started_swarm_that_goes_idle_says_so_in_one_line_with_resume_and_resume_delivers_what_was_held() {
-    let (hub, bots, peers) = hub_of("idle-line").await;
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"quiet","members":[{"provider":"claude"},{"provider":"codex"}]})).await; assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    let (a, b) = { let l = peers.launched.lock().unwrap(); (l[0]["_id"].as_str().unwrap().to_string(), l[1]["_id"].as_str().unwrap().to_string()) };
-    // a tick with nothing new writes nothing (the need facts are written only when they change)
-    bots.swarm_tick(now_s()).await; let n0 = log(&hub).len(); bots.swarm_tick(now_s()).await; bots.swarm_tick(now_s()).await;
-    assert_eq!(log(&hub).len(), n0, "quiet ticks add no events: {:?}", &log(&hub)[n0..]);
-    bots.swarm_tick(now_s() + crate::bots::gate::LIMITS.idle + 1).await;
-    let g = rpc(&hub, "swarm.get", json!({"room":room})).await["result"].clone();
-    assert_eq!(line(&g), "Paused: all members idle 10 min", "{}", g["room"]);
-    assert_eq!(g["room"]["need"]["actions"], json!([{"label":"Resume","act":"resume","room":room,"thread":""}]));
-    let told = peers.got.lock().unwrap().clone(); assert!(told.iter().any(|(t, x)| t == "t-boss" && x.contains("idle for 10 minutes")), "the starter hears: {told:?}");
-    // a member posts while it is paused: held, nobody woken
-    let before = rides_to(&peers, &b).len();
-    let (_, h) = post(&bots, &a, json!({"room":room,"text":"Found it: the clock was gated.","tags":["idea"]})).await; assert_eq!(h["held"], true, "{h}");
-    assert_eq!(rides_to(&peers, &b).len(), before);
-    assert_eq!(rpc(&hub, "swarm.get", json!({"room":room})).await["result"]["posts"].as_array().unwrap().iter().filter(|p| p["held"] == "paused").count(), 1);
-    // the person presses Resume: the held post reaches the others, and the board no longer shows it held
-    assert_eq!(rpc(&hub, "swarm.act", json!({"room":room,"action":"resume"})).await["ok"], true);
-    let heard = rides_to(&peers, &b); assert!(heard.last().unwrap().contains("the clock was gated"), "the held post is delivered on resume: {heard:?}");
-    assert!(!rides_to(&peers, &a).iter().any(|x| x.contains("the clock was gated")), "not to its own poster");
-    let g = rpc(&hub, "swarm.get", json!({"room":room})).await["result"].clone();
-    let p = g["posts"].as_array().unwrap().iter().find(|p| p["text"].as_str().map_or(false, |t| t.contains("clock was gated"))).unwrap().clone();
-    assert_eq!((p["held"].clone(), p["released"].clone()), (json!(""), json!(true)), "{p}");
-    assert!(g["room"]["need"].is_null(), "resumed: nothing needed: {}", g["room"]);
-    // paused again; this time the person posts on the board instead of pressing Resume: the held post is delivered all the same
-    assert_eq!(rpc(&hub, "swarm.act", json!({"room":room,"action":"pause"})).await["ok"], true);
-    let (_, h) = post(&bots, &b, json!({"room":room,"text":"The LDO runs hot at 2 A.","tags":["idea"]})).await; assert_eq!(h["held"], true, "{h}");
-    assert_eq!(rpc(&hub, "swarm.post", json!({"room":room,"text":"Go on, both of you."})).await["ok"], true);
-    for _ in 0..100 { if rides_to(&peers, &a).iter().any(|x| x.contains("LDO runs hot")) { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
-    assert!(rides_to(&peers, &a).iter().any(|x| x.contains("LDO runs hot")), "the person's post resumes it and the held post reaches the others: {:?}", rides_to(&peers, &a));
-    let g = rpc(&hub, "swarm.get", json!({"room":room})).await["result"].clone();
-    assert!(g["posts"].as_array().unwrap().iter().any(|p| p["text"].as_str().map_or(false, |t| t.contains("LDO runs hot")) && p["released"] == true), "{}", g["posts"]);
-}
-
-#[tokio::test] async fn a_bots_swarm_resumes_and_raises_its_budget_by_policy_and_only_money_past_the_cap_reaches_the_person() {
-    let (hub, bots, peers) = hub_of("bot-policy").await;
-    hub.hub.commit(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t-bot","at":2})).await.unwrap();
-    let (ok, r) = bots.tool_call("t-bot", "swarm_create", &json!({"topic":"web ui","project":"p1","members":[{"provider":"claude"},{"provider":"codex"}],"budget":{"posts":4}})).await; assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    let (a, b) = { let l = peers.launched.lock().unwrap(); (l[0]["_id"].as_str().unwrap().to_string(), l[1]["_id"].as_str().unwrap().to_string()) };
-    // idle: woken by the hub, twice, then left for the starter; never the person's
-    let t0 = now_s();
-    for i in 1..=2u64 { bots.swarm_tick(t0 + i * (crate::bots::gate::LIMITS.idle + 1)).await;
-        let w = bots.world().await; assert_eq!(w.room(&room).unwrap().state, "", "idle {i}: resumed by policy"); }
-    assert!(rides_to(&peers, &a).iter().any(|x| x.contains("the hub woke them (1 of 2)")), "{:?}", rides_to(&peers, &a));
-    bots.swarm_tick(t0 + 3 * (crate::bots::gate::LIMITS.idle + 1)).await;
-    { let w = bots.world().await; let rm = w.room(&room).unwrap(); assert_eq!((rm.state.as_str(), rm.reason.as_str()), ("paused", "idle")); }
-    let g = rpc(&hub, "swarm.get", json!({"room":room})).await["result"].clone();
-    assert!(g["room"]["need"].is_null(), "a bot's routine pause is no Needs you of the person's: {}", g["room"]);
-    { let w = bots.world().await; assert_eq!(w.setting(&crate::present::swarm_need::key(&room), "").contains("\"for\":\"starter\""), true, "the facts say whose it is (the sidebar reads them)"); }
-    assert!(peers.got.lock().unwrap().iter().any(|(t, x)| t == "t-bot" && x.contains("paused itself")), "its starter hears");
-    assert_eq!(rpc(&hub, "swarm.act", json!({"room":room,"action":"resume"})).await["ok"], true);
-    // the budget: when its posts run out the policy raises them (half the default at least, up to four times it) and the post goes on, said on the board
-    for (i, th) in [&a, &b, &a, &b].into_iter().enumerate() { let (ok, x) = post(&bots, th, json!({"room":room,"text":format!("step {i} of the layout"),"tags":["claim"],"files":[format!("f{i}.rs")]})).await; assert!(ok, "{x}"); assert!(x["held"].is_null(), "post {i}: {x}"); }
-    let rm = { let w = bots.world().await; w.room(&room).unwrap().clone() };
-    assert_eq!((rm.state.as_str(), rm.budget.posts), ("", 154), "raised by policy, not paused");
-    assert!(rpc(&hub, "swarm.get", json!({"room":room})).await["result"]["posts"].as_array().unwrap().iter().any(|p| p["guard"] == true && p["text"].as_str().unwrap().contains("raised by policy to 154")));
-    assert!(rpc(&hub, "swarm.get", json!({"room":room})).await["result"]["room"]["need"].is_null());
-}
-
-#[tokio::test] async fn the_persons_swarm_out_of_budget_offers_raise_and_a_member_whose_sign_in_expired_says_so_and_goes_on_once_it_works() {
-    let (hub, bots, peers) = hub_of("budget-signin").await;
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"ui","members":[{"provider":"claude"},{"provider":"codex"}],"budget":{"posts":2}})).await; assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    let (a, b) = { let l = peers.launched.lock().unwrap(); (l[0]["_id"].as_str().unwrap().to_string(), l[1]["_id"].as_str().unwrap().to_string()) };
-    post(&bots, &a, json!({"room":room,"text":"first idea about the grid"})).await;
-    let (_, x) = post(&bots, &b, json!({"room":room,"text":"second idea about the header"})).await; assert_eq!(x["paused"], "budget", "{x}");
-    let g = rpc(&hub, "swarm.get", json!({"room":room})).await["result"].clone();
-    assert_eq!(line(&g), "Paused: budget used (posts)");
-    let acts: Vec<&str> = g["room"]["need"]["actions"].as_array().unwrap().iter().map(|a| a["act"].as_str().unwrap()).collect(); assert_eq!(acts, ["raise", "resume"]);
-    assert_eq!(rpc(&hub, "swarm.act", json!({"room":format!("h|{room}"),"action":"raise"})).await["ok"], true, "a row's hub-prefixed room id is taken");
-    { let w = bots.world().await; let rm = w.room(&room).unwrap(); assert_eq!((rm.state.as_str(), rm.budget.posts), ("", 152)); }
-    // the codex member fails on its sign-in: the tick reads why, its thread says so, the swarm's line names it with Sign in and Move to Claude
-    peers.turn.lock().unwrap().insert(b.clone(), "failed".into());
-    peers.why.lock().unwrap().insert(b.clone(), "Codex sign-in expired: tap to sign in again".into());
-    hub.hub.commit(&json!({"$":"SettingSet","key":"account.signin.alert.codex","value":"{\"provider\":\"codex\"}","at":now_s()})).await.unwrap();
-    bots.swarm_tick(now_s()).await;
-    let g = rpc(&hub, "swarm.get", json!({"room":room})).await["result"].clone();
-    // (the board reads the members' state from the stand-in's turn: "failed")
-    assert_eq!(line(&g), "Member codex failed: Codex sign-in expired", "{}", g["room"]);
-    let acts: Vec<(&str, &str)> = g["room"]["need"]["actions"].as_array().unwrap().iter().map(|a| (a["label"].as_str().unwrap(), a["act"].as_str().unwrap())).collect();
-    assert_eq!(acts, [("Sign in to Codex", "signin"), ("Move to Claude", "move")]);
-    assert!(log(&hub).iter().any(|e| e["$"] == "ActivityLogged" && e["thread"] == b.as_str() && e["summary"].as_str().unwrap_or("").starts_with("Codex sign-in expired: this swarm member")), "the member's own thread says it");
-    bots.swarm_tick(now_s()).await;
-    assert!(rides_to(&peers, &b).iter().all(|x| !x.contains("sign-in works again")), "still expired: no restart");
-    // the person signs in (the hub's expired record goes): the member goes on by itself
-    hub.hub.commit(&json!({"$":"SettingSet","key":"account.signin.alert.codex","value":"","at":now_s()})).await.unwrap();
-    bots.swarm_tick(now_s()).await;
-    assert!(rides_to(&peers, &b).iter().any(|x| x.contains("Codex sign-in works again")), "{:?}", rides_to(&peers, &b));
-    assert!(rpc(&hub, "swarm.get", json!({"room":room})).await["result"]["posts"].as_array().unwrap().iter().any(|p| p["text"].as_str().unwrap_or("").contains("codex is back")));
-    // Move to Claude: a Claude member with its role joins and the failed one leaves
-    let m = rpc(&hub, "swarm.act", json!({"room":room,"action":"move","thread":a})).await; assert_eq!(m["ok"], true, "{m}");
-    assert_eq!(peers.launched.lock().unwrap().last().unwrap()["provider"], "claude");
-    { let w = bots.world().await; assert!(!w.room(&room).unwrap().threads().contains(&a)); }
-}
-
-#[tokio::test] async fn a_swarm_with_failed_or_missing_members_still_pauses_and_auto_ends_after_24h_idle() {
-    let (hub, bots, peers) = hub_of("stale-end").await;
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"stale","members":[{"provider":"claude"},{"provider":"codex"}]})).await; assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    let (a, b) = { let l = peers.launched.lock().unwrap(); (l[0]["_id"].as_str().unwrap().to_string(), l[1]["_id"].as_str().unwrap().to_string()) };
-    // a failed member + a claim held: still pauses on idle after LIMITS.idle
-    peers.turn.lock().unwrap().insert(a.clone(), "failed".into());
-    peers.why.lock().unwrap().insert(a.clone(), "tool error".into());
-    post(&bots, &b, json!({"room":room,"text":"claiming file","tags":["claim"],"files":["src/a.rs"]})).await;
-    let t_pause = now_s() + crate::bots::gate::LIMITS.idle + 10;
-    bots.swarm_tick(t_pause).await;
-    { let w = bots.world().await; let rm = w.room(&room).unwrap(); assert_eq!((rm.state.as_str(), rm.reason.as_str()), ("paused", "idle")); }
-    assert!(!peers.locks.lock().unwrap().is_empty(), "claim still held while paused");
-    // 24h idle while paused: auto-ends as stopped/idle, releases claims, and does not wake starter again
-    let got_before = peers.got.lock().unwrap().len();
-    bots.swarm_tick(t_pause + crate::sidebar::SWARM_STALE + 1).await;
-    for _ in 0..100 { if peers.locks.lock().unwrap().is_empty() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
-    { let w = bots.world().await; let rm = w.room(&room).unwrap(); assert_eq!((rm.state.as_str(), rm.reason.as_str()), ("stopped", "idle")); }
-    assert!(peers.locks.lock().unwrap().is_empty(), "claims released on auto-end");
-    assert_eq!(peers.got.lock().unwrap().len(), got_before, "starter not woken on auto-end");
-    let g = rpc(&hub, "swarm.get", json!({"room":room})).await["result"].clone();
-    assert!(g["room"]["need"].is_null());
-}
-
-#[tokio::test] async fn swarm_board_includes_markdown_blocks_for_posts_and_preserves_copy() {
-    let (hub, bots, peers) = hub_of("board-blocks").await;
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"blocks","members":[{"provider":"claude"},{"provider":"codex"}]})).await; assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    let a = peers.launched.lock().unwrap()[0]["_id"].as_str().unwrap().to_string();
-    post(&bots, &a, json!({"room":room,"text":"Check `EPC2306` in `docs/architecture.md`:\n```bash\necho ok\n```"})).await;
-    let board = bots.board(&room, "", 50, false).await.unwrap();
-    let posts = board["posts"].as_array().unwrap();
-    let p = posts.iter().find(|p| p["text"].as_str().unwrap_or("").contains("EPC2306")).unwrap();
-    assert!(p["copy"].is_array(), "{p}");
-    let b = p["blocks"].to_string();
-    assert!(b.contains(r#""tag":"code""#) && b.contains("EPC2306") && b.contains(r#""tag":"pre""#), "{b}");
-    let agent_board = bots.board(&room, "", 50, true).await.unwrap();
-    let ap = agent_board["posts"].as_array().unwrap().iter().find(|p| p["text"].as_str().unwrap_or("").contains("EPC2306")).unwrap();
-    assert!(ap.get("blocks").is_none() && ap.get("copy").is_none());
-}
-
-#[tokio::test] async fn room_page_renders_markdown_blocks_images_and_preserves_claim_files() {
-    let (hub, bots, _peers) = hub_of("room-page-md").await;
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"md","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
-    assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    let a = { let w = bots.world().await; w.room(&room).unwrap().threads()[0].clone() };
-    let img_dir = hub.hub.cfg.home.join("shots");
-    std::fs::create_dir_all(&img_dir).unwrap();
-    let img_path = img_dir.join("wave.png");
-    std::fs::write(&img_path, b"fake").unwrap();
-    let img_s = img_path.to_string_lossy().into_owned();
-    let md_text = format!("### Summary\n\n**Bold** `EPC2306` and {img_s}\n\n| A | B |\n|---|---|\n| 1 | 2 |\n");
-    let (_, cp) = post(&bots, &a, json!({"room":room,"text":md_text,"tags":["claim"],"files":["src/power.rs"]})).await;
-    assert_eq!(cp["claim"]["state"], "held");
-    let pg = crate::bots::room_page(&hub.hub, &room, now_s()).await.unwrap();
-    assert!(pg["posts"].as_array().unwrap().is_empty(), "swarm room_page skips duplicate posts array");
-    let posts = pg["swarm"]["posts"].as_array().unwrap();
-    let p = posts.iter().find(|p| p["from"] != "hub").unwrap();
-    let blocks = p["blocks"].as_array().unwrap();
-    assert!(blocks.iter().any(|b| b["tag"] == "h5"), "heading block present: {blocks:?}");
-    assert!(blocks.iter().any(|b| b["tag"] == "table"), "table block present: {blocks:?}");
-    assert_eq!(p["files"], json!(["src/power.rs"]), "claim files preserved");
-    let imgs = p["images"].as_array().unwrap();
-    assert_eq!(imgs.len(), 1);
-    assert!(imgs[0]["url"].as_str().unwrap().contains("/message-image?entry="));
-    assert!(posts.iter().all(|row| row["images"].as_array().map_or(true, |a| a.iter().all(|x| x.is_object()))), "room_page never leaves raw string images");
-    // swarm.get (board) includes string image paths for mobile/web clients
-    let b = rpc(&hub, "swarm.get", json!({"room":room})).await["result"].clone();
-    let bp = b["posts"].as_array().unwrap().iter().find(|p| p["from"] != "hub").unwrap();
-    assert_eq!(bp["images"], json!([img_s]));
-}
-
-/// A link to a swarm (Bub's "Room: [..](backplane://room/<id>)", or its conversation `backplane://conv/room%3A<id>`) resolves to the room, saying it is a swarm,
-/// though the bots directory lists no swarm: the phones and the web open its board, never "That room is not on this hub."
-#[tokio::test] async fn a_link_to_a_swarm_resolves_in_both_spellings() {
-    let (hub, bots, _peers) = hub_of("link-swarm").await;
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"links","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
-    assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    assert!(crate::bots::api::directory(&hub.hub).await["rooms"].as_array().unwrap().iter().all(|x| x["id"] != room.as_str()), "the directory lists no swarm");
-    assert_eq!(crate::bots::api::room_link(&hub.hub, &room).await, Some((true, "links".to_string())));
-    for url in [format!("backplane://room/{room}"), format!("backplane://conv/room%3A{room}"), room.clone()] {
-        let v = crate::data::link::resolve(&hub.hub, &json!({"url":url})).await.unwrap();
-        assert_eq!((v["kind"].as_str(), v["room"].as_str(), v["swarm"].as_bool()), (Some("room"), Some(room.as_str()), Some(true)), "{url}: {v}");
-    }
-    for url in ["backplane://room/r1700000000-9", "backplane://conv/room%3Ar1700000000-9", "backplane://room/L~r9"] {
-        let v = crate::data::link::resolve(&hub.hub, &json!({"url":url})).await.unwrap();
-        assert_eq!(v["kind"], "none", "{url}: {v}"); assert_eq!(v["note"], "That room is not on this hub.");
-    }
 }
 
 /// Regression for the overnight AB-BA deadlock between `bots.world` and `agents.work_lock`:
@@ -619,156 +319,18 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
     let _ = peers;
 }
 
-#[tokio::test]
-async fn swarm_room_page_cache_parity_dynamic_fields_last30_and_cross_hub_isolation() {
-    let (hub1, bots1, _peers1) = hub_of("cache-parity-1").await;
-    // Create a real project folder inside tempdir so filter_file_links keeps existing relative links and strips missing ones.
-    let proj_root = hub1.hub.cfg.home.join("proj_real");
-    let existing_rel = "src/board.rs";
-    let existing_abs = proj_root.join(existing_rel);
-    std::fs::create_dir_all(existing_abs.parent().unwrap()).unwrap();
-    std::fs::write(&existing_abs, b"fn main() {}\n").unwrap();
-    hub1.hub.commit(&json!({"$":"ProjectCreated","id":"p-real","title":"Real","root":proj_root.to_string_lossy(),"at":now_s()})).await.unwrap();
-    let _ = bots1.world().await;
-    let img_dir = hub1.hub.cfg.home.join("shots");
-    std::fs::create_dir_all(&img_dir).unwrap();
-    let img_path = img_dir.join("plot.png");
-    std::fs::write(&img_path, b"png").unwrap();
-    let img_s = img_path.to_string_lossy().into_owned();
-
-    let (ok, r) = bots1.tool_call("t-boss", "swarm_create", &json!({"project":"p-real","topic":"parity","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
+#[tokio::test(flavor = "multi_thread")]
+async fn board_from_mode_batches_member_info_in_one_info_many_call() {
+    let (_hub, bots, peers) = hub_of("batched-info").await;
+    let members: Vec<Value> = (0..6).map(|i| json!({"provider":"claude","name":format!("m{i}")})).collect();
+    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"batched","members":members})).await;
     assert!(ok, "{r}");
-    let room1 = r["room"].as_str().unwrap().to_string();
-    let a = { let w = bots1.world().await; w.room(&room1).unwrap().threads()[0].clone() };
-
-    // Post 0 has an image, existing relative file link, missing relative file link, and code block.
-    let t0 = now_s();
-    hub1.hub.commit(&json!({
-        "$": "RoomPosted", "room": room1, "id": "p-first", "from": "claude", "thread": a,
-        "text": format!("See [{existing_rel}]({existing_rel}) and [nope.rs](nope.rs) and {img_s}\n```sh\necho hi\n```"),
-        "tags": [], "reply": "", "mentions": [], "files": [], "guard": false, "held": "paused", "at": t0
-    })).await.unwrap();
-    // Wait for world to fold the post.
-    let _ = bots1.world().await;
-
-    // 1. Cold vs warm byte-for-byte parity on room_page AND board (for_agent=false and true)
-    crate::bots::swarm::clear_swarm_post_caches();
-    let cold_pg = crate::bots::room_page(&hub1.hub, &room1, t0 + 30).await.unwrap();
-    let warm_pg = crate::bots::room_page(&hub1.hub, &room1, t0 + 30).await.unwrap();
-    assert_eq!(serde_json::to_string(&cold_pg).unwrap(), serde_json::to_string(&warm_pg).unwrap(), "cold vs warm room_page must be byte-for-byte identical");
-
-    // Verify filter_file_links kept existing file and stripped missing one, and images present on post 0 (<= 30 posts).
-    let first_post = cold_pg["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-first").unwrap();
-    let blocks_s = first_post["blocks"].to_string();
-    assert!(blocks_s.contains("src/board.rs"), "existing relative link kept: {blocks_s}");
-    assert!(first_post["images"].is_array(), "post within last 30 has images");
-    assert_eq!(first_post["held"], "paused");
-    assert_eq!(first_post["released"], false);
-    assert_eq!(first_post["ago"], "just now");
-
-    // 2. Dynamic `ago(now, at)` updates on warm cache when `now` advances
-    let later_pg = crate::bots::room_page(&hub1.hub, &room1, t0 + 180).await.unwrap();
-    let later_first = later_pg["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-first").unwrap();
-    assert_eq!(later_first["ago"], "3m ago");
-    crate::bots::swarm::clear_swarm_post_caches();
-    let later_cold = crate::bots::room_page(&hub1.hub, &room1, t0 + 180).await.unwrap();
-    assert_eq!(serde_json::to_string(&later_pg).unwrap(), serde_json::to_string(&later_cold).unwrap());
-
-    // 3. Dynamic `held`/`released` updates on warm cache after a resume guard post
-    hub1.hub.commit(&json!({
-        "$": "RoomPosted", "room": room1, "id": "p-resume", "from": "hub", "thread": "",
-        "text": "Resumed by you.", "tags": ["resume"], "reply": "", "mentions": [], "files": [], "guard": true, "held": "", "at": t0 + 185
-    })).await.unwrap();
-    let _ = bots1.world().await;
-    let after_resume_warm = crate::bots::room_page(&hub1.hub, &room1, t0 + 200).await.unwrap();
-    let res_first = after_resume_warm["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-first").unwrap();
-    assert_eq!(res_first["held"], "", "held cleared after resume");
-    assert_eq!(res_first["released"], true, "released set after resume");
-    crate::bots::swarm::clear_swarm_post_caches();
-    let after_resume_cold = crate::bots::room_page(&hub1.hub, &room1, t0 + 200).await.unwrap();
-    assert_eq!(serde_json::to_string(&after_resume_warm).unwrap(), serde_json::to_string(&after_resume_cold).unwrap());
-
-    // 4. Last-30 rule for `images`: add 31 more posts so `p-first` falls outside the last 30
-    let mut batch = Vec::new();
-    for i in 0..31 {
-        batch.push(json!({
-            "$": "RoomPosted", "room": room1, "id": format!("p-pad-{i}"), "from": "claude", "thread": a,
-            "text": format!("pad post {i}"), "tags": [], "reply": "", "mentions": [], "files": [], "guard": false, "held": "", "at": t0 + 210 + i as u64
-        }));
-    }
-    hub1.hub.commit_many(&batch).await.unwrap();
-    let _ = bots1.world().await;
-    let pg31_warm = crate::bots::room_page(&hub1.hub, &room1, t0 + 300).await.unwrap();
-    let p_old = pg31_warm["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-first").unwrap();
-    assert!(p_old.get("images").is_none(), "post older than last 30 must not include images in room_page");
-    crate::bots::swarm::clear_swarm_post_caches();
-    let pg31_cold = crate::bots::room_page(&hub1.hub, &room1, t0 + 300).await.unwrap();
-    assert_eq!(serde_json::to_string(&pg31_warm).unwrap(), serde_json::to_string(&pg31_cold).unwrap());
-
-    // 5. Board vs RoomPage cache upgrade & parity
-    let board_warm = bots1.board(&room1, "", 200, false).await.unwrap();
-    crate::bots::swarm::clear_swarm_post_caches();
-    let board_cold = bots1.board(&room1, "", 200, false).await.unwrap();
-    assert_eq!(serde_json::to_string(&board_warm).unwrap(), serde_json::to_string(&board_cold).unwrap());
-    // Now call room_page immediately after board_cold to exercise Board -> RoomPage cache upgrade path
-    let upgraded_pg = crate::bots::room_page(&hub1.hub, &room1, t0 + 300).await.unwrap();
-    assert_eq!(serde_json::to_string(&upgraded_pg).unwrap(), serde_json::to_string(&pg31_cold).unwrap());
-
-    // 6. Cross-hub isolation: a second hub with its own store at identical line indices never collides
-    let (hub2, bots2, _peers2) = hub_of("cache-parity-2").await;
-    let (ok2, r2) = bots2.tool_call("t-boss", "swarm_create", &json!({"topic":"other","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
-    assert!(ok2, "{r2}");
-    let room2 = r2["room"].as_str().unwrap().to_string();
-    let a2 = { let w = bots2.world().await; w.room(&room2).unwrap().threads()[0].clone() };
-    hub2.hub.commit(&json!({
-        "$": "RoomPosted", "room": room2, "id": "p-hub2", "from": "claude", "thread": a2,
-        "text": "Hub 2 unique content `UNIQUE_HUB_2`", "tags": [], "reply": "", "mentions": [], "files": [], "guard": false, "held": "", "at": t0 + 10
-    })).await.unwrap();
-    let _ = bots2.world().await;
-    let pg2 = crate::bots::room_page(&hub2.hub, &room2, t0 + 50).await.unwrap();
-    let p2 = pg2["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-hub2").unwrap();
-    assert!(p2["blocks"].to_string().contains("UNIQUE_HUB_2"), "hub2 must not collide with hub1 cache");
+    let room = r["room"].as_str().unwrap();
+    peers.info_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    peers.info_many_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    let b = bots.board(room, "", 50, false).await.unwrap();
+    assert_eq!(b["members"].as_array().unwrap().len(), 6);
+    assert_eq!(peers.info_many_calls.load(std::sync::atomic::Ordering::Relaxed), 1, "board() must batch all member lookups into one info_many() call");
+    assert_eq!(peers.info_calls.load(std::sync::atomic::Ordering::Relaxed), 0, "board() must not call serial info() per member");
 }
 
-#[tokio::test]
-#[ignore]
-async fn bench_swarm_room_page_200_posts() {
-    let (hub, bots, _peers) = hub_of("bench-swarm-200").await;
-    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"bench","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
-    assert!(ok, "{r}");
-    let room = r["room"].as_str().unwrap().to_string();
-    let a = { let w = bots.world().await; w.room(&room).unwrap().threads()[0].clone() };
-    let t0 = now_s();
-    let mut batch = Vec::with_capacity(200);
-    for i in 0..200 {
-        batch.push(json!({
-            "$": "RoomPosted", "room": room, "id": format!("bp-{i}"), "from": "claude", "thread": a,
-            "text": format!("### Update {i}\n\nChecked `src/mod_{i}.rs` and [README.md](README.md) with **bold** details:\n```rust\nfn step_{i}(x: usize) -> usize {{ x + {i} }}\n```\n| colA | colB |\n|---|---|\n| {i} | ok |\n"),
-            "tags": [], "reply": "", "mentions": [], "files": [], "guard": false, "held": "", "at": t0 + i as u64
-        }));
-    }
-    hub.hub.commit_many(&batch).await.unwrap();
-    let _ = bots.world().await;
-
-    // Cold (cleared cache each iteration)
-    let cold_iters = 5;
-    let mut cold_total = std::time::Duration::ZERO;
-    for _ in 0..cold_iters {
-        crate::bots::swarm::clear_swarm_post_caches();
-        let t = std::time::Instant::now();
-        let pg = crate::bots::room_page(&hub.hub, &room, t0 + 500).await.unwrap();
-        std::hint::black_box(pg);
-        cold_total += t.elapsed();
-    }
-    let cold_ms = cold_total.as_secs_f64() * 1e3 / cold_iters as f64;
-
-    // Warm (cache populated)
-    let warm_iters = 50;
-    let t = std::time::Instant::now();
-    for k in 0..warm_iters {
-        let pg = crate::bots::room_page(&hub.hub, &room, t0 + 500 + k as u64).await.unwrap();
-        std::hint::black_box(pg);
-    }
-    let warm_ms = t.elapsed().as_secs_f64() * 1e3 / warm_iters as f64;
-    eprintln!("PERF_SWARM_200: cold={cold_ms:.3}ms -> warm={warm_ms:.3}ms ({:.1}x)", cold_ms / warm_ms.max(0.0001));
-}

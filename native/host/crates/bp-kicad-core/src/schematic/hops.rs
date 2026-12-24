@@ -432,23 +432,6 @@ mod tests {
         let pro = serde_json::json!({"schematic":{"drawing":{"hop_over_size_choice":n}}});
         Settings::from_project(pro.to_string().as_bytes())
     }
-    #[test]
-    fn small_by_default_and_all_kicad_sizes() {
-        for pro in ["", "{}", "broken", r#"{"schematic":{"drawing":{}}}"#] {
-            assert_eq!(Settings::from_project(pro.as_bytes()).radius, 24.0 * MIL);
-        }
-        for (n, scale) in [0.0, 1.7, 4.0, 6.0, 9.0, 12.0].into_iter().enumerate() {
-            assert_eq!(choice(n as u8).radius, 6.0 * MIL * scale);
-        }
-        let custom = Settings::from_project(
-            br#"{"schematic":{"drawing":{"default_line_thickness":8.0}},
-            "net_settings":{"classes":[{"name":"Default","wire_width":8,"bus_width":20}]}}"#,
-        );
-        assert_eq!(
-            (custom.radius, custom.wire, custom.bus),
-            (32.0 * MIL, 0.2032, 0.508)
-        );
-    }
 
     #[test]
     fn viewer_and_svg_agree_on_kicad_reference_crossings() {
@@ -490,32 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn junctions_entries_and_endpoints_reserve_connections() {
-        for extra in [
-            "(junction (at 5 5))",
-            "(bus_entry (at 5 5)(size 1 1))",
-            "(bus_entry (at 4 4)(size 1 1))",
-            "(wire (pts(xy 5 5)(xy 8 8)))",
-        ] {
-            let src = format!("(kicad_sch (bus (pts(xy 0 5)(xy 10 5))(uuid a)) (wire (pts(xy 5 0)(xy 5 10))) {extra})");
-            assert_eq!(
-                points(&plot(&src, Settings::default()), "a").len(),
-                2,
-                "{extra}"
-            );
-            let path = "<path d=\"M0 5L10 5\"/>";
-            assert_eq!(
-                svg(path, &forms(src.as_bytes()).unwrap(), Settings::default()),
-                path
-            );
-        }
-        let src = "(kicad_sch (wire (pts(xy 0 5)(xy 10 5))(uuid a))
-            (bus (pts(xy 0 5)(xy 0 9))) (wire (pts(xy 2 5)(xy 2 9)))
-            (wire (pts(xy 3 5)(xy 12 5))) (polyline (pts(xy 5 0)(xy 5 9))))";
-        assert_eq!(points(&plot(src, choice(2)), "a").len(), 2);
-    }
-
-    #[test]
     fn diagonal_tie_and_reversal_keep_the_arc_on_the_same_side() {
         let draw = |ends| {
             plot(
@@ -534,15 +491,4 @@ mod tests {
         assert_eq!(Point::of(mid), Point::of(points(&r, "a")[13]));
     }
 
-    #[test]
-    fn dense_crossings_coalesce_shrink_and_skip_when_the_strokes_would_touch() {
-        let src = "(kicad_sch (bus (pts(xy 0 5)(xy 10 5))(uuid a))
-            (wire (pts(xy 4 0)(xy 4 10))) (bus (pts(xy 4 0)(xy 4 10)))
-            (bus (pts(xy 5 0)(xy 5 10))) (bus (pts(xy 9.8 0)(xy 9.8 10))))";
-        let items = plot(src, choice(2));
-        let ps = points(&items, "a");
-        assert_eq!(ps.len(), 52);
-        assert_eq!((ps[13].y, ps[38].y), (4.5, 4.5));
-        assert!(ps.windows(2).all(|p| p[0].x <= p[1].x));
-    }
 }

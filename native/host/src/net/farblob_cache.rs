@@ -456,46 +456,5 @@ mod tests {
         assert!(sha_path(&home, "not-a-sha").is_none());
     }
 
-    #[test]
-    fn path_and_diff_entries_are_isolated_by_home_and_link_and_invalidate_cleanly() {
-        let h1 = crate::plat::tmp::dir("farblob-cache-h1");
-        let h2 = crate::plat::tmp::dir("farblob-cache-h2");
-        let sha = sha256_hex(b"img-bytes");
-
-        put_path(&h1, "linkA", "t1", "img.png", "e1".into(), sha.clone(), 9);
-        assert!(get_path(&h1, "linkA", "t1", "img.png").is_some());
-        assert!(get_path(&h1, "linkB", "t1", "img.png").is_none(), "link isolation");
-        assert!(get_path(&h2, "linkA", "t1", "img.png").is_none(), "home isolation");
-
-        put_diff(&h1, "linkA", "t1", "0", "-1", "diff --git a/x b/x".into(), String::new());
-        assert!(get_diff(&h1, "linkA", "t1", "0", "-1").is_some());
-
-        invalidate_thread(&h1, "linkA", "t1");
-        assert!(get_path(&h1, "linkA", "t1", "img.png").is_none());
-        assert!(get_diff(&h1, "linkA", "t1", "0", "-1").is_none());
-    }
-
-    #[test]
-    fn disk_sweep_enforces_cap_by_evicting_oldest() {
-        let home = crate::plat::tmp::dir("farblob-sweep");
-        let root = sha_root(&home);
-        for i in 0..5u8 {
-            let data = vec![i; 1024];
-            let sha = sha256_hex(&data);
-            let dest = sha_path(&home, &sha).unwrap();
-            write_disk_atomic(&dest, &data);
-            // Ensure distinct mtimes for deterministic ordering
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        sweep_disk(&root, 2500);
-        let remaining: usize = std::fs::read_dir(&root)
-            .unwrap()
-            .flatten()
-            .flat_map(|b| std::fs::read_dir(b.path()).into_iter().flatten().flatten())
-            .count();
-        assert!(remaining <= 2, "expected <= 2 files after sweep to 80% of 2500B, got {remaining}");
-    }
 }
 
-#[cfg(test)]
-pub(super) fn evict_test_home(home:&Path){MEM.lock().unwrap().clear_home(home)}

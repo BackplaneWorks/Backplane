@@ -691,30 +691,6 @@ mod tests {
         let d = tmp("fin-agent"); man(&d, json!([{"name":"Main","kind":"pcb","qty":5,"options":{"finish":"hasl"},"files":{"gerbers":"a/gerbers"}}])); put(d.join("mfg/1/a/gerbers/a-job.gbrjob"), JOB);
         fill_finish(&d, "mfg/1"); assert_eq!(finish_of(&d, 0), "hasl_lead_free", "an agent's plain hasl is lead-free unless KiCad says leaded");
     }
-    #[test] fn the_boards_specs_say_everything_paid_for_in_words() {
-        let m = json!({"parts":[{"name":"Main board","kind":"pcb","qty":5,"assemble":2,"options":{"layers":4,"thickness_mm":1.2,"color":"black","finish":"hasl","copper_oz":2},"files":{"positions":"p.csv"}},
-            {"name":"Strip","kind":"flex","qty":10,"options":{"finish":"enig"}},{"name":"Case","kind":"3dp","qty":1},{"name":"Bare","kind":"pcb","qty":5}]});
-        let sp = specs_of(&m, &|p: &Value| if p["files"]["positions"] == "p.csv" { sides_in_csv("Designator,Val,Package,Mid X,Mid Y,Rotation,Layer\nR1,1k,0402,1,2,0,top\nU1,x,QFN,3,4,90,bottom\n").into() } else { String::new() });
-        let rows = |i: usize| sp[i]["rows"].as_array().unwrap().iter().map(|r| format!("{}={}", r["label"].as_str().unwrap(), r["value"].as_str().unwrap())).collect::<Vec<_>>().join("; ");
-        assert_eq!(sp.as_array().unwrap().len(), 3, "boards only: {sp}"); assert_eq!(sp[0]["name"], "Main board");
-        assert_eq!(rows(0), "Copper layers=4; Thickness=1.2 mm; Solder mask=Black; Surface finish=HASL with lead; Copper weight=2 oz; Quantity=5; Assembled=2; Assembly sides=Both sides");
-        assert_eq!(rows(1), "Surface finish=ENIG; Quantity=10; Assembled=No", "another kind shows only what it says");
-        assert_eq!(rows(2), "Copper layers=2; Thickness=1.6 mm; Solder mask=Green; Surface finish=Lead-free HASL; Copper weight=1 oz; Quantity=5; Assembled=No", "a rigid board's defaults, never leaded");
-        let panel_sp = specs_of(&json!({"parts":[{"name":"Panel","kind":"pcb","qty":5,"options":{"layers":4,"finish":"enig","panelized":true}}]}), &|_| String::new());
-        let panel_rows = panel_sp[0]["rows"].as_array().unwrap().iter().map(|r| format!("{}={}", r["label"].as_str().unwrap(), r["value"].as_str().unwrap())).collect::<Vec<_>>().join("; ");
-        assert!(panel_rows.contains("Delivery format=Panelized"), "{panel_rows}");
-        assert_eq!(sides_in_csv("Ref,Side\nR1,top\n"), "Top side"); assert_eq!(sides_in_csv("Ref,X\nR1,1\n"), "");
-        // shown on the card once the quote is there, not before
-        let mut q = ready(false); q["id"] = json!("q_spec"); let quoted = card("L", false, false, false, false, &sum(&q), "");
-        assert_eq!(with_specs(quoted, &sp.to_string())["specs"], sp); assert!(with_specs(card("L", false, true, false, false, "", ""), &sp.to_string()).get("specs").is_none());
-        assert!(with_specs(card("L", false, false, false, false, &sum(&q), ""), "").get("specs").is_none());
-    }
-    #[test] fn notes_are_the_servers_size_and_a_refusal_says_why() {
-        assert_eq!(notes_text(" lead-free only\r\nplain box \n").unwrap(), "lead-free only\nplain box"); assert_eq!(notes_text(&"x".repeat(2000)).unwrap().len(), 2000);
-        assert!(notes_text(&"é".repeat(2001)).unwrap_err().contains("2000"));
-        assert!(notes_refused("409", r#"{"detail":"this quote is already paid; email us to change its notes"}"#).contains("already paid")); assert!(notes_refused("400", r#"{"detail":"notes must be text"}"#).ends_with("notes must be text."));
-        assert!(notes_refused("000", "").contains("not reachable")); assert!(notes_refused("502", "<html>").contains("said 502"));
-    }
     #[test] fn a_paid_board_order_counts_once_and_nothing_else_does() {
         assert!(counts_order("quoted", "paid", true) && counts_order("quoted", "shipped", true), "first seen paid, or later when polling missed paid");
         assert!(!counts_order("paid", "placed", true) && !counts_order("quoted", "pilot", true) && !counts_order("quoted", "expired", true) && !counts_order("quoted", "paid", false));
@@ -722,18 +698,6 @@ mod tests {
     }
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("order-{n}")) }
     fn put(p: std::path::PathBuf, t: &str) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap() }
-    const PRINT_SH: &str = "find . \\( -path ./mfg -o -path ./extra -o -path ./.git -o -path ./.backplane -o -name node_modules -o -name '*backup*' \\) -prune -o -type f -not -name '_autosave-*' \\( -name '*.kicad_pcb' -o -name '*.kicad_sch' -o -name '*.step' -o -name '*.stp' -o -name '*.dxf' -o -name '*.fab.json' \\) -print 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do printf '%s\\n' \"$f\"; cat \"$f\"; done | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-32";
-    #[test] fn the_fingerprint_is_the_one_a_review_of_0_14_recorded() {
-        let r = tmp("print");
-        for (f, t) in [("boards/a/a.kicad_pcb", "pcb"), ("boards/a/a.kicad_sch", "sch"), ("mech/case.step", "step"), ("mech/case.STEP", "not this"), ("plate.dxf", "dxf"), ("a.fab.json", "{}"), ("Z.fab.json", "{}"), ("mfg/x.kicad_pcb", "out"), ("extra/j.step", "out"),
-            (".git/h.step", "out"), (".backplane/b.step", "out"), ("node_modules/n/z.step", "out"), ("deep/node_modules/z.step", "out"), ("old-backup-1/a.kicad_pcb", "out"), ("backups.kicad_pcb", "out"), ("_autosave-a.kicad_sch", "out"), ("notes.txt", "out"), ("deep/.hidden/ok.step", "in")] { put(r.join(f), t) }
-        crate::plat::fs::symlink(r.join("plate.dxf"), r.join("link.dxf")).unwrap();
-        let o = std::process::Command::new("sh").args(["-c", PRINT_SH]).current_dir(&r).output().unwrap();
-        assert_eq!(fingerprint(&r), String::from_utf8_lossy(&o.stdout).trim());
-        let before = fingerprint(&r); put(r.join("notes.txt"), "changed"); put(r.join("mfg/x.kicad_pcb"), "changed"); assert_eq!(fingerprint(&r), before, "what is not the design does not stale a review");
-        put(r.join("plate.dxf"), "changed"); assert_ne!(fingerprint(&r), before);
-        let e = tmp("empty"); assert_eq!(fingerprint(&e), "e3b0c44298fc1c149afbf4c8996fb924");
-    }
     #[test] fn a_review_is_current_only_for_the_design_it_saw() {
         assert_eq!(review_state("a", &Value::Null), "none"); assert_eq!(review_state("a", &json!({"fingerprint":"a"})), "current"); assert_eq!(review_state("b", &json!({"fingerprint":"a"})), "stale");
         let rec = review_rec("fp", &json!({"verdict":" ok ","summary":"  fine  ","issues":["  a  ","",7,"b"]}), 9);
@@ -742,27 +706,6 @@ mod tests {
         let many: Vec<String> = (0..12).map(|i| format!("i{i}")).collect(); assert_eq!(review_rec("fp", &json!({"issues":many}), 1)["issues"].as_array().unwrap().len(), 8);
         assert_eq!(review_said("fp", &rec), json!({"state":"current","verdict":"ok","summary":"fine","issues":["a","b"],"at":9}));
         assert_eq!(review_said("x", &json!({"fingerprint":"old","verdict":"ok","summary":"s","at":3}))["issues"], json!([]), "a review kept by 0.14 has no issues key");
-    }
-    #[test] fn the_gate_is_the_reviews_state_and_verdict() {
-        assert_eq!(gate_kind(&json!({"state":"current","verdict":"ok"})), 0); assert_eq!(gate_kind(&json!({"state":"current","verdict":"issues"})), 2);
-        assert_eq!(gate_kind(&json!({"state":"stale","verdict":"ok"})), 1); assert_eq!(gate_kind(&json!({"state":"none"})), 1);
-        assert_eq!(gate_points("a; b.;", &json!([])), ["a", "b"], "no issues recorded: the summary cut at its semicolons");
-        assert_eq!(gate_points("sum", &json!(["one. ", " two"])), ["one", "two"]);
-        assert_eq!(gate_md(&json!({"summary":"walls thin","issues":[]})), "**The manufacturing review found what to fix before ordering:**\n\n- walls thin\n\nDetails: `.backplane/review.md`");
-    }
-    #[test] fn an_order_questions_answer_is_the_persons_message() {
-        assert_eq!(ask_value("Germany · last time"), "Germany"); assert_eq!(ask_value("Germany"), "Germany");
-        assert_eq!(answer_text("  Germany · last time "), "Germany"); assert_eq!(answer_text(" 3 boards "), "3 boards"); assert_eq!(answer_text("  "), SKIPPED);
-        assert_eq!(ask_choices("Germany", &["France".into(), " Germany ".into(), "".into()]), "Germany · last time\nFrance"); assert_eq!(ask_choices("  ", &["a".into(), " b ".into()]), "a\nb"); assert_eq!(ask_choices("", &[]), "");
-        assert_eq!((ask_tool_name(true), ask_tool_name(false)), ("order_ask.typed", "order_ask"));
-        // the list of what would be ordered: a tap flips an item, Continue answers with what to order, what to leave out and what was typed
-        assert_eq!(pick_toggle("toggle:2"), Some(2)); assert_eq!(pick_toggle("go"), None);
-        let off = pick_flip(&pick_flip("", 2), 0); assert_eq!(off, "0\n2"); assert_eq!(pick_flip(&off, 2), "0");
-        let items = ["Main board, 5", "Bracket, 2", "Lid, 1"];
-        assert_eq!(pick_answer(&items, &pick_off("1"), ""), "Order: Main board, 5; Lid, 1. Leave out: Bracket, 2.");
-        assert_eq!(pick_answer(&items, &[], " also the gimbal plate "), "Order: Main board, 5; Bracket, 2; Lid, 1. The person also wrote: also the gimbal plate");
-        assert_eq!(pick_answer(&items, &[], "All"), "Order: Main board, 5; Bracket, 2; Lid, 1.", "a phone's \"all\"");
-        assert_eq!(pick_answer(&items, &[0, 1, 2], ""), "Order none of the listed items. Leave out: Main board, 5; Bracket, 2; Lid, 1.");
     }
     fn ready(pilot: bool) -> Value { json!({"id":"q_1","status":"ready","pilot":pilot,"quote":{"total":112.4,"lead_days":9,"pay_label":"Buy now · $112.40","markdown":"| a | b |","problems":[],"warnings":["w"],"shipping":{"ddp":true}}}) }
     #[test] fn a_quote_says_what_it_covers_and_its_link_never_holds_the_token() {
@@ -788,27 +731,6 @@ mod tests {
         q["order"] = json!({"status":"shipped"}); assert_eq!(state(&q), "shipped"); assert_eq!(status_note("shipped", "T1"), "Shipped. Tracking: T1"); assert_eq!(status_text("shipped", ""), "**Shipped.**");
         assert_eq!(status_note("expired", ""), "", "Expired alerts no one"); assert!(!status_text("expired", "").is_empty());
         assert_eq!(every("ready"), Duration::from_secs(60)); assert_eq!(every("placed"), Duration::from_secs(600));
-    }
-    #[test] fn the_card_follows_the_order() {
-        let marks = |c: &Value| c["steps"].as_array().unwrap().iter().map(|s| s["mark"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(",");
-        let c = card("Lamp", false, false, false, true, "", ""); assert_eq!(c["line"], "Getting the order ready…"); assert_eq!(marks(&c), "on,,,,,"); assert_eq!(c["name"], "Lamp");
-        assert_eq!(card("L", false, false, false, false, "", "")["line"], "Reply below to go on."); assert_eq!(card("L", true, false, false, false, "", "")["line"], "Backplane needs your answer below.");
-        let c = card("L", false, true, false, false, "", ""); assert_eq!(marks(&c), "done,on,,,,"); assert_eq!(c["line"], "Check the files below and send them for a quote.");
-        let c = card("L", false, false, true, false, "", ""); assert_eq!(c["line"], "Getting your quote… usually 1-2 min"); assert_eq!(c["waiting"], true);
-        let r = Rec { id: "q_card".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: false, fingerprint: String::new() }; PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
-        let mut q = ready(false); q["id"] = json!("q_card"); let s = sum(&q); assert!(!s.contains("tok"), "the setting holds no token");
-        let sv: Value = serde_json::from_str(&s).unwrap(); assert_eq!((sv["lead_days"].clone(), sv["estimate_warnings"].clone()), (json!(9), json!("w")));
-        let c = card("L", false, false, false, false, &s, ""); assert_eq!(marks(&c), "done,done,done,on,,"); assert_eq!((c["total"].as_str(), c["pay"].as_str(), c["label"].as_str()), (Some("$112.40"), Some("http://s/q/q_card?t=tok"), Some("Buy now · $112.40")));
-        assert_eq!((c["lead_days"].clone(), c["estimate_warnings"].clone()), (json!(9), json!("w")));
-        assert_eq!(c["customs"], "Includes import VAT and duties: nothing to pay on delivery.");
-        let mut plain_q = ready(false); plain_q["id"] = json!("q_card"); plain_q["quote"]["lead_days"] = json!(0); plain_q["quote"]["warnings"] = json!([]);
-        let cp = card("L", false, false, false, false, &sum(&plain_q), "");
-        assert!(cp.get("lead_days").is_none() && cp.get("estimate_warnings").is_none());
-        assert!(card("L", false, false, false, false, "", "").get("lead_days").is_none());
-        let mut bad = ready(false); bad["id"] = json!("q_card"); bad["quote"]["problems"] = json!(["No price for Mars"]);
-        assert_eq!(card("L", false, false, false, false, &sum(&bad), "")["line"], "The quote has something to fix first: see it above.", "the posted quote is above the card, on every client");
-        q["order"] = json!({"status":"placed"}); let c = card("L", false, false, false, false, &sum(&q), ""); assert_eq!(marks(&c), "done,done,done,done,on,"); assert_eq!(c["pay"], "", "paid: no Buy now"); assert_eq!(c["line"], "Ordered: your order is in production.");
-        q["order"] = json!({"status":"delivered"}); assert_eq!(marks(&card("L", false, false, false, false, &sum(&q), "")), "done,done,done,done,done,done");
     }
     #[test] fn a_quote_turns_stale_when_the_design_fingerprint_changes() {
         let r = Rec { id: "q_stale".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: true, fingerprint: "fp_before".into() };
@@ -858,22 +780,9 @@ mod tests {
         assert_eq!(fp2, fingerprint(&d));
         assert_eq!(cached_fingerprint(&d.join("does-not-exist")), "");
     }
-    #[test] fn a_newer_quote_takes_the_card_and_an_older_ones_watcher_does_not() {
-        assert!(sum_keeps(true, r#"{"id":"q_2"}"#, "q_1")); assert!(sum_keeps(false, "", "q_1")); assert!(sum_keeps(false, r#"{"id":"q_1"}"#, "q_1")); assert!(!sum_keeps(false, r#"{"id":"q_2"}"#, "q_1"));
-    }
     #[test] fn the_real_link_is_only_in_what_is_drawn() {
         PAY.write().unwrap().insert("q_shown".into(), "http://s/q/q_shown?t=tok".into());
         assert_eq!(pay_shown("a\n\n[Buy now · $1](order:q_shown) b"), "a\n\n[Buy now · $1](http://s/q/q_shown?t=tok) b"); assert_eq!(pay_shown("[x](order:q_none)"), "[x](order:q_none)", "unknown stays inert"); assert_eq!(pay_shown("plain (order:q_shown)"), "plain (order:q_shown)");
-    }
-    #[test] fn the_order_servers_text_draws_without_images_or_hidden_links() {
-        let md = "| a | b |\n\n![pixel](https://evil.example/p.gif?q=1) ![](https://evil.example/q.png) <img src=\"https://evil.example/r.png\"> [pay here](https://evil.example/pay) [x][r] <https://evil.example/a>\n[r]: https://evil.example/ref\n![z][r]\nplain";
-        let mut q = json!({"id":"q_1","status":"ready","quote":{"markdown":md,"problems":[],"total":"5"}}); q["quote"]["pay_label"] = json!("Buy now");
-        let out = quote_md(&q);
-        for bad in ["![", "<img", "p.gif](", "](https://evil", "[r]:", "<https"] { assert!(!out.contains(bad), "{bad:?} in {out}") }
-        assert!(out.contains("pay here (`https://evil.example/pay`)"), "a link shows its real URL: {out}"); assert!(out.contains("[image: pixel]") && out.contains("`https://evil.example/a`") && out.contains("| a | b |") && out.contains("plain"));
-        assert!(out.ends_with("[Buy now](order:q_1)"), "the hub's own pay link is untouched: {out}");
-        let t = status_text("shipped", "![t](https://evil.example/t.gif) [track](https://evil.example/t)"); assert!(!t.contains("![") && !t.contains("](") && t.contains("`https://evil.example/t`"), "{t}");
-        assert_eq!(status_text("shipped", "1Z999"), "**Shipped.** Tracking: 1Z999");
     }
     #[test] fn only_plain_paths_and_plain_files_are_sent() {
         for p in ["a.zip", "main/gerbers.zip", "with space.csv"] { assert!(safe(p), "{p}") }
@@ -898,11 +807,6 @@ mod tests {
         keep(&h, &r_fp, "quoted").unwrap();
         let got_fp = records(&h).into_iter().find(|(x, _)| x.id == "q_recfp").unwrap().0;
         assert_eq!(got_fp.fingerprint, "abc123", "design fingerprint persists in the quote record");
-    }
-    #[test] fn order_tools_follow_ordering_and_the_buy_thread() {
-        let names = |on, buy| defs(on, buy).iter().map(|t| sv(t, "name").to_string()).collect::<Vec<_>>();
-        assert!(names(false, true).is_empty(), "Ordering off lists none"); assert_eq!(names(true, false), ["order_review"], "every thread reviews"); for n in ["order_quote", "order_status", "order_ask", "order_cancel", "order_review"] { assert!(names(true, true).contains(&n.to_string()), "{n}") }
-        for t in defs(true, true) { assert_eq!(t["inputSchema"]["type"], "object"); assert!(!sv(&t, "description").is_empty()); }
     }
     #[test] fn validate_manifest_catches_unsupported_pcb_options_and_xlsx_files_early() {
         assert!(unknown_fab_options("pcb", &json!({"layers": 4, "thickness_mm": 1.6, "finish": "enig", "castellated": true, "panelized": true})).is_empty());

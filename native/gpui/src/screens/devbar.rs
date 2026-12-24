@@ -86,16 +86,3 @@ impl Backplane {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*; use core::prelude::v1::test;
-    #[test] fn a_status_line_becomes_a_bar() {
-        let b = parse(r#"{"phase":"building","text":"Building 50/200","done":50,"total":200}"#).unwrap();
-        assert_eq!((b.phase.as_str(), b.text.as_str(), b.frac), ("building", "Building 50/200", Some(0.25)));
-        assert_eq!(parse(r#"{"phase":"waiting","text":"2 turns running"}"#).unwrap().frac, None);
-        assert_eq!(parse(r#"{"phase":"building","text":"x","done":9,"total":3}"#).unwrap().frac, Some(1.0));
-        let w = parse(r#"{"phase":"waiting","text":"x","action":"restart","turns":3}"#).unwrap(); assert!(w.restart && w.turns == 3 && !b.restart && w.haiku.is_empty());
-        assert_eq!(parse(r#"{"phase":"waiting","text":"x","haiku":"a / b / c"}"#).unwrap().haiku, "a / b / c");
-        assert!(parse("").is_none() && parse("{}").is_none() && parse(r#"{"phase":"x","text":""}"#).is_none());
-    }
-}

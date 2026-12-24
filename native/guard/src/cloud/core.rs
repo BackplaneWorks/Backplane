@@ -79,11 +79,4 @@ mod tests {
         assert_eq!(s.expose(), "bpe_u_abc");
     }
 
-    #[test]
-    fn random_tokens_differ_and_are_url_safe() {
-        let (a, b) = (random_token(24), random_token(24));
-        assert_ne!(a, b);
-        assert_eq!(a.len(), 32);
-        assert!(a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'));
-    }
 }

@@ -269,15 +269,22 @@ impl Bots {
         let shape = a.as_object().map_or(a.is_null(), |o| o.iter().all(|(k, v)| (k == "query" && v.is_string()) || (k == "before" && v.is_number())));
         if owner.is_empty() || !shape { return (true, json!({"error":"mail_context requires a live owner-scoped mailroom run and only query/before arguments"})) }
         let q: String = gs(a, "query").chars().take(200).collect::<String>().to_lowercase(); let before = a.get("before").and_then(Value::as_u64).unwrap_or(0);
-        // Snapshot the thread's own entries in ONE model.read lock, jump directly past `before` in O(log N),
-        // and do the archive work off the model lock.
+        // Snapshot the thread's own entries in ONE model.read lock, then run disk/archive reads
+        // and text search inside `spawn_blocking` so Tokio async workers are never stalled.
         let snap = { let m = self.hub.model().await; m.own_ents_snap(&owner) };
-        let mut ents = snap.read();
-        if before > 0 {
-            let cut = ents.partition_point(|e| (e.seq as u64) < before);
-            ents.truncate(cut);
-        }
-        let Ok(mut rows) = context_rows(&self.hub.store, &self.context_cache, &owner, &ents, &q) else {
+        let store = self.hub.store.clone();
+        let cache = Arc::clone(&self.context_cache);
+        let owner_c = owner.clone();
+        let q_c = q.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let mut ents = snap.read();
+            if before > 0 {
+                let cut = ents.partition_point(|e| (e.seq as u64) < before);
+                ents.truncate(cut);
+            }
+            context_rows(&store, &cache, &owner_c, &ents, &q_c)
+        }).await;
+        let Ok(Ok(mut rows)) = res else {
             return (true, json!({"error":"Owner history unavailable; do not infer missing context or acknowledge an important ask. Escalate to the coordinator."}))
         };
         let next = if rows.len() > 20 { rows[19]["seq"].as_u64().unwrap_or(0) } else { 0 }; rows.truncate(20);
@@ -298,6 +305,106 @@ pub(crate) struct ContextBlock {
 // (about 12 MiB of message text) without retaining activity payloads.
 pub(crate) type ContextCache = crate::retained::Cache<(u32, usize), Arc<ContextBlock>, 256, { 16 << 20 }>;
 
+#[derive(serde::Deserialize)]
+struct MsgTextEv<'a> {
+    #[serde(rename = "$", borrow)]
+    t: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    thread: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
+    text: Option<std::borrow::Cow<'a, str>>,
+}
+
+#[derive(serde::Deserialize)]
+struct MsgRowEv<'a> {
+    #[serde(rename = "$", borrow)]
+    t: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    thread: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
+    msg: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
+    role: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
+    text: Option<std::borrow::Cow<'a, str>>,
+    at: Option<u64>,
+}
+
+/// Fast pre-filtered parse of a raw journal line for `MessagePosted` text belonging to `owner`.
+/// Skips ~90%+ of `ActivityLogged` lines without JSON parsing and applies `voice_mark::split`
+/// for exact parity with `crate::model::parse_row`.
+fn parse_msg_text_for_owner(line: &str, owner: &str) -> anyhow::Result<Option<String>> {
+    if !line.contains("\"MessagePosted\"") {
+        return Ok(None);
+    }
+    if let Ok(ev) = serde_json::from_str::<MsgTextEv<'_>>(line) {
+        if &*ev.t != "MessagePosted" || ev.thread.as_deref().unwrap_or("") != owner {
+            return Ok(None);
+        }
+        let raw = ev.text.as_deref().unwrap_or("");
+        let text = match crate::model::voice_mark::split(raw) {
+            (t, Some(_)) => t,
+            (_, None) => raw.to_string(),
+        };
+        return Ok(Some(text));
+    }
+    let v: Value = serde_json::from_str(line)?;
+    if v.get("$").and_then(Value::as_str) != Some("MessagePosted")
+        || v.get("thread").and_then(Value::as_str).unwrap_or("") != owner
+    {
+        return Ok(None);
+    }
+    let raw = v.get("text").and_then(Value::as_str).unwrap_or("");
+    let text = match crate::model::voice_mark::split(raw) {
+        (t, Some(_)) => t,
+        (_, None) => raw.to_string(),
+    };
+    Ok(Some(text))
+}
+
+/// Fast pre-filtered parse of a raw journal line into the `mail_context` JSON row shape,
+/// without touching `Store::row_cache`.
+fn parse_msg_row_for_owner(seq: u32, line: &str, owner: &str) -> anyhow::Result<Option<Value>> {
+    if !line.contains("\"MessagePosted\"") {
+        return Ok(None);
+    }
+    if let Ok(ev) = serde_json::from_str::<MsgRowEv<'_>>(line) {
+        if &*ev.t != "MessagePosted" || ev.thread.as_deref().unwrap_or("") != owner {
+            return Ok(None);
+        }
+        let raw = ev.text.as_deref().unwrap_or("");
+        let text = match crate::model::voice_mark::split(raw) {
+            (t, Some(_)) => t,
+            (_, None) => raw.to_string(),
+        };
+        return Ok(Some(json!({
+            "seq": seq as u64,
+            "id": ev.msg.as_deref().unwrap_or(""),
+            "role": ev.role.as_deref().unwrap_or(""),
+            "text": text,
+            "at": ev.at.unwrap_or(0),
+        })));
+    }
+    let v: Value = serde_json::from_str(line)?;
+    if v.get("$").and_then(Value::as_str) != Some("MessagePosted")
+        || v.get("thread").and_then(Value::as_str).unwrap_or("") != owner
+    {
+        return Ok(None);
+    }
+    let raw = v.get("text").and_then(Value::as_str).unwrap_or("");
+    let text = match crate::model::voice_mark::split(raw) {
+        (t, Some(_)) => t,
+        (_, None) => raw.to_string(),
+    };
+    Ok(Some(json!({
+        "seq": seq as u64,
+        "id": v.get("msg").and_then(Value::as_str).unwrap_or(""),
+        "role": v.get("role").and_then(Value::as_str).unwrap_or(""),
+        "text": text,
+        "at": v.get("at").and_then(Value::as_u64).unwrap_or(0),
+    })))
+}
+
 fn context_rows(
     store: &crate::store::Store,
     cache: &std::sync::Mutex<ContextCache>,
@@ -309,23 +416,75 @@ fn context_rows(
     let mut matches = Vec::new();
     if !q.is_empty() {
         let generation = store.quarantine_count();
-        for chunk in ents.chunks(512).rev() {
-            let key = (chunk[0].seq, generation);
-            let hit = cache.lock().unwrap().get(key);
-            let block = match hit.filter(|b| b.owner == owner && b.entries.starts_with(chunk)) {
-                Some(b) => b,
-                None => {
-                    // A Vec collected in place may retain the much larger
-                    // Row allocation. Charge and keep only the used slice.
-                    let messages: Box<[_]> = crate::model::hydrate_rows(store, chunk, true)?.into_iter()
-                        .enumerate().filter(|(_, r)| r.kind == "msg" && r.thread == owner)
-                        .map(|(i, r)| (i, r.text.to_lowercase().into_boxed_str())).collect();
-                    let bytes = 128 + owner.len() + std::mem::size_of_val(chunk)
-                        + std::mem::size_of_val(messages.as_ref())
-                        + messages.iter().map(|(_, text)| text.len() + 16).sum::<usize>();
-                    let b = Arc::new(ContextBlock { owner: owner.into(), entries: chunk.into(), messages });
-                    cache.lock().unwrap().put(key, Arc::clone(&b), bytes);
+        let chunks: Vec<&[crate::model::Ent]> = ents.chunks(512).collect();
+        let mut prefetched: HashMap<usize, Arc<ContextBlock>> = HashMap::new();
+        let mut batch_chunks = 1usize;
+        let mut ci = chunks.len();
+        while ci > 0 {
+            let idx = ci - 1;
+            let chunk = chunks[idx];
+            let block = if let Some(b) = prefetched.remove(&idx) {
+                b
+            } else {
+                let key = (chunk[0].seq, generation);
+                let hit = cache.lock().unwrap().get(key)
+                    .filter(|b| b.owner == owner && b.entries.starts_with(chunk));
+                if let Some(b) = hit {
                     b
+                } else {
+                    // Batch consecutive/nearby missing 512-entry chunks progressively (1 -> 4 -> 16 chunks = 512 -> 2048 -> 8192 entries)
+                    // into a single `store.get_many` call without polluting `Store::row_cache`.
+                    let mut miss_chunks: Vec<usize> = Vec::with_capacity(batch_chunks);
+                    {
+                        let mut guard = cache.lock().unwrap();
+                        let mut probe = ci;
+                        while probe > 0 && miss_chunks.len() < batch_chunks {
+                            let pi = probe - 1;
+                            probe -= 1;
+                            if prefetched.contains_key(&pi) { continue; }
+                            let pc = chunks[pi];
+                            let pk = (pc[0].seq, generation);
+                            if guard.get(pk).is_some_and(|b| b.owner == owner && b.entries.starts_with(pc)) {
+                                continue;
+                            }
+                            miss_chunks.push(pi);
+                        }
+                    }
+                    batch_chunks = (batch_chunks * 4).min(16);
+                    let total_ents: usize = miss_chunks.iter().map(|&pi| chunks[pi].len()).sum();
+                    let mut line_idxs: Vec<usize> = Vec::with_capacity(total_ents);
+                    for &pi in &miss_chunks {
+                        for e in chunks[pi] {
+                            line_idxs.push(e.seq as usize - 1);
+                        }
+                    }
+                    let raw_lines = store.get_many(&line_idxs)?;
+                    let mut line_iter = raw_lines.into_iter();
+                    let mut to_put: Vec<((u32, usize), Arc<ContextBlock>, usize)> = Vec::with_capacity(miss_chunks.len());
+                    for pi in miss_chunks {
+                        let pc = chunks[pi];
+                        let mut msgs: Vec<(usize, Box<str>)> = Vec::new();
+                        for i in 0..pc.len() {
+                            let line = line_iter.next().unwrap_or_default();
+                            if let Some(text) = parse_msg_text_for_owner(&line, owner)? {
+                                msgs.push((i, text.to_lowercase().into_boxed_str()));
+                            }
+                        }
+                        let messages: Box<[_]> = msgs.into_boxed_slice();
+                        let bytes = 128 + owner.len() + std::mem::size_of_val(pc)
+                            + std::mem::size_of_val(messages.as_ref())
+                            + messages.iter().map(|(_, text)| text.len() + 16).sum::<usize>();
+                        let b = Arc::new(ContextBlock { owner: owner.into(), entries: pc.into(), messages });
+                        to_put.push(((pc[0].seq, generation), Arc::clone(&b), bytes));
+                        prefetched.insert(pi, b);
+                    }
+                    {
+                        let mut guard = cache.lock().unwrap();
+                        for (k, b, bytes) in to_put {
+                            guard.put(k, b, bytes);
+                        }
+                    }
+                    prefetched.remove(&idx).unwrap()
                 }
             };
             for (i, text) in block.messages.iter().rev() {
@@ -335,11 +494,13 @@ fn context_rows(
                 }
             }
             if matches.len() == 21 { break }
+            ci -= 1;
         }
         matches.reverse();
     }
     // A search hydrates at most 21 results in one batch. Keep the cheaper
-    // progressive tail read for an unfiltered page.
+    // progressive tail read for an unfiltered page — both read raw lines via
+    // `store.get_many` without polluting `Store::row_cache`.
     let ents = if q.is_empty() { ents } else { &matches };
     let mut end = ents.len();
     let mut size = 64;
@@ -348,10 +509,13 @@ fn context_rows(
         let chunk: Vec<_> = ents[start..end].iter().rev().copied().collect();
         end = start;
         size = (size * 4).min(512);
-        for r in crate::model::hydrate_rows(store, &chunk, true)? {
-            if r.kind == "msg" && r.thread == owner && !rows.iter().any(|x: &Value| x["seq"] == r.seq) {
-                rows.push(json!({"seq":r.seq,"id":r.id,"role":r.role,"text":r.text,"at":r.at}));
-                if rows.len() == 21 { break }
+        let line_idxs: Vec<usize> = chunk.iter().map(|e| e.seq as usize - 1).collect();
+        for (e, line) in chunk.iter().zip(store.get_many(&line_idxs)?) {
+            if let Some(row) = parse_msg_row_for_owner(e.seq, &line, owner)? {
+                if !rows.iter().any(|x: &Value| x["seq"] == row["seq"]) {
+                    rows.push(row);
+                    if rows.len() == 21 { break }
+                }
             }
         }
     }
@@ -433,31 +597,160 @@ mod context_tests {
         assert_eq!(check(&model, 1150, "café")[0]["id"], "new");
         store.quarantine(0, &store.get(0).unwrap());
         assert!(check(&model, 1150, "fé 0 ").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mail_context_spaced_json_voice_mark_batched_calls_and_pagination() {
+        let dir = crate::plat::tmp::dir("mail-context-parity");
+        let path = dir.join("events.jsonl");
+        let mut log = String::new();
+        let vm = crate::model::voice_mark::Meta { via: "eot".into(), stt: "parakeet-v2".into(), conf: Some(0.91), doubt: vec!["PA0".into()], edited: false };
+        // Build 6,000 entries: 90% ActivityLogged, 10% MessagePosted including spaced JSON and voice-marked messages.
+        for i in 0..6000usize {
+            if i == 123 {
+                // Spaced JSON with hand-written whitespace
+                log.push_str(&format!("{{ \"$\" : \"MessagePosted\" , \"thread\" : \"owner\" , \"msg\" : \"m{i}\" , \"role\" : \"user\" , \"text\" : \"Spaced needle {i}\" , \"at\" : {i} }}\n"));
+            } else if i == 456 {
+                let wrapped = crate::model::voice_mark::wrap("Spoken needle PA0", &vm);
+                let row = json!({"$":"MessagePosted","thread":"owner","msg":format!("m{i}"),"role":"user","text":wrapped,"at":i});
+                log.push_str(&row.to_string());
+                log.push('\n');
+            } else if i % 10 == 0 {
+                let row = json!({"$":"MessagePosted","thread":"owner","msg":format!("m{i}"),"role":"assistant","text":format!("msg body {i}"),"at":i});
+                log.push_str(&row.to_string());
+                log.push('\n');
+            } else {
+                // Include an activity whose summary mentions "MessagePosted" to ensure no false positives.
+                let summary = if i == 777 { "mentions \"MessagePosted\" in summary" } else { "activity noise" };
+                let row = json!({"$":"ActivityLogged","thread":"owner","act":format!("a{i}"),"tone":"tool","kind":"tool","summary":summary,"at":i});
+                log.push_str(&row.to_string());
+                log.push('\n');
+            }
+        }
+        std::fs::write(&path, log).unwrap();
+        let store = Store::open(&path).unwrap();
+        let mut model = Model::build(&store).unwrap();
+        let cache = std::sync::Mutex::new(ContextCache::default());
+        let ents = model.own_ents_snap("owner").read();
+
+        // Deep cold search for a non-existent term: progressive batching (1 -> 4 -> 16 chunks)
+        // must finish 12 chunks in <= 3 `store.get_many` calls instead of 12.
+        store.reset_get_many_calls();
+        let none = context_rows(&store, &cache, "owner", &ents, "absolutely-no-match").unwrap();
+        assert!(none.is_empty());
+        let cold_calls = store.get_many_calls();
+        assert!(cold_calls <= 3, "expected <= 3 batched store.get_many calls for 12 chunks, got {cold_calls}");
+
+        // Warm search hits ContextCache -> 0 `store.get_many` calls for search, 1 for final hydration of matches.
+        store.reset_get_many_calls();
+        let spaced = context_rows(&store, &cache, "owner", &ents, "spaced needle").unwrap();
+        assert!(store.get_many_calls() <= 1, "warm search must only hydrate <= 1 batch of matches, got {}", store.get_many_calls());
+        assert_eq!(spaced, scan(&store, &ents, "spaced needle"));
+        assert_eq!(spaced.len(), 1);
+        assert_eq!(spaced[0]["id"], "m123");
+
+        // Voice-marked message strips wrapper metadata identically to `parse_row`.
+        let voice = context_rows(&store, &cache, "owner", &ents, "spoken needle").unwrap();
+        assert_eq!(voice, scan(&store, &ents, "spoken needle"));
+        assert_eq!(voice.len(), 1);
+        assert_eq!(voice[0]["text"], "Spoken needle PA0");
+        // Wrapper text ("voice_message") must NOT match after voice_mark::split!
+        assert!(context_rows(&store, &cache, "owner", &ents, "voice_message").unwrap().is_empty());
+
+        // Activity mentioning "MessagePosted" must not be treated as a message.
+        assert!(context_rows(&store, &cache, "owner", &ents, "mentions \"messageposted\"").unwrap().is_empty());
+
+        // Unfiltered pagination with `before` matches `scan`.
+        let page1 = context_rows(&store, &cache, "owner", &ents, "").unwrap();
+        assert_eq!(page1, scan(&store, &ents, ""));
+        assert_eq!(page1.len(), 21);
+        let before = page1[19]["seq"].as_u64().unwrap();
+        let cut = ents.partition_point(|e| (e.seq as u64) < before);
+        let page2 = context_rows(&store, &cache, "owner", &ents[..cut], "").unwrap();
+        assert_eq!(page2, scan(&store, &ents[..cut], ""));
+
+        // Mid-chunk deletion invalidates the affected chunk cleanly.
+        let del = json!({"$":"MessageDeleted","thread":"owner","msg":"m123","at":6001}).to_string();
+        store.append(&del).unwrap();
+        model.apply_line(store.len() as u32, &del);
+        model.settle(&store);
+        let ents2 = model.own_ents_snap("owner").read();
+        assert!(context_rows(&store, &cache, "owner", &ents2, "spaced needle").unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[ignore]
-    fn bench_mail_context_prod_scale() {
-        let dir = crate::plat::tmp::dir("mail-context-search");
-        let store = history(&dir, 49_039);
-        let rep = store.compact(&crate::store::CompactConfig {
-            trigger_bytes: 2 << 20, hot_target_bytes: 256 << 10, segment_bytes: 4 << 20,
-            frame_bytes: 256 << 10, min_archive_bytes: 1 << 20,
-        }).unwrap();
-        assert!(rep.lines_archived > 45_000);
-        let entries = Model::build(&store).unwrap().own_ents_snap("owner").read();
-        let cache = Default::default();
-        for mode in ["scan", "cold", "warm"] {
-            store.reset_get_many_calls();
-            let start = std::time::Instant::now();
-            let rows = if mode == "scan" { scan(&store, &entries, "missing") }
-                else { context_rows(&store, &cache, "owner", &entries, if mode == "cold" { "missing" } else { "absent" }).unwrap() };
-            eprintln!("mail_context {mode}: {:?}, {} batches, {} entries", start.elapsed(), store.get_many_calls(), store.get_many_items());
-            assert!(rows.is_empty());
-            if mode == "warm" { assert_eq!(store.get_many_calls(), 0); }
+    fn bench_mail_context_50k_zstd() {
+        let dir = crate::plat::tmp::dir("bench-mail-context-50k");
+        let path = dir.join("events.jsonl");
+        let mut log = String::with_capacity(16 * 1024 * 1024);
+        let act_pad = "tool output payload ".repeat(12);
+        let msg_pad = "coordinator discussion body ".repeat(10);
+        for i in 0..50_000usize {
+            let row = if i % 10 == 0 {
+                json!({"$":"MessagePosted","thread":"owner","msg":format!("m{i}"),"role":"assistant","text":format!("msg {i} {msg_pad}"),"at":i})
+            } else {
+                json!({"$":"ActivityLogged","thread":"owner","act":format!("a{i}"),"tone":"tool","kind":"tool","summary":format!("act {i} {act_pad}"),"at":i})
+            };
+            log.push_str(&row.to_string());
+            log.push('\n');
         }
+        std::fs::write(&path, &log).unwrap();
+        let store = Store::open(&path).unwrap();
+        // Compact into zstd archive segments like live production.
+        let cfg = crate::store::CompactConfig {
+            trigger_bytes: 1,
+            hot_target_bytes: 64 * 1024,
+            segment_bytes: 2 * 1024 * 1024,
+            frame_bytes: 256 * 1024,
+            min_archive_bytes: 64 * 1024,
+        };
+        let rep = store.compact(&cfg).unwrap();
+        assert!(rep.compacted, "bench fixture must be zstd-compacted");
+        let model = Model::build(&store).unwrap();
+        let ents = model.own_ents_snap("owner").read();
+
+        // Baseline: old 512-entry `hydrate_rows` loop (unmatched deep scan).
         store.reset_get_many_calls();
-        assert_eq!(context_rows(&store, &cache, "owner", &entries, "fé 1 ").unwrap().len(), 1);
-        assert!(store.get_many_calls() <= 1 && store.get_many_items() <= 1);
+        let t0 = std::time::Instant::now();
+        let mut old_hits = 0usize;
+        for chunk in ents.chunks(512).rev() {
+            for r in crate::model::hydrate_rows(&store, chunk, true).unwrap() {
+                if r.kind == "msg" && r.thread == "owner" && r.text.to_lowercase().contains("no-such-term") {
+                    old_hits += 1;
+                }
+            }
+        }
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let old_calls = store.get_many_calls();
+        assert_eq!(old_hits, 0);
+
+        // New: batched pre-filtered `context_rows` (cold).
+        let store2 = Store::open(&path).unwrap();
+        let cache = std::sync::Mutex::new(ContextCache::default());
+        store2.reset_get_many_calls();
+        let t1 = std::time::Instant::now();
+        let res = context_rows(&store2, &cache, "owner", &ents, "no-such-term").unwrap();
+        let new_cold_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let new_cold_calls = store2.get_many_calls();
+        assert!(res.is_empty());
+
+        // New: warm cache repeat.
+        store2.reset_get_many_calls();
+        let t2 = std::time::Instant::now();
+        let res2 = context_rows(&store2, &cache, "owner", &ents, "no-such-term").unwrap();
+        let new_warm_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        let new_warm_calls = store2.get_many_calls();
+        assert!(res2.is_empty());
+
+        eprintln!(
+            "BENCH mail_context 50k zstd ({} segs, {} archived): OLD={:.2}ms ({} get_many) | NEW_COLD={:.2}ms ({} get_many, {:.2}x) | NEW_WARM={:.2}ms ({} get_many)",
+            rep.segments_written, rep.lines_archived, old_ms, old_calls, new_cold_ms, new_cold_calls, old_ms / new_cold_ms, new_warm_ms, new_warm_calls
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
+
 }

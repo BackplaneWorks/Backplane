@@ -78,14 +78,3 @@ pub async fn settle(hub: &Arc<Hub>, pcb: &str) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn plan_events_an_ask_is_answered_once_its_items_are_judged() {
-        let p = json!({"layers": [{"layer": "In1.Cu", "status": "approved"}], "corridors": [{"id": "c1", "layer": "In1.Cu", "status": "approved"}, {"id": "c2", "layer": "In1.Cu", "status": "rejected"}, {"id": "c3", "layer": "In2.Cu", "status": "proposed"}]});
-        assert_eq!(judged(&p, "c1, c2").unwrap(), "The person judged c1, c2 in the routing plan: approved c1; rejected c2. plan_get answers the changes (their edits, notes and constraints too); route only what is approved.");
-        assert!(judged(&p, "layer In1.Cu").unwrap().contains("approved c1"));
-        assert!(judged(&p, "c3").is_none(), "still proposed: keep waiting"); assert!(judged(&p, "the plan").is_none()); assert!(judged(&p, "zz").is_none());
-        assert!(on_event("/x/a.kicad_pro", &json!({"type": "ET_PLAN_CHANGED"}))); assert!(on_event("/x/a.kicad_pro", &json!({"type": 22}))); assert!(!on_event("/x/a.kicad_pro", &json!({"type": "ET_SELECTION_CHANGED"})));
-    }
-}

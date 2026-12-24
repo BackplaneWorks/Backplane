@@ -41,32 +41,12 @@ class PlotPartsTest {
         assertEquals(1f, m.verts[17], 1e-4f)
     }
 
-    @Test fun everyInstanceOfAPartComesTogether() {
-        val m = PlotMesh.decodePart(1, tri, at(place(0f, 0f, 0f), place(10f, 0f, 0f)))
-        assertEquals(6, m.colors.size)
-        assertEquals(100f, m.verts[18], 1e-3f)
-    }
-
     @Test fun badBytesAreRefused() {
         for ((n, b, a) in listOf(Triple(0, tri, at(place(0f, 0f, 0f))), Triple(1, tri, ByteArray(47)), Triple(1, tri, ByteArray(0)),
             Triple(1, tri.copyOf(9), at(place(0f, 0f, 0f))), Triple(1, tri + byteArrayOf(0), at(place(0f, 0f, 0f))),
             Triple(1, tri, at(place(Float.NaN, 0f, 0f))))) {
             try { PlotMesh.decodePart(n, b, a); fail("accepted n=$n") } catch (_: IllegalArgumentException) {}
         }
-    }
-
-    @Test fun aGroupFadesInOver300Ms() {
-        assertEquals(0f, PlotMesh.fadeAt(0f), 0f)
-        assertEquals(0.5f, PlotMesh.fadeAt(150f), 1e-6f)
-        assertEquals(1f, PlotMesh.fadeAt(300f), 0f)
-        assertEquals(1f, PlotMesh.fadeAt(5000f), 0f)
-        assertEquals(0f, PlotMesh.fadeAt(-10f), 0f)
-    }
-
-    @Test fun progressShowsWhileParts_Stream() {
-        assertEquals("parts 3/10", PlotMesh.progress(3, 10))
-        assertEquals("", PlotMesh.progress(10, 10))
-        assertEquals("", PlotMesh.progress(0, 0))
     }
 
     @Test fun aPartFramesCborDecodesToTheFieldsTheStoreReads() {

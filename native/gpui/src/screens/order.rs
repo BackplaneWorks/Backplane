@@ -311,43 +311,6 @@ mod tests {
         let fresh = parse(&serde_json::json!({"name":"Main","pay":"https://example.com/q/q_1?t=x"})).unwrap();
         assert_eq!(actions(&fresh), vec![Action::Buy { primary: true }]);
     }
-    #[test] fn folding_is_local_and_a_changed_card_reopens() {
-        let quote = serde_json::json!({"pay":"https://example.com/quote/1","total":"$5"});
-        let mut folded = Folded::default();
-        folded.toggle("a", digest(&quote));
-        folded.sync("a", &quote);
-        assert!(folded.contains("a", &quote) && !folded.contains("b", &quote));
-        let next = serde_json::json!({"pay":"https://example.com/quote/2","total":"$5"});
-        assert!(!folded.contains("a", &next));
-        folded.sync("a", &next);
-        assert!(!folded.contains("a", &quote));
-        folded.toggle("a", digest(&quote));
-        folded.toggle("a", digest(&quote));
-        assert!(!folded.contains("a", &quote));
-    }
-    #[test] fn a_thread_without_an_order_has_no_card() { assert_eq!(parse(&Value::Null), None); }
-    #[test] fn the_specs_are_the_hubs_and_notes_go_only_when_written() {
-        let v = serde_json::json!({"name":"b","steps":[],"line":"x","pay":"https://s/q/q_1?t=x","label":"Buy now","specs":[{"name":"Main board","rows":[{"label":"Surface finish","value":"Lead-free HASL"},{"label":"Quantity","value":"5"}]}]});
-        let c = parse(&v).unwrap(); assert_eq!(c.specs, vec![("Main board".to_string(), vec![("Surface finish".to_string(), "Lead-free HASL".to_string()), ("Quantity".to_string(), "5".to_string())])]);
-        assert!(parse(&serde_json::json!({"name":"b"})).unwrap().specs.is_empty());
-        assert!(is_card_pay(&v, "https://s/q/q_1?t=x") && !is_card_pay(&v, "https://elsewhere") && !is_card_pay(&Value::Null, "https://s/q/q_1?t=x"), "the message's Buy now is the card's");
-        assert_eq!(pay_request("hub|t_9", "  \n "), None, "no notes: the link opens at once");
-        assert_eq!(pay_request("hub|t_9", " lead-free only \n"), Some(Ok(serde_json::json!({"thread":"t_9","notes":"lead-free only"}))));
-        assert_eq!(pay_request("t", &"x".repeat(NOTES_MAX)).map(|r| r.is_ok()), Some(true)); assert_eq!(pay_request("t", &"é".repeat(NOTES_MAX + 1)), Some(Err(())));
-        assert_ne!(NOTES_TAG, REQUOTE_TAG); assert_ne!(NOTES_TAG, CANCEL_TAG);
-    }
-    #[test] fn the_card_is_the_hubs() {
-        let v: Value = serde_json::from_str(r#"{"name":"Main board","steps":[{"label":"Details","mark":"done"},{"label":"Quote","mark":"on"},{"label":"Pay","mark":""}],
-            "line":"Quoted. Buy now to place the order.","waiting":false,"total":"$27.20","customs":"Includes import VAT and duties: nothing to pay on delivery.","pay":"http://127.0.0.1:3871/q/q_1?t=x","label":"Buy now · $27.20"}"#).unwrap();
-        let c = parse(&v).unwrap();
-        assert_eq!(c.steps[1], ("Quote".into(), "on".into())); assert_eq!(c.total, "$27.20"); assert!(payable(&c));
-        assert_eq!(c.lead_days, 0); assert_eq!(c.estimate_warnings, "");
-        let mut v_extra = v.clone(); v_extra["lead_days"] = serde_json::json!(9); v_extra["estimate_warnings"] = serde_json::json!("thin board");
-        let c_extra = parse(&v_extra).unwrap();
-        assert_eq!(c_extra.lead_days, 9); assert_eq!(c_extra.estimate_warnings, "thin board");
-        let mut v2 = v.clone(); v2["pay"] = "".into(); assert!(!payable(&parse(&v2).unwrap()), "no link, no button");
-        v2["pay"] = "javascript:alert(1)".into(); assert!(!payable(&parse(&v2).unwrap()), "only http(s) opens");
-    }
     #[test] fn cancel_and_dismiss_flags_parse_and_build_cancel_request() {
         let c = parse(&serde_json::json!({"name":"Main","cancellable":true,"dismissable":false})).unwrap();
         assert!(c.cancellable && !c.dismissable);

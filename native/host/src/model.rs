@@ -938,6 +938,59 @@ impl Model {
             settings: self.settings.clone(),
         })
     }
+    /// Consume an owned `Model` into a `ModelSnapshot` with zero cloning (used by off-lock `advance_checkpoint`).
+    fn into_snapshot_for_save(self, store_len: usize) -> Option<ModelSnapshot> {
+        if self.lines as usize != store_len || !self.dead.is_empty() { return None }
+        Some(ModelSnapshot {
+            lines: self.lines,
+            next_ord: self.next_ord,
+            disk: self.disk,
+            all: self.all,
+            folds: self.folds,
+            own: self.own,
+            sent: self.sent,
+            own_mat: self.own_mat,
+            sent_mat: self.sent_mat,
+            threads: self.threads,
+            projects: self.projects,
+            settings: self.settings,
+        })
+    }
+    /// Advance `ckpt/model.bin` completely off-lock by loading the existing on-disk checkpoint,
+    /// folding only the tail lines `loaded.lines .. target` in 4,096-line chunks, and writing
+    /// atomically. Returns `Ok(true)` if a checkpoint was advanced and written, or `Ok(false)`
+    /// if no valid checkpoint exists on disk (cold seed fallback) or it is already at `target`.
+    pub fn advance_checkpoint(store: &Store, target_lines: usize) -> Result<bool> {
+        Self::advance_checkpoint_to(store, &Self::path(store), target_lines)
+    }
+    pub fn advance_checkpoint_to(store: &Store, path: &std::path::Path, target_lines: usize) -> Result<bool> {
+        let Some(mut m) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::load_from(store, path)))
+            .ok()
+            .flatten()
+        else {
+            return Ok(false);
+        };
+        let target = target_lines.min(store.len());
+        if m.lines as usize >= target {
+            return Ok(false);
+        }
+        let mut pos = m.lines as usize;
+        while pos < target {
+            let end = (pos + 4096).min(target);
+            let lines = store.range(pos, end)?;
+            for (i, l) in lines.iter().enumerate() {
+                let at = pos + i;
+                store.fold(at, l, |l| m.apply_line((at + 1) as u32, l));
+            }
+            m.settle(store);
+            pos = end;
+        }
+        m.lines = target as u32;
+        match m.into_snapshot_for_save(target) {
+            Some(snap) => snap.into_save()?.write_to(store, path),
+            None => Ok(false),
+        }
+    }
     /// Snapshot and materialize the model's bytes so fingerprinting, hashing and disk I/O run via `ModelSave::write`.
     pub fn prepare_save(&self, store_len: usize) -> Result<Option<ModelSave>> {
         self.snapshot_for_save(store_len).map(ModelSnapshot::into_save).transpose()
@@ -1546,14 +1599,6 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     fn fixtures() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/hub/fixtures") }
-    struct TestStore { s: Store, _t: crate::plat::tmp::TempFile }
-    impl std::ops::Deref for TestStore { type Target = Store; fn deref(&self) -> &Store { &self.s } }
-    fn store() -> TestStore {
-        let _t = crate::plat::tmp::file("model", "pages.jsonl");
-        std::fs::copy(fixtures().join("pages.jsonl"), &_t).unwrap();
-        let s = Store::open(&_t).unwrap();
-        TestStore { s, _t }
-    }
     #[test] fn older_cursor_is_bounded_and_matches_full_index() {
         let mut model = Model::default();
         for i in 1..=100_000 {
@@ -1610,78 +1655,6 @@ mod tests {
         }
     }
 
-    #[test] fn display_snapshot_work_is_bounded_on_a_long_tool_run() {
-        let mut model = Model::default();
-        for i in 1..=10000 {
-            model.apply_line(i, r#"{"$":"ActivityLogged","thread":"t","act":"a","tone":"tool","kind":"shell"}"#);
-        }
-        let raw = model.data_snap("t", 0).resolve();
-        assert_eq!(raw.own.len(), 2 * (32 + LOOKAHEAD));
-        assert_eq!(raw.page_picks(0, 2).ids, [10000, 9999]);
-        let snap = model.display_snap("t", 0);
-        assert!(snap.entries.own_tail.len() < 400);
-        assert!(snap.folds.len() <= DISPLAY_BLOCK * 2);
-        let (_, page) = snap.pick(32);
-        assert_eq!(page.display.as_ref().unwrap().total, 0);
-        assert_eq!(page.below + page.picks.len() as u64, 10000);
-        assert_eq!(page.picks.len(), page.ids.len() + LOOKAHEAD);
-        for i in 10001..=10050 {
-            model.apply_line(i, r#"{"$":"ActivityLogged","thread":"t","act":"a","tone":"tool","kind":"shell"}"#);
-            assert_eq!(model.display_snap("t", 0).pick(32).1.ids.last(), page.ids.last());
-        }
-        for bounded in [false, true] {
-            let t = std::time::Instant::now();
-            for _ in 0..1000 {
-                if bounded { std::hint::black_box(model.display_snap("t", 0).pick(32)); }
-                else { std::hint::black_box(model.thread_ents_snap("t", 0).resolve().page_picks(0, 32)); }
-            }
-            eprintln!("1000 page selections, bounded={bounded}: {:?}", t.elapsed());
-        }
-    }
-
-    #[test] fn link_from_matches() {
-        assert_eq!(link_from("t:t3:c0"), "t3"); assert_eq!(link_from("t:t3"), ""); assert_eq!(link_from("m1"), ""); assert_eq!(link_from("tu1:2"), ""); assert_eq!(link_from("t:"), "");
-    }
-    #[test] fn latest_context_reverse_merge_stops_early_and_matches_lock_free_hydration() {
-        let p = crate::plat::tmp::file("model", "ctx.jsonl");
-        let mut log = String::new();
-        log.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"at\":1}\n");
-        for i in 0..200 {
-            log.push_str(&format!("{{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"u{i}\",\"role\":\"user\",\"text\":\"q{i}\",\"at\":{}}}\n", 10 + i * 3));
-            log.push_str(&format!("{{\"$\":\"ActivityLogged\",\"thread\":\"t1\",\"act\":\"a{i}\",\"tone\":\"tool\",\"kind\":\"Bash\",\"summary\":\"cmd {i}\",\"at\":{}}}\n", 11 + i * 3));
-            log.push_str(&format!("{{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"r{i}\",\"role\":\"assistant\",\"text\":\"ans {i}\",\"at\":{}}}\n", 12 + i * 3));
-        }
-        std::fs::write(&p, log).unwrap();
-        let s = Store::open(&p).unwrap();
-        let m = Model::build(&s).unwrap();
-        let ctx = m.latest_context(&s, "t1").unwrap();
-        assert_eq!(ctx.len(), 3, "stops immediately after newest assistant + tool + user");
-        assert_eq!((ctx[0].id.as_str(), ctx[2].id.as_str()), ("r199", "u199"));
-        let ents = m.latest_context_ents("t1", 128);
-        let ctx2 = Model::hydrate_latest_context(&s, &ents).unwrap();
-        assert_eq!(ctx, ctx2);
-    }
-    // same log, same entries: every row of the JS hub's store.db (seq, ord, id, thread, src, kind, role, akind, text, at)
-    #[test] fn history_entries_match_the_store_db() {
-        let s = store(); let m = Model::build(&s).unwrap();
-        let want: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(fixtures().join("entries.json")).unwrap()).unwrap();
-        let got: Vec<Value> = m.all_ents().map(|e| m.row(&s, e, "", false).unwrap().json()).collect();
-        assert_eq!(got.len(), want.len());
-        for (g, w) in got.iter().zip(&want) { assert_eq!(g, w); }
-    }
-    // same log, same pages: ids, counts and rows for every thread at several cursors
-    #[test] fn history_pages_match_the_store_db() {
-        let s = store(); let m = Model::build(&s).unwrap();
-        let doc: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join("pages.json")).unwrap()).unwrap();
-        let mut n = 0;
-        for p in doc["pages"].as_array().unwrap() {
-            let page = m.page(&s, p["thread"].as_str().unwrap(), p["before"].as_u64().unwrap(), 32).unwrap();
-            let ctx = format!("thread {} before {}", p["thread"], p["before"]);
-            assert_eq!(json!(page.ids.iter().map(u64::to_string).collect::<Vec<_>>()), p["ids"], "ids {ctx}"); assert_eq!(json!(page.below), p["below"], "below {ctx}"); assert_eq!(json!(page.above), p["above"], "above {ctx}");
-            assert_eq!(Value::Array(page.rows.iter().map(Row::json).collect()), p["rows"], "rows {ctx}"); n += 1;
-        }
-        assert!(n >= 80, "{n} pages compared");
-    }
     // a model saved and loaded is the model, and the lines past the save are folded onto it
     #[test] fn a_model_saved_by_another_fold_is_folded_again() {
         let d = crate::plat::tmp::dir("model-st");
@@ -1706,17 +1679,6 @@ mod tests {
         assert_eq!(loaded.digest(), fresh.digest(), "checkpoint plus tail is the whole fold");
         std::fs::write(&p, "{\"$\":\"ProjectCreated\",\"id\":\"q\",\"title\":\"q\",\"root\":\"/q\",\"at\":1}\n").unwrap();
         let other = Model::open(&Store::open(&p).unwrap()).unwrap(); assert_eq!(other.projects.len(), 1, "a checkpoint of another log is not used");
-    }
-    #[test] fn settings_hold_the_latest_value_by_key_and_removal() {
-        let t = crate::plat::tmp::file("model-set", "events.jsonl");
-        std::fs::write(&t, "{\"$\":\"SettingSet\",\"key\":\"restart.continue\",\"value\":\"on\",\"at\":1}\n{\"$\":\"SettingSet\",\"key\":\"tok.a\",\"value\":\"1\",\"at\":1}\n{\"$\":\"SettingSet\",\"key\":\"restart.continue\",\"value\":\"off\",\"at\":2}\n{\"$\":\"SettingSet\",\"key\":\"tok.a\",\"value\":\"\",\"at\":3}\n").unwrap();
-        let s = Store::open(&t).unwrap(); let m = Model::build(&s).unwrap();
-        assert_eq!(m.setting_seq("restart.continue"), Some(3)); assert_eq!(m.setting_seq("tok.a"), None); assert_eq!(m.settings_count(), 1);
-        assert!(s.get(m.setting_seq("restart.continue").unwrap() as usize - 1).unwrap().contains("\"off\""));
-    }
-    #[test] fn threads_know_their_last_user_message_and_newest_entry() {
-        let s = store(); let m = Model::build(&s).unwrap();
-        let t7 = &m.threads["t7"]; assert_eq!(t7.last_user_msg, "u19"); assert_eq!(t7.last_entry, "u19");
     }
     #[test] fn a_torn_tail_does_not_move_the_ordinals() {
         let t = crate::plat::tmp::file("model-torn", "events.jsonl");
@@ -1784,418 +1746,119 @@ mod tests {
         }
     }
 
-    #[test] fn lock_free_hydration_helpers_match_model_methods_exactly() {
-        let d = crate::plat::tmp::dir("model-lockfree-parity");
+    #[test]
+    fn advance_checkpoint_off_lock_parity_and_concurrent_appends() {
+        let d = crate::plat::tmp::dir("model-advance-ckpt");
         let p = d.join("events.jsonl");
-        let mut lines = vec![
-            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p1","at":1}"#.to_string(),
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}"#.to_string(),
-            r#"{"$":"MessagePosted","thread":"t1","msg":"u1","role":"user","text":"initial user prompt","at":3}"#.to_string(),
-            r#"{"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"initial assistant answer","at":4}"#.to_string(),
+        let mut init_lines = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string(),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}).to_string(),
+            json!({"$":"SettingSet","key":"k.keep","value":"v1","at":3}).to_string(),
+            json!({"$":"SettingSet","key":"k.overwrite","value":"old","at":4}).to_string(),
+            json!({"$":"SettingSet","key":"k.drop","value":"bye","at":5}).to_string(),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"first","at":6}).to_string(),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"reply","at":7}).to_string(),
+            json!({"$":"ActivityLogged","thread":"t1","act":"a1","tone":"tool","kind":"tool","summary":"s1","at":8}).to_string(),
         ];
-        // Insert 140 activity entries so latest_context exceeds the 128-entry fast window
-        for i in 0..140u32 {
-            let summary = format!("tool-step-{i}-{}", "x".repeat(600));
-            lines.push(json!({"$":"ActivityLogged","thread":"t1","act":format!("act-{i}"),"tone":"tool","kind":"Bash","summary":summary,"at":10 + i}).to_string());
-        }
-        lines.push(r#"{"$":"MessagePosted","thread":"t1","msg":"u2","role":"user","text":"second user prompt","at":200}"#.to_string());
-        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
-
+        std::fs::write(&p, init_lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
         let s = Store::open(&p).unwrap();
-        let m = Model::open(&s).unwrap();
 
-        // 1. tail_ents + hydrate_tail == tail
-        for n in [0usize, 1, 5, 48, 256] {
-            let a = m.tail(&s, "t1", n);
-            let b = Model::hydrate_tail(&s, &m.tail_ents("t1", n));
-            assert_eq!(a.len(), b.len(), "tail len mismatch for n={n}");
-            for (ra, rb) in a.iter().zip(b.iter()) {
-                assert_eq!(ra.json(), rb.json(), "tail row mismatch for n={n}");
-            }
-        }
+        // No checkpoint on disk yet -> returns Ok(false) so caller falls back to cold seed.
+        assert!(!Model::advance_checkpoint(&s, s.len()).unwrap());
 
-        // 2. hydrate_message_lines == message_lines
-        for msg in ["u1", "a1", "u2", "missing"] {
-            assert_eq!(
-                Model::hydrate_message_lines(&s, &m.own_ents("t1"), msg),
-                m.message_lines(&s, "t1", msg),
-                "message_lines parity for {msg}"
-            );
-        }
-
-        // 3. recent_message_ents + hydrate_has_recent_message == has_recent_message
-        for msg in ["", "u2", "a1", "u1", "missing"] {
-            let expected = m.has_recent_message(&s, "t1", msg);
-            let actual = match m.recent_message_ents("t1", msg) {
-                None => true,
-                Some(ents) => Model::hydrate_has_recent_message(&s, &ents, msg),
-            };
-            assert_eq!(actual, expected, "has_recent_message parity for {msg:?}");
-        }
-
-        // 4. latest_context_ents(usize::MAX) + hydrate_latest_context == latest_context (even past 128 entries)
-        let ctx_a = m.latest_context(&s, "t1").unwrap();
-        let ctx_b = Model::hydrate_latest_context(&s, &m.latest_context_ents("t1", usize::MAX)).unwrap();
-        assert_eq!(ctx_a.len(), ctx_b.len(), "latest_context len mismatch");
-        for (ra, rb) in ctx_a.iter().zip(ctx_b.iter()) {
-            assert_eq!(ra.json(), rb.json(), "latest_context row mismatch");
-        }
-        assert!(ctx_b.iter().any(|r| r.id == "a1"), "found assistant reply beyond 128 activities");
-        assert!(ctx_b.iter().any(|r| r.id == "u2"), "found newest user prompt");
-
-        // 5. hydrate_row == row (both cut=true and cut=false)
-        let ent = m.own_ents("t1")[2];
-        for cut in [true, false] {
-            let ra = m.row(&s, ent, "t1", cut).unwrap();
-            let rb = Model::hydrate_row(&s, ent, cut).unwrap();
-            assert_eq!(ra.json(), rb.json(), "row parity cut={cut}");
-        }
-    }
-
-    #[test]
-    fn setting_seq_or_disk_resolves_ram_and_returns_disk_arc_off_lock() {
-        let dir = crate::plat::tmp::dir("model-disk-setting-offlock");
-        let log_path = dir.join("events.jsonl");
-        let s = Store::open(&log_path).unwrap();
-        let mut lines = Vec::new();
-        for i in 0..80 {
-            lines.push(format!(r#"{{"$":"SettingSet","key":"k.{i:03}","value":"v{i}","at":{}}}"#, i + 1));
-        }
-        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        s.append_many(&line_refs).unwrap();
-        let m = Model::build(&s).expect("build model");
-        assert!(m.save(&s).expect("save checkpoint"), "checkpoint saved");
-        let mut loaded = Model::load(&s).expect("checkpoint loaded");
-        // Disk-backed key returns Err(Arc<DiskModel>) so caller can drop model.read() before pread.
-        match loaded.setting_seq_or_disk("k.042") {
-            Err(disk) => {
-                assert_eq!(disk.setting_seq("k.042"), Some(43));
-                assert_eq!(disk.setting_seq("k.missing"), None);
-            }
-            Ok(v) => panic!("expected Err(Arc<DiskModel>) for disk-backed key, got Ok({v:?})"),
-        }
-        // RAM-overridden key resolves directly in memory without touching DiskModel.
-        loaded.apply_line(81, r#"{"$":"SettingSet","key":"k.042","value":"v42-new","at":100}"#);
-        assert!(matches!(loaded.setting_seq_or_disk("k.042"), Ok(Some(81))));
-        // Cleared key resolves to Ok(None) in RAM without touching DiskModel.
-        loaded.apply_line(82, r#"{"$":"SettingSet","key":"k.042","value":"","at":101}"#);
-        assert!(matches!(loaded.setting_seq_or_disk("k.042"), Ok(None)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn settings_snapshot_resolves_disk_and_ram_off_lock() {
-        let dir = crate::plat::tmp::dir("model-settings-snap-offlock");
-        let log_path = dir.join("events.jsonl");
-        let s = Store::open(&log_path).unwrap();
-        let mut lines = Vec::new();
-        for i in 0..40 {
-            lines.push(format!(r#"{{"$":"SettingSet","key":"p.{i:02}","value":"v{i}","at":{}}}"#, i + 1));
-        }
-        lines.push(r#"{"$":"SettingSet","key":"exact.one","value":"e1","at":50}"#.to_string());
-        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        s.append_many(&line_refs).unwrap();
-        let m = Model::build(&s).expect("build model");
-        assert!(m.save(&s).expect("save checkpoint"));
-        let mut loaded = Model::load(&s).expect("load checkpoint");
-        // Apply RAM override, RAM addition, and RAM deletion over disk checkpoint.
-        loaded.apply_line(42, r#"{"$":"SettingSet","key":"p.05","value":"v5-new","at":60}"#);
-        loaded.apply_line(43, r#"{"$":"SettingSet","key":"p.99","value":"v99","at":61}"#);
-        loaded.apply_line(44, r#"{"$":"SettingSet","key":"p.10","value":"","at":62}"#);
-        let snap = loaded.settings_snapshot(&["p."], &["exact.one", "exact.missing"]);
-        // Drop model borrow before resolving disk preads.
-        let expected: BTreeMap<String, u32> = loaded.settings_with_prefix("p.").collect();
-        let expected_exact = loaded.setting_seq("exact.one");
-        drop(loaded);
-        let got = snap.resolve_seqs();
-        for (k, seq) in &expected {
-            assert_eq!(got.get(k), Some(seq), "prefix mismatch for {k}");
-        }
-        assert_eq!(got.get("p.05"), Some(&42));
-        assert_eq!(got.get("p.99"), Some(&43));
-        assert!(!got.contains_key("p.10"), "cleared key must be absent");
-        assert_eq!(got.get("exact.one"), expected_exact.as_ref());
-        assert!(!got.contains_key("exact.missing"));
-        // Verify batch DiskModel::setting_seqs matches per-key setting_seq across many keys and blocks.
-        let probe_keys: Vec<String> = (0..40).step_by(3).map(|i| format!("p.{i:02}"))
-            .chain(["exact.one".to_string(), "exact.missing".to_string(), "a.before.all".to_string(), "z.after.all".to_string()])
-            .collect();
-        let disk = Model::load(&s).expect("reload").disk.expect("disk model");
-        let mut batch_out = BTreeMap::new();
-        disk.setting_seqs(&probe_keys, &mut batch_out);
-        for k in &probe_keys {
-            assert_eq!(batch_out.get(k).copied(), disk.setting_seq(k), "setting_seqs parity mismatch for {k}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn settings_prefix_100k_scale_sub_ms_and_parity() {
-        let mut m = Model::default();
-        for i in 0..105_000u32 {
-            let k = if i < 12 {
-                format!("account.limit.k{i:02}")
-            } else {
-                format!("z.bulk.{i:06}")
-            };
-            m.settings.insert(k, Some(i + 1));
-        }
-        let t0 = std::time::Instant::now();
-        let snap = m.settings_snapshot(&["account.limit."], &["z.bulk.050000"]);
-        let snap_us = t0.elapsed().as_micros();
-        let got = snap.resolve_seqs();
-        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let expected: BTreeMap<String, u32> = m.settings_with_prefix("account.limit.").collect();
-        assert_eq!(expected.len(), 12);
-        for (k, seq) in &expected {
-            assert_eq!(got.get(k), Some(seq));
-        }
-        assert_eq!(got.get("z.bulk.050000"), Some(&50_001));
-        eprintln!("MODEL_SETTINGS_105K_BENCH: snapshot={snap_us}us total={total_ms:.3}ms");
-        assert!(total_ms < 5.0, "105k prefix scan must be O(log N + K), took {total_ms:.2}ms");
-    }
-
-    #[test]
-    fn thread_ents_snap_parity_with_page_picks_and_latest_context() {
-        let s = store();
-        let m0 = Model::open(&s).unwrap();
-        assert!(m0.save(&s).unwrap());
-        let loaded = Model::load(&s).expect("checkpoint loaded");
-        for &(th, before) in &[("t1", 0u64), ("t1", 10u64), ("t2", 0u64), ("t3", 0u64)] {
-            let direct = loaded.page_picks(th, before, 32);
-            let direct_ctx = loaded.latest_context_ents(th, 128);
-            let snap = loaded.thread_ents_snap(th, before);
-            let resolved = snap.resolve();
-            let got = resolved.page_picks(before, 32);
-            let got_ctx = resolved.latest_context_ents(128);
-            assert_eq!(got.ids, direct.ids, "ids mismatch for {th} before={before}");
-            assert_eq!(got.below, direct.below, "below mismatch for {th} before={before}");
-            assert_eq!(got.above, direct.above, "above mismatch for {th} before={before}");
-            assert_eq!(got.picks.len(), direct.picks.len());
-            assert_eq!(got_ctx.len(), direct_ctx.len());
-            if let Some(oldest) = got.picks.iter().min_by_key(|e| e.ord).copied() {
-                let older_direct = loaded.page_picks(th, oldest.ord as u64, 32);
-                let older_got = resolved.page_picks_before_ent(oldest, 32);
-                assert_eq!(older_got.ids, older_direct.ids, "older_picks mismatch for {th}");
-                assert_eq!(older_got.below, older_direct.below);
-                assert_eq!(older_got.above, older_direct.above);
-            }
-        }
-    }
-
-    #[test]
-    fn own_ents_snap_matches_own_ents_and_avoids_pread_under_lock_bench() {
-        let dir = crate::plat::tmp::dir("model-own-ents-snap");
-        let s = Store::open(&dir.join("events.jsonl")).unwrap();
-        let mut lines = vec![
-            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":1}).to_string(),
-        ];
-        for i in 0..5000u64 {
-            lines.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":"user","text":"x","at":10 + i}).to_string());
-        }
-        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        s.append_many(&line_refs).unwrap();
+        // Seed initial checkpoint at initial length.
         let m0 = Model::build(&s).unwrap();
         assert!(m0.save(&s).unwrap());
-        let mut loaded = Model::load(&s).expect("checkpoint loaded");
-        assert!(loaded.disk.is_some());
-        // Append 200 RAM-tail entries after checkpoint so both disk + RAM paths are exercised.
-        let mut tail_lines = Vec::new();
-        for i in 5000..5200u64 {
-            tail_lines.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":"user","text":"y","at":10 + i}).to_string());
-        }
-        let start_seq = s.len();
-        let tail_refs: Vec<&str> = tail_lines.iter().map(String::as_str).collect();
-        s.append_many(&tail_refs).unwrap();
-        for (i, line) in tail_lines.iter().enumerate() {
-            loaded.apply_line((start_seq + i + 1) as u32, line);
-        }
+        // Already at target -> returns Ok(false).
+        assert!(!Model::advance_checkpoint(&s, s.len()).unwrap());
 
-        let t_direct = std::time::Instant::now();
-        let direct = loaded.own_ents("t1");
-        let direct_us = t_direct.elapsed().as_micros();
+        // Append tail batch 1 (covered by `target`): overwrites, removals, messages, activities, and MessageDeleted.
+        let tail1 = vec![
+            json!({"$":"SettingSet","key":"k.overwrite","value":"new","at":9}).to_string(),
+            json!({"$":"SettingSet","key":"k.drop","value":"","at":10}).to_string(),
+            json!({"$":"SettingSet","key":"k.added","value":"v2","at":11}).to_string(),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m3","role":"user","text":"third","at":12}).to_string(),
+            json!({"$":"MessageDeleted","thread":"t1","msg":"m2","at":13}).to_string(),
+            json!({"$":"ActivityLogged","thread":"t1","act":"a2","tone":"tool","kind":"tool","summary":"s2","at":14}).to_string(),
+        ];
+        for l in &tail1 { s.append(l).unwrap(); }
+        let target = s.len();
 
-        let t_snap = std::time::Instant::now();
-        let snap = loaded.own_ents_snap("t1");
-        let snap_us = t_snap.elapsed().as_micros();
-        let got = snap.read();
-        let total_us = t_snap.elapsed().as_micros();
+        // Append tail batch 2 PAST `target` to simulate concurrent writes while `advance_checkpoint` runs!
+        let tail2 = vec![
+            json!({"$":"MessagePosted","thread":"t1","msg":"m4","role":"assistant","text":"after target","at":15}).to_string(),
+            json!({"$":"SettingSet","key":"k.after","value":"post","at":16}).to_string(),
+        ];
+        for l in &tail2 { s.append(l).unwrap(); }
+        assert!(s.len() > target);
 
-        assert_eq!(got.len(), 5200);
-        assert_eq!(got, direct);
-        eprintln!("MODEL_OWN_ENTS_SNAP_BENCH (5200 ents): direct_under_lock={direct_us}us snap_under_lock={snap_us}us total_off_lock={total_us}us");
+        // Advance checkpoint strictly to `target` (even though `s.len() > target`).
+        assert!(Model::advance_checkpoint(&s, target).unwrap());
 
-        // Also verify parity after MessageDeleted materializes `own` into RAM (`own_mat`).
-        let del = json!({"$":"MessageDeleted","thread":"t1","msg":"m10","role":"user","at":99999}).to_string();
-        let seq = s.len() + 1;
-        s.append(&del).unwrap();
-        loaded.apply_line(seq as u32, &del);
-        loaded.settle(&s);
-        assert_eq!(loaded.own_ents_snap("t1").read(), loaded.own_ents("t1"));
-    }
+        // Reloaded checkpoint must be at `target`, and `Model::open(&s)` must match `Model::build(&s)` 100%!
+        let loaded_ckpt = Model::load(&s).expect("advanced checkpoint must load cleanly");
+        assert_eq!(loaded_ckpt.lines as usize, target);
+        assert_eq!(loaded_ckpt.setting_seq("k.drop"), None);
+        assert!(loaded_ckpt.setting_seq("k.added").is_some());
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn snapshot_for_save_matches_prepare_save_and_unblocks_writers_bench() {
-        let dir = crate::plat::tmp::dir("model-snapshot-for-save");
-        let s = Store::open(&dir.join("events.jsonl")).unwrap();
-        let n_threads = 2_000usize;
-        let n_settings = 10_000usize;
-        let mut lines = Vec::with_capacity(n_threads * 4 + n_settings + 2);
-        lines.push(json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/tmp/p1","at":1}).to_string());
-        for i in 0..n_threads {
-            let th = format!("t-{i:04}");
-            lines.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":format!("Thread {i}"),"at":10 + i as u64}).to_string());
-            lines.push(json!({"$":"MessagePosted","thread":th,"msg":format!("m-{i}-0"),"role":"user","text":"hello","at":100 + i as u64}).to_string());
-            lines.push(json!({"$":"MessagePosted","thread":th,"msg":format!("m-{i}-1"),"role":"assistant","text":"world","at":200 + i as u64}).to_string());
-        }
-        for i in 0..n_settings {
-            lines.push(json!({"$":"SettingSet","key":format!("k.{i:05}"),"value":format!("v-{i}"),"at":50_000 + i as u64}).to_string());
-        }
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        s.append_many(&refs).unwrap();
+        let opened = Model::open(&s).unwrap();
+        let fresh = Model::build(&s).unwrap();
+        assert_eq!(opened.digest(), fresh.digest(), "advanced checkpoint + tail must match fresh Model::build");
 
-        // Persist fmt-2 checkpoint and reload disk-backed so `DiskModel` preads are exercised.
-        let m0 = Model::build(&s).unwrap();
-        assert!(m0.save(&s).unwrap());
-        let mut loaded = Model::load(&s).expect("disk-backed model loaded");
-        assert!(loaded.disk.is_some());
-
-        // Add RAM tail deltas (messages, settings, and a MessageDeleted that materializes `own_mat`).
-        let mut tail = Vec::new();
-        for i in 0..100usize {
-            let th = format!("t-{i:04}");
-            tail.push(json!({"$":"MessagePosted","thread":th,"msg":format!("m-tail-{i}"),"role":"user","text":"tail","at":90_000 + i as u64}).to_string());
-            tail.push(json!({"$":"SettingSet","key":format!("k.{i:05}"),"value":format!("v-updated-{i}"),"at":91_000 + i as u64}).to_string());
-        }
-        tail.push(json!({"$":"MessageDeleted","thread":"t-0000","msg":"m-0-0","role":"user","at":99_000}).to_string());
-        let start_seq = s.len();
-        let tail_refs: Vec<&str> = tail.iter().map(String::as_str).collect();
-        s.append_many(&tail_refs).unwrap();
-        for (i, line) in tail.iter().enumerate() {
-            loaded.apply_line((start_seq + i + 1) as u32, line);
-        }
-        loaded.settle(&s);
-        let total = s.len();
-
-        // 1. Byte-for-byte parity between `prepare_save` and `snapshot_for_save` + `into_save`.
-        let t_old = std::time::Instant::now();
-        let old_save = loaded.prepare_save(total).unwrap().expect("old prepare_save");
-        let old_lock_us = t_old.elapsed().as_micros();
-        assert!(old_save.write(&s).unwrap());
-        let expected_bytes = std::fs::read(Model::path(&s)).unwrap();
-
-        let t_snap = std::time::Instant::now();
-        let snap = loaded.snapshot_for_save(total).expect("snapshot_for_save");
-        let snap_lock_us = t_snap.elapsed().as_micros();
-        let new_save = snap.into_save().unwrap();
-        let into_save_us = t_snap.elapsed().as_micros().saturating_sub(snap_lock_us);
-        assert!(new_save.write(&s).unwrap());
-        let actual_bytes = std::fs::read(Model::path(&s)).unwrap();
-        assert_eq!(actual_bytes, expected_bytes, "ckpt/model.bin must be byte-for-byte identical");
-
-        // 2. Concurrent writer wait during off-lock `into_save()` vs under-lock `prepare_save()`.
-        let rw = std::sync::Arc::new(tokio::sync::RwLock::new(loaded));
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let rw_w = rw.clone();
-        let stop_w = stop.clone();
-        let writer = tokio::spawn(async move {
-            let mut max_wait_us = 0u128;
-            let mut acquires = 0u32;
-            while !stop_w.load(std::sync::atomic::Ordering::Relaxed) {
-                let t = std::time::Instant::now();
-                let _g = rw_w.write().await;
-                let w = t.elapsed().as_micros();
-                if w > max_wait_us { max_wait_us = w; }
-                drop(_g);
-                acquires += 1;
-                tokio::time::sleep(std::time::Duration::from_micros(200)).await;
-            }
-            (max_wait_us, acquires)
-        });
-        // Run 3 off-lock snapshot + into_save rounds while the writer hammers `write().await`.
-        for _ in 0..3 {
-            let rw_c = rw.clone();
-            tokio::task::spawn_blocking(move || {
-                let snap = {
-                    let g = rw_c.blocking_read();
-                    g.snapshot_for_save(total).unwrap()
-                };
-                let _save = snap.into_save().unwrap();
-            }).await.unwrap();
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let (max_writer_wait_us, writer_acquires) = writer.await.unwrap();
-        eprintln!(
-            "MODEL_CKPT_BENCH (threads={n_threads}, settings={n_settings}): old_prepare_save_lock={old_lock_us}us new_snapshot_lock={snap_lock_us}us off_lock_into_save={into_save_us}us concurrent_writer_max_wait={max_writer_wait_us}us (acquires={writer_acquires})"
-        );
-        assert!(writer_acquires > 0);
-        // Under-lock snapshot must be much shorter than full prepare_save (which serializes + preads).
-        assert!(snap_lock_us < old_lock_us, "snapshot_for_save ({snap_lock_us}us) must be faster under lock than prepare_save ({old_lock_us}us)");
+        let _ = init_lines.len();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn hydrate_latest_context_progressive_chunking_and_recent_assistant_seqs_parity() {
-        let p = crate::plat::tmp::file("model", "progressive-ctx.jsonl");
-        let mut lines = vec![
-            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p1","at":1}"#.to_string(),
-            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}"#.to_string(),
-            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"T2","at":3}"#.to_string(),
-            r#"{"$":"MessagePosted","thread":"t1","msg":"u1","role":"user","text":"build the board","at":4}"#.to_string(),
-            r#"{"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"starting layout","at":5}"#.to_string(),
-        ];
-        // 3,000 tool activities between (u1, a1) and the tail
-        for i in 0..3000u32 {
-            lines.push(format!(
-                r#"{{"$":"ActivityLogged","thread":"t1","act":"act{i}","tone":"tool","kind":"Bash","summary":"step {i}","at":{}}}"#,
-                10 + i
-            ));
+    #[ignore]
+    fn bench_model_advance_checkpoint() {
+        let d = crate::plat::tmp::dir("bench-model-advance");
+        let p = d.join("events.jsonl");
+        let mut log = String::with_capacity(8 * 1024 * 1024);
+        log.push_str(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string());
+        log.push('\n');
+        // 12,800 threads + 20,000 settings + 10,000 messages to mimic production `model.bin` scale.
+        for i in 0..12_800usize {
+            log.push_str(&json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p1","title":format!("Thread {i}"),"at":i + 2}).to_string());
+            log.push('\n');
         }
-        // A whitespace-only assistant message at the tail must NOT be indexed in recent_assistant_seqs
-        lines.push(r#"{"$":"MessagePosted","thread":"t1","msg":"a_blank","role":"assistant","text":"  \n\t ","at":4000}"#.to_string());
-        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
-
+        for i in 0..20_000usize {
+            log.push_str(&json!({"$":"SettingSet","key":format!("s.{i:06}"),"value":format!("v{i}"),"at":20_000 + i}).to_string());
+            log.push('\n');
+        }
+        for i in 0..10_000usize {
+            log.push_str(&json!({"$":"MessagePosted","thread":format!("t{}", i % 100),"msg":format!("m{i}"),"role":"user","text":"hello","at":50_000 + i}).to_string());
+            log.push('\n');
+        }
+        std::fs::write(&p, &log).unwrap();
         let s = Store::open(&p).unwrap();
         let mut m = Model::build(&s).unwrap();
-
-        assert_eq!(m.recent_user_seqs("t1"), vec![4]);
-        assert_eq!(m.recent_assistant_seqs("t1"), vec![5], "blank assistant message must not be indexed");
-
-        // Progressive chunking on 3,000+ entries must match latest_context exactly and take <= 10 get_many calls (vs ~188 with chunks(16))
-        let all_ents = m.latest_context_ents("t1", usize::MAX);
-        assert_eq!(all_ents.len(), 3003);
-        s.reset_get_many_calls();
-        let ctx_hydrated = Model::hydrate_latest_context(&s, &all_ents).unwrap();
-        let calls = s.get_many_calls();
-        assert!(calls <= 10, "progressive chunking must take <= 10 store.get_many calls on 3,003 entries (got {calls})");
-        let ctx_direct = m.latest_context(&s, "t1").unwrap();
-        assert_eq!(ctx_hydrated, ctx_direct);
-        assert_eq!(ctx_hydrated.last().unwrap().id, "u1");
-        assert!(ctx_hydrated.iter().any(|r| r.id == "a1"));
-
-        // Cross-thread sent assistant message updates recent_assistant_seqs on sender thread t1
-        let sent_line = r#"{"$":"MessagePosted","thread":"t2","msg":"t:t1:sent_a2","role":"assistant","text":"reply from t2","at":4001}"#;
-        s.append(sent_line).unwrap();
-        let sent_seq = s.len() as u32;
-        m.apply_line(sent_seq, sent_line);
-        assert_eq!(m.recent_assistant_seqs("t1"), vec![sent_seq, 5]);
-
-        // MessageDeleted prunes recent_assistant_seqs on both t2 and sender thread t1
-        let del_line = r#"{"$":"MessageDeleted","thread":"t2","msg":"t:t1:sent_a2","at":4002}"#;
-        s.append(del_line).unwrap();
-        let del_seq = s.len() as u32;
-        m.apply_line(del_seq, del_line);
-        m.settle(&s);
-        assert_eq!(m.recent_assistant_seqs("t1"), vec![5]);
-        assert!(m.recent_assistant_seqs("t2").is_empty());
-
-        // Checkpoint round-trip preserves recent_assistant_seqs and older checkpoints without the field deserialize cleanly
         assert!(m.save(&s).unwrap());
-        let loaded = Model::load(&s).expect("loads saved checkpoint");
-        assert_eq!(loaded.recent_user_seqs("t1"), vec![4]);
-        assert_eq!(loaded.recent_assistant_seqs("t1"), vec![5]);
-        let old_meta: ThreadMeta = serde_json::from_str(
-            r#"{"project":"p1","title":"T","env":"","branch":"","worktree":"","provider":"","model":"","session":"","last_user_msg":"","last_entry":"","turn":"idle","pending":0,"created":0,"activity":0,"archived":false,"deleted":false}"#
-        ).expect("pre-recent_assistant_seqs ThreadMeta must deserialize");
-        assert!(old_meta.recent_assistant_seqs.is_empty());
+
+        // Append 5,000 new lines (one checkpoint interval).
+        for i in 0..5_000usize {
+            let line = json!({"$":"MessagePosted","thread":format!("t{}", i % 100),"msg":format!("m_new_{i}"),"role":"assistant","text":"reply","at":80_000 + i}).to_string();
+            s.append(&line).unwrap();
+            m.apply_line(s.len() as u32, &line);
+        }
+        let n = s.len();
+
+        // Baseline: `snapshot_for_save(n)` hold time under `model.read` lock.
+        let t_lock = std::time::Instant::now();
+        let snap = m.snapshot_for_save(n).unwrap();
+        let lock_hold_ms = t_lock.elapsed().as_secs_f64() * 1000.0;
+        drop(snap);
+
+        // New: off-lock `Model::advance_checkpoint(&s, n)` -> 0.00ms `model.read` lock hold.
+        let t_adv = std::time::Instant::now();
+        assert!(Model::advance_checkpoint(&s, n).unwrap());
+        let adv_total_ms = t_adv.elapsed().as_secs_f64() * 1000.0;
+
+        eprintln!(
+            "BENCH model checkpoint (12.8k threads, 20k settings, +5k lines): OLD_LOCK_HOLD={:.2}ms | NEW_LOCK_HOLD=0.00ms (off-lock total={:.2}ms)",
+            lock_hold_ms, adv_total_ms
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
+
 }

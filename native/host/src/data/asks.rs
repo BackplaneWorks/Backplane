@@ -123,8 +123,8 @@ mod tests {
         assert_eq!(ask_thread(&hub, "a3").as_deref(), Some("t3"));
         assert!(thread_has_open_ask(&hub, "t1"));
         assert!(!thread_has_open_ask(&hub, "t2"));
-        assert_eq!(quick_approval(&hub, "t1", "a1").as_deref(), Some("Bash: ls -la"));
-        assert_eq!(quick_approval(&hub, "t3", "a3").as_deref(), Some("Read: bar.rs"));
+        assert_eq!(quick_approval(&hub, dir.to_str().unwrap(), "t1", "a1").as_deref(), Some("Bash: ls -la"));
+        assert_eq!(quick_approval(&hub, dir.to_str().unwrap(), "t3", "a3").as_deref(), Some("Read: bar.rs"));
 
         // Warm restart: reset in-memory AskIndex -> loads ckpt/asks.json with 0 replay lines!
         *hub.ask_index.lock().unwrap() = AskIndex::default();
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(ask_thread(&hub, "a1"), None);
         assert_eq!(ask_thread(&hub, "a3").as_deref(), Some("t3"));
         assert_eq!(ask_thread(&hub, "a4").as_deref(), Some("t4"));
-        assert_eq!(quick_approval(&hub, "t4", "a4").as_deref(), Some("Write: baz.rs"));
+        assert_eq!(quick_approval(&hub, dir.to_str().unwrap(), "t4", "a4").as_deref(), Some("Write: baz.rs"));
 
         // Corrupt checkpoint falls back cleanly to full replay
         std::fs::write(&ckpt_path, b"not-json").unwrap();

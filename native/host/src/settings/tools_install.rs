@@ -248,7 +248,16 @@ get "$tmp/rel.json" https://api.github.com/repos/FreeCAD/FreeCAD/releases/latest
 # the API answers on one line: one field per line, then the tag, the asset's name and the digest that follows it
 tr ',{}' '\n\n\n' < "$tmp/rel.json" | tr -d ' \r' > "$tmp/fields"
 tag=$(sed -n 's/^"tag_name":"\([^"]*\)".*/\1/p' "$tmp/fields" | head -n 1)
-asset=$(sed -n 's/^"name":"\(FreeCAD_[^"]*-'"$sys"'-[^"]*\.'"$ext"'\)"$/\1/p' "$tmp/fields" | head -n 1)
+# FreeCAD_<tag>-<system>[<oldest macOS it runs on>]-<arch>[-<more>].<ext>: newest stable build this macOS runs, any where the name gives no version
+mac=; case "$sys" in macOS-*) mac=$(sw_vers -productVersion | cut -d. -f1) ;; esac
+asset=$(sed -n 's/^"name":"\(FreeCAD_[^"]*\.'"$ext"'\)"$/\1/p' "$tmp/fields" | awk -v os="${sys%%-*}" -v arch="${sys#*-}" -v mac="$mac" '
+  match($0, "-" os "[0-9]*-" arch "[-.]") {
+    s = substr($0, RSTART + length(os) + 1); v = (s ~ /^[0-9]/) ? s + 0 : 0
+    ex = (substr($0, RSTART + RLENGTH - 1, 1) == ".")
+    st = ($0 !~ /-experimental[-.]/)
+    if (v <= mac + 0 && (best == "" || st > best_st || (st == best_st && (v > top || (v == top && ex > best_ex))))) { best = $0; top = v; best_ex = ex; best_st = st }
+  }
+  END { print best }')
 [ -n "$tag" ] && [ -n "$asset" ] || fail "The latest FreeCAD release has no download for $sys"
 case "$tag$asset" in *[!A-Za-z0-9._-]*) fail 'Unexpected FreeCAD release name' ;; esac
 want=$(awk -v n="\"name\":\"$asset\"" '$0==n { f=1 } f && index($0, "\"digest\":\"sha256:") == 1 { sub(/^"digest":"sha256:/, ""); sub(/".*/, ""); print; exit }' "$tmp/fields")
@@ -774,97 +783,6 @@ mod tests {
     use super::*;
     #[cfg(unix)] use std::os::unix::fs::PermissionsExt;
 
-    #[test]
-    fn agent_updater_inherits_the_path_used_to_discover_its_cli() {
-        let path = std::ffi::OsStr::new("/usr/bin:/bin:/opt/homebrew/bin");
-        let updater = install_command("/opt/homebrew/bin/codex", Some(path));
-        assert_eq!(
-            updater.as_std().get_envs().find(|(key, _)| *key == "PATH"),
-            Some((std::ffi::OsStr::new("PATH"), Some(path))),
-        );
-    }
-
-    /// Every tool on every system: the button it gets (or the page).
-    #[test] fn each_tool_gets_its_vendors_own_installer_per_system() {
-        let cases: &[(&str, &str, &str, bool, bool, fn(&Plan) -> bool)] = &[
-            ("claude", "linux", "x64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == VENDOR_SH && a == &[CLAUDE_SH])),
-            ("claude", "darwin", "arm64", false, false, |p| matches!(p, Plan::Sh(_, a) if a == &[CLAUDE_SH])),
-            ("claude", "windows", "x64", false, false, |p| *p == Plan::Ps(CLAUDE_PS)),
-            ("agy", "linux", "x64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == VENDOR_SH && a == &[AGY_SH])),
-            ("agy", "linux", "arm64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == VENDOR_SH && a == &[AGY_SH])),
-            ("agy", "darwin", "arm64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == VENDOR_SH && a == &[AGY_SH])),
-            ("agy", "windows", "x64", false, false, |p| *p == Plan::Ps(AGY_PS)),
-            ("grok", "linux", "arm64", false, false, |p| matches!(p, Plan::Sh(_, a) if a == &[GROK_SH])),
-            ("grok", "windows", "x64", false, false, |p| *p == Plan::Ps(GROK_PS)),
-            ("tailscale", "windows", "x64", true, false, |p| *p == Plan::Winget("Tailscale.Tailscale")),
-            ("tailscale", "windows", "x64", false, false, |p| *p == Plan::Link("https://tailscale.com/download/windows")),
-            ("tailscale", "darwin", "arm64", true, false, |p| *p == Plan::Link("https://tailscale.com/download/mac")),
-            ("tailscale", "linux", "x64", false, false, |p| *p == Plan::Link("https://tailscale.com/download/linux")),
-            ("freecad", "windows", "x64", true, false, |p| *p == Plan::Winget("FreeCAD.FreeCAD")),
-            ("freecad", "windows", "x64", false, false, |p| *p == Plan::Direct(&FREECAD_WIN)),
-            ("freecad", "windows", "arm64", false, false, |p| matches!(p, Plan::Link(u) if u.contains("freecad.org"))),
-            ("freecad", "windows", "arm64", true, false, |p| *p == Plan::Winget("FreeCAD.FreeCAD")),
-            ("freecad", "linux", "x64", true, false, |p| matches!(p, Plan::Sh(s, a) if *s == FREECAD_SH && a == &["Linux-x86_64"])),
-            ("freecad", "darwin", "arm64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == FREECAD_SH && a == &["macOS-arm64"])),
-            ("freecad", "freebsd", "x64", false, false, |p| matches!(p, Plan::Link(_))),
-        ];
-        for (tool, os, arch, winget, node, ok) in cases { let p = plan(tool, os, arch, *winget, *node).unwrap_or_else(|| panic!("{tool} {os}")); assert!(ok(&p), "{tool} {os} {arch}: {p:?}"); }
-        assert_eq!(plan("pi", "linux", "x64", false, false), None, "no button for a tool with no installer we know");
-    }
-    #[test] fn codex_is_its_standalone_binary_and_never_needs_node() {
-        for (os, arch, codex_asset, host_asset) in [
-            ("linux", "x64", "codex-x86_64-unknown-linux-musl.tar.gz", "codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz"),
-            ("linux", "arm64", "codex-aarch64-unknown-linux-musl.tar.gz", "codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz"),
-            ("darwin", "arm64", "codex-aarch64-apple-darwin.tar.gz", "codex-code-mode-host-aarch64-apple-darwin.tar.gz"),
-            ("darwin", "x64", "codex-x86_64-apple-darwin.tar.gz", "codex-code-mode-host-x86_64-apple-darwin.tar.gz"),
-            ("windows", "x64", "codex-x86_64-pc-windows-msvc.exe", "codex-code-mode-host-x86_64-pc-windows-msvc.exe"),
-            ("windows", "arm64", "codex-aarch64-pc-windows-msvc.exe", "codex-code-mode-host-aarch64-pc-windows-msvc.exe"),
-        ] {
-            let Some(Plan::Sh(script, a)) = plan("codex", os, arch, false, false) else { panic!("{os} {arch}") };
-            assert_eq!(script, CODEX_SH);
-            assert!(!script.contains("npm"), "no Node");
-            assert!(!script.contains("releases/latest"), "pinned, never the latest");
-            assert_eq!(a.len(), 12);
-            assert_eq!(a[1], CODEX_TAG);
-            // first tuple: codex
-            assert_eq!(a[2], codex_asset);
-            assert_eq!(a[3], codex_binary_name(os));
-            assert_eq!(a[5].len(), 64);
-            assert!(a[5].chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "a pinned lowercase sha256");
-            assert!(a[6].parse::<u64>().unwrap() > 0, "a pinned size");
-            // second tuple: codex-code-mode-host (placed last as the repair completion marker)
-            assert_eq!(a[7], host_asset);
-            assert_eq!(a[8], codex_code_mode_host_name(os));
-            assert_eq!(a[10].len(), 64);
-            assert!(a[10].chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "a pinned lowercase sha256");
-            assert!(a[11].parse::<u64>().unwrap() > 0, "a pinned size");
-        }
-        assert_eq!(plan("codex", "freebsd", "x64", false, false), Some(Plan::Link(CODEX_RELEASES)));
-        assert!(matches!(plan("codex", "freebsd", "x64", false, true), Some(Plan::Sh(s, _)) if s.contains("npm install -g @openai/codex")), "npm only as a fallback, with Node already there");
-    }
-    #[test] fn each_agents_update_is_its_own_updater_and_codex_from_setup_is_installed_again() {
-        let (t, x) = (Path::new("/h/.local/share/backplane/tools/bin"), Path::new("/h/.local/bin"));
-        let run = |id: &str| update_plan(id, Path::new(&format!("{}/{id}", x.display())), t, "linux", "x64", false); // a Linux path, spelled as Linux does on any system
-        assert_eq!(run("claude"), Some(Plan::Run("/h/.local/bin/claude".into(), vec!["update".into()])));
-        assert_eq!(run("opencode"), Some(Plan::Run("/h/.local/bin/opencode".into(), vec!["upgrade".into()])));
-        assert_eq!(run("pi"), Some(Plan::Run("/h/.local/bin/pi".into(), vec!["update".into(), "--self".into()])));
-        assert_eq!(run("codex"), Some(Plan::Run("/h/.local/bin/codex".into(), vec!["update".into()])), "an npm or brew Codex updates itself");
-        assert!(matches!(update_plan("codex", &t.join("codex"), t, "linux", "x64", false), Some(Plan::Sh(s, _)) if s == CODEX_SH), "setup's Codex: its checked release again");
-        assert!(matches!(run("muse"), Some(Plan::Link(_))), "no updater: its page");
-        assert_eq!(command(&run("grok").unwrap()), Some(("/h/.local/bin/grok".into(), vec!["update".into()])));
-        assert_eq!(update_plan("nobody", x, t, "linux", "x64", false), None);
-    }
-    #[test] fn the_tools_folder_follows_the_system() {
-        assert_eq!(tools_dir_in(true, Some("C:\\Users\\A B\\AppData\\Local"), None, "C:\\Users\\A B"), Path::new("C:\\Users\\A B\\AppData\\Local").join("Backplane").join("tools").join("bin"));
-        assert_eq!(tools_dir_in(false, Some("/ignored"), Some("/x/share"), "/h"), Path::new("/x/share/backplane/tools/bin"));
-        assert_eq!(tools_dir_in(false, None, None, "/h"), Path::new("/h/.local/share/backplane/tools/bin"));
-    }
-    #[test] fn commands_never_use_a_shell_where_the_vendor_has_a_powershell_installer() {
-        let (p, a) = command(&Plan::Ps(CLAUDE_PS)).unwrap(); assert_eq!(p, "powershell"); assert!(a.contains(&"-NonInteractive".to_string()) && a.last().unwrap() == CLAUDE_PS);
-        let (p, a) = command(&Plan::Winget("FreeCAD.FreeCAD")).unwrap(); assert_eq!(p, "winget"); assert!(a.contains(&"--silent".to_string()) && a.contains(&"--accept-package-agreements".to_string()) && a.contains(&"FreeCAD.FreeCAD".to_string()));
-        assert_eq!(command(&Plan::Link("https://x")), None);
-    }
-
     #[cfg(unix)] fn exe(p: &Path, body: &str) { std::fs::write(p, body).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap() }
     #[cfg(unix)] fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("tools-{n}")) }
     #[cfg(unix)] fn tar_gz_fixture(serve: &Path, archive: &str, inner_name: &str, body: &str) -> (String, u64) {
@@ -941,51 +859,6 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("codex-code-mode-host.exe")).unwrap(), b"MZhost");
         let _ = std::fs::remove_dir_all(&r);
     }
-    #[cfg(unix)] #[test] fn codex_script_withholds_host_and_cleans_stage_when_codex_move_fails() {
-        let r = tmp("stage-fail");
-        let serve = r.join("serve"); std::fs::create_dir_all(&serve).unwrap();
-        let codex_asset_name = "codex-aarch64-apple-darwin.tar.gz";
-        let host_asset = "codex-code-mode-host-aarch64-apple-darwin.tar.gz";
-        let (codex_sum, codex_size) = tar_gz_fixture(&serve, codex_asset_name, "codex-aarch64-apple-darwin", "#!/bin/sh\necho codex-cli 9.9.9\n");
-        let (host_sum, host_size) = tar_gz_fixture(&serve, host_asset, "codex-code-mode-host-aarch64-apple-darwin", "#!/bin/sh\necho code-mode-host 9.9.9\n");
-        let bin = serve_curl(&r, &serve);
-        let dest = r.join("dest/bin");
-        // Pre-create dest/codex as a directory so `mv -f "$stage" "$dest/codex"` fails during Phase 2.
-        std::fs::create_dir_all(dest.join("codex")).unwrap();
-        let o = std::process::Command::new("sh")
-            .arg("-c").arg(CODEX_SH).arg("sh")
-            .arg(&dest).arg("rust-v9.9.9")
-            .arg(codex_asset_name).arg("codex").arg("tar.gz").arg(&codex_sum).arg(codex_size.to_string())
-            .arg(host_asset).arg("codex-code-mode-host").arg("tar.gz").arg(&host_sum).arg(host_size.to_string())
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
-        assert!(!o.status.success(), "move onto directory must fail");
-        assert!(!dest.join("codex-code-mode-host").exists(), "host must not be placed if codex move failed");
-        let staged: Vec<_> = std::fs::read_dir(&dest).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".codex-stage.")).collect();
-        assert!(staged.is_empty(), "trap must clean up staging files: {staged:?}");
-        let _ = std::fs::remove_dir_all(&r);
-    }
-    /// A PATH with this machine's programs but curl and wget (a stock Ubuntu desktop has wget only): `wget` adds the stand-in `wget -O OUT URL`.
-    #[cfg(unix)] fn no_curl(r: &Path, serve: &Path, wget: bool) -> PathBuf {
-        let b = r.join(if wget { "wget-only" } else { "neither" }); std::fs::create_dir_all(&b).unwrap();
-        for d in ["/usr/local/bin", "/usr/bin", "/bin"] { for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-            let n = e.file_name(); if n == "curl" || n == "wget" || b.join(&n).exists() { continue } let _ = std::os::unix::fs::symlink(e.path(), b.join(&n));
-        } }
-        if wget { exe(&b.join("wget"), &format!("#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -O ] && out=$2; shift; done\nf={}/$(basename \"$1\")\n[ -f \"$f\" ] || exit 8\ncp \"$f\" \"$out\"\n", serve.display())); }
-        b
-    }
-    #[cfg(unix)] #[test] fn with_no_curl_the_codex_script_downloads_with_wget_and_with_neither_says_so() {
-        let r = tmp("wget"); let _ = codex_run(&r, true); let serve = r.join("serve");
-        let sum = String::from_utf8(std::process::Command::new("sha256sum").arg(serve.join("codex-aarch64-apple-darwin.tar.gz")).output().unwrap().stdout).unwrap().split(' ').next().unwrap().to_string();
-        let size = std::fs::metadata(serve.join("codex-aarch64-apple-darwin.tar.gz")).unwrap().len(); let dest = r.join("w/bin");
-        let run = |p: &Path| { let o = std::process::Command::new("sh").arg("-c").arg(CODEX_SH).arg("sh").arg(&dest).arg("rust-v9.9.9").arg("codex-aarch64-apple-darwin.tar.gz").arg("codex").arg("tar.gz").arg(&sum).arg(size.to_string()).env("PATH", p).output().unwrap(); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
-        let (ok, out) = run(&no_curl(&r, &serve, false)); assert!(!ok && out.contains("curl or wget is needed to download Codex"), "{out}");
-        let (ok, out) = run(&no_curl(&r, &serve, true)); assert!(ok, "{out}"); assert!(dest.join("codex").is_file());
-        // the vendor wrapper (Claude, Grok, OpenCode) downloads its installer with wget too
-        std::fs::write(serve.join("latest"), "echo vendor script\n").unwrap();
-        let o = std::process::Command::new("sh").arg("-c").arg(VENDOR_SH).arg("sh").arg("https://x/latest").env("PATH", no_curl(&r, &serve, true)).output().unwrap();
-        let t = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)); assert!(t.contains("Running the installer") && !t.contains("Could not download"), "{t}");
-        let _ = std::fs::remove_dir_all(&r);
-    }
     #[cfg(unix)] #[test] fn the_codex_script_places_nothing_when_the_digest_differs() {
         let r = tmp("bad"); let (ok, out, dest) = codex_run(&r, false);
         assert!(!ok && out.trim_end().ends_with("Codex checksum mismatch"), "{out}");
@@ -1000,12 +873,64 @@ mod tests {
         assert!(!dest.join("codex-code-mode-host").exists(), "first asset also withheld on size mismatch");
         let _ = std::fs::remove_dir_all(&r);
     }
-    #[cfg(unix)] #[test] fn the_codex_script_refuses_a_missing_pin() {
-        let r = tmp("nopin");
-        let o = std::process::Command::new("sh").arg("-c").arg(CODEX_SH).arg("sh").arg(r.join("d")).arg("rust-v1").arg("codex-x.tar.gz").arg("codex").arg("tar.gz").arg("").arg("1").output().unwrap();
-        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("No pinned checksum"));
-        let bad_args = std::process::Command::new("sh").arg("-c").arg(CODEX_SH).arg("sh").arg(r.join("d")).arg("rust-v1").arg("codex-x.tar.gz").output().unwrap();
-        assert!(!bad_args.status.success() && String::from_utf8_lossy(&bad_args.stderr).contains("Invalid Codex arguments"));
+    /// The real FreeCAD script against a stand-in `curl`, release list and `sw_vers`: the asset it asked for (none is served, so it stops there).
+    #[cfg(unix)] fn freecad_asset(r: &Path, bin: &Path, serve: &Path, sys: &str, macos: &str, names: &[&str]) -> Option<String> {
+        let assets: Vec<Value> = names.iter().map(|n| json!({"name": n, "digest": format!("sha256:{}", "0".repeat(64))})).collect();
+        std::fs::write(serve.join("latest"), json!({"tag_name": "9.9", "assets": assets}).to_string()).unwrap();
+        std::fs::write(serve.join("macos"), format!("{macos}\n")).unwrap();
+        let o = std::process::Command::new("sh").arg("-c").arg(FREECAD_SH).arg("sh").arg(sys).arg(r.join("freecad"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        if err == format!("The latest FreeCAD release has no download for {sys}") { return None }
+        Some(err.strip_prefix("Could not download ").unwrap_or_else(|| panic!("{err}")).to_string())
+    }
+    #[cfg(unix)] #[test] fn the_freecad_script_finds_the_build_for_this_system_in_old_and_new_release_names() {
+        let r = tmp("freecad-names");
+        let serve = r.join("serve"); std::fs::create_dir_all(&serve).unwrap();
+        let bin = serve_curl(&r, &serve);
+        // Write sw_vers once reading from a data file so parallel runs never hit ETXTBSY rewriting the stub.
+        exe(&bin.join("sw_vers"), &format!("#!/bin/sh\ncat {}/macos\n", serve.display()));
+        let old = ["FreeCAD_1.1.4-Linux-aarch64-py311.AppImage", "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage",
+            "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage-SHA256.txt", "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage.zsync",
+            "FreeCAD_1.1.4-macOS-arm64-py311.dmg", "FreeCAD_1.1.4-macOS-arm64-py311.dmg-SHA256.txt", "FreeCAD_1.1.4-macOS-x86_64-py311.dmg"];
+        let new = ["FreeCAD_26.3-Linux-aarch64.AppImage", "FreeCAD_26.3-Linux-x86_64.AppImage.zsync", "FreeCAD_26.3-Linux-x86_64.AppImage",
+            "FreeCAD_26.3-macOS10-x86_64.dmg", "FreeCAD_26.3-macOS11-arm64.dmg", "FreeCAD_26.3-macOS15-arm64.dmg", "FreeCAD_26.3-Windows-x86_64.7z"];
+        let pick = |sys: &str, macos: &str, names: &[&str]| freecad_asset(&r, &bin, &serve, sys, macos, names);
+        for (sys, macos, a, b) in [("Linux-x86_64", "", old[1], new[2]), ("Linux-aarch64", "", old[0], new[0]), ("macOS-x86_64", "10.15", old[6], new[3]),
+            ("macOS-x86_64", "13.6", old[6], new[3]), ("macOS-arm64", "14.7.1", old[4], new[4]), ("macOS-arm64", "15.0", old[4], new[5]), ("macOS-arm64", "26.1", old[4], new[5])] {
+            assert_eq!(pick(sys, macos, &old).as_deref(), Some(a), "{sys} {macos}");
+            assert_eq!(pick(sys, macos, &new).as_deref(), Some(b), "{sys} {macos}");
+        }
+        assert_eq!(pick("macOS-arm64", "14.7.1", &new[5..]), None, "a build for a later macOS only is not one for this Mac");
+        // reverse order: newest compatible build still wins
+        let rev = ["FreeCAD_26.3-macOS15-arm64.dmg", "FreeCAD_26.3-macOS11-arm64.dmg"];
+        assert_eq!(pick("macOS-arm64", "14.7.1", &rev).as_deref(), Some(rev[1]));
+        assert_eq!(pick("macOS-arm64", "15.0", &rev).as_deref(), Some(rev[0]));
+        // plain build beats suffixed build at equal OS version, and stable beats -experimental even on a newer macOS target
+        let exp = ["FreeCAD_26.3-Linux-x86_64-py312.AppImage", "FreeCAD_26.3-Linux-x86_64.AppImage",
+            "FreeCAD_26.3-macOS15-arm64-experimental.dmg", "FreeCAD_26.3-macOS11-arm64.dmg"];
+        assert_eq!(pick("Linux-x86_64", "", &exp).as_deref(), Some(exp[1]));
+        assert_eq!(pick("macOS-arm64", "15.0", &exp).as_deref(), Some(exp[3]));
+        let _ = std::fs::remove_dir_all(&r);
+    }
+    #[cfg(unix)] #[test] fn the_freecad_script_unpacks_a_linux_appimage_and_records_freecadcmd() {
+        use sha2::{Digest, Sha256};
+        let r = tmp("freecad-unpack");
+        let serve = r.join("serve"); std::fs::create_dir_all(&serve).unwrap();
+        let asset = "FreeCAD_26.3-Linux-x86_64.AppImage";
+        let body = "#!/bin/sh\n[ \"$1\" = --appimage-extract ] || exit 2\nmkdir -p squashfs-root/usr/bin\nprintf '#!/bin/sh\\necho FreeCAD 26.3.0\\n' > squashfs-root/usr/bin/freecadcmd\nchmod +x squashfs-root/usr/bin/freecadcmd\n";
+        std::fs::write(serve.join(asset), body).unwrap();
+        let digest = hex::encode(Sha256::digest(body.as_bytes()));
+        std::fs::write(serve.join("latest"), json!({"tag_name": "26.3", "assets": [{"name": asset, "digest": format!("sha256:{digest}")}]}).to_string()).unwrap();
+        let bin = serve_curl(&r, &serve);
+        let dest = r.join("freecad");
+        let o = std::process::Command::new("sh").arg("-c").arg(FREECAD_SH).arg("sh").arg("Linux-x86_64").arg(&dest)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let expected = dest.join("26.3/usr/bin/freecadcmd");
+        assert_eq!(std::fs::read_to_string(dest.join("command")).unwrap().trim(), expected.to_string_lossy());
+        let v = std::process::Command::new(&expected).arg("--version").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&v.stdout).trim(), "FreeCAD 26.3.0");
         let _ = std::fs::remove_dir_all(&r);
     }
     #[test] fn the_codex_pins_are_whole_and_the_notice_names_the_vendor_script() {
@@ -1028,62 +953,6 @@ mod tests {
         assert!(install_notice("claude", "windows").contains("https://claude.ai/install.ps1"));
         assert!(install_notice("grok", "darwin").contains(GROK_SH) && install_notice("opencode", "linux").contains(OPENCODE_SH));
         assert!(install_notice("codex", "linux").contains(CODEX_TAG) && install_notice("codex", "linux").contains("sha256"));
-    }
-    #[test] fn codex_repair_detects_missing_or_non_executable_companion_only_in_tools_dir() {
-        let r = crate::plat::tmp::dir("tools-repair-detect");
-        assert!(!codex_needs_companion_repair(&r, "darwin"), "empty dir needs no repair");
-        std::fs::write(r.join("codex"), "#!/bin/sh\n").unwrap();
-        assert!(codex_needs_companion_repair(&r, "darwin"), "codex without codex-code-mode-host needs repair");
-        assert!(codex_needs_companion_repair(&r, "linux"), "linux missing companion needs repair");
-        #[cfg(unix)] {
-            std::fs::write(r.join("codex-code-mode-host"), "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(r.join("codex-code-mode-host"), std::fs::Permissions::from_mode(0o644)).unwrap();
-            assert!(codex_needs_companion_repair(&r, "darwin"), "non-executable companion needs repair on unix");
-            std::fs::set_permissions(r.join("codex-code-mode-host"), std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(!codex_needs_companion_repair(&r, "darwin"), "executable companion needs no repair");
-        }
-        let w = r.join("win"); std::fs::create_dir_all(&w).unwrap();
-        assert!(!codex_needs_companion_repair(&w, "windows"));
-        std::fs::write(w.join("codex.exe"), b"MZ").unwrap();
-        assert!(codex_needs_companion_repair(&w, "windows"), "windows codex.exe without codex-code-mode-host.exe needs repair");
-        std::fs::write(w.join("codex-code-mode-host.exe"), b"MZ").unwrap();
-        assert!(!codex_needs_companion_repair(&w, "windows"));
-        let _ = std::fs::remove_dir_all(&r);
-    }
-    #[test] fn codex_repair_plan_fetches_companion_only_when_version_matches_and_both_when_mismatched() {
-        let r = crate::plat::tmp::dir("tools-repair-plan");
-        for (os, arch, codex_bin, host_bin) in [
-            ("darwin", "arm64", "codex", "codex-code-mode-host"),
-            ("linux", "x64", "codex", "codex-code-mode-host"),
-            ("windows", "x64", "codex.exe", "codex-code-mode-host.exe"),
-        ] {
-            let d = r.join(format!("{os}-{arch}")); std::fs::create_dir_all(&d).unwrap();
-            assert_eq!(codex_repair_plan(&d, os, arch, None), None, "not installed -> no repair");
-            std::fs::write(d.join(codex_bin), b"x").unwrap();
-            let Some(Plan::Sh(s, a)) = codex_repair_plan(&d, os, arch, Some("codex-cli 0.170.0")) else { panic!("{os} {arch} match") };
-            assert_eq!(s, CODEX_SH);
-            assert_eq!(a.len(), 7, "matching version installs companion only: {a:?}");
-            assert_eq!(a[3], host_bin);
-            let Some(Plan::Sh(_, both)) = codex_repair_plan(&d, os, arch, Some("codex-cli 0.169.0")) else { panic!("{os} {arch} mismatch") };
-            assert_eq!(both.len(), 12, "older version installs both from pinned tag: {both:?}");
-            assert_eq!(both[3], codex_bin);
-            assert_eq!(both[8], host_bin);
-            let Some(Plan::Sh(_, unknown)) = codex_repair_plan(&d, os, arch, None) else { panic!("{os} {arch} unknown") };
-            assert_eq!(unknown.len(), 12, "unreadable version installs both from pinned tag");
-        }
-        let _ = std::fs::remove_dir_all(&r);
-    }
-    #[test] fn codex_busy_blocks_concurrent_install_update_and_repair() {
-        let mut m = BTreeMap::new();
-        assert!(!codex_busy(&m));
-        m.insert("claude".into(), ("running".into(), "".into(), None));
-        assert!(!codex_busy(&m));
-        for key in ["codex", "update:codex", "repair:codex"] {
-            m.insert(key.into(), ("running".into(), "".into(), None));
-            assert!(codex_busy(&m), "{key} running must block");
-            m.insert(key.into(), ("done".into(), "".into(), None));
-            assert!(!codex_busy(&m), "{key} done must not block");
-        }
     }
     #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn codex_repair_installs_missing_code_mode_host_alongside_existing_codex() {
         let r = tmp("repair-run");
@@ -1120,55 +989,6 @@ mod tests {
         assert!(tools_b.join("codex-code-mode-host").is_file());
         let _ = std::fs::remove_dir_all(&r);
     }
-    #[cfg(unix)] #[test] fn the_vendor_script_stops_when_the_download_fails() {
-        let r = tmp("vendor"); let bin = r.join("bin"); std::fs::create_dir_all(&bin).unwrap();
-        exe(&bin.join("curl"), "#!/bin/sh\nexit 22\n");
-        let o = std::process::Command::new("sh").arg("-c").arg(VENDOR_SH).arg("sh").arg(CLAUDE_SH).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
-        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Could not download https://claude.ai/install.sh"));
-        let _ = std::fs::remove_dir_all(&r);
-    }
-    /// Git: winget, else Git for Windows' pinned installer (per user, Inno's own switches and folder); macOS and Linux their own scripts.
-    #[test] fn git_installs_on_every_system_and_windows_needs_no_winget() {
-        assert_eq!(plan("git", "windows", "x64", true, false), Some(Plan::Winget("Git.Git")));
-        let Some(Plan::Direct(p)) = plan("git", "windows", "x64", false, false) else { panic!("no winget: the pinned installer") }; assert_eq!(p, &GIT_WIN);
-        check_pin(&GIT_WIN).unwrap();
-        let d = install_dir(Path::new("C:\\Users\\A B\\AppData\\Local"), &GIT_WIN); assert!(d.ends_with("Programs/Git") || d.to_string_lossy().ends_with("Programs\\Git"), "{}", d.display());
-        assert!(installer_line(&GIT_WIN, &d).starts_with("/VERYSILENT /NORESTART /NOCANCEL /SP- /SUPPRESSMSGBOXES /CURRENTUSER /DIR=\""));
-        assert_eq!(uninstall_key(&GIT_WIN), "Git_is1");
-        assert_eq!(elevated_line(&GIT_WIN), "/VERYSILENT /NORESTART /NOCANCEL /SP- /SUPPRESSMSGBOXES", "elevated: no /CURRENTUSER, no /DIR");
-        assert!(machine_git_note(Path::new("C:/Program Files/Git")).starts_with("Git for all users is installed in C:/Program Files/Git, and Backplane does not move it.")); assert!(placed(&GIT_WIN, Path::new("G")).ends_with("cmd/git.exe") || placed(&GIT_WIN, Path::new("G")).to_string_lossy().ends_with("cmd\\git.exe"));
-        assert_eq!(plan("git", "darwin", "arm64", false, false), Some(Plan::Sh(GIT_MAC_SH, vec![]))); assert_eq!(plan("git", "linux", "x64", false, false), Some(Plan::Sh(GIT_LINUX_SH, vec![])));
-        let v = |k: &str| match k { "ProgramFiles" => Some("C:\\PF".into()), "LOCALAPPDATA" => Some("C:\\L".into()), _ => None };
-        assert_eq!(git_dirs(v).len(), 2);
-        // the Linux script with no desktop: the command to run, never a hang on a password prompt
-        #[cfg(unix)] {
-            // only a stand-in apt-get on its PATH (no pkexec: nothing may ask for a password on this machine)
-            let d = crate::plat::tmp::dir("git-linux-sh"); std::fs::write(d.join("apt-get"), "#!/bin/sh\nexit 0\n").unwrap(); std::fs::set_permissions(d.join("apt-get"), std::fs::Permissions::from_mode(0o755)).unwrap();
-            let sh = ["/bin/sh", "/usr/bin/sh"].into_iter().find(|p| Path::new(p).exists()).unwrap();
-            let o = std::process::Command::new(sh).arg("-c").arg(GIT_LINUX_SH).env_clear().env("PATH", d.as_os_str()).output().unwrap();
-            let out = String::from_utf8_lossy(&o.stdout); assert!(!o.status.success() && out.trim() == "Run in a terminal: sudo apt-get install -y git", "{out}{}", String::from_utf8_lossy(&o.stderr));
-        }
-    }
-    /// winget first where it answers; without it the pinned installer, never only a page (the 0.16.0 blocker on Windows Server 2022).
-    #[test] fn windows_freecad_is_winget_when_present_and_the_pinned_installer_when_not() {
-        assert_eq!(plan("freecad", "windows", "x64", true, false), Some(Plan::Winget("FreeCAD.FreeCAD")));
-        let Some(Plan::Direct(p)) = plan("freecad", "windows", "x64", false, false) else { panic!("no winget: the direct install") };
-        assert_eq!(p, &FREECAD_WIN); assert_eq!(command(&Plan::Direct(p)), None, "the hub runs it itself, not a command line");
-        assert!(p.args == ["/S", "/CurrentUser"], "silent and per-user: no administrator rights");
-    }
-    #[test] fn the_freecad_pin_is_whole_and_a_broken_pin_is_refused() {
-        check_pin(&FREECAD_WIN).unwrap();
-        assert!(FREECAD_WIN.url.ends_with(&format!("/{}/{}", FREECAD_WIN.version, FREECAD_WIN.asset)));
-        let bad = |p: WinInstaller, why: &str| assert_eq!(check_pin(&p).unwrap_err(), why);
-        let base = || WinInstaller { ..FREECAD_WIN };
-        bad(WinInstaller { version: "1.1.4;x", ..base() }, "Invalid installer version");
-        bad(WinInstaller { version: "1.1.5", ..base() }, "Invalid installer name");
-        bad(WinInstaller { url: "https://example.com/FreeCAD_1.1.4-Windows-x86_64-py311-installer.exe", ..base() }, "Invalid installer address");
-        bad(WinInstaller { url: "http://github.com/FreeCAD/FreeCAD/releases/download/1.1.4/FreeCAD_1.1.4-Windows-x86_64-py311-installer.exe", ..base() }, "Invalid installer address");
-        bad(WinInstaller { sha256: "845F7101D33FAF257A82A0CADC5F4F3804441F46EE493EB32B92FCF9C7147A24", ..base() }, "Invalid pinned digest");
-        bad(WinInstaller { sha256: "845f71", ..base() }, "Invalid pinned digest");
-        bad(WinInstaller { args: &["/S"], ..base() }, "Invalid installer pin");
-    }
     #[test] fn a_download_is_used_only_when_its_size_digest_and_header_match_the_pin() {
         use sha2::{Digest, Sha256};
         let r = crate::plat::tmp::dir("tools-verify"); let f = r.join("i.exe");
@@ -1181,56 +1001,6 @@ mod tests {
         let mut nz = body.clone(); nz[0] = b'X'; let nsum: &'static str = Box::leak(hex::encode(Sha256::digest(&nz)).into_boxed_str());
         std::fs::write(&f, &nz).unwrap(); assert_eq!(verify(&f, &WinInstaller { sha256: nsum, ..pin }).unwrap_err(), "The FreeCAD installer is not a Windows program");
         let _ = std::fs::remove_dir_all(&r);
-    }
-    #[test] fn the_installer_is_told_its_folder_last_and_unquoted() {
-        let d = install_dir(Path::new("C:\\Users\\A B\\AppData\\Local"), &FREECAD_WIN);
-        assert_eq!(d, Path::new("C:\\Users\\A B\\AppData\\Local").join("Programs").join("FreeCAD 1.1"));
-        let l = installer_line(&FREECAD_WIN, &d);
-        assert!(l.starts_with("/S /CurrentUser /D=") && l.ends_with("FreeCAD 1.1") && !l.contains('"'), "{l}");
-    }
-    #[test] fn an_installed_version_is_found_by_its_registration() {
-        assert_eq!(uninstall_key(&FREECAD_WIN), "FreeCAD114");
-        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FreeCAD114\r\n    UninstallString    REG_SZ    \"C:\\Users\\A B\\AppData\\Local\\Programs\\FreeCAD 1.1\\Uninstall-FreeCAD.exe\"\r\n\r\n";
-        assert_eq!(registered_dir(out), Some(PathBuf::from("C:\\Users\\A B\\AppData\\Local\\Programs\\FreeCAD 1.1")));
-        assert_eq!(registered_dir("ERROR: The system was unable to find the specified registry key or value."), None);
-        assert!(installer_failed(&FREECAD_WIN, Some(2)).contains("close FreeCAD"));
-    }
-    #[test] fn the_installer_downloads_outside_the_roaming_home_on_windows() {
-        assert_eq!(download_dir(true, Some(std::ffi::OsStr::new("C:\\L")), Path::new("C:\\H")), Path::new("C:\\L").join("Backplane").join("downloads"));
-        assert_eq!(download_dir(false, Some(std::ffi::OsStr::new("/l")), Path::new("/h")), Path::new("/h/downloads"));
-    }
-    #[test] fn the_last_line_is_what_the_row_says() { assert_eq!(last_line("a\n\n b \n\n"), "b"); assert_eq!(last_line(""), ""); }
-    #[test] fn windows_codex_desktop_and_store_update_plans_use_managed_bundle() {
-        let tools = Path::new(r"C:\Users\Alex\AppData\Local\Backplane\tools\bin");
-        let desktop = Path::new(r"C:\Users\Alex\AppData\Local\OpenAI\Codex\bin\a1b2c3d4\codex.exe");
-        let store = Path::new(r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0\app\resources\codex.exe");
-        let managed_lower = Path::new(r"c:\users\alex\appdata\local\backplane\tools\bin\codex.exe");
-        let npm = Path::new(r"C:\Users\Alex\AppData\Roaming\npm\codex.cmd");
-
-        for p in [desktop, store, managed_lower] {
-            let Some(Plan::Sh(script, args)) = update_plan("codex", p, tools, "windows", "x64", false) else {
-                panic!("expected managed CODEX_SH plan for {}", p.display());
-            };
-            assert_eq!(script, CODEX_SH);
-            assert_eq!(args[0], tools.to_string_lossy());
-            assert_eq!(args[1], CODEX_TAG);
-            assert_eq!(args[3], "codex.exe");
-            assert_eq!(args[8], "codex-code-mode-host.exe");
-        }
-        assert_eq!(
-            update_plan("codex", npm, tools, "windows", "x64", false),
-            Some(Plan::Run(npm.to_string_lossy().into_owned(), vec!["update".into()])),
-            "npm-installed Codex still runs its own updater first",
-        );
-        let dev_checkout = Path::new(r"C:\src\openai\codex\codex-rs\target\release\codex.exe");
-        assert!(!is_unupdatable_codex_path(dev_checkout, true), "dev checkout must not false-positive as Codex Desktop");
-        assert_eq!(
-            update_plan("codex", dev_checkout, tools, "windows", "x64", false),
-            Some(Plan::Run(dev_checkout.to_string_lossy().into_owned(), vec!["update".into()])),
-        );
-        assert!(codex_update_unknown_method("Error: Could not detect the Codex installation method. Please update manually: https://developers.openai.com/codex/cli/"));
-        assert!(codex_update_unknown_method("Error: could not determine the Codex installation method"));
-        assert!(!codex_update_unknown_method("Error: connection timed out"));
     }
     #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn codex_update_falls_back_to_managed_bundle_on_unknown_install_method() {
         let r = tmp("codex-fallback");

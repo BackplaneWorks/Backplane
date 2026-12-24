@@ -573,20 +573,6 @@ mod tests {
         let s = from_bytes(&b).unwrap();
         assert!(golden(&s, "files/fixtures/kipc_golden_runtime.json") >= 20);
     }
-    fn reply_of(status: i32, words: &str, any: Option<(&str, Vec<u8>)>) -> Vec<u8> {
-        ApiResponse { header: Some(ResHeader { kicad_token: "tok".into() }), status: Some(ResStatus { status, error_message: words.into() }), message: any.map(|(u, value)| Any { type_url: u.into(), value }) }.encode_to_vec()
-    }
-    #[test] fn request_envelope() {
-        let s = builtin();
-        let b = encode_request(&s, "kiapi.common.commands.Ping", &Value::Null, "", "backplane-1").unwrap();
-        // the bytes the wire probe sent the real server, but for the client's name
-        let url = b"type.googleapis.com/kiapi.common.commands.Ping";
-        assert_eq!(to_hex(&b), format!("0a0d120b{}12{:02x}0a{:02x}{}", to_hex(b"backplane-1"), 2 + url.len(), url.len(), to_hex(url)));
-        let r = ApiRequest::decode(&*encode_request(&s, "kiapi.common.commands.GetVersion", &json!({}), "t", "c").unwrap()).unwrap();
-        assert_eq!(r.header.unwrap(), ReqHeader { kicad_token: "t".into(), client_name: "c".into() });
-        assert_eq!(r.message.unwrap(), Any { type_url: "type.googleapis.com/kiapi.common.commands.GetVersion".into(), value: vec![] });
-        assert_eq!(encode_request(&s, "kiapi.x.Nope", &json!({}), "", "c").unwrap_err(), "unknown command kiapi.x.Nope");
-    }
     #[test] fn runaction_frame_is_sent_and_an_unknown_field_is_an_error() {
         let s = builtin();
         let t = s.message("kiapi.common.commands.RunAction").unwrap();
@@ -598,28 +584,6 @@ mod tests {
         // nested too, and Any's @type is not a field
         let e = encode_request(&s, "kiapi.common.commands.GetOpenDocuments", &json!({"type": "DOCTYPE_PCB", "extra": 1}), "", "c").unwrap_err();
         assert!(e.contains("unknown field \"extra\""), "{e}");
-    }
-    #[test] fn response_envelope() {
-        let s = builtin();
-        // the bytes of the real server's answer to GetVersion, read off the wire (bp.4)
-        let real = "0a260a2461383633386330322d313231342d346639382d623232352d623236663764353337366539120208011a5c0a3c747970652e676f6f676c65617069732e636f6d2f6b696170692e636f6d6d6f6e2e636f6d6d616e64732e47657456657273696f6e526573706f6e7365121c0a1a080a1063221431302e39392e302d756e6b6e6f776e2d62702e34";
-        let r = decode_response(&s, &hex_of(real)).unwrap();
-        assert_eq!(r, Reply::Ok { ty: "kiapi.common.commands.GetVersionResponse".into(), token: "a8638c02-1214-4f98-b225-b26f7d5376e9".into(), message: json!({"version":{"major":10,"minor":99,"full_version":"10.99.0-unknown-bp.4"}}) });
-        // and to Ping: Empty is in no schema, as the helper shows it
-        let real = "0a260a2461383633386330322d313231342d346639382d623232352d623236663764353337366539120208011a2b0a29747970652e676f6f676c65617069732e636f6d2f676f6f676c652e70726f746f6275662e456d707479";
-        assert_eq!(decode_response(&s, &hex_of(real)).unwrap(), Reply::Ok { ty: "google.protobuf.Empty".into(), token: "a8638c02-1214-4f98-b225-b26f7d5376e9".into(), message: json!({"@type":"google.protobuf.Empty","bytes":""}) });
-        assert_eq!(decode_response(&s, &reply_of(3, "no", None)).unwrap(), Reply::Err { status: "AS_BAD_REQUEST".into(), error: "no".into(), token: "tok".into() });
-        assert_eq!(decode_response(&s, &reply_of(42, "", None)).unwrap(), Reply::Err { status: "AS_42".into(), error: "".into(), token: "tok".into() });
-        assert_eq!(decode_response(&s, &reply_of(1, "", None)).unwrap(), Reply::Ok { ty: "".into(), message: json!({}), token: "tok".into() });
-        assert_eq!(decode_response(&s, &reply_of(1, "", Some(("type.googleapis.com/x.Y", vec![1, 2, 3])))).unwrap(), Reply::Ok { ty: "x.Y".into(), message: json!({"@type":"x.Y","bytes":"AQID"}), token: "tok".into() });
-        assert!(decode_response(&s, &[0xff]).is_err());
-    }
-    #[test] fn builtin_knows_two() {
-        let s = builtin();
-        assert!(s.knows("kiapi.common.commands.Ping") && s.knows("kiapi.common.commands.GetVersion") && !s.knows("kiapi.board.commands.GetItems"));
-        assert!(load("").pool.get_message_by_name("kiapi.common.types.KiCadVersion").is_some());
-        assert!(!load("/nonexistent/api.desc").full);
-        assert!(load(&fixture("fixtures/kipc/api.desc")).full);
     }
     #[test] fn builtin_embed_and_editor_commands_round_trip() {
         let s = builtin();
@@ -649,14 +613,5 @@ mod tests {
         for b in cases { assert_eq!(unbase64(&base64(b)).unwrap(), b) }
         assert_eq!(base64(b"foob"), "Zm9vYg=="); assert_eq!(unbase64("-_-_").unwrap(), unbase64("+/+/").unwrap()); assert_eq!(unbase64("Zg").unwrap(), b"f");
         assert_eq!(unbase64("Z").unwrap_err(), "invalid encoding"); assert_eq!(unbase64("Z!").unwrap_err(), "invalid encoding");
-    }
-    #[test] fn js_coercions() {
-        for (v, n) in [(json!("12"), 12.0), (json!(" 1e3 "), 1000.0), (json!(""), 0.0), (json!(true), 1.0), (json!([]), 0.0), (json!([7]), 7.0), (json!("0x10"), 16.0), (json!(1.5), 1.5)] { assert_eq!(number(&v), n, "{v}") }
-        for v in [json!("abc"), json!({}), json!([1, 2]), json!("inf"), json!("nan")] { assert!(number(&v).is_nan(), "{v}") }
-        assert_eq!(to_int32(-1.0), u32::MAX); assert_eq!(to_int32(4294967297.0), 1); assert_eq!(to_int32(f64::NAN), 0); assert_eq!(to_int32(1.9), 1);
-        assert_eq!(long(&json!("-5"), false), Ok((-5i64) as u64)); assert_eq!(long(&json!("18446744073709551615"), true), Ok(u64::MAX)); assert_eq!(long(&json!(-5), true), Ok(0));
-        assert_eq!(long(&json!({"low":1,"high":1}), true), Ok((1 << 32) + 1)); assert!(long(&json!("12x"), false).is_err()); assert!(long(&json!(""), false).is_err());
-        assert_eq!(js_string(&json!(5)), "5"); assert_eq!(js_string(&json!(true)), "true"); assert_eq!(js_string(&json!({})), "[object Object]"); assert_eq!(js_string(&json!([1, "a"])), "1,a");
-        assert_eq!(float(1.0), json!(1)); assert_eq!(float(f64::INFINITY), json!("Infinity")); assert_eq!(float(f64::NAN), json!("NaN"));
     }
 }

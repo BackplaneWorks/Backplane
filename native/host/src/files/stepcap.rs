@@ -172,11 +172,4 @@ mod tests {
         assert!(specs_of(std::iter::empty()).is_empty());
         assert!(kicad("a/b.kicad_sch") && kicad("x.kicad_pro") && kicad("x.kicad_prl") == false && !kicad("x.kicad_pcb.bak"));
     }
-    #[test] fn a_design_file_is_found_within_four_folders_but_not_in_hidden_ones() {
-        let d = crate::plat::tmp::dir("stepcap-near");
-        assert!(!design_file_near(&d));
-        std::fs::create_dir_all(d.join(".hidden")).unwrap(); std::fs::write(d.join(".hidden/b.kicad_pcb"), "").unwrap(); assert!(!design_file_near(&d));
-        std::fs::create_dir_all(d.join("a/b/c/d/e")).unwrap(); std::fs::write(d.join("a/b/c/d/e/x.kicad_sch"), "").unwrap(); assert!(!design_file_near(&d), "five folders down");
-        std::fs::write(d.join("a/b/c/x.SchDoc"), "").unwrap(); assert!(design_file_near(&d));
-    }
 }

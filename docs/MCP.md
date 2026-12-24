@@ -152,7 +152,7 @@ They use the same list and the same per-provider config as Settings.
   6. It has Claude `mcp_add` the gallery's `time`, and checks that nothing is added until the confirm is accepted.
 
   Part 2 (`SKIP_REAL=1` runs it alone) imports from a sample `~/.codex/config.toml` and `~/.claude.json`.
-- **Screenshots:** `scripts/desktop-mcp-shot.sh` (desktop, `THEME=dark|light`), `test/e2e/ios/mcp-shot.sh`, and the Android shot script.
+- **Screenshots:** `scripts/desktop-mcp-shot.sh` (desktop, `THEME=dark|light`).
 
 ## Project MCP discovery follow-up
 

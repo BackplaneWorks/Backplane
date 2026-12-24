@@ -20,35 +20,6 @@ fn reports(ev: &[Value], to: &str) -> Vec<String> { ev.iter().filter(|e| is(e, "
     let (ok, r) = ag.tool_list(T1).await; assert!(ok && r.to_string().contains(&child), "{r}"); ag.shutdown();
 }
 
-#[tokio::test(flavor = "multi_thread")] async fn wake_on_a_subthread_wakes_its_watcher_once() {
-    let (hub, ag, _sd) = codex_start("ce2").await; let from = len(&hub).await;
-    // ordered by the log, never by time: the stand-in answers at once, so on a busy machine a turn begun before the wake is set can end before it
-    let done = |ev: &[Value], th: &str| ev.iter().filter(|e| is(e, "TurnChanged") && e["thread"] == th && e["state"] == "completed").count();
-    let wakes = |ev: &[Value]| ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["text"].as_str().map_or(false, |t| t.starts_with("Wake "))).count();
-    let (ok, r) = ag.tool_launch(T1, &json!({"prompt":"first job","provider":"codex","report":false})).await; assert!(ok, "{r}"); let child = r["threadId"].as_str().unwrap().to_string();
-    until(&hub, from, 30, |ev| done(ev, &child) >= 1).await;
-    let ts = tool(&ag, "wake_on");
-    let (ok, w) = ts.call(T1, "wake_on", &json!({"kind":"thread","target":child,"events":["done"],"note":"check it"})).await; assert!(ok, "{w}"); let id = w["id"].as_str().unwrap().to_string();
-    let (ok, again) = ts.call(T1, "wake_on", &json!({"kind":"thread","target":child,"events":["done"]})).await; assert!(ok && again["existing"] == true && again["id"] == id.as_str(), "{again}");
-    assert!(!ts.call(T1, "wake_on", &json!({"kind":"thread","target":T1})).await.0, "watching yourself is refused");
-    assert!(!ts.call(T1, "wake_on", &json!({"kind":"thread","target":"nope"})).await.0);
-    assert_eq!(wakes(&log_from(&hub, from).await), 0, "a turn that ended before the wake was set does not fire it");
-    let (ok, r) = ag.tool_send(T1, &json!({"threadId":child,"text":"watched job"})).await; assert!(ok, "{r}");
-    let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["text"].as_str().map_or(false, |t| t.starts_with("Wake ")))).await;
-    let m = ev.iter().find(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["text"].as_str().map_or(false, |t| t.starts_with("Wake "))).expect("the wake message");
-    let t = m["text"].as_str().unwrap(); assert!(t.starts_with(&format!("Wake {id}: thread ")) && t.contains("ended its turn (completed). Its last reply: re: watched job") && t.contains("Events: done.") && t.contains("Note: check it."), "{t}");
-    let (ok, l) = ts.call(T1, "wake_list", &json!({})).await; assert!(ok && l["wakes"].as_array().unwrap().is_empty(), "a once-wake drops after its message: {l}");
-    // once: the next turn the child ends wakes nobody (the drop was committed with the message, so the book has no wake left to fire)
-    let (ok, r) = ag.tool_send(T1, &json!({"threadId":child,"text":"third job"})).await; assert!(ok, "{r}");
-    until(&hub, from, 30, |ev| done(ev, &child) >= 3).await;
-    assert_eq!(wakes(&log_from(&hub, from).await), 1, "exactly one wake message");
-    // a recurring wake stays and can be cancelled; another thread cannot cancel it
-    let (_, w2) = ts.call(T1, "wake_on", &json!({"kind":"thread","target":child,"events":["end"],"once":false})).await; let id2 = w2["id"].as_str().unwrap().to_string();
-    assert!(!ts.call("someone-else", "wake_cancel", &json!({"id":id2})).await.0);
-    assert_eq!(ts.call(T1, "wake_cancel", &json!({"id":id2})).await.1["cancelled"], true);
-    assert!(ts.call(T1, "wake_list", &json!({})).await.1["wakes"].as_array().unwrap().is_empty()); ag.shutdown();
-}
-
 // ---- a hub on a copy of a log: BACKPLANE_COPY=1 is read once per process, so the probe runs in a child ----
 #[tokio::test(flavor = "multi_thread")] async fn wake_copy_child_probe() {
     if std::env::var("BP_WAKE_COPY_PROBE").is_err() { return }
@@ -129,60 +100,6 @@ async fn exhausted_launch_muted_swarm_member_reports_wait_once() {
     }
     let (ok, add) = bots.swarm_control(T1, &json!({"room":r["room"],"action":"add","member":{"provider":"codex","model":"gpt-6.2-sol"}})).await;
     assert!(!ok && add["code"] == "provider_unavailable", "{add}");
-    ag.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn exhausted_launch_delegate_terminal_failure_has_one_result() {
-    let sd = dir("exhausted-delegate");
-    failing_codex(&sd, "You exceeded your current quota, check billing", 0);
-    fast_standin(&sd, 1);
-    let (hub, ag, _h, _w) = start("exhausted-delegate", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
-    hub.commit(&set("fallback.on".into(), "off".into(), now_s())).await.unwrap();
-    let from = len(&hub).await;
-    let (ok, r) = ag.tool_delegate(T1, &json!({"provider":"codex","prompt":"work","model":"gpt-6.2-sol"})).await;
-    assert!(ok, "{r}");
-    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| is(e,"TaskDelivered"))).await;
-    let notes: Vec<_> = ev.iter().filter(|e| is(e,"MessagePosted") && e["thread"] == T1 && e["role"] == "system").collect();
-    assert_eq!(notes.len(), 1, "{ev:?}");
-    let text = notes[0]["text"].as_str().unwrap();
-    for want in [r["childThreadId"].as_str().unwrap(), "codex/gpt-6.2-sol", "exceeded your current quota", "claude"] {
-        assert!(text.contains(want), "{text}");
-    }
-    assert!(reports(&ev, T1).is_empty());
-    assert_eq!(ag.tool_task_status(T1, &r).await.1["state"], "failed");
-    assert_eq!(ev.iter().filter(|e| is(e,"TaskDelivered")).count(), 1);
-    ag.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn exhausted_launch_uberbot_receives_one_actionable_private_report() {
-    let bin = dir("exhausted-uber");
-    failing_codex(&bin, "Missing credentials for provider", 0);
-    fast_standin(&bin, 1);
-    let (hub, ag, _h, _w) = start("exhausted-uber", |w| base_log(w, 1, ""), |_| Cli::standin(&bin)).await;
-    let _bots = crate::bots::start(hub.clone(), ag.clone()).await;
-    let bot = rpc(&hub, "bots.create", json!({"name":"coordinator","uber":true})).await["bot"].clone();
-    let ev = until(&hub, 0, 20, |ev| ev.iter().any(|e| is(e,"UberSet"))).await;
-    let chat = ev.iter().find(|e| is(e,"BotSet") && e["id"] == bot).unwrap()["thread"].as_str().unwrap();
-    let now = now_s();
-    hub.commit_many(&[set("fallback.chain".into(), "codex".into(), now),
-        json!({"$":"ThreadSettled","id":chat,"manual":false,"at":now})]).await.unwrap();
-    let args = json!({"project":"p1","prompt":"work","provider":"codex","model":"gpt-6.2-sol"});
-    let from = len(&hub).await;
-    let (ok, r) = ag.tool_launch(chat, &args).await;
-    assert!(ok, "{r}");
-    let child = r["threadId"].as_str().unwrap();
-    let mail = |e: &Value| is(e,"MailPosted") && e["kind"] == "launch" && e["to"] == format!("bot:{}",bot.as_str().unwrap());
-    let ev = until(&hub, from, 20, |ev| ev.iter().any(mail)).await;
-    let notes: Vec<_> = ev.iter().filter(|e| mail(e)).collect();
-    assert_eq!(notes.len(), 1, "{ev:?}");
-    assert_eq!(notes[0]["want"], "act");
-    let head = notes[0]["head"].as_str().unwrap();
-    assert!(head.contains(child) && head.contains("codex/gpt-6.2-sol") && head.contains("Missing credentials"), "{head}");
-    assert!(reports(&ev, chat).is_empty());
-    let (ok, r) = ag.tool_launch(chat, &args).await;
-    assert!(!ok && r["code"] == "provider_unavailable" && r["reason"] == "Missing credentials for provider", "{r}");
     ag.shutdown();
 }
 

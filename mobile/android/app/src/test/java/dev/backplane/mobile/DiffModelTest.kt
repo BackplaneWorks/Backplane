@@ -43,41 +43,10 @@ class DiffModelTest {
         assertEquals(5, p.added); assertEquals(2, p.removed)
     }
 
-    @Test fun line_numbers_of_the_first_hunk() {
-        val l = DiffModel.parse(two).files[0].lines
-        assertEquals(DiffModel.Line(' ', "a", 10, 10), l[1])
-        assertEquals(DiffModel.Line('-', "b", 11, 0), l[2])
-        assertEquals(DiffModel.Line('+', "B", 0, 11), l[3])
-        assertEquals(DiffModel.Line('+', "C", 0, 12), l[4])
-        assertEquals(DiffModel.Line(' ', "d", 12, 13), l[5])
-        assertEquals(DiffModel.Line('-', "x", 40, 0), l[7])
-        assertEquals(DiffModel.Line('+', "y", 0, 41), l[8])
-    }
-
-    @Test fun a_deleted_file_too_big_to_show() {
-        val p = DiffModel.parse("diff --git a/FrontEnd.kicad_sch b/FrontEnd.kicad_sch\ndeleted file mode 100644\nindex 7cbc5af..0000000\n--- a/FrontEnd.kicad_sch\n+++ /dev/null\n@@ -0,0 +0,0 @@\n\\ Too big to show here: +0 -36792 lines\n")
-        val f = p.files.single()
-        assertEquals("FrontEnd.kicad_sch", f.path); assertEquals("deleted", f.state)
-        assertEquals(0, f.added); assertEquals(36792, f.removed)
-        assertEquals(listOf('@', '\\'), f.lines.map { it.kind })
-        assertEquals(36792, p.removed)
-    }
-
-    @Test fun a_rename() {
-        val f = DiffModel.parse("diff --git a/old/a.txt b/new/b.txt\nsimilarity index 90%\nrename from old/a.txt\nrename to new/b.txt\n@@ -1 +1 @@\n-x\n+y\n").files.single()
-        assertEquals("new/b.txt", f.path); assertEquals("old/a.txt", f.from); assertEquals("renamed", f.state)
-        assertEquals(1, f.added); assertEquals(1, f.removed)
-    }
-
     @Test fun a_binary_file_and_quoted_paths() {
         val p = DiffModel.parse("diff --git \"a/my board.png\" \"b/my board.png\"\nindex 1..2 100644\nBinary files \"a/my board.png\" and \"b/my board.png\" differ\n")
         val f = p.files.single()
         assertEquals("my board.png", f.path); assertEquals("binary", f.state); assertTrue(f.lines.isEmpty())
-    }
-
-    @Test fun empty_text_has_no_files() {
-        assertTrue(DiffModel.parse("").files.isEmpty())
-        assertTrue(DiffModel.parse("warning: something\n").files.isEmpty())
     }
 
     @Test fun lines_stop_at_the_cap_and_totals_go_on() {

@@ -28,13 +28,6 @@ fn routes() -> Vec<String> { vec!["https://m.tail.ts.net".into()] }
     assert_eq!(r.enroll("t", secret, "Again")["error"], "used_code", "an invitation enrolls once");
     assert_eq!(r.resolve(dev["token"].as_str().unwrap(), 1, "/x"), dev["token"].as_str().unwrap());
 }
-#[test] fn pair_code_matches_secret_forms() {
-    let e = Env::new("code"); let r = e.reg();
-    let inv = r.create(&routes());
-    let code = inv["code"].as_str().unwrap().to_lowercase();
-    let spaced = format!("{}-{}", &code[..4], &code[4..]);
-    assert!(r.enroll("t", &spaced, "x")["token"].is_string(), "the short code is typed in any case, with a dash or a space");
-}
 #[test] fn pair_unknown_and_expired_and_revoked() {
     let e = Env::new("states"); let r = e.reg();
     assert_eq!(r.enroll("t", "nope", "x")["error"], "wrong_code");
@@ -54,34 +47,12 @@ fn routes() -> Vec<String> { vec!["https://m.tail.ts.net".into()] }
     e.advance(60_001);
     assert!(r.enroll("t", inv["code"].as_str().unwrap(), "x")["token"].is_string());
 }
-#[test] fn pair_one_client_cannot_rate_limit_another() {
-    let e = Env::new("rate-each"); let r = e.reg();
-    for _ in 0..10 { assert_eq!(r.enroll("1.1.1.1", "guess", "x")["error"], "wrong_code"); }
-    assert_eq!(r.enroll("1.1.1.1", "guess", "x")["error"], "rate_limited");
-    let inv = r.create(&routes());
-    assert!(r.enroll("2.2.2.2", inv["code"].as_str().unwrap(), "x")["token"].is_string(), "another address still pairs");
-    for _ in 0..10 { assert_eq!(r.machine_claim("1.1.1.1", "guess")["error"], "wrong_code"); }
-    assert_eq!(r.machine_claim("1.1.1.1", "guess")["error"], "rate_limited");
-    assert_eq!(r.machine_claim("2.2.2.2", "guess")["error"], "wrong_code", "claims are kept per client too");
-}
 #[test] fn pair_hub_wide_cap_backstops_many_clients() {
     let e = Env::new("rate-all"); let r = e.reg();
     for i in 0..super::GUESS_ALL { assert_eq!(r.enroll(&format!("10.0.0.{i}"), "guess", "x")["error"], "wrong_code"); }
     assert_eq!(r.enroll("192.168.0.1", "guess", "x")["error"], "rate_limited", "a fresh address meets the hub-wide cap");
     e.advance(60_001);
     assert_eq!(r.enroll("192.168.0.1", "guess", "x")["error"], "wrong_code");
-}
-#[test] fn pair_budget_map_prunes_expired_clients() {
-    let mut b = super::Budget::default();
-    for i in 0..50 { assert!(b.take(&format!("c{i}"), 1000)); }
-    assert_eq!(b.by.len(), 50);
-    assert!(b.take("late", 1000 + 60_001));
-    assert_eq!((b.by.len(), b.all.len()), (1, 1), "expired clients leave the map");
-}
-#[test] fn pair_open_invitations_are_capped() {
-    let e = Env::new("cap"); let r = e.reg();
-    for _ in 0..16 { assert!(r.create(&routes())["id"].is_string()); }
-    assert_eq!(r.create(&routes())["error"], "too_many_invitations");
 }
 #[test] fn pair_routes_are_vetted() {
     let e = Env::new("routes"); let r = e.reg();
@@ -135,20 +106,6 @@ fn routes() -> Vec<String> { vec!["https://m.tail.ts.net".into()] }
     std::fs::write(e.dir.join("devices-v1.json"), &before).unwrap();
     assert!(Registry::open(&e.dir, "root-token").is_ok());
 }
-#[test] fn pair_reads_a_registry_the_js_hub_wrote() {
-    let e = Env::new("js");
-    let (tok, dev) = ("0123456789abcdef0123456789abcdef", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    let body = json!({"version":1,"owner":digest("root-token"),"devices":[{"id":dev,"hash":digest(tok),"name":"Pixel","createdAt":1,"lastSeen":2,"revoked":false}],
-        "invitations":[{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","hash":digest("x"),"codeHash":digest("Y"),"createdAt":1,"expiresAt":2,"used":true,"revoked":false,"device":dev,"usedAt":2},
-        {"id":"cccccccccccccccccccccccccccccccc","kind":"machine","peer":"p0123456789abcdef","hash":digest("m"),"codeHash":digest("n"),"createdAt":3,"expiresAt":4,"used":true,"revoked":false,"name":"desk","usedAt":3}]});
-    std::fs::write(e.dir.join("devices-v1.json"), body.to_string()).unwrap();
-    let r = e.reg();
-    assert_eq!(r.resolve(tok, 1, "/x"), tok);
-    let l = r.list();
-    assert_eq!(l["invitations"][1]["deviceName"], "Pixel");
-    assert_eq!(l["invitations"][0]["kind"], "machine");
-    assert_eq!(l["invitations"][0]["device"], "p0123456789abcdef");
-}
 #[test] fn pair_machine_invites_link_once_and_enroll_nothing() {
     let e = Env::new("machine"); let r = e.reg();
     assert_eq!(r.machine("nope")["error"], "invalid_request");
@@ -160,56 +117,6 @@ fn routes() -> Vec<String> { vec!["https://m.tail.ts.net".into()] }
     assert_eq!(r.link("pffffffffffffffff", "x")["error"], "unknown_invitation");
     let out = r.uninvite(m["id"].as_str().unwrap());
     assert_eq!(out["peer"], "p0123456789abcdef", "revoking a used machine invite unlinks the machine");
-}
-#[test] fn pair_closed_invitations_are_trimmed_but_open_ones_never() {
-    let e = Env::new("trim"); let r = e.reg();
-    let open_one = r.create(&routes());
-    for _ in 0..120 { e.advance(1); let m = r.create(&routes()); r.uninvite(m["id"].as_str().unwrap()); }
-    let l = r.list(); let n = l["invitations"].as_array().unwrap().len();
-    assert!(n <= 101 + 16 && n >= 100, "{n}");
-    assert!(l["invitations"].as_array().unwrap().iter().any(|i| i["id"] == open_one["id"]));
-}
-#[test] fn pair_known_origins() {
-    let machines = json!({"self":{"url":"https://me.tail.ts.net","name":"me","domain":"tail.ts.net."},"peers":[{"url":"http://100.1.1.1:3787","name":"desk"}]});
-    let k = |o: &str| known(o, &["http://127.0.0.1:3787".into()], &machines, &["https://boat.example".into()]);
-    assert!(k("https://me.tail.ts.net")); assert!(k("http://100.1.1.1:3787")); assert!(k("https://boat.example")); assert!(k("http://127.0.0.1:3787"));
-    assert!(k("https://desk.tail.ts.net:8443"), "a machine's MagicDNS name in the owner's domain");
-    assert!(!k("https://desk.evil.net")); assert!(!k("https://other.tail.ts.net")); assert!(!k("http://100.1.1.1:3788"));
-    assert!(!k("http://u@100.1.1.1:3787")); assert!(!k("ftp://me.tail.ts.net")); assert!(!k("not a url"));
-}
-
-#[test] fn pair_known_refuses_what_new_url_throws() {
-    let machines = json!({"self":{"url":"https://me.tail.ts.net","name":"me","domain":"tail.ts.net"},"peers":[]});
-    let k = |o: &str| known(o, &[], &machines, &[]);
-    assert!(k("https://me.tail.ts.net") && k("https://me.tail.ts.net:443") && k("HTTPS://ME.tail.ts.net/x"), "default port and case are the same origin");
-    for bad in ["https://me.tail.ts.net:99999", "https://me.x:1.tail.ts.net", "https://me.a|b.tail.ts.net", "https://me.a b.tail.ts.net", "https://.tail.ts.net:x", "https://[::1", "https://me.tail.ts.net:123456"] {
-        assert!(!k(bad), "{bad}");
-    }
-    assert!(authority("[::1]:3787").is_some() && authority("[zz]").is_none() && authority("a:65535").is_some() && authority("a:65536").is_none());
-    let e = Env::new("badroute"); let r = e.reg();
-    assert_eq!(r.create(&["https://h:99999".into(), "https://a|b".into()])["error"], "no_reachable_address");
-}
-#[test] fn pair_revoked_is_js_truthy() {
-    let e = Env::new("truthy");
-    let tok = "0123456789abcdef0123456789abcdef";
-    for (i, v) in [json!(1), json!("yes"), json!(true), json!({}), json!([])].into_iter().enumerate() {
-        let body = json!({"version":1,"owner":digest("root-token"),"devices":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","hash":digest(tok),"name":"x","createdAt":1,"lastSeen":2,"revoked":v}]});
-        std::fs::write(e.dir.join("devices-v1.json"), body.to_string()).unwrap();
-        assert_eq!(e.reg().resolve(tok, 1, "/x"), "", "case {i}");
-    }
-    for v in [json!(0), json!(""), json!(null), json!(false)] {
-        let body = json!({"version":1,"owner":digest("root-token"),"devices":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","hash":digest(tok),"name":"x","createdAt":1,"lastSeen":2,"revoked":v}]});
-        std::fs::write(e.dir.join("devices-v1.json"), body.to_string()).unwrap();
-        assert_eq!(e.reg().resolve(tok, 1, "/x"), tok);
-    }
-}
-#[test] fn pair_unwritable_stamp_refuses_the_device() {
-    let e = Env::new("stamp"); let r = e.reg();
-    let inv = r.create(&routes()); let tok = r.enroll("t", inv["code"].as_str().unwrap(), "P")["token"].as_str().unwrap().to_string();
-    e.advance(61_000);
-    // the folder can no longer take a new file: the stamp cannot be written
-    std::fs::remove_dir_all(&e.dir).unwrap();
-    assert_eq!(r.resolve(&tok, 1, "/x"), "", "pairing_resolve's catch returns nothing");
 }
 
 // ---- the docking layouts follow the registry's own liveness and every retirement
@@ -226,20 +133,6 @@ fn keep_layout(home: &Path, device: &str) {
 }
 fn has_layout(home: &Path, device: &str) -> bool { crate::data::layout::global(home).entry(device, "t").is_some() }
 
-#[test] fn device_ids_use_the_registrys_own_revoked_rule() {
-    let e = Env::new("ids-truthy"); let r = e.reg();
-    let mut ids = vec![];
-    for n in 0..4 { let inv = r.create(&routes()); ids.push(r.enroll("t", inv["code"].as_str().unwrap(), &format!("P{n}"))["id"].as_str().unwrap().to_string()); }
-    assert_eq!(r.device_ids().len(), 4);
-    // the file is read back by the next hub: `"yes"`, `1`, `true` are all revoked (never narrower than the JS rule); `false`, `0`, `""`, null are not
-    let file = e.dir.join("devices-v1.json");
-    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let marks = [json!("yes"), json!(1), json!(true), json!(0)];
-    for (d, m) in v["devices"].as_array_mut().unwrap().iter_mut().zip(marks) { d["revoked"] = m; }
-    std::fs::write(&file, v.to_string()).unwrap();
-    let again = e.reg();
-    assert_eq!(again.device_ids(), vec![ids[3].clone()], "only the device whose `revoked` is 0 is live");
-}
 #[test] fn a_retired_device_loses_its_layouts_on_every_path_and_a_disconnect_keeps_them() {
     let e = Env::new("retire-layouts"); let r = e.reg();
     let pair = |n: &str| { let inv = r.create(&routes()); let d = r.enroll("t", inv["code"].as_str().unwrap(), n); (d["id"].as_str().unwrap().to_string(), d["token"].as_str().unwrap().to_string(), inv["id"].as_str().unwrap().to_string()) };

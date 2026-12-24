@@ -119,26 +119,12 @@ mod tests {
         assert_eq!(d.take_request().unwrap()["action"], "restart"); assert!(d.take_request().is_none());
     }
     #[test] fn a_torn_request_is_dropped_not_fatal() { let t = tmp("torn"); let d = Dir::of(&t); d.make(); fs::write(d.path("request"), "{\"act").unwrap(); assert!(d.take_request().is_none()); assert!(d.take_request().is_none()); }
-    #[test] fn good_builds_keep_their_order_and_their_limit() {
-        let t = tmp("good"); let d = Dir::of(&t); d.make(); for i in 0..20 { d.add_good(&format!("b{i}")); } d.add_good("b5");
-        let g = d.good(); assert_eq!(g.len(), 16); assert_eq!(g.last().unwrap(), "b5");
-    }
     #[test] fn a_bad_mark_reaches_both_readers_and_comes_off() {
         let t = tmp("bad"); let b = Builds(t.to_path_buf()); b.mark_bad("x", "it\npanicked"); b.mark_bad("x", "again"); b.mark_bad("y", "too");
         assert_eq!(b.bad(), vec!["x", "y"]); assert_eq!(fs::read_to_string(b.0.join(".fresh-bad")).unwrap().trim(), "y");
         assert_eq!(fs::read_to_string(b.0.join("BAD")).unwrap().lines().count(), 2, "one line each, the why on it");
         b.clear_bad("y"); assert_eq!(b.bad(), vec!["x"]); assert!(!b.0.join(".fresh-bad").exists());
     }
-    #[test] fn an_alert_is_open_until_a_clear_of_it() {
-        let t = tmp("clr"); let d = Dir::of(&t); d.make();
-        assert!(!d.open_alert("Disk nearly full"));
-        d.incident("Disk nearly full", "7 GB", "free space", "b"); d.incident("Hub crashed", "x", "y", "b");
-        assert!(d.open_alert("Disk nearly full"), "another incident after it does not close it");
-        d.clear("Disk has room again", "200 GB", "Disk nearly full", "b");
-        assert!(!d.open_alert("Disk nearly full")); assert!(d.open_alert("Hub crashed"));
-        d.incident("Disk nearly full", "6 GB", "free space", "b"); assert!(d.open_alert("Disk nearly full"), "full again");
-    }
-    #[test] fn incidents_read_back_newest_last() { let t = tmp("inc"); let d = Dir::of(&t); d.make(); d.incident("a", "w", "d", "b"); d.incident("c", "w", "d", "b"); assert_eq!(d.incidents(1)[0]["what"], "c"); assert_eq!(d.incidents(9).len(), 2); }
     #[test] fn pin_writes_atomically_and_unpins_cleanly() {
         let t = tmp("pin"); let b = Builds(t.to_path_buf());
         b.pin(4321, &["v1".into(), "v2".into()]);

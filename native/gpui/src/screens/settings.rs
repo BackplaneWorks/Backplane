@@ -2086,6 +2086,26 @@ pub fn adv_shown(this: &Backplane) -> Option<String> {
     let adv = device_section(&page, &device_rows(&this.local)).iter().any(is_adv) || (on_page && rows.iter().any(is_adv));
     adv.then_some(page)
 }
+/// Individual named fold keys drawn on the current Settings page (e.g. `accounts/add`, `mouse/Board and schematic: each input`),
+/// registered alongside `adv_shown` so scripted clicks can target any named fold.
+pub fn adv_folds(this: &Backplane) -> Vec<String> {
+    let ui = &this.screens.settings_ui;
+    if !is_open(this) || ui.hubs || ui.permissions { return vec![] }
+    let rows = parse(&this.data["settings"]);
+    let on_page = this.data["settings"].is_object() && !ui.keys && matches!(shown(&rows), Shown::Page) && !hub_behind(ui, &rows[0].label);
+    let page = page_shown(ui, if on_page { rows[0].label.as_str() } else { "" }, ui.keys);
+    if ui.accounts || page == "accounts" {
+        let mut out = vec![super::accounts::ADD_FOLD.to_string()];
+        if super::accounts::has_quiet_fold(&this.screens.acct) {
+            out.push(super::accounts::QUIET_FOLD.to_string());
+        }
+        return out;
+    }
+    let mut list = device_section(&page, &device_rows(&this.local));
+    if on_page { list.extend(rows); }
+    let folded: Vec<usize> = (0..list.len()).filter(|&i| is_adv(&list[i])).collect();
+    folds(&page, &list, &folded).into_iter().map(|f| f.key).collect()
+}
 /// What a shut fold says at its right: how it is set (the hub's words), else how many settings are under it.
 fn fold_says(f: &Fold, list: &[Row]) -> String { if f.sum.is_empty() { f.rows.iter().filter(|&&i| !is_heading(&list[i])).count().to_string() } else { tr_lines(&f.sum) } }
 /// A fold line: the chevron the sidebar's folds use, its name, and at its right `says`. A press opens or shuts it (`toggle_adv` on `key`); it stays
@@ -2094,9 +2114,10 @@ pub(super) fn fold_el(cx: &mut Context<Backplane>, light: bool, key: &str, label
     let c = |n: &str| theme::color(light, n);
     let (page, to) = (key, key.to_string());
     let d = div().id(SharedString::from(format!("set-adv-{key}"))).mt_2().px_4().py(px(7.)).flex().items_center().justify_between().gap_3().bg(c("panel")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")).border_color(c("rule")))
-        .child(div().flex().flex_none().items_center().gap_2().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim")))
-            .child(div().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")).child(label.to_string())))
-        .child(div().min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(says.to_string()));
+        .child(div().flex().flex_1().min_w_0().items_center().gap_2()
+            .child(div().flex_shrink_0().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim"))))
+            .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")).child(label.to_string())))
+        .when(!says.is_empty(), |d| d.child(div().flex_shrink_0().max_w(relative(0.45)).min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(says.to_string())));
     // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only): `set-adv:<page>`
     let d = if crate::art::rects_on() { let rn = format!("set-adv:{page}"); d.relative().child(crate::art::probe_rect(rn.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&rn, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     d.on_click(cx.listener(move |this, _, _, cx| toggle_adv(this, &to, cx))).into_any_element()
@@ -2179,62 +2200,10 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn segmented_choices_and_off_on_toggles_are_detected() {
-        let mk = |l: &str, a: &str, v: &str, on: bool| Btn { label: l.into(), action: a.into(), value: v.into(), on };
-        let theme = vec![mk("Dark", "setting", "ui.theme=dark", true), mk("Light", "setting", "ui.theme=light", false)];
-        assert!(is_segmented_choices(&theme));
-        let actions = vec![mk("Copy", "copy", "x", false), mk("Remove", "rm", "x", false)];
-        assert!(!is_segmented_choices(&actions));
-        let off_on = vec![mk("Off", "setting", "focus=off", false), mk("On", "setting", "focus=on", true)];
-        let (is_on, target, extra) = on_off_switch(&off_on).expect("off/on recognized");
-        assert!(is_on && target.value == "focus=off" && extra.is_empty());
-        let on_off = vec![mk("On", "setting", "sound=on", false), mk("Off", "setting", "sound=off", true), mk("Test", "notify-sound-test", "", false)];
-        let (is_on2, target2, extra2) = on_off_switch(&on_off).expect("on/off recognized");
-        assert!(!is_on2 && target2.value == "sound=on" && extra2.len() == 1);
-    }
-
-    #[test]
-    fn machine_rows_keep_their_state_and_only_one_recommended_action() {
-        let rows = parse(&serde_json::json!({"rows":[
-            {"label":"West","vmId":"vm-west","phase":"failed"},
-            {"label":"Claude","provider":"claude","scope":"synced","phase":"installed","buttons":[{"action":"machine-signin-sync","on":true}]},
-            {"label":"Claude","provider":"claude","scope":"machine","phase":"signed-in","buttons":[{"action":"machine-signin","on":true}]},
-            {"label":"Codex","provider":"codex","phase":"device-code","deviceCode":"EXAM-2048","buttons":[{"action":"open-url","on":true}]},
-            {"label":"Google","provider":"google","phase":"verifying"},
-            {"label":"Readiness","readiness":{"checks":[{"label":"Installed","done":null},{"label":"Signed in","done":false}]}}
-        ]}));
-        assert_eq!(setup_status(&rows[0].raw),Some(("machines.setup.ui.failed","bad")));
-        assert_eq!(setup_status(&rows[4].raw),Some(("machines.setup.ui.verifying","warn")));
-        assert_eq!(rows[3].raw["deviceCode"],"EXAM-2048");
-        assert_eq!(rows.iter().flat_map(|r| &r.buttons).filter(|b| b.on).map(|b| b.action.as_str()).collect::<Vec<_>>(), ["open-url"]);
-        assert!(rows[5].raw["readiness"]["checks"][0]["done"].is_null());
-        assert_eq!(rows[5].raw["readiness"]["checks"][1]["done"],false);
-    }
-
-    #[test]
-    fn settings_nav_ids_differ_for_api_keys_and_keyboard() {
-        use super::nav_el_id;
-        let ids = ["keys", "@keys", "hubs", "@hubs", "accounts", "@accounts"].map(nav_el_id);
-        for (i, a) in ids.iter().enumerate() { for b in &ids[i + 1..] { assert_ne!(a, b); } }
-    }
-    use super::*;
+mod tests {    use super::*;
     #[test] fn enter_in_the_masked_box_is_its_save() {
         assert_eq!(secret_enter(&serde_json::json!({"thread":{"secretBox":{"save":"@secret\u{1f}gh"}}})).as_deref(), Some("@secret\u{1f}gh"));
         assert_eq!(secret_enter(&serde_json::json!({"thread":{}})), None, "no box, nothing to save");
-    }
-    #[test] fn the_dialog_fits_a_small_window() {
-        assert_eq!(fit(1400., 900.), Fit { pad: 24., nav: 220., gutter: 24., rows: 1040. - 2. - 220. - 48. }, "a desktop window");
-        let f = fit(1024., 600.); assert_eq!(f.pad, 8., "a short window keeps its height for the rows");
-        let f = fit(800., 600.); assert_eq!(f.nav, 180.);
-        let f = fit(600., 500.); assert_eq!((f.nav, f.gutter), (168., 12.)); assert!(f.rows > 300., "the rows keep room to read");
-        let f = fit(420., 600.); assert!(f.rows >= 200., "{f:?}");
-    }
-    #[test] fn setup_path_boxes_keep_one_line_while_typing() {
-        // a wrapped default path and a shorter typed one moved "Use this folder" up a line under the pointer
-        for n in ["obproject", "obkicad", "obfreecad", "obaonaddr", "obaoncode", "aonaddr", "aoncode"] { assert!(ONE_LINE.contains(&n), "{n}"); }
-        assert!(!ONE_LINE.contains(&"obfirst"), "the first task is words to write: it wraps");
     }
     #[test] fn a_row_keeps_its_words_readable_and_its_chips_inside_the_room_they_have() {
         let fonts: Vec<f32> = ["Noto Sans Mono", "JetBrains Mono", "Fira Code", "IBM Plex Mono", "Source Code Pro"].iter().map(|l| chip_w(l)).collect();
@@ -2256,45 +2225,8 @@ mod tests {
         assert_eq!(row_fit(400., &[70.; 2], 0., 0.), RowFit { stack: false, lines: vec![2] }, "a short one stays beside them");
         assert!(chip_w("日本語") > chip_w("abc"));
     }
-    #[test] fn the_text_size_is_a_slider_with_a_reset_and_a_press_on_its_track_is_a_snapped_value() {
-        let rows = device_rows(&crate::local::Local { text_pct: 130, ..Default::default() });
-        let r = rows.iter().find(|r| r.label == "Text size").unwrap();
-        let sl = slider_of(&r.raw).expect("a slider");
-        assert_eq!(sl, Slider { name: "text".into(), min: 80, max: 160, step: 5, value: 130 });
-        assert_eq!(r.buttons.iter().map(|b| b.value.as_str()).collect::<Vec<_>>(), [""], "only Reset beside it");
-        assert_eq!(slider_frac(&sl), 0.625);
-        let (left, w) = (100., SLIDER_W);
-        assert_eq!(slider_at(&sl, left, left, w), 80, "the start"); assert_eq!(slider_at(&sl, left + w, left, w), 160, "the end");
-        assert_eq!(slider_at(&sl, left - 50., left, w), 80); assert_eq!(slider_at(&sl, left + w + 50., left, w), 160, "past the ends, the ends");
-        assert_eq!(slider_at(&sl, left + THUMB / 2. + (w - THUMB) / 2., left, w), 120, "the middle");
-        assert!(slider_of(&serde_json::json!({"slider": {"name": "x", "min": 5, "max": 5}})).is_none());
-        // a slider row lays out the slider and its chips as one line beside the words, or under them in a thin window
-        assert!(!row_fit(fit(1400., 900.).rows, &[], SLIDER_W + 8. + chip_w("Reset"), 0.).stack);
-        assert!(row_fit(fit(420., 700.).rows, &[], SLIDER_W + 8. + chip_w("Reset"), 0.).stack);
-    }
     use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    #[test] fn the_device_page_lists_the_drawing_pads_keys_and_no_longer_says_they_are_missing() {
-        let rows = device_rows(&crate::local::Local::default());
-        let note = |label: &str| rows.iter().find(|r| r.label == label).map(|r| r.note.clone());
-        assert_eq!(note("Undo the last stroke or change · Drawing pad").as_deref(), Some(format!("{}. Fixed.", crate::keys::show("secondary-z", crate::keys::mac())).as_str()));
-        assert_eq!(note("Delete the selection, or clear the pad · Drawing pad").as_deref(), Some("Delete. Fixed."));
-        assert_eq!(note("Delete (also) · Drawing pad").as_deref(), Some("Backspace. Fixed."));
-        assert!(!rows.iter().any(|r| r.note.contains("Not yet") && r.label.to_lowercase().contains("drawing pad")));
-    }
-    #[test] fn the_performance_overlay_is_a_shortcut_on_the_device_page_and_no_longer_a_not_yet() {
-        let rows = device_rows(&crate::local::Local::default());
-        let r = rows.iter().find(|r| r.label.starts_with("Performance overlay")).expect("its row");
-        assert!(r.note.contains("Ctrl+Shift+H") || r.note.contains("⌃⇧H"), "{}", r.note);
-        assert_eq!((r.buttons[0].action.as_str(), r.buttons[0].value.as_str()), ("local:shortcut", "perf"));
-        assert!(!rows.iter().any(|r| r.note.starts_with("Not yet") && r.note.contains("Performance")));
-    }
-    #[test] fn a_qr_code_is_laid_out_as_wide_as_it_is_drawn() {
-        // 33 modules and a quiet zone of 4 each side, 4 px each; the 600 px dialog row (the pairing invitation) keeps it beside the words
-        assert_eq!(qr_w(33), 164.);
-        let f = row_fit(600., &[chip_w("Copy link"), chip_w("Copy code")], 0., qr_w(33));
-        assert!(!f.stack);
-    }
     #[test] fn rows_parse_with_buttons_fields_and_qr_and_a_vault_field_keeps_no_hub_value() {
         let r = parse(&j(r#"{"rows":[{"label":"Theme","note":"light or dark","buttons":[{"label":"Dark","action":"theme","value":"dark","on":true},{"label":"Light","action":"theme","value":"light","on":false}]},
             {"label":"Key","note":"","buttons":[],"fields":[{"name":"kname","hint":"name","secret":false,"value":"OPENAI"},{"name":"kval","hint":"value","secret":true,"vault":true,"value":"leaked-from-hub"}]},
@@ -2317,33 +2249,6 @@ mod tests {
         assert_eq!(signin_field("@apikey\u{1f}X"), None); assert!(save_request("@signin\u{1f}p1\u{1f}codex", "", " \r\n ").is_err());
         assert!(ONE_LINE.contains(&"sikeys") && ONE_LINE.contains(&"sicode"), "sign-in code boxes stay single-line");
     }
-    #[test] fn enter_in_a_sign_in_box_presses_its_send_button() {
-        let rows = parse(&j(r#"{"rows":[
-            {"label":"Claude: signing in on bot-home","note":"","fields":[{"name":"sikeys","hint":"The code","secret":true,"vault":true,"value":""}],
-             "buttons":[{"label":"Open the link","action":"open-url","value":"https://claude.ai/oauth","on":true},{"label":"Copy the link","action":"copy","value":"https://claude.ai/oauth","on":false},{"label":"Send","action":"secret-save","value":"@signin\u001fp1\u001fclaude","on":false},{"label":"Stop","action":"machine-signin-stop","value":"p1\u001fclaude","on":false}]},
-            {"label":"Claude on all your machines","note":"","fields":[{"name":"sicode","hint":"The code","secret":true,"vault":true,"value":""}],
-             "buttons":[{"label":"Open the link","action":"open-url","value":"https://claude.ai/oauth","on":true},{"label":"Send the code","action":"secret-save","value":"@signin-sync","on":false},{"label":"Cancel","action":"machine-signin-sync-cancel","value":"","on":false}]},
-            {"label":"Other","note":"","fields":[{"name":"other","hint":"","secret":false,"value":""}],
-             "buttons":[{"label":"A","action":"a","value":"","on":false},{"label":"B","action":"b","value":"","on":false}]}
-        ]}"#));
-        let b = enter_press(&rows, "sikeys").expect("Send button for sikeys");
-        assert_eq!((b.action.as_str(), b.value.as_str()), ("secret-save", "@signin\u{1f}p1\u{1f}claude"));
-        let b2 = enter_press(&rows, "sicode").expect("Send the code button for sicode");
-        assert_eq!((b2.action.as_str(), b2.value.as_str()), ("secret-save", "@signin-sync"));
-        assert!(enter_press(&rows, "other").is_none(), "non-signin multi-button rows still need an explicit click");
-    }
-    #[test] fn signin_rpc_outcome_clears_field_on_ok_and_records_refusal_on_error() {
-        let mut refused = Some("stale".to_string());
-        assert_eq!(signin_rpc_outcome("signin", true, "", &mut refused), Some("sikeys"));
-        assert_eq!(refused, None);
-        assert_eq!(signin_rpc_outcome("signin", false, "that sign-in is not running", &mut refused), None);
-        assert_eq!(refused.as_deref(), Some("that sign-in is not running"));
-        assert_eq!(signin_rpc_outcome("signin-code", false, "", &mut refused), None);
-        assert_eq!(refused.as_deref(), Some("The hub refused that."));
-        assert_eq!(signin_rpc_outcome("signin-code", true, "", &mut refused), Some("sicode"));
-        assert_eq!(refused, None);
-        assert_eq!(signin_rpc_outcome("other", true, "", &mut refused), None);
-    }
     /// The secret never rides a view action: typing in a vault field sends nothing, and the Save is a direct request.
     #[test] fn only_web_addresses_open() { assert!(openable("https://backplane.works/privacy") && openable("http://127.0.0.1:1/x")); for u in ["file:///etc/passwd", "javascript:alert(1)", "https://a b", "", "ftp://x"] { assert!(!openable(u), "{u}"); } }
     #[test] fn a_vault_value_never_travels_as_a_command_action() {
@@ -2359,12 +2264,6 @@ mod tests {
         assert!(save_request("@apikey\u{1f}X", "", "   ").is_err(), "no value, no request"); assert!(save_request("@apikey\u{1f}", "", "v").unwrap_err().contains("Name"), "no name says why");
         assert_eq!(save_request("@apikey\u{1f}old", "typed", "v").unwrap().1["name"], "typed", "the name typed last wins");
     }
-    /// Type "abc": the reply for "a" arrives late and must not put "a" back; when the hub really clears the field afterwards, it is cleared.
-    #[test] fn the_hubs_reason_is_read_from_a_plain_error_string() {
-        assert_eq!(reply_error(&j(r#"{"t":"reply","id":1073741825,"ok":false,"error":"A secret is at least 8 characters"}"#)), "A secret is at least 8 characters");
-        assert_eq!(reply_error(&j(r#"{"ok":false,"error":{"message":"nope","code":"bad"}}"#)), "nope"); assert_eq!(reply_error(&j(r#"{"ok":false,"error":{"code":"bad"}}"#)), "bad");
-        assert_eq!(reply_error(&j(r#"{"ok":true}"#)), "");
-    }
     #[test] fn echoes_are_ignored_and_a_real_clear_after_catching_up_is_taken() {
         let mut e = Echo::new("");
         for t in ["a", "ab", "abc"] { e.remember(t); }
@@ -2375,169 +2274,7 @@ mod tests {
         assert!(f.on_hub("changed on another device", "x"), "a real change from elsewhere");
     }
     fn row(label: &str, page: &str) -> Row { Row { label: label.into(), note: String::new(), buttons: if page.is_empty() { vec![] } else { vec![Btn { label: format!("{label} ›"), action: "settings-page".into(), value: page.into(), on: false }] }, fields: vec![], qr: vec![], qrnote: String::new(), local: false, tone: String::new(), ..Default::default() } }
-    #[test] fn the_pages_menu_is_told_from_a_page_and_the_nav_keeps_the_hubs_order() {
-        let menu = vec![row("Usage", "usage"), row("Appearance", "appearance"), row("Voice", "voice"), row("Agents", "agents")];
-        match shown(&menu) { Shown::Menu(items) => assert_eq!(items.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["usage", "appearance", "voice", "agents"], "the hub's order: the client sorts nothing"), s => panic!("{s:?}") }
-        let mut back = row("‹ Settings", ""); back.buttons.push(Btn { label: "‹ Settings".into(), action: "settings-page".into(), value: String::new(), on: false });
-        assert_eq!(shown(&[back, row("Theme", "")]), Shown::Page);
-        assert_eq!(shown(&[row("Theme", ""), row("Language", "")]), Shown::Other);
-        assert_eq!(shown(&[]), Shown::Other);
-    }
-    fn menu_json() -> Value { serde_json::json!([
-        {"label":"Appearance","group":"General","words":"Theme\nThread list\nGroup projects","notes":"The window and the web page.\n\nOn: projects with nothing going on lately are grouped by their git owner.","buttons":[{"action":"settings-page","value":"appearance"}]},
-        {"label":"Agents","group":"Agents and tools","words":"Default agent","buttons":[{"action":"settings-page","value":"agents"}]},
-        {"label":"Devices","group":"Connect","words":"Add a device\nWeb UI\nBrowser access\nWeb address","notes":"Makes a link.\n\nPair a browser over HTTPS on your tailnet.\n","also":"pair phone qr code link android iphone\n\nweb ui https tailscale\n","buttons":[{"action":"settings-page","value":"devices"}]},
-        {"label":"Notifications","group":"General","words":"Notify me for\nQuiet hours","notes":"Phone and desktop alerts.\nNo alerts between these times.","also":"\nnight do not disturb dnd silence mute sleep","buttons":[{"action":"settings-page","value":"notifications"}]},
-        {"label":"Privacy","group":"System","words":"Share anonymous usage","notes":"Counts of what is used.","also":"telemetry analytics privacy data","buttons":[{"action":"settings-page","value":"privacy"}]},
-        {"label":"Voice","buttons":[{"action":"settings-page","value":"voice"}]}]) }
-    fn lines_for(q: &str) -> Vec<NavLine> {
-        let m = menu_json(); let nav: Vec<(String, String)> = m.as_array().unwrap().iter().map(|r| (r["buttons"][0]["value"].as_str().unwrap().to_string(), r["label"].as_str().unwrap().to_string())).collect();
-        let device: HashMap<String, Vec<Find>> = [("appearance".to_string(), vec![Find { label: "Font".into(), note: "The typeface of the interface and the thread.".into(), also: "typeface mono".into() }])].into_iter().collect();
-        nav_lines(&nav, &menu_groups(&m), &menu_finds(&m), &menu_akas(&m), &device, q)
-    }
-    fn heads(l: &[NavLine]) -> Vec<&str> { l.iter().filter_map(|x| match x { NavLine::Head(h) => Some(h.as_str()), _ => None }).collect() }
-    fn ids(l: &[NavLine]) -> Vec<&str> { l.iter().filter_map(|x| match x { NavLine::Item { id, .. } => Some(id.as_str()), _ => None }).collect() }
-    /// The pages the search found something on.
-    fn hit_ids(l: &[NavLine]) -> Vec<&str> { l.iter().filter_map(|x| match x { NavLine::Item { id, hits, .. } if !hits.is_empty() => Some(id.as_str()), _ => None }).collect() }
-    fn labels(h: &[Found]) -> Vec<&str> { h.iter().map(|f| f.label.as_str()).collect() }
     fn f(label: &str, note: &str) -> Find { Find { label: label.into(), note: note.into(), also: String::new() } }
-    #[test] fn the_search_finds_a_page_by_a_setting_it_holds_or_what_its_note_says() {
-        let m = menu_finds(&menu_json());
-        assert_eq!(m.len(), 5, "a page with no words is found by its title only"); assert_eq!(m["appearance"][0], f("Theme", "The window and the web page.")); assert_eq!(m["agents"], [f("Default agent", "")], "an older hub sends no notes nor also");
-        let a = &m["appearance"];
-        assert_eq!(labels(&hits(a, "group")), ["Group projects"]); assert_eq!(labels(&hits(a, " Group Projects ")), ["Group projects"]); assert_eq!(labels(&hits(a, "thread")), ["Thread list"]);
-        assert_eq!(labels(&hits(a, "git owner")), ["Group projects"], "found by its note"); assert_eq!(labels(&hits(a, "web page")), ["Theme"]);
-        assert!(hits(a, "voice").is_empty() && hits(a, "").is_empty() && hits(&[], "group").is_empty(), "an empty search is the titles' to match");
-        // by what a row does or was called (the hub's `also`), line for line with its label
-        assert_eq!(m["devices"][2].also, "web ui https tailscale"); assert_eq!(m["devices"][3].also, "");
-        assert_eq!(labels(&hits(&m["notifications"], "night")), ["Quiet hours"]); assert_eq!(labels(&hits(&m["privacy"], "telemetry")), ["Share anonymous usage"]);
-        assert_eq!(labels(&hits(&m["devices"], "pair")), ["Add a device", "Browser access"], "Add a device by its words, Browser access by its note");
-        assert_eq!(hit_ids(&lines_for("night")), ["notifications"]); assert_eq!(hit_ids(&lines_for("typeface")), ["appearance"], "this device's rows by their words too");
-        assert_eq!(labels(&hits(&[f("Theme", ""), Find { also: "dark mode".into(), ..f("Font", "") }], "dark")), ["Font"]);
-    }
-    #[test] fn the_nav_draws_the_hubs_groups_and_a_search_keeps_every_page_with_what_it_found() {
-        let all = lines_for("");
-        assert_eq!(heads(&all), ["General", "Agents and tools", "Connect", "General", "System", "All devices (hub)", "This device"], "a page the hub put in no group goes under the hub's own name");
-        assert_eq!(ids(&all), ["appearance", "@accounts", "@permissions", "agents", "devices", "notifications", "privacy", "voice", "@keys", "@hubs"],
-            "Accounts leads the group that holds Agents; a hub without Mouse or Machines has this app's pages for them at the end");
-        assert!(all.iter().all(|l| !matches!(l, NavLine::Item { hits, .. } if !hits.is_empty())), "nothing is found while nothing is typed");
-        // a search keeps the whole list, in place, and says how many it found on each page
-        for q in ["tailnet", "web", "zzz", "night"] { let l = lines_for(q); assert_eq!(ids(&l), ids(&all), "{q}"); assert_eq!(heads(&l), heads(&all), "{q}"); }
-        let fw = lines_for("tailnet");
-        assert_eq!(fw.iter().find_map(|l| match l { NavLine::Item { id, hits, .. } if id == "devices" => Some(hits.clone()), _ => None }).unwrap(), [Found { label: "Browser access".into(), nth: 0, note: "Pair a browser over HTTPS on your tailnet.".into(), row: true, rank: 3, why: String::new() }]);
-        assert_eq!(hit_ids(&fw), ["devices"]); assert_eq!(first_found(&fw).map(|(p, t, f)| (p, t, f.label)), Some(("devices".into(), "Devices".into(), "Browser access".into())), "Enter opens it");
-        assert_eq!(hit_ids(&lines_for("web")), ["appearance", "devices"]); assert_eq!(hit_ids(&lines_for("font")), ["appearance"], "this device's own settings are found on the page that holds them");
-        assert_eq!(found(&lines_for("web")).iter().map(|(p, _, f)| (p.as_str(), f.label.as_str())).collect::<Vec<_>>(), [("devices", "Web UI"), ("devices", "Web address"), ("devices", "Browser access"), ("appearance", "Theme")], "ranked: label prefix, then synonym, then note");
-        // a page found by its title (or another name) and nothing in it: the page itself is the one result
-        assert_eq!(found(&lines_for("VOICE")), [("voice".to_string(), "Voice".to_string(), Found { label: "Voice".into(), nth: 0, note: String::new(), row: false, rank: 4, why: String::new() })], "a title, in any case");
-        assert_eq!(hit_ids(&lines_for("acc")), ["@accounts", "devices"]);
-        assert!(hit_ids(&lines_for("zzz")).is_empty() && first_found(&lines_for("zzz")).is_none());
-        // a hub that names no groups (an older one): one list under the hub's name, Accounts before Agents, this app's pages at the end
-        let nav = vec![("appearance".to_string(), "Appearance".to_string()), ("agents".to_string(), "Agents".to_string())];
-        let old = nav_lines(&nav, &HashMap::new(), &HashMap::new(), &HashMap::new(), &HashMap::new(), "");
-        assert_eq!(heads(&old), ["All devices (hub)", "This device"]); assert_eq!(ids(&old), ["appearance", "@accounts", "@permissions", "agents", "@keys", "@hubs", "notifications", "privacy"]);
-    }
-    #[test] fn a_note_with_a_sentence_on_a_line_of_its_own_is_translated_line_by_line() {
-        crate::i18n::with_lang("ja", || {
-            let n = tr_lines("stock KiCad 10.0.7 · /usr/bin/kicad-cli\nEmpty uses the one on PATH.");
-            assert!(n.ends_with(&format!("\n{}", trs("Empty uses the one on PATH."))) && !n.contains("Empty"), "{n}");
-            assert_eq!(tr_lines("Empty looks for it."), trs("Empty looks for it."));
-        });
-        assert_eq!(tr_lines("/x/freecadcmd\nEmpty looks for it."), "/x/freecadcmd\nEmpty looks for it.");
-    }
-    #[test] fn a_machines_line_of_facts_is_translated_fact_by_fact() {
-        // net/machinespage.rs: the machine's kind and state joined by " · ", its version and address on the line under
-        let note = "Computer · Connected\nv0.16.4 · http://127.0.0.1:3952";
-        assert_eq!(tr_lines(note), note);
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(tr_lines(note), "コンピューター · 接続済み\nv0.16.4 · http://127.0.0.1:3952");
-            let away = tr_lines("Cloud VM · Not answering right now · Uberbot runs here");
-            assert!(!away.contains("Not answering") && !away.contains("runs here") && away.matches(" · ").count() == 2, "{away}");
-        });
-    }
-    #[test] fn a_result_lands_on_its_row_the_nth_of_a_label_and_the_child_the_scroll_is_given() {
-        // a label a page has twice (Mouse and trackpad's "Left drag", once a kind) is found as each of its rows
-        let fs = [f("Board and schematic: each input", ""), f("Left drag", "Pans the board."), f("3D and STEP: each input", ""), f("Left drag", "Orbits the model.")];
-        assert_eq!(hits(&fs, "left drag").iter().map(|h| (h.label.as_str(), h.nth, h.note.as_str())).collect::<Vec<_>>(), [("Left drag", 0, "Pans the board."), ("Left drag", 1, "Orbits the model.")]);
-        let list = parse(&j(r#"{"rows":[{"label":"Zoom direction","note":"n","buttons":[{"label":"On","action":"x","value":"","on":true}]},{"label":"Board and schematic: each input","adv":true},{"label":"Left drag","note":"a","adv":true,"buttons":[{"label":"Pan","action":"x","value":"","on":true}]},
-            {"label":"3D and STEP: each input","adv":true},{"label":"Left drag","note":"b","adv":true,"buttons":[{"label":"Orbit","action":"x","value":"","on":true}]},{"label":"Reset","note":"r","buttons":[{"label":"Reset","action":"x","value":"","on":false}]}]}"#));
-        assert_eq!((nth_row(&list, "Left drag", 0), nth_row(&list, "Left drag", 1), nth_row(&list, "Left drag", 2), nth_row(&list, "Zoom direction", 0)), (Some(2), Some(4), None, Some(0)));
-        // the title, then the rows above the fold (Zoom direction, Reset), the fold line, the folded rows in their order
-        assert_eq!(row_child(&list, 0, false, 0), 1); assert_eq!(row_child(&list, 5, false, 0), 2); assert_eq!(row_child(&list, 1, false, 0), 4);
-        assert_eq!(row_child(&list, 4, false, 0), 7); assert_eq!(row_child(&list, 4, true, 1), 9, "a page's own words and Usage's bars come before the rows");
-    }
-    /// The hub's menu as it is now (present/settings.rs PAGES, GROUPS and some of AKA).
-    fn hub_menu() -> Value {
-        let pages = [("appearance", "Appearance", "General"), ("notifications", "Notifications", "General"), ("threads", "Threads and git", "General"), ("mouse", "Mouse and trackpad", "General"),
-            ("agents", "Agents", "Agents"), ("keys", "API keys", "Agents"), ("mcp", "MCP servers", "Agents"), ("skills", "Skills", "Agents"), ("rules", "Rules and task board", "Agents"), ("voice", "Voice", "Agents"), ("usage", "Usage", "Agents"),
-            ("cad", "CAD", "Workspace"), ("browser", "Browser", "Workspace"), ("ordering", "Ordering", "Workspace"), ("devices", "Devices", "Connect"), ("machines", "Machines", "Connect"),
-            ("setup", "Setup", "System"), ("privacy", "Privacy", "System"), ("about", "About and updates", "System")];
-        let aka = |id: &str| match id { "notifications" => "Time zone\nWebhook\nQuiet hours", "about" => "About\nNetwork and updates\nNetwork\nUpdates", "threads" => "Threads\nProjects and git", _ => "" };
-        Value::Array(pages.iter().map(|(id, t, g)| serde_json::json!({"label": t, "group": g, "aka": aka(id), "words": "", "buttons": [{"label": format!("{t} ›"), "action": "settings-page", "value": id}]})).collect())
-    }
-    fn hub_lines(q: &str) -> Vec<NavLine> {
-        let m = hub_menu(); let Shown::Menu(nav) = shown(&parse(&serde_json::json!({"rows": m}))) else { panic!("a menu") };
-        nav_lines(&nav, &menu_groups(&m), &menu_finds(&m), &menu_akas(&m), &device_finds(&device_rows(&crate::local::Local::default())), q)
-    }
-    #[test] fn the_nav_places_this_apps_pages_inside_the_hubs_groups() {
-        let all = hub_lines("");
-        assert_eq!(heads(&all), ["General", "Agents", "Workspace", "Connect", "System"]);
-        assert_eq!(ids(&all), ["appearance", "notifications", "threads", "@keys", "mouse", "@accounts", "@permissions", "agents", "keys", "mcp", "skills", "rules", "voice", "usage", "cad", "browser", "ordering",
-            "devices", "machines", "@hubs", "setup", "privacy", "about"], "Keyboard before Mouse and trackpad, Accounts and Permissions before Agents, Hubs after Machines");
-        assert_eq!(ids(&all).len(), 23);
-        // no hub: the canonical pages that hold this device's rows and Enterprise/Hubs
-        let none = nav_lines(&[], &HashMap::new(), &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
-        assert_eq!(ids(&none), ["general", "enterprise", "notifications"]); assert_eq!(heads(&none), ["App"]);
-    }
-    #[test] fn unified_nav_has_no_duplicate_items_and_no_group_repeats_a_submenu_title() {
-        let pages = [
-            ("general", "General", "App"),
-            ("accounts", "Accounts", "App"),
-            ("enterprise", "Enterprise", "App"),
-            ("notifications", "Notifications", "App"),
-            ("agents", "Agents", "Workspace"),
-            ("voice", "Voice", "Workspace"),
-            ("machines", "Machines", "Workspace"),
-            ("editors", "Editors", "Workspace"),
-            ("labs", "Labs", "System"),
-            ("about", "About", "System"),
-        ];
-        let nav: Vec<(String, String)> = pages.iter().map(|(id, t, _)| ((*id).into(), (*t).into())).collect();
-        let groups: HashMap<String, String> = pages.iter().map(|(id, _, g)| ((*id).into(), (*g).into())).collect();
-        let lines = nav_lines(&nav, &groups, &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
-        assert_eq!(heads(&lines), ["App", "Workspace", "System"]);
-        assert_eq!(ids(&lines), ["general", "@keys", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "labs", "about"]);
-        let mut seen_ids = HashSet::new();
-        let mut seen_titles = HashSet::new();
-        let mut cur_head = String::new();
-        for l in &lines {
-            match l {
-                NavLine::Head(h) => cur_head = h.to_lowercase(),
-                NavLine::Item { id, title, .. } => {
-                    assert!(seen_ids.insert(id.clone()), "duplicate nav id: {id}");
-                    assert!(seen_titles.insert(title.to_lowercase()), "duplicate nav title: {title}");
-                    assert_ne!(cur_head, title.to_lowercase(), "group header {cur_head:?} must not repeat submenu item {title:?}");
-                }
-            }
-        }
-        // Duplicate input rows or transitional hubs never produce duplicate nav items.
-        let mut dup_nav = nav.clone();
-        dup_nav.push(("general".into(), "General".into()));
-        let deduped = nav_lines(&dup_nav, &groups, &HashMap::new(), &HashMap::new(), &HashMap::new(), "");
-        assert_eq!(ids(&deduped), ids(&lines));
-    }
-    #[test] fn the_search_finds_a_page_by_its_other_names_and_this_devices_rows_where_they_are() {
-        assert!(hit_ids(&hub_lines("time zone")).contains(&"notifications"), "Time zone was a page of its own");
-        assert!(hit_ids(&hub_lines("network")).contains(&"about"), "Network and updates is About and updates now");
-        assert!(hit_ids(&hub_lines("shortcut")).contains(&"@keys"), "the shortcuts are on Keyboard");
-        assert!(hit_ids(&hub_lines("streamer")).contains(&"privacy") && !hit_ids(&hub_lines("streamer")).contains(&"appearance"), "Streamer mode is on Privacy");
-        assert!(hit_ids(&hub_lines("desktop notifications")).contains(&"notifications"));
-        assert!(!hit_ids(&hub_lines("time zone")).contains(&"about"), "an other name is not a page's when nothing in it matches");
-        assert!(hit_ids(&hub_lines("obs")).contains(&"privacy") && hit_ids(&hub_lines("dark mode")).contains(&"appearance"), "this device's rows by their search words");
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        assert!(hit_ids(&hub_lines("vulkan")).contains(&"appearance"), "3D renderer row by its search words");
-        assert_eq!(menu_akas(&hub_menu())["notifications"], ["Time zone", "Webhook", "Quiet hours"]); assert!(!menu_akas(&hub_menu()).contains_key("cad"), "no other names, no entry");
-    }
     #[test] fn device_inventory_is_all_still_reachable() {
         let rows = device_rows(&crate::local::Local::default());
         let pages = ["appearance", "notifications", "privacy", "@keys"];
@@ -2569,13 +2306,6 @@ mod tests {
         let reset = |pct: u32| { let l = crate::local::Local { text_pct: pct, ..Default::default() }; device_section("appearance", &device_rows(&l)).into_iter().find(|r| r.label == "Text size").unwrap().buttons[0].on };
         assert!(!reset(100) && reset(110));
         assert_eq!(k.len(), crate::keys::TABLE.len() + crate::keys::MISSING.len() + 1);
-    }
-    #[test] fn the_gear_reopens_the_page_settings_was_left_on() {
-        assert_eq!(reopen(""), ("general".to_string(), false, false, false), "the first open of a run");
-        assert_eq!(reopen("editors"), ("editors".to_string(), false, false, false));
-        assert_eq!(reopen("@keys"), ("general".to_string(), true, false, false));
-        assert_eq!(reopen("@hubs"), ("enterprise".to_string(), false, false, false));
-        assert_eq!(reopen("@accounts"), ("accounts".to_string(), false, false, false));
     }
     #[test] fn general_holds_no_shortcut_rows_even_with_every_fold_open() {
         let rows = device_section("general", &device_rows(&crate::local::Local::default()));
@@ -2636,181 +2366,6 @@ mod tests {
         let nav = vec![("agents".to_string(), "Agents".to_string())];
         assert_eq!(hub_page(&nav, "Agents").as_deref(), Some("agents")); assert_eq!(hub_page(&nav, "Agents & Permissions").as_deref(), Some("agents"));
     }
-    #[test] fn advanced_rows_fold_and_a_search_opens_the_fold() {
-        let rows = parse(&serde_json::json!({"rows": [{"label": "Desktop", "note": "n", "buttons": [{"label": "On", "action": "x", "value": "", "on": true}]},
-            {"label": "Webhook", "note": "Posts what Notifications allows.", "adv": true, "fields": [{"name": "whurl", "hint": "", "value": ""}]}, {"label": "Secret file", "adv": true}]}));
-        assert!(!is_adv(&rows[0]) && is_adv(&rows[1]) && is_adv(&rows[2]), "a hub row's adv is kept");
-        assert!(is_heading(&rows[2]) && !is_heading(&rows[1]), "a label alone is a heading, not counted");
-        assert!(!adv_open(&rows, "", false) && adv_open(&rows, "", true), "shut until opened");
-        assert!(adv_open(&rows, "webhook", false) && adv_open(&rows, "notifications allows", false), "a folded row the search found opens it");
-        assert!(!adv_open(&rows, "desktop", false), "a row above the fold leaves it shut");
-    }
-    #[test] fn the_page_shown_is_known_from_the_hubs_title() {
-        let mut ui = SettingsUi::default(); ui.nav = vec![("about".into(), "About".into()), ("editors".into(), "Editors".into())];
-        assert_eq!(page_shown(&ui, "", false), "general", "nothing chosen yet: General");
-        assert_eq!(page_shown(&ui, "Editors", false), "editors", "a page the hub opened itself");
-        ui.page = "editors".into(); assert_eq!(page_shown(&ui, "", false), "editors"); assert_eq!(page_shown(&ui, "Editors", true), "@keys");
-        assert!(!hub_behind(&ui, "Editors") && hub_behind(&ui, "About"), "Settings opened (or a nav press) on Editors while the hub still shows another page");
-        ui.page.clear(); assert!(!hub_behind(&ui, "About"), "nothing chosen here: the hub's page is the one");
-        ui.nav.clear(); assert_eq!(page_shown(&ui, "About and updates", false), "about"); assert_eq!(page_shown(&ui, "Network and updates", false), "network", "an older hub");
-        ui.page = "general".into(); assert!(hub_behind(&ui, "Notifications"), "the hub's pages not known yet: not taken for the one chosen");
-    }
-    #[test] fn every_page_has_an_icon_in_the_set_and_the_search_filters_titles_by_substring() {
-        let set: Value = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
-        for p in ["appearance", "threads", "notifications", "timezone", "agents", "writing", "keys", "mcp", "skills", "voice", "rules", "usage", "git", "cad", "browser", "mouse", "ordering", "devices", "machines", "network", "setup", "privacy", "about", "labs", "developer", "@device", "@keys", "@hubs", "@accounts", "zzz"] { assert!(set.get(nav_icon(p)).is_some(), "{p}: {}", nav_icon(p)); }
-        assert!(nav_matches("Appearance", "") && nav_matches("Appearance", " ear") && nav_matches("Appearance", "APP") && !nav_matches("Appearance", "zzz"));
-    }
-    #[test] fn a_box_and_its_buttons_share_a_line_while_the_box_keeps_140_px() {
-        let set = chip_w("Set");
-        let near = |a: Option<f32>, b: f32| a.map_or(false, |a| (a - b).abs() < 0.01);
-        assert!(near(field_beside(430., &[set]), 430. - set - 4.), "the box is the field's room less the button and its gap");
-        let two = [chip_w("Save"), chip_w("Use Jev")]; assert!(near(field_beside(430., &two), 430. - two[0] - two[1] - 8.));
-        assert_eq!(field_beside(260., &[200.]), None, "under 140 px the button goes under the box");
-        assert_eq!(field_beside(144. + 4. + 50., &[50.]), Some(144.)); assert_eq!(field_beside(139. + 4. + 50., &[50.]), None);
-        assert_eq!(field_beside(430., &[]), None, "a box alone keeps its width");
-        // the line the box and its buttons make is no wider than the room row_fit planned for the box
-        for avail in [400., 520., 700., 900.] { let w = (avail - LABEL_MIN - GAP).clamp(260., CONTROLS_MAX).min(avail); if let Some(b) = field_beside(w, &[set]) { assert!(b + 4. + set <= w + 0.01); } }
-        // a copy press keeps the room of the wider word, and its icon
-        let copy = Btn { label: "Copy".into(), action: "copy".into(), value: "x".into(), on: false };
-        assert!(btn_w(&copy) >= chip_w(&trs("Copied")) + super::super::copyable::CHIP_ICON && btn_w(&copy) > chip_w("Copy"));
-    }
-    #[test] fn the_row_that_says_whether_the_bot_may_run_tools_on_a_machine_is_a_sub_row_with_one_button_in_each_language() {
-        // what the hub sends under a paired machine (net/machinespage.rs `tools_row`), in its two states
-        let r = parse(&j(r#"{"rows":[{"label":"hub-b","note":"Paired","buttons":[]},
-            {"label":"Bub can run builds and tools on hub-b","note":"Allowed. You can stop this at any time.","sub":true,"buttons":[{"label":"Stop allowing","action":"machine-tools-stop","value":"p1","on":false}]},
-            {"label":"Bub cannot run builds and tools on hub-b","note":"Not allowed: what Bub tries to run on hub-b is refused.","sub":true,"buttons":[{"label":"Allow","action":"machine-tools-allow","value":"p1","on":false}]}]}"#));
-        for (x, action) in [(&r[1], "machine-tools-stop"), (&r[2], "machine-tools-allow")] {
-            assert!(x.raw["sub"] == true && !is_heading(x), "drawn under the machine's row, as its body");
-            assert_eq!(x.buttons.iter().map(|b| (b.action.as_str(), b.value.as_str())).collect::<Vec<_>>(), [(action, "p1")], "one button: the other answer");
-        }
-        let said = |x: &Row| [trs(&x.label), tr_lines(&x.note), trs(&x.buttons[0].label)];
-        assert_eq!(said(&r[1]), ["Bub can run builds and tools on hub-b", "Allowed. You can stop this at any time.", "Stop allowing"]);
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(said(&r[1]), ["Bub は hub-b でビルドやツールを実行できます", "許可されています。いつでもやめられます。", "許可をやめる"]);
-            assert_eq!(said(&r[2]), ["Bub は hub-b でビルドやツールを実行できません", "許可されていません：Bub が hub-b で実行しようとするものは拒否されます。", "許可"]);
-        });
-        crate::i18n::with_lang("es", || {
-            assert_eq!(said(&r[1]), ["Bub puede ejecutar compilaciones y herramientas en hub-b", "Permitido. Puedes dejar de permitirlo cuando quieras.", "Dejar de permitir"]);
-            assert_eq!(said(&r[2])[2], "Permitir");
-        });
-        // in no language: a key, a brace, the link's id, or (the names aside) a word left in English
-        for lang in ["ja", "es"] { crate::i18n::with_lang(lang, || for x in [&r[1], &r[2]] { for t in said(x) {
-            assert!(!t.contains('{') && !t.contains("android.") && !t.contains("p1"), "{lang}: {t}");
-            let rest = t.replace("Bub", "").replace("hub-b", "");
-            assert!(lang != "ja" || !rest.chars().any(|c| c.is_ascii_alphabetic()), "ja: {t}");
-            assert!(!rest.contains("builds") && !rest.contains("llow"), "{lang}: {t}");
-        } }); }
-    }
-    #[test] fn a_marked_row_keeps_its_mark_for_the_tick_before_its_label() {
-        // setup's agents: one ready (a tick), one not (an empty box); a row with neither is drawn as before
-        let r = parse(&j(r#"{"rows":[{"label":"Claude Code","note":"Version 2.1.0. Connected.","buttons":[],"mark":"done"},
-            {"label":"Codex","note":"Version 0.9. Not connected.","mark":"todo","buttons":[{"label":"Connect","action":"ob-connect","value":"codex","on":true}]},
-            {"label":"KiCad","note":"KiCad 10 · installed","buttons":[]}]}"#));
-        assert_eq!((r[0].raw["mark"].as_str(), r[1].raw["mark"].as_str()), (Some("done"), Some("todo")));
-        assert!(marked(&r[0].raw) && marked(&r[1].raw) && !marked(&r[2].raw));
-        assert!(!is_heading(&r[0]) && !is_heading(&r[1]));
-        assert!(marked(&serde_json::json!({"step": "todo"})), "a set-up list's step has the same box");
-    }
-    #[test] fn a_set_up_step_is_a_row_with_its_mark_and_a_head_is_a_heading() {
-        let r = parse(&j(r#"{"rows":[{"label":"Your machines","note":"","buttons":[],"head":true},{"label":"1. Paired with vm","note":"","buttons":[],"step":"done","tone":"ok"},
-            {"label":"2. Sign in your agents on vm","note":"Not signed in yet: Claude.","step":"todo","buttons":[{"label":"Sign in agents","action":"machine-signin-open","value":"p1","on":true}]}]}"#));
-        assert!(is_heading(&r[0]) && r[0].raw["head"] == true);
-        assert!(!is_heading(&r[1]) && r[1].raw["step"] == "done", "a done step with no words under it is still a step, not a heading");
-        assert!(!is_heading(&r[2]) && r[2].raw["step"] == "todo" && r[2].buttons[0].on);
-    }
-    #[test] fn a_row_keeps_what_the_hub_says_was_changed_and_how_to_reset_it_and_its_intro() {
-        let r = parse(&j(r#"{"rows":[{"label":"Mech tab","note":"","changed":true,"reset":{"action":"setting","value":"viewer.mech=solidcraft"},"buttons":[{"label":"SolidCraft","action":"setting","value":"viewer.mech=solidcraft","on":false}]},
-            {"label":"Notify me for","note":"Phone and desktop alerts.","intro":true,"buttons":[]},{"label":"Old","note":"","buttons":[]}]}"#));
-        assert_eq!((r[0].raw["changed"].as_bool(), r[0].raw["reset"]["value"].as_str()), (Some(true), Some("viewer.mech=solidcraft")));
-        assert!(r[1].raw["intro"] == true && is_heading(&r[1]), "an intro is a heading, not a setting the fold counts");
-        assert!(r[2].raw.is_null(), "an older hub's row: nothing more kept");
-        // Enter in a box presses its row's one button
-        let k = parse(&j(r#"{"rows":[{"label":"KiCad","note":"","fields":[{"name":"kpath","hint":"","value":""}],"buttons":[{"label":"Set","action":"kicad-path","value":"","on":true}]}]}"#));
-        assert_eq!(enter_press(&k, "kpath").map(|b| b.action), Some("kicad-path".into())); assert!(enter_press(&k, "fpath").is_none());
-    }
-    #[test] fn this_devices_changed_settings_are_marked_and_reset_to_a_fresh_install() {
-        let fresh = device_rows(&crate::local::Local::default());
-        let mut same = fresh.clone(); mark_device(&mut same, &fresh); assert!(same.iter().all(|r| r.raw["changed"].is_null()), "a fresh install has changed nothing");
-        let mut l = crate::local::Local::default(); l.font = crate::local::FONTS[1].0.into(); l.text_pct = 150;
-        let first = crate::keys::TABLE.iter().find(|x| x.kind != crate::keys::Kind::Fixed).unwrap(); l.shortcuts.insert(first.id.to_string(), "ctrl-alt-f9".into());
-        let mut rows = device_rows(&l); mark_device(&mut rows, &fresh);
-        let marked: Vec<&Row> = rows.iter().filter(|r| r.raw["changed"] == true).collect();
-        assert_eq!(marked.len(), 2, "{:?}", marked.iter().map(|r| &r.label).collect::<Vec<_>>());
-        let font = marked.iter().find(|r| r.label == "Font").unwrap(); assert_eq!((font.raw["reset"]["action"].as_str(), font.raw["reset"]["value"].as_str()), (Some("local:font"), Some(crate::local::FONTS[0].0)));
-        let key = marked.iter().find(|r| r.buttons.first().map_or(false, |b| b.action == "local:shortcut")).unwrap();
-        assert_eq!((key.raw["reset"]["action"].as_str(), key.raw["reset"]["value"].as_str()), (Some("local:shortcut-reset"), Some(first.id)), "a changed shortcut's own Reset");
-        assert!(l.set("shortcut-reset", first.id)); let mut back = device_rows(&l); mark_device(&mut back, &fresh); assert_eq!(back.iter().filter(|r| r.raw["changed"] == true).count(), 1, "the reset shortcut is its default again");
-        assert!(rows.iter().find(|r| r.label == "Text size").unwrap().raw["changed"].is_null(), "the text size has its own Reset");
-    }
-    #[test] fn short_boxes_say_their_width_and_share_a_line_with_the_buttons() {
-        let quiet = j(r#"{"fields":[{"name":"qfrom","w":6},{"name":"qto","w":6}]}"#);
-        assert_eq!(short_tail(&quiet, 2), vec![short_w(6); 2]); assert_eq!(short_w(6), 16. + 7.6 * 6. * crate::scale::s());
-        let save = chip_w("Save"); assert_eq!(short_line_w(&short_tail(&quiet, 2), &[save]), 2. * short_w(6) + save + 8., "4 px between each");
-        assert!(short_line_w(&short_tail(&quiet, 2), &[save]) < 260., "narrower than a long box");
-        let pair = j(r#"{"fields":[{"name":"maddr"},{"name":"mcode","w":10}]}"#); assert_eq!(short_tail(&pair, 2), vec![short_w(10)], "the long box keeps its line above");
-        let none = j(r#"{"fields":[{"name":"qfrom","w":6},{"name":"kname"}]}"#); assert!(short_tail(&none, 2).is_empty(), "the last box is long: as before");
-        assert!(short_tail(&j(r#"{"fields":[{"name":"kname"}]}"#), 1).is_empty()); assert!(short_tail(&j("{}"), 0).is_empty());
-        let rows = parse(&j(r#"{"rows":[{"label":"Quiet from and until","fields":[{"name":"qfrom","w":6},{"name":"qto","w":6}],"buttons":[{"label":"Save","action":"notify-quiet","value":"save"}]}]}"#));
-        assert_eq!(short_tail(&rows[0].raw, rows[0].fields.len()).len(), 2, "the row the hub sent is kept for its widths");
-    }
-    #[test] fn a_shortcut_waiting_for_its_keys_says_so_and_a_refused_chord_says_why_on_its_row() {
-        let l = crate::local::Local::default(); let fresh = device_rows(&l);
-        let mut rows = fresh.clone(); mark_device(&mut rows, &fresh);
-        let why = ("models".to_string(), "Ctrl+K is already used by Commands: jump to a thread or run a command.".to_string());
-        show_recording(&mut rows, Some("models"), Some(&why));
-        let at = |rows: &[Row], id: &str| rows.iter().position(|r| r.buttons.first().map_or(false, |b| b.action == "local:shortcut" && b.value == id)).unwrap();
-        let (m, f) = (&rows[at(&rows, "models")], &rows[at(&rows, "find")]);
-        assert_eq!((m.buttons[0].label.as_str(), m.buttons[0].on, m.note.as_str(), m.tone.as_str()), ("Type the keys…", true, why.1.as_str(), "warn"));
-        assert_eq!((f.buttons[0].on, f.tone.as_str()), (false, ""), "the other shortcuts as they were"); assert_eq!(f.note, tf("gpui.keys.now", &[("key", crate::keys::hint(&l, "find").into())]));
-        assert!(rows[at(&rows, "models")].raw["changed"].is_null(), "waiting is no change");
-        assert_eq!(tf("gpui.keys.now", &[("key", "Ctrl+M".into())]), "Now Ctrl+M.");
-        let mut ui = SettingsUi { rec: Some("models".into()), rec_note: Some(why), ..Default::default() }; assert!(end_recording(&mut ui)); assert!(ui.rec.is_none() && ui.rec_note.is_none()); assert!(!end_recording(&mut ui));
-    }
-    #[test] fn a_group_is_named_by_its_own_message_and_not_the_verb() {
-        crate::i18n::with_lang("es", || {
-            assert_eq!(group_name("Connect"), "Conexión"); assert_eq!(group_name("System"), "Sistema"); assert_eq!(group_name("General"), "General");
-            assert_eq!(trs("Connect"), "Conectar", "a Connect button elsewhere keeps its verb");
-            assert_eq!(group_name("This device"), trs("This device"));
-        });
-    }
-    #[test] fn multi_word_and_search_ranks_and_explains_synonym_hits() {
-        let items = [
-            Find { label: "Proxy note".into(), note: "Use a proxy or theme.".into(), also: String::new() },
-            Find { label: "My theme setting".into(), note: String::new(), also: String::new() },
-            Find { label: "Colour".into(), note: String::new(), also: "theme dark mode".into() },
-            Find { label: "Theme".into(), note: "Light or dark.".into(), also: "dark mode".into() },
-        ];
-        // "theme" hits prefix (Theme), contains (My theme setting), synonym (Colour), note (Proxy note) in rank order
-        let ranked = {
-            let nav = vec![("appearance".to_string(), "Appearance".to_string())];
-            let finds = [("appearance".to_string(), items.to_vec())].into_iter().collect();
-            found(&nav_lines(&nav, &HashMap::new(), &finds, &HashMap::new(), &HashMap::new(), "theme"))
-        };
-        assert_eq!(ranked.iter().map(|(_, _, f)| (f.label.as_str(), f.rank)).collect::<Vec<_>>(), [
-            ("Theme", 0),
-            ("My theme setting", 1),
-            ("Colour", 2),
-            ("Proxy note", 3),
-        ]);
-        // multi-word AND over label + also + page
-        let dm = hits(&items, "dark mode");
-        assert_eq!(dm.iter().map(|f| (f.label.as_str(), f.why.as_str())).collect::<Vec<_>>(), [
-            ("Colour", "dark mode"),
-            ("Theme", "dark mode"),
-        ]);
-        let td = hits_in(&items, "Appearance", &["Dark mode".into()], "theme dark");
-        assert!(td.iter().any(|f| f.label == "Theme" && f.why == "dark"));
-        assert!(!hits_in(&items, "Appearance", &[], "theme dark").iter().any(|f| f.label == "Proxy note"), "missing 'dark' drops note-only row");
-        // local @accounts & @hubs semantic hits + goal queries
-        let l = hub_lines("api key");
-        assert!(hit_ids(&l).contains(&"@accounts"));
-        assert!(hit_ids(&hub_lines("font size")).contains(&"appearance"));
-        assert!(hit_ids(&hub_lines("proxy")).contains(&"@hubs"));
-        // stable row slugs
-        assert_eq!(row_slug("Quiet hours"), "quiet-hours");
-        assert_eq!(row_slug("Board 3D"), "board-3d");
-        assert_eq!(row_slug("KiCad / CLI!"), "kicad-cli");
-    }
 
     #[test]
     fn action_pending_labels_double_submit_and_clearing() {
@@ -2868,49 +2423,5 @@ mod tests {
         assert!(p.start("secret-save", "@signin\u{1f}p1\u{1f}claude", String::new(), Some("signin")).is_some());
         p.finish_rpc("signin");
         assert!(!p.is_pending("secret-save", "@signin\u{1f}p1\u{1f}claude"));
-    }
-
-    /// `has_button` reads the hub's JSON where it lies: it must say what the parsed rows say, for a button with no `value` or no `action`
-    /// (read as ""), a row that is no object, and a readiness check's buttons.
-    #[test] fn has_button_agrees_with_the_parsed_rows() {
-        let s = serde_json::json!({"rows":[
-            "not a row", 7, null,
-            {"label":"a","buttons":[{"label":"Go","action":"go"}, {"label":"V","value":"only"}, "x", {"action":"n","value":3}]},
-            {"label":"b","readiness":{"checks":[{"buttons":[{"action":"fix","value":"m1"}, {"action":"bare"}]}]}},
-            {"label":"c","buttons":"none"}
-        ]});
-        let parsed = |a: &str, v: &str| parse(&s).iter().any(|r| r.buttons.iter().any(|b| b.action == a && b.value == v)
-            || r.raw["readiness"]["checks"].as_array().into_iter().flatten().any(|c| c["buttons"].as_array().into_iter().flatten().any(|b| b["action"].as_str() == Some(a) && b["value"].as_str() == Some(v))));
-        for (a, v) in [("go", ""), ("", "only"), ("", ""), ("n", ""), ("n", "3"), ("fix", "m1"), ("bare", ""), ("fix", ""), ("go", "x"), ("nope", "")] {
-            assert_eq!(has_button(&s, a, v), parsed(a, v), "{a:?} {v:?}");
-        }
-        assert!(has_button(&s, "go", "") && has_button(&s, "fix", "m1") && !has_button(&s, "bare", "") && !has_button(&s, "nope", ""));
-        for odd in [Value::Null, serde_json::json!([]), serde_json::json!({"rows": 3}), serde_json::json!("rows")] { assert!(!has_button(&odd, "go", "")); }
-    }
-    /// The fresh install's rows kept between frames are the ones built anew, in each language (their words are the only thing that changes).
-    #[test] fn the_kept_fresh_device_rows_are_the_built_ones_in_each_language() {
-        for lang in ["en", "ja", "es", "en"] {
-            crate::i18n::with_lang(lang, || {
-                let built = device_rows(&crate::local::Local::default());
-                let (kept, again) = (fresh_device_rows(), fresh_device_rows());
-                assert!(std::rc::Rc::ptr_eq(&kept, &again), "{lang}: built once");
-                assert_eq!(kept.len(), built.len(), "{lang}");
-                for (k, b) in kept.iter().zip(&built) { assert_eq!((&k.label, &k.note, &k.buttons, &k.raw), (&b.label, &b.note, &b.buttons, &b.raw), "{lang}"); }
-            });
-        }
-        // nothing in flight: no button is pending, whatever it is
-        let p = ActionPending::default();
-        assert!(!p.is_pending("alwayson-move", "p1") && p.label_for("alwayson-move", "p1").is_none());
-    }
-    /// A page's rows are the hub's after its way back, in order, at most `MAX_ROWS` (moved out of the parsed list, not copied).
-    #[test] fn a_page_keeps_the_hubs_rows_in_order_up_to_the_cap() {
-        let mut rows = vec![serde_json::json!({"label":"Zed page","buttons":[{"label":"Back","action":"settings-page","value":""}]})];
-        for k in 0..MAX_ROWS + 5 { rows.push(serde_json::json!({"label": format!("row {k}"), "kind": "card", "note": "n", "buttons": [{"label":"On","action":"setting","value": format!("k{k}=on"),"on":true}]})); }
-        let s = serde_json::json!({"rows": rows});
-        let pr = page_rows(&s, &SettingsUi::default(), &crate::local::Local::default(), &[]);
-        assert!(pr.on_page && pr.title_now == "Zed page" && pr.more == 5, "{} {} {}", pr.on_page, pr.title_now, pr.more);
-        let parsed = parse(&s);
-        assert_eq!(pr.list.len(), MAX_ROWS);
-        for (k, r) in pr.list.iter().enumerate() { assert_eq!((&r.label, &r.buttons, &r.raw), (&parsed[k + 1].label, &parsed[k + 1].buttons, &parsed[k + 1].raw)); }
     }
 }

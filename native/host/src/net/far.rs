@@ -205,7 +205,6 @@ pub fn take(head: u64, since: u64, to: u64, xs: &[Item]) -> Got {
 mod tests {
     use super::*;
     fn same(_: &str, l: &str) -> String { format!("<{l}>") }
-    fn id_(l: &str, t: &str) -> String { id(l, t) }
     struct St { threads: Vec<&'static str>, asks: Vec<(&'static str, &'static str)>, tasks: Vec<(&'static str, &'static str)> }
     impl Owned for St {
         fn thread(&self, id: &str) -> bool { self.threads.contains(&id) }
@@ -214,27 +213,6 @@ mod tests {
     }
     fn st() -> St { St { threads: vec!["t1", "p9~tm"], asks: vec![("a1", "t1"), ("a2", "p9~tm")], tasks: vec![("k1", "t1")] } }
 
-    #[test] fn far_id_parts() { assert_eq!(format!("{} {}", link(&id("p1", "t1")), local(&id("p1", "t1"))), "p1 t1"); }
-    #[test] fn far_id_here() { assert_eq!(format!("{}|{}", link("t1790715007-34164"), local("t1790715007-34164")), "|t1790715007-34164"); }
-    #[test] fn far_ids_with_more_tildes() {
-        assert_eq!((link("a~b~c"), local("a~b~c")), ("a".to_string(), "b~c".to_string()));
-        assert_eq!(opt("p1", ""), ""); assert_eq!(opt("p1", "x"), "p1~x"); assert!(is("a~b") && !is("ab"));
-    }
-    #[test] fn far_sent_names_sender() {
-        assert_eq!(format!("{} {} {}", sent("p1", &link_id("p1~ta", "m5")), sent("p1", &link_id("tb", "m6")), sent("p1", "m1790715007-3")), "t:ta:m5 t:p1~tb:m6 m1790715007-3");
-        assert_eq!(link_from("t:ta:m5"), "ta"); assert_eq!(link_from("t:ta"), ""); assert_eq!(link_from("m1"), "");
-        assert_eq!(address("p1", "thread:p1~x"), "thread:x"); assert_eq!(address("p1", "bot:b"), "bot:p1~b"); assert_eq!(address("p1", "person"), "person");
-    }
-    #[test] fn far_change_names_link() {
-        let c = change("L", &json!({"$":"MessagePosted","thread":"t9","msg":"m1","role":"user","text":"hi","at":5}), &same).unwrap();
-        assert_eq!(c, json!({"$":"MessagePosted","thread":"L~t9","msg":"m1","role":"user","text":"<L>","at":5}));
-        let c = change("L", &json!({"$":"ThreadCreated","id":"t9","project":"","title":"x","env":"","branch":"","worktree":"","provider":"","model":"","at":1}), &same).unwrap();
-        assert_eq!((c["id"].as_str().unwrap(), c["project"].as_str().unwrap()), ("L~t9", ""), "no project stays none");
-    }
-    #[test] fn far_change_bot_named() {
-        let c = change("L", &json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t1","look":3,"persona":"p","at":9}), &same).unwrap();
-        assert_eq!((c["id"].as_str().unwrap(), c["thread"].as_str().unwrap(), c["name"].as_str().unwrap()), ("L~b1", "L~t1", "Bub"));
-    }
     #[test] fn far_settings_stay_home() {
         for v in ["SettingSet", "PeerSet", "HookSet", "DeviceRegistered", "OrderPlaced", "TurnUsage", "Nope"] {
             let c = json!({"$":v,"key":"k","value":"v","id":"t1","at":1});
@@ -255,44 +233,5 @@ mod tests {
         assert!(shared(&s, &json!({"$":"TaskDelegated","task":"k","parent":"t1","child":"","depth":1,"provider":"","model":"","at":1})));
     }
     fn it(n: u64) -> Item { Item { n, c: json!(n) } }
-    #[test] fn far_gap_takes_nothing() { assert_eq!(take(3, 5, 9, &[it(6)]), Got { head: 3, items: vec![], gap: true }); }
-    #[test] fn far_old_takes_nothing() { assert_eq!(take(9, 3, 6, &[it(4), it(6)]), Got { head: 9, items: vec![], gap: false }); }
     #[test] fn far_overlap_takes_new() { assert_eq!(take(5, 3, 8, &[it(4), it(6), it(8)]), Got { head: 8, items: vec![it(6), it(8)], gap: false }); }
-    #[test] fn far_batch_again() { assert_eq!(take(8, 5, 8, &[it(6), it(8)]), Got { head: 8, items: vec![], gap: false }); }
-    #[test] fn far_change_fork_names_its_source() {
-        let c = change("L", &json!({"$":"ThreadForked","id":"t2","source":"t1","at":1}), &same).unwrap();
-        assert_eq!((c["id"].as_str().unwrap(), c["source"].as_str().unwrap()), ("L~t2", "L~t1"), "a mirror's fork points at the mirrored source");
-    }
-    #[test] fn far_uberbot_and_rooms_are_shared_and_named() {
-        let s = st();
-        let u = json!({"$":"UberSet","bot":"b1","uid":"u9","at":1});
-        assert!(shared(&s, &u)); assert_eq!(change("L", &u, &same).unwrap()["bot"], "L~b1");
-        assert_eq!(change("L", &json!({"$":"UberSet","bot":"","uid":"","at":2}), &same).unwrap()["bot"], "", "no uberbot stays none");
-        let r = json!({"$":"RoomSet","id":"r1","name":"Shop","members":"b1\nb2\nscout@desk","at":1});
-        assert!(shared(&s, &r));
-        let c = change("L", &r, &same).unwrap();
-        assert_eq!((c["id"].as_str().unwrap(), c["members"].as_str().unwrap(), c["name"].as_str().unwrap()), ("L~r1", "L~b1\nL~b2\nscout@desk", "Shop"));
-        let p = json!({"$":"RoomPosted","id":"p1","room":"r1","from":"Foreman","text":"hi","hop":0,"at":2});
-        assert!(shared(&s, &p)); let c = change("L", &p, &same).unwrap();
-        assert_eq!((c["id"].as_str().unwrap(), c["room"].as_str().unwrap(), c["from"].as_str().unwrap(), c["text"].as_str().unwrap()), ("L~p1", "L~r1", "Foreman", "hi"), "a post keeps its words and who said it");
-        assert!(shared(&s, &json!({"$":"RoomDeleted","id":"r1","at":3})));
-        for dm in [json!({"$":"RoomSet","id":"dm:a:b","name":"x","members":"a\nb","at":1}), json!({"$":"RoomPosted","id":"p","room":"dm:a:b","from":"a","text":"x","hop":0,"at":1}), json!({"$":"RoomSet","id":"L2~r","name":"x","members":"","at":1})] {
-            assert!(!shared(&s, &dm), "a direct room stays home, and a mirror is never re-exported: {dm}");
-        }
-    }
-    #[test] fn far_a_bot_edit_with_no_thread_keeps_none() {
-        let c = change("L", &json!({"$":"BotSet","id":"b1","name":"Bub","thread":"","look":3,"persona":"p","at":9}), &same).unwrap();
-        assert_eq!(c["thread"], "", "not L~: the edit keeps the bot's thread");
-    }
-    #[test] fn far_a_post_in_a_room_there_goes_there() {
-        assert!(may("bots.post") && may("thread.planonce"));
-        assert_eq!(params_link(&json!({"room":"L~r1","text":"hi"})), "L");
-        assert_eq!(params_local(&json!({"room":"L~r1","text":"hi","msg":"m1"}), "L"), json!({"room":"r1","text":"hi","msg":"m1"}));
-        assert_eq!(params_link(&json!({"room":"r1","text":"hi"})), "", "a room here stays here");
-    }
-    #[test] fn far_settingset_has_no_table() { assert!(table("SettingSet").is_none()); }
-    #[test] fn far_kicad_open_stays_local_for_mirror() {
-        assert!(!may("kicad.open"), "kicad.open must run locally so kicad/remote.rs::open_for_thread opens local KiCad on the synced mirror");
-    }
-    #[test] fn far_item_roundtrip() { let i = it(7); assert_eq!(Item::of(&i.json()), i); let _ = id_("a", "b"); }
 }

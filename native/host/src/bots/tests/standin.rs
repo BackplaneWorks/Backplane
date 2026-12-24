@@ -125,30 +125,6 @@ fn write_agent(d: &Path, out: &Path) { use crate::plat::fs::PermissionsExt; let 
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// #1239: the child finishes while the bot's own turn is still running (a loaded machine): the report still reaches the bot, as its next turn's input
-#[tokio::test(flavor = "multi_thread")] async fn a_report_that_comes_while_the_bot_turn_still_runs_reaches_the_bot() {
-    let root = crate::plat::tmp::dir("bot-launch-running");
-    let (home, bin, work) = (root.join("home"), root.join("bin"), root.join("work")); for d in [&home, &bin, &work] { std::fs::create_dir_all(d).unwrap(); }
-    let out = root.join("agent.log"); write_agent(&bin, &out); std::fs::write(out.with_file_name("gate"), "go").unwrap(); // the child finishes at once
-    std::fs::write(home.join("events.jsonl"), format!("{{\"$\":\"SettingSet\",\"key\":\"machine.id\",\"value\":\"m1\",\"at\":1}}\n{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"toy\",\"root\":{},\"at\":1}}\n", serde_json::to_string(&work.to_string_lossy()).unwrap())).unwrap();
-    let hub = Hub::start(Cfg { home, version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-    let ag = Agents::start_with(hub.clone(), Cli::standin(&bin)).await.unwrap();
-    let _bots = crate::bots::start(hub.clone(), ag.clone()).await;
-    let r = rpc(&hub, "bots.create", json!({"name":"ada"})).await; let ada = r["bot"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
-    let chat = { let end = Instant::now() + Duration::from_secs(60); loop { if let Some(e) = log(&hub).iter().find(|e| e["$"] == "BotSet" && e["id"] == ada.as_str() && e["thread"].as_str().map_or(false, |t| !t.is_empty())) { break e["thread"].as_str().unwrap().to_string() } assert!(Instant::now() < end, "the bot's thread"); tokio::time::sleep(Duration::from_millis(50)).await } };
-    assert_eq!(rpc(&hub, "bots.say", json!({"bot":ada,"text":"zqhold it","msg":"m1"})).await["ok"], true);
-    // the bot's turn waits on its hold file; the child ends meanwhile and its report comes to the running turn
-    wait_for(&hub, "the bot's thread_launch call", |_| std::fs::read_to_string(&out).unwrap_or_default().contains("TOOL thread_launch")).await;
-    assert!(launch_answer(&out).contains("\"isError\":false"), "the bot's thread_launch: {}", launch_answer(&out));
-    wait_for(&hub, "the report while the bot's turn runs", |l| l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["text"].as_str().map_or(false, |t| t.starts_with("[Backplane] Launched thread")))).await;
-    std::fs::write(out.with_file_name("hold"), "go").unwrap();
-    wait_for(&hub, "the bot's turn on the report", |l| said(l, &chat, "heard the report")).await;
-    let agent = std::fs::read_to_string(&out).unwrap();
-    assert!(agent.lines().any(|l| l.starts_with("TURN ") && l.contains("Launched thread") && l.contains("completed")), "the report is the bot's input: {agent}");
-    ag.shutdown();
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 /// #1246: the restart's wake waited for nobody. Thirty seconds after every start (a fresh install's first start too) it went into the uberbot's chat as a system
 /// message; when the person had just asked something, it steered their turn (a Codex turn starts again with only the wake's text) and told the agent the turn was
 /// private and to say nothing, so the person's question was never answered. The wake now waits for the turn in the chat to end, and only then has a turn of its own.

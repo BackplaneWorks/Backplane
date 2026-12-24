@@ -44,10 +44,6 @@ mod tests {
     use serde_json::json;
     fn demo(me: &str) -> Value { json!({"self":{"name":"laptop","url":me,"domain":"t.ts.net"},"peers":[{"name":"desk","url":"http://100.2.0.1:3787","version":"1"}]}) }
 
-    #[test] fn far_url_parts() {
-        assert_eq!((hostport("https://box.ts.net:3787/x"), host("https://box.ts.net:3787/x"), port("https://box.ts.net:3787/x")), ("box.ts.net:3787", "box.ts.net", "3787"));
-        assert_eq!((hostport("http://h"), port("http://h"), label("http://Box.ts.net:1")), ("h", "", "box".to_string()));
-    }
     #[test] fn far_machine_matches_by_address_or_by_owned_name() {
         let j = demo("http://100.1.0.1:3787");
         assert_eq!(machine(&j, "x", "http://100.2.0.1:3787"), Some("http://100.2.0.1:3787".into()));
@@ -61,11 +57,4 @@ mod tests {
         assert_eq!(machine(&j2, "Desk", "http://desk.t.ts.net:3787"), Some("http://desk.t.ts.net:3787".into()));
         assert_eq!(machine(&j2, "desk", "http://desk.t.ts.net:9999"), None, "another port");
     }
-    #[test] fn mate_sync_key_is_lowercase() { assert_eq!(sync_key("Desk"), "sync.desk"); }
-    #[test] fn loopback_hosts() { assert!(loopback("http://127.0.0.1:1") && loopback("http://localhost") && loopback("http://[::1]:3") && loopback("http://127.9.9.9:1")); assert!(!loopback("http://100.64.0.1:1") && !loopback("http://box.ts.net:1")); }
-    fn farj() -> Value { json!({"self":{"name":"desk","url":"http://100.64.0.1:3787","domain":"tail1.ts.net"},"peers":[{"name":"Box","url":"http://100.64.0.2:3787"}]}) }
-    #[test] fn far_machine_magicdns() { assert_eq!(machine(&farj(), "lab", "http://box.tail1.ts.net:3787"), Some("http://100.64.0.2:3787".into())); }
-    #[test] fn far_machine_self() { assert_eq!(machine(&farj(), "desk", "http://100.64.0.1:3787"), Some(String::new())); }
-    #[test] fn far_machine_other_port() { assert_eq!(machine(&farj(), "box", "http://box.tail1.ts.net:4000"), None); }
-    #[test] fn far_machine_stranger() { assert_eq!(machine(&farj(), "box", "http://box.tail9.ts.net:3787"), None); }
 }

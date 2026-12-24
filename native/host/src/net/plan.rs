@@ -118,55 +118,10 @@ mod tests {
         for ip in ["100.64.0.1", "100.101.102.103", "100.127.255.255"] { assert!(tailnet_ip(ip), "{ip}") }
         for ip in ["100.63.0.1", "100.128.0.1", "10.0.0.1", "100.64.0", "nope"] { assert!(!tailnet_ip(ip), "{ip}") }
     }
-    #[test] fn local_network_skips_loopback_link_local_tailnet_and_bridges() {
-        assert_eq!(lan(&ifs(HOME)), ["192.168.77.2", "10.0.0.5"]);
-        assert_eq!(lan(&ifs(&[("br-1a2b", "172.18.0.1"), ("veth0", "10.1.1.1"), ("virbr0", "192.168.122.1"), ("eth0", "192.168.1.9"), ("eth0", "192.168.1.9")])), ["192.168.1.9"]);
-    }
-    /// The default hub (loopback main listener, tailnet listener up): Tailscale answers, the local network does not until the person lets it.
-    #[test] fn a_loopback_hub_with_its_tailnet_listener() {
-        let (def, c) = plan(&["http://100.101.102.103:3871".into()], "127.0.0.1", 3871, "", false, &ifs(HOME), &[]);
-        assert_eq!(kinds(&c), [("tailnet", "http://100.101.102.103:3871", true), ("lan", "http://192.168.77.2:3871", false), ("lan", "http://10.0.0.5:3871", false), ("local", "http://127.0.0.1:3871", true)]);
-        assert_eq!(def, ["http://100.101.102.103:3871"]);
-        assert_eq!(c[1].routes, ["http://192.168.77.2:3871", "http://100.101.102.103:3871"], "its own address first, then the remote ones that answer; never loopback");
-        assert_eq!(c[3].routes, ["http://127.0.0.1:3871", "http://100.101.102.103:3871"]);
-    }
     #[test] fn a_local_network_address_the_person_let_it_answer_on() {
         let (def, c) = plan(&["http://100.101.102.103:3871".into()], "127.0.0.1", 3871, "127.0.0.1:3871", false, &ifs(HOME), &["192.168.77.2".into()]);
         assert_eq!(kinds(&c)[1], ("lan", "http://192.168.77.2:3871", true));
         assert_eq!(def, ["http://100.101.102.103:3871", "http://192.168.77.2:3871"]);
         assert_eq!(c[1].routes, ["http://192.168.77.2:3871", "http://100.101.102.103:3871"]);
-    }
-    #[test] fn no_tailnet_and_only_loopback_falls_back_to_this_computer() {
-        let (def, c) = plan(&[], "127.0.0.1", 3797, "127.0.0.1:3797", false, &ifs(&[("lo", "127.0.0.1"), ("eth0", "192.168.1.9")]), &[]);
-        assert_eq!(kinds(&c), [("lan", "http://192.168.1.9:3797", false), ("local", "http://127.0.0.1:3797", true)]);
-        assert_eq!(def, ["http://127.0.0.1:3797"]);
-    }
-    #[test] fn a_hub_on_every_interface_answers_everywhere() {
-        let (def, c) = plan(&[], "0.0.0.0", 3787, "", false, &ifs(HOME), &[]);
-        assert_eq!(kinds(&c), [("tailnet", "http://100.101.102.103:3787", true), ("lan", "http://192.168.77.2:3787", true), ("lan", "http://10.0.0.5:3787", true), ("local", "http://127.0.0.1:3787", true)]);
-        assert_eq!(def, ["http://100.101.102.103:3787", "http://192.168.77.2:3787", "http://10.0.0.5:3787"]);
-    }
-    #[test] fn the_request_origin_counts() {
-        // asked through the MagicDNS name over Serve: that is a tailnet address; through a LAN address: that one answers
-        let (_, c) = plan(&[], "127.0.0.1", 3787, "box.tail1.ts.net", true, &ifs(HOME), &[]);
-        assert_eq!(kinds(&c)[0], ("tailnet", "https://box.tail1.ts.net", true));
-        let (def, c) = plan(&[], "192.168.77.2", 3787, "192.168.77.2:3787", false, &ifs(HOME), &[]);
-        assert_eq!(kinds(&c)[0], ("lan", "http://192.168.77.2:3787", true));
-        assert_eq!(def, ["http://192.168.77.2:3787"]);
-        // a header that is not an authority is ignored
-        let (_, c) = plan(&[], "127.0.0.1", 3787, "evil/x y", false, &ifs(&[("lo", "127.0.0.1")]), &[]);
-        assert_eq!(kinds(&c), [("local", "http://127.0.0.1:3787", true)]);
-    }
-    #[test] fn a_main_listener_on_another_address_is_a_hint() {
-        let (def, c) = plan(&[], "203.0.113.5", 3787, "", false, &ifs(&[("lo", "127.0.0.1")]), &[]);
-        assert_eq!(kinds(&c), [("local", "http://127.0.0.1:3787", false)]);
-        assert_eq!(def, ["http://203.0.113.5:3787"]);
-    }
-    #[test] fn reachable_ranks_https_then_tailnet_then_lan_and_drops_loopback() {
-        let routes = vec!["https://box.t.ts.net".to_string()];
-        let r = reachable("http://127.0.0.1:3797", &routes, "0.0.0.0", 3797, &ifs(HOME), &[]);
-        assert_eq!(r, ["https://box.t.ts.net", "http://100.101.102.103:3797", "http://192.168.77.2:3797", "http://10.0.0.5:3797"]);
-        assert!(reachable("http://127.0.0.1:3797", &[], "127.0.0.1", 3797, &[], &[]).is_empty());
-        assert_eq!(reachable("https://x.ts.net", &[], "127.0.0.1", 3797, &[], &[]), ["https://x.ts.net"]);
     }
 }

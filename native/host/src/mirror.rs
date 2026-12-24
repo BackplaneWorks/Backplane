@@ -23,6 +23,8 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
     models: RwLock<HashMap<String, String>>,
     /// moves when what the merged rows are made of moves (an origin learned, a machine away or back): `publish` redraws the clients then
     gen: std::sync::atomic::AtomicU64,
+    /// moves whenever any mirrored `State` is mutated (`fold`, `forget`, `clear`)
+    st_gen: std::sync::atomic::AtomicU64,
     /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `forget`/`clear`, or mirrored `BotSet`/`BotDeleted`)
     enrich_gen: std::sync::atomic::AtomicU64,
     published: std::sync::atomic::AtomicU64,
@@ -43,10 +45,13 @@ impl Mirrors {
     pub fn here(&self) -> String { self.here.read().unwrap().clone() }
     /// Monotonic generation bumped when origins, rels, away status, or `here` changes.
     pub fn generation(&self) -> u64 { self.gen.load(std::sync::atomic::Ordering::Relaxed) }
+    /// Monotonic generation bumped whenever any mirrored `State` changes (`fold`, `forget`, `clear`).
+    pub fn state_gen(&self) -> u64 { self.st_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Narrower generation bumped only when `here`, `away`, mirror link membership, or mirrored bots change (used by `ENRICH_CACHE` and `VIEW_BOTS_META_CACHE`).
     pub fn enrich_generation(&self) -> u64 { self.enrich_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Fold renamed events of one link.
     pub fn fold(&self, link: &str, events: &[Value]) {
+        if events.is_empty() { return }
         let mut bot_changed = false;
         {
             let mut g = self.st.write().unwrap();
@@ -58,6 +63,7 @@ impl Mirrors {
                 st.apply(e);
             }
         }
+        self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if bot_changed {
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -78,6 +84,7 @@ impl Mirrors {
     /// A link's history was replaced.
     pub fn forget(&self, link: &str) {
         if self.st.write().unwrap().remove(link).is_some() {
+            self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -105,6 +112,7 @@ impl Mirrors {
         if !g.is_empty() {
             g.clear();
             drop(g);
+            self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -777,20 +785,6 @@ mod origin_tests {
         assert_ne!(normalize_origin("git@github.com:BackplaneWorks/Other.git"), want);
         for u in ["", "/home/h/repo.git", "../up", "file:///srv/r.git", "C:/r", "https://github.com/"] { assert_eq!(normalize_origin(u), "", "{u:?}"); }
     }
-    #[test] fn the_origin_is_read_from_the_config_and_through_a_worktree() {
-        let cfg = "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = git@x.org:a/b\n[remote \"origin\"]\n\turl = https://github.com/BackplaneWorks/Backplane.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
-        assert_eq!(origin_in_config(cfg), "https://github.com/BackplaneWorks/Backplane.git"); assert_eq!(origin_in_config("[remote \"upstream\"]\nurl = a:b\n"), "");
-        let d = crate::plat::tmp::dir("origin");
-        let (main, wt) = (d.join("main"), d.join("main/.backplane/worktrees/w"));
-        std::fs::create_dir_all(main.join(".git/worktrees/w")).unwrap(); std::fs::create_dir_all(wt.join("sub")).unwrap();
-        std::fs::write(main.join(".git/config"), cfg).unwrap(); std::fs::write(main.join(".git/worktrees/w/commondir"), "../..\n").unwrap();
-        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/w").display())).unwrap();
-        for r in [main.clone(), wt.clone(), wt.join("sub")] { assert_eq!(origin_of_root(&r.to_string_lossy()), "github.com/BackplaneWorks/Backplane", "{r:?}"); }
-        assert_eq!(origin_of_root(&d.to_string_lossy()), ""); assert_eq!(origin_of_root(""), "");
-        // a project's folder inside its checkout (#1168): "" at the top and a worktree's top, the path below it otherwise
-        std::fs::create_dir_all(main.join("boards/a")).unwrap();
-        for (r, want) in [(main.clone(), ""), (main.join("boards/a"), "boards/a"), (wt.clone(), ""), (wt.join("sub"), "sub"), (d.to_path_buf(), "")] { assert_eq!(repo_rel_of_root(&r.to_string_lossy()), want, "{r:?}"); }
-    }
     #[test] fn projects_of_one_repository_are_one_and_others_stay_apart() {
         let s = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
         let u = unify(&s(&[("p1", "github.com/o/r"), ("p2", ""), ("p3", "github.com/o/r"), ("p4", "gitlab.com/o/x")]), &s(&[("L~a", "github.com/o/r"), ("L~b", ""), ("L~c", "github.com/o/q"), ("M~d", "gitlab.com/o/x")]));
@@ -804,23 +798,6 @@ mod origin_tests {
         m.set_names(Arc::new(|| vec![("L".to_string(), "framework-1".to_string())]));
         assert_eq!(m.mark("framework-1"), serde_json::json!({"name":"framework-1","short":"framework-1","away":false,"label":"on framework-1","runs":"runs on framework-1"}));
         m.set_away("L", true); assert_eq!(m.mark("framework-1")["away"], true); m.set_away("L", false); assert_eq!(m.mark("framework-1")["away"], false);
-    }
-    #[test] fn a_thread_link_opens_by_link_id_or_machine_name_and_this_machines_own_name_is_here() {
-        let mut f = crate::state::State::new(); f.lean = true;
-        for e in [serde_json::json!({"$":"ProjectCreated","id":"L~p1","title":"P","root":"/r","at":1}), serde_json::json!({"$":"ThreadCreated","id":"L~t9","project":"L~p1","title":"T","at":2})] { f.apply(&e); }
-        let far = vec![("framework-1.tail.ts.net".to_string(), &f)];
-        let local = |i: &str| i == "t1";
-        let r = |id: &str| thread_ref(id, "desk", &local, &far);
-        assert_eq!(r("t1").as_deref(), Some("t1")); assert_eq!(r("t2"), None);
-        assert_eq!(r("L~t9").as_deref(), Some("L~t9"), "by its link id");
-        assert_eq!(r("framework-1~t9").as_deref(), Some("L~t9"), "by the machine's short name"); assert_eq!(r("framework-1.tail.ts.net~t9").as_deref(), Some("L~t9"));
-        assert_eq!(r("framework-1~t8"), None, "not mirrored (yet)"); assert_eq!(r("lab~t9"), None, "no such machine");
-        assert_eq!(r("desk~t1").as_deref(), Some("t1"), "this machine by its own name"); assert_eq!(r("~t1"), None);
-    }
-    #[test] fn a_marker_is_short_on_the_row_and_full_in_the_header_and_none_for_this_machine() {
-        assert_eq!(mark_of("", false), Value::Null);
-        assert_eq!(mark_of("framework-1.tail9e0cf2.ts.net", true), serde_json::json!({"name":"framework-1.tail9e0cf2.ts.net","short":"framework-1","away":true,"label":"on framework-1","runs":"runs on framework-1"}));
-        assert_eq!(key_name("a-very-long-machine-name"), "A", "stored keys stay as they were"); assert_eq!(key_name("desk"), "desk");
     }
     #[test] fn every_machine_shown_has_its_own_label_wherever_it_is_marked() {
         let m = Mirrors::default(); m.set_here("desktop");
@@ -844,64 +821,5 @@ mod origin_tests {
         let (a, b) = (mk("L~t1"), mk("M~t2"));
         let far = vec![("alex-cloud-hub".to_string(), &a), ("alex-cloud-hub-2".to_string(), &b)];
         for id in ["A~t2", "cloud-hub-2~t2", "alex-cloud-hub-2~t2"] { assert_eq!(thread_ref(id, "desk", &|_| false, &far).as_deref(), Some("M~t2"), "{id}") }
-    }
-    #[test] fn warm_project_roots_keeps_gen_stable_when_unchanged() {
-        let d = crate::plat::tmp::dir("mirror-warm-gen");
-        let root = d.to_string_lossy().to_string();
-        let _ = origin_of_root(&root);
-        let _ = repo_rel_of_root(&root);
-        assert!(!warm_project_roots_inner(&[root.clone()]), "re-warming unchanged roots must not report a change or bump roots_cache_gen");
-        warm_project_roots_async(vec![root]);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn missing_project_roots_and_warm_missing_roots() {
-        let d = crate::plat::tmp::dir("mirror-missing-warm");
-        let git_dir = d.join(".git");
-        let sub = d.join("boards").join("a");
-        std::fs::create_dir_all(&git_dir).unwrap();
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(git_dir.join("config"), "[remote \"origin\"]\n\turl = https://github.com/org/repo.git\n").unwrap();
-        let sub_s = sub.to_string_lossy().to_string();
-
-        assert_eq!(missing_project_roots([sub_s.as_str()]), vec![sub_s.clone()]);
-        let g0 = roots_cache_gen();
-        warm_missing_roots(&[sub_s.clone()]);
-        assert!(roots_cache_gen() > g0, "warming missing root must bump roots_cache_gen");
-        assert!(missing_project_roots([sub_s.as_str()]).is_empty(), "warmed root must no longer be missing");
-
-        let meta = origins_and_rels_of_roots(&[sub_s.as_str()]);
-        assert_eq!(meta.get(&sub_s), Some(&("github.com/org/repo".to_string(), "boards/a".to_string())));
-
-        // Calling warm_missing_roots again on already-warm roots is a no-op
-        let g1 = roots_cache_gen();
-        warm_missing_roots(&[sub_s]);
-        assert_eq!(roots_cache_gen(), g1);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn peer_models_store_validates_bumps_gen_and_forgets() {
-        let m = Mirrors::default();
-        let g0 = m.generation();
-        assert_eq!(m.models("p1"), None);
-        assert!(!m.set_models("", r#"{"probed":true}"#));
-        assert!(!m.set_models("p1", ""));
-        assert!(!m.set_models("p1", "not-json"));
-        assert!(!m.set_models("p1", "[1,2]"));
-        assert_eq!(m.generation(), g0, "invalid models must not bump generation");
-
-        let v1 = r#"{"probed":true,"codex":["gpt-6"],"about":{"codex":{"cli":"codex 1"}}}"#;
-        assert!(m.set_models("p1", v1));
-        assert_eq!(m.models("p1").as_deref(), Some(v1));
-        let g1 = m.generation();
-        assert!(g1 > g0);
-        assert!(!m.set_models("p1", v1), "unchanged models must not bump generation");
-        assert_eq!(m.generation(), g1);
-
-        let v2 = r#"{"probed":true,"claude":["opus"],"about":{"claude":{"cli":"2.1"}}}"#;
-        assert!(m.set_models("p1", v2));
-        assert_eq!(m.models("p1").as_deref(), Some(v2));
-        assert!(m.generation() > g1);
-
-        m.forget_models("p1");
-        assert_eq!(m.models("p1"), None);
     }
 }

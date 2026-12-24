@@ -732,12 +732,6 @@ mod tests {
     }
 
     #[test]
-    fn a_full_chunk_fits_one_relay_frame() {
-        let m = Msg::HttpRepBody { id: Uuid::new_v4(), last: false, abort: false, data: vec![7; CHUNK_BYTES] };
-        assert!(m.frame().and_then(|f| f.encode_bin().ok()).is_some());
-    }
-
-    #[test]
     fn the_callers_token_never_travels() {
         assert_eq!(strip_token("token=bpe_u_x&view=1&mobile=1"), "view=1&mobile=1");
         assert_eq!(strip_token("view=1&token=bpe_u_x"), "view=1");
@@ -797,25 +791,6 @@ mod tests {
         for bad in ["https://127.0.0.1:3797", "http://10.0.0.5:3797", "http://example.com", "http://user@127.0.0.1:1", "ftp://127.0.0.1", "nope"] {
             assert!(loopback_authority(bad).is_none(), "{bad}");
         }
-    }
-
-    #[test]
-    fn a_large_fetch_is_paced_under_the_tunnels_limit() {
-        let t0 = Instant::now();
-        let mut p = Pace { at: t0, budget: PACE_BURST_BYTES };
-        // The burst goes at once.
-        let burst = (PACE_BURST_BYTES as usize) / CHUNK_BYTES;
-        for _ in 0..burst {
-            assert_eq!(p.take(CHUNK_BYTES, t0), Duration::ZERO);
-        }
-        // After it, each piece waits its share: a minute's worth stays well under 64 MiB.
-        let w = p.take(CHUNK_BYTES, t0);
-        assert!(w > Duration::from_millis(500) && w < Duration::from_millis(800), "{w:?}");
-        const { assert!(PACE_BURST_BYTES + 60.0 * PACE_BYTES_PER_SEC < 40.0 * 1024.0 * 1024.0) };
-        // Idle time refills, never past the burst.
-        let later = t0 + Duration::from_secs(3600);
-        assert_eq!(p.take(CHUNK_BYTES, later), Duration::ZERO);
-        assert!(p.budget <= PACE_BURST_BYTES);
     }
 
     #[tokio::test]

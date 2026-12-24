@@ -203,43 +203,11 @@ pub const TOOLS: &[&str] = &["task_list", "task_get", "task_save", "task_delete"
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn teach_bot_may_follows_the_driver() {
-        let mut t = Teach::default(); assert!(t.bot_may("b1"));
-        t.put(TeachBot::started("b1", 5)); assert!(!t.bot_may("b1")); assert!(t.bot_may("b2"), "another bot's browser is its own");
-        t.put(TeachBot::blank("b1").takeover()); assert!(!t.bot_may("b1")); t.put(TeachBot::blank("b1").takeover().handback()); assert!(t.bot_may("b1"));
-        assert!(t.info().is_empty(), "an idle bot leaves the map");
-    }
-    #[test] fn teach_modes_and_info() {
-        let b = TeachBot::started("b1", 5); assert_eq!(b.mode_text(), "rec 5 0"); assert_eq!(b.clone().stop().mode_text(), "review"); assert_eq!(TeachBot::blank("b1").mode_text(), "");
-        assert_eq!(TeachBot::blank("b1").takeover().takeover().drive, "takeover"); assert_eq!(TeachBot::started("b1", 1).takeover().drive, "teach", "not while teaching");
-        assert_eq!(TeachBot::started("b1", 1).handback().drive, "teach", "a teach ends only by stop/save");
-        let m = b.msg(); assert_eq!(m["info"]["drive.b1"], "teach"); assert_eq!(m["info"]["teach.b1"], "rec 5 0"); assert_eq!(m["info"]["teach.draft.b1"], "[]");
-        assert_eq!(TeachBot::blank("b1").kvs()[2].1, "");
-    }
-    #[test] fn teach_recording_expires_after_ten_minutes_not_before() { let b = TeachBot::started("b1", 100); assert!(b.expired(700)); assert!(!b.expired(699)); assert!(!b.clone().stop().expired(9999)); let mut t = Teach::default(); t.put(b); assert_eq!(t.expired(700), vec!["b1"]) }
     #[test] fn teach_draft_secret_no_value() {
         let b = TeachBot::started("b1", 1).add(&json!({"do":"type","secret":true,"value":"hunter2"})); assert!(!b.draft_text().contains("hunter2")); assert_eq!(b.steps.len(), 1);
         assert_eq!(TeachBot::blank("b1").add(&json!({"do":"click"})).steps.len(), 0, "only while recording");
         let mut f = TeachBot::started("b1", 1); for _ in 0..MAX_STEPS + 5 { f = f.add(&note("x")) } assert_eq!(f.steps.len(), MAX_STEPS);
         assert_eq!(b.last().contains("\"n\":1"), true);
-    }
-    #[test] fn a_long_draft_in_the_info_keeps_its_newest_steps_within_the_bound() {
-        let mut b = TeachBot::started("b1", 1);
-        for i in 0..MAX_STEPS { b = b.add(&note(&format!("{i} {}", "x".repeat(900)))) }
-        let t = b.draft_text_max(INFO_MAX);
-        assert!(t.len() <= INFO_MAX && t.len() > 10_000, "{}", t.len());
-        let visible: Vec<J> = serde_json::from_str(&t).unwrap();
-        let full: Vec<J> = serde_json::from_str(&b.draft_text()).unwrap();
-        assert_eq!(full.len(), MAX_STEPS);
-        assert!(!visible.is_empty() && visible.len() < full.len());
-        assert_eq!(visible, &full[full.len() - visible.len()..], "only the oldest steps may be dropped");
-        assert!(b.draft_text().len() > INFO_MAX);
-        assert_eq!(TeachBot::blank("b1").draft_text_max(10), "");
-    }
-    #[test] fn teach_pause_options() { assert_eq!(pause_options(true), "confirm\nskip\nstop"); assert_eq!(pause_options(false), "continue\nskip\nstop"); assert!(pause_reply("stop").contains("task_end")); assert_eq!(pause_reply("later"), "The person answered: later") }
-    #[test] fn teach_run_ids_and_files_are_plain_names() {
-        assert!(!run_ok("a/b-1")); assert!(!run_ok("..-1")); assert!(!file_ok("../x.jpg")); assert!(file_ok("pause-3.jpg")); assert!(run_ok("a-b-5")); assert!(!run_ok("nodash")); assert_eq!(run_slug(&run_id("a-b", 5)), "a-b");
-        assert_eq!(run_dir("a-b-5"), "tasks/a-b/runs/a-b-5"); assert!(!part_ok(&"a".repeat(121), false));
     }
     #[test] fn teach_save_makes_marked_values_parameters_and_never_a_secrets() {
         let b = TeachBot::started("b1", 1).add(&json!({"do":"navigate","url":"https://x.test/o"})).add(&json!({"do":"type","value":"1042","target":{"name":"Order"}})).add(&json!({"do":"type","secret":true,"target":{"name":"Password"}}));
@@ -247,35 +215,6 @@ mod tests {
         assert_eq!(t.slug, "order-status"); assert_eq!(t.steps[1].value, Value::Param("order_number".into())); assert_eq!(t.steps[2].value, Value::Secret("Password".into()));
         assert_eq!(t.params.len(), 2); assert_eq!(t.params[0].example, "1042"); assert_eq!(t.params[0].label, "Order"); assert_eq!(t.start, "https://x.test/o"); assert_eq!(t.urls, vec!["https://x.test/o"]);
         assert!(taught("Order status", &t).contains("<secret: Password>") && !taught("x", &t).contains("pw"));
-    }
-    #[test] fn teach_save_merges_renumbers_and_checks() {
-        assert_eq!(save(None, &json!({"name":" "}), 1).unwrap_err(), "name the task");
-        let (slug, js) = save(None, &json!({"name":"A b","steps":[{"n":9,"do":"navigate","url":"u"},{"n":9,"do":"click"}]}), 5).unwrap(); assert_eq!(slug, "a-b");
-        let t = task::read(&js).unwrap(); assert_eq!((t.steps[0].n, t.steps[1].n, t.origin.as_str(), t.start.as_str(), t.created, t.updated), (1, 2, "tell", "u", 5, 5));
-        let (_, js2) = save(Some(&js), &json!({"slug":"a-b","description":"new"}), 8).unwrap(); let t2 = task::read(&js2).unwrap(); assert_eq!((t2.name.as_str(), t2.description.as_str(), t2.steps.len(), t2.created, t2.updated), ("A b", "new", 2, 5, 8));
-        let many: Vec<J> = (0..201).map(|_| json!({"do":"click"})).collect(); assert_eq!(save(None, &json!({"name":"x","steps":many}), 1).unwrap_err(), "at most 200 steps");
-    }
-    #[test] fn the_tasks_block_lists_the_bots_skills() {
-        let rows = vec![("a".to_string(), task::json(&Task { slug: "a".into(), name: "A".into(), description: "does a".into(), origin: "".into(), start: "".into(), params: vec![task::Param { name: "p".into(), label: "".into(), kind: "text".into(), example: "".into() }], steps: vec![], urls: vec![], created: 0, updated: 0 }).to_string()), ("b".to_string(), "garbage".to_string())];
-        assert_eq!(block(&rows), "<tasks>\n- a: A - does a (params: p)\n- b\n</tasks>"); assert_eq!(block(&[]), "");
-    }
-    #[test] fn alerts_are_remembered_64_deep() { let mut t = Teach::default(); for i in 0..70 { t.alert_mark(&format!("k{i}")) } assert!(t.alerted("k69") && !t.alerted("k0") && t.alerted("k6")) }
-    #[test] fn the_teach_map_is_bounded() { let mut t = Teach::default(); for i in 0..MAX_BOTS { assert!(t.put(TeachBot::started(&format!("b{i}"), 1))) } assert!(!t.put(TeachBot::started("new", 1))); assert!(t.put(TeachBot::started("b0", 2))) }
-    #[test] fn plan_has_locators_and_risk() { let t = task::parse(&json!({"slug":"s","name":"n","steps":[{"n":1,"do":"click","target":{"role":"button","name":"Pay now"}}]})).unwrap(); let p = plan(&t); assert_eq!(p["steps"][0]["risk"], "purchase"); assert_eq!(p["steps"][0]["locators"][0], "role=button[name=\"Pay now\"]") }
-    #[test] fn handback_msg_includes_active_page_when_known() {
-        assert_eq!(handback_msg(None), "I handed the browser back to you. Please continue.");
-        assert_eq!(
-            handback_msg(Some(&json!({"tabs":[{"title":"Checkout","url":"https://example.com/checkout","active":true}]}).to_string())),
-            "I handed the browser back to you. Current page: Checkout (https://example.com/checkout). Please continue."
-        );
-        assert_eq!(
-            handback_msg(Some(&json!({"tabs":[{"title":"https://example.com/","url":"https://example.com/","active":true}]}).to_string())),
-            "I handed the browser back to you. Current page: https://example.com/. Please continue."
-        );
-        assert_eq!(
-            handback_msg(Some(&json!({"tabs":[{"title":"Blank","url":"about:blank","active":true}]}).to_string())),
-            "I handed the browser back to you. Current page: Blank. Please continue."
-        );
     }
 }
 

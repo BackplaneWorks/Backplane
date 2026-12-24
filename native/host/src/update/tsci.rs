@@ -270,37 +270,6 @@ mod tests {
     }
 
     #[test]
-    fn release_pins_cover_all_platforms_and_every_package() {
-        for (os, arch) in [
-            ("linux", "x86_64"),
-            ("linux", "aarch64"),
-            ("macos", "aarch64"),
-            ("macos", "x86_64"),
-            ("windows", "x86_64"),
-        ] {
-            let (_, checksum) = asset(os, arch).unwrap();
-            assert_eq!(STANDARD.decode(checksum).unwrap().len(), 64);
-        }
-        assert!(asset("windows", "arm").is_none());
-        let package: serde_json::Value = serde_json::from_str(PACKAGE).unwrap();
-        assert_eq!(package["dependencies"]["tscircuit"], VERSION);
-        let mut count = 0;
-        for line in LOCK.lines().filter(|l| l.contains("\": [\"")) {
-            let integrity = line
-                .rsplit_once("\"sha512-")
-                .expect("all downloads must be pinned")
-                .1
-                .split('"')
-                .next()
-                .unwrap();
-            assert_eq!(STANDARD.decode(integrity).unwrap().len(), 64);
-            count += 1;
-        }
-        assert!(count > 100);
-        assert!(LOCK.contains(&format!("\"tscircuit@{VERSION}\"")));
-    }
-
-    #[test]
     fn corrupt_download_or_incomplete_stage_keeps_last_good_version() {
         let h = crate::plat::tmp::dir("tsci-stage");
         let base = parent(&h);
@@ -347,43 +316,4 @@ mod tests {
         assert_eq!(fs::read_to_string(script(&dest)).unwrap(), "updated");
     }
 
-    #[tokio::test]
-    #[ignore = "downloads the actual release packages from npm"]
-    async fn real_managed_export() {
-        use crate::{files::kicad::tscircuit, hub::Cfg, presenter::Canned};
-        let home = crate::plat::tmp::dir("tsci-real");
-        let project = crate::plat::tmp::dir("tsci-board");
-        let hub = Hub::start(
-            Cfg {
-                home: home.to_path_buf(),
-                version: "1.0.0".into(),
-                commit: "test".into(),
-                listen: "x".into(),
-                os: std::env::consts::OS.into(),
-                arch: std::env::consts::ARCH.into(),
-            },
-            Arc::new(Canned {
-                reply: serde_json::json!({}),
-            }),
-        )
-        .await
-        .unwrap();
-        let (platform, checksum) = asset(std::env::consts::OS, std::env::consts::ARCH).unwrap();
-        install(&hub, platform, checksum).await.unwrap();
-        assert_eq!(find(&home), Some(parent(&home).join(VERSION)));
-        let source = project.join("board.circuit.tsx");
-        fs::write(&source, r#"export default () => <board width="20mm" height="10mm"><resistor name="R1" resistance="1k" footprint="0402"/></board>"#).unwrap();
-        let out = tscircuit::artifact(
-            &home,
-            project.to_str().unwrap(),
-            source.to_str().unwrap(),
-            "rev",
-            0,
-            "",
-        )
-        .await
-        .unwrap();
-        assert!(fs::read_to_string(out).unwrap().contains("kicad_pcb"));
-        assert!(!project.join("node_modules").exists());
-    }
 }

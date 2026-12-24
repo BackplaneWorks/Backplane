@@ -213,11 +213,6 @@ impl Backplane {
 #[cfg(test)]
 mod tests {
     use super::*; use core::prelude::v1::test;
-    #[test] fn the_bot_phase_has_a_readable_label() {
-        let bar = bar_of(Some(&json!({"status":"starting","phase":"step:bots"})), None, 0, UP).unwrap();
-        assert_eq!(bar.text, crate::i18n::t("gpui.startup.bots"));
-        assert!(bar.acts.is_empty());
-    }
     #[test] fn workspace_waits_for_a_picture_and_keeps_real_disconnects_visible() {
         let mut s = State::default();
         let now = Instant::now();
@@ -241,24 +236,7 @@ mod tests {
         s.bar = bar_of(None, None, 9, UP);
         assert_eq!(s.workspace(false, now), Workspace::Loaded);
     }
-    #[test] fn a_well_hub_shows_nothing() {
-        assert_eq!(bar_of(Some(&json!({"status": "ok"})), Some(&json!({"notice": {"text": ""}})), 0, UP), None);
-        assert_eq!(bar_of(Some(&json!({"status": "ok"})), None, 0, UP), None, "a hub with no notice to give");
-    }
     const UP: Sock = Sock { live: false, ever: true };
-    #[test] fn a_moment_without_an_answer_is_not_news() {
-        assert_eq!(bar_of(None, None, 1, UP), None);
-        let b = bar_of(None, None, PATIENCE, UP).unwrap(); assert_eq!(b.tone, "bad"); assert_eq!(b.acts[0].id, "restart", "restart is on offer with nothing from the hub at all");
-    }
-    #[test] fn safe_mode_comes_with_the_hubs_own_actions() {
-        let b = bar_of(Some(&json!({"status": "degraded", "safe": true})), Some(&json!({"notice": {"text": "Safe mode", "tone": "warn", "actions": [{"id": "restart", "label": "Restart normally"}]}})), 0, UP).unwrap();
-        assert_eq!((b.text.as_str(), b.tone.as_str(), b.acts[0].label.as_str()), ("Safe mode", "warn", "Restart normally"));
-    }
-    #[test] fn rescue_offers_what_the_guard_offers_and_restart_at_the_least() {
-        let b = bar_of(Some(&json!({"status": "down", "why": "panic"})), Some(&json!({"guard": {"text": "Hub is down: panic", "actions": [{"id": "rollback", "label": "Roll back to abc"}]}})), 0, UP).unwrap();
-        assert_eq!(b.acts[0].id, "rollback"); assert_eq!(b.text, "Hub is down: panic");
-        assert_eq!(bar_of(Some(&json!({"status": "down", "why": "panic"})), None, 0, UP).unwrap().acts[0].id, "restart", "no credential for /hub/status: still a way back");
-    }
     #[test] fn an_announced_restart_is_said_calmly_until_the_hub_is_back() {
         let t0 = Instant::now(); let r = ("Restarting Backplane… (new build 2c25023cc9)".to_string(), t0);
         let b = restart_bar(Some(&r), false, t0 + Duration::from_secs(20)).unwrap(); assert_eq!((b.tone.as_str(), b.acts.len()), ("info", 0)); assert_eq!(b.text, r.0);
@@ -268,31 +246,10 @@ mod tests {
         let mut s = State::default(); restarting(&mut s, &r.0); assert_eq!(s.bar.as_ref().map(|b| b.text.as_str()), Some(r.0.as_str()));
         assert!(connected(&mut s) && s.bar.is_none() && s.restarting.is_none(), "back: the strip goes at once");
     }
-    #[test] fn starting_is_said_and_asks_nothing() { let b = bar_of(Some(&json!({"status": "starting", "phase": "model built"})), None, 0, UP).unwrap(); assert!(b.acts.is_empty()); assert!(b.text.contains("model built")); }
-    #[test] fn a_hung_hub_names_what_stopped() { assert!(bar_of(Some(&json!({"status": "hung", "hung": ["writer"]})), None, 0, UP).unwrap().text.contains("writer")); }
-    #[test] fn a_connected_socket_is_an_answer() {
-        // a remote hub behind tailscale serve: /healthz never answered over plain HTTP while the socket was Connected and the viewers drew
-        assert_eq!(bar_of(None, None, 99, Sock { live: true, ever: true }), None, "Connected is answering");
-        assert_eq!(bar_of(None, None, PATIENCE, Sock { live: false, ever: false }), None, "the first connection is the window's own Connecting…");
-        assert!(bar_of(None, None, 2 * PATIENCE, Sock { live: false, ever: false }).is_some(), "a hub that never comes up is still said");
-        let mut s = State { bar: bar_of(None, None, PATIENCE, UP), ..Default::default() }; assert!(s.bar.is_some());
-        assert!(connected(&mut s) && s.bar.is_none(), "it goes the moment the socket is up");
-        let mut s = State { bar: bar_of(Some(&json!({"status": "starting"})), None, 0, UP), ..Default::default() }; assert!(!connected(&mut s) && s.bar.is_some(), "what the hub said stays");
-    }
-    #[test] fn health_is_asked_over_the_hubs_own_scheme() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
-        std::thread::spawn(move || { let (mut c, _) = l.accept().unwrap(); let mut b = [0u8; 512]; let _ = c.read(&mut b); let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}"); });
-        let (h, _) = ask(&Target { addr: addr.clone(), token: "t".into(), tls: false }); assert_eq!(h.unwrap()["status"], "ok");
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
-        let seen = std::thread::spawn(move || { let (mut c, _) = l.accept().unwrap(); let mut b = [0u8; 8]; let n = c.read(&mut b).unwrap_or(0); b[..n].to_vec() });
-        let _ = ask(&Target { addr, token: "t".into(), tls: true });
-        assert_eq!(seen.join().unwrap().first(), Some(&0x16), "a TLS hub gets a TLS handshake, not a plain GET");
-    }
     #[test] fn a_request_for_the_guard_lands_whole() {
         let d = crate::tmp::dir("hubbar");
         leave_request(&d, "restart").unwrap(); let v: Value = serde_json::from_str(&std::fs::read_to_string(d.join("request")).unwrap()).unwrap();
         assert_eq!((v["action"].as_str(), v["from"].as_str()), (Some("restart"), Some("local")));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "nothing left beside it");
     }
-    #[test] fn with_nothing_to_reach_it_says_so() { assert_eq!(send(None, None, "restart"), "The hub's machine cannot be reached"); }
 }

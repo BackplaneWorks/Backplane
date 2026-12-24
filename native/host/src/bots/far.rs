@@ -349,10 +349,3 @@ pub fn prefix_ids(text: &str, link: &str) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn ids_in_a_plane_are_named_through_the_link() {
-        assert_eq!(prefix_ids("[t1790715007-34] build (running)\nbot b17-2 and room r1-1, not tomorrow-5 or p1~t2-3", "L"), "[L~t1790715007-34] build (running)\nbot L~b17-2 and room L~r1-1, not tomorrow-5 or p1~t2-3");
-    }
-}

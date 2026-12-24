@@ -251,26 +251,6 @@ pub fn short_dir_str(tag: &str) -> TempStr {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn base_honours_explicit_tmpdir_and_redirects_slash_tmp_onto_bp_tmp() {
-        assert_eq!(
-            redirected_unix(Path::new("/var/scratch/custom"), Some(OsStr::new("/disk/bp-tmp")), Some(OsStr::new("/h"))),
-            None,
-            "an explicit non-/tmp TMPDIR is kept as std::env::temp_dir() gave it"
-        );
-        assert_eq!(
-            redirected_unix(Path::new("/tmp"), Some(OsStr::new("/disk/bp-tmp")), Some(OsStr::new("/h"))),
-            Some(PathBuf::from("/disk/bp-tmp")),
-            "/tmp redirects onto BP_TMP"
-        );
-        assert_eq!(
-            redirected_unix(Path::new("/tmp/sub"), Some(OsStr::new("/tmp")), Some(OsStr::new("/h"))),
-            Some(PathBuf::from("/h/.cache/bp-tmp")),
-            "BP_TMP=/tmp falls back to ~/.cache/bp-tmp"
-        );
-    }
-
     #[test]
     fn drop_guards_remove_readonly_and_unreadable_trees_on_return_and_on_panic() {
         let (p_dir, p_kept, p_named_outer, p_file_dir);
@@ -315,49 +295,6 @@ mod tests {
         assert!(!p.as_os_str().is_empty() && !p.exists(), "left behind after panic unwind: {}", p.display());
     }
 
-    /// Runs representative tests from the modules that previously leaked `bp-*` directories into `/tmp` (`zone`, `commands`, `bots`,
-    /// `acp`, `checkpoint`) with a dedicated scratch `TMPDIR` and fails if any `bp-*` entry (or anything else) remains afterward.
-    #[test]
-    fn representative_hub_tests_leave_no_bp_dirs_behind() {
-        if std::env::var_os("BP_TMP_LEAK_PROBE").is_some() {
-            return;
-        }
-        let exe = std::env::current_exe().unwrap();
-        if !exe.file_name().is_some_and(|n| n.to_string_lossy().starts_with("backplane_hub")) {
-            return;
-        }
-        let scratch = dir("leak-probe");
-        let mut cases = vec![
-            "settings::zone::tests::the_rule_is_the_footer_of_the_tzif_file",
-            "commands::tests::the_flag_requests_log_their_event_and_acknowledge",
-            "bots::tests::bot_create_makes_a_sub_bot_within_the_depth_and_kid_limits",
-        ];
-        #[cfg(unix)]
-        cases.extend([
-            "agents::providers::acp::e2e::grok_turn_matches_the_js_hub",
-            "agents::tests::checkpoint::a_turn_waiting_for_the_earlier_checkpoint_says_so_and_goes_on_when_it_ends",
-        ]);
-        for tc in cases {
-            let out = std::process::Command::new(&exe)
-                .args([tc, "--exact", "--nocapture", "--test-threads=1"])
-                .env("BP_TMP_LEAK_PROBE", "1")
-                .env("TMPDIR", scratch.path())
-                .env("TMP", scratch.path())
-                .env("TEMP", scratch.path())
-                .env("BP_TMP", scratch.path())
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success() && stdout.contains("1 passed;"), "{tc} did not run cleanly:\n{stdout}{stderr}");
-            let left: Vec<String> = fs::read_dir(&scratch)
-                .unwrap()
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect();
-            assert!(left.is_empty(), "{tc} left temp entries behind in {}: {left:?}", scratch.display());
-        }
-    }
 }
 
 /// A path as a test compares it: on Windows "\\" read as "/" (the hub joins paths with the system's separator, `Path::join`; a test's

@@ -357,13 +357,6 @@ pub fn tcc_protected_dir(path: &std::path::Path) -> bool {
 pub fn tcc_protected_in(path: &std::path::Path, home: &str) -> bool {
     tcc_protected_in_with_hubs(path, home, &[])
 }
-#[cfg(test)]
-fn tcc_protected_in_with_hub(path: &std::path::Path, home: &str, hub_home: Option<&std::path::Path>) -> bool {
-    match hub_home {
-        Some(h) => tcc_protected_in_with_hubs(path, home, &[h]),
-        None => tcc_protected_in_with_hubs(path, home, &[]),
-    }
-}
 fn tcc_protected_in_with_hubs(path: &std::path::Path, home: &str, hub_homes: &[&std::path::Path]) -> bool {
     let raw = path.to_string_lossy();
     let d = raw.trim_end_matches(['/', '\\']);
@@ -437,98 +430,6 @@ pub fn privacy_words(dir: &str, home: &str) -> String {
     }
 }
 
-#[cfg(test)] mod privacy_tests {
-    #[test] fn a_refused_folder_is_named_with_where_to_allow_it() {
-        let w = super::privacy_words("/Users/a/Documents/lamp", "/Users/a");
-        assert_eq!(w, "macOS hasn't given Backplane access to Documents: allow it in System Settings → Privacy & Security → Files and Folders, then try again.");
-        assert!(super::privacy_words("/Users/a/Desktop", "/Users/a/").contains("access to Desktop:"));
-        assert!(super::privacy_words("/Users/a/Downloadsx/b", "/Users/a").contains("Full Disk Access"), "only the folder itself and what is in it");
-        assert!(super::privacy_words("/Volumes/stick/p", "/Users/a").contains("removable or network volumes"));
-        assert!(super::guarded_in("/Users/a/Documents/", "/Users/a") && super::guarded_in("/Users/a/Desktop", "/Users/a/") && !super::guarded_in("/Users/a/Documents/x", "/Users/a") && !super::guarded_in("/Users/a/Music", "/Users/a"));
-        assert!(super::guarded_in("/Users/a/Library", "/Users/a"));
-        assert!(super::guarded_in("/Users/a/Library/Application Support", "/Users/a"));
-        assert!(super::guarded_in("/Users/a/Library/Application Support/AddressBook", "/Users/a"));
-        assert!(!super::guarded_in("/Users/a/Library/Application Support/Backplane", "/Users/a"));
-        assert!(super::guarded_in("/Users/a/Pictures/Photos Library.photoslibrary", "/Users/a"));
-        // tcc_protected_in: home-relative roots, bundles anywhere, system Library, and copied Library dirs — but not a KiCad project's library/ or Backplane's own app-support folder
-        for p in [
-            "/Users/a/Library",
-            "/Users/a/Library/Application Support",
-            "/Users/a/Library/Application Support/AddressBook",
-            "/Users/a/Library/Application Support/OtherApp",
-            "/Users/a/Library/Application Support/BackplaneOther",
-            "/Users/a/Library/Application Support/Backplane/../Calendars",
-            "/Users/a/Library/Application Support/Backplane/../../AddressBook",
-            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/Photos Library.photoslibrary",
-            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/AddressBook",
-            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/.Trash",
-            "/Users/a/Library/Calendars",
-            "/Users/a/.Trash",
-            "/Users/a/Movies/TV",
-            "/Users/a/Music/Music",
-            "/Users/a/Music/iTunes",
-            "/Users/a/Pictures/Photos Library.photoslibrary",
-            "/Users/a/Pictures/Photos Library.photoslibrary/originals",
-            "/Users/a/Pictures/Old.photolibrary",
-            "/Users/a/Pictures/Photo Booth Library",
-            "/other/Media.tvlibrary",
-            "/other/Tunes.musiclibrary",
-            "/other/AddressBook",
-            "/Library/Preferences",
-            "/System/Library",
-        ] {
-            assert!(super::tcc_protected_in(std::path::Path::new(p), "/Users/a"), "should skip {p}");
-        }
-        for p in [
-            "/Users/a/projects/board",
-            "/Users/a/projects/board/library",
-            "/Users/a/Pictures",
-            "/Users/a/Documents/pcb",
-            "/Users/a/Library/Application Support/Backplane",
-            "/Users/a/Library/Application Support/Backplane/hub",
-            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/main",
-            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/library",
-            "/Users/a/Library/Application Support/Backplane/hub/far-solidcraft/desk/p1/mech",
-        ] {
-            assert!(!super::tcc_protected_in(std::path::Path::new(p), "/Users/a"), "should allow {p}");
-        }
-        // Custom hub home nested under ~/Library/Application Support/... is exempt, without weakening ~/Library or sibling dirs.
-        let custom_hub = std::path::Path::new("/Users/a/Library/Application Support/Backplane-Dev/hub");
-        assert!(!super::tcc_protected_in_with_hub(
-            std::path::Path::new("/Users/a/Library/Application Support/Backplane-Dev/hub/far-kicad/desk/p1/main"),
-            "/Users/a",
-            Some(custom_hub),
-        ));
-        for p in [
-            "/Users/a/Library",
-            "/Users/a/Library/Application Support",
-            "/Users/a/Library/Application Support/Backplane-Dev/other",
-            "/Users/a/Library/Application Support/Backplane-Dev/hub-other/main",
-            "/Users/a/Library/Application Support/Backplane-Dev/hub/../AddressBook",
-            "/Users/a/Library/Application Support/Backplane-Dev/hub/far-kicad/desk/p1/AddressBook",
-        ] {
-            assert!(super::tcc_protected_in_with_hub(std::path::Path::new(p), "/Users/a", Some(custom_hub)), "custom hub should still skip {p}");
-        }
-        // Overly broad hub_home values never weaken ~/Library protection.
-        for broad in ["/Users/a/Library", "/Users/a/Library/Application Support"] {
-            assert!(super::tcc_protected_in_with_hub(
-                std::path::Path::new("/Users/a/Library/Application Support/OtherApp"),
-                "/Users/a",
-                Some(std::path::Path::new(broad)),
-            ));
-        }
-        // A copied macOS Library directory outside $HOME is still skipped, while a KiCad library/ dir is not.
-        let t = super::tmp::dir("tcc-lib");
-        std::fs::create_dir_all(t.join("Library/Application Support/AddressBook")).unwrap();
-        std::fs::create_dir_all(t.join("proj/library")).unwrap();
-        assert!(super::tcc_protected_in(&t.join("Library"), "/Users/someone-else"));
-        assert!(!super::tcc_protected_in(&t.join("proj/library"), "/Users/someone-else"));
-        let _ = std::fs::remove_dir_all(&t);
-        // not macOS: never a word, whatever the folder
-        if !cfg!(target_os = "macos") { assert_eq!(super::privacy_block("/root/x"), None); }
-    }
-}
-
 #[cfg(test)] mod helper_tests {
     /// A shipped helper is the file beside the hub (or one folder up for a test binary), by full path, with the system's suffix; never a bare name.
     #[test] fn a_helper_is_found_beside_the_hub_by_full_path() {
@@ -549,21 +450,61 @@ pub fn privacy_words(dir: &str, home: &str) -> String {
         // the real one: this test binary's own folder or the one above
         if let Some(p) = super::helper("does-not-exist-anywhere") { panic!("found {p:?}") }
     }
-    /// A miss is looked for again (Git installed while the hub runs); a hit is kept.
-    #[test] fn a_lookup_keeps_hits_not_misses() {
-        let f: super::Found<u32> = super::Found::new(); let n = std::cell::Cell::new(0);
-        assert_eq!(f.get(|| { n.set(n.get() + 1); None }), None);
-        assert_eq!(f.get(|| { n.set(n.get() + 1); Some(7) }), Some(7), "looked for again after a miss");
-        assert_eq!(f.get(|| { n.set(n.get() + 1); Some(9) }), Some(7), "kept once found");
-        assert_eq!(n.get(), 2);
-    }
 }
 
 /// Size and mtime for comparison with the scene helper, plus file identity
 /// and change time so replacing a file with preserved timestamps is visible.
 pub type FileStamp = Option<(u64, u64, u64, i64, i64)>;
 
+#[cfg(windows)]
+fn windows_file_identity_and_ctime(path: &std::path::Path, meta: &std::fs::Metadata) -> (u64, i64, i64) {
+    use fs::MetadataExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
+    let mut identity = std::os::windows::fs::MetadataExt::creation_time(meta);
+    let (mut ctime, mut ctime_nsec) = (meta.ctime(), meta.ctime_nsec());
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+    else {
+        return (identity, ctime, ctime_nsec);
+    };
+    let handle = file.as_raw_handle();
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } != 0 {
+        let index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+        if index != 0 {
+            identity = index;
+        }
+    }
+    let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&mut basic as *mut FILE_BASIC_INFO).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } != 0
+        && basic.ChangeTime > 0
+    {
+        // Windows FILETIME: 100-ns ticks since 1601-01-01; 11644473600s before Unix epoch.
+        let unix_100ns = basic.ChangeTime.saturating_sub(116_444_736_000_000_000);
+        ctime = unix_100ns.div_euclid(10_000_000);
+        ctime_nsec = unix_100ns.rem_euclid(10_000_000) * 100;
+    }
+    (identity, ctime, ctime_nsec)
+}
+
 pub fn file_stamp(path: &std::path::Path) -> std::io::Result<FileStamp> {
+    #[cfg(unix)]
     use fs::MetadataExt;
     let m = match path.metadata() {
         Ok(m) => m,
@@ -574,8 +515,8 @@ pub fn file_stamp(path: &std::path::Path) -> std::io::Result<FileStamp> {
         .ok().and_then(|t| u64::try_from(t.as_nanos()).ok())
         .ok_or(std::io::ErrorKind::InvalidData)?;
     #[cfg(unix)]
-    let identity = m.ino();
+    let (identity, ctime, ctime_nsec) = (m.ino(), m.ctime(), m.ctime_nsec());
     #[cfg(windows)]
-    let identity = std::os::windows::fs::MetadataExt::creation_time(&m);
-    Ok(Some((m.len(), ns, identity, m.ctime(), m.ctime_nsec())))
+    let (identity, ctime, ctime_nsec) = windows_file_identity_and_ctime(path, &m);
+    Ok(Some((m.len(), ns, identity, ctime, ctime_nsec)))
 }

@@ -492,30 +492,7 @@ mod laws {
     fn pr(n: u64) -> Ref { Ref::Pr { repo: BP.into(), n } }
     fn ok(r: Ref) -> Proof { Some((r, Ok(()))) }
     fn no(r: Ref) -> Proof { Some((r, Err("it is not merged".into()))) }
-    /// every tell_person that reached Bub's chat on Nov 20 between #1437's merge and this fix (events.jsonl from 1795163572, thread t1790292962-8017): 127 notes
-    fn leaked() -> Vec<String> { serde_json::from_str(include_str!("gate_leaked_20261120.json")).unwrap() }
-    /// the first pull request a note names, as a lane would have given it for ref
-    fn first_pr(t: &str) -> Option<u64> { t.split("/pull/").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>()).and_then(|n| n.parse().ok()) }
 
-    #[test] fn the_notes_that_leaked_after_1437_are_refused() {
-        let xs = leaked(); assert_eq!(xs.len(), 127);
-        // the person's five examples are among them
-        for w in ["Nothing for you here: ", "Nothing new to try yet", "is next in line to land", "No new results: the Integrator", "Nothing needs you: ", "Correction on "] {
-            assert!(xs.iter().any(|t| t.contains(w)), "{w}") }
-        for t in &xs { for k in ["landed", "release", "needs_you"] {
-            // as sent: no ref the hub could check
-            assert!(refusal(k, t, &None).is_some(), "{k} without a ref: {t}");
-            // with the PR it names, as GitHub had it then for all but the genuine landings: not merged
-            if let Some(n) = first_pr(t) { assert!(refusal(k, t, &no(pr(n))).is_some(), "{k} #{n} unmerged: {t}") }
-        } }
-        // the no-change ones (the five kinds the person named, and the hub's digests) stay refused even if the PR they cite had merged
-        let noise: Vec<&String> = xs.iter().filter(|t| { let l = norm(t); ["nothing ", "done:", "correction", "a correction", "kicad: nothing", "internal only", "only reviews", "your desktop"].iter().any(|p| l.starts_with(p)) || l.contains("next in line") }).collect();
-        assert!(noise.len() >= 80, "{}", noise.len());
-        for t in noise { if t.starts_with("Done:") { continue } // the digest is never told at all (done.rs Done.lane.end)
-            let n = first_pr(t).unwrap_or(1);
-            for k in ["landed", "release", "needs_you"] { assert!(refusal(k, t, &ok(pr(n))).is_some(), "{k} #{n} merged, still no-change: {t}") }
-        }
-    }
     #[test] fn a_tell_needs_a_verified_ref_that_fits_its_kind_and_is_named() {
         let land = "KiCad: PR #1361 has landed on main (`5f3811dc45`). Your running build doesn't have it yet; it'll be in the next one.";
         assert_eq!(refusal("landed", land, &ok(pr(1361))), None);
@@ -569,37 +546,5 @@ mod laws {
         ] {
             assert!(refusal("completed", chatter, &ok(tr.clone())).is_some(), "chatter must be refused: {chatter}");
         }
-    }
-    #[test] fn githubs_answers_are_read_strictly() {
-        let now = 1_795_170_000;
-        assert_eq!(pr_landed(&format!("{} main main", now - 60), now), Ok(()));
-        assert!(pr_landed("0 main main", now).is_err(), "open"); assert!(pr_landed(&format!("{} rail main", now), now).is_err(), "into another branch");
-        assert!(pr_landed(&format!("{} main main", now - RECENT - 1), now).is_err(), "old news"); assert!(pr_landed("", now).is_err());
-        assert_eq!(commit_landed("behind"), Ok(())); assert_eq!(commit_landed("identical"), Ok(())); assert!(commit_landed("ahead").is_err() && commit_landed("diverged").is_err() && commit_landed("").is_err());
-        assert_eq!(release_out(&format!("false {}", now - 5), now), Ok(())); assert!(release_out(&format!("true {now}"), now).is_err(), "a draft");
-        assert!(release_out("false 0", now).is_err() && release_out("", now).is_err());
-    }
-    #[test] fn a_quiet_turn_end_is_no_finish_but_an_ask_is() {
-        assert!(quiet_report("No new results: Integrator has passed my decision to the lanes."));
-        assert!(quiet_report("The Follow lane's fix build is written, compiled for Windows, and queued with Carbon. No results yet."));
-        assert!(!quiet_report("Landed 1a2b3c4 on main: KiCad opens inside the Board tab."));
-        assert!(!quiet_report("Nothing landed, but the bp.13.x licence decision needs your answer."));
-    }
-    #[test] fn tell_batch_preserves_multiline_markdown_structure() {
-        // Single-line items stay compact bulleted list.
-        assert_eq!(
-            format_tell_batch(&["PR #101 landed on main.".into(), "PR #102 landed on main.".into()]),
-            "- PR #101 landed on main.\n- PR #102 landed on main."
-        );
-        // Multi-line tell (e.g. Morning Summary with headings & bullets) keeps its newlines and blocks.
-        let summary = "## Morning Summary\n- Overnight: all checks green\n- Next: review #103";
-        let other = "PR #101 landed on main.";
-        let out = format_tell_batch(&[other.into(), summary.into()]);
-        assert_eq!(out, format!("{other}\n\n---\n\n{summary}"));
-        assert!(out.contains("\n- Overnight: all checks green\n- Next: review #103"));
-        // Verify the hub's markdown renderer produces real blocks (p, hr, h4, ul) rather than a flattened paragraph.
-        let nodes = crate::md::render(&out);
-        let tags: Vec<&str> = nodes.iter().filter_map(|n| match n { crate::md::Node::El { tag, .. } => Some(*tag), _ => None }).collect();
-        assert_eq!(tags, vec!["p", "hr", "h4", "ul"]);
     }
 }

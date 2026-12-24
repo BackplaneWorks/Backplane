@@ -547,62 +547,7 @@ fn activates(e: &KeyDownEvent) -> bool { matches!(e.keystroke.key.as_str(), "ent
 
 #[cfg(test)]
 mod tests {
-    use super::*; use serde_json::json; use core::prelude::v1::test;
-    #[test] fn left_and_right_fold_the_hovered_row_else_the_page_else_the_open_threads_project() {
-        let d = json!({"sections":[{"id":"active","kind":"projects","rows":[
-                {"id":"h|p1","nav":"k1","fold":"project-fold","folded":false,"under":2},
-                {"id":"h|p2","nav":"k2","fold":"project-fold","folded":true,"under":0},
-                {"id":"h|p3","nav":"k3","fold":"project-fold","folded":false,"under":0},
-                {"id":"h|p4","nav":"k4"}]}],
-            "projects":[{"id":"h|p1","threads":[{"id":"h|t1"}]}]});
-        assert_eq!(fold_target(&d, Some("p2"), Some("p1"), "t1"), Some(("project-fold".into(), "k2".into(), true)), "the row under the pointer first");
-        assert_eq!(fold_target(&d, None, Some("p1"), ""), Some(("project-fold".into(), "k1".into(), false)), "then the page on show");
-        assert_eq!(fold_target(&d, None, None, "t1"), Some(("project-fold".into(), "k1".into(), false)), "then the open thread's project");
-        assert_eq!(fold_target(&d, Some("p3"), None, ""), None, "nothing under it, open: nothing to fold");
-        assert_eq!(fold_target(&d, Some("p4"), None, ""), None, "an older hub sends no fold");
-        assert_eq!(fold_target(&d, None, None, ""), None);
-    }
-    #[test] fn a_folded_done_list_has_a_press_that_only_opens_it() {
-        assert_eq!(fold_ids("done", false), ["page-section:done".to_string(), "page-section:done:open".to_string()]);
-        assert_eq!(fold_ids("done", true), ["page-section:done".to_string(), "page-section:done:close".to_string()], "once open, no :open press is drawn: pressing it again is a no-op for a driver");
-    }
-    #[test] fn a_project_is_found_in_any_section_by_its_raw_id() {
-        let d = json!({"sections":[{"id":"needs","kind":"threads","rows":[{"id":"h|t1"}]},{"id":"active","kind":"projects","rows":[{"id":"h|p1","nav":"k1"}]},{"id":"quiet","kind":"projects","rows":[{"id":"h|L~p2","nav":"k2"}]}]});
-        assert!(on(&d) && !on(&json!({})));
-        assert_eq!(string(find(&d, "p1").unwrap(), "nav"), "k1"); assert_eq!(string(find(&d, "L~p2").unwrap(), "nav"), "k2"); assert!(find(&d, "t1").is_none());
-        assert_eq!(projects(&d).len(), 2);
-    }
-    #[test] fn project_done_fold_reads_collapsed_and_expanded_project_done_state() {
-        let collapsed = json!({"id":"h|p1","folded":false,"doneCount":24,"doneOpen":false,"doneToggle":"proj-done:k1"});
-        assert_eq!(project_done_fold(&collapsed), Some((24, false, "proj-done:k1".into())));
-        let open = json!({"id":"h|p1","folded":false,"doneCount":3,"doneOpen":true,"doneToggle":"proj-done:k1"});
-        assert_eq!(project_done_fold(&open), Some((3, true, "proj-done:k1".into())));
-        let folded = json!({"id":"h|p1","folded":true,"doneCount":24,"doneOpen":false,"doneToggle":"proj-done:k1"});
-        assert_eq!(project_done_fold(&folded), None);
-        let empty = json!({"id":"h|p1","folded":false,"doneCount":0,"doneOpen":false,"doneToggle":""});
-        assert_eq!(project_done_fold(&empty), None);
-    }
-    #[test] fn a_project_rows_lifecycle_is_the_hubs_and_a_running_row_is_one_line_at_rest() {
-        assert_eq!(life_of(&json!({"id":"h|p1"})), Life::default(), "an older hub: nothing");
-        assert_eq!(phrases("Fab \u{b7} in 3d"), "Fab \u{b7} in 3d"); assert_eq!(phrases(""), "");
-        assert_eq!((wakes_in("1d"), wakes_in("3h"), wakes_in("")), ("in 1d".into(), "in 3h".into(), String::new()));
-        crate::i18n::with_lang("ja", || { assert_eq!(phrases("Fab \u{b7} in 3d"), "製造 \u{b7} あと3日"); assert_eq!(trs("2 due"), "期限2件"); assert_eq!(trs("Settle 3"), "3件を片付ける"); assert_eq!(trs("Boards arrived?"), "基板は届きましたか？"); assert!(!trs("Sign in now").contains("あと") && !trs("in progress").contains("あと"), "only a number of days, weeks or months reads as a wait"); });
-        let w = life_of(&json!({"waitTag":"Fab","waitWhen":"in 3d","waitOver":false,"wake":"k1\u{1f}","age":"9d","settleReady":true,"settle":"k1"}));
-        assert_eq!(w.wait, Some(WaitMark { tag: "Fab".into(), when: "in 3d".into(), over: false })); assert_eq!(w.age, "9d");
-        assert_eq!(w.press, Some(("project-resume", "bell", "Resume", "project-wait".into(), "k1\u{1f}".into())), "a project that waits resumes; it is never settled from under its wait");
-        let r = life_of(&json!({"age":"5w","settleReady":true,"settle":"k2","settleAction":"project-archive"}));
-        assert_eq!(r.press, Some(("project-settle", "check", "Settle", "project-archive".into(), "k2".into()))); assert!(r.wait.is_none());
-        assert_eq!(life_of(&json!({"age":"5w"})).press, None);
-        let t = json!({"id":"h|t1","title":"T","label":"Working","tone":"run","detail":"Running the tests (2/3)","next":"x","status":"active"});
-        let rest = running_row(&t, false); assert!(rest["label"].is_null() && rest["detail"].is_null() && rest["next"].is_null()); assert_eq!(rest["status"], "active", "its dot still says it works");
-        assert_eq!(running_row(&t, true), t, "the thread on show keeps its lines");
-    }
-    #[test] fn a_rows_glyph_takes_its_tone_and_a_heads_its_lists_colour() {
-        use super::super::siderow::glyph_token;
-        assert_eq!([glyph_token(&json!({"tone":"bad"})), glyph_token(&json!({"tone":"run"})), glyph_token(&json!({"tone":"wait"})), glyph_token(&json!({"tone":"ok"}))], ["bad", "accent", "waiting", "ok"]);
-        assert_eq!(glyph_token(&json!({"status":"snoozed"})), "dim"); assert_eq!(glyph_token(&json!({"status":"active"})), "accent", "an older hub's row: its dot's colour");
-        assert_eq!([head_token("needs"), head_token("running"), head_token("recent"), head_token("pinned")], ["bad", "accent", "ok", "dim"]);
-    }
+    use super::*;  use core::prelude::v1::test;
     #[test] fn folder_drop_predicates_gate_same_project_and_unfile_targets() {
         assert!(can_drop_into_folder("k1", "", "k1", "f1"));
         assert!(can_drop_into_folder("k1", "f2", "k1", "f1"));

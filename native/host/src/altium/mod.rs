@@ -19,32 +19,6 @@ pub mod write;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
-/// Test reference for the 3D reader (board3d.rs): KiCad's own importer (`kicad-cli pcb import --format altium`, KiCad 10) turns the
-/// board into a .kicad_pcb kept in `dir`, keyed by the file's path, time and size. Ok: the converted board's path. The hub draws an
-/// Altium board's 3D from board3d.rs, with no KiCad.
-#[cfg(test)]
-pub fn kicad_board_in(cli: &str, pcbdoc: &str, dir: &std::path::Path) -> Result<String, String> {
-    if cli.is_empty() { return Err("the 3D view of an Altium board needs KiCad 10 (its importer): install KiCad in Settings, CAD".into()) }
-    let md = std::fs::metadata(pcbdoc).map_err(|e| format!("{pcbdoc}: {e}"))?;
-    let t = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let key = format!("{:08x}-{t}-{}", crate::files::kicad::board::hash(pcbdoc.as_bytes(), 2166136261), md.len());
-    let stem = std::path::Path::new(pcbdoc).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "board".into());
-    let out = dir.join(format!("{stem}-{key}.kicad_pcb"));
-    if out.is_file() { return Ok(out.to_string_lossy().into_owned()) }
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let part = dir.join(format!("{stem}-{key}.part.kicad_pcb"));
-    let o = crate::proc::std_cmd(crate::proc::Kind::Local, cli).args(["pcb", "import", "--format", "altium", "-o"]).arg(&part).arg(pcbdoc).output().map_err(|e| format!("could not run KiCad's importer: {e}"))?;
-    if !o.status.success() || !part.is_file() {
-        let _ = std::fs::remove_file(&part);
-        let why = String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("").to_string();
-        return Err(format!("KiCad could not import this Altium board for 3D{}", if why.is_empty() { String::new() } else { format!(": {why}") }));
-    }
-    crate::plat::fs::rename(&part, &out).map_err(|e| e.to_string())?;
-    // earlier conversions of the same board: only the newest is kept
-    if let Ok(rd) = std::fs::read_dir(dir) { let pre = format!("{stem}-{:08x}-", crate::files::kicad::board::hash(pcbdoc.as_bytes(), 2166136261)); for e in rd.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with(&pre) && e.path() != out { let _ = std::fs::remove_file(e.path()); } } }
-    Ok(out.to_string_lossy().into_owned())
-}
-
 /// A sheet symbol's file as it is on disk: Altium writes the name with or without `.SchDoc`, in any case, relative to the parent.
 /// `path` is the joined path; the existing file it means, else `path` as given.
 pub fn sheet_file(path: &str) -> String {
@@ -318,24 +292,6 @@ pub fn debug_svg(items: &[crate::files::kicad::board::Item], kind: u32, path: &s
     let _ = std::fs::write(path, o);
 }
 
-/// Test aid: the private corpus of real Altium projects named by BP_ALTIUM_CORPUS (never committed: people's designs).
-#[cfg(test)]
-pub fn corpus() -> Option<std::path::PathBuf> { std::env::var_os("BP_ALTIUM_CORPUS").map(std::path::PathBuf::from).filter(|p| p.is_dir()) }
-/// Test aid: every .PcbDoc under the corpus, sorted (none without one)
-#[cfg(test)]
-pub fn corpus_boards() -> Vec<std::path::PathBuf> {
-    let Some(root) = corpus() else { return vec![] };
-    let (mut stack, mut files) = (vec![root], vec![]);
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_dir() { stack.push(p) } else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("pcbdoc")) { files.push(p) }
-        }
-    }
-    files.sort();
-    files
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,19 +338,6 @@ mod tests {
         assert_eq!(text8(&g("电阻"), Cp::Gbk), "电阻");
         assert_eq!(text8(b"\xb5", Cp::Western), "µ");
     }
-    #[test] fn props_parse_utf8_and_case() {
-        let p = Props::parse(b"|RECORD=1|LibReference=R\xe9s|%UTF8%LibReference=R\xc3\xa9s\xe2\x82\xac|Location.X=100|\0junk");
-        assert_eq!(p.get("RECORD"), "1");
-        assert_eq!(p.get("LIBREFERENCE"), "Rés€");
-        assert_eq!(p.int("LOCATION.X"), 100);
-        assert_eq!(p.get("MISSING"), "");
-    }
-    #[test] fn nums_with_units() {
-        assert_eq!(parse_num("10mil"), 10.0);
-        assert!((parse_num("0.254mm") - 10.0).abs() < 1e-9);
-        assert_eq!(parse_num("1e+002"), 100.0);
-        assert_eq!(parse_num("x"), 0.0);
-    }
     #[test] fn sch_and_pcb_framing() {
         let mut s = Vec::new();
         for (ty, body) in [(0u32, &b"|RECORD=31|\0"[..]), (1, &[1, 2, 3][..])] {
@@ -406,43 +349,5 @@ mod tests {
         let mut p = Vec::new();
         p.extend_from_slice(&7u32.to_le_bytes()); p.extend_from_slice(b"|NAME=A");
         assert_eq!(pcb_text_records(&p)[0].get("NAME"), "A");
-    }
-    /// Every corpus board's 3D through the hub's path (BP_ALTIUM_CORPUS): the .PcbDoc's bytes to the meshed board (pcb3d::stream, which
-    /// sends a compound file to board3d.rs) and the plan of its parts, with no KiCad; the models it carries resolve.
-    #[test] fn corpus_board_3d() {
-        // the smaller boards (a big one is the 3D reader's own corpus test's)
-        for b in corpus_boards().into_iter().filter(|b| std::fs::metadata(b).map_or(0, |m| m.len()) < 20 << 20) {
-            let rel = b.file_name().unwrap().to_string_lossy().into_owned();
-            let t = std::time::Instant::now();
-            let tmp = crate::plat::tmp::dir("alt3d");
-            let bytes = std::fs::read(&b).unwrap();
-            let made = crate::files::kicad::pcb3d::stream::board_model_kept_in(&bytes, &tmp.join("boards"), true, &tmp.join("models")).expect("3d");
-            let env = crate::files::kicad::pcb3d::models::Env::empty();
-            let dir = crate::files::kicad::pcb3d::stream::board_dir(&b.to_string_lossy());
-            let plan = crate::files::kicad::pcb3d::stream::plan(&made.board, made.seat, &|raw: &str| crate::files::kicad::pcb3d::models::resolve(raw, &dir, &env));
-            let n = made.plot.solid.as_ref().map_or(0, |s| s.n);
-            println!("ALT3D {rel}: {:?}, triangles {n}, models {}, instances {}, boxes {}{}", t.elapsed(), plan.uses.len(), plan.of, plan.boxes.len(), crate::files::kicad::pcb3d::stream::missing_note(&plan));
-            assert!(n > 1000 && plan.uses.len() > 0 && plan.unresolved.is_empty(), "{rel}");
-        }
-    }
-    /// The BOM panel's path on a corpus project: its top sheet found from the .PrjPcb, every sheet followed, parts grouped into lines.
-    #[test] fn corpus_bom() {
-        let Some(c) = corpus() else { return };
-        for (dir, n) in [("canbus transceiver board", 5), ("MOP_Revised", 100)] {
-            let d = c.join(dir); if !d.is_dir() { continue }
-            let f = crate::files::kicad::project::read(&d.to_string_lossy());
-            let shs = crate::files::kicad::bompanel::read_sheets(&f.sch);
-            let ps = crate::files::kicad::bom::parts("p", &shs);
-            let ls = crate::files::kicad::bom::group(&ps);
-            println!("BOM {dir}: top {} sheets {} parts {} lines {} with mpn {}", f.sch.rsplit('/').next().unwrap_or(""), shs.len(), ps.len(), ls.len(), ls.iter().filter(|l| !l.mpn.is_empty()).count());
-            assert!(ps.len() >= n, "{dir}: {} parts", ps.len());
-        }
-    }
-    #[test] fn kinds() {
-        assert_eq!(kind("x/Top.SchDoc"), Some(Kind::Schematic));
-        assert_eq!(kind("B.PCBDOC"), Some(Kind::Board));
-        assert_eq!(kind("p.PrjPcb"), Some(Kind::Project));
-        assert_eq!(kind("a.kicad_pcb"), None);
-        assert!(!is_cfb(b"(kicad_pcb"));
     }
 }

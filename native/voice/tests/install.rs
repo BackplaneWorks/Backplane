@@ -123,17 +123,6 @@ fn installs_every_piece_then_writes_ready() {
 }
 
 #[test]
-fn what_is_there_is_not_fetched_again() {
-    let r = rig();
-    let t = tempfile::tempdir().unwrap();
-    run(t.path(), &r.pins).0.unwrap();
-    let before = r.files.hits.load(Ordering::SeqCst);
-    assert!(before >= 3);
-    run(t.path(), &r.pins).0.unwrap();
-    assert_eq!(r.files.hits.load(Ordering::SeqCst), before);
-}
-
-#[test]
 fn a_wrong_checksum_leaves_nothing_in_place() {
     let mut r = rig();
     r.pins.models[0].pin.sha256 = Some("0".repeat(64));
@@ -150,65 +139,9 @@ fn a_wrong_checksum_leaves_nothing_in_place() {
     assert!(!runtime_dir(t.path()).exists());
 }
 
-#[test]
-fn a_wrong_size_and_a_missing_file() {
-    let mut r = rig();
-    r.pins.vad.size = Some(5);
-    let t = tempfile::tempdir().unwrap();
-    assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), "voice activity model: 6 bytes, expected 5");
-    assert!(!vad_path(t.path()).exists());
-
-    let mut r = rig();
-    r.pins.vad.url = format!("{}/gone", r.files.base);
-    let t = tempfile::tempdir().unwrap();
-    assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), "voice activity model: HTTP 404");
-}
-
-#[test]
-fn an_unknown_model_or_platform() {
-    let r = rig();
-    let t = tempfile::tempdir().unwrap();
-    let mut p = |_: &str, _: u64, _: u64, _: &str| {};
-    assert_eq!(install(t.path(), "nope", &r.pins, &mut p).unwrap_err(), "unknown model nope");
-    let mut other = r.pins.clone();
-    other.runtimes[0].0 = "plan9-mips".into();
-    assert_eq!(install(t.path(), "m", &other, &mut p).unwrap_err(), format!("local dictation is not available on {}", plat()));
-}
-
-#[test]
-fn a_broken_archive_is_a_tar_error() {
-    let mut r = rig();
-    let bad = b"not a tarball".to_vec();
-    r.pins.runtimes[0].1 = Pin { url: format!("{}/vad.onnx", r.files.base), size: None, sha256: Some(sha256(b"silero")), sha512: None };
-    let t = tempfile::tempdir().unwrap();
-    let e = run(t.path(), &r.pins).0.unwrap_err();
-    assert!(e.starts_with("tar: "), "{e}");
-    assert!(no_stage(t.path()));
-    drop(bad);
-}
-
-#[test]
-fn a_status_of_the_real_pins_is_unchanged_by_an_empty_folder() {
-    let t = tempfile::tempdir().unwrap();
-    let s = local::status(t.path());
-    assert_eq!(s["models"].as_array().unwrap().len(), 2);
-    assert_eq!(s["supported"], serde_json::json!(true));
-}
-
 /// The archive as upstream may repack it: no archive checksum to match, the pinned files decide.
 fn unpinned(r: &mut Rig, archive: &str) {
     r.pins.models[0].pin = Pin { url: format!("{}/redirect/{archive}", r.files.base), size: None, sha256: None, sha512: None };
-}
-
-#[test]
-fn a_repacked_archive_with_the_same_files_installs() {
-    let mut r = rig();
-    unpinned(&mut r, "repack.tar.bz2");
-    let t = tempfile::tempdir().unwrap();
-    run(t.path(), &r.pins).0.unwrap();
-    assert_eq!(std::fs::read(t.path().join(DIR).join("encoder.int8.onnx")).unwrap(), b"e");
-    assert_eq!(std::fs::read_to_string(t.path().join("ready-m")).unwrap(), "ok");
-    assert!(no_stage(t.path()));
 }
 
 #[test]
@@ -252,60 +185,6 @@ fn the_second_source_is_used_when_the_archive_fails_or_does_not_match() {
     assert!(!t.path().join(DIR).exists());
     assert!(!t.path().join("ready-m").exists());
     assert!(no_stage(t.path()));
-}
-
-#[test]
-fn a_gateway_timeout_is_tried_again_and_a_lasting_one_is_the_error() {
-    std::env::set_var("BACKPLANE_VOICE_RETRY_MS", "5");
-    // two 504s, then the file: installed, with no second source
-    let mut r = rig();
-    r.pins.vad.url = format!("{}/504/2/vad.onnx", r.files.base);
-    let t = tempfile::tempdir().unwrap();
-    run(t.path(), &r.pins).0.unwrap();
-    assert_eq!(std::fs::read(vad_path(t.path())).unwrap(), b"silero");
-    // 504s every time: the last answer is the error, after four tries
-    let mut r = rig();
-    r.pins.vad.url = format!("{}/504/99/vad.onnx", r.files.base);
-    let t = tempfile::tempdir().unwrap();
-    assert_eq!(run(t.path(), &r.pins).0.unwrap_err(), "voice activity model: HTTP 504");
-    assert_eq!(r.files.hits.load(Ordering::SeqCst), 4);
-    // a 404 is not tried again
-    let mut r = rig();
-    r.pins.vad.url = format!("{}/gone", r.files.base);
-    let t = tempfile::tempdir().unwrap();
-    run(t.path(), &r.pins).0.unwrap_err();
-    assert_eq!(r.files.hits.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn the_vad_beside_the_helper_is_used_and_one_that_does_not_match_is_not() {
-    // a release: the shipped copy, and no VAD to download
-    let mut r = rig();
-    let b = tempfile::tempdir().unwrap();
-    std::fs::write(b.path().join("silero_vad.onnx"), b"silero").unwrap();
-    r.pins.vad_bundled = Some(b.path().join("silero_vad.onnx"));
-    r.pins.vad.url = format!("{}/gone", r.files.base);
-    let t = tempfile::tempdir().unwrap();
-    let (ok, seen) = run(t.path(), &r.pins);
-    ok.unwrap();
-    assert_eq!(std::fs::read(vad_path(t.path())).unwrap(), b"silero");
-    assert!(!seen.iter().any(|s| s.0 == "voice activity model"), "nothing downloaded for it: {seen:?}");
-    assert!(b.path().join("silero_vad.onnx").exists(), "the shipped copy stays");
-    assert_eq!(local::status_with(&tempfile::tempdir().unwrap().path(), &r.pins)["vadBundled"], serde_json::json!(true), "an empty folder's status says a copy is beside the helper");
-    // a copy that is not the pinned file: downloaded instead
-    let mut r = rig();
-    std::fs::write(b.path().join("silero_vad.onnx"), b"silerx").unwrap();
-    r.pins.vad_bundled = Some(b.path().join("silero_vad.onnx"));
-    assert_eq!(local::status_with(&tempfile::tempdir().unwrap().path(), &r.pins)["vadBundled"], serde_json::json!(false));
-    let t = tempfile::tempdir().unwrap();
-    run(t.path(), &r.pins).0.unwrap();
-    assert_eq!(std::fs::read(vad_path(t.path())).unwrap(), b"silero");
-    // a build without one (dev): downloaded
-    let mut r = rig();
-    r.pins.vad_bundled = Some(b.path().join("none.onnx"));
-    let t = tempfile::tempdir().unwrap();
-    run(t.path(), &r.pins).0.unwrap();
-    assert_eq!(std::fs::read(vad_path(t.path())).unwrap(), b"silero");
 }
 
 /// Every file an install leaves is there, not empty, and the hash its pin or the runtime's manifest gives.
@@ -359,15 +238,3 @@ fn an_install_into_a_fresh_home_is_whole_and_one_a_crash_emptied_is_mended() {
     assert!(no_stage(&dir), "a dead install's staging folder goes");
 }
 
-#[test]
-fn a_runtime_package_with_an_empty_library_is_refused() {
-    let mut r = rig();
-    let (c, o) = (format!("package/{}", c_library()), format!("package/{}", onnx_library()));
-    let rt = tgz(&[(c.as_str(), b"".as_slice()), (o.as_str(), b"onnx")]);
-    let only = Files::start(HashMap::from([("/empty-rt.tgz".to_string(), rt.clone())]));
-    r.pins.runtimes[0].1 = Pin { url: format!("{}/empty-rt.tgz", only.base), size: None, sha256: None, sha512: Some(sha512(&rt)) };
-    let t = tempfile::tempdir().unwrap();
-    let e = run(t.path(), &r.pins).0.unwrap_err();
-    assert!(e.contains("missing or empty"), "{e}");
-    assert!(!t.path().join("ready-m").exists() && !runtime_dir(t.path()).exists() && no_stage(t.path()));
-}

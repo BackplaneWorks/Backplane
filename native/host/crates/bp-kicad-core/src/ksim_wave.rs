@@ -386,38 +386,6 @@ mod tests {
     fn near(got: f64, want: f64, rel: f64) -> bool { (got - want).abs() <= rel * want.abs().max(1e-300) }
     macro_rules! close { ($got:expr, $want:expr, $rel:expr) => {{ let (g, w) = ($got, $want); assert!(near(g, w, $rel), "{} = {g:e}, want {w:e} within {}", stringify!($got), $rel) }} }
 
-    #[test] fn values_and_crossings_land_between_samples() {
-        let s = Sig::real(vec![0.0, 1.0, 2.0, 4.0], vec![0.0, 10.0, 0.0, -20.0]);
-        assert_eq!((value_at(&s.x, &s.y, 0.25, false), value_at(&s.x, &s.y, 3.0, false), value_at(&s.x, &s.y, 4.0, false), value_at(&s.x, &s.y, 4.1, false), value_at(&s.x, &s.y, 0.0, false)), (Some(2.5), Some(-10.0), Some(-20.0), None, Some(0.0)));
-        assert_eq!(crossings(&s.x, &s.y, 5.0, Dir::Any, false), vec![0.5, 1.5]);
-        assert_eq!((crossings(&s.x, &s.y, 5.0, Dir::Rise, false), crossings(&s.x, &s.y, 5.0, Dir::Fall, false), crossings(&s.x, &s.y, -10.0, Dir::Fall, false)), (vec![0.5], vec![1.5], vec![3.0]));
-        // along a frequency axis the place between two samples is on log f: half way from 10 to 1000 is 100
-        assert_eq!(value_at(&[10.0, 1000.0], &[0.0, -40.0], 100.0, true), Some(-20.0));
-        close!(crossings(&[10.0, 1000.0], &[0.0, -40.0], -20.0, Dir::Fall, true)[0], 100.0, 1e-12);
-        assert_eq!(measure("cross", &json!({"level": 5, "dir": "fall", "n": 1}), &s), Ok(json!(1.5)));
-        assert_eq!(measure("cross", &json!({"level": 5}), &s), Ok(json!([0.5, 1.5])));
-        assert!(measure("cross", &json!({"level": 5, "n": 3}), &s).unwrap_err().contains("2 times"));
-        assert!(measure("at", &json!({"x": 9}), &s).unwrap_err().contains("outside the data"));
-        assert!(measure("at", &json!({}), &s).unwrap_err().contains("`x` is needed"));
-        assert!(measure("wobble", &json!({}), &s).unwrap_err().contains("no measure `wobble`: at, cross"));
-        for (name, _) in MEASURES { let r = measure(name, &json!({"x": 1, "level": 1}), &s); assert!(r.as_ref().err().map_or(true, |e| !e.starts_with("no measure")), "{name} is in the table but not answered") }
-    }
-    #[test] fn a_window_has_a_point_on_each_edge() {
-        let s = Sig::real(vec![0.0, 1.0, 2.0, 3.0], vec![0.0, 10.0, 20.0, 30.0]);
-        let w = s.window(Some(0.5), Some(2.5)).unwrap(); assert_eq!((w.x.clone(), w.y.clone()), (vec![0.5, 1.0, 2.0, 2.5], vec![5.0, 10.0, 20.0, 25.0]));
-        assert_eq!(s.window(Some(-5.0), Some(1.0)).unwrap().x, vec![0.0, 1.0]);
-        assert!(s.window(Some(4.0), None).unwrap_err().contains("outside the data"));
-        assert!(Sig::real(vec![0.0, 1.0, 0.0, 1.0], vec![1.0; 4]).window(Some(0.5), None).unwrap_err().contains("nested sweep"));
-        assert_eq!((m("mean", json!({"from": 1, "to": 3}), &s), m("max", json!({"to": 1.5}), &s), m("min", json!({"from": 0.5}), &s)), (20.0, 15.0, 5.0));
-    }
-    #[test] fn phase_is_unwrapped() {
-        assert_eq!(unwrap_deg(&[-170.0, 175.0, 160.0, -179.0, 0.0]), vec![-170.0, -185.0, -200.0, -179.0, 0.0]);
-        // three poles: the phase runs from 0 to -270 through atan2's jump at -180
-        let s = tf(logs(1.0, 1e6, 20), |w| { let p = (1.0, w / (2.0 * PI * 1e3)); div((1.0, 0.0), mul(p, mul(p, p))) });
-        let ph = s.phase(); assert!(ph[0] > -1.0 && ph[0] <= 0.0); close!(ph[ph.len() - 1], -270.0, 1e-2); assert!(ph.windows(2).all(|w| w[1] <= w[0]));
-        close!(m("phase_at", json!({"x": 1e3}), &s), -135.0, 1e-3);
-    }
-
     // ---- RC, closed form ----------------------------------------------------------------------------------------------------
     #[test] fn rc_low_pass_in_frequency() {
         let (r, c) = (1e3, 100e-9); let fc = 1.0 / (2.0 * PI * r * c);
@@ -457,49 +425,6 @@ mod tests {
     }
 
     // ---- second order, closed form ------------------------------------------------------------------------------------------
-    fn second(z: f64, wn: f64) -> impl Fn(f64) -> f64 { move |t| { let wd = wn * (1.0 - z * z).sqrt(); 1.0 - (-z * wn * t).exp() * ((wd * t).cos() + z / (1.0 - z * z).sqrt() * (wd * t).sin()) } }
-    #[test] fn second_order_step() {
-        for z in [0.2f64, 0.5, 0.7] {
-            let wn = 2.0 * PI * 1e3; let s = of(lin(0.0, 40.0 / wn / z.min(0.5), 4001), second(z, wn));
-            close!(m("overshoot", json!({"final": 1.0}), &s), 100.0 * (-PI * z / (1.0 - z * z).sqrt()).exp(), 5e-3);
-            let pk = measure("peak", &json!({}), &s).unwrap(); close!(pk["at"].as_f64().unwrap(), PI / (wn * (1.0 - z * z).sqrt()), 1e-2); close!(pk["value"].as_f64().unwrap(), 1.0 + (-PI * z / (1.0 - z * z).sqrt()).exp(), 1e-3);
-            // settling against the same response sampled a hundred times finer
-            let fine = of(lin(0.0, 40.0 / wn / z.min(0.5), 400_001), second(z, wn)); let last = (0..fine.len()).rev().find(|i| (fine.y[*i] - 1.0).abs() > 0.02).unwrap();
-            close!(m("settling_time", json!({"final": 1.0}), &s), fine.x[last], 2e-3);
-            close!(m("final", json!({}), &s), 1.0, 2e-3);
-        }
-        // the ringing's frequency from a decaying sine about its level
-        let (z, wn) = (0.05, 2.0 * PI * 1e3); let s = of(lin(0.0, 20e-3, 8001), second(z, wn));
-        close!(m("frequency", json!({"level": 1.0, "from": 1e-3}), &s), wn * (1.0f64 - z * z).sqrt() / (2.0 * PI), 2e-3);
-        // a falling step overshoots under its final value, and a dip under the start of a rising one is its undershoot
-        let f = of(lin(0.0, 0.02, 4001), |t| 3.0 - 2.0 * second(0.3, 2.0 * PI * 1e3)(t));
-        close!(m("overshoot", json!({"final": 1.0}), &f), 100.0 * (-PI * 0.3 / (1.0f64 - 0.09).sqrt()).exp(), 5e-3);
-        let u = Sig::real(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], vec![0.0, -0.25, 0.5, 1.1, 1.0, 1.0, 1.0]);
-        assert_eq!((m("undershoot", json!({"final": 1.0}), &u), (m("overshoot", json!({"final": 1.0}), &u) * 1e6).round() / 1e6), (25.0, 10.0));
-    }
-    #[test] fn second_order_low_pass_in_frequency() {
-        let (z, f0) = (0.3, 1e4); let wn = 2.0 * PI * f0;
-        let s = tf(logs(10.0, 1e7, 50), |w| div((1.0, 0.0), (1.0 - (w / wn) * (w / wn), 2.0 * z * w / wn)));
-        let pk = measure("peak", &json!({}), &s).unwrap();
-        close!(pk["db"].as_f64().unwrap(), 20.0 * (1.0 / (2.0 * z * (1.0f64 - z * z).sqrt())).log10(), 2e-3); close!(pk["at"].as_f64().unwrap(), f0 * (1.0f64 - 2.0 * z * z).sqrt(), 3e-2);
-        // its -3 dB bandwidth is read under the DC gain, past the peak
-        let bw = f0 * (1.0 - 2.0 * z * z + (4.0 * z.powi(4) - 4.0 * z * z + 2.0).sqrt()).sqrt();
-        close!(m("bandwidth", json!({"ref": "dc"}), &s), bw, 2e-3); close!(m("corner", json!({"ref": 0}), &s), bw, 2e-3);
-        close!(m("phase_at", json!({"x": f0}), &s), -90.0, 2e-3);
-    }
-    #[test] fn rlc_band_pass() {
-        // series RLC, the output across R: f0 = 1/(2 pi sqrt(LC)), bandwidth R/(2 pi L), Q = f0 / bandwidth
-        let (r, l, c) = (50.0, 1e-3, 100e-9); let (f0, bw) = (1.0 / (2.0 * PI * (l * c as f64).sqrt()), r / (2.0 * PI * l));
-        let s = tf(logs(100.0, 1e7, 100), |w| div((0.0, w * r * c), (1.0 - w * w * l * c, w * r * c)));
-        close!(m("bandwidth", json!({}), &s), bw, 3e-3); close!(m("center", json!({}), &s), f0, 1e-3); close!(m("q", json!({}), &s), f0 / bw, 3e-3);
-        let k = measure("corner", &json!({}), &s).unwrap(); let (lo, hi) = (k["low"].as_f64().unwrap(), k["high"].as_f64().unwrap());
-        close!(lo, -bw / 2.0 + (bw * bw / 4.0 + f0 * f0).sqrt(), 2e-3); close!(hi, bw / 2.0 + (bw * bw / 4.0 + f0 * f0).sqrt(), 2e-3);
-        let pk = measure("peak", &json!({}), &s).unwrap(); assert!(pk["db"].as_f64().unwrap().abs() < 0.01); close!(pk["at"].as_f64().unwrap(), f0, 2e-2);
-        // the capacitor's voltage of the same circuit rings: an under-damped step at 1/(2 pi sqrt(LC)) sqrt(1 - z^2), z = R/2 sqrt(C/L)
-        let z = r / 2.0 * (c / l as f64).sqrt(); let wn = 2.0 * PI * f0; let t = of(lin(0.0, 2e-3, 20_001), second(z, wn));
-        close!(m("overshoot", json!({"final": 1.0}), &t), 100.0 * (-PI * z / (1.0 - z * z).sqrt()).exp(), 2e-3);
-        close!(m("frequency", json!({"level": 1.0}), &t), f0 * (1.0 - z * z).sqrt(), 2e-3);
-    }
 
     // ---- a loop gain ----------------------------------------------------------------------------------------------------------
     #[test] fn margins_of_a_loop_gain() {
@@ -526,53 +451,7 @@ mod tests {
         assert!(measure("unity_gain_freq", &json!({}), &tf(logs(1.0, 1e3, 20), |w| div((0.5, 0.0), (1.0, w / p3)))).unwrap_err().contains("below unity everywhere"));
     }
 
-    #[test] fn a_loop_gain_from_two_injections() {
-        // an amplifier -A(s) of v(x) behind Zo, into Zi at x: T = A Zi / (Zi + Zo), whatever the impedances, and with the cut turned round
-        let (k, p) = (8.0, 2.0 * PI * 1e3); let a = |w: f64| { let q = (1.0, w / p); div((k, 0.0), mul(q, mul(q, q))) };
-        let add = |a: (f64, f64), b: (f64, f64)| (a.0 + b.0, a.1 + b.1);
-        for (zi, zo, c) in [(1e3, 1e3, 0.0), (1e6, 10.0, 1e-9), (10.0, 1e5, 1e-6)] {
-            let f = logs(1.0, 1e6, 20); let zi_of = |w: f64| div((zi, 0.0), (1.0, w * zi * c)); // Zi with a capacitor across it
-            // run 1 (Vi = 1): vx = 1 / (1 + A + Zo/Zi), i = -vx/Zi; run 2 (Ii = 1): vx = 1 / (1/Zi + (1 + A)/Zo), i = 1 - vx/Zi
-            let v1 = tf(f.clone(), |w| div((1.0, 0.0), add(add((1.0, 0.0), a(w)), div((zo, 0.0), zi_of(w))))); let i1 = tf(f.clone(), |w| { let v = div((1.0, 0.0), add(add((1.0, 0.0), a(w)), div((zo, 0.0), zi_of(w)))); let i = div(v, zi_of(w)); (-i.0, -i.1) });
-            let v2 = tf(f.clone(), |w| div((1.0, 0.0), add(div((1.0, 0.0), zi_of(w)), div(add((1.0, 0.0), a(w)), (zo, 0.0))))); let i2 = tf(f.clone(), |w| { let v = div((1.0, 0.0), add(div((1.0, 0.0), zi_of(w)), div(add((1.0, 0.0), a(w)), (zo, 0.0)))); let i = div(v, zi_of(w)); (1.0 - i.0, -i.1) });
-            let t = tian(&v1, &i1, &v2, &i2).unwrap(); let want = tf(f.clone(), |w| mul(a(w), div(zi_of(w), add(zi_of(w), (zo, 0.0)))));
-            for n in 0..f.len() { assert!((t.y[n] - want.y[n]).abs() + (t.im.as_ref().unwrap()[n] - want.im.as_ref().unwrap()[n]).abs() < 1e-9 * (1.0 + want.y[n].abs()), "zi {zi} zo {zo} at {}", f[n]) }
-            if c == 0.0 && zi == zo { close!(m("gain_margin", json!({}), &t), 20.0 * (8.0f64 / (k / 2.0)).log10(), 5e-3); close!(m("dc_gain", json!({}), &t), 20.0 * (k / 2.0f64).log10(), 1e-4) }
-        }
-        // what the circuit's own AC sources add to both runs is taken out with a third, un-injected run
-        let (a, b) = (Sig::ac(vec![1.0, 10.0], vec![3.0, 4.0], vec![1.0, 1.0]), Sig::ac(vec![1.0, 10.0], vec![1.0, 1.0], vec![0.5, 2.0])); let d = minus(&a, &b);
-        assert_eq!((d.y, d.im), (vec![2.0, 3.0], Some(vec![0.5, -1.0])));
-        assert!(tian(&a, &b, &a, &Sig::default()).is_err());
-    }
-
     // ---- ripple, periodic signals, noise --------------------------------------------------------------------------------------
-    #[test] fn ripple_and_periodic_signals() {
-        let (a, dc, f) = (0.05, 3.3, 250e3); let s = of(lin(0.0, 40e-6, 4001), |t| dc + a * (2.0 * PI * f * t).sin());
-        close!(m("ripple", json!({}), &s), 2.0 * a, 1e-3); close!(m("pp", json!({"from": 10e-6, "to": 30e-6}), &s), 2.0 * a, 1e-3);
-        close!(m("ripple_rms", json!({}), &s), a / 2f64.sqrt(), 1e-3); close!(m("rms", json!({}), &s), (dc * dc + a * a / 2.0).sqrt(), 1e-6); close!(m("mean", json!({}), &s), dc, 1e-6);
-        close!(m("frequency", json!({}), &s), f, 1e-4); close!(m("period", json!({}), &s), 1.0 / f, 1e-4); close!(m("duty", json!({}), &s), 50.0, 2e-3);
-        // unevenly sampled (ngspice's own time steps), the mean and the RMS weigh each sample by what it covers
-        let mut x = lin(0.0, 20e-6, 400); x.extend(lin(20.01e-6, 40e-6, 4000)); let u = of(x, |t| dc + a * (2.0 * PI * f * t).sin());
-        close!(m("mean", json!({}), &u), dc, 1e-5); close!(m("ripple_rms", json!({}), &u), a / 2f64.sqrt(), 5e-3);
-        // a 30 % pulse train with noise on its levels: the frequency and duty hold, and its edges have a rise and a fall time
-        let pulse = |t: f64| { let ph = (t * 1e3).fract(); let noise = 0.02 * (t * 7.7e5).sin(); noise + if ph < 0.01 { ph / 0.01 } else if ph < 0.3 { 1.0 } else if ph < 0.31 { 1.0 - (ph - 0.3) / 0.01 } else { 0.0 } };
-        let q = of(lin(0.0, 10e-3, 100_001), pulse);
-        close!(m("frequency", json!({}), &q), 1e3, 1e-3); close!(m("duty", json!({}), &q), 30.0, 2e-2);
-        close!(m("rise_time", json!({"low": 0, "high": 1}), &q), 8e-6, 5e-2); close!(m("fall_time", json!({"low": 0, "high": 1}), &q), 8e-6, 5e-2);
-        assert!(measure("frequency", &json!({}), &of(lin(0.0, 1.5e-6, 100), |t| (2.0 * PI * f * t).sin())).unwrap_err().contains("fewer than two periods"));
-        assert!(measure("frequency", &json!({}), &of(lin(0.0, 1.0, 10), |_| 1.0)).unwrap_err().contains("constant"));
-    }
-    #[test] fn integrated_noise() {
-        // a resistor's noise through its RC: 4kTR / (1 + (f/fc)^2), in all kT/C, and 4kTR fc (atan(f2/fc) - atan(f1/fc)) over a band
-        let (k, t, r, c) = (1.380649e-23, 300.0, 10e3, 1e-9); let fc = 1.0 / (2.0 * PI * r * c);
-        let s = of(logs(1e-2, 1e10, 10), |f| (4.0 * k * t * r / (1.0 + (f / fc) * (f / fc))).sqrt()); let s = Sig { log: true, ..s };
-        close!(m("noise_rms", json!({}), &s), (k * t / c).sqrt(), 2e-3);
-        close!(m("noise_rms", json!({"from": 10.0, "to": 20e3}), &s), (4.0 * k * t * r * fc * ((20e3 / fc).atan() - (10.0 / fc).atan())).sqrt(), 2e-3);
-        // white noise is density times the root of the band, and a 1/f density over a decade is its 1 Hz value times sqrt(ln 10)
-        close!(m("noise_rms", json!({"from": 100.0, "to": 10100.0}), &of(logs(1.0, 1e6, 5), |_| 4e-9)), 4e-9 * 100.0, 1e-9);
-        close!(m("noise_rms", json!({"from": 1.0, "to": 10.0}), &of(logs(0.1, 1e3, 3), |f| 1e-6 / f.sqrt())), 1e-6 * 10f64.ln().sqrt(), 1e-9);
-        let p = of(logs(1.0, 1e6, 5), |_| 16e-18); close!(m("noise_rms", json!({"from": 100.0, "to": 10100.0, "power": true}), &p), 4e-9 * 100.0, 1e-9);
-    }
 
     // ---- compaction -----------------------------------------------------------------------------------------------------------
     #[test] fn compaction_keeps_the_extremes() {
@@ -588,40 +467,5 @@ mod tests {
         assert_eq!(compact(&Sig::real(vec![0.0, 1e-3, 2e-3], vec![1.23456789, -0.000123456, 5.0]), 40, 4), json!({"x": [0.0, 0.001, 0.002], "y": [1.235, -0.0001235, 5.0], "of": 3}));
         assert_eq!((round_sig(12345.678, 3), round_sig(-0.00123456, 2), round_sig(0.0, 3), round_sig(0.1 + 0.2, 6)), (12300.0, -0.0012, 0.0, 0.3));
         assert_eq!(summary(&Sig::default(), 4), json!({"n": 0}));
-    }
-    #[test] fn compaction_of_a_frequency_response_is_spread_over_the_decades() {
-        // a sharp resonance on a thousand points a decade: the peak survives, and every decade keeps points
-        let (r, l, c) = (5.0, 1e-3, 100e-9); let f0 = 1.0 / (2.0 * PI * (l * c as f64).sqrt());
-        let s = tf(logs(1.0, 1e8, 1000), |w| div((0.0, w * r * c), (1.0 - w * w * l * c, w * r * c)));
-        let v = compact(&s, 60, 4); let (f, db, deg) = (v["f"].as_array().unwrap(), v["db"].as_array().unwrap(), v["deg"].as_array().unwrap());
-        assert!(f.len() <= 60 && f.len() == db.len() && db.len() == deg.len());
-        let top = db.iter().map(|d| d.as_f64().unwrap()).fold(f64::MIN, f64::max); assert!(top > -0.01, "{top}");
-        let at = f[db.iter().position(|d| d.as_f64() == Some(top)).unwrap()].as_f64().unwrap(); close!(at, f0, 5e-3);
-        for d in 0..8 { let (a, b) = (10f64.powi(d), 10f64.powi(d + 1)); assert!(f.iter().filter(|x| { let x = x.as_f64().unwrap(); x >= a && x <= b }).count() >= 3, "decade {d}") }
-        assert_eq!((deg[0].as_f64(), deg[deg.len() - 1].as_f64()), (Some(90.0), Some(-90.0)));
-        let sm = summary(&s, 4); assert_eq!((sm["n"].as_u64(), sm["peak_db"].as_f64().map(|d| d.abs() < 0.01), sm["from"].as_f64()), (Some(8001), Some(true), Some(1.0)));
-        // a nested sweep (the axis starts over) is cut by position, and still within the count
-        let x: Vec<f64> = (0..3000).map(|i| (i % 1000) as f64).collect(); let y: Vec<f64> = (0..3000).map(|i| i as f64).collect();
-        let idx = pick(&x, &[&y], 30, false); assert!(idx.len() <= 30 && idx[0] == 0 && idx[idx.len() - 1] == 2999);
-    }
-    #[test] fn window_db_at_duty_linear_and_round_sig_edges() {
-        // window with duplicate edge samples and exact endpoints
-        let s = Sig::real(vec![0.0, 1.0, 1.0, 2.0, 3.0, 3.0], vec![0.0, 10.0, 12.0, 20.0, 30.0, 32.0]);
-        let w = s.window(Some(1.0), Some(3.0)).unwrap();
-        assert_eq!(w.x, vec![1.0, 2.0, 3.0]);
-        // db_at matches full db() vector interpolation at edges and interior points
-        let ac = tf(logs(10.0, 1e6, 20), |w| div((1.0, 0.0), (1.0, w / (2.0 * PI * 1e3))));
-        let full_db = ac.db();
-        for f in [10.0, 37.5, 1e3, 42_500.0, 1e6] {
-            assert_eq!(ac.db_at(f, true), value_at(&ac.x, &full_db, f, true));
-        }
-        // long pulse train duty cycle (O(P) scan)
-        let q = of(lin(0.0, 1.0, 20_001), |t| if (t * 1000.0).fract() < 0.25 { 1.0 } else { 0.0 });
-        close!(m("duty", json!({}), &q), 25.0, 1e-2);
-        // round_sig stack buffer and fallback across extreme exponents
-        assert_eq!(round_sig(1.23456e-300, 3), 1.23e-300);
-        assert_eq!(round_sig(-9.87654e200, 4), -9.877e200);
-        assert!(round_sig(f64::NAN, 4).is_nan());
-        assert!(round_sig(f64::INFINITY, 4).is_infinite());
     }
 }

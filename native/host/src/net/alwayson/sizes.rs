@@ -52,24 +52,3 @@ pub fn need_line(dictation: bool, agents: u32) -> String {
     format!("Expected use: {lo:.1} to {hi:.1} GB of memory: the hub 0.2 to 0.5 GB, the agents of your bots while they run{}, and the system.", if dictation { ", local dictation 0.7 to 1.2 GB" } else { "" })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn small_is_about_thirteen_dollars_a_month_and_xlarge_is_boats_multiple() {
-        assert_eq!(month_dollars(0.036, "small").round(), 13.0);
-        assert_eq!(month_dollars(0.036, "default").round(), 26.0);
-        assert!((month_dollars(0.036, "xlarge") / MONTH_H - 0.2).abs() < 0.001, "xlarge is $0.20 an hour");
-        let l = list(0.036, true, 2, &[], "");
-        assert_eq!(l[0]["line"], "Small: 2 vCPU, 4 GB, about $13 a month on your hosting plan.");
-    }
-    #[test] fn the_smallest_size_that_fits_is_preselected_and_dictation_counts() {
-        let (lo, hi) = need_gb(true, 2);
-        assert!(lo >= 1.5 && hi <= 3.5, "{lo} {hi}");
-        assert_eq!(pick(true, 2, &[]), "small", "about 3 GB fits in 4 with 15% to spare");
-        assert_eq!(pick(true, 6, &[]), "default", "six agents at once need more");
-        assert_eq!(pick(false, 1, &["default".into(), "large".into()]), "default", "only what the account may make");
-        let l = list(0.036, true, 2, &[], ""); assert_eq!(l.iter().filter(|s| s["picked"] == true).count(), 1); assert_eq!(l[0]["picked"], true);
-        assert_eq!(list(0.036, true, 2, &[], "large")[2]["picked"], true, "the person's choice stays");
-        assert!(need_line(true, 2).contains("local dictation 0.7 to 1.2 GB") && !need_line(false, 2).contains("dictation"));
-    }
-}

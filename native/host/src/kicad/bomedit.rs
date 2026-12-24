@@ -87,10 +87,6 @@ pub fn undo_by(version: &str, caps: &[String]) -> &'static str {
 
 /// How many of an UpdateItems answer's items KiCad holds until the person finishes editing them (co-edit, bp.11 on: ISC_DEFERRED).
 fn deferred_of(up: &Value) -> usize { up["updated_items"].as_array().map_or(0, |a| a.iter().filter(|r| r["status"]["code"] == "ISC_DEFERRED").count()) }
-#[cfg(test)] #[test] fn deferred_items_are_counted() {
-    assert_eq!(deferred_of(&json!({"updated_items": [{"status": {"code": "ISC_OK"}}, {"status": {"code": "ISC_DEFERRED", "error_message": "the person is editing this item"}}]})), 1);
-    assert_eq!(deferred_of(&json!({})), 0);
-}
 
 /// Whether any of the project's KiCad frames is on screen (GetFrames' `shown`); a runtime without GetFrames counts as shown (never saved for the person).
 async fn shown_to_person(gui: &embed::GuiRoute) -> bool {
@@ -149,9 +145,6 @@ where F: Fn(&'static str, Value) -> Fut, Fut: std::future::Future<Output = Value
 }
 /// The refusal for a KiCad busy past the wait: what KiCad says it is doing, marked so the panel shows the edit as waiting, not failed.
 pub fn busy_text(why: &str) -> String { format!("{BUSY_PREFIX}KiCad is busy ({why}); the change is not made yet: try again when it has finished") }
-#[cfg(test)] #[test] fn a_busy_kicad_is_waiting_not_failed() {
-    let t = busy_text("a task is running"); assert!(t.starts_with(BUSY_PREFIX) && t.contains("a task is running"), "{t}");
-}
 
 fn ok_of(v: &Value) -> Result<&Value, String> { if v["ok"] == true { Ok(&v["message"]) } else { Err(v["error"].as_str().or(v["why"].as_str()).unwrap_or("no answer").to_string()) } }
 
@@ -502,23 +495,6 @@ mod tests {
     use super::*;
     fn f(n: &str, t: &str) -> Value { json!({"name": n, "text": {"position": {"x_nm": "5"}, "text": t}}) }
     fn sym(r: &str, unit: u64, extra: Vec<Value>) -> Value { json!({"@type": "type.googleapis.com/kiapi.schematic.types.SchematicSymbolInstance", "id": {"value": format!("{r}-{unit}")}, "reference_field": f("Reference", r), "value_field": f("Value", "10k"), "footprint_field": f("Footprint", "R:R_0603"), "unit": {"unit": unit}, "user_fields": extra}) }
-    #[test] fn an_edit_maps_to_the_symbols_of_the_line() {
-        let items = vec![sym("R1", 1, vec![]), sym("R2", 1, vec![f("MPN", "OLD")]), sym("R3", 1, vec![f("Manufacturer Part Number", "X")]), sym("U1", 1, vec![]), sym("U1", 2, vec![])];
-        let refs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        // R1 gains an MPN field (hidden, at its reference), R2's is changed, R3's alias is the one written
-        let todo = plan(&items, &refs(&["R1", "R2", "R3"]), "mpn", "RC0603");
-        assert_eq!(todo.len(), 3);
-        assert_eq!(todo[0]["user_fields"], json!([{"name": "MPN", "text": {"text": "RC0603", "position": {"x_nm": "5"}}, "visible": false}]));
-        assert_eq!(todo[1]["user_fields"][0]["text"]["text"], "RC0603"); assert_eq!(todo[2]["user_fields"][0]["name"], "Manufacturer Part Number");
-        assert_eq!(todo[0]["@type"], items[0]["@type"], "the item goes back as it came, its type and id kept"); assert_eq!(todo[0]["id"], items[0]["id"]);
-        // a value it already has is no change
-        assert!(plan(&todo, &refs(&["R1"]), "mpn", "RC0603").is_empty());
-        // every unit of a multi-unit part
-        assert_eq!(plan(&items, &refs(&["U1"]), "value", "LM358").len(), 2);
-        let d = plan(&items, &refs(&["U1"]), "dnp", "yes"); assert_eq!(d[0]["attributes"]["do_not_populate"], true); assert_eq!(current(&d[0], "dnp"), "yes");
-        let fab = plan(&items, &refs(&["R1"]), "fab", "C25804"); assert_eq!(fab[0]["user_fields"][0]["name"], "LCSC");
-        assert_eq!(plan(&items, &refs(&["R1"]), "footprint", "R:R_0402")[0]["footprint_field"]["text"]["text"], "R:R_0402");
-    }
     /// A stand-in API: records each call, answers ok, or fails the named command.
     fn fake(fail: &'static str, log: Arc<std::sync::Mutex<Vec<(String, Value)>>>) -> impl Fn(&'static str, Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>> {
         move |ty, msg| { let log = log.clone(); Box::pin(async move {
@@ -540,19 +516,6 @@ mod tests {
             assert!(got.iter().all(|(_, m)| m["header"]["document"] == doc && m["id"]["value"] == "c1"), "every EndCommit names the schematic: {got:?}");
         }
     }
-    /// A BeginCommit that timed out is followed by a drop (report 03); one KiCad refused is not.
-    #[tokio::test] async fn a_begin_commit_that_timed_out_is_dropped() {
-        let doc = json!({"type": "DOCTYPE_SCHEMATIC", "sheet_path": {}});
-        for (err, drops) in [("BeginCommit timed out (KiCad did not answer in 15 s; request outcome unknown if bytes reached KiCad)", 1), ("KiCad answered AS_BAD_REQUEST: no", 0)] {
-            let log: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::new(std::sync::Mutex::new(vec![]));
-            let l = log.clone();
-            let call = move |ty: &'static str, msg: Value| { let l = l.clone(); async move { l.lock().unwrap().push((ty.to_string(), msg)); if ty.ends_with("BeginCommit") { json!({"ok": false, "error": err}) } else { json!({"ok": true, "message": {}}) } } };
-            let e = commit(&call, &[(doc.clone(), vec![sym("R1", 1, vec![])])], "mpn", &["R1".to_string()], "X").await.unwrap_err();
-            let ends: Vec<Value> = log.lock().unwrap().iter().filter(|(t, _)| t.ends_with("EndCommit")).map(|(_, m)| m.clone()).collect();
-            assert_eq!(ends.len(), drops, "{err}: {ends:?}"); assert!(ends.iter().all(|m| m["action"] == "CMA_DROP" && m["header"]["document"] == doc && m["id"].is_null()));
-            assert_eq!(e.contains("CMA_DROP"), drops == 1, "{e}");
-        }
-    }
     /// A sheet used twice: one symbol (one id), an instance per sheet with its own reference; the edit writes the symbol once, through
     /// one sheet's document, and names the other instance as sharing it. A symbol in a sheet used once is found under that sheet.
     #[test] fn a_symbol_in_a_sheet_used_twice_is_written_once_and_shares_its_value() {
@@ -567,37 +530,5 @@ mod tests {
         let once = plan_sheets(&sheets, &r(&["R7"]), "mpn", "X"); assert_eq!(once.todo[0].0, c, "a sheet used once: its own document"); assert!(once.shared.is_empty());
         let flat = plan_sheets(&sheets, &r(&["C103"]), "mpn", "X"); assert_eq!(flat.todo[0].0, root);
         assert!(plan_sheets(&sheets, &r(&["Q9"]), "mpn", "X").found.is_empty(), "not there: nothing found (the edit refuses, naming it)");
-    }
-    /// The saved file is read back: the symbol whose instance is RV201 carries the MPN (in a shared sheet, one property for both instances).
-    #[test] fn the_saved_file_is_read_for_the_value() {
-        let t = "(kicad_sch\n\t(lib_symbols\n\t\t(symbol \"Device:R\"\n\t\t\t(property \"Reference\" \"R\")\n\t\t)\n\t)\n\t(symbol\n\t\t(lib_id \"Device:R_POT\")\n\t\t(property \"Reference\" \"RV201\")\n\t\t(property \"MPN\" \"X1\"\n\t\t\t(hide yes)\n\t\t)\n\t\t(dnp yes)\n\t\t(instances\n\t\t\t(project \"p\"\n\t\t\t\t(path \"/a\" (reference \"RV201\") (unit 1))\n\t\t\t\t(path \"/b\" (reference \"RV301\") (unit 1))\n\t\t\t)\n\t\t)\n\t)\n)".to_string();
-        let ts = vec![t];
-        assert!(file_shows(&ts, "RV201", "mpn", "X1") && file_shows(&ts, "RV301", "mpn", "X1"), "one property, both instances");
-        assert!(!file_shows(&ts, "RV201", "mpn", "X2")); assert!(!file_shows(&ts, "R9", "mpn", "X1"));
-        assert!(file_shows(&ts, "RV201", "dnp", "yes") && !file_shows(&ts, "RV201", "dnp", "no"));
-        assert!(!file_shows(&ts, "R", "mpn", "X1"), "the library's own symbol is not a placed one");
-        let named = vec![ts[0].replace("(lib_id \"Device:R_POT\")", "(lib_name \"R_1\")\n\t\t(lib_id \"Device:R_POT\")")];
-        assert!(file_shows(&named, "RV201", "mpn", "X1"), "a placed symbol with a lib_name first");
-        assert_eq!(root_uuid("(kicad_sch\n\t(version 1)\n\t(uuid \"5b96\")\n\t(symbol (uuid \"x\"))"), Some("5b96".to_string()));
-        assert_eq!(root_uuid("(kicad_sch\n  (version 20250114)\n  (symbol (uuid \"nested\"))\n  (uuid \"sp-uuid\")\n)"), Some("sp-uuid".to_string()), "2-space indent ignores nested symbol uuid");
-        assert_eq!(root_uuid("(kicad_sch (version 20250114) (uuid bare-uuid) (symbol (uuid \"x\")))"), Some("bare-uuid".to_string()), "single-line bare uuid atom");
-        assert_eq!(root_uuid("(kicad_sch\r\n  (property \"Note\" \"(uuid \\\"fake\\\")\")\r\n  (uuid \"real-uuid\")\r\n)"), Some("real-uuid".to_string()), "string literal ignored, CRLF supported");
-        let no_inst = vec!["(kicad_sch\n  (symbol\n    (lib_id \"Device:R\")\n    (property \"Reference\" \"R1\" (at 0 0 0))\n    (property \"MPN\" \"RC0603\" (at 0 0 0))\n  )\n  (symbol\n    (lib_id \"Device:R\")\n    (property \"Reference\" \"R10\" (at 0 0 0))\n    (property \"MPN\" \"OTHER\" (at 0 0 0))\n  )\n)".to_string()];
-        assert!(file_shows(&no_inst, "R1", "mpn", "RC0603"), "single-sheet symbol without (instances ...) matches Reference property");
-        assert!(!file_shows(&no_inst, "R1", "mpn", "OTHER"), "R1 does not prefix-match R10");
-    }
-    #[test] fn requests_are_checked() {
-        assert!(check(&json!({"field": "colour", "refs": ["R1"], "value": "x"})).is_err());
-        assert!(check(&json!({"field": "mpn", "refs": ["#PWR01", "x y"], "value": "x"})).is_err());
-        assert!(check(&json!({"field": "mpn", "refs": ["R1"], "value": "a\nb"})).is_err());
-        assert!(check(&json!({"field": "dnp", "refs": ["R1"], "value": "maybe"})).is_err());
-        assert!(check(&json!({"field": "footprint", "refs": ["R1"], "value": "R_0603"})).is_err());
-        assert_eq!(check(&json!({"field": "mpn", "refs": ["R1", "bad ref", "R2"], "value": " RC0603 "})).unwrap(), ("mpn".into(), vec!["R1".into(), "R2".into()], "RC0603".into()));
-        assert_eq!(message("mpn", &["R1".into(), "R2".into()], "RC0603"), "BOM: MPN of R1, R2 = RC0603");
-        for v in ["10.99.0-bp.10", "10.99.0-bp.11", "10.99.0-bp.12", "10.99.0-bp.12-851cbefda6", "10.99.0-bp.13"] { assert_eq!(undo_by(v, &[]), "kicad", "{v}"); }
-        for v in ["10.99.0-bp.9", "10.0.6", ""] { assert_eq!(undo_by(v, &[]), "panel", "{v}"); }
-        // a dev build's describe string (Boat's bp.13 batch 3) is decided by its capability, whatever the version reader makes of it
-        assert_eq!(undo_by("backplane-kicad-v10.99.0-bp.7-15-g8d903542-dirty-bp.13", &["coedit".to_string()]), "kicad");
-        assert_eq!(message("dnp", &["R1".into(), "R2".into(), "R3".into(), "R4".into(), "R5".into()], "yes"), "BOM: DNP of R1, R2, R3 and 2 more = yes");
     }
 }

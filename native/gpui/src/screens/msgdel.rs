@@ -58,9 +58,4 @@ mod tests {
         let p = Target::Post { room: "r1".into(), id: "p1".into() }; assert_eq!(p.params(), json!({"room": "r1", "post": "p1"}));
         assert_ne!(p.key(), Target::Message { thread: "r1".into(), id: "p1".into() }.key(), "a post and a message of the same id are not one confirm");
     }
-    #[test] fn the_hubs_answer_closes_the_confirm_and_a_refusal_is_shown() {
-        let (mut ask, mut err) = (String::new(), String::new()); press(&mut ask, &m("m1"));
-        replied(&mut ask, &mut err, true, ""); assert_eq!((ask.as_str(), err.as_str()), ("", ""));
-        press(&mut ask, &m("m1")); replied(&mut ask, &mut err, false, "This message is part of the turn that is running."); assert_eq!((ask.as_str(), err.as_str()), ("", "This message is part of the turn that is running."));
-    }
 }

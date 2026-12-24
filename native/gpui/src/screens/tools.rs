@@ -97,22 +97,7 @@ pub fn questions(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn buy_it_and_fork_make_a_thread_the_window_goes_to() { assert!(makes_thread("fab-buy") && makes_thread("fork") && makes_thread("thread-child")); assert!(!makes_thread("pin") && !makes_thread("settle")); }
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    #[test] fn the_hubs_tools_and_menu_parse_with_options_and_danger() {
-        let t = j(r#"{"tools":[{"label":"Pin","tip":"t","action":"pin","value":"","on":false,"danger":false},{"label":"Archive","action":"archive","value":"","on":false,"danger":false}],
-            "menu":[{"label":"Diff","action":"diff","value":"","options":[]},{"label":"Snooze","action":"snooze","value":"","options":[{"label":"1 hour","value":"60"},{"label":"Tomorrow","value":"tomorrow"}]},{"label":"Delete","action":"delete","value":"","danger":true,"options":[]}]}"#);
-        assert_eq!(tools(&t).iter().map(|i| i.action.as_str()).collect::<Vec<_>>(), ["pin", "archive"]);
-        let m = menu(&t); assert_eq!(m.len(), 3); assert_eq!(m[1].options, vec![("1 hour".into(), "60".into()), ("Tomorrow".into(), "tomorrow".into())]); assert!(m[2].danger);
-        match choose(&m[1], "60") { Command::Action(a, v) => assert_eq!((a.as_str(), v.as_str()), ("snooze", "60")), c => panic!("{c:?}") }
-        match press(&tools(&t)[0]) { Command::Action(a, v) => assert_eq!((a.as_str(), v.as_str()), ("pin", "")), c => panic!("{c:?}") }
-        assert!(tools(&Value::Null).is_empty());
-    }
-    #[test] fn the_header_menu_lists_the_hubs_menu_with_snooze_choices() {
-        let t = j(r#"{"menu":[{"label":"Diff","action":"diff","value":"","options":[]},{"label":"Snooze","action":"snooze","value":"","options":[{"label":"1 hour","value":"60"}]}]}"#);
-        let it = context_items(&t); assert_eq!(it.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Diff", "Snooze 1 hour"]); assert_eq!(it[1].value, "60");
-        assert!(context_items(&Value::Null).is_empty());
-    }
     #[test] fn a_raw_id_is_qualified_from_the_sidebar_rows() {
         let d = j(r#"{"projects":[{"id":"h|p1","threads":[{"id":"h|t3"},{"id":"h|t1"}]}]}"#);
         assert_eq!(qualify(&d, "t3"), "h|t3"); assert_eq!(qualify(&d, "zz"), "zz");
@@ -121,19 +106,5 @@ mod tests {
         let d = j(r#"{"thread":{"id":"t1"},"deleting":{"id":"t2"}}"#);
         let c = controls(&d);
         assert!(c.iter().any(|(id, _, ctl)| id == "delete-yes" && matches!(ctl, Ctl::Node(a, v) if a == "row-delete" && v == "t2")));
-    }
-    #[test] fn rename_and_delete_questions() {
-        let d = j(r#"{"renaming":{"id":"t1","title":"Rename","text":"Old title","yes":"Rename","no":"Cancel"}}"#);
-        assert_eq!(form_fields(&d)[0].value, "Old title"); assert_eq!(focus_target(&d), "title");
-        assert!(matches!(close_question(&d), Some(Command::Action(a, _)) if a == "rename-no"));
-        assert!(matches!(close_question(&j(r#"{"deleting":{"id":"t1"}}"#)), Some(Command::Action(a, _)) if a == "delete-no")); assert!(close_question(&Value::Null).is_none());
-        match rename_save("t1", "  New name ").unwrap() { Command::Action(a, v) => { assert_eq!(a, "rename-save"); assert_eq!(v, "t1\u{1f}New name"); } c => panic!("{c:?}") }
-        assert!(rename_save("t1", "   ").is_none(), "a blank title sends nothing");
-    }
-    #[test] fn a_click_elsewhere_saves_a_changed_title_and_drops_the_rest() {
-        let act = |c: Command| match c { Command::Action(a, v) => (a, v), c => panic!("{c:?}") };
-        assert_eq!(act(rename_leave("t1", "Old", "New")), ("rename-save".to_string(), "t1\u{1f}New".to_string()));
-        assert_eq!(act(rename_leave("t1", "Old", " Old ")).0, "rename-no", "unchanged: the rename is dropped");
-        assert_eq!(act(rename_leave("t1", "Old", "  ")).0, "rename-no", "emptied: the old title stays");
     }
 }

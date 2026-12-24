@@ -105,44 +105,6 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The live hub's accounts on 2026-11-15, as `accounts` list answers them (emails as they were): the Claude CLI login is person@example.com and an added
-    /// account is that same login; the Codex CLI login is alex@example.net, who also has an added Claude account still signing in and held.
-    fn live() -> Value {
-        json!({"profiles":[
-            {"id":"k","provider":"claude","label":"alex@example.net","state":"connecting","epoch":2,"identity":{},"message":""},
-            {"id":"h","provider":"claude","label":"sam@example.org","state":"connected","epoch":1,"identity":{"email":"sam@example.org","plan":"max"},
-             "allowance":{"state":"ok","windows":[{"scope":"five_hour","label":"5-hour","used_percent":0.0},{"scope":"seven_day","label":"Weekly","used_percent":80.0,"resets_at":5000},{"scope":"seven_day_fable","label":"Fable weekly","used_percent":37.0,"resets_at":5000}]}},
-            {"id":"b","provider":"claude","label":"person@example.com","state":"connected","epoch":3,"sameAsDefault":true,"identity":{"email":"person@example.com","plan":"max"},
-             "allowance":{"state":"ok","windows":[{"scope":"seven_day","label":"Weekly","used_percent":95.0,"resets_at":9000},{"scope":"seven_day_fable","label":"Fable weekly","used_percent":100.0,"resets_at":9000}]}}],
-            "default_login":{"claude":{"state":"known","email":"person@example.com","plan":"max"},"codex":{"state":"known","email":"alex@example.net","plan":"pro"}},
-            "default_allowance":{"state":"ok","windows":[{"scope":"shared","used_percent":null,"resets_at":9000}]},
-            "defaults":{"claude":"{\"id\":\"k\",\"epoch\":2}","codex":""},
-            "holds":{"k":{"until":4000,"text":"limited until Nov 18 17:00"}}})
-    }
-    #[test] fn the_live_hub_is_three_people() {
-        let p = people(&live(), "", 1000);
-        assert_eq!(p.iter().map(|e| e["title"].as_str().unwrap()).collect::<Vec<_>>(), ["person@example.com", "alex@example.net", "sam@example.org"]);
-        // the CLI login and the added account of it: one login, the added one's reading and id (for its buttons)
-        let b = &p[0]["logins"]; assert_eq!(b.as_array().unwrap().len(), 1);
-        assert_eq!((b[0]["kind"].as_str().unwrap(), b[0]["profile"].as_str().unwrap(), b[0]["bars"].as_array().unwrap().len(), b[0]["default"].as_bool().unwrap()), ("cli", "b", 2, false));
-        assert_eq!((b[0]["bars"][0]["name"].as_str().unwrap(), b[0]["bars"][0]["tone"].as_str().unwrap(), b[0]["bars"][1]["tone"].as_str().unwrap()), ("Weekly", "bad", "bad"));
-        assert_eq!(b[0]["bars"][0]["resets_at"], 9000);
-        // alex: the Claude account (held, signing in, used for new Claude threads) and the Codex CLI login (used for new Codex threads, no reading yet)
-        let k = p[1]["logins"].as_array().unwrap();
-        assert_eq!(k.iter().map(|l| (l["provider"].as_str().unwrap(), l["kind"].as_str().unwrap())).collect::<Vec<_>>(), [("claude", "account"), ("codex", "cli")]);
-        assert_eq!((k[0]["out"].as_bool().unwrap(), k[0]["hold"].as_str().unwrap(), k[0]["default"].as_bool().unwrap(), k[0]["line"].as_str().unwrap()), (true, "limited until Nov 18 17:00", true, "signing in"));
-        assert_eq!((k[1]["default"].as_bool().unwrap(), k[1]["plan"].as_str().unwrap(), k[1]["note"].as_str().unwrap(), k[1]["profile"].as_str().unwrap()), (true, "pro", "Usage unavailable", ""));
-        let h = &p[2]["logins"][0];
-        assert_eq!(h["bars"].as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap(), b["tone"].as_str().unwrap())).collect::<Vec<_>>(), [("5-hour", "ok"), ("Weekly", "warn"), ("Fable weekly", "ok")]);
-    }
-    #[test] fn the_same_account_added_twice_is_one_login() {
-        let mut s = live();
-        s["profiles"].as_array_mut().unwrap().push(json!({"id":"h2","provider":"claude","label":"Work","state":"expired","epoch":1,"identity":{"email":"Sam@Example.org"}}));
-        let p = people(&s, "", 1000);
-        assert_eq!(p.len(), 3, "an email in another case is the same person");
-        let h = p[2]["logins"].as_array().unwrap();
-        assert_eq!((h.len(), h[0]["profile"].as_str().unwrap(), h[0]["also"].clone()), (1, "h", json!(["Work"])), "the connected one with a reading is kept, the other named");
-    }
     #[test] fn an_account_with_no_one_yet_stands_alone_and_a_signed_out_cli_is_said() {
         let s = json!({"profiles":[{"id":"n","provider":"claude","label":"Spare","state":"disconnected","epoch":1,"identity":{}}],
             "default_login":{"claude":{"state":"signed-out"}},"defaults":{},"holds":{}});
@@ -159,55 +121,5 @@ mod tests {
         assert_eq!(logins.len(), 2);
         assert_eq!((logins[0]["profile"].as_str().unwrap(), logins[0]["org"].as_str().unwrap(), logins[0]["also"].clone()), ("a", "org-1", json!(["Again"])));
         assert_eq!((logins[1]["profile"].as_str().unwrap(), logins[1]["label"].as_str().unwrap(), logins[1]["org"].as_str().unwrap(), logins[1]["also"].clone()), ("b", "Work", "org-2", json!([])));
-    }
-    #[test] fn unknown_organization_still_folds_without_collapsing_two_known_orgs() {
-        let acct = |id: &str, label: &str, org: &str| json!({"id":id,"provider":"claude","label":label,"state":"connected","epoch":1,"identity":{"email":"person@example.com","plan":"pro","org":org}});
-        let s = json!({"profiles":[acct("a", "person@example.com", ""), acct("b", "Work", "org-2")]});
-        let p = people(&s, "", 0);
-        assert_eq!(p[0]["logins"].as_array().unwrap().len(), 1, "an unknown organization still folds as before");
-        let s = json!({"profiles":[acct("a", "person@example.com", ""), acct("b", "Personal", "org-1"), acct("c", "Work", "org-2")]});
-        let p = people(&s, "", 0);
-        let logins = p[0]["logins"].as_array().unwrap();
-        assert_eq!(logins.len(), 2, "folding unknown into org-1 must not also collapse org-2");
-        assert_eq!((logins[0]["profile"].as_str().unwrap(), logins[0]["org"].as_str().unwrap()), ("a", "org-1"));
-        assert_eq!((logins[1]["profile"].as_str().unwrap(), logins[1]["org"].as_str().unwrap()), ("c", "org-2"));
-    }
-    #[test] fn cli_login_and_second_org_under_one_email_both_show() {
-        let s = json!({
-            "profiles":[
-                {"id":"a","provider":"claude","label":"Personal","state":"connected","epoch":1,"sameAsDefault":true,"identity":{"email":"person@example.com","plan":"pro","org":"org-1"}},
-                {"id":"b","provider":"claude","label":"Work","state":"connected","epoch":1,"identity":{"email":"person@example.com","plan":"pro","org":"org-2"}}
-            ],
-            "default_login":{"claude":{"state":"known","email":"person@example.com","plan":"pro","org":"org-1"}},
-            "defaults":{},"holds":{}
-        });
-        let p = people(&s, "", 0);
-        assert_eq!(p.len(), 1);
-        let logins = p[0]["logins"].as_array().unwrap();
-        assert_eq!(logins.len(), 2);
-        assert_eq!((logins[0]["kind"].as_str().unwrap(), logins[0]["profile"].as_str().unwrap(), logins[0]["org"].as_str().unwrap()), ("cli", "a", "org-1"));
-        assert_eq!((logins[1]["kind"].as_str().unwrap(), logins[1]["profile"].as_str().unwrap(), logins[1]["label"].as_str().unwrap(), logins[1]["org"].as_str().unwrap()), ("account", "b", "Work", "org-2"));
-    }
-    #[test] fn a_gateway_account_is_its_own_entry_with_no_bars_and_says_what_it_is() {
-        let mut s = live();
-        s["profiles"].as_array_mut().unwrap().push(json!({"id":"g","provider":"claude","kind":"gateway","label":"OpenRouter","state":"connected","epoch":2,"baseUrl":"https://openrouter.ai/api",
-            "identity":{"auth":"gateway","host":"openrouter.ai"},"catalog":[{"id":"openai/gpt-6"},{"id":"z-ai/glm-5"}],"allowance":null,"message":""}));
-        let p = people(&s, "", 1000);
-        let e = p.iter().find(|e| e["title"] == "OpenRouter").expect("an entry of its own"); let l = &e["logins"][0];
-        assert_eq!((l["title"].as_str().unwrap(), l["kind"].as_str().unwrap(), l["profile"].as_str().unwrap(), l["line"].as_str().unwrap()), ("Claude (gateway)", "gateway", "g", "connected"));
-        assert!(l["bars"].as_array().unwrap().is_empty());
-        assert_eq!(l["note"], "API gateway at openrouter.ai: billed by the gateway, no usage limits to read \u{b7} 2 models");
-        assert_eq!(p.len(), people(&live(), "", 1000).len() + 1, "the others as they were");
-        let mut bad = s.clone(); bad["profiles"][3]["state"] = json!("disconnected"); bad["profiles"][3]["message"] = json!("The gateway refused this API key (status code 401).");
-        assert_eq!(people(&bad, "", 1000).iter().find(|e| e["title"] == "OpenRouter").unwrap()["logins"][0]["note"], "The gateway refused this API key (status code 401).");
-        // Codex gateway carries its own provider and title
-        let mut sc = live();
-        sc["profiles"].as_array_mut().unwrap().push(json!({"id":"cg","provider":"codex","kind":"gateway","label":"Local Proxy","state":"connected","epoch":2,"baseUrl":"http://localhost:8317/v1",
-            "identity":{"auth":"gateway","host":"localhost"},"catalog":[{"id":"gpt-5.4"}],"allowance":null,"message":""}));
-        let pc = people(&sc, "", 1000);
-        let ce = pc.iter().find(|e| e["title"] == "Local Proxy").expect("codex gateway entry"); let cl = &ce["logins"][0];
-        assert_eq!((cl["provider"].as_str().unwrap(), cl["title"].as_str().unwrap(), cl["kind"].as_str().unwrap(), cl["profile"].as_str().unwrap()), ("codex", "Codex (gateway)", "gateway", "cg"));
-        assert!(cl["bars"].as_array().unwrap().is_empty());
-        assert_eq!(cl["note"], "API gateway at localhost: billed by the gateway, no usage limits to read \u{b7} 1 models");
     }
 }

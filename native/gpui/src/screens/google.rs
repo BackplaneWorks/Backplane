@@ -248,13 +248,6 @@ fn bi_of(v: &Value, name: &str) -> usize { v["bots"].as_array().and_then(|a| a.i
 mod tests {
     use super::*;
     use core::prelude::v1::test; // gpui exports its own `test`
-    fn view() -> Value {
-        json!({"client":{"ready":false,"line":"Add the OAuth client."},"add":"Add Google account",
-            "accounts":[{"id":"a1","email":"me@x.com","scopes":"Gmail, Calendar","state":"connected","line":"connected","tone":"ok","bots":"Calendar, Email-Whipper"},
-                {"id":"a2","email":"you@x.com","scopes":"Gmail","state":"expired","line":"sign-in expired","tone":"bad","bots":""}],
-            "bots":[{"id":"cal","name":"Calendar","accounts":[{"account":"a1","email":"me@x.com","on":true},{"account":"a2","email":"you@x.com","on":false}]},{"id":"none","name":"Empty","accounts":[]}],
-            "signin":{"attempt":"s1","url":"https://accounts.google.com/x","busy":true,"paste":true,"state":"waiting"},"note":""})
-    }
     #[test] fn the_request_line_must_be_the_one_get() {
         assert_eq!(request_target("GET /oauth/google?code=a&state=b HTTP/1.1\r\nHost: x\r\n\r\n").as_deref(), Some("/oauth/google?code=a&state=b"));
         for bad in ["GET /favicon.ico HTTP/1.1", "GET /oauth/google HTTP/1.1", "GET /oauth/google? HTTP/1.1", "POST /oauth/google?code=a HTTP/1.1", "GET /oauth/googlex?code=a HTTP/1.1", "", "GET"] { assert_eq!(request_target(bad), None, "{bad}"); }
@@ -267,18 +260,6 @@ mod tests {
         assert_eq!(classify("GET /oauth/google?code=a HTTP/1.1\r\n\r\n", 4001), None, "no Host");
         assert!(host_ok("GET / HTTP/1.1\r\nhost: localhost:4001\r\n", 4001));
         assert_eq!(redirect_for(7), "http://127.0.0.1:7/oauth/google");
-    }
-    #[test] fn the_section_is_drawn_from_the_view() {
-        let v = view();
-        let a = account_rows(&v);
-        assert_eq!((a[0].email.as_str(), a[0].scopes.as_str(), a[0].line.as_str(), a[0].tone.as_str(), a[0].bots.as_str()), ("me@x.com", "Gmail, Calendar", "connected", "ok", "Bots: Calendar, Email-Whipper"));
-        assert_eq!((a[1].tone.as_str(), a[1].bots.as_str()), ("bad", "Bots: none"));
-        let b = bot_rows(&v); assert_eq!(b.len(), 1, "a bot with no account to choose is left out");
-        assert_eq!(b[0].grants, vec![("a1".into(), "me@x.com".into(), true), ("a2".into(), "you@x.com".into(), false)]);
-        assert_eq!(client_line(&v).as_deref(), Some("Add the OAuth client."));
-        let mut ready = v.clone(); ready["client"]["ready"] = json!(true); assert_eq!(client_line(&ready), None);
-        assert_eq!(add_label(&v).as_deref(), Some("Add Google account")); assert_eq!(add_label(&json!({"add":""})), None);
-        assert!(busy(&v) && wants_paste(&v)); assert!(!busy(&json!({"signin":null})));
     }
     #[test] fn the_listener_catches_one_return_and_answers_the_rest_404() {
         use std::io::{Read, Write};

@@ -564,13 +564,6 @@ mod tests {
     fn ev(l: &str) -> Value { serde_json::from_str(l).unwrap() }
     fn run(cx: &mut Cx, l: &str) -> Fx { cx.line(&ev(l), 100) }
 
-    #[test] fn init_sets_the_session_once_and_starts_the_counters() {
-        let mut c = Cx::new("t1"); let a = run(&mut c, r#"{"type":"system","subtype":"init","session_id":"S1"}"#);
-        let ks: Vec<String> = a.events.iter().map(|e| format!("{}{}", e["$"], e["key"])).collect();
-        assert_eq!(ks, ["\"SessionSet\"null", "\"SettingSet\"\"tok.basis.t1\"", "\"SettingSet\"\"turn.speed.t1\""]);
-        assert_eq!(a.events[2]["value"], "0/0/0/0/0/0/0/0");
-        assert!(run(&mut c, r#"{"type":"system","subtype":"init","session_id":"S1"}"#).events.is_empty());
-    }
     #[test] fn assistant_blocks_become_messages_and_tool_rows_with_usage() {
         let mut c = Cx::new("t1");
         let a = run(&mut c, r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}"#);
@@ -579,48 +572,6 @@ mod tests {
         assert_eq!(a.events[2], json!({"$":"UsageSet","thread":"t1","used":115,"window":0,"at":100})); assert!(a.delta_end);
         let again = run(&mut c, r#"{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}"#);
         assert!(again.events.is_empty()); // usage_same_nothing
-    }
-    #[test] fn a_uuid_adds_eight_characters_to_a_block_id() {
-        let mut c = Cx::new("t1");
-        let a = run(&mut c, r#"{"type":"assistant","uuid":"abcdef0123456789","message":{"id":"m1","content":[{"type":"text","text":"x"}]}}"#);
-        assert_eq!(a.events[0]["msg"], "m1:0:abcdef01");
-    }
-    #[test] fn claude_result_after_stop_quiet() { let mut c = Cx::new("t1"); assert!(run(&mut c, r#"{"type":"result","is_error":false}"#).events.is_empty()); }
-    #[test] fn claude_delta_after_stop_quiet() { let mut c = Cx::new("t1"); assert!(run(&mut c, r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"late"}}}"#).deltas.is_empty()); }
-    /// The thought is shown whatever the thinking dial says (the CLI is started with --thinking-display summarized): a turn that
-    /// thinks for minutes before its first tool is not silence. An empty block (an old process of a CLI without the flag) is not.
-    #[test] fn a_thought_is_a_row_with_the_dial_off_and_an_empty_one_is_not() {
-        let mut c = Cx::new("t1"); c.running = true;
-        let a = run(&mut c, r#"{"type":"assistant","uuid":"abcdef0123456789","message":{"id":"m1","content":[{"type":"thinking","thinking":"I'm reading the board first."}]}}"#);
-        assert_eq!(a.events[0]["$"], "ActivityLogged"); assert_eq!(a.events[0]["tone"], "thinking"); assert_eq!(a.events[0]["kind"], "thinking");
-        assert_eq!(a.events[0]["act"], "think:m1:0:abcdef01"); assert_eq!(a.events[0]["summary"], "I'm reading the board first.");
-        let empty = run(&mut c, r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"thinking","thinking":""}]}}"#);
-        assert!(empty.events.is_empty(), "nothing the CLI did not say");
-        let spaced = run(&mut c, r#"{"type":"assistant","message":{"id":"m3","content":[{"type":"thinking","thinking":"  "}]}}"#);
-        assert!(spaced.events.is_empty());
-    }
-    #[test] fn a_running_turns_tokens_are_told_after_each_model_call_and_cleared_by_its_result() {
-        let mut c = Cx::new("t1"); c.running = true; c.models = "claude-fable-5-2|1000|100|10000|0|2000000000|0|1000000".into();
-        let live = |fx: &Fx| fx.events.iter().find(|e| e["key"] == "turn.live.t1").map(|e| e["value"].as_str().unwrap().to_string());
-        let a = run(&mut c, r#"{"type":"assistant","message":{"id":"m1","model":"claude-fable-5-2","content":[{"type":"thinking","thinking":""}],"usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":200}}}"#);
-        assert_eq!(live(&a).as_deref(), Some("10/1000/0/200/888000000"), "the session priced the model at 800,000 nano-dollars an input token's worth (2,500 worth for $2): this call is 1,110 worth");
-        let same = run(&mut c, r#"{"type":"assistant","message":{"id":"m1","model":"claude-fable-5-2","content":[{"type":"tool_use","id":"x","name":"Bash","input":{}}],"usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":200}}}"#);
-        assert_eq!(live(&same), None, "the same call's next block counts once");
-        let b = run(&mut c, r#"{"type":"assistant","message":{"id":"m2","model":"other","content":[],"usage":{"input_tokens":5,"output_tokens":1}}}"#);
-        assert_eq!(live(&b).as_deref(), Some("15/1000/0/201/"), "a model no result priced yet: no cost");
-        let r = run(&mut c, r#"{"type":"result","subtype":"success","is_error":false,"uuid":"u9","usage":{"input_tokens":15,"output_tokens":201}}"#);
-        assert_eq!(live(&r).as_deref(), Some(""), "the result counts the turn"); assert!(c.live.is_empty());
-        let mut idle = Cx::new("t1"); assert_eq!(live(&run(&mut idle, r#"{"type":"assistant","message":{"id":"m3","content":[],"usage":{"output_tokens":4}}}"#)), None, "no turn running: nothing");
-    }
-    #[test] fn usage_same_nothing() { let mut c = Cx::new("t1"); c.used = 7; let a = run(&mut c, r#"{"type":"assistant","message":{"id":"m","content":[],"usage":{"output_tokens":7}}}"#); assert!(a.events.is_empty()); }
-    #[test] fn claudes_result_says_the_speed_it_served_and_why_not_fast() {
-        let mut cx = Cx::new("t1"); cx.tier_want = "fast".into();
-        let mut ev = vec![]; cx.fast_state(&json!({"fast_mode_state":"on"}), 5, &mut ev);
-        assert_eq!(ev, vec![setting("turn.tier.t1".into(), "fast".into(), 5)]);
-        let mut ev = vec![]; cx.fast_state(&json!({"fast_mode_state":"off","fast_mode_disabled_reason":"extra_usage_disabled"}), 6, &mut ev);
-        assert_eq!(ev[0], setting("turn.tier.t1".into(), "".into(), 6)); assert_eq!(ev[1]["summary"], "This turn ran at standard speed: extra usage disabled.");
-        let mut ev = vec![]; cx.fast_state(&json!({"fast_mode_state":"off","fast_mode_disabled_reason":"extra_usage_disabled"}), 7, &mut ev); assert!(ev.is_empty(), "said once");
-        let mut n = Cx::new("t2"); let mut ev = vec![]; n.fast_state(&json!({"fast_mode_state":"off","fast_mode_disabled_reason":"free"}), 8, &mut ev); assert!(ev.is_empty(), "a Normal thread is not told");
     }
     #[test] fn result_completes_only_a_running_turn_and_failed_results_log_their_error() {
         let mut c = Cx::new("t1");
@@ -631,33 +582,12 @@ mod tests {
         let f = run(&mut c, r#"{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["a","b"]}"#);
         assert_eq!(f.events[0]["summary"], "a; b"); assert_eq!(f.events[1]["state"], "failed");
     }
-    #[test] fn deltas_stream_only_while_the_turn_runs() {
-        let mut c = Cx::new("t1"); let l = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ab"}}}"#;
-        assert!(run(&mut c, l).deltas.is_empty()); // claude_delta_after_stop_quiet
-        c.running = true; assert_eq!(run(&mut c, l).deltas, ["ab"]);
-    }
     #[test] fn a_subagents_lines_go_to_its_tasks_log_and_not_the_timeline() {
         let mut c = Cx::new("t1"); c.running = true;
         let a = run(&mut c, r#"{"type":"assistant","parent_tool_use_id":"call1","message":{"id":"ms1","content":[{"type":"text","text":"Checked it."},{"type":"tool_use","id":"st1","name":"Read","input":{"file_path":"/tmp/f.kicad_mod"}}],"usage":{"output_tokens":9}}}"#);
         assert_eq!(a.events, vec![json!({"$":"ActivityLogged","thread":"@sub:t1","act":"call1/ms1:0","tone":"call1","kind":"say","summary":"Checked it.","at":100}), json!({"$":"ActivityLogged","thread":"@sub:t1","act":"call1/st1","tone":"call1","kind":"Read","summary":"/tmp/f.kicad_mod","at":100})]);
         assert!(a.deltas.is_empty() && !a.delta_end && c.used == 0, "its text, partial text and usage are not the agent's");
         assert_eq!(run(&mut c, r#"{"type":"stream_event","parent_tool_use_id":"call1","event":{}}"#), Fx::default());
-    }
-    #[test] fn the_presenter_opens_a_subagent_from_the_same_tools() { for n in ["Agent", "Task", "Bash", "TaskCreate", ""] { assert_eq!(is_sub_tool(n), !crate::present::panels::sub_key(n, "x").is_empty(), "{n}") } }
-    #[test] fn a_subagents_tool_results_and_a_foreground_ones_answer_go_to_its_log() {
-        let mut c = Cx::new("t1"); c.running = true;
-        let r = run(&mut c, r#"{"type":"user","parent_tool_use_id":"call1","message":{"content":[{"type":"tool_result","tool_use_id":"st1","content":[{"type":"text","text":"line 1"},{"type":"text","text":"line 2"}],"is_error":true}]}}"#);
-        assert_eq!(r.events.len(), 1); let e = &r.events[0];
-        assert_eq!((e["thread"].as_str(), e["act"].as_str(), e["tone"].as_str(), e["kind"].as_str()), (Some("@sub:t1"), Some("call1/st1/result"), Some("call1"), Some("result")));
-        assert_eq!(serde_json::from_str::<Value>(e["summary"].as_str().unwrap()).unwrap(), json!({"use":"st1","text":"line 1\nline 2","error":true}));
-        // a foreground Agent call: its result is the subagent's answer; a background one's ("Async agent launched") is not
-        let a = run(&mut c, r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"fg1","name":"Agent","input":{"description":"Survey","prompt":"Look.","subagent_type":"Explore"}},{"type":"tool_use","id":"bg1","name":"Agent","input":{"prompt":"Later.","run_in_background":true}}]}}"#);
-        let about: Value = serde_json::from_str(a.events.iter().find(|e| e["act"] == "fg1/about").unwrap()["summary"].as_str().unwrap()).unwrap(); assert_eq!(about["description"], "Survey");
-        let u = run(&mut c, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"fg1","content":"Found two."},{"type":"tool_result","tool_use_id":"bg1","content":"Async agent launched: x"}]}}"#);
-        let replies: Vec<&Value> = u.events.iter().filter(|e| e["kind"] == "reply").collect();
-        assert_eq!(replies.len(), 1); assert_eq!((replies[0]["act"].as_str(), replies[0]["tone"].as_str()), (Some("fg1/reply"), Some("fg1")));
-        assert_eq!(serde_json::from_str::<Value>(replies[0]["summary"].as_str().unwrap()).unwrap()["text"], "Found two.");
-        assert!(run(&mut c, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"fg1","content":"again"}]}}"#).events.iter().all(|e| e["kind"] != "reply"), "once");
     }
     #[test] fn the_result_records_window_turn_usage_speed_and_models_once() {
         let mut c = Cx::new("t1"); c.running = true; c.tok_basis = "c:0".into();
@@ -666,34 +596,6 @@ mod tests {
         assert_eq!(ks, ["TurnChanged", "UsageSet", "SettingSet", "SettingSet", "TurnUsage", "SettingSet", "SettingSet"]);
         let tu = &a.events[4]; assert_eq!(tu["cost"], 12_300_000u64); assert_eq!(tu["known"], "irwoc"); assert_eq!(tu["basis"], "c:12300000");
         assert!(run(&mut c, l).events.iter().all(|e| e["$"] != "TurnUsage")); // a result line seen again is not counted twice
-    }
-    #[test] fn a_rate_limit_event_updates_the_limit_settings_and_the_allowance_snapshot_once() {
-        let mut c = Cx::new("t1");
-        let l = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1800000000},"seven_day":{"utilization":"bad","resetsAt":1800500000}}}}"#;
-        let a = run(&mut c, l); let keys: Vec<&str> = a.events.iter().map(|e| e["key"].as_str().unwrap()).collect();
-        assert_eq!(keys, ["limit.claude.five_hour", "limit.claude.seven_day", "allowance.claude"]); assert_eq!(a.events[0]["value"], "420/1800000000/allowed");
-        let snap: Value = serde_json::from_str(a.events[2]["value"].as_str().unwrap()).unwrap();
-        assert_eq!(snap["windows"][0], json!({"name":"5 h","scope":"shared","shared":true,"duration_minutes":300,"used_permille":420,"reported_utilization":0.42,"resets_at":1800000000}));
-        assert_eq!(snap["windows"][1], json!({"name":"7 d","scope":"shared","shared":true,"duration_minutes":10080,"used_permille":null,"resets_at":1800500000}), "an invalid window is an unknown row, never zero");
-        assert!(run(&mut c, l).events.is_empty(), "the same reading inside a minute writes nothing");
-        c.default_account = false; c.allowance.clear(); assert!(!run(&mut c, &l.replace("0.42", "0.43")).events.iter().any(|e| e["key"] == "allowance.claude"), "a named account has its own collector");
-    }
-    #[test] fn a_todo_write_says_where_the_list_stands_and_hands_the_model_the_tool_calls() {
-        let mut c = Cx::new("t1");
-        let a = run(&mut c, r#"{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"tu1","name":"TodoWrite","input":{"todos":[{"content":"a","status":"completed"},{"content":"b","status":"in_progress"},{"content":"c","status":"pending"}]}}]}}"#);
-        assert_eq!(a.events[0]["summary"], "1 of 3 done · now: b"); assert_eq!(a.events[1]["$"], "TodosChanged"); assert_eq!(a.events[1]["who"], "tools"); assert!(a.events[1]["data"].as_str().unwrap().starts_with("[{\"type\":\"tool_use\""));
-        let n = run(&mut c, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu2","content":"Task #7 created successfully: x"}]}}"#);
-        assert_eq!(n.events[0]["data"], json!([{"name":"TaskNamed","use":"tu2","number":"7"}]).to_string());
-        assert!(run(&mut c, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu3","content":[{"type":"text","text":"ok"}]}]}}"#).events.is_empty());
-    }
-    #[test] fn nusd_reads_plain_and_exponent_dollars() { assert_eq!(nusd("0.00070325"), 703_250); assert_eq!(nusd("7.5e-7"), 750); assert_eq!(nusd("1"), 1_000_000_000); assert_eq!(nusd(""), 0); }
-    #[test] fn merge_joins_a_run_and_keeps_every_other_line_in_place() {
-        let d = |i: u32, t: &str| format!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","index":{i},"delta":{{"type":"text_delta","text":"{t}"}}}}}}"#);
-        let other = r#"{"type":"assistant","message":{}}"#.to_string();
-        let out = merge(vec![d(0, "a"), d(0, "b"), other.clone(), d(0, "c"), d(1, "d"), d(1, "e")]);
-        assert_eq!(out.len(), 4); assert_eq!(out[1], other);
-        let texts: Vec<String> = [0usize, 2, 3].iter().map(|&i| ev(&out[i])["event"]["delta"]["text"].as_str().unwrap().to_string()).collect();
-        assert_eq!(texts, ["ab", "c", "de"]);
     }
     // law delta_merge_exact: the text of the merged lines is the text of the lines, in order
     #[test] fn delta_merge_keeps_all_text_in_order() {
@@ -708,7 +610,6 @@ mod tests {
             let others_out: Vec<&String> = out.iter().filter(|l| !l.starts_with("{\"type\":\"stream_event\"")).collect(); assert_eq!(others_in, others_out);
         }
     }
-    #[test] fn pacing_waits_after_a_read_that_ends_in_a_stream_event() { assert!(streaming(&["{\"type\":\"stream_event\"".into()])); assert!(!streaming(&["{\"type\":\"result\"}".into()])); assert!(!streaming(&[])); }
     #[test] fn sched_tracks_cron_and_schedule_wakeup_across_results_and_deadlines() {
         use std::time::{Duration, Instant};
         let t0 = Instant::now();

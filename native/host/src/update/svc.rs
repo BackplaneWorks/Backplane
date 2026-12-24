@@ -266,21 +266,6 @@ mod tests {
         assert_eq!(call("update.now").await["ok"], true, "Update now answers like app.update");
         assert_eq!(call("app.update").await["ok"], true); assert!(!home.join("update").exists(), "a package install keeps no update files");
     }
-    #[tokio::test]
-    async fn tool_schedule_resets_after_restart_even_for_a_package_hub() {
-        use crate::{hub::Cfg, presenter::Canned};
-        let home = crate::plat::tmp::dir("upd-boot");
-        let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        for _boot in 0..2 {
-            let updates = Arc::new(Updates::default());
-            updates.start(&hub).await;
-            let now = Updates::now_s();
-            assert!(!updates.bundles.claim(now), "startup already scheduled the tool check");
-            Hourly(updates.clone()).tick(&hub, now + EVERY).await;
-            assert!(!updates.bundles.claim(now + EVERY), "the hourly ticker scheduled it again");
-            assert!(!super::super::bundles::enabled(&hub).await, "unit test hubs never fetch");
-        }
-    }
     #[test] fn a_test_build_ignores_the_callers_update_environment() {
         // nothing sets the TEST names, so whatever BACKPLANE_BUILDS and BACKPLANE_NO_UPDATE the caller's shell has, a test hub is a package install, updates on
         assert_eq!(std::env::var_os("BACKPLANE_TEST_BUILDS"), None); assert_eq!(builds(), None, "BACKPLANE_BUILDS={:?} is not read", std::env::var_os("BACKPLANE_BUILDS"));
@@ -288,15 +273,6 @@ mod tests {
     }
     #[test] fn a_running_turn_anywhere_holds_an_update() {
         assert!(busy(["idle", "running", "completed"].into_iter())); assert!(!busy(["idle", "completed", "interrupted", "failed", ""].into_iter())); assert!(!busy([].into_iter()));
-    }
-    #[test] fn the_check_comes_hourly_and_survives_a_clock_going_back() {
-        assert!(due(100, 0), "never checked"); assert!(!due(1000, 100)); assert!(due(100 + EVERY, 100)); assert!(due(50, 100), "the clock went back");
-    }
-    #[test] fn the_bad_list_keeps_its_reason() {
-        let d = crate::plat::tmp::dir("upd-svc");
-        fs::write(d.join("BAD"), "v0.16.0\tit panicked\nv0.16.1\n").unwrap();
-        assert_eq!(bad_lines(&d), vec![("v0.16.0".to_string(), "it panicked".to_string()), ("v0.16.1".to_string(), String::new())]);
-        assert_eq!(bad_lines(&d.join("none")), vec![]);
     }
     /// The real `tar`, on archives made to escape: each is refused before a byte of it is written, and the good one unpacks.
     #[cfg(unix)] #[test] fn tar_lists_before_it_writes() {

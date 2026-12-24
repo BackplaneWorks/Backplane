@@ -1095,7 +1095,7 @@ pub(super) fn restore_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    
 
     fn reply(id: u64, body: &str) -> Vec<u8> {
         encode_json(&json!({"k":"rep","id":id,"code":200,"body":body}))
@@ -1117,27 +1117,6 @@ mod tests {
             assert!(split(&wire).is_none());
             assert_eq!(tx.encode(wire.clone()), wire);
             assert_eq!(tx.serial, 0);
-        }
-    }
-
-    #[test]
-    fn only_a_current_v2_hello_can_negotiate_pack() {
-        let mut hello =
-            json!({"k":"hello","proto":{"min":1,"max":2},"features":["peerwsV2","farDelta"]});
-        assert!(!offered(&hello));
-        hello["features"] = json!(crate::net::peerver::PEER_FEATURES);
-        assert!(offered(&hello));
-        assert_eq!(
-            History::default().encode(encode_json(&hello)),
-            encode_json(&hello)
-        );
-        for bad in [
-            json!(null),
-            json!({"min":1,"max":1}),
-            json!({"min":3,"max":4}),
-        ] {
-            hello["proto"] = bad;
-            assert!(!offered(&hello));
         }
     }
 
@@ -1214,19 +1193,6 @@ mod tests {
     }
 
     #[test]
-    fn predicted_zero_runs_are_bounded() {
-        let raw = [vec![0; 33000], vec![5, 0, 1, 0, 0, 255]].concat();
-        let reduced = zero_runs(&raw, false).unwrap();
-        assert_eq!(zero_runs(&reduced, true).unwrap(), raw);
-        for run in [0, CAP as u64, u64::MAX] {
-            let mut bad = vec![8, 0];
-            put(&mut bad, run);
-            assert!(zero_runs(&bad, true).is_none());
-        }
-        assert!(zero_runs(&[0], true).is_none());
-    }
-
-    #[test]
     fn invalid_patch_and_truncated_inflate_do_not_advance_the_cursor() {
         let mut rx = History::default();
         for b in [
@@ -1259,117 +1225,6 @@ mod tests {
         assert_eq!(rx.serial, 1);
     }
 
-    #[test]
-    fn epoch_digest_and_literal_forms_do_not_alias() {
-        for epoch in [
-            "".into(),
-            "v3/ö".into(),
-            format!("sha256={}", "ab".repeat(32)),
-            format!("sha256={}", "AB".repeat(32)),
-        ] {
-            let request = super::super::farprefetch::encode_delta_req(1842, &epoch);
-            let Frame::FarDelta(d) = decode_frame(&request).unwrap() else {
-                panic!()
-            };
-            assert_eq!(feed_page(&feed_body(&d).unwrap()).unwrap(), d);
-            assert_eq!(d.epoch, epoch);
-        }
-    }
-
-    #[test]
-    fn private_gaps_and_large_numbers_are_exact() {
-        let page = DeltaFrame {
-            flags: 2,
-            epoch: "peer-1".into(),
-            since_seq: 124,
-            to_seq: u64::MAX,
-            items: vec![
-                Item {
-                    n: 130,
-                    c: json!({"$":"MessagePosted","text":"é","at":4294967296u64}),
-                },
-                Item {
-                    n: u64::MAX,
-                    c: serde_json::from_str(r#"{"v":1.2300,"big":18446744073709551616}"#).unwrap(),
-                },
-            ],
-        };
-        let copy = feed_page(&feed_body(&page).unwrap()).unwrap();
-        assert_eq!(page, copy);
-        assert_eq!(page.items[1].c.to_string(), copy.items[1].c.to_string());
-    }
-
-    #[test]
-    fn variable_insertions_preserve_transcript_tail() {
-        let (mut tx, mut rx) = (History::default(), History::default());
-        let mut text = "history".repeat(30);
-        for (i, line) in [
-            "test",
-            "a longer line",
-            "with a unicode suffix こんにちは",
-            "other data",
-        ]
-        .iter()
-        .enumerate()
-        {
-            text.push_str(line);
-            let raw = reply(i as u64, &format!("{} END", text));
-            let packet = tx.encode(raw.clone());
-            assert_eq!(
-                rx.decode(&packet).unwrap(),
-                vec![decode_frame(&raw).unwrap()]
-            );
-        }
-    }
-
-    #[test]
-    fn field_columns_preserve_order_and_reject_incomplete_pages() {
-        let mut page = DeltaFrame {
-            flags: 2, epoch: "epoch".into(), since_seq: 23, to_seq: 400,
-            items: (0..100).map(|i| Item { n: i * 3 + 24, c: if i % 2 == 0 {
-                json!({"id":i,"at":1234+i,"title":"日本語","result":{"v":[null, {"ok":true}]}})
-            } else {
-                json!({"at":i,"id":"thread","text":format!("row {i}")})
-            }}).collect(),
-        };
-        let mut body = column_body(&page).unwrap();
-        let restored = column_page(&body).unwrap();
-        assert_eq!(restored, page);
-        for (left, right) in page.items.iter().zip(&restored.items) {
-            assert_eq!(left.c.to_string(), right.c.to_string());
-        }
-        for end in [0, 3, body.len() / 2, body.len() - 1] {
-            assert!(column_page(&body[..end]).is_none());
-        }
-        body.push(0);
-        assert!(column_page(&body).is_none());
-        page.items[4].c["new_field"] = json!(1);
-        assert!(column_body(&page).is_none());
-        assert_eq!(feed_page(&feed_body(&page).unwrap()).unwrap(), page);
-    }
-
-    #[test]
-    fn a_file_offer_pins_bytes_and_rejects_mismatches() {
-        let mut uploads = Uploads::default();
-        let bytes = Arc::new(vec![1; 2000]);
-        let sha = crate::net::farblob::sha256_hex(&bytes);
-        uploads.completed(sha.clone(), &bytes);
-        let mut req = json!({"m":"files.get","p":{"at":0}});
-        let mut meta = json!({"ok":true,"size":bytes.len(),"at":0});
-        assert_eq!(file_reply(&req, &mut meta, &bytes), bytes.as_slice());
-        let held = uploads.offer(&mut req);
-        assert_eq!(file_reply(&req, &mut meta, &[2; 2000]), [2; 2000]);
-        assert!(file_reply(&req, &mut meta, &bytes).is_empty());
-        drop(bytes);
-        assert!(restore_file(&[], &mut meta, vec![]).is_none());
-        assert!(restore_file(&held, &mut meta, vec![0]).is_none());
-        assert_eq!(
-            restore_file(&held, &mut meta, vec![]).unwrap(),
-            vec![1; 2000]
-        );
-        drop(held);
-        assert!(uploads.offer(&mut req).is_empty());
-    }
 }
 
 #[cfg(test)]

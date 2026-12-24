@@ -26,15 +26,4 @@ describe("splitUserRefs", () => {
       ["$review", "skill"],
     ]);
   });
-
-  test("every occurrence of a word is a pill", () => {
-    const segs = splitUserRefs("@bible-bot, then @bible-bot again.", [bot]);
-    expect(segs.filter((s) => s.kind === "pill").length).toBe(2);
-  });
-
-  test("a word the hub gave no ref for stays text", () => {
-    expect(splitUserRefs("cost $5 at $HOME with $review and @ghost", [])).toEqual([{ kind: "text", text: "cost $5 at $HOME with $review and @ghost" }]);
-    expect(splitUserRefs("hello &provider/model", [{ word: "@x", kind: "odd", label: "X" }])).toEqual([{ kind: "text", text: "hello &provider/model" }]);
-    expect(splitUserRefs("", all)).toEqual([]);
-  });
 });

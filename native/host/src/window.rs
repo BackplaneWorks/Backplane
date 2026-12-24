@@ -1,6 +1,5 @@
 //! A thread page's `window` object, computed by native (
-//! src/server/thin-window, equal to the JS hub's on the six reference threads of
-//! test/hub/fixtures/windows.json). Rust reads the page out of its own index and hands over rows and counts;
+//! src/server/thin-window). Rust reads the page out of its own index and hands over rows and counts;
 //! the fold/context logic (60+ laws) stays in . One process per request for now.
 use crate::model::{Page, Row};
 use serde_json::Value;

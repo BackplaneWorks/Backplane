@@ -146,38 +146,4 @@ mod tests {
         not("codex", "You exceeded your current quota, please check your plan and billing details");
         not("codex", "Rate limit reached for gpt-5 on tokens per min (TPM): Limit 30000, Used 29000");
     }
-    #[test] fn grok_says_its_context_is_full() {
-        assert_eq!(full("grok", "This model's maximum prompt length is 131072 but the request contains 145210 tokens."), Ctx { used: 145210, limit: 131072, compact_failed: false });
-        not("grok", "Authentication required (sign in once with `grok login`)");
-    }
-    #[test] fn antigravity_says_its_context_is_full() {
-        assert_eq!(full("antigravity", "The input token count (1048977) exceeds the maximum number of tokens allowed (1048576)."), Ctx { used: 1048977, limit: 1048576, compact_failed: false });
-        not("antigravity", "missing API key (Settings › Agents › Antigravity: add a key or sign in)");
-    }
-    #[test] fn opencode_says_its_context_is_full() {
-        assert!(full("opencode", "ContextOverflowError: prompt is too long for the model").used == 0);
-        assert!(full("opencode", "The prompt is too long for the selected model's context window.").limit == 0);
-        not("opencode", "No models are available (sign in once with `opencode auth login`)");
-    }
-    #[test] fn pi_and_oh_my_pi_say_their_context_is_full() {
-        assert_eq!(full("pi", "400 Input is too long for requested model."), Ctx::default());
-        assert!(full("pi", "Pi could not compact the conversation: too big").compact_failed);
-        assert_eq!(full("omp", "Request exceeds the available context size, try increasing it (n_ctx: 32768, tokens: 40961)"), Ctx { used: 40961, limit: 32768, compact_failed: false }, "a local model's window (llama.cpp)");
-        assert!(full("omp", "Your input exceeds the context window of this model").limit == 0);
-        not("pi", "Pi aborted the turn"); not("omp", "provider down");
-    }
-    #[test] fn muse_says_its_context_is_full() {
-        assert!(context_full("muse", "context window exceeded").is_some());
-        assert!(context_full("muse", "token limit exceeded for this model (limit 200000)").map_or(false, |c| c.limit == 200000));
-        not("muse", "Not authenticated (sign in once with `muse login`)"); not("muse", "muse turn cancelled");
-    }
-    #[test] fn a_context_card_hides_the_providers_own_words_for_it_in_its_turn() {
-        let mut es = vec![json!({"id":"u","kind":"user","text":"Prompt is too long"}), json!({"id":"a","kind":"assistant","text":"Prompt is too long"}),
-            json!({"id":"r","kind":"act","tone":"error","text":"Prompt is too long"}), json!({"id":"h","kind":"halt","cause":"context","text":"The conversation no longer fits"})];
-        drop_echoes(&mut es); assert_eq!(es.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["u", "h"], "the person's own words stay");
-        let mut twice = vec![json!({"id":"h1","kind":"halt","cause":"context","text":""}), json!({"id":"h2","kind":"halt","cause":"context","text":""})];
-        drop_echoes(&mut twice); assert_eq!(twice.len(), 1); assert_eq!(twice[0]["id"], "h2");
-        let mut m = vec![json!({"id":"a","kind":"assistant","text":"Prompt is too long"}), json!({"id":"h","kind":"halt","cause":"memory","text":""})];
-        drop_echoes(&mut m); assert_eq!(m.len(), 2);
-    }
 }

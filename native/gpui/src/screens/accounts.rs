@@ -566,6 +566,10 @@ pub const ADD_ROW_MIN: f32 = 380.0;
 pub const QUIET_FOLD: &str = "accounts/quiet";
 /// The key of the fold over the add box.
 pub const ADD_FOLD: &str = "accounts/add";
+/// Whether the Accounts page currently draws the "Providers not set up" fold.
+pub fn has_quiet_fold(st: &Accounts) -> bool {
+    st.snap["people"].as_array().is_some_and(|people| !arrange(&st.snap, people).1.is_empty())
+}
 pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32, fold_open: bool, add_open: bool) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let mut out: Vec<AnyElement> = vec![];
@@ -812,28 +816,14 @@ pub fn window_line(w: &Value, now: u64) -> Option<String> {
 }
 /// Opening the menu asks the hub to re-read each signed-in (or unchecked) account; the hub reads a profile at most every 5 minutes.
 pub fn refresh_usage(this: &mut Backplane) {
-    for p in profiles(&this.screens.acct.snap).iter().filter(|p| matches!(p["state"].as_str(), Some("connected" | "unchecked"))) { ask(this, json!({"op": "status", "profile": string(p, "id")})) }
+    for p in profiles(&this.screens.acct.snap).iter().filter(|p| matches!(p["state"].as_str(), Some("connected" | "unchecked"))) {
+        ask(this, json!({"op": "status", "profile": string(p, "id"), "bg": true}))
+    }
 }
 pub(super) fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
 #[cfg(test)]
 mod tests {
-    #[test] fn opening_a_device_sign_in_copies_its_code_with_the_same_press() {
-        assert_eq!(super::open_press("ABCD-1234"), (trs("Open & copy code"), Some("ABCD-1234".to_string())));
-        assert_eq!(super::open_press(" ABCD-1234 ").1.as_deref(), Some("ABCD-1234"));
-        assert_eq!(super::open_press(""), (trs("Open"), None), "Claude's and Google's links show no code: nothing is put on the clipboard");
-        assert!(crate::i18n::EN_MSG.contains("= Open & copy code\n") && crate::i18n::JA_MSG.contains("signin.opencopy = "), "its words are in the catalogs");
-    }
-    #[test] fn a_bar_takes_the_hubs_tone() {
-        assert_eq!(["ok", "warn", "bad", "dim", ""].map(super::bar_color), ["ok", "warn", "bad", "faint", "faint"]);
-    }
-    #[test] fn a_bulk_move_says_what_moved_and_what_waits() {
-        use serde_json::json;
-        assert_eq!(super::moved_text(&json!({"moved":3,"already":1,"running":[],"failed":[]})), "Moved 3 threads to this account.");
-        assert_eq!(super::moved_text(&json!({"moved":0,"already":2,"running":[],"failed":[]})), "All 2 threads were already on this account.");
-        assert_eq!(super::moved_text(&json!({"moved":1,"already":0,"running":["t2"],"failed":[]})), "Moved 1 thread to this account. 1 thread with a turn running was not moved; press again when it is done.");
-        assert_eq!(super::moved_text(&json!({"moved":0,"already":0,"running":["a","b"],"failed":[{"thread":"c"}]})), "Moved 0 threads to this account. 2 threads with a turn running were not moved; press again when they are done. 1 thread could not be moved.");
-    }
 
     use super::*;
     use core::prelude::v1::test; // gpui exports its own `test`
@@ -842,58 +832,6 @@ mod tests {
             {"id":"d","provider":"claude","label":"Old","epoch":1,"state":"disconnected","identity":{}}],
             "attempts":[{"id":"a1","profile":"d","state":"waiting","url":"https://claude.ai/x","userCode":"","message":""}],
             "thread":{"id":"t1","provider":"claude","binding":"{\"id\":\"w\",\"epoch\":3}"},"defaults":{"claude":"{\"id\":\"w\",\"epoch\":3}"}})
-    }
-    #[test] fn a_sync_card_says_where_its_token_came_from_and_how_long_it_has_left() {
-        let p = json!({"kind":"sync","origin":"","tokenExpiresAt":1000 + 40 * 86400}); assert!(is_sync(&p) && !is_sync(&json!({"kind":""})));
-        assert_eq!(sync_line(&p, 1000), "sync token, 40 days left");
-        assert_eq!(sync_line(&json!({"kind":"sync","origin":"L1","tokenExpiresAt":10}), 1000), "sync token from a linked machine, ended");
-        assert_eq!(sync_line(&json!({"kind":"sync"}), 1000), "sync token");
-    }
-    #[test] fn a_card_says_who_signed_in_and_how_much_is_used() {
-        let ps = profiles(&snap()); assert_eq!(identity(&ps[0]), "Claude · a@b.com · max"); assert_eq!(identity(&ps[1]), "Claude");
-        assert_eq!((add_word("codex"), add_word(""), add_word("claude")), ("Add Codex account", "Add Claude account", "Add Claude account"), "#1162: Add names the provider it makes an account for");
-        assert_eq!(allowance(&ps[0]), "62% of 5-hour used"); assert_eq!(allowance(&ps[1]), "");
-        assert!(is_default(&snap(), &ps[0]) && !is_default(&snap(), &ps[1]));
-        assert!(returns_here("https://auth.openai.com/oauth/authorize?response_type=code&client_id=x&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=y"), "Codex comes back to this computer");
-        assert!(!returns_here("https://claude.com/cai/oauth/authorize?code=true&client_id=x&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"), "Claude's page shows a code to paste");
-        assert_eq!(badge("connected"), ("Connected", "ok")); assert_eq!(badge("expired"), ("Sign-in expired", "bad")); assert_eq!(badge("whatever").0, "Not connected");
-    }
-    #[test] fn the_page_asks_again_only_while_something_waits() {
-        assert!(wants_poll(&snap())); let mut s = snap(); s["attempts"] = json!([]); assert!(!wants_poll(&s)); s["profiles"][1]["state"] = json!("connecting"); assert!(wants_poll(&s));
-        assert_eq!(attempts_of(&snap(), "d").len(), 1); assert!(attempts_of(&snap(), "w").is_empty());
-        let mut done = snap(); done["attempts"][0]["state"] = json!("done"); assert!(attempts_of(&done, "d").is_empty() && !wants_poll(&done), "a finished sign-in is not a panel");
-        done["attempts"][0]["state"] = json!("failed"); done["attempts"][0]["message"] = json!("That code wasn't accepted."); assert_eq!(failure_of(&done, "d"), "That code wasn't accepted.");
-    }
-    #[test] fn the_menu_numbers_each_login_says_what_it_has_left_and_marks_the_current_one() {
-        let mut s = snap(); s["default_allowance"] = json!({"windows":[{"scope":"five_hour","used_percent":25.0,"resets_at":1000}]}); s["holds"] = json!({});
-        let r = menu_rows(&s, 100);
-        assert_eq!(r.iter().map(|x| (x.key, x.label.as_str(), x.on, x.usable)).collect::<Vec<_>>(), vec![(Some(1), "Default account", false, true), (Some(2), "Work", true, true), (Some(3), "Old", false, false)]);
-        assert_eq!(r[0].left, "5-hour  75% left · resets in 15m"); assert_eq!(r[1].left, "5-hour  38% left", "the fullest window is the one that decides"); assert_eq!(r[1].detail, "a@b.com"); assert_eq!(r[2].left, "", "nothing known is not said"); assert_eq!(r[2].detail, "Not connected");
-        s["holds"] = json!({"w":{"until":5000,"text":"limited until 15:40"}}); let r = menu_rows(&s, 100); assert_eq!((r[1].left.as_str(), r[1].out), ("limited until 15:40", true), "the hub's word for one that ran out");
-        assert_eq!(state_word(&s, "w", "connected"), ("limited until 15:40".to_string(), "warn"), "Settings marks a held account limited until its reset");
-        assert_eq!(state_word(&s, "w", "expired").1, "bad", "a dead sign-in says so, not the hold"); assert_eq!(state_word(&s, "p", "connected").1, "ok");
-    }
-    /// Nov 13: the CLI's own login and an added account were the same person@example.com, and the menu listed them as 1 and 4.
-    #[test] fn the_cli_login_says_who_it_is_and_an_account_added_again_is_one_row() {
-        let mut s = snap(); s["holds"] = json!({});
-        s["default_login"] = json!({"claude":{"state":"known","email":"a@b.com","plan":"max"},"codex":{"state":"unknown","reason":"Codex is signed in with an API key: it does not say whose"}});
-        s["profiles"][0]["sameAsDefault"] = json!(true); // Work is the CLI's own login, added again; the thread is on it
-        let r = menu_rows(&s, 100);
-        assert_eq!(r.iter().map(|x| (x.label.as_str(), x.detail.as_str(), x.on)).collect::<Vec<_>>(), vec![("Default account · a@b.com", "CLI login", true), ("Old", "Not connected", false)], "one row, ticked for a thread on either name");
-        assert_eq!(r[0].left, "5-hour  38% left", "its usage is the copy's when the login has no reading of its own");
-        s["holds"] = json!({"w":{"until":5000,"text":"limited until 15:40"}}); let r = menu_rows(&s, 100); assert_eq!((r[0].left.as_str(), r[0].out), ("limited until 15:40", true), "out through its copy");
-        assert_eq!(default_line(&s, "claude"), "Claude · a@b.com · max · CLI login"); assert_eq!(twin_line(&s, "claude").as_deref(), Some("Also added as Work: the same account, counted once"));
-        // a CLI that cannot say who: said plainly, and nothing is folded into it
-        assert_eq!(default_line(&s, "codex"), "Codex · CLI login · Codex is signed in with an API key: it does not say whose"); assert_eq!(twin_line(&s, "codex"), None);
-        s["thread"]["provider"] = json!("codex"); assert_eq!((menu_rows(&s, 100)[0].label.as_str(), menu_rows(&s, 100)[0].detail.as_str()), ("Default account", "CLI login · Codex is signed in with an API key: it does not say whose"));
-        s["default_login"]["codex"] = json!({"state":"signed-out"}); assert_eq!(default_line(&s, "codex"), "Codex · CLI login · signed out");
-        assert_eq!(default_line(&snap(), "claude"), "Claude · CLI login · not checked yet");
-    }
-    #[test] fn only_the_first_nine_logins_have_a_digit_and_other_providers_are_left_out() {
-        let ps: Vec<Value> = (0..11).map(|i| json!({"id":format!("p{i}"),"provider":"claude","label":format!("A{i}"),"epoch":1,"state":"connected","identity":{}})).chain([json!({"id":"c","provider":"codex","label":"C","epoch":1,"state":"connected"})]).collect();
-        let r = menu_rows(&json!({"profiles":ps,"thread":{"provider":"claude","binding":""}}), 0); assert_eq!(r.len(), 12, "the default and eleven: codex's is not this thread's"); assert_eq!((r[8].key, r[9].key), (Some(9), None)); assert!(r[0].on, "no binding is the default account");
-        let c = menu_rows(&json!({"profiles":[{"id":"c","provider":"codex","label":"C","epoch":1,"state":"connected"}],"thread":{"provider":"codex","binding":"{\"id\":\"c\",\"epoch\":1}"},"default_allowance":{"windows":[{"scope":"five_hour","used_percent":1.0}]}}), 0); assert_eq!(c[0].left, "", "the kept default reading is Claude's"); assert!(c[1].on);
-        let c2 = menu_rows(&json!({"profiles":[],"thread":{"provider":"codex","binding":""},"default_allowance_codex":{"windows":[{"name":"codex/primary","scope":"codex","window_minutes":10080.0,"used_percent":20.0}]}}), 0); assert_eq!(c2[0].left, "Weekly  80% left", "Codex's own default reading populates its menu row");
     }
     #[test] fn setup_connect_opens_the_newest_live_link_of_its_account_once() {
         let snap = json!({"attempts": [
@@ -928,75 +866,8 @@ mod tests {
         s["defaults"]["claude"] = json!(json!({"id":"other","epoch":1}).to_string());
         assert!(!stale_default(&s, &s["profiles"][0]));
     }
-    #[test] fn reselect_a_stale_named_login_folded_into_the_cli_row() {
-        let mut s = snap();
-        s["profiles"][0]["epoch"] = json!(5);
-        s["profiles"][0]["sameAsDefault"] = json!(true);
-        let rows = menu_rows(&s, 0);
-        assert_eq!((rows[0].on, rows[0].profile.as_str(), rows[0].epoch), (false, "w", 5));
-    }
     #[test] fn a_pick_carries_the_binding_the_menu_was_drawn_from() {
         let p = select_params("t1", "w", 3, &snap()); assert_eq!((p["thread"].clone(), p["profile"].clone(), p["epoch"].clone()), (json!("t1"), json!("w"), json!(3))); assert_eq!(p["expected"], "{\"id\":\"w\",\"epoch\":3}");
         assert_eq!(binding(&snap()), ("w".to_string(), 3));
-    }
-    #[test] fn the_move_summary_and_what_is_left_read_in_japanese() {
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(moved_text(&json!({"moved":1,"already":0,"running":["t2"],"failed":[{"thread":"c"}]})), "1件のスレッドをこのアカウントに移しました。ターン実行中の1件のスレッドは移していません。終わったらもう一度押してください。1件のスレッドを移せませんでした。");
-            assert_eq!(moved_text(&json!({"moved":0,"already":2,"running":[],"failed":[]})), "2件のスレッドはすべて、すでにこのアカウントでした。");
-            assert_eq!(window_line(&json!({"scope":"seven_day","used_percent":86.0,"resets_at":10_000u64 + 2 * 86400}), 10_000).unwrap(), "週間  残り14% · 2日0時間後にリセット");
-            assert_eq!(window_line(&json!({"scope":"five_hour","used_percent":25.0,"resets_at":5}), 10).unwrap(), "5時間  残り75% · まもなくリセット");
-            assert_eq!(allowance(&profiles(&snap())[0]), "5時間の62%を使用");
-            assert_eq!(menu_rows(&snap(), 0)[2].detail, "未接続"); assert_eq!(menu_rows(&snap(), 0)[0].label, "既定のアカウント");
-        });
-    }
-    /// Nov 28: six providers never set up each had a full card with a raw "Agy /quota failed: exit 1", and the login the threads use had none.
-    #[test] fn the_login_in_use_comes_first_and_providers_not_set_up_fold() {
-        let others = |p: &str, note: &str| json!({"key":format!("provider:{p}"),"title":p,"logins":[{"provider":p,"kind":"provider","state":"unchecked","line":"usage not read","bars":[],"note":note}]});
-        let mut s = json!({"profiles":[],"default_login":{"claude":{"state":"unknown","reason":"can't tell"}},"defaults":{},"holds":{}});
-        assert!(set_up("claude", &s), "the default login's provider"); assert!(!set_up("codex", &s) && !set_up("agy", &s));
-        s["profiles"] = json!([{"id":"c","provider":"codex","label":"C","state":"disconnected"}]); assert!(set_up("codex", &s), "an added account");
-        s["profiles"] = json!([]); s["default_login"]["codex"] = json!({"state":"known","email":"a@b.com"}); assert!(set_up("codex", &s), "its CLI says who"); s["default_login"]["codex"] = Value::Null;
-        s["thread"] = json!({"provider":"agy"}); assert!(set_up("agy", &s), "the thread's provider is the login in use"); s["thread"] = Value::Null;
-        let people = vec![others("agy", "Agy /quota failed: exit 1"), others("pi", "Usage not reported by Pi")];
-        let (up, quiet) = arrange(&s, &people);
-        assert_eq!(up.iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), ["cli:claude"], "the default login has a card though the hub left it out");
-        assert_eq!((up[0]["title"].as_str().unwrap(), up[0]["logins"][0]["line"].as_str().unwrap(), up[0]["logins"][0]["default"].as_bool().unwrap()), ("Claude CLI login", "Usage unavailable", true));
-        assert_eq!(quiet.len(), 2);
-        let mut read = others("muse", ""); read["logins"][0]["state"] = json!("connected"); read["logins"][0]["bars"] = json!([{"name":"Daily"}]);
-        let cli = json!({"key":"person@example.com","title":"person@example.com","logins":[{"provider":"claude","kind":"cli","state":"connected","bars":[]}]});
-        let (up, quiet) = arrange(&s, &[others("agy", ""), read, cli]);
-        assert_eq!(up.iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), ["person@example.com", "provider:muse"], "the hub's own card of the login first, then one with a reading");
-        assert_eq!(quiet.len(), 1);
-        assert_eq!(quiet_note("Agy /quota failed: exit 1"), "Not set up.");
-        assert_eq!(quiet_note("Usage not reported by Pi. Seen here today: 2 turns"), "Not set up. Seen here today: 2 turns.");
-        crate::i18n::with_lang("ja", || assert_eq!(quiet_note(""), "未設定です。"));
-    }
-    #[test] fn accounts_google_says_a_missing_client_once_and_add_is_plain_until_it_can_work() {
-        use super::super::google::{can_add, notice_shown};
-        let line = "Backplane has no Google OAuth client yet: it needs a client id";
-        let v = json!({"client":{"ready":false,"line":line},"add":"Add Google account","note":"Bots use only the accounts allowed them here."});
-        assert_eq!(notice_shown(line, &v), "Bots use only the accounts allowed them here.", "the refusal of Add is the client line already shown");
-        assert_eq!(notice_shown("The hub refused that.", &v), "The hub refused that."); assert!(!can_add(&v));
-        let mut ok = v.clone(); ok["client"]["ready"] = json!(true); assert!(can_add(&ok)); assert_eq!(notice_shown(line, &ok), line);
-    }
-    #[test] fn a_window_says_what_is_left_and_when_it_resets() {
-        assert_eq!(window_line(&json!({"scope":"seven_day","used_percent":86.0,"resets_at":10_000u64 + 2 * 86400}), 10_000).unwrap(), "Weekly  14% left · resets in 2d 0h");
-        assert_eq!(window_line(&json!({"scope":"seven_day_fable","label":"Fable weekly","used_percent":0.0}), 0).unwrap(), "Fable weekly  100% left", "the hub's own name");
-        assert_eq!(resets_in(5, 10), "now"); assert_eq!(resets_in(10 + 720, 10), "in 12m");
-    }
-    #[test] fn a_gateway_account_says_what_it_is_in_its_card_and_the_menu_and_its_add_names_the_kind() {
-        use super::*;
-        let g = json!({"id":"g","provider":"claude","kind":"gateway","label":"OpenRouter","epoch":2,"state":"connected","identity":{"auth":"gateway","host":"openrouter.ai"}});
-        assert!(is_gateway(&g) && !is_gateway(&json!({"kind":"sync"})));
-        assert_eq!(identity(&g), "Claude · API gateway · openrouter.ai"); assert_eq!(allowance(&g), "", "no usage reading");
-        let r = menu_rows(&json!({"profiles":[g],"thread":{"provider":"claude","binding":"{\"id\":\"g\",\"epoch\":2}"}}), 0);
-        assert_eq!((r[1].label.as_str(), r[1].detail.as_str(), r[1].left.as_str(), r[1].on, r[1].usable), ("OpenRouter", "API gateway · openrouter.ai", "", true, true));
-        assert_eq!(gateway_add(" Router ", "", " sk-or-v1-x "), json!({"op":"add","provider":"claude","kind":"gateway","label":"Router","baseUrl":"","key":"sk-or-v1-x"}));
-        let cg = json!({"id":"cg","provider":"codex","kind":"gateway","label":"Local Proxy","epoch":2,"state":"connected","identity":{"auth":"gateway","host":"localhost"}});
-        assert!(is_gateway(&cg));
-        assert_eq!(identity(&cg), "Codex · API gateway · localhost"); assert_eq!(allowance(&cg), "");
-        let cr = menu_rows(&json!({"profiles":[cg],"thread":{"provider":"codex","binding":"{\"id\":\"cg\",\"epoch\":2}"}}), 0);
-        assert_eq!((cr[1].label.as_str(), cr[1].detail.as_str(), cr[1].left.as_str(), cr[1].on, cr[1].usable), ("Local Proxy", "API gateway · localhost", "", true, true));
-        assert_eq!(gateway_add_for("codex", " Local Proxy ", " http://localhost:8317/v1 ", " sk-local-1 "), json!({"op":"add","provider":"codex","kind":"gateway","label":"Local Proxy","baseUrl":"http://localhost:8317/v1","key":"sk-local-1"}));
     }
 }

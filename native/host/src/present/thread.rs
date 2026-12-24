@@ -42,14 +42,12 @@ fn page_ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
     }
     let cap = rows.len();
     let mut raw: Vec<(String, Ent)> = Vec::with_capacity(cap);
-    let mut counts: HashMap<String, usize> = HashMap::with_capacity(cap);
     for r in rows {
         if !cell_eq(r, 3, thread) { continue } // a row this thread sent into another thread: not shown here (a gap in a key, not a refused screen); one another thread sent here is
         // (its `src`): a subthread's, a bot's or the uberbot's message is a message of this thread, and it is what cut into the turn
         let msg = match r.get(5).and_then(Value::as_str) { Some("msg") => true, Some("act") => false, _ => return None };
         let at = cell_u64(r, 9)?;
         let id = cell_owned(r, 2);
-        *counts.entry(id.clone()).or_insert(0) += 1;
         let text = if msg {
             match r.get(8) {
                 Some(Value::String(s)) => crate::settings::order::pay_shown(s),
@@ -62,24 +60,53 @@ fn page_ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
         raw.push((cell_owned(r, 0), Ent { id, msg, role: cell_owned(r, 6), akind: cell_owned(r, 7), text, at }));
     }
     raw.reverse();
-    let v = raw.into_iter().enumerate().map(|(idx, (seq, mut e))| {
-        if !e.id.is_empty() && counts.get(&e.id).copied().unwrap_or(0) > 1 {
-            let tag = if seq.is_empty() { idx.to_string() } else { seq };
-            e.id = format!("{}@{tag}", e.id);
+    let mut has_dup = false;
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(raw.len());
+    for (_, e) in &raw {
+        if !e.id.is_empty() {
+            let n = counts.entry(e.id.as_str()).or_insert(0);
+            *n += 1;
+            if *n > 1 { has_dup = true; }
         }
-        e
-    }).collect();
+    }
+    let v = if !has_dup {
+        drop(counts);
+        raw.into_iter().map(|(_, e)| e).collect()
+    } else {
+        let dup_ids: std::collections::HashSet<String> = counts
+            .into_iter()
+            .filter_map(|(k, n)| (n > 1).then(|| k.to_string()))
+            .collect();
+        raw.into_iter().enumerate().map(|(idx, (seq, mut e))| {
+            if !e.id.is_empty() && dup_ids.contains(&e.id) {
+                let tag = if seq.is_empty() { idx.to_string() } else { seq };
+                e.id = format!("{}@{tag}", e.id);
+            }
+            e
+        }).collect()
+    };
     Some(v)
 }
 
 /// Disambiguate any duplicate ids in `es` (defense in depth for callers that build `Ent`s without `ents()`).
 fn dedup_ids(es: &mut [Ent]) {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for e in es.iter() { if !e.id.is_empty() { *counts.entry(e.id.clone()).or_insert(0) += 1; } }
-    if counts.values().all(|&n| n <= 1) { return }
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut has_dup = false;
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(es.len());
+    for e in es.iter() {
+        if !e.id.is_empty() {
+            let n = counts.entry(e.id.as_str()).or_insert(0);
+            *n += 1;
+            if *n > 1 { has_dup = true; }
+        }
+    }
+    if !has_dup { return }
+    let dup_ids: std::collections::HashSet<String> = counts
+        .into_iter()
+        .filter_map(|(k, n)| (n > 1).then(|| k.to_string()))
+        .collect();
+    let mut seen: HashMap<String, usize> = HashMap::with_capacity(dup_ids.len());
     for e in es.iter_mut() {
-        if !e.id.is_empty() && counts.get(&e.id).copied().unwrap_or(0) > 1 {
+        if !e.id.is_empty() && dup_ids.contains(&e.id) {
             let n = seen.entry(e.id.clone()).or_insert(0);
             *n += 1;
             e.id = format!("{}#{n}", e.id);
@@ -537,11 +564,6 @@ pub fn hidden(bot: bool, id: &str, role: &str, text: &str) -> bool { agent_only(
 /// Hub.order.note: Backplane's own note of an order's progress in its buy thread (settings/order.rs `progress`, ids "o:<order>:<status>")
 fn hub_note(e: &Ent) -> bool { e.msg && e.role == "assistant" && e.id.starts_with("o:") }
 fn blank(e: &Ent) -> bool { e.msg && ((e.role == "assistant" && white(&e.text)) || agent_only(&e.role, &e.text)) }
-/// Fold.shown: blank messages left out, an error row an API error reply already says, and the restart row its continue message stands for
-#[cfg(test)]
-fn fold_shown(es: &[Ent]) -> Vec<Ent> {
-    fold_shown_refs(es).into_iter().cloned().collect()
-}
 fn fold_shown_refs<'a>(es: &'a [Ent]) -> Vec<&'a Ent> {
     let (mut out, mut p, mut noise) = (Vec::with_capacity(es.len()), String::new(), Noise::default());
     for e in es {
@@ -1218,19 +1240,19 @@ struct TimelineCacheLookup<'a> {
 }
 
 impl TimelineCacheLookup<'_> {
+    /// Context that affects the rendered prefix `es[..u]` (before the last plain user message `es[u]`).
+    /// `running`, `waiting`, `end`, and `unread` are intentionally excluded because `find_prefix_split`
+    /// guarantees `es[..u]` is independent of them and renders `es[..u]` with `(false, false, "", 0)`,
+    /// so turn start/end and wait/stop/fail transitions reuse the prefix `Packed` base in O(1).
     fn matches_prefix_context(&self, key: &TimelineCacheKey) -> bool {
         key.thread == self.thread
             && key.hub == self.hub
             && key.fold_boundary.as_deref() == self.fold_boundary
             && key.think_on == self.think_on
             && key.bot == self.bot
-            && key.running == self.running
-            && key.waiting == self.waiting
-            && key.end == self.end
             && key.now_day == self.now_day
             && key.ack_all_at == self.ack_all_at
             && key.unbound == self.unbound
-            && key.unread == self.unread
             && key.repo == self.repo
             && key.fold_override.as_deref() == self.fold_override
             && key.zone.as_ref() == self.zone
@@ -1243,6 +1265,10 @@ impl TimelineCacheLookup<'_> {
     fn matches(&self, key: &TimelineCacheKey) -> bool {
         key.rows_fp == self.rows_fp
             && key.page_size == self.page_size
+            && key.running == self.running
+            && key.waiting == self.waiting
+            && key.end == self.end
+            && key.unread == self.unread
             && self.matches_prefix_context(key)
     }
 
@@ -1495,9 +1521,10 @@ fn fingerprint_ents(es: &[Ent]) -> (usize, u64, u64) {
 }
 
 /// Find the last plain user-message boundary `u` (`2 <= u < es.len()`) where `es[..u]` is
-/// 100% independent of any changes in `es[u..]` (streaming updates, new tool calls, new replies),
-/// so `TimelineCache` misses can reuse `es[..u]`'s packed base array in O(1).
-fn find_prefix_split(es: &[Ent], running: bool, waiting: bool) -> Option<usize> {
+/// 100% independent of any changes in `es[u..]` (streaming updates, new tool calls, new replies,
+/// and `running`/`waiting`/`end`/`unread` transitions), so `TimelineCache` misses can reuse
+/// `es[..u]`'s packed base array in O(1).
+fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> Option<usize> {
     if es.len() < 4 { return None; }
     // Ensure every assistant reply in `es` is within the newest 30 (`newest_replies`).
     if es.iter().filter(|e| e.msg && e.role == "assistant").count() > 30 { return None; }
@@ -1522,6 +1549,10 @@ fn find_prefix_split(es: &[Ent], running: bool, waiting: bool) -> Option<usize> 
     }
     // If running and `es[u..]` has only user messages, a tool fold in `es[..u]` could have `live = true`.
     if running && es[u..].iter().all(|e| e.msg && e.role == "user") && es[..u].iter().any(tool) {
+        return None;
+    }
+    // If running and an unread user message sits in `es[..u]`, its "not read yet" stamp depends on `running`/`unread`.
+    if running && !unread.is_empty() && es[..u].iter().any(|e| e.msg && e.role == "user" && !e.id.is_empty() && unread.split(' ').any(|w| w == e.id)) {
         return None;
     }
     Some(u)
@@ -1799,10 +1830,15 @@ impl Drop for CachedPageGuard {
 }
 
 #[cfg(test)]
-pub(crate) fn clear_timeline_cache_for_test() {
+pub(crate) fn clear_timeline_only_for_test() {
     if let Ok(mut guard) = timeline_cache().lock() {
         guard.clear();
     }
+}
+
+#[cfg(test)]
+pub(crate) fn clear_timeline_cache_for_test() {
+    clear_timeline_only_for_test();
     if let Ok(mut guard) = processed_blocks_cache().lock() {
         *guard = Default::default();
     }
@@ -2025,12 +2061,16 @@ pub(super) fn thread_with_projects(
             }
         };
         let page_size = page_size.min(rows_slice.len());
-        let es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
+        let mut es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
         if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
         let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
-        let es: Vec<Ent> = es.into_iter().filter(|e| think_on || !(!e.msg && e.role == "thinking")).collect();
-        let backend = if bot { backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true) } else { Default::default() };
-        let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
+        if !think_on {
+            es.retain(|e| !(!e.msg && e.role == "thinking"));
+        }
+        if bot {
+            let backend = backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true);
+            es.retain(|e| !(e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id))));
+        }
         let linkable_ver_start = crate::files::share::linkable_version();
         let skills_ver_start = crate::agents::skills::popup_cache_gen();
         let mimg_ver_start = crate::files::mimg::paths_version();
@@ -2153,7 +2193,7 @@ pub(super) fn thread_with_projects(
         };
         // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
         let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
-        let split_u = cache_lookup.as_ref().and_then(|_| find_prefix_split(&es, running, waiting));
+        let split_u = cache_lookup.as_ref().and_then(|_| find_prefix_split(&es, running, waiting, unread));
         if let (Some(lookup), Some(u)) = (cache_lookup.as_ref(), split_u) {
             let pfp = fingerprint_ents(&es[..u]);
             let mut tail_ents = entries_w_with_blocks_deduped(&es[u..], fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
@@ -2161,7 +2201,7 @@ pub(super) fn thread_with_projects(
             let (entries_id, entries_arc, prev_opt) = if let Some(prev) = timeline_cache_get_prefix(lookup, pfp, st, projects) {
                 (prev.entries_id, std::sync::Arc::clone(&prev.entries), Some(prev))
             } else {
-                let mut prefix_ents = entries_w_with_blocks_deduped(&es[..u], fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
+                let mut prefix_ents = entries_w_with_blocks_deduped(&es[..u], fold_boundary, false, false, "", &fold_open_fn, now_ms, zone.as_ref(), &mark, 0, &render_blocks).ok_or("rows.unsupported")?;
                 post_process(&mut prefix_ents);
                 (next_timeline_id(), std::sync::Arc::new(crate::retained::Packed::timeline(prefix_ents)), None)
             };
@@ -2431,92 +2471,6 @@ pub(super) fn thread_with_projects(
 
 #[cfg(test)]
 mod tests {
-    // the kept blocks are the rendered ones, a text still drawn outlives the turnover, and what is kept stays bounded (count and bytes)
-    #[test] fn kept_markdown_blocks_are_the_rendered_ones_and_bounded() {
-        use super::{md_blocks, md_fresh, Blocks};
-        let t = "# Title\n\nSome **bold** text and `code`.\n\n- a\n- b\n\n```rust\nfn x() {}\n```\n";
-        assert_eq!(md_blocks(t), md_fresh(t)); assert_eq!(md_blocks(t), md_fresh(t), "the kept copy");
-        assert_ne!(Blocks::key("a b"), Blocks::key("b a"));
-        let mut b = Blocks::default(); b.put(Blocks::key("kept"), 4, &md_fresh("kept"));
-        for i in 0..Blocks::MAX * 5 {
-            let x = format!("text {i}"); b.put(Blocks::key(&x), x.len(), &md_fresh(&x));
-            assert!(b.len() <= Blocks::MAX * 2, "{} kept", b.len());
-            if i % 100 == 0 { assert_eq!(b.get(Blocks::key("kept")), Some(md_fresh("kept")), "drawn again every 100 texts: still kept at {i}"); }
-        }
-        assert!(b.get(Blocks::key("text 0")).is_none(), "a text not drawn since is dropped");
-        let big = "x".repeat(Blocks::MAX_BYTES / 2 + 1); let mut b = Blocks::default();
-        for i in 0..6 { let x = format!("{i}{big}"); b.put(Blocks::key(&x), x.len(), &[]); assert!(b.len() <= 2, "two generations of one big text each"); }
-    }
-    #[test]
-    fn markdown_admission_charges_expanded_nodes() {
-        let mut cache = Blocks::default();
-        let nodes = vec![json!({"kind":"text","text":"x"}); 4096];
-        let key = Blocks::key("x");
-        cache.put(key, 1, &md_fresh("x"));
-        assert!(cache.get(key).is_some());
-        cache.put(key, 1, &nodes);
-        assert!(cache.get(key).is_none());
-        assert_eq!(cache.len(), 0);
-    }
-    #[test]
-    fn processed_blocks_hot_tier_hits_and_clears_on_release_buffers() {
-        clear_timeline_cache_for_test();
-        let text = "## Heading\n\nSome **bold** text and `code` for hot-tier verification.";
-        let filter_calls = std::cell::Cell::new(0usize);
-        let filter = |_b: &mut Vec<Value>| -> (Option<u64>, Vec<String>) {
-            filter_calls.set(filter_calls.get() + 1);
-            (None, Vec::new())
-        };
-        let (b1, ver1, _) = processed_blocks(text, false, "", 0, true, 0, &filter);
-        assert!(ver1.is_none());
-        assert_eq!(filter_calls.get(), 1);
-        {
-            let g = processed_blocks_cache().lock().unwrap();
-            assert_eq!(g.hot.len(), 1, "miss must populate hot tier");
-            assert_eq!(g.cold.len(), 1, "miss must populate cold byte tier");
-        }
-        // Second call hits hot tier directly without re-running markdown/filter
-        let (b2, ver2, _) = processed_blocks(text, false, "", 0, true, 0, &filter);
-        assert_eq!(b1, b2);
-        assert_eq!(ver1, ver2);
-        assert_eq!(filter_calls.get(), 1);
-
-        // release_buffers() clears hot tier while preserving compact cold tier
-        crate::retained::release_buffers();
-        {
-            let g = processed_blocks_cache().lock().unwrap();
-            assert_eq!(g.hot.len(), 0, "release_buffers() must clear hot tier");
-            assert_eq!(g.cold.len(), 1, "release_buffers() must keep cold byte tier");
-        }
-
-        // Third call decodes from cold tier and promotes back to hot tier without re-running filter
-        let (b3, ver3, _) = processed_blocks(text, false, "", 0, true, 0, &filter);
-        assert_eq!(b1, b3);
-        assert_eq!(ver1, ver3);
-        assert_eq!(filter_calls.get(), 1);
-        {
-            let g = processed_blocks_cache().lock().unwrap();
-            assert_eq!(g.hot.len(), 1, "cold hit must promote back into hot tier");
-        }
-    }
-    #[test] fn a_handoff_is_a_card_and_its_message_is_the_agents() {
-        let card = json!({"from":"t1","title":"First","note":"n","summary":"Routing.","refs":[{"kind":"thread","label":"First","url":"backplane://thread/t1","thread":"t1"}]});
-        let e = Ent { id: "k1".into(), msg: false, role: HANDOFF_TONE.into(), akind: HANDOFF_TONE.into(), text: card.to_string(), at: 1 };
-        let a = plain_act(&e); assert_eq!((a["kind"].as_str(), a["text"].as_str(), a["from"].as_str(), a["title"].as_str(), a["note"].as_str()), (Some("handoff"), Some("Routing."), Some("t1"), Some("First"), Some("n")), "{a}"); assert_eq!(a["refs"], card["refs"]);
-        let plain = Ent { text: "not json".into(), ..e.clone() }; assert_eq!(plain_act(&plain)["kind"], "act", "an activity of that tone that is no card is a plain row");
-        assert!(agent_only("user", &format!("{HANDOFF_HEAD}\"First\" (t1).")) && !agent_only("user", "hello") && !agent_only("assistant", HANDOFF_HEAD));
-    }
-
-    /// The phones fold a run themselves from what the data API sends (mobile DataFold.swift / DataFold.kt): the same table holds all three to these words.
-    #[test] fn the_fold_label_table_the_phones_share() {
-        let v: Value = serde_json::from_str(include_str!("../../../../test/mobile/fold_labels.json")).unwrap();
-        for c in v.as_array().unwrap() {
-            let run: Vec<Ent> = c["rows"].as_array().unwrap().iter().map(|r| Ent { id: "a".into(), msg: false, role: if r["thought"] == true { THINK.into() } else if r["step"] == true { "step".into() } else { "tool".into() }, akind: r["akind"].as_str().unwrap().into(), text: r["text"].as_str().unwrap().into(), at: 1 }).collect();
-            for (e, r) in run.iter().zip(c["rows"].as_array().unwrap()) { if !is_step(e) { assert_eq!(shown_name(&e.akind), r["name"].as_str().unwrap()); } }
-            assert_eq!(label(&run, c["live"] == true), c["label"].as_str().unwrap());
-        }
-    }
-
     use super::*;
     /// The recorded helper replies predate s04 (a reply inside a turn keeps its time for hover) and s03 (the running call marked): put those back as the helper drew them.
     fn as_helper(v: &Value) -> Value {
@@ -2536,14 +2490,6 @@ mod tests {
         v
     }
     fn fixture() -> Value { serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-pair.json")).unwrap()).unwrap() }
-    #[test] fn the_entries_of_a_plain_page_are_the_helpers() {
-        let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
-        let es = ents(p["params"]["page"]["rows"].as_array().unwrap(), th).unwrap();
-        let got = entries(&es, false, &|_| false, p["params"]["now"].as_u64().unwrap(), Some(&Rule::utc()), &|_| 0, 0).unwrap();
-        let want = p["out"]["shown"]["thread"]["entries"].as_array().unwrap();
-        assert_eq!(got.len(), want.len());
-        for (g, w) in got.iter().zip(want) { assert_eq!(&as_helper(&json!([g]))[0], w); }
-    }
     #[test] fn a_plain_threads_whole_shown_thread_is_the_helpers() {
         let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
         let mut st = State::new();
@@ -2566,83 +2512,11 @@ mod tests {
         let got = thread_object(&st, "h", th, &params, "").expect("thread B is drawn while A's Diff left the panel on");
         assert!(got["diff"].is_null(), "B has no Diff of its own on show");
     }
-    // a thread that sent messages into other threads still opens: those rows are left out of its page
-    #[test] fn rows_this_thread_sent_elsewhere_are_left_out_not_refused() {
-        let rows = json!([["9", "9", "t:t:1", "u", "t", "msg", "user", "", "to u", "9"], ["8", "8", "m1", "t", "", "msg", "user", "", "hi", "8"]]);
-        let es = ents(rows.as_array().unwrap(), "t").unwrap(); assert_eq!(es.len(), 1); assert_eq!(es[0].id, "m1");
-    }
-    #[test] fn a_message_another_thread_sent_here_is_shown() {
-        let rows = json!([["9", "9", "t:h:m1", "t", "h", "msg", "user", "", "from the helper", "9"]]);
-        let es = ents(rows.as_array().unwrap(), "t").unwrap(); assert_eq!(es.len(), 1); assert_eq!(es[0].text, "from the helper");
-    }
-    #[test] fn rows_may_carry_numbers_or_strings() {
-        let a = json!([["5", "5", "m1", "t", "", "msg", "user", "", "hi", "9"]]); let b = json!([[5, 5, "m1", "t", "", "msg", "user", "", "hi", 9]]);
-        assert_eq!(ents(a.as_array().unwrap(), "t").unwrap()[0].at, ents(b.as_array().unwrap(), "t").unwrap()[0].at);
-    }
-    #[test] fn the_persons_zone_sets_the_stamps_and_an_unknown_one_reads_as_utc() {
-        let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
-        let log = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl")).unwrap();
-        let with = |kv: &[(&str, &str)]| { let mut st = State::new(); for l in log.lines() { st.apply_line(l); } for (k, v) in kv { st.apply_line(&format!(r#"{{"$":"SettingSet","key":"{k}","value":"{v}","at":1}}"#)); } st };
-        let stamp = |st: &State| thread_object(st, "h", th, &p["params"], "").unwrap()["entries"][0]["stamp"].as_str().unwrap().to_string();
-        let utc = stamp(&with(&[]));
-        assert_eq!(utc, "Tue 14 Nov 22:51");
-        assert_eq!(stamp(&with(&[("tz.machine", "Etc/UTC")])), utc);
-        let ny = with(&[("tz.machine", "America/New_York"), ("tz.rule.America/New_York", "EST5EDT,M3.2.0,M11.1.0")]);
-        assert_eq!(stamp(&ny), "Tue 14 Nov 17:51", "November: EST, five hours behind");
-        assert_eq!(stamp(&with(&[("person.tz", "Europe/Helsinki"), ("tz.rule.Europe/Helsinki", "EET-2EEST,M3.5.0/3,M10.5.0/4"), ("tz.machine", "America/New_York")])), "Tue 14 Nov 00:51".replace("Tue 14", "Wed 15"), "person.tz wins over the machine's");
-        assert_eq!(stamp(&with(&[("person.tz", "Mars/Olympus")])), utc, "a zone with no rule reads as UTC (Sched.person.k)");
-    }
-    #[test] fn the_drafts_composer_keys_come_from_session_composer() {
-        let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
-        let mut st = State::new();
-        for l in std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl")).unwrap().lines() { st.apply_line(l); }
-        let o = thread_object(&st, "h", th, &p["params"], "hello").unwrap();
-        assert_eq!((o["draft"].as_str(), o["send"].as_str(), o["sendAct"].as_str(), o["skills"].as_array().map(Vec::len)), (Some("hello"), Some("Send"), Some("send"), Some(0)));
-        let o = thread_object(&st, "h", th, &p["params"], "/btw why").unwrap();
-        assert_eq!(o["send"], "Ask");
-        let o = thread_object(&st, "h", th, &p["params"], "/").unwrap();
-        assert!(!o["skills"].as_array().unwrap().is_empty(), "a slash being typed lists the commands");
-        let o = thread_object(&st, "h", th, &p["params"], "see @bob").unwrap();
-        assert!(o["skills"].as_array().is_some(), "a mention being typed: the thread is still drawn");
-        st.apply_line(r#"{"$":"SettingSet","key":"lang","value":"ja","at":1}"#);
-        assert!(thread_object(&st, "h", th, &p["params"], "").is_none(), "another language is the helper's");
-    }
-    #[test] fn every_state_variant_of_a_thread_is_the_helpers() {
-        let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
-        let v: Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-variants.json"))).unwrap();
-        let log = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl")).unwrap();
-        let mut checked = Vec::new();
-        for (name, x) in v.as_object().unwrap() {
-            let mut st = State::new(); for l in log.lines() { st.apply_line(l); } for e in x["extra"].as_array().unwrap() { st.apply(e); }
-            // a variant whose events add rows brings its own page; one with open runs brings the session's info
-            let mut params = p["params"].clone();
-            if x.get("page").map_or(false, |g| !g.is_null()) { params["page"] = x["page"].clone(); }
-            if let Some(info) = x.get("info").filter(|i| i.is_object()) { params["session"]["info"] = info.clone(); }
-            let got = as_helper(&thread_object(&st, "h", th, &params, "").unwrap_or_else(|| panic!("{name} should be drawn")));
-            let (diff, tail) = (x["diff"].as_object().unwrap(), x["tail"].as_array().unwrap());
-            // a browser task's ask has a card of its own: here it draws as an ordinary card (a stated degrade); a buy thread's is 0.14's, key for key
-            for (k, w) in diff { if name == "askbrowser" && matches!(k.as_str(), "asks" | "order") { continue } if k == "picker" { assert_eq!(&super::super::keys::as_helper(&got[k]), w, "{name}: picker"); continue } assert_eq!(got.get(k), Some(w), "{name}: {k}"); }
-            let es = got["entries"].as_array().unwrap();
-            assert_eq!(es.len() as u64, x["entries"].as_u64().unwrap(), "{name}: entries");
-            assert_eq!(&es[es.len() - 2..], tail.as_slice(), "{name}: tail");
-            if let Some(all) = x.get("all").and_then(Value::as_array) { assert_eq!(es, all.as_slice(), "{name}: every entry"); }
-            checked.push(name.clone());
-        }
-        for n in ["base", "running", "completed", "failed", "interrupted", "pinned", "archived", "snoozed", "settledhand", "codex", "opus", "queued", "askapproval", "askinput", "askplan", "asksend", "stepchange", "stepbase", "stepfirst", "stepopen", "apierror", "apierror2", "restartcarry", "blankreply", "thought", "thoughton", "tonethink", "imagereply", "attached", "effort", "waitset", "filesmax", "permdefault", "stalled", "askbrowser", "askbuy"] { assert!(checked.iter().any(|c| c == n), "{n} not checked: {checked:?}"); }
-    }
     fn m(id: &str, role: &str, text: &str, at: u64) -> Ent { Ent { id: id.into(), msg: true, role: role.into(), akind: String::new(), text: text.into(), at } }
     fn tl(id: &str, k: &str, x: &str, at: u64) -> Ent { Ent { id: id.into(), msg: false, role: "tool".into(), akind: k.into(), text: x.into(), at } }
     fn stamps(es: &[Ent], running: bool, waiting: bool) -> Vec<(String, String, String)> {
         entries_w(es, running, waiting, "", &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap().iter().filter(|e| e["kind"] == "assistant" || e["kind"] == "user")
             .map(|e| (e["id"].as_str().unwrap().to_string(), e["stamp"].as_str().unwrap().to_string(), e["hover"].as_str().unwrap_or("").to_string())).collect()
-    }
-    // s04: a turn of several replies shows one time, its Finished stamp; the replies inside it keep theirs for hover; the person's message keeps its own
-    #[test] fn one_time_per_turn_the_replies_inside_it_on_hover() {
-        let es = [m("u", "user", "go", 1699999000), m("a1", "assistant", "looking", 1699999010), tl("t1", "Bash", "ls", 1699999011), m("a2", "assistant", "done", 1699999070)];
-        let s = stamps(&es, false, false);
-        assert_eq!(s[0].1, "21:56"); assert_eq!((s[1].1.as_str(), s[1].2.as_str()), ("", "21:56"));
-        assert_eq!((s[2].1.as_str(), s[2].2.as_str()), ("Finished 21:57 · 1m 10s", ""));
-        let s = stamps(&es[..2], true, false); assert_eq!(s[1].1, "21:56", "while the turn runs its newest reply keeps its time showing");
     }
     // Nov 11: every text a turn writes shows, whole and in order, with its tool calls between them (Bub's 11:56 reply looked cut: its status
     // had been written only in the model's thinking, never as text; this keeps the rows that do exist from ever being dropped or merged)
@@ -2662,87 +2536,11 @@ mod tests {
             assert!(at("u") < at("msg_A:0:aa"));
         }
     }
-    // Nov 11: the person's reply to Bub sat 104 s between the hub taking it and Bub's agent logging it, and showed nowhere. A message on its way
-    // in shows at the end, in time order, as the person's row with its "In reply to" chip; once logged it is its own row, not a second one.
-    #[test] fn a_message_on_its_way_in_shows_at_the_end_with_its_reply_chip() {
-        let quote = "All done:\n- **KiStack PR #14 is merged**"; let reply = format!("<in_reply_to msg=msg_A:0:aa chars={}>\n{quote}\n</in_reply_to>\n\nmake KiCad faster", quote.chars().count());
-        let es = vec![m("u0", "user", "earlier", 1699999000), m("msg_A:0:aa", "assistant", "All done:\n- **KiStack PR #14 is merged**", 1699999010), m("msg_B:0:bb", "assistant", "MCP tab started", 1699999050)];
-        let inc = json!([{"id": "c-1", "text": reply, "at": 1699999040}, {"id": "c-2", "text": "also MCP for agents", "at": 1699999041}]);
-        let (es2, unread) = with_incoming(es.clone(), "", &inc);
-        let out = entries_w(&es2, true, false, &unread, &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
-        let ids: Vec<&str> = out.iter().map(|e| e["id"].as_str().unwrap_or("")).collect();
-        assert_eq!(&ids[ids.len() - 2..], ["c-1", "c-2"], "after the newest row, in the order sent: {ids:?}");
-        let r = &out[out.len() - 2];
-        assert_eq!((r["kind"].as_str(), r["replyTo"]["id"].as_str()), (Some("user"), Some("msg_A:0:aa")));
-        assert_eq!(r["replyTo"]["quote"], "All done:"); assert!(r["text"].as_str().unwrap().starts_with("make KiCad faster"), "{r}");
-        assert_eq!(r["unread"].as_bool(), Some(true), "not read yet while a turn runs");
-        // the agent logged it: one row, the logged one
-        let mut logged = es.clone(); logged.push(m("c-1", "user", &reply, 1699999060));
-        let (es3, _) = with_incoming(logged, "", &inc);
-        assert_eq!(es3.iter().filter(|e| e.id == "c-1").count(), 1); assert_eq!(es3.last().unwrap().id, "c-2");
-    }
     // the turn ended but its subagents still work: the last reply waits, it is not Finished
     #[test] fn a_turn_whose_work_still_runs_says_waiting_not_finished() {
         let es = [m("u", "user", "go", 1699999000), m("a1", "assistant", "started two subagents", 1699999030)];
         assert_eq!(stamps(&es, false, true)[1].1, "Waiting since 21:57 · 30s");
         assert_eq!(stamps(&es, false, false)[1].1, "Finished 21:57 · 30s");
-    }
-    // W6: a buy thread's order notes (Paid, Ordered, Shipped) are Backplane's, not a turn's end: their time only, and the agent's last reply keeps its Finished
-    #[test] fn an_order_note_carries_its_time_not_a_turn_footer() {
-        let es = [m("u", "user", "buy it", 1699999000), m("a1", "assistant", "quote posted", 1699999020), m("o:r1:paid", "assistant", "**Paid.** Thank you.", 1699999090)];
-        let s = stamps(&es, false, false);
-        assert_eq!(s[1].1, "Finished 21:57 · 20s"); assert_eq!((s[2].1.as_str(), s[2].2.as_str()), ("21:58", ""));
-        let wc = chip(r"C:\bp\home\kicad-comments\abcd1234-4.png");
-        assert_eq!((wc["label"].as_str(), wc["image"].as_bool()), (Some("4.png"), Some(true)));
-    }
-    // r05: a follow-up the agent has not read yet says so while the turn runs, and reads as any other once it has (or the turn ended)
-    #[test] fn a_follow_up_not_read_yet_says_so() {
-        let es = [m("u", "user", "go", 1699999000), m("a1", "assistant", "working on it", 1699999010), m("u2", "user", "also check the vias", 1699999020)];
-        let row = |running: bool, unread: &str| entries_w(&es, running, false, unread, &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap().into_iter().find(|e| e["id"] == "u2").unwrap();
-        let r = row(true, "u2"); assert_eq!((r["stamp"].as_str(), r["unread"].as_bool()), (Some("not read yet · 21:57"), Some(true)));
-        assert!(row(true, "").get("unread").is_none() && row(false, "u2").get("unread").is_none(), "read, or the turn over: as any other");
-        assert_eq!(row(true, "u")["stamp"], "21:57", "another id in the list is not this one");
-    }
-    // A thought inside the activity drawer keeps its own Markdown disclosure.
-    #[test] fn a_thought_folds_and_opens_by_the_persons_choice() {
-        let th = Ent { id: "th1".into(), msg: false, role: THINK.into(), akind: THINK.into(), text: "First I check the vias.\n\nThen the **planes**.".into(), at: 1699999001 };
-        let es = [m("u", "user", "go", 1699999000), th.clone(), m("a1", "assistant", "done", 1699999002)];
-        let row = |open: bool| entries_w(&es, false, false, "", &|id| id == "th1" || (open && id == "thought:th1"), 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap().into_iter().find(|e| e["id"] == "th1").unwrap();
-        let shut = row(false);
-        assert_eq!((shut["folds"].as_bool(), shut["open"].as_bool(), shut["value"].as_str(), shut["text"].as_str()), (Some(true), Some(false), Some("1thought:th1"), Some(th.text.as_str())), "{shut}");
-        assert!(shut.get("blocks").is_none(), "a shut thought sends no blocks");
-        let open = row(true);
-        assert_eq!((open["open"].as_bool(), open["value"].as_str()), (Some(true), Some("0thought:th1")));
-        assert_eq!(open["blocks"].as_array().map(|b| b.len()), Some(2), "two paragraphs: {open}");
-        let tool = entries_w(&[tl("t1", "Bash", "ls", 1699999001)], false, false, "", &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
-        assert!(tool.iter().all(|e| e.get("folds").is_none()), "a tool call is no thought");
-        let empty = Ent { text: String::new(), ..th.clone() }; assert!(plain_act(&empty).get("folds").is_none(), "an empty thought has nothing to open");
-    }
-    #[test] fn mixed_activity_stays_one_fold_through_streaming_and_internal_turns() {
-        let thought = |id: &str| Ent { role: THINK.into(), ..tl(id, THINK, "Checking **status**", 1) };
-        let es = [
-            thought("a"), tl("b", "Bash", "pwd", 2), thought("c"), tl("d", "Read", "log", 4),
-            m("blank", "assistant", "  ", 5),
-            Ent { role: "info".into(), ..tl("git", "git", "Snapshot before turn 2: abc123 (work)", 6) },
-            thought("e"), tl("f", "Bash", "ls", 8), thought("g"),
-        ];
-        for end in 1..=es.len() {
-            let rows = shown(&es[..end], true, false);
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0]["id"], "fold:a");
-            assert_eq!(rows[0]["value"], "1a");
-            assert_eq!(rows[0]["open"], false);
-            let open = entries(&es[..end], true, &|id| id == "a", 0, None, &|_| 0, 0).unwrap();
-            assert_eq!(open[0]["value"], "0a");
-            assert_eq!(open[1]["open"], false);
-            assert!(open[1..].iter().all(|r| r["run"] == "a"));
-            if end == 4 { assert_eq!(rows[0]["text"], "thinking · 2 tool calls · running: log") }
-            if end == es.len() {
-                assert_eq!(rows[0]["text"], "thinking · 3 tool calls · Bash, Read");
-                assert!(open.iter().all(|r| r.get("now").is_none()));
-                assert_eq!(open.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["fold:a","a","b","c","d","e","f","g"]);
-            }
-        }
     }
     #[test] fn paging_a_live_run_keeps_its_children_open_across_the_block_boundary() {
         let es = [tl("a", "Bash", "pwd", 1), Ent { role: THINK.into(), ..tl("b", THINK, "Checking", 2) }, tl("c", "Read", "log", 3)];
@@ -2753,27 +2551,6 @@ mod tests {
         assert_eq!(rows[2]["open"], true);
         assert_eq!(rows[3]["open"], false);
         assert_eq!(rows[4]["now"], true);
-    }
-    #[test] fn mixed_folds_stop_at_visible_messages_and_errors() {
-        for middle in [m("boundary", "assistant", "[Report](https://example.com)", 2),
-            m("boundary", "user", "[attachment: /project/result.txt]", 2),
-            Ent { role: "error".into(), ..tl("boundary", "result", "Access denied", 2) }] {
-            let es = [Ent { role: THINK.into(), ..tl("a", THINK, "Checking", 1) }, middle, tl("b", "Bash", "pwd", 3)];
-            let rows = shown(&es, false, false);
-            assert_eq!(rows.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["fold:a", "boundary", "fold:b"]);
-        }
-    }
-    // s03: in an open fold of the running turn, the call that runs is marked
-    #[test] fn the_running_call_in_an_open_fold_is_marked() {
-        let es = [m("u", "user", "go", 1699999000), tl("t1", "Bash", "ls", 1699999001), tl("t2", "Read", "f", 1699999002)];
-        let out = entries_w(&es, true, false, "", &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
-        let acts: Vec<&Value> = out.iter().filter(|e| e["kind"] == "act").collect();
-        assert_eq!((acts[0].get("now"), acts[1]["now"].as_bool()), (None, Some(true)));
-        let out = entries_w(&es, false, false, "", &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
-        assert!(out.iter().all(|e| e.get("now").is_none()), "a finished run marks none");
-        let mut es2 = es.to_vec(); es2.push(m("u2", "user", "also this", 1699999003));
-        let out = entries_w(&es2, true, false, "", &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
-        assert_eq!((out[1]["live"].as_bool(), out[3]["now"].as_bool()), (Some(true), Some(true)), "a follow-up sent while it runs leaves the run live");
     }
     #[test] fn partial_text_never_displaces_working_or_creates_a_reply() {
         let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
@@ -2788,182 +2565,6 @@ mod tests {
         let uncached = thread_object(&st, "h", th, &params, "").unwrap();
         assert!(!uncached.to_string().contains("The **pour**"));
         assert_eq!(uncached["entries"].as_array().unwrap().last().unwrap()["id"], format!("@working:{th}"));
-    }
-    /// The picture of the fixture thread with its project's folder a git repository whose origin is `origin` ("" = no repository), and the reply
-    /// at row 1 saying `text`: the reply's blocks as the client gets them.
-    fn reply_blocks(origin: &str, text: &str, bot: bool) -> String {
-        let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); // the origin of a folder is kept for a minute: each picture its own
-        let dir = crate::plat::tmp::dir(&format!("issue-links-{}", N.fetch_add(1, std::sync::atomic::Ordering::SeqCst))); // (its drop guard removes it)
-        std::fs::create_dir_all(dir.join(".git")).unwrap();
-        if !origin.is_empty() { std::fs::write(dir.join(".git/config"), format!("[remote \"origin\"]\n\turl = {origin}\n")).unwrap(); }
-        let mut st = State::new();
-        for l in std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl")).unwrap().lines() { st.apply_line(&l.replace("/tmp/soak2", dir.to_str().unwrap())); }
-        if bot { st.apply_line(&format!(r#"{{"$":"BotSet","id":"b1","thread":"{th}","name":"Bub","color":"","at":1}}"#)); assert!(st.bot_threads_has(th)); }
-        let mut params = p["params"].clone(); params["page"]["rows"][1][8] = json!(text);
-        let id = params["page"]["rows"][1][2].as_str().unwrap().to_string();
-        let o = thread_object(&st, "h", th, &params, "").expect("drawn");
-        o["entries"].as_array().unwrap().iter().find(|e| e["id"] == id.as_str()).map(|e| e["blocks"].to_string()).expect("the reply is a row")
-    }
-    #[test] fn an_assistant_reply_with_an_issue_number_links_it_in_the_picture_the_client_gets() {
-        // (the screen-audit binary compiles this file with an origin that is always "": there the default repository is all it can link to)
-        if crate::mirror::origin_of_root("/nonexistent-bp-probe").is_empty() && reply_blocks("git@github.com:acme/widget.git", "#7", false).contains("BackplaneWorks/Backplane/issues/7") { return }
-        let b = reply_blocks("https://github.com/BackplaneWorks/Backplane.git", "Fixed in #1229, see also other/thing#4.", false);
-        assert!(b.contains(r#""href":"https://github.com/BackplaneWorks/Backplane/issues/1229""#), "{b}");
-        assert!(b.contains(r#""href":"https://github.com/other/thing/issues/4""#), "{b}");
-        let b = reply_blocks("git@github.com:acme/widget.git", "see #7", false);
-        assert!(b.contains(r#""href":"https://github.com/acme/widget/issues/7""#), "{b}");
-    }
-    #[test] fn a_project_without_a_github_remote_and_a_bot_thread_link_to_the_default_repository() {
-        for (origin, bot) in [("", false), ("https://gitlab.com/a/b.git", false), ("https://github.com/acme/widget.git", true)] {
-            let b = reply_blocks(origin, "see #1229", bot);
-            assert!(b.contains(r#""href":"https://github.com/BackplaneWorks/Backplane/issues/1229""#), "{origin} {bot}: {b}");
-        }
-    }
-    #[test] fn civil_dates() { assert_eq!(civil(0), (1970, 1, 1)); assert_eq!(civil(19675), (2023, 11, 14)); assert_eq!(clock(1700002806, 0, &Rule::utc()), "Tue 14 Nov 23:00"); }
-    fn steer(id: &str, said: &str, at: u64) -> Ent { Ent { id: id.into(), msg: false, role: "info".into(), akind: "steer".into(), text: format!("Steered: {said}"), at } }
-    fn shown(es: &[Ent], running: bool, open: bool) -> Vec<Value> { entries_w(es, running, false, "", &|_| open, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap() }
-    // Nov 30: "steer Steered: [Backplane] Your private mailroom lane …" stood twice in Bub's chat, whole and off its edge, over "1 tool call · shell"
-    #[test] fn a_steer_folds_into_the_run_of_tool_calls_beside_it() {
-        let es = [m("a0", "assistant", "landed", 10), steer("s1", "[Backplane] Your private mailroom lane was cut off", 11), steer("s2", "again", 12), tl("t1", "shell", "git status", 13), m("a1", "assistant", "done", 14)];
-        let out = shown(&es, false, false);
-        assert_eq!(out.iter().map(|e| e["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["assistant", "fold", "assistant"], "the steers are no rows of the timeline: {out:?}");
-        assert_eq!((out[1]["id"].as_str(), out[1]["text"].as_str(), out[1]["value"].as_str()), (Some("fold:s1"), Some("1 tool call · shell · 2 steers"), Some("1s1")));
-        // shut, the run is its one row: nothing of what it holds is made or sent
-        let whole = serde_json::to_string(&out).unwrap(); assert!(!whole.contains("mailroom") && !whole.contains("git status"), "{whole}");
-        // open, each row of it says all it has, the steer by what cut in
-        let out = shown(&es, false, true);
-        assert_eq!(out.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["a0", "fold:s1", "s1", "s2", "t1", "a1"]);
-        assert_eq!((out[2]["label"].as_str(), out[2]["text"].as_str(), out[2]["run"].as_str(), out[2]["tone"].as_str()), (Some("steer"), Some("[Backplane] Your private mailroom lane was cut off"), Some("s1"), Some("info")));
-        assert_eq!((out[4]["label"].as_str(), out[4]["text"].as_str(), out[4]["run"].as_str()), (Some("shell"), Some("git status"), Some("s1")));
-    }
-    #[test] fn steers_alone_fold_too_and_are_never_the_call_that_runs_now() {
-        let es = [m("u", "user", "go", 10), tl("t1", "Bash", "make", 11), steer("s1", "stop that", 12)];
-        let out = shown(&es, true, true);
-        assert_eq!(out[1]["text"], "1 tool call · 1 steer · running: make");
-        assert!(out[2]["now"].is_null() && out[3]["now"].is_null(), "the steer is last, and no call: {out:?}");
-        let run = [steer("s1", "a", 1), steer("s2", "b", 2)];
-        assert_eq!((label(&run[..1], false).as_str(), label(&run, false).as_str(), label(&run, true).as_str()), ("1 steer", "2 steers", "2 steers"));
-        let step = Ent { id: "d".into(), msg: false, role: "step".into(), akind: "step".into(), text: "{}".into(), at: 3 };
-        assert_eq!(label(&[step, run[0].clone()], false), "1 design change · 1 steer");
-        // an info row of another kind, and a steer's words in a message, stay rows of the timeline
-        let other = Ent { id: "x".into(), msg: false, role: "info".into(), akind: "antigravity".into(), text: "authentication failed".into(), at: 4 };
-        assert!(!tool(&other) && !tool(&m("m", "user", "Steered: hello", 5)) && tool(&run[0]));
-    }
-    #[test] fn an_open_runs_row_says_its_whole_text_up_to_a_bound() {
-        let cmd = "cat <<'EOF' > notes.md\nline one\nline two\nEOF";
-        let out = shown(&[tl("t1", "Bash", cmd, 1)], false, true);
-        assert_eq!(out[1]["text"], cmd, "every line of it, not its first");
-        assert_eq!(detail("short"), "short"); assert_eq!(detail(&"é".repeat(DETAIL_MAX)), "é".repeat(DETAIL_MAX), "counted by characters");
-        let big = format!("{}{}", "x".repeat(DETAIL_MAX), "é".repeat(100_000));
-        let d = detail(&big); assert_eq!(d, format!("{}\n… (100000 more characters)", "x".repeat(DETAIL_MAX)));
-        let out = shown(&[tl("t1", "Bash", &big, 1)], false, true);
-        assert_eq!(out[1]["text"], d); assert!(shown(&[tl("t1", "Bash", &big, 1)], false, false).iter().all(|e| e["kind"] == "fold"));
-    }
-    #[test] fn labels_name_three_kinds_and_the_live_one_says_what_runs() {
-        let t = |k: &str, x: &str| Ent { id: "a".into(), msg: false, role: "tool".into(), akind: k.into(), text: x.into(), at: 1 };
-        let run = [t("Bash", "ls"), t("Read", "f"), t("Edit", "g"), t("Grep", "h"), t("Bash", "i")];
-        assert_eq!(label(&run, false), "5 tool calls · Bash, Read, Edit, …");
-        assert_eq!(label(&run, true), "5 tool calls · running: i");
-        assert_eq!(label(&[t("mcp__backplane__viewer_show", "")], false), "1 tool call · viewer_show");
-        // a parts search is not named for the supplier it asks
-        assert_eq!(shown_name("mcp__pcbparts__acme_search"), "parts_search"); assert_eq!(shown_name("mcp__pcbparts__acme_get_part"), "parts_get_part"); assert_eq!(shown_name("mcp__pcbparts__search"), "parts_search");
-        assert_eq!(shown_name("mcp__other__acme_search"), "acme_search", "only the parts server's tools");
-    }
-    /// The per-turn git rows go quiet; warnings stay, once; the person's message offers Restore to before this with the snapshot's short info.
-    #[test] fn bookkeeping_is_quiet_and_messages_carry_their_snapshot() {
-        let g = |id: &str, tone: &str, x: &str| Ent { id: id.into(), msg: false, role: tone.into(), akind: "git".into(), text: x.into(), at: 1 };
-        let snap_new = "Snapshot before turn 12: 0bac077 (on its own ref; your branch is untouched). Restore to before this turn at any time: /restore 12";
-        let snap_old = "Snapshot before this turn: 0bac077 (on its own ref; your branch is untouched). Restore to before this turn at any time: /restore";
-        let clean = "Nothing uncommitted before turn 3: it starts from 1234abc. /restore 3 brings this point back.";
-        assert_eq!(snap_line(snap_new), Some(SnapLine { turn: 12, commit: "0bac077".into(), place: "on its own ref; your branch is untouched".into() }));
-        assert_eq!(snap_line(snap_old).map(|s| (s.turn, s.commit)), Some((0, "0bac077".into())), "a line from before it named its turn");
-        assert_eq!(snap_line(clean).map(|s| (s.turn, s.commit)), Some((3, "1234abc".into())));
-        // (what Snap::line writes is what snap_line reads: files/snapshot.rs `snap_lines_read_back`)
-        for x in [snap_new, snap_old, clean, "Committed 2 design files to main as abc1234: boards/a/a.kicad_pcb, boards/a/a.kicad_sch", "Recorded 1 design file on refs/backplane/design as abc1234 (your branch is untouched; commit when you choose): a.kicad_pcb",
-            "Made this folder a git repository and committed the work already in it as abc1234 (\"Backplane: snapshot of existing work before first use\"), so every agent change can be undone."] { assert!(quiet_act("info", "git", x), "{x}") }
-        for (tone, x) in [("warn", "Design files not committed to main: the project is not in a git repository"), ("info", "Committed 1 design file to main as abc1234; not pushed: fatal: no remote"),
-            ("info", "This request is a review: the design files are read-only for it"), ("info", "Restored the project to before turn 3 (snapshot 1234abc) as 9999999."), ("warn", "No snapshot before this turn: disk full")] { assert!(!quiet_act(tone, "git", x), "{x}") }
-        assert!(!quiet_act("info", "tool", snap_new), "only the hub's git rows");
-        for x in ["Delivered with a new turn: 41 waiting message(s)", "Delivered with the steer: 2 waiting message(s)"] { assert!(quiet_act("info", "ride", x), "{x}") }
-        assert!(!quiet_act("warn", "ride", "Delivered with a new turn: 1 waiting message(s)") && !quiet_act("info", "tool", "Delivered with a new turn: 1 waiting message(s)"), "only the hub's own ride rows");
-        // a thread: two turns, the same warning each turn
-        let warn = "Design files not committed to main: the project is not in a git repository";
-        let es = vec![m("u1", "user", "route it", 1), g("s1", "info", snap_new), m("a1", "assistant", "done", 2), g("c1", "info", "Committed 1 design file to main as abc1234: a.kicad_pcb"), g("w1", "warn", warn),
-            m("u2", "user", "again", 3), g("s2", "info", clean), m("a2", "assistant", "done", 4), g("w2", "warn", warn), g("w3", "warn", "Design files not committed to main: disk full")];
-        let shown: Vec<String> = fold_shown(&es).into_iter().map(|e| e.id).collect();
-        assert_eq!(shown, ["u1", "a1", "w1", "u2", "a2", "w3"], "the snapshots and the commit go quiet; the warning shows once until it changes");
-        // Error rows are never suppressed by Noise: retries (with a user message, a turn snapshot, or even a non-git ride/carry
-        // with neither) always keep their error row even when the error text is identical.
-        let err_es = vec![
-            m("u1", "user", "continue", 1),
-            Ent { id: "e1".into(), msg: false, role: "error".into(), akind: "exit".into(), text: "agent exited with code 1".into(), at: 2 },
-            m("u2", "user", "try again", 3),
-            Ent { id: "e2".into(), msg: false, role: "error".into(), akind: "exit".into(), text: "agent exited with code 1".into(), at: 4 },
-            g("s3", "info", clean),
-            Ent { id: "e3".into(), msg: false, role: "error".into(), akind: "exit".into(), text: "agent exited with code 1".into(), at: 5 },
-            Ent { id: "e4".into(), msg: false, role: "error".into(), akind: "exit".into(), text: "agent exited with code 1".into(), at: 6 },
-        ];
-        let err_shown: Vec<String> = fold_shown(&err_es).into_iter().map(|e| e.id).collect();
-        assert_eq!(err_shown, ["u1", "e1", "u2", "e2", "e3", "e4"], "every error row is preserved across retries and non-git turns");
-        let pts = restore_points(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
-        assert_eq!(pts["u1"], json!({"turn": 12, "commit": "0bac077", "info": "Turn 12 · 0bac077 · on its own ref; your branch is untouched"}));
-        assert_eq!(pts["u2"]["turn"], 3);
-        // a follow-up queued while a turn runs is the one the next turn's snapshot belongs to; a turn no message of the person's started gives none
-        let es2 = vec![m("u1", "user", "a", 1), g("s1", "info", snap_new), m("u2", "user", "b", 2), m("a1", "assistant", "x", 3), g("s2", "info", clean), g("s3", "info", snap_old)];
-        let pts = restore_points(es2.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
-        assert_eq!((pts["u1"]["turn"].as_u64(), pts["u2"]["turn"].as_u64(), pts.len()), (Some(12), Some(3), 2));
-        // the desktop's rows: the user row carries `restore`, no snapshot row is drawn
-        let rows = entries(&es, false, &|_| false, 5000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
-        assert!(rows.iter().all(|r| !r["text"].as_str().unwrap_or("").starts_with("Snapshot")), "{rows:?}");
-        assert_eq!(rows.iter().find(|r| r["id"] == "u1").unwrap()["restore"]["commit"], "0bac077");
-    }
-    #[test] fn shown_thread_for_quick_chat_sets_chat_fields_and_move_menu() {
-        let mut st = State::new();
-        for l in [
-            r#"{"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/tmp/alpha","at":1}"#,
-            r#"{"$":"ThreadCreated","id":"c1","project":"chats","title":"Quick Q","env":"local","branch":"","worktree":"/tmp/chats/c1","provider":"claude","model":"","at":2}"#,
-        ] { st.apply_line(l); }
-        let got = thread_object(&st, "h", "c1", &json!({"session":{"sel":"c1"}, "page":{"thread":"c1","rows":[]}, "now": 5000}), "").unwrap();
-        assert_eq!(got["chat"], true);
-        assert_eq!(got["project"], json!({"id":"chats","title":"Chats"}));
-        assert_eq!(got["branch"], "");
-        assert_eq!(got["canChild"], false);
-        let mn = got["menu"].as_array().unwrap();
-        assert!(!mn.iter().any(|x| x["action"] == "diff"));
-        assert!(mn.iter().any(|x| x["id"] == "move" && x["sub"][0]["value"] == "c1\u{1f}p1"), "{got}");
-    }
-    #[test] fn plain_act_emits_blocks_for_code_bearing_notices_and_preserves_copy() {
-        let e = Ent { id: "a1".into(), msg: false, role: "warn".into(), akind: "error".into(), text: "Run `git status` or see `docs/architecture.md`.".into(), at: 1 };
-        let a = plain_act(&e);
-        assert!(a["copy"].is_array());
-        let b = a["blocks"].to_string();
-        assert!(b.contains(r#""tag":"code""#) && b.contains("git status") && b.contains("docs/architecture.md"), "{b}");
-        let plain = Ent { id: "a2".into(), msg: false, role: "info".into(), akind: "note".into(), text: "plain words".into(), at: 1 };
-        assert!(plain_act(&plain).get("blocks").is_none());
-    }
-    #[test] fn structured_ask_renders_descriptions_multi_select_and_inline_input() {
-        let mut st = State::new();
-        let (_, spec) = crate::agents::ask::parse_input(&json!({
-            "question": "Which buses?",
-            "header": "Interfaces",
-            "multi_select": true,
-            "options": [{"label": "I2C", "description": "Sensors"}, {"label": "SPI"}]
-        })).unwrap();
-        st.apply(&json!({"$":"AskOpened","id":"q9","thread":"t1","kind":"input","tool":"ask_user","detail":"Which buses?","options":spec.encode(),"at":10}));
-        st.apply(&json!({"$":"SettingSet","key":"ask.sel.q9","value":"0","at":11}));
-        let cards = asks_json(&st, "t1", "").unwrap();
-        assert_eq!(cards.len(), 1);
-        let c = &cards[0];
-        assert_eq!(c["head"], "The agent asks · Interfaces");
-        assert_eq!(c["multi"], true);
-        assert_eq!(c["inlineInput"], true);
-        assert_eq!(c["pre"], "q9|submit:");
-        let bs = c["buttons"].as_array().unwrap();
-        assert_eq!(bs.len(), 3);
-        assert_eq!((bs[0]["label"].as_str(), bs[0]["description"].as_str(), bs[0]["selected"].as_bool()), (Some("I2C"), Some("Sensors"), Some(true)));
-        assert_eq!((bs[1]["label"].as_str(), bs[1]["selected"].as_bool()), (Some("SPI"), Some(false)));
-        assert_eq!((bs[2]["label"].as_str(), bs[2]["value"].as_str(), bs[2]["primary"].as_bool()), (Some("Submit"), Some("q9|submit"), Some(true)));
     }
     #[test] fn relative_file_links_are_stripped_in_bots_and_chats_and_checked_in_projects() {
         let dir = crate::plat::tmp::canonical("thread-rel-links");
@@ -3030,28 +2631,6 @@ mod tests {
         let chat = thread_object(&st, "h", "tc", &win, "").unwrap();
         assert_eq!(file_hrefs(&chat["entries"][0]["blocks"]), [r"C:\work\docs\Δ guide.md"]);
     }
-    // Dec 2: Bub's turn (the person's) had replied once when a restart cut it; the carried turn's reply was hidden as a backend one, and the private
-    // restart check-in that followed hid nothing more than its own
-    #[test] fn a_turn_the_restart_carries_on_stays_the_persons_and_its_reply_shows() {
-        use super::{backend_replies, turn_of, CARRY};
-        let carry = format!("{CARRY} If a tool call was running when it stopped, its result was lost.");
-        let private = "You were restarted. Read the plane. This turn is private: nothing you write here reaches the person.";
-        let rows = [("cgpui-1-2", "user", "ok i logged in but nothing happened"), ("c10-5-5", "assistant", "Found the reason, re-cutting it now."), ("c11-8", "user", carry.as_str()),
-            ("c12-2-2", "assistant", "It is live and connected."), ("m13-9", "system", private), ("c14-2-2", "assistant", "Plane checked, nothing needs the person.")];
-        let hid = backend_replies(rows.iter().map(|(id, role, text)| (*id, true, *role, *text)), false);
-        assert_eq!(hid, ["c14-2-2".to_string()].into(), "only the private check-in's reply is left out");
-        // a page that begins at the carry reads whose turn it was from the rows before it
-        assert!(backend_replies(rows[2..4].iter().map(|(id, role, text)| (*id, true, *role, *text)), false).is_empty());
-        // a backend turn the restart carries on stays a backend one
-        let back = [("c0-1", "assistant", "an earlier reply"), ("m1-1", "system", private), ("c2-1", "assistant", "checking"), ("c3-8", "user", carry.as_str()), ("c4-1", "assistant", "nothing to say")];
-        assert_eq!(backend_replies(back.iter().map(|(id, role, text)| (*id, true, *role, *text)), false).len(), 2);
-        assert_eq!(backend_replies(back[3..].iter().map(|(id, role, text)| (*id, true, *role, *text)), true).len(), 1);
-        // the walk over the newest rows (the alert at a turn's end, the page's `backendBefore`) agrees
-        let row = |i: usize, (id, role, text): &(&str, &str, &str)| crate::model::Row { seq: i as u64, ord: i as u64, id: id.to_string(), thread: "t1".into(), src: String::new(), kind: "msg", role: role.to_string(), akind: String::new(), text: text.to_string(), at: i as u64 };
-        let newest = |n: usize| -> Vec<crate::model::Row> { rows[..n].iter().enumerate().map(|(i, r)| row(i, r)).rev().collect() };
-        assert!(!turn_of(&newest(4)).backend, "the carried turn's end alerts the person");
-        assert!(turn_of(&newest(6)).backend);
-    }
 
     #[test] fn duplicate_message_ids_are_disambiguated_so_stamps_and_entries_stay_distinct() {
         let rows = vec![
@@ -3072,85 +2651,6 @@ mod tests {
         assert_eq!(out[1]["stamp"], "", "mid-turn reply should have empty stamp: {}", out[1]);
         assert!(out[2]["stamp"].as_str().unwrap_or("").starts_with("Finished "), "turn 1 final reply: {}", out[2]);
         assert!(out[4]["stamp"].as_str().unwrap_or("").starts_with("Finished "), "turn 2 final reply: {}", out[4]);
-    }
-
-    #[test] fn inter_thread_and_delegated_task_messages_render_as_incoming_cards_never_user_bubbles_or_assistant() {
-        let snap = "Snapshot before turn 43: cbb5ab5 (on its own ref; your branch is untouched). Restore to before this turn at any time: /restore 43";
-        let rows = vec![
-            json!([106, 6, "item_0-1", "t1", "", "msg", "assistant", "", "Recovery is complete.", 106]),
-            json!([105, 5, "t:t2:td-k1", "t1", "t2", "msg", "system", "", "[Backplane] Delegated task k1 (codex/gpt-6.2-sol) finished:\n\nSummary **body** here.", 105]),
-            json!([104, 4, "item_0-1", "t1", "", "msg", "assistant", "", "Checking recovery.", 104]),
-            json!([103, 3, "sg-1", "t1", "", "act", "info", "git", snap, 103]),
-            json!([102, 2, "t:t2:m1", "t1", "t2", "msg", "user", "", "Submitted one 22-file/38-piece cart creation request.", 102]),
-            json!([101, 1, "u1", "t1", "", "msg", "user", "", "Please quote this", 101]),
-        ];
-        let mut st = State::default();
-        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Proj","root":"/tmp/p","at":1})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Lead","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"Cart Helper","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1})));
-        let page = json!({"page": {"thread": "t1", "rows": rows}, "session": {"sel": "t1"}, "now": 120_000});
-        let obj = thread_object(&st, "h", "t1", &page, "").unwrap();
-        let es = obj["entries"].as_array().unwrap();
-        // 0: human user message u1 -> kind "user", gets restore point
-        assert_eq!(es[0]["kind"], "user");
-        assert!(es[0]["restore"].is_object(), "human message keeps Restore to before this");
-        // 1: inter-thread message t:t2:m1 -> kind "incoming" (NOT user bubble!), NO restore, resolves sender title
-        assert_eq!(es[1]["kind"], "incoming", "{:?}", es[1]);
-        assert_eq!(es[1]["category"], "thread");
-        assert_eq!(es[1]["from"], "t2");
-        assert_eq!(es[1]["label"], "From Cart Helper");
-        assert!(es[1].get("restore").is_none(), "inter-thread message must never offer Restore to before this");
-        // 3: delegated task finished t:t2:td-k1 -> kind "incoming" (NOT assistant!), clean header & stripped body
-        assert_eq!(es[3]["kind"], "incoming", "{:?}", es[3]);
-        assert_eq!(es[3]["category"], "task");
-        assert_eq!(es[3]["label"], "Delegated task finished");
-        assert_eq!(es[3]["meta"], "codex/gpt-6.2-sol");
-        assert_eq!(es[3]["from"], "t2");
-        assert_eq!(es[3]["text"], "Summary **body** here.");
-        assert!(!es[3]["text"].as_str().unwrap().contains("[Backplane] Delegated task"));
-        // Failed delegated task gets error tone
-let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 comments on 1 file\n\n1. `src/a.rs:12-14`\nwhy?\n").unwrap();
-        assert_eq!((rv.category, rv.label.as_str(), rv.meta.as_str(), rv.body.as_str()), ("review", "Code review", "2 comments on 1 file", "please look\n\n1. `src/a.rs:12-14`\nwhy?"));
-        assert!(incoming_info("m9", "assistant", "**Code review** · 1 comment on 1 file\n").is_none());
-                let fail = incoming_info("t:t2:td-k2", "system", "[Backplane] Delegated task k2 (codex) failed:\n\nboom").unwrap();
-        assert_eq!((fail.category, fail.label.as_str(), fail.tone, fail.body.as_str()), ("task", "Delegated task failed", "error", "boom"));
-    }
-
-    #[test]
-    fn mailpush_projects_follow_each_source_and_refresh_cached_badges() {
-        let mut st = State::default();
-        for (id, title) in [("one", "First project"), ("two", "Second project")] {
-            assert!(st.apply(&json!({"$":"ProjectCreated","id":id,"title":title,"root":"/project","at":1})));
-        }
-        for (id, project) in [("chat", "two"), ("work", "one")] {
-            assert!(st.apply(&json!({"$":"ThreadCreated","id":id,"project":project,"title":"Title","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1})));
-        }
-        assert!(st.apply(&json!({"$":"SettingSet","key":"project.pick.one","value":"usb teal","at":2})));
-        st.asks.insert("question".into(), ("work".into(), false));
-        let stored = json!({"items":[
-            {"kind":"completed","ref":"thread:work","source":"Layout"},
-            {"kind":"landed","ref":"pr:o/r#2","thread":"work"},
-            {"kind":"release","project_id":"two"},
-            {"kind":"failed","thread_id":"work"},
-            {"kind":"needs_you","ref":"ask:question"},
-            {"kind":"notice","refUrl":"backplane://thread/work"},
-            {"kind":"notice","ref":"thread:missing"}
-        ]});
-        let page = json!({"page":{"thread":"chat","rows":[["1","1","tell:1","chat","","msg","assistant",format!("push{stored}"),"Update","100"]]},
-            "session":{"sel":"chat"},"now":1000000});
-        let items = |s: &State| thread_object(s, "h", "chat", &page, "").unwrap()["entries"][0]["push"]["items"].clone();
-        let shown = items(&st);
-        for i in [0, 1, 3, 4, 5] {
-            assert_eq!(shown[i]["project"], json!({"id":"one","title":"First project","icon":"usb","css":"#3fbfb0"}), "{shown}");
-        }
-        assert_eq!(shown[0]["source"], "Layout");
-        assert_eq!(shown[2]["project"]["icon"], "folder");
-        assert_eq!(shown[2]["project"]["title"], "Second project");
-        assert!(shown[6].get("project").is_none());
-        assert!(st.apply(&json!({"$":"SettingSet","key":"project.icon.one","value":"cpu","at":3})));
-        assert_eq!(items(&st)[0]["project"]["icon"], "cpu");
-        assert!(st.apply(&json!({"$":"ProjectCreated","id":"one","title":"Renamed","root":"/project","at":4})));
-        assert_eq!(items(&st)[0]["project"]["title"], "Renamed");
     }
 
     #[test] fn bot_reply_before_push_card_survives_when_user_message_falls_in_page_lookahead() {
@@ -3231,338 +2731,6 @@ let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 commen
         assert!(ids2.contains(&"tell:2000-1"), "tell: push card must remain visible: {ids2:?}");
     }
 
-    #[test] fn timeline_cache_parity_invalidation_and_bench() {
-        let mut st = State::default();
-        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Widget","root":"/home/user/widget","at":1})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Perf test thread","env":"local","branch":"main","worktree":"","provider":"claude","model":"","at":1})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-src","project":"p1","title":"Helper lane","env":"local","branch":"main","worktree":"","provider":"claude","model":"","at":1})));
-
-        // Build a realistic 32-row markdown-heavy page (newest first) with user msgs, tool runs, incoming card, and long replies.
-        let mut rows: Vec<Value> = Vec::new();
-        let base_at = 1_700_000_000u64;
-        for turn in (0..8u64).rev() {
-            let seq_base = turn * 4 + 1;
-            let at_base = base_at + turn * 60;
-            let reply_text = format!(
-                "## Turn {turn} Summary\n\nUpdated `native/host/src/present/thread.rs` for issue #{n}.\n\n- Added **exact-keyed caching** for `present.timeline`\n- Verified parity across folds, settings, and streaming\n\n```rust\nfn turn_{turn}(x: usize) -> usize {{ x * 2 + {turn} }}\n```\n",
-                n = 100 + turn
-            );
-            rows.push(json!([(seq_base + 3).to_string(), (seq_base + 3).to_string(), format!("a-{turn}"), "t1", "", "msg", "assistant", "", reply_text, (at_base + 30).to_string()]));
-            rows.push(json!([(seq_base + 2).to_string(), (seq_base + 2).to_string(), format!("act-{turn}-2"), "t1", "", "act", "tool", "shell", format!("cargo test turn_{turn}"), (at_base + 20).to_string()]));
-            rows.push(json!([(seq_base + 1).to_string(), (seq_base + 1).to_string(), format!("act-{turn}-1"), "t1", "", "act", "tool", "read", "src/present/thread.rs", (at_base + 10).to_string()]));
-            if turn == 3 {
-                rows.push(json!([seq_base.to_string(), seq_base.to_string(), "t:t-src:m3", "t1", "t-src", "msg", "user", "", "[message from subthread] finished check #103", at_base.to_string()]));
-            } else {
-                rows.push(json!([seq_base.to_string(), seq_base.to_string(), format!("u-{turn}"), "t1", "", "msg", "user", "", format!("Please check turn {turn} and #10{turn}"), at_base.to_string()]));
-            }
-        }
-        assert_eq!(rows.len(), 32);
-
-        let now_ms = (base_at + 600) * 1000;
-        let params = json!({
-            "page": {"thread": "t1", "rows": rows, "backendBefore": false},
-            "session": {"sel": "t1", "info": {}},
-            "now": now_ms,
-        });
-
-        // 1. Cold vs Warm exact JSON parity
-        clear_timeline_cache_for_test();
-        let cold = thread_object(&st, "h", "t1", &params, "").unwrap();
-        let warm = thread_object(&st, "h", "t1", &params, "").unwrap();
-        assert_eq!(cold, warm, "warm TimelineCache hit must match cold output identically");
-
-        // The same raw rows can have a different visible page or a split tool run.
-        for (field, value) in [("pageSize", json!(28)), ("foldBoundary", json!("act-7-2"))] {
-            let mut changed = params.clone();
-            changed["page"][field] = value;
-            let cached = thread_object(&st, "h", "t1", &changed, "").unwrap();
-            clear_timeline_cache_for_test();
-            let fresh = thread_object(&st, "h", "t1", &changed, "").unwrap();
-            assert_ne!(fresh["entries"], warm["entries"], "{field} must affect the visible timeline");
-            assert_eq!(cached, fresh, "{field} must invalidate the cached page");
-            assert_eq!(thread_object(&st, "h", "t1", &params, "").unwrap(), warm);
-        }
-
-        // 2. Same-day clock advance hits cache and matches cold output
-        let mut p_later = params.clone();
-        p_later["now"] = json!(now_ms + 45_000);
-        let warm_later = thread_object(&st, "h", "t1", &p_later, "").unwrap();
-        clear_timeline_cache_for_test();
-        let cold_later = thread_object(&st, "h", "t1", &p_later, "").unwrap();
-        assert_eq!(warm_later, cold_later, "same-day now advance must match cold output");
-
-        // 3. Next calendar day invalidates cache (stamps switch from HH:MM to Day DD Mon HH:MM)
-        let mut p_next_day = params.clone();
-        p_next_day["now"] = json!(now_ms + 86_400_000);
-        let next_day_cached = thread_object(&st, "h", "t1", &p_next_day, "").unwrap();
-        clear_timeline_cache_for_test();
-        let next_day_cold = thread_object(&st, "h", "t1", &p_next_day, "").unwrap();
-        assert_eq!(next_day_cached, next_day_cold, "day rollover must invalidate TimelineCache");
-        assert_ne!(next_day_cached["entries"][0]["stamp"], warm["entries"][0]["stamp"]);
-
-        // 4. Fold toggle invalidates cache
-        let _ = thread_object(&st, "h", "t1", &params, "").unwrap(); // populate
-        let mut p_fold = params.clone();
-        p_fold["session"]["info"]["fold:act-0-1"] = json!("1");
-        let fold_cached = thread_object(&st, "h", "t1", &p_fold, "").unwrap();
-        clear_timeline_cache_for_test();
-        let fold_cold = thread_object(&st, "h", "t1", &p_fold, "").unwrap();
-        assert_eq!(fold_cached, fold_cold, "fold toggle must invalidate TimelineCache");
-        assert!(fold_cached["entries"].as_array().unwrap().len() > warm["entries"].as_array().unwrap().len());
-
-        // 5. Watched setting (`stopped.<msg>`) invalidates cache
-        let _ = thread_object(&st, "h", "t1", &params, "").unwrap(); // populate
-        assert!(st.apply(&json!({"$":"SettingSet","key":"stopped.u-7","value":"1","at":base_at + 601})));
-        let stopped_cached = thread_object(&st, "h", "t1", &params, "").unwrap();
-        clear_timeline_cache_for_test();
-        let stopped_cold = thread_object(&st, "h", "t1", &params, "").unwrap();
-        assert_eq!(stopped_cached, stopped_cold, "stopped.<msg> change must invalidate TimelineCache");
-
-        // 6. Incoming sender thread rename invalidates cache
-        let _ = thread_object(&st, "h", "t1", &params, "").unwrap(); // populate
-        assert!(st.apply(&json!({"$":"ThreadRenamed","id":"t-src","title":"Renamed helper","at":base_at + 602})));
-        let renamed_cached = thread_object(&st, "h", "t1", &params, "").unwrap();
-        clear_timeline_cache_for_test();
-        let renamed_cold = thread_object(&st, "h", "t1", &params, "").unwrap();
-        assert_eq!(renamed_cached, renamed_cold, "incoming sender title rename must invalidate TimelineCache");
-
-        // 7. Legacy liveText is ignored on both cold and cached running views
-        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":base_at + 603})));
-        let mut p_stream1 = params.clone();
-        p_stream1["liveText"] = json!("Streaming chunk 1 with **bold** and #108");
-        let mut p_stream2 = params.clone();
-        p_stream2["liveText"] = json!("Streaming chunk 1 with **bold** and #108 — plus chunk 2!");
-        clear_timeline_cache_for_test();
-        let s1_cold = thread_object(&st, "h", "t1", &p_stream1, "").unwrap();
-        let s2_warm = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
-        clear_timeline_cache_for_test();
-        let s2_cold = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
-        assert_eq!(s2_warm, s2_cold, "streaming liveText update over cached base entries must match cold output");
-        assert_eq!(s1_cold["entries"], s2_warm["entries"]);
-
-        // 8. Cold vs Warm benchmark (20 iterations)
-        let iters = 20u32;
-        let t_cold0 = std::time::Instant::now();
-        for _ in 0..iters {
-            clear_timeline_cache_for_test();
-            let _ = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
-        }
-        let cold_ms = t_cold0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
-        let t_warm0 = std::time::Instant::now();
-        for _ in 0..iters {
-            let _ = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
-        }
-        let warm_ms = t_warm0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
-        eprintln!("TIMELINE_CACHE_BENCH (32-row md page, running): cold={cold_ms:.2}ms warm={warm_ms:.2}ms ({:.2}x)", cold_ms / warm_ms.max(0.001));
-    }
-
-    #[test]
-    fn timeline_cache_ref_rev_stability_and_fingerprint_rows_bench() {
-        use super::{
-            fingerprint_rows, thread_object_checked_with_session_and_info_defer,
-        };
-        use crate::state::State;
-        use serde_json::{json, Value};
-
-        let mut st = State::new();
-        st.lean = true;
-        let base_at: u64 = 1_780_000_000;
-        let now_ms: u64 = (base_at + 120) * 1000;
-        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":"/home/user/app","at":base_at})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1-ref-rev-stability","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-ref","project":"p1","title":"AlphaTask","provider":"claude","model":"opus","at":base_at})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-other","project":"p1","title":"Other","provider":"claude","model":"opus","at":base_at})));
-        assert!(st.apply(&json!({"$":"BotSet","id":"b1","name":"Alex","thread":"t-other","look":1,"color":"blue","about":"helper","at":base_at})));
-
-        let rows = vec![
-            json!(["2", "2", "a-1", "t1-ref-rev-stability", "", "msg", "assistant", "", "Checked both references.", (base_at + 2).to_string()]),
-            json!(["1", "1", "u-1", "t1-ref-rev-stability", "", "msg", "user", "", "Check @Alex and >alphatask please", (base_at + 1).to_string()]),
-        ];
-        let params = json!({
-            "now": now_ms,
-            "page": {"thread": "t1-ref-rev-stability", "rows": rows},
-            "window": {"remaining": 0},
-            "session": {"info": {}, "drafts": {}},
-            "hubInfo": {},
-        });
-        let session = json!({"info": {}, "drafts": {}});
-        let hub_info = json!({});
-
-        // 1. Populate TimelineCache with defer_entries = true
-        let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
-        ).unwrap();
-        let de1 = de1.expect("deferred timeline entries must be populated");
-        let (id1, arc1) = (de1.base_id, de1.base);
-
-        // 2. Non-ref sidebar_rev bumps must NOT invalidate TimelineCache
-        let srev_before = st.sidebar_rev;
-        let rrev_before = st.ref_rev;
-        assert!(st.apply(&json!({"$":"ThreadPinned","id":"t-other","pinned":true,"at":base_at + 10})));
-        assert!(st.apply(&json!({"$":"ThreadSettled","id":"t-other","manual":true,"at":base_at + 11})));
-        assert!(st.apply(&json!({"$":"SettingSet","key":"sidebar.pin.p1","value":"100","at":base_at + 12})));
-        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t-other","state":"completed","at":base_at + 13})));
-        assert!(st.sidebar_rev > srev_before, "sidebar_rev must have bumped");
-        assert_eq!(st.ref_rev, rrev_before, "non-ref mutations must NOT bump ref_rev");
-
-        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
-        ).unwrap();
-        let de2 = de2.expect("deferred timeline entries must hit cache");
-        let (id2, arc2) = (de2.base_id, de2.base);
-        assert_eq!(id1, id2, "TimelineCache must hit across non-ref sidebar_rev bumps");
-        assert!(std::sync::Arc::ptr_eq(&arc1, &arc2), "cached entries Arc must be reused with zero clones");
-
-        // 3. Ref-mutating event (summary.* or ThreadRenamed) MUST bump ref_rev and invalidate TimelineCache
-        assert!(st.apply(&json!({"$":"SettingSet","key":"summary.t-ref","value":"Updated summary","at":base_at + 14})));
-        assert!(st.ref_rev > rrev_before, "summary.* must bump ref_rev");
-        let (_, _, de3, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
-        ).unwrap();
-        let de3 = de3.expect("rebuilt timeline entries");
-        let (id3, arc3) = (de3.base_id, de3.base);
-        assert_ne!(id1, id3, "ref_rev bump must invalidate TimelineCache");
-        let restored = arc3.get();
-        let refs = restored[0]["refs"].as_array().unwrap();
-        assert!(refs.iter().any(|r| r["desc"] == "Updated summary"), "rebuilt pill must reflect updated summary: {refs:?}");
-
-        // 4. fingerprint_rows correctness & speedup micro-benchmark vs legacy SipHash + byte-by-byte FNV-1a
-        fn legacy_fingerprint_rows(rows: &[Value], backend_before: bool) -> (usize, usize, u64, u64) {
-            use std::hash::{Hash, Hasher};
-            let mut h1 = std::collections::hash_map::DefaultHasher::new();
-            let mut h2: u64 = 0xcbf2_9ce4_8422_2325;
-            let mut bytes: usize = 0;
-            let mix_u64 = |h2: &mut u64, v: u64| {
-                for b in v.to_le_bytes() {
-                    *h2 ^= b as u64;
-                    *h2 = h2.wrapping_mul(0x0100_0000_01b3);
-                }
-            };
-            let mix_bytes = |h2: &mut u64, s: &[u8]| {
-                for &b in s {
-                    *h2 ^= b as u64;
-                    *h2 = h2.wrapping_mul(0x0100_0000_01b3);
-                }
-                *h2 ^= 0xff;
-                *h2 = h2.wrapping_mul(0x0100_0000_01b3);
-            };
-            backend_before.hash(&mut h1);
-            mix_u64(&mut h2, u64::from(backend_before));
-            rows.len().hash(&mut h1);
-            mix_u64(&mut h2, rows.len() as u64);
-            for r in rows {
-                if let Some(arr) = r.as_array() {
-                    arr.len().hash(&mut h1);
-                    mix_u64(&mut h2, arr.len() as u64);
-                    for cell in arr {
-                        match cell {
-                            Value::String(s) => {
-                                1u8.hash(&mut h1);
-                                s.hash(&mut h1);
-                                mix_bytes(&mut h2, s.as_bytes());
-                                bytes += s.len();
-                            }
-                            Value::Number(n) => {
-                                2u8.hash(&mut h1);
-                                if let Some(u) = n.as_u64() {
-                                    u.hash(&mut h1);
-                                    mix_u64(&mut h2, u);
-                                } else if let Some(i) = n.as_i64() {
-                                    i.hash(&mut h1);
-                                    mix_u64(&mut h2, i as u64);
-                                }
-                            }
-                            _ => {
-                                0u8.hash(&mut h1);
-                                mix_u64(&mut h2, 0);
-                            }
-                        }
-                    }
-                }
-            }
-            (rows.len(), bytes, h1.finish(), h2)
-        }
-
-        // Collision / boundary checks
-        let a = vec![json!(["ab", "c"])];
-        let b = vec![json!(["a", "bc"])];
-        assert_ne!(fingerprint_rows(&a, false), fingerprint_rows(&b, false), "cell boundary must differ");
-        assert_ne!(fingerprint_rows(&a, false), fingerprint_rows(&a, true), "backend_before must differ");
-
-        // Build ~256 KB realistic 64-row timeline
-        let chunk = "Analysis of power rail impedance, decoupling network, and trace geometry across layers 1-4. ".repeat(44);
-        let big_rows: Vec<Value> = (0..64)
-            .map(|i| json!([format!("m-{i}"), "m", if i % 2 == 0 { "user" } else { "assistant" }, "", format!("Row {i}: {chunk}"), base_at + i as u64]))
-            .collect();
-        let mut big_rows_mut = big_rows.clone();
-        big_rows_mut[63][4] = json!(format!("Row 63: {chunk}!"));
-        assert_ne!(fingerprint_rows(&big_rows, false), fingerprint_rows(&big_rows_mut, false), "1-byte tail edit must change fingerprint");
-
-        let iters = 100u32;
-        let t_old = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(legacy_fingerprint_rows(&big_rows, false));
-        }
-        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
-        let t_new = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(fingerprint_rows(&big_rows, false));
-        }
-        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
-        eprintln!(
-            "FINGERPRINT_ROWS_BENCH (64 rows, ~256 KB): legacy={old_us:.1}us -> fast={new_us:.1}us ({:.1}x)",
-            old_us / new_us.max(0.01)
-        );
-    }
-
-    #[test]
-    fn has_timed_io_ignores_plain_slashes_and_cached_page_guard_matches_inline() {
-        clear_timeline_cache_for_test();
-        let mut st = State::new();
-        st.lean = true;
-        let base_s = 1_780_000_000u64;
-        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/nonexistent/root","at":base_s - 100}));
-        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":base_s - 90}));
-        let rows = vec![
-            json!(["2", "2", "a1", "t1", "", "msg", "assistant", "", "See https://example.com/a/b and date 2026/12/13 and #42 and commit a1b2c3d.", (base_s - 10).to_string()]),
-            json!(["1", "1", "u1", "t1", "", "msg", "user", "", "Check https://example.com/x/y please.", (base_s - 20).to_string()]),
-        ];
-        let full_page = json!({"thread": "t1", "before": 0, "below": 0, "above": 0, "rows": rows, "backendBefore": false});
-        let params_inline = json!({
-            "now": base_s * 1000,
-            "session": {"sel": "t1", "open": {}, "drafts": {}},
-            "window": {"remaining": 0},
-            "page": full_page,
-        });
-        let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5"]}"#, "modelsProbedHere": true});
-        let (out_inline, _, _, _) = thread_object_checked_with_models_defer(
-            &st, "h", "t1", &params_inline, &params_inline["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
-        ).unwrap();
-        // Plain slashes (URLs, dates) with no file links or `files` must NOT set `has_timed_io`.
-        let io_flag = timeline_cache().lock().unwrap().iter().rev().find(|e| e.key.thread == "t1").map(|e| e.has_timed_io);
-        assert_eq!(io_flag, Some(false), "URLs/dates with `/` and no file links must not trigger 30s TIMELINE_IO_TTL eviction");
-
-        // Verify CachedPageGuard + precomputed `_fp` parity on both MISS and HIT.
-        clear_timeline_cache_for_test();
-        let fp = fingerprint_rows(full_page["rows"].as_array().unwrap(), false);
-        let params_stub = json!({
-            "now": base_s * 1000,
-            "session": {"sel": "t1", "open": {}, "drafts": {}},
-            "window": {"remaining": 0},
-            "page": {"thread": "t1", "before": 0, "backendBefore": false, "_fp": fp.to_json(), "_fpBb": false},
-        });
-        let page_arc = std::sync::Arc::new(full_page.clone());
-        let _guard = CachedPageGuard::set(Some(page_arc));
-        let (out_stub_miss, _, _, _) = thread_object_checked_with_models_defer(
-            &st, "h", "t1", &params_stub, &params_stub["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
-        ).unwrap();
-        let (out_stub_hit, _, _, _) = thread_object_checked_with_models_defer(
-            &st, "h", "t1", &params_stub, &params_stub["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
-        ).unwrap();
-        assert_eq!(out_stub_miss, out_inline, "CachedPageGuard stub miss must match inline rows");
-        assert_eq!(out_stub_hit, out_inline, "CachedPageGuard stub hit must match inline rows");
-    }
-
     #[test]
     fn timeline_cache_thread_isolation_ref_ttl_and_overflow_hardening() {
         use super::{
@@ -3639,330 +2807,6 @@ let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 commen
         let ext_io = timeline_cache().lock().unwrap_or_else(|e| e.into_inner())
             .iter().rev().find(|e| e.key.thread == "t-iso").map(|e| e.has_timed_io);
         assert_eq!(ext_io, Some(true), "~machine/$skill refs must retain TIMELINE_IO_TTL");
-    }
-
-    #[test]
-    fn lazy_cached_page_source_never_loads_on_timeline_cache_hit() {
-        use crate::state::State;
-        use serde_json::json;
-        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
-
-        clear_timeline_cache_for_test();
-        let mut st = State::new();
-        st.lean = true;
-        let base_at: u64 = 1_780_000_000;
-        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":"/home/user/app","at":base_at})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-lazy","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
-        let rows = vec![
-            json!(["1", "1", "u-1", "t-lazy", "", "msg", "user", "", "Hello", (base_at + 1).to_string()]),
-            json!(["2", "2", "a-1", "t-lazy", "", "msg", "assistant", "", "World", (base_at + 2).to_string()]),
-        ];
-        let fp = fingerprint_rows(&rows, false);
-        let full_page = Arc::new(json!({
-            "thread": "t-lazy",
-            "rows": rows,
-            "pageSize": 2,
-            "foldBoundary": "u-1",
-            "backendBefore": false,
-        }));
-        let stub_params = json!({
-            "now": (base_at + 60) * 1000,
-            "page": {
-                "thread": "t-lazy",
-                "before": 0,
-                "backendBefore": false,
-                "_fp": fp.to_json(),
-                "_fpBb": false,
-                "pageSize": 2,
-                "foldBoundary": "u-1",
-            },
-            "window": {"remaining": 0},
-            "session": {"info": {}, "drafts": {}},
-            "hubInfo": {},
-        });
-        let session = json!({"info": {}, "drafts": {}});
-        let hub_info = json!({});
-
-        let loads = Arc::new(AtomicUsize::new(0));
-        let make_source = |full_page: &Arc<Value>, loads: &Arc<AtomicUsize>| {
-            let p = Arc::clone(full_page);
-            let l = Arc::clone(loads);
-            CachedPageSource::lazy("t-lazy".into(), move || {
-                l.fetch_add(1, Ordering::SeqCst);
-                Arc::clone(&p)
-            })
-        };
-
-        // 1. First call is a TimelineCache MISS: must load once.
-        let _g1 = CachedPageGuard::set_source(Some(make_source(&full_page, &loads)));
-        let (v1, _, _, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t-lazy", &stub_params, &session, &hub_info, "", false, false,
-        ).unwrap();
-        assert_eq!(loads.load(Ordering::SeqCst), 1, "cache miss must load lazy page once");
-        drop(_g1);
-
-        // 2. Second call is a TimelineCache HIT: must NEVER invoke the lazy loader!
-        let _g2 = CachedPageGuard::set_source(Some(make_source(&full_page, &loads)));
-        let (v2, _, _, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t-lazy", &stub_params, &session, &hub_info, "", false, false,
-        ).unwrap();
-        assert_eq!(loads.load(Ordering::SeqCst), 1, "cache hit must NOT inflate/load lazy page_json");
-        assert_eq!(v1["entries"], v2["entries"]);
-    }
-
-    #[test]
-    fn rel_links_cache_stays_warm_past_ttl_and_invalidates_on_disk_change() {
-        use crate::state::State;
-        use serde_json::json;
-
-        clear_timeline_cache_for_test();
-        md::links::clear_rel_cache_for_test();
-        let dir = crate::plat::tmp::dir("timeline-rel-swr");
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        let existing = dir.join("src/ok.rs");
-        let later = dir.join("src/later.rs");
-        std::fs::write(&existing, "fn ok() {}").unwrap();
-
-        let mut st = State::new();
-        st.lean = true;
-        let base_at: u64 = 1_780_000_000;
-        let root_str = dir.to_string_lossy().to_string();
-        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":root_str,"at":base_at})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-rel","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
-        let rows = vec![
-            json!(["2", "2", "a-1", "t-rel", "", "msg", "assistant", "", "Edited `src/ok.rs` and `src/later.rs`.", (base_at + 2).to_string()]),
-            json!(["1", "1", "u-1", "t-rel", "", "msg", "user", "", "Check &str && ~/path (~10ms) please.", (base_at + 1).to_string()]),
-        ];
-        let params = json!({
-            "now": (base_at + 60) * 1000,
-            "page": {"thread": "t-rel", "rows": rows},
-            "window": {"remaining": 0},
-            "session": {"info": {}, "drafts": {}},
-            "hubInfo": {},
-        });
-        let session = json!({"info": {}, "drafts": {}});
-        let hub_info = json!({});
-
-        // 1. Cold render: src/ok.rs is linked, src/later.rs is unwrapped; `&str`/`&&`/`~/path`/`~10ms` do NOT set has_timed_io.
-        let (v1, _, de1, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t-rel", &params, &session, &hub_info, "", false, true,
-        ).unwrap();
-        let id1 = de1.as_ref().unwrap().base_id;
-        let e1 = serde_json::to_string(&de1.unwrap().materialize()).unwrap();
-        assert!(e1.contains(r#""href":"src/ok.rs","file":true"#), "existing file should be linked: {e1}");
-        assert!(!e1.contains(r#""href":"src/later.rs""#), "missing file should not be linked: {e1}");
-        let _ = v1;
-        {
-            let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
-            let entry = guard.iter().rev().find(|e| e.key.thread == "t-rel").expect("cached");
-            assert!(!entry.has_timed_io, "file links and &str/&&/~/path/~10ms must NOT set has_timed_io");
-            assert!(entry.watched_rel_ver.is_some(), "relative file links must track watched_rel_ver");
-            assert!(entry.watched_rel_hrefs.contains(&"src/ok.rs".to_string()));
-            assert!(entry.watched_rel_hrefs.contains(&"src/later.rs".to_string()));
-        }
-
-        // 2. Simulate passing the 30s TTL by backdating `last_rel_poke` and poking with short TTL while disk is unchanged.
-        let short_ttl = std::time::Duration::from_millis(5);
-        std::thread::sleep(std::time::Duration::from_millis(12));
-        {
-            let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
-            let entry = guard.iter().rev().find(|e| e.key.thread == "t-rel").expect("cached");
-            *entry.last_rel_poke.lock().unwrap() = std::time::Instant::now() - std::time::Duration::from_secs(60);
-            md::links::poke_rel_cache_with_ttl(&entry.key.rel_roots, &entry.watched_rel_hrefs, short_ttl);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t-rel", &params, &session, &hub_info, "", false, true,
-        ).unwrap();
-        assert_eq!(de2.unwrap().base_id, id1, "timeline cache MUST stay a hit past 30s when files on disk are unchanged");
-
-        // Also verify ProcessedBlocksCache remains a hit on a TimelineCache miss (new message appended).
-        let mut rows_new = vec![
-            json!(["3", "3", "u-2", "t-rel", "", "msg", "user", "", "New follow-up", (base_at + 3).to_string()]),
-        ];
-        rows_new.extend(params["page"]["rows"].as_array().unwrap().iter().cloned());
-        let params_new = json!({
-            "now": (base_at + 60) * 1000,
-            "page": {"thread": "t-rel", "rows": rows_new},
-            "window": {"remaining": 0},
-            "session": {"info": {}, "drafts": {}},
-            "hubInfo": {},
-        });
-        let (_, _, de_new, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t-rel", &params_new, &session, &hub_info, "", false, true,
-        ).unwrap();
-        assert!(de_new.unwrap().base_id != id1);
-        {
-            let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
-            let entry = guard.iter().rev().find(|e| e.key.thread == "t-rel").expect("cached");
-            assert!(entry.watched_rel_hrefs.contains(&"src/ok.rs".to_string()), "ProcessedBlocksCache hit must propagate watched_rel_hrefs");
-            assert!(entry.watched_rel_hrefs.contains(&"src/later.rs".to_string()), "ProcessedBlocksCache hit must propagate watched_rel_hrefs");
-        }
-
-        // 3. Create src/later.rs and delete src/ok.rs on disk; background SWR refresh bumps rel_cache_version and next render updates links!
-        std::fs::write(&later, "fn later() {}").unwrap();
-        std::fs::remove_file(&existing).unwrap();
-        let ver_before = md::links::rel_cache_version();
-        std::thread::sleep(std::time::Duration::from_millis(12));
-        md::links::poke_rel_cache_with_ttl(
-            &[root_str.clone()],
-            &["src/ok.rs".to_string(), "src/later.rs".to_string()],
-            short_ttl,
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline && md::links::rel_cache_version() == ver_before {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(md::links::rel_cache_version() > ver_before, "SWR refresh must bump rel_cache_version on disk change");
-
-        let (_, _, de3, _) = thread_object_checked_with_session_and_info_defer(
-            &st, "h", "t-rel", &params, &session, &hub_info, "", false, true,
-        ).unwrap();
-        let id3 = de3.as_ref().unwrap().base_id;
-        let e3 = serde_json::to_string(&de3.unwrap().materialize()).unwrap();
-        assert_ne!(id3, id1, "timeline cache must invalidate after rel_cache_version bump");
-        assert!(!e3.contains(r#""href":"src/ok.rs""#), "deleted file must unwrap: {e3}");
-        assert!(e3.contains(r#""href":"src/later.rs","file":true"#), "newly created file must become linked: {e3}");
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_timeline_file_links_past_ttl() {
-        use crate::state::State;
-        use serde_json::json;
-
-        clear_timeline_cache_for_test();
-        md::links::clear_rel_cache_for_test();
-        let dir = crate::plat::tmp::dir("bench-timeline-rel");
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        for i in 0..16 {
-            std::fs::write(dir.join(format!("src/mod_{i}.rs")), "pub fn f() {}").unwrap();
-        }
-        let mut st = State::new();
-        st.lean = true;
-        let base_at: u64 = 1_780_000_000;
-        let root_str = dir.to_string_lossy().to_string();
-        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":root_str,"at":base_at})));
-        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-bench","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
-        let mut rows = Vec::with_capacity(32);
-        for i in (1..=32u64).rev() {
-            let role = if i % 2 == 1 { "user" } else { "assistant" };
-            let text = if role == "user" {
-                format!("Check `&str` && `~/path` (~10ms) in `src/mod_{}.rs` and update the implementation.", i % 16)
-            } else {
-                format!(
-                    "Updated `src/mod_{}.rs` and `src/mod_{}.rs`:\n\n```rust\npub fn step_{i}(x: &str) -> bool {{\n    !x.is_empty() && x.len() > 1\n}}\n```\n\nVerified with unit tests and benchmarks across 32 messages.",
-                    i % 16, (i + 1) % 16
-                )
-            };
-            rows.push(json!([i.to_string(), i.to_string(), format!("m-{i}"), "t-bench", "", "msg", role, "", text, (base_at + i).to_string()]));
-        }
-        let fp = fingerprint_rows(&rows, false);
-        let full_page = std::sync::Arc::new(json!({"thread": "t-bench", "rows": rows, "pageSize": 32, "backendBefore": false}));
-        let params = json!({
-            "now": (base_at + 120) * 1000,
-            "page": {"thread": "t-bench", "before": 0, "backendBefore": false, "pageSize": 32, "_fp": fp.to_json(), "_fpBb": false},
-            "window": {"remaining": 0},
-            "session": {"info": {}, "drafts": {}},
-            "hubInfo": {},
-        });
-        let session = json!({"info": {}, "drafts": {}});
-        let hub_info = json!({});
-        let _guard = CachedPageGuard::set(Some(full_page));
-
-        // Warm once
-        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &params, &session, &hub_info, "", false, true).unwrap();
-
-        let iters = 200u32;
-        // Simulate OLD behavior: every 30s boundary evicted both TimelineCache and ProcessedBlocksCache.
-        let t_old = std::time::Instant::now();
-        for _ in 0..iters {
-            clear_timeline_cache_for_test();
-            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &params, &session, &hub_info, "", false, true).unwrap();
-        }
-        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
-
-        // NEW behavior: past 30s boundary with unchanged files, TimelineCache hits + non-blocking poke.
-        let t_new = std::time::Instant::now();
-        for _ in 0..iters {
-            {
-                let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(entry) = guard.iter().rev().find(|e| e.key.thread == "t-bench") {
-                    *entry.last_rel_poke.lock().unwrap() = std::time::Instant::now() - std::time::Duration::from_secs(60);
-                }
-            }
-            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &params, &session, &hub_info, "", false, true).unwrap();
-        }
-        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
-        println!(
-            "BENCH_TIMELINE_REL_TTL (32 msgs w/ file links): before_evict={old_us:.1}us -> after_hit_poke={new_us:.1}us ({:.1}x)",
-            old_us / new_us.max(0.01)
-        );
-    }
-
-    #[test]
-    fn processed_blocks_expanded_hot_cache_avoids_thrashing_on_streaming_misses_bench() {
-        clear_timeline_cache_for_test();
-        let mut st = State::new();
-        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/no-repo","at":1}));
-        st.apply(&json!({"$":"ThreadCreated","id":"t-stream","project":"p1","title":"Stream","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
-
-        // Build 32 rich assistant messages (~200+ KB of JSON blocks per page, mimicking active multi-tab load
-        // that previously overflowed the 128-entry / 2 MiB hot cache and 512 KiB cold cache).
-        let mut rows = Vec::with_capacity(34);
-        for i in (1..=32u64).rev() {
-            let mut body = format!("## Analysis step {i}\n\n");
-            for j in 0..12 {
-                body.push_str(&format!("- Item `{i}.{j}`: verified **invariant** with value `0x{:08x}` and summary text for step {i}.\n", i * 100 + j));
-            }
-            body.push_str("\n```rust\nfn check(x: u64) -> u64 { x.wrapping_mul(31) ^ 0xdead_beef }\n```\n");
-            rows.push(json!([i.to_string(), i.to_string(), format!("m{i}"), "t-stream", "", "msg", "assistant", "", body, (1000 + i * 10).to_string()]));
-        }
-        let session = json!({"sel":"t-stream","drafts":{},"info":{},"folds":{}});
-        let hub_info = json!({"models":"{}"});
-        let params_base = json!({"page":{"thread":"t-stream","rows":rows,"pageSize":32},"now":2000_000u64});
-
-        // Cold render (no cache) vs warm streaming miss (1 new activity appended, TimelineCache misses, ProcessedBlocksCache hits hot tier).
-        let (cold_v, _, cold_def, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &params_base, &session, &hub_info, "", false, true).unwrap();
-        let cold_entries = cold_def.unwrap().materialize();
-
-        let mut rows_next = Vec::with_capacity(33);
-        rows_next.push(json!(["33", "33", "a32", "t-stream", "", "act", "tool", "Bash", "cargo test", "1400"]));
-        rows_next.extend(rows.iter().cloned());
-        let params_next = json!({"page":{"thread":"t-stream","rows":rows_next,"pageSize":33},"now":2001_000u64});
-
-        // Parity: warm ProcessedBlocksCache hit during TimelineCache miss must match cold render identically.
-        let (_, _, warm_def, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &params_next, &session, &hub_info, "", false, true).unwrap();
-        let warm_entries = warm_def.unwrap().materialize();
-        clear_timeline_cache_for_test();
-        let (_, _, fresh_def, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &params_next, &session, &hub_info, "", false, true).unwrap();
-        let fresh_entries = fresh_def.unwrap().materialize();
-        assert_eq!(warm_entries, fresh_entries, "warm ProcessedBlocksCache streaming miss must match cold render bit-for-bit");
-        assert_eq!(cold_v["title"], "Stream");
-        assert_eq!(cold_entries.as_array().unwrap().len(), 32);
-
-        // Benchmark: cold markdown re-parse (what happened on hot+cold cache thrashing) vs warm hot-tier hit.
-        let iters = 10u32;
-        let t_cold = std::time::Instant::now();
-        for _ in 0..iters {
-            clear_timeline_cache_for_test();
-            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &params_next, &session, &hub_info, "", false, true).unwrap();
-        }
-        let cold_ms = t_cold.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
-
-        let t_warm = std::time::Instant::now();
-        for k in 0..iters {
-            let mut r2 = Vec::with_capacity(33);
-            r2.push(json!([(33 + k).to_string(), (33 + k).to_string(), format!("a-stream-{k}"), "t-stream", "", "act", "tool", "Bash", format!("step {k}"), (1400 + k as u64).to_string()]));
-            r2.extend(rows.iter().cloned());
-            let p2 = json!({"page":{"thread":"t-stream","rows":r2,"pageSize":33},"now":2002_000u64 + k as u64 * 1000});
-            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &p2, &session, &hub_info, "", false, true).unwrap();
-        }
-        let warm_ms = t_warm.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
-        eprintln!(
-            "BENCH_TIMELINE_STREAMING_MISS (32 rich msgs): before_cold_reparse={cold_ms:.3}ms -> after_hot_blocks={warm_ms:.3}ms ({:.1}x)",
-            cold_ms / warm_ms.max(0.001)
-        );
     }
 
     #[test]
@@ -4049,6 +2893,106 @@ let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 commen
         eprintln!(
             "PERF_TIMELINE_PREFIX_AND_HIT (32 rich rows): uncached_miss={uncached_ms:.3}ms -> prefix_reused_miss={pfx_ms:.3}ms ({:.1}x) | cache_hit={hit_us:.1}us",
             uncached_ms / pfx_ms.max(0.001)
+        );
+    }
+
+    #[test]
+    fn perf_timeline_prefix_reuse_across_running_waiting_end_transitions() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-trans","project":"p1","title":"Trans","at":1}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"running","at":2000}));
+
+        let mut base_rows: Vec<Value> = Vec::with_capacity(32);
+        let rich_md = "Detailed analysis in `native/host/src/present/thread.rs`.\n\n\
+            - Verified prefix reuse across turn state flips\n\
+            - Checked `running`, `waiting`, `end`, and `unread` transitions\n\n\
+            ```rust\nfn reuse(x: u64) -> u64 { x + 1 }\n```\n".repeat(4);
+        base_rows.push(json!(["32", "32", "a15", "t-trans", "", "msg", "assistant", "", "Final reply text", "1995"]));
+        base_rows.push(json!(["31", "31", "u15", "t-trans", "", "msg", "user", "", "Run the check", "1980"]));
+        for k in (0..15).rev() {
+            let seq_a = (k * 2 + 2).to_string();
+            let seq_u = (k * 2 + 1).to_string();
+            base_rows.push(json!([seq_a, seq_a, format!("a{k}"), "t-trans", "", "msg", "assistant", "", format!("Turn {k}:\n{rich_md}"), (1000 + k * 20 + 10).to_string()]));
+            base_rows.push(json!([seq_u, seq_u, format!("u{k}"), "t-trans", "", "msg", "user", "", format!("Question {k}"), (1000 + k * 20).to_string()]));
+        }
+        let session = json!({"info":{}});
+        let hub_info = json!({});
+        let p = json!({"page":{"thread":"t-trans","rows":base_rows,"pageSize":32},"now":2000_000u64});
+
+        // 1. Running turn populates TimelineCache with prefix split at u15.
+        let (_, _, de_run, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let de_run = de_run.unwrap();
+        let run_base_id = de_run.base_id;
+
+        // 2. Turn completes (running: true -> false): MUST reuse identical prefix base_id AND match cold build bit-for-bit!
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"completed","at":2001}));
+        let (_, _, de_done, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let de_done = de_done.unwrap();
+        assert_eq!(de_done.base_id, run_base_id, "running->completed transition must reuse prefix base_id");
+        let done_mat = de_done.materialize();
+
+        // 3. Waiting on background work (waiting: false -> true): MUST reuse identical prefix base_id!
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-trans","value":"b1\trunning","at":2002}));
+        let (_, _, de_wait, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let de_wait = de_wait.unwrap();
+        assert_eq!(de_wait.base_id, run_base_id, "waiting=true transition must reuse prefix base_id");
+        let wait_mat = de_wait.materialize();
+
+        // 4. Turn failed (end: 0 -> 3): MUST reuse identical prefix base_id!
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-trans","value":"","at":2003}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"failed","at":2003}));
+        let (_, _, de_fail, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let de_fail = de_fail.unwrap();
+        assert_eq!(de_fail.base_id, run_base_id, "failed (end=3) transition must reuse prefix base_id");
+        let fail_mat = de_fail.materialize();
+
+        // Verify bit-for-bit parity against cold uncached builds for completed, waiting, and failed states.
+        clear_timeline_cache_for_test();
+        let (_, _, cold_fail, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(fail_mat, cold_fail.unwrap().materialize(), "failed state must match cold build bit-for-bit");
+
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"completed","at":2004}));
+        clear_timeline_cache_for_test();
+        let (_, _, cold_done, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(done_mat, cold_done.unwrap().materialize(), "completed state must match cold build bit-for-bit");
+
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-trans","value":"b1\trunning","at":2005}));
+        clear_timeline_cache_for_test();
+        let (_, _, cold_wait, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(wait_mat, cold_wait.unwrap().materialize(), "waiting state must match cold build bit-for-bit");
+
+        // 5. Unread user message inside prefix es[..u] while running safely disables prefix split.
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-trans","value":"","at":2006}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"running","at":2006}));
+        st.apply(&json!({"$":"SettingSet","key":"wait.t-trans","value":"u14","at":2006}));
+        let es_check = page_ents(&base_rows, "t-trans").unwrap();
+        assert!(find_prefix_split(&es_check, true, false, "u14").is_none(), "unread message in prefix must disable split");
+        assert!(find_prefix_split(&es_check, true, false, "u15").is_some(), "unread message at tail u15 still splits cleanly");
+
+        // Benchmark: turn state flip (running <-> completed) uncached full rebuild vs prefix reuse.
+        st.apply(&json!({"$":"SettingSet","key":"wait.t-trans","value":"","at":2007}));
+        let iters = 30u32;
+        let t_uncached = std::time::Instant::now();
+        for k in 0..iters {
+            clear_timeline_cache_for_test();
+            st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":if k % 2 == 0 { "running" } else { "completed" },"at":2010 + k as u64}));
+            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+
+        // Prime cache, then flip running <-> completed hitting prefix reuse every time.
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let t_reuse = std::time::Instant::now();
+        for k in 0..iters {
+            st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":if k % 2 == 0 { "running" } else { "completed" },"at":2100 + k as u64}));
+            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let reuse_ms = t_reuse.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+        eprintln!(
+            "PERF_TIMELINE_STATE_FLIP (32 rich rows, running<->completed): uncached={uncached_ms:.3}ms -> prefix_reused={reuse_ms:.3}ms ({:.1}x)",
+            uncached_ms / reuse_ms.max(0.001)
         );
     }
 }

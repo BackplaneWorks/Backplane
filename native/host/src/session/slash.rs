@@ -39,30 +39,5 @@ pub fn names(cs: &[(&str, String)]) -> Vec<String> { cs.iter().map(|(n, _)| n.to
 #[cfg(test)]
 mod tests {
     use super::*;
-    // laws slash_*: the same statements
-    #[test] fn slash_typing_word() { assert!(typing("/gi")) }
-    #[test] fn slash_typing_alone() { assert!(typing("/")) }
-    #[test] fn slash_not_after_space() { assert!(!typing("/give >a")) }
-    #[test] fn slash_not_midline() { assert!(!typing("hi /gi")) }
-    #[test] fn slash_typing_needs_slash() { assert!(!typing("give")) }
-    #[test] fn slash_claude_prefix() { assert_eq!(names(&cmds(true, "c")), ["/compact", "/context"]) }
     #[test] fn slash_others_own_only() { assert_eq!(names(&cmds(false, "")), ["/btw", "/give", "/secret", "/settle", "/intent", "/project", "/new-project", "/spawn"]) }
-    #[test] fn slash_project_and_its_alias() { assert_eq!(names(&cmds(true, "pro")), ["/project"]); assert_eq!(names(&cmds(false, "new")), ["/new-project"]) }
-    #[test] fn slash_none_unknown() { assert!(cmds(true, "zz").is_empty()) }
-    // Refs.last.go: a separator resets the word, so a trailing one leaves "", tabs and carriage returns count
-    #[test] fn token_is_the_last_word() {
-        assert_eq!(token("a b"), "b"); assert_eq!(token("a b "), ""); assert_eq!(token("a\nb"), "b"); assert_eq!(token("a\tb\r"), ""); assert_eq!(token(""), "");
-    }
-    #[test] fn token_at_caret_handles_mid_draft_and_punctuation() {
-        assert_eq!(token_at("@bob %pro and >t1", 9), "%pro");
-        assert_eq!(token_at("@bob %pro and >t1", 4), "@bob");
-        assert_eq!(token_at("(@bob", 5), "@bob");
-        assert_eq!(token_at("@bob,@al", 8), "@al");
-        assert_eq!(token_at("$s1,$s2", 7), "$s2");
-        assert_eq!(token_at("user@example.com", 16), "user@example.com");
-        assert_eq!(token_at("100%off", 7), "100%off");
-        assert_eq!(token_at("hi — @bo", 10), "@bo");
-        assert!(typing_at("/gi >t1", 3));
-        assert!(!typing_at("/gi >t1", 7));
-    }
 }

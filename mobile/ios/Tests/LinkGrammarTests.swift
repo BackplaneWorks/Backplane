@@ -1,6 +1,6 @@
 import Foundation
 
-// swiftc DataLinkGrammar.swift main.swift (scripts/mobile/ios-link-grammar-test.sh)
+// swiftc DataLinkGrammar.swift main.swift (scripts/mobile/ios-unit-tests.sh)
 var failed = 0
 func check(_ ok: Bool, _ what: String) { if !ok { failed += 1; print("FAIL", what) } }
 func kinds(_ t: String) -> [String] {

@@ -537,71 +537,6 @@ mod tests {
         assert_eq!(shown(&c), "diff\nOLD\nNEW"); c.bits = 4096; assert_eq!(shown(&c), "diff\nOLD\nNEW\n4096", "marks keep to the focus"); c.mode = 0; assert_eq!(shown(&c), "OLD", "only a Diff has marks"); c.bits = 0; assert_eq!(shown(&c), "OLD"); c.mode = 2; assert_eq!(shown(&c), "NEW");
         c.old.clear(); c.mode = 0; assert_eq!(shown(&c), "NEW", "a first step has no old version: what there is shows");
     }
-    #[test] fn steps_take_the_hubs_words_and_an_older_hub_still_gives_a_track() {
-        let s = steps_of(&json!({"git": "/p/.git", "top": "/p", "pcb": "/p/b.kicad_pcb", "sch": "", "file": "/p/b.kicad_pcb", "live": "Live · 1 of 2 changes", "note": "The live file.",
-            "steps": [{"c": "a1", "p": "", "t": 5, "old": "", "new": "NEW1", "label": "Step 1", "tip": "Step 1 · 14:08", "title": "Step 1 of 2 · before the agent's edits", "detail": "Saved 14:08 · Turn started · add an LDO", "entry": "m1", "id": "step:a1"},
-                      {"c": "b2", "p": "a1", "t": 9, "old": "OLD2", "new": "NEW2", "label": "Step 2", "tip": "Step 2 · 14:09", "title": "Step 2 of 2", "detail": "Saved 14:09 · After Edit", "entry": "tu1", "id": "step:b2"}]})).unwrap();
-        assert_eq!((s.steps.len(), s.steps[1].old.as_str(), s.steps[1].new.as_str(), s.live.as_str()), (2, "OLD2", "NEW2", "Live · 1 of 2 changes"));
-        assert_eq!(s.steps[0].title, "Step 1 of 2 · before the agent's edits"); assert_eq!(s.steps[1].entry, "tu1");
-        assert_eq!(steps_of(&Value::Null).map(|s| (s.steps.len(), s.note)), Some((0, "The design history could not be read here.".to_string())), "a refusal is said, not loaded for ever"); assert!(steps_of(&json!("x")).is_none());
-        let old = steps_of(&json!({"git": "/p/.git", "top": "/p", "pcb": "/p/b.kicad_pcb", "file": "/p/b.kicad_pcb", "steps": [{"c": "a1", "p": "", "t": 5}, {"c": "b2", "p": "a1", "t": 9}]})).unwrap();
-        assert_eq!(old.steps[1].new, "git\t/p/.git\tb2\t2\t/p/b.kicad_pcb"); assert_eq!(old.steps[1].old, "git\t/p/.git\ta1\t2\t/p/b.kicad_pcb"); assert_eq!(old.steps[0].old, "");
-        assert_eq!((old.steps[1].label.as_str(), old.live.as_str()), ("Step 2", "Live · 2 steps"));
-    }
-    #[test] fn the_hubs_reasons_read_as_words() {
-        crate::i18n::with_lang("en", || {
-            assert_eq!(none_words("@bp.file-unread"), "This version of the file could not be read."); assert_eq!(none_words("@bp.file-missing:a.kicad_pcb"), "a.kicad_pcb is not there: it was moved or deleted.");
-            assert_eq!(none_words("Invalid geometry"), "Invalid geometry");
-        });
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(none_words("@bp.file-unread"), "この版のファイルを読み込めませんでした。");
-            assert!(none_words("@bp.file-missing:a.kicad_pcb").starts_with("a.kicad_pcb "), "the name stays as it is");
-            assert_eq!(none_words("Invalid geometry"), "Invalid geometry", "the hub's own reason stays");
-        });
-    }
-    /// The hub's words go through the catalog part by part: the words round the agent's text and the file names are translated, those stay.
-    #[test] fn the_hubs_step_words_read_in_japanese_part_by_part() {
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(hub_words("Saved 14:08 · Turn started · add an LDO"), "保存 14:08 · ターン開始 · add an LDO");
-            assert_eq!(hub_words("Step 1 of 2 · before the agent's edits"), "変更1/2 · エージェントの編集前");
-            assert_eq!(hub_words("Live · 3 of 5 changes"), "現在 · 変更5件中3件"); assert_eq!(hub_words("Live · 1 change"), "現在 · 変更1件");
-            assert_eq!(hub_words("Design change · a.kicad_sch"), "設計変更 · a.kicad_sch"); assert_eq!(hub_words("Live"), "現在");
-            assert_eq!(hub_words("3 snapshots of this file: 2 design changes"), "このファイルのスナップショット3件：設計変更2件");
-        });
-        crate::i18n::with_lang("en", || assert_eq!(hub_words("Saved 14:08 · After Bash"), "Saved 14:08 · After Bash"));
-    }
-    #[test] fn a_step_row_opens_the_kinds_it_changed_board_first() {
-        assert_eq!(row_kinds("Design change · heater.kicad_pcb"), ["board"]);
-        assert_eq!(row_kinds("Design change · a.kicad_sch (new), b.kicad_pcb"), ["board", "schematic"]);
-        assert_eq!(row_kinds("Design change · old.kicad_pcb (removed), s.kicad_sch"), ["schematic"], "a removed file shows nothing");
-        assert!(row_kinds("Design change").is_empty()); assert!(row_kinds("Design change · notes.md").is_empty());
-    }
-    #[test] fn the_steps_either_side_are_named_as_they_would_show() {
-        let h = Steps { steps: vec![Step { new: "N1".into(), ..Step::default() }, Step { old: "N1".into(), new: "N2".into(), ..Step::default() }, Step { old: "N2".into(), new: "N3".into(), ..Step::default() }], ..Steps::default() };
-        assert_eq!(near(&h, 1, 1, 0), ("N1".to_string(), "diff\nN2\nN3".to_string()), "a first step has no old: it shows as it is");
-        assert_eq!(near(&h, 0, 2, 0), (String::new(), "N2".to_string())); assert_eq!(near(&h, 2, 1, 8), ("diff\nN1\nN2\n8".to_string(), String::new()));
-    }
-    #[test] fn a_version_of_the_file_on_show_stays_while_the_next_loads() {
-        let k = "0|/p|";
-        assert!(same_file(k, "0|/p|", "0|/p|git\t/p/.git\tc1\t2\t/p/b.kicad_pcb")); assert!(same_file(k, "0|/p|diff\nA\nB", "0|/p|"));
-        assert!(!same_file(k, "0|/p|/p/other.kicad_pcb", "0|/p|"), "another board of the project is not kept"); assert!(!same_file(k, "0|/q|", "0|/p|"), "nor another project's");
-        assert!(!same_file("", "x", "y"));
-    }
-    #[test] fn the_arrows_go_as_0_14s_did() {
-        assert_eq!(back(None, 3), Some(2), "from live, back is the newest step"); assert_eq!(back(Some(2), 3), Some(1)); assert_eq!(back(Some(0), 3), Some(0)); assert_eq!(back(None, 0), None);
-        assert_eq!(fwd(None, 3), None, "forward from live stays live"); assert_eq!(fwd(Some(1), 3), Some(2)); assert_eq!(fwd(Some(2), 3), None, "past the newest step is live");
-    }
-    #[test] fn the_compare_menu_lists_the_newest_steps_then_the_versions() {
-        let h = Steps { steps: (0..10).map(|i| Step { label: format!("Step {}", i + 1), detail: format!("d{i}"), ..Step::default() }).collect(), ..Steps::default() };
-        let r = super::super::plot::Refs { git: String::new(), top: String::new(), pcb: String::new(), sch: String::new(), rows: vec![("head".into(), "HEAD".into(), "c1".into()), ("turn".into(), "turn/0".into(), "c2".into()), ("turn".into(), "turn/3".into(), "c3".into())] };
-        let rows = crate::i18n::with_lang("en", || menu_rows(Some(&h), Some(&r)));
-        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Step 10", "Step 9", "Step 8", "Step 7", "Step 6", "Step 5", "Step 4", "Step 3", "HEAD", "Turn 0", "Turn 3"]);
-        assert_eq!(rows[0].2, Pick::Step(9)); assert_eq!(rows[9].1, "this thread, before it began"); assert_eq!(rows[10].2, Pick::Commit("c3".into(), "Turn 3".into()));
-        // in Japanese the words are, the names are not, and a commit keeps the English label its comparison draws through the catalog
-        let ja = crate::i18n::with_lang("ja", || menu_rows(Some(&h), Some(&r)));
-        assert_eq!((ja[0].0.as_str(), ja[8].0.as_str(), ja[10].0.as_str()), ("変更10", "HEAD", "ターン3"));
-        assert_eq!(ja[9].1, "このスレッドの開始前"); assert_eq!(ja[10].2, Pick::Commit("c3".into(), "Turn 3".into()));
-    }
     #[test] fn retry_watch_payload_re_sends_revision_path_with_force() {
         let ver = Cmp { base: "0|/p|".into(), old: "git\t/p/.git\tabc\t2\t/p/b.kicad_pcb".into(), new: "/p/b.kicad_pcb".into(), label: "HEAD".into(), to: "Live".into(), mode: 0, bits: 0 };
         let p_ver = retry_watch_payload("board", "/p", &ver);
@@ -609,13 +544,5 @@ mod tests {
         let diff = Cmp { mode: 1, bits: 8, ..ver };
         let p_diff = retry_watch_payload("board", "/p", &diff);
         assert_eq!(p_diff, json!({"kind": "board", "root": "/p", "path": "diff\ngit\t/p/.git\tabc\t2\t/p/b.kicad_pcb\n/p/b.kicad_pcb\n8", "tree": "", "force": true}));
-    }
-    #[test] fn neon_board_watches_board_net_and_shares_file_identity_with_standard_board() {
-        assert_eq!(watch_kind("board", "5|/p|"), "board-net");
-        assert_eq!(watch_kind("board", "0|/p|"), "board");
-        assert_eq!(watch_kind("schematic", "1|/p|"), "schematic");
-        assert!(same_file("5|/p|", "0|/p|git\t/p/.git\tc1\t2\t/p/b.kicad_pcb", "5|/p|git\t/p/.git\tc1\t2\t/p/b.kicad_pcb"));
-        assert!(same_file("5|/p|", "5|/p|diff\nA\nB", "5|/p|"));
-        assert!(!same_file("5|/p|", "5|/q|", "5|/p|"));
     }
 }

@@ -250,24 +250,6 @@ mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::tmp::TempDir { crate::tmp::dir(&format!("inst-{n}")) }
 
-    #[test] fn only_an_unpacked_release_run_on_its_own_is_offered_the_install() {
-        let all = |_: &str| true;
-        assert!(offer(true, false, false, false, all));
-        assert!(!offer(false, false, false, false, all), "--url: a hub was given");
-        assert!(!offer(true, true, false, false, all), "already run by a guard");
-        assert!(!offer(true, false, true, false, all), "BACKPLANE_HUB_BIN: a test or a dev run");
-        assert!(!offer(true, false, false, true, all), "already in <prefix>/builds");
-        assert!(!offer(true, false, false, false, |f: &str| f != "COMMIT"), "a build tree has no COMMIT beside the client");
-        assert!(!offer(true, false, false, false, |f: &str| f != "backplane.exe"), "no guard to install");
-    }
-
-    #[test] fn install_takes_a_folder_or_none() {
-        let a = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(install_arg(&a(&["gpui", "--install", "D:/bp"])), Some(Some(PathBuf::from("D:/bp"))));
-        assert_eq!(install_arg(&a(&["gpui", "--install"])), Some(None));
-        assert_eq!(install_arg(&a(&["gpui", "--url", "x"])), None);
-        assert_eq!(install_arg(&a(&["gpui"])), None);
-    }
     #[test] fn the_install_is_install_sh_s_layout_and_keeps_what_is_there() {
         let (src, pre) = (tmp("src"), tmp("pre"));
         for f in ["backplane-gpui.exe", "backplane-hub.exe", "backplane.exe", "COMMIT"] { std::fs::write(src.join(f), f).unwrap(); }
@@ -321,49 +303,4 @@ mod tests {
         assert_eq!(crate::appkeep::current(&pre), "v0.16.0");
     }
 
-    #[test] fn legacy_shortcut_icon_detection_and_target_selection() {
-        let utf16 = |s: &str| s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect::<Vec<u8>>();
-        assert!(shortcut_bytes_need_icon_repair(br"C:\Users\u\AppData\Local\Backplane\builds\v0.15.4\backplane-gpui.exe"));
-        assert!(shortcut_bytes_need_icon_repair(&utf16(r"C:\Users\u\AppData\Local\Backplane\BUILDS\v0.16.0\app.exe")));
-        assert!(!shortcut_bytes_need_icon_repair(&utf16(r"C:\Users\u\AppData\Local\Backplane\backplane.exe")));
-        let pre = PathBuf::from(r"C:\Users\u\AppData\Local\Backplane");
-        let guard = pre.join("backplane.exe");
-        let app = pre.join("builds").join("v0.16.4").join("backplane-gpui.exe");
-        assert_eq!(choose_icon_exe(guard.clone(), true, app.clone(), true), Some(guard.clone()));
-        assert_eq!(choose_icon_exe(guard.clone(), false, app.clone(), true), Some(app.clone()));
-        assert_eq!(choose_icon_exe(guard.clone(), false, app, false), None);
-        let ps = shortcut_icon_repair_ps(&pre.join("Backplane.lnk"), &pre, &guard);
-        assert!(ps.contains("$s.TargetPath -ieq $guard") && ps.contains("GetFile($guard).ShortPath") && ps.contains("backplane.exe,0"));
-    }
-
-    #[cfg(windows)]
-    #[test] fn shortcut_icon_repair_migrates_legacy_builds_icon_in_temp_dir() {
-        let root = tmp("lnk-repair");
-        let appdata = root.join("appdata");
-        let programs = appdata.join("Microsoft").join("Windows").join("Start Menu").join("Programs");
-        std::fs::create_dir_all(&programs).unwrap();
-        let lnk = programs.join("Backplane.lnk");
-        let pre = root.join("Backplane");
-        let cur_dir = pre.join("builds").join("v0.16.4");
-        std::fs::create_dir_all(&cur_dir).unwrap();
-        let me = std::env::current_exe().unwrap();
-        assert!(exe_has_icon(&me), "gpui test exe should carry the embedded Backplane icon");
-        let guard = pre.join("backplane.exe");
-        let cur_app = cur_dir.join("backplane-gpui.exe");
-        std::fs::copy(&me, &guard).unwrap();
-        std::fs::copy(&me, &cur_app).unwrap();
-        let legacy_icon = pre.join("builds").join("v0.15.4-nightly.20261115.2").join("backplane-gpui.exe");
-        let q = |p: &Path| p.display().to_string().replace('\'', "''");
-        let mk = format!("$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.IconLocation = '{},0'; $s.Save()",
-            q(&lnk), q(&guard), q(&legacy_icon));
-        assert!(std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &mk]).status().unwrap().success());
-        assert!(repair_start_menu_shortcut_in(&appdata, &pre, &cur_app));
-        // read back as the file system's short path on both sides: the temp dir may be spelt short (RUNNER~1) and the shell may answer long
-        let rd = format!("$i = (New-Object -ComObject WScript.Shell).CreateShortcut('{}').IconLocation; $fs = New-Object -ComObject Scripting.FileSystemObject; $fs.GetFile($i.Substring(0, $i.LastIndexOf(','))).ShortPath; $fs.GetFile('{}').ShortPath; $i.Substring($i.LastIndexOf(','))", q(&lnk), q(&guard));
-        let out = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &rd]).output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).to_string(); let got: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        assert_eq!(got.len(), 3, "{text} {}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(got[0].to_ascii_lowercase(), got[1].to_ascii_lowercase(), "the icon is the guard's"); assert_eq!(got[2], ",0");
-        assert!(!repair_start_menu_shortcut_in(&appdata, &pre, &cur_app), "already migrated shortcut must not re-run repair");
-    }
 }

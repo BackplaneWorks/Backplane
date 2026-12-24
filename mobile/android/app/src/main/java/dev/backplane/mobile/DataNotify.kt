@@ -83,7 +83,7 @@ data class PushTestOutcome(
     val results: List<PushTestDeviceOutcome> = emptyList(),
 )
 
-/** Pure model/helpers for Settings → Notifications (Android), unit-tested in DataNotifyTest. */
+/** Pure model/helpers for Settings → Notifications (Android). */
 object PushNotifyLogic {
     val categories: List<PushCategoryDef> = listOf(
         PushCategoryDef("notify.needs", { Msg.push_ui_cat_needs_title }, true),

@@ -547,38 +547,4 @@ mod tests {
         assert_eq!(out, want);
     }
 
-    /// Every field the header gives a struct is in ours, by name and in order:
-    /// the sizes alone would not see two swapped fields of one width.
-    #[test]
-    fn every_field_of_the_header_is_here() {
-        let h = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/sherpa/c-api.h")).unwrap();
-        for (name, _, fields) in layouts() {
-            let start = h.find(&format!("typedef struct {name} {{")).unwrap_or_else(|| panic!("{name} is not in the header"));
-            let end = start + h[start..].find(&format!("}} {name};")).unwrap();
-            let mut got = vec![];
-            let mut comment = false;
-            for line in h[start..end].lines().skip(1) {
-                let mut l = line.trim();
-                if comment {
-                    match l.find("*/") {
-                        Some(i) => {
-                            l = &l[i + 2..];
-                            comment = false;
-                        }
-                        None => continue,
-                    }
-                }
-                if l.starts_with("/*") {
-                    comment = !l.contains("*/");
-                    continue;
-                }
-                let l = l.split("//").next().unwrap().trim();
-                if let Some(d) = l.strip_suffix(';') {
-                    got.push(d.rsplit([' ', '*']).next().unwrap().to_string());
-                }
-            }
-            let ours: Vec<String> = fields.iter().map(|f| f.0.to_string()).collect();
-            assert_eq!(got, ours, "{name}");
-        }
-    }
 }

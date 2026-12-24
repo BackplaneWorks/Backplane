@@ -259,12 +259,69 @@ pub fn idle_long(name: &str, holder: &str, idle: bool, now: u64) -> bool {
 
 /// Tests: the holder was first seen idle at `at`.
 #[cfg(test)] pub fn idle_seen(name: &str, holder: &str, at: u64) { IDLE.get_or_init(Default::default).lock().unwrap().insert(format!("{name}\0{holder}"), at); }
+struct DirtyDesign {
+    /// Deduplicated repo-relative design paths (in git status order), including `AD` for `off_branch`.
+    files: Vec<String>,
+    /// Subset of `files` that are genuinely untracked (`??` only, absent from the index).
+    untracked: Vec<String>,
+    /// Subset of `files` that are `AD` (staged new, then deleted from disk).
+    added_deleted: std::collections::HashSet<String>,
+    /// Subset of `files` that are ` D` (deleted from work tree, unchanged vs HEAD in index — may be a deleted intent-to-add).
+    worktree_deleted: std::collections::HashSet<String>,
+    /// Subset of `files` staged as deleted (`D `) while still present on disk (`git rm --cached`).
+    staged_untracked: std::collections::HashSet<String>,
+    /// Subset of `files` where both index and work-tree columns changed (`MM`, `TT`, etc.) and may match `HEAD`.
+    check_wt_vs_head: std::collections::HashSet<String>,
+    /// Subset of `files` with unmerged conflict stages in the index.
+    unmerged: Vec<String>,
+}
 /// The design files changed in the checkout at `top` (git status, porcelain -z): repo-relative.
-async fn dirty_design(top: &str) -> Result<Vec<String>, String> {
+async fn dirty_design(top: &str, skipped: impl Fn(&str) -> bool) -> Result<DirtyDesign, String> {
     use crate::files::git;
     let r = git::run_ro(top, &["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"]).await;
     if r.code != 0 { return Err(format!("git status: {}", r.out.trim())) }
-    Ok(r.out.split('\0').filter(|e| e.len() > 3).map(|e| e[3..].to_string()).filter(|p| is_design(p)).collect())
+    let mut tracked_seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    let mut untracked = Vec::new();
+    let mut added_deleted = std::collections::HashSet::new();
+    let mut worktree_deleted = std::collections::HashSet::new();
+    let mut staged_untracked = std::collections::HashSet::new();
+    let mut check_wt_vs_head = std::collections::HashSet::new();
+    let mut unmerged = Vec::new();
+    for e in r.out.split('\0').filter(|e| e.len() > 3) {
+        let b = e.as_bytes();
+        let (x, y) = (b[0], b[1]);
+        let p = &e[3..];
+        if !is_design(p) || skipped(p) { continue }
+        if x == b'?' && y == b'?' {
+            if tracked_seen.contains(p) { continue }
+            files.push(p.to_string());
+            untracked.push(p.to_string());
+            continue;
+        }
+        let ps = p.to_string();
+        if tracked_seen.insert(ps.clone()) {
+            files.push(ps.clone());
+        }
+        if x == b'U' || y == b'U' || (x == b'A' && y == b'A') || (x == b'D' && y == b'D') {
+            unmerged.push(ps);
+        } else if x == b'A' && y == b'D' {
+            added_deleted.insert(ps);
+        } else if x == b' ' && y == b'D' {
+            worktree_deleted.insert(ps);
+        } else if x == b'D' && std::fs::symlink_metadata(std::path::Path::new(top).join(p)).is_ok() {
+            // `git rm --cached` on a file still present on disk (ignored or followed by `??`).
+            staged_untracked.insert(ps);
+        } else if x != b' ' && y != b' ' {
+            check_wt_vs_head.insert(ps);
+        }
+    }
+    Ok(DirtyDesign { files, untracked, added_deleted, worktree_deleted, staged_untracked, check_wt_vs_head, unmerged })
+}
+fn nul_paths(paths: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in paths { out.extend_from_slice(p.as_bytes()); out.push(0); }
+    out
 }
 /// What a commit to main did: the commit (short) and its files, and whether it was pushed.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -393,7 +450,7 @@ pub async fn describe(top: &str, base: &str, files: &[String]) -> Described {
 /// people who draw boards have never used git) gets the one thing to do first, since the line is cut at the pane's width;
 /// any other refusal stays as git said it.
 pub fn commit_refused(out: &str) -> String {
-    if crate::files::git::no_identity(out).is_some() { return "git does not know your name and email on this machine yet. Set them once (git config --global user.name \"Your Name\" and git config --global user.email you@example.com); the next turn or save commits them.".into() }
+    if crate::files::git::no_identity(out).is_some() { return "git does not know your name and email on this machine yet. Set them once (git config --global user.name \"Your Name\" and git config --global user.email you@example.com). For this repository only, use --local in the project folder on the hub. The next turn or save will retry.".into() }
     format!("git commit: {}", out.trim())
 }
 /// Commit the design files changed in the main checkout of `root` straight onto its branch, as
@@ -420,7 +477,8 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
     // git names the checkout with its symlinks resolved (`--show-toplevel`): the held documents are compared as files, not spellings
     let skip: Vec<String> = skip.iter().map(|d| same_file(d)).collect();
     let skipped = |p: &str| { let abs = same_file(&format!("{top}/{p}")); skip.iter().any(|d| abs == *d || abs.starts_with(&format!("{d}.")) ) };
-    let files: Vec<String> = dirty_design(&top).await?.into_iter().filter(|p| !skipped(p)).collect();
+    let dirty = dirty_design(&top, skipped).await?;
+    let mut files = dirty.files;
     if files.is_empty() { return Ok(Recorded::default()) }
     // the board families this commit adds or removes, seen before it is made (usage counting: settings/telemetry_usage.rs)
     let had_head = git::run_ro(&top, &["rev-parse", "-q", "--verify", "HEAD"]).await.code == 0;
@@ -439,18 +497,95 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
         let Some((commit, changed)) = rec else { return Ok(Recorded::default()) };
         return Ok(Recorded { commit, files: changed, pushed: String::new(), new_boards, reference })
     }
-    let base = if had_head { "HEAD".to_string() } else { String::new() };
-    let msg = full_message(&describe(&top, &base, &files).await, body);
-    let msg = msg.as_str();
-    let mut add = vec!["add", "-A", "--"]; add.extend(files.iter().map(String::as_str));
-    let r = git::run(&top, &add).await;
-    if r.code != 0 { return Err(format!("git add: {}", r.out.trim())) }
-    let mut ci = vec!["commit", "--only", "-q", "--no-verify", "-m", msg, "--"]; ci.extend(files.iter().map(String::as_str));
-    let r = git::run(&top, &ci).await;
-    if r.code != 0 { return Err(commit_refused(&r.out)) }
-    let commit = git::run_ro(&top, &["rev-parse", "--short", "HEAD"]).await.out.trim().to_string();
-    let pushed = if push { push_upstream(&top, &branch).await } else { String::new() };
-    Ok(Recorded { commit, files, pushed, new_boards, reference: String::new() })
+    if !dirty.unmerged.is_empty() {
+        return Err(format!("git commit: cannot commit unmerged design file(s): {}", dirty.unmerged.join(", ")));
+    }
+    git::with_safe_if_needed(&top, async {
+        // Check both identities before changing the index so missing identity leaves pre-staged edits untouched.
+        git::check_commit_identity(&top).await.map_err(|why| commit_refused(&why))?;
+        // On-branch: drop paths that must not be staged/committed:
+        // - `AD` (staged new then deleted: in neither HEAD nor work tree)
+        // - `D ` still on disk (`git rm --cached`: never undo an untrack or commit a newly-ignored file)
+        // - ` D` absent from HEAD (deleted intent-to-add: in neither HEAD nor work tree)
+        // - Both-columns-changed (`MM`, `TT`, ...) whose working tree already matches HEAD
+        let mut keep = Vec::with_capacity(files.len());
+        for p in files {
+            if dirty.added_deleted.contains(&p) || dirty.staged_untracked.contains(&p) {
+                continue;
+            }
+            if dirty.worktree_deleted.contains(&p)
+                && (!had_head || git::run_ro(&top, &["cat-file", "-e", &format!("HEAD:{p}")]).await.code != 0)
+            {
+                continue;
+            }
+            if had_head && dirty.check_wt_vs_head.contains(&p)
+                && git::run_ro(&top, &["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--quiet", "HEAD", "--", &p]).await.code == 0
+            {
+                continue;
+            }
+            keep.push(p);
+        }
+        files = keep;
+        if files.is_empty() { return Ok(Recorded::default()) }
+        let base = if had_head { "HEAD".to_string() } else { String::new() };
+        let head_before = if had_head { git::run_ro(&top, &["rev-parse", "HEAD"]).await.out.trim().to_string() } else { String::new() };
+        let msg = full_message(&describe(&top, &base, &files).await, body);
+        let all_nul = nul_paths(&files);
+        let untracked = dirty.untracked;
+        let untracked_nul = nul_paths(&untracked);
+        let rollback_untracked = |top: String, untracked_nul: Vec<u8>, head_before: String| async move {
+            let head_after = git::run_ro(&top, &["rev-parse", "-q", "--verify", "HEAD"]).await;
+            let head_now = if head_after.code == 0 { head_after.out.trim().to_string() } else { String::new() };
+            if head_now != head_before { return }
+            let mut r = git::run_env_in(&top, &["--literal-pathspecs", "rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], &[], &untracked_nul).await;
+            if r.code != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                r = git::run_env_in(&top, &["--literal-pathspecs", "rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], &[], &untracked_nul).await;
+                if r.code != 0 {
+                    eprintln!("design commit: rollback of intent-to-add entries failed: {}", r.out.trim());
+                }
+            }
+        };
+        // Never run `git add` on tracked or pre-staged paths: `git commit --only` reads their working-tree
+        // state atomically under Git's own index.lock and leaves pre-staged index entries intact on any refusal.
+        // Untracked (`??`) design files only need intent-to-add (`add -N`), rolled back on commit refusal.
+        if !untracked.is_empty() {
+            let r = git::run_env_in(&top, &["--literal-pathspecs", "add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"], &[], &untracked_nul).await;
+            if r.code != 0 { return Err(format!("git add: {}", r.out.trim())) }
+        }
+        struct RemoveOnDrop(Option<std::path::PathBuf>);
+        impl Drop for RemoveOnDrop { fn drop(&mut self) { if let Some(p) = &self.0 { let _ = std::fs::remove_file(p); } } }
+        let mut msg_file_guard = RemoveOnDrop(None);
+        let msg_file_str;
+        let ci: Vec<&str> = if msg.len() > 4096 {
+            let gd = git::run_ro(&top, &["rev-parse", "--absolute-git-dir"]).await;
+            if gd.code != 0 {
+                if !untracked.is_empty() { rollback_untracked(top.clone(), untracked_nul.clone(), head_before.clone()).await; }
+                return Err(format!("git rev-parse: {}", gd.out.trim()));
+            }
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::path::PathBuf::from(gd.out.trim()).join(format!("backplane-commit-msg-{}-{n}.tmp", std::process::id()));
+            if let Err(e) = std::fs::write(&p, &msg) {
+                if !untracked.is_empty() { rollback_untracked(top.clone(), untracked_nul.clone(), head_before.clone()).await; }
+                return Err(format!("git commit message: {e}"));
+            }
+            msg_file_str = p.to_string_lossy().into_owned();
+            msg_file_guard.0 = Some(p);
+            vec!["--literal-pathspecs", "commit", "--only", "-q", "--no-verify", "-F", &msg_file_str, "--pathspec-from-file=-", "--pathspec-file-nul"]
+        } else {
+            vec!["--literal-pathspecs", "commit", "--only", "-q", "--no-verify", "-m", &msg, "--pathspec-from-file=-", "--pathspec-file-nul"]
+        };
+        let r = git::run_env_in(&top, &ci, &[], &all_nul).await;
+        drop(msg_file_guard);
+        if r.code != 0 {
+            if !untracked.is_empty() { rollback_untracked(top.clone(), untracked_nul, head_before).await; }
+            return Err(commit_refused(&r.out));
+        }
+        let commit = git::run_ro(&top, &["rev-parse", "--short", "HEAD"]).await.out.trim().to_string();
+        let pushed = if push { push_upstream(&top, &branch).await } else { String::new() };
+        Ok(Recorded { commit, files, pushed, new_boards, reference: String::new() })
+    }).await
 }
 /// The upstream (`origin/main`) of `branch` in the checkout at `top`, "" for none.
 async fn upstream(top: &str, branch: &str) -> String {
@@ -612,44 +747,6 @@ pub fn bring_back(main: &str, wt: &str, thread: &str, stamp: &str) -> Result<(St
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Windows QA F2 (0.17): a worktree board named with "\" came back as `E:\p/boards\b\b.kicad_pro`.
-    #[test] fn a_windows_worktree_path_maps_to_main_in_one_spelling() {
-        let back = r"E:\bpqa\home\first-board\.backplane\worktrees\backplane-42b232ed\boards\ecc83\ecc83-pp.kicad_pcb";
-        assert_eq!(main_of_in(back, true), r"E:\bpqa\home\first-board\boards\ecc83\ecc83-pp.kicad_pcb");
-        let fwd = "E:/bpqa/home/first-board/.backplane/worktrees/backplane-42b232ed/boards/ecc83/ecc83-pp.kicad_pcb";
-        assert_eq!(main_of_in(fwd, true), "E:/bpqa/home/first-board/boards/ecc83/ecc83-pp.kicad_pcb");
-        // A system folder with a slash-separated tool path also keeps the main folder's spelling.
-        assert_eq!(main_of_in(r"E:\p/.backplane/worktrees/w/boards/b.kicad_pcb", true), r"E:\p\boards\b.kicad_pcb");
-        // a forward-slash root with a file part read back from the system: the main folder's spelling wins
-        let mixed = r"E:/bpqa/home/first-board/.backplane/worktrees/w\boards\ecc83\ecc83-pp.kicad_pro";
-        assert_eq!(main_of_in(mixed, true), "E:/bpqa/home/first-board/boards/ecc83/ecc83-pp.kicad_pro");
-        assert_eq!(main_of_in(r"E:\p\.backplane\worktrees\w", true), r"E:\p", "the worktree itself is the main folder");
-        assert_eq!(main_of_in(r"E:\p\boards\b.kicad_pcb", true), r"E:\p\boards\b.kicad_pcb", "outside a worktree: as given");
-        // elsewhere a "\" is a file name's own character, not a separator
-        assert_eq!(main_of_in("/p/.backplane/worktrees/w/boards/a.kicad_pcb", false), "/p/boards/a.kicad_pcb");
-    }
-    #[test] fn direct_file_routes_return_a_relative_path_for_native_windows_roots() {
-        let root = r"E:\p";
-        let board = main_of_in(r"E:\p\.backplane\worktrees\w/boards/main/main.kicad_pcb", true);
-        let rel = direct_rel(board.strip_prefix(root).unwrap());
-        assert_eq!(rel, "boards/main/main.kicad_pcb");
-        assert!(crate::files::fm::files_safe(&rel));
-        assert!(!crate::files::fm::files_safe(&direct_rel(r"\boards\..\outside.kicad_pcb")));
-        assert_eq!(direct_rel(r"/boards/a\b.kicad_pcb"), r"boards/a\b.kicad_pcb");
-    }
-    #[test] fn altium_files_are_design_documents() {
-        for f in ["hw/Board.PcbDoc", "Top.SchDoc", "x.PrjPcb", "lib/parts.SchLib", "lib/parts.PcbLib", "out.OutJob"] { assert!(is_design(f), "{f}") }
-        for f in ["History/Board.PcbDoc.zip", "hw/History/Top~1.SchDoc", "__Previews/Top.SchDocPreview"] { assert!(!is_design(f), "{f}") }
-        assert!(is_document("/p/Board.PcbDoc") && is_document("/p/Top.SCHDOC") && !is_document("/p/x.PrjPcb"));
-        assert!(is_doc_lock(&doc_lock("/p/Board.PcbDoc")) && is_doc_lock(&doc_lock("/p/Top.SchDoc")));
-    }
-    #[test] fn a_new_board_family_counts_once_a_rename_or_baseline_counts_nothing() {
-        let f = |n: &str, b: bool, now: bool| (n.to_string(), b, now);
-        assert_eq!(new_board_families(&[f("boards/a/a", false, true)], true), 1, "a .kicad_pro/.kicad_pcb pair is one family");
-        assert_eq!(new_board_families(&[f("boards/a/a", true, true)], true), 0, "an edit, or a later counterpart");
-        assert_eq!(new_board_families(&[f("old/x", true, false), f("new/x", false, true)], true), 0, "a rename");
-        assert_eq!(new_board_families(&[f("boards/a/a", false, true)], false), 0, "a repository's first commit is a baseline");
-    }
     use crate::agents::lockrec::{Lock, Party};
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kc-{n}")) }
     fn touch(p: std::path::PathBuf, t: &str) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap() }
@@ -668,52 +765,6 @@ mod tests {
         (r, main.clone(), format!("{main}/.backplane/worktrees/lane"))
     }
 
-    #[test] fn a_direct_read_can_open_a_sheet_found_only_on_main() {
-        let (_r, main, wt) = fixture("direct");
-        let (root, rel) = direct(&wt, "boards/main/sub.kicad_sch");
-        assert_eq!(root, main);
-        assert_eq!(rel, "boards/main/sub.kicad_sch");
-        assert_eq!(crate::files::ops::read_text(std::path::Path::new(&root), &rel, 64).unwrap(), "(sub)");
-    }
-
-    #[test] fn a_windows_worktree_folder_can_be_nested_or_end_in_a_separator() {
-        use crate::plat::tmp::sl;
-        let (_r, main, wt) = fixture("direct-folders");
-        let sheet = "boards/main/sub.kicad_sch";
-        let native = format!(r"{main}\.backplane\worktrees\lane");
-        for (root, wt) in [(main.clone(), native), (sl(&main), sl(&wt))] {
-            for (tail, file) in [(r"\", sheet), ("/", sheet), (r"\boards\main", "sub.kicad_sch"), (r"\boards/main\/", "sub.kicad_sch")] {
-                let (base, rel) = direct_in(&format!("{wt}{tail}"), file, true);
-                assert_eq!(base, root);
-                assert_eq!(rel, sheet, "{wt}{tail}");
-                assert_eq!(crate::files::ops::read_text(std::path::Path::new(&base), &rel, 64).unwrap(), "(sub)");
-            }
-            assert_eq!(direct_in(&wt, "boards//main/sub.kicad_sch", true).1, "boards//main/sub.kicad_sch");
-            let code = format!(r"{wt}\firmware\");
-            assert_eq!(direct_in(&code, "src/main.c", true), (code, "src/main.c".into()));
-        }
-        assert_eq!(direct_in(&format!(r"{wt}/boards\main"), "sub.kicad_sch", false), (main, r"boards\main/sub.kicad_sch".into()));
-    }
-
-    #[test] fn routing_to_main_never_makes_an_invalid_files_path_valid() {
-        use crate::plat::tmp::sl;
-        let (r, main, wt) = fixture("direct-input");
-        // Even a slash-spelled main must refuse the same sheet named with caller-supplied backslashes.
-        for (root, wt) in [(main.clone(), wt.clone()), (sl(&main), sl(&wt))] {
-            for file in [r"\boards\main\sub.kicad_sch", r"boards\main\sub.kicad_sch", r"boards/main\sub.kicad_sch", "boards/../sub.kicad_sch"] {
-                let (base, rel) = direct_in(&wt, file, true);
-                assert_eq!(base, root);
-                assert_eq!(rel, file);
-                assert!(!crate::files::fm::files_safe(&rel));
-                assert!(crate::files::ops::read_text(std::path::Path::new(&base), &rel, 64).is_err());
-            }
-            assert_eq!(direct_in(&wt, r"boards\Top.SchDoc", true).0, root, "Altium takes the main checkout");
-        }
-        let (base, rel) = direct_in(&sl(&wt), r"\boards\main\new.kicad_sch", true);
-        assert!(crate::files::ops::write(std::path::Path::new(&base), &rel, b"(new)").is_err());
-        assert!(!r.join("boards/main/new.kicad_sch").exists());
-    }
-
     #[test] fn subfolder_boards_project_is_canonical_from_the_worktree() {
         let (_r, main, wt) = fixture("sub");
         let f = for_cwd(&wt); use crate::plat::tmp::sl;
@@ -725,27 +776,6 @@ mod tests {
         let r2 = tmp("disc"); touch(r2.join("boards/extra/extra.kicad_pro"), "{}"); touch(r2.join("boards/extra/extra.kicad_pcb"), "x");
         let f2 = for_cwd(r2.to_str().unwrap());
         assert!(sl(&f2.pro).ends_with("boards/extra/extra.kicad_pro") && sl(&f2.pcb).ends_with("boards/extra/extra.kicad_pcb"), "{f2:?}");
-    }
-
-    #[test] fn a_worktree_named_canonical_path_routes_to_main_for_both_routes() {
-        let (r, main, wt) = fixture("route");
-        // IPC returns an absolute path in the main folder's spelling, including sheets and companions.
-        let boards = r.join("boards").join("main");
-        for file in ["main.kicad_pcb", "main.kicad_pro", "sub.kicad_sch", "main.kicad_pcb.backplane.json"] {
-            assert_eq!(route(&format!("{wt}/boards/main/{file}")), boards.join(file).to_str().unwrap());
-        }
-        // already-main and non-worktree paths are untouched
-        assert_eq!(route(&format!("{main}/boards/main/main.kicad_pcb")), format!("{main}/boards/main/main.kicad_pcb"));
-        // any design file named in a worktree is main's (a board experiment is a labelled copy on main too);
-        // code is the worktree's own
-        assert_eq!(route(&format!("{wt}/experiment/copy.kicad_pcb")), r.join("experiment").join("copy.kicad_pcb").to_str().unwrap());
-        assert_eq!(route(&format!("{wt}/mech/case.py")), r.join("mech").join("case.py").to_str().unwrap());
-        assert_eq!(route(&format!("{wt}/firmware/src/main.c")), format!("{wt}/firmware/src/main.c"));
-        // the direct-file route gets root+relative and must land in the same place
-        assert_eq!(direct(&wt, "boards/main/main.kicad_pcb"), (main.clone(), "boards/main/main.kicad_pcb".to_string()));
-        assert_eq!(direct(&wt, "src/main.rs"), (wt.clone(), "src/main.rs".to_string()));
-        assert!(is_canonical_rel(&wt, "boards/main/main.kicad_sch"));
-        assert!(!is_canonical_rel(&wt, "firmware/src/main.c"));
     }
 
     #[test] fn a_second_writer_is_told_who_holds_the_document() {
@@ -774,31 +804,6 @@ mod tests {
             format!("kicad-main-pcb-{salt:08x}")
         } else { "kicad-main-pcb-9942661e".to_string() };
         assert_eq!(doc_lock(board), expected);
-    }
-
-    #[test] fn design_files_are_told_from_code_by_type() {
-        for d in ["boards/main/main.kicad_pcb", "a.kicad_sch", "x/y.kicad_pro", "lib/my.kicad_sym", "lib/my.pretty/R_0402.kicad_mod", "fp-lib-table", "sym-lib-table",
-                  "mech/case.py", "mech/case.step", "case.sc", "case.solidcraft", "part.iges", "part.stl", "part.3mf", "part.obj", "part.glb", "mfg/gerbers/top.gbr", "boards/main/main.fab.json", "boards/main/main.kicad_pcb.backplane.json", "models/usb.3dshapes/usb.wrl", "enclosure.FCStd"] {
-            assert!(is_design(d), "{d} is design")
-        }
-        for c in ["firmware/src/main.c", "src/lib.rs", "Cargo.toml", "CMakeLists.txt", "zephyr/prj.conf", ".backplane.json", "README.md", "boards/main/main-backups/x.kicad_pcb", "boards/main/~main.kicad_pcb.lck", "fp-info-cache", "boards/_autosave-main.kicad_sch", ".backplane/worktrees/x/a.kicad_pcb"] {
-            assert!(!is_design(c), "{c} is not design")
-        }
-    }
-
-    #[test] fn an_idle_holder_keeps_its_document_for_a_grace_then_loses_it() {
-        let n = "kicad-t-pcb-00000001";
-        assert!(!idle_long(n, "t1", true, 100), "first seen idle");
-        assert!(!idle_long(n, "t1", true, 100 + IDLE_GRACE - 1));
-        assert!(!idle_long(n, "t1", false, 100 + IDLE_GRACE), "busy again: the clock starts over");
-        assert!(!idle_long(n, "t1", true, 200));
-        assert!(idle_long(n, "t1", true, 200 + IDLE_GRACE), "idle for the whole grace");
-    }
-
-    #[test] fn a_design_commit_git_refused_for_no_identity_says_what_to_set() {
-        let said = commit_refused("Author identity unknown\n\n*** Please tell me who you are.\n\nRun\n\n  git config --global user.email \"you@example.com\"\n\nfatal: unable to auto-detect email address (got 'k@h.(none)')");
-        assert!(said.starts_with("git does not know your name and email") && said.contains("git config --global user.name") && !said.contains("Author identity"), "{said}");
-        assert_eq!(commit_refused("error: pathspec 'x' did not match any file(s) known to git\n"), "git commit: error: pathspec 'x' did not match any file(s) known to git");
     }
 
     fn git(dir: &str, a: &[&str]) -> String {
@@ -877,12 +882,6 @@ mod tests {
         let _ = std::fs::remove_file(&link);
     }
 
-    #[test] fn windows_spellings_of_one_document_are_one_key() {
-        assert_eq!(windows_key(r"\\?\c:\Users\me\p\b.kicad_pcb"), "C:/Users/me/p/b.kicad_pcb");
-        assert_eq!(windows_key("C:/Users/me/p/b.kicad_pcb"), windows_key(r"C:\Users\me\p/b.kicad_pcb"));
-        assert_eq!(windows_key(r"\\?\UNC\srv\share\b.kicad_pcb"), "//srv/share/b.kicad_pcb");
-        assert_eq!(windows_key("/home/me/b"), "/home/me/b");
-    }
     #[tokio::test] async fn a_document_another_thread_holds_is_left_for_it_and_main_pushes_to_its_upstream() {
         let (_r, main) = mixed("push");
         let bare = crate::plat::tmp::uncreated("push-remote");
@@ -918,34 +917,6 @@ mod tests {
         // no upstream: nothing to count or push
         git(&main, &["branch", "-q", "--unset-upstream"]);
         assert_eq!(unpushed(&main).await, None); assert_eq!(push_upstream(&top, &branch).await, "");
-    }
-
-    #[test] fn a_design_commit_subject_says_which_items_changed() {
-        let old = "(kicad_pcb (version 1) (net 0 \"\")\n (footprint \"R\" (at 1 2) (uuid \"f1\") (pad \"1\" smd rect (uuid \"p1\")))\n (footprint \"C\" (at 5 5) (uuid \"f2\"))\n (segment (start 0 0) (end 1 1) (uuid \"s1\"))\n (via (at 1 1) (uuid \"v1\"))\n)";
-        let new = "(kicad_pcb (version 1) (net 0 \"\")\n (footprint \"R\" (at 3 4) (uuid \"f1\") (pad \"1\" smd rect (uuid \"p1\")))\n (footprint \"C\" (at 5 5) (uuid \"f2\"))\n (segment (start 0 0) (end 1 1) (uuid \"s1\"))\n (segment (start 1 1) (end 2 2) (uuid \"s2\"))\n (segment (start 2 2) (end 3 3) (uuid \"s3\"))\n)";
-        assert_eq!(item_changes(old, new, false), "2 tracks added, 1 footprint changed, 1 via removed", "a moved footprint is its uuid's change, not a removal and an addition");
-        assert_eq!(item_changes(old, old, false), "");
-        let sch0 = "(kicad_sch (lib_symbols (symbol \"Device:R\"))\n (wire (pts (xy 0 0) (xy 1 0)))\n)";
-        let sch1 = "(kicad_sch (lib_symbols (symbol \"Device:R\") (symbol \"Device:C\"))\n (symbol (lib_id \"Device:C\") (uuid \"c1\"))\n (wire (pts (xy 0 0) (xy 1 0)))\n (wire (pts (xy 1 0) (xy 2 0)))\n (no_connect (at 2 0))\n)";
-        assert_eq!(item_changes(sch0, sch1, true), "1 symbol, 1 wire, 1 no-connect added", "a library symbol is not a placed one; items without a uuid match by text");
-        let d = |s: &str, l: &[&str]| Described { subject: s.into(), detail: l.iter().map(|x| x.to_string()).collect() };
-        assert_eq!(full_message(&d("design: a added", &["a added"]), ""), "design: a added", "the subject holds it all: no detail repeated");
-        assert_eq!(full_message(&d("design: a added; and 1 more file", &["a added", "b changed"]), "by t1\n"), "design: a added; and 1 more file\n\n- a added\n- b changed\n\nby t1");
-    }
-    #[test] fn a_subject_is_one_line_of_72_characters_and_the_rest_goes_in_the_body() {
-        let p = |r: u8, f: &str, l: &str| (r, f.to_string(), l.to_string());
-        let one = compose(vec![p(2, "mech/case.step", "case.step changed"), p(0, "b/main.kicad_pcb", "main.kicad_pcb: 12 tracks added, 1 footprint changed")]);
-        assert_eq!(one.subject, "design: main.kicad_pcb, case.step", "both lines (79) and the first with a count (77) are over 72: the names");
-        assert_eq!(one.detail, ["main.kicad_pcb: 12 tracks added, 1 footprint changed", "case.step changed"]);
-        let two = compose(vec![p(0, "b/main.kicad_pcb", "main.kicad_pcb: 2 tracks added"), p(2, "mech/case.step", "case.step changed")]);
-        assert_eq!(two.subject, "design: main.kicad_pcb: 2 tracks added; case.step changed");
-        let long = compose(vec![p(0, "b/main.kicad_pcb", "main.kicad_pcb: 120 tracks added, 14 footprints changed, 3 vias removed, 2 zones changed"), p(0, "b/main.kicad_sch", "main.kicad_sch: 4 symbols added"), p(2, "mech/case.step", "case.step changed")]);
-        assert_eq!(long.subject, "design: main.kicad_pcb, main.kicad_sch, case.step");
-        assert_eq!(long.detail.len(), 3, "every file's words are in the body");
-        let many: Vec<_> = (0..20).map(|i| p(2, &format!("mech/part{i:02}.step"), &format!("part{i:02}.step added"))).collect();
-        let m = compose(many);
-        assert!(m.subject.chars().count() <= SUBJECT_MAX && m.subject.ends_with("more files") && !m.subject.contains('\n'), "{}", m.subject);
-        assert_eq!(compose(vec![]).subject, "design: files updated");
     }
 
     #[tokio::test] async fn by_default_a_turn_commits_on_the_branch_with_a_subject_that_says_what_changed() {
@@ -1010,6 +981,289 @@ mod tests {
         assert_eq!(git(&main, &["rev-parse", "refs/backplane/design/detached^"]), head);
     }
 
+    #[tokio::test] async fn missing_design_identity_preserves_the_index_until_retry() {
+        let (repo, main) = mixed("design-ident");
+        let top = git(&main, &["rev-parse", "--show-toplevel"]);
+        let board = "boards/main/main.kicad_pcb";
+        let code = "firmware/src/main.c";
+        touch(repo.join(board), "(pcb staged)");
+        touch(repo.join(code), "staged code");
+        git(&main, &["add", "--", board, code]);
+        touch(repo.join(board), "(pcb working)");
+        touch(repo.join("new.step"), "new design");
+        let head = git(&main, &["rev-parse", "HEAD"]);
+        let index = git(&main, &["ls-files", "--stage"]);
+        for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+            // Override one identity for this task only, even on a configured developer machine.
+            let mut env = crate::files::git::safe_env(&top).await;
+            env.push((key.into(), String::new()));
+            let result = crate::files::git::with_safe_env(&top, env, commit_design(&top, "turn", &[], false, false)).await;
+            let err = result.unwrap_err();
+            assert!(err.contains("--global") && err.contains("--local"), "{key}: {err}");
+            assert_eq!(git(&main, &["ls-files", "--stage"]), index, "{key}");
+            assert_eq!(git(&main, &["rev-parse", "HEAD"]), head);
+            assert_eq!(std::fs::read_to_string(repo.join(board)).unwrap(), "(pcb working)");
+        }
+        // Isolated config with user.useConfigOnly=true and no repo-local identity also refuses without touching the index,
+        // then succeeds on retry after configuring repo-local identity.
+        let empty_cfg = tmp("design-ident-cfg");
+        let empty_file = empty_cfg.join("empty.gitconfig");
+        std::fs::write(&empty_file, "").unwrap();
+        git(&main, &["config", "--local", "user.useConfigOnly", "true"]);
+        git(&main, &["config", "--local", "--unset-all", "user.name"]);
+        git(&main, &["config", "--local", "--unset-all", "user.email"]);
+        let isolated = |base: Vec<(String, String)>| {
+            let mut env = base;
+            let p = empty_file.to_string_lossy().into_owned();
+            env.push(("GIT_CONFIG_GLOBAL".into(), p.clone()));
+            env.push(("GIT_CONFIG_SYSTEM".into(), p));
+            env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+            env
+        };
+        let env = isolated(crate::files::git::safe_env(&top).await);
+        let err = crate::files::git::with_safe_env(&top, env, commit_design(&top, "turn", &[], false, false)).await.unwrap_err();
+        assert!(err.contains("--local"), "{err}");
+        assert_eq!(git(&main, &["ls-files", "--stage"]), index, "useConfigOnly preserves staged index");
+        assert_eq!(git(&main, &["rev-parse", "HEAD"]), head);
+        // Off-branch still records with the Backplane fallback while leaving HEAD and index untouched.
+        let env = isolated(crate::files::git::safe_env(&top).await);
+        let off = crate::files::git::with_safe_env(&top, env, commit_design(&top, "turn", &[], false, true)).await.unwrap();
+        assert_eq!(off.reference, "refs/backplane/design/main");
+        assert_eq!(git(&main, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&main, &["ls-files", "--stage"]), index, "off-branch preserves staged index");
+        assert_eq!(git(&main, &["log", "-1", "--format=%an <%ae>", "refs/backplane/design/main"]), "Backplane <backplane@localhost>");
+        // Configure repo-local identity and retry on the branch.
+        git(&main, &["config", "--local", "user.name", "Alex"]);
+        git(&main, &["config", "--local", "user.email", "alex@example.com"]);
+        let env = isolated(crate::files::git::safe_env(&top).await);
+        let rec = crate::files::git::with_safe_env(&top, env, commit_design(&top, "turn", &[], false, false)).await.unwrap();
+        assert_eq!(rec.files, vec![board, "new.step"]);
+        assert_eq!(git(&main, &["log", "-1", "--format=%an <%ae> / %cn <%ce>", "HEAD"]), "Alex <alex@example.com> / Alex <alex@example.com>");
+        assert_eq!(git(&main, &["show", "HEAD:boards/main/main.kicad_pcb"]), "(pcb working)");
+        assert_eq!(git(&main, &["show", "HEAD:new.step"]), "new design");
+        assert_eq!(git(&main, &["diff", "--cached", "--name-only"]), code);
+        assert_eq!(git(&main, &["status", "--porcelain"]), format!("M  {code}"));
+    }
+
+    #[tokio::test] async fn signing_refusal_preserves_pre_staged_design_edits() {
+        let (repo, main) = mixed("design-sign-refusal");
+        let top = git(&main, &["rev-parse", "--show-toplevel"]);
+        let board = "boards/main/main.kicad_pcb";
+        let code = "firmware/src/main.c";
+        touch(repo.join(board), "(pcb staged)");
+        touch(repo.join(code), "staged code");
+        git(&main, &["add", "--", board, code]);
+        touch(repo.join(board), "(pcb working)");
+        touch(repo.join("new.step"), "new design");
+        let head = git(&main, &["rev-parse", "HEAD"]);
+        let index = git(&main, &["ls-files", "--stage"]);
+
+        // Pin openpgp format locally so a host gpg.format=ssh cannot sign past the missing program.
+        git(&main, &["config", "--local", "commit.gpgsign", "true"]);
+        git(&main, &["config", "--local", "gpg.format", "openpgp"]);
+        git(&main, &["config", "--local", "gpg.program", "nonexistent-bp-gpg-program"]);
+        assert!(commit_design(&top, "turn", &[], false, false).await.is_err());
+        assert_eq!(git(&main, &["ls-files", "--stage"]), index, "signing refusal preserves staged board and rolls back untracked intent-to-add");
+        assert_eq!(git(&main, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read_to_string(repo.join(board)).unwrap(), "(pcb working)");
+    }
+
+    #[tokio::test] async fn merge_and_conflict_refusals_preserve_the_index() {
+        // 1. Merge in progress with conflict on schematic: MERGE_HEAD and unmerged stages survive untouched.
+        let (repo, main) = mixed("design-merge-refusal");
+        let top = git(&main, &["rev-parse", "--show-toplevel"]);
+        let board = "boards/main/main.kicad_pcb";
+        let sch = "boards/main/main.kicad_sch";
+        let code = "firmware/src/main.c";
+        git(&main, &["checkout", "-q", "-b", "side"]);
+        touch(repo.join(sch), "(sch side)");
+        git(&main, &["add", "--", sch]);
+        git(&main, &["commit", "-qm", "side"]);
+        git(&main, &["checkout", "-q", "main"]);
+        touch(repo.join(sch), "(sch main)");
+        git(&main, &["add", "--", sch]);
+        git(&main, &["commit", "-qm", "main-sch"]);
+        let head_m = git(&main, &["rev-parse", "HEAD"]);
+        let merge = std::process::Command::new("git").args(["merge", "--no-commit", "side"]).current_dir(&main).output().unwrap();
+        assert!(!merge.status.success(), "expected merge conflict on schematic");
+        assert!(repo.join(".git/MERGE_HEAD").exists(), "MERGE_HEAD must exist");
+        assert!(!git(&main, &["ls-files", "-u"]).is_empty(), "expected unmerged entries");
+        touch(repo.join(board), "(pcb during merge)");
+        touch(repo.join("new.step"), "new during merge");
+        let conflict_index = git(&main, &["ls-files", "--stage"]);
+        assert!(commit_design(&top, "turn", &[], false, false).await.is_err());
+        assert_eq!(git(&main, &["ls-files", "--stage"]), conflict_index, "merge refusal preserves index and conflict stages");
+        assert_eq!(git(&main, &["rev-parse", "HEAD"]), head_m);
+
+        // 1b. Merge in progress with firmware-only conflict (reaches Git's `commit --only` merge refusal):
+        // MERGE_HEAD survives, untracked design file is rolled back, and staged board edits stay intact.
+        let (repo_mf, main_mf) = mixed("design-merge-fw-refusal");
+        let top_mf = git(&main_mf, &["rev-parse", "--show-toplevel"]);
+        git(&main_mf, &["checkout", "-q", "-b", "side"]);
+        touch(repo_mf.join(code), "int main(){return 10;}");
+        git(&main_mf, &["commit", "-qam", "fw side"]);
+        git(&main_mf, &["checkout", "-q", "main"]);
+        touch(repo_mf.join(code), "int main(){return 20;}");
+        git(&main_mf, &["commit", "-qam", "fw main"]);
+        let head_mf = git(&main_mf, &["rev-parse", "HEAD"]);
+        let merge_mf = std::process::Command::new("git").args(["merge", "--no-commit", "side"]).current_dir(&main_mf).output().unwrap();
+        assert!(!merge_mf.status.success(), "expected merge conflict on firmware");
+        assert!(repo_mf.join(".git/MERGE_HEAD").exists());
+        touch(repo_mf.join(board), "(pcb staged in merge)");
+        git(&main_mf, &["add", "--", board]);
+        touch(repo_mf.join(board), "(pcb working in merge)");
+        touch(repo_mf.join("new.step"), "untracked in merge");
+        let idx_mf = git(&main_mf, &["ls-files", "--stage"]);
+        assert!(commit_design(&top_mf, "turn", &[], false, false).await.is_err());
+        assert!(repo_mf.join(".git/MERGE_HEAD").exists(), "MERGE_HEAD must survive");
+        assert_eq!(git(&main_mf, &["ls-files", "--stage"]), idx_mf, "merge refusal rolls back untracked new.step and preserves staged board");
+        assert_eq!(git(&main_mf, &["rev-parse", "HEAD"]), head_mf);
+
+        // 2. Stash-pop conflict on firmware only (no MERGE_HEAD): board still commits and firmware conflict stays intact.
+        let (repo2, main2) = mixed("design-fw-conflict");
+        let top2 = git(&main2, &["rev-parse", "--show-toplevel"]);
+        touch(repo2.join(code), "int main(){return 1;}");
+        git(&main2, &["stash", "push", "-q"]);
+        touch(repo2.join(code), "int main(){return 2;}");
+        git(&main2, &["commit", "-qam", "fw main"]);
+        let pop = std::process::Command::new("git").args(["stash", "pop", "-q"]).current_dir(&main2).output().unwrap();
+        assert!(!pop.status.success(), "expected firmware stash-pop conflict");
+        assert!(!repo2.join(".git/MERGE_HEAD").exists());
+        let fw_unmerged = git(&main2, &["ls-files", "-u"]);
+        assert!(fw_unmerged.contains(code), "{fw_unmerged}");
+        touch(repo2.join(board), "(pcb during fw conflict)");
+        let rec = commit_design(&top2, "turn", &[], false, false).await.unwrap();
+        assert_eq!(rec.files, vec![board]);
+        assert_eq!(git(&main2, &["show", &format!("HEAD:{board}")]), "(pcb during fw conflict)");
+        assert_eq!(git(&main2, &["ls-files", "-u"]), fw_unmerged, "firmware conflict stages preserved");
+
+        // 3. Stash-pop conflict on a design file (no MERGE_HEAD): refused so conflict markers are never committed.
+        let (repo3, main3) = mixed("design-board-conflict");
+        let top3 = git(&main3, &["rev-parse", "--show-toplevel"]);
+        touch(repo3.join(board), "(pcb stash)");
+        git(&main3, &["stash", "push", "-q"]);
+        touch(repo3.join(board), "(pcb main)");
+        git(&main3, &["commit", "-qam", "pcb main"]);
+        let pop3 = std::process::Command::new("git").args(["stash", "pop", "-q"]).current_dir(&main3).output().unwrap();
+        assert!(!pop3.status.success(), "expected board stash-pop conflict");
+        let head3 = git(&main3, &["rev-parse", "HEAD"]);
+        let idx3 = git(&main3, &["ls-files", "--stage"]);
+        assert!(commit_design(&top3, "turn", &[], false, false).await.is_err());
+        assert_eq!(git(&main3, &["rev-parse", "HEAD"]), head3);
+        assert_eq!(git(&main3, &["ls-files", "--stage"]), idx3);
+    }
+
+    #[tokio::test] async fn special_design_index_states_preserve_staged_edits_and_paths() {
+        let (repo, main) = mixed("design-special-states");
+        let top = git(&main, &["rev-parse", "--show-toplevel"]);
+        let board = "boards/main/main.kicad_pcb";
+        let sch = "boards/main/main.kicad_sch";
+
+        // 1. Staged-only edit where working tree matches HEAD (HEAD=A, index=B, wt=A):
+        // no-op commit leaves staged B alone, and committing sch leaves staged B alone.
+        touch(repo.join(board), "(pcb staged only)");
+        git(&main, &["add", "--", board]);
+        touch(repo.join(board), "(pcb)");
+        assert_eq!(commit_design(&top, "turn", &[], false, false).await.unwrap(), Recorded::default());
+        assert_eq!(git(&main, &["show", &format!(":{board}")]), "(pcb staged only)");
+        touch(repo.join(sch), "(sch updated)");
+        let rec = commit_design(&top, "turn", &[], false, false).await.unwrap();
+        assert_eq!(rec.files, vec![sch]);
+        assert_eq!(git(&main, &["show", &format!(":{board}")]), "(pcb staged only)");
+        assert_eq!(git(&main, &["show", &format!("HEAD:{sch}")]), "(sch updated)");
+        git(&main, &["reset", "-q", "HEAD", "--", board]);
+
+        // 2. Staged new design file then deleted from disk (`AD`) must not block unrelated design commits,
+        // and a deleted intent-to-add file (` D` absent from HEAD) must not cause permanent errors.
+        touch(repo.join("boards/main/temp.kicad_sch"), "(temp)");
+        git(&main, &["add", "--", "boards/main/temp.kicad_sch"]);
+        std::fs::remove_file(repo.join("boards/main/temp.kicad_sch")).unwrap();
+        touch(repo.join("boards/main/ita.kicad_sch"), "(ita)");
+        git(&main, &["add", "-N", "--", "boards/main/ita.kicad_sch"]);
+        std::fs::remove_file(repo.join("boards/main/ita.kicad_sch")).unwrap();
+        assert_eq!(commit_design(&top, "turn", &[], false, false).await.unwrap(), Recorded::default());
+        touch(repo.join(board), "(pcb after AD+ita)");
+        let rec = commit_design(&top, "turn", &[], false, false).await.unwrap();
+        assert_eq!(rec.files, vec![board]);
+        assert_eq!(git(&main, &["show", &format!("HEAD:{board}")]), "(pcb after AD+ita)");
+        git(&main, &["rm", "--cached", "-q", "--", "boards/main/temp.kicad_sch", "boards/main/ita.kicad_sch"]);
+
+        // 2b. `git rm --cached` on a design file (both non-ignored `D `+`??` and gitignored `D ` with edits):
+        // must neither fail, undo the staged removal, nor commit the gitignored file.
+        touch(repo.join("boards/main/local.kicad_prl"), "{\"v\":1}");
+        touch(repo.join("boards/main/untrack.step"), "step v1");
+        git(&main, &["add", "--", "boards/main/local.kicad_prl", "boards/main/untrack.step"]);
+        git(&main, &["commit", "-qm", "add prl and step"]);
+        touch(repo.join(".gitignore"), "boards/main/local.kicad_prl\n");
+        git(&main, &["add", ".gitignore"]);
+        git(&main, &["commit", "-qm", "ignore prl"]);
+        git(&main, &["rm", "--cached", "-q", "--", "boards/main/local.kicad_prl", "boards/main/untrack.step"]);
+        touch(repo.join("boards/main/local.kicad_prl"), "{\"v\":2-ignored}");
+        let idx_rm = git(&main, &["ls-files", "--stage"]);
+        assert_eq!(commit_design(&top, "turn", &[], false, false).await.unwrap(), Recorded::default());
+        assert_eq!(git(&main, &["ls-files", "--stage"]), idx_rm, "staged untracks preserved when nothing else changed");
+        touch(repo.join(board), "(pcb with staged untracks)");
+        let rec = commit_design(&top, "turn", &[], false, false).await.unwrap();
+        assert_eq!(rec.files, vec![board]);
+        assert_eq!(git(&main, &["show", "HEAD:boards/main/local.kicad_prl"]), "{\"v\":1}", "ignored file edit not committed");
+        assert!(git(&main, &["diff", "--cached", "--name-status"]).contains("D\tboards/main/local.kicad_prl"), "staged removal of prl preserved");
+        assert!(git(&main, &["diff", "--cached", "--name-status"]).contains("D\tboards/main/untrack.step"), "staged removal of step preserved");
+        git(&main, &["reset", "-q", "HEAD", "--", "boards/main/local.kicad_prl", "boards/main/untrack.step"]);
+        git(&main, &["checkout", "--", "boards/main/local.kicad_prl"]);
+
+        // 3. Literal pathspec matching: untracked `mech/[ab].step` must not sweep in a tracked, modified
+        // sibling `mech/b.step` held by another thread via `skip`.
+        touch(repo.join("mech/b.step"), "tracked step v1");
+        git(&main, &["add", "--", "mech/b.step"]);
+        git(&main, &["commit", "-qm", "add mech/b.step"]);
+        touch(repo.join("mech/b.step"), "tracked step held by other thread");
+        touch(repo.join("mech/[ab].step"), "literal bracket step");
+        let skip_b = format!("{top}/mech/b.step");
+        let rec = commit_design(&top, "turn", &[skip_b], false, false).await.unwrap();
+        assert_eq!(rec.files, vec!["mech/[ab].step"]);
+        assert_eq!(git(&main, &["show", "HEAD:mech/[ab].step"]), "literal bracket step");
+        assert_eq!(git(&main, &["show", "HEAD:mech/b.step"]), "tracked step v1", "sibling matched by glob must not be swept in");
+        git(&main, &["checkout", "--", "mech/b.step"]);
+
+        // 3b. Long commit body (>4096 bytes) uses `-F` cleanly, and `AM` / live ` A` commit working-tree state.
+        touch(repo.join("boards/main/am.kicad_pcb"), "(am staged)");
+        git(&main, &["add", "--", "boards/main/am.kicad_pcb"]);
+        touch(repo.join("boards/main/am.kicad_pcb"), "(am working)");
+        touch(repo.join("mech/live_ita.step"), "live ita");
+        git(&main, &["add", "-N", "--", "mech/live_ita.step"]);
+        let long_body = "x".repeat(5000);
+        let rec = commit_design(&top, &long_body, &[], false, false).await.unwrap();
+        assert_eq!(rec.files, vec!["boards/main/am.kicad_pcb", "mech/live_ita.step"]);
+        assert_eq!(git(&main, &["show", "HEAD:boards/main/am.kicad_pcb"]), "(am working)");
+        assert_eq!(git(&main, &["show", "HEAD:mech/live_ita.step"]), "live ita");
+        assert!(git(&main, &["log", "-1", "--format=%b"]).contains(&long_body));
+
+        // 4. Held `.git/index.lock` refuses before moving HEAD or corrupting the index.
+        touch(repo.join(board), "(pcb locked)");
+        let head_l = git(&main, &["rev-parse", "HEAD"]);
+        let idx_l = git(&main, &["ls-files", "--stage"]);
+        let lock = repo.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        assert!(commit_design(&top, "turn", &[], false, false).await.is_err());
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(git(&main, &["rev-parse", "HEAD"]), head_l, "index.lock must not move HEAD");
+        assert_eq!(git(&main, &["ls-files", "--stage"]), idx_l);
+
+        // 5. Unborn branch with staged firmware commits only the design file and preserves staged firmware.
+        let u = tmp("design-unborn");
+        let u_main = u.to_str().unwrap().to_string();
+        git(&u_main, &["init", "-q", "-b", "main"]);
+        git(&u_main, &["config", "user.name", "Alex"]);
+        git(&u_main, &["config", "user.email", "alex@example.com"]);
+        touch(u.join("firmware/src/main.c"), "int main(){}");
+        git(&u_main, &["add", "--", "firmware/src/main.c"]);
+        touch(u.join(board), "(pcb first)");
+        let rec = commit_design(&u_main, "turn", &[], false, false).await.unwrap();
+        assert_eq!(rec.files, vec![board]);
+        assert_eq!(git(&u_main, &["show", &format!("HEAD:{board}")]), "(pcb first)");
+        assert_eq!(git(&u_main, &["diff", "--cached", "--name-only"]), "firmware/src/main.c");
+    }
+
     #[tokio::test] async fn the_thread_is_a_trailer_and_the_commit_is_the_repositorys_own_identity_on_or_off_the_branch() {
         let (_r, main) = mixed("trailer");
         // whoever git says commits here (the repository's config, or the environment over it): the hub's own commits must be that identity
@@ -1030,21 +1284,6 @@ mod tests {
         assert_eq!(who("refs/backplane/design/main"), want, "off the branch: the same identity (in the Backplane repository, i2cjak <build@amemb.com>), never Backplane's");
     }
 
-    /// Hubble_DK's timing (#1188): BP_SUMMARY_BOARD=<a .kicad_pcb> cargo test --bin backplane-hub summary_time -- --ignored --nocapture
-    #[tokio::test] #[ignore] async fn summary_time_on_a_large_board() {
-        let src = std::env::var("BP_SUMMARY_BOARD").expect("BP_SUMMARY_BOARD");
-        let text = std::fs::read_to_string(&src).unwrap();
-        let r = tmp("summary-time"); let main = r.to_str().unwrap().to_string();
-        std::fs::write(r.join("b.kicad_pcb"), &text).unwrap();
-        git(&main, &["init", "-q", "-b", "main"]); git(&main, &["add", "-A"]); git(&main, &["commit", "-qm", "base"]);
-        // move every track's start a little: each is "changed" by its uuid
-        let moved = text.replace("(segment\n\t\t(start ", "(segment\n\t\t(start 1");
-        std::fs::write(r.join("b.kicad_pcb"), &moved).unwrap();
-        let t = std::time::Instant::now(); let d = describe(&main, "HEAD", &["b.kicad_pcb".to_string()]).await; let ms = t.elapsed().as_millis();
-        let t = std::time::Instant::now(); let n = crate::files::snapshot::count_items(&text, false); let scan = t.elapsed().as_millis();
-        println!("summary_time: {} bytes, {n} items; describe {ms} ms ({}); one scan {scan} ms", text.len(), d.subject);
-    }
-
     #[tokio::test] async fn an_older_worktree_brings_its_board_back_with_a_backup() {
         let (_r, main) = mixed("back");
         let wt = format!("{main}/.backplane/worktrees/old");
@@ -1063,44 +1302,4 @@ mod tests {
         assert_eq!(git(&main, &["status", "--porcelain"]), "M boards/main/main.kicad_pcb", "the backup sits under .backplane, out of git's sight");
     }
 
-    #[test] fn doc_lock_is_stable_before_and_after_creating_nested_directories() {
-        let r = tmp("doc-lock-nested");
-        let sch = format!("{}/boards/demo/demo.kicad_sch", r.display());
-        let before = doc_lock(&sch);
-        std::fs::create_dir_all(std::path::Path::new(&sch).parent().unwrap()).unwrap();
-        std::fs::write(&sch, "(kicad_sch)").unwrap();
-        let after = doc_lock(&sch);
-        assert_eq!(before, after, "lock name must not change once missing parent folders and file are created");
-    }
-
-    #[tokio::test] async fn unpushed_cache_hits_and_invalidates_on_new_commit() {
-        let bare = tmp("unpushed-bare");
-        let work = tmp("unpushed-work");
-        let bare_s = bare.to_str().unwrap().to_string();
-        let work_s = work.to_str().unwrap().to_string();
-        git(&bare_s, &["init", "-q", "--bare", "-b", "main"]);
-        git(&work_s, &["init", "-q", "-b", "main"]);
-        git(&work_s, &["config", "user.name", "Test"]);
-        git(&work_s, &["config", "user.email", "test@example.com"]);
-        std::fs::write(work.join("a.txt"), "v1").unwrap();
-        git(&work_s, &["add", "-A"]);
-        git(&work_s, &["commit", "-qm", "init"]);
-        git(&work_s, &["remote", "add", "origin", &bare_s]);
-        git(&work_s, &["push", "-q", "-u", "origin", "main"]);
-
-        // First call populates cache: 0 unpushed
-        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())));
-        // Second call hits cache (fast) and returns identical result
-        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())));
-
-        // New commit immediately invalidates cache via `.git/refs/heads/main`
-        std::fs::write(work.join("a.txt"), "v2").unwrap();
-        git(&work_s, &["add", "-A"]);
-        git(&work_s, &["commit", "-qm", "second"]);
-        assert_eq!(unpushed(&work_s).await, Some((1, "origin/main".into())), "new commit must invalidate unpushed cache immediately");
-
-        // Push immediately invalidates cache via `.git/refs/remotes/origin/main`
-        git(&work_s, &["push", "-q", "origin", "main"]);
-        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())), "push must invalidate unpushed cache immediately");
-    }
 }

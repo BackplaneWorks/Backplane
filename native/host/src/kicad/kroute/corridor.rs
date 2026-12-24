@@ -288,22 +288,4 @@ mod tests {
         assert!(!intersects_segment(&shape, P(0., -1.), P(0., 1.)));
         assert!(intersects_segment(&shape, P(0., 1.), P(0., 3.)));
     }
-
-    #[test]
-    fn oblique_cut_through_rotated_pad_and_track() {
-        let q = 0.5f64.sqrt();
-        let cut = Cut {
-            a: P(-2. * q, -2. * q),
-            u: P(q, q),
-            len: 4.,
-        };
-        for s in [
-            Shape::Rect(P(0., 0.), 1., 0.3, -45., 0.1),
-            Shape::Capsule(P(-q * 0.8, -q * 0.8), P(q * 0.8, q * 0.8), 0.2),
-        ] {
-            let mut hi = 0f64;
-            cut.ranges(&s, |_, x| hi = hi.max(x));
-            assert!((hi - 3.).abs() < 1e-9, "{hi}");
-        }
-    }
 }

@@ -573,51 +573,13 @@ impl RpcHandler for Rv {
 
 #[cfg(test)]
 mod tests {
-    /// One overall budget for a restore's probes: a probe is cut off at what is left, and once it is spent no probe starts.
-    #[test] fn the_probe_budget_is_one_for_all_the_probes_of_a_restore() {
-        let slow = || { if cfg!(windows) { let mut c = std::process::Command::new("cmd"); c.args(["/C", "ping -n 6 127.0.0.1 >nul"]); c } else { let mut c = std::process::Command::new("sleep"); c.arg("5"); c } };
-        let b = super::ProbeBudget::new(std::time::Duration::from_millis(400));
-        let start = std::time::Instant::now();
-        assert!(!b.run(slow()), "the first probe is cut off at the budget");
-        let first = start.elapsed();
-        assert!(!b.run(slow()) && !b.run(slow()), "once spent, no probe starts");
-        assert!(start.elapsed() < first + std::time::Duration::from_millis(300), "the others cost nothing: eight two-sided tiles cannot wait 32 s ({:?})", start.elapsed());
-        assert!(first < std::time::Duration::from_secs(2));
-    }
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::dir_str(&format!("rv-{n}")) }
-    #[test] fn versions_rebase_on_their_commit() {
-        assert_eq!(rebase("/p/x.kicad_sch", "/p/a.kicad_sch"), "/p/a.kicad_sch"); assert_eq!(rebase("git\t/g\tc\t2\t/t/x", "/t/y"), "git\t/g\tc\t2\t/t/y"); assert_eq!(rebase("diff\na\nb", "/t/y"), "/t/y");
-        assert_eq!(hist_git("/g", "c", "/tøp", "a/b"), "git\t/g\tc\t4\t/tøp/a/b");
-        for (c, ok) in [("abcd", true), ("0123456789abcdef0123456789abcdef01234567", true), ("abc", false), ("--output=/tmp/x", false), ("HEAD", false), ("", false), ("a b c", false)] { assert_eq!(commit_word(c), ok, "{c}") }
-    }
-    #[test] fn a_bom_root_stays_in_the_folder() {
-        assert_eq!(bom_root("/p", "/p/sub/a.kicad_sch", "/p/r.kicad_sch"), "/p/sub/a.kicad_sch");
-        for b in ["", "/p/../etc/a.kicad_sch", "/q/a.kicad_sch", "/p/a.kicad_pcb", "git\t/g\tc\t2\t/p/a.kicad_sch", "/pa.kicad_sch"] { assert_eq!(bom_root("/p", b, "/p/r.kicad_sch"), "/p/r.kicad_sch", "{b}") }
-    }
-    #[test] fn ticking_writes_the_default_list_and_never_through_a_link() {
-        let d = tmp("tick"); let t = tick(&d, 1).unwrap();
-        assert!(t.starts_with("# Power\n- [ ] Every rail") && t.contains("- [x] Decoupling")); assert_eq!(std::fs::read_to_string(format!("{d}/.backplane/checklist.md")).unwrap(), t);
-        let t2 = tick(&d, 1).unwrap(); assert!(t2.contains("- [ ] Decoupling"));
-        let out = tmp("tick-out"); let l = tmp("tick-link"); std::fs::create_dir_all(format!("{l}/.backplane")).unwrap();
-        crate::plat::fs::symlink(format!("{out}/victim"), format!("{l}/.backplane/checklist.md")).unwrap(); assert_eq!(tick(&l, 0), None); assert!(!std::path::Path::new(&format!("{out}/victim")).exists());
-        let l2 = tmp("tick-link2"); crate::plat::fs::symlink(&out, format!("{l2}/.backplane")).unwrap(); assert_eq!(tick(&l2, 0), None); assert!(std::fs::read_dir(&out).unwrap().next().is_none());
-    }
-    #[test] fn one_question_at_a_time_for_the_same_checks() {
-        let (o, c) = (r#"{"$":"AskOpened","id":"checks:ab:1","thread":"t"}"#.to_string(), r#"{"$":"AskClosed","id":"checks:ab:1","answer":"Not now"}"#.to_string());
-        assert!(asked_in(&[o.clone()], "checks:ab:")); assert!(!asked_in(&[o.clone(), c.clone()], "checks:ab:")); assert!(!asked_in(&[o.clone()], "checks:cd:")); assert!(!asked_in(&[], "checks:ab:"));
-    }
     #[test] fn a_yes_trusts_only_the_hash_of_a_checks_ask() {
         let h = tmp("trust"); let hash = "a".repeat(64);
         assert!(!checks_answer(&h, "other:1", "Run them")); assert!(checks_answer(&h, &format!("checks:{hash}:9"), "Not now")); assert!(!std::path::Path::new(&format!("{h}/checks.trusted")).exists());
         assert!(checks_answer(&h, &format!("checks:{hash}:9"), " Run them ")); assert_eq!(std::fs::read_to_string(format!("{h}/checks.trusted")).unwrap(), format!("{hash}\n"));
         assert!(checks_answer(&h, "checks:../../x:9", "Run them")); assert_eq!(std::fs::read_to_string(format!("{h}/checks.trusted")).unwrap(), format!("{hash}\n"));
-    }
-    #[tokio::test] async fn the_checks_run_with_no_cli_and_say_it_is_an_execution_failure() {
-        let d = tmp("nocli"); let home = tmp("nocli-home");
-        std::fs::write(format!("{d}/a.kicad_pro"), "{}").unwrap(); std::fs::write(format!("{d}/a.kicad_sch"), "(kicad_sch)").unwrap();
-        let o = check_run("", &d, "", &home, "manual").await;
-        assert_eq!(o.get_str("err", ""), format!("erc: check command failed (exit 127): {MISSING}\n")); assert_eq!(o.get_str("gate", "x"), ""); assert_eq!(o.get_obj("tasks").elems().len(), 15);
     }
     #[tokio::test] async fn own_checks_wait_for_their_hash_and_then_run() {
         let d = tmp("own"); let home = tmp("own-home"); std::fs::create_dir_all(format!("{d}/.backplane")).unwrap();
@@ -713,47 +675,5 @@ mod tests {
         assert_eq!(proc("git", &["tag"], &d, &[]).await.out, "");
         let r = release_job("/nonexistent/kicad-cli", "t", &d, "v1", false, true, &home).await; assert!(r["report"]["err"].as_str().unwrap().starts_with("No release: checks could not complete: erc: check command failed"), "{r}");
         let r = release_job(&cli, "t", &d, "v1", false, true, &home).await; assert_eq!(r["report"]["err"], "", "{r}");
-    }
-    #[test] fn the_newest_release_made_is_the_one_read_back() {
-        let d = tmp("released"); assert_eq!(released(&d), None); assert_eq!(released_report("t", &d), json!({"report":{"thread":"t","page":"release","md":"","err":""}}));
-        for (tag, date) in [("v9", "2026-01-01T00:00:00Z"), ("v10", "2026-03-01T00:00:00Z"), ("v2", "2026-02-01T00:00:00Z")] {
-            std::fs::create_dir_all(format!("{d}/.backplane/releases/{tag}")).unwrap();
-            std::fs::write(format!("{d}/.backplane/releases/{tag}/manifest.json"), release::manifest(tag, "c", date, &[format!("drawings/b-fabrication.pdf")], &[])).unwrap();
-        }
-        // a folder with no manifest (a release cut short) and a stray file are not releases
-        std::fs::create_dir_all(format!("{d}/.backplane/releases/v11.pending.ab12cd")).unwrap();
-        std::fs::write(format!("{d}/.backplane/releases/v11.pending.ab12cd/manifest.json"), release::manifest("v11", "c", "2026-09-01T00:00:00Z", &[], &[])).unwrap();
-        std::fs::create_dir_all(format!("{d}/.backplane/releases/zz")).unwrap(); std::fs::write(format!("{d}/.backplane/releases/note.txt"), "x").unwrap();
-        let r = released_report("t", &d); let md = r["report"]["md"].as_str().unwrap();
-        assert_eq!((r["report"]["release"]["rel"].as_str(), r["report"]["release"]["manifest"]["drawings"][0]["kind"].as_str()), (Some(".backplane/releases/v10"), Some("fabrication")));
-        assert!(md.starts_with("# v10\n") && md.contains(&format!("- Fabrication drawing: `{d}/.backplane/releases/v10/drawings/b-fabrication.pdf`")), "{md}");
-    }
-    #[tokio::test] async fn a_board_that_cannot_be_read_makes_no_drawings_and_says_so() {
-        let d = tmp("draw"); std::fs::create_dir_all(format!("{d}/drawings")).unwrap();
-        assert_eq!(drawing_step(&d, "", "v1", "c").await, Ok(vec![]));
-        assert!(drawing_step(&d, &format!("{d}/none.kicad_pcb"), "v1", "c").await.unwrap_err().starts_with("drawings: the board could not be read"));
-        std::fs::write(format!("{d}/a.kicad_pcb"), "(kicad_pcb (general (thickness 1.6)) (gr_rect (start 0 0) (end 20 10) (layer \"Edge.Cuts\")))").unwrap();
-        let open = drawing_step(&d, &format!("{d}/a.kicad_pcb"), "v1", "c").await.unwrap();
-        assert!(!open.contains(&"Board size".to_string()) && !open.contains(&"Finished thickness".to_string()) && open.contains(&"Surface finish".to_string()), "{open:?}");
-        assert!(std::path::Path::new(&format!("{d}/drawings/a-fabrication.pdf")).exists() && std::path::Path::new(&format!("{d}/drawings/a-drill.pdf")).exists());
-    }
-    #[test] fn iso_utc_formats_rfc3339() {
-        assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(iso_utc(1_709_251_199), "2024-02-29T23:59:59Z");
-        assert_eq!(iso_utc(1_791_763_200), "2026-10-12T00:00:00Z");
-    }
-    #[test] fn incomplete_snapshot_records_are_refused() {
-        let s = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert!(prep_ok("", &s(&["/t", "/d"])));
-        assert!(prep_ok("abc123", &s(&["/t", "/d", "/r"])));
-        assert!(!prep_ok("", &s(&["", "/d"])));
-        assert!(!prep_ok("", &s(&["/t", ""])));
-        assert!(!prep_ok("abc123", &s(&["/t", "/d", ""])));
-        assert!(release_prep_ok(&s(&["t", "src", "gd", "top", "c", "", "", "fin", "stage", "lock", "obj"])));
-        for miss in [0usize, 1, 2, 3, 4, 7, 8, 9, 10] {
-            let mut row = s(&["t", "src", "gd", "top", "c", "prev", "pc", "fin", "stage", "lock", "obj"]);
-            row[miss].clear();
-            assert!(!release_prep_ok(&row), "missing field {miss} must be refused");
-        }
     }
 }

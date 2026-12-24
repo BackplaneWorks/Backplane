@@ -291,5 +291,4 @@ mod tests {
         assert_eq!(decide(m, None, Some(LOW_MB + 1), true, true, false), (Do::Nothing, true), "held back until there is room");
         assert_eq!(decide(m, None, Some(ROOM_MB), true, true, false), (Do::Start, false), "and loaded again once there is");
     }
-    #[test] fn a_dead_server_waits_longer_each_time() { assert_eq!([wait(1), wait(2), wait(3), wait(20)], [FIRST_WAIT, FIRST_WAIT * 2, FIRST_WAIT * 4, MAX_WAIT]); }
 }

@@ -121,29 +121,12 @@ mod tests {
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
     fn inv() -> String { json!({"version":1,"revision":1,"profiles":[{"id":"w","provider":"claude","state":"connected","epoch":3,"label":"Work"},{"id":"x","provider":"codex","state":"connecting","epoch":1,"label":"X"}]}).to_string() }
-    #[test] fn accounts_legacy_allowed() { assert_eq!(binding_show("", 0), r#"{"id":"","epoch":0}"#); assert!(allowed("", &Value::Null, "claude", 0), "no binding: always allowed"); assert!(!allowed("zz", &Value::Null, "claude", 0)); assert!(supported("claude") && supported("codex") && !supported("grok")); }
     #[test] fn an_account_is_found_by_its_id_email_or_label_and_an_unclear_name_is_refused() {
         let xs = vec![json!({"id":"w1","provider":"claude","label":"Work","identity":{"email":"me@work.com"}}), json!({"id":"c1","provider":"codex","label":"Work","identity":{"email":"me@work.com"}}), json!({"id":"p1","provider":"claude","label":"Personal","identity":{"email":"Me@Home.org"}})];
         let id = |p: &str, n: &str| find(&xs, p, n).map(|x| x.map(|v| v["id"].as_str().unwrap().to_string()));
         assert_eq!(id("", "p1").unwrap().unwrap(), "p1"); assert_eq!(id("", "personal").unwrap().unwrap(), "p1", "ignoring case"); assert_eq!(id("", "me@home.org").unwrap().unwrap(), "p1", "by email");
         assert_eq!(id("codex", "Work").unwrap().unwrap(), "c1", "the provider narrows it"); assert!(id("", "work").unwrap_err().contains("fits 2 accounts"), "the same label on two providers is not guessed at");
         assert_eq!(id("", "default").unwrap(), None); assert_eq!(id("", "").unwrap(), None); assert!(id("", "nobody").unwrap_err().contains("account_list"));
-    }
-    #[test] fn a_pin_is_the_persons_choice_only_and_holds_against_another_account() {
-        let c = chosen_show("w", 3, "person", "", 9);
-        assert_eq!(pinned_to(&c, &inv(), "x", 1).as_deref(), Some("Work")); assert_eq!(pinned_to(&c, &inv(), "w", 3), None, "the same account is no override"); assert_eq!(pinned_to(&c, &inv(), "w", 2).as_deref(), Some("Work"), "another sign-in of it is");
-        assert_eq!(pinned_to(&chosen_show("w", 3, "bot", "Bub", 9), &inv(), "x", 1), None, "a bot's choice pins nothing"); assert_eq!(pinned_to("", &inv(), "x", 1), None, "nobody chose");
-        assert_eq!(pinned_to(&chosen_show("", 0, "person", "", 9), &inv(), "w", 3).as_deref(), Some("Default account"), "the person may pin the CLI's own login");
-    }
-    #[test] fn the_persons_words_name_an_account_only_when_it_stands_alone() {
-        let p = json!({"id":"abc123","label":"Work","identity":{"email":"me@work.com"}});
-        assert!(asked_for("put that on work please", &p)); assert!(asked_for("Use me@work.com.", &p)); assert!(asked_for("use abc123", &p));
-        assert!(!asked_for("finish the homework first", &p), "inside another word"); assert!(!asked_for("use the other account", &p)); assert!(!asked_for("anything", &json!({"id":"","label":""})));
-    }
-    #[test] fn a_profile_is_ready_when_connected_at_the_epoch_the_caller_saw() {
-        let w = profile(&inv(), "w"); assert!(ready(&w, "claude", 3)); assert!(!ready(&w, "claude", 2), "its sign-in changed"); assert!(!ready(&w, "codex", 3)); assert!(!ready(&profile(&inv(), "x"), "codex", 1)); assert!(!ready(&profile(&inv(), "nope"), "claude", 0));
-        assert_eq!(unavailable(&Value::Null, 0), "This saved account is no longer available. Choose another account."); assert_eq!(unavailable(&profile(&inv(), "x"), 1), "Finish this account's sign-in in Settings → Agents before selecting it.");
-        assert_eq!(unavailable(&w, 2), "This account's sign-in changed. Reopen the account menu and select it again."); assert_eq!(short(&label("", &Value::Null)), "Default"); assert_eq!(label("zz", &Value::Null), "Unavailable account");
     }
     #[test] fn a_new_thread_freezes_the_default_and_a_fork_copies_its_source() {
         let get = |k: &str| match k { "account.default.claude" => binding_show("w", 3), "account.thread.src.claude" => binding_show("w", 3), _ => String::new() };

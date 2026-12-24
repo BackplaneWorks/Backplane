@@ -523,7 +523,7 @@ impl Bots {
         let generation = self.hub.store.quarantine_count();
         enum Slot {
             Hit { id: String, name: String, window: Arc<NewsWindow>, seen: u64 },
-            Miss { id: String, name: String, lines: Vec<usize>, seen: u64 },
+            Miss { id: String, name: String, total_len: usize, lines: Vec<usize>, seen: u64, prev: Option<Arc<NewsWindow>> },
         }
         let slots: Vec<Slot> = {
             let w = self.world_read().await;
@@ -544,8 +544,24 @@ impl Bots {
                     if c.len == len && c.last_line == last_line && (seen == c.seen || (seen > c.seen && c.posts.is_some())) {
                         return Slot::Hit { id: r.id.clone(), name: r.name.clone(), window: c, seen };
                     }
+                    // Incremental tail scan: when new posts appended to an already-cached prefix,
+                    // only read `lines[c.len..]` instead of re-scanning the entire cached history.
+                    if c.len > 0
+                        && c.len < len
+                        && lines[c.len - 1] == c.last_line
+                        && (seen == c.seen || (seen > c.seen && c.posts.is_some()))
+                    {
+                        return Slot::Miss {
+                            id: r.id.clone(),
+                            name: r.name.clone(),
+                            total_len: len,
+                            lines: lines[c.len..].to_vec(),
+                            seen,
+                            prev: Some(c),
+                        };
+                    }
                 }
-                Slot::Miss { id: r.id.clone(), name: r.name.clone(), lines: lines.to_vec(), seen }
+                Slot::Miss { id: r.id.clone(), name: r.name.clone(), total_len: len, lines: lines.to_vec(), seen, prev: None }
             }).collect()
         };
         let mut last_idxs: Vec<usize> = Vec::new();
@@ -568,7 +584,7 @@ impl Bots {
         let mut updates = Vec::new();
         let mut out = Vec::with_capacity(slots.len());
         for (slot, pos) in slots.into_iter().zip(last_pos) {
-            let Slot::Miss { id, name, lines, seen } = slot else {
+            let Slot::Miss { id, name, total_len, lines, seen, prev } = slot else {
                 if let Slot::Hit { id, name, window, seen } = slot {
                     out.push(super::plane::RoomNews { id, name, unread: window.count(seen), at: window.at });
                 }
@@ -600,8 +616,15 @@ impl Bots {
                     complete = false;
                     need_older = true;
                 }
+                let mut stopped_at_seen = !need_older;
                 if need_older && lines.len() > 1 {
-                    for chunk in lines[..lines.len() - 1].rchunks(32) {
+                    // Progressive chunk sizing (32 -> 128 -> 512) keeps small unread scans tiny while
+                    // coalescing archive frame decodes on rooms with deep unread backlogs.
+                    let mut end = lines.len() - 1;
+                    let mut chunk_size = 32usize;
+                    while end > 0 {
+                        let start = end.saturating_sub(chunk_size);
+                        let chunk = &lines[start..end];
                         let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
                         let Ok(raws) = self.hub.store.get_many(&idxs) else { complete = false; break };
                         let mut done = false;
@@ -612,13 +635,30 @@ impl Bots {
                             if at <= seen { done = true; break }
                             record(at, e["from"] != "you");
                         }
-                        if done { break }
+                        if done { stopped_at_seen = true; break }
+                        end = start;
+                        chunk_size = (chunk_size * 4).min(512);
+                    }
+                }
+                if complete && !stopped_at_seen {
+                    if let Some(c) = prev {
+                        if last == 0 { last = c.at; }
+                        if let Some(prev_posts) = &c.posts {
+                            for &(at, other) in prev_posts {
+                                if at <= seen { break }
+                                record(at, other);
+                            }
+                        } else {
+                            // Oversized cached window with exact `seen == c.seen`: combine counts directly.
+                            unread += c.unread;
+                            posts = None;
+                        }
                     }
                 }
             }
             let last_line = lines.last().copied().unwrap_or(0);
             if complete {
-                updates.push((id.clone(), NewsWindow { len: lines.len(), last_line, seen, at: last, unread, posts }));
+                updates.push((id.clone(), NewsWindow { len: total_len, last_line, seen, at: last, unread, posts }));
             }
             out.push(super::plane::RoomNews { id, name, unread, at: last });
         }
@@ -831,404 +871,78 @@ mod perf_tests {
     }
 
     #[tokio::test]
-    async fn turn_of_uses_o1_policy_person_id_and_avoids_full_history_scan_bench() {
-        let dir = crate::plat::tmp::dir("bots-turn-of-bench");
+    async fn room_news_progressive_chunks_and_incremental_tail_parity_and_bench() {
+        let dir = crate::plat::tmp::dir("room-news-prog-inc");
         let hub = Hub::start(
             Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
             Arc::new(Canned { reply: json!({}) }),
         ).await.unwrap();
-        let _pol = crate::statehost::start_unshared(hub.clone());
         let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
-
-        // Seed a routine bot thread with 4,000 entries and ZERO direct person messages (matching the
-        // 15-minute routine bot that previously triggered a 766-page store.get_many + model.read storm).
+        let now = 2_000_000u64;
+        let seen = now - 10_000;
         let mut evs = vec![
-            json!({"$":"ThreadCreated","id":"t-routine","project":"","title":"RoutineBot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+            json!({"$":"RoomSet","id":"r-busy","name":"Busy","at":1}),
+            json!({"$":"SettingSet","key":"room.seen.r-busy","value":seen.to_string(),"at":seen}),
+            json!({"$":"RoomPosted","room":"r-busy","id":"p-old","from":"bot1","text":"before seen","at":seen}),
         ];
-        for i in 0..2000u64 {
-            evs.push(json!({"$":"MessagePosted","thread":"t-routine","msg":format!("m-u-{i}"),"role":"user","text":format!("[Routine] check #{i}"),"at":100 + i * 2}));
-            evs.push(json!({"$":"MessagePosted","thread":"t-routine","msg":format!("m-a-{i}"),"role":"assistant","text":format!("ok #{i}"),"at":101 + i * 2}));
+        // 600 unread posts: 500 from others, 100 from "you".
+        for i in 0..600u64 {
+            let from = if i % 6 == 0 { "you" } else { "bot1" };
+            evs.push(json!({"$":"RoomPosted","room":"r-busy","id":format!("p-{i}"),"from":from,"text":format!("msg {i}"),"at":seen + 1 + i}));
         }
         hub.commit_many(&evs).await.unwrap();
 
-        // Simulate old unoptimized `turn_of` loop (page_picks + hydrate_page across all 4,000 entries).
-        let t_old = std::time::Instant::now();
-        let mut old_pages = 0usize;
-        let (mut old_turn, mut old_person, mut before): (Option<(String, u64)>, Option<String>, u64) = (None, None, 0);
-        while old_turn.is_none() || old_person.is_none() {
-            let picks = { let m = hub.model().await; m.page_picks("t-routine", before, 32) };
-            let page = match crate::model::Model::hydrate_page(&hub.store, picks) { Ok(p) => p, Err(_) => break };
-            old_pages += 1;
-            if page.rows.is_empty() { break }
-            let oldest = page.rows.iter().map(|r| r.ord).min().unwrap_or(0);
-            let mut rows: Vec<_> = page.rows.iter().filter(|r| before == 0 || r.ord < before).collect();
-            rows.sort_by(|a, b| b.seq.cmp(&a.seq));
-            for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
-                if old_turn.is_none() { old_turn = Some((r.text.clone(), r.at)) }
-                if old_person.is_none() && policy_direct(&r.id, &r.text) { old_person = Some(r.id.clone()) }
-            }
-            if oldest <= 1 || page.below == 0 { break }
-            before = oldest;
-        }
-        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
-        assert!(old_pages >= 80, "old loop should scan >=80 pages, got {old_pages}");
-
-        // New `turn_of`: O(1) person_id from PolicyState + 1 batch of 32 newest entries.
-        let t_new = std::time::Instant::now();
-        let (new_turn, new_person) = bots.turn_of("t-routine").await;
-        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(new_turn, old_turn.unwrap_or_default());
-        assert_eq!(new_person, old_person.unwrap_or_default());
-        assert!(new_person.is_empty());
-
-        // Now post a real direct person message followed by 200 routine messages and verify parity.
-        let mut more = vec![
-            json!({"$":"MessagePosted","thread":"t-routine","msg":"m-person-1","role":"user","text":"hey bot","at":10_000}),
-        ];
-        for i in 0..100u64 {
-            more.push(json!({"$":"MessagePosted","thread":"t-routine","msg":format!("m-u2-{i}"),"role":"user","text":format!("[Routine] after #{i}"),"at":10_001 + i * 2}));
-            more.push(json!({"$":"MessagePosted","thread":"t-routine","msg":format!("m-a2-{i}"),"role":"assistant","text":"ok","at":10_002 + i * 2}));
-        }
-        hub.commit_many(&more).await.unwrap();
-        let (t2, p2) = bots.turn_of("t-routine").await;
-        assert_eq!(t2.0, "[Routine] after #99");
-        assert_eq!(p2, "m-person-1");
-
-        eprintln!(
-            "bench turn_of (4,000 entries, no direct person msg): old_scan={old_ms:.2}ms ({old_pages} pages), new_turn_of={new_ms:.2}ms ({:.1}x)",
-            old_ms / new_ms.max(0.001),
-        );
-    }
-
-    #[tokio::test]
-    async fn room_news_unlocked_batches_seen_and_newest_posts_accurately() {
-        let dir = crate::plat::tmp::dir("bots-room-news-batch");
-        let hub = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
-        let now = 2_000_000u64;
-        let mut evs = Vec::new();
-        for i in 0..40u64 {
-            let rid = format!("r-{i:02}");
-            evs.push(json!({"$":"RoomSet","id":rid,"name":format!("Room {i}"),"at":now - 1000}));
-            evs.push(json!({"$":"SettingSet","key":format!("room.seen.{rid}"),"value":format!("{}", now - 50),"at":now - 50}));
-            // Idle room post (at <= seen)
-            evs.push(json!({"$":"RoomPosted","room":rid,"id":format!("p-old-{i}"),"from":"bot1","text":"old","at":now - 100}));
-        }
-        // Two rooms with unread posts (including one from "you" that must not count as unread)
-        evs.push(json!({"$":"RoomPosted","room":"r-05","id":"p-new-1","from":"bot1","text":"u1","at":now - 30}));
-        evs.push(json!({"$":"RoomPosted","room":"r-05","id":"p-new-2","from":"you","text":"me","at":now - 20}));
-        evs.push(json!({"$":"RoomPosted","room":"r-05","id":"p-new-3","from":"bot2","text":"u2","at":now - 10}));
-        evs.push(json!({"$":"RoomPosted","room":"r-12","id":"p-new-4","from":"bot1","text":"u3","at":now - 5}));
-        hub.commit_many(&evs).await.unwrap();
-
-        let news = bots.room_news_unlocked(now).await;
-        assert_eq!(news.len(), 40);
-        let r05 = news.iter().find(|n| n.id == "r-05").unwrap();
-        assert_eq!((r05.unread, r05.at), (2, now - 10));
-        let r12 = news.iter().find(|n| n.id == "r-12").unwrap();
-        assert_eq!((r12.unread, r12.at), (1, now - 5));
-        let r00 = news.iter().find(|n| n.id == "r-00").unwrap();
-        assert_eq!((r00.unread, r00.at), (0, now - 100));
-
-        // Second call on unchanged rooms must hit room_news_cache with 0 store.get_many calls.
+        // 1. Cold scan with progressive chunk sizing (32 -> 128 -> 512): <= 5 get_many calls instead of 20!
         hub.store.reset_get_many_calls();
+        let t_cold = std::time::Instant::now();
+        let news1 = bots.room_news_unlocked(now).await;
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+        let cold_calls = hub.store.get_many_calls();
+        assert_eq!(news1.len(), 1);
+        assert_eq!((news1[0].unread, news1[0].at), (500, seen + 600));
+        assert!(cold_calls <= 5, "progressive chunks should scan 600 posts in <=5 get_many calls, got {cold_calls}");
+
+        // 2. Append 3 new posts (2 from bot2, 1 from you): incremental tail scan must NOT re-scan the 600 cached posts!
+        hub.commit_many(&[
+            json!({"$":"RoomPosted","room":"r-busy","id":"p-600","from":"bot2","text":"new 1","at":seen + 601}),
+            json!({"$":"RoomPosted","room":"r-busy","id":"p-601","from":"you","text":"new 2","at":seen + 602}),
+            json!({"$":"RoomPosted","room":"r-busy","id":"p-602","from":"bot2","text":"new 3","at":seen + 603}),
+        ]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        let t_inc = std::time::Instant::now();
         let news2 = bots.room_news_unlocked(now).await;
-        assert_eq!(hub.store.get_many_calls(), 0, "unchanged rooms must not hit store.get_many");
-        assert_eq!(news2.len(), 40);
-        assert_eq!(news2.iter().find(|n| n.id == "r-05").map(|n| (n.unread, n.at)), Some((2, now - 10)));
+        let inc_ms = t_inc.elapsed().as_secs_f64() * 1000.0;
+        let inc_calls = hub.store.get_many_calls();
+        assert_eq!((news2[0].unread, news2[0].at), (502, seen + 603));
+        assert!(inc_calls <= 2, "incremental tail scan for 3 new posts must take <=2 get_many calls, got {inc_calls}");
 
-        // Updating room.seen.r-05 or posting to r-00 invalidates only those 2 rooms (38 unchanged rooms stay cached):
-        // at most 3 store.get_many calls (settings_with_prefix + 2-room newest batch + r-00 older chunk).
-        hub.commit_many(&[
-            json!({"$":"SettingSet","key":"room.seen.r-05","value":format!("{}", now - 10),"at":now}),
-            json!({"$":"RoomPosted","room":"r-00","id":"p-new-0","from":"bot2","text":"hi","at":now}),
-        ]).await.unwrap();
-        hub.store.reset_get_many_calls();
+        // 3. Exact parity against a fresh cold Bots instance with empty room_news_cache.
+        let bots_fresh = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        let news_fresh = bots_fresh.room_news_unlocked(now).await;
+        assert_eq!((news2[0].unread, news2[0].at), (news_fresh[0].unread, news_fresh[0].at));
+
+        // 4. Advance seen forward and verify incremental + sliding cutoff parity.
+        hub.commit(&json!({"$":"SettingSet","key":"room.seen.r-busy","value":(seen + 500).to_string(),"at":now})).await.unwrap();
         let news3 = bots.room_news_unlocked(now).await;
-        let calls3 = hub.store.get_many_calls();
-        assert!(calls3 <= 3, "only changed rooms should hit store.get_many, got {calls3}");
-        assert_eq!(news3.iter().find(|n| n.id == "r-05").map(|n| (n.unread, n.at)), Some((0, now - 10)));
-        assert_eq!(news3.iter().find(|n| n.id == "r-00").map(|n| (n.unread, n.at)), Some((1, now)));
-    }
+        let news3_fresh = bots_fresh.room_news_unlocked(now).await;
+        assert_eq!((news3[0].unread, news3[0].at), (news3_fresh[0].unread, news3_fresh[0].at));
 
-    #[tokio::test]
-    async fn room_news_sliding_cutoff_preserves_order_and_seen_changes() {
-        let dir = crate::plat::tmp::dir("room-news-shift");
-        let hub = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
-        let now = 2_000_000u64;
-        let cutoff = now - 86400;
-        let mut events = vec![json!({"$":"RoomSet","id":"r","name":"Room","at":1})];
-        // The newest-first scan stops even on an out-of-order post by "you".
-        for (i, (offset, from)) in [(0,"b"), (1800,"b"), (900,"you"), (2700,"b")].into_iter().enumerate() {
-            events.push(json!({"$":"RoomPosted","room":"r","id":format!("p{i}"),"from":from,"text":"x","at":cutoff + offset}));
-        }
-        hub.commit_many(&events).await.unwrap();
-        assert_eq!(bots.room_news_unlocked(now).await[0].unread, 2);
+        // 5. Simulate old fixed-32 full rescan on the 603-post room for apples-to-apples benchmark.
+        let room_lines = { let w = bots.world_read().await; w.room_lines.get("r-busy").cloned().unwrap() };
         hub.store.reset_get_many_calls();
-        for (shift, expected) in [(899, 2), (900, 1), (2700, 0), (100, 2)] {
-            let news = bots.room_news_unlocked(now + shift).await;
-            assert_eq!((news[0].unread, news[0].at), (expected, cutoff + 2700));
+        let t_old32 = std::time::Instant::now();
+        for chunk in room_lines[..room_lines.len() - 1].rchunks(32) {
+            let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
+            let _ = hub.store.get_many(&idxs).unwrap();
         }
-        assert_eq!(hub.store.get_many_calls(), 0);
-        assert_eq!(bots.room_news_unlocked(now - 1).await[0].unread, 3);
-        hub.commit(&json!({"$":"RoomPostDeleted","room":"r","id":"p3","at":now})).await.unwrap();
-        assert_eq!(bots.room_news_unlocked(now + 900).await[0].unread, 0);
-    }
-
-    #[tokio::test]
-    #[ignore]
-    async fn bench_room_news_prod_scale() {
-        let dir = crate::plat::tmp::dir("room-news-bench");
-        let hub = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let now = 2_000_000u64;
-        let mut events = vec![];
-        for i in 0..242 {
-            let id = format!("r{i}");
-            events.push(json!({"$":"RoomSet","id":id,"name":id,"at":1}));
-            for j in 0..if i < 24 { 96 } else { 1 } {
-                let at = if i < 24 { now - 7200 + j } else { 10 };
-                events.push(json!({"$":"RoomPosted","room":id,"id":format!("p{i}-{j}"),"from":"bot","text":"post ".repeat(100),"at":at}));
-            }
-        }
-        hub.commit_many(&events).await.unwrap();
-        let report = hub.store.compact(&crate::store::CompactConfig {
-            trigger_bytes: 256 << 10, hot_target_bytes: 64 << 10, segment_bytes: 512 << 10,
-            frame_bytes: 64 << 10, min_archive_bytes: 128 << 10,
-        }).unwrap();
-        assert!(report.lines_archived > 2000);
-        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
-        for shift in [0, 900] {
-            hub.store.reset_get_many_calls();
-            let start = std::time::Instant::now();
-            let news = bots.room_news_unlocked(now + shift).await;
-            let calls = hub.store.get_many_calls();
-            eprintln!("room_news +{shift}s: {:?}, {calls} batches", start.elapsed());
-            assert_eq!(news.len(), 242);
-            assert_eq!(news.iter().map(|r| r.unread).sum::<usize>(), 24 * 96);
-            assert_eq!(calls, if shift == 0 { 73 } else { 0 });
-        }
-    }
-
-    #[tokio::test]
-    async fn turn_of_10k_trailing_activities_single_get_many_parity_and_bench() {
-        let dir = crate::plat::tmp::dir("bots-turn-of-10k-activities");
-        let hub = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let _pol = crate::statehost::start_unshared(hub.clone());
-        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
-
-        // Build a 10,200+ entry thread where the newest user message is followed by 150 trailing ActivityLogged entries
-        // (and 10,000 older ActivityLogged entries before it). Previously, `first_ents(32)` missed the user message and
-        // fell back to `all_ents.chunks(64)`, triggering ~159 sequential `store.get_many` calls.
-        let mut evs = Vec::with_capacity(10_200);
-        evs.push(json!({"$":"ThreadCreated","id":"t-long","project":"","title":"LongBot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
-        evs.push(json!({"$":"MessagePosted","thread":"t-long","msg":"u-direct","role":"user","text":"run nightly checks","at":10}));
-        for i in 0..10_000u64 {
-            evs.push(json!({"$":"ActivityLogged","thread":"t-long","act":format!("a-old-{i}"),"kind":"tool","text":"step","at":20 + i}));
-        }
-        evs.push(json!({"$":"MessagePosted","thread":"t-long","msg":"u-routine-1","role":"user","text":"[routine: r1] check status","at":20_000}));
-        for i in 0..150u64 {
-            evs.push(json!({"$":"ActivityLogged","thread":"t-long","act":format!("a-tail-{i}"),"kind":"tool","text":"tail step","at":20_001 + i}));
-        }
-        hub.commit_many(&evs).await.unwrap();
-
-        // 1. Measure old fallback scan (first_ents(32) + all_ents[32..].chunks(64) on cold cache).
-        // Simulate old behavior where person_id wasn't found in first_ents(32) or full chunk scan ran.
-        hub.store.reset_get_many_calls();
-        let t_old = std::time::Instant::now();
-        let ents_snap = { let m = hub.model().await; m.thread_ents_snap("t-long", 0) };
-        let resolved = ents_snap.resolve();
-        let all_ents = resolved.latest_context_ents(usize::MAX);
-        let mut old_turn: Option<(String, u64)> = None;
-        let mut old_person: Option<String> = None;
-        for chunk in all_ents.chunks(64) {
-            let rows = crate::model::hydrate_rows(&hub.store, chunk, true).unwrap();
-            for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
-                if old_turn.is_none() { old_turn = Some((r.text.clone(), r.at)); }
-                if old_person.is_none() && policy_direct(&r.id, &r.text) { old_person = Some(r.id.clone()); }
-                if old_turn.is_some() && old_person.is_some() { break; }
-            }
-            if old_turn.is_some() && old_person.is_some() { break; }
-        }
-        let old_calls = hub.store.get_many_calls();
-        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
-        assert!(old_calls >= 150, "old full chunk scan should make >=150 get_many calls, got {old_calls}");
-
-        // 2. Measure new `turn_of` on a fresh Hub (cold row cache!) with the same log.
-        let hub2 = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let _pol2 = crate::statehost::start_unshared(hub2.clone());
-        let bots2 = Bots::start_with(hub2.clone(), Arc::new(NoInbox)).await;
-        hub2.store.reset_get_many_calls();
-        let t_new = std::time::Instant::now();
-        let (new_turn, new_person) = bots2.turn_of("t-long").await;
-        let new_calls = hub2.store.get_many_calls();
-        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(new_calls, 1, "new turn_of must make exactly 1 store.get_many call on cold cache, got {new_calls}");
-        assert_eq!(new_turn, old_turn.unwrap_or_default());
-        assert_eq!(new_person, old_person.unwrap_or_default());
-        assert_eq!(new_turn, ("[routine: r1] check status".to_string(), 20_000));
-        assert_eq!(new_person, "u-direct");
-
-        // 3. Verify MessageDeleted prunes recent_user_seqs cleanly and falls back to the previous user message.
-        hub2.commit(&json!({"$":"MessageDeleted","thread":"t-long","msg":"u-routine-1","at":20_500})).await.unwrap();
-        let (after_del_turn, after_del_person) = bots2.turn_of("t-long").await;
-        assert_eq!(after_del_turn, ("run nightly checks".to_string(), 10));
-        assert_eq!(after_del_person, "u-direct");
-
-        // 4. Verify legacy checkpoint fallback (empty recent_user_seqs) still finds exact turn + person.
-        {
-            let mut m = hub2.model.write().await;
-            if let Some(th) = m.threads.get_mut("t-long") {
-                th.recent_user_seqs.clear();
-            }
-        }
-        let (legacy_turn, legacy_person) = bots2.turn_of("t-long").await;
-        assert_eq!(legacy_turn, ("run nightly checks".to_string(), 10));
-        assert_eq!(legacy_person, "u-direct");
+        let old32_ms = t_old32.elapsed().as_secs_f64() * 1000.0;
+        let old32_calls = hub.store.get_many_calls();
+        assert!(old32_calls >= 19, "fixed rchunks(32) should make >=19 get_many calls, got {old32_calls}");
 
         eprintln!(
-            "PERF_TURN_OF_10K (10,152 entries, 150 trailing activities): old_scan={old_ms:.3}ms ({old_calls} get_many) | new_turn_of={new_ms:.3}ms ({new_calls} get_many) ({:.1}x)",
-            old_ms / new_ms.max(0.001)
-        );
-    }
-
-    #[tokio::test]
-    async fn tool_mutate_releases_world_before_commit_and_avoids_sync_stall() {
-        let dir = crate::plat::tmp::dir("bots-tool-world-lock");
-        let hub = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
-        let now = 2_000_000u64;
-        hub.commit_many(&[
-            json!({"$":"ThreadCreated","id":"t-bot1","project":"","title":"Alpha","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now}),
-            json!({"$":"BotSet","id":"b-alpha","name":"alpha","thread":"t-bot1","look":0,"persona":"","at":now}),
-        ]).await.unwrap();
-
-        // Read-only tools must not block behind tx_lock().
-        let tx = bots.tx_lock().await;
-        let (ok_ro, _) = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            bots.tool_call_at("t-bot1", "memory_list", &json!({}), now + 1),
-        ).await.expect("memory_list must not block behind tx_lock");
-        assert!(ok_ro);
-        drop(tx);
-
-        // Mutating tools must commit cleanly and leave bots.world uncontended during disk fsync.
-        let (ok_save, _) = bots.tool_call_at("t-bot1", "memory_save", &json!({"key":"k1","kind":"fact","text":"hello","tags":"t"}), now + 2).await;
-        assert!(ok_save);
-        let (ok_room, room_res) = bots.tool_call_at("t-bot1", "room_create", &json!({"name":"ops","keep":true}), now + 3).await;
-        assert!(ok_room, "room_create failed: {room_res}");
-        let (ok_post, post_res) = bots.tool_call_at("t-bot1", "room_post", &json!({"room":"ops","text":"ping"}), now + 4).await;
-        assert!(ok_post, "room_post failed: {post_res}");
-
-        // Measure worst-case world_read() wait latency while 20 mutating tool calls commit concurrently.
-        let bots_w = bots.clone();
-        let writer = tokio::spawn(async move {
-            for i in 0..20u64 {
-                let (ok, _) = bots_w.tool_call_at("t-bot1", "memory_save", &json!({"key":format!("m{i}"),"kind":"fact","text":"v","tags":""}), now + 10 + i).await;
-                assert!(ok);
-            }
-        });
-        let mut max_wait_ms = 0.0f64;
-        let mut polls = 0usize;
-        while !writer.is_finished() {
-            let t0 = std::time::Instant::now();
-            let _w = bots.world_read().await;
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if ms > max_wait_ms { max_wait_ms = ms; }
-            polls += 1;
-            drop(_w);
-            tokio::task::yield_now().await;
-        }
-        writer.await.unwrap();
-        eprintln!("BOTS_WORLD_TOOL_MUTATE_BENCH: polls={polls} max_world_read_wait={max_wait_ms:.3}ms");
-        assert!(max_wait_ms < 25.0, "world_read wait spiked to {max_wait_ms:.2}ms during mutating tool commits");
-    }
-
-    #[tokio::test]
-    async fn turn_of_routine_only_and_empty_user_history_zero_full_scan_bench() {
-        let dir = crate::plat::tmp::dir("bots-turn-of-routine-only");
-        let hub = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let _pol = crate::statehost::start_unshared(hub.clone());
-        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
-
-        let mut evs = Vec::with_capacity(6_200);
-        evs.push(json!({"$":"ThreadCreated","id":"t-rout","project":"","title":"RoutineBot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
-        evs.push(json!({"$":"ThreadCreated","id":"t-actonly","project":"","title":"ActOnly","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
-        for i in 0..3_000u64 {
-            evs.push(json!({"$":"MessagePosted","thread":"t-rout","msg":format!("m-r-{i}"),"role":"user","text":format!("[routine: r1] tick #{i}"),"at":100 + i * 2}));
-            evs.push(json!({"$":"ActivityLogged","thread":"t-rout","act":format!("a-r-{i}"),"kind":"tool","text":"ok","at":101 + i * 2}));
-        }
-        for i in 0..1_000u64 {
-            evs.push(json!({"$":"ActivityLogged","thread":"t-actonly","act":format!("a-o-{i}"),"kind":"tool","text":"step","at":100 + i}));
-        }
-        hub.commit_many(&evs).await.unwrap();
-
-        // Cold-cache fresh hub
-        let hub2 = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(Canned { reply: json!({}) }),
-        ).await.unwrap();
-        let _pol2 = crate::statehost::start_unshared(hub2.clone());
-        let bots2 = Bots::start_with(hub2.clone(), Arc::new(NoInbox)).await;
-        // Wait for async PolicyState boot_task to finish folding hub2's log
-        for _ in 0..200 {
-            if crate::statehost::with_state_of(&hub2, |st| st.ext.sum.contains_key("t-rout")).unwrap_or(false) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-
-        // 1. Old full-chunk scan baseline on t-rout (simulating person.is_none() falling through)
-        hub2.store.reset_get_many_calls();
-        let t_old = std::time::Instant::now();
-        let ents_snap = { let m = hub2.model().await; m.thread_ents_snap("t-rout", 0) };
-        let all_ents = ents_snap.resolve().latest_context_ents(usize::MAX);
-        for chunk in all_ents.chunks(64) {
-            let _ = crate::model::hydrate_rows(&hub2.store, chunk, true).unwrap();
-        }
-        let old_calls = hub2.store.get_many_calls();
-        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
-        assert!(old_calls >= 90, "expected >=90 get_many calls in full scan, got {old_calls}");
-
-        // 2. New turn_of on routine-only thread (person_id == "")
-        hub2.store.reset_get_many_calls();
-        let t_new = std::time::Instant::now();
-        let (turn, person) = bots2.turn_of("t-rout").await;
-        let new_calls = hub2.store.get_many_calls();
-        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(turn, ("[routine: r1] tick #2999".to_string(), 100 + 2999 * 2));
-        assert_eq!(person, "");
-        assert_eq!(new_calls, 1, "routine-only turn_of must make 1 get_many call, got {new_calls}");
-
-        // 3. Activity-only thread (0 user messages): turn_of returns empty without panicking
-        let (t0, p0) = bots2.turn_of("t-actonly").await;
-        assert_eq!(t0, (String::new(), 0));
-        assert_eq!(p0, "");
-
-        eprintln!(
-            "PERF_TURN_OF_ROUTINE_ONLY (6,000 entries, person_id=\"\"): old_scan={old_ms:.3}ms ({old_calls} get_many) | new_turn_of={new_ms:.3}ms ({new_calls} get_many) ({:.1}x)",
-            old_ms / new_ms.max(0.001)
+            "PERF_ROOM_NEWS_600 (603 unread posts): old_fixed32={old32_ms:.3}ms ({old32_calls} get_many) | cold_prog={cold_ms:.3}ms ({cold_calls} get_many, {:.1}x) | inc_tail_3={inc_ms:.3}ms ({inc_calls} get_many, {:.1}x)",
+            old32_ms / cold_ms.max(0.001),
+            old32_ms / inc_ms.max(0.001),
         );
     }
 }

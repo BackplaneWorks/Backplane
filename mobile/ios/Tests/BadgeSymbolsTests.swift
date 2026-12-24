@@ -1,5 +1,5 @@
 // dataBadgeSymbol against the hub's icon list: every name the hub may send (native/host/src/present/badge.rs ICONS) has its own SF Symbol, the symbol exists,
-// and any other name is the folder. Compiled with Backplane/BadgeSymbols.swift alone on a Mac (AppKit's symbol catalog is the system's): scripts/mobile/ios-badge-symbols-test.sh.
+// and any other name is the folder. Compiled with Backplane/BadgeSymbols.swift alone on a Mac (AppKit's symbol catalog is the system's): scripts/mobile/ios-unit-tests.sh.
 import AppKit
 var failed = 0, passed = 0
 func check(_ ok: Bool, _ name: String) { if ok { passed += 1 } else { failed += 1; print("FAIL \(name)") } }

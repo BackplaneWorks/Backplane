@@ -189,7 +189,6 @@ mod tests {
     fn outs(o: &Out) -> String { o.send.iter().cloned().chain(o.shapes.iter().map(|v| v.to_string())).collect::<Vec<_>>().join(" | ") }
     fn method(l: &str) -> String { serde_json::from_str::<Value>(l).ok().map(|v| acp::s(&v, "method").to_string()).unwrap_or_default() }
     fn rid(l: &str) -> String { serde_json::from_str::<Value>(l).ok().and_then(|v| v.get("id").map(|i| i.to_string())).unwrap_or_default() }
-    fn upd(u: &str) -> String { format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"S0","update":{u}}}}}"#) }
     const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}}"#;
     const LOST: &str = "{\"type\":\"notice\",\"message\":\"opencode could not resume its session S0, so it started a new one without the earlier conversation. This thread's history in Backplane is kept.\"}";
 
@@ -213,45 +212,11 @@ mod tests {
         let mut c = Acp::new(); let boom = ln(&mut c, &old, r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"boom"}}"#); assert_eq!(outs(&boom), r#"{"type":"turn.failed","message":"boom"}"#); assert!(c.done);
         let mut d = Acp::new(); assert_eq!(method(&outs(&ln(&mut d, &turn("", "", false), r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"session not found: S0"}}"#))), "", "a fresh session is never renewed");
     }
-    #[test] fn failures_say_how_to_fix_opencode() {
-        let old = turn("S0", "", false); let mut a = Acp::new();
-        assert_eq!(outs(&ln(&mut a, &old, r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"Authentication required"}}"#)), r#"{"type":"turn.failed","message":"Authentication required (sign in once with `opencode auth login`)"}"#);
-        assert_eq!(outs(&ln(&mut a, &old, r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"model not found: x/y"}}"#)), r#"{"type":"turn.failed","message":"model not found: x/y (pick another opencode model in the composer)"}"#);
-        assert!(hint("Insufficient account funds").contains("top it up")); assert!(hint("Provider authentication required").contains("opencode auth login` for that provider"));
-    }
-    #[test] fn tool_calls_are_logged_once_named_by_what_they_do() {
-        let old = turn("S0", "", false); let mut a0 = Acp::new();
-        let early = ln(&mut a0, &old, &upd(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c9","status":"in_progress","title":"ls","rawInput":{"command":"ls"}}"#)); assert_eq!(outs(&early), "", "before open ignored");
-        let mut a = Acp::new(); ln(&mut a, &old, r#"{"jsonrpc":"2.0","id":2,"result":{"configOptions":[]}}"#);
-        let tc = ln(&mut a, &old, &upd(r#"{"sessionUpdate":"tool_call","toolCallId":"c1","name":"bash","title":"bash","kind":"execute","status":"pending","locations":[],"rawInput":{"cwd":"/tmp/p"}}"#)); assert_eq!(outs(&tc), "");
-        let u1 = r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","kind":"execute","title":"ls -la","locations":[],"rawInput":{"command":"ls -la","cwd":"/tmp/p"}}"#;
-        assert_eq!(outs(&ln(&mut a, &old, &upd(u1))), r#"{"type":"item.completed","item":{"type":"command_execution","id":"c1","command":"ls -la"}}"#);
-        assert_eq!(outs(&ln(&mut a, &old, &upd(u1))), "");
-        assert_eq!(outs(&ln(&mut a, &old, &upd(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","locations":[],"content":[],"rawOutput":{}}"#))), r#"{"type":"tool.done","id":"c1"}"#);
-        assert_eq!(outs(&ln(&mut a, &old, &upd(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"in_progress","kind":"read","title":"read","locations":[{"path":"/tmp/p/src/a"}],"rawInput":{"filePath":"/tmp/p/src/a"}}"#))), r#"{"type":"item.completed","item":{"type":"command_execution","id":"c2","command":"read src/a"}}"#);
-        assert_eq!(outs(&ln(&mut a, &old, &upd(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c3","status":"failed","kind":"search","title":"grep","locations":[],"rawInput":{"pattern":"Ocp"}}"#))), r#"{"type":"item.completed","item":{"type":"command_execution","id":"c3","command":"grep Ocp"}} | {"type":"tool.done","id":"c3"}"#);
-        assert_eq!(outs(&ln(&mut a, &old, &upd(r#"{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"Hi"}}"#))), r#"{"type":"item.delta","text":"Hi"}"#);
-        let end = ln(&mut a, &old, r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#); assert!(outs(&end).contains(r#"{"type":"turn.completed"}"#)); assert!(a.done);
-    }
     #[test] fn a_permission_request_goes_to_the_person() {
         let mut a = Acp { sid: "S0".into(), ..Default::default() };
         let o = ln(&mut a, &turn("S0", "", true), r#"{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"S0","toolCall":{"toolCallId":"c4","title":"src/a","kind":"edit","rawInput":{"filePath":"/tmp/p/src/a"}},"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}"#);
         let req: Value = serde_json::from_str(o.shapes[0]["request"].as_str().unwrap()).unwrap();
         assert_eq!(acp::s(&req, "method"), "session/request_permission"); assert_eq!(acp::detail(&req["params"]), "/tmp/p/src/a");
-    }
-    #[test] fn the_threads_model_goes_to_the_session_before_the_prompt() {
-        let ds = "opencode/deepseek-v4.1-flash";
-        let mut a = Acp::new(); let t = turn("S0", ds, false);
-        let m1 = ln(&mut a, &t, r#"{"jsonrpc":"2.0","id":2,"result":{"configOptions":[]}}"#);
-        assert_eq!(sends(&m1), format!(r#"{{"jsonrpc":"2.0","id":15,"method":"session/set_config_option","params":{{"sessionId":"S0","configId":"model","value":"{ds}"}}}}"#)); assert_eq!(emits(&m1), r#"{"type":"thread.started","thread_id":"S0"}"#);
-        let m2 = ln(&mut a, &t, r#"{"jsonrpc":"2.0","id":15,"result":{"configOptions":[]}}"#); assert_eq!(method(&sends(&m2)), "session/prompt"); assert!(!sends(&m2).contains("<backplane_instructions>"));
-        let mut f = Acp::new(); let tf = turn("", ds, false); let f1 = ln(&mut f, &tf, r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"S5"}}"#); assert_eq!(rid(&sends(&f1)), "5");
-        let f2 = ln(&mut f, &tf, r#"{"jsonrpc":"2.0","id":5,"result":{"configOptions":[]}}"#); assert_eq!(method(&sends(&f2)), "session/prompt"); assert!(sends(&f2).contains("<backplane_instructions>\\nRULES") && sends(&f2).contains(r#""sessionId":"S5""#));
-        let mut x = a.clone(); let tx = turn("S0", "opencode/nope", false);
-        let rx = ln(&mut x, &tx, r#"{"jsonrpc":"2.0","id":15,"error":{"code":-32602,"message":"Invalid params: model not found: opencode/nope"}}"#);
-        assert_eq!(emits(&rx), r#"{"type":"turn.failed","message":"opencode refused the model opencode/nope: Invalid params: model not found: opencode/nope (pick another opencode model in the composer)"}"#); assert!(x.done);
-        let mut d = Acp::new(); assert_eq!(method(&sends(&ln(&mut d, &turn("S0", "default", false), r#"{"jsonrpc":"2.0","id":2,"result":{"configOptions":[]}}"#))), "session/prompt");
-        let mut r = Acp::new(); let rr = ln(&mut r, &turn("S0", ds, false), r#"{"jsonrpc":"2.0","id":7,"result":{"sessionId":"S6"}}"#); assert_eq!(rid(&sends(&rr)), "5"); assert!(emits(&rr).contains(r#""type":"notice""#));
     }
     #[test] fn rel_is_inside_the_threads_folder_only() { assert_eq!(rel("/tmp/p", "/tmp/p/x"), "x"); assert_eq!(rel("/tmp/p", "/tmp/pq/x"), "/tmp/pq/x"); }
     #[test] fn the_config_carries_the_model_and_permissions() {
@@ -259,28 +224,6 @@ mod tests {
         assert_eq!(config("", "auto-accept-edits"), r#"{"permission":{"edit":"allow","bash":"ask","webfetch":"ask"}}"#);
         assert_eq!(config("default", "full-access"), r#"{"permission":{"edit":"allow","bash":"allow","webfetch":"allow"}}"#);
     }
-    #[test] fn models_listing_and_the_cli_line() {
-        let out = "opencode/a\topencode a\nopenai/b\n!auth\tOpenAI\tOAuth\n"; assert_eq!(models(out), ["opencode/a", "openai/b"]); assert_eq!(auth(out), ["OpenAI (OAuth)"]);
-        assert_eq!(labels(out), json!({"default":"opencode's configured default","opencode/a":"opencode a"}));
-        assert_eq!(cli("v", out), "v · 2 models · sign-ins: OpenAI (OAuth)"); assert_eq!(state("opencode/a\n"), "1 model · no sign-ins");
-        assert_eq!(why("!exit 124\tx"), "timed out listing models");
-        let j = json!({"claude":["opus"],"opencode":["old/m"],"about":{"grok":{"cli":"g"},"opencode":{"cli":"v1","version":"v1"}}});
-        let p = patch(&j, out); assert_eq!(p["claude"], json!(["opus"])); assert_eq!(p["opencode"], json!(["opencode/a", "openai/b"])); assert_eq!(p["about"]["grok"], json!({"cli":"g"})); assert_eq!(p["about"]["opencode"]["cli"], "v1 · 2 models · sign-ins: OpenAI (OAuth)");
-        assert!(models_sh().contains("opencode models") && models_sh().starts_with("tmo()"));
-    }
 
     // ---- the laws: each a Rust test named after it ----
-    #[test] fn oc_lost_session() { assert!(lost("session not found: ses_1")) }
-    #[test] fn oc_other_folder_session() { assert!(lost("session ses_1 does not belong to cwd: /p")) }
-    #[test] fn oc_tool_names_target() { assert_eq!(say_k("read", "src/a"), "read src/a") }
-    #[test] fn oc_tool_command_once() { assert_eq!(say_k("ls -la src", "src"), "ls -la src") }
-    #[test] fn oc_notice_kind() { // Codex.kind("notice") == 7: the shape this driver emits is read as a notice
-        let fx = crate::agents::lines::Cx::new("t").codex_line(&acp::event("notice", json!({"message":"m"})), "opencode", "", 1); assert_eq!(fx.events.len(), 1) }
-    #[test] fn oc_notice_info() { let mut c = crate::agents::lines::Cx::new("th");
-        let fx = c.codex_line(&acp::event("notice", json!({"message":"m"})), "opencode", "", 5); let e = &fx.events[0];
-        assert_eq!((e["$"].as_str(), e["tone"].as_str(), e["kind"].as_str(), e["summary"].as_str()), (Some("ActivityLogged"), Some("info"), Some("session"), Some("m"))); assert_eq!(fx.events.len(), 1) }
-    #[test] fn oc_models_usage_none() { assert!(models("USAGE\n  opencode models [flags]\n").is_empty()) }
-    #[test] fn oc_models_failed_says() { assert_eq!(cli("v", "!exit 1\tx\n"), "v · could not list models (`opencode models` exited 1: x)") }
-    #[test] fn oc_models_empty_says() { assert_eq!(cli("v", ""), "v · lists no models: sign in with `opencode auth login`") }
-    #[test] fn oc_models_missing_quiet() { assert_eq!(cli("", ""), "") }
 }

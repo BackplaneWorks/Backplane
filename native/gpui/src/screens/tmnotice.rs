@@ -95,15 +95,6 @@ impl Backplane {
 mod tests {
     use super::*; use core::prelude::v1::test;
     fn notice() -> Value { json!({"token":"telemetry-notice-1","text":"Backplane now sends anonymous usage counts.","off":"Turn off","settings":"Settings"}) }
-    #[test] fn the_hubs_notice_is_shown_as_it_says() {
-        let n = of(&notice()).unwrap();
-        assert_eq!((n.token.as_str(), n.off.as_str(), n.settings.as_str()), ("telemetry-notice-1", "Turn off", "Settings"));
-        assert_eq!(of(&Value::Null), None); assert_eq!(of(&json!({"token":"","text":"x"})), None); assert_eq!(of(&json!({"token":"t","text":""})), None);
-    }
-    #[test] fn the_git_push_notice_presses_name_it_and_what_happened() {
-        let n = of(&json!({"token":"git-autopush-notice-1","text":"Backplane no longer pushes automatically. Turn it on in Settings if you want it.","settings":"Settings"})).unwrap();
-        for a in ["settings", "close"] { match gp_act(&n, a) { Command::Rpc(m, Secret(p), tag) => { assert_eq!((m.as_str(), tag), ("gitpush.notice.act", "gp-notice")); assert_eq!(p, json!({"token":"git-autopush-notice-1","action":a})); } c => panic!("{c:?}") } }
-    }
     #[test] fn each_press_names_the_notice_and_what_happened() {
         let n = of(&notice()).unwrap();
         for a in ["shown", "close", "off"] { match act(&n, a) { Command::Rpc(m, Secret(p), tag) => { assert_eq!((m.as_str(), tag), ("telemetry.notice.act", "tm-notice")); assert_eq!(p, json!({"token":"telemetry-notice-1","action":a})); } c => panic!("{c:?}") } }

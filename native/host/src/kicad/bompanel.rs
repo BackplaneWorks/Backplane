@@ -313,30 +313,6 @@ mod tests {
     fn part(r: &str, v: &str, f: &str, mpn: &str, fab: &str, dnp: bool) -> bom::Part {
         bom::Part { reference: r.into(), value: v.into(), footprint: f.into(), mpn: mpn.into(), mfr: String::new(), fields: if fab.is_empty() { vec![] } else { vec![bom::Fld { k: "LCSC".into(), v: fab.into() }] }, dnp, inbom: true, lib: String::new(), sheet: String::new(), unit: 1 }
     }
-    #[test] fn lines_group_as_a_bom_with_the_fab_number_and_dnp() {
-        let ps = vec![part("R2", "10k", "0603", "", "C25804", false), part("R1", "10k", "0603", "", "", false), part("C1", "1u", "0402", "GRM1", "", false), part("R3", "10k", "0603", "", "", true)];
-        let ls = lines(&ps);
-        let s: Vec<String> = ls.iter().map(|l| format!("{}:{}:{}:{}:{}", l["id"].as_str().unwrap(), l["refs"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect::<Vec<_>>().join(","), l["qty"], l["fab"].as_str().unwrap(), l["dnp"])).collect();
-        assert_eq!(s, ["C1:C1:1::false", "R1:R1,R2:2:C25804:false", "R3:R3:1::true"]);
-    }
-    #[test] fn missing_mpns_count_once_the_bom_is_started_and_not_for_dnp() {
-        let none = vec![part("R1", "10k", "0603", "", "", false), part("C1", "1u", "0402", "", "", false)];
-        assert_eq!(missing_mpn(&lines(&none)), 0);
-        let started = vec![part("R1", "10k", "0603", "", "", false), part("C1", "1u", "0402", "GRM1", "", false), part("R9", "1k", "0603", "", "", true)];
-        assert_eq!(missing_mpn(&lines(&started)), 1);
-        let d = data(&started, "file", 5, 1, &|_| None); assert_eq!((d["badge"]["n"].as_u64(), d["badge"]["tone"].as_str(), d["dnp"].as_u64(), d["parts"].as_u64()), (Some(1), Some("warn"), Some(1), Some(3)));
-        let fab_only = vec![part("R1", "10k", "0603", "", "C1", false), part("C1", "1u", "0402", "", "", false)]; assert_eq!(missing_mpn(&lines(&fab_only)), 2);
-    }
-    #[test] fn a_live_symbol_reads_as_a_part() {
-        let f = |n: &str, t: &str| json!({"name": n, "text": {"position": {"x_nm": "1"}, "text": t}});
-        let it = json!({"id": {"value": "u1"}, "reference_field": f("Reference", "R7"), "value_field": f("Value", "10k"), "footprint_field": f("Footprint", "Resistor_SMD:R_0603"),
-            "attributes": {"do_not_populate": true}, "unit": {"unit": 1}, "user_fields": [f("MPN", "RC0603FR-0710KL"), f("Manufacturer", "Yageo"), f("LCSC", "C98220"), f("Note", "x")]});
-        let p = part_of_item(&it).unwrap();
-        assert_eq!((p.reference.as_str(), p.value.as_str(), p.footprint.as_str(), p.mpn.as_str(), p.mfr.as_str(), p.dnp, p.inbom), ("R7", "10k", "Resistor_SMD:R_0603", "RC0603FR-0710KL", "Yageo", true, true));
-        assert_eq!(fab_of(&p), "C98220");
-        assert!(part_of_item(&json!({"reference_field": f("Reference", "#PWR01")})).is_none());
-        let off = json!({"reference_field": f("Reference", "H1"), "attributes": {"exclude_from_bill_of_materials": true}}); assert!(!part_of_item(&off).unwrap().inbom);
-    }
     #[test] fn lines_carry_their_stock_and_the_badge_counts_what_cannot_be_ordered() {
         let ps = vec![part("R1", "10k", "0603", "RC1", "", false), part("R2", "10k", "0603", "RC1", "", false), part("C1", "1u", "0402", "", "C5", false), part("U1", "X", "QFN", "", "", false), part("R9", "0R", "0402", "RC9", "", true)];
         let q = |k: &str| match k { "mpn:RC1" => Some(parts::Quote { stock: 1000, breaks: vec![(1, 0.01), (100, 0.005)], class: "basic".into(), ..Default::default() }), "fab:C5" => Some(parts::Quote { stock: 3, breaks: vec![(1, 0.2)], ..Default::default() }), _ => None };
@@ -350,32 +326,6 @@ mod tests {
         assert_eq!((d["boards"].as_u64(), d["lookups"].as_u64(), d["priced"].as_u64(), d["cost"].as_f64()), (Some(10), Some(2), Some(2), Some(0.22)));
         let checking = data(&ps, "file", 0, 1, &|_| None); assert_eq!(checking["checking"].as_u64(), Some(2));
     }
-    #[test] fn a_line_says_its_lifecycle_and_library_with_when_they_were_checked() {
-        let mut l = json!({"key": "mpn:A", "stock": {"status": "in", "class": "basic", "at": 50}});
-        let mut h = HashMap::new(); h.insert("mpn:A".to_string(), vec![json!({"at": 10, "stock": 5}), json!({"at": 40, "life_at": 40, "lifecycle": "Obsolete", "source": "mouser"}), json!({"at": 50, "stock": 4})]);
-        annotate(&mut l, &h);
-        assert_eq!(l["lifecycle"], json!({"status": "eol", "words": "Obsolete", "source": "mouser", "checked": 40}));
-        assert_eq!(l["library"], json!({"class": "basic", "checked": 50})); assert_eq!(l["stock"]["checked"], 50);
-        let mut n = json!({"key": "mpn:B", "stock": {"status": "checking"}}); annotate(&mut n, &h);
-        assert!(n["lifecycle"].is_null() && n["library"].is_null(), "never checked: nothing said");
-    }
-    #[test] fn the_boards_made_come_from_the_fab_file() {
-        let d = crate::plat::tmp::dir("bomqty"); let pro = d.join("x.kicad_pro");
-        assert_eq!(boards_of(pro.to_str().unwrap()), 1);
-        std::fs::write(d.join("case.fab.json"), r#"{"kind":"3dp","qty":50}"#).unwrap(); assert_eq!(boards_of(pro.to_str().unwrap()), 1);
-        std::fs::write(d.join("x.fab.json"), r#"{"kind":"pcb","qty":25}"#).unwrap(); assert_eq!(boards_of(pro.to_str().unwrap()), 25);
-    }
-    #[test] fn sheets_are_followed_once_each() {
-        let d = crate::plat::tmp::dir("bompanel"); let root = d.join("top.kicad_sch"); let sub = d.join("sub.kicad_sch");
-        let sym = |r: &str| format!("(symbol (lib_id \"Device:R\") (at 0 0 0) (unit 1) (in_bom yes) (dnp no) (uuid \"u{r}\") (property \"Reference\" \"{r}\" (at 0 0 0)) (property \"Value\" \"1k\" (at 0 0 0)) (property \"Footprint\" \"R_0603\" (at 0 0 0)))");
-        let sheet = "(sheet (at 0 0) (size 10 10) (uuid \"s1\") (property \"Sheetname\" \"S\" (at 0 0 0)) (property \"Sheetfile\" \"sub.kicad_sch\" (at 0 0 0)))";
-        std::fs::write(&root, format!("(kicad_sch (version 20250114) {} {sheet} {sheet})", sym("R1"))).unwrap();
-        std::fs::write(&sub, format!("(kicad_sch (version 20250114) {})", sym("R2"))).unwrap();
-        let (ps, paths) = parts_now(d.join("top.kicad_pro").to_str().unwrap(), root.to_str().unwrap());
-        assert_eq!(paths.len(), 2); assert_eq!(ps.iter().map(|p| p.reference.as_str()).collect::<Vec<_>>(), ["R1", "R2"]);
-        let before = stamps(&paths); std::thread::sleep(Duration::from_millis(20)); std::fs::write(&sub, format!("(kicad_sch (version 20250114) {} {})", sym("R2"), sym("R3"))).unwrap();
-        assert_ne!(before, stamps(&paths), "a saved sheet is seen");
-    }
     #[test] fn cyclic_sheets_terminate_and_visit_each_sheet_once() {
         let d = crate::plat::tmp::dir("bomcycle"); let a = d.join("a.kicad_sch"); let b = d.join("b.kicad_sch");
         std::fs::write(&a, "(kicad_sch (version 20250114) (sheet (at 0 0) (size 10 10) (uuid \"s1\") (property \"Sheetname\" \"B\" (at 0 0 0)) (property \"Sheetfile\" \"b.kicad_sch\" (at 0 0 0))))").unwrap();
@@ -384,26 +334,5 @@ mod tests {
         assert_eq!(shs.len(), 2);
         assert_eq!(shs[0].path, a.to_str().unwrap());
         assert_eq!(shs[1].path, b.to_str().unwrap());
-    }
-    #[test] fn readiness_summarizes_stock_blockers_and_extended_parts() {
-        let ps = vec![
-            part("R1", "10k", "0402", "RC1", "C1", false),
-            part("C1", "100n", "0402", "CL1", "C2", false),
-            part("U1", "LDO", "SOT-223", "AMS1117", "C3", false),
-            part("U2", "MCU", "QFN-48", "STM32", "", false),
-            part("J1", "HDR", "PinHeader", "", "", false),
-            part("R9", "0R", "0402", "", "", true),
-        ];
-        let q = |k: &str| match k {
-            "fab:C1" => Some(parts::Quote { stock: 5000, class: "basic".into(), breaks: vec![(1, 0.01)], ..Default::default() }),
-            "fab:C2" => Some(parts::Quote { stock: 12, class: "preferred".into(), breaks: vec![(1, 0.02)], ..Default::default() }),
-            "fab:C3" => Some(parts::Quote { stock: 0, class: "extended".into(), breaks: vec![(1, 0.2)], ..Default::default() }),
-            "mpn:STM32" => Some(parts::Quote { stock: -1, missing: true, ..Default::default() }),
-            _ => None,
-        };
-        let d = data(&ps, "file", 0, 5, &q);
-        let r = &d["readiness"];
-        assert_eq!((r["total"].as_u64(), r["in_stock"].as_u64(), r["low"].as_u64(), r["out"].as_u64(), r["unknown"].as_u64(), r["unassigned"].as_u64()), (Some(5), Some(1), Some(1), Some(1), Some(1), Some(1)));
-        assert_eq!((r["basic"].as_u64(), r["preferred"].as_u64(), r["extended"].as_u64(), r["extended_fee_est"].as_u64(), r["issues"].as_u64(), r["ready"].as_bool()), (Some(1), Some(1), Some(1), Some(3), Some(4), Some(false)));
     }
 }

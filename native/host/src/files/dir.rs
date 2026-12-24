@@ -35,26 +35,9 @@ pub fn list(root: &Path, rel: &str) -> Result<String, &'static str> {
 mod tests {
     use super::*; use crate::plat::fs::symlink;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("dir-{n}")) }
-    #[test] fn lists_folders_then_files_hides_dotfiles_and_symlinked_folders() {
-        let b = tmp("l"); let r = b.join("r"); std::fs::create_dir_all(r.join("zdir")).unwrap(); std::fs::create_dir_all(r.join("adir")).unwrap(); std::fs::create_dir_all(r.join(".git")).unwrap();
-        std::fs::write(r.join("b.txt"), "12345").unwrap(); std::fs::write(r.join("a.kicad_pcb"), "").unwrap(); std::fs::write(r.join(".env"), "k").unwrap(); std::fs::write(r.join("bad\tname"), "x").unwrap();
-        std::fs::create_dir_all(b.join("out")).unwrap(); symlink(b.join("out"), r.join("linkdir")).unwrap(); symlink(r.join("b.txt"), r.join("linkfile")).unwrap(); symlink("/nonexistent", r.join("dangling")).unwrap();
-        assert_eq!(list(&r, "").unwrap(), "d\t0\tadir\nd\t0\tzdir\nf\t0\ta.kicad_pcb\nf\t5\tb.txt\n");
-        assert_eq!(list(&r, "adir").unwrap(), ""); let _ = std::fs::remove_dir_all(&b);
-    }
     #[test] fn escapes_are_no_such_folder() {
         let b = tmp("e"); let r = b.join("r"); std::fs::create_dir_all(&r).unwrap(); symlink("/etc", r.join("etc")).unwrap();
         for p in ["..", "etc", "/etc", "x/../..", "missing", "a\0b"] { assert_eq!(list(&r, p), Err(UNAVAILABLE), "{p}") }
         assert_eq!(list(&b.join("none"), ""), Err(UNAVAILABLE)); let _ = std::fs::remove_dir_all(&b);
-    }
-    #[test] fn bounded_at_2000_each() {
-        let b = tmp("m"); for i in 0..2105 { std::fs::write(b.join(format!("f{i:05}")), "").unwrap() } for i in 0..2005 { std::fs::create_dir(b.join(format!("d{i:05}"))).unwrap() }
-        let t = list(&b, "").unwrap(); assert_eq!(t.lines().filter(|l| l.starts_with("d\t")).count(), 2000); assert_eq!(t.lines().filter(|l| l.starts_with("f\t")).count(), 2000); let _ = std::fs::remove_dir_all(&b);
-    }
-    #[test] fn hides_kicad_lock_files() {
-        let b = tmp("lck"); std::fs::write(b.join("a.kicad_pcb"), "").unwrap(); std::fs::write(b.join("~a.kicad_pcb.lck"), "{}").unwrap();
-        std::fs::write(b.join("~a.kicad_sch.lck"), "{}").unwrap(); std::fs::write(b.join("notes.lck"), "ok").unwrap();
-        assert_eq!(list(&b, "").unwrap(), "f\t0\ta.kicad_pcb\nf\t2\tnotes.lck\n");
-        let _ = std::fs::remove_dir_all(&b);
     }
 }

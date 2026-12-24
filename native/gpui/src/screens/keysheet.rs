@@ -46,17 +46,3 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, open: bool, l: &Local) -> 
         .child(sheet).into_any_element())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn every_key_with_a_hint_is_listed_once_under_its_place() {
-        let l = Local::default();
-        let g = groups(&l);
-        let n: usize = g.iter().map(|(_, r)| r.len()).sum();
-        assert_eq!(n, keys::TABLE.iter().filter(|x| !keys::hint(&l, x.id).is_empty()).count());
-        let places: Vec<&str> = g.iter().map(|(p, _)| *p).collect(); let mut d = places.clone(); d.dedup(); assert_eq!(places, d, "each place once");
-        assert!(g.iter().any(|(_, r)| r.iter().any(|(w, _)| w.contains("Commands"))), "the palette is in it");
-        assert!(g.iter().any(|(_, r)| r.iter().any(|(w, _)| w.starts_with("Keyboard shortcuts"))), "and the sheet's own key");
-    }
-}

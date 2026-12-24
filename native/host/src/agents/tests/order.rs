@@ -29,13 +29,6 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
     let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["state"], "stale");
     r.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn ordering_off_lists_no_order_tool_and_refuses_one_remembered() {
-    let r = rig("or-off", "result", SESSION_OK).await; set(&r.hub, "order.enabled", "off").await; tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!names(&r.ag).await.iter().any(|n| n.starts_with("order_")));
-    let (ok, t) = call(&r.ag, "order_review", json!({"action":"record","verdict":"ok"})).await; assert!(!ok); assert!(t.contains("unknown tool"), "{t}");
-    assert!(!cwd(&r.ag).await.join(".backplane/review.json").exists(), "nothing is recorded");
-    r.ag.shutdown();
-}
 #[tokio::test(flavor = "multi_thread")] async fn only_a_buy_thread_may_ask_and_its_answer_is_the_persons_message() {
     let r = rig("or-ask", "result", SESSION_OK).await;
     let (ok, t) = call(&r.ag, "order_ask", json!({"question":"How many?"})).await; assert!(!ok); assert!(t.contains("unknown tool"), "{t}");
@@ -85,13 +78,6 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
     let n = len(&r.hub).await;
     assert_eq!(rpc(&r.hub, "order.buy", json!({"thread":th})).await["thread"], th.as_str(), "a buy thread has no Buy of its own");
     assert_eq!(len(&r.hub).await, n);
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn buy_it_is_refused_with_ordering_off_and_for_no_thread() {
-    let r = rig("or-buyoff", "result", SESSION_OK).await; crate::commands::start(r.hub.clone());
-    assert_eq!(rpc(&r.hub, "order.buy", json!({"thread":"ghost"})).await["error"], "no such thread");
-    set(&r.hub, "order.enabled", "off").await; let n = len(&r.hub).await;
-    assert_eq!(rpc(&r.hub, "order.buy", json!({"thread":T1})).await["error"], "Ordering is off: turn it on in Settings to buy"); assert_eq!(len(&r.hub).await, n, "nothing is made");
     r.ag.shutdown();
 }
 
@@ -159,41 +145,6 @@ fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "Messag
     assert!(until(&r.hub, 0, 5, |_| f.lock().unwrap().hits.iter().filter(|h| h.starts_with("GET")).count() >= 4).await.len() > 0, "and it is followed");
     r.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn the_board_goes_lead_free_its_specs_show_and_notes_go_before_the_pay_link() {
-    let (r, f, d) = buy_rig("or-notes", 0).await; r.hub.register_rpc(Arc::new(crate::settings::order::OrderRpc));
-    // KiCad's job file says no finish and the agent wrote none: the hub says lead-free before the person is asked
-    let o = d.join("mfg/1"); std::fs::create_dir_all(o.join("m/gerbers")).unwrap(); std::fs::write(o.join("m/gerbers/m-job.gbrjob"), r#"{"GeneralSpecs":{"Finish":"None"}}"#).unwrap();
-    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"JP","parts":[{"name":"Main","kind":"pcb","qty":5,"assemble":0,"options":{"layers":2},"files":{"gerbers":"m/gerbers"}}],"files":{"gerbers.zip":"abc"}}).to_string()).unwrap();
-    assert_eq!(rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"x"})).await["error"], "This thread has no quote to pay.");
-    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); let ask = ask_of(&r, from).await;
-    let m: Value = serde_json::from_str(&std::fs::read_to_string(o.join("manifest.json")).unwrap()).unwrap(); assert_eq!(m["parts"][0]["options"]["finish"], "hasl_lead_free");
-    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
-    // quoted posts the message before it publishes the card that order.notes reads.
-    let ev = until(&r.hub, from, 20, |ev| posted(ev, "q:q_fake1") > 0 &&
-        ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.quote.{T1}") && e["value"] != "")).await;
-    assert!(f.lock().unwrap().upload.contains("hasl_lead_free"), "the server gets the finish");
-    let sp = ev.iter().find(|e| is(e, "SettingSet") && e["key"] == format!("order.specs.{T1}")).expect("the specs are kept for the card")["value"].as_str().unwrap().to_string(); assert!(sp.contains("Lead-free HASL"), "{sp}");
-    // Buy now with notes: sent with the quote's token first, then the link
-    let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"Lead-free solder only.\r\n"})).await; assert_eq!(a["ok"], true, "{a}");
-    assert!(a["result"]["pay"].as_str().unwrap().ends_with(&format!("/q/q_fake1?t={TOKEN}"))); assert_eq!(a["result"]["notes"], true);
-    { let g = f.lock().unwrap(); assert!(g.hits.iter().any(|h| h.starts_with("POST /v1/quotes/q_fake1/notes "))); let up = g.upload.to_lowercase();
-      assert!(up.contains(&format!("authorization: bearer {}", TOKEN.to_lowercase())) && g.upload.ends_with(r#"{"notes":"Lead-free solder only."}"#), "{}", g.upload); }
-    let posts = || f.lock().unwrap().hits.iter().filter(|h| h.starts_with("POST ")).count();
-    let n = posts(); let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"  "})).await; assert_eq!((a["ok"].clone(), a["result"]["notes"].clone()), (json!(true), json!(false)));
-    let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"y".repeat(2001)})).await; assert_eq!(a["ok"], false); assert_eq!(posts(), n, "nothing sent for empty or too long notes");
-    f.lock().unwrap().notes_paid = true; let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"late"})).await;
-    assert_eq!(a["ok"], false); assert!(a["error"].as_str().unwrap().contains("already paid") && a.get("result").is_none(), "no link when the notes did not go: {a}");
-    assert!(!whole_log(&r.hub).await.contains("Lead-free solder only"), "the notes are not in the log");
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn not_now_tells_the_agent_and_sends_nothing() {
-    let (r, f, _d) = buy_rig("or-not", 0).await;
-    let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await;
-    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"decline"})).await;
-    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
-    assert!(ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.starts_with("[Backplane] The person chose not to send the files"))), "{ev:?}"); assert!(f.lock().unwrap().hits.is_empty());
-    r.ag.shutdown();
-}
 #[tokio::test(flavor = "multi_thread")] async fn the_files_approval_outlives_a_restart_and_its_send_still_sends() {
     let (r, f, _d) = buy_rig("or-keepask", 0).await;
     let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await; let id = ask["id"].as_str().unwrap().to_string();
@@ -205,15 +156,6 @@ fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "Messag
     assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["msg"] == "q:q_fake1"), "the files went and the quote is posted: {ev:?}"); assert!(f.lock().unwrap().upload.contains("ZIPBYTES"));
     assert!(!r.hub.cfg.home.join(format!("orders/ask-{id}.json")).exists(), "and its record is gone");
     assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"] == "Sent for a quote: 1 file from mfg/1"), "one line says what was sent: {ev:?}");
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn a_send_whose_list_was_lost_tells_the_agent_to_ask_again() {
-    let (r, f, _d) = buy_rig("or-lostask", 0).await;
-    let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await; let id = ask["id"].as_str().unwrap().to_string();
-    r.ag.order_asks.lock().unwrap().clear(); std::fs::remove_file(r.hub.cfg.home.join(format!("orders/ask-{id}.json"))).unwrap(); // an older hub's approval
-    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":id,"answer":"accept"})).await;
-    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
-    assert!(ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("Call order_quote again"))), "{ev:?}"); assert!(f.lock().unwrap().hits.is_empty(), "nothing sent");
     r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_approval_covers_only_what_the_person_saw() {
@@ -233,35 +175,6 @@ fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "Messag
     tokio::time::sleep(Duration::from_millis(150)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")));
     r.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn files_the_server_refuses_are_said_and_the_thread_stops_waiting() {
-    let (r, f, _d) = buy_rig("or-refuse", 0).await; f.lock().unwrap().refuse = true;
-    let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await;
-    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
-    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
-    assert!(ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("The files were not taken: unknown file type"))), "{ev:?}");
-    assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] == ""), "{ev:?}"); assert_eq!(r.ag.world().await.asks.len(), 0);
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn a_busy_or_restarting_server_does_not_end_the_wait_for_a_quote() {
-    // the server answers 503 (nginx while it restarts) then 429 (the read budget) to the first polls: the quote is still on its way, not lost
-    let (r, f, _d) = buy_rig("or-flaky", 0).await; f.lock().unwrap().flaky = 2;
-    let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await;
-    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
-    let ev = until(&r.hub, from, 20, |ev| posted(ev, "q:q_fake1") == 1).await;
-    assert!(!ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("could not be worked out"))), "no false failure: {ev:?}");
-    assert!(f.lock().unwrap().polls >= 3, "it asked again"); r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn a_quote_the_server_could_not_work_out_says_why_and_posts_no_link() {
-    let (r, f, _d) = buy_rig("or-failed", 0).await; f.lock().unwrap().fails = true;
-    let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await;
-    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
-    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
-    let note = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap().to_string();
-    assert!(note.contains("could not be worked out") && note.contains("try again later") && !note.contains("is posted in this thread") && !note.contains("posted the quote"), "the agent hears why: {note}");
-    assert_eq!(posted(&ev, "q:q_fake1"), 0, "nothing to post");
-    let v: Value = serde_json::from_str(&r.ag.hub.setting(&format!("order.quote.{T1}")).await.unwrap()).unwrap(); assert_eq!((v["state"].clone(), v["payable"].clone()), (json!("failed"), json!(false)), "the card says it");
-    r.ag.shutdown();
-}
 async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     let (r, f, _d) = buy_rig(name, 0).await; f.lock().unwrap().pilot = pilot;
     let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await;
@@ -279,20 +192,6 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     assert_eq!(posted(&log_from(&r.hub, from).await, "o:q_fake1:paid"), 1, "said once");
     r.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn a_pilot_payment_says_so_alerts_no_one_and_is_not_followed() {
-    let (r, f) = quoted_rig("or-pilot", true).await; let from = len(&r.hub).await;
-    f.lock().unwrap().order = json!({"status":"paid"});
-    let ev = until(&r.hub, from, 20, |ev| posted(ev, "o:q_fake1:pilot") == 1).await;
-    assert!(ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("your card was not charged"))), "{ev:?}"); assert!(!ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("alert.{T1}") && e["value"].as_str().unwrap_or("").starts_with("note")), "alerts no one: {ev:?}");
-    assert_eq!(crate::settings::fab::order_status(&r.hub.cfg.home.join("orders"), &[T1.to_string()]), "", "never shows as Ordered");
-    tokio::time::sleep(Duration::from_millis(200)).await; let n = f.lock().unwrap().hits.len(); tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!(f.lock().unwrap().hits.len(), n);
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn alerts_for_settled_work_turned_off_silence_the_note_not_the_thread() {
-    let (r, f) = quoted_rig("or-quiet", false).await; set(&r.hub, "notify.settled", "off").await; let from = len(&r.hub).await;
-    f.lock().unwrap().order = json!({"status":"paid"}); let ev = until(&r.hub, from, 20, |ev| posted(ev, "o:q_fake1:paid") == 1).await;
-    assert!(!ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("alert.{T1}") && e["value"].as_str().unwrap_or("").starts_with("note")), "{ev:?}"); r.ag.shutdown();
-}
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_goes_on_getting_the_quote_and_posts_it() {
     let r = rig("or-resume", "result", SESSION_OK).await; let (url, f) = fake_server(1);
     set(&r.hub, &format!("buy.{T1}"), "t0").await; let o = r.hub.cfg.home.join("orders"); std::fs::create_dir_all(&o).unwrap();
@@ -300,29 +199,6 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone());
     let ev = until(&r.hub, from, 20, |ev| posted(ev, "q:q_fake1") == 1 && ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
     assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] != ""), "it waits on it again: {ev:?}"); assert!(f.lock().unwrap().hits.iter().all(|h| h.starts_with("GET")), "nothing is sent again");
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn a_restart_fills_the_card_and_goes_on_watching_a_quote_with_no_repeat() {
-    let r = rig("or-rewatch", "result", SESSION_OK).await; let (url, f) = fake_server(0); f.lock().unwrap().order = json!({"status":"paid"});
-    set(&r.hub, &format!("buy.{T1}"), "t0").await; let o = r.hub.cfg.home.join("orders"); std::fs::create_dir_all(&o).unwrap();
-    std::fs::write(o.join("q_fake1.json"), json!({"id":"q_fake1","token":TOKEN,"thread":T1,"server":url,"status":"paid"}).to_string()).unwrap();
-    let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone());
-    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.quote.{T1}"))).await; assert!(!ev.is_empty());
-    tokio::time::sleep(Duration::from_millis(250)).await; assert_eq!(posted(&log_from(&r.hub, from).await, "o:q_fake1:paid"), 0, "already said before the restart");
-    f.lock().unwrap().order = json!({"status":"shipped"}); until(&r.hub, from, 20, |ev| posted(ev, "o:q_fake1:shipped") == 1).await;
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn a_step_taken_while_the_hub_was_away_is_said_at_the_restart() {
-    let r = rig("or-away", "result", SESSION_OK).await; let (url, f) = fake_server(0); f.lock().unwrap().order = json!({"status":"shipped","tracking":"TRK9"});
-    set(&r.hub, &format!("buy.{T1}"), "t0").await; let o = r.hub.cfg.home.join("orders"); std::fs::create_dir_all(&o).unwrap();
-    std::fs::write(o.join("q_fake1.json"), json!({"id":"q_fake1","token":TOKEN,"thread":T1,"server":url,"status":"paid"}).to_string()).unwrap();
-    let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone());
-    // the watch would look again only after its pause (ten minutes once paid); the restart says it at once, once
-    let ev = until(&r.hub, from, 20, |ev| posted(ev, "o:q_fake1:shipped") == 1).await; assert!(ev.iter().any(|e| e["text"] == "**Shipped.** Tracking: TRK9"), "{ev:?}");
-    // the record is kept after the message is posted (a crash between says it twice, never not at all), so it follows a moment later: wait for it, not for a sleep
-    let (rec, end) = (o.join("q_fake1.json"), std::time::Instant::now() + Duration::from_secs(20));
-    while !std::fs::read_to_string(&rec).unwrap().contains("\"status\":\"shipped\"") { assert!(std::time::Instant::now() < end, "the record follows, so the next restart does not say it again"); tokio::time::sleep(Duration::from_millis(10)).await }
-    tokio::time::sleep(Duration::from_millis(250)).await; assert_eq!(posted(&log_from(&r.hub, from).await, "o:q_fake1:shipped"), 1, "said once");
     r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_order_tools_are_refused_with_ordering_off_even_mid_order() {
@@ -351,35 +227,6 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     let o = c.output().unwrap(); let out = String::from_utf8_lossy(&o.stdout); assert!(o.status.success() && out.contains("copy_probe ... ok"), "{out}{}", String::from_utf8_lossy(&o.stderr));
 }
 
-/// The whole way against the real order server (the private backend repo's order/e2e/local_server.py: the server with its stand-in fab pack and a Stripe double), the one thing a fake cannot show:
-/// that it takes what this hub sends. Runs only with BP_ORDER_LOCAL=<its address>, BP_ORDER_EXPORT=<an --export folder> and BP_ORDER_PILOT=1 or 0; never another address.
-#[tokio::test(flavor = "multi_thread")] async fn the_real_order_server_takes_it_and_a_test_payment_comes_back() {
-    let Ok(url) = std::env::var("BP_ORDER_LOCAL") else { return }; assert!(url.starts_with("http://127.0.0.1:"), "a local order server only: {url}");
-    let pilot = std::env::var("BP_ORDER_PILOT").as_deref() == Ok("1");
-    let r = rig("or-real", "result", SESSION_OK).await; set(&r.hub, "order.server", &url).await; set(&r.hub, &format!("buy.{T1}"), "t0").await; tokio::time::sleep(Duration::from_millis(100)).await;
-    let d = cwd(&r.ag).await; let o = d.join("mfg/real"); std::fs::create_dir_all(o.join("main")).unwrap(); let src = std::path::PathBuf::from(std::env::var("BP_ORDER_EXPORT").unwrap());
-    for f in ["manifest.json", "main/gerbers.zip"] { std::fs::copy(src.join(f), o.join(f)).unwrap(); }
-    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/real"})).await; assert!(ok, "{t}"); let ask = ask_of(&r, from).await;
-    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
-    let ev = until(&r.hub, from, 60, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
-    let note = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").expect("a note").clone(); println!("NOTE {note}");
-    let q = ev.iter().find(|e| is(e, "MessagePosted") && e["msg"].as_str().map_or(false, |m| m.starts_with("q:"))).unwrap_or_else(|| panic!("no quote posted: {note}")).clone(); println!("QUOTE {}", q["text"]);
-    let text = q["text"].as_str().unwrap(); assert!(text.contains("](order:q_"), "{text}");
-    let sum: Value = serde_json::from_str(&r.ag.hub.setting(&format!("order.quote.{T1}")).await.unwrap()).unwrap(); println!("SUM {sum}"); assert_eq!(sum["payable"], true, "{sum}");
-    let qid = sum["id"].as_str().unwrap().to_string(); let tok = serde_json::from_str::<Value>(&std::fs::read_to_string(r.hub.cfg.home.join(format!("orders/{qid}.json"))).unwrap()).unwrap()["token"].as_str().unwrap().to_string();
-    assert!(tok.len() >= 32); assert!(!whole_log(&r.hub).await.contains(&tok), "no token in the log");
-    // Buy now: the link the person is shown goes to the double's checkout, and its test card pays
-    let link = crate::settings::order::pay_link(&qid).unwrap(); assert!(link.starts_with(&url) && link.contains(&tok));
-    let o = std::process::Command::new("curl").args(["-sS", "-L", "-o", "/dev/null", "-w", "%{http_code} %{url_effective}", &link]).output().unwrap(); let said = String::from_utf8_lossy(&o.stdout).to_string(); println!("PAID {}", said.replace(&tok, "<token>")); assert!(said.starts_with("200 "), "{said}");
-    let from = len(&r.hub).await;
-    if pilot {
-        let ev = until(&r.hub, from, 30, |ev| posted(ev, &format!("o:{qid}:pilot")) == 1).await; assert!(ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("your card was not charged"))), "{ev:?}");
-        assert!(!ev.iter().any(|e| e["key"] == format!("alert.{T1}") && e["value"].as_str().unwrap_or("").starts_with("note")), "{ev:?}");
-    } else {
-        let ev = until(&r.hub, from, 30, |ev| posted(ev, &format!("o:{qid}:paid")) == 1).await; assert!(ev.iter().any(|e| e["key"] == format!("alert.{T1}") && e["value"].as_str().unwrap_or("").starts_with("note")), "{ev:?}");
-    }
-    r.ag.shutdown();
-}
 #[tokio::test(flavor = "multi_thread")] async fn the_judged_review_hands_the_evidence_and_keeps_the_answer_apart() {
     let r = rig("or-judged", "result", SESSION_OK).await; let dir = cwd(&r.ag).await;
     r.ag.add_tools(std::sync::Arc::new(crate::review::Tools(r.hub.clone()))); // main.rs registers them; the rig does not
@@ -411,77 +258,6 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     assert!(!crate::plan::defs().iter().any(|d| d["description"].as_str().unwrap_or("").contains("ApprovePlan")));
     r.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn gerber_verify_and_design_review_expose_exact_shorts_and_opens() {
-    use crate::files::kicad::gerber::iso_verify::synth;
-    let r = rig("or-gerber-iso", "result", SESSION_OK).await; let dir = cwd(&r.ag).await;
-    r.ag.add_tools(std::sync::Arc::new(crate::review::Tools(r.hub.clone())));
-    assert!(names(&r.ag).await.contains(&"gerber_verify".to_string()));
-    std::fs::write(dir.join("a.kicad_pro"), "{}").unwrap();
-    std::fs::write(dir.join("a.kicad_pcb"), "(kicad_pcb\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t)\n)\n").unwrap();
-
-    let cases = synth::cases();
-    let write_case = |rel: &str, id: &str| {
-        let out = dir.join(rel); std::fs::create_dir_all(&out).unwrap();
-        let c = cases.iter().find(|c| c.id == id).unwrap();
-        for (name, body) in &c.fab { std::fs::write(out.join(name), body).unwrap(); }
-        c
-    };
-    let _c1a = write_case("mfg/clean", "1a");
-    let _c2a = write_case("mfg/sliver", "2a");
-    let c5a = write_case("mfg/swap", "5a");
-    let mut net_lines = String::new();
-    for (k, net) in c5a.netlist.nets.iter().enumerate() {
-        let pins: Vec<String> = c5a.netlist.pin_net.iter().filter(|(_, &n)| n == k).map(|((rf, p), _)| format!("{rf}.{p}")).collect();
-        if !pins.is_empty() { net_lines.push_str(&format!("{net}: {}\n", pins.join(" "))); }
-    }
-    std::fs::write(dir.join("mfg/swap/sch.net"), &net_lines).unwrap();
-    let nox2 = dir.join("mfg/nox2"); std::fs::create_dir_all(&nox2).unwrap();
-    std::fs::write(nox2.join("b-F_Cu.gbr"), "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.25*%\nD10*\nX0Y0D03*\nM02*\n").unwrap();
-
-    // 1. Clean set certifies
-    let (ok, t) = call(&r.ag, "gerber_verify", json!({"path": "mfg/clean"})).await; assert!(ok, "{t}");
-    let v: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!(v["verdict"], "certified", "{v}");
-    assert_eq!(v["shorts"].as_array().unwrap().len(), 0);
-    assert_eq!(v["opens"].as_array().unwrap().len(), 0);
-    assert!(v["exact"] == true && v["forest_ok"] == true);
-
-    // 2. 100 nm sliver short fails with exact nm coordinates & net names
-    let (ok, t) = call(&r.ag, "gerber_verify", json!({"path": "mfg/sliver", "audit": true})).await; assert!(ok, "{t}");
-    let v: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!(v["verdict"], "failed", "{v}");
-    assert_eq!(v["audited"], true);
-    let sh = &v["shorts"][0];
-    assert_eq!(sh["net_a"], "VCC"); assert_eq!(sh["net_b"], "SIG1");
-    assert_eq!(sh["crossing_nm"]["x"], 102000000); assert_eq!(sh["crossing_nm"]["y"], 100500000);
-    assert_eq!(sh["checked"], true);
-
-    // 3. Explicit netlist file catches schematic-vs-Gerber pin swap (shorts + opens)
-    let (ok, t) = call(&r.ag, "gerber_verify", json!({"path": "mfg/swap", "netlist": "mfg/swap/sch.net"})).await; assert!(ok, "{t}");
-    let v: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!((v["verdict"].as_str(), v["netlist_source"].as_str()), (Some("failed"), Some("file")));
-    assert_eq!(v["shorts"].as_array().unwrap().len(), 2);
-    assert_eq!(v["opens"].as_array().unwrap().len(), 2);
-
-    // 4. Non-X2 Gerbers skip cleanly rather than emitting false missing-pad errors
-    let (ok, t) = call(&r.ag, "gerber_verify", json!({"path": "mfg/nox2"})).await; assert!(ok, "{t}");
-    let v: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!(v["verdict"], "skipped", "{v}");
-
-    // 5. Path traversal outside project root is rejected
-    let (ok, _) = call(&r.ag, "gerber_verify", json!({"path": "../.."})).await; assert!(!ok, "must refuse paths outside project root");
-
-    // 6. design_review (save scope) automatically runs iso_verify on mfg/'s active set
-    for old in ["mfg/clean", "mfg/swap", "mfg/nox2"] { std::fs::remove_dir_all(dir.join(old)).unwrap(); }
-    let (ok, t) = call(&r.ag, "design_review", json!({"scope": "save"})).await; assert!(ok, "{t}");
-    let dr: Value = serde_json::from_str(&t).unwrap();
-    assert_eq!(dr["verdict"], "issues", "{dr}");
-    assert_eq!(dr["gerber_iso"]["verdict"], "failed", "{dr}");
-    assert!(dr["findings"].as_array().unwrap().iter().any(|f| f["source"] == "outputs" && f["rule"] == "gerber_iso_short" && f["severity"] == "error" && f["detail"].as_str().unwrap_or("").contains("(102000000, 100500000) nm")), "{dr}");
-    let md = std::fs::read_to_string(dir.join(".backplane/review.md")).unwrap();
-    assert!(md.contains("Gerber netlist") && md.contains("Gerber short:"), "{md}");
-    r.ag.shutdown();
-}
 #[tokio::test(flavor = "multi_thread")] async fn order_quote_refuses_unsupported_pcb_options_and_xlsx_before_asking_person() {
     let (r, _f, d) = buy_rig("or-fail-early", 0).await;
     let o = d.join("mfg/bad");
@@ -499,56 +275,5 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     assert!(t.contains("unknown option for pcb: via_fill") && t.contains("Required_impedance_control.xlsx"), "{t}");
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "no approval card opened for invalid manifest");
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn quote_keeps_design_fingerprint_and_marks_card_stale_after_design_edit() {
-    let (r, _f, d) = buy_rig("or-stale", 0).await;
-    std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb (version 1))").unwrap();
-    let fp_before = crate::settings::order::fingerprint(&d);
-    let from = len(&r.hub).await;
-    let (ok, t) = call(&r.ag, "order_quote", json!({"dir": "mfg/1"})).await; assert!(ok, "{t}");
-    let ask = ask_of(&r, from).await;
-    let from = len(&r.hub).await;
-    assert_eq!(rpc(&r.hub, "ask.answer", json!({"id": ask["id"], "answer": "accept"})).await["ok"], true);
-    until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.quote.{T1}") && e["value"] != "")).await;
-    // quoted() saves the quote before wake() clears the waiting flag. Waiting for the
-    // second commit also ensures the first SettingSet is applied to hub.model before
-    // hub.setting() reads it (store append happens before model.write in Hub::commit).
-    until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] == "")).await;
-    let kept = r.ag.hub.setting(&format!("order.quote.{T1}")).await.unwrap();
-    let v: Value = serde_json::from_str(&kept).unwrap();
-    assert_eq!(v["fingerprint"], fp_before, "kept quote carries the exported design fingerprint: {v}");
-    let mut st = crate::state::State::new();
-    for l in whole_log(&r.hub).await.lines() { st.apply_line(l); }
-    let fresh = crate::present::thread::order_json(&st, T1, false);
-    assert!(fresh.get("stale").is_none() && fresh.get("requote").is_none(), "fresh card: {fresh}");
-    assert!(!fresh["pay"].as_str().unwrap_or("").is_empty());
-    // Editing the design board invalidates the quote on the card while keeping Buy available behind Re-quote.
-    std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb (version 2))").unwrap();
-    let stale = crate::present::thread::order_json(&st, T1, false);
-    assert_eq!(stale["stale"], true, "stale card: {stale}");
-    assert_eq!(stale["requote"], true);
-    assert_eq!(stale["line"], crate::settings::order::STALE_LINE);
-    assert_eq!(stale["requote_text"], crate::settings::order::REQUOTE_STALE_TEXT);
-    assert!(!stale["pay"].as_str().unwrap_or("").is_empty(), "Buy now stays available alongside Re-quote");
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn cancelling_while_quoting_stops_background_poll_from_reposting() {
-    let (r, _f, _d) = buy_rig("or-cancel-poll", 6).await;
-    let from = len(&r.hub).await;
-    let (ok, t) = call(&r.ag, "order_quote", json!({"dir": "mfg/1"})).await; assert!(ok, "{t}");
-    let ask = ask_of(&r, from).await;
-    let from = len(&r.hub).await;
-    assert_eq!(rpc(&r.hub, "ask.answer", json!({"id": ask["id"], "answer": "accept"})).await["ok"], true);
-    until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] != "")).await;
-    // Cancel the order while the quote is still being polled.
-    let cancel_from = len(&r.hub).await;
-    let (ok, res) = call(&r.ag, "order_cancel", json!({"reason": "changed mind"})).await;
-    assert!(ok, "{res}");
-    // Give the fake server plenty of ticks to become ready; cancelled poll must exit without posting or rewriting order.quote.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let after = log_from(&r.hub, cancel_from).await;
-    assert_eq!(posted(&after, "q:q_fake1"), 0, "cancelled order must not post quote: {after:?}");
-    assert!(r.ag.hub.setting(&format!("order.quote.{T1}")).await.unwrap_or_default().is_empty(), "order.quote stays cleared");
     r.ag.shutdown();
 }

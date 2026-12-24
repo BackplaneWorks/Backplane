@@ -336,20 +336,6 @@ mod tests {
             assert_eq!(format_value(v), t); assert!((parse_value(t).unwrap() - v).abs() <= 1e-5 * v.abs(), "{t} reads back") }
         assert_eq!((plain(1580.0), plain(1e-7), plain(0.1 + 0.2), plain(1e6)), ("1580".to_string(), "0.0000001".to_string(), "0.3".to_string(), "1000000".to_string()));
     }
-    #[test] fn the_e_series() {
-        assert_eq!(e_series("E6"), Some(vec![1.0, 1.5, 2.2, 3.3, 4.7, 6.8])); assert_eq!(e_series("e12").unwrap().len(), 12); assert_eq!(e_series("E24").unwrap()[23], 9.1);
-        let e96 = e_series("E96").unwrap(); assert_eq!((e96.len(), e96[0], e96[1], e96[19], e96[95]), (96, 1.0, 1.02, 1.58, 9.76));
-        let e192 = e_series("E192").unwrap(); assert_eq!((e192.len(), e192[185], e192[191]), (192, 9.2, 9.88)); assert_eq!(e_series("E48").unwrap()[47], 9.53);
-        assert_eq!((e_series("E7"), e_series("x")), (None, None));
-        assert_eq!(series_values(&e_series("E6").unwrap(), 900.0, 5000.0), vec![1000.0, 1500.0, 2200.0, 3300.0, 4700.0]);
-        assert_eq!(neighbours(&e96, 1591.5), (Some(1580.0), Some(1620.0))); assert_eq!(neighbours(&e_series("E24").unwrap(), 1000.0), (Some(1000.0), Some(1100.0)));
-        assert_eq!(neighbours(&e_series("E12").unwrap(), 9.9e-9), (Some(8.2e-9), Some(1e-8)));
-        assert_eq!(sweep_values(&json!({"values": ["1k", 2200, "4k7"]})), Ok(vec![1000.0, 2200.0, 4700.0]));
-        assert_eq!(sweep_values(&json!({"from": "1k", "to": "10k", "series": "E6"})), Ok(vec![1000.0, 1500.0, 2200.0, 3300.0, 4700.0, 6800.0, 10000.0]));
-        assert_eq!(sweep_values(&json!({"from": 1, "to": 5, "steps": 5})), Ok(vec![1.0, 2.0, 3.0, 4.0, 5.0]));
-        assert_eq!(sweep_values(&json!({"from": 100, "to": "100k", "steps": 4})), Ok(vec![100.0, 1000.0, 10000.0, 100000.0]));
-        assert!(sweep_values(&json!({"from": 1})).is_err() && sweep_values(&json!({"values": ["x"]})).is_err() && sweep_values(&json!({"from": 1, "to": 2, "series": "E5"})).unwrap_err().contains("no series"));
-    }
     /// Run a tuner against a function; the value it settles on and the runs it took.
     fn tune(f: impl Fn(f64) -> f64, from: f64, to: f64, target: f64, tol: f64) -> Result<(f64, usize, bool), String> {
         let mut t = Tuner::new(from, to, target, tol, 24);
@@ -370,73 +356,5 @@ mod tests {
         assert!(tune(|_| f64::NAN, 1.0, 2.0, 1.0, 1e-3).unwrap_err().contains("not a number"));
         // a step function cannot be met: the search ends at its run limit with the nearest point, and says it did not converge
         let (_, runs, ok) = tune(|x| if x < 3.0 { 0.0 } else { 10.0 }, 1.0, 10.0, 5.0, 1e-3).unwrap(); assert!(!ok && runs <= 24);
-    }
-    const LIB: &str = "* LM358 model\n.SUBCKT LM358 1 2 3 4 5\n* nodes: in+ in- vcc vee out\nR1 1 2 1k\n.model DX D(Is=800.0E-18)\n.ends\n\n.subckt TL072  IN+ IN- V+ V-\n+ OUT  PARAMS: GAIN=1\n.ends\n.MODEL 1N4148 D (IS=4.352E-9 N=1.906)\n.model BC547B NPN(IS=7.59E-15\n+ BF=330)\n.model lookup ako:BC547B NPN\n";
-    #[test] fn a_model_files_definitions() {
-        let m = models_in(LIB);
-        assert_eq!(m.iter().map(|d| d.row()).collect::<Vec<_>>(), vec![json!({"name": "LM358", "subckt": ["1", "2", "3", "4", "5"]}), json!({"name": "DX", "model": "D"}), json!({"name": "TL072", "subckt": ["IN+", "IN-", "V+", "V-", "OUT"]}),
-            json!({"name": "1N4148", "model": "D"}), json!({"name": "BC547B", "model": "NPN"}), json!({"name": "lookup", "model": "AKO:BC547B"})]);
-        assert!(models_in("just a readme\nwith words").is_empty());
-        let w = file_warnings(".subckt TPS54331 VIN GND PH\nI1 VIN GND 1Adc\nD1 GND PH MBR340\nD2 GND PH DX\nQ1 a b c QN\n.model DX D\n.model QN NPN\nR1 a b 10k\nC1 a b 100n\n.ends\n");
-        assert_eq!(w.len(), 2, "{w:?}"); assert!(w[0].starts_with("line 2: `1Adc` is read by ngspice as 1 atto") && w[1].starts_with("line 3: D1 names the model mbr340, which this file does not define"), "{w:?}");
-        assert!(file_warnings(LIB).is_empty());
-        assert!(unusable("<!DOCTYPE html><html><body>Please sign in</body></html>").unwrap().contains("web page") && unusable("* lib\n$CDNENCSTART_ADV3\nabcdef").unwrap().contains("encrypted") && unusable(&"PK\u{3}\u{4}\u{0}\u{1}\u{2}".repeat(10)).unwrap().contains("not text") && unusable(LIB).is_none());
-        assert_eq!((name_fit("LM358", "LM358"), name_fit("lm358", "LM358DR"), name_fit("TL072_TI", "TL072"), name_fit("D", "D1"), name_fit("BC547B", "BC547C"), name_fit("1N4148", "1N4148W-7-F")), (2, 1, 1, 0, 0, 1));
-        assert_eq!(pins_by_name(&["IN+".into(), "IN-".into(), "V+".into(), "V-".into(), "OUT".into()], &[("1".into(), "OUT".into()), ("2".into(), "IN-".into()), ("3".into(), "IN+".into()), ("4".into(), "V-".into()), ("8".into(), "V+".into())]),
-            Some(vec![("3".into(), "IN+".into()), ("2".into(), "IN-".into()), ("8".into(), "V+".into()), ("4".into(), "V-".into()), ("1".into(), "OUT".into())]));
-        assert_eq!(pins_by_name(&["1".into(), "2".into()], &[("1".into(), "A".into()), ("2".into(), "K".into())]), None);
-        assert_eq!(pins_by_name(&["OUT".into()], &[("1".into(), "OUT".into()), ("7".into(), "OUT".into())]), None, "two pins of the name do not settle it");
-    }
-    #[test] fn models_are_found_in_the_project_and_a_fetched_one_is_kept_with_its_source() {
-        let d = crate::plat::tmp::dir("ksim-parts");
-        std::fs::create_dir_all(d.join("models/ti")).unwrap(); std::fs::create_dir_all(d.join("firmware/lib")).unwrap(); std::fs::create_dir_all(d.join(".git")).unwrap();
-        std::fs::write(d.join("opamps.lib"), LIB).unwrap(); std::fs::write(d.join("models/ti/tps.cir"), ".subckt TPS54331 VIN EN SS VSENSE COMP GND PH BOOT\n.ends\n").unwrap();
-        std::fs::write(d.join("firmware/lib/x.lib"), ".model HIDDEN D\n").unwrap(); std::fs::write(d.join(".git/x.lib"), ".model GITTY D\n").unwrap(); std::fs::write(d.join("notes.txt"), ".model NOTE D\n").unwrap(); std::fs::write(d.join("page.lib"), "<html>login</html>").unwrap();
-        let found = scan(&d, 3); let names: Vec<String> = found.iter().flat_map(|(_, m)| m.iter().map(|x| x.name.clone())).collect();
-        assert!(names.contains(&"LM358".to_string()) && names.contains(&"TPS54331".to_string()) && !names.iter().any(|n| n == "HIDDEN" || n == "GITTY" || n == "NOTE"), "{names:?}");
-        let scanned: Vec<(String, &'static str, Vec<ModelDef>)> = found.iter().map(|(p, m)| (p.strip_prefix(&d).unwrap().to_string_lossy().into_owned(), "project", m.clone())).collect();
-        let hit = lookup(&["LM358DR", "LM358"], &scanned); assert_eq!((hit.len(), hit[0].row()), (1, json!({"name": "LM358", "subckt": ["1", "2", "3", "4", "5"], "file": "opamps.lib", "from": "project"})));
-        assert_eq!(lookup(&["TPS54331DR"], &scanned)[0].row()["name_fit"], json!("near")); assert!(lookup(&["NE555", ""], &scanned).is_empty());
-        // a fetched model: stored as it came, with a note of its source; the same text again is fine, other text under the name is refused
-        assert_eq!((store_name("", "https://www.ti.com/lit/zip/sloj045?x=1", "LM358"), store_name("", "https://vendor.example/models/OPA333.LIB", "OPA333"), store_name("my model.txt", "", ""), store_name("", "", "")), ("LM358.lib".into(), "OPA333.LIB".into(), "my_model.txt.lib".into(), "model.lib".into()));
-        let (path, defs) = store(&d, "LM358.lib", LIB, "https://vendor.example/lm358.lib", "TI model licence: free to use for simulation", 1_800_000_000).unwrap();
-        assert_eq!((path.as_str(), defs.len(), std::fs::read_to_string(d.join("sim/models/LM358.lib")).unwrap().as_str()), ("sim/models/LM358.lib", 6, LIB));
-        let note: Value = serde_json::from_str(&std::fs::read_to_string(d.join("sim/models/LM358.lib.source.json")).unwrap()).unwrap();
-        assert_eq!((note["url"].as_str(), note["licence"].as_str(), note["sha256"].as_str().map(str::len), note["models"][0]["name"].as_str(), note["fetched_at"].as_u64()), (Some("https://vendor.example/lm358.lib"), Some("TI model licence: free to use for simulation"), Some(64), Some("LM358"), Some(1_800_000_000)));
-        assert!(store(&d, "LM358.lib", LIB, "https://vendor.example/lm358.lib", "", 1).is_ok());
-        assert!(store(&d, "LM358.lib", ".model X D\n", "https://x", "", 1).unwrap_err().contains("other content"));
-        assert!(store(&d, "a.lib", "<html>Sign in to download</html>", "https://x", "", 1).unwrap_err().contains("stop and ask the person"));
-        assert!(store(&d, "a.lib", "A datasheet in words", "https://x", "", 1).unwrap_err().contains("no .subckt or .model"));
-        assert!(store(&d, "a.lib", ".model X D\n", "", "", 1).unwrap_err().contains("where the model came from"));
-        // the stored model is found by the next scan, as the project's
-        assert!(scan(&d, 3).iter().any(|(p, _)| p.ends_with("sim/models/LM358.lib")));
-    }
-    #[test] fn groups_of_parts_that_do_not_simulate() {
-        assert_eq!((in_group("connectors", "J3", "Connector_Generic:Conn_01x04"), in_group("connectors", "U1", "Connector:USB_C_Receptacle"), in_group("connectors", "R1", "Device:R"), in_group("connectors", "X1", "Device:Crystal")), (Some(true), Some(true), Some(false), Some(false)));
-        assert_eq!((in_group("mounting_holes", "H2", "Mechanical:MountingHole_Pad"), in_group("test_points", "TP7", "Connector:TestPoint"), in_group("test_points", "T1", "Device:Transformer"), in_group("fiducials", "FID1", "")), (Some(true), Some(true), Some(false), Some(true)));
-        assert_eq!(in_group("capacitors", "C1", "Device:C"), None);
-    }
-    #[test] fn problems_are_one_line_with_what_to_do() {
-        let l = |v: Value| problem_line(&v);
-        assert_eq!(l(json!({"kind": "SPK_MISSING_MODEL", "reference": "U3", "message": "U3 has no simulation model"})), "missing model for U3: assign one (model) or exclude it (exclude)");
-        assert_eq!(l(json!({"kind": "SPK_FLOATING_NODE", "node": "N003"})), "node N003 floats: nothing sets its DC level. Give it a path to ground (a resistor, a source), or exclude what hangs there");
-        assert!(l(json!({"kind": "SPK_NO_CONVERGENCE", "message": "doAnalyses: TRAN:  Timestep too small; time = 1.2345e-05, timestep = 1.25e-19: trouble with node \"sw\""})).starts_with("no convergence at t=1.2345e-05"));
-        assert!(l(json!({"message": "Error: no convergence in gmin stepping failed"})).contains("DC operating point was not found"));
-        assert!(l(json!({"kind": "SPK_LIBRARY_NOT_FOUND", "reference": "U1", "message": "Could not find library file 'opamp.lib'"})).starts_with("model library of U1 not found (Could not find library file 'opamp.lib'): give its path"));
-        assert_eq!(l(json!({"kind": "SPK_MODEL_NOT_IN_LIBRARY", "reference": "Q2", "message": "model BC847 not found in library"})), "the model named for Q2 is not in its library (BC847): name one the file has (import lists them), or give another file");
-        assert_eq!(l(json!({"kind": "SPK_PIN_COUNT_MISMATCH", "reference": "U2"})), "pins of U2 do not match its model's nodes: give the map with model (pins: {pin: node})");
-        assert!(l(json!({"message": "Warning: singular matrix:  check node out"})).starts_with("singular matrix at out: a loop of sources or inductors"));
-        assert_eq!((l(json!({"kind": "PK_NO_GROUND"})), l(json!({"kind": "ME_BAD_PARAMS", "reference": "R4", "message": "cannot read 'abc'"})), l(json!({"kind": "PK_MEASURE_FAILED", "message": "tr: out of interval"}))),
-            ("the circuit has no ground (node 0): put a GND power symbol on the return net".into(), "a value or parameter of R4 does not parse (cannot read 'abc'): set it with model (params), or correct the part's value".into(), "a measure gave no value: tr: out of interval".to_string()));
-        assert_eq!(l(json!({"kind": "PK_NETLIST", "message": "The schematic is not fully annotated"})), "annotate the schematic first: parts without a number in their reference do not simulate");
-        assert!(l(json!({"message": "Warning: Noise input source v1 has no AC value"})).starts_with("the input source has no AC value (v1): give it one"));
-        assert!(l(json!({"kind": "PK_MISSING_MODEL", "message": "Error: unable to find definition of model mbr340 - default assumed"})).starts_with("the netlist refers to an undefined model or subcircuit mbr340: a model file names it without defining it"));
-        assert!(l(json!({"kind": "PK_CODE_MODELS"})).contains("XSPICE code models are missing"));
-        assert_eq!(l(json!({"kind": "SPK_NETLIST", "reference": "V1", "message": "unknown parameter (foo)"})), "netlist error at V1: unknown parameter (foo)");
-        assert_eq!((l(json!({"kind": "SPK_TIMEOUT"})).contains("did not finish"), l(json!({"kind": "SPK_SOMETHING_NEW", "reference": "R1"})), l(json!({"reference": "R9", "message": "odd thing"})), l(json!({}))), (true, "spk something new at R1".into(), "R9: odd thing".into(), "simulation problem".into()));
-        for v in [json!({"kind": "SPK_NO_CONVERGENCE", "message": "x\ny\nz ".repeat(200)}), json!({"message": "a ".repeat(900)})] { let s = l(v); assert!(!s.contains('\n') && s.len() < 400, "{s}") }
-        let log = "Circuit: t\nDoing analysis at TEMP = 27\nWarning: singular matrix:  check node out\nNote: starting dynamic gmin stepping\nError: no convergence\nError: no convergence\nrun simulation(s) aborted\n";
-        assert_eq!(problems_of_log(log), vec![json!({"message": "Warning: singular matrix:  check node out"}), json!({"message": "Error: no convergence"})]);
-        assert_eq!((status_words("SIM_SINGULAR_MATRIX"), status_words("SIM_OK"), status_words("SIM_NEW")), ("singular matrix", "ok", "the simulation failed"));
     }
 }

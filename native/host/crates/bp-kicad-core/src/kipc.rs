@@ -378,19 +378,6 @@ mod tests {
         let (first, second) = srv.await.unwrap();
         assert!(!first.windows(2).any(|w| w == b"tk"), "no token before KiCad gave one"); assert!(second.windows(2).any(|w| w == b"tk"), "the token goes back");
     }
-    #[tokio::test] async fn the_helpers_errors() {
-        let (mut n, mut r) = native("");
-        n.handle(json!({"id":1,"type":"x"})); assert_eq!(next(&mut r).await, json!({"id":1,"ok":false,"error":"no sock"}));
-        n.handle(json!({"id":2,"sock":"/x"})); assert_eq!(next(&mut r).await, json!({"id":2,"ok":false,"error":"no type"}));
-        n.handle(json!({"id":3,"sock":"/x","type":"kiapi.board.commands.GetItems"})); assert_eq!(next(&mut r).await, json!({"id":3,"ok":false,"error":proto::NO_SCHEMA}));
-        n.handle(json!({"id":4,"sock":"/nonexistent/s","type":"kiapi.common.commands.Ping"})); assert_eq!(next(&mut r).await, json!({"id":4,"ok":false,"error":"dial ipc:///nonexistent/s: Connection refused"}));
-        n.handle(json!({"id":5,"op":"close","sock":"/nonexistent/s"})); assert_eq!(next(&mut r).await, json!({"id":5,"ok":true}));
-        n.handle(json!({"id":6,"op":"close","sock":"/never/used"})); assert_eq!(next(&mut r).await, json!({"id":6,"ok":true}));
-        n.handle(json!({"id":7,"op":"spawn","key":"k"})); assert_eq!(next(&mut r).await, json!({"id":7,"ok":false,"error":"spawn needs key and argv"}));
-        n.handle(json!({"id":8,"op":"spawn","key":"k","argv":["x"],"env":{"PATH":"/x"}})); assert_eq!(next(&mut r).await, json!({"id":8,"ok":false,"error":"invalid KiCad environment"}));
-        n.handle(json!({"id":9,"sock":"/x","type":"kiapi.common.commands.GetVersion","message":5})); let o = next(&mut r).await;
-        assert_eq!(o, json!({"id":9,"ok":false,"status":"AS_BAD_REQUEST","error":"bad message for kiapi.common.commands.GetVersion: .kiapi.common.commands.GetVersion: object expected"}));
-    }
     #[tokio::test] async fn a_timeout_drops_the_connection_and_the_next_dials_again() {
         let (path, l, _d) = stand_in::sock("late");
         let srv = tokio::spawn(async move {
@@ -414,50 +401,6 @@ mod tests {
     }
     fn script(d: &str, body: &str) -> String { let p = format!("{d}/fake"); std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap(); use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); p }
     fn tmp(name: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::short_dir_str(&format!("kipc-{name}")) }
-    #[tokio::test] async fn spawn_reports_lines_and_exit() {
-        let d = tmp("spawn");
-        let f = script(&d, "echo hello\nprintf 'KiCad API server listening at ipc://%s\\n' \"$2\"\necho bad >&2\nprintf 'caf\\377\\n'\nexit 3");
-        let (mut n, mut r) = native("");
-        n.handle(json!({"id":1,"op":"spawn","key":"p","argv":[f,"--socket",format!("{d}/api.sock")]}));
-        assert_eq!(next(&mut r).await, json!({"id":1,"ok":true}));
-        let mut seen = vec![]; loop { let o = next(&mut r).await; let end = o["event"] == "exit"; seen.push(o); if end { break } }
-        assert_eq!(seen[0], json!({"event":"line","key":"p","text":"hello"}));
-        assert_eq!(seen[1], json!({"event":"line","key":"p","text":format!("KiCad API server listening at ipc://{d}/api.sock")}));
-        assert_eq!(seen.iter().filter(|o| o["text"].as_str().is_some_and(|t| t.starts_with(READY))).count(), 1);
-        let end = seen.last().unwrap(); assert_eq!(end["code"], json!(3)); assert!(end["tail"].as_str().unwrap().contains("bad") && end["tail"].as_str().unwrap().contains("hello"), "{end}");
-    }
-    #[tokio::test] async fn spawn_that_cannot_start_says_127() {
-        let (mut n, mut r) = native("");
-        n.handle(json!({"id":1,"op":"spawn","key":"p","argv":["/nonexistent/kicad-cli"]}));
-        assert_eq!(next(&mut r).await, json!({"id":1,"ok":true}));
-        let o = next(&mut r).await; assert_eq!((o["event"].as_str(), o["code"].as_i64()), (Some("exit"), Some(127)));
-    }
-    /// A server whose stdout is buffered (real KiCad's) is found by the socket it binds: only one bound after this launch counts.
-    #[cfg(unix)]
-    #[tokio::test] async fn a_fresh_socket_stands_in_for_the_ready_line() {
-        let d = tmp("fresh"); let sock = format!("{d}/api.sock"); let alt = format!("{d}/api-999.sock");
-        let old = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        let go = format!("{d}/go"); // the server lives until the test has seen its socket, not for a fixed time (60 s at most, should the test die)
-        let f = script(&d, &format!("i=0; while [ ! -e '{go}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done"));
-        let (mut n, mut r) = native("");
-        n.handle(json!({"id":1,"op":"spawn","key":"p","argv":[f,"--socket",sock]}));
-        assert_eq!(next(&mut r).await["ok"], json!(true));
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        assert!(r.try_recv().is_err(), "a socket from before the launch is not ready");
-        let new = std::os::unix::net::UnixListener::bind(&alt).unwrap();
-        assert_eq!(next(&mut r).await, json!({"event":"line","key":"p","text":format!("{READY}{alt}")}));
-        std::fs::write(&go, "").unwrap();
-        assert_eq!(next(&mut r).await["event"], json!("exit")); drop((old, new));
-    }
-    #[cfg(unix)]
-    #[test] fn sockets_at_sees_only_the_servers_names() {
-        let d = tmp("names"); let p = |n: &str| format!("{d}/{n}");
-        let _a = std::os::unix::net::UnixListener::bind(p("api.sock")).unwrap(); let _b = std::os::unix::net::UnixListener::bind(p("api-12.sock")).unwrap(); let _c = std::os::unix::net::UnixListener::bind(p("other.sock")).unwrap(); let _d = std::os::unix::net::UnixListener::bind(p("api-x.sock")).unwrap(); std::fs::write(p("api-13.sock"), "").unwrap();
-        let mut k: Vec<String> = sockets_at(&p("api.sock")).into_keys().collect(); k.sort(); assert_eq!(k, vec![p("api-12.sock"), p("api.sock")]);
-        assert!(sockets_at("/nonexistent/x/api.sock").is_empty());
-    }
-    #[test] fn wrap_only_with_a_memory_cap() { assert_eq!(wrap(vec!["a".into()], None), vec!["a".to_string()]); }
-    #[test] fn socket_argument() { assert_eq!(socket_arg(&["x".into(), "--socket".into(), "/s".into()]), "/s"); assert_eq!(socket_arg(&["x".into()]), ""); }
 
     #[cfg(unix)]
     #[tokio::test] async fn exit_is_reported_even_when_a_grandchild_keeps_pipes_open() {

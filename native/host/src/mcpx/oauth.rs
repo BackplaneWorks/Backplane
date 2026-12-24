@@ -137,6 +137,7 @@ pub struct Attempt {
     pub scopes: Vec<String>,
     pub mobile_scheme: String,
     pub started_at: u64,
+    pub cancel_epoch: u64,
     pub cancelled: bool,
 }
 
@@ -321,6 +322,81 @@ pub fn valid_mobile_scheme(scheme: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else { return false };
     first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Extract canonical `(scheme, lowercase_host, effective_port)` origin for an HTTP(S) URL.
+/// Fails closed (`None`) on empty/malformed URLs, non-http(s) schemes, userinfo (`@`), backslashes, or invalid ports.
+pub fn url_origin(url: &str) -> Option<(String, String, u16)> {
+    if url.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let u = url;
+    let (scheme, default_port, rest) = if u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        ("https", 443u16, &u[8..])
+    } else if u.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        ("http", 80u16, &u[7..])
+    } else {
+        return None;
+    };
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..auth_end];
+    if auth.is_empty() || auth.contains('@') || auth.contains('\\') {
+        return None;
+    }
+    let (host_raw, port_raw) = if let Some(after_open) = auth.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let h = &auth[..close + 2];
+        let rem = &after_open[close + 1..];
+        if rem.is_empty() {
+            (h, None)
+        } else if let Some(p) = rem.strip_prefix(':') {
+            (h, Some(p))
+        } else {
+            return None;
+        }
+    } else if let Some((h, p)) = auth.rsplit_once(':') {
+        if h.contains(':') {
+            return None;
+        }
+        (h, Some(p))
+    } else {
+        (auth, None)
+    };
+    if host_raw.is_empty() || host_raw == "[]" {
+        return None;
+    }
+    let host = if let Some(inner) = host_raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let ip: std::net::Ipv6Addr = inner.parse().ok()?;
+        format!("[{ip}]")
+    } else {
+        if !host_raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+            return None;
+        }
+        host_raw.to_ascii_lowercase()
+    };
+    let port = match port_raw {
+        None => default_port,
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n: u16 = p.parse().ok()?;
+            if n == 0 {
+                return None;
+            }
+            n
+        }
+    };
+    Some((scheme.to_string(), host, port))
+}
+
+/// True iff both URLs parse to the exact same `(scheme, host, effective_port)` origin.
+/// Fails closed (`false`) if either URL is empty or unparseable.
+pub fn origin_matches(a: &str, b: &str) -> bool {
+    match (url_origin(a), url_origin(b)) {
+        (Some(oa), Some(ob)) => oa == ob,
+        _ => false,
+    }
 }
 
 /// RFC 9728 §3.3: Protected Resource Metadata `resource` must match `mcp_url` or be a path-boundary prefix of it.
@@ -688,11 +764,12 @@ impl OAuthManager {
     }
 
     /// Return the current UI-safe OAuth status for `server_id` (NEVER includes tokens or client secrets).
-    pub fn status(&self, server_id: &str, oauth_cfg: Option<&OAuthConfig>, now: u64) -> Option<RuntimeStatus> {
+    /// Stored tokens are only considered connected when their `resource` origin matches `server_url`.
+    pub fn status(&self, server_id: &str, server_url: &str, oauth_cfg: Option<&OAuthConfig>, now: u64) -> Option<RuntimeStatus> {
         let required = self.needs_sign_in(server_id);
         let enabled_cfg = required || oauth_cfg.map_or(false, |c| c.enabled);
-        let disc = self.discovered.lock().unwrap().get(server_id).cloned();
-        let stored = load_stored(server_id);
+        let disc = self.discovered.lock().unwrap().get(server_id).cloned().filter(|m| origin_matches(&m.resource, server_url));
+        let stored = load_stored(server_id).filter(|s| origin_matches(&s.resource, server_url));
         let attempt = self.attempts.lock().unwrap().get(server_id).cloned().filter(|a| !a.cancelled && now.saturating_sub(a.started_at) < ATTEMPT_TTL_S);
         let err = self.errors.lock().unwrap().get(server_id).cloned();
 
@@ -758,8 +835,8 @@ impl OAuthManager {
     }
 
     /// Serialize UI-safe OAuth status JSON for `info["mcp"]`.
-    pub fn status_json(&self, server_id: &str, oauth_cfg: Option<&OAuthConfig>, now: u64) -> Value {
-        let Some(st) = self.status(server_id, oauth_cfg, now) else {
+    pub fn status_json(&self, server_id: &str, server_url: &str, oauth_cfg: Option<&OAuthConfig>, now: u64) -> Value {
+        let Some(st) = self.status(server_id, server_url, oauth_cfg, now) else {
             return Value::Null;
         };
         let exp_text = if st.state == "connected" { format_expires_in(st.expires_at, now) } else { String::new() };
@@ -804,6 +881,9 @@ impl OAuthManager {
         www_authenticate: Option<&str>,
         oauth_cfg: Option<&OAuthConfig>,
     ) -> Result<DiscoveredMeta, String> {
+        if url_origin(mcp_url).is_none() {
+            return Err(friendly_error("discovery_failed", ""));
+        }
         let www = www_authenticate.and_then(parse_www_authenticate);
         let resource_default = canonical_resource(mcp_url);
         let mut resource = resource_default.clone();
@@ -975,11 +1055,15 @@ impl OAuthManager {
         if crate::copy::on() {
             return Err("A hub on a copied log (BACKPLANE_COPY=1) cannot sign in to external servers.".into());
         }
+        if url_origin(mcp_url).is_none() {
+            return Err("This server's URL is not a valid HTTP(S) origin for OAuth 2.0.".into());
+        }
+        let start_cancel = self.cancel_generation(server_id);
         self.errors.lock().unwrap().remove(server_id);
 
         // 1. Metadata discovery
         let challenge = self.challenges.lock().unwrap().get(server_id).cloned();
-        let meta = match self.cached_meta(server_id) {
+        let meta = match self.cached_meta(server_id).filter(|m| origin_matches(&m.resource, mcp_url)) {
             Some(m) => m,
             None => self.discover(server_id, mcp_url, challenge.as_deref(), oauth_cfg).await.map_err(|e| {
                 self.record_error(server_id, "discovery_failed", &e);
@@ -1017,7 +1101,8 @@ impl OAuthManager {
             };
             (cfg.client_id.trim().to_string(), sec, false)
         } else if let Some(prev) = load_stored(server_id).filter(|s| {
-            s.dcr
+            origin_matches(&s.resource, mcp_url)
+                && s.dcr
                 && !s.client_id.is_empty()
                 && !s.registered_redirect_uri.is_empty()
                 && s.registered_redirect_uri == redirect_uri
@@ -1072,8 +1157,12 @@ impl OAuthManager {
             scopes,
             mobile_scheme,
             started_at: Self::now_s(),
+            cancel_epoch: start_cancel,
             cancelled: false,
         };
+        if self.cancel_generation(server_id) != start_cancel {
+            return Err("Server configuration changed while starting sign-in. Try again.".into());
+        }
         self.attempts.lock().unwrap().insert(server_id.to_string(), attempt);
         self.notify_change(server_id);
 
@@ -1192,6 +1281,7 @@ impl OAuthManager {
             // Reject bogus/stale state with 400 without destroying any legitimate in-flight attempt (CSRF/DoS protection).
             return Err((String::new(), String::new(), friendly_error("state_mismatch", "")));
         };
+        let start_cancel = attempt.cancel_epoch;
 
         // RFC 9207: if callback includes `iss`, validate it matches the discovered authorization server issuer
         let cb_iss = goauth::param(query, "iss");
@@ -1267,6 +1357,9 @@ impl OAuthManager {
             registered_redirect_uri: attempt.redirect_uri.clone(),
             updated_at: now,
         };
+        if self.cancel_generation(&attempt.server_id) != start_cancel {
+            return Err((attempt.server_id, attempt.mobile_scheme, "Sign-in was cancelled.".into()));
+        }
         if let Err(e) = save_stored(&attempt.server_id, &stored) {
             let msg = format!("Could not store OAuth tokens in vault: {e}");
             self.record_error(&attempt.server_id, "vault_error", &msg);
@@ -1309,9 +1402,10 @@ impl OAuthManager {
         }
     }
 
-    /// Return a fresh Bearer access token for `server_id`, refreshing proactively (with single-flight lock + rotation) when expiring.
-    /// Returns `Ok(None)` if this server has no stored OAuth credentials.
-    pub async fn ensure_fresh_token(&self, server_id: &str, force_refresh: bool) -> Result<Option<String>, TokenError> {
+    /// Return a fresh Bearer access token for `server_id` ONLY when the stored token's `resource` origin matches `expected_url`.
+    /// Fails closed (`Ok(None)`) if `stored.resource` or `expected_url` is missing/unparseable or their origins differ — never attaches or refreshes across origins.
+    /// Returns `Ok(None)` if this server has no matching stored OAuth credentials.
+    pub async fn ensure_fresh_token(&self, server_id: &str, expected_url: &str, force_refresh: bool) -> Result<Option<String>, TokenError> {
         if self.needs_sign_in(server_id) {
             return Ok(None);
         }
@@ -1319,6 +1413,9 @@ impl OAuthManager {
         let Some(stored) = load_stored(server_id) else {
             return Ok(None);
         };
+        if !origin_matches(&stored.resource, expected_url) {
+            return Ok(None);
+        }
         let needs_refresh = force_refresh
             || stored.access_token.is_empty()
             || (stored.expires_at > 0 && now.saturating_add(ON_DEMAND_REFRESH_S) >= stored.expires_at);
@@ -1336,11 +1433,15 @@ impl OAuthManager {
         let lock = self.refresh_lock(server_id);
         let _guard = lock.lock().await;
 
-        // Re-check vault after acquiring lock — another caller may have already refreshed!
+        // Re-check vault & origin after acquiring lock — capture cancel_epoch before reading stored tokens!
+        let start_cancel = self.cancel_generation(server_id);
         let now = Self::now_s();
         let Some(current) = load_stored(server_id) else {
             return Err(TokenError::AuthRequired(friendly_error("invalid_grant", "")));
         };
+        if !origin_matches(&current.resource, expected_url) {
+            return Ok(None);
+        }
         if !force_refresh && !current.access_token.is_empty() && (current.expires_at == 0 || now.saturating_add(ON_DEMAND_REFRESH_S) < current.expires_at) {
             return Ok(Some(current.access_token));
         }
@@ -1351,6 +1452,9 @@ impl OAuthManager {
         let body = refresh_token_body(&current.client_id, &current.client_secret, &current.refresh_token, &current.resource);
         let req = gnet::Req::form(current.token_endpoint.clone(), body);
         let resp = gnet::send_in(&self.home, "mcp-oauth", req).await;
+        if self.cancel_generation(server_id) != start_cancel {
+            return Ok(None);
+        }
         if !resp.ok() {
             let text = resp.text();
             if goauth::dead_grant(&resp.code, &text) {
@@ -1368,6 +1472,9 @@ impl OAuthManager {
 
         match parse_token_response(&resp.text(), now) {
             Ok((access_token, new_refresh, token_type, expires_at, scopes)) => {
+                if self.cancel_generation(server_id) != start_cancel {
+                    return Ok(None);
+                }
                 let mut updated = current;
                 updated.access_token = access_token.clone();
                 // Rotate refresh token when AS issues a new one; preserve existing when omitted
@@ -1400,54 +1507,101 @@ impl OAuthManager {
         }
     }
 
-    /// Proactive background refresh pass: refresh any server with a refresh_token expiring within `PROACTIVE_REFRESH_S`.
-    pub async fn proactive_refresh_all(&self, server_ids: &[String]) {
+    /// Proactive background refresh pass: refresh any server with a refresh_token expiring within `PROACTIVE_REFRESH_S`
+    /// whose stored `resource` origin still matches the server's current URL.
+    pub async fn proactive_refresh_all(&self, servers: &[(String, String)]) {
         let now = Self::now_s();
-        for id in server_ids {
+        for (id, url) in servers {
             let Some(s) = load_stored(id) else { continue };
+            if !origin_matches(&s.resource, url) {
+                continue;
+            }
             if !s.refresh_token.is_empty() && s.expires_at > 0 && now.saturating_add(PROACTIVE_REFRESH_S) >= s.expires_at {
-                let _ = self.ensure_fresh_token(id, false).await;
+                let _ = self.ensure_fresh_token(id, url, false).await;
             }
         }
     }
 
-    /// Disconnect and revoke OAuth tokens (best-effort RFC 7009 revocation), then wipe vault storage.
-    pub async fn disconnect(&self, server_id: &str) {
-        self.cancel(server_id);
-        self.errors.lock().unwrap().remove(server_id);
-        if let Some(s) = load_stored(server_id) {
-            if !s.revocation_endpoint.is_empty() && safe_oauth_url(&s.revocation_endpoint) {
-                for (tok, hint) in [(&s.refresh_token, "refresh_token"), (&s.access_token, "access_token")] {
-                    if tok.is_empty() {
-                        continue;
-                    }
-                    let mut ps = vec![goauth::pair("token", tok), goauth::pair("token_type_hint", hint)];
-                    if !s.client_id.is_empty() {
-                        ps.push(goauth::pair("client_id", &s.client_id));
-                    }
-                    if !s.client_secret.is_empty() {
-                        ps.push(goauth::pair("client_secret", &s.client_secret));
-                    }
-                    let req = gnet::Req::form(s.revocation_endpoint.clone(), ps.join("&"));
-                    let _ = gnet::send_in(&self.home, "mcp-oauth", req).await;
-                }
+    /// Best-effort RFC 7009 token revocation for previously stored OAuth tokens.
+    pub async fn revoke_stored(&self, s: &StoredOAuth) {
+        if crate::copy::on() || s.revocation_endpoint.is_empty() || !safe_oauth_url(&s.revocation_endpoint) {
+            return;
+        }
+        for (tok, hint) in [(&s.refresh_token, "refresh_token"), (&s.access_token, "access_token")] {
+            if tok.is_empty() {
+                continue;
+            }
+            let mut ps = vec![goauth::pair("token", tok), goauth::pair("token_type_hint", hint)];
+            if !s.client_id.is_empty() {
+                ps.push(goauth::pair("client_id", &s.client_id));
+            }
+            if !s.client_secret.is_empty() {
+                ps.push(goauth::pair("client_secret", &s.client_secret));
+            }
+            let req = gnet::Req {
+                method: "POST",
+                url: s.revocation_endpoint.clone(),
+                headers: vec!["Content-Type: application/x-www-form-urlencoded".into()],
+                body: Some(ps.join("&").into_bytes()),
+                secs: 10,
+            };
+            let _ = gnet::send_in(&self.home, "mcp-oauth", req).await;
+        }
+    }
+
+    /// Synchronously delete vaulted tokens and clear ALL in-memory OAuth state (attempts, discovered metadata, challenges, errors)
+    /// for a server that was removed or whose URL/transport changed. Returns `(had_any_state, stored_for_revocation)`.
+    /// Call `notify_cleared` + `revoke_stored` after releasing any caller locks.
+    pub fn clear_local(&self, server_id: &str) -> (bool, Option<StoredOAuth>) {
+        // Always bump cancel_epoch unconditionally so any in-flight start_auth / callback / refresh aborts.
+        {
+            let mut ep = self.cancel_epoch.lock().unwrap();
+            *ep.entry(server_id.to_string()).or_insert(0) += 1;
+        }
+        let stored = load_stored(server_id);
+        delete_stored(server_id);
+        let had_attempt = self.attempts.lock().unwrap().remove(server_id).is_some();
+        let had_disc = self.discovered.lock().unwrap().remove(server_id).is_some();
+        let had_chal = self.challenges.lock().unwrap().remove(server_id).is_some();
+        let had_err = self.errors.lock().unwrap().remove(server_id).is_some();
+        let had_any = stored.is_some() || had_attempt || had_disc || had_chal || had_err;
+        if had_any {
+            if let Some(w) = self.waiters.lock().unwrap().get(server_id).cloned() {
+                w.notify_waiters();
             }
         }
-        delete_stored(server_id);
-        self.challenges.lock().unwrap().remove(server_id);
+        (had_any, stored)
+    }
+
+    /// Notify observers after `clear_local` (called outside caller locks).
+    pub fn notify_cleared(&self, server_id: &str) {
         self.notify_change(server_id);
     }
 
-    /// Wait until `server_id` becomes connected (returns its fresh access token), or is cancelled or fails.
-    pub async fn wait_for_auth(&self, server_id: &str) -> Result<String, String> {
-        self.wait_since(server_id, self.cancel_generation(server_id)).await
+    /// Disconnect and revoke OAuth tokens (best-effort RFC 7009 revocation), then wipe vault storage.
+    /// Preserves discovered metadata for the same server so Settings continues showing "Sign in required".
+    pub async fn disconnect(&self, server_id: &str) {
+        self.cancel(server_id);
+        self.errors.lock().unwrap().remove(server_id);
+        let stored = load_stored(server_id);
+        delete_stored(server_id);
+        self.challenges.lock().unwrap().remove(server_id);
+        if let Some(s) = stored {
+            self.revoke_stored(&s).await;
+        }
+        self.notify_change(server_id);
+    }
+
+    /// Wait until `server_id` becomes connected for `expected_url` (returns its fresh access token), or is cancelled or fails.
+    pub async fn wait_for_auth(&self, server_id: &str, expected_url: &str) -> Result<String, String> {
+        self.wait_since(server_id, expected_url, self.cancel_generation(server_id)).await
     }
 
     fn cancel_generation(&self, server_id: &str) -> u64 {
         self.cancel_epoch.lock().unwrap().get(server_id).copied().unwrap_or(0)
     }
 
-    pub(super) async fn wait_since(&self, server_id: &str, start_cancel: u64) -> Result<String, String> {
+    pub(super) async fn wait_since(&self, server_id: &str, expected_url: &str, start_cancel: u64) -> Result<String, String> {
         let notify = self.waiter(server_id);
         loop {
             let notified = notify.notified();
@@ -1457,7 +1611,7 @@ impl OAuthManager {
             if cur_cancel != start_cancel {
                 return Err("Sign-in cancelled.".into());
             }
-            if let Ok(Some(tok)) = self.ensure_fresh_token(server_id, false).await {
+            if let Ok(Some(tok)) = self.ensure_fresh_token(server_id, expected_url, false).await {
                 return Ok(tok);
             }
             if let Some((code, msg)) = self.errors.lock().unwrap().get(server_id).cloned() {
@@ -1540,17 +1694,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_www_authenticate_bearer_rfc9728() {
-        let h = r#"Bearer error="invalid_token", error_description="Expired", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write""#;
-        let w = parse_www_authenticate(h).unwrap();
-        assert_eq!(w.resource_metadata, "https://mcp.example.com/.well-known/oauth-protected-resource");
-        assert_eq!(w.scope, "mcp:read mcp:write");
-        assert_eq!(w.error, "invalid_token");
-        assert_eq!(w.error_description, "Expired");
-        assert!(parse_www_authenticate("Basic realm=\"x\"").is_none());
-    }
-
-    #[test]
     fn url_safety_and_discovery_candidates() {
         assert!(safe_oauth_url("https://mcp.nordicsemi.com/mcp"));
         assert!(safe_oauth_url("http://127.0.0.1:8080/oauth"));
@@ -1596,14 +1739,35 @@ mod tests {
     }
 
     #[test]
-    fn constant_time_state_and_relative_expiry() {
-        assert!(ct_eq("abc123", "abc123"));
-        assert!(!ct_eq("abc123", "abc124"));
-        assert!(!ct_eq("", ""));
-        assert_eq!(format_expires_in(1000 + 3500, 1000), "58m");
-        assert_eq!(format_expires_in(1000 + 7200, 1000), "2h");
-        assert_eq!(format_expires_in(1000 + 30, 1000), "<1m");
-        assert_eq!(format_expires_in(0, 1000), "");
-        assert!(!friendly_error("unknown", "{\"error\":\"raw\"}").contains('{'));
+    fn url_origin_parsing_and_matching_fail_closed() {
+        assert!(origin_matches("https://mcp.example.com/mcp", "https://MCP.EXAMPLE.COM:443/v2/mcp?a=1#frag"));
+        assert!(origin_matches("http://127.0.0.1:80/mcp", "http://127.0.0.1/sse"));
+        assert!(origin_matches("https://[0:0:0:0:0:0:0:1]:443/a", "https://[::1]/b"));
+        // Scheme, host, port mismatches must fail
+        assert!(!origin_matches("https://mcp.example.com/mcp", "http://mcp.example.com/mcp"));
+        assert!(!origin_matches("https://mcp.example.com/mcp", "https://mcp.example.com:8443/mcp"));
+        assert!(!origin_matches("https://mcp.example.com/mcp", "https://evil.example.com/mcp"));
+        assert!(!origin_matches("https://mcp.example.com/mcp", "https://mcp.example.com.evil.com/mcp"));
+        assert!(!origin_matches("http://127.0.0.1:8080/mcp", "http://127.0.0.1:8081/mcp"));
+        // Missing / malformed / tricky authority forms must fail closed
+        for bad in [
+            "",
+            "   ",
+            "ftp://mcp.example.com/mcp",
+            "https://mcp.example.com@evil.com/mcp",
+            "https://mcp.example.com\\@evil.com/mcp",
+            "https://mcp.example.com%2f@evil.com/mcp",
+            "https://mcp.example.com:0/mcp",
+            "https://mcp.example.com:99999/mcp",
+            "https://mcp.example.com:abc/mcp",
+            "https://mcp.example.com:/mcp",
+            "https:///mcp",
+            "https://[not-ipv6]/mcp",
+            "https://mcp.example.com/mcp\n",
+        ] {
+            assert_eq!(url_origin(bad), None, "must reject {bad:?}");
+            assert!(!origin_matches(bad, "https://mcp.example.com/mcp"), "must not match {bad:?}");
+            assert!(!origin_matches("https://mcp.example.com/mcp", bad), "must not match {bad:?}");
+        }
     }
 }

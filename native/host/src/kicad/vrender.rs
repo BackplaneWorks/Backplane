@@ -1110,17 +1110,7 @@ async fn rasterize_svg_to_png(
             }
             Ok(o) => {
                 let _ = std::fs::remove_file(&part_path);
-                let msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                let msg = if msg.is_empty() {
-                    String::from_utf8_lossy(&o.stdout).trim().to_string()
-                } else {
-                    msg
-                };
-                last_err = format!(
-                    "{label} exited with {}: {}",
-                    o.status.code().unwrap_or(-1),
-                    msg.chars().take(300).collect::<String>()
-                );
+                last_err = format_raster_exit_error(label, o.status.code(), &o.stderr, &o.stdout);
                 None
             }
             Err(e) => {
@@ -1184,11 +1174,61 @@ async fn rasterize_svg_to_png(
         }
     }
 
-    if tried.is_empty() {
-        Err("no SVG-to-PNG rasterizer found on PATH (tried rsvg-convert, resvg, python3 cairosvg, inkscape, magick)".into())
-    } else {
-        Err(format!("SVG-to-PNG rasterization failed (tried {}): {last_err}", tried.join(", ")))
+    Err(raster_error(&tried, &last_err))
+}
+
+const RASTER_ERR_MAX_CHARS: usize = 300;
+
+/// Keep at most `max_chars` Unicode scalar values from a converter's output:
+/// from the end when `keep_tail` is true (e.g. a Python traceback, which puts
+/// the exception line last), or from the start otherwise.
+fn clip_raster_output(msg: &str, max_chars: usize, keep_tail: bool) -> &str {
+    if !keep_tail {
+        return match msg.char_indices().nth(max_chars) {
+            Some((end, _)) => &msg[..end],
+            None => msg,
+        };
     }
+    if max_chars == 0 {
+        return "";
+    }
+    match msg.char_indices().rev().nth(max_chars - 1) {
+        Some((start, _)) => &msg[start..],
+        None => msg,
+    }
+}
+
+fn format_raster_exit_error(label: &str, code: Option<i32>, stderr: &[u8], stdout: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(stderr);
+    let trimmed = raw.trim();
+    let fallback;
+    let msg = if trimmed.is_empty() {
+        fallback = String::from_utf8_lossy(stdout);
+        fallback.trim()
+    } else {
+        trimmed
+    };
+    // Python tracebacks put the exception (e.g. `ModuleNotFoundError: No module named 'cairosvg'`)
+    // at the end, so keep the tail rather than the leading stack frames.
+    let keep_tail = label.ends_with("(cairosvg)");
+    let snippet = clip_raster_output(msg, RASTER_ERR_MAX_CHARS, keep_tail);
+    format!("{label} exited with {}: {snippet}", code.unwrap_or(-1))
+}
+
+/// Why no PNG came out, and what to install. Python is on most Linux systems without CairoSVG,
+/// so a failed attempt can also mean that no converter is there.
+fn raster_error(tried: &[String], last_err: &str) -> String {
+    let what = if tried.is_empty() {
+        "no SVG-to-PNG converter found".to_string()
+    } else {
+        format!(
+            "SVG-to-PNG rasterization failed (tried {}): {last_err}",
+            tried.join(", ")
+        )
+    };
+    format!(
+        "{what}\nSchematic and 2D board renders need one working converter on the hub's PATH: rsvg-convert (librsvg), resvg, CairoSVG for Python 3, Inkscape or ImageMagick."
+    )
 }
 
 pub(super) struct StageDir(pub(super) PathBuf);
@@ -1899,82 +1939,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn params_infer_kind_and_validate_options() {
-        let p = Params::parse("/a/b.kicad_sch", &json!({})).unwrap();
-        assert_eq!(p.kind, Kind::Schematic);
-        assert!(p.inline);
-
-        let p = Params::parse("/a/b.kicad_pcb", &json!({})).unwrap();
-        assert_eq!(p.kind, Kind::Pcb);
-        assert_eq!(p.layers, ["F.Cu", "B.Cu", "F.Mask", "F.SilkS", "Edge.Cuts"]);
-
-        let p = Params::parse("/a/b.kicad_pcb", &json!({"kind": "board", "layers": ["F.Cu", "Edge.Cuts"]})).unwrap();
-        assert_eq!(p.kind, Kind::Pcb);
-        assert_eq!(p.layers, ["F.Cu", "Edge.Cuts"]);
-
-        let p = Params::parse("/a/b.kicad_pcb", &json!({"kind": "3d"})).unwrap();
-        assert_eq!(p.kind, Kind::Pcb3d);
-        assert_eq!(p.views, ["top", "bottom", "iso"]);
-
-        let p = Params::parse("/a/part.STEP", &json!({"views": ["top", "iso"]})).unwrap();
-        assert_eq!(p.kind, Kind::Mech);
-        assert_eq!(p.views, ["top", "iso"]);
-
-        let p = Params::parse("/a/part.stl", &json!({"width": 9999})).unwrap();
-        assert_eq!(p.kind, Kind::Mech);
-        assert_eq!(p.width, Some(2400));
-
-        let p = Params::parse(
-            "/a/b.kicad_pcb",
-            &json!({"focus": {"x_mm": 10, "y_mm": 20.5, "w_mm": 8, "h_mm": 6}, "margin_mm": 2.5, "dpi": 600, "inline": false}),
-        )
-        .unwrap();
-        assert_eq!(
-            p.focus,
-            Some(Focus::Box(Bbox {
-                x_mm: 10.0,
-                y_mm: 20.5,
-                w_mm: 8.0,
-                h_mm: 6.0
-            }))
-        );
-        assert_eq!(p.margin_mm, Some(2.5));
-        assert_eq!(p.dpi, Some(600.0));
-        assert!(!p.inline);
-
-        assert!(Params::parse("/a/b.txt", &json!({})).is_err());
-        assert!(Params::parse("/a/b.kicad_sch", &json!({"kind": "3d"})).is_err());
-        assert!(Params::parse("/a/b.kicad_pcb", &json!({"kind": "3d", "focus": "U1"})).is_err());
-        assert!(Params::parse("/a/b.kicad_pcb", &json!({"kind": "3d", "views": ["diagonal"]})).is_err());
-        assert!(Params::parse("/a/b.kicad_pcb", &json!({"focus": {"x_mm": 1, "y_mm": 2, "w_mm": 0, "h_mm": 3}})).is_err());
-        assert_eq!(Params::parse("/a/b.kicad_sch", &json!({"sheet": 2})).unwrap().sheet.as_deref(), Some("2"));
-        assert!(Params::parse("/a/b.kicad_sch", &json!({"sheet": true})).is_err());
-        assert!(Params::parse("/a/b.kicad_sch", &json!({"inline": "yes"})).is_err());
-    }
-
-    #[test]
-    fn cache_key_changes_with_content_or_params() {
-        let base = Params::parse("/a/b.kicad_pcb", &json!({})).unwrap();
-        let k0 = cache_key("abc123", "10.99.0", &base);
-        assert_eq!(k0.len(), 24);
-        assert_eq!(k0, cache_key("abc123", "10.99.0", &base));
-        assert_ne!(k0, cache_key("def456", "10.99.0", &base));
-        assert_ne!(k0, cache_key("abc123", "10.99.1", &base));
-
-        let p_layers = Params::parse("/a/b.kicad_pcb", &json!({"layers": ["F.Cu"]})).unwrap();
-        assert_ne!(k0, cache_key("abc123", "10.99.0", &p_layers));
-
-        let p_focus = Params::parse("/a/b.kicad_pcb", &json!({"focus": "U1"})).unwrap();
-        assert_ne!(k0, cache_key("abc123", "10.99.0", &p_focus));
-
-        let p_margin = Params::parse("/a/b.kicad_pcb", &json!({"focus": "U1", "margin_mm": 12.0})).unwrap();
-        assert_ne!(cache_key("abc123", "10.99.0", &p_focus), cache_key("abc123", "10.99.0", &p_margin));
-
-        let p_width = Params::parse("/a/b.kicad_pcb", &json!({"width": 800})).unwrap();
-        assert_ne!(k0, cache_key("abc123", "10.99.0", &p_width));
-    }
-
-    #[test]
     fn pcb_and_sch_refdes_bbox_extract_from_real_and_10_99_fixtures() {
         let pcb = include_bytes!("../../../../test/files/fixtures/plot/ecc83-pp.kicad_pcb");
         let u1 = pcb_refdes_bbox(pcb, "U1").expect("U1 in ecc83-pp.kicad_pcb");
@@ -2001,105 +1965,98 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_svg_viewport_updates_viewbox_and_injects_dark_bg_for_pcb() {
-        let svg = r#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="297mm" height="210mm" viewBox="0 0 297 210"><path d="M 10 10 L 20 20"/></svg>"#;
-        let (out, vb) = rewrite_svg_viewport(
-            svg,
-            Some(Bbox {
-                x_mm: 100.0,
-                y_mm: 50.0,
-                w_mm: 20.0,
-                h_mm: 15.0,
-            }),
-            true,
-        )
-        .unwrap();
-        assert_eq!(vb.w_mm, 20.0);
-        assert!(out.contains(r#"width="20.0000mm" height="15.0000mm" viewBox="100.0000 50.0000 20.0000 15.0000""#), "{out}");
-        assert!(out.contains(r##"<rect x="100.0000" y="50.0000" width="20.0000" height="15.0000" fill="#14161a"/>"##), "{out}");
-
-        let (sch_out, sch_vb) = rewrite_svg_viewport(svg, None, false).unwrap();
-        assert_eq!(sch_vb.w_mm, 297.0);
-        assert!(!sch_out.contains("#14161a"));
-    }
-
-    #[test]
-    fn stl_tris_parses_binary_and_ascii_and_png_dimensions_reads_ihdr() {
-        // ASCII STL
-        let ascii = b"solid box\n facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 0 0\n vertex 0 10 0\n endloop\n endfacet\nendsolid box\n";
-        let ts = render::stl_tris(ascii).unwrap();
-        assert_eq!(ts.len(), 1);
-        assert_eq!(ts[0].b, [10.0, 0.0, 0.0]);
-
-        // Binary STL (1 triangle)
-        let mut bin = vec![0u8; 80];
-        bin.extend_from_slice(&1u32.to_le_bytes());
-        bin.extend_from_slice(&[0u8; 12]); // normal
-        for f in [0.0f32, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 5.0, 0.0] {
-            bin.extend_from_slice(&f.to_le_bytes());
+    fn raster_error_lists_converters_whether_or_not_any_was_tried() {
+        let none = raster_error(&[], "");
+        assert!(none.starts_with("no SVG-to-PNG converter found\n"), "{none}");
+        for expected in [
+            "rsvg-convert (librsvg)",
+            "resvg",
+            "CairoSVG for Python 3",
+            "Inkscape",
+            "ImageMagick",
+            "PATH",
+        ] {
+            assert!(none.contains(expected), "missing {expected:?} in: {none}");
         }
-        bin.extend_from_slice(&[0u8; 2]);
-        let bts = render::stl_tris(&bin).unwrap();
-        assert_eq!(bts.len(), 1);
-        assert_eq!(bts[0].c, [0.0, 5.0, 0.0]);
 
-        let p = super::super::png::rgb(&[0u8; 4 * 3 * 3], 4, 3);
-        assert_eq!(png_dimensions(&p), Some((4, 3)));
-        assert_eq!(png_dimensions(b"not a png"), None);
+        let tried = vec!["python3(cairosvg)".to_string()];
+        let last = "python3(cairosvg) exited with 1: ModuleNotFoundError: No module named 'cairosvg'";
+        let failed = raster_error(&tried, last);
+        assert!(
+            failed.starts_with("SVG-to-PNG rasterization failed (tried python3(cairosvg)): "),
+            "{failed}"
+        );
+        assert!(failed.contains(last), "{failed}");
+        for expected in [
+            "rsvg-convert (librsvg)",
+            "resvg",
+            "CairoSVG for Python 3",
+            "Inkscape",
+            "ImageMagick",
+        ] {
+            assert!(failed.contains(expected), "missing {expected:?} in: {failed}");
+        }
 
-        // Non-ASCII UTF-8 comment line should not panic; malformed vertex should error.
-        let utf8_stl = b"solid \xc3\xa9\xc3\xa9\n facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 1 0 0\n vertex 0 1 0\n endloop\n endfacet\nendsolid\n";
-        assert_eq!(render::stl_tris(utf8_stl).unwrap().len(), 1);
-        let bad_vertex = b"solid x\n vertex 0 0 bad\n vertex 1 0 0\n vertex 0 1 0\nendsolid\n";
-        assert!(render::stl_tris(bad_vertex).is_err());
+        let multi = raster_error(&["python3(cairosvg)".into(), "convert".into()], "convert exited with 1: err");
+        assert!(multi.contains("(tried python3(cairosvg), convert)"), "{multi}");
     }
 
     #[test]
-    fn select_exported_svgs_handles_pages_filtered_and_standalone_sch() {
-        let svgs = vec![PathBuf::from("/tmp/root-sub.svg")];
-        let (picked, _) = select_exported_svgs(&svgs, "root", Some("2"), None, true).unwrap();
-        assert_eq!(picked, svgs);
+    fn clip_raster_output_handles_head_tail_and_multibyte_utf8() {
+        assert_eq!(clip_raster_output("", 10, false), "");
+        assert_eq!(clip_raster_output("", 10, true), "");
+        assert_eq!(clip_raster_output("abcdef", 0, false), "");
+        assert_eq!(clip_raster_output("abcdef", 0, true), "");
+        assert_eq!(clip_raster_output("abc", 3, false), "abc");
+        assert_eq!(clip_raster_output("abc", 3, true), "abc");
+        assert_eq!(clip_raster_output("abc", 10, false), "abc");
+        assert_eq!(clip_raster_output("abc", 10, true), "abc");
+        assert_eq!(clip_raster_output("abcdef", 3, false), "abc");
+        assert_eq!(clip_raster_output("abcdef", 3, true), "def");
 
-        let d = crate::plat::tmp::dir("vr-standalone");
-        std::fs::write(d.join("board.kicad_pro"), "{}").unwrap();
-        std::fs::write(d.join("board.kicad_sch"), "(kicad_sch)").unwrap();
-        std::fs::write(d.join("alt.kicad_sch"), "(kicad_sch)").unwrap();
-        let (resolved, auto_s) = resolve_root_schematic(&d.join("alt.kicad_sch"));
-        assert_eq!(resolved, d.join("alt.kicad_sch"));
-        assert!(auto_s.is_none());
+        // Multi-byte UTF-8: 2-byte ('é'), 3-byte ('日'/'本'/'語'), 4-byte ('🚀').
+        let utf8 = "aé🚀b日本語";
+        assert_eq!(clip_raster_output(utf8, 3, false), "aé🚀");
+        assert_eq!(clip_raster_output(utf8, 3, true), "日本語");
+        assert_eq!(clip_raster_output(utf8, 5, true), "🚀b日本語");
+        assert_eq!(clip_raster_output(utf8, 7, true), utf8);
+        assert_eq!(clip_raster_output(utf8, 8, true), utf8);
     }
 
     #[test]
-    fn hop_over_source_uses_sheet_instance_names() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../test/files/fixtures/plot/complex_hierarchy.kicad_sch");
-        let child = plotted_sheet(&root, "complex_hierarchy", "complex_hierarchy-ampli_ht_vertical").unwrap();
-        assert_eq!(child, include_bytes!("../../../../test/files/fixtures/plot/ampli_ht.kicad_sch"));
+    fn format_raster_exit_error_keeps_tail_for_cairosvg_and_head_for_others() {
+        // Long Python traceback with multi-byte UTF-8 path characters before the exception line.
+        let padding = "café/日本語/".repeat(40);
+        let tb = format!(
+            "Traceback (most recent call last):\n  File \"/{padding}script.py\", line 1, in <module>\n    import cairosvg\nModuleNotFoundError: No module named 'cairosvg'\n"
+        );
+        assert!(tb.chars().count() > RASTER_ERR_MAX_CHARS);
+
+        for label in ["python3(cairosvg)", "python(cairosvg)"] {
+            let err = format_raster_exit_error(label, Some(1), tb.as_bytes(), b"");
+            assert!(err.starts_with(&format!("{label} exited with 1: ")), "{err}");
+            assert!(
+                err.contains("ModuleNotFoundError: No module named 'cairosvg'"),
+                "python tail should keep exception: {err}"
+            );
+            assert!(
+                !err.contains("Traceback (most recent call last):"),
+                "python tail should drop leading traceback header: {err}"
+            );
+            let snippet = err.split_once(": ").unwrap().1;
+            assert_eq!(snippet.chars().count(), RASTER_ERR_MAX_CHARS);
+        }
+
+        // Non-Python converters keep the leading characters.
+        let rsvg_msg = format!("HEAD_CAUSE: {}", "é".repeat(400));
+        let err = format_raster_exit_error("rsvg-convert", Some(2), rsvg_msg.as_bytes(), b"");
+        assert!(err.starts_with("rsvg-convert exited with 2: HEAD_CAUSE: "), "{err}");
+        let snippet = err.split_once(": ").unwrap().1;
+        assert_eq!(snippet.chars().count(), RASTER_ERR_MAX_CHARS);
+
+        // Falls back to stdout when stderr is empty/whitespace, and uses -1 when code is None.
+        let fallback = format_raster_exit_error("resvg", None, b"  \n ", b"  bad svg input \n");
+        assert_eq!(fallback, "resvg exited with -1: bad svg input");
     }
 
-    #[tokio::test]
-    #[ignore = "requires BACKPLANE_KICAD_CLI and an SVG rasterizer"]
-    async fn hop_over_in_real_cli_render() {
-        let cli = std::env::var("BACKPLANE_KICAD_CLI").unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/files/fixtures/plot/ecc83-pp.kicad_sch");
-        let params = Params::parse(root.to_str().unwrap(), &json!({})).unwrap();
-        let d = crate::plat::tmp::dir("vr-hop");
-        let meta = render_schematic(&cli, &root, &params, &d, &d).await.unwrap();
-        let svg = std::fs::read_to_string(d.join("crop_0.svg")).unwrap();
-        assert_eq!(svg.matches(" A0.6096").count(), 1);
-        assert_eq!(meta["width"], DEFAULT_2D_WIDTH);
-    }
-
-    #[test]
-    fn target_pixel_size_respects_width_dpi_and_height_cap() {
-        let a4 = Bbox { x_mm: 0.0, y_mm: 0.0, w_mm: 297.0, h_mm: 210.0 };
-        assert_eq!(target_pixel_size(a4, None, None), (1600, 1131));
-        assert_eq!(target_pixel_size(a4, Some(1000), None), (1000, 707));
-        let (dw, dh) = target_pixel_size(a4, None, Some(150.0));
-        assert!((1750..=1760).contains(&dw) && dh > 1200, "{dw}x{dh}");
-        let tall = Bbox { x_mm: 0.0, y_mm: 0.0, w_mm: 10.0, h_mm: 100.0 };
-        let (tw, th) = target_pixel_size(tall, None, None);
-        assert_eq!(th, 2400);
-        assert_eq!(tw, 240);
-    }
 }

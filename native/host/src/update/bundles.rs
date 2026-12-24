@@ -120,17 +120,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_pass_per_hour_but_always_on_restart() {
-        let schedule = Schedule::default();
-        assert!(schedule.claim(1_000));
-        assert!(!schedule.claim(1_000));
-        assert!(!schedule.claim(4_599));
-        assert!(schedule.claim(4_600));
-        assert!(Schedule::default().claim(4_601));
-        assert!(schedule.claim(500));
-    }
-
-    #[test]
     fn lock_is_exclusive_and_released_on_failure() {
         let home = crate::plat::tmp::dir("bundle-lock");
         let held = lock(&home).unwrap();

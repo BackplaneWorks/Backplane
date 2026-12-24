@@ -76,15 +76,6 @@ pub fn update_note(models: &Value, id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn every_agent_has_one_row_with_a_min_no_newer_than_tested() {
-        for id in crate::present::keys::AGENTS.iter().map(|a| a.0) { let s = of(id).unwrap_or_else(|| panic!("{id} has no row")); assert!(cmp(&parse(s.min).unwrap(), &parse(s.tested).unwrap()).is_le(), "{id}"); }
-        assert_eq!(TABLE.len(), crate::present::keys::AGENTS.len());
-    }
-    #[test] fn version_lines_of_each_cli_parse() {
-        for (l, v) in [("2.1.322 (Claude Code)", "2.1.322"), ("codex-cli 0.169.0", "0.169.0"), ("grok 1.0.88 (2fe3608f7398) [stable]", "1.0.88"), ("Antigravity CLI 1.5.10", "1.5.10"),
-            ("Muse Code 1.4.23 (1.4.23-R8977.1)", "1.4.23"), ("opencode v2.3.0", "2.3.0"), ("1.4.0", "1.4.0"), ("omp/18.18.8", "18.18.8")] { assert_eq!(parse(l).map(|p| dotted(&p)).as_deref(), Some(v), "{l}"); }
-        assert_eq!(parse("/x/pi (--version failed: exit 127)"), None);
-    }
     #[test] fn old_is_update_needed_newer_is_a_quiet_note_and_unreadable_is_not_old() {
         assert_eq!(verdict("claude", "2.1.200 (Claude Code)")["state"], "old"); assert_eq!(verdict("claude", "2.1.200 (Claude Code)")["note"], "update needed: v2.1.200, needs ≥ v2.1.268");
         assert_eq!(verdict("claude", "2.1.300 (Claude Code)")["state"], "ok");

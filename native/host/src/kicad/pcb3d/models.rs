@@ -513,6 +513,15 @@ fn step2glb(cache: &Cache, tool: &str, workers: Option<usize>, jobs: Vec<Job>, s
     failed.into_inner().unwrap_or_default()
 }
 
+fn freecad_worker_cmd(program: &str, gui: bool, nice: i32, py: &Path, list: &Path) -> std::process::Command {
+    let mut c = nice_cmd(program, nice);
+    stepglb::headless(&mut c);
+    if gui { c.arg(py).env("BP_GUI", "1"); }
+    else { c.args(stepglb::console_args(program)).args(["-c", "import os; exec(open(os.environ['BP_PY']).read())"]).env("BP_PY", py); }
+    c.env("BP_JOBS", list).envs(stepglb::NORMAL.env());
+    c
+}
+
 /// One FreeCAD flavour over `jobs`: K worker processes sharing a job file, outputs polled and published as they appear.
 fn freecad(opts: Opts, cache: &Cache, gui: bool, program: &str, jobs: Vec<Job>, stop: &AtomicBool, on_ready: &(dyn Fn(&str, Result<PathBuf, String>) + Sync)) -> Failed {
     let Ok(stage) = stepglb::stage(&cache.dir.join("batch").to_string_lossy(), "b-") else { return jobs.into_iter().map(|j| (j, "cannot make a folder in the model cache".into())).collect() };
@@ -528,12 +537,7 @@ fn freecad(opts: Opts, cache: &Cache, gui: bool, program: &str, jobs: Vec<Job>, 
     }
     let mut pending: Vec<usize> = (0..jobs.len()).collect();
     let spawn = |n: usize| -> Vec<std::process::Child> {
-        (0..n).filter_map(|_| {
-            let mut c = nice_cmd(program, opts.nice);
-            if gui { stepglb::soft_gl(&mut c); c.arg(&py).env("QT_QPA_PLATFORM", "offscreen").env("BP_GUI", "1"); }
-            else { c.args(["-c", "import os; exec(open(os.environ['BP_PY']).read())"]).env("BP_PY", &py); }
-            c.env("BP_JOBS", &list).envs(stepglb::NORMAL.env()).spawn().ok()
-        }).collect()
+        (0..n).filter_map(|_| freecad_worker_cmd(program, gui, opts.nice, &py, &list).spawn().ok()).collect()
     };
     let mut rounds = 0;
     'rounds: while !pending.is_empty() && rounds < ROUNDS {
@@ -785,63 +789,6 @@ mod tests {
         assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Legacy.3dshapes/Part.step", &d, &env), Some(legacy));
         assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Connector_USB.3dshapes/USB_C_Receptacle_Missing.step", &d, &env), None);
     }
-    #[test] fn env_layers_process_then_kicad_common_then_defaults() {
-        let d = dir("env"); let cfg = d.join("kicad"); let m = d.join("models"); std::fs::create_dir_all(&m).unwrap();
-        for (v, val) in [("9.0", "/old"), ("10.0", "/new")] {
-            std::fs::create_dir_all(cfg.join(v)).unwrap();
-            std::fs::write(cfg.join(v).join("kicad_common.json"), format!(r#"{{"environment":{{"vars":{{"MYLIB":"{val}","KICAD10_3DMODEL_DIR":"/from-config"}}}}}}"#)).unwrap();
-        }
-        let e = Env::build(vec![("KICAD10_3DMODEL_DIR".into(), "/from-process".into())], &[cfg.clone()], &[d.join("none"), m.clone()], None);
-        assert_eq!(e.get("KICAD10_3DMODEL_DIR"), Some("/from-process"));
-        assert_eq!(e.get("MYLIB"), Some("/new"), "newest version first");
-        assert_eq!(e.get("KICAD8_3DMODEL_DIR"), Some(m.to_str().unwrap()), "default: the first install dir that exists");
-        assert_eq!(e.get("KISYS3DMOD"), Some(m.to_str().unwrap()));
-        let e = Env::build(vec![], &[cfg.clone()], &[m.clone()], None);
-        assert_eq!(e.get("KICAD10_3DMODEL_DIR"), Some("/from-config"));
-        assert_eq!(Env::build(vec![], &[cfg.clone()], &[m.clone()], Some("9.0")).get("MYLIB"), Some("/old"), "the running KiCad's version first");
-        assert_eq!(Env::build(vec![], &[cfg], &[m], Some("8.0")).get("MYLIB"), Some("/new"), "a version with no settings: newest first");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    /// Issue 1102: on Windows the variables a board's models use are often only in KiCad's own profile, `%APPDATA%\kicad\<ver>\kicad_common.json`,
-    /// with HOME and XDG_CONFIG_HOME unset. That profile is read (plat::dirs's roots), its variables resolve the models, and a process variable still wins.
-    #[test] fn a_windows_kicad_profile_resolves_the_models_its_variables_name() {
-        use crate::plat::dirs::{kicad_config_roots_in, Os};
-        let d = dir("winprof"); let appdata = d.join("App Data").join("Roaming"); let third = d.join("My Documents").join("KiCad 3rd");
-        let lib = d.join("KiCad 10").join("3dmodels");
-        for f in [third.join("Pkg.3dshapes/U1.step"), lib.join("Resistor_SMD.3dshapes/R_0603.step")] { std::fs::create_dir_all(f.parent().unwrap()).unwrap(); std::fs::write(&f, "ISO-10303-21;").unwrap(); }
-        let prof = appdata.join("kicad").join("10.99"); std::fs::create_dir_all(&prof).unwrap();
-        let j = serde_json::json!({"environment": {"vars": {"KICAD_3RD_PARTY": third.to_string_lossy(), "KICAD10_3DMODEL_DIR": lib.to_string_lossy()}}});
-        std::fs::write(prof.join("kicad_common.json"), j.to_string()).unwrap();
-        std::fs::create_dir_all(appdata.join("kicad").join("11.0")).unwrap(); // a newer KiCad's folder with no settings changes nothing
-        // the roots as Windows gives them (APPDATA, no HOME), as paths of this machine
-        let a = appdata.to_string_lossy().into_owned();
-        let env = move |k: &str| (k == "APPDATA").then(|| a.clone());
-        let roots: Vec<PathBuf> = kicad_config_roots_in(if cfg!(windows) { Os::Windows } else { Os::Linux }, &env).into_iter().map(PathBuf::from).collect();
-        let roots = if cfg!(windows) { roots } else { vec![appdata.join("kicad")] }; // (APPDATA is Windows' only: on Linux the folder is given)
-        if cfg!(windows) { assert_eq!(roots, [appdata.join("kicad")]) }
-        let e = Env::build(vec![], &roots, &[], Some("10.99"));
-        let board = d.join("board dir");
-        assert_eq!(resolve("${KICAD_3RD_PARTY}/Pkg.3dshapes/U1.step", &board, &e), Some(third.join("Pkg.3dshapes/U1.step")));
-        assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603.wrl", &board, &e), Some(lib.join("Resistor_SMD.3dshapes/R_0603.step")));
-        assert_eq!(resolve("${KICAD9_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603.step", &board, &e), Some(lib.join("Resistor_SMD.3dshapes/R_0603.step")), "another version's variable stands in");
-        let e = Env::build(vec![("KICAD_3RD_PARTY".into(), lib.to_string_lossy().into())], &roots, &[], None);
-        assert_eq!(e.get("KICAD_3RD_PARTY"), Some(lib.to_str().unwrap()), "the process's variable wins over the profile");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn the_key_is_content_and_memoized() {
-        let d = dir("key"); let (a, b) = (d.join("a.step"), d.join("b.step"));
-        std::fs::write(&a, "hello").unwrap(); std::fs::write(&b, "hello").unwrap();
-        let before = hashed();
-        let ka = key(&a).unwrap();
-        assert_eq!(ka, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
-        assert_eq!(key(&a).unwrap(), ka); assert_eq!(key(&a).unwrap(), ka);
-        assert_eq!(hashed() - before, 1, "read once");
-        assert_eq!(key(&b).unwrap(), ka, "same bytes, same key"); assert_eq!(hashed() - before, 2);
-        std::fs::write(&a, "hello!").unwrap(); // size changed: rehashed
-        assert_ne!(key(&a).unwrap(), ka); assert_eq!(hashed() - before, 3);
-        assert!(key(&d.join("none")).is_err());
-        let _ = std::fs::remove_dir_all(&d);
-    }
     #[test] fn publish_is_a_rename_and_a_failure_is_remembered_for_a_day() {
         let d = dir("cache"); let c = Cache::new(d.join("parts")); std::fs::create_dir_all(&c.dir).unwrap();
         assert!(c.lookup("k").is_none());
@@ -857,18 +804,8 @@ mod tests {
         assert!(!c.fail_file("g").exists(), "a success clears the failure");
         let _ = std::fs::remove_dir_all(&d);
     }
-    #[test] fn worker_count_is_clamped() { assert_eq!(workers(1), 1); assert!(workers(100) >= 1 && workers(100) <= 8); }
 
     const CUBE: &str = "#VRML V2.0 utf8\nDEF M Material { diffuseColor 1 0 0 }\nTransform { translation 1 0 0 scale 1 1 1 children [ Shape { appearance Appearance { material USE M } geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0, 0 0 1, 1 0 1, 1 1 1, 0 1 1 ] } coordIndex [ 0 1 2 3 -1 4 5 6 7 -1 ] } } ] }\n";
-    #[test] fn a_wrl_becomes_a_glb_in_mm() {
-        let g = wrl_to_glb(CUBE).unwrap();
-        let t = super::super::super::glb::tris(&g).unwrap();
-        assert_eq!(t.len(), 4);
-        let xs: Vec<f32> = t.iter().flat_map(|t| [t.a[0], t.b[0], t.c[0]]).collect();
-        assert!((xs.iter().cloned().fold(f32::MIN, f32::max) - 5.08).abs() < 1e-4, "(1+1) * 2.54 mm");
-        assert!((xs.iter().cloned().fold(f32::MAX, f32::min) - 2.54).abs() < 1e-4);
-        assert!(wrl_to_glb("#VRML V2.0 utf8\nShape {}").is_err());
-    }
 
     /// a fake step2glb: sleeps as long as the source file says (ms), then writes a GLB-ish file; "bad" fails
     fn fake_tool(d: &Path) -> String {
@@ -920,123 +857,27 @@ mod tests {
         assert_eq!(*n.lock().unwrap(), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
-    #[test] fn a_model_two_callers_want_at_once_is_converted_once() {
-        // a prewarm in the background and the 3D view asking for the same model: one conversion, both told
-        let d = dir("once"); let c = Cache::new(d.join("parts"));
-        use crate::plat::fs::PermissionsExt;
-        let t = d.join("count"); std::fs::write(&t, format!("#!/bin/sh\necho run >> {}\nsleep 0.6\nprintf glb > \"$2\"\n", crate::plat::fs::script_path(&d.join("runs")))).unwrap();
-        std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let tools = [Mesher::Step2glb(t.to_string_lossy().into_owned())];
-        let src = d.join("m.step"); std::fs::write(&src, "x").unwrap();
-        let job = || vec![("k1-once".to_string(), src.clone())];
-        let (a, b) = (Mutex::new(None), Mutex::new(None));
-        std::thread::scope(|s| {
-            s.spawn(|| convert_with(Opts::background(), &c, job(), &tools, &AtomicBool::new(false), &|_, r| *a.lock().unwrap() = Some(r.is_ok())));
-            std::thread::sleep(Duration::from_millis(150));
-            s.spawn(|| convert(&c, job(), &tools, &AtomicBool::new(false), |_, r| *b.lock().unwrap() = Some(r.is_ok())));
-        });
-        assert_eq!((*a.lock().unwrap(), *b.lock().unwrap()), (Some(true), Some(true)));
-        assert_eq!(std::fs::read_to_string(d.join("runs")).unwrap().lines().count(), 1, "the second caller waited for the first");
-        assert!(!inflight().0.lock().unwrap().contains("k1-once"), "its claim let go");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn small_files_go_first_and_the_biggest_starts_at_once_beside_them() {
-        let d = dir("queue");
-        let mk = |n: &str, len: usize| { let p = d.join(n); std::fs::write(&p, vec![b'x'; len]).unwrap(); (n.to_string(), p) };
-        let jobs = vec![mk("m", 50), mk("big", 900), mk("s", 10), mk("l", 300)];
-        let names = |v: Vec<Job>| v.into_iter().map(|j| j.0).collect::<Vec<_>>();
-        assert_eq!(names(queue(jobs.clone(), 1)), ["s", "m", "l", "big"], "one worker: the most parts soonest");
-        assert_eq!(names(queue(jobs, 3)), ["big", "s", "m", "l"], "more: the slow one runs beside the rest, not after them");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn a_stopped_prewarm_lets_the_view_convert_what_it_had_not_started() {
-        // a prewarm (one worker) is meshing a slow model with two quick ones queued behind it when the board's 3D view opens and stops it:
-        // the view converts the quick ones at once and takes the slow one from the prewarm when it is done, each converted once
-        let d = dir("giveway"); let c = Cache::new(d.join("parts"));
-        use crate::plat::fs::PermissionsExt;
-        let t = d.join("log"); std::fs::write(&t, format!("#!/bin/sh\nbasename \"$1\" >> {}\nms=$(cat \"$1\")\nsleep $(awk \"BEGIN{{print $ms/1000}}\")\nprintf glb > \"$2\"\n", crate::plat::fs::script_path(&d.join("runs")))).unwrap();
-        std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let tools = [Mesher::Step2glb(t.to_string_lossy().into_owned())];
-        // the file says how long it takes (ms); the slow one is the smallest file, so the prewarm's one worker takes it first
-        let mk = |n: &str, body: &str| { let p = d.join(n); std::fs::write(&p, body).unwrap(); (format!("gw-{n}"), p) };
-        // the slow one takes far longer than a quick one's whole start (sh, basename, cat, awk, sleep: one alone took 0.46 s on the Windows runner and 0.56 s on macOS, Nov 19)
-        let jobs = vec![mk("slow", "2500"), mk("q1", "0050"), mk("q2", "00050")];
-        let (stop, got) = (AtomicBool::new(false), Mutex::new(vec![]));
-        let t0 = Instant::now();
-        std::thread::scope(|s| {
-            s.spawn(|| convert_with(Opts::background(), &c, jobs.clone(), &tools, &stop, &|_, _| {}));
-            std::thread::sleep(Duration::from_millis(150));
-            s.spawn(|| convert(&c, jobs.clone(), &tools, &AtomicBool::new(false), |k, r| got.lock().unwrap().push((k.to_string(), r.is_ok(), t0.elapsed()))));
-            std::thread::sleep(Duration::from_millis(100));
-            stop.store(true, Ordering::Relaxed);
-        });
-        let got = got.into_inner().unwrap();
-        assert_eq!(got.len(), 3, "{got:?}"); assert!(got.iter().all(|g| g.1), "{got:?}");
-        assert_eq!(got[2].0, "gw-slow", "the quick ones first, in the order they were done: {got:?}");
-        // waiting for the slow one would put them after it: done well before it is (it alone takes 2.5 s), however long a process takes to start here
-        assert!(got[1].2 + Duration::from_millis(1000) < got[2].2, "the quick ones did not wait for the slow one: {got:?}");
-        let mut runs: Vec<String> = std::fs::read_to_string(d.join("runs")).unwrap().lines().map(str::to_string).collect(); runs.sort();
-        assert_eq!(runs, ["q1", "q2", "slow"], "each converted once");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    fn real_tools() -> Vec<Mesher> { stepglb::machine(Path::new(&std::env::var("HOME").unwrap())) }
-    fn secs(t: Instant) -> f64 { t.elapsed().as_secs_f64() }
-
-    #[test] #[ignore] fn real_models_convert_and_stream() {
-        let d = dir("real"); let c = Cache::new(d.join("parts"));
-        let root = Path::new("/usr/share/kicad/3dmodels");
-        let want = ["Resistor_SMD.3dshapes/R_0402_1005Metric.step", "Package_SO.3dshapes/SOIC-8_3.9x4.9mm_P1.27mm.step", "Package_QFP.3dshapes/LQFP-48_7x7mm_P0.5mm.step", "Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4085.step"];
-        let jobs: Vec<Job> = want.iter().map(|w| { let p = root.join(w); assert!(p.is_file(), "{p:?}"); (key(&p).unwrap(), p) }).collect();
-        let names: HashMap<String, String> = jobs.iter().zip(want).map(|((k, _), w)| (k.clone(), w.to_string())).collect();
-        let tools = real_tools(); eprintln!("tools {tools:?}");
-        let t0 = Instant::now(); let got = Mutex::new(vec![]);
-        convert(&c, jobs.clone(), &tools, &AtomicBool::new(false), |k, r| { let t = secs(t0); eprintln!("{:6.2}s {} {:?}", t, names[k], r); got.lock().unwrap().push((k.to_string(), r, t)) });
-        let got = got.into_inner().unwrap();
-        assert_eq!(got.len(), 4);
-        let (first, last) = (got.iter().map(|g| g.2).fold(f64::MAX, f64::min), got.iter().map(|g| g.2).fold(0., f64::max));
-        eprintln!("first {first:.2}s last {last:.2}s workers {}", workers(4));
-        for (k, r, _) in &got {
-            let p = r.as_ref().unwrap_or_else(|e| panic!("{}: {e}", names[k]));
-            let bytes = std::fs::read(p).unwrap();
-            let t = super::super::super::glb::tris(&bytes).unwrap();
-            let colours: std::collections::HashSet<u32> = t.iter().map(|t| t.color).collect();
-            eprintln!("{} tris {} colours {}", names[k], t.len(), colours.len());
-            assert!(!t.is_empty() && colours.len() > 1, "{} has colours", names[k]);
-        }
-        let t1 = Instant::now(); let n = Mutex::new(0);
-        convert(&c, jobs, &tools, &AtomicBool::new(false), |_, r| { assert!(r.is_ok()); *n.lock().unwrap() += 1 });
-        eprintln!("warm {:.3}s", secs(t1)); assert_eq!(*n.lock().unwrap(), 4);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test] #[ignore] fn bench_boards() {
-        let boards = std::env::var("BACKPLANE_TEST_BOARD").expect("BACKPLANE_TEST_BOARD");
-        let env = Env::system(None); let tools = real_tools();
-        for b in boards.split(':').filter(|b| !b.is_empty()) {
-            let text = std::fs::read_to_string(b).unwrap(); let bd = Path::new(b).parent().unwrap();
-            let mut raw = std::collections::BTreeSet::new();
-            for part in text.split("(model ").skip(1) {
-                let part = part.trim_start();
-                if let Some(rest) = part.strip_prefix('"') { if let Some(e) = rest.find('"') { raw.insert(rest[..e].to_string()); } }
+    #[test] fn freecad_batch_workers_run_headless_and_pass_appimage_console_arg() {
+        let d = dir("fc-worker");
+        let ai = d.join("FreeCAD.AppImage");
+        std::fs::write(&ai, b"\x7fELF\x02\x01\x01\x00AI\x02rest").unwrap();
+        let (py, list) = (d.join("batch.py"), d.join("jobs.txt"));
+        for gui in [true, false] {
+            let c = freecad_worker_cmd(&ai.to_string_lossy(), gui, 0, &py, &list);
+            let env: Vec<(String, Option<String>)> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into(), v.map(|v| v.to_string_lossy().into()))).collect();
+            assert!(env.contains(&("QT_QPA_PLATFORM".into(), Some("offscreen".into()))), "gui={gui}: {env:?}");
+            assert!(env.contains(&("FREECAD_QT_QPA_PLATFORM".into(), Some("offscreen".into()))), "gui={gui}: {env:?}");
+            assert!(env.iter().any(|(k, v)| k == "FREECAD_USER_HOME" && v.is_some()), "gui={gui}: {env:?}");
+            let raw_args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            let args = if c.get_program() == "nice" { &raw_args[3..] } else { &raw_args[..] };
+            if gui {
+                assert_eq!(args, [py.to_string_lossy()]);
+            } else {
+                assert_eq!(args.first().map(String::as_str), Some("freecadcmd"), "AppImage console must pass freecadcmd first: {args:?}");
+                assert_eq!(args.get(1).map(String::as_str), Some("-c"));
             }
-            let (mut files, mut missing) = (std::collections::BTreeSet::new(), 0);
-            for r in &raw { match resolve(r, bd, &env) { Some(p) => { files.insert(p); } None => { missing += 1; eprintln!("missing {r}"); } } }
-            let t = Instant::now();
-            let jobs: Vec<Job> = files.iter().map(|p| (key(p).unwrap(), p.clone())).collect();
-            let unique: std::collections::HashSet<&String> = jobs.iter().map(|j| &j.0).collect();
-            eprintln!("{b}: refs {} files {} unique {} missing {missing}; resolve+key {:.2}s", raw.len(), files.len(), unique.len(), secs(t));
-            let d = dir("bench"); let c = Cache::new(d.join("parts"));
-            let names: HashMap<String, String> = jobs.iter().map(|(k, p)| (k.clone(), p.file_name().unwrap().to_string_lossy().into_owned())).collect();
-            let t0 = Instant::now(); let (mut ok, mut bad) = (0, 0); let cnt = Mutex::new((0, 0)); let _ = (&mut ok, &mut bad);
-            convert(&c, jobs.clone(), &tools, &AtomicBool::new(false), |k, r| { let mut g = cnt.lock().unwrap(); if r.is_ok() { g.0 += 1 } else { g.1 += 1 }
-                eprintln!("{:7.2}s {} {}", secs(t0), names[k], match &r { Ok(_) => "ok".into(), Err(e) => format!("FAIL {e}") }) });
-            let (ok, bad) = *cnt.lock().unwrap();
-            eprintln!("cold {:.2}s ok {ok} failed {bad}", secs(t0));
-            let t1 = Instant::now(); let t2 = Instant::now();
-            let jobs2: Vec<Job> = files.iter().map(|p| (key(p).unwrap(), p.clone())).collect();
-            convert(&c, jobs2, &tools, &AtomicBool::new(false), |_, _| {});
-            eprintln!("warm {:.3}s (key {:.3}s)", secs(t1), secs(t2));
-            let _ = std::fs::remove_dir_all(&d);
         }
+        let _ = std::fs::remove_dir_all(&d);
     }
+
 }

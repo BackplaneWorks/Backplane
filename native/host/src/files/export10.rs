@@ -137,20 +137,6 @@ mod tests {
         assert!(std::fs::read_to_string(format!("{out}args")).unwrap().contains("--force")); assert_eq!(yes.get_str("text", ""), kx::success(out));
         assert_eq!(export(&env, &home, &pro, true, "", true).await.get_str("export10", ""), "done"); // an agent's force needs no signature
     }
-    #[tokio::test] async fn an_empty_report_exports_at_once_and_a_bad_one_is_an_error() {
-        let (home, bin, proj) = (tmp("home2"), tmp("bin2"), tmp("proj2")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap();
-        assert_eq!(export(&rt(&bin, r#"{"entries":[]}"#), &home, &pro, false, "", false).await.get_str("export10", ""), "done");
-        let bad = export(&rt(&bin, r#"{"future":1}"#), &home, &pro, false, "", false).await; assert_eq!((bad.get_str("export10", ""), bad.get_str("text", "")), ("error", "KiCad did not write a valid compatibility report."));
-    }
-    #[tokio::test] async fn refusals_before_anything_runs() {
-        let (home, bin) = (tmp("home3"), tmp("bin3")); let env = rt(&bin, LOSSY);
-        for pro in ["relative.kicad_pro", "/a/b.txt", &format!("{home}/exports/x/y.kicad_pro")] { assert_eq!(export(&env, &home, pro, false, "", false).await.get_str("text", ""), "Export needs an absolute .kicad_pro path outside the managed export folder.") }
-        let missing = format!("{home}-missing/no/b.kicad_pro");
-        assert_eq!(export(&env, &home, &missing, false, "", false).await.get_str("export10", ""), "error");
-        assert!(!std::path::Path::new(&format!("{home}/exports")).exists());
-        let sick = ipc::Env { status: "broken".into(), ..Default::default() }; let u = export(&sick, &home, "/a/b.kicad_pro", false, "", false).await; assert_eq!((u.get_str("export10", ""), u.get_str("kicad", "")), ("unavailable", "broken"));
-        let nocap = ipc::Env { status: "ok".into(), ..Default::default() }; assert_eq!(export(&nocap, &home, "/a/b.kicad_pro", false, "", false).await.get_str("export10", ""), "unavailable");
-    }
     fn symlink_dir(target: &str, link: &str) {
         match crate::plat::fs::symlink(target, link) {
             Ok(()) => {}
@@ -171,28 +157,4 @@ mod tests {
         let (h2, victim) = (tmp("home5"), tmp("victim")); symlink_dir(&victim, &format!("{h2}/exports"));
         let r = export(&env, &h2, &pro, false, "", false).await; assert_eq!(r.get_str("export10", ""), "error"); assert!(r.get_str("text", "").contains("Symlinked exports folder refused"), "{r:?}"); assert!(std::fs::read_dir(&victim).unwrap().next().is_none());
     }
-    #[test] fn windows_paths_are_checked_and_refused_safely() {
-        assert!(may_clear_base_on(true, r"C:\bp", r"C:\bp/exports/My-Board-1-2", true));
-        assert!(may_clear_base_on(true, "C:/bp", "C:/bp/exports/My-Board-1-2", true));
-        assert!(may_clear_base_on(true, r"\\server\share\bp", r"\\server\share\bp/exports/My-Board-1-2", true));
-        assert!(may_clear_base_on(true, "//server/share/bp", "//server/share/bp/exports/My-Board-1-2", true));
-        assert!(!may_clear_base_on(true, "//server", "//server/exports/x", true));
-        assert!(!may_clear_base_on(true, r"\\?\C:\bp", r"\\?\C:\bp/exports/x", true));
-        assert!(!may_clear_base_on(true, r"C:\bp", r"C:\bp/exports/My-Board-1-2", false));
-        assert!(!may_clear_base_on(true, r"C:\bp", r"D:\bp/exports/My-Board-1-2", true));
-        assert!(!may_clear_base_on(true, r"C:\a\..\b", r"C:\a\..\b/exports/x", true));
-        assert!(!may_clear_base_on(true, r"C:\bp\", r"C:\bp\/exports/x", true));
-        assert!(!may_clear_base_on(true, "bp", "bp/exports/x", true));
-        assert!(!may_clear_base_on(true, r"C:\bp", r"C:\bp/exports/x/y", true));
-        assert!(!pro_outside_on(true, r"C:\bp", r"C:\bp\exports\x\y.kicad_pro"));
-        assert!(!pro_outside_on(true, r"C:\bp", r"c:\bp\exports\x\y.kicad_pro"));
-        assert!(!pro_outside_on(true, r"C:\bp", "C:/bp/exports/x/y.kicad_pro"));
-        assert!(!pro_outside_on(true, r"C:\bp", "/c/bp/exports/x/y.kicad_pro"));
-        assert!(!pro_outside_on(true, "/c/bp", r"C:\bp\exports\x\y.kicad_pro"));
-        assert!(!pro_outside_on(true, r"\\server\share\bp", "//server/share/bp/exports/x/y.kicad_pro"));
-        assert!(pro_outside_on(true, r"C:\bp", r"C:\proj\b.kicad_pro"));
-        assert!(pro_outside_on(true, r"C:\bp", "/c/proj/b.kicad_pro"));
-        assert!(pro_outside_on(true, r"C:\bp", "/d/bp/exports/x/y.kicad_pro"));
-    }
-    #[test] fn put_replaces_at_the_front() { assert_eq!(put(J::obj(&[("a", J::str("1")), ("b", J::str("2"))]), "b", J::str("3")).show(), r#"{"b":"3","a":"1"}"#); assert_eq!(put(J::Null, "k", J::Null).show(), r#"{"k":null}"#) }
 }

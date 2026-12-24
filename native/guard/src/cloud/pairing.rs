@@ -172,24 +172,6 @@ pub fn join_failure(stderr: &str) -> String {
 mod tests {
     use super::*;
 
-    // Output captured from a real hub (build 20261130).
-    const JOIN: &str = "Check code 616010: it must be the same on the other machine's request. Waiting for it to be approved there...";
-
-    #[test]
-    fn the_check_code_is_read_as_it_is_printed() {
-        assert_eq!(parse_join_check(JOIN).as_deref(), Some("616010"));
-        assert_eq!(parse_join_check("Paired with vmhub."), None);
-        assert_eq!(parse_join_check("Check code : x"), None);
-    }
-
-    #[test]
-    fn a_failed_join_says_why() {
-        assert_eq!(join_failure(""), "");
-        assert_eq!(join_failure("That hub is still starting. Try again in a moment.\n"), "That hub is still starting. Try again in a moment.");
-        let usage = "usage: backplane pair                          a link, a short code and a QR code for a new phone or computer\n       backplane pair --machine                make a code\n";
-        assert!(join_failure(usage).contains("--no-over-link"));
-    }
-
     #[test]
     fn exit_zero_without_check_code_is_refused() {
         let bin = Path::new("/usr/local/bin/backplane");

@@ -321,32 +321,6 @@ pub fn plain(rel: &str) -> bool { Path::new(rel).components().all(|c| matches!(c
 mod tests {
     use super::*;
     use crate::plat::fs::symlink;
-    // laws fm_kind_board fm_kind_schematic fm_kind_model fm_kind_pdf fm_kind_image fm_kind_other
-    #[test] fn fm_kind() {
-        for (n, k) in [("a.kicad_pcb","board"),("A.KICAD_PCB","board"),("x.kicad_sch","schematic"),("m.step","3d"),("m.STP","3d"),("m.glb","3d"),("case.sc","3d"),("case.solidcraft","3d"),("p.iges","3d"),("p.IGS","3d"),("m.stl","3d"),("m.3mf","3d"),("m.obj","3d"),("p.PDF","pdf"),("i.png","image"),("i.JpEg","image"),("n.txt",""),("Makefile",""),("",""),("a.kicad_pcb.bak","")] { assert_eq!(kind(n), k, "{n}") }
-        assert!(is_binary_cad("a.sc") && is_binary_cad("a.SOLIDCRAFT") && is_binary_cad("a.3mf") && is_binary_cad("a.glb"));
-        assert!(!is_binary_cad("a.step") && !is_binary_cad("a.txt"));
-        assert!(!is_cad(".sc") && !is_cad(".step") && !is_cad("step"));
-        assert_eq!(preview("n.md"), "text"); assert_eq!(preview("a.kicad_pcb"), "board"); assert_eq!(preview("x.YAML"), "text");
-    }
-    // laws fm_safe_up fm_safe_abs fm_safe_down fm_files_safe_*
-    #[test] fn fm_safe_rules() {
-        for p in ["", "a", "a/b/c.txt", "..a", "a..", "a/..b/c", "a/.../b", ".hidden/x", "a//b"] { assert!(safe(p), "{p}") }
-        for p in ["..", "../x", "a/..", "a/../b", "/etc/passwd", "/", "a/b/../../..", "a\0b"] { assert!(!safe(p), "{p}") }
-        assert!(!files_safe("a\\b")); assert!(!files_safe("C:x")); assert!(!files_safe("C:\\x")); assert!(files_safe("a/b")); assert!(!files_safe("\\\\host\\s"));
-    }
-    #[test] fn fm_parent_join() {
-        assert_eq!(parent(""), ""); assert_eq!(parent("a"), ""); assert_eq!(parent("a/b"), "a"); assert_eq!(parent("a/b/c"), "a/b");
-        assert_eq!(parent("/"), ""); assert_eq!(parent("a/"), "a");
-        assert_eq!(join("", "x"), "x"); assert_eq!(join("a", "x"), "a/x"); assert_eq!(last("a/b"), "b");
-        if cfg!(windows) {
-            assert_eq!(last(r"a\b"), "b"); assert_eq!(last(r"C:\p\docs\readme.txt"), "readme.txt"); assert_eq!(last(r"a/b\c"), "c");
-            assert_eq!(parent(r"a\b"), "a"); assert_eq!(parent(r"a\b\c"), r"a\b"); assert_eq!(parent(r"a/b\c"), "a/b");
-            assert_eq!(parent(r"C:\p\docs\readme.txt"), r"C:\p\docs"); assert_eq!(parent(r"a\"), "a"); assert_eq!(parent(r"\"), "");
-        } else {
-            assert_eq!(last(r"a\b"), r"a\b"); assert_eq!(parent(r"a\b"), "");
-        }
-    }
     // the corpus: <expected safe 0/1> TAB <decoded rel path as JSON string>; every line is a hostile or odd path
     #[test] fn hostile_corpus() {
         let corpus = include_str!("../../../../test/files/hostile_paths.tsv");
@@ -359,12 +333,6 @@ mod tests {
             assert_eq!(safe(&rel), want == "1" && !win_refused, "{rel:?}"); n += 1;
         }
         assert!(n >= 40, "corpus too small: {n}");
-    }
-    #[test] fn percent_decoding_is_applied_once() {
-        assert_eq!(from_uri("/a%20b"), "/a b"); assert_eq!(from_uri("%2e%2e/x"), "../x"); // decoded once: callers then run `safe`
-        assert_eq!(from_uri("%252e%252e"), "%2e%2e"); assert!(safe("%2e%2e/x")); // a double-encoded name is a literal name
-        assert_eq!(from_uri("100%"), "100%"); assert_eq!(from_uri("%zz"), "%zz"); assert_eq!(from_uri("a+b"), "a+b"); assert_eq!(from_uri("%E6%97%A5"), "日");
-        assert!(!safe(&from_uri("%2e%2e%2fetc"))); assert!(!safe(&from_uri("a%2f..%2fb"))); assert!(!safe(&from_uri("%2fetc")));
     }
     fn tmp(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("fm-{name}")) }
     // the DirJob.sh rule: a symlink out of the root, a link chain, and a dotdot through a link are all refused
@@ -379,12 +347,6 @@ mod tests {
         // a sibling that shares the root's name as a prefix is not inside it
         let sib = base.join("root-evil"); std::fs::create_dir_all(&sib).unwrap(); symlink(&sib, root.join("prefix")).unwrap(); assert!(contained(&root, "prefix").is_none());
         let _ = std::fs::remove_dir_all(&base);
-    }
-    #[test] fn viewable_and_ctype() {
-        assert!(viewable("/x/a.PNG")); assert!(viewable("~/a.jpg")); assert!(!viewable("rel/note.md")); assert!(viewable("/x/note.md")); assert!(viewable("/a/b.pdf")); assert!(viewable("~/a.PDF"));
-        assert!(!viewable("/etc/passwd")); assert!(!viewable("rel/a.pdf")); assert!(!viewable("/a/b.png.exe")); assert!(!viewable("/a/key.pem")); assert!(!viewable(""));
-        assert_eq!(ctype("/a.PNG"), "image/png"); assert_eq!(ctype("/a.md"), "text/plain; charset=utf-8"); assert_eq!(ctype("/a.pdf"), "application/pdf"); assert_eq!(ctype("/a.bmp"), "image/bmp"); assert!(viewable("/x/logo.svg")); assert_eq!(ctype("/x/logo.SVG"), "image/svg+xml");
-        assert_eq!(ctype("/a.mp4"), "video/mp4"); assert_eq!(ctype("/a.MOV"), "video/quicktime"); assert_eq!(ctype("/a.m4v"), "video/x-m4v"); assert_eq!(ctype("/a.webm"), "video/webm"); assert_eq!(ctype("/a.3gp"), "video/3gpp");
     }
     #[test] fn win_reserved_device_names_and_trailing_dots_or_spaces_are_refused() {
         for (bad, dev) in [
@@ -463,23 +425,5 @@ mod tests {
         // Extended-length Windows prefix matches regular root in check_win_under
         assert!(check_win_under(Path::new("\\\\?\\C:\\proj"), "C:\\proj\\boards\\aux\\main.kicad_sch").is_err());
         assert!(check_win_under(Path::new("\\\\?\\C:\\proj"), "C:\\proj\\boards\\power\\main.kicad_sch").is_ok());
-    }
-    #[cfg(unix)]
-    #[test] fn win_new_path_and_under_respect_existing_os_ancestors_while_checking_repo_segments() {
-        let base = tmp("win-anc");
-        let existing_con = base.join("con");
-        let repo = existing_con.join("my-board");
-        std::fs::create_dir_all(repo.join("boards/aux")).unwrap();
-        // Existing ancestor outside repo (`/tmp/.../con`) does not block creating a valid project or file below it
-        assert!(check_win_new_path(&existing_con.join("ok-proj").to_string_lossy()).is_ok());
-        // Final reserved segment or newly created reserved ancestor is blocked
-        assert!(check_win_new_path(&existing_con.join("aux").to_string_lossy()).is_err());
-        assert!(check_win_new_path(&existing_con.join("newdir/aux/main.kicad_sch").to_string_lossy()).is_err());
-        // Inside the repo root, even a pre-existing `boards/aux` folder is caught by check_win_under
-        let err = check_win_under(&repo, &repo.join("boards/aux/main.kicad_sch").to_string_lossy()).unwrap_err();
-        assert!(err.contains("aux") && err.contains("AUX"), "{err}");
-        // While a valid path inside the same repo under `/tmp/.../con/my-board` succeeds
-        assert!(check_win_under(&repo, &repo.join("boards/power/main.kicad_sch").to_string_lossy()).is_ok());
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

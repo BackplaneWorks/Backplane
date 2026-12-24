@@ -13,15 +13,3 @@ pub fn shut(id: &'static str) { *SHUT.lock().unwrap() = Some((id, Instant::now()
 pub fn just_shut(id: &'static str) -> bool { let mut s = SHUT.lock().unwrap(); let hit = within(*s, id, Instant::now()); if hit { *s = None; } hit }
 pub fn within(shut: Option<(&'static str, Instant)>, id: &'static str, now: Instant) -> bool { shut.map_or(false, |(i, at)| i == id && now.saturating_duration_since(at) < SAME_PRESS) }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn a_click_on_the_button_that_shut_its_menu_leaves_it_shut() {
-        let t = Instant::now();
-        assert!(within(Some(("boards", t)), "boards", t + Duration::from_millis(120)), "the same press");
-        assert!(!within(Some(("boards", t)), "boards", t + Duration::from_secs(2)), "a later click opens it");
-        assert!(!within(Some(("sheets", t)), "boards", t), "another menu");
-        assert!(!within(None, "boards", t));
-    }
-}

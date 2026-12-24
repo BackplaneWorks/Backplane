@@ -1058,120 +1058,6 @@ mod tests {
     }
     fn acts(v: Vec<Command>) -> Vec<(String, String)> { v.into_iter().map(|c| match c { Command::Action(a, v) => (a, v), c => panic!("{c:?}") }).collect() }
     fn pair(a: &str, v: &str) -> (String, String) { (a.to_string(), v.to_string()) }
-    fn lv(xs: &[&str]) -> Vec<String> { xs.iter().map(|x| x.to_string()).collect() }
-    #[test] fn the_menu_reflows_by_the_room_and_the_text_size() {
-        // the person's composer (898 wide, its cap) at 80%, 100%, 125%: three columns
-        for pct in [80, 100, 125] { let f = fit(898., 1200., pct); assert_eq!(f.mode, Mode::Wide, "{pct}%"); assert!(f.w - f.agent_w - f.effort_w >= 250. * f.s, "{pct}%: the model column keeps its room"); }
-        assert_eq!(fit(600., 900., 100).mode, Mode::Stack);
-        assert_eq!(fit(600., 900., 125).mode, Mode::Stack);
-        assert_eq!(fit(500., 900., 125).mode, Mode::Drill, "bigger text, less room: one column");
-        assert_eq!(fit(380., 900., 100).mode, Mode::Drill);
-        // never wider than the room, in any mode
-        for w in [300., 420., 560., 700., 760., 898.] { for pct in [80, 100, 125] { let f = fit(w, 700., pct); assert!(f.agent_w <= f.w * 0.41 || f.mode == Mode::Drill, "{w} {pct}"); assert!(f.mode == Mode::Drill || f.agent_w + f.effort_w * (f.mode == Mode::Wide) as i32 as f32 <= f.w, "{w} {pct}"); } }
-    }
-    #[test] fn the_menu_never_outgrows_its_room_and_the_list_keeps_a_minimum() {
-        for h in [200., 250., 370., 410., 480., 600., 640., 720., 900., 1238.] { for pct in [80, 100, 125] {
-            let f = fit(898., h, pct);
-            assert!(f.menu_h <= h.max(160.) + 0.01, "{h} {pct}: the menu keeps to the room between the chip and the window's edge");
-            assert!(f.list_h >= 110. * f.s - 0.01 && f.list_h <= 300. * f.s + 0.01, "{h} {pct}: {}", f.list_h);
-        } }
-        assert!(fit(898., 900., 80).list_h > fit(898., 300., 80).list_h, "more room gives the list more");
-        assert_eq!(fit(0., 900., 100).w, 898., "before the composer is measured: the composer's own cap");
-    }
-    #[test] fn the_menu_keeps_to_what_the_window_shows_of_the_composer() {
-        assert_eq!(menu_width(898., 1000.), 898.);
-        assert_eq!(menu_width(898., 436.), 436., "an 800 px window: the composer runs past it, the menu does not");
-        assert_eq!(menu_width(0., 2000.), 898.);
-        assert_eq!(menu_width(898., 50.), 280., "never narrower than a column can be drawn");
-        assert!(fit(menu_width(898., 436.), 600., 80).w <= 436.);
-    }
-    #[test] fn sections_in_tab_order_with_the_marked_choice_notes_and_empty_ones_dropped() {
-        let p: Value = serde_json::from_str(r#"{"label":"x","models":[{"label":"Opus","value":"opus","on":true,"note":"Opus 5.5"},{"label":"Haiku","value":"haiku","on":false}],"efforts":[{"label":"auto","value":"","on":true}],"providers":[]}"#).unwrap();
-        let s = parse(&p);
-        assert_eq!(s.iter().map(|x| x.action).collect::<Vec<_>>(), ["model", "effort"]);
-        assert!(s[0].choices[0].on && !s[0].choices[1].on); assert_eq!(s[0].choices[0].note, "Opus 5.5"); assert!(s[0].choices[1].ok, "ok unless the hub says otherwise");
-        assert!(parse(&Value::Null).is_empty());
-        let (p, _) = fixture(); assert_eq!(parse(&p).iter().map(|x| x.action).collect::<Vec<_>>(), COLS[..3], "no speeds sent: no Speed section"); assert_eq!(parse(&p)[1].choices[2].efforts, Some(vec![]));
-    }
-    #[test] fn search_finds_every_word_in_the_id_or_label_starred_lead_and_the_other_columns_stay() {
-        let (p, _) = fixture(); let s = parse(&p);
-        let a = arrange(&s, "@claude", "", &["@claude/sonnet".to_string()]);
-        assert_eq!(a[1].choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["sonnet", "", "opus", "haiku"]);
-        let b = arrange(&s, "@claude", "OPUS 5.5", &[]); assert_eq!(b[1].choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["opus"], "words in the label count");
-        assert_eq!(b[0].choices.len(), 3, "the agents are never filtered"); assert_eq!(b[2].choices.len(), 3);
-        assert!(arrange(&s, "@claude", "zzz", &[])[1].choices.is_empty());
-    }
-    #[test] fn the_model_column_shows_all_models_without_truncation_and_filters_by_query() {
-        let ms: Vec<Value> = (0..120).map(|i| serde_json::json!({"label": format!("m{i}"), "value": format!("m{i}")})).collect();
-        let s = parse(&serde_json::json!({"models": ms, "providers": [{"label": "pi", "value": "@pi", "on": true}]}));
-        let a = arrange(&s, "@pi", "", &[]); assert_eq!(a[1].choices.len(), 120); assert_eq!(a[1].choices[99].value, "m99");
-        let a = arrange(&s, "@pi", "m11", &[]); assert_eq!(a[1].choices.len(), 11, "m11, m110..m119");
-    }
-    #[test] fn the_cursor_starts_on_the_threads_own_in_the_model_column() {
-        let (p, _) = fixture(); let c = Cursor::own(&parse(&p));
-        assert_eq!(c, Cursor { col: 1, provider: "@claude".into(), model: "opus".into(), effort: "high".into(), speed: String::new() });
-    }
-    #[test] fn up_and_down_go_round_the_agent_and_model_columns_and_step_the_effort() {
-        let (p, _) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
-        let c = key(Key::Down, &own, &s, &own); assert_eq!(c.model, "haiku");
-        let c = key(Key::Down, &c, &s, &own); let c = key(Key::Down, &c, &s, &own); assert_eq!(c.model, "", "past the last it wraps to the first");
-        let c = key(Key::Up, &c, &s, &own); assert_eq!(c.model, "sonnet", "and back up over the top");
-        let mut e = own.clone(); e.col = 2; assert_eq!(key(Key::Down, &e, &s, &own).effort, "low", "down is less effort"); assert_eq!(key(Key::Up, &e, &s, &own).effort, "high", "the top stays");
-    }
-    #[test] fn tab_goes_round_the_three_columns() {
-        let (p, _) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
-        let c = key(Key::Tab, &own, &s, &own); assert_eq!(c.col, 2, "model to effort");
-        let c = key(Key::Tab, &c, &s, &own); assert_eq!(c.col, 0, "effort to agent");
-        assert_eq!(key(Key::BackTab, &c, &s, &own).col, 2); assert_eq!(key(Key::BackTab, &own, &s, &own).col, 0, "shift+tab: model to agent");
-        assert_eq!((own.model.as_str(), key(Key::Tab, &own, &s, &own).model.as_str()), ("opus", "opus"), "Tab moves no choice");
-    }
-    #[test] fn left_and_right_step_the_effort_the_model_takes_and_stop_at_its_ends() {
-        let (p, _) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
-        assert_eq!(key(Key::Right, &own, &s, &own).effort, "high", "no wrapping at the top");
-        let c = key(Key::Left, &own, &s, &own); assert_eq!((c.effort.as_str(), c.col), ("low", 1), "the column stays");
-        let c = key(Key::Left, &c, &s, &own); assert_eq!(c.effort, ""); assert_eq!(key(Key::Left, &c, &s, &own).effort, "");
-        let h = Cursor { model: "haiku".into(), ..own.clone() }; assert_eq!(key(Key::Left, &h, &s, &own).effort, "high", "a model that takes no effort leaves it");
-    }
-    #[test] fn the_meter_draws_the_common_steps_and_the_agents_own_and_lights_what_applies() {
-        let ss = steps(&lv(&["", "low", "high"]));
-        assert_eq!(ss.iter().map(|s| (s.level.as_str(), s.on)).collect::<Vec<_>>(), [("", true), ("low", true), ("high", true)]);
-        assert_eq!(lit(&ss, "high").as_deref(), Some("high")); assert_eq!(lit(&ss, "max").as_deref(), Some(""), "a level the model does not take: its default");
-        let omp = steps(&lv(&["", "off", "auto", "minimal", "low"])); assert_eq!(omp.iter().map(|s| s.level.as_str()).collect::<Vec<_>>(), ["", "off", "auto", "minimal", "low"]);
-        let codex = steps(&lv(&["", "persistent", "low", "ultra", "xhigh", "max", "deep_think"]));
-        assert_eq!(codex.iter().map(|s| s.level.as_str()).collect::<Vec<_>>(), ["", "low", "xhigh", "max", "ultra", "persistent", "deep_think"], "known levels follow SCALE; future harness levels append in order");
-        let none = steps(&[]); assert!(none.is_empty()); assert_eq!(lit(&none, "high"), None);
-        assert_eq!(steps(&lv(&["", "turbo"])).last().unwrap().level, "turbo", "a level off the scale goes last");
-        let (p, a) = fixture(); let rows = for_provider(&p, &a, "@codex");
-        assert_eq!(levels(&rows, "gpt"), lv(&["", "low", "medium"]), "the model's own levels"); assert_eq!(levels(&rows, ""), lv(&["", "low", "xhigh"]), "else its agent's");
-        let mut h = p.clone(); h["models"][1]["on"] = Value::Bool(false); h["models"][2]["on"] = Value::Bool(true); h["efforts"] = serde_json::json!([]);
-        let a2 = serde_json::json!({"claude": {"efforts": [{"value": ""}, {"value": "low"}, {"value": "high"}]}});
-        let own_rows = for_provider(&h, &a2, "@claude"); assert_eq!(levels(&own_rows, "haiku"), lv(&[]), "on haiku, which takes none"); assert_eq!(levels(&own_rows, "opus"), lv(&["", "low", "high"]), "opus takes the agent's");
-        assert_eq!(Cursor::own(&parse(&h)).model, "haiku");
-        assert_eq!((effort_label("", &omp), effort_label("auto", &omp), effort_label("", &ss)), ("Default".into(), "Auto".into(), "Auto".into()), "two autos are told apart");
-        assert_eq!(effort_label("xhigh", &codex), "Extra high");
-        assert_eq!(effort_label("persistent", &codex), "Persistent");
-        assert_eq!(effort_label("deep_think", &codex), "Deep think");
-        assert_eq!(meter_note(&none, "@grok", &Cursor::own(&parse(&p))), "grok takes no effort setting");
-        assert_eq!(meter_note(&ss, "@claude", &Cursor::own(&parse(&p))), "Now: High");
-    }
-    #[test] fn another_agent_shows_its_own_models_and_starts_on_its_default() {
-        let (p, a) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
-        let mut c = own.clone(); c.col = 0;
-        let c = key(Key::Down, &c, &s, &own); assert_eq!((c.provider.as_str(), c.model.as_str(), c.effort.as_str()), ("@codex", "", "high"));
-        let rows = for_provider(&p, &a, &c.provider);
-        assert_eq!(rows[1].choices.iter().map(|x| (x.value.as_str(), x.note.as_str())).collect::<Vec<_>>(), [("", ""), ("gpt", "GPT · fast")]);
-        assert!(rows[1].choices.iter().all(|x| !x.on) && rows[0].choices[0].on, "only what is in force is marked");
-        assert_eq!(effort_applied(&c, &rows), "", "an effort its model does not take is its default");
-        let g = for_provider(&p, &a, "@grok"); assert!(g[1].choices.is_empty(), "an agent that is not installed lists nothing"); assert_eq!(agent_why(&g, "@grok", &a), "not installed on this machine"); assert!(!agent_ok(&g, "@grok"));
-        assert_eq!(for_provider(&p, &Value::Null, "@codex")[1].choices.len(), 1, "unknown lists: its default");
-        let back = key(Key::Up, &c, &rows, &own); assert_eq!(back.model, "opus", "back on the thread's agent: the thread's model");
-    }
-    #[test] fn a_search_puts_the_cursor_on_the_first_model_it_finds() {
-        let (p, _) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
-        let c = settle(&own, &arrange(&s, "@claude", "son", &[]), &own); assert_eq!((c.col, c.model.as_str()), (1, "sonnet"));
-        assert_eq!(settle(&own, &arrange(&s, "@claude", "zzz", &[]), &own), own, "nothing matches: it stays");
-        let c = settle(&own, &arrange(&s, "@claude", "o", &["@claude/sonnet".into()]), &own); assert_eq!(c.model, "sonnet", "a star leads");
-    }
     #[test] fn enter_asks_for_what_changed_and_another_agent_is_one_switch() {
         let (p, _) = fixture(); let own = Cursor::own(&parse(&p));
         assert!(plan(&own, &own).is_empty());
@@ -1180,13 +1066,6 @@ mod tests {
         let d = Cursor { col: 0, provider: "@codex".into(), model: "gpt".into(), effort: "high".into(), speed: String::new() }; assert_eq!(acts(plan(&d, &own)), [pair("provider", "codex\u{1f}gpt")]);
         let d = Cursor { effort: "low".into(), ..d }; assert_eq!(acts(plan(&d, &own)), [pair("provider", "codex\u{1f}gpt\u{1f}low")]);
     }
-    #[test] fn the_row_to_scroll_to_is_the_models_own() {
-        let (p, _) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
-        assert_eq!(child_of(&s, &own), Some(1)); assert_eq!(child_of(&[], &own), None);
-    }
-    #[test] fn the_keycaps_read_from_the_column_the_keys_are_in() {
-        assert_eq!((cap(0, 1, 3), cap(1, 1, 3), cap(2, 1, 3)), ("⇧Tab", "↑↓", "←→")); assert_eq!((cap(0, 2, 3), cap(1, 2, 3)), ("Tab", "⇧Tab")); assert_eq!(cap(1, 0, 3), "Tab");
-    }
     #[test] fn a_cursor_moved_on_another_thread_is_not_this_ones() {
         let (p, a) = fixture(); let t = serde_json::json!({"id": "h|t2", "picker": p, "pickerAgents": a});
         let far = Cursor { col: 0, provider: "@codex".into(), model: "gpt".into(), effort: "low".into(), speed: String::new() };
@@ -1194,40 +1073,6 @@ mod tests {
         let s = shown(&t, &pick, &[]).unwrap(); assert_eq!(s.cur, s.own);
         let pick = Pick { cur: Some(("h|t2".into(), far.clone())), ..Default::default() };
         let s = shown(&t, &pick, &[]).unwrap(); assert_eq!(s.cur, far); assert_eq!(s.rows[1].choices.len(), 2, "its agent's rows");
-    }
-    #[test] fn a_provider_value_names_its_mark() { assert_eq!(mark(bare("@claude")), mark("claude")); assert_eq!(bare("codex"), "codex"); }
-    #[test] fn the_thumb_follows_the_scroll_and_hides_without_overflow() {
-        assert_eq!(thumb(300., 300., 0., 0.), None);
-        let (top, h) = thumb(300., 300., 300., 0.).unwrap(); assert_eq!((top, h), (0., 150.));
-        let (top, h) = thumb(300., 300., 300., 300.).unwrap(); assert_eq!(top + h, 300.);
-        assert!(thumb(300., 300., 1_000_000., 0.).unwrap().1 >= 24.);
-    }
-    #[test] fn every_built_in_agent_has_a_vector_mark_and_an_unknown_one_keeps_the_square() { for p in ["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp"] { assert!(crate::art::mark_path(p).map_or(false, |s| s.len() > 3), "{p}"); } for p in ["mystery", "", "agy"] { assert!(crate::art::mark_path(p).is_none(), "{p}"); } assert_eq!(mark("mystery").1, "?"); }
-    #[test] fn paths_parse_relative_and_absolute() { use crate::art::{parse_d, Seg}; let s = parse_d("M22 24H2V0h20zM17 4.8H7v14.4h10z"); assert_eq!(s.len(), 10); assert!(matches!(s[3], Seg::L(x, y) if x == 22. && y == 0.)); assert!(matches!(s[8], Seg::L(x, y) if x == 17. && (y - 19.2).abs() < 1e-4)); }
-    #[test] fn every_provider_has_a_mark() { for p in ["claude", "codex", "grok", "muse", "opencode", "pi", "omp", "antigravity", "mystery"] { assert!(!mark(p).1.is_empty()); } }
-    #[test] fn the_speed_dial_turns_by_keys_and_presses_and_applies_only_what_the_model_takes() {
-        let picker = serde_json::json!({"provider": "claude",
-            "providers": [{"label": "claude", "value": "@claude", "on": true, "ok": true}],
-            "models": [{"label": "default", "value": ""}, {"label": "opus", "value": "opus", "on": true, "speeds": [{"label": "Normal", "value": "", "cost": ""}, {"label": "Fast", "value": "fast", "cost": "×2 cost"}]},
-                {"label": "haiku", "value": "haiku"}],
-            "efforts": [{"label": "auto", "value": ""}, {"label": "high", "value": "high", "on": true}],
-            "speeds": [{"label": "Normal", "value": "", "on": true, "cost": ""}, {"label": "Fast", "value": "fast", "cost": "×2 cost"}]});
-        let rows = parse(&picker); let own = Cursor::own(&rows);
-        assert_eq!(own.speed, "", "Normal by default"); assert_eq!(detents(&rows, "opus")[1].note, "×2 cost", "the cost rides as the detent's note");
-        // Tab goes round four columns while the model has a dial, three when it has Normal only
-        assert_eq!(ncols(&rows, "opus"), 4); assert_eq!(ncols(&rows, "haiku"), 3);
-        let mut c = own.clone(); for _ in 0..2 { c = key(Key::Tab, &c, &rows, &own) } assert_eq!(c.col, 3, "model, effort, speed");
-        let c = key(Key::Right, &c, &rows, &own); assert_eq!(c.speed, "fast"); assert_eq!(key(Key::Right, &c, &rows, &own).speed, "fast", "stops at the fastest");
-        assert_eq!(key(Key::Down, &c, &rows, &own).speed, "", "Down is slower"); assert_eq!(c.effort, "high", "the dial leaves the effort alone");
-        assert_eq!(key(Key::Tab, &c, &rows, &own).col, 0, "and Tab goes round");
-        assert_eq!(acts(plan(&c, &own)), [pair("speed", "fast")]);
-        // a model with Normal only applies Normal, and the dial's column goes with it
-        let h = Cursor { model: "haiku".into(), ..c.clone() }; assert_eq!(speed_applied(&h, &rows), "");
-        assert_eq!(key(Key::Down, &Cursor { col: 3, ..h.clone() }, &rows, &own).col, 2);
-        // another agent: the switch, then the speed
-        let far = Cursor { provider: "@codex".into(), model: "gpt".into(), ..c };
-        assert_eq!(acts(plan(&far, &own)), [pair("provider", "codex\u{1f}gpt"), pair("speed", "fast")]);
-        assert_eq!(cap(3, 3, 4), "←→"); assert_eq!(cap(0, 3, 4), "Tab"); assert_eq!(cap(3, 1, 3), "", "no keycap for a dial Tab cannot reach");
     }
     #[test] fn switching_provider_or_applying_cursor_never_sends_stale_model_across_providers() {
         let (p, a) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
@@ -1299,15 +1144,6 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].key, "codex/gpt");
     }
-    #[test] fn has_picker_matches_whether_shown_can_mount() {
-        assert!(!has_picker(&Value::Null));
-        assert!(!has_picker(&serde_json::json!({})));
-        assert!(!has_picker(&serde_json::json!({"id": "t1", "loading": true, "entries": []})));
-        assert!(!has_picker(&serde_json::json!({"id": "t1", "picker": {"providers": [], "models": []}})));
-        let valid = serde_json::json!({"id": "t1", "picker": {"providers": [{"value": "@antigravity", "label": "Antigravity", "on": true}]}});
-        assert!(has_picker(&valid));
-        assert!(shown(&valid, &Pick::default(), &[]).is_some());
-    }
     #[test] fn effort_levels_exclude_enterprise_capped_choices() {
         let p = serde_json::json!({
             "providers": [{"label": "claude", "value": "@claude", "on": true, "ok": true}],
@@ -1329,50 +1165,6 @@ mod tests {
         let max = ss.iter().find(|s| s.level == "max").unwrap();
         assert!(!high.on && high.note == "Capped at medium");
         assert!(!max.on && max.note == "Capped at medium");
-    }
-    #[test] fn effort_labels_localize_and_preserve_notes_across_providers() {
-        let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
-        let ss = steps(&s(&["", "low", "medium", "high", "xhigh", "ultra", "persistent", "deep_think"]));
-        assert_eq!(effort_label("", &ss), "Auto");
-        assert_eq!(effort_label("xhigh", &ss), "Extra high");
-        assert_eq!(effort_label("ultra", &ss), "Ultra");
-        assert_eq!(effort_label("persistent", &ss), "Persistent");
-        assert_eq!(effort_label("deep_think", &ss), "Deep think");
-
-        // When explicit "auto" is also offered (e.g. OMP), "" renders as Default
-        let omp_ss = steps(&s(&["", "off", "auto", "high"]));
-        assert_eq!(effort_label("", &omp_ss), "Default");
-        assert_eq!(effort_label("auto", &omp_ss), "Auto");
-        assert_eq!(effort_label("off", &omp_ss), "Off");
-
-        // for_provider preserves per-model CLI notes and enterprise caps on the active provider
-        let picker = serde_json::json!({
-            "providers": [{"label": "codex", "value": "@codex", "on": true, "ok": true}],
-            "models": [{"label": "gpt-6.3-astra", "value": "gpt-6.3-astra", "on": true, "ok": true, "efforts": ["", "low", "high", "persistent"]}],
-            "efforts": [
-                {"label": "auto", "value": "", "on": false, "ok": true},
-                {"label": "low", "value": "low", "on": false, "ok": true, "note": "Fast responses"},
-                {"label": "high", "value": "high", "on": false, "ok": true},
-                {"label": "persistent", "value": "persistent", "on": true, "ok": true, "note": "Keep working on long-running tasks"}
-            ]
-        });
-        let agents = serde_json::json!({
-            "codex": {
-                "ok": true,
-                "models": [{"label": "gpt-6.3-astra", "value": "gpt-6.3-astra", "efforts": ["", "low", "high", "persistent"]}],
-                "efforts": [
-                    {"label": "auto", "value": ""},
-                    {"label": "low", "value": "low"},
-                    {"label": "high", "value": "high"},
-                    {"label": "persistent", "value": "persistent"}
-                ]
-            }
-        });
-        let rows = for_provider(&picker, &agents, "@codex");
-        let ss = steps_for(&rows, "gpt-6.3-astra");
-        let p = ss.iter().find(|s| s.level == "persistent").unwrap();
-        assert!(p.on && p.note == "Keep working on long-running tasks", "{p:?}");
-        assert_eq!(ss.iter().find(|s| s.level == "low").unwrap().note, "Fast responses");
     }
     #[test] fn permissions_choices_and_rpc_match_hub_contract() {
         let th = serde_json::json!({

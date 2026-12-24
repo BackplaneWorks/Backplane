@@ -1,7 +1,7 @@
 import Foundation
 
 // Pure mobile onboarding state machine shared in design and test cases (test/mobile/onboarding_cases.json)
-// with Android's OnboardingLogic.kt. Foundation only so Tests/OnboardingLogicTests.swift compiles it alone.
+// with Android's OnboardingLogic.kt. Foundation only.
 enum OnboardingLogic {
     enum Step: String, Equatable, CaseIterable {
         case welcome

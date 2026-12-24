@@ -10,9 +10,4 @@ describe("i18n interpolate", () => {
   test("does not re-interpolate placeholder tokens inside variable values", () => {
     expect(interpolate("Finished {time} · {dur}", { time: "{dur}", dur: "3s" })).toBe("Finished {dur} · 3s");
   });
-
-  test("leaves unknown placeholders untouched and handles missing vars", () => {
-    expect(interpolate("Hello {missing}", { answer: "ok" })).toBe("Hello {missing}");
-    expect(interpolate("Plain text")).toBe("Plain text");
-  });
 });

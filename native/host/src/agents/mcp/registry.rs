@@ -4,7 +4,7 @@ use super::{kicad_code, pilot, tscircuit_def, ToolSet, IMPLEMENTED};
 use crate::{
     agents::{blender, discovery, sexcrandr, solidcad, wake},
     bots::{focus_tools, ledger, mail, recall, swarm, tools},
-    fab, files, google, mcpx, plan, review, settings, skillx, term,
+    fab, files, google, mcpx, plan, push::widgets, review, settings, skillx, term,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -53,6 +53,7 @@ tool_sets! {
         swarm::room_defs(),
     ].concat(),
     focus_tools::FocusTools => checked(&focus_tools::TOOL_NAMES, focus_tools::tool_defs()),
+    widgets::Tools => checked(widgets::NAMES, widgets::defs()),
     mail::tools::MailTools => checked(&mail::tools::OWN, mail::tools::OWN.map(mail::tools::tool).into()),
     recall::Tools => recall::defs(),
     google::tools::GoogleTools => checked(&google::tools::NAMES, google::tools::defs()),

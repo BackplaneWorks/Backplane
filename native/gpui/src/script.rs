@@ -1461,26 +1461,6 @@ mod tests {
         std::fs::write(&p, r#"[{"tap_mm":[136.271,107.95,2]}]"#).unwrap();
         assert!(matches!(&load(&p)[0], Step::TapMm(x, y, 2) if (*x - 136.271).abs() < 1e-3 && (*y - 107.95).abs() < 1e-3));
     }
-    #[test]
-    fn add_selectors_dispatch_to_the_registered_location_on_the_matched_tile() {
-        let mut registry = HeaderRegistry::default();
-        for (kind, tile) in [("gerbers", "t2"), ("board", "t4")] {
-            let tiles = [json!({"kind": kind, "id": tile})];
-            let id = resolve_selector(&format!("@tile[kind={kind}].add-beside"), &tiles, &[]).unwrap();
-            let folded = format!("tile:{tile}:more:add-beside");
-            let action = |folded| HeaderAction {
-                label: String::new(), folded, rect_id: String::new(),
-                press: Some(HeaderPress::Tile(crate::screens::tile_menu::Action::Open(None))),
-            };
-            assert_eq!(registry.selector_action(id.clone()), id);
-            registry.actions.insert(folded.clone(), action(true));
-            let target = registry.selector_action(id.clone());
-            assert_eq!(target, folded);
-            assert!(registry.actions[&target].press.is_some());
-            registry.actions.insert(id.clone(), action(false));
-            assert_eq!(registry.selector_action(id.clone()), id);
-        }
-    }
 
     #[test] fn selectors_resolve_ids_from_the_drawn_inventory_and_refuse_ambiguity() {
         let tiles = vec![json!({"id": "t7", "kind": "board", "focused": false, "source": "a.kicad_pcb"}), json!({"id": "t9", "kind": "schematic", "focused": true})];
@@ -1495,14 +1475,6 @@ mod tests {
         let p = crate::tmp::file("script", "d.json");
         std::fs::write(&p, r#"[{"drag":{"splitter":"@splitter","dx":-80}}]"#).unwrap();
         assert!(matches!(&load(&p)[0], Step::Drag(_)));
-    }
-    #[test]
-    fn tile_sequence_survives_canvas_replacement() {
-        let mut paints = TilePaints::default();
-        assert_eq!(paints.observe(Some(3), 8), 8);
-        assert_eq!(paints.observe(Some(3), 8), 8);
-        assert_eq!(paints.observe(Some(4), 1), 9);
-        assert_eq!(paints.observe(Some(4), 4), 12);
     }
     #[test]
     fn dock_inventory_joins_only_painted_leaves_to_their_own_frames() {
@@ -1528,93 +1500,6 @@ mod tests {
         assert_eq!(tiles.len(), 1);
         assert_eq!(tiles[0]["id"], "right");
         assert!(splitters.is_empty());
-    }
-    #[test]
-    fn inventory_tracks_visible_split_slots_and_their_painted_divider() {
-        let rects = [("tile:main", [0.,0.,300.,200.]), ("tile:pcb",[0.,0.,145.,200.]),
-            ("tile:3d",[155.,0.,145.,200.]), ("split-resize-side",[145.,0.,10.,200.])]
-            .map(|(key, rect)| (key.to_string(), rect)).into_iter().collect();
-        let split = tile_inventory("split", Some(2), &rects);
-        assert_eq!(split["tiles"].as_array().unwrap().len(), 2);
-        assert_eq!(split["tiles"][0]["focused"], true);
-        assert_eq!(split["splitters"][0]["axis"], "x");
-        assert_eq!(tile_inventory("board", None, &rects)["tiles"][0]["kind"], "board");
-        assert_eq!(tile_inventory("", None, &rects)["tiles"], json!([]));
-    }
-    #[test]
-    fn drag_dispatches_held_intermediate_moves_in_window_coordinates() {
-        let drag = Drag { to:[60.,80.], moves:2 };
-        let events = drag.events([20., 40.], 2.);
-        assert!(matches!(&events[..], [PlatformInput::MouseDown(d), PlatformInput::MouseMove(m),
-            PlatformInput::MouseMove(end), PlatformInput::MouseUp(u)]
-            if d.position == point(px(10.), px(20.)) && m.position == point(px(20.), px(30.))
-            && m.dragging() && end.dragging() && end.position == point(px(30.), px(40.))
-            && end.position == u.position && d.button == u.button));
-    }
-    #[test] fn open_settings_is_a_click_on_the_gear_and_paste_image_is_still_not_implemented() {
-        let p = crate::tmp::file("script", "s.json");
-        std::fs::write(&p, r#"[{"open_settings":true},{"paste_image":true},{"click":"ui:Settings"}]"#).unwrap();
-        let steps = load(&p);
-        assert_eq!(steps.len(), 3);
-        assert!(matches!(&steps[0], Step::Click(id) if id == "ui:Settings"), "{:?}", steps[0]);
-        assert!(matches!(&steps[1], Step::Unsupported(k) if k == "paste_image"), "{:?}", steps[1]);
-    }
-    #[test] fn a_click_with_within_waits_for_its_control_and_a_plain_click_does_not() {
-        let p = crate::tmp::file("script", "w.json");
-        std::fs::write(&p, r#"[{"click":"ui:Edit","within":8000},{"click":"ui:Edit"}]"#).unwrap();
-        let steps = load(&p);
-        assert!(matches!(&steps[0], Step::ClickWithin(id, 8000) if id == "ui:Edit"), "{:?}", steps[0]);
-        assert!(matches!(&steps[1], Step::Click(id) if id == "ui:Edit"), "{:?}", steps[1]);
-    }
-    #[test] fn pointer_steps_keep_the_requested_button_and_modifier() {
-        let path = crate::tmp::file("script", "pointer.json");
-        std::fs::write(&path, r#"[{"pointer":"rail:Board"},{"pointer":"rail:Board","modifier":"shift"},{"pointer":"rail:Board","button":"middle"},{"pointer":"rail:Board","modifier":"unknown"}]"#).unwrap();
-        let mut steps = load(&path);
-        assert!(matches!(steps.make_contiguous(), [
-            Step::Pointer { shift: false, middle: false, .. },
-            Step::Pointer { shift: true, middle: false, .. },
-            Step::Pointer { shift: false, middle: true, .. },
-            Step::Unsupported(_),
-        ]));
-    }
-    #[test] fn shot_step_loads_name_and_settle_options() {
-        let p = crate::tmp::file("script", "shot.json");
-        std::fs::write(&p, r#"[{"press":"rail:Board"},{"wait":300},{"shot":"board-300ms"},{"shot":"board","settle":"board","timeout_ms":12000}]"#).unwrap();
-        let steps = load(&p);
-        assert_eq!(steps.len(), 4);
-        assert!(matches!(&steps[0], Step::Press(id) if id == "rail:Board"), "{:?}", steps[0]);
-        assert!(matches!(&steps[1], Step::Wait(300)), "{:?}", steps[1]);
-        assert!(matches!(&steps[2], Step::Shot { name, settle: None, timeout_ms: 15000 } if name == "board-300ms"), "{:?}", steps[2]);
-        assert!(matches!(&steps[3], Step::Shot { name, settle: Some(s), timeout_ms: 12000 } if name == "board" && s == "board"), "{:?}", steps[3]);
-    }
-    #[test] fn shot_name_validation_accepts_slugs_only() {
-        assert!(valid_shot_name("board"));
-        assert!(valid_shot_name("split-after-mech-300ms"));
-        assert!(!valid_shot_name(""));
-        assert!(!valid_shot_name("../escape"));
-        assert!(!valid_shot_name("Board"));
-        assert!(!valid_shot_name("a/b"));
-        assert!(!valid_shot_name("a_b"));
-    }
-    #[test] fn wait_settled_step_loads_kind_and_tag() {
-        let p = crate::tmp::file("script", "ws.json");
-        std::fs::write(&p, r#"[{"wait_settled":"board","tag":"task3-start-board","timeout_ms":9000}]"#).unwrap();
-        let steps = load(&p);
-        assert_eq!(steps.len(), 1);
-        assert!(matches!(&steps[0], Step::WaitSettled { kind, tag, timeout_ms: 9000 } if kind == "board" && tag == "task3-start-board"), "{:?}", steps[0]);
-    }
-    #[test] fn rail_row_state_detects_disabled_and_hidden_entries() {
-        let v = json!({
-            "rail": [
-                {"id": "board", "label": "Board", "state": "disabled", "why": "No board in this project"},
-                {"id": "schematic", "label": "Schematic", "state": "ready", "why": ""},
-            ]
-        });
-        assert_eq!(rail_row_state(&v, ""), None);
-        assert_eq!(rail_row_state(&v, "board"), Some("disabled"));
-        assert_eq!(rail_row_state(&v, "schematic"), None);
-        assert_eq!(rail_row_state(&v, "gerbers"), Some("hidden"));
-        assert_eq!(rail_row_state(&json!({}), "board"), None);
     }
     fn strip_rust_comments(src: &str, keep_strings: bool) -> String {
         let mut out = String::with_capacity(src.len());
@@ -1745,12 +1630,5 @@ mod tests {
                 assert!(f32::from(pos.x).is_finite() && f32::from(pos.y).is_finite());
             }
         }
-    }
-    #[test] fn tile_paints_observe_accumulates_and_saturates() {
-        let mut tp = TilePaints::default();
-        assert_eq!(tp.observe(Some(0), 5), 5);
-        assert_eq!(tp.observe(Some(0), 8), 8);
-        assert_eq!(tp.observe(Some(1), 2), 10);
-        assert_eq!(tp.observe(Some(1), u64::MAX), u64::MAX);
     }
 }

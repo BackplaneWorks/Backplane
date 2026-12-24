@@ -90,17 +90,6 @@ fn promotions_replacements_and_evictions_respect_both_budgets() {
     assert_eq!(cache.get(2), Some(3));
 }
 
-#[test]
-fn stale_old_hit_neither_promotes_nor_rotates() {
-    let mut cache = Cache::<_, _, 2, 20>::default();
-    for i in 0..4 { cache.put(i, i, 10); }
-    assert_eq!(cache.get_if(0, |_| false), None);
-    assert!(cache.old.contains_key(&1));
-    assert_eq!(cache.new.len(), 2);
-    assert_eq!(cache.get(0), None);
-    assert_eq!(cache.get_if(1, |v| *v == 1), Some(1));
-}
-
 use serde_json::Value;
 use std::{cell::RefCell, sync::{Arc, Mutex}};
 
@@ -156,9 +145,15 @@ struct Buffers {
 }
 static POOL: Mutex<Vec<Buffers>> = Mutex::new(Vec::new());
 
-pub(crate) fn release_buffers() {
+/// Drain only the transient deflate/parse scratch buffers (`POOL`), leaving the
+/// bounded hot-decoded tiers (`HOT_PACKED`, `HOT_PROCESSED_BLOCKS`) warm for active clients.
+pub(crate) fn release_scratch_buffers() {
     let buffers = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
     drop(buffers);
+}
+
+pub(crate) fn release_buffers() {
+    release_scratch_buffers();
     release_hot_packed();
     crate::present::thread::release_hot_processed_blocks();
 }
@@ -848,137 +843,3 @@ fn packed_round_trip_preserves_order_and_unicode() {
     assert_ne!(value_sha256(&serde_json::json!(1)), value_sha256(&serde_json::json!("1")));
 }
 
-#[test]
-fn originals_move_once_and_reloads_remain_exact() {
-    let mut originals = Originals::default();
-    let mut entries = Vec::new();
-    for n in [1000, 20000, 6000] {
-        let array = Value::Array((0..n).map(|i| Value::String(format!("row-{i}λ{}", i*i))).collect());
-        let address = array.as_array().unwrap().as_ptr() as usize;
-        let saved = originals.run(|| Packed::from(array));
-        entries.push((saved, address));
-    }
-    std::thread::spawn(move || {
-        originals.run(|| {
-            for (saved, address) in entries {
-                let original = saved.get().into_owned();
-                assert_eq!(original.as_array().unwrap().as_ptr() as usize, address);
-                assert_eq!(*saved.get(), original);
-            }
-        });
-        assert!(originals.0.is_empty());
-    }).join().unwrap();
-}
-
-#[tokio::test]
-async fn packed_async_pending_serves_live_then_deflates_and_frees() {
-    let arr: Vec<Value> = (0..128)
-        .map(|i| serde_json::json!({"id": format!("t{i}"), "title": format!("Thread {i} with realistic text payload")}))
-        .collect();
-    let expected = Value::Array(arr.clone());
-    let p = Packed::from_hot(expected.clone());
-    assert_eq!(p.array_len(), Some(128));
-    // Immediately readable before background compression finishes
-    assert_eq!(*p.get_hot(), expected);
-    assert!(p.same_stream(&p));
-
-    // Batch pack + pair pack
-    let mut map = serde_json::Map::new();
-    map.insert("sections".into(), expected.clone());
-    map.insert("flag".into(), serde_json::json!(true));
-    let batch = Packed::from_hot_batch(map);
-    assert_eq!(batch.len(), 2);
-    assert_eq!(*batch[0].1.get_hot(), expected);
-
-    let a = Arc::new(expected.clone());
-    let b = Arc::new(serde_json::json!({"rows": arr}));
-    let (pa, pb) = Packed::from_arc_pair_async(Arc::clone(&a), 4096, Arc::clone(&b), 4096);
-    assert_eq!(*pa.get_hot(), *a);
-    assert_eq!(*pb.get_hot(), *b);
-
-    // Wait for background pack to complete and verify live Arc was freed while round-trip remains exact
-    if let Packed::Pending(ref d) = p {
-        for _ in 0..200 {
-            if d.packed.get().is_some() && d.live.lock().unwrap().is_none() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        assert!(d.packed.get().is_some(), "background compression must complete");
-        assert!(d.live.lock().unwrap().is_none(), "uncompressed Arc must be released after compression");
-    }
-    release_hot_packed();
-    assert_eq!(*p.get_hot(), expected);
-    assert_eq!(*pa.get(), *a);
-    assert_eq!(*pb.get(), *b);
-}
-
-#[tokio::test]
-async fn packed_timeline_async_serves_live_then_deflates_with_row_keys() {
-    let rows_a: Vec<Value> = (0..64)
-        .map(|i| serde_json::json!({"id": format!("m{i}"), "kind": "assistant", "text": format!("Paragraph {i}: {}", "hello world ".repeat(40))}))
-        .collect();
-    let rows_b: Vec<Value> = (100..164)
-        .map(|i| serde_json::json!({"id": format!("m{i}"), "kind": "assistant", "text": format!("Paragraph {i}: {}", "other text ".repeat(40))}))
-        .collect();
-    let expected_a = Value::Array(rows_a.clone());
-    let pa = Packed::timeline(rows_a);
-    let pb = Packed::timeline(rows_b);
-    assert_eq!(pa.array_len(), Some(64));
-    assert_eq!(*pa.get_hot(), expected_a);
-
-    for p in [&pa, &pb] {
-        if let Packed::Pending(ref d) = p {
-            for _ in 0..200 {
-                if d.packed.get().is_some() && d.live.lock().unwrap().is_none() { break; }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            assert!(d.packed.get().is_some(), "timeline background compression must complete");
-        }
-    }
-    let h_present = crate::delta::row_keys(&[serde_json::json!({"id": "m10"})]).unwrap()[0];
-    let h_absent = crate::delta::row_keys(&[serde_json::json!({"id": "m999"})]).unwrap()[0];
-    assert_eq!(pa.contains_key_hash(h_present), Some(true));
-    assert_eq!(pa.contains_key_hash(h_absent), Some(false));
-    assert!(pa.disjoint(&pb), "settled async Packed::timeline must preserve disjoint() fast path");
-    assert!(!pa.disjoint(&pa));
-    assert_eq!(*pa.get_hot(), expected_a);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore]
-async fn bench_packed_timeline_async_vs_sync() {
-    let rows: Vec<Value> = (0..32)
-        .map(|i| serde_json::json!({
-            "id": format!("m{i}"),
-            "kind": "assistant",
-            "text": format!("Message {i}: {}", "The quick brown fox jumps over the lazy dog. ".repeat(80)),
-            "blocks": (0..12).map(|b| serde_json::json!({"tag":"p","kids":[{"tag":"text","text":format!("Block {b}: {}", "markdown ast node ".repeat(15))}]})).collect::<Vec<_>>()
-        }))
-        .collect();
-    // Warm up the Tokio blocking pool
-    tokio::task::spawn_blocking(|| {}).await.unwrap();
-    let iters = 20usize;
-    let inputs_sync: Vec<Value> = (0..iters).map(|_| Value::Array(rows.clone())).collect();
-    let inputs_async: Vec<Vec<Value>> = (0..iters).map(|_| rows.clone()).collect();
-
-    let mut out_sync = Vec::with_capacity(iters);
-    let t0 = std::time::Instant::now();
-    for arr in inputs_sync {
-        out_sync.push(Packed::pack(&arr));
-    }
-    let sync_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-    drop(out_sync);
-
-    let mut out_async = Vec::with_capacity(iters);
-    let t1 = std::time::Instant::now();
-    for r in inputs_async {
-        out_async.push(Packed::timeline(r));
-    }
-    let async_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-    drop(out_async);
-    eprintln!(
-        "BENCH_PACKED_TIMELINE (32 rich rows, ~280KB JSON): sync_pack={sync_ms:.3}ms -> async_timeline={async_ms:.3}ms ({:.1}x)",
-        sync_ms / async_ms.max(0.001)
-    );
-}

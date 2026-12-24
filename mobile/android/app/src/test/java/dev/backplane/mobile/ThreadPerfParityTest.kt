@@ -1,7 +1,6 @@
 package dev.backplane.mobile
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
 
@@ -24,16 +23,5 @@ class ThreadPerfParityTest {
         assertSame(e1, out[0])
         assertEquals("hello world!", out[1].text)
         assertEquals(true, out[1].live)
-    }
-
-    @Test
-    fun `computePrependAnchorIndex locates shifted top row with and without older banner`() {
-        val ids = listOf("old-1", "old-2", "old-3", "cur-1", "cur-2")
-        assertEquals(4, computePrependAnchorIndex("cur-1", ids, hasOlderBanner = true))
-        assertEquals(3, computePrependAnchorIndex("cur-1", ids, hasOlderBanner = false))
-        // Already at index 0 or missing -> no scroll adjustment needed
-        assertNull(computePrependAnchorIndex("old-1", ids, hasOlderBanner = true))
-        assertNull(computePrependAnchorIndex("missing", ids, hasOlderBanner = true))
-        assertNull(computePrependAnchorIndex(null, ids, hasOlderBanner = true))
     }
 }

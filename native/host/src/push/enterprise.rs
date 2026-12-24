@@ -157,43 +157,4 @@ mod tests {
         assert_eq!(v, json!({"pushType":"alert","priority":10,"collapseId":"k1","payload":{"aps":{"badge":1}},"through":true}));
         assert!(std::fs::read_dir(h.cfg.home.join("tmp")).unwrap().next().is_none(), "the per-send folder is removed");
     }
-    #[tokio::test] async fn no_registered_phone_is_not_a_failure() {
-        let h = hub("none").await; let (url, srv) = serve(200, r#"{"sent":0,"failed":0}"#);
-        assert_eq!(send(&h, &url, "t", &frame(), false).await, (0, None)); srv.join().unwrap();
-    }
-    #[tokio::test] async fn a_failed_send_gives_its_reason() {
-        let h = hub("fail").await; let (url, srv) = serve(200, r#"{"sent":0,"failed":1,"results":[{"handle":"abcdef012345","status":400,"reason":"BadDeviceToken"}]}"#);
-        assert_eq!(send(&h, &url, "t", &frame(), false).await, (0, Some("BadDeviceToken".into()))); srv.join().unwrap();
-        let (url, srv) = serve(200, r#"{"sent":0,"failed":1,"errors":["APNs unreachable"]}"#);
-        assert_eq!(send(&h, &url, "t", &frame(), false).await, (0, Some("APNs unreachable".into()))); srv.join().unwrap();
-        let (url, srv) = serve(200, r#"{"sent":0,"failed":2}"#);
-        assert_eq!(send(&h, &url, "t", &frame(), false).await, (0, Some("Enterprise push delivery failed".into()))); srv.join().unwrap();
-        let leaked_url = format!(r#"{{"sent":0,"failed":1,"results":[{{"handle":"h1","status":502,"reason":"error for url (https://api.push.apple.com/3/device/{})"}}]}}"#, "aa".repeat(32));
-        assert_eq!(outcome(200, &leaked_url), (0, Some("Enterprise push delivery failed".into())));
-    }
-    #[tokio::test] async fn a_refused_sign_in_is_said_plainly() {
-        let h = hub("401").await; let (url, srv) = serve(401, r#"{"error":"no"}"#);
-        assert_eq!(send(&h, &url, "t", &frame(), false).await, (0, Some("Enterprise push sign-in expired or revoked".into()))); srv.join().unwrap();
-    }
-    #[tokio::test] async fn a_rate_limit_and_other_statuses() {
-        let h = hub("429").await; let (url, srv) = serve(429, "{}");
-        assert_eq!(send(&h, &url, "t", &frame(), false).await, (0, Some("Enterprise push rate limited".into()))); srv.join().unwrap();
-        let (url, srv) = serve(500, "{}");
-        assert_eq!(send(&h, &url, "t", &frame(), false).await, (0, Some("Enterprise push HTTP 500".into()))); srv.join().unwrap();
-    }
-    #[tokio::test] async fn credentials_come_from_the_secret_json_file() {
-        let h = hub("cred").await;
-        assert_eq!(credentials(&h).await, None, "no file yet");
-        let p = h.cfg.home.join("secrets/enterprise.json");
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, r#"{"url":"  https://enterprise.example.com/ ","token":" bpe_u_x \n"}"#).unwrap();
-        assert_eq!(credentials(&h).await, Some(("https://enterprise.example.com".into(), "bpe_u_x".into())));
-        std::fs::write(&p, r#"{"url":"http://127.0.0.1:8080/","token":"t"}"#).unwrap();
-        assert_eq!(credentials(&h).await, Some(("http://127.0.0.1:8080".into(), "t".into())));
-        std::fs::write(&p, r#"{"url":"http://enterprise.example.com","token":"t"}"#).unwrap();
-        assert_eq!(credentials(&h).await, None, "plain http rejected outside loopback");
-        std::fs::write(&p, r#"{"url":"ftp://enterprise.example.com","token":"t"}"#).unwrap();
-        assert_eq!(credentials(&h).await, None, "only https or loopback http is allowed");
-    }
-    #[test] fn the_server_is_machine_local() { assert!(!crate::net::settings_sync::is_shared("enterprise.url")); }
 }

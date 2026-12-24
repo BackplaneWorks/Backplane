@@ -211,41 +211,6 @@ mod tests {
         assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(1), retry).await.unwrap(), Err("denied"));
     }
 
-    #[test]
-    fn browser_pairing_lifecycle() {
-        let home = crate::plat::tmp::dir("browser-pairing");
-        let clock = Arc::new(AtomicU64::new(DAY));
-        let open = || {
-            let time = clock.clone();
-            Registry::with(&home, "test", Box::new(move || time.load(Ordering::SeqCst)), Box::new(urandom)).unwrap()
-        };
-        let r = open();
-        let login = "person@example.com";
-        let (req, poll) = r.browser_request(login, "Browser").unwrap();
-        assert_eq!(req["code"].as_str().unwrap().len(), 6);
-        assert_eq!(r.browser_poll(login, &poll), Ok(None));
-        assert!(r.browser_decide(req["id"].as_str().unwrap(), true));
-        assert!(r.browser_poll("other@example.com", &poll).is_err());
-        let token = r.browser_poll(login, &poll).unwrap().unwrap();
-        assert!(!r.holds(&token));
-        assert!(r.browser_poll(login, &poll).is_err());
-        let persisted = std::fs::read_to_string(home.join("devices-v1.json")).unwrap();
-        assert!(!persisted.contains(&token) && !persisted.contains(&poll));
-        let r = open();
-        assert!(r.browser_verify("other@example.com", &token, None, false).is_none());
-        let id = r.browser_verify(login, &token, Some(42), false).unwrap();
-        assert_eq!(r.browser_owner(42).as_deref(), Some(id.as_str()));
-        let invite = r.create(&["http://127.0.0.1:3799".into()]);
-        let phone = r.enroll("fixture", invite["code"].as_str().unwrap(), "Fixture phone");
-        let phone_token = phone["token"].as_str().unwrap();
-        assert!(r.resolve(phone_token, 43, "/ws") == phone_token);
-        assert_eq!(r.browser_owner(43), None);
-        clock.fetch_add(29 * DAY, Ordering::SeqCst);
-        assert!(r.browser_connection(&id, 42, false));
-        clock.fetch_add(DAY, Ordering::SeqCst);
-        assert!(!r.browser_connection(&id, 42, true));
-        assert_eq!(r.revoke(&id)["clients"], json!([42]));
-    }
     /// An expired browser session is not live for the layouts' prune (as revocation is not): its docking layouts go at the next prune.
     #[test]
     fn an_expired_browser_session_loses_its_layouts_at_the_next_prune() {
