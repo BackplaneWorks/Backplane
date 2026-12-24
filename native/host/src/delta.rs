@@ -63,6 +63,55 @@ pub(crate) fn value_eq_ordered(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Exact structural equality including object key order with fuel accounting matching `diff_plain`.
+/// Returns `Some(true)` if `a` and `b` are structurally equal within `*fuel` (updating `*fuel`),
+/// `Some(false)` if they differ (leaving `*fuel` untouched), or `None` if fuel would be exhausted.
+#[inline]
+fn value_eq_ordered_fuel(a: &Value, b: &Value, fuel: &mut usize) -> Option<bool> {
+    fn inner(a: &Value, b: &Value, rem: &mut usize) -> Option<bool> {
+        if *rem == 0 { return None; }
+        *rem -= 1;
+        if std::ptr::eq(a, b) { return Some(true); }
+        match (a, b) {
+            (Value::Null, Value::Null) => Some(true),
+            (Value::Bool(x), Value::Bool(y)) => Some(x == y),
+            (Value::Number(x), Value::Number(y)) => Some(x == y),
+            (Value::String(x), Value::String(y)) => Some(x == y),
+            (Value::Array(x), Value::Array(y)) => {
+                if x.len() != y.len() { return Some(false); }
+                for (u, v) in x.iter().zip(y.iter()) {
+                    match inner(u, v, rem) {
+                        Some(true) => {}
+                        other => return other,
+                    }
+                }
+                Some(true)
+            }
+            (Value::Object(x), Value::Object(y)) => {
+                if x.len() != y.len() { return Some(false); }
+                for ((ka, va), (kb, vb)) in x.iter().zip(y.iter()) {
+                    if ka != kb { return Some(false); }
+                    match inner(va, vb, rem) {
+                        Some(true) => {}
+                        other => return other,
+                    }
+                }
+                Some(true)
+            }
+            _ => Some(false),
+        }
+    }
+    let mut rem = *fuel;
+    match inner(a, b, &mut rem) {
+        Some(true) => {
+            *fuel = rem;
+            Some(true)
+        }
+        Some(false) => Some(false),
+        None => None,
+    }
+}
+
 /// Bounded variant of `value_eq_ordered`: visits at most `*budget` JSON nodes and returns `false`
 /// once exhausted so on-lock callers (e.g. `SidebarMap::from_reusing`) stay strictly O(1).
 pub(crate) fn value_eq_ordered_bounded(a: &Value, b: &Value, budget: &mut usize) -> bool {
@@ -537,6 +586,16 @@ fn diff_plain<'a>(
                         }
                         (Value::Array(u), Value::Array(v)) if u.is_empty() && v.is_empty() => continue,
                         (Value::Object(u), Value::Object(v)) if u.is_empty() && v.is_empty() => continue,
+                        (Value::Array(_), Value::Array(_)) | (Value::Object(_), Value::Object(_)) => {
+                            *fuel += 1;
+                            if value_eq_ordered_fuel(x, y, fuel) == Some(true) {
+                                continue;
+                            }
+                            at.push(StepRef::Key(ka.as_str()));
+                            if !diff_plain(x, y, at, ops, fuel) { return false }
+                            at.pop();
+                            continue;
+                        }
                         _ => {}
                     }
                     *fuel += 1;
@@ -563,15 +622,22 @@ fn diff_plain<'a>(
                 let fuel_mark = *fuel;
                 let mut same_idents = true;
                 for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                    if std::ptr::eq(x, y) {
+                        if *fuel == 0 { return false }
+                        *fuel -= 1;
+                        continue;
+                    }
+                    if matches!((x, y), (Value::Object(_), Value::Object(_)) | (Value::Array(_), Value::Array(_)))
+                        && value_eq_ordered_fuel(x, y, fuel) == Some(true)
+                    {
+                        continue;
+                    }
                     if ident_ref(x) != ident_ref(y) {
                         same_idents = false;
                         break;
                     }
                     if *fuel == 0 { return false }
                     *fuel -= 1;
-                    if std::ptr::eq(x, y) {
-                        continue;
-                    }
                     match (x, y) {
                         (Value::Null, Value::Null) => continue,
                         (Value::Bool(u), Value::Bool(v)) => {
@@ -628,8 +694,12 @@ fn diff_plain<'a>(
                 }
                 ops.push(Op::Rebuild(materialize_path(at), specs));
                 for (i, j) in reused {
+                    let (ox, ny) = (&a[i], &b[j]);
+                    if value_eq_ordered_fuel(ox, ny, fuel) == Some(true) {
+                        continue;
+                    }
                     at.push(StepRef::At(j));
-                    if !diff_plain(&a[i], &b[j], at, ops, fuel) { return false }
+                    if !diff_plain(ox, ny, at, ops, fuel) { return false }
                     at.pop();
                 }
             } else {
@@ -973,7 +1043,7 @@ fn diff_node<'a>(
                 *fuel = fuel_mark;
             }
             if let Some(new_ids) = extract_unique_idents(b) {
-                let mut old_pos: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::with_capacity(a.len());
+                let mut old_pos: crate::state::FastMap<(u8, &str), usize> = crate::state::FastMap::with_capacity_and_hasher(a.len(), Default::default());
                 for (i, v) in a.iter().enumerate() {
                     if let Some(id) = ident_ref(v) { old_pos.entry(id).or_insert(i); }
                 }
@@ -987,8 +1057,12 @@ fn diff_node<'a>(
                 }
                 ops.push(Op::Rebuild(materialize_path(at), specs));
                 for (i, j) in reused {
+                    let (ox, ny) = (&a[i], &b[j]);
+                    if value_eq_ordered_fuel(ox, ny, fuel) == Some(true) {
+                        continue;
+                    }
                     at.push(StepRef::At(j));
-                    if !diff_plain(&a[i], &b[j], at, ops, fuel) { return false }
+                    if !diff_plain(ox, ny, at, ops, fuel) { return false }
                     at.pop();
                 }
             } else {

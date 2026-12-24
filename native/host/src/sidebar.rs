@@ -415,21 +415,30 @@ pub const SWARM_STALE: u64 = 24 * 3600;
 /// Members of a swarm whose turn is running now (or waiting on restart carry).
 pub fn swarm_working(st: &State, r: &crate::state::RoomNav) -> usize {
     r.threads.iter().filter(|t| st.threads.get(t.as_str()).map_or(false, |x| {
-        x.turn == Turn::Running || (x.turn == Turn::Interrupted && st.settings.get(&format!("carry.wait.{t}")).map_or(false, |v| v == "1"))
+        x.turn == Turn::Running || (x.turn == Turn::Interrupted && (x.pebble_bits & crate::state::PB_CARRY_WAIT) != 0)
     })).count()
 }
 /// Whether any member of the swarm owns running background/watched/delegated work.
 pub fn swarm_monitoring(st: &State, r: &crate::state::RoomNav) -> bool {
-    r.threads.iter().any(|t| crate::state::visible::owns_work(st, t))
+    r.threads.iter().any(|t| match st.threads.get(t.as_str()) {
+        Some(x) => (x.pebble_bits & crate::state::PB_OWNS_WORK) != 0,
+        None => crate::state::visible::owns_work(st, t),
+    })
 }
 /// When the person settled a swarm (`sidebar.swarm.settled.<room>`), 0 for never.
 pub fn swarm_settled_at(st: &State, id: &str) -> u64 {
-    st.settings.get(&format!("sidebar.swarm.settled.{id}")).and_then(|v| v.parse().ok()).unwrap_or(0)
+    let mut k = String::with_capacity(22 + id.len());
+    k.push_str("sidebar.swarm.settled.");
+    k.push_str(id);
+    st.settings.get(k.as_str()).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 /// Whether a swarm was settled by the person and has had no newer activity, active work, or open ask since.
 pub fn swarm_settled(st: &State, id: &str, r: &crate::state::RoomNav) -> bool {
     let at = swarm_settled_at(st, id);
-    at > 0 && at >= r.last && swarm_working(st, r) == 0 && !swarm_monitoring(st, r) && !r.threads.iter().any(|t| crate::state::visible::wants_person(st, t))
+    at > 0 && at >= r.last && swarm_working(st, r) == 0 && !swarm_monitoring(st, r) && !r.threads.iter().any(|t| match st.threads.get(t.as_str()) {
+        Some(x) => x.pending > 0 || (x.pebble_bits & crate::state::PB_WANTS_PERSON) != 0,
+        None => crate::state::visible::wants_person(st, t),
+    })
 }
 
 /// A live swarm as the sidebar's sections place it (lane J, present/sections.rs): one row under its project, opened by `nav`. `need`: what it wants of the
@@ -766,6 +775,7 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     }
     // Single pass over `st.threads`: bucket directly into shelves + compute `latest`, avoiding intermediate
     // per-project `Vec<(&str, &Thread)>` allocations and skipping `kids`/`runs`/`snooze_until` lookups via `Thread::pebble_bits`.
+    let mut last_proj: (&str, usize) = ("", usize::MAX);
     for (id, t) in &st.threads {
         if t.project.is_empty() { continue }
         let bits = t.pebble_bits;
@@ -780,7 +790,14 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         {
             continue;
         }
-        let Some(&idx) = proj_idx.get(t.project.as_str()) else { continue };
+        let p_str = t.project.as_str();
+        let idx = if p_str == last_proj.0 && last_proj.1 != usize::MAX {
+            last_proj.1
+        } else {
+            let Some(&i) = proj_idx.get(p_str) else { continue };
+            last_proj = (buckets[i].id, i);
+            i
+        };
         let b = &mut buckets[idx];
         // Side.latest: a thread's last move for its project's place; settling by hand counts
         let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };

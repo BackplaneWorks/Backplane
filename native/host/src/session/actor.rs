@@ -27,7 +27,7 @@ fn render_scratch(key: &str) -> bool { key.starts_with("@more.") || key == "@pil
 const VIEW_INFO: [&str; 5] = ["view.design:", "view.kind:", "view.path:", "view.sheet:", "view.tree:"];
 
 #[derive(Default)]
-pub struct ViewActor { watch_order: u64, watched: Option<(String, Value, Value)>, view: String, target: Option<Value>, sel: Option<String>, keys: BTreeSet<String>, away: BTreeMap<String, String>, page: Option<(String, Value, u64)>, local: Option<(String, Value, Value)>, held_drafts: Map<String, Value>, held_info: Map<String, Value>, rid: u64, panel: bool, hub_view: bool, reads: Vec<(Option<(String, Value)>, Value)>, bot: Option<(String, String)>,
+pub struct ViewActor { watch_order: u64, watched: Option<(String, Value, Value)>, view: String, target: Option<Value>, sel: Option<String>, away: BTreeMap<String, String>, page: Option<(String, Value, u64)>, local: Option<(String, Value, Value)>, held_drafts: Map<String, Value>, held_info: Map<String, Value>, rid: u64, panel: bool, hub_view: bool, reads: Vec<(Option<(String, Value)>, Value)>, bot: Option<(String, String)>,
     /// ids of the requests this view's commands told the client to send (`cmds` of type send), and of those the hub has since answered
     sent: BTreeSet<u64>, replied: BTreeSet<u64>, late: BTreeSet<u64> }
 
@@ -255,11 +255,12 @@ impl ViewActor {
         // Actor.away.input: a request without the mark leaves it as it was; the marks are kept per thread (Actor.scope.keep keeps @away.*).
         if !th.is_empty() && !th.starts_with('@') { if let Some(a) = req["away"].as_str().filter(|a| a.len() <= 128) { self.away.insert(th.clone(), a.to_string()); } }
         for (t, a) in &self.away { drafts.insert(format!("@away.{t}"), json!(a)); }
+        let had_key = |k: &str| self.held_drafts.contains_key(k) || self.held_info.contains_key(k);
         if !first {
             // Actor.scope.drafts: another view or target forgets what was asked for the last
-            if moved { drafts.retain(|k, _| scope_kept(k) || !self.keys.contains(k) && !rebuilt(k)); }
+            if moved { drafts.retain(|k, _| scope_kept(k) || !had_key(k) && !rebuilt(k)); }
             // A changed selection ran Ui.reselect in the actor itself, which sets them; otherwise they are only on the rebuilt Ui.
-            if !reselected { drafts.retain(|k, v| !(rebuilt(k) && v.as_str() == Some("") && (moved || !self.keys.contains(k)))); }
+            if !reselected { drafts.retain(|k, v| !(rebuilt(k) && v.as_str() == Some("") && (moved || !had_key(k)))); }
         }
         // Actor.bound.input, Session.input and Actor.selector always give these.
         let bound = req["session"]["drafts"]["@draft.bound"].as_str().filter(|b| b.len() <= 128).unwrap_or("");
@@ -274,11 +275,10 @@ impl ViewActor {
         let had_info = session.contains_key("info");
         let mut info = match session.remove("info") { Some(Value::Object(m)) => m, _ => Map::new() };
         // Actor.refresh: a thread (or none) this actor has shown no viewer for takes the page's record, "" when it has none.
-        if !first && !self.keys.contains(&format!("view.kind:{th}")) {
+        if !first && !had_key(&format!("view.kind:{th}")) {
             for k in ["@sch:", "@split.sheet:"] { drafts.entry(format!("{k}{th}")).or_insert_with(|| json!("")); }
             for k in VIEW_INFO { info.entry(format!("{k}{th}")).or_insert_with(|| json!("")); }
         }
-        self.keys = drafts.keys().cloned().chain(info.keys().cloned()).collect();
         self.held_drafts = drafts.clone();
         self.hub_view = info.get("local.hub.view").and_then(Value::as_str) == Some("1");
         self.held_info = info.clone();

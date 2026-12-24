@@ -946,14 +946,24 @@ impl Hub {
             o.insert("incoming".into(), Value::Array(inc.into_iter().map(|(id, text, at)| json!({"id": id, "text": text, "at": at})).collect())); } } }
         // the thread's subagent log, for the Subagents panel's rows and their drill-down (present/panels.rs `subs_at`)
         let has_sub_log = sub_log_ready.is_some();
-        if let (Some(_th), true) = (shown.as_deref(), has_page) {
-            let log = match sub_log_ready {
-                Some(SubLogSnap::Ready(v)) => (*v).clone(),
-                Some(SubLogSnap::Hydrate { thread, count, snap }) => (*self.hydrate_sub_log(thread, count, snap).await).clone(),
-                None => Value::Null,
+        let cached_sub_log_for_presenter: Option<std::sync::Arc<Value>> = if let (Some(_th), true) = (shown.as_deref(), has_page) {
+            let log_arc: Option<std::sync::Arc<Value>> = match sub_log_ready {
+                Some(SubLogSnap::Ready(v)) => Some(v),
+                Some(SubLogSnap::Hydrate { thread, count, snap }) => Some(self.hydrate_sub_log(thread, count, snap).await),
+                None => None,
             };
-            if let Some(o) = params.as_object_mut() { o.insert("subLog".into(), log); }
-        }
+            if self.presenter.wants_log() {
+                let log = log_arc.as_deref().cloned().unwrap_or(Value::Null);
+                if let Some(o) = params.as_object_mut() { o.insert("subLog".into(), log); }
+                None
+            } else {
+                // Bind `subLog` zero-copy via `CachedSubLogGuard` on the presenter thread: zero deep clone
+                // on every `rpc.view.update`.
+                log_arc
+            }
+        } else {
+            None
+        };
         // the subagent this window has open over the thread (its session's `sub`: the call that started it), its own timeline in place of the thread's
         if let (Some(th), true) = (shown.as_deref(), has_page) { if let Some(k) = p["session"]["sub"].as_str().filter(|k| !k.is_empty() && k.len() <= 256) {
             let v = if has_sub_log { self.sub_view_for(th, k).await } else { Value::Null };
@@ -982,8 +992,10 @@ impl Hub {
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(prof_carry!(move || {
                 let _page_guard = crate::present::thread::CachedPageGuard::set_source(cached_page_for_presenter);
+                let _sub_log_guard = crate::present::thread::CachedSubLogGuard::set(cached_sub_log_for_presenter);
                 let mut originals = crate::retained::Originals::default();
                 let res = originals.run(|| { prof!("present.view"); rt.block_on(pr.view_presented(&params)) });
+                drop(_sub_log_guard);
                 drop(_page_guard);
                 // Drop `params` (which holds `session` + `subLog`) off the RPC critical path.
                 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
