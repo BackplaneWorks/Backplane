@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap, HashSet}, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, OnceLock}};
 
 /// Folders under the root Mech looks into: authored designs, then where builds and extras go.
-pub const SOURCE_DIRS: &[&str] = &["mech", "cad", "extra"];
+pub const SOURCE_DIRS: &[&str] = &["mech", "mechanical", "cad", "extra"];
 pub const BUILD_DIRS: &[&str] = &["build", "out", "dist"];
 const DEPTH: usize = 6;
 const CAP: usize = 6000;
@@ -497,5 +497,15 @@ pub(crate) mod tests {
         assert_eq!(c.below("mech/a.sc"), ["mech/b.sc"]);
         assert_eq!(c.trail("mech/a.sc"), ["mech/b.sc", "mech/a.sc"]);
         assert_eq!(c.default_rel("").as_deref(), Some("mech/a.sc"), "a loop has no top: the first design opens");
+    }
+    #[test] fn discovers_designs_in_mechanical_folder() {
+        let d = crate::plat::tmp::dir("sc-mechanical-dir");
+        design(&d.join("mechanical/native/housing.sc"), &[], 0);
+        let root = d.to_string_lossy().into_owned();
+        assert!(has_any_cad(&root), "has_any_cad must discover designs under mechanical/");
+        let c = scan_with(&d, true);
+        assert_eq!(c.default_rel("").as_deref(), Some("mechanical/native/housing.sc"));
+        assert_eq!(c.get("mechanical/native/housing.sc").map(|e| e.role), Some(Role::Part));
+        assert!(describe(&root, "mechanical/native/housing.sc").is_some());
     }
 }

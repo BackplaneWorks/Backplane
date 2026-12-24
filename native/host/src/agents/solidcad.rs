@@ -62,7 +62,7 @@ pub fn register(hub: &Arc<Hub>, ag: &Arc<Agents>, seam: Seam) -> Arc<Cad> {
 
 const CAD_EXT: &[&str] = &[".sc", ".solidcraft", ".step", ".stp", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb"];
 const BOARD_EXT: &[&str] = &[".kicad_pro", ".kicad_pcb", ".kicad_sch", ".prjpcb", ".pcbdoc", ".schdoc"];
-/// (CAD files, a `mech` folder, board files) in `root`, four folders deep, hidden and build folders left out.
+/// (CAD files, a `mech`/`mechanical`/`cad` folder, board files) in `root`, four folders deep, hidden and build folders left out.
 pub fn scan(root: &Path) -> (bool, bool, bool) {
     let (mut cad, mut mech, mut board) = (false, false, false); let mut seen = 0usize;
     let mut stack = vec![(root.to_path_buf(), 0u8)];
@@ -73,7 +73,7 @@ pub fn scan(root: &Path) -> (bool, bool, bool) {
             let name = e.file_name().to_string_lossy().to_lowercase();
             if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "build" | "dist") { continue }
             let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() { if name == "mech" { mech = true } if depth < 4 && !crate::plat::tcc_protected_dir(&e.path()) { stack.push((e.path(), depth + 1)) } }
+            if t.is_dir() { if matches!(name.as_str(), "mech" | "mechanical" | "cad") { mech = true } if depth < 4 && !crate::plat::tcc_protected_dir(&e.path()) { stack.push((e.path(), depth + 1)) } }
             else if CAD_EXT.iter().any(|x| name.ends_with(x)) { cad = true }
             else if BOARD_EXT.iter().any(|x| name.ends_with(x)) { board = true }
         }
@@ -243,7 +243,7 @@ impl Cad {
                 let (r2, o2, p2) = (r.clone(), open.clone(), pane.clone());
                 let (file, window, project) = tokio::task::spawn_blocking(move || (crate::solidcraft::catalog::describe(&r2, &o2), crate::solidcraft::catalog::describe(&r2, &p2),
                     crate::solidcraft::catalog::brief(&r2, &crate::present::viewer::mech_primary(&r2)))).await.unwrap_or((None, None, Value::Null));
-                if !asked.is_empty() && file.is_none() { v["file_error"] = json!(format!("{asked} is not one of this project's CAD files (mech/, cad/, extra/, build/)")) }
+                if !asked.is_empty() && file.is_none() { v["file_error"] = json!(format!("{asked} is not one of this project's CAD files (mech/, mechanical/, cad/, extra/, build/)")) }
                 v["file"] = file.unwrap_or(Value::Null); v["window"] = json!({"file": pane, "about": window}); v["project"] = project;
                 return (true, v)
             }
@@ -290,4 +290,21 @@ impl ToolSet for Cad {
     fn list(&self, _thread: &str) -> Vec<Value> { let mut v = self.defs.lock().unwrap().clone().unwrap_or_default(); v.extend(own_defs()); v }
     fn owns(&self, name: &str) -> bool { name.starts_with(h::PREFIX) }
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> Fut<'a, (bool, Value)> { Box::pin(self.run(thread, name, a)) }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn scan_recognizes_empty_mech_mechanical_and_cad_dirs() {
+        for folder in ["mech", "mechanical", "cad"] {
+            let d = crate::plat::tmp::dir(&format!("solidcad-scan-{folder}"));
+            std::fs::create_dir_all(d.join(folder)).unwrap();
+            std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb)").unwrap();
+            let (cad, mech, board) = scan(&d);
+            assert!(!cad && mech && board, "folder {folder}/ should set mech=true alongside a board: ({cad}, {mech}, {board})");
+            assert!(h::wanted(cad, mech, board, false), "solidcraft tools should be wanted when {folder}/ exists");
+        }
+    }
 }
