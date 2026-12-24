@@ -249,10 +249,12 @@ pub fn view_on_backdrop(back: Backdrop, st: &PaneState, retry: Option<AnyElement
 fn body_box(primary: Hsla, secondary: Hsla, st: &PaneState, retry: Option<AnyElement>) -> Stateful<Div> {
     div().id("pane-state-body").size_full().flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().px_6().py_4()
         .child(div().flex_1().min_h_0())
-        .child(div().flex_shrink_0().w_full().max_w(px(360.)).flex().flex_col().items_center().gap_2()
-            .child(div().w_full().text_center().text_size(crate::scale::tpx(13.)).text_color(primary).child(st.line.clone()))
-            .when(!st.next.is_empty(), |d| d.child(div().w_full().text_center().text_size(crate::scale::tpx(12.)).text_color(secondary).child(st.next.clone())))
-            .when(st.retry, |d| d.children(retry)))
+        // Stretch text children to the clamped column rather than putting `.w_full()` inside `.w_full().max_w(360)`,
+        // which on real desktop runs inside `overflow_y_scroll()` widened text to the scroll viewport and clipped on the right.
+        .child(div().flex_shrink_0().w_full().max_w(px(360.)).flex().flex_col().gap_2()
+            .child(div().min_w_0().text_center().text_size(crate::scale::tpx(13.)).text_color(primary).child(st.line.clone()))
+            .when(!st.next.is_empty(), |d| d.child(div().min_w_0().text_center().text_size(crate::scale::tpx(12.)).text_color(secondary).child(st.next.clone())))
+            .when(st.retry, |d| d.child(div().flex().justify_center().children(retry))))
         .child(div().flex_1().min_h_0())
 }
 
