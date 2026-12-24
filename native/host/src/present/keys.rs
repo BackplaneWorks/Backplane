@@ -82,7 +82,7 @@ pub fn is_valid_effort(e: &str) -> bool {
 }
 /// Fallback effort levels per provider when a CLI has not reported per-model efforts (`about.<provider>.efforts`).
 pub fn levels(provider: &str) -> &'static [&'static str] {
-    match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "grok" => &["low", "medium", "high"], "deepseek" => crate::agents::providers::deepseek::LEVELS,
+    match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "grok" => &["low", "medium", "high"], "deepseek" => &["off", "low", "high", "max"],
         "muse" => &["minimal", "low", "medium", "high", "xhigh", "max"], "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "omp" => &["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"],
         "antigravity" => &["minimal", "low", "medium", "high", "xhigh", "max"], _ => &[] } // antigravity: each model shows only the variants agy has (about.efforts)

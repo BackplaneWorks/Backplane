@@ -136,7 +136,10 @@ pub fn model_compatible(provider: &str, model: &str, models: Option<&Value>) -> 
         return true;
     }
     if let Some(owner) = model_prefix_owner(&low) {
-        return owner == p;
+        // DeepSeek's bare ids are open models others serve too (Pi, a gateway behind Claude Code): only the catalogs below can say no
+        if owner == p || owner != "deepseek" {
+            return owner == p;
+        }
     }
 
     if models.is_some_and(|info| catalog_other_has(info, p, m)) {
@@ -172,6 +175,15 @@ mod tests {
             "pi": ["inference-net/deepseek-v4.1-flash-1017-cyber"],
             "omp": ["openai/gpt-6.1-sol"]
         })
+    }
+
+    #[test]
+    fn a_bare_deepseek_model_stays_where_it_was_picked() {
+        let cat = catalog();
+        for p in ["pi", "opencode", "omp", "claude", "deepseek"] {
+            assert_eq!(sanitize_model(p, "deepseek-chat", Some(&cat)), "deepseek-chat", "{p}");
+        }
+        assert_eq!(model_owner("deepseek-chat"), Some("deepseek"));
     }
 
     #[test]
