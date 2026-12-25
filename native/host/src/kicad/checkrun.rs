@@ -817,31 +817,40 @@ static KEPT: Mutex<Vec<(String, String, std::time::Instant, Value)>> = Mutex::ne
 const KEPT_MOST: usize = 4;
 /// What cannot be seen in a file (a font installed meanwhile) is not carried on for long.
 const KEPT_FOR: Duration = Duration::from_secs(600);
-/// The revision of every file a check of `path` reads: the project, the board and its rules, the sheets, the drawing sheets, the library
-/// tables and libraries, the paths set in KiCad, and KiCad itself. None when that cannot be told: such a check is not kept.
+/// The revision of every file a check of `path` reads (traced: every file a real kicad-cli DRC and ERC opened or looked for): KiCad's files
+/// beside the project (project, board, rules, drawing sheets, tables, `.kicad_prl`, `.kicad_plan`, `.backplane.json`), the sheets below it,
+/// the libraries, KiCad's own settings and KiCad itself. None when that cannot be told: such a check is not kept. `followed` has the rest.
 fn check_rev(path: &str, cli: &str, root: &str, version: &str, config: Option<&Path>) -> Option<String> {
     let pro = ipc::pro_of(path); if pro.is_empty() { return None }
     let dir = Path::new(&pro).parent()?;
+    if !Path::new(&pro).with_extension("kicad_sch").exists() && Path::new(&pro).with_extension("sch").exists() { return None } // KiCad then reads the old-format schematic and its sheets
     let mut files = vec![]; sheet_files(dir, 3, &mut files); if files.len() > 256 { return None }
-    for e in std::fs::read_dir(dir).ok()?.flatten() { if e.path().extension().is_some_and(|x| x == "kicad_wks") { files.push(e.path()) } }
+    for f in files.clone() { files.push(PathBuf::from(format!("{}.backplane.json", f.to_string_lossy()))) }
+    for e in std::fs::read_dir(dir).ok()?.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if !n.starts_with('~') && (n.contains(".kicad_") || n.ends_with("-lib-table")) { files.push(e.path()) } }
     let settings: Value = serde_json::from_slice(&std::fs::read(&pro).ok()?).ok()?;
-    for part in ["pcbnew", "schematic"] { match settings[part]["page_layout_descr_file"].as_str().unwrap_or("") { "" => {} s if s.contains("${") || s.contains("://") => return None, s => files.push(dir.join(s)) } }
-    files.extend([PathBuf::from(&pro), PathBuf::from(path), Path::new(path).with_extension("kicad_dru"), PathBuf::from(cli)]);
+    for part in ["pcbnew", "schematic"] { match settings[part]["page_layout_descr_file"].as_str().unwrap_or("") { "" => {} s if s.contains(['/', '\\', '$']) => return None, s => files.push(PathBuf::from(s)) } } // KiCad looks in its own folder first, then in the project's
+    files.extend([PathBuf::from(path), PathBuf::from(cli)]);
     files.extend(super::klib::LibIndex::check_inputs(dir, root, version, config)?);
-    let set = config.zip(super::libtables::settings_version(version)).and_then(|(c, v)| std::fs::read(c.join(v).join("kicad_common.json")).ok())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| v["environment"].to_string()).unwrap_or_default();
+    for e in std::fs::read_dir(config?.join(super::libtables::settings_version(version)?)).into_iter().flatten().flatten() { if e.file_type().is_ok_and(|t| !t.is_dir()) { files.push(e.path()) } }
     let mut v: Vec<String> = files.iter().map(|p| { let s = p.to_string_lossy(); format!("{s}={}", super::watch::file_stamp(&s).rev) }).collect();
     v.sort(); v.dedup();
-    Some(ks::digest(&format!("{version}\n{set}\n{}", v.join("\n"))))
+    Some(ks::digest(&format!("{version}\n{}", v.join("\n"))))
 }
-/// Whether every sheet the design names is one `check_rev` looks at (a sheet outside the project's folders is not).
-fn sheets_known(path: &str) -> bool {
+/// What makes a check read more than `check_rev` looks at: simulation models (ERC opens them, and what they include), fonts, the clock,
+/// the git repository.
+const UNFOLLOWED: [&str; 6] = ["\"Sim.Library\"", "\"Spice_Lib_File\"", "(face ", "@{", "${CURRENT_", "${VCS"];
+/// Whether `check_rev` looks at all a check of `path` reads: no `UNFOLLOWED` in the design, and no sheet outside the project's folders.
+fn followed(path: &str) -> bool {
     let Some(dir) = Path::new(&ipc::pro_of(path)).parent().map(Path::to_path_buf) else { return false };
     let mut files = vec![]; sheet_files(&dir, 3, &mut files);
-    files.iter().all(|f| std::fs::read_to_string(f).is_ok_and(|t| t.split("\"Sheetfile\" \"").skip(1).all(|r| { let name = r.split('"').next().unwrap_or("");
+    let plain = |f: &Path| std::fs::read_to_string(f).ok().filter(|t| !UNFOLLOWED.iter().any(|u| t.contains(u)));
+    let Ok(rd) = std::fs::read_dir(&dir) else { return false };
+    if !rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| ["kicad_pro", "kicad_dru", "kicad_wks"].iter().any(|k| x == *k))).chain([PathBuf::from(path)]).all(|p| plain(&p).is_some()) { return false }
+    files.iter().all(|f| plain(f).is_some_and(|t| t.split("\"Sheetfile\" \"").skip(1).all(|r| { let name = r.split('"').next().unwrap_or("");
         f.parent().and_then(|d| crate::plat::fs::canonicalize(&d.join(name)).ok()).is_some_and(|p| files.iter().any(|x| crate::plat::fs::canonicalize(x).is_ok_and(|x| x == p))) })))
 }
 async fn rev_of(hub: &Arc<Hub>, path: &str) -> Option<String> {
+    if std::env::var("BACKPLANE_KEPT_CHECKS").is_ok_and(|v| v == "0") { return None } // off: a check before every edit, as before
     let rt = ipc::runtime(hub).await; let (p, target) = (path.to_string(), rt);
     tokio::task::spawn_blocking(move || check_rev(&p, &target.cli, &target.root, &target.version, super::libtables::config_root().as_deref())).await.ok().flatten()
 }
@@ -853,7 +862,7 @@ pub async fn report_after(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let report = report_of(hub, path).await?;
     if let Some(rev) = rev { if rev_of(hub, path).await.as_ref() == Some(&rev) {
         let p = path.to_string();
-        if tokio::task::spawn_blocking(move || sheets_known(&p)).await.unwrap_or(false) { keep(path, rev, report.clone()) }
+        if tokio::task::spawn_blocking(move || followed(&p)).await.unwrap_or(false) { keep(path, rev, report.clone()) }
     } }
     Some(report)
 }
@@ -1426,7 +1435,8 @@ mod tests {
         let table = |n: &str| format!("({n} (version 7) (lib (name \"own\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/own.{}\")(options \"\")(descr \"\")))", if n == "fp_lib_table" { "pretty" } else { "kicad_sym" });
         for (f, t) in [("a.kicad_pro", "{}".to_string()), ("a.kicad_pcb", "(kicad_pcb)".into()), ("a.kicad_sch", "(kicad_sch (sheet (property \"Sheetfile\" \"sheets/io.kicad_sch\")))".into()), ("sheets/io.kicad_sch", "(kicad_sch)".into()),
             ("fp-lib-table", table("fp_lib_table")), ("sym-lib-table", table("sym_lib_table")), ("own.pretty/R.kicad_mod", "(footprint)".into()), ("own.kicad_sym", "(kicad_symbol_lib)".into())] { std::fs::write(p.join(f), t).unwrap() }
-        let (cli, log) = (d.join("kicad-cli"), d.join("runs.log"));
+        let (cli, log) = (d.join("kicad/bin/kicad-cli"), d.join("runs.log")); std::fs::create_dir_all(d.join("kicad/bin")).unwrap();
+        std::fs::write(d.join("kicad/manifest.json"), "{\"version\":\"10.99.0-bp.17.4\"}").unwrap();
         let script = |mark: &str| format!("#!/bin/sh\n# {mark}\n[ \"$1\" = --version ] && {{ echo 10.0.9; exit 0; }}\nn=$(($(wc -l < '{log}') + 1)); echo \"$2\" >> '{log}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo \"{{\\\"n\\\": $n}}\" > \"$2\"; shift; done\n", log = log.display());
         std::fs::write(&log, "").unwrap(); std::fs::write(&cli, script("a")).unwrap(); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
@@ -1445,18 +1455,31 @@ mod tests {
         }
         let doc = p.join("a.kicad_pcb"); let doc = doc.to_string_lossy();
         for (f, t) in [("a.kicad_pcb", "(kicad_pcb (x))"), ("a.kicad_sch", "(kicad_sch (x))"), ("sheets/io.kicad_sch", "(kicad_sch (x))"), ("new.kicad_sch", "(kicad_sch)"), ("a.kicad_pro", "{\"x\":1}"), ("a.kicad_dru", "(version 1)"), ("page.kicad_wks", "(kicad_wks)"),
-            ("own.pretty/R.kicad_mod", "(footprint (x))"), ("own.pretty/new.kicad_mod", "(footprint)"), ("own.kicad_sym", "(kicad_symbol_lib (x))"), ("fp-lib-table", "(fp_lib_table (version 7))"), ("sym-lib-table", "(sym_lib_table (version 7))"), ("../kicad-cli", &script("b"))] {
+            ("a.kicad_prl", "{}"), ("a.kicad_plan", "{}"), ("a.kicad_pcb.backplane.json", "{}"), ("a.kicad_sch.backplane.json", "{}"), ("sheets/io.kicad_sch.backplane.json", "{}"), ("design-block-lib-table", "(design_block_lib_table)"),
+            ("own.pretty/R.kicad_mod", "(footprint (x))"), ("own.pretty/new.kicad_mod", "(footprint)"), ("own.kicad_sym", "(kicad_symbol_lib (x))"), ("fp-lib-table", "(fp_lib_table (version 7))"), ("sym-lib-table", "(sym_lib_table (version 7))"), ("../kicad/bin/kicad-cli", &script("b"))] {
             report_after(&hub, &doc).await.unwrap(); let n = runs();
             report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n, "nothing changed");
             std::fs::write(p.join(f), t).unwrap();
             report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1, "{f} changed");
         }
-        // what this cannot follow is never kept: a library in a place only KiCad knows, a sheet outside the project's folders
-        for (f, t) in [("fp-lib-table", "(fp_lib_table (lib (name \"x\")(type \"KiCad\")(uri \"${SOMEWHERE}/x.pretty\")))"), ("a.kicad_sch", "(kicad_sch (property \"Sheetfile\" \"../out.kicad_sch\"))")] {
+        // KiCad's own settings files, each made and then changed
+        let (cfg, at) = (d.join("cfg"), |cfg: &Path| check_rev(&doc, &cli.to_string_lossy(), "", "10.0.9", Some(cfg)).unwrap()); std::fs::create_dir_all(cfg.join("10.0")).unwrap();
+        for f in ["kicad_common.json", "pcbnew.json", "eeschema.json", "kicad_advanced", "fp-lib-table", "sym-lib-table"] { for t in ["", "(x)"] { let old = at(&cfg); std::fs::write(cfg.join("10.0").join(f), t).unwrap(); assert_ne!(at(&cfg), old, "{f}"); } }
+        // what this cannot follow is never kept: a library in a place only KiCad knows, a sheet outside the project's folders, a drawing
+        // sheet elsewhere, and what reads more than the design's own files
+        for (f, t) in [("fp-lib-table", "(fp_lib_table (lib (name \"x\")(type \"KiCad\")(uri \"${SOMEWHERE}/x.pretty\")))"), ("a.kicad_sch", "(kicad_sch (property \"Sheetfile\" \"../out.kicad_sch\"))"),
+            ("a.kicad_pro", "{\"pcbnew\":{\"page_layout_descr_file\":\"../page.kicad_wks\"}}"), ("a.kicad_pro", "{\"text_variables\":{\"D\":\"${CURRENT_DATE}\"}}"), ("page.kicad_wks", "(kicad_wks (tbtext \"${CURRENT_TIME_LOCALE}\"))"),
+            ("sheets/io.kicad_sch", "(kicad_sch (property \"Sim.Library\" \"m.lib\"))"), ("a.kicad_sch", "(kicad_sch (property \"Spice_Lib_File\" \"m.lib\"))"), ("a.kicad_pcb", "(kicad_pcb (font (face \"Arial\")))"),
+            ("a.kicad_pcb", "(kicad_pcb (gr_text \"${VCSHASH}\"))"), ("a.kicad_pcb", "(kicad_pcb (gr_text \"@{vcsidentifier()}\"))")] {
             std::fs::write(d.join("out.kicad_sch"), "(kicad_sch)").unwrap(); let old = std::fs::read(p.join(f)).unwrap();
             std::fs::write(p.join(f), t).unwrap(); report_after(&hub, &doc).await.unwrap(); let n = runs();
             report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1, "{f} is not followed"); std::fs::write(p.join(f), old).unwrap();
         }
+        std::fs::remove_file(d.join("kicad/manifest.json")).unwrap(); // a KiCad of unknown version: its settings folder is not known
+        report_after(&hub, &doc).await.unwrap(); let n = runs(); report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1);
+        // no schematic is fine, an old-format one in its place is not followed
+        std::fs::remove_file(p.join("a.kicad_sch")).unwrap(); at(&cfg); std::fs::write(p.join("a.sch"), "").unwrap();
+        assert!(check_rev(&doc, &cli.to_string_lossy(), "", "10.0.9", Some(&cfg)).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 }
