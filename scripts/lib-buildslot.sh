@@ -90,9 +90,33 @@ bq_scope() { BQ_SCOPE=()
 # waiter (which never takes a local slot) cannot head-of-line block local-slot waiters when local slots are idle, and vice versa.
 # A ticket goes when its command starts (a slot: inside the slot; a box: just before it is tried, and back under the same name if every box was busy).
 # a ticket names its waiter by pid and start time (<pre>.<ns>.<pid>.<start>): a pid given out again is not the waiter
-bq_start() { [ -r "/proc/$1/stat" ] && sed 's/^.*) //' "/proc/$1/stat" | cut -d' ' -f20 || ps -o lstart= -p "$1" 2>/dev/null | tr -cd '0-9'; }
-bq_line() { local d=$1 pre=${2:-line} f p st r; for f in "$d"/"$pre".*; do [ -e "$f" ] || continue; r=${f##*/"$pre".}; p=$(printf '%s' "$r" | cut -d. -f2); st=$(printf '%s' "$r" | cut -d. -f3)
-  { kill -0 "$p" 2>/dev/null && [ "$(bq_start "$p")" = "$st" ]; } || { rm -f "$f"; continue; }; echo "$f"; done | sort; }
+# Every waiter checks every ticket once a second. Parse in this shell so
+# a long queue does not fork several processes per ticket per waiter.
+bq_read_start() {
+  local stat
+  if [ -r "/proc/$1/stat" ]; then
+    stat=$(<"/proc/$1/stat") || return 1
+    # comm can contain spaces and parentheses. Field 22 is the twentieth
+    # after the final ") ". All remaining fields are numbers or the state.
+    local -a fields
+    IFS=' ' read -r -a fields <<< "${stat##*) }"
+    REPLY=${fields[19]:-}
+  else
+    REPLY=$(ps -o lstart= -p "$1" 2>/dev/null | tr -cd '0-9')
+  fi
+  [ -n "$REPLY" ]
+}
+bq_start() { local REPLY; bq_read_start "$1" && echo "$REPLY"; }
+bq_line() {
+  local d=$1 pre=${2:-line} f p st r REPLY
+  for f in "$d"/"$pre".*; do
+    [ -e "$f" ] || continue
+    r=${f##*/"$pre".}; r=${r#*.}; p=${r%%.*}; st=${r#*.}; st=${st%%.*}
+    { [[ "$p" =~ ^[1-9][0-9]*$ ]] && kill -0 "$p" 2>/dev/null &&
+      bq_read_start "$p" && [ "$REPLY" = "$st" ]; } || { rm -f "$f"; continue; }
+    echo "$f"
+  done | sort
+}
 bq_slot_busy() { [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; }
 bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy mslot rc waited=0 tick=0 tk= said=-60 pl qpre=line offload_after; shift; mkdir -p "$d"; bq_scope
   [ -z "${BQ_MAIN:-}" ] && [ "$(bq_slots)" = 0 ] && qpre=boatline
