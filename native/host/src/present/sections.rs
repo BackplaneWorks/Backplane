@@ -3520,7 +3520,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
                     r3_cands.push(cand);
                     if cutoff_activity == 0 && r3_cands.len() == need3 {
                         cutoff_activity = r3_cands.iter().map(|c| c.activity).min().unwrap_or(0);
-                    } else if r3_cands.len() >= need3 * 2 {
+                    } else if r3_cands.len() >= need3 + 64 {
                         r3_cands.select_nth_unstable_by(need3 - 1, cmp_r3);
                         cutoff_activity = r3_cands[need3 - 1].activity;
                         r3_cands.truncate(need3);
@@ -3535,6 +3535,13 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         top_cands.push(JumpCand { rank: 2, activity: 0, label: p.name.as_ref(), label_owned: None, kind: JumpKind::Project(p) });
     }
     let pre_local = StateFactsPre::of(st);
+    const CHAT_FAST_NON_PLAIN: u32 = crate::state::PB_WANTS_PERSON
+        | crate::state::PB_LIMIT_HELD
+        | crate::state::PB_OWNS_WORK
+        | crate::state::PB_CARRY_WAIT
+        | crate::state::PB_SIDEBAR_CUT
+        | crate::state::PB_SWARM_MEMBER
+        | crate::state::PB_RUN;
     for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
         let Some(t) = st.threads.get(id) else { continue };
         let bits = t.pebble_bits;
@@ -3546,8 +3553,16 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         {
             continue
         }
-        let w = status_of_thread_pre(st, id, t, &pre_local);
+        let act = t.activity.max(t.created);
         let se = settled_of_thread(t);
+        if (bits & CHAT_FAST_NON_PLAIN) == 0 && t.pending == 0 && !t.pinned && se && matches!(t.turn, Turn::Completed | Turn::Idle) {
+            if top_cands.len() >= JUMP || act < cutoff_activity { continue }
+            let w = if t.turn == Turn::Completed { "done" } else { "idle" };
+            let label = if t.title.is_empty() { "New chat" } else { t.title.as_str() };
+            push_cand!(JumpCand { rank: 3, activity: act, label, label_owned: None, kind: JumpKind::Chat { id: id.as_str(), word: w, t } });
+            continue
+        }
+        let w = status_of_thread_pre(st, id, t, &pre_local);
         let rank = if w == "needs" {
             0
         } else if !se || t.pinned || live(w) || (bits & crate::state::PB_OWNS_WORK) != 0 || (abnormal(w) && !looked_of_thread(st, id, t) && own(st, id)) {
@@ -3555,7 +3570,6 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         } else {
             3
         };
-        let act = t.activity.max(t.created);
         if rank == 3 && (top_cands.len() >= JUMP || act < cutoff_activity) { continue }
         let label = if t.title.is_empty() { "New chat" } else { t.title.as_str() };
         push_cand!(JumpCand { rank, activity: act, label, label_owned: None, kind: JumpKind::Chat { id: id.as_str(), word: w, t } });
