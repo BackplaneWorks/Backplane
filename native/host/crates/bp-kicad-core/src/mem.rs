@@ -29,6 +29,28 @@ pub fn proc_mb(pid: u32) -> Option<(u64, u64)> {
     None
 }
 
+/// This process's own memory in MB, without the pages of files it reads (a program going through a big log would count the log): Linux resident
+/// less shared pages; macOS the physical footprint; Windows the private memory it has committed.
+pub fn own_mb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    { let st = std::fs::read_to_string("/proc/self/statm").ok()?; let v: Vec<u64> = st.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+      return Some(v.get(1)?.saturating_sub(*v.get(2)?) * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 >> 20) }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let mut ri: libc::rusage_info_v4 = std::mem::zeroed();
+        if libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, &mut ri as *mut _ as *mut libc::rusage_info_t) != 0 { return None }
+        return Some(ri.ri_phys_footprint >> 20)
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS}, Threading::GetCurrentProcess};
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed(); c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        return (GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) != 0).then(|| (c.PagefileUsage >> 20) as u64)
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// Memory a new program can have without the machine swapping, in MB: Linux MemAvailable; macOS free + inactive + purgeable pages, less
 /// speculative ones (free_count includes them; they are file cache read ahead); Windows the available physical memory.
 pub fn free_mb() -> Option<u64> {
@@ -134,6 +156,15 @@ mod tests {
         assert_eq!(psi_full_avg10(thrash), Some(37.5));
         assert_eq!(psi_full_avg10("some avg10=4.00 avg60=1.00 avg300=0.20 total=1\n"), None, "no full line: unknown");
         assert_eq!(psi_full_avg10(""), None);
+    }
+    /// On each system the tests run on: a reading of 0 would let any limit through.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test] fn this_process_and_the_machine_have_a_reading() {
+        let before = own_mb().unwrap();
+        let held = std::hint::black_box(vec![1u8; 64 << 20]); // written, so it is really there
+        let with = own_mb().unwrap();
+        assert!(with >= 60 && with >= before, "64 MB held, read {with} MB (before: {before})"); drop(held);
+        assert!(free_mb().unwrap() > 0);
     }
     #[test] fn a_memory_limit_leaves_what_is_not_used_for_good() {
         let stat = "anon 1073741824\nfile 8589934592\nshmem 536870912\nslab_reclaimable 104857600\nslab_unreclaimable 536870912\n";
