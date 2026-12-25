@@ -2025,7 +2025,7 @@ async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
     }
     let (hub, port) = up_with("review-list", &more).await;
     // the whole log folded, as the answer has it (the log is shorter than the old window)
-    let whole = |th: &str| json!(crate::files::thread_comments(&hub, th).iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":c.at * 1000,"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item,
+    let whole = |th: &str| json!(crate::files::tail_comments(&hub, th).iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":c.at * 1000,"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item,
         "kind":c.anchor.kind,"side":c.anchor.code.side,"l0":c.anchor.code.l0,"l1":c.anchor.code.l1,"held":c.held})).collect::<Vec<_>>());
     let same = |got: &Value, th: &str| assert_eq!(got["result"]["comments"].to_string(), serde_json::from_str::<Value>(&whole(th).to_string()).unwrap().to_string());
     let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
