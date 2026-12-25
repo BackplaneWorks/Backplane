@@ -589,7 +589,8 @@ impl Archive {
     }
 
     /// Read arbitrary archived lines, coalescing requests by `(seg_idx, frame_idx)` so each
-    /// compressed frame is decoded at most once, and decompressing multiple uncached frames in parallel.
+    /// compressed frame is decoded at most once, and decompressing multiple uncached frames in parallel,
+    /// `MAX_UNPACKED` at a time: each group's lines are copied out before the next group is unpacked.
     pub fn get_many(&self, reqs: &[(usize, usize)], out: &mut [String]) -> Result<()> {
         if reqs.is_empty() {
             return Ok(());
@@ -623,23 +624,48 @@ impl Archive {
             }
         }
         let mut frames: Vec<Option<Arc<Vec<u8>>>> = vec![None; groups.len()];
-        let mut misses: Vec<(usize, usize, usize)> = Vec::new();
         {
             let mut cache = self.cache.lock().unwrap();
             for (gi, &(seg_idx, frame_idx, _, _)) in groups.iter().enumerate() {
                 let key = (self.segments[seg_idx].meta.id, frame_idx as u32);
-                if let Some(hit) = cache.get(key) {
-                    frames[gi] = Some(hit);
-                } else {
-                    misses.push((gi, seg_idx, frame_idx));
-                }
+                frames[gi] = cache.get(key);
             }
         }
+        let mut cached = 0;
+        for (groups, frames) in groups.chunks(Self::MAX_UNPACKED).zip(frames.chunks_mut(Self::MAX_UNPACKED)) {
+            self.copy_lines(&grouped, groups, frames, &mut cached, out)?;
+            frames.fill(None);
+        }
+        Ok(())
+    }
+
+    /// The most frames one `get_many` holds unpacked beside the cache's (~32 MiB).
+    const MAX_UNPACKED: usize = FrameCache::MAX_FRAMES;
+
+    /// One step of `get_many`: unpack those of `groups` (frame spans of `grouped`) that `frames` lacks and copy their
+    /// lines to `out`. `cached` counts the frames this read has put in the cache.
+    fn copy_lines(
+        &self,
+        grouped: &[(usize, usize, usize, usize)],
+        groups: &[(usize, usize, usize, usize)],
+        frames: &mut [Option<Arc<Vec<u8>>>],
+        cached: &mut usize,
+        out: &mut [String],
+    ) -> Result<()> {
+        let misses: Vec<(usize, usize, usize)> = groups.iter().enumerate()
+            .filter(|&(gi, _)| frames[gi].is_none())
+            .map(|(gi, &(seg_idx, frame_idx, _, _))| (gi, seg_idx, frame_idx))
+            .collect();
+        #[cfg(test)]
+        batch_tests::unpacked(misses.len());
         if misses.len() == 1 {
             let (gi, seg_idx, frame_idx) = misses[0];
             let decoded = self.segments[seg_idx].decode_frame(frame_idx)?;
             let key = (self.segments[seg_idx].meta.id, frame_idx as u32);
-            self.cache.lock().unwrap().put(key, decoded.clone());
+            if *cached < FrameCache::MAX_FRAMES {
+                *cached += 1;
+                self.cache.lock().unwrap().put(key, decoded.clone());
+            }
             frames[gi] = Some(decoded);
         } else if misses.len() > 1 {
             let decoded: Vec<Result<(usize, (u64, u32), Arc<Vec<u8>>)>> = misses
@@ -653,7 +679,8 @@ impl Archive {
             let mut to_cache: Vec<((u64, u32), Arc<Vec<u8>>)> = Vec::with_capacity(decoded.len().min(FrameCache::MAX_FRAMES));
             for res in decoded {
                 let (gi, key, data) = res?;
-                if to_cache.len() < FrameCache::MAX_FRAMES {
+                if *cached < FrameCache::MAX_FRAMES {
+                    *cached += 1;
                     to_cache.push((key, data.clone()));
                 }
                 frames[gi] = Some(data);
@@ -1329,6 +1356,12 @@ mod batch_tests {
     // Line index reads run on the caller, independent of parallel frame decoding.
     thread_local! {
         static READS: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
+        // Frames unpacked per step of `get_many`, all held until the step's lines are copied.
+        static UNPACKED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn unpacked(frames: usize) {
+        UNPACKED.with_borrow_mut(|u| u.push(frames));
     }
 
     pub(super) fn record(first: usize, count: usize) {
@@ -1344,6 +1377,35 @@ mod batch_tests {
         let result = read();
         assert_eq!(READS.take().unwrap(), expected);
         result
+    }
+
+    #[test]
+    fn a_wide_get_many_holds_a_bounded_number_of_frames() -> Result<()> {
+        let dir = crate::plat::tmp::dir("archive-bounded");
+        let path = dir.join("events.jsonl");
+        // one line a frame: 300 frames, more than two steps
+        let raw: String = (0..300).map(|i| format!("\"{i:03}\"\n")).collect();
+        std::fs::write(&path, raw)?;
+        let store = Store::open(&path)?;
+        store.compact(&CompactConfig { trigger_bytes: 1, hot_target_bytes: 0, min_archive_bytes: 1, frame_bytes: 6, ..Default::default() })?;
+        // backwards, each line twice, one held back
+        store.quarantine(200, &store.get(200)?);
+        let lines: Vec<usize> = (0..300).rev().chain((0..300).rev()).collect();
+        let want: Vec<String> = lines.iter().map(|&i| if i == 200 { QUARANTINED.to_string() } else { format!("\"{i:03}\"") }).collect();
+        UNPACKED.take();
+        assert_eq!(store.get_many(&lines)?, want);
+        let steps = UNPACKED.take();
+        assert!(steps.iter().all(|&n| n <= 128), "frames held unpacked at once: {steps:?}");
+        // the read of line 200 above left one frame in the cache; that line is held, so all 299 others are unpacked, each once
+        assert_eq!(steps.iter().sum::<usize>(), 299);
+        // and what is in the cache after it is as much as before: 128 frames, not 299
+        assert_eq!(store.get_many(&lines)?, want);
+        assert_eq!(UNPACKED.take().iter().sum::<usize>(), 299 - 128);
+        // a frame that cannot be read fails the whole call, in whichever step it is
+        let zst = OpenOptions::new().write(true).open(archive_dir(&path).join(seg_filename(1)))?;
+        zst.set_len(0)?;
+        assert!(store.get_many(&lines).is_err());
+        Ok(())
     }
 
     #[test]
