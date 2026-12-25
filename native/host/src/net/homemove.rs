@@ -2478,6 +2478,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
     // a rehearsal (test/e2e/homemove/everywhere.py) holds the copy open a moment, so a message can be sent mid-move
     if let Some(ms) = std::env::var("BACKPLANE_MOVE_PAUSE_MS").ok().and_then(|v| v.parse::<u64>().ok()) { tokio::time::sleep(std::time::Duration::from_millis(ms.min(30_000))).await; }
     let home = hub.cfg.home.clone();
+    super::registry::flush(hub).await;
     // the log as it is now
     let n0 = hub.store.len();
     let (c, ops) = {
