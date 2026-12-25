@@ -76,6 +76,10 @@ gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "
 gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Authorization", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse"] }
 
+# src/shape_plans.rs: gpui's own text shaping, asked directly
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+cosmic-text = { version = "=0.14.2", default-features = false }
+
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
 # blade-graphics 0.7.1 with one change in src/vulkan/init.rs: skip ray-tracing extensions (saves libnvidia-rtcore + libcuda RSS)
@@ -85,6 +89,8 @@ gpui = { path = "vendor/gpui" }
 # taffy 0.9.0 with one change in src/tree/cache.rs: a size measured at an intrinsic width is not served as the size at a definite width
 # (a reply's bubble kept the height of its footer stacked one action a row; vendor/taffy/PATCH.md)
 taffy = { path = "vendor/taffy" }
+# cosmic-text 0.14.2, gpui's text on Linux: shape plans are kept, not built again for every word (vendor/cosmic-text/PATCH.md)
+cosmic-text = { path = "vendor/cosmic-text" }
 # zed-xim 0.4.0-zed and xim-ctext 0.3.0, gpui's XIM client: COMPOUND_TEXT decoded by its sets (Latin-1 by default, not UTF-8), and an undecodable
 # preedit or commit dropped instead of a panic (an ibus dead acute crashed the client; vendor/zed-xim/README.md, vendor/xim-ctext/README.md)
 zed-xim = { path = "vendor/zed-xim" }
