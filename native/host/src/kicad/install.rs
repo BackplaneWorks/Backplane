@@ -29,7 +29,7 @@ pub fn size_words(p: &Package) -> String {
     let mb = p.size >> 20;
     if mb == 0 { "about 1 GB".into() } else if mb >= 1000 { format!("about {:.1} GB", p.size as f64 / (1u64 << 30) as f64) } else { format!("about {mb} MB") }
 }
-/// Where the releases are (said in the consent note, and the script's download base).
+/// Where the releases are (said in the consent note, and the fetch's download base).
 pub const FROM: &str = "github.com/BackplaneWorks/Backplane_KiCad";
 
 /// Install.pick: the package for an OS and architecture (Rust's names or uname's), None where none is published.
@@ -147,122 +147,21 @@ pub fn folder_words(folder: &Path, user_home: Option<&Path>, windows: bool) -> S
     if windows { return f }
     match user_home.and_then(|h| folder.strip_prefix(h).ok()) { Some(rest) if rest.as_os_str().is_empty() => "~".into(), Some(rest) => format!("~/{}", rest.to_string_lossy()), None => f }
 }
-/// Whether installing into Backplane's own folder needs an administrator's password: never, on every platform (`managed_parent` is the
-/// person's own: %LOCALAPPDATA% on Windows, the hub's home elsewhere). The offer says "with no administrator password" only while this holds.
-pub fn needs_admin(_os: &str) -> bool { false }
 /// The offer at Edit when no KiCad is found (`status` "missing"): published in `kicad.update` as {missing, to, size, mb, folder, admin} (no `offer`: not an update)
 /// for a package this computer has, or {missing, nopackage, words} when none is published for it; None when KiCad is not missing. The
-/// client shows it only after the person's Edit press (kicad_update.rs); only its Install press installs. Pure.
-pub fn missing_offer(p: Option<&Package>, status: &str, folder: &str, os: &str) -> Option<serde_json::Value> {
+/// client shows it only after the person's Edit press (kicad_update.rs); only its Install press installs. `admin` is false on every platform: the
+/// install goes into Backplane's own folder (`managed_parent`: %LOCALAPPDATA% on Windows, the hub's home elsewhere). Pure.
+pub fn missing_offer(p: Option<&Package>, status: &str, folder: &str) -> Option<serde_json::Value> {
     if status != "missing" { return None }
     Some(match p {
-        Some(p) => json!({"missing": true, "to": p.version, "size": size_words(p), "mb": p.size >> 20, "folder": folder, "admin": needs_admin(os)}),
+        Some(p) => json!({"missing": true, "to": p.version, "size": size_words(p), "mb": p.size >> 20, "folder": folder, "admin": false}),
         None => json!({"missing": true, "nopackage": true, "words": none_here()}),
     })
 }
 /// This computer in words, for "none is published for …".
 pub fn this_computer() -> String { format!("{} {}", std::env::consts::OS, std::env::consts::ARCH) }
 
-/// 0.14's install script (Install.script), with a line on stdout per step. Arguments come only from the catalog above, never a client.
-/// It never unpacks over an existing runtime, holds a lock folder, stages beside the destination and removes the stage however it ends.
-pub const SCRIPT: &str = r#"set -eu
-parent=$1; platform=$2; version=$3; release=$4; asset=$5; pinned=$6; format=$7; cli=$8
-fail() { echo "$*" >&2; exit 1; }
-case "$platform:$format:$cli" in
-  linux-x86_64:tar.gz:bin/kicad-cli|linux-aarch64:tar.gz:bin/kicad-cli|darwin-arm64:tar.gz:bin/kicad-cli|windows-x86_64:zip:bin/kicad-cli.exe) ;;
-  *) fail 'No published Backplane KiCad package for this hub platform' ;;
-esac
-# Windows: the hub hands over a native path (C:\Users\Some Name\...): the shell works on its unix form, and every use below is quoted
-case "$platform" in windows-*) parent=$(cygpath -u "$parent") || fail 'cygpath could not read the install folder' ;; esac
-case "$version" in ''|*[!0-9A-Za-z.-]*) fail 'Invalid runtime version' ;; esac
-[ "$release" = "backplane-kicad-v$version" ] || fail 'Invalid runtime release'
-root=backplane-kicad-$platform-$version
-[ "$asset" = "$root.$format" ] || fail 'Invalid runtime archive'
-case "$pinned" in ''|*[!0-9a-f]*) fail 'Invalid pinned digest' ;; esac
-[ "${#pinned}" -eq 64 ] || fail 'Invalid pinned digest'
-# curl, else wget: a stock Ubuntu desktop has wget and no curl
-if command -v curl >/dev/null 2>&1; then get() { curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 30 -o "$1" "$2"; }
-elif command -v wget >/dev/null 2>&1; then get() { wget -q --https-only --connect-timeout=30 --read-timeout=30 -O "$1" "$2"; }
-else fail 'curl or wget is needed to download KiCad, and neither was found'; fi
-dir=$parent/$version
-# Never unpack over an existing runtime (including an incomplete old install).
-[ ! -e "$dir" ] && [ ! -L "$dir" ] || fail "$dir already exists; the installation there is kept. Set its path in Settings, CAD, or remove it and try again"
-umask 077
-mkdir -p "$parent" || fail "Could not make $parent"
-lock=$parent/.install-$version.lock
-mkdir "$lock" 2>/dev/null || fail 'Another KiCad installation is active; retry when it finishes'
-stage=
-cleanup() { if [ -n "$stage" ]; then rm -rf "$stage"; fi; rmdir "$lock"; }
-trap cleanup 0
-trap 'exit 1' 1 2 15
-stage=$(mktemp -d "$parent/.install-XXXXXX")
-pkg=$stage/$asset
-base=https://github.com/BackplaneWorks/Backplane_KiCad/releases/download/$release/
-case ${BACKPLANE_KICAD_FEED:-} in http://*|https://*) base=${BACKPLANE_KICAD_FEED%/}/;; esac
-echo "Downloading $asset"
-get "$pkg" "$base$asset" || fail "Could not download $base$asset"
-get "$stage/SUMS" "${base}SHA256SUMS" || fail "Could not download ${base}SHA256SUMS"
-echo 'Checking the checksum'
-want=$(awk -v n="$asset" '{ f=$2; sub(/\r$/, "", f); sub(/^\*/, "", f); sub(/^\.\//, "", f); if (f==n) print $1 }' "$stage/SUMS")
-if command -v sha256sum >/dev/null 2>&1; then
-  got=$(sha256sum "$pkg" | cut -d' ' -f1)
-else
-  got=$(shasum -a 256 "$pkg" | cut -d' ' -f1)
-fi
-[ "$want" = "$got" ] && [ "$got" = "$pinned" ] || fail 'KiCad archive checksum mismatch'
-magic=$(od -An -N4 -tx1 "$pkg" | tr -d ' \n')
-mkdir "$stage/unpack"
-echo 'Unpacking'
-case "$format:$magic" in
-  tar.gz:1f8b08*)
-    tar -tzf "$pkg" > "$stage/members"
-    while IFS= read -r member; do
-      case "$member" in ./*) member=${member#./} ;; esac
-      case "/$member/" in *'/../'*|*'/./'*) fail 'Unsafe runtime archive path' ;; esac
-      case "$member" in "$root"|"$root/"*) ;; *) fail 'Unexpected runtime archive root' ;; esac
-    done < "$stage/members"
-    tar -xzf "$pkg" -C "$stage/unpack"
-    ;;
-  zip:504b0304*)
-    # Windows ships PowerShell outside the packaged runtime PATH.
-    powershell=$(cygpath -S)/WindowsPowerShell/v1.0/powershell.exe
-    [ -x "$powershell" ] || fail 'Windows PowerShell is missing from the system directory'
-    # Pass native paths as environment values, never interpolate shell text.
-    BP_KICAD_ZIP=$(cygpath -w "$pkg") \
-    BP_KICAD_OUT=$(cygpath -w "$stage/unpack") \
-    BP_KICAD_ROOT=$root "$powershell" -NoProfile -NonInteractive -Command '
-      $ErrorActionPreference="Stop"
-      Add-Type -AssemblyName System.IO.Compression.FileSystem
-      $zip=[IO.Compression.ZipFile]::OpenRead($env:BP_KICAD_ZIP)
-      try {
-        foreach($entry in $zip.Entries) {
-          $n=$entry.FullName.Replace("\", "/")
-          if (!$n.StartsWith($env:BP_KICAD_ROOT+"/", [StringComparison]::Ordinal) -or
-              @($n.Split("/") | Where-Object {$_ -eq ".." -or $_ -eq "."}).Count -gt 0 -or
-              $n.Contains(":")) { throw "Unsafe runtime archive path" }
-        }
-      } finally { $zip.Dispose() }
-      Expand-Archive -LiteralPath $env:BP_KICAD_ZIP -DestinationPath $env:BP_KICAD_OUT -ErrorAction Stop
-    '
-    ;;
-  *) fail 'KiCad archive header does not match its platform format' ;;
-esac
-runtime=$stage/unpack/$root
-[ -f "$runtime/$cli" ] && [ -s "$runtime/manifest.json" ] && [ -s "$runtime/share/backplane/api.desc" ] || fail 'KiCad archive runtime layout is incomplete'
-if [ "$platform" = windows-x86_64 ]; then
-  [ "$(od -An -N2 -tx1 "$runtime/$cli" | tr -d ' \n')" = 4d5a ] || fail 'Windows KiCad CLI is not a PE executable'
-else
-  [ -x "$runtime/$cli" ] || fail 'KiCad launcher is not executable'
-fi
-tr -d '[:space:]' < "$runtime/manifest.json" > "$stage/manifest"
-grep -Fq "\"version\":\"$version\"" "$stage/manifest" || fail 'KiCad manifest version mismatch'
-grep -Fq "\"platform\":\"$platform\"" "$stage/manifest" || fail 'KiCad manifest platform mismatch'
-[ ! -e "$dir" ] && [ ! -L "$dir" ] || fail 'Runtime destination appeared; existing installation preserved'
-mv "$runtime" "$dir"
-echo "Installed in $dir"
-"#;
-
-// ---- The fetch in Rust (Linux and macOS; Windows next): the same steps as SCRIPT, with no shell. The system's own downloader (curl, else wget;
+// ---- The fetch in Rust (Linux and macOS; Windows next): with no shell. The system's own downloader (curl, else wget;
 // %SystemRoot%\System32\curl.exe on Windows) and tar are the only programs started, through proc.rs; the digest, the SHA256SUMS line, the
 // archive's member names, links and the runtime's manifest are checked here. A lock folder with the hub's pid; a lock whose holder is gone (a hub
 // restarted mid-install) is taken over, its stage removed. Nothing is ever unpacked over an existing runtime; the last step is one rename.
@@ -301,7 +200,7 @@ pub fn get_args(g: &Getter, url: &str, to: &Path) -> Vec<String> {
         Getter::Wget(_) => ["-q", "--https-only", "-c", "--tries=3", "--waitretry=2", "--connect-timeout=30", "--read-timeout=30", "-O", &to, url].iter().map(|s| s.to_string()).collect(),
     }
 }
-/// The package's fields as SCRIPT checks them (they come only from the catalog, but a pin is a one-line change and is checked here too).
+/// The package's fields, checked (they come only from the catalog, but a pin is a one-line change and is checked here too).
 /// A feed pin's fields are checked here before it is taken (`pins::parse`), the same check.
 pub fn check_package(p: &Package) -> Result<(), String> { check_fields(p.platform, p.version, p.release, p.asset, p.sha256, p.format) }
 pub fn check_fields(platform: &str, version: &str, release: &str, asset: &str, sha256: &str, format: &str) -> Result<(), String> {
@@ -530,7 +429,7 @@ fn take_lock(parent: &Path, version: &str) -> Result<Held, String> {
     }
     Err("Another KiCad installation is active; retry when it finishes".into())
 }
-/// The fetch, step by step; each step's words go to `step` and the log, as SCRIPT's lines did. Ok(the installed folder).
+/// The fetch, step by step; each step's words go to `step` and the log. Ok(the installed folder).
 pub async fn fetch(t: &Tools, base: &str, parent: &Path, p: &Package, log: &Path, step: &mut impl FnMut(String), bytes: &mut impl FnMut(Bytes)) -> Result<PathBuf, String> {
     check_package(p)?;
     let say = |step: &mut dyn FnMut(String), s: String| { if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) { let _ = std::io::Write::write_all(&mut f, format!("{s}\n").as_bytes()); } step(s) };
@@ -610,7 +509,7 @@ pub async fn fetch(t: &Tools, base: &str, parent: &Path, p: &Package, log: &Path
     drop(held);
     Ok(dir)
 }
-/// Where the fetch downloads from (the script's base).
+/// Where the fetch downloads from (a release's own folder).
 pub fn base_url(p: &Package) -> String { base_url_from(p, std::env::var("BACKPLANE_KICAD_FEED").ok().as_deref()) }
 /// `BACKPLANE_KICAD_FEED` (a rig's or a gate's, never a setting a client can send): an http(s) folder holding the pinned asset and its
 /// SHA256SUMS, used instead of the release's, so a staged runtime is installed by this same driver before its tag is published. The pin
@@ -621,11 +520,8 @@ pub fn base_url_from(p: &Package, feed: Option<&str>) -> String {
         None => format!("https://{FROM}/releases/download/{}/", p.release),
     }
 }
-/// Every system uses the fetch in Rust (Windows too: System32's curl.exe and the zip unpacked here, so no Git for Windows is needed); SCRIPT
-/// runs only as the stand-in path's reference and in its own tests.
-pub fn rust_fetch() -> bool { true }
 
-/// The installer's arguments (the script's $1..$8).
+/// The installer's arguments (the stand-in's $1..$8).
 pub fn args(parent: &Path, p: &Package) -> Vec<String> {
     [parent.to_string_lossy().as_ref(), p.platform, p.version, p.release, p.asset, p.sha256, p.format, p.cli].iter().map(|s| s.to_string()).collect()
 }
@@ -759,21 +655,21 @@ pub fn refusal(found: &str, status: &str, version: &str, consent: bool, running:
 /// The last line the installer wrote ("" for none).
 pub fn last_line(text: &str) -> String { text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(300).collect() }
 
-/// Run the installer to its end: `standin` (a program given the same arguments) or the script under `sh`, detached, its output into `log`.
+/// Run the installer to its end: the fetch in Rust, or `standin` (a program given `args`), detached, its output into `log`.
 /// `step` hears each new last line while it runs. Ok(the installed folder) or Err(why, the installer's own last words).
 pub async fn run(standin: Option<&Path>, parent: &Path, p: &Package, log: &Path, mut step: impl FnMut(String), mut bytes: impl FnMut(Bytes)) -> Result<String, String> {
     std::fs::create_dir_all(parent).map_err(|e| format!("could not make {}: {e}", parent.display()))?;
-    if standin.is_none() && rust_fetch() {
+    let Some(standin) = standin else {
         let _ = std::fs::write(log, "");
         let t = tools()?;
         let r = fetch(&t, &base_url(p), parent, p, log, &mut step, &mut bytes).await.map(|d| d.to_string_lossy().into_owned());
         if let Err(why) = &r { if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(log) { let _ = std::io::Write::write_all(&mut f, format!("Failed: {why}\n").as_bytes()); } }
         return r;
-    }
+    };
     let out = std::fs::File::create(log).map_err(|e| format!("could not write {}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     // Net: it downloads (a copy of the log runs none)
-    let mut c = match standin { Some(s) => crate::proc::tokio_cmd(crate::proc::Kind::Net, s), None => { let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Net, "sh"); c.arg("-c").arg(SCRIPT).arg("sh"); c } };
+    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Net, standin);
     c.args(args(parent, p)).current_dir(parent).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
     crate::plat::proc::own_group_tokio(&mut c);
     // "Text file busy": an installer written a moment ago is still open for writing in a child another thread just forked (spawn_busy)
@@ -905,11 +801,6 @@ mod tests {
     #[cfg(unix)] fn exe(p: &Path, body: &str) { std::fs::write(p, body).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap() }
     fn rt() -> tokio::runtime::Runtime { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() }
 
-    #[test] fn nothing_privileged_ever_runs() {
-        for w in ["sudo", "pkexec", "doas", "apt", "dnf", "yum", "pacman", "zypper", "brew", "flatpak", "snap", "winget", "choco", "/usr", "/opt", "/Applications"] {
-            assert!(!SCRIPT.split(|c: char| !(c.is_alphanumeric() || c == '/')).any(|t| t == w), "{w} in the script");
-        }
-    }
     #[test] fn refused_when_found_running_unpublished_or_without_consent() {
         assert_eq!(refusal("/k/bin/kicad-cli", "ok", LINUX.version, true, false, Some(&LINUX)), Some("Backplane KiCad is already installed: /k/bin/kicad-cli".into()));
         assert_eq!(refusal("", "missing", "", true, true, Some(&LINUX)), Some("KiCad is being installed already".into()));
@@ -920,7 +811,7 @@ mod tests {
         assert_eq!(refusal("", "missing", "", true, false, Some(&LINUX)), None);
     }
 
-    /// A disposable package for the real script: its archive and SHA256SUMS, served by a stand-in `curl` on PATH.
+    /// A disposable package for the fetch: its archive and SHA256SUMS, served by a stand-in `curl` on PATH.
     #[cfg(unix)] fn fixture(r: &Path, bad_manifest: bool) -> (Package, PathBuf) { fixture_v(r, bad_manifest, "0.0.1-bp.1") }
     #[cfg(unix)] fn fixture_v(r: &Path, bad_manifest: bool, v: &'static str) -> (Package, PathBuf) {
         let plat = "linux-x86_64"; let root = format!("backplane-kicad-{plat}-{v}");
@@ -938,22 +829,6 @@ mod tests {
         exe(&bin.join("curl"), &format!("#!/bin/sh\nhead=; case \"$*\" in *-fsSIL*) head=1;; esac\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\nf={}/$(basename \"$1\")\n[ -f \"$f\" ] || exit 22\nif [ -n \"$head\" ]; then echo 'HTTP/2 302'; echo 'content-length: 0'; echo; echo 'HTTP/2 200'; echo \"Content-Length: $(wc -c <\"$f\")\"; exit 0; fi\necho x >>\"$f.calls\"\nif [ -f {0}/FAILAT ] && [ \"$(basename \"$f\")\" != SHA256SUMS ]; then head -c \"$(cat {0}/FAILAT)\" \"$f\" >\"$out\"; exit 18; fi\ncp \"$f\" \"$out\"\n", serve.display()).replace("{0}", &serve.display().to_string()));
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
         (Package { platform: plat, version: v, release: leak(format!("backplane-kicad-v{v}")), asset: leak(asset), sha256: leak(sum), format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] }, bin)
-    }
-    #[cfg(unix)] fn script(bin: &Path, parent: &Path, p: &Package) -> (bool, String) {
-        let o = std::process::Command::new("sh").arg("-c").arg(SCRIPT).arg("sh").args(args(parent, p)).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
-        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
-    }
-    #[cfg(unix)] #[test] fn the_real_script_installs_a_checked_package_and_says_each_step() {
-        let r = tmp("ok"); let (p, bin) = fixture(&r, false); let parent = r.join("home/kicad");
-        let (ok, out) = script(&bin, &parent, &p);
-        assert!(ok, "{out}");
-        assert_eq!(out.lines().collect::<Vec<_>>(), [format!("Downloading {}", p.asset).as_str(), "Checking the checksum", "Unpacking", &format!("Installed in {}/0.0.1-bp.1", parent.display())]);
-        assert!(parent.join("0.0.1-bp.1/bin/kicad-cli").is_file());
-        let left: Vec<_> = std::fs::read_dir(&parent).unwrap().flatten().map(|e| e.file_name()).collect(); assert_eq!(left.len(), 1, "no stage or lock is left: {left:?}");
-        // ipc::runtime finds it there (newest_in the hub's kicad folder reads its manifest)
-        let env = crate::files::kicad::ipc::read_runtime(&parent.join("0.0.1-bp.1/bin/kicad-cli")); assert_eq!(env.version, "0.0.1-bp.1");
-        // a second run keeps what is there
-        let (ok, out) = script(&bin, &parent, &p); assert!(!ok && out.contains("already exists; the installation there is kept"), "{out}");
     }
     // ---- the fetch in Rust ----
     #[cfg(unix)] fn sysdirs(bin: &Path) -> Vec<PathBuf> { vec![bin.to_path_buf(), "/usr/bin".into(), "/bin".into()] }
@@ -1082,15 +957,6 @@ mod tests {
         std::fs::write(lock.join("pid"), "999999999").unwrap(); std::fs::create_dir_all(parent.join(".install-old")).unwrap();
         let h = take_lock(&parent, "1").expect("a dead holder's lock is taken over");
         assert!(!parent.join(".install-old").exists(), "its stage is gone"); drop(h); assert!(!lock.exists());
-    }
-    #[cfg(unix)] #[test] fn the_real_script_refuses_a_digest_that_is_not_pinned_or_a_wrong_manifest_and_leaves_nothing() {
-        let r = tmp("bad"); let (mut p, bin) = fixture(&r, false); let parent = r.join("home/kicad");
-        p.sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
-        let (ok, out) = script(&bin, &parent, &p); assert!(!ok && out.trim_end().ends_with("KiCad archive checksum mismatch"), "{out}");
-        assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0, "the stage and the lock are gone");
-        let r = tmp("man"); let (p, bin) = fixture(&r, true); let parent = r.join("home/kicad");
-        let (ok, out) = script(&bin, &parent, &p); assert!(!ok && out.contains("KiCad manifest version mismatch"), "{out}");
-        assert!(!parent.join("0.0.1-bp.1").exists());
     }
 
     // ---- the real thing, for CI (windows-latest) and any machine with a network: `cargo test real_ -- --ignored --nocapture --test-threads=1` ----

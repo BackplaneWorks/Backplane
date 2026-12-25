@@ -1,12 +1,11 @@
 //! core/plot's solids in Rust: a 3D model's triangles for the phones' 3D view, in board axes (x, y as on the board, z up) and 10
 //! micrometre units: each triangle is the XOR of its colour with the one before, then its 9 coordinates as zigzag deltas, varints.
 //! Grid.thin is the vertex clustering the phones and the web get a model through. The same bytes as `Line.solid`'s `m` line.
-use super::{fl, glb::Tri3, plot::{Plot, Rect, Solid}, plotgen::um};
+use super::{fl, glb::Tri3, plot::{Plot, Rect, Solid}, plotgen::zig, schematic::um};
 
 /// Solid.most: the biggest GLB the hub reads into a solid. reader took about 300 bytes of memory per byte; this reader does
 /// not, but the limit is the product's rule and its words, so the same models show.
 pub const MOST: u64 = 12582912;
-pub fn fits(size: u64) -> bool { size <= MOST }
 /// The biggest STEP mesh the hub reads (one it made: its triangles are then held to `STEP_TRIS` by `fit`, not by the file's size).
 pub const MOST_STEP: u64 = 64 << 20;
 /// Whether a model's GLB of `size` bytes is read: a STEP's mesh up to MOST_STEP, any other up to MOST.
@@ -21,8 +20,6 @@ pub const MOST_ASKED: u64 = 512 << 20;
 pub fn fits_asked(size: u64, step: bool, asked: bool) -> bool { size <= if asked { MOST_ASKED } else if step { MOST_STEP } else { MOST } }
 /// The words every refusal of a model for its size starts with (the hub marks such a refusal `big` for the page's "Load it anyway").
 pub const BIG_WORDS: &str = "This 3D model is too big to show here";
-/// Solid.big: what a refused model says (its size in whole megabytes, rounded up)
-pub fn big(size: u64) -> String { big_past(size, MOST) }
 /// What a model refused for its size says, with the limit it was held to (a STEP's mesh, or one the person asked for, has a higher one).
 pub fn big_for(size: u64, step: bool, asked: bool) -> String { big_past(size, if asked { MOST_ASKED } else if step { MOST_STEP } else { MOST }) }
 fn big_past(size: u64, most: u64) -> String { format!("{BIG_WORDS} ({} MB; the hub reads models up to {} MB)", (size + 1048575) >> 20, most >> 20) }
@@ -79,7 +76,6 @@ pub fn thin_by(ts: Vec<Tri3>, cells: f32) -> Vec<Tri3> {
     thin_with_bounds(&ts, lo, hi, cells)
 }
 
-fn zig(d: u32) -> u32 { (d << 1) ^ 0u32.wrapping_sub(d >> 31) }
 fn num(o: &mut Vec<u8>, mut z: u32) { while z >= 128 { o.push((z & 127) as u8 | 128); z >>= 7 } o.push(z as u8) }
 /// SE.u: a glTF coordinate (metres, y up) in 10 micrometre units
 fn unit(m: f32) -> u32 { um(m * 100.0) }

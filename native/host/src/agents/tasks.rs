@@ -1,13 +1,12 @@
 //! Delegated tasks: `delegate_task` makes a child thread of the caller
 //! on any provider, `task_status` reads one, `task_cancel` stops it; when the child's turn ends the result goes to the parent as a message, once (TaskDelivered last).
 //! The end is noticed by a once-a-second look at the log (`watch`), which is also Task.repair after a restart: a finished task not yet delivered is delivered then.
-use super::{hub_id, lines::s, now_s, rules, Agents};
+use super::{hub_id, lines::s, mcp::fail, now_s, rules, Agents};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
 /// Task.max_depth
 pub const MAX_DEPTH: u64 = 3;
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 /// Task.note
 pub fn note(id: &str, provider: &str, model: &str, word: &str, summary: &str) -> String {
     format!("[Backplane] Delegated task {id} ({provider}{}) {word}:\n\n{summary}", if model.is_empty() { String::new() } else { format!("/{model}") })

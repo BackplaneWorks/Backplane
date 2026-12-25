@@ -249,8 +249,7 @@ pub async fn follow(hub: &Arc<Hub>, b: &Boat, id: &str, had: &str, net: &str) ->
 
 /// The units on the Boat: the guard under systemd (restarts on any exit, starts at boot) and a health check every 2 minutes that restarts the
 /// service after 3 missed /healthz in a row, as boat-hub's. The hub's flags follow the network: the tailnet only, or loopback with the public listener.
-pub fn units(net: &str, name: &str, url: &str, self_updates: bool) -> Vec<(&'static str, String)> { units_on(net, name, url, self_updates, "stable") }
-/// `channel`: the channel of the hub that made the Boat; the Boat's hub starts on it (`BACKPLANE_UPDATE_CHANNEL`) until its own Settings say otherwise.
+/// `channel` is that of the hub that made the Boat; the Boat's hub starts on it (`BACKPLANE_UPDATE_CHANNEL`) until its own Settings say otherwise.
 pub fn units_on(net: &str, name: &str, url: &str, self_updates: bool, channel: &str) -> Vec<(&'static str, String)> {
     let (env_net, flags) = if net == "public" {
         (format!(" BACKPLANE_URL={url} BACKPLANE_PUBLIC_PORT={PUBLIC_PORT}"), "--no-tailscale")

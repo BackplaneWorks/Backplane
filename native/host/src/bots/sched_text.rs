@@ -37,7 +37,7 @@ pub fn zone_source(z: &Zones) -> &'static str {
     let g = |k: &str| z.settings.get(k).map_or(true, |v| v.is_empty());
     if !g("person.tz") { "set" } else if !g("person.tz.device") { "phone" } else if !g("tz.machine") { "machine" } else { "utc" }
 }
-fn plan_of(r: &Routine) -> Plan<'_> { Plan { cron: &r.cron, on: r.on, deleted: r.deleted, done: r.done, last: r.last, once: r.once, tz: &r.tz, slot: r.slot } }
+pub(super) fn plan_of(r: &Routine) -> Plan<'_> { Plan { cron: &r.cron, on: r.on, deleted: r.deleted, done: r.done, last: r.last, once: r.once, tz: &r.tz, slot: r.slot } }
 
 /// the parts of Sched.row the tools use, for a routine as it stands at `now`
 pub struct Row { pub kind: &'static str, pub when: String, pub next_text: String, pub rel: String, pub done: bool, pub next: u64 }

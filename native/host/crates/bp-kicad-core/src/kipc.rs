@@ -2,7 +2,7 @@
 //! Bun or JS process runs under it. It takes the helper's NDJSON objects and answers the same objects, without the pipe:
 //!   {"id","sock","type","message","timeout"?,"desc"?} -> {"id","ok":true,"type","message"} | {"id","ok":false,"status"?,"error"}
 //!   {"id","op":"close","sock"} drops a socket's connection
-//!   {"id","op":"spawn","key","argv","memory"?,"env"?} starts a KiCad server -> {"id","ok":true}, then
+//!   {"id","op":"spawn","key","argv","env"?} starts a KiCad server -> {"id","ok":true}, then
 //!   {"event":"line","key","text"} and {"event":"exit","key","code","tail"}
 //! One task per socket owns its connection: requests go out one at a time in order, a failed one drops the connection and
 //! the next dials again, and the token KiCad hands out is kept per socket. The `lib` field is ignored: there is no libnng.
@@ -111,7 +111,7 @@ impl Native {
         self.next_seq += 1;
         let seq = self.next_seq;
         self.runs.lock().unwrap().insert(key.clone(), SpawnState { seq, pid: 0, exited: false });
-        start_server(key, seq, launch_gen, argv, r["memory"].as_str().map(String::from), env, self.runs.clone(), self.pipe_drain_grace, self.sink.clone());
+        start_server(key, seq, launch_gen, argv, env, self.runs.clone(), self.pipe_drain_grace, self.sink.clone());
         (self.sink)(json!({"id":id,"ok":true}))
     }
 }
@@ -216,9 +216,6 @@ async fn one(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut Stri
 
 // Starting a server -----------------------------------------------------------------------------------------------------
 
-fn which(cmd: &str) -> Option<String> { std::env::var("PATH").ok()?.split(':').map(|d| format!("{d}/{cmd}")).find(|f| Path::new(f).exists()) }
-/// KiCad runs as it is: no memory cap (the `memory` field of a spawn request is ignored).
-fn wrap(argv: Vec<String>, _memory: Option<&str>) -> Vec<String> { argv }
 /// KiCad may choose api-<pid>.sock when the requested path is occupied. Each socket with what tells it from one bound before.
 #[cfg(unix)]
 pub fn sockets_at(requested: &str) -> HashMap<String, String> {
@@ -291,15 +288,13 @@ fn start_server(
     key: String,
     seq: u64,
     launch_gen: Option<u64>,
-    argv0: Vec<String>,
-    memory: Option<String>,
+    argv: Vec<String>,
     env: Vec<(String, String)>,
     runs: Arc<Mutex<HashMap<String, SpawnState>>>,
     pipe_drain_grace: Duration,
     sink: Sink,
 ) {
-    let at = socket_arg(&argv0); let before = sockets_at(&at);
-    let argv = wrap(argv0, memory.as_deref());
+    let at = socket_arg(&argv); let before = sockets_at(&at);
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &argv[0]);
     c.args(&argv[1..]).envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).current_dir("/").kill_on_drop(false);
     let run = Arc::new(Run { key, launch_gen, said: AtomicBool::new(false), exited: AtomicBool::new(false), done: AtomicBool::new(false), tail: Mutex::new(VecDeque::new()), sink });

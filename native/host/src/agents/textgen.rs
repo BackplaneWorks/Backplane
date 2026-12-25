@@ -213,7 +213,6 @@ impl Agents {
                 if let Some(a) = self.shot(provider, &model, BTW_SYSTEM, &input, &Launch { program: Some(pl.program), args: pl.args, env: pl.env }).await { return a }
             }
         } }
-        if provider == "claude" { return self.shot_healthy(&model, BTW_SYSTEM, &input, &format!("btw: {thread}")).await.unwrap_or_default() }
         // no account of the thread's: Claude goes to a login that can take it (the default login may be out for the week), another provider to its own
         if provider == "claude" { return self.shot_healthy(&model, BTW_SYSTEM, &input, &format!("btw: {thread}")).await.unwrap_or_default() }
         self.shot(provider, &model, BTW_SYSTEM, &input, &Launch::default()).await.unwrap_or_default()
@@ -267,12 +266,11 @@ impl Agents {
     /// Bots and the uberbot are left alone. Ok(title) once the event is logged; Err says why not (and is logged).
     pub async fn retitle(&self, thread: &str, auto: Option<&str>, force: bool) -> Result<String, String> {
         let (title, bot) = { let w = self.world().await; (w.threads.get(thread).map(|t| t.title.clone()), !w.bot(thread).is_empty()) };
-        let Some(title) = title else { return Err("unknown thread".into()) };
+        if title.is_none() { return Err("unknown thread".into()) }
         if bot { return Err("a bot's chat keeps its title".into()) }
         let typed = |ag: &Agents| { let (h, k) = (ag.hub.clone(), format!("title.person.{thread}")); async move { !h.setting(&k).await.unwrap_or_default().is_empty() } };
         if auto.is_none() && !force && typed(self).await { return Err("the person titled this thread; give force or rename it yourself".into()) }
         let text = match auto { Some(_) => self.title_source(thread, false).await, None => self.title_source(thread, true).await };
-        let _ = title;
         let r = match self.write_title(thread, &text).await { Some(t) => t, None => { let e = "no title could be written (the model gave none)".to_string(); eprintln!("titles: {thread}: {e}"); return Err(e) } };
         let (now, cur) = (super::now_s(), { let w = self.world().await; w.threads.get(thread).map(|t| t.title.clone()).unwrap_or_default() });
         if let Some(ph) = auto { if cur != ph || typed(self).await { return Err("the title changed meanwhile; kept".into()) } }

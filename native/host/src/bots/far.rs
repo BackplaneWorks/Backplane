@@ -57,7 +57,7 @@ impl Bots {
     fn by_link(&self, members: &[String]) -> std::collections::BTreeSet<String> {
         members.iter().map(|m| match m.rsplit_once('@') { Some((n, mach)) => self.machine_link(mach).map_or_else(|| m.clone(), |l| format!("{n}@{l}")), None => m.clone() }).collect()
     }
-    /// The one link a room's `name@machine` members are on ("" for none); a second machine is not served
+    /// The links a room's `name@machine` members are on, each once
     pub fn remote_link(&self, members: &[String]) -> Vec<String> {
         let mut v: Vec<String> = vec![];
         for m in members { if let Some((_, mach)) = m.rsplit_once('@') { if let Some(l) = self.machine_link(mach) { if !v.contains(&l) { v.push(l) } } } }

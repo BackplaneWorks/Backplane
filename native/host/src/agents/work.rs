@@ -3,12 +3,11 @@
 //! `<home>/work/<id>/out`. work_run's `lock` is locks.rs: the row waits for its grant, the job holds the lock until it ends. Not here yet: wake subscriptions on work (`wake_on` kind work). A command is its own process group and
 //! survives a restart of the hub: its row keeps `pid:starttime` in the ident field, and at start it is watched again (cancel still reaches its group); when it is gone, or the pid is another
 //! process now, it ends with the outcome unknown. On a copy of a log all of this is off: the tools are refused and nothing is re-armed.
-use super::{bg, hub_id, lines::s, locks, now_s, Agents};
+use super::{bg, hub_id, lines::s, locks, mcp::fail, now_s, Agents};
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 /// M.Bg.enc: a command or path kept whole on one tab-free line.
 pub fn enc(t: &str) -> String { format!("\\e{}", t.replace('\\', "\\b").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r")) }
 pub fn dec(t: &str) -> String { match t.strip_prefix("\\e") { None => t.to_string(), Some(r) => { let mut o = String::new(); let mut it = r.chars(); while let Some(c) = it.next() { if c == '\\' { match it.next() { Some('b') => o.push('\\'), Some('t') => o.push('\t'), Some('n') => o.push('\n'), Some('r') => o.push('\r'), Some(x) => { o.push('\\'); o.push(x) } None => o.push('\\') } } else { o.push(c) } } o } } }
@@ -44,11 +43,9 @@ pub fn ident_of(pid: u32) -> String { start_time(pid).map_or_else(|| "-".into(),
 pub fn ident_alive(ident: &str) -> bool { let Some((p, st)) = ident.split_once(':') else { return false }; match (p.parse::<u32>(), st.parse::<u64>()) { (Ok(p), Ok(st)) => start_time(p) == Some(st), _ => false } }
 
 impl Agents {
-    async fn watch_rows(&self, th: &str) -> Vec<String> { let w = self.world().await; bg::lines(&w.setting(&format!("watch.{th}"))) }
-    async fn put_watch(&self, th: &str, rows: &[String]) { self.commit_events(vec![self.rows_event(th, rows)]).await }
+    pub(super) async fn rows_of(&self, th: &str) -> Vec<String> { let w = self.world().await; bg::lines(&w.setting(&format!("watch.{th}"))) }
+    pub(super) async fn put_rows(&self, th: &str, rows: &[String]) { self.commit_events(vec![self.rows_event(th, rows)]).await }
     pub(super) fn rows_event(&self, th: &str, rows: &[String]) -> Value { json!({"$":"WorkSet","thread":th,"kind":"watch","rows":bg::show(rows),"at":now_s()}) }
-    pub(super) async fn rows_of(&self, th: &str) -> Vec<String> { self.watch_rows(th).await }
-    pub(super) async fn put_rows(&self, th: &str, rows: &[String]) { self.put_watch(th, rows).await }
     fn secs(&self, w: &super::world::World, a: &Value) -> u64 { let raw = match a.get("timeoutSec") { Some(Value::Number(n)) => n.to_string(), Some(Value::String(x)) => x.clone(), _ => String::new() }; let ok = |x: &str| !x.is_empty() && x.len() <= 10 && x.chars().all(|c| c.is_ascii_digit()); if ok(&raw) { raw.parse().unwrap_or(1200) } else { let d = w.setting("work.timeout.seconds"); if ok(&d) { d.parse().unwrap_or(1200) } else { 1200 } } }
 
     pub async fn tool_work_run(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -57,10 +54,10 @@ impl Agents {
         let lock = s(a, "lock").to_string(); if !lock.is_empty() && !locks::name_ok(&lock) { return fail(locks::BAD_NAME) }
         let _g = self.work_lock.lock().await;
         let (cwd, secs) = { let w = self.world().await; if !w.threads.get(thread).is_some_and(|t| !t.archived && !t.deleted) { return fail("unknown thread") } (w.cwd(thread), self.secs(&w, a)) };
-        let (now, mut rows) = (now_s(), self.watch_rows(thread).await); let id = format!("w-{thread}-{}-{}", super::now_ms(), self.seq_n());
+        let (now, mut rows) = (now_s(), self.rows_of(thread).await); let id = format!("w-{thread}-{}-{}", super::now_ms(), self.seq_n());
         let note = if s(a, "note").is_empty() { cmd.clone() } else { s(a, "note").to_string() }; let dl = if secs == 0 { 0 } else { now + secs };
         // the job's intent and its place in the queue are one commit: a queued row always has its party, and a restart finds both
-        let (state, pos) = if lock.is_empty() { rows.push(row(&id, "launching", &note, "run", &cmd, "-", dl)); self.put_watch(thread, &rows).await; ("launching".to_string(), None) } else {
+        let (state, pos) = if lock.is_empty() { rows.push(row(&id, "launching", &note, "run", &cmd, "-", dl)); self.put_rows(thread, &rows).await; ("launching".to_string(), None) } else {
             let l = self.lock_enter(&lock, locks::Party { id: id.clone(), kind: "work".into(), thread: thread.into(), note: note.clone(), since: now, lease: 0 }, now).await;
             let held = l.owner() == id && l.ready; let state = if held { "launching".to_string() } else { locks::wait_word(&lock, l.position(&id)) };
             rows.push(row(&id, &state, &note, "run", &cmd, "-", dl));
@@ -100,9 +97,9 @@ impl Agents {
         let pid = child.id().unwrap_or(0); crate::plat::proc::adopt(pid, false); crate::memscope::cap_job(pid, "work"); drop(guard);
         let killed: Arc<std::sync::Mutex<Option<String>>> = Arc::default(); // a process of the job killed for memory in its scope (memscope.rs): said with its end
         { let k = killed.clone(); crate::memscope::watch(pid, move |w| { *k.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.told()); }); }
-        { let _g = self.work_lock.lock().await; let rows = self.watch_rows(&th).await;
+        { let _g = self.work_lock.lock().await; let rows = self.rows_of(&th).await;
           if let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)) { if bg::doing(l) == "launching" { // only this row, only if it is still launching (a cancel meanwhile keeps "cancelling")
-              let nr: Vec<String> = rows.iter().map(|x| if bg::field(x, 0) == bg::clean(&id) { row(&id, "watching", &bg::work_title(x), "run", &target(x), &ident_of(pid), deadline(x)) } else { x.clone() }).collect(); self.put_watch(&th, &nr).await } } }
+              let nr: Vec<String> = rows.iter().map(|x| if bg::field(x, 0) == bg::clean(&id) { row(&id, "watching", &bg::work_title(x), "run", &target(x), &ident_of(pid), deadline(x)) } else { x.clone() }).collect(); self.put_rows(&th, &nr).await } } }
         let mut timed_out = dl == 0;
         let status = loop {
             let left = if timed_out { Duration::from_secs(3600) } else { Duration::from_secs(dl.saturating_sub(now_s()).max(1)) };
@@ -125,12 +122,12 @@ impl Agents {
             let _g = self.work_lock.lock().await;
             let timeout = status == "timeout"; let held = self.lock_of(id).await;
             if !timeout { if let Some((name, _)) = &held { if !self.lock_free(name, id, &mut tells).await { self.lock_leave(name, id).await; } } } // whatever became of the row: the job is over, so is its claim
-            let rows = self.watch_rows(th).await;
+            let rows = self.rows_of(th).await;
             if let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(id)).cloned() {
                 if timeout && held.is_some() { // a timeout cannot free a lock over live work: the row stays, watched, and the thread hears it once
                     if bg::doing(&l) == locks::TIMED_OUT { None } else {
                         let nr: Vec<String> = rows.iter().map(|x| if bg::field(x, 0) == bg::clean(id) { row(id, locks::TIMED_OUT, &bg::work_title(x), "run", &target(x), &bg::field(x, 7), 0) } else { x.clone() }).collect();
-                        self.put_watch(th, &nr).await;
+                        self.put_rows(th, &nr).await;
                         Some(text(&bg::work_title(&l), "timed out, still running, lock retained", detail))
                     }
                 } else if bg::ended(&l) && !(bg::doing(&l).strip_prefix(bg::ENDED) == Some("unknown") && !timeout) {
@@ -139,7 +136,7 @@ impl Agents {
                     let note = bg::work_title(&l); let cancelling = bg::doing(&l) == "cancelling";
                     let (rows, say) = if timeout { (bg::end(&rows, id, "unknown"), text(&note, "timed out, still running, outcome unknown", detail)) } else { (bg::drop(&rows, id), text(&note, &word(status, cancelling), detail)) };
                     if !timeout { self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(id); }
-                    self.put_watch(th, &rows).await;
+                    self.put_rows(th, &rows).await;
                     Some(say)
                 }
             } else { None }
@@ -171,9 +168,9 @@ impl Agents {
         let tgt = s(a, "target").to_string(); if tgt.trim().is_empty() { return fail("target is required") }
         let _g = self.work_lock.lock().await;
         let secs = { let w = self.world().await; if !w.threads.contains_key(thread) { return fail("unknown thread") } self.secs(&w, a) };
-        let (now, mut rows) = (now_s(), self.watch_rows(thread).await); let id = format!("w-{thread}-{}-{}", super::now_ms(), self.seq_n());
+        let (now, mut rows) = (now_s(), self.rows_of(thread).await); let id = format!("w-{thread}-{}-{}", super::now_ms(), self.seq_n());
         let note = if s(a, "note").is_empty() { tgt.clone() } else { s(a, "note").to_string() }; let dl = if secs == 0 { 0 } else { now + secs };
-        rows.push(row(&id, "watching", &note, &k, &tgt, if k == "file" { &id } else { "-" }, dl)); self.put_watch(thread, &rows).await;
+        rows.push(row(&id, "watching", &note, &k, &tgt, if k == "file" { &id } else { "-" }, dl)); self.put_rows(thread, &rows).await;
         self.spawn_poll(thread.into(), id.clone(), k.clone(), tgt, dl, if k == "file" { id.clone() } else { "-".into() });
         (true, json!({"id":id,"token":id,"next":if k == "file" { "Make the work write the token into the file when it is done, then end your turn." } else { "End your turn: you will be woken when it ends." }}))
     }
@@ -193,7 +190,7 @@ impl Agents {
     }
 
     pub async fn tool_work_list(self: &Arc<Self>, thread: &str) -> (bool, Value) {
-        let rows = self.watch_rows(thread).await;
+        let rows = self.rows_of(thread).await;
         (true, json!({"work": rows.iter().map(|l| json!({"id":bg::field(l, 0),"state":if bg::ended(l) { bg::doing(l).trim_start_matches(bg::ENDED).to_string() } else { bg::doing(l) },"note":bg::work_title(l),"kind":kind(l),"target":target(l)})).collect::<Vec<_>>()}))
     }
     pub async fn tool_work_cancel(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -203,16 +200,16 @@ impl Agents {
         let mut work_say = None;
         let res = {
             let _g = self.work_lock.lock().await;
-            let rows = self.watch_rows(thread).await; let l = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)).cloned();
+            let rows = self.rows_of(thread).await; let l = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)).cloned();
             match l {
                 Some(l) if locks::queued_row(&bg::doing(&l)) => { // never launched: its place in the queue goes with its row
                     if let Some((name, lk)) = self.lock_of(&id).await { if lk.owner() == id { self.lock_free(&name, &id, &mut tells).await; } else { self.lock_leave(&name, &id).await; } }
-                    self.put_watch(thread, &bg::drop(&self.watch_rows(thread).await, &id)).await;
+                    self.put_rows(thread, &bg::drop(&self.rows_of(thread).await, &id)).await;
                     work_say = Some(text(&bg::work_title(&l), "cancelled", ""));
                     (true, json!({"id":id,"state":"cancelled"}))
                 }
                 Some(l) if !bg::ended(&l) => {
-                    self.put_watch(thread, &bg::set(&rows, &id, "cancelling")).await;
+                    self.put_rows(thread, &bg::set(&rows, &id, "cancelling")).await;
                     if let Some(c) = self.works.lock().unwrap_or_else(|e| e.into_inner()).get(&id) { let _ = c.stop.send(true); }
                     (true, json!({"id":id,"state":"cancelling"}))
                 }
@@ -225,9 +222,9 @@ impl Agents {
     }
     pub async fn tool_work_unwatch(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let id = s(a, "id").to_string(); let _g = self.work_lock.lock().await;
-        let rows = self.watch_rows(thread).await; let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)).cloned() else { return fail("no such work, or it owns a lock; cancel locked work instead") };
+        let rows = self.rows_of(thread).await; let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)).cloned() else { return fail("no such work, or it owns a lock; cancel locked work instead") };
         if self.lock_of(&id).await.is_some() { return fail("no such work, or it owns a lock; cancel locked work instead") }
-        self.put_watch(thread, &bg::drop(&rows, &id)).await;
+        self.put_rows(thread, &bg::drop(&rows, &id)).await;
         if kind(&l) != "run" { if let Some(c) = self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) { c.stop.send_replace(true); } } else { self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(&id); } // an unwatched command may still run
         (true, json!({"id":id,"state":"no longer watched (it may still be running)"}))
     }

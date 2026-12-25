@@ -2,11 +2,6 @@
 //! long-lived stream-json process), turns the lines it writes into the events the JS hub writes, and commits
 //! them through `Hub::commit_many`. Ported from src/core/hub (Hub.post.go, Claude.line.k, Retire.turn.f,
 //! Hub.agent_gone, Hub.recover, Carry.*) and the Claude paths in src/server/server.
-//!
-//! Ported: Claude. Out (answered with an error, never silently): Codex, Grok, OpenCode, Muse, Antigravity, Pi, Oh My Pi.
-//! Out for Claude: images/`$skill` input, the Backplane MCP server and runtime prompt in the agent's arguments,
-//! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
-//! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
 mod availability;
 pub(crate) mod discovery;
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
@@ -95,9 +90,6 @@ pub enum Cmd {
 /// The hub's one agent manager, for hub-side callers that were not handed it (commands, bots).
 static HANDLE: std::sync::OnceLock<Arc<Agents>> = std::sync::OnceLock::new();
 pub use textgen::{summarizer, Summarizer};
-/// Mark the turn ends runs Ended.out for with `"_end": true` for state's policy (which writes alert/told/summary.at and removes the field before the write).
-/// On: state's policy (statehost, `_end` handling) is on the tree and strips the field before the write.
-const MARK_ENDS: bool = true;
 /// A design-history job in flight (checkpoint, step): counted so a test, or a shutdown, can wait for what a turn's end left running.
 pub(crate) struct JobGuard(Arc<Agents>);
 impl JobGuard { fn new(a: &Arc<Agents>) -> JobGuard { a.stats.jobs.fetch_add(1, Relaxed); JobGuard(a.clone()) } }
@@ -414,7 +406,7 @@ impl Agents {
             let altium_installed = host.altium_available();
             let text = prompt::build(&prompt::PromptEnv { fc: crate::files::kicad::stepglb::told_freecad(&host.home, &host.fc), render: host.render.clone(), kicad: host.kicad.clone(), kicad_ipc: ipc, models: host.models_text(), may_delegate: true, orders_on: orders, routing_plan: plan,
                 // Keep `<kistack_skills>` in the base prompt on standard tier, and on frontier CAD/greenfield/hardware-intent turns.
-                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, skills: vec![], kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot, greenfield, hardware_intent });
+                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot, greenfield, hardware_intent });
             (text, include_hardware)
         }).await.unwrap_or_default()
     }
@@ -1098,7 +1090,6 @@ async fn wait_stop_opt(s: &mut Option<StopWait>) { match s { Some(st) => st.wait
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum HistJob { Start(String, String), Step(String, String), End(String) }
-impl HistJob { fn clone_job(&self) -> HistJob { self.clone() } }
 const HIST_CAP: usize = 256; const HIST_STEPS_MAX: usize = 128;
 const HIST_IDLE: Duration = Duration::from_secs(300); const HIST_JOB: Duration = Duration::from_secs(120);
 /// The worker behind `hist`: jobs one at a time in arrival order; ends when idle for `idle` or when every sender is gone; gives a job up after `per_job`.
@@ -2222,7 +2213,7 @@ impl Actor {
                         if enriched != summary { e["summary"] = json!(enriched); }
                     }
                 }
-                if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) }
+                if e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) }
                 if e["$"] == "ActivityLogged" && e["tone"] == "tool" { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } }
                 if e["$"] == "TurnChanged" && e["state"] != "running" {
                     self.cx.running = false; self.writer_lock_tries = 0; ended = true; clear = true; self.jobs_end();
@@ -2367,7 +2358,7 @@ impl Actor {
             if is_step && tx.capacity() < HIST_CAP - HIST_STEPS_MAX { self.ag.stats.hist_dropped.fetch_add(1, Relaxed); return } // a burst of tool ends: the newest state is captured by the next step or the end
             let is_end = matches!(j, HistJob::End(..)); if is_end { self.hist_ends.n.fetch_add(1, Relaxed); }
             let unsent = |a: &Actor| if is_end { a.hist_ends.n.fetch_sub(1, Relaxed); }; // the capture will not run: nothing to wait for
-            match tx.try_send((Some(JobGuard::new(&self.ag)), j.clone_job())) {
+            match tx.try_send((Some(JobGuard::new(&self.ag)), j.clone())) {
                 Ok(()) => return,
                 Err(mpsc::error::TrySendError::Closed(_)) if attempt == 0 => { unsent(self); self.hist_tx = None } // the worker ended while idle: start another
                 Err(_) => { unsent(self); self.ag.stats.hist_dropped.fetch_add(1, Relaxed); return }
@@ -2596,7 +2587,7 @@ impl Actor {
                 return
             }
         }
-        let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"error","kind":kind,"summary":text,"at":now}), json!({"$":"TurnChanged","thread":th,"state":"failed","at":now})]; if ended && MARK_ENDS { ev[1]["_end"] = json!(true) };
+        let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"error","kind":kind,"summary":text,"at":now}), json!({"$":"TurnChanged","thread":th,"state":"failed","at":now})]; if ended { ev[1]["_end"] = json!(true) };
         if let Some(info) = failure { self.tag_worker_failure(&mut ev, info).await }
         if ended && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), now)) } // writes failed.<msg> for an agent-gone end, not for a spawn failure
         self.live_close().await; self.commit(ev).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
@@ -2742,7 +2733,7 @@ impl Actor {
                     }));
                 }
             }
-            if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && session_gone(&lines::Cx::why_of(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
+            if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && session_gone(&lines::Cx::why(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
             if let Some(why) = crate::state::fam::watchdog::line_why(&v) {
                 if batch_watchdog_why.is_none() || (batch_watchdog_why == Some("agent thinking") && why != "agent thinking") {
                     batch_watchdog_why = Some(why);
@@ -2761,7 +2752,7 @@ impl Actor {
                 1 => self.cx.line_flow(&v, at, Flow::Quiet),
                 2 => self.cx.line_flow(&v, at, Flow::Stream),
                 3..=5 => {
-                    let text = if text.trim().is_empty() { lines::Cx::why_of(&v) } else { text };
+                    let text = if text.trim().is_empty() { lines::Cx::why(&v) } else { text };
                     if verdict >= 4 { sends.extend(self.cx.bg_stop_lines(&format!("b{at}-{}", self.ag.seq()))) }
                     lines::Fx { events: self.cx.end(verdict, &text, at), ..Default::default() }
                 }
@@ -2808,7 +2799,7 @@ impl Actor {
             for mut e in fx.events {
                 if drop_end && failure_row(&e) { continue } // the driver commits Interrupted and the switch itself
                 if self.mcp_disconnected && !drop_end && e["$"] == "TurnChanged" && e["state"] == "completed" { e["state"] = json!("failed") }
-                if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) } // Ended.out runs for a turn an agent line ends (state's policy writes the end records and removes the marker)
+                if e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) } // Ended.out runs for a turn an agent line ends (state's policy writes the end records and removes the marker)
                 if e["$"] == "MessagePosted" && e["role"] == "assistant" && !e["msg"].as_str().unwrap_or("").ends_with(":before") {
                     // Steer.whole: after a reply posted ahead, only what streamed after the cut is posted
                     let mut e = e; let text = e["text"].as_str().unwrap_or("").to_string();

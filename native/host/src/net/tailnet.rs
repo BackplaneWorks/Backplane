@@ -49,15 +49,9 @@ pub fn dns_name(status: &str) -> String {
     let j: Value = serde_json::from_str(status).unwrap_or(Value::Null);
     s(&j["Self"], "DNSName").trim_end_matches('.').to_string()
 }
-/// The address a hub names itself by when it asks another of the owner's machines to pair: the one its machines
-/// list found only while it is on the tailnet (a --no-tailscale hub uses its listen address).
-pub fn announce(on: bool, url: &str) -> String { if on { url.to_string() } else { String::new() } }
 /// The pairing link a phone or browser pastes: the hub's address with the token after "#", so it never reaches
 /// a server's logs.
 pub fn link(base: &str, token: &str) -> String { format!("{base}/#token={token}") }
-/// What the hub knows of its tailnet side: the state ("" not yet known, "unavailable", "reachable"), a newline, then
-/// the pairing link ("" while there is none). A hub started with --host 0.0.0.0 is reachable and has no pairing link.
-pub fn report(state: &str, link: &str) -> String { format!("{state}\n{link}") }
 /// The main listener already covers the tailnet address (--host 0.0.0.0, or the address itself).
 pub fn covered(host: &str, ip: &str) -> bool { host == "0.0.0.0" || host == ip }
 
@@ -488,7 +482,6 @@ pub fn resolve_tailscale_in(
 /// Locate the system curl executable for HTTPS probe verification using fixed OS locations only.
 pub fn resolve_curl_in(
     os: &str,
-    _path_env: Option<&str>,
     system_root: Option<&str>,
     is_executable: impl Fn(&std::path::Path) -> bool,
 ) -> Option<std::path::PathBuf> {
@@ -552,11 +545,9 @@ pub fn tailscale_program() -> std::ffi::OsString {
 }
 
 pub fn curl_cli() -> Option<std::path::PathBuf> {
-    let path_env = std::env::var("PATH").ok();
     let system_root = std::env::var("SystemRoot").ok();
     resolve_curl_in(
         std::env::consts::OS,
-        path_env.as_deref(),
         system_root.as_deref(),
         is_runnable,
     )

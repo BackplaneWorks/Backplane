@@ -586,20 +586,17 @@ pub fn too_long(program: &Path, e: std::io::Error) -> std::io::Error {
 pub struct RunFile(PathBuf);
 impl RunFile {
     pub fn private(dir: &Path, name: &str, text: &str) -> std::io::Result<RunFile> {
-        use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
+        use crate::plat::fs::DirBuilderExt;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?; }
-        let f = dir.join(name); let _ = std::fs::remove_file(&f);
-        let r = RunFile(f.clone()); // removed again if the write fails
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f)?.write_all(text.as_bytes())?;
-        Ok(r)
+        Self::private_in(dir, name, text)
     }
     /// Like [`private`], but does not change permissions on an existing directory (e.g. a user's `~/.codex`).
     pub fn private_in(dir: &Path, name: &str, text: &str) -> std::io::Result<RunFile> {
         use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
         if !dir.exists() { std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?; }
         let f = dir.join(name); let _ = std::fs::remove_file(&f);
-        let r = RunFile(f.clone());
+        let r = RunFile(f.clone()); // removed again if the write fails
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f)?.write_all(text.as_bytes())?;
         Ok(r)
     }

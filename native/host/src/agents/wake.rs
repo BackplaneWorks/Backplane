@@ -3,7 +3,7 @@
 //! told is `wake.seen.<id>.<event>`. This module keeps its own fold of those three, tails the log, and on a thread's turn end or
 //! opened ask tells the subscriber through `Agents::deliver_as`, like a launcher's report. Kinds served: `thread`. `work`, `pr` and `file`
 //! are refused by name until their pollers exist (work waits for work.rs's rows to settle; PARITY lists the rest).
-use super::{lines::hub_id, now_s, Agents};
+use super::{lines::hub_id, mcp::fail, now_s, Agents};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc, Mutex}};
 
@@ -167,7 +167,6 @@ impl Wakes {
 
 pub struct WakeTools(Arc<Wakes>);
 pub(super) const NAMES: [&str; 3] = ["wake_on", "wake_list", "wake_cancel"];
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
 impl super::mcp::ToolSet for WakeTools {
     fn list(&self, _thread: &str) -> Vec<Value> { defs(&NAMES) }

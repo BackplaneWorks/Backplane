@@ -5,14 +5,12 @@
 use super::board::{self, Info, Item, Prim, Pt};
 use super::fl;
 use super::plot::{Chunk, Plot, Rect};
-use super::schematic;
+use super::schematic::{self, um};
 use super::sexpr;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Num.um: millimetres to micrometres, two's complement
-pub fn um(x: f32) -> u32 { if x < 0.0 { 0u32.wrapping_sub(fl::to_u32(fl::round((-x) * 1000.0))) } else { fl::to_u32(fl::round(x * 1000.0)) } }
-fn zig(d: u32) -> u32 { (d << 1) ^ 0u32.wrapping_sub(d >> 31) }
+pub(super) fn zig(d: u32) -> u32 { (d << 1) ^ 0u32.wrapping_sub(d >> 31) }
 
 // LO.Look — American Embedded Dark default (parsed from assets/kicad/colors/american-embedded-dark.json).
 fn look_board(i: u32) -> (u32, u32) {
@@ -526,9 +524,8 @@ pub const UNREAD: &str = "@bp.file-unread";
 pub fn empty(path: &str) -> Read {
     if std::fs::metadata(path).is_ok() { Read::Half } else { Read::Fail(format!("@bp.file-missing:{}", path.rsplit('/').next().unwrap_or(path))) }
 }
-/// a file's bytes as its plot; `fixed` (a version in a commit): what does not parse is unread rather than half written
-pub fn of_bytes(kind: u32, b: &[u8], fixed: bool) -> Read { of_bytes_at(kind, b, fixed, "") }
-/// of_bytes for the file at `path` ("" unknown): an Altium sheet's special strings get its project's parameters and its name
+/// a file's bytes as its plot; `fixed` (a version in a commit): what does not parse is unread rather than half written.
+/// `path` is the file's ("" unknown): an Altium sheet's special strings get its project's parameters and its name
 pub fn of_bytes_at(kind: u32, b: &[u8], fixed: bool, path: &str) -> Read {
     of_bytes_with(kind, b, fixed, path, super::plotread::drawing(path, None))
 }
@@ -582,7 +579,6 @@ pub fn info_find(t: &str, sig: u32, idx: usize) -> String {
     hit.unwrap_or("").split('\0').nth(idx).unwrap_or("").to_string()
 }
 
-/// Every piece an info file holds with the field `name=value` (a `;`-separated entry of its text), as (chunk sig, piece index): what a cross-probe lights.
 /// Every piece's info in an info file, as (chunk sig, piece index, info).
 fn info_all(t: &str) -> Vec<(u32, usize, &str)> {
     let (mut by_sig, mut rest): (std::collections::HashMap<u32, &str>, &str) = (Default::default(), t);
@@ -617,30 +613,13 @@ pub fn groups_of_net(pcb: &str, sch: &str, net: &str) -> Vec<String> {
     let mut out: Vec<String> = info_all(sch).into_iter().filter(|p| pin_of(p.2).map_or(false, |k| pins.contains(&k))).filter_map(|p| field(p.2, "g").map(str::to_string)).filter(|g| !g.is_empty()).collect();
     out.sort(); out.dedup(); out
 }
-/// `info_scan` for any of `values`; a part (`name` "ref") is also its units or its whole: U1 lights U1A, U1B and U1C on a schematic, U1C lights U1 on a
+/// Every piece an info file holds with the field `name=value` (a `;`-separated entry of its text) for any of `values`, as (chunk sig, piece index):
+/// what a cross-probe lights. The last line of a sig wins, as `info_find` does. A part (`name` "ref") is also its units or its whole: U1 lights U1A, U1B and U1C on a schematic, U1C lights U1 on a
 /// board (and only U1C on the schematic).
 pub fn info_scan_any(t: &str, name: &str, values: &[String]) -> Vec<(u32, usize)> {
     let want: std::collections::HashSet<&str> = values.iter().map(String::as_str).collect();
     let hit = |v: &str| want.contains(v) || (name == "ref" && (want.contains(ref_base(v)) || values.iter().any(|w| ref_base(w) == v)));
     info_all(t).into_iter().filter(|p| field(p.2, name).map_or(false, hit)).map(|p| (p.0, p.1)).collect()
-}
-
-/// The last line of a sig wins, as `info_find` does.
-pub fn info_scan(t: &str, name: &str, value: &str) -> Vec<(u32, usize)> {
-    let want = format!("{name}={value}");
-    let mut by_sig: std::collections::HashMap<u32, &str> = std::collections::HashMap::new();
-    let mut rest = t;
-    while !rest.is_empty() {
-        let Some((s, r)) = rest.split_once(' ') else { break };
-        let Some((n, r)) = r.split_once(' ') else { break };
-        let n: usize = n.parse().unwrap_or(0);
-        let end = r.char_indices().nth(n).map(|(i, _)| i).unwrap_or(r.len());
-        if n > 0 { if let Ok(sg) = s.parse::<u32>() { by_sig.insert(sg, &r[..end]); } }
-        rest = r[end..].strip_prefix('\n').unwrap_or(&r[end..]);
-    }
-    let mut out = vec![];
-    for (sig, text) in by_sig { for (i, piece) in text.split('\0').enumerate() { if piece.split(';').any(|f| f == want) { out.push((sig, i)) } } }
-    out
 }
 
 #[cfg(test)]
@@ -680,7 +659,7 @@ mod tests {
             (rectangle (uuid r) (start 7 1) (end 9 6) (stroke (width 0.2) (color 0 0 0 0)) (fill (type none)))
             (wire (pts (xy 2 2) (xy 4 4)) (stroke (width 0.2) (color 0 0 0 1)))
         )"#;
-        let Read::Plot(plot, _) = of_bytes(1, input, true) else { panic!("expected schematic") };
+        let Read::Plot(plot, _) = of_bytes_at(1, input, true, "") else { panic!("expected schematic") };
         let parsed = super::super::plot::parse_child(std::str::from_utf8(&lines(&plot)).unwrap());
         let strokes = |layer, width| parsed.cs.iter()
             .filter(|c| c.layer == layer && c.mode == 1 && c.width == width)

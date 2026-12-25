@@ -1,8 +1,6 @@
 //! Claude's stream-json lines -> the events the JS hub writes (src/core/hub: Claude.line.k,
 //! Claude.assistant, Claude.result, Usage.*, Turn.claude, Speed.*, Mu.*, Lim.claude). Pure: a `Cx` (the
 //! thread's slice of the read model these rules look at) and a line in, events and live text out.
-//! Not ported (said, not silent): subagent lines (`parent_tool_use_id`), background tasks (`Bg`), todo tools,
-//! tool-call tracking for deploys, the allowance stream, thinking blocks while `Think` is on is ported.
 use super::bg;
 use serde_json::{json, Value};
 
@@ -268,7 +266,7 @@ impl Cx {
     }
 
     /// Claude.result.why
-    fn why(o: &Value) -> String {
+    pub fn why(o: &Value) -> String {
         let r = s(o, "result").trim().to_string(); if !r.is_empty() { return r }
         let es = o.get("errors").and_then(Value::as_array).map(|a| a.iter().map(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())).collect::<Vec<_>>().join("; ")).unwrap_or_default();
         let es = es.trim().to_string(); if es.is_empty() { s(o, "subtype").to_string() } else { es }
@@ -339,8 +337,6 @@ impl Cx {
     pub fn bg_doing(&mut self, id: &str, doing: &str, at: u64) -> Vec<Value> { let rows = bg::progress(&self.bg, id, doing); let mut out = vec![]; self.bg_put(rows, at, &mut out); out }
     pub fn bg_clear(&mut self, at: u64) -> Vec<Value> { let mut out = vec![]; self.bg_put(vec![], at, &mut out); out }
     pub fn bg_replace(&mut self, rows: Vec<String>, at: u64) -> Vec<Value> { let mut out = vec![]; self.bg_put(rows, at, &mut out); out }
-    /// Claude.result.why of a line
-    pub fn why_of(o: &Value) -> String { Cx::why(o) }
     /// Bg.settle: a turn ended: the outcomes of the rows that ended are the agent's now
     pub fn bg_settle(&mut self, at: u64) -> Vec<Value> { let rows = bg::unended(&self.bg); let mut out = vec![]; self.bg_put(rows, at, &mut out); out }
     /// Bg.stop.outs: the control requests that stop each task still at work

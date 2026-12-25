@@ -1,7 +1,7 @@
 //! `bots.*` requests: create, edit, delete, say, room, room_delete, post, remember,
 //! forget, space, uber. decides one request at a time; here one async lock (the world's) is held from the decision to the commit
 //! of its events, so two requests never decide on the same state. The slow part (delivering to an agent) runs after, outside it.
-use super::{reply, world::World};
+use super::{far::gs, reply, world::World};
 use crate::{agents::{lines::hub_id, Agents}, api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -177,10 +177,9 @@ pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, pub(super) xs: super::xswarm
 /// the state lane's star-nudge count for a human prompt (statehost::policies()?.star_prompt): the events to commit with the prompt and, on the fifth, the offer for its connection
 pub type StarPrompt = dyn Fn(&str, u64) -> (Vec<Value>, Option<Value>) + Send + Sync;
 
-fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
-fn err(id: &Value, e: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":e}) }
+pub(super) fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
+pub(super) fn err(id: &Value, e: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":e}) }
 pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
 /// J.Json.get_str(p, k, d)
 fn gsd<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or(d) }
 /// Nat.read(J.Json.as_raw(get(p, k), "")): a number, or a string of digits
@@ -195,9 +194,6 @@ pub use super::cat::seed;
 pub fn mem_kind(k: &str) -> String { let l = k.to_lowercase(); if ["user", "pref", "fact", "howto", "note"].contains(&l.as_str()) { l } else { "fact".into() } }
 /// Mem.key.norm: trimmed, anything but a letter, digit, '.' or '_' becomes '-', lower case, at most 64
 pub fn mem_key(k: &str) -> String { k.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c.to_ascii_lowercase() } else { '-' }).take(64).collect() }
-/// Hop.max: a bot's message goes out one hop past the turn that sent it, never past 6
-pub const HOP_MAX: u64 = 6;
-/// Hop.live: a message at this hop is heard by bots (a held one, past the bound, is kept in its room for the person)
 /// The threads a bot owns, which go with it: its chat and the threads of its mail runs (deduplicated, in that order)
 pub fn owned_threads(w: &World, bot: &str) -> Vec<String> {
     let mut v: Vec<String> = w.bot(bot).map(|b| b.thread.clone()).into_iter().collect();
@@ -205,7 +201,6 @@ pub fn owned_threads(w: &World, bot: &str) -> Vec<String> {
     for t in runs { if !v.contains(t) { v.push(t.clone()) } }
     v.retain(|t| !t.is_empty()); v
 }
-pub fn hop_live(h: u64) -> bool { h <= HOP_MAX }
 /// Bots.space.msg: a space's button or field, heard as a person's message
 pub fn space_msg(action: &str, value: &str) -> String { format!("[space] {action}{}", if value.is_empty() { String::new() } else { format!(": {value}") }) }
 /// Bots.note: what a bot reads when another bot (or a person) speaks to it
@@ -588,8 +583,7 @@ impl Bots {
     }
 
     /// BotJob.home: the bot's folder `~/.backplane/bots/<bot>` (relocate::root; git init'ed), then the thread works there.
-    pub(super) async fn home_pub(&self, bot: &str, thread: &str) { self.home(bot, thread).await }
-    async fn home(&self, bot: &str, thread: &str) {
+    pub(super) async fn home(&self, bot: &str, thread: &str) {
         if !safe_id(bot) { eprintln!("bots: not a folder name: {bot}"); return }
         let home = self.hub.cfg.home.clone();
         if !home.exists() { return }

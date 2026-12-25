@@ -5,7 +5,7 @@
 //! Where it is written:
 //!   - the project's GUI KiCad has the schematic open: one commit over its API (BeginCommit, UpdateItems, EndCommit) as the hub's own
 //!     client, unsaved; the panel offers its own undo (`undo: "panel"`: the old value, `was`, written back) until the edit can go as the
-//!     person to a runtime that puts it in their Ctrl+Z (bp.13, `AS_PERSON`); the person saves it with the rest;
+//!     person to a runtime that puts it in their Ctrl+Z (bp.13); the person saves it with the rest;
 //!   - else through the headless KiCad, holding the schematic's named lock (one writer) for the edit and its save; refused, naming the
 //!     holder, while another writer has it.
 use super::{canonical as kc, embed, ipc, xprobe};
@@ -14,12 +14,11 @@ use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock, Weak};
 
 pub const FIELDS: &[&str] = &["mpn", "fab", "value", "footprint", "dnp"];
-const MPN: [&str; 5] = ["mpn", "manufacturer_part_number", "manufacturer part number", "mfr pn", "pn"];
 
 fn reference(it: &Value) -> &str { it["reference_field"]["text"]["text"].as_str().unwrap_or("") }
 /// The user field to write for `field` on this item: the index of one it has (MPN by any of its aliases), or None to add one.
 fn user_field(it: &Value, field: &str) -> Option<usize> {
-    it["user_fields"].as_array()?.iter().position(|f| { let n = f["name"].as_str().unwrap_or("").to_ascii_lowercase(); if field == "mpn" { MPN.contains(&n.as_str()) } else { n == "lcsc" } })
+    it["user_fields"].as_array()?.iter().position(|f| { let n = f["name"].as_str().unwrap_or("").to_ascii_lowercase(); if field == "mpn" { super::bom::MPN.contains(&n.as_str()) } else { n == "lcsc" } })
 }
 /// A field's text now ("" when it has none).
 pub fn current(it: &Value, field: &str) -> String {
@@ -50,10 +49,6 @@ pub fn set_field(mut it: Value, field: &str, value: &str) -> Value {
     }
     it
 }
-/// The items to update: the symbols (each unit) whose reference is one of `refs` and whose field is not `value` already.
-pub fn plan(items: &[Value], refs: &[String], field: &str, value: &str) -> Vec<Value> {
-    items.iter().filter(|it| refs.iter().any(|r| r == reference(it)) && current(it, field) != value).map(|it| set_field(it.clone(), field, value)).collect()
-}
 /// The request's checks: a known field, references that are references, a value without line breaks (and yes/no for DNP).
 pub fn check(p: &Value) -> Result<(String, Vec<String>, String), String> {
     let field = p["field"].as_str().unwrap_or("");
@@ -73,10 +68,6 @@ pub fn message(field: &str, refs: &[String], value: &str) -> String {
     format!("BOM: {what} of {rs} = {}", if value.is_empty() { "(none)" } else { value })
 }
 
-/// Whether the panel's edits go to the GUI as the person (`coedit::client_name(&Who::Person)`, "person:backplane-<pid>"): a co-editing
-/// KiCad (bp.13 on) puts them in the person's own undo; before that the name is an actor of its own and the panel offers its own Undo.
-
-pub const AS_PERSON: bool = true;
 /// Who takes a GUI edit back: "kicad" on the runtimes where the e2e proved the person's Ctrl+Z takes the panel's commit back
 /// (test/kicad_embed/embed_mgmt_e2e.sh M6: Backplane KiCad bp.10 on; bp.13 puts `person:` edits in the person's own undo by design),
 /// else "panel". The panel offers its own Undo either way. By capability where there is one (`coedit`, bp.11 on), else the shared
@@ -283,7 +274,7 @@ fn block_has(b: &str, field: &str, esc: &str, value: &str) -> bool {
         "value" => b.contains(&format!("(property \"Value\" \"{esc}\"")),
         "footprint" => b.contains(&format!("(property \"Footprint\" \"{esc}\"")),
         _ => {
-            let names: &[&str] = if field == "mpn" { &MPN } else { &["lcsc"] };
+            let names: &[&str] = if field == "mpn" { &super::bom::MPN } else { &["lcsc"] };
             b.match_indices("(property \"").any(|(i, _)| { let rest = &b[i + 11..]; let Some(e) = rest.find('"') else { return false };
                 names.iter().any(|n| rest[..e].eq_ignore_ascii_case(n)) && rest[e..].starts_with(&format!("\" \"{esc}\"")) })
         }
@@ -359,10 +350,8 @@ pub async fn edit(hub: &Arc<Hub>, pro: &str, sch: &str, p: &Value) -> Result<Val
         }
     }
     if let Some((gui, doc)) = found {
-        // as the person, never an agent's name (an actor of its own before bp.13, their own Ctrl+Z from it);
-        // BACKPLANE_BOM_CLIENT=hub: the tests' run as the hub's own actor, to compare what KiCad's undo does with each
-        let as_person = AS_PERSON && std::env::var("BACKPLANE_BOM_CLIENT").map_or(true, |v| v != "hub");
-        let who = super::coedit::client_name(&if as_person { super::coedit::Who::Person } else { super::coedit::Who::Hub("bom") });
+        // as the person, never an agent's name (an actor of its own before bp.13, their own Ctrl+Z from it)
+        let who = super::coedit::client_name(&super::coedit::Who::Person);
         let g = gui.clone(); let w2 = who.clone();
         let call = move |ty: &'static str, msg: Value| { let (g, w) = (g.clone(), w2.clone()); async move { embed::gui_call_as(&g, ty, msg, &w).await } };
         let root_file = super::project::read(&std::path::Path::new(pro).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).sch;

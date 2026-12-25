@@ -133,12 +133,6 @@ fn norm_key(pro: &str) -> String {
     }
 }
 
-fn now_s() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 fn split_far_id(raw: &str) -> Option<(String, String)> {
     let (link, proj) = raw.split_once('~')?;
     if botnet::safe(link) && botnet::safe(proj) {
@@ -418,10 +412,6 @@ async fn publish_status(hub: &Arc<Hub>, status: &RemoteStatus) {
     embed::republish(&status.pro);
 }
 
-fn make_holder(project_id: &str) -> String {
-    format!("{project_id}-{}-{}", std::process::id(), next_gen())
-}
-
 /// Acquire (or renew) the remote project's `canonical::doc_lock` locks on `link`.
 /// Returns `(held, display_holder)` where `display_holder` names the blocker when `held == false`.
 async fn acquire_remote_lock(
@@ -497,7 +487,7 @@ pub async fn prepare_attach(
         .as_deref()
         .map(super::embed::unsaved_docs_for)
         .unwrap_or_default();
-    let pre_holder = make_holder(&target.project_id);
+    let pre_holder = remote::session_holder(&target.project_id);
     let already_locked = cached_pro.as_deref().is_some_and(|p| {
         state_lock()
             .active
@@ -596,7 +586,7 @@ async fn activate_with_lock(
             if let Some((ph, (held, owner))) = pre_lock {
                 (held, ph, owner, lr)
             } else {
-                let holder = if h.is_empty() { make_holder(project_id) } else { h };
+                let holder = if h.is_empty() { remote::session_holder(project_id) } else { h };
                 let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
                 (held, holder, owner, lr)
             }
@@ -605,7 +595,7 @@ async fn activate_with_lock(
             if let Some((ph, (held, owner))) = pre_lock {
                 (held, ph, owner, 0)
             } else {
-                let holder = make_holder(project_id);
+                let holder = remote::session_holder(project_id);
                 let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
                 (held, holder, owner, 0)
             }
@@ -620,7 +610,7 @@ async fn activate_with_lock(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut spawn_gen = 0u64;
     let mut extra_lock_to_release: Option<String> = None;
-    let now = now_s();
+    let now = super::ipc::now_s();
     let should_spawn = {
         let mut st = state_lock();
         if let Some(a) = st.active.get_mut(&key) {
@@ -782,7 +772,7 @@ fn spawn_sync_loop(
                             let was_err = had_error;
                             had_error = false;
                             if pulled > 0 || removed > 0 || !conflicts.is_empty() || was_err {
-                                let now = now_s();
+                                let now = super::ipc::now_s();
                                 let reload_at = if pulled > 0 || removed > 0 { now } else { last_reload_at };
                                 let state_str = if !conflicts.is_empty() {
                                     "conflict"
@@ -1008,7 +998,7 @@ fn spawn_sync_loop(
                                 locked: true,
                                 lock_holder: lock_holder.clone(),
                                 conflicts: vec![],
-                                last_sync_at: now_s(),
+                                last_sync_at: super::ipc::now_s(),
                                 last_reload_at,
                                 last_error: String::new(),
                             };
@@ -1031,7 +1021,7 @@ fn spawn_sync_loop(
                                 locked,
                                 lock_holder: lock_holder.clone(),
                                 conflicts,
-                                last_sync_at: now_s(),
+                                last_sync_at: super::ipc::now_s(),
                                 last_reload_at,
                                 last_error: String::new(),
                             };
@@ -1147,7 +1137,7 @@ fn spawn_sync_loop(
                             locked: false,
                             lock_holder: String::new(),
                             conflicts,
-                            last_sync_at: now_s(),
+                            last_sync_at: super::ipc::now_s(),
                             last_reload_at: a.last_reload_at,
                             last_error: String::new(),
                         };
@@ -1203,13 +1193,13 @@ impl RpcHandler for RemoteEmbedRpc {
                 st.active
                     .get(&norm_key(&pro))
                     .map(|a| (a.holder.clone(), a.locked, a.lock_holder.clone(), a.last_reload_at))
-                    .unwrap_or_else(|| (make_holder(&project_id), false, String::new(), 0))
+                    .unwrap_or_else(|| (remote::session_holder(&project_id), false, String::new(), 0))
             };
             match method {
                 "editor.kicad.remote.reload" => {
                     match remote::sync_pull(hub, &link, &project_id, remote::Pull::Discard).await {
                         Ok(res) => {
-                            let now = now_s();
+                            let now = super::ipc::now_s();
                             let status = RemoteStatus {
                                 link,
                                 project: project_id,
@@ -1239,7 +1229,7 @@ impl RpcHandler for RemoteEmbedRpc {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
-                        .unwrap_or_else(|| format!("remote-{}", now_s()));
+                        .unwrap_or_else(|| format!("remote-{}", super::ipc::now_s()));
                     match remote::sync_push(hub, &link, &project_id, &label, &holder).await {
                         Ok(res) => {
                             let conflicts = load_sync_meta(&dir).map(|m| m.conflicts).unwrap_or_default();
@@ -1256,7 +1246,7 @@ impl RpcHandler for RemoteEmbedRpc {
                                 locked,
                                 lock_holder,
                                 conflicts,
-                                last_sync_at: now_s(),
+                                last_sync_at: super::ipc::now_s(),
                                 last_reload_at,
                                 last_error: String::new(),
                             };

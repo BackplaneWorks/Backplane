@@ -464,14 +464,8 @@ pub fn sch_subsheets(sch_bytes: &[u8]) -> Vec<(String, String)> {
             continue;
         }
         let x = sexpr::parse(f);
-        let mut name = board::prop(&x, "Sheetname").to_string();
-        if name.is_empty() {
-            name = board::prop(&x, "Sheet name").to_string();
-        }
-        let mut file = board::prop(&x, "Sheetfile").to_string();
-        if file.is_empty() {
-            file = board::prop(&x, "Sheet file").to_string();
-        }
+        let name = schematic::sheet_prop(&x, "Sheetname", "Sheet name").to_string();
+        let file = schematic::sheet_prop(&x, "Sheetfile", "Sheet file").to_string();
         if !file.is_empty() {
             out.push((name, file));
         }
@@ -682,18 +676,6 @@ impl AccBox {
     }
 }
 
-fn footprint_ref<'a>(x: &'a sexpr::Sx<'a>) -> &'a str {
-    let r = board::prop(x, "Reference");
-    if !r.is_empty() {
-        return r;
-    }
-    x.args()
-        .iter()
-        .find(|c| c.name() == "fp_text" && c.arg(0) == "reference")
-        .map(|c| c.arg(1))
-        .unwrap_or("")
-}
-
 /// Extract a footprint's bounding box in board millimetres by reference designator.
 pub fn pcb_refdes_bbox(pcb_bytes: &[u8], refdes: &str) -> Option<Bbox> {
     let want = refdes.trim();
@@ -708,7 +690,7 @@ pub fn pcb_refdes_bbox(pcb_bytes: &[u8], refdes: &str) -> Option<Bbox> {
             continue;
         }
         let x = sexpr::parse(form);
-        let r = footprint_ref(&x);
+        let r = crate::plan::geom::footprint_ref(&x);
         if r == want {
             matched = Some(x);
             break;
@@ -1323,9 +1305,6 @@ fn select_exported_svgs(
 
     if let Ok(page_num) = w.parse::<usize>() {
         if page_num >= 1 && page_num <= svgs.len() {
-            if svgs.len() == 1 {
-                return Ok((vec![svgs[0].clone()], available));
-            }
             return Ok((vec![svgs[page_num - 1].clone()], available));
         }
     }

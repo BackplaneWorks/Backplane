@@ -53,7 +53,7 @@ fn nz(s: &str) -> String { if s == "~" { String::new() } else { s.to_string() } 
 fn get<'a>(fs: &'a [Fld], name: &str) -> &'a str { fs.iter().find(|f| f.k.eq_ignore_ascii_case(name)).map(|f| f.v.as_str()).unwrap_or("") }
 /// Bom.first: the first of several names that has a value
 fn first(names: &[&str], fs: &[Fld]) -> String { let mut acc = String::new(); for n in names { if acc.is_empty() { acc = nz(get(fs, n)) } } acc }
-const MPN: [&str; 5] = ["mpn", "manufacturer_part_number", "manufacturer part number", "mfr pn", "pn"];
+pub(super) const MPN: [&str; 5] = ["mpn", "manufacturer_part_number", "manufacturer part number", "mfr pn", "pn"];
 const MFR: [&str; 2] = ["manufacturer", "mfr"];
 fn supplier(k: &str) -> bool { k.eq_ignore_ascii_case("lcsc") || k.eq_ignore_ascii_case("mouser") || k.eq_ignore_ascii_case("digikey") }
 /// Bom.num: a number written in digits, d when blank or malformed
@@ -182,8 +182,6 @@ pub fn group(ps: &[Part]) -> Vec<Line> {
     acc.sort_by(|a, b| cmp_ref(a.refs.first().map(String::as_str).unwrap_or(""), b.refs.first().map(String::as_str).unwrap_or("")));
     acc
 }
-/// Bom.qty.ok: every line's quantity is the number of its references
-pub fn qty_ok(ls: &[Line]) -> bool { ls.iter().all(|l| l.qty == l.refs.len()) }
 
 // Diff
 fn dl(out: &mut Vec<Dl>, field: &str, was: &str, now: &str) { if was != now { out.push(Dl { field: field.into(), was: was.into(), now: now.into() }) } }
@@ -278,14 +276,6 @@ pub fn rules(ps: &[Part]) -> Vec<Fnd> {
 }
 
 // Output
-/// Bom.q: a CSV cell, quoted when it holds a comma, a quote or a line break
-pub fn q(s: &str) -> String { if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() } }
-/// Bom.csv
-pub fn csv(ls: &[Line]) -> String {
-    let mut o = String::from("Reference,Qty,Value,Footprint,MPN,Manufacturer,DNP\n");
-    for l in ls { o.push_str(&format!("{},{},{},{},{},{},{}\n", q(&l.refs.join(", ")), l.qty, q(&l.value), q(&l.footprint), q(&l.mpn), q(&l.mfr), yes_if(l.dnp))) }
-    o
-}
 /// Bom.c: a Markdown table cell: a pipe as "/", line breaks flattened
 pub fn c(s: &str) -> String { s.chars().filter(|c| *c != '\r').map(|c| match c { '|' => '/', '\n' => ' ', c => c }).collect() }
 fn row(cs: &[&str]) -> String { let mut o = String::new(); for x in cs { o.push_str("| "); o.push_str(&c(x)); o.push(' ') } o.push_str("|\n"); o }

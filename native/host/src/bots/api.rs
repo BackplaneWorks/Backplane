@@ -25,8 +25,6 @@ pub async fn chat_thread(hub: &Arc<Hub>, bot: &str) -> Option<String> {
     let th = if w.uber_is(bot) { w.ub_chat() } else { own };
     (!th.is_empty()).then_some(th)
 }
-/// `BU.tab.dflt`: every client opens a bot on Chat, the uberbot too (Status is not drawn yet, and it stays an explicit choice).
-pub fn default_tab() -> &'static str { "chat" }
 
 /// BU.tabs.mail, BU.nav.tabs: a bot's tabs; the uberbot's bar folds Status under Mailroom, Tasks under Browser and Hooks under Settings
 const TABS: [&str; 9] = ["chat", "mail", "space", "browser", "tasks", "memory", "routines", "hooks", "settings"];
@@ -46,7 +44,6 @@ fn memory_pages(sizes: impl Iterator<Item = usize>) -> Vec<usize> {
     for (i, n) in sizes.enumerate() { if n > left && i > *starts.last().unwrap() { starts.push(i); left = MEMORY_BYTES } left = left.saturating_sub(n) }
     starts
 }
-/// BU.ago, in words short enough for a row
 /// A mailroom row's sender as the person knows it: a bot by its name, a thread by its title, or a clean label without internal prefixes.
 pub(crate) fn mail_who(w: &super::world::World, addr: &str, title: &dyn Fn(&str) -> Option<String>) -> String {
     if let Some(id) = addr.strip_prefix("bot:") { if let Some(b) = w.bot(id) { return b.name.clone() } }
@@ -75,7 +72,7 @@ pub(crate) fn mail_head(w: &super::world::World, head: &str, title: &dyn Fn(&str
 }
 /// A routine row's last run, for the person who pressed Run or waits for the next: "ran just now", "ran 5m ago"; empty when it never ran.
 pub(crate) fn ran_text(now: u64, last: u64) -> String { if last == 0 { String::new() } else { format!("ran {}", ago(now, last)) } }
-/// How long after a routine fired a running turn of its bot is taken as that routine's run (Plane's ROUTINE_WINDOW).
+/// How long after a routine fired a running turn of its bot is taken as that routine's run (the plane's rows too).
 pub(crate) const ROUTINE_RUN_WINDOW: u64 = 900;
 /// Whether a routine that last fired at `last` is running now: its bot's turn runs and it fired within the window.
 pub(crate) fn routine_running(turn_running: bool, last: u64, now: u64) -> bool { turn_running && last > 0 && now <= last + ROUTINE_RUN_WINDOW }
@@ -112,7 +109,7 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
     let chat_th = { let th = if uber { w.ub_chat() } else { own }; (!th.is_empty()).then_some(th) };
     let Some(me) = w.bot(bot).filter(|b| !b.deleted).cloned() else { return (chat_th, None) };
     let tabs: &[&str] = if uber { &UBER_TABS } else { &TABS };
-    let on = if tabs.contains(&nav_parent(uber, tab)) { tab } else { default_tab() };
+    let on = if tabs.contains(&nav_parent(uber, tab)) { tab } else { "chat" };
     let parent = nav_parent(uber, on);
     let chat = if uber { w.ub_chat() } else { me.thread.clone() };
     let mut v = json!({"kind":"bot","id":bot,"name":me.name,"title":me.name,"look":me.look,"color":me.color,"auto":me.auto,"tab":on,"navTab":parent,"tabs":tabs_json(tabs),"subtabs":tabs_json(nav_sections(uber, parent)),"edit":true,"uber":uber,"chat":chat});
@@ -244,7 +241,7 @@ fn tab_of_world(w: &super::world::World, bot: &str, on: &str, now: u64, from: us
 /// settings. `edit` is false and `mark` names the machine: changes are made there (a request about it is answered "that is done on its own machine").
 pub fn far_page(w: &super::world::World, bot: &str, tab: &str, now: u64, from: usize, uber: bool, mark: &Value) -> Option<Value> {
     let me = w.bot(bot).filter(|b| !b.deleted)?;
-    let on = if FAR_TABS.contains(&tab) { tab } else { default_tab() };
+    let on = if FAR_TABS.contains(&tab) { tab } else { "chat" };
     let mut v = json!({"kind":"bot","id":bot,"name":me.name,"title":me.name,"look":me.look,"color":me.color,"auto":me.auto,"tab":on,"navTab":on,"tabs":tabs_json(&FAR_TABS),"subtabs":[],"edit":false,"uber":uber,"chat":me.thread,"mark":mark});
     tab_of_world(w, bot, on, now, from, &mut v);
     Some(v)

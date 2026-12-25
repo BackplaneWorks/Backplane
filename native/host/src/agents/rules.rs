@@ -16,13 +16,6 @@ pub fn hub_uuid(now: u64, key: &str) -> String {
     format!("{}-{}-4{}-8{}-{}{}", hex(8, now), hex(4, a), hex(3, a / 65536), hex(3, b), hex(4, b / 4096), hex(8, a + b))
 }
 
-/// Claude.user.u: the user line with the command's uuid first (Claude.tag).
-pub fn user_line(text: &str, uuid: &str) -> String {
-    let mut o = serde_json::Map::new();
-    if !uuid.is_empty() { o.insert("uuid".into(), json!(uuid)); }
-    o.insert("type".into(), json!("user")); o.insert("message".into(), json!({"role":"user","content":[{"type":"text","text":text}]}));
-    Value::Object(o).to_string()
-}
 /// Claude.interrupt
 pub fn interrupt_line(rid: &str) -> String { json!({"type":"control_request","request_id":rid,"request":{"subtype":"interrupt"}}).to_string() }
 

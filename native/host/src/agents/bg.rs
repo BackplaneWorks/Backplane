@@ -16,8 +16,6 @@ pub fn show(ls: &[String]) -> String { ls.join("\n") }
 pub fn log(th: &str) -> String { format!("@sub:{th}") }
 /// Bg.kind: the word for a task type.
 pub fn kind(tt: &str) -> &'static str { match tt { "local_agent" | "remote_agent" | "in_process_teammate" => "subagent", "local_bash" => "shell", "local_workflow" => "workflow", t if t.starts_with("monitor_") => "monitor", _ => "task" } }
-/// Bg.add: a task started (listed once, last)
-pub fn add(ls: &[String], id: &str, doing: &str) -> Vec<String> { let mut v = ls.to_vec(); if !has(ls, id) { v.push(line(id, doing)) } v }
 /// Bg.set: what task id does now (a task not listed stays out)
 pub fn set(ls: &[String], id: &str, doing: &str) -> Vec<String> { ls.iter().map(|l| if is(l, id) { format!("{}{}", line(id, doing), rest(l)) } else { l.clone() }).collect() }
 /// Bg.start: listed once, last, with its call, title and kind.

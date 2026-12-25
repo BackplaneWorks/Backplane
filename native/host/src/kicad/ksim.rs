@@ -226,8 +226,6 @@ fn failure_lines(resp: &Value) -> Vec<String> {
     if let Some(t) = resp["tried"].as_array().filter(|t| !t.is_empty()) { l.push(format!("tried without success: {}", t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; then "))) }
     l
 }
-/// What a transient that did not converge is tried again with, in order (label, the options line); the last also shortens the step.
-pub const LOOSE: &str = "itl4=500 gmin=1e-9 abstol=1e-8 vntol=1e-5 rshunt=1e9";
 /// (label, the options line, whether the step is shortened too.) Each is tried on its own, the cheap ones first; the one with the
 /// shorter step, which makes the run longer, last. The second is what a vendor's switching-regulator model converged with.
 pub const RETRY: &[(&str, &str, bool)] = &[("gear integration", ".options method=gear", false),

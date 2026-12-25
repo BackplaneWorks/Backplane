@@ -177,7 +177,7 @@ pub fn start(hub: &Arc<Hub>, links: Links, here: Arc<dyn Fn() -> Fut<'static, St
         let running: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
         let mut changed = hub.changed.subscribe();
         loop {
-            for (id, url, secret) in links() {
+            for (id, _, _) in links() {
                 if !running.lock().unwrap().insert(id.clone()) { continue }
                 let (hub, links, here, running) = (hub.clone(), links.clone(), here.clone(), running.clone());
                 tokio::spawn(async move {
@@ -214,7 +214,6 @@ pub fn start(hub: &Arc<Hub>, links: Links, here: Arc<dyn Fn() -> Fut<'static, St
                     }
                     running.lock().unwrap().remove(&id);
                 });
-                let _ = (url, secret);
             }
             // wake at once when hub state changes (e.g., a new PeerSet link is committed) instead of waiting 10 s
             let _ = tokio::time::timeout(Duration::from_secs(10), changed.recv()).await;

@@ -582,7 +582,7 @@ impl Enterprise {
     pub async fn status_view(&self) -> Value {
         let sec = read_secrets(&self.home());
         let health = self.health.lock().unwrap().clone();
-        let backup = crate::net::settings_backup::last_status().map(|l| {
+        let backup = crate::net::settings_backup::last().map(|l| {
             json!({
                 "at": l.at,
                 "sent": l.sent,

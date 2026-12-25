@@ -1,11 +1,9 @@
 //! thread_launch: a continuing subthread of the caller (or a top-level thread with `subthread:false`) with its first message.
 //! The launcher's reports are `launch_tell`/`report_plan` below. Not done here: reports to a launcher on another machine (Lr.far), a worktree for the new thread (Hub.new.env "auto"), the depth/chain
 //! check beyond "same project, launcher alive" (ST.Tree.chain). They are listed in PARITY.md.
-use super::{hub_id, lines::s, now_s, rules, Agents};
+use super::{hub_id, lines::s, mcp::fail, now_s, rules, Agents};
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
 impl Agents {
     pub async fn tool_launch(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -67,7 +65,6 @@ impl Agents {
         (true, v)
     }
 }
-
 
 // ---- Launch.tell: the launcher hears when a launched thread's turn ends, an ask opens or the agent exits ----
 /// Lr.loops: launcher-started turns in a row before the reports stop.

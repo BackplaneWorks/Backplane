@@ -2,13 +2,12 @@
 //! back office and (with the mailroom on) any thread may call. What a thread lists follows what it is (`lists`); every call checks again on the state it runs on. Bodies stay in the journal.
 //! Not served: `mail` to a room (it is `Bots.mail.room`: the net lane's rooms are not all here), `Bots.call.private`'s relay of notify_person is `notify_relay` below.
 use super::{escalate::{disposition_key, disposition_pending}, requests, route::{Ctx, RouteOut, Step}, Origin};
-use crate::{agents::mcp::ToolSet, api::Fut, bots::{clock::when_parse, rpc::{now_s, Bots}, sched_text::person_rule, world::World}};
+use crate::{agents::mcp::ToolSet, api::Fut, bots::{clock::when_parse, far::gs, rpc::{now_s, Bots}, sched_text::person_rule, world::World}};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 type Res = (bool, Value);
 fn fail(m: &str) -> Res { (false, json!({"error":m})) }
-fn gs<'a>(a: &'a Value, k: &str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or("") }
 
 const MAIL: [&str; 7] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done"];
 pub(crate) const OWN: [&str; 13] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done", "decide", "escalate", "charter_set", "mail_dispose", "mail_context", "tell_person"];

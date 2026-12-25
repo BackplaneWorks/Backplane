@@ -51,11 +51,9 @@ pub fn triage_end_thread_of_id(mail_id: &str) -> Option<String> {
     let th = raw.rsplit_once(':').map(|(t, _)| t).unwrap_or(&raw);
     (!th.is_empty()).then(|| th.to_string())
 }
-/// Extract `<thread>` from a `triage-end:` mail id (local or owner-imported).
-pub fn triage_end_thread(mail_id: &str) -> Option<String> { triage_end_thread_of_id(mail_id) }
 /// Extract `<thread>` (preferring `m.from` `thread:<link>~<id>` for owner-imported mail) from a header.
 pub fn triage_end_thread_of_hdr(m: &super::Hdr) -> Option<String> {
-    let extracted = triage_end_thread(&m.id)?;
+    let extracted = triage_end_thread_of_id(&m.id)?;
     if m.id.starts_with("owner:") {
         Some(m.from.strip_prefix("thread:").filter(|t| !t.is_empty()).map(str::to_string).unwrap_or(extracted))
     } else {
@@ -417,10 +415,6 @@ fn line(i: &Value) -> String {
     let facts = i["facts"].as_str().unwrap_or("");
     format!("{title}{} ({}){}", if sum.is_empty() { " finished".to_string() } else { format!(": {sum}") }, ref_uri("thread", th), if facts.is_empty() { String::new() } else { format!(" \u{2014} {facts}") })
 }
-/// Done.digest: the hub's own words when the lane said nothing: one line for one finish, a line each for several
-pub fn digest(xs: &[Value]) -> String {
-    match xs { [one] => format!("Done: {}", line(one)), _ => format!("Done:\n{}", xs.iter().map(|i| format!("- {}", line(i))).collect::<Vec<_>>().join("\n")) }
-}
 /// The build the person runs: the hub's own build folder (`<date>-<time>-<commit>`), "" when it is not one
 pub fn running_build() -> String {
     std::env::current_exe().ok().and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string())).filter(|n| n.matches('-').count() >= 2).unwrap_or_default()
@@ -451,7 +445,7 @@ impl<'a> Ctx<'a> {
         let (thread, title, state, source) = if m.kind == "launch" {
             let (th, ti) = done_report_of(body)?;
             (th, ti, "completed", "launch")
-        } else if triage_end_thread(&m.id).is_some() {
+        } else if triage_end_thread_of_id(&m.id).is_some() {
             let Some((th, ti, st)) = triage_end_status(m, &body.text) else {
                 let mut cs = self.owner_claim(&m.id);
                 if self.setting(&item_key(&m.id), "").is_empty() { cs.push(set(item_key(&m.id), "ignored", self.now)); }
@@ -807,7 +801,7 @@ impl<'a> Ctx<'a> {
         self.replay(&cs);
         let spawn = self.private_spawn(bot, &format!("done-batch:{id}"), &note);
         let lane = spawn.cs.iter().find(|e| e["$"] == "ThreadCreated").and_then(|e| e["id"].as_str()).unwrap_or("").to_string();
-        let mut own = vec![set(lane_key(&lane), &jshow(json!({"key":key,"text":digest(&xs),"turns":turns})), self.now)];
+        let mut own = vec![set(lane_key(&lane), &jshow(json!({"key":key,"turns":turns})), self.now)];
         let mut pend = items(&self.setting(&pending_key(bot), "[]"));
         if !pend.is_empty() && !lane.is_empty() {
             let mut changed = false;
@@ -868,7 +862,6 @@ impl<'a> Ctx<'a> {
         let owed = self.setting(&lane_key(lane), ""); if owed.is_empty() { return None }
         if !["completed", "failed", "interrupted"].contains(&state) { return Some(Step::none()) }
         if !self.setting(&handed_key(lane), "").is_empty() { return Some(Step::none()) }
-        let v: Value = serde_json::from_str(&owed).unwrap_or(Value::Null); let (key, text) = (v["key"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string());
         let mut cs = vec![set(handed_key(lane), &self.now.to_string(), self.now)];
         let bot = self.w.private_owner(lane);
         let mut pend = items(&self.setting(&pending_key(&bot), "[]"));
@@ -914,10 +907,9 @@ impl<'a> Ctx<'a> {
             }
         }
         self.replay(&cs);
-        if key.is_empty() || text.is_empty() || !self.setting(&private_told_key(&bot, &key), "").is_empty() { return Some(Step { cs, outs: vec![] }) }
         // Gate.tell: the hub's own digest names no verified landing, release or ask, so it is never told (Nov 20: 56 "Done: …" digests reached the person): a lane
         // that has something material tells it with tell_person and its ref; silence is the right end
-        let _ = text; Some(Step { cs, outs: vec![] })
+        Some(Step { cs, outs: vec![] })
     }
     /// the owners with a done batch whose window is over (waiting if another done lane is still running inside its grace window)
     pub fn done_due(&self) -> Vec<String> {

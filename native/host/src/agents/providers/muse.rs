@@ -65,9 +65,8 @@ pub fn driver(provider: &str) -> Option<Made> { if provider == "muse" { Some(Mad
 
 // ---- model/list (Muse.probe.sh, Muse.catalog, Models.muse, About.muse): what the Settings job reads ----
 pub fn probe_sh() -> String {
-    // Port.tmo: timeout, else gtimeout, else a perl one (a Mac without coreutils)
-    const PERL: &str = r#"use POSIX qw(setpgid); my $t=shift; my $p=fork; defined($p) or exit 125; if (!$p) { setpgid(0,0)==0 or exit 125; exec {$ARGV[0]} @ARGV; exit 127; } setpgid($p,$p); my $stop=sub { my ($sig,$code)=@_; kill $sig,-$p; sleep 1; kill "KILL",-$p; waitpid($p,0); exit $code; }; $SIG{ALRM}=sub { $stop->("TERM",124); }; $SIG{HUP}=sub { $stop->("HUP",129); }; $SIG{INT}=sub { $stop->("INT",130); }; $SIG{QUIT}=sub { $stop->("QUIT",131); }; $SIG{TERM}=sub { $stop->("TERM",143); }; alarm $t; my $r; do { $r=waitpid($p,0); } while ($r<0 && $!{EINTR}); my $s=$?; alarm 0; exit($r<0 ? 125 : ($s & 127) ? 128+($s & 127) : $s >> 8);"#;
-    format!("tmo() {{ t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout -k 1 \"$t\" \"$@\"; elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 1 \"$t\" \"$@\"; else perl -e '{PERL}' \"$t\" \"$@\"; fi; }}; command -v muse >/dev/null && printf '%s\\n' \
+    use super::opencode::TMO;
+    format!("{TMO}command -v muse >/dev/null && printf '%s\\n' \
 '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"name\":\"backplane\",\"version\":\"1\"}}}}}}' \
 '{{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{{}}}}' \
 '{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"model/list\",\"params\":{{}}}}' | tmo 15 muse serve --no-session-log 2>/dev/null")
@@ -194,13 +193,12 @@ mod standin_tests {
         TurnIn { thread: "t1700000010-2".into(), cwd: d.to_string_lossy().into(), home: d.to_string_lossy().into(), runtime: runtime.into(), text: text.into(), session: session.into(),
             prompt: "RULES lls>".into(), mcp_url: "http://127.0.0.1:1/mcp/x".into(), gen: nonce.into(), ..Default::default() }
     }
-    fn tail(v: Vec<String>) -> Vec<String> { v }
     // Stand-in Muse (test/agents/prov/standin-muse.py) through the driver: the events equal what the JS hub logged for the same exchange.
     #[tokio::test] async fn muse_turn_matches_the_js_hub() {
         let d = dir("muse-turn"); script(&d.join("muse"), include_str!("../../../../../test/agents/prov/standin-muse.py"));
         let mut dr = MuseDriver::new(); let a = ti(&d, "full-access", "zq hello", "", "1793864133-24");
         let (got, wrote) = run(&d.join("muse"), &mut dr, &a, "muse", "accept", &[("MUSE_LOG".into(), d.join("log").to_string_lossy().into())]).await;
-        assert_eq!(tail(got), js("muse-turn"));
+        assert_eq!(got, js("muse-turn"));
         assert!(wrote[0].contains("initialize") && wrote.iter().any(|w| w.contains("session/start")) && wrote.iter().any(|w| w.contains("turn/start")));
         assert!(std::fs::read_to_string(d.join("log")).unwrap().starts_with("ARGV serve --trust-workspace --disable-sandbox"));
     }

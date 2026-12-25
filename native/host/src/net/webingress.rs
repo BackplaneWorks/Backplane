@@ -902,7 +902,8 @@ async fn pair_response(hub: &crate::hub::Hub, req: &Req, login: &str) -> Vec<u8>
     json_response(status, json!({"state":error}), &headers)
 }
 
-/// Only the dedicated listener calls this, after authenticating its TLS proxy.
+/// A request on a listener with no proxy in front, for the tests.
+#[cfg(test)]
 pub(crate) async fn serve<S>(hub: std::sync::Arc<crate::hub::Hub>, stream: S, authority: &str)
     -> anyhow::Result<()>
 where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
@@ -1253,7 +1254,6 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
     writer.shutdown().await?;
     Ok(())
 }
-
 
 fn is_browser_ws_target(target: &str) -> bool {
     matches!(target, "/ws?data=1&enc=json" | "/ws?data=1&enc=json&z=deflate")

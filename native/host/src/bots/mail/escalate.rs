@@ -85,12 +85,10 @@ impl<'a> Ctx<'a> {
     fn alert_memory(&self, th: &str) -> String { self.setting(&format!("alert.{th}"), "").split('\t').nth(2).unwrap_or("").to_string() }
     /// Alert.set: `<kind>\t<key>\t<settled>\t<now>.<seq>\t<text>`
     fn alert_set(&self, th: &str, kind: &str, key: &str, text: &str) -> Value { set(format!("alert.{th}"), &format!("{kind}\t{key}\t{}\t{}.{}\t{text}", self.alert_memory(th), self.now, self.seq), self.now) }
-    /// Alert.text: one line, cut to max characters
-    fn alert_text(t: &str, max: usize) -> String { take_chars(t.trim(), max).chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect() }
     /// Policy.ask: managed work never alerts by itself
     fn policy_ask(&self, th: &str, tool: &str, detail: &str) -> Vec<Value> {
         if self.w.managed(th) { return vec![] }
-        if self.policy_on("needs") { vec![self.alert_set(th, "ask", &format!("ask-{th}"), &Self::alert_text(&format!("{tool} {detail}"), 180))] } else { vec![self.alert_set(th, "", "", "")] }
+        if self.policy_on("needs") { vec![self.alert_set(th, "ask", &format!("ask-{th}"), &crate::bots::routines::alert_text(&format!("{tool} {detail}"), 180))] } else { vec![self.alert_set(th, "", "", "")] }
     }
     fn person_key(bot: &str, conv: &str) -> String { format!("mail-person-{bot}-{conv}") }
     /// Run.person.ready
@@ -359,7 +357,7 @@ impl<'a> Ctx<'a> {
         let mut cs = vec![posted, json!({"$":"MessageFrom","thread":target,"msg":msg,"from":from,"kind":"tell-person","ref":key,"at":now}),
             set(private_told_key(bot, key), &msg, now)];
         if !lane.is_empty() { cs.push(set(said_key(lane), &msg, now)); }
-        if self.policy_on("needs") || self.policy_on("settled") { cs.push(self.alert_set(&target, "note", &format!("tell-{msg}"), &Self::alert_text(text, 500))) }
+        if self.policy_on("needs") || self.policy_on("settled") { cs.push(self.alert_set(&target, "note", &format!("tell-{msg}"), &crate::bots::routines::alert_text(text, 500))) }
         cs.extend(self.told_mark(&msg, key, text, "chat", bot));
         self.replay(&cs);
         let note = format!("[Backplane] Your private mailroom just told the person this in your conversation (key {key}). It is on screen in your conversation, and no phone alert went out: only your notify_person reaches their phone, so call it if they must know now. Do not repeat it otherwise, take it into account. If you have nothing to add, end with an empty reply.\n\n{text}");

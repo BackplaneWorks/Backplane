@@ -1,9 +1,8 @@
 use super::*;
 use crate::{hub::Cfg, presenter::Canned};
 
-fn ev(j: Value) -> Value { j }
-fn created(id: &str, project: &str, at: u64) -> Value { ev(json!({"$":"ThreadCreated","id":id,"project":project,"title":"T","env":"","branch":"","worktree":"","provider":"claude","model":"","at":at})) }
-fn msg(th: &str, n: u64) -> Value { ev(json!({"$":"MessagePosted","thread":th,"msg":format!("m{n}"),"role":"user","text":"hi","at":n})) }
+fn created(id: &str, project: &str, at: u64) -> Value { json!({"$":"ThreadCreated","id":id,"project":project,"title":"T","env":"","branch":"","worktree":"","provider":"claude","model":"","at":at}) }
+fn msg(th: &str, n: u64) -> Value { json!({"$":"MessagePosted","thread":th,"msg":format!("m{n}"),"role":"user","text":"hi","at":n}) }
 
 #[test] fn far_a_mirrored_thread_is_never_re_exported() {
     let mut ix = Index::default();

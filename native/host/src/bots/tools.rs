@@ -6,7 +6,7 @@
 //! plane.rs has plane_read's text; task_* are the term lane's; decide, escalate, charter_set and tell_person go with the mailroom's runs (bots/mail).
 use super::clock::{Zones, TzRule};
 use super::post::{Pending, RoomRef};
-use super::rpc::{now_s, Bots};
+use super::{far::gs, rpc::{now_s, Bots}};
 use super::routines::{plan, Pick};
 use super::sched_text::{person_rule, rel, routine_json, saved, zone_source};
 use super::world::{Bot, Routine, World};
@@ -23,7 +23,6 @@ const MAX_PAGE: usize = 262_144;
 type Res = (bool, Value);
 fn fail(m: &str) -> Res { (false, json!({"error":m})) }
 fn said(m: &str) -> Res { (true, json!({"ok":true,"note":m})) }
-fn gs<'a>(a: &'a Value, k: &str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or("") }
 fn gb(a: &Value, k: &str, d: bool) -> bool { a.get(k).and_then(Value::as_bool).unwrap_or(d) }
 /// Bots.nat: a number (or its digits) in the arguments, else the default
 fn gn(a: &Value, k: &str, d: usize) -> usize { match a.get(k) { Some(Value::Number(n)) => n.as_u64().map_or(d, |x| x as usize), _ => d } }
@@ -488,7 +487,7 @@ impl Bots {
             w.also(now, evs)
         };
         if let Err(e) = self.commit_evs(all).await { return fail(&e) }
-        let me = self.clone(); let (b2, t2) = (bot.clone(), th.clone()); self.job(async move { me.home_pub(&b2, &t2).await }); // BotFx home
+        let me = self.clone(); let (b2, t2) = (bot.clone(), th.clone()); self.job(async move { me.home(&b2, &t2).await }); // BotFx home
         (true, json!({"bot":bot,"name":name,"note":format!("{name} is made: talk to it with bot_send")}))
     }
 
