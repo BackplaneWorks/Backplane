@@ -1640,7 +1640,12 @@ final class DataClient {
             var have = Set((entries[id] ?? []).map(\.id))
             let fresh = r.entries.filter { have.insert($0.id).inserted }
             if !fresh.isEmpty { beforePrepend?() }
-            entries[id] = fresh + (entries[id] ?? [])
+            var held = entries[id] ?? []
+            #if DEBUG
+            // KeyboardGapUITests: this message goes away in the layout that brings the page, which no timing from outside can hit
+            if let gone = ProcessInfo.processInfo.environment["BACKPLANE_PAGE_DROPS"] { held.removeAll { $0.id == gone } }
+            #endif
+            entries[id] = fresh + held
             older[id] = r.next == cursor ? nil : r.next
             recordPageBoundary(id, firstEntryId: fresh.first?.id ?? r.entries.first?.id, cursorBefore: older[id])
             dirtyThreads.insert(id)
