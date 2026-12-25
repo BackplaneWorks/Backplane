@@ -137,12 +137,6 @@ pub struct VersionSource {
     pub repo_top: String,
 }
 
-/// Pure resolver mapping an opaque, hub-issued `source_id` to its authorised `(git_dir, repo_top)`.
-/// Unknown or ambiguous ids return `None` and cause watch planning to fail explicitly.
-pub trait VersionResolver {
-    fn resolve(&self, source_id: &str) -> Option<&VersionSource>;
-}
-
 /// Deterministic opaque `source_id` for a `(git_dir, repo_top)` pair (never contains any path).
 pub fn opaque_source_id(git_dir: &str, repo_top: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -153,7 +147,7 @@ pub fn opaque_source_id(git_dir: &str, repo_top: &str) -> String {
     format!("vsrc-{h:016x}")
 }
 
-/// Map-backed [`VersionResolver`]. Registering two different `(git_dir, repo_top)` values under
+/// Maps opaque source ids to authorised locations. Registering two different `(git_dir, repo_top)` values under
 /// the same `source_id` marks that id ambiguous (`None`), so resolution fails explicitly.
 #[derive(Clone, Debug, Default)]
 pub struct VersionSourceMap {
@@ -183,15 +177,15 @@ impl VersionSourceMap {
     }
 }
 
-impl VersionResolver for VersionSourceMap {
-    fn resolve(&self, source_id: &str) -> Option<&VersionSource> {
+impl VersionSourceMap {
+    pub fn resolve(&self, source_id: &str) -> Option<&VersionSource> {
         self.entries.get(source_id).and_then(|v| v.as_ref())
     }
 }
 
 /// Project/thread-scoped version reference for a historical tile or overlay.
 ///
-/// - `source_id` is an opaque, hub-issued id mapped by [`VersionResolver`] to an authorised object
+/// - `source_id` is an opaque, hub-issued id mapped by [`VersionSourceMap`] to an authorised object
 ///   store and repository top (never a filesystem path).
 /// - `id` is a full git object id (40-char SHA-1 or 64-char SHA-256 hex).
 /// - `label` is a short display label (never a path or wire token).
@@ -2007,7 +2001,7 @@ impl WatchContext {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchError {
-    /// A versioned tile or overlay could not be resolved against the [`VersionResolver`];
+    /// A versioned tile or overlay could not be resolved against the [`VersionSourceMap`];
     /// never falls back silently to watching the live working file or returning empty `Ok`.
     UnresolvedVersion {
         tile_id: TileId,
@@ -2048,7 +2042,7 @@ fn resolve_version(
     tile_id: &str,
     ver: &TileVersion,
     rel: &str,
-    resolver: &dyn VersionResolver,
+    resolver: &VersionSourceMap,
 ) -> Result<String, WatchError> {
     if rel.is_empty() || !is_full_object_id(&ver.id) {
         return Err(WatchError::UnresolvedVersion {
@@ -2083,7 +2077,7 @@ fn resolve_version(
 pub fn plan_watches(
     layout: &Layout,
     ctx: &WatchContext,
-    resolver: &dyn VersionResolver,
+    resolver: &VersionSourceMap,
 ) -> Result<Vec<WatchSpec>, WatchError> {
     let mut specs = Vec::new();
     let mut seen = HashSet::new();
@@ -2100,7 +2094,7 @@ pub fn plan_watches(
 fn plan_tile_watches(
     tile: &Tile,
     ctx: &WatchContext,
-    resolver: &dyn VersionResolver,
+    resolver: &VersionSourceMap,
 ) -> Result<Vec<WatchSpec>, WatchError> {
     if tile.unresolved_version {
         return Err(WatchError::UnresolvedVersion {

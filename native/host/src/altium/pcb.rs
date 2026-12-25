@@ -17,8 +17,6 @@ use crate::files::kicad::strokefont;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-pub struct Comp { pub refdes: String, pub footprint: String, pub x_mm: f32, pub y_mm: f32, pub rot: f32, pub bottom: bool, pub value: String }
-
 pub(super) const NONE: u16 = 0xFFFF;
 pub(super) const MULTI: u32 = 74;
 const KEEPOUT: u32 = 56;
@@ -829,18 +827,6 @@ pub fn thickness_um(bytes: &[u8]) -> u32 {
     let b = src.text("Board6").into_iter().next().unwrap_or_default();
     Layers::of(&b, false).thick_um
 }
-pub fn components(bytes: &[u8]) -> Vec<Comp> {
-    let Some(src) = Src::of(bytes) else { return vec![] };
-    Ctx::new(&src).comps.into_iter().map(|k| Comp { refdes: k.refdes, footprint: k.footprint, x_mm: k.x as f32, y_mm: -k.y as f32, rot: k.rot as f32, bottom: k.bottom, value: k.value }).collect()
-}
-pub fn nets(bytes: &[u8]) -> Vec<String> { Src::of(bytes).map(|s| s.text("Nets6").iter().map(|p| p.get("NAME").to_string()).collect()).unwrap_or_default() }
-/// The Altium layers the board's objects use: (id, name from the stack).
-pub fn layers(bytes: &[u8]) -> Vec<(u32, String)> {
-    let Some(src) = Src::of(bytes) else { return vec![] };
-    let (_, c) = build(&src);
-    c.used.iter().map(|a| (*a, c.layers.name(*a))).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

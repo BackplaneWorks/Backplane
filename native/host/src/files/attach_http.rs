@@ -6,11 +6,6 @@ use std::sync::Arc;
 
 pub struct Attach;
 
-fn pct(s: &str) -> String { // Att.unpct
-    let b = s.as_bytes(); let mut o = Vec::with_capacity(b.len()); let mut i = 0; let hx = |c: u8| (c as char).to_digit(16);
-    while i < b.len() { match (b[i], b.get(i + 1).and_then(|c| hx(*c)), b.get(i + 2).and_then(|c| hx(*c))) { (b'%', Some(h), Some(l)) => { o.push((h * 16 + l) as u8); i += 3 } _ => { o.push(b[i]); i += 1 } } }
-    String::from_utf8_lossy(&o).into_owned()
-}
 fn json(status: &'static str, v: serde_json::Value) -> HttpReply { HttpReply { status, ctype: "application/json".into(), extra: String::new(), body: v.to_string().into_bytes() } }
 
 /// A refusal that leaves the body unread would close the socket with data still in flight, and the client may get a reset instead of the reply.
@@ -27,8 +22,8 @@ impl HttpHandler for Attach {
     fn call<'a>(&'a self, _hub: &'a Arc<Hub>, _req: &'a Req) -> Fut<'a, HttpReply> { Box::pin(async { HttpReply::text("405 Method Not Allowed", "POST only") }) }
     fn call_body<'a>(&'a self, hub: &'a Arc<Hub>, req: &'a Req, mut body: Body<'a>) -> Fut<'a, HttpReply> {
         Box::pin(async move {
-            let (thread, key, name) = (pct(&req.param("thread")), pct(&req.param("key")), pct(&req.param("name")));
-            let room = pct(&req.param("room"));
+            let (thread, key, name) = (super::fm::percent_decode(&req.param("thread")), super::fm::percent_decode(&req.param("key")), super::fm::percent_decode(&req.param("name")));
+            let room = super::fm::percent_decode(&req.param("room"));
             if !room.is_empty() {
                 use tokio::io::AsyncReadExt;
                 let owner = format!("room:{room}");

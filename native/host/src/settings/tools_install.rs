@@ -155,7 +155,6 @@ pub const GROK_SH: &str = "https://x.ai/cli/install.sh";
 pub const GROK_PS: &str = "irm https://x.ai/cli/install.ps1 | iex";
 pub const OPENCODE_SH: &str = "https://opencode.ai/install";
 pub const CODEX_RELEASES: &str = "https://github.com/openai/codex/releases/latest";
-pub const NODE: &str = "https://nodejs.org/en/download";
 
 /// A vendor's own installer script: downloaded to a file (so a failed download stops here) and run with bash.
 pub const VENDOR_SH: &str = r#"set -eu
@@ -459,9 +458,6 @@ pub fn codex_repair_plan_for(tools: &Path, os: &str, tag: &str, bundle: CodexBun
     } else {
         Some(codex_plan_for(tools, tag, &[bundle.codex, bundle.code_mode_host]))
     }
-}
-pub fn codex_repair_plan(tools: &Path, os: &str, arch: &str, installed_version: Option<&str>) -> Option<Plan> {
-    codex_repair_plan_for(tools, os, CODEX_TAG, codex_bundle(os, arch)?, installed_version)
 }
 /// Repairs a Backplane-managed Codex install in `tools` when `codex` exists without `codex-code-mode-host`.
 /// Returns `Ok(true)` if a repair ran and succeeded, `Ok(false)` if no repair was needed or allowed.

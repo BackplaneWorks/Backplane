@@ -23,13 +23,6 @@ pub fn start(hub: &Arc<Hub>) {
 const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(5);
 const CHUNK: usize = 200;
 
-fn pct(s: &str) -> String { // Att.unpct: percent-decoded, `+` stays, a bad escape stays
-    let b = s.as_bytes(); let mut o = Vec::with_capacity(b.len()); let mut i = 0;
-    let hx = |c: u8| (c as char).to_digit(16);
-    while i < b.len() { match (b[i], b.get(i + 1).and_then(|c| hx(*c)), b.get(i + 2).and_then(|c| hx(*c))) { (b'%', Some(h), Some(l)) => { o.push((h * 16 + l) as u8); i += 3 } _ => { o.push(b[i]); i += 1 } } }
-    String::from_utf8_lossy(&o).into_owned()
-}
-
 /// The snapshot a message's image is served from (the same for /message-image and the phones' attachment.get): the ref hub kept, else the message looked up in the
 /// recent log, its own text authorizing the path; None for anything else and for a deleted thread's.
 pub async fn find_snapshot(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, entry: &str, path: &str) -> Option<mimg::Snap> {
@@ -75,7 +68,7 @@ impl HttpHandler for MessageImage {
 
 /// Serve a snapshot already authorized by the native or browser HTTP boundary.
 pub(crate) async fn snapshot_response(hub: &Arc<Hub>, req: &Req, retained: Option<&Arc<AtomicUsize>>) -> HttpReply {
-    let (entry, path) = (pct(&req.param("entry")), pct(&req.param("path")));
+    let (entry, path) = (super::fm::percent_decode(&req.param("entry")), super::fm::percent_decode(&req.param("path")));
     let unavailable = || HttpReply::text("404 Not Found", "Image unavailable");
     if !mimg::is_image(&path) || !mimg::no_climb(&path) { return unavailable() }
     let s = match find_snapshot(hub, retained, &entry, &path).await { Some(s) => s, None => return unavailable() };

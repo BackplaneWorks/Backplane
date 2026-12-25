@@ -411,10 +411,13 @@ pub(crate) async fn lost_session_context(hub: &Arc<Hub>, th: &str, sent: &str) -
     plan::hand_text(&format!("The agent session this thread was resuming is no longer available, so you start a new one. Recent conversation (at most 128 items), oldest first; use thread_read with threadId {th} for earlier history:"), &es, th)
 }
 
+fn plain_folder(th: &str) -> bool {
+    !th.is_empty() && !th.starts_with('.') && th.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// BotJob.scratch: `<home>/scratch/<thread>` made at once (a name that is not a plain folder name makes nothing), a git repository, and the thread's folder recorded.
 fn scratch_folder(hub: &Arc<Hub>, th: &str) {
-    let plain = !th.is_empty() && !th.starts_with('.') && th.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if !plain { return }
+    if !plain_folder(th) { return }
     let path = hub.cfg.home.join("scratch").join(th);
     if std::fs::create_dir_all(&path).is_err() { return }
     let (hub, th, path) = (hub.clone(), th.to_string(), path.to_string_lossy().into_owned());
@@ -426,8 +429,7 @@ fn scratch_folder(hub: &Arc<Hub>, th: &str) {
 
 /// Quick Chats: `<home>/chats/<thread>` made synchronously before the reply (no git init).
 fn chat_folder(hub: &Arc<Hub>, th: &str) {
-    let plain = !th.is_empty() && !th.starts_with('.') && th.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if !plain { return }
+    if !plain_folder(th) { return }
     let _ = std::fs::create_dir_all(hub.cfg.home.join("chats").join(th));
 }
 

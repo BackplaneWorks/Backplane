@@ -51,7 +51,6 @@ pub struct Attempt {
     pub id: String,
     pub verifier: String,
     pub state: String,
-    pub redirect: String,
     pub base_url: String,
     pub org_slug: String,
     pub authorize_url: String,
@@ -104,14 +103,7 @@ pub fn normalize_org_slug(raw: &str) -> Result<String, String> {
 
 /// Valid loopback redirect for a client's own listener: `http://127.0.0.1:<1-65535>/oauth/enterprise`.
 pub fn loopback_redirect(url: &str) -> bool {
-    url.strip_prefix("http://127.0.0.1:")
-        .and_then(|r| r.strip_suffix(CALLBACK_PATH))
-        .map_or(false, |p| {
-            !p.is_empty()
-                && p.len() <= 5
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && p.parse::<u32>().map_or(false, |n| n > 0 && n <= 65535)
-        })
+    oauth::loopback_for(url, CALLBACK_PATH)
 }
 
 /// Build the browser sign-in URL for Backplane Enterprise's desktop PKCE hand-off.
@@ -697,7 +689,6 @@ impl Enterprise {
             id: format!("e{}", oauth::nonce(6)?.replace(['-', '_'], "x")),
             verifier,
             state,
-            redirect: redirect_with_state,
             base_url,
             org_slug,
             authorize_url,
@@ -1070,15 +1061,6 @@ impl RpcHandler for EnterpriseRpc {
 }
 
 struct Route(Weak<Enterprise>);
-fn html_page(status: &'static str, msg: &str) -> HttpReply {
-    let esc = msg.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
-    HttpReply {
-        status,
-        ctype: "text/html; charset=utf-8".into(),
-        extra: "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n".into(),
-        body: format!("<!doctype html><meta charset=\"utf-8\"><title>Backplane</title><body style=\"font:14px system-ui,sans-serif;margin:40px\"><p>{esc}</p></body>").into_bytes(),
-    }
-}
 
 impl HttpHandler for Route {
     fn routes(&self) -> &'static [&'static str] { &[CALLBACK_PATH] }
@@ -1089,11 +1071,11 @@ impl HttpHandler for Route {
                 return HttpReply::text("403 Forbidden", "not a sign-in");
             }
             let Some(ent) = self.0.upgrade() else {
-                return html_page("503 Service Unavailable", "Backplane sign-in is not running.");
+                return crate::google::page("503 Service Unavailable", "Backplane sign-in is not running.");
             };
             match ent.finish(&req.target, "").await {
-                Ok(who) => html_page("200 OK", &format!("Signed in to Backplane Cloud as {who}. You can close this tab.")),
-                Err(m) => html_page("400 Bad Request", &format!("Sign-in did not finish: {m}")),
+                Ok(who) => crate::google::page("200 OK", &format!("Signed in to Backplane Cloud as {who}. You can close this tab.")),
+                Err(m) => crate::google::page("400 Bad Request", &format!("Sign-in did not finish: {m}")),
             }
         })
     }

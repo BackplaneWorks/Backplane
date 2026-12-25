@@ -13,7 +13,7 @@ pub fn tabs(clone: bool) -> Value {
 /// GitHub's sign-in box, while one was asked for here (`@proj.signin`) and is under way or just ended.
 pub fn signin(drafts: &Value) -> Value {
     if d(drafts, "@proj.signin").is_empty() { return Value::Null }
-    let s = super::gh::signin_now();
+    let s = super::gh::signin_json();
     if s["state"].as_str().unwrap_or("").is_empty() || s["state"] == "cancelled" { return Value::Null }
     s
 }

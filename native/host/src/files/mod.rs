@@ -116,9 +116,6 @@ impl HttpHandler for Img {
     }
 }
 
-/// /files/get and /files/zip (the web's downloads) and /view/* (a window on another machine): no native client calls them, so the Rust hub
-/// serves none; it still keeps the boundary: a path outside the project is 400, a thread with no folder is 404 "no such thread" (FilesHttp.safe,
-/// FilesHttp.root), and only then 501.
 struct Downloads;
 impl HttpHandler for Downloads {
     fn routes(&self) -> &'static [&'static str] { &["/files/get", "/files/zip", "/view/get", "/view/ver", "/view/git"] }

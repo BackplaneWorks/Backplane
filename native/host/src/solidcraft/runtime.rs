@@ -173,8 +173,6 @@ pub fn find(home: &Path) -> Runtime {
 pub fn current() -> Option<Runtime> { HOME.get().map(|h| find(h)) }
 /// `solidcraft-cli` on this machine: the agent's MCP server, renders and measurements.
 pub fn cli_path() -> Option<PathBuf> { current().and_then(|r| r.cli) }
-/// `solidcraft` (the window program) on this machine.
-pub fn gui_path() -> Option<PathBuf> { current().and_then(|r| r.gui) }
 
 /// The install's offer as the pane and Settings say it.
 pub fn offer(p: Option<&Pin>, folder: &Path) -> Value {

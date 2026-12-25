@@ -482,11 +482,6 @@ fn normalize_person_ops_checked(ops: &[Value]) -> Result<Vec<NormOp>, String> {
     Ok(out)
 }
 
-/// Validate and normalize person steering ops into KiCad `UpdatePlan` JSON ops (`set` uses `"fields"`, `"note"` becomes `add` note).
-pub fn normalize_person_ops(ops: &[Value]) -> Result<Vec<Value>, String> {
-    Ok(normalize_person_ops_checked(ops)?.into_iter().map(|n| n.wire).collect())
-}
-
 fn ensure_layer_entry(plan: &mut Value, layer: &str, role: &str) {
     if layer.is_empty() { return }
     let arr = plan.as_object_mut().and_then(|m| {
@@ -500,33 +495,6 @@ fn ensure_layer_entry(plan: &mut Value, layer: &str, role: &str) {
     }
 }
 
-/// Apply normalized person ops directly to a saved `<board>.kicad_plan` JSON document.
-pub fn apply_person_ops(plan: &mut Value, ops: &[Value]) -> Result<Vec<String>, String> {
-    let wrapped: Vec<NormOp> = ops.iter().map(|op| {
-        let mut wire = op.clone();
-        let preserve_holes = if wire["op"] == "set" {
-            let raw_o = wire["fields"].get("outline").or_else(|| wire.get("outline")).cloned();
-            if let Some(ov) = raw_o {
-                let flat = is_flat_outline(&ov);
-                if flat {
-                    let norm = norm_outline(&ov)?;
-                    if let Some(flds) = wire.get_mut("fields").and_then(Value::as_object_mut) {
-                        flds.insert("outline".into(), norm);
-                    } else if let Some(obj) = wire.as_object_mut() {
-                        obj.insert("outline".into(), norm);
-                    }
-                }
-                flat
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        Ok(NormOp { wire, preserve_holes })
-    }).collect::<Result<Vec<_>, String>>()?;
-    apply_norm_ops(plan, &wrapped)
-}
 
 fn apply_norm_ops(plan: &mut Value, ops: &[NormOp]) -> Result<Vec<String>, String> {
     if !plan.is_object() { return Err("invalid routing plan JSON".into()) }

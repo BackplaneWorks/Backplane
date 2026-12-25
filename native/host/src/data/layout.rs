@@ -309,7 +309,6 @@ pub fn safe_source(root: &str, source: &str) -> Result<String, Refused> {
     // what is kept is the canonical path (a link inside the project is followed to where it really is, still inside it), so what is opened later is what was checked
     let canon = full.strip_prefix(&base).ok().and_then(|p| p.to_str()).map(|p| p.replace(std::path::MAIN_SEPARATOR, "/")).ok_or_else(bad)?;
     if canon.is_empty() || !layout::is_relative_source(&canon) { return Err(bad()) }
-    let _ = rel;
     Ok(canon)
 }
 
@@ -355,7 +354,6 @@ pub fn read(st: &crate::state::State, store: &Store, device: &str, thread: &str,
     check_thread(st, thread)?;
     let entry = store.entry(device, thread);
     let multi = entry.as_ref().is_some_and(|e| has_layout(&e.drafts, thread));
-    // several tiles are the device's own tree; otherwise the page it says it is on (or the one kept from its last change)
     // several tiles are the device's own tree; otherwise the page it says it is on, or Diff (which takes precedence over a page, and needs none)
     let session = if multi || (page.is_empty() && !diff) { session_for(thread, entry.as_ref(), "", false) } else { session_for(thread, None, page, diff) };
     let l = current(st, &session);

@@ -116,20 +116,19 @@ pub const PLATFORMS: &[Platform] = &[
 /// The entry for this hub's system; one with no entry yet reads the first.
 pub fn platform(os: &str) -> &'static Platform { PLATFORMS.iter().find(|p| p.id == os).unwrap_or(&PLATFORMS[0]) }
 
-/// An agent the setup looks for: how to install it per system (a system with no line follows the guide), where to read more, and how it signs in.
-pub struct Agent { pub id: &'static str, pub name: &'static str, pub install: &'static [(&'static str, &'static str)], pub guide: &'static str, pub sign_in: &'static str }
+/// An agent setup checks for, its guide and its sign-in command.
+pub struct Agent { pub id: &'static str, pub name: &'static str, pub guide: &'static str, pub sign_in: &'static str }
 pub const AGENTS: &[Agent] = &[
-    Agent { id: "claude", name: "Claude Code", install: &[("linux", "curl -fsSL https://claude.ai/install.sh | bash"), ("darwin", "curl -fsSL https://claude.ai/install.sh | bash"), ("windows", "irm https://claude.ai/install.ps1 | iex")], guide: "https://code.claude.com/docs/en/setup", sign_in: "" },
-    Agent { id: "codex", name: "Codex", install: &[], guide: "https://developers.openai.com/codex/cli", sign_in: "" },
-    Agent { id: "agy", name: "Antigravity", install: &[("linux", "curl -fsSL https://antigravity.google/cli/install.sh | bash"), ("darwin", "curl -fsSL https://antigravity.google/cli/install.sh | bash"), ("windows", "irm https://antigravity.google/cli/install.ps1 | iex")], guide: "https://antigravity.google", sign_in: "agy, then sign in" },
-    Agent { id: "grok", name: "Grok Build", install: &[("linux", "curl -fsSL https://x.ai/cli/install.sh | bash"), ("darwin", "curl -fsSL https://x.ai/cli/install.sh | bash"), ("windows", "irm https://x.ai/cli/install.ps1 | iex")], guide: "https://x.ai/cli", sign_in: "grok login" },
-    Agent { id: "muse", name: "Muse Code", install: &[], guide: "https://dev.meta.ai/docs/muse-code/auth", sign_in: "muse login" },
-    Agent { id: "opencode", name: "OpenCode", install: &[], guide: "https://opencode.ai", sign_in: "opencode auth login" },
-    Agent { id: "pi", name: "Pi", install: &[], guide: "https://pi.dev", sign_in: "pi, then /login" },
-    Agent { id: "dsh", name: "DeepSeek Harness", install: &[("linux", "npm install -g @deepseek-ai/dsh"), ("darwin", "npm install -g @deepseek-ai/dsh"), ("windows", "npm install -g @deepseek-ai/dsh")], guide: "https://deepseek-harness.github.io/deepseek-harness/en/guide/quickstart", sign_in: "dsh web, then Settings, Models" },
-    Agent { id: "omp", name: "Oh My Pi", install: &[], guide: "https://github.com/can1357/oh-my-pi", sign_in: "omp, then /login" },
+    Agent { id: "claude", name: "Claude Code", guide: "https://code.claude.com/docs/en/setup", sign_in: "" },
+    Agent { id: "codex", name: "Codex", guide: "https://developers.openai.com/codex/cli", sign_in: "" },
+    Agent { id: "agy", name: "Antigravity", guide: "https://antigravity.google", sign_in: "agy, then sign in" },
+    Agent { id: "grok", name: "Grok Build", guide: "https://x.ai/cli", sign_in: "grok login" },
+    Agent { id: "muse", name: "Muse Code", guide: "https://dev.meta.ai/docs/muse-code/auth", sign_in: "muse login" },
+    Agent { id: "opencode", name: "OpenCode", guide: "https://opencode.ai", sign_in: "opencode auth login" },
+    Agent { id: "pi", name: "Pi", guide: "https://pi.dev", sign_in: "pi, then /login" },
+    Agent { id: "dsh", name: "DeepSeek Harness", guide: "https://deepseek-harness.github.io/deepseek-harness/en/guide/quickstart", sign_in: "dsh web, then Settings, Models" },
+    Agent { id: "omp", name: "Oh My Pi", guide: "https://github.com/can1357/oh-my-pi", sign_in: "omp, then /login" },
 ];
-fn install_cmd<'a>(a: &'a Agent, os: &str) -> &'a str { a.install.iter().find(|(p, _)| *p == os).map_or("", |(_, c)| *c) }
 
 /// The agents setup lists first; the rest are under More agents.
 pub const MAIN_AGENTS: usize = 4;
@@ -143,22 +142,6 @@ impl<'a> Facts<'a> {
         let peers = st.settings_prefix("peer.own.").count();
         Facts { st, info, os: { let o = s(info, "os"); if o.is_empty() { "linux".into() } else { o.to_string() } }, home: s(info, "home").into(), listen: s(info, "listen").into(), exe: s(&checks, "exe").into(), on_path: s(&checks, "onPath").into(),
             checked: checks.is_object(), tailscale, peers, devices: checks["devices"].as_u64().unwrap_or(0) as usize, version: super::settings::version().to_string(), machines: info["machines"].clone(), installs: serde_json::from_str(s(info, "onboard.installs")).unwrap_or(Value::Null), arch: s(info, "arch").into(), update: s(info, "update").into(), checks }
-    }
-    /// The rows for a tool that lives outside Backplane: its Install button (or page), how an install is going, and a retry. `tools_install::plan` decides.
-    pub fn install_rows(&self, tool: &str, label: &str) -> Vec<Value> {
-        use crate::settings::tools_install::{plan, Plan};
-        let st = &self.installs[tool];
-        let page = |p: &Option<Plan>| match p { Some(Plan::Link(u)) => Some(link("Download", u)), _ => None };
-        let p = plan(tool, &self.os, &self.arch, self.checks["winget"] == true, self.checks["node"] == true);
-        match (s(st, "state"), &p) {
-            ("running", _) => { let mut r = row(&format!("Installing {label}"), if s(st, "note").is_empty() { "Starting." } else { s(st, "note") }, vec![]); if let Some(b) = st["progress"].as_f64() { r["progress"] = json!(b); } vec![r] }
-            ("failed", _) => { let mut b = vec![btn("Try again", "ob-install", tool, true)]; b.extend(page(&p)); let mut r = row(&format!("{label} did not install"), &format!("{}.", s(st, "note").trim_end_matches('.')), b); r["tone"] = json!("warn"); vec![r] }
-            (_, Some(Plan::Winget(_))) => vec![row(&format!("Install {label}"), "Installs with winget. Windows may ask for permission once.", vec![btn("Install", "ob-install", tool, true)])],
-            (_, Some(Plan::Direct(p))) => vec![row(&format!("Install {label}"), &format!("Downloads {} {}'s Windows installer, checks it and installs it for this Windows user. No administrator password.", p.name, p.version), vec![btn("Install", "ob-install", tool, true)])],
-            (_, Some(Plan::Sh(..))) | (_, Some(Plan::Ps(_))) | (_, Some(Plan::Run(..))) => vec![row(&format!("Install {label}"), &crate::settings::tools_install::install_notice(tool, &self.os), vec![btn("Install", "ob-install", tool, true)])],
-            (_, Some(Plan::Link(u))) => vec![row(&format!("Get {label}"), "Opens its download page.", vec![link("Download", u)])],
-            (_, None) => vec![],
-        }
     }
     pub fn agent(&self, id: &str) -> &Value { &self.checks["agents"][id] }
     pub fn found(&self, id: &str) -> bool { !s(self.agent(id), "path").is_empty() }
@@ -210,7 +193,7 @@ pub const USAGE_NOTE: &str = "Anonymous usage counts only. Never conversations, 
 /// The import as the hub info `import.v014` tells it. None: no 0.14 home on this computer and nothing imported.
 pub fn import_info(info: &Value) -> Option<Value> { info["import.v014"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(|v| v["state"].is_string() && v["state"] != "none") }
 fn num(v: &Value, k: &str) -> u64 { v[k].as_u64().unwrap_or(0) }
-fn many(n: u64, one: &str, more: &str) -> String { format!("{} {}", thousands(n), if n == 1 { one } else { more }) }
+fn many(n: u64, one: &str, more: &str) -> String { format!("{} {}", super::tokstats::num(n), if n == 1 { one } else { more }) }
 /// "12 projects, 1045 threads with 170677 messages, 6 bots with 1293 memories, ..." for what is not zero.
 pub fn import_counted(c: &Value) -> String {
     let mut parts = vec![];
@@ -277,7 +260,6 @@ pub fn import_rows(info: &Value) -> Vec<Value> {
     }
     rows
 }
-fn thousands(n: u64) -> String { let s = n.to_string(); let mut o = String::new(); for (i, c) in s.chars().enumerate() { if i > 0 && (s.len() - i) % 3 == 0 { o.push(',') } o.push(c) } o }
 /// The window over everything while a 0.14 home comes across, and after it until the person has seen what came (`import014::ACK`); a failure until they
 /// retry or put it off for this launch (`@import.later`). The desktop draws it as it is: a title, a body, the bar (`pct`), lines and buttons. It has no close
 /// while the import runs: the hub serves meanwhile, and the window comes back on every client until the import ends.
@@ -294,9 +276,9 @@ pub fn import_card(v: &Value, seen: bool, later: bool) -> Option<Value> {
         "running" => {
             let (p, t) = (&v["projects"], &v["threads"]);
             let mut lines = vec![];
-            if v["phase"] == "writing" { lines.push(format!("{} of {} projects \u{b7} {} of {} threads \u{b7} {} of {} events", thousands(p[0].as_u64().unwrap_or(0)), thousands(p[1].as_u64().unwrap_or(0)), thousands(t[0].as_u64().unwrap_or(0)), thousands(t[1].as_u64().unwrap_or(0)), thousands(num(&v, "done")), thousands(num(&v, "total")))); }
+            if v["phase"] == "writing" { lines.push(format!("{} of {} projects \u{b7} {} of {} threads \u{b7} {} of {} events", super::tokstats::num(p[0].as_u64().unwrap_or(0)), super::tokstats::num(p[1].as_u64().unwrap_or(0)), super::tokstats::num(t[0].as_u64().unwrap_or(0)), super::tokstats::num(t[1].as_u64().unwrap_or(0)), super::tokstats::num(num(&v, "done")), super::tokstats::num(num(&v, "total")))); }
             else if v["phase"] == "reading" && num(&v, "total") > 0 { lines.push(format!("{} of {} MB read", num(&v, "done") >> 20, num(&v, "total") >> 20)); }
-            else if v["phase"] == "copying" { lines.push(format!("{} files copied", thousands(num(&v, "done")))); }
+            else if v["phase"] == "copying" { lines.push(format!("{} files copied", super::tokstats::num(num(&v, "done")))); }
             if !s(&v, "current").is_empty() { lines.push(format!("Now: {}", s(&v, "current"))); }
             lines.push(match v["eta_s"].as_u64() { Some(e) if e >= 60 => format!("About {} min left in this step.", (e + 59) / 60), Some(e) => format!("About {e} s left in this step."), None => "Measuring how long this step takes.".into() });
             Some(json!({"state": "running", "title": "Bringing your 0.14 work across\u{2026}", "body": format!("{}. Backplane works meanwhile, and your 0.14 folder is only read.", s(&v, "what")), "pct": num(&v, "pct"), "lines": lines, "buttons": btns(vec![])}))

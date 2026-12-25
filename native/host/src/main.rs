@@ -244,7 +244,6 @@ fn ensure_hub_home_dir(home: &std::path::Path) -> std::io::Result<()> {
 
 async fn run(a: Args) -> Result<()> {
     startup::begin();
-    let _ = rejected; // reserved for the handshake callback once the query rules grow
     // the safety gate, before the home is touched: a home that looks like a copy of a real hub's data needs BACKPLANE_COPY=1
     if let Err(why) = copy::gate(&a.home, copy::on()) { eprintln!("{why}"); std::process::exit(guard::EXIT_REFUSED); }
     if let Err(why) = copy::side_by_side_gate(copy::on(), copy::side_by_side_requested()) { eprintln!("{why}"); std::process::exit(guard::EXIT_REFUSED); }

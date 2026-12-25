@@ -486,7 +486,7 @@ impl Policy {
         most
     }
     /// The 0.14 import is about to write lines no transform sees: hold every batch from now on, as a start does, until `finish_boot` folds the
-    /// log again (`host::refold_end`). False when a fold is already pending (its own `finish_boot` covers the import too).
+    /// log again. False when a fold is already pending (its own `finish_boot` covers the import too).
     pub fn begin_refold(&self) -> bool {
         let mut g = self.lock();
         if g.booting.is_some() { return false }

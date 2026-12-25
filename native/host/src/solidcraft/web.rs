@@ -129,12 +129,6 @@ pub fn discover_assets(dir: &Path) -> Option<(String, String, String)> {
     ))
 }
 
-#[cfg(test)]
-pub(crate) fn test_over() -> &'static Mutex<HashMap<PathBuf, PathBuf>> {
-    static OVER: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
-    OVER.get_or_init(Default::default)
-}
-
 fn serving() -> &'static Mutex<HashMap<PathBuf, WebBundle>> {
     static SERVING: OnceLock<Mutex<HashMap<PathBuf, WebBundle>>> = OnceLock::new();
     SERVING.get_or_init(Default::default)
@@ -149,14 +143,6 @@ fn serving_bundle(home: &Path) -> Option<WebBundle> {
 
 /// Resolves an installed `solidcraft-web` bundle for `home` (`BACKPLANE_SOLIDCRAFT_WEB`, then `<web_parent>/<version>`).
 pub fn find(home: &Path) -> Option<WebBundle> {
-    #[cfg(test)]
-    let over = test_over()
-        .lock()
-        .unwrap()
-        .get(home)
-        .cloned()
-        .or_else(|| std::env::var_os("BACKPLANE_SOLIDCRAFT_WEB").filter(|v| !v.is_empty()).map(PathBuf::from));
-    #[cfg(not(test))]
     let over = std::env::var_os("BACKPLANE_SOLIDCRAFT_WEB")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -484,7 +470,7 @@ pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<Value, String> {
         .await
         .unwrap_or(false)
     };
-    let already_running = {
+    {
         let mut map = installs().lock().unwrap();
         let entry = map.entry(home.clone()).or_insert_with(|| InstallState {
             total: WEB_PIN.size,
@@ -498,9 +484,7 @@ pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<Value, String> {
         entry.note = "Downloading".into();
         entry.done = 0;
         entry.total = WEB_PIN.size;
-        false
-    };
-    let _ = already_running;
+    }
     say_install(hub, true, "running", "Downloading", 0, WEB_PIN.size).await;
     let hub2 = hub.clone();
     tokio::spawn(async move {

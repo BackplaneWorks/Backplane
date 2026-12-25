@@ -20,8 +20,8 @@ pub fn settled(st: &State, id: &str) -> bool {
     match t.override_ { Override::ForcedSettled => true, Override::None => t.settled_at > t.unsettled_at, Override::ForcedActive => false }
 }
 
-/// Mob.head.loc: the turn's own button, pin, settle, archive, fork, and "back" for a forked thread (English)
-pub fn tools(turn: Turn, pinned: bool, settled: bool, archived: bool, forked: bool) -> Vec<Value> {
+/// Mob.head.loc: the turn's own button, pin, settle, fork, and "back" for a forked thread (English)
+pub fn tools(turn: Turn, pinned: bool, settled: bool, forked: bool) -> Vec<Value> {
     let mut v = Vec::new();
     match turn {
         Turn::Running => v.push(tool("stop", "Stop", "Stop the running turn · Ctrl+.", "interrupt", "", false, true)),
@@ -30,7 +30,6 @@ pub fn tools(turn: Turn, pinned: bool, settled: bool, archived: bool, forked: bo
     }
     v.push(if pinned { tool("pin", "Pinned", "Unpin: it leaves the sidebar when it is done", "unpin", "", true, false) } else { tool("pin", "Pin", "Keep it under its project in the sidebar. It never settles by itself", "pin", "", false, false) });
     v.push(if settled { tool("circle-check", "Settled", "Bring it back to the active threads", "unsettle", "", true, false) } else { tool("circle-check", "Settle", "Done for now: it leaves the active threads", "settle", "", false, false) });
-    let _ = archived; // Archive is Settle now (state/mod.rs): no tool of its own
     v.push(tool("git-fork", "Fork thread", "A new thread that goes on from here", "fork", "", false, false));
     if forked { v.push(tool("undo", "Back to the original", "Go back to the thread this one forked from", "back", "", false, false)) }
     v
@@ -1751,7 +1750,7 @@ pub fn keys_with_defer(
     // a bot's chat (its page): Stop and Retry only, and no Snooze or Delete in its menu; Pin, Settle, Archive, Fork are a project thread's
     let bot = st.bot_threads_has(id);
     let is_chat = t.project == crate::sidebar::CHATS;
-    let mut tl = tools(t.turn, t.pinned, settled(st, id), t.archived, forked);
+    let mut tl = tools(t.turn, t.pinned, settled(st, id), forked);
     let mut mn = menu(id, now_s < until);
     if bot { tl.retain(|x| matches!(x["action"].as_str(), Some("interrupt" | "retry"))); mn.retain(|x| !matches!(x["action"].as_str(), Some("snooze" | "row-delete"))); }
     if is_chat {

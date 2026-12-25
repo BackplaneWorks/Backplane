@@ -25,8 +25,6 @@ pub fn key(s: &str) -> String { lower(s.trim()) }
 pub fn has<S: AsRef<str>>(ds: &[S], term: &str) -> bool { let k = key(term); ds.iter().any(|d| lower(d.as_ref()) == k) }
 /// The trimmed term appended, unless blank or already there.
 pub fn dict_add(mut ds: Vec<String>, term: &str) -> Vec<String> { let t = term.trim(); if !t.is_empty() && !has(&ds, t) { ds.push(t.to_string()) } ds }
-/// Every entry equal to the term (any case) dropped.
-pub fn dict_remove(ds: Vec<String>, term: &str) -> Vec<String> { let k = key(term); ds.into_iter().filter(|d| lower(d) != k).collect() }
 /// One term per line (\r\n too), trimmed, blanks and repeats (any case) dropped.
 pub fn dict_parse(text: &str) -> Vec<String> { text.split('\n').fold(vec![], |ds, l| dict_add(ds, l)) }
 pub fn keywords(ds: &[String]) -> &[String] { &ds[..ds.len().min(MAX_KEYWORDS)] }
@@ -126,7 +124,6 @@ pub fn fix(t: &str, w: &str, r: &str) -> String {
 }
 
 // ---- json and prose ----
-pub fn unsure_json(us: &[Unsure]) -> Value { Value::Array(us.iter().map(|u| json!({"word": u.word, "guess": u.guess})).collect()) }
 /// One line for an agent: Possibly misheard: "key cad" (KiCad?), "stm32f4". Ask if unsure.  ("" when there is nothing to ask)
 pub fn note(us: &[Unsure]) -> String {
     if us.is_empty() { return String::new() }

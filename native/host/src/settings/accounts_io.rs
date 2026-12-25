@@ -1440,11 +1440,10 @@ impl Accounts {
         let prof = g.attempts[i].profile.clone();
         if g.jobs.get(&prof).map(String::as_str) != Some(format!("attempt:{aid}").as_str()) { return }
         g.jobs.remove(&prof);
-        let (store, prev) = (g.attempts[i].store.clone(), g.attempts[i].previous_state.clone());
+        let prev = g.attempts[i].previous_state.clone();
         { let a = &mut g.attempts[i]; a.state = state.into(); a.url.clear(); a.user_code.clear(); a.message = message; }
-        let active = g.profiles.iter().find(|p| p.id == prof).map(|p| p.store.clone()).unwrap_or_default();
         if let Some(slot) = g.profiles.iter_mut().find(|p| p.id == prof) { slot.state = prev }
-        g.revision += 1; g.cmds.remove(aid); let _ = (store, active);
+        g.revision += 1; g.cmds.remove(aid);
         // the candidate store is removed when the attempt's child is gone (`discard`): a CLI finishing a sign-in must not recreate credentials after the delete
     }
     /// The attempt ended and its provider child with it: its candidate store goes unless it became the profile's.

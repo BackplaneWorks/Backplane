@@ -86,8 +86,6 @@ pub fn report(id: &str, title: &str, state: &str, text: &str) -> String { format
 /// Emb.note: the terminals that changed since the agent last read them ("" when none did).
 pub fn note(rs: &[String]) -> String { if rs.is_empty() { String::new() } else { format!("\n\n<terminals>\nWhat the terminals you opened in this chat show now (the person may have used them since):\n{}</terminals>", rs.concat()) } }
 
-/// Emb.live: pinned, or until the person sends a message after it was opened (or last restarted), or for 30 minutes.
-pub fn live(pinned: bool, touched: u64, last_user: u64, now: u64) -> bool { pinned || (last_user <= touched && now < touched + IDLE) }
 /// Et.stays: what a stopped program prints, and its end, are no news to an agent that has seen it.
 pub fn stays(seen: bool, state: &str) -> bool { seen && state == "stopped" }
 

@@ -1,7 +1,6 @@
 //! What the hub-side policies read of a thread's entries, kept as a small summary per thread instead of the entries
 //!: the newest time, whether the person wrote in it, which of their messages count as
 //! theirs, the newest reply and its time, and when it last wrote to each thread. Bounded by threads and thread pairs.
-use super::json::nat_read;
 use crate::state::{link_from, State};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -205,7 +204,6 @@ pub fn mail_posted(st: &mut State, id: &str, to: &str, kind: &str, at: u64) {
     let e = st.ext.reports.entry(format!("{}\t{}", link_from(id), to)).or_insert(0); *e = (*e).max(at);
 }
 pub fn delivered(st: &mut State, task: &str) { st.ext.delivered.insert(task.to_string()); }
-#[allow(dead_code)] pub fn digits(s: &str) -> Option<u64> { nat_read(s) }
 
 #[cfg(test)]
 mod tests {

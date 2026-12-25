@@ -388,10 +388,6 @@ impl Blocks {
     pub fn len(&self) -> usize { self.0.len() }
 }
 
-/// Every row draws; where its own key is not ready it degrades (images are not found: `images` is empty; attachment lines stay in the text; a reminder, a terminal
-/// and a review comment show as plain activity rows; a thought shows only when the setting is on, and that setting refuses the thread). Kept for the refusal API.
-fn plain(_e: &Ent) -> bool { true }
-
 const CARRY: &str = "Backplane restarted while you were working. Continue where you left off.";
 fn api_err(x: &str) -> bool { x.starts_with("API Error") }
 fn white(s: &str) -> bool { s.chars().all(|c| matches!(c, ' ' | '\n' | '\r' | '\t')) }
@@ -665,7 +661,7 @@ pub(crate) fn images(entry: &str, text: &str) -> Vec<Value> {
 }
 
 /// `entries` of shown.thread for a plain page; `running`: the thread's turn runs; `open`: runs the person opened (the "fold:<id>" choices = "1");
-/// `now_ms`: the request's clock. None when any row needs what this cut does not do.
+/// `now_ms`: the request's clock.
 /// `waiting`: the turn has ended but the thread still waits on work it started (subagents, background shells, watched jobs): its last reply says
 /// "Waiting since", never "Finished" before it is.
 pub fn entries(es: &[Ent], running: bool, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> { entries_w(es, running, false, "", open, now_ms, zone, marks, end) }
@@ -674,14 +670,12 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
     entries_w_with_blocks(es, None, running, waiting, unread, open, now_ms, zone, marks, end, &|t, _| md_blocks(t))
 }
 fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
-    if !es.iter().all(plain) { return None }
     // Hist.seen: the design as it was before is no row
     let mut seen: Vec<Ent> = es.iter().filter(|e| !step_base(e)).cloned().collect();
     dedup_ids(&mut seen);
     entries_w_with_blocks_deduped(seen.as_slice(), boundary, running, waiting, unread, open, now_ms, zone, marks, end, render_blocks)
 }
 fn entries_w_with_blocks_deduped(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
-    if !es.iter().all(plain) { return None }
     let restore = restore_points(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
     let vis: Vec<&Ent> = fold_shown_refs(es);
     let now = now_ms / 1000;
@@ -914,18 +908,6 @@ pub fn metadata_refusal(st: &State, id: &str) -> Option<&'static str> {
     }
     None
 }
-fn row_refusal(e: &Ent) -> Option<&'static str> {
-    if plain(e) { return None }
-    Some(if e.msg {
-        if e.id.starts_with("@live:") { "row.live" }
-        else if e.text.starts_with("API Error") { "row.api-error" }
-        else if e.text.starts_with("Backplane") || e.text.starts_with("[Backplane]") { "row.backplane-note" }
-        else if e.role=="user" { "row.attachment" }
-        else if e.role=="assistant" { "row.image-or-blank" }
-        else { "row.message-role" }
-    } else if e.akind=="restart" { "row.restart" }else{ "row.activity-kind" })
-}
-
 fn state_keys_refusal(st: &State,id: &str) -> &'static str {
     if st.threads.get(id).map_or(false,|t|t.pending>0) { return "thread.pending" }
     if crate::signal::stalled(st,id) { return "thread.stalled" }
@@ -1038,7 +1020,6 @@ fn needs_json(id: &str, kind: &str, tool: &str, detail: &str, options: &str, off
 }
 /// Mob.asks / Mob.ask.std: the thread's open asks (newest first) as cards with their buttons (English). A buy thread's are "Backplane needs" cards (Mob.needs); a browser task's has its own card: not drawn here.
 fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'static str> {
-    let _ = st.lean;
     if st.ask_data.is_empty() || !st.pebble.has_open_ask(thread) { return Ok(vec![]) }
     let mine: Vec<_> = st.ask_data.iter().rev().filter(|a| a.1 == thread).collect();
     if mine.is_empty() { return Ok(vec![]) }
@@ -2144,7 +2125,6 @@ pub(super) fn thread_with_projects(
         };
         let page_size = page_size.min(rows_slice.len());
         let mut es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
-        if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
         let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
         if !think_on {
             es.retain(|e| !(!e.msg && e.role == "thinking"));
@@ -2175,7 +2155,6 @@ pub(super) fn thread_with_projects(
         let (mut es, unread) = with_incoming(es, unread_raw, &params["incoming"]);
         let unread = unread.as_str();
         // Filter step_base and dedup_ids once in place so `entries_w_with_blocks_deduped` never clones `es`.
-        if !es.iter().all(plain) { return Err("rows.unsupported") }
         es.retain(|e| !step_base(e));
         dedup_ids(&mut es);
         let repo_h = {

@@ -11,10 +11,6 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn draft<'a>(session: &'a Value, k: &str) -> &'a str { s(&session["drafts"], k) }
 fn info<'a>(session: &'a Value, k: &str) -> &'a str { s(&session["info"], k) }
 
-/// Mech.is_model: a CAD or 3D model file supported by SolidCraft / Mech, by extension without regard to case.
-fn is_model(path: &str) -> bool {
-    crate::files::fm::is_cad(path)
-}
 
 /// Mpage.sync (the page on show asks for its parts when the thread or view.n moved from "@mech.at") and Dv.sync (an open Diff follows the thread's changes) have something
 /// to add for this session: the dispatcher cannot produce it. A thread of another machine has none here: its requests go to that machine (net/rpc.rs), and its viewers
@@ -24,7 +20,7 @@ pub fn syncs_pending(session: &Value) -> bool {
     if sel.is_empty() { return false }
     if sel.contains('~') { return false }
     let kind = info(session, &format!("view.kind:{sel}"));
-    let mech = kind == "mech" || (kind == "3d" && is_model(info(session, &format!("view.path:{sel}"))));
+    let mech = kind == "mech" || (kind == "3d" && crate::files::fm::is_cad(info(session, &format!("view.path:{sel}"))));
     if mech && format!("{sel}#{}", info(session, &format!("view.n:{sel}"))) != draft(session, "@mech.at") { return true }
     session["panel"].as_bool().unwrap_or(false) && kind == "diff"
 }
@@ -235,7 +231,7 @@ mod tests {
     use super::*;
     use crate::session::{composer, select};
     struct F;
-    impl composer::Facts for F { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
+    impl composer::Facts for F { fn bot_thread(&self, _: &str) -> bool { false } }
     impl select::Facts for F {
         fn thread_exists(&self, id: &str) -> bool { id.starts_with('t') } fn turn_name(&self, _: &str) -> String { "idle".into() }
         fn order_enabled(&self) -> bool { true } fn estimates_on(&self) -> bool { true }
@@ -265,7 +261,7 @@ mod tests {
     #[test] fn the_picker_acts_on_a_linked_machines_thread() {
         const FAR: &str = "lap~t1700000002-3";
         struct Far;
-        impl composer::Facts for Far { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
+        impl composer::Facts for Far { fn bot_thread(&self, _: &str) -> bool { false } }
         impl select::Facts for Far {
             fn thread_exists(&self, id: &str) -> bool { id == FAR } fn turn_name(&self, _: &str) -> String { "idle".into() }
             fn order_enabled(&self) -> bool { true } fn estimates_on(&self) -> bool { true }

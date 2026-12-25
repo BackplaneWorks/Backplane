@@ -138,7 +138,6 @@ impl Voice {
             .with_stt(if engine == "local" { vdict::model_id(&model) } else { "gpt-live-transcribe" });
         let ac = super::always::Cfg::of(&pr);
         let reader = if always { let r = reader.with_gate(ac.gate); if ac.speaker { r.with_speaker(super::speaker::Print::load(&home)) } else { r } } else { reader };
-        let _ = speaker_on;
         { let (v, hub, thread, engine) = (self.clone(), hub.clone(), thread.clone(), engine.to_string()); tokio::spawn(async move { let _hold = hold; v.read(hub, client, id, thread, engine, reader, child, stdout, ctl_rx, ctl_tx).await }); }
         upload_info
     }

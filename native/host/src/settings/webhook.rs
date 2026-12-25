@@ -15,11 +15,9 @@ pub const SECRET_KEY: &str = "push.webhook.secret";
 pub fn default_file(home: &Path) -> PathBuf { home.join("secrets").join("push.webhook") }
 /// Wn.path: the secret's file: the setting when it names one, else the default.
 pub fn path(home: &Path, raw: &str) -> PathBuf { let s = raw.trim(); if s.is_empty() { default_file(home) } else { PathBuf::from(s) } }
-/// Wn.on / Wn.url.ok / Wn.send / Wn.live: an http(s) address of printable ASCII with no space, at most 2000 characters.
+/// Wn.on / Wn.url.ok: an http(s) address of printable ASCII with no space, at most 2000 characters.
 pub fn on(url: &str) -> bool { !url.is_empty() }
 pub fn url_ok(u: &str) -> bool { (u.starts_with("http://") || u.starts_with("https://")) && u.chars().count() <= 2000 && u.chars().all(|c| c > ' ' && (c as u32) < 127) }
-pub fn send(url: &str) -> bool { on(url) && url_ok(url) }
-pub fn live(raw: &str) -> bool { send(raw.trim()) }
 
 /// What a stat of the default secret file found.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,38 +42,13 @@ pub fn wants(set: &str, seen: Seen) -> bool { !set.trim().is_empty() || seen != 
 /// Wn.mode: 0 a configured secret is missing (do not post), 1 post unsigned, 2 post signed.
 pub fn mode(asked: bool, secret: &str) -> u8 { match (asked, secret.is_empty()) { (true, true) => 0, (true, false) => 2, (false, true) => 1, (false, false) => 2 } }
 
-/// The word TurnEnded uses: a stop is "stopped", not the codec's "interrupted".
-pub fn outcome(turn: &str) -> &'static str { match turn { "failed" => "failed", "interrupted" => "stopped", "completed" => "completed", "running" => "running", _ => "idle" } }
-pub fn known(s: &str) -> bool { matches!(s, "completed" | "failed" | "stopped" | "interrupted") }
-/// Wn.report: the end the hub reported, or the thread's turn when that word is absent.
-pub fn report(given: &str, turn: &str) -> String { if known(given) { given.to_string() } else { outcome(turn).to_string() } }
 /// Wn.ended / Wn.event: a settle (done) or a failure (fail) is the event "turn.ended"; any other alert is its own kind.
 pub fn ended(kind: &str) -> bool { kind == "done" || kind == "fail" }
 pub fn event(kind: &str) -> String { if ended(kind) { "turn.ended".into() } else { kind.into() } }
-/// Wn.fires: the kinds Notify me for raises (an empty kind is the quiet settle: nothing is posted).
-pub fn fires(kind: &str) -> bool { matches!(kind, "done" | "fail" | "ask" | "merged" | "reminder" | "note") }
-/// Wn.route: 0 quiet, 1 the turn-end path (done, fail), 2 the alert path (ask, merged, reminder, note).
-pub fn route(kind: &str) -> u8 { if !fires(kind) { 0 } else if ended(kind) { 1 } else { 2 } }
-pub fn due_turn(kind: &str) -> bool { route(kind) == 1 }
-pub fn due_alert(kind: &str) -> bool { route(kind) == 2 }
 /// Wn.broke: a turn that failed or that the agent cut off (a Stop the person asked for, "stopped", is not one).
 pub fn broke(state: &str) -> bool { state == "failed" || state == "interrupted" }
-/// Wn.due.end: a settle or failure the policy raised, or a broken turn whenever Notify me would tell of a failure (`settled`), unless private.
-pub fn due_end(kind: &str, state: &str, settled: bool, private: bool) -> bool { due_turn(kind) || (settled && !private && broke(state)) }
-/// Wn.end.kind: the kind a turn end posts under: the policy's, or "fail" for a broken turn the policy kept quiet.
-pub fn end_kind(kind: &str, state: &str) -> String { if due_turn(kind) { kind.into() } else if broke(state) { "fail".into() } else { kind.into() } }
 /// Wn.end.text
 pub fn end_text(state: &str, line: &str) -> String { if state == "failed" || (broke(state) && line.is_empty()) { "Failed".into() } else if line.is_empty() { "Finished".into() } else { line.into() } }
-/// Wn.reason: "limit" (a usage, rate or quota limit), "error", "interrupted", or "" (a settle, a stop). Only a broken turn is classified, and only
-/// the first 2048 characters of its error are read.
-pub fn reason(state: &str, err: &str) -> &'static str {
-    if !broke(state) { return "" }
-    let head: String = err.chars().take(2048).collect::<String>().to_lowercase();
-    let limit = ["hit your usage limit", "you've hit your limit", "you have hit your limit", "weekly limit", "usage limit reached", "usage limit has been reached", "insufficient quota", "rate limit exceeded", "budget exceeded"].iter().any(|w| head.contains(w));
-    if state == "failed" { if limit { "limit" } else { "error" } } else if limit { "limit" } else { "interrupted" }
-}
-/// Wn.end.reason: a turn that logged an error of its own ended on that error ("error", not "interrupted").
-pub fn end_reason(state: &str, err: &str, reply: &str) -> &'static str { let r = reason(state, if err.is_empty() { reply } else { err }); if !err.is_empty() && r == "interrupted" { "error" } else { r } }
 
 /// Wn.body.r: the JSON notice.
 pub fn body(kind: &str, thread: &str, state: &str, reason: &str, title: &str, text: &str) -> String {
@@ -101,7 +74,7 @@ pub fn curl_config(url: &str, hs: &[String], body_file: &str, out_file: &str) ->
     c.push_str(&format!("data-binary = {}\noutput = {}\nwrite-out = \"%{{http_code}}\"\n", q(&format!("@{body_file}")), q(out_file))); c
 }
 
-/// One alert, posted. `kind`, `state`, `err`, `reason`, `reply` come with the turn's end (`reason` from `end_reason`); `title` is the thread's.
+/// One alert, posted. `kind`, `state`, `err`, `reason`, `reply` come with the turn's end; `title` is the thread's.
 /// Returns the HTTP status curl reported, or why nothing was posted.
 pub async fn deliver(hub: &Arc<Hub>, thread: &str, kind: &str, state: &str, err: &str, reason: &str, reply: &str, title: &str) -> Result<String, String> {
     let url = hub.setting(URL_KEY).await.unwrap_or_default().trim().to_string();

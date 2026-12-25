@@ -14,8 +14,7 @@ fn raw(id: &str) -> &str { id.rsplit('|').next().unwrap_or(id) }
 fn on(session: &Value, k: &str) -> bool { draft(session, k) == "1" }
 fn members(session: &Value) -> Vec<String> { draft(session, "@rnew.members").lines().filter(|l| !l.is_empty()).map(String::from).collect() }
 
-fn send(session: &Value, hub: &str, m: &str, p: Value, cmds: &mut Vec<Value>, rid: &mut u64) {
-    let _ = session;
+fn send(hub: &str, m: &str, p: Value, cmds: &mut Vec<Value>, rid: &mut u64) {
     cmds.push(json!({"type": "send", "hub": hub, "text": json!({"id": *rid, "m": m, "p": p}).to_string()}));
     *rid += 1;
 }
@@ -55,7 +54,7 @@ pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) ->
             // a name the hub would refuse (a space, a 25th letter) keeps the form and what was typed, and says the rule: the form used to close with nothing made
             if !crate::bots::rpc::name_ok(name) { return Some(Out { patch: json!({"drafts": {"@f.berr": NAME_RULE}}), cmds }) }
             let req = rid;
-            send(session, hub, "bots.create", json!({"name": name, "persona": draft(session, "@f.persona"), "provider": draft(session, "@bnew.provider")}), &mut cmds, &mut rid);
+            send(hub, "bots.create", json!({"name": name, "persona": draft(session, "@f.persona"), "provider": draft(session, "@bnew.provider")}), &mut cmds, &mut rid);
             // the reply opens the bot just made (session/pages.rs `apply_reads` → `@go.bot`, present/screen.rs `go_made`)
             json!({"drafts": {"@bnew": "", "@f.name": "", "@f.persona": "", "@f.berr": "", format!("@b.req:{req}"): name}})
         }
@@ -64,7 +63,7 @@ pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) ->
             if m.is_empty() { return Some(Out { patch: json!({}), cmds }) }
             let name = draft(session, "@f.rname").trim();
             let req = rid; let name = if name.is_empty() { "room" } else { name };
-            send(session, hub, "bots.room", json!({"room": "", "name": name, "members": m.join("\n")}), &mut cmds, &mut rid);
+            send(hub, "bots.room", json!({"room": "", "name": name, "members": m.join("\n")}), &mut cmds, &mut rid);
             json!({"drafts": {"@rnew": "", "@f.rname": "", "@rnew.members": "", format!("@r.req:{req}"): name}})
         }
         _ => return None,
@@ -98,7 +97,7 @@ pub fn routine_act(page: &Value, bot: &str, hub: &str, session: &Value, action: 
             p[key] = json!(when);
             // the form stays open until the hub accepts it: a refusal comes back as `@f.oerr` (session/pages.rs `apply_reads`)
             let req = rid;
-            send(session, hub, "bots.routine", p, &mut cmds, &mut rid);
+            send(hub, "bots.routine", p, &mut cmds, &mut rid);
             json!({"drafts": {"@f.oerr": "", format!("@o.req:{req}"): "1"}, "rid": rid})
         }
         _ => return None,

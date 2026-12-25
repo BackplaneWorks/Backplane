@@ -103,15 +103,14 @@ pub async fn context(hub: &Arc<Hub>, thread: &str) -> Value {
 /// completed, then the body is its newest assistant message (looking back at most 200 entries).
 pub async fn report(hub: &Arc<Hub>, thread: &str) -> Value {
     let refuse = || json!({"error":"Choose the report-writing thread first."});
-    let (turn, project) = {
+    let turn = {
         let m = hub.model().await;
         let Some(t) = m.threads.get(thread).filter(|t| !t.deleted) else { return refuse() };
         if !thread.starts_with("improvement-") { return refuse() }
         let live = m.projects.get(&t.project).map_or(false, |p| !p.removed && !p.root.is_empty());
         if !(live || t.project == "scratch") { return refuse() }
-        (t.turn.clone(), t.project.clone())
+        t.turn.clone()
     };
-    let _ = project;
     let done = turn == "completed";
     let mut body = String::new();
     if done {

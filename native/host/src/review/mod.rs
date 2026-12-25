@@ -84,10 +84,10 @@ pub fn md(run: &Value, notes: &str) -> String {
 }
 
 /// Everything a run reads that is not the hub's: the project's files.
-fn read_files(root: &Path) -> (Vec<(String, String)>, String, String, String) {
+fn read_files(root: &Path) -> (Vec<(String, String)>, String, String) {
     let files: Vec<(String, String)> = crate::settings::fab::find_fab(root).into_iter().map(|p| { let t = std::fs::read_to_string(root.join(&p)).unwrap_or_default(); (p, t) }).collect();
     let f = crate::files::kicad::project::read(&root.to_string_lossy());
-    (files, std::fs::read_to_string(&f.pcb).unwrap_or_default(), f.pro, f.pcb)
+    (files, std::fs::read_to_string(&f.pcb).unwrap_or_default(), f.pcb)
 }
 /// Findings that name a symbol by reference (the BOM's) get its KIID and sheet path from the schematic, so they show as markers on it.
 fn place_symbols(fs: &mut [Finding], root: &str) {
@@ -123,7 +123,7 @@ pub fn newest_outputs(root: &Path) -> (Option<checks::Outputs>, Option<(String, 
 
 /// The deterministic checkers that read only files (no kicad-cli): fab, bom, outputs, assembly, mech. `bom_lines` is the published BOM.
 fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> (Vec<Finding>, Vec<String>) {
-    let (fab_files, pcb, pro, pcb_path) = read_files(root);
+    let (fab_files, pcb, pcb_path) = read_files(root);
     let mut out: Vec<Finding> = vec![]; let mut skipped: Vec<String> = vec![];
     let c = fab::choice(root);
     let parsed: Vec<(String, Value)> = fab_files.iter().filter_map(|(p, t)| Some((p.clone(), serde_json::from_str::<Value>(t).ok()?))).collect();
@@ -167,7 +167,6 @@ fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> 
         out.extend(f); skipped.extend(s)
     }
     let (f, s) = checks::mech(&parsed); out.extend(f); skipped.extend(s);
-    let _ = pro;
     fd::assign_ids(&mut out);
     (out, skipped)
 }

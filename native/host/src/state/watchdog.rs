@@ -85,10 +85,9 @@ fn active_buf(st: &State, th: &str, kbuf: &mut String) -> bool {
 /// Locks.lease.seconds: the lock lease, the setting locks.lease.minutes (digits; 0 or unreadable: 20) in seconds
 fn lease_seconds(st: &State) -> u64 {
     let raw = st.settings.get("locks.lease.minutes").map(String::as_str).unwrap_or("20");
-    let m = num_digits(raw);
+    let m = super::json::nat_read(raw).unwrap_or(0);
     (if m == 0 { 20 } else { m }) * 60
 }
-fn num_digits(s: &str) -> u64 { if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().unwrap_or(0) } else { 0 } }
 /// Locks.heartbeat: progress renews the lease of every lock party the thread owns (not a client's), so a working holder is not told its lease went stale;
 /// a party is renewed only once less than half its lease is left (or none, or one is unread), so a working thread writes a LockChanged about once a
 /// half-lease, not on every step; a holder at work at least once a half-lease never reaches its lease
