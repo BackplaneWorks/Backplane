@@ -627,6 +627,8 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     }
     settle(&bots).await;
     assert!(shown_lines(&hub, &chat).is_empty(), "held for the others");
+    let armed = bots.done_timer_at.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(armed > 0 && armed <= now_s() + crate::bots::mail::gate::HOLD, "the timer is set for the batch: {armed}");
     flush(&bots, HELD).await;
     let shown = shown_lines(&hub, &chat);
     assert_eq!(shown.len(), 1, "twelve finishes, one message: {shown:?}");
@@ -660,6 +662,11 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert!(shown[0].find("four layers or six?").unwrap() < shown[0].find("Exported board A.").unwrap(), "what needs the person first: {shown:?}");
     // a second one right after keeps the burst guard, not the updates' spacing
     turn_said(&hub, "t-c", "completed", "The connector needs your decision.\nNext: should board C use USB-C or a header?").await;
+    settle(&bots).await;
+    if shown_lines(&hub, &chat).len() > 1 { // a loaded machine may have spent the guard's ten seconds already: then it was right to go
+        let at: Vec<u64> = log(&hub).iter().filter(|e| e["push"]["urgent"] == true).map(|e| e["at"].as_u64().unwrap()).collect();
+        assert!(at[1] - at[0] >= crate::bots::mail::gate::GAP, "{at:?}");
+    }
     flush(&bots, crate::bots::mail::gate::GAP + 1).await;
     assert_eq!(shown_lines(&hub, &chat).len(), 2);
     // an open ask in a worker's own subthread still reaches the uberbot's triage
@@ -667,4 +674,50 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
         json!({"$":"AskOpened","id":"q-sub","thread":"t-c","kind":"approval","tool":"Bash","detail":"flash the board","options":"","at":now_s()})]).await.unwrap();
     settle(&bots).await;
     assert!(runs(&hub).iter().any(|r| r["mail"] == "triage-ask:q-sub"));
+}
+
+#[tokio::test] async fn a_waiting_card_is_checked_again_when_it_goes_out() {
+    let (hub, bots, _rec, bub, chat) = uber("flood-recheck").await;
+    let watch = |rows: &str| json!({"$":"WorkSet","thread":"t-a","kind":"watch","rows":rows,"at":now_s()});
+    hub.commit_many(&[th("t-a", "Board A"), th("t-b", "Board B"), th("t-lead", "Lead"), th("t-kid", "Kid"), json!({"$":"TaskDelegated","task":"k1","parent":"t-lead","child":"t-kid","depth":1,"at":2})]).await.unwrap();
+    // work starts on A after its finish: a card that needs the person takes nothing stale along, though it is B's facts that sent it
+    turn_said(&hub, "t-a", "completed", "Exported board A.").await; settle(&bots).await;
+    hub.commit(&watch("w1\trunning\tc1\tDRC\tshell")).await.unwrap();
+    turn_said(&hub, "t-b", "completed", "The stackup needs your decision.\nNext: should board B be four layers or six?").await; settle(&bots).await;
+    let shown = shown_lines(&hub, &chat);
+    assert!(shown.len() == 1 && !shown[0].contains("Exported board A."), "{shown:?}");
+    // the same turn, reported again once that work is over, is told: the card taken back left no mark
+    hub.commit(&watch("")).await.unwrap();
+    report(&bots, &chat, "t-a", "launch", &crate::agents::launch::note("t-a", "Board A", "completed", "Exported board A.")).await;
+    flush(&bots, HELD + crate::bots::mail::gate::SPACING).await;
+    assert_eq!(shown_lines(&hub, &chat).len(), 2); assert!(shown_lines(&hub, &chat)[1].contains("Exported board A."));
+    // the back office cannot tell of a worker's subthread either
+    turn_said(&hub, "t-kid", "completed", "Wrote the findings.").await;
+    let lane = open_escalation_lane(&hub, &bots, &bub, "r-kid").await;
+    let r = bots.mail_tool(&lane, "tell_person", &json!({"text":"The audit's findings are written.","key":"kid","kind":"completed","ref":"thread:t-kid"})).await;
+    assert!(!r.0 && r.1["error"].as_str().unwrap().contains("reports to the thread that started it"), "{}", r.1);
+    // taken out from under the thread that delegated it, a finished task's thread is the person's own
+    hub.commit_many(&[json!({"$":"TaskStateSet","task":"k1","state":"done","summary":"","at":now_s()}), json!({"$":"ThreadParentSet","id":"t-kid","parent":"","at":now_s()})]).await.unwrap();
+    turn_said(&hub, "t-kid", "completed", "Drew the new outline.").await;
+    flush(&bots, 3 * (HELD + crate::bots::mail::gate::SPACING)).await;
+    assert!(shown_lines(&hub, &chat).iter().any(|s| s.contains("Drew the new outline.")));
+}
+
+#[tokio::test] async fn another_machines_thread_is_told_by_its_own_id_and_a_failure_replaces_its_waiting_finish() {
+    let (hub, bots, _rec, bub, chat) = uber("flood-far").await;
+    let far = |id: &str| [json!({"$":"ThreadCreated","id":id,"project":"","title":"Far","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}), json!({"$":"TurnChanged","thread":id,"state":"completed","at":3})];
+    hub.mirrors().fold("L", &[far("L~t-one"), far("L~t-two")].concat());
+    // `far_report`: the sender is this machine's name for the thread, the words are its own machine's
+    report(&bots, &chat, "L~t-one", "launch", &crate::agents::launch::note("t-one", "Far", "completed", "Rendered the enclosure.")).await;
+    let end = |state: &'static str, text: &'static str, n: u64| { let (bots, bub) = (bots.clone(), bub.clone()); async move {
+        let w = bots.world().await; let at = now_s();
+        bots.file_operational(&w, at, &crate::bots::mail::Origin::new("thread:L~t-two", "thread", ""), &format!("bot:{bub}"), &format!("Thread {state}: Far (backplane://thread/L~t-two)\n{text}"), &format!("owner:[\"u1\",\"m2\",\"triage-end:t-two:{}\"]", at + n), "fyi", vec![]).await.unwrap();
+    } };
+    end("completed", "Built the case.", 1).await; settle(&bots).await;
+    hub.mirrors().fold("L", &[json!({"$":"TurnChanged","thread":"L~t-two","state":"failed","at":4})]);
+    end("failed", "The printer jammed.", 2).await;
+    flush(&bots, HELD).await;
+    let shown = shown_lines(&hub, &chat);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("Rendered the enclosure.") && shown[0].contains("The printer jammed.") && !shown[0].contains("Built the case."), "{shown:?}");
 }
