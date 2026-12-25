@@ -213,6 +213,7 @@ pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, secs: u64) -> Vec<Value> {
     let key = mgmt::data_key("bom", pro);
     let read = |hub: &Arc<Hub>| hub.info_now()[key.as_str()].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok());
     bompanel::BomPanel.watch(hub, pro);
+    bompanel::refresh(hub, pro).await; // the lines of the files on disk now: its own look comes twice a second
     for _ in 0..(secs * 2) {
         if let Some(v) = read(hub) { if v["checking"].as_u64().unwrap_or(0) == 0 { break } }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -222,27 +223,28 @@ pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, secs: u64) -> Vec<Value> {
     tokio::task::spawn_blocking(move || bompanel::lines(&bompanel::parts_now(&p, &sch).0)).await.unwrap_or_default()
 }
 
-/// The project's E-side DRC and ERC: their findings when fresh; with `wait` the run is asked for and waited on (a few minutes at most).
+/// The project's E-side DRC and ERC: their findings when they are of the files on disk now (`watch_now`, not the loop's last look); with
+/// `wait` the run is asked for and waited on (a few minutes at most). With them each one's revision, null for what is not fresh.
 async fn drc_erc(hub: &Arc<Hub>, pro: &str, wait: bool) -> (Vec<Finding>, Vec<String>, Value) {
     use crate::files::kicad::checkrun as cr;
     let p = json!({"project": pro});
-    if cr::request(hub, "kicad.checks.watch", &p).await.is_err() { return (vec![], vec!["DRC and ERC: this project's checks could not be read".into()], Value::Null) }
+    let Ok(mut sum) = cr::watch_now(hub, pro).await else { return (vec![], vec!["DRC and ERC: this project's checks could not be read".into()], Value::Null) };
     let fresh = |s: &Value| ["drc", "erc"].iter().all(|k| s[*k].is_null() || s[*k]["state"] == "fresh");
-    let mut sum = cr::request(hub, "kicad.checks.watch", &p).await.unwrap_or(Value::Null);
     if wait && !fresh(&sum) {
         let _ = cr::request(hub, "kicad.checks.run", &p).await;
         // until both are fresh or failed; a run that has not even started after 10 s is not waited on
         let busy = |s: &Value, i: u32| ["drc", "erc"].iter().any(|k| !s[*k].is_null() && match s[*k]["state"].as_str().unwrap_or("") { "running" | "deferred" => true, "stale" | "none" => i < 5, _ => false });
-        for i in 0..150u32 { tokio::time::sleep(Duration::from_secs(2)).await; sum = cr::request(hub, "kicad.checks.watch", &p).await.unwrap_or(Value::Null); if fresh(&sum) || !busy(&sum, i) { break } }
+        for i in 0..150u32 { tokio::time::sleep(Duration::from_secs(2)).await; sum = cr::watch_now(hub, pro).await.unwrap_or(Value::Null); if fresh(&sum) || !busy(&sum, i) { break } }
     }
-    let mut skipped = vec![]; let mut out = vec![];
+    let mut skipped = vec![]; let mut out = vec![]; let mut rev = json!({"drc": null, "erc": null});
     for k in ["drc", "erc"] {
         let s = &sum[k]; if s.is_null() { continue }
         if s["state"] != "fresh" { skipped.push(format!("{}: {} ({})", k.to_uppercase(), s["state"].as_str().unwrap_or("not run"), s["reason"].as_str().unwrap_or(""))); continue }
         let l = cr::request(hub, "kicad.checks.list", &json!({"project": pro, "source": k, "limit": 2000})).await.unwrap_or(Value::Null);
+        rev[k] = l["summary"][k]["rev"].clone(); // the listed findings' own
         out.extend(l["findings"].as_array().into_iter().flatten().map(fd::from_json));
     }
-    (out, skipped, json!({"drc": sum["drc"]["rev"], "erc": sum["erc"]["rev"]}))
+    (out, skipped, rev)
 }
 
 /// Exact-geometry (integer nanometre) Gerber-to-netlist isomorphism check for a project's newest Gerber set.
@@ -377,41 +379,47 @@ pub async fn verify_gerbers(
     }).await.map_err(|_| "gerber verification failed".to_string())?
 }
 
+/// The design's files as they are on disk, none of them read: the stamps of all the fingerprint is of, and ERC's and DRC's revisions
+/// (the project file and the rules are in those).
+#[derive(PartialEq)]
+struct OnDisk { files: String, revs: (String, String) }
+fn on_disk(root: &Path) -> OnDisk {
+    let files: Vec<PathBuf> = crate::settings::order::design_files(root).iter().map(|p| root.join(crate::plat::fs::name_from(&p[2..]))).collect();
+    OnDisk { files: crate::files::kicad::checkrun::stamps(&files), revs: revs_now(root) }
+}
+fn revs_now(root: &Path) -> (String, String) {
+    let pro = crate::files::kicad::project::read(&root.to_string_lossy()).pro;
+    if pro.is_empty() { Default::default() } else { crate::files::kicad::checkrun::revs_now(&pro) }
+}
+/// Whether a run's DRC and ERC (`rev`; null: it had none) were of the files with these revisions.
+fn rev_is(rev: &Value, (erc, drc): &(String, String)) -> bool {
+    [("erc", erc), ("drc", drc)].iter().all(|(k, now)| rev[*k].as_str().map_or(true, |r| r.is_empty() || r == now.as_str()))
+}
+/// Said in a run whose design changed under it twice.
+const CHANGED: &str = "The design was saved while the review ran, twice: this result is of no one version of it. Run the review again once the files are saved";
+
+struct Gathered { findings: Vec<Finding>, skipped: Vec<String>, rev: Value, iso: Option<Value> }
 /// Fab.review.run: a run of the scope ("save": the file checks only; "full" and "order": DRC and ERC fresh too), kept, written and published.
+/// Its fingerprint, findings and DRC and ERC revisions are of the same files: when they changed meanwhile it runs once more, and when they
+/// changed again it is kept with no fingerprint, so nothing takes it for the design's review (`current`, order_review).
 pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, String> {
     let t0 = crate::hub::now_ms();
     let pro = crate::files::kicad::project::read(&root.to_string_lossy()).pro;
-    let bom_lines: Vec<Value> = if pro.is_empty() { vec![] } else { bom_lines(hub, &pro, if scope == "save" { 0 } else { 20 }).await };
-    let (home, r) = (hub.cfg.home.clone(), root.to_path_buf());
-    let for_order = scope == "order";
-    let (mut fs, mut skipped): (Vec<Finding>, Vec<String>) = tokio::task::spawn_blocking(move || run_files(&home, &r, &bom_lines, for_order)).await.map_err(|_| "the review failed".to_string())?;
-    let mut rev = Value::Null;
-    if !pro.is_empty() {
-        if scope == "save" {
-            skipped.push("DRC and ERC: run beside the design (the Checks panel); a full review waits for them fresh".into());
-            let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
-            let (g, gs) = stockdrc::check(hub, &pro, &pcb, None, false).await; fs.extend(g); skipped.extend(gs);
-        }
-        else {
-            let (d, s, r) = drc_erc(hub, &pro, true).await;
-            // the runtime's DRC is compared only when it ran fresh (a DRC skipped is said in `s`)
-            let drc_fresh = !s.iter().any(|x| x.starts_with("DRC")) && !r["drc"].is_null();
-            let own: Vec<Finding> = d.iter().filter(|f| f.source == "drc").cloned().collect();
-            let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
-            let (g, gs) = stockdrc::check(hub, &pro, &pcb, drc_fresh.then_some(&own[..]), true).await;
-            let mut d = d; d.extend(g); d.extend(fs); fs = d; skipped.extend(s); skipped.extend(gs); rev = r;
-            let (o, s) = outputs_fresh(hub, root).await; fs.extend(o); skipped.extend(s);
-            skipped.retain(|x| !x.starts_with("Outputs against the board: a fresh export"));
-        }
-    }
-    let (iso_fs, iso_skip, iso_json) = outputs_iso(hub, root, scope != "save").await;
-    fs.extend(iso_fs);
-    skipped.extend(iso_skip);
-    if scope == "save" { skipped.push("Agent-judged checks (datasheets against footprints): on demand and before an order".into()) }
-    let r = root.to_path_buf(); let (scope2, skipped2) = (scope.to_string(), skipped.clone());
+    let failed = |_| "the review failed".to_string();
+    let r = root.to_path_buf(); let mut before = tokio::task::spawn_blocking(move || on_disk(&r)).await.map_err(failed)?;
+    let mut again = true;
+    let (g, fp, same) = loop {
+        let g = gather(hub, root, &pro, scope).await?;
+        let r = root.to_path_buf(); let (fp, after) = tokio::task::spawn_blocking(move || (crate::settings::order::fingerprint(&r), on_disk(&r))).await.map_err(failed)?;
+        let same = before == after && rev_is(&g.rev, &after.revs);
+        if same || !std::mem::take(&mut again) { break (g, fp, same) }
+        before = after;
+    };
+    let Gathered { findings: fs, mut skipped, rev, iso: iso_json } = g;
+    if !same { skipped.insert(0, CHANGED.into()) }
+    let (r, scope2) = (root.to_path_buf(), scope.to_string());
     let v = tokio::task::spawn_blocking(move || -> Result<Value, String> {
-        let fp = crate::settings::order::fingerprint(&r);
-        let mut v = run_json(crate::agents::now_s(), &scope2, &fp, &rev, &fs, &skipped2, crate::hub::now_ms() - t0);
+        let mut v = run_json(crate::agents::now_s(), &scope2, if same { &fp } else { "" }, &rev, &fs, &skipped, crate::hub::now_ms() - t0);
         if let Some(iso) = iso_json { v["gerber_iso"] = iso; }
         // the agent-judged section stays while the design is the one it judged
         if let Some(old) = std::fs::read_to_string(r.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) { if old["judged"]["fingerprint"] == json!(fp) { v["judged"] = old["judged"].clone() } }
@@ -427,6 +435,37 @@ pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, Stri
         publish_checks(hub, &pro, &v).await;
     }
     Ok(v)
+}
+/// One pass over the design's sources, for `run`.
+async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str) -> Result<Gathered, String> {
+    let bom_lines: Vec<Value> = if pro.is_empty() { vec![] } else { bom_lines(hub, pro, if scope == "save" { 0 } else { 20 }).await };
+    let (home, r) = (hub.cfg.home.clone(), root.to_path_buf());
+    let for_order = scope == "order";
+    let (mut fs, mut skipped): (Vec<Finding>, Vec<String>) = tokio::task::spawn_blocking(move || run_files(&home, &r, &bom_lines, for_order)).await.map_err(|_| "the review failed".to_string())?;
+    let mut rev = Value::Null;
+    if !pro.is_empty() {
+        if scope == "save" {
+            skipped.push("DRC and ERC: run beside the design (the Checks panel); a full review waits for them fresh".into());
+            let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
+            let (g, gs) = stockdrc::check(hub, pro, &pcb, None, false).await; fs.extend(g); skipped.extend(gs);
+        }
+        else {
+            let (d, s, r) = drc_erc(hub, pro, true).await;
+            // the runtime's DRC is compared only when it ran fresh (a DRC skipped is said in `s`)
+            let drc_fresh = !s.iter().any(|x| x.starts_with("DRC")) && !r["drc"].is_null();
+            let own: Vec<Finding> = d.iter().filter(|f| f.source == "drc").cloned().collect();
+            let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
+            let (g, gs) = stockdrc::check(hub, pro, &pcb, drc_fresh.then_some(&own[..]), true).await;
+            let mut d = d; d.extend(g); d.extend(fs); fs = d; skipped.extend(s); skipped.extend(gs); rev = r;
+            let (o, s) = outputs_fresh(hub, root).await; fs.extend(o); skipped.extend(s);
+            skipped.retain(|x| !x.starts_with("Outputs against the board: a fresh export"));
+        }
+    }
+    let (iso_fs, iso_skip, iso_json) = outputs_iso(hub, root, scope != "save").await;
+    fs.extend(iso_fs);
+    skipped.extend(iso_skip);
+    if scope == "save" { skipped.push("Agent-judged checks (datasheets against footprints): on demand and before an order".into()) }
+    Ok(Gathered { findings: fs, skipped, rev, iso: iso_json })
 }
 /// The run's sources in the one Checks list (lane E's, kicad/checkrun.rs): each source's findings, labelled, with the run's when, scope
 /// and what that source could not check. DRC and ERC are E's own and are not set from here.
@@ -453,10 +492,15 @@ pub fn last(root: &Path) -> Value {
     json!({"at": v["at"], "scope": v["scope"], "verdict": v["verdict"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"]})
 }
 /// Only an order review checks the quote options. A newer save or full run cannot stand in for it.
-pub fn current(root: &Path) -> Option<Value> {
+fn kept_order(root: &Path, fingerprint: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(root.join(FILE)).ok()?).ok()?;
-    (v["scope"] == "order" && v["fingerprint"].as_str()? == crate::settings::order::fingerprint(root)).then_some(v)
+    (v["scope"] == "order" && v["fingerprint"].as_str()? == fingerprint).then_some(v)
 }
+/// The kept order review, when it is of the design as it is now: by its fingerprint, and by the files its DRC and ERC ran on. A run kept
+/// before both were taken of the same files can carry this design's fingerprint and an older design's DRC.
+pub fn current(root: &Path) -> Option<Value> { kept_order(root, &crate::settings::order::fingerprint(root)).filter(|v| rev_is(&v["rev"], &revs_now(root))) }
+/// Whether the kept order review carries this fingerprint with a DRC or ERC of other files (order_review, for a record made on such a run).
+pub fn misfiled(root: &Path, fingerprint: &str) -> bool { kept_order(root, fingerprint).is_some_and(|v| !rev_is(&v["rev"], &revs_now(root))) }
 
 /// The tool's answer: the run's summary and its findings (the first `max`), each with its id, severity in the review's words, where and the fix.
 pub fn answer(v: &Value, max: usize) -> Value {

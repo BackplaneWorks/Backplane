@@ -305,6 +305,14 @@ struct Proj { files: project::Files, drc: Src, erc: Src, asked: u64, loaded: boo
 /// Whether this runtime's DRC can be trusted on this board (review/stockdrc.rs): looked at again when the DRC result's revision changes.
 #[derive(Default)]
 struct Guard { rev: String, unguarded: bool }
+impl Src {
+    /// The revision on disk was looked at: whether it is another than the one seen before.
+    fn saw(&mut self, rev: &str, now: u64) -> bool {
+        if self.sched.disk_rev == rev { return false }
+        if !self.sched.disk_rev.is_empty() { self.sched.changed_at = now }
+        self.sched.disk_rev = rev.into(); true
+    }
+}
 impl Proj {
     fn request_run(&mut self, source: &str, full: bool) {
         for s in SOURCES {
@@ -421,7 +429,7 @@ fn sheet_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         if out.len() > 256 { return }
     }
 }
-fn stamps(paths: &[PathBuf]) -> String {
+pub(crate) fn stamps(paths: &[PathBuf]) -> String {
     let mut v: Vec<String> = paths.iter().map(|p| { let s = p.to_string_lossy(); format!("{s}={:?}", super::watch::stamp(&s)) }).collect();
     v.sort();
     format!("{:016x}", v.join("\n").bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)))
@@ -436,6 +444,26 @@ fn disk_revs(f: &project::Files) -> (String, String) {
     let mut d = sch; d.push(pro.clone());
     if !f.pcb.is_empty() { d.push(PathBuf::from(&f.pcb)); d.push(Path::new(&f.pcb).with_extension("kicad_dru")) }
     (if f.sch.is_empty() { String::new() } else { stamps(&e) }, if f.pcb.is_empty() { String::new() } else { stamps(&d) })
+}
+
+/// (ERC's, DRC's) revision on disk now of the project `pro`, as `kicad.checks.watch` gives a run's `rev`.
+pub(crate) fn revs_now(pro: &str) -> (String, String) { super::xprobe::files_of(pro).map(|f| disk_revs(&f)).unwrap_or_default() }
+/// `kicad.checks.watch` after a look at the files themselves. The loop sees a save only on its next round, seconds later; until then (and
+/// before its first round) the plain summary calls the run of the older files "fresh". For who must know: the design review.
+pub async fn watch_now(hub: &Arc<Hub>, pro: &str) -> Result<Value, String> {
+    let pro = named(hub, &json!({"project": pro})).await?;
+    let files = with(&pro, |p| p.files.clone()).unwrap_or_default();
+    let (erc_rev, drc_rev) = tokio::task::spawn_blocking(move || disk_revs(&files)).await.map_err(|_| "the design's files could not be read".to_string())?;
+    let (v, changed) = {
+        let mut m = state().lock().unwrap();
+        let Some(p) = m.get_mut(&pro) else { return Ok(Value::Null) };
+        let now = now_ms(); let mut changed = false;
+        for (s, rev) in [("erc", &erc_rev), ("drc", &drc_rev)] { if p.has(s) { changed |= p.src(s).saw(rev, now) } }
+        if changed { p.republish = true }
+        (summary(&pro, p, now), changed)
+    };
+    if changed { wake() }
+    Ok(v)
 }
 
 // Cache --------------------------------------------------------------------------------------------------------------------------
@@ -639,7 +667,7 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
                 if !p.has(s) { continue }
                 let rev = if s == "drc" { &drc_rev } else { &erc_rev };
                 let x = p.src(s);
-                if x.sched.disk_rev != *rev { if !x.sched.disk_rev.is_empty() { x.sched.changed_at = now } x.sched.disk_rev = rev.clone(); changed = true }
+                if x.saw(rev, now) { changed = true }
                 x.sched.agent_since = agent; x.sched.person_at = person; x.sched.free_mb = free; x.sched.heavy = heavy.clone();
                 if x.sched.demand && !requested { continue }
                 let next = fd::next_ignoring_machine(now, &x.sched, ready);

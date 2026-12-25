@@ -136,15 +136,23 @@ fn review_write(cwd: &Path, rec: &Value) -> std::io::Result<()> {
     let d = cwd.join(".backplane"); std::fs::create_dir_all(&d)?; let f = d.join("review.json");
     std::fs::write(&f, format!("{rec}\n"))?; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644))
 }
+const CHANGED_SINCE: &str = "The design was saved while it was reviewed, so this record is not of the design as it is now: run the review and record it again.";
 /// Od.review: checked or recorded in the thread's folder, off the hub's threads (a design can be large).
 async fn review(cwd: &str, a: &Value) -> (bool, Value) {
     if cwd.is_empty() { return fail("this thread has no folder") }
     let (cwd, a, now) = (std::path::PathBuf::from(cwd), a.clone(), now_s());
     let r = tokio::task::spawn_blocking(move || {
         let fp = fingerprint(&cwd);
-        if sv(&a, "action") != "record" { return (true, review_said(&fp, &review_read(&cwd))) }
-        let rec = review_rec(&fp, &a, now);
-        match review_write(&cwd, &rec) { Ok(()) => (true, json!({"recorded":true,"verdict":rec["verdict"]})), Err(_) => fail("the review could not be written") }
+        if sv(&a, "action") != "record" {
+            let rec = review_read(&cwd); let mut said = review_said(&fp, &rec);
+            // an older hub could record a run of the files before a save under the fingerprint after it
+            if said["state"] == "current" && rec.get("rev").is_none() && crate::review::misfiled(&cwd, &fp) { said["state"] = json!("stale") }
+            return (true, said)
+        }
+        // under the fingerprint of what the run looked at: a save since then leaves the record stale
+        let mut rec = review_rec(sv(&a, "fingerprint"), &a, now); let current = review_state(&fp, &rec) == "current";
+        rec["rev"] = a["rev"].clone(); // the files its DRC and ERC were of; a record without the key is an older hub's
+        match review_write(&cwd, &rec) { Ok(()) => { let mut out = json!({"recorded":true,"verdict":rec["verdict"]}); if !current { out["current"] = json!(false); out["note"] = json!(CHANGED_SINCE) } (true, out) }, Err(_) => fail("the review could not be written") }
     }).await;
     r.unwrap_or_else(|_| fail("the review could not be read"))
 }
@@ -168,7 +176,7 @@ async fn record(ag: &Arc<Agents>, cwd: &str, a: &Value) -> (bool, Value) {
     let r2 = root.clone();
     let run = match tokio::task::spawn_blocking(move || crate::review::current(&r2)).await.ok().flatten() { Some(v) => v, None => match crate::review::run(&ag.hub, &root, "order").await { Ok(v) => v, Err(e) => return fail(&format!("the design review could not run: {e}")) } };
     let merged = merge_record(&run, a);
-    let (ok, mut out) = review(cwd, &json!({"action": "record", "verdict": merged["verdict"], "summary": merged["summary"], "issues": merged["issues"]})).await;
+    let (ok, mut out) = review(cwd, &json!({"action": "record", "fingerprint": run["fingerprint"], "rev": run["rev"], "verdict": merged["verdict"], "summary": merged["summary"], "issues": merged["issues"]})).await;
     if ok {
         let (r3, notes, run2) = (root.clone(), sv(a, "summary").to_string(), run.clone());
         let _ = tokio::task::spawn_blocking(move || std::fs::write(r3.join(".backplane/review.md"), crate::review::md(&run2, &notes))).await;
