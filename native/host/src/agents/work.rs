@@ -25,12 +25,30 @@ pub fn word(status: &str, cancelling: bool) -> String { if status == "gone" && c
 /// command text never appears in `systemd-run` argv (systemd >= 258 expands `$VAR`/`${VAR}`/`$$` in
 /// `--scope` argv by default unless `--expand-environment=no` is passed).
 pub(crate) const WORK_CMD_ENV: &str = "BACKPLANE_WORK_CMD";
+/// The file a scoped job's wrapper writes when nothing was killed for memory in its scope and nothing of the job is left running;
+/// a path, so it too stays out of `systemd-run` argv.
+pub(crate) const WORK_CLEAN_ENV: &str = "BACKPLANE_WORK_CLEAN";
 /// Outer POSIX `sh` wrapper for scoped `work_run` jobs: reads the command from `WORK_CMD_ENV` into
 /// positional parameter `$1` (so no exported shell variable like `c` is clobbered), unsets
-/// `WORK_CMD_ENV` before invoking the inner `sh`, and keeps the scope alive 0.6 s after exit so
-/// `memscope::watch` can observe an OOM kill. Contains no `${...}`, `$$`, `%`, or leading `$` so
+/// `WORK_CMD_ENV` before invoking the inner `sh`, and after its exit keeps the scope only while it is needed:
+/// - a kill for memory counted there (the kernel counts it before it kills), or a count it cannot read: 0.6 s, so
+///   `memscope::watch` can observe it;
+/// - a process the command left running, whose output may still come: until it ends, about 0.6 s at most;
+/// - neither: it writes `WORK_CLEAN_ENV`'s file and ends at once. The processes are read before the count: none left
+///   means the count is final. Builtins only: a helper would be one more process in the scope.
+///
+/// Contains no `${...}`, `$$`, `%`, or leading `$` so
 /// `systemd-run` never rewrites it on any systemd version.
-pub(crate) const SCOPED_WORK_WRAPPER: &str = r#"set -- "$BACKPLANE_WORK_CMD"; unset BACKPLANE_WORK_CMD; sh -c -- "$1"; e=$?; sleep 0.6; exit $e"#;
+pub(crate) const SCOPED_WORK_WRAPPER: &str = r#"set -- "$BACKPLANE_WORK_CMD" "$BACKPLANE_WORK_CLEAN"; unset BACKPLANE_WORK_CMD BACKPLANE_WORK_CLEAN; sh -c -- "$1"; e=$?; g=; i=0; read -r me p </proc/self/stat
+while IFS=: read -r n p c; do [ "$n" = 0 ] && g=/sys/fs/cgroup$c; done </proc/self/cgroup
+while :; do
+o=; while read -r p; do [ "$p" = "$me" ] || o=1; done <"$g/cgroup.procs" || o=1
+k=; while read -r a n; do [ "$a" = oom_kill ] && k=$n; done <"$g/memory.events"
+[ "$k" = 0 ] || { sleep 0.6; break; }
+[ "$o" ] || { true >"$2"; break; }
+i=$((i+1)); [ $i -gt 25 ] && break; sleep 0.02
+done 2>/dev/null
+exit $e"#;
 
 /// Attach `cmd` to a `work_run` `sh` command (scoped via `WORK_CMD_ENV` + `SCOPED_WORK_WRAPPER`, or
 /// directly via `-c -- <cmd>` when unscoped).
@@ -99,12 +117,13 @@ impl Agents {
         let dir: PathBuf = self.hub.cfg.home.join("work").join(&id); let _ = std::fs::create_dir_all(&dir);
         let outp = dir.join("out"); let _ = std::fs::write(dir.join("cmd"), &cmd);
         let (so, se) = match std::fs::File::create(&outp).and_then(|f| f.try_clone().map(|g| (f, g))) { Ok(x) => x, Err(e) => { self.work_end(&th, &id, "gone", &format!("could not open the output file: {e}")).await; return } };
-        // in a memory scope of its own (memscope.rs), the command in an inner sh: the outer one stays 0.6 s after it, so the scope is still there
-        // when its watcher looks for a kill (a fast eater's sh ends with it, and the scope with them)
+        // in a memory scope of its own (memscope.rs), the command in an inner sh: after a kill the outer one keeps the scope there until its watcher
+        // has looked (a fast eater's sh ends with it, and the scope with them); else it says so in `clean` and ends (SCOPED_WORK_WRAPPER)
+        let clean = dir.join("clean");
         let make = |scope: Option<Vec<String>>| { let scoped = scope.is_some();
             if !scoped { use std::io::Seek; let _ = so.set_len(0); let _ = (&so).seek(std::io::SeekFrom::Start(0)); } // a failed scope's words are not the job's output
             let mut c = crate::proc::tokio_cmd_in(crate::proc::Kind::Shell, "sh", scope); crate::memscope::raise_oom(&mut c);
-            apply_work_cmd(&mut c, &cmd, scoped);
+            apply_work_cmd(&mut c, &cmd, scoped); if scoped { c.env(WORK_CLEAN_ENV, &clean); }
             let (o, e) = (so.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()), se.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
             c.current_dir(if cwd.is_empty() { self.hub.cfg.home.clone() } else { PathBuf::from(&cwd) }).env("BACKPLANE_LOCK_HOME", &self.hub.cfg.home).stdin(Stdio::null()).stdout(o).stderr(e).kill_on_drop(false);
             for (k, v) in super::proc::agent_tmp_env() { c.env(k, v); }
@@ -132,8 +151,9 @@ impl Agents {
             }
         };
         if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // anything the command left running in its group
-        tokio::time::sleep(Duration::from_millis(150)).await; // the watcher's last word lands before the end is told
-        let detail = match killed.lock().unwrap_or_else(|e| e.into_inner()).take() { Some(w) => format!("{w}\n{}", tail(&outp)), None => tail(&outp) };
+        // nothing in its scope was killed: any word of a kill is another scope's. Else the watcher's last word lands before the end is told
+        let word = if std::fs::remove_file(&clean).is_ok() { None } else { tokio::time::sleep(Duration::from_millis(150)).await; killed.lock().unwrap_or_else(|e| e.into_inner()).take() };
+        let detail = match word { Some(w) => format!("{w}\n{}", tail(&outp)), None => tail(&outp) };
         self.work_end(&th, &id, &status, &detail).await;
     }
     /// Watch.end: the row is dropped and the thread told once (a timeout keeps the row, ended with the outcome unknown).
@@ -510,5 +530,53 @@ os.execvp(cmd[0], cmd)
             assert!(!parts[1].is_empty() && parts[1].chars().all(|c| c.is_ascii_digit()), "real bq_scope $$: {stdout:?}");
             assert_eq!(parts[2], "%u/%h/%t", "real bq_scope %: {stdout:?}");
         }
+    }
+}
+
+/// When a scoped job's wrapper ends: counted in its sleeps, in a scope made of plain files.
+#[cfg(all(test, target_os = "linux"))]
+mod hold_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    const NONE: &str = "low 0\nhigh 0\nmax 9\noom 1\noom_kill 0\noom_group_kill 0\n";
+    const KILL: &str = "low 0\nhigh 0\nmax 9\noom 1\noom_kill 1\noom_group_kill 0\n";
+    fn program(p: &std::path::Path, text: &str) { std::fs::write(p, text).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    /// Its exit code, its sleeps (a `sleep` that only writes down what it was asked, and runs `then`), and whether it said that nothing was killed.
+    fn job(cmd: &str, events: Option<&str>, left: bool, then: &str) -> (i32, Vec<String>, bool) {
+        let d = crate::plat::tmp::dir("workhold"); let f = |n: &str| d.join(n);
+        std::fs::create_dir_all(f("cg/job.scope")).unwrap(); std::fs::create_dir(f("bin")).unwrap();
+        std::fs::write(f("own"), "0::/job.scope\n").unwrap();
+        std::fs::write(f("cg/job.scope/cgroup.procs"), if left { "1\n" } else { "" }).unwrap();
+        if let Some(e) = events { std::fs::write(f("cg/job.scope/memory.events"), e).unwrap() }
+        program(&f("bin/sleep"), &format!("#!/bin/sh\ncd '{}'\necho \"$1\" >>slept\n{then}\n", d.display()));
+        let sh = SCOPED_WORK_WRAPPER.replace("/proc/self/cgroup", &f("own").to_string_lossy()).replace("/sys/fs/cgroup", &f("cg").to_string_lossy());
+        // a path systemd-run would change if it saw it
+        let clean = f("${HOME} $$ %h clean");
+        let st = std::process::Command::new("sh").args(["-c", &sh]).env(WORK_CMD_ENV, cmd).env(WORK_CLEAN_ENV, &clean)
+            .env("PATH", format!("{}:/usr/bin:/bin", f("bin").display())).status().unwrap();
+        (st.code().unwrap(), std::fs::read_to_string(f("slept")).unwrap_or_default().lines().map(String::from).collect(), clean.exists())
+    }
+    #[test] fn a_job_with_nothing_killed_ends_at_once_whatever_its_exit() {
+        for code in [0, 1, 137] { assert_eq!(job(&format!("exit {code}"), Some(NONE), false, ""), (code, vec![], true)) }
+    }
+    #[test] fn a_kill_holds_the_scope_whatever_the_exit() {
+        for code in [0, 137] { assert_eq!(job(&format!("exit {code}"), Some(KILL), false, ""), (code, vec!["0.6".into()], false)) }
+    }
+    #[test] fn a_count_that_cannot_be_read_holds_the_scope() { assert_eq!(job("exit 3", None, false, ""), (3, vec!["0.6".into()], false)); }
+    #[test] fn what_the_command_left_running_is_waited_for_and_not_for_ever() {
+        assert_eq!(job("true", Some(NONE), true, ": >cg/job.scope/cgroup.procs"), (0, vec!["0.02".into()], true), "its last process ended: the job does");
+        let (code, slept, clean) = job("true", Some(NONE), true, "");
+        assert_eq!((code, clean), (0, false)); assert!(slept.len() == 25 && slept.iter().all(|s| s == "0.02"), "{slept:?}");
+    }
+    #[test] fn a_kill_among_what_was_left_running_is_seen() {
+        let then = "printf 'oom_kill 1\\n' >cg/job.scope/memory.events; : >cg/job.scope/cgroup.procs";
+        assert_eq!(job("true", Some(NONE), true, then), (0, vec!["0.02".into(), "0.6".into()], false));
+    }
+    #[test] fn neither_of_the_wrappers_variables_reaches_the_command() {
+        assert_eq!(job("[ -z \"${BACKPLANE_WORK_CMD+x}${BACKPLANE_WORK_CLEAN+x}\" ]", Some(NONE), false, ""), (0, vec![], true));
+    }
+    /// systemd-run reads `$$`, `${x}` and a leading `$x` in what it starts as its own, and `%` is a unit's.
+    #[test] fn the_wrapper_has_nothing_systemd_run_would_change() {
+        let w = SCOPED_WORK_WRAPPER; assert!(!w.contains("$$") && !w.contains("${") && !w.contains('%') && !w.starts_with('$'), "{w}");
     }
 }
