@@ -489,6 +489,12 @@ impl Store {
             }
         }
     }
+    /// A disk that is slow: no line is written while the answer is held.
+    #[cfg(test)]
+    pub fn hold_writes(&self) -> impl Drop + '_ { self.inner.w.lock().unwrap() }
+    /// A disk that is gone: every write from now fails.
+    #[cfg(test)]
+    pub fn fail_writes(&self) { self.inner.w.lock().unwrap().file = None; }
     #[cfg(test)]
     pub fn get_many_calls(&self) -> usize { self.inner.get_many_calls.load(std::sync::atomic::Ordering::Relaxed) }
     #[cfg(test)]

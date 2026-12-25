@@ -148,7 +148,15 @@ pub fn frame_bytes(v: &Value) -> usize {
 }
 
 /// `raw`: lines brought in whole from another log (the 0.14 import, `import_lines`): written byte for byte, folded and announced, never seen by a transform; observers get them as `imported` (the feed only).
-struct Commit { events: Vec<Value>, raw: Vec<String>, done: tokio::sync::oneshot::Sender<Result<u64>> }
+/// `held`: told once the transforms ran, before the write (`commit_shown`).
+struct Commit { events: Vec<Value>, raw: Vec<String>, held: Option<tokio::sync::oneshot::Sender<()>>, done: tokio::sync::oneshot::Sender<Result<u64>> }
+/// A commit under way whose events the policies' state already holds (`commit_shown`).
+pub(crate) struct Shown { rev: u64, bump: u64, done: tokio::sync::oneshot::Receiver<Result<u64>> }
+impl Shown {
+    /// The revision a view built since then shows: with these events if they are in the log by now, else the one before them, and the connection is
+    /// told `view.changed` when they land, as for any other line.
+    pub(crate) fn revision(&mut self) -> u64 { match self.done.try_recv() { Ok(Ok(line)) => self.rev.max(line + 1 + self.bump), _ => self.rev } }
+}
 /// The last imported batch's time in the writer: its append and fsync (high 32 bits, ms) and its fold into the model (low). For the import's own record of what a request waited behind.
 pub static RAW_TIMES: AtomicU64 = AtomicU64::new(0);
 
@@ -447,7 +455,7 @@ impl Hub {
         if self.mirror_feed.get().is_some() { self.mirrors.clear(); } // (given again by the feed below)
         self.need_resync.store(true, Relaxed);
         let (done, rx) = tokio::sync::oneshot::channel();
-        if self.commits.send(Commit { events: vec![], raw: vec![], done }).is_ok() { let _ = rx.await; }
+        if self.commits.send(Commit { events: vec![], raw: vec![], held: None, done }).is_ok() { let _ = rx.await; }
         // the mirrors live only in the presenter (net lane): give them back
         if let Some(f) = self.mirror_feed.get().cloned() { f.replay(&self.arc()).await }
     }
@@ -485,7 +493,7 @@ impl Hub {
     /// Lightweight liveness ping through the `Hub::writer` task loop and `Store` read lock (no disk write or fsync).
     pub async fn ping_writer(&self) -> Result<u64> {
         let (done, rx) = tokio::sync::oneshot::channel();
-        self.commits.send(Commit { events: vec![], raw: vec![], done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
+        self.commits.send(Commit { events: vec![], raw: vec![], held: None, done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
         rx.await?
     }
     pub async fn commit_many(&self, events: &[Value]) -> Result<u64> {
@@ -493,8 +501,19 @@ impl Hub {
         let (done, rx) = tokio::sync::oneshot::channel();
         // settings lane: a stored secret never reaches the log, the model, the presenter or a client (Hub.step.go, Secret.changes)
         let mut events = events.to_vec(); crate::settings::mask::events(&mut events);
-        self.commits.send(Commit { events, raw: vec![], done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
+        self.commits.send(Commit { events, raw: vec![], held: None, done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
         rx.await?
+    }
+    /// `commit_many` for a view that shows what it commits (the read mark of the thread it opens): returns once the policies' state holds the events, which
+    /// every view is built from and which always takes a batch before the disk does (`Transform`), and does not wait for the write. A write that fails
+    /// is undone there as for any batch (`commit_failed`). Only for events nobody was promised: a hub that dies here never had them.
+    pub(crate) async fn commit_shown(&self, events: &[Value]) -> Result<Shown> {
+        let (bump, rev) = (self.view_bump.load(Relaxed), self.revision().await);
+        let ((done, rx), (held, ran)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+        let mut events = events.to_vec(); crate::settings::mask::events(&mut events);
+        self.commits.send(Commit { events, raw: vec![], held: Some(held), done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
+        ran.await?;
+        Ok(Shown { rev, bump, done: rx })
     }
     /// History brought in from another log (the 0.14 import): each line as it was, durable, then folded into the model and the presenter and
     /// announced to the log's followers, in the writer's order. No transform sees them and observers only as `Observer::imported`: they are past
@@ -503,7 +522,7 @@ impl Hub {
     pub async fn import_lines(&self, lines: Vec<String>) -> Result<u64> {
         if lines.iter().any(|l| l.contains('\n')) { anyhow::bail!("an imported line holds a newline") }
         let (done, rx) = tokio::sync::oneshot::channel();
-        self.commits.send(Commit { events: vec![], raw: lines, done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
+        self.commits.send(Commit { events: vec![], raw: lines, held: None, done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
         rx.await?
     }
     async fn write_raw(hub: &Arc<Hub>, c: Commit) {
@@ -570,6 +589,7 @@ impl Hub {
                     }
                 }
             }
+            for c in batch.iter_mut() { if let Some(held) = c.held.take() { let _ = held.send(()); } }
             // `_end` is a policy-side end marker (agents lane): it never reaches the log or a client, whether a transform ran, panicked or none is registered
             // shift_remove keeps the field order of the log line
             for c in batch.iter_mut() { for e in c.events.iter_mut() { if let Some(o) = e.as_object_mut() { o.shift_remove("_end"); } } }
@@ -1289,6 +1309,49 @@ mod tests {
         let low = req(&c, &h, "view.open", 5, json!({})); assert_eq!(h.request(&mut c, &low).await[0]["error"]["code"], "STALE_CONNECTION");
         let upd = req(&c, &h, "view.update", (1 << 47) + 2, json!({"viewId":"nope"})); assert_eq!(h.request(&mut c, &upd).await[0]["error"]["code"], "STALE_VIEW");
         assert_eq!(h.request(&mut c, &json!({"id":3,"m":"x.y","p":{}})).await[0]["error"], "unknown method");
+    }
+    /// The first open of a thread on the real screens, with the disk held, then with the disk gone. In a process of its own: a view.open asks the process-wide policies.
+    #[test] fn open_marks_child() {
+        if std::env::var_os("BP_OPEN_MARKS").is_none() { return }
+        tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap().block_on(async {
+            let dir = crate::plat::tmp::dir("open-marks"); let now = now_ms() / 1000;
+            let mut log = json!({"$":"ProjectCreated","id":"p1","title":"P","root":dir.to_string_lossy(),"at":now - 900}).to_string() + "\n";
+            for t in ["t1", "t2", "t3"] { for e in [json!({"$":"ThreadCreated","id":t,"project":"p1","title":format!("Thread {t}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 800}),
+                json!({"$":"MessagePosted","thread":t,"msg":format!("u{t}"),"role":"user","text":"go","at":now - 700}), json!({"$":"TurnChanged","thread":t,"state":"running","at":now - 700}),
+                json!({"$":"MessagePosted","thread":t,"msg":format!("a{t}"),"role":"assistant","text":"done","at":now - 600}), json!({"$":"TurnChanged","thread":t,"state":"completed","at":now - 600}),
+                json!({"$":"SettingSet","key":format!("autosettle.output.{t}"),"value":format!("a{t}"),"at":now - 600})] { log += &(e.to_string() + "\n"); } }
+            std::fs::write(dir.join("events.jsonl"), log).unwrap();
+            let screen = crate::present::screen::Recent::new();
+            let h = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+                Arc::new(crate::present::Routed::new(Arc::new(crate::present::NotPorted), vec![Box::new(screen.clone())], &dir, false))).await.unwrap();
+            screen.bind(&h);
+            let pol = crate::statehost::start_with(h.clone(), Some(true)); while !pol.booted() { tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+            let unread = |t: &str| pol.with_state(|s| s.pebble.is_autosettle_unread(t));
+            let label = |v: &Value, t: &str| { fn find(v: &Value, t: &str) -> Option<bool> { match v {
+                Value::Object(o) if o.get("id").and_then(Value::as_str).map_or(false, |i| i.rsplit('|').next() == Some(t)) && o.contains_key("title") => Some(o.get("unread") == Some(&json!(true))),
+                Value::Object(o) => o.values().find_map(|x| find(x, t)), Value::Array(a) => a.iter().find_map(|x| find(x, t)), _ => None } } find(&v["result"]["shown"]["sections"], t) };
+            let (mut c, _) = h.connect(true); let ask = |c: &Conn, m: &str, n: u64, t: &str| { let mut p = json!({"target":{"kind":"thread","id":t},"nativeSidebar":1,"client":{"kind":"desktop"},"session":{"sel":t,"drafts":{},"open":{}}}); if m == "view.update" { p["viewId"] = json!(c.view_id); } req(c, &h, m, (1 << 47) + n, p) };
+            let marked = |h: &Hub, t: &str| h.store.range(0, usize::MAX).unwrap().iter().filter(|l| l.contains(&format!("autosettle.read.{t}"))).count();
+            assert_eq!((unread("t1"), unread("t2"), unread("t3")), (Some(true), Some(true), Some(true)));
+            // the disk takes nothing: the reply comes all the same, and shows the thread read
+            let lines = h.store.len(); let r = ask(&c, "view.open", 1, "t1");
+            let first = { let held = h.store.hold_writes(); let r = tokio::time::timeout(std::time::Duration::from_secs(20), h.request(&mut c, &r)).await; drop(held); r.expect("the open waited for the disk").remove(0) };
+            assert_eq!(first["ok"], true, "{first}"); assert_eq!((label(&first, "t1").unwrap_or(false), label(&first, "t2")), (false, Some(true)), "{}", first["result"]["shown"]["sections"]);
+            assert_eq!(c.lastrev, lines as u64 + 1, "it claims no line the log did not have"); assert_eq!(first["result"]["viewRevision"], json!((lines as u64 + 1).to_string()));
+            // once the line lands every connection is told, and what this one asks for then is what it was shown
+            for _ in 0..1000 { if marked(&h, "t1") == 1 { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await } assert_eq!(marked(&h, "t1"), 1);
+            h.commit_many(&[]).await.unwrap(); assert!(h.revision().await > c.lastrev, "the connection is told of the new line");
+            let u = ask(&c, "view.update", 2, "t1"); let then = h.request(&mut c, &u).await.remove(0); assert_eq!(then["result"]["shown"]["sections"], first["result"]["shown"]["sections"]); assert_eq!(c.lastrev, h.revision().await);
+            // the disk is gone: the mark is undone, and the thread shows unread again
+            h.store.fail_writes(); let r = ask(&c, "view.open", 3, "t2"); let _ = h.request(&mut c, &r).await;
+            for _ in 0..1000 { if pol.booted() && unread("t2") == Some(true) { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+            assert_eq!((unread("t2"), marked(&h, "t2")), (Some(true), 0)); assert_eq!((unread("t1"), unread("t3")), (Some(false), Some(true)), "nothing else moved");
+            println!("open_marks_ok");
+        });
+    }
+    #[test] fn opening_a_thread_shows_it_read_without_waiting_for_the_disk() {
+        let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["hub::tests::open_marks_child", "--exact", "--nocapture", "--test-threads=1"]).env("BP_OPEN_MARKS", "1").output().unwrap();
+        let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)); assert!(o.status.success() && out.contains("open_marks_ok"), "{out}{err}");
     }
     #[tokio::test] async fn big_replies_are_segmented_when_asked() {
         let big = "x".repeat(300_000);

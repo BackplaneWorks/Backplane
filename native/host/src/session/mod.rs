@@ -971,7 +971,8 @@ impl Hub {
         if let (Some(o), true) = (params.as_object_mut(), p.get("session").map_or(false, Value::is_object)) { o.insert("session".into(), actor::input(c.client, &view_id, p)); }
         { let reads = actor::take_reads(c.client, &view_id, &p["target"]); if let Some(o) = params.as_object_mut() { o.remove("reads"); if !reads.is_empty() { o.insert("reads".into(), Value::Array(reads)); } } }   // only the hub says what it read
         // Hub.autosettle.read_view: mark the opened thread read before building the view so the reply itself reflects the read state immediately.
-        let mut rev = rev;
+        // The reply waits for the policies' state to hold the mark, not for the disk (`commit_shown`).
+        let mut marked: Option<crate::hub::Shown> = None;
         if m == "view.open" {
             let th = match p["target"]["kind"].as_str() { Some("thread") => p["target"]["id"].as_str().map(str::to_string), Some("bot") => bot.as_ref().map(|(_, t)| t.clone()), _ => None };
             if let (Some(th_id), Some(pol)) = (th.as_deref().filter(|t| !t.is_empty()), crate::statehost::policies()) {
@@ -981,9 +982,7 @@ impl Hub {
             }
             if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policies()) {
                 let evs = pol.read(&th, now_ms() / 1000).await;
-                if !evs.is_empty() && self.commit_many(&evs).await.is_ok() {
-                    rev = self.revision().await;
-                }
+                if !evs.is_empty() { marked = self.commit_shown(&evs).await.ok(); }
             }
         }
         actor::set_local(&mut params, actor::local_in(c.client, &view_id, m, &p["target"]));
@@ -1030,6 +1029,7 @@ impl Hub {
         actor::apply_in_place(c.client, &view_id, p, &mut pol);
         actor::mask_page_reply(p, &mut pol);
         if m == "view.open" { c.view_id = view_id.clone(); c.target = p["target"].clone(); }
+        let rev = marked.as_mut().map_or(rev, |s| s.revision().max(rev));
         c.lastrev = rev;
         // a view.open keeps the bodies held: the next thread's picture is ops from the last one (the sidebar and chrome are the same), not the whole of it again
         let mut result = { prof!("view.assemble"); self.assemble(p, &view_id, rev, pol) };
