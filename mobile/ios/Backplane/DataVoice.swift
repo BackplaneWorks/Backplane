@@ -340,13 +340,9 @@ final class VoiceModel {
         Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 3_000_000_000); self?.deliver(id) }
     }
     func deliver(_ id: Int) {
-        guard let client, let p = pending, p.id == id else { return }
+        guard client != nil, let p = pending, p.id == id else { return }
         pending = nil
-        if p.cmd == "send" {
-            let (images, files) = client.takePendingAttachments(p.thread)
-            client.send(p.thread, p.text, images: images, reply: client.replying[p.thread], files: files)
-        }
-        said = (p.thread, p.cmd == "send" ? "Sent by voice" : "Draft cleared by voice", Date().addingTimeInterval(2))
+        said = (p.thread, "Draft cleared by voice", Date().addingTimeInterval(2))
     }
     /// Keep talking: no end-of-turn send for this pause.
     func hold() {
@@ -541,8 +537,7 @@ enum DPageLocal {
         case "copy", "copy-text": UIPasteboard.general.string = value
         case "share-text":
             let vc = UIActivityViewController(activityItems: [value], applicationActivities: nil)
-            let top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
-            var at = top; while let p = at?.presentedViewController { at = p }
+            let at = DDownloads.topVC()
             vc.popoverPresentationController?.sourceView = at?.view
             at?.present(vc, animated: true)
         default: if let u = webURL(value) { UIApplication.shared.open(u) }

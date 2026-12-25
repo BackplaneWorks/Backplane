@@ -1,3 +1,4 @@
+import { pathIcon } from "./dom";
 import { openEditor } from "./editor";
 import { SandboxBadge, type SandboxAct, type SandboxPage, type SandboxThread } from "./sandbox";
 import {connectKeys,matchesKey,refreshKeys,shortcut} from "./keybinds";
@@ -126,24 +127,7 @@ type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
 
 type SubId = number | string;
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function makeMiniIcon(paths: string[]): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "13");
-  svg.setAttribute("height", "13");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
+const makeMiniIcon = (paths: string[]) => pathIcon(paths, 13);
 
 function stateDotClass(th: ThreadItem | null): string {
   if (!th) return "bp-dot-idle";

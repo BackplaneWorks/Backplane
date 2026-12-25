@@ -33,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,13 +77,12 @@ data class DSwarmPick(val provider: String, val model: String = "", val role: St
 }
 
 private fun JSONObject.s(k: String): String = if (isNull(k)) "" else optString(k, "")
-private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { optString(it) }.filter { it.isNotEmpty() }
 /** the hub writes a room post's time in seconds; the phone's clock reads ms */
 internal fun swarmMs(t: Long) = if (t in 1 until 100_000_000_000L) t * 1000 else t
 private fun <T> JSONArray?.objs(f: (JSONObject) -> T): List<T> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }.map(f)
 
 object SwarmParse {
-    fun images(o: JSONObject) = o.optJSONArray("images").strings()
+    fun images(o: JSONObject) = o.optJSONArray("images").nonEmptyStrings()
     /** Whether a room link opens a swarm's board: the hub's `link.resolve` says so (`swarm`), or the swarm list here knows the room. */
     fun linkOpensBoard(swarm: Boolean, room: String, known: List<String>) = swarm || room in known
     fun swarm(o: JSONObject) = DSwarm(o.s("id"), o.s("name"), o.s("project"), o.s("goal"), o.s("state"), o.s("reason"), o.optInt("members", 0), swarmMs(o.optLong("last", 0)), o.s("spans"))
@@ -98,10 +96,10 @@ object SwarmParse {
         return DSwarmBoard(DSwarmRoom(r.s("id"), r.s("name"), r.s("project"), r.s("goal"), r.s("state"), r.s("reason"), r.s("by"), sync(r.optJSONObject("sync")), r.optJSONArray("places").objs(::place)),
             o.optJSONArray("members").objs { DSwarmMember(it.s("member"), it.s("thread"), it.s("name"), it.s("color"), it.s("provider"), it.s("model"), it.s("role"), it.s("state"), it.s("title"),
                 it.s("machine"), it.s("reachSay"), it.s("about")) },
-            o.optJSONArray("posts").objs { DSwarmPost(it.s("id"), it.s("from"), it.s("thread"), it.s("color"), it.s("text"), it.optJSONArray("tags").strings(), it.s("reply"), it.optJSONArray("mentions").strings(),
-                it.optJSONArray("files").strings(), it.optBoolean("guard"), if (it.opt("held") is String) it.s("held") else if (it.optBoolean("held")) "held" else "", swarmMs(it.optLong("at", 0)), parseCopy(it.optJSONArray("copy")), images(it),
+            o.optJSONArray("posts").objs { DSwarmPost(it.s("id"), it.s("from"), it.s("thread"), it.s("color"), it.s("text"), it.optJSONArray("tags").nonEmptyStrings(), it.s("reply"), it.optJSONArray("mentions").nonEmptyStrings(),
+                it.optJSONArray("files").nonEmptyStrings(), it.optBoolean("guard"), if (it.opt("held") is String) it.s("held") else if (it.optBoolean("held")) "held" else "", swarmMs(it.optLong("at", 0)), parseCopy(it.optJSONArray("copy")), images(it),
                 it.s("machine"), it.optBoolean("pending"), it.s("pendingSay")) },
-            o.optJSONArray("claims").objs { DSwarmClaim(it.s("post"), it.s("thread"), it.optJSONArray("files").strings(), it.s("state"), it.s("line"), it.s("say")) })
+            o.optJSONArray("claims").objs { DSwarmClaim(it.s("post"), it.s("thread"), it.optJSONArray("files").nonEmptyStrings(), it.s("state"), it.s("line"), it.s("say")) })
     }
     /** `models.list`: provider -> its models, in the hub's order. */
     fun models(o: JSONObject): List<Pair<String, List<DModel>>> {

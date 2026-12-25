@@ -58,28 +58,6 @@ extension Font {
     static func mono(size: CGFloat, weight: UIFont.Weight = .regular) -> Font { Font(Mono.uiFont(size: size, weight: weight)) }
 }
 
-// Settings > Licences: what the app ships that asks for a notice
-struct LicencesView: View {
-    private var ofl: String {
-        for sub in [nil, "Fonts"] as [String?] {
-            if let u = Bundle.main.url(forResource: "OFL", withExtension: "txt", subdirectory: sub),
-               let s = try? String(contentsOf: u, encoding: .utf8) { return s }
-        }
-        return "SIL Open Font License 1.1: https://openfontlicense.org"
-    }
-    var body: some View {
-        List {
-            Section {
-                Text(verbatim: "Code blocks, inline code and mono labels. Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono). Licensed under the SIL Open Font License 1.1.")
-                    .font(.footnote)
-                Text(ofl).font(.mono(.caption2)).textSelection(.enabled)
-            } header: { Text(verbatim: "JetBrains Mono 2.304") }
-        }
-        .navigationTitle(Tr.t("Licences"))
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 #if DEBUG
 // BACKPLANE_ACTS "@fonts": the font probe for test/visual/check_fonts_ios.py: five lines at x=16, y=120+24i (below the status bar), 13 pt,
 // line 4 bold, the screen's own background (the same lines as the desktop's `--fonts`)

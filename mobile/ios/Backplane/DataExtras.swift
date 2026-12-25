@@ -441,7 +441,6 @@ struct DataRoomView: View {
     }
 }
 
-/// The SF Symbol drawn for a project's icon name (the hub's list, present/badge.rs); anything else is the folder.
 
 /// A project's badge: the hub's tints and icons (`badge.list`); a press is `project.act color|icon|pick`.
 struct DataBadgeSheet: View {

@@ -143,7 +143,7 @@ private func plainViewer(open: String, source: String, picked: String, off: UInt
     let bg = AeTheme.background(light: light, open: open)
     let look = AeTheme.look(light: light, open: open).map(String.init).joined(separator: ",")
     let j = """
-    {"open":\(q(open)),"key":"","layers":\(q(source)),"choices":[],"bg":\(bg),"look":[\(look)],"fade":220,"margin":0.9,"zmin":0.5,"zmax":0.5,"tap":14,"top":[],"bottom":[],"slab":2060099,"fov":35,
+    {"open":\(q(open)),"key":"","layers":\(q(source)),"bg":\(bg),"look":[\(look)],"fade":220,"margin":0.9,"zmin":0.5,"zmax":0.5,"tap":14,"top":[],"bottom":[],"slab":2060099,"fov":35,
      "picked":\(q(picked)),"off":\(off),"dim":\(dim),"lift":\(lift)}
     """
     return try? JSONDecoder().decode(Viewer.self, from: Data(j.utf8))

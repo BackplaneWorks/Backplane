@@ -1580,6 +1580,24 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     }
 
     const light = isLight();
+    function createSolidViewer(container: HTMLElement): Solid3DViewer {
+      const viewer = new Solid3DViewer(container, {
+        onStatus: (msg, streaming) => {
+          if (streaming) {
+            setOverlay("none");
+            setBanner(msg, false);
+          } else if (msg) {
+            setOverlay("loading", msg);
+          } else {
+            setOverlay("none");
+            setBanner("", false);
+          }
+        },
+        onUserMove: () => void pauseFollowOnUserMove(),
+      });
+      viewer.setTheme(light);
+      return viewer;
+    }
     if (page === "mech") {
       try {
         // an agent's viewer_show (selectedPath) names the file; else the one chosen here (this session, then this browser's last
@@ -1702,21 +1720,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           return;
         }
       }
-      solid3d = new Solid3DViewer(stage, {
-        onStatus: (msg, streaming) => {
-          if (streaming) {
-            setOverlay("none");
-            setBanner(msg, false);
-          } else if (msg) {
-            setOverlay("loading", msg);
-          } else {
-            setOverlay("none");
-            setBanner("", false);
-          }
-        },
-        onUserMove: () => void pauseFollowOnUserMove(),
-      });
-      solid3d.setTheme(light);
+      solid3d = createSolidViewer(stage);
       renderHeader();
       renderSolidBar();
       renderScInstallBar();
@@ -1742,21 +1746,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           return;
         }
       } else {
-        solid3d = new Solid3DViewer(model, {
-          onStatus: (msg, streaming) => {
-            if (streaming) {
-              setOverlay("none");
-              setBanner(msg, false);
-            } else if (msg) {
-              setOverlay("loading", msg);
-            } else {
-              setOverlay("none");
-              setBanner("", false);
-            }
-          },
-          onUserMove: () => void pauseFollowOnUserMove(),
-        });
-        solid3d.setTheme(light);
+        solid3d = createSolidViewer(model);
         renderSolidBar();
       }
     } else if (page === "board" || page === "schematic" || page === "gerbers") {

@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import ImageIO
 
 // A reply's pictures (feature replyImages): read through the hub (`message.image`, the snapshot the desktop's /message-image serves), drawn
 // where ReplyImages puts them: one picture inline, several as a carousel; a tap opens them all full screen at the one tapped.

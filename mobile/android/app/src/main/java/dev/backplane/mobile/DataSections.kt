@@ -65,7 +65,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
@@ -1175,13 +1174,6 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
             }
         }
     }
-}
-
-/** Legacy single-list sections helper kept for empty-projects fallback. */
-fun LazyListScope.sectionItems(open: (String) -> Unit, page: (DSecRow) -> Unit, menu: (DSecRow) -> Unit, rename: (DSection) -> Unit, openSwarm: (String) -> Unit = {}) {
-    val part = partitionSections(DataClient.sections)
-    inboxItems(part.inbox, open, openSwarm)
-    benchItems(part.bench, open, page, menu, rename, openSwarm)
 }
 
 private const val PIN = "project-pin"

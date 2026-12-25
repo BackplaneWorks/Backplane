@@ -1,3 +1,4 @@
+import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { preparePostImage } from "./image-upload";
 import {matchesKey} from "./keybinds";
@@ -108,22 +109,7 @@ function isAllowedVideo(file: File): boolean {
   return isAllowedVideoFile(file);
 }
 
-function makeComposerIcon(paths: string[]): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "15");
-  svg.setAttribute("height", "15");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
+const makeComposerIcon = (paths: string[]) => pathIcon(paths, 15);
 
 function makePlanDocIcon(): SVGSVGElement {
   return makeComposerIcon([
@@ -174,7 +160,6 @@ export class ComposerView {
   private modelChip = "default";
   private resetAt = 0;
   private resetTimer?: number;
-  private ctxEl: HTMLElement;
   private modelPickerEl: HTMLElement;
   private modelSearchInput: HTMLInputElement;
   private modelPickerBodyEl: HTMLElement;
@@ -280,13 +265,10 @@ export class ComposerView {
     this.modelTextEl = document.createElement("span");
     this.modelTextEl.className = "bp-model-text";
     this.modelTextEl.textContent = "default";
-    this.ctxEl = document.createElement("span");
-    this.ctxEl.className = "bp-ctx-pct bp-hidden";
-    this.ctxEl.setAttribute("data-testid", "composer-ctx");
     const modelChevron = document.createElement("span");
     modelChevron.className = "bp-model-caret";
     modelChevron.textContent = "▾";
-    modelWrap.append(this.providerMarkEl, this.modelTextEl, this.ctxEl, modelChevron);
+    modelWrap.append(this.providerMarkEl, this.modelTextEl, modelChevron);
     modelWrap.addEventListener("click", () => { void this.toggleModelPicker(); });
 
     this.modelPickerEl = document.createElement("div");
@@ -579,8 +561,6 @@ export class ComposerView {
     }
     // Context percentage lives on the dedicated clickable usage chip (usageBtn),
     // never inside the model picker button, so clicking it opens the usage popover.
-    this.ctxEl.textContent = "";
-    this.ctxEl.classList.add("bp-hidden");
     if (typeof ctxPct === "number" && Number.isFinite(ctxPct) && ctxPct >= 0) {
       if (!this.usageBtn.textContent || this.usageBtn.dataset.fromPct === "1") {
         this.usageBtn.dataset.fromPct = "1";

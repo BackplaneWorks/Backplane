@@ -1,7 +1,6 @@
 package dev.backplane.mobile
 
 import androidx.compose.ui.draw.clip
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -38,7 +37,6 @@ import org.json.JSONObject
 // shows. No password is ever typed here. The same screens as the iOS app's DataAccounts.swift.
 
 private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
-private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
 
 @Composable
 private fun tone(t: String): Color = when (t) { "ok" -> dok; "bad" -> dcs.error; "warn" -> dwarn; else -> dfaint }
@@ -205,7 +203,7 @@ private fun PersonCard(e: JSONObject, usage: UsageState, open: (String) -> Unit)
                 if (out) DMono(Tr.t(l.optString("hold")) + " · " + Tr.t(l.optString("line")), dcs.error, 11, lines = 2)
                 l.optJSONArray("bars").objects().forEach { UsageBar(it, usage.line("${l.optString("hist")}/${it.optString("window")}")) }
                 if (l.optString("note").isNotEmpty()) DMono(Tr.t(l.optString("note")), dfaint, 11)
-                val also = l.optJSONArray("also").strings()
+                val also = l.optJSONArray("also").strictStrings()
                 if (also.isNotEmpty()) DMono(Msg.ios_acct_also(also.joinToString(", ")), dfaint, 11, lines = 2)
             }
         }
@@ -273,7 +271,7 @@ internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("account.state")) { DDot(tone(x.optString("tone")), 8); Spacer(Modifier.width(8.dp)); DMono(Tr.t(x.optString("line")), tone(x.optString("tone")), 13, bold = true) }
                 if (x.optString("email").isNotEmpty()) DMono(if (x.optString("plan").isEmpty()) x.optString("email") else "${x.optString("email")} · ${x.optString("plan")}", dcs.onSurfaceVariant, 12)
                 if (x.optString("message").isNotEmpty()) DMono(Tr.t(x.optString("message")), dcs.onSurfaceVariant, 12, lines = 4)
-                x.optJSONArray("limits").strings().forEach { DMono(Tr.t(it), dfaint, 12) }
+                x.optJSONArray("limits").strictStrings().forEach { DMono(Tr.t(it), dfaint, 12) }
                 if (x.optString("hold").isNotEmpty()) DMono(Tr.t(x.optString("hold")), dwarn, 12)
                 x.optJSONObject("signin")?.let { s ->
                     DLine()

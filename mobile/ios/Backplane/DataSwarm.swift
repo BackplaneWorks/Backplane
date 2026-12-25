@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 /// A member's or a post's colour, as the hub gives it ("#rrggbb").
 private func dSwarmColor(_ css: String) -> Color { Color(css: css) ?? BackplaneDesign.faint }
-/// A member's state as a dot: the thread's own colours (dStateColor), a waiting member like an asking thread.
+/// A member's state as a dot: the thread's own colours, a waiting member like an asking thread.
 private func dMemberDot(_ state: String) -> Color {
     switch state { case "working": BackplaneDesign.ok; case "waiting", "failed": BackplaneDesign.bad; case "reconnecting", "offline", "connecting": BackplaneDesign.warn; default: BackplaneDesign.faint }
 }

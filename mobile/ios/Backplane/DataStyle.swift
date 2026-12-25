@@ -128,10 +128,6 @@ struct DLine: View {
     var body: some View { Rectangle().fill(BackplaneDesign.line).frame(height: 1) }
 }
 
-/// A thread's activity, one colour each (native/gpui/src/ui.rs `side_thread`): green working; red wanting the person or failed; grey otherwise.
-func dStateColor(_ state: String) -> Color {
-    switch state { case "working": BackplaneDesign.ok; case "asking", "failed": BackplaneDesign.bad; default: BackplaneDesign.faint }
-}
 /// A row's dot as the desktop's sidebar draws it (gpui siderow.rs `dot_of`) from the hub's word (`status`): finished is the green dot; an older hub sends none and the turn's state decides.
 struct DStatusDot: View {
     let thread: DThread

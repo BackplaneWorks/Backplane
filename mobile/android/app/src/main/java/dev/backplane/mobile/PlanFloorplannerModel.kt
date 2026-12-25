@@ -809,7 +809,6 @@ object PlanFloorplannerModel {
         return pts.last()
     }
 
-    fun polylineMidpoint(pts: List<Pair<Double, Double>>): Pair<Double, Double>? = polylinePointAt(pts, 0.5)
 
     fun insertVertex(pts: List<Pair<Double, Double>>, segIdx: Int, pos: Pair<Double, Double>, closed: Boolean): List<Pair<Double, Double>> {
         if (pts.isEmpty()) return listOf(pos)

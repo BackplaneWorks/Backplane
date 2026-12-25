@@ -1009,13 +1009,6 @@ struct DataThreadsView: View {
             }
         }
     }
-    /// Crew with nothing to list (no Bub, no bots, no rooms, no old chats): one dim line, not a blank page.
-    @ViewBuilder private var crewEmpty: some View {
-        if client.bots.allSatisfy({ $0.thread.isEmpty }) && client.rooms.isEmpty && client.history.count == 0 {
-            Text(client.listsLoaded ? Tr.t("No bots or rooms yet. The ones you make show here.") : Tr.t("Loading…")).dmono(13).foregroundStyle(BackplaneDesign.dim).multilineTextAlignment(.center)
-                .padding(32).frame(maxWidth: .infinity).dataRow().accessibilityIdentifier("crew.empty")
-        }
-    }
     @ViewBuilder private var crewRows: some View {
         let bots = client.bots.filter { !$0.uber && !$0.thread.isEmpty }
         if !bots.isEmpty { DHeading(text: Tr.t("Bots")).padding(.leading, 12).padding(.top, 12).padding(.bottom, 4).dataRow(); ForEach(bots) { botRow($0) } }
@@ -2555,34 +2548,6 @@ struct DataThreadView: View {
         }
     }
 
-    // the desktop's strip under the bar: STATE, then the tools a thread always has
-    private var stateStrip: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                DHeading(text: Tr.t("State"))
-                if let t = thread { DStatusDot(thread: t, size: 6); Text(Tr.t(dStatusWord(t))).dmono(11).foregroundStyle(BackplaneDesign.text).accessibilityIdentifier("data.thread.state") }
-                if let pm = DPlanMode.effective(for: thread), pm.isActive {
-                    let ptint = planModeTint(pm)
-                    Text(planPhaseLabel(pm))
-                        .dmono(10, bold: true)
-                        .foregroundStyle(ptint)
-                        .padding(.horizontal, 7).padding(.vertical, 1)
-                        .overlay(Capsule().strokeBorder(ptint, lineWidth: 1))
-                        .accessibilityIdentifier("data.thread.planmode")
-                }
-                Spacer()
-                if let t = thread, client.has("actions") {
-                    strip(Tr.t(t.pinned ? "Unpin" : "Pin"), on: t.pinned) { Task { await client.threadAct(id, t.pinned ? "unpin" : "pin") } }
-                    strip(Tr.t(t.settled ? "Unsettle" : "Settle"), on: t.settled) { Task { await client.threadAct(id, t.settled ? "unsettle" : "settle") } }
-                }
-            }.padding(.leading, 14).frame(height: 32).background(BackplaneDesign.panel)
-            DLine()
-        }
-    }
-    private func strip(_ label: String, on: Bool, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { Text(label).dmono(11).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.dim).padding(.horizontal, 10).frame(maxHeight: .infinity).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.line).frame(width: 1) }.contentShape(Rectangle()) }.buttonStyle(.plain)
-    }
-
     private func planModeBanner(_ pm: DPlanMode) -> some View {
         let ptint = planModeTint(pm)
         return VStack(spacing: 0) {
@@ -2924,8 +2889,6 @@ struct DIncomingImages: ViewModifier {
     }
 }
 
-/// A run of tool calls as one line (the desktop's fold row): a tap opens it, each call a line of its own.
-// The thread's background work: a head that folds, its rows, and the Release, Cancel or Stop a row offers. Open while any is at work.
 /// What waits (the desktop's queue strip over the composer, docs/PHONE-DATA.md `thread.queue`): each row's tag and first line, and the buttons it has.
 /// The hub's rows (Queued/Held with Steer, Edit, Remove; a thread elsewhere's Sending, Unsent, Refused with Edit and Remove) and this phone's own
 /// Unsent ones (Outbox.swift) look the same; DataClient.queueAct sends each press where it belongs.
@@ -3441,13 +3404,6 @@ struct DataEntryRow: View {
                 Button(Tr.t("Delete"), role: .destructive) { Task { await client.deleteMessage(thread, entry.id) } }.accessibilityIdentifier("data.entry.delete.yes")
                 Button(Tr.t("Cancel"), role: .cancel) {}
             } message: { Text(Tr.t("It is removed from this conversation on every device. An agent that already read it still remembers it.")) }
-    }
-    private var replyButton: some View {
-        // Copy the whole message (its Markdown, as the desktop's Copy), beside Reply
-        Group {
-            if !entry.text.isEmpty && !entry.live && !entry.sending { DCopyButton(text: entry.text, word: true).accessibilityIdentifier("data.entry.copy") }
-            if let r = replyRef { Button(Tr.t("Reply")) { reply(r) }.dmono(11).foregroundStyle(BackplaneDesign.faint).buttonStyle(.plain).accessibilityIdentifier("data.entry.reply") }
-        }
     }
     @ViewBuilder private var row: some View {
         switch entry.kind {

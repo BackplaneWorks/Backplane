@@ -27,11 +27,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 // Copyable: one copy button wherever text is there to be copied (a code block, an inline command, a path, an id, a pairing code), as GitHub draws on a
 // README's code, and Run in terminal beside a shell command (the desktop's screens/copyable.rs). On a touch screen the icon is always there; a tap (or
@@ -129,12 +127,6 @@ fun CopyChip(label: String, text: String, modifier: Modifier = Modifier, compact
         Icon(if (copied) Icons.Default.Check else Icons.Default.ContentCopy, null, tint = if (copied) dok else dcs.onSurfaceVariant, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(6.dp)); Text(streamed(shown), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 12.sp else 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
     }
-}
-
-/** A value shown to be copied (a path, an id, a link): the text and its copy button beside it. */
-@Composable
-fun CopyValue(shown: @Composable RowScope.() -> Unit, text: String, modifier: Modifier = Modifier, tag: String = "copy") {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) { shown(); Spacer(Modifier.width(4.dp)); CopyButton(text, tag = tag, size = 14) }
 }
 
 // ---- the chat's terminal (feature termChat): each chat page says which shell it is

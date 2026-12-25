@@ -661,7 +661,6 @@ button.bp-proj-quick:hover { color: var(--accent); }
 }
 .bp-thread-row:hover .bp-settle-btn,
 .bp-thread-row:focus-within .bp-settle-btn { display: inline-flex; }
-.bp-settle-btn:hover { color: var(--ok); border-color: var(--ok); }
 .bp-need { display: flex; align-items: center; gap: 6px; padding: 0 10px 5px 35px; }
 .bp-need.nested { padding-left: 47px; }
 .bp-need-line { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--bad); }

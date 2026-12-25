@@ -299,7 +299,6 @@ final class DataClient {
     @ObservationIgnored private var open: String?
     @ObservationIgnored private var openBot: DBot?   // the bot whose chat is open, as last listed (a home move follows it)
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-    @ObservationIgnored private var listNext: String?
     @ObservationIgnored private var pushToken: String?
     @ObservationIgnored private var islandObservers = Set<String>()
     @ObservationIgnored private var downSince: Date?
@@ -533,20 +532,7 @@ final class DataClient {
         close(); reset(); loadCache(); loadOutbox(); needsRepair = false; pairingError = ""
         if link != nil { connect() } else { conn = .offline }
     }
-    /// Forget every hub.
-    func unpair() {
-        for l in links {
-            if let k = Pairing.key(l) {
-                try? FileManager.default.removeItem(at: Self.outboxURL(k))
-                try? FileManager.default.removeItem(at: Self.cacheURL(for: k))
-                snapshotStore.removeHub(k)
-            }
-        }
-        try? FileManager.default.removeItem(at: Self.legacyCacheURL)
-        explicitlyUnpaired = true
-        links = []; adding = false; PairingStore.save(links); setHome(""); leaveHome(); reset(clearDisk: true); close(); conn = .offline; outbox = Outbox()
-    }
-    private func reset(clearDisk: Bool = false) {
+    private func reset() {
         saveTask?.cancel()
         hubEpoch = ""; shellSeq = 0; threadSeqs = [:]; dirtyThreads = []; deletedThreadsThisSync = []
         activeThreadId = nil; restoredThreadId = nil; deletedOpenThread = ""; scrollAnchors = [:]
@@ -561,10 +547,6 @@ final class DataClient {
         needsSoundTracker.reset()
         hierarchy = DesignHierarchy()
         mgmt = [:]; mgmtDigest = ""; mgmtProject = ""; mgmtAsked = ""; mgmtRev += 1
-        if clearDisk, let k = link.flatMap({ Pairing.key($0) }) {
-            try? FileManager.default.removeItem(at: Self.cacheURL(for: k))
-            snapshotStore.removeHub(k)
-        }
     }
 
     // MARK: the Hub screen: plain HTTP from the pairing alone, whatever the socket is doing
@@ -1351,7 +1333,7 @@ final class DataClient {
         let r: DThreadsPage = try await call("threads.list", machineQ(q)); guard g == gen else { return }; takeChips(r.machines)
         flushLists()
         threads = r.threads.sorted { $0.updatedAt > $1.updatedAt } + (split ? threads.filter { old in old.settled && !r.threads.contains(where: { $0.id == old.id }) } : [])
-        listNext = r.next; listsLoaded = true; scheduleSave()
+        listsLoaded = true; scheduleSave()
         if split { for p in settledOpen { await loadSettled(p, g: g) } }
         await parentsOf(g)
     }
@@ -2055,9 +2037,7 @@ final class DataClient {
     func blobBytes(_ path: String) async -> Data? {
         guard path.hasPrefix("/blob/"), let link, let u = Pairing.http(link, path: path, token: false) else { return nil }
         var req = URLRequest(url: u)
-        if let w = Pairing.socket(link),
-           let tok = URLComponents(url: w, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "token" })?.value,
-           !tok.isEmpty {
+        if let tok = Pairing.token(link), !tok.isEmpty {
             req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
         }
         guard let (d, r) = try? await URLSession.shared.data(for: req), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }

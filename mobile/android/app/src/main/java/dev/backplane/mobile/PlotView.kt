@@ -1438,13 +1438,6 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     var fadeMs = 220f
     var chunks: List<PlotChunk> = emptyList()
     var onPick: (Pair<Int, Int>?) -> Unit = {}
-    // a schematic's sheet symbols (micrometres: x0 y0 x1 y1) and what a tap on one opens
-    var sheetHits: List<Pair<String, FloatArray>> = emptyList()
-    var onSheet: (String) -> Unit = {}
-    // review comments: a long press at a place (mm of the file) asks for a
-    // note; the pins follow the camera (offX, offY, scale) via onCamera
-    var onNote: (Float, Float) -> Unit = { _, _ -> }
-    var onCamera: (Float, Float, Float) -> Unit = { _, _, _ -> }
     /** Notified on 3D camera draw (update triad state without recomposing parent). */
     var onOrbitBasisChanged: (Orbit) -> Unit = {}
     /** Notified only when active preset changes (avoids per-frame Compose recomposition). */
@@ -1536,7 +1529,6 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     override fun requestRender() {
         super.requestRender()
-        onCamera(renderer.offX, renderer.offY, if (three) 0f else renderer.scale)
         if (three) onOrbitBasisChanged(renderer.orbit)
     }
 
@@ -1873,12 +1865,6 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     // what lies under a point, for to pick from (View.pick)
     fun pick(px: Float, py: Float) {
         val (q, face) = board(px, py) ?: run { onPick(null); return }
-        // a sheet symbol opens that sheet (the smallest when they nest)
-        if (!three) {
-            val hit = sheetHits.filter { (_, b) -> q[0] >= b[0] && q[0] <= b[2] && q[1] >= b[1] && q[1] <= b[3] }
-                .minByOrNull { (_, b) -> (b[2] - b[0]) * (b[3] - b[1]) }
-            if (hit != null) { onSheet(hit.first); return }
-        }
         // the finger's reach, in micrometres
         val tol = if (three) tap * density * renderer.orbit.unit(height)
         else tap * density / renderer.scale
@@ -1935,7 +1921,6 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         override fun onLongPress(e: MotionEvent) {
             if (three || renderer.scale <= 0f) return
             if (AppSettings.haptics) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            onNote((e.x - renderer.offX) / renderer.scale / 1000f, (e.y - renderer.offY) / renderer.scale / 1000f)
         }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {

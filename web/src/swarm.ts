@@ -8,6 +8,7 @@
 // badge (`@Desk`) on its chip, its posts and its claims, a member here none;
 // `room.sync` is the strip under the bar (where the swarm runs; what is wrong
 // or was just put right); Add member offers the linked machines (`room.machines`).
+import { el } from "./dom";
 import { preparePostImage, type PostImage } from "./image-upload";
 import { ImageUrlCache } from "./snapshot-cache";
 import { t, trs } from "./i18n";
@@ -126,13 +127,6 @@ export interface SwarmViewCallbacks {
   onLoadPicker?: (thread: string) => Promise<unknown>;
   onOpenThread: (threadId: string) => void;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
 }
 
 function str(o: Record<string, unknown>, k: string): string {

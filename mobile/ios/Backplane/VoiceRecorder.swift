@@ -24,7 +24,6 @@ final class VoiceRecorder {
     private var chain: Task<Void, Never>?
     private var started = Date()
     private var dead = false
-    private var fake = false
 
     enum Start { case ok, refused, failed }
 
@@ -39,7 +38,6 @@ final class VoiceRecorder {
         #if DEBUG
         // a Mac without a microphone (a CI simulator): BACKPLANE_VOICE_FAKE=1 sends a tone, so the rest of the path can be driven
         if ProcessInfo.processInfo.environment["BACKPLANE_VOICE_FAKE"] == "1" {
-            fake = true
             timer = Timer.scheduledTimer(withTimeInterval: Self.pieceSeconds, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.take(Self.tone()); self?.tick() }
             }
@@ -104,7 +102,7 @@ final class VoiceRecorder {
     }
 
     private func reset() {
-        active = false; url = nil; token = nil; held = []; ending = false; buf = Data(); chain = nil; dead = false; fake = false
+        active = false; url = nil; token = nil; held = []; ending = false; buf = Data(); chain = nil; dead = false
     }
 
     private func take(_ d: Data) {
@@ -163,9 +161,8 @@ final class VoiceRecorder {
 
     // where a path on the paired hub is (/voice/in?s=…), and its token
     static func target(_ link: String, _ path: String) -> (url: URL, token: String?)? {
-        guard let p = URLComponents(string: path), let ws = Pairing.socket(link),
-              let wc = URLComponents(url: ws, resolvingAgainstBaseURL: false) else { return nil }
-        let token = wc.queryItems?.first { $0.name == "token" }?.value
+        guard let p = URLComponents(string: path) else { return nil }
+        let token = Pairing.token(link)
         guard let u = Pairing.http(link, path: p.path, query: p.queryItems ?? [], token: false) else { return nil }
         return (u, token)
     }

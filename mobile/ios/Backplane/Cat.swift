@@ -86,10 +86,6 @@ func catPath(_ d: String) -> Path {
     return p
 }
 
-private func catColor(_ c: Int) -> Color {
-    Color(red: Double((c >> 16) & 255) / 255, green: Double((c >> 8) & 255) / 255, blue: Double(c & 255) / 255)
-}
-
 // A cat of size x size. It animates while any part moves, unless the
 // system asks for reduced motion (then it holds its first pose).
 struct CatView: View {
@@ -134,10 +130,10 @@ struct CatView: View {
                     }
                     c.opacity = min(max(op, 0), 1)
                     if let f = p.fill {
-                        c.fill(paths[i], with: .color(catColor(f)), style: FillStyle(eoFill: true))
+                        c.fill(paths[i], with: .color(BrandArt.rgb(f)), style: FillStyle(eoFill: true))
                     }
                     if let l = p.stroke {
-                        c.stroke(paths[i], with: .color(catColor(l)), style: StrokeStyle(lineWidth: p.sw, lineCap: .round, lineJoin: .round))
+                        c.stroke(paths[i], with: .color(BrandArt.rgb(l)), style: StrokeStyle(lineWidth: p.sw, lineCap: .round, lineJoin: .round))
                     }
                 }
             }

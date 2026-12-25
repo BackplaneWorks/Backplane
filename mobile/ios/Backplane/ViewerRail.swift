@@ -499,7 +499,6 @@ enum ViewerRail {
         return DViewerRailTab(id: id, tab: tab, label: tab, group: group, disabled: false, on: false, why: "")
     }
 
-    static func tabForId(_ id: String) -> String? { idToTab[id] }
     static func idForTab(_ tab: String) -> String { tabToId[tab] ?? tab.lowercased() }
 
     /// Filter and map the hub's ordered `viewer.rail` entries to the phone strip.
@@ -510,7 +509,6 @@ enum ViewerRail {
         entries.compactMap { e in
             if e.fold { return nil }
             if e.group == "tools" || e.group == "layout" || e.id == "split" { return nil }
-            if e.id == "simulation" { return nil }
             if e.id == "gerbers" && !gerbersSupported { return nil }
             guard let tab = idToTab[e.id] else { return nil }
             let isDisabled = e.state == "disabled"

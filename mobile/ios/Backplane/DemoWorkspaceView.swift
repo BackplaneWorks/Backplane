@@ -41,7 +41,6 @@ struct DemoWorkspaceView: View {
     @State private var toolsExpanded = true
     private let demoPaths = "boards/sensor-node · mech/enclosure.step"
     private let demoToolTags = "kicad_edit · drc · solidcraft"
-    private let demoStepFile = "mech/enclosure.step"
 
     private var demoTools: [DemoToolItem] {
         [
