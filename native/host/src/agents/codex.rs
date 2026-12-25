@@ -315,6 +315,8 @@ fn told_fold(earlier: usize, xs: &[String]) -> String {
     format!("{TOLD_HEAD}{more}\n\n{}", xs[skip..].iter().map(|x| format!("- {}", one(x))).collect::<Vec<_>>().join("\n\n"))
 }
 
+/// The ride without the message `id`.
+pub fn ride_drop(v: &str, id: &str) -> String { let mut xs = ride_entries(v); xs.retain(|(i, _, _)| i != id); ride_show_entries(&xs) }
 pub fn ride_input(v: &str) -> String { ride_read(v).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n") }
 pub fn ride_block(v: &str) -> String {
     format!("[Backplane] Incoming messages, sent to you while this turn ran. Each is shown to you once; take them into account now:\n\n{}", ride_read(v).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n---\n\n"))

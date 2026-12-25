@@ -781,6 +781,13 @@ impl Mcp {
                     crate::term::tools::call(&hub, &th, "task_pause", &a).await.unwrap_or_else(|| fail("unknown tool"))
                 }).await
             }
+            // it only waits (up to 2 minutes): a message that came in ends the wait, and the answer is the terminal as it is now
+            "terminal_read" => {
+                let read = |a: Value| async move { crate::term::tools::call(&ag.hub, thread, name, &a).await.unwrap_or_else(|| fail("unknown tool")) };
+                let mail = async { while !ag.mail_waits(thread) { tokio::time::sleep(std::time::Duration::from_millis(250)).await } };
+                let r = tokio::select! { biased; r = read(a.clone()) => Some(r), _ = mail => None };
+                match r { Some(r) => r, None => read(json!({"id": a["id"], "waitMs": 0})).await }
+            }
             n if crate::term::tools::NAMES.contains(&n) => crate::term::tools::call(&ag.hub, thread, n, &a).await.unwrap_or_else(|| fail("unknown tool")),
             "viewer_show" => if a.get("render").and_then(Value::as_bool) == Some(true) { ag.viewer_show_and_render(thread, &a).await } else { ag.viewer_show(thread, sv(&a, "path"), sv(&a, "kind"), true, true).await },
             "tscircuit_export" => {

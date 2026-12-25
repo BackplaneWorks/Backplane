@@ -3,8 +3,9 @@
 // (bg-wake.jsonl, stop-steer.jsonl), keyed to the uuids the hub sends. No
 // model runs. Each user line's uuid gets command_lifecycle queued, started
 // and completed (or cancelled), its result before its completion; commands
-// queue and run one at a time; an interrupt answers {still_queued: []} and
-// cancels the running command and the queued ones.
+// queue and run one at a time; an interrupt cancels the running command and
+// answers {still_queued: [..]}: those run next, by themselves, unless
+// cancel_async_message withdrew them first (measured with 2.1.356).
 //
 // The mode is BP_STANDIN_MODE, or "mode:<name>" in the first message:
 //   wake         the first command starts a background shell that ends
@@ -16,8 +17,19 @@
 //   stop         a command works until it is interrupted (20 s at most)
 //   pair         each command works BP_WORK_MS (1500), so a second sent
 //                at once waits queued (stop-steer.jsonl l.20-33)
-//   (any mode)   a user line with priority "now" while a command runs
-//                interrupts it and runs next, ahead of the queue
+//   (any mode)   a user line that comes while a command runs, as measured
+//                with Claude Code 2.1.356 on 25 Dec 2026:
+//                - "now", in a step of tool calls: the running call ends
+//                  normally, every call of the step that had not started is
+//                  refused ("The user doesn't want to take this action right
+//                  now ..."), the turn ends (aborted_tools, not an error)
+//                  and the line runs next, ahead of the queue. While text is
+//                  written (not measured): the text is cut
+//                  A running MCP call does not end normally: it is cut off
+//                  ("interrupted before a result was received")
+//                - "next" (or no priority): nothing is refused; read after
+//                  the step's calls, in the same turn; with no call to come,
+//                  it runs as the next turn. "later": always the next turn
 //   noLC         an old CLI: no lifecycles, init says 2.0.0
 //   exit-held    a child holds stdout open (30 s), the process exits 3
 //   result-exit  a result, then exit with a child holding stdout
@@ -40,6 +52,9 @@
 //                "mcp:N" runs N Backplane MCP calls (viewer_show);
 //                "replies:N" posts N short replies, each after a Bash call;
 //                "hold:MS" runs a last Bash call MS before its result;
+//                "steps:300+200,100" runs steps of Bash calls (ms each; "m300": an MCP call): here
+//                two calls in one step, the second once the first ended, then
+//                a step of one;
 //                "agents:N" runs N background subagents (Agent calls)
 //                that finish once the text is posted;
 //                "agentsteps:N" gives each one N tool/text activity rows
@@ -100,7 +115,7 @@ import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 // `claude --version` (the hub's probe for Settings › Agents) answers at once
 if (args[0] === "--version") {
-  process.stdout.write("2.1.286 (Claude Code)\n");
+  process.stdout.write("2.1.356 (Claude Code)\n");
   process.exit(0);
 }
 // BP_STANDIN_SUMMARY=1: a one-shot (the hub's writing model: a title, a `/give` summary, a side question; `--no-session-persistence`) reads its text on stdin and
@@ -144,7 +159,7 @@ const lc = (u: string, state: string) => {
 };
 const init = () =>
   emit({ type: "system", subtype: "init", cwd: process.cwd(), session_id: session, tools: ["Bash"], mcp_servers: [], model: "claude-haiku-4-5-20251001",
-    permissionMode: "bypassPermissions", apiKeySource: "none", claude_code_version: mode === "noLC" || mode === "tail-nonl" ? "2.0.0" : "2.1.286",
+    permissionMode: "bypassPermissions", apiKeySource: "none", claude_code_version: mode === "noLC" || mode === "tail-nonl" ? "2.0.0" : (process.env.BP_STANDIN_VERSION ?? "2.1.356"),
     capabilities: mode === "noLC" ? [] : ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1"], uuid: rnd() });
 let msgN = 0;
 const say = (text: string) => {
@@ -174,7 +189,7 @@ const bgStart = () => {
   return { task, tool };
 };
 
-type Cmd = { uuid: string; text: string };
+type Cmd = { uuid: string; text: string; priority?: string };
 const queue: Cmd[] = [];
 let busy = false;
 let interrupted = false;
@@ -182,6 +197,37 @@ let wake: { task: string; tool: string } | null = null;
 let wakeDue = false;
 const stoppedTasks = new Set<string>();
 let first = true;
+
+const REFUSED = "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
+const CUT = "The tool call was interrupted before a result was received. It may or may not have completed on the server \u2014 verify before assuming it succeeded, and retry if needed.";
+// what the running turn has read on its way ("next" lines): each completes with it, before its result
+let folded: Cmd[] = [];
+const endFolded = () => { for (const c of folded.splice(0)) lc(c.uuid, "completed"); };
+/** One step of Bash calls, all called at once, run one after another. True: a "now" line came, and the turn is over. */
+const bashStep = async (c: Cmd, calls: { command: string; ms: number; out: string; mcp?: boolean }[]) => {
+  const step = calls.map((x) => ({ ...x, id: `toolu_${rnd()}` })), msg = `msg_${rnd()}`;
+  for (const x of step) emit({ type: "assistant", message: { id: msg, type: "message", role: "assistant", model: "claude-haiku-4-5-20251001",
+    content: [{ type: "tool_use", id: x.id, name: x.mcp ? "mcp__backplane__terminal_read" : "Bash", input: x.mcp ? { id: x.command } : { command: x.command } }], usage: { input_tokens: 10, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
+  for (const x of step) {
+    const refused = interrupted;
+    if (!refused) { log(`CALL START ${x.command.split("\n")[0]}`); await (x.mcp ? waitOrInterrupt(x.ms) : sleep(x.ms)); }
+    const cut = !refused && !!x.mcp && interrupted; // a "now" line cuts a running MCP call off; a running Bash command it lets finish
+    log(`CALL ${refused ? "REFUSED" : cut ? "CUT" : "END"} ${x.command.split("\n")[0]}`);
+    emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: x.id, content: refused ? REFUSED : cut ? CUT : x.out, ...(refused || cut ? { is_error: true } : {}) }] }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
+  }
+  if (interrupted) {
+    endFolded();
+    emit({ type: "result", subtype: "success", is_error: false, terminal_reason: "aborted_tools", duration_ms: 10, num_turns: 1, result: "", session_id: session, total_cost_usd: 0, usage: {}, modelUsage: {}, uuid: rnd() });
+    lc(c.uuid, "cancelled");
+    return true;
+  }
+  for (let i = 0; i < queue.length; ) {
+    if (queue[i].priority === "later") { i++; continue; }
+    const m = queue.splice(i, 1)[0];
+    folded.push(m); lc(m.uuid, "started"); log(`READ ${m.uuid} ${m.text.slice(0, 80)}`);
+  }
+  return false;
+};
 
 const waitOrInterrupt = async (ms: number) => {
   const end = Date.now() + ms;
@@ -617,15 +663,13 @@ async function run(c: Cmd, firstOne: boolean) {
         content: [{ type: "text", text: `Reply ${k} of ${tag}: check ${k} passed.` }], usage: { input_tokens: 10, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
       await sleep(ms);
     }
+    // "steps:300+200,100": steps of Bash calls
+    const steps = /steps:([\dm+,]+)/.exec(c.text)?.[1];
+    for (const [i, st] of (steps ? steps.split(",") : []).entries())
+      if (await bashStep(c, st.split("+").map((ms, k) => ({ command: `step${i + 1}.${k + 1}`, mcp: ms.startsWith("m"), ms: Number(ms.replace("m", "")), out: `ok ${i + 1}.${k + 1}` })))) return;
     // "hold:MS": a last Bash call that runs MS before its result
     const hold = Number(/hold:(\d+)/.exec(c.text)?.[1] ?? 0);
-    if (hold > 0) {
-      const id = `toolu_${rnd()}`;
-      emit({ type: "assistant", message: { id: `msg_${rnd()}`, type: "message", role: "assistant", model: "claude-haiku-4-5-20251001",
-        content: [{ type: "tool_use", id, name: "Bash", input: { command: `kicad-cli pcb drc board.kicad_pcb\n# ${tag}` } }], usage: { input_tokens: 10, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
-      await sleep(hold);
-      emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "0 violations" }] }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
-    }
+    if (hold > 0 && await bashStep(c, [{ command: `kicad-cli pcb drc board.kicad_pcb\n# ${tag}`, ms: hold, out: "0 violations" }])) return;
     // "agents:N": N subagents in the background (task_started), ended after the text
     const agents = Array.from({ length: Number(/agents:(\d+)/.exec(c.text)?.[1] ?? 0) }, (_, k) => {
       // as Claude Code 2.1.286 says it: the Agent call's input, task_started's
@@ -695,6 +739,7 @@ async function run(c: Cmd, firstOne: boolean) {
     for (const a of agents)
       emit({ type: "system", subtype: "task_notification", task_id: a.task, tool_use_id: a.tool, status: "completed", summary: `${a.task} done`,
         usage: { total_tokens: 1200 * agentSteps + 800, tool_uses: Math.ceil(agentSteps / 2), duration_ms: 5000 }, session_id: session });
+    endFolded();
     result(full);
     lc(c.uuid, "completed");
     return;
@@ -738,10 +783,17 @@ rl.on("line", (line) => {
   let o: any;
   try { o = JSON.parse(line); } catch { return; }
   if (o.type === "control_request" && o.request?.subtype === "interrupt") {
-    emit({ type: "control_response", response: { subtype: "success", request_id: o.request_id, response: { still_queued: [] } } });
-    interrupted = true;
-    for (const c of queue.splice(0)) lc(c.uuid, "cancelled");
+    emit({ type: "control_response", response: { subtype: "success", request_id: o.request_id, response: { still_queued: queue.map((c) => c.uuid) } } });
+    interrupted = true; // what is still queued starts a turn of its own right after this one (measured)
     log("INT");
+    return;
+  }
+  // a queued message is withdrawn: true while it waits, false once it was read
+  if (o.type === "control_request" && o.request?.subtype === "cancel_async_message") {
+    const uuid = o.request.message_uuid, i = queue.findIndex((c) => c.uuid === uuid);
+    if (i >= 0) { queue.splice(i, 1); lc(uuid, "cancelled"); }
+    emit({ type: "control_response", response: { subtype: "success", request_id: o.request_id, response: i >= 0 ? { cancelled: true, message_uuid: uuid } : { cancelled: false } } });
+    log(`WITHDRAW ${uuid} ${i >= 0}`);
     return;
   }
   // stop_task: one background task stops (its row says "stopped"), the rest and the turn go on
@@ -770,15 +822,15 @@ rl.on("line", (line) => {
   const uuid = o.uuid ?? rnd();
   log(`USER ${uuid} ${text.slice(0, 80)}`);
   lc(uuid, "queued");
-  // priority "now" (a person's message into a running turn): as Claude Code does, the running
-  // command is interrupted (its partial text kept, the turn ends cancelled) and this one runs next
+  // priority "now": the turn ends as soon as it can (a running tool call finishes, those behind it are
+  // refused; text is cut, its part kept) and this one runs next
   if (o.priority === "now" && busy) {
     log(`NOW ${uuid}`);
     interrupted = true;
     queue.unshift({ uuid, text });
     return;
   }
-  queue.push({ uuid, text });
+  queue.push({ uuid, text, priority: o.priority });
   pump();
 });
 rl.on("close", () => {

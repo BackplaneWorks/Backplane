@@ -19,6 +19,9 @@ pub fn hub_uuid(now: u64, key: &str) -> String {
 /// Claude.interrupt
 pub fn interrupt_line(rid: &str) -> String { json!({"type":"control_request","request_id":rid,"request":{"subtype":"interrupt"}}).to_string() }
 
+/// Withdraws a message the CLI still holds queued. Without it an interrupt leaves the message there and Claude Code starts a turn with it by itself (agents/arrive.rs).
+pub fn withdraw_line(uuid: &str) -> String { json!({"type":"control_request","request_id":format!("drop-{uuid}"),"request":{"subtype":"cancel_async_message","message_uuid":uuid}}).to_string() }
+
 /// Hub.title.of: a thread still called "New thread" takes its first line, 60 characters at most.
 pub fn title_of(text: &str) -> String {
     let line = text.lines().next().unwrap_or("").trim().to_string();

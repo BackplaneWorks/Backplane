@@ -446,9 +446,12 @@ impl Agents {
         let end = tokio::time::Instant::now() + if a.get("_now").and_then(Value::as_bool).unwrap_or(false) { Duration::ZERO } else { Duration::from_secs(wait_clamp(a.get("timeoutMs").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(30000))) };
         loop {
             let (running, (busy, titles)) = { let w = self.world().await; (w.running(target), w.work(target)) }; let done = !running && busy == 0; // Mcp.done.w: nothing out of hand either
-            if done || tokio::time::Instant::now() >= end {
+            let mail = !done && self.mail_waits(thread); // a message for the caller waits behind this call: it ends now (agents/arrive.rs)
+            if done || mail || tokio::time::Instant::now() >= end {
                 let last = self.last_reply(target).await; let turn = self.hub.model().await.threads.get(target).map(|t| t.turn.clone()).unwrap_or_default();
-                return (true, json!({"threadId":target,"turn":turn,"done":done,"waiting":busy,"work":titles,"lastReply":last.chars().take(8000).collect::<String>()}))
+                let mut out = json!({"threadId":target,"turn":turn,"done":done,"waiting":busy,"work":titles,"lastReply":last.chars().take(8000).collect::<String>()});
+                if mail { out["note"] = json!(super::arrive::WAIT_ENDED) }
+                return (true, out)
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }

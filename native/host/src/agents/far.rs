@@ -220,7 +220,11 @@ impl Agents {
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(super::tools::wait_clamp(a.get("timeoutMs").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(30000)));
         loop {
             match self.hub.far_call(link, thread, "thread_wait_now", a).await {
-                Ok((true, body)) => { if body["done"].as_bool().unwrap_or(false) || tokio::time::Instant::now() >= end { return (true, prefixed(link, body)) } }
+                Ok((true, mut body)) => {
+                    let done = body["done"].as_bool().unwrap_or(false); let mail = !done && self.mail_waits(thread);
+                    if mail { body["note"] = json!(super::arrive::WAIT_ENDED) }
+                    if done || mail || tokio::time::Instant::now() >= end { return (true, prefixed(link, body)) }
+                }
                 Ok((false, body)) => return (false, body),
                 Err(e) => return fail(&e),
             }
