@@ -316,10 +316,14 @@ impl Src {
     }
 }
 impl Proj {
+    /// `saved` (the review's): only what is missing. A check that is of the saved files, or running on them now, is not asked for again: a
+    /// long DRC would start over as it ended, and its result be waited for in vain.
     fn request_run(&mut self, source: &str, full: bool, saved: bool) {
         for s in SOURCES {
             if (source.is_empty() || source == s) && self.has(s) {
                 let x = self.src(s);
+                let going = x.sched.running_since > 0 && !x.sched.running_editor && x.sched.running_rev == x.sched.disk_rev;
+                if saved && (going || (state_word(x) == "fresh" && !(x.in_editor && x.unsaved))) { continue }
                 x.sched.demand = true;
                 x.full_next = full;
                 x.saved_next |= saved;
