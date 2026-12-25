@@ -757,3 +757,32 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     hub.commit(&json!({"$":"SettingSet","key":format!("mail.private.told.{}", json!([bub, "thread:t-d"])),"value":"","at":now_s()})).await.unwrap();
     assert_eq!(tell().await, "batched", "the withdrawn key is free again");
 }
+
+#[tokio::test] async fn a_far_card_outlasts_a_mirror_that_is_behind_and_ends_keep_the_order_they_were_made_in() {
+    use crate::bots::mail::gate::SPACING;
+    let (hub, bots, _rec, bub, chat) = uber("flood-order").await;
+    let made = |id: &str, turn: &str| [json!({"$":"ThreadCreated","id":id,"project":"","title":"Far","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}), json!({"$":"TurnChanged","thread":id,"state":turn,"at":3})];
+    hub.mirrors().fold("L", &[made("L~t-lag", "running"), made("L~t-tie", "completed"), made("L~t-land", "failed")].concat());
+    let (base, bots2) = (now_s(), bots.clone());
+    let end = move |th: &'static str, state: &'static str, text: &'static str, at: u64, seq: u64| { let (bots, bub) = (bots2.clone(), bub.clone()); async move {
+        let w = bots.world().await;
+        bots.file_operational(&w, at, &crate::bots::mail::Origin::new(&format!("thread:L~{th}"), "thread", ""), &format!("bot:{bub}"), &format!("Thread {state}: Far (backplane://thread/L~{th})\n{text}"), &format!("owner:[\"u1\",\"m2\",\"triage-end:{th}:{at}-{seq}\"]"), "fyi", vec![]).await.unwrap();
+        drop(w); settle(&bots).await;
+    } };
+    end("t-lag", "completed", "Milled the lid.", base, 5).await;
+    // one second, newest first: the retry that worked, then the failure before it
+    end("t-tie", "completed", "Sliced the case.", base, 9).await; end("t-tie", "failed", "The printer jammed.", base, 7).await;
+    // a landing made before a failure that came first: both are news
+    end("t-land", "failed", "The release build broke.", base, 9).await;
+    end("t-land", "completed", "Landed https://github.com/BackplaneWorks/Backplane/pull/4242 on main.", base - 60, 3).await;
+    flush(&bots, HELD).await;
+    let shown = shown_lines(&hub, &chat);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("Sliced the case.") && !shown[0].contains("The printer jammed."), "{shown:?}");
+    assert!(shown[0].contains("The release build broke.") && shown[0].contains("4242"), "{shown:?}");
+    assert!(!shown[0].contains("Milled the lid."), "its machine's mirror still says running");
+    hub.mirrors().fold("L", &[json!({"$":"TurnChanged","thread":"L~t-lag","state":"completed","at":4})]);
+    flush(&bots, HELD + SPACING + 1).await;
+    let shown = shown_lines(&hub, &chat);
+    assert!(shown.len() == 2 && shown[1].contains("Milled the lid."), "{shown:?}");
+}

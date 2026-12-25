@@ -389,7 +389,8 @@ impl<'a> Ctx<'a> {
         let kind = entry["kind"].as_str().unwrap_or("").to_string();
         let mut xs = items(&self.setting(&batch_key(bot), "[]"));
         let th = entry["thread"].as_str().unwrap_or("");
-        xs.retain(|i| !(i["done"] == true && !th.is_empty() && i["thread"] == th && !lasting(i)));
+        let older = entry["older"] == true; // a landing whose mail came late is news beside the newer end, not in its place
+        xs.retain(|i| older || !(i["done"] == true && !th.is_empty() && i["thread"] == th && !lasting(i)));
         xs.push(entry);
         let due = self.tell_when(bot, &kind);
         let cs = vec![set(batch_key(bot), &jshow(json!(xs)), self.now), set(due_key(bot), &due.to_string(), self.now)];
@@ -408,7 +409,9 @@ impl<'a> Ctx<'a> {
         if lasting(i) { return Fate::Tell }
         let word = if self.th(th).turn == "running" { "running" } else { self.f.status.get(th).map_or("", String::as_str) };
         let on = match i["kind"].as_str().unwrap_or("") { "completed" => matches!(word, "running" | "monitoring" | "limit" | "failed"), "failed" => matches!(word, "running" | "done"), _ => word == "running" };
-        if on { Fate::Again } else { Fate::Tell }
+        // another machine's mirror can be behind the report it is held against: the card waits for it to agree, or for the thread's next end to replace it
+        let behind = crate::net::far::is(th) && self.now < i["at"].as_u64().unwrap_or(0) + UNKNOWN;
+        if !on { Fate::Tell } else if behind { Fate::Wait } else { Fate::Again }
     }
     /// Gate.flush: a batch whose time has come is ONE message in the person's chat
     pub fn tell_flush(&mut self, bot: &str) -> Step {
