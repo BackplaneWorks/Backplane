@@ -64,13 +64,24 @@ impl Parts {
     }
 }
 
-/// The "Working..." row's rate: 12 steps a second.
-pub const PULSE: Duration = Duration::from_millis(83);
-/// The working square's breath (0..1, 1.1 s there and back, eased) and the dots' count (1..3, 1.8 s round) at `t`.
-pub fn pulse(t: Duration) -> (f32, usize) {
+/// The "Working..." row's rate: 5 steps a second. Each one draws the whole window again (GPUI has no partial redraw), so a step costs what a frame does.
+pub const PULSE: Duration = Duration::from_millis(200);
+/// How long each count of dots stays: three steps, so the dots and the square change in the same frame.
+const DOTS: Duration = Duration::from_millis(600);
+/// The working square's breath (0..1, eased, there and back in 1.2 s: the same six poses every time) and the dots' count (1..3, 1.8 s round) at `t`.
+/// `still`: the system asks for less motion, and the square stays whole while only the dots count.
+pub fn pulse(t: Duration, still: bool) -> (f32, usize) {
     let ms = t.as_millis() as u64;
-    let d = bounce(ease_in_out)((ms % 1100) as f32 / 1100.0);
-    (d, 1 + (((ms % 1800) as f32 / 1800.0 * 3.0) as usize).min(2))
+    let step = PULSE.as_millis() as u64;
+    let d = if still { 1.0 } else { bounce(ease_in_out)((ms / step * step % 1200) as f32 / 1200.0) };
+    (d, 1 + (ms / DOTS.as_millis() as u64 % 3) as usize)
+}
+/// How long after `t`, when the row was drawn, to draw it again: at the next step, or the one after when that is less than half a step away. A machine
+/// that takes longer than that to draw a frame skips poses rather than draw one after the other.
+pub fn pulse_wait(t: Duration, still: bool) -> Duration {
+    let step = if still { DOTS } else { PULSE }.as_millis() as u64;
+    let left = step - t.as_millis() as u64 % step;
+    Duration::from_millis(if left * 2 < step { left + step } else { left })
 }
 
 impl Backplane {
