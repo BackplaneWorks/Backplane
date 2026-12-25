@@ -24,13 +24,44 @@ pub fn next(now: u64, st: &mut St, stamp: &str, free_mb: u64) -> Act {
     Act::Run
 }
 
-/// The design's stamp: the sizes and times of its board, schematics and fab files (cheap: no file is read).
+fn at(p: &Path) -> Option<String> { let m = std::fs::metadata(p).ok()?; Some(format!("{}:{}:{:?}", p.display(), m.len(), m.modified().ok())) }
+/// What was read of a file (a sheet's sub-sheets, a project's rules), kept until the file changes.
+#[derive(Default)]
+struct Read { of: HashMap<PathBuf, (String, Vec<String>)>, #[cfg(test)] reads: usize }
+const READ_CAP: usize = 1024;
+impl Read {
+    fn get(&mut self, p: &Path, at: &str, read: impl FnOnce(&[u8]) -> Vec<String>) -> Vec<String> {
+        if let Some((a, v)) = self.of.get(p) { if a == at { return v.clone() } }
+        let Ok(b) = std::fs::read(p) else { return vec![] };
+        #[cfg(test)] { self.reads += 1 }
+        let v = read(&b); if self.of.len() >= READ_CAP { self.of.clear() }
+        self.of.insert(p.to_path_buf(), (at.to_string(), v.clone())); v
+    }
+}
+/// Sheets followed from the root sheet, the BOM's bound.
+const MAX_SHEETS: usize = 64;
+/// The design's stamp: the sizes and times of its board, every sheet its root sheet reaches, its custom rules and fab files, and the rules
+/// in its .kicad_pro (their content: KiCad writes its windows there too). A look costs file times; a file is read when it is new or changed.
 pub fn stamp(root: &Path) -> String {
+    static READ: OnceLock<Mutex<Read>> = OnceLock::new();
+    stamp_with(root, &mut READ.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()))
+}
+fn stamp_with(root: &Path, kept: &mut Read) -> String {
     let f = crate::files::kicad::project::read(&root.to_string_lossy());
     let mut v: Vec<String> = vec![];
-    let mut add = |p: &Path| if let Ok(m) = std::fs::metadata(p) { v.push(format!("{}:{}:{:?}", p.display(), m.len(), m.modified().ok())) };
-    for p in [&f.pcb, &f.sch] { if !p.is_empty() { add(Path::new(p)) } }
-    for p in crate::settings::fab::find_fab(root) { add(&root.join(p)) }
+    if !f.pcb.is_empty() { v.extend(at(Path::new(&f.pcb))) }
+    let (mut sheets, mut i) = (if f.sch.is_empty() { vec![] } else { vec![f.sch.clone()] }, 0);
+    while i < sheets.len() {
+        let p = sheets[i].clone(); i += 1;
+        let Some(a) = at(Path::new(&p)) else { continue };
+        for s in kept.get(Path::new(&p), &a, |b| crate::files::kicad::plotread::kids(&p, b).sheets.into_iter().map(|(_, f)| f).collect()) { if sheets.len() < MAX_SHEETS && !sheets.contains(&s) { sheets.push(s) } }
+        v.push(a);
+    }
+    if f.pro.ends_with(".kicad_pro") {
+        let p = Path::new(&f.pro); v.extend(at(&p.with_extension("kicad_dru")));
+        if let Some(a) = at(p) { v.extend(kept.get(p, &a, |b| { use sha2::Digest; vec![hex::encode(sha2::Sha256::digest(crate::settings::order::rules_of(b)))] })) }
+    }
+    for p in crate::settings::fab::find_fab(root) { v.extend(at(&root.join(p))) }
     v.join("|")
 }
 
@@ -70,6 +101,24 @@ pub fn start(hub: &Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn review_policy_every_sheet_and_the_rules_are_looked_at_and_only_a_changed_file_is_read() {
+        let d = crate::plat::tmp::dir("reviewstamp"); let put = |f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();
+        let sheet = |to: &str| format!("(kicad_sch (version 20250114) (sheet (at 0 0) (size 10 10) (uuid \"s\") (property \"Sheetname\" \"S\" (at 0 0 0)) (property \"Sheetfile\" \"{to}\" (at 0 0 0))))");
+        put("a.kicad_pro", r#"{"board":{"design_settings":{"rules":{"min_clearance":0.2}},"viewports":[]}}"#); put("a.kicad_pcb", "(kicad_pcb)");
+        // root -> b -> c -> root: a loop ends
+        put("a.kicad_sch", &sheet("b.kicad_sch")); put("b.kicad_sch", &sheet("c.kicad_sch")); put("c.kicad_sch", &sheet("a.kicad_sch"));
+        let mut kept = Read::default(); let mut last = stamp_with(&d, &mut kept); assert_eq!(kept.reads, 4, "three sheets and the project");
+        assert_eq!(stamp_with(&d, &mut kept), last); assert_eq!(kept.reads, 4, "nothing changed: no file is read again");
+        let mut step = |f: &str, t: &str, reads: usize, changes: bool, why: &str| {
+            let before = kept.reads; put(f, t); let now = stamp_with(&d, &mut kept);
+            assert_eq!(now != last, changes, "{why}"); assert_eq!(kept.reads - before, reads, "{why}"); last = now;
+        };
+        step("c.kicad_sch", "(kicad_sch (version 20250114))", 1, true, "a sheet two levels down was saved: that one is read");
+        step("a.kicad_dru", "(version 1)", 0, true, "custom rules");
+        step("a.kicad_pro", r#"{"board":{"design_settings":{"rules":{"min_clearance":0.25}},"viewports":[]}}"#, 1, true, "a rule");
+        step("a.kicad_pro", r#"{"board":{"design_settings":{"rules":{"min_clearance":0.25}},"viewports":[{"name":"v"}]}}"#, 1, false, "KiCad's windows");
+        step("notes.txt", "x", 0, false, "no design file");
+    }
     #[test] fn review_policy_a_save_runs_once_quiet_and_never_twice() {
         let mut st = St::default();
         assert_eq!(next(1000, &mut st, "a", 0), Act::Nothing, "what was there when first seen is no save");

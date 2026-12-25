@@ -384,7 +384,7 @@ pub async fn verify_gerbers(
 #[derive(PartialEq)]
 struct OnDisk { files: String, revs: (String, String) }
 fn on_disk(root: &Path) -> OnDisk {
-    let files: Vec<PathBuf> = crate::settings::order::design_files(root).iter().map(|p| root.join(crate::plat::fs::name_from(&p[2..]))).collect();
+    let files: Vec<PathBuf> = crate::settings::order::design_files(root).iter().chain(&crate::settings::order::rule_files(root)).map(|p| root.join(crate::plat::fs::name_from(&p[2..]))).collect();
     OnDisk { files: crate::files::kicad::checkrun::stamps(&files), revs: revs_now(root) }
 }
 fn revs_now(root: &Path) -> (String, String) {
@@ -499,8 +499,6 @@ fn kept_order(root: &Path, fingerprint: &str) -> Option<Value> {
 /// The kept order review, when it is of the design as it is now: by its fingerprint, and by the files its DRC and ERC ran on. A run kept
 /// before both were taken of the same files can carry this design's fingerprint and an older design's DRC.
 pub fn current(root: &Path) -> Option<Value> { kept_order(root, &crate::settings::order::fingerprint(root)).filter(|v| rev_is(&v["rev"], &revs_now(root))) }
-/// Whether the kept order review carries this fingerprint with a DRC or ERC of other files (order_review, for a record made on such a run).
-pub fn misfiled(root: &Path, fingerprint: &str) -> bool { kept_order(root, fingerprint).is_some_and(|v| !rev_is(&v["rev"], &revs_now(root))) }
 
 /// The tool's answer: the run's summary and its findings (the first `max`), each with its id, severity in the review's words, where and the fix.
 pub fn answer(v: &Value, max: usize) -> Value {

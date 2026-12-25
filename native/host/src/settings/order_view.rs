@@ -4,30 +4,87 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, io::Read, path::{Path, PathBuf}, sync::{LazyLock, Mutex, RwLock}, time::{Duration, Instant}};
 
-/// Od.print: the design's fingerprint: the names and contents of every board, schematic, model and fab file outside mfg/, extra/, .git/ and .backplane/, in name order.
-/// The same bytes 0.14's `find | sort | sha256sum | cut -c1-32` hashed, so a review 0.14 recorded stays current.
+/// Od.print: the design's files as a quote was made for them: the names and contents of every board, schematic, model and fab file outside
+/// mfg/, extra/, .git/ and .backplane/, in name order. The same bytes 0.14's `find | sort | sha256sum | cut -c1-32` hashed: a quote kept by any
+/// hub since is held against them, so they never change. Rules are not in it: they do not change what is made.
+pub fn design_print(root: &Path) -> String { let mut h = Sha256::new(); add_files(&mut h, root, &design_files(root)); hex::encode(h.finalize())[..32].to_string() }
+/// What a review rests on: the design's files (`design_files`), and the rules it was checked against: every .kicad_dru, and of every
+/// .kicad_pro what DRC and ERC read (`rules_of`). A review is current only while all of it is as it was.
+/// Not in it: mfg/ (an order exports it anew after the review), the libraries, a drawing sheet file, the fab profile.
+/// `REVIEW_PRINT` leads it, so a record of a hub that left the rules out is told from a changed design (`before_rules`).
 pub fn fingerprint(root: &Path) -> String {
-    let mut h = Sha256::new(); let mut buf = vec![0u8; 1 << 16];
-    for p in design_files(root) {
-        h.update(&p); h.update(b"\n");
+    let mut h = Sha256::new(); add_files(&mut h, root, &design_files(root));
+    for p in rule_files(root) {
+        if p.ends_with(b".kicad_dru") { add_files(&mut h, root, &[p]); continue }
+        let Ok(b) = std::fs::read(root.join(crate::plat::fs::name_from(&p[2..]))) else { continue };
+        h.update(&p); h.update(b"\n"); h.update(rules_of(&b));
+    }
+    format!("{REVIEW_PRINT}{}", &hex::encode(h.finalize())[..32])
+}
+const REVIEW_PRINT: &str = "2:";
+/// A recorded fingerprint of a hub that did not note the rules.
+pub fn before_rules(fp: &str) -> bool { !fp.is_empty() && !fp.starts_with(REVIEW_PRINT) }
+fn add_files(h: &mut Sha256, root: &Path, files: &[Vec<u8>]) {
+    let mut buf = vec![0u8; 1 << 16];
+    for p in files {
+        h.update(p); h.update(b"\n");
         if let Ok(mut f) = std::fs::File::open(root.join(crate::plat::fs::name_from(&p[2..]))) { while let Ok(n) = f.read(&mut buf) { if n == 0 { break } h.update(&buf[..n]) } }
     }
-    hex::encode(h.finalize())[..32].to_string()
 }
-/// The files the fingerprint is of ("./name" bytes), in name order.
-pub fn design_files(root: &Path) -> Vec<Vec<u8>> {
-    fn walk(dir: &Path, rel: &[u8], out: &mut Vec<Vec<u8>>) {
+/// The design's files ("./name" bytes), in name order.
+pub fn design_files(root: &Path) -> Vec<Vec<u8>> { files_named(root, &[b".kicad_pcb", b".kicad_sch", b".step", b".stp", b".dxf", b".fab.json"]) }
+/// The files the design is checked by (custom rules, projects), in name order.
+pub fn rule_files(root: &Path) -> Vec<Vec<u8>> { files_named(root, &[b".kicad_dru", b".kicad_pro"]) }
+fn files_named(root: &Path, ends: &[&[u8]]) -> Vec<Vec<u8>> {
+    fn walk(dir: &Path, rel: &[u8], ends: &[&[u8]], out: &mut Vec<Vec<u8>>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let name = crate::plat::fs::name_bytes(&e.file_name()); let n = name.as_slice();
             let mut p = rel.to_vec(); p.push(b'/'); p.extend_from_slice(n);
             if [&b"./mfg"[..], b"./extra", b"./.git", b"./.backplane"].contains(&p.as_slice()) || n == b"node_modules" || n.windows(6).any(|w| w == b"backup") { continue }
             let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() { if !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, out) } }
-            else if ft.is_file() && !n.starts_with(b"_autosave-") && [&b".kicad_pcb"[..], b".kicad_sch", b".step", b".stp", b".dxf", b".fab.json"].iter().any(|s| n.ends_with(s)) { out.push(p) }
+            if ft.is_dir() { if !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, ends, out) } }
+            else if ft.is_file() && !n.starts_with(b"_autosave-") && ends.iter().any(|s| n.ends_with(s)) { out.push(p) }
         }
     }
-    let mut files = vec![]; walk(root, b".", &mut files); files.sort(); files
+    let mut files = vec![]; walk(root, b".", ends, &mut files); files.sort(); files
+}
+/// The parts of a .kicad_pro that decide what DRC and ERC say, written one way whatever order KiCad wrote them in: board setup (rules,
+/// severities, exclusions), net classes, ERC's own, component classes, tuning, text variables, the grid, bus aliases and drawing sheets.
+/// Left out: what KiCad keeps there of its windows (layer presets, viewports, last paths, libraries, BOM and plot choices), colours, and
+/// the sizes a track or via can be picked from. Within board setup, net classes and ERC a key not known here counts: better one review too
+/// many. A file that is not JSON counts whole.
+pub fn rules_of(pro: &[u8]) -> Vec<u8> {
+    const PARTS: [(&str, &str); 13] = [("board", "design_settings"), ("net_settings", ""), ("erc", ""), ("component_class_settings", ""), ("time_domain_parameters", ""), ("tuning_profiles", ""), ("text_variables", ""),
+        ("schematic", "connection_grid_size"), ("schematic", "bus_aliases"), ("schematic", "page_layout_descr_file"), ("schematic", "top_level_sheets"), ("schematic", "variants"), ("pcbnew", "page_layout_descr_file")];
+    const NOT: [&str; 11] = ["meta", "track_widths", "via_dimensions", "diff_pair_dimensions", "tuning_pattern_settings", "net_colors", "pcb_color", "schematic_color", "wire_width", "bus_width", "line_style"];
+    fn write(v: &Value, all: bool, out: &mut String) {
+        match v {
+            Value::Object(m) => {
+                let mut ks: Vec<&String> = m.keys().filter(|k| all || !NOT.contains(&k.as_str())).collect(); ks.sort();
+                out.push('{'); for k in ks { out.push_str(&json!(k).to_string()); out.push(':'); write_key(k, &m[k], all, out); out.push(',') } out.push('}')
+            }
+            Value::Array(a) => { out.push('['); for x in a { write(x, all, out); out.push(',') } out.push(']') }
+            // 1, 1.0 and 1e0 are one size
+            Value::Number(n) => out.push_str(&n.as_f64().map_or_else(|| n.to_string(), |f| f.to_string())),
+            x => out.push_str(&x.to_string()),
+        }
+    }
+    // KiCad writes the exclusions in the order of its last run
+    // (a net is a person's own name too: none of NOT's)
+    fn write_key(k: &str, v: &Value, all: bool, out: &mut String) {
+        let all = all || k == "netclass_assignments";
+        let Some(a) = v.as_array().filter(|_| k == "drc_exclusions" || k == "erc_exclusions") else { return write(v, all, out) };
+        let mut xs: Vec<String> = a.iter().map(|x| { let mut s = String::new(); write(x, true, &mut s); s }).collect(); xs.sort(); out.push_str(&xs.join("\n"))
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(pro) else { return pro.to_vec() };
+    let mut out = String::new();
+    for (a, b) in PARTS {
+        let x = if b.is_empty() { &v[a] } else { &v[a][b] };
+        // a person's own names (text variables) are never one of NOT's
+        if !x.is_null() { out.push_str(&format!("{a}.{b}=")); write(x, a == "text_variables", &mut out); out.push('\n') }
+    }
+    out.into_bytes()
 }
 static FP_CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, String)>>> = LazyLock::new(Default::default);
 static FP_INFLIGHT: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -51,7 +108,7 @@ pub fn seed_fingerprint(root: &Path, fp: &str) {
 /// so `present.unified` and `with_state` never stall on directory walks or file hashing.
 pub fn cached_fingerprint(root: &Path) -> String {
     if !root.is_dir() { return String::new() }
-    if cfg!(test) { return fingerprint(root) }
+    if cfg!(test) { return design_print(root) }
     cached_fingerprint_with(root, FP_TTL)
 }
 pub(crate) fn cached_fingerprint_with(root: &Path, ttl: Duration) -> String {
@@ -68,14 +125,14 @@ pub(crate) fn cached_fingerprint_with(root: &Path, ttl: Duration) -> String {
         if FP_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
             let r = key.clone();
             handle.spawn_blocking(move || {
-                let fresh = if r.is_dir() { fingerprint(&r) } else { String::new() };
+                let fresh = if r.is_dir() { design_print(&r) } else { String::new() };
                 fp_cache_put(r.clone(), fresh);
                 FP_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&r);
             });
         }
         return cached.map(|(_, fp)| fp).unwrap_or_default();
     }
-    let fp = fingerprint(root);
+    let fp = design_print(root);
     fp_cache_put(key, fp.clone());
     fp
 }

@@ -23,8 +23,12 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
     assert!(said["design_review"]["counts"].is_object(), "the record rests on Backplane's own design review: {said}");
     assert!(std::fs::read_to_string(dir.join(".backplane/review.md")).unwrap().contains("one thing"), "review.md is the run's findings with the reviewer's notes");
     let rec: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".backplane/review.json")).unwrap()).unwrap();
-    assert_eq!(rec["verdict"], "issues"); assert_eq!(rec["issues"], json!(["Shade: walls 0.6 mm, need 0.8"])); assert_eq!(rec["fingerprint"].as_str().unwrap().len(), 32);
+    assert_eq!(rec["verdict"], "issues"); assert_eq!(rec["issues"], json!(["Shade: walls 0.6 mm, need 0.8"])); assert_eq!(rec["fingerprint"], crate::settings::order::fingerprint(&dir));
     let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; let s: Value = serde_json::from_str(&t).unwrap(); assert_eq!((s["state"].clone(), s["verdict"].clone()), (json!("current"), json!("issues")));
+    std::fs::write(dir.join("a.kicad_dru"), "(version 1)").unwrap(); // the board is as it was: the rules it is checked against are not
+    let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["state"], "stale", "{t}");
+    std::fs::remove_file(dir.join("a.kicad_dru")).unwrap();
+    let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["state"], "current", "{t}");
     std::fs::write(dir.join("a.kicad_pcb"), "(kicad_pcb changed)").unwrap();
     let (_, t) = call(&r.ag, "order_review", json!({"action":"check"})).await; assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["state"], "stale");
     r.ag.shutdown();
@@ -60,6 +64,10 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
     call(&r.ag, "order_review", json!({"action":"record","verdict":"ok","summary":"fine"})).await;
     let from = len(&r.hub).await; let (_, t) = call(&r.ag, "order_review", json!({"action":"gate"})).await; assert!(t.contains("go on with the order"), "{t}");
     tokio::time::sleep(Duration::from_millis(200)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")));
+    // passed, but recorded by a hub that did not note the rules: asked again, and the person reads why
+    std::fs::write(dir.join(".backplane/review.json"), json!({"fingerprint":crate::settings::order::design_print(&dir),"verdict":"ok","summary":"fine","issues":[],"at":1}).to_string()).unwrap();
+    let from = len(&r.hub).await; let (_, t) = call(&r.ag, "order_review", json!({"action":"gate"})).await; assert!(t.contains("no current manufacturing review"), "{t}");
+    let ev = opened(r.hub.clone(), from).await; assert!(ev.iter().any(|e| is(e, "AskOpened") && e["detail"].as_str().unwrap().contains("made by an earlier Backplane") && e["options"] == "Review for manufacturing\nOrder without a review"), "{ev:?}");
     r.ag.shutdown();
 }
 
@@ -315,6 +323,7 @@ fn review_case(case: &str) {
 #[cfg(unix)] #[test] fn a_review_after_two_saves_in_a_row_is_of_the_last() { review_case("two") }
 #[cfg(unix)] #[test] fn a_design_saved_in_every_pass_leaves_no_current_review() { review_case("always") }
 #[cfg(unix)] #[test] fn an_unchanged_design_is_answered_from_the_kept_result() { review_case("same") }
+#[cfg(unix)] #[test] fn a_record_is_held_against_the_rules_not_the_files_times() { review_case("times") }
 #[cfg(unix)] #[test] fn an_older_hubs_wrongly_filed_review_is_not_current() { review_case("old") }
 
 #[tokio::test(flavor = "multi_thread")] async fn review_probe() {
@@ -375,6 +384,15 @@ fn review_case(case: &str) {
             let v = read("design-review.json"); assert_eq!(v["fingerprint"], ""); assert!(v["skipped"][0].as_str().unwrap().starts_with("The design was saved while the review ran"), "{}", v["skipped"]);
             assert_eq!(check().await["state"], "none"); let (_, t) = call(&r.ag, "order_review", json!({"action":"gate"})).await; assert!(t.contains("no current manufacturing review"), "{t}");
         }
+        "times" => {
+            // a fresh checkout, and a KiCad that wrote the project file for its window settings: other times, the same rules
+            assert_eq!(record().await["verdict"], "ok");
+            for f in ["a.kicad_pcb", "a.kicad_sch"] { let p = d.join(f); let b = std::fs::read(&p).unwrap(); std::fs::remove_file(&p).unwrap(); std::fs::write(&p, b).unwrap() }
+            std::fs::write(d.join("a.kicad_pro"), r#"{"board":{"viewports":[{"name":"v"}]}}"#).unwrap();
+            assert_eq!(check().await["state"], "current");
+            std::fs::write(d.join("a.kicad_pro"), r#"{"board":{"design_settings":{"rules":{"min_clearance":0.1}}}}"#).unwrap();
+            assert_eq!(check().await["state"], "stale");
+        }
         "same" => {
             let (n, m) = (runs("pcb drc"), runs("sch erc"));
             review("full").await; review("order").await; assert_eq!((runs("pcb drc"), runs("sch erc")), (n, m), "a kept DRC and ERC are not run again");
@@ -384,10 +402,10 @@ fn review_case(case: &str) {
         }
         "old" => {
             record().await;
-            // what an older hub left: the record without its files' revisions
-            let older = || { let mut rec = read("review.json"); rec["fingerprint"] = json!(fp()); rec.as_object_mut().unwrap().remove("rev"); std::fs::write(d.join(".backplane/review.json"), rec.to_string()).unwrap() };
-            older(); assert_eq!(check().await["state"], "current", "one filed rightly stays");
-            save("bad"); let mut v = read("design-review.json"); v["fingerprint"] = json!(fp()); std::fs::write(d.join(".backplane/design-review.json"), v.to_string()).unwrap(); older();
+            // what an older hub left: a record and a kept run under a fingerprint without the rules, whichever version its DRC was of
+            let older = || { let mut rec = read("review.json"); rec["fingerprint"] = json!(crate::settings::order::design_print(&d)); rec.as_object_mut().unwrap().remove("rev"); std::fs::write(d.join(".backplane/review.json"), rec.to_string()).unwrap() };
+            older(); let said = check().await; assert_eq!(said["state"], "stale", "it cannot tell whether the rules changed"); assert!(said["why"].as_str().unwrap().contains("earlier Backplane"), "{said}");
+            save("bad"); let mut v = read("design-review.json"); v["fingerprint"] = json!(crate::settings::order::design_print(&d)); std::fs::write(d.join(".backplane/design-review.json"), v.to_string()).unwrap(); older();
             let said = check().await; assert_eq!((said["state"].clone(), said["verdict"].clone()), (json!("stale"), json!("ok")));
             assert_eq!(record().await["verdict"], "issues", "it is not taken for this design's review");
         }

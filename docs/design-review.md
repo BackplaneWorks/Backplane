@@ -63,14 +63,16 @@ first in `skipped`, and nothing takes it for the design's review.
 `order_review {action: "record"}` rests on it: the run for the design as it is now (the order fingerprint, and `rev` against the files on
 disk), else a run of scope `order` first; the record carries that run's fingerprint, so a save since then leaves it stale (the answer says
 `current: false`); its must-changes lead the issues and make the verdict "issues" whatever the agent says; `review.md` is the run's findings with the
-agent's notes. The Buy gate is unchanged: a review older than the design is stale and asks again. So does a
-record of an older hub (no `rev` in `.backplane/review.json`) whose kept order run carries this design's fingerprint with a DRC or ERC of
-other files.
+agent's notes. The Buy gate is unchanged: a review older than the design or the rules it was checked against is stale and
+asks again. So does a record of an older hub, which did not note the rules (`docs/order.md`, Manufacturing reviews). `rev` is made of file
+times: it decides whether a kept run is used again, never whether a record is current (a fresh checkout has new times).
 
 ## When (`review/policy.rs`)
 
 On demand (the tool); before an order (`order_review record`); on save, scope `save`, for a project shown in the last 30 minutes, after
-1.5 s of quiet, one run at a time, not with under 400 MB free.
+1.5 s of quiet, one run at a time, not with under 400 MB free. A save is a change of the board, of any sheet the root sheet reaches (64 at
+most), of the custom rules, of the rules in the `.kicad_pro` or of a fab file; a look costs file times, and only a new or changed sheet or
+project file is read.
 
 ## Phones
 
