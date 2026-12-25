@@ -52,16 +52,17 @@ pub fn incident(what: &str, why: &str, did: &str) {
     eprintln!("backplane-hub: {what}: {why}; {did}");
     if let Some(d) = dir() { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("incidents.jsonl")) { let _ = writeln!(f, "{}", json!({"at": now_s(), "what": what, "why": why, "did": did})); } }
 }
-/// `BACKPLANE_FAULT=panic:<step>` or `hang:<step>`, for test/guard/faults.sh: a real hub, failing in a real place. Read at the start of a step only.
+/// `BACKPLANE_FAULT=panic:<step>`, `hang:<step>`, `die:<step>` or `work:<step>` (at work for ever, 0.2 s of a CPU each second), for test/guard/faults.sh: a real hub, failing in a real place. Read at the start of a step only.
 fn fault(name: &str) -> Option<&'static str> {
     let v = std::env::var("BACKPLANE_FAULT").ok()?;
-    if v == format!("panic:{name}") { Some("panic") } else if v == format!("hang:{name}") { Some("hang") } else if v == format!("die:{name}") { Some("die") } else { None }
+    if v == format!("panic:{name}") { Some("panic") } else if v == format!("hang:{name}") { Some("hang") } else if v == format!("die:{name}") { Some("die") } else if v == format!("work:{name}") { Some("work") } else { None }
 }
 fn injected(name: &str) {
     match fault(name) {
         Some("panic") => panic!("BACKPLANE_FAULT: {name} panicked"),
         Some("hang") => { eprintln!("BACKPLANE_FAULT: {name} hangs"); loop { std::thread::sleep(Duration::from_secs(3600)); } }
         Some("die") => { eprintln!("BACKPLANE_FAULT: {name} takes the process down"); std::process::abort() }
+        Some("work") => { eprintln!("BACKPLANE_FAULT: {name} works for ever"); loop { let t = std::time::Instant::now(); while t.elapsed().as_millis() < 200 { std::hint::spin_loop() } std::thread::sleep(Duration::from_millis(800)); } }
         _ => {}
     }
 }
@@ -89,7 +90,9 @@ pub fn begin(home: &Path) {
     }));
 }
 /// Called by `startup::mark`: the guard watches this file's age while the hub starts.
-pub fn phase(what: &str) { put("phase", what); }
+pub fn phase(what: &str) { MARKS.fetch_add(1, Relaxed); put("phase", what); }
+/// Marks passed so far (`Late::end`: a start that passes one is not stuck).
+static MARKS: AtomicU64 = AtomicU64::new(0);
 pub fn listening(addr: &str) { if let Some(d) = dir() { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("listeners")) { let _ = writeln!(f, "{addr}"); } } }
 
 pub fn degraded(what: &str, why: &str) {
@@ -155,6 +158,19 @@ pub async fn step_or_late<T: Send + 'static>(name: &'static str, budget_s: u64, 
 }
 /// How many more budgets a late part is said to be starting; after that it is not running, until it does.
 const LATE_BUDGETS: u64 = 4;
+/// The same for a late part whose start shows no sign of work at all (stuck.rs), counted from the last sign. LATE_BUDGETS here switches this off: every late part then gets the full time.
+const STUCK_BUDGETS: u64 = 1;
+/// Ends when a late part is to be called down, with why.
+async fn given_up(name: &str, budget_s: u64) -> String {
+    let home = HOME.get().cloned().unwrap_or_default();
+    let count = || crate::store::progress(Some(name)) + MARKS.load(Relaxed); let (full, stuck) = (budget_s * LATE_BUDGETS, budget_s * STUCK_BUDGETS);
+    let mut still = crate::stuck::Still::new(count(), crate::stuck::look(&home)); let end = tokio::time::Instant::now() + Duration::from_secs(full);
+    loop {
+        tokio::time::sleep_until(end.min(tokio::time::Instant::now() + Duration::from_secs(1))).await;
+        if tokio::time::Instant::now() >= end { return format!("nor in {full} s more") }
+        if stuck < full && still.look(count(), crate::stuck::look(&home)) >= stuck { return format!("and nothing of it has moved for {stuck} s more") }
+    }
+}
 impl<T: Send + 'static> Late<T> {
     /// The hub goes on, and says the part is still starting. `up` gets what the start ends with and finishes the job (false: it failed, and `up` said so with
     /// `degraded`); only then does the part count as running.
@@ -163,9 +179,9 @@ impl<T: Send + 'static> Late<T> {
         eprintln!("backplane-hub: {name}: {why}; the hub goes on, it is still starting");
         LATE.lock().unwrap_or_else(|e| e.into_inner()).push((name, Folding::begin()));
         tokio::spawn(async move {
-            let r = match tokio::time::timeout(Duration::from_secs(budget_s * LATE_BUDGETS), &mut h).await {
-                Ok(r) => r,
-                Err(_) => { degraded(name, &format!("{why}, nor in {} s more", budget_s * LATE_BUDGETS)); not_late(name); h.await }
+            let r = tokio::select! { biased;
+                r = &mut h => r,
+                more = given_up(name, budget_s) => { degraded(name, &format!("{why}, {more}")); not_late(name); h.await }
             };
             // in a task of its own: a panic in it must not leave the part "starting" for ever
             if let Some(v) = ended(name, r) { if ended(name, tokio::spawn(up(v)).await) == Some(true) { runs(name); eprintln!("backplane-hub: {name}: started late, and running"); } }
