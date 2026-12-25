@@ -71,6 +71,14 @@ fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX
 pub(super) fn ms(at: u64) -> u64 { if at < 100_000_000_000 { at * 1000 } else { at } }
 fn clip(s: &str, n: usize) -> String { let t: String = s.chars().take(n).collect(); t.replace('\n', " ") }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
+fn changed_fleet_update(info: &Value, sent: &mut String) -> Option<Value> {
+    let raw = s(info, "fleet.update");
+    if raw.is_empty() || raw == sent.as_str() { return None }
+    // Remember malformed updates too, so the next tick won't retry them.
+    raw.clone_into(sent);
+    serde_json::from_str(raw).ok()
+}
+
 fn err<T: ToString>(e: T) -> Value { json!(e.to_string()) }
 pub(crate) fn no_provider_err(why: &str) -> Value {
     json!({"message": why, "errorCode": crate::settings::provider_notice::SEND_GUARD_CODE})
@@ -2649,8 +2657,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let (hub_offer, notice, migrating) = if browser.is_some() {
         (String::new(), Value::Null, Value::Null)
     } else {
+        let offer = s(&hub.info_arc(), "hub.offer").to_owned();
         (
-            hub.info_now()["hub.offer"].as_str().unwrap_or("").to_string(),
+            offer,
             crate::guard::notice(&crate::guard::status(&hub.cfg.home)),
             crate::import014::phone_state(&hub).await,
         )
@@ -2660,7 +2669,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let favorite_models = crate::settings::models::parse_favorite_keys(&hub.setting(crate::settings::models::FAVORITES_KEY).await.unwrap_or_default());
     let streamer = hub.setting("privacy.streamer").await.as_deref() == Some("on");
     let notify_sound = crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref());
-    let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":hub.info_now()["hub.back"].as_str().unwrap_or(""),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"streamer":streamer,"notifySound":notify_sound,"enterprisePolicy":crate::enterprise::policy::state_for(&hub.cfg.home).summary_json()}); if let Some(c) = z { hello["z"] = json!(c) }
+    let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":s(&hub.info_arc(), "hub.back"),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"streamer":streamer,"notifySound":notify_sound,"enterprisePolicy":crate::enterprise::policy::state_for(&hub.cfg.home).summary_json()}); if let Some(c) = z { hello["z"] = json!(c) }
     if browser.as_ref().is_some_and(|(id, reg)| reg.browser_machine_setup(id)) {
         hello["features"].as_array_mut().unwrap().push(json!("machineSetupOwner"));
     }
@@ -2670,7 +2679,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut presence_sent = crate::net::presence::now(&hub).await; hello["presence"] = presence_sent.clone();
     // the fleet's versions in one line (feature "fleet", present/fleet.rs): null for one machine; `k:"fleet"` pushes follow it
     let mut fleet_sent = crate::present::fleet::fleet_now(&hub).await; hello["fleet"] = fleet_sent.clone();
-    let mut fleet_update_sent = hub.info_now()["fleet.update"].as_str().unwrap_or("").to_string();
+    let mut fleet_update_sent = s(&hub.info_arc(), "fleet.update").to_owned();
     // a machine paired since the bot got its home, not yet allowed or put off (feature "secondmachine", present/prompts.rs): the prompt a phone
     // draws in Needs you; null when there is none (or no bot); `k:"secondMachinePrompt"` pushes follow it
     let mut prompt_sent = second_machine_prompt(&hub).await; hello["secondMachinePrompt"] = prompt_sent.clone();
@@ -2893,7 +2902,12 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 { let sm = second_machine_prompt(&hub).await; if sm != prompt_sent { prompt_sent = sm.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "secondMachinePrompt", json!({"secondMachinePrompt": sm})), json_mode)).await? { return Ok(()) } } } }
                 { let fl = crate::present::fleet::fleet_now(&hub).await; if fl != fleet_sent { fleet_sent = fl.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet", json!({"fleet": fl})), json_mode)).await? { return Ok(()) } } } }
-                { let fu = hub.info_now()["fleet.update"].as_str().unwrap_or("").to_string(); if !fu.is_empty() && fu != fleet_update_sent { fleet_update_sent = fu.clone(); if let Ok(st) = serde_json::from_str::<Value>(&fu) { for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet.update", json!({"state": st})), json_mode)).await? { return Ok(()) } } } } }
+                let update = changed_fleet_update(&hub.info_arc(), &mut fleet_update_sent);
+                if let Some(st) = update {
+                    for sub in subs.lists() {
+                        if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet.update", json!({"state": st})), json_mode)).await? { return Ok(()) }
+                    }
+                }
                 { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                 let h = crate::net::home::now(&hub).await;
                 if h != home_sent { home_sent = h.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "home", json!({"home": h})), json_mode)).await? { return Ok(()) } } }
