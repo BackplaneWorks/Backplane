@@ -29,8 +29,8 @@ There is no JavaScript hub and no web client in this tree.
 ## Commands
 
 ```sh
-cd native/host && cargo test --offline          # hub tests
-cd native/gpui && cargo test --offline          # client tests
+cd native/host && ../../scripts/cargo-q test --offline    # hub tests (never bare cargo: it takes the whole machine)
+cd native/gpui && ../../scripts/cargo-q test --offline    # client tests
 scripts/dev-build.sh --gate --no-cut       # both crates' tests, then fast-profile builds; no publish
 scripts/dev-build.sh                       # build and publish to the person's `watch` terminal via dev-cut.sh
 scripts/main-build.sh --once               # build and publish the tip of main now

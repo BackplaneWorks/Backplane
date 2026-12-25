@@ -10,7 +10,7 @@ pub(super) fn valid_kind_for(kind: &str, board: bool) -> Result<(), String> {
     if kind == "text" {
         return Ok(());
     }
-    let (_, is_board) = kind_types(kind).ok_or_else(|| format!("unknown kind `{kind}` ({KINDS})"))?;
+    let (_, is_board) = kind_types(kind).ok_or_else(|| unknown_kind(kind))?;
     if is_board != board {
         return Err(format!(
             "`{kind}` is a {} kind; this document is the {}",
@@ -42,6 +42,19 @@ pub enum DeleteTarget {
 pub struct DeleteSpec {
     pub target: DeleteTarget,
     pub optional: bool,
+}
+
+/// The refusal for a key a row does not take. A part's side is the one most asked for: it has an op of its own.
+pub fn unsettable(kind: &str, key: &str) -> String {
+    if kind == "footprint" && matches!(key, "side" | "layer") {
+        return "a footprint's side is not changed here: use {flip: refs}, an op of its own beside this one".into();
+    }
+    format!("{kind} has no settable `{key}` (its row's keys, or raw: {{...}} merged into KiCad's own item)")
+}
+
+/// The refusal for a kind there is none of, with the kind that holds what the usual wrong names mean.
+pub fn unknown_kind(kind: &str) -> String {
+    format!("unknown kind `{kind}` ({KINDS}). A global or hierarchical label is kind label, a power port is kind symbol")
 }
 
 /// Parse and validate a `delete` op, enforcing the safety guard (`delete needs more than a kind`)
@@ -84,7 +97,7 @@ pub fn parse_delete(op: &Value, board: bool) -> Result<DeleteSpec, String> {
             })
             .unwrap_or(0);
         if real_filters == 0 {
-            return Err("delete needs more than a kind: say which (id, ref, net, near, ...)".into());
+            return Err("delete needs more than a kind: say which (id, ref, net, near, ...); for every one of a kind match all, net: \"*\" (parts ref: \"*\", texts and labels text: \"*\")".into());
         }
         if let Some(near) = sel.get("near") {
             validate_near(near)?;
@@ -333,7 +346,7 @@ fn validate_add_entry(
         }
         other => {
             return Err(format!(
-                "cannot add `{other}`: track, via, zone, shape, text, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type"
+                "cannot add `{other}`: track, via, zone, shape, text, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type. A power port is {{symbol: {{lib: \"power:GND\", at}}}}"
             ));
         }
     }
@@ -529,9 +542,7 @@ fn validate_set_key(kind: &str, field_mode: bool, board: bool, k: &str, val: &Va
             }
         }
 
-        _ => Err(format!(
-            "{kind} has no settable `{k}` (its row's keys, or raw: {{...}} merged into KiCad's own item)"
-        )),
+        _ => Err(unsettable(kind, k)),
     }
 }
 
@@ -1577,6 +1588,15 @@ mod tests {
         ];
         let e = validate_ops(&ops, true, "/p/b.kicad_pcb").unwrap_err();
         assert!(e.starts_with("op 2 (set):"), "{e}");
+
+        // A part's side: `move` refuses it and names the op that does it, and `describe` no longer offers it there.
+        for key in ["side", "layer"] {
+            let e = validate_ops(&[json!({"move": "R1", "to": [1, 2], key: "B.Cu"})], true, "/p/b.kicad_pcb").unwrap_err();
+            assert!(e.contains("{flip: refs}"), "{e}");
+        }
+        validate_ops(&[json!({"flip": "R1"}), json!({"move": "R1", "to": [1, 2], "rot": 90})], true, "/p/b.kicad_pcb").unwrap();
+        let said = describe::describe(&json!("move"), None, None, EXTRA).unwrap();
+        assert!(said["beside"].get("side").is_none() && said["beside"].get("layer").is_none(), "{said}");
 
         // Typo key on `set` (e.g. `exclude_from_bom` or `valeu`) caught before commit!
         let e = validate_ops(

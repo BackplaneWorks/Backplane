@@ -938,7 +938,7 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
             ("symbol", "footprint") => sym_field(raw, "Footprint", &s()?),
             ("label", "text") => raw["text"]["text"] = json!(s()?),
             _ if attrs::apply_item_attr(kind, raw, k, v)? => {}
-            _ => return Err(format!("{kind} has no settable `{k}` (its row's keys, or raw: {{...}} merged into KiCad's own item)")),
+            _ => return Err(batch::unsettable(kind, k)),
         }
     }
     Ok(body)
@@ -1061,7 +1061,7 @@ fn build_for(item: &Value, board: bool) -> Result<Vec<Value>, String> {
             apply("zone", &mut z, &Value::Object(settings))?;
             vec![z]
         }
-        other => return Err(format!("cannot add `{other}`: track, via, zone, shape, text, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
+        other => return Err(format!("cannot add `{other}`: track, via, zone, shape, text, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type. A power port is {{symbol: {{lib: \"power:GND\", at}}}}")),
     })
 }
 /// What a call is told whose `path` is not there and that does not ask for it to be made (`create`).
@@ -1168,7 +1168,7 @@ pub fn netclass_row(name: &Value, classes: &Value, assignments: &Value) -> Value
 pub fn rule_msg(v: &Value) -> Result<Value, String> {
     let mut r = json!({"name": v["name"].as_str().ok_or("rule.name")?, "condition": v["condition"].as_str().unwrap_or("")});
     let mut cs = vec![];
-    for c in v["constraints"].as_array().ok_or("rule.constraints is a list of {type, min|opt|max}")? {
+    for c in v["constraints"].as_array().ok_or("rule.constraints is a list of {type, min|opt|max}, e.g. [{type: \"clearance\", min: 0.2}]")? {
         if c["type"].as_str().is_some_and(|t| t.starts_with("CRCT_")) { cs.push(c.clone()); continue }
         let ty = c["type"].as_str().ok_or("a constraint's type, e.g. clearance")?; let mut num = Map::new();
         // lengths in mm; counts (via_count, min_resolved_spokes) and ratios as they are
@@ -1947,7 +1947,7 @@ impl Run<'_> {
     /// Every raw item of a kind, with the sheet it is on (Null on a board; a symbol's own path).
     async fn items(&mut self, kind: &str) -> Result<Vec<(Value, Value)>, String> {
         if let Some(v) = self.cache.get(kind) { return Ok(v.clone()) }
-        let (types, board) = kind_types_for(kind, self.board).ok_or(format!("unknown kind `{kind}` ({KINDS})"))?;
+        let (types, board) = kind_types_for(kind, self.board).ok_or_else(|| batch::unknown_kind(kind))?;
         if board != self.board { return Err(format!("`{kind}` is a {} kind; this document is the {}", if board { "board" } else { "schematic" }, if self.board { "board" } else { "schematic" })) }
         let mut out = vec![];
         if self.board || kind == "symbol" {

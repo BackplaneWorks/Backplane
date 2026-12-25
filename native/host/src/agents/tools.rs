@@ -213,6 +213,8 @@ impl Agents {
 
     /// Local and paired-machine listings share ordering, filtering and response
     /// limits. Only the caller decides scope. A missing project means all projects.
+    /// Settled and archived threads that own no work are left out unless `settled`
+    /// is true: `hidden` counts those the filters would otherwise have matched.
     pub(super) async fn thread_page(&self, caller: &str, project: Option<&str>, args: &Value) -> (bool, Value) {
         let page = mcp::page::Page::new(args);
         let query = sv(args, "query").trim().to_lowercase();
@@ -230,7 +232,13 @@ impl Agents {
             };
             Some(room.filter_visible(caller, ids).await)
         } else { None };
-        let (total, rows) = {
+        // Read before the model: the two locks are never held together.
+        let resting: std::collections::HashSet<String> = if args["settled"] == true { Default::default() } else {
+            let w = self.world().await;
+            w.threads.iter().filter(|(id, t)| (t.settled || t.archived) && project.map_or(true, |p| t.project == p)
+                && !w.bg_nonempty.contains_key(*id) && !w.watch_nonempty.contains_key(*id)).map(|(id, _)| id.clone()).collect()
+        };
+        let (total, hidden, rows) = {
             let m = self.hub.model().await;
             let mut hits: Vec<_> = match &visible {
                 Some(ids) => ids.iter().filter_map(|id| m.threads.get(id).map(|t| (id, t))).collect(),
@@ -238,6 +246,8 @@ impl Agents {
             };
             hits.retain(|(id, t)| scope(id, t) && (turn.is_empty() || turn == t.turn)
                 && (query.is_empty() || id.to_lowercase().contains(&query) || t.title.to_lowercase().contains(&query)));
+            let matched = hits.len();
+            hits.retain(|(id, t)| t.turn == "running" || t.pending > 0 || !resting.contains(*id));
             let total = hits.len();
             // Partition at both page boundaries. Only sort and clone the selected metadata.
             let cmp = |a: &(&String, &crate::model::ThreadMeta), b: &(&String, &crate::model::ThreadMeta)| {
@@ -250,13 +260,15 @@ impl Agents {
             let end = window.len().min(page.limit);
             let window = &mut window[..end];
             window.sort_unstable_by(cmp);
-            (total, window.iter().map(|(id, t)| ListRow::from_meta(id, t)).collect())
+            (total, matched - total, window.iter().map(|(id, t)| ListRow::from_meta(id, t)).collect())
         };
         let rows = self.threads_json(rows).await;
-        (true, page.answer("threads", total, rows, |row| json!({
+        let mut body = page.answer("threads", total, rows, |row| json!({
             "id":row["id"], "turn":row["turn"], "phase":row["phase"], "waiting":row["waiting"],
             "title":sv(row, "title").chars().take(160).collect::<String>(), "truncated":true
-        })))
+        }));
+        if hidden > 0 { body["hidden"] = json!(hidden) }
+        (true, body)
     }
     pub async fn tool_read(&self, thread: &str, a: &Value) -> (bool, Value) {
         let target = sv(a, "threadId"); if !self.same_project(thread, target).await { return fail(NOT_HERE) }

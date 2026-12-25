@@ -73,6 +73,7 @@ fn origin(f: &str, k: &str, r: &str) -> (String, String, String) { (f.into(), k.
     assert_eq!(runs(&hub).len(), 1); let key = format!("triage.queue.{}", serde_json::to_string(&json!([bub, "routine:r1"])).unwrap()); assert_ne!(setting_of(&hub, &key), "[]");
     let bad = bots.mail_tool(&th, "mail_dispose", &json!({"input":"nope","mode":"done","reason":"x"})).await; assert!(!bad.0); assert_eq!(bad.1["current_input"], input.as_str());
     let extra = bots.mail_tool(&th, "mail_dispose", &json!({"input":input,"mode":"done","reason":"x","more":"y"})).await; assert!(!extra.0, "no other fields");
+    let e = extra.1["error"].as_str().unwrap(); assert!(e.contains("input, mode") && e.contains("more"), "the refusal names what was sent: {e}");
     let ok = bots.mail_tool(&th, "mail_dispose", &json!({"input":input,"mode":"done","reason":"routine status"})).await; assert!(ok.0, "{ok:?}"); assert_eq!(ok.1["state"], "handled"); assert_eq!(ok.1["next_input"], "");
     let again = bots.mail_tool(&th, "mail_dispose", &json!({"input":input,"mode":"done","reason":"routine status"})).await; assert_eq!(again.1["state"], "already handled");
     assert!(!setting_of(&hub, &disposition_key(&th, &input)).is_empty());
@@ -104,6 +105,7 @@ fn origin(f: &str, k: &str, r: &str) -> (String, String, String) { (f.into(), k.
     running(&hub, &th).await; settle(&bots).await;
     assert!(!bots.mail_tool(&th, "escalate", &json!({"to":"person","text":"x"})).await.0, "the exact input is required");
     assert!(bots.mail_tool(&th, "escalate", &json!({"to":"person","text":"done","input":input,"key":"ev-1"})).await.0);
+    let twice = bots.mail_tool(&th, "mail_dispose", &json!({"input":input,"mode":"done","reason":"escalated"})).await; assert!(twice.0 && twice.1["state"].as_str().unwrap().starts_with("already settled"), "{twice:?}");
     until(&hub, |l| l.iter().filter(|e| e["$"] == "RunSet").count() == 2).await; settle(&bots).await;
     let lane = runs(&hub)[1]["thread"].as_str().unwrap().to_string(); running(&hub, &lane).await; settle(&bots).await;
     let names: Vec<String> = MailTools(bots.clone()).list(&lane).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect(); assert!(names.contains(&"tell_person".to_string()) && names.contains(&"mail_context".to_string()), "{names:?}");

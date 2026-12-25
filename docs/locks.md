@@ -13,7 +13,8 @@ Backplane posts one message when a queued thread is granted:
 its original FIFO position, timestamp and note, and appends no event.
 `lock_list {}` lists active locks in name order, including reservations
 and FIFO queues. Use `{name: "build"}` to look up a particular lock even
-when idle, or `{includeIdle: true}` to browse all known locks.
+when idle, `{query: "mac"}` for the names that contain a text (free ones too,
+after those in use), or `{includeIdle: true}` to browse all known locks.
 `total` counts matching locks. Repeat the same query with `offset` set
 to `nextOffset` until absent. Each page holds up to `limit` locks (40 by
 default, 100 maximum) within 12 KiB of JSON. The list is live, so positions

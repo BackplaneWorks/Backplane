@@ -496,7 +496,7 @@ impl Mcp {
         }
         tools.extend(crate::settings::order::listed(ag, thread).await);
         for s in ag.tool_sets() { tools.extend(s.list(thread)) }
-        let (cwd, tier, is_bot, th_hw, th_title, compact) = {
+        let (cwd, tier, is_bot, th_hw, th_title, compact, claude) = {
             let w = ag.world().await;
             let cwd = w.cwd(thread);
             let t = w.threads.get(thread);
@@ -506,7 +506,7 @@ impl Mcp {
             let model = crate::settings::models::sanitize_model_now(&prov, &raw_model);
             let tier = super::tier::ModelTier::classify(&prov, &model, &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
             let is_bot = !w.bot(thread).is_empty();
-            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov))
+            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov), prov == "claude")
         };
         let (alt_tools, has_design, has_ki, has_alt, has_mech, alt_inst, greenfield, hw_intent) = if cwd.is_empty() {
             (AltiumTools::None, false, false, false, false, false, false, th_hw || super::prompt::has_hardware_intent(&th_title))
@@ -569,6 +569,7 @@ impl Mcp {
         tools.extend(super::sexcrandr::tools());
         // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads
         if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, kicad_active, has_alt, has_mech || hardware_active, alt_inst); }
+        if claude && kicad_active { super::harness_guide::brief_for_claude(&mut tools); }
         if pilot::enabled(ag).await { tools.push(pilot::definition()); }
         if kicad_code::enabled(ag).await && tools.iter().any(|t| t["name"] == "kicad_edit") {
             tools.push(kicad_code::definition());

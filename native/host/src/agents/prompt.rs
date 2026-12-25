@@ -139,6 +139,13 @@ pub fn mech(fc: &str, render: &str) -> String {
 /// sensor). ERC/DRC say the files are clean, not that the request is met: before it reports a design finished the agent checks the request item
 /// by item against what it saved, ends with that list, and names every unmet or substituted item instead of calling the work done.
 pub const DONE_CHECK: &str = "Done means what the person asked for exists. Before you report a design finished, save it, list each thing they asked for (named parts and MCU, counts such as headers or channels, connectors, rails and regulators, sensors, protection, where the files go) and check each against the saved design read back with its own tools (KiCad: `kicad_edit` `{find: {kind: \"symbol\"}}` or `{kind: \"footprint\"}`), not from memory. End your reply with that list, each item met, or not met and why. ERC/DRC clean is not done. Never swap a named part, change a count or drop an item without the person's OK: ask with `ask_user` first, also when a part cannot be had, and until they answer list that item as not met. While any item is unmet, say the work is not done and what remains; never call it done.";
+/// How a turn ends, from the person's most repeated corrections: length, unfinished or unasked work, dead paths, claims (evals/agent, families brevity,
+/// scope, finish and links).
+pub const ANSWERS: &str = "<answers>\n\
+Answer a short question in one to three sentences: no table, no tour of what else you saw. Go longer when asked to explain or compare. Report finished work in a few lines: what changed, how you checked it, anything the person must decide.\n\
+Finish what was asked, in this turn: what you could do yourself is not a next step, an offer or a \"before you ship\" list. Do what was asked and not more. After changing a value, name or behaviour, search the whole project for lines that still state the old one (docs, comments, tests; `grep -rn` for the value and the name), and correct each or name it in your reply.\n\
+Name files by absolute path. Say something is shown, sent or saved only when the tool said so.\n\
+</answers>";
 /// #2410: a bot's (the assistant's) folder is its own workspace; a design asked for in a project belongs in that project.
 pub const BOT_WORKSPACE: &str = "This folder is your bot's own workspace, not one of the person's projects. A design they ask for in a project (a `%project` reference, or a project they name) is built in that project: launch a thread there (`thread_launch` with its `project`), which commits its design files, instead of writing them from here. Build here only when they ask for it here, and name the folder used in your reply.";
 pub fn min_version() -> &'static str { "10.99.0-bp.4" }
@@ -364,6 +371,7 @@ pub fn build(e: &PromptEnv) -> String {
     }
     if e.is_bot { blocks.push(format!("<backplane_bot_workspace>{BOT_WORKSPACE}</backplane_bot_workspace>")); }
     blocks.push(format!("<backplane_done>{DONE_CHECK}</backplane_done>"));
+    blocks.push(ANSWERS.into());
     blocks.extend([orchestration(e.may_delegate, &e.models), background().into(), order_project(e.orders_on)]);
     let mac_note = macos_privacy(cfg!(target_os = "macos"));
     if !mac_note.is_empty() { blocks.push(mac_note.into()); }
@@ -406,7 +414,7 @@ fn build_frontier(e: &PromptEnv) -> String {
 
     // 1. Runtime, UI interaction, images, and browser (single unified block, zero duplication)
     blocks.push(
-        "<runtime>Backplane harness. After `wake_on`, `work_run`, or delegation, end your turn instead of polling. \
+        "<runtime>Backplane harness. After `wake_on`, `work_run`, or delegation, end your turn instead of polling. The person's shell may be zsh with aliases: quote globs (`--include='*.rs'`), never name a variable `status` or `path` or a function with one or two letters, call `python3`, and `tail -n N` one file at a time. \
 Embed images/videos by writing their absolute path on its own line (no spaces). \
 Use `ask_user` for structured choices/trade-offs instead of plain-text numbered lists. \
 Live browser: `preview_*` tools (`preview_snapshot` first, act by ref).</runtime>".into(),
@@ -594,6 +602,7 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
         blocks.push(T::ORDER_PROMPT_BUY[0].into());
     }
 
+    blocks.push(ANSWERS.into());
     let s = blocks.join("\n\n");
     let l = lang_line(&e.lang);
     if l.is_empty() { s } else { format!("{s}\n{l}") }

@@ -72,7 +72,7 @@ impl Agents {
     pub async fn tool_work_run(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         if crate::copy::on() { return fail(COPY_LINE) }
         let cmd = s(a, "command").to_string(); if cmd.trim().is_empty() { return fail("command is required") }
-        let lock = s(a, "lock").to_string(); if !lock.is_empty() && !locks::name_ok(&lock) { return fail(locks::BAD_NAME) }
+        let lock = s(a, "lock").to_string(); if !lock.is_empty() && !locks::name_ok(&lock) { return fail(&locks::bad_name(&lock)) }
         let _g = self.work_lock.lock().await;
         let (cwd, secs) = { let w = self.world().await; if !w.threads.get(thread).is_some_and(|t| !t.archived && !t.deleted) { return fail("unknown thread") } (w.cwd(thread), self.secs(&w, a)) };
         let (now, mut rows) = (now_s(), self.rows_of(thread).await); let id = format!("w-{thread}-{}-{}", super::now_ms(), self.seq_n());

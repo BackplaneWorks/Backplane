@@ -100,9 +100,9 @@ pub const OPS: &[OpDoc] = &[
         .ex(&[r#"{"find": {"kind": "footprint", "ref": "C*", "fields": true}}"#, r#"{"find": {"kind": "track", "net": "/USB_D+", "layer": "F.Cu"}}"#])
         .notes(&["A find after a change ends the commit so far: its rows are the document as changed. Board pad at is the absolute centre in mm (X right, Y down)."]),
     OpDoc::new("move", "layout", On::Both, Mode::Commit, "Move parts (or one of a part's field texts) by an offset or to a place.", "refs: \"R3\", [\"R3\", \"C5\"], {kind, ...match}, or {ref, field}")
-        .top(&[k("by", "[dx, dy] in mm"), k("to", PT), k("rot", "footprint: absolute degrees, positive counterclockwise in top view"), k("layer", "board: \"F.Cu\" or \"B.Cu\" (the side)"), k("side", "board: \"front\" or \"back\""), k("field", "a field's name: move that text, not the part"), SHEET], false)
+        .top(&[k("by", "[dx, dy] in mm"), k("to", PT), k("rot", "footprint: absolute degrees, positive counterclockwise in top view"), k("field", "a field's name: move that text, not the part"), SHEET], false)
         .ex(&[r#"{"move": ["R3", "R4"], "by": [2.54, 0]}"#, r#"{"move": "U1", "to": [120, 80], "rot": 90}"#, r#"{"move": {"ref": "C5", "field": "Value"}, "by": [0, 1.5]}"#])
-        .notes(&["On F.Cu, standard Capacitor_SMD C_0402/C_0603 pad 1 faces left at 0°, down at +90°, right at 180°, up at -90°. Check both pad nets with find after moving. Face the matching pad toward the IC or connector pin."]),
+        .notes(&["A move keeps the side: {flip: refs} changes it, in an op of its own.", "On F.Cu, standard Capacitor_SMD C_0402/C_0603 pad 1 faces left at 0°, down at +90°, right at 180°, up at -90°. Check both pad nets with find after moving. Face the matching pad toward the IC or connector pin."]),
     OpDoc::new("set", "layout", On::Both, Mode::Commit, "Change what a row shows, with the row's own keys; exchange a footprint; change pads or field texts.", "refs, \"U1.4\" (a pad), {kind, ...match}, or {ref, field}")
         .top(&[
             k("footprint", "\"Lib:Name\": board: the footprint exchanged in place, nets kept; schematic: the symbols' Footprint field"),
@@ -116,13 +116,14 @@ pub const OPS: &[OpDoc] = &[
         .ex(&[r#"{"set": "R3", "value": "4k7", "fields": {"MPN": "RC0402FR-074K7L"}}"#, r#"{"set": ["C5", "C6"], "footprint": "Capacitor_SMD:C_0402_1005Metric"}"#, r#"{"set": {"kind": "track", "net": "/VBUS"}, "width": 0.5}"#, r#"{"set": "U1.4", "teardrop": true}"#])
         .notes(&["The keys a kind's row can take: {describe: \"kinds\"}. A symbol's `definition` is refused: delete and add."]),
     OpDoc::new("flip", "layout", On::Board, Mode::Commit, "Flip footprints to the other side of the board.", "refs or {kind: \"footprint\", ...match}")
-        .ex(&[r#"{"flip": ["C5", "C6"]}"#]),
+        .ex(&[r#"{"flip": ["C5", "C6"]}"#])
+        .notes(&["No other key beside it: {flip: \"C5\"}, then {move: \"C5\", to, rot} as the next op of the same call."]),
     OpDoc::new("add", "layout", On::Both, Mode::Commit, "Add items: tracks, vias, zones, shapes, text, wires, labels, symbols, sheets.", "[{<item>: {...}}, ...]: see {describe: \"add\"} for each item's keys")
         .top(&[SHEET, k("fit", "schematic: [x0, y0, x1, y1] the room new symbols may be moved into, or false to leave them where asked")], true)
         .ex(&[r#"{"add": [{"symbol": {"lib": "Device:C", "ref": "C5", "value": "100n", "at": [120, 80], "footprint": "Capacitor_SMD:C_0402_1005Metric", "pins": {"1": "+3V3", "2": "GND"}}}]}"#, r#"{"add": [{"zone": {"net": "GND", "layers": ["F.Cu", "B.Cu"], "outline": [[100, 100], [150, 100], [150, 140], [100, 140]]}}]}"#]),
     OpDoc::new("delete", "layout", On::Both, Mode::Commit, "Delete items by id or by a selector that says more than a kind.", "ids: \"uuid\" or [...], or {kind, ...match}")
         .top(&[k("optional", "true: no match is {deleted: 0}, not an error"), SHEET], true)
-        .ex(&[r#"{"delete": {"kind": "track", "net": "/LED1"}}"#, r#"{"delete": {"kind": "footprint", "ref": "R9"}, "optional": true}"#]),
+        .ex(&[r#"{"delete": {"kind": "track", "net": "/LED1"}}"#, r#"{"delete": {"kind": "track", "net": "*"}, "optional": true}"#, r#"{"delete": {"kind": "footprint", "ref": "R9"}, "optional": true}"#]),
     OpDoc::new("ipc", "document", On::Both, Mode::Immediate, "Any raw KiCad IPC command in the sequence, for what no op covers.", "{type, message}")
         .arg(&[req("type", "the command: \"GetItems\", \"kiapi.board.commands.GetBoardStackup\" (a short name is completed)"), k("message", "its fields; \"$doc\" and \"$project\" stand for the document and its project")], true)
         .ex(&[r#"{"ipc": {"type": "GetBoardStackup", "message": {"board": "$doc"}}}"#])

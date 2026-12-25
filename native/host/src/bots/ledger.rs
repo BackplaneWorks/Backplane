@@ -399,7 +399,7 @@ impl Bots {
         let id = trim(gs(a, "id")).to_string();
         match name {
             "told_check" => {
-                if trim(gs(a, "key")).is_empty() && trim(gs(a, "text")).is_empty() { return fail("give a key or a text to check") }
+                if trim(gs(a, "key")).is_empty() && trim(gs(a, "text")).is_empty() { return fail("pass key (as given to told_mark) or text (what you are about to say)") }
                 let all = self.told_all().await;
                 let w = self.world_read().await;
                 let rows: Vec<Value> = check(&all, now, gs(a, "key"), gs(a, "text"), gnat(a, "days", 0)).into_iter().map(|t| {
