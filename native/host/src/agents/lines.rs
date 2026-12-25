@@ -564,7 +564,11 @@ pub fn merge(lines: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Delta.streaming: a read that ended in a stream event waits Delta.pace() before the next.
+/// Whether a line may wait for the end of a pause between reads: partial text, and the CLI's progress ticks (no row of theirs is ever due at once:
+/// bg::Prog holds task progress for seconds). Every other line (a reply, a tool call or result, a question, a turn's end) ends the pause as it comes.
+pub fn can_wait(l: &str) -> bool { l.starts_with("{\"type\":\"stream_event\"") || l.starts_with("{\"type\":\"system\",\"subtype\":\"task_progress\"") }
+
+/// Delta.streaming: a read that ended in a stream event waits Delta.pace() before the next, unless a line that cannot wait comes first.
 pub fn streaming(lines: &[String]) -> bool { lines.last().map_or(false, |l| l.starts_with("{\"type\":\"stream_event\"")) }
 pub const PACE_MS: u64 = 200;
 

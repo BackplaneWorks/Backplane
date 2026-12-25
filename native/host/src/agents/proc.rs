@@ -627,10 +627,35 @@ pub fn clear_run_files(home: &Path) -> usize { std::fs::read_dir(run_dir(home)).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Exit { pub code: Option<i32>, pub signal: Option<i32>, pub stderr: String }
 
+/// What a process wrote and the hub has not handled yet, in order, and how much of it cannot wait for the end of a pause between reads
+/// (lines.rs `PACE_MS`). The reader goes on filling the queue during the pause, up to OUT_QUEUE lines; `due` tells the actor to read on.
+pub struct Lines { rx: mpsc::Receiver<String>, due: std::sync::Arc<Due> }
+/// The lines on their way through the queue that are not partial text (`lines::can_wait`).
+#[derive(Default)]
+pub struct Due { n: std::sync::atomic::AtomicUsize, wake: tokio::sync::Notify }
+impl Due {
+    pub fn any(&self) -> bool { self.n.load(std::sync::atomic::Ordering::Acquire) > 0 }
+    /// Resolves when a line that cannot wait came (or had come); `any` says whether it is still there.
+    pub async fn came(&self) { self.wake.notified().await }
+}
+impl Lines {
+    pub async fn recv(&mut self) -> Option<String> { let l = self.rx.recv().await?; self.took(&l); Some(l) }
+    pub fn try_recv(&mut self) -> Result<String, mpsc::error::TryRecvError> { let l = self.rx.try_recv()?; self.took(&l); Ok(l) }
+    pub fn due(&self) -> std::sync::Arc<Due> { self.due.clone() }
+    fn took(&self, l: &str) { if !super::lines::can_wait(l) { self.due.n.fetch_sub(1, std::sync::atomic::Ordering::AcqRel); } }
+}
+/// The reader's end: false when nobody reads any more.
+async fn put(tx: &mpsc::Sender<String>, due: &Due, l: String) -> bool {
+    if super::lines::can_wait(&l) { return tx.send(l).await.is_ok() }
+    // counted before it is sent, so the count never runs behind the queue; a full queue is emptied for it rather than waited out
+    due.n.fetch_add(1, std::sync::atomic::Ordering::AcqRel); if tx.capacity() == 0 { due.wake.notify_one() }
+    let ok = tx.send(l).await.is_ok(); due.wake.notify_one(); ok
+}
+
 pub struct Proc {
     pub pid: u32,
     pub input: mpsc::Sender<String>,
-    pub lines: mpsc::Receiver<String>,
+    pub lines: Lines,
     pub exit: oneshot::Receiver<Exit>,
 }
 
@@ -880,10 +905,10 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); let _ = child.start_kill(); unwatch_group(pid); return Err(std::io::Error::other("the agent started without its pipes")) };
     let (in_tx, mut in_rx) = mpsc::channel::<String>(IN_QUEUE);
-    let (out_tx, out_rx) = mpsc::channel::<String>(OUT_QUEUE);
+    let (out_tx, out_rx) = mpsc::channel::<String>(OUT_QUEUE); let due = std::sync::Arc::new(Due::default()); let lines = Lines { rx: out_rx, due: due.clone() };
     let (exit_tx, exit_rx) = oneshot::channel();
     tokio::spawn(async move { while let Some(l) = in_rx.recv().await { let l = crate::settings::mask::mask_owned(l); /* Agent.write */ if stdin.write_all(l.as_bytes()).await.is_err() || stdin.write_all(b"\n").await.is_err() || stdin.flush().await.is_err() { break } } });
-    tokio::spawn(async move { let mut r = BufReader::with_capacity(64 << 10, stdout); while let Ok(Some(l)) = read_capped(&mut r, LINE_CAP).await { let l = crate::settings::mask::mask_owned(l); /* Hub.tagged */ if out_tx.send(l).await.is_err() { break } } });
+    tokio::spawn(async move { let mut r = BufReader::with_capacity(64 << 10, stdout); while let Ok(Some(l)) = read_capped(&mut r, LINE_CAP).await { let l = crate::settings::mask::mask_owned(l); /* Hub.tagged */ if !put(&out_tx, &due, l).await { break } } });
     let tail = tokio::spawn(async move { let mut keep: Vec<u8> = Vec::new(); let mut b = [0u8; 4096]; loop { match stderr.read(&mut b).await { Ok(0) | Err(_) => break, Ok(n) => { keep.extend_from_slice(&b[..n]); if keep.len() > STDERR_TAIL { let cut = keep.len() - STDERR_TAIL; keep.drain(..cut); } } } } crate::settings::mask::mask(&String::from_utf8_lossy(&keep)) });
     tokio::spawn(async move {
         let st = child.wait().await; // always reaped
@@ -894,7 +919,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
         let e = match st { Ok(s) => Exit { code: s.code(), signal: crate::plat::proc::signal(&s), stderr: err }, Err(e) => Exit { code: None, signal: None, stderr: e.to_string() } };
         let _ = exit_tx.send(e);
     });
-    Ok(Proc { pid, input: in_tx, lines: out_rx, exit: exit_rx })
+    Ok(Proc { pid, input: in_tx, lines, exit: exit_rx })
 }
 
 /// Bounded wait after escalating to SIGKILL in [`Stopping::wait`] (guards against uninterruptible D-state).
@@ -1172,6 +1197,16 @@ pub(in crate::agents) mod tests {
 
     /// The child half of the two tests below: a hub process with an OPENAI_API_KEY and a base URL in its own environment (a user's, or a
     /// lane's shell) starts a Codex, as a person's hub (`BP_KEY_PROBE=user`, no stand-in folder) or a test hub (`test`, the stand-in folder).
+    #[tokio::test] async fn a_line_that_cannot_wait_is_counted_until_taken_even_behind_a_full_queue() {
+        let (tx, rx) = mpsc::channel(2); let due = std::sync::Arc::new(Due::default()); let mut ls = Lines { rx, due: due.clone() };
+        let d = |i: u32| format!("{{\"type\":\"stream_event\",\"n\":{i}}}");
+        assert!(put(&tx, &due, d(1)).await); assert!(put(&tx, &due, d(2)).await); assert!(!due.any());
+        let d2 = due.clone(); let w = tokio::spawn(async move { put(&tx, &d2, "{\"type\":\"result\"}".into()).await && put(&tx, &d2, "{\"type\":\"stream_event\",\"n\":3}".into()).await });
+        due.came().await; assert!(due.any(), "asked for while the queue is still full");
+        assert_eq!(ls.recv().await.unwrap(), d(1)); assert_eq!(ls.recv().await.unwrap(), d(2)); assert!(due.any());
+        assert_eq!(ls.recv().await.unwrap(), "{\"type\":\"result\"}"); assert!(!due.any(), "taken: nothing is due");
+        assert_eq!(ls.recv().await.unwrap(), d(3)); assert!(w.await.unwrap()); assert!(ls.recv().await.is_none()); assert!(!due.any());
+    }
     #[tokio::test] async fn key_probe() {
         let Ok(mode) = std::env::var("BP_KEY_PROBE") else { return };
         let d = dir("keyprobe"); script(&d, "codex", "echo \"key=${OPENAI_API_KEY:-none} cx=${CODEX_API_KEY:-none} base=${OPENAI_BASE_URL:-none}\"");

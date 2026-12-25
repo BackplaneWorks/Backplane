@@ -1812,6 +1812,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
     assert!(text.ends_with(want), "{text}");
 }
 #[cfg(test)] mod lost;
+#[cfg(test)] mod pace;
 #[cfg(test)] mod recall;
 #[cfg(test)] mod note;
 #[cfg(test)] mod order;
