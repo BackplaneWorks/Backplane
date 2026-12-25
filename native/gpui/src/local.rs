@@ -92,14 +92,16 @@ impl Local {
     /// What the app starts with; the language, 3D renderer, and desktop notifications toggle in force are set from it here, once.
     pub fn load() -> Local { let l = path().map(|p| Local::read(&p)).unwrap_or_default(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
     /// Written beside and renamed; a failure is said once on stderr and changes nothing else.
-    pub fn save(&self) { if let Some(p) = path() { self.save_to(&p) } }
-    pub fn save_to(&self, p: &std::path::Path) {
+    pub fn save(&self) { self.try_save(); }
+    pub fn try_save(&self) -> bool { path().is_some_and(|p| self.save_to(&p)) }
+    pub fn save_to(&self, p: &std::path::Path) -> bool {
         let r = (|| -> std::io::Result<()> {
             if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
             let tmp = p.with_extension(format!("tmp{}", std::process::id()));
             std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::from)?)?; std::fs::rename(&tmp, p)
         })();
-        if let Err(e) = r { eprintln!("local settings not saved: {e}") }
+        if let Err(e) = r { eprintln!("local settings not saved: {e}"); return false; }
+        true
     }
     pub fn key(&self, action: &str) -> String { self.shortcuts.get(action).cloned().or_else(|| crate::keys::find(action).map(|x| x.key.to_string())).unwrap_or_default() }
     /// Apply a change by name (the dialog's buttons are `local:<name>` with a value). False for a name or value this layer does not know.
@@ -152,10 +154,39 @@ impl Local {
 pub fn next_font(now: &str) -> &'static str { cycle(&FONTS, now) }
 pub fn next_theme(now: &str) -> &'static str { cycle(&THEMES, now) }
 
+/// Only for effects that need the file first and leave Local unchanged.
+/// Keep the old second attempt if the early write failed.
+pub fn save_before_effect<T>(state: &mut T, mut save: impl FnMut(&T) -> bool, effect: impl FnOnce(&mut T)) {
+    let saved = save(state);
+    effect(state);
+    if !saved { save(state); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::tmp::TempFile { crate::tmp::file(&format!("local-{n}"), "local.json") }
+    #[test]
+    fn save_before_effect_counts_and_retries_a_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("local.json");
+        let staging = file.with_extension(format!("tmp{}", std::process::id()));
+        let mut settings = Local::default();
+        for fail in [false, true] {
+            settings.streamer = !settings.streamer;
+            if fail { std::fs::create_dir(&staging).unwrap(); }
+            let mut attempts = 0;
+            save_before_effect(&mut settings, |local| {
+                attempts += 1;
+                local.save_to(&file)
+            }, |local| {
+                assert_eq!(Local::read(&file).streamer, local.streamer ^ fail);
+                if fail { std::fs::remove_dir(&staging).unwrap(); }
+            });
+            assert_eq!(attempts, if fail { 2 } else { 1 });
+            assert_eq!(Local::read(&file), settings);
+        }
+    }
     #[test] fn defaults_are_a_working_client_and_a_damaged_file_is_the_defaults() {
         let p = tmp("dmg"); std::fs::write(&p, b"{ not json").unwrap(); assert_eq!(Local::read(&p), Local::default());
         assert_eq!(Local::read(&tmp("none")), Local::default());

@@ -465,11 +465,9 @@ impl Backplane {
         if !self.local.set(name,value){return;}
         if name=="theme"{theme::choose(&self.local.theme);}
         if matches!(name,"theme"|"font"){cx.refresh_windows();}
-        if name=="app-channel"{self.local.save();self.app_check(cx);}
         if name=="sidebar-open"{self.sidebar_open=self.local.sidebar_open;}
         if name=="notifications"{screens::desk::set_enabled(self.local.notifications);}
         if name=="lang"{crate::i18n::set_choice(&self.local.lang);cx.defer(keys::install_menus);}
-        if name.starts_with("streamer"){self.local.save();self.streamer_apply(cx);}
         if name.starts_with("shortcut"){
             let id=value.split('\u{1f}').next().unwrap_or("");
             let edit=match name{
@@ -480,7 +478,12 @@ impl Backplane {
             screens::settings::keybinds::save(self,edit);
             let l=self.local.clone();cx.defer(move|cx|bind_all(cx,&l));
         }
-        self.local.save();self.ui_epoch+=1;cx.notify();
+        if name=="app-channel" || name.starts_with("streamer"){
+            local::save_before_effect(self, |app| app.local.try_save(), |app| {
+                if name=="app-channel"{app.app_check(cx);}else{app.streamer_apply(cx);}
+            });
+        }else{self.local.save();}
+        self.ui_epoch+=1;cx.notify();
     }
     /// Ensure remote-hub update checks and periodic timer are active once this app switches to or opens on a remote hub.
     pub fn ensure_app_updates(&mut self,cx:&mut Context<Self>){
