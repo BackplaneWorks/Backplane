@@ -16,7 +16,7 @@ fn busy(f: &Fold, th: &str) -> bool {
 }
 
 pub struct MergeTicker { pub fold: Arc<tokio::sync::Mutex<Fold>>, /// per thread: the entry count and the tool-call texts read at it
-    pub seen: std::sync::Mutex<std::collections::HashMap<String, (usize, Vec<String>)>> }
+    pub seen: std::sync::Mutex<std::collections::HashMap<String, (usize, Vec<String>)>>, pub not_in: NotIn }
 
 const MAINS: &[&str] = &["refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"];
 
@@ -44,24 +44,55 @@ pub enum Lane { /// no commit of its own, or its tip is not known
     Landed(&'static str), /// a commit main lacks
     Pending }
 
+/// Main commits a tip was found not to be in, so a quiet lane is not worked out again every minute (up to 300 commits' diffs a time).
+/// Only that answer is kept: "landed" makes the hub delete a branch, so it is worked out each time. The key is what the answer is made from:
+/// the folder, git's settings there (a diff setting changes patch-ids), main's commit and the tip; the merge base follows from the two commits.
+/// What no key holds (.gitattributes, replaced or newly fetched old history, a git killed half way) can only make a merge show late, by `keep`.
+pub struct NotIn { known: std::sync::Mutex<std::collections::HashMap<(String, u64, String, String), std::time::Instant>>, keep: std::time::Duration,
+    #[cfg(test)] worked: std::sync::atomic::AtomicUsize }
+impl Default for NotIn {
+    fn default() -> Self { NotIn { known: Default::default(), keep: std::time::Duration::from_secs(3600), #[cfg(test)] worked: Default::default() } }
+}
+impl NotIn {
+    fn has(&self, k: &(String, u64, String, String)) -> bool { self.known.lock().unwrap().get(k).is_some_and(|t| t.elapsed() < self.keep) }
+    fn add(&self, k: (String, u64, String, String)) { let mut m = self.known.lock().unwrap(); m.retain(|_, t| t.elapsed() < self.keep); m.insert(k, std::time::Instant::now()); }
+}
+/// git's settings as they hold in `root`, hashed; None when git did not say (then nothing is kept).
+async fn settings(root: &str) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let c = git::run_ro(root, &["config", "--list", "-z"]).await;
+    if c.code != 0 { return None }
+    let mut h = std::collections::hash_map::DefaultHasher::new(); c.out.hash(&mut h); Some(h.finish())
+}
+
 /// How one lane's work stands against the main lines (`main`, `master`, `origin/main`, `origin/master`: a push moves the latter):
 /// "ancestor" (a fast-forward or a merge: the tip is in main), "cherry-pick" (every commit it has that main lacks has a patch-id twin in main)
 /// or "squash" (its whole change is one commit of main). `Pending` while any of its commits is not in main.
-pub async fn lane(root: &str, branch: &str, wt: &str) -> Lane {
+pub async fn lane(not_in: &NotIn, root: &str, branch: &str, wt: &str) -> Lane {
     let Some((tip, born)) = tip_born(root, branch, wt).await else { return Lane::Empty };
     if tip == born { return Lane::Empty }
-    for m in MAINS {
-        if git::run_ro(root, &["rev-parse", "--verify", "-q", &format!("{m}^{{commit}}")]).await.code != 0 { continue }
-        if git::run_ro(root, &["merge-base", "--is-ancestor", &tip, m]).await.code == 0 { return Lane::Landed("ancestor") }
+    // the mains' commits, read once; everything below asks about these commits, not the names, so an answer is about exactly its key
+    let refs = git::run_ro(root, &[&["for-each-ref", "--format=%(refname) %(objectname)"], MAINS].concat()).await;
+    let mut mains: Vec<&str> = vec![];
+    for m in MAINS { if let Some(c) = refs.out.lines().find_map(|l| l.strip_prefix(m)?.strip_prefix(' ')) { if !mains.contains(&c) { mains.push(c) } } }
+    let set = settings(root).await;
+    for m in mains {
+        let key = set.map(|s| (root.to_string(), s, m.to_string(), tip.clone()));
+        if key.as_ref().is_some_and(|k| not_in.has(k)) { continue }
+        #[cfg(test)] not_in.worked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let anc = git::run_ro(root, &["merge-base", "--is-ancestor", &tip, m]).await.code;
+        if anc == 0 { return Lane::Landed("ancestor") }
         let c = git::run_ro(root, &["cherry", m, &tip]).await;
         if c.code == 0 && c.out.lines().any(|l| l.starts_with('-')) && !c.out.lines().any(|l| l.starts_with('+')) { return Lane::Landed("cherry-pick") }
         let sq = git::sh_ro("mb=$(git merge-base \"$1\" \"$2\") || exit 1; d=$(git diff \"$mb\" \"$2\" | git patch-id --stable | cut -d' ' -f1); [ -n \"$d\" ] || exit 1; \
 git log -p --no-merges -n 300 --format='commit %H' \"$mb..$1\" | git patch-id --stable | cut -d' ' -f1 | grep -qx \"$d\"", &[m, &tip], root, &[]).await;
         if sq.code == 0 { return Lane::Landed("squash") }
+        // each git said no (another code is a git that failed: asked again next time)
+        if let (1, 0, 1, Some(k)) = (anc, c.code, sq.code, key) { not_in.add(k) }
     }
     Lane::Pending
 }
-pub async fn landed(root: &str, branch: &str, wt: &str) -> Option<&'static str> { match lane(root, branch, wt).await { Lane::Landed(h) => Some(h), _ => None } }
+pub async fn landed(root: &str, branch: &str, wt: &str) -> Option<&'static str> { match lane(&NotIn::default(), root, branch, wt).await { Lane::Landed(h) => Some(h), _ => None } }
 
 /// The branches and worktrees a thread made itself, read from its own tool calls: a path under `.backplane/worktrees/<name>`, and the name
 /// after `-b`, `-B` or `-c` (`git worktree add -b`, `git checkout -b`, `git switch -c`). Each is (branch, worktree folder or "").
@@ -154,7 +185,7 @@ impl Ticker for MergeTicker {
                 let mut lanes = vec![(branch.clone(), wt.clone())];
                 lanes.extend(made_lanes(&self.calls(hub, &th, count).await, &root, &wt));
                 let mut states = vec![];
-                for (b, w) in &lanes { states.push(lane(&root, b, w).await) }
+                for (b, w) in &lanes { states.push(lane(&self.not_in, &root, b, w).await) }
                 // settled: some lane landed and none has a commit main lacks
                 if !states.iter().any(|s| matches!(s, Lane::Landed(_))) || states.iter().any(|s| *s == Lane::Pending) { continue }
                 if !recorded {
@@ -216,6 +247,35 @@ mod tests {
         commit(&wt, "b", "b\n", "b"); commit(&wt, "c", "c\n", "c");
         sh(&d, &["merge", "-q", "--squash", "w1"]); sh(&d, &["commit", "-q", "-m", "w1 squashed"]);
         assert_eq!(landed(r, "w1", &wt).await, Some("squash"));
+    }
+    #[tokio::test] async fn an_unmerged_lane_is_worked_out_once_for_its_commits_and_settings() {
+        let d = repo("once"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1"); let k = NotIn::default();
+        let worked = |k: &NotIn| k.worked.swap(0, std::sync::atomic::Ordering::Relaxed);
+        commit(&wt, "b", "b\n", "b"); commit(&wt, "c", "c\n", "c");
+        sh(&d, &["update-ref", "refs/remotes/origin/main", "main"]);
+        for _ in 0..10 { assert_eq!(lane(&k, r, "w1", &wt).await, Lane::Pending); }
+        assert_eq!(worked(&k), 1, "ten minutes of a quiet lane, main and origin/main at one commit: worked out once");
+        // each input that moves asks again
+        commit(&wt, "e", "e\n", "e"); lane(&k, r, "w1", &wt).await; assert_eq!(worked(&k), 1, "a new tip");
+        std::fs::write(d.join("g"), "g\n").unwrap(); sh(&d, &["add", "g"]); sh(&d, &["commit", "-q", "-m", "g"]);
+        lane(&k, r, "w1", &wt).await; assert_eq!(worked(&k), 1, "main moved, origin/main did not");
+        sh(&d, &["update-ref", "refs/remotes/origin/main", "main~1"]); lane(&k, r, "w1", &wt).await; assert_eq!(worked(&k), 0, "a main seen before");
+        sh(&d, &["config", "diff.algorithm", "patience"]); lane(&k, r, "w1", &wt).await; assert_eq!(worked(&k), 2, "a setting, for both mains");
+        // the squash lands: seen at once, though the lane was known as unmerged a moment ago
+        sh(&d, &["merge", "-q", "--squash", "w1"]); sh(&d, &["commit", "-q", "-m", "w1 squashed"]);
+        assert_eq!(lane(&k, r, "w1", &wt).await, Lane::Landed("squash"));
+        // and "landed" is never kept: main goes back, and it is not landed
+        sh(&d, &["reset", "-q", "--hard", "HEAD~1"]); assert_eq!(lane(&k, r, "w1", &wt).await, Lane::Pending);
+        // what no key holds is asked again when the time is up
+        worked(&k); let k = NotIn { keep: std::time::Duration::ZERO, ..k }; lane(&k, r, "w1", &wt).await; assert_eq!(worked(&k), 2);
+    }
+    #[tokio::test] async fn a_git_that_failed_is_asked_again() {
+        let d = repo("fail"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1"); let k = NotIn::default();
+        commit(&wt, "b", "b\n", "b");
+        std::fs::create_dir_all(d.join(".git/refs/remotes/origin")).unwrap();
+        std::fs::write(d.join(".git/refs/remotes/origin/main"), "1234567890123456789012345678901234567890\n").unwrap(); // a commit that is not there
+        for _ in 0..2 { assert_eq!(lane(&k, r, "w1", &wt).await, Lane::Pending); }
+        assert!(k.known.lock().unwrap().keys().all(|k| !k.2.starts_with("1234")), "nothing is kept about a commit git could not read");
     }
     #[tokio::test] async fn origin_main_counts_and_uncommitted_work_is_kept() {
         let d = repo("or"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
