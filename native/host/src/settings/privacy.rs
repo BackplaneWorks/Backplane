@@ -88,6 +88,13 @@ pub fn ids(inventory: &Value, extra_emails: &[String], google: &[String], machin
     json!({"emails": emails, "names": names, "users": users, "homes": homes, "labels": labels, "projects": projs_json, "groups": grps})
 }
 
+/// The emails of the Antigravity accounts in the hub's `models` info (its JSON text): a profile is named by the email it signs in with.
+fn agy_emails(models: &str) -> Vec<String> {
+    let v = serde_json::from_str::<Value>(models).unwrap_or(Value::Null);
+    ["accts", "signed"].iter().flat_map(|k| v["agy"][*k].as_array().into_iter().flatten())
+        .filter_map(Value::as_str).filter(|s| s.contains('@')).map(str::to_string).collect()
+}
+
 pub struct PrivacyIds;
 impl RpcHandler for PrivacyIds {
     fn methods(&self) -> &'static [&'static str] { &["privacy.ids"] }
@@ -106,24 +113,15 @@ impl RpcHandler for PrivacyIds {
             };
             let batch = hub.settings_batch(
                 &["allowance.", "sidebar.group.name.", "sidebar.group.pick.", "sidebar.folder.name."],
-                &["models"],
+                &[],
             ).await;
-            let mut extra_emails = vec![];
+            // `models` is hub info (what the CLIs answered), never a committed setting
+            let mut extra_emails = agy_emails(hub.info_arc()["models"].as_str().unwrap_or(""));
             let mut groups = vec![];
             for (k, raw) in &batch {
                 if k.starts_with("allowance.") {
                     if let Ok(v) = serde_json::from_str::<Value>(raw) {
                         if let Some(e) = v["email"].as_str() { extra_emails.push(e.to_string()); }
-                    }
-                } else if k == "models" {
-                    if let Ok(v) = serde_json::from_str::<Value>(raw) {
-                        for arr_key in ["accts", "signed"] {
-                            for item in v["agy"][arr_key].as_array().into_iter().flatten() {
-                                if let Some(s) = item.as_str().filter(|s| s.contains('@')) {
-                                    extra_emails.push(s.to_string());
-                                }
-                            }
-                        }
                     }
                 } else {
                     groups.push(raw.clone());
@@ -174,5 +172,17 @@ mod tests {
         assert_eq!(v["projects"].as_array().unwrap().len(), 2);
         assert_eq!(v["names"], json!(["desk.example.org","fd12::4","desk"]));
         assert!(!v.to_string().contains("private"));
+    }
+    #[tokio::test] async fn antigravity_accounts_in_the_models_info_are_hidden_too() {
+        let home = crate::plat::tmp::dir("privacy-agy");
+        let h = Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.15.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let h = crate::hub::TestHub::new(h, home);
+        // this hub's own info, as a client that joins gets it (the detected list is process-wide)
+        assert!(h.set_info("models", &json!({"agy":{"accts":["alex@example.com","work"],"signed":["alex@example.com","sam@example.com"]}}).to_string()).await);
+        let r = PrivacyIds.call(&h, &Caller { gen: String::new(), client: 0 }, &json!(1), "privacy.ids", &json!({})).await.remove(0);
+        let emails: Vec<&str> = r["result"]["emails"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for e in ["alex@example.com", "sam@example.com"] { assert_eq!(emails.iter().filter(|x| **x == e).count(), 1, "{e} once in {emails:?}"); }
+        assert!(!emails.contains(&"work"), "a profile's plain name is no email: {emails:?}");
     }
 }
