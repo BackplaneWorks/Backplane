@@ -53,6 +53,8 @@ jobs:
     if: ${{ !inputs.android_only }}
     permissions:
       contents: read
+      actions: read
+      attestations: read
       id-token: write
     strategy:
       fail-fast: false
@@ -242,11 +244,19 @@ jobs:
         run: |
           for i in 1 2 3; do npm install -g bun@1.4.4 && break; sleep 30; done
           bun --version
+      # Only admit a helper from the isolated, attested main workflow.
+      # Packaging adds the notices and signs the executable in this release.
+      - id: mesher
+        if: runner.environment == 'github-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/restore-mesher.py restore "${{ matrix.target }}" dist/backplane-step2glb${{ runner.os == 'Windows' && '.exe' || '' }}
       # The STEP mesher (native/step2glb): OpenCascade, natively, linked statically from its pinned source (scripts/build-occt.sh, only the
       # toolkits it uses). That build takes minutes and is kept in the Actions cache by its version, script and platform.
       # restored here and saved at once after the mesher is built, not at the job's end: actions/cache saves only when the whole job passes, so a job failing
       # later (packaging) built OpenCascade again on every run (Windows: 61 minutes cold)
       - id: occt
+        if: steps.mesher.outputs.restored != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/backplane/occt-7.9.2-static-*
@@ -263,10 +273,18 @@ jobs:
         env: { MACOSX_DEPLOYMENT_TARGET: "12.0" }
         run: |
           command -v cargo-about >/dev/null && [ "$(cargo-about --version)" = "cargo-about 0.9.3" ] || cargo install --locked --features cli cargo-about@0.9.3
-          (STATIC=1 scripts/build-step2glb.sh dist/backplane-step2glb${{ runner.os == 'Windows' && '.exe' || '' }}) & s=$!
+          helper=dist/backplane-step2glb${{ runner.os == 'Windows' && '.exe' || '' }}
+          if [ "${{ steps.mesher.outputs.restored }}" = true ]; then
+            # Same executable smoke check as build-step2glb.sh. Never pass GH_TOKEN here.
+            rc=0; "$helper" >/dev/null 2>&1 || rc=$?
+            [ "$rc" = 2 ] || { echo "::error::restored STEP helper failed smoke check"; exit 1; }
+            scripts/rust-licenses.sh ${{ matrix.target }} build/licenses/rust
+            exit 0
+          fi
+          (STATIC=1 scripts/build-step2glb.sh "$helper") & s=$!
           (scripts/rust-licenses.sh ${{ matrix.target }} build/licenses/rust) & r=$!
           wait $s; rs=$?; wait $r; rr=$?; exit $((rs | rr))
-      - if: steps.occt.outputs.cache-hit != 'true'
+      - if: steps.mesher.outputs.restored != 'true' && steps.occt.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/backplane/occt-7.9.2-static-*
