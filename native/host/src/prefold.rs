@@ -254,11 +254,11 @@ fn plain(s: &Store, f: &Fold, n: usize) -> Result<Vec<u8>> {
         x => return Err(anyhow!("{x}: say how it folds")),
     })
 }
-/// The same of what a file holds.
+/// The same of what a file holds. None: its bytes are not as they were written, so no loader took it either (`ckpt::read_summed`, and the model's own sum).
 fn held(s: &Store, path: &Path, f: &Fold) -> Option<u64> {
     #[derive(serde::Deserialize)] struct Whole { #[serde(alias = "st")] data: Sum }
     if f.file == "model.bin" { return Some(serde_json::from_value::<Sum>(crate::model::Model::load_from(s, path)?.digest()).ok()?.0) }
-    serde_json::from_reader::<_, Whole>(std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path).ok()?)).ok().map(|w| w.data.0)
+    serde_json::from_slice::<Whole>(&ckpt::read_summed(path)?).ok().map(|w| w.data.0)
 }
 /// A number for the values of a JSON text, made as it is read. The order of a list does not count, as in `ckpt::check`: sets are written in hash order.
 struct Sum(u64);
@@ -371,7 +371,9 @@ mod tests {
         let d = crate::plat::tmp::dir("prefold-check"); log_of(&d, 30_000); let s = read_only(&d); fold_all(&s, 30_000);
         let (ck, spare) = (d.join("ckpt"), d.join(DIR)); std::fs::rename(&ck, &spare).unwrap(); std::fs::create_dir_all(&ck).unwrap(); std::fs::write(ck.join("agents.json"), "{}").unwrap();
         let p = spare.join("commands.json"); let t = std::fs::read_to_string(&p).unwrap(); assert!(t.contains("\"v29998\"") || t.contains("later"), "a value to change");
-        let bad = if t.contains("later") { t.replacen("later", "Later", 1) } else { t.replacen("v29998", "v29999", 1) }; std::fs::write(&p, bad).unwrap();
+        let bad = if t.contains("later") { t.replacen("later", "Later", 1) } else { t.replacen("v29998", "v29999", 1) };
+        ckpt::write_summed(&p, resummed(&bad).as_bytes()).unwrap(); // a fold that was wrong when it was saved: its sum is right
+        assert!(ckpt::read_summed(&p).is_some(), "the loader would take it");
         take(&s);
         for f in FOLDS { assert!(spare.join(format!("{}.taken", f.file)).exists(), "{}", f.file); }
         assert_eq!(check_all(&s, &spare).unwrap(), EXIT_WRONG);
@@ -381,6 +383,22 @@ mod tests {
         assert!(!ck.join("commands.json").exists() && !spare.join("commands.json").exists() && !spare.join("commands.json.wrong").exists());
         assert!(covers(&s, &ck.join("agents.json"), stamps::AGENTS).is_some(), "the others stay");
         assert_eq!(check_all(&s, &spare).unwrap(), 0, "nothing taken, nothing to check");
+    }
+    /// A saved JSON file's text without its sum, as `ckpt::write_summed` wants it.
+    fn resummed(t: &str) -> String { let rest = t.strip_prefix("{\"sum\":").unwrap(); format!("{{{}", rest.split_once(',').unwrap().1) }
+    /// Bytes changed on the disk are another thing than a wrong fold: the loader refuses the file by its sum and folds the log, so there is nothing to tell the person and nothing to fold again.
+    #[test] fn a_file_damaged_on_the_disk_was_not_used_and_is_no_wrong_fold() {
+        let d = crate::plat::tmp::dir("prefold-damaged"); log_of(&d, 30_000); let s = read_only(&d); fold_all(&s, 30_000);
+        let (ck, spare) = (d.join("ckpt"), d.join(DIR)); std::fs::rename(&ck, &spare).unwrap(); std::fs::create_dir_all(&ck).unwrap(); std::fs::write(ck.join("agents.json"), "{}").unwrap();
+        for f in FOLDS { // the last digit of each: past the head `covers` reads, and still JSON where it is JSON
+            let p = spare.join(f.file); let mut b = std::fs::read(&p).unwrap();
+            let i = b.iter().rposition(u8::is_ascii_digit).unwrap(); assert!(i > 256, "{}", f.file);
+            b[i] = if b[i] == b'1' { b'2' } else { b'1' }; std::fs::write(&p, b).unwrap();
+        }
+        take(&s);
+        for f in FOLDS { let t = spare.join(format!("{}.taken", f.file)); assert!(covers(&s, &t, f.stamp).is_some(), "{}: its head is right", f.file); assert_eq!(held(&s, &t, f), None, "{}", f.file); }
+        assert_eq!(check_all(&s, &spare).unwrap(), 0, "no incident");
+        for f in FOLDS { for x in ["taken", "wrong"] { assert!(!spare.join(format!("{}.{x}", f.file)).exists(), "{}.{x}", f.file); } }
     }
     #[test] fn a_start_takes_only_a_spare_its_loader_would_and_gives_the_old_one_back() {
         let d = crate::plat::tmp::dir("prefold-take"); log_of(&d, 30_000); let s = read_only(&d);
