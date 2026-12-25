@@ -152,7 +152,7 @@ fn recall_ckpt_path(store: &Store) -> std::path::PathBuf {
 }
 
 fn load_recall_ckpt(store: &Store) -> Option<(HashMap<String, Msgs>, HashMap<String, rebuild::Audit>, HashMap<usize, Vec<Option<u16>>>)> {
-    let bytes = std::fs::read(recall_ckpt_path(store)).ok()?;
+    let bytes = crate::ckpt::read_summed(&recall_ckpt_path(store))?;
     let snap: RecallCkpt = serde_json::from_slice(&bytes).ok()?;
     let stamp = crate::ckpt::fnv(RECALL_CKPT_TAG);
     if snap.v != crate::ckpt::VERSION
@@ -626,7 +626,7 @@ impl Recall {
             let path = recall_ckpt_path(&store);
             match serde_json::to_vec(&snap)
                 .map_err(std::io::Error::from)
-                .and_then(|b| crate::ckpt::write_atomic(&path, &[&b]))
+                .and_then(|b| crate::ckpt::write_summed(&path, &b))
             {
                 Ok(()) => true,
                 Err(e) => {

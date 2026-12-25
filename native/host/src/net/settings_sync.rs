@@ -186,7 +186,7 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, Cached>> {
     C.get_or_init(Default::default)
 }
 
-fn ckpt_stamp() -> u64 {
+pub(crate) fn ckpt_stamp() -> u64 {
     static STAMP: OnceLock<u64> = OnceLock::new();
     *STAMP.get_or_init(|| {
         let mut h = crate::ckpt::fnv(b"settings_sync:v1");

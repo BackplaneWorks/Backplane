@@ -69,16 +69,34 @@ pub mod pairs {
     pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<HashMap<(String, String), usize>, D::Error> { Ok(Vec::<((String, String), usize)>::deserialize(d)?.into_iter().collect()) }
 }
 
+/// FNV-1a over 8 bytes at a time (one at a time costs eight times as much, and a start reads some 200 MB of these). Every step is one to one, so a change within one word always shows.
+fn sum(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64 ^ bytes.len() as u64; let mut c = bytes.chunks_exact(8);
+    for w in &mut c { h = (h ^ le64(w, 0)).wrapping_mul(0x100000001b3); h ^= h >> 32; }
+    for b in c.remainder() { h = (h ^ *b as u64).wrapping_mul(0x100000001b3); }
+    h
+}
+/// A JSON checkpoint (an object) on its way to disk: a sum of all of it goes first, as a field, so a build that knows no sum reads the file as before.
+pub fn write_summed(path: &Path, json: &[u8]) -> std::io::Result<()> { let rest = json.get(1..).unwrap_or_default(); write_atomic(path, &[format!("{{\"sum\":{},", sum(rest)).as_bytes(), rest]) }
+/// `write_summed`'s file, when every byte is as it was written. One without a sum is not trusted: every stamp is newer than the sums.
+pub fn read_summed(path: &Path) -> Option<Vec<u8>> {
+    let b = std::fs::read(path).ok()?;
+    let head = b.strip_prefix(b"{\"sum\":")?; let n = head.iter().take(21).position(|c| *c == b',')?;
+    let said: u64 = std::str::from_utf8(&head[..n]).ok()?.parse().ok()?;
+    if sum(&head[n + 1..]) != said { eprintln!("checkpoint: {} is damaged: ignored, the log is folded again", path.display()); return None }
+    Some(b)
+}
+
 /// A fold saved as JSON with the number of log lines it covers and the log's fingerprint there.
 pub fn save_json<T: serde::Serialize>(path: &Path, store: &Store, lines: usize, stamp: u64, v: &T) {
     #[derive(serde::Serialize)] struct Snap<'a, T> { v: u64, stamp: u64, lines: usize, fp: u64, data: &'a T }
-    let r = serde_json::to_vec(&Snap { v: VERSION, stamp, lines, fp: fingerprint(store, lines), data: v }).map_err(std::io::Error::from).and_then(|b| write_atomic(path, &[&b]));
+    let r = serde_json::to_vec(&Snap { v: VERSION, stamp, lines, fp: fingerprint(store, lines), data: v }).map_err(std::io::Error::from).and_then(|b| write_summed(path, &b));
     if let Err(e) = r { eprintln!("checkpoint: {} not saved: {e}", path.display()) }
 }
 /// `save_json`'s file, when it is of this log: the value, which `lines_of` says covers that many lines.
 pub fn load_json<T: serde::de::DeserializeOwned>(path: &Path, store: &Store, stamp: u64, lines_of: impl Fn(&T) -> usize) -> Option<T> {
     #[derive(serde::Deserialize)] struct Snap<T> { v: u64, #[serde(default)] stamp: u64, lines: usize, fp: u64, data: T }
-    let snap: Snap<T> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let snap: Snap<T> = serde_json::from_slice(&read_summed(path)?).ok()?;
     if snap.v != VERSION || snap.stamp != stamp || snap.lines > store.len() || snap.fp != fingerprint(store, snap.lines) || lines_of(&snap.data) != snap.lines { return None }
     Some(snap.data)
 }
@@ -115,7 +133,7 @@ type Pre = std::thread::JoinHandle<Option<Box<dyn std::any::Any + Send>>>;
 static PRE: std::sync::Mutex<Vec<(String, Pre)>> = std::sync::Mutex::new(Vec::new());
 /// Start reading a checkpoint on a thread of its own, at once, so the loads that start needs overlap instead of following each other.
 pub fn preload<T: Send + 'static>(name: &str, store: &Store, f: impl FnOnce() -> Option<T> + Send + 'static) {
-    PRE.lock().unwrap().push((format!("{name}:{}", store.path().display()), std::thread::spawn(move || f().map(|v| Box::new(v) as Box<dyn std::any::Any + Send>))));
+    PRE.lock().unwrap().push((format!("{name}:{}", store.path().display()), std::thread::spawn({ let part = name.to_string(); move || crate::store::fold_for(&part, f).map(|v| Box::new(v) as Box<dyn std::any::Any + Send>) })));
 }
 /// The checkpoint `preload` was reading (waited for), else `f` now.
 pub fn take<T: 'static>(name: &str, store: &Store, f: impl FnOnce() -> Option<T>) -> Option<T> {

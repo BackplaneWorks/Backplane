@@ -15,7 +15,7 @@ pub fn start(hub: Arc<crate::hub::Hub>) {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await; wait = 120;
             let h = hub.clone();
-            let _ = tokio::task::spawn_blocking(move || round(&h)).await;
+            let _ = tokio::task::spawn_blocking(move || crate::store::fold_for("checkpoints", || round(&h))).await;
         }
     });
 }

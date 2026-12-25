@@ -75,7 +75,7 @@ pub fn begin(home: &Path) {
     // a long fold writes no phase: while lines are being read, the phase file is kept fresh, so a slow start is not taken for a hung one
     std::thread::spawn(|| { let mut seen = 0; while !READY.load(Relaxed) {
         std::thread::sleep(Duration::from_secs(5));
-        let n = crate::store::PROGRESS.load(Relaxed);
+        let n = crate::store::progress(None);
         if n != seen { seen = n; if let Some(d) = dir() { if let Ok(t) = std::fs::read_to_string(d.join("phase")) { put("phase", &t); } } }
     } });
     if let Some(d) = dir() { let _ = std::fs::create_dir_all(&d); let _ = std::fs::remove_file(d.join("panic.txt")); let _ = std::fs::remove_file(d.join("listeners")); }
@@ -100,8 +100,8 @@ pub fn degraded(what: &str, why: &str) {
 pub fn degraded_list() -> Vec<(String, String)> { DEGRADED.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 pub fn skipped(name: &str) -> bool { safe() && skips().iter().any(|s| s == name) }
 
-/// How long a step is waited for: `budget_s` from its beginning or from the last log line folded (`store::PROGRESS`, which every fold moves, so another part's fold can hold a hung
-/// step's end back until it is done). Past STEP_START_MAX_S folding buys no more time.
+/// How long a step is waited for: `budget_s` from its beginning or from the last log line folded for it (`store::progress`: what
+/// other parts and the checkpoint task fold beside it does not count, so a hung step still ends on its budget). Past STEP_START_MAX_S folding buys no more time.
 struct Patience { budget_s: u64, began: u64, moved: u64, seen: u64 }
 impl Patience {
     fn new(budget_s: u64, now: u64, progress: u64) -> Patience { Patience { budget_s, began: now, moved: now, seen: progress } }
@@ -113,8 +113,8 @@ impl Patience {
         None
     }
 }
-async fn out_of_time(budget_s: u64) -> String {
-    let progress = || crate::store::PROGRESS.load(Relaxed);
+async fn out_of_time(name: &str, budget_s: u64) -> String {
+    let progress = || crate::store::progress(Some(name));
     let mut p = Patience::new(budget_s, mono_s(), progress());
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -132,7 +132,7 @@ pub async fn step<T: Send + 'static>(name: &'static str, budget_s: u64, fut: imp
             Ok(v) => Some(v),
             Err(e) => { degraded(name, &if e.is_panic() { format!("it panicked: {}", panic_text(e)) } else { "it was cancelled".to_string() }); None }
         },
-        why = out_of_time(budget_s) => { degraded(name, &why); None }
+        why = out_of_time(name, budget_s) => { degraded(name, &why); None }
     }
 }
 fn panic_text(e: tokio::task::JoinError) -> String { e.try_into_panic().ok().map_or("unknown".into(), |p| p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown".into())) }
@@ -419,6 +419,25 @@ mod tests {
     #[tokio::test] async fn a_step_that_still_folds_outlives_its_budget() {
         let folding = async { for _ in 0..40 { crate::store::PROGRESS.fetch_add(1, Relaxed); tokio::time::sleep(Duration::from_millis(100)).await } 7 };
         assert_eq!(step("folding", 2, folding).await, Some(7), "4 s of folding on a budget of 2 s");
+    }
+    #[tokio::test] async fn another_parts_fold_does_not_hold_a_hung_step() {
+        // in a process of its own: a fold nobody has a name for counts for every step, and the tests beside this one fold too
+        const ALONE: &str = "BACKPLANE_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "guard::tests::another_parts_fold_does_not_hold_a_hung_step", "--nocapture"]).env(ALONE, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && said.contains("1 passed"), "{said}"); return
+        }
+        let d = crate::plat::tmp::dir("guard-aside"); let p = d.join("events.jsonl"); std::fs::write(&p, "{\"$\":\"A\"}\n").unwrap(); let s = crate::store::Store::open(&p).unwrap();
+        let on = Arc::new(AtomicBool::new(true));
+        // (preload's thread, as `bots` folds beside the agents' step)
+        { let (on, s2) = (on.clone(), s.clone()); crate::ckpt::preload("aside-other", &s, move || { while on.load(Relaxed) { s2.fold(0, "x", |_| ()); std::thread::sleep(Duration::from_millis(20)) } Some(1) }); }
+        let hang = |name| step(name, 2, async { tokio::time::sleep(Duration::from_secs(6)).await; 7 });
+        let all = crate::store::progress(None);
+        let (hung, waits) = tokio::join!(hang("aside-hung"), hang("aside-other"));
+        on.store(false, Relaxed);
+        assert_eq!(hung, None, "it ends on its own budget"); assert_eq!(waits, Some(7), "the part the fold is for is waited for");
+        assert!(crate::store::progress(None) > all, "the guard still sees the start at work");
     }
     #[test] fn a_step_is_given_up_when_it_stands_still_or_the_start_has_lasted_too_long() {
         let mut p = Patience::new(120, 1000, 5);
