@@ -1286,6 +1286,7 @@ fn copy_turns_child(copy: bool) -> String {
 
 // ---- the limit fallback driver (settings::driver) is called for every provider line ----
 
+mod lock_list;
 // ---- named locks (docs/locks.md) ----
 const T2: &str = "t1700001001-1"; const T3: &str = "t1700001002-2";
 fn lock_ev(name: &str, l: Value) -> String { format!("{}\n", json!({"$":"LockChanged","name":name,"lock":l,"at":1700000006})) }
@@ -1307,7 +1308,7 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
 /// The hub's own message (role system), never the stand-in agent's echo of one.
 fn hub_says(e: &Value, what: &str) -> bool { is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().map_or(false, |t| t.contains(what)) }
 fn said(ev: &[Value], th: &str, what: &str) -> bool { ev.iter().any(|e| e["thread"] == th && hub_says(e, what)) }
-async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().await.1["locks"].as_array().unwrap().iter().find(|l| l["name"] == name).cloned().unwrap_or(Value::Null) }
+async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list(&json!({"name":name})).await.1["locks"].as_array().unwrap().iter().find(|l| l["name"] == name).cloned().unwrap_or(Value::Null) }
 #[tokio::test(flavor = "multi_thread")] async fn a_lock_answers_at_once_queues_first_come_first_served_and_wakes_the_next_with_one_message() {
     let (hub, ag, _h, _w) = locks_up("lk1", |_| String::new()).await; let from = len(&hub).await;
     let (ok, r) = ag.tool_lock_acquire(T1, &json!({"name":"build","note":"native build"})).await; assert!(ok); assert_eq!(r, json!({"held":true,"position":0,"holder":T1}));
@@ -1530,7 +1531,7 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     tokio::time::sleep(Duration::from_millis(1500)).await; ag.locks_tick().await; assert_eq!(len(&hub).await, n, "nothing is pruned, granted or launched on a copy");
     for (ok, r) in [ag.tool_lock_acquire(T1, &json!({"name":"x"})).await, ag.tool_lock_release(T3, &json!({"name":"b"})).await, ag.tool_lock_cancel(T1, &json!({"name":"a"})).await, ag.tool_work_cancel(T1, &json!({"id":"w-q"})).await] { assert!(!ok, "{r}"); assert!(r["error"].as_str().unwrap().contains("off on a copy"), "{r}"); }
     assert_eq!(rpc(&hub, "lock.release", json!({"thread":T3,"name":"b"})).await["ok"], false);
-    assert_eq!(len(&hub).await, n); assert_eq!(ag.tool_lock_list().await.1["locks"].as_array().unwrap().len(), 2, "the record can be read");
+    assert_eq!(len(&hub).await, n); assert_eq!(ag.tool_lock_list(&json!({})).await.1["locks"].as_array().unwrap().len(), 2, "the record can be read");
     assert!(!h.join("bp-b.lock").exists() && ag.guards.lock().unwrap().is_empty(), "no flock is taken"); ag.shutdown();
 }
 #[test] fn a_hub_on_a_copy_keeps_its_hands_off_the_locks() {
@@ -1775,7 +1776,7 @@ async fn tool_of(ag: &Arc<Agents>, name: &str) -> Arc<dyn mcp::ToolSet> { ag.too
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(ag.tool_work_list(T1).await.1["work"].as_array().unwrap().is_empty(), "no work row is left");
     assert!(!ag.works.lock().unwrap().contains_key(&wid));
-    assert!(ag.tool_lock_list().await.1["locks"].as_array().unwrap().iter().all(|l| l["holder"].is_null() || l["holder"]["id"] != T1), "no lock is held: {:?}", ag.tool_lock_list().await.1);
+    assert!(ag.tool_lock_list(&json!({})).await.1["locks"].as_array().unwrap().iter().all(|l| l["holder"].is_null() || l["holder"]["id"] != T1), "no lock is held: {:?}", ag.tool_lock_list(&json!({})).await.1);
     assert_eq!(wakes.call(T1, "wake_list", &json!({})).await.1["wakes"].as_array().unwrap().len(), 0, "no wake is left");
     assert!(!ag.world().await.running(&child), "the launched thread was stopped");
     // the report of the cancelled work was filed, and the settled thread did not start a turn for it
