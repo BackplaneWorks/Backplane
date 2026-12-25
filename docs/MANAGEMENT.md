@@ -80,7 +80,8 @@ last}], bom: {cost: [[day, $ a board]], instock: [[day, lines in stock]], lines}
   day for parts that ran low); at most 2000 a part (past 2500 the oldest go). It starts when Backplane first looks a part up; with one reading the
   panel says so and shows the values it has.
 - Lifecycle readings: `mouser_get_part`, ten parts a call, each part once a day, at most 40 calls a day (the distributors' allowance is
-  shared), mapped to active, NRND, EOL or unknown (Mouser states none for most parts: unknown). The badge counts NRND and EOL parts (`bad`
+  shared) and 5 s apart; an outage is tried again after 5 min, doubled each time to an hour, inside the 40; a quota, or an error said as an
+  answer, checks nothing and ends the day's calls; mapped to active, NRND, EOL or unknown (Mouser states none for most parts: unknown). The badge counts NRND and EOL parts (`bad`
   with any EOL).
 
 ## Checks (`mgmt.checks.<digest>`)

@@ -12,7 +12,13 @@ use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, path::Path, sync::{Arc, Mutex, OnceLock, Weak}, time::Duration};
 
 pub const LIFE_PER_DAY: usize = 40;
-const LIFE_GAP: Duration = Duration::from_secs(60);
+/// Between two lifecycle calls (12 a minute at most; what is shared is the day's allowance, LIFE_PER_DAY).
+const LIFE_GAP: Duration = Duration::from_secs(5);
+/// How often the parts due are looked for when no BOM brings a new one (it reads each part's history).
+const LIFE_IDLE: Duration = Duration::from_secs(60);
+/// The wait after a call an outage ended: this, doubled for each in a row, at most RETRY_MAX.
+const RETRY: u64 = 300;
+const RETRY_MAX: u64 = 3600;
 const DAY: u64 = 86400;
 const MAX_PARTS: usize = 400;
 
@@ -116,7 +122,7 @@ pub async fn publish(hub: &Arc<Hub>, pro: &str, bom: &Value, hist: &HashMap<Stri
     let lines: Vec<Value> = bom["lines"].as_array().cloned().unwrap_or_default();
     let boards = bom["boards"].as_u64().unwrap_or(1);
     mgmt::publish(hub, "life", pro, data(&lines, hist, boards)).await;
-    { let mut w = wanted().lock().unwrap(); for l in &lines { if let (Some(k), Some(m)) = (l["key"].as_str(), l["mpn"].as_str().filter(|m| !m.is_empty())) { w.insert(k.to_string(), m.to_string()); dk_wanted().lock().unwrap().insert(k.to_string(), (m.to_string(), risk(l["refs"][0].as_str().unwrap_or("")))); } } }
+    { let mut new = false; let mut w = wanted().lock().unwrap(); for l in &lines { if let (Some(k), Some(m)) = (l["key"].as_str(), l["mpn"].as_str().filter(|m| !m.is_empty())) { new |= w.insert(k.to_string(), m.to_string()).is_none(); dk_wanted().lock().unwrap().insert(k.to_string(), (m.to_string(), risk(l["refs"][0].as_str().unwrap_or("")))); } } drop(w); if new { wake().notify_one() } }
 }
 
 pub struct LifePanel;
@@ -126,6 +132,31 @@ impl mgmt::Panel for LifePanel {
     /// The BOM panel publishes this one with it (it has the lines): a project shown is the BOM's watch.
     fn watch(&self, _hub: &Arc<Hub>, _project: &str) {}
 }
+
+/// A new part is shown: its lifecycle need not wait for LIFE_IDLE.
+fn wake() -> &'static tokio::sync::Notify { static W: OnceLock<tokio::sync::Notify> = OnceLock::new(); W.get_or_init(tokio::sync::Notify::new) }
+
+/// A distributor's calls of a (UTC) day: at most `per_day`, whatever they answer. An outage waits, longer each time; anything else that
+/// is no reading (a quota: the allowance is everyone's, so it is not tried again) ends the day.
+struct Daily { per_day: usize, day: u64, calls: usize, fails: u32, next: u64 }
+impl Daily {
+    fn new(per_day: usize) -> Self { Daily { per_day, day: 0, calls: 0, fails: 0, next: 0 } }
+    fn open(&mut self, now: u64) -> bool { if now / DAY != self.day { self.day = now / DAY; self.calls = 0; } self.calls < self.per_day && now >= self.next }
+    fn stop(&mut self) { self.calls = self.per_day }
+    fn failed(&mut self, e: &str, now: u64) {
+        match outage(e) { Some(secs) => { self.next = now + secs.max((RETRY << self.fails.min(8)).min(RETRY_MAX)); self.fails += 1 } None => self.stop() }
+    }
+}
+/// A call's error that is an outage on the way (no answer, no connection, the server's 5xx, its 429), not what the tool said: the seconds
+/// the server asks to wait (0: it names none).
+fn outage(e: &str) -> Option<u64> {
+    if let Some(n) = crate::mcpx::health::retry_after(e) { return Some(n) }
+    // curl's own errors: "(7) Failed to connect..."
+    let curl = e.strip_prefix('(').and_then(|r| r.split_once(')')).is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (curl || e.starts_with("it answered HTTP 5") || e.starts_with("no answer")).then_some(0)
+}
+/// One call of a distributor's lookup.
+async fn ask(tool: &str, args: Value) -> Result<Value, String> { crate::mcpx::health::call_tool(&parts::url(), tool, &args).await }
 
 // Lifecycle readings ---------------------------------------------------------------------------------------------------
 
@@ -157,6 +188,11 @@ pub fn due(home: &Path, wanted: &HashMap<String, String>, now: u64) -> Vec<(Stri
     let mut v: Vec<(String, String)> = wanted.iter().filter(|(k, _)| { let ss = parthist::read(home, k); !ss.iter().rev().any(|s| s["life_at"].as_u64().map_or(false, |a| now.saturating_sub(a) < DAY)) }).map(|(k, m)| (k.clone(), m.clone())).collect();
     v.sort(); v.truncate(10); v
 }
+/// Whether a Mouser answer is one about the parts: not a bare text, nor an error without results (a quota, an outage). "Not found" is one.
+pub fn answered(v: &Value) -> bool {
+    if !v.is_object() { return false }
+    v["results"].as_array().is_some_and(|r| !r.is_empty()) || v["error"].is_null() || v["error"].as_str().is_some_and(|e| e.to_ascii_lowercase().contains("not found"))
+}
 /// A Mouser answer's lifecycle for each asked part: (key, words) for those it matched (words "" when Mouser states none).
 pub fn readings(v: &Value, asked: &[(String, String)]) -> Vec<(String, String)> {
     let rs = v["results"].as_array().cloned().unwrap_or_default();
@@ -176,23 +212,27 @@ pub fn start(hub: &Arc<Hub>) {
     if crate::copy::on() { return }
     dk_loop();
     tokio::spawn(async move {
-        let (mut day, mut calls) = (0u64, 0usize);
-        // BACKPLANE_PARTS_LIFE_GAP_S: the tests' shorter wait between lifecycle readings
+        let mut daily = Daily::new(LIFE_PER_DAY);
+        // BACKPLANE_PARTS_LIFE_GAP_S: the tests' wait between lifecycle readings
         let gap = std::env::var("BACKPLANE_PARTS_LIFE_GAP_S").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs).unwrap_or(LIFE_GAP);
+        let mut idle = false;
         loop {
-            tokio::time::sleep(gap).await;
+            if idle { let _ = tokio::time::timeout(LIFE_IDLE, wake().notified()).await; }
+            tokio::time::sleep(gap).await; idle = true;
             let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
             let now = super::ipc::now_s();
-            if now / DAY != day { day = now / DAY; calls = 0; }
-            if calls >= LIFE_PER_DAY || hub.setting(crate::mcpx::svc::PCBPARTS_KEY).await.as_deref() == Some("off") { continue }
+            if !daily.open(now) || hub.setting(crate::mcpx::svc::PCBPARTS_KEY).await.as_deref() == Some("off") { continue }
             let w = wanted().lock().unwrap().clone();
             let home = hub.cfg.home.clone();
             let asked = { let h = home.clone(); tokio::task::spawn_blocking(move || due(&h, &w, now)).await.unwrap_or_default() };
             if asked.is_empty() { continue }
-            calls += 1;
+            daily.calls += 1; idle = false;
             let q = asked.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("|");
-            match crate::mcpx::health::call_tool(&parts::url(), "mouser_get_part", &json!({"part_number": q})).await {
+            match ask("mouser_get_part", json!({"part_number": q})).await {
+                // an error said as an answer: nothing was checked, and no more today
+                Ok(v) if !answered(&v) => daily.stop(),
                 Ok(v) => {
+                    daily.fails = 0;
                     let got = readings(&v, &asked);
                     for (k, _) in &asked {
                         let life = got.iter().find(|(g, _)| g == k).map(|(_, l)| l.clone()).unwrap_or_default();
@@ -203,8 +243,7 @@ pub fn start(hub: &Arc<Hub>) {
                     }
                     parts::bump();
                 }
-                // a quota or an outage: no more today
-                Err(_) => { calls = LIFE_PER_DAY }
+                Err(e) => daily.failed(&e, now),
             }
         }
     });
@@ -214,28 +253,27 @@ pub fn start(hub: &Arc<Hub>) {
 fn dk_loop() {
     tokio::spawn(async move {
         let gap = std::env::var("BACKPLANE_PARTS_DK_GAP_S").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs).unwrap_or(DK_GAP);
-        let (mut day, mut calls) = (0u64, 0usize);
+        let mut daily = Daily::new(DK_PER_DAY);
         loop {
             tokio::time::sleep(gap).await;
             let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
             let now = super::ipc::now_s();
-            if now / DAY != day { day = now / DAY; calls = 0; }
-            if calls >= DK_PER_DAY || hub.setting(crate::mcpx::svc::PCBPARTS_KEY).await.as_deref() == Some("off") { continue }
+            if !daily.open(now) || hub.setting(crate::mcpx::svc::PCBPARTS_KEY).await.as_deref() == Some("off") { continue }
             let w = dk_wanted().lock().unwrap().clone(); let home = hub.cfg.home.clone();
             let Some((k, mpn)) = ({ let h = home.clone(); tokio::task::spawn_blocking(move || dk_next(&h, &w, now)).await.ok().flatten() }) else { continue };
-            calls += 1;
-            match crate::mcpx::health::call_tool(&parts::url(), "digikey_get_part", &json!({"product_number": mpn})).await {
+            daily.calls += 1;
+            match ask("digikey_get_part", json!({"product_number": mpn})).await {
                 Ok(v) => match dk_words(&v, &mpn) {
                     Some(words) => {
+                        daily.fails = 0;
                         let mut s = parthist::read(&home, &k).into_iter().rev().find(|s| s["stock"].is_i64()).unwrap_or(json!({}));
                         s["at"] = json!(now); s["life_at"] = json!(now); s["key"] = json!(k); s["lifecycle"] = json!(words); s["source"] = json!("digikey");
                         parthist::append(&home, &k, &s); parts::bump();
                     }
                     // a quota or another failure said as an answer: no reading, and no more today
-                    None => calls = DK_PER_DAY,
+                    None => daily.stop(),
                 },
-                // a quota, a 429 or an outage: no more today
-                Err(_) => calls = DK_PER_DAY,
+                Err(e) => daily.failed(&e, now),
             }
         }
     });
@@ -255,3 +293,26 @@ impl crate::api::RpcHandler for LifeRpc {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// The calls of `days` days, looked at each minute, when each one ends as `end` says.
+    fn calls(days: u64, end: impl Fn(&mut Daily, u64)) -> Vec<u64> {
+        let (mut d, mut out) = (Daily::new(LIFE_PER_DAY), vec![]);
+        for now in (100 * DAY..(100 + days) * DAY).step_by(60) { if d.open(now) { d.calls += 1; out.push((now - 100 * DAY) / 60); end(&mut d, now) } }
+        out
+    }
+    #[test] fn an_outage_is_tried_again_with_growing_waits_and_a_quota_is_not() {
+        assert_eq!(calls(1, |_, _| {}).len(), 40, "never more than the day's allowance");
+        let down = calls(1, |d, now| d.failed("it answered HTTP 500", now));
+        assert_eq!(down[..6], [0, 5, 15, 35, 75, 135], "5, 10, 20, 40 minutes, then each hour"); assert!(down.len() <= 40, "{}", down.len());
+        assert_eq!(calls(2, |d, now| d.failed("Daily quota reached, retry_after 60", now)), [0, 1440], "what the tool itself refuses waits for the next day");
+        assert_eq!(calls(1, |d, now| d.failed("429 retry_after=7200", now))[..2], [0, 120], "the server's own wait when it is longer");
+        for e in ["no answer in 45 s", "no answer to tools/call", "(7) Failed to connect to host", "it answered HTTP 503"] { assert_eq!(outage(e), Some(0), "{e}") }
+        for e in ["", "the tool failed", "it answered HTTP 400", "HTTP 401: unauthorized", "(part) not valid", "Daily limit reached"] { assert_eq!(outage(e), None, "{e}") }
+    }
+    #[test] fn an_error_without_results_checks_nothing() {
+        for v in [json!({"error": "daily limit reached", "results": []}), json!({"error": "daily limit reached"}), json!({"error": {"code": 5}}), json!("daily limit reached"), Value::Null] { assert!(!answered(&v), "{v}") }
+        for v in [json!({"results": []}), json!({"error": "Not found", "results": []}), json!({"error": "one part failed", "results": [{"mfr_part_number": "A"}]}), json!({"mfr_part_number": "A"})] { assert!(answered(&v), "{v}") }
+    }
+}
