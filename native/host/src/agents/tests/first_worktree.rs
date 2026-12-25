@@ -24,7 +24,7 @@ async fn w(name: &str, provider: &str, repo: bool, extra: &str) -> W {
     script(&bin, "claude", &CLAUDE.replacen('\n', &env, 1));
     script(&bin, "codex", &CODEX_STANDIN.replacen('\n', &format!("{env}case \" $* \" in *\" exec \"*) echo \"START $(pwd -P)\" >> \"$REC\" ;; esac\n"), 1));
     let (hub, ag, home, work) = start(name, |w| {
-        std::fs::write(w.join("f"), "x").unwrap(); if repo { git(w, &["init", "-q"]); git(w, &["add", "."]); git(w, &["commit", "-qm", "x"]); }
+        std::fs::write(w.join("f"), "x").unwrap(); if repo { git(w, &["init", "-q"]); git(w, &["add", "."]); git(w, &["commit", "-qm", "x"]); if extra.contains("ThreadForked") { checkpoint(w) } }
         base_log(w, 1, extra).replace("\"env\":\"local\"", "\"env\":\"worktree\"").replace("\"provider\":\"claude\"", &format!("\"provider\":\"{provider}\""))
     }, |_| Cli::standin(&bin)).await;
     W { hub, ag, rec, work, _d: [bin, home] }
@@ -147,13 +147,43 @@ async fn behind(w: &W, msg: &str) {
     let old = w("fwt-old", "claude", true, "").await; let from = len(&old.hub).await;
     old.say("hello").await; let ev = old.wait(from, "completed").await;
     assert_eq!((old.ran(), lines(&ev, "worktree"), ev.iter().filter(|e| is(e, "WorktreeSet")).count()), (vec![old.root()], 0, 0));
-    // a copy, a fork and an Improvements thread are as they were
+    // a copy and an Improvements thread are as they were
     let go = |copy, th: &str, mode: &str| { spawn_with(copy, old.hub.clone(), Arc::new(tokio::sync::Mutex::new(Default::default())), th.into(), old.work.to_str().unwrap().into(), mode.into(), String::new(), "claude".into(), String::new(), Default::default()); making(&old.hub, th).is_some() };
-    assert_eq!([go(true, "t1-1", "auto"), go(false, "t1-2", "fork"), go(false, "improvement-0", "auto")], [false; 3]);
+    assert_eq!([go(true, "t1-1", "auto"), go(false, "t1-2", "fork"), go(false, "improvement-0", "auto")], [false, true, false]);
     assert!(go(false, "t1-3", "auto")); until(&old.hub, 0, 60, |ev| ev.iter().filter(|e| lines(std::slice::from_ref(e), "worktree ") == 1 || is(e, "WorktreeSkipped")).count() >= 4).await; old.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn a_fork_cut_by_a_restart_gets_no_worktree_without_its_sources_files() {
-    let extra = format!("{{\"$\":\"ThreadForked\",\"id\":\"{T1}\",\"source\":\"t0-0\",\"at\":{0}}}\n{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"measure the rails\",\"at\":{0}}}\n{{\"$\":\"TurnChanged\",\"thread\":\"{T1}\",\"state\":\"running\",\"at\":{0}}}\n", now_s());
+/// T1 as a fork of `SRC`, whose newest checkpoint has a file the project folder does not: its log lines.
+const SRC: &str = "t0-0";
+fn fork_of() -> String { format!("{{\"$\":\"ThreadForked\",\"id\":\"{T1}\",\"source\":\"{SRC}\",\"at\":{0}}}\n{{\"$\":\"TurnQueued\",\"thread\":\"{T1}\",\"msg\":\"handoff:{SRC}\",\"text\":\"what the source said\",\"at\":{0}}}\n", now_s()) }
+fn checkpoint(d: &Path) {
+    std::fs::write(d.join("wip"), "from the source").unwrap(); git(d, &["add", "wip"]); git(d, &["commit", "-qm", "wip"]);
+    git(d, &["update-ref", &crate::files::git::checkpoint_ref(SRC, 0), "HEAD"]); git(d, &["reset", "-q", "--hard", "HEAD~1"]); assert!(!d.join("wip").exists());
+}
+/// It ran once, in a folder of its own with the source's files, and was given the source's conversation and `text`.
+fn forked(w: &W, text: &str) {
+    let ran = w.ran(); assert_eq!(ran.len(), 1, "{ran:?}"); assert!(ran[0] != w.root() && ran[0].join("wip").is_file(), "{ran:?}");
+    let got = w.seen("USER "); assert_eq!(got.len(), 1); assert!(got[0].contains("what the source said") && got[0].contains(text), "{}", got[0]);
+}
+/// The thread becomes a fork while the hub runs, as `thread.fork` logs it.
+async fn fork(w: &W) { for l in fork_of().lines() { w.hub.commit(&serde_json::from_str(l).unwrap()).await.unwrap(); } }
+#[tokio::test(flavor = "multi_thread")] async fn a_forks_first_message_waits_for_its_sources_files() {
+    let w = w("fwt-fork", "claude", true, "").await; checkpoint(&w.work); fork(&w).await; let from = len(&w.hub).await;
+    spawn_with(false, w.hub.clone(), Arc::new(tokio::sync::Mutex::new(Default::default())), T1.into(), w.work.to_str().unwrap().into(), "fork".into(), SRC.into(), "claude".into(), String::new(), Default::default());
+    assert!(making(&w.hub, T1).is_some(), "known before a message can come");
+    w.say("go on").await; let ev = w.wait(from, "completed").await; forked(&w, "go on");
+    assert_eq!(ev.iter().filter(|e| is(e, "QueueRemoved")).count(), 1); w.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_wait_that_ends_without_an_agent_keeps_the_sources_conversation_for_the_next_message() {
+    for stop in [true, false] {
+        let w = w(&format!("fwt-fork-keep-{stop}"), "claude", false, "").await; fork(&w).await; let job = Making::new(&w.hub, T1); let from = len(&w.hub).await;
+        w.say("one").await; waits(&w, from).await;
+        if stop { assert_eq!(rpc(&w.hub, "turn.interrupt", json!({"thread":T1})).await["ok"], true); w.wait(from, "interrupted").await; drop(job) } else { job.failed("disk full"); drop(job); w.wait(from, "failed").await; }
+        assert_eq!(w.ran().len(), 0); w.set().await; let from = len(&w.hub).await; w.say("two").await; w.wait(from, "completed").await;
+        let got = w.seen("USER "); assert_eq!(got.len(), 1); assert!(got[0].contains("what the source said") && got[0].contains("two"), "stop {stop}: {}", got[0]); w.ag.shutdown();
+    }
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_fork_cut_by_a_restart_gets_its_sources_files_and_is_given_everything() {
+    let extra = format!("{}{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"measure the rails\",\"at\":{1}}}\n{{\"$\":\"TurnChanged\",\"thread\":\"{T1}\",\"state\":\"running\",\"at\":{1}}}\n", fork_of(), now_s());
     let w = w("fwt-fork-restart", "claude", true, &extra).await;
-    let ev = w.wait(0, "completed").await; assert_eq!((w.ran(), ev.iter().filter(|e| is(e, "WorktreeSet")).count()), (vec![w.root()], 0)); w.ag.shutdown();
+    w.wait(0, "completed").await; forked(&w, "measure the rails"); w.ag.shutdown();
 }
