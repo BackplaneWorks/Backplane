@@ -80,7 +80,7 @@ fn lines(ev: &[Value], s: &str) -> usize { ev.iter().filter(|e| is(e, "ActivityL
     // the job failed and said so, and a job that ended with no word at all
     for said in [true, false] {
         let w = w(&format!("fwt-fail-{said}"), "claude", false, "").await; let from = len(&w.hub).await;
-        let job = Making::new(&w.hub, T1); w.say("one").await; w.wait(from, "running").await;
+        let job = Making::new(&w.hub, T1); w.say("one").await; waits(&w, from).await; // until it does wait: a job gone before that is a failure the message came after
         if said { job.failed("disk full"); w.hub.commit(&json!({"$":"WorktreeSkipped","id":T1,"at":now_s()})).await.unwrap(); }
         drop(job);
         let ev = w.wait(from, "failed").await; assert_eq!(lines(&ev, if said { "not started: this thread's worktree could not be made (disk full)" } else { "not started: this thread's worktree could not be made (the job ended" }), 1, "{ev:?}");
