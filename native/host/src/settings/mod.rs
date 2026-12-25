@@ -50,6 +50,7 @@ pub mod agent_versions;
 pub mod privacy;
 pub mod provider_notice;
 pub mod provider_usage;
+pub mod usage_history;
 pub mod proposal;
 pub mod secret;
 pub mod set;

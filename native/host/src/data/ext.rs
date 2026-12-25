@@ -25,7 +25,7 @@
 //! through (never for a turn's end or an ask by themselves: native/host/src/push), and `{"k":"clear","keys","badge"}` when one is dealt with.
 use super::*;
 
-pub const FEATURES: &[&str] = &["actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "layers", "onboard", "push", "commands", "work", "star", "accounts", "machines", "history", "devices", "find", "notifysettings", "ring", "threadContext", "chats", "codereview"];
+pub const FEATURES: &[&str] = &["actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "layers", "onboard", "push", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "devices", "find", "notifysettings", "ring", "threadContext", "chats", "codereview"];
 
 const THREAD_ACTS: &[&str] = &["pin", "unpin", "settle", "unsettle", "archive", "unarchive", "delete", "detach", "back"];
 
@@ -232,6 +232,7 @@ async fn accounts(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Result<Va
     } }
     match m {
         "accounts.page" => { let r = rpc(hub, c, "accounts", json!({"op":"list"})).await?; let mut page = ph::page(&list(r), &zone, now); if let Some(g) = &g { if let Some(a) = page["providers"].as_array_mut() { a.push(g.phone_provider().await) } } Ok(page) }
+        "accounts.usage" => Ok(list(rpc(hub, c, "accounts", json!({"op":"usage","frame":p["frame"]})).await?)),
         "account.view" => { let r = rpc(hub, c, "accounts", json!({"op":"list"})).await?; one(&list(r), &id) }
         _ => {
             let action = s(p, "action");
@@ -353,7 +354,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             }
         }
         "badge.list" => Ok(crate::present::badge::list()),
-        "accounts.page" | "account.view" | "account.act" => Box::pin(accounts(hub, c, m, p)).await.map(|v| if is_browser { for_browser(v) } else { v }),
+        "accounts.page" | "accounts.usage" | "account.view" | "account.act" => Box::pin(accounts(hub, c, m, p)).await.map(|v| if is_browser { for_browser(v) } else { v }),
         "search" => Box::pin(search(hub, p)).await,
         // find in a thread (Ctrl+F on the desktop): every message with every word, oldest first, for next and previous
         "find" => { let th = s(p, "thread"); if !known_thread(&*hub.model().await, th) { return Some(Err(err("unknown thread"))) }

@@ -265,6 +265,8 @@ export interface SettingsCallbacks {
   /** Accounts on the connected hub (data/1 `accounts.page`, `account.view`, `account.act`): all three, or the page says they are managed in the apps. */
   onAccountsPage?: () => Promise<unknown>;
   onAccountView?: (profile: string) => Promise<unknown>;
+  /** The usage charts (data/1 `accounts.usage`), when the hub has them. */
+  onAccountsUsage?: () => ((frame: string) => Promise<unknown>) | undefined;
   onAccountAct?: (params: ActParams) => Promise<unknown>;
   onSyncEnterprise?: () => Promise<EnterpriseStatus>;
   /** Fleet-wide update status, start, cancel, and silent background auto-update settings. */
@@ -2274,7 +2276,7 @@ export class SettingsModal {
     const { onAccountsPage: page, onAccountView: view, onAccountAct: act } = this.cb;
     if (!page || !view || !act) return null;
     if (!this.accountsPanel) {
-      this.accountsPanel = new AccountsPanel({ page, view, act, hubName: () => this.cb.onGetHubName?.() ?? "" });
+      this.accountsPanel = new AccountsPanel({ page, view, act, usage: this.cb.onAccountsUsage?.(), hubName: () => this.cb.onGetHubName?.() ?? "" });
       void this.accountsPanel.load();
     }
     return this.accountsPanel;

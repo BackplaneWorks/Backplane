@@ -15,6 +15,8 @@ export interface AccountRow {
   tone: Tone;
   limits: string;
   hold: string;
+  /** a limit window each: its name and words, and the id of its line in the usage charts ("" from a hub without them) */
+  bars: { name: string; text: string; tone: Tone; line: string }[];
   /** false for the hub's own CLI sign-in: a usage row with no page of its own */
   open: boolean;
 }
@@ -89,6 +91,7 @@ function row(raw: unknown): AccountRow {
     tone: tone(r.tone),
     limits: str(r.limits),
     hold: str(r.hold),
+    bars: arr(r.bars).map(obj).map((b) => ({ name: str(b.name), text: str(b.text), tone: tone(b.tone), line: str(r.hist) && str(b.window) ? `${str(r.hist)}/${str(b.window)}` : "" })),
     open: r.open !== false && str(r.id) !== "",
   };
 }

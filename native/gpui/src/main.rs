@@ -348,7 +348,7 @@ impl Backplane {
             Event::Data("approval-cards", v) => { approval_cards_view::set_cards_data(&v); cx.notify(); }
             Event::Data("approval-decide", v) => { approval_cards_view::apply_decide_reply(&v); cx.notify(); }
             Event::Data("layout-refusal", v) => screens::tile_menu::refused(self, &v, cx),
-            Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else {screens::accounts::got(self,v,cx)},
+            Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else if tag==screens::usage_chart::TAG {screens::usage_chart::got(self,v,cx)} else {screens::accounts::got(self,v,cx)},
             Event::Voice(f)=>self.voice_frame(f,cx),
             Event::Rpc("voice",ok,why)=>{if !ok{self.error=why;}},
             // the first message of a thread a page's Send made: refused, the text comes back (never merged) and the error shows; taken, it is done

@@ -471,7 +471,8 @@ impl RpcHandler for AccountsRpc {
             // a sign-in that sends the browser back to a localhost port of this machine is only for a window on this machine with a screen (signin_remote.rs)
             let turned = super::signin_remote::turned(p, super::signin_remote::is_local(who.client), super::signin_remote::headless());
             let p = turned.as_ref().unwrap_or(p);
-            let mut snap = self.mgr.request(p).await;
+            // the charts read the accounts as they stand; only a list asks the providers again
+            let mut snap = if op == "usage" { self.mgr.snapshot() } else { self.mgr.request(p).await };
             // a sync account another machine made, removed here: that machine is asked to remove it too, so it leaves every machine
             if op == "remove" && kind == super::accounts_io::SYNC && !origin.is_empty() && snap["error"].as_str().unwrap_or("").is_empty() { super::accounts_sync::dropped(hub, &origin, pid).await; }
             let now = now_ms() / 1000;
@@ -524,6 +525,11 @@ impl RpcHandler for AccountsRpc {
             snap["others"] = super::provider_usage::others_from(&settings, &tok, now);
             // the accounts by person, with a bar a limit window: what Settings › Accounts draws (accounts_people.rs)
             snap["people"] = json!(super::accounts_people::people(&snap, get("tz.machine"), now));
+            // usage over time, `{op:"usage", frame:"5h"|"24h"|"7d"}` (usage_history.rs `view`)
+            if op == "usage" {
+                let r = super::usage_history::of(hub).view(snap["people"].as_array().map_or(&[], Vec::as_slice), get("tz.machine"), now, p["frame"].as_str().unwrap_or(""));
+                return vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
+            }
             vec![json!({"t":"reply","id":id,"ok":snap["error"].as_str().unwrap_or("").is_empty(),"result":snap})]
         })
     }
@@ -592,6 +598,8 @@ pub fn start_cli(hub: &Arc<Hub>, agents: Option<Arc<Agents>>, cli: crate::agents
                 let snap = m.snapshot(); let text = snap.to_string();
                 if text != last {
                     last = text;
+                    let now = now_ms() / 1000;
+                    super::usage_history::of(&h).note(super::accounts_people::people(&snap, "", now), now);
                     found_seen(&h, &agents, &snap, &mut seen).await;
                     h.set_info("accounts.live", &live_info(&snap)).await;
                     let cur_states: Vec<(String, String)> = snap["profiles"].as_array().into_iter().flatten()

@@ -2272,6 +2272,7 @@ impl PolicyState {
                     | "mentions.list"
                     | "mentions.resolve"
                     | "accounts.page"
+                    | "accounts.usage"
                     | "account.view"
                     | "accounts"
                     | "devices.page"

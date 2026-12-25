@@ -1367,6 +1367,7 @@ async fn isolated_browser_hub() {
     std::fs::write(project.join("sample.txt"), "Backplane fixture").unwrap();
     if let Ok(seed) = std::env::var("BP_WEB_SEED_EVENTS") {
         std::fs::copy(seed, home.join("events.jsonl")).expect("seed events.jsonl");
+        crate::copy::mark(&home); // this fixture made the home, a few lines up: a long made-up log is not a copy of a real hub's
     } else {
         let mut log = [
             serde_json::json!({"$":"ProjectCreated","id":"p1","title":"Browser fixture","root":project,"at":1700000000}),

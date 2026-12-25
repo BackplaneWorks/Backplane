@@ -28,8 +28,7 @@ import {
   type UsageCombo,
   type UsagePayload,
 } from "./usage-popover";
-// @ts-ignore virtual module injected by web/build.ts
-import { PROVIDER_MARKS } from "virtual:provider-marks";
+import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
 
 /** Local time until the hub-selected allowance window resets, rounded up to the minute. */
 export function chipResetTime(at: number, now: number): string {
@@ -153,35 +152,6 @@ function makeStarIcon(filled: boolean): SVGSVGElement {
   const p = document.createElementNS(SVG_NS, "path");
   p.setAttribute("d", "M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5-4.8-4.6 6.6-.9z");
   svg.appendChild(p);
-  return svg;
-}
-
-function providerBadge(provider?: string): { mark?: string; glyph: string; color: string; title: string } {
-  const p = (provider || "").toLowerCase();
-  if (p.includes("claude") || p.includes("anthropic")) return { mark: "claude", glyph: "A", color: "#d97757", title: "Claude" };
-  if (p.includes("codex") || p.includes("openai")) return { mark: "codex", glyph: "O", color: "#10a37f", title: "Codex" };
-  if (p.includes("gemini") || p.includes("antigravity") || p === "agy") return { mark: "antigravity", glyph: "G", color: "#4285f4", title: "Antigravity" };
-  if (p.includes("grok")) return { mark: "grok", glyph: "X", color: "#6b7280", title: "Grok" };
-  if (p.includes("muse")) return { mark: "muse", glyph: "M", color: "#8b5cf6", title: "Muse" };
-  if (p.includes("opencode")) return { mark: "opencode", glyph: "C", color: "#2563eb", title: "OpenCode" };
-  if (p.includes("deepseek")) return { mark: "deepseek", glyph: "D", color: "#4d6bfe", title: "DeepSeek" };
-  if (p.includes("omp") || p.includes("oh-my-pi")) return { mark: "omp", glyph: "Ω", color: "#c026d3", title: "Oh My Pi" };
-  if (p === "pi" || p.startsWith("pi/") || p.startsWith("@pi")) return { mark: "pi", glyph: "π", color: "#db2777", title: "Pi" };
-  return { glyph: "●", color: "var(--accent)", title: provider || "Model" };
-}
-
-function makeProviderMarkSvg(mark: string): SVGSVGElement | null {
-  const info = PROVIDER_MARKS[mark];
-  if (!info || !info.d) return null;
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", info.viewBox || "0 0 24 24");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("fill", "currentColor");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", info.d);
-  svg.appendChild(path);
   return svg;
 }
 

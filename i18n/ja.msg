@@ -2083,6 +2083,21 @@ gpui.bots.name.rule = ボットの名前は、英字・数字・「-」・「_�
 gpui.acct.open.the.link.and.sign = リンクを開いてサインインしてください。終わるとセットアップは自動で続きます。
 bots.delete.removes = {name}のスレッド、ルーティン、ホームフォルダを削除します。
 bots.settings.head = ボット
+gpui.usage.runs.out = {when}に使い切ります（リセットの{span}前）
+gpui.usage.pace = このペースだとリセット時に{pct}%
+gpui.usage.out.until = {when}まで使えません
+gpui.usage.resets.in = {span}後にリセット
+gpui.usage.steady = 変化なし
+gpui.usage.per.hour = +{n}%/時
+gpui.usage.per.day = +{n}%/日
+gpui.usage.hour = 1時間で{d}
+gpui.usage.day = 1日で{d}
+gpui.usage.turns = {n, plural, other {#ターン}}
+gpui.usage.at.pace = このペースの場合
+gpui.usage.first = 使用量は5分ごとに読み取ります。線はここから伸びていきます。
+gpui.usage.daily = 毎日
+gpui.usage.monthly = 毎月
+gpui.usage.billing = 請求期間
 
 # ---- gpui-b: keys, ui, files, history ----
 gpui.send.the.message = メッセージを送信
