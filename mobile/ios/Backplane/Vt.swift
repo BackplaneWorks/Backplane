@@ -51,7 +51,7 @@ private enum Par {
     case i(UInt8)
     case c(pv: UInt8, ps: [UInt32], cur: UInt32, inter: UInt8)
     case o(acc: [UInt8], esc: Bool)
-    case s(esc: Bool)
+    case s(esc: Bool, pm: Bool)
 }
 
 private func clampc(_ n: Int) -> Int { min(max(n, 1), vtMaxCols) }
@@ -335,9 +335,12 @@ final class Vt {
                 default: if acc.count < oscMax { acc.append(b) }; par = .o(acc: acc, esc: false)
                 }
             }
-        case .s(let esc):
+        // DCS, SOS, APC and PM: nothing of them is drawn, up to `ESC \`. A PM (`ESC ^`) is mostly none: output cut right after an ESC, then the tty's own echo of
+        // Ctrl-C (`^C`), would hide the prompt. So a PM ends at a line break or another escape sequence too, which then do their work (vt.rs has the same rule).
+        case .s(let esc, let pm):
             if (esc && b == UInt8(ascii: "\\")) || b == 24 || b == 26 { }
-            else if b == 27 { par = .s(esc: true) } else { par = .s(esc: false) }
+            else if esc && pm { afterEsc(b) } else if pm && (b == 13 || b == 10) { ctl(b) }
+            else { par = .s(esc: b == 27, pm: pm) }
         }
     }
     private func c0(_ b: UInt8, _ stay: Par) { switch b { case 27: par = .e; case 24, 26: break; default: par = stay; ctl(b) } }
@@ -359,7 +362,7 @@ final class Vt {
         case 0x20...0x2f: par = .i(b)
         case UInt8(ascii: "["): par = .c(pv: 0, ps: [], cur: 0, inter: 0)
         case UInt8(ascii: "]"): par = .o(acc: [], esc: false)
-        case UInt8(ascii: "P"), UInt8(ascii: "X"), UInt8(ascii: "^"), UInt8(ascii: "_"): par = .s(esc: false)
+        case UInt8(ascii: "P"), UInt8(ascii: "X"), UInt8(ascii: "^"), UInt8(ascii: "_"): par = .s(esc: false, pm: b == UInt8(ascii: "^"))
         case 0x30...0x7e: esc(0, b)
         default: break
         }

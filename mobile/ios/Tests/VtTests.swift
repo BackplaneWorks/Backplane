@@ -117,5 +117,63 @@ func bounded() {
     v.feed("\(E)]0;\(String(repeating: "x", count: 100000))\u{7}"); ok("bounded title", v.title.utf8.count <= 4096)
     for _ in 0..<5000 { v.feed("\(E)[6n") }; ok("bounded replies", v.replies.count <= 4096)
 }
+/// Recorded from a pty: `ls --color -la`, `grep --color -n` and two lines of a coloured flood (256 and true colour, wide characters).
+let floodLines: [String] = ["drwxrwxr-x 3 1000 4096 12 \u{1b}[0m\u{1b}[01;34m.\u{1b}[0m\r\n",
+    "drwxrwxr-x 4 1000 4096 12 \u{1b}[01;34m..\u{1b}[0m\r\n",
+    "-rw-rw-r-- 1 1000    8 12 \u{1b}[01;31ma.tar\u{1b}[0m\r\n",
+    "-rwxr-xr-x 1 1000    8 12 \u{1b}[01;32mrun.sh\u{1b}[0m\r\n",
+    "drwxrwxr-x 2 1000 4096 12 \u{1b}[01;34msrc\u{1b}[0m\r\n",
+    "\u{1b}[35m\u{1b}[Knotes.txt\u{1b}[m\u{1b}[K\u{1b}[36m\u{1b}[K:\u{1b}[m\u{1b}[K\u{1b}[32m\u{1b}[K1\u{1b}[m\u{1b}[K\u{1b}[36m\u{1b}[K:\u{1b}[m\u{1b}[Kred \u{1b}[01;31m\u{1b}[Kfox\u{1b}[m\u{1b}[K\r\n",
+    "\u{1b}[35m\u{1b}[Krun.sh\u{1b}[m\u{1b}[K\u{1b}[36m\u{1b}[K:\u{1b}[m\u{1b}[K\u{1b}[32m\u{1b}[K1\u{1b}[m\u{1b}[K\u{1b}[36m\u{1b}[K:\u{1b}[m\u{1b}[Kred \u{1b}[01;31m\u{1b}[Kfox\u{1b}[m\u{1b}[K\r\n",
+    "\u{1b}[31m000000000\u{1b}[0m \u{1b}[4;38;5;197muickbro\u{1b}[0m \u{1b}[1;38;5;60mickbr\u{1b}[0m \u{1b}[4;38;5;70mckbrow\u{1b}[0m \u{1b}[1;38;5;39mickbrown\u{1b}[0m \u{1b}[48;5;20m | \u{1b}[0m \u{1b}[38;2;95;135;0mcafé\u{1b}[0m │ 漢字\r\n",
+    "\u{1b}[32m000000001\u{1b}[0m \u{1b}[4;38;5;56muickbr\u{1b}[0m \u{1b}[48;5;21m | \u{1b}[0m \u{1b}[38;2;95;135;1mcafé\u{1b}[0m │ 漢字\r\n"]
+/// Output cut anywhere, right after an ESC too, then the tty's echo of Ctrl-C or Ctrl-Z and a prompt with no colours: the prompt is on the screen.
+func promptAfterCtrlC() {
+    let flood = Array(floodLines.joined().utf8)
+    for cut in 0...flood.count { for echo in ["^C\r\n", "^C\n\r", "^Z\r\n[1]+  Stopped                 sh gen\r\n"] {
+        let v = Vt(cols: 100, rows: 6); v.feed(Array(flood[..<cut])); v.feed(echo); v.feed("$ echo hello\r\nhello\r\n$ ")
+        let y = v.cursor.y; let l = v.lines(0)
+        eq("cut at \(cut), \(echo.debugDescription)", (0...2).map { var t = y < $0 ? "" : text(l[y - $0]); while t.hasSuffix(" ") { t.removeLast() }; return t }.joined(separator: "|"), "$|hello|$ echo hello")
+    } }
+    eq("a colour ends it", screen(run(20, 2, "a\u{1b}^C\u{1b}[31mred")), "ared|")
+}
+func stringsAndWhatEndsThem() {
+    let cases: [(String, String)] = [("A^B", "A^B|"),
+        ("A\u{1b}^B", "A|"),
+        ("A\u{1b}^x\u{1b}[0mB", "AB|"),
+        ("A\u{1b}^x\r\nB", "A|B"),
+        ("A\u{1b}^x\u{7}B", "A|"),
+        ("A\u{1b}^x\u{18}B", "AB|"),
+        ("A\u{1b}^x\u{1a}B", "AB|"),
+        ("A\u{1b}^x\u{1b}\\B", "AB|"),
+        ("A\u{1b}^x\u{1b}cB", "B|"),
+        ("A\u{1b}_B", "A|"),
+        ("A\u{1b}XB", "A|"),
+        ("A\u{1b}PB", "A|"),
+        ("A\u{1b}\u{1b}[0mB", "AB|"),
+        ("A\u{1b}[3^CB", "ACB|"),
+        ("A\u{1b}_x\u{1b}[0mB", "A|"),
+        ("A\u{1b}Xx\r\nB", "A|"),
+        ("A\u{1b}Px\u{1b}[0m\r\nB", "A|")]
+    for (s, want) in cases { eq(s.debugDescription, screen(run(10, 2, s)), want) }
+}
+/// A string that is ended stays hidden, however the bytes are cut into reads.
+func endedStringNeverDrawn() {
+    let cases: [(String, String)] = [("kitty", "\u{1b}_Ga=T,f=100,m=1;iVBORw0KGgoAAAANSUhEUg\r\nAAAAUA\u{1b}\\\u{1b}_Gm=0;AAAFCAYAAACNbyblAAAA\u{1b}\\"),
+        ("sixel", "\u{1b}P0;0;8q\"1;1;12;12#0;2;0;0;0#1;2;100;0;0\r\n#1!12~-\r\n#1!12~-\u{1b}\\"),
+        ("tmux", "\u{1b}Ptmux;\u{1b}\u{1b}]2;inner\u{7}\u{1b}\u{1b}[31mred\r\ntext\u{1b}\\"),
+        ("decrqss", "\u{1b}P$qm\u{1b}\\\u{1b}P+q544e\u{1b}\\"),
+        ("pm", "\u{1b}^a message\u{1b}\\"),
+        ("sos", "\u{1b}Xa\r\nb\u{1b}\\"),
+        ("apc", "\u{1b}_title\u{1b}\\")]
+    for (name, s) in cases {
+        let b = Array("A\(s)B".utf8)
+        for cut in 0...b.count {
+            let v = Vt(cols: 20, rows: 3); v.feed(Array(b[..<cut])); v.feed(Array(b[cut...]))
+            eq("\(name) cut at \(cut)", "\(screen(v)) \(v.title) \(v.replies.count) \(cur(v))", "AB||  0 2,01")
+        }
+    }
+}
 textAndWrap(); cursorAndErase(); colors(); regionsAndScreens(); encodingsAndReplies(); scrollbackAndResize(); keysAndPaste(); bounded()
+promptAfterCtrlC(); stringsAndWhatEndsThem(); endedStringNeverDrawn()
 print("vt: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)
