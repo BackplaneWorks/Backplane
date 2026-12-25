@@ -1491,6 +1491,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     val rows = remember(list, running, splitRuns) { DataFold.rows(list, running, splitRuns) }
     val shownFolds = remember(id) { HashSet<String>() }
     val rowKeys = remember(rows) { DataFold.keys(rows, shownFolds) }
+    val paras = DataClient.paras(id) // the reply being written, as far as it is
     val initialAnchor = remember(id) { DataClient.scrollAnchor(id) }
     val initialPos = remember(id) {
         SnapshotCache.resolveScrollAnchorIndex(initialAnchor, rows)
@@ -1522,7 +1523,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         anchoredEntryId = entryId
                         anchoredOffsetPx = state.firstVisibleItemScrollOffset
                         DataClient.updateScrollAnchor(id, entryId, anchoredOffsetPx, stick)
-                    }
+                    } else anchoredEntryId = "" // reading the unfinished reply: its message takes its place in the list, nothing to go back to
                 }
             }
     }
@@ -1540,7 +1541,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         // TalkBack and a keyboard scroll with no finger down; the app's own moves (scrollToItem) are jumps, not scrolls back
         snapshotFlow { state.isScrollInProgress && state.lastScrolledBackward }.collect { if (it && !held) drags++ }
     }
-    val placed by rememberUpdatedState(OlderPlaced(rowKeys, (if (list.isEmpty() && DataClient.listsLoaded) 1 else 0) + (if (thread?.state == "working") 1 else 0), DataClient.older[id]))
+    val placed by rememberUpdatedState(OlderPlaced(rowKeys, paras.size + (if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) 1 else 0) + (if (thread?.state == "working") 1 else 0), DataClient.older[id]))
     LaunchedEffect(state, id) {
         val gate = OlderGate(); val fill = OlderGate(maxChain = 5)
         fun look(): OlderRunway {
@@ -1576,7 +1577,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     suspend fun toEnd() { if (!state.isScrollInProgress && state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE) }
     // A final delta can land during a fling. Re-evaluate on idle even if
     // no further text arrives, but leave a detached reader where they are.
-    LaunchedEffect(rows.size, list.lastOrNull()?.text?.length, thread?.state, state.isScrollInProgress, state.canScrollForward, stick) {
+    LaunchedEffect(rows.size, list.lastOrNull()?.text?.length, paras.sumOf { it.length }, thread?.state, state.isScrollInProgress, state.canScrollForward, stick) {
         if (ThreadScroll.canFollowTail(stick, state.isScrollInProgress) && state.canScrollForward) toEnd()
     }
     // the keyboard opening: a reader at the end (or within ~80 dp of it) keeps the newest row above the composer while the list shrinks; one who
@@ -1834,7 +1835,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 }
                 }
             }
-            if (list.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
+            items(paras.size, key = { "para:" + paras[it].id }, contentType = { "para" }) { ParaRow(id, paras[it]) }
+            if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
             if (thread?.state == "working") item("working") { WorkingRow() }
         }
         OlderNotice(id, Modifier.align(Alignment.TopCenter))
@@ -2071,6 +2073,19 @@ private fun ToolRow(e: DEntry, reveal: () -> Unit) {
         }
         if (whole && DataFold.detailLines(what) >= 8) {
             Box(Modifier.padding(start = 14.dp)) { FoldCollapse("tool:${e.id}") { whole = false; reveal() } }
+        }
+    }
+}
+
+/** A reply still being written: a message's Markdown (streamer mode included) in the message's place, with no footer. One list item for the
+ *  whole row, so when the message takes over at the same index the reader's place in it stays. */
+@Composable
+private fun ParaRow(tid: String, p: LivePara) {
+    val hubCopy = DataClient.has("copy")
+    val copy = remember(hubCopy) { CopyLookup.of(null, hubCopy, true) } // one object: a new one each time would draw every piece again
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).testTag("thread.para"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        p.pieces.forEachIndexed { i, text ->
+            key(i) { MdText(text, thread = tid, copy = copy, allowRelativePaths = threadAllowsRelativePaths(tid)) }
         }
     }
 }
