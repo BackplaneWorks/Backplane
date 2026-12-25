@@ -26,6 +26,8 @@ pub fn due_key(bot: &str) -> String { format!("mail.private.done.due.{bot}") }
 pub fn pending_key(bot: &str) -> String { format!("mail.private.done.pending.{bot}") }
 pub fn told_at_key(bot: &str, thread: &str) -> String { format!("mail.private.done.told.{bot}.{thread}") }
 pub fn fallback_at_key(bot: &str, thread: &str) -> String { format!("mail.private.done.fallback.{bot}.{thread}") }
+/// the last end of a thread that was taken for the person: `<failed or ok>:<when its mail was made>`
+fn end_key(bot: &str, thread: &str) -> String { format!("mail.private.done.end.{bot}.{thread}") }
 fn item_key(input: &str) -> String { format!("mail.private.done.item.{input}") }
 /// the plain digest a done lane owes, kept until it ends or tells
 pub fn lane_key(lane: &str) -> String { format!("mail.private.done.lane.{lane}") }
@@ -489,6 +491,8 @@ impl<'a> Ctx<'a> {
         // Replayed triage mail can be the only record of a completed turn
         // when the local thread has no turn history yet.
         let thread_status = if source == "triage-end" && thread_status == "idle" && last_reply.is_empty() { "" } else { thread_status };
+        // The report of another machine's turn end can come before the mirror of that machine shows the end
+        let thread_status = if crate::net::far::is(&thread) && matches!(thread_status, "running" | "idle") { "" } else { thread_status };
         let turn_tok = self.thread_turn_token(&thread);
         let mut cs = self.owner_claim(&m.id);
 
@@ -529,9 +533,11 @@ impl<'a> Ctx<'a> {
         };
 
         let is_thread_ref = card.ref_key.starts_with("thread:");
+        let end = if card.kind == "failed" { "failed" } else { "ok" };
+        let (was, was_at) = self.setting(&end_key(bot, &thread), "").split_once(':').map_or((String::new(), 0), |(k, at)| (k.to_string(), at.parse::<u64>().unwrap_or(0)));
         let ref_dup = if is_thread_ref {
-            // a card still waiting that says otherwise (completed, then failed) is replaced, not a reason to drop this one
-            source == "triage-end" && self.told_recently(bot, &thread) && !self.tell_waits_otherwise(bot, &thread, card.kind)
+            // mail can come newest first: an older end is no news after a newer one. With no turn token to tell turns apart, the other outcome is another turn
+            m.at < was_at || source == "triage-end" && self.told_recently(bot, &thread) && !(turn_tok.is_empty() && was != end)
         } else {
             !self.setting(&private_told_key(bot, &card.ref_key), "").is_empty()
         };
@@ -561,6 +567,7 @@ impl<'a> Ctx<'a> {
         cs.push(set(item_key(&m.id), &key, self.now));
         let tok_val = if turn_tok.is_empty() { self.now.to_string() } else { format!("{}:{turn_tok}", self.now) };
         cs.push(set(told_at_key(bot, &thread), &tok_val, self.now));
+        cs.push(set(end_key(bot, &thread), &format!("{end}:{}", m.at.max(was_at)), self.now));
         if is_thread_ref {
             cs.push(set(private_told_key(bot, &card.ref_key), &format!("turn:{}:{turn_tok}", self.now), self.now));
         } else {
