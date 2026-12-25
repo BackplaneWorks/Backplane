@@ -720,9 +720,8 @@ pub async fn strip_design(wt: &str) -> Result<usize, String> {
     let r = git::run_ro(wt, &["ls-files", "-z"]).await;
     if r.code != 0 { return Err(format!("git ls-files: {}", r.out.trim())) }
     let ds: Vec<&str> = r.out.split('\0').filter(|p| !p.is_empty() && is_design(p)).collect();
-    for chunk in ds.chunks(200) {
-        let mut a = vec!["update-index", "--skip-worktree", "--"]; a.extend(chunk);
-        let r = git::run(wt, &a).await; if r.code != 0 { return Err(format!("git update-index: {}", r.out.trim())) }
+    if !ds.is_empty() {
+        let r = git::run_env_in(wt, &git::SKIP_WORKTREE, &[], &git::nul_list(&ds)).await; if r.code != 0 { return Err(format!("git update-index: {}", r.out.trim())) }
     }
     for p in &ds { let _ = std::fs::remove_file(format!("{wt}/{p}")); }
     for p in &ds { let mut d = std::path::Path::new(wt).join(p); while d.pop() && d != std::path::Path::new(wt) { if std::fs::remove_dir(&d).is_err() { break } } }
@@ -836,6 +835,30 @@ mod tests {
         std::fs::write(r.join(".git/info/exclude"), "/.backplane/\n").unwrap();
         git(&main, &["add", "-A"]); git(&main, &["commit", "-qm", "base"]);
         (r, main)
+    }
+
+    #[tokio::test] async fn design_files_leave_a_worktree_in_one_git_whatever_their_names_or_not_at_all() {
+        use crate::files::git::started;
+        let (r, main) = mixed("strip");
+        for i in 0..450 { touch(r.join(format!("lib.pretty/fp {i}.kicad_mod")), "(fp)") }
+        for n in ["-dash.kicad_pcb", "--stdin.step", "ünï.kicad_sch"] { touch(r.join(n), "x") }
+        #[cfg(not(windows))] for n in ["new\nline.kicad_pcb", "\"quoted\".step", "tab\t.step", "back\\slash.step", ":(top)x.step", "*.step"] { touch(r.join(n), "x") }
+        git(&main, &["add", "-A"]); git(&main, &["commit", "-qm", "names"]);
+        let wt = format!("{main}/.backplane/worktrees/lane"); git(&main, &["worktree", "add", "-q", "-b", "backplane/lane", &wt]);
+        let tagged = || git(&wt, &["ls-files", "-t", "-z"]); let before = tagged();
+        // someone else holds the index: an error that says so, nothing marked, every file still there
+        let lock = format!("{main}/.git/worktrees/lane/index.lock"); std::fs::write(&lock, "").unwrap();
+        let e = strip_design(&wt).await.unwrap_err(); assert!(e.starts_with("git update-index: ") && e.contains("index.lock"), "{e}");
+        assert_eq!(tagged(), before); assert!(std::path::Path::new(&format!("{wt}/-dash.kicad_pcb")).exists()); std::fs::remove_file(&lock).unwrap();
+        let n0 = started(&wt).len(); let n = strip_design(&wt).await.unwrap();
+        assert_eq!(started(&wt)[n0..].iter().filter(|a| a[0] == "update-index").count(), 1, "one git for {n} files");
+        let want: String = before.split('\0').filter(|e| !e.is_empty()).map(|e| if is_design(&e[2..]) { format!("S {}\0", &e[2..]) } else { format!("{e}\0") }).collect();
+        assert_eq!(tagged(), want); assert_eq!(n, want.matches("S ").count());
+        assert!(!std::path::Path::new(&format!("{wt}/lib.pretty")).exists()); assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+        // a path that is not in the index, in the middle: none is marked
+        let two = format!("{main}/.backplane/worktrees/two"); git(&main, &["worktree", "add", "-q", "-b", "two", &two]);
+        let r = crate::files::git::run_env_in(&two, &crate::files::git::SKIP_WORKTREE, &[], &crate::files::git::nul_list(&["ünï.kicad_sch", "gone.step", "-dash.kicad_pcb"])).await;
+        assert!(r.code != 0 && r.out.contains("gone.step"), "{}", r.out); assert_eq!(git(&two, &["ls-files", "-t", "-z"]), before);
     }
 
     #[tokio::test] async fn a_mixed_repo_keeps_the_board_on_main_and_the_firmware_in_the_worktree() {
