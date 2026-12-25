@@ -570,6 +570,6 @@ impl Screens {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod text_bounds;
+pub(crate) mod text_bounds;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod size_matrix;

@@ -78,3 +78,68 @@ impl Backplane {
     pub fn all_controls(&self) -> impl Iterator<Item = &CtlEntry> { self.screens.parts.side_ctl.iter().chain(&self.screens.parts.crew_ctl).chain(&self.screens.parts.focus_ctl).chain(&self.screens.parts.projects_ctl).chain(&self.controls).chain(&self.screens.parts.rows_ctl) }
 }
 
+
+#[cfg(test)]
+mod tests {
+    #![cfg(target_os = "linux")] // windows that draw nowhere are the Linux client's
+    use crate::{art, part::*, screens::{size_matrix::child, text_bounds::test_app}};
+    use serde_json::json;
+    use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+    #[core::prelude::v1::test]
+    fn a_working_cats_step_redraws_no_part_but_its_own() {
+        let tmp = crate::tmp::dir("cat-step-home");
+        let o = child("part::tests::cat_steps_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    /// The hub's picture: ten bots, all in `mood`.
+    fn show(a: &mut Backplane, mood: &str, cx: &mut Context<Backplane>) {
+        let shown = json!({"bots": (0..10).map(|i| json!({"id": format!("b{i}"), "name": format!("Bot {i}"), "mood": mood, "look": i, "uber": i == 0})).collect::<Vec<_>>()});
+        a.receive(crate::hub::Event::Picture(json!({"shown": shown}), Default::default()), cx);
+    }
+
+    #[core::prelude::v1::test]
+    #[ignore = "opens a window: a_working_cats_step_redraws_no_part_but_its_own runs it in a home of its own"]
+    fn cat_steps_in_a_window() {
+        gpui::enable_headless_windows();
+        let token_file = crate::tmp::dir("cat-step").join("unused");
+        Application::headless().with_assets(art::Assets).run(move |cx| {
+            art::load_fonts(cx);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.)));
+            let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, move |w, cx| cx.new(|cx| {
+                let mut a = test_app(w, cx, token_file);
+                (a.pair, a.usable, a.sidebar_open) = (None, true, true);
+                show(&mut a, "work", cx);
+                a
+            })).unwrap();
+            cx.spawn(async move |cx| {
+                let any: AnyWindowHandle = window.into(); // by its typed handle the root is taken, and a frame draws it
+                let frame = |cx: &mut AsyncApp| any.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+                // what starting asks for (a hub to look for, say) is over before anything is counted
+                for _ in 0..8 { cx.background_executor().timer(art::CAT_STEP).await; frame(cx); }
+                let n: Rc<RefCell<HashMap<&str, usize>>> = Default::default();
+                window.update(cx, |a, _, cx| {
+                    let count = |k: &'static str| { let n = n.clone(); move || *n.borrow_mut().entry(k).or_default() += 1 };
+                    let c = count("root"); cx.observe_self(move |_, _| c()).detach();
+                    for (_, p) in &a.screens.parts.views { let c = count("parts"); cx.observe(p, move |_, _, _| c()).detach(); }
+                    assert!(a.screens.parts.views.len() >= 3, "the sidebar's panes are drawn: {}", a.screens.parts.views.len());
+                    if let Some(bub) = a.screens.top_bounces.get("top:b0") { let c = count("cat"); cx.observe(bub, move |_, _, _| c()).detach(); }
+                    if let Some(last) = a.screens.crew_bounces.get("tab:b9") { let c = count("far"); cx.observe(last, move |_, _, _| c()).detach(); }
+                }).unwrap();
+                for _ in 0..12 { cx.background_executor().timer(art::CAT_STEP + Duration::from_millis(10)).await; frame(cx); }
+                let of = |k: &str| n.borrow().get(k).copied().unwrap_or(0);
+                assert!(of("root") <= 2 && of("parts") <= 2 * 8, "a cat's step asks the root, and so every part, to redraw: {:?}", n.borrow());
+                assert!(of("cat") >= 6, "the cat goes on stepping: {:?}", n.borrow());
+                assert_eq!(of("far"), 0, "a cat scrolled out of the Crew pane asks for no frame");
+                // to a question and back, then to rest: hops from now, the window's clock, no view
+                let mut mood = |m: &str| { window.update(cx, |a, _, cx| { show(a, m, cx); cx.notify(); }).unwrap(); frame(cx);
+                    window.update(cx, |a, _, cx| (a.started, a.screens.top_bounces.get("top:b0").map(|v| (v.read(cx).started, v.read(cx).moves())))).unwrap() };
+                let (app, cat) = mood("wait"); assert!(cat.is_some_and(|(s, moves)| s > app && moves), "hops from the question on");
+                let (app, cat) = mood("work"); assert_eq!(cat, Some((app, true)), "at work it keeps the window's clock");
+                assert_eq!(mood("idle").1, None, "at rest it has no view and asks for no frame");
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
+}
