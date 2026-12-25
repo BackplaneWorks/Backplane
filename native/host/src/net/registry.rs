@@ -7,7 +7,7 @@
 //! it, else this hub keeps the registry itself). It reads the merged list back (`registry.get`) into `cached`, which `present::merged` folds in.
 //!
 //! On the home a machine's rows are one SettingSet `registry.m.<machine>` (JSON), listed in `registry.index`: events in the home's log, so the
-//! registry moves with `home.move`. Nothing is rewritten: keys are computed from each machine's origin when it sends its rows.
+//! registry moves with `home.move` (the home's own rows are written there less often than they change: `put_own`). Nothing is rewritten: keys are computed from each machine's origin when it sends its rows.
 use crate::hub::Hub;
 use crate::present::merged::{RegMachine, RegProject, RegThread};
 use crate::state::{State, Turn};
@@ -342,6 +342,7 @@ pub async fn forget(hub: &Arc<Hub>, machine: &str) {
         RECEIVED_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     put_cache().lock().unwrap().remove(&(hub.cfg.home.clone(), machine.to_string()));
+    { let mut o = own().lock().unwrap(); if o.get(&hub.cfg.home).is_some_and(|o| o.rows["machine"] == machine) { o.remove(&hub.cfg.home); } }
     let mut ix = index(hub).await;
     if ix.iter().any(|m| m == machine) {
         ix.retain(|m| m != machine);
@@ -350,11 +351,35 @@ pub async fn forget(hub: &Arc<Hub>, machine: &str) {
     }
     set_cached(merge(&with_received(all(hub).await)));
 }
-/// Every machine's rows the home holds.
+/// Every machine's rows the home holds: from its log, this machine's own as `put_own` last had them when those are newer.
 pub async fn all(hub: &Hub) -> Vec<Value> {
     let mut v = vec![];
     for m in index(hub).await { if let Some(r) = hub.setting(&key_of(&m)).await.and_then(|s| serde_json::from_str::<Value>(&s).ok()) { v.push(r) } }
+    if let Some(o) = own().lock().unwrap().get(&hub.cfg.home) {
+        for r in v.iter_mut() { if r["machine"] == o.rows["machine"] && o.rows["seen"].as_u64() > r["seen"].as_u64() { *r = o.rows.clone() } }
+    }
     v
+}
+/// This hub's own rows, kept on the home: the last ones, and the ones the log has.
+struct Own { rows: Value, logged_projects: Value, logged_seen: u64 }
+fn own() -> &'static Mutex<HashMap<std::path::PathBuf, Own>> { static O: OnceLock<Mutex<HashMap<std::path::PathBuf, Own>>> = OnceLock::new(); O.get_or_init(Default::default) }
+/// Keep this hub's own rows. A thread's status or activity changes every minute while anything runs, and the whole list went into the log each
+/// time (70 KB and more). Here the hub works these rows out again within a minute of any start, and every reader asks `all`, so the log takes them
+/// only when the projects changed or every ten minutes, and before a home move (`flush`).
+async fn put_own(hub: &Hub, rows: &Value, digest: &str) -> Result<(), String> {
+    let seen = rows["seen"].as_u64().unwrap_or(0);
+    if let Some(o) = own().lock().unwrap().get_mut(&hub.cfg.home) {
+        if o.rows["machine"] == rows["machine"] && o.logged_projects == rows["projects"] && seen < o.logged_seen.saturating_add(AGAIN) { o.rows = rows.clone(); return Ok(()) }
+    }
+    put_with_digest(hub, rows, Some(digest)).await?;
+    own().lock().unwrap().insert(hub.cfg.home.clone(), Own { rows: rows.clone(), logged_projects: rows["projects"].clone(), logged_seen: seen });
+    Ok(())
+}
+/// Writes this hub's own rows to its log when it holds newer ones: a home move carries the log, not what is in memory.
+pub async fn flush(hub: &Hub) {
+    let Some((rows, logged)) = own().lock().unwrap().get(&hub.cfg.home).map(|o| (o.rows.clone(), o.logged_seen)) else { return };
+    if rows["seen"].as_u64().unwrap_or(0) <= logged || put(hub, &rows).await.is_err() { return }
+    if let Some(o) = own().lock().unwrap().get_mut(&hub.cfg.home) { o.logged_seen = o.logged_seen.max(rows["seen"].as_u64().unwrap_or(0)) }
 }
 /// Rows a linked machine sent this hub (every hub sends its rows to each linked machine too, not only to the home): its origins and keys
 /// reach this hub even when this hub cannot call it (one-direction pairing, a machine behind a tunnel). Kept in memory, by machine.
@@ -700,7 +725,7 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
                     rows["seen"] = json!(now);
                     json!({"rows": rows})
                 });
-                if put_with_digest(hub, &payload["rows"], Some(&digest)).await.is_ok() {
+                if put_own(hub, &payload["rows"], &digest).await.is_ok() {
                     sent("", &digest, &structural_digest, now);
                     wrote_local = true;
                 }
@@ -898,6 +923,41 @@ mod tests {
         assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_720));
         assert!(repeat_skips(1_700_000_720));
         assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, "digest-v2", 1_700_000_840));
+    }
+
+    #[tokio::test]
+    async fn own_rows_reach_every_reader_each_minute_and_the_log_every_ten() {
+        let d = crate::plat::tmp::dir("registry-own");
+        let cfg = crate::hub::Cfg { home: d.to_path_buf(), version: "0.18.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let lines = || { let s = &hub.store; s.range(0, s.len()).unwrap().iter().filter(|l| l.contains("registry.m.desk")).count() };
+        let rows = |now: u64, status: &str, projects: &[&str]| json!({"machine":"desk","seen":now,"projects":projects.iter().map(|p| json!({"key":p,"id":p})).collect::<Vec<_>>(),
+            "threads":[{"key":"p1","id":"t1","title":"T","status":status,"activity":now,"pinned":false}]});
+        let put = |r: Value| { let hub = hub.clone(); async move { let g = rows_digest(&r); put_own(&hub, &r, &g).await.unwrap() } };
+        // nine minutes of a thread that works and stops: one line, and every reader (`registry.get`, the cached list) has each change
+        for m in 0..10u64 {
+            let r = rows(1000 + m * 60, if m % 2 == 0 { "running" } else { "needs" }, &["p1"]);
+            put(r.clone()).await;
+            assert_eq!(all(&hub).await, vec![r.clone()], "minute {m}");
+            assert_eq!(serve(&hub, "L1", "registry.get", &json!({})).await["machines"], json!([r]), "minute {m}");
+        }
+        assert_eq!(lines(), 1);
+        put(rows(1600, "running", &["p1"])).await; assert_eq!(lines(), 2, "ten minutes went by");
+        put(rows(1660, "running", &["p1", "p2"])).await; assert_eq!(lines(), 3, "a project came: written at once");
+        // a home move carries the log: it has the last rows, once
+        let last = rows(1720, "failed", &["p1", "p2"]); put(last.clone()).await; assert_eq!(lines(), 3);
+        flush(&hub).await; flush(&hub).await; assert_eq!(lines(), 4);
+        assert_eq!(serde_json::from_str::<Value>(&hub.setting("registry.m.desk").await.unwrap()).unwrap(), last);
+        // a restart has the log's rows until its first round, which writes what changed
+        put(rows(1780, "idle", &["p1", "p2"])).await; own().lock().unwrap().remove(&hub.cfg.home); put_cache().lock().unwrap().remove(&(hub.cfg.home.clone(), "desk".into()));
+        assert_eq!(all(&hub).await, vec![last]);
+        put(rows(1840, "idle", &["p1", "p2"])).await; assert_eq!(lines(), 5);
+        // newer rows of this name in the log (the home moved back) win over older ones in memory
+        let back = rows(5000, "done", &["p1"]); hub.commit(&json!({"$":"SettingSet","key":"registry.m.desk","value":back.to_string(),"at":1})).await.unwrap();
+        assert_eq!(all(&hub).await, vec![back]);
+        // another machine's rows are written each time they change, as before: it may be off by the next minute
+        for m in 0..3u64 { put_with_digest(&hub, &json!({"machine":"lap","seen":1000+m*60,"projects":[],"threads":[{"id":"t","activity":m}]}), None).await.unwrap(); }
+        assert_eq!(hub.store.range(0, hub.store.len()).unwrap().iter().filter(|l| l.contains("registry.m.lap")).count(), 3);
     }
 
     #[test]
