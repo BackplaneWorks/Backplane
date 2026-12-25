@@ -340,7 +340,6 @@ pub fn norm_fav_key(provider: &str, model: &str) -> String {
 pub fn norm_fav_str(key: &str) -> String {
     match key.split_once('/') { Some((p, m)) => norm_fav_key(p, m), None => key.trim().to_string() }
 }
-pub fn fav_key(provider: &str, value: &str) -> String { norm_fav_key(provider, value) }
 
 /// Legacy GPUI `local.favs` entries ready to migrate once when hub `picker.favorites` arrives empty.
 pub fn legacy_favs_to_migrate(thread: &Value, local_favs: &[String], migrated: bool) -> Option<Vec<String>> {
@@ -540,7 +539,7 @@ pub fn arrange(sections: &[Section], provider: &str, q: &str, favs: &[String]) -
     sections.iter().map(|s| {
         if s.action != "model" { return s.clone() }
         let mut ch: Vec<Choice> = s.choices.iter().filter(|c| matches_model_query(q, &format!("{} {} {}", c.value, c.label, c.note))).cloned().collect();
-        ch.sort_by_key(|c| { let key = fav_key(provider, &c.value); !favs.iter().any(|f| norm_fav_str(f) == key) }); // stable: the rest keep the hub's order
+        ch.sort_by_key(|c| { let key = norm_fav_key(provider, &c.value); !favs.iter().any(|f| norm_fav_str(f) == key) }); // stable: the rest keep the hub's order
         Section { choices: ch, ..s.clone() }
     }).collect()
 }
@@ -665,7 +664,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool
     let own_agent = cur.provider == own.provider;
     for (ci, ch) in models.iter().enumerate() {
         let value = ch.value.clone();
-        let fav = fav_key(&provider, &ch.value);
+        let fav = norm_fav_key(&provider, &ch.value);
         let starred = eff_favs.iter().any(|f| *f == fav);
         let here = ch.value == cur.model;
         let full = if ch.note.is_empty() { crate::i18n::trs(&ch.label) } else { format!("{}\n{}", crate::i18n::trs(&ch.label), crate::i18n::trs(&ch.note)) };

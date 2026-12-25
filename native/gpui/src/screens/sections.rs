@@ -338,7 +338,6 @@ impl Backplane {
                             let mut r = running_row(t, false); r["status"] = serde_json::json!("active"); r["sideWidth"] = serde_json::json!(self.local.sidebar_px);
                             rows.push(crate::screens::siderow::compact_row(cx, light, &r, &sub, on_show, ctl)); continue
                         }
-                        let pid = string(t, "projectKey");
                         // no project name after the title: the sidebar is narrow and the title is what the person reads (sub " ": an Active-view row, so no tree chevron and no drag)
                         // a stop says so by its dot alone (the right column is the title's); an ask keeps its red word (approval, question)
                         let mut t = t.clone(); if matches!(t["want"].as_str(), Some("failed" | "stopped")) { t["want"] = serde_json::json!(""); }

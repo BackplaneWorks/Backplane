@@ -208,7 +208,7 @@ impl Win {
         if text.trim().is_empty() { return }
         self.voice_put(thread, 0..text.len(), "", 0, cx); self.screens.voice.marks.insert(thread.to_string(), 0);
         let v = &mut self.screens.voice; v.next += 1; let id = v.next;
-        v.pending = Some(Pending { id, thread: thread.to_string(), text, cmd: cmd.clone() }); if cmd == "send" { v.flash = Some(std::time::Instant::now()) }
+        v.pending = Some(Pending { id, thread: thread.to_string(), text, cmd: cmd.clone() });
         cx.spawn(async move |w, cx| { cx.background_executor().timer(FLASH).await; prof_cause!("voice.flash"); let _ = w.update(cx, |_, cx| cx.notify()); cx.background_executor().timer(UNDO - FLASH).await; let _ = w.update(cx, |w, cx| w.voice_deliver(id, cx)); }).detach();
     }
     /// Send a dictated message through the hub's composer action so pending attachments and reply context go with it.
@@ -256,17 +256,10 @@ impl Win {
         self.voice_put(&thread, 0..now.len(), &t, caret, cx); if self.screens.voice.marks.contains_key(&thread) { self.screens.voice.marks.insert(thread, m); }
         cx.notify();
     }
-    /// The undo window of command `id` ended (or another came): a send goes, a cancel is gone.
+    /// The undo window of the cancel `id` ended (or another command came): the draft is gone. A send has no window here (`voice_command`).
     pub fn voice_deliver(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(p) = self.screens.voice.pending.take_if(|p| p.id == id) else { return };
-        let line = if p.cmd == "send" {
-            let th = p.thread.rsplit('|').next().unwrap_or("").to_string();
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-            /* i18n-ok: drawn through trs in pending_view */ self.screens.unsent.push(&th, &p.text, now); self.send_unsent();
-            if p.thread == self.selected { self.sync_unsent_bubbles(); self.timeline_to_end(); }
-            /* i18n-ok: drawn through trs in pending_view */ "Sent by voice"
-        /* i18n-ok: drawn through trs in pending_view */ } else { "Draft cleared by voice" };
-        self.screens.voice.said = Some((line.to_string(), std::time::Instant::now()));
+        if self.screens.voice.pending.take_if(|p| p.id == id).is_none() { return }
+        /* i18n-ok: drawn through trs in pending_view */ self.screens.voice.said = Some(("Draft cleared by voice".to_string(), std::time::Instant::now()));
         cx.spawn(async move |w, cx| { cx.background_executor().timer(SAID).await; prof_cause!("voice.said"); let _ = w.update(cx, |_, cx| cx.notify()); }).detach();
         cx.notify();
     }
@@ -359,8 +352,8 @@ impl Win {
     }
 }
 
-fn button(cx: &mut Context<Win>, light: bool, id: SharedString, label: String, primary: bool, tip: bool, f: impl Fn(&mut Win, &mut Context<Win>) + 'static) -> Stateful<Div> {
-    let c = |n: &str| theme::color(light, n); let _ = tip;
+fn button(cx: &mut Context<Win>, light: bool, id: SharedString, label: String, primary: bool, f: impl Fn(&mut Win, &mut Context<Win>) + 'static) -> Stateful<Div> {
+    let c = |n: &str| theme::color(light, n);
     div().id(id).px_2().py_1().cursor_pointer().border_1().border_color(c(if primary { "accent" } else { "line" })).bg(c(if primary { "accent" } else { "panel" })).text_color(c(if primary { "on-accent" } else { "text" }))
         .text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(crate::i18n::trs(&label)).on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
 }
@@ -372,16 +365,16 @@ pub fn view(cx: &mut Context<Win>, light: bool, v: &Value, level: u32, fix: Opti
     let mut col = div().id("voice").flex().flex_col().gap_1().text_size(crate::scale::tpx(12.));
     if !note.is_empty() {
         col = col.child(div().flex().items_center().gap_2().child(div().flex_1().min_w_0().text_color(c(if v["bad"] == true { "bad" } else { "dim" })).child(crate::i18n::trs(note)))
-            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-err".into(), "Close".into(), false, false, |w, cx| w.voice_act("voice-err", "", cx))));
+            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-err".into(), "Close".into(), false, |w, cx| w.voice_act("voice-err", "", cx))));
     }
     if on {
         col = col.child(div().id("voice-strip").flex().items_center().gap_2().child(div().size(px(8.)).bg(c("bad"))).child(div().text_color(c("dim")).child(crate::i18n::trs(s(v, "status"))))
             .child(div().w(px(72.)).h(px(4.)).bg(c("line")).child(div().h_full().w(px(0.72 * level.min(100) as f32)).bg(c("accent"))))
-            .child(div().flex_1()).child(button(cx, light, "voice-stop".into(), s(v, "stop").to_string(), false, false, |w, cx| w.voice_press(cx))));
+            .child(div().flex_1()).child(button(cx, light, "voice-stop".into(), s(v, "stop").to_string(), false, |w, cx| w.voice_press(cx))));
     }
     if !fixes.is_empty() {
         let mut row = div().flex().flex_wrap().gap_1();
-        for (i, f) in fixes.iter().enumerate() { let (a, val) = (s(f, "action").to_string(), s(f, "value").to_string()); row = row.child(button(cx, light, format!("voice-fix-{i}").into(), s(f, "label").to_string(), false, true, move |w, cx| w.voice_act(&a, &val, cx))); }
+        for (i, f) in fixes.iter().enumerate() { let (a, val) = (s(f, "action").to_string(), s(f, "value").to_string()); row = row.child(button(cx, light, format!("voice-fix-{i}").into(), s(f, "label").to_string(), false, move |w, cx| w.voice_act(&a, &val, cx))); }
         col = col.child(row);
     }
     if !ask.is_null() {
@@ -389,7 +382,7 @@ pub fn view(cx: &mut Context<Win>, light: bool, v: &Value, level: u32, fix: Opti
         if let (true, Some(i)) = (ask["fixing"] == true, fix) { row = row.child(div().w(crate::scale::tpx(220.)).px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(i.clone())); }
         for (n, b) in ask["buttons"].as_array().cloned().unwrap_or_default().iter().enumerate() {
             let (a, val, input) = (s(b, "action").to_string(), s(b, "value").to_string(), fix.cloned());
-            row = row.child(button(cx, light, format!("voice-ask-{n}").into(), s(b, "label").to_string(), b["primary"] == true, false, move |w, cx| { let typed = if a == "voice-fixed" { input.as_ref().map(|i| i.read(cx).content.to_string()) } else { None }; w.voice_act(&a, typed.as_deref().unwrap_or(&val), cx) }));
+            row = row.child(button(cx, light, format!("voice-ask-{n}").into(), s(b, "label").to_string(), b["primary"] == true, move |w, cx| { let typed = if a == "voice-fixed" { input.as_ref().map(|i| i.read(cx).content.to_string()) } else { None }; w.voice_act(&a, typed.as_deref().unwrap_or(&val), cx) }));
         }
         col = col.child(row);
     }
@@ -403,12 +396,11 @@ pub fn pending_view(cx: &mut Context<Win>, light: bool, v: &Voice, thread: &str)
         return Some(div().id("voice-countdown").flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).child(div().size(px(8.)).bg(c("ok")))
             .child(div().text_color(c("dim")).child(crate::i18n::trs("Sending…")))
             .child(div().w(px(72.)).h(px(4.)).bg(c("line")).child(div().h_full().w(px(72. * (left / 2.0).min(1.0))).bg(c("ok")))).child(div().flex_1())
-            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-hold".into(), "Keep talking".into(), true, false, |w, cx| w.voice_hold(cx))).into_any_element());
+            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-hold".into(), "Keep talking".into(), true, |w, cx| w.voice_hold(cx))).into_any_element());
     }
-    if let Some(p) = v.pending.as_ref().filter(|p| p.thread == thread) {
-        /* i18n-ok: drawn through trs below */ let line = if p.cmd == "send" { "Sending by voice…" } else { "Draft cleared by voice" };
-        return Some(div().id("voice-pending").flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).child(div().size(px(8.)).bg(c(if p.cmd == "send" { "ok" } else { "warn" }))).child(div().flex_1().text_color(c("dim")).child(crate::i18n::trs(line)))
-            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-undo".into(), "Undo".into(), true, false, |w, cx| w.voice_undo(cx))).into_any_element());
+    if v.pending.as_ref().is_some_and(|p| p.thread == thread) {
+        /* i18n-ok: drawn through trs */ return Some(div().id("voice-pending").flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).child(div().size(px(8.)).bg(c("warn"))).child(div().flex_1().text_color(c("dim")).child(crate::i18n::trs("Draft cleared by voice")))
+            /* i18n-ok: drawn through trs in button */ .child(button(cx, light, "voice-undo".into(), "Undo".into(), true, |w, cx| w.voice_undo(cx))).into_any_element());
     }
     let (line, at) = v.said.as_ref()?; if at.elapsed() > SAID { return None }
     Some(div().id("voice-said").text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::trs(line)).into_any_element())

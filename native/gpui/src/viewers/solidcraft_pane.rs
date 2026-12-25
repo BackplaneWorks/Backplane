@@ -5,13 +5,13 @@
 //! alive across file switches (`editor.solidcraft.open` -> `--control` `doc.open`), and cuts holes
 //! for any GPUI overlays drawn above the pane so there is zero Z-order bleed and zero flicker.
 mod code;
-use super::{kicad_pane, native_child as nc};
+use super::{kicad_pane::{self, is_abs_path, top_of}, native_child as nc};
 use crate::{hub::Command, i18n::{t, tf, trs, Arg}, screens::settings::Secret, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// All CAD/3D file extensions handled by the embedded SolidCraft pane.
@@ -54,15 +54,6 @@ pub fn norm_path(s: &str) -> String {
         n.make_ascii_lowercase();
     }
     n
-}
-
-fn is_abs_path(s: &str) -> bool {
-    s.starts_with('/')
-        || s.starts_with('\\')
-        || (s.len() >= 3
-            && s.as_bytes()[0].is_ascii_alphabetic()
-            && s.as_bytes()[1] == b':'
-            && matches!(s.as_bytes()[2], b'/' | b'\\'))
 }
 
 /// Resolve `file` relative to `root` unless `file` is already empty or absolute.
@@ -162,12 +153,7 @@ pub fn mech_target(data: &Value, thread: &Value) -> Option<(String, String)> {
 
 /// Whether this desktop client can embed SolidCraft for `thread`: true whenever connected to the
 /// local hub (both local projects and linked-machine remote projects via local mirror).
-pub fn can_embed(hub_addr: Option<&str>, _thread: &Value) -> bool {
-    match hub_addr.map(|a| a.rsplit_once(':').map_or(a, |(h, _)| h)) {
-        Some(h) => h.is_empty() || matches!(h, "127.0.0.1" | "localhost" | "[::1]"),
-        None => true,
-    }
-}
+pub use super::kicad_pane::can_embed;
 
 /// Remote `<link>~<project_id>` for a linked-machine thread, or `None` for a local thread.
 pub fn remote_project_id(data: &Value, thread: &Value) -> Option<String> {
@@ -687,21 +673,6 @@ pub fn needs_remote_file_open(
     want != sent && want != hub_rel
 }
 
-fn top_of(window: &Window) -> Option<u64> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle as R};
-    HasWindowHandle::window_handle(window)
-        .ok()
-        .map(|h| h.as_raw())
-        .and_then(|h| match h {
-            R::Xcb(x) => Some(x.window.get() as u64),
-            R::Xlib(x) => Some(x.window as u64),
-            R::Win32(w) => Some(w.hwnd.get() as usize as u64),
-            #[cfg(target_os = "macos")]
-            R::AppKit(a) => nc::window_number(a.ns_view.as_ptr()),
-            _ => None,
-        })
-}
-
 // Kept container pool (zero respawn & zero flicker across tab/thread switches) ------------------
 
 struct Kept {
@@ -754,7 +725,6 @@ pub fn release_all() {
 
 #[derive(Clone, Debug)]
 pub enum SolidCraftEvent {
-    Popout,
     BringBack,
     Escape,
     /// Not installed: show the part in Backplane's own viewer instead; true also makes it the default (setting `viewer.mech`)
@@ -773,7 +743,6 @@ pub fn next_solidcraft_full(current: bool, want: Option<bool>, active: bool) -> 
 /// Embedded SolidCraft GPUI pane.
 pub struct SolidCraftPane {
     pub root: String,
-    pub project_id: String,
     pub remote: Option<String>,
     pub file: String,
     code: code::Code,
@@ -805,7 +774,6 @@ pub struct SolidCraftPane {
     pub light: bool,
     at_px: Option<Bounds<Pixels>>,
     ticking: bool,
-    adopt_started: Option<Instant>,
     create_on_attach: bool,
     awaiting_created: bool,
 }
@@ -816,35 +784,31 @@ impl SolidCraftPane {
     pub fn new(
         cx: &mut Context<Self>,
         root: String,
-        project_id: String,
         file: String,
         hub: tokio::sync::mpsc::Sender<Command>,
     ) -> Self {
-        Self::new_inner(cx, clean_path(&root), project_id, None, resolve_file_path(&root, &file), hub)
+        Self::new_inner(cx, clean_path(&root), None, resolve_file_path(&root, &file), hub)
     }
 
     pub fn new_remote(
         cx: &mut Context<Self>,
         remote: String,
-        project_id: String,
         rel_file: String,
         hub: tokio::sync::mpsc::Sender<Command>,
     ) -> Self {
         let rel = norm_path(&rel_file).trim_start_matches('/').to_string();
-        Self::new_inner(cx, remote.clone(), project_id, Some(remote), rel, hub)
+        Self::new_inner(cx, remote.clone(), Some(remote), rel, hub)
     }
 
     fn new_inner(
         cx: &mut Context<Self>,
         root: String,
-        project_id: String,
         remote: Option<String>,
         file: String,
         hub: tokio::sync::mpsc::Sender<Command>,
     ) -> Self {
         Self {
             root,
-            project_id,
             remote,
             file,
             code: Default::default(),
@@ -875,7 +839,6 @@ impl SolidCraftPane {
             light: false,
             at_px: None,
             ticking: false,
-            adopt_started: None,
             create_on_attach: false,
             awaiting_created: false,
         }
@@ -1053,7 +1016,6 @@ impl SolidCraftPane {
             }
             self.placed = None;
             self.last_place = None;
-            self.adopt_started = (new_pid > 0).then(Instant::now);
             #[cfg(target_os = "linux")]
             nc::told_reset();
         }
@@ -2725,8 +2687,6 @@ impl Backplane {
         ) {
             return;
         }
-        let tid = crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or(""));
-        let pid = crate::keys::project_of(&self.data, tid);
         if let Some((remote, rel_file)) = mech_remote_target(&self.data, thread) {
             if should_auto_fallback_remote(
                 true,
@@ -2735,7 +2695,7 @@ impl Backplane {
             ) {
                 return;
             }
-            self.ensure_solidcraft_pane(remote.clone(), pid, Some(remote), rel_file, cx);
+            self.ensure_solidcraft_pane(remote.clone(), Some(remote), rel_file, cx);
             return;
         }
         let Some((root, file)) = mech_target(&self.data, thread) else {
@@ -2750,13 +2710,12 @@ impl Backplane {
         if viewer["mech"]["role"] == "broken" && self.screens.solidcraft.is_some() {
             return;
         }
-        self.ensure_solidcraft_pane(root, pid, None, file, cx);
+        self.ensure_solidcraft_pane(root, None, file, cx);
     }
 
     fn ensure_solidcraft_pane(
         &mut self,
         root: String,
-        project_id: String,
         remote: Option<String>,
         file: String,
         cx: &mut Context<Self>,
@@ -2785,8 +2744,8 @@ impl Backplane {
         let light = self.light();
         let page = cx.new(move |cx| {
             let mut p = match remote {
-                Some(rem) => SolidCraftPane::new_remote(cx, rem, project_id, file, hub),
-                None => SolidCraftPane::new(cx, root, project_id, file, hub),
+                Some(rem) => SolidCraftPane::new_remote(cx, rem, file, hub),
+                None => SolidCraftPane::new(cx, root, file, hub),
             };
             p.light = light;
             p.create_on_attach = create;
@@ -2809,7 +2768,6 @@ impl Backplane {
             p
         });
         cx.subscribe(&page, |this, _, ev: &SolidCraftEvent, cx| match ev {
-            SolidCraftEvent::Popout => this.solidcraft_popout(cx),
             SolidCraftEvent::BringBack => {
                 let h = this.screens.solidcraft_window;
                 this.solidcraft_bring_back(cx);

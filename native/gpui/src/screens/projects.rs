@@ -176,7 +176,6 @@ pub fn side_rows(data: &Value) -> usize {
 }
 /// Words in the Search field and no name matches them: the list says so, and Enter looks for them in what was said.
 pub fn miss(query: &str, rows: usize) -> bool { !query.trim().is_empty() && rows == 0 }
-pub fn enter_goes_to_find(query: &str, rows: usize) -> bool { miss(query, rows) }
 /// The one dim line in place of the list when `miss` (where a thread's title would start, wrapped in a narrow sidebar; not a button).
 pub fn nomatch(light: bool, data: &Value) -> Option<AnyElement> {
     miss(query_str(data), side_rows(data)).then(|| div().w_full().py(crate::scale::tpx(8.)).pl(px(22.)).pr_3().text_size(crate::scale::tpx(12.)).text_color(theme::color(light, "faint")).child(crate::i18n::t("gpui.side.nomatch")).into_any_element())
@@ -464,7 +463,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         // When no name matches the words: the box clears and Find across threads opens holding them
         cx.subscribe(&input, |this, input, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) {
             let typed = input.read(cx).content.to_string(); this.screens.projects.sent_q.clear();
-            if !enter_goes_to_find(&typed, side_rows(&this.data)) { let _ = this.tx.try_send(go_cmd()); return }
+            if !miss(&typed, side_rows(&this.data)) { let _ = this.tx.try_send(go_cmd()); return }
             remember(&mut this.screens.projects.sent_q, ""); let _ = this.tx.try_send(search_cmd(""));
             input.update(cx, |i, cx| i.set(String::new(), cx));
             this.palette_open_find(cx);
@@ -862,9 +861,8 @@ fn section(light: bool, label: String, right: Option<AnyElement>) -> AnyElement 
     let c = |n: &str| theme::color(light, n);
     div().flex().items_center().justify_between().pt_5().pb_1().border_b_1().border_color(c("line")).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(label)).children(right).into_any_element()
 }
-fn action_button(cx: &mut Context<Backplane>, light: bool, id: impl Into<ElementId>, icon: &'static str, label: String, primary: bool) -> Stateful<Div> {
+fn action_button(light: bool, id: impl Into<ElementId>, icon: &'static str, label: String, primary: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
-    let _ = cx;
     div().id(id).flex().items_center().gap_2().px_3().h(crate::scale::tpx(30.)).border_1().border_color(c(if primary { "accent" } else { "line" })).bg(c(if primary { "accent" } else { "raise" })).text_size(crate::scale::tpx(12.)).cursor_pointer()
         .hover(|s| s.bg(c(if primary { "accent" } else { "panel" })).opacity(0.9))
         .child(crate::ui::ic(light, icon, 14., if primary { "bg" } else { "text" })).child(div().text_color(c(if primary { "bg" } else { "text" })).child(label))
@@ -948,9 +946,8 @@ fn home_dir() -> &'static str {
     HOME_DIR.get_or_init(|| std::env::var("HOME").unwrap_or_default())
 }
 
-pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, data: &Value, home: &Home, pid: &str, ctl: &mut Vec<crate::script::CtlEntry>, doc: &super::timeline::Doc, part: Part, local: &crate::local::Local) -> Vec<AnyElement> {
+pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home, pid: &str, ctl: &mut Vec<crate::script::CtlEntry>, part: Part, local: &crate::local::Local) -> Vec<AnyElement> {
     use crate::script::CtlEntry;
-    let _ = (reg, doc);
     let Some(p) = find(data, pid) else { return vec![] };
     let loaded = home.pid == pid;
     if part == Part::Tail && !loaded { return vec![] }
@@ -991,16 +988,16 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
         let mut bar = div().flex().flex_wrap().items_center().gap_2().pt_3().pb_1();
         { let pid2 = pid.to_string();
           /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "page-new-thread".into(), label: "New thread".into(), ctl: Ctl::Node("new-thread".into(), pid.to_string()) });
-          bar = bar.child(crate::ui::with_rect(action_button(cx, light, "page-new-thread", "plus", crate::i18n::trs("New thread"), true), || "page-new-thread".to_string())
+          bar = bar.child(crate::ui::with_rect(action_button(light, "page-new-thread", "plus", crate::i18n::trs("New thread"), true), || "page-new-thread".to_string())
             .on_click(cx.listener(move |this, _, _, cx| { this.arm_new(); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid2.clone())); cx.notify(); }))); }
         { let project = format!("project-home-{}",pid.rsplit('|').next().unwrap_or(pid));
-          bar = bar.child(action_button(cx, light, "page-editor", "external-link", crate::i18n::trs("Open in Editor"), false)
+          bar = bar.child(action_button(light, "page-editor", "external-link", crate::i18n::trs("Open in Editor"), false)
             .on_click(cx.listener(move |this, _, _, _| {
                 let params = serde_json::json!({"thread":project,"path":"","how":"editor"});
                 let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), super::settings::Secret(params), "files-editor"));
             }))); }
         { let r = root.clone();
-          bar = bar.child(action_button(cx, light, "page-open-folder", "folder", crate::i18n::trs("Open folder"), false).on_click(cx.listener(move |this, _, _, _| this.file_open(&r, false)))); }
+          bar = bar.child(action_button(light, "page-open-folder", "folder", crate::i18n::trs("Open folder"), false).on_click(cx.listener(move |this, _, _, _| this.file_open(&r, false)))); }
         // (the viewers are the rail's, beside the page: Board, Schematic, 3D, Mech and Files open there, on this project; only what makes something new is here)
         if loaded { if let Some(top) = top.clone() {
             // (a new part is offered where there is a design to make it for: a code repository's page has no such button)
@@ -1008,7 +1005,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
             if !kinds.contains(&"mech") && (kinds.contains(&"board") || kinds.contains(&"schematic")) {
                 let t = top.clone();
                 /* i18n-ok: ctl labels and ids */ ctl.push(CtlEntry { id: "page-open-mech".into(), label: "New 3D part".into(), ctl: Ctl::Select(top.clone()) });
-                bar = bar.child(action_button(cx, light, "page-open-mech", "box", crate::i18n::trs("New 3D part"), false).on_click(cx.listener(move |this, _, window, cx| {
+                bar = bar.child(action_button(light, "page-open-mech", "box", crate::i18n::trs("New 3D part"), false).on_click(cx.listener(move |this, _, window, cx| {
                     let raw = t.rsplit('|').next().unwrap_or("").to_string(); this.screens.solidcraft_create_next = true; this.screens.projects.view_edit = Some((raw, "mech")); this.select(t.clone(), window, cx);
                 })));
             }
@@ -1033,7 +1030,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
             let pid2 = pid.to_string();
             bar = bar.child(div().w(px(1.)).h(px(18.)).mx_1().bg(c("line")))
                 .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.projects.unpushed", &[("n", n.into()), ("upstream", up.into())])))
-                .child(crate::ui::with_rect(action_button(cx, light, "page-push", "arrow-up", crate::i18n::trs("Push"), false), || "page-push".to_string())
+                .child(crate::ui::with_rect(action_button(light, "page-push", "arrow-up", crate::i18n::trs("Push"), false), || "page-push".to_string())
                     .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Rpc("project.push".into(), super::settings::Secret(serde_json::json!({"project": pid2.clone()})), "project-push")); cx.notify(); })));
         }
         out.push(bar.into_any_element());

@@ -7,7 +7,7 @@ use std::{path::PathBuf, time::Instant};
 
 pub struct First {
     config: Config, started: Instant, light: bool,
-    default_home: String, old: Option<PathBuf>,
+    old: Option<PathBuf>,
     path: Entity<Composer>, addr: Entity<Composer>, code: Entity<Composer>,
     focus: FocusHandle, want_focus: Option<&'static str>, _subs: Vec<Subscription>,
     busy: String, error: String, other: bool,
@@ -34,7 +34,7 @@ impl First {
         let input = |hint: &str, cx: &mut Context<Self>| { let hint = hint.to_string(); cx.new(move |cx| { let mut c = Composer::one_row(cx, "AskInput"); c.set_placeholder(&hint); c }) };
         let default_home = launch::default_here().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let path = input("Folder", cx); let addr = input("Pairing link or address", cx); let code = input("Short code", cx);
-        path.update(cx, |p, cx| p.set(default_home.clone(), cx));
+        path.update(cx, |p, cx| p.set(default_home, cx));
         cx.observe(&path, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         let mut subs = Vec::new();
@@ -56,8 +56,8 @@ impl First {
             if matches!(ev, ComposerEvent::Submit) && this.busy.is_empty() { this.press_connect(window, cx); }
         }));
         let light = config.theme.as_deref() == Some("light");
-        let old = launch::user_home().and_then(|u| launch::old_home(&u));
-        let mut me = Self { config, started, light, default_home, old, path, addr, code, focus, want_focus: auto.is_none().then_some("path"), _subs: subs, busy: String::new(), error: String::new(), other: false };
+        let old = crate::plat::user_home().and_then(|u| launch::old_home(&u));
+        let mut me = Self { config, started, light, old, path, addr, code, focus, want_focus: auto.is_none().then_some("path"), _subs: subs, busy: String::new(), error: String::new(), other: false };
         if let Some(home) = auto { me.start(home, window, cx); }
         me
     }
@@ -147,7 +147,6 @@ impl Render for First {
             if launch::has_data(std::path::Path::new(typed.trim())) { col = col.child(div().pl_3().py_1().border_l_2().border_color(c("ok")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(HAS_DATA))); }
             /* i18n-ok: drawn through trs */ if let Some(o) = &self.old { col = col.child(div().flex().flex_col().gap_2().p_3().bg(c("bg")).border_1().border_color(c("line")).child(div().text_size(crate::scale::tpx(12.)).child(o.to_string_lossy().into_owned())).child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).line_height(crate::scale::tpx(18.)).child(trs(OLD_NOTE))).child(div().flex().child(button("first-guide", "Install guide", false).on_click(cx.listener(|_, _, _, cx| cx.open_url(GUIDE)))))); }
             col = col.child(div().flex().flex_wrap().gap_2().pt_1().child(button("first-use", USE, true).on_click(cx.listener(|t, _, w, cx| t.press_use(w, cx)))).child(button("first-pick", PICK, false).on_click(cx.listener(|t, _, _, cx| t.press_pick(cx)))).child(button("first-other", OTHER, false).on_click(cx.listener(|t, _, _, cx| { t.other = true; t.error.clear(); t.want_focus = Some("addr"); cx.notify(); }))));
-            let _ = &self.default_home;
         }
         if !self.error.is_empty() { col = col.child(div().px_3().py_2().border_l_2().border_color(c("bad")).bg(c("bg")).text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(self.error.clone())); }
         div().id("first").size_full().flex().items_center().justify_center().px_6().py_6().bg(c("bg")).text_color(c("text")).track_focus(&self.focus)

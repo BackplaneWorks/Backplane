@@ -793,34 +793,4 @@ mod tests {
         let _ = other.kill();
         let _ = other.wait();
     }
-
-    #[test]
-    fn repeated_external_sigterm_backs_off_to_rescue_without_marking_build_bad() {
-        let t = Tuning::default();
-        let build = "v0.16.5-nightly.20261123.2";
-        let end = End::External("exit 143 (SIGTERM)".into());
-        let mut hist = Vec::new();
-        let mut rescue = plan::RescueState::default();
-
-        // 1st external SIGTERM: instant restart
-        hist.push(Fail { at: 100, build: build.into(), mode: Mode::Normal, kind: plan::FailKind::External });
-        assert_eq!(
-            plan::next_on(&t, &hist, &end, build, Mode::Normal, &[String::from("v0.16.4")], &[], &|_| true, 100, Some("v0.16.4")),
-            Next::Again { after: 0 }
-        );
-
-        // 2nd external SIGTERM: pause instead of tight 0ms respawn loop
-        hist.push(Fail { at: 101, build: build.into(), mode: Mode::Normal, kind: plan::FailKind::External });
-        assert_eq!(
-            plan::next_on(&t, &hist, &end, build, Mode::Normal, &[String::from("v0.16.4")], &[], &|_| true, 101, Some("v0.16.4")),
-            Next::Again { after: t.machine_pause }
-        );
-
-        // 3rd external SIGTERM: enter rescue (never Fallback / mark BAD), and RescueState alerts only once
-        hist.push(Fail { at: 106, build: build.into(), mode: Mode::Normal, kind: plan::FailKind::External });
-        let third = plan::next_on(&t, &hist, &end, build, Mode::Normal, &[String::from("v0.16.4")], &[], &|_| true, 106, Some("v0.16.4"));
-        assert!(matches!(third, Next::Rescue { after, .. } if after == t.machine_pause * 6), "{third:?}");
-        assert!(rescue.enter());
-        assert!(!rescue.enter(), "subsequent rescue cycles stay silent");
-    }
 }

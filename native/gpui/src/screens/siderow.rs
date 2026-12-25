@@ -109,6 +109,7 @@ pub fn field(light: bool, fields: &HashMap<String, FieldSlot>, id: &str, menu: b
 }
 
 /// The rename when no row can show it (its project folded, the sidebar shut): a small bar at the top of the main column, never the whole of it.
+/// The thread's Delete asks in its menu (ctxmenu), so nothing is drawn for `deleting`: neither question covers the window as a page.
 pub fn bar(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, data: &Value, sidebar_open: bool) -> Option<AnyElement> {
     let r = &data["renaming"];
     if !r.is_object() || rename_in_sidebar(data, sidebar_open) { return None }
@@ -136,8 +137,7 @@ pub const HOST_ROW: f32 = 36.;
 /// The press a row's pin makes: Unpin on a pinned row, Pin on the others (the hub's `row-pin` / `row-unpin`, the context menu's too).
 pub fn pin_press(t: &Value) -> (&'static str, String) { (if t["pinned"].as_bool().unwrap_or(false) { "row-unpin" } else { "row-pin" }, t["id"].as_str().unwrap_or("").to_string()) }
 /// A thread row's pin: drawn on a pinned row, shown on hover on the others; a press pins or unpins and does not select the row.
-pub fn pin_button(cx: &mut Context<Backplane>, light: bool, t: &Value, group: SharedString) -> AnyElement { pin_button_as(cx, light, t, group, "pin") }
-/// The same pin under another control name (`<name>:<thread>`): a project page's row and the sidebar's row of one thread are both on screen.
+/// `name`: its control name (`<name>:<thread>`), "pin" in the sidebar: a project page's row and the sidebar's row of one thread are both on screen.
 pub fn pin_button_as(cx: &mut Context<Backplane>, light: bool, t: &Value, group: SharedString, name: &'static str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let (action, value) = pin_press(t); let pinned = action == "row-unpin";
@@ -310,13 +310,10 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
 pub const WAIT: &str = "warn";
 /// The colour token of a label's tone.
 pub fn pill_token(tone: &str) -> &'static str { match tone { "bad" => "bad", "run" => "accent", "wait" => "waiting", "ok" => "ok", _ => "dim" } }
-pub trait PillEl { fn clone_el(&self) -> Option<AnyElement>; }
-impl PillEl for Option<Pill> {
-    fn clone_el(&self) -> Option<AnyElement> {
-        let p = self.as_ref()?; let col = theme::color(p.light, p.token);
-        // a plain word in its tone's colour, no box: the dot before it (the row's glyph) and this word say the row's state
-        Some(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(col).child(crate::i18n::trs(&p.text)).into_any_element())
-    }
+pub fn pill_el(p: &Option<Pill>) -> Option<AnyElement> {
+    let p = p.as_ref()?; let col = theme::color(p.light, p.token);
+    // a plain word in its tone's colour, no box: the dot before it (the row's glyph) and this word say the row's state
+    Some(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(col).child(crate::i18n::trs(&p.text)).into_any_element())
 }
 /// Snooze, under the pointer: a clock that opens the hub's spans (`snooze`: 1 hour, Tomorrow, 1 week); on a snoozed row (`wake`) it wakes it in
 /// one press. None for a row that can do neither.
@@ -398,7 +395,7 @@ pub fn actions_of(cx: &mut Context<Backplane>, light: bool, t: &Value, group: Sh
         match act {
             RowAction::Wake | RowAction::Snooze => { strip = strip.children(snooze_button(cx, light, t, group.clone())); }
             RowAction::Settle => { strip = strip.children(settle_button(cx, light, t, group.clone())); }
-            RowAction::Pin | RowAction::Unpin => { strip = strip.child(pin_button(cx, light, t, group.clone())); }
+            RowAction::Pin | RowAction::Unpin => { strip = strip.child(pin_button_as(cx, light, t, group.clone(), "pin")); }
         }
     }
     strip

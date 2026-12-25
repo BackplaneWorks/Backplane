@@ -507,8 +507,6 @@ pub fn shown(rows: &[Row]) -> Shown {
     if rows.first().map_or(false, |r| r.buttons.iter().any(|b| b.action == "settings-page" && b.value.is_empty())) { return Shown::Page; }
     Shown::Other
 }
-/// Whether a nav title matches what is typed in the search (an empty search matches all).
-pub fn nav_matches(title: &str, q: &str) -> bool { let q = q.trim().to_lowercase(); q.is_empty() || title.to_lowercase().contains(&q) }
 fn menu_page(r: &Value) -> Option<String> { r["buttons"].as_array()?.iter().find(|b| b["action"] == "settings-page" && b["value"].as_str().map_or(false, |v| !v.is_empty()))?["value"].as_str().map(str::to_string) }
 /// The hub's menu rows' `group` by page (older hubs send none: the nav is then one list).
 pub fn menu_groups(rows: &Value) -> HashMap<String, String> {
@@ -687,8 +685,6 @@ pub fn found(lines: &[NavLine]) -> Vec<(String, String, Found)> {
     out.sort_by_key(|(_, _, f)| (f.rank, !f.row));
     out
 }
-/// The result Enter opens: the first one found.
-pub fn first_found(lines: &[NavLine]) -> Option<(String, String, Found)> { found(lines).into_iter().next() }
 /// Plain words the search also finds this device's rows by, keyed by label (the hub's rows have theirs in `also`).
 /* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english translate"), ("Text size", "font size scale zoom bigger smaller text"), ("Font", "typeface mono sans font family"), ("3D renderer", "gpu igpu dgpu vulkan dedicated integrated cpu graphics 3d viewer"), ("Sidebar width", "narrower wider layout panel"), ("Opens on", "start launch startup"), ("Desktop notifications", "alerts popup toast sound"), ("Streamer mode", "hide private recording obs stream redact"), ("Theme", "dark mode light mode colours colors appearance")];
 /// What the search looks through of this device's rows (`device_rows`), by the page that holds them (`device_section`).
@@ -2193,7 +2189,6 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
         if x.kind == crate::keys::Kind::Fixed { rows.push(r(&format!("{} · {}", trs(x.label), trs(x.scope)), &tf("gpui.keys.fixed", &[("key", crate::keys::hint(l, x.id).into())]), vec![])); }
         else { let k = crate::keys::hint(l, x.id); rows.push(r(&format!("{} · {}", trs(x.label), trs(x.scope)), &tf("gpui.keys.now", &[("key", k.clone().into())]), vec![b(&k, "shortcut", x.id, false)])); }
     }
-    for (k, why) in crate::keys::MISSING { rows.push(r(k, &tf("gpui.keys.notyet", &[("why", trs(why).into())]), vec![])); }
     /* i18n-ok: drawn through trs by row_el, nav_title or the title */ rows.push(r("Shortcuts to defaults", "", vec![b("Reset", "shortcuts-reset", "", false)]));
     rows
 }
@@ -2304,7 +2299,7 @@ mod tests {    use super::*;
         // Text size: its Reset lit only when there is a size to reset
         let reset = |pct: u32| { let l = crate::local::Local { text_pct: pct, ..Default::default() }; device_section("appearance", &device_rows(&l)).into_iter().find(|r| r.label == "Text size").unwrap().buttons[0].on };
         assert!(!reset(100) && reset(110));
-        assert_eq!(k.len(), crate::keys::TABLE.len() + crate::keys::MISSING.len() + 1);
+        assert_eq!(k.len(), crate::keys::TABLE.len() + 1);
     }
     #[test] fn general_holds_no_shortcut_rows_even_with_every_fold_open() {
         let rows = device_section("general", &device_rows(&crate::local::Local::default()));

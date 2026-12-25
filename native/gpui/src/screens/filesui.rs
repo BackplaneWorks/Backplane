@@ -289,7 +289,7 @@ pub fn menu_items_on(r: &FileRow, far: bool) -> Vec<(&'static str, &'static str,
     /* i18n-ok: drawn through trs */ if !dir { v.push(("editor", "Open in Editor", "", !far)); }
     /* i18n-ok: drawn through trs */ v.push(("reveal", reveal_label(), "", !far));
     /* i18n-ok: drawn through trs */ if !dir { v.push(("open-default", "Open with Default App", "", !far)); }
-    /* i18n-ok: drawn through trs */ if !r.down().is_empty() { v.push(("download", if dir { "Download as Zip" } else { "Download" }, "", true)) }
+    /* i18n-ok: drawn through trs */ if !r.down.is_empty() { v.push(("download", if dir { "Download as Zip" } else { "Download" }, "", true)) }
     v.push(("sep", "", "", false));
     /* i18n-ok: drawn through trs */ if !far { v.push(("copy-abs", "Copy Path", "", true)); }
     /* i18n-ok: drawn through trs */ v.push(("copy", "Copy Relative Path", "", true));
@@ -314,16 +314,8 @@ pub fn path_of_url(url: &str) -> String {
     }
     String::from_utf8_lossy(&o).into_owned()
 }
-/// `name` made unique in `taken` by a " (n)" before its extension.
-pub fn unique(name: &str, taken: &dyn Fn(&str) -> bool) -> String {
-    if !taken(name) { return name.to_string() }
-    let (stem, ext) = match name.rfind('.') { Some(i) if i > 0 => (&name[..i], &name[i..]), _ => (name, "") };
-    /* i18n-ok: a file name */ (1..).map(|n| format!("{stem} ({n}){ext}")).find(|c| !taken(c)).unwrap()
-}
 /// A name the saver may write: no path parts.
 pub fn save_name(n: &str) -> String { let n = n.rsplit(['/', '\\']).next().unwrap_or(""); let n = n.trim_start_matches('.'); if n.is_empty() { "download".into() } else { n.replace(['\0', '\n', '\r'], "_") } }
-
-impl FileRow { pub fn down(&self) -> String { self.down.clone() } }
 
 // ------------------------------------------------------------------ state, events
 
@@ -722,7 +714,7 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
         },
         Do::Up => { let _ = this.tx.try_send(Command::Action("fm-up".into(), String::new())); }
         Do::Back => { let _ = match this.screens.files.back_to.take() { Some(d) => this.tx.try_send(Command::Action("fm-cd".into(), d)), None => this.tx.try_send(Command::Action("fm".into(), String::new())) }; }
-        Do::Download(i) => if let Some(r) = row(i) { download(this, r.down(), r.label.clone(), r.kind == "folder", cx) },
+        Do::Download(i) => if let Some(r) = row(i) { download(this, r.down.clone(), r.label.clone(), r.kind == "folder", cx) },
         Do::DownloadDir => { let f = super::tile_pages::focused_files(&this.data["thread"]); let url = f["zip"].as_str().unwrap_or("").to_string(); let n = f["zipName"].as_str().unwrap_or("project.zip").to_string(); download(this, url, n, true, cx) }
         Do::Rename(i) => if let Some(r) = row(i) { this.screens.files.mode = Mode::Rename(r.value.clone()); if let Some(n) = this.screens.files.name.clone() { n.update(cx, |x, cx| x.set(r.label.clone(), cx)); if let Some(w) = window { w.focus(&n.read(cx).focus_handle(cx)); } } },
         Do::NewFolder => { this.screens.files.mode = Mode::NewFolder; if let Some(n) = this.screens.files.name.clone() { n.update(cx, |x, cx| x.set(String::new(), cx)); if let Some(w) = window { w.focus(&n.read(cx).focus_handle(cx)); } } }
@@ -1343,9 +1335,7 @@ mod tests {
         pdf.reply(&json!({"pdfPath":"/b.pdf","pdfPage":"1","pdfErr":"no such file"}));
         assert_eq!((pdf.page, pdf.pages, pdf.png.as_str(), pdf.err.as_str()), (1, 2, "/1.png", ""));
     }
-    #[test] fn downloads_never_take_a_name_that_exists_or_a_path() {
-        let taken = |n: &str| ["a.txt", "a (1).txt", "b"].contains(&n);
-        assert_eq!(unique("a.txt", &taken), "a (2).txt"); assert_eq!(unique("c.txt", &taken), "c.txt"); assert_eq!(unique("b", &taken), "b (1)");
+    #[test] fn downloads_never_take_a_path() {
         assert_eq!(save_name("../../etc/passwd"), "passwd"); assert_eq!(save_name(".bashrc"), "bashrc"); assert_eq!(save_name(""), "download"); assert_eq!(save_name("dir/"), "download");
     }
 }

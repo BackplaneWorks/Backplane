@@ -4,7 +4,7 @@
 //! running|failed|done, version, note, and while downloading phase, done, total, rate, eta}); its words are shown as given. Update sends
 //! `kicad.install {consent: true}`; "Not now" is kept per version on this device; when the install is done the pane's KiCad is restarted
 //! on the new runtime (`editor.kicad.restart`), at once when nothing in it is unsaved, else on the person's "Reopen".
-use crate::{hub::Command, i18n::trs, screens::settings::Secret, theme, Backplane};
+use crate::{hub::Command, i18n::trs, screens::settings::Secret, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 
@@ -35,7 +35,6 @@ pub enum Row { None, Offer { to: String, words: String }, Progress { words: Stri
     /// no KiCad found and none published for this computer: why, and Set a path…
     NoPackage(String) }
 
-fn s(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or("").to_string() }
 fn parse(text: &str) -> Value { serde_json::from_str(text).unwrap_or(Value::Null) }
 
 /// How long "Not now" puts the offer away: it comes back after a day (Settings → CAD offers it always).
@@ -49,7 +48,7 @@ fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_
 
 /// The offer when no KiCad is found (`kicad.update` {missing, to, size, folder, admin}), in words. Pure.
 pub fn missing_words(offer: &Value) -> String {
-    let (v, size, folder) = (s(offer, "to"), s(offer, "size"), s(offer, "folder"));
+    let (v, size, folder) = (string(offer, "to"), string(offer, "size"), string(offer, "folder"));
     let key = if offer["admin"] == false { "gpui.kicad.update.missing" } else { "gpui.kicad.update.missing.admin" };
     crate::i18n::tf(key, &[("version", v.into()), ("size", size.into()), ("folder", folder.into())])
 }
@@ -58,29 +57,29 @@ pub fn missing_words(offer: &Value) -> String {
 /// open, an agent's show, an automatic attach or a tile layout restored).
 pub fn row(offer: &Value, install: &Value, refused: &str, later: bool, unsaved: bool) -> Row { row_for(offer, install, refused, later, unsaved, true) }
 pub fn row_for(offer: &Value, install: &Value, refused: &str, later: bool, unsaved: bool, edited: bool) -> Row {
-    let to = s(offer, "to");
+    let to = string(offer, "to");
     match install["state"].as_str().unwrap_or("") {
         "running" => {
             let (done, total) = (install["done"].as_f64().unwrap_or(0.), install["total"].as_f64().unwrap_or(0.));
             let fraction = (install["phase"] == "download" && total > 0.).then(|| (done / total).clamp(0., 1.) as f32);
-            return Row::Progress { words: s(install, "note"), fraction };
+            return Row::Progress { words: string(install, "note"), fraction };
         }
-        "failed" => return Row::Failed(s(install, "note")),
+        "failed" => return Row::Failed(string(install, "note")),
         // installed: KiCad reopens on it by itself, unless something in it is unsaved (the person's Reopen then)
-        "done" if unsaved && offer["offer"] != true => return Row::Reopen(s(install, "version")),
+        "done" if unsaved && offer["offer"] != true => return Row::Reopen(string(install, "version")),
         _ => {}
     }
     if !refused.is_empty() { return Row::Failed(refused.to_string()) }
     // no KiCad: offered only after the person's Edit, and "Not now" does not apply (there is nothing to edit with without it)
     if offer["missing"] == true {
         if !edited { return Row::None }
-        if offer["nopackage"] == true { return Row::NoPackage(s(offer, "words")) }
+        if offer["nopackage"] == true { return Row::NoPackage(string(offer, "words")) }
         if !to.is_empty() { return Row::Missing { words: missing_words(offer) } }
         return Row::None
     }
     if offer["offer"] != true || to.is_empty() || later { return Row::None }
-    let size = s(offer, "size");
-    let words = if size.is_empty() { s(offer, "reason") } else { format!("{} ({size})", s(offer, "reason")) }; // i18n-ok: the hub's words joined
+    let size = string(offer, "size");
+    let words = if size.is_empty() { string(offer, "reason") } else { format!("{} ({size})", string(offer, "reason")) }; // i18n-ok: the hub's words joined
     Row::Offer { to, words }
 }
 
@@ -151,7 +150,7 @@ pub fn view(app: &mut Backplane, cx: &mut Context<Backplane>) -> Option<AnyEleme
     // the person's own Edit on this pane (a deliberate pane): a missing KiCad is offered only then
     let edited = app.screens.kicad.as_ref().is_some_and(|p| p.read(cx).why == crate::viewers::kicad_pane::ShowBy::Deliberate);
     let u = &app.screens.kicad_update;
-    let r = row_for(&u.offer, &u.install, &u.refused, put_off(&app.local.kicad_update_later, &s(&u.offer, "to"), now_s()), unsaved, edited);
+    let r = row_for(&u.offer, &u.install, &u.refused, put_off(&app.local.kicad_update_later, &string(&u.offer, "to"), now_s()), unsaved, edited);
     if r == Row::None { return None }
     let light = app.light();
     let c = |n: &str| theme::color(light, n);

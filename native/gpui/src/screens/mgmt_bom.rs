@@ -313,17 +313,7 @@ pub fn web_search_url(mpn: &str, mfr: &str) -> Option<String> {
     Some(format!("https://www.google.com/search?q={}", url_encode_query(q)))
 }
 /// Right-click context menu items for a row in the BOM list.
-pub fn bom_row_menu_items(l: &Value) -> Vec<ctxmenu::Item> {
-    let mut v = Vec::new();
-    let info = format_component_info(l);
-    if !info.is_empty() {
-        v.push(ctxmenu::item("Copy Component Information", ctxmenu::LOCAL_COPY, &info, false)); // i18n-ok: menu label, drawn through trs in ctxmenu::render
-        let ctx = ask_ai_component_context(l, None);
-        if !ctx.is_empty() { v.push(ctxmenu::item("Ask AI\u{2026}", ctxmenu::LOCAL_ASK_AI, &ctx, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
-    }
-    if let Some(url) = web_search_url(s(l, "mpn"), "") { v.push(ctxmenu::item("Search on Web", ctxmenu::LOCAL_URL_OPEN, &url, false)); } // i18n-ok: menu label, drawn through trs in ctxmenu::render
-    v
-}
+pub fn bom_row_menu_items(l: &Value) -> Vec<ctxmenu::Item> { current_component_menu_items(l, None) }
 /// Right-click context menu items for the Current Component Information section in the BOM editor.
 pub fn current_component_menu_items(l: &Value, alts: Option<&[Value]>) -> Vec<ctxmenu::Item> {
     let mut v = Vec::new();

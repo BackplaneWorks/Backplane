@@ -185,7 +185,6 @@ pub struct State {
     pub layer_cams: HashMap<String, Camera>,
     pub card_bounds: HashMap<String, Bounds<Pixels>>,
     pub hover: Option<(String, Hit)>,
-    pub hover_px: Option<(f32, f32)>,
     pub selected_vertex: Option<(String, usize)>,
     pub drag: Option<(String, DragAction)>,
     pub down_pos: Option<(f32, f32)>,
@@ -220,7 +219,6 @@ impl Default for State {
             layer_cams: HashMap::new(),
             card_bounds: HashMap::new(),
             hover: None,
-            hover_px: None,
             selected_vertex: None,
             drag: None,
             down_pos: None,
@@ -252,7 +250,6 @@ impl State {
         self.layer_cams.clear();
         self.card_bounds.clear();
         self.hover = None;
-        self.hover_px = None;
         self.selected_vertex = None;
         self.drag = None;
         self.down_pos = None;
@@ -434,7 +431,11 @@ pub fn show_placement_tag(pl: &Value, selected: bool, hovered: bool) -> bool {
     if parts.iter().any(|p| p.as_str() == Some(name)) { return false }
     true
 }
-
+/// The points of the region (`is_plane`) or band `id` in the plan's drawing; none when it is not there.
+fn shape_points(draw: &Value, id: &str, is_plane: bool) -> Vec<[f64; 2]> {
+    let (list, key) = if is_plane { ("regions", "outline") } else { ("bands", "path") };
+    draw[list].as_array().into_iter().flatten().find(|x| x["id"] == id).map(|x| pts_from_val(&x[key])).unwrap_or_default()
+}
 pub fn pts_from_val(v: &Value) -> Vec<[f64; 2]> {
     v.as_array()
         .into_iter()
@@ -2397,11 +2398,7 @@ fn handle_left_down(app: &mut Backplane, layer: &str, e: &MouseDownEvent, cx: &m
         Some(Hit::Midpoint { id, is_plane, seg_idx, pos }) => {
             let d = app.screens.mgmt.data("plan");
             let (_, draw) = resolved_board_and_draw(app, &d);
-            let pts = if is_plane {
-                draw["regions"].as_array().into_iter().flatten().find(|r| r["id"] == id).map(|r| pts_from_val(&r["outline"])).unwrap_or_default()
-            } else {
-                draw["bands"].as_array().into_iter().flatten().find(|b| b["id"] == id).map(|b| pts_from_val(&b["path"])).unwrap_or_default()
-            };
+            let pts = shape_points(&draw, &id, is_plane);
             let new_pts = insert_vertex(&pts, seg_idx, pos, is_plane);
             let inserted_idx = if is_plane && seg_idx + 1 >= pts.len() { new_pts.len() - 1 } else { (seg_idx + 1).min(new_pts.len() - 1) };
             let field_key = if is_plane { "outline" } else { "path" };
@@ -2448,11 +2445,7 @@ fn handle_right_down(app: &mut Backplane, layer: &str, e: &MouseDownEvent, cx: &
     let Some((_b, _cam, Some(Hit::Vertex { id, is_plane, idx }), _, _)) = canvas_hit_at(app, layer, ax, ay) else { return };
     let d = app.screens.mgmt.data("plan");
     let (_, draw) = resolved_board_and_draw(app, &d);
-    let pts = if is_plane {
-        draw["regions"].as_array().into_iter().flatten().find(|r| r["id"] == id).map(|r| pts_from_val(&r["outline"])).unwrap_or_default()
-    } else {
-        draw["bands"].as_array().into_iter().flatten().find(|b| b["id"] == id).map(|b| pts_from_val(&b["path"])).unwrap_or_default()
-    };
+    let pts = shape_points(&draw, &id, is_plane);
     if let Some(new_pts) = remove_vertex(&pts, idx, is_plane) {
         let key = if is_plane { "outline" } else { "path" };
         app.screens.mgmt.plan_ui.selected_vertex = None;
@@ -2488,11 +2481,7 @@ fn handle_mouse_move(app: &mut Backplane, layer: &str, e: &MouseMoveEvent, cx: &
                     let bb = board_bbox_f32(&board);
                     let cam = active_cam(&app.screens.mgmt.plan_ui, layer, bb, w, h);
                     let (wx, wy) = cam.to_world(lx, ly, w, h);
-                    let mut pts = if is_plane {
-                        draw["regions"].as_array().into_iter().flatten().find(|r| r["id"] == id).map(|r| pts_from_val(&r["outline"])).unwrap_or_default()
-                    } else {
-                        draw["bands"].as_array().into_iter().flatten().find(|b| b["id"] == id).map(|b| pts_from_val(&b["path"])).unwrap_or_default()
-                    };
+                    let mut pts = shape_points(&draw, &id, is_plane);
                     if let Some(slot) = pts.get_mut(idx) {
                         *slot = [wx as f64, wy as f64];
                         let key = if is_plane { "outline" } else { "path" };
@@ -2547,11 +2536,10 @@ fn handle_mouse_move(app: &mut Backplane, layer: &str, e: &MouseMoveEvent, cx: &
         }
     }
 
-    if let Some((_b, _cam, hit, lx, ly)) = canvas_hit_at(app, layer, ax, ay) {
+    if let Some((_b, _cam, hit, _, _)) = canvas_hit_at(app, layer, ax, ay) {
         let next = hit.map(|h| (layer.to_string(), h));
         if app.screens.mgmt.plan_ui.hover != next {
             app.screens.mgmt.plan_ui.hover = next;
-            app.screens.mgmt.plan_ui.hover_px = Some((lx, ly));
             cx.notify();
         }
     }
@@ -2756,11 +2744,7 @@ fn handle_key_down(app: &mut Backplane, e: &KeyDownEvent, cx: &mut Context<Backp
                 if vid == sel_id {
                     let (_, draw) = resolved_board_and_draw(app, &d);
                     let is_plane = !is_corridor;
-                    let pts = if is_plane {
-                        draw["regions"].as_array().into_iter().flatten().find(|r| r["id"] == sel_id).map(|r| pts_from_val(&r["outline"])).unwrap_or_default()
-                    } else {
-                        draw["bands"].as_array().into_iter().flatten().find(|b| b["id"] == sel_id).map(|b| pts_from_val(&b["path"])).unwrap_or_default()
-                    };
+                    let pts = shape_points(&draw, &sel_id, is_plane);
                     if let Some(new_pts) = remove_vertex(&pts, idx, is_plane) {
                         let fk = if is_plane { "outline" } else { "path" };
                         app.screens.mgmt.plan_ui.selected_vertex = None;

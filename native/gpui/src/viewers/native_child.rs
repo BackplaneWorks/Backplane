@@ -272,6 +272,23 @@ impl RedirectCap {
     }
 }
 
+/// How many sampled BGRA pixels of a picture are painted (neither black nor the placeholder's ground); 0 under four distinct colours.
+#[cfg(any(target_os = "linux", windows))]
+fn lit_pixels(bgra: &[u8]) -> usize {
+    let mut lit = 0usize;
+    let mut buckets = std::collections::HashSet::new();
+    for p in bgra.chunks(4).step_by(97) {
+        if p.len() < 3 { continue }
+        let (b, g, r) = (p[0], p[1], p[2]);
+        let is_placeholder = r <= 12 && (8..=28).contains(&g) && (20..=52).contains(&b);
+        if (b > 24 || g > 24 || r > 24) && !is_placeholder {
+            lit += 1;
+            buckets.insert((b >> 4, g >> 4, r >> 4));
+        }
+    }
+    if buckets.len() >= 4 { lit } else { 0 }
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use super::{Frame, R};
@@ -1297,10 +1314,6 @@ mod imp {
         if kept { PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(out); }
         kept
     }
-    pub fn events() -> Vec<super::Ev> {
-        pump();
-        std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner())).into_iter().map(|(_, ev)| ev).collect()
-    }
     pub fn events_for(container: u64, toplevel: u64) -> Vec<super::Ev> {
         pump();
         let mut q = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1338,20 +1351,7 @@ mod imp {
         let mapped = mapped(w as u64)?;
         let g = conn()?; let c = g.as_ref().unwrap();
         let painted = if mapped {
-            c.get_image(ImageFormat::Z_PIXMAP, w, 0, 0, geo.width, geo.height, !0).ok().and_then(|r| r.reply().ok()).map_or(0, |img| {
-                let mut lit = 0usize;
-                let mut buckets = std::collections::HashSet::new();
-                for p in img.data.chunks(4).step_by(97) {
-                    if p.len() < 3 { continue }
-                    let (b, g, r) = (p[0], p[1], p[2]);
-                    let is_placeholder = r <= 12 && (8..=28).contains(&g) && (20..=52).contains(&b);
-                    if (b > 24 || g > 24 || r > 24) && !is_placeholder {
-                        lit += 1;
-                        buckets.insert((b >> 4, g >> 4, r >> 4));
-                    }
-                }
-                if buckets.len() >= 4 { lit } else { 0 }
-            })
+            c.get_image(ImageFormat::Z_PIXMAP, w, 0, 0, geo.width, geo.height, !0).ok().and_then(|r| r.reply().ok()).map_or(0, |img| super::lit_pixels(&img.data))
         } else { 0 };
         Some((R { x: geo.x as i32, y: geo.y as i32, w: geo.width as i32, h: geo.height as i32 }, mapped, painted))
     }
@@ -2076,8 +2076,6 @@ mod imp {
             Some(cid)
         }
     }
-
-    pub fn container(parent: u64) -> Option<u64> { container_for(parent, "") }
 
     /// Park `old` (when distinct from `new`) under an immortal off-screen host HWND so closing a pop-out window never destroys it.
     pub fn move_frames(old: u64, new: u64) {
@@ -3093,9 +3091,6 @@ mod imp {
         }
     }
 
-    pub fn events() -> Vec<Ev> {
-        events_q().lock().map_or_else(|_| Vec::new(), |mut q| std::mem::take(&mut *q).into_iter().map(|(_, ev)| ev).collect())
-    }
     pub fn events_for(container: u64, toplevel: u64) -> Vec<Ev> {
         events_q().lock().map_or_else(|_| Vec::new(), |mut q| super::take_events_for(&mut q, container, toplevel))
     }
@@ -3163,19 +3158,7 @@ mod imp {
                 };
                 let mut px = vec![0u8; (w as usize) * (ht as usize) * 4];
                 let lines = GetDIBits(mdc, bmp, 0, ht as u32, px.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS);
-                if lines > 0 {
-                    let mut buckets = HashSet::new();
-                    for p in px.chunks(4).step_by(97) {
-                        if p.len() < 3 { continue }
-                        let (b, g, r) = (p[0], p[1], p[2]);
-                        let is_placeholder = r <= 12 && (8..=28).contains(&g) && (20..=52).contains(&b);
-                        if (b > 24 || g > 24 || r > 24) && !is_placeholder {
-                            lit += 1;
-                            buckets.insert((b >> 4, g >> 4, r >> 4));
-                        }
-                    }
-                    if buckets.len() < 4 { lit = 0; }
-                }
+                if lines > 0 { lit = super::lit_pixels(&px); }
             }
             SelectObject(mdc, old);
             DeleteObject(bmp);
@@ -3244,7 +3227,6 @@ mod imp;
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod imp {
     use super::{Frame, R};
-    pub fn container(_parent: u64) -> Option<u64> { None }
     pub fn container_for(_parent: u64, _key: &str) -> Option<u64> { None }
     pub fn move_frames(_old: u64, _new: u64) {}
     pub fn destroy(_container: u64) {}
@@ -3290,7 +3272,6 @@ mod imp {
     pub fn grab_click(_container: u64, _on: bool) {}
 
     pub fn grab_escape(_top: u64, _on: bool) {}
-    pub fn events() -> Vec<super::Ev> { vec![] }
     pub fn events_for(_container: u64, _toplevel: u64) -> Vec<super::Ev> { vec![] }
     pub fn discard_events_for(_container: u64) {}
     pub fn poke(_w: u64, _keysym: u32, _mods: u16) {}

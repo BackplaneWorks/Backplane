@@ -147,7 +147,6 @@ impl Local {
     pub fn viewer_backdrop(&self, light: bool) -> crate::viewers::raster::Backdrop { crate::viewers::raster::Backdrop::resolve(&self.viewer_bg, self.viewer_bg_rgb, light) }
     /// The 3D renderer choice for this device.
     pub fn renderer_mode(&self) -> crate::viewers::solid::RendererMode { crate::viewers::solid::RendererMode::parse(&self.solid_renderer) }
-    pub fn font_label(&self) -> &str { FONTS.iter().find(|(k, _)| *k == self.font).map_or(FONTS[0].1, |(_, l)| l) }
     /// Whether the picture is light: this device's choice, else the hub's.
     pub fn light(&self, hub_light: bool) -> bool { match self.theme.as_str() { "light" | "daylight" => true, "dark" | "night" | "warm" => false, _ => hub_light } }
 }

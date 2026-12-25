@@ -3,11 +3,9 @@
 //! (`renaming`: a title box, drawn in the sidebar row: siderow.rs) and a delete (`deleting`: armed by the menu's first click, confirmed by its
 //! second: ctxmenu.rs). Every press is the action the item names. Nothing here decides what a thread can do.
 use crate::script::Ctl;
-use super::settings::{Field, FieldSlot};
-use crate::{hub::Command, string, theme, Backplane};
-use gpui::{prelude::*, *};
+use super::settings::Field;
+use crate::{hub::Command, string};
 use serde_json::Value;
-use std::collections::HashMap;
 
 const SEP: char = '\u{1f}';
 
@@ -87,11 +85,6 @@ pub fn controls(data: &Value) -> Vec<(String, String, Ctl)> {
     out
 }
 
-/// The hub's rename, when no sidebar row can show it: a small bar over the top of the main column (siderow::bar). The thread's Delete asks in
-/// its menu (ctxmenu), so nothing is drawn for `deleting`: neither question covers the window as a page.
-pub fn questions(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, data: &Value, sidebar_open: bool) -> Option<AnyElement> {
-    super::siderow::bar(cx, light, fields, data, sidebar_open)
-}
 
 #[cfg(test)]
 mod tests {

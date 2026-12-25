@@ -1,5 +1,5 @@
 //! The window: layout and colours follow the web client (src/web/style.css tokens).
-use crate::screens::siderow::PillEl;
+use crate::screens::siderow::pill_el;
 use crate::script::{Ctl, CtlEntry};
 use crate::{art, hub::Command, string, theme, Backplane, Send};
 use crate::i18n::{tf, trs};
@@ -293,7 +293,6 @@ fn inline_text(node: &Value, out: &mut String) {
     for k in node["kids"].as_array().into_iter().flatten() { inline_text(k, out); }
 }
 
-pub(crate) fn block(node: &Value, light: bool, depth: usize) -> AnyElement { block_in(node, light, depth, None) }
 /// A hub block (an ask card's body); with `reg` its words are selectable text in the scope the caller opened, without it plain text.
 pub(crate) fn block_in(node: &Value, light: bool, depth: usize, reg: Option<&crate::screens::timeline::Reg>) -> AnyElement {
     let c = |name: &str| theme::color(light, name);
@@ -322,10 +321,6 @@ pub(crate) fn block_in(node: &Value, light: bool, depth: usize, reg: Option<&cra
 }
 
 /// The hub's project-home cards: generic nodes {tag, className, label, action, payload, kids|text}.
-fn node_text(n: &Value, out: &mut String) {
-    if let Some(t) = n["text"].as_str() { out.push_str(t); }
-    for k in n["kids"].as_array().into_iter().flatten() { node_text(k, out); }
-}
 fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, path: &str, ctl: &mut Vec<CtlEntry>) -> AnyElement {
     let c = |name: &str| theme::color(light, name);
     if let Some(t) = n["text"].as_str() { return div().child(trs(t)).into_any_element(); }
@@ -339,17 +334,17 @@ fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, pa
         "svg" | "path" | "img" => div().into_any_element(),
         "button" => {
             let (action, payload) = (string(n, "action"), string(n, "payload"));
-            let mut label = String::new(); node_text(n, &mut label);
+            let mut label = String::new(); inline_text(n, &mut label);
             if label.is_empty() { label = string(n, "label"); }
             if !action.is_empty() && !label.is_empty() { ctl.push(CtlEntry { id: format!("node:{path}"), label: label.clone(), ctl: Ctl::Node(action.clone(), payload.clone()) }); }
             if action.is_empty() || label.is_empty() { return div().flex().gap_1().children(kids(cx, ctl)).into_any_element(); }
             with_rect(div().id(SharedString::from(format!("n{path}"))), || format!("node:{path}")).px_2().py_1().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|s| s.bg(c("panel")))
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(action.clone(), payload.clone())); cx.notify(); })).child(trs(&label)).into_any_element()
         }
-        "h1" => { let mut t = String::new(); node_text(n, &mut t); div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&t)).into_any_element() }
-        "h2" | "h3" => { let mut t = String::new(); node_text(n, &mut t); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(trs(&t)).into_any_element() }
+        "h1" => { let mut t = String::new(); inline_text(n, &mut t); div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&t)).into_any_element() }
+        "h2" | "h3" => { let mut t = String::new(); inline_text(n, &mut t); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(trs(&t)).into_any_element() }
         "span" | "p" | "a" | "label" | "code" => {
-            let mut t = String::new(); node_text(n, &mut t);
+            let mut t = String::new(); inline_text(n, &mut t);
             let mut d = flex_label().child(if tag == "code" { t } else { trs(&t) });
             if class.contains("eyebrow") || class.contains("faint") || class.contains("dim") { d = d.text_size(crate::scale::tpx(11.)).text_color(c("faint")); }
             if class.contains("error") { d = d.text_color(c("bad")); }
@@ -635,7 +630,7 @@ impl Backplane {
                                 .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(ago)))
                             // its state: the status word in its tone (Approve, Failed, Unread, Done), then its project as a link to the project page
                             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
-                                .children(pill.clone_el())
+                                .children(pill_el(&pill))
                                 .children((pill.is_some() && has_proj).then(|| crate::screens::siderow::sep(light)))
                                 .children(has_proj.then(|| {
                                     let proj_id = string(t, "projectId");
@@ -664,7 +659,7 @@ impl Backplane {
                         else { crate::screens::siderow::always_drawn(t).map(|a| crate::screens::siderow::actions_of(cx, light, t, g.clone(), &[a]).flex_shrink_0()).into_iter().collect() } }))
                     .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id)) // (another machine's thread: its name, dim; none for this machine's)
                     // under its project: the label before its age (both give their place to the hover actions under the pointer)
-                    .children((labelled && !inbox).then(|| pill.clone_el()).flatten().map(|p| { let g = pin_group.clone(); div().flex_shrink_0().group_hover(g, |s| s.invisible()).child(p) }))
+                    .children((labelled && !inbox).then(|| pill_el(&pill)).flatten().map(|p| { let g = pin_group.clone(); div().flex_shrink_0().group_hover(g, |s| s.invisible()).child(p) }))
                     // (no room for all three in a narrow sidebar: the title keeps the age's place beside a machine's name)
                     .children((!inbox && (t["mark"].is_null() || !string(t, "want").is_empty() || !crate::screens::machines::narrow(self.local.sidebar_px, crate::scale::s()))).then(|| { let g = pin_group.clone(); let want = if labelled { String::new() } else { string(t, "want") }; // a red row says what it wants where its age goes (0.14 Side.want, r01); the label says it now
                         if want.is_empty() { div().group_hover(g, |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(if kids > 0 && !under && string(t, "agents").is_empty() { format!("{kids}") } else { trs(&string(t, "ago")) }) }
@@ -689,9 +684,9 @@ impl Backplane {
         let doc = crate::screens::timeline::Doc { imgs: &self.screens.images, target: self.screens.attacher.target.as_ref() };
         let mut ctl = Vec::new();
         let el = match pr::item(ix, n) {
-            Item::Head => div().flex().flex_col().gap_3().pb_3().children(pr::page(cx, &reg, light, &self.data, home, &pid, &mut ctl, &doc, Part::Head,&self.local)).into_any_element(),
+            Item::Head => div().flex().flex_col().gap_3().pb_3().children(pr::page(cx, light, &self.data, home, &pid, &mut ctl, Part::Head,&self.local)).into_any_element(),
             Item::Block(i) => pr::readme_block(cx, &reg, light, home, i, &doc),
-            Item::Tail => div().flex().flex_col().gap_3().children(pr::page(cx, &reg, light, &self.data, home, &pid, &mut ctl, &doc, Part::Tail,&self.local)).into_any_element(),
+            Item::Tail => div().flex().flex_col().gap_3().children(pr::page(cx, light, &self.data, home, &pid, &mut ctl, Part::Tail,&self.local)).into_any_element(),
         };
         // the page's column: 930 at most, centred (`min_w_0` avoids a Taffy MinContent auto-min-width pass that can poison max_w card height caches)
         div().w_full().flex().justify_center().child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(ix == 0, |d| d.pt_4()).when(matches!(pr::item(ix, n), Item::Tail), |d| d.pb_4()).child(el)).into_any_element()
@@ -1647,8 +1642,7 @@ impl Render for Backplane {
         // a project's page: a list, so only what is on screen is laid out and painted (Hubble_DK's README drawn whole: 135 ms a frame,
         // every hover); its controls are all listed for the drivers, drawn or not
         let page_list = if let (false, Some(p)) = (home.is_object(), page.as_ref()) {
-            let doc = crate::screens::timeline::Doc { imgs: &self.screens.images, target: self.screens.attacher.target.as_ref() };
-            for part in [crate::screens::projects::Part::Head, crate::screens::projects::Part::Tail] { let _ = crate::screens::projects::page(cx, &self.screens.reg.clone(), light, &self.data, &self.screens.projects.home, p, &mut ctl, &doc, part,&self.local); }
+            for part in [crate::screens::projects::Part::Head, crate::screens::projects::Part::Tail] { let _ = crate::screens::projects::page(cx, light, &self.data, &self.screens.projects.home, p, &mut ctl, part,&self.local); }
             let n = if self.screens.projects.home.pid == *p { self.screens.projects.home.readme.len() } else { 0 };
             let want = crate::screens::projects::items(n);
             let st = &self.screens.home_list;
@@ -2295,7 +2289,7 @@ impl Render for Backplane {
                                 crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
                     .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &mut self.screens.parsed, &self.screens.images, &self.screens.attacher, &self.screens.delete_ask.clone()) }).flatten())
-                    .children(crate::screens::tools::questions(cx, light, &self.screens.fields, &self.data, side_shown))
+                    .children(crate::screens::siderow::bar(cx, light, &self.screens.fields, &self.data, side_shown))
                     .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data))
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))
                     .children(crate::screens::swarm::form(cx, light, &self.screens.fields, &self.data))

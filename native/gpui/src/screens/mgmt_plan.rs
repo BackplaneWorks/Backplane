@@ -212,6 +212,19 @@ pub(super) fn send(app: &mut Backplane, m: &str, mut p: Value, cx: &mut Context<
     let _ = app.tx.try_send(Command::Rpc(m.into(), Secret(p), tag));
     app.ui_epoch += 1; cx.notify();
 }
+/// The inspector's steering note, sent for the item selected; its box empties and shuts.
+fn send_note(app: &mut Backplane, field: &Entity<Composer>, cx: &mut Context<Backplane>) {
+    let txt = field.read(cx).content.trim().to_string();
+    if txt.is_empty() { return }
+    if let Some(target_id) = app.screens.mgmt.plan_sel.clone() {
+        let mut payload = json!({"ops": [{"op": "note", "target": target_id, "text": txt}]});
+        if let Some(b) = app.screens.mgmt.data("plan")["revision"].as_u64() { payload["base"] = json!(b); }
+        send(app, "plan.update", payload, cx);
+    }
+    field.update(cx, |comp, cx| comp.set(String::new(), cx));
+    app.screens.mgmt.plan_ui.note_open = false;
+    cx.notify();
+}
 pub fn approve(app: &mut Backplane, layer: &str, ids: &[String], yes: bool, cx: &mut Context<Backplane>) { *REFUSED.lock().unwrap() = None; send(app, "plan.approve", json!({"layer": layer, "ids": ids, "approve": yes}), cx) }
 /// KiCad's refusal of the last Approve or Reject (the hub's words: a dialog KiCad shows, named with the way out), until the next press.
 static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -333,7 +346,7 @@ pub fn list_layers_for_view(view_mode: ViewMode, all_layers: &[Value], visible_n
 }
 
 /// Compact header switch row + status summary + flush progress bar + cross-board approval banners.
-fn heading(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backplane>) -> Vec<AnyElement> {
+fn heading(d: &Value, light: bool, cx: &mut Context<Backplane>) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let on = d["on"] == true;
     let empty = d["empty"] == true;
@@ -383,7 +396,6 @@ fn heading(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpla
     }
 
     let mut v = vec![hdr.into_any_element()];
-    let _ = app;
     for e in d["elsewhere"].as_array().cloned().unwrap_or_default() {
         let (pcb, rel) = (s(&e, "pcb").to_string(), s(&e, "rel").to_string());
         v.push(div().flex_shrink_0().flex().items_center().gap_2().px_2().py_1().border_b_1().border_color(c("rule")).bg(c("panel")).text_size(crate::scale::tpx(11.))
@@ -656,7 +668,7 @@ fn guide_card(cx: &mut Context<Backplane>, d: &Value, guide: &Value, light: bool
 pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backplane>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     if d.is_null() { return div().p_3().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Reading the routing plan…")).into_any_element() }
-    let head = heading(app, d, light, cx);
+    let head = heading(d, light, cx);
     let guide = resolve_guide(d);
     let stepper = stepper_bar(light, &guide);
     let guide_el = guide_card(cx, d, &guide, light);
@@ -991,19 +1003,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 });
                 cx.subscribe(&f, |this, e, ev: &ComposerEvent, cx| {
                     if matches!(ev, ComposerEvent::Submit) {
-                        let txt = e.read(cx).content.to_string().trim().to_string();
-                        if !txt.is_empty() {
-                            if let Some(target_id) = this.screens.mgmt.plan_sel.clone() {
-                                let mut payload = json!({"ops": [{"op": "note", "target": target_id, "text": txt}]});
-                                if let Some(b) = this.screens.mgmt.data("plan")["revision"].as_u64() {
-                                    payload["base"] = json!(b);
-                                }
-                                send(this, "plan.update", payload, cx);
-                            }
-                            e.update(cx, |comp, cx| comp.set(String::new(), cx));
-                            this.screens.mgmt.plan_ui.note_open = false;
-                            cx.notify();
-                        }
+                        send_note(this, &e, cx);
                     }
                 }).detach();
                 app.screens.mgmt.plan_ui.note_input = Some(f);
@@ -1014,19 +1014,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                     div().flex().items_center().gap_1()
                         .child(div().flex_1().min_w_0().bg(c("bg")).border_1().border_color(c("line")).px_1().child(field))
                         .child(btn(cx, light, "mgmt:plan:ins:notesend".into(), trs("Add note"), true, move |this, cx| {
-                            let txt = f_sub.read(cx).content.to_string().trim().to_string();
-                            if !txt.is_empty() {
-                                if let Some(target_id) = this.screens.mgmt.plan_sel.clone() {
-                                    let mut payload = json!({"ops": [{"op": "note", "target": target_id, "text": txt}]});
-                                    if let Some(b) = this.screens.mgmt.data("plan")["revision"].as_u64() {
-                                        payload["base"] = json!(b);
-                                    }
-                                    send(this, "plan.update", payload, cx);
-                                }
-                                f_sub.update(cx, |comp, cx| comp.set(String::new(), cx));
-                                this.screens.mgmt.plan_ui.note_open = false;
-                                cx.notify();
-                            }
+                            send_note(this, &f_sub, cx);
                         })),
                 );
             }

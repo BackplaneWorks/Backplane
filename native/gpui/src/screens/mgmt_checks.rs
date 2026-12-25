@@ -105,7 +105,6 @@ fn item_el(app: &mut Backplane, i: usize, cx: &mut Context<Backplane>) -> AnyEle
     let (it, light, srcs, sel) = app.screens.mgmt.checks.with(|u| (u.items.get(i).cloned(), u.light, u.sources.clone(), u.sel.clone()));
     let c = |n: &str| theme::color(light, n);
     let d = json!({"sources": srcs});
-    let _ = app;
     match it {
         None => div().w_full().h(crate::scale::tpx(24.)).into_any_element(),
         Some(Item::Msg(k)) => div().w_full().h(crate::scale::tpx(24.)).px_3().flex().items_center().text_color(c("faint")).child(tf(k, &[])).into_any_element(),

@@ -265,7 +265,6 @@ fn once(src: &Source, url: &str, part: &Path, p: &Plan, have: &mut u64, etag: &m
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::prelude::v1::test;
     #[test] fn an_answer_says_append_restart_or_stop() {
         let rest = plan(4, "\"t\"");
         let h = |s: u16, range: Option<(Option<u64>, Option<u64>)>, tag: &str| Head { status: s, length: Some(5), etag: tag.into(), range, chunked: false };

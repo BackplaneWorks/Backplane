@@ -191,7 +191,6 @@ pub fn drop_hub(list: &[Hub], key: &str) -> Option<(Vec<Hub>, bool)> {
 /// A row of the Hubs page and of the picker's menu, decided here.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Entry { pub key: String, pub label: String, pub in_use: bool, pub can_forget: bool, /** the home hub */ pub home: bool, /** connected to now: the one in use, or the home while that cannot be reached */ pub on: bool }
-pub fn entries(list: &[Hub]) -> Vec<Entry> { entries_on(list, None) }
 /// The rows with the hub connected to now (`on_home`: the home's key while the client failed over to it).
 pub fn entries_on(list: &[Hub], on_home: Option<&str>) -> Vec<Entry> {
     list.iter().enumerate().map(|(i, h)| Entry { key: h.key.clone(), label: h.label(), in_use: i == 0, can_forget: !h.is_local(), home: h.home, on: on_home.map_or(i == 0, |k| k == h.key) }).collect()
@@ -339,12 +338,8 @@ mod tests {
             assert_eq!(on_home(s("main"), s("home"), b("onHome"), std::time::Duration::from_secs_f64(c["down"].as_f64().unwrap()), b("homeUp"), b("mainUp")), b("want"), "{}", c["name"]);
         }
     }
-    fn tmp(name: &str) -> PathBuf {
-        let base = std::env::var_os("BP_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let d = base.join(format!("bp-hubs-{name}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d
-    }
     #[test] fn the_old_single_pairing_becomes_the_list_without_pairing_again() {
-        let d = tmp("migrate");
+        let d = crate::tmp::dir("hubs-migrate");
         std::fs::write(d.join("pairing.json"), r#"{"hub":"wss://box.ts.net:8451"}"#).unwrap();
         std::fs::write(d.join("device-token"), SECRET).unwrap();
         let l = load_from(&d);
@@ -354,17 +349,16 @@ mod tests {
         assert_eq!(load_from(&d), l, "the list is what is read next time");
         assert_eq!(target_in(&d), Target::Remote { key: "box.ts.net:8451".into(), ws: "wss://box.ts.net:8451".into() });
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(credential_path(&d, "box.ts.net:8451")).unwrap().permissions().mode() & 0o777, 0o600); }
-        let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn a_pairing_without_its_credential_is_not_migrated() {
         assert_eq!(migrated(r#"{"hub":"ws://h:1"}"#, false), None);
         assert_eq!(migrated(r#"{"hub":"http://h:1"}"#, true), None);
         assert_eq!(migrated("nonsense", true), None);
-        let d = tmp("nocred"); std::fs::write(d.join("pairing.json"), r#"{"hub":"ws://h:1"}"#).unwrap();
-        assert_eq!(load_from(&d), vec![Hub::local()]); let _ = std::fs::remove_dir_all(&d);
+        let d = crate::tmp::dir("hubs-nocred"); std::fs::write(d.join("pairing.json"), r#"{"hub":"ws://h:1"}"#).unwrap();
+        assert_eq!(load_from(&d), vec![Hub::local()]);
     }
     #[test] fn pairing_again_replaces_only_that_hubs_credential() {
-        let d = tmp("repair");
+        let d = crate::tmp::dir("hubs-repair");
         adopt_in(&d, "http://a:1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
         adopt_in(&d, "http://b:2", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
         let l = adopt_in(&d, "http://a:1", "cccccccccccccccccccccccccccccccc").unwrap();
@@ -372,10 +366,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(credential_path(&d, "a:1")).unwrap(), "cccccccccccccccccccccccccccccccc");
         assert_eq!(std::fs::read_to_string(credential_path(&d, "b:2")).unwrap(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         assert!(!d.join("token").exists(), "a hub's own token file is never written");
-        let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn switching_keeps_the_choice_and_forgetting_falls_back() {
-        let d = tmp("switch");
+        let d = crate::tmp::dir("hubs-switch");
         adopt_in(&d, "http://a:1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
         adopt_in(&d, "https://b.ts.net:8451", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
         assert!(matches!(target_in(&d), Target::Remote { ref key, .. } if key == "b.ts.net:8451"));
@@ -391,12 +384,11 @@ mod tests {
         assert_eq!(forget_in(&d, LOCAL).unwrap(), None, "this computer's hub stays");
         assert!(!forget_in(&d, "b.ts.net:8451").unwrap().unwrap().1, "forgetting another leaves the one in use");
         assert_eq!(target_in(&d), Target::Local);
-        let _ = std::fs::remove_dir_all(&d);
     }
     fn args(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
     /// The bug: --url A --token-file F, switch to a remote, switch back, and the window started a new hub on the default home.
     #[test] fn switching_to_a_remote_and_back_relaunches_on_the_local_hub_it_started_with() {
-        let d = tmp("roundtrip");
+        let d = crate::tmp::dir("hubs-roundtrip");
         let start = args(&["--url", "http://127.0.0.1:3797", "--token-file", "/h/.backplane-gpui-fresh/home/token", "--theme", "dark"]);
         remember_saved_in(&d, "http://127.0.0.1:3797", "/h/.backplane-gpui-fresh/home/token");
         adopt_in(&d, "https://desktop.ts.net:8451", "dddddddddddddddddddddddddddddddd").unwrap();
@@ -406,7 +398,6 @@ mod tests {
         let list = use_in(&d, LOCAL).unwrap().unwrap();
         assert_eq!(relaunch_with(&on_remote, &list), args(&["--theme", "dark", "--url", "http://127.0.0.1:3797", "--token-file", "/h/.backplane-gpui-fresh/home/token"]));
         assert_eq!(load_from(&d)[0].origin, "http://127.0.0.1:3797", "kept across restarts");
-        let _ = std::fs::remove_dir_all(&d);
     }
     fn remember_saved_in(dir: &Path, url: &str, tf: &str) { if let Some(l) = remembered(&load_from(dir), url, tf) { save_list(dir, &l).unwrap(); } }
 }

@@ -66,9 +66,6 @@ pub fn matches_of(result: &Value) -> (Vec<String>, usize, bool) {
 }
 /// Where a message is in the rows held: its own row (a message is a row of its id).
 pub fn row_of(rows: &[Value], msg: &str) -> Option<usize> { rows.iter().position(|e| e["id"].as_str() == Some(msg)) }
-/// The words found in a message's drawn blocks (in reading order): the first block holding the whole query (case aside), else the first
-/// holding its first word (the hub finds every word, anywhere in the message), and the byte range there.
-pub fn match_in(blocks: &[&str], q: &str) -> Option<(usize, std::ops::Range<usize>)> { matches_in(blocks, q).into_iter().next() }
 /// Every place of the words in a message's drawn blocks, in reading order (block, byte range): the whole query's places (case aside), else,
 /// when it is nowhere, its first word's (the hub finds every word, anywhere in the message). Places never overlap.
 pub fn matches_in(blocks: &[&str], q: &str) -> Vec<(usize, std::ops::Range<usize>)> {

@@ -34,8 +34,6 @@ pub struct Enterprise {
     pub show_token: bool,
     /// Two-step confirmation for Sign out.
     pub armed_signout: bool,
-    /// True while a sync_now or set_token request is in flight.
-    pub busy_action: bool,
     /// Stops the local loopback listener when sign-in finishes or is cancelled.
     pub stop: Option<Arc<AtomicBool>>,
     pub url_input: Option<Entity<Composer>>,
@@ -679,7 +677,6 @@ fn submit_token(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     this.screens.acct.enterprise.error.clear();
     this.screens.acct.enterprise.info.clear();
-    this.screens.acct.enterprise.busy_action = true;
     ask(this, json!({"op": "set_token", "url": url, "org_slug": org, "token": token.trim()}));
     input.update(cx, |i, cx| i.set(String::new(), cx));
     cx.notify();
@@ -695,21 +692,18 @@ fn cancel_signin(this: &mut Backplane) {
 fn sync_now(this: &mut Backplane) {
     this.screens.acct.enterprise.error.clear();
     this.screens.acct.enterprise.info.clear();
-    this.screens.acct.enterprise.busy_action = true;
     ask(this, json!({"op": "sync_now"}));
 }
 
 fn autolink_reconnect(this: &mut Backplane) {
     this.screens.acct.enterprise.error.clear();
     this.screens.acct.enterprise.info.clear();
-    this.screens.acct.enterprise.busy_action = true;
     ask(this, json!({"op": "autolink_reconnect"}));
 }
 
 fn autolink_unlink(this: &mut Backplane) {
     this.screens.acct.enterprise.error.clear();
     this.screens.acct.enterprise.info.clear();
-    this.screens.acct.enterprise.busy_action = true;
     ask(this, json!({"op": "autolink_unlink"}));
 }
 
@@ -727,7 +721,6 @@ fn press_signout(this: &mut Backplane) {
 pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     if !v.is_object() { return }
     let e = &mut this.screens.acct.enterprise;
-    e.busy_action = false;
     if v["sync_result"].is_object() {
         let sent = v["sync_result"]["sent"].as_u64().unwrap_or(0);
         let restored = v["sync_result"]["restored"].as_u64().unwrap_or(0);
@@ -766,7 +759,6 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
 
 pub fn done(this: &mut Backplane, ok: bool, why: &str) {
     let e = &mut this.screens.acct.enterprise;
-    e.busy_action = false;
     if !ok && !why.is_empty() {
         e.error = trs(why);
     }

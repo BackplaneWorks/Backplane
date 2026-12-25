@@ -23,7 +23,6 @@ fn config_dir() -> Option<PathBuf> {
     let base = crate::plat::config_base()?;
     Some(base.join("backplane-gpui"))
 }
-pub fn user_home() -> Option<PathBuf> { crate::plat::user_home() }
 pub fn saved_path() -> Option<PathBuf> { config_dir().map(|d| d.join("launch.json")) }
 pub fn load() -> Saved { saved_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
 pub fn save(s: &Saved) -> Result<()> {
@@ -39,7 +38,7 @@ pub fn forget() { if let Some(p) = saved_path() { let _ = std::fs::remove_file(p
 pub fn default_home(os: &str, user: &Path) -> PathBuf {
     /* i18n-ok: folder names */ match os { "macos" => user.join("Library/Application Support/Backplane/hub"), "windows" => user.join("AppData").join("Roaming").join("Backplane").join("hub"), _ => user.join(".backplane/hub") }
 }
-pub fn default_here() -> Option<PathBuf> { user_home().map(|u| default_home(std::env::consts::OS, &u)) }
+pub fn default_here() -> Option<PathBuf> { crate::plat::user_home().map(|u| default_home(std::env::consts::OS, &u)) }
 
 /// 0.14's home, when this machine has one: it stays as it is, and it cannot be a home here.
 pub fn old_home(user: &Path) -> Option<PathBuf> { let p = user.join(".backplane-bend"); p.join("events.jsonl").is_file().then_some(p) }

@@ -7,12 +7,9 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 #[derive(Default)]
-pub struct Panels { pub todos_open: HashMap<String, bool>, pub subs_open: HashMap<String, bool>, /** the sandbox sheet, by thread: shut until its cell is pressed */ pub sandbox_open: HashMap<String, bool>, pub sub_open: std::collections::HashSet<String>,
+pub struct Panels { pub todos_open: HashMap<String, bool>, pub subs_open: HashMap<String, bool>, /** the sandbox sheet, by thread: shut until its cell is pressed */ pub sandbox_open: HashMap<String, bool>,
     /** the subagent whose own view is open (subview.rs): the thread it opened over and its key */ pub sub_view: Option<(String, String)>,
     /** that view's scroll, the steps it last drew, and the results opened whole */ pub sub_scroll: ScrollHandle, pub sub_seen: usize, pub sub_results: std::collections::HashSet<String> }
-
-/// A subagent row's drill-down is open: this device's choice, by thread and the call that started it (a click shows it at once: the rows carry it).
-pub fn sub_is_open(p: &Panels, thread: &Value, key: &str) -> bool { !key.is_empty() && p.sub_open.contains(&format!("{}\u{1f}{key}", string(thread, "id"))) }
 
 pub fn todos_is_open(p: &Panels, thread: &Value) -> bool { thread["todos"].is_object() && p.todos_open.get(&string(thread, "id")).copied().unwrap_or(false) }
 /// Open while any is at work, unless the person chose.
@@ -116,7 +113,7 @@ pub fn dock(cx: &mut Context<Backplane>, light: bool, fields: &std::collections:
         col = col.child(div().mt_1().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(tf("gpui.panels.subagents", &[("word", trs(&string(&thread["subs"], "word")).to_uppercase().into())])));
         for r in thread["subs"]["rows"].as_array().into_iter().flatten() {
             let working = string(r, "state") == "working"; let doing = string(r, "doing"); let key = string(r, "key");
-            let detail = r["detail"].is_object(); let open = detail && sub_is_open(p, thread, &key);
+            let detail = r["detail"].is_object();
             let state = { let t = string(r, "took"); if t.is_empty() { trs(&string(r, "state")) } else { format!("{} · {t}", trs(&string(r, "state"))) } };
             let mark_c = if working { c("accent") } else { c("faint") };
             let mark: AnyElement = if detail { crate::art::icon("chevron-right", 12., mark_c) } else { div().child(if working { "▸" } else { "✓" }).into_any_element() };
@@ -139,21 +136,7 @@ pub fn dock(cx: &mut Context<Backplane>, light: bool, fields: &std::collections:
             if detail {
                 // what it is (harness and type, model, steps, tokens) and what it is doing now (Claude's word for it, else its newest step)
                 let meta = string(r, "meta"); if !meta.is_empty() { row = row.child(line(meta, c("faint"))); }
-                let now = if !doing.is_empty() { doing.clone() } else { string(r, "last") }; if !now.is_empty() && !open { row = row.child(line(now, c("dim"))); }
-            }
-            if open {
-                let d = &r["detail"]; let label = |l: &'static str, t: String| div().w_full().pl(px(22.)).flex().gap_2().text_size(crate::scale::tpx(11.)).child(div().flex_shrink_0().w(crate::scale::tpx(64.)).text_color(c("faint")).child(trs(l))).child(div().flex_1().min_w_0().text_color(c("dim")).child(t));
-                /* i18n-ok: drawn through trs in cell or label */ row = row.child(label("Runs", string(d, "where")));
-                /* i18n-ok: drawn through trs in cell or label */ if !doing.is_empty() { row = row.child(label("Doing", doing.clone())); }
-                /* i18n-ok: drawn through trs in cell or label */ if !string(d, "ask").is_empty() { row = row.child(label("Asked", string(d, "ask"))); }
-                let more = d["more"].as_u64().unwrap_or(0);
-                let steps: Vec<Value> = d["steps"].as_array().cloned().unwrap_or_default();
-                /* i18n-ok: drawn through trs in cell or label */ if steps.is_empty() { row = row.child(label("Steps", trs("none reported yet"))); }
-                for (n, st) in steps.iter().enumerate() {
-                    let t = format!("{} {}", string(st, "kind"), string(st, "text"));
-                    /* i18n-ok: drawn through trs in cell or label */ row = row.child(label(if n == 0 { "Steps" } else { "" }, if n == 0 && more > 0 { tf("gpui.panels.earlier", &[("more", more.into()), ("step", t.into())]) } else { t }));
-                }
-                /* i18n-ok: drawn through trs in cell or label */ if !string(d, "outcome").is_empty() { row = row.child(label("Reported", string(d, "outcome"))); }
+                let now = if !doing.is_empty() { doing.clone() } else { string(r, "last") }; if !now.is_empty() { row = row.child(line(now, c("dim"))); }
             }
             col = col.child(row);
         }

@@ -8,8 +8,6 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// "#rrggbb" as a colour; None for anything else.
-pub fn hex(s: &str) -> Option<Rgba> { let h = s.strip_prefix('#')?; (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten().map(gpui::rgb) }
 fn alpha(mut c: Rgba, a: f32) -> Rgba { c.a = a; c }
 /// A tone's colour token: ok, warn, bad, busy (the accent), anything else dim.
 pub fn tone_token(t: &str) -> &'static str { match t { "ok" => "ok", "warn" => "warn", "bad" => "bad", "busy" => "accent", _ => "dim" } }
@@ -55,7 +53,7 @@ fn pill(light: bool, p: &Value) -> Option<AnyElement> {
     Some(div().flex_none().px(px(6.)).py(px(1.)).text_size(crate::scale::tpx(10.5)).text_color(col).bg(alpha(col, if light { 0.12 } else { 0.16 })).whitespace_nowrap().child(trs(&text)).into_any_element())
 }
 fn tile(light: bool, icon: &Value, size: f32) -> AnyElement {
-    let bg = hex(&string(icon, "bg")).unwrap_or(theme::color(light, "raise"));
+    let bg = super::badge::parse_css(&string(icon, "bg")).unwrap_or(theme::color(light, "raise"));
     let text = string(icon, "text");
     div().flex_none().size(px(size)).flex().items_center().justify_center().bg(bg).border_1().border_color(gpui::hsla(0., 0., 1., if light { 0. } else { 0.10 })).text_color(gpui::rgb(0xffffff)).font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(if text.chars().count() > 1 { size * 0.34 } else { size * 0.44 }))
         .child(if text.is_empty() { "·".to_string() } else { text }).into_any_element()

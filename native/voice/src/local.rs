@@ -380,7 +380,6 @@ fn fetch_once(pin: &Pin, path: &Path, what: &str, progress: Progress) -> Result<
     progress(what, 0, pin.size.unwrap_or(0), "download");
     let res = match net::agent(None).get(&pin.url).call() {
         Ok(r) => r,
-        Err(ureq::Error::StatusCode(c)) => return Err((format!("{what}: HTTP {c}"), c >= 500)),
         Err(e) => return Err((net::error_msg(&e), true)),
     };
     if !res.status().is_success() {
