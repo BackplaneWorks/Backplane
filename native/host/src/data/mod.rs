@@ -857,6 +857,16 @@ fn ask_opened(hub: &Hub, id: &str) -> Option<Value> {
     }
     None
 }
+// Keep wire order and move the already-built page into the response. json!
+// would serialize each interpolated value back into a fresh Value.
+fn entries_response(thread: Value, out: Vec<Value>, next: Value) -> Value {
+    let mut page = serde_json::Map::with_capacity(3);
+    page.insert("thread".into(), thread);
+    page.insert("entries".into(), Value::Array(out));
+    page.insert("next".into(), next);
+    Value::Object(page)
+}
+
 fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool) -> Result<Value, Value> {
     let before: u64 = s(p, "before").parse().unwrap_or(0);
     // The mirror caches display pages for the desktop, which may include
@@ -874,7 +884,7 @@ fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool)
     let next = if more { rows.first().map(|r| json!(r.ord.to_string())).unwrap_or(Value::Null) } else { Value::Null };
     let title = rows.iter().find(|r| r.kind == "msg" && r.role == "user").map(|r| clip(&shown_text(&r.text), 60)).unwrap_or_default();
     let thread = json!({"id":th,"project":"","title":title,"state":"idle","updatedAt":rows.last().map_or(0, |r| ms(r.at)),"pinned":false,"settled":false,"settledAt":0,"archived":false,"provider":"","model":"","effort":"","runtime":"","chip":"","preview":"","waiting":0,"parent":"","history":false});
-    Ok(json!({"thread":thread,"entries":out,"next":next}))
+    Ok(entries_response(thread, out, next))
 }
 /// Bot.backend over a page: its rows oldest first, and `older` (the rows before it, any order) for the turn the first one was written in.
 fn backend_of(thread: &str, rows: &[crate::model::Row], older: Vec<crate::model::Row>) -> HashSet<String> {
@@ -1135,7 +1145,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         out.extend(open_asks_for(hub, th).await);
     }
     push_projects(hub, &mut out);
-    let mut resp = json!({"thread":thread,"entries":out,"next":next});
+    let mut resp = entries_response(thread, out, next);
     if before == 0 {
         let now_s = now_ms() / 1000;
         let read_meta = |st: &crate::state::State| {
