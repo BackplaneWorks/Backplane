@@ -408,6 +408,8 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         if !name.is_empty() { super::codeedit::open(this, &rel, cx); }
         super::codeedit::sync(this, cx);
     }
+    // the viewer closed: a big file's shaped rows are not kept for it (what was typed in it is)
+    if open.is_empty() { if let Some(d) = &this.screens.files.doc { if d.ed.update(cx, |c, _| c.forget_rows()) { crate::trim_allocator(); } } }
     // a picture (or a PDF's drawn page) is asked for here, before the frame's image poll looks (ui.rs): asked only while the tile draws, it
     // came after that look, and nothing drew again when it arrived ("Loading…" for good)
     let picture = if matches!(open.as_str(), "image" | "pdf") { url.as_str() } else { "" };

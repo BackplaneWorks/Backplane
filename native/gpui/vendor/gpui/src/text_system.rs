@@ -637,7 +637,7 @@ impl WindowTextSystem {
 
             lines.push(WrappedLine {
                 layout,
-                decoration_runs,
+                decoration_runs: decoration_runs.into_iter().collect(),
                 text: line_text,
             });
 

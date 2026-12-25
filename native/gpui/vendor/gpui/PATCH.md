@@ -85,3 +85,5 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   It held 256 paragraphs, first in first out, so a window drawing about that many or more could drop each just before it was needed, and shape it all again.
   Paragraphs no longer drawn are bounded by number (256) and bytes (4 MB), dropped oldest first in batches; all of them by 16 MB. A view drawn again from the frame
   before keeps its paragraphs (`LineLayoutIndex::paragraphs_index`). `paragraphs_kept` and `lines_shaped` are for the client's tests (`src/paragraphs.rs`).
+- `src/text_system/line.rs`, `src/text_system/line_layout.rs`: `WrappedLine::restyled` gives a shaped line other colours or another wrap width and keeps its glyphs (None when the styles would change at
+  other places), for the client's text boxes, which keep their rows (`src/screens/rows.rs`). A `WrappedLine` holds one decoration run inline (upstream: 32, about 3 KB a line); more go to the heap.

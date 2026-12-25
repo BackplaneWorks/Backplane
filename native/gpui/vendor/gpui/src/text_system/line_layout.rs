@@ -230,6 +230,14 @@ pub struct WrapBoundary {
 }
 
 impl WrappedLineLayout {
+    /// The same line wrapped at another width.
+    pub(crate) fn rewrapped(&self, text: &str, wrap_width: Option<Pixels>) -> Self {
+        let wrap_boundaries = wrap_width.map_or_else(SmallVec::new, |width| {
+            self.unwrapped_layout.compute_wrap_boundaries(text, width, None)
+        });
+        Self { unwrapped_layout: self.unwrapped_layout.clone(), wrap_boundaries, wrap_width }
+    }
+
     /// The length of the underlying text, in utf8 bytes.
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {

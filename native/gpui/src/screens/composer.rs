@@ -9,10 +9,13 @@ use gpui::{
     actions, fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds, ClipboardEntry, ClipboardItem, Context,
     ContentMask, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, ImageFormat, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollDelta, ScrollWheelEvent, Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WrappedLine, Window,
+    Pixels, ScrollDelta, ScrollWheelEvent, Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
+use super::rows::{Look, Row, Rows};
+use std::cell::RefCell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 actions!(composer, [Backspace, Delete, WordBackspace, WordDelete, LineBackspace, LineDelete, Left, Right, WordLeft, WordRight, SelLeft, SelRight, SelWordLeft, SelWordRight,
     Up, Down, SelUp, SelDown, Home, End, DocStart, DocEnd, SelHome, SelEnd, SelDocStart, SelDocEnd, SelectAll, Copy, Cut, Paste, Undo, Redo, Newline, CharPalette, Go, GoBack, Tab, BackTab,
@@ -76,31 +79,43 @@ fn row_for_offset(rows: &[Row], offset: usize) -> Option<&Row> {
 /// The draft's pills (its reference words: `@bot`, `>thread`, `$skill`...): each one's place in the text and the colours of its sigil and of the rest of
 /// the word (the pill's box is painted behind the text, in prepaint).
 #[derive(Clone, Default)]
-pub struct Chips { pub pills: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)> }
-/// The runs of one logical line that starts at `start` of the text: a pill's sigil and the rest of its word in their colours, everything else as `base`.
+pub struct Chips { pills: Rc<Vec<Pill>> }
+type Pill = (Range<usize>, gpui::Hsla, gpui::Hsla);
+impl Chips {
+    pub fn new(pills: Vec<Pill>) -> Self { Self { pills: Rc::new(pills) } }
+    /// The pills by their start.
+    pub(super) fn sorted(&self) -> Rc<Vec<Pill>> {
+        if self.pills.windows(2).all(|w| w[0].0.start <= w[1].0.start) { return self.pills.clone() }
+        let mut v = self.pills.to_vec();
+        v.sort_by_key(|(r, _, _)| r.start);
+        Rc::new(v)
+    }
+}
+/// Colour spans (`syntax`): one colour each.
+impl FromIterator<(Range<usize>, gpui::Hsla)> for Chips { fn from_iter<I: IntoIterator<Item = (Range<usize>, gpui::Hsla)>>(i: I) -> Self { Self::new(i.into_iter().map(|(r, c)| (r, c, c)).collect()) } }
+impl PartialEq for Chips { fn eq(&self, o: &Self) -> bool { Rc::ptr_eq(&self.pills, &o.pills) || self.pills == o.pills } }
+/// The pills that colour the line of `len` bytes at `start`, placed in it: those wholly in the line.
 /// `pills` must be sorted by `r.start`; `cursor` advances monotonically across lines so shaping a multi-line file is O(lines + spans) instead of O(lines * spans).
-/// Colours only: the layout measures the same line with no pills and must find the same widths.
-fn chip_runs(line: &str, start: usize, base: &TextRun, pills: &[(Range<usize>, gpui::Hsla, gpui::Hsla)], cursor: &mut usize) -> Vec<TextRun> {
-    let line_end = start.saturating_add(line.len());
+pub(super) fn line_pills<'a>(len: usize, start: usize, pills: &'a [Pill], cursor: &mut usize) -> impl Iterator<Item = Pill> + 'a {
+    let line_end = start.saturating_add(len);
     while *cursor < pills.len() && pills[*cursor].0.end <= start { *cursor += 1; }
+    pills[*cursor..].iter().take_while(move |(r, _, _)| r.start < line_end)
+        .filter(move |(r, mark, name)| r.start >= start && r.end <= line_end && !r.is_empty() && (r.len() > 1 || mark == name))
+        .map(move |(r, mark, name)| (r.start - start..r.end - start, *mark, *name))
+}
+/// The runs of one logical line that starts at `start` of the text: a pill's sigil and the rest of its word in their colours, everything else as `base`.
+/// Colours only: the layout measures the same line with no pills and must find the same widths.
+pub(super) fn chip_runs(line: &str, start: usize, base: &TextRun, pills: &[Pill], cursor: &mut usize) -> Vec<TextRun> {
     let mut spans: Vec<(usize, usize, gpui::Hsla)> = Vec::new();
-    let mut idx = *cursor;
-    while idx < pills.len() {
-        let (r, mark, name) = &pills[idx];
-        if r.start >= line_end { break; }
-        idx += 1;
-        if r.start >= start && r.end <= line_end && !r.is_empty() && (r.len() > 1 || mark == name) {
-            let a = r.start - start;
-            let b = r.end - start;
-            if !line.is_char_boundary(a) || !line.is_char_boundary(b) || a >= b { continue; }
-            if mark == name {
-                spans.push((a, b, *mark));
-            } else {
-                let cut = line[a..b].chars().next().map_or(0, char::len_utf8);
-                let mid = (a + cut).min(b);
-                if mid > a { spans.push((a, mid, *mark)); }
-                if b > mid { spans.push((mid, b, *name)); }
-            }
+    for (Range { start: a, end: b }, mark, name) in line_pills(line.len(), start, pills, cursor) {
+        if !line.is_char_boundary(a) || !line.is_char_boundary(b) || a >= b { continue; }
+        if mark == name {
+            spans.push((a, b, mark));
+        } else {
+            let cut = line[a..b].chars().next().map_or(0, char::len_utf8);
+            let mid = (a + cut).min(b);
+            if mid > a { spans.push((a, mid, mark)); }
+            if b > mid { spans.push((mid, b, name)); }
         }
     }
     if spans.is_empty() { return vec![TextRun { len: line.len(), ..base.clone() }]; }
@@ -119,62 +134,6 @@ fn chip_runs(line: &str, start: usize, base: &TextRun, pills: &[(Range<usize>, g
 /// How far a pill's box reaches past its word on each side, and how far the caret at its edge stands off it.
 const PILL_OUT: f32 = 2.5;
 
-/// One logical line, shaped on its own so an empty line (and a trailing newline) is a row too.
-struct Row { offsets: Vec<(usize, usize)>, start: usize, len: usize, top: Pixels, line: Option<WrappedLine> }
-// Shaping uses bullet glyphs. Keep the editor and all its ranges in source bytes.
-fn display_offset(offsets: &[(usize, usize)], byte: usize, reverse: bool) -> usize {
-    if offsets.is_empty() { return byte }
-    let n = offsets.partition_point(|&(src, dst)| if reverse { dst <= byte } else { src <= byte });
-    let (src, dst) = offsets[n.saturating_sub(1)];
-    if reverse { src } else { dst }
-}
-
-impl Row {
-    fn height(&self, lh: Pixels) -> Pixels { self.line.as_ref().map_or(lh, |l| l.size(lh).height.max(lh)) }
-    fn width(&self) -> Pixels { self.line.as_ref().map_or(px(0.), |l| l.width()) }
-    fn pos(&self, off: usize, lh: Pixels) -> Point<Pixels> { self.line.as_ref().and_then(|l| l.position_for_index(display_offset(&self.offsets, off.min(self.len), false), lh)).unwrap_or_default() }
-    fn hit(&self, p: Point<Pixels>, lh: Pixels) -> usize {
-        match &self.line { Some(l) => match l.closest_index_for_position(p, lh) { Ok(i) | Err(i) => display_offset(&self.offsets, i, true).min(self.len) }, None => 0 }
-    }
-}
-
-/// Shape every logical line of `text` for `width`, with the input method's composition underlined.
-fn shape_rows(window: &mut Window, text: &str, base: &TextRun, marked: Option<&Range<usize>>, font_size: Pixels, width: Option<Pixels>, lh: Pixels, chips: &Chips) -> Vec<Row> {
-    let sorted_storage;
-    let pills: &[(Range<usize>, gpui::Hsla, gpui::Hsla)] = if chips.pills.windows(2).all(|w| w[0].0.start <= w[1].0.start) {
-        &chips.pills
-    } else {
-        let mut v = chips.pills.clone();
-        v.sort_by_key(|(r, _, _)| r.start);
-        sorted_storage = v;
-        &sorted_storage
-    };
-    let (mut rows, mut start, mut top, mut pill_cursor) = (Vec::new(), 0usize, px(0.), 0usize);
-    for l in text.split('\n') {
-        let masked = crate::streamer::same_width(l, true);
-        let offsets: Vec<_> = masked.as_deref().map(|shown| {
-            l.char_indices().map(|(i, _)| i).chain([l.len()])
-                .zip(shown.char_indices().map(|(i, _)| i).chain([shown.len()])).collect()
-        }).unwrap_or_default();
-        let line = if l.is_empty() { None } else {
-            let m = marked.and_then(|m| { let (a, b) = (m.start.max(start), m.end.min(start + l.len())); (a < b).then(|| a - start..b - start) });
-            let mut runs = if m.is_none() && !pills.is_empty() { chip_runs(l, start, base, pills, &mut pill_cursor) } else { runs_for(l.len(), base, m.as_ref()) };
-            if !offsets.is_empty() {
-                let mut at = 0;
-                for run in &mut runs {
-                    let end = at + run.len;
-                    run.len = display_offset(&offsets, end, false) - display_offset(&offsets, at, false);
-                    at = end;
-                }
-            }
-            window.text_system().shape_text(SharedString::from(masked.unwrap_or_else(|| l.to_string())), font_size, &runs, width, None).ok().and_then(|v| v.into_iter().next())
-        };
-        let row = Row { offsets, start, len: l.len(), top, line };
-        top += row.height(lh); start += l.len() + 1; rows.push(row);
-    }
-    rows
-}
-
 // GPUI remembers the last text field across activation changes. A native child can
 // also own the keyboard without deactivating its containing window.
 fn owns_keyboard(active: bool, focused: bool, native_keys: bool) -> bool {
@@ -191,7 +150,9 @@ pub struct Composer {
     /// The draft's reference words the hub has a word about (`@bot`, `>thread`, `$skill`...) and the word being typed (screens/pills.rs): each but that one is drawn as a pill and is one thing to the caret.
     pills: super::pills::Draft,
     placeholder: SharedString,
-    rows: Vec<Row>,
+    /// The rows as last painted, and as last measured by the layout (no pills): what did not change since is not shaped again.
+    rows: Rc<Rows>,
+    measured: Rc<RefCell<Rc<Rows>>>,
     bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
     scroll_y: Pixels,
@@ -219,7 +180,7 @@ pub struct Composer {
     /// The Files tab's code editor (context "CodeInput", screens/codeedit.rs): no pills, Enter is a new line, Tab indents, and the text takes `syntax`'s colours.
     pub code: bool,
     /// Colour spans over the text (byte ranges, sorted, not overlapping): syntax highlighting, and the find bar's matches (`marks`, painted behind).
-    pub syntax: Vec<(Range<usize>, gpui::Hsla)>,
+    pub syntax: Chips,
     pub marks: Vec<Range<usize>>,
     /// Line numbers painted in this many pixels left of the text (the parent leaves that padding); 0 for none.
     pub gutter: f32,
@@ -240,8 +201,8 @@ impl Composer {
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
         /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { native_keys: false, blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw".into(),
-            rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
-            code: ctx == "CodeInput", syntax: vec![], marks: vec![], gutter: 0. }
+            rows: Default::default(), measured: Default::default(), bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
+            code: ctx == "CodeInput", syntax: Chips::default(), marks: vec![], gutter: 0. }
     }
     /// A field of one line (a search, a name, an address): it never wraps in its box, whatever the text size; it scrolls sideways to the caret.
     pub fn one_row(cx: &mut Context<Self>, ctx: &'static str) -> Self { Self { max_lines: 1., ..Self::with_context(cx, ctx) } }
@@ -274,7 +235,9 @@ impl Composer {
     fn shown_placeholder(&self) -> SharedString { crate::i18n::trs(&self.placeholder).into() }
     /// Move the caret one character: `dir` < 0 back, else forward.
     pub fn caret(&mut self, dir: i32, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.step(e, dir, false) { if dir < 0 { e.left(false, false) } else { e.right(false, false) } }); }
-    pub fn reset(&mut self) { self.ed.set(""); self.pills.live = None; self.content = "".into(); self.rows.clear(); self.scroll_y = px(0.); self.scroll_x = px(0.); self.followed = None; }
+    /// The box is off the screen for good: its shaped rows go, its text, caret and scroll stay (drawn again, it is shaped again). Whether there were any.
+    pub fn forget_rows(&mut self) -> bool { let any = !self.rows.is_empty(); self.rows = Default::default(); self.measured = Default::default(); any }
+    pub fn reset(&mut self) { self.ed.set(""); self.pills.live = None; self.content = "".into(); self.forget_rows(); self.scroll_y = px(0.); self.scroll_x = px(0.); self.followed = None; }
     pub fn uploaded_images(&mut self, batches: &mut Vec<super::image_tokens::Batch>, thread: &str, paths: &[String], cx: &mut Context<Self>) {
         self.set_images(paths.len(), cx);
         if batches.is_empty() { return }
@@ -533,11 +496,11 @@ impl EntityInputHandler for Composer {
 }
 
 struct Element_ { input: Entity<Composer> }
-struct Prepaint { rows: Vec<Row>, carets: Vec<gpui::PaintQuad>, sel: Vec<gpui::PaintQuad>, /** the pills' boxes, behind the text */ pills: Vec<gpui::PaintQuad>, empty: bool, scroll: Pixels, scroll_x: Pixels, total: Pixels, follow_sig: (u64, gpui::Size<Pixels>) }
+struct Prepaint { rows: Rc<Rows>, carets: Vec<gpui::PaintQuad>, sel: Vec<gpui::PaintQuad>, /** the pills' boxes, behind the text */ pills: Vec<gpui::PaintQuad>, empty: bool, scroll: Pixels, scroll_x: Pixels, total: Pixels, follow_sig: (u64, gpui::Size<Pixels>) }
 
 impl IntoElement for Element_ { type Element = Self; fn into_element(self) -> Self { self } }
 
-fn runs_for(len: usize, base: &TextRun, marked: Option<&Range<usize>>) -> Vec<TextRun> {
+pub(super) fn runs_for(len: usize, base: &TextRun, marked: Option<&Range<usize>>) -> Vec<TextRun> {
     match marked {
         Some(m) if m.end <= len => [(m.start, false), (m.end - m.start, true), (len - m.end, false)].into_iter().filter(|(l, _)| *l > 0)
             .map(|(l, under)| TextRun { len: l, underline: under.then(|| UnderlineStyle { color: Some(base.color), thickness: px(1.), wavy: false }), ..base.clone() }).collect(),
@@ -551,7 +514,7 @@ fn runs_for(len: usize, base: &TextRun, marked: Option<&Range<usize>>) -> Vec<Te
 /// last row was drawn under the box's border, over the line below it.
 /// A box painted with no room (a pane shut to nothing) does not count.
 pub fn measure_wrap(painted: Option<Pixels>, offered: Option<Pixels>) -> Option<Pixels> { painted.filter(|w| *w > px(8.)).or(offered) }
-/// Wrap width passed to `shape_rows`: a one-row box never wraps, its text or its placeholder (it scrolls sideways: `scroll_x`).
+/// Wrap width the rows are shaped for: a one-row box never wraps, its text or its placeholder (it scrolls sideways: `scroll_x`).
 pub fn wrap_width_for(max_lines: f32, width: Option<Pixels>) -> Option<Pixels> {
     if max_lines <= 1.0 { None } else { width }
 }
@@ -580,10 +543,13 @@ impl gpui::Element for Element_ {
         let (max_lines, painted_w) = (input.max_lines, input.painted_w);
         let (font_size, lh) = (style.font_size.to_pixels(window.rem_size()), window.line_height());
         let base = TextRun { len: text.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+        let (measured, masker) = (input.measured.clone(), crate::streamer::active());
         let layout = window.request_measured_layout(Style { size: gpui::Size { width: relative(1.).into(), height: gpui::Length::Auto }, ..Default::default() }, move |known, avail, window, _| {
             let w = known.width.or(match avail.width { gpui::AvailableSpace::Definite(w) => Some(w), _ => None });
-            let rows = shape_rows(window, &text, &base, None, font_size, wrap_width_for(max_lines, measure_wrap(painted_w, w)), lh, &Chips::default());
-            let h = rows.last().map_or(lh, |r| r.top + r.height(lh));
+            let look = Look { text: text.clone(), base: base.clone(), marked: None, font_size, width: wrap_width_for(max_lines, measure_wrap(painted_w, w)), lh, chips: Chips::default(), masker: masker.clone() };
+            let mut rows = measured.borrow_mut();
+            *rows = Rows::shape(&rows, None, look, window.text_system());
+            let h = rows.height(lh);
             size(w.unwrap_or(px(100.)), h.max(lh).min(lh * max_lines))
         });
         (layout, ())
@@ -600,12 +566,13 @@ impl gpui::Element for Element_ {
         let marked = if empty { None } else { input.ed.marked.clone() };
         let marks = if empty || marked.is_some() { vec![] } else { input.pill_marks() };
         // a pill: its sigil in the accent and the rest of the word as the text around it; a `$word` that names no skill is dim
-        let chips = if empty || input.masked { Chips::default() } else if input.code { Chips { pills: input.syntax.iter().map(|(r, c)| (r.clone(), *c, *c)).collect() } } else { let a = theme::color(light, "accent");
-            Chips { pills: marks.iter().map(|(r, missing)| if *missing { (r.clone(), theme::color(light, "faint").into(), theme::color(light, "dim").into()) } else { (r.clone(), a.into(), style.color) }).collect() } };
+        let chips = if empty || input.masked { Chips::default() } else if input.code { input.syntax.clone() } else { let a = theme::color(light, "accent");
+            Chips::new(marks.iter().map(|(r, missing)| if *missing { (r.clone(), theme::color(light, "faint").into(), theme::color(light, "dim").into()) } else { (r.clone(), a.into(), style.color) }).collect()) };
         // a one-row box's hint longer than the box ends in an ellipsis (its text scrolls)
         let text = if empty && input.max_lines <= 1.0 { window.text_system().line_wrapper(style.font(), font_size).truncate_line(text, bounds.size.width, "…", &mut vec![base.clone()]) } else { text };
-        let rows = shape_rows(window, &text, &base, marked.as_ref(), font_size, wrap_width_for(input.max_lines, Some(bounds.size.width)), lh, &chips);
-        let total = rows.last().map_or(lh, |r| r.top + r.height(lh));
+        let look = Look { text, base, marked, font_size, width: wrap_width_for(input.max_lines, Some(bounds.size.width)), lh, chips, masker: crate::streamer::active() };
+        let rows = Rows::shape(&input.rows, Some(&input.measured.borrow()), look, window.text_system());
+        let total = rows.height(lh);
         // keep the caret in view, but only when the text, the caret or the box changed since the last frame: otherwise a wheel scroll would be pulled back
         let head = input.ed.head();
         let follow_sig = (super::blink::sig(&input.content, head, input.ed.selection().start), bounds.size);
@@ -645,7 +612,7 @@ impl gpui::Element for Element_ {
             if let Some(p) = at { carets.push(fill(Bounds::new(point(origin.x + p.x + if empty { px(0.) } else { caret_dx(head) }, origin.y + p.y), size(px(2.), lh)), accent)); }
         } else {
             let c = super::select::highlight(light); let w = bounds.size.width;
-            for r in &rows {
+            for r in rows.iter() {
                 let end = r.start + r.len;
                 let (a, b) = (range.start.max(r.start), range.end.min(end));
                 if range.end < r.start || range.start > end || a > b { continue; }
@@ -714,7 +681,7 @@ impl gpui::Element for Element_ {
                 let shown = pre.rows.iter().map(Row::width).fold(px(0.), |a, b| a.max(b));
                 gpui::audit::sideways(!pre.empty, || gpui::audit::text(&text, Bounds::new(origin, bounds.size), shown.into(), pre.total.into(), &window.content_mask()));
             }
-            for r in &pre.rows {
+            for r in pre.rows.iter() {
                 let y = origin.y + r.top;
                 if y + r.height(lh) < bounds.top() { continue }
                 if y > bounds.bottom() { break }
@@ -730,7 +697,7 @@ impl gpui::Element for Element_ {
         }
         let rows = std::mem::take(&mut pre.rows);
         let (scroll, sx, empty, total, follow_sig) = (pre.scroll, pre.scroll_x, pre.empty, pre.total, pre.follow_sig);
-        let rewrap = self.input.update(cx, |i, _| { i.rows = if empty { vec![] } else { rows }; i.bounds = Some(bounds); i.line_height = lh; i.scroll_y = scroll; i.scroll_x = sx; i.total_h = total; i.followed = Some(follow_sig);
+        let rewrap = self.input.update(cx, |i, _| { i.rows = if empty { Default::default() } else { rows }; i.bounds = Some(bounds); i.line_height = lh; i.scroll_y = scroll; i.scroll_x = sx; i.total_h = total; i.followed = Some(follow_sig);
             std::mem::replace(&mut i.painted_w, Some(bounds.size.width)) != Some(bounds.size.width) });
         if rewrap { window.refresh(); } // a new width: the next frame measures the height at it (once per width change, never a loop)
         let drag_input = self.input.clone();
@@ -926,10 +893,10 @@ mod tests {
     #[test] fn streamer_display_offsets_preserve_multibyte_carets() {
         let offsets = [(0,0), (1,3), (3,6), (6,9), (7,10)];
         for (src, dst) in offsets {
-            assert_eq!(display_offset(&offsets, src, false), dst);
-            assert_eq!(display_offset(&offsets, dst, true), src);
+            assert_eq!(crate::screens::rows::display_offset(&offsets, src, false), dst);
+            assert_eq!(crate::screens::rows::display_offset(&offsets, dst, true), src);
         }
-        assert_eq!(display_offset(&offsets, 5, true), 1);
+        assert_eq!(crate::screens::rows::display_offset(&offsets, 5, true), 1);
     }
     #[test] fn the_mask_keeps_every_byte_offset_and_newline() {
         let s = "key-é日\nline2";
@@ -973,5 +940,57 @@ mod tests {
         assert_eq!(caret_line_of(s, 1), 0);
         assert_eq!(caret_line_of(s, 6), 1);
         assert_eq!(caret_line_of(s, 999), 2);
+    }
+
+    #[cfg(target_os = "linux")] // windows that draw nowhere are the Linux client's
+    #[test] fn a_box_shapes_only_the_lines_that_changed() {
+        let o = crate::screens::size_matrix::child("screens::composer::tests::lines_shaped", &crate::tmp::dir("lines-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    /// The code editor on 2,000 lines, drawn frame by frame: how many lines each frame gives the text system.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: a_box_shapes_only_the_lines_that_changed runs it in a home of its own"]
+    fn lines_shaped() {
+        use crate::screens::rows::SHAPED;
+        use gpui::*;
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            crate::art::load_fonts(cx);
+            const N: usize = 2000;
+            let text: String = (0..N).map(|i| format!("    let row_{i} = shape({i}, \"text\"); // line {i}\n")).collect::<String>().trim_end().into();
+            let colours = |t: &str| { use crate::screens::syntax::*; spans(t, Lang::Rust).into_iter().map(|(r, k)| (r, color(k, false))).collect::<Chips>() };
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(700.)));
+            struct Pane { ed: Entity<Composer>, wide: Pixels }
+            impl Render for Pane { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div().w(self.wide).h_full().child(self.ed.clone()) } }
+            let ed = cx.new(|cx| { let mut c = Composer::with_context(cx, "CodeInput"); c.max_lines = 400.; c.gutter = 46.; c });
+            let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |w, cx| {
+                ed.focus_handle(cx).focus(w); cx.new(|_| Pane { ed: ed.clone(), wide: px(900.) })
+            }).unwrap();
+            ed.update(cx, |c, cx| { c.syntax = colours(&text); c.set(text.clone(), cx); });
+            let wide = std::cell::Cell::new(px(900.));
+            let mut frame = |f: &mut dyn FnMut(&mut Composer, &mut Window, &mut Context<Composer>)| {
+                SHAPED.with(|n| n.set(0));
+                window.update(cx, |p, w, cx| { p.ed.clone().update(cx, |c, cx| { f(c, w, cx); cx.notify(); }); p.wide = wide.get(); cx.notify(); }).unwrap();
+                let any: AnyWindowHandle = window.into();
+                for _ in 0..2 { any.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap(); }
+                SHAPED.with(|n| n.get())
+            };
+            let type_ = |c: &mut Composer, cx: &mut Context<Composer>, at: usize, t: &str| { c.editor_mut(cx, |e| { e.set_selection(at..at); e.insert(t); }); c.syntax = colours(&c.content.clone()); };
+            assert_eq!(frame(&mut |_, _, _| {}), 2 * N, "opened: each line once without colours for the box's height, once with them");
+            assert_eq!(frame(&mut |_, _, _| {}), 0, "the caret blinks");
+            assert_eq!(frame(&mut |c, _, _| { assert!(c.scroll_y > px(1000.)); c.scroll_y = c.scroll_y - px(600.); }), 0, "the wheel");
+            assert_eq!(frame(&mut |c, _, cx| c.caret(-1, cx)), 0, "an arrow key");
+            assert_eq!(frame(&mut |c, _, cx| type_(c, cx, text.len() / 2, "x")), 2, "a letter in the middle");
+            assert_eq!(frame(&mut |c, _, cx| type_(c, cx, 0, "// new\n")), 1, "a line of one colour at the top: shaped once, and it moves all the others");
+            assert_eq!(frame(&mut |c, w, cx| { c.undo(&Undo, w, cx); c.syntax = colours(&c.content.clone()); }), 0, "taken back");
+            assert_eq!(frame(&mut |c, _, cx| { let at = c.content.find(" // line 700").unwrap(); type_(c, cx, at, "/*"); }), 2, "a comment opened: the lines after it only lose their colours");
+            assert_eq!(frame(&mut |c, _, _| c.syntax = Chips::new(c.syntax.sorted().iter().map(|(r, a, b)| (r.clone(), a.opacity(0.5), b.opacity(0.5))).collect())), 0, "other colours at the same places");
+            wide.set(px(150.));
+            assert_eq!(frame(&mut |c, _, _| assert_eq!(c.painted_w, Some(px(900.)))), 0, "a narrower pane wraps the lines again");
+            assert_eq!(frame(&mut |c, _, _| assert!(c.painted_w == Some(px(150.)) && c.total_h > px(N as f32 * 20. * 1.9))), 0);
+            assert_eq!(frame(&mut |c, _, _| { c.forget_rows(); }), 2 * 701 + (N - 701), "closed, then opened again: all of it (the lines in the comment have one colour)");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 }
