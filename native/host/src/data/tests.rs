@@ -1520,7 +1520,10 @@ async fn merged_row_matches_merged_rows_for_local_partnered_and_far() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn far_pushes_parity_and_unchanged_skip() {
-    let (h, _port) = up("far-pushes-parity").await;
+    // finish_boot publishes booted before the upgrade commits its SettingSet.
+    // Start upgraded so that write cannot change the sidebar revision mid-test.
+    let (h, _port) = up_with("far-pushes-parity", r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1700000031}
+"#).await;
     let _pol = boot_unshared_policies(&h.hub).await;
     h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
     h.mirrors().fold("peer", &[
