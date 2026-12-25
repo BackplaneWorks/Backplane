@@ -130,9 +130,9 @@ pub const BOUNCE_FOR: std::time::Duration = std::time::Duration::from_millis(800
 /// (`error`) never does: nothing on its side will change until the person looks, and a cat moving for it would draw frames for nothing.
 pub fn attention_moves(mood: &str, elapsed: std::time::Duration) -> bool { mood == "wait" && elapsed < BOUNCE_FOR }
 
-/// Self-contained GPUI view for a bouncing cat avatar when a bot comes to ask the person something.
-/// Ticks at `art::CAT_STEP` by notifying ONLY itself (like `WorkingPulse`), so the sidebar and timeline never rebuild or re-layout, and only while
-/// `attention_moves`: then it holds still and asks for no frame. Dropped when its bot no longer needs attention, so the next question hops anew.
+/// A moving cat in a view of its own: one at work, or one hopping because its bot came to ask the person something. Its steps (art.rs `cat_tick`)
+/// notify only this view, never the root, so the window's cached parts are reused. GPUI redraws a notified view's ancestors too: a cat in the top bar
+/// costs the root's shell, one in the Crew pane that pane as well. Dropped when its bot no longer moves, so the next question hops anew.
 pub struct BounceCat {
     pub rig: Option<std::sync::Arc<art::Rig>>,
     pub mood: String,
@@ -140,38 +140,26 @@ pub struct BounceCat {
     pub started: std::time::Instant,
     pub name: String,
     pub active: bool,
-    ticking: bool,
 }
 impl BounceCat {
     pub fn new(rig: Option<std::sync::Arc<art::Rig>>, mood: String, size: f32, started: std::time::Instant, name: String) -> Self {
-        Self { rig, mood, size, started, name, active: true, ticking: false }
+        Self { rig, mood, size, started, name, active: true }
     }
-}
-impl BounceCat {
-    /// Whether this cat asks for another frame: it is on show and still hops.
-    pub fn moves(&self) -> bool { self.active && attention_moves(&self.mood, self.started.elapsed()) }
+    /// Whether this cat hops for attention, for a while (`attention_moves`), rather than moving for as long as its mood does.
+    fn hops(&self) -> bool { attention_moves(&self.mood, std::time::Duration::ZERO) }
+    /// Whether this cat asks for another frame: it is on show and, if it hops, still does.
+    pub fn moves(&self) -> bool { self.active && (!self.hops() || attention_moves(&self.mood, self.started.elapsed())) }
 }
 impl Render for BounceCat {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let moves = self.moves();
-        if moves && !self.ticking {
-            self.ticking = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(art::CAT_STEP).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.ticking = false;
-                    // one frame more after the last hop, which draws it still
-                    if this.active { cx.notify(); }
-                });
-            }).detach();
-        }
-        let dy = if moves { bounce_dy(self.started.elapsed()) } else { 0.0 };
+        let dy = if moves && self.hops() { bounce_dy(self.started.elapsed()) } else { 0.0 };
         art::cat_with_dy(self.rig.clone(), &self.mood, self.size, self.started, self.name.clone(), dy, !moves)
     }
 }
 
-/// Renders a bot's cat: an isolated `BounceCat` entity when the bot asks the person something, or a plain `art::cat` otherwise (a failed bot's cat
-/// does not move: its name is red instead).
+/// Renders a bot's cat: a `BounceCat` view of its own while it moves (at work, or asking the person something), a plain `art::cat` otherwise (a failed
+/// bot's cat does not move: its name is red instead).
 pub(crate) fn bot_cat(
     bounces: &mut std::collections::HashMap<String, Entity<BounceCat>>,
     bounce_keys: &mut std::collections::HashSet<String>,
@@ -184,13 +172,16 @@ pub(crate) fn bot_cat(
     started: std::time::Instant,
     rect_name: String,
 ) -> AnyElement {
-    if !attention_moves(mood, std::time::Duration::ZERO) {
+    let hops = attention_moves(mood, std::time::Duration::ZERO);
+    if !hops && !rig.as_ref().is_some_and(|r| r.moving) {
         return art::cat(rig, mood, size, started, rect_name);
     }
     let key = format!("{slot}:{id}");
     bounce_keys.insert(key.clone());
     if let Some(existing) = bounces.get(&key).cloned() {
         existing.update(cx, |v, _| {
+            // from work to a question or back: its hops start now, its work keeps the window's clock
+            if v.hops() != hops { v.started = if hops { std::time::Instant::now() } else { started }; }
             v.rig = rig;
             v.mood = mood.to_string();
             v.size = size;
@@ -199,7 +190,8 @@ pub(crate) fn bot_cat(
         });
         existing.into_any_element()
     } else {
-        let ent = cx.new(|_| BounceCat::new(rig, mood.to_string(), size, std::time::Instant::now(), rect_name));
+        let started = if hops { std::time::Instant::now() } else { started };
+        let ent = cx.new(|_| BounceCat::new(rig, mood.to_string(), size, started, rect_name));
         bounces.insert(key, ent.clone());
         ent.into_any_element()
     }

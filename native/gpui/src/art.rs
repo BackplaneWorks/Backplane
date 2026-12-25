@@ -351,18 +351,21 @@ impl Cats {
 }
 /// A moving cat's next pose comes this long after the last: 15 a second, not every display frame (each one draws only the crew pane, not the project list).
 pub const CAT_STEP: std::time::Duration = std::time::Duration::from_millis(66);
-/// Ask the view a moving cat is drawn in to draw again in CAT_STEP; one wait per view, however many cats it has.
+/// Ask the view a moving cat is drawn in to draw again in CAT_STEP: one wait per window, however many views draw a cat, so all of them step in one
+/// frame. That view should be the cat's own (screens/sidetabs.rs `bot_cat`): a notify of the root redraws every part of the window (part.rs).
 fn cat_tick(window: &mut Window, cx: &mut App) {
-    thread_local! { static WAITING: std::cell::RefCell<std::collections::HashSet<Option<EntityId>>> = Default::default(); }
-    let view = window.try_current_view();
-    if !WAITING.with(|w| w.borrow_mut().insert(view)) { return }
+    type Views = std::collections::HashSet<Option<EntityId>>;
+    thread_local! { static WAITING: std::cell::RefCell<HashMap<WindowId, Views>> = Default::default(); }
+    let (win, view) = (window.window_handle().window_id(), window.try_current_view());
+    let waits = WAITING.with(|w| { let mut w = w.borrow_mut(); let waits = w.contains_key(&win); w.entry(win).or_default().insert(view); waits });
+    if waits { return }
     window.spawn(cx, async move |cx| {
         cx.background_executor().timer(CAT_STEP).await; prof_cause!("anim.cat");
-        WAITING.with(|w| w.borrow_mut().remove(&view));
-        let _ = cx.update(|window, cx| match view {
+        let views = WAITING.with(|w| w.borrow_mut().remove(&win)).unwrap_or_default();
+        let _ = cx.update(|window, cx| for view in views { match view {
             Some(v) => cx.notify(v),
             None => window.refresh(),
-        });
+        } });
     }).detach();
 }
 /// A cat, `size` px square. Only a moving mood asks for another frame (at CAT_STEP), so an idle window never repaints.
@@ -376,6 +379,8 @@ pub fn cat_with_dy(rig: Option<Arc<Rig>>, mood: &str, size: f32, started: std::t
     match rig {
         Some(rig) => canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, window: &mut Window, cx| {
             report(&name, b, window.scale_factor());
+            // scrolled out of its pane: nothing to draw and no step to ask for (the scroll that brings it back draws the pane again)
+            if b.intersect(&window.content_mask().bounds).is_empty() { return }
             let moving = rig.moving && !held;
             let ms = if moving { started.elapsed().as_secs_f32() * 1000.0 } else { 0.0 };
             let fx = Fx { dy: dy_px * (64.0 / size.max(1.0)), ..Fx::NONE };
