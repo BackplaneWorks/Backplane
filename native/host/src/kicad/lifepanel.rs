@@ -183,10 +183,15 @@ pub fn dk_words(v: &Value, mpn: &str) -> Option<String> {
 
 /// Parts (key -> MPN) of the BOMs shown, for lifecycle readings.
 fn wanted() -> &'static Mutex<HashMap<String, String>> { static W: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new(); W.get_or_init(Default::default) }
-/// The parts due a lifecycle reading: none in the last day, at most 10 (one Mouser call).
+/// The most parts one Mouser call takes.
+const LIFE_CALL: usize = 10;
+/// Whether `n` due parts are worth one of the day's calls now: a full call is; a smaller one once in `every` seconds, so MPNs typed one
+/// after another share calls.
+fn worth(n: usize, last_small: u64, now: u64, every: u64) -> bool { n >= LIFE_CALL || (n > 0 && now.saturating_sub(last_small) >= every) }
+/// The parts due a lifecycle reading: none in the last day, at most LIFE_CALL.
 pub fn due(home: &Path, wanted: &HashMap<String, String>, now: u64) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = wanted.iter().filter(|(k, _)| { let ss = parthist::read(home, k); !ss.iter().rev().any(|s| s["life_at"].as_u64().map_or(false, |a| now.saturating_sub(a) < DAY)) }).map(|(k, m)| (k.clone(), m.clone())).collect();
-    v.sort(); v.truncate(10); v
+    v.sort(); v.truncate(LIFE_CALL); v
 }
 /// Whether a Mouser answer is one about the parts: not a bare text, nor an error without results (a quota, an outage). "Not found" is one.
 pub fn answered(v: &Value) -> bool {
@@ -214,10 +219,10 @@ pub fn start(hub: &Arc<Hub>) {
     tokio::spawn(async move {
         let mut daily = Daily::new(LIFE_PER_DAY);
         // BACKPLANE_PARTS_LIFE_GAP_S: the tests' wait between lifecycle readings
-        let gap = std::env::var("BACKPLANE_PARTS_LIFE_GAP_S").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs).unwrap_or(LIFE_GAP);
-        let mut idle = false;
+        let (gap, every) = std::env::var("BACKPLANE_PARTS_LIFE_GAP_S").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs).map_or((LIFE_GAP, LIFE_IDLE), |g| (g, g));
+        let (mut idle, mut last_small) = (false, 0u64);
         loop {
-            if idle { let _ = tokio::time::timeout(LIFE_IDLE, wake().notified()).await; }
+            if idle { let _ = tokio::time::timeout(every, wake().notified()).await; }
             tokio::time::sleep(gap).await; idle = true;
             let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
             let now = super::ipc::now_s();
@@ -225,7 +230,8 @@ pub fn start(hub: &Arc<Hub>) {
             let w = wanted().lock().unwrap().clone();
             let home = hub.cfg.home.clone();
             let asked = { let h = home.clone(); tokio::task::spawn_blocking(move || due(&h, &w, now)).await.unwrap_or_default() };
-            if asked.is_empty() { continue }
+            if !worth(asked.len(), last_small, now, every.as_secs()) { continue }
+            if asked.len() < LIFE_CALL { last_small = now }
             daily.calls += 1; idle = false;
             let q = asked.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("|");
             match ask("mouser_get_part", json!({"part_number": q})).await {
@@ -310,6 +316,13 @@ mod tests {
         assert_eq!(calls(1, |d, now| d.failed("429 retry_after=7200", now))[..2], [0, 120], "the server's own wait when it is longer");
         for e in ["no answer in 45 s", "no answer to tools/call", "(7) Failed to connect to host", "it answered HTTP 503"] { assert_eq!(outage(e), Some(0), "{e}") }
         for e in ["", "the tool failed", "it answered HTTP 400", "HTTP 401: unauthorized", "(part) not valid", "Daily limit reached"] { assert_eq!(outage(e), None, "{e}") }
+    }
+    #[test] fn a_full_call_goes_at_once_and_parts_typed_one_by_one_share_calls() {
+        assert!(worth(10, 100, 101, 60) && worth(1, 0, 101, 60) && !worth(9, 100, 159, 60) && worth(9, 100, 160, 60) && !worth(0, 0, 101, 60));
+        // ten minutes of a new MPN every 15 s, looked at every 5 s
+        let (mut due, mut last, mut calls) = (0, 0, 0);
+        for now in (1000..1600).step_by(5) { if now % 15 == 10 { due += 1 } if worth(due, last, now, 60) { last = now; calls += 1; due = 0 } }
+        assert_eq!(calls, 10, "one a minute, not one a part (40)");
     }
     #[test] fn an_error_without_results_checks_nothing() {
         for v in [json!({"error": "daily limit reached", "results": []}), json!({"error": "daily limit reached"}), json!({"error": {"code": 5}}), json!("daily limit reached"), Value::Null] { assert!(!answered(&v), "{v}") }
