@@ -828,9 +828,15 @@ fn dock_watch_request(request: &Value, thread: &Value) -> Value {
     }
     json!({"thread":thread["id"], "picture":thread["viewer"]["tiles"], "tiles":tiles, "pending":true})
 }
+/// A `term` frame's output: `s`, a string with one character for each byte (asked for with `tb=1`), or `b`, numbers (a hub that does not know `tb`, and a
+/// terminal another machine's hub forwards).
+fn term_output(x:&Value)->Vec<u8> {
+    if let Some(s)=x["s"].as_str() {return s.chars().map(|c|c as u32 as u8).collect();}
+    x["b"].as_array().map(|a|a.iter().map(|n|n.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default()
+}
 fn ws_request(hub:&str,token:&str)->Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest,http::header::{AUTHORIZATION,HeaderValue}};
-    let url=format!("{}/ws?view=1&mobile=1&z=deflate&up=1&upv=2&dict={}",hub.trim_end_matches('/'),wire::view_keys::version());
+    let url=format!("{}/ws?view=1&mobile=1&z=deflate&up=1&upv=2&tb=1&dict={}",hub.trim_end_matches('/'),wire::view_keys::version());
     let mut req=url.into_client_request()?;
     /* i18n-ok: HTTP auth header */ req.headers_mut().insert(AUTHORIZATION,HeaderValue::from_str(&format!("Bearer {}",token.trim()))?);
     Ok(req)
@@ -1118,7 +1124,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     if x["generation"]==v.greeting["generation"]&&x["epoch"]==v.greeting["epoch"]&&x["viewId"]==v.view_id&&x["target"]==v.target {v.dirty=true;}
                 },
                 "term"=>{let key=x["thread"].as_str().unwrap_or("").to_string();let pid=x["pid"].as_i64().map(|p|p as i32);
-                    let b:Vec<u8>=x["b"].as_array().map(|a|a.iter().map(|n|n.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default();
+                    let b=term_output(&x);
                     let reset=x["reset"].as_array().and_then(|r|Some((r.first()?.as_u64()? as usize,r.get(1)?.as_u64()? as usize)));
                     let state=x["state"].as_str().map(str::to_string);
                     if !key.is_empty() {let _=events.send(Event::Term(key,pid,b,reset,state)).await;}},
@@ -1261,4 +1267,15 @@ mod rpc_tests {
         assert_eq!(super::parse_net_sleep_secs("net_sleep:inf"), None);
         assert_eq!(super::parse_net_sleep_secs("other:1.0"), None);
     }
+}
+
+#[cfg(test)] mod term_output_tests { use super::*; use core::prelude::v1::test;
+    /// Every byte comes back from the string and from the numbers an older hub sends, through the window's own decoder.
+    #[test] fn a_terminals_output_reads_the_same_as_a_string_and_as_numbers() {
+        let all:Vec<u8>=(0..=255).collect(); let s:String=all.iter().map(|&b|b as char).collect();
+        let text=wire::decode_view(&wire::encode(&json!({"t":"term","thread":"t1","s":s}))); let numbers=wire::decode_view(&wire::encode(&json!({"t":"term","thread":"t1","b":all})));
+        assert_eq!(term_output(&text.unwrap()),all); assert_eq!(term_output(&numbers.unwrap()),all); assert!(term_output(&json!({"t":"term","state":"stopped"})).is_empty());
+    }
+    /// The window says it reads the string; a hub that does not know `tb` sends numbers.
+    #[test] fn the_window_asks_for_the_string() { let r=ws_request("ws://127.0.0.1:1","t").unwrap(); assert!(r.uri().query().unwrap().split('&').any(|p|p=="tb=1")); }
 }

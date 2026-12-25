@@ -130,6 +130,7 @@ impl std::ops::Deref for TestHub { type Target = Arc<Hub>; fn deref(&self) -> &S
 
 /// One item of a connection's outbox: a value the hub encodes (CBOR with the dictionaries), or bytes that go out as
 /// one binary frame exactly as given (plot frames carry byte strings and plain text the dictionaries would change).
+#[derive(Clone)]
 pub enum Out { Value(Value), Raw(Vec<u8>), /// end the connection (its device was revoked)
     Close }
 
@@ -137,7 +138,7 @@ pub enum Out { Value(Value), Raw(Vec<u8>), /// end the connection (its device wa
 /// from its cursor) rather than growing the hub without limit; droppable frames (terminal output, plots) are skipped once
 /// the outbox is half full, so frames that must arrive keep their room.
 pub const OUTBOX_MAX: usize = 8 << 20;
-struct Slot { tx: tokio::sync::mpsc::UnboundedSender<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize> }
+struct Slot { tx: tokio::sync::mpsc::UnboundedSender<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize>, term: crate::term::frame::Form }
 /// What a connection loop reads: the frames pushed to it. Reading one gives its bytes back to the budget.
 pub struct Outbox { rx: tokio::sync::mpsc::UnboundedReceiver<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize> }
 impl Outbox {
@@ -695,6 +696,24 @@ impl Hub {
     pub fn push(&self, client: u64, frame: Value) -> bool { let n = frame_bytes(&frame); self.enqueue(client, Out::Value(frame), n, false) }
     /// A frame that may be skipped: false (and nothing queued) when the client's outbox is more than half full or it has gone. `bytes` is its size.
     pub fn push_budgeted(&self, client: u64, frame: Value, bytes: usize) -> bool { self.enqueue(client, Out::Value(frame), bytes, true) }
+    /// Whether a droppable frame of `bytes` would be taken now (as `enqueue` decides it); None: the client has gone.
+    pub fn has_room(&self, client: u64, bytes: usize) -> Option<bool> {
+        let cap = self.outbox_max.load(Relaxed) / 2;
+        lock_or_recover(&self.outboxes).get(&client).map(|s| { let held = s.pending.load(Relaxed); held == 0 || held + bytes <= cap })
+    }
+    /// Whether the client reads terminal output as numbers (the form of a client that says nothing); None: it has gone.
+    pub fn term_numbers(&self, client: u64) -> Option<bool> {
+        use crate::term::frame::Form;
+        lock_or_recover(&self.outboxes).get(&client).map(|s| matches!(s.term, Form::Numbers | Form::Packed { text: false, .. }))
+    }
+    /// A terminal's frame to one connection, in the form it takes. `budget`: droppable, as `push_budgeted`, and its size there.
+    pub fn push_term(&self, client: u64, f: &mut crate::term::frame::Frame, budget: Option<usize>) -> bool {
+        if budget.is_some_and(|n| self.has_room(client, n) != Some(true)) { return false } // not built for one that cannot take it
+        let Some(form) = lock_or_recover(&self.outboxes).get(&client).map(|s| s.term) else { return false };
+        self.enqueue(client, f.out(form), budget.unwrap_or_else(|| f.counts()), budget.is_some())
+    }
+    /// ... to every connection (one too slow to take it is dropped, as `push_all`).
+    pub fn push_term_all(&self, f: &mut crate::term::frame::Frame) { for c in self.clients() { self.push_term(c, f, None); } }
     /// A droppable frame to every connection that has room (terminal output...): skipped, never dropping a client. Returns how many took it.
     pub fn push_all_budgeted(&self, frame: &Value, bytes: usize) -> usize {
         let cap = self.outbox_max.load(Relaxed) / 2;
@@ -744,7 +763,9 @@ impl Hub {
             true
         });
     }
-    pub fn attach(&self, client: u64) -> Outbox { let (tx, rx) = tokio::sync::mpsc::unbounded_channel(); let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0)); lock_or_recover(&self.outboxes).insert(client, Slot { tx, pending: pending.clone() }); Outbox { rx, pending } }
+    pub fn attach(&self, client: u64) -> Outbox { self.attach_as(client, Default::default()) }
+    /// `attach`, for a connection that said how it takes terminal output.
+    pub fn attach_as(&self, client: u64, term: crate::term::frame::Form) -> Outbox { let (tx, rx) = tokio::sync::mpsc::unbounded_channel(); let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0)); lock_or_recover(&self.outboxes).insert(client, Slot { tx, pending: pending.clone(), term }); Outbox { rx, pending } }
     /// True while the connection's outbox exists (it has not gone away).
     pub fn is_attached(&self, client: u64) -> bool { lock_or_recover(&self.outboxes).contains_key(&client) }
     /// Threads currently shown on any attached, focused client within `alerts::WINDOW_S`.

@@ -1,14 +1,15 @@
 //! The term lane: ptys and the terminals clients show (`term.open/input/resize/snap/restart`), terminals in the chat (`terminal_*` tools,
 //! emb.rs), the VT emulator (vt.rs). One actor owns every shell and screen: what a program prints
-//! goes to every client as `{"t":"term","thread":<key>,"pid":N,"b":[bytes]}`, input comes in as `term.input`.
+//! goes to every client as `{"t":"term","thread":<key>,"pid":N,"b":[bytes]}` (or `"s"`, frame.rs), input comes in as `term.input`.
 //! Bounded: at most MAX_SHELLS ptys in all (MAX_PER_THREAD chat terminals a thread), output reads in 64 KB chunks through a 64-chunk
 //! queue (the program waits when we are slow), at most KEEP_FINISHED finished screens in memory (the rest are read back from <home>/terms),
-//! output frames go out with `Hub::push_all_budgeted` (a client whose outbox is over half full is skipped, never dropped; it gets one snapshot when it has
+//! output frames go out with `Hub::push_term` (a client whose outbox is over half full is skipped, never dropped; it gets one snapshot when it has
 //! room again, `catch_up`), input past 256 queued writes is dropped, one input request at most MAX_INPUT bytes,
 //! screens are the emulator's bounded grid and 2048-row scrollback.
 pub mod browser;
 pub mod driver;
 pub mod emb;
+pub mod frame;
 #[cfg(unix)] pub mod pty;
 #[cfg(windows)] #[path = "pty_windows.rs"] pub mod pty;
 pub mod task;
@@ -22,6 +23,7 @@ use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, OnceLock}};
 use tokio::sync::Mutex;
+use frame::Frame;
 use vt::Vt;
 
 pub const MAX_SHELLS: usize = 64;
@@ -30,6 +32,14 @@ pub const MAX_INPUT: usize = 262144;
 /// Finished chat terminals whose screens stay in memory (each up to 2048 rows of scrollback); older ones are on disk.
 pub const KEEP_FINISHED: usize = 32;
 const MAX_SKIPPED: usize = 4096;
+/// Bytes a microsecond: how fast output goes on, over all terminals, while a client that keeps up has no room (`Terms::pace`).
+const PACE: u64 = 4;
+/// Bytes a microsecond that one terminal shows at most (`Terms::rate`): a window parses output on the thread that draws it, so a flood must leave that thread
+/// time. A client that reads numbers takes far longer over each byte.
+const RATE: u64 = 8;
+const RATE_NUMBERS: u64 = 3;
+/// What a chunk of output counts against a client's outbox, whatever form it goes in: how far a slow client falls behind is a matter of output.
+fn budget(n: usize) -> usize { n * 4 + 96 }
 /// Et.all: a frame for every client.
 pub const ALL: u64 = u64::MAX;
 
@@ -48,7 +58,9 @@ struct Inner { machine_owners: HashMap<String, u64>, shells: HashMap<String, She
     /// (client, key) whose output frames were skipped: the client's copy of that screen is stale until a snapshot goes out. Bounded by clients x terminals.
     skipped: std::collections::HashSet<(u64, String)> }
 
-pub struct Terms { hub: Arc<Hub>, inner: Mutex<Inner>, home: PathBuf, shell: String }
+pub struct Terms { hub: Arc<Hub>, inner: Mutex<Inner>, home: PathBuf, shell: String,
+    /// held by the one terminal whose large chunk is on its way to its clients (`pace`)
+    pacing: Mutex<()> }
 
 static TERMS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Terms>>>> = OnceLock::new();
 /// The terminals of the hub with this home (one hub per home).
@@ -75,7 +87,7 @@ pub fn start(hub: Arc<Hub>) {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     let home = hub.cfg.home.clone();
     let _ = std::fs::create_dir_all(home.join("terms"));
-    let t = Arc::new(Terms { hub: hub.clone(), inner: Mutex::new(Inner::default()), home, shell });
+    let t = Arc::new(Terms { hub: hub.clone(), inner: Mutex::new(Inner::default()), home, shell, pacing: Mutex::new(()) });
     TERMS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), t.clone());
     // a skipped client gets its snapshot even when the terminal prints nothing more
     { let t = t.clone(); tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_millis(500)); let mut n = 0u64;
@@ -87,20 +99,31 @@ pub fn start(hub: Arc<Hub>) {
 pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 fn u(v: &Value, k: &str, d: u64) -> u64 { v.get(k).and_then(Value::as_u64).unwrap_or(d) }
-fn frame(key: &str, pid: Option<i32>, b: &[u8], reset: Option<(usize, usize)>) -> Value {
+fn frame(key: &str, pid: Option<i32>, b: &[u8], reset: Option<(usize, usize)>) -> Frame {
     let mut o = serde_json::Map::new();
     o.insert("t".into(), "term".into()); o.insert("thread".into(), key.into());
     if let Some(p) = pid { o.insert("pid".into(), p.into()); }
-    o.insert("b".into(), Value::Array(b.iter().map(|&x| Value::from(x)).collect()));
-    if let Some((c, r)) = reset { o.insert("reset".into(), json!([c, r])); }
-    Value::Object(o)
+    let mut f = Frame::new(o, b);
+    if let Some((c, r)) = reset { f.set("reset", json!([c, r])); }
+    f
 }
+/// What the program has already printed after `chunk` goes with it, up to one read's size (pty::CHUNK), so a flood is a few large frames and not one for
+/// each 4 KB the pty hands over. Nothing is waited for: a key's echo goes at once. The second value is a chunk that no longer fit: it is the next one.
+fn join(mut chunk: Vec<u8>, out: &mut tokio::sync::mpsc::Receiver<Vec<u8>>) -> (Vec<u8>, Option<Vec<u8>>) {
+    while let Ok(c) = out.try_recv() {
+        if chunk.len() + c.len() > pty::CHUNK { return (chunk, Some(c)) }
+        chunk.extend(c);
+    }
+    (chunk, None)
+}
+/// The time a chunk takes at `rate`. The smallest counts as one read of a pty (4 KB): each is a frame for a window to handle, and `yes` makes 19,000 a second.
+fn cost(n: usize, rate: u64) -> std::time::Duration { std::time::Duration::from_micros(n.max(4096) as u64 / rate) }
 /// A frame of the screen's stream: `g` its run, `o` the offset its bytes start at (a snapshot's `o` is the offset it shows the screen at).
-fn sframe(key: &str, sc: &Screen, pid: Option<i32>, b: &[u8], reset: Option<(usize, usize)>, o: u64) -> Value {
-    let mut f = frame(key, pid, b, reset); f["g"] = json!(sc.gen); f["o"] = json!(o); f
+fn sframe(key: &str, sc: &Screen, pid: Option<i32>, b: &[u8], reset: Option<(usize, usize)>, o: u64) -> Frame {
+    let mut f = frame(key, pid, b, reset); f.set("g", json!(sc.gen)); f.set("o", json!(o)); f
 }
 /// A terminal's state changed (running, done N, exited N, stopped): every client hears it, as a frame with no bytes.
-fn state_frame(key: &str, sc: &Screen) -> Value { let mut f = frame(key, None, &[], None); f["state"] = json!(sc.state); f["g"] = json!(sc.gen); f["o"] = json!(sc.off); f }
+fn state_frame(key: &str, sc: &Screen) -> Frame { let mut f = frame(key, None, &[], None); f.set("state", json!(sc.state)); f.set("g", json!(sc.gen)); f.set("o", json!(sc.off)); f }
 
 pub(crate) fn machine_id(key: &str) -> Option<u64> { key.strip_prefix("rterm:")?.parse().ok() }
 pub(crate) fn signin_key_ok(key: &str) -> bool {
@@ -175,7 +198,7 @@ impl Terms {
         }
     }
 
-    fn send_to(&self, client: u64, f: Value) { if client == ALL { self.hub.push_all(&f) } else { self.hub.push(client, f); } }
+    fn send_to(&self, client: u64, mut f: Frame) { if client == ALL { self.hub.push_term_all(&mut f) } else { self.hub.push_term(client, &mut f, None); } }
 
     /// Where a thread's shell works: its worktree, else its project's folder (Hub.cwd). A chat with no folder (a bot's, the uberbot's, a room's)
     /// works in the person's home folder, not wherever the hub was started.
@@ -202,7 +225,16 @@ impl Terms {
           rail_say(&self.hub, &g); }
         let (me, k) = (self.clone(), key.to_string());
         tokio::spawn(async move {
-            while let Some(chunk) = out.recv().await { me.fed(&k, pid, &chunk).await }
+            let (mut next, mut due) = (None, tokio::time::Instant::now());
+            while let Some(chunk) = match next.take() { Some(c) => Some(c), None => out.recv().await } {
+                let rate = me.rate(&k).await; let now = tokio::time::Instant::now();
+                // only a flood is ever ahead of its rate: a key's echo goes at once, and what is printed meanwhile joins the chunk
+                if rate.is_some() && due > now + std::time::Duration::from_millis(1) { tokio::time::sleep_until(due).await }
+                let (chunk, rest) = join(chunk, &mut out); next = rest;
+                if let Some(rate) = rate { due = due.max(now) + cost(chunk.len(), rate) }
+                let _turn = me.pace(&k, chunk.len(), std::time::Duration::from_micros(chunk.len() as u64 / PACE)).await;
+                me.fed(&k, pid, &chunk).await
+            }
             let code = exit.await.unwrap_or(255);
             me.fed(&k, pid, format!("\r\n[process exited {code}]\r\n").as_bytes()).await;
             me.gone(&k, pid, code).await;
@@ -210,13 +242,34 @@ impl Terms {
         Ok(pid)
     }
 
+    /// Who gets a terminal's output: every client, or its one owner. A quiet terminal's bytes go only to its attached owner-only remote viewer.
+    fn viewers(&self, g: &Inner, key: &str) -> Vec<u64> {
+        match g.machine_owners.get(key) { Some(c) => vec![*c], None if quiet(key) || machine_id(key).is_some() => vec![], None => self.hub.clients() }
+    }
+    /// How fast a terminal may print now, in bytes a microsecond (None: nobody gets its output).
+    async fn rate(&self, key: &str) -> Option<u64> {
+        let clients = { let g = self.inner.lock().await; self.viewers(&g, key) };
+        clients.iter().filter_map(|c| self.hub.term_numbers(*c)).map(|numbers| if numbers { RATE_NUMBERS } else { RATE }).min()
+    }
+    /// Before `n` bytes of output: wait, `most` at the longest, while a client that has missed nothing has no room for them. Skipped, it would get the screen
+    /// without the lines that ran past, and a flood is faster than the compression of a client's own socket. The time is what a client needs to keep up. The
+    /// turn is held until the chunk is sent, so terminals that print together cannot fill the same room. A client that is skipped already is waited for no
+    /// more, and a chunk that takes under 1 ms (a key's echo) waits for nobody.
+    async fn pace(&self, key: &str, n: usize, most: std::time::Duration) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        if most.as_millis() == 0 { return None }
+        let turn = self.pacing.lock().await;
+        let clients: Vec<u64> = { let g = self.inner.lock().await; self.viewers(&g, key).into_iter().filter(|c| !g.skipped.contains(&(*c, key.to_string()))).collect() };
+        let end = std::time::Instant::now() + most;
+        while clients.iter().any(|c| self.hub.has_room(*c, budget(n)) == Some(false)) && std::time::Instant::now() < end { tokio::time::sleep(std::time::Duration::from_millis(1)).await }
+        Some(turn)
+    }
     /// TFed: a program printed. Output from a process a restart replaced is dropped before it can reach the replacement.
     async fn fed(&self, key: &str, pid: i32, bs: &[u8]) {
         let mut g = self.inner.lock().await;
         let live = g.shells.get(key).map_or(pid == 0, |s| s.pid == pid);
         if !live { return }
         let emb = emb::is_key(key);
-        let (replies, f, moved) = match g.screens.get_mut(key) {
+        let (replies, mut f, moved) = match g.screens.get_mut(key) {
             Some(sc) if sc.pid == pid => {
                 let o = sc.off; sc.vt.feed(bs); sc.took(bs);
                 let r = sc.vt.replies().to_vec(); sc.vt.drain();
@@ -227,17 +280,12 @@ impl Terms {
             _ => (vec![], frame(key, Some(pid), bs, None), None),
         };
         if !replies.is_empty() { if let Some(sh) = g.shells.get(key) { sh.pty.write(replies); } }
-        // a quiet terminal's bytes go only to its attached owner-only remote viewer (never broadcast to local clients)
-        let clients = if quiet(key) {
-            match g.machine_owners.get(key) { Some(c) => vec![*c], None => return }
-        } else {
-            match g.machine_owners.get(key) { Some(c) => vec![*c], None if machine_id(key).is_some() => vec![], None => self.hub.clients() }
-        };
+        let clients = self.viewers(&g, key);
         // droppable: a client over half its outbox is skipped and marked, not dropped
-        let bytes = bs.len() * 4 + 96;
-        for c in clients { if !self.hub.push_budgeted(c, f.clone(), bytes) && g.skipped.len() < MAX_SKIPPED { g.skipped.insert((c, key.to_string())); } }
+        let bytes = budget(bs.len());
+        for c in clients { if !self.hub.push_term(c, &mut f, Some(bytes)) && g.skipped.len() < MAX_SKIPPED { g.skipped.insert((c, key.to_string())); } }
         drop(g);
-        if let Some(sf) = moved.filter(|_| !quiet(key)) { self.hub.push_all(&sf) }
+        if let Some(mut sf) = moved.filter(|_| !quiet(key)) { self.hub.push_term_all(&mut sf) }
         self.catch_up().await;
     }
     /// Each skipped client gets one snapshot of the screen it missed as soon as its outbox takes one (a budgeted push: over half full it is
@@ -248,8 +296,9 @@ impl Terms {
         let marks: Vec<(u64, String)> = g.skipped.iter().cloned().collect();
         for (c, key) in marks {
             let Some(sc) = g.screens.get(&key) else { g.skipped.remove(&(c, key)); continue };
-            let snap = emb::snap(&sc.vt); let f = sframe(&key, sc, None, &snap, Some((sc.vt.cols(), sc.vt.rows())), sc.off);
-            if self.hub.push_budgeted(c, f, snap.len() * 4 + 96) { g.skipped.remove(&(c, key)); }
+            if self.hub.has_room(c, 0) != Some(true) { continue } // still full: no snapshot to throw away (a flood comes here for every chunk)
+            let snap = emb::snap(&sc.vt); let mut f = sframe(&key, sc, None, &snap, Some((sc.vt.cols(), sc.vt.rows())), sc.off);
+            if self.hub.push_term(c, &mut f, Some(budget(snap.len()))) { g.skipped.remove(&(c, key)); }
         }
     }
 
@@ -309,11 +358,11 @@ impl Terms {
         let (cols, rows) = (cols.clamp(1, vt::MAX_COLS as u16), rows.clamp(1, vt::MAX_ROWS as u16));
         { let mut g = self.inner.lock().await;
           if let Some(sh) = g.shells.get(thread) { sh.pty.resize(cols, rows); if let Some(sc) = g.screens.get_mut(thread) { sc.vt.resize(cols as usize, rows as usize) } return }
-          if g.shells.len() >= MAX_SHELLS { drop(g); self.hub.push_all(&frame(thread, Some(0), b"[too many terminals are open]\r\n", None)); return } }
+          if g.shells.len() >= MAX_SHELLS { drop(g); self.send_to(ALL, frame(thread, Some(0), b"[too many terminals are open]\r\n", None)); return } }
         let cwd = self.cwd(thread).await;
         match self.launch(thread, &self.shell, &["-l".to_string()], &cwd, cols, rows, "", true).await {
             Ok(_) => {}
-            Err(e) => { let m = format!("{} in {}: {}. Check SHELL and that the thread folder exists.", self.shell, cwd, e); self.hub.push_all(&frame(thread, Some(0), format!("[could not start a shell: {m}]\r\n").as_bytes(), None)); }
+            Err(e) => { let m = format!("{} in {}: {}. Check SHELL and that the thread folder exists.", self.shell, cwd, e); self.send_to(ALL, frame(thread, Some(0), format!("[could not start a shell: {m}]\r\n").as_bytes(), None)); }
         }
     }
     pub async fn input(&self, key: &str, bs: Vec<u8>) -> bool { let g = self.inner.lock().await; g.shells.get(key).map_or(false, |sh| sh.pty.write(bs)) }
@@ -339,22 +388,22 @@ impl Terms {
             if has && !again { return }
             if let Some(sh) = g.shells.remove(key) { sh.pty.hangup(); rail_say(&self.hub, &g); }
             let mine = format!("{}:", key.rsplitn(2, ':').nth(1).unwrap_or(""));
-            if !running && g.shells.len() >= MAX_SHELLS { drop(g); self.hub.push_all(&frame(key, Some(0), b"[too many terminals are open]\r\n", None)); return }
-            if !running && g.shells.keys().filter(|k| k.starts_with(&mine)).count() >= MAX_PER_THREAD { drop(g); self.hub.push_all(&frame(key, Some(0), b"[too many terminals are open in this chat]\r\n", None)); return }
+            if !running && g.shells.len() >= MAX_SHELLS { drop(g); self.send_to(ALL, frame(key, Some(0), b"[too many terminals are open]\r\n", None)); return }
+            if !running && g.shells.keys().filter(|k| k.starts_with(&mine)).count() >= MAX_PER_THREAD { drop(g); self.send_to(ALL, frame(key, Some(0), b"[too many terminals are open in this chat]\r\n", None)); return }
         }
-        self.hub.push_all(&frame(key, None, &[], Some((c as usize, r as usize))));
+        self.send_to(ALL, frame(key, None, &[], Some((c as usize, r as usize))));
         let args = vec!["-lc".to_string(), emb::script(cmd, &self.shell)];
         match self.launch(key, &self.shell, &args, cwd, c as u16, r as u16, title, false).await {
             Ok(_) => {}
             Err(e) => { self.inner.lock().await.screens.insert(key.into(), Screen::new(title, Vt::new(c as usize, r as usize), false, "failed to start", 0, cwd));
-                self.hub.push_all(&frame(key, Some(0), format!("[could not start a shell: {e}]\r\n").as_bytes(), None)); }
+                self.send_to(ALL, frame(key, Some(0), format!("[could not start a shell: {e}]\r\n").as_bytes(), None)); }
         }
     }
     /// TSnap: bytes that draw the screen on a blank terminal, to one client (ALL: every client).
     pub async fn snap(&self, client: u64, key: &str) {
         if quiet(key) { return }
         let mut g = self.inner.lock().await; self.load(&mut g, key);
-        let f = match g.screens.get(key) { Some(sc) => { let mut f = sframe(key, sc, None, &emb::snap(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off); f["state"] = json!(sc.state); f }
+        let f = match g.screens.get(key) { Some(sc) => { let mut f = sframe(key, sc, None, &emb::snap(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off); f.set("state", json!(sc.state)); f }
             None => frame(key, None, &[], Some((emb::cols(0) as usize, emb::rows(0) as usize))) };
         drop(g); self.send_to(client, f);
     }

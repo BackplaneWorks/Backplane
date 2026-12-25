@@ -588,6 +588,15 @@ A reference word (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, 
 - In the composer a word with a ref is a pill unless it is the word being typed (`nextLive`): typing inside a word (no white space, not the whole word at once) keeps it text until the caret leaves it or a space or punctuation ends it; a pasted or picked word is a pill at once. A pill is one thing to the caret: Left and Right cross it in one step, a tap inside goes to the nearer edge, a selection takes it whole, Backspace after it and Delete before it remove it. A letter typed at its edge makes it text again.
 - `test/fixtures/skill_pills.json` holds the cases every client passes (`tokens`, `words`, `all`, `live`, `pills` and the caret's): `web/src/skill-pills.ts`, `native/gpui/src/screens/pills.rs`, the hub's `agents/skills.rs` (`mention_tokens`) and `session/mention.rs` (`sigil_words`), and the phone apps' own copies.
 
+### Desktop terminal output
+
+A desktop that adds `tb=1` to the view=1&mobile=1 socket gets a terminal's
+output (`{"t":"term", ...}`) as `s`, a string with one character for each byte
+(U+0000 to U+00FF), instead of `b`, an array of numbers. Not base64: the socket
+is deflated, and base64 hides a text's repeats from it. A hub that does not know
+`tb` ignores it, and a terminal forwarded from another machine always comes as
+`b`, so a client reads both.
+
 ### Desktop view request compression
 
 An upgraded desktop requests up=1, upv=2 and dict on the view=1&mobile=1
