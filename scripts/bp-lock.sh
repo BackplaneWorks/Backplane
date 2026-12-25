@@ -116,10 +116,14 @@ sh -c '
 ' sh "$nonce" "$@" &
 cmd_pid=$!
 (
+  # A caller collecting the output waits for EOF on both pipes. Make the
+  # heartbeat interruptible and keep its timer off those pipes.
+  trap 'exit 0' TERM
   warned=0
   ticks=0
   while [ ! -e "$nonce/done" ]; do
-    sleep 1
+    sleep 1 >/dev/null 2>&1 &
+    wait "$!" || exit 0
     kill -0 "$owner_pid" 2>/dev/null || exit 0
     [ "$(ps -o lstart= -p "$owner_pid" 2>/dev/null)" = "$owner_stamp" ] || exit 0
     [ ! -e "$nonce/done" ] || exit 0
@@ -140,4 +144,7 @@ renew_pid=$!
 rc=0
 wait "$cmd_pid" || rc=$?
 cmd_pid=
+# Only stop renewal once the command has exited. The EXIT trap still
+# releases the lease and handles interrupted helpers as before.
+kill -TERM "$renew_pid" 2>/dev/null || :
 exit "$rc"
