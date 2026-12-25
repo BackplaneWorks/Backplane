@@ -217,11 +217,11 @@ def main():
     check("removed on A", not r.get("error") and prof(A, pid) is None, json.dumps(r)[:200])
     check("and gone from B", bool(wait(lambda: prof(B, pid) is None, 60)))
     lb.close(); stop("A"); stop("B")
-    finish()
+    return finish()
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     finally:
         for n in list(procs): stop(n)

@@ -756,6 +756,12 @@ try:
             check(not hits, f'auto D: no {what} ({len(hits)}{": " + hits[0] if hits else ""})')
         do_E()
         raise SystemExit(1 if FAILS else 0)
+    # KiCad's window directly above Backplane's (every mode below looks for it)
+    def kicad_frame():
+        order = wins(); ours = next((i for i, w in enumerate(order) if cw and w[0] == cw[0]), None)
+        if ours is None: return None
+        k = [w for w in order[:ours] if w[1] not in (client.pid, hub.pid) and 'kicad' in w[2].lower()]
+        return k[0] if k and order.index(k[0]) == ours - 1 else None
     # ---- MAC_MODE=docs: a project kept in ~/Documents (the lead's OK: exactly ~/Documents/bp-gate-docs-test/, removed after): macOS asks
     # Backplane for the Documents folder; while it waits the pane says so, the hub does not restart KiCad, there is one KiCad; then the
     # answer (DOCS_ANSWER allow|deny): Allow, the editor opens; Don't Allow, the pane says what to do instead of hanging ----
@@ -827,11 +833,6 @@ try:
             for l in subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True).stdout.splitlines():
                 if '--parent-pid' in l and '--embedded' in l and OUT in l: out.append(l.split()[0])
             return out
-        def kicad_frame():
-            order = wins(); ours = next((i for i, w in enumerate(order) if cw and w[0] == cw[0]), None)
-            if ours is None: return None
-            k = [w for w in order[:ours] if w[1] not in (client.pid, hub.pid) and 'kicad' in w[2].lower()]
-            return k[0] if k and order.index(k[0]) == ours - 1 else None
         holders = lambda: subprocess.run(['lsof', '-t', '--', LCK], capture_output=True, text=True).stdout.split()
         fow = lambda: 'File Open Warning' in hub_log()
         o = wait_for(lambda: rect_since('kicad:lock-open', 0), 60, 0.5); c = rect_since('kicad:lock-cancel', 0); time.sleep(1); shot('lock-1-asked')
@@ -868,22 +869,12 @@ try:
         check(bool(go) and bool(inst), f'update: Update installs bp.13 from the feed ({inst})')
         ro = wait_for(lambda: rects().get('kicad-update:reopen'), 30, 0.5)
         if ro: click(cwu[3][0] + ro['x'] + ro['w'] / 2, cwu[3][1] + 28 + ro['y'] + ro['h'] / 2)
-        def _frame_above_ours():  # as kicad_frame (defined after this block): a KiCad window directly above Backplane's
-            order = wins(); ours = next((i for i, w in enumerate(order) if cw and w[0] == cw[0]), None)
-            if ours is None: return None
-            k = [w for w in order[:ours] if w[1] not in (client.pid, hub.pid) and 'kicad' in w[2].lower()]
-            return k[0] if k and order.index(k[0]) == ours - 1 else None
         nv = os.path.basename(os.path.dirname(os.path.dirname(inst))) if inst else '10.99.0-bp.13'
-        f = wait_for(_frame_above_ours, 180, 0.5); shot('update-3-reopened')
+        f = wait_for(kicad_frame, 180, 0.5); shot('update-3-reopened')
         p13 = [l for l in subprocess.run(['ps', '-axo', 'command='], capture_output=True, text=True).stdout.splitlines() if f'{nv}/' in l and OUT in l and 'kicad' in l.lower()]
         check(bool(f) and bool(p13), f'update: the pane reopens on {nv}, KiCad over it ({"Reopen pressed" if ro else "no Reopen button"}; {len(p13)} bp.13 KiCad processes)')
         raise SystemExit(1 if FAILS else 0)
     # ---- Edit: KiCad's frame over the pane, directly above our window ----
-    def kicad_frame():
-        order = wins(); ours = next((i for i, w in enumerate(order) if cw and w[0] == cw[0]), None)
-        if ours is None: return None
-        k = [w for w in order[:ours] if w[1] not in (client.pid, hub.pid) and 'kicad' in w[2].lower()]
-        return k[0] if k and order.index(k[0]) == ours - 1 else None
     t0 = time.time()
     if os.environ.get('FRESH_AGENT') == 'during':
         import threading
@@ -2130,7 +2121,7 @@ try:
                         if not closed: key(K_ESC); time.sleep(1.0)
                     if not alive: print(f'INFO {E}: KiCad frame gone after {name}; the table stops here', flush=True); return False
                 if True:  # last, in both editors: Cmd+W (KiCad's Close: the pane goes back to View, Edit brings a fresh frame); Cmd+Q (schematic only)
-                    canvas(); m0 = seq(); key(1, CMD); wait_for(lambda: since(m0, 'ET_MODIFIED_CHANGED') or True, 3); time.sleep(1.0)  # saved first: no save prompt
+                    canvas(); m0 = seq(); key(1, CMD); wait_for(lambda: since(m0, 'ET_MODIFIED_CHANGED'), 3); time.sleep(1.0)  # saved first: no save prompt (nothing to save: no event, 3 s)
                     canvas(); n, t = press(13, CMD)
                     gone = wait_for(lambda: since(n, 'ET_FRAME_CLOSED') or not kicad_frame(), 10); offered = wait_for(lambda: rects().get('ui:Edit'), 10)
                     print(f'INFO ROW {E} extra_close_window: ET_FRAME_CLOSED {"seen" if since(n, "ET_FRAME_CLOSED") else "not seen"}', flush=True)
@@ -2477,7 +2468,7 @@ try:
                             if any('another app' in b for b in bad):
                                 check(False, f'front: {tab}, sidebar {"folded" if fold_on else "open"}, pane {got} pt, after {step}, try {i + 1}: {bad[-1]}')
                                 raise SystemExit(f'STOPPED front: another app\'s window is over the pane; nothing more is clicked or typed')
-                            else: good += 1
+                            if not bad: good += 1
                         RES[f'front_{name}_{tab}_{step}'] = {'pane': got, 'good': good, 'of': REPS, 'why': why[:3]}
                         check(good == REPS, f'front: {tab}, sidebar {"folded" if fold_on else "open"}, pane {got} pt, after {step}: KiCad\'s frame is the front-most window over the pane {good} of {REPS}{" (" + "; ".join(why[:3]) + ")" if why else ""}')
         check(JUDGED == {False, True}, f'front: judged with the sidebar open and folded (drawn states judged: {sorted("folded" if j else "open" for j in JUDGED)})')
