@@ -273,19 +273,30 @@ impl Bots {
         let now = super::rpc::now_s();
         // Read board items from model/store BEFORE taking `bots.world` so we never hold `bots.world` across store IO.
         let mut xs = self.board_all().await; xs.retain(|t| rank(&t.status) < 3); order(&mut xs);
-        let rows = {
+        // Snapshot settings, raw reminders, and task rows under `bots.world` (zero `DiskMap` preads
+        // under lock), then evaluate `Zones` + `person_rule` completely off `bots.world`.
+        let (settings, raw_reminders, task_rows) = {
             let w = self.world_read().await;
-            let z = super::clock::Zones { settings: &w.settings }; let rule = super::sched_text::person_rule(&z, now);
             let mut rs: Vec<&super::world::Routine> = w.routines.values().filter(|r| !r.deleted && r.on && !r.done && r.kind == "remind" && r.once > 0).collect();
             rs.sort_by(|a, b| a.once.cmp(&b.once).then(a.id.cmp(&b.id)));
-            let mut rows: Vec<Value> = rs.into_iter().take(REMINDERS).map(|r| {
+            let raw_reminders: Vec<(String, String, u64, String, String)> = rs.into_iter().take(REMINDERS).map(|r| {
                 let text = if trim(&r.prompt).is_empty() { r.name.as_str() } else { r.prompt.as_str() };
-                json!({"id":format!("reminder:{}",r.id),"kind":"reminder","title":take(trim(text.lines().next().unwrap_or("")), 140),"when":format!("{} ({})", rule.show(r.once), super::sched_text::rel(now, r.once)),
-                    "status":if r.once <= now { "due" } else { "" },"project":"","owner":w.bot(&r.bot).map_or(String::new(), |b| b.name.clone()),"nav":w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone())}) }).collect();
-            rows.extend(xs.iter().take(TASKS).map(|t| json!({"id":format!("task:{}",t.id),"kind":"task","title":take(trim(&t.title), 140),"when":if t.due.is_empty() { String::new() } else { format!("due {}", t.due) },
-                "status":t.status,"project":Self::proj_name(&w, &t.project),"owner":Self::owner_name(&w, &t.owner),"nav":""})));
-            rows
+                let title = take(trim(text.lines().next().unwrap_or("")), 140);
+                let owner = w.bot(&r.bot).map_or(String::new(), |b| b.name.clone());
+                let nav = w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone());
+                (r.id.clone(), title, r.once, owner, nav)
+            }).collect();
+            let task_rows: Vec<Value> = xs.iter().take(TASKS).map(|t| json!({"id":format!("task:{}",t.id),"kind":"task","title":take(trim(&t.title), 140),"when":if t.due.is_empty() { String::new() } else { format!("due {}", t.due) },
+                "status":t.status,"project":Self::proj_name(&w, &t.project),"owner":Self::owner_name(&w, &t.owner),"nav":""})).collect();
+            (w.settings.clone(), raw_reminders, task_rows)
         };
+        let z = super::clock::Zones { settings: &settings };
+        let rule = super::sched_text::person_rule(&z, now);
+        let mut rows: Vec<Value> = raw_reminders.into_iter().map(|(id, title, once, owner, nav)| {
+            json!({"id":format!("reminder:{id}"),"kind":"reminder","title":title,"when":format!("{} ({})", rule.show(once), super::sched_text::rel(now, once)),
+                "status":if once <= now { "due" } else { "" },"project":"","owner":owner,"nav":nav})
+        }).collect();
+        rows.extend(task_rows);
         crate::present::home::agenda_set(rows);
     }
     /// Incrementally load a setting prefix (`told.` or `board.`) off the `model.read()` lock and

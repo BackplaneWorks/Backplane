@@ -19,6 +19,152 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 type SwarmEventCache = crate::retained::Cache<(u64, usize), Arc<Value>, 512, { 512 << 10 }>;
 static SWARM_EVENT_CACHE: OnceLock<Mutex<SwarmEventCache>> = OnceLock::new();
 
+fn read_room_events_from_store(store: &crate::store::Store, lines: &[usize], limit: usize, stop_id: &str) -> Vec<(usize, Arc<Value>)> {
+    if lines.is_empty() || limit == 0 { return vec![] }
+    let store_id = store.instance_id();
+    let cache = SWARM_EVENT_CACHE.get_or_init(Default::default);
+    let mut out: Vec<(usize, Arc<Value>)> = Vec::with_capacity(limit.min(lines.len()));
+    let mut cursor = lines.len();
+    while cursor > 0 && out.len() < limit {
+        let need = limit - out.len();
+        let start = cursor.saturating_sub(need);
+        // Reverse slice of candidate 0-based line indices (newest first).
+        let cand: Vec<usize> = lines[start..cursor].iter().rev().filter(|&&l| l > 0).map(|&l| l - 1).collect();
+        cursor = start;
+        if cand.is_empty() { continue }
+        let mut resolved: Vec<Option<Arc<Value>>> = vec![None; cand.len()];
+        let mut missing_pos: Vec<(usize, usize)> = Vec::new();
+        {
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            for (pos, &idx) in cand.iter().enumerate() {
+                if let Some(v) = g.get((store_id, idx)) {
+                    resolved[pos] = Some(v);
+                } else {
+                    missing_pos.push((pos, idx));
+                }
+            }
+        }
+        if !missing_pos.is_empty() {
+            let idxs: Vec<usize> = missing_pos.iter().map(|&(_, idx)| idx).collect();
+            let raws: Vec<Option<String>> = match store.get_many(&idxs) {
+                Ok(v) => v.into_iter().map(Some).collect(),
+                Err(_) => idxs.iter().map(|&i| store.get(i).ok()).collect(),
+            };
+            let mut to_cache: Vec<(usize, usize, Arc<Value>)> = Vec::with_capacity(missing_pos.len());
+            for ((pos, idx), raw_opt) in missing_pos.into_iter().zip(raws) {
+                if let Some(raw) = raw_opt {
+                    if let Ok(e) = serde_json::from_str::<Value>(&raw) {
+                        let arc = Arc::new(e);
+                        resolved[pos] = Some(Arc::clone(&arc));
+                        to_cache.push((idx, crate::json_budget::weight(&arc), arc));
+                    }
+                }
+            }
+            if !to_cache.is_empty() {
+                let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                for (idx, cost, arc) in to_cache {
+                    g.put((store_id, idx), arc, cost);
+                }
+            }
+        }
+        let mut stopped = false;
+        for (idx, val_opt) in cand.into_iter().zip(resolved) {
+            let Some(e) = val_opt else { continue };
+            if !stop_id.is_empty() && gs(&e, "id") == stop_id { stopped = true; break }
+            out.push((idx, e));
+            if out.len() >= limit { break }
+        }
+        if stopped { break }
+    }
+    out.reverse();
+    out
+}
+
+fn read_room_events_until_from_store(store: &crate::store::Store, lines: &[usize], limit: usize, targets: &HashSet<String>) -> Vec<(usize, Arc<Value>)> {
+    if lines.is_empty() || limit == 0 { return vec![] }
+    let store_id = store.instance_id();
+    let cache = SWARM_EVENT_CACHE.get_or_init(Default::default);
+    let mut rem: HashSet<&str> = targets.iter().map(String::as_str).collect();
+    let mut out: Vec<(usize, Arc<Value>)> = Vec::new();
+    let mut cursor = lines.len();
+    let mut chunk_size = 8usize;
+    while cursor > 0 && out.len() < limit && !rem.is_empty() {
+        let need = (limit - out.len()).min(chunk_size);
+        let start = cursor.saturating_sub(need);
+        let cand: Vec<usize> = lines[start..cursor].iter().rev().filter(|&&l| l > 0).map(|&l| l - 1).collect();
+        cursor = start;
+        if cand.is_empty() { continue }
+        let mut resolved: Vec<Option<Arc<Value>>> = vec![None; cand.len()];
+        {
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            for (pos, &idx) in cand.iter().enumerate() {
+                if let Some(v) = g.get((store_id, idx)) {
+                    resolved[pos] = Some(v);
+                }
+            }
+        }
+        // Consume any contiguous cached prefix first; if cached entries alone satisfy all
+        // targets, avoid fetching the rest of the chunk from disk.
+        let mut consumed = 0usize;
+        let mut stopped = false;
+        while consumed < cand.len() {
+            let Some(e) = resolved[consumed].take() else { break };
+            rem.remove(gs(&e, "id"));
+            out.push((cand[consumed], e));
+            consumed += 1;
+            if rem.is_empty() || out.len() >= limit {
+                stopped = true;
+                break;
+            }
+        }
+        if stopped { break }
+        if consumed < cand.len() {
+            let mut missing_pos: Vec<(usize, usize)> = Vec::new();
+            for pos in consumed..cand.len() {
+                if resolved[pos].is_none() {
+                    missing_pos.push((pos, cand[pos]));
+                }
+            }
+            if !missing_pos.is_empty() {
+                let idxs: Vec<usize> = missing_pos.iter().map(|&(_, idx)| idx).collect();
+                let raws: Vec<Option<String>> = match store.get_many(&idxs) {
+                    Ok(v) => v.into_iter().map(Some).collect(),
+                    Err(_) => idxs.iter().map(|&i| store.get(i).ok()).collect(),
+                };
+                let mut to_cache: Vec<(usize, usize, Arc<Value>)> = Vec::with_capacity(missing_pos.len());
+                for ((pos, idx), raw_opt) in missing_pos.into_iter().zip(raws) {
+                    if let Some(raw) = raw_opt {
+                        if let Ok(e) = serde_json::from_str::<Value>(&raw) {
+                            let arc = Arc::new(e);
+                            resolved[pos] = Some(Arc::clone(&arc));
+                            to_cache.push((idx, crate::json_budget::weight(&arc), arc));
+                        }
+                    }
+                }
+                if !to_cache.is_empty() {
+                    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                    for (idx, cost, arc) in to_cache {
+                        g.put((store_id, idx), arc, cost);
+                    }
+                }
+            }
+            for pos in consumed..cand.len() {
+                let Some(e) = resolved[pos].take() else { continue };
+                rem.remove(gs(&e, "id"));
+                out.push((cand[pos], e));
+                if rem.is_empty() || out.len() >= limit {
+                    stopped = true;
+                    break;
+                }
+            }
+            if stopped { break }
+        }
+        chunk_size = if chunk_size < 32 { 32 } else { limit };
+    }
+    out.reverse();
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PostRenderKey {
     store_id: u64,
@@ -154,7 +300,7 @@ pub struct Give {
     pub(super) members: std::sync::RwLock<HashSet<String>>,
     clocks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<RoomClock>>>>,
     /// Posts released by a resume, each member's to hear with its next batch.
-    released: Mutex<HashMap<(String, String), Vec<Arc<Value>>>>,
+    pub(crate) released: Mutex<HashMap<(String, String), Vec<Arc<Value>>>>,
 }
 impl Give {
     fn clock(&self, room: &str) -> Arc<tokio::sync::Mutex<RoomClock>> {
@@ -275,13 +421,20 @@ pub struct Who { pub member: String, pub meta: String, pub name: String, pub thr
 fn claim_key(room: &str, post: &str) -> String { format!("room.claim.{room}.{post}") }
 pub(super) fn claim_key_of(room: &str, post: &str) -> String { claim_key(room, post) }
 pub(super) fn claims_of(w: &World, room: &str) -> Vec<(String, Value)> { claims(w, room) }
+pub(super) fn claims_from_settings(settings: &crate::ckpt::DiskMap, room: &str) -> Vec<(String, Value)> {
+    let p = format!("room.claim.{room}.");
+    let mut v: Vec<(String, Value)> = settings.entries_with_prefix(&p).into_iter().filter(|(_, x)| !x.is_empty()).filter_map(|(k, x)| {
+        let mut c = serde_json::from_str::<Value>(&x).ok()?;
+        c["_key"] = json!(k);
+        Some((k[p.len()..].to_string(), c))
+    }).collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
 pub(super) fn need_key(room: &str) -> String { need::key(room) }
 /// a member's name on the board
 pub(super) fn member_name(w: &World, room: &str, member: &str) -> String { member_meta(w, room, member)["name"].as_str().unwrap_or("peer").to_string() }
-fn claims(w: &World, room: &str) -> Vec<(String, Value)> {
-    let p = format!("room.claim.{room}."); let mut v: Vec<(String, Value)> = w.settings.entries_with_prefix(&p).into_iter().filter(|(_, x)| !x.is_empty()).filter_map(|(k, x)| { let mut c = serde_json::from_str::<Value>(&x).ok()?; c["_key"] = json!(k); Some((k[p.len()..].to_string(), c)) }).collect();
-    v.sort_by(|a, b| a.0.cmp(&b.0)); v
-}
+fn claims(w: &World, room: &str) -> Vec<(String, Value)> { claims_from_settings(&w.settings, room) }
 
 /// The hub's need facts of a swarm (present/swarm_need.rs `key`): who a pause is for, the budget part that ran out, the members that failed and why.
 fn need_rec(w: &World, room: &str) -> Value { serde_json::from_str::<Value>(&w.setting(&need::key(room), "")).ok().filter(Value::is_object).unwrap_or_else(|| json!({})) }
@@ -534,24 +687,24 @@ impl Bots {
     /// Serialize reading and advancing this room's watermarks, never the inbox deliveries.
     async fn give_ready(&self, room: &str, mut clock: tokio::sync::MutexGuard<'_, RoomClock>, ready: Vec<String>) {
         if ready.is_empty() { return }
-        let (r, lines, recipients) = {
+        let (r, lines, settings, valid_ready) = {
             let w = self.world_read().await;
             let Some(r) = w.room(room).filter(|r| !r.ended()) else { return };
             let members: HashSet<_> = r.members.iter().collect();
-            let mut recipients = Vec::new();
-            for th in ready {
-                let member = format!("{THREAD}{th}");
-                if !members.contains(&member) { continue }
-                let hk = format!("room.heard.{room}.{member}");
-                let mut since = w.setting(&hk, "");
-                if since.is_empty() { since = w.setting(&format!("room.joined.{room}.{member}"), "") }
-                recipients.push((th, hk, since));
-            }
-            (r.clone(), w.room_lines.get(room).cloned().unwrap_or_default(), recipients)
+            let valid_ready: Vec<String> = ready.into_iter().filter(|th| members.contains(&format!("{THREAD}{th}"))).collect();
+            if valid_ready.is_empty() { return }
+            (r.clone(), w.room_lines.get(room).cloned().unwrap_or_default(), w.settings.clone(), valid_ready)
         };
-        let events = self.read_room_events(&lines, 200, "");
-        let positions: HashMap<_, _> = events.iter().enumerate().map(|(i, (_, e))| (gs(e, "id"), i + 1)).collect();
-        let now = now_s();
+        let mut recipients = Vec::with_capacity(valid_ready.len());
+        for th in valid_ready {
+            let member = format!("{THREAD}{th}");
+            let hk = format!("room.heard.{room}.{member}");
+            let mut since = settings.get(&hk).map(|v| v.into_owned()).unwrap_or_default();
+            if since.is_empty() {
+                since = settings.get(&format!("room.joined.{room}.{member}")).map(|v| v.into_owned()).unwrap_or_default();
+            }
+            recipients.push((th, hk, since));
+        }
         // Copy only shared references under the release lock. Building notes for a large
         // room must not block other rooms. A peer still starting keeps its unread cursor.
         let batches = {
@@ -562,7 +715,30 @@ impl Bots {
                 (key, hk, since, held)
             }).collect::<Vec<_>>()
         };
-        let mut pending = Vec::new();
+        let any_held = batches.iter().any(|(_, _, _, held)| !held.is_empty());
+        let events = if lines.is_empty() {
+            if !any_held { return }
+            Vec::new()
+        } else {
+            let newest = self.read_room_events_async(&lines, 1, "").await;
+            let newest_id = newest.last().map(|(_, e)| gs(e, "id").to_string()).unwrap_or_default();
+            let all_caught_up = !newest_id.is_empty() && batches.iter().all(|(_, _, since, _)| since == &newest_id);
+            if all_caught_up {
+                if !any_held { return }
+                newest
+            } else {
+                let any_empty_since = batches.iter().any(|(_, _, since, _)| since.is_empty());
+                if any_empty_since {
+                    self.read_room_events_async(&lines, 200, "").await
+                } else {
+                    let targets: HashSet<String> = batches.iter().map(|(_, _, since, _)| since.clone()).collect();
+                    self.read_room_events_until_async(&lines, 200, &targets).await
+                }
+            }
+        };
+        let positions: HashMap<_, _> = events.iter().enumerate().map(|(i, (_, e))| (gs(e, "id"), i + 1)).collect();
+        let now = now_s();
+        let mut ready_notes = Vec::new();
         for (key, hk, since, held) in batches {
             let start = positions.get(since.as_str()).copied().unwrap_or(0);
             let mut posts: Vec<&Value> = held.iter().map(Arc::as_ref).collect();
@@ -576,17 +752,18 @@ impl Bots {
             let mut note = batch_note(&r, &posts);
             // Keep trailers after the closing instructions, outside the text clipping budget.
             for post in posts { crate::files::room_images::append(&mut note, &self.hub.cfg.home, &r.id, &post["attachments"]); }
-            pending.push(async move {
-                let info = self.inbox.info(&key.1).await.filter(|i| !i.gone)?;
-                let defer = !person && info.turn == "running" && info.provider != "claude";
-                Some((mark, (key, held.len(), defer, id, note)))
-            });
+            ready_notes.push((mark, key, held.len(), person, id, note));
         }
+        if ready_notes.is_empty() { return }
+        let local_threads: Vec<String> = ready_notes.iter().map(|(_, key, ..)| key.1.clone()).collect();
+        let infos = self.inbox.info_many(&local_threads).await;
         let mut marks = Vec::new();
         let mut notes = Vec::new();
-        for (mark, note) in futures_util::future::join_all(pending).await.into_iter().flatten() {
+        for (mark, key, held_len, person, id, note) in ready_notes {
+            let Some(info) = infos.get(&key.1).filter(|i| !i.gone) else { continue };
+            let defer = !person && info.turn == "running" && info.provider != "claude";
             marks.extend(mark);
-            notes.push(note);
+            notes.push((key, held_len, defer, id, note));
         }
         if !marks.is_empty() && self.hub.commit_many(&marks).await.is_err() { return }
         {
@@ -616,11 +793,25 @@ impl Bots {
     /// `LIMITS.idle`, or whose turns or tokens are used up, pauses, as the policy has it (`guard_pause`).
     pub async fn swarm_tick(&self, now: u64) {
         if let Some(me) = self.arc() { me.x_tick(now).await }
-        let rooms: Vec<(Room, Option<String>)> = { let w = self.world_read().await; w.rooms.values().filter(|r| !r.deleted && r.swarm() && !r.ended()).map(|r| (r.clone(), xswarm::home_of(&w, &r.id))).collect() };
+        let (settings, active_rooms): (crate::ckpt::DiskMap, Vec<Room>) = {
+            let w = self.world_read().await;
+            (w.settings.clone(), w.rooms.values().filter(|r| !r.deleted && r.swarm() && !r.ended()).cloned().collect())
+        };
+        let rooms: Vec<(Room, Option<String>)> = active_rooms.into_iter()
+            .map(|r| { let h = xswarm::home_of_settings(&settings, &r.id); (r, h) })
+            .collect();
+        let mut all_threads: Vec<String> = Vec::new();
+        let mut seen_threads: HashSet<String> = HashSet::new();
+        for (r, _) in &rooms {
+            for th in r.threads() {
+                if seen_threads.insert(th.clone()) { all_threads.push(th); }
+            }
+        }
+        let info_map = if all_threads.is_empty() { HashMap::new() } else { self.x_info_many(&all_threads).await };
         for (r, home) in rooms {
             let mut all_idle = true; let mut infos = vec![]; let mut away: Vec<(String, u64)> = vec![];
             for th in r.threads() {
-                let info = self.x_info(&th).await;
+                let info = info_map.get(&th).cloned();
                 // a member on another machine: one whose machine does not answer is not known to be idle, so it holds the idle guard back, but only as long as the
                 // guard itself waits (a machine gone for good must not keep a swarm of idle members open); one not yet reported (a restart) is not idle either
                 let reach = self.x_member_reach(home.as_deref(), &th, now);
@@ -1137,64 +1328,89 @@ impl Bots {
     /// Batch-read up to `limit` newest `RoomPosted` events from `lines` (1-based store line numbers),
     /// stopping before `stop_id` if non-empty, returned oldest-first as `(0-based line, Arc<Value>)`.
     pub(super) fn read_room_events(&self, lines: &[usize], limit: usize, stop_id: &str) -> Vec<(usize, Arc<Value>)> {
+        read_room_events_from_store(&self.hub.store, lines, limit, stop_id)
+    }
+
+    /// Async version of `read_room_events`: checks `SWARM_EVENT_CACHE` first and offloads any
+    /// `store.get_many` misses + JSON parsing to `tokio::task::spawn_blocking` so archive reads
+    /// never block Tokio async worker threads.
+    pub(super) async fn read_room_events_async(&self, lines: &[usize], limit: usize, stop_id: &str) -> Vec<(usize, Arc<Value>)> {
         if lines.is_empty() || limit == 0 { return vec![] }
-        let store_id = self.hub.store.instance_id();
+        let store = self.hub.store.clone();
+        let store_id = store.instance_id();
         let cache = SWARM_EVENT_CACHE.get_or_init(Default::default);
-        let mut out: Vec<(usize, Arc<Value>)> = Vec::with_capacity(limit.min(lines.len()));
-        let mut cursor = lines.len();
-        while cursor > 0 && out.len() < limit {
-            let need = limit - out.len();
-            let start = cursor.saturating_sub(need);
-            // Reverse slice of candidate 0-based line indices (newest first).
-            let cand: Vec<usize> = lines[start..cursor].iter().rev().filter(|&&l| l > 0).map(|&l| l - 1).collect();
-            cursor = start;
-            if cand.is_empty() { continue }
-            let mut resolved: Vec<Option<Arc<Value>>> = vec![None; cand.len()];
-            let mut missing_pos: Vec<(usize, usize)> = Vec::new();
-            {
-                let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
-                for (pos, &idx) in cand.iter().enumerate() {
-                    if let Some(v) = g.get((store_id, idx)) {
-                        resolved[pos] = Some(v);
-                    } else {
-                        missing_pos.push((pos, idx));
+        // Fast path: if the newest `limit` lines are all in `SWARM_EVENT_CACHE`, avoid `spawn_blocking`.
+        let start = lines.len().saturating_sub(limit);
+        let fast_cand: Vec<usize> = lines[start..].iter().rev().filter(|&&l| l > 0).map(|&l| l - 1).collect();
+        if !fast_cand.is_empty() {
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::with_capacity(fast_cand.len());
+            let mut all_hit = true;
+            for &idx in &fast_cand {
+                if let Some(e) = g.get((store_id, idx)) {
+                    if !stop_id.is_empty() && gs(&e, "id") == stop_id {
+                        out.reverse();
+                        return out;
                     }
+                    out.push((idx, e));
+                    if out.len() >= limit { break }
+                } else {
+                    all_hit = false;
+                    break;
                 }
             }
-            if !missing_pos.is_empty() {
-                let idxs: Vec<usize> = missing_pos.iter().map(|&(_, idx)| idx).collect();
-                let raws: Vec<Option<String>> = match self.hub.store.get_many(&idxs) {
-                    Ok(v) => v.into_iter().map(Some).collect(),
-                    Err(_) => idxs.iter().map(|&i| self.hub.store.get(i).ok()).collect(),
-                };
-                let mut to_cache: Vec<(usize, usize, Arc<Value>)> = Vec::with_capacity(missing_pos.len());
-                for ((pos, idx), raw_opt) in missing_pos.into_iter().zip(raws) {
-                    if let Some(raw) = raw_opt {
-                        if let Ok(e) = serde_json::from_str::<Value>(&raw) {
-                            let arc = Arc::new(e);
-                            resolved[pos] = Some(Arc::clone(&arc));
-                            to_cache.push((idx, crate::json_budget::weight(&arc), arc));
-                        }
-                    }
-                }
-                if !to_cache.is_empty() {
-                    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
-                    for (idx, cost, arc) in to_cache {
-                        g.put((store_id, idx), arc, cost);
-                    }
-                }
+            if all_hit && (out.len() >= limit || start == 0) {
+                out.reverse();
+                return out;
             }
-            let mut stopped = false;
-            for (idx, val_opt) in cand.into_iter().zip(resolved) {
-                let Some(e) = val_opt else { continue };
-                if !stop_id.is_empty() && gs(&e, "id") == stop_id { stopped = true; break }
-                out.push((idx, e));
-                if out.len() >= limit { break }
-            }
-            if stopped { break }
         }
-        out.reverse();
-        out
+        let lines = lines.to_vec();
+        let stop_id = stop_id.to_owned();
+        tokio::task::spawn_blocking(move || read_room_events_from_store(&store, &lines, limit, &stop_id))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Progressive backwards reader (chunks `8 -> 32 -> 200`, capped at `limit`): stops as soon as
+    /// every distinct non-empty `since` watermark in `targets` has been seen (including each matched
+    /// event so `positions` maps `since -> idx + 1` identically to a full `limit`-event read).
+    /// Offloads `store.get_many` misses to `tokio::task::spawn_blocking`.
+    pub(super) async fn read_room_events_until_async(&self, lines: &[usize], limit: usize, targets: &HashSet<String>) -> Vec<(usize, Arc<Value>)> {
+        if lines.is_empty() || limit == 0 { return vec![] }
+        let store = self.hub.store.clone();
+        let store_id = store.instance_id();
+        let cache = SWARM_EVENT_CACHE.get_or_init(Default::default);
+        // Fast path: walk newest-first in `SWARM_EVENT_CACHE`; if cached entries alone satisfy all
+        // `targets` (or reach `limit` / start of room), return with zero `store.get_many` calls.
+        {
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rem: HashSet<&str> = targets.iter().map(String::as_str).collect();
+            let mut out = Vec::new();
+            let mut all_hit = true;
+            for &l in lines.iter().rev() {
+                if l == 0 { continue }
+                let idx = l - 1;
+                let Some(e) = g.get((store_id, idx)) else {
+                    all_hit = false;
+                    break;
+                };
+                rem.remove(gs(&e, "id"));
+                out.push((idx, e));
+                if rem.is_empty() || out.len() >= limit {
+                    out.reverse();
+                    return out;
+                }
+            }
+            if all_hit {
+                out.reverse();
+                return out;
+            }
+        }
+        let lines = lines.to_vec();
+        let targets = targets.clone();
+        tokio::task::spawn_blocking(move || read_room_events_until_from_store(&store, &lines, limit, &targets))
+            .await
+            .unwrap_or_default()
     }
 
     /// Snapshot extracted from `World` for `board_from` so `room_page` acquires `bots.world` only once.

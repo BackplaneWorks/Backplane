@@ -309,6 +309,44 @@ fn deploy(c: &Ctx) -> Vec<Row> {
     vec![Row { kind: "deploy", id: "deploy".into(), title: "Restart pending".into(), sub: format!("{} · Cancel", blocking(n, o["locked"].as_bool().unwrap_or(false))), state: "waiting".into(), at: since }]
 }
 
+/// Raw snapshot extracted under `bots.world` (zero `DiskMap` preads under lock).
+/// Call `.resolve(now)` after dropping `bots.world` to run `Zones` + `sched_text::row`.
+pub struct PlaneWorldRaw {
+    settings: crate::ckpt::DiskMap,
+    asks: Vec<(String, String)>,
+    bots: Vec<(String, String, String, u64)>,
+    routines: Vec<(super::world::Routine, String)>,
+}
+
+impl PlaneWorldRaw {
+    pub fn from_world(w: &World) -> Self {
+        let asks = w.asks.values().filter(|(_, _, open)| *open).map(|(th, kind, _)| (th.clone(), kind.clone())).collect();
+        let bots = w.bots.values().filter(|b| !b.deleted).map(|b| (b.id.clone(), b.thread.clone(), b.name.clone(), b.created)).collect();
+        let routines = w.routines.values().filter(|r| !r.deleted && r.on && !r.done).map(|r| {
+            let th = w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone());
+            (r.clone(), th)
+        }).collect();
+        Self { settings: w.settings.clone(), asks, bots, routines }
+    }
+
+    pub fn resolve(self, now: u64) -> PlaneWorld {
+        let uber = self.settings.get("uber.bot").map(|v| v.into_owned()).unwrap_or_default();
+        let mut bots: Vec<_> = self.bots.into_iter().map(|(id, th, name, created)| {
+            let is_uber = !id.is_empty() && !id.contains('~') && uber == id;
+            (id, th, name, created, is_uber)
+        }).collect();
+        bots.sort_by_key(|b| (b.3, b.0.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0), b.0.clone()));
+        let z = Zones { settings: &self.settings };
+        let routines = self.routines.into_iter().map(|(r, th)| {
+            let s = row(&z, &r, now);
+            let sub = format!("{}{}", s.when, if s.next_text.is_empty() || s.kind != "routine" { String::new() } else { format!(" · {}", s.next_text) });
+            let is_remind = r.kind == "remind";
+            (r.id, r.name, th, sub, r.kind, r.last, s.next, is_remind)
+        }).collect();
+        PlaneWorld { asks: self.asks, bots, routines }
+    }
+}
+
 /// Lightweight snapshot of the `bots::World` fields needed by `plane::read`,
 /// so `bots.world` can be dropped before acquiring `state.read`.
 pub struct PlaneWorld {
@@ -319,17 +357,7 @@ pub struct PlaneWorld {
 
 impl PlaneWorld {
     pub fn from_world(w: &World, now: u64) -> Self {
-        let asks = w.asks.values().filter(|(_, _, open)| *open).map(|(th, kind, _)| (th.clone(), kind.clone())).collect();
-        let mut bots: Vec<_> = w.bots.values().filter(|b| !b.deleted).map(|b| (b.id.clone(), b.thread.clone(), b.name.clone(), b.created, w.uber_is(&b.id))).collect();
-        bots.sort_by_key(|b| (b.3, b.0.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0), b.0.clone()));
-        let z = Zones { settings: &w.settings };
-        let routines = w.routines.values().filter(|r| !r.deleted && r.on && !r.done).map(|r| {
-            let s = row(&z, r, now);
-            let th = w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone());
-            let sub = format!("{}{}", s.when, if s.next_text.is_empty() || s.kind != "routine" { String::new() } else { format!(" · {}", s.next_text) });
-            (r.id.clone(), r.name.clone(), th, sub, r.kind.clone(), r.last, s.next, r.kind == "remind")
-        }).collect();
-        Self { asks, bots, routines }
+        PlaneWorldRaw::from_world(w).resolve(now)
     }
 }
 

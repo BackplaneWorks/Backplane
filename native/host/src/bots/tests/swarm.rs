@@ -334,3 +334,186 @@ async fn board_from_mode_batches_member_info_in_one_info_many_call() {
     assert_eq!(peers.info_calls.load(std::sync::atomic::Ordering::Relaxed), 0, "board() must not call serial info() per member");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn give_ready_steady_state_zero_reads_and_edge_case_parity() {
+    let (hub, bots, peers) = hub_of("give-ready-opt").await;
+    hub.hub.commit(&json!({"$":"SettingSet","key":crate::agents::budget::ENABLED_KEY,"value":"off","at":now_s()})).await.unwrap();
+    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({
+        "topic": "steady",
+        "members": [{"provider":"claude","role":"a"},{"provider":"codex","role":"b"},{"provider":"claude","role":"c"}]
+    })).await;
+    assert!(ok, "{r}");
+    let room = r["room"].as_str().unwrap().to_string();
+    let l = peers.launched.lock().unwrap().clone();
+    let (a, b, c) = (l[0]["_id"].as_str().unwrap().to_string(), l[1]["_id"].as_str().unwrap().to_string(), l[2]["_id"].as_str().unwrap().to_string());
+
+    // Seed 230 posts directly into the log so the room exceeds the 200-post window.
+    let base_at = now_s().saturating_sub(1000);
+    let mut evs = Vec::with_capacity(230);
+    for i in 0..230usize {
+        evs.push(json!({
+            "$": "RoomPosted",
+            "id": format!("pseed-{i:04}"),
+            "room": room,
+            "from": "a",
+            "thread": a,
+            "text": format!("seeded post {i} with payload {}", "x".repeat(64)),
+            "hop": 1,
+            "at": base_at + i as u64
+        }));
+    }
+    // Mark all three members caught up to the newest post `pseed-0229`.
+    for th in [&a, &b, &c] {
+        evs.push(json!({"$":"SettingSet","key":format!("room.heard.{room}.thread:{th}"),"value":"pseed-0229","at":base_at + 230}));
+    }
+    hub.hub.commit_many(&evs).await.unwrap();
+    { let _w = bots.world_read().await; }
+
+    // Warmup tick caches the 1 newest post (`pseed-0229`), then steady-state ticks must make 0 `store.get_many` calls!
+    bots.swarm_tick(now_s()).await;
+    hub.hub.store.reset_get_many_calls();
+    peers.info_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    peers.info_many_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    bots.swarm_tick(now_s()).await;
+    assert_eq!(hub.hub.store.get_many_calls(), 0, "steady-state swarm_tick when all recipients are caught up must make 0 store.get_many calls");
+    assert_eq!(peers.info_many_calls.load(std::sync::atomic::Ordering::Relaxed), 1, "swarm_tick must batch member info lookups in one info_many() call");
+    assert_eq!(peers.info_calls.load(std::sync::atomic::Ordering::Relaxed), 0, "swarm_tick must not call serial info() per member");
+
+    // 1 new post arrives: progressive read must touch at most 1 tiny `store.get_many` call (not 200 lines) and deliver it to b & c.
+    let rides_b_before = rides_to(&peers, &b).len();
+    hub.hub.commit(&json!({
+        "$": "RoomPosted", "id": "pnew-0230", "room": room, "from": "a", "thread": a,
+        "text": "single incremental update", "hop": 1, "at": now_s()
+    })).await.unwrap();
+    { let _w = bots.world_read().await; }
+    hub.hub.store.reset_get_many_calls();
+    bots.swarm_tick(now_s()).await;
+    assert!(hub.hub.store.get_many_calls() <= 1, "1 new post must need at most 1 store.get_many call, got {}", hub.hub.store.get_many_calls());
+    let rides_b = rides_to(&peers, &b);
+    assert_eq!(rides_b.len(), rides_b_before + 1);
+    assert!(rides_b.last().unwrap().contains("single incremental update"), "{}", rides_b.last().unwrap());
+
+    // Edge case 1: empty `since` (unheard member) receives up to 200 posts.
+    hub.hub.commit(&json!({"$":"SettingSet","key":format!("room.heard.{room}.thread:{c}"),"value":"","at":now_s()})).await.unwrap();
+    { let _w = bots.world_read().await; }
+    let rides_c_before = rides_to(&peers, &c).len();
+    bots.give_later(&room, &[c.clone()], &[c.clone()], now_s()).await;
+    let rides_c = rides_to(&peers, &c);
+    assert_eq!(rides_c.len(), rides_c_before + 1, "member with empty since must receive unread batch");
+    assert!(rides_c.last().unwrap().contains("200 new posts"), "empty since must deliver full 200-post window: {}", rides_c.last().unwrap());
+
+    // Edge case 2: `since` older than 200 posts ago (`pseed-0005`) receives newest 200 posts identically (`start = 0`).
+    hub.hub.commit(&json!({"$":"SettingSet","key":format!("room.heard.{room}.thread:{c}"),"value":"pseed-0005","at":now_s()})).await.unwrap();
+    { let _w = bots.world_read().await; }
+    let rides_c_before2 = rides_to(&peers, &c).len();
+    bots.give_later(&room, &[c.clone()], &[c.clone()], now_s()).await;
+    let rides_c2 = rides_to(&peers, &c);
+    assert_eq!(rides_c2.len(), rides_c_before2 + 1);
+    assert!(rides_c2.last().unwrap().contains("200 new posts"), "since >200 posts old must deliver full 200-post window: {}", rides_c2.last().unwrap());
+
+    // Edge case 3: `held` post released when `since == newest_id` still delivers the held post!
+    let held_ev = Arc::new(json!({"$":"RoomPosted","id":"pheld-1","room":room,"from":"a","thread":a,"text":"released held post","hop":1,"at":now_s()}));
+    bots.swarm.released.lock().unwrap().entry((room.clone(), c.clone())).or_default().push(held_ev);
+    let rides_c_before3 = rides_to(&peers, &c).len();
+    bots.give_later(&room, &[c.clone()], &[c.clone()], now_s()).await;
+    let rides_c3 = rides_to(&peers, &c);
+    assert_eq!(rides_c3.len(), rides_c_before3 + 1, "held post must be delivered even when since == newest_id");
+    assert!(rides_c3.last().unwrap().contains("released held post"), "{}", rides_c3.last().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bench_swarm_tick_steady_state_5_rooms_250_posts() {
+    let (hub, bots, _peers) = hub_of("bench-5rooms").await;
+    hub.hub.commit(&json!({"$":"SettingSet","key":crate::agents::budget::ENABLED_KEY,"value":"off","at":now_s()})).await.unwrap();
+    let mut rooms = Vec::new();
+    for r_idx in 0..5usize {
+        let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({
+            "topic": format!("bench-room-{r_idx}"),
+            "members": [{"provider":"claude","role":"a"},{"provider":"codex","role":"b"}]
+        })).await;
+        assert!(ok, "{r}");
+        let room = r["room"].as_str().unwrap().to_string();
+        let threads = { bots.world_read().await.room(&room).unwrap().threads() };
+        let base_at = now_s().saturating_sub(500);
+        let mut evs = Vec::with_capacity(252);
+        for i in 0..250usize {
+            evs.push(json!({
+                "$": "RoomPosted",
+                "id": format!("p{r_idx}-{i:04}"),
+                "room": room,
+                "from": "a",
+                "thread": threads[0],
+                "text": format!("room {r_idx} post {i} payload {}", "z".repeat(1200)),
+                "hop": 1,
+                "at": base_at + i as u64
+            }));
+        }
+        for th in &threads {
+            evs.push(json!({"$":"SettingSet","key":format!("room.heard.{room}.thread:{th}"),"value":format!("p{r_idx}-0249"),"at":base_at + 250}));
+        }
+        hub.hub.commit_many(&evs).await.unwrap();
+        rooms.push(room);
+    }
+    { let _w = bots.world_read().await; }
+
+    // Warmup 1 tick, then benchmark 20 steady-state ticks (optimized).
+    bots.swarm_tick(now_s()).await;
+    hub.hub.store.reset_get_many_calls();
+    let t0 = std::time::Instant::now();
+    for _ in 0..20 {
+        bots.swarm_tick(now_s()).await;
+    }
+    let opt_elapsed = t0.elapsed();
+    let opt_calls = hub.hub.store.get_many_calls();
+    assert_eq!(opt_calls, 0, "20 steady-state ticks across 5x250-post swarms must make 0 store.get_many calls");
+
+    // Baseline comparison: unconditional 200-post `read_room_events` across the 5 rooms × 20 ticks.
+    let room_lines: Vec<Vec<usize>> = {
+        let w = bots.world_read().await;
+        rooms.iter().map(|id| w.room_lines.get(id).cloned().unwrap_or_default()).collect()
+    };
+    hub.hub.store.reset_get_many_calls();
+    let t1 = std::time::Instant::now();
+    for _ in 0..20 {
+        for lines in &room_lines {
+            let _ = bots.read_room_events(lines, 200, "");
+        }
+    }
+    let base_elapsed = t1.elapsed();
+    let base_calls = hub.hub.store.get_many_calls();
+    eprintln!(
+        "BENCH swarm_tick (5 rooms x 250 posts, 20 ticks): baseline={:?} ({} get_many calls) vs optimized={:?} ({} get_many calls)",
+        base_elapsed, base_calls, opt_elapsed, opt_calls
+    );
+    assert!(base_calls > 0, "baseline 5x200 long posts thrashes SWARM_EVENT_CACHE");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plane_world_raw_and_agenda_refresh_match_reference_parity() {
+    let (hub, bots, _peers) = hub_of("plane-agenda").await;
+    let r = crate::bots::tests::rpc(&hub.hub, "bots.create", json!({"name":"planner","uber":true})).await;
+    let bot = r["bot"].as_str().unwrap().to_string();
+    let now = now_s();
+    hub.hub.commit_many(&[
+        json!({"$":"SettingSet","key":"person.timezone","value":"America/New_York","at":now}),
+        json!({"$":"RoutineSet","id":"rem-1","bot":bot,"name":"Check board","cron":"","prompt":"Check board","on":true,"at":now}),
+        json!({"$":"RoutinePlan","id":"rem-1","once":now + 3600,"tz":"America/New_York","kind":"remind","by":bot,"at":now}),
+    ]).await.unwrap();
+    let st = bots.state_folded();
+    let (via_from_world, via_raw) = {
+        let w = bots.world_read().await;
+        let pw1 = crate::bots::plane::PlaneWorld::from_world(&w, now);
+        let raw = crate::bots::plane::PlaneWorldRaw::from_world(&w);
+        drop(w);
+        let pw2 = raw.resolve(now);
+        (
+            crate::bots::plane::read_snap(&st, &pw1, &[], now, false),
+            crate::bots::plane::read_snap(&st, &pw2, &[], now, false),
+        )
+    };
+    assert_eq!(via_raw, via_from_world, "PlaneWorldRaw::resolve must match PlaneWorld::from_world identically");
+    bots.agenda_refresh().await;
+    bots.x_tick(now).await;
+}
+
+

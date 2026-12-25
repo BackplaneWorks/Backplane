@@ -219,11 +219,15 @@ fn info_of(v: &Value) -> ThreadInfo {
 /// The links a room's member threads are on, in the room's order.
 pub fn links_of(r: &Room) -> Vec<String> { let mut v: Vec<String> = vec![]; for th in r.threads() { if far::is(&th) { let l = far::link(&th); if !l.starts_with('=') && !v.contains(&l) { v.push(l) } } } v }
 /// The link to a room's home when this machine holds a replica of it.
-pub fn home_of(w: &World, room: &str) -> Option<String> { Some(w.setting(&home_key(room), "")).filter(|l| !l.is_empty()) }
+pub fn home_of(w: &World, room: &str) -> Option<String> { home_of_settings(&w.settings, room) }
+pub fn home_of_settings(settings: &crate::ckpt::DiskMap, room: &str) -> Option<String> {
+    settings.get(&home_key(room)).map(|v| v.into_owned()).filter(|l| !l.is_empty())
+}
 /// The posts waiting in a replica's outbox, oldest first: (msg, {thread, person, args, at}).
-pub fn outbox(w: &World, room: &str) -> Vec<(String, Value)> {
+pub fn outbox(w: &World, room: &str) -> Vec<(String, Value)> { outbox_from_settings(&w.settings, room) }
+pub fn outbox_from_settings(settings: &crate::ckpt::DiskMap, room: &str) -> Vec<(String, Value)> {
     let p = out_prefix(room);
-    let mut v: Vec<(String, Value)> = w.settings.entries_with_prefix(&p).into_iter().filter(|(_, x)| !x.is_empty()).filter_map(|(k, x)| Some((k[p.len()..].to_string(), serde_json::from_str::<Value>(&x).ok()?))).collect();
+    let mut v: Vec<(String, Value)> = settings.entries_with_prefix(&p).into_iter().filter(|(_, x)| !x.is_empty()).filter_map(|(k, x)| Some((k[p.len()..].to_string(), serde_json::from_str::<Value>(&x).ok()?))).collect();
     v.sort_by(|a, b| a.1["at"].as_u64().cmp(&b.1["at"].as_u64()).then(a.1["n"].as_u64().cmp(&b.1["n"].as_u64())).then(a.0.cmp(&b.0))); v
 }
 /// A swarm's usage with what the members elsewhere used (`room.xused.<room>.<link>`, as each machine last reported it).
@@ -368,9 +372,11 @@ impl Bots {
         self.xs.wake.notify_waiters();
     }
     /// The machines a swarm of ours is told about: those with a member now, and those told before that have none left (told once more: their copy goes).
-    fn x_targets(&self, w: &World, r: &Room) -> Vec<String> {
+    fn x_targets(&self, w: &World, r: &Room) -> Vec<String> { Self::x_targets_from_settings(&w.settings, r) }
+    fn x_targets_from_settings(settings: &crate::ckpt::DiskMap, r: &Room) -> Vec<String> {
         let mut v = if r.deleted { vec![] } else { links_of(r) };
-        for l in w.setting(&format!("room.xlinks.{}", r.id), "").split('\n').filter(|x| !x.is_empty()) { if !v.iter().any(|x| x == l) { v.push(l.to_string()) } }
+        let xlinks = settings.get(&format!("room.xlinks.{}", r.id)).map(|s| s.into_owned()).unwrap_or_default();
+        for l in xlinks.split('\n').filter(|x| !x.is_empty()) { if !v.iter().any(|x| x == l) { v.push(l.to_string()) } }
         v
     }
     /// The sender of one room to one machine: sends until that machine holds what this one does, trying again while it is away.
@@ -871,23 +877,43 @@ impl Bots {
     /// their states come back), its claims are put right. A replica: its home hears its members' states, its outbox is tried, and after `SUSPEND_AFTER`
     /// out of reach its members are told their claims are suspended.
     pub(super) async fn x_tick(self: &Arc<Self>, now: u64) {
-        let (homes, replicas): (Vec<(String, Vec<String>, bool)>, Vec<(Room, String, bool, bool)>) = { let w = self.world_read().await;
-            let mut h = vec![]; let mut r = vec![];
-            for room in w.rooms.values().filter(|r| r.swarm()) {
-                match home_of(&w, &room.id) {
-                    Some(l) if !room.deleted => { let mine = super::swarm::claims_of(&w, &room.id).iter().any(|(_, c)| !far::is(gs(c, "thread"))); r.push((room.clone(), l, mine, !outbox(&w, &room.id).is_empty())) }
-                    Some(_) => {}
-                    None => { let t = self.x_targets(&w, room); let claims = !room.deleted && !room.ended() && !super::swarm::claims_of(&w, &room.id).is_empty(); if !t.is_empty() || claims { h.push((room.id.clone(), if room.ended() { let m = self.xs.sync.lock().unwrap(); t.into_iter().filter(|l| !m.get(&(room.id.clone(), l.clone())).map_or(false, |s| s.level)).collect() } else { t }, claims)) } }
+        let (settings, swarm_rooms): (crate::ckpt::DiskMap, Vec<Room>) = {
+            let w = self.world_read().await;
+            (w.settings.clone(), w.rooms.values().filter(|r| r.swarm()).cloned().collect())
+        };
+        let mut homes: Vec<(String, Vec<String>, bool)> = vec![];
+        let mut replicas: Vec<(Room, String, bool, bool)> = vec![];
+        for room in swarm_rooms {
+            match home_of_settings(&settings, &room.id) {
+                Some(l) if !room.deleted => {
+                    let mine = super::swarm::claims_from_settings(&settings, &room.id).iter().any(|(_, c)| !far::is(gs(c, "thread")));
+                    let waiting = !outbox_from_settings(&settings, &room.id).is_empty();
+                    replicas.push((room, l, mine, waiting));
+                }
+                Some(_) => {}
+                None => {
+                    let t = Self::x_targets_from_settings(&settings, &room);
+                    let claims = !room.deleted && !room.ended() && !super::swarm::claims_from_settings(&settings, &room.id).is_empty();
+                    if !t.is_empty() || claims {
+                        let links = if room.ended() {
+                            let m = self.xs.sync.lock().unwrap();
+                            t.into_iter().filter(|l| !m.get(&(room.id.clone(), l.clone())).map_or(false, |s| s.level)).collect()
+                        } else {
+                            t
+                        };
+                        homes.push((room.id, links, claims));
+                    }
                 }
             }
-            (h, r) };
+        }
         for (room, links, claims) in homes { if !links.is_empty() { self.x_kick(&room, &links) } if claims { self.x_claims_fix(&room).await } }
         for (r, link, claims, waiting) in replicas {
             if !r.ended() || waiting { self.x_state_push(&r.id).await }
             if waiting { self.x_drain_kick(&r.id) }
             let reach = self.x_reach(&link, now);
             if claims && !r.ended() && !reach.up() && now.saturating_sub(reach.since()) >= SUSPEND_AFTER && self.xs.suspended.lock().unwrap().insert(r.id.clone()) {
-                let mine: Vec<(String, String)> = { let w = self.world_read().await; super::swarm::claims_of(&w, &r.id).into_iter().filter(|(_, c)| !far::is(gs(c, "thread"))).map(|(_, c)| (gs(&c, "thread").to_string(), c["files"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())).collect() };
+                let fresh_settings = { self.world_read().await.settings.clone() };
+                let mine: Vec<(String, String)> = super::swarm::claims_from_settings(&fresh_settings, &r.id).into_iter().filter(|(_, c)| !far::is(gs(c, "thread"))).map(|(_, c)| (gs(&c, "thread").to_string(), c["files"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default())).collect();
                 for (th, files) in mine { let _ = self.inbox_ride(&th, &format!("room:{}:suspended:{}", r.id, reach.since()), &format!("[#{}] {}, this swarm's home, has been out of reach for {} minutes. Your claim on {files} is suspended: stop editing those files now. The home lets the claim go after {} minutes out of reach; when it is back, read the board and claim again before you go on.", r.name, self.x_machine(&link), SUSPEND_AFTER / 60, crate::agents::locks::FAR_LEASE / 60)).await; }
             }
         }

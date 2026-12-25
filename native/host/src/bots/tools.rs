@@ -130,17 +130,26 @@ impl Bots {
                 lines.iter().rev().take(n).rev().copied().collect()
             };
             let idxs: Vec<usize> = take.into_iter().filter(|l| *l > 0).map(|l| l - 1).collect();
-            let mut out = vec![];
-            for raw in self.hub.store.get_many(&idxs).unwrap_or_default() {
-                if let Ok(e) = serde_json::from_str::<Value>(&raw) {
-                    let mut x = json!({"from":e["from"],"text":e["text"],"at":e["at"]});
-                    if e["attachments"].is_array() {
-                        x["images"] = json!(crate::files::room_images::paths(&self.hub.cfg.home, gs(&e, "room"), &e["attachments"]));
+            let out = if idxs.is_empty() {
+                vec![]
+            } else {
+                let store = self.hub.store.clone();
+                let home = self.hub.cfg.home.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut out = vec![];
+                    for raw in store.get_many(&idxs).unwrap_or_default() {
+                        if let Ok(e) = serde_json::from_str::<Value>(&raw) {
+                            let mut x = json!({"from":e["from"],"text":e["text"],"at":e["at"]});
+                            if e["attachments"].is_array() {
+                                x["images"] = json!(crate::files::room_images::paths(&home, gs(&e, "room"), &e["attachments"]));
+                            }
+                            for k in ["tags", "reply", "held"] { if e.get(k).map_or(false, |v| !v.is_null()) { x[k] = e[k].clone() } }
+                            out.push(x);
+                        }
                     }
-                    for k in ["tags", "reply", "held"] { if e.get(k).map_or(false, |v| !v.is_null()) { x[k] = e[k].clone() } }
-                    out.push(x);
-                }
-            }
+                    out
+                }).await.unwrap_or_default()
+            };
             return (true, Value::Array(out));
         }
         if name == "bot_list" {
@@ -509,10 +518,11 @@ impl Bots {
     /// Plane.read of this machine (reads room news outside `bots.world`).
     pub(super) async fn plane_text_unlocked(&self, now: u64, idle: bool) -> String {
         let rooms = self.room_news_unlocked(now).await;
-        let pw = {
+        let raw = {
             let w = self.world_read().await;
-            super::plane::PlaneWorld::from_world(&w, now)
+            super::plane::PlaneWorldRaw::from_world(&w)
         };
+        let pw = raw.resolve(now);
         let text = crate::statehost::policies().and_then(|p| p.with_state(|st| super::plane::read_snap(st, &pw, &rooms, now, idle)));
         match text { Some(t) => t, None => { let st = self.state_folded(); super::plane::read_snap(&st, &pw, &rooms, now, idle) } }
     }
@@ -563,104 +573,114 @@ impl Bots {
                 Slot::Miss { id: r.id.clone(), name: r.name.clone(), total_len: len, lines: lines.to_vec(), seen, prev: None }
             }).collect()
         };
-        let mut last_idxs: Vec<usize> = Vec::new();
-        let mut last_pos: Vec<Option<usize>> = Vec::with_capacity(slots.len());
-        for s in &slots {
-            if let Slot::Miss { lines, .. } = s {
-                if let Some(&l) = lines.last().filter(|&&l| l > 0) {
-                    last_pos.push(Some(last_idxs.len()));
-                    last_idxs.push(l - 1);
-                    continue;
-                }
-            }
-            last_pos.push(None);
+        if slots.iter().all(|s| matches!(s, Slot::Hit { .. })) {
+            return slots.into_iter().filter_map(|s| match s {
+                Slot::Hit { id, name, window, seen } => Some(super::plane::RoomNews { id, name, unread: window.count(seen), at: window.at }),
+                Slot::Miss { .. } => None,
+            }).collect();
         }
-        let newest_raw = if last_idxs.is_empty() {
-            Vec::new()
-        } else {
-            self.hub.store.get_many(&last_idxs).unwrap_or_default()
-        };
-        let mut updates = Vec::new();
-        let mut out = Vec::with_capacity(slots.len());
-        for (slot, pos) in slots.into_iter().zip(last_pos) {
-            let Slot::Miss { id, name, total_len, lines, seen, prev } = slot else {
-                if let Slot::Hit { id, name, window, seen } = slot {
-                    out.push(super::plane::RoomNews { id, name, unread: window.count(seen), at: window.at });
+        let store = self.hub.store.clone();
+        let (out, updates) = tokio::task::spawn_blocking(move || {
+            let mut last_idxs: Vec<usize> = Vec::new();
+            let mut last_pos: Vec<Option<usize>> = Vec::with_capacity(slots.len());
+            for s in &slots {
+                if let Slot::Miss { lines, .. } = s {
+                    if let Some(&l) = lines.last().filter(|&&l| l > 0) {
+                        last_pos.push(Some(last_idxs.len()));
+                        last_idxs.push(l - 1);
+                        continue;
+                    }
                 }
-                continue;
+                last_pos.push(None);
+            }
+            let newest_raw = if last_idxs.is_empty() {
+                Vec::new()
+            } else {
+                store.get_many(&last_idxs).unwrap_or_default()
             };
-            let (mut unread, mut last) = (0, 0);
-            let mut posts = Some(Vec::new());
-            let mut record = |at, other: bool| {
-                if other { unread += 1 }
-                if let Some(p) = &mut posts {
-                    if p.len() < 16_384 { p.push((at, other)); } else { posts = None; }
-                }
-            };
-            let mut complete = true;
-            if let Some(p) = pos {
-                let mut need_older = false;
-                if let Some(raw) = newest_raw.get(p) {
-                    if let Ok(e) = serde_json::from_str::<Value>(raw) {
-                        let at = e["at"].as_u64().unwrap_or(0);
-                        last = at;
-                        if at > seen {
-                            record(at, e["from"] != "you");
+            let mut updates = Vec::new();
+            let mut out = Vec::with_capacity(slots.len());
+            for (slot, pos) in slots.into_iter().zip(last_pos) {
+                let Slot::Miss { id, name, total_len, lines, seen, prev } = slot else {
+                    if let Slot::Hit { id, name, window, seen } = slot {
+                        out.push(super::plane::RoomNews { id, name, unread: window.count(seen), at: window.at });
+                    }
+                    continue;
+                };
+                let (mut unread, mut last) = (0, 0);
+                let mut posts = Some(Vec::new());
+                let mut record = |at, other: bool| {
+                    if other { unread += 1 }
+                    if let Some(p) = &mut posts {
+                        if p.len() < 16_384 { p.push((at, other)); } else { posts = None; }
+                    }
+                };
+                let mut complete = true;
+                if let Some(p) = pos {
+                    let mut need_older = false;
+                    if let Some(raw) = newest_raw.get(p) {
+                        if let Ok(e) = serde_json::from_str::<Value>(raw) {
+                            let at = e["at"].as_u64().unwrap_or(0);
+                            last = at;
+                            if at > seen {
+                                record(at, e["from"] != "you");
+                                need_older = true;
+                            }
+                        } else {
                             need_older = true;
                         }
                     } else {
+                        complete = false;
                         need_older = true;
                     }
-                } else {
-                    complete = false;
-                    need_older = true;
-                }
-                let mut stopped_at_seen = !need_older;
-                if need_older && lines.len() > 1 {
-                    // Progressive chunk sizing (32 -> 128 -> 512) keeps small unread scans tiny while
-                    // coalescing archive frame decodes on rooms with deep unread backlogs.
-                    let mut end = lines.len() - 1;
-                    let mut chunk_size = 32usize;
-                    while end > 0 {
-                        let start = end.saturating_sub(chunk_size);
-                        let chunk = &lines[start..end];
-                        let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
-                        let Ok(raws) = self.hub.store.get_many(&idxs) else { complete = false; break };
-                        let mut done = false;
-                        for raw in raws {
-                            let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
-                            let at = e["at"].as_u64().unwrap_or(0);
-                            if last == 0 { last = at }
-                            if at <= seen { done = true; break }
-                            record(at, e["from"] != "you");
-                        }
-                        if done { stopped_at_seen = true; break }
-                        end = start;
-                        chunk_size = (chunk_size * 4).min(512);
-                    }
-                }
-                if complete && !stopped_at_seen {
-                    if let Some(c) = prev {
-                        if last == 0 { last = c.at; }
-                        if let Some(prev_posts) = &c.posts {
-                            for &(at, other) in prev_posts {
-                                if at <= seen { break }
-                                record(at, other);
+                    let mut stopped_at_seen = !need_older;
+                    if need_older && lines.len() > 1 {
+                        // Progressive chunk sizing (32 -> 128 -> 512) keeps small unread scans tiny while
+                        // coalescing archive frame decodes on rooms with deep unread backlogs.
+                        let mut end = lines.len() - 1;
+                        let mut chunk_size = 32usize;
+                        while end > 0 {
+                            let start = end.saturating_sub(chunk_size);
+                            let chunk = &lines[start..end];
+                            let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
+                            let Ok(raws) = store.get_many(&idxs) else { complete = false; break };
+                            let mut done = false;
+                            for raw in raws {
+                                let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
+                                let at = e["at"].as_u64().unwrap_or(0);
+                                if last == 0 { last = at }
+                                if at <= seen { done = true; break }
+                                record(at, e["from"] != "you");
                             }
-                        } else {
-                            // Oversized cached window with exact `seen == c.seen`: combine counts directly.
-                            unread += c.unread;
-                            posts = None;
+                            if done { stopped_at_seen = true; break }
+                            end = start;
+                            chunk_size = (chunk_size * 4).min(512);
+                        }
+                    }
+                    if complete && !stopped_at_seen {
+                        if let Some(c) = prev {
+                            if last == 0 { last = c.at; }
+                            if let Some(prev_posts) = &c.posts {
+                                for &(at, other) in prev_posts {
+                                    if at <= seen { break }
+                                    record(at, other);
+                                }
+                            } else {
+                                // Oversized cached window with exact `seen == c.seen`: combine counts directly.
+                                unread += c.unread;
+                                posts = None;
+                            }
                         }
                     }
                 }
+                let last_line = lines.last().copied().unwrap_or(0);
+                if complete {
+                    updates.push((id.clone(), NewsWindow { len: total_len, last_line, seen, at: last, unread, posts }));
+                }
+                out.push(super::plane::RoomNews { id, name, unread, at: last });
             }
-            let last_line = lines.last().copied().unwrap_or(0);
-            if complete {
-                updates.push((id.clone(), NewsWindow { len: total_len, last_line, seen, at: last, unread, posts }));
-            }
-            out.push(super::plane::RoomNews { id, name, unread, at: last });
-        }
+            (out, updates)
+        }).await.unwrap_or_default();
         if !updates.is_empty() {
             let mut cache = self.room_news_cache.lock().unwrap();
             for (id, window) in updates {

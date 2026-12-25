@@ -794,3 +794,86 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     let shown = shown_lines(&hub, &chat);
     assert!(shown.len() == 2 && shown[1] == "Milled the lid and the base.", "{shown:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_context_does_not_nest_model_inside_bots_world() {
+    let (hub, bots, _rec, bub, chat) = uber("mail-ctx-lock").await;
+    hub.commit(&json!({"$":"MessagePosted","thread":chat,"msg":"m-own-1","role":"user","text":"owner context line","at":now_s()})).await.unwrap();
+    routine(&hub, &bub, "r-ctx").await;
+    until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await;
+    let run_th = runs(&hub)[0]["thread"].as_str().unwrap().to_string();
+
+    // Non-running caller: hold `bots.world()` write lock while calling `mail_context`.
+    // Because `model.read()` runs BEFORE `bots.world` and returns early when `!live`,
+    // this completes immediately without deadlocking on `bots.world`!
+    {
+        let _w = bots.world().await;
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            bots.mail_tool(&run_th, "mail_context", &json!({})),
+        ).await.expect("mail_context must check model.read() before bots.world and never deadlock");
+        assert!(res.0 && res.1["error"].is_string(), "non-running caller rejected: {res:?}");
+    }
+
+    // Live caller: succeeds and returns owner history.
+    running(&hub, &run_th).await;
+    let res = bots.mail_tool(&run_th, "mail_context", &json!({})).await;
+    assert!(res.0 && res.1["error"].is_null(), "live caller succeeds: {res:?}");
+    assert_eq!(res.1["owner"], chat);
+    assert!(res.1["messages"].as_array().unwrap().iter().any(|m| m["text"] == "owner context line"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn facts_from_extra_and_turn_context_batch_and_cache_recent_messages() {
+    let (hub, bots, _rec, bub, chat) = uber("facts-cache").await;
+    let now = now_s();
+    let mut evs = vec![
+        json!({"$":"MessagePosted","thread":chat,"msg":"m-c1","role":"user","text":"coord msg 1","at":now}),
+        json!({"$":"MessagePosted","thread":chat,"msg":"m-c2","role":"assistant","text":"coord msg 2","at":now + 1}),
+    ];
+    let report_ids: Vec<String> = (1..=6).map(|i| format!("t-rep-{i}")).collect();
+    for (idx, tid) in report_ids.iter().enumerate() {
+        evs.push(json!({"$":"ThreadCreated","id":tid,"project":"","title":format!("Rep {idx}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now}));
+        evs.push(json!({"$":"MessagePosted","thread":tid,"msg":format!("m-r-{idx}"),"role":"assistant","text":format!("reply {idx}"),"at":now + 2}));
+    }
+    hub.commit_many(&evs).await.unwrap();
+    // Cold `facts_from_extra` across owner + 6 report threads: at most 1 `get_many` for
+    // `settings_batch` + 1 batched `get_many` for all 7 threads' page hydration (<= 2 total,
+    // instead of 1 + 7 = 8 unbatched calls).
+    let input = { let w = bots.world_read().await; crate::bots::mail::run::FactsInput::from_world(&w) };
+    hub.store.reset_get_many_calls();
+    let f1 = bots.facts_from_extra(input, &report_ids, &[], now + 10).await;
+    assert!(hub.store.get_many_calls() <= 2, "cold facts_from_extra across owner + 6 report threads must batch hydration into 1 store.get_many call (<=2 total with settings_batch), got {}", hub.store.get_many_calls());
+    assert!(f1.recent.iter().any(|s| s == "coord msg 1") && f1.recent.iter().any(|s| s == "coord msg 2"), "{:?}", f1.recent);
+    for (idx, tid) in report_ids.iter().enumerate() {
+        assert_eq!(f1.last.get(tid).map(|(r, _)| r.as_str()), Some(format!("reply {idx}").as_str()));
+    }
+
+    // Warm second call for owner thread must hit RECENT_MSGS_CACHE (0 hydration `store.get_many` calls;
+    // at most 1 if `settings_batch` reads a setting).
+    let input2 = { let w = bots.world_read().await; crate::bots::mail::run::FactsInput::from_world(&w) };
+    hub.store.reset_get_many_calls();
+    let f2 = bots.facts_from_extra(input2, &[], &[], now + 11).await;
+    let warm_calls = hub.store.get_many_calls();
+    assert!(warm_calls <= 1, "warm facts_from_extra must make 0 hydration get_many calls (<=1 total with settings_batch), got {warm_calls}");
+    assert_eq!(f2.recent, f1.recent);
+
+    // Open a private lane and verify `turn_context` reuses the same cache (0 `store.get_many` calls).
+    let lane = open_escalation_lane(&hub, &bots, &bub, "r-tc").await;
+    hub.store.reset_get_many_calls();
+    let ctx = bots.turn_context(&lane, "status", now + 12).await;
+    assert_eq!(hub.store.get_many_calls(), 0, "turn_context must reuse warm RECENT_MSGS_CACHE with 0 store.get_many calls");
+    assert!(ctx.contains("coord msg 2"), "turn_context must include cached owner messages: {ctx}");
+
+    // New message invalidates cache and shows up immediately.
+    hub.commit(&json!({"$":"MessagePosted","thread":chat,"msg":"m-c3","role":"user","text":"coord msg 3 fresh","at":now + 13})).await.unwrap();
+    let input3 = { let w = bots.world_read().await; crate::bots::mail::run::FactsInput::from_world(&w) };
+    let f3 = bots.facts_from_extra(input3, &[], &[], now + 14).await;
+    assert!(f3.recent.iter().any(|s| s == "coord msg 3 fresh"), "{:?}", f3.recent);
+
+    // Deleted message invalidates cache and disappears immediately.
+    hub.commit(&json!({"$":"MessageDeleted","thread":chat,"msg":"m-c3","at":now + 15})).await.unwrap();
+    let input4 = { let w = bots.world_read().await; crate::bots::mail::run::FactsInput::from_world(&w) };
+    let f4 = bots.facts_from_extra(input4, &[], &[], now + 16).await;
+    assert!(!f4.recent.iter().any(|s| s == "coord msg 3 fresh"), "deleted msg must not stay cached: {:?}", f4.recent);
+}
