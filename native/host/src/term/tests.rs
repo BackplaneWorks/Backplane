@@ -306,6 +306,57 @@ async fn machine_signin_terminal_attaches_owner_only_and_detach_keeps_signin_run
     hub.detach(other);
 }
 
+// ---- a snapshot taken in the middle of a sequence ----
+/// Recorded from a pty (`ls --color`, `grep --color`, a coloured flood with 256 and true colour and wide characters), then a title, a character set, a string and a character of four bytes.
+const CUT: &str = "drwxrwxr-x 4 1000 4096 12 \x1b[01;34m..\x1b[0m\r\n\x1b[35m\x1b[Knotes.txt\x1b[m\x1b[K\x1b[36m\x1b[K:\x1b[m\x1b[Kred \x1b[01;31m\x1b[Kfox\x1b[m\x1b[K\r\n\
+\x1b[31m000000000\x1b[0m \x1b[4;38;5;197muickbro\x1b[0m \x1b[48;5;20m | \x1b[0m \x1b[38;2;95;135;0mcaf\u{e9}\x1b[0m \u{2502} \u{6f22}\u{5b57}\r\n\
+\x1b]0;a title\x07\x1b]2;another\x1b\\\x1b(Bplain \x1bPq#1!12~\x1b\\\x1b_Ga=T;iVBO\x1b\\a\x1b^C\r\n$ \x1b^x\x1b[31mred\x1b[0m \x1b[?25l\u{1f600}\x1b[?2004h\x1b[?25h end";
+/// What a person reads: the text, the title and the cursor. (A snapshot has no colour in force, so colours are not compared.)
+fn reads(v: &Vt) -> (String, String, vt::VCur) { (emb::text(v), v.title().to_string(), v.cursor()) }
+
+/// The hub's snapshots, each taken at every byte of the output, and what follows fed to a client's own emulator: the client reads what the hub does.
+#[tokio::test] async fn a_snapshot_at_any_byte_and_the_output_after_it_read_as_the_hubs_screen() {
+    use base64::Engine as _;
+    let (hub, _home, _work) = hub_in("cut").await; let t = get(&hub).unwrap(); let out = CUT.as_bytes();
+    let mut ob = hub.attach(1); let mut wrong = vec![];
+    for cut in 0..=out.len() { for way in ["snap", "resize", "catch_up", "read"] {
+        t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 8), true, "running", 0, ""));
+        t.fed("t1", 0, &out[..cut]).await; while ob.try_recv().is_ok() {}
+        let mut client = Vt::new(1, 1);
+        match way {
+            "snap" => t.snap(1, "t1").await,
+            "resize" => t.resize("t1", 90, 8).await,
+            "catch_up" => { t.inner.lock().await.skipped.insert((1, "t1".into())); t.catch_up().await }
+            _ => { let v = t.stream_read("t1", 0, None).await.unwrap(); assert_eq!(v["reset"], json!([80, 8])); client = Vt::new(80, 8); client.feed(&base64::engine::general_purpose::STANDARD.decode(v["b"].as_str().unwrap()).unwrap()) }
+        }
+        t.fed("t1", 0, &out[cut..]).await;
+        while let Ok(Out::Value(v)) = ob.try_recv() { if let Some(r) = v["reset"].as_array() { client = Vt::new(r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize) } client.feed(&frame::output(&v)) }
+        if reads(&client) != reads(&t.inner.lock().await.screens["t1"].vt) { wrong.push((way, cut)) }
+    } }
+    assert!(wrong.is_empty(), "{} of {} snapshots, the first {:?}", wrong.len(), 4 * (out.len() + 1), &wrong[..wrong.len().min(6)]);
+}
+/// `pending` brings a parser at rest to where this one is, for bytes of any kind: it says the same of itself, and what follows does the same.
+#[test] fn what_is_pending_brings_another_parser_to_the_same_place() {
+    for (s, want) in [("a", ""), ("a\x1b", "\x1b"), ("\x1b[", "\x1b["), ("\x1b[4;38;5;1", "\x1b[4;38;5;1"), ("\x1b[?20", "\x1b[?20"), ("\x1b[3 ", "\x1b[3 "), ("\x1b(", "\x1b("), ("\x1b]0;ti", "\x1b]0;ti"), ("\x1b]0;ti\x1b", "\x1b]0;ti\x1b"), ("\x1b^x", "\x1b^"), ("\x1b^x\x1b", "\x1b^\x1b"), ("\x1bPq#1", "\x1b_"), ("\x1b_G\x1b", "\x1b_\x1b"), ("\x1b[31m", "")] {
+        let mut v = Vt::new(20, 3); v.feed(s.as_bytes()); assert_eq!(String::from_utf8(v.pending()).unwrap(), want, "{s:?}");
+    }
+    for c in ["\u{e9}", "\u{7ff}", "\u{800}", "\u{2502}", "\u{ffff}", "\u{10000}", "\u{1f600}", "\u{10ffff}"] { for n in 1..c.len() { let mut v = Vt::new(20, 3); v.feed(&c.as_bytes()[..n]); assert_eq!(v.pending(), &c.as_bytes()[..n], "{c:?}") } }
+    let bits: &[&[u8]] = &[b"\x1b", b"[", b"]", b"0;", b";", b"38;5;1", b"?", b"25", b"h", b"m", b"H", b"\x1b\\", b"\x07", b"P", b"_", b"^", b"X", b"(", b" ", b"\x18", b"\r\n", b"text", "\u{6f22}\u{1f600}".as_bytes()];
+    for seed in 1..=4000u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)); let mut piece = |n: usize| { let mut o = vec![]; for _ in 0..n { if r.below(6) == 0 { o.push(r.next() as u8) } else { o.extend(bits[r.below(bits.len())]) } } o };
+        let (head, tail) = (piece(12), piece(12));
+        let mut a = Vt::new(20, 4); a.feed(&head); let p = a.pending();
+        let mut b = Vt::new(20, 4); b.feed(&p); assert_eq!(b.pending(), p, "seed {seed} {head:?}");
+        b.feed(&tail); a.feed(&tail); assert_eq!(a.pending(), b.pending(), "seed {seed} {head:?} {tail:?}");
+    }
+}
+/// The file of a chat terminal's last screen has only the screen: nothing comes after it, so nothing may be left begun.
+#[tokio::test] async fn the_screen_on_disk_ends_with_nothing_begun() {
+    let (hub, _home, _work) = hub_in("cutfile").await; let t = get(&hub).unwrap(); let mut vt = Vt::new(80, 24); vt.feed(b"done \x1b]0;half a ti");
+    let sc = Screen::new("", vt, true, "running", 0, ""); t.save("x:t1:cut", &sc);
+    t.snap(1, "x:t1:cut").await; let g = t.inner.lock().await; let sc = &g.screens["x:t1:cut"]; assert!(sc.vt.pending().is_empty()); assert_eq!(emb::text(&sc.vt), "done");
+}
+
 // ---- the forms a frame travels in (frame.rs) ----
 fn screen_after(chunks: &[Value]) -> Vec<u8> { let mut vt = Vt::new(60, 12); for f in chunks { vt.feed(&frame::output(f)); } let mut s = emb::snap(&vt); s.extend(emb::text(&vt).into_bytes()); s }
 /// xorshift: the same bytes every run

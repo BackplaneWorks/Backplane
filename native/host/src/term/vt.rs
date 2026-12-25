@@ -240,6 +240,28 @@ impl Vt {
     }
     fn ctl(&mut self, b: u8) { match b { 8 => self.goto(self.cur.x.saturating_sub(1), self.cur.y), 9 => self.tab(1), 10 | 11 | 12 => self.nl(), 13 => self.cr(), _ => {} } }
 
+    /// The sequence or character that has begun and not ended, as bytes that bring a parser at rest to the same place (empty: it is at rest).
+    pub fn pending(&self) -> Vec<u8> {
+        let c = |lead: u32, cp: u32, more: u32| -> Vec<u8> { std::iter::once((lead | cp >> (6 * more)) as u8).chain((0..more).rev().map(|i| (0x80 | cp >> (6 * i) & 63) as u8)).collect() };
+        match &self.par {
+            Par::G => vec![],
+            // the lead byte's kind: how much is owed, and the value so far (a shorter form could not have it)
+            Par::U { cp, owe } => match (owe, *cp) { (1, v) if v < 0x20 => c(0xC0, v, 0), (1, v) if v < 0x400 => c(0xE0, v, 1), (1, v) => c(0xF0, v, 2), (2, v) if v < 0x10 => c(0xE0, v, 0), (2, v) => c(0xF0, v, 1), (_, v) => c(0xF0, v, 0) },
+            Par::E => vec![27],
+            Par::I(i) => vec![27, *i],
+            Par::C { pv, ps, cur, inter } => {
+                let mut b = b"\x1b[".to_vec(); if *pv != 0 { b.push(*pv) }
+                for p in ps { b.extend(format!("{p};").into_bytes()) }
+                if *cur != 0 { b.extend(cur.to_string().into_bytes()) }
+                if *inter != 0 { b.push(*inter) }
+                b
+            }
+            Par::O { acc, esc } => { let mut b = b"\x1b]".to_vec(); b.extend(acc); if *esc { b.push(27) } b }
+            // which string it is matters for a PM only: that one ends at a line break too
+            Par::S { esc, pm } => { let mut b = vec![27, if *pm { b'^' } else { b'_' }]; if *esc { b.push(27) } b }
+        }
+    }
+
     /// Feed bytes, any chunking.
     pub fn feed(&mut self, bytes: &[u8]) { for &b in bytes { self.byte(b) } }
     fn byte(&mut self, b: u8) {

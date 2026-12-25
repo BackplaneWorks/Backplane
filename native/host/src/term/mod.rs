@@ -297,7 +297,7 @@ impl Terms {
         for (c, key) in marks {
             let Some(sc) = g.screens.get(&key) else { g.skipped.remove(&(c, key)); continue };
             if self.hub.has_room(c, 0) != Some(true) { continue } // still full: no snapshot to throw away (a flood comes here for every chunk)
-            let snap = emb::snap(&sc.vt); let mut f = sframe(&key, sc, None, &snap, Some((sc.vt.cols(), sc.vt.rows())), sc.off);
+            let snap = emb::live(&sc.vt); let mut f = sframe(&key, sc, None, &snap, Some((sc.vt.cols(), sc.vt.rows())), sc.off);
             if self.hub.push_term(c, &mut f, Some(budget(snap.len()))) { g.skipped.remove(&(c, key)); }
         }
     }
@@ -373,7 +373,7 @@ impl Terms {
         // a new size is news for every client that shows it: the screen as it now is, at that size (the program redraws after)
         let mut f = None;
         if let Some(sc) = g.screens.get_mut(key) { if (sc.vt.cols(), sc.vt.rows()) != (cols as usize, rows as usize) {
-            sc.vt.resize(cols as usize, rows as usize); f = Some(sframe(key, sc, None, &emb::snap(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off)) } }
+            sc.vt.resize(cols as usize, rows as usize); f = Some(sframe(key, sc, None, &emb::live(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off)) } }
         let recipient = if quiet(key) { g.machine_owners.get(key).copied() } else { Some(g.machine_owners.get(key).copied().unwrap_or(ALL)) };
         drop(g); if let (Some(recipient), Some(f)) = (recipient, f) { self.send_to(recipient, f) }
     }
@@ -403,7 +403,7 @@ impl Terms {
     pub async fn snap(&self, client: u64, key: &str) {
         if quiet(key) { return }
         let mut g = self.inner.lock().await; self.load(&mut g, key);
-        let f = match g.screens.get(key) { Some(sc) => { let mut f = sframe(key, sc, None, &emb::snap(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off); f.set("state", json!(sc.state)); f }
+        let f = match g.screens.get(key) { Some(sc) => { let mut f = sframe(key, sc, None, &emb::live(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off); f.set("state", json!(sc.state)); f }
             None => frame(key, None, &[], Some((emb::cols(0) as usize, emb::rows(0) as usize))) };
         drop(g); self.send_to(client, f);
     }
@@ -449,7 +449,7 @@ impl Terms {
         let mut o = json!({"key":key,"g":sc.gen,"o":sc.off,"state":sc.state,"cols":sc.vt.cols(),"rows":sc.vt.rows(),"title":view_title(sc),"running":running});
         match stream::since(sc.gen, sc.off, &sc.ring, g, from) {
             Some(b) => { o["from"] = json!(from.unwrap_or(0)); o["b"] = json!(b64(&b)); }
-            None => { o["reset"] = json!([sc.vt.cols(), sc.vt.rows()]); o["b"] = json!(b64(&emb::snap(&sc.vt))); }
+            None => { o["reset"] = json!([sc.vt.cols(), sc.vt.rows()]); o["b"] = json!(b64(&emb::live(&sc.vt))); }
         }
         Some(o)
     }
