@@ -486,7 +486,7 @@ async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Ve
             if now_send { send.push(aid.clone()) }
         }
         "send" => {
-            let cs = super::thread_comments(hub, thread);
+            let cs = super::thread_comments(hub, thread).await;
             let want: Vec<String> = j.get_obj("ids").elems().iter().filter_map(|x| match x { J::Str(s) => Some(s.clone()), _ => None }).collect();
             send = review::held(&cs).into_iter().filter(|c| review::is_code(c) && (want.is_empty() || want.contains(&c.id))).map(|c| c.id.clone()).collect();
             if send.is_empty() { return fail("There are no comments waiting to be sent.".into()) }
@@ -496,7 +496,7 @@ async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Ve
     }
     if send.is_empty() { return vec![json!({"t":"reply","id":id,"ok":true,"result":{"id":aid,"thread":thread}})] }
     // the review goes to the agent as the person's message (a running turn is steered with it), the comments' ids after it (Review.prompt)
-    let mut body = review::packet(&super::thread_comments(hub, thread), &send);
+    let mut body = review::packet(&super::thread_comments(hub, thread).await, &send);
     let note = bj::trim(j.get_str("note", ""));
     if !note.is_empty() { body = format!("{note}\n\n{body}") }
     let Some(h) = hub.rpc_for("turn.start") else { return fail("The comments are kept, but the review was not delivered: no agent can be started here. They go with your next message.".into()) };

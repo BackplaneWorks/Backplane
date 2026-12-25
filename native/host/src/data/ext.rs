@@ -1472,12 +1472,7 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
                 Box::pin(rpc(hub, c, "review.comment", q)).await.map(|_| json!({}))
             }
             _ => { // review.list: this thread's review acts, all of them, from the agents' world (agents/world.rs `reviews`)
-                let ag = hub.agents.get().and_then(std::sync::Weak::upgrade);
-                let cs = match ag {
-                    Some(ag) => ag.review_list(th).await,
-                    // a hub whose agents did not start (safe mode, a step that failed): the log's tail, off the async workers
-                    None => { let (h, t) = (hub.clone(), th.to_string()); tokio::task::spawn_blocking(move || crate::files::thread_comments(&h, &t)).await.map_err(err)? }
-                };
+                let cs = crate::files::thread_comments(hub, th).await;
                 Ok(json!({"comments":cs.iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":ms(c.at),"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item,
                     "kind":c.anchor.kind,"side":c.anchor.code.side,"l0":c.anchor.code.l0,"l1":c.anchor.code.l1,"held":c.held})).collect::<Vec<_>>()}))
             }

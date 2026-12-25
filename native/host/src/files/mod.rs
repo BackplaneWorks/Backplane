@@ -265,8 +265,16 @@ impl RpcHandler for GitRpc {
         })
     }
 }
-/// A thread's review comments, folded from its review acts in the log's tail (as data/ext.rs `review.list` reads them).
-pub fn thread_comments(hub: &Arc<Hub>, th: &str) -> Vec<kicad::review::Comment> {
+/// A thread's review comments, all of them, from the agents' world (agents/world.rs `reviews`): for `review.list`, the Diff page and a review being sent.
+/// Waits for the world, so never called with it held.
+pub async fn thread_comments(hub: &Arc<Hub>, th: &str) -> Vec<kicad::review::Comment> {
+    if let Some(ag) = hub.agents.get().and_then(std::sync::Weak::upgrade) { return ag.review_list(th).await }
+    // a hub whose agents did not start (safe mode, a step that failed): the log's tail, off the async workers
+    let (h, t) = (hub.clone(), th.to_string());
+    tokio::task::spawn_blocking(move || tail_comments(&h, &t)).await.unwrap_or_default()
+}
+/// The comments folded from the review acts in the last 300,000 lines of the log.
+pub(crate) fn tail_comments(hub: &Arc<Hub>, th: &str) -> Vec<kicad::review::Comment> {
     use kicad::review as rv;
     let n = hub.store.len(); let from = n.saturating_sub(300_000);
     let Ok(lines) = hub.store.range(from, n) else { return vec![] };
@@ -311,7 +319,7 @@ pub async fn code_page(hub: &Arc<Hub>, thread: &str, cwd: &str, scope: hunks::Sc
     if git::failed(&text) { return Err(text) }
     // since the thread began: which of its changes the index holds already (not worth a second diff past a few megabytes of it)
     let index = if scope == hunks::Scope::Thread && text.contains("diff --git ") { hunks::base_to_index(cwd, thread, ctx, None).await.ok().filter(|b| b.len() < 4 << 20) } else { None };
-    let comments = thread_comments(hub, thread);
+    let comments = thread_comments(hub, thread).await;
     let undo = hunks::undo_label(thread);
     let counts = hunks::scope_counts(cwd).await;
     // Reading and colouring a large diff is work for a thread of its own: off the workers that serve every connection, and on a stack that is its own
@@ -441,6 +449,36 @@ mod boundary_tests {
         assert_eq!(call("files.reveal", json!({"thread":"ok","path":"../x"})).await["ok"], false);
         assert_eq!(call("files.reveal", json!({"thread":"l1~t","path":"a.txt"})).await["ok"], false, "a linked machine's file is never revealed here");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"delete","path":"sub"})).await["ok"], true); assert!(!proj.join("sub").exists());
+    }
+    /// A comment written into a review and not sent, with 300,000 newer log lines after it: the Diff page still shows it and Send still hands it to the
+    /// agent, with one written since; neither reads the log for it (both read its last 300,000 lines, so the old comment was left out of what was sent).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_held_comment_older_than_the_logs_tail_is_shown_and_sent() {
+        struct Turn(std::sync::Mutex<Vec<String>>);
+        impl RpcHandler for Turn { fn methods(&self) -> &'static [&'static str] { &["turn.start"] }
+            fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a Caller, id: &'a Value, _: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> { self.0.lock().unwrap().push(p["text"].as_str().unwrap().into()); Box::pin(async move { vec![json!({"t":"reply","id":id,"ok":true})] }) } }
+        let (home, proj, bin) = (tmp("held-home"), tmp("held-proj"), tmp("held-bin"));
+        for a in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "a"][..]] { assert_eq!(git::plain(&proj.to_string_lossy(), "git", a).await.code, 0); }
+        std::fs::write(proj.join("a.txt"), "x\n").unwrap();
+        let held = |id: &str, text: &str| json!({"$":"ActivityLogged","thread":"ok","act":id,"tone":"review","kind":"add","at":3,"summary":json!({"id":id,"a":{"file":"a.txt","kind":"code","side":"new","l0":1,"l1":1},"text":text,"by":"person","parent":"","held":true}).to_string()});
+        let mut log = [json!({"$":"ProjectCreated","id":"p1","title":"P","root":proj.to_string_lossy(),"at":1}), json!({"$":"ThreadCreated","id":"ok","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}), held("old", "the old one")].map(|e| e.to_string() + "\n").concat();
+        log += &"{\"$\":\"X\"}\n".repeat(300_000);
+        log += &(held("new", "the new one").to_string() + "\n");
+        std::fs::write(home.join("events.jsonl"), log).unwrap();
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::TestHub { hub: Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap(), _tmp: home };
+        start(hub.hub.clone());
+        let _ag = crate::agents::Agents::start_with(hub.hub.clone(), crate::agents::proc::Cli::standin(&bin)).await.unwrap();
+        let turn = Arc::new(Turn(Default::default())); hub.register_rpc(turn.clone());
+        let call = |m: &'static str, p: Value| { let hub = hub.hub.clone(); async move { hub.rpc_for(m).unwrap().call(&hub, &Caller { gen: "g".into(), client: 1 }, &json!(5), m, &p).await.remove(0) } };
+        let r0 = hub.store.range_lines();
+        let page = call("git.review", json!({"thread":"ok","scope":"unstaged"})).await; let shown = page["result"]["review"].to_string();
+        let r = call("review.code", json!({"thread":"ok","op":"send"})).await;
+        let read = hub.store.range_lines() - r0;
+        assert_eq!((r["ok"].clone(), r["result"]["sent"].clone()), (json!(true), json!(["old", "new"])), "{r}");
+        let said = turn.0.lock().unwrap().join("\n"); assert!(said.contains("the old one") && said.contains("the new one"), "{said}");
+        assert!(shown.contains("the old one") && shown.contains("the new one"), "{shown}");
+        assert!(read < 100_000, "a page and a send read {read} log lines");
+        assert_eq!(call("review.code", json!({"thread":"ok","op":"send"})).await["ok"], false, "sent once: nothing waits now");
     }
     /// A copy writes nothing into a project folder: mech.render (renders/), review.tick (.backplane/checklist.md) and both intent writers
     /// (fab.intent, the project home's intent op) are refused, and the folder is byte for byte what it was. Run in a child with BACKPLANE_COPY=1 (copy::on reads it once).
