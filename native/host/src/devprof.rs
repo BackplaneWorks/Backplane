@@ -48,14 +48,22 @@ pub fn rpc(m: &str, p: &Value, home: &std::path::Path) -> Option<Value> {
 
 /// The web client's dev-profile bundle, read once per asset and kept (a dozen files at most): from `BACKPLANE_DEV_WEB_DIST`, else this checkout's
 /// web/dist-dev-profile/. None when there is none: the embedded web/dist is served as in any build.
-pub fn web_asset(path: &str) -> Option<&'static [u8]> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<&'static [u8]>>>> = std::sync::OnceLock::new();
+/// Its gzip form and tag are made on that first read (a release has them from build.rs).
+pub fn web_asset(path: &str) -> Option<&'static WebAsset> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<&'static WebAsset>>>> = std::sync::OnceLock::new();
     let dir = std::env::var_os("BACKPLANE_DEV_WEB_DIST").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist-dev-profile")));
     let rel = path.strip_prefix("/assets/").map(|r| format!("assets/{r}"))?;
     if rel.contains("..") { return None }
     let mut c = CACHE.get_or_init(Default::default).lock().unwrap();
-    *c.entry(rel.clone()).or_insert_with(|| std::fs::read(dir.join(rel)).ok().map(|b| &*Box::leak(b.into_boxed_slice())))
+    *c.entry(rel.clone()).or_insert_with(|| std::fs::read(dir.join(rel)).ok().map(|plain| {
+        use {sha2::Digest, std::io::Write};
+        let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+        let gz = z.write_all(&plain).and_then(|()| z.finish()).unwrap_or_default();
+        let etag = format!("W/\"{}\"", hex::encode(&sha2::Sha256::digest(&plain)[..16]));
+        &*Box::leak(Box::new(WebAsset { plain, gz, etag }))
+    }))
 }
+pub struct WebAsset { pub plain: Vec<u8>, pub gz: Vec<u8>, pub etag: String }
 
 const USAGE: &str = "usage: backplane-hub dev-profile report [--home DIR] [--json] [--top N] [--traces N] [--commit SHA] [--app hub|gpui] [--prefix rpc.]
        backplane-hub dev-profile diff   [--home DIR] [--json] [--base SHA] [--head SHA] [--app hub|gpui] [--min-samples N] [--rel 0.10] [--abs-ms 0.25] [--fail-on-regress]

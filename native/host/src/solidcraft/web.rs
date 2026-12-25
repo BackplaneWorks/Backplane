@@ -1345,7 +1345,7 @@ async fn write_http_text<W: AsyncWrite + Unpin>(
     w.flush().await
 }
 
-fn accepts_gzip(req: &Req) -> bool {
+pub(crate) fn accepts_gzip(req: &Req) -> bool {
     req.header("accept-encoding").split(',').any(|part| {
         let mut tokens = part.trim().split(';');
         let Some(enc) = tokens.next().map(str::trim) else {
