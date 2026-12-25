@@ -166,7 +166,7 @@ fn hub_scope() -> Option<Vec<String>> {
     let s = crate::scopeprobe::probe(&|p| std::process::Command::new(p), &[], &wanted);
     /* i18n-ok: a log line, never drawn */ eprintln!("launch: hub scope: {}", crate::scopeprobe::describe(&s, &wanted));
     if !s.ok { return None }
-    /* i18n-ok: systemd-run arguments, never drawn */ let mut a: Vec<String> = ["--user", "--scope", "-q", "--collect"].iter().map(|s| s.to_string()).collect();
+    let mut a = crate::scopeprobe::scope_base_args(s.no_expand);
     a.extend(crate::scopeprobe::p_args(&s.props)); a.push("--".into()); Some(a)
 }
 /// The end of the hub's log, for the words when it did not start.

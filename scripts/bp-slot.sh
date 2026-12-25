@@ -19,7 +19,7 @@ fi
 while :; do
   s=1
   while [ "$s" -le "$N" ]; do
-    flock -n -o -E 200 "$B/.slot.$s" timeout 3000 systemd-run --user --scope -q -- sh -c "$CMD"
+    BP_SLOT_CMD=$CMD flock -n -o -E 200 "$B/.slot.$s" timeout 3000 systemd-run --user --scope -q -- sh -c 'set -- "$BP_SLOT_CMD"; unset BP_SLOT_CMD; exec sh -c -- "$1"'
     rc=$?; [ "$rc" = 200 ] || exit "$rc"
     s=$((s+1))
   done

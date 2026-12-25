@@ -127,6 +127,7 @@ esac
 [ -x "$BIN/backplane-hub" ] && [ -x "$BIN/backplane-gpui" ] || die "no hub and window in $BIN"
 [ -n "${DISPLAY:-}" ] || die "no \$DISPLAY"
 mkdir -p "$H"; chmod 700 "$D" "$H"
+SD_NOEXP=(); [ "$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')" -ge 254 ] 2>/dev/null && SD_NOEXP=(--expand-environment=no)
 if [ -s "$H/events.jsonl" ] && [ ! -f "$D/.fresh" ]; then die "$H holds a log that fresh mode did not make: pick another FRESH_DIR"; fi
 rm -f "${D:?}/.stopped"; touch "$D/.fresh"; [ -e "$H/hub.owner" ] || echo "fresh.sh" > "$H/hub.owner"   # this home is ours (the hub refuses an unmarked log over a megabyte as someone else's data)
 if ! alive "$(pid hub)"; then
@@ -158,11 +159,11 @@ if ! alive "$(pid hub)"; then
   if [ -x "$BIN/backplane" ]; then
     case "$(realpath -m "$BIN")" in "$(realpath -m "$DEV/builds")"/*) WHICH=(--builds "$DEV" --build "$(basename "$BIN")");; *) WHICH=(--bin "$BIN");; esac
     ( exec setsid env -u BACKPLANE_AGENT_OWNER BACKPLANE_NO_UPDATE=1 ${ATMP[@]+"${ATMP[@]}"} ${FRESH_TAILNET_PORT:+BACKPLANE_HTTPS_PORT=$FRESH_TAILNET_PORT} ${BACKPLANE_COMMIT:+BACKPLANE_COMMIT=$BACKPLANE_COMMIT} \
-        systemd-run --user --scope -q -p ManagedOOMPreference=avoid -p OOMPolicy=continue -- "$BIN/backplane" hub run --home "$H" --port "$PORT" --host 127.0.0.1 "${WHICH[@]}" --log "$D/hub.log" --pidfile "$D/hub.pid" --default -- ${TN:---no-tailscale} --foreground \
+        systemd-run --user --scope ${SD_NOEXP[@]+"${SD_NOEXP[@]}"} -q -p ManagedOOMPreference=avoid -p OOMPolicy=continue -- "$BIN/backplane" hub run --home "$H" --port "$PORT" --host 127.0.0.1 "${WHICH[@]}" --log "$D/hub.log" --pidfile "$D/hub.pid" --default -- ${TN:---no-tailscale} --foreground \
         >> "$D/hub.log" 2>&1 < /dev/null ) &
   else
     ( exec setsid env BACKPLANE_NO_UPDATE=1 ${ATMP[@]+"${ATMP[@]}"} ${FRESH_TAILNET_PORT:+BACKPLANE_HTTPS_PORT=$FRESH_TAILNET_PORT} ${BACKPLANE_COMMIT:+BACKPLANE_COMMIT=$BACKPLANE_COMMIT} \
-        systemd-run --user --scope -q -p ManagedOOMPreference=avoid -p OOMPolicy=continue -- "$BIN/backplane-hub" --home "$H" --port "$PORT" --host 127.0.0.1 ${TN:---no-tailscale} --foreground \
+        systemd-run --user --scope ${SD_NOEXP[@]+"${SD_NOEXP[@]}"} -q -p ManagedOOMPreference=avoid -p OOMPolicy=continue -- "$BIN/backplane-hub" --home "$H" --port "$PORT" --host 127.0.0.1 ${TN:---no-tailscale} --foreground \
         >> "$D/hub.log" 2>&1 < /dev/null ) &
   fi
   echo $! > "$D/hub.pid"
@@ -183,7 +184,7 @@ if ! alive "$(pid hub)"; then
 fi
 alive "$(pid client)" && { echo "window already open (pid $(pid client))"; exit 0; }
 # the window: in a scope of its own, oomd's last pick too (it used to land in whatever cgroup started it: the watchdog's, a watcher's)
-SCOPE=(); command -v systemd-run > /dev/null && [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ] && SCOPE=(systemd-run --user --scope -q --collect -p ManagedOOMPreference=avoid -p OOMPolicy=continue --)
+SCOPE=(); command -v systemd-run > /dev/null && [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ] && SCOPE=(systemd-run --user --scope ${SD_NOEXP[@]+"${SD_NOEXP[@]}"} -q --collect -p ManagedOOMPreference=avoid -p OOMPolicy=continue --)
 ( exec setsid env DISPLAY="$DISPLAY" ${BACKPLANE_GPUI_ASSETS:+BACKPLANE_GPUI_ASSETS="$BACKPLANE_GPUI_ASSETS"} BACKPLANE_GPUI_ASSETS="${BACKPLANE_GPUI_ASSETS:-$BIN/assets}" \
     ${SCOPE[@]+"${SCOPE[@]}"} "$BIN/backplane-gpui" --url "http://127.0.0.1:$PORT" --token-file "$H/token" > "$D/client.log" 2>&1 < /dev/null ) &
 echo $! > "$D/client.pid"; echo "window open on $DISPLAY (pid $(pid client)); stop with: $0 stop"

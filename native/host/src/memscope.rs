@@ -137,6 +137,7 @@ pub fn init() {
     }
     let capped = s.as_ref().map_or(false, |s| s.props.iter().any(|p| p.starts_with("MemoryMax=")));
     let high_capped = s.as_ref().map_or(false, |s| s.props.iter().any(|p| p.starts_with("MemoryHigh=")));
+    let no_expand = s.as_ref().map_or(false, |s| s.no_expand);
     if on {
         let (sh, sm, sw) = (slice_high().unwrap_or_else(|| "infinity".into()), slice_max(), slice_swap_max());
         let mut sp = vec!["--user".to_string(), "set-property".into(), "--runtime".into(), slice()];
@@ -155,6 +156,7 @@ pub fn init() {
     }
     let _ = CAPPED.set(capped);
     let _ = HIGH_CAPPED.set(high_capped);
+    let _ = NO_EXPAND.set(no_expand);
     let _ = ON.set(on);
 }
 /// Whether a scope can be made here: the probe found it so (and no scoped launch has failed since), or the probe has not run (a command-line
@@ -170,8 +172,26 @@ pub fn takes(prop: &str) -> bool {
 /// Whether systemd took MemoryMax / MemoryHigh in a scope here (else scopes go on, uncapped).
 static CAPPED: OnceLock<bool> = OnceLock::new();
 static HIGH_CAPPED: OnceLock<bool> = OnceLock::new();
+/// Whether `systemd-run` accepts `--expand-environment=no` here (systemd >= 254).
+static NO_EXPAND: OnceLock<bool> = OnceLock::new();
 fn capped() -> bool { *CAPPED.get().unwrap_or(&true) }
 fn high_capped() -> bool { *HIGH_CAPPED.get().unwrap_or(&true) }
+/// Whether `systemd-run` here accepts `--expand-environment=no` (from `init()`, or lazily probed via `--version` if `init()` did not run).
+pub fn no_expand() -> bool {
+    *NO_EXPAND.get_or_init(|| {
+        if !cfg!(target_os = "linux") { return false }
+        let prog = crate::scopeprobe::program();
+        crate::proc::std_cmd(crate::proc::Kind::Local, &prog)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| crate::scopeprobe::supports_no_expand(crate::scopeprobe::parse_version(&String::from_utf8_lossy(&o.stdout))))
+            .unwrap_or(false)
+    })
+}
 
 /// Where a scoped launch's systemd-run would have said why it failed: its stderr pipe (read, and put back when it was not that), the file its
 /// stderr went to (a job's output), or nowhere (`Assume`: a long-lived helper ending at once with systemd-run's exit code 1 is taken as one).
@@ -223,7 +243,7 @@ pub fn wrap(what: &str) -> Option<Vec<String>> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let max = capped().then(scope_max);
     let high = if throttle() && high_capped() { max.as_deref().and_then(high_from_max) } else { None };
-    Some(args_with_high(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), max.as_deref(), &slice(), &props()))
+    Some(args_with_opts(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), max.as_deref(), &slice(), &props(), no_expand()))
 }
 /// The hub's own long-lived helpers, each in a scope of its own outside the hub's (a kill there never stops the hub, and never takes the hub's
 /// other children with it): the embedded KiCad (`kicad`: in bpkicad.slice, BACKPLANE_KICAD_MEM_MAX, 12G by default: lane A's real boards peak at
@@ -233,7 +253,7 @@ pub fn wrap_helper(what: &str) -> Option<Vec<String>> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (slice, max) = helper_cap(what);
     let high = if throttle() && high_capped() && capped() { high_from_max(&max) } else { None };
-    Some(args_with_high(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), capped().then_some(max.as_str()), &slice, &props()))
+    Some(args_with_opts(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), capped().then_some(max.as_str()), &slice, &props(), no_expand()))
 }
 pub fn helper_cap(what: &str) -> (String, String) {
     let env = |k: &str, d: &str| std::env::var(k).ok().filter(|v| valid_size(v)).unwrap_or_else(|| d.into());
@@ -274,7 +294,11 @@ pub fn args_with(what: &str, hub: u32, n: u64, max: Option<&str>, slice: &str, p
 }
 /// ... with optional `MemoryHigh` (`high`), optional `MemoryMax` (`max`), and `props`.
 pub fn args_with_high(what: &str, hub: u32, n: u64, high: Option<&str>, max: Option<&str>, slice: &str, props: &[String]) -> Vec<String> {
-    let mut a: Vec<String> = ["--user", "--scope", "-q", "--collect"].iter().map(|s| s.to_string()).collect();
+    args_with_opts(what, hub, n, high, max, slice, props, false)
+}
+/// ... plus optional `--expand-environment=no` (`no_expand`, systemd >= 254).
+pub fn args_with_opts(what: &str, hub: u32, n: u64, high: Option<&str>, max: Option<&str>, slice: &str, props: &[String], no_expand: bool) -> Vec<String> {
+    let mut a = crate::scopeprobe::scope_base_args(no_expand);
     a.push(format!("--slice={slice}")); a.push(format!("--unit=bp-{what}-{hub}-{n}"));
     if let Some(h) = high { a.push("-p".into()); a.push(format!("MemoryHigh={h}")); }
     if let Some(m) = max { a.push("-p".into()); a.push(format!("MemoryMax={m}")); }
@@ -417,6 +441,11 @@ mod tests {
             assert_eq!(scope_high(), None);
         }
         if std::env::var_os("BACKPLANE_SLICE_MEM_HIGH").is_none() { assert_eq!(slice_high(), None); }
+        let ne = args_with_opts("work", 7, 3, None, Some("40%"), "bpagent.slice", &[], true);
+        let pos_ne = ne.iter().position(|x| x == "--expand-environment=no").expect("--expand-environment=no present");
+        let pos_dd = ne.iter().position(|x| x == "--").expect("-- present");
+        assert!(pos_ne < pos_dd, "--expand-environment=no must precede --: {ne:?}");
+        assert!(!args_with_opts("work", 7, 3, None, Some("40%"), "bpagent.slice", &[], false).iter().any(|x| x == "--expand-environment=no"));
     }
     /// A scope systemd would not make (an older systemd's "Unknown assignment: OOMPolicy=continue"): the same launch again unscoped, and the
     /// command runs; one that systemd made runs scoped.
@@ -487,24 +516,69 @@ pub mod probe_tests {
         let probe = |name: &str, v: u32, rejects: &[&str]| { let (d, f) = fake(name, v, rejects, false); let s = probe_in(&|p| Command::new(p), f.to_str().unwrap(), true, &[], &want); (s, scopes_made(&f), d) };
 
         let (s, made, _d) = probe("v249", 249, &["OOMPolicy"]);
-        assert!(s.ok, "{s:?}"); assert_eq!(s.props, no_oom); assert_eq!(made.len(), 1, "one probe scope: {made:?}");
-        assert!(!made.iter().any(|m| m.contains("OOMPolicy")), "249 is never asked for OOMPolicy: {made:?}");
+        assert!(s.ok, "{s:?}"); assert!(!s.no_expand); assert_eq!(s.props, no_oom); assert_eq!(made.len(), 1, "one probe scope: {made:?}");
+        assert!(!made.iter().any(|m| m.contains("OOMPolicy") || m.contains("--expand-environment")), "249 is never asked for OOMPolicy or --expand-environment: {made:?}");
         assert_eq!(describe(&s, &want), "systemd 249; without OOMPolicy=continue (not supported here)");
 
         let (s, made, _d) = probe("v252-0", 252, &["OOMPolicy"]); // 252.0: refuses it, so the retry leaves it out
-        assert!(s.ok); assert_eq!(s.props, no_oom); assert!(made[0].contains("OOMPolicy=continue"), "{made:?}");
+        assert!(s.ok); assert!(!s.no_expand); assert_eq!(s.props, no_oom); assert!(made[0].contains("OOMPolicy=continue"), "{made:?}");
         assert!(!made[1].contains("-p "), "then the scope alone: {made:?}");
         assert_eq!(made.len(), 6, "all four at once, the scope alone, then each of the four alone: {made:?}");
 
         let (s, made, _d) = probe("v252-39", 252, &[]); // Debian 12's 252.39 takes it
-        assert_eq!(s.props, want); assert_eq!(made.len(), 1);
+        assert!(!s.no_expand); assert_eq!(s.props, want); assert_eq!(made.len(), 1);
 
-        for v in [253, 255] {
+        let (s, made, _d) = probe("v253", 253, &[]);
+        assert!(s.ok); assert!(!s.no_expand); assert_eq!(s.props, want); assert_eq!(made.len(), 1);
+        assert!(!made[0].contains("--expand-environment"), "253 does not take --expand-environment=no: {made:?}");
+
+        for v in [254, 255, 259] {
             let (s, made, _d) = probe(&format!("v{v}"), v, &[]);
-            assert!(s.ok); assert_eq!(s.props, want, "systemd {v}"); assert_eq!(made.len(), 1, "systemd {v}: one probe scope");
+            assert!(s.ok); assert!(s.no_expand, "systemd {v} takes --expand-environment=no"); assert_eq!(s.props, want, "systemd {v}"); assert_eq!(made.len(), 1, "systemd {v}: one probe scope");
+            assert!(made[0].contains("--expand-environment=no"), "systemd {v}: {made:?}");
             assert_eq!(describe(&s, &want), format!("systemd {v}"));
         }
         let (s, _, _d) = probe("v253-odd", 253, &["OOMPolicy"]); // a build that refuses it anyway: the probe, not the version, decides
-        assert!(s.ok); assert_eq!(s.props, no_oom);
+        assert!(s.ok); assert!(!s.no_expand); assert_eq!(s.props, no_oom);
+
+        // A build whose version is 254..257 (or unknown) that rejects --expand-environment=no falls back cleanly without it,
+        // and describe() reports the missing flag.
+        for (name, ver_line) in [("v254-no-flag", "systemd 254 (test)"), ("unknown-no-flag", "custom-init 1.0")] {
+            let d = crate::plat::tmp::dir(&format!("scopeprobe-{name}"));
+            let p = d.join("systemd-run");
+            let body = format!("#!/bin/sh\ncase \"$1\" in --version) echo \"{ver_line}\"; exit 0;; esac\nfor a; do case \"$a\" in --expand-environment=*) echo \"systemd-run: unrecognized option '$a'\" >&2; exit 1;; esac; done\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n");
+            std::fs::write(&p, body).unwrap();
+            use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for _ in 0..200 { match Command::new(&p).arg("--version").stdout(Stdio::null()).status() { Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)), _ => break } }
+            let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
+            assert!(s.ok, "{name}: {s:?}");
+            assert!(!s.no_expand, "{name}: should fall back to no_expand=false");
+            assert_eq!(s.props, want, "{name}: should still keep all wanted props");
+            assert!(describe(&s, &want).contains("--expand-environment=no"), "{name}: describe should note missing flag: {}", describe(&s, &want));
+        }
+
+        // systemd >= 258 expands --scope argv by default: never fail open to no_expand=false on either
+        // a refused option or a transient timeout / D-Bus error.
+        {
+            let d = crate::plat::tmp::dir("scopeprobe-v259-timeout");
+            let p = d.join("systemd-run");
+            let ctr = d.join("cnt");
+            let body = format!("#!/bin/sh\ncase \"$1\" in --version) echo \"systemd 259 (test)\"; exit 0;; esac\nn=$(cat \"{}\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"{}\"\nif [ \"$n\" -le 2 ]; then echo \"Connection timed out\" >&2; exit 1; fi\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n", ctr.display(), ctr.display());
+            std::fs::write(&p, body).unwrap();
+            use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for _ in 0..200 { match Command::new(&p).arg("--version").stdout(Stdio::null()).status() { Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)), _ => break } }
+            let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
+            assert!(!s.ok, "v259 transient timeout must NOT fail open to no_expand=false: {s:?}");
+        }
+        {
+            let d = crate::plat::tmp::dir("scopeprobe-v258-refused");
+            let p = d.join("systemd-run");
+            let body = "#!/bin/sh\ncase \"$1\" in --version) echo \"systemd 258 (test)\"; exit 0;; esac\nfor a; do case \"$a\" in --expand-environment=*) echo \"systemd-run: unrecognized option '$a'\" >&2; exit 1;; esac; done\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n";
+            std::fs::write(&p, body).unwrap();
+            use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for _ in 0..200 { match Command::new(&p).arg("--version").stdout(Stdio::null()).status() { Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)), _ => break } }
+            let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
+            assert!(!s.ok, "v258 refusing --expand-environment=no must disable scopes rather than run unsafely: {s:?}");
+        }
     }
 }

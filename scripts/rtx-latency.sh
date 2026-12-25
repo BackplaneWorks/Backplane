@@ -5,7 +5,8 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd); OUT=$ROOT/build/gpui/results/desktop/rtx; mkdir -p $OUT
 if [ -z "${RTX_INNER:-}" ]; then
-  RTX_INNER=1 exec systemd-run --user --scope -q sh "$0" "$@"
+  SD_NOEXP=; [ "$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')" -ge 254 ] 2>/dev/null && SD_NOEXP=--expand-environment=no
+  RTX_INNER=1 exec systemd-run --user --scope $SD_NOEXP -q -- sh "$0" "$@"
 fi
 X=$ROOT/build/gpui/xvfb
 python3 - > $OUT/script.json <<'PY'

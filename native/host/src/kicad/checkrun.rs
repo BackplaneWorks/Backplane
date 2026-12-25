@@ -920,11 +920,13 @@ fn lib_free_config(hub: &Hub, version: &str) -> PathBuf {
 pub(crate) fn low_priority(argv: &[String]) -> tokio::process::Command {
     #[cfg(unix)] let mut c = {
         // only where the hub's probe found scopes usable (memscope.rs), with only the properties this systemd takes
-        let scope = cfg!(target_os = "linux") && std::env::var_os("BACKPLANE_CHECKS_NO_SCOPE").is_none() && !NO_SCOPE.load(std::sync::atomic::Ordering::Relaxed) && crate::memscope::usable() && on_path("systemd-run")
+        let sr = crate::scopeprobe::program();
+        let scope = cfg!(target_os = "linux") && std::env::var_os("BACKPLANE_CHECKS_NO_SCOPE").is_none() && !NO_SCOPE.load(std::sync::atomic::Ordering::Relaxed) && crate::memscope::usable() && (Path::new(&sr).is_file() || on_path(&sr))
             && std::env::var_os("XDG_RUNTIME_DIR").map_or(false, |d| Path::new(&d).join("bus").exists());
-        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, if scope { "systemd-run" } else { "nice" });
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, if scope { sr.as_str() } else { "nice" });
         if scope {
-            c.args(["--user", "--scope", "-q", "--collect", "--slice=bpkicad.slice"]);
+            c.args(crate::scopeprobe::scope_base_args(crate::memscope::no_expand()));
+            c.arg("--slice=bpkicad.slice");
             for p in ["MemoryMax=50%", "ManagedOOMPreference=none"] { if crate::memscope::takes(p) { c.args(["-p", p]); } }
             c.args(["--", "nice"]);
         }
