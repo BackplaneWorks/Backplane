@@ -510,7 +510,7 @@ pub fn view(h: &History, people: &[Value], zone: &str, now: u64, frame: &str) ->
             let lead = leads(w, &bars);
             let slot = h.slots.get(&format!("{hist}|{}", if lead { f } else { "" })).copied().unwrap_or(NEUTRAL);
             // two accounts of one email are told apart by the name the person gave one of them
-            let two = e["logins"].as_array().into_iter().flatten().any(|x| x["provider"] == l["provider"] && s(x, "hist") != raw && !s(x, "hist").is_empty());
+            let two = e["logins"].as_array().into_iter().flatten().any(|x| x["provider"] == l["provider"] && !s(x, "hist").is_empty() && h.known_as(s(x, "hist")) != hist);
             let (title, label) = (s(e, "title"), s(l, "label"));
             let who = if title == s(l, "title") { String::new() } else if two && !label.is_empty() && !label.eq_ignore_ascii_case(title) { format!("{title} · {label}") } else { title.to_string() };
             let one = json!({"id":id,"ids":[id],"provider":l["provider"],"name":l["title"],"who":who,"window":b["name"],"slot":slot,"main":lead,"used":used,"text":format!("{}%", used.round() as u64),"tone":tone,"at":at,
@@ -925,6 +925,10 @@ mod tests {
         h.note(&p); let v = view(&h, &p, "", T, "24h"); let s = group(&v, "300")["series"].as_array().unwrap().clone();
         assert_eq!(s.iter().map(|s| (s["who"].as_str().unwrap(), s["used"].as_f64().unwrap(), s["segs"][0]["pts"].as_array().unwrap().len())).collect::<Vec<_>>(), [("sam@example.com", 20.0, 2), ("sam@example.com · Work", 70.0, 1)], "the login's line goes on from the log's reading");
         assert_ne!(s[0]["slot"], s[1]["slot"]);
+        // a sync token names no organization: it is the same account, and needs no name to be told by
+        let c = |kind: &str, org: &str, label: &str| json!({"provider":"claude","title":"Claude","kind":kind,"hist":hist_key("claude", "a@example.com", org),"at":T,"out":false,"label":label,"bars":[bar("300", 10.0, T + 3600)]});
+        let p = vec![json!({"key":"a@example.com","title":"a@example.com","logins":[c("cli", "o", ""), c("sync", "", "Laptop")]})]; let mut h = History::default(); h.note(&p); let v = view(&h, &p, "", T, "24h");
+        assert_eq!(group(&v, "300")["series"].as_array().unwrap().iter().map(|s| s["who"].as_str().unwrap()).collect::<Vec<_>>(), ["a@example.com"]);
     }
     #[test] fn only_a_full_window_says_how_long_an_account_is_out() {
         let mut p = person("a@example.com", "", T, json!([bar("300", 100.0, T + 3600), bar("10080", 20.0, T + 400_000)])); p[0]["logins"][0]["out"] = json!(true);
