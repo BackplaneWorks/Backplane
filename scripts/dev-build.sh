@@ -12,7 +12,6 @@
 #      KEEP_STAGE=1 (with --no-cut: keep the staged build in $DEV/.stage.XXXX and print its path; without it the stage is removed like every other exit's),
 #      PROFILE (cargo profile, default fast; release for fat LTO), HOST_TARGET / GPUI_TARGET / VOICE_TARGET (a CARGO_TARGET_DIR for each crate), ASSETS (an assets/ folder to ship; default the one in the build now current), JOBS (default: about 2 GB of free memory a job, a share of the cores, at most 28), BUILD_SLOTS / BUILD_LOCK_DIR / NO_SCCACHE (scripts/lib-buildslot.sh).
 set -u
-declare -A KEY   # the gate fills it; a cut built on a Boat box reads it without having gated here (an undeclared KEY made `${KEY[hub]}` an arithmetic name: "hub: unbound variable")
 ROOT=${BUILD_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}; HERE=$(cd "$(dirname "$0")" && pwd)
 DEV=${GPUI_DEV_DIR:-$HOME/.backplane-gpui-dev}; ST=${BACKPLANE_DEV_STATUS:-$DEV/BUILD}; J=${JOBS:-}  # cargo -j: JOBS, else sized from free memory once the build lock is held (below)
 case " $* " in *" --no-cut "*) [ -n "${BACKPLANE_DEV_STATUS:-}" ] || ST=$DEV/BUILD.nocut.$$;; esac   # a build that publishes nothing must not write the person's progress strip
@@ -93,7 +92,6 @@ if [ "${BACKPLANE_DEV_PROFILE:-}" = 1 ]; then DEVF=dev-profile; HOSTF=(--feature
   # the web client with its profiler, into web/dist-dev-profile/ (never web/dist): the dev-profile hub serves it from there
   (cd "$ROOT/web" && bun build.ts --dev-profile) >&2 || echo "warning: the web client's dev-profile bundle did not build: the hub serves the plain one" >&2; fi
 # the voice helper: the hub looks for `backplane-voice` beside itself
-voicestep() { mark "voice"; CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-voice > "$LOG" 2>&1 || fail voice; }
 winstep() {
   mark "window"
   local BACKPLANE_COMMIT=   # the profiler reads the staged COMMIT for dev cuts
@@ -104,7 +102,6 @@ winstep() {
   grep 'Finished .* profile' "$LOG" | tail -1 | sed 's/^ */build: window /'
 }
 # `backplane`, the guard (native/guard): a small crate of its own, built first
-guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$LOG" 2>&1 || fail guard; }
 # the four builds: four crates, four target dirs, so no cargo lock is shared. When free memory is tight (under BQ_SEQ_BUILD_GB, default 24 GiB or 14 on warm Boat fast builds),
 # finish host+guard+voice before linking/building the window so hub and gpui do not double peak RSS and trigger systemd-oomd.
 buildall() {

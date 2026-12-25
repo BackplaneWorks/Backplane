@@ -38,15 +38,6 @@ for _ in range(30):
     if not x.XQueryTree(d, ctypes.c_ulong(f), ctypes.byref(root), ctypes.byref(par), ctypes.byref(ch), ctypes.byref(n)) or par.value in (0, root.value): break
     f = par.value
 print(0)' "$SHOWN"; }
-focus_info() { python3 -c 'import ctypes,ctypes.util,os
-x=ctypes.CDLL(ctypes.util.find_library("X11")); x.XOpenDisplay.restype=ctypes.c_void_p; d=ctypes.c_void_p(x.XOpenDisplay(os.environ["DISPLAY"].encode()))
-w=ctypes.c_ulong(); r=ctypes.c_int(); x.XGetInputFocus(d, ctypes.byref(w), ctypes.byref(r)); f=w.value
-root=ctypes.c_ulong(); par=ctypes.c_ulong(); ch=ctypes.POINTER(ctypes.c_ulong)(); n=ctypes.c_uint(); out=[]
-for _ in range(8):
-    nm=ctypes.c_char_p(); x.XFetchName(d, ctypes.c_ulong(f), ctypes.byref(nm)); out.append(f"{f:#x}:{(nm.value or b"").decode(errors="replace")[:30]}")
-    if not x.XQueryTree(d, ctypes.c_ulong(f), ctypes.byref(root), ctypes.byref(par), ctypes.byref(ch), ctypes.byref(n)) or par.value in (0, root.value): break
-    f = par.value
-print(" < ".join(out))'; }
 closed() { python3 -c 'import json,sys
 n=0
 for l in open(sys.argv[1], errors="ignore").read().splitlines()[int(sys.argv[2]):]:
@@ -74,10 +65,10 @@ check "a click gives KiCad the keyboard" "$(in_kicad)"
 # L1, L2, L3
 N0=$(wc -l <"$OUT/client.log")
 python3 "$XINPUT_PY" chord ctrl k; sleep 1.0
-echo "INFO focus after Ctrl+K: $(focus_info)"
+echo "INFO focus after Ctrl+K: $(xfocus_chain)"
 check "L1 Ctrl+K pressed in KiCad opens the palette" "$(tail -n +"$N0" "$OUT/client.log" | grep -q '"kicad_key_dispatch":"ctrl-k"' && [ "$(in_kicad)" = 0 ] && echo 1 || echo 0)" "$(tail -n +"$N0" "$OUT/client.log" | grep -o '"kicad_key[^}]*' | head -3 | tr '\n' ' ')"
 python3 "$XINPUT_PY" key Escape; sleep 0.8
-echo "INFO focus after Escape: $(focus_info)"
+echo "INFO focus after Escape: $(xfocus_chain)"
 echo "INFO after Escape: $(tail -n +"$N0" "$OUT/client.log" | grep -o '"kicad_loan_back":[a-z]*,"moved":[a-z]*' | tail -1)"
 check "L2 Escape shuts the palette and KiCad has the keyboard again" "$(in_kicad)"
 C=$(hotkey_acts l2)

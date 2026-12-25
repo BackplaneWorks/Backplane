@@ -31,8 +31,6 @@ MARKERS = {"pre": "qpre", "post": "qpost"}
 BG_MARKER = "qbg" * 40
 A2_MARKER = "qatwoqatwo"
 
-GATES = ("a", "b", "c", "d", "e", "f", "g")
-
 # The shots the gates read (each is captured, privacy-checked and carries the hub's session inventory); the `auto-act-*` shots only
 # release the watcher's action and are not evidence.
 AUTO_SHOTS = (
@@ -372,9 +370,6 @@ def evaluate_auto_gates(
              "needs the rail reconcile: the client issues no Automatic attach from `viewer.mode` yet (the hub's AUTO_PLATFORMS is empty) "
              "and the setting is not in the client; nothing to observe until then"),
     ]
-
-
-KEY_LOGS = ("kicad_auto_keys_taken", "kicad_auto_to_deliberate", "kicad_key", "kicad_key_dispatch")
 
 
 def _gate_a(marks, kt, logs, comp, caps, actions, parsed) -> dict:

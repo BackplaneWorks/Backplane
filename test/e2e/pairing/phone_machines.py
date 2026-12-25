@@ -143,7 +143,6 @@ def main():
         check("thread.create in a far project", r.get("thread", {}).get("id", "").endswith("~") is False and "~" in r.get("thread", {}).get("id", ""), json.dumps(r)[:300])
         made = bots.until(lambda: next((e for e in bots.log_of(hb) if e.get("$") == "ThreadCreated" and e.get("project") == "p2" and e.get("title") != "other thread"), None), 30)
         check("B made it in its project", bool(made))
-        r = d.ok("thread.create", {"project": "p1", "title": "via newOn"}) if False else None
         # links
         lr = d.ok("link.resolve", {"url": f"backplane://thread/{mk['name']}~t-b"}); check("backplane://thread/<machine>~<id> resolves", lr.get("kind") == "thread" and lr["thread"] == far["id"], json.dumps(lr))
         # viewers

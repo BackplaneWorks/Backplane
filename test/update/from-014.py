@@ -132,8 +132,6 @@ def prove_set(gtag):
         try: os.killpg(q.pid, signal.SIGTERM); q.wait(30)
         except Exception: pass
     if not r2: no("same-set", "the clean import of the snapshot never finished: " + open(os.path.join(T, "clean-hub.log"), errors="replace").read()[-300:]); return
-    # what 0.14 wrote after the snapshot: the ids its log's later lines carry
-    with open(fl, "rb") as f: f.seek(sl); tail = f.read().decode(errors="replace")
     report, bad = [], False
     for kind, key in (("ThreadCreated", "id"), ("MessagePosted", "msg")):
         snap_ids = ids_lines(os.path.join(snap, "events.jsonl"), kind, key); fin_ids = ids_lines(fl, kind, key)

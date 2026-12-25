@@ -53,14 +53,5 @@ try {
   const r=await v.rpc('view.open',{session,cid:'probe-cid',version:1,hub:hubKey,generation:greeting?.generation,epoch:greeting?.epoch,viewControl:1,windowProjection:0,requestRevision:1,target:{kind:'recent',id:''},viewId:''},8000);
   const res=r?.o?.result;
   console.log('probe view.open:',r?(r.o.ok?'ok':'error '+JSON.stringify(r.o).slice(0,200)):'NO REPLY', res?('keys '+Object.keys(res).join(',')):'');
-  if(res){
-    const input={hub:hubKey,target:{kind:'recent',id:''},session};
-    const m=await import('../../../../src/mobile/thin-native-host-307265.js');
-    console.log('probe validateNativeResult307265:',m.validateNativeResult307265(res,input),' validateNativeSidebar307265:',m.validateNativeSidebar307265(res,input,true));
-    const sh=res.shown||{},ov=res.overlay||{};
-    const t=x=>x===undefined?'undefined':x===null?'null':Array.isArray(x)?'array'+x.length:typeof x;
-    console.log('probe fields: remoteReady',res.remoteReady,'| shown.hub',sh.hub,'| overlay.key',ov.key,'| shown.online',t(sh.online),'| version/error/note/empty',['version','error','note','empty'].map(k=>t(sh[k])).join('/'),'| hubs/found/projects/bots/rooms',['hubs','found','projects','bots','rooms'].map(k=>t(sh[k])).join('/'),'| active/legacy',t(sh.active),t(sh.legacy),'| nativeSidebar',sh.nativeSidebar,ov.j?.nativeSidebar,'| window',res.window?Object.keys(res.window).join(','):t(res.window),'| session.rid',typeof res.session?.rid,'| nextTarget',t(res.nextTarget),'| cmds',t(res.cmds));
-    console.log('probe sidebarPages:',JSON.stringify(sh.sidebarPages)?.slice(0,300));
-  }
 } catch(e){console.log('probe view validation error:',String(e).slice(0,300))}
 process.exit(0);

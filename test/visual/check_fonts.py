@@ -86,7 +86,7 @@ def selftest(fontdir):
         for i, t in enumerate(LINES): fn(d, i, t)
         return im
     good = sheet(lambda d, i, t: draw(d, (16, 16 + 24 * i + 5), t, bold if i == 4 else reg, FG["dark"]))
-    good = good  # the CJK line needs wide glyphs: draw ideographs as blocks like a fallback font would
+    # the CJK line needs wide glyphs: draw ideographs as blocks like a fallback font would
     gd = ImageDraw.Draw(good); gd.rectangle((16, 16 + 72 + 5, 16 + 7.8 * 8 + 8, 16 + 72 + 18), outline=FG["dark"])
     wrong = sheet(lambda d, i, t: d.text((16, 16 + 24 * i + 5), t, font=ImageFont.load_default(), fill=FG["dark"]))
     blank = Image.new("RGB", (1000, 160), BG["dark"])

@@ -55,7 +55,6 @@ final class Notify: XCTestCase {
         let n = (e.value as? String)?.count ?? 8
         d.type(e, String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(n, 8)) + text)
     }
-    func waitBanner(_ text: String, _ secs: TimeInterval) -> Bool { banner(text).waitForExistence(timeout: secs) }
     func noBanner(_ text: String, _ secs: TimeInterval) -> Bool { let end = Date().addingTimeInterval(secs); while Date() < end { if banner(text).exists { return false }; Thread.sleep(forTimeInterval: 0.2) }; return true }
     func home() { XCUIDevice.shared.press(.home); sleep(1) }
     /// on this simulator: a banner with one of the texts within `secs`, else its entry in Notification Center (a banner shown while the app was in front, or one that

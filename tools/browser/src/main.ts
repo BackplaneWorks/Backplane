@@ -12,7 +12,6 @@ import { createInterface } from "node:readline";
 import { chromium } from "./playwright.ts";
 import type { BrowserContext, CDPSession, Locator, Page } from "playwright-core";
 import { useBunWs } from "./bunws.ts";
-import { chromium as pwChromium } from "./playwright.ts";
 import { CefEngine, findCef, type CefOptions } from "./cef.ts";
 import { defaultEngine, saveTab, restoreTab } from "./session.ts";
 
@@ -538,11 +537,7 @@ async function adopt(o: Owner, p: Page): Promise<void> {
     void adopt(o, q).then(() => activate(o, q)).catch((e) => log(`popup: ${e}`));
   });
   // a page changes its title without navigating (a script, a single-page app): poll it once a second and tell the clients only when it changed
-  const poll = setInterval(() => {
-    if (p.isClosed()) { clearInterval(poll); return; }
-    void p.title().then((title) => { if (!p.isClosed() && (tabTitles.get(p) ?? "") !== title && ownerOf.get(p) === o) { tabTitles.set(p, title); tellTabs(o); } }).catch(() => {});
-  }, 1000);
-  poll.unref();
+  pollTitle(o, p);
   p.on("close", () => {
     o.tabs = o.tabs.filter((t) => t !== p);
     if (o.active !== p) { tellTabs(o); return; }
@@ -855,8 +850,15 @@ function castQuiet(o: Owner): void {
   void castCheck(o).catch(e => log(`cast: ${e}`));
 }
 
-// once a second: leases that ran out stop their screencast; an unwatched
-// page gets a still every IDLE_STILL_MS (written only when it changed)
+function pollTitle(o: Owner, p: Page): void {
+  const poll = setInterval(() => {
+    if (p.isClosed()) { clearInterval(poll); return; }
+    void p.title().then((title) => { if (!p.isClosed() && (tabTitles.get(p) ?? "") !== title && ownerOf.get(p) === o) { tabTitles.set(p, title); tellTabs(o); } }).catch(() => {});
+  }, 1000);
+  poll.unref();
+}
+
+// once a second: leases that ran out stop their screencast
 setInterval(() => {
   // no frames without a watcher: a page nobody holds a lease on is neither cast nor given stills (the native window shows its own page itself;
   // a phone's screen.jpg request is the lease, see the hub's `watch`)
@@ -1072,7 +1074,7 @@ function quick(name: string): void {
 // ---- an external CEF (the native client's embedded Chromium) ----
 // The client sends {op:"attach", endpoint:"http://127.0.0.1:PORT", urls:[...], active:N}: connect over CDP (once per endpoint) and make the page it shows
 // (the active tab's url) the owner's active page, so preview_* acts on what the person sees. "detach" drops it.
-const external = new Map<string, Awaited<ReturnType<typeof pwChromium.connectOverCDP>>>();
+const external = new Map<string, Awaited<ReturnType<typeof chromium.connectOverCDP>>>();
 const externalPages = new WeakSet<Page>();
 const externalCtx = new WeakSet<object>();
 // Several address notifications can race the first CDP connection. Two connections
@@ -1091,7 +1093,7 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
   let b = external.get(ep);
   if (!b || !b.isConnected()) {
     useBunWs(); process.env.PW_CHROMIUM_ATTACH_TO_OTHER = "1";
-    b = await pwChromium.connectOverCDP(ep, { timeout: 15000 });
+    b = await chromium.connectOverCDP(ep, { timeout: 15000 });
     external.set(ep, b);
     // a window the page opens is created paused for a debugger, and Playwright's own attach to it waits on it: resume it (see resume.ts)
     const rs = await fetch(`${ep.replace(/\/$/, "")}/json/version`).then((r) => r.json()).then((j: any) => resumePaused(String(j.webSocketDebuggerUrl))).catch(() => null);
@@ -1113,11 +1115,7 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
       if (o.recording && p === o.active) recordNavigate(o, f.url());
       tellTabs(o); if (p === o.active) send({ event: "navigated", page: o.name, url: f.url() }); } });
     // playwright has no title event: poll the attached page's title (and address) once a second, telling the clients only when one changed
-    const poll = setInterval(() => {
-      if (p.isClosed()) { clearInterval(poll); return; }
-      void p.title().then((title) => { if (!p.isClosed() && (tabTitles.get(p) ?? "") !== title && ownerOf.get(p) === o) { tabTitles.set(p, title); tellTabs(o); } }).catch(() => {});
-    }, 1000);
-    poll.unref();
+    pollTitle(o, p);
     p.on("close", () => { o.tabs = o.tabs.filter((t) => t !== p); if (o.active === p) o.active = o.tabs[o.tabs.length - 1] ?? null; tellTabs(o); });
   }
   // teach mode records the person's native clicks on this page: the recorder's binding and script go into the external browser's own context

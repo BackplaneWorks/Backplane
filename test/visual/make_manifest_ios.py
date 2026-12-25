@@ -75,11 +75,8 @@ def geoms(dev, scheme, page):
         m = re.match(r"(cat\w*:\S+) ([\d.-]+) ([\d.-]+) ([\d.-]+) ([\d.-]+)", line)
         if m:
             g.append((m.group(1), [float(m.group(i)) for i in range(2, 6)]))
-    seen, uniq = set(), []
-    for n, r in g:  # a cat can log twice (a list redraw): the last frame of each key wins
-        seen.add(n)
     last = {}
-    for n, r in g:
+    for n, r in g:  # a cat can log twice (a list redraw): the last frame of each key wins
         last[n] = r
     return sorted(last.items(), key=lambda kv: (kv[1][1], kv[1][0]))
 

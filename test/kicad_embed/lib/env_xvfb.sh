@@ -297,14 +297,6 @@ EOF
   fi
 }
 
-# A click on a top-level window that should give it the keyboard, as a person's click does: under mutter an XTest click goes into
-# Xwayland straight and never through the compositor, so mutter's click-to-focus is done for it (_NET_ACTIVE_WINDOW)
-click_to_focus() {
-  local xid=$1 x=$2 y=$3
-  python3 "$XINPUT_PY" click "$x" "$y"
-  if [ "${KEMBED_WM:-i3}" = mutter ]; then echo "INFO activate $xid: $(python3 "$KEMBED_LIB/wm_ctl.py" activate "$xid" 2>&1 | tail -1)"; fi
-}
-
 # Backplane's client window to X,Y (and W x H) as the window manager does it: i3's own command, or _NET_MOVERESIZE_WINDOW under mutter
 wm_moveresize() {
   local x=$1 y=$2 w=${3:-} h=${4:-}
@@ -659,4 +651,41 @@ for w in wins:
         sys.exit(0)
 print(0)
 PY
+}
+
+# The client's controls now (the latest snapshot): this one's middle
+ctl_at() { python3 - "$OUT/client.log" "$1" <<'PY'
+import json, sys
+last = None
+for l in open(sys.argv[1], errors="ignore"):
+    if "GPUI_METRIC " in l and '"controls":[' in l:
+        try: last = json.loads(l.split("GPUI_METRIC ", 1)[1])["controls"]
+        except Exception: pass
+c = next((c for c in (last or []) if c.get("id") == sys.argv[2] and c.get("rect")), None)
+print(f'{int(c["rect"]["x"] + c["rect"]["w"] / 2)} {int(c["rect"]["y"] + c["rect"]["h"] / 2)}' if c else "")
+PY
+}
+
+# A click on a control the window drew: its rect from the latest `controls` or `rects` metric
+ctl() {
+  local xy; xy=$(python3 - "$OUT/client.log" "$DRIVER_PY" "$GPUI_XID" "$1" "${3:-0}" <<'PY'
+import json, subprocess, sys
+log, drv, gx_s, cid, dx = sys.argv[1:6]
+rect = None
+for line in open(log, encoding="utf-8", errors="replace"):
+    if "GPUI_METRIC " not in line or cid not in line: continue
+    try: o = json.loads(line.split("GPUI_METRIC ", 1)[1])
+    except Exception: continue
+    for c in (o.get("controls") or []) + (o.get("rects") or []):
+        if c.get("id") == cid: rect = c.get("rect") or c
+if not rect: sys.exit(0)
+gid = int(gx_s, 0); gx = gy = 0
+for w in json.loads(subprocess.check_output([sys.executable, drv, "list-windows"], text=True)):
+    if w["xid_int"] == gid: gx, gy = w["root_x"], w["root_y"]; break
+print(int(gx + rect["x"] + rect["w"] / 2 + float(dx)), int(gy + rect["y"] + rect["h"] / 2))
+PY
+)
+  [ -n "$xy" ] || { echo "DIAG ctl: '$1' not drawn"; return 1; }
+  # shellcheck disable=SC2086
+  python3 "$XINPUT_PY" click $xy; sleep "${2:-1.5}"
 }

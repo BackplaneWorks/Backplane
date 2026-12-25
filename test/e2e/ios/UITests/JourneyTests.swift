@@ -6,7 +6,6 @@ final class Journeys: XCTestCase {
     var d: Driver!
     override func setUp() { continueAfterFailure = false }
 
-    private func rows() -> XCUIElementQuery { d.app.cells }
     // the fixture's threads are titled "e2e thread N" (N from 0); a row is the button with identifier thread.row.<hub>|<id>
     // (the thread.tree.* button next to it only unfolds subthreads)
     private func openThread(_ n: Int, timeout: TimeInterval = 15) -> Bool {

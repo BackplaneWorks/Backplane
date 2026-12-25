@@ -63,10 +63,6 @@ elif cmd in ('down', 'up'):
     kc = x11.XKeysymToKeycode(d, x11.XStringToKeysym(a[0].encode()))
     if not kc: sys.exit('no keycode for ' + a[0])
     xt.XTestFakeKeyEvent(d, kc, 1 if cmd == 'down' else 0, 0); x11.XSync(d, 0); time.sleep(0.05)
-elif cmd == 'drag':  # drag X0 Y0 X1 Y1: the left button down at the first point, moved in steps, up at the second
-    x0, y0, x1, y1 = [float(v) for v in a[:4]]; move(x0, y0); xt.XTestFakeButtonEvent(d, 1, 1, 0); x11.XSync(d, 0); time.sleep(0.08)
-    for i in range(1, 11): move(x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10)
-    xt.XTestFakeButtonEvent(d, 1, 0, 0); x11.XSync(d, 0); time.sleep(0.05)
 elif cmd == 'bdown':  # bdown X Y: the left button pressed there and held (a drag a test does something during); bup releases it
     move(a[0], a[1]); xt.XTestFakeButtonEvent(d, 1, 1, 0); x11.XSync(d, 0); time.sleep(0.05)
 elif cmd == 'bup': xt.XTestFakeButtonEvent(d, 1, 0, 0); x11.XSync(d, 0); time.sleep(0.05)

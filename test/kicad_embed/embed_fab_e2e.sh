@@ -17,7 +17,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ "${3:-}" != "" ] && OUT=$(mkdir -p "$3" && cd "$3" && pwd)
 
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 [ "$EMBED_MODE" != "spike" ] && discover_kicad
 init_isolated_dirs
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"

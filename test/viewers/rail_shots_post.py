@@ -527,10 +527,6 @@ def crop_pane_body(img: Image.Image, lay: dict) -> Image.Image | None:
     return crop_box(img, pane_x, pane_y, pane_w, pane_h)
 
 
-def _flat_pixels(im: Image.Image) -> list:
-    return list(im.get_flattened_data()) if hasattr(im, "get_flattened_data") else list(im.getdata())
-
-
 def pane_body_stats(img_path: Path, lay: dict) -> dict:
     """Independent pixel check: verify the pane body crop is not a flat single colour."""
     if not img_path.exists():
@@ -541,7 +537,7 @@ def pane_body_stats(img_path: Path, lay: dict) -> dict:
             return {"body_w": 0, "body_h": 0, "non_bg_ratio": 0.0, "body_non_flat": False}
         # Downsample slightly for speed while preserving all visible detail
         small = body.resize((min(body.width, 240), min(body.height, 240)))
-        px = _flat_pixels(small)
+        px = DOCK._flat_pixels(small)
         if not px:
             return {"body_w": body.width, "body_h": body.height, "non_bg_ratio": 0.0, "body_non_flat": False}
         bg = px[0]
@@ -564,8 +560,8 @@ def body_diff_ratio(img_a: Path, lay_a: dict, img_b: Path, lay_b: dict) -> float
         bb = crop_pane_body(ib.convert("RGB"), lay_b)
         if ba is None or bb is None:
             return None
-        sa = _flat_pixels(ba.resize((200, 200)))
-        sb = _flat_pixels(bb.resize((200, 200)))
+        sa = DOCK._flat_pixels(ba.resize((200, 200)))
+        sb = DOCK._flat_pixels(bb.resize((200, 200)))
         diff = sum(1 for (r1, g1, b1), (r2, g2, b2) in zip(sa, sb) if abs(r1 - r2) > 12 or abs(g1 - g2) > 12 or abs(b1 - b2) > 12)
         return round(diff / len(sa), 4)
 

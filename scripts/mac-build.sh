@@ -20,7 +20,6 @@ OUTSIDE=$(python3 -I "$ROOT/scripts/gpui-outside-files.py" "$ROOT")
 printf '%s\n' "$OUTSIDE" | rsync -a --files-from=- "$ROOT/" $HOST:$DEST/src/
 rsync -a --exclude cat-rigs "$ROOT/assets/" $HOST:$DEST/src/assets/   # the client compiles in fonts, provider marks and the web colours
 rsync -a --delete "$ROOT/i18n/" $HOST:$DEST/src/i18n/   # the client compiles in the language catalogs (i18n.rs include_str!)
-rsync -a "$ROOT/native/host/src/term/vt.rs" $HOST:$DEST/src/native/host/src/term/   # the client's terminal parser is the hub's (main.rs `mod vt`)
 rsync -a "$ROOT/scripts/cef-mac-helpers.sh" "$ROOT/scripts/cef-runtime-files.sh" $HOST:$DEST/src/scripts/
 # ssh joins its arguments into one command line for the remote shell: each one quoted here, so an empty GPUI_FEATURES stays an empty
 # argument (unquoted it vanished and the remote script stopped on "$4: unbound variable") and a cargo argument with a space stays one

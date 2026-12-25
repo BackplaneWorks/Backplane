@@ -439,8 +439,7 @@ def bbox(pts):
 
 
 def poly_dist(p, q):
-    """The smallest distance between two polylines (bounding boxes first)."""
-    ba, bb = bbox(p), bbox(q)
+    """The smallest distance between two polylines."""
     best = float("inf")
     for a1, a2 in edges(p):
         for b1, b2 in edges(q):
@@ -523,7 +522,6 @@ def ray_hit(o, d, segs):
 
 def chain(pieces, tol):
     """Pieces joined end to end into loops (closed) and chains (open)."""
-    key = lambda p: (round(p[0] / tol), round(p[1] / tol))
     left = list(range(len(pieces)))
     loops, opens = [], []
     near = lambda a, b: dist(a, b) <= tol

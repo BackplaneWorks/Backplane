@@ -219,9 +219,8 @@ def main():
                 if s[0] != "str" or not words(s[3]) or in_tr(j) or compared(toks, j): continue
                 # a labelled argument's own value: the literal itself, or a branch of ?: or ??, never the arguments of a call in it
                 if labelled and not (j == lo + 1 or toks[j - 1][1] in "?:" or toks[j - 2:j] == [("op", "?", toks[j - 2][2], None, False), ("op", "?", toks[j - 1][2], None, False)]): continue
-                if True:
-                    if t[1] == "say" and not s[4] and s[3] in plain: continue
-                    flag(s, f"words on screen without the catalog ({t[1]})")
+                if t[1] == "say" and not s[4] and s[3] in plain: continue
+                flag(s, f"words on screen without the catalog ({t[1]})")
     unused = [a for a in allow if a[2] not in used_allow]
     for a in unused: bad.append(f"i18n-allow.txt:{a[2]}: unused entry {a[0]} | {a[1]}")
     if bad:

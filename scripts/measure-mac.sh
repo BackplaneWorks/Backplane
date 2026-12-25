@@ -9,7 +9,6 @@ step() { n=$1; shift; /usr/bin/time -l -o $O/$n.time "$@" > $O/$n.log 2>&1; rc=$
   real=$(awk '/real/{print $1}' $O/$n.time); rss=$(awk '/maximum resident set size/{print $1}' $O/$n.time)
   echo "$n exit $rc wall_s $real maxrss_bytes $rss" >> $S; }
 DD=$(mktemp -d)
-BUILD="xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug -sdk iphonesimulator -destination generic/platform=iOS\ Simulator -derivedDataPath $DD build"
 step ios-cold sh -c "xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath $DD build"
 F=$(find Backplane -name '*.swift' | head -1); touch "$F"
 step ios-warm sh -c "xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath $DD build"
