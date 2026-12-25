@@ -1,0 +1,249 @@
+{
+ "data_as_of": "2026-12-25T11:58:39Z",
+ "prices_as_of": "2026-12-25T11:58:39Z",
+ "price_tiers_as_of": "2026-12-25T11:58:39Z",
+ "total": 5,
+ "counts": {
+  "found": 3,
+  "gone": 0,
+  "not_found": 2,
+  "error": 0
+ },
+ "results": [
+  {
+   "input": "C25804",
+   "lcsc": "C25804",
+   "model": "0603WAF1002T5E",
+   "manufacturer": "UNI-ROYAL(Uniroyal Elec)",
+   "package": "0603",
+   "stock": 44195954,
+   "price": 0.0014,
+   "prices": [
+    {
+     "qty": "1+",
+     "price": 0.0014
+    },
+    {
+     "qty": "1000+",
+     "price": 0.0011
+    },
+    {
+     "qty": "5000+",
+     "price": 0.0009
+    },
+    {
+     "qty": "10000+",
+     "price": 0.0008
+    }
+   ],
+   "library_type": "basic",
+   "preferred": false,
+   "pcba_type": "economic",
+   "category": "Resistors",
+   "subcategory": "Chip Resistor - Surface Mount",
+   "description": "-55℃~+155℃ 100mW 10kΩ 75V Thick Film Resistor ±1% ±100ppm/℃ 0603 Chip Resistor - Surface Mount ROHS",
+   "datasheet_pdf": "https://pcbparts.dev/mcp/datasheet/C25804"
+  },
+  {
+   "input": {
+    "mpn": "0603WAF1002T5E"
+   },
+   "mpn": "0603WAF1002T5E",
+   "total": 1,
+   "exact": true,
+   "ambiguous": false,
+   "results": [
+    {
+     "lcsc": "C25804",
+     "model": "0603WAF1002T5E",
+     "manufacturer": "UNI-ROYAL(Uniroyal Elec)",
+     "package": "0603",
+     "stock": 44195954,
+     "price": 0.0014,
+     "prices": [
+      {
+       "qty": "1+",
+       "price": 0.0014
+      },
+      {
+       "qty": "1000+",
+       "price": 0.0011
+      },
+      {
+       "qty": "5000+",
+       "price": 0.0009
+      },
+      {
+       "qty": "10000+",
+       "price": 0.0008
+      }
+     ],
+     "library_type": "basic",
+     "preferred": false,
+     "pcba_type": "economic"
+    }
+   ]
+  },
+  {
+   "input": {
+    "mpn": "NE555DR"
+   },
+   "mpn": "NE555DR",
+   "total": 3,
+   "exact": true,
+   "ambiguous": true,
+   "results": [
+    {
+     "lcsc": "C7593",
+     "model": "NE555DR",
+     "manufacturer": "Texas Instruments",
+     "package": "SOIC-8",
+     "stock": 225557,
+     "price": 0.1105,
+     "prices": [
+      {
+       "qty": "1+",
+       "price": 0.1105
+      },
+      {
+       "qty": "50+",
+       "price": 0.0883
+      },
+      {
+       "qty": "150+",
+       "price": 0.077
+      },
+      {
+       "qty": "500+",
+       "price": 0.0677
+      },
+      {
+       "qty": "2500+",
+       "price": 0.0644
+      },
+      {
+       "qty": "5000+",
+       "price": 0.0622
+      }
+     ],
+     "library_type": "preferred",
+     "preferred": true,
+     "pcba_type": "economic",
+     "lifecycle": {
+      "status": "active",
+      "raw": "Active",
+      "source": "digikey",
+      "observed_at": "2026-12-25T13:52:57+00:00"
+     }
+    },
+    {
+     "lcsc": "C695838",
+     "model": "NE555DR",
+     "manufacturer": "UMW(Youtai Semiconductor Co., Ltd.)",
+     "package": "SOP-8",
+     "stock": 74744,
+     "price": 0.0675,
+     "prices": [
+      {
+       "qty": "1+",
+       "price": 0.0675
+      },
+      {
+       "qty": "100+",
+       "price": 0.0528
+      },
+      {
+       "qty": "300+",
+       "price": 0.0453
+      },
+      {
+       "qty": "2500+",
+       "price": 0.0371
+      },
+      {
+       "qty": "5000+",
+       "price": 0.0327
+      },
+      {
+       "qty": "10000+",
+       "price": 0.0304
+      }
+     ],
+     "library_type": "extended",
+     "preferred": false,
+     "pcba_type": "economic",
+     "lifecycle": {
+      "status": "active",
+      "raw": "Active",
+      "source": "digikey",
+      "observed_at": "2026-12-25T13:52:57+00:00"
+     }
+    },
+    {
+     "lcsc": "C41431778",
+     "model": "NE555DR",
+     "manufacturer": "TECH PUBLIC",
+     "package": "SOP-8",
+     "stock": 3855,
+     "price": 0.0501,
+     "prices": [
+      {
+       "qty": "1+",
+       "price": 0.0501
+      },
+      {
+       "qty": "100+",
+       "price": 0.0396
+      },
+      {
+       "qty": "300+",
+       "price": 0.0345
+      },
+      {
+       "qty": "1000+",
+       "price": 0.0306
+      },
+      {
+       "qty": "5000+",
+       "price": 0.0275
+      },
+      {
+       "qty": "10000+",
+       "price": 0.0259
+      }
+     ],
+     "library_type": "extended",
+     "preferred": false,
+     "pcba_type": "economic"
+    }
+   ]
+  },
+  {
+   "input": "C99999999",
+   "lcsc": "C99999999",
+   "not_found": true
+  },
+  {
+   "input": {
+    "mpn": "NO-SUCH-PART-1"
+   },
+   "mpn": "NO-SUCH-PART-1",
+   "total": 0,
+   "results": [],
+   "not_found": true
+  }
+ ],
+ "pcba": {
+  "type": "unknown",
+  "counts": {
+   "economic": 3,
+   "standard_only": 0,
+   "unknown": 2
+  },
+  "unknown": [
+   3,
+   4
+  ]
+ },
+ "hint": "not_found parts aren't in the daily snapshot, which lists in-stock parts only (stock >= 10): jlc_get_part(lcsc=...) looks a code up live, and jlc_stock_check(query=...) finds low or zero stock. Part numbers match only as themselves (or with other separators, packing codes or aliases), never by their text: for a value such as 10k or 100nF, jlc_search finds parts."
+}

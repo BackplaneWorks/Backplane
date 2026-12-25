@@ -59,8 +59,10 @@ the DNP attribute are written; a new MPN or LCSC field is hidden.
 The fab's stock comes from the `pcbparts` MCP server (Settings > MCP servers can turn it off: `mcp.pcbparts`; the tests' stand-in is
 `BACKPLANE_PCBPARTS_URL`), through the hub (`kicad/parts.rs`): a fab number by `jlc_get_part`; an MPN by `jlc_get_part`, then
 `jlc_stock_check` (it also finds parts out of stock), then the fab number's price breaks; a part found before (within 7 days) is asked
-by its fab number only, one call. One worker asks, one call every 3 s at most and 300 an hour (the jlc tools take one part a call, so
-there is nothing to batch); answers are cached 6 h (a failure 15 min), outlive a restart through the history's last sample, and are
+by its fab number only, one call. One worker asks, one call every 3 s at most and 300 an hour. What waits goes up to 50 parts in one
+`jlc_get_parts` call (the fab's daily snapshot); a part it does not settle for certain (not found, gone, no price steps, an MPN several
+makers have), and every part of a call that failed, gets the lookup above, alone. The weekly `jlc_stock_history` reads come after all
+stock, one part a call. `BACKPLANE_PARTS_BATCH=0` asks every part alone, its history right after it. Answers are cached 6 h (a failure 15 min), outlive a restart through the history's last sample, and are
 refreshed on that schedule while a BOM shows them. A 429 pauses every lookup for the `retry_after` it names (at least a minute, doubled
 for each limit in a row, at most 30 minutes; the key goes back to the head of the queue, never retried in a loop), and the BOM says
 "Stock check paused" (`paused`). A typed MPN is looked up once it is on the line, never per keystroke. `mgmt.bom.alts {project, fab, need}` → `{alternatives: [{fab, model, mfr, stock, class, price,

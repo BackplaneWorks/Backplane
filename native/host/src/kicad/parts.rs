@@ -1,8 +1,10 @@
 //! Parts lookups for the BOM panel (docs/MANAGEMENT.md, "Stock"): each BOM line's part in the fab's stock, through the person's `pcbparts`
-//! MCP server (its tools jlc_get_part, jlc_stock_check, jlc_find_alternatives; Settings > MCP servers can turn it off: `mcp.pcbparts`).
-//! A line is looked up by its fab part number when it has one, else by its MPN. Answers are cached (6 h; a failure 15 min) and asked one
-//! at a time, at most one call every GAP and PER_HOUR an hour, by one worker: never per keystroke, never on the caller's time. The BOM
-//! shows "checking" meanwhile. A 429 pauses every lookup for the retry_after it names (doubling on each one in a row, to 30 min; the
+//! MCP server (its tools jlc_get_parts, jlc_get_part, jlc_stock_check, jlc_find_alternatives; Settings > MCP servers can turn it off: `mcp.pcbparts`).
+//! A line is looked up by its fab part number when it has one, else by its MPN. Answers are cached (6 h; a failure 15 min) and asked by one
+//! worker, at most one call every GAP and PER_HOUR an hour: never per keystroke, never on the caller's time. The BOM shows "checking"
+//! meanwhile. What waits is asked up to BATCH parts in one call (jlc_get_parts, the fab's daily snapshot); a part that call does not settle
+//! for certain, and every part of a call that failed, is looked up alone (`fetch`). The parts' histories come after all stock, one a call.
+//! BACKPLANE_PARTS_BATCH=0: every part alone, its history right after it. A 429 pauses every lookup for the retry_after it names (doubling on each one in a row, to 30 min; the
 //! key goes back to the queue's head, never retried in a loop) and the BOM says the check is paused. Answers outlive a restart: a part's
 //! last history sample younger than FRESH is used as its answer. Each fresh answer is also a sample in the part's history (kicad/parthist.rs).
 use crate::hub::Hub;
@@ -13,6 +15,8 @@ pub const FRESH: Duration = Duration::from_secs(6 * 3600);
 pub const RETRY: Duration = Duration::from_secs(15 * 60);
 pub const GAP: Duration = Duration::from_secs(3);
 pub const PER_HOUR: usize = 300;
+/// The most parts one jlc_get_parts call takes.
+pub const BATCH: usize = 50;
 /// A part's identity (its MPN's fab number) is kept this long: a refresh then asks for the fab number's stock only, one call.
 pub const KNOWN: u64 = 7 * 86400;
 /// A part not wanted by any shown BOM for this long is not refreshed any more.
@@ -138,7 +142,9 @@ pub fn limit_secs(err: &str) -> Option<u64> {
 
 /// The cache and the queue (pure: the worker drives it).
 #[derive(Default)]
-pub struct Book { pub quotes: HashMap<String, (Quote, Instant)>, queue: VecDeque<String>, queued: HashSet<String>, wanted: HashMap<String, Instant>, asking: HashSet<String> }
+pub struct Book { pub quotes: HashMap<String, (Quote, Instant)>, queue: VecDeque<String>, queued: HashSet<String>, wanted: HashMap<String, Instant>, asking: HashSet<String>,
+    /// keys a batch did not settle: looked up alone, until they have an answer
+    alone: HashSet<String> }
 impl Book {
     /// A BOM shows these keys: each one not cached fresh is queued once.
     pub fn want(&mut self, keys: &[String], now: Instant) {
@@ -166,7 +172,18 @@ impl Book {
     }
     /// The next key to ask (it is being asked until `put`: a BOM shown meanwhile does not queue it again).
     pub fn next(&mut self) -> Option<String> { let k = self.queue.pop_front()?; self.queued.remove(&k); self.asking.insert(k.clone()); Some(k) }
-    pub fn put(&mut self, k: &str, q: Quote, now: Instant) { self.asking.remove(k); self.quotes.insert(k.to_string(), (q, now)); }
+    /// Up to BATCH waiting keys for one call, each with what to ask for it (being asked until `put` or `again`). Empty when fewer than two
+    /// can go together: a lone key's own lookup is one call too.
+    pub fn take(&mut self, at: u64) -> Vec<(String, Value)> {
+        let out: Vec<(String, Value)> = self.queue.iter().filter(|k| !self.alone.contains(*k)).filter_map(|k| Some((k.clone(), ask_of(k, self.get(k), at)?))).take(BATCH).collect();
+        if out.len() < 2 { return vec![] }
+        for (k, _) in &out { self.queued.remove(k); self.asking.insert(k.clone()); }
+        self.queue.retain(|k| self.queued.contains(k));
+        out
+    }
+    /// These keys are not asked in a batch again before they have an answer.
+    pub fn alone(&mut self, keys: &[String]) { self.alone.extend(keys.iter().cloned()) }
+    pub fn put(&mut self, k: &str, q: Quote, now: Instant) { self.asking.remove(k); self.alone.remove(k); self.quotes.insert(k.to_string(), (q, now)); }
     /// A key whose lookup was cut short (a rate limit): first in line again, its old answer kept.
     pub fn again(&mut self, k: &str) { self.asking.remove(k); if self.queued.insert(k.to_string()) { self.queue.push_front(k.to_string()) } }
     /// A key's answer from before (the history's last sample), taken when the book has none.
@@ -214,6 +231,8 @@ pub fn quote(k: &str) -> Option<Quote> { book().lock().unwrap().get(k).cloned() 
 /// The pcbparts server's URL: `BACKPLANE_PCBPARTS_URL` (tests' stand-in), else the built-in one.
 pub fn url() -> String { std::env::var("BACKPLANE_PCBPARTS_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| crate::mcpx::gen::PCBPARTS.to_string()) }
 
+/// The fab number an MPN was found under before (within KNOWN).
+fn known_fab(known: Option<&Quote>, at: u64) -> Option<&str> { known.filter(|k| !k.fab.is_empty() && k.err.is_empty() && at.saturating_sub(k.at) < KNOWN).map(|k| k.fab.as_str()) }
 /// One lookup: a fab number by jlc_get_part; an MPN by jlc_get_part (the in-stock catalogue), else jlc_stock_check (what is out of stock
 /// too), then the part's price breaks by its fab number when the first answer had one price only.
 pub async fn fetch(call: &Call, key: &str, at: u64, known: Option<&Quote>) -> Quote {
@@ -223,8 +242,8 @@ pub async fn fetch(call: &Call, key: &str, at: u64, known: Option<&Quote>) -> Qu
     }
     let mpn = key.strip_prefix("mpn:").unwrap_or(key);
     // a part found before (within KNOWN): its fab number's stock and prices, one call
-    if let Some(k) = known.filter(|k| !k.fab.is_empty() && k.err.is_empty() && at.saturating_sub(k.at) < KNOWN) {
-        match call("jlc_get_part".into(), json!({"lcsc": k.fab})).await { Ok(v) => if let Some(q) = pick(&v, "", at) { return q }, Err(e) => return fail(e) }
+    if let Some(f) = known_fab(known, at) {
+        match call("jlc_get_part".into(), json!({"lcsc": f})).await { Ok(v) => if let Some(q) = pick(&v, "", at) { return q }, Err(e) => return fail(e) }
     }
     let mut q = match call("jlc_get_part".into(), json!({"mpn": mpn})).await { Ok(v) => pick(&v, mpn, at), Err(e) => return fail(e) };
     if q.is_none() {
@@ -293,27 +312,53 @@ pub async fn search(hub: &Arc<Hub>, query: &str, package: &str, library_type: &s
     out["query"] = json!(q);
     Ok(out)
 }
-/// Match a `jlc_get_parts` batch answer back onto our lookup keys (`fab:C...` or `mpn:...`).
-pub fn apply_batch(keys: &[String], v: &Value, at: u64) -> Vec<(String, Quote)> {
-    let items: Vec<&Value> = v["results"].as_array().or(v["parts"].as_array()).into_iter().flatten().collect();
-    if items.is_empty() { return vec![] }
-    let mut out = Vec::new();
-    for k in keys {
-        let found = if let Some(fab) = k.strip_prefix("fab:") {
-            items.iter().copied().find(|it| it["lcsc"].as_str().is_some_and(|c| c.eq_ignore_ascii_case(fab)))
-        } else {
-            let mpn = k.strip_prefix("mpn:").unwrap_or(k);
-            items.iter().copied().find(|it| same_mpn(it["model"].as_str().unwrap_or(""), mpn) || same_mpn(it["query"].as_str().unwrap_or(""), mpn))
-        };
-        if let Some(it) = found {
-            if it["found"] == false || (it["lcsc"].as_str().unwrap_or("").is_empty() && it["stock"].is_null()) {
-                out.push((k.clone(), Quote { stock: -1, at, missing: true, ..Default::default() }));
-            } else {
-                out.push((k.clone(), quote_of(it, at)));
+/// What a jlc_get_parts call asks for a key: a fab number (also an MPN's known one) or {"mpn"}; None for a key only its own lookup can take.
+fn ask_of(key: &str, known: Option<&Quote>, at: u64) -> Option<Value> {
+    let code = |f: &str| (f.len() > 1 && f.starts_with(['C', 'c']) && f[1..].bytes().all(|b| b.is_ascii_digit())).then(|| json!(f));
+    if let Some(f) = key.strip_prefix("fab:") { return code(f) }
+    let mpn = key.strip_prefix("mpn:").unwrap_or(key);
+    if let Some(f) = known_fab(known, at) { return code(f) }
+    (!mpn.is_empty() && mpn.chars().count() <= 100).then(|| json!({"mpn": mpn}))
+}
+/// Whether an answer's entry is a part in stock now: not one the snapshot misses, has as gone, or failed on.
+fn listed(it: &Value) -> bool {
+    let flag = |v: &Value| !v.is_null() && *v != false;
+    it.as_object().is_some_and(|o| !o.iter().any(|(k, v)| (k == "not_found" || k == "error" || k.starts_with("gone")) && flag(v))) && it["found"] != false
+}
+/// The keys a jlc_get_parts answer settles, each with the quote its own lookup (`fetch`) would give. An entry names what was asked in
+/// `input`: a fab number's is the part itself, an MPN's holds its `results`. Not settled: a part not listed, one without its price steps
+/// (its own lookup asks further), an MPN with several parts of that very number (whose order here is not known to be the lookup's) or
+/// with results left out.
+pub fn apply_batch(asks: &[(String, Value)], v: &Value, at: u64) -> Vec<(String, Quote)> {
+    let items: Vec<&Value> = v["results"].as_array().into_iter().flatten().filter(|it| listed(it)).collect();
+    // it counts fewer parts found than we read as found: an entry says so in a way not known here
+    if v.pointer("/counts/found").and_then(Value::as_u64).is_some_and(|n| n < items.len() as u64) { return vec![] }
+    asks.iter().filter_map(|(k, ask)| {
+        let mpn = ask["mpn"].as_str();
+        let it = items.iter().copied().find(|it| match (mpn, ask.as_str()) {
+            (Some(m), _) => it["input"]["mpn"].as_str() == Some(m),
+            (_, Some(f)) => it["lcsc"].as_str().is_some_and(|c| c.eq_ignore_ascii_case(f)),
+            _ => false,
+        })?;
+        let (it, steps) = match mpn {
+            Some(m) => {
+                let rs = it["results"].as_array()?;
+                if it["total"].as_u64().is_some_and(|n| n > rs.len() as u64) { return None }
+                let mut same = rs.iter().filter(|r| same_mpn(r["model"].as_str().unwrap_or(""), m));
+                let one = same.next()?; if same.next().is_some() || !listed(one) { return None }
+                (one, 2)
             }
-        }
-    }
-    out
+            None => (it, 1),
+        };
+        let q = quote_of(it, at);
+        (!q.fab.is_empty() && q.stock >= 0 && it["prices"].is_array() && q.breaks.len() >= steps).then(|| (k.clone(), q))
+    }).collect()
+}
+/// The arguments of the jlc_get_parts call for `asks`, each part once.
+fn batch_args(asks: &[(String, Value)]) -> Value {
+    let mut parts: Vec<&Value> = vec![];
+    for (_, a) in asks { if !parts.contains(&a) { parts.push(a) } }
+    json!({"parts": parts})
 }
 /// `mgmt.bom.recheck`: fast batch stock check of a project's BOM keys via `jlc_get_parts` (up to 50 at once), queuing any unresolved keys for immediate live fallback.
 pub async fn recheck_batch(hub: &Arc<Hub>, keys: &[String]) -> Result<Value, String> {
@@ -323,12 +368,9 @@ pub async fn recheck_batch(hub: &Arc<Hub>, keys: &[String]) -> Result<Value, Str
     if uniq.is_empty() { return Ok(json!({"checked": 0, "queued": 0, "total": 0})) }
     let now_s = super::ipc::now_s();
     let mut resolved: HashSet<String> = HashSet::new();
-    for chunk in uniq.chunks(50) {
-        let req: Vec<Value> = chunk.iter().map(|k| {
-            if let Some(f) = k.strip_prefix("fab:") { json!(f) }
-            else { json!({"mpn": k.strip_prefix("mpn:").unwrap_or(k)}) }
-        }).collect();
-        if let Ok(v) = crate::mcpx::health::call_tool(&url(), "jlc_get_parts", &json!({"parts": req})).await {
+    let asks: Vec<(String, Value)> = uniq.iter().filter_map(|k| Some((k.clone(), ask_of(k, None, now_s)?))).collect();
+    for chunk in asks.chunks(BATCH) {
+        if let Ok(v) = crate::mcpx::health::call_tool(&url(), "jlc_get_parts", &batch_args(chunk)).await {
             let hits = apply_batch(chunk, &v, now_s);
             if !hits.is_empty() {
                 let mut b = book().lock().unwrap();
@@ -343,7 +385,7 @@ pub async fn recheck_batch(hub: &Arc<Hub>, keys: &[String]) -> Result<Value, Str
     }
     let remaining: Vec<String> = uniq.iter().filter(|k| !resolved.contains(*k)).cloned().collect();
     if !remaining.is_empty() {
-        book().lock().unwrap().force_want(&remaining, Instant::now());
+        let mut b = book().lock().unwrap(); b.force_want(&remaining, Instant::now()); b.alone(&remaining); drop(b);
         wake().notify_one();
     }
     GEN.fetch_add(1, Ordering::Relaxed);
@@ -351,6 +393,57 @@ pub async fn recheck_batch(hub: &Arc<Hub>, keys: &[String]) -> Result<Value, Str
 }
 
 async fn enabled(hub: &Arc<Hub>) -> bool { hub.setting(crate::mcpx::svc::PCBPARTS_KEY).await.as_deref() != Some("off") }
+
+/// The one worker's state: its limits, and the parts whose history is still to be read (key, fab number).
+struct Worker { lim: Limiter, back: Backoff, past: VecDeque<(String, String)>, batch: bool }
+impl Worker {
+    fn new(gap: Duration, batch: bool) -> Self { Worker { lim: Limiter::new(gap, PER_HOUR), back: Backoff::default(), past: VecDeque::new(), batch } }
+    fn idle(&self, book: &Mutex<Book>) -> bool { self.past.is_empty() && book.lock().unwrap().pending() == 0 }
+    /// An answer: kept, a sample of the part's history, and the fab's own recorded stock changes due once a week a part (the graphs have a
+    /// past from the first day).
+    fn put(&mut self, book: &Mutex<Book>, home: &std::path::Path, k: &str, q: Quote) {
+        if q.err.is_empty() { super::parthist::record(home, k, &q); }
+        if !q.fab.is_empty() && history_due(&super::parthist::read(home, k), super::ipc::now_s()).0 && !self.past.iter().any(|p| p.0 == k) { self.past.push_back((k.to_string(), q.fab.clone())) }
+        book.lock().unwrap().put(k, q, Instant::now());
+    }
+    /// One turn through the limits (not idle): a batch, one part's lookup, or one history when no stock is waited for. The pause a rate
+    /// limit asked for, None otherwise.
+    async fn turn(&mut self, book: &Mutex<Book>, home: &std::path::Path, call: &Call) -> Option<Duration> {
+        let w = self.lim.wait(Instant::now()); if !w.is_zero() { tokio::time::sleep(w).await; }
+        self.lim.took(Instant::now());
+        let now = super::ipc::now_s();
+        if !self.batch || book.lock().unwrap().pending() == 0 { if let Some((k, fab)) = self.past.pop_front() { return self.history(home, call, &k, &fab, now).await } }
+        let asks = if self.batch { book.lock().unwrap().take(now) } else { vec![] };
+        if !asks.is_empty() {
+            let r = call("jlc_get_parts".into(), batch_args(&asks)).await;
+            let hits = r.as_ref().map(|v| apply_batch(&asks, v, now)).unwrap_or_default();
+            let done: HashSet<String> = hits.iter().map(|h| h.0.clone()).collect();
+            for (k, q) in hits { self.put(book, home, &k, q) }
+            // the rest alone, in their order and never in a batch again: a batch that fails cannot go round
+            let rest: Vec<String> = asks.into_iter().map(|a| a.0).filter(|k| !done.contains(k)).collect();
+            { let mut b = book.lock().unwrap(); b.alone(&rest); for k in rest.iter().rev() { b.again(k) } }
+            if let Some(secs) = r.err().and_then(|e| limit_secs(&e)) { return Some(self.back.limited(secs, Instant::now())) }
+            self.back.ok(); return None
+        }
+        let (k, known) = { let mut b = book.lock().unwrap(); let k = b.next()?; let q = b.get(&k).cloned(); (k, q) };
+        let q = fetch(call, &k, now, known.as_ref()).await;
+        if let Some(secs) = limit_secs(&q.err) { book.lock().unwrap().again(&k); return Some(self.back.limited(secs, Instant::now())) }
+        self.back.ok();
+        self.put(book, home, &k, q); None
+    }
+    async fn history(&mut self, home: &std::path::Path, call: &Call, k: &str, fab: &str, now: u64) -> Option<Duration> {
+        match call("jlc_stock_history".into(), json!({"lcsc": fab, "days": 366})).await {
+            Ok(v) => {
+                let ss = stock_history(&v, k, fab, history_due(&super::parthist::read(home, k), now).1, now);
+                // read, even with nothing new: a marker so the week is counted
+                if ss.is_empty() { super::parthist::append(home, k, &json!({"at": now, "key": k, "source": "fab_history", "hist_at": now})); }
+                for s in &ss { super::parthist::append(home, k, s); }
+                self.back.ok(); None
+            }
+            Err(e) => limit_secs(&e).map(|secs| self.back.limited(secs, Instant::now())),
+        }
+    }
+}
 
 static HUB: Mutex<Option<Weak<Hub>>> = Mutex::new(None);
 pub fn start(hub: &Arc<Hub>) {
@@ -360,53 +453,23 @@ pub fn start(hub: &Arc<Hub>) {
     tokio::spawn(async move {
         // BACKPLANE_PARTS_GAP_MS: the tests' stand-in server takes calls closer together
         let gap = std::env::var("BACKPLANE_PARTS_GAP_MS").ok().and_then(|s| s.parse().ok()).map(Duration::from_millis).unwrap_or(GAP);
-        let mut lim = Limiter::new(gap, PER_HOUR);
-        let mut back = Backoff::default();
+        let mut me = Worker::new(gap, !matches!(std::env::var("BACKPLANE_PARTS_BATCH").as_deref(), Ok("0" | "off")));
         let mut swept = Instant::now();
         loop {
             if swept.elapsed() > Duration::from_secs(600) { book().lock().unwrap().sweep(Instant::now()); swept = Instant::now(); }
             // a rate limit: nothing is asked until its pause is over
-            let w = back.wait(Instant::now()); if !w.is_zero() { tokio::time::sleep(w).await; }
+            let w = me.back.wait(Instant::now()); if !w.is_zero() { tokio::time::sleep(w).await; }
             if PAUSED.load(Ordering::Relaxed) != 0 { PAUSED.store(0, Ordering::Relaxed); GEN.fetch_add(1, Ordering::Relaxed); }
-            let next = book().lock().unwrap().next();
-            let Some(k) = next else { let _ = tokio::time::timeout(Duration::from_secs(60), wake().notified()).await; continue };
+            if me.idle(book()) { let _ = tokio::time::timeout(Duration::from_secs(60), wake().notified()).await; continue }
             let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
-            if !enabled(&hub).await { book().lock().unwrap().put(&k, Quote { stock: -1, at: super::ipc::now_s(), err: "the parts search is turned off".into(), ..Default::default() }, Instant::now()); GEN.fetch_add(1, Ordering::Relaxed); continue }
-            let w = lim.wait(Instant::now()); if !w.is_zero() { tokio::time::sleep(w).await; }
-            lim.took(Instant::now());
-            let known = quote(&k);
-            let q = fetch(&call, &k, super::ipc::now_s(), known.as_ref()).await;
-            if let Some(secs) = limit_secs(&q.err) {
-                let d = back.limited(secs, Instant::now());
-                PAUSED.store(super::ipc::now_s() + d.as_secs(), Ordering::Relaxed);
-                book().lock().unwrap().again(&k);
-                GEN.fetch_add(1, Ordering::Relaxed);
-                continue
+            if !enabled(&hub).await {
+                me.past.clear();
+                let mut b = book().lock().unwrap();
+                if let Some(k) = b.next() { b.put(&k, Quote { stock: -1, at: super::ipc::now_s(), err: "the parts search is turned off".into(), ..Default::default() }, Instant::now()); }
+                drop(b); GEN.fetch_add(1, Ordering::Relaxed); continue
             }
-            back.ok();
-            if q.err.is_empty() { super::parthist::record(&hub.cfg.home, &k, &q); }
-            let fab = q.fab.clone();
-            book().lock().unwrap().put(&k, q, Instant::now());
+            if let Some(d) = me.turn(book(), &hub.cfg.home, &call).await { PAUSED.store(super::ipc::now_s() + d.as_secs(), Ordering::Relaxed); }
             GEN.fetch_add(1, Ordering::Relaxed);
-            // the fab's own recorded stock changes, once a week a part, through the same limits: the graphs have a past from the first day
-            if !fab.is_empty() {
-                let now = super::ipc::now_s();
-                let (due, newest) = history_due(&super::parthist::read(&hub.cfg.home, &k), now);
-                if due {
-                    let w = lim.wait(Instant::now()); if !w.is_zero() { tokio::time::sleep(w).await; }
-                    lim.took(Instant::now());
-                    match call("jlc_stock_history".into(), json!({"lcsc": fab, "days": 366})).await {
-                        Ok(v) => {
-                            let ss = stock_history(&v, &k, &fab, newest, now);
-                            // read, even with nothing new: a marker so the week is counted
-                            if ss.is_empty() { super::parthist::append(&hub.cfg.home, &k, &json!({"at": now, "key": k, "source": "fab_history", "hist_at": now})); }
-                            for s in &ss { super::parthist::append(&hub.cfg.home, &k, s); }
-                            GEN.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Err(e) => if let Some(secs) = limit_secs(&e) { let d = back.limited(secs, Instant::now()); PAUSED.store(super::ipc::now_s() + d.as_secs(), Ordering::Relaxed); },
-                    }
-                }
-            }
         }
     });
 }
@@ -427,5 +490,123 @@ mod tests {
         assert_eq!(limit_secs("Too Many Requests"), Some(60)); assert_eq!(limit_secs("it answered HTTP 500"), None); assert_eq!(limit_secs(""), None);
         // the key whose lookup was cut short goes first again, its old answer kept
         let mut k = Book::default(); k.want(&["mpn:A".into(), "mpn:B".into()], t0); let a = k.next().unwrap(); k.again(&a); assert_eq!(k.next().as_deref(), Some("mpn:A"));
+    }
+
+    /// A jlc_get_parts answer of the real service (2026-12-25): a fab number, an MPN of one maker, one of three, a fab number and an MPN it has not.
+    const REAL: &str = include_str!("parts_fixtures/batch.json");
+    fn asks(keys: &[&str]) -> Vec<(String, Value)> { keys.iter().map(|k| (k.to_string(), ask_of(k, None, 0).unwrap())).collect() }
+    #[test] fn a_real_batch_answer_settles_what_is_certain_only() {
+        let v: Value = serde_json::from_str(REAL).unwrap();
+        let ks = asks(&["fab:C25804", "mpn:0603WAF1002T5E", "mpn:NE555DR", "fab:C99999999", "mpn:NO-SUCH-PART-1"]);
+        assert_eq!(batch_args(&ks), json!({"parts": ["C25804", {"mpn": "0603WAF1002T5E"}, {"mpn": "NE555DR"}, "C99999999", {"mpn": "NO-SUCH-PART-1"}]}));
+        let got = apply_batch(&ks, &v, 7);
+        assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["fab:C25804", "mpn:0603WAF1002T5E"], "several makers, and what it has not: their own lookup");
+        for (_, q) in &got { assert_eq!((q.fab.as_str(), q.stock, q.class.as_str(), q.breaks.len(), q.missing), ("C25804", 44195954, "basic", 4, false)); }
+        let mut odd = v.clone(); odd["counts"]["found"] = json!(2);
+        assert!(apply_batch(&ks, &odd, 7).is_empty(), "it found fewer than we read: nothing is certain");
+    }
+
+    fn part(code: &str, model: &str, stock: i64, class: &str, steps: usize) -> Value {
+        let mut v = json!({"lcsc": code, "model": model, "manufacturer": "Maker", "stock": stock, "price": 0.5, "library_type": class, "preferred": class == "preferred"});
+        if steps > 0 { v["prices"] = (0..steps).map(|i| json!({"qty": format!("{}+", 10u64.pow(i as u32)), "price": 0.5 / (i + 1) as f64})).collect() }
+        v
+    }
+    /// The service: a daily snapshot, and the live stock behind it. How it fails a batch: "" not, "error", "429", "old" (no such tool,
+    /// answered as a value), "short" (its last entries left out).
+    struct Fake { snap: Vec<Value>, live: Vec<Value>, bad: &'static str, book: Arc<Mutex<Book>>, log: Mutex<Vec<(String, Value)>> }
+    impl Fake {
+        fn mpn(&self, m: &str) -> Vec<Value> { let n = |s: &str| s.replace('-', "").to_ascii_lowercase(); self.snap.iter().filter(|p| n(p["model"].as_str().unwrap()).starts_with(&n(m))).cloned().collect() }
+        fn code(of: &[Value], c: &str) -> Option<Value> { of.iter().find(|p| p["lcsc"] == c).cloned() }
+        fn answer(&self, tool: &str, a: &Value) -> Result<Value, String> {
+            self.log.lock().unwrap().push((tool.into(), a.clone()));
+            match tool {
+                "jlc_get_part" if a["lcsc"].is_string() => {
+                    let c = a["lcsc"].as_str().unwrap(); if c == "C666" { return Err("it broke".into()) }
+                    Ok(Self::code(&self.snap, c).filter(|p| p["prices"].is_array()).or(Self::code(&self.live, c)).unwrap_or(json!({"error": "not found"})))
+                }
+                "jlc_get_part" => { let r = self.mpn(a["mpn"].as_str().unwrap()); Ok(json!({"mpn": a["mpn"], "total": r.len(), "results": r})) }
+                "jlc_stock_check" => { let q = a["query"].as_str().unwrap(); let r: Vec<&Value> = self.live.iter().filter(|p| p["model"].as_str().unwrap().starts_with(q)).collect(); Ok(json!({"total": r.len(), "results": r})) }
+                "jlc_stock_history" => Ok(json!({"events": [{"date": "2026-10-01", "type": "change", "stock_after": 5}]})),
+                "jlc_get_parts" => {
+                    // a BOM shown meanwhile asks for the same parts again
+                    let shown: Vec<String> = self.book.lock().unwrap().asking.iter().cloned().collect(); self.book.lock().unwrap().want(&shown, Instant::now());
+                    match self.bad { "error" => return Err("Unknown tool: jlc_get_parts".into()), "429" => return Err("429 retry_after=90".into()), "old" => return Ok(json!({"error": "unknown tool"})), _ => {} }
+                    let mut found = 0;
+                    let mut rs: Vec<Value> = a["parts"].as_array().unwrap().iter().map(|p| {
+                        if let Some(m) = p["mpn"].as_str() {
+                            // its order of several makers is not the lookup's
+                            let mut r = self.mpn(m); r.reverse();
+                            if r.is_empty() { return json!({"input": p, "mpn": m, "total": 0, "results": [], "not_found": true}) }
+                            found += 1; return json!({"input": p, "mpn": m, "total": r.len(), "exact": true, "ambiguous": r.len() > 1, "results": r})
+                        }
+                        let c = p.as_str().unwrap();
+                        match (c, Self::code(&self.snap, c)) {
+                            ("C666", _) => json!({"input": c, "lcsc": c, "error": "it broke"}),
+                            ("C555", _) => json!({"input": c, "lcsc": c, "gone": true, "stock": 77, "prices": [{"qty": "1+", "price": 1}]}),
+                            (_, None) => json!({"input": c, "lcsc": c, "not_found": true}),
+                            (_, Some(mut it)) => { found += 1; it["input"] = json!(c); it }
+                        }
+                    }).collect();
+                    if self.bad == "short" { rs.truncate(rs.len() / 2) }
+                    Ok(json!({"total": rs.len(), "counts": {"found": found}, "results": rs}))
+                }
+                t => panic!("{t}"),
+            }
+        }
+        fn count(&self, tool: &str) -> usize { self.log.lock().unwrap().iter().filter(|c| c.0 == tool).count() }
+    }
+    /// The worker over these keys until it is idle: the service with its calls, the answers (their time aside), the pauses asked for.
+    async fn run(snap: &[Value], live: &[Value], bad: &'static str, batch: bool, keys: &[String]) -> (Arc<Fake>, HashMap<String, Quote>, Vec<Duration>) {
+        let book: Arc<Mutex<Book>> = Default::default();
+        // found before under its fab number
+        book.lock().unwrap().quotes.insert("mpn:KNOWN".into(), (Quote { fab: "C105".into(), at: super::super::ipc::now_s() - 60, ..Default::default() }, Instant::now() - FRESH));
+        let f = Arc::new(Fake { snap: snap.to_vec(), live: live.to_vec(), bad, book: book.clone(), log: Default::default() });
+        let f2 = f.clone();
+        let call: Call = Arc::new(move |t, a| { let f = f2.clone(); Box::pin(async move { f.answer(&t, &a) }) });
+        let home = crate::plat::tmp::dir("partbatch");
+        book.lock().unwrap().want(keys, Instant::now());
+        let (mut w, mut pauses) = (Worker::new(Duration::ZERO, batch), vec![]);
+        for _ in 0..1000 { if w.idle(&book) { break } pauses.extend(w.turn(&book, &home, &call).await) }
+        assert!(w.idle(&book), "it does not go round");
+        let b = book.lock().unwrap(); assert!(b.asking.is_empty() && b.alone.is_empty() && b.queued.is_empty());
+        let got = b.quotes.iter().map(|(k, (q, _))| (k.clone(), Quote { at: 0, ..q.clone() })).collect(); drop(b);
+        let _ = std::fs::remove_dir_all(&home);
+        (f, got, pauses)
+    }
+    #[tokio::test] async fn a_batch_gives_each_part_what_its_own_lookup_gives() {
+        let snap = [part("C101", "ONE-A", 500, "basic", 3), part("C102", "ONE-B", 60, "extended", 1), part("C103", "TWO", 900, "preferred", 2), part("C104", "TWO", 800, "extended", 3),
+            part("C105", "KNOWN", 40, "basic", 2), part("C106", "KNOWN", 9000, "basic", 2), part("C107", "REEL-TR", 70, "extended", 3), part("C108", "BARE", 30, "extended", 0),
+            part("C109", "CUT", 300, "extended", 2), part("C110", "CUT-TR", 200, "extended", 2), part("C1816", "C1815", 100, "extended", 2)];
+        let live = [part("C108", "BARE", 31, "extended", 4), part("C201", "FEW", 3, "extended", 3), part("C555", "GONE", 0, "extended", 2), part("C107", "REEL-TR", 70, "extended", 3)];
+        let long = format!("mpn:{}", "X".repeat(120));
+        let keys: Vec<String> = ["fab:C101", "fab:C102", "fab:C108", "fab:C201", "fab:C555", "fab:C666", "fab:C404", "fab:ODD-1", "mpn:ONE-A", "mpn:one a", "mpn:ONE-B", "mpn:TWO", "mpn:KNOWN", "mpn:REEL",
+            "mpn:CUT", "mpn:BARE", "mpn:FEW", "mpn:GONE", "mpn:NONE", "mpn:C1815", long.as_str()].map(String::from).to_vec();
+        let (_, single, _) = run(&snap, &live, "", false, &keys).await;
+        assert_eq!(single.len(), keys.len()); assert_eq!(single["mpn:TWO"].fab, "C103"); assert_eq!(single["mpn:KNOWN"].fab, "C105"); assert_eq!(single["fab:C201"].stock, 3);
+        assert!(single["fab:C404"].missing && single["mpn:REEL"].missing && !single["fab:C666"].err.is_empty());
+        for bad in ["", "error", "429", "old", "short"] {
+            let (f, got, pauses) = run(&snap, &live, bad, true, &keys).await;
+            for k in &keys { assert_eq!(got[k], single[k], "{k}, batch {bad:?}") }
+            assert_eq!(f.count("jlc_get_parts"), 1, "{bad:?}: once, whatever it says");
+            assert_eq!(pauses, if bad == "429" { vec![Duration::from_secs(90)] } else { vec![] }, "{bad:?}");
+            if bad.is_empty() {
+                let log = f.log.lock().unwrap();
+                let alone = |a: Value| log.iter().any(|c| c.0 == "jlc_get_part" && c.1 == a);
+                assert!(!alone(json!({"lcsc": "C101"})) && !alone(json!({"mpn": "ONE-A"})) && !alone(json!({"mpn": "CUT"})), "settled by the batch");
+                assert!(alone(json!({"mpn": "TWO"})) && alone(json!({"lcsc": "C404"})), "not settled");
+            }
+        }
+    }
+    #[tokio::test] async fn a_hundred_new_parts_are_two_calls_and_the_histories_come_after() {
+        let snap: Vec<Value> = (0..100).map(|i| part(&format!("C{}", 1000 + i), &format!("PART{i}Z"), 100 + i, "basic", 3)).collect();
+        let keys: Vec<String> = (0..100).map(|i| if i % 2 == 0 { format!("fab:C{}", 1000 + i) } else { format!("mpn:PART{i}Z") }).collect();
+        let (f, got, _) = run(&snap, &[], "", true, &keys).await;
+        assert_eq!(keys.iter().filter(|k| got[*k].stock >= 100).count(), 100);
+        let tools: Vec<String> = f.log.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+        assert_eq!(tools[..2], ["jlc_get_parts", "jlc_get_parts"]); assert_eq!(tools.len(), 102); assert!(tools[2..].iter().all(|t| t == "jlc_stock_history"));
+        // the switch: each part alone, its history right after it; a part by itself is not a batch either
+        let (f, _, _) = run(&snap, &[], "", false, &keys[..2]).await;
+        assert_eq!(f.log.lock().unwrap().iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["jlc_get_part", "jlc_stock_history", "jlc_get_part", "jlc_stock_history"]);
+        let (f, _, _) = run(&snap, &[], "", true, &keys[..1]).await; assert_eq!((f.count("jlc_get_parts"), f.count("jlc_get_part")), (0, 1));
     }
 }
