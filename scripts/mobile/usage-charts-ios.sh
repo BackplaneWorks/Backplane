@@ -21,14 +21,15 @@ case " $STEPS " in *" build "*) cd mobile/ios; sh ./stage-solidcraft-web.sh > ..
     CODE_SIGNING_ALLOWED=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build > ../../xcode.log 2>&1 || { grep -E "error:" ../../xcode.log | sort -u | head -n 30; exit 1; }
   cd ../..; echo "built"; { grep -E "UsageChart.*warning:" xcode.log || true; } | sort -u | head;; esac
 case " $STEPS " in *" shots "*) ;; *) exit 0;; esac
+B=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
 U=$(xcrun simctl create bp-usage-graphs "$DEVICE"); trap 'xcrun simctl shutdown "$U" >/dev/null 2>&1; xcrun simctl delete "$U"' EXIT
 xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" >/dev/null; xcrun simctl install "$U" "$APP"
 xcrun simctl status_bar "$U" override --time 9:41 --batteryState charged --batteryLevel 100 >/dev/null 2>&1 || true
 export SIMCTL_CHILD_BACKPLANE_LINK="http://127.0.0.1:$PORT/#token=$TOK" SIMCTL_CHILD_BACKPLANE_SELECT=@accounts
 shot() { # name appearance text-size group,range[,finger] [wait]
-  xcrun simctl ui "$U" appearance "$2"; xcrun simctl ui "$U" content_size "$3"; xcrun simctl terminate "$U" dev.backplane.mobile >/dev/null 2>&1 || true
-  # a simulator that has only just booted refuses the first launches on a busy Mac
-  for n in 1 2 3 4 5 6 7 8; do SIMCTL_CHILD_BACKPLANE_USAGE="$4" xcrun simctl launch "$U" dev.backplane.mobile -app.alerts '<false/>' -theme "$2" >/dev/null 2>launch.log && break; [ $n -lt 8 ] || { cat launch.log; exit 1; }; sleep 8; done
+  xcrun simctl ui "$U" appearance "$2"; xcrun simctl ui "$U" content_size "$3"; xcrun simctl terminate "$U" "$B" >/dev/null 2>&1 || true
+  # one that has only just booted may refuse the first launch
+  for n in 1 2 3; do SIMCTL_CHILD_BACKPLANE_USAGE="$4" xcrun simctl launch "$U" "$B" -app.alerts '<false/>' -theme "$2" >/dev/null 2>launch.log && break; [ $n -lt 3 ] || { cat launch.log; exit 1; }; sleep 8; done
   sleep "${5:-6}"; xcrun simctl io "$U" screenshot "shots/$1.png" >/dev/null 2>&1; echo "shot $1"
 }
 shot dark-24h dark large 300,24h 14

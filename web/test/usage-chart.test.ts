@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clockOf, curve, headOf, human, momentOf, nearOf, parseUsage, percent, readAt, spanOf, ticksFor } from "../src/usage-chart-model";
+import { clockOf, curve, headOf, human, momentOf, nearOf, parseUsage, percent, readAt, spanOf, stepFrom, ticksFor } from "../src/usage-chart-model";
 import { parseAccountsPage } from "../src/accounts-model";
 
 // An answer shaped as the hub's (native/host/src/settings/usage_history.rs `view`); the desktop's tests read the same one (screens/usage_chart.rs).
@@ -44,6 +44,20 @@ describe("usage over time", () => {
   test("tokens are read a whole step at a time", () => {
     expect(momentOf(tokens, 16_000, c.now)).toBe(15_750); expect(momentOf(tokens, 17_900, c.now)).toBe(18_000); expect(momentOf(five, 123, c.now)).toBe(123);
     expect(headOf(c, tokens, 15_750, "now")).toBe("Dec 31 23:15 – 23:30"); expect(headOf(c, tokens, 18_000, "now")).toBe("Jan 1 00:00 – now");
+  });
+  test("the step a clock change falls in is named by its own ends", () => {
+    // New York, 6 hours by the clock: seven from midnight on the first of November, five on the eighth of March
+    const at = (now: number, tz: number[][]) => ({ ...c, now, tz: tz as [number, number][] }), six = { ...tokens, step: 21_600 };
+    const autumn = [[0, -14_400], [1_793_512_800, -18_000]], spring = [[0, -18_000], [1_772_953_200, -14_400]];
+    expect(headOf(at(1_793_600_000, autumn), six, 1_793_518_200, "now")).toBe("Nov 1 00:00 – 06:00"); expect(headOf(at(1_793_527_200, autumn), six, 1_793_527_200, "now")).toBe("Nov 1 00:00 – now");
+    expect(headOf(at(1_773_000_000, spring), six, 1_772_955_000, "now")).toBe("Mar 8 00:00 – 06:00"); expect(headOf(at(1_772_960_400, spring), six, 1_772_960_400, "now")).toBe("Mar 8 00:00 – now");
+  });
+  test("an arrow key stops at a reading that stands alone between two of its steps", () => {
+    const day = 86_400, now = 7 * day, lone = now - 5400;
+    const week = parseUsage({ now, frame: "7d", groups: [{ id: "300", from: 0, to: 7.4 * day, series: [{ ids: ["a"], segs: [{ reset: 0, pts: [[0, 1, 0, 0], [6 * day, 2, 0, 0]] }, { reset: 0, pts: [[lone, 3, 0, 0]] }] }] }] })!.groups[0];
+    const at = (t: number): number => t / (7.4 * day), end = at(now), one = stepFrom(week, week.series, end, -1);
+    expect(one).toBeCloseTo(at(lone), 9); expect(readAt(week.series[0], one * 7.4 * day, nearOf(week))!.y).toBe(3);
+    expect(stepFrom(week, week.series, one, -1)).toBeCloseTo(one - 1 / 60, 9); expect(stepFrom(week, week.series, one - 1 / 90, 1)).toBeCloseTo(one, 9); expect(stepFrom(week, week.series, 0.5, 1)).toBeCloseTo(0.5 + 1 / 60, 9);
   });
   test("moments are in the hub's zone", () => { expect(clockOf(c, 5400)).toBe("Dec 31 20:30"); });
   test("ticks thin out as the chart narrows and leave now its room", () => {

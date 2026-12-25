@@ -42,6 +42,11 @@ class UsageChartTest {
         assertEquals(15750.0, Usage.moment(g, 16000.0, c.now), 0.0); assertEquals(18000.0, Usage.moment(g, 17900.0, c.now), 0.0); assertEquals(123.0, Usage.moment(five, 123.0, c.now), 0.0)
         assertEquals("Dec 31 23:15 – 23:30", Usage.head(c, g, 15750.0, "now")); assertEquals("Jan 1 00:00 – now", Usage.head(c, g, 18000.0, "now")); assertEquals("Dec 31 20:30", Usage.head(c, five, 5400.0, "now"))
     }
+    @Test fun theStepAClockChangeFallsInIsNamedByItsOwnEnds() {
+        // New York, 6 hours by the clock: seven of them from midnight on the first of November
+        val six = c.groups[1].copy(step = 21_600.0); val tz = listOf(0.0 to -14_400L, 1_793_512_800.0 to -18_000L)
+        assertEquals("Nov 1 00:00 – 06:00", Usage.head(c.copy(now = 1_793_600_000.0, tz = tz), six, 1_793_518_200.0, "now")); assertEquals("Nov 1 00:00 – now", Usage.head(c.copy(now = 1_793_527_200.0, tz = tz), six, 1_793_527_200.0, "now"))
+    }
 
     @Test fun wordsAndNumbersAreTheHubs() {
         assertEquals(listOf("+20% in an hour", "resets in 1h 0m"), Usage.facts(five, Usage.at(a, 3600.0, 1.0)!!, 3600.0))

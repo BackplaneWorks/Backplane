@@ -64,6 +64,13 @@ impl Chart {
     fn zone(&self, t: f64) -> i64 { self.tz.iter().rev().find(|z| t >= z.0).or(self.tz.first()).map_or(0, |z| z.1) }
     fn hm(&self, t: f64) -> String { let s = (t as i64 + self.zone(t)).rem_euclid(86_400); format!("{:02}:{:02}", s / 3600, s % 3600 / 60) }
     /// The chart's words for a moment: "Dec 24 14:35", in the zone the hub's ticks are in.
+    /// The end of a step near `t`: steps are even by the hub's clock, so the one a clock change falls in is an hour longer or shorter than the others.
+    fn edge(&self, t: f64, step: f64) -> f64 { let (l, step) = (t + self.zone(t) as f64, step.max(1.)); t + (l / step).round() * step - l }
+    /// What a count of tokens at `t` is of: its whole step, "Dec 24 14:00 – 15:00"; the running one's up to now.
+    fn step_of(&self, step: f64, t: f64) -> String {
+        if t >= self.now { let into = (self.now + self.zone(self.now) as f64).rem_euclid(step.max(1.)); return format!("{} – {}", self.clock(self.edge(self.now - into, step)), trs("now")) }
+        format!("{} – {}", self.clock(self.edge(t - step / 2., step)), self.hm(self.edge(t + step / 2., step)))
+    }
     pub fn clock(&self, t: f64) -> String {
         let l = t as i64 + self.zone(t); let (days, sec) = (l.div_euclid(86_400), l.rem_euclid(86_400));
         let z = days + 719_468; let doe = z.rem_euclid(146_097); let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -358,15 +365,14 @@ fn facts_of(g: &Group, v: &Said, t: f64) -> String {
 fn tip(light: bool, chart: &Chart, g: &Group, f: f32, t: f64, said: &[(usize, Said)], plot_w: f32) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let ahead = t > chart.now;
-    // a count of tokens is of its whole step: "Dec 24 14:00 – 15:00", the running one's up to now
-    let when = if g.tokens { let half = if t >= chart.now { t - (chart.now + chart.zone(chart.now) as f64).rem_euclid(g.step.max(1.)) } else { t - g.step / 2. }; format!("{} – {}", chart.clock(half), if t >= chart.now { trs("now") } else { chart.hm(t + g.step / 2.) }) } else { chart.clock(t) };
+    let when = if g.tokens { chart.step_of(g.step, t) } else { chart.clock(t) };
     let head = div().flex().gap_2().text_color(c("dim")).child(when).when(ahead, |d| d.child(trs("at this pace")));
     let rows = said.iter().map(|(i, v)| {
         let s = &g.series[*i]; let (name, more) = names(g, s);
         let facts = facts_of(g, v, t);
         div().flex().flex_col().child(div().flex().items_center().gap_2()
             .child(div().w(px(12.)).h(px(2.)).flex_shrink_0().bg(tint(light, s.slot))).child(div().flex_shrink_0().font_weight(FontWeight::BOLD).child(reading(g, v)))
-            .child(div().min_w_0().truncate().text_color(c("dim")).child(if more.is_empty() { name } else { format!("{name} · {more}") })))
+            .child(div().min_w_0().truncate().text_color(c("dim")).child(if more.is_empty() { name } else { format!("{name} · {more}") }))) // i18n-ok: a provider's name and whose account it is
             .when(!facts.is_empty(), |d| d.child(div().pl(px(20.)).text_size(tpx(10.5)).text_color(c("faint")).child(facts)))
     }).collect::<Vec<_>>();
     // on the side of the line with room, and never wider than that
@@ -411,6 +417,10 @@ mod tests {
     #[test] fn the_moment_is_the_hubs_zones() {
         let c = Chart { tz: vec![(0., 0)], ..Default::default() }; assert_eq!(c.clock(1_798_124_100.), "Dec 24 14:55"); assert_eq!(c.clock(951_782_400.), "Feb 29 00:00");
         let c = Chart { tz: vec![(0., -14_400), (1000., -18_000)], ..Default::default() }; assert_eq!((c.clock(999.), c.clock(1000.)), ("Dec 31 20:16".into(), "Dec 31 19:16".into()));
+        // a step of six hours by the clock is seven long from midnight on the first of November in New York
+        let c = |now: f64| Chart { now, tz: vec![(0., -14_400), (1_793_512_800., -18_000)], ..Default::default() };
+        assert_eq!((c(1_793_600_000.).step_of(21_600., 1_793_518_200.), c(1_793_527_200.).step_of(21_600., 1_793_527_200.)), ("Nov 1 00:00 – 06:00".into(), "Nov 1 00:00 – now".into()));
+        let c = Chart { now: 18_000., tz: vec![(0., -18_000)], ..Default::default() }; assert_eq!((c.step_of(900., 15_750.), c.step_of(900., 18_000.)), ("Dec 31 23:15 – 23:30".into(), "Jan 1 00:00 – now".into()));
     }
     #[test] fn values_read_short() { assert_eq!((percent(7.25), percent(62.4), percent(100.), human(1_234_567.), human(940.)), ("7.3%".into(), "62%".into(), "100%".into(), "1.2M".into(), "940".into())); }
 }

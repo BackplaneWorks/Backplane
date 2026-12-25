@@ -19,10 +19,13 @@ fn email_of(p: &Value) -> String {
     let e = s(&p["identity"], "email"); if !e.is_empty() { return e.to_string() }
     let l = s(p, "label"); if l.contains('@') && !l.contains(' ') { l.to_string() } else { String::new() }
 }
-/// An added account's name in the usage history: the one its login in `people` has (usage_history.rs `hist_key`).
+/// An account's name in the usage history (usage_history.rs `hist_key`), under its people entry's key. Codex names no organization but the account: one email can have
+/// two, each with its limits.
+fn hist(provider: &str, key: &str, org: &str, account: &str) -> String { super::usage_history::hist_key(provider, key, if org.is_empty() && provider == "codex" { account } else { org }) }
+/// An added account's name in the usage history: the one its login in `people` has.
 pub fn hist_of(p: &Value) -> String {
     let e = email_of(p);
-    super::usage_history::hist_key(s(p, "provider"), &if e.is_empty() { format!("id:{}", s(p, "id")) } else { e.to_lowercase() }, s(&p["identity"], "org"))
+    hist(s(p, "provider"), &if e.is_empty() { format!("id:{}", s(p, "id")) } else { e.to_lowercase() }, s(&p["identity"], "org"), s(&p["identity"], "account"))
 }
 /// The default for new threads of a provider: `(profile id, epoch)`, ("", 0) for the CLI's own login.
 fn default_of(snap: &Value, provider: &str) -> (String, u64) {
@@ -52,7 +55,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
                 || (login["state"] == "connected" && logins[j]["state"] != "connected");
             let mut also: Vec<Value> = logins[j]["also"].as_array().cloned().unwrap_or_default();
             let (gone, mut kept) = if keep_new { (logins[j].clone(), login) } else { (login, logins[j].clone()) };
-            if s(&kept, "org").is_empty() && !s(&gone, "org").is_empty() { kept["org"] = gone["org"].clone(); }
+            for k in ["org", "acct"] { if s(&kept, k).is_empty() && !s(&gone, k).is_empty() { kept[k] = gone[k].clone(); } }
             let name = s(&gone, "label").to_string(); if !name.is_empty() && !also.contains(&json!(name)) { also.push(json!(name)) }
             kept["default"] = json!(kept["default"] == true || gone["default"] == true);
             if kept["hold"] == "" && gone["hold"] != "" { kept["hold"] = gone["hold"].clone(); kept["out"] = json!(true) }
@@ -66,6 +69,8 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         if d.is_null() { continue }
         let twin = profiles.iter().find(|p| s(p, "provider") == *pv && p["sameAsDefault"] == true);
         let own = if *pv == "claude" { &snap["default_allowance"] } else { &snap["default_allowance_codex"] };
+        // a reading says whose it is: right after another person signed in, the last one's is still here, and is not theirs
+        let whose = s(own, "email"); let own = if whose.is_empty() || s(d, "email").is_empty() || whose.eq_ignore_ascii_case(s(d, "email")) { own } else { &Value::Null };
         let al = match twin { Some(t) if windows(&t["allowance"]) > windows(own) => &t["allowance"], _ => own };
         let email = s(d, "email").to_string();
         let (state, line, tone) = match s(d, "state") { "known" => ("connected", "connected", "ok"), "signed-out" => ("disconnected", "signed out", "dim"), _ => ("unchecked", s(d, "reason"), "dim") };
@@ -79,7 +84,8 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let note = if windows(al) > 0 { String::new() } else { let l = limit_lines(&json!({"allowance":al,"state":state}), zone, now); l.first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
         let also: Vec<Value> = twin.map(|t| s(t, "label")).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(&email)).map(|l| vec![json!(l)]).unwrap_or_default();
         let org = { let o = s(d, "org"); if !o.is_empty() { o } else { twin.map(|t| s(&t["identity"], "org")).unwrap_or("") } };
-        let login = json!({"provider":pv,"title":provider_title(pv, false),"kind":"cli","profile":tid,"epoch":twin.map_or(0, |t| t["epoch"].as_u64().unwrap_or(0)),"plan":s(d, "plan"),"org":org,
+        let acct = { let a = s(d, "account"); if !a.is_empty() { a } else { twin.map(|t| s(&t["identity"], "account")).unwrap_or("") } };
+        let login = json!({"provider":pv,"acct":acct,"title":provider_title(pv, false),"kind":"cli","profile":tid,"epoch":twin.map_or(0, |t| t["epoch"].as_u64().unwrap_or(0)),"plan":s(d, "plan"),"org":org,
             "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":default,"bars":bars(al, !hold.is_empty(), zone, now),"at":al["at"].as_u64().unwrap_or(0),"note":note,"also":also,"label":""});
         let key = if email.is_empty() { format!("cli:{pv}") } else { email.to_lowercase() };
         put(key, if email.is_empty() { format!("{} CLI login", provider_title(pv, false)) } else { email }, login);
@@ -94,7 +100,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let al = &p["allowance"];
         let note = if gateway { gateway_note(p) } else if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
         let title = if gateway { if pv == "codex" { "Codex (gateway)" } else { "Claude (gateway)" } } else { provider_title(pv, sync) };
-        let login = json!({"provider":pv,"title":title,"kind":if gateway { "gateway" } else if sync { "sync" } else { "account" },"profile":id,"epoch":p["epoch"].as_u64().unwrap_or(0),"plan":s(&p["identity"], "plan"),"org":s(&p["identity"], "org"),
+        let login = json!({"provider":pv,"acct":s(&p["identity"], "account"),"title":title,"kind":if gateway { "gateway" } else if sync { "sync" } else { "account" },"profile":id,"epoch":p["epoch"].as_u64().unwrap_or(0),"plan":s(&p["identity"], "plan"),"org":s(&p["identity"], "org"),
             "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":did == id && de == p["epoch"].as_u64().unwrap_or(0),"bars":bars(al, !hold.is_empty(), zone, now),"at":al["at"].as_u64().unwrap_or(0),"note":note,"also":[],"label":s(p, "label")});
         let email = email_of(p);
         let (key, title) = if email.is_empty() { (format!("id:{id}"), s(p, "label").to_string()) } else { (email.to_lowercase(), email) };
@@ -104,7 +110,8 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         // Claude before Codex, the CLI's login before an added one, a sync token, then a gateway
         let rank = |l: &Value| (if l["provider"] == "codex" { 1 } else { 0 }, match s(l, "kind") { "cli" => 0, "account" => 1, "sync" => 2, _ => 3 });
         logins.sort_by_key(|l| rank(l));
-        for l in &mut logins { l["hist"] = json!(super::usage_history::hist_key(s(l, "provider"), &key, s(l, "org"))) }
+        // the provider's own id of the account goes no further than here
+        for l in &mut logins { let acct = l.as_object_mut().and_then(|l| l.remove("acct")).unwrap_or(Value::Null); l["hist"] = json!(hist(s(l, "provider"), &key, s(l, "org"), acct.as_str().unwrap_or(""))) }
         json!({"key":key,"title":title,"logins":logins})
     }).chain(super::provider_usage::people(&snap["others"], zone, now)).collect() // then each provider without accounts, with its own reading or what was seen (#1337)
 }
@@ -118,6 +125,19 @@ mod tests {
         let p = people(&s, "", 0);
         assert_eq!(p.len(), 1, "a signed-out CLI login with nothing known is no entry");
         assert_eq!((p[0]["key"].as_str().unwrap(), p[0]["title"].as_str().unwrap(), p[0]["logins"][0]["line"].as_str().unwrap()), ("id:n", "Spare", "not signed in"));
+    }
+    #[test] fn a_reading_is_of_the_account_it_was_read_of() {
+        let al = |email: &str, used: u64| json!({"provider":"codex","state":"stale","at":100,"email":email,"windows":[{"scope":"codex","window_minutes":300,"used_percent":used}]});
+        let snap = |who: &str, account: &str, al: Value| json!({"default_login":{"codex":{"state":"known","email":who,"account":account}},"default_allowance_codex":al,
+            "profiles":[{"id":"b","provider":"codex","label":"Work","state":"connected","epoch":1,"sameAsDefault":false,"identity":{"email":"sam@example.com","account":"acct-2"},"allowance":al.clone()}]});
+        // one email, two accounts: two names in the history, and neither says the account's id
+        let p = people(&snap("sam@example.com", "acct-1", al("sam@example.com", 40)), "", 200); let l = p[0]["logins"].as_array().unwrap();
+        assert_eq!(l.len(), 2); assert_ne!(l[0]["hist"], l[1]["hist"]); assert!(!json!(p).to_string().contains("acct-"), "{p:?}");
+        assert_eq!(l[1]["hist"], json!(hist_of(&json!({"id":"b","provider":"codex","identity":{"email":"sam@example.com","account":"acct-2"}}))), "its own page has the same line");
+        // somebody else signed in and their limits did not come: the last one's are not shown as theirs
+        let p = people(&snap("sam@example.com", "acct-1", al("alex@example.com", 40)), "", 200); let cli = &p[0]["logins"][0];
+        assert_eq!((cli["kind"].as_str(), cli["bars"].clone(), cli["at"].clone()), (Some("cli"), json!([]), json!(0)));
+        assert_eq!(people(&snap("Sam@Example.com", "", al("sam@example.com", 40)), "", 200)[0]["logins"][0]["bars"].as_array().map(Vec::len), Some(1), "the same email in any case");
     }
     #[test] fn one_email_in_two_organizations_is_two_logins() {
         let acct = |id: &str, label: &str, org: &str| json!({"id":id,"provider":"claude","label":label,"state":"connected","epoch":1,"identity":{"email":"person@example.com","plan":"pro","org":org}});

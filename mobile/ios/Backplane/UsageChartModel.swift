@@ -101,12 +101,14 @@ enum Usage {
         let d = cal.dateComponents([.month, .day], from: Date(timeIntervalSince1970: t + zone(c, t)))
         return "\(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(d.month ?? 1) - 1]) \(d.day ?? 1) \(hour(c, t))"
     }
+    /// The end of a step near `t`: steps are even by the hub's clock, so the one a clock change falls in is an hour longer or shorter than the others.
+    private static func edge(_ c: UChart, _ g: UGroup, _ t: Double) -> Double { let l = t + zone(c, t), step = max(g.step, 1); return t + (l / step).rounded() * step - l }
     /// The moment read, or for a count of tokens the whole step it is of; `now` the word for the step still running.
     static func head(_ c: UChart, _ g: UGroup, _ t: Double, now: String) -> String {
         if !g.tokens { return clock(c, t) }
-        if t < c.now { return "\(clock(c, t - g.step / 2)) – \(hour(c, t + g.step / 2))" }
+        if t < c.now { return "\(clock(c, edge(c, g, t - g.step / 2))) – \(hour(c, edge(c, g, t + g.step / 2)))" }
         let into = (c.now + zone(c, c.now)).truncatingRemainder(dividingBy: max(g.step, 1))
-        return "\(clock(c, c.now - into)) – \(now)"
+        return "\(clock(c, edge(c, g, c.now - into))) – \(now)"
     }
     private static func short(_ n: Double) -> String { let r = (n * 10).rounded() / 10; return r == r.rounded() ? String(Int(r)) : String(r) }
     static func human(_ n: Double) -> String { n >= 1e9 ? short(n / 1e9) + "B" : n >= 1e6 ? short(n / 1e6) + "M" : n >= 1e3 ? short(n / 1e3) + "k" : String(Int(n.rounded())) }

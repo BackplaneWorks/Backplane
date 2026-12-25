@@ -6,7 +6,7 @@
 import type * as I18n from "./i18n";
 import type * as Marks from "./provider-mark";
 import {
-  across, colorOf, curve, headOf, human, momentOf, nearOf, parseUsage, percent, readAt, spanOf, ticksFor,
+  across, colorOf, curve, headOf, human, momentOf, nearOf, parseUsage, percent, readAt, stepFrom, spanOf, ticksFor,
   type Chart, type Group, type Said, type Series,
 } from "./usage-chart-model";
 
@@ -240,7 +240,7 @@ class UsageChart {
       if (e.key === "Escape" && at >= 0) { e.stopPropagation(); hide(); return; }
       if (!step) return; e.preventDefault();
       if (at < 0) { show(across(g, c.now)); return; }
-      const was = at; let f = at; do { f += step / 60; show(f); } while (at === was && f > 0 && f < 1);
+      const was = at; let f = at; do { f = stepFrom(g, shown, f, step); show(f); } while (at === was && f > 0 && f < 1);
     });
   }
 }

@@ -247,8 +247,11 @@ private struct UsageRow: View {
     let on: Bool
     let moment: Double?
     let said: USaid?
+    /// at the largest text the account has a line of its own, and the reset is written out
+    @Environment(\.dynamicTypeSize) private var type
     var body: some View {
-        let s = series, g = group, reading = moment != nil && on
+        let s = series, g = group, reading = moment != nil && on, large = type.isAccessibilitySize
+        let more = Text(verbatim: streamed(Usage.more(g, s, window: Tr.t))).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail)
         let value = !reading ? s.text : said.map { g.tokens ? Usage.human($0.y) : ($0.ahead ? "≈" : "") + Usage.percent($0.y) } ?? "–"
         let facts = (reading ? said.map { Usage.facts(g, $0, moment ?? 0) } ?? [] : [s.pace, s.resets]).filter { !$0.isEmpty }.map { Tr.t($0) }.joined(separator: " · ")
         let tone = reading ? BackplaneDesign.text : s.tone == "bad" ? BackplaneDesign.bad : s.runsOut || s.tone == "warn" ? BackplaneDesign.warn : BackplaneDesign.text
@@ -257,12 +260,13 @@ private struct UsageRow: View {
                 Rectangle().fill(on ? usageColor(s.slot) : BackplaneDesign.line).frame(width: 14, height: s.main ? 3 : 2)
                 if ProviderMarks.spec(s.provider) != nil { ProviderMark(provider: s.provider, size: 14) }
                 Text(Tr.t(s.name)).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(1).layoutPriority(1)
-                Text(verbatim: streamed(Usage.more(g, s, window: Tr.t))).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail)
+                if !large { more }
                 Spacer(minLength: 0)
                 Text(verbatim: value).dui(14, weight: .semibold).monospacedDigit().foregroundStyle(tone).lineLimit(1).layoutPriority(2)
             }
+            if large && !Usage.more(g, s, window: { $0 }).isEmpty { more.padding(.leading, 22) }
             // the rows keep their height while the finger moves
-            if !(facts + s.pace + s.resets).isEmpty { Text(verbatim: facts.isEmpty ? " " : facts).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).padding(.leading, 22) }
+            if !(facts + s.pace + s.resets).isEmpty { Text(verbatim: facts.isEmpty ? " " : facts).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(large ? 2 : 1, reservesSpace: large).padding(.leading, 22) }
             if !s.note.isEmpty { Text(Tr.t(s.note)).dui(12).foregroundStyle(s.runsOut ? BackplaneDesign.warn : BackplaneDesign.faint).fixedSize(horizontal: false, vertical: true).padding(.leading, 22).opacity(reading ? 0 : 1) }
         }.padding(.vertical, 6).opacity(on ? 1 : 0.55).contentShape(Rectangle()).accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
     }

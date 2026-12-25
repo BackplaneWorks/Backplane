@@ -75,11 +75,11 @@ export class AccountsPanel {
 
   /** The charts, once their chunk is here; without it (a hub that went away) the page is as it was before them, and the next load asks again. */
   private async charts(): Promise<void> {
-    const usage = this.cb.usage; if (!usage) return;
+    const usage = this.cb.usage; if (!usage || !this.root.isConnected) return;
     if (!this.chart) {
       const url = ["", "assets", "usage-chart.js"].join("/"); // a runtime string: the chunk is fetched, never bundled into app.js
       const mod = await (import(/* @vite-ignore */ url) as Promise<typeof import("./usage-chart")>).catch(() => null);
-      if (!mod || !this.up) return;
+      if (!mod || !this.up || !this.root.isConnected) return; // (another page of Settings was opened meanwhile: this one loads again when it is back)
       if (!this.chart) { this.chart = mod.make({ t, trs, makeProviderMarkSvg, providerBadge }, usage, () => { if (this.page && !this.openId) this.draw(); }); this.chartPlace.append(this.chart.root); }
     }
     await this.chart.load();

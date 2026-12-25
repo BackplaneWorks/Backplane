@@ -1789,6 +1789,7 @@ impl Accounts {
                 rpc.close().await; r
             }.await;
             let (read, limits) = match read { Ok((a, l)) => (Ok(a), l), Err(e) => (Err(e), None) };
+            let login = codex_default_login(read.clone());
             {
                 let windows = limits.as_ref().map(Self::codex_windows).unwrap_or_default(); let n = now_s();
                 let mut g = self.inner.lock().unwrap();
@@ -1801,9 +1802,11 @@ impl Accounts {
                     g.default_codex_allowance = Some(al);
                     g.revision += 1;
                 }
+                // somebody else signed in and their limits did not come: the last one's are not theirs
+                else if g.default_login.get("codex").is_some_and(|was| was["state"] == "known" && login["state"] == "known" && !same_login(was, &json!({"identity":login}))) { if g.default_codex_allowance.take().is_some() { g.revision += 1 } }
                 else if let Some(a) = g.default_codex_allowance.as_mut() { if a["state"] == "ok" { a["state"] = json!("stale"); g.revision += 1 } }
             }
-            say("codex", codex_default_login(read));
+            say("codex", login);
         }
     }
 }
