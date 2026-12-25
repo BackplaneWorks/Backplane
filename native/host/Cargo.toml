@@ -82,6 +82,9 @@ memchr = "2" # binary marker scan in devprof_gate_tests
 
 [build-dependencies]
 cc = "1"
+# the browser client's files, compressed and tagged at build time (build.rs web_assets)
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+sha2 = "0.10"
 # the Windows icon and VERSIONINFO resources (build.rs, native/winres.rs)
 embed-resource = "3.0"
 
