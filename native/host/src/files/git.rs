@@ -21,6 +21,10 @@ pub const GIT_ENV: [(&str, &str); 12] = [("GIT_CONFIG_COUNT", "5"), ("GIT_CONFIG
 
 pub struct Ran { pub code: i32, pub out: String }
 
+/// Every program `spawn_in` started, (folder, program, arguments): what a test counts, by its own folder.
+#[cfg(test)] pub static STARTED: std::sync::Mutex<Vec<(String, String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)] pub fn started(cwd: &str) -> Vec<Vec<String>> { STARTED.lock().unwrap().iter().filter(|(d, c, _)| d == cwd && c == "git").map(|x| x.2.clone()).collect() }
+
 /// P.Proc.run: `cmd args` in `cwd`, stdin closed (or fed `stdin`), stdout then stderr, code 127 when it cannot start.
 async fn spawn(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool) -> Ran { spawn_in(cmd, args, cwd, env, kill, write, None).await }
 async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool, stdin: Option<&[u8]>) -> Ran {
@@ -30,6 +34,7 @@ async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kil
     if cwd.is_empty() { return Ran { code: 2, out: "No working folder: refusing to use the hub working directory".into() } }
     // a copy of a log runs no network command (copy.rs: curl, gh, ssh, git push/fetch..., also through sh -c)
     if crate::copy::refused(cmd, args) { return Ran { code: 126, out: crate::copy::refusal(cmd) } }
+    #[cfg(test)] STARTED.lock().unwrap().push((cwd.to_string(), cmd.to_string(), args.iter().map(|a| a.to_string()).collect()));
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, cmd);
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(env.iter().copied()).kill_on_drop(kill);
     // a listed read on a copy must not refresh the real repository's index or take its lock while a live agent works there (git status would)
@@ -484,13 +489,13 @@ pub(crate) async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String
     if !listing.is_empty() {
         seq(run_idx_in(cwd, idx, &["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], &listing).await, false)?;
     }
-    for chunk in skip.chunks(200) {
-        let mut a = vec!["update-index", "--skip-worktree", "--"];
-        a.extend(chunk.iter().map(String::as_str));
-        seq(run_idx(cwd, idx, &a).await, false)?;
-    }
+    if !skip.is_empty() { seq(run_idx_in(cwd, idx, &SKIP_WORKTREE, &nul_list(&skip)).await, false)?; }
     Ok(())
 }
+/// Marks the paths on its input (`nul_list`) skip-worktree: one git and one index write however many there are (it was one per 200 paths), and
+/// all of them or, on an error, none.
+pub(crate) const SKIP_WORKTREE: [&str; 4] = ["update-index", "--skip-worktree", "-z", "--stdin"];
+pub(crate) fn nul_list<S: AsRef<str>>(paths: &[S]) -> Vec<u8> { paths.iter().flat_map(|p| p.as_ref().bytes().chain([0])).collect() }
 /// The skip-worktree paths in `git ls-files -t -z` output (its "S " entries), relative to where it ran.
 pub fn skip_worktree(out: &str) -> Vec<String> { out.split('\0').filter_map(|e| e.strip_prefix("S ")).filter(|p| !p.is_empty()).map(str::to_string).collect() }
 /// Git.checkpoint.capture: the work tree as turn n of a thread (no commit lands on any branch); answers the commit id.
@@ -1043,6 +1048,18 @@ mod tests {
         assert_eq!(checkpoint_revert(&w, "th", 0).await, "");
         assert_eq!(std::fs::read_to_string(format!("{w}/code.py")).unwrap(), "one\n");
         assert!(!Path::new(&format!("{w}/a.kicad_pcb")).exists(), "no design file appears in the code worktree");
+    }
+    #[tokio::test] async fn a_private_index_gets_every_skip_worktree_bit_in_one_git() {
+        // sha256: the index is listed and rebuilt, not copied
+        let d = tmp("seed"); let d: &str = &d; if g(d, &["init", "-q", "--object-format=sha256"]).await.code != 0 { return }
+        for i in 0..450 { std::fs::write(format!("{d}/f {i}.kicad_mod"), "x").unwrap() } std::fs::write(format!("{d}/a.py"), "x").unwrap();
+        g(d, &["add", "."]).await; let all: Vec<String> = (0..450).map(|i| format!("f {i}.kicad_mod")).collect();
+        let mut a = vec!["update-index", "--skip-worktree", "--"]; a.extend(all.iter().map(String::as_str)); assert_eq!(g(d, &a).await.code, 0);
+        let out = tmp("seed-i"); let idx = format!("{out}/index"); let bits = |d: String| d.split('\0').filter(|e| e.starts_with("S ")).count();
+        let n0 = started(d).len(); seed_in(d, &format!("{d}/.git"), &idx).await.unwrap();
+        assert_eq!(started(d)[n0..].iter().filter(|a| a.iter().any(|x| x == "--skip-worktree")).count(), 1);
+        let (real, private) = (run_ro(d, &["ls-files", "-t", "-s", "-z"]).await.out, run_ro_env(d, &["ls-files", "-t", "-s", "-z"], &[("GIT_INDEX_FILE", &idx)]).await.out);
+        assert_eq!(private, real); assert_eq!(bits(private), 450);
     }
     #[tokio::test] async fn stacked_actions_against_a_local_bare_remote() {
         let d = tmp("act"); let bare = tmp("bare"); g(&bare, &["init", "-q", "--bare"]).await; g(&d, &["init", "-q", "-b", "work"]).await;
