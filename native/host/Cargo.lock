@@ -85,6 +85,7 @@ dependencies = [
  "bp-prof",
  "cc",
  "cfb",
+ "crc32fast",
  "ed25519-compact",
  "embed-resource",
  "encoding_rs",

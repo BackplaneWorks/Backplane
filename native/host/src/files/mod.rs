@@ -22,6 +22,7 @@ pub mod codeview;
 pub mod snapshot;
 pub mod syncsafe;
 pub mod reviewask;
+mod mech_list;
 pub mod misc;
 pub mod rv;
 pub mod serve;

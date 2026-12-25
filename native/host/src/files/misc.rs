@@ -13,7 +13,6 @@ const FILE_OPEN: &str = include_str!("scripts/file_open.sh");
 #[cfg(target_os = "macos")]
 const FILE_REVEAL: &str = include_str!("scripts/file_reveal.sh");
 const PDF: &str = include_str!("scripts/pdf.sh");
-const MECH_LIST: &str = include_str!("scripts/mech_list.sh");
 const RESOLVE: &str = include_str!("scripts/resolve.sh");
 /// a render takes seconds of every core and memory for the whole model: one at a time, the next waits
 static RENDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -492,7 +491,7 @@ impl RpcHandler for Misc {
                         };
                         err = mech_error(code, &out); rendered = path;
                     }
-                    let l = proc_ro("sh", &["-c", MECH_LIST], &cwd, &[]).await;
+                    let l = super::mech_list::run(&cwd).await;
                     let cfg = std::fs::read_to_string(format!("{cwd}/.backplane.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("mech").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
                     // the catalog (solidcraft/catalog.rs): what each file is, read from the designs' links, and the file on show (`path`, the
                     // client's choice; else the project's default), the same picture GPUI's Mech page gets as `viewer.mech`
