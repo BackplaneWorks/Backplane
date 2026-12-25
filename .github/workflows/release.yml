@@ -217,7 +217,7 @@ jobs:
         shell: bash
         run: |
           # main.rs `hub_runtime` needs --cfg tokio_unstable (native/host/.cargo/config.toml); a RUSTFLAGS in the environment drops it without a word
-          grep -aq "driver handoff on" "native/host/target/release/backplane-hub${{ runner.os == 'Windows' && '.exe' || '' }}" || { echo "::error::backplane-hub was built without --cfg tokio_unstable"; exit 1; }
+          grep -aq "driver handoff compiled in" "native/host/target/release/backplane-hub${{ runner.os == 'Windows' && '.exe' || '' }}" || { echo "::error::backplane-hub was built without --cfg tokio_unstable"; exit 1; }
       - name: no developer profiling in a release or nightly
         shell: bash
         run: |

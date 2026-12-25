@@ -143,27 +143,36 @@ fn main() {
     {
         if tray::cli_wants_tray(&raw_args) && tray::macos::has_gui_session() {
             tray::macos::run_main_thread(move || {
-                hub_runtime(workers).block_on(hub_main(inherited));
+                hub_runtime(workers, handoff_wanted()).block_on(hub_main(inherited));
                 tray::macos::shutdown_appkit();
             });
             return;
         }
     }
     let _ = raw_args;
-    hub_runtime(workers).block_on(hub_main(inherited))
+    hub_runtime(workers, handoff_wanted()).block_on(hub_main(inherited))
 }
 
-/// Whether this hub was built with the flag `hub_runtime` needs.
-const HANDOFF: bool = cfg!(tokio_unstable);
+/// The way back without a new build: `BACKPLANE_DRIVER_HANDOFF=off` leaves the handoff out (`hub_runtime`). Read once, at start.
+fn handoff_wanted() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| handoff_from(std::env::var("BACKPLANE_DRIVER_HANDOFF").ok().as_deref())) }
+fn handoff_from(v: Option<&str>) -> bool { v.map(str::trim) != Some("off") }
+/// The start line in the log. release.yml looks for "driver handoff compiled in" in the program: only a build with the flag has those words, on or off.
+#[cfg(tokio_unstable)]
+fn handoff_line(on: bool) -> &'static str { if on { "driver handoff compiled in: on" } else { "driver handoff compiled in: off (BACKPLANE_DRIVER_HANDOFF)" } }
+#[cfg(not(tokio_unstable))]
+fn handoff_line(_: bool) -> &'static str { "no driver handoff: built without --cfg tokio_unstable" }
 
 /// The hub's runtime. One worker at a time watches the sockets and timers. By default it keeps that watch while it runs the task it woke for, so one
 /// blocking call froze every client for as long as it took, with the other workers idle. Eager handoff wakes another worker to take the watch first.
-/// The switch is unstable tokio (`--cfg tokio_unstable`, set in `.cargo/config.toml`); a build without the flag is tokio's default.
-fn hub_runtime(workers: usize) -> tokio::runtime::Runtime {
+/// The switch is unstable tokio (`--cfg tokio_unstable`, set in `.cargo/config.toml`); without the flag, or without `handoff`, this is tokio's default.
+/// A tokio that no longer has the call fails to compile here: drop the call, and the hub is as it was before it.
+fn hub_runtime(workers: usize, handoff: bool) -> tokio::runtime::Runtime {
     let mut b = tokio::runtime::Builder::new_multi_thread();
     b.worker_threads(workers).enable_all();
     #[cfg(tokio_unstable)]
-    b.enable_eager_driver_handoff();
+    if handoff { b.enable_eager_driver_handoff(); }
+    #[cfg(not(tokio_unstable))]
+    let _ = handoff;
     b.build().expect("the hub's runtime")
 }
 
@@ -243,7 +252,7 @@ async fn run(a: Args) -> Result<()> {
     ensure_hub_home_dir(&a.home)?;
     plat::set_hub_home(&a.home);
     guard::begin(&a.home);
-    if HANDOFF { eprintln!("backplane-hub: driver handoff on") } // release.yml looks for these words in the program
+    eprintln!("backplane-hub: {}", handoff_line(handoff_wanted()));
     if guard::safe() { eprintln!("backplane-hub: SAFE MODE: agents, routines, bots and the policies do nothing by themselves"); }
     let _lock = take_lock(&a.home, a.port)?;
     copy::mark(&a.home);
@@ -407,13 +416,18 @@ mod runtime_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test] fn this_build_has_the_driver_handoff() {
-        assert!(super::HANDOFF, "built without `--cfg tokio_unstable`: a RUSTFLAGS in the environment replaces native/host/.cargo/config.toml, which sets it; add it there too");
+        assert!(cfg!(tokio_unstable), "built without `--cfg tokio_unstable`, which native/host/.cargo/config.toml sets. Cargo reads that file only when it runs in native/host \
+            (not for `--manifest-path native/host/Cargo.toml` from another folder: cd there), and a RUSTFLAGS in the environment replaces it (add the flag to it)");
+    }
+    #[test] fn only_off_leaves_the_handoff_out() {
+        for v in [None, Some(""), Some("on"), Some("1")] { assert!(super::handoff_from(v), "{v:?}") }
+        for v in ["off", " off\n"] { assert!(!super::handoff_from(Some(v)), "{v:?}") }
     }
 
     /// One worker is blocked by the task its timer woke. A timer and a socket of the same runtime must be served before that block ends: the blocked
     /// task itself looks, so the measure is the block and not a clock. Most rounds of five, for a machine too busy to run a thread for 300 ms.
     #[test] fn a_blocked_worker_leaves_sockets_and_timers_running() {
-        let rt = super::hub_runtime(2);
+        let rt = super::hub_runtime(2, true);
         let l = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let mut c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
         rt.spawn(async move { let (mut s, _) = l.accept().await.unwrap(); let mut b = [0u8; 1]; while s.read_exact(&mut b).await.is_ok() { s.write_all(&b).await.unwrap(); } });
