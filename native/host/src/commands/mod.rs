@@ -14,6 +14,7 @@ pub mod home;
 pub mod seam;
 pub mod clone;
 pub mod worktree;
+mod carry;
 pub mod fetch;
 pub mod merge;
 #[cfg(test)]

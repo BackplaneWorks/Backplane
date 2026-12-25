@@ -2431,17 +2431,18 @@ impl Actor {
     async fn own_folder(&mut self, t: &mut world::T, cwd: &mut String, stop_gen: u64) -> bool {
         if !t.worktree.is_empty() || t.env != "worktree" || t.wt_skipped { return true }
         let mut why = None;
-        if let Some(mut job) = crate::commands::worktree::making(&self.ag.hub, &self.th) {
+        if let Some(job) = crate::commands::worktree::making(&self.ag.hub, &self.th) {
             if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
-            let e = self.hist_ends.clone(); let end = Instant::now() + WT_LIMIT;
-            let mut ended = tokio::select! { biased; _ = e.stopped_since(stop_gen) => return false, r = tokio::time::timeout(WT_SAY, async { while job.changed().await.is_ok() {} }) => r.is_ok() };
+            let mut run = job.end.clone(); let e = self.hist_ends.clone(); let end = Instant::now() + WT_LIMIT;
+            let mut ended = tokio::select! { biased; _ = e.stopped_since(stop_gen) => return false, r = tokio::time::timeout(WT_SAY, async { while run.changed().await.is_ok() {} }) => r.is_ok() };
             if !ended {
-                let now = now_s();
-                self.commit(vec![json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("k", now, self.ag.seq()),"tone":"info","kind":"git","summary":"Making this thread's worktree takes a while; the agent starts when it is ready\u{2026}","at":now})]).await;
-                ended = tokio::select! { biased; _ = e.stopped_since(stop_gen) => return false, r = tokio::time::timeout_at(end.into(), async { while job.changed().await.is_ok() {} }) => r.is_ok() };
+                let now = now_s(); let what = job.copying();
+                let line = if what.is_empty() { "Making this thread's worktree takes a while; the agent starts when it is ready\u{2026}".to_string() } else { format!("Copying this folder's uncommitted files into the thread's worktree ({what}); the agent starts when it is ready\u{2026}") };
+                self.commit(vec![json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("k", now, self.ag.seq()),"tone":"info","kind":"git","summary":line,"at":now})]).await;
+                ended = tokio::select! { biased; _ = e.stopped_since(stop_gen) => return false, r = tokio::time::timeout_at(end.into(), async { while run.changed().await.is_ok() {} }) => r.is_ok() };
             }
             let words = |why: &str| format!("not started: this thread's worktree could not be made ({why}). Send the message again to work in the project folder, or start a new thread.");
-            why = if ended { job.borrow().as_deref().map(words) } else { Some(format!("not started: this thread's worktree is still being made after {} min. Send the message again to wait for it, or start a new thread.", WT_LIMIT.as_secs() / 60)) };
+            why = if ended { job.end.borrow().as_deref().map(words) } else { Some(format!("not started: this thread's worktree is still being made after {} min. Send the message again to wait for it, or start a new thread.", WT_LIMIT.as_secs() / 60)) };
             if why.is_none() && !self.ag.world().await.threads.get(&self.th).is_some_and(|x| !x.worktree.is_empty() || x.wt_skipped) { why = Some(words("the job ended without one")) }
         }
         // read again also when no job runs any more: it may have ended since the caller looked
