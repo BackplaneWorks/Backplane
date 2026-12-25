@@ -752,12 +752,12 @@ impl Agents {
         // waited a minute for an account manager that only came once this start returned
         let me = self.clone(); tokio::spawn(async move { me.carry_all(carry).await });
     }
-    /// The hub ended while a new thread's worktree was being made: it is made now. Only a thread no agent ever answered, of the last day: an older one stays as it is.
+    /// The hub ended while a new thread's worktree was being made: it is made now. Only a thread no agent ever answered, of the last day: an older one stays as it is, and so does a fork (a new worktree would not have its source's files).
     async fn worktrees_again(&self) {
         if crate::copy::on() || crate::guard::safe() { return }
         let now = now_s();
         let ths: Vec<(String, String, String)> = { let w = self.world().await; w.threads.iter().filter(|(th, t)| t.env == "worktree" && t.worktree.is_empty() && t.branch.is_empty() && !t.wt_skipped && t.session.is_empty() && !t.has_assistant
-            && !t.archived && !t.deleted && !t.settled && now.saturating_sub(t.act) < 86400 && !th.starts_with("improvement-") && w.handoffs.get(*th).is_none_or(Vec::is_empty))
+            && !t.archived && !t.deleted && !t.settled && now.saturating_sub(t.act) < 86400 && !th.starts_with("improvement-") && t.fork_of.is_empty() && w.handoffs.get(*th).is_none_or(Vec::is_empty))
             .map(|(th, t)| (th.clone(), t.project.clone(), w.roots.get(&t.project).cloned().unwrap_or_default())).collect() };
         for (th, project, root) in ths {
             let mut prefer = self.hub.setting(&format!("worktree.base.{project}")).await.unwrap_or_default();
@@ -2438,7 +2438,7 @@ impl Actor {
                 ended = tokio::select! { biased; _ = e.stopped_since(stop_gen) => return false, r = tokio::time::timeout_at(end.into(), async { while job.changed().await.is_ok() {} }) => r.is_ok() };
             }
             let words = |why: &str| format!("not started: this thread's worktree could not be made ({why}). Send the message again to work in the project folder, or start a new thread.");
-            why = if ended { job.borrow().as_deref().map(words) } else { Some(format!("not started: this thread's worktree is still being made after {} min. Send the message again to wait for it.", WT_LIMIT.as_secs() / 60)) };
+            why = if ended { job.borrow().as_deref().map(words) } else { Some(format!("not started: this thread's worktree is still being made after {} min. Send the message again to wait for it, or start a new thread.", WT_LIMIT.as_secs() / 60)) };
             if why.is_none() && !self.ag.world().await.threads.get(&self.th).is_some_and(|x| !x.worktree.is_empty() || x.wt_skipped) { why = Some(words("the job ended without one")) }
         }
         // read again also when no job runs any more: it may have ended since the caller looked
