@@ -21,15 +21,42 @@ INCLUDE_CONCAT = re.compile(r'\binclude(?:_str|_bytes)?!\(\s*concat!\(\s*env!\(\
 MANIFEST_JOIN = re.compile(r'(?:env!\(\s*"CARGO_MANIFEST_DIR"\s*\)|env::var\(\s*"CARGO_MANIFEST_DIR"\s*\)).*?\.join\(\s*"([^"]+)"\s*\)')
 PATH_DEP = re.compile(r'path\s*=\s*"([^"]+)"')
 
+def strip_comments(text):
+    # Jump to each // in C. Keep COMMENT's whitespace rule, including
+    # its consumption of a newline immediately before a full-line comment.
+    parts = []
+    start = pos = 0
+    while True:
+        slash = text.find("//", pos)
+        if slash < 0: break
+        match = COMMENT.match(text, max(start, slash - 1))
+        if match is None:
+            pos = slash + 2
+            continue
+        parts.append(text[start:match.start()])
+        start = pos = match.end()
+    parts.append(text[start:])
+    return "".join(parts)
+
 def named(path, manifest):
     """(compile-time inputs, runtime joins) a .rs file names, as absolute normalized paths."""
-    try: text = open(path, encoding="utf-8", errors="replace").read()
+    try:
+        with open(path, "rb") as source: raw = source.read()
     except OSError: return [], []
-    text = COMMENT.sub("", text)  # a doc comment that names `#[path = ...]` is not one
+    # These literal prefixes occur in every match. Removing a line comment
+    # leaves a newline (or EOF), so it cannot join pieces of a prefix.
+    attr = b"#[path" in raw
+    include = b"include" in raw and any(key in raw for key in (b"include!(", b"include_str!(", b"include_bytes!("))
+    manifest_dir = b"CARGO_MANIFEST_DIR" in raw
+    if not (attr or include or manifest_dir): return [], []
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    text = strip_comments(text)  # a doc comment that names `#[path = ...]` is not one
     base = os.path.dirname(path)
     rel = lambda p: os.path.normpath(os.path.join(base, p))
-    built = [rel(p) for p in PATH_ATTR.findall(text) + INCLUDE.findall(text)]
-    for lit, more in INCLUDE_CONCAT.findall(text):
+    built = [rel(p) for p in PATH_ATTR.findall(text)] if attr else []
+    if include: built.extend(rel(p) for p in INCLUDE.findall(text))
+    if not manifest_dir: return built, []
+    for lit, more in (INCLUDE_CONCAT.findall(text) if include else ()):
         p = os.path.normpath(manifest + "/" + lit.lstrip("/"))
         built.append(p if not more else (p if lit.endswith("/") else os.path.dirname(p)))
     joins = [os.path.normpath(os.path.join(manifest, p)) for p in MANIFEST_JOIN.findall(text)]
@@ -67,6 +94,8 @@ def outside_files(ROOT, crate="native/host"):
 
 def self_test():
     import tempfile
+    for text in ["// file", "code // inline", "x//y // tail", "x\n// a\n// b\ny", " ///doc\n//!more", "http://host//a", "α\t// β"]:
+        assert strip_comments(text) == COMMENT.sub("", text), text
     with tempfile.TemporaryDirectory() as r:
         def w(rel, text): p = os.path.join(r, rel); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(text)
         w("native/host/build.rs", '#[path = "../winres.rs"]\nmod winres;\nfn k() { let root = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../deploy"); }\n')
