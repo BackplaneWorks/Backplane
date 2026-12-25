@@ -29,6 +29,11 @@ object DataClient {
     var projects by mutableStateOf<List<DProject>>(emptyList()); private set
     var threads by mutableStateOf<List<DThread>>(emptyList()); private set
     var entries by mutableStateOf<Map<String, List<DEntry>>>(emptyMap()); private set
+    // the open thread's reply as far as it is written (LiveParas.kt): never in `entries`, so never saved, found or read aloud
+    private val live = LiveParas()
+    private var paras by mutableStateOf<Pair<String, List<LivePara>>>("" to emptyList())
+    private fun showParas() { paras = live.thread to live.rows }
+    fun paras(id: String): List<LivePara> = paras.let { (thread, rows) -> if (thread == id) rows else emptyList() }
     /** Mailroom push cards marked read or unread on this phone (by entry id), shown at once; the hub keeps it (`push.ack`, `push.ack_all`) and says the same in the entries it sends next. */
     val pushAcks = mutableStateMapOf<String, Boolean>()
     fun pushAcked(e: DEntry): Boolean = pushAcks[e.id] ?: (e.push?.acked ?: false)
@@ -374,6 +379,7 @@ object DataClient {
         inflater?.end(); inflater = null
         calls.values.forEach { it.completeExceptionally(Exception(Msg.android_offline_cap)) }; calls.clear()
         listSub = 0; threadSub = 0
+        live.clear(); showParas()
     }
     private fun handleBinary(bytes: ByteArray, g: Int) {
         val inf = inflater
@@ -656,6 +662,7 @@ object DataClient {
     // ---- sync
     private fun handleDeletedActiveThread(id: String) {
         if (open == id) open = null
+        live.leave(id); showParas()
         val s = threadSub; threadSub = 0
         if (s != 0 && conn == Conn.ONLINE) scope.launch { runCatching { call("unsubscribe", JSONObject().put("sub", s)) } }
         forgetThread(id)
@@ -1180,21 +1187,27 @@ object DataClient {
         val tSeq = threadSeqs[id] ?: 0L
         val canSeq = !unknown && tSeq > 0L && hubEpoch.isNotEmpty() && (entries[id]?.isNotEmpty() == true)
         if (canSeq) params.put("sinceSeq", tSeq).put("epoch", hubEpoch)
+        val ask = if (has("paras")) live.ask(id).also { params.put("paras", 1); showParas() } else 0
         val r = try {
             call("thread.open", params)
         } catch (e: Refused) {
+            live.failed(ask)
             // Active thread deleted while offline (Reply Order B): only close/purge on explicit unknown/deleted refusal.
             if (g == gen && open == id && SnapshotCache.isUnknownThreadError(e.message)) handleDeletedActiveThread(id)
             return
         } catch (_: Exception) {
+            live.failed(ask)
             return
         }
         val sub = r.optInt("sub", 0)
         if (g != gen || open != id || id in deletedThreads) {
+            live.failed(ask)
             if (sub != 0) runCatching { call("unsubscribe", JSONObject().put("sub", sub)) }
             return
         }
         if (sub != 0) threadSub = sub
+        // with the entries below: no suspension between the two, so one frame shows both
+        if (ask != 0) { live.answer(ask, sub, r.optJSONArray("paras")); showParas() }
         val prevThreadSeq = threadSeqs[id] ?: 0L
         r.optLong("seq", 0L).takeIf { it > 0L }?.let { s ->
             if (s > prevThreadSeq) threadSeqs[id] = s
@@ -1275,6 +1288,7 @@ object DataClient {
         olderRequests.remove(id)?.cancel()
         olderFailed = olderFailed - id
         if (open == id) open = null
+        live.leave(id); showParas()
         saveThreadNow(id)
         sendDeskLook(force = false)
         val s = threadSub; threadSub = 0
@@ -1394,7 +1408,8 @@ object DataClient {
             }
             "project.removed" -> { val id = o.optString("id"); projects = projects.filter { it.id != id }; save() }
             "project" -> o.optJSONObject("project")?.let { val p = parseProject(it); projects = (projects.filter { x -> x.id != p.id } + p).sortedByDescending { x -> x.updatedAt }; save() }
-            "entry" -> { flushTextDeltas(); o.optJSONObject("entry")?.let { put(parseEntry(it), o.optString("thread")) } }
+            "entry" -> { flushTextDeltas(); o.optJSONObject("entry")?.let { put(parseEntry(it), o.optString("thread")) }; live.push(o); showParas() } // the message, and the rows it replaces gone: one change
+            "paras" -> { live.push(o); showParas() }
             // feature `delete`: the hub deleted a message of an open thread, or a room's post (the room's page reads its posts again)
             "entry.removed" -> { flushTextDeltas(); dropEntry(o.optString("thread"), o.optString("id")) }
             "room.post.removed" -> roomPostsMoved++
