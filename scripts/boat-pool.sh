@@ -35,13 +35,19 @@ d=json.load(sys.stdin); sys.stdout.write((d.get("stderr") or "") + "exit %s" % d
       l=$(cat "$d/boat.$n.last" 2>/dev/null || echo 0); s="idle $(( now - l ))s"; leased "$n" && s="in use"
       echo "bp-build-$n $id $st ($s) $(bo_b usage "$id" --json 2>/dev/null | bo_py 'import sys,json;j=json.load(sys.stdin);print("%ds, $%.3f" % (j["seconds"], j["dollars"]))' 2>/dev/null) $(disk "$n")"; done ;;
   reap) exec 8> "$d/boat.reaper"; flock -n 8 || exit 0
-      while :; do act=0; now=$(date +%s)
+      while :; do act=0; now=$(date +%s 8>&-)
         while read -r n id st; do live "$st" || continue
-          if leased "$n"; then act=1; continue; fi
-          l=$(cat "$d/boat.$n.last" 2>/dev/null || echo 0)
-          if [ $(( now - l )) -ge "${BP_BOAT_IDLE:-300}" ]; then bo_b stop "$id" > /dev/null 2>&1 && echo "$(date +%T) stopped bp-build-$n ($id) after $(( now - l ))s idle" >> "$d/boat.log"; else act=1; fi
-        done < <(boxes)
-        [ "$act" = 0 ] && exit 0; sleep 20; done ;;
+          # Scope the job lease to one box. Only the reaper holds it while Boat runs.
+          {
+            if ! flock -n 9 8>&-; then act=1; continue; fi
+            l=$(cat "$d/boat.$n.last" 8>&- 9>&- 2>/dev/null || echo 0)
+            if [ $(( now - l )) -ge "${BP_BOAT_IDLE:-300}" ]; then
+              bo_b stop "$id" 8>&- 9>&- > /dev/null 2>&1 &&
+                echo "$(date +%T 8>&- 9>&-) stopped bp-build-$n ($id) after $(( now - l ))s idle" >> "$d/boat.log"
+            else act=1; fi
+          } 9> "$d/boat.$n"
+        done < <(boxes 8>&-)
+        [ "$act" = 0 ] && exit 0; sleep 20 8>&-; done ;;
   stop) boxes | while read -r n id st; do live "$st" && bo_b stop "$id" > /dev/null 2>&1 && echo "stopped bp-build-$n"; done ;;
   delete) boxes | while read -r n id st; do bo_b delete "$id" --yes > /dev/null 2>&1 && echo "deleted bp-build-$n"; done ;;
   base) # a clean source box: no environment, so no logins of the person's are on it, then the snapshot
