@@ -383,10 +383,6 @@ impl<'a> Ctx<'a> {
         let at = self.now.max(last_u + GAP);
         if open > 0 { open.min(at) } else { at }
     }
-    /// Whether a card of `thread` waits in the batch with another outcome than `kind`
-    pub(super) fn tell_waits_otherwise(&self, bot: &str, thread: &str, kind: &str) -> bool {
-        items(&self.setting(&batch_key(bot), "[]")).iter().any(|i| i["done"] == true && i["thread"] == thread && !lasting(i) && i["kind"] != kind)
-    }
     /// Gate.collect: a finished thread's card (done.rs `done_admit`, `done: true`) joins the batch. A newer end of the same thread replaces its older one;
     /// what it landed or released stays, being news of its own.
     pub(super) fn tell_collect(&mut self, bot: &str, entry: Value) -> Step {
@@ -407,12 +403,12 @@ impl<'a> Ctx<'a> {
         if th.is_empty() || i["kind"] == "needs_you" && i["done"] != true { return Fate::Tell }
         if self.is_actively_viewed(th) { return Fate::Drop }
         if i["source"] != "launch" && self.worker_owned(th) { return Fate::Drop }
+        let known = self.f.parents.contains_key(th) || i["kind"] == "needs_you";
+        if !known && self.now < i["at"].as_u64().unwrap_or(0) + UNKNOWN { return Fate::Wait }
         if lasting(i) { return Fate::Tell }
         let word = if self.th(th).turn == "running" { "running" } else { self.f.status.get(th).map_or("", String::as_str) };
-        let on = match i["kind"].as_str().unwrap_or("") { "completed" => matches!(word, "running" | "monitoring" | "limit" | "failed"), _ => word == "running" };
-        if on { return Fate::Again }
-        let known = self.f.parents.contains_key(th) || i["kind"] == "needs_you";
-        if !known && self.now < i["at"].as_u64().unwrap_or(0) + UNKNOWN { Fate::Wait } else { Fate::Tell }
+        let on = match i["kind"].as_str().unwrap_or("") { "completed" => matches!(word, "running" | "monitoring" | "limit" | "failed"), "failed" => matches!(word, "running" | "done"), _ => word == "running" };
+        if on { Fate::Again } else { Fate::Tell }
     }
     /// Gate.flush: a batch whose time has come is ONE message in the person's chat
     pub fn tell_flush(&mut self, bot: &str) -> Step {
@@ -425,11 +421,13 @@ impl<'a> Ctx<'a> {
                 Fate::Tell => return true,
                 Fate::Wait => wait.push(i.clone()),
                 Fate::Drop => if self.is_actively_viewed(th) { cs.extend(self.mark_thread_read(th)) },
-                Fate::Again => for k in [super::done::told_at_key(bot, th), super::done::fallback_at_key(bot, th), private_told_key(bot, i["ref"].as_str().unwrap_or(""))] { cs.push(set(k, "", self.now)) },
+                Fate::Again => for k in [super::done::told_at_key(bot, th), super::done::fallback_at_key(bot, th), private_told_key(bot, i["ref"].as_str().unwrap_or("")), private_told_key(bot, i["key"].as_str().unwrap_or(""))] { cs.push(set(k, "", self.now)) },
             }
             false
         });
-        let again = if wait.is_empty() { String::new() } else { (self.now + HOLD).to_string() };
+        // what waits goes with the next batch, which keeps its distance from this one
+        let last = if xs.iter().any(|i| i["kind"] != "needs_you") { self.now } else { num(self.setting(&last_key(bot), "")) };
+        let again = if wait.is_empty() { String::new() } else { (self.now + HOLD).max(last + self.tell_spacing(bot)).to_string() };
         cs.extend([set(batch_key(bot), &jshow(json!(wait)), self.now), set(due_key(bot), &again, self.now)]);
         if xs.is_empty() { self.replay(&cs); return Step { cs, outs: vec![] } }
         let lane = xs.iter().rev().find_map(|i| i["lane"].as_str().filter(|l| !l.is_empty())).unwrap_or("").to_string();

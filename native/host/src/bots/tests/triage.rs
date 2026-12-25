@@ -715,9 +715,45 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     } };
     end("completed", "Built the case.", 1).await; settle(&bots).await;
     hub.mirrors().fold("L", &[json!({"$":"TurnChanged","thread":"L~t-two","state":"failed","at":4})]);
-    end("failed", "The printer jammed.", 2).await;
+    end("failed", "The printer jammed.", 2).await; settle(&bots).await;
+    // mail can come newest first: this older success changes nothing
+    { let w = bots.world().await;
+      bots.file_operational(&w, now_s() - 600, &crate::bots::mail::Origin::new("thread:L~t-two", "thread", ""), &format!("bot:{bub}"), "Thread completed: Far (backplane://thread/L~t-two)\nSliced the case.", "owner:[\"u1\",\"m2\",\"triage-end:t-two:5\"]", "fyi", vec![]).await.unwrap(); }
+    // the report of an end can come before the mirror shows it
+    hub.mirrors().fold("L", &[&far("L~t-late")[..], &[json!({"$":"TurnChanged","thread":"L~t-late","state":"running","at":4})]].concat());
+    report(&bots, &chat, "L~t-late", "launch", &crate::agents::launch::note("t-late", "Far", "completed", "Milled the lid.")).await; settle(&bots).await;
+    hub.mirrors().fold("L", &[json!({"$":"TurnChanged","thread":"L~t-late","state":"completed","at":5})]);
     flush(&bots, HELD).await;
     let shown = shown_lines(&hub, &chat);
     assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(shown[0].contains("Rendered the enclosure.") && shown[0].contains("The printer jammed.") && !shown[0].contains("Built the case."), "{shown:?}");
+    assert!(shown[0].contains("Rendered the enclosure.") && shown[0].contains("The printer jammed.") && shown[0].contains("Milled the lid.") && !shown[0].contains("the case."), "{shown:?}");
+}
+
+#[tokio::test] async fn a_card_the_hub_cannot_place_yet_waits_without_breaking_the_spacing_and_a_withdrawn_tell_can_be_told() {
+    use crate::bots::mail::gate::SPACING;
+    let (hub, bots, _rec, bub, chat) = uber("flood-unknown").await;
+    hub.commit_many(&[th("t-a", "Board A"), th("t-c", "Board C"), th("t-d", "Board D")]).await.unwrap();
+    // the hub has no thread of this name: whose it is, is not known
+    report(&bots, &chat, "t-ghost", "launch", &crate::agents::launch::note("t-ghost", "Ghost", "completed", "Exported the ghost board.")).await;
+    turn_said(&hub, "t-a", "completed", "Exported board A.").await;
+    flush(&bots, HELD).await;
+    assert_eq!(shown_lines(&hub, &chat), vec!["Exported board A.".to_string()]);
+    turn_said(&hub, "t-c", "completed", "Exported board C.").await;
+    flush(&bots, 3 * HELD).await;
+    assert_eq!(shown_lines(&hub, &chat).len(), 1, "the waiting card opens no early batch");
+    flush(&bots, HELD + SPACING + 1).await; // and past its limit it is told rather than lost
+    flush(&bots, 2 * (HELD + SPACING + 1) + 60).await;
+    let shown = shown_lines(&hub, &chat);
+    assert!(shown[1].contains("Exported board C.") && shown[2].contains("Exported the ghost board.") && shown.len() == 3, "{shown:?}");
+    // a back office's tell withdrawn because its thread went on can be made again under the same key
+    turn_said(&hub, "t-d", "completed", "Routed it.").await;
+    let lane = open_escalation_lane(&hub, &bots, &bub, "r-key").await;
+    let tell = || async { bots.mail_tool(&lane, "tell_person", &json!({"text":"Board D is routed.","key":"board-d","kind":"completed","ref":"thread:t-d"})).await.1["told"].clone() };
+    hub.commit(&json!({"$":"SettingSet","key":crate::bots::mail::gate::batch_key(&bub),"value":"[]","at":now_s()})).await.unwrap();
+    hub.commit(&json!({"$":"SettingSet","key":format!("mail.private.told.{}", json!([bub, "thread:t-d"])),"value":"","at":now_s()})).await.unwrap();
+    assert_eq!(tell().await, "batched"); assert_eq!(tell().await, "already");
+    running(&hub, "t-d").await; flush(&bots, 4 * (HELD + SPACING)).await;
+    end(&hub, "t-d", "completed").await; settle(&bots).await;
+    hub.commit(&json!({"$":"SettingSet","key":format!("mail.private.told.{}", json!([bub, "thread:t-d"])),"value":"","at":now_s()})).await.unwrap();
+    assert_eq!(tell().await, "batched", "the withdrawn key is free again");
 }
