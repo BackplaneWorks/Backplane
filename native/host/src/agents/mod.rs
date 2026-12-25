@@ -752,17 +752,17 @@ impl Agents {
         // waited a minute for an account manager that only came once this start returned
         let me = self.clone(); tokio::spawn(async move { me.carry_all(carry).await });
     }
-    /// The hub ended while a new thread's worktree was being made: it is made now. Only a thread no agent ever answered, of the last day: an older one stays as it is, and so does a fork (a new worktree would not have its source's files).
+    /// The hub ended while a new thread's worktree was being made: it is made now. Only a thread no agent ever answered, of the last day: an older one stays as it is.
     async fn worktrees_again(&self) {
         if crate::copy::on() || crate::guard::safe() { return }
         let now = now_s();
-        let ths: Vec<(String, String, String)> = { let w = self.world().await; w.threads.iter().filter(|(th, t)| t.env == "worktree" && t.worktree.is_empty() && t.branch.is_empty() && !t.wt_skipped && t.session.is_empty() && !t.has_assistant
-            && !t.archived && !t.deleted && !t.settled && now.saturating_sub(t.act) < 86400 && !th.starts_with("improvement-") && t.fork_of.is_empty() && w.handoffs.get(*th).is_none_or(Vec::is_empty))
-            .map(|(th, t)| (th.clone(), t.project.clone(), w.roots.get(&t.project).cloned().unwrap_or_default())).collect() };
-        for (th, project, root) in ths {
+        let ths: Vec<(String, String, String, String)> = { let w = self.world().await; w.threads.iter().filter(|(th, t)| t.env == "worktree" && t.worktree.is_empty() && t.branch.is_empty() && !t.wt_skipped && t.session.is_empty() && !t.has_assistant
+            && !t.archived && !t.deleted && !t.settled && now.saturating_sub(t.act) < 86400 && !th.starts_with("improvement-"))
+            .map(|(th, t)| (th.clone(), t.project.clone(), w.roots.get(&t.project).cloned().unwrap_or_default(), t.fork_of.clone())).collect() };
+        for (th, project, root, src) in ths {
             let mut prefer = self.hub.setting(&format!("worktree.base.{project}")).await.unwrap_or_default();
             if prefer.is_empty() { prefer = self.hub.setting("worktree.base").await.unwrap_or_default() }
-            crate::commands::worktree::again(&self.hub, &th, &root, &prefer);
+            crate::commands::worktree::again(&self.hub, &th, &root, &prefer, &src);
         }
     }
     async fn carry_all(self: &Arc<Self>, carry: Vec<String>) {
@@ -808,7 +808,8 @@ impl Agents {
         // a turn the restart cut goes on where it was; a thread at rest is told which background work it was waiting for is gone
         let text = if lost.is_empty() { format!("{} {}", world::CARRY_TEXT, rules::CARRY_CUT) } else { world::bg_lost_text(&lost) };
         // cut before its agent ever got the message (it waited for its worktree, or for the snapshot): "continue" alone would say nothing to it
-        let unread = { let w = self.world().await; lost.is_empty() && w.handoffs.get(th).is_none_or(Vec::is_empty) && w.threads.get(th).is_some_and(|t| t.session.is_empty() && !t.has_assistant) };
+        let unread = { let w = self.world().await; let owed = w.handoffs.get(th).map_or(&[][..], Vec::as_slice);
+            lost.is_empty() && w.threads.get(th).is_some_and(|t| t.session.is_empty() && !t.has_assistant && if t.fork_of.is_empty() { owed.is_empty() } else { !owed.iter().any(|x| x.0.starts_with("handoff:restart:")) }) }; // a fork is still owed its source's conversation, which does not have this message
         if unread { let said = crate::commands::unread_context(&self.hub, th).await; if !said.is_empty() { let _ = self.hub.commit(&json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:restart:{now}"),"text":said,"at":now})).await; } }
         if let Err(e) = self.deliver(th, &id, &text, Some(("backplane".into(), "carry".into(), String::new())), extra).await { eprintln!("agents: carrying on {th}: {e}") }
     }
@@ -1831,7 +1832,7 @@ impl Actor {
             ev.push(set(format!("fallback.input.{th}"), text.clone(), now));         // Fallback.attempt
         }
         ev.extend(self.new_request(now).await);
-        let handed = self.handed(&mut ev, now).await; // what a switch or a fork owes the agent goes with this message
+        let mut taken = vec![]; let handed = self.handed(&mut taken, now).await; // what a switch or a fork owes the agent goes with this message
         self.commit(ev).await;
         if let Some(ph) = first_title { let (ag, th2) = (self.ag.clone(), th.clone()); tokio::spawn(async move { if let Err(e) = ag.retitle(&th2, Some(&ph), false).await { eprintln!("titles: {th2}: kept the first line: {e}") } }); }
         self.recent.push_back(msg.clone()); if self.recent.len() > RECENT { self.recent.pop_front(); }
@@ -1847,6 +1848,7 @@ impl Actor {
             if auto && self.ag.world().await.running(&self.th) { let ev = Actor::ride_keep(&self.ag, &self.th, &[(String::new(), msg, text)], now_s()).await; self.commit(vec![ev]).await }
             return Ok(())
         } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn and keeps any drained ride
+        if !taken.is_empty() { self.commit(taken).await } // only now: a turn that ended in the wait still owes it to the next one
         // the person's message starts the turn: the <terminals> note follows it (and the chat's unpinned terminals stop)
         let rv_block = { let w = self.ag.world().await; let ops: Vec<_> = w.reviews.get(&th).map(|v| v.iter().filter_map(|(k, sm, at)| crate::files::kicad::review::of(crate::files::kicad::review::TONE, k, sm, *at)).collect()).unwrap_or_default(); crate::files::kicad::review::prompt(&crate::files::kicad::review::fold(&ops)) }; // Review.agent: the open comments follow every message
         // Keep the attachment trailer last even when mentions, review or terminals add notes.
@@ -1886,7 +1888,7 @@ impl Actor {
         self.limit_seen = None; let k = crate::settings::driver::tried_key(&self.th);
         if self.ag.hub.setting(&k).await.unwrap_or_default().is_empty() { vec![] } else { vec![set(k, String::new(), now)] }
     }
-    /// The hand-overs waiting for this thread's next turn (`handoff:*`, written by a fork, a provider or an account switch): their text, oldest first, taken off the queue in `ev`.
+    /// The hand-overs waiting for this thread's next turn (`handoff:*`, written by a fork, a provider or an account switch): their text, oldest first, and in `ev` what takes them off the queue (committed once nothing can end the turn before its agent starts).
     async fn handed(&mut self, ev: &mut Vec<Value>, now: u64) -> String {
         let th = self.th.clone(); let xs = { let w = self.ag.world().await; w.handoffs.get(&th).cloned().unwrap_or_default() };
         for (m, _) in &xs { ev.push(json!({"$":"QueueRemoved","thread":th,"msg":m,"at":now})) }
@@ -1910,13 +1912,14 @@ impl Actor {
         self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model); self.cx = cx; self.cwd = cwd.clone(); self.writer_lock_tries = 0;
         let mut ev = vec![]; if taken { ev.push(json!({"$":"QueueTaken","thread":th,"at":now})) } ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.limit_seen = None;
-        let handed = if taken { String::new() } else { self.handed(&mut ev, now).await }; // what was queued is `text` when it is all taken; otherwise the hand-overs go with this turn and the rest stays
+        let mut off = vec![]; let handed = if taken { String::new() } else { self.handed(&mut off, now).await }; // what was queued is `text` when it is all taken; otherwise the hand-overs go with this turn and the rest stays
         let text = if handed.is_empty() { text } else { format!("{handed}\n\n{text}") };
         self.commit(ev).await;
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         let stop_gen = self.hist_ends.stop_gen();
         if !self.guard_turn_start(&mut t, &mut cwd, Some(&text), stop_gen).await { return Ok(()) }
         self.jobs_start(&cwd, ""); if !self.settle_ends(stop_gen).await { return Ok(()) }
+        if !off.is_empty() { self.commit(off).await }
         if self.codex { self.codex_run(&t, &cwd, &text).await } else { let msg = hub_id("q", now, self.ag.seq()); self.claude_send(&t, &cwd, &msg, &text, &text, now).await }
         Ok(())
     }

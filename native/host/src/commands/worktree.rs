@@ -148,14 +148,15 @@ pub fn spawn_with(copy: bool, hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super:
     let root = if copy { "/".to_string() } else { root };
     // a project folder that is gone gets no worktree and no "not a git repository" note: the turn's start says it is gone (agents::folder_gone)
     if crate::agents::folder_gone(&root, &root).is_some() { return }
-    // a fork (its files come from a checkpoint after the worktree) and an Improvements thread (it has its own wait) are as they were; a copy makes none
-    let making = (!copy && mode != "fork" && !th.starts_with("improvement-")).then(|| Making::new(&hub, &th));
+    // an Improvements thread has its own wait; a copy makes no worktree. A fork's job ends when its source's files are in it
+    let making = (!copy && !th.starts_with("improvement-")).then(|| Making::new(&hub, &th));
     tokio::spawn(job(copy, hub, Some(fold), th, root, mode, src, provider, binding, opts, making));
 }
-/// A thread whose hub ended before its first worktree was reported gets one now, on a branch of its own: what the ended job left behind is not touched.
-pub fn again(hub: &Arc<Hub>, th: &str, root: &str, prefer: &str) {
+/// A thread whose hub ended before its first worktree was reported gets one now, on a branch of its own: what the ended job left behind is not touched. `src`: the thread it is a fork of, "" for none.
+pub fn again(hub: &Arc<Hub>, th: &str, root: &str, prefer: &str, src: &str) {
     if root.is_empty() || crate::agents::folder_gone(root, root).is_some() { return }
-    let making = Making::new(hub, th); let (hub, th, root, prefer) = (hub.clone(), th.to_string(), root.to_string(), prefer.to_string());
+    let making = Making::new(hub, th); let (hub, th, root, src) = (hub.clone(), th.to_string(), root.to_string(), src.to_string());
+    let (mode, prefer) = if src.is_empty() { ("auto", prefer.to_string()) } else { ("fork", String::new()) }; // as each was first asked for
     tokio::spawn(async move {
         let mut branch = String::new();
         for n in 0..100 {
@@ -163,7 +164,7 @@ pub fn again(hub: &Arc<Hub>, th: &str, root: &str, prefer: &str) {
             let there = git::run_ro(&root, &["show-ref", "--verify", "-q", &format!("refs/heads/{branch}")]).await.code == 0;
             if !there { break }
         }
-        job(false, hub, None, th, root, "auto".into(), String::new(), String::new(), String::new(), Opts { branch, prefer, ..Default::default() }, Some(making)).await
+        job(false, hub, None, th, root, mode.into(), src, String::new(), String::new(), Opts { branch, prefer, ..Default::default() }, Some(making)).await
     });
 }
 #[allow(clippy::too_many_arguments)]
