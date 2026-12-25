@@ -1248,7 +1248,7 @@
     "web/src/work-strip.ts": "8c6100a1c70dfd4e73b4339450db6a5feae6d74ad412a2985fa600f5bdf9962a",
     "web/src/workspace.ts": "4ab06c68ea187394413295a04a58b69d5c29daf78b60f355e4735b2fedb079f1",
     "web/src/ws.ts": "f7c5c3f597a49aba562645988b3480ac8d6efb8e4c6fb1d84d3f613c53f0d1bf",
-    "web/vendor/bp-wasm-core/bp-wasm-core.wasm": "c1961526f7c0237ad7c981089b1985d2a945419bed2b2b233227a054bf20739f",
+    "web/vendor/bp-wasm-core/bp-wasm-core.wasm": "612d18a39e5226a594a88d98a1b93279a0afea72a9580045b224acb7b41afd66",
     "web/vendor/codemirror/LICENSE": "b32fc7c21b6509ed74ff34ff1cab6cf87c2e4ce9052ac3a79bbda2112ee72d76",
     "web/vendor/codemirror/VERSION": "54fc29bcc1ccf6d90a5a15a2fdfb101f129d9e7a5f920c121963d8af06181e9d",
     "web/vendor/codemirror/codemirror.js": "4b82e062eb61ef88a4e501c9298b70e979f85180dfc4626e83283e6068db04ab",
@@ -1279,9 +1279,9 @@
       "sha256": "329319d9ea5ddfc818988bacde7686c2aa8b80c8ebe4789e854e373f70d1b504"
     },
     "assets/bp-wasm-core.wasm": {
-      "bytes": 1246343,
-      "gzipBytes": 953017,
-      "sha256": "c1961526f7c0237ad7c981089b1985d2a945419bed2b2b233227a054bf20739f"
+      "bytes": 1389872,
+      "gzipBytes": 999492,
+      "sha256": "612d18a39e5226a594a88d98a1b93279a0afea72a9580045b224acb7b41afd66"
     },
     "assets/editor.js": {
       "bytes": 874319,
