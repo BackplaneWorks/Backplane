@@ -1086,4 +1086,61 @@ fn cached_merged_hydrate_and_swarm_cache_match_fresh_sections_and_jump_byte_for_
     assert_eq!(serde_json::to_string(&jump_cut).unwrap(), serde_json::to_string(&jump_fresh).unwrap());
 }
 
+#[test]
+fn jump_rev_skip_parity_turn_pending_and_room_posted() {
+    let mut s = State::new();
+    s.lean = true;
+    let open = HashSet::new();
+    let render_jump = |st: &State| -> Value {
+        let rows = merged_projects(st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let c = Ctx { hub: "h", now: NOW, query: "", open: &open, selected: "" };
+        jump(st, &rows, &c)
+    };
+    let assert_jump_parity = |st: &mut State, ev: &Value, expect_bump: bool, label: &str| {
+        let before = render_jump(st);
+        let jr0 = st.jump_rev;
+        assert!(st.apply(ev), "{label}: apply failed");
+        let bumped = st.jump_rev != jr0;
+        let after = render_jump(st);
+        if !bumped {
+            assert_eq!(before, after, "{label}: jump_rev did not bump but sections::jump changed!");
+        }
+        assert_eq!(bumped, expect_bump, "{label}: unexpected jump_rev bump={bumped}");
+    };
+
+    for e in [
+        pc("p1", "Board", "/w/acme/board", NOW - 1000),
+        tc("t1", "p1", NOW - 500),
+        tc("t_scratch", crate::sidebar::SCRATCH, NOW - 490),
+        tc("sw_chat1", crate::sidebar::CHATS, NOW - 470),
+        tc("sw_chat2", crate::sidebar::CHATS, NOW - 460),
+        json!({"$":"RoomSet","id":"rsw","name":"ChatSwarm","kind":"swarm","state":"active","project":"p1","members":"thread:sw_chat1\nthread:sw_chat2","at":NOW - 450}),
+        turn("sw_chat1", "running", NOW - 400),
+        turn("sw_chat2", "running", NOW - 390),
+    ] {
+        assert!(s.apply(&e), "{e}");
+    }
+
+    // 1. PendingChanged 0->1 bumps jump_rev; 1->2 and 2->1 skip jump_rev with byte-identical jump!
+    assert_jump_parity(&mut s, &json!({"$":"PendingChanged","thread":"t1","count":1,"at":NOW - 300}), true, "pending 0->1");
+    assert_jump_parity(&mut s, &json!({"$":"PendingChanged","thread":"t1","count":2,"at":NOW - 299}), false, "pending 1->2");
+    assert_jump_parity(&mut s, &json!({"$":"PendingChanged","thread":"t1","count":1,"at":NOW - 298}), false, "pending 2->1");
+    assert_jump_parity(&mut s, &json!({"$":"PendingChanged","thread":"t1","count":0,"at":NOW - 297}), true, "pending 1->0");
+
+    // 2. TurnChanged on scratch non-swarm thread skips jump_rev with byte-identical jump!
+    assert_jump_parity(&mut s, &turn("t_scratch", "running", NOW - 290), false, "scratch thread running");
+    assert_jump_parity(&mut s, &turn("t_scratch", "completed", NOW - 289), false, "scratch thread completed");
+
+    // 3. TurnChanged on live swarm member excluded from JumpKind::Thread/Chat (CHATS swarm member):
+    //    sw_chat2 completes while sw_chat1 stays running -> swarm_jump_state unchanged -> skips jump_rev!
+    assert_jump_parity(&mut s, &turn("sw_chat2", "completed", NOW - 280), false, "chat swarm 2->1 working");
+    assert_jump_parity(&mut s, &turn("sw_chat2", "running", NOW - 279), false, "chat swarm 1->2 working");
+    //    sw_chat2 fails -> has_need_factor changes false->true -> MUST bump jump_rev!
+    assert_jump_parity(&mut s, &turn("sw_chat2", "failed", NOW - 278), true, "chat swarm member failed");
+
+    // 4. RoomPosted in swarm room: at <= prev_last skips jump_rev; at > prev_last bumps jump_rev!
+    assert_jump_parity(&mut s, &json!({"$":"RoomPosted","room":"rsw","id":"rp1","from":"person","text":"hi","at":NOW - 200}), true, "room post advances last");
+    assert_jump_parity(&mut s, &json!({"$":"RoomPosted","room":"rsw","id":"rp2","from":"person","text":"old","at":NOW - 250}), false, "room post older than last");
+}
+
 

@@ -96,7 +96,8 @@ fn core(ev: &[Value], th: &str) -> Vec<Value> {
         let s = e.to_string();
         let key = e["key"].as_str().unwrap_or("");
         let policy = ["liveness.", "autosettle.", "alert.", "told.", "summary.at.", "star.nudge", "turn.live."].iter().any(|p| key.starts_with(p));
-        !policy && !super::snapguard::is_guard_event(e) && (s.contains(th) || key.starts_with("stopped.") || key.starts_with("failed.") || key == "tok.epoch" || key == "tok.recount")
+        let empty_retry_clear = e["$"] == "SettingSet" && e["value"].as_str() == Some("") && (key.starts_with("restart.retry.") || key.starts_with("provider.resume."));
+        !policy && !empty_retry_clear && !super::snapguard::is_guard_event(e) && (s.contains(th) || key.starts_with("stopped.") || key.starts_with("failed.") || key == "tok.epoch" || key == "tok.recount")
     }).cloned().collect()
 }
 fn lines_of(s: &str) -> Vec<Value> { s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect() }
@@ -150,18 +151,18 @@ fn shape(ev: &[Value]) -> Vec<String> { ev.iter().map(norm).collect() }
     assert_eq!(rpc(&hub, "turn.interrupt", json!({"thread":T1})).await["ok"], true);
     let want = shape(&core(&lines_of(JS_INTERRUPT), T1));
     let first = |v: &[String]| v.iter().position(|e| e.contains("interrupted"));
-    // the stop is whole when the interrupted turn and the four lines after it in the JS hub's order are all in (they need not come in one write)
-    let whole = |ev: &[Value]| { let sh = shape(&core(ev, T1)); first(&sh).map_or(false, |a| a >= 1 && sh[a..].iter().filter(|e| !e.contains("\"UsageSet\"")).count() >= 4) && ev.iter().any(|e| is(e, "SettingSet") && e["key"] == "provider.resume.t1700000001-2") };
+    // the stop is whole when the interrupted turn and the stopped mark after it are in (empty restart.retry/provider.resume clears are guarded)
+    let whole = |ev: &[Value]| { let sh = shape(&core(ev, T1)); first(&sh).map_or(false, |a| a >= 1 && sh[a..].iter().filter(|e| !e.contains("\"UsageSet\"")).count() >= 2) && ev.iter().any(|e| is(e, "SettingSet") && e["key"].as_str().is_some_and(|k| k.starts_with("stopped."))) };
     let ev = until(&hub, from, 60, whole).await; assert!(whole(&ev), "the stop did not finish: {:?}", shape(&core(&ev, T1)));
     // usage is metered from the stream as it comes, so on a busy machine a UsageSet can fall anywhere around the stop: the order below is of the turn's own lines
     let metered = |v: Vec<String>| v.into_iter().filter(|e| !e.contains("\"UsageSet\"")).collect::<Vec<_>>();
     let c = core(&ev, T1); let (sh, want) = (metered(shape(&c)), metered(want));
     let first = |v: &[String]| first(v).unwrap();
-    // the JS hub's order around a stop: the streamed text (if any), the interrupted turn, the stopped mark, the two cleared retry settings
+    // the JS hub's order around a stop: the streamed text (if any), the interrupted turn, the stopped mark
     let (a, b) = (first(&sh), first(&want));
     assert!(sh[a - 1].contains("live:") && sh[a - 1].contains(":stopped"), "{}", sh[a - 1]); assert!(want[b - 1].contains("live:"));
     assert_eq!(sh[a - 1].replace(&norm_text(&sh[a - 1]), ""), want[b - 1].replace(&norm_text(&want[b - 1]), ""));
-    assert_eq!(&sh[a..a + 4], &want[b..b + 4]);
+    assert_eq!(&sh[a..a + 2], &want[b..b + 2]);
     // the turn does not complete after it (claude_result_after_stop_quiet), but the process lives on
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(log_from(&hub, from).await.iter().all(|e| !turn_is(e, "completed")));

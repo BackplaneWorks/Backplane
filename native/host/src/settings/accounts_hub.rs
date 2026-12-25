@@ -150,16 +150,45 @@ pub fn changes(get: &dyn Fn(&str) -> String, snapshot: &Value, at: u64) -> Vec<V
     }
     out
 }
-/// Whether a default-login allowance reading warrants a `SettingSet` commit: skips timestamp-only
-/// refreshes (`at` / `attempted_at`) until [`super::provider_usage::KEEP_S`] unless semantic fields
-/// changed or an active hold on the CLI's own login waits on a newer `at`.
+fn allowance_has_windows(v: &Value) -> bool {
+    v.get("windows").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+fn allowance_ts(v: &Value) -> u64 {
+    v["at"].as_u64().unwrap_or(0).max(v["attempted_at"].as_u64().unwrap_or(0))
+}
+
+/// Source-independent semantic fingerprint of allowance windows so `Claude stream` and
+/// `claude-oauth-usage`/`claude-cli-usage` do not ping-pong commits over differing `source`/`auth`
+/// metadata when window utilization and reset times are unchanged.
+fn allowance_windows_fingerprint(v: &Value) -> Vec<(String, Option<u64>, Option<u64>)> {
+    let mut out: Vec<(String, Option<u64>, Option<u64>)> = v
+        .get("windows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|w| {
+            let scope = w["scope"].as_str().or_else(|| w["name"].as_str()).unwrap_or("").to_string();
+            let used = w["used_permille"].as_u64().or_else(|| {
+                w["used_percent"].as_f64().map(|p| (p * 10.0).ceil() as u64)
+            });
+            let resets = w["resets_at"].as_u64().or_else(|| w["resetsAt"].as_u64());
+            (scope, used, resets)
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Whether a default-login allowance reading warrants a `SettingSet` commit:
+/// - Never clobbers a newer reading (`new_ts <= old_ts`) when `old` already has valid windows
+///   and no active hold requires a fresher `at` (eliminates `Claude stream` <-> `claude-oauth-usage` ping-pong).
+/// - Skips timestamp-only and cross-source metadata-only refreshes until [`super::provider_usage::KEEP_S`]
+///   unless semantic window values/state changed or an active hold waits on a newer `at`.
 fn allowance_worth(get: &dyn Fn(&str) -> String, key: &str, provider: &str, new: &Value, at: u64) -> bool {
     let stored = get(key);
     if stored.is_empty() { return true }
     let Ok(old) = serde_json::from_str::<Value>(&stored) else { return true };
-    if strip_allowance_times(&old) != strip_allowance_times(new) { return true }
-    let old_ts = old["attempted_at"].as_u64().unwrap_or(0).max(old["at"].as_u64().unwrap_or(0));
-    if old_ts > 0 && at.saturating_sub(old_ts) >= super::provider_usage::KEEP_S { return true }
     let raw = get(&fb::hold_key(provider, "", 0));
     if !raw.is_empty() {
         if let Ok(h) = serde_json::from_str::<Value>(&raw) {
@@ -169,7 +198,19 @@ fn allowance_worth(get: &dyn Fn(&str) -> String, key: &str, provider: &str, new:
             if hat > 0 && new_a > hat && old_a <= hat { return true }
         }
     }
-    false
+    let old_ts = allowance_ts(&old);
+    let new_ts = allowance_ts(new);
+    let old_has_wins = allowance_has_windows(&old);
+    if old_ts > 0 && new_ts <= old_ts && old_has_wins {
+        return false;
+    }
+    if old_ts > 0 && at.saturating_sub(old_ts) >= super::provider_usage::KEEP_S && new_ts > old_ts {
+        return true;
+    }
+    if old["source"] != new["source"] && old["state"] == new["state"] && old_has_wins && allowance_has_windows(new) {
+        return allowance_windows_fingerprint(&old) != allowance_windows_fingerprint(new);
+    }
+    strip_allowance_times(&old) != strip_allowance_times(new)
 }
 /// Hub.accounts.allowance: the default Claude login's windows, kept as a setting once the collector has a reading.
 pub fn allowance(get: &dyn Fn(&str) -> String, snapshot: &Value, now: u64, at: u64) -> Option<Value> {
@@ -686,5 +727,78 @@ mod tests {
         settings.insert(fb::hold_model_key("claude", "w", 2, "opus"), fb::Limit { scope: "claude/opus".into(), reason: "usage limit".into(), reset: now + 5000, auth: false, start: false }.json(now));
         let h2 = holds_from(&settings, &profiles, "opus", now);
         assert!(h2["w"]["text"].as_str().unwrap().starts_with("limited until "), "{h2}");
+    }
+    #[test] fn allowance_claude_does_not_ping_pong_or_clobber_newer_stream_reading() {
+        let t1 = 1_700_000_100u64;
+        let t2 = 1_700_000_200u64;
+        let stream_reading = json!({
+            "provider": "claude",
+            "source": "Claude stream",
+            "auth": "unknown",
+            "state": "ok",
+            "at": t2,
+            "windows": [{"name":"5 h","scope":"shared","used_permille":250,"resets_at":t2 + 3600}]
+        });
+        let stale_oauth = json!({
+            "provider": "claude",
+            "source": "claude-oauth-usage",
+            "auth": "oauth",
+            "state": "ok",
+            "at": t1,
+            "attempted_at": t1,
+            "windows": [{"name":"5 h","scope":"shared","used_permille":250,"resets_at":t2 + 3600}]
+        });
+        let stored_stream = stream_reading.to_string();
+        let get_stream = |k: &str| if k == "allowance.claude" { stored_stream.clone() } else { String::new() };
+
+        // 1. Stale oauth reading (t1 < t2) MUST NOT clobber newer Claude stream reading
+        let snap_stale = json!({"default_allowance": stale_oauth});
+        assert!(allowance(&get_stream, &snap_stale, t2 + 10, t2 + 10).is_none(), "stale oauth must not overwrite newer Claude stream");
+
+        // 2. Newer oauth reading (t3 > t2) with identical windows MUST NOT ping-pong over source/auth diff
+        let t3 = t2 + 120;
+        let same_oauth = json!({
+            "provider": "claude",
+            "source": "claude-oauth-usage",
+            "auth": "oauth",
+            "state": "ok",
+            "at": t3,
+            "attempted_at": t3,
+            "windows": [{"name":"5 h","scope":"shared","used_permille":250,"resets_at":t2 + 3600}]
+        });
+        let snap_same = json!({"default_allowance": same_oauth});
+        assert!(allowance(&get_stream, &snap_same, t3, t3).is_none(), "identical windows across sources must not ping-pong");
+
+        // 3. Newer oauth reading with changed utilization MUST commit
+        let changed_oauth = json!({
+            "provider": "claude",
+            "source": "claude-oauth-usage",
+            "auth": "oauth",
+            "state": "ok",
+            "at": t3,
+            "attempted_at": t3,
+            "windows": [{"name":"5 h","scope":"shared","used_permille":300,"resets_at":t2 + 3600}]
+        });
+        let snap_changed = json!({"default_allowance": changed_oauth});
+        assert!(allowance(&get_stream, &snap_changed, t3, t3).is_some(), "changed windows must commit");
+
+        // 4. Newer oauth reading after KEEP_S MUST refresh even with identical windows
+        let t_keep = t2 + crate::settings::provider_usage::KEEP_S;
+        let keep_oauth = json!({
+            "provider": "claude",
+            "source": "claude-oauth-usage",
+            "auth": "oauth",
+            "state": "ok",
+            "at": t_keep,
+            "attempted_at": t_keep,
+            "windows": [{"name":"5 h","scope":"shared","used_permille":250,"resets_at":t2 + 3600}]
+        });
+        assert!(allowance(&get_stream, &json!({"default_allowance": keep_oauth}), t_keep, t_keep).is_some(), "KEEP_S staleness must refresh");
+
+        // 5. Active hold waiting on a newer `at` MUST commit even with identical windows
+        let hold_rec = json!({"scope":"claude","reset":t2 + 3600,"at":t2 + 10}).to_string();
+        let hold_k = fb::hold_key("claude", "", 0);
+        let get_held = |k: &str| if k == "allowance.claude" { stored_stream.clone() } else if k == hold_k { hold_rec.clone() } else { String::new() };
+        assert!(allowance(&get_held, &snap_same, t3, t3).is_some(), "active hold waiting on newer at must commit");
     }
 }
