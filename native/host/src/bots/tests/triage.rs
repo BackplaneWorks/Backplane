@@ -244,6 +244,8 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     assert!(bots.owner_records().await.is_empty());
     let (ok, v) = bots.tool_call("t-peer", "room_post", &json!({"room":"r1","tags":["synthesis"],"text":"Chosen routing passes DRC."})).await;
     assert!(ok && v["held"] != true, "{v}");
+    // the swarm's end files its result from a task of its own, which `settle` does not count
+    until(&hub, |l| l.iter().any(|e| e["$"] == "MailPosted" && e["id"] == "t:room:r1:end")).await;
     flush(&bots, HELD).await;
     assert!(log(&hub).iter().any(|e| e["push"]["items"][0]["ref"] == "room:r1"));
     turn_said(&hub, "t-peer", "completed", "Synthesis posted.").await;
