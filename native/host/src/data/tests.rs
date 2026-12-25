@@ -1996,3 +1996,38 @@ async fn bench_perf_data_sidebar_far_registry() {
     println!("data.far_pushes (local+reg churn)  : old = {:7.2} ms | new           = {:6.3} ms ({:.0}x faster)", fp_old_churn_ms, fp_new_churn_ms, fp_old_churn_ms / fp_new_churn_ms.max(0.001));
     println!("present.recent.join (here reg upd) : old = {:7.2} ms | new (hit)     = {:6.4} ms ({:.0}x faster)", join_old_ms, join_new_ms, join_old_ms / join_new_ms.max(0.0001));
 }
+
+#[test]
+fn rpc_reply_preserves_wire_bytes_and_moves_payload() {
+    let result = json!({"z":["x".repeat(65536), null], "a":false});
+    let ptr = result["z"][0].as_str().unwrap().as_ptr();
+    let old = json!({"t":"reply","id":"req","ok":true,"result":result});
+    assert_ne!(old["result"]["z"][0].as_str().unwrap().as_ptr(), ptr);
+    let moved = rpc_reply(json!("req"), Ok(result));
+    assert_eq!(moved["result"]["z"][0].as_str().unwrap().as_ptr(), ptr);
+
+    let error = json!({"message":"offline","errorCode":"away","machine":"peer"});
+    for (actual, expected) in [
+        (moved, old),
+        (rpc_reply(Value::Null, Ok(Value::Null)), json!({"t":"reply","id":null,"ok":true,"result":null})),
+        (rpc_reply(json!(7), Err(error.clone())), err_reply(json!(7), error)),
+    ] {
+        for json_mode in [true, false] {
+            assert_eq!(pack(&actual, json_mode), pack(&expected, json_mode));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
+    let (_hub, port) = up("rpc-reply").await;
+    // projects.list ignores thread, but a far id routes the request through late_tx.
+    let params = json!({"thread":"peer~t"});
+    assert!(waits_far(&json!({"m":"projects.list","p":params})));
+    let mut ws = open(port, "&enc=json").await;
+    assert_eq!(next(&mut ws).await["t"], "hello");
+    let mut expected = ask(&mut ws, 1, "projects.list", json!({})).await;
+    assert_eq!(expected["ok"], true);
+    expected["id"] = json!(2);
+    assert_eq!(ask(&mut ws, 2, "projects.list", params.clone()).await, expected);
+}
