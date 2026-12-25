@@ -154,6 +154,8 @@ struct View {
     older_on:bool, older_reqs:BTreeSet<u64>,
     /// `view.action("send")` request ids in flight so a `STALE_VIEW` refusal never silently drops a send.
     send_reqs:BTreeSet<u64>,
+    /// When the hub greeted this connection; the reconnect loop takes it at the connection's end (reconnect.rs).
+    greeted:Option<std::time::Instant>,
 }
 /// This app's client id (`cid`, sent in every view request): one per process and hub, kept across reconnects. The hub maps it to the
 /// connection that holds a KiCad pane (`viewer.runtime.holder` is that connection's id; the hub logs "kicad embed: connection N is client
@@ -167,7 +169,7 @@ impl View {
     fn new(config:&Config)->Self {let mut v=Self::fresh(config);let reopen=crate::local::Local::load().default_view!="list"; let saved_view=crate::screens::place::take_view(); if let (true,Some((target,session)))=(reopen,saved_view){v.target=target;v.session=crate::screens::place::opened_session(&session,millis());v.restored=Restore::First;}v}
     fn fresh(config:&Config)->Self {Self {launcher:config.launched,restored:Restore::None,saved:None,drawn:false,rpcs:BTreeMap::new(),asks:BTreeMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
         greeting:Value::Null,target:json!({"kind":"recent","id":""}),session:json!({"sel":"","rid":millis(),"drafts":{},"open":{},"adding":false,"panel":false,"info":{}}),
-        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
+        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),greeted:None,req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
     fn reset_connection(&mut self) {
         self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.greeting=Value::Null;self.paging=None;self.want_pages.clear();self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();
     }
@@ -727,14 +729,14 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                     }
                 }
             }
-            let mut view=View::new(&config);let mut delay=1;
+            let mut view=View::new(&config);let mut waits=crate::reconnect::Waits::new();
             // the home failover (docs/pairing.md, Home hub): `cfg` is the hub connected to, `on_home` the home's key while it is not the one chosen
             let mut cfg=config.clone();let mut on_home:Option<String>=None;let mut down:Option<tokio::time::Instant>=None;
-            let apply_switch=|config:&mut Config,cfg:&mut Config,view:&mut View,on_home:&mut Option<String>,down:&mut Option<tokio::time::Instant>,delay:&mut u64,saved_targets:&mut HashMap<String,Value>,queued:&mut VecDeque<Command>,ws:String,token_file:PathBuf,paired:bool|{
+            let apply_switch=|config:&mut Config,cfg:&mut Config,view:&mut View,on_home:&mut Option<String>,down:&mut Option<tokio::time::Instant>,waits:&mut crate::reconnect::Waits,saved_targets:&mut HashMap<String,Value>,queued:&mut VecDeque<Command>,ws:String,token_file:PathBuf,paired:bool|{
                 if !config.hub.is_empty() { saved_targets.insert(config.hub.clone(), view.target.clone()); }
                 queued.clear();
                 config.hub=ws;config.token_file=token_file;config.paired=paired;config.unpaired=false;config.pending=false;
-                *cfg=config.clone();*on_home=None;*down=None;*delay=1;
+                *cfg=config.clone();*on_home=None;*down=None;waits.reset();
                 *view=View::fresh(cfg);
                 if let Some(t)=saved_targets.get(&config.hub) {
                     view.target=t.clone();
@@ -747,16 +749,17 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                 let began=tokio::time::Instant::now();
                 let back=on_home.as_ref().map(|_|crate::pairing::http_of(&config.hub));
                 let r=session(&cfg,&mut commands,&mut queued,&events,&mut view,back).await;
+                waits.ended(view.greeted.take(),std::time::Instant::now());
                 // a session that stood a while was up: the hub is down from now; quick failures keep the first time it went
                 if r.is_err() && (down.is_none()||began.elapsed()>Duration::from_secs(5)) {down=Some(tokio::time::Instant::now());}
                 if let Err(error)=&r { if let Some(next)=failover(&config,&cfg,on_home.as_deref(),down.map_or(Duration::ZERO,|d|d.elapsed()),format!("{error:#}")=="home:back"||(on_home.is_some()&&refused(true,error))).await {
                     match next {Some((key,ws,cred))=>{cfg.hub=ws;cfg.token_file=cred;cfg.paired=true;on_home=Some(key);}None=>{cfg=config.clone();on_home=None;}}
-                    view=View::new(&cfg);delay=1;down=None;let _=events.send(Event::Using(on_home.clone())).await;continue;
+                    view=View::new(&cfg);waits.reset();down=None;let _=events.send(Event::Using(on_home.clone())).await;continue;
                 }}
                 match r {
                     Ok(SessionEnd::Quit)=>break,
                     Ok(SessionEnd::Switch(ws,token_file,paired))=>{
-                        apply_switch(&mut config,&mut cfg,&mut view,&mut on_home,&mut down,&mut delay,&mut saved_targets,&mut queued,ws,token_file,paired);
+                        apply_switch(&mut config,&mut cfg,&mut view,&mut on_home,&mut down,&mut waits,&mut saved_targets,&mut queued,ws,token_file,paired);
                         let _=events.send(Event::Using(None)).await;continue;
                     }
                     Err(error) if refused(cfg.paired,&error)=>{let _=events.send(Event::Unpaired).await;break;}
@@ -765,7 +768,7 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                             // the e2e harness's net_sleep: the socket is gone for `secs`, then the normal reconnect runs
                             /* i18n-ok: connection status, compared with Connected; drawn through trs */ let _=events.send(Event::Status("Disconnected (net_sleep)".into())).await;
                             view.reset_connection();
-                            tokio::time::sleep(Duration::from_secs_f64(secs)).await;let _=events.send(Event::NetWake).await;delay=1;continue;
+                            tokio::time::sleep(Duration::from_secs_f64(secs)).await;let _=events.send(Event::NetWake).await;waits.reset();continue;
                         }
                         let token=std::fs::read_to_string(&cfg.token_file).unwrap_or_default();let mut text=format!("{error:#}");if !token.trim().is_empty(){text=text.replace(token.trim(),"<token>");}eprintln!("GPUI_LOG {{\"disconnect\":{}}}",serde_json::Value::String(text));
                         view.reset_connection();
@@ -773,19 +776,19 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                         // promptly instead of sleeping ten seconds past a completed boot.
                         let starting = matches!(error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
                             Some(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 503 && r.headers().contains_key("retry-after"));
+                        let wait = if starting { waits.starting() } else { waits.next(crate::reconnect::chance()) };
                         if starting {
-                            delay = 1;
                             let _ = events.send(Event::Status("Hub is opening its log…".into())).await; // i18n-ok: protocol status
                         } else {
                             let _ = events.send(Event::Error(disconnected_text())).await;
                         }
-                        match backoff_wait(Duration::from_secs(delay), &mut commands, &mut queued).await {
+                        match backoff_wait(wait, &mut commands, &mut queued).await {
                             Some(SessionEnd::Quit) => return,
                             Some(SessionEnd::Switch(ws, token_file, paired)) => {
-                                apply_switch(&mut config,&mut cfg,&mut view,&mut on_home,&mut down,&mut delay,&mut saved_targets,&mut queued,ws,token_file,paired);
+                                apply_switch(&mut config,&mut cfg,&mut view,&mut on_home,&mut down,&mut waits,&mut saved_targets,&mut queued,ws,token_file,paired);
                                 let _=events.send(Event::Using(None)).await;
                             }
-                            None => { delay=(delay*2).min(10); }
+                            None => {}
                         }
                     }
                 }
@@ -924,7 +927,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 "voice"=>{let _=events.send(Event::Voice(x)).await;continue;}
                 "google"=>{let _=events.send(Event::Data("google-changed",Value::Null)).await;continue;}
                 "enterprise"=>{let _=events.send(Event::Data("enterprise-changed",Value::Null)).await;continue;}
-                /* i18n-ok: connection errors, logged */ "view"=>{if x.get("version").is_none()&&x["thread"].is_string()&&x["kind"].is_string() {let g=|k:&str|x[k].as_str().unwrap_or("").to_string();let _=events.send(Event::ViewShow(g("thread"),g("kind"),g("path"),g("frame"),g("token"))).await;continue;}ensure!(x["version"]==1&&x["renderer"]=="mobile"&&x["generation"].is_string()&&x["epoch"].is_string(),"unsupported hub greeting");if !sink.negotiate(&x) { continue; } inflater=(x["z"].as_str()==Some("deflate")).then(wire::Inflater::new);eprintln!("GPUI_LOG {}",json!({"hub_connected":{"cid":v.cid,"generation":x["generation"],"epoch":x["epoch"],"at_ms":millis()}}));v.greeting=x;let _=events.send(Event::Hello).await;v.drawn=false;if v.target["kind"]!="recent"&&v.restored==Restore::None&&v.saved.is_none(){v.restored=Restore::First;}let request=v.request("view.open",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;
+                /* i18n-ok: connection errors, logged */ "view"=>{if x.get("version").is_none()&&x["thread"].is_string()&&x["kind"].is_string() {let g=|k:&str|x[k].as_str().unwrap_or("").to_string();let _=events.send(Event::ViewShow(g("thread"),g("kind"),g("path"),g("frame"),g("token"))).await;continue;}ensure!(x["version"]==1&&x["renderer"]=="mobile"&&x["generation"].is_string()&&x["epoch"].is_string(),"unsupported hub greeting");if !sink.negotiate(&x) { continue; } inflater=(x["z"].as_str()==Some("deflate")).then(wire::Inflater::new);eprintln!("GPUI_LOG {}",json!({"hub_connected":{"cid":v.cid,"generation":x["generation"],"epoch":x["epoch"],"at_ms":millis()}}));v.greeting=x;v.greeted=Some(std::time::Instant::now());let _=events.send(Event::Hello).await;v.drawn=false;if v.target["kind"]!="recent"&&v.restored==Restore::None&&v.saved.is_none(){v.restored=Restore::First;}let request=v.request("view.open",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;
                     let _ = events.send(Event::Data("pdf-session", json!({"hub":v.hub, "generation":pdf_generation}))).await;
                     // the star suggestion, if it is still out (a reconnect shows it again until it is decided)
                     let id=rpc_id();v.rpcs.insert(id,"star");sink.send(Message::Binary(wire::encode(&json!({"id":id,"m":"star.offer","p":{}})).into())).await?;
