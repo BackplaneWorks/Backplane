@@ -684,6 +684,7 @@ impl Agents {
     /// (and not repeating itself) it goes on with a message: the oldest-running BURST at once, then the rest one every CARRY_GAP_S, so none stays stopped and a restart with many
     /// threads does not start every agent in the same instant. Those still waiting hold `carry.wait.<thread>`, so a second restart in the meantime keeps them in line.
     pub async fn recover(self: &Arc<Self>) {
+        self.worktrees_again().await; // before any turn goes on: it waits for them
         let (cut, carry, cut_threads): (Vec<Value>, Vec<String>, Vec<String>) = {
             let w = self.world().await; let now = now_s(); let zone = w.setting("tz.machine").to_string(); let mut ev = vec![]; let mut carry: Vec<(u64, String)> = vec![]; let mut cut_threads: Vec<String> = vec![]; let mut told = std::collections::HashSet::new();
             // Rec.asks: an open ask is closed unanswered and its thread told which one went unanswered (an order's question stays open)
@@ -751,6 +752,19 @@ impl Agents {
         // waited a minute for an account manager that only came once this start returned
         let me = self.clone(); tokio::spawn(async move { me.carry_all(carry).await });
     }
+    /// The hub ended while a new thread's worktree was being made: it is made now. Only a thread no agent ever answered, of the last day: an older one stays as it is.
+    async fn worktrees_again(&self) {
+        if crate::copy::on() || crate::guard::safe() { return }
+        let now = now_s();
+        let ths: Vec<(String, String, String)> = { let w = self.world().await; w.threads.iter().filter(|(th, t)| t.env == "worktree" && t.worktree.is_empty() && t.branch.is_empty() && !t.wt_skipped && t.session.is_empty() && !t.has_assistant
+            && !t.archived && !t.deleted && !t.settled && now.saturating_sub(t.act) < 86400 && !th.starts_with("improvement-") && w.handoffs.get(*th).is_none_or(Vec::is_empty))
+            .map(|(th, t)| (th.clone(), t.project.clone(), w.roots.get(&t.project).cloned().unwrap_or_default())).collect() };
+        for (th, project, root) in ths {
+            let mut prefer = self.hub.setting(&format!("worktree.base.{project}")).await.unwrap_or_default();
+            if prefer.is_empty() { prefer = self.hub.setting("worktree.base").await.unwrap_or_default() }
+            crate::commands::worktree::again(&self.hub, &th, &root, &prefer);
+        }
+    }
     async fn carry_all(self: &Arc<Self>, carry: Vec<String>) {
         if !carry.is_empty() {
             // Wait briefly if Enterprise is signed in with no disk cache yet and the initial
@@ -793,6 +807,9 @@ impl Agents {
         let extra = if waited { vec![note, set(wait_key(th), String::new(), now)] } else { vec![note] };
         // a turn the restart cut goes on where it was; a thread at rest is told which background work it was waiting for is gone
         let text = if lost.is_empty() { format!("{} {}", world::CARRY_TEXT, rules::CARRY_CUT) } else { world::bg_lost_text(&lost) };
+        // cut before its agent ever got the message (it waited for its worktree, or for the snapshot): "continue" alone would say nothing to it
+        let unread = { let w = self.world().await; lost.is_empty() && w.handoffs.get(th).is_none_or(Vec::is_empty) && w.threads.get(th).is_some_and(|t| t.session.is_empty() && !t.has_assistant) };
+        if unread { let said = crate::commands::unread_context(&self.hub, th).await; if !said.is_empty() { let _ = self.hub.commit(&json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:restart:{now}"),"text":said,"at":now})).await; } }
         if let Err(e) = self.deliver(th, &id, &text, Some(("backplane".into(), "carry".into(), String::new())), extra).await { eprintln!("agents: carrying on {th}: {e}") }
     }
 }
@@ -1147,6 +1164,9 @@ impl HistEnds {
     pub(crate) fn stop_gen(&self) -> u64 { self.stops.load(Relaxed) }
     pub(crate) async fn stopped_since(&self, gen: u64) { loop { let w = self.stopped.notified(); tokio::pin!(w); w.as_mut().enable(); if self.stops.load(Relaxed) != gen { return } w.await } }
 }
+/// How long a thread's first turn waits for its worktree before it says so, and in all.
+const WT_SAY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+const WT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 15 } else { 600 });
 /// How long a turn waits for the earlier one's checkpoint before saying so.
 const CKPT_SAY: Duration = Duration::from_secs(2);
 /// Waits (at most HIST_JOB) for the earlier turn's end captures: called before a turn's input reaches the agent. Past `say` (CKPT_SAY) it logs an activity, so a queued turn
@@ -1712,7 +1732,7 @@ impl Actor {
             (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string(), root, has_retry, has_resume)
         };
         let gone = folder_gone(&cwd, &root).is_some(); // (the start below says so)
-        let (t, cwd, cx, ride) = if !gone && t.worktree.is_empty() && wants_worktree(&self.th, &t.branch, &t.env, t.wt_skipped) { // made with a branch (or an improvement thread): never the project folder, which may be a guarded checkout
+        let (t, mut cwd, cx, ride) = if !gone && t.worktree.is_empty() && wants_worktree(&self.th, &t.branch, &t.env, t.wt_skipped) { // made with a branch (or an improvement thread): never the project folder, which may be a guarded checkout
             let end = Instant::now() + Duration::from_secs(60); let mut got = None;
             loop { { let w = self.ag.world().await; if let Some(x) = w.threads.get(&self.th) { if !x.worktree.is_empty() || x.wt_skipped { got = Some((x.clone(), w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string())); } } } if got.is_some() || Instant::now() > end { break } tokio::time::sleep(Duration::from_millis(200)).await }
             match got { Some(g) => g, None => { let why = "this thread's worktree is not ready (its creation made none): not started in the project folder".to_string(); let (now, th) = (now_s(), self.th.clone()); self.commit(vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("rf", now, self.ag.seq()),"tone":"error","kind":"refused","summary":format!("not started: {why}"),"at":now})]).await; return Err(why) } }
@@ -1822,7 +1842,7 @@ impl Actor {
         // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         // what a Stop before the agent reads this must not lose: the mail that goes with it, and a message nobody typed
         let mail = if takes_ride { codex::ride_read(&ride) } else { vec![] }; let auto = self.auto;
-        if !self.guard_turn_start(&cwd, Some(&text), stop_gen).await || { self.jobs_start(&cwd, &msg); !self.settle_ends(stop_gen).await } {
+        if !self.guard_turn_start(&mut t, &mut cwd, Some(&text), stop_gen).await || { self.jobs_start(&cwd, &msg); !self.settle_ends(stop_gen).await } {
             if takes_ride { self.restore_stopped_ride(&ride).await }
             if auto && self.ag.world().await.running(&self.th) { let ev = Actor::ride_keep(&self.ag, &self.th, &[(String::new(), msg, text)], now_s()).await; self.commit(vec![ev]).await }
             return Ok(())
@@ -1883,7 +1903,7 @@ impl Actor {
     async fn start_queued(&mut self, text: String, taken: bool) -> Result<(), String> {
         if crate::copy::turn_gated(false) { return Err(crate::copy::TURN_LINE.into()) } // Copy.turns: nobody pressed this start
         if self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await { return Ok(()) } // optional per-task budget / unattended quota stop (off by default)
-        let (t, cwd, cx) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th)) };
+        let (mut t, mut cwd, cx) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th)) };
         if self.cx.running || t.turn == "running" { return Err("the thread's turn is running".into()) }
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
         let (now, th) = (now_s(), self.th.clone());
@@ -1895,7 +1915,7 @@ impl Actor {
         self.commit(ev).await;
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         let stop_gen = self.hist_ends.stop_gen();
-        if !self.guard_turn_start(&cwd, Some(&text), stop_gen).await { return Ok(()) }
+        if !self.guard_turn_start(&mut t, &mut cwd, Some(&text), stop_gen).await { return Ok(()) }
         self.jobs_start(&cwd, ""); if !self.settle_ends(stop_gen).await { return Ok(()) }
         if self.codex { self.codex_run(&t, &cwd, &text).await } else { let msg = hub_id("q", now, self.ag.seq()); self.claude_send(&t, &cwd, &msg, &text, &text, now).await }
         Ok(())
@@ -1914,7 +1934,8 @@ impl Actor {
     /// `text` is what the timeline's steer row names; `agent` what the agent gets (the person's mid-turn words with the note ahead of them).
     async fn steer_as(&mut self, text: String, agent: String) -> Result<(), String> {
         if crate::copy::turn_gated(false) { return Err(crate::copy::TURN_LINE.into()) } // Copy.turns: nobody pressed this start
-        let (t, cwd, ride) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.setting(&format!("ride.{}", self.th)).to_string()) };
+        let (mut t, mut cwd, ride) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.setting(&format!("ride.{}", self.th)).to_string()) };
+        let stop_gen = self.hist_ends.stop_gen(); if !self.own_folder(&mut t, &mut cwd, stop_gen).await { return Ok(()) } // a message behind one that a Stop took out of the wait for the worktree
         let (now, th) = (now_s(), self.th.clone());
         if t.provider == "claude" { // Steer.go: TurnChanged running always (Steer.note is empty for Claude), and the run starts even with no live process
             self.cwd = cwd.clone(); self.commit(vec![json!({"$":"TurnChanged","thread":th,"state":"running","at":now})]).await; self.cx.running = true;
@@ -2174,7 +2195,7 @@ impl Actor {
     /// `RideMode::Steer` (and never a quiet `told:` / `RideMode::Note`) restarts a running turn, while `RideMode::Defer` and `RideMode::Note`
     /// wait in `ride.<thread>` so running processes and their background tasks stay untouched. On an idle thread, only non-quiet modes start a turn.
     async fn wake_ride(&mut self, id: String, text: String, mode: RideMode) -> Result<(), String> {
-        let (t, cwd, cx, ride) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string()) };
+        let (mut t, mut cwd, cx, ride) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string()) };
         if t.archived || t.deleted { return Err("the thread is gone".into()) }
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
         let quiet = mode == RideMode::Note || id.starts_with("told:");
@@ -2204,7 +2225,7 @@ impl Actor {
         let mut ev = codex::ride_done_events(&th, &v, "with a new turn", now, !ride.is_empty()); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         let stop_gen = self.hist_ends.stop_gen();
-        if !self.guard_turn_start(&cwd, None, stop_gen).await || { self.jobs_start(&cwd, &codex::ride_last(&v)); !self.settle_ends(stop_gen).await } {
+        if !self.guard_turn_start(&mut t, &mut cwd, None, stop_gen).await || { self.jobs_start(&cwd, &codex::ride_last(&v)); !self.settle_ends(stop_gen).await } {
             self.restore_stopped_ride(&v).await;
             return Ok(())
         }
@@ -2227,14 +2248,14 @@ impl Actor {
     async fn codex_next(&mut self) {
         if crate::copy::person_only() { return } // Copy.turns: the ride waits for the person's next message
         let th = self.th.clone();
-        let (t, cwd, ride) = { let w = self.ag.world().await; (w.threads.get(&th).cloned(), w.cwd(&th), w.setting(&format!("ride.{th}")).to_string()) };
-        let Some(t) = t else { return }; if !codex::ride_wakes(&ride) || t.archived || t.deleted || providers::driver(&t.provider).is_none() { return }
+        let (t, mut cwd, ride) = { let w = self.ag.world().await; (w.threads.get(&th).cloned(), w.cwd(&th), w.setting(&format!("ride.{th}")).to_string()) };
+        let Some(mut t) = t else { return }; if !codex::ride_wakes(&ride) || t.archived || t.deleted || providers::driver(&t.provider).is_none() { return }
         if self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await { return } // optional per-task budget / unattended quota stop: pause autonomous continuation
         let now = now_s(); let mut ev = codex::ride_done(&th, &ride, "with a new turn", now);
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cwd = cwd.clone(); self.writer_lock_tries = 0; // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         let stop_gen = self.hist_ends.stop_gen();
-        if !self.guard_turn_start(&cwd, None, stop_gen).await || { self.jobs_start(&cwd, &codex::ride_last(&ride)); !self.settle_ends(stop_gen).await } {
+        if !self.guard_turn_start(&mut t, &mut cwd, None, stop_gen).await || { self.jobs_start(&cwd, &codex::ride_last(&ride)); !self.settle_ends(stop_gen).await } {
             self.restore_stopped_ride(&ride).await;
             return
         }
@@ -2401,10 +2422,38 @@ impl Actor {
         } else { self.fail("the agent is not taking input".into(), "input", &hub_id("in", now, 0)).await }
     }
 
+    /// The folder a turn starts in, once the thread's first worktree is there. The message is stored and the thread shows running by now, so a client sees it at work, a Stop
+    /// ends the wait and a restart finds the turn. False: nothing starts (a Stop, or it was said why); a thread made for a worktree is never started in the project folder
+    /// because its worktree failed. No repository or no commit yet (WorktreeSkipped) is no failure: there the project folder is its place, and the job has said so.
+    async fn own_folder(&mut self, t: &mut world::T, cwd: &mut String, stop_gen: u64) -> bool {
+        if !t.worktree.is_empty() || t.env != "worktree" || t.wt_skipped { return true }
+        let mut why = None;
+        if let Some(mut job) = crate::commands::worktree::making(&self.ag.hub, &self.th) {
+            if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
+            let e = self.hist_ends.clone(); let end = Instant::now() + WT_LIMIT;
+            let mut ended = tokio::select! { biased; _ = e.stopped_since(stop_gen) => return false, r = tokio::time::timeout(WT_SAY, async { while job.changed().await.is_ok() {} }) => r.is_ok() };
+            if !ended {
+                let now = now_s();
+                self.commit(vec![json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("k", now, self.ag.seq()),"tone":"info","kind":"git","summary":"Making this thread's worktree takes a while; the agent starts when it is ready\u{2026}","at":now})]).await;
+                ended = tokio::select! { biased; _ = e.stopped_since(stop_gen) => return false, r = tokio::time::timeout_at(end.into(), async { while job.changed().await.is_ok() {} }) => r.is_ok() };
+            }
+            let words = |why: &str| format!("not started: this thread's worktree could not be made ({why}). Send the message again to work in the project folder, or start a new thread.");
+            why = if ended { job.borrow().as_deref().map(words) } else { Some(format!("not started: this thread's worktree is still being made after {} min. Send the message again to wait for it.", WT_LIMIT.as_secs() / 60)) };
+            if why.is_none() && !self.ag.world().await.threads.get(&self.th).is_some_and(|x| !x.worktree.is_empty() || x.wt_skipped) { why = Some(words("the job ended without one")) }
+        }
+        // read again also when no job runs any more: it may have ended since the caller looked
+        { let w = self.ag.world().await; let Some(x) = w.threads.get(&self.th) else { return false };
+            t.worktree = x.worktree.clone(); t.branch = x.branch.clone(); t.wt_skipped = x.wt_skipped; *cwd = w.cwd(&self.th); }
+        self.cwd = cwd.clone();
+        let Some(why) = why else { return true };
+        self.fail(why, "git", &hub_id("git", now_s(), self.ag.seq())).await;
+        false
+    }
     /// Pre-turn git snapshot before the agent gets anything: answers the caller first (the turn's events are already durable) so
     /// `turn.start` / `thread_send` never block on a slow snapshot, and cancels cleanly if `interrupt` / `stop` arrives while waiting.
-    async fn guard_turn_start(&mut self, cwd: &str, text: Option<&str>, stop_gen: u64) -> bool {
+    async fn guard_turn_start(&mut self, t: &mut world::T, cwd: &mut String, text: Option<&str>, stop_gen: u64) -> bool {
         if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
+        if !self.own_folder(t, cwd, stop_gen).await { return false }
         match self.ag.turn_guard_start_interruptible(&self.th, cwd, text, &self.hist_ends, stop_gen).await {
             Ok(true) => true,
             Ok(false) => false,

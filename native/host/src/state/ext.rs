@@ -117,7 +117,7 @@ pub struct Sess { pub began: u64, pub handed: u64, pub why: String }
 /// Handoff.why: what a `handoff:*` queue id says it was
 pub fn handoff_why(msg: &str) -> &'static str {
     let m = msg.strip_prefix("handoff:").unwrap_or("");
-    if m.starts_with("switch:account") { "account switch" } else if m.starts_with("switch:") { "agent switch" } else if m.starts_with("give:") { "work handed in" } else if m.starts_with("back:") { "fork came back" } else { "fork" }
+    if m.starts_with("switch:account") { "account switch" } else if m.starts_with("switch:") { "agent switch" } else if m.starts_with("give:") { "work handed in" } else if m.starts_with("back:") { "fork came back" } else if m.starts_with("restart:") { "restart" } else { "fork" }
 }
 
 fn until(s: &str, end: char) -> String { s.chars().take_while(|c| *c != end).collect() }

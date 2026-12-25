@@ -412,6 +412,13 @@ pub(crate) async fn lost_session_context(hub: &Arc<Hub>, th: &str, sent: &str) -
     plan::hand_text(&format!("The agent session this thread was resuming is no longer available, so you start a new one. Recent conversation (at most 128 items), oldest first; use thread_read with threadId {th} for earlier history:"), &es, th)
 }
 
+/// What was said in a thread whose first turn a restart cut before its agent got anything, for the turn that carries it on; "" when nothing was.
+pub(crate) async fn unread_context(hub: &Arc<Hub>, th: &str) -> String {
+    let mut es = entries_upto(hub, th, 128).await.entries; es.retain(|l| l.msg);
+    if es.is_empty() { return String::new() }
+    plan::hand_text("The restart came before you were given anything. What was said to you, oldest first:", &es, th)
+}
+
 fn plain_folder(th: &str) -> bool {
     !th.is_empty() && !th.starts_with('.') && th.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
