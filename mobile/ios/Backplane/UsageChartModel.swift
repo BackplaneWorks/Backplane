@@ -15,6 +15,8 @@ struct USeries: Equatable, Identifiable {
 struct UGroup: Equatable, Identifiable {
     var id: String; var label: String; var tokens: Bool; var step: Double; var max: Double; var yticks: [UTick<String>]; var from: Double; var to: Double; var xticks: [UTick<String>]; var series: [USeries]
     func across(_ t: Double) -> Double { (t - from) / (to - from) }
+    /// How near a line's end or a lone reading a finger has to be to read it: ten minutes, or the two hundredth of a long chart. In the middle of a gap nothing is read.
+    var near: Double { Swift.max((to - from) / 200, 600) }
 }
 /// A pair on the wire, `[at, what]`: a tick and its word, a moment and a height or a zone's offset.
 struct UTick<V: Decodable & Equatable>: Decodable, Equatable {

@@ -18,7 +18,7 @@ import {
   type AccountsPage,
   type ActParams,
 } from "./accounts-model";
-import { UsageChart } from "./usage-chart";
+import { said, UsageChart } from "./usage-chart";
 
 export interface AccountsCallbacks {
   page: () => Promise<unknown>;
@@ -92,6 +92,11 @@ export class AccountsPanel {
   /** Stop asking the hub (Settings closed). */
   dispose(): void {
     this.chart?.dispose();
+    this.rest();
+  }
+
+  /** No sign-in is watched any more; the charts go on. */
+  private rest(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -149,7 +154,7 @@ export class AccountsPanel {
   }
 
   private async open(id: string): Promise<void> {
-    if (this.openId === id) { this.openId = ""; this.account = null; this.dispose(); this.draw(); return; }
+    if (this.openId === id) { this.openId = ""; this.account = null; this.rest(); this.draw(); return; }
     this.openId = id; this.account = null; this.failure = ""; this.copied = false;
     await this.refresh(false);
     this.draw();
@@ -232,7 +237,7 @@ export class AccountsPanel {
     if (sub) info.appendChild(el("div", "bp-settings-row-detail", sub));
     for (const [b, line] of lines) {
       const w = el("div", "bp-usage-win");
-      w.append(el("span", "", trs(b.name)), line!, el("span", b.tone === "warn" || b.tone === "bad" ? b.tone : "", b.text));
+      w.append(el("span", "", trs(b.name)), line!, el("span", b.tone === "warn" || b.tone === "bad" ? b.tone : "", said(b.text)));
       info.appendChild(w);
     }
     row.appendChild(info);

@@ -67,6 +67,10 @@ export function curve(g: Group, seg: Seg, w: number, h: number, close = false): 
   return close ? `${d}L${at(p[p.length - 1].t, 0)}L${at(p[0].t, 0)}Z` : d;
 }
 
+/** How near a line's end or a lone reading a pointer has to be to read it: ten minutes, or the two hundredth of a long chart (a pixel or two). In the middle of a
+    gap nothing is read. */
+export const nearOf = (g: Group): number => Math.max((g.to - g.from) / 200, 600);
+
 /** The line's value at `t`: the curve's between two readings, the projection's after the last one, null in a gap. A lone reading or a line's end answers from
     `near` seconds away. */
 export function readAt(s: Series, t: number, near: number): Said | null {

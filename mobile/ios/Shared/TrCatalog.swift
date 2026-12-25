@@ -2759,6 +2759,8 @@ gpui.usage.first	Usage is read every 5 minutes. The line grows from here.	使用
 gpui.usage.daily	Daily	毎日	Diario
 gpui.usage.monthly	Monthly	毎月	Mensual
 gpui.usage.billing	Billing period	請求期間	Periodo de facturación
+web.usage.used	{pct}% used	{pct}%使用	{pct}% usado
+web.usage.last	last reading	前回の値	última lectura
 gpui.send.the.message	Send the message	メッセージを送信	Enviar el mensaje
 gpui.new.line.in.the.message	New line in the message	メッセージ内で改行	Nueva línea en el mensaje
 gpui.send.also	Send (also)	送信（別のキー）	Enviar (también)
@@ -8422,6 +8424,9 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
 
     /// gpui.usage.turns = {n, plural, one {# turn} other {# turns}}
     static func gpui_usage_turns(n: Int) -> String { f("gpui.usage.turns", ["n": String(n)]) }
+
+    /// web.usage.used = {pct}% used
+    static func web_usage_used(pct: String) -> String { f("web.usage.used", ["pct": pct]) }
 
     /// gpui.b.replying.to = ↩ Replying to: {line}
     static func gpui_b_replying_to(line: String) -> String { f("gpui.b.replying.to", ["line": line]) }

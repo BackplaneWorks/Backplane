@@ -527,7 +527,8 @@ impl RpcHandler for AccountsRpc {
             snap["people"] = json!(super::accounts_people::people(&snap, get("tz.machine"), now));
             // usage over time, `{op:"usage", frame:"5h"|"24h"|"7d"}` (usage_history.rs `view`)
             if op == "usage" {
-                let r = super::usage_history::of(hub).view(snap["people"].as_array().map_or(&[], Vec::as_slice), get("tz.machine"), now, p["frame"].as_str().unwrap_or(""));
+                let (book, zone, frame) = (super::usage_history::of(hub), get("tz.machine").to_string(), p["frame"].as_str().unwrap_or("").to_string());
+                let r = tokio::task::spawn_blocking(move || book.view(snap["people"].as_array().map_or(&[], Vec::as_slice), &zone, now, &frame)).await.unwrap_or(Value::Null);
                 return vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
             }
             vec![json!({"t":"reply","id":id,"ok":snap["error"].as_str().unwrap_or("").is_empty(),"result":snap})]

@@ -2075,6 +2075,8 @@ gpui.usage.first = Usage is read every 5 minutes. The line grows from here.
 gpui.usage.daily = Daily
 gpui.usage.monthly = Monthly
 gpui.usage.billing = Billing period
+web.usage.used = {pct}% used
+web.usage.last = last reading
 
 # ---- gpui-b: keys, ui, files, history ----
 gpui.send.the.message = Send the message

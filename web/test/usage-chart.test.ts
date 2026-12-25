@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clockOf, curve, headOf, human, momentOf, parseUsage, percent, readAt, spanOf, ticksFor } from "../src/usage-chart-model";
+import { clockOf, curve, headOf, human, momentOf, nearOf, parseUsage, percent, readAt, spanOf, ticksFor } from "../src/usage-chart-model";
 import { parseAccountsPage } from "../src/accounts-model";
 
 // An answer shaped as the hub's (native/host/src/settings/usage_history.rs `view`); the desktop's tests read the same one (screens/usage_chart.rs).
@@ -31,6 +31,11 @@ describe("usage over time", () => {
     expect(readAt(a, 8950, 60)!.y).toBe(40);
     expect(readAt(a, 14_000, 60)).toEqual({ y: 50, d: 0, reset: 19_000, ahead: true });
     expect(readAt(a, 19_500, 60)).toBeNull();
+  });
+  test("the middle of a gap reads nothing on a long chart too", () => {
+    const day = 86_400, week = parseUsage({ now: 7 * day, frame: "7d", groups: [{ id: "300", from: 0, to: 7 * day, series: [{ ids: ["a"], segs: [{ reset: 0, pts: [[0, 1, 0, 0], [7200, 2, 0, 0]] }, { reset: 0, pts: [[14_400, 3, 0, 0], [21_600, 3, 0, 0]] }] }] }] })!.groups[0];
+    expect([nearOf(five), nearOf(week)]).toEqual([600, 3024]);
+    expect(readAt(week.series[0], 10_800, nearOf(week))).toBeNull(); expect(readAt(week.series[0], 8000, nearOf(week))).not.toBeNull();
   });
   test("the curve passes each reading with handles a third of the way along, and its wash closes at the foot", () => {
     expect(curve(five, a.segs[0], 200, 100)).toBe("M0 90C12 90 24 76.67 36 70C48 63.33 60 56.67 72 50");

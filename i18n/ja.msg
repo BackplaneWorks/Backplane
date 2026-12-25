@@ -2098,6 +2098,8 @@ gpui.usage.first = 使用量は5分ごとに読み取ります。線はここか
 gpui.usage.daily = 毎日
 gpui.usage.monthly = 毎月
 gpui.usage.billing = 請求期間
+web.usage.used = {pct}%使用
+web.usage.last = 前回の値
 
 # ---- gpui-b: keys, ui, files, history ----
 gpui.send.the.message = メッセージを送信

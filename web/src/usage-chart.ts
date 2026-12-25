@@ -4,7 +4,7 @@
 import { t, trs } from "./i18n";
 import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
 import {
-  across, colorOf, curve, headOf, human, momentOf, parseUsage, percent, readAt, spanOf, ticksFor,
+  across, colorOf, curve, headOf, human, momentOf, nearOf, parseUsage, percent, readAt, spanOf, ticksFor,
   type Chart, type Group, type Said, type Series,
 } from "./usage-chart-model";
 
@@ -80,19 +80,20 @@ export class UsageChart {
   async load(): Promise<void> {
     const n = ++this.asked, frame = this.frame || "24h";
     this.root.classList.toggle("waiting", !!this.chart && this.chart.frame !== frame);
-    try {
-      const c = parseUsage(await this.ask(frame));
-      if (n !== this.asked) return; // the person has picked another range since
-      this.chart = c; this.draw(); this.drawn();
-    } catch { /* a hub without charts, or one that is away: the last ones stay */ }
-    if (n === this.asked) this.root.classList.remove("waiting");
+    let c = this.chart;
+    try { c = parseUsage(await this.ask(frame)); } catch { /* a hub without charts, or one that is away: the last ones stay, and so does the range they are of */ }
+    if (n !== this.asked) return; // the person has picked another range since, or left the page
+    const same = c === this.chart && this.frame === (c?.frame ?? "");
+    this.chart = c; this.frame = c?.frame ?? ""; this.root.classList.remove("waiting");
+    if (!same) { this.draw(); this.drawn(); }
     this.again();
   }
   private again(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => { this.timer = null; if (!this.root.isConnected) return; if (document.hidden) this.again(); else void this.load(); }, this.chart?.filling ? 2000 : EVERY_MS); // a hub that has just started is still reading its history
   }
-  dispose(): void { if (this.timer) clearTimeout(this.timer); this.timer = null; this.seen?.disconnect(); this.seen = null; }
+  /** The page is left: nothing more is asked, and an answer on its way is dropped. `load` starts it again. */
+  dispose(): void { this.asked++; if (this.timer) clearTimeout(this.timer); this.timer = null; this.seen?.disconnect(); this.seen = null; }
 
   /** The small line of one window, by the id its account's row makes; null when the hub has no line for it. */
   spark(id: string): HTMLElement | null {
@@ -203,7 +204,7 @@ export class UsageChart {
     const hide = (): void => { if (at >= 0) for (const s of shown) { const row = rows.get(s.ids[0]); if (!row) continue; row.classList.remove("read"); row.querySelector(".bp-usage-facts")!.textContent = factsNow(s); row.querySelector(".bp-usage-value")!.textContent = s.text; } at = -1; cross.classList.add("bp-hidden"); tip.classList.add("bp-hidden"); plot.querySelectorAll(".bp-usage-dot.on").forEach((d) => d.remove()); };
     const show = (f: number): void => {
       const when = momentOf(g, g.from + (g.to - g.from) * Math.min(Math.max(f, 0), 1), c.now); at = across(g, when);
-      const all = shown.map((s) => [s, readAt(s, when, (g.to - g.from) * 0.02)] as const), said = all.filter((x): x is readonly [Series, Said] => x[1] !== null);
+      const all = shown.map((s) => [s, readAt(s, when, nearOf(g))] as const), said = all.filter((x): x is readonly [Series, Said] => x[1] !== null);
       readout(all, when);
       plot.querySelectorAll(".bp-usage-dot.on").forEach((d) => d.remove());
       cross.style.left = pc(at); cross.classList.remove("bp-hidden");
@@ -244,6 +245,9 @@ export function said(text: string): string {
   const [, until] = m(/^Out until (.+)$/); if (until) return t("gpui.usage.out.until", text, { when: until });
   const [, left] = m(/^resets in (.+)$/); if (left) return t("gpui.usage.resets.in", text, { span: left });
   const [, n, per] = m(/^\+(.+)%\/(h|day)$/); if (n) return per === "h" ? t("gpui.usage.per.hour", text, { n }) : t("gpui.usage.per.day", text, { n });
+  if (text === "steady") return t("gpui.usage.steady", text);
+  const [, used, reset, old] = m(/^(\d+)% used(?: · resets (.+?))?( \(last reading\))?$/);
+  if (used) return [t("web.usage.used", "{pct}% used", { pct: used }), reset ? t("gpui.combo.resets", "resets {when}", { when: reset }) : "", old ? t("web.usage.last", "last reading") : ""].filter(Boolean).join(" · ");
   const [, turns] = m(/^(\d+) turns?$/); if (turns) return t("gpui.usage.turns", text, { n: Number(turns) });
   return trs(text);
 }

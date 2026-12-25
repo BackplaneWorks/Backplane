@@ -6,7 +6,7 @@ import SwiftUI
 
 /// The line colours, by the hub's slot (assets/web/style.css --series-1..6); one past the last is neutral.
 private let usageColors = [BackplaneDesign.color(0x257de0, 0x4a9bf5), BackplaneDesign.color(0xe0621a, 0xe8743a), BackplaneDesign.color(0x009c80, 0x00a888),
-                           BackplaneDesign.color(0x6a4ce2, 0x9887ef), BackplaneDesign.color(0xa87a00, 0xb8900f), BackplaneDesign.color(0xd6568f, 0xe2609a)]
+                           BackplaneDesign.color(0xb82390, 0xea60cf), BackplaneDesign.color(0x7935c6, 0x8e5ff2), BackplaneDesign.color(0x8d5901, 0x976b15)]
 func usageColor(_ slot: Int) -> Color { usageColors.indices.contains(slot) ? usageColors[slot] : BackplaneDesign.dim }
 private let usageRule = BackplaneDesign.color(0xbcbab2, 0x353c49)
 
@@ -27,13 +27,18 @@ private let usageRule = BackplaneDesign.color(0xbcbab2, 0x353c49)
     }
     func on(_ s: USeries) -> Bool { s.main != flipped.contains(s.id) }
     func press(_ s: USeries) { if flipped.remove(s.id) == nil { flipped.insert(s.id) } }
+    /// The range is the one the charts are of: one that could not be read is not lit over another's lines.
+    private func stay() { if let c = chart, !c.frame.isEmpty, frame != c.frame { frame = c.frame } }
     /// Asked again every minute while the page is up; the last charts stay while the hub is away.
     func follow(_ client: DataClient) async {
         while !Task.isCancelled, client.has("accounts.usage") {
             let asked = frame
             if let c: UChart = try? await client.call("accounts.usage", ["frame": asked]), asked == frame { chart = c }
+            if Task.isCancelled || asked != frame { return }
+            stay()
             try? await Task.sleep(for: .seconds(chart?.filling == true ? 2 : 60))
         }
+        if !Task.isCancelled { stay() }
     }
 }
 
@@ -106,7 +111,7 @@ struct UsageChartCard: View {
         if let c = usage.chart, let g = c.groups.first(where: { $0.id == usage.group }) ?? c.groups.first {
             let shown = g.series.filter { usage.on($0) }
             let moment = shown.isEmpty ? nil : usage.finger.map { Usage.moment(g, g.from + (g.to - g.from) * $0, now: c.now) }
-            let said = moment.map { t in Dictionary(shown.compactMap { s in Usage.at(s, t, near: (g.to - g.from) * 0.02).map { (s.id, $0) } }, uniquingKeysWith: { a, _ in a }) } ?? [:]
+            let said = moment.map { t in Dictionary(shown.compactMap { s in Usage.at(s, t, near: g.near).map { (s.id, $0) } }, uniquingKeysWith: { a, _ in a }) } ?? [:]
             VStack(alignment: .leading, spacing: 10) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { groups(c, g); Spacer(minLength: 8); frames(c) }

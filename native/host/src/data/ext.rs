@@ -207,6 +207,9 @@ pub(super) fn known_any(hub: &Hub, m: &crate::model::Model, id: &str) -> bool { 
 
 fn contains(hay: &str, needle: &str) -> bool { hay.to_lowercase().contains(needle) }
 
+/// Whether an account method is of a Google account: only the two that name one. The page and the charts are nobody's, whatever else came with the request.
+fn googles(m: &str, p: &Value) -> bool { matches!(m, "account.view" | "account.act") && crate::google::phone::is(s(p, "profile")) || m == "account.act" && s(p, "provider") == "google" && s(p, "action") == "add" }
+
 /// Accounts on a phone (feature "accounts"; settings/accounts_phone.rs draws them): the hub's own `accounts` request, as this connection. A data/1 socket is admitted only with the
 /// hub's token or a paired device's (every pairing is full access; a linked machine never holds one), so it is granted the accounts the way a desktop view is by naming
 /// `accountProfiles`, and the grant ends with the connection. `account.act {profile?, provider?, action: signin|add|code|cancel|check|remove, label?, code?}` answers the account
@@ -216,23 +219,25 @@ async fn accounts(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Result<Va
     crate::settings::accounts_hub::grant_client(&c.gen, c.client);
     let (zone, now) = (hub.setting("tz.machine").await.unwrap_or_default(), crate::hub::now_ms() / 1000);
     let list = |r: Value| r["result"].clone();
+    // the charts are read, whatever else is asked with them: `profile`, `provider` and `action` belong to the account methods below
+    if m == "accounts.usage" { return Ok(list(rpc(hub, c, "accounts", json!({"op":"usage","frame":p["frame"]})).await?)) }
     let id = s(p, "profile").to_string();
     let one = |snap: &Value, id: &str| ph::view(snap, id, &zone, now).map(|a| json!({"account":a})).ok_or_else(|| err("that account is gone"));
     // Google (google/phone.rs): a third provider, `google:<id>` profiles
     let g = crate::google::get();
-    if let Some(g) = &g { if crate::google::phone::is(&id) || (m == "account.act" && s(p, "provider") == "google" && s(p, "action") == "add") {
+    if let Some(g) = &g { if googles(m, p) {
         return match m {
             "account.view" => g.phone_view(&id).await.map(|a| json!({"account":a})).ok_or_else(|| err("that account is gone")),
-            _ => match g.phone_act(p).await {
+            "account.act" => match g.phone_act(p).await {
                 Ok(Some(a)) => Ok(json!({"account":a})),
                 Ok(None) => { let r = rpc(hub, c, "accounts", json!({"op":"list"})).await?; let mut page = ph::page(&list(r), &zone, now); if let Some(a) = page["providers"].as_array_mut() { a.push(g.phone_provider().await) } Ok(page) }
                 Err(e) => Err(err(&e)),
             },
+            _ => Err(err("no such account method")),
         }
     } }
     match m {
         "accounts.page" => { let r = rpc(hub, c, "accounts", json!({"op":"list"})).await?; let mut page = ph::page(&list(r), &zone, now); if let Some(g) = &g { if let Some(a) = page["providers"].as_array_mut() { a.push(g.phone_provider().await) } } Ok(page) }
-        "accounts.usage" => Ok(list(rpc(hub, c, "accounts", json!({"op":"usage","frame":p["frame"]})).await?)),
         "account.view" => { let r = rpc(hub, c, "accounts", json!({"op":"list"})).await?; one(&list(r), &id) }
         _ => {
             let action = s(p, "action");
@@ -1609,6 +1614,12 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
 
 #[cfg(test)]
 mod pick_tests {
+    #[test] fn only_an_account_method_is_a_google_accounts() {
+        let act = |a: &str| serde_json::json!({"profile":"google:1","provider":"google","action":a});
+        for a in ["remove", "add", "check", ""] { assert!(!super::googles("accounts.usage", &act(a)) && !super::googles("accounts.page", &act(a)), "{a}: a page a browser may read does nothing to an account"); }
+        assert!(super::googles("account.act", &act("remove")) && super::googles("account.view", &act(""))); assert!(super::googles("account.act", &serde_json::json!({"provider":"google","action":"add"})));
+        assert!(!super::googles("account.act", &serde_json::json!({"profile":"p1","action":"remove"})));
+    }
     use super::*;
 
     #[test] fn browser_plan_path_is_confined_to_authorized_projects() {

@@ -63,7 +63,11 @@ internal data class USeries(
 internal data class UGroup(
     val id: String, val label: String, val tokens: Boolean, val step: Double, val max: Double, val yticks: List<Pair<Double, String>>, val from: Double, val to: Double,
     val xticks: List<Pair<Double, String>>, val series: List<USeries>,
-) { fun across(t: Double): Float = ((t - from) / (to - from)).toFloat() }
+) {
+    fun across(t: Double): Float = ((t - from) / (to - from)).toFloat()
+    /** How near a line's end or a lone reading a finger has to be to read it: ten minutes, or the two hundredth of a long chart. In the middle of a gap nothing is read. */
+    val near get() = max((to - from) / 200, 600.0)
+}
 /** What a line says at a moment. */
 internal data class USaid(val y: Double, val d: Double, val reset: Long, val ahead: Boolean)
 internal data class UChart(val now: Double, val frame: String, val frames: List<String>, val tz: List<Pair<Double, Long>>, val groups: List<UGroup>, val hint: String, val filling: Boolean = false)
@@ -140,7 +144,7 @@ internal object Usage {
 @Composable
 internal fun usageColor(slot: Int): Color {
     val light = dcs.background.luminance() > .5f
-    return Color((if (light) listOf(0xFF257DE0, 0xFFE0621A, 0xFF009C80, 0xFF6A4CE2, 0xFFA87A00, 0xFFD6568F) else listOf(0xFF4A9BF5, 0xFFE8743A, 0xFF00A888, 0xFF9887EF, 0xFFB8900F, 0xFFE2609A)).getOrNull(slot) ?: return dcs.onSurfaceVariant)
+    return Color((if (light) listOf(0xFF257DE0, 0xFFE0621A, 0xFF009C80, 0xFFB82390, 0xFF7935C6, 0xFF8D5901) else listOf(0xFF4A9BF5, 0xFFE8743A, 0xFF00A888, 0xFFEA60CF, 0xFF8E5FF2, 0xFF976B15)).getOrNull(slot) ?: return dcs.onSurfaceVariant)
 }
 
 /** The page's charts: what the hub last said, and what the person picked. Asked again every minute while the page is up. */
@@ -150,6 +154,7 @@ internal class UsageState {
     var group by mutableStateOf("")
     var flipped by mutableStateOf(setOf<String>())
     fun on(s: USeries) = s.main != (s.ids[0] in flipped)
+    fun stay() { chart?.frame?.takeIf { it.isNotEmpty() }?.let { frame = it } }
     fun line(id: String): Pair<UGroup, USeries>? = chart?.groups?.firstNotNullOfOrNull { g -> g.series.firstOrNull { id in it.ids }?.let { g to it } }
 }
 @Composable
@@ -157,10 +162,12 @@ internal fun rememberUsage(): UsageState {
     val u = remember { UsageState() }
     LaunchedEffect(DataClient.conn, u.frame) {
         while (DataClient.has("accounts.usage")) {
-            // the last charts stay while the hub is away
+            // the last charts stay while the hub is away, and so does the range they are of: one that could not be read is not lit over another's lines
             try { Usage.parse(DataClient.call("accounts.usage", JSONObject().put("frame", u.frame)))?.let { u.chart = it } } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            u.stay()
             delay(if (u.chart?.filling == true) 2_000 else 60_000) // a hub that has just started is still reading its history
         }
+        u.stay()
     }
     return u
 }
@@ -194,10 +201,11 @@ internal fun UsageSpark(g: UGroup, s: USeries) {
     }
 }
 
-/** A row of joined choices: the lit one raised. */
+/** A row of joined choices: the lit one raised. More than have room (many windows, a large text size) go on in a second row. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UsageChoices(tag: String, items: List<Pair<String, String>>, lit: String, modifier: Modifier = Modifier, pick: (String) -> Unit) {
-    Row(modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).background(dcs.surface)) {
+    FlowRow(modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).background(dcs.surface)) {
         items.forEach { (id, label) ->
             val on = id == lit
             Text(label, Modifier.background(if (on) dcs.surfaceContainerHigh else Color.Transparent).clickable { pick(id) }.semantics { selected = on }.testTag("$tag.$id").padding(horizontal = 11.dp, vertical = 8.dp),
@@ -215,7 +223,7 @@ internal fun UsageChartCard(u: UsageState) {
     var finger by remember(g.id, c.frame) { mutableStateOf<Float?>(null) }
     val shown = g.series.filter { u.on(it) }
     val whenAt = finger?.takeIf { shown.isNotEmpty() }?.let { Usage.moment(g, g.from + (g.to - g.from) * it, c.now) }
-    val said = whenAt?.let { t -> shown.associateWith { Usage.at(it, t, (g.to - g.from) * .02) } } ?: emptyMap()
+    val said = whenAt?.let { t -> shown.associateWith { Usage.at(it, t, g.near) } } ?: emptyMap()
     Column(Modifier.fillMaxWidth().clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).background(dcs.surfaceVariant).padding(12.dp).testTag("usage.chart"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             UsageChoices("usage.group", c.groups.map { it.id to Tr.t(it.label) }, g.id) { u.group = it }

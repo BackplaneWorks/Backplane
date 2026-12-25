@@ -76,12 +76,12 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
         );
     }
 
-    // 1b. Shared CSS base tokens (first 90 lines of assets/web/style.css) must match.
+    // 1b. Shared CSS base tokens (assets/web/style.css before its first button state: web/build.ts extractBaseTokens) must match.
     let style_raw = fs::read_to_string(root.join("assets/web/style.css"))
         .expect("missing assets/web/style.css");
     let tokens_block: String = style_raw
         .lines()
-        .take(90)
+        .take_while(|l| !l.starts_with("button:hover"))
         .collect::<Vec<_>>()
         .join("\n");
     let want_tokens = manifest["styleTokensSha256"]
