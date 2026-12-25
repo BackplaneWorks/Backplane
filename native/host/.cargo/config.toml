@@ -2,3 +2,8 @@
 [target.x86_64-unknown-linux-gnu]
 linker = "clang"
 rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# Every target: tokio's driver handoff (src/main.rs, hub_runtime). Cargo joins this with the list above. RUSTFLAGS in the environment replaces both,
+# so whatever sets it must name this flag too (scripts/bp-slot.sh, release.yml).
+[target.'cfg(all())']
+rustflags = ["--cfg", "tokio_unstable"]

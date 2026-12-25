@@ -93,7 +93,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      # mold comes from a GitHub download too: two tries, then the build links without it (RUSTFLAGS set: .cargo/config's mold flag is skipped)
+      # mold comes from a GitHub download too: two tries, then the build links without it (RUSTFLAGS set: .cargo/config's flags are skipped, so the hub's tokio_unstable is named here)
       - id: mold1
         uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
         if: runner.os == 'Linux'
@@ -103,7 +103,7 @@ jobs:
         uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
         continue-on-error: true
       - if: runner.os == 'Linux' && steps.mold1.outcome == 'failure' && steps.mold2.outcome == 'failure'
-        run: echo "RUSTFLAGS= " >> $GITHUB_ENV
+        run: echo "RUSTFLAGS=--cfg tokio_unstable" >> $GITHUB_ENV
       - name: system libraries
         if: runner.os == 'Linux'
         run: |
@@ -213,6 +213,11 @@ jobs:
           check_no_e2e_trust "native/host/target/release/backplane-hub${{ runner.os == 'Windows' && '.exe' || '' }}" "backplane-hub"
           # the guard compiles the same updater for `backplane builds keep` (the desktop app's own updates where no guard runs)
           check_no_e2e_trust "native/guard/target/release/backplane${{ runner.os == 'Windows' && '.exe' || '' }}" "backplane"
+      - name: the hub keeps its sockets served while one worker is blocked
+        shell: bash
+        run: |
+          # main.rs `hub_runtime` needs --cfg tokio_unstable (native/host/.cargo/config.toml); a RUSTFLAGS in the environment drops it without a word
+          grep -aq "driver handoff on" "native/host/target/release/backplane-hub${{ runner.os == 'Windows' && '.exe' || '' }}" || { echo "::error::backplane-hub was built without --cfg tokio_unstable"; exit 1; }
       - name: no developer profiling in a release or nightly
         shell: bash
         run: |
