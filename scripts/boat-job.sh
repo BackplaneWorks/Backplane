@@ -45,13 +45,16 @@ if [ -z "${BP_BOAT_IDX:-}" ]; then
   while :; do
     bo_try "$0" "${ARGS[@]}" & child=$!; wait "$child"; rc=$?; child=
     [ "$rc" = 200 ] || { rm -f "$BJ_PIDFILE"; exit "$rc"; }
-    python3 -I - "$(bo_dir)" "${BP_BOAT_POOL:-2}" "$WAIT" "$start" "$$" <<'PYWAIT' &
+    python3 -I - "$(bo_dir)" "${BP_BOAT_POOL:-2}" "$WAIT" "$start" "$$" "${BP_BOAT_COOLDOWN:-300}" <<'PYWAIT' &
 import fcntl, os, sys, time
-directory, pool, wait, start, parent = sys.argv[1:]
+directory, pool, wait, start, parent, cooldown = sys.argv[1:]
 start = float(start)
 limit = int(wait) if wait else float("inf")
 locks = [open(os.path.join(directory, f"boat.{i}"), "a") for i in range(int(pool))]
 report = 0
+def left_out(i):  # bo_fault: bo_try passes this box over, so its free lease is no reason to try again
+    try: return time.time() - os.stat(os.path.join(directory, f"boat.{i}.down")).st_mtime < int(cooldown)
+    except OSError: return False
 while os.getppid() == int(parent):
     elapsed = time.monotonic() - start
     if elapsed >= limit:
@@ -59,7 +62,8 @@ while os.getppid() == int(parent):
     if elapsed >= report:
         print(f"boat-job: every Boat box is busy; waiting ({int(elapsed)} s)", file=sys.stderr)
         report = elapsed + 60
-    for lock in locks:
+    for i, lock in enumerate(locks):
+        if left_out(i): continue
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -83,7 +87,7 @@ root=$(git rev-parse --show-toplevel) || exit 98
 i=$BP_BOAT_IDX; unset BP_BOAT_IDX; job="$(date +%s)-$$"
 OUT=${XDG_STATE_HOME:-$HOME/.local/state}/backplane/boat/jobs/$job; mkdir -p "$OUT/artifacts" || exit 98
 echo "job $job: logs and artifacts in $OUT"
-id=$(bo_box "$i") || { say "no box"; exit 98; }
+id=$(bo_box "$i") || { [ $? = 2 ] && { say "no box"; exit 98; }; bo_fault "$i" "bp-build-$i cannot be used"; exit 200; }
 say "running on Boat bp-build-$i ($id): $*"
 pid=; rc=; cancelled=
 finish() {   # however the run ended: artifacts back, the lease's box left to stop when idle

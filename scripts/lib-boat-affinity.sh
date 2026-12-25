@@ -10,12 +10,13 @@
 #   2. the others: those warm for the fewest other keys first, and among equals from the key's home box (a checksum of the key, modulo the
 #      pool) going round, so keys with no warm box yet do not all start at box 0. Two keys may share a home: the one that loses the lease
 #      takes the next box, its marker is written there, and from then on each has its own.
+#   Big boxes go before these two for a key with a known need (bo_need: the hub's build, 24 GB): a box with that memory first, one whose memory is not
+#   known next, a smaller one last. It is a wish, not a rule: cargo-q compiles the hub with one job on a small box, which works (Dec 25: no compiler
+#   killed in 9 runs), and as a rule it left 4 of 11 boxes for most of the merge gates, with everyone behind them in the line waiting too.
 # Boxes a job is never sent to (the pool is not uniform: seven boxes of 16 GB and one of 32 GB, Dec 18; the hub's test harness was killed by the
 # kernel in 4 of the 6 compiles it began on a 16 GB box, about 300 s each, and each time the gate "failed" with no compiler error):
-#   a. a box marked unfit for this key (BUILD_LOCK_DIR/boat.N.unfit/KEY, bo_unfit): the compiler was killed there building it (cargo-q's exit 95
+#   a box marked unfit for this key (BUILD_LOCK_DIR/boat.N.unfit/KEY, bo_unfit): the compiler was killed there building it (cargo-q's exit 95
 #      on a box). The marker holds the box's memory then; a box that has since grown (boat.N.mem, written by bo_box) is tried again.
-#   b. for a key with a known need (bo_need: the hub's build, 24 GB), a box known to have less, as long as the pool has one known to have enough.
-#      Boxes whose memory is not known yet come after the ones known to have enough.
 # So the order may be shorter than the pool (its boxes busy: bo_try says "all taken", 200, and the caller waits as before), or empty (every box
 # unfit): bo_try then answers 95 at once with the reason, a failure without a result, rather than a wait no box would end.
 # Otherwise only the order changes: the same leases (flock), the same pool, the same job on whichever box it gets; a busy box is passed over as before.
@@ -41,7 +42,7 @@ bo_key() { local root rel k kind=job a prev=
   case "$k" in *.*) k=${k%%.*}.$kind.${k#*.};; *) k=$k.$kind;; esac
   printf '%s\n' "$k" | tr -c 'A-Za-z0-9._\n-' _; }
 
-# bo_need KEY: the memory (GB) a box must have for this job, 0 when any box will do. BP_BOAT_NEED_GB overrides it for every key.
+# bo_need KEY: the memory (GB) a box should have for this job, 0 when any box will do. BP_BOAT_NEED_GB overrides it for every key.
 bo_need() { [ -z "${BP_BOAT_NEED_GB:-}" ] || { echo "$BP_BOAT_NEED_GB"; return 0; }
   case "$1" in native-host.build) echo 24;; *) echo 0;; esac; }
 # bo_unfit DIR IDX KEY: the compiler was killed on box IDX building KEY (the marker holds the box's memory, "?" when not known)
@@ -49,17 +50,15 @@ bo_unfit() { [ -n "${3:-}" ] && [ -n "${2:-}" ] || return 0
   mkdir -p "$1/boat.$2.unfit" 2> /dev/null && { cat "$1/boat.$2.mem" 2> /dev/null || echo '?'; } > "$1/boat.$2.unfit/$3"; rm -f "$1/boat.$2.warm/$3"; return 0; }
 
 # bo_order DIR N KEY: the box numbers (below N) this job may use, each once, in the order to try them
-bo_order() { local d=$1 n=$2 key=$3 i home seen=" " f need m big= late=
+bo_order() { local d=$1 n=$2 key=$3 i home seen=" " f need m last= late=
   if [ "${BP_BOAT_AFFINITY:-1}" = 0 ] || [ -z "$key" ]; then for ((i = 0; i < n; i++)); do echo "$i"; done; return 0; fi
-  # the boxes left out ($seen holds them from the start), and for a key with a need the ones to try last ($late: memory not known)
+  # the boxes left out ($seen holds them from the start), and for a key with a need the ones to try late (memory not known) and last (too little)
   need=$(bo_need "$key"); case "$need" in ''|*[!0-9]*) need=0;; esac
   for ((i = 0; i < n; i++)); do m=$(cat "$d/boat.$i.mem" 2> /dev/null); case "$m" in ''|*[!0-9]*) m=;; esac
     if [ -e "$d/boat.$i.unfit/$key" ] && [ "$(cat "$d/boat.$i.unfit/$key" 2> /dev/null)" = "${m:-?}" ]; then seen="$seen$i "; continue; fi
     [ "$need" -gt 0 ] || continue
-    if [ -z "$m" ]; then late="$late$i "; elif [ "$m" -ge "$need" ]; then big="$big$i "; fi
+    if [ -z "$m" ]; then late="$late$i "; elif [ "$m" -lt "$need" ]; then last="$last$i "; fi
   done
-  if [ -n "$big" ]; then for ((i = 0; i < n; i++)); do case " $big$late" in *" $i "*) ;; *) case "$seen" in *" $i "*) ;; *) seen="$seen$i ";; esac;; esac; done; fi
-  [ -n "$big" ] || late=
   {
   # the warm ones, the latest first (ls -t: by the marker's time; a box number outside the pool is not a box)
   for f in $(ls -t "$d"/boat.*.warm/"$key" 2> /dev/null); do
@@ -76,7 +75,7 @@ bo_order() { local d=$1 n=$2 key=$3 i home seen=" " f need m big= late=
     case "$seen" in *" $i "*) continue;; esac
     echo "1 $(ls "$d/boat.$i.warm" 2> /dev/null | wc -l) $f $i"
   done | sort -n -k1,1 -k2,2 -k3,3 | cut -d' ' -f2-
-  } | while read -r f i; do i=${i##* }; case " $late" in *" $i "*) echo "1 $i";; *) echo "0 $i";; esac; done | sort -s -n -k1,1 | cut -d' ' -f2; }
+  } | while read -r f i; do i=${i##* }; case " $late" in *" $i "*) echo "1 $i"; continue;; esac; case " $last" in *" $i "*) echo "2 $i";; *) echo "0 $i";; esac; done | sort -s -n -k1,1 | cut -d' ' -f2; }
 
 # bo_warm DIR IDX KEY: a job of KEY ran on box IDX (its target directory there now holds that build)
 bo_warm() { [ "${BP_BOAT_AFFINITY:-1}" != 0 ] && [ -n "${3:-}" ] && [ -n "${2:-}" ] || return 0

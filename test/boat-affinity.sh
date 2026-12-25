@@ -63,16 +63,16 @@ eq gate-count "$(printf '%s\n' "$a" | wc -l)" 6
 eq gate-distinct "$(printf '%s\n' "$a" | cut -d' ' -f2 | sort -u | wc -l)" 6
 eq gate-same-box "$b" "$a"
 eq gate-markers "$(ls "$d"/boat.*.warm/* | wc -l)" 6
-# 9. memory: the hub's build needs 24 GB. Nothing known: every box. One box known large: it, then the unknown ones, never a known small one.
+# 9. memory: the hub's build wants 24 GB. Nothing known: every box. One box known large: it, then the unknown ones, the known small ones last.
 rm -rf "$d"; mkdir -p "$d"
 eq need "$(bo_need native-host.build) $(bo_need native-host.check.x86_64-pc-windows-gnu) $(bo_need native-gpui.build)" "24 0 0"
 perm "$(bo_order "$d" 4 native-host.build | tr '\n' ' ')" 4
 echo 16 > "$d/boat.0.mem"; echo 16 > "$d/boat.1.mem"
 perm "$(bo_order "$d" 4 native-host.build | tr '\n' ' ')" 4          # no box known to have enough: as before, all of them
 echo 32 > "$d/boat.2.mem"
-eq big-first "$(bo_order "$d" 4 native-host.build | tr '\n' ' ')" "2 3 "
-bo_warm "$d" 0 native-host.build                                      # warm, but too small: still left out
-eq big-over-warm "$(bo_order "$d" 4 native-host.build | tr '\n' ' ')" "2 3 "
+o=$(bo_order "$d" 4 native-host.build | tr '\n' ' '); perm "$o" 4; case "$o" in "2 3 "*) ;; *) fail "big-first: $o";; esac
+bo_warm "$d" 0 native-host.build                                      # warm, but small: still after them, before the cold small one
+eq big-over-warm "$(bo_order "$d" 4 native-host.build | tr '\n' ' ')" "2 3 0 1 "
 perm "$(bo_order "$d" 4 native-gpui.build | tr '\n' ' ')" 4          # a key with no need: every box
 eq need-env "$(BP_BOAT_NEED_GB=0 bo_order "$d" 4 native-host.build | tr '\n' ' ' | wc -w)" 4
 # 10. unfit: the box is left out for that key alone, its warm marker goes; a box that has grown since is tried again
@@ -119,4 +119,27 @@ grep -q 'no other box of the pool (4) can take it: failed without a result' "$T/
 rm -rf "$d"; mkdir -p "$d"; echo 16 > "$d/boat.0.mem"
 rc=0; (cd "$T/r/native/guard" && BP_BOAT_AFFINITY=0 FIT_GB=64 BP_BOAT_POOL=2 bo_try "$T/cq" test) 2> /dev/null || rc=$?
 eq off95-rc "$rc" 95; [ ! -e "$d/boat.0.unfit" ] || fail "affinity off wrote an unfit marker"
+# 13. one box fails the job (it cannot be had, its copy fails, its connection is lost): it alone is left out for a while and the job goes to the next;
+# Boat is marked down only when Boat itself fails, or every box did. Then the box is tried again.
+cat > "$T/cf" <<EOF
+#!/bin/bash
+. "$root/scripts/lib-boat.sh"
+is() { case " \${!1:-} " in *" \$2 "*) return 0;; esac; return 1; }
+bo_box() { [ -z "\${NOLIST:-}" ] || return 2; is NOBOX "\$1" && return 1; echo "bx_\$1"; }; bo_sync() { ! is NOCOPY "\${1#bx_}"; }; bo_finish() { :; }
+bo_run() { is LOST "\${1#bx_}" && return 98; echo "\${1#bx_}" >> "\$BUILD_LOCK_DIR/ran"; return 0; }
+bo_cargo "\$@"; rc=\$?; [ "\$rc" = 98 ] && exit 98; exit "\$rc"
+EOF
+chmod +x "$T/cf"; f() { (cd "$T/r/native/guard" && env BP_BOAT_POOL=4 "$@" bash -c '. "$0/scripts/lib-boat.sh"; bo_try "$1" test --locked' "$root" "$T/cf") 2>> "$T/err"; }
+rm -rf "$d"; mkdir -p "$d"; h=$(bo_order "$d" 4 native-guard.build | tr '\n' ' '); read -r b0 b1 b2 b3 <<< "$h"
+rc=0; f NOBOX="$b0" NOCOPY="$b1" LOST="$b2" || rc=$?; eq fault-rc "$rc" 0; eq fault-ran "$(cat "$d/ran")" "$b3"
+[ ! -e "$d/boat.down" ] || fail "one bad box marked Boat down"
+for i in "$b0" "$b1" "$b2"; do [ -e "$d/boat.$i.down" ] || fail "box $i is not left out"; done; [ ! -e "$d/boat.$b3.down" ] || fail "the good box is left out"
+bo_warm "$d" "$b0" native-guard.build; f || fail "after a fault"; eq fault-skipped "$(tail -1 "$d/ran")" "$b3"    # well again, and warm, but still left out
+touch -d '10 minutes ago' "$d/boat.$b0.down"; touch -d '1 minute' "$d/boat.$b0.warm/native-guard.build"; f || fail "after the cooldown"; eq fault-back "$(tail -1 "$d/ran")" "$b0"
+rm -rf "$d"; mkdir -p "$d"; rc=0; f NOBOX="0 1 2 3" || rc=$?; eq all-bad "$rc" 200; rc=0; f || rc=$?; eq all-bad-next "$rc" 98; [ -e "$d/boat.down" ] || fail "every box bad: Boat is not marked down"
+rm -rf "$d"; mkdir -p "$d"; rc=0; f NOLIST=1 || rc=$?; eq nolist "$rc" 98; [ -e "$d/boat.down" ] || fail "no list: Boat is not marked down"; [ -z "$(ls "$d" | grep 'boat\..*\.down')" ] || fail "no list: a box was blamed"
+# bo_box itself with a stand-in boat: a box in error is resumed once, and refused when that does not help
+bo_b() { case "$1" in list) echo "{\"sandboxes\":[{\"id\":\"bx_e\",\"name\":\"bp-build-1\",\"state\":\"$(cat "$T/st")\",\"memoryGB\":16}]}";; resume) echo r >> "$T/res"; cp "$T/after" "$T/st";; esac; }
+echo error > "$T/st"; echo ready > "$T/after"; eq error-resumed "$(bo_box 1 2> /dev/null)" bx_e; eq error-once "$(wc -l < "$T/res")" 1
+echo error > "$T/st"; echo error > "$T/after"; rc=0; bo_box 1 > /dev/null 2>&1 || rc=$?; eq error-stays "$rc" 1; eq error-tries "$(wc -l < "$T/res")" 2
 echo "boat-affinity: ok"
