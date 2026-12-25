@@ -14,9 +14,19 @@ use std::time::{Duration, Instant};
 /// The systemd-run to run: BACKPLANE_SYSTEMD_RUN, or the one on PATH.
 pub fn program() -> String { std::env::var("BACKPLANE_SYSTEMD_RUN").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "systemd-run".into()) }
 
-/// What the probe found: whether a scope can be made at all (and why not), systemd's version, and which of the wanted properties it took.
+/// What the probe found: whether a scope can be made at all (and why not), systemd's version, which of the wanted properties it took,
+/// and whether `systemd-run` accepts `--expand-environment=no` (added in systemd 254; required on 258+ where `--scope` expands `$VAR`/`${VAR}`/`$$` by default).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Support { pub ok: bool, pub why: String, pub version: Option<u32>, pub props: Vec<String> }
+pub struct Support { pub ok: bool, pub why: String, pub version: Option<u32>, pub props: Vec<String>, pub no_expand: bool }
+
+/// Whether this systemd version could take `--expand-environment=no` (added in 254; unknown version: try it).
+pub fn supports_no_expand(version: Option<u32>) -> bool { version.map_or(true, |v| v >= 254) }
+/// Base `systemd-run --user --scope` arguments, disabling `$VAR`/`${VAR}`/`$$` expansion when supported.
+pub fn scope_base_args(no_expand: bool) -> Vec<String> {
+    let mut a: Vec<String> = ["--user", "--scope", "-q", "--collect"].iter().map(|s| s.to_string()).collect();
+    if no_expand { a.push("--expand-environment=no".into()); }
+    a
+}
 
 /// The first systemd version that could take a property in a transient scope (None: any we would run on). Below it the property is left out
 /// without a try; from it on the probe decides, because a version cannot: OOMPolicy came in 243 for services, but systemd-run took it for a
@@ -40,19 +50,23 @@ pub fn could_take(version: Option<u32>, wanted: &[String]) -> Vec<String> {
 pub fn parse_version(out: &str) -> Option<u32> {
     out.lines().next()?.split_whitespace().skip_while(|w| *w != "systemd").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
-/// Whether a scoped launch failed for the scope, not the command (systemd-run's own words): an unknown property or no user manager.
+/// Whether `systemd-run` rejected `--expand-environment=no` itself (vs. a transient timeout or D-Bus/manager failure).
+fn option_refused(stderr: &str) -> bool {
+    stderr.contains("expand-environment") || stderr.contains("unrecognized option") || stderr.contains("unknown option")
+}
+/// Whether a scoped launch failed for the scope, not the command (systemd-run's own words): an unknown property, unsupported option, or no user manager.
 pub fn scope_failure(stderr: &str) -> bool {
     ["Unknown assignment", "Unknown property", "Failed to start transient scope", "Failed to create bus connection", "Failed to connect to bus",
-     "transient scope"].iter().any(|w| stderr.contains(w))
+     "transient scope", "--expand-environment"].iter().any(|w| stderr.contains(w))
 }
 fn user_bus() -> bool {
     std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() || std::env::var_os("XDG_RUNTIME_DIR").map_or(false, |d| std::path::Path::new(&d).join("bus").exists())
 }
 
 /// One scope that runs `true`, with `props` (each passed as `-p`), within 5 s: Ok, or systemd-run's words (stderr) when it failed.
-fn try_scope(mk: Mk, prog: &str, base: &[String], props: &[String]) -> Result<(), String> {
+fn try_scope(mk: Mk, prog: &str, base: &[String], props: &[String], no_expand: bool) -> Result<(), String> {
     let mut c = mk(prog);
-    c.args(["--user", "--scope", "-q", "--collect"]).args(base);
+    c.args(scope_base_args(no_expand)).args(base);
     for p in props { c.arg("-p").arg(p); }
     let mut ch = c.args(["--", "true"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{prog} could not start: {e}"))?;
     let t = Instant::now();
@@ -72,28 +86,48 @@ fn try_scope(mk: Mk, prog: &str, base: &[String], props: &[String]) -> Result<()
 /// at once first (`could_take`: one run on a current systemd, and on 249 one run without OOMPolicy); when systemd-run still refuses (an
 /// "Unknown assignment" from a build without the property), the scope alone, then each of those properties alone.
 pub fn probe(mk: Mk, base: &[String], wanted: &[String]) -> Support {
-    if !cfg!(target_os = "linux") { return Support { ok: false, why: "not Linux".into(), version: None, props: vec![] } }
-    if std::env::var_os("BACKPLANE_NO_SCOPE").is_some() { return Support { ok: false, why: "BACKPLANE_NO_SCOPE is set".into(), version: None, props: vec![] } }
+    if !cfg!(target_os = "linux") { return Support { ok: false, why: "not Linux".into(), version: None, props: vec![], no_expand: false } }
+    if std::env::var_os("BACKPLANE_NO_SCOPE").is_some() { return Support { ok: false, why: "BACKPLANE_NO_SCOPE is set".into(), version: None, props: vec![], no_expand: false } }
     probe_in(mk, &program(), user_bus(), base, wanted)
 }
 /// `probe` with a given systemd-run and whether a user bus is there (tests).
 pub fn probe_in(mk: Mk, prog: &str, bus: bool, base: &[String], wanted: &[String]) -> Support {
-    let no = |why: &str, version| Support { ok: false, why: why.into(), version, props: vec![] };
+    let no = |why: &str, version| Support { ok: false, why: why.into(), version, props: vec![], no_expand: false };
     let version = mk(prog).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).and_then(|o| parse_version(&String::from_utf8_lossy(&o.stdout)));
     if version.is_none() && mk(prog).arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() { return no("no systemd-run", None) }
     if !bus { return no("no user session bus", version) }
+    let try_no_expand = supports_no_expand(version);
     let able = could_take(version, wanted);
-    let all = try_scope(mk, prog, base, &able);
-    if all.is_ok() { return Support { ok: true, why: String::new(), version, props: able } }
-    if let Err(e) = if able.is_empty() { all } else { try_scope(mk, prog, base, &[]) } { return no(&format!("no user systemd answers ({e})"), version) }
-    let props = able.into_iter().filter(|p| try_scope(mk, prog, base, std::slice::from_ref(p)).is_ok()).collect();
-    Support { ok: true, why: String::new(), version, props }
+    let all = try_scope(mk, prog, base, &able, try_no_expand);
+    if all.is_ok() { return Support { ok: true, why: String::new(), version, props: able, no_expand: try_no_expand } }
+    let (ok_bare, no_expand) = if try_no_expand {
+        let bare_ne = if able.is_empty() { all } else { try_scope(mk, prog, base, &[], true) };
+        match bare_ne {
+            Ok(()) => (Ok(()), true),
+            Err(e) if option_refused(&e) => {
+                // systemd >= 258 expands $VAR/${VAR}/$$ in --scope argv by default; never fail open without --expand-environment=no.
+                if version.is_some_and(|v| v >= 258) {
+                    return no("systemd >= 258 refused --expand-environment=no (unsafe to scope)", version);
+                }
+                (try_scope(mk, prog, base, &[], false), false)
+            }
+            // Do not silently drop --expand-environment=no on transient timeouts or D-Bus errors.
+            Err(e) => (Err(e), true),
+        }
+    } else if able.is_empty() { (all, false) } else { (try_scope(mk, prog, base, &[], false), false) };
+    if let Err(e) = ok_bare { return no(&format!("no user systemd answers ({e})"), version) }
+    if try_no_expand && !no_expand && !able.is_empty() && try_scope(mk, prog, base, &able, false).is_ok() {
+        return Support { ok: true, why: String::new(), version, props: able, no_expand: false }
+    }
+    let props = able.into_iter().filter(|p| try_scope(mk, prog, base, std::slice::from_ref(p), no_expand).is_ok()).collect();
+    Support { ok: true, why: String::new(), version, props, no_expand }
 }
 /// `probe`'s answer for the log: "systemd 245; without OOMPolicy=continue".
 pub fn describe(s: &Support, wanted: &[String]) -> String {
     let v = s.version.map_or("systemd (version unknown)".to_string(), |v| format!("systemd {v}"));
     if !s.ok { return match s.version { Some(_) => format!("{v}: no scopes ({})", s.why), None => s.why.clone() } }
-    let left: Vec<&str> = wanted.iter().filter(|w| !s.props.contains(w)).map(String::as_str).collect();
+    let mut left: Vec<&str> = wanted.iter().filter(|w| !s.props.contains(w)).map(String::as_str).collect();
+    if !s.no_expand && supports_no_expand(s.version) { left.push("--expand-environment=no"); }
     if left.is_empty() { v } else { format!("{v}; without {} (not supported here)", left.join(", ")) }
 }
 /// `-p` before each property, for systemd-run's arguments.
@@ -137,6 +171,14 @@ mod tests {
         assert!(scope_failure("Unknown assignment: OOMPolicy=continue\nFailed to start transient scope unit: Invalid argument"));
         assert!(scope_failure("Failed to create bus connection: No such file or directory"));
         assert!(scope_failure("Unknown assignment: OOMPolicy=continue"), "systemd 249's whole answer (#1312)");
+        assert!(scope_failure("systemd-run: unrecognized option '--expand-environment=no'"));
         assert!(!scope_failure("Error: claude: not logged in")); assert!(!scope_failure("Failed to parse board: line 3"), "a kicad-cli error is not a scope's");
+        assert!(!supports_no_expand(Some(249)));
+        assert!(!supports_no_expand(Some(253)));
+        assert!(supports_no_expand(Some(254)));
+        assert!(supports_no_expand(Some(259)));
+        assert!(supports_no_expand(None));
+        assert!(scope_base_args(true).iter().any(|a| a == "--expand-environment=no"));
+        assert!(!scope_base_args(false).iter().any(|a| a == "--expand-environment=no"));
     }
 }

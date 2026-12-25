@@ -1273,6 +1273,23 @@ fn copy_turns_child(copy: bool) -> String {
     assert!(!ag.tool_work_run(T1, &json!({"command":"true","lock":"no/such"})).await.0, "a bad lock name is refused, not ignored"); assert!(!ag.tool_work_run(T1, &json!({"command":" "})).await.0);
     ag.shutdown();
 }
+#[tokio::test(flavor = "multi_thread")] async fn work_run_preserves_shell_vars_pid_specifiers_quotes_and_newlines() {
+    let (hub, ag, _sd) = codex_start("wk-expand").await; let from = len(&hub).await;
+    let cmd = "X=hello; echo \"brace=${X}\"\nD=/safe/dir; echo \"path=${D}/y\"\necho \"pid=$$\"\nprintf 'spec=%s\\n' '%u/%h/%t/%n/%%'\nA='single \"q\"'\nB=\"double 'q' ${A}\"\nprintf 'q1=%s\\nq2=%s\\n' \"$A\" \"$B\"\nprintf 'env=%s\\n' \"${BACKPLANE_WORK_CMD-UNSET}\"\nE=7; exit \"${E}\"";
+    let (ok, r) = ag.tool_work_run(T1, &json!({"command":cmd,"note":"expand check"})).await; assert!(ok, "{r}");
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().map_or(false, |t| t.starts_with("[Backplane] Watched work \"expand check\"")))).await;
+    let m = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().map_or(false, |t| t.contains("expand check"))).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(m.starts_with("[Backplane] Watched work \"expand check\" ended: exit 7\n"), "{m}");
+    assert!(m.contains("brace=hello"), "{m}");
+    assert!(m.contains("path=/safe/dir/y"), "{m}");
+    let pid_val = m.lines().find_map(|l| l.strip_prefix("pid=")).unwrap_or("");
+    assert!(!pid_val.is_empty() && pid_val.chars().all(|c| c.is_ascii_digit()), "pid must be numeric: {m}");
+    assert!(m.contains("spec=%u/%h/%t/%n/%%"), "{m}");
+    assert!(m.contains("q1=single \"q\""), "{m}");
+    assert!(m.contains("q2=double 'q' single \"q\""), "{m}");
+    assert!(m.contains("env=UNSET"), "{m}");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn work_cancel_stops_it_and_says_cancelled_and_unwatch_leaves_it_running() {
     let (hub, ag, _sd) = codex_start("wk2").await; let from = len(&hub).await;
     let (_, r) = ag.tool_work_run(T1, &json!({"command":"sleep 60","note":"slow"})).await; let id = r["id"].as_str().unwrap().to_string(); tokio::time::sleep(Duration::from_millis(400)).await;

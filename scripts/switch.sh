@@ -202,8 +202,9 @@ launch_hub() {
     envx=(HOME="$SW/fakehome" XDG_CACHE_HOME="$SW/fakehome/.cache" BACKPLANE_PERSON_HOME="$HOME" BACKPLANE_LIVE_LOG="$LIVE/events.jsonl" BACKPLANE_COPY=1 BACKPLANE_SIDE_BY_SIDE=1 BACKPLANE_PASSIVE=1 BACKPLANE_NO_UPDATE=1)
     [ "$SBS_AGENTS" = 0 ] || envx+=(BACKPLANE_AGENTS="$SW/bin" BP_STANDIN_MODE=stream)
   else envx=(HOME="$SW/fakehome" XDG_CACHE_HOME="$SW/fakehome/.cache" BACKPLANE_COPY=1 BACKPLANE_AGENTS="$SW/bin" BACKPLANE_NO_UPDATE=1 BP_STANDIN_MODE=stream); fi
+  local sd_noexp=(); [ "$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')" -ge 254 ] 2>/dev/null && sd_noexp=(--expand-environment=no)
   ( cd "$SW/proj" && exec setsid env -i PATH="$PATH" LC_ALL=C XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}" "${envx[@]}" \
-      systemd-run --user --scope -q -- \
+      systemd-run --user --scope ${sd_noexp[@]+"${sd_noexp[@]}"} -q -- \
       env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR "$HUB_BIN" --home "$H" --port "$PORT" --host 127.0.0.1 --no-tailscale --foreground "${pol[@]}" \
       > "$SW/hub.log" 2>&1 < /dev/null ) &
   echo $! > "$SW/hub.pid"; echo "$HUB_BIN" > "$SW/hub.bin"
@@ -242,8 +243,9 @@ launch_client() {
     [ -x "$CLIENT_BIN" ] || die "no client $CLIENT_BIN (use --no-client to run the hub alone)"
     [ -n "$DISP" ] || die "no display: set SWITCH_DISPLAY (:61 is the isolated one) or pass --no-client"
     local sw=; case "${VK_ICD_FILENAMES:-}" in *lvp*) sw="BACKPLANE_GPUI_RECTS=1 LP_NUM_THREADS=2";; esac  # software Vulkan draws only in rects mode
+    local sd_noexp=(); [ "$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')" -ge 254 ] 2>/dev/null && sd_noexp=(--expand-environment=no)
     ( exec setsid env $sw DISPLAY="$DISP" ${VK_ICD_FILENAMES:+VK_ICD_FILENAMES="$VK_ICD_FILENAMES"} ${BACKPLANE_GPUI_ASSETS:+BACKPLANE_GPUI_ASSETS="$BACKPLANE_GPUI_ASSETS"} HOME="$HOME" \
-        systemd-run --user --scope -q -- \
+        systemd-run --user --scope ${sd_noexp[@]+"${sd_noexp[@]}"} -q -- \
         "$CLIENT_BIN" --url "http://127.0.0.1:$PORT" --token-file "$H/token" ${SWITCH_CLIENT_ARGS:-} > "$SW/client.log" 2>&1 < /dev/null ) &
     echo $! > "$SW/client.pid"; echo "$CLIENT_BIN" > "$SW/client.bin"; echo "client pid $(cat "$SW/client.pid") on $DISP"
   fi

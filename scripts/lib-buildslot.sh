@@ -81,6 +81,7 @@ bq_scope() { BQ_SCOPE=()
   [ -n "${BQ_MAIN:-}" ] && oom_pref=avoid
   BQ_SCOPE=(systemd-run --user --scope -q --collect --slice=bpbuild.slice -p "MemoryHigh=${BQ_MEM_HIGH:-35%}" -p "MemoryMax=${BQ_MEM_MAX:-45%}" -p "MemorySwapMax=${swap_scope}" -p "ManagedOOMPreference=${oom_pref}")
   [ "${sd_ver:-0}" -ge 248 ] && BQ_SCOPE+=(-p ManagedOOMMemoryPressure=kill)
+  [ "${sd_ver:-0}" -ge 254 ] && BQ_SCOPE+=(--expand-environment=no)
   BQ_SCOPE+=(--); }
 # bq_run CALLBACK CMD...: run CMD holding a slot, waiting for a free one (CALLBACK, if any, is run once when it has to wait, with the number of local builds ahead of it). `flock -o` closes the lock's descriptor in CMD,
 # so nothing CMD leaves running in the background (a sleep, a server) can keep the slot after CMD ends; the flock process itself holds it until CMD exits.

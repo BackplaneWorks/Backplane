@@ -21,6 +21,27 @@ pub fn text(note: &str, word: &str, detail: &str) -> String { format!("[Backplan
 /// Watch.word
 pub fn word(status: &str, cancelling: bool) -> String { if status == "gone" && cancelling { "cancelled".into() } else if status == "gone" { "it ended, outcome unknown (not known to have succeeded)".into() } else { status.into() } }
 
+/// Environment variable carrying the shell command into a scoped `work_run` wrapper so user/agent
+/// command text never appears in `systemd-run` argv (systemd >= 258 expands `$VAR`/`${VAR}`/`$$` in
+/// `--scope` argv by default unless `--expand-environment=no` is passed).
+pub(crate) const WORK_CMD_ENV: &str = "BACKPLANE_WORK_CMD";
+/// Outer POSIX `sh` wrapper for scoped `work_run` jobs: reads the command from `WORK_CMD_ENV` into
+/// positional parameter `$1` (so no exported shell variable like `c` is clobbered), unsets
+/// `WORK_CMD_ENV` before invoking the inner `sh`, and keeps the scope alive 0.6 s after exit so
+/// `memscope::watch` can observe an OOM kill. Contains no `${...}`, `$$`, `%`, or leading `$` so
+/// `systemd-run` never rewrites it on any systemd version.
+pub(crate) const SCOPED_WORK_WRAPPER: &str = r#"set -- "$BACKPLANE_WORK_CMD"; unset BACKPLANE_WORK_CMD; sh -c -- "$1"; e=$?; sleep 0.6; exit $e"#;
+
+/// Attach `cmd` to a `work_run` `sh` command (scoped via `WORK_CMD_ENV` + `SCOPED_WORK_WRAPPER`, or
+/// directly via `-c -- <cmd>` when unscoped).
+pub(crate) fn apply_work_cmd(c: &mut tokio::process::Command, cmd: &str, scoped: bool) {
+    if scoped {
+        c.env(WORK_CMD_ENV, cmd).args(["-c", SCOPED_WORK_WRAPPER]);
+    } else {
+        c.env_remove(WORK_CMD_ENV).args(["-c", "--", cmd]);
+    }
+}
+
 pub struct Ctl { pub stop: watch::Sender<bool> }
 /// What a copy of a log says to every work tool (SIDE-BY-SIDE.md): nothing is launched, watched or re-armed there.
 pub const COPY_LINE: &str = "watched work is off on a copy of a log (BACKPLANE_COPY=1): nothing is started or watched here";
@@ -83,7 +104,7 @@ impl Agents {
         let make = |scope: Option<Vec<String>>| { let scoped = scope.is_some();
             if !scoped { use std::io::Seek; let _ = so.set_len(0); let _ = (&so).seek(std::io::SeekFrom::Start(0)); } // a failed scope's words are not the job's output
             let mut c = crate::proc::tokio_cmd_in(crate::proc::Kind::Shell, "sh", scope); crate::memscope::raise_oom(&mut c);
-            if scoped { c.args(["-c", "sh -c \"$0\"; e=$?; sleep 0.6; exit $e", cmd.as_str()]); } else { c.args(["-c", cmd.as_str()]); }
+            apply_work_cmd(&mut c, &cmd, scoped);
             let (o, e) = (so.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()), se.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
             c.current_dir(if cwd.is_empty() { self.hub.cfg.home.clone() } else { PathBuf::from(&cwd) }).env("BACKPLANE_LOCK_HOME", &self.hub.cfg.home).stdin(Stdio::null()).stdout(o).stderr(e).kill_on_drop(false);
             for (k, v) in super::proc::agent_tmp_env() { c.env(k, v); }
@@ -270,4 +291,224 @@ fn has_token_since(p: &str, token: &str, seen: &mut Option<(u64, std::time::Syst
     let found = String::from_utf8_lossy(&b).contains(token);
     *seen = at.filter(|(_, t)| !found && t.elapsed().map_or(false, |d| d >= SCAN_SETTLED));
     found
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const TRICKY_CMD: &str = concat!(
+        "X=hello; echo \"brace=${X}\"\n",
+        "D=/safe/dir; echo \"path=${D}/y\"\n",
+        "echo \"pid=$$\"\n",
+        "printf 'spec=%s\\n' '%u/%h/%t/%n/%%'\n",
+        "A='single \"q\"'\n",
+        "B=\"double 'q' ${A}\"\n",
+        "printf 'q1=%s\\nq2=%s\\n' \"$A\" \"$B\"\n",
+        "printf 'env=%s\\n' \"${BACKPLANE_WORK_CMD-UNSET}\"\n",
+        "printf 'keep_c=%s\\n' \"${c-UNSET}\"\n",
+        "cat <<'EOF'\n",
+        "heredoc=${UNSET_HEREDOC} $$ %u/%h/%t\n",
+        "EOF\n",
+        "E=42; exit \"${E}\""
+    );
+
+    fn assert_tricky_output(out: &std::process::Output, label: &str) {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(42), "{label}: exit code; stdout={stdout:?} stderr={stderr:?}");
+        assert!(stderr.is_empty(), "{label}: unexpected stderr (e.g. systemd-run unset var warning): {stderr:?}");
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert!(lines.contains(&"brace=hello"), "{label}: ${{X}} expanded away: {stdout:?}");
+        assert!(lines.contains(&"path=/safe/dir/y"), "{label}: ${{D}}/y safety pattern broken: {stdout:?}");
+        let pid_line = lines.iter().find(|l| l.starts_with("pid=")).copied().unwrap_or("");
+        let pid_val = pid_line.strip_prefix("pid=").unwrap_or("");
+        assert!(!pid_val.is_empty() && pid_val.chars().all(|c| c.is_ascii_digit()), "{label}: $$ not numeric pid: {pid_line:?} in {stdout:?}");
+        assert!(lines.contains(&"spec=%u/%h/%t/%n/%%"), "{label}: % specifiers mangled: {stdout:?}");
+        assert!(lines.contains(&"q1=single \"q\""), "{label}: single/double quotes mangled: {stdout:?}");
+        assert!(lines.contains(&"q2=double 'q' single \"q\""), "{label}: nested var/quotes mangled: {stdout:?}");
+        assert!(lines.contains(&"env=UNSET"), "{label}: BACKPLANE_WORK_CMD leaked into child env: {stdout:?}");
+        assert!(lines.contains(&"keep_c=mine"), "{label}: exported env var 'c' was clobbered by wrapper: {stdout:?}");
+        assert!(lines.contains(&"heredoc=${UNSET_HEREDOC} $$ %u/%h/%t"), "{label}: heredoc/newlines mangled: {stdout:?}");
+    }
+
+    /// Runs `apply_work_cmd` through a mock `systemd-run` that actively expands `${NAME}`, leading
+    /// `$NAME`, and `$$` in argv unless `--expand-environment=no` is passed (emulating systemd >= 258
+    /// even in containers without a user systemd bus), proving BOTH:
+    /// 1) `work_run` (`apply_work_cmd`) is immune across ALL systemd versions (even without the flag), and
+    /// 2) `memscope::args_with_opts(..., true)` prevents expansion for non-shell commands too.
+    #[tokio::test]
+    async fn work_cmd_and_scope_args_resist_systemd_run_expansion() {
+        let d = crate::plat::tmp::dir("work-systemd-expand");
+        let fake = d.join("systemd-run");
+        let script = r#"#!/usr/bin/env python3
+import os, re, sys
+args = sys.argv[1:]
+no_expand = False
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--":
+        i += 1
+        break
+    if a == "--expand-environment=no":
+        no_expand = True
+    i += 1
+cmd = args[i:]
+def expand_arg(s):
+    if s.startswith("$") and not s.startswith("${") and not s.startswith("$$"):
+        name = s[1:]
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            val = os.environ.get(name)
+            return None if not val else val
+        sys.stderr.write(f"Invalid environment variable name evaluates to an empty string: {name}\n")
+        return None
+    out = []
+    j = 0
+    while j < len(s):
+        if s[j] == "$":
+            if j + 1 < len(s) and s[j + 1] == "$":
+                out.append("$"); j += 2; continue
+            if j + 1 < len(s) and s[j + 1] == "{":
+                k = s.find("}", j + 2)
+                if k != -1:
+                    name = s[j + 2:k]
+                    val = os.environ.get(name, "")
+                    if name not in os.environ:
+                        sys.stderr.write(f"Referenced but unset environment variable evaluates to an empty string: {name}\n")
+                    out.append(val); j = k + 1; continue
+        out.append(s[j]); j += 1
+    return "".join(out)
+if not no_expand:
+    expanded = []
+    for a in cmd:
+        v = expand_arg(a)
+        if v is not None:
+            expanded.append(v)
+    cmd = expanded
+os.execvp(cmd[0], cmd)
+"#;
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A parallel test thread's fork may briefly hold the newly written script open (ETXTBSY).
+        for _ in 0..200 {
+            match std::process::Command::new(&fake).args(["--", "true"]).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)),
+                _ => break,
+            }
+        }
+
+        // 1. Even WITHOUT --expand-environment=no (e.g. systemd < 254 or backported expansion),
+        //    apply_work_cmd keeps the command out of systemd-run argv completely.
+        let wrap_no_flag = crate::memscope::args_with_opts("work", 1, 0, None, None, "bpagent.slice", &[], false);
+        let mut c = tokio::process::Command::new(&fake);
+        c.args(&wrap_no_flag).arg("sh").env("c", "mine");
+        apply_work_cmd(&mut c, TRICKY_CMD, true);
+        let out = c.stdin(Stdio::null()).output().await.unwrap();
+        assert_tricky_output(&out, "fake expanding systemd-run without --expand-environment=no");
+
+        // 2. With --expand-environment=no (systemd >= 254), arbitrary non-shell argv containing
+        //    ${HOME}, ${UNSET}, and $$ is also passed verbatim.
+        let wrap_with_flag = crate::memscope::args_with_opts("agent", 1, 1, None, None, "bpagent.slice", &[], true);
+        let mut c2 = tokio::process::Command::new(&fake);
+        c2.args(&wrap_with_flag).args(["/usr/bin/printf", "%s|%s|%s|%s", "${HOME}", "${UNSET_XYZ}", "$$", "%u/%h/%t"]);
+        let out2 = c2.stdin(Stdio::null()).output().await.unwrap();
+        assert!(out2.status.success(), "{out2:?}");
+        assert!(out2.stderr.is_empty(), "{:?}", String::from_utf8_lossy(&out2.stderr));
+        assert_eq!(String::from_utf8_lossy(&out2.stdout), "${HOME}|${UNSET_XYZ}|$$|%u/%h/%t");
+
+        // 3. Real systemd-run --user --scope (when a user systemd bus answers on this Linux host):
+        //    verify BOTH without and with --expand-environment=no against the host's real systemd-run.
+        let probe = crate::scopeprobe::probe(&|p| std::process::Command::new(p), &[], &[]);
+        if probe.ok {
+            let prog = crate::scopeprobe::program();
+            for no_exp in if probe.no_expand { vec![false, true] } else { vec![false] } {
+                let mut real_c = tokio::process::Command::new(&prog);
+                real_c.args(crate::scopeprobe::scope_base_args(no_exp)).args(["--", "sh"]).env("c", "mine");
+                apply_work_cmd(&mut real_c, TRICKY_CMD, true);
+                let real_out = real_c.stdin(Stdio::null()).output().await.unwrap();
+                assert_tricky_output(&real_out, &format!("real systemd-run (no_expand={no_exp})"));
+            }
+        }
+    }
+
+    /// `bq_scope` in `scripts/lib-buildslot.sh` adds `--expand-environment=no` on systemd >= 254
+    /// (so commands run via `BQ_SCOPE` preserve `${VAR}`, `$$`, and `%` specifiers) and omits it on < 254.
+    #[tokio::test]
+    async fn bq_scope_disables_systemd_run_expansion_when_supported() {
+        let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/lib-buildslot.sh");
+        if !lib.is_file() { return }
+        let d = crate::plat::tmp::dir("bq-scope-test");
+        let bus = d.join("bus");
+        let _listener = std::os::unix::net::UnixListener::bind(&bus).unwrap();
+
+        for (ver, expect_flag) in [(249u32, false), (253, false), (254, true), (259, true)] {
+            let bin = d.join(format!("bin-{ver}"));
+            std::fs::create_dir_all(&bin).unwrap();
+            let fake_sr = bin.join("systemd-run");
+            std::fs::write(&fake_sr, format!("#!/bin/sh\necho \"systemd {ver} (test)\"\n")).unwrap();
+            std::fs::set_permissions(&fake_sr, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let fake_sc = bin.join("systemctl");
+            std::fs::write(&fake_sc, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&fake_sc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+            let out = tokio::process::Command::new("bash")
+                .args(["-c", ". \"$1\" && bq_scope && printf '%s\\n' \"${BQ_SCOPE[@]}\"", "bash", lib.to_str().unwrap()])
+                .env("PATH", path)
+                .env("XDG_RUNTIME_DIR", &d)
+                .env_remove("BQ_NO_SCOPE")
+                .env_remove("BP_ON_BOAT")
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success(), "ver {ver}: {out:?}");
+            let args: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect();
+            let has = args.iter().any(|a| a == "--expand-environment=no");
+            assert_eq!(has, expect_flag, "ver {ver}: BQ_SCOPE={args:?}");
+            if expect_flag {
+                let p_ne = args.iter().position(|a| a == "--expand-environment=no").unwrap();
+                let p_dd = args.iter().position(|a| a == "--").unwrap();
+                assert!(p_ne < p_dd, "ver {ver}: --expand-environment=no must precede --: {args:?}");
+            }
+        }
+
+        // Real host systemd-run check via bq_scope when user systemd answers (skip on Boat builders
+        // where BP_ON_BOAT intentionally disables bq_scope to avoid capping the Boat box's bpbuild.slice).
+        // Stub systemctl so the test never mutates the host's live bpbuild.slice properties.
+        let probe = crate::scopeprobe::probe(&|p| std::process::Command::new(p), &[], &[]);
+        if probe.ok && std::env::var_os("BP_ON_BOAT").is_none() {
+            let stub_bin = d.join("stub-systemctl");
+            std::fs::create_dir_all(&stub_bin).unwrap();
+            let stub_sc = stub_bin.join("systemctl");
+            std::fs::write(&stub_sc, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&stub_sc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{}", stub_bin.display(), std::env::var("PATH").unwrap_or_default());
+            let out = tokio::process::Command::new("bash")
+                .args([
+                    "-c",
+                    ". \"$1\" && bq_scope && \"${BQ_SCOPE[@]}\" sh -c 'X=hello; echo \"${X}|$$|%u/%h/%t\"'",
+                    "bash",
+                    lib.to_str().unwrap(),
+                ])
+                .env("PATH", path)
+                .env_remove("BQ_NO_SCOPE")
+                .env_remove("BP_ON_BOAT")
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "real bq_scope failed: stdout={stdout:?} stderr={stderr:?}");
+            assert!(stderr.is_empty(), "real bq_scope unexpected stderr: {stderr:?}");
+            let line = stdout.trim();
+            let parts: Vec<&str> = line.split('|').collect();
+            assert_eq!(parts.len(), 3, "real bq_scope output: {stdout:?}");
+            assert_eq!(parts[0], "hello", "real bq_scope ${{X}}: {stdout:?}");
+            assert!(!parts[1].is_empty() && parts[1].chars().all(|c| c.is_ascii_digit()), "real bq_scope $$: {stdout:?}");
+            assert_eq!(parts[2], "%u/%h/%t", "real bq_scope %: {stdout:?}");
+        }
+    }
 }
