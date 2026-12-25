@@ -28,6 +28,8 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
     /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `forget`/`clear`, or mirrored `BotSet`/`BotDeleted`)
     enrich_gen: std::sync::atomic::AtomicU64,
     published: std::sync::atomic::AtomicU64,
+    /// the links being asked for their origins now (`ask`): since when, and what closes when that is over
+    asking: std::sync::Mutex<HashMap<String, Asking>>,
     /// the machines' labels as last made (`labels`)
     labels: RwLock<Option<Labels>> }
 
@@ -704,6 +706,36 @@ pub async fn ask_origins(hub: &crate::hub::Hub, link: &str) {
         }
     }
 }
+/// One question under way (`ask`): when it was asked; the channel closes when it is over.
+type Asking = (tokio::time::Instant, tokio::sync::watch::Receiver<()>);
+/// How long a list about to be drawn waits for machines whose origins are not known yet: all of them together, each from when it was asked.
+const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// `ask_origins` on a task of its own, one per link at a time: whoever asks meanwhile shares it. A caller that stops waiting does not end it, so a
+/// machine that never answers is marked away after its 15 s, and one that answers late is still heard.
+fn ask(hub: &Arc<crate::hub::Hub>, link: &str) -> Asking {
+    let mut g = hub.mirrors().asking.lock().unwrap();
+    if let Some(a) = g.get(link) { return a.clone() }
+    let (over, rx) = tokio::sync::watch::channel(());
+    let a = (tokio::time::Instant::now(), rx);
+    g.insert(link.to_string(), a.clone());
+    drop(g);
+    struct Over(Arc<crate::hub::Hub>, String, #[allow(dead_code)] tokio::sync::watch::Sender<()>);
+    impl Drop for Over { fn drop(&mut self) { self.0.mirrors().asking.lock().unwrap().remove(&self.1); } } // (then the channel closes)
+    let o = Over(hub.clone(), link.to_string(), over);
+    tokio::spawn(async move { ask_origins(&o.0, &o.1).await; o.0.mirrors().publish(&o.0).await; });
+    a
+}
+/// Ask all these links at once and wait until every one has answered or was given up on.
+async fn ask_all(hub: &Arc<crate::hub::Hub>, links: impl Iterator<Item = String>) {
+    let asked: Vec<Asking> = links.map(|l| ask(hub, &l)).collect();
+    for (_, mut over) in asked { while over.changed().await.is_ok() {} }
+}
+/// Before a list is drawn: the links not known yet are asked at once, and waited for at most `LIST_WAIT` from when each was asked. A list drawn again
+/// while a silent machine's question is still open does not wait for it a second time.
+pub async fn ask_unknown(hub: &Arc<crate::hub::Hub>) {
+    let asked: Vec<Asking> = unknown_links(hub).iter().map(|l| ask(hub, l)).collect();
+    for (at, mut over) in asked { let _ = tokio::time::timeout_at(at + LIST_WAIT, async { while over.changed().await.is_ok() {} }).await; }
+}
 /// The shown links whose origins are not known yet (a link just made), and not away: what a list about to be drawn asks for first.
 pub fn unknown_links(hub: &crate::hub::Hub) -> Vec<String> {
     let m = hub.mirrors(); let k = m.known.read().unwrap(); let a = m.away.read().unwrap();
@@ -756,7 +788,8 @@ pub fn watch_origins(hub: Arc<crate::hub::Hub>) {
     tokio::spawn(async move {
         hub.mirrors().set_here(&crate::net::botnet::name().await);
         loop {
-            for (link, _, _) in hub.far_machines() { ask_origins(&hub, &link).await; }
+            // (all at once: a machine that does not answer never keeps the others' projects apart)
+            ask_all(&hub, hub.far_machines().into_iter().map(|x| x.0)).await;
             // the registry on the home: this hub's rows go there, the merged list comes back (net/registry.rs)
             let _ = tokio::time::timeout(std::time::Duration::from_secs(30), crate::net::registry::tick(&hub, &hub.mirrors().here())).await;
             hub.mirrors().publish(&hub).await;

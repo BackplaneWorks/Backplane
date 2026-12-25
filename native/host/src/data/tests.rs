@@ -2049,3 +2049,42 @@ async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
 
 #[path = "live_tests.rs"]
 mod live_tests;
+
+/// After a hub's start no linked machine has said its projects' origins yet: the list asks them all at once and waits 3 s for all of them
+/// together, not for each silent one in turn; the ones that answer are merged in this answer, whatever stands before them.
+#[tokio::test] async fn a_projects_list_asks_the_linked_machines_at_once() {
+    use tokio::time::{sleep, Duration, Instant};
+    struct Far { asks: std::sync::Mutex<Vec<(String, Instant)>> }
+    impl crate::api::FarRouter for Far {
+        fn wants(&self, _: &str, _: &Value) -> bool { false }
+        fn call<'a>(&'a self, _: &'a Arc<Hub>, _: u64, _: &'a Value, _: &'a str, _: &'a Value) -> Fut<'a, Vec<Value>> { Box::pin(async { vec![] }) }
+        fn mcp<'a>(&'a self, _: &'a Arc<Hub>, link: &'a str, _: &'a str, tool: &'a str, _: &'a Value) -> Fut<'a, Result<(bool, Value), String>> {
+            assert_eq!(tool, "machine_list"); self.asks.lock().unwrap().push((link.into(), Instant::now()));
+            Box::pin(async move {
+                match link { "up1" => {} "up2" => sleep(Duration::from_secs(1)).await, "late" => sleep(Duration::from_secs(5)).await, _ => std::future::pending().await }
+                Ok((true, json!({"projects":[{"id":"p","origin":"github.com/o/shared"}]})))
+            })
+        }
+    }
+    let (h, _) = up("links-at-once").await; let _pol = boot_unshared_policies(&h.hub).await; let far = Arc::new(Far { asks: Default::default() }); h.set_far_router(far.clone());
+    let links = ["mute1", "mute2", "mute3", "up1", "up2", "late"]; // (the silent ones first)
+    h.mirrors().set_names(Arc::new(move || links.map(|l| (l.to_string(), format!("m-{l}"))).to_vec()));
+    for l in links { h.mirrors().fold(l, &[json!({"$":"ProjectCreated","id":format!("{l}~p"),"title":"Shared","root":"/w/shared","at":1})]); }
+    let (mut c, _) = h.connect(false);
+    tokio::time::pause();
+    let took = |t: Instant| t.elapsed().as_millis();
+    let t = Instant::now(); let r = call_core(&h.hub, &mut c, "projects.list", &json!({}), false).await.unwrap();
+    assert!((3000..3100).contains(&took(t)), "one limit for all of them: {} ms", took(t));
+    let asks = far.asks.lock().unwrap().clone(); assert_eq!(asks.len(), 6, "each once: {asks:?}"); assert!(asks.iter().all(|a| a.1 - t < Duration::from_millis(100)), "at once: {asks:?}");
+    let row = |r: &Value| r["projects"].as_array().unwrap().iter().filter(|p| ["m-up1", "m-up2"].iter().all(|m| p["machines"].to_string().contains(m))).count();
+    assert_eq!(row(&r), 1, "the two that answered are one row of this answer: {r}");
+    // 1 s later: the same questions are still open, so nobody is asked or waited for a second time
+    sleep(Duration::from_secs(1)).await; let t = Instant::now(); call_core(&h.hub, &mut c, "projects.list", &json!({}), false).await.unwrap();
+    assert!(took(t) < 100, "a silent machine is waited for once: {} ms", took(t)); assert_eq!(far.asks.lock().unwrap().len(), 6);
+    // an answer after the limit is still heard, and a machine that never answers is away after its own 15 s
+    sleep(Duration::from_secs(2)).await; assert_eq!(h.mirrors().origin("late~p"), "github.com/o/shared");
+    assert_eq!(crate::mirror::unknown_links(&h.hub), ["mute1", "mute2", "mute3"]);
+    sleep(Duration::from_secs(10)).await; assert!(crate::mirror::unknown_links(&h.hub).is_empty());
+    assert!(links[..3].iter().all(|l| h.mirrors().away_since(l).is_some()) && links[3..].iter().all(|l| h.mirrors().away_since(l).is_none()));
+    let t = Instant::now(); call_core(&h.hub, &mut c, "projects.list", &json!({}), false).await.unwrap(); assert!(took(t) < 100); assert_eq!(far.asks.lock().unwrap().len(), 6);
+}

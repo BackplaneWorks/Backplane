@@ -1729,8 +1729,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
     match m {
         "projects.list" => {
             prof!("data.projects.list");
-            // a machine just linked whose origins are not known yet is asked first (bounded), so its copies are in the merged rows of this answer
-            for l in crate::mirror::unknown_links(hub) { let _ = tokio::time::timeout(Duration::from_secs(3), crate::mirror::ask_origins(hub, &l)).await; }
+            // machines just linked whose origins are not known yet are asked first (all at once, 3 s in all), so their copies are in the merged rows of this answer
+            crate::mirror::ask_unknown(hub).await;
             let projs = { let g = hub.model().await; capture_projects(&g) };
             let asks = open_ask_counts(hub);
             let local_rows = build_local_project_rows(hub, &projs, &asks);
