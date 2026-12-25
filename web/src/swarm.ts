@@ -490,6 +490,7 @@ export class SwarmView {
     }
     this.setError("");
     this.root.classList.remove("bp-hidden");
+    this.follow.observe();
     this.stopPoll();
     void this.refresh(false, g).then(() => {
       if (g === this.gen && this.roomId === roomId) this.startPoll(g);
@@ -497,6 +498,7 @@ export class SwarmView {
   }
 
   public hide(): void {
+    this.follow.disconnect();
     this.gen++;
     this.roomId = "";
     this.resetComposer();
@@ -779,7 +781,7 @@ export class SwarmView {
       }
     }
 
-    this.follow.update(b.posts.at(-1)?.id ?? "");
+    this.follow.update(b.posts);
     if (this.follow.pinned) this.follow.end();
   }
 

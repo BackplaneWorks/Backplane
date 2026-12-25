@@ -11,8 +11,10 @@ export class ChatFeed {
   readonly bar = document.createElement("div");
   readonly button = document.createElement("button");
   pinned = true;
-  private unread = false;
+  private unread = 0;
   private tail = "";
+  private visible = false;
+  private observer?: ResizeObserver;
 
   constructor(private viewport: HTMLElement, jump?: () => void) {
     this.bar.className = "bp-to-latest-bar bp-hidden";
@@ -28,20 +30,32 @@ export class ChatFeed {
     viewport.addEventListener("scroll", () => {
       if (!viewport.clientHeight) return;
       this.pinned = this.near();
-      if (this.pinned) this.unread = false;
+      if (this.pinned) this.unread = 0;
       this.paint();
     }, { passive: true });
     if (!jump && typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver(() => {
+      this.observer = new ResizeObserver(() => {
         if (this.pinned) this.end();
         else this.paint();
       });
-      observer.observe(viewport);
-      if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
+      this.observe();
     }
   }
 
-  localize(): void { this.button.textContent = `↓ ${t("web.chat.latest", "Latest")}`; }
+  observe(): void {
+    this.observer?.observe(this.viewport);
+    if (this.viewport.firstElementChild) this.observer?.observe(this.viewport.firstElementChild);
+  }
+
+  disconnect(): void { this.observer?.disconnect(); }
+
+  localize(): void {
+    const label = `↓ ${t("web.chat.latest", "Latest")}` + (this.unread ? " · " + this.unread : "");
+    if (this.button.textContent !== label) {
+      this.button.textContent = label;
+      this.button.setAttribute("aria-label", label);
+    }
+  }
 
   near(): boolean {
     const v = this.viewport;
@@ -51,27 +65,37 @@ export class ChatFeed {
   reset(): void {
     this.tail = "";
     this.pinned = true;
-    this.unread = false;
+    this.unread = 0;
     this.paint();
   }
 
   end(): void {
     this.pinned = true;
-    this.unread = false;
+    this.unread = 0;
     this.paint();
     this.viewport.scrollTop = this.viewport.scrollHeight;
   }
 
-  update(tail: string): void {
-    if (!this.pinned && this.tail && tail && tail !== this.tail) this.unread = true;
+  update(rows: readonly { id: string }[]): void {
+    const tail = rows.at(-1)?.id ?? "";
+    if (!this.pinned && this.tail && tail && tail !== this.tail) {
+      for (let i = rows.length - 2; i >= 0; --i) {
+        if (rows[i].id === this.tail) {
+          this.unread += rows.length - i - 1;
+          break;
+        }
+      }
+    }
     this.tail = tail;
     this.paint();
   }
 
   private paint(): void {
     const v = this.viewport;
-    const show = !this.pinned && (this.unread || shouldShowLatestPill(v.scrollHeight, v.scrollTop, v.clientHeight));
-    this.button.classList.toggle("bp-unread", this.unread);
+    const show = !this.pinned && (this.unread > 0 || (this.visible && v.scrollHeight - v.scrollTop - v.clientHeight > 24) || shouldShowLatestPill(v.scrollHeight, v.scrollTop, v.clientHeight));
+    this.visible = show;
+    this.button.classList.toggle("bp-unread", this.unread > 0);
+    this.localize();
     this.bar.classList.toggle("bp-hidden", !show);
     this.button.classList.toggle("bp-hidden", !show);
   }

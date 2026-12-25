@@ -3,8 +3,10 @@ import Foundation
 /// Pure scroll-stick, anchor-preservation, and directional swipe-gesture decisions for iOS conversation feeds.
 /// Kept free of SwiftUI/UIKit so unit tests can verify every edge case directly via `swiftc`.
 enum ThreadScrollLogic {
-    static func unread(_ prior: Bool, old: String?, new: String?, atEnd: Bool) -> Bool {
-        !atEnd && new != nil && (prior || (old != nil && old != new))
+    static func unread<Row: Identifiable>(_ prior: Int, old: String?, rows: [Row], atEnd: Bool) -> Int where Row.ID == String {
+        guard !atEnd, !rows.isEmpty else { return 0 }
+        guard let old, let index = rows.lastIndex(where: { $0.id == old }) else { return prior }
+        return prior + rows.count - index - 1
     }
 
     /// Tighter detach threshold while the user is actively dragging up (prevents 33-50ms streaming chunks from

@@ -243,7 +243,8 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     const button = container.childNodes.find((e: any) => e.className.includes("bp-to-latest-bar")).childNodes[0];
     scrollEl.scrollTop = 1100;
     scrollEl.dispatchEvent({ type: "scroll" });
-    chat.setThread(thread, makeEntries(101), false, null, null);
+    chat.setThread(thread, [...makeEntries(15, "history"), ...makeEntries(103)], false, null, null);
+    expect(button.getAttribute("aria-label")).toContain("3");
     expect(scrollEl.scrollTop).toBe(1100);
     expect(button.classList.contains("bp-unread")).toBe(true);
     scrollEl.scrollTop = scrollEl.scrollHeight - scrollEl.clientHeight;

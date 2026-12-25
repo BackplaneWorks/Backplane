@@ -326,7 +326,7 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
             if (b.posts.isEmpty()) item("none") { DMono(Msg.android_swarm_none, dfaint, 12, Modifier.padding(14.dp)) }
             items(b.posts, key = { it.id }) { p -> SwarmPost(p, b.claims, authorOff = SwarmUi.off(p, b.members), allowRelativePaths = b.room.project.isNotEmpty(), project = b.room.project) }
         }
-        ChatFooter(room, list, b.posts.lastOrNull()?.id.orEmpty(), "swarm")
+        ChatFooter(room, list, b.posts, "swarm") { it.id }
         if (!SwarmUi.ended(b.room.state)) {
             DLine()
             RoomComposer(room, "swarm", Msg.android_swarm_post_hint, { text, images -> Swarms.post(room, text, images) }) { read(false) }

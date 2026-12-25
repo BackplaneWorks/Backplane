@@ -5,9 +5,9 @@ import org.junit.Test
 
 class ChatFeedTest {
     @Test fun tailChanges() {
-        assertFalse(chatUnread(false, "a", "a", false))
-        assertTrue(chatUnread(false, "a", "b", false))
-        assertTrue(chatUnread(true, "b", "b", false))
-        assertFalse(chatUnread(true, "b", "c", true))
+        val rows = listOf("older", "a", "b", "c")
+        assertEquals(0, chatUnread(0, "c", rows, false) { it })
+        assertEquals(3, chatUnread(1, "a", rows, false) { it })
+        assertEquals(0, chatUnread(3, "c", rows, true) { it })
     }
 }

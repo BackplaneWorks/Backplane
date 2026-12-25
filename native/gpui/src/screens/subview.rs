@@ -86,7 +86,7 @@ impl Backplane {
             col = col.child(el);
         }
         let feed = &mut self.screens.panels.sub_feed;
-        let footer = feed.footer(cx, light, "sub-latest", string(&v,"key"), es.len().to_string(), None);
+        let footer = feed.footer(cx, light, "sub-latest", string(&v,"key"), &es, None);
         let h = feed.handle.clone();
         div().id("subview").size_full().flex().flex_col()
             .child(div().w_full().flex().justify_center().border_b_1().border_color(c("line")).child(top))

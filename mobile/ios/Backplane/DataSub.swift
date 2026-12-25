@@ -24,7 +24,7 @@ struct DataSubView: View {
                 }
                 if let v { ForEach([v.meta, v.place].filter { !$0.isEmpty }, id: \.self) { Text(Tr.t($0)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).accessibilityIdentifier("data.sub.meta") } }
             }.padding(.horizontal, 14).padding(.vertical, 6).background(BackplaneDesign.panel)
-            ChatFeed(tail: v?.entries.last?.id, tag: "sub") {
+            ChatFeed(items: v?.entries ?? [], tag: "sub") {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if v == nil { Text(client.subGone ? Tr.k("ios.sub.gone") : Tr.t("Loading…")).dmono(13).foregroundStyle(BackplaneDesign.dim).padding(14) }
                         if let v, v.more > 0 { Text(Tr.ios_sub_more(n: v.more)).dmono(11).foregroundStyle(BackplaneDesign.faint) }

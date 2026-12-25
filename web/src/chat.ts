@@ -877,7 +877,7 @@ export class ChatView {
   }
 
   private updateLatestPill(): void {
-    this.feed.update(this.entries.at(-1)?.id ?? "");
+    this.feed.update(this.entries);
   }
 
   private startOlderPrefetch(): void {
