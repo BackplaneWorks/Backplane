@@ -187,3 +187,9 @@ async fn fork(w: &W) { for l in fork_of().lines() { w.hub.commit(&serde_json::fr
     let w = w("fwt-fork-restart", "claude", true, &extra).await;
     w.wait(0, "completed").await; forked(&w, "measure the rails"); w.ag.shutdown();
 }
+#[tokio::test(flavor = "multi_thread")] async fn a_long_copy_is_named_with_what_it_copies() {
+    let w = w("fwt-copy", "claude", false, "").await; let job = Making::new(&w.hub, T1); job.copies("20000 files, 1.9 GB".into()); let from = len(&w.hub).await;
+    w.say("one").await; let ev = until(&w.hub, from, 30, |ev| lines(ev, "Copying this folder's uncommitted files") == 1).await;
+    assert_eq!((lines(&ev, "(20000 files, 1.9 GB); the agent starts when it is ready"), lines(&ev, "Making this thread's worktree"), w.ran().len()), (1, 0, 0));
+    w.set().await; drop(job); w.wait(from, "completed").await; w.ag.shutdown();
+}

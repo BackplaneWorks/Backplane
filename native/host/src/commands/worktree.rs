@@ -5,24 +5,29 @@
 //! Runs after the thread is committed and logs what the server's job reports: `WorktreeSet` / `WorktreeSkipped` and a note.
 //! Nothing here runs on a copy of a log (it writes git).
 use super::fetch;
-use crate::{files::git::{self, Ran, SAFE}, hub::Hub};
+use crate::{files::git::{self, Ran}, hub::Hub};
 use serde_json::json;
 use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex}};
 use tokio::sync::watch;
 
 /// The threads whose first worktree this hub is making now, by hub home and thread. No turn of theirs starts before the job has ended (agents: `Actor::own_folder`).
 /// Only what runs here and now counts, never what the log says: a thread of an older hub that never got a worktree is not waited for.
-static MAKING: LazyLock<Mutex<HashMap<String, watch::Receiver<Option<String>>>>> = LazyLock::new(Default::default);
+static MAKING: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(Default::default);
+/// `end`: `changed()` is an error once the job has ended, and the value then says why it failed, if it did. `copying`: the files it copies now, "" while it does not.
+#[derive(Clone)]
+pub struct Job { pub end: watch::Receiver<Option<String>>, copying: Arc<Mutex<String>> }
+impl Job { pub fn copying(&self) -> String { self.copying.lock().unwrap_or_else(|e| e.into_inner()).clone() } }
 /// Held by the job. Dropped, however the job ends and only after its report is in the log, it wakes who waits; `failed`: why there is no worktree although there is a repository.
-pub(crate) struct Making { key: String, end: watch::Sender<Option<String>> }
+pub(crate) struct Making { key: String, end: watch::Sender<Option<String>>, copying: Arc<Mutex<String>> }
 impl Making {
-    pub(crate) fn new(hub: &Hub, th: &str) -> Self { let key = making_key(hub, th); let (end, rx) = watch::channel(None); MAKING.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), rx); Self { key, end } }
+    pub(crate) fn new(hub: &Hub, th: &str) -> Self { let key = making_key(hub, th); let (end, rx) = watch::channel(None); let copying = Arc::<Mutex<String>>::default(); MAKING.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), Job { end: rx, copying: copying.clone() }); Self { key, end, copying } }
     pub(crate) fn failed(&self, why: &str) { self.end.send_replace(Some(why.to_string())); }
+    pub(crate) fn copies(&self, what: String) { *self.copying.lock().unwrap_or_else(|e| e.into_inner()) = what; }
 }
 impl Drop for Making { fn drop(&mut self) { MAKING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key); } }
 fn making_key(hub: &Hub, th: &str) -> String { format!("{}\n{th}", hub.cfg.home.display()) }
-/// The running job of this thread's worktree: `changed()` is an error once it has ended, and the value then says why it failed, if it did.
-pub fn making(hub: &Hub, th: &str) -> Option<watch::Receiver<Option<String>>> { MAKING.lock().unwrap_or_else(|e| e.into_inner()).get(&making_key(hub, th)).cloned() }
+/// The running job of this thread's worktree.
+pub fn making(hub: &Hub, th: &str) -> Option<Job> { MAKING.lock().unwrap_or_else(|e| e.into_inner()).get(&making_key(hub, th)).cloned() }
 
 fn mix(mut h: u32) -> u32 { h ^= h >> 16; h = h.wrapping_mul(2246822507); h ^= h >> 13; h = h.wrapping_mul(3266489909); h ^ (h >> 16) }
 /// B.Wt.seed: the digits of the thread id, read as a number (wrapping).
@@ -44,16 +49,6 @@ pub fn sanitize(s: &str) -> String {
 }
 
 const EXCLUDE: &str = "f=\"$1/info/exclude\"; mkdir -p \"$1/info\" && { grep -qxF '/.backplane/' \"$f\" 2>/dev/null || printf '\\n# Backplane thread worktrees\\n/.backplane/\\n' >> \"$f\"; }";
-const CARRY: &str = "set -eu\nexport GIT_OPTIONAL_LOCKS=0\ncd \"$1\"\nbp_safe\ntest -d \"$2\"\nd=$(mktemp -d \"${TMPDIR:-/tmp}/bp-carry.XXXXXX\")\ntrap 'rm -rf \"$d\"' 0\n\
-git diff --no-renames --name-only -z --diff-filter=d HEAD -- > \"$d/changed\"\ngit ls-files -z -o --exclude-standard >> \"$d/changed\"\n\
-perl -0ne 'chomp; print \"$_\\0\" unless m{-backups/|\\.lck$|fp-info-cache$|_autosave-|(?i:(?:^|/)(?:mech|mfg)/|\\.pretty/|\\.3dshapes/|\\.(?:kicad_(?:pcb|sch|pro|prl|sym|mod|dru|wks)|step|stp|wrl|fcstd)$|(?:^|/)(?:fp|sym)-lib-table$|\\.fab\\.json$|[^/]\\.backplane\\.json$)}' \"$d/changed\" > \"$d/copy\"\n\
-if [ -s \"$d/copy\" ]; then tar -c --null -T \"$d/copy\" -f \"$d/files.tar\"; tar -x -f \"$d/files.tar\" -C \"$2\"; fi\n\
-git diff --no-renames --name-only -z --diff-filter=D HEAD -- > \"$d/deleted\"\n\
-perl -0ne 'chomp; print \"$_\\0\" unless m{(?i:(?:^|/)(?:mech|mfg)/|\\.pretty/|\\.3dshapes/|\\.(?:kicad_(?:pcb|sch|pro|prl|sym|mod|dru|wks)|step|stp|wrl|fcstd)$|(?:^|/)(?:fp|sym)-lib-table$|\\.fab\\.json$|[^/]\\.backplane\\.json$)}' \"$d/deleted\" > \"$d/del\"\n\
-xargs -0 sh -c 'd=$1; shift; for p do if [ ! -e \"$p\" ] && [ ! -L \"$p\" ]; then rm -f -- \"$d/$p\" || exit; fi; done' sh \"$2\" < \"$d/del\"\n\
-git diff --no-renames --name-only -z --diff-filter=A HEAD -- > \"$d/added\"\n\
-perl -0ne 'chomp; print \"$_\\0\" unless m{-backups/|\\.lck$|fp-info-cache$|_autosave-|(?i:(?:^|/)(?:mech|mfg)/|\\.pretty/|\\.3dshapes/|\\.(?:kicad_(?:pcb|sch|pro|prl|sym|mod|dru|wks)|step|stp|wrl|fcstd)$|(?:^|/)(?:fp|sym)-lib-table$|\\.fab\\.json$|[^/]\\.backplane\\.json$)}' \"$d/added\" > \"$d/track\"\n\
-xargs -0 sh -c 'd=$1; shift; for p do if [ -e \"$d/$p\" ] || [ -L \"$d/$p\" ]; then git -C \"$d\" add -N -f -- \"$p\" || exit; fi; done' sh \"$2\" < \"$d/track\"";
 
 fn err(r: &Ran) -> String { format!("error: {}", r.out.trim()) }
 fn sub(prefix: &str) -> &str { prefix.strip_suffix('/').unwrap_or(prefix) }
@@ -61,7 +56,9 @@ fn is_tree(r: &Ran) -> bool { r.code == 0 && r.out.trim() == "tree" }
 
 /// Git.thread_wt: the thread's directory, "skip: <why>" when there is no repository to branch, or "error: ...". `late`: the line that says the
 /// worktree starts from an earlier fetch, when this one was not waited for (commands/fetch.rs).
-pub async fn thread_wt(cwd: &str, carry: bool, branch: &str, onto: &str, late: &mut Option<String>) -> String {
+#[cfg(test)] pub async fn thread_wt(cwd: &str, carry: bool, branch: &str, onto: &str, late: &mut Option<String>) -> String { thread_wt_say(cwd, carry, branch, onto, late, &|_| {}).await }
+/// `say`: told what of the folder's uncommitted work is copied (commands/carry.rs), before the copy starts.
+pub async fn thread_wt_say(cwd: &str, carry: bool, branch: &str, onto: &str, late: &mut Option<String>, say: &(dyn Fn(String) + Sync)) -> String {
     let b = sanitize(branch);
     let r = git::run_ro(cwd, &["rev-parse", "--show-toplevel"]).await;
     let top = if r.code == 0 { r.out.trim().to_string() } else { String::new() };
@@ -96,8 +93,12 @@ pub async fn thread_wt(cwd: &str, carry: bool, branch: &str, onto: &str, late: &
     let r = git::worktree_add(&top, &args).await; if r.code != 0 { return err(&r) }
     let cwd_out = if prefix.is_empty() { path.clone() } else { format!("{path}/{}", sub(&prefix)) };
     if carry && onto.is_empty() {
-        let script = format!("{SAFE}{CARRY}");
-        let r = git::proc("sh", &["-c", &script, "sh", &top, &path], &top, &[]).await; if r.code != 0 { return err(&r) }
+        if let Err(why) = super::carry::carry(&top, &path, say).await {
+            // no half worktree stays: it and its branch were made just above, and nobody has been told of them
+            if git::run(&top, &["worktree", "remove", "--force", "--force", &path]).await.code != 0 { let p = path.clone(); let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(p)).await; let _ = git::worktree_prune(&top).await; }
+            let _ = git::run(&top, &["branch", "-D", &b]).await;
+            return format!("error: {why}")
+        }
     }
     *late = from.late.filter(|_| !base.is_empty());
     cwd_out
@@ -175,7 +176,7 @@ async fn job(copy: bool, hub: Arc<Hub>, fold: Option<Arc<tokio::sync::Mutex<supe
         let carry = mode != "fork" && !named && { let r = root.clone(); tokio::task::spawn_blocking(move || hardware(&r)).await.unwrap_or(false) };
         let branch = if sanitize(&opts.branch).is_empty() { temp_branch(seed(&th)) } else { opts.branch.clone() };
         let mut late = None;
-        let mut r = thread_wt(&root, carry, &branch, &opts.base, &mut late).await;
+        let mut r = thread_wt_say(&root, carry, &branch, &opts.base, &mut late, &|what| if let Some(m) = &making { m.copies(what) }).await;
         if mode == "fork" && !git::failed(&r) && !r.starts_with("skip: ") {
             let n = git::checkpoint_count(&r, &src).await;
             if n > 0 { let _ = git::checkpoint_revert(&r, &src, n - 1).await; }
