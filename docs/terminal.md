@@ -129,7 +129,9 @@ ESC bytes are dropped.
   cancel a sequence.
 - ESC: 7 / 8 save / restore cursor, D index, M reverse index, E next line,
   c reset (the scrollback stays), `( 0` / `( B` DEC line drawing. DCS, SOS,
-  PM, APC strings are skipped to ST.
+  PM, APC strings are skipped to ST. A PM (`ESC ^`) also ends at CR, LF or
+  another escape sequence: output cut right after an ESC, then the tty's
+  echo `^C`, looks like one and would hide the prompt.
 - CSI: A B C D E F G H f d `` ` `` a e (moves), I Z (tabs), J K (0 / 1 / 2,
   J 3 clears the scrollback), L M P @ X, S T (scroll), m, r, s u, n (5, 6),
   c and `> c` (device attributes), h l (4 insert). `?` h / l: 1 application
