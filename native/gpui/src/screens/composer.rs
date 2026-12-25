@@ -290,6 +290,8 @@ impl Composer {
         if self.pills.images != count { self.pills.images = count; cx.notify(); }
     }
     pub fn editor(&self) -> &Editor { &self.ed }
+    #[cfg(test)]
+    pub fn blink_shown(&self) -> bool { self.blink.shown() }
     /// All of the text selected with the caret at its start (the anchor at the end): a one-row box opened this way (a rename) shows where
     /// the text begins, End shows its end, and typing still replaces it all.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) { self.edit(cx, |e| { let n = e.text().len(); e.set_selection(n..0) }); }
@@ -314,7 +316,7 @@ impl Composer {
     pub fn menu_do(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
         match what { "cut" => self.cut(&Cut, window, cx), "copy" => self.copy(&Copy, window, cx), "paste" => self.paste(&Paste, window, cx), "all" => { self.elsewhere = false; self.select_all(&SelectAll, window, cx) } _ => {} }
     }
-    fn sync(&mut self, cx: &mut Context<Self>) { self.elsewhere = false; self.content = self.ed.text().to_string().into(); cx.notify(); }
+    fn sync(&mut self, cx: &mut Context<Self>) { self.blink.wake(); self.elsewhere = false; self.content = self.ed.text().to_string().into(); cx.notify(); }
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) { self.settled(cx, false, f); }
     /// A key or a click on the text: `f` does it, then the pills settle (screens/pills.rs `Draft::settle`): the word being typed is found again, and a caret
     /// left inside a pill goes to an edge, the nearer one for a click (`nearest`).
@@ -674,6 +676,8 @@ impl gpui::Element for Element_ {
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), pre: &mut Prepaint, window: &mut Window, cx: &mut App) {
         let focused = self.input.read(cx).has_keyboard(window);
+        // the blink: solid after an edit or a move, then the platform's phases, then at rest (screens/blink.rs)
+        self.input.update(cx, |i, _| { let sig = super::blink::sig(&i.content, i.ed.head(), i.ed.selection().start); i.blink.seen(sig, focused) });
         let focus = self.input.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let lh = window.line_height();
@@ -718,9 +722,8 @@ impl gpui::Element for Element_ {
             }
             if focused && self.input.read(cx).blink.shown() { for q in pre.carets.drain(..) { window.paint_quad(q); } }
         });
-        // the blink: solid after an edit or a move, then the platform's phases; one repaint per phase change, only while focused
-        let sig = { let i = self.input.read(cx); super::blink::sig(&i.content, i.ed.head(), i.ed.selection().start) };
-        let wait = self.input.update(cx, |i, _| { i.blink.seen(sig, focused); if focused && !i.blink.pending { let w = i.blink.wait(); if w.is_some() { i.blink.pending = true; } w } else { None } });
+        // one repaint per phase change, only while focused and until the blink is at rest
+        let wait = self.input.update(cx, |i, _| { if focused && !i.blink.pending { let w = i.blink.wait(); if w.is_some() { i.blink.pending = true; } w } else { None } });
         if let Some(w) = wait {
             let input = self.input.clone();
             cx.spawn(async move |cx| { cx.background_executor().timer(w).await; prof_cause!("composer.blink"); let _ = input.update(cx, |i, cx| { i.blink.pending = false; cx.notify(); }); }).detach();
