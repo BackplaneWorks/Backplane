@@ -239,6 +239,27 @@ pub fn visible_row(row: &Value) -> bool {
     !id(row).starts_with("@stream:") && !(row["kind"] == "assistant" && row["streaming"] == true)
 }
 
+/// The message of a reply whose finished paragraphs were on screen has come: the held row takes the message's id, so what follows sees the same row
+/// with more text (the reader's place in it, a selection, no arrival fade). Answers the (old, new) ids.
+pub fn land(held: &mut [Value], fresh: &[Value]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for i in 0..held.len() {
+        if held[i]["partial"] != true || fresh.iter().any(|r| id(r) == id(&held[i])) { continue }
+        let text = held[i]["text"].as_str().unwrap_or("");
+        let Some(new) = fresh.iter().find(|r| r["kind"] == "assistant" && anchor(r) && r["text"].as_str().is_some_and(|t| t.starts_with(text)) && !held.iter().any(|h| id(h) == id(r))) else { continue };
+        let (old, new) = (id(&held[i]).to_string(), id(new).to_string());
+        held[i]["id"] = Value::String(new.clone());
+        out.push((old, new));
+    }
+    out
+}
+
+/// The row a reader left the thread at. A reply still being written then has its message's id now: the newest reply, not all of history read for it.
+pub fn seek_row(rows: &[Value], left_at: &str) -> Option<usize> {
+    rows.iter().position(|r| id(r) == left_at)
+        .or_else(|| left_at.starts_with("@paras:").then(|| rows.iter().rposition(|r| r["kind"] == "assistant" && anchor(r))).flatten())
+}
+
 /// A row that names a place in the thread. The hub's live rows (`@working:<thread>`, `@stream:<thread>`) keep one id whatever the thread
 /// has become, so they say nothing about where a page sits: a picture of the newest page found its place at the "Working" row of an old
 /// stretch, every newer row above that row in the picture went as a "cut head", and Bub's thread stayed at 01:47 for hours (Nov 11).
@@ -488,6 +509,42 @@ mod tests {
     }
     fn rows(ids: &[&str]) -> Vec<Value> { ids.iter().map(|i| json!({"id": i, "text": i})).collect() }
     fn ids(r: &[Value]) -> Vec<&str> { r.iter().map(id).collect() }
+    fn partial(text: &str) -> Value { json!({"id":"@paras:t:1", "kind":"assistant", "text":text, "partial":true}) }
+    fn reply(id: &str, text: &str) -> Value { json!({"id":id, "kind":"assistant", "text":text, "stamp":"Finished 12:00"}) }
+    /// The message takes the row its paragraphs were in: one row changes, none arrives, and the reader and a selection keep their places by its id.
+    #[test] fn a_message_lands_in_the_row_of_its_paragraphs() {
+        let mut held = rows(&["u"]); held.push(partial("One.\n\nTwo.")); held.extend(rows(&["@working:t"]));
+        let mut fresh = rows(&["u"]); fresh.push(reply("m1", "One.\n\nTwo.\n\nThree."));
+        assert_eq!(land(&mut held, &fresh), [("@paras:t:1".to_string(), "m1".to_string())]);
+        let at = capture_anchor(&held, 1, 37.);
+        let (merged, _, old, new, arrived) = merge_changed(held, fresh).unwrap();
+        assert_eq!(ids(&merged), ["u", "m1"]);
+        assert!(arrived.is_empty(), "no arrival fade: {arrived:?}");
+        assert_eq!((old.clone(), new.clone()), (1..3, 1..2), "the reply's row and the Working row, nothing above");
+        assert_eq!(resolve_anchor(&at, &old, new.len(), &merged), Some((1, 37.)), "the reader stays inside the reply");
+    }
+    #[test] fn paragraphs_grow_in_one_row_and_land_only_on_their_own_message() {
+        let working = || json!({"id":"@working:t"});
+        let held = vec![reply("m0", "Before."), partial("One."), working()];
+        let more = vec![reply("m0", "Before."), partial("One.\n\nTwo."), working()];
+        assert!(land(&mut held.clone(), &more).is_empty(), "more of the same reply");
+        let (merged, _, old, new, arrived) = merge_changed(held, more).unwrap();
+        assert_eq!((ids(&merged), old, new), (vec!["m0", "@paras:t:1", "@working:t"], 1..2, 1..2)); assert!(arrived.is_empty());
+        // a tool call follows: the message stands, Working under it
+        let mut held = merged;
+        let next = vec![reply("m0", "Before."), reply("m1", "One.\n\nTwo."), json!({"id":"fold:a","kind":"fold"}), working()];
+        assert_eq!(land(&mut held, &next).len(), 1);
+        assert_eq!(ids(&merge(held, next)), ["m0", "m1", "fold:a", "@working:t"]);
+        // the agent's process died: the paragraphs go, and an older reply is not taken for them
+        let mut held = vec![reply("m0", "Before."), partial("Before."), working()];
+        let gone = vec![reply("m0", "Before."), json!({"id":"err"})];
+        assert!(land(&mut held, &gone).is_empty());
+        assert_eq!(ids(&merge(held, gone)), ["m0", "err"]);
+    }
+    #[test] fn a_place_left_inside_a_reply_being_written_is_found_in_its_message() {
+        let r = vec![reply("m0", "a"), reply("m1", "b"), json!({"id":"fold:x","kind":"fold"})];
+        assert_eq!((seek_row(&r, "@paras:t:1"), seek_row(&r, "m0"), seek_row(&r, "gone")), (Some(1), Some(0), None));
+    }
     #[test] fn a_window_that_slid_past_a_row_does_not_lose_it() {
         // the hub's page moved down by two: what fell off its top is still held
         assert_eq!(ids(&merge(rows(&["a", "b", "c", "d"]), rows(&["c", "d", "e", "f"]))), ["a", "b", "c", "d", "e", "f"]);

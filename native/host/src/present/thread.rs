@@ -516,7 +516,8 @@ pub fn backend_replies<'a>(rows: impl IntoIterator<Item = (&'a str, bool, &'a st
 /// The backend replies among `es` (oldest first, with disambiguated ids),
 /// advancing `Turnk` across the page's lookahead rows (newest first) first so a user or
 /// system message in the 17-row lookahead is never in a blind spot between `backendBefore` and `es`.
-fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bool) -> std::collections::HashSet<String> {
+/// Answers also whether the turn after the last of them is a backend one, whose reply will be hidden too.
+fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bool) -> (std::collections::HashSet<String>, bool) {
     let mut t = Turnk { backend: before, fresh: false };
     for r in rows.iter().rev() {
         if r.get(3).and_then(Value::as_str) != Some(thread) { continue }
@@ -532,7 +533,7 @@ fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bo
             out.insert(e.id.clone());
         }
     }
-    out
+    (out, t.backend)
 }
 /// The state of that walk: whether the turn being written is a backend one, and whether a reply came since its last input.
 pub struct Turnk { pub backend: bool, pub fresh: bool }
@@ -1361,6 +1362,11 @@ impl DeferredEntries {
     }
 }
 
+/// The reply being written, as far as its paragraphs are finished (paras.rs): drawn as its message will be, without what comes with the message (stamp, files, pictures).
+fn paras_entry(id: &str, text: &str, blocks: Vec<Value>) -> Value {
+    json!({"id": id, "kind": "assistant", "text": text, "blocks": blocks, "images": [], "stamp": "", "partial": true})
+}
+
 fn working_entry_for(thread: &str) -> Value {
     static WORKING_BLOCKS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::Array(md_blocks("Working")));
     json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": WORKING_BLOCKS.clone(), "images": [], "stamp": ""})
@@ -1435,6 +1441,8 @@ struct CachedTimeline {
     push_summary: Option<Value>,
     why: String,
     newest_id: Option<String>,
+    /// the reply to come is a bot's to itself (`Turnk::backend`)
+    backend: bool,
     watched_settings: Vec<(String, String)>,
     watched_titles: Vec<(String, String)>,
     watched_projects: Vec<super::mailpush::ProjectWatch>,
@@ -2102,11 +2110,23 @@ pub(super) fn thread_with_projects(
     let mut ref_idx: Option<crate::session::composer::mention::RefIndex<'_>> = None;
     let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
 
-    // Only posted messages belong in the history. While a turn runs, append
-    // the same Working indicator on cache hits, misses and deferred views.
+    // Only posted messages belong in the history. While a turn runs, append the finished paragraphs of the reply being
+    // written and the same Working indicator on cache hits, misses and deferred views.
+    let paras = |backend: bool| -> Vec<std::sync::Arc<Value>> {
+        if backend { return vec![] }
+        params["liveParas"].as_array().into_iter().flatten().filter_map(|p| {
+            let (id, text) = (p["id"].as_str()?, p["text"].as_str()?);
+            let mut blocks = md_fresh(text);
+            if text.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
+            filter_blocks(&mut blocks);
+            Some(std::sync::Arc::new(paras_entry(id, text, blocks)))
+        }).collect()
+    };
     let timeline = |cached: &CachedTimeline| {
-        let mut tail = Vec::with_capacity(cached.tail_entries.len() + usize::from(running));
+        let paras = paras(cached.backend);
+        let mut tail = Vec::with_capacity(cached.tail_entries.len() + paras.len() + usize::from(running));
         tail.extend(cached.tail_entries.iter().cloned());
+        tail.extend(paras);
         if running { tail.push(std::sync::Arc::new(working_entry_for(thread))); }
         let entries = DeferredEntries { base_id: cached.entries_id, base: cached.entries.clone(), tail };
         if defer_entries { (Value::Null, Some(entries)) } else { (entries.materialize(), None) }
@@ -2129,9 +2149,11 @@ pub(super) fn thread_with_projects(
         if !think_on {
             es.retain(|e| !(!e.msg && e.role == "thinking"));
         }
+        let mut backend = false;
         if bot {
-            let backend = backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true);
-            es.retain(|e| !(e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id))));
+            let (hidden, after) = backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true);
+            backend = after;
+            es.retain(|e| !(e.msg && (bot_private(&e.id, &e.role, &e.text) || hidden.contains(&e.id))));
         }
         let linkable_ver_start = crate::files::share::linkable_version();
         let skills_ver_start = crate::agents::skills::popup_cache_gen();
@@ -2308,6 +2330,7 @@ pub(super) fn thread_with_projects(
                 push_summary: None,
                 why: why.clone(),
                 newest_id: newest_id.clone(),
+                backend,
                 watched_settings: ws,
                 watched_titles,
                 watched_projects,
@@ -2363,6 +2386,7 @@ pub(super) fn thread_with_projects(
                     push_summary: push_summary.clone(),
                     why: why.clone(),
                     newest_id: newest_id.clone(),
+                    backend,
                     watched_settings: ws,
                     watched_titles,
                     watched_projects,
@@ -2381,6 +2405,9 @@ pub(super) fn thread_with_projects(
                 let (ev, de) = timeline(&cached);
                 (ev, de, push_summary, why, newest_id)
             } else {
+                // before the person's messages on their way in: a message that cuts the reply is logged after what was written of it
+                let at = entries.iter().position(|e| params["incoming"].as_array().into_iter().flatten().any(|m| m["id"] == e["id"])).unwrap_or(entries.len());
+                entries.splice(at..at, paras(backend).into_iter().map(std::sync::Arc::unwrap_or_clone));
                 // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
                 if running {
                     entries.push(working_entry_for(thread));
@@ -2653,6 +2680,35 @@ mod tests {
         let uncached = thread_object(&st, "h", th, &params, "").unwrap();
         assert!(!uncached.to_string().contains("The **pour**"));
         assert_eq!(uncached["entries"].as_array().unwrap().last().unwrap()["id"], format!("@working:{th}"));
+    }
+    /// The finished paragraphs of the reply being written (paras.rs): one row above Working, its blocks the start of the message's, on every path.
+    #[test] fn finished_paragraphs_stand_above_working_as_their_message_will_draw() {
+        let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
+        let mut st = State::new();
+        for l in std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl")).unwrap().lines() { st.apply_line(l); }
+        st.apply_line(&format!(r#"{{"$":"TurnChanged","thread":"{th}","state":"running","at":9}}"#));
+        let entries = |params: &Value| thread_object(&st, "h", th, params, "").unwrap()["entries"].as_array().unwrap().clone();
+        let bare = entries(&p["params"]);
+        let mut params = p["params"].clone(); params["liveParas"] = json!([{"id":"@paras:t:1","text":"The **pour** goes\n\n- a\n- b"}]);
+        for round in ["cold", "cached"] {
+            if round == "cold" { clear_timeline_cache_for_test(); }
+            let es = entries(&params); let n = bare.len();
+            assert_eq!(es.len(), n + 1, "{round}"); assert_eq!((&es[..n - 1], &es[n]), (&bare[..n - 1], &bare[n - 1]), "{round}: every other row, Working last, as without");
+            assert_eq!((&es[n - 1]["id"], &es[n - 1]["partial"], &es[n - 1]["stamp"]), (&json!("@paras:t:1"), &json!(true), &json!("")));
+            let whole = md_fresh("The **pour** goes\n\n- a\n- b\n\nAnd the rest");
+            assert_eq!(es[n - 1]["blocks"].as_array().unwrap()[..], whole[..2]);
+        }
+        // a message on its way in comes after what was written before it
+        params["incoming"] = json!([{"id":"queued","text":"follow up","at":10}]);
+        let ids: Vec<String> = entries(&params).iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ids[ids.len() - 3..], ["@paras:t:1".to_string(), "queued".into(), format!("@working:{th}")]);
+    }
+    /// In a bot's chat the reply to the hub's own input is hidden once posted: its paragraphs never show.
+    #[test] fn a_bots_reply_to_the_hub_shows_no_paragraphs() {
+        let row = |ord: u64, id: &str, role: &str, text: &str| json!([ord, ord, id, "t", "", "msg", role, "", text, ord]);
+        let of = |rows: Vec<Value>| { let es = page_ents(&rows, "t").unwrap(); backend_replies_for_page(&[], "t", &es, false).1 };
+        assert!(!of(vec![row(1, "u1", "user", "hello")]));
+        assert!(of(vec![row(2, "s1", "user", "[Backplane] Launched thread x (y) completed"), row(1, "u1", "user", "hello")]) || of(vec![row(3, "s1", "user", "[Backplane] Launched thread x (y) completed"), row(2, "a1", "assistant", "hi"), row(1, "u1", "user", "hello")]));
     }
     #[test] fn relative_file_links_are_stripped_in_bots_and_chats_and_checked_in_projects() {
         let dir = crate::plat::tmp::canonical("thread-rel-links");

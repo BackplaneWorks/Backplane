@@ -312,7 +312,7 @@ impl Backplane {
     fn timeline_seek(&mut self) {
         let Some((id, off)) = self.screens.seeking.clone() else { return };
         if self.timeline.logical_scroll_top().item_ix < self.timeline.item_count() { self.screens.seeking = None; return; }
-        if let Some(ix) = self.data["thread"]["entries"].as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(&id))) {
+        if let Some(ix) = self.data["thread"]["entries"].as_array().and_then(|r| history::seek_row(r, &id)) {
             self.timeline.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(off) });
             self.screens.seeking = None;
         }
@@ -475,7 +475,11 @@ impl Backplane {
         // Reconcile outbox items whose `msg` id has already landed in the hub's picture (e.g. committed just before a restart).
         self.screens.unsent.ack_seen(&id, &fresh);
         let prev_id = crate::string(&prev, "id");
-        let held = if attach::raw_id(&prev_id) == raw && prev["loading"] != true { match prev["entries"].take() { Value::Array(a) => a, _ => vec![] } } else { vec![] };
+        let mut held = if attach::raw_id(&prev_id) == raw && prev["loading"] != true { match prev["entries"].take() { Value::Array(a) => a, _ => vec![] } } else { vec![] };
+        for (old, new) in history::land(&mut held, &fresh) {
+            if let Some(t) = self.screens.born.remove(&old) { self.screens.born.insert(new.clone(), t); }
+            self.screens.reg.borrow_mut().rename(&old, &new);
+        }
         // the window's own echo of a message just sent: kept at the end until a picture has the hub's row for it (a picture made before
         // the hub took the message, by the draft's last change or a turn's progress, would take it away again for a second or two)
         let has_echo = self.screens.born.keys().any(|id| id.starts_with(ECHO));

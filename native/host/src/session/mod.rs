@@ -700,7 +700,7 @@ fn design_desktop(local: bool, client: &Value, id: u64) -> Option<u64> {
 
 const HUB_OWNED_KEYS: &[&str] = &[
     "designDesktop", "window", "page", "reads", "local", "wants", "botPage", "roomPage",
-    "subLog", "subView", "liveText", "incoming", "memory", "noOverlay",
+    "subLog", "subView", "liveText", "liveParas", "incoming", "memory", "noOverlay",
 ];
 
 fn strip_hub_owned(params: &mut Value) {
@@ -907,7 +907,19 @@ impl Hub {
             Some("room") => Some(crate::present::swarmform::viewer_thread(&params["roomPage"])).filter(|t| !t.is_empty()), _ => None };
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
-        let (window, page_json_arc, sub_log_ready) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } {
+        // the finished paragraphs of the reply being written (paras.rs), for a view that asks, over the newest page of the thread's own timeline
+        let paras_of = shown.as_deref().filter(|_| p["paragraphs"] == json!(1) && before == 0 && p["session"]["sub"].as_str().unwrap_or("").is_empty());
+        self.paras.watch(c.client, paras_of);
+        let mut paras = paras_of.map(|t| self.paras.shown(t)).unwrap_or_default();
+        let mut out = { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await };
+        // read before the page and after it: one gone meanwhile became a message, and the page is read again to have it
+        for _ in 0..3 {
+            let Some(t) = paras_of.filter(|_| !paras.is_empty()) else { break };
+            let had = std::mem::replace(&mut paras, self.paras.shown(t));
+            if had.iter().all(|(id, _)| paras.iter().any(|(x, _)| x == id)) { break }
+            out = self.window_for(p, before, shown.as_deref()).await;
+        }
+        let (window, page_json_arc, sub_log_ready) = match out {
             Some(out) => (Some(out.window), Some((out.page_source, out.bb, out.fp_bb, out.rows_fp, out.page_size, out.fold_boundary)), out.sub_log_ready),
             None => (None, None, None),
         };
@@ -944,6 +956,7 @@ impl Hub {
         // the person's messages the hub took and the thread's agent has not logged yet, on the newest page only (present/thread.rs)
         if let (Some(th), true, 0) = (shown.as_deref(), has_page, before) { let inc = self.incoming(th); if !inc.is_empty() { if let Some(o) = params.as_object_mut() {
             o.insert("incoming".into(), Value::Array(inc.into_iter().map(|(id, text, at)| json!({"id": id, "text": text, "at": at})).collect())); } } }
+        if let (true, Some(o)) = (has_page && !paras.is_empty(), params.as_object_mut()) { o.insert("liveParas".into(), paras.iter().map(|(id, text)| json!({"id": id, "text": text})).collect()); }
         // the thread's subagent log, for the Subagents panel's rows and their drill-down (present/panels.rs `subs_at`)
         let has_sub_log = sub_log_ready.is_some();
         let cached_sub_log_for_presenter: Option<std::sync::Arc<Value>> = if let (Some(_th), true) = (shown.as_deref(), has_page) {
