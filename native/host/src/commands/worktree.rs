@@ -7,7 +7,22 @@
 use super::fetch;
 use crate::{files::git::{self, Ran, SAFE}, hub::Hub};
 use serde_json::json;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex}};
+use tokio::sync::watch;
+
+/// The threads whose first worktree this hub is making now, by hub home and thread. No turn of theirs starts before the job has ended (agents: `Actor::own_folder`).
+/// Only what runs here and now counts, never what the log says: a thread of an older hub that never got a worktree is not waited for.
+static MAKING: LazyLock<Mutex<HashMap<String, watch::Receiver<Option<String>>>>> = LazyLock::new(Default::default);
+/// Held by the job. Dropped, however the job ends and only after its report is in the log, it wakes who waits; `failed`: why there is no worktree although there is a repository.
+pub(crate) struct Making { key: String, end: watch::Sender<Option<String>> }
+impl Making {
+    pub(crate) fn new(hub: &Hub, th: &str) -> Self { let key = making_key(hub, th); let (end, rx) = watch::channel(None); MAKING.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), rx); Self { key, end } }
+    pub(crate) fn failed(&self, why: &str) { self.end.send_replace(Some(why.to_string())); }
+}
+impl Drop for Making { fn drop(&mut self) { MAKING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key); } }
+fn making_key(hub: &Hub, th: &str) -> String { format!("{}\n{th}", hub.cfg.home.display()) }
+/// The running job of this thread's worktree: `changed()` is an error once it has ended, and the value then says why it failed, if it did.
+pub fn making(hub: &Hub, th: &str) -> Option<watch::Receiver<Option<String>>> { MAKING.lock().unwrap_or_else(|e| e.into_inner()).get(&making_key(hub, th)).cloned() }
 
 fn mix(mut h: u32) -> u32 { h ^= h >> 16; h = h.wrapping_mul(2246822507); h ^= h >> 13; h = h.wrapping_mul(3266489909); h ^ (h >> 16) }
 /// B.Wt.seed: the digits of the thread id, read as a number (wrapping).
@@ -98,7 +113,8 @@ async fn note(hub: &Arc<Hub>, th: &str, tone: &str, summary: String) -> Vec<serd
 /// Hub.job.ready: the job's report lands only if the thread still has the provider and account binding it started with; then the change, the
 /// record that the worktree was asked for again is cleared (Wt.answered) and the thread's waiting messages start (Wt.start, the agents'
 /// `agents.start_queued`). A stale report only commits the change and the clearing.
-async fn ready(hub: &Arc<Hub>, fold: &Arc<tokio::sync::Mutex<super::fold::Fold>>, th: &str, provider: &str, binding: &str, change: serde_json::Value) {
+async fn ready(hub: &Arc<Hub>, fold: Option<&Arc<tokio::sync::Mutex<super::fold::Fold>>>, th: &str, provider: &str, binding: &str, change: serde_json::Value) {
+    let Some(fold) = fold else { let _ = hub.commit(&change).await; return }; // made again at the hub's start: no account or queue of this job's to look after
     let (same, answered, text) = {
         let mut f = fold.lock().await; let _ = f.sync(&hub.store);
         let now_provider = f.threads.get(th).map(|t| t.provider.clone()).unwrap_or_default();
@@ -132,7 +148,26 @@ pub fn spawn_with(copy: bool, hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super:
     let root = if copy { "/".to_string() } else { root };
     // a project folder that is gone gets no worktree and no "not a git repository" note: the turn's start says it is gone (agents::folder_gone)
     if crate::agents::folder_gone(&root, &root).is_some() { return }
+    // a fork (its files come from a checkpoint after the worktree) and an Improvements thread (it has its own wait) are as they were; a copy makes none
+    let making = (!copy && mode != "fork" && !th.starts_with("improvement-")).then(|| Making::new(&hub, &th));
+    tokio::spawn(job(copy, hub, Some(fold), th, root, mode, src, provider, binding, opts, making));
+}
+/// A thread whose hub ended before its first worktree was reported gets one now, on a branch of its own: what the ended job left behind is not touched.
+pub fn again(hub: &Arc<Hub>, th: &str, root: &str, prefer: &str) {
+    if root.is_empty() || crate::agents::folder_gone(root, root).is_some() { return }
+    let making = Making::new(hub, th); let (hub, th, root, prefer) = (hub.clone(), th.to_string(), root.to_string(), prefer.to_string());
     tokio::spawn(async move {
+        let mut branch = String::new();
+        for n in 0..100 {
+            branch = temp_branch(seed(&th).wrapping_add(n));
+            let there = git::run_ro(&root, &["show-ref", "--verify", "-q", &format!("refs/heads/{branch}")]).await.code == 0;
+            if !there { break }
+        }
+        job(false, hub, None, th, root, "auto".into(), String::new(), String::new(), String::new(), Opts { branch, prefer, ..Default::default() }, Some(making)).await
+    });
+}
+#[allow(clippy::too_many_arguments)]
+async fn job(copy: bool, hub: Arc<Hub>, fold: Option<Arc<tokio::sync::Mutex<super::fold::Fold>>>, th: String, root: String, mode: String, src: String, provider: String, binding: String, opts: Opts, making: Option<Making>) {
         let mut opts = opts;
         if opts.base.is_empty() && !opts.prefer.is_empty() && !copy && git::run_ro(&root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{}^{{commit}}", opts.prefer)]).await.code == 0 { opts.base = opts.prefer.clone() }
         let named = !opts.base.is_empty();
@@ -146,13 +181,14 @@ pub fn spawn_with(copy: bool, hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super:
         }
         if r.starts_with("skip: ") || git::failed(&r) {
             let (tone, why) = if r.starts_with("skip: ") { (if mode == "worktree" { "error" } else { "info" }, r[6..].to_string()) } else { r = r.trim().to_string(); ("error", r.clone()) };
+            if let Some(m) = making.as_ref().filter(|_| !r.starts_with("skip: ")) { m.failed(&why) }
             if named && !r.starts_with("skip: ") {
                 // a base was asked for in a repository: this thread never falls back to the project folder from here (the folder is the guarded line); a folder that is no repository has nothing to guard
                 let _ = hub.commit_many(&note(&hub, &th, "error", format!("could not make the worktree from {}: {why}", opts.base)).await).await;
                 return;
             }
             let _ = hub.commit_many(&note(&hub, &th, tone, format!("working in the project folder: {why}")).await).await;
-            ready(&hub, &fold, &th, &provider, &binding, json!({"$":"WorktreeSkipped","id":th,"at":super::now_s()})).await;
+            ready(&hub, fold.as_ref(), &th, &provider, &binding, json!({"$":"WorktreeSkipped","id":th,"at":super::now_s()})).await;
         } else {
             // a hardware project: the thread works in the main checkout for design files, and this
             // worktree (with its design files taken out) holds its code (agents/design.rs)
@@ -160,11 +196,11 @@ pub fn spawn_with(copy: bool, hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super:
             let stripped = if hw { crate::files::kicad::canonical::strip_design(&r).await.ok() } else { None };
             if stripped.is_some() { let _ = hub.commit_many(&[json!({"$":"SettingSet","key":crate::agents::design::main_key(&th),"value":"on","at":super::now_s()})]).await; }
             if let Some(l) = late { let _ = hub.commit_many(&note(&hub, &th, "warn", l).await).await; }
-            ready(&hub, &fold, &th, &provider, &binding, json!({"$":"WorktreeSet","id":th,"branch":sanitize(&branch),"worktree":r,"at":super::now_s()})).await;
+            ready(&hub, fold.as_ref(), &th, &provider, &binding, json!({"$":"WorktreeSet","id":th,"branch":sanitize(&branch),"worktree":r,"at":super::now_s()})).await;
             let what = match stripped { Some(n) => format!("code worktree {r} ({n} design file{} left in the main checkout, where this thread edits them)", if n == 1 { "" } else { "s" }), None => format!("worktree {r}{}", if carry { " (with the folder's uncommitted work)" } else { "" }) };
             let _ = hub.commit_many(&note(&hub, &th, "info", what).await).await;
         }
-    });
+        drop(making);
 }
 
 #[cfg(test)]

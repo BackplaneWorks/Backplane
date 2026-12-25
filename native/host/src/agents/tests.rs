@@ -1326,6 +1326,7 @@ fn copy_turns_child(copy: bool) -> String {
 
 // ---- the limit fallback driver (settings::driver) is called for every provider line ----
 
+mod first_worktree;
 mod lock_list;
 mod thread_list;
 // ---- named locks (docs/locks.md) ----
