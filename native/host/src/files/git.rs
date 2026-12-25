@@ -282,6 +282,44 @@ tokio::task_local! { static SAFE_HELD: (String, Vec<(String, String)>); }
 pub async fn with_safe<F: std::future::Future>(cwd: &str, f: F) -> F::Output { let e = safe_env(cwd).await; SAFE_HELD.scope((cwd.to_string(), e), f).await }
 /// `with_safe` using a pre-computed safe environment (e.g. from a combined `git config` query).
 pub async fn with_safe_env<F: std::future::Future>(cwd: &str, env: Vec<(String, String)>, f: F) -> F::Output { SAFE_HELD.scope((cwd.to_string(), env), f).await }
+
+/// Files a new worktree writes at once (git's `checkout.workers`; git's own default is one). Past four little more is gained, for more CPU.
+const CHECKOUT_WORKERS: u32 = 4;
+/// How many such workers the whole hub may have running, by cores and system. Under four cores none: git's documentation says one worker is
+/// often faster there. macOS one checkout's worth: its file system gets slower, not faster, when many processes make files (eight new worktrees at
+/// once with a worker per core: 14.8 s, with git's default 1.7 s). Elsewhere one a core.
+fn checkout_budget(cores: usize, macos: bool) -> usize { let w = CHECKOUT_WORKERS as usize; if cores < w { 0 } else if macos { w } else { cores } }
+/// The workers one `git worktree add` may use, given back when dropped. None (git's default, one) when the person set `checkout.workers`
+/// themselves, the disk under `dir` spins (many writers make it seek) or the hub's other checkouts have them all.
+pub(crate) struct Workers { _held: tokio::sync::SemaphorePermit<'static>, pub arg: String }
+pub(crate) fn checkout_workers(dir: &str, set_by_person: bool) -> Option<Workers> {
+    static FREE: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    let free = FREE.get_or_init(|| tokio::sync::Semaphore::new(checkout_budget(std::thread::available_parallelism().map_or(1, |n| n.get()), cfg!(target_os = "macos"))));
+    if set_by_person || spins(dir) { None } else { workers_from(free) }
+}
+fn workers_from(free: &'static tokio::sync::Semaphore) -> Option<Workers> {
+    Some(Workers { _held: free.try_acquire_many(CHECKOUT_WORKERS).ok()?, arg: format!("checkout.workers={CHECKOUT_WORKERS}") })
+}
+/// Linux says so of a disk or a partition of it; a network drive, and every other system, reads as not spinning.
+#[cfg(target_os = "linux")]
+fn spins(dir: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = std::fs::metadata(dir) else { return false };
+    let dev = format!("/sys/dev/block/{}:{}", libc::major(m.dev()), libc::minor(m.dev()));
+    ["queue", "../queue"].iter().find_map(|q| std::fs::read_to_string(format!("{dev}/{q}/rotational")).ok()).is_some_and(|r| r.trim() == "1")
+}
+#[cfg(not(target_os = "linux"))]
+fn spins(_: &str) -> bool { false }
+/// `git worktree add <args>` in `top` with several checkout workers for this one command (`-c`, nothing is written to a config). Whether the person
+/// set `checkout.workers` is read by the same `git config` that reads the filters to blank, so it costs no git start of its own.
+pub async fn worktree_add(top: &str, args: &[&str]) -> Ran {
+    let r = proc_ro("git", &["config", "--show-scope", "--name-only", "--get-regexp", "^(filter[.].*[.](clean|smudge|process)|checkout[.]workers)$"], top, &[]).await;
+    let (workers, filters): (Vec<&str>, Vec<&str>) = (if r.code == 0 { r.out.as_str() } else { "" }).lines().partition(|l| l.ends_with("\tcheckout.workers"));
+    let w = checkout_workers(top, !workers.is_empty());
+    let mut a = vec![]; if let Some(w) = &w { a.extend(["-c", w.arg.as_str()]) }
+    a.extend(["worktree", "add"]); a.extend(args);
+    with_safe_env(top, safe_env_of(&filters.join("\n")), run(top, &a)).await
+}
 /// Whether a `git` invocation can trigger repository clean/smudge/process filters.
 /// Pure plumbing/query subcommands (`rev-parse`, `for-each-ref`, `ls-files`, `log`, `write-tree`,
 /// `commit-tree`, `update-ref`, `symbolic-ref`, `merge-base`, `config`, etc.) never run worktree
@@ -1028,6 +1066,33 @@ mod tests {
         // a missing checkpoint is an empty diff; outside a repository git's error
         assert_eq!(diff(&d, "other", "0", "-1").await, "");
         let none = tmp("nogit"); assert!(!is_repo(&none).await); assert!(failed(&status(&none).await));
+    }
+    #[test] fn checkouts_share_the_hubs_workers() {
+        assert_eq!([(2, false), (3, true), (4, false), (16, false), (12, true)].map(|(c, m)| checkout_budget(c, m)), [0, 0, 4, 16, 4]);
+        let two: &'static tokio::sync::Semaphore = Box::leak(Box::new(tokio::sync::Semaphore::new(checkout_budget(8, false))));
+        let (a, b) = (workers_from(two), workers_from(two)); assert_eq!(a.as_ref().unwrap().arg, "checkout.workers=4"); assert!(b.is_some());
+        assert!(workers_from(two).is_none(), "a third at once is git's default"); drop(a); assert!(workers_from(two).is_some(), "given back");
+    }
+    #[tokio::test] async fn a_new_worktree_is_written_by_several_workers_unless_the_person_chose() {
+        let d = tmp("wtw"); let d: &str = &d; g(d, &["init", "-q"]).await; std::fs::write(format!("{d}/a.txt"), "x\n").unwrap(); g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        let adds = || started(d).into_iter().filter(|a| a.iter().any(|x| x == "add") && a.iter().any(|x| x == "worktree")).collect::<Vec<_>>();
+        let several = |a: &Vec<String>| a[..2] == ["-c", "checkout.workers=4"];
+        // other tests may hold the workers for a moment: one of these gets them
+        let can = checkout_budget(std::thread::available_parallelism().map_or(1, |n| n.get()), cfg!(target_os = "macos")) > 0 && !spins(d);
+        for i in 0..40 {
+            let r = crate::commands::worktree::thread_wt(d, false, &format!("w{i}"), "").await; assert!(Path::new(&format!("{r}/a.txt")).is_file(), "{r}");
+            if !can || adds().iter().any(several) { break }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(adds().iter().any(several), can, "{:?}", adds());
+        assert_ne!(g(d, &["config", "--get", "checkout.workers"]).await.code, 0, "nothing is written to a config");
+        // the person's own value, and the filters to blank, in one `git config`
+        g(d, &["config", "checkout.workers", "1"]).await; g(d, &["config", "filter.x.smudge", "false"]).await; g(d, &["config", "filter.x.required", "true"]).await;
+        std::fs::write(format!("{d}/.gitattributes"), "*.txt filter=x\n").unwrap(); g(d, &["add", ".gitattributes"]).await; g(d, &["commit", "-qm", "f"]).await;
+        let (adds0, conf) = (adds().len(), |v: Vec<Vec<String>>| v.iter().filter(|a| a[0] == "config").count()); let conf0 = conf(started(d));
+        let r = worktree_add(d, &["-q", "--detach", &format!("{d}/.backplane/worktrees/own"), "HEAD"]).await; assert_eq!(r.code, 0, "{}", r.out);
+        assert_eq!(adds()[adds0][..2], ["worktree", "add"], "the person's value stands"); assert_eq!(conf(started(d)) - conf0, 1);
+        assert_eq!(std::fs::read_to_string(format!("{d}/.backplane/worktrees/own/a.txt")).unwrap(), "x\n", "the repository's filter did not run");
     }
     #[tokio::test] async fn a_code_worktrees_design_files_are_not_taken_for_deleted() {
         assert_eq!(skip_worktree("H a.py\0S b.kicad_pcb\0S sub/c.kicad_sch\0"), ["b.kicad_pcb", "sub/c.kicad_sch"]);

@@ -77,8 +77,8 @@ pub async fn thread_wt(cwd: &str, carry: bool, branch: &str, onto: &str) -> Stri
         }
     }
     let path = format!("{top}/.backplane/worktrees/{}", b.replace('/', "-"));
-    let mut args = vec!["worktree", "add", "--no-track", "-b", b.as_str(), path.as_str()]; if !base.is_empty() { args.push(&base) }
-    let r = git::run(&top, &args).await; if r.code != 0 { return err(&r) }
+    let mut args = vec!["--no-track", "-b", b.as_str(), path.as_str()]; if !base.is_empty() { args.push(&base) }
+    let r = git::worktree_add(&top, &args).await; if r.code != 0 { return err(&r) }
     let cwd_out = if prefix.is_empty() { path.clone() } else { format!("{path}/{}", sub(&prefix)) };
     if carry && onto.is_empty() {
         let script = format!("{SAFE}{CARRY}");

@@ -1025,7 +1025,10 @@ async fn remake_folder(cwd: &str, root: &str) -> Result<(), String> {
         if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
         let run = |args: Vec<&str>| { let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git"); c.arg("-C").arg(root).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); c.status() };
         let _ = run(vec!["worktree", "prune"]).await;
-        let _ = run(vec!["worktree", "add", "--detach", cwd, "HEAD"]).await;
+        let w = crate::files::git::checkout_workers(root, crate::files::git::run_ro(root, &["config", "--get", "checkout.workers"]).await.code == 0);
+        let mut add = vec![]; if let Some(w) = &w { add.extend(["-c", w.arg.as_str()]) }
+        add.extend(["worktree", "add", "--detach", cwd, "HEAD"]);
+        let _ = run(add).await;
     }
     if !p.is_dir() { std::fs::create_dir_all(p).map_err(|e| format!("its folder {cwd} is gone and could not be made again: {e}"))? }
     Ok(())
