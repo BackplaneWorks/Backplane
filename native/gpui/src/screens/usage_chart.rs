@@ -260,7 +260,7 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32)
     let focus = u.focus.clone().filter(|f| g.series.iter().zip(&shown).any(|(s, on)| *on && s.ids[0] == *f));
     let looks: Vec<Option<Look>> = g.series.iter().zip(&shown).map(|(s, on)| on.then(|| {
         let lit = focus.as_ref().map(|f| *f == s.ids[0]);
-        Look { alpha: match lit { Some(false) => 0.22, _ if !s.main => 0.7, _ => 1. }, width: if s.main { 2. } else { 1.5 }, wash: match lit { Some(true) => 0.26, Some(false) => 0., None if n == 1 => 0.26, None if n <= 3 => 0.1, None => 0.05 }, end: true }
+        Look { alpha: match lit { Some(false) => 0.22, _ if !s.main => 0.7, _ => 1. }, width: if s.main { 2. } else { 1.5 }, wash: match lit { Some(true) => 0.26, Some(false) => 0., None if n == 1 => 0.26, None if n <= 3 => 0.14, None => 0.09 }, end: true }
     })).collect();
     let hover_t = u.hover.filter(|_| n > 0).map(|f| g.read(g.from + (g.to - g.from) * f as f64, chart.now)); let hover = hover_t.map(|t| g.x(t));
     let near = g.near();
@@ -370,8 +370,8 @@ fn tip(light: bool, chart: &Chart, g: &Group, f: f32, t: f64, said: &[(usize, Sa
             .when(!facts.is_empty(), |d| d.child(div().pl(px(20.)).text_size(tpx(10.5)).text_color(c("faint")).child(facts)))
     }).collect::<Vec<_>>();
     // on the side of the line with room, and never wider than that
-    let left = f > 0.5; let room = (if left { f } else { 1. - f } * plot_w - 14.).max(60.); let w = room.min(320. * crate::scale::s());
-    let d = div().absolute().top(px(4.)).when(!said.is_empty(), |d| d.w(px(w))).max_w(px(w)).flex().flex_col().gap(px(5.)).px_3().py_2().bg(c("bg")).border_1().border_color(c("rule")).shadow_md().text_size(tpx(11.5)).text_color(c("text")).child(head).children(rows);
+    let left = f > 0.5; let room = (if left { f } else { 1. - f } * plot_w - 14.).max(60.); let w = room.min(344. * crate::scale::s());
+    let d = div().absolute().top(px(4.)).when(!said.is_empty(), |d| d.w(px(w))).max_w(px(w)).flex().flex_col().gap(px(5.)).px_3().py_2().bg(c("bg")).border_1().border_color(c("rule")).shadow_md().text_size(tpx(11.5)).line_height(relative(1.4)).text_color(c("text")).child(head).children(rows);
     (if left { d.right(relative(1. - f)).mr(px(12.)) } else { d.left(relative(f)).ml(px(12.)) }).into_any_element()
 }
 

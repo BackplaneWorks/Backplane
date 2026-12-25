@@ -45,6 +45,8 @@ const FREE: [u8; SLOTS as usize] = [3, 4, 5, 0, 1, 2];
 const STALE_S: u64 = 3600;
 /// A rising line has a point at least this many times over a chart's range.
 const POINTS: u64 = 36;
+/// ... and never closer in time than this, however short the range: nearer readings of a slow climb are the steps of its whole percents.
+const LEAST_S: u64 = 1800;
 /// The file is written at most this often: a hub that is killed loses less than [`GAP_S`], so its line goes on.
 const SAVE_EVERY_S: u64 = 900;
 
@@ -350,6 +352,11 @@ fn cycle_of(line: &[Run]) -> &[Run] { let i = (1..line.len()).rev().find(|i| ren
 /// The readings that say something: accounts are read in whole percent, so one within a percent of the straight way between its neighbours is only its rounding, and a
 /// curve through every one of them trembles. Corners and jumps stay where they were read, and a rising line keeps a reading at least every `every` seconds.
 fn telling(p: &[(u64, f64, f64)], every: u64) -> Vec<(u64, f64, f64)> {
+    // of the readings about the middle, the one nearest the straight way; the middle one where there is none
+    let between = |a: usize, b: usize, off: &dyn Fn(usize) -> f64| {
+        let (mid, near) = ((p[a].0 + p[b].0) / 2, (p[b].0 - p[a].0) / 4); let by = |i: &usize| p[*i].0.abs_diff(mid);
+        (a + 1..b).filter(|i| by(i) <= near).min_by(|i, j| off(*i).total_cmp(&off(*j)).then(by(i).cmp(&by(j)))).or((a + 1..b).min_by_key(by)).unwrap_or(a + 1)
+    };
     let mut keep = vec![false; p.len()]; let mut todo = vec![(0, p.len().saturating_sub(1))];
     if let Some(b) = p.len().checked_sub(1) { keep[0] = true; keep[b] = true }
     while let Some((a, b)) = todo.pop() {
@@ -357,14 +364,14 @@ fn telling(p: &[(u64, f64, f64)], every: u64) -> Vec<(u64, f64, f64)> {
         let (p0, p1) = (p[a], p[b]); let long = (p1.0 - p0.0).max(1) as f64;
         let off = |i: usize| (p[i].1 - p0.1 - (p1.1 - p0.1) * (p[i].0 - p0.0) as f64 / long).abs();
         let far = (a + 1..b).max_by(|i, j| off(*i).total_cmp(&off(*j))).unwrap_or(a + 1);
-        let at = if off(far) > 1.0 { far } else if p1.0 - p0.0 > every && p1.1 != p0.1 { let mid = (p0.0 + p1.0) / 2; (a + 1..b).min_by_key(|i| p[*i].0.abs_diff(mid)).unwrap_or(far) } else { continue };
+        let at = if off(far) > 1.0 { far } else if p1.0 - p0.0 > every && p1.1 != p0.1 { between(a, b, &off) } else { continue };
         keep[at] = true; todo.push((a, at)); todo.push((at, b));
     }
     p.iter().zip(keep).filter(|x| x.1).map(|x| *x.0).collect()
 }
 /// Points as the wire has them: `[seconds after from, y, slope an hour, d]`, only the [`telling`] ones.
 fn points(p: &[(u64, f64, f64)], from: u64, len: u64) -> Vec<Value> {
-    let keep = telling(p, (len / POINTS).max(1));
+    let keep = telling(p, (len / POINTS).max(LEAST_S));
     let m = slopes(&keep.iter().map(|x| (x.0 as f64, x.1)).collect::<Vec<_>>());
     keep.iter().zip(m).map(|(x, m)| json!([x.0 - from, r1(x.1), r3(m), r1(x.2)])).collect()
 }
@@ -761,6 +768,8 @@ mod tests {
         }
         let (was, now) = ((T + 59 * 300, 21.0, 0.0), (T + 60 * 300, 40.0, 0.0)); assert!(kept.contains(&was) && kept.contains(&now), "the heavy turn is one step, where it was read: {kept:?}");
         assert!(telling(&all, 1800).windows(2).all(|w| w[1].1 == w[0].1 || w[1].0 - w[0].0 <= 2100), "a rising line keeps a reading every half hour");
+        let climb: Vec<_> = telling(&all, LEAST_S).into_iter().filter(|x| (T + 6300..=T + 17_700).contains(&x.0)).collect();
+        assert!(climb.len() > 5 && climb.windows(2).all(|w| { let per_hour = (w[1].1 - w[0].1) / (w[1].0 - w[0].0) as f64 * 3600.0; (4.0..10.0).contains(&per_hour) }), "6.6 percent an hour all the way, with no steps: {climb:?}");
         assert!(telling(&[], 60).is_empty()); assert_eq!(telling(&all[..1], 60).len(), 1);
     }
     #[test] fn a_gap_splits_the_line_and_long_ranges_stay_small() {

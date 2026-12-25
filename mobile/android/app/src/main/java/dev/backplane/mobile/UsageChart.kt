@@ -279,7 +279,7 @@ private fun UsagePlot(c: UChart, g: UGroup, shown: List<USeries>, whenAt: Double
                     for (t in s.resetsAt + listOfNotNull(s.reset.toDouble().takeIf { it > 0 && it <= g.to })) { val x = w * g.across(t)
                         if (many) drawLine(colors[i].copy(alpha = .8f), Offset(x, h - 6.dp.toPx()), Offset(x, h), 2.dp.toPx()) else drawLine(colors[i].copy(alpha = .55f), Offset(x, 0f), Offset(x, h), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))) }
                 }
-                shown.forEachIndexed { i, s -> usageLine(g, s, if (s.main) colors[i] else colors[i].copy(alpha = .7f), (if (s.main) 2.dp else 1.5.dp).toPx(), if (shown.size == 1) .26f else if (shown.size <= 3) .1f else .05f, ring) }
+                shown.forEachIndexed { i, s -> usageLine(g, s, if (s.main) colors[i] else colors[i].copy(alpha = .7f), (if (s.main) 2.dp else 1.5.dp).toPx(), if (shown.size == 1) .26f else if (shown.size <= 3) .14f else .09f, ring) }
                 if (whenAt != null) {
                     val x = w * g.across(whenAt); drawRoundRect(cross, Offset(x - .5.dp.toPx(), 0f), Size(1.dp.toPx(), h), CornerRadius.Zero)
                     shown.forEachIndexed { i, s -> said[s]?.let { val q = Offset(x, h * (1 - (it.y / g.max).coerceIn(0.0, 1.0)).toFloat()); drawCircle(ring, 6.dp.toPx(), q); drawCircle(colors[i], 4.dp.toPx(), q) } }
