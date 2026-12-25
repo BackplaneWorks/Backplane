@@ -99,6 +99,8 @@ pub struct T {
     #[serde(default)] pub settled: bool,
     /// its worktree job found no repository to branch (WorktreeSkipped): it runs in the project folder, an improvement thread too
     #[serde(default)] pub wt_skipped: bool,
+    /// the thread it is a fork of (ThreadForked), "" for none
+    #[serde(default)] pub fork_of: String,
     /// accumulated estimated spend in nano-dollars from TurnUsage events (for optional per-task budgets, agents/budget.rs)
     #[serde(default)] pub spent_nano: u64,
     /// latched once any user message or title on this thread indicates hardware/PCB/schematic/CAD work
@@ -444,6 +446,7 @@ impl World {
             "TaskDelivered" => if let Some(k) = self.tasks.get_mut(s("task")) { k.delivered = true },
             "ThreadCreated" => { if self.threads.is_empty() { self.thread_slug_ready = true; } let id = s("id").to_string(); let title = s("title").to_string(); let hw = has_hardware_intent(&title); self.running_threads.remove(&id); self.failed_threads.remove(&id); self.threads.insert(id.clone(), T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: s("project").to_string(), title, provider: s("provider").to_string(), model: s("model").to_string(), worktree: s("worktree").to_string(), env: s("env").to_string(), branch: s("branch").to_string(), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), hardware_intent: hw, ..Default::default() }); self.sync_thread_slug(&id); }
             "WorktreeSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.worktree = s("worktree").to_string(); x.wt_skipped = false },
+            "ThreadForked" => if let Some(x) = self.threads.get_mut(s("id")) { x.fork_of = s("source").to_string() },
             "WorktreeSkipped" => if let Some(x) = self.threads.get_mut(s("id")) { x.worktree.clear(); x.wt_skipped = true },
             "ProviderSet" => { // State.switch.n: the old provider's session is kept as `session.<th>.<old>` and the new provider's is taken
                 let th = s("id");
