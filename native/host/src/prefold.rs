@@ -5,6 +5,7 @@
 use crate::ckpt::{self, stamps};
 use crate::store::Store;
 use anyhow::{anyhow, Result};
+use bp_kicad_core::mem;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -125,13 +126,23 @@ const FREE_DISK: u64 = 1 << 30;
 static OVER: AtomicBool = AtomicBool::new(false);
 
 fn not_now(why: &str) -> ! { if !OVER.swap(true, Ordering::SeqCst) { eprintln!("prefold: stopped: {why}"); } std::process::exit(EXIT_NOT_NOW) }
-fn meminfo_mb(key: &str) -> Option<u64> { std::fs::read_to_string("/proc/meminfo").ok()?.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok()).map(|k| k / 1024) }
-/// This process's own memory (not the pages of files it reads).
-fn own_mb() -> u64 { std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| { let v: Vec<u64> = s.split_whitespace().filter_map(|x| x.parse().ok()).collect(); Some(v.get(1)?.saturating_sub(*v.get(2)?) * 4 / 1024) }).unwrap_or(0) }
+/// Past a memory limit. A reading this system does not give (None) passes neither: `run` has said so (`unknown_memory`).
+fn over_memory(own: Option<u64>, free: Option<u64>, limit: u64) -> Option<String> {
+    if own.is_some_and(|m| m > limit) { return Some(format!("it needs more than {limit} MB")) }
+    if free.is_some_and(|m| m < FREE_MEMORY_MB) { return Some("the machine is short of memory".into()) }
+    None
+}
+/// What to say at the start about the limits that cannot be held to here.
+fn unknown_memory(own: Option<u64>, free: Option<u64>, limit: u64) -> Vec<String> {
+    let mut v = vec![];
+    if own.is_none() { v.push(format!("its own memory is not known here: the limit of {limit} MB is not applied")) }
+    if free.is_none() { v.push(format!("the machine's free memory is not known here: the {FREE_MEMORY_MB} MB to leave free are not checked")) }
+    v
+}
+fn shown_mb() -> String { mem::own_mb().map_or_else(|| "memory not known".into(), |m| format!("{m} MB")) }
 fn over(l: &Limits, spare: &Path, lock: &str) -> Option<String> {
     if Instant::now() >= l.until { return Some("out of time".into()) }
-    if own_mb() > l.memory_mb { return Some(format!("it needs more than {} MB", l.memory_mb)) }
-    if meminfo_mb("MemAvailable:").is_some_and(|m| m < FREE_MEMORY_MB) { return Some("the machine is short of memory".into()) }
+    if let Some(why) = over_memory(mem::own_mb(), mem::free_mb(), l.memory_mb) { return Some(why) }
     if crate::files::kicad::install::free_bytes(spare).is_some_and(|b| b < FREE_DISK) { return Some("the disk is nearly full".into()) }
     if std::fs::read_to_string(spare.join("lock")).ok().as_deref() != Some(lock) { return Some("this build's hub has started".into()) }
     None
@@ -192,6 +203,7 @@ fn run(home: &Path, l: Limits, check: bool) -> Result<i32> {
     { use std::io::{Seek, Write}; let mut f = &lock; f.set_len(0)?; f.rewind()?; f.write_all(mine.as_bytes())?; }
     // what an ended run left half written
     for e in std::fs::read_dir(&spare)?.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.contains(".tmp") || n.ends_with(".old") { let _ = std::fs::remove_file(e.path()); } }
+    for s in unknown_memory(mem::own_mb(), mem::free_mb(), l.memory_mb) { eprintln!("prefold: {s}"); }
     if let Some(why) = over(&l, &spare, &mine) { not_now(&why) }
     { let (spare, mine, l) = (spare.clone(), mine.clone(), Limits { ..l }); std::thread::spawn(move || loop { if let Some(why) = over(&l, &spare, &mine) { not_now(&why) } std::thread::sleep(Duration::from_millis(100)); }); }
 
@@ -218,7 +230,7 @@ fn run(home: &Path, l: Limits, check: bool) -> Result<i32> {
             if at != to { return Err(anyhow!("{}: not saved through line {to}", f.file)) }
         }
         drop(go); ckpt::trim_heap();
-        eprintln!("prefold: {} through {end} lines ({} folded) in {} ms, {} MB now", f.file, end - from, t.elapsed().as_millis(), own_mb());
+        eprintln!("prefold: {} through {end} lines ({} folded) in {} ms, {} now", f.file, end - from, t.elapsed().as_millis(), shown_mb());
     }
     Ok(0)
 }
@@ -236,7 +248,7 @@ fn check_all(store: &Store, spare: &Path) -> Result<i32> {
         match held(store, &taken, f) {
             Some(h) if h != whole => { std::fs::write(spare.join(format!("{}.wrong", f.file)), f.stamp.to_string())?; rc = EXIT_WRONG; eprintln!("prefold: {} DIFFERS from the log at line {n}", f.file) }
             None => eprintln!("prefold: {} cannot be read: the start did not use it", f.file),
-            Some(_) => eprintln!("prefold: {} is what the log says through line {n} ({} ms, {} MB)", f.file, t.elapsed().as_millis(), own_mb()),
+            Some(_) => eprintln!("prefold: {} is what the log says through line {n} ({} ms, {})", f.file, t.elapsed().as_millis(), shown_mb()),
         }
         let _ = std::fs::remove_file(&taken);
         ckpt::trim_heap();
@@ -423,6 +435,19 @@ mod tests {
         assert_eq!(home_in(&spare.join("agents.json.taken"), agents), d.to_string_lossy(), "the hub's folder is still in it");
         assert_eq!(check_all(&s, &spare).unwrap(), EXIT_WRONG);
         assert!(spare.join("agents.json.wrong").exists());
+    }
+    #[test] fn a_run_past_a_memory_limit_ends_and_a_missing_reading_is_said() {
+        let d = crate::plat::tmp::dir("prefold-memory"); std::fs::write(d.join("lock"), "me").unwrap();
+        let l = |memory_mb| Limits { until: Instant::now() + Duration::from_secs(60), memory_mb };
+        // this process's real reading, on every system the tests run on
+        let _held = std::hint::black_box(vec![1u8; 32 << 20]);
+        assert_eq!(over(&l(1), &d, "me").as_deref(), Some("it needs more than 1 MB"));
+        assert_ne!(over(&l(1 << 20), &d, "me").as_deref(), Some("it needs more than 1048576 MB"));
+        assert_eq!(over_memory(Some(2049), Some(9000), 2048).as_deref(), Some("it needs more than 2048 MB"));
+        assert_eq!(over_memory(Some(2048), Some(FREE_MEMORY_MB), 2048), None);
+        assert_eq!(over_memory(Some(10), Some(FREE_MEMORY_MB - 1), 2048).as_deref(), Some("the machine is short of memory"));
+        assert_eq!(over_memory(None, None, 0), None, "not known is not 0 MB, nor a machine without memory");
+        assert_eq!(unknown_memory(None, None, 2048).len(), 2); assert!(unknown_memory(Some(1), Some(1), 2048).is_empty());
     }
     #[test] fn a_start_takes_only_a_spare_its_loader_would_and_gives_the_old_one_back() {
         let d = crate::plat::tmp::dir("prefold-take"); log_of(&d, 30_000); let s = read_only(&d);
