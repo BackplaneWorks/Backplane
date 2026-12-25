@@ -7,6 +7,15 @@ use std::{collections::{HashMap, HashSet}, io::Read, path::{Path, PathBuf}, sync
 /// Od.print: the design's fingerprint: the names and contents of every board, schematic, model and fab file outside mfg/, extra/, .git/ and .backplane/, in name order.
 /// The same bytes 0.14's `find | sort | sha256sum | cut -c1-32` hashed, so a review 0.14 recorded stays current.
 pub fn fingerprint(root: &Path) -> String {
+    let mut h = Sha256::new(); let mut buf = vec![0u8; 1 << 16];
+    for p in design_files(root) {
+        h.update(&p); h.update(b"\n");
+        if let Ok(mut f) = std::fs::File::open(root.join(crate::plat::fs::name_from(&p[2..]))) { while let Ok(n) = f.read(&mut buf) { if n == 0 { break } h.update(&buf[..n]) } }
+    }
+    hex::encode(h.finalize())[..32].to_string()
+}
+/// The files the fingerprint is of ("./name" bytes), in name order.
+pub fn design_files(root: &Path) -> Vec<Vec<u8>> {
     fn walk(dir: &Path, rel: &[u8], out: &mut Vec<Vec<u8>>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
@@ -18,13 +27,7 @@ pub fn fingerprint(root: &Path) -> String {
             else if ft.is_file() && !n.starts_with(b"_autosave-") && [&b".kicad_pcb"[..], b".kicad_sch", b".step", b".stp", b".dxf", b".fab.json"].iter().any(|s| n.ends_with(s)) { out.push(p) }
         }
     }
-    let mut files = vec![]; walk(root, b".", &mut files); files.sort();
-    let mut h = Sha256::new(); let mut buf = vec![0u8; 1 << 16];
-    for p in files {
-        h.update(&p); h.update(b"\n");
-        if let Ok(mut f) = std::fs::File::open(root.join(crate::plat::fs::name_from(&p[2..]))) { while let Ok(n) = f.read(&mut buf) { if n == 0 { break } h.update(&buf[..n]) } }
-    }
-    hex::encode(h.finalize())[..32].to_string()
+    let mut files = vec![]; walk(root, b".", &mut files); files.sort(); files
 }
 static FP_CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, String)>>> = LazyLock::new(Default::default);
 static FP_INFLIGHT: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);

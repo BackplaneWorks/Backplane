@@ -13,7 +13,8 @@ the tool's answer: "must change", "should", "note".
 ## Sources (`review/checks.rs`)
 
 - `drc`, `erc`: E's runs (kicad/checkrun.rs). A full or order review asks for them fresh and waits (5 minutes at most); what is not
-  fresh then is listed as not checked.
+  fresh then is listed as not checked. Fresh is asked of the files themselves (`checkrun::watch_now`): the check loop sees a save seconds
+  later, and until then its last result is of the design before it.
 - `fab`: the DRC rules' fab section missing or stale (fix: `fab_profile {action: "drc"}`); the person's rules that allow less than the
   fab (a conflict) or only what costs more (a note); board setup minimums under the fab's (notes: the person applies them from the Fab
   panel); the fab file's options against the fab (layer count, thickness and finish it offers, layers and thickness against the board);
@@ -55,9 +56,16 @@ Kept apart from the deterministic ones, never mixed in silently: a part's symbol
 in `.backplane/design-review.json` (`{at, scope, fingerprint, rev, took_ms, counts, by_source, skipped, verdict, findings}`), writes
 `.backplane/review.md` and publishes it as info `review.<digest>` (findings cut at 300). On a copy hub nothing is written.
 
-`order_review {action: "record"}` rests on it: the run for the design as it is now (the order fingerprint), else a run of scope `order`
-first; its must-changes lead the issues and make the verdict "issues" whatever the agent says; `review.md` is the run's findings with the
-agent's notes. The Buy gate is unchanged: a review older than the design is stale and asks again.
+The findings, the fingerprint and `rev` (the files DRC and ERC ran on; null for one that was not fresh) are of the same files. When the
+design is saved while the review runs, it runs once more; saved again during that, the result is kept with an empty fingerprint and says so
+first in `skipped`, and nothing takes it for the design's review.
+
+`order_review {action: "record"}` rests on it: the run for the design as it is now (the order fingerprint, and `rev` against the files on
+disk), else a run of scope `order` first; the record carries that run's fingerprint, so a save since then leaves it stale (the answer says
+`current: false`); its must-changes lead the issues and make the verdict "issues" whatever the agent says; `review.md` is the run's findings with the
+agent's notes. The Buy gate is unchanged: a review older than the design is stale and asks again. So does a
+record of an older hub (no `rev` in `.backplane/review.json`) whose kept order run carries this design's fingerprint with a DRC or ERC of
+other files.
 
 ## When (`review/policy.rs`)
 
