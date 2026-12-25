@@ -126,7 +126,10 @@ pub struct Cx {
 pub enum Flow { Legacy, Quiet, Stream }
 
 #[derive(Debug, Default, PartialEq)]
-pub struct Fx { pub events: Vec<Value>, pub deltas: Vec<String>, pub delta_end: bool }
+pub struct Fx { pub events: Vec<Value>, pub deltas: Vec<String>, pub delta_end: bool,
+    /// The program is done with the message it was streaming: text that no finished block has taken by now was thrown away (the connection dropped, the API was
+    /// busy). It asks again and the reply comes anew, streamed or whole.
+    pub cut: bool }
 
 fn setting(k: String, v: String, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
 pub fn hub_id(prefix: &str, now: u64, seq: u64) -> String { format!("{prefix}{now}-{seq}") }
@@ -442,6 +445,7 @@ impl Cx {
                 let mut ev = vec![];
                 match s(o, "subtype") {
                     "init" => self.init(o, at, &mut ev),
+                    "api_retry" => fx.cut = true, // a subagent's retry is not told in the agent's own stream (2.1.356)
                     "compact_boundary" => { let post = o.get("compact_metadata").map_or(0, |m| n(m, "post_tokens")); self.used_event(post, at, &mut ev) }
                     _ => {}
                 }
@@ -450,7 +454,9 @@ impl Cx {
             "stream_event" => {
                 let run = match flow { Flow::Legacy => self.running, Flow::Quiet => false, Flow::Stream => true };
                 if run { let ev = o.get("event").unwrap_or(&Value::Null); let d = ev.get("delta").unwrap_or(&Value::Null);
-                    if s(ev, "type") == "content_block_delta" && s(d, "type") == "text_delta" { fx.deltas.push(s(d, "text").to_string()) } }
+                    if s(ev, "type") == "content_block_delta" && s(d, "type") == "text_delta" { fx.deltas.push(s(d, "text").to_string()) }
+                    // a finished block's line comes before this one, also when the person cuts in or stops; not every lost connection has an api_retry
+                    if s(ev, "type") == "message_stop" { fx.cut = true } }
             }
             "assistant" => {
                 let m = o.get("message").unwrap_or(&Value::Null); let mut ev = vec![];

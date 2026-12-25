@@ -110,7 +110,7 @@ pub struct Paras {
     /// the conversation each connection that asked for paragraphs shows
     views: Mutex<HashMap<u64, String>>,
     next: AtomicU64,
-    /// the thread that has a new paragraph
+    /// the thread that has a new paragraph, or lost what it showed (`dropped`)
     pub grew: broadcast::Sender<String>,
 }
 impl Default for Paras { fn default() -> Self { Self::new(std::env::var("BACKPLANE_PARAGRAPHS").map_or(true, |v| !matches!(v.trim(), "0" | "off" | "false"))) } }
@@ -155,6 +155,16 @@ impl Paras {
         for s in v.iter_mut() { s.ended = true; s.raw = String::new(); s.cuts = vec![] }
         v.retain(|s| !s.shown.is_empty());
         if v.is_empty() { g.remove(thread); }
+    }
+    /// The program threw away the reply being written and writes it again: its paragraphs go, whatever the new text is. One already finished waits for its message.
+    pub fn dropped(&self, thread: &str) {
+        let mut g = self.held();
+        let Some(v) = g.get_mut(thread) else { return };
+        let had = v.iter().any(|s| !s.ended && !s.shown.is_empty());
+        v.retain(|s| s.ended);
+        if v.is_empty() { g.remove(thread); }
+        drop(g);
+        if had { let _ = self.grew.send(thread.to_string()); }
     }
     /// Called with the model's write lock held, as these events join it: a view reads the thread with either the paragraphs or their message.
     pub fn committed(&self, events: &[Value]) {

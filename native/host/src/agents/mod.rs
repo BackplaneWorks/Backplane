@@ -1606,6 +1606,9 @@ impl Actor {
     /// The stream is over without an assistant line having closed it (a turn that ends, is stopped or fails mid-text): sends no delta_end then (only Claude.assistant does), so the
     /// frame is sent only when streamed text is still on screen and nothing else would clear it. A turn whose last assistant line already closed its stream sends none.
     async fn live_close(&mut self) { if !self.live.is_empty() { self.live_end().await } }
+    /// The text streamed since the last finished block will never be a message: gone from the screen and from what a Stop posts. Posted blocks and tool rows stay.
+    /// (`ahead` goes too: the reply comes whole again, also when a message had posted its start)
+    async fn live_drop(&mut self) { self.ahead.clear(); if !self.live.is_empty() { self.live.clear(); let _ = self.ag.hub.live_drop(&self.th).await; } }
 
     async fn cmd(&mut self, c: Cmd) {
         match c {
@@ -2869,6 +2872,7 @@ impl Actor {
             if v["type"] == "user" && v["parent_tool_use_id"].as_str().unwrap_or("").is_empty() { // Steps.claude: a step after the first tool result of a line
                 if let Some(id) = v["message"]["content"].as_array().and_then(|a| a.iter().find(|b| b["type"] == "tool_result")).and_then(|b| b["tool_use_id"].as_str()) { if !id.is_empty() { self.jobs_step(id) } } }
             if !drop_end && fx.events.iter().any(|e| e["$"] == "TurnChanged" && (e["state"] == "completed" || e["state"] == "failed" || e["state"] == "interrupted")) { self.jobs_end() }
+            if fx.cut { self.live_drop().await }
             for d in &fx.deltas {
                 self.ag.stats.deltas.fetch_add(1, Relaxed);
                 if self.live.is_empty() { self.live_gen = now_ms() }
