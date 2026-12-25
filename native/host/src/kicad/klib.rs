@@ -364,7 +364,7 @@ impl LibIndex {
         let root = (!runtime_root.is_empty()).then(|| Path::new(runtime_root));
         let own = root.and_then(share_kicad_dir);
         let version = libtables::settings_version(runtime_version);
-        let index = Self::discover(Some(project_dir), root, config_root, version.as_deref());
+        let index = Self::discover_isolated(Some(project_dir), root, config_root, version.as_deref());
         let mut out = vec![];
         let mut tables: Vec<PathBuf> = vec![];
         for dir in [Some(project_dir.to_path_buf()), config_root.zip(version).map(|(c, v)| c.join(v))].into_iter().flatten() { tables.extend(["sym-lib-table", "fp-lib-table"].map(|n| dir.join(n))) }

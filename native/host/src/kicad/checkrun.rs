@@ -1436,7 +1436,8 @@ mod tests {
         for (f, t) in [("a.kicad_pro", "{}".to_string()), ("a.kicad_pcb", "(kicad_pcb)".into()), ("a.kicad_sch", "(kicad_sch (sheet (property \"Sheetfile\" \"sheets/io.kicad_sch\")))".into()), ("sheets/io.kicad_sch", "(kicad_sch)".into()),
             ("fp-lib-table", table("fp_lib_table")), ("sym-lib-table", table("sym_lib_table")), ("own.pretty/R.kicad_mod", "(footprint)".into()), ("own.kicad_sym", "(kicad_symbol_lib)".into())] { std::fs::write(p.join(f), t).unwrap() }
         let (cli, log) = (d.join("kicad/bin/kicad-cli"), d.join("runs.log")); std::fs::create_dir_all(d.join("kicad/bin")).unwrap();
-        std::fs::write(d.join("kicad/manifest.json"), "{\"version\":\"10.99.0-bp.17.4\"}").unwrap();
+        // A synthetic version so rev_of never reads the host user's live ~/.config/kicad/10.99 tables against this stub runtime.
+        std::fs::write(d.join("kicad/manifest.json"), "{\"version\":\"99.99.0-test\"}").unwrap();
         let script = |mark: &str| format!("#!/bin/sh\n# {mark}\n[ \"$1\" = --version ] && {{ echo 10.0.9; exit 0; }}\nn=$(($(wc -l < '{log}') + 1)); echo \"$2\" >> '{log}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo \"{{\\\"n\\\": $n}}\" > \"$2\"; shift; done\n", log = log.display());
         std::fs::write(&log, "").unwrap(); std::fs::write(&cli, script("a")).unwrap(); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
