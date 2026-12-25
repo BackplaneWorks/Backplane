@@ -17,7 +17,7 @@ fn reports(ev: &[Value], to: &str) -> Vec<String> { ev.iter().filter(|e| is(e, "
     let (ok, r) = ag.tool_read(T1, &json!({"threadId":child})).await; assert!(ok, "{r}");
     let texts: Vec<String> = r["entries"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str().map(String::from)).collect();
     assert!(texts.iter().any(|t| t.trim() == "re: first job") && texts.iter().any(|t| t.trim() == "re: second job"), "{texts:?}");
-    let (ok, r) = ag.tool_list(T1).await; assert!(ok && r.to_string().contains(&child), "{r}"); ag.shutdown();
+    let (ok, r) = ag.tool_list(T1, &json!({})).await; assert!(ok && r.to_string().contains(&child), "{r}"); ag.shutdown();
 }
 
 // ---- a hub on a copy of a log: BACKPLANE_COPY=1 is read once per process, so the probe runs in a child ----

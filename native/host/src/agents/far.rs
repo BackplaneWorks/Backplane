@@ -292,25 +292,7 @@ impl Agents {
     /// thread_list for a thread elsewhere: every project's threads, or the one `project` names
     async fn list_for_far(&self, a: &Value) -> (bool, Value) {
         let want = { let p = sv(a, "project").trim(); if p.is_empty() { None } else { let w = self.world().await; match w.project_find(p) { Some(id) => Some(id), None => return fail(&format!("no project {p} on this machine (machine_list shows them)")) } } };
-        let room = self.mailroom();
-        let mut rows: Vec<super::tools::ListRow> = {
-            let m = self.hub.model().await;
-            m.threads.iter()
-                .filter(|(k, t)| !t.deleted && !crate::state::is_mail_run_id(k) && !t.project.is_empty() && want.as_ref().map_or(true, |p| &t.project == p))
-                .map(|(k, t)| super::tools::ListRow::from_meta(k, t))
-                .collect()
-        };
-        rows.sort_by(|a, b| a.id.cmp(&b.id));
-        if let Some(m) = &room {
-            let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-            let visible = m.filter_visible("", ids).await;
-            let mut vi = 0usize;
-            rows.retain(|r| {
-                if vi < visible.len() && visible[vi] == r.id { vi += 1; true } else { false }
-            });
-        }
-        let out = self.threads_json(rows).await;
-        (true, json!({"threads":out}))
+        self.thread_page("", want.as_deref(), a).await
     }
 
     /// The owning side: `tool` for the thread `from` (named `<link>~<id>`) of another machine.

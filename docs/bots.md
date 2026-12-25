@@ -1224,6 +1224,13 @@ the way it works with its own project. `src/core/fmcp` is the whole of it.
   projects, ids as clients name them (`<link>~<id>`), each with its folder and `origin` (the normalized git origin remote,
   `github.com/o/r`; "" for none: one repository on two machines is one sidebar project). Every hub starts an agent's prompt with the
   machines linked then (`<machines>`), and the orchestration paragraph says how to address them.
+- `thread_list` orders visible threads by newest activity, breaking ties by ID.
+  Use `query` for a case-insensitive title or ID substring and `turn` for an exact
+  state such as `running`. Results include `total` after visibility and filters.
+  Pass `nextOffset` back as `offset` with the same filters until absent.
+  The list is live, so activity can reorder pages between calls. Each page
+  returns up to `limit` rows (default 40, maximum 100) within 12 KiB of JSON.
+  An oversized row is marked `truncated`. Use `thread_read` for its status.
 - `thread_list` and `thread_launch` take a `machine` (its name or link id; a project there by name or id,
   or its `<link>~<id>` as `project`). `thread_send` (auto, queue, steer), `thread_wait`,
   `thread_interrupt` and `thread_update` take a thread's `<link>~<id>`, which any answer carries in

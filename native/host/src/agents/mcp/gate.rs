@@ -205,7 +205,7 @@ impl Caller<'_> {
     // from this function into the mutating or forwarding dispatchers.
     pub async fn read(&self, name: &str, args: &Value) -> (bool, Value) {
         match name {
-            "thread_list" => self.ag.tool_list(self.thread).await,
+            "thread_list" => self.ag.tool_list(self.thread, args).await,
             "thread_read" => self.ag.tool_read(self.thread, args).await,
             "files_list" | "files_read" => {
                 let tools = self.ag.tool_sets();

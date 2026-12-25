@@ -204,29 +204,61 @@ impl Agents {
         let me = self.thread_json(thread).await.map(|mut v| { v.as_object_mut().map(|o| { o.remove("parent"); o.remove("phase"); o.remove("waiting"); o.remove("work"); }); v }).unwrap_or(Value::Null);
         (true, json!({"providers":self.host.models,"maxDepth":3,"thread":me,"depth":0}))
     }
-    pub async fn tool_list(&self, thread: &str) -> (bool, Value) {
+    pub async fn tool_list(&self, thread: &str, args: &Value) -> (bool, Value) {
         let project = { let w = self.world().await; match w.threads.get(thread) { Some(t) => t.project.clone(), None => return fail(NOT_HERE) } };
-        let room = self.mailroom(); let bot = match &room { Some(m) => m.reach(thread, thread).await == Some(true), None => false }; // Mcp.scope "*": a bot sees every project's threads
-        let mut rows: Vec<ListRow> = {
-            let m = self.hub.model().await;
-            m.threads.iter()
-                .filter(|(_, t)| (if bot { !t.project.is_empty() } else { t.project == project }) && !t.deleted)
-                .map(|(k, t)| ListRow::from_meta(k, t))
-                .collect()
+        let bot = match self.mailroom() {
+            Some(m) => m.reach(thread, thread).await == Some(true),
+            None => false,
         };
-        rows.sort_by(|a, b| a.id.cmp(&b.id));
-        if let Some(m) = &room {
-            let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-            let visible = m.filter_visible(thread, ids).await;
-            let mut vi = 0usize;
-            rows.retain(|r| {
-                if vi < visible.len() && visible[vi] == r.id { vi += 1; true } else { false }
-            });
-        } else {
-            rows.retain(|r| !crate::state::is_mail_run_id(&r.id));
-        }
-        let out = self.threads_json(rows).await;
-        (true, json!({"threads":out}))
+        self.thread_page(thread, (!bot).then_some(project.as_str()), args).await
+    }
+
+    /// Local and paired-machine listings share ordering, filtering and response
+    /// limits. Only the caller decides scope. A missing project means all projects.
+    pub(super) async fn thread_page(&self, caller: &str, project: Option<&str>, args: &Value) -> (bool, Value) {
+        let page = mcp::page::Page::new(args);
+        let query = sv(args, "query").trim().to_lowercase();
+        let turn = sv(args, "turn").trim();
+        let scope = |id: &str, t: &crate::model::ThreadMeta| {
+            !t.deleted && project.map_or(!t.project.is_empty(), |p| t.project == p)
+                && (!caller.is_empty() || !crate::state::is_mail_run_id(id))
+        };
+        // The mailroom filters IDs before counting or selecting a page. Never
+        // await its lock while holding the model, or reveal hidden matches.
+        let visible = if let Some(room) = self.mailroom() {
+            let ids = {
+                let m = self.hub.model().await;
+                m.threads.iter().filter(|(id, t)| scope(id, t)).map(|(id, _)| id.clone()).collect()
+            };
+            Some(room.filter_visible(caller, ids).await)
+        } else { None };
+        let (total, rows) = {
+            let m = self.hub.model().await;
+            let mut hits: Vec<_> = match &visible {
+                Some(ids) => ids.iter().filter_map(|id| m.threads.get(id).map(|t| (id, t))).collect(),
+                None => m.threads.iter().filter(|(id, _)| !crate::state::is_mail_run_id(id)).collect(),
+            };
+            hits.retain(|(id, t)| scope(id, t) && (turn.is_empty() || turn == t.turn)
+                && (query.is_empty() || id.to_lowercase().contains(&query) || t.title.to_lowercase().contains(&query)));
+            let total = hits.len();
+            // Partition at both page boundaries. Only sort and clone the selected metadata.
+            let cmp = |a: &(&String, &crate::model::ThreadMeta), b: &(&String, &crate::model::ThreadMeta)| {
+                b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0))
+            };
+            let start = page.offset.min(total);
+            if start > 0 && start < total { hits.select_nth_unstable_by(start, cmp); }
+            let window = &mut hits[start..];
+            if window.len() > page.limit { window.select_nth_unstable_by(page.limit, cmp); }
+            let end = window.len().min(page.limit);
+            let window = &mut window[..end];
+            window.sort_unstable_by(cmp);
+            (total, window.iter().map(|(id, t)| ListRow::from_meta(id, t)).collect())
+        };
+        let rows = self.threads_json(rows).await;
+        (true, page.answer("threads", total, rows, |row| json!({
+            "id":row["id"], "turn":row["turn"], "phase":row["phase"], "waiting":row["waiting"],
+            "title":sv(row, "title").chars().take(160).collect::<String>(), "truncated":true
+        })))
     }
     pub async fn tool_read(&self, thread: &str, a: &Value) -> (bool, Value) {
         let target = sv(a, "threadId"); if !self.same_project(thread, target).await { return fail(NOT_HERE) }
