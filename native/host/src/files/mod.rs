@@ -110,8 +110,8 @@ impl HttpHandler for Img {
                 Some(rest) => format!("{}/{rest}", crate::plat::dirs::home_or_empty()),
                 None => path.clone(),
             };
-            let (ct, range) = (fm::ctype(&path), req.header("range").to_string());
-            tokio::task::spawn_blocking(move || serve::send(&real, ct, &range)).await.unwrap_or_else(|_| HttpReply::text("500 Internal Server Error", "cannot read preview"))
+            let (ct, range, held) = (fm::ctype(&path), req.header("range").to_string(), req.header("if-none-match").to_string());
+            tokio::task::spawn_blocking(move || serve::unless_held(serve::send(&real, ct, &range), &held)).await.unwrap_or_else(|_| HttpReply::text("500 Internal Server Error", "cannot read preview"))
         })
     }
 }

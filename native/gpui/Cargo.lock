@@ -545,6 +545,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "resvg",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "serde",
