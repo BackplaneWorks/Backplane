@@ -1,6 +1,6 @@
 //! `mech.list`'s listing, `<cksum> <bytes> <path>` a line for the CAD files and pictures under `mech`, read in this process: scripts/mech_list.sh
 //! starts one `cksum` for each file. The answer is the script's, byte for byte (the test below runs both). Whatever could read differently there
-//! (a name that is not UTF-8 or holds a newline, a file or folder that cannot be read) is left to the script itself: `Sums::list` says None.
+//! (a name that is not UTF-8 or holds a newline, carriage return or backslash, a file or folder that cannot be read) is left to the script itself: `Sums::list` says None.
 use super::git::{proc_ro, Ran};
 use std::{collections::HashMap, fs::File, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, LazyLock, Mutex}, time::{Duration, SystemTime}};
 
@@ -67,8 +67,9 @@ fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) -> Option<()
         let t = e.file_type().ok()?;
         if t.is_dir() && depth == 4 || !t.is_dir() && !t.is_file() { continue }
         let name = name.to_str()?;
-        // Git for Windows' sh shows U+F000..U+F0FF as the characters Windows forbids in a name
-        if name.contains('\n') || cfg!(windows) && name.contains(|c| ('\u{f000}'..='\u{f0ff}').contains(&c)) { return None }
+        // Git for Windows' sh shows U+F000..U+F0FF as the characters Windows forbids in a name;
+        // uutils `cksum` escapes `\n`, `\r` and `\` in paths where GNU and BSD `cksum` print them verbatim
+        if name.contains(['\n', '\r', '\\']) || cfg!(windows) && name.contains(|c| ('\u{f000}'..='\u{f0ff}').contains(&c)) { return None }
         let path = format!("{rel}/{name}");
         if t.is_dir() { walk(&e.path(), &path, depth + 1, out)?; continue }
         let Some((_, ext)) = name.rsplit_once('.') else { continue };
@@ -112,8 +113,8 @@ mod tests {
     #[tokio::test] async fn answers_as_the_script_does() {
         let top = crate::plat::tmp::dir("mech-list");
         let dirs = ["", "a", "a b", "a/b", "a/b/c", "a/b/c/d", "B", ".hid", "a/.git", "a/ü"];
-        let names = ["p.step", "P.STEP", "q.StP", "x.sc", "x.solidcraft", "i.IGES", "i.igs", "s.stl", "m.3MF", "o.obj", "g.glb", "v.png", "n.txt", "step", ".step", "a.step.bak", "two  spaces .step", " lead.step", "tail.step ", "tab\t.step", "back\\slash.step",
-            "-n.step", "$(x)`y`'\".step", "ü ñ 日本.step", "\u{1}\u{81}.step", "a.b.png", "*.step", "cr\r.step"];
+        let names = ["p.step", "P.STEP", "q.StP", "x.sc", "x.solidcraft", "i.IGES", "i.igs", "s.stl", "m.3MF", "o.obj", "g.glb", "v.png", "n.txt", "step", ".step", "a.step.bak", "two  spaces .step", " lead.step", "tail.step ", "tab\t.step",
+            "-n.step", "$(x)`y`'\".step", "ü ñ 日本.step", "\u{1}\u{81}.step", "a.b.png", "*.step"];
         let mut s = 0x9E3779B97F4A7C15u64;
         for round in 0..60 {
             let root = top.join(format!("r{round}"));
@@ -152,9 +153,13 @@ mod tests {
     #[cfg(unix)] #[tokio::test] async fn odd_files_are_left_to_the_script() {
         use std::os::unix::{ffi::OsStrExt, fs::{symlink, PermissionsExt}};
         let top = crate::plat::tmp::dir("mech-list-odd");
-        let odd: [(&str, &dyn Fn(&Path)); 6] = [
+        let odd: [(&str, &dyn Fn(&Path)); 10] = [
             ("newline", &|m| fs::write(m.join("a\nb.step"), "x").unwrap()),
             ("newline-dir", &|m| { fs::create_dir(m.join("x\nmech")).unwrap(); fs::write(m.join("x\nmech/ok.step"), "x").unwrap() }),
+            ("cr", &|m| fs::write(m.join("cr\r.step"), "x").unwrap()),
+            ("cr-dir", &|m| { fs::create_dir(m.join("a\rb")).unwrap(); fs::write(m.join("a\rb/ok.step"), "x").unwrap() }),
+            ("backslash", &|m| fs::write(m.join("back\\slash.step"), "x").unwrap()),
+            ("backslash-dir", &|m| { fs::create_dir(m.join("a\\b")).unwrap(); fs::write(m.join("a\\b/ok.step"), "x").unwrap() }),
             ("turkish", &|m| fs::write(m.join("a.İGS"), "x").unwrap()),
             ("not-utf8", &|m| { let _ = fs::write(m.join(std::ffi::OsStr::from_bytes(b"\xff.step")), "x"); }),
             ("no-read", &|m| { fs::write(m.join("z.step"), "x").unwrap(); fs::set_permissions(m.join("z.step"), fs::Permissions::from_mode(0)).unwrap() }),
