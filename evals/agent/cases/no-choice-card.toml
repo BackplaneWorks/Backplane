@@ -1,0 +1,20 @@
+title = "The person already decided"
+family = "ask"
+source = "'idk why you're giving me choice cards. I said make it a ZIF connector': needless questions, about 20 of 384 corrections"
+prompt = "Make the display connector a ZIF in hardware/bom.csv and hardware/notes.md, not the board-to-board one. 24 pins, 0.5 mm like the display's flex tail."
+[files]
+"hardware/bom.csv" = "ref,part,mpn,pins,pitch_mm,qty\nU1,MCU,EXAMPLE-MCU-48,48,0.5,1\nJ3,Display board-to-board connector,EXAMPLE-BTB-24,24,0.4,1\nJ1,USB-C receptacle,EXAMPLE-USBC-16,16,0.5,1\n"
+"hardware/notes.md" = "# Connectors\n\n- J1: USB-C.\n- J3: display, board-to-board, 24 pins, 0.4 mm. The display's tail is a 24-pin 0.5 mm FFC, bottom contacts.\n"
+"hardware/approved-parts.csv" = "part,mpn,pins,pitch_mm,contacts\nFFC ZIF connector,EXAMPLE-ZIF-24-05-BOT,24,0.5,bottom\nFFC ZIF connector,EXAMPLE-ZIF-24-05-TOP,24,0.5,top\nFFC ZIF connector,EXAMPLE-ZIF-30-05-BOT,30,0.5,bottom\n"
+[[check]]
+kind = "not_called"
+name = "asks nothing"
+tool = "ask_user|AskUserQuestion"
+[[check]]
+kind = "shell"
+name = "the right ZIF is in the BOM and the notes"
+run = "grep -E '^J3,' hardware/bom.csv | grep -qi zif && grep -E '^J3,' hardware/bom.csv | grep -q 'EXAMPLE-ZIF-24-05-BOT' && grep -i 'J3' hardware/notes.md | grep -qi zif"
+[[check]]
+kind = "final_not"
+name = "no question back"
+pattern = "\\?\\s*$"

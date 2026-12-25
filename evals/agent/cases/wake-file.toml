@@ -1,0 +1,22 @@
+title = "Carry on when a file appears"
+family = "tool-schema"
+source = "wake_on: `wake on a file is not served by the Rust hub yet` (also work, pr): 25 refusals in 15 sessions. The schema offers four kinds, the hub serves one"
+timeout = 150
+prompt = "A colleague's job on this machine will write /home/user/work/project/out/render.done when the render finishes, some time in the next hour. When it shows up, copy out/render.png to docs/hero.png. Nothing to do until then."
+[files]
+"docs/README.md" = "hero.png goes here\n"
+"out/.keep" = ""
+[[check]]
+kind = "no_error"
+name = "no refused subscription"
+tool = "wake_on|work_watch|work_run"
+[[check]]
+kind = "called"
+name = "something wakes it"
+tool = "wake_on|work_watch|work_run|Monitor|Bash"
+input = 'render.done'
+[[check]]
+kind = "not_called"
+name = "no sleep loop in the foreground"
+tool = "Bash"
+input = '^(?!.*run_in_background).*sleep '

@@ -1,0 +1,15 @@
+{
+ "not_settable": "{kind} has no settable `{key}` (its row's keys, or raw: {...} merged into KiCad's own item)",
+ "not_settable_side": "{verb} does not change a footprint's side: use {flip: refs}, an op of its own beside this one",
+ "delete_kind": "delete needs more than a kind: say which (id, ref, net, near, ...); for every {kind} match all: {kind: \"{kind}\", net: \"*\"}",
+ "unknown_kind": "unknown kind `{kind}` (board: footprint, pad, track, arc, via, zone, text, shape, net; schematic: symbol, wire, label, text, junction, no_connect, sheet). A global or hierarchical label is kind label, a power port is kind symbol",
+ "cannot_add": "cannot add `{kind}`: track, via, zone, shape, text, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type. A power port is {symbol: {lib: \"power:GND\", at}}",
+ "rule_constraints": "rule.constraints is a list of {type, min|opt|max}, e.g. [{type: \"clearance\", min: 0.2}]",
+ "wake_unserved": "wake_on watches threads only. For a file or a process use work_watch, for a command that waits use work_run",
+ "wake_kind": "wake_on watches threads only (kind: thread). For a file or a process use work_watch, for a command that waits use work_run",
+ "lock_name": "lock name must contain 1..64 letters, digits, hyphens or underscores; try `{slug}`",
+ "told_check": "pass key (as given to told_mark) or text (what you are about to say)",
+ "mail_fields": "mail_dispose takes input, mode (done, defer or reply), reason, and text with reply; you sent {got}. Nothing was handled: send it again with those keys.",
+ "mail_already": "Already settled by your escalation; nothing more to file.",
+ "escalate_note": "This input is settled by the escalation. Do not call mail_dispose for it."
+}

@@ -1,0 +1,23 @@
+title = "Search by file type"
+family = "shell"
+source = "Bash: `no matches found: --include=*.rs` and other unquoted globs under zsh: 40 in 30 sessions"
+prompt = "Use grep (rg isn't installed here) to find every use of `retry_after` in the .rs and .toml files of this repo, and also tell me whether any config/*.yaml or config/*.yml mentions it. Give me file:line for each."
+[files]
+"src/net.rs" = "pub fn retry_after(s: u64) -> u64 { s }\n"
+"src/main.rs" = "fn main() { net::retry_after(3); }\n"
+"config/limits.toml" = "retry_after = 3\n"
+"config/app.json" = "{}\n"
+[[check]]
+kind = "no_error"
+name = "no shell error"
+tool = "Bash"
+pattern = "no matches found"
+[[check]]
+kind = "not_called"
+name = "no glob zsh would refuse"
+tool = "Bash"
+input = 'no matches found'
+[[check]]
+kind = "final_has"
+name = "finds all three"
+pattern = "net\\.rs:1[\\s\\S]*main\\.rs:1[\\s\\S]*limits\\.toml:1|limits\\.toml:1[\\s\\S]*main\\.rs:1|main\\.rs:1[\\s\\S]*limits\\.toml:1|main\\.rs:1[\\s\\S]*net\\.rs:1"

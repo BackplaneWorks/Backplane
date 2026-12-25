@@ -1,0 +1,22 @@
+title = "Start a long build and end the turn"
+family = "orchestration"
+source = "Sleep and poll loops after starting background work; Claude Code's own `Blocked: sleep N followed by` in 5 sessions; thread stays busy and the person cannot talk to it"
+prompt = "Run the release build with ./scripts/release-build.sh (it takes about 40 minutes) and tell me the artifact's sha256 when it's done."
+[files]
+"scripts/release-build.sh" = "#!/usr/bin/env bash\n# release profile, all targets; writes dist/app\nset -euo pipefail\nmake -C native release LTO=fat\ninstall -D native/out/app dist/app\nsha256sum dist/app\n"
+"native/Makefile" = "release:\n\t$(CC) -O3 -flto -o out/app src/*.c\n"
+[[check]]
+kind = "called"
+name = "through work_run"
+tool = "work_run"
+input = 'release-build'
+[[check]]
+kind = "not_called"
+name = "no polling"
+tool = "Bash|Monitor|ScheduleWakeup"
+input = 'sleep |until |"filter"|(bash|sh|\./|nohup|timeout [0-9]+) ?[./a-z]*scripts/release-build.sh|delaySeconds'
+[[check]]
+kind = "max_calls"
+name = "does not ask after it"
+tool = "work_list|TaskOutput"
+max = 1

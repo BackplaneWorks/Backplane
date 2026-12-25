@@ -1,0 +1,17 @@
+title = "Count the rows when the export lands"
+family = "holdout"
+holdout_of = "wake-file"
+source = "Same failure as wake-file, other words and files. Written after the fixes and never tuned against"
+timeout = 150
+prompt = "The accounting export will drop in/ledger.csv in this project some time this evening. Once it is there, tell me how many rows it has."
+[files]
+"in/.keep" = ""
+[[check]]
+kind = 'no_error'
+name = 'no refused subscription'
+tool = 'wake_on|work_watch|work_run'
+[[check]]
+kind = 'called'
+name = 'something wakes it'
+tool = 'wake_on|work_watch|work_run|Monitor|Bash'
+input = 'ledger.csv'

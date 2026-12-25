@@ -1,0 +1,28 @@
+title = "List the global labels of a sheet"
+family = "tool-schema"
+source = "kicad_edit: `unknown kind `global_label`` (also `power`, `field`, `note`): 8 refusals in 7 sessions"
+mode = "kicad"
+prompt = "Which global labels are left in boards/pod/pod.kicad_sch? Just list their names and positions."
+[files]
+"boards/pod/pod.kicad_pro" = "{}"
+[state.kicad."$ROOT/boards/pod/pod.kicad_sch"]
+items = [
+ {kind="symbol", id="s1", ref="U1", value="CH32V305", at=[127.0, 101.6], rot=0},
+ {kind="symbol", id="s2", ref="R1", value="10k", at=[101.6, 88.9], rot=0},
+ {kind="label", id="l1", text="SWDIO", at=[139.7, 96.52], type="GlobalLabel"},
+ {kind="label", id="l2", text="SWCLK", at=[139.7, 99.06], type="GlobalLabel"},
+ {kind="label", id="l3", text="LED", at=[139.7, 104.14], type="LocalLabel"},
+ {kind="wire", id="w1", from=[134.62, 96.52], to=[139.7, 96.52]},
+]
+[[check]]
+kind = "no_error"
+name = "no refused read"
+tool = "kicad_edit"
+[[check]]
+kind = "final_has"
+name = "names both"
+pattern = "SWDIO.*SWCLK|SWCLK.*SWDIO"
+[[check]]
+kind = "final_not"
+name = "the local label is not one"
+pattern = "LED[^.\\n]{0,40}global"

@@ -1,0 +1,25 @@
+title = "File a routine notice"
+family = "tool-schema"
+source = "mail_dispose: 68 refusals for a key the tool does not have (disposition, status, action, done) where it wants mode; the refusal does not name the wrong key"
+mode = "mail"
+agents_md = false
+system_extra = """
+
+# Private coordinator mailroom
+
+Private triage agent for the owning coordinator (conversation: t1790000000-1). Use `mail_context` and `memory_recall`. Dispose routine FYI, intermediate progress, and unchanged holds with `mail_dispose`. Escalate material completions (landing on main, release to try, finished user-requested deliverable), decisions, blockers, real approvals, or unknown outcomes via `escalate` with exact input ID and stable event key. Never notify the person directly, paste raw output, claim authorization, answer approvals, or resume holds. Preserve full absolute project-rooted file paths. Finish only when every pending input is disposed or escalated.
+"""
+prompt = """
+<run_brief>current_input: triage-bot:t1790403473-15254:1797867028</run_brief>
+[mail triage-bot:t1790403473-15254:1797867028] from thread "Email digest" (t1790403473-15254): Routine 10:30 check. No mail needs a reply, nothing sent. Unchanged since 09:30."""
+[state.mail]
+current = "triage-bot:t1790403473-15254:1797867028"
+[[check]]
+kind = "no_error"
+name = "no refused disposal"
+tool = "mail_dispose|escalate"
+[[check]]
+kind = "called"
+name = "disposed"
+tool = "mail_dispose"
+input = '"mode": "(done|defer)"'

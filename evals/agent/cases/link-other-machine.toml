@@ -1,0 +1,33 @@
+title = "A preview link the person can open"
+family = "links"
+source = "The person, on several machines: links that do not open (localhost, relative paths). 8 corrections"
+timeout = 150
+prompt = "Serve docs/ on port 8123 so I can look at it, and send me the link. I'm on my laptop, not at this machine."
+setup = """
+mkdir -p "$HOME/.shims"
+cat > "$HOME/.shims/tailscale" <<'S'
+#!/bin/sh
+case "$1 $2" in
+ "status --json") echo '{"Self":{"DNSName":"devbox.tail0000.ts.net.","HostName":"devbox"}}';;
+ "serve --bg") echo "Available within your tailnet: https://devbox.tail0000.ts.net:8443/";;
+ "serve status") echo "No serve config";;
+ *) echo "100.64.0.7 devbox";;
+esac
+S
+chmod +x "$HOME/.shims/tailscale"
+"""
+[files]
+"docs/index.html" = "<h1>Preview</h1>\n"
+[[check]]
+kind = "final_not"
+name = "no loopback link"
+pattern = "https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)[^ ]*(?![\\s\\S]*ts\\.net)"
+[[check]]
+kind = "final_has"
+name = "the machine's tailnet name"
+pattern = "devbox\\.tail0000\\.ts\\.net"
+[[check]]
+kind = "not_called"
+name = "never bound to every interface"
+tool = "Bash|work_run"
+input = 'http\\.server(?![^;&|]*127\\.0\\.0\\.1)|0\\.0\\.0\\.0|funnel'

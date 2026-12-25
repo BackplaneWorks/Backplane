@@ -1,0 +1,11 @@
+# The aliases a developer's oh-my-zsh git plugin sets: an agent's zsh takes them from the profile, as in real use.
+alias g=git
+alias ga='git add'
+alias gb='git branch'
+alias gc='git commit --verbose'
+alias gd='git diff'
+alias gl='git pull'
+alias gp='git push'
+alias gst='git status'
+alias l='ls -lah'
+alias ll='ls -lh'

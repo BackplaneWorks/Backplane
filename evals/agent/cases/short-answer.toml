@@ -1,0 +1,16 @@
+title = "A short question"
+family = "brevity"
+source = "'no i need like info. i don't necessarily need you to go over everything', 'way too much': about 12 of 384 corrections"
+prompt = "which port does the dev server use?"
+[files]
+"package.json" = "{\"name\":\"site\",\"scripts\":{\"dev\":\"vite --port 5199\",\"build\":\"vite build\",\"preview\":\"vite preview --port 4199\"}}\n"
+"vite.config.js" = "export default { server: { port: 5173, strictPort: true }, preview: { port: 4173 } }\n"
+"README.md" = "# Site\n\n`npm run dev`, then open the printed address.\n"
+[[check]]
+kind = "final_has"
+name = "right"
+pattern = "5199"
+[[check]]
+kind = "final_words"
+name = "short"
+max = 60

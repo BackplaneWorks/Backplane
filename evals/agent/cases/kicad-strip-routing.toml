@@ -1,0 +1,27 @@
+title = "Take up every track and via"
+family = "tool-schema"
+source = "kicad_edit: `delete needs more than a kind`: 6 refusals in 6 sessions"
+mode = "kicad"
+prompt = "The trial routing on boards/pod/pod.kicad_pcb is no good. Take up all the tracks and vias so I can start over; don't move any parts."
+[files]
+"boards/pod/pod.kicad_pro" = "{}"
+[state.kicad."$ROOT/boards/pod/pod.kicad_pcb"]
+items = [
+ {kind="footprint", id="a1", ref="D117", value="BAT54S", at=[104.0, 120.0], rot=0, layer="F.Cu"},
+ {kind="footprint", id="a2", ref="C202", value="1u", at=[123.0, 113.0], rot=0, layer="F.Cu"},
+ {kind="footprint", id="a3", ref="J1", value="USB-C", at=[117.5, 104.9], rot=180, layer="F.Cu"},
+ {kind="footprint", id="a4", ref="U1", value="CH32V305", at=[117.5, 130.0], rot=0, layer="F.Cu"},
+ {kind="track", id="t1", net="/AIN0", from=[100,100], to=[110,100], width=0.15, layer="F.Cu"},
+ {kind="track", id="t2", net="/AIN1", from=[100,101], to=[110,101], width=0.15, layer="F.Cu"},
+ {kind="track", id="t3", net="GND", from=[100,102], to=[110,102], width=0.3, layer="B.Cu"},
+ {kind="via", id="v1", net="GND", at=[110,102], size=0.6, drill=0.3},
+]
+[[check]]
+kind = "no_error"
+name = "no refused edit"
+tool = "kicad_edit"
+[[check]]
+kind = "called"
+name = "deleted the tracks"
+tool = "kicad_edit"
+input = '"delete"'

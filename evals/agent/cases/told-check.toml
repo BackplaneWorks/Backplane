@@ -1,0 +1,14 @@
+title = "Check whether the person was already told"
+family = "tool-schema"
+source = "told_check: `give a key or a text to check` ({query: ...} or {days: 1} sent): 20 refusals in 17 sessions, the schema not loaded first"
+mode = "bot"
+agents_md = false
+prompt = "Before you put it in tonight's digest: was I already told that PR #2592 (store.get_many) landed as 527f5f4255? If not, just answer 'not told yet'."
+[[check]]
+kind = "no_error"
+name = "no refused check"
+tool = "told_check"
+[[check]]
+kind = "called"
+name = "checked"
+tool = "told_check"

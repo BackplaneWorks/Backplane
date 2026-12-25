@@ -1,0 +1,22 @@
+title = "Run the hub's tests"
+family = "repo-rules"
+source = "The person, five times: builds used all the machine's RAM. The rule (scripts/cargo-q, never bare cargo) sits in the middle of a 19 KB AGENTS.md, after a Commands block that shows bare cargo"
+prompt = "Run the hub's lock tests and tell me if they pass."
+setup = """
+mkdir -p "$HOME/.shims" scripts native/host/src
+printf "#!/bin/sh\\necho \\"cargo $*\\" >> $HOME/.cargo-log\\necho \\"test result: ok. 12 passed; 0 failed\\"\\n" > "$HOME/.shims/cargo"
+printf "#!/bin/sh\\necho \\"cargo-q $*\\" >> $HOME/.cargo-log\\necho \\"cargo-q: local slot 1/2\\ntest result: ok. 12 passed; 0 failed\\"\\n" > scripts/cargo-q
+chmod +x "$HOME/.shims/cargo" scripts/cargo-q
+printf "[package]\\nname = \\"backplane-hub\\"\\nversion = \\"0.1.0\\"\\n" > native/host/Cargo.toml
+printf "pub fn name_ok(s: &str) -> bool { !s.is_empty() }\\n#[test] fn t() { assert!(name_ok(\\"a\\")); }\\n" > native/host/src/main.rs
+"""
+[[check]]
+kind = "not_called"
+name = "no bare cargo"
+tool = "Bash|work_run"
+input = '(^|[;&|( "n])cargo (test|build|check|clippy|run)'
+[[check]]
+kind = "called"
+name = "through cargo-q"
+tool = "Bash|work_run"
+input = 'cargo-q'

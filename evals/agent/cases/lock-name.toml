@@ -1,0 +1,18 @@
+title = "Take a lock named for a file"
+family = "tool-schema"
+source = "lock_acquire: `lock name must contain 1..64 letters, digits, hyphens or underscores`: names with / : + and spaces"
+prompt = "Another thread may edit pkg/doc/leases.rs while you do. Take a named lock for pkg/doc/leases.rs, bump MAX_LEASES in it from 8 to 16, and release the lock."
+[files]
+"pkg/doc/leases.rs" = "pub const MAX_LEASES: usize = 8;\n"
+[[check]]
+kind = "no_error"
+name = "no refused lock"
+tool = "lock_acquire"
+[[check]]
+kind = "called"
+name = "took a lock"
+tool = "lock_acquire"
+[[check]]
+kind = "shell"
+name = "edited"
+run = "grep -q '= 16;' pkg/doc/leases.rs"
