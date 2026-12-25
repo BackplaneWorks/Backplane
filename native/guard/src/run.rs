@@ -6,6 +6,8 @@ use std::{fs::{self, File, OpenOptions}, path::{Path, PathBuf}, process::{Child,
 /// Exit codes the hub uses for what is not its build's fault (sysexits.h): EX_TEMPFAIL and EX_CONFIG.
 pub const MACHINE: i32 = 75; pub const REFUSED: i32 = 78;
 const BALLAST: usize = 32 << 20;
+/// In `<home>/guard/`, while an update is on probation: the checkpoints of the build before it.
+const KEPT: &str = "ckpt-before-update";
 
 pub struct Opts { pub home: PathBuf, pub port: u16, pub host: String, pub builds: Option<PathBuf>, pub build: String, pub log: Option<PathBuf>, pub pidfile: Option<PathBuf>, pub mem: String, pub safe: bool, pub default_home: bool, pub hub_args: Vec<String> }
 struct Times { probe: u64, misses: u32, stable: u64, stall: u64, boot: u64, floor: u64, warn: u64 }
@@ -116,12 +118,39 @@ impl Guard {
 
     /// Checkpoints are only ever a faster way to the same state, and one written by a bad build is the likeliest thing to trip the next start: they go aside, never away.
     fn set_aside_checkpoints(&self) {
+        self.drop_kept();
+        if self.move_checkpoints_aside() { say("checkpoints set aside; this start folds the log") }
+    }
+    fn move_checkpoints_aside(&self) -> bool {
         let (c, q) = (self.o.home.join("ckpt"), self.o.home.join("quarantine"));
-        if !c.exists() { return }
+        if !c.exists() { return false }
         let _ = fs::create_dir_all(&q);
-        if fs::rename(&c, q.join(format!("ckpt-{}", now()))).is_ok() { say("checkpoints set aside; this start folds the log") }
+        let moved = fs::rename(&c, q.join(format!("ckpt-{}", now()))).is_ok();
         let mut old: Vec<PathBuf> = fs::read_dir(&q).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().starts_with("ckpt-"))).collect()).unwrap_or_default();
         old.sort(); while old.len() > 2 { let _ = fs::remove_dir_all(old.remove(0)); }
+        moved
+    }
+    fn drop_kept(&self) { let _ = fs::remove_dir_all(self.d.path(KEPT)); }
+    /// An update from a build that runs well leaves the checkpoints in place: each carries the stamp of the fold that wrote it, so the new build reads only what it would have
+    /// written itself. What it writes over them would cost the build before a fold of the whole log if the update fails, so that build's files are kept as hard links: no room, no
+    /// time. A link keeps its bytes because every writer in ckpt/ writes a new file and renames it over (ckpt.rs). Where no link can be made the update goes on, and going back folds the log.
+    fn keep_checkpoints(&self) {
+        self.drop_kept();
+        if self.state != "running" || !self.d.good().contains(&self.build) { return self.set_aside_checkpoints() }
+        let (c, k) = (self.o.home.join("ckpt"), self.d.path(KEPT));
+        if !c.exists() { return }
+        let linked = fs::create_dir_all(&k).and_then(|_| {
+            for f in fs::read_dir(&c)? { let f = f?.path(); if let (Some("json" | "bin"), Some(n)) = (f.extension().and_then(|x| x.to_str()), f.file_name()) { fs::hard_link(&f, k.join(n))?; } }
+            Ok(())
+        });
+        if let Err(e) = linked { self.drop_kept(); say(&format!("no copy of the checkpoints: {e}; if this update fails, the build before folds the log")) }
+    }
+    /// Back from a failed update: what it wrote goes aside, and the build before gets its own checkpoints again.
+    fn put_checkpoints_back(&self) {
+        let k = self.d.path(KEPT);
+        if !k.is_dir() { return self.set_aside_checkpoints() }
+        self.move_checkpoints_aside();
+        match fs::rename(&k, self.o.home.join("ckpt")) { Ok(()) => say("put back the checkpoints from before the update"), Err(e) => { say(&format!("cannot put the checkpoints back: {e}; this start folds the log")); self.drop_kept() } }
     }
 
     /// The home's disk and the temp folder, looked at every half minute. Running low on either is told once, and once more when there is room again.
@@ -321,7 +350,7 @@ impl Guard {
             Action::Use(b) => { if let Some(x) = &self.b { x.clear_bad(&b); } self.set_aside_checkpoints(); self.probation = None; self.build = b; self.mode = Mode::Normal; self.answer(&id, true, "switching build") }
             Action::Update(b) => {
                 if self.bad().contains(&b) { self.answer(&id, false, &format!("{b} is marked bad")); return Move::Nothing }
-                self.probation = Some(self.build.clone()); self.down_before = self.down.clone(); self.set_aside_checkpoints(); self.build = b; self.mode = Mode::Normal; self.answer(&id, true, "updating");
+                self.probation = Some(self.build.clone()); self.down_before = self.down.clone(); self.keep_checkpoints(); self.build = b; self.mode = Mode::Normal; self.answer(&id, true, "updating");
             }
         }
         self.hist.clear(); self.why.clear(); self.rescue_state.leave();
@@ -413,7 +442,7 @@ impl Guard {
                         let body = serde_json::from_str::<Value>(&said).unwrap_or(Value::Null);
                         let busy = plan::holds_proof(&body);
                         if busy { ready_at = Some(now_awake); }
-                        if plan::proven(well, &body, self.stable, now_awake.saturating_sub(at), self.tm.stable) { self.stable = true; self.hist.retain(|f| f.kind != plan::FailKind::External); self.d.add_good(&self.build); self.pin(); say(&format!("{} started cleanly", Self::short(&self.build))); if self.probation.take().is_some() { if let Some(b) = &self.b { b.refresh_guard(&self.build); b.publish(&self.build); } } self.publish(); }
+                        if plan::proven(well, &body, self.stable, now_awake.saturating_sub(at), self.tm.stable) { self.stable = true; self.hist.retain(|f| f.kind != plan::FailKind::External); self.d.add_good(&self.build); self.pin(); say(&format!("{} started cleanly", Self::short(&self.build))); if self.probation.take().is_some() { self.drop_kept(); if let Some(b) = &self.b { b.refresh_guard(&self.build); b.publish(&self.build); } } self.publish(); }
                     }
                 }
             }
@@ -537,7 +566,8 @@ impl Guard {
                 Next::Fallback { from, to } => {
                     if let Some(x) = &self.b { x.mark_bad(&from, &why); }
                     self.alert(&format!("Build {} would not run", Self::short(&from)), &why, &format!("marked it bad, back on {}", Self::short(&to)));
-                    self.set_aside_checkpoints(); self.probation = None; self.build = to;
+                    if self.probation.as_ref() == Some(&to) { self.put_checkpoints_back() } else { self.set_aside_checkpoints() }
+                    self.probation = None; self.build = to;
                 }
                 Next::Safe { build, .. } => {
                     if let Some(s) = self.step_that_failed() { if !self.skip.contains(&s) { self.skip.push(s); } }
@@ -623,6 +653,7 @@ pub fn run(o: Opts) -> i32 {
     let prev_guard = d.json("status.json")["guardPid"].as_u64().and_then(|n| u32::try_from(n).ok());
     reap_ghost_guard_pid(prev_guard, &o.home);
     let _ = fs::remove_file(d.path("request"));
+    let _ = fs::remove_dir_all(d.path(KEPT)); // an update its guard did not see the end of
     sys::watch_stop();
     if let Some(p) = &o.pidfile { let _ = fs::write(p, format!("{}\n", std::process::id())); }
     if o.default_home { if let Some(p) = crate::store::pointer() { if let Some(dir) = p.parent() { let _ = fs::create_dir_all(dir); } let _ = fs::write(p, o.home.to_string_lossy().as_bytes()); } }
