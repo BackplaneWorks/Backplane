@@ -35,6 +35,9 @@ async fn rig(plan: &str) -> Rig {
 impl Rig {
     fn go(&self) { std::fs::write(self.sd.join("claude.go"), "").unwrap() }
     fn shown(&self) -> Vec<String> { self.hub.paras.shown(T1).into_iter().map(|x| x.1).collect() }
+    /// Nothing is shown any more. An event is in the log a moment before it joins the model, and only then its paragraphs go (`Paras::committed`).
+    async fn gone(&self, why: &str) { let end = Instant::now() + Duration::from_secs(10); while !self.shown().is_empty() && Instant::now() < end { tokio::time::sleep(Duration::from_millis(10)).await }
+        assert!(self.shown().is_empty(), "{why}: {:?}", self.shown()); }
     /// waits till `n` pieces of text were taken, and what came with them
     async fn deltas(&self, n: u64) { let end = Instant::now() + Duration::from_secs(30); while self.ag.stats.deltas.load(Relaxed) < n && Instant::now() < end { tokio::time::sleep(Duration::from_millis(10)).await }
         assert_eq!(self.ag.stats.deltas.load(Relaxed), n, "pieces of text"); tokio::time::sleep(Duration::from_millis(400)).await; }
@@ -51,7 +54,7 @@ impl Rig {
     assert_eq!(r.posted(|ev| ev.iter().any(|e| e["text"] == "Zero.\n\nend")).await, ["Zero.\n\nend"], "a block already posted stays");
     r.go(); r.deltas(4).await; assert_eq!(r.shown(), ["One.\n\nOther."], "the last attempt's paragraphs, once");
     r.go(); assert_eq!(r.posted(|ev| ev.iter().any(|e| e["text"] == LAST)).await, ["Zero.\n\nend", LAST]);
-    assert!(r.shown().is_empty(), "the message took their place while the turn still runs");
+    r.gone("the message took their place while the turn still runs").await;
     r.go(); assert_eq!(r.posted(|ev| ev.iter().any(|e| turn_is(e, "completed"))).await, ["Zero.\n\nend", LAST]);
     r.ag.shutdown();
 }
@@ -62,17 +65,17 @@ impl Rig {
     // stopped while it waits to ask again: nothing of the text the program threw away
     let r = rig("a r w").await;
     r.deltas(1).await; rpc(&r.hub, "turn.interrupt", json!({"thread":T1})).await;
-    assert!(r.posted(|ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await.is_empty()); assert!(r.shown().is_empty()); r.ag.shutdown();
+    assert!(r.posted(|ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await.is_empty()); r.gone("stopped").await; r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_program_that_gives_up_leaves_the_error_and_no_text() {
     let r = rig("z a r a e fail").await;
-    assert_eq!(r.posted(|ev| ev.iter().any(|e| turn_is(e, "failed"))).await, ["Zero.\n\nend"]); assert!(r.shown().is_empty()); r.ag.shutdown();
+    assert_eq!(r.posted(|ev| ev.iter().any(|e| turn_is(e, "failed"))).await, ["Zero.\n\nend"]); r.gone("given up").await; r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_stream_that_ends_unfinished_with_no_retry_told_is_thrown_away_too() {
     // the whole answer comes at once, in other words
     let r = rig("a w e w m w ok").await;
     r.deltas(1).await; assert_eq!(r.shown(), ["One.\n\nTwo."]); r.go(); tokio::time::sleep(Duration::from_millis(600)).await; assert!(r.shown().is_empty(), "{:?}", r.shown());
-    r.go(); assert_eq!(r.posted(|ev| ev.iter().any(|e| e["text"] == LAST)).await, [LAST]); assert!(r.shown().is_empty()); r.go(); r.posted(|ev| ev.iter().any(|e| turn_is(e, "completed"))).await; r.ag.shutdown();
+    r.go(); assert_eq!(r.posted(|ev| ev.iter().any(|e| e["text"] == LAST)).await, [LAST]); r.gone("the message is there").await; r.go(); r.posted(|ev| ev.iter().any(|e| turn_is(e, "completed"))).await; r.ag.shutdown();
     let r = rig("a e b w").await; // and a Stop then
     r.deltas(2).await; rpc(&r.hub, "turn.interrupt", json!({"thread":T1})).await; assert_eq!(r.posted(|ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await, [LAST]); r.ag.shutdown();
 }
