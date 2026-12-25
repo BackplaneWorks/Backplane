@@ -64,20 +64,8 @@ impl Doc {
         s.read_to_end(&mut v).ok()?;
         Some(v)
     }
-    /// Every stream's path, storages walked (for diagnostics and tests).
-    pub fn streams(&self) -> Vec<String> {
-        self.cf.walk().filter(|e| e.is_stream()).map(|e| write::entry_path(e.path())).collect()
-    }
 }
 
-/// The bytes a `cp1252` string was read from (it maps every byte to a character of its own)
-fn cp1252_bytes(s: &str) -> Vec<u8> {
-    s.chars().map(|c| match c as u32 { u @ (0..=0x7F | 0xA0..=0xFF | 0x81 | 0x8D | 0x8F | 0x90 | 0x9D) => u as u8, _ => cp_hi(c) }).collect()
-}
-fn cp_hi(c: char) -> u8 {
-    const HI: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
-    HI.chars().position(|h| h == c).map_or(b'?', |i| 0x80 + i as u8)
-}
 /// Characters Chinese text in a GBK document has: CJK ideographs, punctuation and full-width forms, kana, bopomofo, and the
 /// Greek, Cyrillic, pinyin, numbered, box-drawing and other symbols of GB 2312's first rows
 fn gbk_char(c: char) -> bool {
@@ -119,14 +107,14 @@ pub fn code_page<'a>(rs: impl IntoIterator<Item = &'a Props>) -> Cp {
     let (mut vote, mut common, mut all) = (0, false, true);
     for r in rs {
         vote += r.1.vote;
-        for k in &r.1.keys { if let Some(v) = r.0.get(k) { let b = cp1252_bytes(v); all = all && gbk(&b).is_some(); common = common || common_hanzi(&b) } }
+        for k in &r.1.keys { if let Some(v) = r.0.get(k) { let b = write::to_cp1252(v); all = all && gbk(&b).is_some(); common = common || common_hanzi(&b) } }
     }
     if vote > 0 || vote == 0 && common && all { Cp::Gbk } else { Cp::Western }
 }
 /// The records' 8-bit values (those without a `%UTF8%` twin) in the code page `cp`, once: the records forget which they were
 pub fn recode(rs: &mut [Props], cp: Cp) {
     for r in rs {
-        if cp != Cp::Western { for k in &r.1.keys { if let Some(v) = r.0.get_mut(k) { *v = text8(&cp1252_bytes(v), cp) } } }
+        if cp != Cp::Western { for k in &r.1.keys { if let Some(v) = r.0.get_mut(k) { *v = text8(&write::to_cp1252(v), cp) } } }
         r.1.keys.clear();
     }
 }
@@ -334,7 +322,7 @@ mod tests {
         assert_eq!(rs[0].get("TEXT"), "R1");
         // the bytes come back from the Windows-1252 reading exactly
         let all: Vec<u8> = (0..=255).collect();
-        assert_eq!(cp1252_bytes(&cp1252(&all)), all);
+        assert_eq!(write::to_cp1252(&cp1252(&all)), all);
         assert_eq!(text8(&g("电阻"), Cp::Gbk), "电阻");
         assert_eq!(text8(b"\xb5", Cp::Western), "µ");
     }

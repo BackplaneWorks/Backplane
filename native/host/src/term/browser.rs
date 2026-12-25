@@ -23,7 +23,6 @@ const ACTIVE_WATCH_GRACE: Duration = Duration::from_secs(10);
 /// Teach.refusal
 pub const REFUSAL: &str = "The person has the browser (teaching or taking over); wait for them to hand it back.";
 const NO_HELPER: &str = "the Backplane browser could not start: no backplane-browser helper next to the hub, in ~/.local/share/backplane or on PATH (set BACKPLANE_BROWSER=/path, or build it with scripts/build-browser.sh)";
-pub const PREVIEW: &[&str] = &["preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status"];
 
 #[derive(Default)]
 struct St { input: Option<mpsc::Sender<String>>, pid: Option<u32>, exited: Option<watch::Receiver<bool>>, last_active: Option<std::time::Instant>, pending: HashMap<u64, oneshot::Sender<String>>, next: u64, gen: u64, drive: HashMap<String, String>, tabs: HashMap<String, String>, cast: HashMap<String, std::time::Instant>, far_watchers: HashMap<(String, String), (std::time::Instant, Option<std::time::Instant>)>, downloads: Vec<(String, PathBuf, String)> }

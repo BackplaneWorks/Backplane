@@ -25,7 +25,7 @@ pub fn chips(far: &Far, un: &Unified, pick: &str) -> Value { if far.is_empty() {
 pub fn join_map<'a>(joined: &'a HashMap<String, String>, pick: &str) -> Option<&'a HashMap<String, String>> { if pick.is_empty() { Some(joined) } else { None } }
 
 fn setting<'a>(st: &'a State, k: &str) -> &'a str { st.settings.get(k).map(String::as_str).unwrap_or("") }
-fn ms(at: u64) -> u64 { super::ms(at) }
+use super::ms;
 
 /// A linked machine's thread as the list rows have it. `project` is the id the phone files it under (this hub's project when the repository is one).
 pub fn thread_json(id: &str, st: &State, project: &str, mark: &Value, preview: &str) -> Option<Value> {

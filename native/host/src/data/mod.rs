@@ -223,10 +223,6 @@ pub(crate) fn open_ask_counts(hub: &Hub) -> HashMap<String, u64> {
     m
 }
 /// (pinned, on the Settled shelf, when it was settled in unix ms): the desktop's own shelf (shelf.rs: a manual settle or an unsettle wins over the clock, a snooze is not a settle).
-fn flags(hub: &Hub, id: &str) -> (bool, bool, u64) {
-    let _ = hub;
-    crate::statehost::policies().and_then(|p| p.with_state(|st| st.threads.get(id).map(shelf_flags))).flatten().unwrap_or((false, false, 0))
-}
 pub(crate) fn shelf_flags(t: &crate::state::Thread) -> (bool, bool, u64) {
     let settled = crate::shelf::shelf_of(t) == crate::shelf::Shelf::Settled;
     (t.pinned, settled, if settled { ms(t.settled_at) } else { 0 })
@@ -2470,11 +2466,7 @@ fn live_pushes(f: &Value, subs: &Subs) -> Vec<Value> {
         "clone.repos" => out.push(json!({"t":"d","k":"clone.repos"})),
         "clone.signin" => out.push(json!({"t":"d","k":"clone.signin","signin":f["signin"]})),
         // the hub the person's home moved to (net/homemove.rs): the phone adds it by itself
-        "info" => if let Some(m) = f["info"].as_object() {
-            // the hub offer, and what the management windows and checks draw (feature "mgmt"): the phones show the same panels
-            let keep: serde_json::Map<String, Value> = m.iter().filter(|(k, _)| phone_info(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-            if !keep.is_empty() { out.push(json!({"t":"info","info":keep})) }
-        },
+        "info" => out.extend(phone_info_frame(f)),
         _ => {}
     }
     out

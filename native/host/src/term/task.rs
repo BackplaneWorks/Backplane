@@ -159,7 +159,6 @@ pub fn step(st: &Run, i: &In) -> Run {
         Run::Ended(s) => Run::Ended(s.clone()),
     }
 }
-pub fn alert_key(run: &str, n: u64) -> String { format!("task-{run}-{n}") }
 /// Run.alerts: only on entering a pause, so a run that keeps waiting alerts once.
 pub fn alerts(before: &Run, after: &Run) -> bool { !matches!(before, Run::Waiting { .. }) && matches!(after, Run::Waiting { .. }) }
 

@@ -213,13 +213,8 @@ pub fn ascii_pas(src: &str) -> String {
 /// every character past ASCII), because Altium saves a TStringList in the ANSI code page and has no TEncoding; anything else is
 /// read as Windows-1252, never dropped.
 pub fn decode_out(b: &[u8]) -> String {
-    let s = match std::str::from_utf8(b) { Ok(s) => s.to_string(), Err(_) => b.iter().map(|&x| cp1252(x)).collect() };
+    let s = match std::str::from_utf8(b) { Ok(s) => s.to_string(), Err(_) => super::cp1252(b) };
     unescape(&s)
-}
-fn cp1252(b: u8) -> char {
-    const HI: [u16; 32] = [0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
-        0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178];
-    if (0x80..0xA0).contains(&b) { char::from_u32(HI[(b - 0x80) as usize] as u32).unwrap_or('?') } else { b as char }
 }
 /// `\\` and `\uXXXX` (UTF-16 units, pairs joined) back to text; any other backslash stays as it is.
 pub fn unescape(s: &str) -> String {

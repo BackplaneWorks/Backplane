@@ -4,7 +4,7 @@
 //!
 //! The Transform is synchronous, so it reads the settings it needs (`account.default.*`, `account.thread.*`) from a mirror kept by an Observer over committed
 //! batches and filled once at start from the log; within a batch, earlier events count (a default set and a thread created in one commit).
-use super::accounts::{binding_key, created};
+use super::accounts::created;
 use crate::{api::{Observer, Transform}, hub::Hub};
 use serde_json::Value;
 use std::{collections::HashMap, sync::{Arc, Mutex}};
@@ -93,9 +93,6 @@ impl Transform for Bindings {
 impl Observer for Bindings {
     fn committed(&self, _hub: &Arc<Hub>, events: &[Value], _first: u32) { self.apply(events) }
 }
-/// The key a thread's binding for `provider` lives at (re-exported for tests).
-pub fn key(id: &str, provider: &str) -> String { binding_key(id, provider) }
-
 #[cfg(test)]
 mod tests {
     use super::*; use serde_json::json;

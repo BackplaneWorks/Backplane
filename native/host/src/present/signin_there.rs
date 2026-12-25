@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 pub const ACTIONS: &[&str] = &["machine-signin-open", "machine-signin-close", "machine-signin", "machine-signin-shell", "machine-signin-key", "machine-signin-keymode",
     "machine-signin-stop", "machine-signin-install", "machine-signin-check", "machine-signin-sync", "machine-signin-sync-cancel", "secret-save"];
 /// The fields its rows carry: both masked boxes (`secret` and `vault`), typed text the client holds until its Send.
-#[allow(dead_code)] // for setup's step (lane F), which draws these rows
 pub const FIELDS: &[&str] = &["sikeys", "sicode"];
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
@@ -125,8 +124,7 @@ pub fn google_row(v: &str, name: &str, p: &Value) -> Value {
 }
 
 /// The Claude sync token's row: made here, it reaches every linked machine by itself; or the sign-in making it, with its link and the code box.
-pub fn sync_row(link: &str, name: &str, local: &Value, there: &Value) -> Value {
-    let _ = link;
+pub fn sync_row(name: &str, local: &Value, there: &Value) -> Value {
     let a = &local["attempt"];
     if a["busy"] == true {
         let mut b = vec![]; if !s(a, "url").is_empty() { b.push(btn("Open the link", "open-url", s(a, "url"), true)) }
@@ -163,7 +161,7 @@ pub fn rows(link: &str, info: &Value) -> Vec<Value> {
     if !s(&p, "error").is_empty() { r.push(toned(row("Could not reach it", s(&p, "error"), vec![btn("Try again", "machine-signin-open", link, true)]), "bad")) }
     let data = &p["data"];
     if data["providers"].as_array().is_none() { if s(&p, "error").is_empty() { r.push(toned(row("Asking it", "Checking what is installed there.", vec![]), "dim")) } return r }
-    let mut sync = sync_row(link, name, &p["local"], data);
+    let mut sync = sync_row(name, &p["local"], data);
     sync["provider"] = json!("claude"); sync["scope"] = json!("synced");
     sync["phase"] = json!(if !s(&p,"syncError").is_empty() { "failed" } else if sync["tone"] == "ok" { "signed-in" } else if p["local"]["attempt"]["busy"] == true { if s(&p["local"]["attempt"],"url").is_empty() { "signing-in" } else { "oauth" } } else if sync["buttons"].as_array().is_some_and(Vec::is_empty) { "verifying" } else { "installed" });
     if sync["phase"] == "failed" { sync["note"] = p["syncError"].clone(); sync["tone"] = json!("bad"); }

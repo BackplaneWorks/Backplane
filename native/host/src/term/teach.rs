@@ -11,7 +11,6 @@ pub const MAX_BOTS: usize = 1024;
 pub const LIMIT: u64 = 600;
 /// The most bytes the draft takes in an info value (Hub::set_info allows 64 KiB).
 pub const INFO_MAX: usize = 60_000;
-pub const REFUSAL: &str = super::browser::REFUSAL;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TeachBot { pub bot: String, pub drive: String, pub mode: String, pub start: u64, pub steps: Vec<Step> }
@@ -69,7 +68,7 @@ impl TeachBot {
 pub fn note(text: &str) -> J { json!({"do":"note","value":text}) }
 
 #[derive(Default)]
-pub struct Teach { bots: HashMap<String, TeachBot>, alerted: Vec<String> }
+pub struct Teach { bots: HashMap<String, TeachBot> }
 impl Teach {
     pub fn get(&self, bot: &str) -> TeachBot { self.bots.get(bot).cloned().unwrap_or_else(|| TeachBot::blank(bot)) }
     /// The bot's state replaced; an idle bot leaves the map. False when the map is full and the bot is new (the caller refuses the teach).
@@ -78,13 +77,8 @@ impl Teach {
         if !self.bots.contains_key(&b.bot) && self.bots.len() >= MAX_BOTS { return false }
         self.bots.insert(b.bot.clone(), b); true
     }
-    /// Teach.bot_may: whether the bot may use its own browser now (preview_* calls).
-    pub fn bot_may(&self, bot: &str) -> bool { task::can_bot(&self.get(bot).drive) }
     /// Every bot with something to say, for a joining client's info (sorted for a stable answer).
     pub fn info(&self) -> Vec<(String, String)> { let mut ids: Vec<&String> = self.bots.keys().collect(); ids.sort(); ids.into_iter().flat_map(|i| self.bots[i].kvs()).collect() }
-    pub fn alerted(&self, key: &str) -> bool { self.alerted.iter().any(|k| k == key) }
-    /// The key noted as alerted (the newest 64 kept).
-    pub fn alert_mark(&mut self, key: &str) { self.alerted.insert(0, key.into()); self.alerted.truncate(64) }
     /// Bots whose recording has run out (Hub.tch.tick).
     pub fn expired(&self, now: u64) -> Vec<String> { self.bots.values().filter(|b| b.expired(now)).map(|b| b.bot.clone()).collect() }
 }

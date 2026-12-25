@@ -19,7 +19,6 @@
 //! restart cut its turn; cleared when a turn starts), `sidebar.fold.<key>` (the person folded a project row: when; its threads are not listed under
 //! it, its counts still are, and a thread of it that needs the person is still in Needs you).
 use super::merged::{MergedProject, MergedThread};
-use crate::shelf::{shelf_of, Shelf};
 use crate::state::{State, Turn};
 use serde_json::{json, Value};
 use std::borrow::Cow;

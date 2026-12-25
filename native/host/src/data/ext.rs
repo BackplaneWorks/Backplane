@@ -25,8 +25,6 @@
 //! through (never for a turn's end or an ask by themselves: native/host/src/push), and `{"k":"clear","keys","badge"}` when one is dealt with.
 use super::*;
 
-pub const FEATURES: &[&str] = &["actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "layers", "onboard", "push", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "devices", "find", "notifysettings", "ring", "threadContext", "chats", "codereview"];
-
 const THREAD_ACTS: &[&str] = &["pin", "unpin", "settle", "unsettle", "archive", "unarchive", "delete", "detach", "back"];
 
 /// The composer's chip as the desktop draws it: "claude / opus / high".

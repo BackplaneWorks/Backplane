@@ -420,7 +420,6 @@ impl Terms {
         self.launch(&key, &self.shell, &["-l".to_string()], cwd, cols, rows, &title, true).await.map_err(|e| format!("could not start {} in {}: {}", self.shell, cwd, e))?;
         Ok(key)
     }
-    pub async fn known(&self, key: &str) -> bool { self.read_known(key).await }
     /// A program of its own on a pty under `key` (a sign-in another machine asked for, settings/accounts_there.rs): `prog args` with no shell after it,
     /// or the login shell when `prog` is empty. One already running under `key` is hung up first.
     pub async fn run_alone(self: &Arc<Self>, key: &str, title: &str, cwd: &str, prog: &str, args: &[String], cols: u16, rows: u16) -> Result<i32, String> {

@@ -292,7 +292,7 @@ impl Google {
 // ---- the route the browser comes back to ----
 
 struct Route(Weak<Google>);
-fn page(status: &'static str, msg: &str) -> HttpReply {
+pub(crate) fn page(status: &'static str, msg: &str) -> HttpReply {
     let esc = msg.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     HttpReply { status, ctype: "text/html; charset=utf-8".into(), extra: "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n".into(),
         body: format!("<!doctype html><meta charset=\"utf-8\"><title>Backplane</title><body style=\"font:14px system-ui,sans-serif;margin:40px\"><p>{esc}</p></body>").into_bytes() }

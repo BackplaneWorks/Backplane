@@ -11,7 +11,6 @@
 //! * The switch itself is `accounts.choose` / `fallback.switch` (commands/plan.rs): the same planner as the person's pick, which keeps each account's native session (a session
 //!   belongs to one account's own store; the CLI cannot resume it under another login) and hands over what the account taking over has not seen. The turn then starts again.
 //! * Once the account a thread left has reset, the thread goes back to it between turns (`returns`).
-//! NOT ported: the preflight that also chooses on a manual start of a held thread (a person's message to a held account finds out on the provider's answer, then fails over).
 use super::{accounts, fallback as fb, models};
 use crate::{agents::{rules, Agents}, api::{Caller, Fut, Ticker}, hub::{now_ms, Hub}};
 use serde_json::{json, Value};

@@ -58,21 +58,14 @@ impl RpcHandler for SettingSet {
             let _fav_guard = if key == super::models::FAVORITES_KEY { Some(favorites_lock().lock().await) } else { None };
             let at = now_ms() / 1000;
             let mut batch = vec![json!({"$":"SettingSet","key":key,"value":value,"at":at})];
-            if key == "agent.provider" {
-                let prev_prov = hub.setting("agent.provider").await.unwrap_or_default();
-                let cur_model = hub.setting("agent.model").await.unwrap_or_default();
+            if matches!(key, "agent.provider" | "text.provider") {
+                let model_key = if key == "agent.provider" { "agent.model" } else { "text.model" };
+                let prev_prov = hub.setting(key).await.unwrap_or_default();
+                let cur_model = hub.setting(model_key).await.unwrap_or_default();
                 let prev_norm = if prev_prov.is_empty() { "claude" } else { prev_prov.as_str() };
                 let next_norm = if value.is_empty() { "claude" } else { value };
                 if !cur_model.is_empty() && (next_norm != prev_norm || !super::models::model_compatible(next_norm, &cur_model, Some(&info))) {
-                    batch.push(json!({"$":"SettingSet","key":"agent.model","value":"","at":at}));
-                }
-            } else if key == "text.provider" {
-                let prev_prov = hub.setting("text.provider").await.unwrap_or_default();
-                let cur_model = hub.setting("text.model").await.unwrap_or_default();
-                let prev_norm = if prev_prov.is_empty() { "claude" } else { prev_prov.as_str() };
-                let next_norm = if value.is_empty() { "claude" } else { value };
-                if !cur_model.is_empty() && (next_norm != prev_norm || !super::models::model_compatible(next_norm, &cur_model, Some(&info))) {
-                    batch.push(json!({"$":"SettingSet","key":"text.model","value":"","at":at}));
+                    batch.push(json!({"$":"SettingSet","key":model_key,"value":"","at":at}));
                 }
             } else if key == "fallback.add.provider" {
                 let prev_prov = hub.setting("fallback.add.provider").await.unwrap_or_default();

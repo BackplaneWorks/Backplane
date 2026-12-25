@@ -579,10 +579,6 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
 /// What the viewers draw over the board (bands and regions, the floorplanner's look per state): corridors as bands along their
 /// path at their width, plane regions as their outline; millimetres, board coordinates. At most `MAX_POINTS` points in all (the info's bound).
 pub const MAX_POINTS: usize = 3000;
-pub fn draw(plan: &Value, rows: &[(String, Value)]) -> Value {
-    draw_enriched(plan, rows, &std::collections::HashMap::new())
-}
-
 fn take_pts(left: &mut usize, pts: &Value) -> Option<Value> {
     let n = pts.as_array().map_or(0, Vec::len);
     if n == 0 || n > *left { return None }

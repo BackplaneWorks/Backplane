@@ -1319,8 +1319,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
 }
 
 /// The API keys the hub keeps by name (never a value): a list with Forget (asks once), and a form: a name and the key, saved straight to the hub (the key is a vault field, never an action).
-fn keys(st: &State, session: &Value, info: &Value) -> Vec<Value> {
-    let _ = st;
+fn keys(session: &Value, info: &Value) -> Vec<Value> {
     let home = info["home"].as_str().unwrap_or("");
     let text = if home.is_empty() { String::new() } else { crate::settings::keys::names_kept(std::path::Path::new(home)) };
     let names: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
@@ -1901,7 +1900,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             r.extend(limits_rows(st, session));
             r.push(head("Usage"));
             r.extend(usage(st));
-            r.extend(keys(st, session, info));
+            r.extend(keys(session, info));
             r.push(head("Hardware ordering"));
             r.extend(ordering(st));
             let chain = crate::settings::fallback::chain_of(st.settings.get("fallback.chain").map(String::as_str));
@@ -2078,8 +2077,7 @@ pub fn view(st: &State, session: &Value, info: &Value) -> Value {
 }
 
 // ---- actions ----
-fn send(session: &Value, hub: &str, m: &str, p: Value, extra: &mut Vec<Value>, rid: &mut u64) {
-    let _ = session;
+fn send(hub: &str, m: &str, p: Value, extra: &mut Vec<Value>, rid: &mut u64) {
     extra.push(json!({"type": "send", "hub": hub, "text": json!({"id": *rid, "m": m, "p": p}).to_string()}));
     *rid += 1;
 }
@@ -2096,9 +2094,9 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             let value = canon(value);
             let p = if PAGES.iter().any(|(id, _)| *id == value) { value } else { "" };
             // opening a page (Notifications holds the webhook) fills its fields from the saved settings (Settings.seed): the drafts are dropped so the saved values show
-            if p == "voice" { send(session, hub, "bots.voice", json!({"op": "status"}), &mut cmds, &mut rid); } // what is downloaded, the key's mask and the microphones are read afresh
-            if p == "voice" { send(session, hub, "ring.search", json!({}), &mut cmds, &mut rid); } // the list and the setup as they stand now, the search kept
-            if p == "machines" { send(session, hub, "machines.page.act", json!({"action": "machine-steps-refresh", "value": "", "fields": {}}), &mut cmds, &mut rid); } // each linked machine is asked what agents it has
+            if p == "voice" { send(hub, "bots.voice", json!({"op": "status"}), &mut cmds, &mut rid); } // what is downloaded, the key's mask and the microphones are read afresh
+            if p == "voice" { send(hub, "ring.search", json!({}), &mut cmds, &mut rid); } // the list and the setup as they stand now, the search kept
+            if p == "machines" { send(hub, "machines.page.act", json!({"action": "machine-steps-refresh", "value": "", "fields": {}}), &mut cmds, &mut rid); } // each linked machine is asked what agents it has
             let mut patch = json!({"drafts": {"@settings.page": p, "@f.whurl": Value::Null, "@f.qfrom": Value::Null, "@f.qto": Value::Null, "@quiet.err": "", "@f.whsec": Value::Null, "@hook.err": "", "@f.tzname": "", "@tz.err": "", "@f.kpath": Value::Null, "@f.fpath": Value::Null, "@kinstall": "", "@f.kname": "", "@keys.rm": "", "@key.err": ""}});
             // a page asked for while Settings is shut (the KiCad pane's Install Backplane KiCad): Settings opens on it in this one action. A
             // flag sent just before it carries the same session, so this one's answer would overwrite its opening and leave Settings shut
@@ -2108,17 +2106,17 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             }
             patch
         }
-        "dev-star" => { send(session, hub, "star.replay", json!({}), &mut cmds, &mut rid); json!({"open": {"settings": false}}) }
-        "agent-update" => { send(session, hub, "onboard.install", json!({"tool": format!("update:{value}")}), &mut cmds, &mut rid); json!({}) }
-        "update-check" => { send(session, hub, "update.check", json!({}), &mut cmds, &mut rid); json!({}) }
-        "update-now" => { send(session, hub, "update.now", json!({}), &mut cmds, &mut rid); json!({}) }
+        "dev-star" => { send(hub, "star.replay", json!({}), &mut cmds, &mut rid); json!({"open": {"settings": false}}) }
+        "agent-update" => { send(hub, "onboard.install", json!({"tool": format!("update:{value}")}), &mut cmds, &mut rid); json!({}) }
+        "update-check" => { send(hub, "update.check", json!({}), &mut cmds, &mut rid); json!({}) }
+        "update-now" => { send(hub, "update.now", json!({}), &mut cmds, &mut rid); json!({}) }
         "fleet-update-start" => {
             let params = if value.is_empty() { json!({}) } else { json!({"machines": [value]}) };
-            send(session, hub, "fleet.update.start", params, &mut cmds, &mut rid);
+            send(hub, "fleet.update.start", params, &mut cmds, &mut rid);
             json!({})
         }
-        "fleet-update-cancel" => { send(session, hub, "fleet.update.cancel", json!({}), &mut cmds, &mut rid); json!({}) }
-        "fleet-update-retry-failed" => { send(session, hub, "fleet.update.start", json!({"retryFailed": true}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-cancel" => { send(hub, "fleet.update.cancel", json!({}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-retry-failed" => { send(hub, "fleet.update.start", json!({"retryFailed": true}), &mut cmds, &mut rid); json!({}) }
         "fleet-update-retry" => {
             let params = match value.split_once('\u{1f}') {
                 Some((m, prov)) if !prov.is_empty() => json!({"machines": [m], "providers": [prov]}),
@@ -2126,29 +2124,29 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 _ if !value.is_empty() => json!({"machines": [value]}),
                 _ => json!({}),
             };
-            send(session, hub, "fleet.update.start", params, &mut cmds, &mut rid);
+            send(hub, "fleet.update.start", params, &mut cmds, &mut rid);
             json!({})
         }
         "rule-add" | "board-add" => {
             let (f, m, body) = if action == "rule-add" { ("@f.rtext", "rules.set", "rule") } else { ("@f.btitle", "board.set", "item") };
             let text = draft(session, f).trim().to_string(); if text.is_empty() { return Some(Out { patch: json!({}), cmds }) }
             let key = if body == "rule" { "text" } else { "title" };
-            send(session, hub, m, json!({body: {key: text}}), &mut cmds, &mut rid); json!({"drafts": {f: ""}})
+            send(hub, m, json!({body: {key: text}}), &mut cmds, &mut rid); json!({"drafts": {f: ""}})
         }
-        "rule-on" => { let (id, on) = value.split_once('=')?; send(session, hub, "rules.set", json!({"rule": {"id": id, "on": on == "true"}}), &mut cmds, &mut rid); json!({}) }
-        "rule-drop" => { send(session, hub, "rules.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
-        "board-done" => { send(session, hub, "board.set", json!({"item": {"id": value, "status": "done"}}), &mut cmds, &mut rid); json!({}) }
-        "board-drop" => { send(session, hub, "board.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
+        "rule-on" => { let (id, on) = value.split_once('=')?; send(hub, "rules.set", json!({"rule": {"id": id, "on": on == "true"}}), &mut cmds, &mut rid); json!({}) }
+        "rule-drop" => { send(hub, "rules.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
+        "board-done" => { send(hub, "board.set", json!({"item": {"id": value, "status": "done"}}), &mut cmds, &mut rid); json!({}) }
+        "board-drop" => { send(hub, "board.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
         // Devices: an invitation made here (the registry is the hub's own, the same one /auth/invitations uses), a device or a link revoked
         "device-machine-allow" | "device-machine-deny" | "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny" | "device-tailscale-fix" => {
-            send(session, hub, "devices.page.act", json!({"action":action,"value":value}), &mut cmds, &mut rid);
+            send(hub, "devices.page.act", json!({"action":action,"value":value}), &mut cmds, &mut rid);
             json!({})
         }
         "device-invite" | "device-revoke" | "device-uninvite" | "device-share-revoke" | "device-addr" | "device-lan-on" | "device-lan-off" => return device_act(action, value).map(|patch| Out { patch, cmds }),
         "kicad-path" => {
             if !session["drafts"]["@f.kpath"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             let raw = draft(session, "@f.kpath").trim().to_string();
-            send(session, hub, "setting.set", json!({"key": "kicad.path", "value": raw}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": "kicad.path", "value": raw}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.kpath": raw}})
         }
         // Install KiCad: the first press asks (what, from where, into where); Install is the consent the hub needs; Cancel sends nothing
@@ -2156,7 +2154,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "kicad-install-cancel" => json!({"drafts": {"@kinstall": ""}}),
         "kicad-install" => {
             if draft(session, "@kinstall") != "ask" { return Some(Out { patch: json!({"drafts": {"@kinstall": "ask"}}), cmds }) }
-            send(session, hub, "kicad.install", json!({"consent": true}), &mut cmds, &mut rid); json!({"drafts": {"@kinstall": ""}})
+            send(hub, "kicad.install", json!({"consent": true}), &mut cmds, &mut rid); json!({"drafts": {"@kinstall": ""}})
         }
         // Install SolidCraft: asks first, as KiCad's does; the folder of one the person has, and the programs looked for again
         "blender-ask" => json!({"drafts":{"@blender":"ask"}}),
@@ -2168,67 +2166,67 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 "blender-select" => json!({"action":"select","runtime":value}),
                 _ => json!({"action":"status"}),
             };
-            send(session,hub,"blender.runtime",p,&mut cmds,&mut rid);
+            send(hub,"blender.runtime",p,&mut cmds,&mut rid);
             json!({"drafts":{"@blender":""}})
         }
         "solidcraft-install-ask" => json!({"drafts": {"@scinstall": "ask"}}),
         "solidcraft-install-cancel" => json!({"drafts": {"@scinstall": ""}}),
         "solidcraft-install" => {
             if draft(session, "@scinstall") != "ask" { return Some(Out { patch: json!({"drafts": {"@scinstall": "ask"}}), cmds }) }
-            send(session, hub, "editor.solidcraft.install", json!({"consent": true}), &mut cmds, &mut rid); json!({"drafts": {"@scinstall": ""}})
+            send(hub, "editor.solidcraft.install", json!({"consent": true}), &mut cmds, &mut rid); json!({"drafts": {"@scinstall": ""}})
         }
         "solidcraft-path" => {
             if !session["drafts"]["@f.scpath"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             let raw = draft(session, "@f.scpath").trim().to_string();
-            send(session, hub, "setting.set", json!({"key": "solidcraft.path", "value": raw}), &mut cmds, &mut rid);
-            send(session, hub, "editor.solidcraft.runtime", json!({}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": "solidcraft.path", "value": raw}), &mut cmds, &mut rid);
+            send(hub, "editor.solidcraft.runtime", json!({}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.scpath": raw}})
         }
         "freecad-install-ask" => json!({"drafts": {"@finstall": "ask"}}),
         "freecad-install-cancel" => json!({"drafts": {"@finstall": ""}}),
         "freecad-install" => {
             if draft(session, "@finstall") != "ask" { return Some(Out { patch: json!({"drafts": {"@finstall": "ask"}}), cmds }) }
-            send(session, hub, "onboard.install", json!({"tool": "freecad"}), &mut cmds, &mut rid); json!({"drafts": {"@finstall": ""}})
+            send(hub, "onboard.install", json!({"tool": "freecad"}), &mut cmds, &mut rid); json!({"drafts": {"@finstall": ""}})
         }
         "tscircuit-path" => {
             let raw = session["drafts"]["@f.tsci"].as_str()?.trim();
-            send(session, hub, "setting.set", json!({"key":"tscircuit.path", "value":raw}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key":"tscircuit.path", "value":raw}), &mut cmds, &mut rid);
             json!({"drafts":{"@f.tsci":raw}})
         }
         "freecad-path" => {
             if !session["drafts"]["@f.fpath"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             let raw = draft(session, "@f.fpath").trim().to_string();
-            send(session, hub, "setting.set", json!({"key": "freecad.path", "value": raw}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": "freecad.path", "value": raw}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.fpath": raw}})
         }
         // an API key forgotten: the first press asks, the same again forgets it (ApiKeys.del)
         "key-del" => {
             if value.is_empty() { return None }
-            if draft(session, "@keys.rm") == value { send(session, hub, "bots.voice", json!({"op": "api-del", "name": value}), &mut cmds, &mut rid); json!({"drafts": {"@keys.rm": ""}}) }
+            if draft(session, "@keys.rm") == value { send(hub, "bots.voice", json!({"op": "api-del", "name": value}), &mut cmds, &mut rid); json!({"drafts": {"@keys.rm": ""}}) }
             else { json!({"drafts": {"@keys.rm": value}}) }
         }
         // the client's own answers to the key it saved straight to the hub
-        "voice-op" => { send(session, hub, "bots.voice", json!({"op": "page-act", "action": "voice-op", "value": value}), &mut cmds, &mut rid); json!({}) }
+        "voice-op" => { send(hub, "bots.voice", json!({"op": "page-act", "action": "voice-op", "value": value}), &mut cmds, &mut rid); json!({}) }
         // Ring: setup, hear again, send again and a search go to the hub (voice/ringpage.rs `request`); Show all empties the field
         "ring-op" | "ring-search" => {
             let (m, p) = crate::voice::ringpage::request(action, value, draft(session, "@f.ringq"))?;
-            send(session, hub, m, p, &mut cmds, &mut rid);
+            send(hub, m, p, &mut cmds, &mut rid);
             if action == "ring-search" && value == "clear" { json!({"drafts": {"@f.ringq": ""}}) } else { json!({}) }
         }
-        "voice-always-ignore" => { send(session, hub, "bots.voice", json!({"op": "page-act", "action": "voice-always-ignore", "value": draft(session, "@f.valwign")}), &mut cmds, &mut rid); json!({"drafts": {"@f.valwign": ""}}) }
-        "voice-jev-model" => { send(session, hub, "setting.set", json!({"key": crate::voice::eot::MODEL, "value": draft(session, "@f.vjevmodel").trim()}), &mut cmds, &mut rid); json!({"drafts": {"@f.vjevmodel": ""}}) }
-        "voice-phrases" => { let (k, v) = crate::voice::page::phrases_setting(draft(session, "@f.vphrase")); send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@f.vphrase": ""}}) }
-        "voice-term" => { for (k, v) in crate::voice::page::term_settings(draft(session, "@f.vterm")) { send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); } json!({"drafts": {"@f.vterm": ""}}) }
+        "voice-always-ignore" => { send(hub, "bots.voice", json!({"op": "page-act", "action": "voice-always-ignore", "value": draft(session, "@f.valwign")}), &mut cmds, &mut rid); json!({"drafts": {"@f.valwign": ""}}) }
+        "voice-jev-model" => { send(hub, "setting.set", json!({"key": crate::voice::eot::MODEL, "value": draft(session, "@f.vjevmodel").trim()}), &mut cmds, &mut rid); json!({"drafts": {"@f.vjevmodel": ""}}) }
+        "voice-phrases" => { let (k, v) = crate::voice::page::phrases_setting(draft(session, "@f.vphrase")); send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@f.vphrase": ""}}) }
+        "voice-term" => { for (k, v) in crate::voice::page::term_settings(draft(session, "@f.vterm")) { send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid); } json!({"drafts": {"@f.vterm": ""}}) }
         // Machines: every press goes to the hub as machines.page.act, with the fields as typed
         a if a.starts_with("machine-") => {
             let fields = json!({"maddr": draft(session, "@f.maddr"), "mcode": draft(session, "@f.mcode"), "fcode": draft(session, "@f.fcode"), "rfrom": draft(session, "@f.rfrom"), "rname": draft(session, "@f.rname")});
-            send(session, hub, "machines.page.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "machines.page.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if a == "machine-pair" { json!({"drafts": {"@f.maddr": "", "@f.mcode": "", "@f.fcode": ""}}) } else if a == "machine-rename" { json!({"drafts": {"@f.rfrom": "", "@f.rname": ""}}) } else { json!({}) }
         }
         // the always-on machine (net/alwayson): every press goes to the hub as alwayson.act, with its two fields as typed
         a if a.starts_with("alwayson-") => {
             let fields = json!({"addr": draft(session, "@f.aonaddr"), "code": draft(session, "@f.aoncode")});
-            send(session, hub, "alwayson.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "alwayson.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if a == "alwayson-other-pair" { json!({"drafts": {"@f.aonaddr": "", "@f.aoncode": ""}}) } else { json!({}) }
         }
         a if a.starts_with("enterprise-") => {
@@ -2237,7 +2235,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 "ent_org": draft(session, "@f.ent_org"),
                 "ent_token": draft(session, "@f.ent_token"),
             });
-            send(session, hub, "enterprise.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "enterprise.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if !draft(session, "@f.ent_token").is_empty() || a == "enterprise-token" {
                 json!({"drafts": {"@f.ent_token": ""}})
             } else {
@@ -2248,13 +2246,13 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         a if a.starts_with("mcp-") => {
             let get = mcp_get(session); let ui = crate::mcpx::page::Ui { get: &get };
             if let Some(p) = crate::mcpx::page::step(&ui, a, value) {
-                if a == "mcp-view" && value == "import" { send(session, hub, "mcp.page.act", json!({"action": "mcp-scan", "value": "", "desktop": true}), &mut cmds, &mut rid); }
+                if a == "mcp-view" && value == "import" { send(hub, "mcp.page.act", json!({"action": "mcp-scan", "value": "", "desktop": true}), &mut cmds, &mut rid); }
                 mcp_patch(p)
             } else {
                 let (mut uiv, mut fields) = (serde_json::Map::new(), serde_json::Map::new());
                 for k in crate::mcpx::page::UI_KEYS { if let Some(v) = get(k) { uiv.insert(k.into(), json!(v)); } }
                 for k in crate::mcpx::page::FIELDS { if let Some(v) = get(k) { fields.insert(k.into(), json!(v)); } }
-                send(session, hub, "mcp.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
+                send(hub, "mcp.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
                 // where the page goes when the hub takes it (a refusal is said at the top of the page): back to the list, or the server's card
                 let to = match a { "mcp-add" | "mcp-import" | "mcp-gallery" | "mcp-dup" => Some(String::new()), "mcp-remove" => Some(String::new()), "mcp-save" => Some(format!("open:{value}")), _ => None };
                 match to { Some(v) => { let mut p = serde_json::Map::new(); p.insert("view".into(), json!(v)); p.insert("rm".into(), json!("")); p.insert("skip".into(), json!("")); p.insert("imp".into(), json!(""));
@@ -2270,7 +2268,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
                 let (mut uiv, mut fields) = (serde_json::Map::new(), serde_json::Map::new());
                 for k in crate::skillx::page::UI_KEYS { if let Some(v) = get(k) { uiv.insert(k.into(), json!(v)); } }
                 for k in crate::skillx::page::FIELDS { if let Some(v) = get(k) { fields.insert(k.into(), json!(v)); } }
-                send(session, hub, "skill.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
+                send(hub, "skill.page.act", json!({"action": a, "value": value, "ui": uiv, "fields": fields, "desktop": true}), &mut cmds, &mut rid);
                 let to = match a {
                     "skill-add" | "skill-remove" => Some(String::new()),
                     "skill-save" => Some(format!("open:{value}")),
@@ -2292,7 +2290,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         // goes empty, which the hub reads as the saved end). Save keeps what it sent in `@quiet.err`: the page says whether the hub can take it.
         a if a.starts_with("notify-") => {
             let fields = json!({"qfrom": draft(session, "@f.qfrom"), "qto": draft(session, "@f.qto")});
-            send(session, hub, "notify.page.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "notify.page.act", json!({"action": a, "value": value, "fields": fields}), &mut cmds, &mut rid);
             if a == "notify-quiet" && value != "save" { json!({"drafts": {"@f.qfrom": Value::Null, "@f.qto": Value::Null, "@quiet.err": ""}}) } else if a == "notify-quiet" {
                 json!({"drafts": {"@quiet.err": format!("{}\u{1f}{}", draft(session, "@f.qfrom"), draft(session, "@f.qto"))}}) } else { json!({}) }
         }
@@ -2310,27 +2308,27 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             let fields = if field.is_empty() { json!({}) } else { json!({field: draft(session, &format!("@f.{field}"))}) };
             // a thread's sheet allowing a folder says whose project it is for: `<project>\u{1f}<folder>`
             let (project, value) = if a == "sandbox-allow" { value.split_once('\u{1f}').unwrap_or(("", value)) } else { ("", value) };
-            send(session, hub, "sandbox.page.act", json!({"action": a, "value": value, "project": project, "fields": fields}), &mut cmds, &mut rid);
+            send(hub, "sandbox.page.act", json!({"action": a, "value": value, "project": project, "fields": fields}), &mut cmds, &mut rid);
             if field.is_empty() { json!({}) } else { json!({"drafts": {format!("@f.{field}"): ""}}) }
         }
-        "telemetry-on" => { send(session, hub, "telemetry.choice", json!({"value": "on", "expected": value, "decision": "", "popup": false}), &mut cmds, &mut rid); json!({}) }
+        "telemetry-on" => { send(hub, "telemetry.choice", json!({"value": "on", "expected": value, "decision": "", "popup": false}), &mut cmds, &mut rid); json!({}) }
         "setting" => {
             let (k, v) = value.split_once('=')?;
             if k.is_empty() { return None }
-            send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
             json!({})
         }
         "hook-url" => {
             let raw = if session["drafts"]["@f.whurl"].is_string() { draft(session, "@f.whurl").trim().to_string() } else { return Some(Out { patch: json!({}), cmds }) };
             if raw.is_empty() || url_ok(&raw) {
-                send(session, hub, "setting.set", json!({"key": "push.webhook.url", "value": raw}), &mut cmds, &mut rid);
+                send(hub, "setting.set", json!({"key": "push.webhook.url", "value": raw}), &mut cmds, &mut rid);
                 json!({"drafts": {"@hook.err": "", "@f.whurl": raw}})
             } else { json!({"drafts": {"@hook.err": "bad"}}) }
         }
         "hook-secret" => {
             if !session["drafts"]["@f.whsec"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             let raw = draft(session, "@f.whsec").trim().to_string();
-            send(session, hub, "setting.set", json!({"key": "push.webhook.secret", "value": raw}), &mut cmds, &mut rid);
+            send(hub, "setting.set", json!({"key": "push.webhook.secret", "value": raw}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.whsec": raw}})
         }
         // Settings › Browser › Start page (settings/browser_start.rs): Save reads the typed address, Reset and Blank need none
@@ -2339,7 +2337,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             // Save with nothing typed sends nothing (the field shows the stored address)
             if value == "save" && !session["drafts"]["@f.bstart"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             match b::act(value, draft(session, "@f.bstart")) {
-                Ok(v) => { send(session, hub, "setting.set", json!({"key": b::KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@bstart.err": "", "@f.bstart": Value::Null}}) }
+                Ok(v) => { send(hub, "setting.set", json!({"key": b::KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@bstart.err": "", "@f.bstart": Value::Null}}) }
                 Err(e) => json!({"drafts": {"@bstart.err": e}}),
             }
         }
@@ -2348,7 +2346,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             use crate::agents::budget;
             if value == "save" && !session["drafts"]["@f.tbudget"].is_string() { return Some(Out { patch: json!({}), cmds }) }
             match budget::settings_act(value, draft(session, "@f.tbudget")) {
-                Ok(v) => { send(session, hub, "setting.set", json!({"key": budget::DEFAULT_KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@tbudget.err": "", "@f.tbudget": Value::Null}}) }
+                Ok(v) => { send(hub, "setting.set", json!({"key": budget::DEFAULT_KEY, "value": v}), &mut cmds, &mut rid); json!({"drafts": {"@tbudget.err": "", "@f.tbudget": Value::Null}}) }
                 Err(e) => json!({"drafts": {"@tbudget.err": e}}),
             }
         }
@@ -2362,7 +2360,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             };
             if value == "save" && !session["drafts"][fld].is_string() { return Some(Out { patch: json!({}), cmds }) }
             match quota::settings_act(value, draft(session, fld)) {
-                Ok(v) => { send(session, hub, "setting.set", json!({"key": key, "value": v}), &mut cmds, &mut rid); json!({"drafts": {err_k: "", fld: Value::Null}}) }
+                Ok(v) => { send(hub, "setting.set", json!({"key": key, "value": v}), &mut cmds, &mut rid); json!({"drafts": {err_k: "", fld: Value::Null}}) }
                 Err(e) => json!({"drafts": {err_k: e}}),
             }
         }
@@ -2370,7 +2368,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         a if a == crate::agents::quota::PRESET_ACTION => {
             let Some(entries) = crate::agents::quota::preset_entries(value) else { return None };
             for (k, v) in entries {
-                send(session, hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
+                send(hub, "setting.set", json!({"key": k, "value": v}), &mut cmds, &mut rid);
             }
             json!({"drafts": {
                 "@tbudget.err": "", "@f.tbudget": Value::Null,
@@ -2381,9 +2379,9 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "tz-set" => {
             let z = if !value.trim().is_empty() { value.trim().to_string() } else { draft(session, "@f.tzname").trim().to_string() };
             if !zone_ok(&z) { json!({"drafts": {"@tz.err": "bad"}}) }
-            else { send(session, hub, "zone.set", json!({"zone": z}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
+            else { send(hub, "zone.set", json!({"zone": z}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
         }
-        "tz-auto" => { send(session, hub, "zone.set", json!({"zone": "auto"}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
+        "tz-auto" => { send(hub, "zone.set", json!({"zone": "auto"}), &mut cmds, &mut rid); json!({"drafts": {"@tz.err": "", "@f.tzname": ""}}) }
         _ => return None,
     };
     let mut patch = patch;

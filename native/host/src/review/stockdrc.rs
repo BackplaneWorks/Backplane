@@ -109,7 +109,7 @@ pub fn findings(guard: bool, fills: bool, stock: Option<Result<(String, Vec<Find
 /// Memory available now (MB; 0 unknown). A test hub sets it (BACKPLANE_CHECKS_FREE_MB, as the checks' guard reads).
 fn free_mb() -> u64 {
     if let Some(n) = std::env::var("BACKPLANE_CHECKS_FREE_MB").ok().and_then(|v| v.parse().ok()) { return n }
-    std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| m.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()).map_or(0, |kb| kb / 1024)
+    super::policy::free_mb()
 }
 async fn run_cmd(argv: &[String]) -> Result<std::process::Output, String> {
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &argv[0]); c.args(&argv[1..]).stdin(std::process::Stdio::null()).kill_on_drop(true);

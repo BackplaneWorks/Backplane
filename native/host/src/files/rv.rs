@@ -29,7 +29,6 @@ const PR: &str = include_str!("scripts/review_pr.sh");
 const MISSING: &str = "KiCad is not installed on this machine (no kicad-cli): get it from kicad.org/download or its package manager";
 const WAIT_OK: &str = "this project's own checks wait for your OK";
 
-fn copy() -> bool { crate::copy::on() }
 fn lines(s: &str) -> Vec<String> { bj::trim(s).split('\n').map(str::to_string).collect() }
 fn at(xs: &[String], i: usize) -> &str { xs.get(i).map(String::as_str).unwrap_or("") }
 fn or<'a>(text: &'a str, d: &'a str) -> &'a str { if bj::trim(text).is_empty() { d } else { text } }
@@ -182,7 +181,7 @@ async fn checks_inputs(cli: &str, out: &str, dir: &str, home: &str, trigger: &st
     let hash = hex::encode(Sha256::digest(cj.as_bytes()));
     // the OK is for the whole file (its hash), so the question shows every command in it, whatever the trigger: none is allowed unseen
     let trusted = text_of(&format!("{home}/checks.trusted")).split('\n').any(|l| bj::trim(l) == hash);
-    let ok = cs.is_empty() || (trusted && !copy());
+    let ok = cs.is_empty() || (trusted && !crate::copy::on());
     let mut runs = vec![];
     if ok { for c in &cs { let r = proc("sh", &["-c", &c.run], dir, &[]).await; runs.push(checks::Run { name: c.name.clone(), ok: r.code == 0, out: cut(&r.out, 4000) }) } }
     let tasks = checks::parse(or(&cl, checks::DEFAULT));
@@ -398,7 +397,7 @@ fn done_md(o: &J, published: &str) -> String {
 /// RvJob.release: a release of the thread's folder at a resolved immutable commit
 async fn release_job(cli: &str, thread: &str, cwd: &str, tag: &str, publish_it: bool, force: bool, home: &str) -> Value {
     if !release::valid(tag) || cwd.is_empty() { return rel_report(thread, "", "invalid release tag or project folder") }
-    if copy() { return rel_report(thread, "", "No release: a hub on a copied log makes no releases") }
+    if crate::copy::on() { return rel_report(thread, "", "No release: a hub on a copied log makes no releases") }
     let r = sh(REL_SOURCE, &[cwd], "/").await;
     if r.code != 0 { return rel_report(thread, "", &format!("No release: {}", bj::trim(&r.out))) }
     let commit = bj::trim(&r.out).to_string();
@@ -554,7 +553,7 @@ impl RpcHandler for Rv {
                 }
                 "review.tick" => {
                     let index = bj::nat(j.raw("index", "0")).unwrap_or(0);
-                    if copy() { return reply(false, json!({"error":"a hub on a copied log writes no checklist"})) }
+                    if crate::copy::on() { return reply(false, json!({"error":"a hub on a copied log writes no checklist"})) }
                     let (c, i) = (cwd.clone(), index);
                     match tokio::task::spawn_blocking(move || tick(&c, i)).await.ok().flatten() {
                         Some(text) => reply(true, json!({"ticked":{"thread":thread,"tasks":tasks_json(&checks::parse(&text)).value()}})),

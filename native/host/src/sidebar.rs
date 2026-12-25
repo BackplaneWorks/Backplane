@@ -329,7 +329,7 @@ fn thread_json_pre(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64, approva
         swipe_from_tmpl(&SWIPE_DELETE, "Delete", "row-delete", "danger", qid.clone(), Vec::new()),
         swipe_from_tmpl(&SWIPE_SNOOZE, "Snooze", "row-snooze", "", String::new(), snooze),
     ];
-    let title = if t.title == "New thread" { "New thread".to_string() } else { t.title.clone() };
+    let title = t.title.clone();
     let sig = signal::of_thread_ref(st, id, t);
     let disp = signal::display_name_of_thread(st, sig, id, t);
     let want_s = match disp {

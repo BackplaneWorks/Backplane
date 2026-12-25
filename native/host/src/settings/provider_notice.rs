@@ -142,14 +142,6 @@ pub fn from_screen_value(models: &Value, probed_here: Option<bool>, inventory: &
     check(models, inventory).map_or(Value::Null, |n| n.json())
 }
 
-/// Pure send guard predicate for testability without mutating process-global `models` state.
-pub fn guard_for(models: &Value, inventory: &str, client: u64, retry: bool, has_content: bool) -> Option<&'static str> {
-    if client == 0 || retry || !has_content {
-        return None;
-    }
-    check(models, inventory).map(|_| SEND_GUARD_ERROR)
-}
-
 #[cfg(test)]
 static TEST_MODELS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<usize, (u64, bool, Value)>>> =
     std::sync::LazyLock::new(Default::default);

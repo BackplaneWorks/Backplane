@@ -192,10 +192,10 @@ pub async fn call(hub: &Arc<Hub>, client: u64, watch: &mut HashSet<String>, m: &
             if t.input(key, bs).await { Ok(json!({"sent":n})) } else { Err(err("the terminal is not running")) }
         }
         "term.resize" => {
-            if !t.known(key).await { return Some(Err(err("no such terminal"))) }
+            if !t.read_known(key).await { return Some(Err(err("no such terminal"))) }
             t.resize(key, size(p, "cols", 80), size(p, "rows", 24)).await; Ok(json!({}))
         }
-        "term.stop" => { if !t.known(key).await { return Some(Err(err("no such terminal"))) } t.kill(key).await; Ok(json!({})) }
+        "term.stop" => { if !t.read_known(key).await { return Some(Err(err("no such terminal"))) } t.kill(key).await; Ok(json!({})) }
         // a chat's own shell (feature termChat): the one the desktop's term.open shows for that chat, under the chat's key
         "term.new" if p.get("chat").is_some() => {
             let chat = s(p, "chat");

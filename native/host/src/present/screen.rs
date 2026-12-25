@@ -1899,7 +1899,6 @@ pub fn picker_on(project: &mut Value,row: &Value,here: &str,chosen: &str) {
         let ids=row["ids"].as_array().cloned().unwrap_or_default();
         let mach=ids.iter().find(|i|text(i,"id")==first_id).map(|i|text(i,"machine").to_string()).unwrap_or_else(||text(&row["default"],"machine").to_string());
         chip_short(&|c|text(c,"name")==mach).unwrap_or_else(||crate::machine_label::label(&mach)) };
-    let _=here_has;
     // the machine picked is away: the line says so (Wait for it, or pick another); it never falls back to another machine by itself
     let away=first["away"]==true;
     project["runsOn"]=json!(if m.is_empty() { String::new() } else if away { format!("{m} is away") } else { format!("runs on {m}") });

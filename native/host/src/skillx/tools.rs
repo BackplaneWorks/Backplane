@@ -496,7 +496,7 @@ mod tests {
             crate::agents::proc::Cli::standin(&dir.join("bin")),
             crate::agents::host::HostInfo { home: hub_dir, ..Default::default() },
         ).await.unwrap();
-        let sx = Skillx::test_instance(&hub, &ag, dir.join("user"));
+        let sx = Skillx::new(&hub, &ag, dir.join("user"));
 
         let w_ev = vec![
             json!({"$": "ProjectCreated", "id": "p1", "title": "Board", "root": dir.join("proj"), "at": 1}),

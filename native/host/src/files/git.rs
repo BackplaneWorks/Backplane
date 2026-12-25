@@ -1014,7 +1014,6 @@ pub async fn act(cwd: &str, action: &str, message: &str, title: &str, body: &str
     }
     log
 }
-pub fn exists(p: &str) -> bool { Path::new(p).exists() }
 
 #[cfg(test)]
 mod tests {

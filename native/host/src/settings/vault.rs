@@ -444,17 +444,13 @@ pub async fn run(spec: Value) -> Value {
     let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => { cleanup(&dir); return answer(json!({"error": format!("could not start: {}", errs(&e.to_string()))})) } };
     let pid = child.id(); guard.pid = pid; crate::plat::proc::adopt(pid.unwrap_or(0), false);
     let (out, err) = (std::sync::Arc::new(Mutex::new(Tail { bytes: vec![], cut: 0 })), std::sync::Arc::new(Mutex::new(Tail { bytes: vec![], cut: 0 })));
-    let pump = |r: Option<tokio::process::ChildStdout>, t: std::sync::Arc<Mutex<Tail>>| tokio::spawn(async move {
-        let Some(mut r) = r else { return };
+    async fn pump(reader: Option<impl tokio::io::AsyncRead + Unpin>, t: std::sync::Arc<Mutex<Tail>>) {
+        let Some(mut r) = reader else { return };
         let mut buf = vec![0u8; 8192];
         while let Ok(n) = r.read(&mut buf).await { if n == 0 { break } let mut g = t.lock().unwrap(); g.bytes.extend_from_slice(&buf[..n]); if g.bytes.len() > 8 * CAP { let drop = g.bytes.len() - 4 * CAP; g.bytes.drain(..drop); g.cut += drop; } }
-    });
-    let pump_err = |r: Option<tokio::process::ChildStderr>, t: std::sync::Arc<Mutex<Tail>>| tokio::spawn(async move {
-        let Some(mut r) = r else { return };
-        let mut buf = vec![0u8; 8192];
-        while let Ok(n) = r.read(&mut buf).await { if n == 0 { break } let mut g = t.lock().unwrap(); g.bytes.extend_from_slice(&buf[..n]); if g.bytes.len() > 8 * CAP { let drop = g.bytes.len() - 4 * CAP; g.bytes.drain(..drop); g.cut += drop; } }
-    });
-    let (mut h_out, mut h_err) = (pump(child.stdout.take(), out.clone()), pump_err(child.stderr.take(), err.clone()));
+    }
+    let mut h_out = tokio::spawn(pump(child.stdout.take(), out.clone()));
+    let mut h_err = tokio::spawn(pump(child.stderr.take(), err.clone()));
     let sleep = |ms: u64| tokio::time::sleep(std::time::Duration::from_millis(ms));
     let mut timed_out = false;
     let status = tokio::select! {

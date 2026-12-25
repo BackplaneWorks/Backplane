@@ -39,7 +39,7 @@ fn watched() -> &'static Mutex<HashMap<PathBuf, (u64, St)>> { WATCHED.get_or_ini
 /// A client shows the project (the Fab panel, the checks): keep its review live for a while.
 pub fn watch(root: &Path) { watched().lock().unwrap().entry(root.to_path_buf()).or_insert((0, St::default())).0 = crate::hub::now_ms() }
 
-fn free_mb() -> u64 {
+pub(super) fn free_mb() -> u64 {
     std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.lines().find(|l| l.starts_with("MemAvailable:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())).map_or(0, |kb| kb / 1024)
 }
 pub fn start(hub: &Arc<Hub>) {

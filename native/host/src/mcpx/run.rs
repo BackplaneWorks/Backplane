@@ -730,6 +730,13 @@ pub fn headers_main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
     #[test] fn turned_off_tools_are_hidden_and_refused() {
         let off = vec!["delete".to_string()];
         let l = filter_list(json!({"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"echo"},{"name":"delete"}]}}), &off);
@@ -809,11 +816,6 @@ mod tests {
         ].join("\n") + "\n";
 
         let out_buf: Arc<Mutex<Vec<u8>>> = Default::default();
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
         let headers = vec![("Authorization".into(), "Bearer secret-tok".into()), ("X-Mode".into(), "ro".into())];
         run_http_io(std::io::Cursor::new(input), SharedBuf(out_buf.clone()), "", "qrpedia", &format!("http://{addr}/mcp"), &headers, &["qr_delete".into()]);
         server.join().unwrap();
@@ -869,11 +871,6 @@ mod tests {
         ].join("\n") + "\n";
 
         let out_buf: Arc<Mutex<Vec<u8>>> = Default::default();
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
         let headers = vec![("Authorization".into(), "Bearer sse-tok".into())];
         let code = run_sse_io(std::io::Cursor::new(input), SharedBuf(out_buf.clone()), "", "legacy", &format!("http://{addr}/sse"), &headers, &["bad".into()]);
         assert_eq!(code, 0);

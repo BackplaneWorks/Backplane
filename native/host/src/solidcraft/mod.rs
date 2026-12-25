@@ -19,8 +19,6 @@ use std::sync::Arc;
 pub const CAD_EXT: &[&str] = &[".sc", ".solidcraft", ".step", ".stp", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb"];
 /// SolidCraft's own design files: the ones with a timeline and parameters to edit.
 pub const DESIGN_EXT: &[&str] = &[".sc", ".solidcraft"];
-/// Meshes: triangles only, measured but not edited as solids.
-pub const MESH_EXT: &[&str] = &[".stl", ".3mf", ".obj", ".glb"];
 
 fn ends(path: &str, exts: &[&str]) -> bool { let l = path.to_ascii_lowercase(); exts.iter().any(|e| l.len() > e.len() && l.ends_with(e)) }
 /// Whether the desktop's CAD pane opens this file.
@@ -29,8 +27,6 @@ pub fn is_cad(path: &str) -> bool { ends(path, CAD_EXT) }
 pub fn is_design(path: &str) -> bool { ends(path, DESIGN_EXT) }
 /// Whether this is an imported non-design CAD/mesh file (`.step`, `.stp`, `.iges`, `.igs`, `.stl`, `.3mf`, `.obj`, `.glb`).
 pub fn is_import(path: &str) -> bool { is_cad(path) && !is_design(path) }
-/// Whether this is a mesh file.
-pub fn is_mesh(path: &str) -> bool { ends(path, MESH_EXT) }
 
 /// Classify whether a `document.inspect` / `inspect_design` JSON reply represents real unsaved
 /// user edits (`Ok(true)`) versus a clean document or an untouched imported file (`Ok(false)`).

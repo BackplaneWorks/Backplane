@@ -60,24 +60,7 @@ pub fn register_file(home: &Path, path: PathBuf, mime: &str) -> Option<(String, 
         return None;
     }
     let bytes = std::fs::read(&path).ok()?;
-    let sha = hex::encode(Sha256::digest(&bytes));
-    let key = (home.to_path_buf(), sha.clone());
-    let mut g = store().lock().unwrap();
-    if !g.by_key.contains_key(&key) {
-        g.order.push_back(key.clone());
-        while g.order.len() > MAX_BLOBS {
-            if let Some(old) = g.order.pop_front() {
-                g.by_key.remove(&old);
-            }
-        }
-    }
-    g.by_key.insert(
-        key,
-        Entry {
-            path,
-            mime: sanitize_mime(mime),
-        },
-    );
+    let sha = register_bytes(home, path, mime, &bytes);
     Some((sha, bytes.len() as u64))
 }
 

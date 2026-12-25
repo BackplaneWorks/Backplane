@@ -1,7 +1,7 @@
 //! core/fm in Rust: what the Files tab and /img may name. Security rules live here, with
 //! property tests over hostile corpora (test/files/hostile_paths.tsv). Laws fm_kind_*, fm_safe_*,
 //! fm_files_safe_*, fm_parent_*, fm_join_root, plus the symlink/containment rule of server's DirJob.sh.
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Fm.ext: the last 12 characters of a name, lower case (a name is short).
 pub fn ext(name: &str) -> String {
@@ -294,7 +294,11 @@ pub fn ctype(p: &str) -> &'static str {
 /// Att.from_uri("file://" ++ s): trim, then percent-decode as UTF-8 (a bad escape stays as written, `+` stays).
 /// A decoded path is used once; "%2e%2e" is the literal name "..", which `safe` then refuses where it matters.
 pub fn from_uri(s: &str) -> String {
-    let t = s.trim().as_bytes(); let mut out = Vec::with_capacity(t.len()); let mut i = 0;
+    percent_decode(s.trim())
+}
+/// Decode escapes without changing whitespace, plus signs or malformed escapes.
+pub(super) fn percent_decode(s: &str) -> String {
+    let t = s.as_bytes(); let mut out = Vec::with_capacity(t.len()); let mut i = 0;
     let hex = |b: u8| (b as char).to_digit(16);
     while i < t.len() {
         match (t[i], t.get(i + 1).and_then(|b| hex(*b)), t.get(i + 2).and_then(|b| hex(*b))) {
@@ -314,8 +318,6 @@ pub fn contained(root: &Path, rel: &str) -> Option<PathBuf> {
     // case "$(pwd -P)/" in "$rr"/*) : the root itself, or a path below it, by whole components
     if target == rr || target.starts_with(&rr) { Some(target) } else { None }
 }
-/// Only normal components: a belt for callers that join a path they did not canonicalize.
-pub fn plain(rel: &str) -> bool { Path::new(rel).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) }
 
 #[cfg(test)]
 mod tests {

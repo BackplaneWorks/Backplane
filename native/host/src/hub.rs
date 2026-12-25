@@ -227,20 +227,6 @@ impl Hub {
         hub.fold_log().await?;
         crate::startup::mark("presenter folded");
         tokio::spawn(Hub::writer(hub.clone(), crx));
-        // the presenter's process died (kill -9, a crash): restart it and fold the log into it again from the writer task
-        if !hub.presenter.absent() {
-            let weak = Arc::downgrade(&hub);
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    let Some(hub) = weak.upgrade() else { break };
-                    if hub.presenter.is_down() {
-                        if let Some(why) = hub.presenter.why_down() { eprintln!("{why}; restarting it") }
-                        match hub.rebuild_presenter().await { Rebuilt::Ran(true) => eprintln!("presenter restarted; folded the log and the mirrors again"), Rebuilt::Ran(false) => tokio::time::sleep(std::time::Duration::from_secs(2)).await, Rebuilt::Merged => {} }
-                    }
-                }
-            });
-        }
         Ok(hub)
     }
 
@@ -1180,12 +1166,6 @@ impl Hub {
         }
         self.view_request(c, id, m, msg).await
     }
-
-    /// fab.look: the card for a thread with no goal, intent or fab files.
-    fn fab_look(&self, id: &Value, p: &Value) -> Value {
-        json!({"t":"reply","id":id,"ok":true,"result":{"thread":p.get("thread").cloned().unwrap_or(json!("")),"intent":"","goal":"","parts":[],"boards":0,"label":"","estimate_problems":"","error":"","estimates":true,"board_files":[],"board_default":"","order":""}})
-    }
-
 
     /// turn.start: the person's message is committed (durable) and queued, then acknowledged. The
     /// events are the JS hub's first two for it (MessagePosted, TurnQueued); the agent turn is M5.

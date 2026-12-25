@@ -32,7 +32,6 @@ pub mod tz;
 pub mod window;
 #[cfg(test)] mod viewer_parity_tests;
 use crate::presenter::{Fut, Presenter};
-use anyhow::Result;
 use serde_json::{json, Value};
 use std::{io::Write, path::PathBuf, sync::{Arc, Mutex}};
 pub mod screen;
@@ -107,9 +106,7 @@ impl Presenter for Routed {
     }
     fn ping(&self) -> Fut<'_, ()> { self.helper.ping() }
     fn wants_log(&self) -> bool { self.helper.wants_log() }
-    fn is_down(&self) -> bool { self.helper.is_down() }
     fn restart(&self) -> Fut<'_, ()> { self.helper.restart() }
-    fn why_down(&self) -> Option<String> { self.helper.why_down() }
     fn absent(&self) -> bool { self.helper.absent() }
 }
 
@@ -126,9 +123,6 @@ impl Presenter for NotPorted {
     fn wants_log(&self) -> bool { false }
     fn absent(&self) -> bool { true }
 }
-
-#[allow(dead_code)]
-type _R = Result<()>;
 
 #[cfg(test)]
 mod tests {

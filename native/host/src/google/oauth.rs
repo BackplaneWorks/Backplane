@@ -133,8 +133,9 @@ pub fn hop(q: &str, mine: bool) -> Option<String> {
     (query_safe(q) && !mine && param(q, "hop") != "1" && hop_ok(&home)).then(|| format!("{home}/oauth/google?{q}&hop=1"))
 }
 /// Google.loopback: a redirect a client listens on itself (RFC 8252 7.3): exactly http://127.0.0.1:<1-5 digits>/oauth/google
-pub fn loopback(url: &str) -> bool {
-    url.strip_prefix("http://127.0.0.1:").and_then(|r| r.strip_suffix("/oauth/google")).map_or(false, |p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().map_or(false, |n| n > 0 && n <= 65535))
+pub fn loopback(url: &str) -> bool { loopback_for(url, "/oauth/google") }
+pub(crate) fn loopback_for(url: &str, path: &str) -> bool {
+    url.strip_prefix("http://127.0.0.1:").and_then(|r| r.strip_suffix(path)).map_or(false, |p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().map_or(false, |n| n > 0 && n <= 65535))
 }
 
 /// The scopes as a person reads them: "Gmail, Calendar" (what the token was granted; a sign-in that unticked one shows without it)

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::{handshake::server::ErrorResponse, protocol::WebSocketConfig, Message};
+use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 /// `/hello`: the version, the busy count and the commit; `"sideBySide": true` only on a copy that lets the person start a real agent
 /// (`copy::person_turn_allowed()`, docs/SIDE-BY-SIDE.md), absent otherwise.
@@ -324,10 +324,6 @@ pub fn pack(_c: &Conn, v: &Value) -> Message { Message::Binary(cbor::encode(v).i
 /// Coalescing window for `view.changed` notices after a log/view change: 50 ms when pictures are cheap,
 /// scaling up with the last picture's cost (capped at 500 ms) so heavy rooms/views do not starve clicks or GPU frames.
 pub fn change_gap(cost: Duration) -> Duration { cost.clamp(Duration::from_millis(50), Duration::from_millis(500)) }
-/// A view stream with no credential of its own (tests, no pairing registry installed). Fails closed once one is.
-pub async fn socket(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool) -> Result<()> {
-    socket_inner(hub, s, cbor_wanted, String::new(), false, None, false).await
-}
 /// `token` is the verified credential from `require_http_auth` (`AuthGrant.token`).
 /// `z`: the frame codec the request asked for and this hub has (wire/z.rs), None for frames as they are.
 pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token: String, local_view_socket: bool, z: Option<&'static str>, up: bool) -> Result<()> {
@@ -532,7 +528,6 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
     http(&hub, s, req).await
 }
 
-pub fn rejected(e: &str) -> ErrorResponse { let mut r = ErrorResponse::new(Some(e.to_string())); *r.status_mut() = 401.try_into().unwrap(); r }
 
 
 #[cfg(test)]

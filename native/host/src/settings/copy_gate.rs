@@ -66,7 +66,6 @@ mod tests {
         if std::env::var(PROBE).as_deref() != Ok("nothing-sent") { return }
         assert!(crate::copy::on());
         let h = home("sent"); let (mark, old) = fakes(&h); let hub = hub_in(&h).await; let n = hub.store.len();
-        // the telemetry choice is only a setting; there is no sender in the Rust hub, and the opt-out reads as off
         hub.commit_many(&[json!({"$":"SettingSet","key":"push.webhook.url","value":"http://127.0.0.1:9/x","at":1})]).await.unwrap();
         let r = crate::settings::webhook::deliver(&hub, "t1", "done", "completed", "", "", "ok", "T").await; assert_eq!(r, Err("a copy of a log posts nothing".to_string()));
         // the process gate: a curl made through proc (the one way settings makes one) does not start

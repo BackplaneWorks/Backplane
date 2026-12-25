@@ -269,8 +269,7 @@ pub fn message_allowed(text: &str, path: &str) -> bool {
 }
 
 // ---- effects/message_image.js
-fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
-fn sha_hex(v: &[u8]) -> String { hex(&Sha256::digest(v)) }
+fn sha_hex(v: &[u8]) -> String { hex::encode(Sha256::digest(v)) }
 /// mi_type: a raster signature and its dimensions; Err for anything else or too big.
 pub fn image_type(b: &[u8]) -> Result<&'static str, &'static str> {
     let (mut ext, mut w, mut h) = ("", 0u64, 0u64);

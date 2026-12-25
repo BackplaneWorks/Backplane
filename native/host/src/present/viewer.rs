@@ -966,9 +966,6 @@ pub fn masks(sch: bool, off: u32, f: Focus) -> (u32, u32) {
 /// Lyr.pick: a layer's name makes it the active one and the others dim; again puts every layer back.
 pub fn pick(f: Focus, l: u32) -> Focus { if f.on() && f.active == l { Focus { active: l, mode: 0 } } else { Focus { active: l, mode: if f.mode == 0 { 1 } else { f.mode } } } }
 /// Lyr.first by what the plot draws: the first layer in the list's order with art on it (`present`, a bit each, 0 when the plot is not known), else front copper or the schematic's first layer.
-fn first_art(sch: bool, present: u32) -> u32 {
-    first_art_kind(if sch { "schematic" } else { "board" }, present)
-}
 fn first_art_kind(kind: &str, present: u32) -> u32 {
     let has = |l: &u32| present & bit(*l) != 0;
     let first = match kind {
@@ -2784,8 +2781,6 @@ pub fn refresh_gerber_sets_for(owner: u64, root: &str, layout: &super::layout::L
     while c.refs.len() > GERBER_OWNERS { let oldest = c.refs.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| k.clone()); if let Some(k) = oldest { c.refs.remove(&k); } else { break } }
     for (rel, ok) in &updates { gerber_put(&mut c, root, rel, *ok); }
 }
-/// `refresh_gerber_sets_for` for an owner that is not a session (tests).
-pub fn refresh_gerber_sets(root: &str, layout: &super::layout::Layout) { refresh_gerber_sets_for(0, root, layout) }
 /// Re-check all tracked Gerber sets under `root` when a watch updates.
 pub fn refresh_gerber_sets_for_root(root: &str) {
     if root.is_empty() { return; }
@@ -3095,7 +3090,7 @@ fn memory_layout(st: &State, root: &str) -> Option<super::layout::Layout> {
 /// Whether a remembered tile can be drawn now. A default source (empty) is the project's actual file for the page, which must exist; a version resolves its
 /// repository first and then the revision must hold the file (the default's name when none is named).
 fn tile_resolvable(root: &str, t: &super::layout::Tile, resolver: &super::layout::VersionSourceMap, budget: &crate::files::rv::ProbeBudget) -> bool {
-    use super::layout::{PageKind, VersionResolver};
+    use super::layout::PageKind;
     let root_p = std::path::Path::new(root);
     let own = cached_project_files(root);
     // the project's own file for a page (relative to the root; "" when it has none)
@@ -3390,9 +3385,7 @@ fn commit_layout_core(
     }
 
     // 3. Versioned or unresolved focused tile MUST go through the version resolver — NEVER watches live artwork.
-    let is_versioned = ft.unresolved_version
-        || ft.version.is_some()
-        || ft.overlay.as_ref().is_some_and(|ov| ov.version.is_some());
+    let is_versioned = is_tile_versioned(ft);
     if is_versioned {
         let resolver = project_version_resolver(root);
         let watch_ctx = super::layout::WatchContext {
@@ -3669,9 +3662,7 @@ fn build_tiles_picture(
         let is_gvb = tile.kind == PageKind::Board
             && tile.overlay.as_ref().is_some_and(|ov| ov.kind == PageKind::Gerbers);
         let is_gerbers = tile.kind == PageKind::Gerbers || is_gvb;
-        let is_versioned = tile.unresolved_version
-            || tile.version.is_some()
-            || tile.overlay.as_ref().is_some_and(|ov| ov.version.is_some());
+        let is_versioned = is_tile_versioned(tile);
 
         // A Gerber set is "vanished" ONLY when state (resolved on layout/watch change via contained
         // Gerber member listing — zero filesystem calls here) says it has no Gerber members left.
@@ -3859,7 +3850,7 @@ fn with_probe_budget<R>(f: impl FnOnce() -> R) -> R {
 /// Every version a layout names (a tile's, or an overlay's) resolves in this project: the repository id is the hub's, and the revision holds the source
 /// (the project's own file for a page when none is named). The probe has a deadline; a version it cannot confirm is unresolved.
 fn check_versions(l: &super::layout::Layout, root: &str, linked: bool) -> Result<(), super::layout::Refusal> {
-    use super::layout::{PageKind, Refusal, VersionResolver};
+    use super::layout::{PageKind, Refusal};
     let versioned = l.tiles().iter().any(|t| t.version.is_some() || t.overlay.as_ref().is_some_and(|o| o.version.is_some()));
     // a version the hub cannot check (a thread of another machine, a thread with no folder) is refused, never taken on trust
     if (linked || root.is_empty()) && versioned { return Err(Refusal::UnresolvedVersion) }
