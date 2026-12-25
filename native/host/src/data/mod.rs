@@ -123,9 +123,17 @@ fn pack(v: &Value, json_mode: bool) -> Message { if json_mode { Message::Text(v.
 
 // ---- reading ----
 /// Every ask still open, for the badge (push).
-pub fn open_ask_total(hub: &Hub) -> u64 { open_ask_counts(hub).values().sum() }
+pub fn open_ask_total(hub: &Hub) -> u64 { with_ask_index(hub, |ix| ix.open.len() as u64) }
 /// (ask, thread, zero-based opening line), oldest first.
 pub(crate) fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
+    with_ask_index(hub, |ix| {
+        let mut v: Vec<_> = ix.open.iter().map(|(a, (t, at))| (a.clone(), t.clone(), *at)).collect();
+        v.sort_by_key(|x| x.2);
+        v
+    })
+}
+/// Read the index as far as replay got, leaving any unfinished tail for the next read.
+fn with_ask_index<T>(hub: &Hub, read: impl FnOnce(&AskIndex) -> T) -> T {
     let (v, to_save) = {
         let mut ix = hub.ask_index.lock().unwrap();
         let n = hub.store.len();
@@ -144,8 +152,7 @@ pub(crate) fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
         if ix.upto < n {
             let _ = hub.store.replay(ix.upto, n, |from, lines| ix.fold_batch(from, &lines));
         }
-        let mut v: Vec<_> = ix.open.iter().map(|(a, (t, at))| (a.clone(), t.clone(), *at)).collect();
-        v.sort_by_key(|x| x.2);
+        let v = read(&ix);
         let to_save = (ix.upto >= start_upto + asks::COLD_SAVE_LINES).then(|| ix.clone());
         (v, to_save)
     };
@@ -199,8 +206,11 @@ pub(crate) fn ask_risk(hub: &Hub, root: &str, id: &str) -> (String, &'static str
 /// Whether `thread` currently has any open ask.
 pub fn thread_has_open_ask(hub: &Hub, thread: &str) -> bool { open_ask_index(hub).into_iter().any(|(_, t, _)| t == thread) }
 pub(crate) fn open_ask_counts(hub: &Hub) -> HashMap<String, u64> {
+    let threads = with_ask_index(hub, |ix| {
+        ix.open.values().map(|(th, _)| th.clone()).collect::<Vec<_>>()
+    });
     let mut m = HashMap::new();
-    for (_, th, _) in open_ask_index(hub) { *m.entry(th).or_insert(0) += 1 }
+    for th in threads { *m.entry(th).or_insert(0) += 1 }
     m
 }
 /// (pinned, on the Settled shelf, when it was settled in unix ms): the desktop's own shelf (shelf.rs: a manual settle or an unsettle wins over the clock, a snooze is not a settle).

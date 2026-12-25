@@ -141,12 +141,20 @@ mod tests {
             json!({"$":"AskOpened","id":"a4","thread":"t4","kind":"approval","tool":"Write","detail":"baz.rs","options":"","at":401}),
         ]).await.unwrap();
         *hub.ask_index.lock().unwrap() = AskIndex::default();
+        assert_eq!(open_ask_counts(&hub), HashMap::from([("t3".into(), 1), ("t4".into(), 1)]));
         let after_tail = open_ask_index(&hub);
         assert_eq!(after_tail.len(), 2);
         assert_eq!(ask_thread(&hub, "a1"), None);
         assert_eq!(ask_thread(&hub, "a3").as_deref(), Some("t3"));
         assert_eq!(ask_thread(&hub, "a4").as_deref(), Some("t4"));
         assert_eq!(quick_approval(&hub, dir.to_str().unwrap(), "t4", "a4").as_deref(), Some("Write: baz.rs"));
+
+        // A badge read must replay new asks even when their thread is already counted.
+        hub.commit_many(&[json!({"$":"AskOpened","id":"a5","thread":"t4","kind":"approval","tool":"Read","detail":"baz.rs","options":"","at":402})]).await.unwrap();
+        assert_eq!(open_ask_total(&hub), 3);
+        assert_eq!(open_ask_counts(&hub).get("t4"), Some(&2));
+        hub.commit_many(&[json!({"$":"AskClosed","id":"a5","answer":"yes","at":403})]).await.unwrap();
+        assert_eq!(open_ask_total(&hub), 2);
 
         // Corrupt checkpoint falls back cleanly to full replay
         std::fs::write(&ckpt_path, b"not-json").unwrap();
