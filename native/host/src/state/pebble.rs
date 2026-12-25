@@ -291,6 +291,9 @@ pub struct PebbleIndex {
     bot_slugs: HashMap<String, Vec<String>>,
     rooms: HashMap<String, RoomSlot>,
     room_slugs: HashMap<String, Vec<String>>,
+    /// Live (`swarm_live()`) and ended (`swarm() && !swarm_live()`) swarm room IDs for O(swarms) iteration.
+    live_swarms: FastSet<String>,
+    ended_swarms: FastSet<String>,
 }
 
 fn sorted_insert(v: &mut Vec<u32>, val: u32) {
@@ -474,6 +477,11 @@ impl PebbleIndex {
             idx.upsert_bot(bid, b);
         }
         for (rid, r) in &st.rooms_nav {
+            if r.swarm_live() {
+                idx.live_swarms.insert(rid.clone());
+            } else if r.swarm() {
+                idx.ended_swarms.insert(rid.clone());
+            }
             if !r.ephemeral {
                 let s = slug(&r.name);
                 if !s.is_empty() {
@@ -827,6 +835,11 @@ impl PebbleIndex {
 
     pub fn upsert_room(&mut self, id: &str, r: &RoomNav) {
         self.remove_room(id);
+        if r.swarm_live() {
+            self.live_swarms.insert(id.to_string());
+        } else if r.swarm() {
+            self.ended_swarms.insert(id.to_string());
+        }
         if r.ephemeral {
             return;
         }
@@ -847,6 +860,8 @@ impl PebbleIndex {
     }
 
     pub fn remove_room(&mut self, id: &str) {
+        self.live_swarms.remove(id);
+        self.ended_swarms.remove(id);
         if let Some(old) = self.rooms.remove(id) {
             if let Some(v) = self.room_slugs.get_mut(&old.slug) {
                 v.retain(|x| x != id);
@@ -1829,6 +1844,10 @@ impl PebbleIndex {
     #[inline] pub fn sidebar_group_of_is_empty(&self) -> bool { self.sidebar_group_of.is_empty() }
     #[inline] pub fn sidebar_swarm_settled(&self, room: &str) -> u64 { if self.sidebar_swarm_settled.is_empty() { 0 } else { self.sidebar_swarm_settled.get(room).copied().unwrap_or(0) } }
     #[inline] pub fn thread_tree_override(&self, id: &str) -> Option<bool> { if self.thread_tree.is_empty() { None } else { self.thread_tree.get(id).copied() } }
+    #[inline] pub fn has_any_thread_tree_override(&self) -> bool { !self.thread_tree.is_empty() }
+    #[inline] pub fn has_live_swarm(&self) -> bool { !self.live_swarms.is_empty() }
+    #[inline] pub fn live_swarm_ids(&self) -> impl Iterator<Item = &str> { self.live_swarms.iter().map(String::as_str) }
+    #[inline] pub fn ended_swarm_ids(&self) -> impl Iterator<Item = &str> { self.ended_swarms.iter().map(String::as_str) }
 
     #[inline]
     pub fn project_deleted_visible_ids(&self, project: &str) -> Option<&HashSet<String>> {

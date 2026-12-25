@@ -806,11 +806,11 @@ pub fn resolve(hub: &Hub, word: &str) -> Option<(String, String)> {
 }
 /// The key of one of this machine's projects (its normalized remote and folder): what the same project is called on every machine that has it.
 pub fn key_of_local(_hub: &Hub, id: &str) -> Option<String> {
-    crate::statehost::policies()?.with_state(|st| crate::present::merged::merged_projects(st, &[], &|_| false, &|_| String::new(), "", &[]).into_iter().find(|p| p.here.as_deref() == Some(id)).map(|p| p.key.clone())).flatten()
+    crate::statehost::policies()?.with_state(|st| crate::present::merged::merged_projects(st, &[], &|_| false, &|_| String::new(), "", &[]).into_iter().find(|p| p.here.as_deref() == Some(id)).map(|p| p.key.into_owned())).flatten()
 }
 /// This machine's project a launch names by key or remote (the local half of `resolve`, for agents/launch.rs).
 pub fn local_id(word: &str) -> Option<String> {
-    crate::statehost::policies()?.with_state(|st| crate::present::merged::merged_projects(st, &[], &|_| false, &|_| String::new(), "", &[]).into_iter().find(|p| names(p, word)).and_then(|p| p.here)).flatten()
+    crate::statehost::policies()?.with_state(|st| crate::present::merged::merged_projects(st, &[], &|_| false, &|_| String::new(), "", &[]).into_iter().find(|p| names(p, word)).and_then(|p| p.here.map(std::borrow::Cow::into_owned))).flatten()
 }
 
 /// `registry.list` (this hub's clients, tests): the merged registry as this hub holds it now. `project.clone {origin}`: Clone it here.

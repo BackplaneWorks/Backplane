@@ -69,8 +69,7 @@ impl StateFactsPre {
         let has_fallback_held = !st.queue.is_empty()
             && st.queue.values().any(|q| q.iter().any(|(m, _)| m.starts_with("fallback:held:")));
         let has_provider_resume = st.pebble.has_any_provider_resume();
-        let has_live_swarm = !st.swarm_of.is_empty()
-            && st.rooms_nav.values().any(|r| r.swarm_live());
+        let has_live_swarm = !st.swarm_of.is_empty() && st.pebble.has_live_swarm();
         Self {
             any_wants_person: st.pebble.has_any_open_ask()
                 || st.pebble.has_any_auth_wait()

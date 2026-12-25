@@ -28,16 +28,16 @@ pub struct RegThread { pub machine: String, pub id: String, pub title: String, p
 #[derive(Clone, Debug)]
 pub struct MergedProject<'a> {
     /// the normalized origin and folder, or `<machine>/<id>`, or the key a hand link names
-    pub key: String,
+    pub key: Cow<'a, str>,
     /// the key 0.16.0 gave it (the origin alone): its pins, groups and quiet marks kept under that are carried to `key` (`key_moves`)
-    pub was: String,
+    pub was: Cow<'a, str>,
     /// this machine's name for it, else the most recently active machine's
-    pub name: String,
-    pub origin: String,
+    pub name: Cow<'a, str>,
+    pub origin: Cow<'a, str>,
     /// this machine's folder, else the most recently active machine's
-    pub folder: String,
+    pub folder: Cow<'a, str>,
     /// this machine's project id when it has the project
-    pub here: Option<String>,
+    pub here: Option<Cow<'a, str>>,
     /// every copy: (machine name, "" for this machine; the project id as that state keys it: `<link>~<id>` for a mirror's), this machine first, then by activity
     pub ids: Arc<Vec<(String, String)>>,
     /// a chip per machine that has it, in `ids` order: `mirror::mark_of` plus `here` (this machine), `state` "here" | "on" | "away" (linked, not
@@ -48,9 +48,9 @@ pub struct MergedProject<'a> {
     /// the newest activity of any copy (s)
     pub last_activity: u64,
     /// carried from this machine's copy, else the newest (migration: nothing is rewritten)
-    pub icon: &'static str, pub color: String, pub css: &'static str,
+    pub icon: &'static str, pub color: Cow<'a, str>, pub css: &'static str,
     /// the state and id the settings (pins, icons, order) of the row are read from: this machine's copy, else the newest live one
-    pub settings_of: Option<(&'a State, String)>,
+    pub settings_of: Option<(&'a State, Cow<'a, str>)>,
 }
 #[derive(Clone, Debug)]
 pub struct MergedThread<'a> {
@@ -136,7 +136,7 @@ pub fn key_moves(st: &State, rows: &[MergedProject]) -> Vec<(String, String)> {
         let mark = format!("sidebar.keys.moved.{}", p.key);
         if !get(&mark).is_empty() { continue }
         for pre in KEYED { let (old, new) = (format!("{pre}{}", p.was), format!("{pre}{}", p.key)); if !get(&old).is_empty() && get(&new).is_empty() { out.push((new, get(&old).to_string())) } }
-        out.push((mark, p.was.clone()));
+        out.push((mark, p.was.to_string()));
     }
     out
 }
@@ -290,14 +290,15 @@ fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &d
         let newest = cs.iter().max_by_key(|c| c.activity).unwrap();
         let (name, folder) = if lead.machine.is_empty() { (lead.name.clone(), lead.folder.clone()) } else { (newest.name.clone(), newest.folder.clone()) };
         let origin = cs.iter().map(|c| c.origin.clone()).find(|o| !o.is_empty()).unwrap_or_default();
-        let settings_of = cs.iter().find(|c| c.st.is_some()).map(|c| (c.st.unwrap(), c.id.clone()));
+        let settings_of = cs.iter().find(|c| c.st.is_some()).map(|c| (c.st.unwrap(), Cow::Owned(c.id.clone())));
         let (icon, color, css) = if !include_threads {
-            ("", String::new(), "")
+            ("", Cow::Borrowed(""), "")
         } else {
             match &settings_of {
                 Some((s, id)) => { let pick = set_prefixed(s, "project.pick.", id); let c = crate::present::badge::color_eff(set_prefixed(s, "project.color.", id), pick, id).to_string();
-                    (crate::present::badge::icon_eff(set_prefixed(s, "project.icon.", id), pick, &name), c.clone(), crate::present::badge::css_of(&c)) }
-                None => { let c = crate::present::badge::color_eff("", "", &key).to_string(); (crate::present::badge::icon_eff("", "", &name), c.clone(), crate::present::badge::css_of(&c)) }
+                    let css = crate::present::badge::css_of(&c);
+                    (crate::present::badge::icon_eff(set_prefixed(s, "project.icon.", id), pick, &name), Cow::Owned(c), css) }
+                None => { let c = crate::present::badge::color_eff("", "", &key).to_string(); let css = crate::present::badge::css_of(&c); (crate::present::badge::icon_eff("", "", &name), Cow::Owned(c), css) }
             }
         };
         let mut machines = if include_threads { Vec::with_capacity(cs.len()) } else { Vec::new() };
@@ -344,10 +345,10 @@ fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &d
             }
         }
         let last_activity = cs.iter().map(|c| c.activity).max().unwrap_or(0);
-        let here_id = cs.iter().find(|c| c.machine.is_empty()).map(|c| c.id.clone());
+        let here_id = cs.iter().find(|c| c.machine.is_empty()).map(|c| Cow::Owned(c.id.clone()));
         // the 0.16.0 key of the copy the settings are read from
-        let was = settings_of.as_ref().and_then(|(_, id)| cs.iter().find(|c| &c.id == id)).map(|c| c.was.clone()).unwrap_or_default();
-        MergedProject { key, was, name, origin, folder, here: here_id, ids: Arc::new(cs.iter().map(|c| (c.machine.clone(), c.id.clone())).collect()), machines: Arc::new(machines), threads, last_activity, icon, color, css, settings_of }
+        let was = settings_of.as_ref().and_then(|(_, id)| cs.iter().find(|c| c.id.as_str() == id.as_ref())).map(|c| c.was.clone()).unwrap_or_default();
+        MergedProject { key: Cow::Owned(key), was: Cow::Owned(was), name: Cow::Owned(name), origin: Cow::Owned(origin), folder: Cow::Owned(folder), here: here_id, ids: Arc::new(cs.iter().map(|c| (c.machine.clone(), c.id.clone())).collect()), machines: Arc::new(machines), threads, last_activity, icon, color, css, settings_of }
     }).collect();
     out.sort_by(|a, b| b.last_activity.cmp(&a.last_activity).then(a.key.cmp(&b.key)));
     out
@@ -520,21 +521,21 @@ impl CachedMerged {
                 });
             }
             let base_activity = if p.last_activity > max_th { p.last_activity } else { 0 };
-            let settings_of = p.settings_of.as_ref().and_then(|(s, id)| state_idx_of(s).map(|idx| (idx, id.clone())));
+            let settings_of = p.settings_of.as_ref().and_then(|(s, id)| state_idx_of(s).map(|idx| (idx, id.to_string())));
             CachedMergedProject {
-                key: p.key.clone(),
-                was: p.was.clone(),
-                name: p.name.clone(),
-                origin: p.origin.clone(),
-                folder: p.folder.clone(),
-                here: p.here.clone(),
+                key: p.key.to_string(),
+                was: p.was.to_string(),
+                name: p.name.to_string(),
+                origin: p.origin.to_string(),
+                folder: p.folder.to_string(),
+                here: p.here.as_deref().map(str::to_string),
                 ids: Arc::clone(&p.ids),
                 machines: Arc::clone(&p.machines),
                 threads,
                 base_activity,
                 last_activity: p.last_activity,
                 icon: p.icon,
-                color: p.color.clone(),
+                color: p.color.to_string(),
                 css: p.css,
                 settings_of,
                 all_local,
@@ -580,6 +581,8 @@ impl CachedMerged {
                 }
             }
             if p.all_local {
+                let mut prev_act = u64::MAX;
+                let mut prev_id = "";
                 for t in &p.threads {
                     let off = t.id_off as usize;
                     let id = &arena[off..(off + t.id_len as usize)];
@@ -600,7 +603,22 @@ impl CachedMerged {
                         thread,
                         status: Cow::Borrowed(""),
                     });
-                    fix_order(&mut threads, &mut incr_moves, &mut need_full_sort);
+                    if !need_full_sort && !prev_id.is_empty() && (activity > prev_act || (activity == prev_act && id < prev_id)) {
+                        if incr_moves < MAX_INCR_MOVES {
+                            let last = threads.len() - 1;
+                            let pos = threads[..last].partition_point(|x| x.activity > activity || (x.activity == activity && x.id.as_ref() < id));
+                            threads[pos..=last].rotate_right(1);
+                            incr_moves += 1;
+                            let tail = &threads[last];
+                            prev_act = tail.activity;
+                            prev_id = match tail.id { Cow::Borrowed(s) => s, Cow::Owned(_) => "" };
+                        } else {
+                            need_full_sort = true;
+                        }
+                    } else {
+                        prev_act = activity;
+                        prev_id = id;
+                    }
                 }
             } else {
                 for t in &p.threads {
@@ -650,20 +668,20 @@ impl CachedMerged {
             }
             prev_proj_act = last_activity;
             prev_proj_key = Some(p.key.as_str());
-            let settings_of = p.settings_of.as_ref().and_then(|(idx, id)| state_of(*idx).map(|s| (s, id.clone())));
+            let settings_of = p.settings_of.as_ref().and_then(|(idx, id)| state_of(*idx).map(|s| (s, Cow::Borrowed(id.as_str()))));
             out.push(MergedProject {
-                key: p.key.clone(),
-                was: p.was.clone(),
-                name: p.name.clone(),
-                origin: p.origin.clone(),
-                folder: p.folder.clone(),
-                here: p.here.clone(),
+                key: Cow::Borrowed(p.key.as_str()),
+                was: Cow::Borrowed(p.was.as_str()),
+                name: Cow::Borrowed(p.name.as_str()),
+                origin: Cow::Borrowed(p.origin.as_str()),
+                folder: Cow::Borrowed(p.folder.as_str()),
+                here: p.here.as_deref().map(Cow::Borrowed),
                 ids: Arc::clone(&p.ids),
                 machines: Arc::clone(&p.machines),
                 threads,
                 last_activity,
                 icon: p.icon,
-                color: p.color.clone(),
+                color: Cow::Borrowed(p.color.as_str()),
                 css: p.css,
                 settings_of,
             });
@@ -697,9 +715,9 @@ pub fn join_of(list: &[MergedProject], far_order: &[String]) -> Join {
             off.insert("copies".into(), Value::Array(Vec::new()));
             off.insert("threads".into(), Value::Array(Vec::new()));
             let mut row = serde_json::Map::with_capacity(7);
-            row.insert("key".into(), Value::String(p.key.clone()));
-            row.insert("name".into(), Value::String(p.name.clone()));
-            row.insert("origin".into(), Value::String(p.origin.clone()));
+            row.insert("key".into(), Value::String(p.key.as_ref().into()));
+            row.insert("name".into(), Value::String(p.name.as_ref().into()));
+            row.insert("origin".into(), Value::String(p.origin.as_ref().into()));
             row.insert("machineChips".into(), Value::Array((*p.machines).clone()));
             let def = pair_obj("", id);
             row.insert("default".into(), def.clone());
@@ -719,9 +737,9 @@ pub fn join_of(list: &[MergedProject], far_order: &[String]) -> Join {
         off.insert("copies".into(), Value::Array(off_ids));
         off.insert("threads".into(), Value::Array(off_threads));
         let mut row = serde_json::Map::with_capacity(7);
-        row.insert("key".into(), Value::String(p.key.clone()));
-        row.insert("name".into(), Value::String(p.name.clone()));
-        row.insert("origin".into(), Value::String(p.origin.clone()));
+        row.insert("key".into(), Value::String(p.key.as_ref().into()));
+        row.insert("name".into(), Value::String(p.name.as_ref().into()));
+        row.insert("origin".into(), Value::String(p.origin.as_ref().into()));
         row.insert("machineChips".into(), Value::Array((*p.machines).clone()));
         row.insert("default".into(), default);
         row.insert("ids".into(), Value::Array(live.iter().map(|(m, i)| pair_obj(m, i)).collect()));
@@ -740,11 +758,11 @@ pub fn row_json(p: &MergedProject) -> Value {
 }
 pub fn row_json_with_count(p: &MergedProject, thread_count: usize) -> Value {
     let mut m = serde_json::Map::with_capacity(12);
-    m.insert("key".into(), Value::String(p.key.clone()));
-    m.insert("name".into(), Value::String(p.name.clone()));
-    m.insert("origin".into(), Value::String(p.origin.clone()));
-    m.insert("folder".into(), Value::String(p.folder.clone()));
-    m.insert("here".into(), match &p.here { Some(h) => Value::String(h.clone()), None => Value::Null });
+    m.insert("key".into(), Value::String(p.key.as_ref().into()));
+    m.insert("name".into(), Value::String(p.name.as_ref().into()));
+    m.insert("origin".into(), Value::String(p.origin.as_ref().into()));
+    m.insert("folder".into(), Value::String(p.folder.as_ref().into()));
+    m.insert("here".into(), match &p.here { Some(h) => Value::String(h.as_ref().into()), None => Value::Null });
     m.insert("ids".into(), Value::Array(p.ids.iter().map(|(mc, i)| {
         let mut im = serde_json::Map::with_capacity(2);
         im.insert("machine".into(), Value::String(mc.clone()));
@@ -754,7 +772,7 @@ pub fn row_json_with_count(p: &MergedProject, thread_count: usize) -> Value {
     m.insert("machines".into(), Value::Array((*p.machines).clone()));
     m.insert("lastActivity".into(), json!(p.last_activity));
     m.insert("icon".into(), Value::String(p.icon.into()));
-    m.insert("color".into(), Value::String(p.color.clone()));
+    m.insert("color".into(), Value::String(p.color.as_ref().into()));
     m.insert("css".into(), Value::String(p.css.into()));
     m.insert("threadCount".into(), json!(thread_count));
     Value::Object(m)
@@ -778,7 +796,7 @@ mod tests {
             machines: vec![RegMachine { machine: "desktop".into(), id: "p9".into(), folder: "/d/bp".into(), seen: 5 }, RegMachine { machine: "framework".into(), id: "p7".into(), folder: "/fw/bp".into(), seen: 5 }],
             threads: vec![RegThread { machine: "desktop".into(), id: "desktop~t9".into(), title: "off one".into(), status: "needs".into(), activity: 40, pinned: false }, RegThread { machine: "framework".into(), id: "framework~t7".into(), title: "dup".into(), status: "idle".into(), activity: 30, pinned: false }] }];
         let v = merged_projects(&here, &far, &|m| m == "boat-hub", &origin, "laptop", &reg);
-        let keys: Vec<&str> = v.iter().map(|p| p.key.as_str()).collect();
+        let keys: Vec<&str> = v.iter().map(|p| p.key.as_ref()).collect();
         assert_eq!(keys, ["github.com/o/bp", "laptop/p1", "framework/p8"], "newest first; no-origin projects stay per machine");
         let bp = &v[0];
         assert_eq!(bp.name, "Backplane"); assert_eq!(bp.here, None); assert_eq!(bp.folder, "/d/bp", "the newest copy's folder (desktop's, from the registry)");
@@ -807,7 +825,7 @@ mod tests {
         let lo = |r: &str| if r.starts_with("/r") { "example.org/acme/repo".to_string() } else { String::new() };
         let lr = |r: &str| r.strip_prefix("/r2").or_else(|| r.strip_prefix("/r")).unwrap_or("").trim_start_matches('/').to_string();
         let v = merged_projects_in(&here, &[], &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &lo, &lr);
-        let mut keys: Vec<(&str, &str)> = v.iter().map(|p| (p.name.as_str(), p.key.as_str())).collect(); keys.sort();
+        let mut keys: Vec<(&str, &str)> = v.iter().map(|p| (p.name.as_ref(), p.key.as_ref())).collect(); keys.sort();
         assert_eq!(keys, [("Board A", "example.org/acme/repo/boards/a"), ("Board B", "example.org/acme/repo/boards/b"), ("repo", "example.org/acme/repo"), ("repo clone", "desk/p4")]);
         for p in &v { assert_eq!(p.threads.len(), 1, "each its own threads: {}", p.name); assert_eq!(p.was, "example.org/acme/repo", "the 0.16.0 key: {}", p.name); }
         assert_eq!(local_keys(&here, "desk", &lo, &lr)["p2"], "example.org/acme/repo/boards/a", "what machine_list and the registry rows say");
@@ -822,7 +840,7 @@ mod tests {
         assert_eq!(row("example.org/acme/repo").ids.as_slice(), [("".to_string(), "p1".to_string()), ("laptop".to_string(), "L~q1".to_string())]);
         let a = row("example.org/acme/repo/boards/a");
         assert_eq!(a.ids.as_slice(), [("".to_string(), "p2".to_string()), ("laptop".to_string(), "L~q2".to_string())]);
-        assert_eq!((a.name.as_str(), a.threads.len()), ("Board A", 2), "this machine names it; both machines' threads");
+        assert_eq!((a.name.as_ref(), a.threads.len()), ("Board A", 2), "this machine names it; both machines' threads");
         assert_eq!(row("example.org/acme/repo/boards/c").ids.as_slice(), [("laptop".to_string(), "L~q3".to_string())]);
         assert_eq!(row("laptop/q4").ids.as_slice(), [("laptop".to_string(), "L~q4".to_string())], "one machine's clones never merge");
         assert_eq!(v.len(), 6);

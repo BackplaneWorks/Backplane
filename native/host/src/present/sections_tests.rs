@@ -221,7 +221,7 @@ fn world() -> State {
     ]);
     let (key1, key2) = {
         let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
-        (rows.iter().find(|p| p.name == "Alpha").unwrap().key.clone(), rows.iter().find(|p| p.name == "Beta").unwrap().key.clone())
+        (rows.iter().find(|p| p.name == "Alpha").unwrap().key.to_string(), rows.iter().find(|p| p.name == "Beta").unwrap().key.to_string())
     };
     let do_act = |s: &State, action: &str, value: &str| {
         let rows = merged_projects(s, &[], &|_| false, &|_| String::new(), "desk", &[]);
@@ -1043,6 +1043,47 @@ fn attention_off_every_mode_enrich_cache_and_move_targets_parity() {
     assert!(a000_upd["detail"].as_str().unwrap().contains("Updated answer"), "got: {}", a000_upd["detail"]);
     assert_eq!(a000_upd["next"], "");
     assert_eq!(a000_upd["refs"][0]["label"], "deadbee");
+}
+
+#[test]
+fn cached_merged_hydrate_and_swarm_cache_match_fresh_sections_and_jump_byte_for_byte() {
+    let now = NOW;
+    let mut s = st(&[
+        pc("p1", "Alpha", "/r/a", now - 5000),
+        pc("p2", "Beta", "/r/b", now - 4000),
+        tc("t1", "p1", now - 100),
+        tc("t2", "p1", now - 200),
+        tc("t3", "p2", now - 300),
+        json!({"$":"RoomSet","id":"r_live","name":"Live Swarm","kind":"swarm","project":"p1","state":"active","threads":["t2"],"at":now - 90}),
+        json!({"$":"RoomSet","id":"r_done_new","name":"Done Recent","kind":"swarm","project":"p2","state":"done","threads":["t3"],"at":now - 120}),
+        json!({"$":"RoomSet","id":"r_done_old","name":"Done Old","kind":"swarm","project":"p2","state":"done","threads":[],"at":now - 20 * 86400}),
+    ]);
+    let fresh_rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&fresh_rows, &s, &[]);
+    // Mutate activity so hydrate re-orders a thread and refreshes live fields
+    s.apply(&json!({"$":"MessagePosted","thread":"t3","msg":"m1","role":"user","text":"hi","at":now - 10}));
+    let fresh_after = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let hydrated = cm.hydrate(&s, &[]);
+    let open: HashSet<String> = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "t1" };
+    let (sec_fresh, jump_fresh) = build_and_jump(&s, &fresh_after, &Value::Null, &c);
+    let (sec_hyd, jump_hyd) = build_and_jump(&s, &hydrated, &Value::Null, &c);
+    assert_eq!(serde_json::to_string(&sec_hyd).unwrap(), serde_json::to_string(&sec_fresh).unwrap());
+    assert_eq!(serde_json::to_string(&jump_hyd).unwrap(), serde_json::to_string(&jump_fresh).unwrap());
+    // Also verify cached-jump path (`need_all_ended = false`) produces byte-identical sections
+    let (sec_no_jump, _, _, _) = build_and_jump_cached_with_chats(&s, &hydrated, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None);
+    assert_eq!(serde_json::to_string(&sec_no_jump).unwrap(), serde_json::to_string(&sec_fresh).unwrap());
+    // Also verify sidebar.cut / carry.wait on hidden runs & non-interrupted threads skip sidebar_rev with byte-identical sections & jump
+    let (sr0, jr0) = (s.sidebar_rev, s.jump_rev);
+    s.apply(&json!({"$":"SettingSet","key":"sidebar.cut.mailcoord-b1-1","value":"1","at":now - 5}));
+    s.apply(&json!({"$":"SettingSet","key":"carry.wait.mailcoord-b1-1","value":"1","at":now - 4}));
+    s.apply(&json!({"$":"SettingSet","key":"sidebar.cut.t1","value":"1","at":now - 3}));
+    s.apply(&json!({"$":"SettingSet","key":"carry.wait.t1","value":"1","at":now - 2}));
+    assert_eq!((s.sidebar_rev, s.jump_rev), (sr0, jr0));
+    let fresh_cut = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let (sec_cut, jump_cut) = build_and_jump(&s, &fresh_cut, &Value::Null, &c);
+    assert_eq!(serde_json::to_string(&sec_cut).unwrap(), serde_json::to_string(&sec_fresh).unwrap());
+    assert_eq!(serde_json::to_string(&jump_cut).unwrap(), serde_json::to_string(&jump_fresh).unwrap());
 }
 
 
