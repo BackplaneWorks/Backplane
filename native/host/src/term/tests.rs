@@ -369,7 +369,7 @@ fn sees(v: &Vt) -> (Vec<vt::VLine>, String, vt::VCur) { (v.lines(0), v.title().t
 #[tokio::test] async fn the_screen_on_disk_ends_with_nothing_begun_and_no_colour() {
     let (hub, _home, _work) = hub_in("cutfile").await; let t = get(&hub).unwrap(); let mut vt = Vt::new(80, 24); vt.feed(b"done \x1b[1;31;44m \x1b[m\x1b[7;32m\x1b]0;half a ti"); assert!(!vt.style().is_empty());
     let sc = Screen::new("", vt, true, "running", 0, ""); t.save("x:t1:cut", &sc);
-    t.snap(1, "x:t1:cut").await; let g = t.inner.lock().await; let sc = &g.screens["x:t1:cut"]; assert!(sc.vt.pending().is_empty() && sc.vt.style().is_empty()); assert_eq!(emb::text(&sc.vt), "done");
+    t.snap(1, "x:t1:cut").await; let g = t.inner.lock().await; let sc = &g.screens["x:t1:cut"]; assert!(sc.vt.pending().is_empty() && sc.vt.style().is_empty()); assert_eq!(emb::text(&sc.vt), "done  ", "a blank on blue is seen, so it is kept");
 }
 
 // ---- the forms a frame travels in (frame.rs) ----
