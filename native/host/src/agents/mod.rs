@@ -76,6 +76,7 @@ pub enum Cmd {
     /// Steer.go: a running non-Claude turn stops and starts again with the text; Claude takes it in place.
     /// Wake.ride: add a message to the thread's ride (see `Agents::wake_ride`, `Agents::ride_defer`, `Agents::ride_note`).
     WakeRide { id: String, text: String, mode: RideMode, epoch: Option<u64>, reply: oneshot::Sender<Result<(), String>> },
+    TakeRide { gen: String, reply: oneshot::Sender<Option<String>> },
     /// A system message that starts a turn of its own only on an idle thread (`Agents::deliver_system_when_idle`): Ok(false), nothing posted, while a turn runs.
     SystemIdle { msg: String, text: String, reply: oneshot::Sender<Result<bool, String>> },
     Steer { text: String, reply: oneshot::Sender<Result<(), String>> },
@@ -100,8 +101,6 @@ pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub
     pub driver_asks: StdMutex<HashMap<String, String>>, pub mcp: std::sync::OnceLock<Arc<mcp::Mcp>>, gens: StdMutex<HashMap<String, String>>, pub parked: StdMutex<HashMap<String, mcp::Parked>>, pub order_asks: StdMutex<HashMap<String, crate::settings::order::Asked>>, pub mailroom: std::sync::OnceLock<Arc<dyn mailroom::Mailroom>>, /** the memory tree (bots/recall): a thread with infinite context starts each turn fresh with its view */ pub recall: std::sync::OnceLock<Arc<dyn recall::Recall>>, /** the account manager (set by the accounts mod): a thread bound to a named account is launched through it */ pub accounts: std::sync::OnceLock<Arc<crate::settings::accounts_io::Accounts>>, cut: StdMutex<Vec<String>>, /** the selected KiCad's env for the turn being started (kicadsel.rs), set with its prompt */ pub kicad_env: StdMutex<Vec<(String, String)>>,
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
     /** snapguard.rs: each running turn's snapshot and review mode */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
-    /** Serializes non-empty `ride_take` drains so concurrent MCP tool calls never double-commit `ride.<th/> = ""`. */
-    ride_take_mu: tokio::sync::Mutex<()>,
     /** idle persistent-process reap timeouts in ms (0 disables): normal threads (default 15m) vs ephemeral mailcoord-/run* threads (default 60s) (#2258) */
     idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64 }
 
@@ -166,7 +165,7 @@ impl Agents {
         }
         let init_seen = init_world.seen();
         let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: RwLock::new(init_world), world_seen: AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: AtomicUsize::new(0), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
-            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()), ride_take_mu: tokio::sync::Mutex::new(()),
+            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)) });
         crate::present::bot_tasks::install_rpcs(&hub);
@@ -477,17 +476,27 @@ impl Agents {
         Err("the thread's agent is busy".into())
     }
     /// Ride.mcp: a running turn's Backplane tool result carries the waiting mail (once); the ride is emptied in the same commit.
-    pub async fn ride_take(&self, thread: &str) -> Option<String> {
+    pub async fn ride_take(self: &Arc<Self>, thread: &str) -> Option<String> {
+        self.ride_take_gen(thread, "").await
+    }
+    /// Generation-checked `ride_take`: a stale tool call from an older/killed process generation never swallows the new turn's waiting mail.
+    pub async fn ride_take_gen(self: &Arc<Self>, thread: &str, gen: &str) -> Option<String> {
         if crate::copy::person_only() { return None } // a copy (side-by-side or not): mail waits for the person's next message, never into a running agent
-        // Fast path without mutex when nothing rides or thread is not running.
+        if !gen.is_empty() && self.gen_of(thread).as_deref() != Some(gen) { return None }
+        // Fast path without spawning/waking an actor when nothing rides or thread is not running.
         {
             let w = self.world().await;
             if w.setting(&format!("ride.{thread}")).is_empty() || !w.running(thread) {
                 return None;
             }
         }
-        // Serialize concurrent MCP tool results on the same thread so `ride.<thread> = ""` is committed once.
-        let _guard = self.ride_take_mu.lock().await;
+        // Serialize the read and clear with arrivals, turn end, Stop, and other tool results on this thread.
+        let (reply, rx) = oneshot::channel();
+        self.actor(thread).try_send(Cmd::TakeRide { gen: gen.into(), reply }).ok()?;
+        rx.await.ok().flatten()
+    }
+    async fn take_waiting_ride(&self, thread: &str, gen: &str) -> Option<String> {
+        if !gen.is_empty() && self.gen_of(thread).as_deref() != Some(gen) { return None }
         let (ride, running) = { let w = self.world().await; (w.setting(&format!("ride.{thread}")).to_string(), w.running(thread)) };
         if ride.is_empty() || !running { return None }
         let ev = codex::ride_done(thread, &ride, "into the running turn", now_s());
@@ -1119,15 +1128,14 @@ impl HistEnds {
 const CKPT_SAY: Duration = Duration::from_secs(2);
 /// Waits (at most HIST_JOB) for the earlier turn's end captures: called before a turn's input reaches the agent. Past `say` (CKPT_SAY) it logs an activity, so a queued turn
 /// waiting on a huge work tree does not look stuck.
-/// Returns false when a Stop came while it waited: the start is cancelled.
-async fn ends_settled(e: Arc<HistEnds>, ag: Arc<Agents>, th: String, say: Duration) -> bool {
-    let gen = e.stops.load(Relaxed);
+/// Returns false when a Stop came since `stop_gen` (captured before releasing the caller): the start is cancelled.
+async fn ends_settled(e: Arc<HistEnds>, ag: Arc<Agents>, th: String, say: Duration, stop_gen: u64) -> bool {
     let wait = |e: Arc<HistEnds>| async move { loop { let w = e.done.notified(); tokio::pin!(w); w.as_mut().enable(); if e.n.load(Relaxed) == 0 { return } w.await } };
-    let ended = tokio::select! { r = tokio::time::timeout(say, wait(e.clone())) => r.is_ok().then_some(true), _ = e.stopped_since(gen) => Some(false) };
+    let ended = tokio::select! { r = tokio::time::timeout(say, wait(e.clone())) => r.is_ok().then_some(true), _ = e.stopped_since(stop_gen) => Some(false) };
     if let Some(go) = ended { return go }
     let now = now_s();
     ag.commit_events(vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, ag.seq()),"tone":"info","kind":"checkpoint","summary":"Saving the last turn's checkpoint\u{2026}","at":now})]).await;
-    tokio::select! { _ = tokio::time::timeout(HIST_JOB.saturating_sub(say), wait(e.clone())) => true, _ = e.stopped_since(gen) => false }
+    tokio::select! { _ = tokio::time::timeout(HIST_JOB.saturating_sub(say), wait(e.clone())) => true, _ = e.stopped_since(stop_gen) => false }
 }
 struct EndDone(Arc<HistEnds>);
 impl Drop for EndDone { fn drop(&mut self) { self.0.n.fetch_sub(1, Relaxed); self.0.done.notify_waiters() } }
@@ -1592,6 +1600,9 @@ impl Actor {
             }
             Cmd::Stop { cancel_questions, reply } => { if cancel_questions { self.ag.cancel_questions(&self.th).await; } self.cx.running = false; self.writer_lock_tries = 0; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } if self.codex { self.queue_stop() } else { self.stop().await } self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
             Cmd::StartQueued { text, taken, reply } => { self.early = Some(reply); let r = self.start_queued(text, taken).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
+            Cmd::TakeRide { gen, reply } => {
+                if !reply.is_closed() { let _ = reply.send(self.ag.take_waiting_ride(&self.th, &gen).await); }
+            }
             Cmd::WakeRide { id, text, mode, epoch, reply } => {
                 if epoch.is_some_and(|e| e != self.hist_ends.stop_gen()) {
                     let _ = reply.send(Ok(()));
@@ -1693,9 +1704,15 @@ impl Actor {
                 let (now, th) = (now_s(), self.th.clone()); self.commit(vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("rf", now, self.ag.seq()),"tone":"error","kind":"refused","summary":format!("not started: {why}"),"at":now})]).await; return Err(why) }
             t.runtime = person::runtime_for(&t.runtime).to_string(); t.session.clear();
         }
+        // Peer room broadcasts must not restart an active reply. The person's room posts still steer,
+        // even though the room fan-out sets person=false for everyone. Claude accepts input in place.
+        // Decide here, in the actor's order, before changing the running turn's flags.
+        if t.provider != "claude" && (self.cx.running || t.turn == "running") && !person
+            && origin.as_ref().is_some_and(|(from, kind, _)| kind == "room" && from != "person") {
+            return self.codex_ride(&msg, &text, &role, origin).await
+        }
         self.person = sbs; self.pressed = person;
-        // every message cuts into a running turn at once: the person's, a bot's, the uberbot's, another thread's (thread_send), a report, mail. Claude: the line
-        // carries priority now (on an idle process it is just the next turn, and it is set always so a message sent as a turn is starting does not wait for it)
+        // Direct messages still steer. Claude takes the line with priority even as a turn starts.
         self.steer_now = true;
         // #1304: the person's own message into a running turn: the agent is told to answer it before its next tool call, and the thread says so if it has not after a while
         if person && role == "user" && origin.is_none() { devturns::person_sent(&self.th, now_s()); } // a new build waits for this turn (fresh-watch.sh, /dev/turns waited)
@@ -1761,11 +1778,14 @@ impl Actor {
         if let Some(ph) = first_title { let (ag, th2) = (self.ag.clone(), th.clone()); tokio::spawn(async move { if let Err(e) = ag.retitle(&th2, Some(&ph), false).await { eprintln!("titles: {th2}: kept the first line: {e}") } }); }
         self.recent.push_back(msg.clone()); if self.recent.len() > RECENT { self.recent.pop_front(); }
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed);
+        let stop_gen = self.hist_ends.stop_gen();
         // The message and TurnChanged are durable: acknowledge the caller immediately before pre-turn git snapshot and agent spawn.
         if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
         // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if !self.guard_turn_start(&cwd, Some(&text)).await { return Ok(()) }
-        self.jobs_start(&cwd, &msg); if !self.settle_ends().await { return Ok(()) } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn
+        if !self.guard_turn_start(&cwd, Some(&text), stop_gen).await || { self.jobs_start(&cwd, &msg); !self.settle_ends(stop_gen).await } {
+            if takes_ride { self.restore_stopped_ride(&ride).await }
+            return Ok(())
+        } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn and keeps any drained ride
         // the person's message starts the turn: the <terminals> note follows it (and the chat's unpinned terminals stop)
         let rv_block = { let w = self.ag.world().await; let ops: Vec<_> = w.reviews.get(&th).map(|v| v.iter().filter_map(|(k, sm, at)| crate::files::kicad::review::of(crate::files::kicad::review::TONE, k, sm, *at)).collect()).unwrap_or_default(); crate::files::kicad::review::prompt(&crate::files::kicad::review::fold(&ops)) }; // Review.agent: the open comments follow every message
         // Keep the attachment trailer last even when mentions, review or terminals add notes.
@@ -1832,8 +1852,9 @@ impl Actor {
         let text = if handed.is_empty() { text } else { format!("{handed}\n\n{text}") };
         self.commit(ev).await;
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if !self.guard_turn_start(&cwd, Some(&text)).await { return Ok(()) }
-        self.jobs_start(&cwd, ""); if !self.settle_ends().await { return Ok(()) }
+        let stop_gen = self.hist_ends.stop_gen();
+        if !self.guard_turn_start(&cwd, Some(&text), stop_gen).await { return Ok(()) }
+        self.jobs_start(&cwd, ""); if !self.settle_ends(stop_gen).await { return Ok(()) }
         if self.codex { self.codex_run(&t, &cwd, &text).await } else { let msg = hub_id("q", now, self.ag.seq()); self.claude_send(&t, &cwd, &msg, &text, &text, now).await }
         Ok(())
     }
@@ -1875,7 +1896,8 @@ impl Actor {
         let ride = { let w = self.ag.world().await; w.setting(&format!("ride.{th}")).to_string() };
         let mut ev = vec![json!({"$":"MessagePosted","thread":th,"msg":msg,"role":role,"text":text,"at":now})];
         if let Some((from, kind, r)) = &origin { ev.push(json!({"$":"MessageFrom","thread":th,"msg":msg,"from":from,"kind":kind,"ref":r,"at":now})) }
-        ev.push(set(format!("ride.{th}"), codex::ride_add(&ride, msg, text), now));
+        let next = if origin.as_ref().is_some_and(|(from, kind, _)| kind == "room" && from != "person") { codex::ride_add_room(&ride, msg, text) } else { codex::ride_add(&ride, msg, text) };
+        ev.push(set(format!("ride.{th}"), next, now));
         self.commit(ev).await; self.recent.push_back(msg.to_string()); if self.recent.len() > RECENT { self.recent.pop_front(); }
         Ok(())
     }
@@ -1885,6 +1907,7 @@ impl Actor {
         let t_start = Instant::now();
         let (now, th) = (now_s(), self.th.clone());
         if crate::copy::turn_gated(self.pressed) || self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return } // Copy.turns: only a person's turn starts an agent on a copy
+        self.next_ride = false;
         self.codex = t.provider != "claude"; self.prov = t.provider.clone();
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed);
         let (root, effort, think, session_w, project2, bot2, want_speed) = {
@@ -2111,7 +2134,8 @@ impl Actor {
         if t.archived || t.deleted { return Err("the thread is gone".into()) }
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
         let quiet = mode == RideMode::Note || id.starts_with("told:");
-        let (now, th) = (now_s(), self.th.clone()); let v = codex::ride_add_k(&ride, &id, &text, quiet);
+        let (now, th) = (now_s(), self.th.clone());
+        let v = if quiet { codex::ride_add_k(&ride, &id, &text, true) } else if mode == RideMode::Defer { codex::ride_add_room(&ride, &id, &text) } else { codex::ride_add_k(&ride, &id, &text, false) };
         let running = self.cx.running || t.turn == "running";
         if crate::copy::person_only() { self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await; return Ok(()) } // Copy.turns: on a copy the note waits in the ride for the person's next message
         if running && t.provider == "claude" && self.live_proc.is_some() { // Ride.note.k True: into the running turn at once, with whatever waited (a "running" turn with no process, after a restart, keeps the ride)
@@ -2135,11 +2159,23 @@ impl Actor {
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model); self.writer_lock_tries = 0;
         let mut ev = codex::ride_done_events(&th, &v, "with a new turn", now, !ride.is_empty()); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if !self.guard_turn_start(&cwd, None).await { return Ok(()) }
-        self.jobs_start(&cwd, &codex::ride_last(&v)); if !self.settle_ends().await { return Ok(()) }
+        let stop_gen = self.hist_ends.stop_gen();
+        if !self.guard_turn_start(&cwd, None, stop_gen).await || { self.jobs_start(&cwd, &codex::ride_last(&v)); !self.settle_ends(stop_gen).await } {
+            self.restore_stopped_ride(&v).await;
+            return Ok(())
+        }
         let input = codex::ride_input(&v);
         if self.codex { self.codex_run(&t, &cwd, &input).await } else { let msg = hub_id("w", now, self.ag.seq()); self.claude_send(&t, &cwd, &msg, &input, &input, now).await }
         Ok(())
+    }
+
+    /// Stop cancelled a turn during pre-turn setup (`guard_turn_start`/`settle_ends`) after `ride.<thread>` was drained
+    /// and before the agent received any input: put the entries back with room posts made quiet.
+    async fn restore_stopped_ride(&mut self, ride: &str) {
+        if !ride.is_empty() && self.ag.world().await.running(&self.th) {
+            let held = codex::ride_stop_rooms(ride).unwrap_or_else(|| ride.to_string());
+            self.commit(vec![set(format!("ride.{}", self.th), held, now_s())]).await;
+        }
     }
 
     /// Ride.after: a turn that ended with wake-worthy mail waiting starts the next at once with it (Ride.run).
@@ -2153,8 +2189,11 @@ impl Actor {
         let now = now_s(); let mut ev = codex::ride_done(&th, &ride, "with a new turn", now);
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cwd = cwd.clone(); self.writer_lock_tries = 0; // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if !self.guard_turn_start(&cwd, None).await { return }
-        self.jobs_start(&cwd, &codex::ride_last(&ride)); if !self.settle_ends().await { return }
+        let stop_gen = self.hist_ends.stop_gen();
+        if !self.guard_turn_start(&cwd, None, stop_gen).await || { self.jobs_start(&cwd, &codex::ride_last(&ride)); !self.settle_ends(stop_gen).await } {
+            self.restore_stopped_ride(&ride).await;
+            return
+        }
         self.codex_run(&t, &cwd, &codex::ride_input(&ride)).await;
     }
 
@@ -2313,8 +2352,7 @@ impl Actor {
 
     /// Pre-turn git snapshot before the agent gets anything: answers the caller first (the turn's events are already durable) so
     /// `turn.start` / `thread_send` never block on a slow snapshot, and cancels cleanly if `interrupt` / `stop` arrives while waiting.
-    async fn guard_turn_start(&mut self, cwd: &str, text: Option<&str>) -> bool {
-        let stop_gen = self.hist_ends.stop_gen();
+    async fn guard_turn_start(&mut self, cwd: &str, text: Option<&str>, stop_gen: u64) -> bool {
         if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
         match self.ag.turn_guard_start_interruptible(&self.th, cwd, text, &self.hist_ends, stop_gen).await {
             Ok(true) => true,
@@ -2326,9 +2364,9 @@ impl Actor {
     /// Hub.post.go: a new turn's design baseline (checkpoint 0 and a step), taken in the background.
     /// Before a turn's input reaches the agent: wait for the earlier turn's end captures. Only this thread's start waits (the actor is this thread's own task): when it has to, the caller
     /// is answered first, the events being durable, so a client that sent the message is not held (and with it everything else it asks on its connection) for the capture.
-    async fn settle_ends(&mut self) -> bool {
+    async fn settle_ends(&mut self, stop_gen: u64) -> bool {
         if self.hist_ends.n.load(Relaxed) > 0 { if let Some(re) = self.early.take() { let _ = re.send(Ok(())); } }
-        ends_settled(self.hist_ends.clone(), self.ag.clone(), self.th.clone(), CKPT_SAY).await
+        ends_settled(self.hist_ends.clone(), self.ag.clone(), self.th.clone(), CKPT_SAY, stop_gen).await
     }
     fn jobs_start(&mut self, cwd: &str, entry: &str) { self.hist(HistJob::Start(cwd.to_string(), entry.to_string())) }
     /// A tool call ended (Steps.claude): a step after it. A turn ended (Ended.out): a step and a checkpoint.
@@ -2600,16 +2638,22 @@ impl Actor {
         self.ag.stats.interrupts.fetch_add(1, Relaxed);
         self.ag.cancel_questions(&self.th).await;
         self.asked.clear();
-        let (running, world_last_user, has_retry, has_resume) = {
+        let (running, world_last_user, has_retry, has_resume, ride) = {
             let w = self.ag.world().await;
             (
                 w.running(&self.th),
                 if self.last_user.is_empty() { w.threads.get(&self.th).map(|t| t.last_user.clone()).unwrap_or_default() } else { String::new() },
                 !w.setting(&format!("restart.retry.{}", self.th)).is_empty(),
                 !w.setting(&format!("provider.resume.{}", self.th)).is_empty(),
+                w.setting(&format!("ride.{}", self.th)).to_string(),
             )
         };
         if !running {
+            if self.next_ride {
+                if let Some(held) = codex::ride_stop_rooms(&ride) {
+                    self.commit(vec![set(format!("ride.{}", self.th), held, now_s())]).await;
+                }
+            }
             if self.interrupt_deadline.is_some() || (self.live_proc.is_some() && bg::running(&self.cx.bg) > 0) {
                 self.interrupt_escalate(true).await;
             }
@@ -2621,6 +2665,9 @@ impl Actor {
             self.ahead.push_str(&self.live.clone());
         }
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now}));
+        if let Some(held) = codex::ride_stop_rooms(&ride) {
+            ev.push(set(format!("ride.{th}"), held, now));
+        }
         let user = if self.last_user.is_empty() { world_last_user } else { self.last_user.clone() };
         if !user.is_empty() { ev.push(set(format!("stopped.{user}"), "1".into(), now)) }
         if has_retry { ev.push(set(format!("restart.retry.{th}"), String::new(), now)); }
