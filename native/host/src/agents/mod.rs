@@ -1033,12 +1033,13 @@ async fn remake_folder(cwd: &str, root: &str) -> Result<(), String> {
     if p.is_dir() { return Ok(()) }
     if !crate::copy::on() && !root.is_empty() && std::path::Path::new(root).join(".git").exists() {
         if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
-        let run = |args: Vec<&str>| { let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git"); c.arg("-C").arg(root).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); c.status() };
-        let _ = run(vec!["worktree", "prune"]).await;
+        let _ = crate::files::git::worktree_prune(root).await;
         let w = crate::files::git::checkout_workers(root, crate::files::git::run_ro(root, &["config", "--get", "checkout.workers"]).await.code == 0);
-        let mut add = vec![]; if let Some(w) = &w { add.extend(["-c", w.arg.as_str()]) }
-        add.extend(["worktree", "add", "--detach", cwd, "HEAD"]);
-        let _ = run(add).await;
+        let several: Vec<&str> = w.iter().flat_map(|w| ["-c", w.arg.as_str()]).collect(); let several = &several;
+        let _ = crate::files::git::add_again(root, &["--detach", cwd, "HEAD"], |args| async move {
+            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git"); c.arg("-C").arg(root).args(several).args(["worktree", "add"]).args(args);
+            match crate::proc::output(&mut c).await { Ok(o) => crate::files::git::Ran { code: o.status.code().unwrap_or(1), out: String::from_utf8_lossy(&o.stderr).into_owned() }, Err(e) => crate::files::git::Ran { code: 127, out: e.to_string() } }
+        }).await;
     }
     if !p.is_dir() { std::fs::create_dir_all(p).map_err(|e| format!("its folder {cwd} is gone and could not be made again: {e}"))? }
     Ok(())
@@ -3152,6 +3153,15 @@ mod remake_tests {
         assert_eq!(super::start_failed("claude", &super::folder_gone(r, r).unwrap()).1, "git");
         // a folder elsewhere (a bot's, a chat's) is not the project's: made again as before
         let other = d.join("bots/b1"); super::remake_folder(other.to_str().unwrap(), r).await.unwrap(); assert!(other.is_dir() && !root.exists());
+    }
+    #[tokio::test] async fn a_folder_made_again_beside_a_half_made_worktree_is_a_worktree() {
+        let d = crate::plat::tmp::dir("remake-half"); let r = d.to_str().unwrap();
+        let g = |a: &[&str]| { let o = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(a).current_dir(r).output().unwrap(); assert!(o.status.success(), "{a:?}"); };
+        g(&["init", "-q"]); std::fs::write(d.join("a.txt"), "x").unwrap(); g(&["add", "."]); g(&["commit", "-qm", "i"]);
+        let e = d.join(".git/worktrees/other"); std::fs::create_dir_all(&e).unwrap(); for (f, t) in [("locked", "x"), ("gitdir", "/nowhere/.git\n"), ("commondir", "")] { std::fs::write(e.join(f), t).unwrap() }
+        let done = tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_millis(150)).await; std::fs::remove_dir_all(e).unwrap() });
+        let w = d.join(".backplane/worktrees/w"); super::remake_folder(w.to_str().unwrap(), r).await.unwrap(); done.await.unwrap();
+        assert!(w.join(".git").is_file() && w.join("a.txt").is_file());
     }
     #[test] fn codex_active_writer_conflict_matches_and_backoff_is_bounded() {
         assert!(super::codex_active_writer_conflict(

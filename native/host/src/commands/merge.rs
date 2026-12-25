@@ -139,7 +139,7 @@ async fn clean_up(root: &str, th: &str, branch: &str, wt: &str) -> bool {
         if git::checkpoint_capture(wt, th, n).await.is_err() { return false }
         if git::run(root, &["worktree", "remove", wt]).await.code != 0 { return false }
     }
-    let _ = git::run(root, &["worktree", "prune"]).await;
+    let _ = git::worktree_prune(root).await;
     // landed was checked against main just before: -D, since a branch main contains (by patch-id too) but HEAD does not trips -d; one
     // already deleted is as good; main itself and the branch the project folder is on stay
     let here = git::run_ro(root, &["symbolic-ref", "--short", "-q", "HEAD"]).await.out.trim().to_string();

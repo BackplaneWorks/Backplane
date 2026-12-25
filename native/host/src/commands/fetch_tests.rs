@@ -60,7 +60,9 @@ async fn start(r: &Repos, name: &str, ids: &[&str], base: &str) -> (Vec<Vec<Valu
     let fold = Arc::new(tokio::sync::Mutex::new(super::super::fold::Fold::default())); let n0 = h.store.len();
     for th in ids { super::super::worktree::spawn_with(false, h.clone(), fold.clone(), th.to_string(), root.clone(), "auto".into(), String::new(), "claude".into(), String::new(), super::super::worktree::Opts { base: base.into(), ..Default::default() }); }
     let log = || -> Vec<Value> { h.store.range(n0, h.store.len()).unwrap().iter().map(|l| serde_json::from_str(l).unwrap()).collect() };
-    until("every thread has its worktree", || log().iter().filter(|e| e["$"] == "WorktreeSet").count() == ids.len()).await;
+    // a thread without one has said why: that ends the wait, and the test shows it
+    until("every thread has its worktree", || log().iter().filter(|e| e["$"] == "WorktreeSet" || e["$"] == "WorktreeSkipped").count() == ids.len()).await;
+    assert!(!log().iter().any(|e| e["$"] == "WorktreeSkipped"), "every thread has its worktree: {:?}", log());
     let open = r.org.open.load(SeqCst);
     // the line after a worktree is set comes last
     until("every thread says where it works", || log().iter().filter(|e| e["summary"].as_str().is_some_and(|s| s.starts_with("worktree "))).count() == ids.len()).await;
