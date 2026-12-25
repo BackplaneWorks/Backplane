@@ -521,6 +521,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: archive-${{ matrix.target }}
+          compression-level: 0  # the large inputs are compressed archives already
           path: ${{ env.ARCHIVE }}
           retention-days: 7
 
@@ -617,6 +618,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: archive-android
+          compression-level: 0  # the large inputs are compressed archives already
           path: |
             backplane-${{ env.TAG }}-android.apk
             backplane-${{ env.TAG }}-android.aab
@@ -632,6 +634,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         with:
           name: android-sideid
+          compression-level: 0  # the large inputs are compressed archives already
           path: backplane-${{ env.TAG }}-android-sideid.apk
           retention-days: 7
       - name: forget the keystore
@@ -712,6 +715,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-dry-run
+          compression-level: 0  # the large inputs are compressed archives already
           path: |
             backplane-*.tar.gz
             backplane-*.zip
