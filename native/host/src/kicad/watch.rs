@@ -115,8 +115,9 @@ pub fn next_wait(wait: u64, changed: bool) -> u64 { if changed { POLL_MS } else 
 #[derive(Default)]
 /// `parts`: a board model's part frames so far (the one that starts them first), `stop` its stream's (set when another replaces it)
 /// `focus`: a STEP the person zoomed in on, refined around this box (kicad.refine): read at that detail from then on
+/// `made_of`: the content `plot` was made from (plotread::read_board), None when it is not known: a save with the same content keeps the plot
 /// `asked`: the person asked for this model past the size limit (kicad.big, "Load it anyway"): read up to `solid::MOST_ASKED` from then on
-struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: bool, read_gen: u64, plot: Option<Arc<Plot>>, again: bool, parts: Vec<Arc<Vec<u8>>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>, focus: Option<[f64; 6]>, asked: bool }
+struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: bool, read_gen: u64, plot: Option<Arc<Plot>>, made_of: Option<plotread::Sum>, again: bool, parts: Vec<Arc<Vec<u8>>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>, focus: Option<[f64; 6]>, asked: bool }
 /// `kept`: the id (`plot::mesh_id`) of the model the client already holds from an earlier visit; that model is not sent again
 /// `parts_at`: how many of its source's part frames this watcher has been sent
 struct Sub { key: String, held: Vec<plot::Chunk>, mesh: Vec<u8>, fresh: bool, base: String, kept: u64, kept_chunks: std::collections::HashSet<u64>, with_chunk_hashes: bool, parts_at: usize }
@@ -693,10 +694,9 @@ impl Plots {
             let _ = tokio::task::spawn_blocking(move || {
                 let bytes = std::fs::read(&pcb).unwrap_or_default();
                 // the board's own model too, kept by content, so its first 3D view reads it back instead of meshing it (Thunderscope: 1.5 s)
-                let rev = stamp(&pcb).rev;
                 let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
                 let meta = pcb3d::stream::companion_bytes(std::path::Path::new(&pcb));
-                let _ = std::panic::catch_unwind(|| if stopped() {} else if let Ok(made) = pcb3d::stream::board_model_kept_with_meta(&bytes, meta.as_deref(), &std::path::Path::new(&stepglb::cache_dir()).join("boards"), !stepglb::have(&pcb3d::stream::glb_path(&pcb, &rev).to_string_lossy())) {
+                let _ = std::panic::catch_unwind(|| if stopped() {} else if let Ok((made, rev)) = pcb3d::stream::board_model_saved(&bytes, meta.as_deref(), &pcb, true) {
                     if !made.layers.is_empty() { let name = std::path::Path::new(&pcb).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(); pcb3d::stream::keep_glb(&made.layers, &name, &pcb, &rev) }
                 });
                 #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); } // the meshing's memory goes back
@@ -742,9 +742,8 @@ impl Plots {
                 let abs = f.rsplit(['\t', '\n']).next().unwrap_or(&f).to_string();
                 // kept by content: a reopened board (after a restart, in another worktree, an old version) is read back, not meshed again;
                 // a file whose own GLB is not kept yet is meshed (its layers make that GLB)
-                let glb_kept = is_version(&f) || stepglb::have(&pcb3d::stream::glb_path(&abs, &stamp(&f).rev).to_string_lossy());
                 let meta = if is_version(&f) { None } else { pcb3d::stream::companion_bytes(std::path::Path::new(&abs)) };
-                let made = pcb3d::stream::board_model_kept_with_meta(&bytes, meta.as_deref(), &std::path::Path::new(&stepglb::cache_dir()).join("boards"), !glb_kept)?;
+                let (made, rev) = pcb3d::stream::board_model_saved(&bytes, meta.as_deref(), &abs, !is_version(&f))?;
                 let tris = made.plot.solid.as_ref().map_or(0, |s| s.n as u64);
                 eprintln!("pcb3d: {abs} board {:.0} ms (parse {:.0}, mesh {:.0}), {tris} triangles", t.elapsed().as_secs_f64() * 1000.0, made.ms.0, made.ms.1);
                 let plan = if kind == 3 { None } else {
@@ -756,7 +755,7 @@ impl Plots {
                     Some(Arc::new((p, tris)))
                 };
                 if !is_version(&f) && !made.layers.is_empty() { // the GLB, kept by revision: one per board
-                    let (layers, name, rev) = (made.layers, std::path::Path::new(&abs).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), stamp(&f).rev);
+                    let (layers, name) = (made.layers, std::path::Path::new(&abs).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
                     std::thread::spawn(move || pcb3d::stream::keep_glb(&layers, &name, &abs, &rev));
                 }
                 Ok((made.plot, plan))
@@ -796,6 +795,10 @@ impl Plots {
             if circuit { tokio::time::sleep(Duration::from_millis(POLL_MS)).await; }
             let before = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let mut parts = None;
+            // a live board's plot on show and the content it was made from; not when its info file is gone (a full read writes that again)
+            let board = kind == 0 && native() && plotread::is_live_board(&file);
+            let had = if board && me.infos(&ky).is_file() { me.st.lock().unwrap().srcs.get(&ky).and_then(|s| Some((s.made_of?, s.plot.clone()?))) } else { None };
+            let (mut sum, mut kept) = (None, None);
             let out = if super::tscircuit::is_source(&file) {
                 let cli = crate::update::tsci::prepare(&hub, &root).await;
                 match super::tscircuit::artifact(&me.home, &root, &file, &before.rev, kind, &cli).await {
@@ -818,10 +821,12 @@ impl Plots {
                     Err(error) => Some((3, error, None)),
                 }
             } else if native3d { me.run_board3d(&hub, kind, &file, &ky).await.map(|r| match r { Ok((p, plan)) => { parts = plan; (0, String::new(), Some(p)) } Err(e) => (3, e, None) }) }
-                else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) } else if native() { me.run_native(&hub, kind, &root, &file, &ky, asked).await } else { me.run_child(kind, &root, &file, &ky, asked).await.map(|(c, t)| (c, t, None)) };
+                else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) }
+                else if board { me.run_board(&file, &ky, had.as_ref().map(|h| h.0)).await.map(|(s, same, r)| { sum = s; if same { kept = had.map(|h| h.1) } r }) }
+                else if native() { me.run_native(&hub, kind, &root, &file, &ky, asked).await } else { me.run_child(kind, &root, &file, &ky, asked).await.map(|(c, t)| (c, t, None)) };
             let after = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };
-            let mut plot = if code == 0 { Some(Arc::new(made.unwrap_or_else(|| plot::parse_child(&text)))) } else { None };
+            let mut plot = if code == 0 { Some(kept.unwrap_or_else(|| Arc::new(made.unwrap_or_else(|| plot::parse_child(&text))))) } else { None };
             // Keep `s.busy = true` across publication (`send_to_gen` + `revision_gen`) so no concurrent reader can
             // race into publication and reorder frames; also verify `s.read_gen == my_gen` under `self.st`.
             let stale = { let mut st = me.st.lock().unwrap();
@@ -830,6 +835,7 @@ impl Plots {
                       true
                   } else {
                       s.stamp = Some(before.clone());
+                      s.made_of = if code == 0 { sum } else { None }; // a read thrown away may have written its info file: the next one is made in full
                       let had_warning = s.plot.as_ref().is_some_and(|p| p.warn);
                       if circuit && code == 3 {
                           plot = s.plot.take().map(|mut previous| {
@@ -934,6 +940,22 @@ impl Plots {
                 Ok(plotgen::Read::Half) => (2, String::new(), None),
                 Ok(plotgen::Read::Fail(m)) => (3, m, None),
                 Err(_) => (3, plotgen::UNREAD.to_string(), None),
+            };
+            #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); }
+            o
+        }).await.ok()
+    }
+    /// A live board's plot, its info file written; `had` is the content the plot on show was made from. The same content again is
+    /// neither parsed nor plotted: (its content, true, exit code 0 with no plot).
+    async fn run_board(&self, file: &str, ky: &str, had: Option<plotread::Sum>) -> Option<(Option<plotread::Sum>, bool, (i32, String, Option<Plot>))> {
+        let (f, infos) = (file.to_string(), self.infos(ky));
+        tokio::task::spawn_blocking(move || {
+            let o = match std::panic::catch_unwind(|| plotread::read_board(&f, had)) {
+                Ok((sum, None)) => (sum, true, (0, String::new(), None)),
+                Ok((sum, Some(plotgen::Read::Plot(p, t)))) => { plotgen::write_infos(&infos.to_string_lossy(), &t); (sum, false, (0, String::new(), Some(*p))) }
+                Ok((_, Some(plotgen::Read::Half))) => (None, false, (2, String::new(), None)),
+                Ok((_, Some(plotgen::Read::Fail(m)))) => (None, false, (3, m, None)),
+                Err(_) => (None, false, (3, plotgen::UNREAD.to_string(), None)),
             };
             #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); }
             o
@@ -1512,7 +1534,7 @@ mod tests {
         let plots = Plots::new(&home); let ky = "2|/p/mech/lid.step|".to_string();
         let mut out = hub.attach(7);
         { let mut st = plots.st.lock().unwrap();
-          st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, read_gen: 0, plot: None, again: false, parts: vec![], stop: None, focus: None, asked: false });
+          st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, read_gen: 0, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, asked: false });
           st.subs.insert(7, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 }]); }
         let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(String::from_utf8_lossy(&b).into_owned()) } } v };
         let old = plots.step_stream(&ky);
@@ -1590,7 +1612,7 @@ mod tests {
         let plot_v2 = Arc::new(Plot { cs: vec![plot::Chunk { sig: 222, layer: 0, color: 2, alpha: 255, mode: 1, width: 200, d: vec![4, 5, 6], info: String::new() }], b: plot::Rect::default(), thick: 1600, solid: None, edge: plot::Rect::default(), note: String::new(), warn: false });
         {
             let mut st = plots.st.lock().unwrap();
-            st.srcs.insert(ky.clone(), Src { kind: 0, root: "/p".into(), file: "/p/board.kicad_pcb".into(), stamp: Some(Stamp { rev: "rev-2".into(), ok: true }), busy: true, read_gen: 2, plot: Some(plot_v2.clone()), again: false, parts: vec![], stop: None, focus: None, asked: false });
+            st.srcs.insert(ky.clone(), Src { kind: 0, root: "/p".into(), file: "/p/board.kicad_pcb".into(), stamp: Some(Stamp { rev: "rev-2".into(), ok: true }), busy: true, read_gen: 2, plot: Some(plot_v2.clone()), made_of: None, again: false, parts: vec![], stop: None, focus: None, asked: false });
             st.subs.insert(4, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 }]);
         }
         // Forced interleaving: gen=2 publishes first, then late gen=1 attempts to publish over it.
@@ -1613,4 +1635,105 @@ mod tests {
         plots.stop(4);
     }
 
+    const BOARD: &str = "(kicad_pcb (version 20240108) (generator \"pcbnew\") (layers (0 \"F.Cu\" signal) (37 \"F.SilkS\" user) (44 \"Edge.Cuts\" user)) (net 0 \"\") (net 1 \"GND\") (gr_rect (start 0 0) (end 20 20) (stroke (width 0.15) (type solid)) (fill none) (layer \"Edge.Cuts\")) (segment (start 2 2) (end 9 9) (width 0.25) (layer \"F.Cu\") (net 1)))";
+    async fn a_hub(name: &str) -> (Arc<Hub>, Arc<Plots>, crate::plat::tmp::TempDir, crate::plat::tmp::TempDir) {
+        use crate::{hub::Cfg, presenter::Canned};
+        let (home, proj) = (crate::plat::tmp::dir(&format!("{name}-home")), crate::plat::tmp::dir(&format!("{name}-proj")));
+        std::fs::create_dir_all(&proj).unwrap();
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let plots = Plots::new(&home);
+        (hub, plots, home, proj)
+    }
+    /// A save as KiCad makes it: a new file put in the old one's place. Waits until the source was read at that file's revision.
+    async fn save_and_wait(hub: &Arc<Hub>, plots: &Arc<Plots>, ky: &str, file: &std::path::Path, text: &str) {
+        let tmp = file.with_extension("tmp"); std::fs::write(&tmp, text).unwrap(); std::fs::rename(&tmp, file).unwrap();
+        let f = file.to_string_lossy().into_owned(); let now = stamp(&f);
+        notify_changed(hub, &f);
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if plots.st.lock().unwrap().srcs.get(ky).is_some_and(|s| !s.busy && s.stamp.as_ref() == Some(&now)) { return }
+        }
+        panic!("the save was not read");
+    }
+    fn plot_now(plots: &Plots, ky: &str) -> Arc<Plot> { plots.st.lock().unwrap().srcs[ky].plot.clone().expect("a plot") }
+    /// The frames that came, as (plots, "none"s, revisions).
+    fn came(out: &mut crate::hub::Outbox) -> (usize, usize, Vec<String>) {
+        use crate::hub::Out;
+        let (mut p, mut n, mut r) = (0, 0, vec![]);
+        while let Ok(o) = out.try_recv() { match o {
+            Out::Raw(_) => p += 1,
+            Out::Value(v) if v["t"] == "plotrevision" => r.push(v["revision"].as_str().unwrap_or("").to_string()),
+            Out::Value(v) if v.get("none").is_some() => n += 1,
+            _ => {}
+        } }
+        (p, n, r)
+    }
+    /// A save that changes nothing in the board makes no plot, and says its new revision; anything that could change the picture still does.
+    #[tokio::test] async fn a_board_saved_unchanged_is_not_plotted_again_and_a_changed_one_is() {
+        let (hub, plots, home, proj) = a_hub("same-save").await;
+        let pcb = proj.join("b.kicad_pcb"); std::fs::write(&pcb, "").unwrap(); let (root, f) = (proj.to_string_lossy().into_owned(), pcb.to_string_lossy().into_owned());
+        let ky = key(0, &root, &f);
+        let (mut a, mut b) = (hub.attach(1), hub.attach(2));
+        plots.watch(&hub, 1, Some(0), &root, &f, "", ("", 0), false);
+        save_and_wait(&hub, &plots, &ky, &pcb, BOARD).await;
+        let first = plot_now(&plots, &ky); came(&mut a);
+        for _ in 0..3 {
+            save_and_wait(&hub, &plots, &ky, &pcb, BOARD).await;
+            assert!(Arc::ptr_eq(&first, &plot_now(&plots, &ky)), "the same content: plotted once, not again");
+            assert_eq!(came(&mut a), (0, 0, vec![stamp(&f).rev]), "only the new revision is said");
+        }
+        // a view opened after such a save gets the whole plot
+        plots.watch(&hub, 2, Some(0), &root, &f, "", ("", 0), false);
+        let (p, n, r) = came(&mut b); assert_eq!((p, n, r), (1, 0, vec![stamp(&f).rev]));
+        // a change, then the earlier content back: each reaches both views
+        let moved = BOARD.replace("(end 9 9)", "(end 9 8)");
+        for text in [moved.as_str(), BOARD] {
+            save_and_wait(&hub, &plots, &ky, &pcb, text).await;
+            let plotgen::Read::Plot(want, _) = plotread::read(0, &f) else { panic!() };
+            assert_eq!(plotgen::lines(&plot_now(&plots, &ky)), plotgen::lines(&want));
+            assert_eq!((came(&mut a).0, came(&mut b).0), (1, 1));
+        }
+        // cut short, then whole again: drawn again in full, its info file too
+        save_and_wait(&hub, &plots, &ky, &pcb, &BOARD[..BOARD.len() / 2]).await;
+        let info = plots.infos(&ky); std::fs::write(&info, "stale").unwrap();
+        save_and_wait(&hub, &plots, &ky, &pcb, BOARD).await;
+        assert_ne!(std::fs::read_to_string(&info).unwrap(), "stale");
+        assert_eq!(plotgen::lines(&plot_now(&plots, &ky)), plotgen::lines(&first));
+        // the info file gone: a save writes it again, the same content or not
+        std::fs::remove_file(&info).unwrap();
+        save_and_wait(&hub, &plots, &ky, &pcb, BOARD).await; assert!(info.is_file());
+        // deleted: both views are told; the same content back: both are sent the drawing again
+        came(&mut a); came(&mut b);
+        std::fs::remove_file(&pcb).unwrap();
+        for _ in 0..200 { tokio::time::sleep(Duration::from_millis(25)).await; if plots.st.lock().unwrap().srcs[&ky].stamp == Some(Stamp::default()) { break } }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!((came(&mut a).1, came(&mut b).1), (1, 1));
+        save_and_wait(&hub, &plots, &ky, &pcb, BOARD).await;
+        assert_eq!((came(&mut a).0, came(&mut b).0), (1, 1));
+        // Retry reads and plots, whatever the content
+        let held = plot_now(&plots, &ky);
+        plots.watch(&hub, 1, Some(0), &root, &f, "", ("", 0), true);
+        for _ in 0..200 { tokio::time::sleep(Duration::from_millis(25)).await; let st = plots.st.lock().unwrap(); if !st.srcs[&ky].busy && st.srcs[&ky].plot.is_some() { break } }
+        assert!(!Arc::ptr_eq(&held, &plot_now(&plots, &ky)));
+        plots.stop(1); plots.stop(2);
+        let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&proj);
+    }
+    /// The net-colour view also draws the project file's colours: the same board saved again takes them up.
+    #[tokio::test] async fn a_net_colour_view_follows_its_project_file_when_the_same_board_is_saved() {
+        let (hub, plots, home, proj) = a_hub("same-net").await;
+        let pcb = proj.join("b.kicad_pcb"); std::fs::write(&pcb, "").unwrap(); let (root, f) = (proj.to_string_lossy().into_owned(), pcb.to_string_lossy().into_owned());
+        // (a net's own colour is drawn on its filled shapes)
+        let board = format!("{} (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (filled_polygon (layer \"F.Cu\") (pts (xy 1 1) (xy 8 1) (xy 8 8)))))", BOARD.strip_suffix(')').unwrap());
+        let ky = key(plotgen::NETCOLOR, &root, &f);
+        let _a = hub.attach(1);
+        plots.watch(&hub, 1, Some(plotgen::NETCOLOR), &root, &f, "", ("", 0), false);
+        save_and_wait(&hub, &plots, &ky, &pcb, &board).await;
+        let first = plotgen::lines(&plot_now(&plots, &ky));
+        std::fs::write(proj.join("b.kicad_pro"), r#"{"net_settings":{"net_colors":{"GND":"rgb(1, 2, 3)"}}}"#).unwrap();
+        save_and_wait(&hub, &plots, &ky, &pcb, &board).await;
+        assert!(first != plotgen::lines(&plot_now(&plots, &ky)));
+        plots.stop(1);
+        let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&proj);
+    }
 }
