@@ -69,6 +69,17 @@ fn report_status(st: &crate::state::State, id: &str) -> String {
     status.into()
 }
 
+/// The threads `id` answers to: those that delegated it as a task, its launcher, its parent in the tree. One known to be deleted hears nothing, so it is left out.
+fn report_parents(st: &crate::state::State, id: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let tasks = st.pebble.task_parents_of(id).into_iter().flat_map(|m| m.values().map(String::as_str));
+    for p in tasks.chain([st.pebble.launch_parent(id), st.pebble.thread_parent(id).unwrap_or("")]) {
+        if p.is_empty() || p == id || st.threads.get(p).is_some_and(|t| t.deleted) || out.iter().any(|x| x == p) { continue }
+        out.push(p.to_string());
+    }
+    out
+}
+
 impl Bots {
     /// The facts a step reads from the hub model: needed/active threads, project roots, the coordinator's recent messages, and of the threads in `report` their last reply and error.
     /// Runs completely outside `bots.world` and materializes only bot, live-run, report, extra, and running/failed threads under `model.read()` (avoiding O(all_threads) String clones).
@@ -149,11 +160,13 @@ impl Bots {
         let mut last = std::collections::HashMap::new();
         let mut last_output = std::collections::HashMap::new();
         let mut status = std::collections::HashMap::new();
+        let mut parents = std::collections::HashMap::new();
         let mut need_local_state: Vec<String> = vec![];
         for (t, snap) in report_snaps {
             let picks = snap.resolve().page_picks(0, 32);
             let rows = crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows).unwrap_or_default();
-            let reply_row = rows.iter().find(|r| r.kind == "msg" && r.role == "assistant");
+            // a thread's page also lists what others hold from it (`t:<thread>:…`: its parent's transcript of the result), so only its own rows are its reply
+            let reply_row = rows.iter().find(|r| r.kind == "msg" && r.role == "assistant" && r.thread == t);
             let reply = reply_row.map(|r| r.text.clone()).unwrap_or_default();
             let reply_id = set.get(&format!("autosettle.output.{t}")).filter(|s| !s.is_empty()).cloned()
                 .or_else(|| reply_row.map(|r| r.id.clone()).filter(|s| !s.is_empty()))
@@ -162,11 +175,13 @@ impl Bots {
             let error = rows.iter().find(|r| r.kind != "msg" && r.role == "error").map(|r| r.text.clone()).unwrap_or_default();
             last.insert(t.clone(), (reply, error));
             if crate::net::far::is(&t) {
-                if let Some(st) = self.hub.mirrors().with_thread(&t, |st| report_status(st, &t)) {
+                if let Some((st, ps)) = self.hub.mirrors().with_thread(&t, |st| (report_status(st, &t), report_parents(st, &t))) {
                     status.insert(t.clone(), st);
+                    parents.insert(t.clone(), ps);
                 }
-            } else if let Some(st) = crate::statehost::with_state_of(&self.hub, |st| report_status(st, &t)) {
+            } else if let Some((st, ps)) = crate::statehost::with_state_of(&self.hub, |st| (report_status(st, &t), report_parents(st, &t))) {
                 status.insert(t.clone(), st);
+                parents.insert(t.clone(), ps);
             } else if live_report.contains(&t) {
                 need_local_state.push(t);
             }
@@ -180,6 +195,7 @@ impl Bots {
                     for l in lines { st.apply_line(&l); }
                     for t in need_local_state {
                         status.insert(t.clone(), report_status(&st, &t));
+                        parents.insert(t.clone(), report_parents(&st, &t));
                     }
                 }
             } else {
@@ -212,13 +228,12 @@ impl Bots {
                 }
             }
         }
-        Facts { names, threads, roots, recent, set, last, status, viewed, last_output, running_or_failed: Some(running_or_failed), board_by_bot: Some(board_by_bot), triage_audit, triage_queues: None }
+        Facts { names, threads, roots, recent, set, last, status, parents, viewed, last_output, running_or_failed: Some(running_or_failed), board_by_bot: Some(board_by_bot), triage_audit, triage_queues: None }
     }
     /// Decide on the world as it is, commit the step, let the world go
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
     pub(crate) async fn decide_extra(self: &Arc<Self>, report: &[String], extra: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at_extra(report, extra, true, now_s(), |c| ((), f(c))).await.1 }
     pub(crate) async fn decide_at(self: &Arc<Self>, report: &[String], now: u64, f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at_extra(report, &[], true, now, |c| ((), f(c))).await.1 }
-    pub(crate) async fn decide_at_extra(self: &Arc<Self>, report: &[String], extra: &[String], now: u64, f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at_extra(report, extra, true, now, |c| ((), f(c))).await.1 }
     /// the same, for a decision that also answers its caller (a tool)
     pub(crate) async fn decide_with<T>(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) { self.decide_acc(report, true, f).await }
     pub(crate) async fn decide_with_extra<T>(self: &Arc<Self>, report: &[String], extra: &[String], f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) { self.decide_acc_at_extra(report, extra, true, now_s(), f).await }

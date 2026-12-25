@@ -47,6 +47,8 @@ pub struct Facts {
     pub last: HashMap<String, (String, String)>,
     /// visible thread status (`done`, `monitoring`, `needs`, `limit`, `failed`, `running`, `idle`) for threads in `report`
     pub status: HashMap<String, String>,
+    /// who started or holds each thread in `report`: the threads that delegated it, launched it and sit above it in the tree (deleted ones left out)
+    pub parents: HashMap<String, Vec<String>>,
     /// threads currently shown on any attached, focused client (GPUI, Web, iOS, Android) within `alerts::WINDOW_S`
     pub viewed: std::collections::HashSet<String>,
     /// newest assistant message id (`autosettle.output.<thread>` or newest assistant row id) for threads in `report`
