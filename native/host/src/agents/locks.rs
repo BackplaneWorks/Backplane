@@ -150,9 +150,59 @@ impl Agents {
     }
     /// Who has `name` now: (holder, granted, the queue), for a claim's state on the board.
     pub async fn lock_parties(&self, name: &str) -> (String, bool, Vec<String>) { let l = self.lock_get(name).await; (l.owner().to_string(), l.ready, l.waiters.iter().map(|p| p.id.clone()).collect()) }
-    pub async fn tool_lock_list(&self) -> (bool, Value) {
-        let w = self.world().await;
-        (true, json!({"locks":bg::lines(&w.setting("locks.names")).iter().map(|n| { let l = Lock::read(&w.setting(&format!("lock.{n}"))); let mut v = l.json(); v["name"] = json!(n); v }).collect::<Vec<_>>()}))
+    pub async fn tool_lock_list(&self, args: &Value) -> (bool, Value) {
+        let page = super::mcp::page::Page::new(args);
+        let name = s(args, "name");
+        if !name.is_empty() && !name_ok(name) { return fail(BAD_NAME) }
+        let (total, records) = {
+            let w = self.world().await;
+            let mut names = if !name.is_empty() {
+                // An exact lookup includes an idle lock without scanning the history.
+                if w.setting(&format!("lock.{name}")).is_empty() { vec![] } else { vec![name.to_string()] }
+            } else if args["includeIdle"] == true {
+                bg::lines(&w.setting("locks.names"))
+            } else {
+                w.active_lock_names().map(str::to_owned).collect()
+            };
+            names.sort_unstable();
+            let total = names.len();
+            let records = names.into_iter().skip(page.offset).take(page.limit).map(|n| {
+                let raw = w.setting(&format!("lock.{n}")).into_owned();
+                (n, raw)
+            }).collect::<Vec<_>>();
+            (total, records)
+        };
+        let rows = records.into_iter().map(|(n, raw)| {
+            let mut lock = Lock::read(&raw);
+            let count = lock.waiters.len();
+            let start = if name.is_empty() { 0 } else {
+                args["waiterOffset"].as_u64().unwrap_or(0).min(count as u64) as usize
+            };
+            // A work note can be an entire shell script. Bound unusually
+            // large queues separately so a single lock cannot hide the rest.
+            lock.waiters = lock.waiters.into_iter().skip(start).take(8).collect();
+            let next = start + lock.waiters.len();
+            let mut shortened = false;
+            for party in lock.holder.iter_mut().chain(&mut lock.waiters) {
+                if party.note.len() > 256 {
+                    party.note = party.note.chars().take(120).collect::<String>() + "…";
+                    shortened = true;
+                }
+            }
+            let mut row = lock.json();
+            row["name"] = json!(n);
+            if shortened { row["notesTruncated"] = json!(true); }
+            if next < count {
+                row["waiterCount"] = json!(count);
+                row["nextWaiterOffset"] = json!(next);
+            }
+            row
+        });
+        (true, page.answer("locks", total, rows, |row| json!({
+            "name":row["name"], "ready":row["ready"], "holderId":row["holder"]["id"],
+            "waiterCount":row["waiterCount"].as_u64().unwrap_or_else(|| row["waiters"].as_array().map_or(0, |v| v.len() as u64)),
+            "truncated":true
+        })))
     }
     /// The shell helper's calls (scripts/bp-lock.sh): `acquire` and `renew` keep a lease of CLIENT_LEASE seconds, `status` reads; a client the record no longer holds is queued again and told so. `wait` long-polls on this connection only.
     pub async fn lock_http(self: &Arc<Self>, op: &str, a: &Value) -> Value {
