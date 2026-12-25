@@ -54,6 +54,12 @@ jobs:
             cargo build --locked --bin bp-sh
             cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
           fi
+          # Match dev-build.sh: avoid two concurrent rustc processes for src/main.rs
+          # (unit tests and the executable needed by integration tests) on small Macs.
+          # Cargo reuses the test binary below. The archive still covers the full workspace.
+          if [ "$RUNNER_OS" = macOS ]; then
+            cargo test --locked --workspace --no-run --bin backplane-hub
+          fi
           cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
