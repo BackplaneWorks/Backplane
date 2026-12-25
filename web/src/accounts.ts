@@ -18,7 +18,8 @@ import {
   type AccountsPage,
   type ActParams,
 } from "./accounts-model";
-import { said, UsageChart } from "./usage-chart";
+import type { UsageChart } from "./usage-chart";
+import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
 
 export interface AccountsCallbacks {
   page: () => Promise<unknown>;
@@ -58,20 +59,35 @@ export class AccountsPanel {
   private loading = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private copied = false;
-  private readonly chart: UsageChart | null;
+  private chart: UsageChart | null = null;
+  private readonly chartPlace = el("div");
+  /** the page is on screen: from `load` to `dispose` */
+  private up = false;
   /** what stands over the chart and under it: the chart itself is never moved, so a redraw takes nothing from under the pointer or the keyboard */
   private readonly above = el("div");
   private readonly below = el("div");
 
   constructor(private readonly cb: AccountsCallbacks) {
-    this.chart = cb.usage ? new UsageChart(cb.usage, () => { if (this.page && !this.openId) this.draw(); }) : null;
     this.root = el("div", "bp-accounts");
     this.root.setAttribute("data-testid", "settings-accounts");
-    this.root.append(this.above, ...(this.chart ? [this.chart.root] : []), this.below);
+    this.root.append(this.above, this.chartPlace, this.below);
+  }
+
+  /** The charts, once their chunk is here; without it (a hub that went away) the page is as it was before them, and the next load asks again. */
+  private async charts(): Promise<void> {
+    const usage = this.cb.usage; if (!usage) return;
+    if (!this.chart) {
+      const url = ["", "assets", "usage-chart.js"].join("/"); // a runtime string: the chunk is fetched, never bundled into app.js
+      const mod = await (import(/* @vite-ignore */ url) as Promise<typeof import("./usage-chart")>).catch(() => null);
+      if (!mod || !this.up) return;
+      if (!this.chart) { this.chart = mod.make({ t, trs, makeProviderMarkSvg, providerBadge }, usage, () => { if (this.page && !this.openId) this.draw(); }); this.chartPlace.append(this.chart.root); }
+    }
+    await this.chart.load();
   }
 
   /** Read the list (and the open account) again and draw it. */
   async load(): Promise<void> {
+    this.up = true;
     if (this.loading) return;
     this.loading = true;
     if (!this.page) this.draw();
@@ -86,11 +102,12 @@ export class AccountsPanel {
       this.loading = false;
     }
     this.draw();
-    if (this.page) void this.chart?.load();
+    if (this.page && this.up) void this.charts();
   }
 
   /** Stop asking the hub (Settings closed). */
   dispose(): void {
+    this.up = false;
     this.chart?.dispose();
     this.rest();
   }
@@ -237,7 +254,7 @@ export class AccountsPanel {
     if (sub) info.appendChild(el("div", "bp-settings-row-detail", sub));
     for (const [b, line] of lines) {
       const w = el("div", "bp-usage-win");
-      w.append(el("span", "", trs(b.name)), line!, el("span", b.tone === "warn" || b.tone === "bad" ? b.tone : "", said(b.text)));
+      w.append(el("span", "", trs(b.name)), line!, el("span", b.tone === "warn" || b.tone === "bad" ? b.tone : "", this.chart!.said(b.text)));
       info.appendChild(w);
     }
     row.appendChild(info);

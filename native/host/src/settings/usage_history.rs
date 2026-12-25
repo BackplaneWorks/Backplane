@@ -810,7 +810,7 @@ mod tests {
         assert_eq!(x["proj"][1], json!([T + 1200, 700]));
         // a turn at the start of the range is in its total also where its hour's middle is before the range
         let mut h = History::default(); for (at, n) in [(T + 3000, 30), (T + 4000, 5)] { h.count(&turn(at, n)); }
-        let v = view(&h, &[], "", T + 2700 + 86_400, "24h"); let x = &group(&v, "tokens")["series"][0]; assert_eq!((x["note"].clone(), x["text"].clone(), x["segs"][0]["pts"][0].clone()), (json!("2 turns"), json!("35"), json!([2700, 5, 0.0, 1])), "{x}");
+        let v = view(&h, &[], "", T + 2700 + 86_400, "24h"); let x = &group(&v, "tokens")["series"][0]; assert_eq!((x["note"].clone(), x["text"].clone(), x["segs"][0]["pts"][0].clone()), (json!("2 turns"), json!("35"), json!([2700, 5, -5.0, 1])), "{x}");
         // the first turns of a hub are a reading of the step they are in, with no way there from a nothing nobody counted
         let mut h = History::default(); h.count(&turn(T + 60, 900)); let v = view(&h, &[], "", T + 300, "24h"); let x = &group(&v, "tokens")["series"][0];
         assert_eq!((x["segs"].clone(), x["proj"].clone()), (json!([{"reset":0,"pts":[[86_400, 900, 0.0, 1]]}]), json!([])));

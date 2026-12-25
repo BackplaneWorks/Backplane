@@ -45,7 +45,7 @@ const nativePort = await free(), shots = [];
       await until('the stand-ins were not read', async () => { const s = (await rpc('accounts.usage', { frame: '24h' })).groups?.[0]?.series ?? []; return s.length >= 4 && s.every(x => x.segs.some(g => g.pts.length > 3)); }, 1200);
       await withBrowser(tls, async (context, origin) => {
         const page = await context.newPage(), errors = []; page.on('pageerror', e => errors.push(String(e)));
-        if (process.env.WEB_DIST) for (const [name, type] of [['app.js', 'application/javascript'], ['style.css', 'text/css']])
+        if (process.env.WEB_DIST) for (const [name, type] of [['app.js', 'application/javascript'], ['usage-chart.js', 'application/javascript'], ['style.css', 'text/css']])
           await page.route('**/assets/' + name, async r => r.fulfill({ body: await fs.readFile(path.join(process.env.WEB_DIST, 'assets', name)), contentType: type }));
         const id = x => page.getByTestId(x);
         const shot = async name => { await page.waitForTimeout(250); await page.screenshot({ path: path.join(output, name + '.png') }); shots.push(name); };

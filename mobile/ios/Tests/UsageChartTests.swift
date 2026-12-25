@@ -29,6 +29,10 @@ same(Usage.at(a, 8950, near: 60)?.y, 40, "a lone reading answers from close by")
 same(Usage.at(a, 14000, near: 60), USaid(y: 50, d: 0, reset: 19000, ahead: true), "ahead of now, at its pace")
 same(Usage.at(a, 19500, near: 60), nil, "past the projection's end")
 
+let long = read(#"{"now":604800,"frame":"7d","groups":[{"id":"300","from":0,"to":604800,"series":[{"ids":["a"],"segs":[{"reset":0,"pts":[[0,1,0,0],[7200,2,0,0]]},{"reset":0,"pts":[[14400,3,0,0],[21600,3,0,0]]}]}]}]}"#)?.groups.first
+same([five.near, long?.near], [600, 3024], "a line's end is read from ten minutes away, a pixel or two on a long chart")
+check(long.map { Usage.at($0.series[0], 10_800, near: $0.near) == nil && Usage.at($0.series[0], 8000, near: $0.near) != nil } == true, "the middle of a gap reads nothing on a long chart too")
+
 same([Usage.moment(tokens, 16000, now: c.now), Usage.moment(tokens, 17900, now: c.now), Usage.moment(five, 123, now: c.now)], [15750, 18000, 123], "tokens are read a whole step at a time")
 same([Usage.head(c, tokens, 15750, now: "now"), Usage.head(c, tokens, 18000, now: "now"), Usage.head(c, five, 5400, now: "now")], ["Dec 31 23:15 – 23:30", "Jan 1 00:00 – now", "Dec 31 20:30"], "in the hub's zone")
 

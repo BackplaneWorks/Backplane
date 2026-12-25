@@ -505,6 +505,8 @@ async function buildInto(outDir: string): Promise<void> {
   // the side explorer's editor (CodeMirror 6, vendored): its own lazy chunk, loaded when a text file first opens
   const editorEntry = join(SRC_DIR, "viewers/editor.ts");
   if (existsSync(editorEntry)) entrypoints.push(editorEntry);
+  // the usage charts of Settings, Accounts: loaded when that page first opens
+  entrypoints.push(join(SRC_DIR, "usage-chart.ts"));
 
   // Pairing runs before the app loads and uses only literal t() calls in pair.ts.
   // Build it separately so it doesn't ship a second copy of the app's catalogs.

@@ -6,7 +6,11 @@
 set -eu
 cd "$(dirname "$0")/../.."; HUBBIN=$1; APK=$2; OUT=$3; PORT=${HUB_PORT:-3877}; . scripts/lib-bptmp.sh; P=dev.backplane.mobile.gpui
 R=$(mktemp -d "$BP_TMP/usage-android.XXXX"); mkdir -p "$OUT"; H=; A() { scripts/android-emu.sh adb "$@"; }
-cleanup() { A shell settings put system font_scale 1.0 >/dev/null 2>&1 || true; A shell wm density reset >/dev/null 2>&1 || true; A shell wm size reset >/dev/null 2>&1 || true; [ -z "$H" ] || { kill "$H" 2>/dev/null || true; wait "$H" 2>/dev/null || true; }; rm -rf "$R"; }
+# the emulator is left as it was found: not paired to this hub, its own text size, theme and screen
+quiet() { "$@" >/dev/null 2>&1 || true; }
+NIGHT=$(A shell cmd uimode night 2>/dev/null | tr -d '\r' | sed -n 's/^Night mode: //p'); FONT=$(A shell settings get system font_scale 2>/dev/null | tr -d '\r'); case "$FONT" in [0-9]*) ;; *) FONT=1.0;; esac
+cleanup() { quiet A shell am start -W -a android.intent.action.VIEW -d "'bpgpui://unpair'" $P; quiet A shell settings put system font_scale "$FONT"; quiet A shell cmd uimode night "${NIGHT:-auto}"; quiet A shell wm density reset; quiet A shell wm size reset
+  quiet A shell rm /sdcard/ui.xml; quiet A reverse --remove "tcp:$PORT"; [ -z "$H" ] || { kill "$H" 2>/dev/null || true; wait "$H" 2>/dev/null || true; }; rm -rf "$R"; }
 trap cleanup EXIT; trap 'exit 143' INT TERM
 python3 scripts/usage-history-shot.py --hub "$HUBBIN" "$PORT" "$R/hub" > "$R/hub.out" 2>&1 & H=$!
 for _ in $(seq 1 120); do grep -q ready "$R/hub.out" && break; kill -0 "$H" 2>/dev/null || break; sleep 1; done
