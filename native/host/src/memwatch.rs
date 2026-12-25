@@ -7,7 +7,7 @@
 //! room left asks for (`pace`): once a second far from every limit, ten times a second near one (the scope's cap, the slice's, the machine's
 //! memory), and at once when the scope says it reached its cap.
 //!
-//! A scope whose files cannot be held or listened to (no descriptor left, a kernel that refuses) is polled every `FAST` instead (`Scope::polled`),
+//! A scope whose files cannot be held or listened to (no descriptor left, a kernel that refuses) is polled every `FAST` instead, `CLOSE` near a limit (`Scope::polled`),
 //! and every scope is checked every `FULL` whatever the kernel said. Two descriptors for a scope, given back with it, and two for the thread.
 //! A scope whose watch ends before the scope does is watched again, with a word in the log (memscope.rs `watch_k`).
 use crate::memscope::{human, kills, ooms, scope_max, why, Big, Kill, Why};
@@ -21,6 +21,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 const FAST: Duration = Duration::from_millis(100);
 const SLOW: Duration = Duration::from_secs(1);
+/// A scope that is polled, near a limit: one that dies is gone by the time its kill is seen, so its last look is all there is to know it by.
+const CLOSE: Duration = Duration::from_millis(50);
 /// Everything is looked at again after this long, moved or not.
 const FULL: Duration = Duration::from_secs(10);
 /// How fast memory is taken to fill at most, in bytes per second.
@@ -167,7 +169,7 @@ struct Scope {
     cap: String, cap_b: u64,
     /// The processes at the last look, when that was, and the scope's memory then.
     procs: Vec<Big>, at: Instant, at_cur: u64,
-    due: Instant, checked: Instant, pending: Option<Pending>, told: Vec<u32>, over: bool,
+    due: Instant, every: Duration, checked: Instant, pending: Option<Pending>, told: Vec<u32>, over: bool,
     #[cfg(test)] boom: bool,
 }
 impl Scope {
@@ -295,7 +297,7 @@ impl Watch {
         self.io.slice = n.dir.parent().and_then(|d| self.io.counts(d));
         let b = Base { at: now, slice: self.io.slice.unwrap_or_default(), seen };
         self.scopes.push(Scope { id, dir: n.dir, pid: n.pid, tx: n.tx, out: n.told, ev, missed: 0, seen, oom_seen: 0, base: [b; 2], cap: String::new(), cap_b: 0, procs: vec![], at: now, at_cur: 0,
-            due: now, checked: now, pending: None, told: vec![], over: false, #[cfg(test)] boom: false });
+            due: now, every: SLOW, checked: now, pending: None, told: vec![], over: false, #[cfg(test)] boom: false });
         self.cur = Some(self.scopes.len() - 1);
         let (s, io) = (self.scopes.last_mut().unwrap(), &mut self.io);
         let cur = io.num(s.dir.join("memory.current")).unwrap_or(0);
@@ -341,8 +343,12 @@ impl Watch {
             let every = self.limits.iter().filter(|l| l.dir.is_none() || l.dir.as_deref() == s.dir.parent()).map(|l| l.every).min().unwrap_or(SLOW);
             s.due = s.due.min(now + every); // the shared limit came near
             let seen = s.seen;
-            if now.saturating_duration_since(s.checked) >= if s.polled() { FAST * 9 / 10 } else { FULL } { s.check(io, now) }
-            if !s.over && s.due <= now + FAST / 2 { let room = s.look(io, now); s.due = now + every.min(pace(room)); if s.polled() { arm.push(i) } }
+            if now.saturating_duration_since(s.checked) >= if s.polled() { s.every.min(FAST) * 9 / 10 } else { FULL } { s.check(io, now) }
+            if !s.over && s.due <= now + CLOSE / 2 {
+                let room = s.look(io, now); s.every = every.min(pace(room));
+                if s.polled() { if s.every == FAST { s.every = CLOSE } arm.push(i) }
+                s.due = now + s.every;
+            }
             // one can fall between the wake-up and this read; a row of them, and this kernel does not say
             if s.seen > seen && !s.polled() { s.missed += 1; if s.missed == MISSED { eprintln!("memscope: pid {}: its kills are not said by the kernel: polled from now on", s.pid); Self::close(self.ep, s); s.ev = None } }
         }
@@ -356,7 +362,7 @@ impl Watch {
         let scopes = &self.scopes; self.limits.retain(|l| scopes.iter().any(|s| l.dir.is_none() || l.dir.as_deref() == s.dir.parent()));
         self.scopes.iter().map(|s| {
             let mut t = s.due.min(s.checked + FULL);
-            if s.polled() { t = t.min(now + FAST) }
+            if s.polled() { t = t.min(now + s.every.min(FAST)) }
             if s.pending.is_some() { t = t.min(now + Duration::from_millis(25)) }
             t
         }).chain(self.limits.iter().map(|l| l.due)).min()
