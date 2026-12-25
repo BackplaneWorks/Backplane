@@ -541,6 +541,17 @@ fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bo
 /// The state of that walk: whether the turn being written is a backend one, and whether a reply came since its last input.
 pub struct Turnk { pub backend: bool, pub fresh: bool }
 impl Turnk {
+    /// Only poll the history read if the first message needs the prior state.
+    pub(crate) async fn first_step(id: &str, role: &str, text: &str, history: impl std::future::Future<Output = Self>) -> Self {
+        // A person's input makes both branches of step's backend assignment false.
+        if role == "user" && !text.starts_with(CARRY) && !input_backend(id, role, text) {
+            return Self { backend: false, fresh: false };
+        }
+        let mut prior = history.await;
+        prior.step(id, role, text);
+        prior
+    }
+
     /// one message; answers whether the turn is a backend one after it. The restart's carry (agents::carry_on) starts no turn of its own: it goes on
     /// with the turn the restart cut, so that turn stays whose it was (Dec 2: a person's turn that had already replied once was cut by a restart, and
     /// the carried turn's reply was hidden from Bub's chat as a backend one).
@@ -551,6 +562,42 @@ impl Turnk {
         self.backend
     }
 }
+#[tokio::test]
+async fn bot_batch_first_message_matches_step_from_every_state() {
+    let cases = [
+        ("m", "user", "hello", true),
+        ("m", "user", "", true),
+        ("m", "user", "[message from person@peer] hello", true),
+        ("m", "user", CARRY, false),
+        ("m", "user", "[Backplane] note", false),
+        ("m", "user", "[mail inbox] hello", false),
+        ("m", "user", "[routine: daily]", false),
+        ("t:thread:1", "user", "hello", false),
+        ("m", "system", "hello", false),
+        ("m", "assistant", "reply", false),
+        ("m", "other", "hello", false),
+    ];
+    let (mut before, mut after) = (0, 0);
+    for (id, role, text, skip) in cases {
+        for backend in [false, true] {
+            for fresh in [false, true] {
+                let mut old = async { before += 1; Turnk { backend, fresh } }.await;
+                old.step(id, role, text);
+                let count = after;
+                let history = async { after += 1; Turnk { backend, fresh } };
+                let mut new = Turnk::first_step(id, role, text, history).await;
+                assert_eq!(after - count, if skip { 0 } else { 1 }, "{id} {role} {text}");
+                assert_eq!((new.backend, new.fresh), (old.backend, old.fresh));
+                for (id, role, text, _) in cases.into_iter().rev() {
+                    assert_eq!(new.step(id, role, text), old.step(id, role, text));
+                    assert_eq!(new.fresh, old.fresh);
+                }
+            }
+        }
+    }
+    assert_eq!((before, after), (44, 32));
+}
+
 /// Whether the turn being written now (the newest rows, newest first) is a backend one (false when no input is among them).
 pub fn last_input_backend(rows: &[crate::model::Row]) -> bool { turn_of(rows).backend }
 /// The walk's state after the newest rows (newest first).
