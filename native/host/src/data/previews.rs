@@ -54,7 +54,6 @@ pub(super) fn read(store: &crate::store::Store, wants: Vec<Want>) -> Vec<(String
         });
     }
     let mut c = PREVIEWS.lock().unwrap();
-    if c.len() > 20_000 { c.clear() }
     out.into_iter().map(|(tip, id, p)| { c.insert((store.path().to_path_buf(), id.clone()), (tip, p.clone())); (id, p) }).collect()
 }
 
@@ -76,4 +75,12 @@ pub(super) async fn fill(hub: &Arc<Hub>, snaps: &mut HashMap<String, ThreadSnap>
     let h = hub.clone();
     let got = tokio::task::spawn_blocking(move || { let _one = one; prof!("data.previews"); read(&h.store, wants) }).await.unwrap_or_default();
     for (id, p) in got { if let Some(s) = snaps.get_mut(&id) { s.preview = Some(p) } }
+}
+
+/// After a whole list: drops the previews of threads it no longer has, once the table is past 20,000 and twice the list (so two clients whose lists
+/// differ do not take turns). What is listed stays, however many: clearing it all made every list of a larger account read the log again. Between two
+/// lists the table grows by at most one entry per thread.
+pub(super) fn trim(path: &std::path::Path, listed: &HashMap<String, ThreadSnap>) {
+    let mut c = PREVIEWS.lock().unwrap();
+    if c.len() > (2 * listed.len()).max(20_000) { c.retain(|(p, id), _| p != path || listed.contains_key(id)); c.shrink_to_fit(); }
 }
