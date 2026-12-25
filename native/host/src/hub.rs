@@ -1445,7 +1445,12 @@ mod write_tests {
             Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
             Arc::new(Canned { reply: json!({}) }),
         ).await.unwrap();
-        let _pol = crate::statehost::start_unshared(hub.clone());
+        let pol = crate::statehost::start_unshared(hub.clone());
+        for _ in 0..1000 {
+            if pol.booted() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(pol.booted(), "unshared policy state must boot before testing PolicyState fast path");
 
         let mut evs = vec![
             json!({"$":"SettingSet","key":"board.b1","value":"{\"title\":\"A\"}","at":1}),
@@ -1482,9 +1487,15 @@ mod write_tests {
 
         // Lean-full prefixes must be served directly from PolicyState without touching setting_cache / store.get_many.
         {
+            let seqs: Vec<(&str, u32)> = {
+                let m = hub.model.read().await;
+                ["fallback.outage.claude", "account.limit.claude", "project.icon.p1", "project.pick.p1", "peer.own.p1"]
+                    .into_iter()
+                    .map(|k| (k, m.setting_seq(k).unwrap()))
+                    .collect()
+            };
             let mut c = hub.setting_cache.lock().unwrap();
-            for k in ["fallback.outage.claude", "account.limit.claude", "project.icon.p1", "project.pick.p1", "peer.own.p1"] {
-                let seq = hub.model.read().await.setting_seq(k).unwrap();
+            for (k, seq) in seqs {
                 assert_eq!(c.get(k, seq), None, "{k} must be served from PolicyState without store.get_many");
             }
         }
@@ -1493,8 +1504,8 @@ mod write_tests {
         assert_eq!(rooms.len(), 4200);
         // Two-generation cache must retain previously cached non-lean entries (old 4096 HashMap cleared everything!).
         {
-            let mut c = hub.setting_cache.lock().unwrap();
             let seq = hub.model.read().await.setting_seq("told.k1").unwrap();
+            let mut c = hub.setting_cache.lock().unwrap();
             assert_eq!(c.get("told.k1", seq).as_deref(), Some("{\"text\":\"hi\"}"));
         }
 
