@@ -353,6 +353,28 @@ pub fn told_as(helper: Option<&str>, big: Option<&Big>, cap: &str) -> String {
 /// `oom_kill N` from a cgroup's memory.events.
 pub fn kills(events: &str) -> Option<u64> { events.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|n| n.trim().parse().ok()) }
 
+/// The slice's cgroup folder, known once the first scope in it was found (`watch_k`).
+static SLICE_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+/// How full the slice every agent shares is, in percent of its cap, counting only what the kernel cannot drop: page cache and reclaimable
+/// kernel memory are left out (they fill any slice up to its cap on a busy machine, so `memory.current` says nothing). None without scopes or a cap. Read at most every 5 s.
+pub fn slice_load() -> Option<u64> {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, Option<u64>)>> = std::sync::Mutex::new(None);
+    let dir = SLICE_DIR.get()?;
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = *g { if at.elapsed() < std::time::Duration::from_secs(5) { return v } }
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    let v = load_of(&read("memory.stat"), &read("memory.max"));
+    *g = Some((std::time::Instant::now(), v)); v
+}
+/// `slice_load` from the cgroup's files. No cap ("max") or an unreadable file: None.
+pub fn load_of(stat: &str, max: &str) -> Option<u64> {
+    let max: u64 = max.trim().parse().ok().filter(|m| *m > 0)?;
+    let of = |k: &str| stat.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(' ')).and_then(|n| n.trim().parse::<u64>().ok());
+    // shmem (a tmpfs /tmp) is counted in `file` but only swap could take it back
+    let held = of("anon")? + of("shmem").unwrap_or(0) + of("slab_unreclaimable").unwrap_or(0);
+    Some(held.saturating_mul(100) / max)
+}
+
 /// Watches the scope `pid` runs in: each time the kernel kills a process there for memory, `tell` gets the words (`told`). Ends with the scope.
 pub fn watch(pid: u32, tell: impl Fn(Kill) + Send + 'static) { watch_k(pid, tell) }
 fn watch_as(pid: u32, helper: Option<&'static str>, tell: impl Fn(String) + Send + 'static) { watch_k(pid, move |k| tell(told_as(helper, k.big.as_ref(), &k.cap))) }
@@ -370,6 +392,7 @@ fn watch_k(pid: u32, tell: impl Fn(Kill) + Send + 'static) {
         let dbg = std::env::var_os("BACKPLANE_MEMSCOPE_DEBUG").is_some();
         let Some(dir) = dir else { if dbg { eprintln!("memscope: pid {pid}: no scope found") } return };
         if dbg { eprintln!("memscope: pid {pid} in {}", dir.display()) }
+        if in_agent_slice(&dir) { let _ = SLICE_DIR.set(dir.parent().map(|p| p.to_path_buf()).unwrap_or_default()); }
         let ev = dir.join("memory.events");
         let mut seen = 0; // a new scope: any kill counted there already is one to tell (a fast eater is killed before this first look)
         let mut big: Option<Big> = None;
@@ -410,6 +433,8 @@ fn watch_k(pid: u32, tell: impl Fn(Kill) + Send + 'static) {
         }
     });
 }
+/// Whether a scope is in the agents' slice (KiCad's own scope is in another: `wrap_helper`).
+fn in_agent_slice(scope: &std::path::Path) -> bool { scope.parent().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy() == slice()) }
 /// Whether `pid` still runs (a zombie waiting to be reaped does not).
 fn alive(pid: u32) -> bool { std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').map(|(_, r)| r.trim_start().chars().next() != Some('Z'))).unwrap_or(false) }
 /// The largest process in a cgroup now.
@@ -425,6 +450,14 @@ fn biggest(dir: &std::path::Path) -> Option<Big> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn the_slice_load_counts_only_what_the_kernel_cannot_drop() {
+        // bpagent.slice on Dec 24, both times at its cap by memory.current: once really filling up, once mostly page cache
+        let stat = "anon 17154703360\nfile 10552868864\nshmem 5343543296\nactive_file 209715200\nslab_reclaimable 3784310784\nslab_unreclaimable 158334976\nslab 3942645760\n";
+        assert_eq!(load_of(stat, "31906070528\n"), Some(71));
+        assert_eq!(load_of("anon 10000\nfile 20000\nshmem 4000\nactive_file 15000\nslab_unreclaimable 800\n", "30428"), Some(48));
+        assert_eq!(load_of(stat, "max"), None, "no cap, no load");
+        assert_eq!(load_of("", "31906070528"), None);
+    }
     #[test] fn a_scope_is_capped_and_outlives_a_kill_inside_it() {
         let a = args("work", 7, 3, "40%", "bpagent.slice");
         assert_eq!(a.last().map(String::as_str), Some("--"), "the command follows");

@@ -115,6 +115,15 @@ pub(crate) fn idle_reap_timeout_ms(thread: &str, normal_ms: u64, ephemeral_ms: u
     (ms > 0).then(|| Duration::from_millis(ms))
 }
 
+/// The idle timeout when the memory all agents share is filling up (`memscope::slice_load`, percent of its cap): a warm process kept for a next
+/// turn that may never come is the cheapest memory to give back, since the thread resumes its session in a new one. On Dec 24, 29 idle `agy`
+/// held 7 of the slice's 30 GB while it ran at its cap and systemd-oomd killed working agents. Only ever shortens; 0 (off) stays off.
+pub(crate) fn idle_under(normal: Duration, load: Option<u64>) -> Duration {
+    match load.unwrap_or(0) { 0..=49 => normal, 50..=64 => normal.min(Duration::from_secs(180)), _ => normal.min(Duration::from_secs(60)) }
+}
+/// How often an idle actor with a live process looks again whether that load changed its timeout.
+const IDLE_LOOK: Duration = Duration::from_secs(15);
+
 fn env_secs_ms(var: &str, default_secs: u64) -> u64 {
     std::env::var(var).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(default_secs).saturating_mul(1000)
 }
@@ -1390,6 +1399,7 @@ impl Actor {
 
     fn idle_timeout(&self) -> Option<Duration> {
         idle_reap_timeout_ms(&self.th, self.ag.idle_normal_ms.load(Relaxed), self.ag.idle_ephemeral_ms.load(Relaxed))
+            .map(|d| idle_under(d, crate::memscope::slice_load()))
     }
 
     /// Reaps an idle persistent agent process (`claude`, warm `agy`) after the idle timeout elapses.
@@ -1436,6 +1446,7 @@ impl Actor {
             let pace = self.pacing;
             let esc = self.interrupt_deadline.map(|(_, t)| t);
             let idle = self.idle_since.and_then(|t| self.idle_timeout().map(|d| t + d));
+            let look = idle.map(|t| if self.live_proc.is_some() { t.min(Instant::now() + IDLE_LOOK) } else { t });
             let sched_exp = if idle.is_none() && self.live_proc.is_some() { self.sched.next_expiry().filter(|&t| t > Instant::now()) } else { None };
             let tsk = self.task_stops.iter().map(|(_, t)| *t).min();
             tokio::select! {
@@ -1448,7 +1459,7 @@ impl Actor {
                 _ = wait_stop_opt(&mut self.pending_stop), if self.pending_stop.is_some() => { self.pending_stop = None }
                 _ = tokio::time::sleep_until(pace.unwrap_or_else(Instant::now).into()), if pace.is_some() => { self.pacing = None }
                 _ = tokio::time::sleep_until(esc.unwrap_or_else(Instant::now).into()), if esc.is_some() => { self.interrupt_escalate(false).await }
-                _ = tokio::time::sleep_until(idle.unwrap_or_else(Instant::now).into()), if idle.is_some() => { if self.reap_idle(&rx).await { break } }
+                _ = tokio::time::sleep_until(look.unwrap_or_else(Instant::now).into()), if look.is_some() => { if idle.is_some_and(|t| Instant::now() >= t) && self.reap_idle(&rx).await { break } }
                 _ = tokio::time::sleep_until(sched_exp.unwrap_or_else(Instant::now).into()), if sched_exp.is_some() => {}
                 _ = tokio::time::sleep_until(tsk.unwrap_or_else(Instant::now).into()), if tsk.is_some() => { self.task_stops_due().await }
                 _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() => { self.beat().await }
@@ -3096,6 +3107,15 @@ mod remake_tests {
         assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":false,"content":"Its MCP server 'backplane' has disconnected."}]}})).is_none());
         let big = format!("{} Its MCP server 'backplane' has disconnected.", "x".repeat(600));
         assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":big}]}})).is_none());
+    }
+    #[test] fn a_full_agent_slice_shortens_the_idle_timeout_and_never_lengthens_it() {
+        use super::{idle_reap_timeout_ms, idle_under};
+        let s = std::time::Duration::from_secs;
+        for (load, want) in [(None, 900), (Some(0), 900), (Some(49), 900), (Some(50), 180), (Some(64), 180), (Some(65), 60), (Some(100), 60)] {
+            assert_eq!(idle_under(s(900), load), s(want), "at {load:?}");
+            assert_eq!(idle_under(s(30), load), s(30), "a shorter one is kept at {load:?}");
+        }
+        assert_eq!(idle_reap_timeout_ms("t1", 0, 0).map(|d| idle_under(d, Some(99))), None, "off stays off");
     }
     #[tokio::test] async fn actor_can_reap_idle_blocks_on_every_active_or_waiting_state() {
         use std::{sync::Arc, time::{Duration, Instant}};
