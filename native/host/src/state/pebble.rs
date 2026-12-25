@@ -279,6 +279,9 @@ pub struct PebbleIndex {
     project_slots: HashMap<String, Vec<u32>>,
     /// project_id -> live non-deleted non-run-hidden thread IDs (direct iteration without `slots[sid]` indirection)
     visible_project_threads: FastMap<String, FastSet<String>>,
+    /// project_id -> subset of `visible_project_threads` whose `shelf_of(t) != Shelf::Settled` (Pinned, Active, Archived).
+    /// Enables O(non_settled + recent_settled) `sidebar::plan_for_active_mode` without scanning 8,500+ old settled threads.
+    non_settled_project_threads: FastMap<String, FastSet<String>>,
     /// 3-byte trigram -> sorted ascending slot ids
     trigrams: TriMap,
     /// lowercase alphanumeric word -> sorted ascending slot ids
@@ -443,6 +446,7 @@ impl PebbleIndex {
         idx.threads_by_project.reserve(n_projects);
         idx.project_slots.reserve(n_projects);
         idx.visible_project_threads.reserve(n_projects);
+        idx.non_settled_project_threads.reserve(n_projects);
         idx.slug_to_slots.reserve(n_threads);
         idx.trigrams.reserve(4096.min(n_threads.saturating_mul(4)));
         idx.projects.reserve(n_projects);
@@ -662,6 +666,15 @@ impl PebbleIndex {
                 let mut s = FastSet::default();
                 s.insert(id.clone());
                 idx.visible_project_threads.insert(t.project.clone(), s);
+            }
+            if crate::shelf::shelf_of(t) != crate::shelf::Shelf::Settled {
+                if let Some(s) = idx.non_settled_project_threads.get_mut(&t.project) {
+                    s.insert(id.clone());
+                } else {
+                    let mut s = FastSet::default();
+                    s.insert(id.clone());
+                    idx.non_settled_project_threads.insert(t.project.clone(), s);
+                }
             }
 
             let title_ascii = title_lower.is_ascii();
@@ -1335,6 +1348,14 @@ impl PebbleIndex {
                     slot.created = t.created;
                     slot.archived = t.archived;
                 }
+                if crate::shelf::shelf_of(t) != crate::shelf::Shelf::Settled {
+                    self.non_settled_project_threads.entry(t.project.clone()).or_default().insert(id.to_string());
+                } else if let Some(s) = self.non_settled_project_threads.get_mut(&t.project) {
+                    s.remove(id);
+                    if s.is_empty() {
+                        self.non_settled_project_threads.remove(&t.project);
+                    }
+                }
                 return;
             }
             self.remove_thread_slot(id);
@@ -1360,6 +1381,9 @@ impl PebbleIndex {
         }
         sorted_insert(self.project_slots.entry(t.project.clone()).or_default(), slot_id);
         self.visible_project_threads.entry(t.project.clone()).or_default().insert(id.to_string());
+        if crate::shelf::shelf_of(t) != crate::shelf::Shelf::Settled {
+            self.non_settled_project_threads.entry(t.project.clone()).or_default().insert(id.to_string());
+        }
 
         // Index trigrams and words from both title_lower and slug
         let mut tris = Vec::with_capacity(title_lower.len() + s.len());
@@ -1498,6 +1522,12 @@ impl PebbleIndex {
             s.remove(id);
             if s.is_empty() {
                 self.visible_project_threads.remove(&old.project);
+            }
+        }
+        if let Some(s) = self.non_settled_project_threads.get_mut(&old.project) {
+            s.remove(id);
+            if s.is_empty() {
+                self.non_settled_project_threads.remove(&old.project);
             }
         }
 
@@ -1832,6 +1862,24 @@ impl PebbleIndex {
     #[inline]
     pub fn project_visible_count(&self, project: &str) -> usize {
         self.visible_project_threads.get(project).map_or(0, HashSet::len)
+    }
+
+    #[inline]
+    pub fn project_non_settled_ids<'a>(&'a self, project: &str) -> impl Iterator<Item = &'a str> {
+        self.non_settled_project_threads
+            .get(project)
+            .into_iter()
+            .flat_map(|s| s.iter().map(String::as_str))
+    }
+
+    /// Live non-deleted, non-run-hidden threads whose `settled_at > cutoff`, newest first,
+    /// yielding `(thread_id, project_id)` in O(recent_settled) using `by_settled_at`.
+    pub fn recent_settled_thread_projects_since<'a>(&'a self, cutoff: u64) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.by_settled_at
+            .iter()
+            .take_while(move |(Reverse(at), _)| *at > cutoff)
+            .filter_map(|&(_, sid)| self.slots.get(sid as usize).and_then(Option::as_ref))
+            .map(|slot| (slot.id.as_str(), slot.project.as_str()))
     }
 
     #[inline] pub fn sidebar_wait(&self, key: &str) -> Option<&str> { self.sidebar_wait.get(key).map(String::as_str) }

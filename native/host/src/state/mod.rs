@@ -243,6 +243,15 @@ pub struct State {
     /// (projects, threads, swarm rooms, asks, or `uber.bot`) may have changed.
     #[serde(skip)]
     pub jump_rev: u64,
+    /// Fine-grained monotonic counter bumped only when inputs to `sidebar::plan`'s thread shelves,
+    /// project ordering, `latest`, or display-parent tree change (immune to swarm-member turns,
+    /// assistant messages, `RoomPosted`, `autosettle.*`, `liveness.*`, `summary.*`, `bg.*`, `watch.*`, etc.).
+    #[serde(skip)]
+    pub plan_rev: u64,
+    /// Fine-grained monotonic counter bumped only when `thread.parent.*` or thread existence/project/archive
+    /// state changes (so `sidebar::plan` skips rebuilding the 2,400+ entry display-parent tree on cold plan rebuilds).
+    #[serde(skip)]
+    pub tree_rev: u64,
     /// Unique monotonic identity for this `State` instance (for process-global caches).
     #[serde(skip)]
     pub state_id: StateId,
@@ -902,6 +911,8 @@ impl State {
         self.join_rev = self.join_rev.wrapping_add(1);
         self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
         self.jump_rev = self.jump_rev.wrapping_add(1);
+        self.plan_rev = self.plan_rev.wrapping_add(1);
+        self.tree_rev = self.tree_rev.wrapping_add(1);
         self.ref_rev = self.ref_rev.wrapping_add(1);
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
         self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
@@ -1367,6 +1378,12 @@ impl State {
         } else {
             (setting_affects_sidebar(k), false)
         };
+        if thread_parent_tid.is_some() {
+            self.tree_rev = self.tree_rev.wrapping_add(1);
+            self.plan_rev = self.plan_rev.wrapping_add(1);
+        } else if mail_private_th.is_some() && !mail_private_already_hidden {
+            self.plan_rev = self.plan_rev.wrapping_add(1);
+        }
         if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
             let jump_tid = liveness_tid.or_else(|| pb_bool_change.map(|(tid, _)| tid));
@@ -1596,6 +1613,16 @@ impl State {
         } else {
             None
         };
+        let pre_turn_activity = if kind == "TurnChanged" {
+            s(e, "thread").and_then(|tid| self.threads.get(tid).map(|t| t.activity))
+        } else {
+            None
+        };
+        let pre_room_swarm_threads = if matches!(kind, "RoomSet" | "RoomDeleted") {
+            s(e, "id").and_then(|rid| self.rooms_nav.get(rid).filter(|r| r.swarm()).map(|r| r.threads.clone()))
+        } else {
+            None
+        };
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
         match self.fold(kind, e) {
             Some(sidebar_skip) => {
@@ -1607,8 +1634,53 @@ impl State {
                 if matches!(kind, "RoomSet" | "RoomDeleted") {
                     self.rooms_rev = self.rooms_rev.wrapping_add(1);
                 }
+                if matches!(kind, "ThreadCreated" | "ThreadDeleted" | "ThreadArchived" | "ThreadProjectSet" | "ThreadParentSet") {
+                    self.tree_rev = self.tree_rev.wrapping_add(1);
+                }
                 if !sidebar_skip && event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+                    let touches_plan = match kind {
+                        "RoomPosted"
+                        | "AskOpened" | "AskClosed" | "PendingChanged"
+                        | "TurnQueued" | "QueueTaken" | "QueueRemoved" | "QueueTakenOne"
+                        | "ProviderSet" | "UberSet" | "ThreadRenamed" => false,
+                        "RoomSet" => {
+                            let rid = e.get("id").and_then(Value::as_str).unwrap_or("");
+                            let post = self.rooms_nav.get(rid).filter(|r| r.swarm()).map(|r| r.threads.as_slice());
+                            let pre = pre_room_swarm_threads.as_deref();
+                            pre != post
+                        }
+                        "RoomDeleted" => pre_room_swarm_threads.as_ref().is_some_and(|v| !v.is_empty()),
+                        "MessagePosted" => {
+                            if e.get("role").and_then(Value::as_str) != Some("user") {
+                                false
+                            } else {
+                                let tid = e.get("thread").and_then(Value::as_str)
+                                    .filter(|t| !t.is_empty())
+                                    .or_else(|| e.get("id").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                !tid.is_empty()
+                                    && !self.swarm_of.contains_key(tid)
+                                    && !self.run_hidden(tid)
+                                    && !is_mail_run_id(tid)
+                                    && self.threads.get(tid).map_or(true, |t| !t.project.is_empty() && t.project != "scratch" && t.project != "chats")
+                            }
+                        }
+                        "TurnChanged" => {
+                            let tid = e.get("thread").and_then(Value::as_str).unwrap_or("");
+                            let act_changed = self.threads.get(tid).map(|t| t.activity) != pre_turn_activity;
+                            act_changed
+                                && !tid.is_empty()
+                                && !self.swarm_of.contains_key(tid)
+                                && !self.run_hidden(tid)
+                                && !is_mail_run_id(tid)
+                                && self.threads.get(tid).map_or(true, |t| !t.project.is_empty() && t.project != "scratch" && t.project != "chats")
+                        }
+                        _ => true,
+                    };
+                    if touches_plan {
+                        self.plan_rev = self.plan_rev.wrapping_add(1);
+                    }
                     let touches_jump = match kind {
                         "BotSet" | "BotDeleted"
                         | "ProviderSet"

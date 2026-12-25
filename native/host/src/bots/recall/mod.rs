@@ -273,6 +273,12 @@ fn parse_noted_texts(raw: &str) -> Vec<Option<String>> {
         .unwrap_or_default()
 }
 
+fn noted_lens_of_texts(nodes: &[Option<String>]) -> Vec<Option<u16>> {
+    nodes.iter()
+        .map(|o| o.as_deref().map(|t| tree::flat(t).len().min(u16::MAX as usize) as u16))
+        .collect()
+}
+
 fn parse_noted_lens(raw: &str) -> Vec<Option<u16>> {
     serde_json::from_str::<Value>(raw)
         .ok()
@@ -336,18 +342,26 @@ impl<'a> Reader<'a> {
         Reader { draft: HashMap::new(), store, kept, leaves, noted_lens: Some(noted_lens), noted_texts, leaf_texts, events: Default::default(), parsed_msgs: Default::default(), shown: Default::default(), lens: Default::default() }
     }
     /// Batch-load flat line lengths for `RecallNoted` log lines not yet in `noted_lens` (256-line `store.get_many` chunks).
+    /// When `noted_texts` is attached, reuses cached texts without disk I/O and populates `noted_texts` from any fetched lines.
     /// Returns `true` if any previously uncached line was populated into `noted_lens`.
     fn preload_noted_lens(&self, lines: &[usize]) -> bool {
         if lines.is_empty() { return false }
+        let q = self.store.quarantine_count();
         let mut missing: Vec<usize> = Vec::new();
+        let mut from_texts: Vec<(usize, Vec<Option<u16>>)> = Vec::new();
         {
             let mut local = self.lens.borrow_mut();
+            let mut shared_texts = self.noted_texts.map(|nt| nt.lock().unwrap());
             if let Some(shared) = self.noted_lens {
                 let g = shared.lock().unwrap();
                 for &line in lines {
                     if line == 0 || local.contains_key(&line) { continue }
                     if let Some(v) = g.get(&line) {
                         local.insert(line, v.clone());
+                    } else if let Some(texts) = shared_texts.as_mut().and_then(|c| c.get(q, line)) {
+                        let lens = noted_lens_of_texts(&texts);
+                        local.insert(line, lens.clone());
+                        from_texts.push((line, lens));
                     } else {
                         missing.push(line);
                     }
@@ -358,24 +372,46 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        if missing.is_empty() { return false }
+        if !from_texts.is_empty() {
+            if let Some(shared) = self.noted_lens {
+                let mut g = shared.lock().unwrap();
+                for (line, v) in &from_texts { g.insert(*line, v.clone()); }
+            }
+        }
+        if missing.is_empty() { return !from_texts.is_empty() }
         missing.sort_unstable();
         missing.dedup();
         let mut newly: Vec<(usize, Vec<Option<u16>>)> = Vec::with_capacity(missing.len());
+        let mut newly_texts: Vec<(usize, Vec<Option<String>>)> = if self.noted_texts.is_some() { Vec::with_capacity(missing.len()) } else { Vec::new() };
         for chunk in missing.chunks(256) {
             let idxs: Vec<usize> = chunk.iter().map(|&l| l - 1).collect();
             if let Ok(raws) = self.store.get_many(&idxs) {
                 for (&line, raw) in chunk.iter().zip(raws) {
-                    newly.push((line, parse_noted_lens(&raw)));
+                    if self.noted_texts.is_some() {
+                        let texts = parse_noted_texts(&raw);
+                        newly.push((line, noted_lens_of_texts(&texts)));
+                        newly_texts.push((line, texts));
+                    } else {
+                        newly.push((line, parse_noted_lens(&raw)));
+                    }
                 }
             } else {
                 for &line in chunk {
-                    let v = self.store.get(line - 1).ok().map(|r| parse_noted_lens(&r)).unwrap_or_default();
+                    let v = self.store.get(line - 1).ok().map(|r| {
+                        if self.noted_texts.is_some() {
+                            let texts = parse_noted_texts(&r);
+                            let lens = noted_lens_of_texts(&texts);
+                            newly_texts.push((line, texts));
+                            lens
+                        } else {
+                            parse_noted_lens(&r)
+                        }
+                    }).unwrap_or_default();
                     newly.push((line, v));
                 }
             }
         }
-        let added = !newly.is_empty();
+        let added = !newly.is_empty() || !from_texts.is_empty();
         {
             let mut local = self.lens.borrow_mut();
             for (line, v) in &newly { local.insert(*line, v.clone()); }
@@ -383,6 +419,12 @@ impl<'a> Reader<'a> {
         if let Some(shared) = self.noted_lens {
             let mut g = shared.lock().unwrap();
             for (line, v) in newly { g.insert(line, v); }
+        }
+        if !newly_texts.is_empty() {
+            if let Some(shared) = self.noted_texts {
+                let mut c = shared.lock().unwrap();
+                for (line, texts) in newly_texts { c.put(q, line, texts); }
+            }
         }
         added
     }
@@ -438,6 +480,17 @@ impl<'a> Reader<'a> {
             }
         }
         if !newly_noted.is_empty() {
+            if let Some(shared_lens) = self.noted_lens {
+                let mut lg = shared_lens.lock().unwrap();
+                let mut local_lens = self.lens.borrow_mut();
+                for (line, nodes) in &newly_noted {
+                    if !lg.contains_key(line) {
+                        let lens = noted_lens_of_texts(nodes);
+                        local_lens.insert(*line, lens.clone());
+                        lg.insert(*line, lens);
+                    }
+                }
+            }
             if let Some(shared) = self.noted_texts {
                 let mut c = shared.lock().unwrap();
                 for (line, nodes) in newly_noted { c.put(q, line, nodes); }
@@ -747,8 +800,8 @@ impl Recall {
     pub async fn measure(&self, th: &str) -> progress::Progress {
         let leaves = self.leaves(th).await; let kept = self.kept(th, &leaves).await;
         let retry = self.hold.lock().unwrap().get(th).map(|(u, _)| *u).filter(|u| *u > now_s());
-        let (store, noted_lens) = (self.hub.store.clone(), self.noted_lens.clone());
-        let (prog, lens_added) = tokio::task::spawn_blocking(move || measure_of(&store, &kept, &leaves, retry, &noted_lens))
+        let (store, noted_lens, noted_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone());
+        let (prog, lens_added) = tokio::task::spawn_blocking(move || measure_of(&store, &kept, &leaves, retry, &noted_lens, Some(&noted_texts)))
             .await
             .unwrap_or_default();
         if lens_added { self.mark_ckpt_dirty(); }
@@ -911,8 +964,8 @@ impl Recall {
 
 /// A thread's progress from its messages, its tree as kept and its hold (progress.rs): the lines there and to write, the messages
 /// whose own line is not written, and the view's bytes as the next turn would read it (a batch merge it would make included).
-fn measure_of(store: &Store, kept: &Kept, leaves: &[Leaf], retry: Option<u64>, noted_lens: &NotedLens) -> (progress::Progress, bool) {
-    let r = Reader::with_caches(store, kept, leaves, noted_lens, None, None); let count = leaves.len() as u64;
+fn measure_of(store: &Store, kept: &Kept, leaves: &[Leaf], retry: Option<u64>, noted_lens: &NotedLens, noted_texts: Option<&NotedTexts>) -> (progress::Progress, bool) {
+    let r = Reader::with_caches(store, kept, leaves, noted_lens, noted_texts, None); let count = leaves.len() as u64;
     let (mut done, mut behind) = (0u64, 0u64);
     for l in 0..=40u32 { let n = count >> l; if n == 0 { break } for i in 0..n { if r.built((l, i)) { done += 1 } else if l == 0 { behind += 1 } } }
     let left = tree::todo(count, &|p| r.built(p)).len() as u64;
