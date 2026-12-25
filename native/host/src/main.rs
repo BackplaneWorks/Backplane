@@ -317,37 +317,21 @@ async fn run(a: Args) -> Result<()> {
     // Start Enterprise before agents::Agents::start so disk-cached policy is loaded
     // synchronously and initial /v1/policy sync begins before agent recovery resumes turns.
     let _enterprise = enterprise::start(&hub); // Backplane Cloud / Enterprise sign-in, settings sync, /oauth/enterprise
-    let agents = { let h = hub.clone(); guard::step("agents", guard::step_budget(), async move { agents::Agents::start(h).await }).await };
-    let agents = match agents { Some(Ok(a)) => Some(a), Some(Err(e)) => { guard::degraded("agents", &format!("{e:#}")); None } None => None };
+    let (agents, late) = match { let h = hub.clone(); guard::step_or_late("agents", guard::step_budget(), async move { agents::Agents::start(h).await }).await } {
+        guard::Step::Done(Ok(a)) => (Some(a), None),
+        guard::Step::Done(Err(e)) => { guard::degraded("agents", &format!("{e:#}")); (None, None) }
+        guard::Step::Failed => (None, None),
+        guard::Step::Late(l) => (None, Some(l)),
+    };
     hub.register_rpc(std::sync::Arc::new(agents::blender::runtime::Rpc));
-    if agents.is_none() { fab::start(&hub, None) }
-    if let Some(ag) = &agents {
-        restarting::register_agents(ag);
-        settings::order::resume(ag.clone()); // Od.resume: follow every order not yet delivered (a copy follows none)
-        files::tools::register(&hub, ag);
-        files::share::register(&hub, ag);
-        // SolidCraft's MCP tools for agents, through the harness (agents/solidcad.rs): the managed program, bridged to the pane's SolidCraft when one runs
-        agents::solidcad::register(&hub, ag, agents::solidcad::Seam { cli: Box::new(solidcraft::runtime::cli_path), control: Box::new(|root| solidcraft::embed::control(root).map(|c| (c.port, c.token))) });
-        fab::start(&hub, Some(ag)); // fab profiles: fab.profile and the agents' fab_profile
-        review::start(&hub, Some(ag)); // the design review: design_review, its runs on save
-        plan::start(&hub, Some(ag)); // the routing floorplanner: plan_* tools, plan.approve (the person's)
-        files::kicad::bomedit::set_agents(ag); // the BOM panel's edits hold the schematic's named lock
-        let _mcp = mcpx::svc::start(&hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > MCP: the servers every agent gets, the mcp_ tools, mcp.page
-        let _skills = skillx::svc::start(&hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > Skills: custom skills registry, skill_ tools, skill.page
-        let a2 = ag.clone(); guard::watch("agents", move || { let a = a2.clone(); Box::pin(async move { drop(a.world().await); }) });
-        let a3 = ag.clone(); guard::watch("work_lock", move || { let a = a3.clone(); Box::pin(async move { drop(a.work_lock.lock().await); }) });
-    }
+    fab::start(&hub); // fab profiles: fab.profile
+    if let Some(ag) = &agents { agents_up(&hub, ag) }
     startup::mark("agents started");
-    let bots = match &agents { Some(ag) => { let (h, ag) = (hub.clone(), ag.clone()); guard::step("bots", guard::step_budget(), async move { bots::start(h, ag).await }).await } None => None };
-    if let Some(b) = &bots {
-        let b2 = b.clone(); guard::watch("bots", move || { let b = b2.clone(); Box::pin(async move { drop(b.world_read().await); }) });
-    }
+    let bots = match &agents { Some(ag) => bots_up(&hub, ag).await, None => None };
     { let h = hub.clone(); guard::watch("model", move || { let h = h.clone(); Box::pin(async move { drop(h.model().await); }) }); }
     { let h = hub.clone(); guard::watch("writer", move || { let h = h.clone(); Box::pin(async move { let _ = h.ping_writer().await; }) }); }
     startup::mark("bots started");
-    let _google = agents.as_ref().map(|ag| google::start(&hub, ag, bots.clone())); // Gmail and Calendar for bots: the sign-in, the tools, /oauth/google
     let _voice = voice::session::start(&hub); // bots.voice and /voice/in, before settings::start (which then leaves bots.voice alone)
-    let _push = bots.as_ref().map(|b| push::start(&hub, b.clone())); // phone push: the uberbot's gate (none without bots)
     guard::step_now("settings-start", || settings::start(hub.clone(), agents));
     settings::models_probe::start(hub.clone()); // the agents' models: last time's at once, the CLIs asked after the window is up
     agents::prices::start(hub.clone()); // the models' API rates for agents that report no cost: OpenRouter's list as kept, read again once a day
@@ -363,6 +347,20 @@ async fn run(a: Args) -> Result<()> {
     if let Some(b) = &bots { let p = _policies.clone(); b.set_star(std::sync::Arc::new(move |msg: &str, now: u64| p.star_prompt(msg, now))); } // the star nudge counts a person's bots.say / bots.post
     let (events, torn) = (hub.store.len(), hub.store.torn_bytes);
     eprintln!("presenter: {}; events: {}; torn tail bytes: {}", hub.presenter.name(), events, torn);
+    // the agents' start ran out of time and is still going: the hub serves meanwhile, and what hangs on the agents follows when they are there, as above
+    if let Some(l) = late {
+        let (h, p) = (hub.clone(), _policies.clone());
+        l.end(move |r| async move {
+            let ag = match r { Ok(a) => a, Err(e) => { guard::degraded("agents", &format!("{e:#}")); return false } };
+            agents_up(&h, &ag);
+            settings::with_agents(&h, &ag);
+            if let Some(b) = bots_up(&h, &ag).await {
+                b.set_star(std::sync::Arc::new(move |msg: &str, now: u64| p.star_prompt(msg, now)));
+                if events > 0 { b.restarted(guard::carry_wait().max(guard::WAKE_HOLD_S), guard::last_why(&h.cfg.home)); }
+            }
+            true
+        });
+    }
     let _ = serving.set(hub.clone());
     tray::start(hub.clone());
     #[cfg(all(test, unix))]
@@ -387,6 +385,34 @@ async fn run(a: Args) -> Result<()> {
     if events > 0 { if let Some(b) = &bots { b.restarted(guard::carry_wait().max(guard::WAKE_HOLD_S), guard::last_why(&hub.cfg.home)); } }
     std::future::pending::<()>().await;
     Ok(())
+}
+
+/// What the hub's parts give the agents, and take from them, once `Agents::start` is through: in the start, or after it when that start was late.
+fn agents_up(hub: &std::sync::Arc<Hub>, ag: &std::sync::Arc<agents::Agents>) {
+    restarting::register_agents(ag);
+    settings::order::resume(ag.clone()); // Od.resume: follow every order not yet delivered (a copy follows none)
+    files::tools::register(hub, ag);
+    files::share::register(hub, ag);
+    // SolidCraft's MCP tools for agents, through the harness (agents/solidcad.rs): the managed program, bridged to the pane's SolidCraft when one runs
+    agents::solidcad::register(hub, ag, agents::solidcad::Seam { cli: Box::new(solidcraft::runtime::cli_path), control: Box::new(|root| solidcraft::embed::control(root).map(|c| (c.port, c.token))) });
+    fab::tools(hub, ag); // the agents' fab_profile
+    review::start(hub, Some(ag)); // the design review: design_review, its runs on save
+    plan::start(hub, Some(ag)); // the routing floorplanner: plan_* tools, plan.approve (the person's)
+    files::kicad::bomedit::set_agents(ag); // the BOM panel's edits hold the schematic's named lock
+    let _mcp = mcpx::svc::start(hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > MCP: the servers every agent gets, the mcp_ tools, mcp.page
+    let _skills = skillx::svc::start(hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > Skills: custom skills registry, skill_ tools, skill.page
+    let a2 = ag.clone(); guard::watch("agents", move || { let a = a2.clone(); Box::pin(async move { drop(a.world().await); }) });
+    let a3 = ag.clone(); guard::watch("work_lock", move || { let a = a3.clone(); Box::pin(async move { drop(a.work_lock.lock().await); }) });
+}
+/// The bots, and what needs both them and the agents.
+async fn bots_up(hub: &std::sync::Arc<Hub>, ag: &std::sync::Arc<agents::Agents>) -> Option<std::sync::Arc<bots::Bots>> {
+    let bots = { let (h, ag) = (hub.clone(), ag.clone()); guard::step("bots", guard::step_budget(), async move { bots::start(h, ag).await }).await };
+    if let Some(b) = &bots {
+        let b2 = b.clone(); guard::watch("bots", move || { let b = b2.clone(); Box::pin(async move { drop(b.world_read().await); }) });
+        push::start(hub, b.clone()); // phone push: the uberbot's gate (none without bots)
+    }
+    google::start(hub, ag, bots.clone()); // Gmail and Calendar for bots: the sign-in, the tools, /oauth/google
+    bots
 }
 
 #[cfg(test)]

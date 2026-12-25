@@ -81,6 +81,18 @@ if go part-panics; then
   build p "$(real panic:bots)"; guard p
   if ! until_ 30 is_serving; then no "no start"; elif [ "$(hz status)" != degraded ]; then no "says $(hz status)"; elif ! intact; then no "log changed"; else ok "bots panic at start: the hub serves without them and says so"; fi
 fi
+# a hub whose agents' checkpoint is a pipe nobody writes to for $1 s: their start stands still that long, then goes on
+slow() { printf 'mkdir -p %s/ckpt; rm -f %s/ckpt/agents.json; mkfifo %s/ckpt/agents.json; (sleep %s; echo "{}" > %s/ckpt/agents.json) & exec %s/backplane-hub "$@"' "$H" "$H" "$H" "$1" "$H" "$BIN"; }
+said() { curl -s -m3 -H "Authorization: Bearer $TOK" "http://$A/hub/status" | grep -q "$1"; }
+if go late-agents; then
+  build l "$(slow 12)"; guard l BACKPLANE_STEP_BUDGET=3
+  if ! until_ 30 is_serving; then no "no start"; elif [ "$(hz late)" != "['agents']" ] || [ "$(hz degraded)" != "[]" ]; then no "late $(hz late), degraded $(hz degraded)"; elif ! said 'agents are still starting'; then no "clients are not told"
+  elif ! until_ 30 is_up; then no "never came up: $(hz status), late $(hz late), degraded $(hz degraded)"; elif said 'agents are still starting'; then no "still says so"; elif ! until_ 15 on l; then no "not proven after it"; elif ! intact; then no "log changed"; else ok "agents start late: the hub serves and says so, then has them"; fi
+fi
+if go agents-never; then
+  build l "$(slow 600)"; guard l BACKPLANE_STEP_BUDGET=1
+  if ! until_ 30 is_serving; then no "no start"; elif ! until_ 15 eval '[ "$(hz degraded)" = "['"'agents'"']" ]'; then no "never said not running: late $(hz late)"; elif ! said 'running without agents'; then no "clients are not told"; else ok "agents that never start: said to be starting, then not running"; fi
+fi
 if go whole-process-dies; then
   # both builds take the process down in the same step: the home is at fault, not a build
   build good; guard good; until_ 30 on good; stopall
@@ -170,6 +182,14 @@ if go update-degraded; then
   build good; printf 'good\n' > "$T/$CUR/builds/CURRENT"; guard good; until_ 30 on good
   build next "$(real panic:bots)"; "$G" hub update next --home "$H" --now > /dev/null
   if ! until_ 40 eval 'on good && grep -q "^next" "$T/$CUR/builds/BAD"'; then no "kept it ($(st state) on $(st build); BAD: $(cat "$T/$CUR/builds/BAD" 2>/dev/null))"; elif ! grep -q 'came up without bots' "$T/$CUR/builds/BAD"; then no "marked bad for something else: $(cat "$T/$CUR/builds/BAD")"; elif [ "$(cat "$T/$CUR/builds/CURRENT")" != good ]; then no "CURRENT moved"; else ok "an update that comes up without bots goes back and is marked bad"; fi
+fi
+if go update-late; then
+  # an update whose agents only start late is not a failed one: it stays, proven once they are there; one whose agents never start still goes back
+  build good; printf 'good\n' > "$T/$CUR/builds/CURRENT"; guard good BACKPLANE_STEP_BUDGET=3; until_ 30 on good
+  build next "$(slow 12)"; "$G" hub update next --home "$H" --now > /dev/null
+  if ! until_ 20 eval '[ "$(st build)" = next ] && [ "$(hz late)" = "['"'agents'"']" ]'; then no "not late ($(st state) on $(st build), $(hz late))"; elif on next; then no "proven before its agents were there"; elif ! until_ 40 on next; then no "went back ($(st state) on $(st build); BAD: $(cat "$T/$CUR/builds/BAD" 2>/dev/null))"
+  else build stuck "$(slow 600)"; "$G" hub update stuck --home "$H" --now > /dev/null
+    if ! until_ 50 eval 'on next && grep -q "^stuck" "$T/$CUR/builds/BAD"'; then no "kept a build without agents ($(st state) on $(st build))"; elif ! intact; then no "log changed"; else ok "an update with late agents stays; one that never gets them goes back"; fi; fi
 fi
 if go update-checkpoints; then
   # an update starts on the checkpoints that are there; one that fails gives the build before its own back, so neither start folds the whole log

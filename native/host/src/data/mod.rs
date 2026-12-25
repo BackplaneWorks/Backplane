@@ -2487,7 +2487,7 @@ pub fn phone_info_frame(v: &Value) -> Option<Value> {
     let keep: serde_json::Map<String, Value> = v["info"].as_object()?.iter().filter(|(k, _)| phone_info(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
     (!keep.is_empty()).then(|| json!({"t":"info","info":keep}))
 }
-pub fn phone_info(key: &str) -> bool { key == "keybinds.changed" || key == "hub.offer" || key == "hub.back" || key == crate::settings::provider_notice::INFO_KEY || key == crate::enterprise::policy::INFO_KEY || key == "enterprise.status" || key.starts_with("mgmt.") || key.starts_with("kicad.checks.") || key.starts_with("review.") }
+pub fn phone_info(key: &str) -> bool { key == "keybinds.changed" || key == "hub.offer" || key == "hub.back" || key == "hub.notice" || key == crate::settings::provider_notice::INFO_KEY || key == crate::enterprise::policy::INFO_KEY || key == "enterprise.status" || key.starts_with("mgmt.") || key.starts_with("kicad.checks.") || key.starts_with("review.") }
 
 async fn handle(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value) -> Value {
     handle_for(hub, c, subs, v, false).await
@@ -2889,7 +2889,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                             let frame = json!({"t":"info","info":pane});
                             if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&frame, json_mode)).await? { return Ok(()) }
                         }
-                        if let Some(f) = phone_info_frame(&v) {
+                        // `hub.notice` is hello's `notice` as it changes; a browser is not told it there either
+                        if let Some(f) = phone_info_frame(&v).filter(|f| browser.is_none() || f["info"].as_object().is_some_and(|m| m.keys().any(|k| k != "hub.notice"))) {
                             if let Some(raw) = f["info"].get(crate::settings::provider_notice::INFO_KEY) {
                                 no_provider_sent = raw.as_str().and_then(|s| if s.is_empty() { None } else { serde_json::from_str(s).ok() }).unwrap_or(Value::Null);
                             }

@@ -91,6 +91,15 @@ mod read_tests {
     #[test] fn a_planted_value_is_never_part_of_a_read() { let r = json!({"t":"reply","id":1,"ok":true,"secrets":"[{\"name\":\"k\"}]","vault":"{}"}); assert!(!read_of("secret.set", &r).unwrap().2.to_string().contains("value")); }
 }
 
+/// The settings' calls that act on the agents, given them: at the start, or later when the agents' own start was late (`start` had none then).
+pub fn with_agents(hub: &Arc<Hub>, a: &Arc<crate::agents::Agents>) {
+    hub.register_rpc(Arc::new(set::SettingSet { agents: Some(a.clone()) }));
+    hub.register_rpc(Arc::new(secret::SecretRpc { agents: Some(a.clone()) }));
+    // the OS sandbox agents start in (agents/sandbox): its calls, and what this machine can enforce, asked once now so the first page and the first launch do not wait
+    hub.register_rpc(Arc::new(crate::agents::sandbox::rpc::SandboxRpc { agents: a.clone() }));
+    // a test hub asks when a page or a launch needs it: hundreds of them start in one test run, and each probe starts three programs
+    if !cfg!(test) { let h = hub.clone(); tokio::spawn(async move { crate::agents::sandbox::rpc::probe_and_publish(&h, false).await; }); }
+}
 /// Registers the handlers (after `open`).
 pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     { let h = hub.clone(); tokio::spawn(async move {
@@ -118,12 +127,8 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
     });
-    hub.register_rpc(Arc::new(set::SettingSet { agents: agents.clone() }));
+    match &agents { Some(a) => with_agents(&hub, a), None => { hub.register_rpc(Arc::new(set::SettingSet { agents: None })); hub.register_rpc(Arc::new(secret::SecretRpc { agents: None })) } }
     hub.register_rpc(Arc::new(set::ModelsFavoriteRpc));
-    // the OS sandbox agents start in (agents/sandbox): its calls, and what this machine can enforce, asked once now so the first page and the first launch do not wait
-    if let Some(a) = &agents { hub.register_rpc(Arc::new(crate::agents::sandbox::rpc::SandboxRpc { agents: a.clone() })); 
-        // a test hub asks when a page or a launch needs it: hundreds of them start in one test run, and each probe starts three programs
-        if !cfg!(test) { let h = hub.clone(); tokio::spawn(async move { crate::agents::sandbox::rpc::probe_and_publish(&h, false).await; }); } }
     hub.register_rpc(Arc::new(telemetry::TelemetryRpc));
     hub.register_rpc(Arc::new(autopush::AutoPushRpc));
     hub.register_rpc(Arc::new(browser_start::BrowserPage));
@@ -173,7 +178,6 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     onboard::OnboardRpc::check_soon(&hub);
     hub.register_rpc(Arc::new(improvements::ImprovementsRpc));
     hub.register_http(Arc::new(diagnostics_http::DiagnosticsJson));
-    hub.register_rpc(Arc::new(secret::SecretRpc { agents }));
     if hub.rpc_for("bots.voice").is_none() { hub.register_rpc(Arc::new(keys_rpc::VoiceKeys)); }
 }
 

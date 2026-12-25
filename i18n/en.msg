@@ -7259,3 +7259,7 @@ web.media.copy.unsupported = This browser cannot copy this file type.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
 thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.
+# ---- agents start: what the hub says while its agents are not there yet (GPUI, web, iOS, Android) ----
+android.hub.err.agents.late = The agents are still starting: try again in a moment.
+android.hub.err.agents.down = The agents are not running: restart the hub.
+android.hub.guard.late = The agents are still starting.

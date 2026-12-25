@@ -76,6 +76,10 @@ class HubRescueTest {
         assertEquals(listOf(null, "Bearer abc123", "Bearer abc123"), seen.map { it.auth })
         assertEquals("restart", JSONObject(seen[2].body).getString("action"))
     }
+    @Test fun theNoticeFollowsTheHub() {
+        assertEquals(HubNotice("The agents are still starting.", "info"), HubRescue.noticeInfo("""{"text":"The agents are still starting.","tone":"info","actions":null}"""))
+        assertEquals("all is well: the banner goes", HubNotice(), HubRescue.noticeInfo(""))
+    }
     @Test fun aRefusalAndARefusedCredentialAreAnswers() = runBlocking {
         answer("/hub/control", 409, """{"ok":false,"text":"wait"}"""); answer("/hub/status", 401, """{"ok":false,"text":"needs its token"}"""); start()
         val hub = HubHttp(base, "abc123")
