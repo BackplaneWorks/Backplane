@@ -537,6 +537,46 @@ pub fn scrub_for(env: &[(String, String)]) -> Vec<String> {
     std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).filter(|k| unset_env(k)).collect()
 }
 
+/// Minimum retention period (days) written into Backplane-managed per-account CLI stores so
+/// isolated stores (e.g. `CLAUDE_CONFIG_DIR` with `--setting-sources user`) do not fall back to
+/// short CLI defaults like Claude Code's 30-day transcript cleanup.
+pub const MIN_HISTORY_RETENTION_DAYS: u64 = 365;
+
+fn write_private_file(path: &Path, body: &str) {
+    let Some(dir) = path.parent() else { return };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = dir.join(format!("{name}.{}.tmp", new_id()));
+    let w = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+        .and_then(|mut f| { std::io::Write::write_all(&mut f, body.as_bytes())?; f.sync_all() })
+        .and_then(|_| crate::plat::fs::rename(&tmp, path));
+    if w.is_err() { let _ = std::fs::remove_file(&tmp); }
+}
+
+/// Ensures a Backplane-managed Claude store's `settings.json` keeps transcripts for at least
+/// [`MIN_HISTORY_RETENTION_DAYS`] days without lowering a higher value or disturbing other keys.
+fn ensure_claude_store_retention(dir: &Path) {
+    let path = dir.join("settings.json");
+    let mut val = match std::fs::read_to_string(&path) {
+        Ok(s) => match serde_json::from_str::<Value>(&s) { Ok(v) if v.is_object() => v, _ => return },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(_) => return,
+    };
+    if val.get("cleanupPeriodDays").and_then(Value::as_u64).map_or(false, |d| d >= MIN_HISTORY_RETENTION_DAYS) { return }
+    val["cleanupPeriodDays"] = json!(MIN_HISTORY_RETENTION_DAYS);
+    if let Ok(mut s) = serde_json::to_string_pretty(&val) { s.push('\n'); write_private_file(&path, &s); }
+}
+
+/// Seeds a Backplane-managed Codex store's `config.toml` (only when absent) so prompt history
+/// persistence and memory retention stay at or above [`MIN_HISTORY_RETENTION_DAYS`] days.
+fn ensure_codex_store_retention(dir: &Path) {
+    let path = dir.join("config.toml");
+    if path.exists() { return }
+    let body = format!(
+        "[history]\npersistence = \"save-all\"\n\n[memories]\nmax_rollout_age_days = {MIN_HISTORY_RETENTION_DAYS}\nmax_unused_days = {MIN_HISTORY_RETENTION_DAYS}\n"
+    );
+    write_private_file(&path, &body);
+}
+
 impl Accounts {
     pub fn open(home: &Path, resolve: Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>) -> Accounts {
         let canon = crate::plat::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
@@ -699,9 +739,16 @@ impl Accounts {
     fn store_environment(&self, p: &Profile) -> Result<Vec<(String, String)>, ()> {
         let mut env: Vec<(String, String)> = vec![("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into()), ("DISABLE_AUTOUPDATER".into(), "1".into()), (crate::agents::rules::MCP_TOOL_TIMEOUT_VAR.into(), crate::agents::rules::MCP_TOOL_TIMEOUT_MS.into()), ("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into())];
         // a store that cannot be made or verified is a failure of the op: an empty value would let the CLI fall back to the person's own login
-        let dir = self.directory(p).map_err(|_| ())?.to_string_lossy().to_string();
+        let dir_path = self.directory(p).map_err(|_| ())?;
+        let dir = dir_path.to_string_lossy().to_string();
         if dir.is_empty() { return Err(()) }
-        if p.provider == "codex" { env.push(("CODEX_HOME".into(), dir)); env.push(("RUST_LOG".into(), "error".into())); } else { env.push(("CLAUDE_CONFIG_DIR".into(), dir)); }
+        if p.provider == "codex" {
+            ensure_codex_store_retention(&dir_path);
+            env.push(("CODEX_HOME".into(), dir)); env.push(("RUST_LOG".into(), "error".into()));
+        } else {
+            ensure_claude_store_retention(&dir_path);
+            env.push(("CLAUDE_CONFIG_DIR".into(), dir));
+        }
         Ok(env)
     }
 
@@ -2661,6 +2708,33 @@ for l in sys.stdin:
         assert_eq!(prof(&a.snapshot(), &id)["state"], "connected");
         let n_calls = std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
         assert_eq!(n_calls, 1, "single-flight must spawn CLI once despite 3 concurrent bg requests");
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test] fn managed_account_stores_keep_at_least_one_year_of_history() {
+        let (h, sd) = dirs("store-retention");
+        let a = mgr(&h, &sd);
+        let claude = Profile { id: new_id(), provider: "claude".into(), label: "C".into(), epoch: 1, store: new_id(), state: "connected".into(), ..Profile::default() };
+        let cdir = a.directory(&claude).unwrap();
+        std::fs::write(cdir.join("settings.json"), r#"{"theme":"dark","cleanupPeriodDays":30}"#).unwrap();
+        let _ = a.environment(Some(&claude)).unwrap();
+        let got: Value = serde_json::from_str(&std::fs::read_to_string(cdir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(got["theme"], "dark");
+        assert_eq!(got["cleanupPeriodDays"], MIN_HISTORY_RETENTION_DAYS);
+
+        // Higher user-chosen retention is never lowered.
+        std::fs::write(cdir.join("settings.json"), r#"{"cleanupPeriodDays":3650}"#).unwrap();
+        let _ = a.environment(Some(&claude)).unwrap();
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(cdir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(kept["cleanupPeriodDays"], 3650);
+
+        let codex = Profile { id: new_id(), provider: "codex".into(), label: "X".into(), epoch: 1, store: new_id(), state: "connected".into(), ..Profile::default() };
+        let xdir = a.directory(&codex).unwrap();
+        let _ = a.environment(Some(&codex)).unwrap();
+        let toml = std::fs::read_to_string(xdir.join("config.toml")).unwrap();
+        assert!(toml.contains("persistence = \"save-all\""));
+        assert!(toml.contains(&format!("max_rollout_age_days = {MIN_HISTORY_RETENTION_DAYS}")));
+        assert!(toml.contains(&format!("max_unused_days = {MIN_HISTORY_RETENTION_DAYS}")));
         let _ = std::fs::remove_dir_all(&h);
     }
 
