@@ -126,6 +126,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The guard holds the checkpoints from before an update as hard links (native/guard run.rs, `keep_checkpoints`): a writer that wrote in place would change them too.
+    #[test] fn a_hard_link_to_a_checkpoint_keeps_its_bytes_when_the_checkpoint_is_written_again() {
+        let d = crate::plat::tmp::dir("ckpt-links"); let p = d.join("events.jsonl"); std::fs::write(&p, "{\"$\":\"A\",\"at\":1}\n").unwrap();
+        let s = crate::store::Store::open(&p).unwrap(); let c = dir(&p);
+        let mut map = DiskMap::default(); map.insert("k".into(), "1".into());
+        let write = |map: &mut DiskMap| {
+            save_json(&c.join("x.json"), &s, s.len(), 11, &s.len()); map.compact_to(&c.join("m.bin")).unwrap(); assert!(s.save_index().unwrap() > 0);
+            assert!(crate::model::Model::open(&s).unwrap().save(&s).unwrap());
+            let mut ix = crate::session::index::Index::default(); ix.sync(&s); assert!(ix.flush_to_disk(&s));
+        };
+        write(&mut map);
+        let files = ["x.json", "m.bin", "index.bin", "model.bin", "search.bin"]; let k = d.join("kept"); std::fs::create_dir(&k).unwrap();
+        let before: Vec<Vec<u8>> = files.iter().map(|f| { std::fs::hard_link(c.join(f), k.join(f)).unwrap(); std::fs::read(c.join(f)).unwrap() }).collect();
+        s.append("{\"$\":\"MessagePosted\",\"thread\":\"t\",\"msg\":\"m\",\"role\":\"user\",\"text\":\"hello there\",\"at\":2}").unwrap(); map.insert("k".into(), "22".into());
+        write(&mut map);
+        for (f, b) in files.iter().zip(&before) { assert_ne!(&std::fs::read(c.join(f)).unwrap(), b, "{f} was written again"); assert_eq!(&std::fs::read(k.join(f)).unwrap(), b, "{f}: its link still has the old bytes"); }
+    }
+
     #[tokio::test]
     async fn round_advances_model_checkpoint_without_acquiring_model_read_lock() {
         let _guard = CKPT_TEST_LOCK.lock().await;

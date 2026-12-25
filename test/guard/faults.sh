@@ -171,6 +171,15 @@ if go update-degraded; then
   build next "$(real panic:bots)"; "$G" hub update next --home "$H" --now > /dev/null
   if ! until_ 40 eval 'on good && grep -q "^next" "$T/$CUR/builds/BAD"'; then no "kept it ($(st state) on $(st build); BAD: $(cat "$T/$CUR/builds/BAD" 2>/dev/null))"; elif ! grep -q 'came up without bots' "$T/$CUR/builds/BAD"; then no "marked bad for something else: $(cat "$T/$CUR/builds/BAD")"; elif [ "$(cat "$T/$CUR/builds/CURRENT")" != good ]; then no "CURRENT moved"; else ok "an update that comes up without bots goes back and is marked bad"; fi
 fi
+if go update-checkpoints; then
+  # an update starts on the checkpoints that are there; one that fails gives the build before its own back, so neither start folds the whole log
+  build good; printf 'good\n' > "$T/$CUR/builds/CURRENT"; guard good BACKPLANE_CKPT_INITIAL_SECS=1; until_ 30 on good; until_ 30 test -s "$H/ckpt/model.bin"
+  build next "$(real panic:bots)"; "$G" hub update next --home "$H" --now > /dev/null
+  if ! until_ 40 eval 'on good && grep -q "^next" "$T/$CUR/builds/BAD"'; then no "did not go back ($(st state) on $(st build))"; elif grep -q 'folds the log' "$H/../hub.log"; then no "a start folded the log"; elif [ -e "$H/guard/ckpt-before-update" ]; then no "the kept files were left"; elif ! intact; then no "log changed"; else
+    build third; "$G" hub update third --home "$H" --now > /dev/null
+    if ! until_ 20 on third; then no "the good update did not stick"; elif [ -e "$H/guard/ckpt-before-update" ]; then no "the kept files were left"; elif grep -q 'folds the log' "$H/../hub.log"; then no "the good update folded the log"; else ok "an update and the way back from one both start on checkpoints"; fi
+  fi
+fi
 if go healthz-private; then
   # which build runs is told to a caller the hub knows, never to the open network
   build good; guard good; until_ 30 on good

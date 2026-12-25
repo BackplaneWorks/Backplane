@@ -11,8 +11,11 @@ use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering
 /// Exit codes for what is not this build's fault (sysexits.h). The guard reads them; a build is never blamed for these.
 pub const EXIT_MACHINE: i32 = 75;
 pub const EXIT_REFUSED: i32 = 78;
-/// How long a step of the start may take before the hub goes on without it.
+/// How long a step of the start may stand still before the hub goes on without it.
 pub fn step_budget() -> u64 { std::env::var("BACKPLANE_STEP_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(120) }
+/// A step still folding the log gets more time than that, until the start has lasted this long. The guard ends a start after 900 s (`BACKPLANE_GUARD_BOOT`): the steps left, which
+/// have their budget still, and the listener fit in between, so the hub comes up without the part and says so instead of being killed for it.
+const STEP_START_MAX_S: u64 = 600;
 /// The least a start has to hold before the uberbot is told of it.
 pub const WAKE_HOLD_S: u64 = 30;
 /// How often the watched parts are checked, how long each may take, and how old the last good check may be before the hub calls itself hung.
@@ -21,6 +24,7 @@ const WATCH_TIMEOUT_S: u64 = 30;
 const WATCH_STALE_S: u64 = 90;
 
 static HOME: OnceLock<PathBuf> = OnceLock::new();
+static BEGAN: OnceLock<u64> = OnceLock::new();
 static READY: AtomicBool = AtomicBool::new(false);
 static DEGRADED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static WATCHED: Mutex<Vec<(&'static str, Arc<AtomicU64>)>> = Mutex::new(Vec::new());
@@ -64,6 +68,7 @@ fn injected(name: &str) {
 /// First thing in a start: where to write, and the panic hook. A panic anywhere leaves its place in `guard/panic.txt` and the log, whichever thread it was on.
 pub fn begin(home: &Path) {
     let _ = HOME.set(home.to_path_buf());
+    let _ = BEGAN.set(mono_s());
     let _ = crate::startup::ON_MARK.set(phase);
     let _ = crate::store::ON_QUARANTINE.set(|line| incident("A log record broke a fold", &format!("line {line}"), "quarantined it and went on; the log keeps it"));
     if safe() { let _ = crate::proc::PAUSED.set(format!("backplane: {SAFE_TOLD}")); }
@@ -95,15 +100,39 @@ pub fn degraded(what: &str, why: &str) {
 pub fn degraded_list() -> Vec<(String, String)> { DEGRADED.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 pub fn skipped(name: &str) -> bool { safe() && skips().iter().any(|s| s == name) }
 
+/// How long a step is waited for: `budget_s` from its beginning or from the last log line folded (`store::PROGRESS`, which every fold moves, so another part's fold can hold a hung
+/// step's end back until it is done). Past STEP_START_MAX_S folding buys no more time.
+struct Patience { budget_s: u64, began: u64, moved: u64, seen: u64 }
+impl Patience {
+    fn new(budget_s: u64, now: u64, progress: u64) -> Patience { Patience { budget_s, began: now, moved: now, seen: progress } }
+    /// Why the step is given up; None: wait on. `start_s`: how long the whole start has lasted.
+    fn over(&mut self, now: u64, progress: u64, start_s: u64) -> Option<String> {
+        if progress != self.seen { self.seen = progress; self.moved = now; }
+        if now.saturating_sub(self.moved) >= self.budget_s { return Some(format!("no answer in {} s", now.saturating_sub(self.began))) }
+        if start_s >= STEP_START_MAX_S && now.saturating_sub(self.began) >= self.budget_s { return Some(format!("still reading the log {start_s} s into the start")) }
+        None
+    }
+}
+async fn out_of_time(budget_s: u64) -> String {
+    let progress = || crate::store::PROGRESS.load(Relaxed);
+    let mut p = Patience::new(budget_s, mono_s(), progress());
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = mono_s();
+        if let Some(why) = p.over(now, progress(), BEGAN.get().map_or(0, |b| now.saturating_sub(*b))) { return why }
+    }
+}
 /// A part of the start as a task of its own: a panic or a hang costs that part, not the hub. None: it did not finish (the hub says so on /healthz).
 pub async fn step<T: Send + 'static>(name: &'static str, budget_s: u64, fut: impl std::future::Future<Output = T> + Send + 'static) -> Option<T> {
     if skipped(name) { degraded(name, "skipped in safe mode: it stopped the last start"); return None }
     phase(&format!("step:{name}"));
     let h = tokio::spawn(async move { injected(name); fut.await });
-    match tokio::time::timeout(Duration::from_secs(budget_s), h).await {
-        Ok(Ok(v)) => Some(v),
-        Ok(Err(e)) => { degraded(name, &if e.is_panic() { format!("it panicked: {}", panic_text(e)) } else { "it was cancelled".to_string() }); None }
-        Err(_) => { degraded(name, &format!("no answer in {budget_s} s")); None }
+    tokio::select! {
+        r = h => match r {
+            Ok(v) => Some(v),
+            Err(e) => { degraded(name, &if e.is_panic() { format!("it panicked: {}", panic_text(e)) } else { "it was cancelled".to_string() }); None }
+        },
+        why = out_of_time(budget_s) => { degraded(name, &why); None }
     }
 }
 fn panic_text(e: tokio::task::JoinError) -> String { e.try_into_panic().ok().map_or("unknown".into(), |p| p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown".into())) }
@@ -386,6 +415,24 @@ mod tests {
         assert_eq!(step("slow", 0, async { tokio::time::sleep(Duration::from_secs(30)).await; 1 }).await, None);
         let d = degraded_list(); assert!(d.iter().any(|(w, y)| w == "boom" && y.contains("panicked")), "{d:?}"); assert!(d.iter().any(|(w, y)| w == "slow" && y.contains("no answer")));
         assert_eq!(step_now("ok2", || 1), Some(1)); assert_eq!(step_now("boom2", || -> i32 { panic!("y") }), None);
+    }
+    #[tokio::test] async fn a_step_that_still_folds_outlives_its_budget() {
+        let folding = async { for _ in 0..40 { crate::store::PROGRESS.fetch_add(1, Relaxed); tokio::time::sleep(Duration::from_millis(100)).await } 7 };
+        assert_eq!(step("folding", 2, folding).await, Some(7), "4 s of folding on a budget of 2 s");
+    }
+    #[test] fn a_step_is_given_up_when_it_stands_still_or_the_start_has_lasted_too_long() {
+        let mut p = Patience::new(120, 1000, 5);
+        assert_eq!(p.over(1119, 5, 119), None);
+        assert_eq!(p.over(1120, 5, 120).as_deref(), Some("no answer in 120 s"), "a hang: as before, on the clock");
+        let mut p = Patience::new(120, 1000, 5);
+        for t in (1100..1590).step_by(100) { assert_eq!(p.over(t, t, t - 990), None, "a line folded since the last look: {t}") }
+        assert_eq!(p.over(1619, 1500, 595), None); assert_eq!(p.over(1620, 1500, 599).as_deref(), Some("no answer in 620 s"), "it folded, then hung");
+        let mut p = Patience::new(120, 1000, 5);
+        assert_eq!(p.over(1599, 9, STEP_START_MAX_S - 1), None);
+        assert!(p.over(1600, 10, STEP_START_MAX_S).unwrap().contains("still reading the log"), "folding for ever is no way to hold a start");
+        let mut late = Patience::new(120, 1650, 10);
+        assert_eq!(late.over(1769, 11, STEP_START_MAX_S + 169), None, "the step after it keeps its own budget"); assert!(late.over(1770, 12, STEP_START_MAX_S + 170).is_some());
+        assert!(STEP_START_MAX_S + 2 * 120 < 900, "agents and bots both at their worst still end before the guard ends the start");
     }
     #[tokio::test] async fn remote_control_refuses_stop_while_local_request_stop_at_works_with_live_guard() {
         let home = crate::plat::tmp::dir("guard-stop-req");

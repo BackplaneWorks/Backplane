@@ -11,7 +11,7 @@ The hub used to read the whole log several times at start (the line index, the r
 | `state.json` | the policies' lean fold (`State`), which the native sidebar draws from | `statehost::refresh_state` |
 | `agents.json`, `bots.json`, `commands.json`, `wakes.json`, `feed.json`, `peers.json` | the other folds | each module's `save`, registered with `ckpt::register` |
 
-A checkpoint is used only when its version and its fold stamp match, it covers no more lines than the log has, and the fingerprint of the log at its line count (the count, the first line, the line it ends on; for the index, hashes of the first and last 4 KB it covers) is what it was when saved. Anything else is ignored and the fold runs over the whole log as before. Files are written beside and renamed. Delete `ckpt/` any time; the next start folds everything and the files come back.
+A checkpoint is used only when its version and its fold stamp match, it covers no more lines than the log has, and the fingerprint of the log at its line count (the count, the first line, the line it ends on; for the index, hashes of the first and last 4 KB it covers) is what it was when saved. Anything else is ignored and the fold runs over the whole log as before. Files are written beside and renamed, never in place: the guard keeps hard links to them while an update is on probation (`docs/HUB-RESILIENCE.md`). Delete `ckpt/` any time; the next start folds everything and the files come back.
 
 ## Which fold wrote a checkpoint
 
