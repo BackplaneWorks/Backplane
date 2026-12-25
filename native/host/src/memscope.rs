@@ -393,7 +393,14 @@ fn watch_k(pid: u32, tell: impl Fn(Kill) + Send + 'static) {
         let Some(dir) = dir else { if dbg { eprintln!("memscope: pid {pid}: no scope found") } return };
         if dbg { eprintln!("memscope: pid {pid} in {}", dir.display()) }
         if in_agent_slice(&dir) { let _ = SLICE_DIR.set(dir.parent().map(|p| p.to_path_buf()).unwrap_or_default()); }
-        #[cfg(target_os = "linux")] { let mut said = crate::memwatch::add(dir, pid); while let Some(k) = said.recv().await { tell(k) } }
+        #[cfg(target_os = "linux")] {
+            let told = std::sync::Arc::default();
+            loop {
+                let mut said = crate::memwatch::add(dir.clone(), pid, &told); while let Some(k) = said.recv().await { tell(k) }
+                if !crate::memwatch::live(&dir) { break }
+                eprintln!("memscope: pid {pid}: its memory watch ended before it did: started again"); tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
         #[cfg(not(target_os = "linux"))] { let _ = (dir, tell); } // never here: no scopes (`on`)
     });
 }
