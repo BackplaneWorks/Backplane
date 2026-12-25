@@ -1013,7 +1013,9 @@ impl Accounts {
             && p.fingerprint == fingerprint(&p.id, &json!([identity["email"], identity["account"], ""]));
         // a sync account's identity is fixed when it is made: a new token (a renewal) is the same account, and threads on it stay on it;
         // a Claude profile migrating from pre-#1657 (empty org) to its real orgId upgrades its fingerprint in place without retiring bindings
-        if p.kind != SYNC && (new_login || (!p.fingerprint.is_empty() && p.fingerprint != digest && !legacy_orgless)) { p.epoch += 1; if !new_login { catalog = vec![]; allowance = None; } }
+        let other = !p.fingerprint.is_empty() && p.fingerprint != digest && !legacy_orgless;
+        // (signed in as somebody else, and their limits did not come: the last one's are not theirs)
+        if p.kind != SYNC && (new_login || other) { p.epoch += 1; if !new_login { catalog = vec![]; allowance = None; } else if other && allowance == p.allowance { allowance = None } }
         p.fingerprint = digest; p.identity = identity; p.catalog = catalog; p.allowance = allowance; p.checked_at = now_s();
         if fact == Fact::Proven { p.proven_at = now_s() }
         p.state = after(if new_login { "unchecked" } else { &p.state }, fact).into();
