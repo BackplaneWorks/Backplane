@@ -573,3 +573,5 @@ impl Screens {
 pub(crate) mod text_bounds;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod size_matrix;
+#[cfg(all(test, target_os = "linux"))]
+mod present_repeat;

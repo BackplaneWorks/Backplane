@@ -1040,10 +1040,11 @@ impl Window {
 
                 // Keep presenting the current scene for 1 extra second since the
                 // last input to prevent the display from underclocking the refresh rate.
-                let needs_present = request_frame_options.require_presentation
-                    || needs_present.get()
-                    || (active.get()
-                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
+                // Backplane: not where the processor draws the picture (see below).
+                let must_present =
+                    request_frame_options.require_presentation || needs_present.get();
+                let keep_refresh_rate = active.get()
+                    && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
@@ -1057,9 +1058,14 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if must_present || keep_refresh_rate {
                     handle
-                        .update(&mut cx, |_, window, _| window.present())
+                        .update(&mut cx, |_, window, _| {
+                            // A repeat costs a software renderer a whole picture on the processor.
+                            if must_present || !window.platform_window.draws_in_software() {
+                                window.present()
+                            }
+                        })
                         .log_err();
                 }
 

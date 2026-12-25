@@ -1097,6 +1097,10 @@ impl PlatformWindow for WaylandWindow {
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.borrow().renderer.gpu_specs().into()
     }
+
+    fn draws_in_software(&self) -> bool {
+        self.borrow().renderer.draws_in_software()
+    }
 }
 
 fn update_window(mut state: RefMut<WaylandWindowState>) {
