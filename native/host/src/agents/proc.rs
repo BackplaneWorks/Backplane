@@ -630,25 +630,28 @@ pub struct Exit { pub code: Option<i32>, pub signal: Option<i32>, pub stderr: St
 /// What a process wrote and the hub has not handled yet, in order, and how much of it cannot wait for the end of a pause between reads
 /// (lines.rs `PACE_MS`). The reader goes on filling the queue during the pause, up to OUT_QUEUE lines; `due` tells the actor to read on.
 pub struct Lines { rx: mpsc::Receiver<String>, due: std::sync::Arc<Due> }
-/// The lines on their way through the queue that are not partial text (`lines::can_wait`).
+/// The lines on their way through the queue that are not partial text (`lines::can_wait`): all of them, and those due on any disk (`lines::cannot_wait`).
 #[derive(Default)]
-pub struct Due { n: std::sync::atomic::AtomicUsize, wake: tokio::sync::Notify }
+pub struct Due { n: std::sync::atomic::AtomicUsize, now: std::sync::atomic::AtomicUsize, wake: tokio::sync::Notify }
 impl Due {
-    pub fn any(&self) -> bool { self.n.load(std::sync::atomic::Ordering::Acquire) > 0 }
-    /// Resolves when a line that cannot wait came (or had come); `any` says whether it is still there.
+    /// Whether a line that ends the pause is there. `slow`: the disk is, and only a question or a turn's end does.
+    pub fn any(&self, slow: bool) -> bool { (if slow { &self.now } else { &self.n }).load(std::sync::atomic::Ordering::Acquire) > 0 }
+    fn add(&self, l: &str) { use std::sync::atomic::Ordering::AcqRel; if super::lines::cannot_wait(l) { self.now.fetch_add(1, AcqRel); } self.n.fetch_add(1, AcqRel); }
+    fn sub(&self, l: &str) { use std::sync::atomic::Ordering::AcqRel; if super::lines::cannot_wait(l) { self.now.fetch_sub(1, AcqRel); } self.n.fetch_sub(1, AcqRel); }
+    /// Resolves when a line that is not partial text came (or had come); `any` says whether one is still there.
     pub async fn came(&self) { self.wake.notified().await }
 }
 impl Lines {
     pub async fn recv(&mut self) -> Option<String> { let l = self.rx.recv().await?; self.took(&l); Some(l) }
     pub fn try_recv(&mut self) -> Result<String, mpsc::error::TryRecvError> { let l = self.rx.try_recv()?; self.took(&l); Ok(l) }
     pub fn due(&self) -> std::sync::Arc<Due> { self.due.clone() }
-    fn took(&self, l: &str) { if !super::lines::can_wait(l) { self.due.n.fetch_sub(1, std::sync::atomic::Ordering::AcqRel); } }
+    fn took(&self, l: &str) { if !super::lines::can_wait(l) { self.due.sub(l) } }
 }
 /// The reader's end: false when nobody reads any more.
 async fn put(tx: &mpsc::Sender<String>, due: &Due, l: String) -> bool {
     if super::lines::can_wait(&l) { return tx.send(l).await.is_ok() }
     // counted before it is sent, so the count never runs behind the queue; a full queue is emptied for it rather than waited out
-    due.n.fetch_add(1, std::sync::atomic::Ordering::AcqRel); if tx.capacity() == 0 { due.wake.notify_one() }
+    due.add(&l); if tx.capacity() == 0 { due.wake.notify_one() }
     let ok = tx.send(l).await.is_ok(); due.wake.notify_one(); ok
 }
 
@@ -1200,12 +1203,12 @@ pub(in crate::agents) mod tests {
     #[tokio::test] async fn a_line_that_cannot_wait_is_counted_until_taken_even_behind_a_full_queue() {
         let (tx, rx) = mpsc::channel(2); let due = std::sync::Arc::new(Due::default()); let mut ls = Lines { rx, due: due.clone() };
         let d = |i: u32| format!("{{\"type\":\"stream_event\",\"n\":{i}}}");
-        assert!(put(&tx, &due, d(1)).await); assert!(put(&tx, &due, d(2)).await); assert!(!due.any());
+        assert!(put(&tx, &due, d(1)).await); assert!(put(&tx, &due, d(2)).await); assert!(!due.any(false));
         let d2 = due.clone(); let w = tokio::spawn(async move { put(&tx, &d2, "{\"type\":\"result\"}".into()).await && put(&tx, &d2, "{\"type\":\"stream_event\",\"n\":3}".into()).await });
-        due.came().await; assert!(due.any(), "asked for while the queue is still full");
-        assert_eq!(ls.recv().await.unwrap(), d(1)); assert_eq!(ls.recv().await.unwrap(), d(2)); assert!(due.any());
-        assert_eq!(ls.recv().await.unwrap(), "{\"type\":\"result\"}"); assert!(!due.any(), "taken: nothing is due");
-        assert_eq!(ls.recv().await.unwrap(), d(3)); assert!(w.await.unwrap()); assert!(ls.recv().await.is_none()); assert!(!due.any());
+        due.came().await; assert!(due.any(false), "asked for while the queue is still full");
+        assert_eq!(ls.recv().await.unwrap(), d(1)); assert_eq!(ls.recv().await.unwrap(), d(2)); assert!(due.any(false));
+        assert_eq!(ls.recv().await.unwrap(), "{\"type\":\"result\"}"); assert!(!due.any(false), "taken: nothing is due");
+        assert_eq!(ls.recv().await.unwrap(), d(3)); assert!(w.await.unwrap()); assert!(ls.recv().await.is_none()); assert!(!due.any(false));
     }
     #[tokio::test] async fn key_probe() {
         let Ok(mode) = std::env::var("BP_KEY_PROBE") else { return };

@@ -31,6 +31,9 @@ fn write_or_recover<T>(m: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<
     m.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The mean of the log's write times (µs, 0: none yet) with one more: it joins by a quarter, and a long one counts as 100 ms at most, so the mean is itself again a few writes later.
+pub(crate) fn write_mean(mean: u64, took: u64) -> u64 { let t = took.clamp(1, 100_000); if mean == 0 { t } else { ((3 * mean + t) / 4).max(1) } }
+
 pub struct Hub {
     pub cfg: Cfg, pub auth: Auth, pub epoch: String, pub presenter: Arc<dyn Presenter>,
     pub(crate) ask_index: std::sync::Mutex<crate::data::AskIndex>,
@@ -54,7 +57,12 @@ pub struct Hub {
     /// Per-hub home-move runtime state (transfer state, warnings, held messages, import dedup, preflight cache, ownership mutex).
     pub home_move: crate::net::homemove::MoveRuntime,
     me: std::sync::OnceLock<std::sync::Weak<Hub>>,
-    outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64, id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64,
+    /// How long a write to the log takes lately, its disk sync included, in µs (a moving mean of the last few; 0 before the first): `write_us`.
+    write_us: AtomicU64,
+    /// Tests: every write fails, as on a full disk.
+    #[cfg(test)] pub(crate) fail_writes: std::sync::atomic::AtomicBool,
+    id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     info_gen: AtomicU64, enrich_info_gen: AtomicU64, info_cache: std::sync::Mutex<Option<(u64, u64, Arc<Value>)>>, enrich_info_cache: std::sync::Mutex<Option<(u64, Arc<Value>)>>,
     /// Two-generation bounded `(key -> (seq, value))` cache for `setting` / `settings_batch`; validated against `Model`'s monotonic `seq` on every lookup.
     setting_cache: std::sync::Mutex<SettingCache>,
@@ -221,6 +229,7 @@ impl Hub {
             crate::present::sections::warm_hardware_cache_async(warm_roots);
         }
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
+            write_us: AtomicU64::new(0), #[cfg(test)] fail_writes: Default::default(),
             quiet: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub));
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
@@ -406,6 +415,9 @@ impl Hub {
             if self.id_alloc.compare_exchange(cur, base + width, Relaxed, Relaxed).is_ok() { return base }
         }
     }
+    /// Only the writer calls it.
+    fn wrote(&self, took: std::time::Duration) { self.write_us.store(write_mean(self.write_us.load(Relaxed), took.as_micros() as u64), Relaxed) }
+    pub fn write_us(&self) -> u64 { self.write_us.load(Relaxed) }
     pub fn signal_seq(&self) -> u64 { self.signal_seq.load(Relaxed) }
 
     /// The whole log, as the frames a client's join receives, into the presenter.
@@ -569,11 +581,12 @@ impl Hub {
                     lines.push(serde_json::to_string(e).unwrap_or_default());
                 }
             }
-            let store = hub.store.clone();
+            let store = hub.store.clone(); let h = hub.clone();
             let wrote = tokio::task::spawn_blocking(move || {
                 prof!("io.append");
                 let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-                let res = store.append_many(&refs);
+                #[cfg(test)] if h.fail_writes.load(Relaxed) { return (lines, Err(anyhow::anyhow!("no space left (a test's)"))) }
+                let t0 = std::time::Instant::now(); let res = store.append_many(&refs); h.wrote(t0.elapsed());
                 (lines, res)
             }).await;
             match wrote {
