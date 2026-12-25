@@ -180,7 +180,7 @@ impl Bots {
                             ((true, json!({"ok":true,"told":if sent { "now" } else if at == 0 { "already" } else { "batched" },"sends_at":at,"scope":"Explicit publication to this private coordinator's original conversation only; no approval or source work changed"})), st) }
                     }
                 }).await; self.perform(outs).await;
-                if due > now_s() { self.done_timer(due) }
+                if due > 0 { self.done_tick().await; self.arm_done_timer().await }
                 r
             }
             "decide" | "escalate" | "charter_set" => {

@@ -69,11 +69,15 @@ fn report_status(st: &crate::state::State, id: &str) -> String {
     status.into()
 }
 
-/// The threads `id` answers to: those that delegated it as a task, its launcher, its parent in the tree. One known to be deleted hears nothing, so it is left out.
+/// The threads `id` answers to: those that delegated it as a task, its launcher, its parent in the tree. One known to be deleted hears nothing, so it is left out,
+/// and so is a finished task's thread once the person took `id` out from under it (a bot's delegation never puts it there).
 fn report_parents(st: &crate::state::State, id: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    let tasks = st.pebble.task_parents_of(id).into_iter().flat_map(|m| m.values().map(String::as_str));
-    for p in tasks.chain([st.pebble.launch_parent(id), st.pebble.thread_parent(id).unwrap_or("")]) {
+    let above = st.pebble.thread_parent(id).unwrap_or("");
+    let tasks = st.pebble.task_parents_of(id).into_iter().flatten()
+        .filter(|(k, p)| p.as_str() == above || st.pebble.is_bot_thread(p) || st.tasks.get(*k).is_some_and(|t| !t.2))
+        .map(|(_, p)| p.as_str());
+    for p in tasks.chain([st.pebble.launch_parent(id), above]) {
         if p.is_empty() || p == id || st.threads.get(p).is_some_and(|t| t.deleted) || out.iter().any(|x| x == p) { continue }
         out.push(p.to_string());
     }
@@ -310,15 +314,12 @@ impl Bots {
     pub async fn route_body(self: &Arc<Self>, body: Body) {
         let report: Vec<String> = super::done::triage_end_thread_of_hdr(&body.mail)
             .or_else(|| {
-                (body.mail.kind == "launch").then(|| {
-                    super::done::done_report(&body.text)
-                        .or_else(|| super::done::done_report(&body.mail.head))
-                        .map(|(th, _)| th)
-                }).flatten()
+                (body.mail.kind == "launch").then(|| super::done::done_report_of(&body).map(|(th, _)| th)).flatten()
             })
             .into_iter().collect();
         let extra: Vec<String> = body.mail.from.strip_prefix("thread:").map(str::to_string).into_iter().collect();
         let outs = self.decide_extra(&report, &extra, |c| c.route(&body)).await; self.perform(outs).await;
+        self.done_tick().await; // what needs the person goes now, with facts of its own for every card that goes with it
         self.arm_done_timer().await;
     }
     /// Run.queue.start for RunNext

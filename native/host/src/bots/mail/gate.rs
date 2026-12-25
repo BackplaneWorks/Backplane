@@ -16,6 +16,8 @@ pub const HOLD: u64 = 30;
 /// Gate.spacing: least seconds between two messages of collected tells; `SPACING_FEWER` when the person asked for fewer (pref.fewer-progress-notes: one in 30 minutes)
 pub const SPACING: u64 = 300;
 pub const SPACING_FEWER: u64 = 1800;
+/// Gate.unknown: seconds a card waits for the hub to know whose thread it is about; past it, it is told rather than lost
+pub const UNKNOWN: u64 = 600;
 /// Gate.gap: burst guard in seconds between consecutive urgent `needs_you` pushes (first goes immediately)
 pub const GAP: u64 = 10;
 fn set(k: String, v: &str, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
@@ -158,10 +160,13 @@ pub fn quiet_report(summary: &str) -> bool {
     has(&stripped, ASKS).is_none()
 }
 
-/// "8 of 15 reviewers have finished; waiting for the remaining 6": it opens with a count short of its total, still waited on ("Fixed 3 of 5 hangs
-/// while waiting for the build" does not). `lead` is normalized (`norm`).
+/// "8 of 15 reviewers have finished; waiting for the remaining 6": it opens with a count short of its total and waits for the rest of it ("3 of 5 tests
+/// failed while waiting for the device" does not). `lead` is normalized (`norm`).
 fn partial_count(lead: &str) -> bool {
-    let waits = ["waiting", "still running", "still working", "still to report", "yet to report", "yet to finish", "in flight"].iter().any(|w| lead.contains(w));
+    let waits = ["waiting for ", "waiting on "].iter().any(|w| lead.match_indices(w).any(|(i, _)| {
+        let rest = &lead[i + w.len()..]; let rest = rest.strip_prefix("the ").unwrap_or(rest);
+        rest.starts_with(|c: char| c.is_ascii_digit()) || ["remaining", "final", "rest", "last", "other"].iter().any(|w| rest.starts_with(w))
+    }));
     let ws: Vec<&str> = lead.split_whitespace().collect();
     let num = |w: &str| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().ok();
     let short = |a: Option<u64>, b: Option<u64>| matches!((a, b), (Some(a), Some(b)) if a < b);
@@ -177,7 +182,7 @@ pub fn tally_only(reply: &str) -> bool {
     const TALLY: &[&str] = &["keep", "kept", "trim", "trimmed", "delete", "deleted", "drop", "dropped", "skip", "skipped", "unsure", "total", "part", "parts", "and"];
     if reply.chars().count() > 600 { return false }
     let (mut counts, mut verdicts) = (0, 0);
-    for w in norm(reply).split(|c: char| c.is_whitespace() || ",;:=|()[]*`_+\u{2013}\u{2014}".contains(c)) {
+    for w in norm(reply).split(|c: char| c.is_whitespace() || ",;:=|()[]{}\"*`_+\u{2013}\u{2014}".contains(c)) {
         let w = w.trim_matches(|c: char| matches!(c, '.' | '-' | '/'));
         if w.is_empty() { continue }
         if w.chars().all(|c| c.is_ascii_digit()) { counts += 1 }
@@ -264,6 +269,9 @@ impl<'a> Ctx<'a> {
         if let Some(why) = refusal(kind, text, proof) { let p = self.report_prefs(bot); return Err(if p.is_empty() { why } else { format!("{why}\nThe person's rules:{p}") }) }
         let rkey = proof.as_ref().map(|(r, _)| r.key()).unwrap_or_default();
         let ref_parsed = proof.as_ref().map(|(r, _)| r);
+        if let Some(Ref::Thread { id }) = ref_parsed {
+            if self.worker_owned(id) { return Err(format!("refused: {rkey} reports to the thread that started it, not to the person. End silently.")) }
+        }
         if kind != "needs_you" {
             if let Some(Ref::Thread { id }) = ref_parsed {
                 if self.is_actively_viewed(id) {
@@ -364,23 +372,20 @@ impl<'a> Ctx<'a> {
             cs.extend(self.done_pending_clear(bot, lane, ref_parsed, text));
         }
         self.replay(&cs);
-        let st = Step { cs, outs: vec![] };
-        if due <= now { let f = self.tell_flush(bot); return Ok((st.cat(f), due)) }
-        Ok((st, due))
+        Ok((Step { cs, outs: vec![] }, due)) // the caller's tick sends what is due (`Bots::done_tick`): it reads the facts of every card in the batch
     }
     /// Gate.spacing: the person's own rule when they gave one
     fn tell_spacing(&self, bot: &str) -> u64 { if self.w.mems.contains_key(&crate::bots::world::mem_at(bot, "pref.fewer-progress-notes")) { SPACING_FEWER } else { SPACING } }
-    /// Gate.when: when a tell of `kind` that joins the batch now goes out. What needs the person goes at once, a failure within `SPACING` whatever the person's
-    /// rule on notes, anything else with the open batch or as a new one.
+    /// Gate.when: when a tell of `kind` that joins the batch now goes out: at once when it needs the person, else with the open batch or as a new one
     fn tell_when(&self, bot: &str, kind: &str) -> u64 {
         let [last, last_u, open] = [last_key(bot), last_urgent_key(bot), due_key(bot)].map(|k| num(self.setting(&k, "")));
-        let at = match kind {
-            "needs_you" => self.now.max(last_u + GAP),
-            "failed" => (self.now + HOLD).max(last + SPACING),
-            _ if open > 0 => open,
-            _ => (self.now + HOLD).max(last + self.tell_spacing(bot)),
-        };
+        if kind != "needs_you" { return if open > 0 { open } else { (self.now + HOLD).max(last + self.tell_spacing(bot)) } }
+        let at = self.now.max(last_u + GAP);
         if open > 0 { open.min(at) } else { at }
+    }
+    /// Whether a card of `thread` waits in the batch with another outcome than `kind`
+    pub(super) fn tell_waits_otherwise(&self, bot: &str, thread: &str, kind: &str) -> bool {
+        items(&self.setting(&batch_key(bot), "[]")).iter().any(|i| i["done"] == true && i["thread"] == thread && !lasting(i) && i["kind"] != kind)
     }
     /// Gate.collect: a finished thread's card (done.rs `done_admit`, `done: true`) joins the batch. A newer end of the same thread replaces its older one;
     /// what it landed or released stays, being news of its own.
@@ -393,34 +398,39 @@ impl<'a> Ctx<'a> {
         let due = self.tell_when(bot, &kind);
         let cs = vec![set(batch_key(bot), &jshow(json!(xs)), self.now), set(due_key(bot), &due.to_string(), self.now)];
         self.replay(&cs);
-        let st = Step { cs, outs: vec![] };
-        if due <= self.now { let f = self.tell_flush(bot); st.cat(f) } else { st }
+        Step { cs, outs: vec![] }
     }
-    /// A card is still news when its batch goes out: not one the person has open, a worker's, or an end the thread has since worked on from (its next end says it).
-    /// None: tell it. Some(again): leave it out, and with `again` its told marks go too, so the thread's next end is told.
-    fn tell_moot(&self, i: &Value) -> Option<bool> {
-        let th = i["thread"].as_str().filter(|t| i["done"] == true && !t.is_empty())?;
-        if self.is_actively_viewed(th) { return Some(false) }
-        if i["source"] == "triage-end" && self.worker_owned(th) { return Some(false) }
-        if lasting(i) { return None }
+    /// What a waiting card comes to when its batch goes out. News still: `Tell`. Not one the person has open, or a worker's (`Drop`); nor an end its thread has since
+    /// worked on from (`Again`: its told marks go too, so the next end is told). `Wait`: the hub cannot say yet (its state is still loading, a machine is away).
+    fn tell_fate(&self, i: &Value) -> Fate {
+        let th = card_thread(i);
+        if th.is_empty() || i["kind"] == "needs_you" && i["done"] != true { return Fate::Tell }
+        if self.is_actively_viewed(th) { return Fate::Drop }
+        if i["source"] != "launch" && self.worker_owned(th) { return Fate::Drop }
+        if lasting(i) { return Fate::Tell }
         let word = if self.th(th).turn == "running" { "running" } else { self.f.status.get(th).map_or("", String::as_str) };
-        let on = match i["kind"].as_str().unwrap_or("") { "completed" => matches!(word, "running" | "monitoring" | "needs" | "limit"), _ => word == "running" };
-        on.then_some(true)
+        let on = match i["kind"].as_str().unwrap_or("") { "completed" => matches!(word, "running" | "monitoring" | "limit" | "failed"), _ => word == "running" };
+        if on { return Fate::Again }
+        let known = self.f.parents.contains_key(th) || i["kind"] == "needs_you";
+        if !known && self.now < i["at"].as_u64().unwrap_or(0) + UNKNOWN { Fate::Wait } else { Fate::Tell }
     }
     /// Gate.flush: a batch whose time has come is ONE message in the person's chat
     pub fn tell_flush(&mut self, bot: &str) -> Step {
         let due = num(self.setting(&due_key(bot), "")); if due == 0 || self.now < due { return Step::none() }
         let mut xs = items(&self.setting(&batch_key(bot), "[]"));
-        let mut cs = vec![set(batch_key(bot), "[]", self.now), set(due_key(bot), "", self.now)];
+        let (mut cs, mut wait) = (vec![], vec![]);
         xs.retain(|i| {
-            let Some(again) = self.tell_moot(i) else { return true };
-            let th = i["thread"].as_str().unwrap_or("");
-            if again {
-                cs.push(set(super::done::told_at_key(bot, th), "", self.now));
-                cs.push(set(private_told_key(bot, i["ref"].as_str().unwrap_or("")), "", self.now));
-            } else if self.is_actively_viewed(th) { cs.extend(self.mark_thread_read(th)) }
+            let th = card_thread(i);
+            match self.tell_fate(i) {
+                Fate::Tell => return true,
+                Fate::Wait => wait.push(i.clone()),
+                Fate::Drop => if self.is_actively_viewed(th) { cs.extend(self.mark_thread_read(th)) },
+                Fate::Again => for k in [super::done::told_at_key(bot, th), super::done::fallback_at_key(bot, th), private_told_key(bot, i["ref"].as_str().unwrap_or(""))] { cs.push(set(k, "", self.now)) },
+            }
             false
         });
+        let again = if wait.is_empty() { String::new() } else { (self.now + HOLD).to_string() };
+        cs.extend([set(batch_key(bot), &jshow(json!(wait)), self.now), set(due_key(bot), &again, self.now)]);
         if xs.is_empty() { self.replay(&cs); return Step { cs, outs: vec![] } }
         let lane = xs.iter().rev().find_map(|i| i["lane"].as_str().filter(|l| !l.is_empty())).unwrap_or("").to_string();
         if xs.iter().any(|i| i["kind"] != "needs_you") { cs.push(set(last_key(bot), &self.now.to_string(), self.now)); }
@@ -451,6 +461,11 @@ impl<'a> Ctx<'a> {
     }
 }
 
+enum Fate { Tell, Drop, Again, Wait }
+/// The thread a batched tell is about: the one its card names, or its ref does
+pub(super) fn card_thread(i: &Value) -> &str {
+    i["thread"].as_str().filter(|t| !t.is_empty()).or_else(|| i["ref"].as_str().and_then(|r| r.strip_prefix("thread:"))).unwrap_or("")
+}
 /// A landing or a release stays news whatever its thread does next
 fn lasting(i: &Value) -> bool { matches!(i["kind"].as_str(), Some("landed" | "release")) }
 
@@ -587,10 +602,10 @@ mod laws {
     }
     #[test] fn a_workers_tally_and_a_partial_count_are_no_finish() {
         for t in ["keep: 152, trim: 0, delete: 0", "keep: 150\ntrim: 0\ndelete: 1", "168 keep, 0 trim, 0 delete.", "part 12: keep=68, delete=3\npart 13: keep=66, delete=3\ntotal: keep=134, delete=6",
-            "`06.jsonl`: `keep`: 79, `delete`: 3", "`30.jsonl` (48): keep 40, delete 6, trim 2", "Part 28 (49): keep 46, delete 3"] { assert!(tally_only(t), "{t}") }
+            "`06.jsonl`: `keep`: 79, `delete`: 3", "`30.jsonl` (48): keep 40, delete 6, trim 2", "Part 28 (49): keep 46, delete 3", r#"{"keep":152,"trim":0,"delete":0}"#] { assert!(tally_only(t), "{t}") }
         for t in ["Deleted 12 stale tests and kept 140.", "Exported 3 boards.", "42", "keep: the old footprint", "Total: 14 parts, 3 out of stock", "128 passed, 0 failed", ""] { assert!(!tally_only(t), "{t}") }
-        for t in ["8 of 15 reviewers have finished (`#1606`, `#2099`); waiting for the remaining 7.", "**11 of 15** parallel reviewers have completed; waiting for the final 4", "Progress: 5/12 lanes done, the rest still running."] { assert!(quiet_report(t), "{t}") }
-        for t in ["15 of 15 reviewers have finished.", "3 of 5 boards pass DRC; the other two need new footprints.", "Fixed 3 of 5 hangs while waiting for the build.", "8 of 15 are done; the rest are waiting on your approval."] { assert!(!quiet_report(t), "{t}") }
+        for t in ["8 of 15 reviewers have finished (`#1606`, `#2099`); waiting for the remaining 7.", "**11 of 15** parallel reviewers have completed; waiting for the final 4", "Progress: 5/12 lanes done, waiting for the rest."] { assert!(quiet_report(t), "{t}") }
+        for t in ["15 of 15 reviewers have finished.", "3 of 5 boards pass DRC; the other two need new footprints.", "Fixed 3 of 5 hangs while waiting for the build.", "3 of 5 tests failed while waiting for the device.", "8 of 15 are done; the rest are waiting on your approval."] { assert!(!quiet_report(t), "{t}") }
     }
     #[test] fn refs_parse_strictly_and_key_one_tell_each() {
         assert_eq!(Ref::parse("BackplaneWorks/Backplane#1437"), Ok(pr(1437)));

@@ -389,6 +389,12 @@ pub fn done_report(text: &str) -> Option<(String, String)> {
     let open = rest[..end].rfind(" (")?; let title = rest[..open].strip_suffix('"')?; let thread = &rest[open + 2..end];
     (!thread.is_empty()).then(|| (thread.to_string(), title.to_string()))
 }
+/// `done_report` of a launch mail. A launcher elsewhere is told by `far_report`: the words name the thread as its own machine does, the sender as this one does.
+pub fn done_report_of(body: &Body) -> Option<(String, String)> {
+    let (th, title) = done_report(&body.text).or_else(|| done_report(&body.mail.head))?;
+    let from = body.mail.from.strip_prefix("thread:").filter(|f| crate::net::far::is(f) && crate::net::far::local(f) == th);
+    Some((from.map_or(th, str::to_string), title))
+}
 /// Done.summary: the reply's first line of substance, one line, at most 200 characters
 fn summary(text: &str) -> String {
     let line = text.lines().skip(1).map(|l| l.trim().trim_start_matches(['#', '*', '-', '>', ' '])).find(|l| !l.is_empty()).unwrap_or("");
@@ -436,7 +442,7 @@ impl<'a> Ctx<'a> {
             return Some(Step { cs, outs: vec![] }.cat(self.tell_collect(bot, entry)));
         }
         let (thread, title, state, source) = if m.kind == "launch" {
-            let (th, ti) = done_report(&body.text).or_else(|| done_report(&m.head))?;
+            let (th, ti) = done_report_of(body)?;
             (th, ti, "completed", "launch")
         } else if triage_end_thread(&m.id).is_some() {
             let Some((th, ti, st)) = triage_end_status(m, &body.text) else {
@@ -524,7 +530,8 @@ impl<'a> Ctx<'a> {
 
         let is_thread_ref = card.ref_key.starts_with("thread:");
         let ref_dup = if is_thread_ref {
-            source == "triage-end" && self.told_recently(bot, &thread)
+            // a card still waiting that says otherwise (completed, then failed) is replaced, not a reason to drop this one
+            source == "triage-end" && self.told_recently(bot, &thread) && !self.tell_waits_otherwise(bot, &thread, card.kind)
         } else {
             !self.setting(&private_told_key(bot, &card.ref_key), "").is_empty()
         };
@@ -1046,10 +1053,8 @@ impl Bots {
         if tell_due {
             let tell_raw = settings.get(&super::gate::batch_key(&ub)).map(|v| v.into_owned()).unwrap_or_else(|| "[]".into());
             for i in items(&tell_raw) {
-                if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
-                    let s = th.to_string();
-                    if !report.contains(&s) { report.push(s); }
-                }
+                let s = super::gate::card_thread(&i).to_string();
+                if !s.is_empty() && !report.contains(&s) { report.push(s); }
             }
         }
         let expired_threads: Vec<(String, bool)> = if expired_ids.is_empty() {
