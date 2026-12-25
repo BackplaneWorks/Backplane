@@ -8,6 +8,7 @@ import { editorButton } from "./editor";
 import { ImageUrlCache } from "./snapshot-cache";
 import { getLocale, t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
+import { LiveParas, type ParaRow, type ParasPush } from "./live-paras";
 import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
 import { CHATS, makeProjectBadge, type ThreadItem } from "./sidebar";
@@ -619,6 +620,7 @@ export class ChatView {
   private listEl: HTMLElement;
   private taskHost: HTMLElement;
   private grantNoticeHost: HTMLElement;
+  private live = new LiveParas((text) => renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, allowRelativePaths: this.allowsRelativePaths() }));
   private grantNotice: { threadId: string; text: string; stale?: boolean } | null = null;
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
@@ -756,7 +758,7 @@ export class ChatView {
     this.grantNoticeHost = document.createElement("div");
     this.grantNoticeHost.className = "bp-chat-grant-notice";
     attachTimelineCopyHandler(this.scrollEl);
-    this.scrollEl.append(this.olderStatusEl, this.listEl, this.taskHost, this.grantNoticeHost);
+    this.scrollEl.append(this.olderStatusEl, this.listEl, this.live.el, this.taskHost, this.grantNoticeHost);
     container.append(this.bannerEl, this.pushBannerEl, this.scrollEl, this.latestAnchorEl);
   }
 
@@ -1077,7 +1079,19 @@ export class ChatView {
     return this.proposalModal.setError(askId, msg);
   }
 
+  /** The paragraphs of a reply being written, as an open or a subscription answers them; none when the socket closes. */
+  public setParas(rows: ParaRow[]): void { this.changeLive(() => this.live.set(rows)); }
+  public applyParas(push: ParasPush): void { this.changeLive(() => this.live.apply(push)); }
+  /** A reader at the end stays there; one who scrolled up does not move (the rows stand under everything else). */
+  private changeLive(change: () => void): void {
+    const follow = this.isNearBottom();
+    change();
+    if (follow) this.scrollToBottom();
+    this.updateLatestPill();
+  }
+
   public setLoading(thread: ThreadItem | null): void {
+    this.live.set([]);
     this.thread = thread;
     this.entries = [];
     this.hasMore = false;
@@ -1102,6 +1116,7 @@ export class ChatView {
   }
 
   public setError(thread: ThreadItem | null, message: string, onRetry: () => void): void {
+    this.live.set([]);
     this.thread = thread;
     this.entries = [];
     this.hasMore = false;
@@ -1162,6 +1177,7 @@ export class ChatView {
       this.renderGrantNotice();
     }
     if (switching) {
+      this.live.set([]);
       this.resetRowCaches();
       this.openFolds.clear();
       this.planExpanded.clear();
@@ -1267,7 +1283,19 @@ export class ChatView {
     this.renderOlderStatus();
   }
 
-  public upsertEntry(entry: EntryItem): void {
+  /** `still`: the paragraphs that show beside this message (the push's `paras`); the others are in it, and go in the same step. */
+  public upsertEntry(entry: EntryItem, still?: string[]): void {
+    if (!still || this.live.empty) { this.putEntry(entry); return; }
+    const follow = this.isNearBottom();
+    this.putEntry(entry);
+    const top = this.scrollEl.scrollTop;
+    this.live.keep(still);
+    if (follow) this.scrollToBottom();
+    else this.scrollEl.scrollTop = top;
+    this.updateLatestPill();
+  }
+
+  private putEntry(entry: EntryItem): void {
     if (isHiddenEntry(entry)) return;
     let idx = this.entryIndices.get(entry.id) ?? -1;
     const tail = this.displayRows[this.displayRows.length - 1];

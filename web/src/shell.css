@@ -884,6 +884,15 @@ button.bp-proj-quick:hover { color: var(--accent); }
   max-width: 880px;
   margin: auto auto 0;
 }
+.bp-live-paras {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto; /* the list's own gap stands above, before its last spacer */
+  flex-shrink: 0;
+}
 .bp-empty-state { padding: 36px 12px; text-align: center; color: var(--dim); }
 
 .bp-entry { display: flex; flex-direction: column; gap: 6px; }
