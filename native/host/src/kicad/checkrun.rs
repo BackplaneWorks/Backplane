@@ -283,6 +283,8 @@ struct Src {
     peak_mb: u64,
     /// a full run (the library checks too) was asked for; the last result was one; its measured peak
     full_next: bool,
+    /// the run asked for is to be of the saved files: kicad-cli, also with an editor open that checks itself (the design review's)
+    saved_next: bool,
     full: bool,
     peak_full_mb: u64,
     /// the machine the last result came from ("" this one)
@@ -314,12 +316,13 @@ impl Src {
     }
 }
 impl Proj {
-    fn request_run(&mut self, source: &str, full: bool) {
+    fn request_run(&mut self, source: &str, full: bool, saved: bool) {
         for s in SOURCES {
             if (source.is_empty() || source == s) && self.has(s) {
                 let x = self.src(s);
                 x.sched.demand = true;
                 x.full_next = full;
+                x.saved_next |= saved;
             }
         }
     }
@@ -511,7 +514,7 @@ fn src_json(p: &Proj, s: &str, now: u64) -> Value {
     let running = x.sched.running_since > 0;
     let reason = if st == "deferred" { x.deferred.trim_start_matches("deferred: ").to_string() } else { x.reason.clone() };
     let fraction = if !running || !x.behind.is_empty() { -1.0 } else { super::edchecks::fraction(&x.progress).filter(|f| *f >= 0.0).unwrap_or_else(|| fd::fraction(now.saturating_sub(x.sched.running_since), x.took)) };
-    json!({"state": st, "reason": reason, "running": running, "fraction": fraction, "in_editor": x.in_editor, "unsaved": x.in_editor && x.unsaved, "behind": x.behind,
+    json!({"state": st, "reason": reason, "running": running, "asked": x.sched.demand, "fraction": fraction, "in_editor": x.in_editor, "unsaved": x.in_editor && x.unsaved, "behind": x.behind,
         "counts": counts.to_json(), "untrusted": s == "drc" && untrusted(p) > 0, "at": x.at, "took_ms": x.took, "rev": x.sched.ran_rev, "has_result": x.had, "peak_mb": x.peak_mb, "full": x.full, "full_next": x.full_next, "ran_on": x.ran_on, "note": if x.in_editor { super::edchecks::NOTE } else if x.full { "" } else { fd::LIBRARY_NOTE }})
 }
 /// none (no result yet), running, deferred (a run waits for memory or another heavy KiCad job), fresh (the result is of the design on
@@ -670,14 +673,14 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
                 if x.saw(rev, now) { changed = true }
                 x.sched.agent_since = agent; x.sched.person_at = person; x.sched.free_mb = free; x.sched.heavy = heavy.clone();
                 if x.sched.demand && !requested { continue }
-                let next = fd::next_ignoring_machine(now, &x.sched, ready);
+                let next = fd::next_ignoring_machine(now, &x.sched, ready && !x.saved_next);
                 let in_editor = next == Do::RunEditor;
                 x.sched.need_mb = if in_editor { 0 } else if x.full_next { fd::need_full_mb(s, doc_bytes(&files, s), x.peak_full_mb) } else { fd::need_mb(s, doc_bytes(&files, s), x.peak_mb) };
                 let was = std::mem::take(&mut x.deferred);
                 // where a run that may go runs: here, on the person's other machine set up for checks, or not yet
                 let start = |x: &mut Src, host: Option<Remote>, acts: &mut Vec<_>| {
                     if host.is_none() { RUNNING.lock().unwrap().push((format!("{pro}|{s}"), x.sched.need_mb)); }
-                    x.sched.demand = false; x.sched.running_editor = in_editor;
+                    x.sched.demand = false; x.saved_next = false; x.sched.running_editor = in_editor;
                     let full = std::mem::take(&mut x.full_next); x.sched.running_since = now; x.sched.running_rev = rev.clone();
                     let c = Arc::new(tokio::sync::Notify::new()); x.cancel = Some(c.clone()); acts.push((s, rev.clone(), c, full, host, in_editor));
                 };
@@ -1258,7 +1261,7 @@ pub async fn request(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value, S
     match method {
         "kicad.checks.watch" => Ok(with(&pro, |x| summary(&pro, x, now_ms())).unwrap_or(Value::Null)),
         "kicad.checks.run" => {
-            if let Some(x) = state().lock().unwrap().get_mut(&pro) { x.request_run(src, p["full"] == true) }
+            if let Some(x) = state().lock().unwrap().get_mut(&pro) { x.request_run(src, p["full"] == true, p["saved"] == true) }
             wake();
             Ok(json!({"project": pro, "queued": true}))
         }
@@ -1354,6 +1357,13 @@ impl RpcHandler for ChecksRpc {
     }
 }
 
+/// A test's stand-in for DRC run in the open KiCad on unsaved edits: one finding, `title`.
+#[cfg(test)]
+pub(crate) fn pretend_unsaved_drc(pro: &str, title: &str) {
+    let mut m = state().lock().unwrap(); let x = &mut m.get_mut(pro).expect("the project is live").drc;
+    x.findings = vec![Finding { id: "u".into(), source: "drc".into(), severity: "warning".into(), title: title.into(), ..Default::default() }];
+    x.in_editor = true; x.unsaved = true;
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1385,16 +1395,19 @@ mod tests {
             sched.person_at = person;
             assert_eq!(fd::next_ignoring_machine(person + 60_000, sched, true), Do::Nothing);
         }
-        p.request_run("drc", true);
+        p.request_run("drc", true, false);
         assert_eq!(fd::next_ignoring_machine(person, &p.drc.sched, true), Do::RunEditor);
         assert!(p.drc.full_next);
         assert_eq!(fd::next_ignoring_machine(person, &p.erc.sched, true), Do::Nothing);
-        p.request_run("", false);
+        p.request_run("", false, false);
         for s in SOURCES {
             let sched = &p.src(s).sched;
             assert_eq!(fd::next_ignoring_machine(person, sched, true), Do::RunEditor);
             assert_eq!(fd::next_ignoring_machine(person, sched, false), Do::Run);
         }
+        assert!(!p.drc.saved_next && !p.erc.saved_next);
+        p.request_run("", false, true); p.request_run("", false, false);
+        assert!(p.drc.saved_next && p.erc.saved_next, "a press of Run beside it does not take the review's run back into KiCad");
     }
     #[test] fn an_unguarded_clean_drc_is_not_shown_clean() {
         use crate::review::stockdrc as sd;
