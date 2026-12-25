@@ -18,6 +18,7 @@ or directly: `build/gpui/linux/backplane-gpui --url http://HOST:PORT --token-fil
 - `--token-file FILE` (default `~/.backplane-gpui/token`; the token is never logged).
 - `--exit-after SECONDS` quit after that long.
 - `--script FILE` or env `BACKPLANE_GPUI_SCRIPT=FILE`: replay input steps (below). The app quits 300 ms after the last step.
+- env `BACKPLANE_DIFF_ROWS=whole`, read once at the start: the Diff page makes every row in every frame, not only the rows in view (slower; for a page that shows a blank stretch or scrolls to the wrong place). When the window finds a row's height wrong it does the same by itself and says so once: `GPUI_LOG {"diff_rows":"whole","part":...,"reckoned":...,"had":...,"text":...,"scale":...}`.
 
 ## Metrics contract (stderr, one JSON object per line, prefix `GPUI_METRIC `)
 

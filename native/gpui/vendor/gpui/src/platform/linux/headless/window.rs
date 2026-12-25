@@ -26,6 +26,13 @@ pub fn enable_headless_windows() {
     ENABLED.store(true, Ordering::Relaxed);
 }
 
+thread_local! { static SCALE: Cell<f32> = const { Cell::new(1.) }; }
+
+/// The display scale of this thread's headless windows (1 until it is called). An open window takes it at `Window::bounds_changed`.
+pub fn set_headless_scale(scale: f32) {
+    SCALE.with(|s| s.set(scale));
+}
+
 pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
@@ -112,7 +119,7 @@ impl PlatformWindow for HeadlessWindow {
         self.bounds.size = size;
     }
     fn scale_factor(&self) -> f32 {
-        1.
+        SCALE.with(|s| s.get())
     }
     fn appearance(&self) -> WindowAppearance {
         WindowAppearance::Light

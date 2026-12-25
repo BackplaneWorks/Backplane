@@ -172,8 +172,8 @@ pub struct Ui {
 thread_local! { static UI: RefCell<Ui> = RefCell::new(Ui::default()); }
 /// What the keys need between frames: the page's focus, its scroll (viewer.rs tracks it on the page's body), whether the picked line is to
 /// be brought into view at the next paint, and the page's width at the last paint (two columns need room).
-struct Nav { focus: Option<FocusHandle>, scroll: ScrollHandle, seek: bool, width: f32, on: bool, claim: bool }
-thread_local! { static NAV: RefCell<Nav> = RefCell::new(Nav { focus: None, scroll: ScrollHandle::new(), seek: false, width: 0., on: false, claim: false }); }
+struct Nav { focus: Option<FocusHandle>, scroll: ScrollHandle, seek: bool, /** the offset before a jump that was made ahead of the layout (`lines`) */ from: Option<Pixels>, width: f32, on: bool, claim: bool }
+thread_local! { static NAV: RefCell<Nav> = RefCell::new(Nav { focus: None, scroll: ScrollHandle::new(), seek: false, from: None, width: 0., on: false, claim: false }); }
 /// The viewer says at each of its paints whether the Diff page is the one shown: when it comes up, it takes the keys (j/k work at once, with
 /// no press in the page first). True when this paint is the one that brought it up.
 pub fn shown(on: bool) -> bool { NAV.with(|n| { let mut n = n.borrow_mut(); let came = on && !n.on; n.on = on; n.claim |= came; came }) }
@@ -182,16 +182,24 @@ pub fn scroll_handle() -> ScrollHandle { NAV.with(|n| n.borrow().scroll.clone())
 /// Under this the two columns are too narrow to read code in: the page is drawn in one.
 pub const SPLIT_MIN: f32 = 560.;
 pub fn fits_split(width: f32) -> bool { width <= 0. || width >= SPLIT_MIN }
-/// An overlay on the picked line: when a key moved there, the page scrolls until the line is inside it, clear of the edges.
+/// Another frame, asked for while one is laid out (`Window::refresh` does nothing then).
+fn redraw(window: &Window) { window.on_next_frame(|window, _| window.refresh()) }
+/// Where a jump leaves the page, scrolled to `y`, for a row drawn from `top` to `bottom`: inside the view, clear of its edges.
+fn jump(view: Bounds<Pixels>, y: Pixels, top: Pixels, bottom: Pixels) -> Pixels {
+    let (lo, hi) = (view.top() + px(70.), view.bottom() - px(110.));
+    if top < lo { (y + (lo - top)).min(px(0.)) } else if bottom > hi { (y - (bottom - hi)).min(px(0.)) } else { y }
+}
+/// An overlay on the picked line: when a key moved there, the page scrolls until the line is inside it, clear of the edges. `lines` has
+/// scrolled already when it knew where the line is; this looks at where it was drawn, and draws again only when that was not the place.
 fn seek_probe() -> AnyElement {
     canvas(|b: Bounds<Pixels>, window: &mut Window, _| {
-        let handle = NAV.with(|n| { let mut n = n.borrow_mut(); std::mem::take(&mut n.seek).then(|| n.scroll.clone()) });
-        let Some(handle) = handle else { return };
-        let view = handle.bounds(); let mut o = handle.offset();
-        let (top, bottom) = (view.top() + px(70.), view.bottom() - px(110.));
-        if b.top() < top { o.y += top - b.top() } else if b.bottom() > bottom { o.y -= b.bottom() - bottom } else { return }
-        if o.y > px(0.) { o.y = px(0.) }
-        handle.set_offset(o); window.refresh();
+        let found = NAV.with(|n| { let mut n = n.borrow_mut(); let from = n.from.take(); std::mem::take(&mut n.seek).then(|| (n.scroll.clone(), from)) });
+        let Some((handle, from)) = found else { return };
+        let mut o = handle.offset(); let now = o.y; let back = from.map_or(px(0.), |y| y - now);
+        o.y = jump(handle.bounds(), now + back, b.top() + back, b.bottom() + back).max(-handle.max_offset().height);
+        if (o.y - now).abs() < px(0.01) { return }
+        SEEN.with(|s| s.borrow_mut().sought = f32::from(o.y - now));
+        handle.set_offset(o); redraw(window);
     }, |_, _, _, _| ()).absolute().top_0().left_0().size_full().into_any_element()
 }
 /// Records the page's width (the bar spans it) for `fits_split`.
@@ -215,9 +223,9 @@ fn set_mode(this: &mut Backplane, mode: &str) {
 pub fn key(this: &mut Backplane, all: &[File], k: &str, shift: bool, window: Option<&mut Window>, cx: &mut Context<Backplane>) -> bool {
     let u = UI.with(|u| u.borrow().clone());
     let at = u.sel.as_ref().and_then(|s| all.iter().position(|f| f.name == s.file).map(|fi| (fi, s.b)));
+    let hidden: std::cell::OnceCell<Vec<Vec<(usize, usize)>>> = Default::default();
     let shown = |fi: usize, i: usize| {
-        let f = &all[fi];
-        !u.closed.contains(&f.name) && !folds(&f.lines, 3, 4).into_iter().any(|(from, to)| from <= i && i <= to && !u.opened.contains(&(f.name.clone(), from)))
+        !u.closed.contains(&all[fi].name) && !hidden.get_or_init(|| all.iter().map(|f| hidden_of(&u, f)).collect())[fi].iter().any(|(from, to)| *from <= i && i <= *to)
     };
     match k {
         "j" | "down" | "k" | "up" | "n" | "p" => {
@@ -282,6 +290,221 @@ fn submit(this: &mut Backplane, send: bool, cx: &mut Context<Backplane>) {
     let _ = this.tx.try_send(Command::Action("dc".into(), v.to_string()));
     ui(|u| { u.write = None; u.sel = None });
     cx.notify();
+}
+
+// ---- the rows in view ----
+// Every row used to be made and laid out on every frame (307 ms for one `j` at 1,000 rows). Now the page is planned first: what is on it, in
+// order, and how tall each part is. The parts in view (and a few beyond both edges) are made; a run of the others is one empty box as tall as they
+// are, so the page is as long as it was and every scroll offset means what it did. A height is known when the row surely fits on one line, or when
+// the same row was laid out before at this width, text size and display scale; a row whose height is not known is made. The text of a row that is not made still
+// goes to the registry (`timeline::line_undrawn`): a selection and its copy do not depend on what is drawn.
+// Heights are in the display's pixels as the layout engine adds them up, before it rounds a row to where it stands (at 125% one header is 42 pixels
+// here and 43 there). The engine places each row at the f32 sum of what is above it, in order; an empty box is as tall as brings that sum to
+// the very number the rows it stands for would have (`boxes`), so no rounding error grows with the page and a row lands on the same pixel.
+
+/// A part of the page. `usize`s are the file's index and the row's.
+enum What<'a> { Head(usize), Confirm(String), Fold(usize, usize, usize), Hunk(usize, usize), Line(usize, usize), Pair(usize, Pair),
+    Card(&'a Value, bool, Option<bool>), Bar(usize), Write(bool), Strays }
+impl What<'_> {
+    /// What the log calls it.
+    fn name(&self) -> &'static str {
+        match self { What::Head(_) => "file header", What::Confirm(_) => "question", What::Fold(..) => "fold", What::Hunk(..) => "hunk header", What::Line(..) => "line", What::Pair(..) => "pair of lines", // i18n-ok: the log's words
+            What::Card(..) => "comment", What::Bar(_) => "bar", What::Write(_) => "comment box", What::Strays => "stray comments" } // i18n-ok: the log's words
+    }
+}
+/// `h`: its height in the display's pixels when `known`, else the least it can be, and `most` the most. `key`: what its height is kept under. `keep`: made wherever it is (a comment, a box
+/// being written in, the row a key is about to scroll to).
+struct Part<'a> { what: What<'a>, key: u64, h: f32, most: f32, known: bool, keep: bool }
+/// What the last frame's layout said. Heights are good for one width, text size, number of columns and display scale (`at`).
+#[derive(Default)]
+struct Seen { at: (u32, u32, bool, u32), scale: f32, width: f32, top: f32, below: f32, room: f32, heights: std::collections::HashMap<u64, f32>, advance: Option<f32>, wrong: bool, again: u8, /** how far a key's jump moved the page while this frame was laid out (`seek_probe`) */ sought: f32 }
+thread_local! { static SEEN: RefCell<Seen> = RefCell::new(Seen::default()); }
+/// The window's height and display scale (ui.rs, before the page is made): the pane is never taller, also in the frame that makes it so.
+pub fn room(h: Pixels, scale: f32) { SEEN.with(|s| { let mut s = s.borrow_mut(); s.room = h.into(); s.scale = scale }) }
+#[cfg(test)]
+thread_local! { /// (rows and headers made in a frame, every part made regardless: the page as it was before)
+    pub(crate) static MADE: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) }; }
+
+fn hash(x: impl std::hash::Hash) -> u64 { use std::hash::{DefaultHasher, Hasher}; let mut h = DefaultHasher::new(); x.hash(&mut h); h.finish() }
+/// `BACKPLANE_DIFF_ROWS=whole` in the window's environment: every row is made in every frame, as before (native/gpui/README.md).
+fn told_whole() -> bool { static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *OFF.get_or_init(|| std::env::var("BACKPLANE_DIFF_ROWS").is_ok_and(|v| v == "whole")) }
+/// The one line of a run about a page that is made whole because a height was wrong; None until then.
+static TOLD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// Say it, the first time only: the kind of part, the height reckoned and the height it had in the display's pixels. Nothing of the diff's text.
+fn tell(part: &str, reckoned: f32, had: f32, scale: f32) {
+    if told_whole() { return }
+    let line = json!({"diff_rows": "whole", "part": part, "reckoned": reckoned, "had": had, "text": crate::scale::s(), "scale": scale}).to_string();
+    if TOLD.set(line).is_ok() { eprintln!("GPUI_LOG {}", TOLD.get().unwrap()) }
+}
+/// How many characters of the code's font surely fit in `room` px (one kept back for rounding).
+fn columns(room: f32, advance: f32) -> usize { ((room / advance).floor() as usize).saturating_sub(1) }
+/// Whether a text is one line where `cols` characters fit: only plain ASCII, each as wide as the next in the code's font.
+fn one_line(t: &str, cols: usize) -> bool { t.len() <= cols && t.bytes().all(|b| (0x20..0x7f).contains(&b)) }
+/// The parts to make, for a page scrolled so that `lo..hi` of it is to be there. A part after one of unknown height stands
+/// somewhere between the least and the most of what is before it: it is left out when it starts below `hi` at the least, or ends above `lo` at the most.
+fn in_view(parts: &[Part], lo: f32, hi: f32) -> Vec<bool> {
+    let (mut least, mut most) = (0f32, 0f32);
+    parts.iter().map(|p| {
+        let made = p.keep || !p.known || !(least > hi || most + p.most < lo);
+        least += p.h; most += p.most;
+        made
+    }).collect()
+}
+/// The heights (as a style has them) of the empty boxes that take the layout's sum from `from` to exactly `to`, both in the display's
+/// pixels: one, and a sliver after it where no single f32 gets there.
+fn boxes(from: f32, to: f32, scale: f32) -> Vec<f32> {
+    let (mut out, mut at) = (vec![], from);
+    while at < to && out.len() < 4 {
+        let h = (to - at) / scale;
+        let h = [h, h.next_up(), h.next_down()].into_iter().find(|h| at + h * scale == to).unwrap_or_else(|| { let mut h = h; while at + h * scale > to { h = h.next_down() } h });
+        at += h * scale; out.push(h);
+    }
+    out
+}
+/// A child of the page, and its height as the layout engine has it.
+struct Tall { el: AnyElement, out: std::rc::Rc<RefCell<Vec<f32>>> }
+impl IntoElement for Tall { type Element = Self; fn into_element(self) -> Self { self } }
+impl Element for Tall {
+    type RequestLayoutState = LayoutId; type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, LayoutId) { let id = self.el.request_layout(window, cx); (id, id) }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, id: &mut LayoutId, window: &mut Window, cx: &mut App) {
+        self.out.borrow_mut().push(window.unrounded_height(*id)); self.el.prepaint(window, cx);
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut LayoutId, _: &mut (), window: &mut Window, cx: &mut App) { self.el.paint(window, cx) }
+}
+/// The runs of unchanged lines of a file that are folded now.
+fn hidden_of(u: &Ui, f: &File) -> Vec<(usize, usize)> { folds(&f.lines, 3, 4).into_iter().filter(|(from, _)| !u.opened.contains(&(f.name.clone(), *from))).collect() }
+
+/// The page's parts, top to bottom, as many rows as `budget` lets.
+fn plan<'a>(cx: &App, d: &Draw<'a>, all: &[File], seen: &Seen, budget: &mut usize) -> Vec<Part<'a>> {
+    let mut out: Vec<Part<'a>> = vec![];
+    let lh = f32::from(crate::scale::tpx(20.)).round() * seen.scale; let s = crate::scale::s();
+    // the room for a line's text beside its numbers and sign: `unified_row` (and its note), `half`
+    let cols = |room: f32| seen.advance.filter(|a| *a > 0. && seen.width > 0.).map_or(0, |a| columns(room, a));
+    let (line_cols, note_cols, half_cols) = (cols(seen.width - 15. - 94. * s), cols(seen.width - 24.), cols((seen.width - 1.) / 2. - 11. - 54. * s));
+    // a height by its key when it was seen, else `least`
+    let part = |what: What<'a>, key: u64, least: f32, keep: bool| { let h = seen.heights.get(&key).copied(); Part { what, key, h: h.unwrap_or(least), most: h.unwrap_or(f32::INFINITY), known: h.is_some(), keep } };
+    // the bar and the box for a new comment move with every key, before their height is known: no taller than so many lines (the box: its
+    // buttons and title, and the text written in it, twenty letters to a line at the least)
+    let small = |mut p: Part<'a>, lines: f32| { if !p.known { p.most = lines * lh } p };
+    // a line's: one line of text, or what the same text took before
+    let line = |what: What<'a>, one: bool, key: u64, keep: bool| if one { Part { what, key: 0, h: lh, most: lh, known: true, keep } } else { part(what, key, lh, keep) };
+    let confirm = |f: &File, hunk: &str| d.confirm.is_object() && d.confirm["file"] == f.name.as_str() && st(d.confirm, "hunk") == hunk;
+    let card = |c: &'a Value, outdated: bool, side: Option<bool>| {
+        let id = c["id"].as_str().unwrap_or("");
+        let writing = d.u.write.as_ref().is_some_and(|w| matches!(&w.on, On::Reply(i) | On::Edit(i) if i == id));
+        part(What::Card(c, outdated, side), hash(("card", c.to_string(), outdated, writing, d.u.shown.contains(id))), 0., true)
+    };
+    for (fi, f) in all.iter().enumerate() {
+        if *budget == 0 { break }
+        let closed = d.u.closed.contains(&f.name);
+        out.push(part(What::Head(fi), hash(("head", closed, f.from.is_empty(), &f.st, f.acts.len(), f.status == "deleted", f.binary)), 0., false));
+        if confirm(f, "") { out.push(part(What::Confirm(f.name.clone()), hash(("confirm", st(d.confirm, "text"))), 0., true)) }
+        if closed { continue }
+        let hidden = hidden_of(&d.u, f);
+        let fold_at = |at: usize| hidden.iter().find(|(from, to)| *from <= at && at <= *to).copied();
+        // the line a key moved to is made wherever it is: it is what the page scrolls to (`seek_probe`)
+        let picked = d.u.sel.as_ref().filter(|s| s.file == f.name);
+        let at_key = |at: usize| picked.is_some_and(|s| s.b == at);
+        let fold = |from: usize, to: usize| part(What::Fold(fi, from, to), hash(("fold", fold_words(from, to))), lh, false);
+        let head = |at: usize, out: &mut Vec<Part<'a>>| {
+            let r = &f.lines[at];
+            out.push(part(What::Hunk(fi, at), hash(("hunk", header_parts(&r.t).1.is_empty(), &r.st, r.a.len())), 0., false));
+            if !r.h.is_empty() && confirm(f, &r.h) { out.push(part(What::Confirm(r.h.clone()), hash(("confirm", st(d.confirm, "text"))), 0., true)) }
+        };
+        let row = |at: usize| { let r = &f.lines[at]; line(What::Line(fi, at), one_line(&r.t, if r.k == 3 { note_cols } else { line_cols }), hash(("line", r.k == 3, &r.t)), at_key(at)) };
+        // what goes under a row: its comments, the picked lines' bar, the comment being written on it
+        let under = |rows: &[usize], out: &mut Vec<Part<'a>>| {
+            for at in rows { for id in &f.lines[*at].c { if let Some(c) = d.comment(id) { out.push(card(c, false, Some(c["side"] != "old"))) } } }
+            for at in rows {
+                if picked.is_some_and(|s| s.a.max(s.b) == *at) {
+                    let writing = d.u.write.as_ref().is_some_and(|w| matches!(&w.on, On::Lines { file, .. } if *file == f.name));
+                    if !writing { out.push(small(part(What::Bar(fi), hash(("bar", &f.name, picked.map(|s| (s.a, s.b)))), 0., true), 10.)) }
+                }
+                if let Some(On::Lines { side, .. }) = d.u.write.as_ref().map(|w| &w.on).filter(|on| matches!(on, On::Lines { file, row, .. } if *file == f.name && row == at)) { {
+                    let text = d.u.write.as_ref().map_or("", |w| w.input.read(cx).content.as_ref());
+                    out.push(small(part(What::Write(side != "old"), hash(("write", text)), 0., true), 20. + text.lines().count() as f32 * 2. + text.len() as f32 / 10.));
+                } }
+            }
+        };
+        if d.split {
+            for p in pairs(&f.lines) {
+                if *budget == 0 { break }
+                let at = p.full.or(p.left).or(p.right).unwrap_or(0);
+                if let Some((from, to)) = fold_at(at) { if at == from { out.push(fold(from, to)) } continue }
+                *budget -= 1;
+                match p.full {
+                    Some(x) if f.lines[x].k == 4 => head(x, &mut out),
+                    Some(x) => out.push(row(x)),
+                    None => {
+                        let t = |i: Option<usize>| i.map_or("", |i| f.lines[i].t.as_str());
+                        let one = one_line(t(p.left), half_cols) && one_line(t(p.right), half_cols);
+                        out.push(line(What::Pair(fi, p), one, hash(("pair", t(p.left), t(p.right))), p.left.into_iter().chain(p.right).any(at_key)));
+                        let mut rows: Vec<usize> = p.left.into_iter().chain(p.right).collect(); rows.dedup();
+                        under(&rows, &mut out);
+                    }
+                }
+            }
+        } else {
+            for at in 0..f.lines.len() {
+                if *budget == 0 { break }
+                if let Some((from, to)) = fold_at(at) { if at == from { out.push(fold(from, to)) } continue }
+                *budget -= 1;
+                if f.lines[at].k == 4 { head(at, &mut out); continue }
+                out.push(row(at));
+                under(&[at], &mut out);
+            }
+        }
+        // the comments whose lines are no longer in this file's diff
+        for c in d.comments.iter().filter(|c| c["placed"] != true && c["file"] == f.name.as_str()) { out.push(card(c, true, None)) }
+    }
+    // and those on files that are no longer in the diff at all
+    let mut strays = d.comments.iter().filter(|c| c["placed"] != true && !all.iter().any(|f| c["file"] == f.name.as_str())).peekable();
+    if strays.peek().is_some() { out.push(part(What::Strays, hash("strays"), 0., true)) }
+    out.extend(strays.map(|c| card(c, true, None)));
+    out
+}
+/// A child of the page. `parts`: the parts it stands for (one that was made, or the run an empty box is for); of one that was made, `key`: what its height is
+/// kept under (0: one line of text), `name`: what the log calls it, `held`: it may be left out at the height it was reckoned at, `over`: the room over it in rems.
+struct Kid { parts: std::ops::Range<usize>, key: Option<u64>, name: &'static str, held: bool, over: f32 }
+/// After the layout: the page's width and place, and the height of each part that was made. `hs`: the parts' heights as they were reckoned; `tall`: the
+/// children's as they came out; the first child is a line of no height that marks the top.
+fn learn(bounds: &[Bounds<Pixels>], kids: &[Kid], hs: &[f32], tall: &[f32], window: &mut Window) {
+    let Some(mark) = bounds.first() else { return };
+    let scroll = scroll_handle(); let view = scroll.bounds(); let (rem, z) = (f32::from(window.rem_size()), window.scale_factor());
+    let again = SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        let (width, skipped) = (f32::from(mark.size.width), kids.iter().any(|k| k.key.is_none()));
+        // drawn at another width or scale than it was planned for: what was left out has other heights now
+        let moved = width != s.width || z != s.scale;
+        if moved { (s.width, s.scale) = (width, z); (s.at.0, s.at.3) = (width.to_bits(), z.to_bits()); s.heights.clear(); s.wrong = false }
+        let bottom = bounds.last().unwrap_or(mark).bottom();
+        // where the engine put each child, and where it would have with every part made
+        let (mut at, mut whole, mut off) = (0f32, 0f32, false);
+        for (kid, h) in kids.iter().zip(tall) {
+            off |= kid.key.is_some() && at != whole;
+            let h = kid.over * rem * z + h; at += h;
+            let Some(key) = kid.key else { whole = hs[kid.parts.clone()].iter().fold(whole, |a, h| a + h); continue };
+            whole += h;
+            // a row that is not as tall as it was said to be, one that may be left out: this page is made whole from now on. (The same row has the
+            // same height to the last bit, wherever it stands: the engine measures it before it places it.)
+            if !moved && kid.held && h != hs[kid.parts.start] { s.wrong = true; tell(kid.name, hs[kid.parts.start], h, z) }
+            if key != 0 { s.heights.insert(key, h); }
+        }
+        off |= at != whole;
+        // (this frame was laid out before a jump in it moved the offset)
+        s.top = f32::from(mark.top() - view.top() - scroll.offset().y) + std::mem::take(&mut s.sought);
+        s.below = (f32::from(scroll.max_offset().height + view.size.height) - s.top - f32::from(bottom - mark.top())).max(0.);
+        // an empty box in view: the page was scrolled or resized under this frame. Or a part was made that is taller than the least it was reckoned
+        // at, so the boxes after it were cut for another sum
+        let gap = off || bounds[1..].iter().zip(kids).any(|(b, kid)| kid.key.is_none() && b.bottom() > view.top() && b.top() < view.bottom());
+        s.again = if skipped && gap { s.again + 1 } else { 0 };
+        if s.again > 2 { s.wrong = true; s.again = 0; tell("empty box in view", whole, at, z) } // i18n-ok: the log's words
+        skipped && (moved || gap || s.wrong)
+    });
+    if again { redraw(window) }
 }
 
 // ---- drawing ----
@@ -361,9 +584,9 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, diff: &Value) -> AnyElement
 
 /// What the rows are drawn with: the frame's copy of what the person points at, and the page's comments by id.
 struct Draw<'a> { light: bool, split: bool, scope: String, u: Ui, comments: &'a [Value], confirm: &'a Value }
-impl Draw<'_> {
+impl<'a> Draw<'a> {
     fn c(&self, n: &str) -> Rgba { theme::color(self.light, n) }
-    fn comment(&self, id: &str) -> Option<&Value> { self.comments.iter().find(|c| c["id"] == id) }
+    fn comment(&self, id: &str) -> Option<&'a Value> { self.comments.iter().find(|c| c["id"] == id) }
     fn picked(&self, file: &str, at: usize) -> bool { self.u.sel.as_ref().is_some_and(|s| s.file == file && s.a.min(s.b) <= at && at <= s.a.max(s.b)) }
 }
 
@@ -409,6 +632,7 @@ fn staged_bar(d: &Draw, on: bool) -> Div { div().w(px(3.)).flex_none().when(on, 
 
 /// One line across the page: both numbers, the sign, the text wrapped to the page (a long line's changed end is on show, not past the edge).
 fn unified_row(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, file: &str, at: usize, r: &Row) -> AnyElement {
+    made();
     let mut el = div().flex();
     if let Some(b) = row_tint(d, r.k, d.picked(file, at)) { el = el.bg(b) }
     if r.k == 3 { return el.px_3().text_color(d.c("faint")).font(crate::art::mono_font()).child(timeline::line_text(reg, d.light, r.t.clone(), "")).into_any_element() }
@@ -441,6 +665,7 @@ fn staged_chip(d: &Draw, st: &str) -> Option<Div> {
 }
 /// A hunk's header: its range, what follows it, how much is staged, and what may be done to it.
 fn hunk_head(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, f: &File, r: &Row) -> AnyElement {
+    made();
     let (range, context) = header_parts(&r.t);
     let mut el = div().flex().items_center().gap_2().px_3().py(px(1.)).bg(tint(d.light, "accent", 0.07)).border_y_1().border_color(d.c("line"))
         .child(div().flex_none().whitespace_nowrap().font(crate::art::mono_font()).text_color(d.c("accent")).child(timeline::line_text(reg, d.light, range.to_string(), "")));
@@ -551,19 +776,6 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, c: &Value, outdated: b
     if let Some(w) = d.u.write.as_ref().filter(|w| matches!(&w.on, On::Reply(i) | On::Edit(i) if *i == id)) { el = el.child(write_box(cx, d, w)) }
     el.into_any_element()
 }
-/// What goes under a row: its comments, the picked lines' bar, the comment being written on it.
-fn under(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, f: &File, rows: &[usize], out: &mut Vec<AnyElement>) {
-    for at in rows {
-        for id in &f.lines[*at].c { if let Some(c) = d.comment(id) { let el = card(cx, reg, d, c, false); out.push(on_side(d, c["side"] != "old", el)) } }
-    }
-    for at in rows {
-        if let Some(s) = d.u.sel.as_ref().filter(|s| s.file == f.name && s.a.max(s.b) == *at) {
-            let writing = d.u.write.as_ref().is_some_and(|w| matches!(&w.on, On::Lines { file, .. } if *file == f.name));
-            if !writing { out.extend(sel_bar(cx, d, f, s)) }
-        }
-        if let Some(w) = d.u.write.as_ref().filter(|w| matches!(&w.on, On::Lines { file, row, .. } if *file == f.name && row == at)) { let new = !matches!(&w.on, On::Lines { side, .. } if side == "old"); let el = write_box(cx, d, w); out.push(on_side(d, new, el)) }
-    }
-}
 /// In two columns a comment sits under the column it was written on (new lines: the right one), the other column left empty beside it.
 fn on_side(d: &Draw, new: bool, el: AnyElement) -> AnyElement {
     if !d.split { return el }
@@ -574,11 +786,24 @@ fn on_side(d: &Draw, new: bool, el: AnyElement) -> AnyElement {
 fn fold_row(cx: &mut Context<Backplane>, d: &Draw, file: &str, from: usize, to: usize) -> AnyElement {
     let f = file.to_string();
     let (raise, text) = (d.c("raise"), d.c("text"));
+    made();
     div().id(SharedString::from(format!("diff-fold-{file}-{from}"))).flex().items_center().gap_2().px_3().py(px(1.)).cursor_pointer().text_size(crate::scale::tpx(11.5)).text_color(d.c("dim")).bg(tint(d.light, "raise", 0.6))
         .hover(move |s| s.bg(raise).text_color(text))
         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| { ui(|u| { u.opened.insert((f.clone(), from)); }); cx.notify(); }))
-        .child(format!("⋯ {} {}", to + 1 - from, trs("unchanged lines"))).into_any_element()
+        .child(fold_words(from, to)).into_any_element()
 }
+fn fold_words(from: usize, to: usize) -> String { format!("⋯ {} {}", to + 1 - from, trs("unchanged lines")) }
+/// The width of a character of the code's font at the size the lines are drawn in, when each has the same.
+fn mono_advance(cx: &App) -> Option<f32> {
+    let ts = cx.text_system(); let id = ts.resolve_font(&crate::art::mono_font());
+    let w = |c: char| ts.advance(id, crate::scale::tpx(12.), c).ok().map(|s| f32::from(s.width));
+    let a = w('m')?;
+    ['i', 'W', ' ', '.', '@'].into_iter().all(|c| w(c).is_some_and(|b| (a - b).abs() < 0.001)).then_some(a)
+}
+#[cfg(test)] fn whole_for_test() -> bool { MADE.with(|m| m.get().1) }
+#[cfg(not(test))] const fn whole_for_test() -> bool { false }
+/// Counts a row or header made in this frame (the tests hold it to the rows in view).
+fn made() { #[cfg(test)] MADE.with(|m| m.set((m.get().0 + 1, m.get().1))) }
 fn status_letter(status: &str) -> (&'static str, &'static str) {
     match status { "added" => ("A", "ok"), "deleted" => ("D", "bad"), "renamed" => ("R", "accent"), "copied" => ("C", "accent"), _ => ("M", "accent") } // i18n-ok: git's status letters
 }
@@ -588,6 +813,7 @@ fn first_changed(lines: &[Row]) -> u32 {
     lines.iter().find(|r| r.k == 1).and_then(|r| num(&r.n)).or_else(|| lines.iter().find(|r| r.k == 2).and_then(|r| num(&r.o))).unwrap_or(1)
 }
 fn file_head(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, f: &File) -> AnyElement {
+    made();
     let closed = d.u.closed.contains(&f.name);
     let (letter, tone) = status_letter(&f.status);
     let name = f.name.clone();
@@ -614,53 +840,88 @@ pub fn lines(cx: &mut Context<Backplane>, reg: &Reg, light: bool, diff: &Value, 
     let none = vec![];
     let d = Draw { light, split: wraps(diff), scope: st(diff, "scope"), u: UI.with(|u| u.borrow().clone()), comments: diff["comments"].as_array().unwrap_or(&none), confirm: &diff["confirm"] };
     let all = std::rc::Rc::new(files(diff));
-    let mut out: Vec<AnyElement> = vec![];
-    for f in all.iter() {
-        if *budget == 0 { break }
-        out.push(file_head(cx, reg, &d, f));
-        if d.confirm.is_object() && d.confirm["file"] == f.name.as_str() && st(d.confirm, "hunk").is_empty() { out.push(confirm_bar(cx, &d, &f.name)) }
-        if d.u.closed.contains(&f.name) { continue }
-        let hidden: Vec<(usize, usize)> = folds(&f.lines, 3, 4).into_iter().filter(|(from, _)| !d.u.opened.contains(&(f.name.clone(), *from))).collect();
-        let fold_at = |at: usize| hidden.iter().find(|(from, to)| *from <= at && at <= *to).copied();
-        let head = |cx: &mut Context<Backplane>, r: &Row, out: &mut Vec<AnyElement>| {
-            out.push(hunk_head(cx, reg, &d, f, r));
-            if d.confirm.is_object() && d.confirm["file"] == f.name.as_str() && !r.h.is_empty() && d.confirm["hunk"] == r.h.as_str() { out.push(confirm_bar(cx, &d, &r.h)) }
-        };
-        if d.split {
-            for p in pairs(&f.lines) {
-                if *budget == 0 { break }
-                let at = p.full.or(p.left).or(p.right).unwrap_or(0);
-                if let Some((from, to)) = fold_at(at) { if at == from { out.push(fold_row(cx, &d, &f.name, from, to)) } continue }
-                *budget -= 1;
-                match p.full {
-                    Some(x) if f.lines[x].k == 4 => head(cx, &f.lines[x], &mut out),
-                    Some(x) => out.push(unified_row(cx, reg, &d, &f.name, x, &f.lines[x])),
-                    None => {
-                        out.push(div().flex().child(half(cx, reg, &d, &f.name, p.left, &f.lines, true)).child(div().w(px(1.)).flex_none().bg(d.c("line"))).child(half(cx, reg, &d, &f.name, p.right, &f.lines, false)).into_any_element());
-                        let mut rows: Vec<usize> = p.left.into_iter().chain(p.right).collect(); rows.dedup();
-                        under(cx, reg, &d, f, &rows, &mut out);
-                    }
-                }
-            }
-        } else {
-            for (at, r) in f.lines.iter().enumerate() {
-                if *budget == 0 { break }
-                if let Some((from, to)) = fold_at(at) { if at == from { out.push(fold_row(cx, &d, &f.name, from, to)) } continue }
-                *budget -= 1;
-                if r.k == 4 { head(cx, r, &mut out); continue }
-                out.push(unified_row(cx, reg, &d, &f.name, at, r));
-                under(cx, reg, &d, f, &[at], &mut out);
+    let (parts, view, z) = SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        // the width the page had, else its bar's (it spans the page and is drawn before there is a line to show)
+        if s.width <= 0. { s.width = NAV.with(|n| n.borrow().width) }
+        let at = (s.width.to_bits(), crate::scale::s().to_bits(), d.split, s.scale.to_bits());
+        if s.at != at { s.at = at; s.heights.clear(); s.wrong = false; s.advance = mono_advance(cx) }
+        if s.heights.len() > 20_000 { s.heights.clear() }
+        let parts = plan(cx, &d, &all, &s, budget);
+        // where the page will be scrolled to: the offset, no further than its end (which the layout sees to, after this)
+        let scroll = scroll_handle(); let view = f32::from(scroll.bounds().size.height); let z = s.scale;
+        // a key moved to a line whose place is known: the page is scrolled there before it is laid out, not in a second frame (`seek_probe` looks)
+        if view > 0. && NAV.with(|n| n.borrow().seek) {
+            let to = parts.iter().position(|p| p.keep && matches!(p.what, What::Line(..) | What::Pair(..))).filter(|i| parts[..=*i].iter().all(|p| p.known));
+            if let Some(i) = to {
+                let at = parts[..i].iter().fold(0f32, |a, p| a + p.h);
+                let mut o = scroll.offset(); o.y = o.y.clamp(-scroll.max_offset().height, px(0.));
+                let top = scroll.bounds().top() + px(s.top + at.round() / z) + o.y;
+                NAV.with(|n| n.borrow_mut().from = Some(o.y));
+                o.y = jump(scroll.bounds(), o.y, top, top + px(((at + parts[i].h).round() - at.round()) / z));
+                scroll.set_offset(o);
             }
         }
-        // the comments whose lines are no longer in this file's diff
-        for c in d.comments.iter().filter(|c| c["placed"] != true && c["file"] == f.name.as_str()) { out.push(card(cx, reg, &d, c, true)) }
+        let total = parts.iter().map(|p| p.h).sum::<f32>() / z;
+        let end = if view > 0. { (s.top + total + s.below - s.room.max(view)).max(0.) } else { 0. };
+        let off = (-f32::from(scroll.offset().y)).max(0.); // (a wheel may turn past the top)
+        // a drag reads the rows beyond the pane's edges too, wherever the pointer goes
+        let beyond = if reg.borrow().dragging { 4. * s.room } else { 200. };
+        let (lo, hi) = (off.min(end) - s.top - beyond, off - s.top + s.room.max(view) + beyond);
+        // whole: when it is asked for, before anything is known of the window, when a line did not have the height it was said to have, at a text size whose
+        // lines are no whole number of pixels
+        let lh = f32::from(crate::scale::tpx(20.));
+        let whole = told_whole() || s.room <= 0. || s.wrong || (lh - lh.round()).abs() > 0.001 || cfg!(test) && whole_for_test();
+        let view = if whole { vec![true; parts.len()] } else { in_view(&parts, lo * z, hi * z) };
+        (parts, view, z)
+    });
+    let mut out: Vec<AnyElement> = vec![div().h(px(0.)).flex_none().into_any_element()];
+    let mut kids: Vec<Kid> = vec![];
+    let mut hs: Vec<f32> = parts.iter().map(|p| p.h).collect();
+    let tall = std::rc::Rc::new(RefCell::new(vec![]));
+    // the layout's sum so far, and where the run of parts that are not made began: its sum there and its first part
+    let (mut sum, mut gap) = (0f32, None::<(f32, usize)>);
+    let empty = |gap: &mut Option<(f32, usize)>, sum: f32, i: usize, out: &mut Vec<AnyElement>, kids: &mut Vec<Kid>| if let Some((from, first)) = gap.take() {
+        // (a sliver after the box stands for no part of its own)
+        for (n, h) in boxes(from, sum, z).into_iter().enumerate() {
+            out.push(Tall { el: div().h(px(h)).flex_none().into_any_element(), out: tall.clone() }.into_any_element());
+            kids.push(Kid { parts: if n == 0 { first..i } else { i..i }, key: None, name: "", held: false, over: 0. });
+        }
+    };
+    for (i, (p, seen)) in parts.into_iter().zip(view).enumerate() {
+        if !seen {
+            gap.get_or_insert((sum, i)); sum += p.h;
+            match p.what {
+                What::Head(fi) => timeline::line_undrawn(reg, &all[fi].name),
+                What::Hunk(fi, at) => { let (range, context) = header_parts(&all[fi].lines[at].t); timeline::line_undrawn(reg, range); if !context.is_empty() { timeline::line_undrawn(reg, context) } }
+                What::Line(fi, at) => timeline::line_undrawn(reg, &all[fi].lines[at].t),
+                What::Pair(fi, p) => for at in p.left.into_iter().chain(p.right) { timeline::line_undrawn(reg, &all[fi].lines[at].t) },
+                _ => {}
+            }
+            continue
+        }
+        let over = if matches!(p.what, What::Head(_)) { 0.25 } else { 0. }; // `file_head`'s mt_1
+        let roomy = p.keep && !matches!(p.what, What::Pair(..)); let name = p.what.name();
+        let el = match p.what {
+            What::Head(fi) => Some(file_head(cx, reg, &d, &all[fi])),
+            What::Confirm(key) => Some(confirm_bar(cx, &d, &key)),
+            What::Fold(fi, from, to) => Some(fold_row(cx, &d, &all[fi].name, from, to)),
+            What::Hunk(fi, at) => Some(hunk_head(cx, reg, &d, &all[fi], &all[fi].lines[at])),
+            What::Line(fi, at) => Some(unified_row(cx, reg, &d, &all[fi].name, at, &all[fi].lines[at])),
+            What::Pair(fi, p) => { made(); let f = &all[fi]; Some(div().flex().child(half(cx, reg, &d, &f.name, p.left, &f.lines, true)).child(div().w(px(1.)).flex_none().bg(d.c("line"))).child(half(cx, reg, &d, &f.name, p.right, &f.lines, false)).into_any_element()) }
+            What::Card(c, outdated, side) => { let el = card(cx, reg, &d, c, outdated); Some(match side { Some(new) => on_side(&d, new, el), None => el }) }
+            What::Bar(fi) => d.u.sel.as_ref().and_then(|s| sel_bar(cx, &d, &all[fi], s)),
+            What::Write(new) => d.u.write.as_ref().map(|w| { let el = write_box(cx, &d, w); on_side(&d, new, el) }),
+            What::Strays => Some(div().px_3().py_1().mt_1().bg(d.c("raise")).border_y_1().border_color(d.c("line")).text_color(d.c("dim")).child(trs("Comments on lines that are no longer in this diff")).into_any_element()),
+        };
+        let Some(el) = el else { hs[i] = 0.; continue };
+        empty(&mut gap, sum, i, &mut out, &mut kids); sum += p.h;
+        // a comment and its box have room over and under them: inside a box of their own, whose height is all of it
+        let el = if roomy { div().flex_none().flex().flex_col().child(el).into_any_element() } else { el };
+        // (a comment or a box may grow as it is written in: only what may be left out is held to its height)
+        out.push(Tall { el, out: tall.clone() }.into_any_element()); kids.push(Kid { parts: i..i + 1, key: Some(p.key), name, held: p.known && !p.keep, over });
     }
-    // and those on files that are no longer in the diff at all
-    let stray: Vec<&Value> = d.comments.iter().filter(|c| c["placed"] != true && !all.iter().any(|f| c["file"] == f.name.as_str())).collect();
-    if !stray.is_empty() {
-        out.push(div().px_3().py_1().mt_1().bg(d.c("raise")).border_y_1().border_color(d.c("line")).text_color(d.c("dim")).child(trs("Comments on lines that are no longer in this diff")).into_any_element());
-        for c in stray { out.push(card(cx, reg, &d, c, true)) }
-    }
+    empty(&mut gap, sum, hs.len(), &mut out, &mut kids);
     // a press anywhere in the lines gives the page the keys (the comment box keeps its own while it is written in)
     let focus = NAV.with(|n| n.borrow_mut().focus.get_or_insert_with(|| cx.focus_handle()).clone());
     if NAV.with(|n| std::mem::take(&mut n.borrow_mut().claim)) {
@@ -668,7 +929,7 @@ pub fn lines(cx: &mut Context<Backplane>, reg: &Reg, light: bool, diff: &Value, 
         if let (Some(w), true) = (cx.active_window(), d.u.write.is_none()) { let f = focus.clone(); cx.defer(move |cx| { let _ = w.update(cx, |_, window, _| window.focus(&f)); }); }
     }
     let (focus_down, model) = (focus.clone(), all.clone());
-    let col = div().flex().flex_col().track_focus(&focus).key_context("DiffPage")
+    let col = div().on_children_prepainted(move |b, window, _| learn(&b, &kids, &hs, &tall.take(), window)).flex().flex_col().track_focus(&focus).key_context("DiffPage")
         .on_mouse_down(MouseButton::Left, move |_, window, _| { if ui(|u| u.write.is_none()) { window.focus(&focus_down) } })
         .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
             let m = &e.keystroke.modifiers;
@@ -764,5 +1025,341 @@ mod tests {
         assert_eq!(write_op(&On::Reply("c1".into()), "yes", false).unwrap(), json!({"op": "add", "parent": "c1", "text": "yes"}));
         assert_eq!(write_op(&On::Edit("c1".into()), "better", true).unwrap(), json!({"op": "edit", "id": "c1", "text": "better"}));
         assert!(write_op(&on, " \n ", true).is_none(), "nothing written, nothing sent");
+    }
+}
+
+/// The page with only its rows in view made, against the page made whole (as it was before): the same steps on each, in windows that draw
+/// nowhere, frame by frame.
+#[cfg(all(test, target_os = "linux"))]
+mod view_tests {
+    use super::*;
+    use crate::{art, hub, scale, screens::{select::Selection, size_matrix::child}};
+    use core::prelude::v1::test;
+    use std::{path::Path, time::Instant};
+
+    /// The steps of `review` that are drawn and compared in the short run; the others only leave their mark on the page.
+    const SHORT: [&str; 22] = ["opened", "past the top", "scrolled to 2500", "scrolled to 1000000", "key n", "k from below", "a comment box", "written in", "the box out of view", "a run opened", "file 0 folded true", "two columns",
+        "two columns at 6000", "n in two columns", "one column", "lines added above", "larger text", "top", "pressed", "scrolled with the press held", "dragged to 900", "all selected"];
+    const NAMES: [&str; 4] = ["src/long.rs", "src/wide.rs", "docs/notes.md", "src/last.rs"];
+    fn line(k: u32, o: usize, n: usize, t: String) -> Value {
+        let num = |x: usize| if x == 0 { String::new() } else { x.to_string() };
+        let cut = t.char_indices().nth(6).map_or(t.len(), |x| x.0);
+        json!({"k": k, "t": t, "o": num(if k == 1 { 0 } else { o }), "n": num(if k == 2 { 0 } else { n }), "i": n, "g": if t.is_empty() { json!([]) } else { json!([[1, &t[..cut]], [if k == 0 { 0 } else { 10 }, &t[cut..]]]) }})
+    }
+    /// `n` rows of a file: short lines, empty ones, ones that wrap, tabs, letters of other widths, a long unchanged run that folds.
+    fn file(name: &str, n: usize, c: &str) -> Value {
+        let mut lines = vec![json!({"k": 4, "t": format!("@@ -1,{n} +1,{n} @@ fn {c}()"), "o": "", "n": "", "h": format!("{name}#0"), "a": ["stage", "discard"], "st": "some"})];
+        for i in 1..n {
+            if i % 97 == 0 { lines.push(json!({"k": 4, "t": format!("@@ -{i},9 +{i},9 @@"), "o": "", "n": "", "h": format!("{name}#{i}"), "a": ["stage", "discard"]})); }
+            let t = match i % 13 {
+                3 => String::new(),
+                5 => format!("{i} {}", "a long line of words that has to wrap in the page ".repeat(1 + i % 5)),
+                7 => format!("\tif x{i} {{\t// tabbed"),
+                9 => format!("let s{i} = \"größe 日本語 🎉\";"),
+                11 => format!("{i}{}", "x".repeat(60 + i % 40)),
+                _ => format!("    let value_{i} = compute(input[{i}]);"),
+            };
+            let k = if (60..90).contains(&i) { 0 } else { [0, 2, 1, 0, 0, 1][i % 6] };
+            lines.push(line(k, i, i, t));
+        }
+        lines.push(json!({"k": 3, "t": "\\ No newline at end of file", "o": "", "n": ""}));
+        json!({"name": name, "from": if c == "b" { "src/old.rs" } else { "" }, "status": "modified", "add": n, "del": n, "acts": ["stage", "discard"], "st": "some", "lines": lines})
+    }
+    fn diff(more: usize, rows: usize) -> Value {
+        let comment = |id: &str, file: &str, state: &str, placed: bool| json!({"id": id, "file": file, "side": "new", "l0": 1, "l1": 1, "place": format!("{file}:1"), "text": format!("Comment {id}\nwith a second line"), "by": "you", "state": state, "placed": placed, "snip": "let gone = 1;", "replies": [{"id": "r", "text": "a reply", "by": "agent"}]});
+        let mut files = vec![file(NAMES[0], rows, "a"), file(NAMES[1], rows / 2, "b"), file(NAMES[2], 30, "c"), file(NAMES[3], rows / 2, "d")];
+        files[0]["lines"][40]["c"] = json!(["c1"]); files[1]["lines"][70.min(rows / 2 - 1)]["c"] = json!(["c2", "c3"]);
+        for i in 0..more { files[0]["lines"].as_array_mut().unwrap().insert(3, line(1, 0, 9000 + i, format!("added above {i}"))); }
+        json!({"rev": 2, "summary": "4 files changed", "files": files, "scope": "unstaged", "context": 3, "mode": "unified", "held": 1, "reverting": false,
+            "scopes": [{"id": "thread", "label": "Thread"}, {"id": "unstaged", "label": "Unstaged", "n": 4}, {"id": "staged", "label": "Staged", "n": 0}],
+            "comments": [comment("c1", NAMES[0], "held", true), comment("c2", NAMES[1], "resolved", true), comment("c3", NAMES[1], "open", true), comment("c4", NAMES[2], "open", false), comment("c5", "gone.rs", "open", false)]})
+    }
+
+    struct Rig { window: WindowHandle<Backplane>, log: Vec<(String, String)>, most: usize, at: String, short: bool }
+    impl Rig {
+        fn draw(&self, cx: &mut App) -> usize {
+            MADE.with(|m| m.set((0, m.get().1)));
+            AnyWindowHandle::from(self.window).update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear() }).unwrap();
+            MADE.with(|m| m.get().0)
+        }
+        fn app<R>(&self, cx: &mut App, f: impl FnOnce(&mut Backplane, &mut Window, &mut Context<Backplane>) -> R) -> R { self.window.update(cx, f).unwrap() }
+        /// What the frame drawn last shows and holds: every text and box that can be seen, the scroll, the blocks a selection runs over.
+        fn seen(&mut self, cx: &mut App, name: String) {
+            let frame: Value = serde_json::from_str(&gpui::audit::take()).unwrap();
+            let four = |v: &Value| -> [f64; 4] { serde_json::from_value(v.clone()).unwrap() };
+            let mut shown: Vec<String> = frame["recs"].as_array().unwrap().iter().filter(|r| { let (b, m) = (four(&r["b"]), four(&r["mask"])); b[0] < m[0] + m[2] && m[0] < b[0] + b[2] && b[1] < m[1] + m[3] && m[1] < b[1] + b[3] }).map(|r| r.to_string()).collect();
+            shown.sort();
+            let s = scroll_handle();
+            let held = self.app(cx, |a, _, _| { let r = a.screens.reg.borrow(); format!("{:?} | {} | {}", r.sel, r.selected(&[]), r.texts().iter().map(|t| format!("{}{:?}", t.text, t.more)).collect::<Vec<_>>().join("\n")) });
+            assert!(shown.len() > 20, "{name} drew nothing");
+            assert!(!SEEN.with(|s| s.borrow().wrong), "{name}: a height was not what it was reckoned to be");
+            assert!(SEEN.with(|s| s.borrow().again) == 0, "{name}: blank space in view");
+            self.log.push((name, format!("scroll {:?} of {:?} in {:?}\n{}\n{held}", s.offset(), s.max_offset(), s.bounds(), shown.join("\n"))));
+        }
+        /// The most rows and headers made in a frame (a drag has more made on purpose: the pointer may go past the pane's edges).
+        fn count(&mut self, cx: &mut App, n: usize, name: &str) { if n > self.most && !self.app(cx, |a, _, _| a.screens.reg.borrow().dragging) { self.most = n; self.at = name.into() } }
+        /// Do `f`, then keep the frame it makes and the one it settles on. `first`: the frame it makes is held to the whole page's too.
+        fn step(&mut self, cx: &mut App, name: &str, first: bool, f: impl FnOnce(&mut Backplane, &mut Window, &mut Context<Backplane>)) {
+            self.app(cx, f);
+            if self.short && !SHORT.contains(&name) { return }
+            let n = self.draw(cx);
+            if first { self.count(cx, n, name); self.seen(cx, format!("{name}, first frame")); } else { self.draw(cx); }
+            let n = self.draw(cx); self.count(cx, n, name);
+            self.seen(cx, name.into());
+        }
+    }
+    fn to(y: f32) -> impl FnOnce(&mut Backplane, &mut Window, &mut Context<Backplane>) {
+        // as the wheel does: the offset, and the page told (what is past the end is the layout's to bring back)
+        move |_, _, cx| { let h = scroll_handle(); let x = h.offset().x; h.set_offset(point(x, px(-y))); cx.notify() }
+    }
+    fn press(k: &'static str, shift: bool) -> impl FnOnce(&mut Backplane, &mut Window, &mut Context<Backplane>) {
+        move |a, w, cx| { let all = files(&a.data["thread"]["diff"]); key(a, &all, k, shift, Some(w), cx); }
+    }
+    /// A review of `n` small files: most of the page is headers, whose height is no whole number of pixels at most scales.
+    fn many(n: usize) -> Value {
+        let mut d = diff(0, 100); let one = |i: usize| { let mut f = file(&format!("src/f{i}.rs"), 7, "a"); f["st"] = json!(["some", "", "all"][i % 3]); f };
+        d["files"] = (0..n).map(one).collect(); d["comments"] = json!([]); d
+    }
+    /// The window on a display of another scale.
+    fn moved(z: f32) -> impl FnOnce(&mut Backplane, &mut Window, &mut Context<Backplane>) { move |_, w, cx| { gpui::set_headless_scale(z); w.bounds_changed(cx); cx.notify() } }
+    fn sized(w: f32, h: f32) -> impl FnOnce(&mut Backplane, &mut Window, &mut Context<Backplane>) { move |_, win, cx| { win.resize(size(px(w), px(h))); win.bounds_changed(cx); cx.notify() } }
+    /// The page of many files: its ends, jumps, a wheel past both ends, a window of another size and back.
+    fn headers(cx: &mut App, n: usize, pct: u32, whole: bool) -> Rig {
+        let mut r = open(cx, many(n), (1440., 900.), pct, whole);
+        r.step(cx, "opened", false, |_, _, _| {}); if !whole { r.most = 0; }
+        for y in [400., 2400., 1e6, 0., -900.] { r.step(cx, &format!("scrolled to {y}"), true, to(y)); }
+        for k in ["j", "n", "n", "n", "j", "j", "n", "p", "n", "n", "n", "k"] { r.step(cx, &format!("key {k}"), true, press(k, false)); }
+        r.step(cx, "the end", true, to(1e6)); r.step(cx, "n from the end", true, press("n", false)); r.step(cx, "p from below", true, press("p", false));
+        let (most, at) = (r.most, r.at.clone());
+        r.step(cx, "narrow", false, sized(1000., 700.)); r.step(cx, "narrow, the end", true, to(1e6)); r.step(cx, "narrow, n", true, press("n", false));
+        r.step(cx, "wide", false, sized(1440., 900.)); r.step(cx, "wide, further", true, to(1700.));
+        (r.most, r.at) = (most, at); r
+    }
+    fn same(what: &str, whole: &Rig, part: &Rig) {
+        assert_eq!(whole.log.len(), part.log.len());
+        for ((name, a), (_, b)) in whole.log.iter().zip(&part.log) {
+            if a != b { let (x, y) = a.lines().zip(b.lines()).find(|(x, y)| x != y).unwrap_or(("(shorter)", "(longer)")); panic!("{what}, {name}:\nwhole {}\npart  {}", &x[..x.floor_char_boundary(600)], &y[..y.floor_char_boundary(600)]) }
+        }
+        assert!(part.most < whole.most, "{what}: {} rows made in a frame at {:?}, of {}", part.most, part.at, whole.most);
+        eprintln!("{what}: made at most: whole {} part {} at {:?}", whole.most, part.most, part.at);
+    }
+    fn open(cx: &mut App, d: Value, (w, h): (f32, f32), pct: u32, whole: bool) -> Rig {
+        SEEN.with(|s| *s.borrow_mut() = Default::default()); UI.with(|u| *u.borrow_mut() = Default::default());
+        NAV.with(|n| *n.borrow_mut() = Nav { focus: None, scroll: ScrollHandle::new(), seek: false, from: None, width: 0., on: false, claim: false });
+        MODE.with(|m| *m.borrow_mut() = (Some("unified".into()), None)); MADE.with(|m| m.set((0, whole)));
+        let all: Value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/e2e/layout/pictures.json"))).unwrap();
+        let mut p = all[""].clone(); for (k, v) in all["viewer-diff"].as_object().unwrap() { p[k] = v.clone(); }
+        p["thread"]["diff"] = d;
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(w), px(h)));
+        let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |window, cx| cx.new(|cx| {
+            let config = hub::Config { hub: String::new(), token_file: std::env::var_os("HOME").map(|h| Path::new(&h).join("token")).unwrap(), unpaired: true, paired: false, pending: false,
+                launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
+            let mut a = Backplane::new(window, cx, config, Instant::now());
+            (a.pair, a.usable, a.local.text_pct) = (None, true, pct);
+            a.receive(hub::Event::Picture(json!({"shown": p}), Default::default()), cx);
+            a
+        })).unwrap();
+        Rig { window, log: vec![], most: 0, at: String::new(), short: false }
+    }
+
+    /// A review from the page's first frame to its end; what each step showed.
+    fn review(cx: &mut App, at: (f32, f32), pct: u32, whole: bool) -> Rig {
+        let mut r = open(cx, diff(0, 100), at, pct, whole); r.short = std::env::var_os("BACKPLANE_DIFF_ALL").is_none();
+        r.step(cx, "opened", false, |_, _, _| {}); if !whole { r.most = 0; }
+        for y in [700., 2500., 5000., 9000., 1e6, 0.] { r.step(cx, &format!("scrolled to {y}"), true, to(y)); }
+        // the wheel turned on past the top, and past the end
+        r.step(cx, "past the top", true, to(-700.)); r.step(cx, "past the end", true, to(1e6)); r.step(cx, "past the top", true, to(-5000.));
+        for (k, shift) in [("j", false), ("j", false), ("j", true), ("n", false), ("n", false), ("n", false), ("n", false), ("n", false), ("p", false), ("k", false), ("k", true)] { r.step(cx, &format!("key {k}"), true, press(k, shift)); }
+        r.step(cx, "to the end and up", true, to(1e6)); r.step(cx, "k from below", true, press("k", false));
+        // a comment written on a picked line: its text and its focus outlive a scroll far away and back
+        r.step(cx, "a comment box", true, press("c", false));
+        r.step(cx, "written in", true, |_, _, cx| { let i = write_input().unwrap(); i.update(cx, |c, cx| c.set("first line\nsecond line\nthird line".into(), cx)) });
+        for y in [1e6, 0.] {
+            r.step(cx, "the box out of view", true, to(y));
+            r.app(cx, |_, w, cx| { let i = write_input().unwrap(); assert_eq!(i.read(cx).content, "first line\nsecond line\nthird line"); assert!(i.focus_handle(cx).is_focused(w), "the comment box kept the keys") });
+        }
+        r.step(cx, "let go", true, press("escape", false));
+        // folds: a file from its middle and from the page's end, a run of unchanged lines, a resolved comment
+        r.step(cx, "down", true, to(4000.));
+        r.step(cx, "a run opened", true, |_, _, cx| { ui(|u| { u.opened.insert((NAMES[0].into(), files_run())); }); cx.notify() });
+        r.step(cx, "a comment shown", true, |_, _, cx| { ui(|u| { u.shown.insert("c2".into()); }); cx.notify() });
+        r.step(cx, "end", true, to(1e6));
+        for (n, on) in [(3, true), (0, true), (0, false), (1, true), (3, false), (1, false)] { r.step(cx, &format!("file {n} folded {on}"), true, |_, _, cx| { ui(|u| if on { u.closed.insert(NAMES[n].into()); } else { u.closed.remove(NAMES[n]); }); cx.notify() }); }
+        // two columns and back, in the middle of the page (other heights: the frame after is the one that counts)
+        r.step(cx, "middle", true, to(3000.));
+        r.step(cx, "two columns", false, |a, _, cx| { set_mode(a, "split"); cx.notify() });
+        for y in [1200., 6000., 1e6] { r.step(cx, &format!("two columns at {y}"), true, to(y)); }
+        r.step(cx, "n in two columns", true, press("n", false));
+        r.step(cx, "one column", false, |a, _, cx| { set_mode(a, "unified"); cx.notify() });
+        // the diff changes under the reader
+        r.step(cx, "lines added above", true, |a, _, cx| { a.data["thread"]["diff"] = diff(25, 100); cx.notify() });
+        // another width, other text sizes
+        r.step(cx, "the sidebar away", false, |a, _, cx| { a.sidebar_open = false; cx.notify() });
+        r.step(cx, "scrolled", true, to(5200.));
+        r.step(cx, "larger text", false, move |a, _, cx| { a.local.text_pct = (pct + 5).min(160); cx.notify() });
+        r.step(cx, "scrolled again", true, to(2100.));
+        // a selection from the first line, the page scrolled far off and its other end put there; then all of it
+        r.step(cx, "top", true, to(0.));
+        let mid = |r: &Rig, cx: &mut App, dy: f32| r.app(cx, |a, _, _| { let b = scroll_handle().bounds(); let p = point(b.center().x, b.top() + px(dy)); (p, a.screens.reg.borrow().hit_scoped(p, Some(false)).unwrap()) });
+        let (p, pos) = mid(&r, cx, 150.);
+        r.step(cx, "pressed", true, move |a, _, cx| { a.screens.reg.borrow_mut().press(p, pos, 1, false, false); cx.notify() });
+        r.step(cx, "scrolled with the press held", true, to(6000.));
+        for dy in [200., 900., -80.] { // in the page, under its last row in view, over its first
+            let (_, pos) = mid(&r, cx, dy);
+            r.step(cx, &format!("dragged to {dy}"), true, move |a, _, cx| { a.screens.reg.borrow_mut().extend_drag(pos); cx.notify() });
+        }
+        r.step(cx, "let go, elsewhere", true, |a, w, cx| { a.screens.reg.borrow_mut().dragging = false; to(1500.)(a, w, cx) });
+        r.step(cx, "all selected", true, |a, _, cx| { let all: Selection = a.screens.reg.borrow().span(false).unwrap(); a.screens.reg.borrow_mut().select(all); cx.notify() });
+        r
+    }
+    fn files_run() -> usize { let f = files(&diff(0, 100)); folds(&f[0].lines, 3, 4)[0].0 }
+
+    #[test]
+    #[ignore = "one text size of the_page_shows_what_it_showed_when_every_row_was_made, which runs it in a home of its own"]
+    fn one_size() {
+        let (pct, z) = setting();
+        gpui::enable_headless_windows(); gpui::set_headless_scale(z);
+        Application::headless().with_assets(art::Assets).run(move |cx| {
+            art::load_fonts(cx); gpui::audit::enable();
+            {
+                let at = if pct % 2 == 0 { (1440., 900.) } else { (2400., 1300.) };
+                let whole = review(cx, at, pct, true); let part = review(cx, at, pct, false);
+                same(&format!("{at:?} at {pct}%, scale {z}"), &whole, &part);
+                let n = if whole.short { 40 } else { 90 };
+                let whole = headers(cx, n, pct, true); let part = headers(cx, n, pct, false);
+                same(&format!("{n} files at {pct}%, scale {z}"), &whole, &part);
+            }
+            // the rows made in a frame are the window's, however long the diff is (with every row made: 311 and 1,007)
+            scale::set(pct);
+            let most = |cx: &mut App, rows: usize| { let mut r = open(cx, diff(0, rows), (1440., 900.), pct, false); r.step(cx, "opened", false, |_, _, _| {}); r.most = 0; for y in [0., 900., 2000.] { r.step(cx, "scrolled", true, to(y)); } r.step(cx, "j", true, press("j", false)); r.most };
+            let (short, long) = (most(cx, 160), most(cx, 640));
+            assert!(long <= short + 8 && long < 160, "{short} rows made for a short diff, {long} for a long one"); eprintln!("rows made: {short} of a short diff, {long} of a long one");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+    /// The text size and display scale a run in a program of its own is for: "110 1.25".
+    fn setting() -> (u32, f32) { let v = std::env::var("BACKPLANE_DIFF_TEST").unwrap(); let (p, z) = v.split_once(' ').unwrap(); (p.parse().unwrap(), z.parse().unwrap()) }
+    /// `test` in programs of their own, one for each text size and scale, side by side.
+    fn sizes(test: &str, all: &[(u32, f32)], every: bool) {
+        let tmp = crate::tmp::dir("diff-rows");
+        let kids: Vec<_> = all.iter().map(|(pct, z)| { let mut c = child(&format!("screens::diffview::view_tests::{test}"), &tmp.join(format!("{test}-{pct}-{z}"))); c.env("BACKPLANE_DIFF_TEST", format!("{pct} {z}")).env("BACKPLANE_GPUI_BLINK_MS", "0"); if every { c.env("BACKPLANE_DIFF_ALL", "1"); } (pct, z, c.spawn().unwrap()) }).collect();
+        let bad: Vec<String> = kids.into_iter().filter_map(|(pct, z, k)| { let o = k.wait_with_output().unwrap(); (!o.status.success()).then(|| format!("at {pct}%, scale {z}:\n{}", String::from_utf8_lossy(&o.stderr))) }).collect();
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+    #[test]
+    fn the_page_shows_what_it_showed_when_every_row_was_made() { sizes("one_size", &[(155, 1.), (100, 1.25)], false) }
+    #[test]
+    #[ignore = "every step at every kind of text size and display scale, some minutes: run it by name after a change to the Diff page's rows"]
+    fn the_page_shows_what_it_showed_at_every_size() {
+        sizes("one_size", &[(80, 1.), (85, 1.), (100, 1.), (110, 1.), (125, 1.), (155, 1.)], true);
+        sizes("one_size", &[(100, 1.25), (100, 1.5), (100, 1.75), (100, 2.), (110, 1.25)], true);
+    }
+    /// `change` with the page open, scrolled and its heights known: none of them is used again, and the page is the one made whole.
+    fn drops(cx: &mut App, change: impl Fn(&mut Backplane, &mut Window, &mut Context<Backplane>) + Clone + 'static, back: impl Fn()) {
+        const OLD: u64 = 7; // a height under a key no part has: it goes only when all go
+        let run = |cx: &mut App, whole: bool| {
+            back(); let mut r = open(cx, many(40), (1440., 900.), 100, whole);
+            r.step(cx, "opened", false, |_, _, _| {}); r.step(cx, "scrolled", true, to(1500.)); r.step(cx, "n", true, press("n", false));
+            SEEN.with(|s| { let mut s = s.borrow_mut(); assert!(s.heights.len() > 2); s.heights.insert(OLD, 1.); });
+            r.step(cx, "steady", true, |_, _, cx| cx.notify()); assert!(SEEN.with(|s| s.borrow().heights.contains_key(&OLD)), "kept while nothing changes");
+            // (held to the whole page from the first frame at the new size)
+            r.step(cx, "changed", true, change.clone()); assert!(!SEEN.with(|s| s.borrow().heights.contains_key(&OLD)), "a height from before the change was kept");
+            r.step(cx, "changed, the end", true, to(1e6)); r.step(cx, "changed, p", true, press("p", false)); r
+        };
+        let whole = run(cx, true); let part = run(cx, false); same("changed", &whole, &part);
+    }
+    fn alone(f: impl FnOnce(&mut App) + 'static) {
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(art::Assets).run(move |cx| { art::load_fonts(cx); gpui::audit::enable(); f(cx); cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach(); });
+    }
+    #[test]
+    #[ignore = "run by a_window_moved_to_a_display_of_another_scale_drops_the_heights in a home of its own"]
+    fn one_scale() { let z = setting().1; alone(move |cx| drops(cx, move |a, w, cx| moved(z)(a, w, cx), || gpui::set_headless_scale(1.))) }
+    #[test]
+    #[ignore = "run by another_text_size_drops_the_heights in a home of its own"]
+    fn one_text() { let (pct, z) = setting(); alone(move |cx| drops(cx, move |a, _, cx| { a.local.text_pct = pct; cx.notify() }, move || gpui::set_headless_scale(z))) }
+    #[test]
+    fn a_window_moved_to_a_display_of_another_scale_drops_the_heights() { sizes("one_scale", &[(100, 1.25), (100, 2.)], true) }
+    #[test]
+    fn another_text_size_drops_the_heights() { sizes("one_text", &[(110, 1.), (110, 1.25)], true) }
+
+    #[test]
+    #[ignore = "run by a_wrong_height_makes_the_page_whole_and_is_told_once in a home of its own"]
+    fn one_wrong() { let z = setting().1; gpui::set_headless_scale(z); alone(move |cx| {
+        let d = many(40);
+        let whole = { let mut w = open(cx, d.clone(), (1440., 900.), 100, true); w.step(cx, "opened", false, |_, _, _| {}); w.draw(cx) };
+        let mut r = open(cx, d, (1440., 900.), 100, false);
+        r.step(cx, "opened", false, |_, _, _| {}); let few = r.draw(cx); assert!(few < whole / 2, "{few} of {whole}"); assert_eq!(TOLD.get(), None, "nothing was wrong");
+        let spoil = |by: f32| SEEN.with(|s| s.borrow_mut().heights.values_mut().for_each(|h| *h += by));
+        spoil(3.); r.draw(cx); assert_eq!(r.draw(cx), whole, "every row is made after a wrong height");
+        let told: Value = serde_json::from_str(TOLD.get().expect("it was told")).unwrap();
+        assert_eq!((told["part"].as_str(), told["scale"].as_f64(), told["text"].as_f64()), (Some("file header"), Some(z as f64), Some(1.)), "{told}");
+        assert_eq!(told["reckoned"].as_f64().unwrap() - told["had"].as_f64().unwrap(), 3., "{told}"); assert_eq!(told.as_object().unwrap().len(), 6, "and nothing else: {told}");
+        // wrong again, after another text size had begun anew: no second line
+        r.app(cx, |a, _, cx| { a.local.text_pct = 110; cx.notify() }); r.draw(cx); assert!(r.draw(cx) < whole / 2, "begun anew");
+        spoil(5.); r.draw(cx); assert_eq!(r.draw(cx), whole); assert_eq!(serde_json::from_str::<Value>(TOLD.get().unwrap()).unwrap(), told);
+    }) }
+    #[test]
+    fn a_wrong_height_makes_the_page_whole_and_is_told_once() { sizes("one_wrong", &[(100, 1.), (100, 1.25)], true) }
+    #[test]
+    #[ignore = "run by the_switch_makes_every_row in a home of its own"]
+    fn one_switched() { alone(|cx| {
+        let made = |cx: &mut App, whole: bool| { let mut r = open(cx, many(40), (1440., 900.), 100, whole); r.step(cx, "opened", false, |_, _, _| {}); r.step(cx, "n", true, press("n", false)); r.draw(cx) };
+        let (all, page) = (made(cx, true), made(cx, false));
+        if told_whole() { assert_eq!(page, all) } else { assert!(page < all / 2, "{page} of {all}") }
+        assert_eq!(told_whole(), std::env::var("BACKPLANE_DIFF_ROWS").as_deref() == Ok("whole"));
+    }) }
+    #[test]
+    fn the_switch_makes_every_row() {
+        let tmp = crate::tmp::dir("diff-switch");
+        for v in ["whole", "", "seen"] {
+            let mut c = child("screens::diffview::view_tests::one_switched", &tmp.join(format!("s{v}"))); c.env("BACKPLANE_DIFF_ALL", "1").env("BACKPLANE_GPUI_BLINK_MS", "0").env("BACKPLANE_DIFF_ROWS", v);
+            let o = c.output().unwrap(); assert!(o.status.success(), "{v:?}:\n{}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
+    /// Pages far longer than the app shows, by the layout engine itself: a row between empty boxes stands at the very number it stands at with
+    /// every row made. The heights are the page's own kinds at each scale, and some that no f32 holds exactly.
+    #[test]
+    fn empty_boxes_end_where_the_rows_they_stand_for_would() {
+        use gpui::{compute_test_layout, TestLayoutNode as N};
+        let mut naive = 0f32;
+        for z in [1f32, 1.1, 1.25, 1.5, 1.75, 2., 2.25, 3.] { for n in [2_000usize, 20_000] {
+            let rows: Vec<f32> = (0..n).map(|i| match i % 8 { 0 => 34. * z, 1 => 24. * z, 5 => 100. * z, 6 => 26.4 * z, 7 => 21.7 * z, _ => 20. * z }).collect();
+            let row = |h: f32, tag: Option<usize>| N::Container { tag: tag.map(|i| i.to_string()), style: Style { flex_shrink: 0., size: size(Length::Auto, px(h).into()), ..Default::default() }, children: vec![] };
+            let page = |children: Vec<N>| { let style = Style { display: Display::Flex, flex_direction: FlexDirection::Column, ..Default::default() };
+                compute_test_layout(N::Container { tag: None, style, children }, size(AvailableSpace::Definite(px(500.)), AvailableSpace::MaxContent), px(16.)) };
+            let made = |i: usize| i % 997 < 3 || i == n - 1;
+            let (_, whole) = page(rows.iter().enumerate().map(|(i, h)| row(*h, made(i).then_some(i))).collect());
+            let (mut kids, mut sum, mut from) = (vec![], 0f32, None::<f32>);
+            for (i, h) in rows.iter().enumerate() {
+                if !made(i) { from.get_or_insert(sum); sum += h; continue }
+                if let Some(from) = from.take() {
+                    let hs = boxes(from, sum, z);
+                    assert_eq!(hs.iter().fold(from, |a, h| a + h * z), sum, "the sum after the box, at scale {z}"); assert!(hs.len() <= 2, "{hs:?}");
+                    kids.extend(hs.iter().map(|h| row(h * z, None)));
+                }
+                kids.push(row(*h, Some(i))); sum += h;
+            }
+            let (_, part) = page(kids);
+            assert_eq!(whole.len(), part.len());
+            for (i, a) in &whole { assert_eq!((a.bounds.origin.y, a.bounds.size.height), (part[i].bounds.origin.y, part[i].bounds.size.height), "row {i} of {n} at scale {z}"); }
+            // what it guards against: the same heights added up apart from what is above them
+            let (mut one, mut two) = (0f32, 0f32); for c in rows.chunks(997) { one = c.iter().fold(one, |a, h| a + h); two += c.iter().sum::<f32>(); naive = naive.max((one - two).abs()); }
+        } }
+        eprintln!("a box as tall as the plain sum of its rows would be off by up to {naive} of a pixel"); assert!(naive > 0.);
+    }
+    #[test]
+    fn a_part_is_left_out_only_where_it_cannot_be_seen() {
+        let p = |h: f32, known: bool, keep: bool| Part { what: What::Strays, key: 1, h, most: if known { h } else { f32::INFINITY }, known, keep };
+        let of = |v: &[Part], lo, hi| in_view(v, lo, hi).iter().map(|b| if *b { 'x' } else { '.' }).collect::<String>();
+        let v: Vec<Part> = (0..10).map(|_| p(20., true, false)).collect();
+        assert_eq!(of(&v, 60., 100.), "..xxxx....", "a part that touches the edge is made");
+        let mut v = v; v[8].keep = true; assert_eq!(of(&v, 60., 100.), "..xxxx..x.");
+        // one of unknown height: what follows it may stand lower, so nothing after it is taken to be above the view
+        (v[0].known, v[0].most) = (false, f32::INFINITY); assert_eq!(of(&v, 60., 100.), "xxxxxx..x.");
+        v[0].most = 40.; assert_eq!(of(&v, 60., 100.), "xxxxxx..x.", "20 lower at the most"); assert_eq!(of(&v, 81., 100.), "x..xxx..x.");
+        assert_eq!((one_line("let a", 5), one_line("let a", 4), one_line("a\tb", 9), one_line("größe", 9), one_line("", 0)), (true, false, false, false, true));
+        assert_eq!((columns(100., 7.), columns(3., 7.)), (13, 0));
     }
 }

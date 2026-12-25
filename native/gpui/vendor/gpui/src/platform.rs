@@ -25,7 +25,7 @@ pub fn linux_clipboard_bytes_for<'a>(offers: &'a [(&'static str, Vec<u8>)], mime
 /// Pure X11 RandR monitor-matching and scale-factor resolution helpers (Backplane patch, PATCH.md).
 /// Re-exported so the client can unit-test them deterministically without an X server.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-pub use linux::{HeadlessScreen, enable_headless_windows};
+pub use linux::{HeadlessScreen, enable_headless_windows, set_headless_scale};
 #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "x11"))]
 pub use linux::scale::{
     X11EnvScale, X11Monitor, X11Rect, X11ScalePolicy, fallback_x11_randr_scale, match_x11_monitor,

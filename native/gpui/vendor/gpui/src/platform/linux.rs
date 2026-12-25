@@ -16,7 +16,7 @@ mod xdg_desktop_portal;
 
 pub(crate) use dispatcher::*;
 pub(crate) use headless::*;
-pub use headless::{HeadlessScreen, enable_headless_windows};
+pub use headless::{HeadlessScreen, enable_headless_windows, set_headless_scale};
 pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 #[cfg(any(feature = "wayland", feature = "x11"))]

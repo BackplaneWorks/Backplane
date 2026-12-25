@@ -1720,7 +1720,8 @@ impl Window {
         })
     }
 
-    fn bounds_changed(&mut self, cx: &mut App) {
+    /// The platform window has another size or scale (Backplane: `pub` for the client's tests, whose windows no platform moves).
+    pub fn bounds_changed(&mut self, cx: &mut App) {
         self.scale_factor = self.platform_window.scale_factor();
         self.viewport_size = self.platform_window.content_size();
         self.display_id = self.platform_window.display().map(|display| display.id());
@@ -3397,6 +3398,13 @@ impl Window {
             .map(Into::into);
         bounds.origin += self.element_offset();
         bounds
+    }
+
+    /// Backplane: the height of a laid out node in device pixels, before the layout rounds it (`layout_bounds` answers the rounded one, which
+    /// is a pixel more or less by where the node stands). Only during `prepaint`.
+    pub fn unrounded_height(&self, layout_id: LayoutId) -> f32 {
+        self.invalidator.debug_assert_prepaint();
+        self.layout_engine.as_ref().unwrap().unrounded_height(layout_id)
     }
 
     /// This method should be called during `prepaint`. You can use
