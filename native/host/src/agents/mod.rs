@@ -2442,7 +2442,8 @@ impl Actor {
     async fn spawn(&mut self, t: &world::T, cwd: &str, key_head: &str, key_tail: &str, turn_text: Option<&str>) -> Result<(), String> {
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         self.handover = false;
-        remake_folder(cwd, &self.ag.world().await.roots.get(&t.project).cloned().unwrap_or_default()).await?;
+        let project_root = { self.ag.world().await.roots.get(&t.project).cloned().unwrap_or_default() };
+        remake_folder(cwd, &project_root).await?;
         let mut prog = if self.person { self.person_prog("claude")? } else { self.ag.cli.resolve("claude")? };
         let (now, th) = (now_s(), self.th.clone());
         // a thread bound to a named account runs under that profile's own CLAUDE_CONFIG_DIR, after its identity is rechecked (no model turn); one that cannot start a turn now

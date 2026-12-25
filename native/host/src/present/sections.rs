@@ -213,22 +213,26 @@ fn mark_short<'a>(p: &'a MergedProject, machine: &str) -> Cow<'a, str> {
 /// A qualified id as the window keys rows (`<hub>|<id>`); the phones' (`hub` ""), the id alone.
 fn qid(hub: &str, id: &str) -> String { if hub.is_empty() { id.to_string() } else { format!("{hub}|{id}") } }
 fn thread_row_with_peering(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str, peering_live: Option<&[(String, String)]>) -> Value {
-    thread_row_inner(hub, now, p, f, None, folders, folder_id, false, false, peering_live)
+    thread_row_inner(hub, now, p, f, None, folders, folder_id, false, false, peering_live, None)
+}
+fn thread_row_with_pre_move(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str, pre_move: &ProjectMoveTargets<'_>) -> Value {
+    thread_row_inner(hub, now, p, f, None, folders, folder_id, false, false, None, Some(pre_move))
 }
 fn thread_row_needs_with_peering(hub: &str, now: u64, p: &MergedProject, f: &Th, selected: &str, peering_live: Option<&[(String, String)]>) -> Value {
     let wn = want(f.t, f.word);
     let skip_detail_next = matches!(wn, "failed" | "stopped") && (selected.is_empty() || f.t.id.as_ref() != selected);
-    thread_row_inner(hub, now, p, f, Some(wn), &[], "", false, skip_detail_next, peering_live)
+    thread_row_inner(hub, now, p, f, Some(wn), &[], "", false, skip_detail_next, peering_live, None)
 }
 fn thread_row_concise_with(hub: &str, now: u64, p: &MergedProject, f: &Th, peering_live: Option<&[(String, String)]>) -> Value {
-    thread_row_inner(hub, now, p, f, None, &[], "", true, false, peering_live)
+    thread_row_inner(hub, now, p, f, None, &[], "", true, false, peering_live, None)
 }
 fn thread_row(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
-    thread_row_inner(hub, now, p, f, None, &[], "", false, false, None)
+    thread_row_inner(hub, now, p, f, None, &[], "", false, false, None, None)
 }
-fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, pre_wn: Option<&'static str>, folders: &[TaskFolder], folder_id: &str, for_concise: bool, skip_detail_next: bool, peering_live: Option<&[(String, String)]>) -> Value {
+fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, pre_wn: Option<&'static str>, folders: &[TaskFolder], folder_id: &str, for_concise: bool, skip_detail_next: bool, peering_live: Option<&[(String, String)]>, pre_move: Option<&ProjectMoveTargets<'_>>) -> Value {
     use std::sync::OnceLock;
-    static ROW_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static ROW_TMPL_FULL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static ROW_TMPL_NO_DETAIL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
     let t = f.t; let off = t.src.is_none();
     let th_ref = t.thread.or_else(|| t.src.and_then(|s| s.threads.get(t.id.as_ref())));
     let provider = th_ref.map_or("", |x| x.provider.as_str());
@@ -238,8 +242,8 @@ fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, pre_wn: Opti
     let q = qid(hub, &t.id);
     let hide = if t.machine.is_empty() { String::new() } else { q.clone() };
     let lead = if hide.is_empty() { Value::Array(Vec::new()) } else { json!([{"label":"Hide","action":"thread-hide","value":&hide,"tone":"settle","options":[]}]) };
-    let mut rm = ROW_TMPL.get_or_init(|| {
-        let mut m = serde_json::Map::with_capacity(34);
+    let base_map = |full: bool| {
+        let mut m = serde_json::Map::with_capacity(if full { 34 } else { 32 });
         m.insert("id".into(), Value::String(String::new()));
         m.insert("title".into(), Value::String(String::new()));
         m.insert("provider".into(), Value::String(String::new()));
@@ -269,8 +273,24 @@ fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, pre_wn: Opti
         m.insert("snooze".into(), Value::Array(Vec::new()));
         m.insert("settle".into(), Value::String(String::new()));
         m.insert("menu".into(), Value::Array(Vec::new()));
+        if full {
+            m.insert("detail".into(), Value::String(String::new()));
+            m.insert("refs".into(), Value::Array(Vec::new()));
+            m.insert("checks".into(), Value::String(String::new()));
+            m.insert("next".into(), Value::String(String::new()));
+            m.insert("model".into(), Value::String(String::new()));
+        } else {
+            m.insert("refs".into(), Value::Array(Vec::new()));
+            m.insert("checks".into(), Value::String(String::new()));
+            m.insert("model".into(), Value::String(String::new()));
+        }
         m
-    }).clone();
+    };
+    let mut rm = if skip_detail_next {
+        ROW_TMPL_NO_DETAIL.get_or_init(|| base_map(false)).clone()
+    } else {
+        ROW_TMPL_FULL.get_or_init(|| base_map(true)).clone()
+    };
     {
         let mut it = rm.values_mut();
         *it.next().unwrap() = Value::String(q.clone());
@@ -301,17 +321,34 @@ fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, pre_wn: Opti
         *it.next().unwrap() = Value::String(glyph(f.word, wn).into());
         *it.next().unwrap() = snooze_of_q(&q, f);
         *it.next().unwrap() = Value::String(settle_of_q(&q, f));
-        *it.next().unwrap() = thread_menu_for_q(&q, f, p, folders, folder_id, peering_live);
+        *it.next().unwrap() = thread_menu_for_q(&q, f, p, folders, folder_id, peering_live, pre_move);
+        if for_concise {
+            let det = t.src.map_or_else(String::new, |s| super::home::detail(s, &t.id, f.word));
+            if !det.is_empty() { *it.next().unwrap() = Value::String(det); } else { let _ = it.next(); }
+            let _ = it.next(); // refs []
+            let _ = it.next(); // checks ""
+            let _ = it.next(); // next ""
+            if !model.is_empty() { *it.next().unwrap() = Value::String(model.into()); }
+        } else if skip_detail_next {
+            let settled = !matches!(f.word, "running" | "monitoring");
+            if settled {
+                let reply = t.src.and_then(|s| s.ext.sum.get(t.id.as_ref())).map_or("", |x| x.last_reply.as_ref());
+                if !reply.is_empty() { *it.next().unwrap() = Value::Array(super::home::refs(reply, &p.origin)); } else { let _ = it.next(); }
+            } else {
+                let _ = it.next();
+            }
+            let _ = it.next(); // checks ""
+            if !model.is_empty() { *it.next().unwrap() = Value::String(model.into()); }
+        } else {
+            let (det, refs_vec, nx) = super::home::enrich_sections_parts(t.src, &t.id, f.word, &p.origin);
+            if !det.is_empty() { *it.next().unwrap() = Value::String(det); } else { let _ = it.next(); }
+            if !refs_vec.is_empty() { *it.next().unwrap() = Value::Array(refs_vec); } else { let _ = it.next(); }
+            let _ = it.next(); // checks ""
+            if !nx.is_empty() { *it.next().unwrap() = Value::String(nx); } else { let _ = it.next(); }
+            if !model.is_empty() { *it.next().unwrap() = Value::String(model.into()); }
+        }
     }
     let mut row = Value::Object(rm);
-    // what it asks, the step it is on or what it did, with the pull requests and commits it names (present/home.rs)
-    if for_concise {
-        super::home::enrich_concise_with_model(&mut row, t.src, &t.id, f.word, model);
-    } else if skip_detail_next {
-        super::home::enrich_sections_no_detail_with_model(&mut row, t.src, &t.id, f.word, &p.origin, model);
-    } else {
-        super::home::enrich_sections_with_model(&mut row, t.src, &t.id, f.word, &p.origin, model);
-    }
     if !folder_id.is_empty() { row["folder"] = Value::String(folder_id.into()); }
     row
 }
@@ -494,16 +531,127 @@ fn move_machine_targets_q(q: &str, p: &MergedProject, t: &MergedThread, peering_
     out
 }
 
-pub fn thread_menu_for(hub: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str) -> Value {
-    let q = qid(hub, &f.t.id);
-    thread_menu_for_q(&q, f, p, folders, folder_id, None)
+/// Precomputed per-project remote move targets (computed once per `project_row` instead of scanning
+/// `p.ids`, `p.machines`, and `peering_live` on every thread row).
+struct ProjectMoveTargets<'a> {
+    /// Label for "Move here" on remote threads (`Some("<here_label> (here)")` when `p.here.is_some()`).
+    remote_here_label: Option<String>,
+    /// Targets for local threads: `(label, link, dim)`.
+    local_targets: Vec<(&'a str, &'a str, bool)>,
 }
 
-fn thread_menu_for_q(q: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str, peering_live: Option<&[(String, String)]>) -> Value {
+impl<'a> ProjectMoveTargets<'a> {
+    fn of(p: &'a MergedProject<'a>, peering_live: &'a [(String, String)]) -> Self {
+        let remote_here_label = p.here.as_ref().map(|_| {
+            let here_label = p.machines.iter()
+                .find(|m| m["here"] == true)
+                .and_then(|m| m["name"].as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("This machine");
+            format!("{here_label} (here)")
+        });
+        let mut seen_links: Vec<&str> = Vec::new();
+        let mut local_targets: Vec<(&'a str, &'a str, bool)> = Vec::new();
+        for (m_name, pid) in p.ids.iter() {
+            if m_name.is_empty() { continue }
+            let Some((link, _)) = pid.split_once('~') else { continue };
+            seen_links.push(link);
+            let dim = p.machines.iter().find(|m| m["name"].as_str() == Some(m_name.as_str())).map_or(false, |m| m["dim"] == true);
+            local_targets.push((m_name.as_str(), link, dim));
+        }
+        for (link, m_name) in peering_live {
+            if !seen_links.contains(&link.as_str()) {
+                local_targets.push((m_name.as_str(), link.as_str(), false));
+            }
+        }
+        Self { remote_here_label, local_targets }
+    }
+
+    fn build_for_q(&self, q: &str, t: &MergedThread) -> Vec<Value> {
+        use std::sync::OnceLock;
+        static MACH_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+        static MACH_DIM_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+        if t.src.is_none() || t.archived { return Vec::new() }
+        let mk_item = |label: &str, suffix: &str, dim: bool| -> Value {
+            let mut val = String::with_capacity(q.len() + 1 + suffix.len());
+            val.push_str(q);
+            val.push('\u{1f}');
+            val.push_str(suffix);
+            if dim {
+                let mut m = MACH_DIM_TMPL.get_or_init(|| {
+                    let mut m = serde_json::Map::with_capacity(5);
+                    m.insert("id".into(), Value::String("machine".into()));
+                    m.insert("label".into(), Value::String(String::new()));
+                    m.insert("action".into(), Value::String("row-move-machine".into()));
+                    m.insert("value".into(), Value::String(String::new()));
+                    m.insert("note".into(), Value::String("Offline — will queue until back".into()));
+                    m
+                }).clone();
+                let mut it = m.values_mut();
+                let _ = it.next(); // id
+                *it.next().unwrap() = Value::String(label.into()); // label
+                let _ = it.next(); // action
+                *it.next().unwrap() = Value::String(val); // value
+                let _ = it.next(); // note
+                Value::Object(m)
+            } else {
+                let mut m = MACH_TMPL.get_or_init(|| {
+                    let mut m = serde_json::Map::with_capacity(4);
+                    m.insert("id".into(), Value::String("machine".into()));
+                    m.insert("label".into(), Value::String(String::new()));
+                    m.insert("action".into(), Value::String("row-move-machine".into()));
+                    m.insert("value".into(), Value::String(String::new()));
+                    m
+                }).clone();
+                let mut it = m.values_mut();
+                let _ = it.next(); // id
+                *it.next().unwrap() = Value::String(label.into()); // label
+                let _ = it.next(); // action
+                *it.next().unwrap() = Value::String(val); // value
+                Value::Object(m)
+            }
+        };
+        if !t.machine.is_empty() {
+            return match &self.remote_here_label {
+                Some(lbl) => vec![mk_item(lbl, "@here", false)],
+                None => Vec::new(),
+            };
+        }
+        if self.local_targets.is_empty() { return Vec::new() }
+        self.local_targets.iter().map(|&(label, link, dim)| mk_item(label, link, dim)).collect()
+    }
+}
+
+pub fn thread_menu_for(hub: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str) -> Value {
+    let q = qid(hub, &f.t.id);
+    thread_menu_for_q(&q, f, p, folders, folder_id, None, None)
+}
+
+fn thread_menu_for_q(q: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str, peering_live: Option<&[(String, String)]>, pre_move: Option<&ProjectMoveTargets<'_>>) -> Value {
+    use std::sync::OnceLock;
+    static MOVE_SUB_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
     let mut v = thread_menu_vec_q(q, f, &p.key, folders, folder_id);
-    let targets = move_machine_targets_q(q, p, f.t, peering_live);
+    let targets = match pre_move {
+        Some(pm) => pm.build_for_q(q, f.t),
+        None => move_machine_targets_q(q, p, f.t, peering_live),
+    };
     if !targets.is_empty() {
-        v.push(json!({"id":"move_machine","label":"Move to machine\u{2026}","action":"","value":"","sub":targets}));
+        let mut m = MOVE_SUB_TMPL.get_or_init(|| {
+            let mut m = serde_json::Map::with_capacity(5);
+            m.insert("id".into(), Value::String("move_machine".into()));
+            m.insert("label".into(), Value::String("Move to machine\u{2026}".into()));
+            m.insert("action".into(), Value::String(String::new()));
+            m.insert("value".into(), Value::String(String::new()));
+            m.insert("sub".into(), Value::Array(Vec::new()));
+            m
+        }).clone();
+        let mut it = m.values_mut();
+        let _ = it.next(); // id
+        let _ = it.next(); // label
+        let _ = it.next(); // action
+        let _ = it.next(); // value
+        *it.next().unwrap() = Value::Array(targets); // sub
+        v.push(Value::Object(m));
     }
     Value::Array(v)
 }
@@ -1503,29 +1651,93 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRe
         }
     }
     let has_selected_in_folder = by_folder.values().any(|v| v.iter().any(|f| on_show(f)));
+    let pre_move_opt = peering_live.map(|pl| ProjectMoveTargets::of(p, pl));
+    let render_proj_row = |f: &Th, folder_id: &str| -> Value {
+        match &pre_move_opt {
+            Some(pm) => thread_row_with_pre_move(c.hub, c.now, p, f, proj_folders, folder_id, pm),
+            None => thread_row_with_peering(c.hub, c.now, p, f, proj_folders, folder_id, peering_live),
+        }
+    };
     let (rows, done_rows, done_count, done_open, done_toggle, folded, under) = if every && q.is_empty() {
         // Settings' "Only threads that need attention" off: active threads stay directly under the project, while completed (`done`)
         // and settled threads collapse into a collapsed-by-default `Done (N)` fold under the project.
         let done_toggle = format!("proj-done:{}", p.key);
         let done_open_req = c.open.contains(&done_toggle);
-        let mut active_ths: Vec<&Th> = vec![];
-        let mut done_ths: Vec<&Th> = vec![];
-        for f in ths.iter().filter(|f| ((!f.kid && !f.t.archived) || on_show(f)) && !filed_ids.contains(f.t.id.as_ref())) {
-            if is_done_fold(f) {
-                if on_show(f) && !done_open_req { active_ths.push(f); } else { done_ths.push(f); }
+        let has_selected = has_selected_in_folder
+            || if c.selected.is_empty() {
+                false
+            } else if let Some(pf) = pflags {
+                pf.selected_idx.is_some_and(|idx| !filed_ids.contains(ths[idx as usize].t.id.as_ref()))
             } else {
-                active_ths.push(f);
-            }
-        }
-        active_ths.sort_by_key(|f| pin_rank(f));
-        let has_selected = has_selected_in_folder || active_ths.iter().any(|f| on_show(f)) || done_ths.iter().any(|f| on_show(f));
+                ths.iter().any(|f| on_show(f) && !filed_ids.contains(f.t.id.as_ref()))
+            };
         let folded = lookups.folded_at(&p.key) > 0 && !has_selected;
-        let under_active = active_ths.len().min(PAGE);
-        let done_total = done_ths.len();
+        let (rows, done_rows, under_active, done_total) = if folded {
+            let mut active_count: usize = 0;
+            let mut done_total: usize = 0;
+            for f in ths.iter() {
+                if !((!f.kid && !f.t.archived) || on_show(f)) { continue }
+                if !filed_ids.is_empty() && filed_ids.contains(f.t.id.as_ref()) { continue }
+                if is_done_fold(f) {
+                    if on_show(f) && !done_open_req { active_count += 1; } else { done_total += 1; }
+                } else {
+                    active_count += 1;
+                }
+            }
+            (Vec::new(), Vec::new(), active_count.min(PAGE), done_total)
+        } else {
+            let mut pinned_active: Vec<&Th> = Vec::new();
+            let mut unpinned_active: Vec<&Th> = Vec::with_capacity(PAGE.min(ths.len()));
+            let mut active_total: usize = 0;
+            let mut done_ths: Vec<&Th> = if done_open_req { Vec::with_capacity(PAGE.min(ths.len())) } else { Vec::new() };
+            let mut done_total: usize = 0;
+            for f in ths.iter() {
+                if !((!f.kid && !f.t.archived) || on_show(f)) { continue }
+                if !filed_ids.is_empty() && filed_ids.contains(f.t.id.as_ref()) { continue }
+                if is_done_fold(f) {
+                    if on_show(f) && !done_open_req {
+                        active_total += 1;
+                        if f.t.pinned {
+                            pinned_active.push(f);
+                        } else if unpinned_active.len() < PAGE {
+                            unpinned_active.push(f);
+                        }
+                    } else {
+                        done_total += 1;
+                        if done_open_req && done_ths.len() < PAGE {
+                            done_ths.push(f);
+                        }
+                    }
+                } else {
+                    active_total += 1;
+                    if f.t.pinned {
+                        pinned_active.push(f);
+                    } else if unpinned_active.len() < PAGE {
+                        unpinned_active.push(f);
+                    }
+                }
+            }
+            if pinned_active.len() > 1 {
+                pinned_active.sort_by_key(|f| pin_rank(f));
+            }
+            let under_active = active_total.min(PAGE);
+            let unpinned_take = under_active.saturating_sub(pinned_active.len());
+            let mut rows: Vec<Value> = Vec::with_capacity(under_active);
+            for f in pinned_active.iter().take(under_active) {
+                rows.push(render_proj_row(f, ""));
+            }
+            for f in unpinned_active.iter().take(unpinned_take) {
+                rows.push(render_proj_row(f, ""));
+            }
+            let done_rows: Vec<Value> = if done_open_req && done_total > 0 {
+                done_ths.iter().map(|f| render_proj_row(f, "")).collect()
+            } else {
+                Vec::new()
+            };
+            (rows, done_rows, under_active, done_total)
+        };
         let done_count = if folded { 0 } else { done_total };
         let done_open = !folded && done_total > 0 && done_open_req;
-        let rows: Vec<Value> = if folded { vec![] } else { active_ths.iter().take(under_active).map(|f| thread_row_with_peering(c.hub, c.now, p, f, proj_folders, "", peering_live)).collect() };
-        let done_rows: Vec<Value> = if done_open { done_ths.iter().take(PAGE).map(|f| thread_row_with_peering(c.hub, c.now, p, f, proj_folders, "", peering_live)).collect() } else { vec![] };
         let under = under_active + done_total + sw_unfolded.len() + proj_folders.len();
         (rows, done_rows, done_count, done_open, if done_count > 0 { done_toggle } else { String::new() }, folded, under)
     } else {
@@ -1585,7 +1797,7 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRe
         let has_selected = has_selected_in_folder || shown.iter().take(under_threads).any(|f| on_show(f));
         let folded = q.is_empty() && lookups.folded_at(&p.key) > 0 && !has_selected;
         let under = if q.is_empty() { under_threads + proj_folders.len() } else { 0 };
-        let rows: Vec<Value> = if folded { vec![] } else { shown.iter().take(under_threads).map(|f| thread_row_with_peering(c.hub, c.now, p, f, proj_folders, "", peering_live)).collect() };
+        let rows: Vec<Value> = if folded { vec![] } else { shown.iter().take(under_threads).map(|f| render_proj_row(f, "")).collect() };
         (rows, vec![], 0, false, String::new(), folded, under)
     };
     let folders_json: Vec<Value> = if q.is_empty() && !folded && !proj_folders.is_empty() {
@@ -1596,7 +1808,7 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRe
             let capped: Vec<&Th> = fths.into_iter().take(PAGE).collect();
             let count = capped.len();
             let render_row = |f: &&Th| {
-                let mut row = thread_row_with_peering(c.hub, c.now, p, f, proj_folders, &fld.id, peering_live);
+                let mut row = render_proj_row(f, &fld.id);
                 if is_done_fold(f) { row["faded"] = json!(true); }
                 row
             };

@@ -680,4 +680,369 @@ fn swarm_rev_skip_and_pebble_sidebar_lookups_parity() {
     assert_eq!(plan_inc, plan_reb, "sidebar plan incremental vs rebuild parity");
 }
 
+/// Realistic live-shape benchmark matching Helmut's state.json:
+/// - `sidebar.attention = "off"` (`every = true`) AND `"on"`
+/// - 109 projects (6 pinned, 8+ recent/bench), paired remote machine (`has_remote_projects == true`)
+/// - 13,636 threads: 10,446 hidden mail runs + 2,954 visible project threads (2,547 active non-done-fold)
+///   Top project has 2,104 visible threads (1,714 active, 390 done), next projects 128, 122, 104, 62, 38, 33, 25, 19, 17 active
+/// - 272 rooms (6 live swarms, 213 ended swarms, 53 regular rooms)
+/// - 266,529 settings
+/// Run with: `scripts/cargo-q test --release --offline perf_bench_live_attention_off_shape -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn perf_bench_live_attention_off_shape() {
+    let mut s = State::new();
+    let now = NOW;
+    s.apply(&set("sidebar.attention", "off", now - 10 * DAY));
+    for p in 0..109usize {
+        let pid = format!("p{p:03}");
+        let title = if p == 0 { "Backplane".to_string() } else { format!("Project {p:03}") };
+        let root = format!("/w/bp-live-nonexistent-{p:03}");
+        s.apply(&pc(&pid, &title, &root, now - (p as u64 + 1) * DAY));
+    }
+    // Pin top 6 projects (key is "desk/p{p:03}" when origin is empty) and mark visits on next 8
+    for p in 0..6usize {
+        let key = format!("desk/p{p:03}");
+        s.apply(&set(&format!("sidebar.pin.{key}"), &(now - 1000 + p as u64).to_string(), now - 1000));
+    }
+    for p in 6..14usize {
+        let pid = format!("p{p:03}");
+        s.apply(&set(&format!("sidebar.visit.{pid}"), &(now - 500 - p as u64 * 10).to_string(), now - 500));
+    }
+
+    // Helper for realistic multi-line assistant replies
+    let sample_replies = [
+        "Implemented the cache layer and verified all 42 unit tests pass.\nSee PR #2773 and commit `a1b2c3d4e5f` for details.\nEverything looks clean.",
+        "### Summary\n- Fixed lock hold in `bots/rpc.rs`\n- Updated `sections.rs` to avoid full sort\n- Checked https://github.com/acme/repo/pull/1842\nLet me know if you want me to land this now.",
+        "Investigated the regression in `present.jump`.\nFound that rank-3 threads were scanned unnecessarily.\nShould I proceed with the two-pass fix?",
+        "Refactored the sidebar lookup table.\nAll checks passed with zero warnings. Commit `deadbeef1234`.",
+    ];
+
+    // Top project (p000): 1,714 active (idle/unsettled) + 390 done = 2,104 visible threads
+    for i in 0..2_104u64 {
+        let tid = format!("bp_t{i:05}");
+        let at = now - 60 - i * 15;
+        s.apply(&tc(&tid, "p000", at));
+        if i < 2 {
+            s.apply(&json!({"$":"ThreadPinned","id":tid,"pinned":true,"at":at}));
+        }
+        if i < 1_714 {
+            // Active non-done-fold (idle, unsettled)
+            if i < 3 {
+                s.apply(&turn(&tid, "running", at));
+            }
+        } else {
+            s.apply(&turn(&tid, "completed", at));
+            s.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+        }
+        if i < 120 {
+            let reply = sample_replies[(i as usize) % sample_replies.len()];
+            s.apply(&json!({"$":"MessagePosted","thread":tid,"msg":format!("m{i}"),"role":"assistant","text":reply,"at":at}));
+        }
+    }
+    // Add 40 subthreads in p000
+    for i in 0..40u64 {
+        let child = format!("bp_t{:05}", 200 + i);
+        let parent = format!("bp_t{:05}", 20 + (i % 10));
+        s.apply(&set(&format!("thread.parent.{child}"), &parent, now - 500));
+    }
+
+    // Next projects: 128, 122, 104, 62, 38, 33, 25, 19, 17 active threads (+ some done)
+    let next_counts = [128u64, 122, 104, 62, 38, 33, 25, 19, 17];
+    let mut seq = 0u64;
+    for (idx, &cnt) in next_counts.iter().enumerate() {
+        let pid = format!("p{:03}", idx + 1);
+        for i in 0..cnt {
+            seq += 1;
+            let tid = format!("np_t{seq:05}");
+            let at = now - 120 - i * 30 - (idx as u64) * 5;
+            s.apply(&tc(&tid, &pid, at));
+            if i == 0 {
+                s.apply(&json!({"$":"ThreadPinned","id":tid,"pinned":true,"at":at}));
+            }
+            if i < 60 {
+                let reply = sample_replies[(seq as usize) % sample_replies.len()];
+                s.apply(&json!({"$":"MessagePosted","thread":tid,"msg":format!("nm{seq}"),"role":"assistant","text":reply,"at":at}));
+            }
+        }
+        for i in 0..5u64 {
+            seq += 1;
+            let tid = format!("np_d{seq:05}");
+            let at = now - 50_000 - i * 100;
+            s.apply(&tc(&tid, &pid, at));
+            s.apply(&turn(&tid, "completed", at));
+            s.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+        }
+    }
+    // Remaining projects (p010..p108): ~300 threads
+    for p in 10..109usize {
+        let pid = format!("p{p:03}");
+        for i in 0..3u64 {
+            seq += 1;
+            let tid = format!("rp_t{seq:05}");
+            let at = now - (p as u64) * DAY - i * 60;
+            s.apply(&tc(&tid, &pid, at));
+            if i < 2 {
+                let reply = sample_replies[(seq as usize) % sample_replies.len()];
+                s.apply(&json!({"$":"MessagePosted","thread":tid,"msg":format!("rm{seq}"),"role":"assistant","text":reply,"at":at}));
+            }
+        }
+    }
+    // 10,446 hidden mailroom runs
+    for i in 0..10_446u64 {
+        let tid = format!("run-{i:06}");
+        let at = now - 3600 - i * 2;
+        s.apply(&tc(&tid, "p000", at));
+        s.apply(&json!({"$":"RunSet","thread":tid,"bot":"b1","conv":format!("c{i}"),"mail":"","at":at}));
+    }
+    // 272 rooms: 6 live swarms, 213 ended swarms, 53 regular rooms
+    for i in 0..6u64 {
+        let rid = format!("sw_live_{i}");
+        let members: String = (0..3u64).map(|j| {
+            let tid = format!("swl_{i}_{j}");
+            s.apply(&tc(&tid, "p000", now - 30 - j));
+            if j == 0 { s.apply(&turn(&tid, "running", now - 20)); }
+            format!("thread:{tid}")
+        }).collect::<Vec<_>>().join("\n");
+        s.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Live Swarm {i}"),"kind":"swarm","project":"p000","state":"active","members":members,"at":now - 10}));
+    }
+    for i in 0..213u64 {
+        let rid = format!("sw_end_{i:03}");
+        let m = format!("bp_t{:05}", 500 + i);
+        s.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Ended Swarm {i:03}"),"kind":"swarm","project":"p000","state":"done","members":format!("thread:{m}"),"at":now - 20_000 - i * 10}));
+    }
+    for i in 0..53u64 {
+        let rid = format!("room_{i:03}");
+        s.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Room {i:03}"),"kind":"room","project":"p000","state":"active","members":"","at":now - 500}));
+    }
+    // 266,529 settings (bulk realistic keys without triggering slow per-event overhead)
+    for i in 0..266_000u32 {
+        s.settings.insert(format!("z.meta.{i:06}"), "1".to_string());
+    }
+
+    // Remote machine (registry) so `has_remote_projects == true`
+    let reg: Vec<RegProject> = (0..20usize).map(|p| RegProject {
+        key: format!("desk/p{p:03}"),
+        name: if p == 0 { "Backplane".into() } else { format!("Project {p:03}") },
+        origin: String::new(),
+        machines: vec![RegMachine {
+            machine: "mac-mini".into(),
+            id: format!("L1~p{p:03}"),
+            folder: format!("/w/bp-live-nonexistent-{p:03}"),
+            seen: now - 60,
+        }],
+        threads: vec![RegThread {
+            machine: "mac-mini".into(),
+            id: format!("L1~rt_{p:03}"),
+            title: format!("Remote thread {p}"),
+            status: "done".into(),
+            activity: now - 300 - p as u64 * 10,
+            pinned: false,
+        }],
+    }).collect();
+
+    let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &reg);
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "bp_t00005" };
+    let _nb = NonblockingHwGuard::enter();
+
+    // Warmup
+    let (sample_sec, _, _, _, _) = build_and_jump_cached_with_page(&s, &rows, &Value::Null, &c, None, None, None, None);
+    let mut total_rows = 0usize;
+    let mut sample_row = Value::Null;
+    for sec in sample_sec.as_array().into_iter().flatten() {
+        for pr in sec["rows"].as_array().into_iter().flatten() {
+            if let Some(ths) = pr["threads"].as_array() {
+                total_rows += ths.len();
+                if sample_row.is_null() && !ths.is_empty() {
+                    sample_row = ths[0].clone();
+                }
+            }
+        }
+    }
+    let t_clone = std::time::Instant::now();
+    for _ in 0..25 {
+        for _ in 0..total_rows {
+            std::hint::black_box(sample_row.clone());
+        }
+    }
+    let clone_ms = t_clone.elapsed().as_secs_f64() * 1000.0 / 25.0;
+
+    let iters = 25;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        let (sec, _, _, _, _) = build_and_jump_cached_with_page(&s, &rows, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None);
+        std::hint::black_box(sec);
+    }
+    let sections_off_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        let jmp = jump(&s, &rows, &c);
+        std::hint::black_box(jmp);
+    }
+    let jump_standalone_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t1b = std::time::Instant::now();
+    for _ in 0..iters {
+        let (sec, jmp, _, _, _) = build_and_jump_cached_with_page(&s, &rows, &Value::Null, &c, None, Some(Value::Null), None, None);
+        std::hint::black_box((sec, jmp));
+    }
+    let sections_plus_jump_ms = t1b.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let jump_ms = (sections_plus_jump_ms - sections_off_ms).max(0.0);
+
+    // Also measure attention = "on"
+    let mut s_on = s.clone();
+    s_on.apply(&set("sidebar.attention", "on", now - 5));
+    let rows_on = merged_projects(&s_on, &[], &|_| false, &|_| String::new(), "desk", &reg);
+    let _ = build_and_jump_cached_with_page(&s_on, &rows_on, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None);
+    let t2 = std::time::Instant::now();
+    for _ in 0..iters {
+        let (sec, _, _, _, _) = build_and_jump_cached_with_page(&s_on, &rows_on, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None);
+        std::hint::black_box(sec);
+    }
+    let sections_on_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Measure sidebar::plan_for_mode (both closed and full, with order_keys active!)
+    let mut s_ok = s.clone();
+    s_ok.apply(&set("order.project:p000", "80", now - 5));
+    let o = crate::sidebar::Opts { hub: "h", now, selected: "bp_t00005", open: &open, older_open: false, query: "" };
+    let t3 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(crate::sidebar::plan_for_mode(&s_ok, &o, false));
+    }
+    let plan_closed_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t4 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(crate::sidebar::plan_for_mode(&s_ok, &o, true));
+    }
+    let plan_full_ms = t4.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    eprintln!(
+        "BENCH LIVE SHAPE (attention=off, 109 projs, 13.6k threads / 2.5k active, 272 rooms, 266k settings, remote, {total_rows} emitted rows):\n\
+         - present.sections (attention=off):  {sections_off_ms:.3} ms (pure Value::clone of {total_rows} rows = {clone_ms:.3} ms)\n\
+         - present.sections (attention=on):   {sections_on_ms:.3} ms\n\
+         - present.jump (incremental):        {jump_ms:.3} ms\n\
+         - present.jump (standalone):         {jump_standalone_ms:.3} ms\n\
+         - present.sidebar.plan (closed):     {plan_closed_ms:.3} ms\n\
+         - present.sidebar.plan (full):       {plan_full_ms:.3} ms"
+    );
+}
+
+#[test]
+fn attention_off_every_mode_enrich_cache_and_move_targets_parity() {
+    let mut s = State::new();
+    s.lean = true;
+    let now = NOW;
+    s.apply(&set("sidebar.attention", "off", now - 1000));
+    s.apply(&pc("p1", "Alpha", "/w/acme/alpha", now - 900));
+    s.apply(&pc("p2", "Beta", "/w/acme/beta", now - 800));
+    s.apply(&set("sidebar.pin.desk/p1", &(now - 700).to_string(), now - 700));
+    s.apply(&set("sidebar.fold.desk/p2", &(now - 600).to_string(), now - 600));
+
+    // Create PAGE + 15 active threads in p1, with 3 pinned in reverse order + 10 done threads
+    for i in 0..(PAGE as u64 + 15) {
+        let tid = format!("a{i:03}");
+        let at = now - 50 - i * 10;
+        s.apply(&tc(&tid, "p1", at));
+        s.apply(&json!({"$":"MessagePosted","thread":tid,"msg":format!("m{i}"),"role":"assistant","text":format!("Done step {i}. See PR #{i} and commit `a1b2c3d4e5f`.\nShould I proceed?"),"at":at}));
+    }
+    // Pin a065 (pinned_at=100), a060 (pinned_at=50), a070 (pinned_at=75) -> must appear first in order a060, a070, a065!
+    s.apply(&json!({"$":"ThreadPinned","id":"a065","pinned":true,"at":100}));
+    s.apply(&json!({"$":"ThreadPinned","id":"a060","pinned":true,"at":50}));
+    s.apply(&json!({"$":"ThreadPinned","id":"a070","pinned":true,"at":75}));
+
+    for i in 0..10u64 {
+        let tid = format!("d{i:03}");
+        let at = now - 5000 - i * 10;
+        s.apply(&tc(&tid, "p1", at));
+        s.apply(&turn(&tid, "completed", at));
+        s.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+    }
+
+    // Folded project p2 has 5 active + 3 done threads
+    for i in 0..5u64 {
+        let tid = format!("b{i:03}");
+        s.apply(&tc(&tid, "p2", now - 200 - i * 10));
+    }
+    for i in 0..3u64 {
+        let tid = format!("bd{i:03}");
+        s.apply(&tc(&tid, "p2", now - 3000 - i * 10));
+        s.apply(&turn(&tid, "completed", now - 3000 - i * 10));
+        s.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":now - 3000 - i * 10}));
+    }
+
+    // Remote machine registry entry for p1 (tests ProjectMoveTargets parity!)
+    let reg = vec![RegProject {
+        key: "desk/p1".into(),
+        name: "Alpha".into(),
+        origin: String::new(),
+        machines: vec![RegMachine { machine: "mac-mini".into(), id: "L1~p1".into(), folder: "/w/acme/alpha".into(), seen: now - 30 }],
+        threads: vec![RegThread { machine: "mac-mini".into(), id: "L1~rt1".into(), title: "Remote 1".into(), status: "done".into(), activity: now - 40, pinned: false }],
+    }];
+    let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &reg);
+
+    // 1. Unfolded pinned p1 + folded p2 (selected = "")
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "" };
+    let v1 = build(&s, &rows, &Value::Null, &c);
+    let v2 = build(&s, &rows, &Value::Null, &c);
+    assert_eq!(v1, v2, "cold vs warm EnrichCache must produce 100% identical JSON");
+
+    let p1_row = sec(&v1, "pinned")["rows"].as_array().unwrap().iter().find(|r| r["nav"] == "desk/p1").unwrap();
+    let p1_ths = p1_row["threads"].as_array().unwrap();
+    assert_eq!(p1_ths.len(), PAGE);
+    // Pinned threads must be first in ascending pinned_at order: a060 (50), a070 (75), a065 (100), then newest unpinned a000!
+    assert_eq!(p1_ths[0]["id"], "h|a060");
+    assert_eq!(p1_ths[1]["id"], "h|a070");
+    assert_eq!(p1_ths[2]["id"], "h|a065");
+    assert_eq!(p1_ths[3]["id"], "h|a000");
+    assert_eq!(p1_row["doneCount"], 11); // 10 local done + 1 remote done
+    assert_eq!(p1_row["doneOpen"], false);
+    assert!(p1_row["done"].as_array().unwrap().is_empty());
+    // Verify move_machine submenu built by ProjectMoveTargets matches exact structure (including dim/note)
+    let menu = p1_ths[0]["menu"].as_array().unwrap();
+    let mv = menu.iter().find(|m| m["id"] == "move_machine").expect("move_machine submenu present");
+    let sub = mv["sub"].as_array().unwrap();
+    assert_eq!(sub.len(), 1);
+    assert_eq!(sub[0]["id"], "machine");
+    assert_eq!(sub[0]["label"], "mac-mini");
+    assert_eq!(sub[0]["action"], "row-move-machine");
+    assert_eq!(sub[0]["value"], "h|a060\u{1f}L1");
+    assert_eq!(sub[0]["note"], "Offline — will queue until back");
+
+    // Verify folded p2 keeps its counts (`under` = 5 + 3 = 8) and emits 0 rows
+    let p2_row = sec(&v1, "active")["rows"].as_array().unwrap().iter().find(|r| r["nav"] == "desk/p2").unwrap();
+    assert_eq!(p2_row["folded"], true);
+    assert_eq!(p2_row["under"], 8);
+    assert!(p2_row["threads"].as_array().unwrap().is_empty());
+
+    // 2. Selected done thread in folded p2 unfolds p2 and promotes selected done thread into active rows!
+    let c_sel = Ctx { hub: "h", now, query: "", open: &open, selected: "bd001" };
+    let v_sel = build(&s, &rows, &Value::Null, &c_sel);
+    let p2_sel = sec(&v_sel, "active")["rows"].as_array().unwrap().iter().find(|r| r["nav"] == "desk/p2").unwrap();
+    assert_eq!(p2_sel["folded"], false);
+    assert!(p2_sel["threads"].as_array().unwrap().iter().any(|t| t["id"] == "h|bd001"));
+    assert_eq!(p2_sel["doneCount"], 2);
+
+    // 3. Opening `proj-done:desk/p1` materializes done rows
+    let open_done: HashSet<String> = ["proj-done:desk/p1".to_string()].into();
+    let c_done = Ctx { hub: "h", now, query: "", open: &open_done, selected: "" };
+    let v_done = build(&s, &rows, &Value::Null, &c_done);
+    let p1_done = sec(&v_done, "pinned")["rows"].as_array().unwrap().iter().find(|r| r["nav"] == "desk/p1").unwrap();
+    assert_eq!(p1_done["doneOpen"], true);
+    assert_eq!(p1_done["done"].as_array().unwrap().len(), 11);
+
+    // 4. EnrichCache invalidation: updating a thread's reply immediately updates `detail` and `next`!
+    s.apply(&json!({"$":"MessagePosted","thread":"a000","msg":"m_new","role":"assistant","text":"Updated answer with commit `deadbeef123`.\nNo question here.","at":now - 10}));
+    let rows2 = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &reg);
+    let v_upd = build(&s, &rows2, &Value::Null, &c);
+    let p1_upd = sec(&v_upd, "pinned")["rows"].as_array().unwrap().iter().find(|r| r["nav"] == "desk/p1").unwrap();
+    let a000_upd = p1_upd["threads"].as_array().unwrap().iter().find(|t| t["id"] == "h|a000").unwrap();
+    assert!(a000_upd["detail"].as_str().unwrap().contains("Updated answer"), "got: {}", a000_upd["detail"]);
+    assert_eq!(a000_upd["next"], "");
+    assert_eq!(a000_upd["refs"][0]["label"], "deadbee");
+}
+
 

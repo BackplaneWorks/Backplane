@@ -8,6 +8,73 @@
 //! Pure: every function reads the state or a text and nothing else, so each client draws the same words (sections.rs puts them on the rows).
 use crate::state::State;
 use serde_json::{json, Value};
+use std::sync::{OnceLock, RwLock};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct EnrichKey {
+    h1: u64,
+    h2: u64,
+    word_is_done_idle: bool,
+    origin_len: u32,
+    sum_len: u32,
+    reply_line_len: u32,
+    last_reply_len: u32,
+}
+
+#[derive(Clone)]
+struct EnrichCached {
+    detail: String,
+    refs: Vec<Value>,
+    next: String,
+}
+
+const ENRICH_CACHE_CAP: usize = 4096;
+
+fn enrich_cache() -> &'static RwLock<crate::state::FastMap<EnrichKey, EnrichCached>> {
+    static CACHE: OnceLock<RwLock<crate::state::FastMap<EnrichKey, EnrichCached>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(crate::state::FastMap::default()))
+}
+
+#[inline]
+fn hash_pair_str(h1: &mut u64, h2: &mut u64, s: &str) {
+    // Feed length delimiter so field boundaries are unambiguous.
+    let len = s.len() as u64;
+    *h1 ^= len;
+    *h1 = h1.wrapping_mul(0x1000_0000_01b3);
+    *h2 = h2.wrapping_mul(0x517c_c1b7_2722_0a95).wrapping_add(len ^ 0x9e37_79b9_7f4a_7c15);
+    let bytes = s.as_bytes();
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        let w = u64::from_le_bytes(c.try_into().unwrap());
+        *h1 ^= w;
+        *h1 = h1.wrapping_mul(0x1000_0000_01b3);
+        *h2 = (*h2 ^ w).rotate_left(13).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    for &b in chunks.remainder() {
+        *h1 ^= b as u64;
+        *h1 = h1.wrapping_mul(0x1000_0000_01b3);
+        *h2 = (*h2 ^ (b as u64)).rotate_left(5).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+#[inline]
+fn enrich_key(word_is_done_idle: bool, origin: &str, summary: &str, reply_line: &str, last_reply: &str) -> EnrichKey {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4 ^ u64::from(word_is_done_idle);
+    hash_pair_str(&mut h1, &mut h2, origin);
+    hash_pair_str(&mut h1, &mut h2, summary);
+    hash_pair_str(&mut h1, &mut h2, reply_line);
+    hash_pair_str(&mut h1, &mut h2, last_reply);
+    EnrichKey {
+        h1,
+        h2,
+        word_is_done_idle,
+        origin_len: origin.len() as u32,
+        sum_len: summary.len() as u32,
+        reply_line_len: reply_line.len() as u32,
+        last_reply_len: last_reply.len() as u32,
+    }
+}
 
 /// The longest `detail` and `next` a row carries (a row is one line on the desktop, two on a phone)
 pub const LINE: usize = 160;
@@ -209,6 +276,57 @@ pub fn enrich_concise_with_model(row: &mut Value, st: Option<&State>, id: &str, 
         o.insert("model".into(), Value::String(model.into()));
     }
 }
+pub(crate) fn enrich_sections_parts(st: Option<&State>, id: &str, word: &str, origin: &str) -> (String, Vec<Value>, String) {
+    let sum = st.and_then(|s| s.ext.sum.get(id));
+    let reply = sum.map_or("", |x| x.last_reply.as_ref());
+    let settled = !matches!(word, "running" | "monitoring");
+    if settled && word != "needs" {
+        let Some(s) = st else {
+            return (String::new(), Vec::new(), String::new());
+        };
+        let summary = s.pebble.summary(id).unwrap_or("");
+        let reply_line = sum.map_or("", |x| x.reply_line.as_str());
+        if summary.is_empty() && reply_line.is_empty() && reply.is_empty() {
+            return (String::new(), Vec::new(), String::new());
+        }
+        let word_is_done_idle = matches!(word, "done" | "idle");
+        let key = enrich_key(word_is_done_idle, origin, summary, reply_line, reply);
+        if let Ok(cache) = enrich_cache().read() {
+            if let Some(hit) = cache.get(&key) {
+                return (hit.detail.clone(), hit.refs.clone(), hit.next.clone());
+            }
+        }
+        let det = detail(s, id, word);
+        let refs_vec = if !reply.is_empty() { refs(reply, origin) } else { Vec::new() };
+        let nx = if !reply.is_empty() {
+            let n = next(reply);
+            if n == det { String::new() } else { n }
+        } else {
+            String::new()
+        };
+        if let Ok(mut cache) = enrich_cache().write() {
+            if cache.len() >= ENRICH_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(key, EnrichCached {
+                detail: det.clone(),
+                refs: refs_vec.clone(),
+                next: nx.clone(),
+            });
+        }
+        return (det, refs_vec, nx);
+    }
+    let det = st.map_or_else(String::new, |s| detail(s, id, word));
+    let refs_vec = if settled && !reply.is_empty() { refs(reply, origin) } else { Vec::new() };
+    let nx = if settled && word != "needs" && !reply.is_empty() {
+        let n = next(reply);
+        if n == det { String::new() } else { n }
+    } else {
+        String::new()
+    };
+    (det, refs_vec, nx)
+}
+
 pub fn enrich_sections_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, model: &str) {
     enrich_inner_with_model(row, st, id, word, origin, false, Some(model));
 }
@@ -216,15 +334,86 @@ fn enrich_inner(row: &mut Value, st: Option<&State>, id: &str, word: &str, origi
     enrich_inner_with_model(row, st, id, word, origin, with_checks, None);
 }
 fn enrich_inner_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, with_checks: bool, pre_model: Option<&str>) {
-    let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_ref());
+    let sum = st.and_then(|s| s.ext.sum.get(id));
+    let reply = sum.map_or("", |x| x.last_reply.as_ref());
     // what a turn in flight said before it is not how this turn went: links, checks and asks are a finished (or stopped) thread's
     let settled = !matches!(word, "running" | "monitoring");
+    let model = pre_model.unwrap_or_else(|| st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));
+
+    // Fast path for non-live, non-needs rows without `checks` (99%+ of rows in `present.sections`,
+    // especially when `sidebar.attention` is off): `detail`, `refs`, and `next` are pure functions of
+    // `(word_is_done_idle, origin, summary, reply_line, last_reply)`, so we can short-circuit empty rows
+    // and reuse cached results across `present.sections` calls with zero stale-data risk.
+    if !with_checks && settled && word != "needs" {
+        let Some(s) = st else {
+            if let Some(o) = row.as_object_mut() {
+                o.insert("detail".into(), Value::String(String::new()));
+                o.insert("refs".into(), Value::Array(Vec::new()));
+                o.insert("checks".into(), Value::String(String::new()));
+                o.insert("next".into(), Value::String(String::new()));
+                o.insert("model".into(), Value::String(model.into()));
+            }
+            return;
+        };
+        let summary = s.pebble.summary(id).unwrap_or("");
+        let reply_line = sum.map_or("", |x| x.reply_line.as_str());
+        if summary.is_empty() && reply_line.is_empty() && reply.is_empty() {
+            if let Some(o) = row.as_object_mut() {
+                o.insert("detail".into(), Value::String(String::new()));
+                o.insert("refs".into(), Value::Array(Vec::new()));
+                o.insert("checks".into(), Value::String(String::new()));
+                o.insert("next".into(), Value::String(String::new()));
+                o.insert("model".into(), Value::String(model.into()));
+            }
+            return;
+        }
+        let word_is_done_idle = matches!(word, "done" | "idle");
+        let key = enrich_key(word_is_done_idle, origin, summary, reply_line, reply);
+        if let Ok(cache) = enrich_cache().read() {
+            if let Some(hit) = cache.get(&key) {
+                if let Some(o) = row.as_object_mut() {
+                    o.insert("detail".into(), Value::String(hit.detail.clone()));
+                    o.insert("refs".into(), Value::Array(hit.refs.clone()));
+                    o.insert("checks".into(), Value::String(String::new()));
+                    o.insert("next".into(), Value::String(hit.next.clone()));
+                    o.insert("model".into(), Value::String(model.into()));
+                }
+                return;
+            }
+        }
+        let det = detail(s, id, word);
+        let refs_vec = if !reply.is_empty() { refs(reply, origin) } else { Vec::new() };
+        let nx = if !reply.is_empty() {
+            let n = next(reply);
+            if n == det { String::new() } else { n }
+        } else {
+            String::new()
+        };
+        if let Ok(mut cache) = enrich_cache().write() {
+            if cache.len() >= ENRICH_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(key, EnrichCached {
+                detail: det.clone(),
+                refs: refs_vec.clone(),
+                next: nx.clone(),
+            });
+        }
+        if let Some(o) = row.as_object_mut() {
+            o.insert("detail".into(), Value::String(det));
+            o.insert("refs".into(), Value::Array(refs_vec));
+            o.insert("checks".into(), Value::String(String::new()));
+            o.insert("next".into(), Value::String(nx));
+            o.insert("model".into(), Value::String(model.into()));
+        }
+        return;
+    }
+
     let det = st.map_or_else(String::new, |s| detail(s, id, word));
     let refs_val = if settled && !reply.is_empty() { json!(refs(reply, origin)) } else { Value::Array(Vec::new()) };
     let chk = if with_checks && settled && !reply.is_empty() { checks(reply) } else { "" };
     let nx = if settled && word != "needs" && !reply.is_empty() { next(reply) } else { String::new() };
     let nx = if nx == det { String::new() } else { nx };
-    let model = pre_model.unwrap_or_else(|| st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));
     if let Some(o) = row.as_object_mut() {
         o.insert("detail".into(), Value::String(det));
         o.insert("refs".into(), refs_val);
