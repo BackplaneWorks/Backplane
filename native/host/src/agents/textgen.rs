@@ -150,7 +150,9 @@ impl Agents {
         let mut keep = vec![];
         if provider == "claude" {
             let rdir = proc::run_dir(&self.hub.cfg.home);
-            match super::rules::system_prompt_to_run_file(&mut a, &rdir, &format!("oneshot-{}.system.md", proc::unique())) { Ok(f) => keep.extend(f), Err(e) => return Err(format!("could not write the system prompt for {provider}: {e}")) }
+            let (b, f) = proc::file_work(move || { let f = super::rules::system_prompt_to_run_file(&mut a, &rdir, &format!("oneshot-{}.system.md", proc::unique())); (a, f) }).await?;
+            a = b;
+            match f { Ok(f) => keep.extend(f), Err(e) => return Err(format!("could not write the system prompt for {provider}: {e}")) }
         }
         let p = proc::spawn_holding(&prog, &a, &self.hub.cfg.home, self.cli.dir(), &via.env, keep).map_err(|e| format!("could not start {provider}: {e}"))?;
         let (pid, mut lines, input_tx, exit) = (p.pid, p.lines, p.input, p.exit);
