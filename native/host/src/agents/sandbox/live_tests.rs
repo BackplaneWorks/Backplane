@@ -33,13 +33,14 @@ impl std::ops::Deref for Root { type Target = Path; fn deref(&self) -> &Path { &
 /// it is whatever was left there (Dec 25: a build box kept one of Dec 18, without the flag, and every branch tested on it failed three tests).
 pub(crate) fn helper() -> PathBuf {
     if let Some(h) = std::env::var_os("BACKPLANE_SANDBOX_HELPER").filter(|h| !h.is_empty()) { return PathBuf::from(h) }
-    let exe = std::env::current_exe().unwrap(); let shim = exe.parent().unwrap().join(format!("sbx-live-helper-{}.sh", std::process::id()));
-    if !shim.exists() {
+    static SHIM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    SHIM.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap(); let shim = exe.parent().unwrap().join(format!("sbx-live-helper-{}.sh", std::process::id()));
         let text = format!("#!/bin/sh\n# stands in for `backplane-hub --sandbox-exec JOB -- PROGRAM ARGS`: the test program runs exec::main\nBP_SBX_JOB=\"$2\"; export BP_SBX_JOB; shift 3\nBP_SBX_ARGC=$#; export BP_SBX_ARGC; i=0\nfor a in \"$@\"; do export \"BP_SBX_ARG_$i=$a\"; i=$((i+1)); done\nexec 3>&1 1>/dev/null\nexec '{}' --exact agents::sandbox::live_tests::sandbox_exec_entry --nocapture --test-threads=1\n", exe.display());
         let tmp = shim.with_extension(format!("{}.tmp", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&tmp, text).unwrap(); std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap(); std::fs::rename(&tmp, &shim).unwrap();
-    }
-    shim
+        shim
+    }).clone()
 }
 /// Not a test of its own: the helper shim's way into `exec::main` (see `helper`). Without the shim's variables it does nothing.
 #[test] fn sandbox_exec_entry() {
