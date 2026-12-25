@@ -1201,7 +1201,7 @@ html.light .bp-code-block { background: var(--panel); }
 .bp-queue-act { flex-shrink: 0; padding: 2px 8px; font-size: 12px; }
 .bp-queue-more { font-family: var(--mono); font-size: 11px; color: var(--faint); }
 .bp-queue-error { color: var(--bad); font-size: 12px; }
-@media (max-width: 520px) { .bp-queue-row { flex-wrap: wrap; } .bp-queue-text { flex-basis: calc(100% - 80px); } }
+@media (max-width: 520px) { .bp-queue-row { flex-wrap: wrap; } .bp-queue-text { flex-basis: 6ch; } .bp-queue-acts { max-width: 100%; flex-wrap: wrap; } }
 
 .bp-composer, .bp-swarm-composer {
   flex-shrink: 0;
@@ -3077,6 +3077,7 @@ body.bp-resizing iframe {
     border-top: 1px solid var(--rule);
     overflow: hidden;
   }
+  .bp-rail:not(:has(.bp-rail-btn)) { display: none; }
   .bp-rail-cap { display: none; }
   .bp-rail-split-plus { display: none !important; }
   .bp-rail-pages {
@@ -4398,7 +4399,12 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-to-latest.bp-unread { border-color: var(--accent); color: var(--accent); }
 
 .bp-sub-body > *, .bp-swarm-post { flex-shrink: 0; overflow-wrap: anywhere; }
-@media (max-width: 520px) { .bp-to-latest-bar { padding: 2px 0; } .bp-to-latest { height: 40px; font-size: 13px; } }
+@media (max-width: 520px) {
+  /* Keep the 40px tap target inside its own row, with desktop-sized chrome. */
+  .bp-to-latest-bar { padding: 6px 0; }
+  .bp-to-latest { position: relative; }
+  .bp-to-latest::after { content: ""; position: absolute; inset: -7px -1px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .bp-to-latest { animation: latest-in 120ms ease-out; }
   @keyframes latest-in { from { opacity: 0; transform: translateY(3px); } }
