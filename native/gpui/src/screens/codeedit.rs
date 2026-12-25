@@ -88,7 +88,8 @@ pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
     let repl = field(cx, "AskInput", &trs("Replace with")); // i18n-ok: a key context
     cx.subscribe(&find, |this, _, ev: &ComposerEvent, cx| match ev { ComposerEvent::Submit => step_find(this, 1, cx), ComposerEvent::SubmitBack => step_find(this, -1, cx), _ => {} }).detach();
     cx.subscribe(&repl, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { replace(this, false, cx) }).detach();
-    cx.observe(&ed, |_, _, cx| cx.notify()).detach();
+    // the colours follow each change of the text (`sync` is otherwise called only when the hub's data comes)
+    cx.observe(&ed, |this, _, cx| { sync(this, cx); cx.notify() }).detach();
     let view = if has_rendered(rel) { View::Rendered } else { View::Edit };
     this.screens.files.doc = Some(Doc { rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None,
         lang: syntax::lang_of(rel), painted: None, find_sig: None, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), csv_cache: RefCell::new(None), diff_cache: RefCell::new(None), said: String::new() });
@@ -98,7 +99,7 @@ pub fn close(this: &mut Backplane) { this.screens.files.doc = None; }
 
 pub fn dirty(d: &Doc, cx: &App) -> bool { d.load == Load::Ready && d.ed.read(cx).content.as_ref() != d.saved }
 
-/// Each frame: the colours and the find bar's matches follow the text (recomputed only when it changed).
+/// At each change of the text or of the hub's data: the colours and the find bar's matches follow the text (recomputed only when it changed).
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let light = this.light();
     let Some(d) = this.screens.files.doc.as_mut() else { return };
@@ -633,6 +634,40 @@ fn diff_view(light: bool, d: &Doc, cx: &mut Context<Backplane>) -> AnyElement {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[cfg(target_os = "linux")] // windows that draw nowhere are the Linux client's
+    #[test] fn the_colours_follow_the_text() {
+        let o = crate::screens::size_matrix::child("screens::codeedit::tests::colours_in_a_window", &crate::tmp::dir("colours-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    /// A file opened, typed in and taken back, with nothing from the hub but the file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: the_colours_follow_the_text runs it in a home of its own"]
+    fn colours_in_a_window() {
+        use crate::hub;
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                let config = hub::Config { hub: String::new(), token_file: std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("token")).unwrap(), unpaired: true, paired: false, pending: false,
+                    launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
+                Backplane::new(w, cx, config, std::time::Instant::now())
+            })).unwrap();
+            let mut step = |what: &str, f: &mut dyn FnMut(&mut Backplane, &mut Context<Backplane>)| {
+                window.update(cx, |a, _, cx| f(a, cx)).unwrap();
+                window.update(cx, |a, _, cx| {
+                    let light = a.light();
+                    let d = a.screens.files.doc.as_ref().unwrap();
+                    let text = d.ed.read(cx).content.clone();
+                    assert!(!text.is_empty() && d.painted == Some(sig_mix((sig(&text), text.len(), light))), "{what}: the colours are another text's");
+                }).unwrap();
+            };
+            step("opened", &mut |a, cx| { open(a, "x.rs", cx); assert!(rpc_done(a, "files-load", true, &json!({"path": "x.rs", "text": "fn a() {}\nlet b = 1;", "sha": "1"}).to_string(), cx)); });
+            step("typed in", &mut |a, cx| script(a, "type:// new\\n", cx).unwrap());
+            step("deleted", &mut |a, cx| { let ed = a.screens.files.doc.as_ref().unwrap().ed.clone(); ed.update(cx, |c, cx| c.editor_mut(cx, |e| { e.set_selection(0..3); e.insert(""); })); });
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
     #[test] fn file_editor_document_keys_are_exact() {
         let key = |s| doc_key(&Keystroke::parse(s).unwrap());
         assert_eq!(key("secondary-s"), Some(DocKey::Save));
