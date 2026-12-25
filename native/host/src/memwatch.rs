@@ -163,6 +163,7 @@ impl Scope {
         let big = self.held.take().or(v); if let Some(b) = &big { self.tell_once(b.pid) }
         self.pending = Some(Pending { big, why: w, until: now + SETTLE });
     }
+    fn tell(&self, k: Kill) { if debug() { eprintln!("memscope: pid {}: killed {k:?}{}", self.pid, if self.polled() { " (polled)" } else { "" }) } let _ = self.tx.send(k); }
     fn tell_once(&mut self, pid: u32) { self.told.push(pid); if self.told.len() > 8 { self.told.remove(0); } }
     /// The process just killed. One that was never looked at has no size: what the others leave of the scope's memory.
     fn find(&mut self, io: &mut Io) -> Option<Big> {
@@ -179,7 +180,7 @@ impl Scope {
         let Some(mut p) = self.pending.take() else { return };
         if p.big.is_none() { p.big = self.find(io); if let Some(b) = &p.big { self.tell_once(b.pid) } } // counted a moment before it was killed
         let whole = empty || p.big.as_ref().is_some_and(|b| b.pid == self.pid) || !io.alive(self.pid);
-        if whole || now >= p.until { let _ = self.tx.send(Kill { big: p.big, cap: self.cap.clone(), cap_bytes: self.cap_b, why: p.why, whole }); self.checked = ago(now); self.at = self.checked } // its count and its processes read again: one killed meanwhile
+        if whole || now >= p.until { self.tell(Kill { big: p.big, cap: self.cap.clone(), cap_bytes: self.cap_b, why: p.why, whole }); self.checked = ago(now); self.at = self.checked } // its count and its processes read again: one killed meanwhile
         else { self.pending = Some(p) }
     }
     /// The scope went before its own counts were read. Its last process killed: the slice's (hierarchical) count went up by that kill.
@@ -191,7 +192,7 @@ impl Scope {
             // its own counts went with it: the slice's own cap, or near the scope's cap at the last look, or the machine
             let near = self.cap_b > 0 && big.as_ref().is_some_and(|b| (b.mb << 20) * 10 >= self.cap_b * 8);
             let w = if self.slice_oom(io) > self.slice_oom0 { Why::Shared } else if near { Why::Cap } else { Why::Machine };
-            let _ = self.tx.send(Kill { big, cap: self.cap.clone(), cap_bytes: self.cap_b, why: w, whole: true });
+            self.tell(Kill { big, cap: self.cap.clone(), cap_bytes: self.cap_b, why: w, whole: true });
         }
     }
     /// A look at its processes. The counts are read after them: a process that is missing because it was killed is never taken for one that ended.
@@ -219,11 +220,10 @@ impl Scope {
 struct Watch { ino: i32, want_ino: bool, scopes: Vec<Scope>, limits: Vec<Limit>, io: Io }
 impl Watch {
     fn new(want_ino: bool) -> Watch { Watch { ino: -1, want_ino, scopes: vec![], limits: vec![], io: Io { buf: vec![0; 16 << 10], reads: 0 } } }
+    fn open(&mut self) { if self.want_ino && self.ino < 0 { self.ino = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) } } }
     /// Both watches of a scope, or as many as there are (-1: none, the scope is polled).
     fn arm(&mut self, dir: &Path, wds: &mut [i32; 2]) {
-        if !self.want_ino { return }
-        if self.ino < 0 { self.ino = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) } }
-        if self.ino < 0 { return }
+        self.open(); if self.ino < 0 { return }
         for (wd, f) in wds.iter_mut().zip(["memory.events", "cgroup.events"]) {
             use std::os::unix::ffi::OsStrExt;
             if *wd < 0 { if let Ok(p) = std::ffi::CString::new(dir.join(f).as_os_str().as_bytes()) { *wd = unsafe { libc::inotify_add_watch(self.ino, p.as_ptr(), libc::IN_MODIFY) } } }
@@ -272,7 +272,7 @@ impl Watch {
             if s.pending.is_some() { s.settle(io, now, false) }
             let every = self.limits.iter().filter(|l| l.dir.is_none() || l.dir.as_deref() == s.dir.parent()).map(|l| l.every).min().unwrap_or(SLOW);
             s.due = s.due.min(now + every); // the shared limit came near
-            if s.polled() || now.saturating_duration_since(s.checked) >= FULL { s.check(io, now) }
+            if now.saturating_duration_since(s.checked) >= if s.polled() { FAST * 9 / 10 } else { FULL } { s.check(io, now) }
             if !s.over && s.due <= now + FAST / 2 { let room = s.look(io, now); s.due = now + every.min(pace(room)); if s.polled() { arm.push(i) } }
         }
         for i in arm { let (d, mut w) = (self.scopes[i].dir.clone(), self.scopes[i].wds); self.arm(&d, &mut w); self.scopes[i].wds = w }
@@ -303,9 +303,12 @@ mod tests {
     fn events(oom: u64, kill: u64) -> String { format!("low 0\nhigh 0\nmax 0\noom {oom}\noom_kill {kill}\noom_group_kill 0\n") }
     impl Rig {
         fn new(name: &str, ino: bool) -> Rig {
-            let r = Rig { d: crate::plat::tmp::dir(&format!("memwatch-{name}")), w: Watch::new(ino), now: Instant::now(), kids: vec![] };
-            r.put("memory.events", &events(0, 0)); r.put("memory.events.local", &events(0, 0)); r.put("memory.max", &(64 * GB).to_string()); r.put("memory.current", &GB.to_string()); r
+            let mut r = Rig { d: crate::plat::tmp::dir(&format!("memwatch-{name}")), w: Watch::new(ino), now: Instant::now(), kids: vec![] };
+            r.put("memory.events", &events(0, 0)); r.put("memory.events.local", &events(0, 0)); r.put("memory.max", &(64 * GB).to_string()); r.put("memory.current", &GB.to_string());
+            for _ in 0..40 { r.w.open(); if !ino || r.w.ino >= 0 { break } std::thread::sleep(Duration::from_millis(50)); } r
         }
+        /// This machine has no inotify instance left (128 a user, and agents take many): the scopes are polled, and a test of the watched way says so.
+        fn refused(&self) -> bool { if self.w.ino < 0 { eprintln!("memwatch: no inotify instance left here: not tested") } self.w.ino < 0 }
         fn put(&self, f: &str, s: &str) { std::fs::write(self.d.join(f), s).unwrap() }
         fn kid(&mut self) -> u32 { let c = std::process::Command::new("sleep").arg("300").spawn().unwrap(); let p = c.id(); self.kids.push(c); p }
         fn procs(&self, s: &str, p: &[u32]) { self.put(&format!("{s}/cgroup.procs"), &p.iter().map(|p| format!("{p}\n")).collect::<String>()) }
@@ -323,14 +326,14 @@ mod tests {
 
     /// 20 scopes of 5 processes each at rest: the 100 ms loop read 9,600 times a second here (8 reads of each file, 80 x (scopes + processes)).
     #[test] fn scopes_at_rest_cost_a_read_a_second_each() {
-        let mut r = Rig::new("rest", true); let me = std::process::id();
+        let mut r = Rig::new("rest", true); if r.refused() { return } let me = std::process::id();
         let _rx: Vec<_> = (0..20).map(|i| r.scope(&format!("s{i}"), &[me; 5], 24 * GB)).collect();
         let r0 = r.w.io.reads; r.run(Duration::from_secs(20)); let n = (r.w.io.reads - r0) / 20;
         assert!(n >= 20, "each is looked at: {n} reads a second"); assert!(n <= 60, "{n} reads a second");
     }
     #[test] fn looks_come_faster_near_a_limit() {
         assert_eq!((pace(0), pace(500 << 20), pace(4 * GB), pace(u64::MAX)), (FAST, FAST, SLOW / 2, SLOW));
-        let mut r = Rig::new("near", true); let me = std::process::id(); let _rx = r.scope("s", &[me], 24 * GB);
+        let mut r = Rig::new("near", true); if r.refused() { return } let me = std::process::id(); let _rx = r.scope("s", &[me], 24 * GB);
         let step = |r: &mut Rig| { let t = r.w.step(r.now).unwrap(); let d = t - r.now; r.now = t; d };
         for _ in 0..3 { step(&mut r); } assert!(step(&mut r) > SLOW / 2, "far from every limit");
         r.put("memory.current", &(64 * GB).to_string()); r.put("memory.stat", "anon 1\ninactive_file 34359738368\nslab_reclaimable 0\n");
@@ -345,7 +348,7 @@ mod tests {
             r.run(Duration::from_secs(2)); assert!(rx.try_recv().is_err());
             r.put("s/memory.max", &(30 * GB).to_string()); // the cap raised while it runs
             r.procs("s", &[agent, big]); r.put("s/memory.events", &events(1, 1));
-            if ino { r.w.step(r.now); assert!(r.w.scopes[0].pending.is_some(), "seen at once, not at the next look") }
+            if r.w.ino >= 0 { r.w.step(r.now); assert!(r.w.scopes[0].pending.is_some(), "seen at once, not at the next look") }
             r.run(Duration::from_millis(500)); let k = rx.try_recv().expect("told");
             assert_eq!((k.big.as_ref().unwrap().pid, k.big.as_ref().unwrap().name.as_str()), (small, "sleep"), "not the largest that goes on");
             assert_eq!((k.why, k.whole, k.cap_bytes), (Why::Cap, false, 30 * GB));
@@ -376,7 +379,7 @@ mod tests {
         assert_eq!(rx.try_recv().expect("told").big, None, "nobody seen dying: no other process is blamed");
     }
     #[test] fn scopes_that_come_and_go_leave_no_watch() {
-        let mut r = Rig::new("churn", true); let me = std::process::id();
+        let mut r = Rig::new("churn", true); if r.refused() { return } let me = std::process::id();
         for i in 0..150 { let _rx = r.scope(&format!("s{i}"), &[me], GB); if i % 2 == 0 { r.put(&format!("s{i}/cgroup.events"), "populated 0\n") } else { std::fs::remove_dir_all(r.d.join(format!("s{i}"))).unwrap() } r.run(FAST); }
         assert_eq!((r.w.scopes.len(), r.watches()), (0, 0));
         let mut rx = { let (tx, rx) = unbounded_channel(); r.w.add(New { dir: r.d.join("never"), pid: me, tx }, r.now); r.w.step(r.now); rx };
