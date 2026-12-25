@@ -123,7 +123,7 @@ impl Bots {
     }
 
     /// The firing of one routine: serialized by `tx_lock()`, with `bots.world` dropped before any IO, `commit_many`, or mail filing.
-    async fn fire_commit(&self, tx: &tokio::sync::MutexGuard<'_, ()>, r: &Routine, now: u64, i: usize, gate: bool) -> Result<bool, String> {
+    async fn fire_commit(&self, tx: &tokio::sync::MutexGuard<'_, ()>, r: &Routine, now: u64, i: usize, gate: Option<u64>) -> Result<bool, String> {
         let th = if r.kind == "remind" {
             let w = self.world_read().await;
             w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default()
@@ -135,9 +135,7 @@ impl Bots {
         let (ev, wake, filing) = {
             let w = self.world_read().await;
             let Some((mut ev, wake, filing)) = self.fire(&w, r, now, i, &alert_prev, &nr) else { return Ok(false) };
-            if gate { // the uberbot's routine: a "fired" op tells the other machines which slot ran (Bots.tick.uber)
-                let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
-                let slot = plan_of(r).slot_next(&z, mo, me);
+            if let Some(slot) = gate { // the uberbot's routine: a "fired" op tells the other machines which slot ran (Bots.tick.uber)
                 ev.extend(w.ops(now, &[super::uber::b_fired(&super::uber::gid(&w.me(), &r.id), slot)]));
             }
             (ev, wake, filing)
@@ -161,7 +159,7 @@ impl Bots {
         };
         // a second Run while its turn still runs: nothing more (the row says it is running); checked outside `bots.world` so `state.read` is never nested.
         if !is_uber && super::api::routine_running(super::api::turn_running(&th), r.last, now) { return vec![ok(id)] } // (the uberbot's run in a mail lane of its own, and queues)
-        match self.fire_commit(&tx, &r, now, 0, false).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
+        match self.fire_commit(&tx, &r, now, 0, None).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
     }
 
     /// Bots.tick.routines: every routine due at `now` runs once. Each is decided on the world the one before it left (Bots.tick.state): an uberbot's op counter moves within a tick,
@@ -205,7 +203,7 @@ impl Bots {
             };
             if !is_due { continue }
             if uber && !self.world_read().await.fires(&gid, slot) { continue }
-            if let Ok(true) = self.fire_commit(&tx, &r, now, i, uber).await { n += 1 }
+            if let Ok(true) = self.fire_commit(&tx, &r, now, i, uber.then_some(slot)).await { n += 1 }
         }
         n
     }

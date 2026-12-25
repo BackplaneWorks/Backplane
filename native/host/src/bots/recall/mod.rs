@@ -708,7 +708,14 @@ impl Recall {
     pub async fn zoom(&self, th: &str, id: u64, n: u64, at: usize) -> String {
         let leaves = self.leaves(th).await; let count = leaves.len() as u64;
         let kept = self.kept(th, &leaves).await;
-        let zone = match self.bots.upgrade() { Some(b) => { let w = b.world_read().await; let z = super::clock::Zones { settings: &w.settings }; z.rule(&z.person()) } None => None }.unwrap_or_else(super::clock::TzRule::utc0);
+        let zone = match self.bots.upgrade() {
+            Some(b) => {
+                let settings = { b.world_read().await.settings.clone() };
+                let z = super::clock::Zones { settings: &settings };
+                z.rule(&z.person())
+            }
+            None => None,
+        }.unwrap_or_else(super::clock::TzRule::utc0);
         let (store, noted_lens, noted_texts, leaf_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone(), self.leaf_texts.clone());
         tokio::task::spawn_blocking(move || {
             let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
@@ -757,7 +764,14 @@ impl Recall {
         let home = self.hub.cfg.home.clone();
         if !force && self.measured.lock().unwrap().get(th) == Some(&sig) { if let Some(v) = progress::shown(&home, th) { return v } }
         let p = self.measure(th).await;
-        let zone = match self.bots.upgrade() { Some(b) => { let w = b.world_read().await; let z = super::clock::Zones { settings: &w.settings }; z.rule(&z.person()) } None => None }.unwrap_or_else(super::clock::TzRule::utc0);
+        let zone = match self.bots.upgrade() {
+            Some(b) => {
+                let settings = { b.world_read().await.settings.clone() };
+                let z = super::clock::Zones { settings: &settings };
+                z.rule(&z.person())
+            }
+            None => None,
+        }.unwrap_or_else(super::clock::TzRule::utc0);
         let v = progress::json(&p, &|t| { let w = zone.wall(t); format!("{:02}:{:02}", w % 86400 / 3600, w % 3600 / 60) });
         self.measured.lock().unwrap().insert(th.to_string(), sig);
         if progress::keep(&home, th, v.clone()) { let _ = self.hub.frames.send(json!({"t":"memory","thread":th})); self.hub.bump_views(); }

@@ -120,22 +120,26 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
     if !uber { v["delete"] = json!({"label":"Delete bot","action":"bot-delete","value":bot,"ask":delete_ask(&me.name)}); }
     // Settings: its name and cat, the control setup's Your uberbot draws (present/onboard_uber.rs), its presses `bot-cat` (present/screen.rs)
     if on == "settings" { v["catpick"] = crate::present::onboard_uber::cat_row(&format!("bcn.{bot}"), &format!("bcc.{bot}"), &me.name, "", (!me.auto).then_some(me.look), &me.color, "bot-cat", Some("Save name"), ""); }
-    if tab_of_world(&w, bot, on, now, from, &mut v) {
-        // Routines: the one whose turn is running now says so (its Run does nothing until it ends: routines.rs `routine_run`).
-        // Drop `bots.world` before calling `turn_running` so `state.read` is never nested under `bots.world`.
-        if on == "routines" && !uber {
-            let lasts: Vec<u64> = v["routines"].as_array().into_iter().flatten()
-                .map(|r| w.routines.get(r["id"].as_str().unwrap_or("")).map_or(0, |x| x.last))
-                .collect();
-            drop(w);
-            let busy = turn_running(&me.thread);
-            if let Some(rs) = v["routines"].as_array_mut() {
-                for (r, last) in rs.iter_mut().zip(lasts) {
-                    r["running"] = json!(routine_running(busy, last, now));
-                }
+    // Routines tab: snapshot cheap Arc `DiskMap` + bot routines and drop `bots.world` BEFORE
+    // running `Zones::rule` DiskMap preads, cron schedule evaluation, and `turn_running` (`state.read`).
+    if on == "routines" {
+        let settings = w.settings.clone();
+        let mut rs: Vec<super::world::Routine> = w.routines.values().filter(|r| r.bot == bot && !r.deleted).cloned().collect();
+        drop(w);
+        rs.sort_by(|a, c| a.id.cmp(&c.id));
+        let z = super::clock::Zones { settings: &settings };
+        let busy = if !uber { turn_running(&me.thread) } else { false };
+        v["routines"] = rs.iter().map(|r| {
+            let s = super::sched_text::row(&z, r, now);
+            let mut row = json!({"id":r.id,"name":r.name,"cron":r.cron,"when":s.when,"prompt":r.prompt,"on":r.on,"last":ago(now, r.last),"ran":ran_text(now, r.last),"kind":s.kind,"label":s.when,"next":s.next_text,"rel":s.rel,"done":s.done});
+            if !uber {
+                row["running"] = json!(routine_running(busy, r.last, now));
             }
-            return (chat_th, Some(v));
-        }
+            row
+        }).collect();
+        return (chat_th, Some(v));
+    }
+    if tab_of_world(&w, bot, on, now, from, &mut v) {
         // Settings: the memory tree's state (its engine reads the world itself)
         if on == "settings" && v["recall"].is_object() { drop(w); if let Some(rc) = b.recall.get() { let (n, lines, left) = rc.stats(&me.thread).await; v["recall"]["messages"] = json!(n); v["recall"]["lines"] = json!(lines); v["recall"]["left"] = json!(left); if v["recall"]["on"] == true && rc.on(&me.thread) { v["recall"]["progress"] = rc.publish(&me.thread, false).await; } } }
         return (chat_th, Some(v));

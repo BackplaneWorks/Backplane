@@ -718,6 +718,8 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         proj_has_kid: bool,
         need_settled_sort: bool,
         collect_settled: bool,
+        pinned_has_key: bool,
+        active_has_key: bool,
         settled_count: usize,
         standalone_settled: usize,
         pinned: Vec<(&'a str, &'a Thread)>,
@@ -744,6 +746,8 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
             proj_has_kid,
             need_settled_sort,
             collect_settled,
+            pinned_has_key: false,
+            active_has_key: false,
             settled_count: 0,
             standalone_settled: 0,
             pinned: Vec::new(),
@@ -778,8 +782,18 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
             if t.deleted { continue }
             let until = if has_snooze && (bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
             match shelf_at(t, until, o.now) {
-                Shelf::Pinned => b.pinned.push((id.as_str(), t)),
-                Shelf::Active => b.active.push((id.as_str(), t)),
+                Shelf::Pinned => {
+                    if has_order_keys && !b.pinned_has_key && !order_key_hex(st, id.as_str(), "pinned").is_empty() {
+                        b.pinned_has_key = true;
+                    }
+                    b.pinned.push((id.as_str(), t));
+                }
+                Shelf::Active => {
+                    if has_order_keys && !b.active_has_key && !order_key_hex(st, id.as_str(), "active").is_empty() {
+                        b.active_has_key = true;
+                    }
+                    b.active.push((id.as_str(), t));
+                }
                 Shelf::Settled => {
                     b.settled_count += 1;
                     if b.need_settled_sort {
@@ -822,14 +836,14 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     let mut kbuf = String::with_capacity(48);
     for mut b in buckets {
         if b.pinned.len() > 1 {
-            if has_order_keys {
+            if b.pinned_has_key {
                 b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "pinned", ia, ta, ib, tb).then_with(|| ia.cmp(ib)));
             } else {
-                b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| rank(tb).cmp(&rank(ta)).then_with(|| ia.cmp(ib)));
+                b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| ta.pinned_at.cmp(&tb.pinned_at).then_with(|| rank(tb).cmp(&rank(ta))).then_with(|| ia.cmp(ib)));
             }
         }
         if b.active.len() > 1 {
-            if has_order_keys {
+            if b.active_has_key {
                 b.active.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "active", ia, ta, ib, tb).then_with(|| ia.cmp(ib)));
             } else {
                 b.active.sort_unstable_by(|(ia, ta), (ib, tb)| rank(tb).cmp(&rank(ta)).then_with(|| ia.cmp(ib)));

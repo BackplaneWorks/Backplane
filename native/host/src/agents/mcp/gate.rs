@@ -127,8 +127,9 @@ impl Caller<'_> {
             return Err(Denial::new("not a local pilot read"));
         }
         let ag = self.ag;
+        let is_running = !strict || ag.world().await.running(self.thread);
         if strict
-            && (!ag.world().await.running(self.thread)
+            && (!is_running
                 || if kicad {
                     !super::kicad_code::enabled(ag).await
                 } else {
