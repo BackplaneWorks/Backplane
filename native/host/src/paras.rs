@@ -1,6 +1,6 @@
-//! The finished paragraphs of a reply an agent is still writing. A desktop view that asks (`paragraphs: 1` in its requests) shows them above
-//! "Working"; the message takes their place when it is posted. Memory only: the log, notifications, read marks, search, speech, bots, phones
-//! and the web client know the posted message alone. `BACKPLANE_PARAGRAPHS=0` turns it off: a reply shows once it is whole.
+//! The finished paragraphs of a reply an agent is still writing. A desktop view that asks (`paragraphs: 1` in its requests) and a web
+//! or phone subscription that asks (`paras: 1`, data/live.rs) show them above "Working"; the message takes their place when it is posted. Memory
+//! only: the log, notifications, read marks, search, speech and bots know the posted message alone. `BACKPLANE_PARAGRAPHS=0` turns it off: a reply shows once it is whole.
 //!
 //! A paragraph is finished when a line that is not indented has begun after a blank line, or after a closing code fence. The chat's Markdown
 //! (bp-md block.rs) holds no open block there, so what is shown draws exactly as the start of the whole message will. A code block (however
@@ -8,7 +8,7 @@
 //! and a heading waits for what stands under it. The last paragraph comes with the message.
 use crate::settings::mask;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{atomic::{AtomicU64, Ordering::Relaxed}, Mutex, MutexGuard};
 use tokio::sync::broadcast;
 
@@ -16,6 +16,7 @@ use tokio::sync::broadcast;
 const CAP: usize = 262_144;
 /// Every step sends the whole row again. Past this much text a step adds at least a sixteenth, so a long reply costs its length times a constant.
 const SMALL: usize = 8_192;
+const TOOK: usize = 4_096;
 
 fn lead(l: &str) -> &str { l.trim_start_matches(|c: char| c == ' ' || ('\t'..='\r').contains(&c)) }
 fn outdented(l: &str) -> bool { l.chars().next().is_some_and(|c| !c.is_whitespace()) }
@@ -110,12 +111,14 @@ pub struct Paras {
     /// the conversation each connection that asked for paragraphs shows
     views: Mutex<HashMap<u64, String>>,
     next: AtomicU64,
+    /// the rows a log line took away (a row's number, the line's one-based seq), the newest `TOOK` of them: a data socket that is behind keeps a row until it sends that line
+    took: Mutex<VecDeque<(u64, u64)>>,
     /// the thread that has a new paragraph, or lost what it showed (`dropped`)
     pub grew: broadcast::Sender<String>,
 }
 impl Default for Paras { fn default() -> Self { Self::new(std::env::var("BACKPLANE_PARAGRAPHS").map_or(true, |v| !matches!(v.trim(), "0" | "off" | "false"))) } }
 impl Paras {
-    pub fn new(on: bool) -> Self { Self { on, threads: Default::default(), views: Default::default(), next: AtomicU64::new(1), grew: broadcast::channel(256).0 } }
+    pub fn new(on: bool) -> Self { Self { on, threads: Default::default(), views: Default::default(), next: AtomicU64::new(1), took: Default::default(), grew: broadcast::channel(256).0 } }
     fn held(&self) -> MutexGuard<'_, HashMap<String, Vec<Stream>>> { self.threads.lock().unwrap_or_else(|e| e.into_inner()) }
 
     /// More of the reply `thread`'s agent is writing, unmasked. A linked machine's text comes masked piece by piece with that machine's secrets,
@@ -167,10 +170,15 @@ impl Paras {
         if had { let _ = self.grew.send(thread.to_string()); }
     }
     /// Called with the model's write lock held, as these events join it: a view reads the thread with either the paragraphs or their message.
-    pub fn committed(&self, events: &[Value]) {
+    /// `first`: the seq of the first one's log line.
+    pub fn committed(&self, first: u64, events: &[Value]) {
         let mut g = self.held();
         if g.is_empty() { return }
-        for e in events {
+        let took = |gone: &[Stream], seq: u64| {
+            let mut t = self.took.lock().unwrap_or_else(|e| e.into_inner());
+            t.extend(gone.iter().filter(|s| !s.shown.is_empty()).map(|s| (s.n, seq))); let over = t.len().saturating_sub(TOOK); t.drain(..over);
+        };
+        for (e, seq) in events.iter().zip(first..) {
             let th = e["thread"].as_str().unwrap_or("");
             let Some(v) = g.get_mut(th) else { continue };
             match e["$"].as_str() {
@@ -179,9 +187,9 @@ impl Paras {
                     // masked again: a secret saved since the paragraph showed is masked in the message. Messages come in the order they were
                     // written, so an older reply still held will have none.
                     let is = |s: &Stream| s.ended && text.trim_start().starts_with(mask::mask(&s.shown).trim_start());
-                    if let Some(i) = v.iter().position(is) { v.drain(..=i); }
+                    if let Some(i) = v.iter().position(is) { took(&v[..=i], seq); v.drain(..=i); }
                 }
-                Some("TurnChanged") if e["state"] != "running" => v.clear(),
+                Some("TurnChanged") if e["state"] != "running" => { took(v, seq); v.clear() }
                 _ => {}
             }
             if v.is_empty() { g.remove(th); }
@@ -190,6 +198,14 @@ impl Paras {
     /// What `thread` shows of its replies not posted yet, oldest first: (row id, text).
     pub fn shown(&self, thread: &str) -> Vec<(String, String)> {
         self.held().get(thread).into_iter().flatten().filter(|s| !s.shown.is_empty()).map(|s| (format!("@paras:{thread}:{}", s.n), mask::mask(&s.shown))).collect()
+    }
+    /// Leaves in `rows` (id, text) those that still show to a client that was sent the log's first `upto` lines: a row whose message comes later stays.
+    pub fn left(&self, rows: &mut Vec<(String, String)>, upto: u64) {
+        let g = self.held(); let t = self.took.lock().unwrap_or_else(|e| e.into_inner());
+        rows.retain(|(id, _)| {
+            let Some((th, n)) = id.strip_prefix("@paras:").and_then(|r| r.rsplit_once(':')).and_then(|(th, n)| Some((th, n.parse::<u64>().ok()?))) else { return false };
+            g.get(th).is_some_and(|v| v.iter().any(|s| s.n == n)) || t.iter().rev().any(|(x, seq)| *x == n && *seq > upto)
+        });
     }
     pub fn watch(&self, client: u64, thread: Option<&str>) {
         let mut g = self.views.lock().unwrap_or_else(|e| e.into_inner());

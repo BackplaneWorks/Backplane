@@ -7,6 +7,7 @@ pub(crate) mod asks;
 pub(crate) mod ext;
 pub(crate) mod positional;
 pub(crate) mod link;
+mod live;
 mod open;
 pub mod term;
 pub mod webpolicy;
@@ -28,7 +29,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -2073,7 +2074,9 @@ fn value_hash_u64(v: &Value) -> u64 {
 #[derive(Default)]
 struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
-    sub_held: HashMap<u64, HashMap<String, String>> }
+    sub_held: HashMap<u64, HashMap<String, String>>,
+    /// `paras:1` thread subscriptions: the finished paragraphs each one's client holds
+    live: live::Live }
 impl Subs {
     /// Unlike the global phone feed, page addresses and handoff state belong
     /// only to panes that asked to watch this particular browser.
@@ -2151,7 +2154,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     let mut last_in: HashMap<String, crate::present::thread::Turnk> = HashMap::new();
     let mut viewed: Vec<(u64, String, String)> = vec![];
     let mut allowances = HashSet::new();
-    for l in lines {
+    for (l, seq) in lines.iter().zip(start + 1..) {
         let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
         let opened = if s(&e, "$") == "AskClosed" { ask_opened(hub, s(&e, "id")) } else { None };
         let th = if matches!(s(&e, "$"), "ThreadCreated" | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke" | "ThreadMerged" | "ThreadArchived" | "ThreadPinned" | "ThreadForked" | "ThreadProjectSet" | "ProviderSet" | "ModesSet" | "ThreadDeleted") { s(&e, "id") } else if let Some(o) = &opened { s(o, "thread") } else { s(&e, "thread") }.to_string();
@@ -2272,7 +2275,12 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
         if !th.is_empty() && !matches!(s(&e, "$"), "ThreadDeleted") && !th.starts_with("remind") { if !upsert.contains(&th) { upsert.push(th.clone()) } }
         if let Some(mut en) = entry {
             push_projects(hub, std::slice::from_mut(&mut en));
-            for sub in subs.threads(&th) { out.push(d(sub, "entry", json!({"thread":th,"entry":en}))) }
+            let reply = s(&e, "$") == "MessagePosted" && s(&e, "role") == "assistant";
+            for sub in subs.threads(&th) {
+                let mut body = json!({"thread":th,"entry":en});
+                if let Some(ids) = if reply { subs.live.beside(hub, sub, seq) } else { None } { body["paras"] = ids }
+                out.push(d(sub, "entry", body))
+            }
         }
     }
     // a lock moving changes the rows of every thread with a place on it, so each open thread is sent its own again
@@ -2490,7 +2498,8 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
     let res = match m {
         "subscribe" => match (s(&p, "topic"), s(&p, "thread")) {
             ("lists", _) => { subs.next += 1; subs.subs.push((subs.next, Topic::Lists)); Ok(json!({"sub":subs.next})) }
-            ("thread", th) if hub.model().await.threads.get(th).map_or(false, |t| !t.deleted) || hub.far().map_or(false, |f| f.has(th)) => { subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.into()))); far_seed(hub, subs, th); Ok(json!({"sub":subs.next})) }
+            ("thread", th) if hub.model().await.threads.get(th).map_or(false, |t| !t.deleted) || hub.far().map_or(false, |f| f.has(th)) => { subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.into()))); far_seed(hub, subs, th);
+                let mut r = json!({"sub":subs.next}); if live::asked(&p) { live::caught_up(hub, subs.live.seen).await; r["paras"] = live::begin(hub, &mut subs.live, subs.next, th).await } Ok(r) }
             ("browser", th) if ext::known_any(hub, &*hub.model().await, th) => {
                 subs.next += 1;
                 // Native phones use this owner for shot notifications and the JPEG path.
@@ -2511,7 +2520,7 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
             ("sub", _) => Err(err("unknown thread or key")),
             _ => Err(err("topic: lists, thread, browser or sub")),
         },
-        "unsubscribe" => { let n = p["sub"].as_u64().unwrap_or(0); subs.subs.retain(|(i, _)| *i != n); subs.sub_held.remove(&n); Ok(json!({})) }
+        "unsubscribe" => { let n = p["sub"].as_u64().unwrap_or(0); subs.subs.retain(|(i, _)| *i != n); subs.sub_held.remove(&n); subs.live.drop_sub(n); Ok(json!({})) }
         // feature "open": the thread's page and panels in one reply, by hashed parts (data/open.rs)
         "thread.open" => open::thread_open(hub, c, subs, &p, is_browser).await,
         // feature "shell": the sidebar in one reply, by hashed parts per project (data/open.rs)
@@ -2694,7 +2703,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&json!({"t":"info","info":{crate::settings::provider_notice::INFO_KEY:val}}), json_mode)).await? { return Ok(()) }
     }
     let (late_tx, mut late_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    let mut subs = Subs::default();
+    let mut subs = Subs::default(); subs.live.seen = seen;
+    let mut grew = hub.paras.grew.subscribe();
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
     let mut far_beat = tokio::time::interval(Duration::from_millis(2000)); far_beat.tick().await;
     let mut swarm_marks: Option<HashMap<String, String>> = None;
@@ -2782,7 +2792,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
             // inbound requests and heartbeats can run without waking every client.
             n = async { if catching_up { Ok(0) } else { changes.recv().await } } => {
                 if let Err(tokio::sync::broadcast::error::RecvError::Closed) = n { return Ok(()) }
-                let len = hub.store.len();
+                let mut len = hub.store.len();
+                // the log is written a moment before the model has it, and only then is it known which paragraphs a message took
+                if subs.live.any() { len = len.min(hub.model().await.lines as usize) }
                 let mut sent = false;
                 if len > seen {
                     let lines = hub.store.range(seen, len.min(seen + 2000))?;
@@ -2792,8 +2804,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         let f = json!({"t":"streamer","on":on});
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&f, json_mode)).await? { return Ok(()) }
                     }
-                    let pushes = deltas(&hub, seen, &lines, &mut subs).await;
-                    seen += lines.len();
+                    let mut pushes = deltas(&hub, seen, &lines, &mut subs).await;
+                    seen += lines.len(); subs.live.seen = seen;
+                    pushes.extend(subs.live.gone(&hub, seen));
                     let inv_changed = lines.iter().any(|l| l.contains("\"accounts.inventory\""));
                     let home_changed = lines.iter().any(|l| l.contains("\"home.moving\"") || l.contains("\"home.at\""));
                     for mut f in pushes {
@@ -2840,6 +2853,15 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     }
                 }
             }
+            // the finished paragraphs of a reply being written, for the subscriptions that asked (data/live.rs)
+            g = grew.recv() => match g {
+                Ok(th) => subs.live.grew(Some(&th)),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => subs.live.grew(None),
+                Err(_) => return Ok(()),
+            },
+            _ = subs.live.wait() => for p in subs.live.pushes(&hub).await {
+                if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&p, json_mode)).await? { return Ok(()) }
+            },
             o = outbox.recv() => { let Some(o) = o else { return Ok(()) };
                 match o { Out::Close => { if browser.is_some() { let _ = tx.send(Message::Close(None)).await; } return Ok(()) }
                     // a viewer's plot frames (binary CBOR) and its small announcements; anything else the hub pushes is for the other clients
