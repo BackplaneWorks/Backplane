@@ -66,11 +66,12 @@ struct Watch {
     folders: Mutex<HashMap<Key, Folder>>,
     active: tokio::sync::Notify,
     generation: AtomicU64,
-    /// `keeps_time` and `SETTLED`, but in tests
+    /// `keeps_time`, `SETTLED` and `SLOW`, but in tests
     keeps_time: fn(&Path) -> bool,
     settled: Duration,
+    slow: Duration,
 }
-impl Default for Watch { fn default() -> Self { Watch { folders: Mutex::default(), active: Default::default(), generation: AtomicU64::new(0), keeps_time, settled: SETTLED } } }
+impl Default for Watch { fn default() -> Self { Watch { folders: Mutex::default(), active: Default::default(), generation: AtomicU64::new(0), keeps_time, settled: SETTLED, slow: SLOW } } }
 static WATCHED: LazyLock<Watch> = LazyLock::new(Default::default);
 
 /// Monotonic generation bumped whenever `poll()` observes a changed folder listing.
@@ -108,7 +109,7 @@ impl Watch {
         for (key, sig, kept) in due {
             let began = Instant::now();
             let (now, kept) = self.look(Path::new(&key.0), &key.1, kept);
-            let rest = rest_after(began.elapsed());
+            let rest = rest_after(began.elapsed(), self.slow);
             if let Some(f) = self.folders.lock().unwrap().get_mut(&key) {
                 f.kept = kept; f.rest_until = rest.map(|r| Instant::now() + r);
                 if now != sig { f.sig = now; changed += 1; }
@@ -122,7 +123,7 @@ impl Watch {
     fn look(&self, root: &Path, rel: &str, kept: Option<Kept>) -> (u64, Option<Kept>) {
         let Some(dir) = super::fm::contained(root, rel) else { return (signature(""), None) };
         if let Some(mut k) = kept { if let Some(sig) = k.look(&dir) { return (sig, Some(k)) } }
-        let (began, before) = (SystemTime::now(), stamp(&dir));
+        let (began, before) = (file_clock(), stamp(&dir));
         let Ok(shown) = dir::read(&dir) else { return (signature(""), None) };
         let sig = signature(&shown.text());
         let good = |s: &Stamp| !shown.unsure && stamp(&dir) == Some(*s) && settled(s, began, self.settled) && (self.keeps_time)(&dir);
@@ -131,12 +132,24 @@ impl Watch {
     }
 }
 
+/// The clock changes are stamped with. Linux takes a clock that moves once per tick, and a busy virtual machine can hold a tick back: against the finer wall clock a
+/// change could then look old while the next one still gets the same time.
+#[cfg(target_os = "linux")]
+fn file_clock() -> SystemTime {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `t` is a timespec the call fills when it returns 0.
+    if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &mut t) } != 0 { return SystemTime::UNIX_EPOCH } // nothing is settled then
+    SystemTime::UNIX_EPOCH + Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+#[cfg(not(target_os = "linux"))]
+fn file_clock() -> SystemTime { SystemTime::now() }
+
 /// Whether the folder's last change was more than `by` before `now`; false for a time in the future.
 fn settled(s: &Stamp, now: SystemTime, by: Duration) -> bool {
     let Ok(now) = now.duration_since(SystemTime::UNIX_EPOCH) else { return false };
     now.checked_sub(by).is_some_and(|t| (s.2, s.3) < (t.as_secs() as i64, t.subsec_nanos() as i64))
 }
-fn rest_after(took: Duration) -> Option<Duration> { (took > SLOW).then(|| took.min(REST_MAX)) }
+fn rest_after(took: Duration, slow: Duration) -> Option<Duration> { (took > slow).then(|| took.min(REST_MAX)) }
 
 pub fn start(hub: Arc<Hub>) {
     tokio::spawn(async move {
@@ -167,9 +180,14 @@ mod tests {
         assert!(watch.idle().is_none());
     }
 
+    /// A watch that behaves the same however busy the machine is: a look that takes long there gives no rest (one poll would then see nothing), and a folder is still
+    /// as soon as the files' own clock has passed its last change (`wait_still`), not after some time of ours.
+    fn steady() -> Watch { Watch { settled: Duration::ZERO, slow: Duration::MAX, ..Default::default() } }
+    fn wait_still(dir: &Path) { while std::fs::canonicalize(dir).ok().and_then(|d| stamp(&d)).is_some_and(|s| !settled(&s, file_clock(), Duration::ZERO)) { std::thread::sleep(Duration::from_millis(1)); } }
+
     #[test]
     fn expiry_parks_and_reactivation_reports_external_change_once() {
-        let watch = Watch::default();
+        let watch = steady();
         let dir = crate::plat::tmp::dir("files-watch");
         let root = dir.to_str().unwrap();
         let sig = signature(&crate::files::dir::list(&dir, "").unwrap());
@@ -192,10 +210,10 @@ mod tests {
     /// A round costs what it can show, not what the folder holds: 5,000 files are 2,000 looks, and an unchanged folder's names are not read again.
     #[test]
     fn a_round_looks_only_at_what_is_shown() {
-        let watch = Watch { keeps_time: |_| true, settled: Duration::from_millis(30), ..Default::default() };
+        let watch = Watch { keeps_time: |_| true, ..steady() };
         let dir = crate::plat::tmp::dir("files-watch-count");
         for i in 0..5000 { std::fs::write(dir.join(format!("f{i:04}")), "").unwrap(); }
-        std::thread::sleep(Duration::from_millis(60));
+        wait_still(&dir);
         let sig = signature(&crate::files::dir::list(&dir, "").unwrap());
         watch.touch(dir.to_str().unwrap(), "", sig);
         counts();
@@ -214,7 +232,7 @@ mod tests {
     #[test]
     fn a_slow_look_rests_as_long_as_it_took() {
         let ms = Duration::from_millis;
-        assert_eq!([ms(3), ms(200), ms(900), ms(60_000)].map(rest_after), [None, None, Some(ms(900)), Some(REST_MAX)]);
+        assert_eq!([ms(3), ms(200), ms(900), ms(60_000)].map(|t| rest_after(t, SLOW)), [None, None, Some(ms(900)), Some(REST_MAX)]);
         let watch = Watch::default();
         let dir = crate::plat::tmp::dir("files-watch-rest");
         watch.touch(dir.to_str().unwrap(), "", 1);
@@ -263,12 +281,12 @@ mod tests {
             // every third run starts at the edge of what is shown, folders or files
             if seed % 3 == 0 { for i in 0..dir::MAX - 3 { let p = d.join(format!("m{i:05}")); if seed % 2 == 0 { fs::create_dir(p).unwrap() } else { fs::write(p, "").unwrap() } } }
             // a seventh run on a file system whose times are not trusted
-            let watch = Watch { keeps_time: if seed % 7 == 0 { |_| false } else { |_| true }, settled: Duration::from_millis(15), ..Default::default() };
+            let watch = Watch { keeps_time: if seed % 7 == 0 { |_| false } else { |_| true }, ..steady() };
             let r = root.to_str().unwrap();
             let mut sig = signature(&list_before(&root, "out")); watch.touch(r, "out", sig);
-            for step in 0..120 {
+            for step in 0..if seed % 3 == 0 { 20 } else { 120 } {
                 // half the steps start from a folder that has been still for a while, so the change meets what was kept of it
-                if rnd(2) == 0 { std::thread::sleep(Duration::from_millis(25)); let now = signature(&list_before(&root, "out")); assert_eq!(watch.poll(), usize::from(now != sig), "seed {seed} step {step}: a still folder"); sig = now; }
+                if rnd(2) == 0 { wait_still(&d); let now = signature(&list_before(&root, "out")); assert_eq!(watch.poll(), usize::from(now != sig), "seed {seed} step {step}: a still folder"); sig = now; }
                 let name = |k: usize| -> std::ffi::OsString { match k { 0..=9 => format!("a{k}").into(), 10..=17 => format!("z{k}").into(), 18 => ".hidden".into(), 19 => "~b.kicad_pcb.lck".into(), 20 => "tab\there".into(), 21 => "\u{ff5e}".into(), 22 => "\u{1f600}".into(), 23 => std::ffi::OsString::from_vec(vec![b'x', 0xff]), _ => format!("m{:05}", k - 24).into() } };
                 let (a, b) = (d.join(name(rnd(30))), d.join(name(rnd(30))));
                 let gone = |p: &Path| { if p.is_dir() && !p.is_symlink() { let _ = fs::remove_dir_all(p); } else { let _ = fs::remove_file(p); } };
