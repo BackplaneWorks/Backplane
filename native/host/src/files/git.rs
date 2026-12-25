@@ -24,6 +24,23 @@ pub struct Ran { pub code: i32, pub out: String }
 /// Every program `spawn_in` started, (folder, program, arguments): what a test counts, by its own folder.
 #[cfg(test)] pub static STARTED: std::sync::Mutex<Vec<(String, String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)] pub fn started(cwd: &str) -> Vec<Vec<String>> { STARTED.lock().unwrap().iter().filter(|(d, c, _)| d == cwd && c == "git").map(|x| x.2.clone()).collect() }
+/// git for `args`: the real program instead of macOS's or Git for Windows' wrapper around it (bp_plat::realgit) for the commands below, which are
+/// nearly all the hub starts. They run no hook and no fsmonitor here (GIT_ENV), and what one may still start (a person's own filter, a partial
+/// clone's fetch) sees the wrapper's environment. Any other command, and one given variables that are not git's own, starts `git` as before;
+/// so does everything on Linux.
+fn git_cmd(args: &[&str], env: &[(&str, &str)]) -> tokio::process::Command {
+    #[cfg(any(target_os = "macos", windows))]
+    if past_the_wrapper(args, env) { if let Some(g) = bp_plat::realgit::find() {
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &g.program); c.envs(g.env.iter().map(|(k, v)| (k, v))); return c
+    } }
+    let _ = (args, env);
+    crate::proc::tokio_cmd(crate::proc::Kind::Local, "git")
+}
+#[cfg(any(target_os = "macos", windows, test))]
+fn past_the_wrapper(args: &[&str], env: &[(&str, &str)]) -> bool {
+    env.iter().all(|(k, _)| k.starts_with("GIT_")) && subcommand(args).is_some_and(|i| matches!(args[i], "rev-parse" | "for-each-ref" | "ls-files" | "ls-tree" | "cat-file" | "status"
+        | "diff" | "diff-tree" | "log" | "rev-list" | "merge-base" | "show-ref" | "config" | "write-tree" | "add"))
+}
 
 /// P.Proc.run: `cmd args` in `cwd`, stdin closed (or fed `stdin`), stdout then stderr, code 127 when it cannot start.
 async fn spawn(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool) -> Ran { spawn_in(cmd, args, cwd, env, kill, write, None).await }
@@ -35,7 +52,7 @@ async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kil
     // a copy of a log runs no network command (copy.rs: curl, gh, ssh, git push/fetch..., also through sh -c)
     if crate::copy::refused(cmd, args) { return Ran { code: 126, out: crate::copy::refusal(cmd) } }
     #[cfg(test)] STARTED.lock().unwrap().push((cwd.to_string(), cmd.to_string(), args.iter().map(|a| a.to_string()).collect()));
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, cmd);
+    let mut c = if cmd == "git" { git_cmd(args, env) } else { crate::proc::tokio_cmd(crate::proc::Kind::Local, cmd) };
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(env.iter().copied()).kill_on_drop(kill);
     // a listed read on a copy must not refresh the real repository's index or take its lock while a live agent works there (git status would)
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
@@ -326,25 +343,27 @@ pub async fn worktree_add(top: &str, args: &[&str]) -> Ran {
 /// filters, so skipping the pre-flight `git config` spawn saves an entire process launch per call
 /// (critical on Windows, #2310).
 pub fn needs_safe_env(args: &[&str]) -> bool {
+    let Some(i) = subcommand(args) else { return true };
+    match args[i] {
+        "rev-parse" | "for-each-ref" | "symbolic-ref" | "update-ref" | "commit-tree"
+        | "write-tree" | "ls-files" | "log" | "merge-base" | "config" | "rev-list"
+        | "show-ref" | "--version" => false,
+        "cat-file" => args[i + 1..].iter().any(|x| *x == "--filters" || *x == "--textconv"),
+        _ => true,
+    }
+}
+/// Where git's own options end and its subcommand is.
+fn subcommand(args: &[&str]) -> Option<usize> {
     let mut i = 0;
     while i < args.len() {
-        let a = args[i];
-        match a {
-            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => { i += 2; continue }
-            _ if a.starts_with("--git-dir=") || a.starts_with("--work-tree=") || a.starts_with("--namespace=") => { i += 1; continue }
-            "--no-pager" | "-p" | "--paginate" | "--bare" | "--no-replace-objects" | "--literal-pathspecs" | "--glob-pathspecs" | "--noglob-pathspecs" | "--icase-pathspecs" | "--no-optional-locks" => { i += 1; continue }
-            _ => {
-                return match a {
-                    "rev-parse" | "for-each-ref" | "symbolic-ref" | "update-ref" | "commit-tree"
-                    | "write-tree" | "ls-files" | "log" | "merge-base" | "config" | "rev-list"
-                    | "show-ref" | "--version" => false,
-                    "cat-file" => args[i + 1..].iter().any(|x| *x == "--filters" || *x == "--textconv"),
-                    _ => true,
-                };
-            }
+        match args[i] {
+            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => i += 2,
+            a if a.starts_with("--git-dir=") || a.starts_with("--work-tree=") || a.starts_with("--namespace=") => i += 1,
+            "--no-pager" | "-p" | "--paginate" | "--bare" | "--no-replace-objects" | "--literal-pathspecs" | "--glob-pathspecs" | "--noglob-pathspecs" | "--icase-pathspecs" | "--no-optional-locks" => i += 1,
+            _ => return Some(i),
         }
     }
-    true
+    None
 }
 /// `f` with `cwd`'s safe environment read once if not already held for `cwd`.
 pub(crate) async fn with_safe_if_needed<F: std::future::Future>(cwd: &str, f: F) -> F::Output {
@@ -401,7 +420,7 @@ pub(crate) async fn run_stdout_bytes_ro(cwd: &str, args: &[&str]) -> Result<Vec<
 async fn stdout_bytes(cwd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     if cwd.is_empty() { return Err("No working folder: refusing to use the hub working directory".into()) }
     if crate::copy::refused("git", args) { return Err(crate::copy::refusal("git")) }
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
+    let mut c = git_cmd(args, &[]);
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied());
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
     match crate::proc::output(&mut c).await {
@@ -586,7 +605,7 @@ async fn capped(cwd: &str, args: &[&str], env: &[(&str, &str)], safe: bool) -> R
     if crate::copy::refused("git", args) { return Ran { code: 126, out: crate::copy::refusal("git") } }
     let held = if safe { SAFE_HELD.try_with(|(c, e)| (c == cwd).then(|| e.clone())).ok().flatten() } else { Some(vec![]) };
     let extra = match held { Some(e) => e, None => safe_env(cwd).await };
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
+    let mut c = git_cmd(args, env);
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(extra.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(false);
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
     // git's stdout read a line at a time through the cap, as the script's pipe into awk did: a huge diff is never held whole
@@ -651,7 +670,7 @@ pub(crate) async fn run_ro_bytes(cwd: &str, args: &[&str], env: &[(&str, &str)])
     if crate::copy::refused("git", args) { return Err(crate::copy::refusal("git")) }
     let held = SAFE_HELD.try_with(|(c, e)| (c == cwd).then(|| e.clone())).ok().flatten();
     let safe = match held { Some(e) => e, None => safe_env(cwd).await };
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
+    let mut c = git_cmd(args, env);
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(safe.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(true);
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
     match crate::proc::output(&mut c).await {
@@ -1018,6 +1037,40 @@ pub async fn act(cwd: &str, action: &str, message: &str, title: &str, body: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn only_reads_add_and_write_tree_go_past_gits_wrapper() {
+        for a in [&["rev-parse", "HEAD"][..], &["-c", "core.quotepath=false", "status", "--porcelain=v1"], &["--literal-pathspecs", "add", "-f"], &["write-tree"], &["config", "--get-regexp", "x"]] { assert!(past_the_wrapper(a, &[("GIT_INDEX_FILE", "i")]), "{a:?}") }
+        // hooks, passwords, the network, a checkout; an alias or a word that is no command of the list
+        for a in ["commit", "push", "fetch", "pull", "clone", "merge", "rebase", "checkout", "switch", "restore", "worktree", "stash", "submodule", "ls-remote", "remote", "lfs", "init", "update-ref", "commit-tree", "co"] { assert!(!past_the_wrapper(&[a], &[]), "{a}") }
+        assert!(!past_the_wrapper(&["-c", "status"], &[]) && !past_the_wrapper(&[], &[]));
+        assert!(!past_the_wrapper(&["status"], &[("PATH", "/x")]), "a caller's own search path decides");
+    }
+    /// A program git starts sees the same environment, byte for byte, with and without the wrapper. A filter of the person's own (their global
+    /// configuration, which `safe_env` leaves alone) is what `add` can start; an alias shows it for any other.
+    #[cfg(any(target_os = "macos", windows))]
+    #[tokio::test] async fn past_the_wrapper_a_filter_and_an_alias_see_the_wrappers_environment() {
+        let mut real = None;
+        for _ in 0..500 { real = bp_plat::realgit::find(); if real.is_some() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+        let Some(real) = real else { eprintln!("the git on PATH has no wrapper: skipped"); return };
+        let d = crate::plat::tmp::dir("past-wrapper"); let cwd = d.to_string_lossy().replace('\\', "/");
+        assert_eq!(proc("git", &["init", "-q"], &cwd, &[]).await.code, 0);
+        std::fs::write(d.join(".gitattributes"), "*.x filter=show\n").unwrap();
+        let mut seen: Vec<String> = vec![];
+        for direct in [false, true] {
+            std::fs::write(d.join("a.x"), format!("{direct}\n")).unwrap();
+            for args in [&["-c", "filter.show.clean=env > seen; cat", "add", "a.x"][..], &["-c", "alias.show-env=!env > seen", "show-env"]] {
+                let mut c = if direct { let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &real.program); c.envs(real.env.iter().map(|(k, v)| (k, v))); c } else { crate::proc::tokio_cmd(crate::proc::Kind::Local, "git") };
+                let o = c.args(args).current_dir(&cwd).envs(GIT_ENV).output().await.unwrap();
+                assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+                let mut l: Vec<String> = std::fs::read_to_string(d.join("seen")).unwrap().lines().map(str::to_string).collect(); l.sort(); seen.push(l.join("\n"));
+            }
+        }
+        assert_eq!(seen[0], seen[2], "a filter's"); assert_eq!(seen[1], seen[3], "an alias's");
+        // and the call the hub makes takes that way
+        assert_eq!(git_cmd(&["status"], &[]).as_std().get_program(), real.program.as_os_str());
+        assert_eq!(git_cmd(&["commit"], &[]).as_std().get_program(), "git");
+        let _ = std::fs::remove_dir_all(&d);
+    }
     fn tmp(n: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::dir_str(&format!("git-{n}")) }
     async fn g(cwd: &str, a: &[&str]) -> Ran { proc("git", a, cwd, &[("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).await }
     /// The native index seed (index_seed, was scripts/index_seed.sh through sh): the thread's private
