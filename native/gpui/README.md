@@ -73,7 +73,7 @@ Hidden, nothing is measured or kept and no mark or listener exists. Up, it updat
     scripts/boat-job.sh --size large --artifact build/gpui-artifacts -- sh scripts/boat-build.sh        # full build + tests
     scripts/boat-job.sh --size large -- sh scripts/boat-build.sh check                                   # cargo check only
 
-Release profile: `opt-level=s`, fat LTO, `panic=abort`, one codegen unit, stripped. `native/gpui/vendor/xattr` is
+Release profile: `opt-level=3`, fat LTO, `panic=abort`, one codegen unit, stripped. `native/gpui/vendor/xattr` is
 xattr 0.2.3 with `ENOATTR` -> `ENODATA` on Linux (libc 0.2.191 dropped it).
 Needs at run time: libxcb, libxkbcommon, libxkbcommon-x11, libgcc_s, libm, libc; Vulkan is loaded at run time.
 

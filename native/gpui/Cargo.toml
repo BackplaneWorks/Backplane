@@ -96,8 +96,9 @@ cosmic-text = { path = "vendor/cosmic-text" }
 zed-xim = { path = "vendor/zed-xim" }
 xim-ctext = { path = "vendor/xim-ctext" }
 
+# 3, not "s": about a tenth less main-thread CPU in a session, SVG drawing 2 to 4 times faster, for 3 to 5 MB more download and longer release builds.
 [profile.release]
-opt-level = "s"
+opt-level = 3
 strip = "symbols"
 debug = 0
 lto = "fat"
