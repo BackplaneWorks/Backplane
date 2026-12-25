@@ -5,13 +5,15 @@
 //!
 //! Requests (this hub's clients): `home.move {to}` (a linked machine's link id or name; "back" asks the machine that holds the home now to move
 //! it here), `home.move.dismiss`, `home.status`, `hub.offer.take {id}`, `hub.offer.done {id, ok}`. Far requests (an owner's machine, signed): `home.state`,
-//! `home.adopt`, `home.secret`, `home.file`, `home.import`, `home.finish`, `home.retire`, `home.mint`, `home.pull`.
+//! `home.adopt`, `home.secret`, `home.file`, `home.log` (net/homelog.rs), `home.import` (an older sender's), `home.finish`, `home.retire`, `home.mint`, `home.pull`.
 //! Settings: `home.at` (JSON `{link, name, url, at}`: the machine that holds the home now; "" when this one does), `home.here` (on the holder:
 //! `{from, at}`). Info: `home.move` (the job's state), `hub.offer` (docs/PHONE-DATA.md: a client adds the holder to its hubs by itself).
 #[path = "botmove.rs"]
 pub mod botmove;
 #[path = "custody.rs"]
 pub mod custody;
+#[path = "homelog.rs"]
+pub mod homelog;
 
 use crate::{api::{Caller, Fut, RpcHandler}, hub::{now_ms, Hub}};
 use serde_json::{json, Value};
@@ -28,6 +30,11 @@ pub struct MoveRuntime {
     pub warn: Mutex<Vec<String>>,
     moving: Mutex<Option<Moving>>,
     seen: Mutex<Option<HashSet<[u8; 32]>>>,
+    /// held while a move from this hub is checked and made: one at a time
+    one: Arc<tokio::sync::Mutex<()>>,
+    /// one taking of lines at a time (`homelog::take`)
+    taking: tokio::sync::Mutex<()>,
+    intake: tokio::sync::Mutex<Option<homelog::Intake>>,
     preflight: Mutex<Option<HashMap<String, Value>>>,
     preflight_in_flight: Mutex<HashSet<String>>,
     pub ownership: tokio::sync::Mutex<()>,
@@ -37,7 +44,7 @@ pub struct MoveRuntime {
 pub fn humanize_move_error(target: &str, raw: &str) -> String {
     let mut s = raw.trim();
     for prefix in [
-        "home.import:", "home.file:", "home.finish:", "home.begin:",
+        "home.import:", "home.log:", "home.file:", "home.finish:", "home.begin:",
         "home.adopt:", "home.secret:", "home.state:", "home.pull:",
         "home.retire:", "home.move.preflight:", "home.reconcile:",
     ] {
@@ -297,9 +304,9 @@ pub fn carry(lines: &[String], now: u64) -> Carry {
     c.uber = ub;
     c
 }
-/// Streaming version of `carry` + `uber_lines` over `store[from..to)` in bounded 4096-line chunks,
-/// avoiding loading multi-GB logs (and archived zstd segments) whole into RAM.
-pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid: &str, now: u64) -> Result<(Carry, Vec<String>), String> {
+/// `carry` + `uber_lines` over `store[from..to)`, read 4096 lines at a time: the carried lines (then the uberbot's own ops) by their places in
+/// the log, never the lines themselves (`Carry::lines` stays empty): a log of gigabytes does not fit in memory.
+pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid: &str, now: u64) -> Result<(Carry, Vec<u32>, Vec<u32>), String> {
     const STEP: usize = 4096;
     let to = to.min(store.len());
     let (mut desk, mut bots, mut rooms, mut hooks): (HashSet<String>, HashMap<String, Value>, HashMap<String, Value>, HashMap<String, Value>) = Default::default();
@@ -337,18 +344,19 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
 
     // Pass 2: filter carried lines and collect active uberbot's UberOps in original log order.
     let mut c = Carry::default();
-    let mut ops = Vec::new();
-    let mut last_setting: HashMap<String, String> = HashMap::new();
+    let (mut lines, mut ops) = (Vec::<u32>::new(), Vec::<u32>::new());
+    let mut last_setting: HashMap<String, u32> = HashMap::new();
     let mut setting_order: Vec<String> = Vec::new();
     for a in (from..to).step_by(STEP) {
         let b = (a + STEP).min(to);
         let chunk = store.range(a, b).map_err(|e| format!("{e:#}"))?;
-        for l in chunk {
+        for (i, l) in chunk.into_iter().enumerate() {
+            let at = (a + i) as u32;
             if let Some(t) = crate::session::event_type(&l) {
                 if t == "UberOp" {
                     if !uid.is_empty() && l.contains(uid) {
                         if let Ok(e) = serde_json::from_str::<Value>(&l) {
-                            if e["$"] == "UberOp" && e["uid"] == uid { ops.push(l); }
+                            if e["$"] == "UberOp" && e["uid"] == uid { ops.push(at); }
                         }
                     }
                     continue;
@@ -358,7 +366,7 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
             let Ok(e) = serde_json::from_str::<Value>(&l) else { continue };
             let t = gs(&e, "$");
             if t == "UberOp" {
-                if !uid.is_empty() && e["uid"] == uid { ops.push(l); }
+                if !uid.is_empty() && e["uid"] == uid { ops.push(at); }
                 continue;
             }
             if t == "UberSet" || SKIP_T.contains(&t) { continue }
@@ -366,7 +374,7 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
                 let k = gs(&e, "key");
                 if SKIP_K.iter().any(|p| k.starts_with(p)) || k.replace(':', ".").split('.').any(|p| desk.contains(p)) { continue }
                 if !last_setting.contains_key(k) { setting_order.push(k.to_string()); }
-                last_setting.insert(k.to_string(), l);
+                last_setting.insert(k.to_string(), at);
                 continue;
             } else if !DEVICE_T.contains(&t) {
                 let s = subject(&e);
@@ -374,13 +382,13 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
                 if ["parent", "by", "source"].iter().any(|f| desk.contains(gs(&e, f))) { continue }
             }
             hex64(&l, &mut c.hashes);
-            c.lines.push(l);
+            lines.push(at);
         }
     }
     for k in setting_order {
-        if let Some(l) = last_setting.remove(&k) {
-            hex64(&l, &mut c.hashes);
-            c.lines.push(l);
+        if let Some(at) = last_setting.remove(&k) {
+            hex64(&store.get(at as usize).map_err(|e| format!("{e:#}"))?, &mut c.hashes);
+            lines.push(at);
         }
     }
 
@@ -393,7 +401,7 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
     for id in hook_order.iter().filter(|h| hooks.contains_key(*h)) { let mut h = hooks[id].clone(); h["at"] = json!(now); c.revive.push(h); c.retire.push(json!({"$":"HookSet","id":id,"bot":"","name":"","revoked":true,"at":now})); c.hooks.push(id.clone()); }
     if let Some(mut u) = uber { u["at"] = json!(now); c.revive.push(u); c.retire.insert(0, json!({"$":"UberSet","bot":"","uid":"","at":now})); }
     c.uber = ub;
-    Ok((c, ops))
+    Ok((c, lines, ops))
 }
 /// Streaming recovery of the last live bots, rooms, hooks, and Uberbot on this machine right before
 /// they were retired by a home move (`UberSet { bot: "" }`). Used by `reclaim` when the remote holder
@@ -965,7 +973,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let status = uber_status(hub).await;
             let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();
             let epoch = current_reclaim_epoch(hub).await;
-            ok(json!({"mid":mid,"uber": status.uber, "uber_empty": status.empty, "uber_used": status.used, "version": hub.cfg.version, "commit": hub.cfg.commit, "features": super::peerver::PEER_FEATURES, "capabilities": super::peerver::REQUIRED_MOVE_CAPABILITIES, "reclaim_epoch": epoch, "lines": hub.store.len(), "here": hub.setting("home.here").await.unwrap_or_default(), "at": hub.setting("home.at").await.unwrap_or_default(), "move": hub.home_move.state.lock().unwrap().clone().unwrap_or(Value::Null)}))
+            ok(json!({"mid":mid,"uber": status.uber, "uber_empty": status.empty, "uber_used": status.used, "version": hub.cfg.version, "commit": hub.cfg.commit, "log": homelog::V, "features": super::peerver::PEER_FEATURES, "capabilities": super::peerver::REQUIRED_MOVE_CAPABILITIES, "reclaim_epoch": epoch, "lines": hub.store.len(), "here": hub.setting("home.here").await.unwrap_or_default(), "at": hub.setting("home.at").await.unwrap_or_default(), "move": hub.home_move.state.lock().unwrap().clone().unwrap_or(Value::Null)}))
         }
         "home.ping" => {
             let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();
@@ -1123,28 +1131,15 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
         "home.import" => {
             let lines: Vec<String> = p["lines"].as_array().map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default();
             if lines.iter().any(|l| l.contains('\n') || serde_json::from_str::<Value>(l).is_err()) { return no("a line that is not one JSON event") }
-            // the lines this hub holds already (a move back carries what came from here): taken once
-            let fresh: Vec<String> = {
-                let store = hub.store.clone();
-                let h = hub.clone();
-                tokio::task::spawn_blocking(move || {
-                    let mut g = h.home_move.seen.lock().unwrap();
-                    if g.is_none() { *g = Some(seen_hashes_from_store(&store)); }
-                    let seen = g.as_mut().unwrap();
-                    lines.into_iter().filter(|l| seen.insert(line_hash(l))).collect()
-                }).await.unwrap_or_default()
-            };
-            if fresh.is_empty() { return ok(json!({"took": 0})) }
-            let parsed: Vec<Value> = fresh.iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
-            let n = fresh.len();
-            match hub.import_lines(fresh).await {
-                Ok(end) => { crate::statehost::fold_quiet(hub, end - n as u64 + 1, parsed); ok(json!({"took": n})) }
-                Err(e) => no(&format!("{e:#}")),
-            }
+            // (on a task of its own: a cut connection stops nothing half way)
+            let h = hub.clone();
+            match tokio::spawn(async move { homelog::take(&h, lines).await }).await { Ok(Ok((n, _))) => ok(json!({"took": n})), Ok(Err(e)) => no(&e), Err(_) => no("the lines could not be taken") }
         }
+        "home.log" => homelog::serve(hub, link, p).await,
         "home.finish" => {
             let _guard = hub.home_move.ownership.lock().await;
             *hub.home_move.seen.lock().unwrap() = None;
+            homelog::done(hub).await;
             let mut ev: Vec<Value> = p["revive"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| matches!(gs(e, "$"), "BotSet" | "RoomSet" | "HookSet" | "UberSet")).collect();
             let now = now_s();
             let local_epoch = current_reclaim_epoch(hub).await;
@@ -2412,8 +2407,24 @@ async fn send_files_concurrent(hub: &Arc<Hub>, link: &str, items: Vec<(&'static 
     }
     Ok(())
 }
-async fn send_lines(hub: &Arc<Hub>, link: &str, lines: &[String]) -> Result<usize, String> {
-    send_lines_progress(hub, link, lines, None).await
+/// The lines to the receiver: by `home.log` when it takes that (`log`: its `home.state` said so), then compared on both sides before this returns;
+/// to an older one by one `home.import` after another, as it always was.
+async fn send_lines(hub: &Arc<Hub>, link: &str, log: bool, lines: homelog::Lines, fresh: bool, progress: Option<(usize, usize)>) -> Result<(), String> {
+    let lines = Arc::new(lines);
+    if log { return homelog::send(hub, link, lines, fresh, progress).await.map(|_| ()) }
+    let mut at = 0;
+    loop {
+        // (a few calls' lines at a time, so the log is never in memory whole)
+        let (l, mut part) = (lines.clone(), Vec::new());
+        while part.iter().map(String::len).sum::<usize>() < 32 * CHUNK {
+            let (l, from) = (l.clone(), at + part.len());
+            let more = tokio::task::spawn_blocking(move || l.from(from)).await.map_err(|_| "the log could not be read".to_string())??;
+            if more.is_empty() { break } part.extend(more);
+        }
+        if part.is_empty() { return Ok(()) }
+        send_lines_progress(hub, link, &part, progress.map(|(base, total)| (base + at, total))).await?;
+        at += part.len();
+    }
 }
 async fn send_lines_progress(hub: &Arc<Hub>, link: &str, lines: &[String], progress: Option<(usize, usize)>) -> Result<usize, String> {
     let (mut i, mut took) = (0usize, 0usize);
@@ -2479,9 +2490,10 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
     if let Some(ms) = std::env::var("BACKPLANE_MOVE_PAUSE_MS").ok().and_then(|v| v.parse::<u64>().ok()) { tokio::time::sleep(std::time::Duration::from_millis(ms.min(30_000))).await; }
     let home = hub.cfg.home.clone();
     super::registry::flush(hub).await;
+    let log = st["log"].as_u64().unwrap_or(0) >= 1;
     // the log as it is now
     let n0 = hub.store.len();
-    let (c, ops) = {
+    let (c, places, ops) = {
         let store = hub.store.clone();
         let uid_s = uid.clone();
         tokio::task::spawn_blocking(move || carry_from_store(&store, 0, n0, &uid_s, now_s())).await.map_err(|_| "carry".to_string())??
@@ -2532,24 +2544,10 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         fs.extend(imgs.into_iter().filter(|f| f.rsplit('/').next().and_then(|n| n.split('.').next()).map_or(false, |s| c.hashes.contains(&s.to_ascii_lowercase()))));
         for f in fs { let p = home.join(&f); all_files.push(("home", f, p)); }
         send_files_concurrent(hub, link, all_files).await?;
-        let total_lines = c.lines.len() + ops.len();
+        let lines = homelog::Lines::At(hub.store.clone(), places.iter().chain(&ops).copied().collect());
+        let total_lines = lines.len();
         tell_progress(hub, "log", &format!("0 / {total_lines} events"), 0, total_lines, true).await;
-        if !uid.is_empty() && !c.lines.is_empty() {
-            let mut h = String::new();
-            for l in &c.lines { h = botmove::chain_hash(&h, l); }
-            let delta = botmove::JournalDelta {
-                bid: uid.clone(),
-                from_seq: 0,
-                prev_hash: String::new(),
-                lines: c.lines.clone(),
-                end_seq: c.lines.len() as u64,
-                end_hash: h,
-            };
-            // Best-effort warm staging on targets that support `bot.stage.delta`; falls back cleanly on older builds.
-            let _ = far(hub, link, "bot.stage.delta", &serde_json::to_value(&delta).unwrap_or(Value::Null)).await;
-        }
-        send_lines_progress(hub, link, &c.lines, Some((0, total_lines))).await?;
-        send_lines_progress(hub, link, &ops, Some((c.lines.len(), total_lines))).await?;
+        send_lines(hub, link, log, lines, false, Some((0, total_lines))).await?;
         Ok(())
     }.await;
     if let Err(e) = r { tell(hub, "failed", "copying", &e).await; return Err(e) }
@@ -2568,12 +2566,13 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
     let n1 = hub.store.len();
     let later = hub.store.range(n0, n1).unwrap_or_default();
     let late = carry(&later, now_s());
-    let extra: Vec<String> = late.lines.into_iter().filter(|l| not_retire(l, &c.retire)).collect();
+    let mut extra: Vec<String> = late.lines.into_iter().filter(|l| not_retire(l, &c.retire)).collect();
+    let events = places.len() + extra.len();
+    extra.extend(uber_lines(&later, &uid));
     let apns = apns_of(hub).await;
     let fin: Result<(), String> = async {
         if let Some((file, path)) = apns.as_ref().map(|a| (gs(a, "file").to_string(), PathBuf::from(gs(a, "path")))) { if path.is_file() { send_file(hub, link, "apns", &file, &path).await?; } }
-        send_lines(hub, link, &extra).await?;
-        send_lines(hub, link, &uber_lines(&later, &uid)).await?;
+        send_lines(hub, link, log, homelog::Lines::Are(extra), true, None).await?;
         let cur_epoch = current_reclaim_epoch(hub).await;
         far_move(hub, link, "home.finish", &json!({"revive": c.revive, "leaseTerm":lease_term, "reclaimEpoch": cur_epoch, "hooks": c.hooks, "apns": apns.clone().unwrap_or(Value::Null), "replace": replace})).await?;
         Ok(())
@@ -2604,7 +2603,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
     ]).await.map_err(|e| format!("{e:#}"))?;
     publish_offer(hub).await;
     tell(hub, "done", "moved", &name).await;
-    Ok(json!({"to": name, "events": c.lines.len() + extra.len(), "bots": c.bots.len(), "rooms": c.rooms.len(), "hooks": c.hooks.len()}))
+    Ok(json!({"to": name, "events": events, "bots": c.bots.len(), "rooms": c.rooms.len(), "hooks": c.hooks.len()}))
 }
 /// APNs of this hub, to carry: `{file, path, keyid, team}`, None when it has none.
 async fn apns_of(hub: &Arc<Hub>) -> Option<Value> {
@@ -2663,6 +2662,8 @@ pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), St
     if hub.setting("home.switching").await.is_some_and(|link| !link.is_empty()) {
         return Err("a previous home move is awaiting confirmation".into());
     }
+    // (the check takes a while: a second press meanwhile started a second move beside the first)
+    let Ok(one) = hub.home_move.one.clone().try_lock_owned() else { return Err("a move is running".into()) };
     let l = l.to_string();
     let c = match check(hub, &l).await { Ok(c) => c, Err(e) => { tell(hub, "failed", "checking", &e).await; return Err(e) } };
     let name = gs(&c, "machine").to_string();
@@ -2681,6 +2682,7 @@ pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), St
     { let m = Moving { link: l.clone(), threads, held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save(); *hub.home_move.moving.lock().unwrap() = Some(m); }
     set_moving(hub, json!({"to": name, "state": "moving", "at": now_s()})).await;
     let h = hub.clone(); tokio::spawn(async move {
+        let _one = one;
         let r = move_to_inner(&h, &l, replace, true).await;
         match &r {
             Ok(_) => set_moving(&h, Value::Null).await,
@@ -2696,6 +2698,45 @@ pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), St
         if r.is_ok() || !uber(&h).await.is_empty() { release(&h, r.is_ok()).await; }
     });
     Ok(())
+}
+/// How long a home on its way back may go without a word that it moves, before it counts as failed.
+const BACK_QUIET: std::time::Duration = std::time::Duration::from_secs(600);
+/// Follows the home on its way back from `link` until it is here, the machine there says the move failed, or nothing was heard of the move for
+/// `quiet`: then it says so, so the row does not say "moving" for ever and the move can be asked for again.
+async fn watch_back(hub: &Arc<Hub>, link: &str, me: &str, tick: std::time::Duration, quiet: std::time::Duration) {
+    let mut heard = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(tick).await;
+        if !uber(hub).await.is_empty() { set_moving(hub, Value::Null).await; tell(hub, "done", "moved", "this machine").await; return }
+        if heard.elapsed() > quiet {
+            let why = "the other machine did not say how the move goes; try again";
+            let rc = botmove::PreflightReasonCode::TargetAway.as_str();
+            set_moving(hub, json!({"to": me, "state": "failed", "why": why, "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
+            tell(hub, "failed", "back", why).await;
+            return
+        }
+        if let Ok(st) = far_move(hub, link, "home.state", &json!({})).await {
+            let mv = &st["move"];
+            if mv["state"] == "failed" {
+                let rc = mv["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
+                set_moving(hub, json!({"to": me, "state": "failed", "why": gs(mv, "note"), "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
+                tell(hub, "failed", "back", gs(mv, "note")).await;
+                return;
+            }
+            if mv["state"] == "moving" {
+                heard = std::time::Instant::now();
+                let step = gs(mv, "step");
+                let note = gs(mv, "note");
+                let done = mv["done"].as_u64().unwrap_or(0) as usize;
+                let total = mv["total"].as_u64().unwrap_or(0) as usize;
+                if total > 0 {
+                    tell_progress(hub, if step.is_empty() { "back" } else { step }, note, done, total, false).await;
+                } else if !step.is_empty() {
+                    tell(hub, "moving", step, note).await;
+                }
+            }
+        }
+    }
 }
 /// One press: `to` a linked machine (its link id or name) moves the home there; "back" asks the machine that holds it to move it here.
 pub async fn start(hub: &Arc<Hub>, to: &str) -> Result<Value, String> { start_with(hub, to, false).await }
@@ -2724,32 +2765,7 @@ pub async fn start_with(hub: &Arc<Hub>, to: &str, replace: bool) -> Result<Value
         tell(hub, "moving", "back", gs(&at, "name")).await;
         // this hub's own row of the uberbot (a far row until the move is done) says it is coming here, until it is here or the other machine says the move failed
         set_moving(hub, json!({"to": me, "state": "moving", "step": "back", "at": now_s()})).await;
-        let (h, l2) = (hub.clone(), l.clone()); tokio::spawn(async move {
-            for _ in 0..900 {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                if !uber(&h).await.is_empty() { set_moving(&h, Value::Null).await; tell(&h, "done", "moved", "this machine").await; return }
-                if let Ok(st) = far_move(&h, &l2, "home.state", &json!({})).await {
-                    let mv = &st["move"];
-                    if mv["state"] == "failed" {
-                        let rc = mv["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
-                        set_moving(&h, json!({"to": me, "state": "failed", "why": gs(mv, "note"), "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
-                        tell(&h, "failed", "back", gs(mv, "note")).await;
-                        return;
-                    }
-                    if mv["state"] == "moving" {
-                        let step = gs(mv, "step");
-                        let note = gs(mv, "note");
-                        let done = mv["done"].as_u64().unwrap_or(0) as usize;
-                        let total = mv["total"].as_u64().unwrap_or(0) as usize;
-                        if total > 0 {
-                            tell_progress(&h, if step.is_empty() { "back" } else { step }, note, done, total, false).await;
-                        } else if !step.is_empty() {
-                            tell(&h, "moving", step, note).await;
-                        }
-                    }
-                }
-            }
-        });
+        let (h, l2) = (hub.clone(), l.clone()); tokio::spawn(async move { watch_back(&h, &l2, &me, std::time::Duration::from_secs(2), BACK_QUIET).await });
         return Ok(json!({"started": true}))
     }
     let Some(l) = hub.far_machines().into_iter().find(|(lid, n, _)| lid == to || n.eq_ignore_ascii_case(to)).map(|(lid, _, _)| lid) else { return Err("no machine of yours by that name is linked".into()) };
@@ -3605,7 +3621,8 @@ mod tests {
         let _ = m_before.save(&s_before);
         let page_tb_before = m_before.page(&s_before, "tb", 0, 40).unwrap();
         let page_t1_before = m_before.page(&s_before, "t1", 0, 40).unwrap();
-        let (carry_before, ops_before) = carry_from_store(&s_before, 0, n_before, "u1", 555).unwrap();
+        let (carry_before, at_before, ops_before) = carry_from_store(&s_before, 0, n_before, "u1", 555).unwrap();
+        assert_eq!(s_before.get_many(&at_before.iter().map(|i| *i as usize).collect::<Vec<_>>()).unwrap(), carry(&s_before.all(), 555).lines, "the same lines as the whole log in memory gives");
         let (bytes_before, provs_before) = providers_and_bytes_from_store(&s_before);
         let hooks_before = hooks_from_store(&s_before);
         let hashes_before = seen_hashes_from_store(&s_before);
@@ -3639,8 +3656,8 @@ mod tests {
             assert_eq!((a.seq, &a.id, &a.text), (b.seq, &b.id, &b.text));
         }
 
-        let (carry_after, ops_after) = carry_from_store(&s_after, 0, s_after.len(), "u1", 555).unwrap();
-        assert_eq!(carry_after.lines, carry_before.lines);
+        let (carry_after, at_after, ops_after) = carry_from_store(&s_after, 0, s_after.len(), "u1", 555).unwrap();
+        assert_eq!(at_after, at_before);
         assert_eq!(carry_after.bots, carry_before.bots);
         assert_eq!(carry_after.hooks, carry_before.hooks);
         assert_eq!(carry_after.hashes, carry_before.hashes);

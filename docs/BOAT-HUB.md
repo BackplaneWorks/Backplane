@@ -20,6 +20,11 @@ The always-on push (docs/ALWAYS-ON.md, D1-D10) made the move a single press with
   sign-in is checked with `claude auth status` or `codex login status`, or by a connected or sync account; no turn is spent. `home.move` and the
   move back run the same check first and refuse with its reasons, and Bub's row says once that the move did not happen
   ("Did not move to boat-hub: Claude Code is not signed in on boat-hub: sign in there first").
+- **The log's way over** (net/homelog.rs, the far request `home.log`): numbered calls, each full (up to 1 MB of lines, deflated), 16 on the way at
+  once. The receiver appends them strictly in order and answers up to where its log has them; a call that comes twice counts once, a gap stops
+  it. After a cut, a restart of either hub or a move that stopped, it goes on from the last line both have (the receiver's
+  `home-move-in.json`, held against a hash of the sender's lines). Before the home changes hands both sides compare the number of lines and a
+  hash over all of them; when they differ the home stays where it is. A receiver from before this gets `home.import`, one call after another.
 - **Move it** (`home.move`, net/homemove.rs): as below ("The cutover as run", "Live"), now with Bub in sight the whole time:
   - Bub's row says "Moving to boat-hub" (the setting `home.moving`; data/1 `bots.list` gives it as `note`).
   - What reaches a moving thread is held and delivered once at the new home, or here if the move failed. That covers the person's message
@@ -44,7 +49,8 @@ The always-on push (docs/ALWAYS-ON.md, D1-D10) made the move a single press with
   the person from it only with notify_person, whose text shows in the chat as its message (present/thread.rs `backend_replies`). A turn in
   which the person's own message took part is theirs.
 - **Rehearsal**: `test/e2e/homemove/everywhere.sh` (two temp hubs on ports 3901/3902 with a stand-in agent; every item above, with the outcome
-  of each before and after this push) and `test/e2e/homemove/run.sh` (move.py). `BACKPLANE_MOVE_PAUSE_MS` holds a test copy open so a message
+  of each before and after this push) and `test/e2e/homemove/run.sh` (move.py). `test/e2e/homemove/cuts.py` moves a
+  big made-up log over a slow connection it cuts at random places and compares the lines byte for byte. `BACKPLANE_MOVE_PAUSE_MS` holds a test copy open so a message
   can be sent mid-move.
 
 Everything from "Dry run" down is the history of Nov 10: what was run and learned, kept for the record.
