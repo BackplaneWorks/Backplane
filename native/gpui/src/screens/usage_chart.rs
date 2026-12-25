@@ -76,6 +76,9 @@ impl Chart {
 }
 impl Group {
     fn x(&self, t: f64) -> f32 { ((t - self.from) / (self.to - self.from)) as f32 }
+    /// How near a line's end or a lone reading the pointer has to be to read it: ten minutes, or the two hundredth of a long chart (a pixel or two). In the middle of a
+    /// gap nothing is read.
+    fn near(&self) -> f64 { ((self.to - self.from) / 200.0).max(600.0) }
     /// The moment the pointer at `t` reads: tokens are counts of whole steps, so the nearest step's (or the one still running); a window is read anywhere.
     pub fn read(&self, t: f64, now: f64) -> f64 {
         if !self.tokens { return t }
@@ -134,12 +137,14 @@ pub struct Usage {
 impl Usage {
     fn group(&self) -> Option<&Group> { let g = &self.chart.as_ref()?.groups; g.iter().find(|g| g.id == self.group).or(g.first()) }
     fn on(&self, s: &Series) -> bool { s.main != self.flipped.contains(&s.ids[0]) }
+    fn stay(&mut self) { self.waiting = false; if let Some(c) = &self.chart { self.frame = c.frame.clone() } }
 }
 fn ask(this: &mut Backplane) {
     let u = &mut this.screens.acct.usage;
     let frame = if u.frame.is_empty() { "24h" } else { u.frame.as_str() };
     let p = json!({"op": "usage", "frame": frame});
     u.asked = Some(Instant::now()); u.waiting = this.tx.try_send(Command::Rpc("accounts".into(), super::settings::Secret(p), TAG)).is_ok();
+    if !u.waiting { u.stay() }
 }
 fn showing(this: &Backplane) -> bool { let ui = &this.screens.settings_ui; super::settings::is_open(this) && (ui.accounts || matches!(ui.page.as_str(), "accounts" | "usage")) }
 /// The accounts arrived: while their page is up the charts are asked for, now and every minute.
@@ -156,15 +161,15 @@ pub fn follow(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }).detach();
 }
 pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
-    let u = &mut this.screens.acct.usage; u.waiting = false;
+    let u = &mut this.screens.acct.usage;
     // an answer for a range the person has since left is not drawn over the one they wait for
     if !u.frame.is_empty() && v["frame"].as_str().is_some_and(|f| f != u.frame) { return }
-    u.chart = parse(&v).map(Rc::new); cx.notify();
+    u.waiting = false; u.chart = parse(&v).map(Rc::new); cx.notify();
     // a hub that has just started is still reading its history: the line it has is a moment's, the rest is there soon
     if v["filling"] == true { cx.spawn(async move |me, cx| { cx.background_executor().timer(Duration::from_secs(2)).await; let _ = me.update(cx, |this, _| if showing(this) { ask(this) }); }).detach(); }
 }
-/// The hub did not answer: the last charts stay.
-pub fn failed(this: &mut Backplane) { this.screens.acct.usage.waiting = false }
+/// The hub did not answer: the last charts stay, and so does the range they are of (a range that could not be read is not lit over another's lines).
+pub fn failed(this: &mut Backplane) { this.screens.acct.usage.stay() }
 
 // ---- drawing ---------------------------------------------------------------------------------------------------------------------------------------
 
@@ -221,7 +226,7 @@ pub fn spark(light: bool, u: &Usage, id: &str) -> Option<AnyElement> {
 /// A row of joined choices, as Settings draws them.
 fn choices(cx: &mut Context<Backplane>, light: bool, id: &'static str, items: Vec<(String, String)>, lit: &str, pick: impl Fn(&mut Usage, String) -> bool + Copy + 'static) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    div().flex().items_center().flex_shrink_0().bg(c("bg")).border_1().border_color(c("line")).children(items.into_iter().enumerate().map(|(i, (key, label))| {
+    div().flex().flex_wrap().items_center().max_w_full().bg(c("bg")).border_1().border_color(c("line")).children(items.into_iter().enumerate().map(|(i, (key, label))| {
         let on = key == lit;
         let b = div().id(SharedString::from(format!("{id}-{key}"))).px(tpx(10.)).py(px(4.)).text_size(tpx(12.)).whitespace_nowrap().cursor_pointer().when(i > 0, |d| d.border_l_1().border_color(c("line")));
         let b = if on { b.bg(c("raise")).text_color(c("text")).font_weight(FontWeight::SEMIBOLD) } else { b.text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text"))) };
@@ -258,7 +263,7 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32)
         Look { alpha: match lit { Some(false) => 0.22, _ if !s.main => 0.7, _ => 1. }, width: if s.main { 2. } else { 1.5 }, wash: match lit { Some(true) => 0.26, Some(false) => 0., None if n == 1 => 0.26, None if n <= 3 => 0.1, None => 0.05 }, end: true }
     })).collect();
     let hover_t = u.hover.filter(|_| n > 0).map(|f| g.read(g.from + (g.to - g.from) * f as f64, chart.now)); let hover = hover_t.map(|t| g.x(t));
-    let near = (g.to - g.from) * 0.02;
+    let near = g.near();
     let said: Vec<(usize, Said)> = hover_t.map(|t| g.series.iter().enumerate().filter(|(i, _)| shown[*i]).filter_map(|(i, s)| Some((i, s.at(t, near)?))).collect()).unwrap_or_default();
     let paint = {
         let (chart, cell, looks, focus, said) = (chart.clone(), u.bounds.clone(), looks.clone(), focus.clone(), said.clone());
@@ -307,7 +312,7 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32)
     let xs = div().relative().ml(gutter).h(tpx(20.)).children(g.xticks.iter().enumerate().filter(|(i, (t, _))| (nticks - 1 - i) % every == 0 && ((g.x(*t) - now) * plot_w).abs() > (wide + 30. * k) / 2. && g.x(*t) * plot_w + wide / 2. < plot_w + 16.)
         .map(|(_, (t, w))| on_point(axis(div()).left(relative(g.x(*t))).top(px(6.)), div().child(w.clone()))))
         .child(on_point(axis(div()).left(relative(now)).top(px(6.)).text_color(c("dim")), div().child(trs("now"))));
-    let body = div().flex().flex_col_reverse().when(u.waiting && u.frame != chart.frame && !u.frame.is_empty(), |d| d.opacity(0.5)).child(xs).child(div().flex().child(ys).child(plot)); // drawn from the foot up, so the pointer's box is over the words and rows under it
+    let body = div().flex().flex_col_reverse().when(!u.frame.is_empty() && u.frame != chart.frame, |d| d.opacity(0.5)).child(xs).child(div().flex().child(ys).child(plot)); // drawn from the foot up, so the pointer's box is over the words and rows under it
     // ---- a row for each line: the key that shows or hides it, its reading, its pace and its reset
     let rows = g.series.iter().enumerate().map(|(i, s)| {
         let (id, on) = (s.ids[0].clone(), shown[i]); let color = tint(light, s.slot); let (name, more) = names(g, s);
@@ -394,6 +399,14 @@ mod tests {
     #[test] fn a_models_own_window_starts_hidden_and_a_press_turns_either_over() {
         let c = parse(&wire()).unwrap(); let mut u = Usage::default(); let s = c.groups[0].series.clone();
         assert!(u.on(&s[0]) && !u.on(&s[1])); u.flipped.insert(s[0].ids[0].clone()); u.flipped.insert(s[1].ids[0].clone()); assert!(!u.on(&s[0]) && u.on(&s[1]));
+    }
+    #[test] fn a_range_that_could_not_be_read_is_not_lit_over_anothers_lines() {
+        let mut u = Usage { chart: parse(&wire()).map(std::rc::Rc::new), frame: "7d".into(), waiting: true, ..Default::default() }; u.stay(); assert_eq!((u.frame.as_str(), u.waiting), ("5h", false));
+    }
+    #[test] fn the_middle_of_a_gap_reads_nothing_on_a_long_chart_too() {
+        let mut g = parse(&wire()).unwrap().groups[0].clone(); assert_eq!(g.near(), 600.); g.to = 7. * 86_400.; assert_eq!(g.near(), 3024.);
+        let week = parse(&json!({"now":604_800,"frame":"7d","groups":[{"id":"300","from":0,"to":604_800,"series":[{"ids":["a"],"segs":[{"reset":0,"pts":[[0,1.0,0.0,0.0],[7200,2.0,0.0,0.0]]},{"reset":0,"pts":[[14_400,3.0,0.0,0.0],[21_600,3.0,0.0,0.0]]}]}]}]})).unwrap(); let g = &week.groups[0];
+        assert_eq!(g.series[0].at(10_800., g.near()), None, "an hour from either side of a two-hour gap"); assert!(g.series[0].at(8000., g.near()).is_some());
     }
     #[test] fn the_moment_is_the_hubs_zones() {
         let c = Chart { tz: vec![(0., 0)], ..Default::default() }; assert_eq!(c.clock(1_798_124_100.), "Dec 24 14:55"); assert_eq!(c.clock(951_782_400.), "Feb 29 00:00");

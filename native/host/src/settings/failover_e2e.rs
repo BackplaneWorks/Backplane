@@ -286,6 +286,9 @@ impl Rig {
     assert!(hello["features"].as_array().unwrap().contains(&json!("accounts")));
     let (id, m) = call("accounts.page", json!({})); let page = reply(&mut ws, id, m).await; assert_eq!(page["ok"], true, "{page}");
     let row = &page["result"]["providers"][0]["accounts"][0]; assert_eq!((row["label"].as_str().unwrap(), row["line"].as_str().unwrap(), row["tone"].as_str().unwrap()), ("Work", "sign-in expired", "bad"));
+    // the charts, which a browser may read, are only read: nothing named beside them is done
+    let (id, m) = call("accounts.usage", json!({"frame":"7d","profile":w.0,"action":"remove"})); let u = reply(&mut ws, id, m).await; assert_eq!((u["ok"].clone(), u["result"]["frame"].clone()), (json!(true), json!("7d")), "{u}");
+    let (id, m) = call("accounts.page", json!({})); assert_eq!(reply(&mut ws, id, m).await["result"]["providers"][0]["accounts"][0]["label"], "Work", "the account is still there");
     let (id, m) = call("account.act", json!({"profile":w.0,"action":"signin"})); let v = reply(&mut ws, id, m).await; assert_eq!(v["ok"], true, "{v}");
     let mut view = v["result"]["account"].clone();
     let end = Instant::now() + Duration::from_secs(PATIENCE);

@@ -21,14 +21,14 @@
   --input: #b48cff;
   --queued: #4fc1c9;
   --waiting: #e07bd0;
-  /* a chart's lines, in slot order (host settings/usage_history.rs gives each account its slot and keeps it): told apart by every kind of
-     colour vision between neighbours, 3:1 on a card. Never a state: those are --ok, --warn and --bad */
+  /* a chart's lines, by slot (host settings/usage_history.rs gives each account its slot and keeps it: blue, orange and green are Antigravity's, Claude's and
+     Codex's first account). Any two are told apart by every kind of colour vision, 3:1 on a card. Never a state: those are --ok, --warn and --bad */
   --series-1: #4a9bf5;
   --series-2: #e8743a;
   --series-3: #00a888;
-  --series-4: #9887ef;
-  --series-5: #b8900f;
-  --series-6: #e2609a;
+  --series-4: #ea60cf;
+  --series-5: #8e5ff2;
+  --series-6: #976b15;
   --on-accent: #06121f;
   --view: #08090b;
   --add-bg: #11331f;
@@ -64,9 +64,9 @@ html.light, .app.light, .bub-move.light {
   --series-1: #257de0;
   --series-2: #e0621a;
   --series-3: #009c80;
-  --series-4: #6a4ce2;
-  --series-5: #a87a00;
-  --series-6: #d6568f;
+  --series-4: #b82390;
+  --series-5: #7935c6;
+  --series-6: #8d5901;
   --on-accent: #ffffff;
   --view: #f5f4ef;
   --add-bg: #dff3e4;

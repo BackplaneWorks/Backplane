@@ -3,7 +3,8 @@
 //!
 //! Kept beside the log in `<home>/usage-history.json`, not in it: a reading every five minutes of every account is not something a restart needs to replay.
 //! A reading equal to the last one only lengthens it ([`Run`]), so a quiet account costs one entry; [`MAX_RUNS`], [`MAX_BUCKETS`] and nine days bound the rest.
-//! Nothing in the file says whose account it is: an account is a hash of its provider, email and organization ([`hist_key`]).
+//! Nothing in the file says whose account it is: an account is a hash of its provider, email and organization ([`hist_key`]), and so is a limit's name this hub
+//! does not know ([`family_of`]). The turns are the log's: `seq` says up to which line of it they are counted, so none is counted twice or missed over a restart.
 //!
 //! Every point drawn is a reading a provider gave, or a count of turns the hub ran. A stretch with no readings (the hub was off) is a gap, a reset ends the line,
 //! and what has not happened yet is `proj`, which a client draws dashed. A new install fills the file once from the readings the log's hot part still holds
@@ -14,7 +15,7 @@
 use crate::{api::Observer, hub::Hub};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, Weak}};
 
 /// How far back readings are kept: the longest chart (7 days) and what its first point needs.
 pub const KEEP_S: u64 = 9 * 86_400;
@@ -25,9 +26,23 @@ pub const BUCKET_S: u64 = 900;
 const MAX_RUNS: usize = 3000;
 const MAX_BUCKETS: usize = (KEEP_S / BUCKET_S) as usize + 2;
 const MAX_LINES: usize = 160;
+const MAX_PROVIDERS: usize = 32;
+/// No file of [`MAX_LINES`] full lines is larger; one that is was not written here.
+const MAX_FILE: u64 = 32 << 20;
+/// A window this many minutes long, or a reset this far ahead, is a provider's mistake: the window has no length, or no reset, then.
+const MAX_MINUTES: f64 = 1e6;
+const MAX_AHEAD_S: u64 = 400 * 86_400;
+/// How far a reading's time may be ahead of this machine's clock.
+const SKEW_S: u64 = 600;
 /// The clients' line colours (`--series-1`..): one more account than that is drawn in the neutral one, told apart by its name.
 pub const SLOTS: u8 = 6;
 pub const NEUTRAL: u8 = 255;
+/// The slot a provider's first account takes while it is free: the colour nearest its mark, so Claude's line is as orange as Claude's mark.
+const OWN: &[(&str, u8)] = &[("antigravity", 0), ("claude", 1), ("codex", 2)];
+/// The order the others are given out in.
+const FREE: [u8; SLOTS as usize] = [3, 4, 5, 0, 1, 2];
+/// An account last read longer ago than this has no pace now.
+const STALE_S: u64 = 3600;
 /// A rising line has a point at least this many times over a chart's range.
 const POINTS: u64 = 36;
 /// The file is written at most this often: a hub that is killed loses less than [`GAP_S`], so its line goes on.
@@ -61,28 +76,36 @@ pub struct History {
     pub tokens: BTreeMap<String, Vec<Bucket>>,
     /// since when turns are counted (0: not yet): before it the chart says nothing, not zero
     pub counted: u64,
+    /// the log's lines up to here have their turns in `tokens`
+    #[serde(default)] pub seq: u64,
 }
 
-/// The account of a people entry's login, as the history names it: `<provider>:` and a hash of the email (`entry` when it is one) with `.<hash>` of the
-/// organization when it is known; `<provider>:<entry>` for a login that has no email.
+fn hashed(parts: &[&str], n: usize) -> String { use sha2::{Digest, Sha256}; hex::encode(Sha256::digest(parts.join("\n").as_bytes()))[..n].to_string() }
+/// The account of a people entry's login, as the history names it: `<provider>:` and a hash of the entry's key (an email, or the hub's id of an account that has
+/// none) with `.<hash>` of the organization when it is known; `<provider>:<key>` for the CLI's own login of nobody known, and for a provider without accounts.
 pub fn hist_key(provider: &str, entry: &str, org: &str) -> String {
-    let h = |parts: &[&str], n: usize| { use sha2::{Digest, Sha256}; hex::encode(Sha256::digest(parts.join("\n").as_bytes()))[..n].to_string() };
-    if !entry.contains('@') { return format!("{provider}:{}", entry.replace(['/', '|'], "_")) }
+    if ["cli", "provider"].iter().any(|k| entry.strip_prefix(k).and_then(|x| x.strip_prefix(':')) == Some(provider)) { return format!("{provider}:{entry}") }
+    let h = hashed;
     let who = format!("{provider}:{}", h(&["backplane usage", provider, &entry.to_lowercase()], 16));
     if org.is_empty() { who } else { format!("{who}.{}", h(&["org", &org.to_lowercase()], 8)) }
 }
 /// A window's length in minutes (0: not said).
 pub fn minutes_of(w: &Value) -> u64 {
-    let n = |k: &str| w[k].as_f64().filter(|m| *m > 0.0).map(|m| m.round() as u64);
+    let n = |k: &str| w[k].as_f64().filter(|m| *m > 0.0 && *m <= MAX_MINUTES).map(|m| m.round() as u64);
     n("window_minutes").or_else(|| n("duration_minutes")).unwrap_or_else(|| match s(w, "scope") { x if x.starts_with("five_hour") => 300, x if x.starts_with("seven_day") => 10_080, "day" => 1440, "month" => 43_200, _ => 0 })
 }
+/// The families of a limit this hub has a word for. Any other name is a provider's own text, which may name a person: the history keeps a hash of it.
+const FAMILIES: &[&str] = &["opus", "sonnet", "haiku", "fable", "gemini", "claude_gpt", "cowork", "oauth_apps"];
 /// What a window is of within its account: "" the whole account's, else the model or family it binds ("opus", "gemini"). Codex names both its windows by one
 /// limit id, so the length is always part of a window's own key ([`window_key`]).
 pub fn family_of(w: &Value) -> String {
     let scope = s(w, "scope");
-    let f = scope.strip_prefix("five_hour").or_else(|| scope.strip_prefix("seven_day")).or_else(|| scope.strip_prefix("day_")).or_else(|| scope.strip_prefix("month_"));
+    // provider_usage.rs `span_scope`: "2880m" for a length with no word of its own
+    let odd = scope.trim_start_matches(|c: char| c.is_ascii_digit()); let odd = (odd.len() < scope.len()).then(|| odd.strip_prefix('m')).flatten().filter(|x| x.is_empty() || x.starts_with('_'));
+    let f = odd.or_else(|| scope.strip_prefix("five_hour")).or_else(|| scope.strip_prefix("seven_day")).or_else(|| scope.strip_prefix("day_")).or_else(|| scope.strip_prefix("month_"));
     let f = match f { Some(x) => x.trim_start_matches('_'), None if matches!(scope, "shared" | "codex" | "day" | "month" | "period" | "") => "", None => scope };
-    f.to_lowercase().replace(['/', '|'], "_").chars().take(48).collect()
+    let f = f.to_lowercase();
+    if f.is_empty() || FAMILIES.contains(&f.as_str()) { f } else { format!("x{}", hashed(&["limit", &f], 10)) }
 }
 pub fn window_key(w: &Value) -> String { let (m, f) = (minutes_of(w), family_of(w)); if f.is_empty() { m.to_string() } else { format!("{m}.{f}") } }
 
@@ -114,12 +137,15 @@ impl History {
         // a provider first seen by its turns alone keeps its colour when its account is read
         let turns = format!("{}:turns|", key.split(':').next().unwrap_or(""));
         if let Some(n) = self.slots.remove(&turns) { self.slots.insert(key.into(), n); return n }
-        let n = (0..SLOTS).find(|n| !self.slots.values().any(|x| x == n)).unwrap_or(NEUTRAL);
+        let free = |n: &u8| !self.slots.values().any(|x| x == n);
+        let own = OWN.iter().find(|o| Some(o.0) == key.split(':').next()).map(|o| o.1).filter(free);
+        let n = own.or_else(|| FREE.into_iter().find(free)).unwrap_or(NEUTRAL);
         self.slots.insert(key.into(), n); n
     }
     /// One reading of one window. True when it said something new.
     fn put(&mut self, key: String, at: u64, pct: f64, reset: u64) -> bool {
-        if self.lines.len() >= MAX_LINES && !self.lines.contains_key(&key) { return false }
+        if !pct.is_finite() || self.lines.len() >= MAX_LINES && !self.lines.contains_key(&key) { return false }
+        let reset = if reset > at.saturating_add(MAX_AHEAD_S) { 0 } else { reset };
         let line = self.lines.entry(key).or_default();
         let n = Run(at, at, (pct.clamp(0.0, 100.0) * 10.0).round() as u16, reset);
         match line.last_mut() {
@@ -143,8 +169,8 @@ impl History {
             for b in &bars {
                 let Some(u) = b["used"].as_f64() else { continue };
                 let w = s(b, "window");
-                if leads(w, &bars) { let f = w.split_once('.').map_or("", |x| x.1); self.slot(&format!("{hist}|{f}")); }
                 new |= self.put(format!("{hist}/{w}"), at, u, b["resets_at"].as_u64().unwrap_or(0));
+                if leads(w, &bars) && self.lines.contains_key(&format!("{hist}/{w}")) { let f = w.split_once('.').map_or("", |x| x.1); self.slot(&format!("{hist}|{f}")); }
             }
         }
         new
@@ -152,14 +178,15 @@ impl History {
     /// A turn's tokens (`TurnUsage`): in, cached, out.
     pub fn count(&mut self, e: &Value) -> bool {
         let (pv, at) = (s(e, "provider"), e["at"].as_u64().unwrap_or(0));
-        let n: u64 = ["input", "cread", "cwrite", "output"].iter().map(|k| e[*k].as_u64().unwrap_or(0)).sum();
+        let n = ["input", "cread", "cwrite", "output"].iter().fold(0u64, |n, k| n.saturating_add(e[*k].as_u64().unwrap_or(0)));
         // an old Antigravity turn's numbers are its conversation's so far, not the turn's (state/fam.rs `turn_usage`)
         if pv.is_empty() || at == 0 || (pv == "antigravity" && s(e, "basis").is_empty() && s(e, "key").starts_with("t:")) { return false }
+        if self.tokens.len() >= MAX_PROVIDERS && !self.tokens.contains_key(pv) { return false }
         if self.counted == 0 || at < self.counted { self.counted = at }
         if !self.slots.keys().any(|k| k.split(':').next() == Some(pv)) { self.slot(&format!("{pv}:turns|")); }
         let (t, line) = (at - at % BUCKET_S, self.tokens.entry(pv.into()).or_default());
         match line.binary_search_by_key(&t, |b| b.0) {
-            Ok(i) => { line[i].1 = line[i].1.saturating_add(n); line[i].2 += 1 }
+            Ok(i) => { line[i].1 = line[i].1.saturating_add(n); line[i].2 = line[i].2.saturating_add(1) }
             Err(i) => line.insert(i, Bucket(t, n, 1)),
         }
         if line.len() > MAX_BUCKETS { let d = line.len() - MAX_BUCKETS; line.drain(..d); }
@@ -172,9 +199,36 @@ impl History {
         self.lines.retain(|_, l| !l.is_empty());
         for b in self.tokens.values_mut() { b.retain(|b| b.0 >= from) }
         self.tokens.retain(|_, b| !b.is_empty());
-        let here: BTreeSet<String> = self.lines.keys().filter_map(|k| k.split('/').next().map(str::to_string)).collect();
-        self.slots.retain(|k, _| k.split('|').next().is_some_and(|a| here.contains(a)) || k.split(':').next().is_some_and(|p| k.ends_with(":turns|") && self.tokens.contains_key(p)));
+        // `<account>|` while it has a line, `<account>|<family>` while that family has one
+        let here: BTreeSet<String> = self.lines.keys().filter_map(|k| k.split_once('/')).flat_map(|(a, w)| [format!("{a}|"), format!("{a}|{}", w.split_once('.').map_or("", |x| x.1))]).collect();
+        self.slots.retain(|k, _| here.contains(k) || k.split(':').next().is_some_and(|p| k.ends_with(":turns|") && self.tokens.contains_key(p)));
         if self.counted > 0 { self.counted = self.counted.max(from) }
+    }
+    /// What was read while this machine's clock was ahead goes: it would hold up every reading until the clock is there again.
+    fn mend(&mut self, now: u64) {
+        let end = now.saturating_add(SKEW_S);
+        for l in self.lines.values_mut() { while l.last().is_some_and(|r| r.0 > end) { l.pop(); } if let Some(r) = l.last_mut() { r.1 = r.1.min(end) } }
+        for b in self.tokens.values_mut() { while b.last().is_some_and(|b| b.0 > end) { b.pop(); } }
+        self.counted = self.counted.min(now);
+        self.lines.retain(|_, l| !l.is_empty()); self.tokens.retain(|_, b| !b.is_empty());
+    }
+    fn ahead(&self, now: u64) -> bool { let end = now.saturating_add(SKEW_S); self.counted > end || self.lines.values().any(|l| l.last().is_some_and(|r| r.1 > end)) || self.tokens.values().any(|b| b.last().is_some_and(|b| b.0 > end)) }
+    /// A file's history, with only what [`put`](Self::put) and [`count`](Self::count) could have made: in order, in bounds.
+    fn sound(mut self, now: u64) -> History {
+        self.lines = std::mem::take(&mut self.lines).into_iter().take(MAX_LINES).map(|(k, l)| {
+            let mut out: Vec<Run> = vec![];
+            for r in l { if r.0 <= r.1 && r.2 <= 1000 && r.3 <= r.1.saturating_add(MAX_AHEAD_S) && out.last().map_or(true, |p| r.0 > p.1) { out.push(r) } }
+            if out.len() > MAX_RUNS { let d = out.len() - MAX_RUNS; out.drain(..d); }
+            (k, out)
+        }).collect();
+        self.tokens = std::mem::take(&mut self.tokens).into_iter().take(MAX_PROVIDERS).map(|(k, l)| {
+            let mut out: Vec<Bucket> = vec![];
+            for b in l { if b.0 % BUCKET_S == 0 && out.last().map_or(true, |p| b.0 > p.0) { out.push(b) } }
+            if out.len() > MAX_BUCKETS { let d = out.len() - MAX_BUCKETS; out.drain(..d); }
+            (k, out)
+        }).collect();
+        self.slots.retain(|_, n| *n < SLOTS || *n == NEUTRAL);
+        self.mend(now); self.trim(now); self
     }
 }
 
@@ -214,28 +268,46 @@ fn offset(zone: &str, t: u64) -> i64 {
     let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
     days * 86_400 + tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 - (t - t % 60) as i64
 }
-/// `[[from, offset]]` over a range: one entry, or two when the clocks change in it.
-fn offsets(zone: &str, a: u64, b: u64) -> Vec<(u64, i64)> {
-    let (x, y) = (offset(zone, a), offset(zone, b));
-    if x == y { return vec![(a, x)] }
-    let (mut lo, mut hi) = (a, b);
-    while hi - lo > 60 { let m = lo + (hi - lo) / 2; if offset(zone, m) == x { lo = m } else { hi = m } }
-    vec![(a, x), (hi - hi % 60, y)]
+/// The person's clock over a chart's range, asked for once: `[[from, offset]]`, one entry, or two when the clocks change in it.
+struct Clock(Vec<(u64, i64)>);
+impl Clock {
+    fn of(zone: &str, a: u64, b: u64) -> Clock {
+        let (x, y) = (offset(zone, a), offset(zone, b));
+        if x == y { return Clock(vec![(a, x)]) }
+        let (mut lo, mut hi) = (a, b);
+        while hi - lo > 60 { let m = lo + (hi - lo) / 2; if offset(zone, m) == x { lo = m } else { hi = m } }
+        Clock(vec![(a, x), (hi - hi % 60, y)])
+    }
+    fn off(&self, t: u64) -> i64 { self.0.iter().rev().find(|x| t >= x.0).or(self.0.first()).map_or(0, |x| x.1) }
+    fn local(&self, t: u64) -> i64 { t as i64 + self.off(t) }
+    /// The last moment up to `t` that is a whole `step` of this clock ("06:00" for six hours). One on the far side of a change of the clocks is found by its own offset.
+    fn floor(&self, t: u64, step: u64) -> u64 {
+        let step = step as i64; let c = t as i64 - self.local(t).rem_euclid(step);
+        if self.local(c as u64).rem_euclid(step) == 0 { c as u64 } else { (c + self.off(t) - self.off(c as u64)) as u64 }
+    }
+    /// The first one from `t` on.
+    fn next(&self, t: u64, step: u64) -> u64 {
+        let step = step as i64; let past = self.local(t).rem_euclid(step); if past == 0 { return t }
+        let c = t as i64 + step - past;
+        if self.local(c as u64).rem_euclid(step) == 0 { c as u64 } else { (c + self.off(t) - self.off(c as u64)).max(t as i64 + 1) as u64 }
+    }
 }
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/// "Dec 24" of a day counted from 1970.
+fn day(days: i64) -> String {
+    let z = days + 719_468; let doe = z.rem_euclid(146_097); let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); let mp = (5 * doy + 2) / 153;
+    format!("{} {}", MONTHS[(if mp < 10 { mp + 2 } else { mp - 10 }) as usize], doy - (153 * mp + 2) / 5 + 1)
+}
 /// The time axis: `[at, words]` on whole hours of the person's clock, `step` hours apart; a day's first tick names the day.
-fn ticks(zone: &str, from: u64, to: u64) -> Vec<(u64, String)> {
+fn ticks(clock: &Clock, from: u64, to: u64) -> Vec<(u64, String)> {
     let hours = (to - from) / 3600;
-    let step: u64 = match hours { 0..=8 => 1, 9..=14 => 2, 15..=40 => 4, 41..=72 => 12, _ => 24 };
-    let mut out = vec![]; let mut t = from.div_ceil(3600) * 3600;
-    // a zone with a half-hour offset has its whole hours between UTC's
-    let part = offset(zone, t).rem_euclid(3600) as u64; if part > 0 { t = (t + 3600 - part).max(from) }
+    let step: i64 = match hours { 0..=8 => 1, 9..=14 => 2, 15..=40 => 4, 41..=72 => 12, _ => 24 };
+    let mut out = vec![]; let mut t = clock.next(from, 3600);
     while t <= to {
-        let tm = crate::plat::time::local_tm(zone, t);
-        if tm.tm_hour as u64 % step == 0 && tm.tm_min == 0 {
-            out.push((t, if tm.tm_hour == 0 { format!("{} {}", MONTHS[tm.tm_mon.clamp(0, 11) as usize], tm.tm_mday) } else { format!("{:02}:00", tm.tm_hour) }));
-        }
-        t += 3600;
+        let l = clock.local(t); let h = l.div_euclid(3600).rem_euclid(24);
+        if h % step == 0 { out.push((t, if h == 0 { day(l.div_euclid(86_400)) } else { format!("{h:02}:00") })) }
+        t = clock.next(t + 1, 3600);
     }
     out
 }
@@ -256,17 +328,21 @@ fn human(n: f64) -> String { if n >= 1e9 { format!("{}B", r1(n / 1e9)) } else if
 pub const FRAMES: &[(&str, u64)] = &[("5h", 5 * 3600), ("24h", 86_400), ("7d", 7 * 86_400)];
 fn frame_of(id: &str) -> (&'static str, u64) { FRAMES.iter().find(|f| f.0 == id).copied().unwrap_or(FRAMES[1]) }
 
-/// How fast a window fills now, in percent an hour: over the last hour of it (a day for a long one), or since it opened while there is less than that to go by.
+/// Where a line's open window (`r`: its readings since the last reset) stood at `t`, and when that was read: the reading that held then, or the last one before it, no
+/// longer than `slack` seconds before. None where nobody had looked: a value is never carried over a gap as if it had been read there.
+fn stood(r: &[Run], t: u64, slack: u64) -> Option<(u64, f64)> {
+    let x = &r[r.partition_point(|x| x.t0() <= t).checked_sub(1)?]; let at = t.min(x.t1());
+    (t - at <= slack).then(|| (at, x.pct()))
+}
+/// How fast a window fills now, in percent an hour: over the last hour of it (a day for a long one; longer where nobody looked an hour ago), or since it opened while
+/// there is less than that to go by.
 fn rate_of(cycle: &[Run], minutes: u64) -> Option<f64> {
     let l = cycle.last()?; let at = l.t1();
     let (back, least) = if minutes > 0 && minutes <= 1440 { (3600, 900) } else { (86_400, 7200) };
-    let since = at.saturating_sub(back).max(cycle[0].t0());
-    if at - since >= least {
-        let was = cycle.iter().take_while(|r| r.t0() <= since).last().unwrap_or(&cycle[0]).pct();
-        return Some(((l.pct() - was) / ((at - since) as f64 / 3600.0)).max(0.0))
-    }
-    let opened = l.reset().checked_sub(minutes * 60).filter(|_| minutes > 0 && l.reset() > at)?;
-    (at >= opened + 600).then(|| l.pct() / ((at - opened) as f64 / 3600.0))
+    let (since, was) = stood(cycle, at.saturating_sub(back).max(cycle[0].t0()), u64::MAX)?;
+    if at - since >= least { return Some(((l.pct() - was) / ((at - since) as f64 / 3600.0)).max(0.0)) }
+    let opened = l.reset().checked_sub(minutes.saturating_mul(60)).filter(|_| minutes > 0 && l.reset() > at)?;
+    (at >= opened.saturating_add(600)).then(|| l.pct() / ((at - opened) as f64 / 3600.0))
 }
 /// The runs of the window that is open now: from the last reset on.
 fn cycle_of(line: &[Run]) -> &[Run] { let i = (1..line.len()).rev().find(|i| renewed(&line[i - 1], &line[*i])).unwrap_or(0); &line[i..] }
@@ -300,9 +376,9 @@ fn idle(p: Vec<(u64, f64, f64)>, reset: u64, long: u64) -> Vec<(Vec<(u64, f64, f
     let Some(i) = p.iter().position(|x| x.0 + 600 >= opened) else { return if p.is_empty() { vec![] } else { vec![(p, 0)] } };
     if i == 0 { return vec![(p, reset)] }
     let (a, b) = (p[i - 1], p[i]);
-    if a.1 == b.1 && a.0 < opened && opened < b.0 {
-        let at = (opened, b.1, b.2);
-        return vec![(p[..i].iter().copied().chain([at]).collect(), 0), ([at].into_iter().chain(p[i..].iter().copied()).collect(), reset)]
+    if a.1 == b.1 {
+        let at = (opened.min(b.0), b.1, b.2); let rest = if at.0 == b.0 { i + 1 } else { i };
+        return vec![(p[..i].iter().copied().chain([at]).collect(), 0), ([at].into_iter().chain(p[rest..].iter().copied()).collect(), reset)]
     }
     if i == 1 { return vec![(p, reset)] }
     vec![(p[..i].to_vec(), 0), (p[i - 1..].to_vec(), reset)]
@@ -311,14 +387,16 @@ fn idle(p: Vec<(u64, f64, f64)>, reset: u64, long: u64) -> Vec<(Vec<(u64, f64, f
 /// One window's line over `from..now`: its stretches (`segs`, each with the reset it ran to), and the resets between them.
 fn draw(line: &[Run], minutes: u64, from: u64, now: u64) -> (Vec<Value>, Vec<u64>) {
     let len = (now - from).max(1);
-    // a reading that held a moment is one point; one that held long is its two ends, so the curve is flat between them
-    let hold = (len / 60).max(BUCKET_S);
-    let back: u64 = if minutes > 0 && minutes <= 1440 { 3600 } else { 86_400 };
+    let back: u64 = if minutes > 0 && minutes <= 1440 { 3600 } else { 86_400 }; let slack = (back / 12).max(GAP_S);
     let (mut segs, mut resets, mut cur): (Vec<Value>, Vec<u64>, Vec<(u64, f64, f64)>) = (vec![], vec![], vec![]);
     let mut opened = 0; // the index the open window's readings start at
-    let was = |i: usize, opened: usize, t: u64| { let r = &line[opened..=i]; r.iter().take_while(|r| r.t0() <= t).last().unwrap_or(&r[0]).pct() };
+    // how much of a reading the hour (the day) before it added; 0, which no client says anything of, where nobody looked then
+    let added = |i: usize, opened: usize, at: u64| {
+        let (r, t) = (&line[opened..=i], at.saturating_sub(back)); let is = line[i].pct();
+        match stood(r, t, slack) { Some((_, was)) => is - was, None if t < r[0].t0() && opened > 0 && line[opened - 1].t1() + slack >= t => is, None => 0.0 }
+    };
     let flush = |cur: &mut Vec<(u64, f64, f64)>, segs: &mut Vec<Value>, reset: u64| {
-        for (p, reset) in idle(std::mem::take(cur), reset, minutes * 60) { segs.push(json!({"reset":reset,"pts":points(&p, from, len)})) }
+        for (p, reset) in idle(std::mem::take(cur), reset, minutes.saturating_mul(60)) { segs.push(json!({"reset":reset,"pts":points(&p, from, len)})) }
     };
     for i in 0..line.len() {
         let r = line[i];
@@ -333,10 +411,9 @@ fn draw(line: &[Run], minutes: u64, from: u64, now: u64) -> (Vec<Value>, Vec<u64
         }
         if r.t1() < from || r.t0() > now { continue }
         let (a, b) = (r.t0().max(from), r.t1().min(now));
-        let up = |t: u64| r.pct() - was(i, opened, t.saturating_sub(back));
-        cur.push((a, r.pct(), up(a)));
-        let ends = i + 1 == line.len() || renewed(&r, &line[i + 1]) || line[i + 1].t0() - r.t1() > GAP_S;
-        if b > a && (b - a > hold || ends) { cur.push((b, r.pct(), up(b))) }
+        // a reading that held is its two ends, so the curve is flat between them and a jump after it is where it was read
+        cur.push((a, r.pct(), added(i, opened, a)));
+        if b > a { cur.push((b, r.pct(), added(i, opened, b))) }
     }
     flush(&mut cur, &mut segs, line.last().map_or(0, Run::reset));
     (segs, resets)
@@ -359,7 +436,7 @@ struct Group { minutes: u64, ahead: u64, series: Vec<Value>, proj: Vec<Vec<(u64,
 /// ("5-hour", "Weekly") with every account that has one, or the tokens of each provider. `people`: accounts_people.rs, as of `now`.
 pub fn view(h: &History, people: &[Value], zone: &str, now: u64, frame: &str) -> Value {
     let (frame, len) = frame_of(frame);
-    let from = now - len;
+    let from = now.saturating_sub(len); let clock = Clock::of(zone, from, now + len);
     let mut groups: Vec<Group> = vec![];
     let mut drawn: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut oldest = now;
@@ -373,15 +450,16 @@ pub fn view(h: &History, people: &[Value], zone: &str, now: u64, frame: &str) ->
             let id = format!("{raw}/{w}");
             // the same account signed in twice (a CLI login and a sync token of it) is one line
             if let Some((g, i)) = drawn.get(&format!("{hist}/{w}")) { if let Some(ids) = groups[*g].series[*i]["ids"].as_array_mut() { if !ids.contains(&json!(id)) { ids.push(json!(id)) } } continue }
-            let reset = b["resets_at"].as_u64().filter(|r| *r > now).unwrap_or(0);
+            let reset = b["resets_at"].as_u64().filter(|r| *r > now && *r <= now.saturating_add(MAX_AHEAD_S)).unwrap_or(0);
             let mut line = h.lines.get(&format!("{hist}/{w}")).cloned().unwrap_or_default();
             // the reading on the card is on the chart too, whatever the file has
             let at = l["at"].as_u64().filter(|a| *a > 0 && *a <= now).unwrap_or(0);
-            if at > 0 && line.last().map_or(true, |r| at > r.t1()) { line.push(Run(at, at, (used * 10.0).round() as u16, reset)) }
+            if at > 0 && line.last().map_or(true, |r| at > r.t1()) { line.push(Run(at, at, (used.clamp(0.0, 100.0) * 10.0).round() as u16, reset)) }
             if let Some(r) = line.first() { oldest = oldest.min(r.t0()) }
             let (segs, resets) = draw(&line, minutes, from, now);
             let cycle = cycle_of(&line);
-            let live = cycle.last().copied().filter(|r| r.reset() == 0 || r.reset() > now);
+            // the window is open and was read lately: only then does it have a pace, and a way to its reset
+            let live = cycle.last().copied().filter(|r| (r.reset() == 0 || r.reset() > now) && now.saturating_sub(r.t1()) <= STALE_S);
             let out = l["out"] == true || used >= 100.0;
             let rate = live.and_then(|_| rate_of(cycle, minutes));
             let short = minutes > 0 && minutes <= 1440;
@@ -421,30 +499,30 @@ pub fn view(h: &History, people: &[Value], zone: &str, now: u64, frame: &str) ->
         let to = now + g.ahead.clamp(len * 6 / 100, len * 2 / 5);
         for (x, p) in g.series.iter_mut().zip(g.proj) { x["proj"] = json!(cut(p, to)) }
         json!({"id":g.minutes.to_string(),"label":window_word(g.minutes),"unit":"%","max":100,"yticks":[[0, "0%"], [25, "25%"], [50, "50%"], [75, "75%"], [100, "100%"]],
-            "from":from,"to":to,"xticks":ticks(zone, from, to),"series":g.series})
+            "from":from,"to":to,"xticks":ticks(&clock, from, to),"series":g.series})
     }).collect();
-    if let Some(t) = tokens(h, people, zone, now, frame, len) { out.push(t) }
     // the first hours of a new install say why the line is short, and nothing is drawn that was not read
-    let hint = if !out.is_empty() && now - oldest < 1800 { "Usage is read every 5 minutes. The line grows from here." } else { "" };
-    json!({"now":now,"frame":frame,"frames":FRAMES.iter().map(|f| f.0).collect::<Vec<_>>(),"tz":offsets(zone, from, now + len),"groups":out,"hint":hint})
+    let hint = if !out.is_empty() && now.saturating_sub(oldest) < 1800 && (h.counted == 0 || now.saturating_sub(h.counted) < 1800) { "Usage is read every 5 minutes. The line grows from here." } else { "" };
+    if let Some(t) = tokens(h, people, &clock, now, frame, len) { out.push(t) }
+    json!({"now":now,"frame":frame,"frames":FRAMES.iter().map(|f| f.0).collect::<Vec<_>>(),"tz":clock.0,"groups":out,"hint":hint})
 }
 
-/// The tokens and turns of each provider, in even steps over the range; the step still running is `proj` (dashed), as it is not over.
-fn tokens(h: &History, people: &[Value], zone: &str, now: u64, frame: &str, len: u64) -> Option<Value> {
+/// The tokens and turns of each provider, in even steps of the person's clock over the range; the step still running is `proj` (dashed), as it is not over, or a lone
+/// reading where there is none before it. A step is drawn when its middle is in the range; the total beside the name is of the range, to the quarter hour.
+fn tokens(h: &History, people: &[Value], clock: &Clock, now: u64, frame: &str, len: u64) -> Option<Value> {
     let step: u64 = match frame { "5h" => 900, "24h" => 3600, _ => 6 * 3600 };
-    let from = now - len;
-    // whole steps of the person's clock, so "14:00" is where the hour starts
-    let off = offset(zone, now); let floor = |t: u64| { let l = t as i64 + off; (l - l.rem_euclid(step as i64) - off) as u64 };
-    let start = floor(from.max(h.counted)); let start = if start + step / 2 < from { start + step } else { start }; let running = floor(now);
+    let from = now.saturating_sub(len); let since = from.max(h.counted);
+    let first = clock.floor(since, step); let start = if first + step / 2 < from { clock.next(first + 1, step) } else { first }; let running = clock.floor(now, step);
     let mut series = vec![]; let mut top = 0.0f64;
     for (pv, line) in &h.tokens {
-        let sum = |a: u64, b: u64| line.iter().filter(|x| x.0 >= a && x.0 < b).fold((0u64, 0u64), |s, x| (s.0 + x.1, s.1 + x.2 as u64));
-        let (all, turns) = sum(start, now + 1);
+        let sum = |a: u64, b: u64| line.iter().filter(|x| x.0 >= a && x.0 < b).fold((0u64, 0u64), |s, x| (s.0.saturating_add(x.1), s.1 + x.2 as u64));
+        let (all, turns) = sum(since - since % BUCKET_S, now + 1);
         if turns == 0 { continue }
         let mut p = vec![]; let mut t = start;
-        while t < running { let (n, k) = sum(t, t + step); p.push((t + step / 2, n as f64, k as f64)); top = top.max(n as f64); t += step; }
+        while t < running { let end = clock.next(t + 1, step); let (n, k) = sum(t, end); p.push((t + (end - t) / 2, n as f64, k as f64)); top = top.max(n as f64); t = end; }
         let (n, k) = sum(running, now + 1); top = top.max(n as f64);
-        let live = json!([[p.last().map_or(running.max(from), |x| x.0), p.last().map_or(0.0, |x| x.1)], [now, n]]);
+        let live = if let Some(x) = p.last() { json!([[x.0, x.1], [now, n]]) } else { json!([]) };
+        if p.is_empty() { p.push((now, n as f64, k as f64)) }
         let m = slopes(&p.iter().map(|x| (x.0 as f64, x.1)).collect::<Vec<_>>());
         let pts: Vec<Value> = p.iter().zip(m).map(|(x, m)| json!([x.0 - from, x.1 as u64, m.round(), x.2 as u64])).collect();
         // the colour of the provider's first account
@@ -452,78 +530,108 @@ fn tokens(h: &History, people: &[Value], zone: &str, now: u64, frame: &str, len:
         let name = people.iter().flat_map(|e| e["logins"].as_array().into_iter().flatten()).find(|l| l["provider"] == pv.as_str() && l["kind"] != "sync").map(|l| s(l, "title").to_string()).unwrap_or_else(|| super::fallback::provider_name(pv));
         let id = format!("{pv}:/tokens");
         series.push(json!({"id":id,"ids":[id],"provider":pv,"name":name,"who":"","window":"","slot":slot,"main":true,"used":n,"text":human(all as f64),"tone":"","at":now,"reset":0,"resets":"","pace":"",
-            "note":format!("{turns} {}", if turns == 1 { "turn" } else { "turns" }),"turns":k,"out_at":0,"segs":if pts.is_empty() { vec![] } else { vec![json!({"reset":0,"pts":pts})] },"resets_at":[],"proj":live}));
+            "note":format!("{turns} {}", if turns == 1 { "turn" } else { "turns" }),"turns":k,"out_at":0,"segs":[{"reset":0,"pts":pts}],"resets_at":[],"proj":live}));
     }
     if series.is_empty() { return None }
     let mag = 10f64.powf(top.max(1.0).log10().floor());
     let max = [1.0, 2.0, 4.0, 5.0, 10.0].iter().map(|k| k * mag).find(|m| *m >= top).unwrap_or(top).max(4.0);
     let yticks: Vec<Value> = (0..=4).map(|i| { let v = max * i as f64 / 4.0; json!([v.round() as u64, human(v)]) }).collect();
-    Some(json!({"id":"tokens","label":"Tokens","unit":"tokens","step":step,"max":max.round() as u64,"yticks":yticks,"from":from,"to":now + len * 3 / 100,"xticks":ticks(zone, from, now),"series":series}))
+    Some(json!({"id":"tokens","label":"Tokens","unit":"tokens","step":step,"max":max.round() as u64,"yticks":yticks,"from":from,"to":now + len * 3 / 100,"xticks":ticks(clock, from, now),"series":series}))
 }
 
 // ---- the file, and who writes it ----
 
-struct Inner { h: History, ready: bool, waiting: Vec<Vec<Value>>, turns: Vec<Value>, dirty: bool, saved: u64, saving: bool }
+struct Inner { h: Arc<History>, ready: bool, waiting: Vec<(Vec<Value>, u64)>, turns: Vec<(u64, Value)>, dirty: bool, saved: u64, saving: bool, keep: bool }
 /// The one history of a hub's home. Readings that arrive while the file is read (or first filled from the log) wait for it, so they stay in order.
-pub struct Book { path: PathBuf, inner: Mutex<Inner> }
+pub struct Book { path: PathBuf, me: Weak<Book>, inner: Mutex<Inner>, /** the log's lines this has been told of */ seen: AtomicU64 }
+/// What is in a home's file: ours; nothing that can be used; or a later version's, which stays as it is.
+enum Kept { Ours(History), Nothing, Later }
+fn read(path: &Path) -> Kept {
+    use std::io::Read;
+    let mut b = vec![];
+    match std::fs::File::open(path).and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut b)) { Ok(_) if b.len() as u64 <= MAX_FILE => {} _ => return Kept::Nothing }
+    #[derive(Deserialize)] struct Version { v: u32 }
+    match serde_json::from_slice::<Version>(&b) { Ok(v) if v.v > 1 => Kept::Later, _ => serde_json::from_slice::<History>(&b).ok().filter(|h| h.v == 1).map_or(Kept::Nothing, Kept::Ours) }
+}
 
 impl Book {
-    pub fn at(home: &Path) -> Arc<Book> { Arc::new(Book { path: home.join("usage-history.json"), inner: Mutex::new(Inner { h: History::default(), ready: false, waiting: vec![], turns: vec![], dirty: false, saved: 0, saving: false }) }) }
+    pub fn at(home: &Path) -> Arc<Book> {
+        Arc::new_cyclic(|me| Book { path: home.join("usage-history.json"), me: me.clone(), seen: AtomicU64::new(0), inner: Mutex::new(Inner { h: Default::default(), ready: false, waiting: vec![], turns: vec![], dirty: false, saved: 0, saving: false, keep: true }) })
+    }
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> { self.inner.lock().unwrap_or_else(|e| e.into_inner()) }
-    /// The file's history, or the log's (`fill`) when there is none yet; a file that cannot be read is started again, never repaired. Blocking.
-    pub fn open(&self, fill: impl FnOnce() -> History) {
-        let kept = std::fs::read(&self.path).ok().and_then(|b| serde_json::from_slice::<History>(&b).ok()).filter(|h| h.v == 1);
-        let new = kept.is_none();
-        let mut h = kept.unwrap_or_else(fill); h.v = 1;
+    /// The file's history with what the log has after it (`fill`, which a home without a file gets all of its history from); a file that cannot be read is started
+    /// again, never repaired. Blocking.
+    pub fn open(&self, now: u64, fill: impl FnOnce(History) -> History) {
+        let (kept, keep) = match read(&self.path) { Kept::Ours(h) => (h.sound(now), true), Kept::Nothing => (History::default(), true), Kept::Later => (History::default(), false) };
+        let mut h = fill(kept); h.v = 1;
         let mut g = self.lock();
         if g.ready { return }
-        for p in std::mem::take(&mut g.waiting) { h.note(&p); }
-        for e in std::mem::take(&mut g.turns) { h.count(&e); }
-        g.h = h; g.ready = true; g.dirty = new;
-    }
-    /// The accounts by person, as just read.
-    pub fn note(self: &Arc<Self>, people: Vec<Value>, now: u64) {
-        let mut g = self.lock();
-        if !g.ready { if g.waiting.len() < 256 { g.waiting.push(people) } return }
-        if g.h.note(&people) { g.dirty = true }
+        for (p, at) in std::mem::take(&mut g.waiting) { h.note(&p); if h.ahead(at) { h.mend(at) } }
+        // a turn committed while the log was read is in it too: its line says so
+        for (line, e) in std::mem::take(&mut g.turns) { if line >= h.seq { h.count(&e); h.seq = line + 1 } }
+        if h.counted == 0 { h.counted = now }
+        g.h = Arc::new(h); g.ready = true; g.dirty = true; g.keep = keep;
         drop(g); self.save_soon(now);
     }
-    fn turn(&self, e: &Value) {
+    /// The accounts by person, as just read.
+    pub fn note(&self, people: Vec<Value>, now: u64) {
         let mut g = self.lock();
-        if !g.ready { if g.turns.len() < 4096 { g.turns.push(e.clone()) } return }
-        if g.h.counted == 0 { g.h.counted = e["at"].as_u64().unwrap_or(0) }
-        if g.h.count(e) { g.dirty = true }
+        if !g.ready { if g.waiting.len() < 256 { g.waiting.push((people, now)) } return }
+        let h = Arc::make_mut(&mut g.h);
+        let new = h.note(&people); if h.ahead(now) { h.mend(now) }
+        g.dirty |= new;
+        drop(g); self.save_soon(now);
     }
+    /// The turn on a line of the log.
+    fn turn(&self, line: u64, e: &Value) {
+        let mut g = self.lock();
+        if !g.ready { if g.turns.len() < 4096 { g.turns.push((line, e.clone())) } return }
+        if line < g.h.seq { return }
+        let h = Arc::make_mut(&mut g.h); h.seq = line + 1;
+        if h.count(e) { g.dirty = true }
+    }
+    /// [`view`], of this history. Not for an async task: it may ask the system for the zone.
     pub fn view(&self, people: &[Value], zone: &str, now: u64, frame: &str) -> Value {
         let (h, ready) = { let g = self.lock(); (g.h.clone(), g.ready) };
         let mut v = view(&h, people, zone, now, frame); if !ready { v["filling"] = json!(true); v["hint"] = json!(""); } v
     }
-    fn save_soon(self: &Arc<Self>, now: u64) {
+    fn save_soon(&self, now: u64) {
+        let (Some(me), Ok(rt)) = (self.me.upgrade(), tokio::runtime::Handle::try_current()) else { return };
         let h = {
             let mut g = self.lock();
-            if !g.dirty || g.saving || now.saturating_sub(g.saved) < SAVE_EVERY_S { return }
-            g.h.trim(now); g.dirty = false; g.saving = true; g.saved = now; g.h.clone()
+            if !g.ready || !g.keep || !g.dirty || g.saving || now.saturating_sub(g.saved) < SAVE_EVERY_S && now >= g.saved { return }
+            let seen = self.seen.load(Ordering::Acquire);
+            let h = Arc::make_mut(&mut g.h); h.trim(now); h.seq = h.seq.max(seen);
+            g.dirty = false; g.saving = true; g.saved = now; g.h.clone()
         };
-        let me = self.clone();
-        tokio::task::spawn_blocking(move || { let ok = me.write(&h); let mut g = me.lock(); g.saving = false; if !ok { g.dirty = true } });
+        rt.spawn_blocking(move || { let ok = me.write(&h); let mut g = me.lock(); g.saving = false; if !ok { g.dirty = true } });
     }
     fn write(&self, h: &History) -> bool {
         match serde_json::to_vec(h).map_err(std::io::Error::other).and_then(|b| crate::ckpt::write_atomic(&self.path, &[&b])) { Ok(()) => true, Err(e) => { eprintln!("usage history: not written: {e}"); false } }
     }
 }
 impl Observer for Book {
-    fn committed(&self, _hub: &Arc<Hub>, events: &[Value], _first_seq: u32) { for e in events.iter().filter(|e| e["$"] == "TurnUsage") { self.turn(e) } }
+    /// `first_seq` counts the log's lines from 1; a line's place in it ([`History::seq`]) is from 0.
+    fn committed(&self, _hub: &Arc<Hub>, events: &[Value], first_seq: u32) {
+        let first = (first_seq as u64).saturating_sub(1); let mut at = 0;
+        for (i, e) in events.iter().enumerate() { if e["$"] == "TurnUsage" { self.turn(first + i as u64, e); at = at.max(e["at"].as_u64().unwrap_or(0)) } }
+        self.seen.fetch_max(first + events.len() as u64, Ordering::AcqRel);
+        if at > 0 { self.save_soon(crate::hub::now_ms() / 1000) }
+    }
 }
 
-/// The readings and turns the log's hot part still holds, as the history they would have made. Once, when a home has no history file; the archived part of the
-/// log is never opened for it.
-pub fn backfill(store: &crate::store::Store, now: u64) -> History {
-    let mut h = History::default(); let from = now.saturating_sub(KEEP_S);
+/// `h` with the readings and turns of the log's lines after the ones it has (`h.seq`): what was committed since its file was last written, or, for a home that has no
+/// file yet, all the log's hot part still holds. The archived part of the log is never opened for it.
+pub fn backfill(store: &crate::store::Store, mut h: History, now: u64) -> History {
+    let from = now.saturating_sub(KEEP_S); let (hot, end) = (store.archived_lines(), store.len());
     let mut who = json!({}); // each provider's CLI login, as the last inventory said
-    let _ = store.for_each_chunk(store.archived_lines(), store.len(), 2048, |_, lines| {
+    // a file from before this log was put in its place knows lines this one does not have: nothing of it is counted again
+    let mut at = usize::try_from(h.seq).unwrap_or(end).min(end).max(hot);
+    let _ = store.for_each_chunk(at, end, 2048, |i, lines| {
         for l in lines { fold(&mut h, &mut who, l, from) }
-        Ok(())
+        at = i + lines.len(); Ok(())
     });
+    h.seq = at as u64;
     if h.counted > 0 { h.counted = h.counted.max(from) }
     h.trim(now); h
 }
@@ -532,7 +640,8 @@ fn fold(h: &mut History, who: &mut Value, line: &str, from: u64) {
     if !turn && !(line.contains("\"SettingSet\"") && (line.contains("\"allowance.") || line.contains("\"accounts.inventory\""))) { return }
     let Ok(e) = serde_json::from_str::<Value>(line) else { return };
     let at = e["at"].as_u64().unwrap_or(0); if at < from { return }
-    if turn { if e["$"] == "TurnUsage" { h.count(&e); } return }
+    if e["$"] == "TurnUsage" { h.count(&e); return }
+    if turn && e["$"] != "SettingSet" { return }
     let key = s(&e, "key"); let v: Value = serde_json::from_str(s(&e, "value")).unwrap_or(Value::Null);
     if !v.is_object() { return }
     let snap = if key == "accounts.inventory" {
@@ -557,7 +666,7 @@ pub fn of(hub: &Arc<Hub>) -> Arc<Book> {
         let book = Book::at(&hub.cfg.home);
         hub.register_observer(book.clone());
         let (b, store) = (book.clone(), hub.store.clone());
-        tokio::task::spawn_blocking(move || b.open(|| backfill(&store, crate::hub::now_ms() / 1000)));
+        tokio::task::spawn_blocking(move || { let now = crate::hub::now_ms() / 1000; b.open(now, |h| backfill(&store, h, now)) });
         book
     }).clone()
 }
@@ -668,20 +777,24 @@ mod tests {
         let two = |at: u64, first: &str| { let mut v = person(first, "", at, json!([bar("300", 5.0, 0), bar("10080", 5.0, 0), bar("10080.opus", 1.0, 0)])); v.extend(person("b@example.com", "", at, json!([bar("300", 9.0, 0)]))); v };
         h.note(&two(T, "a@example.com"));
         let (a, b) = (hist_key("claude", "a@example.com", ""), hist_key("claude", "b@example.com", ""));
-        assert_eq!((h.slots[&format!("{a}|")], h.slots[&format!("{b}|")]), (0, 1)); assert_eq!(h.slots.len(), 2, "a model's extra limit takes no colour of its own");
+        assert_eq!((h.slots[&format!("{a}|")], h.slots[&format!("{b}|")]), (1, 3), "the first is the colour of Claude's mark"); assert_eq!(h.slots.len(), 2, "a model's extra limit takes no colour of its own");
         h.note(&person("a@example.com", "org-1", T + 300, json!([bar("300", 6.0, 0)])));
         let with = hist_key("claude", "A@example.com", "ORG-1");
-        assert_eq!((h.slots.get(&format!("{with}|")), h.lines[&format!("{with}/300")].len()), (Some(&0), 2));
+        assert_eq!((h.slots.get(&format!("{with}|")), h.lines[&format!("{with}/300")].len()), (Some(&1), 2));
         h.note(&person("a@example.com", "", T + 600, json!([bar("300", 7.0, 0)])));
         assert_eq!(h.lines[&format!("{with}/300")].len(), 3, "a login of it that names no organization is the same account");
         let v = view(&h, &two(T + 600, "a@example.com"), "", T + 600, "24h");
-        let w = group(&v, "10080"); assert_eq!((w["series"][0]["main"].clone(), w["series"][1]["main"].clone(), w["series"][1]["slot"].clone()), (json!(true), json!(false), json!(0)));
+        let w = group(&v, "10080"); assert_eq!((w["series"][0]["main"].clone(), w["series"][1]["main"].clone(), w["series"][1]["slot"].clone()), (json!(true), json!(false), json!(1)));
         assert!(!serde_json::to_string(&h).unwrap().contains("example"), "the file names nobody");
         h.trim(T + KEEP_S + 1000); assert!(h.lines.is_empty() && h.slots.is_empty());
     }
     #[test] fn codex_windows_of_one_limit_are_told_apart_and_families_without_a_shared_window_each_lead() {
         let w = |scope: &str, m: Option<u64>| { let mut w = json!({"scope":scope}); if let Some(m) = m { w["window_minutes"] = json!(m) } window_key(&w) };
-        assert_eq!((w("codex", Some(300)), w("codex", Some(10_080)), w("codex_mini", Some(300))), ("300".into(), "10080".into(), "300.codex_mini".into()));
+        assert_eq!((w("codex", Some(300)), w("codex", Some(10_080)), w("codex_mini", Some(300))), ("300".into(), "10080".into(), w("codex_mini", Some(300))));
+        // a limit named by a provider alone is kept as a hash of its name: it may name a person
+        let named = w("omp/person@example.com", Some(300)); assert!(named.starts_with("300.x") && named.len() == 15 && named != w("codex_mini", Some(300)), "{named}");
+        assert_eq!((w("2880m", Some(2880)), w("2880m_gemini", Some(2880)), w("five_hour", Some(300))), ("2880".into(), "2880.gemini".into(), "300".into()));
+        assert_eq!(w("seven_day", Some(u64::MAX)), "10080", "a length no window has is not one");
         assert_eq!((w("five_hour", None), w("seven_day_opus", None), w("five_hour_claude_gpt", Some(300)), w("period", None)), ("300".into(), "10080.opus".into(), "300.claude_gpt".into(), "0".into()));
         assert_eq!(window_key(&json!({"scope":"shared","duration_minutes":300})), "300");
         let (g, c) = (bar("300.gemini", 1.0, 0), bar("300.claude_gpt", 1.0, 0)); assert!(leads("300.gemini", &[&g, &c]) && leads("300.claude_gpt", &[&g, &c]));
@@ -695,15 +808,28 @@ mod tests {
         assert_eq!((g["unit"].clone(), g["max"].clone(), x["text"].clone(), x["note"].clone()), (json!("tokens"), json!(4000), json!("6.2k"), json!("4 turns")));
         let pts = x["segs"][0]["pts"].as_array().unwrap(); assert_eq!(pts.iter().map(|p| p[1].as_u64().unwrap()).collect::<Vec<_>>(), [1500, 4000], "the hours before the first turn are not zeros");
         assert_eq!(x["proj"][1], json!([T + 1200, 700]));
+        // a turn at the start of the range is in its total also where its hour's middle is before the range
+        let mut h = History::default(); for (at, n) in [(T + 3000, 30), (T + 4000, 5)] { h.count(&turn(at, n)); }
+        let v = view(&h, &[], "", T + 2700 + 86_400, "24h"); let x = &group(&v, "tokens")["series"][0]; assert_eq!((x["note"].clone(), x["text"].clone(), x["segs"][0]["pts"][0].clone()), (json!("2 turns"), json!("35"), json!([2700, 5, 0.0, 1])), "{x}");
+        // the first turns of a hub are a reading of the step they are in, with no way there from a nothing nobody counted
+        let mut h = History::default(); h.count(&turn(T + 60, 900)); let v = view(&h, &[], "", T + 300, "24h"); let x = &group(&v, "tokens")["series"][0];
+        assert_eq!((x["segs"].clone(), x["proj"].clone()), (json!([{"reset":0,"pts":[[86_400, 900, 0.0, 1]]}]), json!([])));
     }
     #[test] fn ticks_are_on_the_persons_hours() {
-        assert_eq!(offset("", T), 0);
+        let ticks = |zone: &str, a: u64, b: u64| super::ticks(&Clock::of(zone, a, b), a, b);
+        assert_eq!(offset("", T), 0); assert_eq!((day(0), day(19_782), day(-1)), ("Jan 1".into(), "Feb 29".into(), "Dec 31".into()));
         let t = ticks("", T - 5 * 3600, T); assert_eq!(t.len(), 6); assert!(t.iter().all(|x| x.0 % 3600 == 0));
         let d = ticks("", T - 7 * 86_400, T); assert!(d.len() >= 7 && d.iter().all(|x| x.0 % 86_400 == 0 && x.1.contains(' ')), "{d:?}");
         if cfg!(unix) {
-            assert_eq!(offset("Asia/Kolkata", T), 19_800); assert!(ticks("Asia/Kolkata", T - 5 * 3600, T).iter().all(|x| (x.0 + 1800) % 3600 == 0));
-            // the clocks went back in New York on 1 November 2026 at 06:00 UTC
-            let c = 1_793_512_800; let o = offsets("America/New_York", c - 86_400, c + 86_400); assert_eq!(o.len(), 2, "{o:?}"); assert_eq!((o[0].1, o[1]), (-14_400, (c, -18_000)));
+            // half past in UTC is a whole hour in Kolkata, and a range from ten past has the one twenty minutes on
+            let k = ticks("Asia/Kolkata", T + 600, T + 600 + 5 * 3600); assert_eq!((offset("Asia/Kolkata", T), k.len(), k[0].0), (19_800, 5, T + 1800)); assert!(k.windows(2).all(|w| w[1].0 - w[0].0 == 3600));
+            // the clocks went back in New York on 1 November 2026 at 06:00 UTC: one o'clock comes twice, and the day's quarters are still at 00, 06, 12 and 18
+            let c = 1_793_512_800; let o = Clock::of("America/New_York", c - 86_400, c + 86_400); assert_eq!(o.0, [(c - 86_400, -14_400), (c, -18_000)]);
+            assert_eq!(super::ticks(&o, c - 7200, c + 7200).iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Nov 1", "01:00", "01:00", "02:00", "03:00"]);
+            let night = c - 2 * 3600; assert_eq!((o.next(night + 1, 21_600), o.floor(c + 4 * 3600, 21_600), o.next(night, 21_600)), (night + 7 * 3600, night, night));
+            assert_eq!(super::ticks(&o, c - 86_400, c + 86_400).iter().filter(|x| x.1.contains(' ')).count(), 2);
+            // and forward on 14 March 2027 at 07:00 UTC: that night has five hours up to six o'clock
+            let f = 1_805_007_600; let o = Clock::of("America/New_York", f - 86_400, f + 86_400); assert_eq!(o.0[1], (f, -14_400)); assert_eq!((o.floor(f - 1, 86_400), o.next(f - 7199, 21_600)), (f - 7200, f + 3 * 3600));
         }
     }
     #[test] fn a_first_start_takes_the_logs_own_readings() {
@@ -721,14 +847,57 @@ mod tests {
         assert_eq!(h.lines[&format!("{}/300", hist_key("claude", "a@example.com", "o"))].len(), 2); assert_eq!(h.lines["grok:provider:grok/10080"].len(), 1);
         assert_eq!(h.tokens["claude"], vec![Bucket(T, 5, 1)]);
     }
+    #[test] fn a_gap_is_no_reading_for_a_pace_or_a_rise() {
+        let mut h = History::default(); let key = format!("{}/300", hist_key("claude", "a@example.com", "")); let reset = T + 5400;
+        // 10% three hours ago, then nobody looked until it was 70%
+        for k in 0..4 { h.put(key.clone(), T - 3 * 3600 - 900 + k * 300, 10.0, reset); } h.put(key.clone(), T, 70.0, reset);
+        let p = person("a@example.com", "", T, json!([bar("300", 70.0, reset)])); let v = view(&h, &p, "", T, "24h"); let x = &group(&v, "300")["series"][0];
+        assert_eq!((x["pace"].clone(), x["note"].clone(), x["out_at"].clone()), (json!("+20%/h"), json!("On pace for 100% at the reset"), json!(0)), "60% in the three hours between the two readings");
+        assert_eq!(x["segs"][1]["pts"], json!([[86_400, 70.0, 0.0, 0.0]]), "nobody knows how much of it was the last hour's");
+        // not read for over an hour: what it was, and no pace now
+        let late = view(&h, &p, "", T + 4000, "24h"); let x = &group(&late, "300")["series"][0]; assert_eq!((x["pace"].clone(), x["note"].clone(), x["proj"].clone()), (json!(""), json!(""), json!([])));
+    }
+    #[test] fn what_held_is_flat_up_to_where_it_ended() {
+        let mut h = History::default(); let key = format!("{}/10080", hist_key("claude", "a@example.com", "")); let reset = T + 86_400;
+        for k in 0..13 { h.put(key.clone(), T - 7200 + k * 300, 10.0, reset); } h.put(key.clone(), T - 3300, 60.0, reset);
+        let v = view(&h, &person("a@example.com", "", T - 3300, json!([bar("10080", 60.0, reset)])), "", T, "7d"); let from = T - 7 * 86_400;
+        let pts: Vec<(i64, f64)> = group(&v, "10080")["series"][0]["segs"][0]["pts"].as_array().unwrap().iter().map(|p| (p[0].as_i64().unwrap() + from as i64 - T as i64, p[1].as_f64().unwrap())).collect();
+        assert_eq!(pts, [(-7200, 10.0), (-3600, 10.0), (-3300, 60.0)], "an hour at 10%, then the jump in the five minutes it was read in");
+    }
+    #[test] fn a_provider_s_nonsense_and_a_wrong_clock_do_no_harm() {
+        let mut h = History::default(); let who = hist_key("claude", "a@example.com", ""); let key = format!("{who}/300");
+        assert!(!h.put(key.clone(), T, f64::NAN, 0)); h.put(key.clone(), T, 250.0, u64::MAX); assert_eq!(h.lines[&key], [Run(T, T, 1000, 0)], "in bounds, and no reset that far off");
+        for (w, used, reset) in [("300", 1e300, u64::MAX), ("18446744073709551615", 5.0, u64::MAX), ("0", 5.0, 1), ("x.y", -4.0, T + 1)] { let p = person("a@example.com", "", T + 300, json!([bar(w, used, reset)])); h.note(&p); for f in ["5h", "24h", "7d", ""] { view(&h, &p, "", T + 400, f); view(&h, &p, "", 5, f); } }
+        for n in [u64::MAX, u64::MAX] { h.count(&json!({"$":"TurnUsage","provider":"codex","at":T,"input":n,"output":n,"basis":"b","key":"k"})); } view(&h, &[], "", T + 400, "7d");
+        for k in 0..300 { h.put(format!("claude:{k}/300"), T, 1.0, 0); h.count(&json!({"$":"TurnUsage","provider":format!("p{k}"),"at":T,"input":1,"basis":"b","key":"k"})); }
+        assert_eq!((h.lines.len(), h.tokens.len()), (MAX_LINES, MAX_PROVIDERS)); assert!(h.slots.len() <= MAX_LINES + MAX_PROVIDERS);
+        // read while the clock was a year ahead: gone once it is right, so readings are taken again
+        let mut h = History::default(); h.put(key.clone(), T, 5.0, 0); h.put(key.clone(), T + 31_536_000, 6.0, 0); assert!(!h.put(key.clone(), T + 300, 7.0, 0)); assert!(h.ahead(T + 300)); h.mend(T + 300); assert!(!h.ahead(T + 300) && h.put(key.clone(), T + 300, 7.0, 0)); assert_eq!(h.lines[&key].len(), 2);
+        // a file somebody edited: only what could have been read stays
+        let bad = History { v: 1, lines: [(key.clone(), vec![Run(T - 600, T - 900, 5, 0), Run(T - 600, T - 300, 50, u64::MAX), Run(T - 600, T - 300, 50, 0), Run(T - 500, T, 60, 0), Run(T - 100, T, 5000, 0), Run(T - 100, T, 70, T + 60)])].into(), slots: [(format!("{who}|"), 77), (format!("{who}|gone"), 2)].into(), tokens: [("codex".into(), vec![Bucket(T, 5, 1), Bucket(T, 5, 1), Bucket(T - 900, 5, 1), Bucket(T + 7, 5, 1)])].into(), counted: u64::MAX, seq: 0 };
+        let good = bad.sound(T); assert_eq!((good.lines[&key].clone(), good.tokens["codex"].clone(), good.slots.len(), good.counted), (vec![Run(T - 600, T - 300, 50, 0), Run(T - 100, T, 70, T + 60)], vec![Bucket(T, 5, 1)], 0, T));
+    }
+    #[test] fn a_turn_is_counted_once_over_a_first_start_and_a_restart() {
+        let d = crate::plat::tmp::dir("usage-history-turns"); let turn = |n: u64| json!({"$":"TurnUsage","provider":"codex","at":T,"input":n,"basis":"b","key":"k"}); let sum = |b: &Book| b.lock().h.tokens.get("codex").map_or(0, |l| l.iter().map(|b| b.1).sum::<u64>());
+        // committed while the log was read: line 4 was in what was read, line 5 was not
+        let b = Book::at(&d); b.turn(4, &turn(10)); b.turn(5, &turn(100)); b.open(T, |mut h| { h.count(&turn(10)); h.seq = 5; h }); assert_eq!((sum(&b), b.lock().h.seq), (110, 6));
+        b.turn(6, &turn(1000)); b.turn(6, &turn(1000)); assert_eq!(sum(&b), 1110);
+        // written before line 6: the next start has it from the log, and only it
+        let mut h = (*b.lock().h).clone(); h.seq = 6; h.tokens.get_mut("codex").unwrap()[0].1 = 110; assert!(b.write(&h));
+        let again = Book::at(&d); again.open(T, |mut h| { assert_eq!(h.seq, 6); h.count(&turn(1000)); h.seq = 7; h }); assert_eq!(sum(&again), 1110);
+        // a later version's file is left as it is, and nothing is written over it
+        let f = d.join("usage-history.json"); std::fs::write(&f, r#"{"v":2,"lines":[],"more":true}"#).unwrap(); let rt = tokio::runtime::Runtime::new().unwrap(); let _in = rt.enter();
+        let old = Book::at(&d); old.open(T, |h| h); old.turn(1, &turn(1)); old.save_soon(T + 9000); assert_eq!((sum(&old), old.lock().saving), (1, false)); assert!(std::fs::read_to_string(&f).unwrap().contains("more"));
+        // one too large to be ours is not read in
+        std::fs::File::create(&f).unwrap().set_len(MAX_FILE + 2).unwrap(); assert!(matches!(read(&f), Kept::Nothing));
+    }
     #[test] fn readings_wait_for_the_file_and_a_restart_reads_it_back() {
         let d = crate::plat::tmp::dir("usage-history"); let p = person("a@example.com", "", T, json!([bar("300", 40.0, T + 3600)]));
-        let rt = tokio::runtime::Runtime::new().unwrap(); let _in = rt.enter();
         let b = Book::at(&d); b.note(p.clone(), T);
         assert_eq!(group(&b.view(&p, "", T, "5h"), "300")["series"][0]["slot"], NEUTRAL, "still reading the file"); assert_eq!(b.view(&p, "", T, "5h")["filling"], true);
-        b.open(History::default); assert!(b.view(&p, "", T, "5h").get("filling").is_none()); assert_eq!(group(&b.view(&p, "", T, "5h"), "300")["series"][0]["slot"], 0);
+        b.open(T, |h| h); assert!(b.view(&p, "", T, "5h").get("filling").is_none()); assert_eq!(group(&b.view(&p, "", T, "5h"), "300")["series"][0]["slot"], 1);
         let h = b.lock().h.clone(); assert!(b.write(&h));
-        let again = Book::at(&d); again.open(|| panic!("a home with a file is not filled from the log")); assert_eq!(again.lock().h, h);
-        std::fs::write(d.join("usage-history.json"), b"{torn").unwrap(); let torn = Book::at(&d); torn.open(History::default); assert!(torn.lock().h.lines.is_empty());
+        let again = Book::at(&d); again.open(T, |kept| { assert_eq!(kept, *h, "the file's, for the log to add to"); kept }); assert_eq!(again.lock().h, h);
+        std::fs::write(d.join("usage-history.json"), b"{torn").unwrap(); let torn = Book::at(&d); torn.open(T, |h| h); assert!(torn.lock().h.lines.is_empty());
     }
 }

@@ -14,6 +14,7 @@ import { withBrowser, withTestTls } from './rig.mjs';
 const [binary, output] = process.argv.slice(2);
 assert.ok(binary && output && process.env.BP_TMP && process.versions.bun, 'usage: BP_TMP=… bun test/web/usage-chart.mjs <hub test executable> <screenshot directory>');
 const temp = await fs.mkdtemp(path.join(process.env.BP_TMP, 'web-usage-'));
+try { // whatever fails from here on, the folder goes
 const home = path.join(temp, 'hub'), project = path.join(temp, 'project'), seed = path.join(temp, 'seed');
 for (const d of [project, seed, output]) await fs.mkdir(d, { recursive: true });
 await fs.writeFile(path.join(temp, 'registry-clock'), String(Date.now()));
@@ -22,10 +23,9 @@ execFileSync('python3', [new URL('../e2e/usage_history_seed.py', import.meta.url
 await fs.rename(path.join(seed, 'bin'), path.join(temp, 'agents'));
 const free = async () => { const s = createServer(); s.listen(0, '127.0.0.1'); await once(s, 'listening'); const p = s.address().port; await new Promise(r => s.close(r)); return p; };
 const nativePort = await free(), shots = [];
-try {
   await withTestTls(path.join(home, 'browser.sock'), async tls => {
     const env = { PATH: process.env.PATH, HOME: temp, TMPDIR: temp, BP_TMP: temp, BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_MASK_FIXTURE: 'fixture-mask-usage', BP_WEB_FIXTURE: temp,
-      BP_WEB_SEED_EVENTS: path.join(seed, 'home', 'events.jsonl'), BACKPLANE_AGENTS: path.join(temp, 'agents'), BACKPLANE_USAGE_READ: '1', BP_WEB_NATIVE_PORT: String(nativePort),
+      BP_WEB_SEED_EVENTS: path.join(seed, 'home', 'events.jsonl'), BP_WEB_SEED_MADE_UP: '1', BACKPLANE_AGENTS: path.join(temp, 'agents'), BACKPLANE_USAGE_READ: '1', BP_WEB_NATIVE_PORT: String(nativePort),
       BP_WEB_TLS_PORT: String(tls.port), BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9' };
     const child = spawn(binary, ['--ignored', '--exact', '--nocapture', 'net::listener::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     const logs = []; const log = () => Buffer.concat(logs).toString();
@@ -77,6 +77,10 @@ try {
         await page.keyboard.press('Escape'); await page.locator('.bp-usage-tip.bp-hidden').waitFor({ state: 'attached' });
         const lines = () => page.locator('[data-testid="usage-plot"] svg g[data-line]').count(), all = await lines();
         await page.locator('.bp-usage-row').first().click(); assert.equal(await lines(), all - 1, 'a press hides the line'); await page.locator('.bp-usage-row').first().click(); assert.equal(await lines(), all);
+        // the range that is lit is always the one the lines are of, also when its answer never comes
+        await page.evaluate(() => { const send = WebSocket.prototype.send; window.__asked = 0; WebSocket.prototype.send = function (m) { if (typeof m === 'string' ? m.includes('accounts.usage') : new TextDecoder().decode(m).includes('accounts.usage')) window.__asked++; return send.call(this, m); }; });
+        await id('usage-frame-7d').click(); await page.waitForFunction(() => !document.querySelector('[data-testid="usage-chart"]').classList.contains('waiting')); assert.equal(await id('usage-frame-7d').getAttribute('aria-pressed'), 'true');
+        assert.equal(await page.evaluate(() => window.__asked), 1, 'one ask for one press');
         assert.deepEqual(errors, [], 'page errors');
       });
       ws.close(); console.log(JSON.stringify({ ok: true, shots }));

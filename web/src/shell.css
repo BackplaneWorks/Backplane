@@ -4441,6 +4441,7 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-usage-head .bp-chip.active, .bp-usage-head .bp-chip.active:hover { background: var(--raise); color: var(--text); }
 .bp-usage-head .bp-chip.active { border-left-color: var(--line); }
 .bp-usage-head .bp-chip { padding: 4px 10px; }
+.bp-usage-head .bp-chip-group { flex-shrink: 1; max-width: 100%; }
 .bp-usage-plot { --gutter: 38px; position: relative; height: 208px; margin-left: var(--gutter); cursor: crosshair; touch-action: pan-y; outline-offset: 4px; transition: opacity .15s; }
 .bp-usage-plot.wide, .bp-usage-xs.wide { --gutter: 46px; }
 .bp-usage-chart.waiting .bp-usage-plot { opacity: .5; }
