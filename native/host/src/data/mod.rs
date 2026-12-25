@@ -12,6 +12,7 @@ pub mod term;
 pub mod webpolicy;
 pub mod layout;
 pub mod machines;
+mod previews;
 pub(crate) use asks::AskIndex;
 /// What a phone hears of a push on its socket (ext.rs `notify_of`).
 pub fn ext_notify(e: &Value) -> Value { ext::notify_of(e) }
@@ -274,16 +275,8 @@ fn message_preview(r: &crate::model::Row) -> String {
 }
 fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
     if let Some(p) = &snap.preview { return p.clone() }
-    let p = snap.preview_snap.as_ref()
-        .map(|s| s.clone().resolve().page_picks(0, 8))
-        .and_then(|picks| crate::model::Model::hydrate_page(&hub.store, picks).ok())
-        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(message_preview))
-        .unwrap_or_default();
-    let key = (hub.store.path().to_path_buf(), id.to_string());
-    let mut c = PREVIEWS.lock().unwrap();
-    if c.len() > 20_000 { c.clear() }
-    c.insert(key, (snap.tip, p.clone()));
-    p
+    let Some(s) = &snap.preview_snap else { return String::new() };
+    previews::read(&hub.store, vec![previews::Want::new(id, snap.tip, s.clone(), &snap.meta)]).pop().map(|(_, p)| p).unwrap_or_default()
 }
 /// Lightweight snapshot of local projects captured under a brief `model.read` guard.
 pub(super) struct ProjectSnap {
@@ -1875,7 +1868,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let more = select_top_k_threads(&mut keyed, lim);
             // only the page's threads are built in full (the preview reads the log outside the model lock)
             let page_ids: Vec<String> = keyed.iter().map(|(_, i)| i.clone()).collect();
-            let snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, page_ids.iter().map(String::as_str)) };
+            let mut snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, page_ids.iter().map(String::as_str)) };
+            previews::fill(hub, &mut snaps).await;
             let asks = open_ask_counts(hub);
             let mut built = thread_rows_batch_from_snaps(hub, &snaps, &page_ids, &asks, &join);
             let mut items = vec![];

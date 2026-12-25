@@ -235,7 +235,8 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
         per_project.push((pr, id, ids));
     }
 
-    let snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, all_ids.iter().map(String::as_str)) };
+    let mut snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, all_ids.iter().map(String::as_str)) };
+    previews::fill(hub, &mut snaps).await;
     let asks = open_ask_counts(hub);
     let built = thread_rows_batch_from_snaps(hub, &snaps, &all_ids, &asks, &join);
 

@@ -1,0 +1,79 @@
+//! The row previews of many threads at once. They are kept in memory only (`PREVIEWS`), so the first list after a start reads them all from the log.
+//! Read thread by thread that was up to 25 rows each and the same compressed frames again and again, on an async worker. Here: only the rows that can
+//! hold the preview, all threads' rows sorted into shared reads, off the async workers, and once however many clients ask together.
+use super::*;
+use crate::model::{Ent, ThreadEntsSnap, ThreadMeta};
+
+/// Rows per `get_many`: they are in log order, so a chunk opens at most this many frames (256 KB each) and the next one goes on from the frame cache.
+const CHUNK: usize = 64;
+
+/// One thread whose preview is to be read.
+pub(super) struct Want { id: String, tip: (usize, u32, usize, u32), ents: ThreadEntsSnap, said: Vec<u32> }
+impl Want {
+    pub(super) fn new(id: &str, tip: (usize, u32, usize, u32), ents: ThreadEntsSnap, meta: &ThreadMeta) -> Self {
+        Self { id: id.to_string(), tip, ents, said: meta.recent_user_seqs.iter().chain(&meta.recent_assistant_seqs).copied().collect() }
+    }
+}
+
+/// How many of `ents` (newest first) to read: through the newest one known to be a message (`said`), all of them when none is. The rows newer than it are
+/// read too: `said` has only what the person and the agent said, and another role's message previews as well.
+fn upto(ents: &[Ent], said: &[u32]) -> usize { ents.iter().position(|e| said.contains(&e.seq)).map_or(ents.len(), |i| i + 1) }
+
+/// Each thread's preview: the newest message with words among its newest page (`Model::page`, 8 rows and the lookahead). Kept in `PREVIEWS`.
+pub(super) fn read(store: &crate::store::Store, wants: Vec<Want>) -> Vec<(String, String)> {
+    struct Open { at: usize, ents: Vec<Ent>, said: Vec<u32> }
+    let mut out: Vec<((usize, u32, usize, u32), String, String)> = Vec::with_capacity(wants.len());
+    let mut open: Vec<Open> = Vec::with_capacity(wants.len());
+    for (at, w) in wants.into_iter().enumerate() {
+        open.push(Open { at, ents: w.ents.resolve().page_picks(0, 8).picks, said: w.said });
+        out.push((w.tip, w.id, String::new()));
+    }
+    open.retain(|o| !o.ents.is_empty());
+    while !open.is_empty() {
+        let mut need: Vec<Ent> = open.iter().flat_map(|o| &o.ents[..upto(&o.ents, &o.said)]).copied().collect();
+        need.sort_unstable_by_key(|e| e.seq);
+        need.dedup_by_key(|e| e.seq);
+        let mut words: HashMap<u32, String> = HashMap::new();
+        let mut bad: HashSet<u32> = HashSet::new();
+        for c in need.chunks(CHUNK) {
+            let mut take = |r: crate::model::Row| if r.kind == "msg" && !r.text.trim().is_empty() { words.insert(r.seq as u32, message_preview(&r)); };
+            match crate::model::hydrate_rows(store, c, true) {
+                Ok(rows) => rows.into_iter().for_each(&mut take),
+                // a row that cannot be read costs its own threads their preview, not the rest of the chunk
+                Err(_) => for e in c { match crate::model::hydrate_rows(store, &[*e], true) { Ok(r) => r.into_iter().for_each(&mut take), Err(_) => { bad.insert(e.seq); } } },
+            }
+        }
+        open.retain_mut(|o| {
+            let n = upto(&o.ents, &o.said);
+            for e in &o.ents[..n] {
+                if bad.contains(&e.seq) { return false }
+                if let Some(p) = words.get(&e.seq) { out[o.at].2 = p.clone(); return false }
+            }
+            o.ents.drain(..n);
+            !o.ents.is_empty()
+        });
+    }
+    let mut c = PREVIEWS.lock().unwrap();
+    if c.len() > 20_000 { c.clear() }
+    out.into_iter().map(|(tip, id, p)| { c.insert((store.path().to_path_buf(), id.clone()), (tip, p.clone())); (id, p) }).collect()
+}
+
+/// Gives every one of `snaps` its preview. One fill at a time: clients that reconnect together after a restart wait for the first one's and find it
+/// kept. The reading goes on when its asker hangs up, so the phone that comes back finds it done as well.
+pub(super) async fn fill(hub: &Arc<Hub>, snaps: &mut HashMap<String, ThreadSnap>) {
+    static ONE: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> = std::sync::LazyLock::new(Default::default);
+    if snaps.values().all(|s| s.preview.is_some()) { return }
+    let one = ONE.clone().lock_owned().await;
+    let mut wants = vec![];
+    {
+        let kept = PREVIEWS.lock().unwrap();
+        for (id, s) in snaps.iter_mut().filter(|(_, s)| s.preview.is_none()) {
+            s.preview = kept.get(&(hub.store.path().to_path_buf(), id.clone())).filter(|(t, _)| *t == s.tip).map(|(_, p)| p.clone());
+            if s.preview.is_none() { if let Some(e) = s.preview_snap.take() { wants.push(Want::new(id, s.tip, e, &s.meta)) } }
+        }
+    }
+    if wants.is_empty() { return }
+    let h = hub.clone();
+    let got = tokio::task::spawn_blocking(move || { let _one = one; prof!("data.previews"); read(&h.store, wants) }).await.unwrap_or_default();
+    for (id, p) in got { if let Some(s) = snaps.get_mut(&id) { s.preview = Some(p) } }
+}
