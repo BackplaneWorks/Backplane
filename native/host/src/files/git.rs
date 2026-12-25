@@ -334,8 +334,44 @@ pub async fn worktree_add(top: &str, args: &[&str]) -> Ran {
     let (workers, filters): (Vec<&str>, Vec<&str>) = (if r.code == 0 { r.out.as_str() } else { "" }).lines().partition(|l| l.ends_with("\tcheckout.workers"));
     let w = checkout_workers(top, !workers.is_empty());
     let mut a = vec![]; if let Some(w) = &w { a.extend(["-c", w.arg.as_str()]) }
-    a.extend(["worktree", "add"]); a.extend(args);
-    with_safe_env(top, safe_env_of(&filters.join("\n")), run(top, &a)).await
+    a.extend(["worktree", "add"]); let flags = &a;
+    with_safe_env(top, safe_env_of(&filters.join("\n")), add_again(top, args, |args| async move { let a: Vec<&str> = flags.iter().copied().chain(args.iter().map(String::as_str)).collect(); run(top, &a).await })).await
+}
+/// Who is making or pruning worktrees in a repository (by its common folder, so its linked worktrees count as one with it): adds share it, a
+/// prune has it alone. A prune that meets a half-made entry removes it, and git may then say the new worktree is there when it is none.
+async fn worktrees_of(top: &str) -> std::sync::Arc<tokio::sync::RwLock<()>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::RwLock<()>>>>> = std::sync::OnceLock::new();
+    let common = dirs_of(top).await.map_or_else(|| top.to_string(), |d| d.common);
+    let key = crate::files::kicad::canonical::same_file(&common);
+    M.get_or_init(Default::default).lock().unwrap().entry(key).or_default().clone()
+}
+/// `git worktree prune` in `top` while the hub makes no worktree there. Asked for again and again, never queued: a waiting writer would hold up
+/// every thread that starts. After 10 s it goes ahead.
+pub async fn worktree_prune(top: &str) -> Ran {
+    let l = worktrees_of(top).await; let t = std::time::Instant::now();
+    let alone = loop { match l.try_write() { Ok(g) => break Some(g), Err(_) if t.elapsed().as_secs() >= 10 => break None, Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await } };
+    let r = run(top, &["worktree", "prune"]).await; drop(alone); r
+}
+/// git lists the worktrees before it adds one, and ends when it meets one that another git is making at that moment ("failed to read
+/// .git/worktrees/x/commondir"; the words are the person's language, the path is not). Nothing of its own is made by then but the branch.
+fn met_half_made(r: &Ran) -> bool { r.code != 0 && r.out.contains("worktrees/") && r.out.contains("/commondir") }
+/// `add` run with the arguments of a `git worktree add`, again for a moment while it meets a half-made worktree: the person or an agent may run
+/// git here too, so no lock of the hub's is enough. A branch asked for with `-b` is there by then and this call made it: git refuses a name that
+/// is taken before it lists the worktrees, with another error. So the next try checks that branch out instead of making it.
+pub(crate) async fn add_again<F: std::future::Future<Output = Ran>>(top: &str, args: &[&str], add: impl Fn(Vec<String>) -> F) -> Ran {
+    let l = worktrees_of(top).await; let _making = l.read().await;
+    let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let mut wait = 20;
+    loop {
+        let r = add(args.clone()).await;
+        if !met_half_made(&r) || wait > 640 { return r }
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await; wait *= 2;
+        if let Some(i) = args.iter().position(|a| a == "-b").filter(|i| args.len() > i + 2) {
+            if run_ro(top, &["rev-parse", "--verify", "-q", &format!("refs/heads/{}", args[i + 1])]).await.code == 0 {
+                let mut there: Vec<String> = args[..i].iter().filter(|a| *a != "--no-track").cloned().collect(); there.extend([args[i + 2].clone(), args[i + 1].clone()]); args = there;
+            }
+        }
+    }
 }
 /// Whether a `git` invocation can trigger repository clean/smudge/process filters.
 /// Pure plumbing/query subcommands (`rev-parse`, `for-each-ref`, `ls-files`, `log`, `write-tree`,
@@ -1147,6 +1183,57 @@ mod tests {
         assert_eq!(adds()[adds0][..2], ["worktree", "add"], "the person's value stands"); assert_eq!(conf(started(d)) - conf0, 1);
         assert_eq!(std::fs::read_to_string(format!("{d}/.backplane/worktrees/own/a.txt")).unwrap(), "x\n", "the repository's filter did not run");
     }
+    /// A repository with one commit, and what another git has made of a worktree at the moment it is listed: its `commondir` still empty.
+    async fn with_half_made(n: &str) -> (crate::plat::tmp::TempStr, std::path::PathBuf) {
+        let d = tmp(n); g(&d, &["init", "-q", "-b", "main"]).await; std::fs::write(format!("{d}/a.txt"), "x\n").unwrap(); g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "i"]).await;
+        let e = Path::new(&*d).join(".git/worktrees/other"); std::fs::create_dir_all(&e).unwrap();
+        std::fs::write(e.join("locked"), "initializing").unwrap(); std::fs::write(e.join("gitdir"), format!("{d}/other/.git\n")).unwrap(); std::fs::write(e.join("commondir"), "").unwrap();
+        (d, e)
+    }
+    fn adds(d: &str) -> usize { started(d).iter().filter(|a| a.iter().any(|x| x == "add") && a.iter().any(|x| x == "worktree")).count() }
+    #[tokio::test] async fn a_worktree_another_git_is_making_only_delays_a_new_one() {
+        let (d, e) = with_half_made("wthalf").await; let d: &str = &d;
+        let done = { let (d, e) = (d.to_string(), e.clone()); tokio::spawn(async move { until(|| adds(&d) >= 2).await; std::fs::remove_dir_all(e).unwrap() }) };
+        let w = crate::commands::worktree::thread_wt(d, false, "backplane/new", "", &mut None).await; done.await.unwrap();
+        assert_eq!(std::fs::read_to_string(format!("{w}/a.txt")).expect(&w), "x\n");
+        assert_eq!(run_ro(&w, &["symbolic-ref", "HEAD"]).await.out.trim(), "refs/heads/backplane/new");
+        assert_ne!(run_ro(d, &["config", "--get-regexp", "^branch[.]"]).await.code, 0, "it tracks nothing");
+    }
+    #[tokio::test] async fn an_entry_that_stays_half_made_ends_in_gits_error() {
+        let (d, _) = with_half_made("wtstuck").await; let d: &str = &d;
+        let w = crate::commands::worktree::thread_wt(d, false, "backplane/new", "", &mut None).await;
+        assert!(w.starts_with("error: ") && w.contains("commondir"), "{w}"); assert_eq!(adds(d), 7);
+        // the same for a folder that is made again: it says so in the end and has no branch to take over
+        let r = worktree_add(d, &["--detach", &format!("{d}/again"), "HEAD"]).await; assert!(r.code != 0 && !Path::new(&format!("{d}/again")).exists());
+    }
+    #[tokio::test] async fn a_branch_that_was_there_before_is_left_alone() {
+        let (d, _e) = with_half_made("wttaken").await; let d: &str = &d;
+        g(d, &["branch", "backplane/taken"]).await; std::fs::write(format!("{d}/a.txt"), "y\n").unwrap(); g(d, &["commit", "-qam", "j"]).await;
+        let at = || async { run_ro(d, &["rev-parse", "backplane/taken"]).await.out }; let was = at().await;
+        let w = crate::commands::worktree::thread_wt(d, false, "backplane/taken", "", &mut None).await;
+        assert!(w.starts_with("error: ") && w.contains("backplane/taken") && !w.contains("commondir"), "{w}");
+        assert_eq!((adds(d), at().await), (1, was), "one try, and the branch is where it was");
+    }
+    #[tokio::test] async fn six_worktrees_at_once_are_all_made() {
+        // about 1 round in 100 failed; a prune beside them could also take a new one away
+        for round in 0..60 {
+            let d = tmp(&format!("wtsix{round}")); g(&d, &["init", "-q"]).await; std::fs::write(format!("{d}/a.txt"), "x\n").unwrap(); g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "i"]).await;
+            let all: Vec<_> = (0..6).map(|k| { let d = d.to_string(); tokio::spawn(async move { if k % 3 == 0 { worktree_prune(&d).await; } crate::commands::worktree::thread_wt(&d, false, &format!("backplane/{k}"), "", &mut None).await }) }).collect();
+            for (k, t) in all.into_iter().enumerate() { let w = t.await.unwrap(); assert!(Path::new(&format!("{w}/a.txt")).is_file(), "round {round}: {w}"); assert_eq!(run_ro(&w, &["symbolic-ref", "HEAD"]).await.out.trim(), format!("refs/heads/backplane/{k}"), "round {round}"); }
+        }
+    }
+    #[tokio::test] async fn a_prune_waits_for_the_worktrees_being_made_and_holds_up_none() {
+        let (d, e) = with_half_made("wtprune").await; let d: &str = &d;
+        let l = worktrees_of(d).await; let making = l.read().await;
+        let p = { let d = d.to_string(); tokio::spawn(async move { worktree_prune(&d).await }) };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!started(d).iter().any(|a| a.iter().any(|x| x == "prune"))); drop(l.try_read().expect("another add goes on meanwhile"));
+        std::fs::remove_dir_all(e).unwrap(); drop(making); assert_eq!(p.await.unwrap().code, 0);
+        assert!(started(d).iter().any(|a| a.iter().any(|x| x == "prune")));
+        // a linked worktree is the same repository
+        let w = format!("{d}/w"); assert_eq!(worktree_add(d, &["-q", "--detach", &w, "HEAD"]).await.code, 0); assert!(std::sync::Arc::ptr_eq(&l, &worktrees_of(&w).await));
+    }
+    async fn until(f: impl Fn() -> bool) { let t = std::time::Instant::now(); while !f() { assert!(t.elapsed().as_secs() < 30); tokio::time::sleep(std::time::Duration::from_millis(5)).await } }
     #[tokio::test] async fn a_code_worktrees_design_files_are_not_taken_for_deleted() {
         assert_eq!(skip_worktree("H a.py\0S b.kicad_pcb\0S sub/c.kicad_sch\0"), ["b.kicad_pcb", "sub/c.kicad_sch"]);
         // a hardware thread's code worktree: its design files skip-worktree and gone from disk (canonical::strip_design)
