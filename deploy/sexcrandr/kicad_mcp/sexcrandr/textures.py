@@ -13,6 +13,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import math
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -337,6 +338,24 @@ def _meniscus(vias, start, shape, mm_per_px, support=None):
     return depth
 
 
+def _strip_rows(px_w: int, overlap: int) -> int:
+    """Rows of output per strip. A strip also computes `overlap` rows on both sides.
+
+    While an array of floats with its overlap stays under 1 MB the allocator reuses it.
+    Larger ones are returned to the system and faulted in again at every operation. macOS
+    keeps those too, there taller strips only have to outweigh the overlap. On tiny boards
+    the overlap alone is too large for either: 256 rows then.
+    """
+    full = 4096 / px_w
+    if sys.platform == "darwin":
+        rows = 64 * full
+        worth = rows >= 4 * overlap
+    else:
+        rows = min(32 * full, 62 * full - 2 * overlap)
+        worth = rows >= overlap
+    return min(256, int(rows)) if worth else 256
+
+
 def raster_layers(pcb_path, out_dir, bbox_mm, kicad_cli, max_dim_px):
     """Rasterize all pages on a single worker, independent of assembly geometry."""
     x0, y0, x1, y1 = bbox_mm
@@ -461,6 +480,7 @@ def synthesize_board_textures(
     # Limit peak memory for macro textures. Include the full convolution
     # footprint, derivatives and AA kernel in the overlap between strips.
     overlap = math.ceil(3 * sigma_cu) + 4
+    strip_rows = _strip_rows(px_w, overlap)
     for side, prefix in (("top", "F"), ("bot", "B")):
         top = side == "top"
         coverage = (
@@ -480,7 +500,7 @@ def synthesize_board_textures(
         }
         def strip(row):
             start = max(0, row - overlap)
-            stop = min(px_h, row + 256)
+            stop = min(px_h, row + strip_rows)
             rows = slice(start, stop + overlap)
             C, O, ink = (
                 layer_cov[f"{prefix}.{layer}"][rows].astype(np.float32) / 255
@@ -585,7 +605,7 @@ def synthesize_board_textures(
         # NumPy releases the GIL for these kernels. Each strip reads a halo
         # from the immutable raster and writes disjoint output rows.
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(strip, range(0, px_h, 256)))
+            list(pool.map(strip, range(0, px_h, strip_rows)))
             list(pool.map(save, maps.items()))
 
 
