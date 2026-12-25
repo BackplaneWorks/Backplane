@@ -1542,6 +1542,10 @@ impl Actor {
             });
             if ev.is_empty() { return }
         }
+        // Deduplicate `"Claude stream"` `allowance.claude` commits at hub scope so concurrent
+        // Claude actors and fresh turns do not storm identical window snapshots seconds apart.
+        lines::filter_claude_stream_allowance(&self.ag.hub, &mut ev).await;
+        if ev.is_empty() { return }
         // halt.rs: a turn that ends on a full context says so in plain words, with its card
         if ev.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed") && ev.iter().any(|e| e["$"] == "ActivityLogged" && e["tone"] == "error") {
             let (prov, usage) = { let w = self.ag.world().await; let p = w.threads.get(&self.th).map(|t| t.provider.clone()).unwrap_or_default();

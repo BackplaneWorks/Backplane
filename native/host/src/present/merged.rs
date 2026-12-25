@@ -757,7 +757,10 @@ pub fn row_json(p: &MergedProject) -> Value {
     row_json_with_count(p, p.threads.iter().filter(|t| !t.archived).count())
 }
 pub fn row_json_with_count(p: &MergedProject, thread_count: usize) -> Value {
-    let mut m = serde_json::Map::with_capacity(12);
+    row_json_with_count_cap(p, thread_count, 12)
+}
+pub fn row_json_with_count_cap(p: &MergedProject, thread_count: usize, cap: usize) -> Value {
+    let mut m = serde_json::Map::with_capacity(cap.max(12));
     m.insert("key".into(), Value::String(p.key.as_ref().into()));
     m.insert("name".into(), Value::String(p.name.as_ref().into()));
     m.insert("origin".into(), Value::String(p.origin.as_ref().into()));

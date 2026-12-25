@@ -101,7 +101,7 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     let weak = Arc::downgrade(&hub);
     tokio::spawn(async move {
         while let Some(hub) = weak.upgrade() {
-            let projects: Vec<_> = hub.model.read().await.projects.iter()
+            let projects: Vec<_> = hub.model().await.projects.iter()
                 .filter(|(_, project)| !project.removed)
                 .map(|(id, project)| (id.clone(), project.root.clone())).collect();
             let configured = hub.setting("tscircuit.path").await.unwrap_or_default();
