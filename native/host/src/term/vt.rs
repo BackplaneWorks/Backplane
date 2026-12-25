@@ -240,6 +240,18 @@ impl Vt {
     }
     fn ctl(&mut self, b: u8) { match b { 8 => self.goto(self.cur.x.saturating_sub(1), self.cur.y), 9 => self.tab(1), 10 | 11 | 12 => self.nl(), 13 => self.cr(), _ => {} } }
 
+    /// The style the next character gets, as one colour code that starts from none (empty: nothing is set). It has all of a pen: both colours, bold, dim, underline, inverse, hidden.
+    pub fn style(&self) -> Vec<u8> {
+        let p = self.cur.pen; if p == PEN0 { return vec![] }
+        let mut s = String::from("\x1b[0");
+        for (a, n) in [(A_BOLD, 1), (A_DIM, 2), (A_UL, 4), (A_INV, 7), (A_HID, 8)] { if p.at & a != 0 { s += &format!(";{n}") } }
+        // the first sixteen in their short form, as programs send them: xterm.js draws those, and not `38;5;n`, brighter when bold
+        for (c, at) in [(p.fg, 30), (p.bg, 40)] {
+            s += &match c { DEF => continue, 0..=7 => format!(";{}", at + c), 8..=15 => format!(";{}", at + 60 + c - 8), c if c < DEF => format!(";{};5;{c}", at + 8), c => format!(";{};2;{};{};{}", at + 8, (c >> 16) & 255, (c >> 8) & 255, c & 255) }
+        }
+        s += "m"; s.into_bytes()
+    }
+
     /// The sequence or character that has begun and not ended, as bytes that bring a parser at rest to the same place (empty: it is at rest).
     pub fn pending(&self) -> Vec<u8> {
         let c = |lead: u32, cp: u32, more: u32| -> Vec<u8> { std::iter::once((lead | cp >> (6 * more)) as u8).chain((0..more).rev().map(|i| (0x80 | cp >> (6 * i) & 63) as u8)).collect() };
