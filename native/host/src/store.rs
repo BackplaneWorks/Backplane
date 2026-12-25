@@ -60,6 +60,28 @@ fn note_bad(log: &Path, at: u64, body: &[u8]) {
     eprintln!("store: a line at byte {at} of the log is not JSON: skipped, noted in quarantine/bad-lines.jsonl");
 }
 
+/// The whole lines of the hot log from byte `size` on (`bad` were found before it), and the bytes after its last newline. `note`: write a line that is not JSON down.
+struct Scan { tail: Vec<Span>, size: u64, torn: usize, bad: usize }
+fn scan(path: &Path, mut f: File, mut size: u64, mut bad: usize, note: bool) -> Result<Scan> {
+    let (mut tail, mut torn) = (Vec::new(), 0usize);
+    { use std::io::Seek; f.seek(std::io::SeekFrom::Start(size))?; }
+    let mut r = BufReader::with_capacity(1 << 20, f);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = r.read_until(b'\n', &mut buf)?;
+        if n == 0 { break }
+        if buf.last() != Some(&b'\n') { torn = n; size += n as u64; break } // after the last newline: not a line
+        let body = &buf[..n - 1];
+        PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if !body.is_empty() {
+            if body.len() > u32::MAX as usize || serde_json::from_str::<IgnoredAny>(&clean(&String::from_utf8_lossy(body))).is_err() { bad += 1; if note { note_bad(path, size, body); } } else { tail.push(Span(size, body.len() as u32)) }
+        }
+        size += n as u64;
+    }
+    Ok(Scan { tail, size, torn, bad })
+}
+
 /// The log is never held as text: an index of (offset, length) per whole line, lines read back on demand.
 /// Cheap to clone and safe to share: readers (a join, a page) take a brief read lock on the index and `pread`
 /// the bytes; they never wait for a writer's fsync.
@@ -149,6 +171,8 @@ struct Inner {
     idx: std::sync::RwLock<IdxStore>,
     len: std::sync::atomic::AtomicUsize,
     held: std::sync::RwLock<std::collections::HashSet<usize>>,
+    /// Opened by `open_read_only`: nothing here writes, and this says whether what was read still stands.
+    only: Option<Seen>,
     rows: std::sync::Mutex<RowCache>,
     att: std::sync::Mutex<AttachCache>,
     #[cfg(test)]
@@ -195,7 +219,50 @@ pub fn progress(part: Option<&str>) -> u64 {
 fn fault_line() -> Option<&'static str> { static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); F.get_or_init(|| std::env::var("BACKPLANE_FAULT").ok().and_then(|v| v.strip_prefix("panic-line:").map(str::to_string))).as_deref() }
 struct W { file: Option<File>, size: u64, torn: bool, hot_bad: usize }
 
+/// What a read-only store saw at the end of the hot log when it was opened.
+struct Seen { hot: Arc<File>, from: u64, len: usize, sum: u64, held: usize }
+const SEEN_TAIL: u64 = 1 << 20;
+impl Seen {
+    fn sum(hot: &File, from: u64, len: usize) -> std::io::Result<u64> { let mut b = vec![0u8; len]; hot.read_exact_at(&mut b, from)?; Ok(crate::ckpt::fnv(&b)) }
+}
+
 impl Store {
+    /// The log as it is now, for a program beside the hub that owns it (prefold.rs). Every file is opened for reading only: no archive recovery, no clean-up, no rebuilt `.idx`,
+    /// no quarantine note, no log made where there is none, no lock. `index` is the folder whose `index.bin` may be used.
+    /// The open files stay what they were when the hub appends, archives or rewrites its log, so this store never moves: it ends at the last whole line of now.
+    /// A log in the middle of an archive cutover is waited for, `wait` long.
+    pub fn open_read_only(path: &Path, index: &Path, wait: std::time::Duration) -> Result<Store> {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            let why = match Self::open_once(path, index) { Ok(Some(s)) => return Ok(s), Ok(None) => anyhow::anyhow!("the log is being archived"), Err(e) => e };
+            if std::time::Instant::now() >= until { return Err(why) }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    /// None: the archive and the hot log did not belong together.
+    fn open_once(path: &Path, index: &Path) -> Result<Option<Store>> {
+        let (archive, manifest) = archive::Archive::open_read_only(path)?; // before the hot log: see `Archive::settled`
+        let hot = Arc::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
+        let (disk, start, bad) = match Self::load_index_from(path, &index.join("index.bin"), archive.archived_lines()) { Some((d, sc, b)) => (Some(Arc::new(d)), sc, b), None => (None, 0, 0) };
+        let scan = scan(path, hot.try_clone()?, start, bad, false)?;
+        if !archive::Archive::settled(path, manifest.as_deref(), &hot)? { return Ok(None) }
+        let _ = hot.sync_data(); // what was read here is on the disk before a checkpoint of it can be (changes no byte; not every system allows it on a file opened for reading)
+        let end = scan.size - scan.torn as u64;
+        let len = end.min(SEEN_TAIL) as usize;
+        let held = held_lines(path);
+        let seen = Seen { from: end - len as u64, len, sum: Seen::sum(&hot, end - len as u64, len)?, held: held.len(), hot: hot.clone() };
+        let bad = archive.archived_bad() + scan.bad;
+        let idx = IdxStore { gen: 0, archive: Arc::new(archive), hot_read: Some(hot), disk, tail: scan.tail, recent: Default::default() };
+        Ok(Some(Self::of(path, W { file: None, size: scan.size, torn: scan.torn > 0, hot_bad: scan.bad }, idx, held, scan.torn, bad, Some(seen))))
+    }
+    /// A read-only store ends here from now on, never past the line it was opened at.
+    pub fn end_at(&self, lines: usize) { if self.inner.only.is_some() { let n = self.inner.idx.read().unwrap().len(); self.inner.len.store(lines.min(n), std::sync::atomic::Ordering::Release) } }
+    /// Whether what a read-only store read is still what the log says, and no line of it broke a fold: a write that failed part way is cut out of the log again
+    /// (`append_many`), and a line may have been quarantined since.
+    pub fn stands(&self) -> bool {
+        let Some(s) = &self.inner.only else { return true };
+        self.quarantine_count() == s.held && held_lines(&self.inner.path).len() == s.held && Seen::sum(&s.hot, s.from, s.len).ok() == Some(s.sum)
+    }
     pub fn open(path: &Path) -> Result<Store> {
         // Recover any interrupted compaction and open committed zstd archive segments first.
         let archive = Arc::new(archive::Archive::recover_and_open(path)?);
@@ -209,22 +276,9 @@ impl Store {
         let mut tail: Vec<Span> = Vec::new();
         let mut torn_bytes = 0usize;
         if path.exists() {
-            let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
-            { use std::io::Seek; f.seek(std::io::SeekFrom::Start(size))?; }
-            let mut r = BufReader::with_capacity(1 << 20, f);
-            let mut buf = Vec::new();
-            loop {
-                buf.clear();
-                let n = r.read_until(b'\n', &mut buf)?;
-                if n == 0 { break }
-                if buf.last() != Some(&b'\n') { torn_bytes = n; size += n as u64; break } // after the last newline: not a line
-                let body = &buf[..n - 1];
-                PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if !body.is_empty() {
-                    if body.len() > u32::MAX as usize || serde_json::from_str::<IgnoredAny>(&clean(&String::from_utf8_lossy(body))).is_err() { hot_bad += 1; note_bad(path, size, body); } else { tail.push(Span(size, body.len() as u32)) }
-                }
-                size += n as u64;
-            }
+            let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
+            let s = scan(path, f, size, hot_bad, true)?;
+            (tail, size, torn_bytes, hot_bad) = (s.tail, s.size, s.torn, s.bad);
         }
         let file = OpenOptions::new().create(true).read(true).append(true).open(path).with_context(|| format!("append {}", path.display()))?;
         let hot_read = Arc::new(File::open(path)?);
@@ -232,17 +286,21 @@ impl Store {
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
         let bad = arch_bad + hot_bad;
         let idx_store = IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail, recent: Default::default() };
+        Ok(Self::of(path, W { file: Some(file), size, torn: torn_bytes > 0, hot_bad }, idx_store, held, torn_bytes, bad, None))
+    }
+    fn of(path: &Path, w: W, idx_store: IdxStore, held: std::collections::HashSet<usize>, torn_bytes: usize, bad: usize, only: Option<Seen>) -> Store {
         let init_len = idx_store.len();
         static NEXT_STORE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Ok(Store {
+        Store {
             inner: Arc::new(Inner {
                 id: NEXT_STORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 path: path.to_path_buf(),
-                w: std::sync::Mutex::new(W { file: Some(file), size, torn: torn_bytes > 0, hot_bad }),
+                w: std::sync::Mutex::new(w),
                 compact_lock: std::sync::Mutex::new(()),
                 idx: std::sync::RwLock::new(idx_store),
                 len: std::sync::atomic::AtomicUsize::new(init_len),
                 held: std::sync::RwLock::new(held),
+                only,
                 rows: Default::default(),
                 att: Default::default(),
                 #[cfg(test)]
@@ -252,7 +310,7 @@ impl Store {
             }),
             torn_bytes,
             bad,
-        })
+        }
     }
     /// Run a fold over line `at` (0-based). A line that panics its fold is quarantined and the fold goes on: one bad record must not stop every start from here on, and this holds for
     /// every fold of the log, whichever thread it is on.
@@ -266,6 +324,7 @@ impl Store {
         if !self.inner.held.write().unwrap_or_else(|e| e.into_inner()).insert(at) { return }
         if let Ok(mut rc) = self.inner.rows.lock() { for cut in [false, true] { rc.evict(&((at + 1) as u32, cut)); } }
         if let Ok(mut ac) = self.inner.att.lock() { ac.evict(&at); }
+        if self.inner.only.is_some() { eprintln!("store: line {} of the log broke a fold", at + 1); return } // the hub that owns the log finds it and writes it down
         eprintln!("store: line {} of the log broke a fold: quarantined, the fold goes on", at + 1);
         let Some(q) = quarantine_dir(&self.inner.path) else { return };
         let _ = std::fs::create_dir_all(&q);
@@ -293,8 +352,9 @@ impl Store {
     /// its head and the bytes it ended on hash as they did, and the log is not shorter.
     /// File: one JSON header line, then the offsets (u64 LE) and the lengths (u32 LE) of every hot line.
     /// Streamed and kept on disk via `pread` so millions of entries occupy ~0 MB of heap RAM.
-    fn load_index(log: &Path, expected_archived_lines: usize) -> Option<(DiskIdx, u64, usize)> {
-        let idx_file = File::open(Self::index_path(log)).ok()?;
+    fn load_index(log: &Path, expected_archived_lines: usize) -> Option<(DiskIdx, u64, usize)> { Self::load_index_from(log, &Self::index_path(log), expected_archived_lines) }
+    fn load_index_from(log: &Path, index: &Path, expected_archived_lines: usize) -> Option<(DiskIdx, u64, usize)> {
+        let idx_file = File::open(index).ok()?;
         let flen = idx_file.metadata().ok()?.len();
         let head_n = flen.min(4096) as usize;
         let mut hbuf = vec![0u8; head_n];
@@ -350,6 +410,7 @@ impl Store {
     /// Appends wait only while the snapshot metadata is captured. Returns total global lines covered (archived + hot).
     pub fn save_index(&self) -> Result<usize> {
         prof!("store.save_index");
+        if self.inner.only.is_some() { return Ok(0) }
         let (snap_gen, arch_lines, disk_lines, tail_snap, size, hot_bad, hot_read, old_offs_off, old_lens_off) = {
             let w = self.inner.w.lock().unwrap();
             if w.torn { return Ok(0) }
@@ -883,6 +944,7 @@ impl Store {
         cfg: &CompactConfig,
         #[cfg(test)] crash: Option<archive::CrashPoint>,
     ) -> Result<CompactReport> {
+        if self.inner.only.is_some() { return Ok(CompactReport::default()) }
         let _guard = self.inner.compact_lock.lock().unwrap();
         let home = self.inner.path.parent().unwrap_or(Path::new("."));
         let arch_dir = archive::archive_dir(&self.inner.path);
@@ -1148,6 +1210,63 @@ mod tests {
         for bad in ["\\é \\u0041", "\\", "\\u", "\\ud83d\\", "\\ud83dé", "é\\", "\\🙂\\u0041"] { let _ = clean(bad); }
         let p = tmp("corrupt"); std::fs::write(&p, "{\"$\":\"A\",\"at\":1}\n{\"x\":\"\\é \\u0041\"}\n\0\0\0\0\n{\"$\":\"B\",\"at\":2}\n").unwrap();
         let s = Store::open(&p).unwrap(); assert_eq!(s.len(), 2, "the good lines"); assert_eq!(s.bad, 2);
+    }
+    fn small_cut() -> CompactConfig { CompactConfig { trigger_bytes: 1, hot_target_bytes: 2000, segment_bytes: 4096, frame_bytes: 1024, min_archive_bytes: 1 } }
+    fn tree(d: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new(); let mut todo = vec![d.to_path_buf()];
+        while let Some(d) = todo.pop() { for e in std::fs::read_dir(d).unwrap().flatten() { if e.path().is_dir() { todo.push(e.path()) } else { out.insert(e.path(), std::fs::read(e.path()).unwrap()); } } }
+        out
+    }
+    fn beside(p: &Path) -> Result<Store> { Store::open_read_only(p, &crate::ckpt::dir(p), std::time::Duration::ZERO) }
+    #[test] fn a_read_only_store_reads_what_the_hub_reads_and_changes_no_byte() {
+        let d = crate::plat::tmp::dir("store-ro"); let p = d.join("events.jsonl");
+        let s = Store::open(&p).unwrap(); for i in 0..300 { s.append(&format!("{{\"$\":\"X\",\"at\":{i}}}")).unwrap(); }
+        assert!(s.compact(&small_cut()).unwrap().compacted);
+        for i in 300..320 { s.append(&format!("{{\"$\":\"X\",\"at\":{i}}}")).unwrap(); }
+        { let mut f = OpenOptions::new().append(true).open(&p).unwrap(); f.write_all(b"not json\n{\"$\":\"Y\"}\n{\"$\":\"to").unwrap(); } // a bad line, a good one and a write under way
+        std::fs::write(d.join("events.jsonl.compact.tmp.1"), "left").unwrap(); std::fs::write(archive::archive_dir(&p).join("orphan"), "left").unwrap(); // what `open` would clean up
+        let before = tree(&d);
+        let r = beside(&p).unwrap();
+        assert_eq!((r.len(), r.bad), (321, 1)); assert_eq!(r.get(320).unwrap(), "{\"$\":\"Y\"}");
+        r.fold(5, "x", |_| panic!("a line that breaks a fold"));
+        assert!(!r.stands()); assert!(r.append("{}").is_err()); assert_eq!(r.save_index().unwrap(), 0); assert!(!r.compact(&small_cut()).unwrap().compacted);
+        assert_eq!(tree(&d), before, "nothing written, renamed or removed");
+        drop(r); let own = Store::open(&p).unwrap(); assert_eq!(own.all(), beside(&p).unwrap().all());
+        // a log that is not there is not made
+        assert!(beside(&d.join("none/events.jsonl")).is_err() && !d.join("none").exists());
+    }
+    #[test] fn a_read_only_store_stays_what_it_was_while_the_hub_appends_and_archives() {
+        let d = crate::plat::tmp::dir("store-ro-live"); let p = d.join("events.jsonl");
+        let s = Store::open(&p).unwrap(); let add = |a: usize, b: usize| for i in a..b { s.append(&format!("{{\"$\":\"X\",\"at\":{i}}}")).unwrap(); };
+        add(0, 300); let r = beside(&p).unwrap(); let was = r.all();
+        add(300, 500); assert!(s.compact(&small_cut()).unwrap().compacted); add(500, 700); assert!(s.compact(&small_cut()).unwrap().compacted);
+        assert!(r.stands()); assert_eq!((r.len(), r.all()), (300, was));
+        assert_eq!(crate::ckpt::fingerprint(&r, 300), crate::ckpt::fingerprint(&s, 300), "a checkpoint made here is of the log there");
+        assert_eq!(beside(&p).unwrap().all(), s.all());
+        r.end_at(100); assert_eq!(r.len(), 100); r.end_at(9000); assert_eq!(r.len(), 300);
+    }
+    #[test] fn a_read_only_store_never_opens_across_an_archive_cutover() {
+        use archive::CrashPoint::*;
+        for at in [AfterPendingBeforeHotSwap, AfterHotSwapBeforeManifestSwap, AfterManifestSwapBeforePendingRemove] {
+            let d = crate::plat::tmp::dir("store-ro-cut"); let p = d.join("events.jsonl");
+            let s = Store::open(&p).unwrap(); for i in 0..300 { s.append(&format!("{{\"$\":\"X\",\"at\":{i}}}")).unwrap(); }
+            let want = s.all(); assert!(s.compact_with_fault(&small_cut(), Some(at)).is_err()); drop(s);
+            let before = tree(&d); assert!(beside(&p).is_err(), "{at:?}"); assert_eq!(tree(&d), before, "{at:?}: the hub's recovery is the hub's");
+            drop(Store::open(&p).unwrap()); assert_eq!(beside(&p).unwrap().all(), want, "{at:?}: after it");
+        }
+        // the manifest read before a whole cutover and the log opened after it: neither pending nor torn, only the wrong pair
+        let d = crate::plat::tmp::dir("store-ro-pair"); let p = d.join("events.jsonl");
+        let s = Store::open(&p).unwrap(); for i in 0..300 { s.append(&format!("{{\"$\":\"X\",\"at\":{i}}}")).unwrap(); }
+        let (_, old) = archive::Archive::open_read_only(&p).unwrap(); s.compact(&small_cut()).unwrap();
+        assert!(!archive::Archive::settled(&p, old.as_deref(), &File::open(&p).unwrap()).unwrap());
+        let (_, new) = archive::Archive::open_read_only(&p).unwrap(); assert!(archive::Archive::settled(&p, new.as_deref(), &File::open(&p).unwrap()).unwrap());
+    }
+    #[test] fn a_write_taken_back_out_of_the_log_is_noticed() {
+        let d = crate::plat::tmp::dir("store-ro-back"); let p = d.join("events.jsonl"); std::fs::write(&p, "{\"$\":\"A\"}\n{\"$\":\"B\"}\n{\"$\":\"Z\"}\n").unwrap();
+        let r = beside(&p).unwrap(); assert!(r.stands());
+        // the same number of lines, the same first and last one: the fingerprint alone would not see it
+        let f = OpenOptions::new().write(true).open(&p).unwrap(); { use std::io::Seek; let mut f = f; f.seek(std::io::SeekFrom::Start(16)).unwrap(); f.write_all(b"C").unwrap(); }
+        assert_eq!(crate::ckpt::fingerprint(&r, 3), crate::ckpt::fingerprint(&beside(&p).unwrap(), 3)); assert!(!r.stands());
     }
     #[test] fn a_flipped_index_is_not_trusted() {
         let d = crate::plat::tmp::dir("store-idx");

@@ -210,6 +210,7 @@ impl Hub {
     pub async fn start(cfg: Cfg, presenter: Arc<dyn Presenter>) -> Result<Arc<Hub>> {
         let store = Store::open(&cfg.home.join("events.jsonl"))?;
         crate::startup::mark("store indexed");
+        crate::prefold::take(&store);
         { let s = store.clone(); crate::ckpt::preload("agents", &store, move || crate::agents::world::World::load(&s)); }
         let bots = (!crate::guard::skipped("bots") && !crate::guard::skipped("agents")).then(|| crate::bots::rpc::preload(&store));
         crate::statehost::preload(&store);

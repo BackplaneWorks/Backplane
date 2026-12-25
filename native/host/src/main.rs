@@ -5,7 +5,7 @@
 mod retained;
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof; #[cfg(test)] mod devprof_gate_tests;
 mod agents; mod memscope; #[cfg(target_os = "linux")] mod memwatch; mod scopeprobe; mod api; mod enterprise; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; use bp_plat::copy; mod delta; mod files; mod guard; mod hub; use bp_md as md; mod mcpx; mod skillx; mod machine_label; mod mirror; mod model; mod mouse; mod net; use bp_plat::plat; mod present;
-mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod status_api; mod ckpt; mod ckptrun; #[cfg(test)] mod fold_inputs; #[cfg(test)] mod fold_golden; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod term; mod tray; mod update; mod voice; mod wire; mod window;
+mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod status_api; mod ckpt; mod ckptrun; mod prefold; #[cfg(test)] mod fold_inputs; #[cfg(test)] mod fold_golden; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod term; mod tray; mod update; mod voice; mod wire; mod window;
 
 #[cfg(test)] #[path = "../../winres.rs"] mod winres; #[cfg(test)] mod winres_tests; #[cfg(test)] mod web_dist_tests;
 /// The test program never runs `main`: a shell's soft limit of 1,024 open files (256 on macOS) failed a dozen unrelated tests a run. Raised as the hub does it, before any test.
@@ -135,6 +135,8 @@ fn tune_allocator() {}
 fn main() {
     tune_allocator();
     let inherited = plat::hub::reset_inherited_signals();
+    // before the runtime: what it restricts itself to must hold for every thread it makes
+    if std::env::args().nth(1).as_deref() == Some(prefold::FLAG) { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(prefold::main(&a)) }
     // Cap Tokio worker threads: the hub is I/O-bound, and spawning 32+ worker threads on high-core boxes
     // wastes thread stacks and allocator caches with no throughput gain.
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
