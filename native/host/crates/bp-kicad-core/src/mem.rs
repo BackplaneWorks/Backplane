@@ -55,6 +55,28 @@ pub fn free_mb() -> Option<u64> {
     None
 }
 
+/// [`free_mb`], or less when this process runs under a memory limit (Linux: its cgroup's or a parent's, which what it starts counts
+/// toward): what is left under the tightest one.
+pub fn room_mb() -> Option<u64> {
+    let free = free_mb()?;
+    #[cfg(target_os = "linux")]
+    if let Some(own) = std::fs::read_to_string("/proc/self/cgroup").ok().as_deref().and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::/"))) {
+        let root = std::path::Path::new("/sys/fs/cgroup");
+        return Some(root.join(own).ancestors().take_while(|d| *d != root).filter_map(|d| {
+            let read = |f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+            ["memory.max", "memory.high"].iter().filter_map(|f| under_limit_mb(&read(f), &read("memory.stat"))).min()
+        }).fold(free, u64::min))
+    }
+    Some(free)
+}
+/// What a cgroup's limit (`memory.max`'s text) leaves, in MB, its file cache counted as free. None: no limit.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn under_limit_mb(limit: &str, stat: &str) -> Option<u64> {
+    let limit: u64 = limit.trim().parse().ok()?;
+    let used: u64 = stat.lines().filter_map(|l| l.split_once(' ')).filter(|(k, _)| ["anon", "shmem", "slab_unreclaimable"].contains(k)).filter_map(|(_, v)| v.trim().parse::<u64>().ok()).sum();
+    Some(limit.saturating_sub(used) >> 20)
+}
+
 /// The machine's physical memory in MB.
 pub fn total_mb() -> Option<u64> {
     #[cfg(target_os = "linux")]
@@ -112,5 +134,12 @@ mod tests {
         assert_eq!(psi_full_avg10(thrash), Some(37.5));
         assert_eq!(psi_full_avg10("some avg10=4.00 avg60=1.00 avg300=0.20 total=1\n"), None, "no full line: unknown");
         assert_eq!(psi_full_avg10(""), None);
+    }
+    #[test] fn a_memory_limit_leaves_what_is_not_used_for_good() {
+        let stat = "anon 1073741824\nfile 8589934592\nshmem 536870912\nslab_reclaimable 104857600\nslab_unreclaimable 536870912\n";
+        assert_eq!(under_limit_mb("4294967296\n", stat), Some(2048), "the file cache does not count");
+        assert_eq!(under_limit_mb("1073741824\n", stat), Some(0));
+        assert_eq!(under_limit_mb("max\n", stat), None);
+        assert_eq!(under_limit_mb("", ""), None);
     }
 }

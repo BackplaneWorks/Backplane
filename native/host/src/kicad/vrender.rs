@@ -1582,77 +1582,201 @@ async fn render_pcb_2d(
     Ok(meta)
 }
 
+/// 3D views drawn at once in this hub, whatever number of calls asked for them (each call may always draw one).
+const MAX_VIEWS_AT_ONCE: usize = 4;
+/// Memory (MB) left to the rest of the machine when a view starts beside another.
+const VIEWS_KEEP_FREE_MB: u64 = 2048;
+
+/// What a `kicad-cli pcb render` takes at its peak, in MB: 330 for a board file of 0.2 MB, 410 for 0.9, 950 for 5.2, 2720 for 21.7.
+fn view_mb(board_bytes: u64) -> u64 {
+    350 + board_bytes * 115 / (1 << 20)
+}
+
+/// The cores, and the memory (MB) a new program can have; None: this system cannot say.
+fn views_room() -> (usize, Option<u64>) {
+    (std::thread::available_parallelism().map_or(1, |n| n.get()), super::mem::room_mb())
+}
+
+/// The views being drawn now: how many, and the memory they are expected to take together.
+struct Seats(std::sync::Mutex<(usize, u64)>);
+static VIEW_SEATS: Seats = Seats(std::sync::Mutex::new((0, 0)));
+struct Seat<'a>(&'a Seats, u64);
+
+impl Seats {
+    /// A seat for one more view of `mb`. `first` (its call draws nothing else now) is always given one. Another needs a core beside one left
+    /// for the rest of the machine, and memory: what the running views take is counted in full, since they may not have taken it yet.
+    fn take(&self, mb: u64, first: bool, (cores, free): (usize, Option<u64>)) -> Option<Seat<'_>> {
+        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let fits = now.0 < cores.saturating_sub(1).min(MAX_VIEWS_AT_ONCE)
+            && free.is_some_and(|f| f >= VIEWS_KEEP_FREE_MB + now.1 + mb);
+        if !first && !fits {
+            return None;
+        }
+        *now = (now.0 + 1, now.1 + mb);
+        Some(Seat(self, mb))
+    }
+}
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        let mut now = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        *now = (now.0 - 1, now.1 - self.1);
+    }
+}
+
+/// Run `draw(0..n)` side by side as far as `seats` allow, else one after another. When one fails that had company, the company is
+/// stopped and what is missing is drawn again one at a time, in order: a call fails only where, and with the words, it would have
+/// failed drawing one by one. Everything runs inside this future: dropping it stops it all.
+async fn side_by_side<F: std::future::Future<Output = Result<(), String>>>(
+    n: usize,
+    mb: u64,
+    seats: &Seats,
+    room: impl Fn() -> (usize, Option<u64>),
+    draw: impl Fn(usize) -> F,
+) -> Result<(), String> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let mut waiting: std::collections::VecDeque<usize> = (0..n).collect();
+    let mut drawn = vec![false; n];
+    let mut running = FuturesUnordered::new();
+    let (mut company, mut one_by_one) = (false, false);
+    loop {
+        while let Some(&i) = waiting.front() {
+            let first = running.is_empty();
+            if one_by_one && !first {
+                break;
+            }
+            let Some(seat) = seats.take(mb, first, room()) else { break };
+            waiting.pop_front();
+            company |= !first;
+            let view = draw(i);
+            running.push(async move {
+                let _seat = seat;
+                (i, view.await)
+            });
+        }
+        match running.next().await {
+            None => return Ok(()),
+            Some((i, Ok(()))) => drawn[i] = true,
+            Some((_, Err(e))) if one_by_one || !company => return Err(e),
+            Some((_, Err(_))) => {
+                running.clear();
+                waiting = (0..n).filter(|i| !drawn[*i]).collect();
+                one_by_one = true;
+            }
+        }
+    }
+}
+
+/// A file being written: gone when dropped, unless it was renamed to its name.
+struct PartFile(PathBuf);
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The size of a finished picture; None: not there, or not a PNG.
+fn picture_dims(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(24);
+    std::fs::File::open(path).ok()?.take(24).read_to_end(&mut head).ok()?;
+    png_dimensions(&head)
+}
+
+fn pcb_3d_args(view: &str, w: u32, h: u32, path: &Path, out: &Path) -> Vec<String> {
+    let mut args = vec![
+        "pcb".into(),
+        "render".into(),
+        "--width".into(),
+        w.to_string(),
+        "--height".into(),
+        h.to_string(),
+        "--background".into(),
+        "opaque".into(),
+        "--quality".into(),
+        "basic".into(),
+        "--use-board-stackup-colors".into(),
+    ];
+    match view {
+        "top" => args.extend(["--side".into(), "top".into()]),
+        "bottom" => args.extend(["--side".into(), "bottom".into()]),
+        "iso" => args.extend([
+            "--side".into(),
+            "top".into(),
+            "--rotate".into(),
+            "-45,0,45".into(),
+            "--perspective".into(),
+        ]),
+        "iso_bottom" => args.extend([
+            "--side".into(),
+            "bottom".into(),
+            "--rotate".into(),
+            "-45,0,45".into(),
+            "--perspective".into(),
+        ]),
+        "front" => args.extend(["--side".into(), "front".into()]),
+        "back" => args.extend(["--side".into(), "back".into()]),
+        "left" => args.extend(["--side".into(), "left".into()]),
+        "right" => args.extend(["--side".into(), "right".into()]),
+        _ => unreachable!(),
+    }
+    args.extend([
+        "-o".into(),
+        out.to_string_lossy().into_owned(),
+        path.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+/// `view_dir`: the folder that keeps one view's picture, the same whatever other views were asked for with it.
 async fn render_pcb_3d(
     cli: &str,
     path: &Path,
     params: &Params,
     out_dir: &Path,
+    view_dir: &(dyn Fn(&str) -> PathBuf + Sync),
+    room: &(dyn Fn() -> (usize, Option<u64>) + Sync),
 ) -> Result<Value, String> {
     let w = params.width.unwrap_or(DEFAULT_3D_WIDTH).clamp(200, 2400);
     let h = (w * 3 / 4).max(200);
     let stem = sanitize_stem(path.file_stem().and_then(|s| s.to_str()).unwrap_or("pcb"));
 
-    let mut paths = Vec::with_capacity(params.views.len());
-    let mut first_dims = (w, h);
-    for (idx, view) in params.views.iter().enumerate() {
-        let png_path = out_dir.join(format!("{stem}.3d.{view}.png"));
-        let part_path = unique_part_path(&png_path, "part.png");
-        let mut args = vec![
-            "pcb".into(),
-            "render".into(),
-            "--width".into(),
-            w.to_string(),
-            "--height".into(),
-            h.to_string(),
-            "--background".into(),
-            "opaque".into(),
-            "--quality".into(),
-            "basic".into(),
-            "--use-board-stackup-colors".into(),
-        ];
-        match view.as_str() {
-            "top" => args.extend(["--side".into(), "top".into()]),
-            "bottom" => args.extend(["--side".into(), "bottom".into()]),
-            "iso" => args.extend([
-                "--side".into(),
-                "top".into(),
-                "--rotate".into(),
-                "-45,0,45".into(),
-                "--perspective".into(),
-            ]),
-            "iso_bottom" => args.extend([
-                "--side".into(),
-                "bottom".into(),
-                "--rotate".into(),
-                "-45,0,45".into(),
-                "--perspective".into(),
-            ]),
-            "front" => args.extend(["--side".into(), "front".into()]),
-            "back" => args.extend(["--side".into(), "back".into()]),
-            "left" => args.extend(["--side".into(), "left".into()]),
-            "right" => args.extend(["--side".into(), "right".into()]),
-            _ => unreachable!(),
+    let name = |view: &str| format!("{stem}.3d.{view}.png");
+    let kept: Vec<PathBuf> = params.views.iter().map(|v| view_dir(v).join(name(v))).collect();
+    let todo: Vec<usize> = (0..kept.len()).filter(|&i| picture_dims(&kept[i]).is_none()).collect();
+    let mb = view_mb(std::fs::metadata(path).map_or(0, |m| m.len()));
+    side_by_side(todo.len(), mb, &VIEW_SEATS, room, |n| {
+        let (view, png_path) = (&params.views[todo[n]], &kept[todo[n]]);
+        async move {
+            if let Some(dir) = png_path.parent() {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| format!("could not create cache dir {}: {e}", dir.display()))?;
+            }
+            let part = PartFile(unique_part_path(png_path, "part.png"));
+            run_kicad_cli(cli, &pcb_3d_args(view, w, h, path, &part.0), None).await?;
+            let bytes = std::fs::read(&part.0)
+                .map_err(|e| format!("kicad-cli pcb render wrote no image: {e}"))?;
+            png_dimensions(&bytes)
+                .ok_or_else(|| "kicad-cli pcb render produced an invalid PNG".to_string())?;
+            crate::plat::fs::rename(&part.0, png_path)
+                .map_err(|e| format!("could not publish {}: {e}", png_path.display()))
         }
-        args.extend([
-            "-o".into(),
-            part_path.to_string_lossy().into_owned(),
-            path.to_string_lossy().into_owned(),
-        ]);
-        if let Err(e) = run_kicad_cli(cli, &args, None).await {
-            let _ = std::fs::remove_file(&part_path);
-            return Err(e);
-        }
-        let bytes = std::fs::read(&part_path)
-            .map_err(|e| format!("kicad-cli pcb render wrote no image: {e}"))?;
-        let dims = png_dimensions(&bytes)
-            .ok_or_else(|| "kicad-cli pcb render produced an invalid PNG".to_string())?;
-        crate::plat::fs::rename(&part_path, &png_path)
-            .map_err(|e| format!("could not publish {}: {e}", png_path.display()))?;
-        if idx == 0 {
-            first_dims = dims;
+    })
+    .await?;
+
+    // The answer's pictures stay together in one folder, as links to the kept ones.
+    let mut paths = Vec::with_capacity(kept.len());
+    for (view, from) in params.views.iter().zip(&kept) {
+        let png_path = out_dir.join(name(view));
+        if *from != png_path {
+            let part = PartFile(unique_part_path(&png_path, "part.png"));
+            std::fs::hard_link(from, &part.0)
+                .or_else(|_| std::fs::copy(from, &part.0).map(|_| ()))
+                .and_then(|()| crate::plat::fs::rename(&part.0, &png_path))
+                .map_err(|e| format!("could not publish {}: {e}", png_path.display()))?;
         }
         paths.push(png_path.to_string_lossy().into_owned());
     }
+    let first_dims = kept.first().and_then(|p| picture_dims(p)).unwrap_or((w, h));
 
     Ok(json!({
         "paths": paths,
@@ -1660,7 +1784,7 @@ async fn render_pcb_3d(
         "height": first_dims.1,
         "kind": params.kind.as_str(),
         "views": params.views,
-        "cached": false,
+        "cached": todo.is_empty(),
     }))
 }
 
@@ -1900,7 +2024,11 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
         }
         Kind::Pcb3d => {
             let rt = cli_env.as_ref().unwrap();
-            render_pcb_3d(&rt.cli, src, &params, &out_dir).await?
+            let view_dir = |view: &str| {
+                let one = Params { views: vec![view.to_string()], ..params.clone() };
+                cache_root.join(cache_key(&chash, cli_ver, &one))
+            };
+            render_pcb_3d(&rt.cli, src, &params, &out_dir, &view_dir, &views_room).await?
         }
         Kind::Mech => render_mech(&hub.cfg.home, src, &params, &out_dir).await?,
     };
@@ -2038,4 +2166,135 @@ mod tests {
         assert_eq!(fallback, "resvg exited with -1: bad svg input");
     }
 
+    #[test]
+    fn a_view_beside_another_needs_a_core_and_memory_that_the_running_ones_have_not_claimed() {
+        let s = Seats(std::sync::Mutex::new((0, 0)));
+        let short = [(1, Some(1 << 20)), (2, Some(1 << 20)), (32, Some(0)), (32, Some(VIEWS_KEEP_FREE_MB + 799)), (32, None)];
+        // a call's only view is always drawn, whatever the machine
+        for room in short {
+            assert!(s.take(400, true, room).is_some(), "{room:?}");
+        }
+        let a = s.take(400, true, (32, Some(0))).unwrap();
+        for room in short {
+            assert!(s.take(400, false, room).is_none(), "{room:?}");
+        }
+        let b = s.take(400, false, (32, Some(VIEWS_KEEP_FREE_MB + 800))).expect("room for one more");
+        assert!(s.take(400, false, (32, Some(VIEWS_KEEP_FREE_MB + 800))).is_none(), "the memory two views will take is claimed");
+        // four in all, another call's views included; that call still gets its one
+        let c = (s.take(400, false, (32, Some(1 << 20))).unwrap(), s.take(400, false, (32, Some(1 << 20))).unwrap());
+        assert!(s.take(400, false, (32, Some(1 << 20))).is_none());
+        let d = s.take(400, true, (32, Some(1 << 20)));
+        assert!(d.is_some());
+        drop((a, b, c, d));
+        assert_eq!(*s.0.lock().unwrap(), (0, 0));
+        assert_eq!([0, 5 << 20, 21 << 20].map(view_mb), [350, 925, 2765]);
+    }
+
+    /// One test, as every part of it draws through the hub's one `VIEW_SEATS`. The stand-in kicad-cli writes `+ view pid` when it starts
+    /// and `- view` when its picture is written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn board_views_are_drawn_side_by_side_kept_one_by_one_and_stopped_with_the_call() {
+        use crate::plat::fs::PermissionsExt;
+        let tmp = crate::plat::tmp::dir("views");
+        let d = tmp.path();
+        let cli = d.join("kicad-cli");
+        std::fs::write(&cli, r#"#!/bin/sh
+[ $# = 0 ] && exit 0
+D=$(dirname "$0"); v=
+while [ $# -gt 1 ]; do case $1 in --side) [ -n "$v" ] || v=$2;; --perspective) v=iso;; -o) out=$2;; esac; shift; done
+echo "+ $v $$" >> "$D/log"
+[ -e "$D/hang" ] && exec sleep 300
+if [ -e "$D/meet" ]; then i=0; while [ "$(grep -c '^+' "$D/log")" -lt 3 ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; fi
+if [ -e "$D/fail-$v" ]; then echo "$v broke" >&2; exit 3; fi
+if [ -e "$D/once-$v" ]; then rm "$D/once-$v"; echo "killed" >&2; exit 3; fi
+{ cat "$D/head.png"; printf %s "$v"; } > "$out"
+echo "- $v" >> "$D/log"
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // "Text file busy" while another test's fork still holds the script open
+        for _ in 0..400 {
+            if std::process::Command::new(&cli).status().is_ok() { break }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        std::fs::write(d.join("head.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x04\xb0\0\0\x03\x84").unwrap();
+        let board = d.join("b.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb)").unwrap();
+
+        const PLENTY: (usize, Option<u64>) = (32, Some(1 << 20));
+        let (cli, board) = (cli.to_string_lossy().into_owned(), board);
+        // `cache`: a fresh one draws everything again
+        let draw = |cache: &'static str, views: &'static [&'static str], room: (usize, Option<u64>)| {
+            let (cli, board, root) = (cli.clone(), board.clone(), d.join(cache));
+            async move {
+                let params = Params::parse(&board.to_string_lossy(), &json!({"kind": "3d", "views": views})).unwrap();
+                let out = root.join(views.join(","));
+                std::fs::create_dir_all(&out).unwrap();
+                render_pcb_3d(&cli, &board, &params, &out, &|v: &str| root.join(v), &move || room).await
+            }
+        };
+        let log = || std::fs::read_to_string(d.join("log")).unwrap_or_default();
+        let fresh_log = || { let _ = std::fs::remove_file(d.join("log")); };
+        // the log without the pids: "+top -top +bottom ..."
+        let steps = || log().lines().map(|l| l.split(' ').take(2).collect::<String>()).collect::<Vec<_>>().join(" ");
+        const THREE: &[&str] = &["top", "bottom", "iso"];
+        const ONE_BY_ONE: &str = "+top -top +bottom -bottom +iso -iso";
+
+        // three at once (each waits until all three have started), answered in the order asked for
+        std::fs::write(d.join("meet"), "").unwrap();
+        let v = draw("a", THREE, PLENTY).await.unwrap();
+        assert!(log().lines().take(3).all(|l| l.starts_with('+')), "drawn one after another: {}", steps());
+        let names: Vec<_> = v["paths"].as_array().unwrap().iter().map(|p| Path::new(p.as_str().unwrap()).strip_prefix(d).unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["a/top,bottom,iso/b.3d.top.png", "a/top,bottom,iso/b.3d.bottom.png", "a/top,bottom,iso/b.3d.iso.png"]);
+        for (n, view) in names.iter().zip(THREE) {
+            assert!(std::fs::read(d.join(n)).unwrap().ends_with(view.as_bytes()), "{n}");
+        }
+        assert_eq!((&v["width"], &v["height"], &v["views"], &v["cached"]), (&json!(1200), &json!(900), &json!(THREE), &json!(false)));
+        assert_eq!(std::fs::read_dir(d.join("a/top,bottom,iso")).unwrap().count(), 3, "no part file left");
+        std::fs::remove_file(d.join("meet")).unwrap();
+
+        // a kept view is not drawn again, alone or in another list
+        fresh_log();
+        assert_eq!(draw("a", &["top"], PLENTY).await.unwrap()["cached"], json!(true));
+        assert_eq!(steps(), "");
+        assert_eq!(draw("a", &["iso", "front"], PLENTY).await.unwrap()["cached"], json!(false));
+        assert_eq!(steps(), "+front -front");
+
+        // short of memory, of cores, or not known: one after another, in order
+        for (cache, room) in [("c0", (32, Some(1000))), ("c1", (2, Some(1 << 20))), ("c2", (32, None))] {
+            fresh_log();
+            draw(cache, THREE, room).await.unwrap();
+            assert_eq!(steps(), ONE_BY_ONE, "{room:?}");
+        }
+
+        // a view that cannot be drawn: the first one's words, as one by one, though a later one fails too
+        for f in ["fail-bottom", "fail-iso"] { std::fs::write(d.join(f), "").unwrap(); }
+        for (cache, room) in [("e0", (1, None)), ("e1", PLENTY)] {
+            assert_eq!(draw(cache, THREE, room).await.unwrap_err(), "kicad-cli exited with 3: bottom broke", "{room:?}");
+        }
+        for f in ["fail-bottom", "fail-iso"] { std::fs::remove_file(d.join(f)).unwrap(); }
+        // one that failed only beside the others (killed for memory) is drawn again alone
+        std::fs::write(d.join("once-bottom"), "").unwrap();
+        draw("f", THREE, PLENTY).await.unwrap();
+        assert!(!d.join("once-bottom").exists());
+
+        // a dropped call stops every view it started and leaves no file
+        std::fs::write(d.join("hang"), "").unwrap();
+        fresh_log();
+        let started = async { while log().lines().count() < 3 { tokio::time::sleep(Duration::from_millis(20)).await } };
+        tokio::select! {
+            r = draw("g", THREE, PLENTY) => panic!("{r:?}"),
+            r = tokio::time::timeout(Duration::from_secs(30), started) => r.expect("three views start"),
+        }
+        let pids: Vec<i32> = log().lines().map(|l| l.rsplit(' ').next().unwrap().parse().unwrap()).collect();
+        assert_eq!(pids.len(), 3);
+        for pid in pids {
+            for i in 0.. {
+                if unsafe { libc::kill(pid, 0) } != 0 { break }
+                assert!(i < 500, "view {pid} still runs");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        assert_eq!(*VIEW_SEATS.0.lock().unwrap(), (0, 0));
+    }
 }
