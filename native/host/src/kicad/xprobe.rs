@@ -685,7 +685,10 @@ static FILES_OF: OnceLock<Mutex<HashMap<String, FilesOfEntry>>> = OnceLock::new(
 #[cfg(test)]
 static XPROBE_PARSE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
-static XPROBE_FILES_WALK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    // files_of walks synchronously. Other tests can look up unrelated projects in parallel.
+    static XPROBE_FILES_WALK_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn file_stamp(p: &Path) -> Option<FileStamp> {
     let m = std::fs::metadata(p).ok()?;
@@ -801,9 +804,8 @@ pub fn start(hub: &Arc<Hub>) {
     hub.register_rpc(Arc::new(XprobeRpc));
 }
 
-fn files_of_watch_stamps(raw: &str, files: &project::Files) -> (Vec<(PathBuf, Option<FileStamp>)>, Vec<(PathBuf, bool)>) {
+fn files_of_watch_stamps(raw: &str, files: &project::Files, cfg: &Value) -> (Vec<(PathBuf, Option<FileStamp>)>, Vec<(PathBuf, bool)>) {
     let mut paths: Vec<PathBuf> = Vec::with_capacity(8);
-    let mut exists_paths: Vec<PathBuf> = Vec::with_capacity(2);
     let pcb_p = (!files.pcb.is_empty()).then(|| PathBuf::from(&files.pcb));
     let sch_p = (!files.sch.is_empty()).then(|| PathBuf::from(&files.sch));
     let is_board_or_sheet = |p: &Path| {
@@ -837,14 +839,25 @@ fn files_of_watch_stamps(raw: &str, files: &project::Files) -> (Vec<(PathBuf, Op
             }
         }
     }
-    push_unique(pro_p);
-    // Editing an existing .kicad_pcb / .kicad_sch in place does not change which files belong to
-    // the project; watch existence (`is_file()`) alongside the directory + .backplane.json + .kicad_pro
-    // stamps so in-place saves stay a FILES_OF cache hit while deletes/renames/new files still invalidate.
-    if let Some(p) = pcb_p { exists_paths.push(p); }
-    if let Some(p) = sch_p { if !exists_paths.contains(&p) { exists_paths.push(p); } }
+    push_unique(pro_p.clone());
+    // Only explicit paths can be selected without existing. For discovered files keep
+    // the walk's answer so a later create/delete cannot validate a stale selection.
+    let mut exists = Vec::with_capacity(2);
+    let kicad = files.pro.ends_with(".kicad_pro");
+    for (selected, key, ext) in [(pcb_p, "pcb", "kicad_pcb"), (sch_p, "schematic", "kicad_sch")] {
+        if !kicad || cfg[key].as_str().is_some_and(|s| !s.is_empty()) {
+            if let Some(path) = selected {
+                let present = path.is_file();
+                exists.push((path, present));
+            }
+        } else {
+            match selected {
+                Some(path) => exists.push((path, true)),
+                None => exists.push((pro_p.with_extension(ext), false)),
+            }
+        }
+    }
     let stamps = paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect();
-    let exists = exists_paths.into_iter().map(|p| { let ex = p.is_file(); (p, ex) }).collect();
     (stamps, exists)
 }
 
@@ -888,7 +901,7 @@ pub fn files_of(path: &str) -> Option<project::Files> {
         }
     }
     #[cfg(test)]
-    XPROBE_FILES_WALK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    XPROBE_FILES_WALK_COUNT.set(XPROBE_FILES_WALK_COUNT.get() + 1);
     let pro = ipc::pro_of(path);
     if pro.is_empty() {
         let watch_stamps = files_of_neg_watch_stamps(path);
@@ -910,13 +923,14 @@ pub fn files_of(path: &str) -> Option<project::Files> {
         n
     };
     let dir = Path::new(&pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
-    let mut f = project::read(&dir);
+    let (mut f, mut cfg) = project::read_with_config(&dir, project::backend());
     if f.pro.is_empty() || norm(&f.pro) != norm(&pro) {
+        cfg = Value::Null;
         let p = Path::new(&pro);
         let (pcb, sch) = (p.with_extension("kicad_pcb"), p.with_extension("kicad_sch"));
         f = project::Files { pro: pro.clone(), pcb: if pcb.is_file() { pcb.to_string_lossy().into() } else { String::new() }, sch: if sch.is_file() { pcb_or_sch_str(&sch) } else { String::new() }, all: vec![] };
     }
-    let (watch_stamps, watch_exists) = files_of_watch_stamps(path, &f);
+    let (watch_stamps, watch_exists) = files_of_watch_stamps(path, &f, &cfg);
     {
         let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
         if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
@@ -1258,6 +1272,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn files_of_caches_configured_paths_before_the_files_exist() {
+        let d = crate::plat::tmp::dir("xprobe-configured");
+        std::fs::write(d.join("b.kicad_pro"), "{}").unwrap();
+        std::fs::write(d.join(".backplane.json"), r#"{"pcb":"new.kicad_pcb","schematic":"new.kicad_sch"}"#).unwrap();
+        let dir = d.to_str().unwrap();
+        let files = files_of(dir).unwrap();
+        assert_eq!(Path::new(&files.pcb), d.join("new.kicad_pcb"));
+        assert_eq!(Path::new(&files.sch), d.join("new.kicad_sch"));
+        let walks = XPROBE_FILES_WALK_COUNT.get();
+        assert_eq!(files_of(dir).unwrap(), files);
+        assert_eq!(XPROBE_FILES_WALK_COUNT.get(), walks);
+    }
+
+    #[test]
+    fn files_of_watches_the_board_and_sheet_as_seen_during_the_walk() {
+        let d = crate::plat::tmp::dir("xprobe-walk-stamps");
+        let pcb = d.join("b.kicad_pcb");
+        let sch = d.join("b.kicad_sch");
+        std::fs::write(d.join("b.kicad_pro"), "{}").unwrap();
+        std::fs::write(&pcb, "").unwrap();
+        let dir = d.to_str().unwrap();
+        let files = project::read(dir);
+        std::fs::remove_file(&pcb).unwrap();
+        std::fs::write(&sch, "").unwrap();
+        let (_, exists) = files_of_watch_stamps(dir, &files, &Value::Null);
+        assert!(exists.contains(&(pcb, true)));
+        assert!(exists.contains(&(sch, false)));
+    }
+
     #[test] fn files_of_cache_survives_inplace_pcb_edit_and_invalidates_on_delete_or_add() {
         let d = crate::plat::tmp::dir("xprobe-files-of-inplace");
         let pro = d.join("b.kicad_pro");
@@ -1270,15 +1314,15 @@ mod tests {
         let pcb_s = pcb.to_string_lossy().to_string();
 
         // Cold call walks once for dir_s and once for pcb_s.
-        let w0 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w0 = XPROBE_FILES_WALK_COUNT.get();
         let f1 = files_of(&dir_s).unwrap();
         assert_eq!(f1.pcb, pcb_s);
-        let w1 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w1 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w1 - w0, 1);
 
         let f_pcb1 = files_of(&pcb_s).unwrap();
         assert_eq!(f_pcb1.pcb, pcb_s);
-        let w2 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w2 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w2 - w1, 1);
 
         // In-place edit of .kicad_pcb and .kicad_sch must NOT invalidate FILES_OF for either dir_s or pcb_s!
@@ -1286,7 +1330,7 @@ mod tests {
         std::fs::write(&sch, "(kicad_sch (version 20231120) (label \"SDA\"))").unwrap();
         let f2 = files_of(&dir_s).unwrap();
         let f_pcb2 = files_of(&pcb_s).unwrap();
-        let w3 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w3 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w3 - w2, 0, "in-place .kicad_pcb/.kicad_sch edit must stay a FILES_OF cache hit");
         assert_eq!(f2.pcb, pcb_s);
         assert_eq!(f_pcb2.pcb, pcb_s);
@@ -1294,14 +1338,21 @@ mod tests {
         // Deleting .kicad_pcb must invalidate FILES_OF immediately.
         std::fs::remove_file(&pcb).unwrap();
         let f3 = files_of(&dir_s).unwrap();
-        let w4 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w4 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w4 - w3, 1, "deleting .kicad_pcb must invalidate FILES_OF");
         assert!(f3.pcb.is_empty(), "deleted .kicad_pcb must no longer be reported");
 
-        // Re-creating .kicad_pcb must invalidate FILES_OF immediately.
+        // Simulate a filesystem where the directory stamp (both mtime and length) stayed
+        // the same across re-creation. Leave the walk result and file watches untouched.
         std::fs::write(&pcb, "(kicad_pcb (version 20240108))").unwrap();
+        {
+            let mut cache = FILES_OF.get().unwrap().lock().unwrap();
+            let entry = cache.get_mut(&dir_s).unwrap();
+            let (_, stamp) = entry.watch_stamps.iter_mut().find(|(p, _)| p == d.path()).unwrap();
+            *stamp = file_stamp(&d);
+        }
         let f4 = files_of(&dir_s).unwrap();
-        let w5 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w5 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w5 - w4, 1, "re-creating .kicad_pcb must invalidate FILES_OF");
         assert_eq!(f4.pcb, pcb_s);
 

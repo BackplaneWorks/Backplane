@@ -344,22 +344,25 @@ fn effective_preference<'a>(root: &str, cfg: &'a serde_json::Value, global: &'a 
 pub fn read(root: &str) -> Files { read_with(root, backend()) }
 
 pub fn read_with(root: &str, backend: &str) -> Files {
-    read_with_tcc(root, backend, crate::plat::tcc_protected_dir)
+    read_with_config(root, backend).0
 }
 
-fn read_with_tcc(root: &str, backend: &str, is_tcc: impl Fn(&Path) -> bool + Copy) -> Files {
+/// Return the same configuration used to select the files, so the cross-probe cache
+/// can distinguish configured paths from names found by listing the directory.
+pub(super) fn read_with_config(root: &str, backend: &str) -> (Files, serde_json::Value) {
     let cfg: serde_json::Value = std::fs::read_to_string(format!("{root}/.backplane.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null);
-    let cad = read_cad_files_with_tcc(root, &cfg, is_tcc);
+    let cad = read_cad_files(root, &cfg);
     let circuit = read_circuit_files(root);
     let has_cad = has_any(&cad);
-    match (has_cad, circuit) {
+    let files = match (has_cad, circuit) {
         (true, Some(c)) => {
             if effective_preference(root, &cfg, backend) == "tscircuit" { c } else { cad }
         }
         (false, Some(c)) => c,
         (true, None) => cad,
         (false, None) => Files::default(),
-    }
+    };
+    (files, cfg)
 }
 
 pub fn backends(root: &str) -> Backends {
