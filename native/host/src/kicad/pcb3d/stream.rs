@@ -46,8 +46,11 @@ pub fn board_model(bytes: &[u8]) -> Result<Made, String> { board_model_in(bytes,
 pub fn board_model_in(bytes: &[u8], models: &Path) -> Result<Made, String> {
     board_model_with_meta_in(bytes, None, models)
 }
+/// Every board meshed, for the tests that count them.
+#[cfg(test)] pub static MESHED: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(vec![]);
 /// `board_model_in`, optionally applying companion `<board>.kicad_pcb.backplane.json` rigid-flex regions.
 pub fn board_model_with_meta_in(bytes: &[u8], meta: Option<&[u8]>, models: &Path) -> Result<Made, String> {
+    #[cfg(test)] MESHED.lock().unwrap().push(bytes.to_vec());
     let t = Instant::now();
     let mut board = read_board(bytes, models)?;
     if let Some(m) = meta { board.flex_regions = parse::parse_board_structure(m); }
@@ -70,21 +73,33 @@ pub fn board_budget(b: &Board) -> usize {
 /// (Thunderscope: 1.7 s to mesh, a few ms to read 6 MB), and only the board's footprints are parsed to plan its parts. A model read back has no
 /// `layers` (they make the board's own GLB, kept the first time: `want_layers` says one is needed and nothing is read back then).
 pub fn board_model_kept(bytes: &[u8], dir: &Path, want_layers: bool) -> Result<Made, String> { board_model_kept_with_meta_in(bytes, None, dir, want_layers, &models_dir()) }
-/// `board_model_kept`, optionally applying companion `<board>.kicad_pcb.backplane.json` rigid-flex regions.
-pub fn board_model_kept_with_meta(bytes: &[u8], meta: Option<&[u8]>, dir: &Path, want_layers: bool) -> Result<Made, String> { board_model_kept_with_meta_in(bytes, meta, dir, want_layers, &models_dir()) }
-/// `board_model_kept`, a board's own models written into `models`.
-pub fn board_model_kept_in(bytes: &[u8], dir: &Path, want_layers: bool, models: &Path) -> Result<Made, String> {
-    board_model_kept_with_meta_in(bytes, None, dir, want_layers, models)
+/// `board_model_kept` for the board file at `path`, with its companion `<board>.kicad_pcb.backplane.json` rigid-flex regions, and its
+/// `content_key`: meshed only when this content was not yet, or (`glb`) when its own GLB is not kept.
+pub fn board_model_saved(bytes: &[u8], meta: Option<&[u8]>, path: &str, glb: bool) -> Result<(Made, String), String> {
+    board_model_saved_in(bytes, meta, path, glb, Path::new(&super::super::stepglb::cache_dir()), &models_dir())
 }
-/// `board_model_kept_in`, with optional companion rigid-flex metadata included in the cache key.
-pub fn board_model_kept_with_meta_in(bytes: &[u8], meta: Option<&[u8]>, dir: &Path, want_layers: bool, models: &Path) -> Result<Made, String> {
+fn board_model_saved_in(bytes: &[u8], meta: Option<&[u8]>, path: &str, glb: bool, cache: &Path, models: &Path) -> Result<(Made, String), String> {
+    let rev = content_key(bytes, meta);
+    let want_layers = glb && !super::super::stepglb::have(&cache.join(glb_name(path, &rev)).to_string_lossy());
+    Ok((board_model_kept_with_meta_in(bytes, meta, &cache.join("boards"), want_layers, models)?, rev))
+}
+/// What a board's own model is made of, as a name: the file's content, its companion's and the reader's limits. A save that changes nothing keeps it.
+pub fn content_key(bytes: &[u8], meta: Option<&[u8]>) -> String {
     // an Altium board's model is the Altium reader's: its version is in the name, so a reader that draws more makes it again
     let reader = if crate::files::altium::is_cfb(bytes) { crate::files::altium::board3d::VERSION } else { "" };
     let meta_tag = match meta {
         Some(m) if !m.is_empty() => format!("-m{:016x}-{}", super::super::plot::mesh_id(m), m.len()),
         _ => String::new(),
     };
-    let file = dir.join(format!("board-solid-v6-{reader}{}-{}-{:016x}-{}{meta_tag}.bin", mesh::MOST_TRIS, mesh::MOST_TRIS_WITH_PARTS, super::super::plot::mesh_id(bytes), bytes.len()));
+    format!("{reader}{}-{}-{:016x}-{}{meta_tag}", mesh::MOST_TRIS, mesh::MOST_TRIS_WITH_PARTS, super::super::plot::mesh_id(bytes), bytes.len())
+}
+/// `board_model_kept`, a board's own models written into `models`.
+pub fn board_model_kept_in(bytes: &[u8], dir: &Path, want_layers: bool, models: &Path) -> Result<Made, String> {
+    board_model_kept_with_meta_in(bytes, None, dir, want_layers, models)
+}
+/// `board_model_kept_in`, with optional companion rigid-flex metadata included in the cache key.
+pub fn board_model_kept_with_meta_in(bytes: &[u8], meta: Option<&[u8]>, dir: &Path, want_layers: bool, models: &Path) -> Result<Made, String> {
+    let file = dir.join(format!("board-solid-v6-{}.bin", content_key(bytes, meta)));
     if !want_layers {
         if let Some((so, seat)) = std::fs::read(&file).ok().and_then(|b| read_kept(&b)) {
             let t = Instant::now();
@@ -325,10 +340,12 @@ pub fn part_id(key: &str) -> String { let h = super::super::plot::mesh_id(key.as
 /// The board's folder: KIPRJMOD.
 pub fn board_dir(path: &str) -> PathBuf { Path::new(path).parent().map(Path::to_path_buf).unwrap_or_default() }
 
-/// Where a board's own GLB is kept: the models cache, by the board's path and exact revision.
-pub fn glb_path(path: &str, rev: &str) -> PathBuf {
+/// Where a board's own GLB is kept: the models cache, by the board's path and `rev`, its `content_key` (by the file's times, a save that
+/// changed nothing had the whole board meshed again).
+pub fn glb_path(path: &str, rev: &str) -> PathBuf { PathBuf::from(super::super::stepglb::cache_file(&glb_name(path, rev))) }
+fn glb_name(path: &str, rev: &str) -> String {
     let rev: String = rev.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '.' }).collect();
-    PathBuf::from(super::super::stepglb::cache_file(&format!("board-native-v5-{:08x}.{rev}.glb", super::super::stepglb::fnv(path))))
+    format!("board-native-v5-{:08x}.{rev}.glb", super::super::stepglb::fnv(path))
 }
 /// The board's GLB into the cache (through a staged file and a rename), its older revisions removed: one a board.
 pub fn keep_glb(layers: &[super::Layer], name: &str, path: &str, rev: &str) {
@@ -574,4 +591,26 @@ mod tests {
         }
     }
 
+    /// A save that changes nothing gives the file new times: its model is read back, not meshed. Its companion file or the board changed,
+    /// or either kept file gone: meshed.
+    #[test] fn a_board_saved_unchanged_is_not_meshed_again() {
+        let td = crate::plat::tmp::dir("pcb3d-same"); let pcb = td.join("b.kicad_pcb"); let path = pcb.to_string_lossy().into_owned();
+        // content no other test meshes: MESHED is every test's
+        let text = format!("(kicad_pcb (version 20240108) (generator \"{path}\") (layers (0 \"F.Cu\" signal) (44 \"Edge.Cuts\" user)) (gr_rect (start 0 0) (end 20 20) (stroke (width 0.15) (type solid)) (fill none) (layer \"Edge.Cuts\")))");
+        let save = |t: &str, meta: Option<&[u8]>| {
+            let tmp = pcb.with_extension("tmp"); std::fs::write(&tmp, t).unwrap(); std::fs::rename(&tmp, &pcb).unwrap();
+            let n = || MESHED.lock().unwrap().iter().filter(|b| b.windows(path.len()).any(|w| w == path.as_bytes())).count();
+            let before = n();
+            let (made, rev) = board_model_saved_in(&std::fs::read(&pcb).unwrap(), meta, &path, true, &td, &td.join("models")).unwrap();
+            let glb = td.join(glb_name(&path, &rev));
+            if !made.layers.is_empty() { std::fs::write(&glb, "glb").unwrap() }
+            (n() - before, made.plot.solid.unwrap().d, made.seat, glb)
+        };
+        let first = save(&text, None); assert_eq!(first.0, 1);
+        for _ in 0..3 { let again = save(&text, None); assert_eq!((again.0, &again.1, again.2, &again.3), (0, &first.1, first.2, &first.3)) }
+        assert_eq!(save(&text, Some(b"{}")).0, 1, "its companion file is part of the model");
+        let wide = save(&text.replace("(end 20 20)", "(end 25 20)"), None); assert!(wide.0 == 1 && wide.1 != first.1);
+        std::fs::remove_file(&first.3).unwrap(); assert_eq!(save(&text, None).0, 1, "its GLB is gone");
+        std::fs::remove_dir_all(td.join("boards")).unwrap(); assert_eq!(save(&text, None).0, 1, "its kept solid is gone");
+    }
 }
