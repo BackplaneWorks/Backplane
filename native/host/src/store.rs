@@ -153,6 +153,9 @@ struct Inner {
     att: std::sync::Mutex<AttachCache>,
     #[cfg(test)]
     get_many_calls: std::sync::atomic::AtomicUsize,
+    /// lines `range` was asked for (clamped)
+    #[cfg(test)]
+    range_lines: std::sync::atomic::AtomicUsize,
 }
 
 /// Two-generation bounded cache of parsed `model::Row`s keyed by `(1-based seq, cut)`.
@@ -228,6 +231,8 @@ impl Store {
                 att: Default::default(),
                 #[cfg(test)]
                 get_many_calls: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                range_lines: std::sync::atomic::AtomicUsize::new(0),
             }),
             torn_bytes,
             bad,
@@ -492,6 +497,8 @@ impl Store {
     #[cfg(test)]
     pub fn get_many_calls(&self) -> usize { self.inner.get_many_calls.load(std::sync::atomic::Ordering::Relaxed) }
     #[cfg(test)]
+    pub fn range_lines(&self) -> usize { self.inner.range_lines.load(std::sync::atomic::Ordering::Relaxed) }
+    #[cfg(test)]
     pub fn reset_get_many_calls(&self) {
         self.inner.get_many_calls.store(0, std::sync::atomic::Ordering::Relaxed);
     }
@@ -664,6 +671,8 @@ impl Store {
             let total = idx.len();
             let b = b.min(total);
             if a >= b { return Ok(vec![]) }
+            #[cfg(test)]
+            self.inner.range_lines.fetch_add(b - a, std::sync::atomic::Ordering::Relaxed);
             let start = total - idx.recent.len();
             if a >= start {
                 let lines: Vec<_> = idx.recent.range(a - start..b - start).cloned().collect();
