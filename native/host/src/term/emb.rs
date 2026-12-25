@@ -71,6 +71,11 @@ pub fn snap(v: &Vt) -> Vec<u8> {
     s.into_bytes()
 }
 
+/// The snapshot for a client that gets the output after it too: `snap`, then the sequence or character the output has just begun. Without that the client
+/// prints the rest of it (`36mz` where a colour was set). Every client's emulator takes these bytes as it takes the program's. Not for the file on disk:
+/// nothing comes after that one.
+pub fn live(v: &Vt) -> Vec<u8> { let mut b = snap(v); b.extend(v.pending()); b }
+
 /// Emb.script: the command runs in the user's shell, then a mark the screen ignores (OSC 7799) and an interactive shell in its place.
 pub fn script(cmd: &str, shell: &str) -> String { format!("{cmd}\nprintf '\\033]7799;done %s\\007' \"$?\"\nexec '{shell}' -l") }
 /// Emb.done: the status a mark among `bs` carries ("" when there is none).
