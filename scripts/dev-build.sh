@@ -131,9 +131,9 @@ buildall() {
 # comes back into $LOG, and the programs are copied back to $HT/$GT/$VT/$UT/$PROFILE, hashed on the box and again here. The stage, the smoke start and the publish below stay local.
 boat_core() {
   BJOB="$(date +%s)-$$"; mark "boat"; local pullcef=0 ver RT body rc PULL f
-  BOXID=$(bo_box "$BX") || { bo_down "no box"; exit 98; }
+  BOXID=$(bo_box "$BX") || { [ $? = 2 ] && { bo_down "no box"; exit 98; }; bo_fault "$BX" "bp-build-$BX cannot be used"; exit 200; }
   bo_say "all build slots are busy: $([ "$GATE" = 1 ] && echo 'testing and ')building on Boat bp-build-$BX ($BOXID)"
-  bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_down "could not copy the worktree to $BOXID"; exit 98; }
+  bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_fault "$BX" "could not copy the worktree to $BOXID"; exit 200; }
   if [ -n "$FEATURES" ]; then ver=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";.*/\1/p' "$ROOT/native/gpui/src/viewers/cef.rs" | head -1); RT=${XDG_CACHE_HOME:-$HOME/.cache}/backplane/cef-runtime/$ver
     { [ -f "$RT/libcef.so" ] && [ -f "$RT/icudtl.dat" ]; } || pullcef=1; fi   # the Chromium runtime is already cached here, or it comes back with the window
   body="export BP_REMOTE_CORE=1 BQ_HELD=1 BACKPLANE_DEV_PROFILE=${BACKPLANE_DEV_PROFILE:-} BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BACKPLANE_DEV_VERSION=$BACKPLANE_DEV_VERSION BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
@@ -141,7 +141,7 @@ boat_core() {
   [ "$GATE" = 0 ] || body+=" BP_GATE_TEST_SECS=$test_secs BP_TEST_REPORT_COMPILER=1"
   body+=" HOST_TARGET=\$HOME/target/native-host GPUI_TARGET=\$HOME/target/native-gpui VOICE_TARGET=\$HOME/target/native-voice GUARD_TARGET=\$HOME/target/native-guard"$'\n'"exec bash ~/ws/src/scripts/dev-build.sh$([ "$GATE" = 1 ] && echo ' --gate') --no-cut"
   bo_run "$BOXID" "$BJOB" "" "$body" > "$LOG" 2>&1; rc=$?
-  [ "$rc" = 98 ] && { bo_down "the build could not run on $BOXID"; exit 98; }
+  [ "$rc" = 98 ] && { bo_fault "$BX" "the build could not run on $BOXID"; exit 200; }
   [ "$rc" = 0 ] || fail "$(phase)"
   grep -E '^(gate: |build: |time: (compiling tests|testing) )' "$LOG"
   if [ "$GATE" = 1 ] && [ "${ok:-0}" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ] && grep -Fxq "gate-compiler: $GATE_COMPILER" "$LOG"; then for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] || { g=$(grep "^gate: $k tests" "$LOG" | tail -1); case "$g" in *" 0 failed"*) gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$g (on Boat bp-build-$BX)";; esac; }; done; fi
