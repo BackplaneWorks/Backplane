@@ -83,6 +83,11 @@ if go part-panics; then
 fi
 # a hub whose agents' checkpoint is a pipe nobody writes to for $1 s: their start stands still that long, then goes on
 slow() { printf 'mkdir -p %s/ckpt; rm -f %s/ckpt/agents.json; mkfifo %s/ckpt/agents.json; (sleep %s; echo "{}" > %s/ckpt/agents.json) & exec %s/backplane-hub "$@"' "$H" "$H" "$H" "$1" "$H" "$BIN"; }
+# the same, held by nothing of the hub's own: no thread, disk or program of it is at work. That is what a stuck start looks like
+still() { # still SECONDS (the one that waits ends with the home)
+  printf 'P=%s/ckpt/agents.json; mkdir -p %s/ckpt; rm -f $P; mkfifo $P; ( (n=0; while [ $n -lt %s ] && [ -p $P ]; do sleep 1; n=$((n+1)); done; [ -p $P ] && timeout 9 sh -c "echo {} > $P") > /dev/null 2>&1 & ); exec %s/backplane-hub "$@"' "$H" "$H" "$1" "$BIN"; }
+took() { python3 -I -c 'import sys,time; print(int(time.time()-float(sys.argv[1])))' "$1"; }
+hubpid() { st hubPid; }
 said() { curl -s -m3 -H "Authorization: Bearer $TOK" "http://$A/hub/status" | grep -q "$1"; }
 if go late-agents; then
   build l "$(slow 12)"; guard l BACKPLANE_STEP_BUDGET=3
@@ -190,6 +195,27 @@ if go update-late; then
   if ! until_ 20 eval '[ "$(st build)" = next ] && [ "$(hz late)" = "['"'agents'"']" ]'; then no "not late ($(st state) on $(st build), $(hz late))"; elif on next; then no "proven before its agents were there"; elif ! until_ 40 on next; then no "went back ($(st state) on $(st build); BAD: $(cat "$T/$CUR/builds/BAD" 2>/dev/null))"
   else build stuck "$(slow 600)"; "$G" hub update stuck --home "$H" --now > /dev/null
     if ! until_ 50 eval 'on next && grep -q "^stuck" "$T/$CUR/builds/BAD"'; then no "kept a build without agents ($(st state) on $(st build))"; elif ! intact; then no "log changed"; else ok "an update with late agents stays; one that never gets them goes back"; fi; fi
+fi
+# stuck or slow (stuck.rs). A step's time is 6 s here: late after it, down 6 s later when nothing moves, 24 s later when something does
+late_update() { # late_update SCRIPT: a good build under a guard, then an update that runs SCRIPT, up to where its agents are late
+  build good; printf 'good\n' > "$T/$CUR/builds/CURRENT"; guard good BACKPLANE_STEP_BUDGET=6 BACKPLANE_GUARD_MISSES=60; until_ 30 on good
+  build next "$1"; "$G" hub update next --home "$H" --now > /dev/null; until_ 30 eval '[ "$(st build)" = next ] && [ "$(hz late)" = "['"'agents'"']" ]' && T0=$(date +%s.%N)
+}
+back() { on good && grep -q '^next' "$T/$CUR/builds/BAD"; }
+if go stuck-goes-back-early; then
+  if ! late_update "$(still 600)"; then no "not late"; elif ! until_ 40 back; then no "kept it ($(st state) on $(st build))"; elif ! grep -q 'nothing of it has moved' "$H/../hub.log"; then no "waited the full time"; elif ! intact; then no "log changed"; else ok "an update whose agents are stuck is back on the build before $(took "$T0") s after they were late (24 s and more before)"; fi
+fi
+if go slow-at-work-is-kept; then
+  # at work to the end of the full time: kept that long, and only then given up
+  if ! late_update "$(real work:agents)"; then no "not late"; elif ! until_ 60 back; then no "kept for ever"; elif grep -q 'nothing of it has moved' "$H/../hub.log" || ! grep -q 'nor in 24 s more' "$H/../hub.log"; then no "not given the full time"; else ok "agents at work are waited for the full time, then the update goes back"; fi
+fi
+if go stands-still-then-goes-on; then
+  if ! late_update "$(still 9)"; then no "not late"; elif ! until_ 30 on next; then no "went back ($(st state) on $(st build))"; elif [ -s "$T/$CUR/builds/BAD" ]; then no "marked bad"; elif ! intact; then no "log changed"; else ok "a start that stands still for a while and goes on is kept"; fi
+fi
+if go stopped-hub-is-not-stuck; then
+  # stopped (as by a debugger, or a machine that sleeps) for longer than a stuck start gets: that time is nobody's standstill
+  if ! late_update "$(still 28)"; then no "not late"; else P=$(hubpid); kill -STOP "$P"; sleep 18; kill -CONT "$P"
+    if ! until_ 30 on next; then no "went back ($(st state) on $(st build))"; elif [ -s "$T/$CUR/builds/BAD" ]; then no "marked bad"; elif ! intact; then no "log changed"; else ok "a hub stopped for 18 s while its agents were late is kept"; fi; fi
 fi
 if go update-checkpoints; then
   # an update starts on the checkpoints that are there; one that fails gives the build before its own back, so neither start folds the whole log
