@@ -1126,7 +1126,8 @@ mod tests {
         assert!(workers_from(two).is_none(), "a third at once is git's default"); drop(a); assert!(workers_from(two).is_some(), "given back");
     }
     #[tokio::test] async fn a_new_worktree_is_written_by_several_workers_unless_the_person_chose() {
-        let d = tmp("wtw"); let d: &str = &d; g(d, &["init", "-q"]).await; std::fs::write(format!("{d}/a.txt"), "x\n").unwrap(); g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        // the real folder, which git names and `started` compares: macOS's temp folder is reached through a link
+        let d = crate::plat::tmp::canonical_str("wtw"); let d: &str = &d; g(d, &["init", "-q"]).await; std::fs::write(format!("{d}/a.txt"), "x\n").unwrap(); g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
         let adds = || started(d).into_iter().filter(|a| a.iter().any(|x| x == "add") && a.iter().any(|x| x == "worktree")).collect::<Vec<_>>();
         let several = |a: &Vec<String>| a[..2] == ["-c", "checkout.workers=4"];
         // other tests may hold the workers for a moment: one of these gets them
