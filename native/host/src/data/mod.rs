@@ -2491,7 +2491,18 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
         "shell.sync" => open::shell_sync(hub, c, subs, &p, is_browser).await,
         _ => match term::call(hub, c.client, &mut subs.terms, m, &p).await { Some(r) => r, None => call(hub, c, m, &p, is_browser).await },
     };
-    match res { Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}), Err(e) => err_reply(id, e) }
+    rpc_reply(id, res)
+}
+
+fn rpc_reply(id: Value, res: Result<Value, Value>) -> Value {
+    let result = match res {
+        Ok(result) => result,
+        Err(e) => return err_reply(id, e),
+    };
+    // Keep wire order and move the owned payload instead of serializing it through json!.
+    let mut reply = json!({"t":"reply","id":id,"ok":true});
+    reply["result"] = result;
+    reply
 }
 
 /// A request that waits on another machine (its thread or project is `<link>~<id>`, or a viewer read about a drawing watched there) is run off the socket's loop,
@@ -2727,7 +2738,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     let mut c2 = Conn { local_view_socket: false, sent: vec![], client: conn.client, gen: conn.gen.clone(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
                     tokio::spawn(async move {
                         let res = match term::far_wait(&m, &p) { true => term::far_call(&hub, c2.client, &m, &p).await, false => call(&hub, &mut c2, &m, &p, is_browser).await };
-                        let _ = late.send(match res { Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}), Err(e) => err_reply(id, e) });
+                        let _ = late.send(rpc_reply(id, res));
                     });
                     continue
                 }
