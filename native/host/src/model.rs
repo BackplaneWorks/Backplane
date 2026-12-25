@@ -210,6 +210,8 @@ impl DiskModel {
     // Same partition as before_seq, using only the sequence field. Search
     // after releasing the model lock, then read the selected range contiguously.
     fn before_in_slice(&self, s: DiskSlice, seq: u64) -> Option<usize> {
+        // A cursor in one index can be past the other index's entire checkpoint.
+        if (s.last_seq as u64) < seq { return Some(s.len as usize) }
         let (mut lo, mut hi) = (0, s.len as usize);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -1609,6 +1611,34 @@ mod tests {
             assert_eq!(snap.resolve(), model.tail_ents("t", n));
         }
     }
+    #[test] fn older_cursor_past_one_disk_index() {
+        let p = crate::plat::tmp::file("model-cursor", "events.jsonl");
+        let mut log = String::new();
+        for i in 1..=256 {
+            // a's sent index ends at 128, its own index continues through 256.
+            let (thread, prefix) = if i <= 128 { ("b", "t:a:") } else { ("a", "") };
+            log.push_str(&format!(r#"{{"$":"MessagePosted","thread":"{thread}","msg":"{prefix}m{i}","at":{i}}}"#));
+            log.push('\n');
+        }
+        std::fs::write(&p, log).unwrap();
+        let store = Store::open(&p).unwrap();
+        let full = Model::build(&store).unwrap();
+        assert!(full.save(&store).unwrap());
+        let loaded = Model::load(&store).unwrap();
+        let disk = loaded.disk.as_ref().unwrap();
+        let sent = disk.sent["a"];
+        assert_eq!(sent.last_seq, 128);
+        assert_eq!(disk.before_in_slice(DiskSlice { off: 0, len: 0, last_seq: 0 }, 1), Some(0));
+        for (seq, end) in [(1, 0), (128, 127), (129, 128), (u64::MAX, 128)] {
+            assert_eq!(disk.before_in_slice(sent, seq), Some(end));
+        }
+        for before in [128, 129, 144, 256] {
+            let a = full.thread_ents_snap("a", before).resolve().page_picks(before, 32);
+            let b = loaded.data_snap("a", before).resolve().page_picks(before, 32);
+            assert_eq!((&a.picks, &a.ids, a.above, a.below), (&b.picks, &b.ids, b.above, b.below));
+        }
+    }
+
     #[test] fn older_cursor_is_bounded_and_matches_full_index() {
         let mut model = Model::default();
         for i in 1..=100_000 {
