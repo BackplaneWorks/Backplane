@@ -1770,7 +1770,7 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
         if s.is_empty() { name.clone() } else { s.to_string() }
     });
     let id = SharedString::from(format!("cimg-{key}"));
-    match imgs.get(target, &url) {
+    match imgs.get_kept(target, &url) {
         Slot::Ready(pic) => {
             let shrunk = imgs.shrunk(&url);
             let natural = shrunk.or_else(|| super::images::dims(&pic.bytes)).map(|(w, h)| (w as f32, h as f32));
@@ -1883,7 +1883,7 @@ pub fn images_n(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &st
     for (i, it) in items.iter().take(MAX_IMAGES).enumerate() {
         let url = it["url"].as_str().unwrap_or("");
         let name = shown_name(it);
-        let el = match imgs.get(target, url) {
+        let el = match imgs.get_kept(target, url) {
             Slot::Ready(img) => { let shown = img.clone(); let n = name.clone();
                 let (bw, bh) = match super::images::dims(&img.bytes) { Some((w, h)) => thumb_size(w, h, if numbered { items.len() } else { 1 }), None => (480., 120.) };
                 // a box of the picture's own aspect: layout and paint agree, so the picture never spills over the rows below. In a column

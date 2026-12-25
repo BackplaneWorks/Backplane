@@ -19,6 +19,8 @@ struct Job {
     target: Target,
     // Usually the key is the URL itself. A PDF uses a connection-local key.
     url: Option<String>,
+    /// a thread's picture: its file is kept on disk (picdisk.rs)
+    keep: bool,
 }
 impl Job {
     fn url(&self) -> &str { self.url.as_deref().unwrap_or(&self.key) }
@@ -51,7 +53,9 @@ impl State {
 
 /// Shared by the render and the fetch workers.
 #[derive(Clone, Default)]
-pub struct Images { s: Arc<(Mutex<State>, Condvar)> }
+pub struct Images { s: Arc<(Mutex<State>, Condvar)>,
+    /// opened by the first picture kept; only the fetch threads touch it
+    disk: Arc<Mutex<Option<super::picdisk::Disk>>> }
 
 /// The image format by its first bytes; None for anything else (a hub error page is not an image).
 pub fn sniff(b: &[u8]) -> Option<ImageFormat> {
@@ -91,13 +95,16 @@ fn svg_dims(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// A GET request for a path on the hub, carrying the credential in `Authorization: Bearer` (except `/s/` shares, which carry their own token).
-pub fn request(t: &Target, url: &str) -> String {
+pub fn request(t: &Target, url: &str) -> String { request_unless(t, url, None) }
+/// `request`, answered 304 without the bytes when they still have this SHA-256 (a hub from before that sends them).
+fn request_unless(t: &Target, url: &str, sha: Option<&str>) -> String {
     let auth = if url.starts_with("/s/") || t.token.is_empty() {
         String::new()
     } else {
         /* i18n-ok: HTTP auth header */ format!("Authorization: Bearer {}\r\n", t.token)
     };
-    /* i18n-ok: file signatures and an HTTP request */ format!("GET {url} HTTP/1.1\r\nHost: {}\r\n{auth}Connection: close\r\n\r\n", t.addr)
+    /* i18n-ok: an HTTP header */ let same = sha.map_or_else(String::new, |h| format!("If-None-Match: \"{h}\"\r\n"));
+    /* i18n-ok: file signatures and an HTTP request */ format!("GET {url} HTTP/1.1\r\nHost: {}\r\n{auth}{same}Connection: close\r\n\r\n", t.addr)
 }
 
 /// Split an HTTP response into (status, body); None when it is not a complete head.
@@ -222,18 +229,32 @@ pub fn svg_raster(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(frame)])))
 }
 fn fetch(t: &Target, url: &str) -> Option<Arc<Image>> {
+    match ask(t, url, None)? { Answer::Came(img, _) => Some(img), Answer::Same => None }
+}
+/// `Came`: the picture, and whether every byte the hub announced arrived. `Same`: it still has the SHA-256 asked with.
+enum Answer { Came(Arc<Image>, bool), Same }
+fn ask(t: &Target, url: &str, sha: Option<&str>) -> Option<Answer> {
     let mut s = t.stream().ok()?; s.set_timeouts(Duration::from_secs(30)).ok()?;
-    s.write_all(request(t, url).as_bytes()).ok()?;
+    s.write_all(request_unless(t, url, sha).as_bytes()).ok()?;
     let mut buf = Vec::new(); s.take((MAX_BYTES + 8192) as u64).read_to_end(&mut buf).ok()?;
     let (status, body) = split(&buf)?;
+    if status == 304 && sha.is_some() { return Some(Answer::Same) }
     if status != 200 || body.len() > MAX_BYTES { return None; }
     let format = sniff(body)?;
+    let whole = announced(&buf[..buf.len() - body.len()]) == Some(body.len());
     let off = body.as_ptr() as usize - buf.as_ptr() as usize;
     let len = body.len();
     buf.copy_within(off.., 0);
     buf.truncate(len);
-    Some(Arc::new(Image::from_bytes(format, buf)))
+    Some(Answer::Came(Arc::new(Image::from_bytes(format, buf)), whole))
 }
+/// The Content-Length of a reply's head.
+fn announced(head: &[u8]) -> Option<usize> {
+    /* i18n-ok: an HTTP header */ std::str::from_utf8(head).ok()?.lines().filter_map(|l| l.split_once(':')).find(|(k, _)| k.eq_ignore_ascii_case("content-length"))?.1.trim().parse().ok()
+}
+/// A URL whose picture never changes: a message's picture (the hub's copy from when the message came, host files/mimg.rs) and a blob, named by its hash.
+fn fixed(url: &str) -> bool { url.starts_with("/message-image?") || url.starts_with("/blob/") }
+fn sha256(b: &[u8]) -> String { ring::digest::digest(&ring::digest::SHA256, b).as_ref().iter().map(|x| format!("{x:02x}")).collect() }
 
 /// Pixel size of an image from its header: PNG's IHDR, a JPEG's start-of-frame, a GIF's screen, WebP's VP8/VP8L/VP8X chunk.
 pub fn dims(b: &[u8]) -> Option<(u32, u32)> {
@@ -312,14 +333,17 @@ impl Images {
     }
     /// The image for `url` if it has arrived; the first ask queues the fetch. A failed one stays failed until `retry`.
     pub fn get(&self, t: Option<&Target>, url: &str) -> Slot { self.get_as(t, url, url) }
+    /// `get` for a thread's picture, which scrolls out of view and back: its file is kept on disk and not downloaded again while it is the same.
+    pub fn get_kept(&self, t: Option<&Target>, url: &str) -> Slot { self.want(t, url, url, true) }
 
-    pub(super) fn get_as(&self, t: Option<&Target>, key: &str, url: &str) -> Slot {
+    pub(super) fn get_as(&self, t: Option<&Target>, key: &str, url: &str) -> Slot { self.want(t, key, url, false) }
+    fn want(&self, t: Option<&Target>, key: &str, url: &str, keep: bool) -> Slot {
         let Ok(mut st) = self.s.0.lock() else { return Slot::Failed };
         let tick = st.tick;
         if let Some(e) = st.items.get_mut(key) { e.used = tick; return e.slot.clone(); }
         let Some(t) = t.cloned().filter(|_| safe_url(url)) else { st.items.insert(key.to_string(), Entry { slot: Slot::Failed, used: tick, bytes: 0 }); return Slot::Failed };
         st.items.insert(key.to_string(), Entry { slot: Slot::Loading, used: tick, bytes: 0 });
-        st.queue.push_back(Job { key: key.to_string(), target: t, url: (key != url).then(|| url.to_string()) });
+        st.queue.push_back(Job { key: key.to_string(), target: t, url: (key != url).then(|| url.to_string()), keep });
         if st.workers < WORKERS { st.workers += 1; let me = self.clone(); std::thread::spawn(move || me.work()); }
         self.s.1.notify_one();
         Slot::Loading
@@ -361,13 +385,25 @@ impl Images {
     pub fn evict_stale(&self, budget_bytes: usize) {
         if let Ok(mut st) = self.s.0.lock() { st.evict(budget_bytes); }
     }
+    /// A thread's picture from the disk, asking the hub first whether it changed unless it cannot have (`fixed`); else fetched and kept.
+    fn kept(&self, t: &Target, url: &str) -> Option<Arc<Image>> {
+        let key = format!("{}{url}", t.base());
+        let disk = || self.disk.lock().unwrap_or_else(|e| e.into_inner());
+        let held = disk().get_or_insert_default().get(&key).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b))));
+        if held.is_some() && fixed(url) { return held }
+        let sha = held.as_ref().map(|i| sha256(&i.bytes));
+        match ask(t, url, sha.as_deref())? {
+            Answer::Same => held,
+            Answer::Came(img, whole) => { if whole { disk().get_or_insert_default().put(&key, &img.bytes); } Some(img) }
+        }
+    }
     fn work(&self) {
         loop {
             let job = {
                 let Ok(mut st) = self.s.0.lock() else { return };
                 loop { if let Some(j) = st.queue.pop_front() { break j; } st = match self.s.1.wait_timeout(st, Duration::from_secs(30)) { Ok((g, to)) => { if to.timed_out() && g.queue.is_empty() { let mut g = g; g.workers -= 1; return; } g } Err(_) => return }; }
             };
-            let came = fetch(&job.target, job.url());
+            let came = if job.keep { self.kept(&job.target, job.url()) } else { fetch(&job.target, job.url()) };
             let (img, painted) = match came.clone() {
                 Some(c) => { let (i, p) = shrink_and_decode(c, MAX_SIDE); (Some(i), p) }
                 None => (None, None),
@@ -771,6 +807,66 @@ mod tests {
             assert_eq!(fetch(&t, "/message-image?entry=e&path=p").is_some(), ok);
             srv.join().unwrap();
         }
+    }
+
+    /// A hub in small: each path's file, whether a request is cut off half way, and every answer's (path, status, body bytes).
+    #[derive(Default)]
+    struct Served { files: HashMap<String, Vec<u8>>, cut: bool, log: Vec<(String, u16, usize)> }
+    fn small_hub(served: Arc<Mutex<Served>>) -> Target {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || for c in l.incoming() {
+            let Ok(mut c) = c else { continue }; let mut b = [0u8; 4096]; let n = c.read(&mut b).unwrap_or(0);
+            let req = String::from_utf8_lossy(&b[..n]).into_owned(); let url = req.split(' ').nth(1).unwrap_or("").to_string();
+            let held = req.lines().find_map(|l| l.strip_prefix("If-None-Match: ")).map(|h| h.trim_matches('"').to_string());
+            let mut s = served.lock().unwrap(); let file = s.files.get(&url).cloned().unwrap_or_default();
+            let (status, body) = if file.is_empty() { (404, &file[..]) } else if held.is_some_and(|h| h == sha256(&file)) { (304, &file[..0]) } else { (200, &file[..if s.cut { file.len() / 2 } else { file.len() }]) };
+            let _ = write!(c, "HTTP/1.1 {status} x\r\ncontent-length: {}\r\n\r\n", if status == 200 { file.len() } else { 0 }); let _ = c.write_all(body);
+            s.log.push((url, status, body.len()));
+        });
+        Target { addr, token: "t".into(), tls: false }
+    }
+    fn png(shade: u8) -> Vec<u8> {
+        use image::ImageEncoder; let mut b = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut b).write_image(&vec![shade; 64 * 64 * 4], 64, 64, image::ExtendedColorType::Rgba8).unwrap(); b
+    }
+    /// Each of `urls` scrolls into view (what is painted), then all are out of view and let go.
+    fn pass(im: &Images, t: &Target, urls: &[String]) -> Vec<Vec<u8>> {
+        let out = urls.iter().map(|u| {
+            for _ in 0..1200 { match im.get_kept(Some(t), u) { Slot::Loading => std::thread::sleep(Duration::from_millis(5)), Slot::Failed => return Vec::new(), Slot::Ready(_) => return im.decoded(u).map_or(vec![0], |r| r.as_bytes(0).unwrap().to_vec()) } }
+            panic!("still loading after 6 s")
+        }).collect();
+        im.frame(); im.evict_stale(0); assert_eq!(im.bytes(), 0);
+        out
+    }
+    #[test] fn pictures_that_scroll_back_are_not_downloaded_again() {
+        let served = Arc::new(Mutex::new(Served::default())); let t = small_hub(served.clone());
+        let urls: Vec<String> = (0..12).map(|i| if i < 6 { format!("/message-image?entry=e{i}&path=%2Fa.png") } else { format!("/img?path=%2F{i}.png") }).collect();
+        for (i, u) in urls.iter().enumerate() { served.lock().unwrap().files.insert(u.clone(), png(i as u8)); }
+        let im = Images::default();
+        let first = pass(&im, &t, &urls);
+        for _ in 0..3 { assert_eq!(pass(&im, &t, &urls), first, "the same pixels"); }
+        let log = std::mem::take(&mut served.lock().unwrap().log);
+        assert_eq!(log.iter().filter(|x| x.1 == 200).count(), 12, "four passes, each picture sent once: {log:?}");
+        assert_eq!(log.iter().map(|x| x.2).sum::<usize>(), served.lock().unwrap().files.values().map(|f| f.len()).sum::<usize>());
+        // a message's own picture is not asked for again; a file that may change is asked about, without its bytes
+        assert_eq!(log.iter().filter(|x| x.0.starts_with("/message-image")).count(), 6);
+        assert_eq!(log.iter().filter(|x| x.1 == 304).count(), 3 * 6);
+        // changed on disk under the same name: the new picture; gone: not shown
+        served.lock().unwrap().files.insert(urls[7].clone(), png(200)); served.lock().unwrap().files.remove(&urls[8]);
+        let now = pass(&im, &t, &urls);
+        assert_eq!(now[7], vec![200; 64 * 64 * 4]); assert!(now[8].is_empty()); assert_eq!(now[6], first[6]);
+        // the same path on another hub is another picture
+        let there = Arc::new(Mutex::new(Served::default())); there.lock().unwrap().files.insert(urls[0].clone(), png(99));
+        assert_eq!(pass(&im, &small_hub(there), &urls[..1])[0], vec![99; 64 * 64 * 4]);
+    }
+    #[test] fn a_download_that_was_cut_off_is_not_kept() {
+        let served = Arc::new(Mutex::new(Served::default())); let t = small_hub(served.clone());
+        let url = "/message-image?entry=e&path=%2Fa.png".to_string();
+        { let mut s = served.lock().unwrap(); s.files.insert(url.clone(), png(7)); s.cut = true; }
+        let im = Images::default(); let urls = [url];
+        assert_ne!(pass(&im, &t, &urls)[0], vec![7; 64 * 64 * 4]);
+        served.lock().unwrap().cut = false;
+        assert_eq!(pass(&im, &t, &urls)[0], vec![7; 64 * 64 * 4]);
     }
 
     /// A 4000 x 2000 picture in an 1000 x 600 area on a 2x screen: fitted, zoomed at the pointer, panned and kept on screen.

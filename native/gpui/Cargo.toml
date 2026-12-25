@@ -51,6 +51,7 @@ tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 rustls-native-certs = "0.8"
+ring = "0.17" # SHA-256 (rustls already builds it)
 unicode-segmentation = "1"
 similar = { version = "2", default-features = false, features = ["text"] } # the Files editor's Diff against the last commit (Apache-2.0)
 # a document's SVG pictures (README badges) drawn here, sharp and in their own colours: the version and features gpui already builds

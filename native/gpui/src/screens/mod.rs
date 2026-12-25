@@ -55,6 +55,7 @@ pub mod codeedit;
 pub mod syntax;
 pub mod history;
 pub mod images;
+pub mod picdisk;
 pub mod pair;
 pub mod improv_model;
 pub mod improvements;
