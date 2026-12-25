@@ -119,6 +119,11 @@ pub struct World {
     /// `recall::on_threads` never scans `DiskMap` during `bots.world.sync`.
     #[serde(skip)] recall_thread_on: HashSet<String>,
     #[serde(skip)] recall_threads_seeded: bool,
+    /// Incremental in-memory map of `mail.private.owner.<thread>` -> owner bot id.
+    /// Seeded once on checkpoint load / startup and maintained O(1) in `apply` so
+    /// `private_owner`/`private_is` never probe `DiskMap` or allocate under `bots.world`.
+    #[serde(skip)] private_owners: HashMap<String, String>,
+    #[serde(skip)] private_owners_seeded: bool,
     seen: usize, line: usize,
 }
 pub(crate) const DIRTY_THREADS: u8 = 1 << 0;
@@ -188,6 +193,26 @@ impl World {
     }
     pub(crate) fn recall_thread_on_cached(&self) -> Option<&HashSet<String>> {
         self.recall_threads_seeded.then_some(&self.recall_thread_on)
+    }
+    /// Populate `private_owners` once from `settings.entries_with_prefix("mail.private.owner.")`.
+    pub(crate) fn seed_private_owners(&mut self) {
+        self.private_owners = self.settings
+            .entries_with_prefix("mail.private.owner.")
+            .into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k["mail.private.owner.".len()..].to_string(), v))
+            .collect();
+        self.private_owners_seeded = true;
+    }
+    /// Seed `private_owners` if not yet seeded (O(1) no-op on empty or already-seeded worlds).
+    pub(crate) fn ensure_private_owners_seeded(&mut self) {
+        if !self.private_owners_seeded {
+            if self.settings.is_empty() {
+                self.private_owners_seeded = true;
+            } else {
+                self.seed_private_owners();
+            }
+        }
     }
     pub fn bot(&self, id: &str) -> Option<&Bot> { self.bots.get(id) }
     /// Bots.live: made and not deleted
@@ -292,8 +317,40 @@ impl World {
     /// Lr.dest: where a report for `by` goes: the thread that holds the uberbot's conversation when `by` is one of its threads, else `by`
     pub fn lr_dest(&self, by: &str) -> String { if self.chat_is(by) { let c = self.ub_chat(); if c.is_empty() { by.to_string() } else { c } } else { by.to_string() } }
     /// Private.owner: the coordinator a back-office thread belongs to, "" for any other thread
-    pub fn private_owner(&self, thread: &str) -> String { let bot = self.setting(&format!("mail.private.owner.{thread}"), ""); if self.uber_is(&bot) && thread.starts_with(&format!("mailcoord-{bot}-")) { bot } else { String::new() } }
-    pub fn private_is(&self, thread: &str) -> bool { !self.private_owner(thread).is_empty() }
+    pub fn private_owner(&self, thread: &str) -> String {
+        let Some(rest) = thread.strip_prefix("mailcoord-") else { return String::new() };
+        if self.private_owners_seeded {
+            match self.private_owners.get(thread) {
+                Some(bot)
+                    if self.uber_is(bot)
+                        && rest.strip_prefix(bot.as_str()).is_some_and(|r| r.starts_with('-')) =>
+                {
+                    bot.clone()
+                }
+                _ => String::new(),
+            }
+        } else {
+            let bot = self.setting(&format!("mail.private.owner.{thread}"), "");
+            if self.uber_is(&bot)
+                && rest.strip_prefix(bot.as_str()).is_some_and(|r| r.starts_with('-'))
+            {
+                bot
+            } else {
+                String::new()
+            }
+        }
+    }
+    pub fn private_is(&self, thread: &str) -> bool {
+        let Some(rest) = thread.strip_prefix("mailcoord-") else { return false };
+        if self.private_owners_seeded {
+            self.private_owners.get(thread).is_some_and(|bot| {
+                self.uber_is(bot)
+                    && rest.strip_prefix(bot.as_str()).is_some_and(|r| r.starts_with('-'))
+            })
+        } else {
+            !self.private_owner(thread).is_empty()
+        }
+    }
     /// Run.of: a mail run that still counts (Runs.gate: the mailroom is on or the bot is the owner, and it is no back office)
     pub fn run_of(&self, thread: &str) -> Option<&super::mail::mailbox::Run> { self.mail.run_of(thread).filter(|r| (self.setting("mail.on", "off") == "on" || self.triage_owner(&r.bot)) && !self.private_is(&r.thread)) }
     /// Run.is
@@ -326,6 +383,7 @@ impl World {
         if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(&w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("bots world", a, serde_json::to_value(&f).unwrap_or_default()) }); }
         if w.settings.len() > 2_000 { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
         w.seed_recall_threads();
+        w.seed_private_owners();
         w.mail.rebuild_indexes();
         Some(w)
     }
@@ -614,6 +672,9 @@ impl World {
                 if !self.recall_threads_seeded && self.settings.is_empty() {
                     self.recall_threads_seeded = true;
                 }
+                if !self.private_owners_seeded && self.settings.is_empty() {
+                    self.private_owners_seeded = true;
+                }
                 let k = s(e, "key");
                 if k == "mail.on" || k == "uber.bot" || k == "uber.uid" || k.starts_with("mail.private.owner.") {
                     self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS;
@@ -629,6 +690,12 @@ impl World {
                             self.recall_thread_on.insert(tid.to_string());
                         } else {
                             self.recall_thread_on.remove(tid);
+                        }
+                    } else if let Some(tid) = k.strip_prefix("mail.private.owner.") {
+                        if v.is_empty() {
+                            self.private_owners.remove(tid);
+                        } else {
+                            self.private_owners.insert(tid.to_string(), v.to_string());
                         }
                     }
                     if !v.is_empty() {
@@ -659,6 +726,104 @@ impl World {
             "MessageFrom" => { if s(e, "kind") == "room" && s(e, "from") == "person" && !s(e, "ref").is_empty() { self.room_turns.entry(s(e, "thread").into()).or_default().0 = s(e, "ref").into() } }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod private_owner_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn private_owner_in_memory_index_and_checkpoint_parity() {
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"id":"ub1","name":"Bub","thread":"t-bub","at":1}));
+        w.apply("UberSet", &json!({"bot":"ub1","uid":"u1","at":2}));
+        w.apply("SettingSet", &json!({"key":"mail.private.owner.mailcoord-ub1-lane1","value":"ub1","at":3}));
+        w.apply("SettingSet", &json!({"key":"mail.private.owner.mailcoord-other-lane2","value":"other","at":4}));
+        w.apply("SettingSet", &json!({"key":"mail.private.owner.t-normal","value":"ub1","at":5}));
+
+        assert_eq!(w.private_owner("mailcoord-ub1-lane1"), "ub1");
+        assert!(w.private_is("mailcoord-ub1-lane1"));
+        assert_eq!(w.private_owner("mailcoord-other-lane2"), "");
+        assert!(!w.private_is("mailcoord-other-lane2"));
+        assert_eq!(w.private_owner("t-normal"), "");
+        assert!(!w.private_is("t-normal"));
+        assert_eq!(w.private_owner("mailcoord-ub1-missing"), "");
+        assert!(!w.private_is("mailcoord-ub1-missing"));
+
+        // Deserialized checkpoint (private_owners_seeded = false) matches both before and after seed_private_owners()
+        let raw = serde_json::to_string(&w).unwrap();
+        let mut w2: World = serde_json::from_str(&raw).unwrap();
+        assert!(!w2.private_owners_seeded);
+        assert_eq!(w2.private_owner("mailcoord-ub1-lane1"), "ub1");
+        assert!(w2.private_is("mailcoord-ub1-lane1"));
+        assert!(!w2.private_is("t-normal"));
+        w2.seed_private_owners();
+        assert!(w2.private_owners_seeded);
+        assert_eq!(w2.private_owner("mailcoord-ub1-lane1"), "ub1");
+        assert!(w2.private_is("mailcoord-ub1-lane1"));
+
+        // Clearing mail.private.owner.* removes from in-memory index
+        w2.apply("SettingSet", &json!({"key":"mail.private.owner.mailcoord-ub1-lane1","value":"","at":6}));
+        assert_eq!(w2.private_owner("mailcoord-ub1-lane1"), "");
+        assert!(!w2.private_is("mailcoord-ub1-lane1"));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_private_owner_14k_threads() {
+        let tmp = crate::plat::tmp::dir("bench-bots-priv");
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"id":"ub1","name":"Bub","thread":"t-bub","at":1}));
+        w.apply("UberSet", &json!({"bot":"ub1","uid":"u1","at":2}));
+        // Seed 2,500 settings and compact DiskMap (matches production >2k DiskMap)
+        for i in 0..2500 {
+            w.apply("SettingSet", &json!({"key":format!("told.key-{i:05}"),"value":"1","at":10}));
+        }
+        for i in 0..50 {
+            w.apply("SettingSet", &json!({"key":format!("mail.private.owner.mailcoord-ub1-{i}"),"value":"ub1","at":11}));
+        }
+        let bin = tmp.join("bots_settings.bin");
+        w.settings.compact_to(&bin).unwrap();
+        w.seed_private_owners();
+
+        let mut threads: Vec<String> = (0..13_912).map(|i| format!("t1700000000-{i}")).collect();
+        for i in 0..50 {
+            threads.push(format!("mailcoord-ub1-{i}"));
+        }
+
+        // Baseline: old implementation (DiskMap probe + format! on every thread)
+        let old_private_is = |w: &World, thread: &str| -> bool {
+            let bot = w.setting(&format!("mail.private.owner.{thread}"), "");
+            w.uber_is(&bot) && thread.starts_with(&format!("mailcoord-{bot}-"))
+        };
+
+        let iters = 20;
+        let t0 = std::time::Instant::now();
+        let mut old_hits = 0usize;
+        for _ in 0..iters {
+            for th in &threads {
+                if old_private_is(&w, th) { old_hits += 1; }
+            }
+        }
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        let mut new_hits = 0usize;
+        for _ in 0..iters {
+            for th in &threads {
+                if w.private_is(th) { new_hits += 1; }
+            }
+        }
+        let new_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        assert_eq!(old_hits, new_hits);
+        assert_eq!(new_hits, 50 * iters);
+        eprintln!(
+            "BENCH bots::World::private_is (13,962 threads, compacted DiskMap): before={old_ms:.3} ms, after={new_ms:.4} ms ({:.1}x faster)",
+            old_ms / new_ms.max(0.0001)
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

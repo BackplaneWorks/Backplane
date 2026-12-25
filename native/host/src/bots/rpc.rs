@@ -299,7 +299,7 @@ impl Bots {
         let init_seen = w.lines_seen();
         let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), context_cache: Default::default(), told_cache: Default::default(), board_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         super::projindex::register_hub(&hub, &b);
-        { let mut g = b.world.write().await; g.ensure_recall_threads_seeded(); b.refresh_threads(&g, super::world::DIRTY_ALL); }
+        { let mut g = b.world.write().await; g.ensure_recall_threads_seeded(); g.ensure_private_owners_seeded(); b.refresh_threads(&g, super::world::DIRTY_ALL); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
             // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.
             let target = me.world_seen.load(std::sync::atomic::Ordering::Acquire);

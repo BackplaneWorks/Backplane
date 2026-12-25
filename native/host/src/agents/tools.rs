@@ -9,6 +9,7 @@ fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 pub fn wait_clamp(ms: u64) -> u64 { if ms < 1000 { 1 } else if ms > 600000 { 600 } else { ms / 1000 } }
 const NOT_HERE: &str = "that thread is not in this project";
 
+#[derive(Clone)]
 pub(super) struct ListRow {
     pub id: String,
     pub project: String,
@@ -32,6 +33,134 @@ impl ListRow {
             pending: t.pending,
         }
     }
+}
+
+pub(crate) struct ThreadsJsonSnap {
+    parent_hits: Vec<(usize, String)>,
+    asks_flags: crate::state::FastMap<String, u8>,
+    bg_map: crate::state::FastMap<String, String>,
+    watch_map: crate::state::FastMap<String, String>,
+}
+
+const ASK_FLAG_APPROVAL: u8 = 1;
+const ASK_FLAG_INPUT: u8 = 2;
+
+/// Lock-hold phase of `threads_json`: extracts sparse parent overrides and tiny `asks`/`bg`/`watch`
+/// maps in a single pass over `rows`, avoiding per-row snapshot Vec allocations and 14k sparse map probes under `agents.world`.
+pub(crate) fn threads_json_lock_snap(w: &super::world::World, rows: &mut [ListRow]) -> ThreadsJsonSnap {
+    let mut asks_flags: crate::state::FastMap<String, u8> = Default::default();
+    for a in w.asks.values() {
+        let bit = if a.kind == "approval" {
+            ASK_FLAG_APPROVAL
+        } else if matches!(a.kind.as_str(), "input" | "plan" | "browser") {
+            ASK_FLAG_INPUT
+        } else {
+            0
+        };
+        if bit != 0 {
+            if let Some(entry) = asks_flags.get_mut(a.thread.as_str()) {
+                *entry |= bit;
+            } else {
+                asks_flags.insert(a.thread.clone(), bit);
+            }
+        }
+    }
+    let copy_sparse = |src: &std::collections::HashMap<String, String>, rows: &[ListRow]| -> crate::state::FastMap<String, String> {
+        if src.is_empty() {
+            return Default::default();
+        }
+        if rows.len() > src.len() {
+            let mut m = crate::state::FastMap::with_capacity_and_hasher(src.len(), Default::default());
+            for (k, v) in src {
+                m.insert(k.clone(), v.clone());
+            }
+            m
+        } else {
+            let mut m: crate::state::FastMap<String, String> = Default::default();
+            for r in rows {
+                if let Some(v) = src.get(&r.id) {
+                    m.insert(r.id.clone(), v.clone());
+                }
+            }
+            m
+        }
+    };
+    let bg_map = copy_sparse(&w.bg_nonempty, rows);
+    let watch_map = copy_sparse(&w.watch_nonempty, rows);
+    let has_parents = !w.parents.is_empty();
+    let has_parent_ov = !w.parent_overrides.is_empty();
+    let mut parent_hits: Vec<(usize, String)> = Vec::new();
+
+    for (i, r) in rows.iter_mut().enumerate() {
+        let Some(wt) = w.threads.get(&r.id) else { continue };
+        if wt.model != r.model {
+            r.model = wt.model.clone();
+        }
+        if !wt.deleted && (has_parents || has_parent_ov) {
+            let p_ref = if has_parent_ov {
+                w.parent_overrides.get(&r.id).or_else(|| w.parents.get(&r.id))
+            } else {
+                w.parents.get(&r.id)
+            };
+            if let Some(p_ref) = p_ref {
+                if !p_ref.is_empty()
+                    && p_ref != &r.id
+                    && w.threads.get(p_ref).is_some_and(|x| !x.deleted && x.project == r.project)
+                {
+                    parent_hits.push((i, p_ref.clone()));
+                }
+            }
+        }
+    }
+    ThreadsJsonSnap { parent_hits, asks_flags, bg_map, watch_map }
+}
+
+pub(crate) fn finalize_threads_json(rows: Vec<ListRow>, mut snap: ThreadsJsonSnap) -> Vec<Value> {
+    let mut out = Vec::with_capacity(rows.len());
+    let mut pi = 0usize;
+    let has_asks = !snap.asks_flags.is_empty();
+    let has_bg = !snap.bg_map.is_empty();
+    let has_watch = !snap.watch_map.is_empty();
+    for (i, r) in rows.into_iter().enumerate() {
+        let parent = if pi < snap.parent_hits.len() && snap.parent_hits[pi].0 == i {
+            let s = std::mem::take(&mut snap.parent_hits[pi].1);
+            pi += 1;
+            s
+        } else {
+            String::new()
+        };
+        let bg_raw = if has_bg { snap.bg_map.get(r.id.as_str()).map(String::as_str) } else { None };
+        let watch_raw = if has_watch { snap.watch_map.get(r.id.as_str()).map(String::as_str) } else { None };
+        let (busy, titles) = match (bg_raw, watch_raw) {
+            (None, None) => (0, Vec::new()),
+            (bg, watch) => {
+                let work_rows: Vec<String> = super::bg::lines(bg.unwrap_or(""))
+                    .into_iter()
+                    .chain(super::bg::lines(watch.unwrap_or("")))
+                    .collect();
+                let b = work_rows.len();
+                let ti = work_rows.iter().map(|l| super::bg::work_title(l)).collect();
+                (b, ti)
+            }
+        };
+        let flags = if has_asks { snap.asks_flags.get(r.id.as_str()).copied().unwrap_or(0) } else { 0 };
+        let has_approval = (flags & ASK_FLAG_APPROVAL) != 0;
+        let has_input = (flags & ASK_FLAG_INPUT) != 0;
+        let phase = if r.pending > 0 || has_approval { "approval" }
+            else if has_input { "input" }
+            else {
+                match r.turn.as_str() {
+                    "running" => "working",
+                    "failed" => "failed",
+                    _ if busy > 0 => "monitoring",
+                    "completed" => "complete",
+                    "interrupted" => "stopped",
+                    _ => "idle",
+                }
+            };
+        out.push(json!({"id":r.id,"project":r.project,"title":r.title,"provider":r.provider,"model":r.model,"turn":r.turn,"activity":r.activity,"parent":parent,"phase":phase,"waiting":busy,"work":titles}));
+    }
+    out
 }
 
 impl Agents {
@@ -59,83 +188,16 @@ impl Agents {
     }
 
     /// Batched `thread_json` for `tool_list` and `list_for_far`: takes ONE `agents.world` lock,
-    /// performs O(1) lookups against in-memory `bg_nonempty` / `watch_nonempty` / `parent_overrides`
-    /// secondary indexes (zero `DiskMap` scans!), drops `agents.world` immediately, and parses
-    /// work lines + builds JSON completely off-lock.
+    /// extracts only sparse overrides (`parent_hits`, tiny `bg_nonempty`/`watch_nonempty`/`asks` maps)
+    /// without allocating a per-row snapshot Vec or probing sparse maps 14k times under lock,
+    /// drops `agents.world` immediately, and materializes work lines + JSON completely off-lock.
     pub(super) async fn threads_json(&self, mut rows: Vec<ListRow>) -> Vec<Value> {
         if rows.is_empty() { return vec![] }
-        let mut snaps: Vec<(String, bool, bool, Option<String>, Option<String>)> = Vec::with_capacity(rows.len());
-        {
+        let snap = {
             let w = self.world().await;
-            let mut asks_flags: std::collections::HashMap<&str, (bool, bool)> = std::collections::HashMap::new();
-            for a in w.asks.values() {
-                let e = asks_flags.entry(a.thread.as_str()).or_insert((false, false));
-                if a.kind == "approval" { e.0 = true; }
-                else if matches!(a.kind.as_str(), "input" | "plan" | "browser") { e.1 = true; }
-            }
-            let has_bg = !w.bg_nonempty.is_empty();
-            let has_watch = !w.watch_nonempty.is_empty();
-            let has_parent_ov = !w.parent_overrides.is_empty();
-
-            for r in &mut rows {
-                let wt = w.threads.get(&r.id);
-                if let Some(x) = wt {
-                    if x.model != r.model {
-                        r.model = x.model.clone();
-                    }
-                }
-                let self_live = wt.is_some_and(|x| !x.deleted);
-                let p_ref = if !has_parent_ov {
-                    w.parents.get(&r.id).map(String::as_str).unwrap_or("")
-                } else {
-                    w.parent_overrides.get(&r.id).or_else(|| w.parents.get(&r.id)).map(String::as_str).unwrap_or("")
-                };
-                let parent = if !p_ref.is_empty() && p_ref != r.id && self_live
-                    && w.threads.get(p_ref).is_some_and(|x| !x.deleted && x.project == r.project)
-                {
-                    p_ref.to_string()
-                } else {
-                    String::new()
-                };
-                let bg_raw = if has_bg { w.bg_nonempty.get(&r.id).cloned() } else { None };
-                let watch_raw = if has_watch { w.watch_nonempty.get(&r.id).cloned() } else { None };
-                let (has_approval, has_input) = if asks_flags.is_empty() {
-                    (false, false)
-                } else {
-                    asks_flags.get(r.id.as_str()).copied().unwrap_or((false, false))
-                };
-                snaps.push((parent, has_approval, has_input, bg_raw, watch_raw));
-            }
-        }
-        let mut out = Vec::with_capacity(rows.len());
-        for (r, (parent, has_approval, has_input, bg_raw, watch_raw)) in rows.into_iter().zip(snaps) {
-            let (busy, titles) = match (bg_raw.as_deref(), watch_raw.as_deref()) {
-                (None, None) => (0, Vec::new()),
-                (bg, watch) => {
-                    let work_rows: Vec<String> = super::bg::lines(bg.unwrap_or(""))
-                        .into_iter()
-                        .chain(super::bg::lines(watch.unwrap_or("")))
-                        .collect();
-                    let b = work_rows.len();
-                    let ti = work_rows.iter().map(|l| super::bg::work_title(l)).collect();
-                    (b, ti)
-                }
-            };
-            let phase = if r.pending > 0 || has_approval { "approval" }
-                else if has_input { "input" }
-                else {
-                    match r.turn.as_str() {
-                        "running" => "working",
-                        "failed" => "failed",
-                        _ if busy > 0 => "monitoring",
-                        "completed" => "complete",
-                        "interrupted" => "stopped",
-                        _ => "idle",
-                    }
-                };
-            out.push(json!({"id":r.id,"project":r.project,"title":r.title,"provider":r.provider,"model":r.model,"turn":r.turn,"activity":r.activity,"parent":parent,"phase":phase,"waiting":busy,"work":titles}));
-        }
-        out
+            threads_json_lock_snap(&w, &mut rows)
+        };
+        finalize_threads_json(rows, snap)
     }
 
     pub async fn tool_caps(&self, thread: &str) -> (bool, Value) {
@@ -512,5 +574,136 @@ impl Agents {
 /// (pinned, has a place a drag gave it on the Pinned shelf), from the policies' fold; (false, false) before it is up
 fn pin_state(id: &str) -> (bool, bool) {
     crate::statehost::policies().and_then(|p| p.with_state(|st| (st.threads.get(id).map_or(false, |t| t.pinned), st.order_keys.get(id).map_or(false, |k| !k.0.is_empty())))).unwrap_or((false, false))
+}
+
+#[cfg(test)]
+mod threads_json_tests {
+    use super::*;
+    use crate::agents::world::{Ask, World, T};
+
+    fn mk_row(id: &str, project: &str, model: &str, turn: &str, pending: u64) -> ListRow {
+        ListRow {
+            id: id.into(),
+            project: project.into(),
+            title: format!("Title {id}"),
+            provider: "claude".into(),
+            model: model.into(),
+            turn: turn.into(),
+            activity: 100,
+            pending,
+        }
+    }
+
+    #[test]
+    fn threads_json_lock_snap_and_finalize_parity() {
+        let mut w = World::default();
+        w.threads.insert("p".into(), T { project: "proj1".into(), model: "opus".into(), ..Default::default() });
+        w.threads.insert("c1".into(), T { project: "proj1".into(), model: "sonnet-override".into(), ..Default::default() });
+        w.threads.insert("c2".into(), T { project: "proj1".into(), model: "haiku".into(), ..Default::default() });
+        w.threads.insert("c3".into(), T { project: "proj1".into(), model: "opus".into(), ..Default::default() });
+        w.parents.insert("c1".into(), "p".into());
+        w.parents.insert("c2".into(), "p".into());
+        w.parent_overrides.insert("c2".into(), String::new()); // detached
+        w.bg_nonempty.insert("c3".into(), "bg1\trunning\tbuild".into());
+        w.asks.insert("a1".into(), Ask { thread: "c1".into(), kind: "input".into(), ..Default::default() });
+
+        let mut rows = vec![
+            mk_row("p", "proj1", "opus", "running", 0),
+            mk_row("c1", "proj1", "opus", "completed", 0),
+            mk_row("c2", "proj1", "haiku", "completed", 1),
+            mk_row("c3", "proj1", "opus", "completed", 0),
+        ];
+        let snap = threads_json_lock_snap(&w, &mut rows);
+        let out = finalize_threads_json(rows, snap);
+
+        assert_eq!(out[0]["phase"], "working");
+        assert_eq!(out[0]["parent"], "");
+        assert_eq!(out[1]["model"], "sonnet-override");
+        assert_eq!(out[1]["parent"], "p");
+        assert_eq!(out[1]["phase"], "input");
+        assert_eq!(out[2]["parent"], "");
+        assert_eq!(out[2]["phase"], "approval");
+        assert_eq!(out[3]["phase"], "monitoring");
+        assert_eq!(out[3]["waiting"], 1);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_threads_json_lock_hold_14k() {
+        let mut w = World::default();
+        let n = 13_962usize;
+        let mut base_rows = Vec::with_capacity(n);
+        for i in 0..n {
+            let id = format!("t1700000000-{i}");
+            let proj = format!("p{}", i % 109);
+            w.threads.insert(id.clone(), T { project: proj.clone(), model: "claude-opus-4-6".into(), ..Default::default() });
+            if i % 10 == 0 && i >= 109 {
+                w.parents.insert(id.clone(), format!("t1700000000-{}", i - 109));
+            }
+            base_rows.push(mk_row(&id, &proj, "claude-opus-4-6", "completed", 0));
+        }
+        w.parent_overrides.insert("t1700000000-218".into(), "t1700000000-109".into());
+        for i in 0..8 {
+            w.bg_nonempty.insert(format!("t1700000000-{i}"), "bg1\trunning\tcmd".into());
+            w.watch_nonempty.insert(format!("t1700000000-{}", i + 100), "w1\trunning\twatch".into());
+        }
+        w.asks.insert("a1".into(), Ask { thread: "t1700000000-5".into(), kind: "approval".into(), ..Default::default() });
+
+        let iters = 30;
+        // Baseline: old lock-hold phase (measure lock-hold only, excluding setup clone)
+        let mut old_dur = std::time::Duration::ZERO;
+        let mut old_count = 0usize;
+        for _ in 0..iters {
+            let mut rows = base_rows.clone();
+            let t0 = std::time::Instant::now();
+            let mut snaps: Vec<(String, bool, bool, Option<String>, Option<String>)> = Vec::with_capacity(rows.len());
+            let mut asks_flags: std::collections::HashMap<&str, (bool, bool)> = std::collections::HashMap::new();
+            for a in w.asks.values() {
+                let e = asks_flags.entry(a.thread.as_str()).or_insert((false, false));
+                if a.kind == "approval" { e.0 = true; }
+                else if matches!(a.kind.as_str(), "input" | "plan" | "browser") { e.1 = true; }
+            }
+            let has_bg = !w.bg_nonempty.is_empty();
+            let has_watch = !w.watch_nonempty.is_empty();
+            let has_parent_ov = !w.parent_overrides.is_empty();
+            for r in &mut rows {
+                let wt = w.threads.get(&r.id);
+                if let Some(x) = wt { if x.model != r.model { r.model = x.model.clone(); } }
+                let self_live = wt.is_some_and(|x| !x.deleted);
+                let p_ref = if !has_parent_ov {
+                    w.parents.get(&r.id).map(String::as_str).unwrap_or("")
+                } else {
+                    w.parent_overrides.get(&r.id).or_else(|| w.parents.get(&r.id)).map(String::as_str).unwrap_or("")
+                };
+                let parent = if !p_ref.is_empty() && p_ref != r.id && self_live
+                    && w.threads.get(p_ref).is_some_and(|x| !x.deleted && x.project == r.project)
+                { p_ref.to_string() } else { String::new() };
+                let bg_raw = if has_bg { w.bg_nonempty.get(&r.id).cloned() } else { None };
+                let watch_raw = if has_watch { w.watch_nonempty.get(&r.id).cloned() } else { None };
+                let (has_approval, has_input) = if asks_flags.is_empty() { (false, false) } else { asks_flags.get(r.id.as_str()).copied().unwrap_or((false, false)) };
+                snaps.push((parent, has_approval, has_input, bg_raw, watch_raw));
+            }
+            old_dur += t0.elapsed();
+            old_count += snaps.len();
+        }
+        let old_ms = old_dur.as_secs_f64() * 1000.0 / iters as f64;
+
+        // New lock-hold phase
+        let mut new_dur = std::time::Duration::ZERO;
+        let mut new_count = 0usize;
+        for _ in 0..iters {
+            let mut rows = base_rows.clone();
+            let t1 = std::time::Instant::now();
+            let snap = threads_json_lock_snap(&w, &mut rows);
+            new_dur += t1.elapsed();
+            new_count += snap.parent_hits.len();
+        }
+        let new_ms = new_dur.as_secs_f64() * 1000.0 / iters as f64;
+        assert!(old_count > 0 && new_count > 0);
+        eprintln!(
+            "BENCH agents::threads_json lock-hold (13,962 threads): before={old_ms:.3} ms, after={new_ms:.3} ms ({:.2}x faster)",
+            old_ms / new_ms.max(0.0001)
+        );
+    }
 }
 

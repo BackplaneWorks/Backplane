@@ -301,10 +301,19 @@ pub fn ride_input(v: &str) -> String { ride_read(v).into_iter().map(|(_, t)| t).
 pub fn ride_block(v: &str) -> String {
     format!("[Backplane] Incoming messages, sent to you while this turn ran. Each is shown to you once; take them into account now:\n\n{}", ride_read(v).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n---\n\n"))
 }
+/// Ride.done: the ride emptied (when `clear_setting` is true), and the log told how much went where.
+pub fn ride_done_events(th: &str, v: &str, into: &str, at: u64, clear_setting: bool) -> Vec<Value> {
+    let xs = ride_read(v); let last = xs.last().map(|x| x.0.clone()).unwrap_or_default();
+    let act = json!({"$":"ActivityLogged","thread":th,"act":format!("ride:{last}"),"tone":"info","kind":"ride","summary":format!("Delivered {into}: {} waiting message(s)", xs.len()),"at":at});
+    if clear_setting {
+        vec![setting(format!("ride.{th}"), String::new(), at), act]
+    } else {
+        vec![act]
+    }
+}
 /// Ride.done: the ride emptied, and the log told how much went where.
 pub fn ride_done(th: &str, v: &str, into: &str, at: u64) -> Vec<Value> {
-    let xs = ride_read(v); let last = xs.last().map(|x| x.0.clone()).unwrap_or_default();
-    vec![setting(format!("ride.{th}"), String::new(), at), json!({"$":"ActivityLogged","thread":th,"act":format!("ride:{last}"),"tone":"info","kind":"ride","summary":format!("Delivered {into}: {} waiting message(s)", xs.len()),"at":at})]
+    ride_done_events(th, v, into, at, true)
 }
 pub fn ride_last(v: &str) -> String { ride_read(v).last().map(|x| x.0.clone()).unwrap_or_default() }
 

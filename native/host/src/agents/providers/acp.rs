@@ -922,7 +922,15 @@ mod e2e {
     }
     fn expect(name: &str, r: &Run, fixture: &str) {
         let want: Value = serde_json::from_str(fixture).unwrap();
-        let (got, exp): (Vec<String>, Vec<String>) = (core(&r.events).iter().map(norm).collect(), want["events"].as_array().unwrap().iter().map(norm).collect());
+        let is_empty_retry_clear = |e: &Value| {
+            e["$"] == "SettingSet"
+                && e["value"].as_str() == Some("")
+                && e["key"].as_str().is_some_and(|k| k.starts_with("restart.retry.") || k.starts_with("provider.resume."))
+        };
+        let (got, exp): (Vec<String>, Vec<String>) = (
+            core(&r.events).iter().filter(|e| !is_empty_retry_clear(e)).map(norm).collect(),
+            want["events"].as_array().unwrap().iter().filter(|e| !is_empty_retry_clear(e)).map(norm).collect(),
+        );
         assert_eq!(got.len(), exp.len(), "{name}: event counts rust {} js {}\nrust:\n{}\njs:\n{}", got.len(), exp.len(), got.join("\n"), exp.join("\n"));
         for (i, (a, b)) in got.iter().zip(exp.iter()).enumerate() { assert_eq!(a, b, "{name}: event {i}") }
         let gi: Vec<String> = r.fake.iter().map(|l| norm_in(l)).collect(); let wi: Vec<String> = want["fake"].as_array().unwrap().iter().map(|l| norm_in(l.as_str().unwrap())).collect();

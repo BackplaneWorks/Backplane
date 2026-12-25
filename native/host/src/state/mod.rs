@@ -1528,6 +1528,30 @@ impl State {
         })
     }
 
+    /// Whether `tid` can appear in `sections::jump` as a `JumpKind::Thread` or `JumpKind::Chat` row.
+    /// Returns `false` for hidden runs, bot threads, deleted threads, `SCRATCH`/empty/removed-project
+    /// threads, archived non-asking threads, and swarm-member `CHATS` threads.
+    #[inline]
+    fn thread_in_jump(&self, tid: &str) -> bool {
+        if tid.is_empty() || self.run_hidden(tid) || is_mail_run_id(tid) || self.pebble.is_bot_thread(tid) {
+            return false;
+        }
+        let Some(t) = self.threads.get(tid) else { return false };
+        if t.deleted {
+            return false;
+        }
+        if t.project == "chats" {
+            return !t.archived && (t.pebble_bits & PB_SWARM_MEMBER) == 0;
+        }
+        if t.project.is_empty()
+            || t.project == "_scratch"
+            || self.projects.get(&t.project).map_or(true, |p| p.removed)
+        {
+            return false;
+        }
+        !t.archived || (t.pebble_bits & PB_WANTS_PERSON) != 0
+    }
+
     /// One event line. Returns false when decoder would refuse it (it then counts nowhere).
     pub fn apply_line(&mut self, line: &str) -> bool {
         match serde_json::from_str::<Value>(line) { Ok(v) => self.apply(&v), Err(_) => false }
@@ -1536,13 +1560,42 @@ impl State {
     pub fn apply(&mut self, e: &Value) -> bool {
         let Some(kind) = s(e, "$") else { return false };
         if !KNOWN.contains(&kind) { return false }
-        // Pre-fold checks for jump_rev soundness on deletions / queue clears.
+        // Pre-fold checks for jump_rev soundness on deletions / queue clears / swarm transitions.
         let was_swarm_room = kind == "RoomDeleted"
             && s(e, "id").is_some_and(|rid| self.rooms_nav.get(rid).is_some_and(|r| r.kind == "swarm"));
         let was_limit_held = matches!(kind, "QueueTaken" | "QueueRemoved" | "QueueTakenOne")
             && s(e, "thread").is_some_and(|tid| {
                 self.threads.get(tid).is_some_and(|t| (t.pebble_bits & PB_LIMIT_HELD) != 0)
             });
+        let pre_room_last = if kind == "RoomPosted" {
+            s(e, "room").and_then(|rid| self.rooms_nav.get(rid).filter(|r| r.kind == "swarm").map(|r| r.last))
+        } else {
+            None
+        };
+        let pre_pending_nz = if kind == "PendingChanged" {
+            s(e, "thread").map(|tid| self.threads.get(tid).is_some_and(|t| t.pending > 0))
+        } else {
+            None
+        };
+        let pre_swarm_member = if matches!(kind, "TurnChanged" | "PendingChanged") {
+            s(e, "thread").and_then(|tid| {
+                let room = self.swarm_of.get(tid)?.clone();
+                let live = self.rooms_nav.get(&room).is_some_and(|r| r.swarm_live());
+                let jsig = if live { self.swarm_jump_state(&room) } else { None };
+                let (pre_failed, pre_asking) = self.threads.get(tid).map_or((false, false), |t| {
+                    (t.turn == Turn::Failed, (t.pebble_bits & PB_WANTS_PERSON) != 0)
+                });
+                let pre_in_jump = self.thread_in_jump(tid);
+                Some((room, live, jsig, pre_failed, pre_asking, pre_in_jump))
+            })
+        } else {
+            None
+        };
+        let pre_non_swarm_in_jump = if kind == "TurnChanged" && pre_swarm_member.is_none() {
+            s(e, "thread").map(|tid| self.thread_in_jump(tid))
+        } else {
+            None
+        };
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
         match self.fold(kind, e) {
             Some(sidebar_skip) => {
@@ -1571,7 +1624,8 @@ impl State {
                         }
                         "RoomPosted" => {
                             let rid = e.get("room").and_then(Value::as_str).unwrap_or("");
-                            self.rooms_nav.get(rid).is_some_and(|r| r.kind == "swarm")
+                            let post_last = self.rooms_nav.get(rid).filter(|r| r.kind == "swarm").map(|r| r.last);
+                            post_last.is_some() && post_last != pre_room_last
                         }
                         "RoomDeleted" => was_swarm_room,
                         "MessagePosted" => {
@@ -1589,8 +1643,45 @@ impl State {
                                     || !(self.run_hidden(tid) || is_mail_run_id(tid) || self.pebble.is_bot_thread(tid))
                             }
                         }
-                        "TurnChanged" | "PendingChanged"
-                        | "AskOpened"
+                        "PendingChanged" => {
+                            let tid = e.get("thread").and_then(Value::as_str).unwrap_or("");
+                            let post_nz = self.threads.get(tid).is_some_and(|t| t.pending > 0);
+                            if pre_pending_nz == Some(post_nz) {
+                                false
+                            } else if let Some((ref room, live, pre_jsig, _, _, pre_in_jump)) = pre_swarm_member {
+                                if pre_in_jump || self.thread_in_jump(tid) {
+                                    true
+                                } else if !live {
+                                    false
+                                } else {
+                                    !Self::swarm_jump_unchanged(pre_jsig, self.swarm_jump_state(room), false)
+                                }
+                            } else {
+                                tid.is_empty() || self.thread_in_jump(tid)
+                            }
+                        }
+                        "TurnChanged" => {
+                            let tid = e.get("thread").and_then(Value::as_str).unwrap_or("");
+                            if let Some((ref room, live, pre_jsig, pre_failed, pre_asking, pre_in_jump)) = pre_swarm_member {
+                                if pre_in_jump || self.thread_in_jump(tid) {
+                                    true
+                                } else if !live {
+                                    false
+                                } else {
+                                    let (post_failed, post_asking) = self.threads.get(tid).map_or((false, false), |t| {
+                                        (t.turn == Turn::Failed, (t.pebble_bits & PB_WANTS_PERSON) != 0)
+                                    });
+                                    let safe_member = !pre_failed && !post_failed && !pre_asking && !post_asking;
+                                    !Self::swarm_jump_unchanged(pre_jsig, self.swarm_jump_state(room), safe_member)
+                                }
+                            } else if pre_non_swarm_in_jump == Some(false) && !self.thread_in_jump(tid) {
+                                false
+                            } else {
+                                tid.is_empty()
+                                    || !(self.run_hidden(tid) || is_mail_run_id(tid) || self.pebble.is_bot_thread(tid))
+                            }
+                        }
+                        "AskOpened"
                         | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke"
                         | "ThreadPinned" | "ThreadArchived" | "ThreadDeleted" => {
                             let tid = e.get("thread").and_then(Value::as_str)

@@ -108,6 +108,8 @@ pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub
     pub driver_asks: StdMutex<HashMap<String, String>>, pub mcp: std::sync::OnceLock<Arc<mcp::Mcp>>, gens: StdMutex<HashMap<String, String>>, pub parked: StdMutex<HashMap<String, mcp::Parked>>, pub order_asks: StdMutex<HashMap<String, crate::settings::order::Asked>>, pub mailroom: std::sync::OnceLock<Arc<dyn mailroom::Mailroom>>, /** the memory tree (bots/recall): a thread with infinite context starts each turn fresh with its view */ pub recall: std::sync::OnceLock<Arc<dyn recall::Recall>>, /** the account manager (set by the accounts mod): a thread bound to a named account is launched through it */ pub accounts: std::sync::OnceLock<Arc<crate::settings::accounts_io::Accounts>>, cut: StdMutex<Vec<String>>, /** the selected KiCad's env for the turn being started (kicadsel.rs), set with its prompt */ pub kicad_env: StdMutex<Vec<(String, String)>>,
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
     /** snapguard.rs: each running turn's snapshot and review mode */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
+    /** Serializes non-empty `ride_take` drains so concurrent MCP tool calls never double-commit `ride.<th/> = ""`. */
+    ride_take_mu: tokio::sync::Mutex<()>,
     /** idle persistent-process reap timeouts in ms (0 disables): normal threads (default 15m) vs ephemeral mailcoord-/run* threads (default 60s) (#2258) */
     idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64 }
 
@@ -172,7 +174,7 @@ impl Agents {
         }
         let init_seen = init_world.seen();
         let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: RwLock::new(init_world), world_seen: AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: AtomicUsize::new(0), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
-            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
+            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()), ride_take_mu: tokio::sync::Mutex::new(()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)) });
         crate::present::bot_tasks::install_rpcs(&hub);
@@ -485,6 +487,15 @@ impl Agents {
     /// Ride.mcp: a running turn's Backplane tool result carries the waiting mail (once); the ride is emptied in the same commit.
     pub async fn ride_take(&self, thread: &str) -> Option<String> {
         if crate::copy::person_only() { return None } // a copy (side-by-side or not): mail waits for the person's next message, never into a running agent
+        // Fast path without mutex when nothing rides or thread is not running.
+        {
+            let w = self.world().await;
+            if w.setting(&format!("ride.{thread}")).is_empty() || !w.running(thread) {
+                return None;
+            }
+        }
+        // Serialize concurrent MCP tool results on the same thread so `ride.<thread> = ""` is committed once.
+        let _guard = self.ride_take_mu.lock().await;
         let (ride, running) = { let w = self.world().await; (w.setting(&format!("ride.{thread}")).to_string(), w.running(thread)) };
         if ride.is_empty() || !running { return None }
         let ev = codex::ride_done(thread, &ride, "into the running turn", now_s());
@@ -1653,11 +1664,13 @@ impl Actor {
             self.recent.push_back(msg); if self.recent.len() > RECENT { self.recent.pop_front(); }
             return Ok(());
         }
-        let (t, cwd, cx, ride, root) = {
+        let (t, cwd, cx, ride, root, has_retry, has_resume) = {
             let w = self.ag.world().await;
             let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) };
             let root = w.roots.get(&t.project).cloned().unwrap_or_default();
-            (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string(), root)
+            let has_retry = !w.setting(&format!("restart.retry.{}", self.th)).is_empty();
+            let has_resume = !w.setting(&format!("provider.resume.{}", self.th)).is_empty();
+            (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string(), root, has_retry, has_resume)
         };
         let gone = folder_gone(&cwd, &root).is_some(); // (the start below says so)
         let (t, cwd, cx, ride) = if !gone && t.worktree.is_empty() && wants_worktree(&self.th, &t.branch, &t.env, t.wt_skipped) { // made with a branch (or an improvement thread): never the project folder, which may be a guarded checkout
@@ -1745,8 +1758,8 @@ impl Actor {
         if let Some((from, kind, r)) = &origin { ev.push(json!({"$":"MessageFrom","thread":th,"msg":msg,"from":from,"kind":kind,"ref":r,"at":now})) }
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         ev.push(set(format!("turn.from.{th}"), format!("@{msg}"), now));            // Turn.mark: the newest entry then
-        ev.push(set(format!("restart.retry.{th}"), String::new(), now));             // Fallback.manual
-        ev.push(set(format!("provider.resume.{th}"), String::new(), now));
+        if has_retry { ev.push(set(format!("restart.retry.{th}"), String::new(), now)); }  // Fallback.manual
+        if has_resume { ev.push(set(format!("provider.resume.{th}"), String::new(), now)); }
         ev.extend(extra);
         if !text.starts_with("[Backplane]") {
             ev.push(set(format!("fallback.input.{th}"), text.clone(), now));         // Fallback.attempt
@@ -2111,7 +2124,7 @@ impl Actor {
         let running = self.cx.running || t.turn == "running";
         if crate::copy::person_only() { self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await; return Ok(()) } // Copy.turns: on a copy the note waits in the ride for the person's next message
         if running && t.provider == "claude" && self.live_proc.is_some() { // Ride.note.k True: into the running turn at once, with whatever waited (a "running" turn with no process, after a restart, keeps the ride)
-            let mut ev = codex::ride_done(&th, &v, "into the running turn", now); ev.push(set(format!("ridden.{th}"), now.to_string(), now)); self.commit(ev).await;
+            let mut ev = codex::ride_done_events(&th, &v, "into the running turn", now, !ride.is_empty()); ev.push(set(format!("ridden.{th}"), now.to_string(), now)); self.commit(ev).await;
             if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
             self.cwd = cwd.clone(); let msg = hub_id("w", now, self.ag.seq()); let block = codex::ride_input(&v);
             self.steer_now = true; // it cuts in, as every message does
@@ -2120,15 +2133,16 @@ impl Actor {
         if running && t.provider != "claude" && mode == RideMode::Steer && !quiet { // an active wake into a non-Claude running turn: it starts again at once with the note (and whatever waited), what it had streamed kept
             let key = format!("ride:{id}"); if self.recent.contains(&key) { return Ok(()) } // once per id, as the ride had it
             self.recent.push_back(key); if self.recent.len() > RECENT { self.recent.pop_front(); }
-            let mut ev = self.cut_in(&hub_id("w", now, self.ag.seq()), now).await; ev.extend(codex::ride_done(&th, &v, "with the steer", now)); self.commit(ev).await;
+            let mut ev = self.cut_in(&hub_id("w", now, self.ag.seq()), now).await; ev.extend(codex::ride_done_events(&th, &v, "with the steer", now, !ride.is_empty())); self.commit(ev).await;
             return self.steer(codex::ride_input(&v)).await // (the ride is handed over here: what steer reads back may not have it yet)
         }
-        self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await;
-        if running || quiet { return Ok(()) } // a running turn without steer (or a quiet note on an idle thread) keeps the ride for the next tool result, wake-worthy turn end, or next real turn
-        if self.budget_pause_if_reached(now).await || self.quota_pause_if_reached(now).await { return Ok(()) } // optional per-task budget / unattended quota stop: ride stays saved, autonomous start paused
-        // Ride.start: an idle thread starts a turn with the waiting rides
+        if running || quiet || self.budget_pause_if_reached(now).await || self.quota_pause_if_reached(now).await {
+            self.commit(vec![set(format!("ride.{th}"), v.clone(), now)]).await;
+            return Ok(())
+        } // a running turn without steer, quiet note on idle thread, or budget/quota pause keeps the ride saved
+        // Ride.start: an idle thread starts a turn with the waiting rides (single commit; clear `ride.<th/>` only if previously non-empty)
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model); self.writer_lock_tries = 0;
-        let mut ev = codex::ride_done(&th, &v, "with a new turn", now); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
+        let mut ev = codex::ride_done_events(&th, &v, "with a new turn", now, !ride.is_empty()); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         if !self.guard_turn_start(&cwd, None).await { return Ok(()) }
         self.jobs_start(&cwd, &codex::ride_last(&v)); if !self.settle_ends().await { return Ok(()) }
@@ -2595,7 +2609,15 @@ impl Actor {
         self.ag.stats.interrupts.fetch_add(1, Relaxed);
         self.ag.cancel_questions(&self.th).await;
         self.asked.clear();
-        let running = { let w = self.ag.world().await; w.running(&self.th) };
+        let (running, world_last_user, has_retry, has_resume) = {
+            let w = self.ag.world().await;
+            (
+                w.running(&self.th),
+                if self.last_user.is_empty() { w.threads.get(&self.th).map(|t| t.last_user.clone()).unwrap_or_default() } else { String::new() },
+                !w.setting(&format!("restart.retry.{}", self.th)).is_empty(),
+                !w.setting(&format!("provider.resume.{}", self.th)).is_empty(),
+            )
+        };
         if !running {
             if self.interrupt_deadline.is_some() || (self.live_proc.is_some() && bg::running(&self.cx.bg) > 0) {
                 self.interrupt_escalate(true).await;
@@ -2608,9 +2630,10 @@ impl Actor {
             self.ahead.push_str(&self.live.clone());
         }
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now}));
-        let user = if self.last_user.is_empty() { self.ag.world().await.threads.get(&th).map(|t| t.last_user.clone()).unwrap_or_default() } else { self.last_user.clone() };
+        let user = if self.last_user.is_empty() { world_last_user } else { self.last_user.clone() };
         if !user.is_empty() { ev.push(set(format!("stopped.{user}"), "1".into(), now)) }
-        ev.push(set(format!("restart.retry.{th}"), String::new(), now)); ev.push(set(format!("provider.resume.{th}"), String::new(), now));
+        if has_retry { ev.push(set(format!("restart.retry.{th}"), String::new(), now)); }
+        if has_resume { ev.push(set(format!("provider.resume.{th}"), String::new(), now)); }
         self.rid += 1;
         if let Some(p) = &self.live_proc { let _ = p.input.try_send(rules::interrupt_line(&format!("int-{now}-{}", self.rid))); }
         // Claude.unread: the commands the CLI held queued are cancelled unread; the person is told which

@@ -316,7 +316,7 @@ async fn run(a: Args) -> Result<()> {
     startup::mark("agents started");
     let bots = match &agents { Some(ag) => { let (h, ag) = (hub.clone(), ag.clone()); guard::step("bots", guard::step_budget(), async move { bots::start(h, ag).await }).await } None => None };
     if let Some(b) = &bots {
-        let b2 = b.clone(); guard::watch("bots", move || { let b = b2.clone(); Box::pin(async move { drop(b.world().await); }) });
+        let b2 = b.clone(); guard::watch("bots", move || { let b = b2.clone(); Box::pin(async move { drop(b.world_read().await); }) });
     }
     { let h = hub.clone(); guard::watch("model", move || { let h = h.clone(); Box::pin(async move { drop(h.model().await); }) }); }
     { let h = hub.clone(); guard::watch("writer", move || { let h = h.clone(); Box::pin(async move { let _ = h.ping_writer().await; }) }); }

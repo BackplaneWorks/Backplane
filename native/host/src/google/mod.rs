@@ -71,10 +71,10 @@ impl Google {
     /// Every live bot: (id, name).
     pub async fn bot_list(&self) -> Vec<(String, String)> {
         let Some(b) = &self.bots else { return vec![] };
-        let w = b.world().await; let mut v: Vec<(String, String)> = w.bots.values().filter(|x| !x.deleted).map(|x| (x.id.clone(), x.name.clone())).collect(); v.sort_by(|a, c| a.1.to_lowercase().cmp(&c.1.to_lowercase())); v
+        let w = b.world_read().await; let mut v: Vec<(String, String)> = w.bots.values().filter(|x| !x.deleted).map(|x| (x.id.clone(), x.name.clone())).collect(); v.sort_by(|a, c| a.1.to_lowercase().cmp(&c.1.to_lowercase())); v
     }
     /// The bot a thread works for (its own thread, a run's, a back office's), if any.
-    pub async fn bot_of(&self, thread: &str) -> Option<(String, String)> { let b = self.bots.as_ref()?; let w = b.world().await; w.run_bot(thread).map(|x| (x.id.clone(), x.name.clone())) }
+    pub async fn bot_of(&self, thread: &str) -> Option<(String, String)> { let b = self.bots.as_ref()?; let w = b.world_read().await; w.run_bot(thread).map(|x| (x.id.clone(), x.name.clone())) }
     pub async fn grants(&self, bot: &str) -> Vec<String> { store::grants_of(&self.hub.setting(&store::grant_key(bot)).await.unwrap_or_default()) }
     /// The accounts a bot may use, in the order they were signed in to (the first its default); a grant of an account removed since is not one.
     pub async fn bot_accounts(&self, bot: &str) -> Vec<Acct> { let g = self.grants(bot).await; store::accounts().into_iter().filter(|a| g.contains(&a.id)).collect() }

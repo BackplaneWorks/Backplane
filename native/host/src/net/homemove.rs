@@ -1659,7 +1659,7 @@ pub fn warnings(name: &str, st: &Value, uber: &str, need: &[String]) -> Vec<Stri
 }
 /// The provider the uberbot's own thread runs on now ("claude" when it names none, or there is no uberbot).
 pub async fn uber_provider(hub: &Arc<Hub>) -> String {
-    let th = match crate::bots::api::of(hub) { Some(b) => { let w = b.world().await; let u = w.uber_bot(); if u.is_empty() { String::new() } else { w.bot(&u).map(|x| x.thread.clone()).unwrap_or_default() } } None => String::new() };
+    let th = match crate::bots::api::of(hub) { Some(b) => { let w = b.world_read().await; let u = w.uber_bot(); if u.is_empty() { String::new() } else { w.bot(&u).map(|x| x.thread.clone()).unwrap_or_default() } } None => String::new() };
     let p = hub.model().await.threads.get(&th).map(|t| t.provider.clone()).unwrap_or_default();
     if p.is_empty() { "claude".into() } else { p }
 }
@@ -2465,7 +2465,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
     tell_detail(hub, "moving", "checking", &name, Some((link, &name, false))).await;
     let st = match far_move(hub, link, "home.state", &json!({})).await { Ok(v) => v, Err(e) => { tell_detail(hub, "failed", "checking", &e, Some((link, &name, false))).await; return Err(e) } };
     let bots = crate::bots::api::of(hub).ok_or("bots are not running")?;
-    let (uber_here, uid) = { let w = bots.world().await; (w.uber_bot(), w.uid()) };
+    let (uber_here, uid) = { let w = bots.world_read().await; (w.uber_bot(), w.uid()) };
     if uber_here.is_empty() { tell_detail(hub, "failed", "checking", "Uberbot does not run on this computer", Some((link, &name, false))).await; return Err("Uberbot does not run on this computer".into()) }
     if let Some(why) = target_uber_error(&name, &st, replace) {
         let replace_needed = !replace && st.get("uber_empty").is_some();
@@ -2492,7 +2492,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         far_move(hub, link, "home.adopt", &json!({"devices": ds})).await?;
         tell(hub, "moving", step("vault"), "").await;
         let target_mid = gs(&st, "mid");
-        let cur_term = { bots.world().await.lease().1 };
+        let cur_term = { bots.world_read().await.lease().1 };
         let peer_sec = crate::net::botnet::peer_secret(&home, link);
         if let Ok(items) = crate::settings::vault::read_other(&home) {
             let total = items.len();

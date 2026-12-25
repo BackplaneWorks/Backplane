@@ -411,11 +411,43 @@ impl Cx {
             ws.push(if (0.0..=1.0).contains(&used) { json!({"name":name,"scope":scope,"shared":true,"duration_minutes":minutes,"used_permille":(used * 1000.0).ceil() as u64,"reported_utilization":win["utilization"],"resets_at":resets}) }
                     else { json!({"name":name,"scope":scope,"shared":true,"duration_minutes":minutes,"used_permille":Value::Null,"resets_at":resets}) });
         }
-        let old: Value = serde_json::from_str(&self.allowance).unwrap_or(Value::Null); let old_at = n(&old, "at");
-        let different = Value::Array(ws.clone()).to_string() != old.get("windows").cloned().unwrap_or(Value::Null).to_string();
-        if !ws.is_empty() && (different || old_at == 0 || at < old_at || at - old_at >= 60) {
-            let snap = json!({"provider":"claude","source":"Claude stream","auth":"unknown","state":"ok","at":at,"windows":ws}).to_string();
-            self.allowance = snap.clone(); out.push(setting("allowance.claude".into(), snap, at));
+        const ALLOWANCE_KEEP_S: u64 = 1800;
+        fn allowance_windows_fp(v: &Value) -> Vec<(String, Option<u64>, Option<u64>)> {
+            let mut out: Vec<(String, Option<u64>, Option<u64>)> = v
+                .get("windows")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|w| {
+                    let scope = w["scope"].as_str().or_else(|| w["name"].as_str()).unwrap_or("").to_string();
+                    let used = w["used_permille"].as_u64().or_else(|| {
+                        w["used_percent"].as_f64().map(|p| (p * 10.0).ceil() as u64)
+                    });
+                    let resets = w["resets_at"].as_u64().or_else(|| w["resetsAt"].as_u64());
+                    (scope, used, resets)
+                })
+                .collect();
+            out.sort_unstable();
+            out
+        }
+        let old: Value = serde_json::from_str(&self.allowance).unwrap_or(Value::Null);
+        let old_at = n(&old, "at").max(n(&old, "attempted_at"));
+        if !ws.is_empty() {
+            let candidate = json!({"provider":"claude","source":"Claude stream","auth":"unknown","state":"ok","at":at,"windows":ws});
+            let same_windows = old.get("windows").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+                && allowance_windows_fp(&old) == allowance_windows_fp(&candidate);
+            let should_write = if old_at > 0 && at < old_at && same_windows {
+                false
+            } else if same_windows {
+                at.saturating_sub(old_at) >= ALLOWANCE_KEEP_S
+            } else {
+                true
+            };
+            if should_write {
+                let snap = candidate.to_string();
+                self.allowance = snap.clone();
+                out.push(setting("allowance.claude".into(), snap, at));
+            }
         }
     }
 
@@ -652,5 +684,44 @@ mod tests {
         // Non-shell code tools must not dump source code into the activity summary.
         assert_eq!(tool_summary("code_run", &json!({"code":"for i in range(1000): print(i)","description":"count"})), "count");
         assert_eq!(tool_summary("kicad_code", &json!({"code":"print(1)"})), "kicad_code");
+    }
+
+    #[test] fn allowance_stream_skips_cross_source_ping_pong_and_short_refreshes() {
+        let t0 = 1_700_000_000u64;
+        let mut cx = Cx { thread: "t1".into(), default_account: true, ..Default::default() };
+        cx.allowance = json!({
+            "provider": "claude",
+            "source": "claude-oauth-usage",
+            "auth": "oauth",
+            "state": "ok",
+            "at": t0,
+            "attempted_at": t0,
+            "windows": [{"name":"5 h","scope":"shared","used_permille":250,"resets_at":t0 + 3600}]
+        }).to_string();
+        let ev_same = json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "unifiedWindows": {
+                    "five_hour": {"utilization": 0.25, "resetsAt": t0 + 3600}
+                }
+            }
+        });
+        // Within KEEP_S with identical windows from another source: no ping-pong SettingSet
+        let fx1 = cx.line(&ev_same, t0 + 90);
+        assert!(!fx1.events.iter().any(|e| e["key"] == "allowance.claude"), "must not ping-pong within KEEP_S: {:?}", fx1.events);
+        // After KEEP_S (1800s): refreshes
+        let fx2 = cx.line(&ev_same, t0 + 1800);
+        assert!(fx2.events.iter().any(|e| e["key"] == "allowance.claude"), "must refresh after KEEP_S");
+        // Changed utilization: writes immediately
+        let ev_changed = json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "unifiedWindows": {
+                    "five_hour": {"utilization": 0.30, "resetsAt": t0 + 3600}
+                }
+            }
+        });
+        let fx3 = cx.line(&ev_changed, t0 + 1805);
+        assert!(fx3.events.iter().any(|e| e["key"] == "allowance.claude"), "must write on changed utilization");
     }
 }
