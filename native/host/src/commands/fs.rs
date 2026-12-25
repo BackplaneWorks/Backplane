@@ -52,7 +52,7 @@ fn check_new_dir(path: &str) -> Result<(), Value> {
     let d = native::path(&slashed(path), &home).map_err(|e| error(&e))?;
     crate::files::fm::check_win_new_path(&d.to_string_lossy()).map_err(|e| error(&e))
 }
-pub async fn list(path: &str) -> Value { if no_sh() { return native::list(path, &crate::plat::dirs::home_or_empty()) } private(path, listed(&sh_ro(&list_sh(), path).await)) }
+pub async fn list(path: &str) -> Value { if no_sh() { return native::list(path, &crate::plat::dirs::home_or_empty()) } if let Some((d, Some(e))) = quick(path, true).await { return json!({"dir": d, "entries": e}) } private(path, listed(&sh_ro(&list_sh(), path).await)) }
 /// FsJob.made: a new folder, then its listing.
 pub async fn mkdir(path: &str) -> Value { if let Err(e) = check_new_dir(path) { return e } if no_sh() { return match make(path).await { Ok(d) => list(&d).await, Err(e) => e } } let r = sh(&mkdir_sh(), path).await; if r.code == 0 { list(lines(&r.out).last().map(String::as_str).unwrap_or("")).await } else { error(&r.out) } }
 pub async fn find() -> Value {
@@ -60,7 +60,7 @@ pub async fn find() -> Value {
     if ls.is_empty() { json!({"found": []}) } else { let h = ls.remove(0); json!({"home": h, "found": ls}) }
 }
 /// The folder a project would have: the resolved path or `{error}`.
-pub async fn resolve(path: &str) -> Result<String, Value> { if no_sh() { return native::resolve(path, &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) } let r = sh_ro(&resolve_sh(), path).await; if r.code == 0 { Ok(lines(&r.out).last().cloned().unwrap_or_default()) } else { Err(private(path, error(&r.out))) } }
+pub async fn resolve(path: &str) -> Result<String, Value> { if no_sh() { return native::resolve(path, &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) } if let Some((d, _)) = quick(path, false).await { return Ok(d) } let r = sh_ro(&resolve_sh(), path).await; if r.code == 0 { Ok(lines(&r.out).last().cloned().unwrap_or_default()) } else { Err(private(path, error(&r.out))) } }
 /// FsJob.create's folder half for project.new: make it, then answer its path.
 pub async fn make(path: &str) -> Result<String, Value> {
     check_new_dir(path)?;
@@ -79,6 +79,34 @@ pub fn plain(e: &str) -> String {
     if let Some(p) = e.trim().strip_prefix("cannot open: ") { return format!("No permission to open {p}.") }
     if let Some(p) = e.trim().strip_prefix("already exists: ") { return format!("{p} is there and is not a folder.") }
     e.trim().to_string()
+}
+
+/// Windows, where starting Git's sh takes over 100 ms: the script's answer (the folder, and with `list` its sub-folders) without it, or None for the
+/// script to answer. Only a folder whose path as given is already Windows' own full path for it is answered here; every other form means something of
+/// its own to the script and is left to it: a link or junction, a mapped or `subst` drive (the script keeps its letter), a share, `/c/x`, `..`,
+/// a short name, other capitals, a very long path. So is every error.
+async fn quick(path: &str, list: bool) -> Option<(String, Option<Vec<String>>)> {
+    if !cfg!(windows) { return None }
+    let p = path.to_string();
+    tokio::task::spawn_blocking(move || { let d = quick_path(&p, sh_home(&crate::plat::dirs::process_env).as_deref())?; native::own(&d, list).map(|e| (d, e)) }).await.ok().flatten()
+}
+/// Git's sh's `$HOME` when it is the person's folder (USERPROFILE); None when HOME, or HOMEDRIVE and HOMEPATH, which it goes by first, name another.
+fn sh_home(env: crate::plat::dirs::Env) -> Option<String> {
+    let home = env("USERPROFILE")?;
+    let sh = env("HOME").unwrap_or_else(|| format!("{}{}", env("HOMEDRIVE").unwrap_or_default(), env("HOMEPATH").unwrap_or_default()));
+    (sh.is_empty() || sh == home).then(|| home.replace('\\', "/"))
+}
+/// The `C:/x/y` a folder request names, None when it is not of that plain form.
+fn quick_path(p: &str, home: Option<&str>) -> Option<String> {
+    let p = slashed(p); let drive = |p: &str| { let b = p.as_bytes(); b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/' };
+    let full = match p.as_str() {
+        "" | "~" => home?.to_string(),
+        x if drive(x) => x.to_string(),
+        x if x.starts_with(['/', '\\']) || x.as_bytes().get(1) == Some(&b':') => return None,
+        x => format!("{}/{}", home?.trim_end_matches('/'), x.strip_prefix("~/").unwrap_or(x)),
+    };
+    if !drive(&full) || full.len() > 240 || full.contains('\\') || full[2..].contains([':', '\n', '\r']) || full.trim() != full { return None }
+    let t = full.trim_end_matches('/'); Some(if t.len() == 2 { format!("{t}/") } else { t.to_string() })
 }
 
 /// Windows before Git for Windows is installed (#1163): no `sh` runs the scripts above, so the picker and project.add/new do the same in
@@ -108,6 +136,23 @@ mod native {
         std::fs::read_dir(&d).map_err(|_| format!("cannot open: {s}"))?;
         crate::plat::fs::canonicalize(&d).map(|c| shown(&c)).map_err(|_| format!("cannot open: {s}"))
     }
+    /// `quick`: whether `d` is a folder that opens and whose full path is `d` itself, to the letter; with `list`, its sub-folders as the script lists
+    /// them. None for a name the script would show otherwise (Git's sh maps U+F000..U+F0FF to the characters Windows forbids; its output is trimmed).
+    pub fn own(d: &str, list: bool) -> Option<Option<Vec<String>>> {
+        if shown(&crate::plat::fs::canonicalize(d).ok()?) != d { return None }
+        // the script enters the folder and reads its attributes too: the rights for all of it (generic read and execute), asked for at once
+        #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt; std::fs::OpenOptions::new().access_mode(0x1200A9).custom_flags(0x0200_0000 /* a folder: FILE_FLAG_BACKUP_SEMANTICS */).open(d).ok()?; }
+        let r = std::fs::read_dir(d).ok()?; let mapped = |n: &str| n.contains(|c| ('\u{f000}'..='\u{f0ff}').contains(&c));
+        if mapped(d) { return None } if !list { return Some(None) }
+        let mut v = vec![];
+        for e in r {
+            let e = e.ok()?; if !e.file_type().ok()?.is_dir() { continue }
+            let n = e.file_name().into_string().ok()?;
+            if n.trim() != n || mapped(&n) { return None }
+            v.push(n);
+        }
+        v.sort(); v.truncate(5000); Some(Some(v))
+    }
     pub fn make(p: &str, home: &str) -> Result<String, String> {
         let d = path(p, home)?;
         if !p.trim().is_empty() && p.trim() != "~" {
@@ -126,3 +171,34 @@ mod native {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn only_plain_paths_skip_the_script() {
+        let h = Some("C:/Users/person");
+        for (p, want) in [("", "C:/Users/person"), ("~", "C:/Users/person"), ("~/x", "C:/Users/person/x"), ("x/y", "C:/Users/person/x/y"), (r"D:\a b\c", "D:/a b/c"), ("D:/a/", "D:/a"), (r"D:\", "D:/"), ("d:/", "d:/")] { assert_eq!(quick_path(p, h).as_deref(), Some(want), "{p}"); }
+        for p in ["/", "/c/Users", "/c:/x", "//srv/share", r"\\srv\share", r"\x", "D:", "D:x", r"~\x", r"x\y", "D:/a:b", "D:/a ", " D:/a", "D:/a\nb"] { assert_eq!(quick_path(p, h), None, "{p}"); }
+        assert_eq!(quick_path(&format!("D:/{}", "x".repeat(300)), h), None);
+        assert_eq!(quick_path("~", None), None); assert_eq!(quick_path("D:/a", None).as_deref(), Some("D:/a"));
+    }
+    #[test] fn home_is_used_only_when_git_sh_has_the_same() {
+        let of = |v: &[(&str, &str)]| { let v: Vec<(String, String)> = v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(); sh_home(&move |k| v.iter().find(|x| x.0 == k).map(|x| x.1.clone())) };
+        let up = ("USERPROFILE", r"C:\Users\person");
+        assert_eq!(of(&[up]).as_deref(), Some("C:/Users/person")); assert_eq!(of(&[up, ("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\person")]).as_deref(), Some("C:/Users/person"));
+        assert_eq!(of(&[up, ("HOME", up.1), ("HOMEDRIVE", "H:"), ("HOMEPATH", r"\")]).as_deref(), Some("C:/Users/person"));
+        assert_eq!(of(&[up, ("HOME", r"C:\SPB_Data")]), None); assert_eq!(of(&[up, ("HOMEDRIVE", "H:"), ("HOMEPATH", r"\")]), None); assert_eq!(of(&[]), None);
+    }
+    /// On Windows itself: what is answered without the script is the script's answer, and the plain cases are answered without it.
+    #[cfg(windows)] #[tokio::test] async fn quick_answers_are_the_scripts() {
+        let t = crate::plat::tmp::dir("fs-quick"); let t = native::resolve(&t.to_string_lossy(), "").unwrap();
+        for d in ["Plain/Sub", "Plain/b", "Plain/A", ".dot", "\u{fc}n\u{ee}/x"] { std::fs::create_dir_all(format!("{t}/{d}")).unwrap(); }
+        std::fs::write(format!("{t}/file"), "x").unwrap();
+        for (p, fast) in [("", true), ("/Plain", true), ("/Plain/", true), ("/\u{fc}n\u{ee}", true), ("/PLAIN", false), ("/Plain/../Plain", false), ("/file", false), ("/none", false)] {
+            let p = format!("{t}{p}"); let q = quick(&p, true).await; assert_eq!(q.is_some(), fast, "{p}");
+            let s = listed(&sh_ro(&list_sh(), &p).await); if let Some((d, e)) = q { assert_eq!(json!({"dir": d, "entries": e}), s, "{p}"); }
+            assert_eq!(list(&p).await, s, "{p}");
+        }
+        let _ = std::fs::remove_dir_all(&t);
+    }
+}
