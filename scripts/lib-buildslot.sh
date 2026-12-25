@@ -18,7 +18,7 @@ bq_main_running() {
     [ -r "/proc/$p/cmdline" ] && grep -azEq '(^|/)main-build[.]sh$' "/proc/$p/cmdline" 2>/dev/null
 }
 # Overflow can use Boat immediately when a local slot is reserved for main.
-bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-${2:-420}}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
+bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-${2:-15}}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
 # cargo -j for one build holding a slot: about 2 GB a job from this slot's share of what is free (every slot may fill at once: each sizing itself from all the free memory
 # is how three builds asked for 60 GB on a 62 GB machine, Nov 12), a share of the cores, capped at 12 (BQ_MAX_JOBS), at least 1.
 # Main takes one of these same slots (below). Its reservation is not an extra build.
@@ -167,7 +167,7 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
       fi
       exec 8>&-
     fi
-    sn=$n; offload_after=420
+    sn=$n; offload_after=15
     if [ "$n" -gt 1 ] && [ -z "${BUILD_SLOTS:-}${BQ_MAIN:-}${BP_ON_BOAT:-}" ] && bq_main_running; then
       sn=$((n - 1)); offload_after=0
     fi

@@ -21,11 +21,11 @@ set -u
 ROOT=$(git rev-parse --show-toplevel); cd "$ROOT"
 [ -f "$ROOT/scripts/lib-bptmp.sh" ] && . "$ROOT/scripts/lib-bptmp.sh"
 cargo=${LAND_GATE_CARGO:-$ROOT/scripts/cargo-q}
-# every local slot "taken": cargo-q goes to a Boat box at once, from a pool of LAND_GATE_BOATS (8) boxes (each stops itself after 5 idle minutes:
+# every local slot "taken": cargo-q goes to a Boat box at once, from a pool of LAND_GATE_BOATS (the whole pool, 11) boxes (each stops itself after 5 idle minutes:
 # boat-pool.sh reap). BP_NO_BOAT=1 (a lead's stopgap: build here) or LAND_GATE_LOCAL=1: the local slots, as for any build. The gate holds no lock
 # (land.sh gates outside it), so a gate that finds no slot and no box waits its turn in a fair queue (BQ_FAIR: first come, first served, its place
 # said) for up to LAND_GATE_WAIT_MAX (2700 s, 45 min), then says so.
-[ -n "${LAND_GATE_LOCAL:-}${BP_NO_BOAT:-}" ] || export BUILD_SLOTS=0 BQ_OFFLOAD_AFTER=0 BP_BOAT_POOL=${LAND_GATE_BOATS:-8}
+[ -n "${LAND_GATE_LOCAL:-}${BP_NO_BOAT:-}" ] || export BUILD_SLOTS=0 BQ_OFFLOAD_AFTER=0 BP_BOAT_POOL=${LAND_GATE_BOATS:-${BP_BOAT_POOL:-11}}
 export BQ_WAIT_MAX=${LAND_GATE_WAIT_MAX:-2700} BQ_FAIR=1
 base=$(git merge-base "${LAND_GATE_BASE:-origin/main}" HEAD) || { echo "gate: no merge base with ${LAND_GATE_BASE:-origin/main}" >&2; exit 1; }
 changed=$(git diff --no-renames --name-only "$base" HEAD)   # a rename: both names (one out of a watched path still counts)
