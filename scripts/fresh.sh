@@ -153,13 +153,15 @@ if ! alive "$(pid hub)"; then
   fi
   LOG_OFF=$(stat -c %s "$D/hub.log" 2>/dev/null || echo 0)
   # under the guard when the build has one (it keeps the hub up: docs/HUB-RESILIENCE.md). hub.pid is then the guard's, and stopping it stops the hub. The log is kept across starts: a crash's last words are what matters.
+  # agents' temporary files go to disk, not to a RAM /tmp that counts against the memory every agent shares; the janitor (worktree-gc.sh) sweeps this folder
+  ATMP=(); [ "$(stat -f -c %T /tmp 2>/dev/null)" = tmpfs ] && ATMP=(BACKPLANE_AGENT_TMPDIR="${BACKPLANE_AGENT_TMPDIR:-${BP_TMP:-$HOME/.cache/bp-tmp}}")
   if [ -x "$BIN/backplane" ]; then
     case "$(realpath -m "$BIN")" in "$(realpath -m "$DEV/builds")"/*) WHICH=(--builds "$DEV" --build "$(basename "$BIN")");; *) WHICH=(--bin "$BIN");; esac
-    ( exec setsid env -u BACKPLANE_AGENT_OWNER BACKPLANE_NO_UPDATE=1 ${FRESH_TAILNET_PORT:+BACKPLANE_HTTPS_PORT=$FRESH_TAILNET_PORT} ${BACKPLANE_COMMIT:+BACKPLANE_COMMIT=$BACKPLANE_COMMIT} \
+    ( exec setsid env -u BACKPLANE_AGENT_OWNER BACKPLANE_NO_UPDATE=1 ${ATMP[@]+"${ATMP[@]}"} ${FRESH_TAILNET_PORT:+BACKPLANE_HTTPS_PORT=$FRESH_TAILNET_PORT} ${BACKPLANE_COMMIT:+BACKPLANE_COMMIT=$BACKPLANE_COMMIT} \
         systemd-run --user --scope -q -p ManagedOOMPreference=avoid -p OOMPolicy=continue -- "$BIN/backplane" hub run --home "$H" --port "$PORT" --host 127.0.0.1 "${WHICH[@]}" --log "$D/hub.log" --pidfile "$D/hub.pid" --default -- ${TN:---no-tailscale} --foreground \
         >> "$D/hub.log" 2>&1 < /dev/null ) &
   else
-    ( exec setsid env BACKPLANE_NO_UPDATE=1 ${FRESH_TAILNET_PORT:+BACKPLANE_HTTPS_PORT=$FRESH_TAILNET_PORT} ${BACKPLANE_COMMIT:+BACKPLANE_COMMIT=$BACKPLANE_COMMIT} \
+    ( exec setsid env BACKPLANE_NO_UPDATE=1 ${ATMP[@]+"${ATMP[@]}"} ${FRESH_TAILNET_PORT:+BACKPLANE_HTTPS_PORT=$FRESH_TAILNET_PORT} ${BACKPLANE_COMMIT:+BACKPLANE_COMMIT=$BACKPLANE_COMMIT} \
         systemd-run --user --scope -q -p ManagedOOMPreference=avoid -p OOMPolicy=continue -- "$BIN/backplane-hub" --home "$H" --port "$PORT" --host 127.0.0.1 ${TN:---no-tailscale} --foreground \
         >> "$D/hub.log" 2>&1 < /dev/null ) &
   fi
