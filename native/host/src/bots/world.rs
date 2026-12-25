@@ -411,9 +411,7 @@ impl World {
             w.steps.clear();
             w.clear_threads_dirty();
         }
-        if w.settings.needs_compaction() {
-            let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin"));
-        }
+        // (`bots_settings.bin` is not written here: it is the live world's own overflow file, made at its start; this copy is dropped below)
         w.save(store);
         true
     }
@@ -768,6 +766,30 @@ mod private_owner_tests {
         w2.apply("SettingSet", &json!({"key":"mail.private.owner.mailcoord-ub1-lane1","value":"","at":6}));
         assert_eq!(w2.private_owner("mailcoord-ub1-lane1"), "");
         assert!(!w2.private_is("mailcoord-ub1-lane1"));
+    }
+
+    #[test]
+    fn a_checkpoint_round_leaves_the_live_settings_file_alone() {
+        let d = crate::plat::tmp::dir("bots-ckpt-settings");
+        let p = d.join("events.jsonl");
+        let set = |i: usize, v: &str| json!({"$":"SettingSet","key":format!("told.key-{i:05}"),"value":v,"at":1}).to_string() + "\n";
+        std::fs::write(&p, (0..2_500).map(|i| set(i, "old")).collect::<String>()).unwrap();
+        let store = Store::open(&p).unwrap();
+        let mut w = World::default(); w.sync(&store).unwrap();
+        crate::ckpt::save_json(&World::ckpt_path(&store), &store, w.seen, crate::ckpt::stamps::BOTS, &w);
+        let bin = crate::ckpt::dir(store.path()).join("bots_settings.bin");
+        let live = World::load(&store).unwrap(); // the start: the live world reads its settings from the file
+        assert!(live.settings.is_compacted());
+        let made = std::fs::read(&bin).unwrap();
+        let tail: Vec<String> = (0..5_100).map(|i| set(i % 100, "new").trim_end().to_string()).collect(); // enough for a round to be due
+        store.append_many(&tail.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+        std::fs::remove_file(&bin).unwrap(); // (the live world keeps its open handle)
+        assert!(World::advance_checkpoint(&store, store.len()));
+        assert!(!bin.exists(), "a round writes bots.json only, not the settings a second time");
+        std::fs::write(&bin, made).unwrap();
+        assert_eq!(live.setting("told.key-00007", ""), "old", "the live world still reads what it had");
+        let again = World::load(&store).unwrap();
+        assert_eq!((again.seen, again.settings.len(), again.setting("told.key-00007", "").as_str(), again.setting("told.key-02499", "").as_str()), (7_600, 2_500, "new", "old"));
     }
 
     #[test]
