@@ -54,11 +54,27 @@ pub fn fingerprint(store: &Store, n: usize) -> u64 {
 pub fn le32(v: &[u8], i: usize) -> u32 { u32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]) }
 pub fn le64(v: &[u8], i: usize) -> u64 { u64::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5], v[i + 6], v[i + 7]]) }
 
-type SaverFn = Box<dyn Fn(&Store) + Send + Sync>;
-static SAVERS: std::sync::Mutex<Vec<SaverFn>> = std::sync::Mutex::new(Vec::new());
+type SaverFn = Arc<dyn Fn(&Store) + Send + Sync>;
+/// The registered savers. A round takes seconds on a large log, so `list` is held only to push or copy: a part that registers during a round (the agents' start) does not
+/// wait for it, and its saver is in the next round.
+struct Savers { list: std::sync::Mutex<Vec<SaverFn>>, /** held for a whole round: one at a time */ round: std::sync::Mutex<()>, /** how many the last round ran */ ran: std::sync::atomic::AtomicUsize, added: tokio::sync::Notify }
+static SAVERS: Savers = Savers::new();
+impl Savers {
+    const fn new() -> Self { Savers { list: std::sync::Mutex::new(Vec::new()), round: std::sync::Mutex::new(()), ran: std::sync::atomic::AtomicUsize::new(0), added: tokio::sync::Notify::const_new() } }
+    fn add(&self, f: SaverFn) { self.list.lock().unwrap().push(f); self.added.notify_one(); }
+    fn run(&self, store: &Store) {
+        let _one = self.round.lock().unwrap_or_else(|e| e.into_inner());
+        let savers = self.list.lock().unwrap().clone();
+        self.ran.store(savers.len(), std::sync::atomic::Ordering::Release);
+        for f in &savers { f(store) }
+    }
+    async fn late(&self) { while self.list.lock().unwrap().len() <= self.ran.load(std::sync::atomic::Ordering::Acquire) { self.added.notified().await } }
+}
 static LAST: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
 /// A fold that keeps its own checkpoint registers how to save it; each round of the task below calls it (it decides itself whether it is due, `due`).
-pub fn register(f: impl Fn(&Store) + Send + Sync + 'static) { SAVERS.lock().unwrap().push(Box::new(f)); }
+pub fn register(f: impl Fn(&Store) + Send + Sync + 'static) { SAVERS.add(Arc::new(f)); }
+/// Returns once there is a saver that the last round did not run.
+pub async fn late_saver() { SAVERS.late().await }
 /// Whether the fold `name`, now covering `lines`, has moved enough (or was never saved) to write its checkpoint again.
 pub fn due(name: &str, lines: usize) -> bool { lines > 0 && LAST.lock().unwrap().iter().find(|(n, _)| n == name).map_or(true, |(_, l)| lines >= *l + 5_000) }
 /// The fold `name` covers `lines` in its checkpoint (just loaded or just saved).
@@ -130,7 +146,7 @@ pub fn trim_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe { libc::malloc_trim(0); }
 }
-pub fn run_savers(store: &Store) { for f in SAVERS.lock().unwrap().iter() { f(store) } trim_heap(); }
+pub fn run_savers(store: &Store) { SAVERS.run(store); trim_heap(); }
 
 type Pre = std::thread::JoinHandle<Option<Box<dyn std::any::Any + Send>>>;
 static PRE: std::sync::Mutex<Vec<(String, Pre)>> = std::sync::Mutex::new(Vec::new());
@@ -478,6 +494,37 @@ mod tests {
         let (s, d) = rig("stamp"); let p = d.join("x.json"); save_json(&p, &s, 1, 11, &1usize);
         assert_eq!(load(&p, &s, 11), Some(1), "the same fold: it must load, or every start would refold");
         assert_eq!(load(&p, &s, 12), None, "another fold read this log differently: it folds the log itself");
+    }
+    #[test] fn a_part_registers_while_a_round_runs_and_is_in_the_next_one() {
+        use std::{sync::{atomic::{AtomicUsize, Ordering::SeqCst}, mpsc::channel}, time::Duration};
+        let (s, _d) = rig("savers"); let v = Arc::new(Savers::new()); let long = Duration::from_secs(20);
+        let ((inside, at_saver), (go, hold)) = (channel(), channel::<()>()); let hold = std::sync::Mutex::new(hold);
+        v.add(Arc::new(move |_| { let _ = inside.send(()); let _ = hold.lock().unwrap().recv(); }));
+        let round = { let (v, s) = (v.clone(), s.clone()); std::thread::spawn(move || v.run(&s)) };
+        at_saver.recv_timeout(long).expect("the round reached its saver");
+        let late = Arc::new(AtomicUsize::new(0)); let (done, registered) = channel();
+        { let (v, late) = (v.clone(), late.clone()); std::thread::spawn(move || { v.add(Arc::new(move |_| { late.fetch_add(1, SeqCst); })); let _ = done.send(()); }); }
+        let free = registered.recv_timeout(Duration::from_secs(5)).is_ok();
+        drop(go); round.join().unwrap();
+        assert!(free, "registering waited for the round to end");
+        assert_eq!(late.load(SeqCst), 0, "the round runs the savers it started with");
+        v.run(&s); assert_eq!(late.load(SeqCst), 1, "and the next round has the new one");
+    }
+    #[test] fn two_rounds_never_run_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (s, _d) = rig("rounds"); let v = Savers::new(); let (now, most, all) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        { let (now, most, all) = (now.clone(), most.clone(), all.clone()); v.add(Arc::new(move |_| { most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst); all.fetch_add(1, SeqCst); std::thread::sleep(std::time::Duration::from_millis(20)); now.fetch_sub(1, SeqCst); })); }
+        std::thread::scope(|sc| { for _ in 0..4 { sc.spawn(|| v.run(&s)); } });
+        assert_eq!((most.load(SeqCst), all.load(SeqCst)), (1, 4));
+    }
+    #[tokio::test] async fn only_a_saver_no_round_has_run_is_late() {
+        use futures_util::FutureExt;
+        let (s, _d) = rig("late"); let v = Savers::new();
+        v.add(Arc::new(|_| {})); v.run(&s);
+        assert!(v.late().now_or_never().is_none(), "the round ran it: the next one is two minutes away");
+        v.add(Arc::new(|_| {}));
+        assert!(v.late().now_or_never().is_some(), "registered after the round: it need not wait two minutes");
+        v.run(&s); assert!(v.late().now_or_never().is_none());
     }
     #[test] fn a_checkpoint_from_before_stamps_is_not_trusted() {
         let (s, d) = rig("old"); let p = d.join("x.json");
