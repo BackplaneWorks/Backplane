@@ -535,4 +535,38 @@ mod tests {
             assert!(path(&root, &json!({"path":"escape/new/sub/test.png"}), "render").is_err());
         }
     }
+    #[test]
+    fn gpu_denoises_only_where_running_out_of_memory_is_seen() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents/blender");
+        let Some(py) = ["python3", "/usr/bin/python3"].into_iter().find(|p| {
+            std::process::Command::new(p)
+                .arg("-V")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }) else {
+            eprintln!("skipped: no python3");
+            return;
+        };
+        let out = std::process::Command::new(py)
+            .arg("-I")
+            .arg(dir.join("bridge_test.py"))
+            .arg(dir.join("bridge.py"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let want = [
+            "gpu gpu/gpu OPTIX kept",
+            "cpu cpu/cpu CPU kept",
+            "old-blender gpu/cpu OPTIX kept",
+            "one-tile gpu/gpu OPTIX kept",
+            "tiled gpu/cpu OPTIX kept",
+            "denoiser-out-of-memory gpu/gpu gpu/cpu OPTIX kept",
+            "gpu-out-of-memory gpu/gpu gpu/cpu cpu/cpu CPU kept",
+            "tiled-out-of-memory gpu/cpu cpu/cpu CPU kept",
+            "all-fail gpu/gpu gpu/cpu cpu/cpu error kept",
+            "persons-choice gpu/gpu gpu/cpu cpu/cpu CPU kept",
+        ];
+        assert_eq!(said.lines().collect::<Vec<_>>(), want);
+    }
 }

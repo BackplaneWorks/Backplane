@@ -528,6 +528,33 @@ def turntable(s, frames):
         s.render.image_settings.file_format = "PNG"
 
 
+def gpu_can_denoise(cycles, width, height):
+    """Whether the graphics card that renders this picture should denoise it too.
+
+    Cycles denoises a tiled picture after its session has ended. Running out of graphics
+    memory there raises nothing and leaves a black picture, so tiles stay on the CPU.
+    """
+    return (
+        cycles.device == "GPU"
+        and hasattr(cycles, "denoising_use_gpu")
+        and max(width, height) <= cycles.tile_size
+    )
+
+
+def draw_with_fallback(cycles, draw):
+    """Draw, and on an error give up the GPU denoiser first, then the GPU."""
+    while True:
+        try:
+            return draw()
+        except RuntimeError:
+            if cycles.device == "CPU":
+                raise
+            if getattr(cycles, "denoising_use_gpu", False):
+                cycles.denoising_use_gpu = False
+            else:
+                cycles.device = "CPU"
+
+
 def render(a):
     s = bpy.context.scene
     final = a.get("quality") == "final"
@@ -556,13 +583,15 @@ def render(a):
         return bpy.ops.render.render(write_still=True)
 
     start = time.monotonic()
+    denoise_gpu = getattr(s.cycles, "denoising_use_gpu", None)
+    if gpu_can_denoise(s.cycles, s.render.resolution_x, s.render.resolution_y):
+        s.cycles.denoising_use_gpu = True
     try:
-        outcome = draw()
-    except RuntimeError:
-        if s.cycles.device == "CPU":
-            raise
-        s.cycles.device = "CPU"
-        outcome = draw()
+        outcome = draw_with_fallback(s.cycles, draw)
+    finally:
+        # The scene is saved and can be opened in Blender. Leave its own choice in it.
+        if denoise_gpu is not None:
+            s.cycles.denoising_use_gpu = denoise_gpu
     if "FINISHED" not in outcome or not os.path.isfile(a["path"]):
         raise RuntimeError("Blender did not finish writing the image or movie")
     s.render.filepath = "//product"
