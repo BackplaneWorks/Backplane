@@ -6,7 +6,7 @@ export PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=5 CARGO_TARGET_DIR=$B/$LANE/
 # This tree's .cargo/config.toml wants clang + mold; the builder has neither. A set RUSTFLAGS skips the config's rustflags,
 # and the linker env var beats its `linker`, so link with the system cc there.
 if ! command -v clang >/dev/null 2>&1; then
-  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc RUSTFLAGS="${RUSTFLAGS:-} --cfg bp_cc_link"
+  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc RUSTFLAGS="${RUSTFLAGS:-} --cfg bp_cc_link --cfg tokio_unstable"
 fi
 [ -x "$HOME/.cargo/bin/sccache" ] && export RUSTC_WRAPPER=$HOME/.cargo/bin/sccache
 cd "$B/$LANE" || exit 70

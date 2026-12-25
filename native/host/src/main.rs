@@ -143,19 +143,28 @@ fn main() {
     {
         if tray::cli_wants_tray(&raw_args) && tray::macos::has_gui_session() {
             tray::macos::run_main_thread(move || {
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(workers)
-                    .enable_all()
-                    .build()
-                    .expect("the hub's runtime")
-                    .block_on(hub_main(inherited));
+                hub_runtime(workers).block_on(hub_main(inherited));
                 tray::macos::shutdown_appkit();
             });
             return;
         }
     }
     let _ = raw_args;
-    tokio::runtime::Builder::new_multi_thread().worker_threads(workers).enable_all().build().expect("the hub's runtime").block_on(hub_main(inherited))
+    hub_runtime(workers).block_on(hub_main(inherited))
+}
+
+/// Whether this hub was built with the flag `hub_runtime` needs.
+const HANDOFF: bool = cfg!(tokio_unstable);
+
+/// The hub's runtime. One worker at a time watches the sockets and timers. By default it keeps that watch while it runs the task it woke for, so one
+/// blocking call froze every client for as long as it took, with the other workers idle. Eager handoff wakes another worker to take the watch first.
+/// The switch is unstable tokio (`--cfg tokio_unstable`, set in `.cargo/config.toml`); a build without the flag is tokio's default.
+fn hub_runtime(workers: usize) -> tokio::runtime::Runtime {
+    let mut b = tokio::runtime::Builder::new_multi_thread();
+    b.worker_threads(workers).enable_all();
+    #[cfg(tokio_unstable)]
+    b.enable_eager_driver_handoff();
+    b.build().expect("the hub's runtime")
 }
 
 async fn hub_main(inherited: Option<String>) {
@@ -234,6 +243,7 @@ async fn run(a: Args) -> Result<()> {
     ensure_hub_home_dir(&a.home)?;
     plat::set_hub_home(&a.home);
     guard::begin(&a.home);
+    if HANDOFF { eprintln!("backplane-hub: driver handoff on") } // release.yml looks for these words in the program
     if guard::safe() { eprintln!("backplane-hub: SAFE MODE: agents, routines, bots and the policies do nothing by themselves"); }
     let _lock = take_lock(&a.home, a.port)?;
     copy::mark(&a.home);
@@ -387,6 +397,45 @@ mod tests {
         assert_eq!(f(false, true, true), (false, false), "a copy: no `tailscale serve` either");
     }
     
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use std::io::{Read, Write};
+    use std::sync::{atomic::{AtomicU32, Ordering::SeqCst}, mpsc, Arc};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test] fn this_build_has_the_driver_handoff() {
+        assert!(super::HANDOFF, "built without `--cfg tokio_unstable`: a RUSTFLAGS in the environment replaces native/host/.cargo/config.toml, which sets it; add it there too");
+    }
+
+    /// One worker is blocked by the task its timer woke. A timer and a socket of the same runtime must be served before that block ends: the blocked
+    /// task itself looks, so the measure is the block and not a clock. Most rounds of five, for a machine too busy to run a thread for 300 ms.
+    #[test] fn a_blocked_worker_leaves_sockets_and_timers_running() {
+        let rt = super::hub_runtime(2);
+        let l = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let mut c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        rt.spawn(async move { let (mut s, _) = l.accept().await.unwrap(); let mut b = [0u8; 1]; while s.read_exact(&mut b).await.is_ok() { s.write_all(&b).await.unwrap(); } });
+        c.write_all(b"x").unwrap(); c.read_exact(&mut [0u8; 1]).unwrap();
+        let (mut timers, mut sockets) = (0, 0);
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(50)); // every worker asleep again
+            let (timer, socket) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+            let (blocked, on_block) = mpsc::channel(); let (over, on_over) = mpsc::channel();
+            let t = timer.clone(); rt.spawn(async move { tokio::time::sleep(Duration::from_millis(120)).await; t.store(1, SeqCst) });
+            let (t, s) = (timer.clone(), socket.clone());
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                blocked.send(()).unwrap(); std::thread::sleep(Duration::from_millis(300));
+                over.send((t.load(SeqCst), s.load(SeqCst))).unwrap();
+            });
+            on_block.recv().unwrap();
+            c.write_all(b"x").unwrap(); c.read_exact(&mut [0u8; 1]).unwrap(); socket.store(1, SeqCst);
+            let (t, s) = on_over.recv().unwrap(); timers += t; sockets += s;
+        }
+        assert!(timers >= 3 && sockets >= 3, "during a 300 ms block, of 5 rounds a timer was served in {timers} and a socket in {sockets}");
+    }
 }
 
 #[cfg(test)]
