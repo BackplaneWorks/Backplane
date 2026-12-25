@@ -829,7 +829,7 @@ impl Agents {
         let wtop = kc::split_worktree(&wt).map(|(m, r)| { let first = r.split('/').next().unwrap_or(""); format!("{m}/.backplane/worktrees/{first}") }).unwrap_or_default();
         if top.is_empty() || wtop.is_empty() { return }
         let _ = crate::files::git::run(&top, &["worktree", "prune"]).await;
-        let r = if branch.is_empty() { crate::files::git::run(&top, &["worktree", "add", "--detach", &wtop, "HEAD"]).await } else { crate::files::git::run(&top, &["worktree", "add", &wtop, &branch]).await };
+        let r = if branch.is_empty() { crate::files::git::worktree_add(&top, &["--detach", &wtop, "HEAD"]).await } else { crate::files::git::worktree_add(&top, &[&wtop, &branch]).await };
         if r.code == 0 { let _ = kc::strip_design(&wtop).await; }
     }
 
