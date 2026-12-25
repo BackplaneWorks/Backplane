@@ -1,15 +1,16 @@
 //! Done is material (Nov 11, the person: "are you not receiving and bubbling up status updates from the mailroom?"). A finished thread
-//! (launched report "… completed" or unmanaged `triage-end:` completion/failure) emits a structured push notification card directly in
-//! pure Rust (`synthesize`) with zero debounce timer and zero blocking LLM round-trip (< 100 ms end-to-end). Adjacent rapid push cards
-//! fold live into one burst card on presentation (`present::mailpush::fold_bursts`).
-//! Empty turns, threads still monitoring/asking/rate-limited, and no-change recurring-lead chatter are suppressed deterministically.
+//! (launched report "… completed" or unmanaged `triage-end:` completion/failure) becomes a structured push notification card directly in
+//! pure Rust (`synthesize`), with no LLM round-trip. The card joins the owner's tell batch (gate.rs `tell_collect`): finishes that come together
+//! are one message, and messages keep their distance; a card that needs the person goes at once.
+//! Workers' own subthreads (escalate.rs `worker_owned`), empty turns, threads still monitoring/asking/rate-limited, bare tallies and no-change
+//! recurring-lead chatter are suppressed deterministically.
 //! Progress (a thread's message mid-turn) and asks keep their own paths. No message text or address is logged here.
 use super::{escalate::private_told_key, route::{jshow, ref_uri, take_chars, Ctx, Step}, Body};
 use crate::bots::rpc::{now_s, Bots};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// Done.window: `0` = instant push emission on arrival (no debounce hold; rapid pushes fold live on screen)
+/// Done.window: seconds a finish detached from a running lane waits before a lane of its own (cards wait in the tell batch instead: gate.rs `HOLD`)
 pub const WINDOW: u64 = 0;
 /// Done.fallback: seconds after a finish is admitted (or a lane fails) before an untold completion gets a plain fallback tell
 pub const FALLBACK_AFTER: u64 = 60;
@@ -263,6 +264,7 @@ pub fn synthesize(
     {
         return None;
     }
+    if super::gate::tally_only(reply) { return None }
     if reply.chars().count() <= 320 && super::gate::quiet_report(&first_lines(reply, 2, 320)) {
         return None;
     }
@@ -410,12 +412,12 @@ pub fn digest(xs: &[Value]) -> String {
 pub fn running_build() -> String {
     std::env::current_exe().ok().and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string())).filter(|n| n.matches('-').count() >= 2).unwrap_or_default()
 }
-const DONE_HEAD: &str = "[Private mailroom: threads ended a turn. Each item below is a thread (launched or user-requested) that ended a turn; most recurring-lead turn-ends are progress, not news. The person's rules in <owner_preferences> (pref.fewer-progress-notes among them) rule here: speak only when something landed on main, was released for them to try, a non-PR deliverable/user-requested thread actually finished (local firmware build, CAD/PDF render, hardware BOM, local analysis/task with no PR/commit/release ref), or something needs their decision, approval or answer. Never use completed for intermediate progress turns of recurring software leads. For each item, thread_read it if unsure. If one is material, call tell_person ONCE with the key given below, its kind (landed, release, completed or needs_you) and its ref (owner/repo#N merged, commit:owner/repo@sha, release:owner/repo@tag published, thread:<id> local or <link>~<id> completed, ask:<id> open: the hub verifies it and refuses a tell without one). Write like a crisp push notification (at most 3 short lines): line 1 is a punchy headline naming what changed for them and its ref (never just \"finished\" or the thread's title); line 2 is concrete details + test/check result + whether it is in their running build (use a full absolute path under its project folder for any file); optional line 3 starts with \"Next:\" if a decision or follow-up is waiting. Each item's line below ends with the refs, check result and Next the hub read from its reply: verify them with thread_read and use them. A bare one-liner that names no change and no ref is not a report. If nothing is material, end silently with no tell: that is the right outcome. Never tell \"nothing landed\", \"nothing to try\", \"still waiting\", \"in review\", \"queued\" or \"rebased\": the hub refuses it. Material updates push out within seconds (micro-coalesced); needs_you pushes at once.]\n";
+const DONE_HEAD: &str = "[Private mailroom: threads ended a turn. Each item below is a thread (launched or user-requested) that ended a turn; most recurring-lead turn-ends are progress, not news. The person's rules in <owner_preferences> (pref.fewer-progress-notes among them) rule here: speak only when something landed on main, was released for them to try, a non-PR deliverable/user-requested thread actually finished (local firmware build, CAD/PDF render, hardware BOM, local analysis/task with no PR/commit/release ref), or something needs their decision, approval or answer. Never use completed for intermediate progress turns of recurring software leads. For each item, thread_read it if unsure. If one is material, call tell_person ONCE with the key given below, its kind (landed, release, completed or needs_you) and its ref (owner/repo#N merged, commit:owner/repo@sha, release:owner/repo@tag published, thread:<id> local or <link>~<id> completed, ask:<id> open: the hub verifies it and refuses a tell without one). Write like a crisp push notification (at most 3 short lines): line 1 is a punchy headline naming what changed for them and its ref (never just \"finished\" or the thread's title); line 2 is concrete details + test/check result + whether it is in their running build (use a full absolute path under its project folder for any file); optional line 3 starts with \"Next:\" if a decision or follow-up is waiting. Each item's line below ends with the refs, check result and Next the hub read from its reply: verify them with thread_read and use them. A bare one-liner that names no change and no ref is not a report. If nothing is material, end silently with no tell: that is the right outcome. Never tell \"nothing landed\", \"nothing to try\", \"still waiting\", \"in review\", \"queued\" or \"rebased\": the hub refuses it. Material updates are collected and go out together; needs_you goes at once.]\n";
 
 impl<'a> Ctx<'a> {
     /// Done.admit (Mail.route, the owner's inbound launch or `triage-end:` completion/failure):
-    /// synthesizes and emits a crisp push notification card immediately in pure Rust (< 100 ms),
-    /// with zero debounce hold and zero LLM round-trip. Duplicate turns and quiet/no-change reports stay silent.
+    /// synthesizes a crisp push notification card in pure Rust, with no LLM round-trip, and puts it in the tell batch.
+    /// Workers' subthreads, duplicate turns and quiet/no-change reports stay silent.
     pub fn done_admit(&mut self, body: &Body, bot: &str) -> Option<Step> {
         let m = &body.mail;
         // Only the room itself sends a synthesis. Its stable mail id survives
@@ -428,11 +430,10 @@ impl<'a> Ctx<'a> {
             }
             let key = format!("instant:{}", self.id("done"));
             let text = format!("{}\n{}", take_chars(&body.text, 600), ref_uri("room", &m.r#ref));
-            let entry = json!({"kind":"completed","ref":m.from,"text":text,"at":self.now});
-            let push = crate::present::mailpush::from_batch(&[entry], |_| String::new(), self.now);
+            let entry = json!({"key":key,"kind":"completed","ref":m.from,"text":text,"lane":"","at":self.now});
             cs.push(set(item_key(&m.id), &key, self.now));
             self.replay(&cs);
-            return Some(Step { cs, outs: vec![] }.cat(self.private_tell_as_with_push(bot, "", &text, &key, Some(push))));
+            return Some(Step { cs, outs: vec![] }.cat(self.tell_collect(bot, entry)));
         }
         let (thread, title, state, source) = if m.kind == "launch" {
             let (th, ti) = done_report(&body.text).or_else(|| done_report(&m.head))?;
@@ -508,6 +509,13 @@ impl<'a> Ctx<'a> {
             return Some(Step { cs, outs: vec![] });
         }
 
+        // An older machine's hub, or one that did not know the parent yet, still files a worker's subthread
+        if source == "triage-end" && self.worker_owned(&thread) {
+            cs.push(set(item_key(&m.id), "worker", self.now));
+            self.replay(&cs);
+            return Some(Step { cs, outs: vec![] });
+        }
+
         let Some(card) = synthesize(&thread, &title, state, reply, error, thread_status) else {
             cs.push(set(item_key(&m.id), "quiet", self.now));
             self.replay(&cs);
@@ -537,10 +545,11 @@ impl<'a> Ctx<'a> {
             "lane": "",
             "kind": card.kind,
             "at": self.now,
+            "turn": turn_tok,
+            "title": title,
+            "source": source,
+            "done": true,
         });
-        let push = crate::present::mailpush::from_batch(&[entry], |th| {
-            if th == thread.as_str() && !title.trim().is_empty() { title.clone() } else { self.th(th).title }
-        }, self.now);
 
         cs.push(set(item_key(&m.id), &key, self.now));
         let tok_val = if turn_tok.is_empty() { self.now.to_string() } else { format!("{}:{turn_tok}", self.now) };
@@ -550,13 +559,8 @@ impl<'a> Ctx<'a> {
         } else {
             cs.push(set(private_told_key(bot, &card.ref_key), &key, self.now));
         }
-        cs.push(set(super::gate::last_key(bot), &self.now.to_string(), self.now));
-        if card.kind == "needs_you" {
-            cs.push(set(super::gate::last_urgent_key(bot), &self.now.to_string(), self.now));
-        }
         self.replay(&cs);
-        let told = self.private_tell_as_with_push(bot, "", &card.text, &key, Some(push));
-        Some(Step { cs, outs: vec![] }.cat(told))
+        Some(Step { cs, outs: vec![] }.cat(self.tell_collect(bot, entry)))
     }
     /// Whether `thread` was already told on `cur_tok` specifically.
     fn told_same_turn(&self, bot: &str, thread: &str, cur_tok: &str) -> bool {
@@ -1038,13 +1042,13 @@ impl Bots {
                 if !report.contains(&s) { report.push(s); }
             }
         }
-        let mut extra: Vec<String> = vec![];
+        // the threads a due batch tells of: each card is checked against what its thread does now (gate.rs `tell_moot`)
         if tell_due {
             let tell_raw = settings.get(&super::gate::batch_key(&ub)).map(|v| v.into_owned()).unwrap_or_else(|| "[]".into());
             for i in items(&tell_raw) {
                 if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
                     let s = th.to_string();
-                    if !extra.contains(&s) { extra.push(s); }
+                    if !report.contains(&s) { report.push(s); }
                 }
             }
         }
@@ -1066,7 +1070,7 @@ impl Bots {
             };
             verified.insert(th, res);
         }
-        let outs = self.decide_at_extra(&report, &extra, now, |c| {
+        let outs = self.decide_at(&report, now, |c| {
             let mut st = Step::none();
             for b in c.done_due() { let s = c.done_flush(&b); st = st.cat(s); }
             for b in c.done_fallback_due() { let s = c.done_fallback_flush(&b, &verified); st = st.cat(s); }

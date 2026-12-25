@@ -179,6 +179,12 @@ fn shown_lines(hub: &Arc<Hub>, chat: &str) -> Vec<String> {
     let hid = crate::present::thread::backend_replies(rows.iter().map(|e| (e["msg"].as_str().unwrap(), true, e["role"].as_str().unwrap(), e["text"].as_str().unwrap())), true);
     rows.iter().filter(|e| e["role"] == "assistant" && !hid.contains(e["msg"].as_str().unwrap()) && !crate::present::thread::hidden(true, e["msg"].as_str().unwrap(), "assistant", e["text"].as_str().unwrap())).map(|e| e["text"].as_str().unwrap().to_string()).collect()
 }
+/// the collected updates go out: the tick a while after the hold, `after` seconds from now
+async fn flush(bots: &Arc<Bots>, after: u64) { settle(bots).await; bots.done_tick_at(now_s() + after).await; settle(bots).await }
+const HELD: u64 = crate::bots::mail::gate::HOLD + 1;
+/// a thread of the person's, or one another thread is made to own by the events after it
+fn th(id: &str, title: &str) -> Value { json!({"$":"ThreadCreated","id":id,"project":"","title":title,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}) }
+fn triage_ends(hub: &Arc<Hub>) -> Vec<String> { log(hub).iter().filter(|e| e["$"] == "MailPosted").filter_map(|e| crate::bots::mail::done::triage_end_thread_of_id(e["id"].as_str().unwrap())).collect() }
 /// GitHub's word, in a test: this ref is merged or published
 fn verified(r: &str) { let r = crate::bots::mail::gate::Ref::parse(r).unwrap(); crate::bots::mail::gate::test_verified().lock().unwrap().insert(r.key()); }
 fn lanes(hub: &Arc<Hub>, bub: &str) -> Vec<String> { runs(hub).iter().filter_map(|r| r["thread"].as_str().filter(|t| t.starts_with(&format!("mailcoord-{bub}-"))).map(str::to_string)).collect() }
@@ -238,13 +244,14 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     assert!(bots.owner_records().await.is_empty());
     let (ok, v) = bots.tool_call("t-peer", "room_post", &json!({"room":"r1","tags":["synthesis"],"text":"Chosen routing passes DRC."})).await;
     assert!(ok && v["held"] != true, "{v}");
-    until(&hub, |l| l.iter().any(|e| e["push"]["items"][0]["ref"] == "room:r1")).await;
+    flush(&bots, HELD).await;
+    assert!(log(&hub).iter().any(|e| e["push"]["items"][0]["ref"] == "room:r1"));
     turn_said(&hub, "t-peer", "completed", "Synthesis posted.").await;
     settle(&bots).await;
     let lines = shown_lines(&hub, &chat);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("Chosen routing passes DRC."));
-    assert_eq!(rec.notes.lock().unwrap().iter().filter(|n| n.0 == chat && n.2.contains("instant:done")).count(), 1);
+    assert_eq!(rec.notes.lock().unwrap().iter().filter(|n| n.0 == chat && n.2.contains("Chosen routing passes DRC.")).count(), 1);
     assert!(!log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"].as_str().unwrap_or("").starts_with("triage-end:t-peer:")));
     hub.commit(&json!({"$":"AskOpened","id":"q-peer","thread":"t-peer","kind":"question","tool":"ask_user","detail":"Which connector?","options":"","at":now_s()})).await.unwrap();
     settle(&bots).await;
@@ -277,7 +284,7 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert_eq!(shown_lines(&hub, &chat), Vec::<String>::new(), "nothing told when all tells refused");
 }
 
-#[tokio::test] async fn tell_person_from_private_lane_pushes_immediately_and_deduplicates_refs() {
+#[tokio::test] async fn tell_person_from_a_private_lane_collects_landings_into_one_message_and_deduplicates_refs() {
     let (hub, bots, _rec, bub, chat) = uber("gate-three").await;
     let lane = open_escalation_lane(&hub, &bots, &bub, "r-land").await;
     for (i, sha) in ["5f3811dc45", "a5e910b3e", "fdf63299f"].iter().enumerate() {
@@ -286,13 +293,14 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
         assert!(!bots.mail_tool(&lane, "tell_person", &json!({"text":line,"key":format!("k{i}"),"kind":"landed","ref":rf})).await.0, "unverified commit refused");
         verified(&rf);
         let r = bots.mail_tool(&lane, "tell_person", &json!({"text":line,"key":format!("k{i}"),"kind":"landed","ref":rf})).await;
-        assert!(r.0 && r.1["told"] == "now", "material tell pushes immediately with zero batch wait: {}", r.1);
+        assert!(r.0 && r.1["told"] == "batched", "a landing waits for the others: {}", r.1);
         let dup = bots.mail_tool(&lane, "tell_person", &json!({"text":line,"key":format!("k{i}-dup"),"kind":"landed","ref":rf})).await;
         assert!(dup.0 && dup.1["told"] == "already", "same ref deduplicated across keys: {}", dup.1);
     }
-    end(&hub, &lane, "completed").await; settle(&bots).await;
+    end(&hub, &lane, "completed").await; flush(&bots, HELD).await;
     let shown = shown_lines(&hub, &chat);
-    assert_eq!(shown.len(), 3, "three distinct verified landings pushed immediately: {shown:?}");
+    assert_eq!(shown.len(), 1, "three landings, one message: {shown:?}");
+    for i in 0..3 { assert!(shown[0].contains(&format!("Fix {i} landed on main")), "{shown:?}") }
 }
 
 #[tokio::test] async fn the_mailroom_starts_at_most_its_cap_of_runs_a_minute_and_keeps_the_rest_queued() {
@@ -409,7 +417,7 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
         assert!(r.1["error"].as_str().unwrap().contains("pref.fewer-progress-notes"), "{}", r.1);
     }
 
-    // Ending bg/watch/task work allows verification to pass and pushes immediately ("now").
+    // Ending bg/watch/task work allows verification to pass: it joins the batch.
     hub.commit_many(&[
         json!({"$":"WorkSet","thread":"t-mon","kind":"bg","rows":"b1\t\u{1}ended:done\tc1\tWatch build\tshell","at":19}),
         json!({"$":"WorkSet","thread":"t-watch","kind":"watch","rows":"","at":19}),
@@ -421,32 +429,32 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
         "kind": "completed",
         "ref": "thread:t-mon"
     })).await;
-    assert!(mon_ok.0 && mon_ok.1["told"] == "now", "{}", mon_ok.1);
+    assert!(mon_ok.0 && mon_ok.1["told"] == "batched", "{}", mon_ok.1);
     let task_ok = bots.mail_tool(&lane, "tell_person", &json!({
         "text": "Delegated BOM task finished cleanly.",
         "key": format!("{key}-task"),
         "kind": "completed",
         "ref": "backplane://thread/t-task"
     })).await;
-    assert!(task_ok.0 && task_ok.1["told"] == "now", "backplane://thread/<id> accepted: {}", task_ok.1);
+    assert!(task_ok.0 && task_ok.1["told"] == "batched", "backplane://thread/<id> accepted: {}", task_ok.1);
 
-    // Local completed deliverable succeeds immediately and deduplicates across keys.
+    // A local completed deliverable is taken and deduplicates across keys.
     let fw_msg = "CH32X035 firmware built (firmware.elf, 18.4 KB) and verified on hardware.";
     let r = bots.mail_tool(&lane, "tell_person", &json!({"text":fw_msg,"key":key,"kind":"completed","ref":"thread:t-fw-1"})).await;
-    assert!(r.0 && r.1["told"] == "now", "{}", r.1);
+    assert!(r.0 && r.1["told"] == "batched", "{}", r.1);
     let dup = bots.mail_tool(&lane, "tell_person", &json!({"text":fw_msg,"key":format!("{key}-dup"),"kind":"completed","ref":"thread:t-fw-1"})).await;
     assert!(dup.0 && dup.1["told"] == "already", "same thread ref deduplicated: {}", dup.1);
 
-    // Mirrored completed deliverable also succeeds immediately.
+    // A mirrored one too.
     let cad_msg = "Enclosure STEP PDF render completed on L (output/enclosure.pdf).";
     let r_far = bots.mail_tool(&lane, "tell_person", &json!({"text":cad_msg,"key":format!("{key}-far"),"kind":"completed","ref":"thread:L~t-cad-1"})).await;
-    assert!(r_far.0 && r_far.1["told"] == "now", "{}", r_far.1);
+    assert!(r_far.0 && r_far.1["told"] == "batched", "{}", r_far.1);
 
-    // A needs_you tell also pushes immediately (not blocked by prior non-urgent pushes).
+    // A needs_you tell goes at once and takes the collected ones with it.
     hub.commit(&json!({"$":"AskOpened","id":"q-flush","thread":"t-fw-1","kind":"question","tool":"AskUserQuestion","detail":"Flash?","options":"","at":20})).await.unwrap();
     let ask_msg = "Flash the new firmware to the target board now? Your call.";
     let r_ask = bots.mail_tool(&lane, "tell_person", &json!({"text":ask_msg,"key":format!("{key}-ask"),"kind":"needs_you","ref":"ask:q-flush"})).await;
-    assert!(r_ask.0 && r_ask.1["told"] == "now", "needs_you pushes immediately even right after DONE pushes: {}", r_ask.1);
+    assert!(r_ask.0 && r_ask.1["told"] == "now", "needs_you never waits for the batch: {}", r_ask.1);
     assert!(log(&hub).iter().any(|e| e["push"]["items"][0]["ref"] == "ask:q-flush" && e["push"]["items"][0]["threadId"] == "t-fw-1"));
 
     end(&hub, &lane, "completed").await; settle(&bots).await;
@@ -469,7 +477,7 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     ]);
 
     // 3 duplicate triage-end mails for the same thread with no new turn token emit ONLY 1 push card.
-    // An imported owner:[uid,origin,"triage-end:..."] mail pushes instantly (no triage run).
+    // An imported owner:[uid,origin,"triage-end:..."] mail is told without a triage run.
     // A stale historical triage-end (> 2 hours old) is claimed and dropped without pushing.
     {
         let w = bots.world().await;
@@ -485,11 +493,12 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
         let o_old = crate::bots::mail::Origin::new("thread:t-old", "thread", "");
         bots.file_operational(&w, 1_700_000_100, &o_old, &format!("bot:{bub}"), "Thread completed: Old thread (backplane://thread/t-old)\nAncient reply.", "triage-end:t-old:1700000100", "fyi", vec![]).await.unwrap();
     }
-    settle(&bots).await;
+    flush(&bots, HELD).await;
     assert!(bots.owner_records().await.is_empty(), "all duplicate, imported, and stale tickets must be claimed");
-    assert!(runs(&hub).is_empty(), "imported triage-end pushes instantly, never starts a triage run");
+    assert!(runs(&hub).is_empty(), "imported triage-end never starts a triage run");
     let shown = shown_lines(&hub, &chat);
-    assert_eq!(shown.len(), 2, "1 for t-storm + 1 for L~t-remote, 0 for stale t-old: {shown:?}");
+    assert_eq!(shown.len(), 1, "one message: {shown:?}");
+    assert_eq!(shown[0].matches("Latest reply").count(), 1, "t-storm once: {shown:?}");
     assert!(shown.iter().any(|s| s.contains("Latest reply 1")) && shown.iter().any(|s| s.contains("Remote output ready.")), "{shown:?}");
     assert!(!shown.iter().any(|s| s.contains("Ancient reply")), "stale mail must not push");
 
@@ -533,20 +542,129 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert!(shown_lines(&hub, &chat).is_empty(), "launched report for actively viewed thread must NOT emit a push card");
     assert!(log(&hub).iter().any(|e| e["$"] == "MailMarked" && e["bot"] == bub.as_str() && e["status"] == "done"), "mailroom conv marked done/read");
 
-    // 3. User switches away to t-other, and a NEW turn finishes in t-active -> push card IS delivered in < 1s!
+    // 3. User switches away to t-other, and a NEW turn finishes in t-active -> its card is delivered with the next batch.
     let r2 = hub.request(&mut c, &json!({"id":2,"m":"desk.look","p":{"thread":"t-other","focused":true}})).await;
     assert_eq!(r2[0]["ok"], true, "{r2:?}");
-    let t0 = std::time::Instant::now();
     hub.commit(&json!({"$":"TurnChanged","thread":"t-active","state":"running","at":now_s()})).await.unwrap();
     hub.commit_many(&[
         json!({"$":"MessagePosted","thread":"t-active","msg":"m-live-2","role":"assistant","text":"Exported rev-2 schematic PDF cleanly.","at":now_s()}),
         json!({"$":"TurnChanged","thread":"t-active","state":"completed","at":now_s()}),
     ]).await.unwrap();
-    until(&hub, |l| l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:"))).await;
-    let elapsed = t0.elapsed();
-    settle(&bots).await;
-    assert!(elapsed < std::time::Duration::from_secs(1), "push after switching away must arrive in < 1s (took {elapsed:?})");
+    flush(&bots, HELD).await;
     let shown = shown_lines(&hub, &chat);
     assert_eq!(shown.len(), 1, "one push card after navigating away: {shown:?}");
     assert!(shown[0].contains("Exported rev-2 schematic PDF cleanly."), "{shown:?}");
+}
+
+// ---- Dec 24, the person: "we're getting flooded with messages please slow them down from bubbling up into uberbot" ----
+
+#[tokio::test] async fn a_workers_own_subthreads_report_to_the_worker_and_never_to_the_person() {
+    let (hub, bots, _rec, bub, chat) = uber("flood-owned").await;
+    hub.commit_many(&[
+        th("t-lead", "Slop audit"), json!({"$":"ThreadLaunched","id":"t-lead","by":chat,"report":true,"at":2}),
+        th("t-task", "Slop audit: host_bots"), json!({"$":"TaskDelegated","task":"k1","parent":"t-lead","child":"t-task","depth":1,"at":2}), json!({"$":"ThreadParentSet","id":"t-task","parent":"t-lead","at":2}),
+        th("t-grand", "Verify host_bots"), json!({"$":"TaskDelegated","task":"k2","parent":"t-task","child":"t-grand","depth":2,"at":2}),
+        th("t-lane", "Lane"), json!({"$":"ThreadLaunched","id":"t-lane","by":"t-lead","report":true,"at":2}),
+        th("t-sub", "Subthread"), json!({"$":"ThreadParentSet","id":"t-sub","parent":"t-lead","at":2}),
+        // the uberbot's own delegated child, and one whose parent is gone, have no other thread to report to
+        th("t-bubs", "Bub's errand"), json!({"$":"TaskDelegated","task":"k3","parent":chat,"child":"t-bubs","depth":1,"at":2}), json!({"$":"ThreadParentSet","id":"t-bubs","parent":chat,"at":2}),
+        th("t-gone", "Gone"), th("t-orphan", "Orphan"), json!({"$":"ThreadLaunched","id":"t-orphan","by":"t-gone","report":true,"at":2}), json!({"$":"ThreadDeleted","id":"t-gone","at":3}),
+    ]).await.unwrap();
+    for t in ["t-task", "t-grand", "t-lane", "t-sub"] {
+        turn_said(&hub, t, "completed", "Completed the read-only audit and wrote the validated findings.").await;
+        turn_said(&hub, t, "failed", "The tool crashed.").await;
+    }
+    flush(&bots, HELD).await;
+    assert_eq!(triage_ends(&hub), Vec::<String>::new(), "no mail for the uberbot");
+    // an older machine's hub still files one
+    { let w = bots.world().await; let at = now_s();
+      bots.file_operational(&w, at, &crate::bots::mail::Origin::new("thread:t-task", "thread", ""), &format!("bot:{bub}"), "Thread completed: Slop audit: host_bots (backplane://thread/t-task)\nAll findings written.", &format!("triage-end:t-task:{at}"), "fyi", vec![]).await.unwrap(); }
+    flush(&bots, HELD).await;
+    assert!(shown_lines(&hub, &chat).is_empty() && runs(&hub).is_empty() && bots.owner_records().await.is_empty(), "claimed, told to no one");
+    for t in ["t-bubs", "t-orphan"] { turn_said(&hub, t, "completed", &format!("Exported the board for {t}.")).await }
+    flush(&bots, HELD).await;
+    let shown = shown_lines(&hub, &chat);
+    assert_eq!(shown.len(), 1, "{shown:?}"); assert!(shown[0].contains("for t-bubs.") && shown[0].contains("for t-orphan."), "{shown:?}");
+}
+
+#[tokio::test] async fn a_turn_that_left_work_running_is_no_finish_and_a_thread_that_goes_on_takes_its_card_back() {
+    let (hub, bots, _rec, _bub, chat) = uber("flood-monitoring").await;
+    let task = |k: &str, st: &str| json!({"$":"TaskStateSet","task":k,"state":st,"summary":"","at":now_s()});
+    hub.commit_many(&[
+        th("t-lead", "PR cleanup"), th("t-c1", "Triage #2099"), th("t-c2", "Triage #2101"),
+        json!({"$":"TaskDelegated","task":"k1","parent":"t-lead","child":"t-c1","depth":1,"at":2}), json!({"$":"TaskDelegated","task":"k2","parent":"t-lead","child":"t-c2","depth":1,"at":2}),
+        th("t-watch", "Release build"), json!({"$":"WorkSet","thread":"t-watch","kind":"watch","rows":"w1\trunning\tc1\tBuild\tshell","at":2}),
+    ]).await.unwrap();
+    turn_said(&hub, "t-lead", "completed", "Handed the pull requests to two reviewers.").await;
+    turn_said(&hub, "t-watch", "completed", "Started the release build.").await;
+    flush(&bots, HELD).await;
+    assert!(triage_ends(&hub).is_empty() && shown_lines(&hub, &chat).is_empty(), "children and watched work still run");
+    // every task has ended but a result is still on its way in: the words say it waits (the leak of 22:20:42)
+    hub.commit_many(&[task("k1", "done"), task("k2", "done")]).await.unwrap();
+    report(&bots, &chat, "t-lead", "launch", &crate::agents::launch::note("t-lead", "PR cleanup", "completed", "11 of 15 parallel reviewers have completed; waiting for the final 4 before reading all reports.")).await;
+    flush(&bots, HELD).await;
+    assert!(shown_lines(&hub, &chat).is_empty());
+    // a finish the thread works on from before it is told is not told; the end it comes to is, once, in its own words and not those another thread keeps from it
+    turn_said(&hub, "t-lead", "completed", "Read the first reports.").await; settle(&bots).await;
+    running(&hub, "t-lead").await;
+    flush(&bots, HELD).await;
+    assert!(shown_lines(&hub, &chat).is_empty(), "it is running again");
+    hub.commit_many(&[
+        json!({"$":"MessagePosted","thread":"t-lead","msg":"a-final","role":"assistant","text":"Closed four stale pull requests.","at":now_s()}),
+        json!({"$":"MessagePosted","thread":"t-other","msg":"t:t-lead:td-k9:before","role":"assistant","text":"Another thread's words.","at":now_s()}),
+        json!({"$":"TurnChanged","thread":"t-lead","state":"completed","at":now_s()}),
+    ]).await.unwrap();
+    flush(&bots, HELD).await;
+    assert_eq!(shown_lines(&hub, &chat), vec!["Closed four stale pull requests.".to_string()]);
+}
+
+#[tokio::test] async fn a_burst_of_finishes_is_one_message_and_the_next_keeps_its_distance() {
+    use crate::bots::mail::gate::{SPACING, SPACING_FEWER};
+    let (hub, bots, _rec, bub, chat) = uber("flood-burst").await;
+    for i in 0..12 {
+        hub.commit(&th(&format!("t-b{i}"), &format!("Board {i}"))).await.unwrap();
+        turn_said(&hub, &format!("t-b{i}"), "completed", &format!("Exported board {i}.\nGerbers and drill files are in mfg/.")).await;
+    }
+    settle(&bots).await;
+    assert!(shown_lines(&hub, &chat).is_empty(), "held for the others");
+    flush(&bots, HELD).await;
+    let shown = shown_lines(&hub, &chat);
+    assert_eq!(shown.len(), 1, "twelve finishes, one message: {shown:?}");
+    assert_eq!(shown[0], (0..12).map(|i| format!("- Exported board {i}.")).collect::<Vec<_>>().join("\n"), "a list of headlines");
+    let push = log(&hub).into_iter().find(|e| e["push"]["items"].is_array()).unwrap()["push"].clone();
+    assert_eq!(push["items"].as_array().unwrap().len(), 12); assert!(push["items"][0]["text"].as_str().unwrap().contains("Gerbers"), "the card has each whole");
+    // the next finishes wait out the spacing, together
+    for i in 0..3 { turn_said(&hub, &format!("t-b{i}"), "completed", &format!("Routed board {i}.")).await }
+    flush(&bots, HELD + SPACING - 60).await;
+    assert_eq!(shown_lines(&hub, &chat).len(), 1, "too soon after the last");
+    flush(&bots, HELD + SPACING + 1).await;
+    assert_eq!(shown_lines(&hub, &chat).len(), 2);
+    // the person's rule: one message in thirty minutes
+    hub.commit(&json!({"$":"MemorySaved","bot":bub,"key":"pref.fewer-progress-notes","kind":"pref","text":"At most one message every 30 minutes.","tags":"","at":now_s()})).await.unwrap();
+    turn_said(&hub, "t-b5", "completed", "Checked board 5.").await;
+    let last = HELD + SPACING + 1;
+    flush(&bots, last + SPACING_FEWER - 60).await;
+    assert_eq!(shown_lines(&hub, &chat).len(), 2, "within the person's thirty minutes");
+    flush(&bots, last + SPACING_FEWER + 60).await;
+    assert_eq!(shown_lines(&hub, &chat).len(), 3);
+}
+
+#[tokio::test] async fn what_needs_the_person_does_not_wait_and_takes_the_collected_updates_with_it() {
+    let (hub, bots, _rec, _bub, chat) = uber("flood-needs").await;
+    hub.commit_many(&[th("t-a", "Board A"), th("t-b", "Board B"), th("t-c", "Board C")]).await.unwrap();
+    turn_said(&hub, "t-a", "completed", "Exported board A.").await; settle(&bots).await;
+    assert!(shown_lines(&hub, &chat).is_empty());
+    turn_said(&hub, "t-b", "completed", "The stackup needs your decision.\nNext: should board B be four layers or six?").await; settle(&bots).await;
+    let shown = shown_lines(&hub, &chat);
+    assert_eq!(shown.len(), 1, "told at once, with no tick: {shown:?}");
+    assert!(shown[0].find("four layers or six?").unwrap() < shown[0].find("Exported board A.").unwrap(), "what needs the person first: {shown:?}");
+    // a second one right after keeps the burst guard, not the updates' spacing
+    turn_said(&hub, "t-c", "completed", "The connector needs your decision.\nNext: should board C use USB-C or a header?").await;
+    flush(&bots, crate::bots::mail::gate::GAP + 1).await;
+    assert_eq!(shown_lines(&hub, &chat).len(), 2);
+    // an open ask in a worker's own subthread still reaches the uberbot's triage
+    hub.commit_many(&[json!({"$":"TaskDelegated","task":"k1","parent":"t-a","child":"t-c","depth":1,"at":now_s()}),
+        json!({"$":"AskOpened","id":"q-sub","thread":"t-c","kind":"approval","tool":"Bash","detail":"flash the board","options":"","at":now_s()})]).await.unwrap();
+    settle(&bots).await;
+    assert!(runs(&hub).iter().any(|r| r["mail"] == "triage-ask:q-sub"));
 }
