@@ -906,7 +906,7 @@ impl Accounts {
     async fn verify(&self, p: &Profile, new_login: bool) -> Result<Profile, String> { self.verify_k(p, new_login, false).await }
     async fn verify_k(&self, p: &Profile, new_login: bool, asked: bool) -> Result<Profile, String> {
         let mut p = p.clone();
-        let (identity, fp_identity, mut catalog, mut allowance);
+        let (identity, fp_identity, mut catalog, mut allowance); let mut limits_read = false; // the allowance is this check's own, not the one from before
         let mut fact = Fact::Unproven;
         let last = |k: &str| self.inner.lock().unwrap().refresh_at.get(k).copied().unwrap_or(0).max(p.allowance.as_ref().and_then(|a| a["at"].as_u64()).unwrap_or(0));
         if p.kind == GATEWAY {
@@ -943,7 +943,7 @@ impl Accounts {
             if new_login || asked || p.state == "expired" || at == 0 || now_s().saturating_sub(at) >= 300 {
                 self.inner.lock().unwrap().refresh_at.insert(format!("usage:{}", p.id), now_s());
                 match self.claude_usage(Some(&p)).await {
-                    Ok(u) => { fact = Fact::Proven; allowance = Some(u.allowance(now_s(), "")) }
+                    Ok(u) => { fact = Fact::Proven; allowance = Some(u.allowance(now_s(), "")); limits_read = true }
                     Err(reason) => {
                         if fb_auth(&reason) { fact = Fact::Refused } else if reason == NO_WINDOWS || reason == NO_LIMITS { fact = Fact::Proven }
                         if allowance.as_ref().map_or(true, |a| a["state"] != "ok") { allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":now_s(),"source":"claude-cli-usage","reason":reason,"windows":[]})) }
@@ -976,7 +976,7 @@ impl Accounts {
                 // an answer without windows is still an answer the provider gave with this login
                 match &read { Ok(_) => fact = Fact::Proven, Err(reason) if fb_auth(reason) => fact = Fact::Refused, Err(reason) if reason == NO_WINDOWS || reason == NO_LIMITS => fact = Fact::Proven, Err(_) => {} }
                 match read {
-                    Ok(u) => { allowance = Some(u.allowance(now_s(), "")) }
+                    Ok(u) => { allowance = Some(u.allowance(now_s(), "")); limits_read = true }
                     Err(reason) => {
                         if allowance.as_ref().map_or(true, |a| a["state"] != "ok") { allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":now_s(),"source":"claude-cli-usage","reason":reason,"windows":[]})) }
                     }
@@ -999,12 +999,12 @@ impl Accounts {
                     rpc.request("model/list", json!({"limit":100,"includeHidden":false}), 12).await.ok().map(|m| m["data"].as_array().cloned().unwrap_or_default().into_iter().take(40).filter(|x| x["model"].is_string()).map(|x| json!({"id":label(x["model"].as_str().unwrap_or("")),"label":label(x["displayName"].as_str().or(x["model"].as_str()).unwrap_or("")),
                         "efforts":x["supportedReasoningEfforts"].as_array().map(|a| a.iter().take(12).map(|y| json!(label(y["reasoningEffort"].as_str().or(y.as_str()).unwrap_or("")))).collect::<Vec<_>>()).unwrap_or_default()})).collect()).unwrap_or_default() };
                 let windows = limits.as_ref().map(Self::codex_windows).unwrap_or_default(); let n = now_s();
-                let al = if fresh || windows.is_empty() { p.allowance.clone() } else { Some(json!({"provider":"codex","state":"ok","at":n,"attempted_at":n,"auth":"chatgpt","source":"codex-app-server","windows":windows})) };
-                Ok::<_, ()>((ident, fp, cat, al, limits.is_some()))
+                let read = !fresh && !windows.is_empty(); let al = if !read { p.allowance.clone() } else { Some(json!({"provider":"codex","state":"ok","at":n,"attempted_at":n,"auth":"chatgpt","source":"codex-app-server","windows":windows})) };
+                Ok::<_, ()>((ident, fp, cat, al, limits.is_some(), read))
             }.await;
             rpc.close().await;
-            let (i, f, c, a, answered) = r.map_err(|_| "Codex ChatGPT sign-in could not be verified".to_string())?;
-            identity = i; fp_identity = f; catalog = c; allowance = a; if answered { fact = Fact::Proven }
+            let (i, f, c, a, answered, read) = r.map_err(|_| "Codex ChatGPT sign-in could not be verified".to_string())?;
+            identity = i; fp_identity = f; catalog = c; allowance = a; limits_read = read; if answered { fact = Fact::Proven }
         }
         if !fp_identity.as_array().map_or(false, |a| a.iter().any(|x| x.as_str().map_or(false, |s| !s.is_empty()))) { return Err("Provider did not report a verifiable account identity".into()) }
         let digest = fingerprint(&p.id, &fp_identity);
@@ -1015,7 +1015,7 @@ impl Accounts {
         // a Claude profile migrating from pre-#1657 (empty org) to its real orgId upgrades its fingerprint in place without retiring bindings
         let other = !p.fingerprint.is_empty() && p.fingerprint != digest && !legacy_orgless;
         // (signed in as somebody else, and their limits did not come: the last one's are not theirs)
-        if p.kind != SYNC && (new_login || other) { p.epoch += 1; if !new_login { catalog = vec![]; allowance = None; } else if other && allowance == p.allowance { allowance = None } }
+        if p.kind != SYNC && (new_login || other) { p.epoch += 1; if !new_login { catalog = vec![]; allowance = None; } else if other && !limits_read && allowance == p.allowance { allowance = None } }
         p.fingerprint = digest; p.identity = identity; p.catalog = catalog; p.allowance = allowance; p.checked_at = now_s();
         if fact == Fact::Proven { p.proven_at = now_s() }
         p.state = after(if new_login { "unchecked" } else { &p.state }, fact).into();
