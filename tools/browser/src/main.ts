@@ -61,10 +61,6 @@ const JPEG_FPS = Math.max(1, Math.min(30, Number(argValue("--jpeg-fps") ?? 4) ||
 // while some client shows a page (the cast op leases it), its frames go out
 // at up to CAST_FPS a second instead of JPEG_FPS
 const CAST_FPS = Math.max(1, Math.min(60, Number(argValue("--cast-fps") ?? 30) || 30));
-// a page no client shows is not cast at all (no screencast: Chrome encodes
-// nothing for it); a still is taken every IDLE_STILL_MS instead, and once
-// after each request for the page, for whoever opens it next
-const IDLE_STILL_MS = Math.max(1000, Number(argValue("--idle-still-ms") ?? 5000) || 5000);
 const CHROMIUM_ARG = argValue("--chromium");
 const HEADED = process.argv.includes("--headed");
 const DEBUG = Boolean(process.env.BACKPLANE_BROWSER_DEBUG);
@@ -112,8 +108,6 @@ type Shot = {
   casting: boolean;
   capture: (() => Promise<void>) | null;
   castTask: Promise<void> | null;
-  // when the last idle still was taken (performance.now ms)
-  still: number;
   // fires when the cast lease runs out
   lease: ReturnType<typeof setTimeout> | null;
 };
@@ -153,7 +147,7 @@ function ownerFor(name: string): Owner {
       viewport: { ...DEFAULT_VIEWPORT },
       dpr: 1,
       console: [],
-      shot: { cdp: null, seq: 0, last: 0, fast: 0, lastAll: 0, lastHash: 0n, pending: null, timer: null, casting: false, capture: null, castTask: null, still: 0, lease: null },
+      shot: { cdp: null, seq: 0, last: 0, fast: 0, lastAll: 0, lastHash: 0n, pending: null, timer: null, casting: false, capture: null, castTask: null, lease: null },
       opening: null,
       homeOpening: null,
       recording: false,
@@ -1656,9 +1650,6 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
 // Loop
 // ----
 
-// requests that change nothing on the page (no still for them)
-const STILL_QUIET = new Set(["cast", "status", "frames", "frame", "close", "close_page", "snapshot", "console", "tabs"]);
-
 // Focus is needed for native hidden-page input, not for idle pages,
 // snapshots or background evaluations. The scope is released even on error.
 const CEF_INPUT = new Set(["click", "mouse", "type", "press", "scroll", "select"]);
@@ -1701,9 +1692,6 @@ async function handle(line: string): Promise<void> {
   } catch (e: any) {
     send({ id, ok: false, error: String(e?.message ?? e).split("\n")[0] });
   }
-  // what a request did to an unwatched page shows in a still soon after
-  const o = owners.get(name);
-  if (o && !watched(o) && !STILL_QUIET.has(op)) o.shot.still = Math.min(o.shot.still, performance.now() - IDLE_STILL_MS + 300);
   if (op === "close") process.exit(0);
 }
 
