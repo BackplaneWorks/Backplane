@@ -32,6 +32,9 @@ pub use linux::scale::{
     parse_x11_env_scale, resolve_x11_initial_scale, resolve_x11_scale_policy,
     resolve_x11_window_scale, x11_dpi_factor,
 };
+/// When an X11 window counts as hidden and how often it draws then (Backplane patch, PATCH.md), for the client's unit tests.
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "x11"))]
+pub use linux::visibility::{X11Sight, x11_hidden_wait};
 
 #[cfg(any(
     all(
