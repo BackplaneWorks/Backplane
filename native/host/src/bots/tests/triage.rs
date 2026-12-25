@@ -781,8 +781,10 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert!(shown[0].contains("Sliced the case.") && !shown[0].contains("The printer jammed."), "{shown:?}");
     assert!(shown[0].contains("The release build broke.") && shown[0].contains("4242"), "{shown:?}");
     assert!(!shown[0].contains("Milled the lid."), "its machine's mirror still says running");
+    // the mirror was right: a newer turn ran, and its end takes the waiting card's place
+    end("t-lag", "completed", "Milled the lid and the base.", base, 8).await;
     hub.mirrors().fold("L", &[json!({"$":"TurnChanged","thread":"L~t-lag","state":"completed","at":4})]);
     flush(&bots, HELD + SPACING + 1).await;
     let shown = shown_lines(&hub, &chat);
-    assert!(shown.len() == 2 && shown[1].contains("Milled the lid."), "{shown:?}");
+    assert!(shown.len() == 2 && shown[1] == "Milled the lid and the base.", "{shown:?}");
 }

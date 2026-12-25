@@ -546,8 +546,10 @@ impl<'a> Ctx<'a> {
         // mail can come newest first; two of one second are told apart by their sequence when both have one
         let older = at < was_at || at == was_at && seq > 0 && was_seq > 0 && seq < was_seq;
         let ref_dup = if is_thread_ref {
-            // an older end is no news after a newer one. With no turn token to tell turns apart, the other outcome is another turn
-            older || source == "triage-end" && self.told_recently(bot, &thread) && !(turn_tok.is_empty() && was != end)
+            // an older end is no news after a newer one. With no turn token to tell turns apart, the other outcome is another turn, and a newer end
+            // takes the place of a card that still waits
+            let another = turn_tok.is_empty() && (was != end || (at, seq) > (was_at, was_seq) && self.tell_waits(bot, &thread));
+            older || source == "triage-end" && self.told_recently(bot, &thread) && !another
         } else {
             !self.setting(&private_told_key(bot, &card.ref_key), "").is_empty()
         };
