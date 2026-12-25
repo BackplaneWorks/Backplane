@@ -1956,7 +1956,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
         "message.image" => message_image(hub, p).await,
         "ask.answer" => {
             if p.get("quick").is_some() {
-                let root=thread_root(&*hub.model.read().await,s(p,"thread"));
+                let root=thread_root(&*hub.model().await,s(p,"thread"));
                 let expected=quick_approval(hub,&root,s(p,"thread"),s(p,"ask"));
                 if expected.as_deref()!=Some(s(p,"quick")) || !matches!(s(p,"answer"),"accept"|"decline") {
                     return Err(err("Open the thread to review this request"))

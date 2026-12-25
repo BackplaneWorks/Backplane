@@ -178,7 +178,7 @@ pub async fn set(hub: &Arc<Hub>, p: &Value, by: &str) -> Result<Value, String> {
     check(&blueprint, &data)?;
     if old.is_none() && all(hub).await.len() >= MAX_WIDGETS { return Err(format!("there are {MAX_WIDGETS} widgets already: delete one first")) }
     let keep = |k: &str| old.as_ref().map(|o| o[k].clone()).filter(|v| !v.is_null());
-    let project = { let m = hub.model.read().await; m.threads.get(by).map(|t| t.project.clone()).unwrap_or_default() };
+    let project = { let m = hub.model().await; m.threads.get(by).map(|t| t.project.clone()).unwrap_or_default() };
     let w = json!({"id":id,"title":title,"blueprint":blueprint,"data":data,"how":p["how_to_refresh"].as_str().map(|t| json!(short(t, 500))).or_else(|| keep("how")).unwrap_or(json!("")),
         "by":keep("by").unwrap_or(json!(by)),"project":keep("project").unwrap_or(json!(project)),"created":keep("created").unwrap_or(json!(now)),"updated":now});
     put(hub, &id, Some(&w)).await?;

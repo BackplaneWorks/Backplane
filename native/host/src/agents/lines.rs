@@ -407,25 +407,6 @@ impl Cx {
             ws.push(if (0.0..=1.0).contains(&used) { json!({"name":name,"scope":scope,"shared":true,"duration_minutes":minutes,"used_permille":(used * 1000.0).ceil() as u64,"reported_utilization":win["utilization"],"resets_at":resets}) }
                     else { json!({"name":name,"scope":scope,"shared":true,"duration_minutes":minutes,"used_permille":Value::Null,"resets_at":resets}) });
         }
-        const ALLOWANCE_KEEP_S: u64 = 1800;
-        fn allowance_windows_fp(v: &Value) -> Vec<(String, Option<u64>, Option<u64>)> {
-            let mut out: Vec<(String, Option<u64>, Option<u64>)> = v
-                .get("windows")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|w| {
-                    let scope = w["scope"].as_str().or_else(|| w["name"].as_str()).unwrap_or("").to_string();
-                    let used = w["used_permille"].as_u64().or_else(|| {
-                        w["used_percent"].as_f64().map(|p| (p * 10.0).ceil() as u64)
-                    });
-                    let resets = w["resets_at"].as_u64().or_else(|| w["resetsAt"].as_u64());
-                    (scope, used, resets)
-                })
-                .collect();
-            out.sort_unstable();
-            out
-        }
         let old: Value = serde_json::from_str(&self.allowance).unwrap_or(Value::Null);
         let old_at = n(&old, "at").max(n(&old, "attempted_at"));
         if !ws.is_empty() {
@@ -720,4 +701,178 @@ mod tests {
         let fx3 = cx.line(&ev_changed, t0 + 1805);
         assert!(fx3.events.iter().any(|e| e["key"] == "allowance.claude"), "must write on changed utilization");
     }
+
+    #[tokio::test]
+    async fn allowance_claude_hub_dedup_concurrent_threads_fresh_turns_and_holds() {
+        let dir = crate::plat::tmp::dir("allowance-dedup");
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let t0 = 1_700_000_000u64;
+        let mk_rate = |util: f64, reset: u64| json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "unifiedWindows": {
+                    "five_hour": {"utilization": util, "resetsAt": reset}
+                }
+            }
+        });
+
+        // Two concurrent Claude threads starting with empty local `self.allowance`
+        let mut cx1 = Cx { thread: "t1".into(), default_account: true, ..Default::default() };
+        let mut cx2 = Cx { thread: "t2".into(), default_account: true, ..Default::default() };
+        let mut ev1 = cx1.line(&mk_rate(0.25, t0 + 3600), t0).events;
+        let mut ev2 = cx2.line(&mk_rate(0.25, t0 + 3600), t0 + 5).events;
+        assert_eq!(ev1.iter().filter(|e| e["key"] == "allowance.claude").count(), 1);
+        assert_eq!(ev2.iter().filter(|e| e["key"] == "allowance.claude").count(), 1);
+
+        // First thread's event is accepted; second concurrent thread's identical event 5s later is dropped
+        // even before `ev1` is committed to the store (hub-scoped cache catches in-flight race).
+        filter_claude_stream_allowance(&hub, &mut ev1).await;
+        assert_eq!(ev1.iter().filter(|e| e["key"] == "allowance.claude").count(), 1);
+        filter_claude_stream_allowance(&hub, &mut ev2).await;
+        assert_eq!(ev2.iter().filter(|e| e["key"] == "allowance.claude").count(), 0, "concurrent duplicate must be dropped");
+
+        // Commit ev1 so stored setting matches.
+        hub.commit_many(&ev1).await.unwrap();
+
+        // Fresh turn on thread 3 with stale local `self.allowance` 20s later: still dropped.
+        let mut cx3 = Cx { thread: "t3".into(), default_account: true, ..Default::default() };
+        let mut ev3 = cx3.line(&mk_rate(0.25, t0 + 3600), t0 + 20).events;
+        filter_claude_stream_allowance(&hub, &mut ev3).await;
+        assert_eq!(ev3.iter().filter(|e| e["key"] == "allowance.claude").count(), 0, "fresh turn duplicate must be dropped");
+
+        // Window utilization change on thread 3: accepted immediately.
+        let mut ev4 = cx3.line(&mk_rate(0.30, t0 + 3600), t0 + 25).events;
+        filter_claude_stream_allowance(&hub, &mut ev4).await;
+        assert_eq!(ev4.iter().filter(|e| e["key"] == "allowance.claude").count(), 1, "changed utilization must pass");
+        hub.commit_many(&ev4).await.unwrap();
+
+        // After ALLOWANCE_KEEP_S (1800s) with identical windows: accepted to refresh.
+        let mut cx4 = Cx { thread: "t4".into(), default_account: true, ..Default::default() };
+        let mut ev5 = cx4.line(&mk_rate(0.30, t0 + 3600), t0 + 25 + ALLOWANCE_KEEP_S).events;
+        filter_claude_stream_allowance(&hub, &mut ev5).await;
+        assert_eq!(ev5.iter().filter(|e| e["key"] == "allowance.claude").count(), 1, "must refresh after ALLOWANCE_KEEP_S");
+        hub.commit_many(&ev5).await.unwrap();
+
+        // Active hold set at t_hold > last allowance `at`: identical windows with `new_a > hat` MUST pass so hold can clear!
+        let t_last = t0 + 25 + ALLOWANCE_KEEP_S;
+        let t_hold = t_last + 10;
+        let hold_k = crate::settings::fallback::hold_key("claude", "", 0);
+        hub.commit(&json!({"$":"SettingSet","key":hold_k,"value":json!({"at":t_hold,"reset":t_hold + 600}).to_string(),"at":t_hold})).await.unwrap();
+        let mut cx5 = Cx { thread: "t5".into(), default_account: true, ..Default::default() };
+        let mut ev6 = cx5.line(&mk_rate(0.30, t0 + 3600), t_hold + 5).events;
+        filter_claude_stream_allowance(&hub, &mut ev6).await;
+        assert_eq!(ev6.iter().filter(|e| e["key"] == "allowance.claude").count(), 1, "active hold must allow fresher reading");
+
+        // Another duplicate 2s after ev6 (now old_a > hat): dropped again!
+        let mut cx6 = Cx { thread: "t6".into(), default_account: true, ..Default::default() };
+        let mut ev7 = cx6.line(&mk_rate(0.30, t0 + 3600), t_hold + 7).events;
+        filter_claude_stream_allowance(&hub, &mut ev7).await;
+        assert_eq!(ev7.iter().filter(|e| e["key"] == "allowance.claude").count(), 0, "post-hold duplicate must be dropped");
+    }
+}
+
+pub(crate) const ALLOWANCE_KEEP_S: u64 = crate::settings::provider_usage::KEEP_S;
+
+pub(crate) fn allowance_windows_fp(v: &Value) -> Vec<(String, Option<u64>, Option<u64>)> {
+    let mut out: Vec<(String, Option<u64>, Option<u64>)> = v
+        .get("windows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|w| {
+            let scope = w["scope"].as_str().or_else(|| w["name"].as_str()).unwrap_or("").to_string();
+            let used = w["used_permille"].as_u64().or_else(|| {
+                w["used_percent"].as_f64().map(|p| (p * 10.0).ceil() as u64)
+            });
+            let resets = w["resets_at"].as_u64().or_else(|| w["resetsAt"].as_u64());
+            (scope, used, resets)
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+fn allowance_has_windows(v: &Value) -> bool {
+    v.get("windows").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+fn allowance_ts(v: &Value) -> u64 {
+    v["at"].as_u64().unwrap_or(0).max(v["attempted_at"].as_u64().unwrap_or(0))
+}
+
+/// Hub-scoped parity check for `"Claude stream"` `allowance.claude` commits, matching
+/// `accounts_hub::allowance_worth`: compares against the newer of `stored` (hub setting)
+/// and `cached` (in-memory hub-scoped last accepted commit), respects active holds and
+/// `ALLOWANCE_KEEP_S`, and deduplicates identical semantic window fingerprints.
+pub(crate) fn claude_stream_allowance_worth(
+    stored: &str,
+    cached: Option<&str>,
+    hold_raw: &str,
+    candidate: &Value,
+    at: u64,
+) -> bool {
+    let stored_v = (!stored.is_empty()).then(|| serde_json::from_str::<Value>(stored).ok()).flatten();
+    let cached_v = cached.and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let best_old = match (stored_v, cached_v) {
+        (Some(s), Some(c)) => if allowance_ts(&c) > allowance_ts(&s) { Some(c) } else { Some(s) },
+        (Some(s), None) => Some(s),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    };
+    let Some(old) = best_old else { return true };
+    if !hold_raw.is_empty() {
+        if let Ok(h) = serde_json::from_str::<Value>(hold_raw) {
+            let hat = h["at"].as_u64().unwrap_or(0);
+            let old_a = old["at"].as_u64().unwrap_or(0);
+            let new_a = candidate["at"].as_u64().unwrap_or(0);
+            if hat > 0 && new_a > hat && old_a <= hat {
+                return true;
+            }
+        }
+    }
+    let old_ts = allowance_ts(&old);
+    let new_ts = allowance_ts(candidate);
+    let old_has_wins = allowance_has_windows(&old);
+    if old_ts > 0 && new_ts <= old_ts && old_has_wins {
+        return false;
+    }
+    let same_windows = old_has_wins
+        && allowance_has_windows(candidate)
+        && allowance_windows_fp(&old) == allowance_windows_fp(candidate);
+    if same_windows {
+        at.saturating_sub(old_ts) >= ALLOWANCE_KEEP_S && new_ts > old_ts
+    } else {
+        true
+    }
+}
+
+/// Deduplicate `"Claude stream"` `allowance.claude` `SettingSet` events at hub scope so concurrent
+/// Claude actors and fresh turns do not commit identical window snapshots seconds apart.
+pub(crate) async fn filter_claude_stream_allowance(hub: &crate::hub::Hub, ev: &mut Vec<Value>) {
+    if !ev.iter().any(|e| e["$"] == "SettingSet" && e["key"] == "allowance.claude") {
+        return;
+    }
+    let stored = hub.setting("allowance.claude").await.unwrap_or_default();
+    let hold_raw = hub.setting(&crate::settings::fallback::hold_key("claude", "", 0)).await.unwrap_or_default();
+    let mut guard = hub.claude_stream_allowance.lock().unwrap_or_else(|e| e.into_inner());
+    ev.retain(|e| {
+        if e["$"] != "SettingSet" || e["key"] != "allowance.claude" {
+            return true;
+        }
+        let Some(val_str) = e["value"].as_str() else { return true };
+        let Ok(cand) = serde_json::from_str::<Value>(val_str) else { return true };
+        if cand["source"].as_str() != Some("Claude stream") {
+            return true;
+        }
+        let at = e["at"].as_u64().unwrap_or_else(|| cand["at"].as_u64().unwrap_or(0));
+        if claude_stream_allowance_worth(&stored, guard.as_deref(), &hold_raw, &cand, at) {
+            *guard = Some(val_str.to_string());
+            true
+        } else {
+            false
+        }
+    });
 }

@@ -1612,8 +1612,8 @@ fn is_done_fold(f: &Th) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRef<'_>], wait: Option<&Wait>, gid: &str, groups_list: &[(String, String)], folders: &HashMap<String, Vec<TaskFolder>>, folder_of_thread: &HashMap<&str, &str>, peering_live: Option<&[(String, String)]>, lookups: &SidebarLookups<'_>, any_active_snooze: bool, pflags: Option<&ProjFlags>, is_held: bool) -> Value {
     let mut r = match pflags {
-        Some(pf) => super::merged::row_json_with_count(p, pf.unarchived_count),
-        None => super::merged::row_json(p),
+        Some(pf) => super::merged::row_json_with_count_cap(p, pf.unarchived_count, 38),
+        None => super::merged::row_json_with_count_cap(p, p.threads.iter().filter(|t| !t.archived).count(), 38),
     };
     // what runs: a turn running (one that also asks the person counts here and in Needs you), work it owns, a turn held for a reset
     let running = if !any_active_snooze {
@@ -1848,26 +1848,9 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRe
         vec![]
     };
     let rows = if is_held && !rows.is_empty() { nest_on_show(c, p, ths, rows) } else { rows };
-    r["id"] = json!(qid(c.hub, &pid_of(p)));
-    r["title"] = json!(p.name);
-    r["pinned"] = json!(lookups.pinned_at(&p.key) > 0);
-    r["threads"] = Value::Array(rows);
-    if !folders_json.is_empty() {
-        r["folders"] = Value::Array(folders_json);
-    }
-    if done_count > 0 {
-        r["done"] = Value::Array(done_rows);
-        r["doneCount"] = json!(done_count);
-        r["doneOpen"] = json!(done_open);
-        r["doneToggle"] = json!(done_toggle);
-    }
-    let folder_shown: usize = r["folders"].as_array().map_or(0, |fs| fs.iter().map(|f| f["threads"].as_array().map_or(0, Vec::len)).sum());
-    r["more"] = json!(ths.len().saturating_sub(r["threads"].as_array().map_or(0, Vec::len) + r["done"].as_array().map_or(0, Vec::len) + folder_shown));
-    // no count of the threads it does not list: a bare number on the row read as noise (the person, 2026-11-15); they are on its page
-    r["rest"] = json!(0);
-    // its live swarms (a swarm that needs the person is in Needs you, not repeated here; collapsed projects only keep running swarms; stale 0-working swarms stay off the sidebar)
-    r["running"] = json!(running + sw.iter().filter(|x| !x.settled() && x.word() == "running").count());
-    r["needsCount"] = json!(needs + sw.iter().filter(|x| !x.settled() && matches!(x.word(), "needs" | "failed")).count());
+    let rows_len = rows.len();
+    let done_rows_len = done_rows.len();
+    let folder_shown: usize = folders_json.iter().map(|f| f["threads"].as_array().map_or(0, Vec::len)).sum();
     let live: Vec<Value> = if !q.is_empty() {
         sw.iter().filter(|x| !x.settled() && (hit(&p.name, q) || hit(x.title(), q))).map(|x| x.materialize(p, c)).collect()
     } else if !every {
@@ -1877,30 +1860,19 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRe
     } else {
         sw_unfolded.iter().map(|x| x.materialize(p, c)).collect()
     };
-    r["hasBoard"] = json!(p.here.is_some() && hardware(&p.folder)); r["hasSchematic"] = r["hasBoard"].clone();
-
-    // no fold while only what needs attention is listed (an older client draws a chevron only for a `fold` action with rows to hide: none);
-    // with every thread listed, a chevron folds them away (its counts stay, and its asks are in Needs you)
-    if q.is_empty() && under > 0 { r["fold"] = json!("project-fold"); r["folded"] = json!(folded); r["under"] = json!(under); }
-    else { r["fold"] = json!(""); r["folded"] = json!(false); r["under"] = json!(0); }
-    // on one other machine alone: the row says which, unless a thread listed under it does
-    if p.here.is_none() && (r["folded"] == true || r["threads"].as_array().map_or(true, Vec::is_empty)) {
+    let has_board = p.here.is_some() && hardware(&p.folder);
+    let fold_active = q.is_empty() && under > 0;
+    let mark_val = if p.here.is_none() && (folded || rows_len == 0) {
         let mut on: Vec<&str> = p.ids.iter().map(|(m, _)| m.as_ref()).collect(); on.sort_unstable(); on.dedup();
-        if let [m] = on[..] { r["mark"] = mark_of(p, m); }
-    }
-    r["swarms"] = Value::Array(live);
-    r["group"] = json!(gid);
-    r["archived"] = json!(lookups.made_quiet(p)); r["quiet"] = json!(lookups.is_quiet(p, c.now));
-    // its lifecycle: how old it is (said only when that says something), what it waits on, and whether it is ready to settle in one press
-    r["age"] = json!(age(c.now, p.last_activity));
-    // (a wait that is due says so in Needs you and nowhere else: its project's row is plain again)
-    if let Some(w) = wait.filter(|w| !w.due(c.now)) { r["waitTag"] = json!(w.tag()); r["waitWhen"] = json!(w.when(c.now)); r["waitOver"] = json!(w.due(c.now)); r["wake"] = json!(format!("{}\u{1f}", p.key)); }
-    r["menu"] = project_menu_with_wait(st, p, gid, groups_list, c.now, wait, Some(lookups));
-    r["nav"] = json!(p.key);
-    // the machines' dots: one per machine that has it, dim when away or off
-    // every machine that has it is off or away: the row is drawn dimmed (lane I's `off`), and still opens its page (the registry lists its threads)
-    r["off"] = json!(!p.machines.is_empty() && p.machines.iter().all(|m| m["dim"] == true));
-    r["dots"] = Value::Array(p.machines.iter().map(|m| {
+        if let [m] = on[..] { Some(mark_of(p, m)) } else { None }
+    } else {
+        None
+    };
+    let running_total = running + sw.iter().filter(|x| !x.settled() && x.word() == "running").count();
+    let needs_total = needs + sw.iter().filter(|x| !x.settled() && matches!(x.word(), "needs" | "failed")).count();
+    let menu_val = project_menu_with_wait(st, p, gid, groups_list, c.now, wait, Some(lookups));
+    let off_val = !p.machines.is_empty() && p.machines.iter().all(|m| m["dim"] == true);
+    let dots_val = Value::Array(p.machines.iter().map(|m| {
         use std::sync::OnceLock;
         static DOT_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
         let mut dm = DOT_TMPL.get_or_init(|| {
@@ -1920,6 +1892,54 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRe
         *it.next().unwrap() = m["note"].clone();
         Value::Object(dm)
     }).collect());
+    if let Some(o) = r.as_object_mut() {
+        o.insert("id".into(), Value::String(qid(c.hub, &pid_of(p))));
+        o.insert("title".into(), Value::String(p.name.as_ref().into()));
+        o.insert("pinned".into(), Value::Bool(lookups.pinned_at(&p.key) > 0));
+        o.insert("threads".into(), Value::Array(rows));
+        if !folders_json.is_empty() {
+            o.insert("folders".into(), Value::Array(folders_json));
+        }
+        if done_count > 0 {
+            o.insert("done".into(), Value::Array(done_rows));
+            o.insert("doneCount".into(), Value::from(done_count));
+            o.insert("doneOpen".into(), Value::Bool(done_open));
+            o.insert("doneToggle".into(), Value::String(done_toggle));
+        }
+        o.insert("more".into(), Value::from(ths.len().saturating_sub(rows_len + done_rows_len + folder_shown)));
+        o.insert("rest".into(), Value::from(0u64));
+        o.insert("running".into(), Value::from(running_total));
+        o.insert("needsCount".into(), Value::from(needs_total));
+        o.insert("hasBoard".into(), Value::Bool(has_board));
+        o.insert("hasSchematic".into(), Value::Bool(has_board));
+        if fold_active {
+            o.insert("fold".into(), Value::String("project-fold".into()));
+            o.insert("folded".into(), Value::Bool(folded));
+            o.insert("under".into(), Value::from(under));
+        } else {
+            o.insert("fold".into(), Value::String(String::new()));
+            o.insert("folded".into(), Value::Bool(false));
+            o.insert("under".into(), Value::from(0u64));
+        }
+        if let Some(mv) = mark_val {
+            o.insert("mark".into(), mv);
+        }
+        o.insert("swarms".into(), Value::Array(live));
+        o.insert("group".into(), Value::String(gid.into()));
+        o.insert("archived".into(), Value::Bool(lookups.made_quiet(p)));
+        o.insert("quiet".into(), Value::Bool(lookups.is_quiet(p, c.now)));
+        o.insert("age".into(), Value::String(age(c.now, p.last_activity)));
+        if let Some(w) = wait.filter(|w| !w.due(c.now)) {
+            o.insert("waitTag".into(), Value::String(w.tag().into()));
+            o.insert("waitWhen".into(), Value::String(w.when(c.now)));
+            o.insert("waitOver".into(), Value::Bool(w.due(c.now)));
+            o.insert("wake".into(), Value::String(format!("{}\u{1f}", p.key)));
+        }
+        o.insert("menu".into(), menu_val);
+        o.insert("nav".into(), Value::String(p.key.as_ref().into()));
+        o.insert("off".into(), Value::Bool(off_val));
+        o.insert("dots".into(), dots_val);
+    }
     r
 }
 /// A subthread on show (New subthread opens on one, still empty) is listed one step in, right under its parent's row; the parent's row is

@@ -996,7 +996,7 @@ impl Worker {
         let b: Value = serde_json::from_str(v).unwrap_or(Value::Null);
         let (thread, purpose) = (b["thread"].as_str().unwrap_or("").to_string(), b["purpose"].as_str().unwrap_or("").to_string());
         let at = b["at"].as_u64().filter(|a| *a > 0).unwrap_or_else(now_s);
-        let title = { let m = self.hub.model.read().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
+        let title = { let m = self.hub.model().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
         let (e, home) = { let w = self.bots.world_read().await; (secret_order(&w, name, &thread, &secret_say(name, &purpose, &title, false), at), w.triage_thread()) };
         let Some(e) = e else { eprintln!("push: an agent asked for the secret {name} and there is no uberbot to alert the phones"); return };
         // the uberbot's conversation: the ask in its own words, linking to the masked box (a `tell:` line, as notify_person writes from a private turn)
@@ -1124,7 +1124,7 @@ impl Worker {
     async fn deliver(&mut self, mut items: Vec<Item>) {
         let now = now_s();
         let (devices, home) = { let w = self.bots.world_read().await; (w.devices.values().cloned().collect::<Vec<_>>(), w.triage_thread()) };
-        let title = { let m = self.hub.model.read().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
+        let title = { let m = self.hub.model().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
         let mut say = collapse(&items, &title, &home, &format!("{now}-{}", items.len()));
         let streamer = self.hub.setting("privacy.streamer").await.as_deref() == Some("on");
         if streamer {
@@ -1138,11 +1138,11 @@ impl Worker {
         let through = self.through_quiet(&say.reason).await;
         let badge = self.book.badge(self.asks());
         let sound = sound_on(self.hub.setting(SOUND).await.as_deref());
-        let root = crate::data::thread_root(&*self.hub.model.read().await, &say.thread);
+        let root = crate::data::thread_root(&*self.hub.model().await, &say.thread);
         let quick = if streamer { String::new() } else { crate::data::quick_approval(&self.hub,&root,&say.thread,&say.ask).unwrap_or_default() };
         let (kind, risk) = crate::data::ask_risk(&self.hub, &root, &say.ask);
         let needs = !say.ask.is_empty() || say.reason == "needs_you";
-        let project = { let m = self.hub.model.read().await; m.threads.get(&say.thread).map(|t| t.project.clone()).unwrap_or_default() };
+        let project = { let m = self.hub.model().await; m.threads.get(&say.thread).map(|t| t.project.clone()).unwrap_or_default() };
         let frame = apns::Frame::alert_with_sound(&say, badge, sound).treated(&treat(&say, &kind, risk, !quick.is_empty()), &quick).criteria(needs, &project, streamer);
         // for a phone whose own Focus hides names: the same alert, saying nothing
         let hidden = { let mut s = say.clone(); s.title = "Backplane".into(); s.body = "•••".into(); apns::Frame::alert_with_sound(&s, badge, sound).treated(&treat(&s, &kind, risk, false), "").criteria(needs, &project, true) };

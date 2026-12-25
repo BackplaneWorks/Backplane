@@ -734,27 +734,46 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
     plan_for_mode(st, o, true)
 }
 
+/// Fast-path `Plan` for `mode == "active"` (Focus/Active view): skips deleted-thread `latest` scans,
+/// `hidden`/`snoozed` shelves, per-project shelf sorts, project ordering, `swarms_by_proj`, and old
+/// settled threads (`settled_at + QUIET_DAYS <= now`) when a project has no subthreads.
+/// Produces 100% identical results for `active_keyed` / `active_keyed_opt` and `legacy`.
+pub fn plan_for_active_mode<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
+    plan_inner(st, o, true, true)
+}
+
 /// Like `plan`, but when `need_closed_settled` is false (e.g. projects mode with empty query),
 /// closed projects without subthreads only count settled threads instead of allocating/filling a `Vec<&str>`.
 pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool) -> Plan<'a> {
+    plan_inner(st, o, need_closed_settled, false)
+}
+
+fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, active_only: bool) -> Plan<'a> {
     prof!("present.sidebar.plan");
-    let mut kids_by: crate::state::FastMap<&str, Vec<(&str, u64)>> = crate::state::FastMap::default();
+    let tp_hint = st.pebble.thread_parents().size_hint().0;
+    let mut kids_by: crate::state::FastMap<&str, Vec<(&str, u64)>> = if tp_hint > 0 {
+        crate::state::FastMap::with_capacity_and_hasher(tp_hint / 2, Default::default())
+    } else {
+        crate::state::FastMap::default()
+    };
     let mut projects_with_kids: crate::state::FastSet<&str> = crate::state::FastSet::default();
-    let mut child_display_parent: crate::state::FastMap<&str, &str> = crate::state::FastMap::default();
-    if st.pebble.thread_parents().next().is_some() {
-        for (i, raw_p) in st.pebble.thread_parents() {
-            if raw_p.is_empty() || raw_p == i { continue }
-            let Some((k, t)) = st.threads.get_key_value(i) else { continue };
-            if t.deleted { continue }
-            let Some((pk, pt)) = st.threads.get_key_value(raw_p) else { continue };
-            if pt.deleted || pt.project != t.project || pt.archived != t.archived { continue }
-            let id = k.as_str();
-            let p = pk.as_str();
-            if !chain_ok_from_parent(st, id, p) { continue }
-            projects_with_kids.insert(t.project.as_str());
-            child_display_parent.insert(id, p);
-            kids_by.entry(p).or_default().push((id, t.created));
-        }
+    let mut child_display_parent: crate::state::FastMap<&str, &str> = if tp_hint > 0 {
+        crate::state::FastMap::with_capacity_and_hasher(tp_hint, Default::default())
+    } else {
+        crate::state::FastMap::default()
+    };
+    for (i, raw_p) in st.pebble.thread_parents() {
+        if raw_p.is_empty() || raw_p == i { continue }
+        let Some((k, t)) = st.threads.get_key_value(i) else { continue };
+        if t.deleted { continue }
+        let Some((pk, pt)) = st.threads.get_key_value(raw_p) else { continue };
+        if pt.deleted || pt.project != t.project || pt.archived != t.archived { continue }
+        let id = k.as_str();
+        let p = pk.as_str();
+        if !chain_ok_from_parent(st, id, p) { continue }
+        projects_with_kids.insert(t.project.as_str());
+        child_display_parent.insert(id, p);
+        kids_by.entry(p).or_default().push((id, t.created));
     }
     let has_child_parents = !child_display_parent.is_empty();
     let has_swarms = !st.swarm_of.is_empty();
@@ -787,9 +806,9 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         if (id.rsplit('~').next() == Some("scratch") && !id.contains('~')) || id.split_once('~').map_or(false, |(_, l)| l == "scratch") || is_chats(id) { continue }
         let proj_has_kid = projects_with_kids.contains(id.as_str());
         let is_open = o.open.contains(id.as_str());
-        let need_settled_sort = proj_has_kid && (is_open || !o.query.is_empty());
+        let need_settled_sort = !active_only && proj_has_kid && (is_open || !o.query.is_empty());
         let collect_settled = need_closed_settled || is_open || !o.query.is_empty();
-        let cap_settled = if !collect_settled || need_settled_sort { 0 } else { st.pebble.project_visible_count(id.as_str()) };
+        let cap_settled = if !collect_settled || need_settled_sort || active_only { 0 } else { st.pebble.project_visible_count(id.as_str()) };
         buckets.push(Bucket {
             id: id.as_str(),
             created: p.created,
@@ -849,6 +868,10 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
                     b.settled_count += 1;
                     if b.need_settled_sort {
                         b.settled_pairs.push((id.as_str(), t));
+                    } else if active_only {
+                        if b.proj_has_kid || t.settled_at.saturating_add(QUIET_DAYS) > o.now {
+                            b.settled_raw.push(id.as_str());
+                        }
                     } else if b.collect_settled {
                         b.settled_raw.push(id.as_str());
                     } else if b.proj_has_kid {
@@ -859,10 +882,11 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
                         }
                     }
                 }
-                Shelf::Hidden => b.hidden.push(id.as_str()),
-                Shelf::Snoozed => b.snoozed.push((id.as_str(), until)),
+                Shelf::Hidden => if !active_only { b.hidden.push(id.as_str()) },
+                Shelf::Snoozed => if !active_only { b.snoozed.push((id.as_str(), until)) },
             }
         }
+        if !active_only {
         if let Some(dels) = st.pebble.project_deleted_visible_ids(b.id) {
             for tid in dels {
                 let Some((id, t)) = st.threads.get_key_value(tid) else { continue };
@@ -882,18 +906,19 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
                 if touched > b.latest { b.latest = touched; }
             }
         }
+        }
     }
     let mut ps: Vec<Planned> = Vec::with_capacity(buckets.len());
     let mut kbuf = String::with_capacity(48);
     for mut b in buckets {
-        if b.pinned.len() > 1 {
+        if !active_only && b.pinned.len() > 1 {
             if b.pinned_has_key {
                 b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "pinned", ia, ta, ib, tb).then_with(|| ia.cmp(ib)));
             } else {
                 b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| ta.pinned_at.cmp(&tb.pinned_at).then_with(|| rank(tb).cmp(&rank(ta))).then_with(|| ia.cmp(ib)));
             }
         }
-        if b.active.len() > 1 {
+        if !active_only && b.active.len() > 1 {
             if b.active_has_key {
                 b.active.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "active", ia, ta, ib, tb).then_with(|| ia.cmp(ib)));
             } else {
@@ -906,7 +931,7 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         } else {
             b.settled_raw
         };
-        if b.snoozed.len() > 1 { b.snoozed.sort_unstable_by(|(ia, ua), (ib, ub)| ua.cmp(ub).then_with(|| ia.cmp(ib))); }
+        if !active_only && b.snoozed.len() > 1 { b.snoozed.sort_unstable_by(|(ia, ua), (ib, ub)| ua.cmp(ub).then_with(|| ia.cmp(ib))); }
         let raw = Shelves {
             pinned: b.pinned.into_iter().map(|(id, _)| id).collect(),
             active: b.active.into_iter().map(|(id, _)| id).collect(),
@@ -916,8 +941,25 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         };
         let sh = tree_shelves_owned(st, raw, b.proj_has_kid, &child_display_parent, &kids_by);
         let settled_count = if b.proj_has_kid { b.standalone_settled + sh.settled.len() } else { b.settled_count };
-        let key = if has_order_keys { kbuf.clear(); kbuf.push_str("project:"); kbuf.push_str(b.id); order_key_hex(st, &kbuf, "active") } else { "" };
+        let key = if !active_only && has_order_keys { kbuf.clear(); kbuf.push_str("project:"); kbuf.push_str(b.id); order_key_hex(st, &kbuf, "active") } else { "" };
         ps.push(Planned { id: b.id, created: b.created, latest: b.latest, key, sh, settled_sorted: b.need_settled_sort, settled_count, proj_has_kid: b.proj_has_kid });
+    }
+    let approvals: crate::state::FastSet<&str> = if st.ask_data.is_empty() {
+        crate::state::FastSet::default()
+    } else {
+        st.ask_data.iter().filter(|a| a.2 == "approval").map(|a| a.1.as_str()).collect()
+    };
+    if active_only {
+        return Plan {
+            st, o, kids_by, projects: ps,
+            order: Vec::new(),
+            by_id: Default::default(),
+            swarms_by_proj: Default::default(),
+            has_arch_open: false,
+            selected_ancestors: Vec::new(),
+            approvals,
+            older_n: 0,
+        };
     }
     // PSlot.before: keyed projects first, by key; then SRow.before. (`latest` is the group rank: live, quiet or older)
     ps.sort_unstable_by(|a, b| {
@@ -967,11 +1009,6 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
             cur = p;
         }
     }
-    let approvals: crate::state::FastSet<&str> = if st.ask_data.is_empty() {
-        crate::state::FastSet::default()
-    } else {
-        st.ask_data.iter().filter(|a| a.2 == "approval").map(|a| a.1.as_str()).collect()
-    };
     Plan { st, o, kids_by, projects: ps, order, by_id, swarms_by_proj, has_arch_open, selected_ancestors, approvals, older_n }
 }
 
@@ -1171,11 +1208,25 @@ impl Plan<'_> {
     /// Urg.display: how much a thread waits on the person (higher first): an approval, a question, a failure, a finished or stopped turn, work, idle; pinned ahead within each; a stall above all.
     fn urgency(&self, id: &str, t: &Thread) -> u64 {
         let pin = u64::from(t.pinned);
-        if signal::stalled(self.st, id) { return 12 + pin }
-        let n = signal::of_thread(self.st, id).unwrap_or(0);
+        if self.st.pebble.is_stalled(id) { return 12 + pin }
+        let n = signal::of_thread_ref(self.st, id, t);
         let word = signal::shown_k(signal::dot_name(signal::name(n), t.turn, t.pending), t.turn, t.pending);
         // a waiting approval (a permission or an approval ask: Side.want's word) above a question
-        let rank = match word { "blocked" => if want(self.st, id, "blocked") == "approval" { 8 } else { 7 }, "failed" => 6, "finished" => 5, "stopped" => 4, "active" | "waiting" => 2, _ => 0 };
+        let rank = match word {
+            "blocked" => {
+                let is_app = if self.st.pebble.has_open_ask(id) {
+                    self.approvals.contains(id)
+                } else {
+                    t.pending > 0
+                };
+                if is_app { 8 } else { 7 }
+            }
+            "failed" => 6,
+            "finished" => 5,
+            "stopped" => 4,
+            "active" | "waiting" => 2,
+            _ => 0,
+        };
         rank * 2 + pin
     }
     /// The Active view: every thread on a live shelf of any project, what needs the person first, newest first within each;
@@ -1186,24 +1237,55 @@ impl Plan<'_> {
     }
     /// `active` with each row's sort key, so the rows of several machines go in one order (`ActiveKey`, smaller first).
     pub fn active_keyed(&self, keep: &dyn Fn(&str, &str) -> bool) -> (Vec<(ActiveKey, Value)>, Vec<(ActiveKey, Value)>) {
+        let (l, f, _) = self.active_keyed_opt(keep, true);
+        (l, f)
+    }
+    /// Like `active_keyed`, but when `want_faded` is false (e.g. `active-settled` fold is closed and query is empty),
+    /// only counts recently-settled rows without sorting or building their JSON objects.
+    pub fn active_keyed_opt(&self, keep: &dyn Fn(&str, &str) -> bool, want_faded: bool) -> (Vec<(ActiveKey, Value)>, Vec<(ActiveKey, Value)>, usize) {
         let (st, o) = (self.st, self.o);
-        let mut live: Vec<(u64, u64, &str, &str)> = vec![]; let mut faded: Vec<(u64, &str, &str)> = vec![];
+        let mut live: Vec<(u64, u64, &str, &str)> = vec![];
+        let mut faded: Vec<(u64, &str, &str)> = vec![];
+        let mut faded_count = 0usize;
         for p in &self.projects {
             let ptitle = st.projects[p.id].title.as_str();
-            for id in p.sh.pinned.iter().chain(p.sh.active.iter()) { let t = &st.threads[*id]; if keep(&t.title, ptitle) { live.push((self.urgency(id, t), t.activity, id, p.id)); } }
-            for id in &p.sh.settled { let t = &st.threads[*id]; if t.settled_at.saturating_add(QUIET_DAYS) > o.now && keep(&t.title, ptitle) { faded.push((t.settled_at, id, p.id)); } }
+            for id in p.sh.pinned.iter().chain(p.sh.active.iter()) {
+                let t = &st.threads[*id];
+                if keep(&t.title, ptitle) { live.push((self.urgency(id, t), t.activity, id, p.id)); }
+            }
+            for id in &p.sh.settled {
+                let t = &st.threads[*id];
+                if t.settled_at.saturating_add(QUIET_DAYS) > o.now && keep(&t.title, ptitle) {
+                    faded_count += 1;
+                    if want_faded {
+                        faded.push((t.settled_at, id, p.id));
+                    }
+                }
+            }
         }
         live.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(b.2)));
-        faded.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        if want_faded {
+            faded.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        }
         let row = |id: &str, pid: &str, shelf: u8| {
             let t = &st.threads[id]; let kids = self.kids_by.get(id).map_or(0, |k| k.len());
             let r = Row { id, t, depth: 0, expanded: false, children: kids };
-            let mut j = thread_json(st, o, &r, shelf, 0);
-            j["project"] = json!(st.projects[pid].title); j["projectId"] = json!(q(o, pid)); j["faded"] = json!(shelf == 1);
+            let mut j = thread_json_pre(st, o, &r, shelf, 0, Some(&self.approvals));
+            if let Some(m) = j.as_object_mut() {
+                m.insert("project".into(), Value::String(st.projects[pid].title.clone()));
+                m.insert("projectId".into(), Value::String(q(o, pid)));
+                m.insert("faded".into(), Value::Bool(shelf == 1));
+            }
             j
         };
         use std::cmp::Reverse;
-        (live.iter().map(|(u, a, id, pid)| ((Reverse(*u), Reverse(*a)), row(id, pid, 0))).collect(), faded.iter().map(|(at, id, pid)| ((Reverse(0), Reverse(*at)), row(id, pid, 1))).collect())
+        let live_out = live.iter().map(|(u, a, id, pid)| ((Reverse(*u), Reverse(*a)), row(id, pid, 0))).collect();
+        let faded_out = if want_faded {
+            faded.iter().map(|(at, id, pid)| ((Reverse(0), Reverse(*at)), row(id, pid, 1))).collect()
+        } else {
+            Vec::new()
+        };
+        (live_out, faded_out, faded_count)
     }
 }
 
@@ -1457,6 +1539,104 @@ mod tests {
         let ids_exp: Vec<&str> = proj_exp["threads"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
         let r_pos = ids_exp.iter().position(|&x| x == "h|root").unwrap();
         assert_eq!(&ids_exp[r_pos + 1..r_pos + 3], &["h|c_early", "h|c_late"], "expanded children sorted by (created, id)");
+    }
+
+    #[test]
+    fn plan_for_active_mode_and_active_keyed_opt_parity() {
+        let now = 2_000_000_000u64;
+        let mut st = State::new();
+        for pi in 0..5usize {
+            let pid = format!("p{pi}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Proj {pi}"),"root":format!("/r/p{pi}"),"at":now - 500_000}));
+            // Live active thread
+            st.apply(&json!({"$":"ThreadCreated","id":format!("a{pi}"),"project":pid,"title":format!("Active {pi}"),"at":now - 100 - pi as u64}));
+            // Pinned thread
+            st.apply(&json!({"$":"ThreadCreated","id":format!("pin{pi}"),"project":pid,"title":format!("Pinned {pi}"),"at":now - 200 - pi as u64}));
+            st.apply(&json!({"$":"ThreadPinned","id":format!("pin{pi}"),"pinned":true,"at":now - 150}));
+            // Recently settled thread (within QUIET_DAYS)
+            st.apply(&json!({"$":"ThreadCreated","id":format!("rs{pi}"),"project":pid,"title":format!("RecentSettled {pi}"),"at":now - 1000}));
+            st.apply(&json!({"$":"ThreadSettled","id":format!("rs{pi}"),"manual":true,"at":now - 500 - pi as u64}));
+            // Old settled thread (older than QUIET_DAYS)
+            st.apply(&json!({"$":"ThreadCreated","id":format!("os{pi}"),"project":pid,"title":format!("OldSettled {pi}"),"at":now - 400_000}));
+            st.apply(&json!({"$":"ThreadSettled","id":format!("os{pi}"),"manual":true,"at":now - 350_000}));
+        }
+        // Approval ask on a0, question ask on a1, subthread under a2
+        st.apply(&json!({"$":"AskOpened","id":"ask1","thread":"a0","kind":"approval","tool":"Bash","detail":"ls","at":now - 10}));
+        st.apply(&json!({"$":"AskOpened","id":"ask2","thread":"a1","kind":"question","tool":"","detail":"?","at":now - 10}));
+        st.apply(&json!({"$":"ThreadCreated","id":"kid2","project":"p2","title":"Kid","at":now - 50}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.kid2","value":"a2","at":now - 49}));
+
+        let open = HashSet::new();
+        let o = Opts { hub: "h", now, selected: "a0", open: &open, older_open: false, query: "" };
+        let keep = |_t: &str, _p: &str| true;
+        let full = plan(&st, &o);
+        let active = plan_for_active_mode(&st, &o);
+
+        let (exp_live, exp_faded) = full.active_keyed(&keep);
+        let (got_live_open, got_faded_open, got_count_open) = active.active_keyed_opt(&keep, true);
+        let (got_live_closed, got_faded_closed, got_count_closed) = active.active_keyed_opt(&keep, false);
+
+        assert_eq!(got_live_open, exp_live);
+        assert_eq!(got_faded_open, exp_faded);
+        assert_eq!(got_count_open, exp_faded.len());
+        assert_eq!(got_live_closed, exp_live);
+        assert!(got_faded_closed.is_empty());
+        assert_eq!(got_count_closed, exp_faded.len());
+        assert_eq!(active.legacy(false), full.legacy(false));
+        assert_eq!(active.legacy(true), full.legacy(true));
+    }
+
+    /// Run with: `scripts/cargo-q test --release --offline --bin backplane-hub perf_bench_active_mode_plan_14k -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn perf_bench_active_mode_plan_14k() {
+        let now = 1_780_000_000u64;
+        let mut st = State::new();
+        let n_projs = 109usize;
+        for pi in 0..n_projs {
+            let pid = format!("p{pi:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:03}"),"root":format!("/home/user/proj-{pi:03}"),"at":now - 86_400 * (pi as u64 + 1)}));
+        }
+        let mut tid_seq = 0usize;
+        for ti in 0..9_085usize {
+            tid_seq += 1;
+            let pi = ti % n_projs;
+            let pid = format!("p{pi:03}");
+            let tid = format!("t{tid_seq:05}");
+            let at = now.saturating_sub(60 * ((ti / n_projs) as u64 + 1) + (pi as u64) * 1800);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {tid_seq}"),"at":at}));
+            if ti >= n_projs * 2 {
+                // Mix of recently-settled (within QUIET_DAYS) and older settled threads
+                let sat = if ti < n_projs * 10 { now - 3600 - (ti as u64) } else { now - 400_000 - (ti as u64) };
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":sat}));
+            }
+        }
+        st.rebuild_pebble_index();
+        let open = HashSet::new();
+        let o = Opts { hub: "h1", now, selected: "t00001", open: &open, older_open: false, query: "" };
+        let keep = |_t: &str, _p: &str| true;
+        let iters = 20usize;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let p = plan_for_mode(&st, &o, true);
+            std::hint::black_box(p.active_keyed(&keep));
+        }
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let p = plan_for_active_mode(&st, &o);
+            std::hint::black_box(p.active_keyed_opt(&keep, false));
+        }
+        let new_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH ACTIVE MODE PLAN + ACTIVE_KEYED (109p, 9.1k threads, settled closed):\n\
+             - old (plan_for_mode(true) + active_keyed):           {old_ms:.3} ms\n\
+             - new (plan_for_active_mode + active_keyed_opt(off)): {new_ms:.3} ms ({:.2}x faster)",
+            old_ms / new_ms.max(0.0001),
+        );
     }
 }
 

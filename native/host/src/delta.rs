@@ -495,54 +495,96 @@ fn diff_plain<'a>(
             true
         }
         (Value::Object(a), Value::Object(b)) => {
-            if a.len() == b.len() {
+            let len = a.len();
+            if len == b.len() {
                 let ops_mark = ops.len();
                 let fuel_mark = *fuel;
                 let mut matched = true;
-                for ((ka, x), (kb, y)) in a.iter().zip(b.iter()) {
-                    if ka != kb {
-                        matched = false;
-                        break;
-                    }
-                    if *fuel == 0 { return false }
-                    *fuel -= 1;
-                    if std::ptr::eq(x, y) {
-                        continue;
-                    }
-                    match (x, y) {
-                        (Value::Null, Value::Null) => continue,
-                        (Value::Bool(u), Value::Bool(v)) => {
-                            if u != v {
-                                at.push(StepRef::Key(ka.as_str()));
-                                ops.push(Op::Set(materialize_path(at), y.clone()));
-                                at.pop();
-                            }
-                            continue;
+                if *fuel >= len {
+                    *fuel -= len;
+                    for ((ka, x), (kb, y)) in a.iter().zip(b.iter()) {
+                        if ka != kb {
+                            matched = false;
+                            break;
                         }
-                        (Value::Number(u), Value::Number(v)) => {
-                            if u != v {
-                                at.push(StepRef::Key(ka.as_str()));
-                                ops.push(Op::Set(materialize_path(at), y.clone()));
-                                at.pop();
+                        match (x, y) {
+                            (Value::Null, Value::Null) => continue,
+                            (Value::Bool(u), Value::Bool(v)) => {
+                                if u != v {
+                                    at.push(StepRef::Key(ka.as_str()));
+                                    ops.push(Op::Set(materialize_path(at), y.clone()));
+                                    at.pop();
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                        (Value::String(u), Value::String(v)) => {
-                            if u != v {
-                                at.push(StepRef::Key(ka.as_str()));
-                                ops.push(Op::Set(materialize_path(at), y.clone()));
-                                at.pop();
+                            (Value::Number(u), Value::Number(v)) => {
+                                if u != v {
+                                    at.push(StepRef::Key(ka.as_str()));
+                                    ops.push(Op::Set(materialize_path(at), y.clone()));
+                                    at.pop();
+                                }
+                                continue;
                             }
-                            continue;
+                            (Value::String(u), Value::String(v)) => {
+                                if u != v {
+                                    at.push(StepRef::Key(ka.as_str()));
+                                    ops.push(Op::Set(materialize_path(at), y.clone()));
+                                    at.pop();
+                                }
+                                continue;
+                            }
+                            (Value::Array(u), Value::Array(v)) if u.is_empty() && v.is_empty() => continue,
+                            (Value::Object(u), Value::Object(v)) if u.is_empty() && v.is_empty() => continue,
+                            _ => {}
                         }
-                        (Value::Array(u), Value::Array(v)) if u.is_empty() && v.is_empty() => continue,
-                        (Value::Object(u), Value::Object(v)) if u.is_empty() && v.is_empty() => continue,
-                        _ => {}
+                        *fuel += 1;
+                        at.push(StepRef::Key(ka.as_str()));
+                        if !diff_plain(x, y, at, ops, fuel) { return false }
+                        at.pop();
                     }
-                    *fuel += 1;
-                    at.push(StepRef::Key(ka.as_str()));
-                    if !diff_plain(x, y, at, ops, fuel) { return false }
-                    at.pop();
+                } else {
+                    for ((ka, x), (kb, y)) in a.iter().zip(b.iter()) {
+                        if ka != kb {
+                            matched = false;
+                            break;
+                        }
+                        if *fuel == 0 { return false }
+                        *fuel -= 1;
+                        match (x, y) {
+                            (Value::Null, Value::Null) => continue,
+                            (Value::Bool(u), Value::Bool(v)) => {
+                                if u != v {
+                                    at.push(StepRef::Key(ka.as_str()));
+                                    ops.push(Op::Set(materialize_path(at), y.clone()));
+                                    at.pop();
+                                }
+                                continue;
+                            }
+                            (Value::Number(u), Value::Number(v)) => {
+                                if u != v {
+                                    at.push(StepRef::Key(ka.as_str()));
+                                    ops.push(Op::Set(materialize_path(at), y.clone()));
+                                    at.pop();
+                                }
+                                continue;
+                            }
+                            (Value::String(u), Value::String(v)) => {
+                                if u != v {
+                                    at.push(StepRef::Key(ka.as_str()));
+                                    ops.push(Op::Set(materialize_path(at), y.clone()));
+                                    at.pop();
+                                }
+                                continue;
+                            }
+                            (Value::Array(u), Value::Array(v)) if u.is_empty() && v.is_empty() => continue,
+                            (Value::Object(u), Value::Object(v)) if u.is_empty() && v.is_empty() => continue,
+                            _ => {}
+                        }
+                        *fuel += 1;
+                        at.push(StepRef::Key(ka.as_str()));
+                        if !diff_plain(x, y, at, ops, fuel) { return false }
+                        at.pop();
+                    }
                 }
                 if !matched {
                     ops.truncate(ops_mark);

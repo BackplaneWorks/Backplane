@@ -391,7 +391,8 @@ impl SidebarMap {
         let mut reused: Vec<(String, crate::retained::Packed)> = Vec::with_capacity(fields.len());
         let mut fresh = serde_json::Map::new();
         for (k, v) in fields {
-            if !matches!(k.as_str(), "sections" | "projects") {
+            let skip_reuse = k == "sections" || (k == "projects" && !v.as_array().is_some_and(Vec::is_empty));
+            if !skip_reuse {
                 if let Some(p) = prev.field(&k) {
                     if p.is_hot() {
                         let mut budget = Self::REUSE_NODE_BUDGET;
@@ -2873,7 +2874,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         let open: HashSet<String>=session["open"].as_object().into_iter().flatten().filter(|(_,v)|v.as_bool()==Some(true)).map(|(k,_)|k.clone()).collect();
         // a search unfolds the older projects too (Side.unfolded)
         let opts=sidebar::Opts { hub,now:now_s,selected:side_sel,open:&open,older_open:flag(&session,"old-projects") || !query.is_empty(),query:&query };
-        let plan_opt = (!skip_plan).then(|| sidebar::plan_for_mode(st, &opts, mode == "active"));
+        let plan_opt = (!skip_plan).then(|| {
+            if mode == "active" {
+                sidebar::plan_for_active_mode(st, &opts)
+            } else {
+                sidebar::plan_for_mode(st, &opts, false)
+            }
+        });
         let fopen: HashSet<String>;
         let fopts;
         let fplans: Vec<(&str,&State,sidebar::Plan)>=if skip_plan || far.is_empty() { vec![] } else {
@@ -2882,10 +2889,17 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             for (f,l) in un_far.iter() { if open.contains(l) { fo.insert(f.clone()); } if open.contains(&format!("arch:{l}")) { fo.insert(format!("arch:{f}")); } }
             fopen = fo;
             fopts = sidebar::Opts { open:&fopen,..opts };
-            far.iter().filter(|(_,f)|!f.projects.is_empty()).map(|(m,f)|(m.as_str(),*f,sidebar::plan(f,&fopts))).collect()
+            far.iter().filter(|(_,f)|!f.projects.is_empty()).map(|(m,f)| {
+                let fp = if mode == "active" { sidebar::plan_for_active_mode(f, &fopts) } else { sidebar::plan(f, &fopts) };
+                (m.as_str(), *f, fp)
+            }).collect()
         };
         let (projects, projects_page) = if skip_plan {
             (vec![], Value::Null)
+        } else if mode == "active" {
+            let selected_project = st.threads.get(side_sel).map(|t| t.project.as_str()).unwrap_or("");
+            let (_, projects_page) = ns.slice_ids(&[], "projects", "", ns.project_limit(), selected_project);
+            (vec![], projects_page)
         } else {
         prof!("present.unified.projects");
         let plan = plan_opt.as_ref().unwrap();
@@ -3362,23 +3376,26 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         // the Active view: what needs the person first, then the recently settled folded under "Settled N" (a search shows them)
         let plan = plan_opt.as_ref().unwrap();
         if mode=="active" {
+            let open=flag(&session,"active-settled") || !query.is_empty();
             let keep=|title:&str,proj:&str| query.is_empty() || fuzzy_hit(title,&query) || fuzzy_hit(proj,&query);
-            let (live,faded)=if here_on { plan.active_keyed(&keep) } else { (vec![],vec![]) };
+            let (live,faded,mut faded_len)=if here_on { plan.active_keyed_opt(&keep, open) } else { (vec![],vec![],0) };
             let (mut lives,mut fadeds)=(vec![live],vec![faded]);
-            for (m,_,fp) in fplans.iter().filter(|(m,_,_)|mpick.is_empty() || *m==mpick) { let (mut l,mut f)=fp.active_keyed(&keep);
+            for (m,_,fp) in fplans.iter().filter(|(m,_,_)|mpick.is_empty() || *m==mpick) {
+                let (mut l,mut f,fc)=fp.active_keyed_opt(&keep, open);
+                faded_len += fc;
                 // a linked machine's thread names its machine, and the project it is shown in here
                 for r in l.iter_mut().chain(f.iter_mut()).map(|x|&mut x.1) { r["machine"]=json!(m); r["mark"]=un.mark(m); let fid=text(r,"projectId").strip_prefix(&format!("{hub}|")).unwrap_or("").to_string(); if let Some(lp)=un.far.get(&fid).and_then(|l|st.projects.get(l).or_else(||far.iter().find_map(|(_,f)|f.projects.get(l))).map(|p|(l,p))) { r["projectId"]=json!(format!("{hub}|{}",lp.0)); r["project"]=json!(lp.1.title); } }
-                lives.push(l); fadeds.push(f); }
+                lives.push(l);
+                if open { fadeds.push(f); }
+            }
             // every machine's rows in one order: what needs the person first, then the newest
             let live: Vec<Value>=sidebar::merge_ordered(lives,&|x|x.0).into_iter().map(|x|x.1).collect();
-            let faded: Vec<Value>=sidebar::merge_ordered(fadeds,&|x|x.0).into_iter().map(|x|x.1).collect();
-            let open=flag(&session,"active-settled") || !query.is_empty();
-            let faded_len = faded.len();
+            let faded_rows: Vec<Value>=if open { sidebar::merge_ordered(fadeds,&|x|x.0).into_iter().map(|x|x.1).collect() } else { vec![] };
             shown["active"] = Value::Array(live);
             let mut as_map = serde_json::Map::with_capacity(3);
             as_map.insert("count".into(), json!(faded_len));
             as_map.insert("open".into(), Value::Bool(open));
-            as_map.insert("rows".into(), Value::Array(if open { faded } else { vec![] }));
+            as_map.insert("rows".into(), Value::Array(faded_rows));
             shown["activeSettled"] = Value::Object(as_map);
         }
         // Conversation history: the Scratch chats. 0.14 stopped new ones and kept these; a search opens the group by itself, and the palette jumps to any of them
