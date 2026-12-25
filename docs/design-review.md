@@ -65,7 +65,8 @@ first in `skipped`, and nothing takes it for the design's review.
 disk), else a run of scope `order` first; the record carries that run's fingerprint, so a save since then leaves it stale (the answer says
 `current: false`); its must-changes lead the issues and make the verdict "issues" whatever the agent says; `review.md` is the run's findings with the
 agent's notes. A DRC or ERC that did not run (`not_run`: failed, put off, not started or not
-ended in 5 minutes) leads the issues ("DRC did not run on the saved board: <why>"), so the gate asks the person; a project with no board
+ended in 5 minutes) leads the issues ("DRC did not run on the saved board: <why>"), so the gate asks the person. Such a run is never
+answered from again: the next `record` runs what is missing (a DRC still running is waited for, not started over). A project with no board
 has no DRC to run, one with no schematic no ERC. The Buy gate is unchanged: a review older than the design or the rules it was checked against is stale and
 asks again. So does a record of an older hub, which did not note the rules (`docs/order.md`, Manufacturing reviews). `rev` is made of file
 times: it decides whether a kept run is used again, never whether a record is current (a fresh checkout has new times).

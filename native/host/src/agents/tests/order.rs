@@ -290,7 +290,8 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
 
 /// A stand-in kicad-cli. Each run is a line in `$BP_REVIEW_DIR/runs`. DRC and ERC report one violation: the `VER_..` word of the file they
 /// read, an error when it says bad, so a result says which version of the design it is of. The n-th Gerber export (a step after the DRC)
-/// waits while `$BP_REVIEW_DIR/hold-n` is there; the DRC fails while `$BP_REVIEW_DIR/fail` is.
+/// waits while `$BP_REVIEW_DIR/hold-n` is there; the DRC fails while `$BP_REVIEW_DIR/fail` is,
+/// and does not end while `$BP_REVIEW_DIR/long` is; the ERC fails while `$BP_REVIEW_DIR/fail-erc` is.
 const REVIEW_CLI: &str = r#"#!/bin/sh
 out=; prev=; last=; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; last=$a; done
 for a in "$@"; do case "$a" in *.kicad_pcb|*.kicad_sch) last=$a;; esac; done
@@ -299,20 +300,20 @@ v=$(sed -n 's/.*\(VER_[a-z0-9]*\).*/\1/p' "$last" 2>/dev/null | head -n 1)
 sev=warning; case "$v" in *bad*) sev=error;; esac
 one="[{\"type\":\"clearance\",\"severity\":\"$sev\",\"description\":\"$v\",\"items\":[]}]"
 case "$1 $2" in
-'pcb drc') [ -e "$BP_REVIEW_DIR/fail" ] && { echo 'the board could not be loaded' >&2; exit 3; }; echo "{\"violations\":$one,\"unconnected_items\":[],\"schematic_parity\":[]}" > "$out";;
-'sch erc') echo "{\"sheets\":[{\"path\":\"/\",\"violations\":$one}]}" > "$out";;
+'pcb drc') [ -e "$BP_REVIEW_DIR/fail" ] && { echo 'the board could not be loaded' >&2; exit 3; }; while [ -e "$BP_REVIEW_DIR/long" ]; do sleep 0.05; done; echo "{\"violations\":$one,\"unconnected_items\":[],\"schematic_parity\":[]}" > "$out";;
+'sch erc') [ -e "$BP_REVIEW_DIR/fail-erc" ] && exit 3; echo "{\"sheets\":[{\"path\":\"/\",\"violations\":$one}]}" > "$out";;
 'pcb export') n=$(grep -c 'pcb export' "$BP_REVIEW_DIR/runs"); while [ -e "$BP_REVIEW_DIR/hold-$n" ]; do sleep 0.05; done; echo 'G04*' > "$out/a-F_Cu.gtl";;
 *) exit 1;;
 esac
 "#;
 /// One case in a process of its own: the check loop and what it knows are the process's, and so is the environment.
 fn review_case(case: &str) {
-    let d = dir(&format!("or-files-{case}")); let cli = d.join("kicad-cli");
+    let d = dir(&format!("or-files-{case}")); let cli = d.join("review-cli"); // not "kicad-cli": the check loop puts a check off while it sees one that is not its own, of the tests beside this too
     std::fs::write(&cli, REVIEW_CLI).unwrap(); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, std::env::current_exe().unwrap());
     c.args(["agents::tests::order::review_probe", "--exact", "--nocapture", "--test-threads=1"]).env("BP_REVIEW_PROBE", case).env("BP_REVIEW_DIR", &*d)
         .env("BACKPLANE_KICAD_CLI", &cli).env("BACKPLANE_STOCK_KICAD_CLI", d.join("none")).env("BACKPLANE_PCBPARTS_URL", "http://127.0.0.1:9/mcp")
-        .env("BACKPLANE_CHECKS_FREE_MB", if case == "memory" { "100" } else { "64000" }).env("BACKPLANE_REVIEW_WAIT_SECS", if ["never", "memory"].contains(&case) { "4" } else { "300" }).env("BACKPLANE_CHECKS_NO_SCOPE", "1");
+        .env("BACKPLANE_CHECKS_FREE_MB", if case == "memory" { "100" } else { "64000" }).env("BACKPLANE_REVIEW_WAIT_SECS", if ["never", "memory", "long"].contains(&case) { "4" } else { "300" }).env("BACKPLANE_CHECKS_NO_SCOPE", "1");
     let o = c.output().unwrap(); let out = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && out.contains("review_probe ... ok"), "{out}{}", String::from_utf8_lossy(&o.stderr));
 }
@@ -328,6 +329,8 @@ fn review_case(case: &str) {
 #[cfg(unix)] #[test] fn an_order_does_not_pass_on_a_drc_that_failed() { review_case("fails") }
 #[cfg(unix)] #[test] fn an_order_does_not_pass_on_a_drc_that_never_started() { review_case("never") }
 #[cfg(unix)] #[test] fn an_order_does_not_pass_on_a_drc_put_off_for_memory() { review_case("memory") }
+#[cfg(unix)] #[test] fn an_order_takes_a_long_drc_once_it_has_ended() { review_case("long") }
+#[cfg(unix)] #[test] fn an_order_does_not_run_a_good_drc_again_for_a_failed_erc() { review_case("erc") }
 #[cfg(unix)] #[test] fn a_review_does_not_take_a_drc_of_unsaved_edits() { review_case("unsaved") }
 #[cfg(unix)] #[test] fn a_project_without_a_board_is_ordered_without_a_drc() { review_case("noboard") }
 
@@ -350,6 +353,10 @@ fn review_case(case: &str) {
     let review = |scope: &'static str| { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "design_review", json!({"scope": scope})).await; assert!(ok, "{t}"); } };
     let record = || { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "order_review", json!({"action":"record","verdict":"ok","summary":"fine"})).await; assert!(ok, "{t}"); serde_json::from_str::<Value>(&t).unwrap() } };
     let check = || { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "order_review", json!({"action":"check"})).await; assert!(ok, "{t}"); serde_json::from_str::<Value>(&t).unwrap() } };
+    // the check loop has started this many of them by itself (it may put a check off for a kicad-cli of another test, longer than a short wait)
+    let started = |drc: usize, erc: usize| { let tmp = tmp.clone(); async move { let end = Instant::now() + Duration::from_secs(120);
+        loop { let t = std::fs::read_to_string(tmp.join("runs")).unwrap_or_default(); let of = |k: &str| t.lines().filter(|l| *l == k).count();
+            if of("pcb drc") >= drc && of("sch erc") >= erc { return } assert!(Instant::now() < end, "not started: {t}"); tokio::time::sleep(Duration::from_millis(50)).await } } };
     let exports = |n: usize| { let tmp = tmp.clone(); async move { let end = Instant::now() + Duration::from_secs(60);
         while std::fs::read_to_string(tmp.join("runs")).unwrap_or_default().lines().filter(|l| *l == "pcb export").count() < n { assert!(Instant::now() < end, "no export {n}"); tokio::time::sleep(Duration::from_millis(20)).await } } };
     let gate = || { let ag = r.ag.clone(); async move { call(&ag, "order_review", json!({"action":"gate"})).await.1 } };
@@ -422,15 +429,37 @@ fn review_case(case: &str) {
             assert!(gate().await.contains("found issues")); let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "AskOpened"))).await;
             assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["text"].as_str().unwrap().contains(why)), "the person is told: {ev:?}");
             assert!(ev.iter().any(|e| is(e, "AskOpened") && e["options"] == "Fix them first\nOrder anyway"), "{ev:?}");
-            // it runs again: the same files pass with nothing saved
-            std::fs::remove_file(tmp.join("fail")).unwrap(); review("order").await; assert_eq!(record().await["verdict"], "ok"); assert!(gate().await.contains("current and passed"));
+            // recorded again with the cause still there: one more try, and the person is asked again
+            let n = runs("pcb drc"); assert_eq!(record().await["verdict"], "issues"); assert_eq!(runs("pcb drc"), n + 1, "tried once more, once");
+            // and with it gone: the same files pass, with nothing saved and no review asked for
+            std::fs::remove_file(tmp.join("fail")).unwrap(); assert_eq!(record().await["verdict"], "ok"); assert_eq!(runs("pcb drc"), n + 2);
+            assert_eq!(read("review.json")["issues"], json!([])); assert!(gate().await.contains("current and passed"));
+            assert_eq!(record().await["verdict"], "ok"); assert_eq!(runs("pcb drc"), n + 2, "a run in which all ran is kept");
         }
         "never" | "memory" => {
             let out = record().await; assert_eq!(out["verdict"], "issues", "{out}"); let is = read("review.json")["issues"].clone();
-            let why = if case == "never" { "it had not started after 4 seconds" } else { "it was put off for 4 seconds (low memory (100 MB free" };
+            let why = if case == "never" { "it had not started after 4 seconds" } else { "it was put off for 4 seconds (" };
             assert!(is[0].as_str().unwrap().starts_with(&format!("DRC did not run on the saved board: {why}")), "{is}");
             assert!(is[1].as_str().unwrap().starts_with(&format!("ERC did not run on the saved schematic: {why}")), "{is}");
             assert!(gate().await.contains("found issues"));
+            // recorded again with the cause still there: a round of waiting (4 s here), not one after the other ("fails" counts the tries)
+            let t = Instant::now(); assert_eq!(record().await["verdict"], "issues"); assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+            if case == "never" { // and with it gone
+                crate::files::kicad::checkrun::start(&r.hub); started(1, 1).await; assert_eq!(record().await["verdict"], "ok"); assert_eq!(drc(&read("design-review.json")), ["VER_one"]); assert!(gate().await.contains("current and passed"));
+            }
+        }
+        "long" => {
+            let n = runs("pcb drc"); std::fs::write(tmp.join("long"), "").unwrap(); save("two"); started(n + 1, 0).await;
+            assert_eq!(record().await["verdict"], "issues"); assert_eq!(read("review.json")["issues"], json!(["DRC did not run on the saved board: it had not ended after 4 seconds"]));
+            // recorded again while that DRC still runs: its result is taken when it ends, no other is started
+            let t = tokio::spawn(record()); tokio::time::sleep(Duration::from_millis(500)).await; std::fs::remove_file(tmp.join("long")).unwrap();
+            assert_eq!(t.await.unwrap()["verdict"], "ok"); assert_eq!(drc(&read("design-review.json")), ["VER_two"]); assert_eq!(runs("pcb drc"), n + 1);
+        }
+        "erc" => {
+            std::fs::write(tmp.join("fail-erc"), "").unwrap(); std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch2))").unwrap();
+            assert_eq!(record().await["verdict"], "issues"); let is = read("review.json")["issues"].clone(); assert_eq!(is.as_array().unwrap().len(), 1, "{is}");
+            assert!(is[0].as_str().unwrap().starts_with("ERC did not run on the saved schematic: "), "{is}"); let n = runs("pcb drc");
+            std::fs::remove_file(tmp.join("fail-erc")).unwrap(); assert_eq!(record().await["verdict"], "ok"); assert_eq!(runs("pcb drc"), n, "the DRC was good");
         }
         "unsaved" => {
             crate::files::kicad::checkrun::pretend_unsaved_drc(&d.join("a.kicad_pro").to_string_lossy(), "VER_unsaved"); let n = runs("pcb drc");

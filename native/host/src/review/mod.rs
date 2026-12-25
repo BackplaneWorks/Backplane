@@ -535,7 +535,10 @@ fn kept_order(root: &Path, fingerprint: &str) -> Option<Value> {
 }
 /// The kept order review, when it is of the design as it is now: by its fingerprint, and by the files its DRC and ERC ran on. A run kept
 /// before both were taken of the same files can carry this design's fingerprint and an older design's DRC.
-pub fn current(root: &Path) -> Option<Value> { kept_order(root, &crate::settings::order::fingerprint(root)).filter(|v| rev_is(&v["rev"], &revs_now(root))) }
+pub fn current(root: &Path) -> Option<Value> { kept_order(root, &crate::settings::order::fingerprint(root)).filter(|v| rev_is(&v["rev"], &revs_now(root)) && all_ran(v)) }
+/// Whether DRC and ERC ran in a kept run, those the project has. One in which they did not is not answered from again: what was in the way
+/// (no KiCad, no memory, a DRC of seven minutes) may be gone, and no file changes with that.
+fn all_ran(v: &Value) -> bool { v["not_run"].as_array().is_some_and(Vec::is_empty) }
 
 /// The tool's answer: the run's summary and its findings (the first `max`), each with its id, severity in the review's words, where and the fix.
 pub fn answer(v: &Value, max: usize) -> Value {
@@ -658,6 +661,7 @@ mod tests {
         let run = run_json(1, "order", "fp", &Value::Null, &fs, &skipped, 0);
         let mut cached = run.clone();
         cached["fingerprint"] = json!(crate::settings::order::fingerprint(&root));
+        cached["not_run"] = json!([]);
         put(root.join(FILE), &cached.to_string());
         assert!(current(&root).is_some());
         cached["scope"] = json!("save");
