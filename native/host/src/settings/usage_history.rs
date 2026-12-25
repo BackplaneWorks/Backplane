@@ -509,7 +509,10 @@ pub fn view(h: &History, people: &[Value], zone: &str, now: u64, frame: &str) ->
             let tone = match s(b, "tone") { "ok" if runs_out > 0 => "warn", t => t };
             let lead = leads(w, &bars);
             let slot = h.slots.get(&format!("{hist}|{}", if lead { f } else { "" })).copied().unwrap_or(NEUTRAL);
-            let who = if s(e, "title") == s(l, "title") { "" } else { s(e, "title") };
+            // two accounts of one email are told apart by the name the person gave one of them
+            let two = e["logins"].as_array().into_iter().flatten().any(|x| x["provider"] == l["provider"] && s(x, "hist") != raw && !s(x, "hist").is_empty());
+            let (title, label) = (s(e, "title"), s(l, "label"));
+            let who = if title == s(l, "title") { String::new() } else if two && !label.is_empty() && !label.eq_ignore_ascii_case(title) { format!("{title} · {label}") } else { title.to_string() };
             let one = json!({"id":id,"ids":[id],"provider":l["provider"],"name":l["title"],"who":who,"window":b["name"],"slot":slot,"main":lead,"used":used,"text":format!("{}%", used.round() as u64),"tone":tone,"at":at,
                 "reset":reset,"resets":if reset > 0 { format!("resets in {}", span(reset - now)) } else { String::new() },
                 "pace":pace.map_or(String::new(), |(v, u)| if v < 0.05 { "steady".to_string() } else { format!("+{}%/{u}", if v < 10.0 { r1(v).to_string() } else { v.round().to_string() }) }),
@@ -910,6 +913,18 @@ mod tests {
         b.told(&(0..5000).map(|_| turn(1)).collect::<Vec<_>>(), 1); b.open(T, |h| h);
         b.told(&[json!({"$":"Other"}), turn(7)], 5001); // `committed` and `imported` both come here
         let g = b.lock(); assert_eq!((g.h.tokens["codex"][0].1, g.h.tokens["codex"][0].2, g.h.seq), (5007, 5001, 5002));
+    }
+    #[test] fn two_accounts_of_one_email_are_two_named_lines_that_go_on_from_the_log() {
+        let al = |used: u64| json!({"state":"ok","at":T - 600,"email":"sam@example.com","windows":[{"scope":"codex","window_minutes":300,"used_percent":used}]});
+        let set = |k: &str, v: Value, at: u64| json!({"$":"SettingSet","key":k,"value":v.to_string(),"at":at}).to_string(); let who = json!({"state":"known","email":"sam@example.com","plan":"pro","account":"acct-1","org":""});
+        let (mut h, mut w) = (History::default(), json!({}));
+        fold(&mut h, &mut w, &set("accounts.inventory", json!({"defaultLogin":{"codex":who},"profiles":[]}), T - 700), 0); fold(&mut h, &mut w, &set("allowance.codex", al(10), T - 600), 0);
+        assert_eq!(h.lines.len(), 1);
+        let mut now = al(20); now["at"] = json!(T - 60); let mut other = al(70); other["at"] = json!(T - 60);
+        let p = super::super::accounts_people::people(&json!({"default_login":{"codex":who},"default_allowance_codex":now,"profiles":[{"id":"b","provider":"codex","label":"Work","state":"connected","epoch":1,"identity":{"email":"sam@example.com","account":"acct-2"},"allowance":other}]}), "", T);
+        h.note(&p); let v = view(&h, &p, "", T, "24h"); let s = group(&v, "300")["series"].as_array().unwrap().clone();
+        assert_eq!(s.iter().map(|s| (s["who"].as_str().unwrap(), s["used"].as_f64().unwrap(), s["segs"][0]["pts"].as_array().unwrap().len())).collect::<Vec<_>>(), [("sam@example.com", 20.0, 2), ("sam@example.com · Work", 70.0, 1)], "the login's line goes on from the log's reading");
+        assert_ne!(s[0]["slot"], s[1]["slot"]);
     }
     #[test] fn only_a_full_window_says_how_long_an_account_is_out() {
         let mut p = person("a@example.com", "", T, json!([bar("300", 100.0, T + 3600), bar("10080", 20.0, T + 400_000)])); p[0]["logins"][0]["out"] = json!(true);

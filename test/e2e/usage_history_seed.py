@@ -40,7 +40,7 @@ mood = {p: 1.0 for p in ACC}; last = {}
 off = (now - 3 * 86400 - 5 * 3600, now - 3 * 86400 - 2 * 3600)  # the hub's machine was off for three hours
 e("ProjectCreated", start, id="p1", title="lamp", root=ROOT)
 for p in ACC: e("ThreadCreated", start, id=f"t-{p}", project="p1", title={"claude": "Firmware refactor", "codex": "Bring-up tests", "antigravity": "Datasheet notes", "grok": "Part search"}[p], env="local", branch="", worktree="", provider=p, model="")
-if not EMPTY: setting("accounts.inventory", json.dumps({"version": 1, "revision": 1, "profiles": [], "defaultLogin": {p: {"state": "known", "email": ACC[p]["email"], "plan": "max" if p == "claude" else "pro", "org": "org-" + p} for p in ("claude", "codex")}, "error": ""}), start)
+if not EMPTY: setting("accounts.inventory", json.dumps({"version": 1, "revision": 1, "profiles": [], "defaultLogin": {p: {"state": "known", "email": ACC[p]["email"], "plan": "max" if p == "claude" else "pro", **({"org": "org-claude"} if p == "claude" else {"account": "acc1"})} for p in ("claude", "codex")}, "error": ""}), start)
 n = 0
 for t in range(start, now + 1, STEP):
     for p, a in ACC.items():

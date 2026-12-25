@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -299,7 +300,8 @@ private fun UsageRow(g: UGroup, s: USeries, on: Boolean, whenAt: Double?, said: 
     // at the largest text the account has a line of its own, and the reset is written out
     val large = LocalDensity.current.fontScale >= 1.5f
     val value = if (!reading) s.text else if (said == null) "–" else if (g.tokens) Usage.human(said.y) else (if (said.ahead) "≈" else "") + Usage.percent(said.y)
-    val facts = (if (reading) said?.let { Usage.facts(g, it, whenAt!!) } ?: emptyList() else listOf(s.pace, s.resets)).filter { it.isNotEmpty() }.joinToString(" · ") { Tr.t(it) }
+    val words = { l: List<String> -> l.filter { it.isNotEmpty() }.joinToString(" · ") { Tr.t(it) } }
+    val rest = words(listOf(s.pace, s.resets)); val facts = if (reading) words(said?.let { Usage.facts(g, it, whenAt!!) } ?: emptyList()) else rest
     val tone = if (reading) dcs.onSurface else if (s.tone == "bad") dcs.error else if (s.runsOut || s.tone == "warn") dwarn else dcs.onSurface
     Column(Modifier.fillMaxWidth().clickable(onClick = press).semantics { selected = on }.testTag("usage.line.${s.ids[0]}").padding(vertical = 6.dp).alpha(if (on) 1f else .55f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -311,7 +313,10 @@ private fun UsageRow(g: UGroup, s: USeries, on: Boolean, whenAt: Double?, said: 
         }
         if (large && more.isNotEmpty()) DText(streamed(more), dcs.onSurfaceVariant, 13, Modifier.padding(start = 22.dp), lines = 1)
         // the rows keep their height while the finger moves
-        if (facts.isNotEmpty() || s.pace.isNotEmpty() || s.resets.isNotEmpty()) DText(facts.ifEmpty { " " }, dcs.onSurfaceVariant, 12, Modifier.padding(start = 22.dp), lines = if (large) 2 else 1)
+        if (facts.isNotEmpty() || rest.isNotEmpty()) Box(Modifier.padding(start = 22.dp)) {
+            if (reading) DText(rest.ifEmpty { " " }, Color.Transparent, 12, Modifier.clearAndSetSemantics { }, lines = if (large) 2 else 1)
+            DText(facts.ifEmpty { " " }, dcs.onSurfaceVariant, 12, lines = if (large) 2 else 1)
+        }
         if (s.note.isNotEmpty()) DText(Tr.t(s.note), if (s.runsOut) dwarn else dfaint, 12, Modifier.padding(start = 22.dp).alpha(if (reading) 0f else 1f))
     }
 }
