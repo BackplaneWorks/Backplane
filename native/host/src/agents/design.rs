@@ -297,7 +297,7 @@ impl Agents {
                 let routed = kc::route(sch_path);
                 crate::files::kicad::checkrun::export_netlist(&self.ag.hub, &routed).await.map(|p| json!(p))
             }) }
-            fn check<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_of(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
+            fn check<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_after(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
             fn check_before<'b>(&'b self) -> kedit::Fut<'b> { Box::pin(async move { Ok(crate::files::kicad::checkrun::report_of_cached(&self.ag.hub, &kc::route(self.path)).await.unwrap_or(Value::Null)) }) }
             // (a link that points nowhere counts as there: KiCad would write through it)
             fn exists(&self, path: &str) -> Option<bool> { Some(std::path::Path::new(&kc::route(path)).symlink_metadata().is_ok()) }

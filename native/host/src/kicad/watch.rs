@@ -55,7 +55,7 @@ pub fn stamp_in(path: &str, root: Option<&std::path::Path>) -> Stamp {
     }
     file_stamp(path)
 }
-fn file_stamp(path: &str) -> Stamp {
+pub(crate) fn file_stamp(path: &str) -> Stamp {
     use crate::plat::fs::MetadataExt;
     // FS.revision: "dev:ino:size:mtime s:ns:ctime s:ns" (a same-size save within a second still changes it)
     match std::fs::metadata(path) { Ok(m) => Stamp { rev: format!("{}:{}:{}:{}:{}:{}:{}", m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()), ok: true }, Err(_) => Stamp::default() }

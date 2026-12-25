@@ -811,12 +811,59 @@ pub async fn report_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let text = std::fs::read_to_string(&out).ok(); let _ = std::fs::remove_file(&out);
     done.ok().flatten()?; serde_json::from_str(&text?).ok()
 }
+/// The last checks `kicad_edit` ran after its saves: (document, the revision of everything they read, when, the report). An edit that
+/// follows one starts from it (`report_of_cached`) instead of running the same check on the same files again.
+static KEPT: Mutex<Vec<(String, String, std::time::Instant, Value)>> = Mutex::new(vec![]);
+const KEPT_MOST: usize = 4;
+/// What cannot be seen in a file (a font installed meanwhile) is not carried on for long.
+const KEPT_FOR: Duration = Duration::from_secs(600);
+/// The revision of every file a check of `path` reads: the project, the board and its rules, the sheets, the drawing sheets, the library
+/// tables and libraries, the paths set in KiCad, and KiCad itself. None when that cannot be told: such a check is not kept.
+fn check_rev(path: &str, cli: &str, root: &str, version: &str, config: Option<&Path>) -> Option<String> {
+    let pro = ipc::pro_of(path); if pro.is_empty() { return None }
+    let dir = Path::new(&pro).parent()?;
+    let mut files = vec![]; sheet_files(dir, 3, &mut files); if files.len() > 256 { return None }
+    for e in std::fs::read_dir(dir).ok()?.flatten() { if e.path().extension().is_some_and(|x| x == "kicad_wks") { files.push(e.path()) } }
+    let settings: Value = serde_json::from_slice(&std::fs::read(&pro).ok()?).ok()?;
+    for part in ["pcbnew", "schematic"] { match settings[part]["page_layout_descr_file"].as_str().unwrap_or("") { "" => {} s if s.contains("${") || s.contains("://") => return None, s => files.push(dir.join(s)) } }
+    files.extend([PathBuf::from(&pro), PathBuf::from(path), Path::new(path).with_extension("kicad_dru"), PathBuf::from(cli)]);
+    files.extend(super::klib::LibIndex::check_inputs(dir, root, version, config)?);
+    let set = config.zip(super::libtables::settings_version(version)).and_then(|(c, v)| std::fs::read(c.join(v).join("kicad_common.json")).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| v["environment"].to_string()).unwrap_or_default();
+    let mut v: Vec<String> = files.iter().map(|p| { let s = p.to_string_lossy(); format!("{s}={}", super::watch::file_stamp(&s).rev) }).collect();
+    v.sort(); v.dedup();
+    Some(ks::digest(&format!("{version}\n{set}\n{}", v.join("\n"))))
+}
+/// Whether every sheet the design names is one `check_rev` looks at (a sheet outside the project's folders is not).
+fn sheets_known(path: &str) -> bool {
+    let Some(dir) = Path::new(&ipc::pro_of(path)).parent().map(Path::to_path_buf) else { return false };
+    let mut files = vec![]; sheet_files(&dir, 3, &mut files);
+    files.iter().all(|f| std::fs::read_to_string(f).is_ok_and(|t| t.split("\"Sheetfile\" \"").skip(1).all(|r| { let name = r.split('"').next().unwrap_or("");
+        f.parent().and_then(|d| crate::plat::fs::canonicalize(&d.join(name)).ok()).is_some_and(|p| files.iter().any(|x| crate::plat::fs::canonicalize(x).is_ok_and(|x| x == p))) })))
+}
+async fn rev_of(hub: &Arc<Hub>, path: &str) -> Option<String> {
+    let rt = ipc::runtime(hub).await; let (p, target) = (path.to_string(), rt);
+    tokio::task::spawn_blocking(move || check_rev(&p, &target.cli, &target.root, &target.version, super::libtables::config_root().as_deref())).await.ok().flatten()
+}
+fn kept(path: &str, rev: &str) -> Option<Value> { KEPT.lock().unwrap().iter().find(|(p, r, at, _)| p == path && r == rev && at.elapsed() < KEPT_FOR).map(|(.., v)| v.clone()) }
+fn keep(path: &str, rev: String, report: Value) { let mut k = KEPT.lock().unwrap(); k.retain(|(p, ..)| p != path); if k.len() >= KEPT_MOST { k.remove(0); } k.push((path.into(), rev, std::time::Instant::now(), report)); }
+/// `kicad_edit`'s check after its save: always run, and kept for the next edit's "before" when no file it reads changed meanwhile.
+pub async fn report_after(hub: &Arc<Hub>, path: &str) -> Option<Value> {
+    let rev = rev_of(hub, path).await;
+    let report = report_of(hub, path).await?;
+    if let Some(rev) = rev { if rev_of(hub, path).await.as_ref() == Some(&rev) {
+        let p = path.to_string();
+        if tokio::task::spawn_blocking(move || sheets_known(&p)).await.unwrap_or(false) { keep(path, rev, report.clone()) }
+    } }
+    Some(report)
+}
 /// KiCad's check of one saved document, reusing the background check's finished report when its revision matches the files on disk
-/// right now (`cached_report`), otherwise running kicad-cli (`report_of`). Used for `kicad_edit`'s "before" check; the "after" check
-/// always calls `report_of` directly.
+/// right now (`cached_report`), else the last edit's own check of these files (`report_after`), otherwise running kicad-cli
+/// (`report_of`). Used for `kicad_edit`'s "before" check.
 pub async fn report_of_cached(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let p = path.to_string();
     if let Ok(Some(v)) = tokio::task::spawn_blocking(move || cached_report(&p)).await { return Some(v) }
+    if KEPT.lock().unwrap().iter().any(|(p, ..)| p == path) { if let Some(v) = rev_of(hub, path).await.and_then(|r| kept(path, &r)) { return Some(v) } }
     report_of(hub, path).await
 }
 /// The root schematic of the project `path` belongs to (a sub-sheet is checked and netlisted through its root).
@@ -1371,4 +1418,45 @@ mod tests {
         assert!(fs_open.iter().any(|f| f.rule == "gerber_iso_open" && f.severity == "error" && f.title.contains("GND") && f.detail.contains("nm")), "{fs_open:?}");
     }
 
+    /// Six edits in a row: each starts from the check the one before ended with, until any file that check read is another one.
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn an_edits_check_is_the_next_edits_before_until_a_file_it_read_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::plat::tmp::dir("checkrun-kept"); let (p, home) = (d.join("p"), d.join("hub"));
+        for f in ["sheets", "own.pretty"] { std::fs::create_dir_all(p.join(f)).unwrap() } std::fs::create_dir_all(&home).unwrap();
+        let table = |n: &str| format!("({n} (version 7) (lib (name \"own\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/own.{}\")(options \"\")(descr \"\")))", if n == "fp_lib_table" { "pretty" } else { "kicad_sym" });
+        for (f, t) in [("a.kicad_pro", "{}".to_string()), ("a.kicad_pcb", "(kicad_pcb)".into()), ("a.kicad_sch", "(kicad_sch (sheet (property \"Sheetfile\" \"sheets/io.kicad_sch\")))".into()), ("sheets/io.kicad_sch", "(kicad_sch)".into()),
+            ("fp-lib-table", table("fp_lib_table")), ("sym-lib-table", table("sym_lib_table")), ("own.pretty/R.kicad_mod", "(footprint)".into()), ("own.kicad_sym", "(kicad_symbol_lib)".into())] { std::fs::write(p.join(f), t).unwrap() }
+        let (cli, log) = (d.join("kicad-cli"), d.join("runs.log"));
+        let script = |mark: &str| format!("#!/bin/sh\n# {mark}\n[ \"$1\" = --version ] && {{ echo 10.0.9; exit 0; }}\nn=$(($(wc -l < '{log}') + 1)); echo \"$2\" >> '{log}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo \"{{\\\"n\\\": $n}}\" > \"$2\"; shift; done\n", log = log.display());
+        std::fs::write(&log, "").unwrap(); std::fs::write(&cli, script("a")).unwrap(); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":1})).await.unwrap();
+        let runs = || std::fs::read_to_string(&log).unwrap().lines().count();
+        for doc in ["a.kicad_pcb", "a.kicad_sch"] {
+            let doc = p.join(doc); let doc = doc.to_string_lossy(); let start = runs();
+            for n in 0..6 {
+                let before = report_of_cached(&hub, &doc).await.unwrap();
+                assert_eq!(before["n"], start + 1 + n, "the report before edit {n} is the one after the edit before it");
+                std::fs::write(&*doc, format!("{} ", std::fs::read_to_string(&*doc).unwrap())).unwrap(); // the edit, saved
+                report_after(&hub, &doc).await.unwrap();
+            }
+            assert_eq!(runs() - start, 7, "one check an edit, and one before the first");
+        }
+        let doc = p.join("a.kicad_pcb"); let doc = doc.to_string_lossy();
+        for (f, t) in [("a.kicad_pcb", "(kicad_pcb (x))"), ("a.kicad_sch", "(kicad_sch (x))"), ("sheets/io.kicad_sch", "(kicad_sch (x))"), ("new.kicad_sch", "(kicad_sch)"), ("a.kicad_pro", "{\"x\":1}"), ("a.kicad_dru", "(version 1)"), ("page.kicad_wks", "(kicad_wks)"),
+            ("own.pretty/R.kicad_mod", "(footprint (x))"), ("own.pretty/new.kicad_mod", "(footprint)"), ("own.kicad_sym", "(kicad_symbol_lib (x))"), ("fp-lib-table", "(fp_lib_table (version 7))"), ("sym-lib-table", "(sym_lib_table (version 7))"), ("../kicad-cli", &script("b"))] {
+            report_after(&hub, &doc).await.unwrap(); let n = runs();
+            report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n, "nothing changed");
+            std::fs::write(p.join(f), t).unwrap();
+            report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1, "{f} changed");
+        }
+        // what this cannot follow is never kept: a library in a place only KiCad knows, a sheet outside the project's folders
+        for (f, t) in [("fp-lib-table", "(fp_lib_table (lib (name \"x\")(type \"KiCad\")(uri \"${SOMEWHERE}/x.pretty\")))"), ("a.kicad_sch", "(kicad_sch (property \"Sheetfile\" \"../out.kicad_sch\"))")] {
+            std::fs::write(d.join("out.kicad_sch"), "(kicad_sch)").unwrap(); let old = std::fs::read(p.join(f)).unwrap();
+            std::fs::write(p.join(f), t).unwrap(); report_after(&hub, &doc).await.unwrap(); let n = runs();
+            report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1, "{f} is not followed"); std::fs::write(p.join(f), old).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
