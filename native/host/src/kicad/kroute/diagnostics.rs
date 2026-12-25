@@ -26,7 +26,7 @@ pub(super) fn failure(
     net: &str,
     opts: &Opts,
     gr: &Grid,
-    cost: &[f32],
+    cost: &Costs,
     own: &[usize],
     roots: &[usize],
     estimate: impl Fn(P) -> f32,
@@ -43,7 +43,7 @@ pub(super) fn failure(
     let mut closest = f32::MAX;
     let mut at = Value::Null;
     let mut escaped = false;
-    for (lc, states) in cost.chunks_exact(8).enumerate() {
+    for lc in 0..gr.block.len() {
         if lc % 4096 == 0 && expired() {
             return Value::Null;
         }
@@ -58,7 +58,7 @@ pub(super) fn failure(
             }
             frontier[lc] = true;
         } else {
-            if !states.iter().any(|v| *v < f32::MAX) {
+            if !cost.reached(lc) {
                 continue;
             }
             escaped |= !source;
