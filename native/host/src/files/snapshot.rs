@@ -379,6 +379,16 @@ fn turn_stamps() -> &'static std::sync::Mutex<std::collections::HashMap<String, 
     static STAMPS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, TurnIndexStamp>>> = std::sync::OnceLock::new();
     STAMPS.get_or_init(Default::default)
 }
+/// An index copied with its own modification time. Git compares whole seconds, and looks into a file changed in the second its index was
+/// written only while the index file carries that time: in a copy dated now, a file rewritten in that second with the same size counted as
+/// unchanged, and the snapshot kept its old text (as git.rs `copy_index`).
+fn copy_index(from: &Path, to: &str) -> std::io::Result<()> {
+    // the time first: an index git writes again meanwhile gives newer bytes under an older time, which only makes git look again
+    let when = std::fs::metadata(from)?.modified()?;
+    let done = std::fs::copy(from, to).and_then(|_| std::fs::OpenOptions::new().write(true).open(to)?.set_modified(when));
+    if done.is_err() { let _ = std::fs::remove_file(to); }
+    done
+}
 /// Prepare a private copy of `.git/index` (`{gd}/backplane-snap-status.index`) for `git status` so git can
 /// refresh its stat cache (avoiding repeated racy-git re-hashing) without ever locking or modifying the user's real `.git/index`.
 fn prepare_status_index(gd: &str, split_index: bool) -> Option<String> {
@@ -390,7 +400,7 @@ fn prepare_status_index(gd: &str, split_index: bool) -> Option<String> {
     let fresh = Path::new(&status_idx).is_file()
         && map.lock().unwrap_or_else(|e| e.into_inner()).get(&status_idx).copied() == Some(stamp);
     if !fresh {
-        std::fs::copy(&real_idx, &status_idx).ok()?;
+        copy_index(&real_idx, &status_idx).ok()?;
         map.lock().unwrap_or_else(|e| e.into_inner()).insert(status_idx.clone(), stamp);
     }
     Some(status_idx)
@@ -402,11 +412,11 @@ async fn seed_private_index(top: &str, gd: &str, idx: &str, split_index: bool, s
     let real_idx = Path::new(gd).join("index");
     if !split_index {
         if let Some(si) = status_idx {
-            if Path::new(si).is_file() && std::fs::copy(si, idx).is_ok() {
+            if Path::new(si).is_file() && copy_index(Path::new(si), idx).is_ok() {
                 return Ok(true);
             }
         }
-        if real_idx.is_file() && std::fs::copy(&real_idx, idx).is_ok() {
+        if real_idx.is_file() && copy_index(&real_idx, idx).is_ok() {
             return Ok(true);
         }
     }
@@ -992,6 +1002,26 @@ mod tests {
         let f2 = files_of(&top, &snap_ref("t1", 2)).await.unwrap();
         assert!(!f2.contains("temp.log"), "newly ignored file must be dropped from turn 2 snapshot: {f2:?}");
         assert!(f2.contains("keep.txt") && f2.contains(".gitignore"));
+    }
+    /// A file rewritten with the same size in the second its index was written: the snapshot has the new text. The times are set, not
+    /// waited for: file and index both carry one whole second in the past, as after a commit and an edit within it.
+    #[tokio::test] async fn an_edit_in_the_second_of_the_last_commit_is_in_the_snapshot() {
+        let d = crate::plat::tmp::dir("snap-same-second");
+        let top = d.to_string_lossy().into_owned();
+        let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let at = |p: &Path| std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(then).unwrap();
+        let f = d.join("mod.txt");
+        ok(g(&top, None, &["init", "-q"]).await, "init").unwrap();
+        // the change time cannot be set, so git is told to go by the others
+        ok(g(&top, None, &["config", "core.trustctime", "false"]).await, "config").unwrap();
+        std::fs::write(&f, "v1\n").unwrap(); at(&f);
+        ok(g(&top, None, &["add", "-A"]).await, "add").unwrap();
+        ok(g(&top, None, &["commit", "-qm", "init"]).await, "commit").unwrap();
+        at(&d.join(".git/index"));
+        std::fs::write(&f, "v2\n").unwrap(); at(&f);
+        let s = snapshot(&top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
+        assert!(s.made, "the edit is seen: {s:?}");
+        assert_eq!(g_ro(&top, &["show", &format!("{}:mod.txt", snap_ref("t1", 1))]).await.out, "v2\n");
     }
     #[tokio::test] async fn staged_deleted_special_filenames_and_external_commit_invalidate_status_index() {
         let d = crate::plat::tmp::dir("snap-edge-paths");
