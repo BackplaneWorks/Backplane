@@ -1373,6 +1373,40 @@ async fn threads_list_single_pass_parity_and_zero_lock_batch() {
     }
 }
 
+#[tokio::test]
+async fn hidden_delta_preview_requires_a_recipient() {
+    let more = r#"{"$":"ThreadCreated","id":"run-7","project":"p1","title":"Hidden","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000055}
+{"$":"MessagePosted","thread":"run-7","msg":"m7","role":"user","text":"private preview","at":1700000056}
+"#;
+    let (h, _) = up_with("hidden-delta-preview", more).await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    let hidden = [json!({"$":"ThreadRenamed","id":"run-7","title":"Hidden"}).to_string()];
+    let key = (h.store.path().to_path_buf(), "run-7".to_string());
+    assert!(!PREVIEWS.lock().unwrap().contains_key(&key));
+    assert!(deltas(&h.hub, 0, &hidden, &mut subs).await.is_empty());
+    assert!(subs.counts.is_empty());
+    // A cold preview hydration always populates this store-specific cache entry.
+    let hydrated = PREVIEWS.lock().unwrap().contains_key(&key);
+
+    subs.subs.push((2, Topic::Thread("run-7".into())));
+    let frames = deltas(&h.hub, 0, &hidden, &mut subs).await;
+    let snap = ThreadSnap::capture(h.store.path(), &*h.model().await, "run-7").unwrap();
+    let row = thread_json_from_snap(&h.hub, "run-7", &snap, &open_ask_counts(&h.hub));
+    assert_eq!(row["preview"], "private preview");
+    assert_eq!(frames, vec![d(2, "thread", json!({"thread":row}))]);
+    assert!(subs.counts.is_empty());
+
+    let visible = [json!({"$":"ThreadRenamed","id":"t1","title":"First"}).to_string()];
+    let first = deltas(&h.hub, 0, &visible, &mut subs).await;
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0]["thread"]["id"], "t1");
+    assert_eq!(first[1]["project"]["threadCount"], 2);
+    assert_eq!(deltas(&h.hub, 0, &visible, &mut subs).await, first[..1]);
+    assert!(!hydrated, "list-only hidden delta populated the preview cache");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn merged_row_matches_merged_rows_for_local_partnered_and_far() {
     let (h, _port) = up("merged-row-parity").await;
