@@ -56,6 +56,16 @@ class VoiceTextTest {
         assertEquals(true, VoiceText.shouldMarkVoice("look at this", hasAttachments = true, hubSupportsVoiceAttachments = true))
         assertEquals(false, VoiceText.shouldMarkVoice("   ", hasAttachments = true, hubSupportsVoiceAttachments = true))
     }
+    @Test fun aHoldIsLetGoOnceWhenReleasedAndWhenItsGestureIsCancelled() = kotlinx.coroutines.runBlocking {
+        val said = mutableListOf<Boolean>()
+        letGo({ said.add(it) }) {}
+        assertEquals(listOf(false), said)
+        said.clear()
+        val gesture = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { letGo({ said.add(it) }) { kotlinx.coroutines.awaitCancellation() } }
+        assertEquals(emptyList<Boolean>(), said)
+        gesture.cancel(); gesture.join()
+        assertEquals(listOf(false), said)
+    }
     @Test fun pendingAttachmentsTakeRestoreAndAwaitUploadsPerThread() {
         val store = PendingAttachmentStore()
         val tid = "voice-att-test"
