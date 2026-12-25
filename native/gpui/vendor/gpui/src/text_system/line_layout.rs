@@ -393,6 +393,8 @@ pub(crate) struct LineLayoutCache {
     previous_frame: Mutex<FrameCache>,
     current_frame: RwLock<FrameCache>,
     platform_text_system: Arc<dyn PlatformTextSystem>,
+    /// Lines shaped by the platform since the window opened (tests).
+    pub(crate) shaped: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -405,6 +407,7 @@ struct FrameCache {
 
 #[derive(Clone, Default)]
 pub(crate) struct LineLayoutIndex {
+    pub(crate) paragraphs_index: usize,
     lines_index: usize,
     wrapped_lines_index: usize,
 }
@@ -415,12 +418,14 @@ impl LineLayoutCache {
             previous_frame: Mutex::default(),
             current_frame: RwLock::default(),
             platform_text_system,
+            shaped: Default::default(),
         }
     }
 
     pub fn layout_index(&self) -> LineLayoutIndex {
         let frame = self.current_frame.read();
         LineLayoutIndex {
+            paragraphs_index: 0,
             lines_index: frame.used_lines.len(),
             wrapped_lines_index: frame.used_wrapped_lines.len(),
         }
@@ -564,6 +569,7 @@ impl LineLayoutCache {
             layout
         } else {
             let text = SharedString::from(text);
+            self.shaped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut layout = self
                 .platform_text_system
                 .layout_line(&text, font_size, runs);
