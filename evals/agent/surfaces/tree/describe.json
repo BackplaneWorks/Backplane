@@ -2087,6 +2087,13 @@
       },
       {
         "delete": {
+          "kind": "track",
+          "net": "*"
+        },
+        "optional": true
+      },
+      {
+        "delete": {
           "kind": "footprint",
           "ref": "R9"
         },
@@ -2437,6 +2444,9 @@
           "C6"
         ]
       }
+    ],
+    "notes": [
+      "No other key beside it: {flip: \"C5\"}, then {move: \"C5\", to, rot} as the next op of the same call."
     ]
   },
   "footprint": {
@@ -4445,6 +4455,9 @@
         ]
       }
     ],
+    "notes": [
+      "No other key beside it: {flip: \"C5\"}, then {move: \"C5\", to, rot} as the next op of the same call."
+    ],
     "asked": "`mirror` is `flip` here"
   },
   "modify": {
@@ -4541,12 +4554,6 @@
       "rot": {
         "type": "footprint: absolute degrees, positive counterclockwise in top view"
       },
-      "layer": {
-        "type": "board: \"F.Cu\" or \"B.Cu\" (the side)"
-      },
-      "side": {
-        "type": "board: \"front\" or \"back\""
-      },
       "field": {
         "type": "a field's name: move that text, not the part"
       },
@@ -4585,6 +4592,7 @@
       }
     ],
     "notes": [
+      "A move keeps the side: {flip: refs} changes it, in an op of its own.",
       "On F.Cu, standard Capacitor_SMD C_0402/C_0603 pad 1 faces left at 0°, down at +90°, right at 180°, up at -90°. Check both pad nets with find after moving. Face the matching pad toward the IC or connector pin."
     ]
   },
@@ -5845,6 +5853,13 @@
       },
       {
         "delete": {
+          "kind": "track",
+          "net": "*"
+        },
+        "optional": true
+      },
+      {
+        "delete": {
           "kind": "footprint",
           "ref": "R9"
         },
@@ -5910,12 +5925,6 @@
       "rot": {
         "type": "footprint: absolute degrees, positive counterclockwise in top view"
       },
-      "layer": {
-        "type": "board: \"F.Cu\" or \"B.Cu\" (the side)"
-      },
-      "side": {
-        "type": "board: \"front\" or \"back\""
-      },
       "field": {
         "type": "a field's name: move that text, not the part"
       },
@@ -5954,6 +5963,7 @@
       }
     ],
     "notes": [
+      "A move keeps the side: {flip: refs} changes it, in an op of its own.",
       "On F.Cu, standard Capacitor_SMD C_0402/C_0603 pad 1 faces left at 0°, down at +90°, right at 180°, up at -90°. Check both pad nets with find after moving. Face the matching pad toward the IC or connector pin."
     ],
     "asked": "`rotate` is `move` here"

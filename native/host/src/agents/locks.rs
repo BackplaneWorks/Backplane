@@ -11,6 +11,11 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 pub const COPY_LINE: &str = "named locks are off on a copy of a log (BACKPLANE_COPY=1): nothing is taken, released or queued here";
 pub const BAD_NAME: &str = "lock name must contain 1..64 letters, digits, hyphens or underscores";
+/// BAD_NAME and, when the name has something to keep, the name that would do: agents pass branches, files and addresses.
+pub fn bad_name(name: &str) -> String {
+    let slug: String = name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-").chars().take(64).collect();
+    let slug = slug.trim_matches('-'); if slug.is_empty() { BAD_NAME.into() } else { format!("{BAD_NAME}; try `{slug}`") }
+}
 /// Seconds a warned, idle holder keeps its reservation; and a client's (the shell helper's) lease.
 const GRACE: u64 = 60;
 pub const CLIENT_LEASE: u64 = 90;
@@ -97,7 +102,7 @@ impl Agents {
     }
     pub async fn tool_lock_acquire(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         if crate::copy::on() { return fail(COPY_LINE) }
-        let name = s(a, "name"); if !name_ok(name) { return fail(BAD_NAME) }
+        let name = s(a, "name"); if !name_ok(name) { return fail(&bad_name(name)) }
         let _g = self.work_lock.lock().await;
         { let w = self.world().await; if !w.threads.get(thread).is_some_and(|t| !t.archived && !t.deleted) { return fail("unknown thread") } }
         let had = self.lock_get(name).await; if had.has(thread) { return (true, had.answer(thread)) } // a repeat keeps its place and appends nothing
@@ -120,7 +125,7 @@ impl Agents {
     /// `id` (`<link>~<thread>`) takes `name` or queues for it, as a thread of this hub would: {held, position, holder}. A repeat keeps its place.
     pub async fn far_lock_acquire(self: &Arc<Self>, id: &str, name: &str, note: &str) -> Value {
         if crate::copy::on() { return json!({"error":COPY_LINE}) }
-        if !name_ok(name) { return json!({"error":BAD_NAME}) }
+        if !name_ok(name) { return json!({"error":bad_name(name)}) }
         if !crate::net::far::is(id) { return json!({"error":"not a thread of a linked machine"}) }
         let _g = self.work_lock.lock().await;
         let had = self.lock_get(name).await; if had.has(id) { return had.answer(id) }
@@ -152,18 +157,24 @@ impl Agents {
     pub async fn tool_lock_list(&self, args: &Value) -> (bool, Value) {
         let page = super::mcp::page::Page::new(args);
         let name = s(args, "name");
-        if !name.is_empty() && !name_ok(name) { return fail(BAD_NAME) }
+        if !name.is_empty() && !name_ok(name) { return fail(&bad_name(name)) }
+        let query = s(args, "query").trim().to_ascii_lowercase();
         let (total, records) = {
             let w = self.world().await;
             let mut names = if !name.is_empty() {
                 // An exact lookup includes an idle lock without scanning the history.
                 if w.setting(&format!("lock.{name}")).is_empty() { vec![] } else { vec![name.to_string()] }
-            } else if args["includeIdle"] == true {
-                bg::lines(&w.setting("locks.names"))
+            } else if args["includeIdle"] == true || !query.is_empty() {
+                bg::lines(&w.setting("locks.names")).into_iter().filter(|n| n.to_ascii_lowercase().contains(&query)).collect()
             } else {
                 w.active_lock_names().map(str::to_owned).collect()
             };
             names.sort_unstable();
+            if !query.is_empty() {
+                // The matches in use first, so free ones never push them off the page.
+                let live: std::collections::HashSet<&str> = w.active_lock_names().collect();
+                names.sort_by_key(|n| !live.contains(n.as_str()));
+            }
             let total = names.len();
             let records = names.into_iter().skip(page.offset).take(page.limit).map(|n| {
                 let raw = w.setting(&format!("lock.{n}")).into_owned();
@@ -206,7 +217,7 @@ impl Agents {
     /// The shell helper's calls (scripts/bp-lock.sh): `acquire` and `renew` keep a lease of CLIENT_LEASE seconds, `status` reads; a client the record no longer holds is queued again and told so. `wait` long-polls on this connection only.
     pub async fn lock_http(self: &Arc<Self>, op: &str, a: &Value) -> Value {
         if crate::copy::on() { return json!({"error":COPY_LINE}) }
-        let (name, holder) = (s(a, "name"), s(a, "holder")); if !name_ok(name) { return json!({"error":BAD_NAME}) }
+        let (name, holder) = (s(a, "name"), s(a, "holder")); if !name_ok(name) { return json!({"error":bad_name(name)}) }
         if !holder.starts_with("pid:") { return json!({"error":"holder must begin pid:"}) }
         let now = now_s();
         if op == "release" {

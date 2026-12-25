@@ -1226,7 +1226,8 @@ the way it works with its own project. `src/core/fmcp` is the whole of it.
   machines linked then (`<machines>`), and the orchestration paragraph says how to address them.
 - `thread_list` orders visible threads by newest activity, breaking ties by ID.
   Use `query` for a case-insensitive title or ID substring and `turn` for an exact
-  state such as `running`. Results include `total` after visibility and filters.
+  state such as `running`. Settled and archived threads that own no work are left
+  out and counted in `hidden`; `settled: true` lists them. Results include `total` after visibility and filters.
   Pass `nextOffset` back as `offset` with the same filters until absent.
   The list is live, so activity can reorder pages between calls. Each page
   returns up to `limit` rows (default 40, maximum 100) within 12 KiB of JSON.

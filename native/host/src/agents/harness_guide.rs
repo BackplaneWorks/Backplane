@@ -49,6 +49,15 @@ pub fn kicad_edit_reference() -> String {
         .unwrap_or_default()
 }
 
+/// What Claude is given as `kicad_edit`'s description. Claude Code shows the model the first 4,096 characters of an MCP tool's text, and the whole
+/// reference has 15,000: everything after `route` was never seen (evals/agent, kicad-*). The rest is `{describe: ...}` and `harness_guide(kicad)`.
+pub const KICAD_EDIT_BRIEF: &str = include_str!("kicad_edit_brief.md");
+/// Claude Code's limit on a tool description, less its own `… [truncated]`.
+pub const CLAUDE_DESCRIPTION_MAX: usize = 4096;
+pub fn brief_for_claude(tools: &mut [Value]) {
+    if let Some(t) = tools.iter_mut().find(|t| t["name"] == "kicad_edit") { t["description"] = json!(KICAD_EDIT_BRIEF.trim_end()); }
+}
+
 /// Frontier `kicad_edit` description for active KiCad threads: strips the duplicate opening KiStack sentence
 /// (already in `<cad>`) and removes ALL-CAPS shouting while preserving 100% of the ops grammar.
 pub fn kicad_edit_frontier_description() -> String {
@@ -293,9 +302,9 @@ fn concise_description(name: &str, has_kicad_files: bool) -> Option<&'static str
         "secret_run" => Some("Run a shell command with vault secrets injected via `env` or private temp `files` (prefer `files` over `$VAR` on a command line); secret values are masked from output."),
         "terminal_open" => Some("Open a visible interactive terminal in the person's chat so they can see and type into it (e.g. for a TUI, picker, or interactive prompt); returns terminal ID for `terminal_read`/`terminal_send`/`terminal_close`."),
         "model_list" => Some("List exact installed provider/model IDs and supported reasoning efforts (call before launching with a loosely named model)."),
-        "told_check" => Some("Check whether a topic/event key was already reported to the person."),
+        "told_check" => Some("Whether the person was already told something: pass `key` (as given to told_mark) or `text` (what you are about to say), one of the two is required."),
         "told_mark" => Some("Record a topic/event key as reported to the person to prevent duplicate updates."),
-        "work_run" => Some("Start a long-running or detached shell job (optional named lock); Backplane wakes you on completion."),
+        "work_run" => Some("Start a long or detached shell job (optional named lock); Backplane wakes you with its exit code and output. Then end your turn: no sleep, no polling. It can also wait: `until [ -e /abs/file ]; do sleep 5; done`."),
         "order_review" => Some("Manufacturing review: `gate` (buy thread pre-export check), `check` (state none/stale/current + verdict/issues), or `record` (save verdict ok/issues + summary after review)."),
         "gerber_verify" => Some("Exact integer-nanometre Gerber/Excellon-to-netlist isomorphism check (spanning-forest & Farkas certificates): reports certified/failed/inconclusive verdict, exact nm coordinates, net names, short chains, open gaps, ties, and missing pads."),
         _ => None,
@@ -598,6 +607,24 @@ struct LiveCapture {
     /// What the agent evals run on (evals/agent): a Claude thread of a KiCad project and of a code project, as (name, prompt, tools).
     claude: Vec<(&'static str, String, Vec<Value>)>,
     guide_kicad: String,
+}
+
+#[cfg(test)]
+mod brief_tests {
+    use super::*;
+    use crate::files::kicad::kedit::{describe, EXTRA};
+    /// Claude Code cuts a tool's text at CLAUDE_DESCRIPTION_MAX: an op past the cut is one Claude does not know.
+    #[test] fn the_kicad_edit_brief_reaches_claude_whole_and_names_real_ops() {
+        assert!(KICAD_EDIT_BRIEF.trim_end().encode_utf16().count() < CLAUDE_DESCRIPTION_MAX - 200, "{}", KICAD_EDIT_BRIEF.len());
+        let ops: Vec<&str> = describe::all(EXTRA).map(|d| d.name).collect();
+        for line in KICAD_EDIT_BRIEF.lines().filter_map(|l| l.strip_prefix("- {")) {
+            let op = line.split(':').next().unwrap();
+            assert!(ops.contains(&op), "the brief offers `{op}`, which kicad_edit does not have");
+        }
+        for op in ["find", "move", "set", "flip", "add", "delete", "route", "place", "place_board", "rule", "netclass", "place_footprint", "import_netlist", "plan_apply", "audit", "nets", "stackup", "lib_table"] {
+            assert!(KICAD_EDIT_BRIEF.contains(op), "the brief lacks `{op}`");
+        }
+    }
 }
 
 /// Tools no project thread lists: the mailroom's and the ledger's, for the evals of a coordinator's private run.

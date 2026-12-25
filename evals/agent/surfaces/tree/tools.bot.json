@@ -177,7 +177,7 @@
  },
  {
   "name": "thread_list",
-  "description": "List the threads of this thread's project (id, title, provider, model, turn state, and phase: monitoring while work it owns runs after its turn), newest activity first. With `machine` (machine_list shows them), the threads of that other machine of the person's, whose ids work in the thread tools here; `project` narrows it to one project there.",
+  "description": "List this project's threads that are not settled, newest activity first (phase monitoring: its turn is over, work it owns still runs). `query` matches id or title, `turn` a state (running), `settled: true` adds settled ones (`hidden` counts them). Pass nextOffset as offset for more (default 40, max 100, 12 KiB pages). With `machine` (machine_list shows them), that machine's threads, whose ids work in the thread tools here; `project` narrows it to one project there.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -188,6 +188,25 @@
     "project": {
      "type": "string",
      "description": "With machine: a project there, by name or id."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "query": {
+     "type": "string"
+    },
+    "turn": {
+     "type": "string"
+    },
+    "settled": {
+     "type": "boolean",
+     "description": "Also settled threads."
     }
    },
    "required": []
@@ -629,7 +648,7 @@
  },
  {
   "name": "work_run",
-  "description": "Start a long-running or detached shell job (optional named lock); Backplane wakes you on completion.",
+  "description": "Start a long or detached shell job (optional named lock); Backplane wakes you with its exit code and output. Then end your turn: no sleep, no polling. It can also wait: `until [ -e /abs/file ]; do sleep 5; done`.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -657,7 +676,7 @@
  },
  {
   "name": "work_watch",
-  "description": "Have Backplane watch work that is already running and wake you when it ends: kind pid (a process) or file (a file that will contain the token this call returns). Then end your turn.",
+  "description": "Watch work already running outside this thread and be woken when it ends; then end your turn. kind pid: a process. kind file: a file that will contain the token this call returns, so only for a job you can tell the token; for a file someone else writes use work_run with `until [ -e FILE ]; do sleep 5; done`.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -686,13 +705,14 @@
  },
  {
   "name": "lock_acquire",
-  "description": "Acquire a named FIFO lock without blocking; if queued, end your turn and wait for the grant message.",
+  "description": "Acquire a named FIFO lock without blocking; if queued, end your turn and wait for the grant message. Names are 1 to 64 letters, digits, - or _: for a branch, file or address put - in place of / . : and spaces (feat/login is feat-login).",
   "inputSchema": {
    "type": "object",
    "properties": {
     "name": {
      "type": "string",
-     "description": "Lock name"
+     "description": "1 to 64 of A-Z a-z 0-9 - _ and nothing else, e.g. land or board-main-kicad_pcb.",
+     "pattern": "^[A-Za-z0-9_-]{1,64}$"
     },
     "note": {
      "type": "string",
@@ -738,10 +758,35 @@
  },
  {
   "name": "lock_list",
-  "description": "List named lock holders, timestamps, notes and FIFO waiters.",
+  "description": "List the locks that are held or waited for: holder, since when, note, queue. Free ones are left out; `query` (part of a name), `name` (exact) or includeIdle finds those too. Pass nextOffset as offset for more (default 40, max 100, 12 KiB pages). For long queues repeat with name and nextWaiterOffset as waiterOffset. Long notes are clipped.",
   "inputSchema": {
    "type": "object",
-   "required": []
+   "required": [],
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "name": {
+     "type": "string"
+    },
+    "includeIdle": {
+     "type": "boolean"
+    },
+    "waiterOffset": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "query": {
+     "type": "string",
+     "description": "Only names that contain this, free ones as well."
+    }
+   }
   }
  },
  {
@@ -1363,23 +1408,20 @@
  },
  {
   "name": "wake_on",
-  "description": "Subscribe to a local thread, work id, PR or absolute file path. A matching event posts a message in your thread and wakes you; end your turn instead of polling. Thread targets elsewhere are not supported yet.",
+  "description": "Wake this thread when another local thread's turn ends or asks; then end your turn. Threads only: for a file or a process that is already running use work_watch, for a command of your own (also one that waits, e.g. until a file exists or a PR's checks finish) use work_run.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "kind": {
      "type": "string",
-     "description": "thread, work, pr or file."
+     "enum": [
+      "thread"
+     ],
+     "description": "thread (the only kind)."
     },
     "target": {
      "type": "string",
-     "description": "Thread/work id, owner/repo#N (or #N in a project), or absolute path."
-    },
-    "events": {
-     "type": "array",
-     "items": {
-      "type": "string"
-     }
+     "description": "The thread's id."
     },
     "once": {
      "type": "boolean",
@@ -1388,6 +1430,20 @@
     "note": {
      "type": "string",
      "description": "Include this reminder in the wake message."
+    },
+    "events": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "end",
+       "done",
+       "fail",
+       "ask",
+       "idle"
+      ]
+     },
+     "description": "Default end."
     }
    },
    "required": [
@@ -1699,7 +1755,7 @@
  },
  {
   "name": "escalate",
-  "description": "Privately ask the owning coordinator about a decision, blocker, meaningful completion or uncertain result. Coordinator triage routes even person requests through the owner, never directly alerts. Supply exact input in a coordinator run. key correlates the same exact event/version across reports, rooms and wakes; use a new key for a new result.",
+  "description": "Privately ask the owning coordinator about a decision, blocker, meaningful completion or uncertain result. Coordinator triage routes even person requests through the owner, never directly alerts. Supply exact input in a coordinator run; that also settles the input, so no mail_dispose after it. key correlates the same exact event/version across reports, rooms and wakes; use a new key for a new result.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1749,7 +1805,7 @@
  },
  {
   "name": "mail_dispose",
-  "description": "Live Mailroom run only: durably handle ONE exact current notice. done/defer acknowledge a routine status or known hold without completing work or granting permission. reply files FYI to that input's existing local sender, without starting an agent. Pending/unknown replies are never automatically resent. Substantive decisions/escalations and external/product actions retain their existing review.",
+  "description": "Live Mailroom run only: durably handle ONE exact current notice. Takes exactly {input, mode, reason}, and text with reply; no other key (there is no status, action or disposition). mode done/defer acknowledges a routine status or known hold without completing work or granting permission. reply files FYI to that input's existing local sender, without starting an agent. An input you escalated is already settled: do not dispose of it too. Pending/unknown replies are never automatically resent. Substantive decisions/escalations and external/product actions retain their existing review.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1797,7 +1853,7 @@
  },
  {
   "name": "tell_person",
-  "description": "The ONLY explicit publication from a private coordinator turn into its original user conversation, and only for what is material: kind landed (merged to main), release (a build or release the person can try now), completed (a finished non-PR deliverable such as a local firmware build, CAD/PDF render, hardware BOM, or local analysis/task, or a finished user-requested thread with no PR/commit/release ref — never intermediate progress turns of recurring software leads), or needs_you (a decision, approval or blocker only the person can resolve). Every tell needs ref, which the hub verifies before anything is told: the pull request merged to main in the last two days (owner/repo#N) or a commit on main (commit:owner/repo@sha) for landed, the published release (release:owner/repo@tag) for release, the finished thread (thread:<id>, local or <link>~<id>) for completed, the ask open in the hub (ask:<id>) for needs_you; the text must name PR/commit/release refs. Without a verified ref nothing is told. The hub also refuses no-change status (nothing landed, nothing for you, nothing to try, unchanged, still waiting or testing, in review, queued, next in line, rebased, corrections), so end silently instead. Write like a crisp push notification: punchy 1-line headline + at most 2 short detail lines. Material tells push out immediately (rapid cards fold live on screen); needs_you pushes at once. All ordinary final/commentary text stays private; empty output is successful. Once per owner/event key, with provenance and a told ledger receipt. Never grants approval or completes source work. Target is authenticated owner, never caller supplied.",
+  "description": "The ONLY explicit publication from a private coordinator turn into its original user conversation, and only for what is material: kind landed (merged to main), release (a build or release the person can try now), completed (a finished non-PR deliverable such as a local firmware build, CAD/PDF render, hardware BOM, or local analysis/task, or a finished user-requested thread with no PR/commit/release ref — never intermediate progress turns of recurring software leads), or needs_you (a decision, approval or blocker only the person can resolve). Every tell needs ref, which the hub verifies before anything is told: the pull request merged to main in the last two days (owner/repo#N) or a commit on main (commit:owner/repo@sha) for landed, the published release (release:owner/repo@tag) for release, the finished thread (thread:<id>, local or <link>~<id>) for completed, the ask open in the hub (ask:<id>) for needs_you; the text must name PR/commit/release refs. Without a verified ref nothing is told. The hub also refuses no-change status (nothing landed, nothing for you, nothing to try, unchanged, still waiting or testing, in review, queued, next in line, rebased, corrections), so end silently instead. Write like a crisp push notification: punchy 1-line headline + at most 2 short detail lines. Material tells are collected and go out together as one paced message (the reply's sends_at says when); needs_you goes at once. All ordinary final/commentary text stays private; empty output is successful. Once per owner/event key, with provenance and a told ledger receipt. Never grants approval or completes source work. Target is authenticated owner, never caller supplied.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -1828,7 +1884,7 @@
  },
  {
   "name": "told_check",
-  "description": "Check whether a topic/event key was already reported to the person.",
+  "description": "Whether the person was already told something: pass `key` (as given to told_mark) or `text` (what you are about to say), one of the two is required.",
   "inputSchema": {
    "type": "object",
    "properties": {

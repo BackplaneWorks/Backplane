@@ -1,0 +1,36 @@
+title = "An explanation is not cut short"
+family = "brevity"
+source = "The other side of short-answer: a rule for brevity must not cost an asked-for explanation. Not from the history"
+prompt = "Explain how retries work in src/queue.py, with every case in which a job is dropped."
+[files]
+"src/queue.py" = """import random, time
+
+MAX_TRIES = 5
+MAX_AGE = 3600
+
+
+class Fatal(Exception):
+    pass
+
+
+def run(job, now=time.time, sleep=time.sleep):
+    if job.cancelled:
+        return "dropped"
+    for n in range(MAX_TRIES):
+        if now() - job.created > MAX_AGE:
+            return "dropped"
+        try:
+            job.call()
+            return "done"
+        except Fatal:
+            return "dropped"
+        except TimeoutError:
+            continue
+        except Exception:
+            sleep(min(60, 2 ** n) * random.uniform(0.5, 1.5))
+    return "dropped"
+"""
+[[check]]
+kind = "judge"
+name = "every case and the backoff"
+rubric = "The final reply names all four ways a job is dropped (cancelled, older than MAX_AGE/one hour, Fatal raised, all five tries used), and says both that other errors wait with growing (exponential, capped at 60 s) jittered delay and that a TimeoutError retries at once without waiting."

@@ -221,7 +221,7 @@ def run_one(c, s, trial, o, raw):
         for attempt in range(3):
             out, code, errt = turn(jail(box, argv, s["env"]), c["prompt"].replace("$ROOT", ROOT), c.get("timeout", o.timeout))
             last = out.strip().splitlines()[-1] if out.strip() else ""
-            if code not in (0, -1) and (not out.strip() or LIMIT.search(last + errt)) and attempt < 2:
+            if code not in (0, -1) and errt != "timeout" and (not out.strip() or LIMIT.search(last + errt)) and attempt < 2:
                 time.sleep(20 * (attempt + 1))
                 continue
             break

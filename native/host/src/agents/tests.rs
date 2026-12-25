@@ -1327,6 +1327,31 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
 fn hub_says(e: &Value, what: &str) -> bool { is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().map_or(false, |t| t.contains(what)) }
 fn said(ev: &[Value], th: &str, what: &str) -> bool { ev.iter().any(|e| e["thread"] == th && hub_says(e, what)) }
 async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list(&json!({"name":name})).await.1["locks"].as_array().unwrap().iter().find(|l| l["name"] == name).cloned().unwrap_or(Value::Null) }
+/// What an agent asks for is the locks in use; the record keeps every name there ever was (2,900 of them made 633 KB).
+#[tokio::test(flavor = "multi_thread")] async fn lock_list_shows_the_locks_in_use_and_finds_free_ones_by_name() {
+    let (_hub, ag, _h, _w) = locks_up("lkl", |_| String::new()).await;
+    for n in ["build", "file-1"] { assert!(ag.tool_lock_acquire(T1, &json!({"name":n})).await.0); }
+    assert!(ag.tool_lock_release(T1, &json!({"name":"file-1"})).await.0);
+    let names = |r: &Value| r["locks"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let (_, r) = ag.tool_lock_list(&json!({})).await; assert_eq!((names(&r), r["total"].as_u64()), (vec!["build".to_string()], Some(1)), "{r}");
+    let (_, r) = ag.tool_lock_list(&json!({"query":"FILE"})).await; assert_eq!(names(&r), ["file-1"], "{r}");
+    let (_, r) = ag.tool_lock_list(&json!({"query":"i"})).await; assert_eq!(names(&r), ["build", "file-1"], "the ones in use come first: {r}");
+    let (ok, r) = ag.tool_lock_acquire(T1, &json!({"name":"feat/pane edit"})).await; assert!(!ok && r["error"].as_str().unwrap().ends_with("try `feat-pane-edit`"), "{r}");
+    ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn thread_list_leaves_settled_threads_out_until_asked() {
+    let (hub, ag, _h, _w) = locks_up("tll", |_| String::new()).await;
+    hub.commit(&json!({"$":"ThreadSettled","id":T2,"at":1700000009})).await.unwrap();
+    let has = |r: &Value, id: &str| r["threads"].as_array().unwrap().iter().any(|t| t["id"] == id);
+    let end = Instant::now() + Duration::from_secs(10);
+    let r = loop { let (_, r) = ag.tool_list(T1, &json!({})).await; if !has(&r, T2) || Instant::now() > end { break r } tokio::time::sleep(Duration::from_millis(10)).await };
+    assert!(has(&r, T1) && !has(&r, T2) && r["hidden"].as_u64() >= Some(1), "{r}");
+    let (_, r) = ag.tool_list(T1, &json!({"settled":true})).await; assert!(has(&r, T1) && has(&r, T2), "{r}");
+    let (_, r) = ag.tool_list(T1, &json!({"settled":true,"limit":1})).await; assert!(r["threads"].as_array().unwrap().len() == 1 && r["nextOffset"] == 1 && r.get("hidden").is_none(), "{r}");
+    let (_, r) = ag.tool_list(T1, &json!({"query":"no title says this"})).await; assert!(r["threads"].as_array().unwrap().is_empty(), "{r}");
+    let (ok, r) = tool_of(&ag, "wake_on").await.call(T1, "wake_on", &json!({"kind":"file","target":"/tmp/x"})).await; assert!(!ok && r["error"].as_str().unwrap().contains("work_watch"), "{r}");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn a_lock_answers_at_once_queues_first_come_first_served_and_wakes_the_next_with_one_message() {
     let (hub, ag, _h, _w) = locks_up("lk1", |_| String::new()).await; let from = len(&hub).await;
     let (ok, r) = ag.tool_lock_acquire(T1, &json!({"name":"build","note":"native build"})).await; assert!(ok); assert_eq!(r, json!({"held":true,"position":0,"holder":T1}));

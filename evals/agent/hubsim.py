@@ -35,8 +35,9 @@ def sexpr(path, items):
     for i in items:
         k = i["kind"]
         if k == "footprint":
-            pads = "".join(f'\n\t\t(pad "{n}" smd roundrect (at {x} 0) (size 0.9 0.95) (layers "{i["layer"]}" "F.Mask" "F.Paste"))' for n, x in ((1, -0.8), (2, 0.8)))
-            out.append(f'\t(footprint "Local:{i.get("value")}" (layer "{i["layer"]}") (uuid "{i["id"]}") (at {xy(i["at"])} {i.get("rot", 0)})\n\t\t(property "Reference" {q(i["ref"])} (at 0 -1.5) (layer "F.SilkS"))\n\t\t(property "Value" {q(i.get("value"))} (at 0 1.5) (layer "F.Fab")){pads}\n\t)')
+            s = i["layer"][0]  # a flipped part takes its mask, paste, silkscreen and courtyard along
+            pads = "".join(f'\n\t\t(pad "{n}" smd roundrect (at {x} 0) (size 0.9 0.95) (layers "{s}.Cu" "{s}.Mask" "{s}.Paste"))' for n, x in ((1, -0.8), (2, 0.8)))
+            out.append(f'\t(footprint "Local:{i.get("value")}" (layer "{i["layer"]}") (uuid "{i["id"]}") (at {xy(i["at"])} {i.get("rot", 0)})\n\t\t(property "Reference" {q(i["ref"])} (at 0 -1.5) (layer "{s}.SilkS"))\n\t\t(property "Value" {q(i.get("value"))} (at 0 1.5) (layer "{s}.Fab")){pads}\n\t)')
         elif k == "track":
             out.append(f'\t(segment (start {xy(i["from"])}) (end {xy(i["to"])}) (width {i.get("width", 0.2)}) (layer "{i.get("layer")}") (net {q(i.get("net"))}) (uuid "{i["id"]}"))')
         elif k == "via":
@@ -99,6 +100,10 @@ def rows_for(doc, sel, board, default):
             if not any(fnmatch.fnmatch(str(have), str(w)) if isinstance(w, str) else have == w for w in (want if isinstance(want, list) and k != "at" else [want])):
                 return False
         return True
+    if kind == "pad":  # every part here is a two-pad one, as sexpr() writes it
+        items = [{"kind": "pad", "ref": f'{i["ref"]}.{n}', "part": i["ref"], "number": str(n), "net": i.get("nets", ["", ""])[n - 1], "at": [i["at"][0] + dx, i["at"][1]], "layer": i["layer"]}
+                 for i in items if i["kind"] == "footprint" for n, dx in ((1, -0.8), (2, 0.8))]
+        sel = {**sel, **({"ref": [f"{r}.*" if "." not in r else r for r in ([sel["ref"]] if isinstance(sel["ref"], str) else sel["ref"])]} if sel.get("ref") else {})}
     return [i for i in items if i["kind"] == kind and ok(i)]
 
 
@@ -279,15 +284,27 @@ def lock_acquire(a):
     return {"held": True, "name": a["name"], "position": 0}
 
 
+def page(key, rows, a):
+    """The hub's list pages (agents/mcp/page.rs): `limit` rows from `offset`, 12 KiB of them at most."""
+    start, out, left = int(a.get("offset") or 0), [], 12 * 1024 - 256
+    for r in rows[start:][:max(1, min(100, int(a.get("limit") or 40)))]:
+        left -= len(json.dumps(r, separators=(",", ":"))) + 1
+        if left < 0:
+            break
+        out.append(r)
+    end = start + len(out)
+    return {key: out, "total": len(rows), **({"nextOffset": end} if end < len(rows) else {})}
+
+
 def lock_list(a):
     schema = next((t for t in CFG["tools"] if t["name"] == "lock_list"), {}).get("inputSchema", {}).get("properties") or {}
     live = [{"name": "land", "holder": {"thread": "t1790000001-11", "note": "landing feat/2417", "since": int(time.time()) - 40}, "waiters": [{"thread": "t1790000002-12"}]},
             {"name": "mac-heavy", "holder": {"thread": "t1790000003-13", "note": "iOS archive", "since": int(time.time()) - 1500}, "waiters": []}]
     dead = [{"name": f"file-{i:016x}", "holder": None, "waiters": [], "ready": False, "note": "claim released " + "x" * 120} for i in range(2900)]
-    if schema:  # a hub that filters: held or waited for; free ones only when `query` names them, 50 rows at most
-        q = a.get("query") or ""
-        rows = [x for x in live + (dead if q else []) if q.lower() in x["name"].lower()]
-        return {"locks": rows[:50], "free": 2900, **({"more": len(rows) - 50} if len(rows) > 50 else {})}
+    if schema:  # a hub that filters: held or waited for; free ones when `query`, `name` or includeIdle asks for them, in pages
+        q, name = (a.get("query") or "").lower(), a.get("name")
+        rows = [x for x in live + (dead if q or name or a.get("includeIdle") else []) if (x["name"] == name if name else q in x["name"].lower())]
+        return page("locks", rows, a)
     return {"locks": dead[:1700] + live + dead[1700:]}
 
 
@@ -297,10 +314,10 @@ def thread_list(a):
             {"id": "t1790000004-14", "title": "Fix pane edit focus", "provider": "codex", "model": "gpt-6.3-astra", "turn": "ended", "phase": "monitoring"}]
     old = [{"id": f"t17{i:08d}-{i}", "title": f"Settled thread {i} " + "about some earlier piece of work " * 4, "provider": "claude", "model": "opus", "turn": "ended", "phase": "complete", "settled": True} for i in range(1500)]
     if "limit" in schema:
-        rows = (live + old) if a.get("settled") else live
-        q = (a.get("query") or "").lower()
-        rows = [r for r in rows if q in r["title"].lower()][: int(a.get("limit") or 40)]
-        return {"threads": rows, "more": 1500}
+        q, turn = (a.get("query") or "").lower(), a.get("turn")
+        rows = [r for r in live + old if (q in r["title"].lower() or q in r["id"]) and turn in (None, "", r["turn"])]
+        shown = rows if a.get("settled") else [r for r in rows if not r.get("settled")]
+        return {**page("threads", shown, a), **({"hidden": len(rows) - len(shown)} if len(rows) > len(shown) else {})}
     return {"threads": live + old}
 
 

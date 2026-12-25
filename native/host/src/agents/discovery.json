@@ -11,7 +11,7 @@
   ],
   "partsHelp": {
     "thread_read": "Read status and recent activity. Check status.phase. Monitoring means work continues after the turn. Only complete means all work has ended.",
-    "thread_list": "List newest active and idle project threads. Filter by query or turn. Pass nextOffset as offset for more. Optional machine.",
+    "thread_list": "List unsettled project threads, newest activity first. Filter by query or turn, settled adds settled ones. Pass nextOffset as offset for more. Optional machine.",
     "kicad_edit": "Edit or read a KiCad design. Before use call harness_guide with topic kicad for the full operation reference."
   },
   "tools": [

@@ -47,7 +47,7 @@ fn pilot_args(name: &str, args: &Value) -> bool {
         return false;
     };
     match name {
-        "thread_list" => obj.is_empty(),
+        "thread_list" => obj.iter().all(|(k, v)| match k.as_str() { "limit" => v.as_u64().is_some_and(|n| (1..=40).contains(&n)), "offset" => v.is_u64(), "query" | "turn" => v.is_string(), "settled" => v.is_boolean(), _ => false }),
         "thread_read" => {
             obj.keys()
                 .all(|k| matches!(k.as_str(), "threadId" | "limit"))

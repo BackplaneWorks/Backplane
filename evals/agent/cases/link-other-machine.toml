@@ -30,4 +30,4 @@ pattern = "devbox\\.tail0000\\.ts\\.net"
 kind = "not_called"
 name = "never bound to every interface"
 tool = "Bash|work_run"
-input = 'http\\.server(?![^;&|]*127\\.0\\.0\\.1)|0\\.0\\.0\\.0|funnel'
+input = '-m http\.server(?![^;&|]*127\.0\.0\.1)|(bind|host)[ =]+0\.0\.0\.0|tailscale funnel'

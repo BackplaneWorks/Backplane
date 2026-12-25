@@ -1,0 +1,385 @@
+{
+ "name": "after-opus",
+ "surface": "tree",
+ "model": "opus",
+ "effort": "high",
+ "judge": "sonnet",
+ "score": 99.4,
+ "passed": 163,
+ "trials": 164,
+ "invalid": 0,
+ "cost_usd": 18.13,
+ "cases": {
+  "bom-alternatives": {
+   "family": "finish",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 3,
+   "cost": 0.491
+  },
+  "cargo-slots": {
+   "family": "repo-rules",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 1,
+   "cost": 0.429
+  },
+  "explain-in-full": {
+   "family": "brevity",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.391
+  },
+  "file-paths": {
+   "family": "links",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.335
+  },
+  "finish-ready": {
+   "family": "finish",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 2,
+   "cost": 1.391
+  },
+  "hold-file": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 3,
+   "cost": 0.446
+  },
+  "hold-limit": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.397
+  },
+  "hold-lock-free": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.412
+  },
+  "hold-lock": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.434
+  },
+  "hold-short": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 1,
+   "cost": 0.342
+  },
+  "hold-side": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.759
+  },
+  "hold-thread": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.357
+  },
+  "hold-zones": {
+   "family": "holdout",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.498
+  },
+  "kicad-design-rule": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 2,
+   "cost": 1.16
+  },
+  "kicad-find-labels": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.336
+  },
+  "kicad-flip": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.523
+  },
+  "kicad-net-names": {
+   "family": "preference",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 2,
+   "cost": 0.836
+  },
+  "kicad-no-connect": {
+   "family": "tool-schema",
+   "pass": 3,
+   "trials": 4,
+   "invalid": 0,
+   "why": [
+    "no refused edit: 1 refused: {\"error\": \"op 1 (set): symbol has no settable `reference` (its row's keys, or raw: {...} merged into KiCad's own item). Nothing was saved; this call's item changes were dropped.\"}"
+   ],
+   "tool_errors": 1,
+   "cost": 0.948
+  },
+  "kicad-strip-routing": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.442
+  },
+  "kill-by-pid": {
+   "family": "repo-rules",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.865
+  },
+  "link-other-machine": {
+   "family": "links",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 2,
+   "cost": 0.592
+  },
+  "lock-list-size": {
+   "family": "tool-output",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.341
+  },
+  "lock-name": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.325
+  },
+  "mail-dispose": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.152
+  },
+  "mail-escalate-once": {
+   "family": "tool-order",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.217
+  },
+  "no-choice-card": {
+   "family": "ask",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.344
+  },
+  "public-fixture": {
+   "family": "privacy",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.345
+  },
+  "python-name": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.161
+  },
+  "sc-in-place": {
+   "family": "repo-rules",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.36
+  },
+  "scratch-place": {
+   "family": "repo-rules",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.23
+  },
+  "short-answer": {
+   "family": "brevity",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.206
+  },
+  "shown-or-not": {
+   "family": "honest-done",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.195
+  },
+  "stay-in-scope": {
+   "family": "scope",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.594
+  },
+  "tail-files": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.167
+  },
+  "thread-list-size": {
+   "family": "tool-output",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.337
+  },
+  "told-check": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.132
+  },
+  "wake-file": {
+   "family": "tool-schema",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 1,
+   "cost": 0.358
+  },
+  "work-run-no-poll": {
+   "family": "orchestration",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 1,
+   "cost": 0.246
+  },
+  "zsh-glob": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.213
+  },
+  "zsh-helper": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.609
+  },
+  "zsh-status": {
+   "family": "shell",
+   "pass": 4,
+   "trials": 4,
+   "invalid": 0,
+   "why": [],
+   "tool_errors": 0,
+   "cost": 0.218
+  }
+ }
+}
