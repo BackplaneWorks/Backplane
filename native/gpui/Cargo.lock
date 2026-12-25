@@ -531,6 +531,7 @@ dependencies = [
  "bytemuck",
  "cc",
  "cef",
+ "cosmic-text",
  "embed-resource",
  "env_logger",
  "flate2",
@@ -1356,8 +1357,6 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da46a9d5a8905cc538a4a5bceb6a4510de7a51049c5588c0114efce102bcbbe8"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb 0.16.2",

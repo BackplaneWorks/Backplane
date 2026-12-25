@@ -13,6 +13,8 @@ mod reconnect;
 mod i18n;
 #[cfg(test)]
 mod i18n_scan;
+#[cfg(all(test, target_os = "linux"))]
+mod shape_plans;
 #[cfg(test)]
 mod tmp;
 mod input;
