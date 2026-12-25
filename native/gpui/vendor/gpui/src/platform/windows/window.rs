@@ -860,6 +860,10 @@ impl PlatformWindow for WindowsWindow {
         self.0.state.borrow().renderer.gpu_specs().log_err()
     }
 
+    fn draws_in_software(&self) -> bool {
+        self.0.state.borrow().renderer.draws_in_software()
+    }
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
         // There is no such thing on Windows.
     }

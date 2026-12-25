@@ -25,7 +25,7 @@ pub fn linux_clipboard_bytes_for<'a>(offers: &'a [(&'static str, Vec<u8>)], mime
 /// Pure X11 RandR monitor-matching and scale-factor resolution helpers (Backplane patch, PATCH.md).
 /// Re-exported so the client can unit-test them deterministically without an X server.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-pub use linux::enable_headless_windows;
+pub use linux::{HeadlessScreen, enable_headless_windows};
 #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "x11"))]
 pub use linux::scale::{
     X11EnvScale, X11Monitor, X11Rect, X11ScalePolicy, fallback_x11_randr_scale, match_x11_monitor,
@@ -594,6 +594,10 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn set_client_inset(&self, _inset: Pixels) {}
     fn gpu_specs(&self) -> Option<GpuSpecs>;
+    /// Backplane: whether the processor draws this window's pictures, as the graphics adapter itself says. False when it cannot say.
+    fn draws_in_software(&self) -> bool {
+        false
+    }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 

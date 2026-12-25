@@ -1750,6 +1750,10 @@ impl PlatformWindow for X11Window {
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.0.state.borrow().renderer.gpu_specs().into()
     }
+
+    fn draws_in_software(&self) -> bool {
+        self.0.state.borrow().renderer.draws_in_software()
+    }
 }
 
 /// A title as X11's STRING type holds it (ISO 8859-1): each character up to U+00FF as its one byte, any other as "?". The full UTF-8 title goes in _NET_WM_NAME.

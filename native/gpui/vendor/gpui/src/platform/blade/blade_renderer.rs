@@ -567,6 +567,11 @@ impl BladeRenderer {
         }
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn draws_in_software(&self) -> bool {
+        self.gpu.device_information().is_software_emulated
+    }
+
     #[cfg(target_os = "macos")]
     pub fn layer(&self) -> metal::MetalLayer {
         unsafe { foreign_types::ForeignType::from_ptr(self.layer_ptr()) }
