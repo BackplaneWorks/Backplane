@@ -1346,6 +1346,27 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
     ag.lock_tick_manual.store(true, std::sync::atomic::Ordering::SeqCst);
     h.keep(sd); (hub, ag, h, w)
 }
+/// The shell helper's long poll (bp-lock.sh) is woken by the grant: in a test nothing else would end it before it gives up. First come, first served.
+#[tokio::test(flavor = "multi_thread")] async fn a_waiting_client_is_woken_by_each_grant_in_line_order() {
+    let (_hub, ag, _h, _w) = locks_up("lkw", |_| String::new()).await;
+    let call = |op: &'static str, who: &'static str, wait: bool| { let ag = ag.clone(); async move { ag.lock_http(op, &json!({"name":"build","holder":format!("pid:{who}"),"wait":wait})).await } };
+    assert_eq!(call("acquire", "a", false).await["held"], true);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for (i, who) in ["b", "c", "d"].into_iter().enumerate() { // each in line before the next one comes
+        assert_eq!(call("acquire", who, false).await["position"], i + 1);
+        let (tx, w) = (tx.clone(), call("status", who, true)); tokio::spawn(async move { let r = w.await; let _ = tx.send((who, r["held"] == true)); });
+    }
+    for (was, next) in [("a", "b"), ("b", "c")] {
+        assert_eq!(call("release", was, false).await["released"], true);
+        assert_eq!(rx.recv().await, Some((next, true)));
+        assert!(rx.try_recv().is_err(), "the next in line only");
+    }
+    // a holder that dies: its lease runs out, the tick grants the next, and that wakes it too
+    let mut l = super::locks::Lock::read(&ag.world().await.setting("lock.build")); l.holder.as_mut().unwrap().lease = 1;
+    ag.commit_events(vec![json!({"$":"LockChanged","name":"build","lock":l.json(),"at":now_s()})]).await;
+    ag.locks_tick().await; assert_eq!(rx.recv().await, Some(("d", true)));
+    ag.shutdown();
+}
 /// The hub's own message (role system), never the stand-in agent's echo of one.
 fn hub_says(e: &Value, what: &str) -> bool { is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().map_or(false, |t| t.contains(what)) }
 fn said(ev: &[Value], th: &str, what: &str) -> bool { ev.iter().any(|e| e["thread"] == th && hub_says(e, what)) }
