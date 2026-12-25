@@ -131,6 +131,18 @@ fn chain_ok<'a>(st: &'a State, start: &str, mut p: &'a str) -> bool {
     for _ in 0..64 { if p.is_empty() { return true } if p == start { return false } p = parent_raw(st, p); }
     p.is_empty()
 }
+#[inline]
+fn chain_ok_from_parent<'a>(st: &'a State, start: &str, p: &'a str) -> bool {
+    let Some(next) = st.pebble.thread_parent(p) else { return true };
+    if next.is_empty() { return true }
+    let mut cur = parent_raw(st, p);
+    for _ in 0..63 {
+        if cur.is_empty() { return true }
+        if cur == start { return false }
+        cur = parent_raw(st, cur);
+    }
+    cur.is_empty()
+}
 fn parent<'a>(st: &'a State, id: &str) -> &'a str { let p = parent_raw(st, id); if chain_ok(st, id, p) { p } else { "" } }
 /// The parent a thread is drawn under (`display_parent`), "" for a root: the sections list a subthread on show under it.
 pub fn shown_parent<'a>(st: &'a State, id: &str) -> &'a str { if st.threads.contains_key(id) { display_parent(st, id) } else { "" } }
@@ -179,15 +191,6 @@ fn tree_rows<'a, S: std::hash::BuildHasher>(st: &'a State, roots: &[&'a str], se
             cur = p;
         }
     }
-    tree_rows_pre(st, roots, kids_by, &selected_ancestors)
-}
-
-fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
-    st: &'a State,
-    roots: &[&'a str],
-    kids_by: &HashMap<&'a str, Vec<&'a str>, S>,
-    selected_ancestors: &[&'a str],
-) -> Vec<Row<'a>> {
     let has_anc = !selected_ancestors.is_empty();
     let mut out = Vec::with_capacity(roots.len());
     let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (*r, 0)).collect();
@@ -200,7 +203,38 @@ fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
             None => has_anc && selected_ancestors.contains(&id),
         };
         out.push(Row { id, t: &st.threads[id], depth, expanded: open, children: kids.len() });
-        if open { for k in kids.iter().rev() { stack.push((k, depth + 1)); } }
+        if open { for &k in kids.iter().rev() { stack.push((k, depth + 1)); } }
+    }
+    out
+}
+
+fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
+    st: &'a State,
+    roots: &[&'a str],
+    kids_by: &HashMap<&'a str, Vec<(&'a str, u64)>, S>,
+    selected_ancestors: &[&'a str],
+) -> Vec<Row<'a>> {
+    let has_anc = !selected_ancestors.is_empty();
+    let mut out = Vec::with_capacity(roots.len());
+    let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (*r, 0)).collect();
+    let mut fuel = 1 + st.threads.len();
+    while let Some((id, depth)) = stack.pop() {
+        if fuel == 0 { break } fuel -= 1;
+        let kids: &[(&str, u64)] = kids_by.get(id).map(|v| v.as_slice()).unwrap_or(&[]);
+        let open = match st.pebble.thread_tree_override(id) {
+            Some(v) => v,
+            None => has_anc && selected_ancestors.contains(&id),
+        };
+        out.push(Row { id, t: &st.threads[id], depth, expanded: open, children: kids.len() });
+        if open && !kids.is_empty() {
+            if kids.len() == 1 {
+                stack.push((kids[0].0, depth + 1));
+            } else {
+                let mut sorted: Vec<(&str, u64)> = kids.to_vec();
+                sorted.sort_unstable_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0)));
+                for (k, _) in sorted.into_iter().rev() { stack.push((k, depth + 1)); }
+            }
+        }
     }
     out
 }
@@ -342,7 +376,7 @@ fn thread_json_pre(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64, approva
     *it.next().unwrap() = Value::String(title);
     *it.next().unwrap() = Value::String(state_word(t).into());
     *it.next().unwrap() = Value::String(when);
-    *it.next().unwrap() = Value::String(agents_note(st, id));
+    *it.next().unwrap() = Value::String(agents_note_of_thread(st, id, t));
     *it.next().unwrap() = Value::Bool(t.pinned);
     *it.next().unwrap() = Value::String(disp.into());
     *it.next().unwrap() = Value::String(want_s.into());
@@ -367,6 +401,13 @@ pub fn want(st: &State, id: &str, status: &str) -> &'static str {
 }
 
 /// Signal.display.note: a stall says why; else the subagent badge (Subs.count.ix: unfinished child tasks + subagent rows at work)
+#[inline]
+fn agents_note_of_thread(st: &State, id: &str, t: &Thread) -> String {
+    if !st.pebble.is_stalled(id) && (t.pebble_bits & crate::state::PB_OWNS_WORK) == 0 {
+        return String::new();
+    }
+    agents_note(st, id)
+}
 fn agents_note(st: &State, id: &str) -> String {
     if signal::stalled(st, id) {
         let why = st.settings.get(&format!("liveness.{id}")).and_then(|v| serde_json::from_str::<Value>(v).ok()).and_then(|v| v.get("reason").and_then(|r| r.as_str().map(|s| s.to_string()))).unwrap_or_default();
@@ -437,8 +478,9 @@ pub struct SwarmRow { pub id: String, pub project: String, pub title: String, pu
 /// theirs, a member asks or needs their sign-in), `failed` when a member's last turn failed for another reason, `running` when not paused and at least one
 /// member is working or monitoring owned work, else `idle` (paused by person/starter, settled, or 0 working). A swarm's member threads are in `State::swarm_of`: they are no row of their own.
 pub fn live_swarms(st: &State) -> Vec<SwarmRow> {
+    if !st.pebble.has_live_swarm() { return Vec::new(); }
     let mut kbuf = String::with_capacity(64);
-    let mut v: Vec<SwarmRow> = st.rooms_nav.iter().filter(|(_, r)| r.swarm_live()).map(|(id, r)| {
+    let mut v: Vec<SwarmRow> = st.pebble.live_swarm_ids().filter_map(|rid| st.rooms_nav.get_key_value(rid)).filter(|(_, r)| r.swarm_live()).map(|(id, r)| {
         let mut working = 0usize;
         let mut monitoring = false;
         let mut asking = false;
@@ -607,11 +649,11 @@ fn tree_shelves<'a>(st: &'a State, s: &Shelves<'a>) -> Shelves<'a> {
     Shelves { pinned, active, settled, hidden, snoozed }
 }
 fn tree_shelves_owned<'a>(
-    st: &'a State,
+    _st: &'a State,
     s: Shelves<'a>,
     proj_has_kid: bool,
     child_display_parent: &crate::state::FastMap<&'a str, &'a str>,
-    kids_by: &crate::state::FastMap<&'a str, Vec<&'a str>>,
+    kids_by: &crate::state::FastMap<&'a str, Vec<(&'a str, u64)>>,
 ) -> Shelves<'a> {
     if !proj_has_kid || child_display_parent.is_empty() { return s }
     let tree_cap = (child_display_parent.len() + kids_by.len()).min(s.pinned.len() + s.active.len() + s.snoozed.len() + s.settled.len());
@@ -626,14 +668,14 @@ fn tree_shelves_owned<'a>(
                 }
                 continue;
             }
-            let r = root(st, id);
-            let k = if std::ptr::eq(r, id) || r == id {
-                id
-            } else {
-                let Some((k, _)) = st.threads.get_key_value(r) else { continue };
-                k.as_str()
-            };
-            if seen.insert(k) { out.push(k); }
+            let mut cur = id;
+            for _ in 0..64 {
+                match child_display_parent.get(cur) {
+                    Some(&p) => cur = p,
+                    None => break,
+                }
+            }
+            if seen.insert(cur) { out.push(cur); }
         }
         out
     };
@@ -644,11 +686,22 @@ fn tree_shelves_owned<'a>(
     Shelves { pinned, active, settled, hidden, snoozed }
 }
 
-fn project_json<S: std::hash::BuildHasher>(st: &State, o: &Opts, pid: &str, sh: &Shelves, kids_by: &HashMap<&str, Vec<&str>, S>, quiet: bool) -> Value {
+fn project_json<S: std::hash::BuildHasher>(st: &State, o: &Opts, pid: &str, sh: &Shelves, kids_by: &HashMap<&str, Vec<(&str, u64)>, S>, quiet: bool) -> Value {
     let p = &st.projects[pid];
+    let mut selected_ancestors: Vec<&str> = Vec::new();
+    if !o.selected.is_empty() {
+        let mut cur = o.selected;
+        for _ in 0..64 {
+            if cur.is_empty() { break }
+            let par = display_parent(st, cur);
+            if par.is_empty() { break }
+            selected_ancestors.push(par);
+            cur = par;
+        }
+    }
     let rows = |ids: &[&str], shelf_of: &dyn Fn(&str) -> u8| -> Vec<Value> {
         let roots: Vec<&str> = ids.to_vec();
-        tree_rows(st, &roots, o.selected, kids_by).iter().map(|r| {
+        tree_rows_pre(st, &roots, kids_by, &selected_ancestors).iter().map(|r| {
             let until = st.snooze_until.get(r.id).copied().unwrap_or(0);
             thread_json(st, o, r, shelf_of(r.id), until)
         }).collect()
@@ -668,7 +721,7 @@ struct Planned<'a> { id: &'a str, created: u64, latest: u64, key: &'a str, sh: S
 /// A borrowed sidebar plan: existing ordering, shelves and tree metadata, with no row JSON yet.
 /// The caller pages its project identities first, then pages each visible list before rendering rows.
 pub struct Plan<'a> {
-    st: &'a State, o: &'a Opts<'a>, kids_by: crate::state::FastMap<&'a str, Vec<&'a str>>,
+    st: &'a State, o: &'a Opts<'a>, kids_by: crate::state::FastMap<&'a str, Vec<(&'a str, u64)>>,
     projects: Vec<Planned<'a>>, order: Vec<(usize,bool)>, by_id: crate::state::FastMap<&'a str, (usize, bool)>,
     swarms_by_proj: crate::state::FastMap<&'a str, Vec<(&'a String, &'a crate::state::RoomNav)>>,
     has_arch_open: bool,
@@ -685,24 +738,22 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
 /// closed projects without subthreads only count settled threads instead of allocating/filling a `Vec<&str>`.
 pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool) -> Plan<'a> {
     prof!("present.sidebar.plan");
-    let mut kids_by: crate::state::FastMap<&str, Vec<&str>> = crate::state::FastMap::default();
+    let mut kids_by: crate::state::FastMap<&str, Vec<(&str, u64)>> = crate::state::FastMap::default();
     let mut projects_with_kids: crate::state::FastSet<&str> = crate::state::FastSet::default();
     let mut child_display_parent: crate::state::FastMap<&str, &str> = crate::state::FastMap::default();
     if st.pebble.thread_parents().next().is_some() {
-        for (i, _) in st.pebble.thread_parents() {
+        for (i, raw_p) in st.pebble.thread_parents() {
+            if raw_p.is_empty() || raw_p == i { continue }
             let Some((k, t)) = st.threads.get_key_value(i) else { continue };
+            if t.deleted { continue }
+            let Some((pk, pt)) = st.threads.get_key_value(raw_p) else { continue };
+            if pt.deleted || pt.project != t.project || pt.archived != t.archived { continue }
             let id = k.as_str();
+            let p = pk.as_str();
+            if !chain_ok_from_parent(st, id, p) { continue }
             projects_with_kids.insert(t.project.as_str());
-            let p = display_parent(st, id);
-            if !p.is_empty() {
-                child_display_parent.insert(id, p);
-                kids_by.entry(p).or_default().push(id);
-            }
-        }
-        for kids in kids_by.values_mut() {
-            if kids.len() > 1 {
-                kids.sort_unstable_by(|a, b| tree_before((*a, &st.threads[*a]), (*b, &st.threads[*b])));
-            }
+            child_display_parent.insert(id, p);
+            kids_by.entry(p).or_default().push((id, t.created));
         }
     }
     let has_child_parents = !child_display_parent.is_empty();
@@ -895,9 +946,13 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     let mut by_id = crate::state::FastMap::with_capacity_and_hasher(order.len(), Default::default());
     for &(i, quiet) in &order { by_id.insert(ps[i].id, (i, quiet)); }
     let mut swarms_by_proj: crate::state::FastMap<&str, Vec<(&String, &crate::state::RoomNav)>> = crate::state::FastMap::default();
-    for (id, r) in &st.rooms_nav {
-        if r.swarm_live() && !swarm_settled(st, id, r) {
-            swarms_by_proj.entry(r.project.as_str()).or_default().push((id, r));
+    if st.pebble.has_live_swarm() {
+        for rid in st.pebble.live_swarm_ids() {
+            if let Some((id, r)) = st.rooms_nav.get_key_value(rid) {
+                if r.swarm_live() && !swarm_settled(st, id, r) {
+                    swarms_by_proj.entry(r.project.as_str()).or_default().push((id, r));
+                }
+            }
         }
     }
     let has_arch_open = !o.open.is_empty() && o.open.iter().any(|k| k.starts_with("arch:"));
@@ -939,7 +994,7 @@ impl Plan<'_> {
         while let Some(x) = stack.pop() {
             if fuel == 0 { break } fuel -= 1;
             if self.st.threads.get(x).map_or(false, |t| word_hit(&t.title, self.o.query)) { return true }
-            if let Some(k) = self.kids_by.get(x) { stack.extend(k.iter().copied()); }
+            if let Some(k) = self.kids_by.get(x) { stack.extend(k.iter().map(|&(cid, _)| cid)); }
         }
         false
     }
@@ -1069,7 +1124,9 @@ impl Plan<'_> {
             }
         }
         let mut project = Value::Object(proj_map);
-        let flat_fast = !p.proj_has_kid && !narrow;
+        let proj_has_expanded = p.proj_has_kid && (st.pebble.has_any_thread_tree_override()
+            || self.selected_ancestors.first().is_some_and(|&anc| st.threads.get(anc).is_some_and(|t| t.project == id)));
+        let flat_fast = !narrow && !proj_has_expanded;
         let has_snooze = !st.snooze_until.is_empty();
         for (kind,page,roots,enabled) in [("threads","threadsPage",live.as_slice(),true),("snoozed","snoozedPage",sh.snoozed.as_slice(),true),
             ("settled","settledPage",settled_roots,settled_open),("archived","archivedPage",arch.as_slice(),arch_open)] {
@@ -1082,7 +1139,8 @@ impl Plan<'_> {
                 let (indices, pager) = choose(kind, roots);
                 let values: Vec<Value> = indices.into_iter().filter_map(|i| roots.get(i).copied()).filter_map(|tid| {
                     let t = st.threads.get(tid)?;
-                    let r = Row { id: tid, t, depth: 0, expanded: false, children: 0 };
+                    let children = if p.proj_has_kid { self.kids_by.get(tid).map_or(0, Vec::len) } else { 0 };
+                    let r = Row { id: tid, t, depth: 0, expanded: false, children };
                     let until = if has_snooze && (t.pebble_bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(tid).copied().unwrap_or(0) } else { 0 };
                     let shelf = match shelf_at(t, until, o.now) { Shelf::Settled => 1, Shelf::Snoozed => 2, Shelf::Hidden => 3, _ => 0 };
                     Some(thread_json_pre(st, o, &r, shelf, until, Some(&self.approvals)))
@@ -1362,6 +1420,43 @@ mod tests {
         let p_reb = plan_for_mode(&st, &o, false);
         assert_eq!(inc_ids, p_reb.ids().into_iter().map(str::to_string).collect::<Vec<_>>());
         assert_eq!(inc_older, p_reb.older_count());
+    }
+
+    #[test]
+    fn plan_for_mode_tree_flat_fast_and_lazy_sort_parity() {
+        let now = 2_000_000_000u64;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/r/a","at":now - 5000}));
+        st.apply(&json!({"$":"ThreadCreated","id":"root","project":"p1","title":"Root","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 100}));
+        // Two live children created out of id order + one deleted child + one cycle pair
+        st.apply(&json!({"$":"ThreadCreated","id":"c_late","project":"p1","title":"Late","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 50}));
+        st.apply(&json!({"$":"ThreadCreated","id":"c_early","project":"p1","title":"Early","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 80}));
+        st.apply(&json!({"$":"ThreadCreated","id":"c_del","project":"p1","title":"Deleted","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 60}));
+        st.apply(&json!({"$":"ThreadDeleted","id":"c_del","at":now - 55}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.c_late","value":"root","at":now - 49}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.c_early","value":"root","at":now - 48}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.c_del","value":"root","at":now - 47}));
+        // Cycle: cyc1 <-> cyc2 must both remain roots (chain_ok_from_parent == false)
+        st.apply(&json!({"$":"ThreadCreated","id":"cyc1","project":"p1","title":"Cyc1","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 40}));
+        st.apply(&json!({"$":"ThreadCreated","id":"cyc2","project":"p1","title":"Cyc2","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 39}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.cyc1","value":"cyc2","at":now - 38}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.cyc2","value":"cyc1","at":now - 37}));
+        let open = HashSet::new();
+        let o_unexp = Opts { hub: "h", now, selected: "root", open: &open, older_open: false, query: "" };
+        let p_unexp = plan_for_mode(&st, &o_unexp, false);
+        let mut choose = |_k: &str, ids: &[&str]| ((0..ids.len()).collect::<Vec<_>>(), Value::Null);
+        let proj_unexp = p_unexp.project("p1", &mut choose).unwrap();
+        let ths = proj_unexp["threads"].as_array().unwrap();
+        let root_row = ths.iter().find(|r| r["id"] == "h|root").unwrap();
+        assert_eq!(root_row["children"], 2, "deleted child excluded; 2 live children counted");
+        assert!(ths.iter().any(|r| r["id"] == "h|cyc1") && ths.iter().any(|r| r["id"] == "h|cyc2"), "cycle members remain roots");
+        // Now expand root via selected child `c_late`: children must be sorted by (created, id): c_early before c_late
+        let o_exp = Opts { hub: "h", now, selected: "c_late", open: &open, older_open: false, query: "" };
+        let p_exp = plan_for_mode(&st, &o_exp, false);
+        let proj_exp = p_exp.project("p1", &mut choose).unwrap();
+        let ids_exp: Vec<&str> = proj_exp["threads"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+        let r_pos = ids_exp.iter().position(|&x| x == "h|root").unwrap();
+        assert_eq!(&ids_exp[r_pos + 1..r_pos + 3], &["h|c_early", "h|c_late"], "expanded children sorted by (created, id)");
     }
 }
 

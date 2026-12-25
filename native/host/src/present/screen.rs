@@ -658,6 +658,7 @@ pub(crate) fn drop_arc_off_thread<T: Send + Sync + 'static>(v: Option<Arc<T>>) {
 
 struct SidebarSnap {
     bytes: usize,
+    project_page_bytes: usize,
     valid_from: u64,
     valid_until: u64,
     key: SidebarSnapKey,
@@ -798,6 +799,26 @@ fn finish_deferred_pack(
         reg_keep,
         defer_snap,
     } = plan;
+    let (prev_inv_vals, cached_rooms_bytes, prev_core, prev_snap_fields, prev_ppage): (
+        Option<Arc<InvValues>>,
+        Option<(Arc<Value>, usize)>,
+        Option<Arc<CoreFields>>,
+        Option<Arc<SnapFields>>,
+        Option<(Arc<Value>, usize)>,
+    ) = cm.lock().ok()
+        .map(|guard| {
+            let last_snap = guard.sidebar.last();
+            (
+                if inv_build.is_some() { guard.invariant.as_ref().map(|e| Arc::clone(&e.values)) } else { None },
+                if inv_build.is_some() { guard.rooms.as_ref().map(|(_, v, w)| (Arc::clone(v), *w)) } else { None },
+                if core_build.is_some() { guard.core.last().map(|c| Arc::clone(&c.fields)) } else { None },
+                last_snap.map(|s| Arc::clone(&s.fields)),
+                last_snap.and_then(|s| s.project_page.as_ref().map(|(_, p)| (Arc::clone(p), s.project_page_bytes))),
+            )
+        })
+        .unwrap_or((None, None, None, None, None));
+
+    let mut inv_store: Option<(Option<(JumpCacheKey, u64, crate::retained::Packed)>, Arc<InvariantEntry>)> = None;
     if let Some(ib) = inv_build {
         let jump_reused = ib.reused_jump_packed.is_some();
         let (jump_packed, jump_vu) = match ib.reused_jump_packed {
@@ -807,12 +828,6 @@ fn finish_deferred_pack(
                 ib.jump_valid_until,
             ),
         };
-        let (prev_inv_vals, cached_rooms_bytes): (Option<Arc<InvValues>>, Option<(Arc<Value>, usize)>) = cm.lock().ok()
-            .map(|guard| (
-                guard.invariant.as_ref().map(|e| Arc::clone(&e.values)),
-                guard.rooms.as_ref().map(|(_, v, w)| (Arc::clone(v), *w)),
-            ))
-            .unwrap_or((None, None));
         let groups_shared = match prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to)) {
             Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &ib.groups_to_val) => prev,
             _ => Arc::new(ib.groups_to_val),
@@ -840,20 +855,15 @@ fn finish_deferred_pack(
             jump_valid_until: jump_vu,
             _reg_keep: ib.reg_keep,
         });
-        let old_inv = cm.lock().ok().and_then(|mut guard| {
-            if !jump_reused {
-                if let Some(jk) = ib.jump_cache_key {
-                    guard.jump = Some(JumpCacheEntry { key: jk, valid_until: jump_vu, packed: jump_packed });
-                }
-            }
-            guard.invariant.replace(entry)
-        });
-        drop_arc_off_thread(old_inv);
+        let jump_store = if !jump_reused {
+            ib.jump_cache_key.map(|jk| (jk, jump_vu, jump_packed))
+        } else {
+            None
+        };
+        inv_store = Some((jump_store, entry));
         shared_inv = Some(inv_vals);
     }
-    if let Some((ck, core_map)) = core_build {
-        let prev_core: Option<Arc<CoreFields>> = cm.lock().ok()
-            .and_then(|guard| guard.core.last().map(|c| Arc::clone(&c.fields)));
+    let core_entry_store = core_build.map(|(ck, core_map)| {
         let cf = Arc::new(CoreFields::from_map(core_map, prev_core.as_deref().map(|c| &c.fields)));
         let core_entry = Arc::new(SidebarCore {
             valid_from,
@@ -863,36 +873,26 @@ fn finish_deferred_pack(
             project_page: project_page_base.clone(),
             _reg_keep: Arc::clone(&reg_keep),
         });
-        let evicted_core = cm.lock().ok().and_then(|mut guard| {
-            if let Some(pos) = guard.core.iter().position(|c| c.key == core_entry.key) {
-                let old = guard.core.remove(pos);
-                guard.core.push(core_entry);
-                Some(old)
-            } else {
-                guard.core.push(core_entry);
-                if guard.core.len() > SIDEBAR_CORE_CAP {
-                    Some(guard.core.remove(0))
-                } else {
-                    None
-                }
-            }
-        });
-        drop_arc_off_thread(evicted_core);
         shared_core = Some(cf);
-    }
-    let prev_snap: Option<Arc<SnapFields>> = cm.lock().ok()
-        .and_then(|guard| guard.sidebar.last().map(|s| Arc::clone(&s.fields)));
+        core_entry
+    });
     let snap_fields = Arc::new(SnapFields::from_map(
         new_snap_id,
         inv_id,
         fields,
         shared_core,
         shared_inv,
-        prev_snap.as_deref().map(|s| &s.fields),
+        prev_snap_fields.as_deref().map(|s| &s.fields),
     ));
+    let project_page_bytes = project_page_base.as_ref().map_or(0, |(_, page)| {
+        match prev_ppage.as_ref() {
+            Some((prev_p, w)) if Arc::ptr_eq(prev_p, page) => *w,
+            _ => crate::json_budget::weight(page),
+        }
+    });
     let snap = Arc::new(SidebarSnap {
-        bytes: snap_fields.bytes() + crate::json_budget::weight(&ns_local)
-            + project_page_base.as_ref().map_or(0, |(_, page)| crate::json_budget::weight(page)),
+        bytes: snap_fields.bytes() + crate::json_budget::weight(&ns_local) + project_page_bytes,
+        project_page_bytes,
         valid_from,
         valid_until,
         key: snap_key,
@@ -902,8 +902,28 @@ fn finish_deferred_pack(
         local: ns_local,
         _reg_keep: reg_keep,
     });
+    let mut old_inv = None;
+    let mut evicted_core = None;
     let mut evicted = Vec::new();
     if let Ok(mut guard) = cm.lock() {
+        if let Some((jump_store, entry)) = inv_store {
+            if let Some((jk, jump_vu, jump_packed)) = jump_store {
+                guard.jump = Some(JumpCacheEntry { key: jk, valid_until: jump_vu, packed: jump_packed });
+            }
+            old_inv = guard.invariant.replace(entry);
+        }
+        if let Some(core_entry) = core_entry_store {
+            if let Some(pos) = guard.core.iter().position(|c| c.key == core_entry.key) {
+                let old = guard.core.remove(pos);
+                guard.core.push(core_entry);
+                evicted_core = Some(old);
+            } else {
+                guard.core.push(core_entry);
+                if guard.core.len() > SIDEBAR_CORE_CAP {
+                    evicted_core = Some(guard.core.remove(0));
+                }
+            }
+        }
         if let Some(pos) = guard.sidebar.iter().position(|s| s.key == snap.key) {
             evicted.push(guard.sidebar.remove(pos));
         }
@@ -921,6 +941,8 @@ fn finish_deferred_pack(
             guard.sidebar.push(snap);
         }
     }
+    drop_arc_off_thread(old_inv);
+    drop_arc_off_thread(evicted_core);
     for old in evicted { drop_arc_off_thread(Some(old)); }
     defer_snap.then_some(snap_fields)
 }
@@ -4221,6 +4243,279 @@ mod selected_thread_tests {
             st.rooms_nav.len(),
             st.settings.len(),
             jump0.as_array().map_or(0, Vec::len),
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_13k8_delta_plan_sections_hydrate() {
+        use std::time::Instant;
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        // Realistic live-profile scale: 109 projects, 13,885 threads (including 2,400 thread_parents,
+        // 300 CHATS, 4,500 hidden runs), 272 rooms (20 live swarms, 252 ended), 11 bots, 192k settings.
+        let n_projs = 109usize;
+        for pi in 0..n_projs {
+            let pid = format!("p{pi:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:03}"),"root":format!("/home/user/proj-{pi:03}"),"at":now_s - 86_400 * (pi as u64 + 1)}));
+            st.apply(&json!({"$":"SettingSet","key":format!("project.pick.{pid}"),"value":"cpu blue","at":now_s - 1000}));
+            if pi < 8 {
+                st.apply(&json!({"$":"SettingSet","key":format!("sidebar.visit.{pid}"),"value":(now_s - 100 * pi as u64).to_string(),"at":now_s - 100}));
+            }
+        }
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 500}));
+        let mut tid_seq = 0usize;
+        // 9,085 project threads across 109 projects (~83/proj), with 2,400 subthreads in thread_parents
+        let mut parent_ids: Vec<String> = Vec::with_capacity(n_projs * 4);
+        for ti in 0..9_085usize {
+            tid_seq += 1;
+            let pi = ti % n_projs;
+            let pid = format!("p{pi:03}");
+            let tid = format!("t{tid_seq:05}");
+            let at = now_s.saturating_sub(60 * ((ti / n_projs) as u64 + 1) + (pi as u64) * 1800);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {tid_seq} work item"),"at":at}));
+            if ti < n_projs * 4 {
+                parent_ids.push(tid.clone());
+            } else if ti < n_projs * 4 + 2_400 {
+                let p_idx = pi + ((ti / n_projs) % 4) * n_projs;
+                st.apply(&json!({"$":"SettingSet","key":format!("thread.parent.{tid}"),"value":parent_ids[p_idx],"at":at}));
+                if ti % 3 == 0 {
+                    st.apply(&json!({"$":"ThreadDeleted","id":tid,"at":at + 1}));
+                }
+            }
+            if ti >= n_projs * 6 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+            } else if ti < 25 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now_s - 10}));
+            } else if ti < 45 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":now_s - 20}));
+            }
+        }
+        // 300 CHATS
+        for ci in 0..300usize {
+            let tid = format!("chat{ci:04}");
+            let at = now_s.saturating_sub(300 * (ci as u64 + 1));
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"chats","title":format!("Chat {ci}"),"at":at}));
+            if ci >= 15 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+            }
+        }
+        // 4,500 hidden mail/routine runs (total threads = 13,885)
+        for ri in 0..4_500usize {
+            let tid = format!("run-{ri:05}");
+            let pid = format!("p{:03}", ri % n_projs);
+            let at = now_s.saturating_sub(1000 + ri as u64);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Run {ri}"),"at":at}));
+            st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+        }
+        // 272 rooms (20 live swarms, 252 ended)
+        for ri in 0..272usize {
+            let rid = format!("r{ri:03}");
+            let pid = format!("p{:03}", ri % n_projs);
+            let state = if ri < 20 { "active" } else { "done" };
+            let at = now_s.saturating_sub(120 * (ri as u64 + 1));
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Swarm {ri}"),"kind":"swarm","project":pid,"state":state,"threads":[format!("t{:05}", ri + 1)],"at":at}));
+        }
+        // 11 bots
+        for bi in 0..11usize {
+            let bid = format!("b{bi:02}");
+            st.apply(&json!({"$":"BotSet","id":bid,"name":format!("Bot {bi}"),"project":"p000","at":now_s - 100}));
+        }
+        // 192k settings
+        for si in 0..192_000usize {
+            st.settings.insert(format!("tok.t.noise{si:06}"), "1234".to_string());
+        }
+        st.rebuild_pebble_index();
+
+        let far_vec: Vec<(String, &State)> = vec![];
+        let empty_far = HashMap::new();
+        let empty_marks = HashMap::new();
+        let empty_rows = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, here: "", rows: &empty_rows };
+
+        // 1. present.sidebar.plan
+        let open_set: HashSet<String> = (0..6).map(|i| format!("p{i:03}")).collect();
+        let opts = sidebar::Opts { hub: "h1", now: now_s, selected: "t00001", open: &open_set, older_open: false, query: "" };
+        let _ = sidebar::plan_for_mode(&st, &opts, false);
+        let iters = 20usize;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(sidebar::plan_for_mode(&st, &opts, false));
+        }
+        let plan_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 2. present.unified.projects
+        let plan = sidebar::plan_for_mode(&st, &opts, false);
+        let proj_ids = plan.ids();
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            let mut built = Vec::with_capacity(proj_ids.len());
+            for &pid in &proj_ids {
+                if let Some(v) = plan.project(pid, &mut |_kind, ids| {
+                    let take = ids.len().min(30);
+                    ((0..take).collect(), json!({"offset":0,"total":ids.len()}))
+                }) {
+                    built.push(v);
+                }
+            }
+            std::hint::black_box(built);
+        }
+        let projs_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 3. present.unified.hydrate
+        let merged_init = merged_with(&st, &far_vec, &un, None, &[]);
+        let cached_merged = super::super::merged::CachedMerged::from_merged(&merged_init, &st, &far_vec);
+        let _ = cached_merged.hydrate(&st, &far_vec);
+        let t_hyd = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(cached_merged.hydrate(&st, &far_vec));
+        }
+        let hydrate_ms = t_hyd.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 4. present.sections
+        let merged = cached_merged.hydrate(&st, &far_vec);
+        let sec_open: HashSet<String> = HashSet::from(["sec:all".to_string()]);
+        let sc = super::super::sections::Ctx { hub: "h1", now: now_s, query: "", open: &sec_open, selected: "t00001" };
+        let (sec0, _, _, _) = super::super::sections::build_and_jump_cached_with_chats(&st, &merged, &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None);
+        let t_sec = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::sections::build_and_jump_cached_with_chats(&st, &merged, &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None));
+        }
+        let sections_ms = t_sec.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 5. view.delta on single-thread change deep inside shown.sections + shown.projects
+        let mut projs_v1 = Vec::with_capacity(proj_ids.len());
+        for &pid in &proj_ids {
+            if let Some(v) = plan.project(pid, &mut |_kind, ids| {
+                let take = ids.len().min(30);
+                ((0..take).collect(), json!({"offset":0,"total":ids.len()}))
+            }) {
+                projs_v1.push(v);
+            }
+        }
+        let mut sec1 = sec0.clone();
+        // Mutate a single thread title deep inside the last project of the `all` section
+        if let Some(arr) = sec1.as_array_mut() {
+            if let Some(all_sec) = arr.iter_mut().find(|s| s["id"] == "all") {
+                if let Some(rows) = all_sec["rows"].as_array_mut() {
+                    if let Some(last_proj) = rows.last_mut() {
+                        if let Some(ths) = last_proj["threads"].as_array_mut() {
+                            if let Some(last_th) = ths.last_mut() {
+                                last_th["ago"] = json!("just now");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut projs_v2 = projs_v1.clone();
+        if let Some(last_proj) = projs_v2.last_mut() {
+            if let Some(ths) = last_proj["threads"].as_array_mut() {
+                if let Some(last_th) = ths.last_mut() {
+                    last_th["ago"] = json!("just now");
+                }
+            }
+        }
+        let v_old = json!({"shown": {"sections": sec0, "projects": projs_v1}});
+        let v_new = json!({"shown": {"sections": sec1, "projects": projs_v2}});
+        let ops0 = crate::delta::diff(&v_old, &v_new).unwrap();
+        assert!(!ops0.is_empty());
+        let t_delta = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::delta::diff(&v_old, &v_new).unwrap());
+        }
+        let delta_ms = t_delta.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 6. present.unified.pack (with realistic project_page_base)
+        let ppage = Arc::new(super::super::sections::page(&st, &merged, &merged[0].key, &sc, true));
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let pack_ms = rt.block_on(async {
+            let cm_mutex = std::sync::Mutex::new(RecentCache::default());
+            let mut total_us = 0.0f64;
+            for i in 0..iters {
+                let mut core_map = serde_json::Map::new();
+                core_map.insert("sections".into(), v_new["shown"]["sections"].clone());
+                core_map.insert("sideTabs".into(), json!([]));
+                let mut snap_map = serde_json::Map::new();
+                snap_map.insert("projects".into(), v_new["shown"]["projects"].clone());
+                let wk = WorldKey {
+                    st: StateStamp {
+                        ptr: &st as *const State as usize,
+                        sidebar_rev: i as u64,
+                        projects: st.projects.len(),
+                        threads: st.threads.len(),
+                        rooms_nav: st.rooms_nav.len(),
+                        bots_nav: st.bots_nav.len(),
+                    },
+                    far: vec![],
+                    mirrors_gen: 0,
+                    registry_fp: 0,
+                    roots_gen: 0,
+                    hw_gen: 0,
+                };
+                let plan_pack = DeferredSidebarPack {
+                    new_snap_id: 100 + i as u64,
+                    inv_id: 1,
+                    valid_from: now_s,
+                    valid_until: now_s + 60,
+                    view_id: "v1".into(),
+                    snap_key: SidebarSnapKey {
+                        world: wk.clone(),
+                        hub: "h1".into(),
+                        generation: "1".into(),
+                        epoch: "1".into(),
+                        target_kind: "thread".into(),
+                        target_id: "t00001".into(),
+                        native_key: String::new(),
+                        local_override: None,
+                        mode: "projects",
+                        query: String::new(),
+                        mpick: String::new(),
+                        side_sel: "t00001".into(),
+                        open_bools: vec![],
+                        ppage: "p000".into(),
+                        look: String::new(),
+                        runon: vec![],
+                    },
+                    inv_build: None,
+                    core_build: Some((SidebarCoreKey {
+                        world: wk,
+                        hub: "h1".into(),
+                        mode: "projects",
+                        query: String::new(),
+                        mpick: String::new(),
+                        side_sel: "t00001".into(),
+                        open_bools: vec![],
+                        ppage: "p000".into(),
+                    }, core_map)),
+                    shared_core: None,
+                    shared_inv: None,
+                    fields: snap_map,
+                    project_page_base: Some((1, Arc::clone(&ppage))),
+                    ns_local: json!({}),
+                    reg_keep: Arc::new(vec![]),
+                    defer_snap: true,
+                };
+                let tp = Instant::now();
+                let sf = finish_deferred_pack(&cm_mutex, plan_pack);
+                total_us += tp.elapsed().as_secs_f64() * 1e6;
+                std::hint::black_box(sf);
+            }
+            total_us / (iters as f64 * 1000.0)
+        });
+
+        eprintln!(
+            "BENCH_13K8_DELTA_PLAN_SECTIONS_HYDRATE (109p, {}t, {}r, {}s):\n  \
+             view.delta (deep 1-thread change) = {delta_ms:.3}ms (ops={})\n  \
+             present.sidebar.plan              = {plan_ms:.3}ms\n  \
+             present.unified.projects          = {projs_ms:.3}ms\n  \
+             present.unified.hydrate           = {hydrate_ms:.3}ms\n  \
+             present.sections                  = {sections_ms:.3}ms\n  \
+             present.unified.pack              = {pack_ms:.3}ms",
+            st.threads.len(),
+            st.rooms_nav.len(),
+            st.settings.len(),
+            ops0.len(),
         );
     }
 

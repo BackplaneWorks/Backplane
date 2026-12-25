@@ -1256,9 +1256,13 @@ impl State {
         let pb_bool_change: Option<(&str, bool)> = if let Some(tid) = k.strip_prefix("provider.resume.") {
             Some((tid, self.pebble.has_provider_resume(tid) != !v.is_empty()))
         } else if let Some(tid) = k.strip_prefix("carry.wait.") {
-            Some((tid, self.pebble.has_carry_wait(tid) != (v == "1")))
+            let affects = self.pebble.has_carry_wait(tid) != (v == "1")
+                && self.threads.get(tid).is_some_and(|t| !t.deleted && t.turn == Turn::Interrupted);
+            Some((tid, affects))
         } else if let Some(tid) = k.strip_prefix("sidebar.cut.") {
-            Some((tid, self.pebble.has_sidebar_cut(tid) != !v.is_empty()))
+            let affects = self.pebble.has_sidebar_cut(tid) != !v.is_empty()
+                && self.threads.get(tid).is_some_and(|t| !t.deleted && t.turn == Turn::Interrupted);
+            Some((tid, affects))
         } else if let Some(tid) = k.strip_prefix("auth.wait.") {
             Some((tid, self.pebble.has_auth_wait(tid) != !v.is_empty()))
         } else if let Some(tid) = k.strip_prefix("sidebar.pagehost.") {
@@ -2369,6 +2373,30 @@ mod tests {
         let (sr, jr) = (s.sidebar_rev, s.jump_rev);
         s.apply(&serde_json::json!({"$":"TaskStateSet","task":"task1","state":"running","summary":"","at":37}));
         assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "TaskStateSet Queued->Running must not bump sidebar/jump rev");
+
+        // 6. sidebar.cut.<tid> and carry.wait.<tid>: hidden runs (mailcoord-*, run*) and non-interrupted threads
+        //    skip sidebar_rev/jump_rev while keeping PB_* bits synced; interrupted threads MUST bump both.
+        let status_before = visible::status(&s, "t1");
+        let (sr, jr) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"sidebar.cut.mailcoord-b1-1","value":"1","at":38}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"carry.wait.mailcoord-b1-1","value":"1","at":39}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"sidebar.cut.t1","value":"1","at":40}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"carry.wait.t1","value":"1","at":41}));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr, jr), "sidebar.cut/carry.wait on hidden or non-interrupted threads must not bump sidebar/jump rev");
+        assert_eq!(visible::status(&s, "t1"), status_before, "non-interrupted thread status unchanged");
+        // Now interrupt t1 -> clearing carry.wait / sidebar.cut on an interrupted thread MUST bump sidebar_rev & jump_rev.
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t1","state":"interrupted","at":42}));
+        assert_eq!(visible::status(&s, "t1"), "running", "PB_CARRY_WAIT bit was still synced while t1 was idle");
+        let (sr_int, jr_int) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"carry.wait.t1","value":"","at":43}));
+        assert_ne!(s.sidebar_rev, sr_int, "clearing carry.wait on interrupted thread must bump sidebar_rev");
+        assert_ne!(s.jump_rev, jr_int, "clearing carry.wait on interrupted thread must bump jump_rev");
+        assert_eq!(visible::status(&s, "t1"), "cut");
+        let (sr_cut, jr_cut) = (s.sidebar_rev, s.jump_rev);
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"sidebar.cut.t1","value":"","at":44}));
+        assert_ne!(s.sidebar_rev, sr_cut, "clearing sidebar.cut on interrupted thread must bump sidebar_rev");
+        assert_ne!(s.jump_rev, jr_cut, "clearing sidebar.cut on interrupted thread must bump jump_rev");
+        assert_eq!(visible::status(&s, "t1"), "interrupted");
         s.apply(&serde_json::json!({"$":"TaskStateSet","task":"task1","state":"done","summary":"ok","at":38}));
         assert_ne!(s.sidebar_rev, sr, "TaskStateSet Running->Done must bump sidebar_rev");
         assert_ne!(s.jump_rev, jr, "TaskStateSet Running->Done must bump jump_rev");

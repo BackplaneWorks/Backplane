@@ -1502,6 +1502,22 @@ impl Actor {
 
     async fn commit(&mut self, mut ev: Vec<Value>) {
         if ev.is_empty() { return }
+        // Deduplicate `limit.claude.*` against shared `world.claude_limits` so concurrent actors
+        // (e.g. swarm members) do not emit identical plan-window snapshots into the event log.
+        if ev.iter().any(|e| e["$"] == "SettingSet" && e["key"].as_str().is_some_and(|k| k.starts_with("limit.claude."))) {
+            let w = self.ag.world().await;
+            ev.retain(|e| {
+                if e["$"] == "SettingSet" {
+                    if let (Some(k), Some(v)) = (e["key"].as_str(), e["value"].as_str()) {
+                        if k.starts_with("limit.claude.") && w.claude_limits.get(k).map(String::as_str) == Some(v) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            });
+            if ev.is_empty() { return }
+        }
         // halt.rs: a turn that ends on a full context says so in plain words, with its card
         if ev.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed") && ev.iter().any(|e| e["$"] == "ActivityLogged" && e["tone"] == "error") {
             let (prov, usage) = { let w = self.ag.world().await; let p = w.threads.get(&self.th).map(|t| t.provider.clone()).unwrap_or_default();
@@ -2731,6 +2747,25 @@ impl Actor {
                     let why = lines::wake_text(v["type"] == "command_lifecycle", &self.cx.bg, &v);
                     let newest = { let m = self.ag.hub.model().await; m.threads.get(&th).map(|x| x.last_entry.clone()).unwrap_or_default() };
                     let mut ev = self.cx.wake_start(&why, &newest, seq, at);
+                    {
+                        let w = self.ag.world().await;
+                        let rk = format!("restart.retry.{th}");
+                        let pk = format!("provider.resume.{th}");
+                        let has_retry = !w.setting(&rk).is_empty();
+                        let has_resume = !w.setting(&pk).is_empty();
+                        if !has_retry || !has_resume {
+                            ev.retain(|e| {
+                                if e["$"] == "SettingSet" && e["value"].as_str() == Some("") {
+                                    if let Some(k) = e["key"].as_str() {
+                                        if (!has_retry && k == rk) || (!has_resume && k == pk) {
+                                            return false;
+                                        }
+                                    }
+                                }
+                                true
+                            });
+                        }
+                    }
                     let mut fx = self.cx.line_flow(&v, at, Flow::Stream); ev.append(&mut fx.events); fx.events = ev; fx
                 }
             };
