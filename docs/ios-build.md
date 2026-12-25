@@ -34,10 +34,10 @@ From a Linux checkout, with the Mac `hs-mac-mini` reachable through
 `build/gpui/mac-ssh`:
 
 - `scripts/ios-build.sh [clean|release]` rsyncs `mobile/ios` to
-  `~/bp-gpui-ios/ios` and runs a simulator xcodebuild (`DATA=1` adds
-  `-DDATA_APP`; `ADHOC=1` ad-hoc signs the Debug build so the keychain, which
-  holds the pairing, works; `release` is an optimised build with
-  `BP_MEASURE`).
+  `~/bp-gpui-ios/ios` and runs a simulator xcodebuild, ends with
+  its exit code and names its whole log on the Mac (`ADHOC=1` ad-hoc signs
+  the Debug build so the keychain, which holds the pairing, works; `release`
+  is an optimised build with `BP_MEASURE`).
 - `scripts/ios-archive.sh version|check|upload`: print the resolved version synced
   from the hub (`native/host/Cargo.toml` / release git tags; `MARKETING_VERSION`
   or `BACKPLANE_VERSION` overrides), run a no-signing Release device build to
