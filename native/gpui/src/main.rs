@@ -1337,6 +1337,7 @@ fn main()->anyhow::Result<()> {
         }
         cx.activate(true);
         // Return startup/font/shader-compile heap spikes to the OS once the window settles, and periodically while idle.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             trim_allocator();
