@@ -1684,15 +1684,6 @@ mod tests {
             assert_eq!(display.picks, a.picks);
             assert_eq!((display.above, display.below), (a.above, a.below));
         }
-        for bounded in [false, true] {
-            let t = std::time::Instant::now();
-            for before in 50000..51000 {
-                let page = if bounded { model.data_snap("t", before).resolve().page_picks(before, 32) }
-                    else { reference(before) };
-                std::hint::black_box(page);
-            }
-            eprintln!("1000 older pages, bounded={bounded}: {:?}", t.elapsed());
-        }
     }
 
     // a model saved and loaded is the model, and the lines past the save are folded onto it
@@ -1858,58 +1849,6 @@ mod tests {
         assert_eq!(opened.digest(), fresh.digest(), "advanced checkpoint + tail must match fresh Model::build");
 
         let _ = init_lines.len();
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_model_advance_checkpoint() {
-        let d = crate::plat::tmp::dir("bench-model-advance");
-        let p = d.join("events.jsonl");
-        let mut log = String::with_capacity(8 * 1024 * 1024);
-        log.push_str(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string());
-        log.push('\n');
-        // 12,800 threads + 20,000 settings + 10,000 messages to mimic production `model.bin` scale.
-        for i in 0..12_800usize {
-            log.push_str(&json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p1","title":format!("Thread {i}"),"at":i + 2}).to_string());
-            log.push('\n');
-        }
-        for i in 0..20_000usize {
-            log.push_str(&json!({"$":"SettingSet","key":format!("s.{i:06}"),"value":format!("v{i}"),"at":20_000 + i}).to_string());
-            log.push('\n');
-        }
-        for i in 0..10_000usize {
-            log.push_str(&json!({"$":"MessagePosted","thread":format!("t{}", i % 100),"msg":format!("m{i}"),"role":"user","text":"hello","at":50_000 + i}).to_string());
-            log.push('\n');
-        }
-        std::fs::write(&p, &log).unwrap();
-        let s = Store::open(&p).unwrap();
-        let mut m = Model::build(&s).unwrap();
-        assert!(m.save(&s).unwrap());
-
-        // Append 5,000 new lines (one checkpoint interval).
-        for i in 0..5_000usize {
-            let line = json!({"$":"MessagePosted","thread":format!("t{}", i % 100),"msg":format!("m_new_{i}"),"role":"assistant","text":"reply","at":80_000 + i}).to_string();
-            s.append(&line).unwrap();
-            m.apply_line(s.len() as u32, &line);
-        }
-        let n = s.len();
-
-        // Baseline: `snapshot_for_save(n)` hold time under `model.read` lock.
-        let t_lock = std::time::Instant::now();
-        let snap = m.snapshot_for_save(n).unwrap();
-        let lock_hold_ms = t_lock.elapsed().as_secs_f64() * 1000.0;
-        drop(snap);
-
-        // New: off-lock `Model::advance_checkpoint(&s, n)` -> 0.00ms `model.read` lock hold.
-        let t_adv = std::time::Instant::now();
-        assert!(Model::advance_checkpoint(&s, n).unwrap());
-        let adv_total_ms = t_adv.elapsed().as_secs_f64() * 1000.0;
-
-        eprintln!(
-            "BENCH model checkpoint (12.8k threads, 20k settings, +5k lines): OLD_LOCK_HOLD={:.2}ms | NEW_LOCK_HOLD=0.00ms (off-lock total={:.2}ms)",
-            lock_hold_ms, adv_total_ms
-        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

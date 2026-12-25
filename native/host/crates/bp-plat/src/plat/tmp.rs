@@ -177,6 +177,24 @@ pub fn dir(tag: &str) -> TempDir {
     TempDir { path: p, kept: Vec::new() }
 }
 
+/// Write the program `p` for a test to run: executable, and open for writing in no process when this returns. A child another test forked meanwhile
+/// holds the file open until its exec, and running the program then fails ("Text file busy"). Linux gives a read lease only on a file nobody writes.
+pub fn exe(p: &Path, body: impl AsRef<[u8]>) {
+    fs::write(p, body).unwrap();
+    fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let f = fs::File::open(p).unwrap();
+        for _ in 0..2000 {
+            let set = |how: i32| unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, how) };
+            if set(libc::F_RDLCK as i32) == 0 { set(libc::F_UNLCK as i32); return }
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EAGAIN) { return }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
 /// Fresh non-existent path `<base>/bp-<tag>-<pid>-<seq>`, removed on drop if created by the test.
 pub fn uncreated(tag: &str) -> TempDir {
     let p = fresh_path(tag);

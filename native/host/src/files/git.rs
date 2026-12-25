@@ -1149,10 +1149,7 @@ mod tests {
         let script_path = d.join("fake-git");
         let body = format!(
             "#!/bin/sh\n\
-             n=0\n\
-             [ -f \"{cf}\" ] && n=$(cat \"{cf}\")\n\
-             n=$((n + 1))\n\
-             echo \"$n\" > \"{cf}\"\n\
+             echo x >> \"{cf}\"\n\
              exec sleep 5\n",
             cf = count_file.display()
         );
@@ -1161,7 +1158,7 @@ mod tests {
 
         let res = probe_git_cmd(
             &script_path.to_string_lossy(),
-            std::time::Duration::from_millis(250),
+            std::time::Duration::from_millis(500),
             true,
             true,
         ).await;
@@ -1172,7 +1169,7 @@ mod tests {
             }
             other => panic!("expected TransientError, got {other:?}"),
         }
-        assert_eq!(std::fs::read_to_string(&count_file).unwrap().trim(), "2", "attempted twice");
+        assert_eq!(std::fs::read_to_string(&count_file).unwrap().lines().count(), 2, "attempted twice");
     }
 
 }

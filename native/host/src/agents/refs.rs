@@ -572,40 +572,4 @@ mod machine_tests {
         }
     }
 
-    #[test]
-    #[ignore]
-    fn bench_scale_refs_found_13500_threads() {
-        use std::time::Instant;
-        let mut w = super::World::default();
-        for p in 0..109u32 {
-            w.projects.insert(format!("p{p:03}"), (format!("Project {p:03}"), false));
-        }
-        for i in 0..3200u32 {
-            let tid = format!("t{i:05}");
-            w.threads.insert(tid, crate::agents::world::T {
-                project: format!("p{:03}", i % 109),
-                title: format!("Visible thread {i} implementation details"),
-                act: 1_750_000_000 - i as u64,
-                ..Default::default()
-            });
-        }
-        for i in 0..10300u32 {
-            let tid = format!("run1750000000-{i:05}");
-            w.threads.insert(tid, crate::agents::world::T {
-                project: String::new(),
-                title: format!("Run {i}"),
-                act: 1_750_000_000 - i as u64,
-                ..Default::default()
-            });
-        }
-        w.rebuild_thread_slug_index();
-        let text = "Check >visible-thread-42-implementation-details and >missing-one >missing-two >missing-three >missing-four >missing-five";
-        let iters = 30usize;
-        let t0 = Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(super::found(&w, "t00001", text, true));
-        }
-        let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-        eprintln!("[BENCH T3 agents.refs::found 13.5k threads, 6 >slugs] = {ms:.3} ms");
-    }
 }

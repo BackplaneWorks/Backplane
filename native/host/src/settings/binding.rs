@@ -117,7 +117,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn bindings_seed_statehost_fast_path_parity_and_bench() {
+    async fn bindings_seed_statehost_fast_path_parity() {
         use crate::{hub::Cfg, presenter::Canned};
         let home = crate::plat::tmp::dir("bind-statehost");
         let hub = Hub::start(
@@ -145,16 +145,13 @@ mod tests {
         }
         let b = Bindings::new();
         hub.store.reset_get_many_calls();
-        let t0 = std::time::Instant::now();
         b.seed(&hub).await;
-        let fast_ms = t0.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(hub.store.get_many_calls(), 0, "Bindings::seed with statehost must make 0 store.get_many calls");
         let g = b.vals.lock().unwrap();
         assert_eq!(g.get("account.default.claude").map(String::as_str), Some(r#"{"id":"w","epoch":2}"#));
         assert_eq!(g.get("account.default.codex").map(String::as_str), Some(r#"{"id":"c","epoch":1}"#));
         assert_eq!(g.len(), 2002, "all defaults + 2000 thread bindings seeded from State::settings");
         drop(g);
-        eprintln!("BINDINGS_SEED_BENCH (2002 keys): statehost={fast_ms:.3}ms");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

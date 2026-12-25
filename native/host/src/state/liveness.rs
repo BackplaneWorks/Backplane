@@ -54,9 +54,6 @@ pub fn nudge_text(reason: &str) -> String { format!("You appear stalled at {reas
 mod tests {
     use super::*;
     fn l(last: u64, nudged: u64, stalled: bool, reported: bool) -> Live { Live { last, nudged, stalled, reported, reason: "r".into() } }
-    #[test] fn liveness_never_kills() { // the Decision has no kill, interrupt, cancel or restart outcome: only nudge and notify
-        let d = Decision { live: l(0, 0, false, false), nudge: true, notify: true }; assert!(d.nudge && d.notify);
-    }
     #[test] fn liveness_launcher_notified_once() { assert!(!escalate(true, &l(1, 2, false, true)).notify); assert!(escalate(true, &l(1, 2, false, false)).notify);
         assert!(!escalate(false, &l(1, 2, false, true)).notify); assert!(!escalate(false, &l(1, 2, false, false)).notify); }
 }

@@ -821,57 +821,13 @@ mod tests {
     }
 
     #[test]
-    fn perf_policy_line_freshness_cache_bench() {
+    fn a_line_moments_after_another_changes_nothing() {
         let p = booted();
         let text_line = json!({"type":"stream_event","event":{"delta":{"text":"chunk"}}});
-        let ping_line = json!({"type":"system","subtype":"ping"});
         let ev = p.line("t1", 1000, &text_line);
         p.before_commit(3, ev);
         // Prime freshness cache for [1000..1005).
         assert!(p.line_why("t1", 1001, "agent tool or stream output").is_empty());
-
-        let iters = 20_000u32;
-        // Before: uncached state.read + watchdog::line per streamed line (simulated 80% output, 20% pings).
-        let t_uncached = std::time::Instant::now();
-        for i in 0..iters {
-            let line = if i % 5 == 0 { &ping_line } else { &text_line };
-            let g = p.shared();
-            let res = watchdog::line(&g.core.st, 1002, "t1", line);
-            std::hint::black_box(res);
-        }
-        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3;
-
-        // After: Policy::line (pure line_why short-circuit + lock-free booted + freshness cache).
-        let t_cached = std::time::Instant::now();
-        for i in 0..iters {
-            let line = if i % 5 == 0 { &ping_line } else { &text_line };
-            let res = p.line("t1", 1002, line);
-            std::hint::black_box(res);
-        }
-        let cached_ms = t_cached.elapsed().as_secs_f64() * 1e3;
-
-        // Batch-accumulated: 1 call per 20-line batch via Policy::line_why.
-        let t_batch = std::time::Instant::now();
-        for b in 0..(iters / 20) {
-            let mut batch_why: Option<&'static str> = None;
-            for j in 0..20u32 {
-                let line = if (b * 20 + j) % 5 == 0 { &ping_line } else { &text_line };
-                if let Some(why) = watchdog::line_why(line) {
-                    if batch_why.is_none() || (batch_why == Some("agent thinking") && why != "agent thinking") {
-                        batch_why = Some(why);
-                    }
-                }
-            }
-            if let Some(why) = batch_why {
-                std::hint::black_box(p.line_why("t1", 1002, why));
-            }
-        }
-        let batch_ms = t_batch.elapsed().as_secs_f64() * 1e3;
-        eprintln!(
-            "PERF_POLICY_LINE ({iters} streamed lines): uncached_state_read={uncached_ms:.3}ms -> cached_line={cached_ms:.3}ms ({:.1}x) | batch_line_why={batch_ms:.3}ms ({:.1}x)",
-            uncached_ms / cached_ms.max(0.001),
-            uncached_ms / batch_ms.max(0.001),
-        );
     }
 }
 

@@ -1969,7 +1969,7 @@ mod tests {
     }
 
     #[test]
-    fn perf_usage_and_chip_12k_realistic_ago_live_hit() {
+    fn usage_and_chip_patches_match_a_full_build() {
         let now: u64 = 1_794_175_600;
         let mut st = State::new();
         st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/home/user/p1","at":1}));
@@ -2041,50 +2041,6 @@ mod tests {
             assert_eq!(got, want, "boundary parity mismatch at ts={ts}");
             let _ = usage_and_chip(&st, "lead", now);
         }
-
-        // 4. Microbenchmarks (12k threads, 247k settings, 67 children, 30-turn ring)
-        let iters = 200u32;
-        let t_miss = std::time::Instant::now();
-        for i in 0..iters {
-            USAGE_CACHE.lock().unwrap().clear();
-            std::hint::black_box(usage_and_chip(&st, "lead", now + u64::from(i % 120)));
-        }
-        let miss_us = t_miss.elapsed().as_micros() as f64 / f64::from(iters);
-
-        // Ago-only ticks (every call crosses an ago boundary -> patches in place)
-        USAGE_CACHE.lock().unwrap().clear();
-        let _ = usage_and_chip(&st, "lead", now);
-        let t_ago = std::time::Instant::now();
-        for i in 0..iters {
-            std::hint::black_box(usage_and_chip(&st, "lead", now + u64::from((i % 2) * 65 + 1)));
-        }
-        let ago_us = t_ago.elapsed().as_micros() as f64 / f64::from(iters);
-
-        // turn.live streaming ticks
-        USAGE_CACHE.lock().unwrap().clear();
-        let _ = usage_and_chip(&st, "lead", now);
-        let t_live = std::time::Instant::now();
-        for i in 0..iters {
-            st.apply(&json!({"$":"SettingSet","key":"turn.live.lead","value":format!("{}/12000/500/200/15000000", 500 + i),"at":now + 1}));
-            std::hint::black_box(usage_and_chip(&st, "lead", now + 1));
-        }
-        let live_us = t_live.elapsed().as_micros() as f64 / f64::from(iters);
-
-        // Pure cache hit
-        let _ = usage_and_chip(&st, "lead", now + 1);
-        let t_hit = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(usage_and_chip(&st, "lead", now + 1));
-        }
-        let hit_us = t_hit.elapsed().as_micros() as f64 / f64::from(iters);
-
-        eprintln!(
-            "PERF_USAGE_12K (12k threads, {} settings, 67 kids, 30-turn ring): full_miss={miss_us:.1}us | ago_patch={ago_us:.1}us ({:.1}x) | live_patch={live_us:.1}us ({:.1}x) | hit={hit_us:.1}us ({:.1}x)",
-            st.settings.len(),
-            miss_us / ago_us.max(0.1),
-            miss_us / live_us.max(0.1),
-            miss_us / hit_us.max(0.1),
-        );
     }
 
     #[test]

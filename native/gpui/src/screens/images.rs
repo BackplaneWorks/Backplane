@@ -775,7 +775,7 @@ mod tests {
 
     /// A 4000 x 2000 picture in an 1000 x 600 area on a 2x screen: fitted, zoomed at the pointer, panned and kept on screen.
     fn g() -> Geom { Geom { pic: (4000., 2000.), area: (1000., 600.), actual: 0.5 } }
-    /// A 3000 x 1500 picture comes through the cache at 2048 px: the cache says so, and Save image as writes the 3000 px file the hub serves,
+    /// A 4096 x 64 picture comes through the cache at 2048 px: the cache says so, and Save image as writes the 4096 px file the hub serves,
     /// byte for byte; a picture kept as it came is written from the copy in hand, with no second fetch.
     #[test] fn saving_writes_the_original_not_the_smaller_copy() {
         use image::ImageEncoder;
@@ -784,7 +784,7 @@ mod tests {
             &mut big,
             image::codecs::png::CompressionType::Fast,
             image::codecs::png::FilterType::NoFilter,
-        ).write_image(&vec![90u8; 3000 * 1500 * 4], 3000, 1500, image::ExtendedColorType::Rgba8).unwrap();
+        ).write_image(&vec![90u8; 4096 * 64 * 4], 4096, 64, image::ExtendedColorType::Rgba8).unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
         let served = big.clone(); let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let h2 = hits.clone();
         std::thread::spawn(move || { for c in l.incoming() { let Ok(mut s) = c else { continue }; h2.fetch_add(1, std::sync::atomic::Ordering::SeqCst); let mut b = [0u8; 2048]; let _ = s.read(&mut b);
@@ -797,11 +797,11 @@ mod tests {
             Slot::Loading => panic!("not fetched: still loading after 30s"),
             Slot::Failed => panic!("not fetched: fetch failed"),
         };
-        assert_eq!(dims(&kept.bytes), Some((MAX_SIDE, 1024)), "kept smaller"); assert_eq!(im.shrunk(url), Some((3000, 1500)));
+        assert_eq!(dims(&kept.bytes), Some((MAX_SIDE, 32)), "kept smaller"); assert_eq!(im.shrunk(url), Some((4096, 64)));
         let save = Save { img: kept.clone(), name: "big.png".into(), src: Some((t.clone(), url.into())), shrunk: im.shrunk(url).is_some() };
         let dir = crate::tmp::dir("img-save");
         let out = dir.join(save_name(&save.name, kept.format)); save_to(&save, &out).unwrap();
-        assert_eq!(std::fs::read(&out).unwrap(), big, "the file as the hub has it, at 3000 x 1500");
+        assert_eq!(std::fs::read(&out).unwrap(), big, "the file as the hub has it, at 4096 x 64");
         // as it came: no fetch, the bytes in hand
         let before = hits.load(std::sync::atomic::Ordering::SeqCst);
         let small = Save { img: Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3])), name: "s".into(), src: Some((t, url.into())), shrunk: false };

@@ -78,7 +78,7 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn ask_index_checkpoint_roundtrip_parity_and_warm_restart_bench() {
+    async fn ask_index_checkpoint_roundtrip_and_warm_restart() {
         let dir = crate::plat::tmp::dir("asks-ckpt");
         let hub = Hub::start(
             Cfg {
@@ -112,9 +112,7 @@ mod tests {
         assert!(!ckpt_path.exists(), "checkpoint should not exist before first scan");
 
         // Cold scan from 0
-        let t0 = std::time::Instant::now();
         let cold = open_ask_index(&hub);
-        let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
         assert!(ckpt_path.exists(), "cold scan >= 5000 lines must persist ckpt/asks.json");
         assert_eq!(cold.len(), 2);
         assert_eq!(open_ask_total(&hub), 2);
@@ -128,9 +126,7 @@ mod tests {
 
         // Warm restart: reset in-memory AskIndex -> loads ckpt/asks.json with 0 replay lines!
         *hub.ask_index.lock().unwrap() = AskIndex::default();
-        let t1 = std::time::Instant::now();
         let warm = open_ask_index(&hub);
-        let warm_ms = t1.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(warm, cold, "warm restart from ckpt/asks.json must match cold scan exactly");
         assert_eq!(open_ask_counts(&hub).get("t1"), Some(&1));
         assert_eq!(open_ask_counts(&hub).get("t3"), Some(&1));
@@ -161,7 +157,5 @@ mod tests {
         *hub.ask_index.lock().unwrap() = AskIndex::default();
         let recovered = open_ask_index(&hub);
         assert_eq!(recovered, after_tail, "corrupt asks.json must fall back cleanly");
-
-        eprintln!("ASK_INDEX_BENCH (5500+ lines): cold={cold_ms:.3}ms warm={warm_ms:.3}ms");
     }
 }

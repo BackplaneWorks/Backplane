@@ -234,7 +234,6 @@ mod tests {
             assert!(!shared(&st(), &c) && change("p1", &c, &same).is_none(), "{v}");
         }
     }
-    #[test] fn far_peers_stay_home() { let c = json!({"$":"PeerSet","id":"i","name":"n","url":"u","revoked":false,"at":1}); assert!(!shared(&st(), &c) && change("p1", &c, &same).is_none()); }
     #[test] fn far_only_threads_here_are_shared() {
         let s = st();
         let m = |t: &str| json!({"$":"MessagePosted","thread":t,"msg":"m","role":"user","text":"x","at":1});

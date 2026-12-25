@@ -24,7 +24,7 @@ async fn wait_pids(files: &[PathBuf; 2], within: Duration, what: &str) -> (u32, 
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
-fn script(d: &Path, name: &str, body: &str) { use crate::plat::fs::PermissionsExt; let p = d.join(name); std::fs::write(&p, body).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+fn script(d: &Path, name: &str, body: &str) { crate::plat::tmp::exe(&d.join(name), body) }
 /// The JS test fleet's stand-in (test/tools/perf_standin.ts) with the settings the recordings used.
 fn perf_standin(d: &Path, secs: u32) { script(d, "claude", &STANDIN.replacen("\n", &format!("\nexport FAKE_PER=2 FAKE_CYCLE=5 FAKE_SECS={secs} FAKE_LOG=/dev/null\n"), 1)); }
 /// Same stand-in script and event stream as `perf_standin`, without the 0.1 s/tick wall-clock sleeps (for tests that verify events/behavior, not streaming pace).
@@ -762,7 +762,7 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
              exit 1\n\
            fi\n\
            case \"$last\" in *slow*)\n\
-             trap 'sleep 0.25; rm -f \"$LOCK\"; exit 0' TERM\n\
+             trap 'sleep 1; rm -f \"$LOCK\"; exit 0' TERM\n\
              echo $$ > \"$LOCK\"\n\
              echo '{{\"type\":\"thread.started\",\"thread_id\":\"'\"$res\"'\"}}'\n\
              echo '{{\"type\":\"item.delta\",\"text\":\"working again\"}}'\n\
@@ -811,7 +811,7 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
     assert!(lock.exists(), "restarted slow turn never acquired writer lock");
     let t_int = Instant::now();
     rpc(&hub, "turn.interrupt", json!({"thread":T1})).await;
-    assert!(t_int.elapsed() < Duration::from_millis(200), "turn.interrupt must not stall waiting for SIGTERM cleanup: {:?}", t_int.elapsed());
+    assert!(t_int.elapsed() < Duration::from_millis(900), "turn.interrupt must not stall waiting for SIGTERM cleanup: {:?}", t_int.elapsed());
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"resume right after interrupt"})).await;
     let ev2 = until(&hub, from2, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
     assert!(ev2.iter().any(|e| turn_is(e, "completed")), "resume after interrupt must complete: {ev2:?}");

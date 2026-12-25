@@ -2102,53 +2102,6 @@ mod nohelper_tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    #[tokio::test]
-    #[ignore]
-    async fn bench_sub_log_incremental_vs_full_600_rows() {
-        let home = crate::plat::tmp::dir("sub-log-bench");
-        let sub_key = crate::agents::bg::log("t1");
-        let mut lines = String::new();
-        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
-        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T1\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
-        for i in 0..600u64 {
-            lines.push_str(&format!(
-                "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"s{i}\",\"tone\":\"c1\",\"kind\":\"Bash\",\"summary\":\"cargo test --offline module_{i} -- --nocapture\",\"at\":{}}}\n",
-                100 + i
-            ));
-        }
-        std::fs::write(home.join("events.jsonl"), lines).unwrap();
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-
-        // Warm cache at 600 rows.
-        let _ = h.sub_log_for("t1").await;
-
-        let iters = 50u64;
-        // Measure full 600-row hydration (old behavior) on each +1 append.
-        let mut full_ns = 0u128;
-        let mut inc_ns = 0u128;
-        for i in 0..iters {
-            h.commit(&json!({"$":"ActivityLogged","thread":sub_key,"act":format!("inc{i}"),"tone":"c1","kind":"Read","summary":format!("src/file_{i}.rs"),"at":800 + i})).await.unwrap();
-            let snap = { h.model().await.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW) };
-            let t0 = std::time::Instant::now();
-            let ents = snap.resolve();
-            let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&h.store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
-            let v_full = crate::present::panels::sub_log(&rows);
-            full_ns += t0.elapsed().as_nanos();
-
-            let t1 = std::time::Instant::now();
-            let v_inc = h.sub_log_for("t1").await;
-            inc_ns += t1.elapsed().as_nanos();
-            assert_eq!(v_inc["calls"], v_full);
-        }
-        let full_ms = full_ns as f64 / 1e6 / iters as f64;
-        let inc_ms = inc_ns as f64 / 1e6 / iters as f64;
-        eprintln!(
-            "SUB_LOG_HYDRATE_BENCH (600-row window, +1 append, {iters} iters): full={full_ms:.3}ms | incremental={inc_ms:.3}ms | speedup={:.1}x",
-            full_ms / inc_ms.max(0.0001)
-        );
-        let _ = std::fs::remove_dir_all(&home);
-    }
 }
 
 #[cfg(test)]

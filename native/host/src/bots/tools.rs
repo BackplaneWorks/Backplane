@@ -871,7 +871,7 @@ mod perf_tests {
     }
 
     #[tokio::test]
-    async fn room_news_progressive_chunks_and_incremental_tail_parity_and_bench() {
+    async fn room_news_progressive_chunks_and_incremental_tail_parity() {
         let dir = crate::plat::tmp::dir("room-news-prog-inc");
         let hub = Hub::start(
             Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
@@ -894,9 +894,7 @@ mod perf_tests {
 
         // 1. Cold scan with progressive chunk sizing (32 -> 128 -> 512): <= 5 get_many calls instead of 20!
         hub.store.reset_get_many_calls();
-        let t_cold = std::time::Instant::now();
         let news1 = bots.room_news_unlocked(now).await;
-        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
         let cold_calls = hub.store.get_many_calls();
         assert_eq!(news1.len(), 1);
         assert_eq!((news1[0].unread, news1[0].at), (500, seen + 600));
@@ -909,9 +907,7 @@ mod perf_tests {
             json!({"$":"RoomPosted","room":"r-busy","id":"p-602","from":"bot2","text":"new 3","at":seen + 603}),
         ]).await.unwrap();
         hub.store.reset_get_many_calls();
-        let t_inc = std::time::Instant::now();
         let news2 = bots.room_news_unlocked(now).await;
-        let inc_ms = t_inc.elapsed().as_secs_f64() * 1000.0;
         let inc_calls = hub.store.get_many_calls();
         assert_eq!((news2[0].unread, news2[0].at), (502, seen + 603));
         assert!(inc_calls <= 2, "incremental tail scan for 3 new posts must take <=2 get_many calls, got {inc_calls}");
@@ -926,23 +922,5 @@ mod perf_tests {
         let news3 = bots.room_news_unlocked(now).await;
         let news3_fresh = bots_fresh.room_news_unlocked(now).await;
         assert_eq!((news3[0].unread, news3[0].at), (news3_fresh[0].unread, news3_fresh[0].at));
-
-        // 5. Simulate old fixed-32 full rescan on the 603-post room for apples-to-apples benchmark.
-        let room_lines = { let w = bots.world_read().await; w.room_lines.get("r-busy").cloned().unwrap() };
-        hub.store.reset_get_many_calls();
-        let t_old32 = std::time::Instant::now();
-        for chunk in room_lines[..room_lines.len() - 1].rchunks(32) {
-            let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
-            let _ = hub.store.get_many(&idxs).unwrap();
-        }
-        let old32_ms = t_old32.elapsed().as_secs_f64() * 1000.0;
-        let old32_calls = hub.store.get_many_calls();
-        assert!(old32_calls >= 19, "fixed rchunks(32) should make >=19 get_many calls, got {old32_calls}");
-
-        eprintln!(
-            "PERF_ROOM_NEWS_600 (603 unread posts): old_fixed32={old32_ms:.3}ms ({old32_calls} get_many) | cold_prog={cold_ms:.3}ms ({cold_calls} get_many, {:.1}x) | inc_tail_3={inc_ms:.3}ms ({inc_calls} get_many, {:.1}x)",
-            old32_ms / cold_ms.max(0.001),
-            old32_ms / inc_ms.max(0.001),
-        );
     }
 }

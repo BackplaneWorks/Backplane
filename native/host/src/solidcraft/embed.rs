@@ -2349,7 +2349,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_session_from_attach_to_close() {
-        use std::os::unix::fs::PermissionsExt;
         let base = crate::plat::tmp::short_dir("sc-e");
         let (home, proj, bin) = (base.join("home"), base.join("proj"), base.join("bin"));
         for d in [&home, &proj.join("mech"), &bin] { std::fs::create_dir_all(d).unwrap(); }
@@ -2374,8 +2373,7 @@ mod tests {
         assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("does not exist"), "{r}");
         // the stand-in program
         let noted = base.join("noted");
-        std::fs::write(bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}.tmp'\necho \"$SOLIDCRAFT_CONTROL_TOKEN $DISPLAY [$WAYLAND_DISPLAY] $SOLIDCRAFT_CONTROL_DIR $SOLIDCRAFT_SETTINGS_DIR $XDG_DATA_HOME $SOLIDCRAFT_NO_TELEMETRY $SOLIDCRAFT_UPDATE_CHECK\" >> '{n}.tmp'\nmv '{n}.tmp' '{n}'\nexec sleep 300\n", n = noted.display())).unwrap();
-        std::fs::set_permissions(bin.join("solidcraft"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}.tmp'\necho \"$SOLIDCRAFT_CONTROL_TOKEN $DISPLAY [$WAYLAND_DISPLAY] $SOLIDCRAFT_CONTROL_DIR $SOLIDCRAFT_SETTINGS_DIR $XDG_DATA_HOME $SOLIDCRAFT_NO_TELEMETRY $SOLIDCRAFT_UPDATE_CHECK\" >> '{n}.tmp'\nmv '{n}.tmp' '{n}'\nexec sleep 300\n", n = noted.display()));
         runtime::test_over().lock().unwrap().insert(home.clone(), bin.clone());
         let r = hub.request(&mut conn, &json!({"id": 5, "m": "editor.solidcraft.attach", "p": {"project": root, "file": "mech/a.step", "container": 9, "toplevel": 8, "display": ":99"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
         assert_eq!((r["state"].as_str(), r["gen"].as_u64(), r["container"].as_u64(), r["runtime"]["installed"].as_bool()), (Some("starting"), Some(1), Some(9), Some(true)), "{r}");

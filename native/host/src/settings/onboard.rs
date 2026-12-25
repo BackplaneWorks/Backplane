@@ -611,7 +611,6 @@ mod tests {
         assert_eq!(codex_account_signed(&Value::Null), None);
     }
     #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn codex_is_ready_with_chatgpt_api_key_or_custom_provider() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("onboard-codex-signed"); let codex = d.join("codex");
         let chatgpt = "echo 'Logged in using ChatGPT'";
         let key = "echo 'API key configured - sk-test***0000' >&2";
@@ -636,23 +635,20 @@ mod tests {
             (out, "", "no"),
         ] {
             let serve = if account.is_empty() { "exit 1".to_string() } else { format!("printf '%s\\n' \"$*\" >> '{}'; read -r l; echo '{{\"id\":1,\"result\":{{}}}}'; read -r l; read -r l; echo '{{\"id\":2,\"result\":{account}}}'; read -r l", args_log.display()) };
-            std::fs::write(&codex, format!("#!/bin/sh\nif [ \"$1 $2\" = 'login status' ]; then {status}; exit 0; fi\n{serve}\n")).unwrap();
-            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::plat::tmp::exe(&codex, format!("#!/bin/sh\nif [ \"$1 $2\" = 'login status' ]; then {status}; exit 0; fi\n{serve}\n"));
             assert_eq!(probe_codex_signed(&codex, None, TIMEOUT).await, want, "{status} {account}");
         }
         let logged_args = std::fs::read_to_string(&args_log).unwrap_or_default();
         assert!(!logged_args.is_empty(), "app-server fallback should have been exercised");
         assert!(!logged_args.contains("cli_auth_credentials_store"), "default-login probe must not override credential store: {logged_args}");
         // Hung app-server is bounded by `limit` and falls back to `login status`'s result
-        std::fs::write(&codex, "#!/bin/sh\nif [ \"$1 $2\" = 'login status' ]; then echo 'Not logged in' >&2; exit 1; fi\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&codex, "#!/bin/sh\nif [ \"$1 $2\" = 'login status' ]; then echo 'Not logged in' >&2; exit 1; fi\nexec sleep 30\n");
         let t0 = std::time::Instant::now();
         assert_eq!(probe_codex_signed(&codex, None, Duration::from_millis(1500)).await, "no");
         assert!(t0.elapsed() < Duration::from_secs(6), "hung app-server exceeded budget: {:?}", t0.elapsed());
         // Hung `login status` consumes the shared budget and skips app-server
         let marker = d.join("app-server-called");
-        std::fs::write(&codex, format!("#!/bin/sh\nif [ \"$1 $2\" = 'login status' ]; then exec sleep 30; fi\necho called > '{}'\n", marker.display())).unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&codex, format!("#!/bin/sh\nif [ \"$1 $2\" = 'login status' ]; then exec sleep 30; fi\necho called > '{}'\n", marker.display()));
         let t1 = std::time::Instant::now();
         assert_eq!(probe_codex_signed(&codex, None, Duration::from_millis(1500)).await, "unknown");
         assert!(t1.elapsed() < Duration::from_secs(6), "hung login status exceeded budget: {:?}", t1.elapsed());

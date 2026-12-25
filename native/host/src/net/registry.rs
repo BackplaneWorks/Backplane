@@ -852,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn perf_apply_home_get_memoization() {
+    fn apply_home_get_is_memoized() {
         *home_get_memo().lock().unwrap() = None;
         let machines: Vec<Value> = ["box-a", "box-b", "box-c"].iter().map(|m| {
             let projects: Vec<Value> = (0..100).map(|p| json!({
@@ -876,38 +876,28 @@ mod tests {
         let base_rows = machines[0].clone();
         let digest = "digest-v1";
 
+        // `received`, its generation and `cached` are the process's: another test's announce moves them, so a repeat counts only when none came between.
+        let moves = || RECEIVED_GEN.load(std::sync::atomic::Ordering::Relaxed);
+        let repeat_skips = |now: u64| loop {
+            let before = moves();
+            apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, now);
+            let skipped = apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, now + 60);
+            if moves() == before { return skipped }
+        };
+
         // 1. Cold call parses & updates cached; second identical call skips via memo.
-        assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_600));
-        assert!(apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_660));
-        let snap1 = cached();
-        assert_eq!(snap1.len(), 100);
+        assert!((0..50).any(|_| {
+            *home_get_memo().lock().unwrap() = None;
+            assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_600));
+            cached().iter().filter(|p| p.key.starts_with("github.com/org/repo-")).count() == 100
+        }));
+        assert!(repeat_skips(1_700_000_600));
 
         // 2. Bumping RECEIVED_GEN or changing digest invalidates memo and re-parses.
         RECEIVED_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_720));
-        assert!(apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_780));
+        assert!(repeat_skips(1_700_000_720));
         assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, "digest-v2", 1_700_000_840));
-
-        // 3. Benchmark: uncached parse+merge vs memoized unchanged tick
-        let iters = 50u32;
-        let t_uncached = std::time::Instant::now();
-        for _ in 0..iters {
-            *home_get_memo().lock().unwrap() = None;
-            assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, "digest-v2", 1_700_000_900));
-        }
-        let uncached_us = t_uncached.elapsed().as_micros() as f64 / f64::from(iters);
-
-        let memo_iters = 500u32;
-        let t_memo = std::time::Instant::now();
-        for _ in 0..memo_iters {
-            assert!(apply_home_get("link-home", "box-a", 200, &body, &base_rows, "digest-v2", 1_700_000_960));
-        }
-        let memo_us = t_memo.elapsed().as_micros() as f64 / f64::from(memo_iters);
-        eprintln!(
-            "PERF_REGISTRY_HOME_GET (3 machines, 300 projects, 900 threads, {} KB JSON): uncached_parse_merge={uncached_us:.1}us -> memo_skip={memo_us:.1}us ({:.1}x)",
-            body.len() / 1024,
-            uncached_us / memo_us.max(0.1)
-        );
     }
 
     #[test]

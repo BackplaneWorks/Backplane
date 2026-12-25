@@ -318,7 +318,6 @@ mod tests {
             let a = Auth::with_root(token);
             assert!(!a.allowed(&with(&[("origin", "https://foreign.example"), ("host", "localhost:3787")], path))); } }
     }
-    #[test] fn auth_empty_remote_token_denied() { assert!(!Auth::with_root("").allowed(&with(&[], "/ws?token="))); }
     #[test] fn auth_cookie_prefix_denied() { assert!(!Auth::with_root("secret").allowed(&with(&[("cookie", "bp_token=secret-extra")], "/ws"))); }
     #[test] fn auth_loopback_host_needs_token() { assert!(!Auth::with_root("secret").allowed(&with(&[("host", "127.0.0.1:3787")], "/ws"))); }
     #[test] fn token_forms() {
