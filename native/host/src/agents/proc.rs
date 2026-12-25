@@ -597,12 +597,26 @@ impl RunFile {
         if !dir.exists() { std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?; }
         let f = dir.join(name); let _ = std::fs::remove_file(&f);
         let r = RunFile(f.clone()); // removed again if the write fails
+        #[cfg(test)] tests::note(&f, "write");
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f)?.write_all(text.as_bytes())?;
         Ok(r)
     }
     pub fn path(&self) -> &Path { &self.0 }
 }
-impl Drop for RunFile { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+impl Drop for RunFile { fn drop(&mut self) {
+    #[cfg(test)] tests::note(&self.0, "remove");
+    let _ = std::fs::remove_file(&self.0); } }
+/// Removes run files on the blocking pool (a delete takes over a second on a busy disk, and a runtime worker would wait it out), and returns when they are gone.
+/// The files move into the job, so one that never runs (the runtime is shutting down) still removes them as it is dropped.
+pub async fn put_away(files: Vec<RunFile>) { if !files.is_empty() { let _ = tokio::task::spawn_blocking(move || drop(files)).await; } }
+/// Runs a start's file work on the blocking pool. What it made moves with the job: if nobody waits for it any more, its run files are removed there. Err: the hub is stopping.
+pub async fn file_work<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => Ok(v),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => Err("agents shut down".into()),
+    }
+}
 /// A name part no other run file of this hub has: two processes of one thread and generation (a restart over a process still ending) never share, or delete, a file.
 pub fn unique() -> String { static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); format!("{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) }
 /// Where the hub keeps its agents' run files (`RunFile`), under its home.
@@ -873,7 +887,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     let tail = tokio::spawn(async move { let mut keep: Vec<u8> = Vec::new(); let mut b = [0u8; 4096]; loop { match stderr.read(&mut b).await { Ok(0) | Err(_) => break, Ok(n) => { keep.extend_from_slice(&b[..n]); if keep.len() > STDERR_TAIL { let cut = keep.len() - STDERR_TAIL; keep.drain(..cut); } } } } crate::settings::mask::mask(&String::from_utf8_lossy(&keep)) });
     tokio::spawn(async move {
         let st = child.wait().await; // always reaped
-        drop(keep); // the files it read at its start
+        put_away(keep).await; // the files it read at its start
         if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // the group: anything the agent left behind (also closes inherited stderr pipes so `tail` finishes promptly)
         unwatch_group(pid);
         let err = tail.await.unwrap_or_default();
@@ -1008,7 +1022,7 @@ pub fn terminate(pid: u32, grace: std::time::Duration) {
 pub fn alive(pid: u32) -> bool { crate::plat::proc::alive(pid) }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::agents) mod tests {
     #[test] fn agents_get_the_temp_folder_the_hub_was_given() {
         let d = crate::plat::tmp::dir("agent-tmp"); let want = d.join("scratch");
         assert_eq!(agent_tmp_from(Some(want.clone())), vec![("TMPDIR", want.clone()), ("CLAUDE_CODE_TMPDIR", want.join("claude"))]);
@@ -1286,6 +1300,36 @@ mod tests {
         let sh = d.join("standin"); std::fs::write(&sh, "#!/bin/sh\n").unwrap(); let hard: Vec<String> = vec!["-c".into(), "k=\"v\"".into(), "/omp/s".into()];
         assert!(plan(&sh, &hard, true, &|| None).is_err()); assert_eq!(plan_for(&sh, &hard, true, &|| None, true).unwrap(), (sh.clone(), vec![]));
         assert!(is_standin(&sh, &d) && !is_standin(&sh, &d.join("nope")));
+    }
+    /// Which thread wrote or removed each run file.
+    static TOUCHED: std::sync::Mutex<Vec<(PathBuf, &'static str, std::thread::ThreadId)>> = std::sync::Mutex::new(vec![]);
+    pub(super) fn note(f: &Path, what: &'static str) { TOUCHED.lock().unwrap().push((f.to_path_buf(), what, std::thread::current().id())); }
+    /// (writes, removals) of the run files under `dir`, and how many of them this thread did itself.
+    pub(in crate::agents) fn touched(dir: &Path) -> (usize, usize, usize) {
+        let (t, me) = (TOUCHED.lock().unwrap(), std::thread::current().id());
+        let mine: Vec<_> = t.iter().filter(|(f, _, _)| f.starts_with(dir)).collect();
+        (mine.iter().filter(|x| x.1 == "write").count(), mine.iter().filter(|x| x.1 == "remove").count(), mine.iter().filter(|x| x.2 == me).count())
+    }
+    #[test] fn a_run_file_put_away_while_the_runtime_shuts_down_is_still_removed() {
+        let d = dir("runfile-stop");
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).max_blocking_threads(1).enable_all().build().unwrap();
+        let (go, held) = std::sync::mpsc::channel::<()>(); let (up, busy) = std::sync::mpsc::channel::<()>();
+        rt.spawn_blocking(move || { up.send(()).unwrap(); let _ = held.recv(); }); busy.recv().unwrap(); // the only blocking thread is taken: what follows stays queued
+        let make = |n: &str| { let r = RunFile::private(&d, n, "k").unwrap(); let f = r.path().to_path_buf(); (r, f) };
+        let ((a, fa), (b, fb)) = (make("ended.json"), make("started.json"));
+        rt.spawn(put_away(vec![a]));
+        rt.spawn(file_work(move || b)); // a start's file, and nobody left to take it
+        std::thread::sleep(std::time::Duration::from_millis(100)); assert!(fa.exists() && fb.exists());
+        let end = std::thread::spawn(move || drop(rt)); std::thread::sleep(std::time::Duration::from_millis(100)); go.send(()).unwrap(); end.join().unwrap();
+        assert!(!fa.exists() && !fb.exists(), "a secret outlived the hub");
+    }
+    #[tokio::test] async fn a_start_given_up_on_removes_the_files_it_was_writing() {
+        let d = dir("runfile-abort"); let d2 = d.to_path_buf(); let (up, busy) = std::sync::mpsc::channel::<()>(); let (go, held) = std::sync::mpsc::channel::<()>();
+        let j = tokio::spawn(file_work(move || { let r = RunFile::private(&d2, "x.json", "k").unwrap(); up.send(()).unwrap(); let _ = held.recv(); r }));
+        tokio::task::spawn_blocking(move || busy.recv().unwrap()).await.unwrap(); assert!(d.join("x.json").exists());
+        j.abort(); let _ = j.await; go.send(()).unwrap();
+        for _ in 0..200 { if !d.join("x.json").exists() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+        assert!(!d.join("x.json").exists());
     }
     #[test] fn a_run_file_is_private_and_goes_with_its_process() {
         let d = dir("runfile"); let r = RunFile::private(&d.join("secrets/run"), "t-1.mcp.json", "{\"k\":1}").unwrap(); let f = r.path().to_path_buf();

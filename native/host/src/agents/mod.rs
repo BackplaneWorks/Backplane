@@ -2070,7 +2070,9 @@ impl Actor {
         self.tier_set(&th, &a.speed, now).await;
         let mut driver = made.driver;
         let t_prep = Instant::now();
-        if let Err(e) = driver.prepare(&a) { let hint = driver.install_hint().map(|h| format!(". {h}")).unwrap_or_default(); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}{hint}", made.cli), "spawn", &format!("spawn-{now}")).await; return }
+        let (d, a, prepared) = match proc::file_work(move || { let r = driver.prepare(&a); (driver, a, r) }).await { Ok(x) => x, Err(_) => return };
+        driver = d;
+        if let Err(e) = prepared { let hint = driver.install_hint().map(|h| format!(". {h}")).unwrap_or_default(); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}{hint}", made.cli), "spawn", &format!("spawn-{now}")).await; return }
         let prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
         let (mut args, mut env, start) = (driver.argv(&a), driver.env(&a), driver.start(&a));
         if !acct_args.is_empty() { acct_args.extend(args); args = acct_args } env.extend(acct_env); env.extend(self.ag.kicad_env.lock().unwrap().clone());
@@ -2589,18 +2591,19 @@ impl Actor {
             }
         }
         let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed });
-        let mut keep = vec![]; // the files Claude reads at its start, removed when it ends
         // the MCP config holds the thread's key, and the system prompt can be ~30 KB: on every platform both go in
         // private run files (0700 dir, 0600 file, removed when the process exits) instead of argv (F-009, #2258)
-        {
-            let name: String = th.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-            let rdir = proc::run_dir(&self.ag.run_home());
-            keep.extend(rules::mcp_to_file(&mut args, &rdir, &format!("{name}-{gen}-{}.mcp.json", proc::unique())).map_err(|e| format!("could not write the MCP config for Claude: {e}"))?);
-            keep.extend(rules::prompt_to_run_file(&mut args, &rdir, &format!("{name}-{gen}-{}.prompt.md", proc::unique())).map_err(|e| format!("could not write the system prompt for Claude: {e}"))?);
+        let name: String = th.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let (rdir, gen2) = (proc::run_dir(&self.ag.run_home()), gen.clone());
+        let (mut args, keep) = proc::file_work(move || -> Result<_, String> {
+            let mut keep = vec![]; // the files Claude reads at its start, removed when it ends
+            keep.extend(rules::mcp_to_file(&mut args, &rdir, &format!("{name}-{gen2}-{}.mcp.json", proc::unique())).map_err(|e| format!("could not write the MCP config for Claude: {e}"))?);
+            keep.extend(rules::prompt_to_run_file(&mut args, &rdir, &format!("{name}-{gen2}-{}.prompt.md", proc::unique())).map_err(|e| format!("could not write the system prompt for Claude: {e}"))?);
             if cfg!(windows) {
-                keep.extend(rules::json_to_file(&mut args, "--settings", &rdir, &format!("{name}-{gen}-{}.settings.json", proc::unique())).map_err(|e| format!("could not write the settings for Claude: {e}"))?);
+                keep.extend(rules::json_to_file(&mut args, "--settings", &rdir, &format!("{name}-{gen2}-{}.settings.json", proc::unique())).map_err(|e| format!("could not write the settings for Claude: {e}"))?);
             }
-        }
+            Ok((args, keep))
+        }).await??;
         if !acct_args.is_empty() { acct_args.extend(args); args = acct_args }
         if self.person { args.extend(person::CLAUDE_STRICT.iter().map(|x| x.to_string())) } // only this hub's MCP config; the person's user-level hooks, MCP servers and rules do not load
         self.ag.set_gen(&th, &gen);

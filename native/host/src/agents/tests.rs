@@ -290,6 +290,29 @@ done
     assert!(!proc::alive(pid), "the stand-in outlived its task");
 }
 
+/// The whole hub runs on this test's one thread, so a run file this thread touched is one a runtime worker waited for.
+#[tokio::test] async fn an_agents_run_files_are_written_and_removed_off_the_runtimes_workers() {
+    for (provider, body) in [("claude", "#!/bin/sh\nread l\nexit 0\n"), ("codex", "#!/bin/sh\ncat > /dev/null\nexit 0\n")] {
+        let sd = dir(&format!("rf-{provider}-bin")); script(&sd, provider, body);
+        let (home, work) = (dir(&format!("rf-{provider}-home")), dir(&format!("rf-{provider}-work")));
+        std::fs::write(home.join("events.jsonl"), if provider == "codex" { codex_log(&work) } else { base_log(&work, 1, "") }).unwrap();
+        let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let ag = Agents::start_host(hub.clone(), Cli::standin(&sd), host::HostInfo { home: home.to_path_buf(), ..Default::default() }).await.unwrap();
+        assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"go"})).await["ok"], true);
+        let done = || { let (w, r, _) = proc::tests::touched(&home); w > 0 && r >= w };
+        for _ in 0..600 { if done() { break } tokio::time::sleep(Duration::from_millis(50)).await }
+        let (writes, removals, here) = proc::tests::touched(&home);
+        assert!(done(), "{provider}: {writes} written, {removals} removed");
+        assert_eq!(here, 0, "{provider}: {here} of {writes} writes and {removals} removals held a runtime worker");
+        assert_eq!(std::fs::read_dir(proc::run_dir(&home)).map(|d| d.count()).unwrap_or(0), 0, "{provider}: nothing left behind");
+        if provider == "claude" {
+            let _ = ag.shot("claude", "haiku", "sys", "hi", &Default::default()).await;
+            let (w, r, here) = proc::tests::touched(&home); assert_eq!((w, r, here), (writes + 1, removals + 1, 0), "a one-shot's prompt too");
+        }
+        ag.shutdown();
+    }
+}
+
 // ---- restart recovery ----
 fn running_log(work: &Path, extra: &str) -> String { base_log(work, 1, &format!("{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"build it\",\"at\":1700000100}}\n{{\"$\":\"TurnChanged\",\"thread\":\"{T1}\",\"state\":\"running\",\"at\":1700000100}}\n{extra}")) }
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_marks_the_cut_turn_stopped_and_carries_it_on() {
