@@ -107,7 +107,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let paint_key = sig_mix((text_sig, text.len(), light));
     if d.painted != Some(paint_key) {
         d.painted = Some(paint_key);
-        let spans: Vec<(Range<usize>, gpui::Hsla)> = syntax::spans(&text, d.lang).into_iter().map(|(r, t)| (r, syntax::color(t, light))).collect();
+        let spans = syntax::spans(&text, d.lang).into_iter().map(|(r, t)| (r, syntax::color(t, light))).collect();
         d.ed.update(cx, |c, _| { c.syntax = spans; c.light = light; });
     }
     if !d.find_open {

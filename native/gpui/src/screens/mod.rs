@@ -47,6 +47,7 @@ pub mod memory_conflicts;
 pub mod second_machine;
 pub mod cloud_cost_card;
 pub mod composer;
+mod rows;
 pub mod edit;
 pub mod histbar;
 pub mod filesui;

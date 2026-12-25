@@ -1,6 +1,6 @@
 use crate::{
     App, Bounds, Half, Hsla, LineLayout, Pixels, Point, Result, SharedString, StrikethroughStyle,
-    TextAlign, UnderlineStyle, Window, WrapBoundary, WrappedLineLayout, black, fill, point, px,
+    TextAlign, TextRun, UnderlineStyle, Window, WrapBoundary, WrappedLineLayout, black, fill, point, px,
     size,
 };
 use derive_more::{Deref, DerefMut};
@@ -114,10 +114,44 @@ pub struct WrappedLine {
     pub(crate) layout: Arc<WrappedLineLayout>,
     /// The text that was shaped for this line.
     pub text: SharedString,
-    pub(crate) decoration_runs: SmallVec<[DecorationRun; 32]>,
+    // backplane: one inline (upstream: 32, about 3 KB in every line kept)
+    pub(crate) decoration_runs: SmallVec<[DecorationRun; 1]>,
 }
 
 impl WrappedLine {
+    /// This line in other colours or for another wrap width, its glyphs kept: what shaping its text with `runs` (in the font and size it
+    /// was shaped in) would give. None when `runs` change style at other places than this line's do: the glyphs may then differ.
+    pub fn restyled(&self, runs: &[TextRun], wrap_width: Option<Pixels>) -> Option<Self> {
+        let mut decoration_runs = SmallVec::<[DecorationRun; 1]>::new();
+        for run in runs.iter().filter(|run| run.len > 0) {
+            if let Some(last) = decoration_runs.last_mut()
+                && last.color == run.color
+                && last.underline == run.underline
+                && last.strikethrough == run.strikethrough
+                && last.background_color == run.background_color
+            {
+                last.len += run.len as u32;
+            } else {
+                decoration_runs.push(DecorationRun {
+                    len: run.len as u32,
+                    color: run.color,
+                    background_color: run.background_color,
+                    underline: run.underline,
+                    strikethrough: run.strikethrough,
+                });
+            }
+        }
+        if !decoration_runs.iter().map(|r| r.len).eq(self.decoration_runs.iter().map(|r| r.len)) {
+            return None;
+        }
+        let layout = if wrap_width == self.layout.wrap_width {
+            self.layout.clone()
+        } else {
+            Arc::new(self.layout.rewrapped(&self.text, wrap_width))
+        };
+        Some(Self { layout, text: self.text.clone(), decoration_runs })
+    }
+
     /// The length of the underlying, unwrapped layout, in utf-8 bytes.
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
