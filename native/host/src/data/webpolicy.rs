@@ -219,6 +219,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         // provider's page ends on; the hub keeps the credential and no reply carries one. Removing an account, a bot's grant of a Google account
         // (`bot:<id>`), making a Claude sync token (it travels to every linked machine) and gateway keys stay native.
         "account.view"
+        | "accounts.usage"
         | "accounts.page" => Passive,
         "sexcrandr.pane" => match params["action"].as_str() {
             Some("status" | "poll" | "revision") => Passive,
@@ -367,6 +368,7 @@ mod tests {
     fn browser_signs_this_hub_in_and_administers_nothing_else_of_its_accounts() {
         use serde_json::json;
         assert_eq!(policy("accounts.page", &Value::Null), Policy::Passive);
+        assert_eq!(policy("accounts.usage", &json!({"frame":"7d"})), Policy::Passive);
         assert_eq!(policy("account.view", &json!({"profile":"p1"})), Policy::Passive);
         for action in ["signin", "add", "code", "cancel", "check"] {
             assert_eq!(policy("account.act", &json!({"profile":"p1","action":action})), Policy::Activity, "{action}");

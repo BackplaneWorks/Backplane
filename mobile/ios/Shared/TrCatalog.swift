@@ -2744,6 +2744,21 @@ gpui.bots.name.rule	A bot's name is 1 to 24 letters, digits, - or _, with no spa
 gpui.acct.open.the.link.and.sign	Open the link and sign in. Setup carries on by itself when you're done.	リンクを開いてサインインしてください。終わるとセットアップは自動で続きます。	Abre el enlace e inicia sesión. La configuración continúa sola cuando termines.
 bots.delete.removes	This removes {name}'s threads, its routines and its home folder.	{name}のスレッド、ルーティン、ホームフォルダを削除します。	Esto elimina los hilos de {name}, sus rutinas y su carpeta personal.
 bots.settings.head	Bots	ボット	Bots
+gpui.usage.runs.out	Runs out {when}, {span} before the reset	{when}に使い切ります（リセットの{span}前）	Se agota {when}, {span} antes del reinicio
+gpui.usage.pace	On pace for {pct}% at the reset	このペースだとリセット時に{pct}%	A este ritmo, {pct}% al reiniciarse
+gpui.usage.out.until	Out until {when}	{when}まで使えません	Agotado hasta {when}
+gpui.usage.resets.in	resets in {span}	{span}後にリセット	se reinicia en {span}
+gpui.usage.steady	steady	変化なし	estable
+gpui.usage.per.hour	+{n}%/h	+{n}%/時	+{n}%/h
+gpui.usage.per.day	+{n}%/day	+{n}%/日	+{n}%/día
+gpui.usage.hour	{d} in an hour	1時間で{d}	{d} en una hora
+gpui.usage.day	{d} in a day	1日で{d}	{d} en un día
+gpui.usage.turns	{n, plural, one {# turn} other {# turns}}	{n, plural, other {#ターン}}	{n, plural, one {# turno} other {# turnos}}
+gpui.usage.at.pace	at this pace	このペースの場合	a este ritmo
+gpui.usage.first	Usage is read every 5 minutes. The line grows from here.	使用量は5分ごとに読み取ります。線はここから伸びていきます。	El uso se lee cada 5 minutos. La línea crece desde aquí.
+gpui.usage.daily	Daily	毎日	Diario
+gpui.usage.monthly	Monthly	毎月	Mensual
+gpui.usage.billing	Billing period	請求期間	Periodo de facturación
 gpui.send.the.message	Send the message	メッセージを送信	Enviar el mensaje
 gpui.new.line.in.the.message	New line in the message	メッセージ内で改行	Nueva línea en el mensaje
 gpui.send.also	Send (also)	送信（別のキー）	Enviar (también)
@@ -8380,6 +8395,33 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
 
     /// bots.delete.removes = This removes {name}'s threads, its routines and its home folder.
     static func bots_delete_removes(name: String) -> String { f("bots.delete.removes", ["name": name]) }
+
+    /// gpui.usage.runs.out = Runs out {when}, {span} before the reset
+    static func gpui_usage_runs_out(when: String, span: String) -> String { f("gpui.usage.runs.out", ["when": when, "span": span]) }
+
+    /// gpui.usage.pace = On pace for {pct}% at the reset
+    static func gpui_usage_pace(pct: String) -> String { f("gpui.usage.pace", ["pct": pct]) }
+
+    /// gpui.usage.out.until = Out until {when}
+    static func gpui_usage_out_until(when: String) -> String { f("gpui.usage.out.until", ["when": when]) }
+
+    /// gpui.usage.resets.in = resets in {span}
+    static func gpui_usage_resets_in(span: String) -> String { f("gpui.usage.resets.in", ["span": span]) }
+
+    /// gpui.usage.per.hour = +{n}%/h
+    static func gpui_usage_per_hour(n: String) -> String { f("gpui.usage.per.hour", ["n": n]) }
+
+    /// gpui.usage.per.day = +{n}%/day
+    static func gpui_usage_per_day(n: String) -> String { f("gpui.usage.per.day", ["n": n]) }
+
+    /// gpui.usage.hour = {d} in an hour
+    static func gpui_usage_hour(d: String) -> String { f("gpui.usage.hour", ["d": d]) }
+
+    /// gpui.usage.day = {d} in a day
+    static func gpui_usage_day(d: String) -> String { f("gpui.usage.day", ["d": d]) }
+
+    /// gpui.usage.turns = {n, plural, one {# turn} other {# turns}}
+    static func gpui_usage_turns(n: Int) -> String { f("gpui.usage.turns", ["n": String(n)]) }
 
     /// gpui.b.replying.to = ↩ Replying to: {line}
     static func gpui_b_replying_to(line: String) -> String { f("gpui.b.replying.to", ["line": line]) }

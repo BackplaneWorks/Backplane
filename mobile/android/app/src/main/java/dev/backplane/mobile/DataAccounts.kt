@@ -52,14 +52,16 @@ internal fun AccountsScreen(back: () -> Unit, open: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     suspend fun load() { try { page = DataClient.call("accounts.page"); failure = "" } catch (e: Exception) { failure = e.message ?: "" } }
     LaunchedEffect(DataClient.conn) { load() }
+    val usage = rememberUsage()
     Column(Modifier.fillMaxSize()) {
         DBar(Tr.t(SettingsSectionId.ACCOUNTS.pageHeader), back)
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val p = page
             if (p == null) DMono(if (failure.isEmpty()) Msg.android_rescue_asking else Tr.t(failure), if (failure.isEmpty()) dfaint else dcs.error, 12)
             else if (p.has("people")) {
+                UsageChartCard(usage)
                 // the accounts by person (host settings/accounts_people.rs): one card per email, each login with a bar a limit window
-                p.optJSONArray("people").objects().forEach { e -> PersonCard(e, open) }
+                p.optJSONArray("people").objects().forEach { e -> PersonCard(e, usage, open) }
                 val providers = p.optJSONArray("providers").objects()
                 val addable = providers.filter { it.optString("provider") != "google" && it.optString("add").isNotEmpty() }
                 if (addable.isNotEmpty()) {
@@ -159,17 +161,20 @@ private suspend fun addAccount(pv: JSONObject, label: String, open: (String) -> 
     } catch (e: Exception) { GoogleLoop.stop(); fail(e.message ?: "") }
 }
 
-/** A limit window as the hub draws it: its name and words over a bar filled to its share, in its tone (ok, warn from 75%, bad from 90% or held, dim a last reading). */
+/** A limit window as the hub draws it: its name and words over its line in the usage charts, or with none (an older hub) over a bar filled to its share, in its tone (ok, warn from 75%, bad from 90% or held, dim a last reading). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun UsageBar(b: JSONObject) {
+internal fun UsageBar(b: JSONObject, line: Pair<UGroup, USeries>? = null) {
     val c = tone(b.optString("tone"))
     val used = (b.optDouble("used", 0.0) / 100.0).coerceIn(0.0, 1.0).toFloat()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            DMono(Tr.t(b.optString("name")), dcs.onSurfaceVariant, 11, modifier = Modifier.weight(1f))
-            DMono(Tr.t(b.optString("text")), if (b.optString("tone") == "ok") dfaint else c, 11)
+        // side by side, or the words under the name at a text size where they do not fit
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            DMono(Tr.t(b.optString("name")), dcs.onSurfaceVariant, 11, modifier = Modifier.padding(end = 8.dp))
+            DMono(Tr.t(b.optString("text")), if (b.optString("tone") == "ok") dfaint else c, 11, lines = 2)
         }
-        Box(Modifier.fillMaxWidth().height(6.dp).border(BorderStroke(1.dp, dcs.outlineVariant)).background(dcs.surface)) {
+        if (line != null && line.second.segs.isNotEmpty()) UsageSpark(line.first, line.second)
+        else Box(Modifier.fillMaxWidth().height(6.dp).border(BorderStroke(1.dp, dcs.outlineVariant)).background(dcs.surface)) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(used).background(c))
         }
     }
@@ -177,7 +182,7 @@ internal fun UsageBar(b: JSONObject) {
 
 /** One person: their email, then each login (Claude, Codex, a sync token) with what it is, whether new threads use it, its state or hold and its bars; a login with an account page opens it. */
 @Composable
-private fun PersonCard(e: JSONObject, open: (String) -> Unit) {
+private fun PersonCard(e: JSONObject, usage: UsageState, open: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).background(dcs.surfaceVariant).padding(10.dp).testTag("accounts.person.${e.optString("key")}"),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(streamed(e.optString("title")), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -192,14 +197,13 @@ private fun PersonCard(e: JSONObject, open: (String) -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val pv = l.optString("provider")
                     if (ProviderMarks.spec(pv) != null) ProviderMark(pv, 13.dp)
-                    DMono(what, dcs.onSurfaceVariant, 11, modifier = Modifier.weight(1f, fill = false))
-                    if (l.optBoolean("default")) DText(Tr.t("Used for new threads"), dcs.onSurfaceVariant, 11, modifier = Modifier.background(dcs.surface, androidx.compose.foundation.shape.CircleShape).padding(horizontal = 9.dp, vertical = 1.dp), bold = true, lines = 1)
-                    Spacer(Modifier.weight(1f))
+                    DMono(what, dcs.onSurfaceVariant, 11, lines = 2, modifier = Modifier.weight(1f))
                     if (!out) DMono(Tr.t(l.optString("line")), tone(l.optString("tone")), 11)
                 }
+                if (l.optBoolean("default")) DText(Tr.t("Used for new threads"), dcs.onSurfaceVariant, 11, modifier = Modifier.background(dcs.surface, androidx.compose.foundation.shape.CircleShape).padding(horizontal = 9.dp, vertical = 1.dp), bold = true, lines = 1)
                 // out: the hold on a line of its own (its end time is the point), the state word beside it
                 if (out) DMono(Tr.t(l.optString("hold")) + " · " + Tr.t(l.optString("line")), dcs.error, 11, lines = 2)
-                l.optJSONArray("bars").objects().forEach { UsageBar(it) }
+                l.optJSONArray("bars").objects().forEach { UsageBar(it, usage.line("${l.optString("hist")}/${it.optString("window")}")) }
                 if (l.optString("note").isNotEmpty()) DMono(Tr.t(l.optString("note")), dfaint, 11)
                 val also = l.optJSONArray("also").strings()
                 if (also.isNotEmpty()) DMono(Msg.ios_acct_also(also.joinToString(", ")), dfaint, 11, lines = 2)

@@ -69,6 +69,7 @@ pub mod pills;
 pub mod dial;
 pub mod pad;
 pub mod usage;
+pub mod usage_chart;
 pub mod padview;
 pub mod palette;
 pub mod panels;

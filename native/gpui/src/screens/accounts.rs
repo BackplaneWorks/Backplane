@@ -31,6 +31,8 @@ pub struct Accounts {
     pub polling: bool,
     /// The Backplane Cloud / Enterprise card at the top of Settings → Accounts (screens/enterprise.rs).
     pub enterprise: super::enterprise::Enterprise,
+    /// Usage over time: the page's chart and each card's lines (screens/usage_chart.rs).
+    pub usage: super::usage_chart::Usage,
     /// The Google accounts section under the profiles (screens/google.rs).
     pub google: super::google::Google,
     /// Add Claude/Codex gateway: its form is open, which provider it adds (`"claude"` or `"codex"`), and its address and (masked) API key boxes. The key goes to the hub in the `accounts` request and is never kept here.
@@ -289,12 +291,14 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     let said: Vec<String> = v["attempts"].as_array().into_iter().flatten().filter(|a| !a["message"].as_str().unwrap_or("").is_empty()).filter_map(|a| a["id"].as_str().map(str::to_string)).collect();
     this.screens.acct.checking.retain(|k| live.contains(k) && !said.contains(k));
     this.screens.acct.snap = v;
+    super::usage_chart::follow(this, cx);
     if this.screens.streamer.why.is_some() { this.streamer_apply(cx); }
     super::onboard::accounts_changed(this);
     poll(this, cx);
 }
 /// An answer to one of the requests: a refusal is said; a success asks for the snapshot again where the request has none of its own.
 pub fn done(this: &mut Backplane, tag: &str, ok: bool, why: &str, _cx: &mut Context<Backplane>) {
+    if tag == super::usage_chart::TAG { if !ok { super::usage_chart::failed(this) } return }
     if !ok {
         // a refusal of an `accounts` request carries its reason in the snapshot's `error` (kept by `got`); only a request that has none is given a plain sentence
         /* i18n-ok: drawn through tr */ if !why.is_empty() { this.screens.acct.notice = why.to_string() } else if this.screens.acct.notice.is_empty() { this.screens.acct.notice = "The hub refused that.".into() }
@@ -575,6 +579,8 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
     let mut out: Vec<AnyElement> = vec![];
     if !st.notice.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(&st.notice)).into_any_element()); }
     if !st.info.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("text")), st.info.clone()).into_any_element()); }
+    // what each account had used over time; an older hub has no such chart, and the bars on the cards stand alone
+    out.extend(super::usage_chart::card(cx, light, st, avail));
     // the hub's accounts by person (host settings/accounts_people.rs): one entry per email, each login of it with its bars; an older hub sends none and the cards below stand
     if let Some(people) = st.snap["people"].as_array() {
         // the logins in use first (the default one always), then one fold line over the providers that are not set up
@@ -631,10 +637,18 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
 
 /// A bar's colour from the hub's tone: ok, warn (from 75%), bad (from 90%, or held), dim (a last reading).
 pub fn bar_color(tone: &str) -> &'static str { match tone { "ok" => "ok", "warn" => "warn", "bad" => "bad", _ => "faint" } }
-/// One limit window: its name and the hub's words over a bar filled to its share, in its tone.
-fn usage_bar(cx: &mut Context<Backplane>, light: bool, b: &Value) -> AnyElement {
+/// One limit window: its name, its line over the chart's range (screens/usage_chart.rs `spark`) and the hub's words; with no line, the words over a bar filled to its
+/// share, in its tone. `hist` is the login's name in the usage history.
+fn usage_bar(cx: &mut Context<Backplane>, light: bool, st: &Accounts, hist: &str, b: &Value, narrow: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let tone = bar_color(b["tone"].as_str().unwrap_or(""));
+    if let Some(line) = super::usage_chart::spark(light, &st.usage, &format!("{hist}/{}", string(b, "window"))) {
+        let name = super::settings::words(cx, light, div().text_color(c("dim")).whitespace_nowrap().truncate(), trs(&string(b, "name")));
+        let said = super::settings::words(cx, light, div().text_color(c(if tone == "ok" { "dim" } else { tone })), trs(&string(b, "text")));
+        let row = div().w_full().text_size(crate::scale::tpx(11.));
+        return if narrow { row.flex().flex_col().gap(px(2.)).child(div().flex().flex_wrap().gap_x_2().child(name.flex_1()).child(said)).child(line).into_any_element() }
+        else { row.flex().items_center().gap_3().child(name.w(crate::scale::tpx(150.)).flex_shrink_0()).child(div().flex_1().min_w_0().child(line)).child(said.w(crate::scale::tpx(236.)).flex_shrink_0().whitespace_nowrap().text_right()).into_any_element() }
+    }
     let used = (b["used"].as_f64().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0) as f32;
     div().flex().flex_col().gap(px(3.)).w_full()
         .child(div().flex().items_center().gap_2().text_size(crate::scale::tpx(11.))
@@ -668,7 +682,7 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
                 .when(l["default"] == true, |d| d.child(div().px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
             .child(div().flex().items_center().gap_2().flex_shrink_0().when(tok != "faint", |d| d.child(div().size(px(8.)).bg(c(tok)))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
         let mut col = div().flex().flex_col().gap_2().when(j > 0, |d| d.pt_3().border_t_1().border_color(c("line"))).child(head);
-        for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, b)); }
+        for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, st, &string(l, "hist"), b, narrow)); }
         let note = if quiet { quiet_note(&string(l, "note")) } else { trs(&string(l, "note")) };
         let dup_unavail = note.to_ascii_lowercase().starts_with("usage not reported") && word.to_ascii_lowercase().contains("usage");
         if !note.is_empty() && !dup_unavail { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), note)); }
@@ -703,7 +717,7 @@ pub fn usage_summary(cx: &mut Context<Backplane>, light: bool, st: &Accounts) ->
             card = card.child(div().flex().items_center().gap_2().child(super::picker::logo(&pv))
                 .child(super::settings::words(cx, light, div().flex_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
                 .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
-            for b in l["bars"].as_array().into_iter().flatten() { card = card.child(usage_bar(cx, light, b)); }
+            for b in l["bars"].as_array().into_iter().flatten() { card = card.child(usage_bar(cx, light, st, &string(l, "hist"), b, true)); }
             let note = string(l, "note");
             let dup_unavail = note.to_ascii_lowercase().starts_with("usage not reported") && word.to_ascii_lowercase().contains("usage");
             if !note.is_empty() && !dup_unavail { card = card.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), trs(&note))); }

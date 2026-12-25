@@ -4435,6 +4435,80 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-accounts-error { color: var(--bad); }
 .bp-accounts-paste { display: flex; gap: 6px; align-items: center; }
 .bp-accounts-actions { flex-wrap: wrap; }
+/* usage over time (usage-chart.ts): the plot's box stretches, its strokes and dots do not */
+.bp-usage-chart { container: usage / inline-size; margin: 12px 0; padding: 16px; background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; }
+.bp-usage-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
+.bp-usage-head .bp-chip.active, .bp-usage-head .bp-chip.active:hover { background: var(--raise); color: var(--text); }
+.bp-usage-head .bp-chip.active { border-left-color: var(--line); }
+.bp-usage-head .bp-chip { padding: 4px 10px; }
+.bp-usage-plot { --gutter: 38px; position: relative; height: 208px; margin-left: var(--gutter); cursor: crosshair; touch-action: pan-y; outline-offset: 4px; transition: opacity .15s; }
+.bp-usage-plot.wide, .bp-usage-xs.wide { --gutter: 46px; }
+.bp-usage-chart.waiting .bp-usage-plot { opacity: .5; }
+.bp-usage-plot > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.bp-usage-future { position: absolute; top: 0; bottom: 0; right: 0; border-left: 1px solid var(--rule); background: color-mix(in srgb, var(--raise) 50%, transparent); }
+.bp-usage-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
+.bp-usage-grid.foot { background: var(--rule); }
+.bp-usage-y, .bp-usage-x { position: absolute; font-size: 10.5px; line-height: 14px; color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
+.bp-usage-y { right: 100%; margin-right: 8px; transform: translateY(-50%); }
+.bp-usage-x { top: 6px; transform: translateX(-50%); }
+.bp-usage-x.now { color: var(--dim); }
+.bp-usage-xs { --gutter: 38px; position: relative; height: 20px; margin: 0 0 12px var(--gutter); }
+.bp-usage-curve, .bp-usage-ahead, .bp-usage-reset, .bp-usage-mark { fill: none; vector-effect: non-scaling-stroke; }
+.bp-usage-curve { stroke-width: 2px; stroke-linejoin: round; stroke-linecap: round; }
+.bp-usage-ahead { stroke-width: 1.5px; stroke-dasharray: 4 4; opacity: .75; }
+.bp-usage-reset { stroke-width: 1px; stroke-dasharray: 2 3; opacity: .55; }
+.bp-usage-mark { stroke-width: 2px; opacity: .8; }
+.bp-usage-wash { opacity: .1; }
+.one > svg .bp-usage-wash, .bp-usage-spark .bp-usage-wash { opacity: .26; }
+.lots > svg .bp-usage-wash { opacity: .05; }
+.extra .bp-usage-curve { stroke-width: 1.5px; opacity: .7; }
+.bp-usage-dot { position: absolute; width: 8px; height: 8px; border-radius: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 0 2px var(--panel); pointer-events: none; }
+.bp-usage-dot.lone { width: 5px; height: 5px; box-shadow: none; }
+.bp-usage-plot.focused [data-line] { opacity: .22; }
+.bp-usage-plot.focused [data-line].lit { opacity: 1; }
+.bp-usage-plot.focused .bp-usage-wash { opacity: 0; }
+.bp-usage-plot.focused .lit .bp-usage-wash { opacity: .26; }
+.bp-usage-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--dim); pointer-events: none; }
+.bp-usage-tip { position: absolute; top: 4px; z-index: 2; width: max-content; padding: 8px 12px; display: flex; flex-direction: column; gap: 5px; background: var(--bg); border: 1px solid var(--rule); box-shadow: 0 4px 14px rgb(0 0 0 / .25); font-size: 11.5px; line-height: 1.4; pointer-events: none; }
+.bp-usage-when { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.bp-usage-said { display: grid; grid-template-columns: 12px auto minmax(0, 1fr); align-items: center; column-gap: 8px; }
+.bp-usage-said .bp-usage-facts { grid-column: 2 / -1; font-size: 10.5px; color: var(--faint); }
+.bp-usage-key { height: 3px; width: 14px; background: var(--line); }
+.bp-usage-key.extra { height: 2px; }
+.bp-usage-said .bp-usage-key { width: 12px; height: 2px; }
+.bp-usage-rows { display: flex; flex-direction: column; margin: 0 -8px; }
+.bp-usage-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto minmax(48px, auto); align-items: center; gap: 2px 10px; padding: 6px 8px; background: none; border: 0; text-align: left; font-size: 12px; }
+.bp-usage-row:hover { background: var(--raise); }
+.bp-usage-row.off { opacity: .55; }
+.bp-usage-who { display: flex; gap: 8px; min-width: 0; }
+.bp-usage-name { flex: none; }
+.bp-usage-logo { flex: none; display: inline-flex; align-items: center; }
+.bp-usage-logo svg { width: 14px; height: 14px; }
+.bp-usage-more { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.bp-usage-facts { color: var(--dim); }
+.bp-usage-value { justify-self: end; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bp-usage-value.warn, .bp-usage-note.warn { color: var(--warn); }
+.bp-usage-value.bad { color: var(--bad); }
+.bp-usage-note { grid-column: 2 / -1; font-size: 11px; color: var(--faint); }
+.bp-usage-note.warn { color: var(--warn); }
+.bp-usage-row.read > .bp-usage-note { visibility: hidden; }
+.bp-usage-row.read > .bp-usage-value { color: var(--text); }
+.bp-usage-hint { margin-top: 8px; font-size: 11px; color: var(--faint); }
+.bp-usage-spark { position: relative; height: 26px; margin-right: 4px; border-bottom: 1px solid var(--line); }
+.bp-usage-spark svg { position: absolute; inset: 3px 0 0; width: 100%; height: 22px; overflow: visible; }
+.bp-usage-spark .bp-usage-curve { stroke-width: 1.5px; }
+.bp-usage-dot.small { width: 5px; height: 5px; box-shadow: none; }
+.bp-usage-win { display: grid; grid-template-columns: 84px minmax(60px, 1fr) auto; gap: 2px 12px; align-items: center; margin-top: 4px; font-size: 11px; color: var(--dim); }
+.bp-usage-win > .warn { color: var(--warn); }
+.bp-usage-win > .bad { color: var(--bad); }
+@container usage (max-width: 460px) {
+  .bp-usage-tip .bp-usage-said { display: none; }
+  .bp-usage-plot { height: 168px; --read: 1; }
+  .bp-usage-row { grid-template-columns: 14px minmax(0, 1fr) auto; }
+  .bp-usage-row > .bp-usage-facts { grid-column: 2 / -1; grid-row: 2; font-size: 11px; }
+  .bp-usage-row > .bp-usage-value { grid-column: 3; grid-row: 1; }
+}
+@media (max-width: 560px) { .bp-usage-win { grid-template-columns: 1fr auto; } .bp-usage-win > .bp-usage-spark { grid-column: 1 / -1; grid-row: 2; } }
 
 /* Mailroom push notification cards (chat.ts renderPushCard): one update, or a burst of them in one box. The conversation's width, a hairline on the
    panel colour; what it is is a small square and a word in its colour; its links are quiet pills; Copy and Reply show under the pointer; a card

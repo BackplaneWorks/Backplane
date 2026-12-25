@@ -351,9 +351,11 @@ function buildI18nBundle(keys: string[]) {
 
 function extractBaseTokens(cssText: string): string {
   // Take the canonical :root, html.light, status variables, and reset/button rules
-  // from assets/web/style.css (lines 1..90) so the web UI shares the exact desktop palette.
+  // from assets/web/style.css (all of it before the first button state) so the web UI shares the exact desktop palette.
   const lines = cssText.split(/\r?\n/);
-  return lines.slice(0, 90).join("\n");
+  const end = lines.findIndex((l) => l.startsWith("button:hover"));
+  if (end < 0) throw new Error("assets/web/style.css: no button:hover rule after the shared tokens");
+  return lines.slice(0, end).join("\n");
 }
 
 function buildCss(): string {

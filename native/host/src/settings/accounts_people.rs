@@ -19,6 +19,11 @@ fn email_of(p: &Value) -> String {
     let e = s(&p["identity"], "email"); if !e.is_empty() { return e.to_string() }
     let l = s(p, "label"); if l.contains('@') && !l.contains(' ') { l.to_string() } else { String::new() }
 }
+/// An added account's name in the usage history: the one its login in `people` has (usage_history.rs `hist_key`).
+pub fn hist_of(p: &Value) -> String {
+    let e = email_of(p);
+    super::usage_history::hist_key(s(p, "provider"), &if e.is_empty() { format!("id:{}", s(p, "id")) } else { e.to_lowercase() }, s(&p["identity"], "org"))
+}
 /// The default for new threads of a provider: `(profile id, epoch)`, ("", 0) for the CLI's own login.
 fn default_of(snap: &Value, provider: &str) -> (String, u64) {
     let d: Value = serde_json::from_str(s(&snap["defaults"], provider)).unwrap_or(Value::Null);
@@ -28,7 +33,8 @@ fn windows(al: &Value) -> usize { al["windows"].as_array().map_or(0, |w| w.iter(
 
 /// People: the entries in order (the CLI's own logins first, then the added accounts as they were saved), each `{key, title, logins:[…]}`.
 /// A login: `{provider, title, kind: cli|account|sync, profile, epoch, plan, org, state, line, tone, hold, out, default, bars, note, also}`; `profile` "" is the CLI's own
-/// login with no added account of it (no account page, no sign-in buttons), `also` the labels of added accounts folded into it.
+/// login with no added account of it (no account page, no sign-in buttons), `also` the labels of added accounts folded into it, `at` when its bars were read,
+/// `hist` the account's name in the usage history (usage_history.rs): `<hist>/<bar.window>` is the id of that bar's line in the charts.
 pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
     let holds = &snap["holds"];
     let mut entries: Vec<(String, String, Vec<Value>)> = vec![];
@@ -74,7 +80,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let also: Vec<Value> = twin.map(|t| s(t, "label")).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(&email)).map(|l| vec![json!(l)]).unwrap_or_default();
         let org = { let o = s(d, "org"); if !o.is_empty() { o } else { twin.map(|t| s(&t["identity"], "org")).unwrap_or("") } };
         let login = json!({"provider":pv,"title":provider_title(pv, false),"kind":"cli","profile":tid,"epoch":twin.map_or(0, |t| t["epoch"].as_u64().unwrap_or(0)),"plan":s(d, "plan"),"org":org,
-            "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":default,"bars":bars(al, !hold.is_empty(), zone, now),"note":note,"also":also,"label":""});
+            "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":default,"bars":bars(al, !hold.is_empty(), zone, now),"at":al["at"].as_u64().unwrap_or(0),"note":note,"also":also,"label":""});
         let key = if email.is_empty() { format!("cli:{pv}") } else { email.to_lowercase() };
         put(key, if email.is_empty() { format!("{} CLI login", provider_title(pv, false)) } else { email }, login);
     }
@@ -89,7 +95,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let note = if gateway { gateway_note(p) } else if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
         let title = if gateway { if pv == "codex" { "Codex (gateway)" } else { "Claude (gateway)" } } else { provider_title(pv, sync) };
         let login = json!({"provider":pv,"title":title,"kind":if gateway { "gateway" } else if sync { "sync" } else { "account" },"profile":id,"epoch":p["epoch"].as_u64().unwrap_or(0),"plan":s(&p["identity"], "plan"),"org":s(&p["identity"], "org"),
-            "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":did == id && de == p["epoch"].as_u64().unwrap_or(0),"bars":bars(al, !hold.is_empty(), zone, now),"note":note,"also":[],"label":s(p, "label")});
+            "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":did == id && de == p["epoch"].as_u64().unwrap_or(0),"bars":bars(al, !hold.is_empty(), zone, now),"at":al["at"].as_u64().unwrap_or(0),"note":note,"also":[],"label":s(p, "label")});
         let email = email_of(p);
         let (key, title) = if email.is_empty() { (format!("id:{id}"), s(p, "label").to_string()) } else { (email.to_lowercase(), email) };
         put(key, title, login);
@@ -98,6 +104,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         // Claude before Codex, the CLI's login before an added one, a sync token, then a gateway
         let rank = |l: &Value| (if l["provider"] == "codex" { 1 } else { 0 }, match s(l, "kind") { "cli" => 0, "account" => 1, "sync" => 2, _ => 3 });
         logins.sort_by_key(|l| rank(l));
+        for l in &mut logins { l["hist"] = json!(super::usage_history::hist_key(s(l, "provider"), &key, s(l, "org"))) }
         json!({"key":key,"title":title,"logins":logins})
     }).chain(super::provider_usage::people(&snap["others"], zone, now)).collect() // then each provider without accounts, with its own reading or what was seen (#1337)
 }

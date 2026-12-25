@@ -299,6 +299,8 @@ pub async fn refresh(hub: &Arc<Hub>, cli: &Cli) -> usize {
     for p in OTHERS {
         let now = crate::hub::now_ms() / 1000;
         let Some(v) = read(cli, &home, p, now).await else { continue };
+        // every reading is a point of the usage history, also one the log has no need of
+        super::usage_history::of(hub).note(people(&json!([{"provider":p,"allowance":v}]), "", now), now);
         let old = hub.setting(&key(p)).await.unwrap_or_default();
         if worth(&old, &v, now) { let _ = hub.commit(&json!({"$":"SettingSet","key":key(p),"value":v.to_string(),"at":now})).await; n += 1 }
     }
@@ -360,7 +362,7 @@ pub fn people(others: &Value, zone: &str, now: u64) -> Vec<Value> {
         if !out && lim.is_object() { let at = lim["at"].as_u64().unwrap_or(0); if at > 0 { note.push(format!("Last rate limit {}", crate::agents::rules::when(zone, at, now))) } }
         let note = note.into_iter().map(|n| { let mut c = n.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect::<Vec<_>>().join(". ");
         let login = json!({"provider":p,"title":name(p),"kind":"provider","profile":"","epoch":0,"plan":s(al, "plan"),"state":state,"line":line,"tone":tone,"hold":hold,"out":out,
-            "default":false,"bars":bars,"note":note,"also":[],"label":""});
+            "default":false,"bars":bars,"at":al["at"].as_u64().unwrap_or(0),"hist":super::usage_history::hist_key(p, &format!("provider:{p}"), ""),"note":note,"also":[],"label":""});
         Some(json!({"key":format!("provider:{p}"),"title":name(p),"logins":[login]}))
     }).collect()
 }

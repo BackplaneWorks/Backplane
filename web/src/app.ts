@@ -1797,6 +1797,7 @@ function mountApp(): void {
     onLoadLimits: async editors => hub.rpc("limits.get", {editors, thread:selectedThreadId}),
     onLoadEnterprise: async () => hub.rpc("enterprise", { op: "status" }),
     onAccountsPage: async () => hub.rpc("accounts.page", {}),
+    onAccountsUsage: () => (hub.hasFeature("accounts.usage") ? (frame) => hub.rpc("accounts.usage", { frame }) : undefined),
     onAccountView: async (profile) => hub.rpc("account.view", { profile }),
     onAccountAct: async (params) => hub.rpc("account.act", params),
     onSyncEnterprise: async () => hub.rpc("enterprise", { op: "sync_now" }),

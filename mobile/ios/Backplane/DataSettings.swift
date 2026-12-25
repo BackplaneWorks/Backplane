@@ -1244,6 +1244,8 @@ extension View {
 struct DUsageBar: View {
     let bar: DAccBar
     var compact = false
+    /// its line in the usage charts, drawn instead of the bar
+    var line: (UGroup, USeries)?
     var body: some View {
         let tone = dTone(bar.tone)
         let fill = GeometryReader { g in
@@ -1260,12 +1262,13 @@ struct DUsageBar: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(bar.name).dmono(11, bold: true).foregroundStyle(BackplaneDesign.dim)
-                    Spacer()
-                    Text(Tr.t(bar.text)).dmono(11).foregroundStyle(bar.tone == "ok" ? BackplaneDesign.faint : tone).lineLimit(1)
+                // side by side, or the words under the name at a text size where they do not fit
+                let name = Text(Tr.t(bar.name)).dmono(11, bold: true).foregroundStyle(BackplaneDesign.dim), words = Text(Tr.t(bar.text)).dmono(11).foregroundStyle(bar.tone == "ok" ? BackplaneDesign.faint : tone)
+                ViewThatFits(in: .horizontal) {
+                    HStack { name.lineLimit(1); Spacer(minLength: 8); words.lineLimit(1) }
+                    VStack(alignment: .leading, spacing: 2) { name; words }
                 }
-                fill
+                if let line { UsageSpark(group: line.0, series: line.1) } else { fill }
             }.accessibilityElement(children: .combine)
         }
     }

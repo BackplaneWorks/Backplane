@@ -49,14 +49,14 @@ pub fn limit_lines(p: &Value, zone: &str, now: u64) -> Vec<String> {
 /// A window's share used, 0..=100: `used_percent`, else `used_permille` (as the desktop reads it, screens/accounts.rs `window_line`).
 fn used_of(w: &Value) -> Option<f64> { w["used_percent"].as_f64().or_else(|| w["used_permille"].as_f64().map(|p| p / 10.0)).filter(|u| (0.0..=100.0).contains(u)) }
 /// Allowance.bars: one bar a window, for a phone to draw: `name` ("5h"), `used` 0..=100, `text` ("42% used · resets 15:40"), `tone` (bad when held or 90% and up,
-/// warn from 75%, dim for a last reading, else ok). A held account's bars are all bad: it is out whatever a window says.
+/// warn from 75%, dim for a last reading, else ok), and `window`, its name in the usage history (usage_history.rs). A held account's bars are all bad: it is out whatever a window says.
 pub fn bars(allowance: &Value, held: bool, zone: &str, now: u64) -> Vec<Value> {
     let stale = s(allowance, "state") == "stale";
     allowance["windows"].as_array().into_iter().flatten().filter_map(|w| {
         let used = used_of(w)?;
         let reset = w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now).map(|r| format!(" · resets {}", crate::agents::rules::when(zone, r, now))).unwrap_or_default();
         let tone = if held || used >= 90.0 { "bad" } else if stale { "dim" } else if used >= 75.0 { "warn" } else { "ok" };
-        Some(json!({"name":window_name(w),"used":(used * 10.0).round() / 10.0,"resets_at":w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now),"text":format!("{}% used{reset}{}", used.round() as u64, if stale { " (last reading)" } else { "" }),"tone":tone}))
+        Some(json!({"name":window_name(w),"window":super::usage_history::window_key(w),"used":(used * 10.0).round() / 10.0,"resets_at":w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now),"text":format!("{}% used{reset}{}", used.round() as u64, if stale { " (last reading)" } else { "" }),"tone":tone}))
     }).collect()
 }
 /// The hub's own sign-ins (each provider's CLI login, holds key "" for Claude's), each when it is known and no added account is that same login: its usage as a
@@ -75,7 +75,7 @@ pub fn own(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let mut limits = limit_lines(&p, zone, now);
         if limits.is_empty() && tone == "ok" { limits.push("no usage reading yet".into()) }
         Some(json!({"id":"","provider":pv,"label":if *pv == "claude" { "This hub's Claude sign-in" } else { "This hub's Codex sign-in" },"email":s(d, "email"),
-            "state":if tone == "ok" { "connected" } else { "disconnected" },"line":line,"tone":tone,"limits":limits.join(" · "),"hold":hold,"bars":bars(al, held, zone, now),"out":held,"open":false}))
+            "state":if tone == "ok" { "connected" } else { "disconnected" },"line":line,"tone":tone,"limits":limits.join(" · "),"hold":hold,"bars":bars(al, held, zone, now),"hist":super::usage_history::hist_key(pv, &if s(d, "email").is_empty() { format!("cli:{pv}") } else { s(d, "email").to_lowercase() }, s(d, "org")),"out":held,"open":false}))
     }).collect()
 }
 /// One account in the list.
@@ -86,7 +86,7 @@ pub fn row(p: &Value, holds: &Value, zone: &str, now: u64) -> Value {
     // the hub's own CLI login under another name: one account, said so (its usage and holds count once)
     let line = if p["sameAsDefault"] == true && s(p, "state") == "connected" { "connected, the same account as the hub's own sign-in" } else { line };
     json!({"id":id,"provider":s(p, "provider"),"label":s(p, "label"),"email":s(&p["identity"], "email"),"state":s(p, "state"),"line":line,"tone":tone,
-        "limits":limit_lines(p, zone, now).join(" · "),"hold":s(&holds[id], "text"),"bars":bars(&p["allowance"], holds[id]["text"].is_string(), zone, now),"out":holds[id]["text"].is_string(),"open":true})
+        "limits":limit_lines(p, zone, now).join(" · "),"hold":s(&holds[id], "text"),"bars":bars(&p["allowance"], holds[id]["text"].is_string(), zone, now),"hist":super::accounts_people::hist_of(p),"out":holds[id]["text"].is_string(),"open":true})
 }
 /// Page: every provider with accounts here, in order, with its accounts as they were saved.
 pub fn page(snap: &Value, zone: &str, now: u64) -> Value {

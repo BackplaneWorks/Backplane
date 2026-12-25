@@ -2060,6 +2060,21 @@ gpui.bots.name.rule = A bot's name is 1 to 24 letters, digits, - or _, with no s
 gpui.acct.open.the.link.and.sign = Open the link and sign in. Setup carries on by itself when you're done.
 bots.delete.removes = This removes {name}'s threads, its routines and its home folder.
 bots.settings.head = Bots
+gpui.usage.runs.out = Runs out {when}, {span} before the reset
+gpui.usage.pace = On pace for {pct}% at the reset
+gpui.usage.out.until = Out until {when}
+gpui.usage.resets.in = resets in {span}
+gpui.usage.steady = steady
+gpui.usage.per.hour = +{n}%/h
+gpui.usage.per.day = +{n}%/day
+gpui.usage.hour = {d} in an hour
+gpui.usage.day = {d} in a day
+gpui.usage.turns = {n, plural, one {# turn} other {# turns}}
+gpui.usage.at.pace = at this pace
+gpui.usage.first = Usage is read every 5 minutes. The line grows from here.
+gpui.usage.daily = Daily
+gpui.usage.monthly = Monthly
+gpui.usage.billing = Billing period
 
 # ---- gpui-b: keys, ui, files, history ----
 gpui.send.the.message = Send the message
