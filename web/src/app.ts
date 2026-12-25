@@ -12,6 +12,7 @@ import { AddProjectDialog } from "./addproject";
 import { DEV_PROFILE, devStart } from "./dev-profile";
 import { workspacePhase } from "./workspace";
 import { SnapshotCache } from "./snapshot-cache";
+import { parseIds, parseParas } from "./live-paras";
 import { FocusView } from "./focus";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
@@ -2926,6 +2927,9 @@ function mountApp(): void {
     };
   }
 
+  /** Finished paragraphs of a reply being written, from a hub that has them (live-paras.ts). */
+  const askParas = () => (hub.hasFeature("paras") ? { paras: 1 } : {});
+
   async function openThread(threadId: string, keepHome = false): Promise<void> {
     if (!keepHome) closeProjectHome();
     closeSwarm();
@@ -3034,9 +3038,10 @@ function mountApp(): void {
         rail?: { rail?: RailEntry[]; items?: RailEntry[]; has?: RailHas } | RailEntry[];
         work?: unknown;
         h?: Record<string, string>;
+        paras?: unknown;
       };
       try {
-        res = await hub.rpc("thread.open", { thread: threadId, limit: 40, have });
+        res = await hub.rpc("thread.open", { thread: threadId, limit: 40, have, ...askParas() });
       } catch (e) {
         if (gen === threadGen) {
           const msg = e instanceof Error && e.message ? e.message : "Could not load messages.";
@@ -3100,6 +3105,7 @@ function mountApp(): void {
       outbox.ackSeen(threadId, entries);
       threadCache.set(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
       chat.setThread(th, [...entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), entries)], Boolean(olderCursor), review, unanswered);
+      chat.setParas(parseParas(res.paras));
       workStrip.set(threadId, work);
 
       if (hub.hasFeature("reviewmode")) {
@@ -3177,7 +3183,7 @@ function mountApp(): void {
     }
 
     try {
-      const sub = await hub.rpc<{ sub?: SubId }>("subscribe", { topic: "thread", thread: threadId });
+      const sub = await hub.rpc<{ sub?: SubId; paras?: unknown }>("subscribe", { topic: "thread", thread: threadId, ...askParas() });
       const subVal = sub.sub ?? null;
       if (subVal !== null) {
         if (gen !== threadGen) {
@@ -3185,6 +3191,7 @@ function mountApp(): void {
           return;
         }
         threadSubId = subVal;
+        chat.setParas(parseParas(sub.paras));
       }
     } catch { /* ignore */ }
     if (gen !== threadGen) return;
@@ -3560,6 +3567,7 @@ function mountApp(): void {
       addProject.reconcile();
       void flushOutbox();
     } else {
+      chat.setParas([]);
       deskPresence.reset();
       outbox.clearInFlight();
       syncOutboxBubbles(selectedThreadId);
@@ -3688,11 +3696,15 @@ function mountApp(): void {
           const entry = p.entry as EntryItem;
           outbox.ackSeen(p.thread, [entry]);
           if (p.thread === selectedThreadId) {
-            chat.upsertEntry(entry);
+            chat.upsertEntry(entry, parseIds(p.paras));
             // a message of the person's (from here or another client) joins or leaves the queue
             if (entry.kind === "user") void refreshQueue(selectedThreadId);
           }
         }
+        break;
+      }
+      case "paras": {
+        if (p.thread === selectedThreadId && p.sub === threadSubId) chat.applyParas(p);
         break;
       }
       case "queue": {
