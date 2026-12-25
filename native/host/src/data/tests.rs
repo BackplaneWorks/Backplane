@@ -2010,3 +2010,39 @@ async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
     listed.retain(|id, _| id == "x7");
     previews::trim(&path, &listed); assert_eq!(count(), 1);
 }
+/// `review.list` answers from the agents' world: every op of the thread wherever it is in the log, the same comments the whole log folds to,
+/// a new op at once, and none of the log read for it (it read and searched the last 300,000 lines on each call).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_review_list_reads_its_threads_rows_and_not_the_log() {
+    let op = |n: usize, th: &str, kind: &str, sum: Value| json!({"$":"ActivityLogged","thread":th,"act":format!("r{n}"),"tone":"review","kind":kind,"summary":sum.to_string(),"at":1700001000 + n}).to_string() + "\n";
+    let mut more = String::new();
+    for n in 0..1500 {
+        let a = if n % 2 == 0 { json!({"file":"a.kicad_pcb","layer":"F.Cu","kind":"item","x":1.5,"y":n,"item":format!("R{n}")}) } else { json!({"file":"src/a.rs","kind":"code","side":"old","l0":n,"l1":n + 2,"hunk":"@@ -1 +1 @@","snip":"-a\n+b"}) };
+        more += &op(n, "t2", "add", json!({"id":format!("c{n}"),"a":a,"text":format!("comment \"{n}\"\nµ"),"by":"person","parent":"","held":n % 5 == 0}));
+        more += &op(n, "t2", "add", json!({"id":format!("c{n}-r"),"a":{},"text":"a reply","by":"claude","parent":format!("c{n}")}));
+        match n % 7 { 1 => more += &op(n, "t2", "resolve", json!({"id":format!("c{n}"),"by":"person"})), 2 => more += &op(n, "t2", "drop", json!({"id":format!("c{n}")})), 3 => more += &op(n, "t2", "edit", json!({"id":format!("c{n}"),"text":"edited"})),
+            4 => { more += &op(n, "t2", "resolve", json!({"id":format!("c{n}"),"by":"person"})); more += &op(n, "t2", "reopen", json!({"id":format!("c{n}"),"by":"person"})) } 5 => more += &op(n, "t2", "send", json!({"ids":[format!("c{n}")],"by":"person"})), _ => {} }
+        more += &(json!({"$":"ActivityLogged","thread":"t1","act":format!("n{n}"),"tone":"tool","kind":"Bash","summary":"says \"tone\":\"review\" of t2","at":1700001000 + n}).to_string() + "\n");
+    }
+    let (hub, port) = up_with("review-list", &more).await;
+    // the whole log folded, as the answer has it (the log is shorter than the old window)
+    let whole = |th: &str| json!(crate::files::thread_comments(&hub, th).iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":c.at * 1000,"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item,
+        "kind":c.anchor.kind,"side":c.anchor.code.side,"l0":c.anchor.code.l0,"l1":c.anchor.code.l1,"held":c.held})).collect::<Vec<_>>());
+    let same = |got: &Value, th: &str| assert_eq!(got["result"]["comments"].to_string(), serde_json::from_str::<Value>(&whole(th).to_string()).unwrap().to_string());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let r = ask(&mut ws, 1, "review.list", json!({"thread":"t2"})).await; same(&r, "t2"); // no agents on this hub: still answered
+    let bin = crate::plat::tmp::dir("data-review-list-bin");
+    let ag = crate::agents::Agents::start_with(hub.hub.clone(), crate::agents::proc::Cli::standin(&bin)).await.unwrap();
+    let r0 = hub.store.range_lines();
+    for i in 0..5 { let r = ask(&mut ws, 10 + i, "review.list", json!({"thread":"t2"})).await; assert!(r["result"]["comments"].as_array().unwrap().len() > 2000, "{}", r["ok"]) }
+    let read = hub.store.range_lines() - r0;
+    assert!(read < hub.store.len(), "5 answers read {read} lines of a log of {}", hub.store.len());
+    let r = ask(&mut ws, 20, "review.list", json!({"thread":"t2"})).await; same(&r, "t2");
+    assert_eq!(ask(&mut ws, 21, "review.list", json!({"thread":"t1"})).await["result"], json!({"comments":[]}));
+    // each op is in the next answer
+    let (ok, a) = ag.tool_review_comment("t1", &json!({"op":"add","text":"new","file":"a.kicad_sch","x":2,"y":3})).await; assert!(ok); let id = a["id"].clone();
+    let r = ask(&mut ws, 22, "review.list", json!({"thread":"t1"})).await; assert_eq!((&r["result"]["comments"][0]["id"], &r["result"]["comments"][0]["resolved"]), (&id, &json!(false)), "{r}"); same(&r, "t1");
+    ag.tool_review_comment("t1", &json!({"op":"add","text":"answer","parent":id})).await; ag.tool_review_comment("t1", &json!({"op":"resolve","id":id})).await;
+    let r = ask(&mut ws, 23, "review.list", json!({"thread":"t1"})).await; assert_eq!(r["result"]["comments"].as_array().unwrap().len(), 2); assert_eq!(r["result"]["comments"][0]["resolved"], true); same(&r, "t1");
+    ag.tool_review_comment("t1", &json!({"op":"drop","id":id})).await;
+    assert_eq!(ask(&mut ws, 24, "review.list", json!({"thread":"t1"})).await["result"], json!({"comments":[]}));
+}

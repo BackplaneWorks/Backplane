@@ -1471,14 +1471,13 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
                 let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.insert("thread".into(), json!(th)); }
                 Box::pin(rpc(hub, c, "review.comment", q)).await.map(|_| json!({}))
             }
-            _ => { // review.list: this thread's review acts, in the log's tail, folded
-                use crate::files::kicad::review as rv;
-                let n = hub.store.len(); let from = n.saturating_sub(300_000);
-                let lines = hub.store.range(from, n).map_err(err)?;
-                let mark = format!("\"thread\":\"{th}\"");
-                let ops: Vec<rv::Op> = lines.iter().filter(|l| l.contains("\"tone\":\"review\"") && l.contains(&mark)).filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                    .filter(|e| s(e, "$") == "ActivityLogged" && s(e, "thread") == th).filter_map(|e| rv::of(s(&e, "tone"), s(&e, "kind"), s(&e, "summary"), ms(e["at"].as_u64().unwrap_or(0)) / 1000)).collect();
-                let cs = rv::fold(&ops);
+            _ => { // review.list: this thread's review acts, all of them, from the agents' world (agents/world.rs `reviews`)
+                let ag = hub.agents.get().and_then(std::sync::Weak::upgrade);
+                let cs = match ag {
+                    Some(ag) => ag.review_list(th).await,
+                    // a hub whose agents did not start (safe mode, a step that failed): the log's tail, off the async workers
+                    None => { let (h, t) = (hub.clone(), th.to_string()); tokio::task::spawn_blocking(move || crate::files::thread_comments(&h, &t)).await.map_err(err)? }
+                };
                 Ok(json!({"comments":cs.iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":ms(c.at),"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item,
                     "kind":c.anchor.kind,"side":c.anchor.code.side,"l0":c.anchor.code.l0,"l1":c.anchor.code.l1,"held":c.held})).collect::<Vec<_>>()}))
             }
