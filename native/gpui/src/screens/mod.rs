@@ -318,7 +318,7 @@ pub struct Screens {
     pub settings_was_open: bool,
     pub settings_ui: settings::SettingsUi,
     pub parsed: timeline::ParseCache,
-    /// Isolated view for the `@working:` breathing animation so its 83 ms pulse never rebuilds the timeline's visible rows.
+    /// The `@working:` row's breathing square, a view of its own (screens/timeline.rs `WorkingPulse`).
     pub working_pulse: Option<Entity<timeline::WorkingPulse>>,
     /// Rows that came in after the thread was shown, by id: when each was first drawn (for the arrival fade); `shown_at` is when the thread was shown.
     pub born: HashMap<String, std::time::Instant>,

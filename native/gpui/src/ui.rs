@@ -812,7 +812,7 @@ impl Backplane {
                         // a click opens and shuts it, and the keyboard too: Tab to it, Enter or Space (screens/thought.rs)
                         .map(|d| crate::screens::thought::keyed(d, &id, value, light, cx))).into_any_element()
             }
-            // the agent still working: a blue square that breathes beside the word in its own isolated view so the 83 ms pulse never rebuilds the timeline
+            // the agent still working: a blue square that breathes beside the word in its own view (screens/timeline.rs `WorkingPulse`)
             "assistant" if id.starts_with("@live:") || id.starts_with("@working:") => {
                 let started = self.started;
                 let pulse = self.screens.working_pulse.get_or_insert_with(|| cx.new(|_| crate::screens::timeline::WorkingPulse::new(started, light))).clone();

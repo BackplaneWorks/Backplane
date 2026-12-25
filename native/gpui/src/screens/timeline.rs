@@ -2361,7 +2361,8 @@ pub fn copy_claim(composer_focused: bool, root_focused: bool) -> Claim {
 }
 
 /// Self-contained GPUI view for the `@working:` breathing square + "Working..." dots.
-/// Ticks at `part::PULSE` (83 ms) by notifying ONLY itself so the rest of the visible timeline never rebuilds during an active turn.
+/// Asks for a frame at each step (`part::pulse_wait`) by notifying only itself. GPUI redraws a notified view's ancestors too, so a step draws the
+/// timeline's visible rows again; the sidebar and the other parts are reused.
 pub struct WorkingPulse {
     pub started: std::time::Instant,
     pub light: bool,
@@ -2375,11 +2376,12 @@ impl WorkingPulse {
 impl Render for WorkingPulse {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         prof!("ui.timeline.view");
-        let (d, dots) = crate::part::pulse(self.started.elapsed());
+        let (t, still) = (self.started.elapsed(), crate::plat::reduce_motion());
+        let (d, dots) = crate::part::pulse(t, still);
         if !self.ticking {
             self.ticking = true;
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(crate::part::PULSE).await;
+                cx.background_executor().timer(crate::part::pulse_wait(t, still)).await;
                 let _ = this.update(cx, |this, cx| {
                     this.ticking = false;
                     cx.notify();
@@ -2415,6 +2417,63 @@ mod tests {
         assert_ne!(owner("one|t", "/project"), owner("one|t", "/worktree"));
     }
 
+
+    /// Every breath shows the same poses, the smallest and the whole square among them, and no two steps in a row look the same.
+    #[test] fn the_working_square_changes_at_every_step() {
+        use crate::part::{pulse, pulse_wait, PULSE};
+        let at = |ms: u64, still| pulse(std::time::Duration::from_millis(ms), still);
+        let step = PULSE.as_millis() as u64;
+        let breath: Vec<f32> = (0..6).map(|i| at(i * step, false).0).collect();
+        assert!(breath[0] < 0.01 && breath[3] > 0.99, "{breath:?}");
+        for i in 0..18 {
+            assert!((at(i * step, false).0 - at((i + 1) * step, false).0).abs() > 0.15, "step {i} looks still: {breath:?}");
+            assert_eq!(at(i * step, false), at(i * step + step - 1, false), "nothing changes between two steps");
+            assert_eq!(at(i * step, true).0, 1.0, "less motion: the square is whole");
+        }
+        assert_eq!([0, 599, 600, 1200, 1799, 1800].map(|ms| at(ms, true).1), [1, 1, 2, 3, 3, 1]);
+        let wait = |ms, still| pulse_wait(std::time::Duration::from_millis(ms), still).as_millis();
+        assert_eq!([wait(0, false), wait(250, false), wait(250, true)], [200, 150, 350]);
+        // however late a slow machine draws, half a step goes by before the next draw, and that one is on a step
+        for late in 0..400 {
+            let w = wait(late, false);
+            assert!((100..300).contains(&w) && (late as u128 + w) % 200 == 0, "{late}: {w}");
+        }
+    }
+
+    /// Frames asked for in 2 s by the row in a window (one that draws nowhere), each in a program of its own: 10, or 3 to 4 with less motion.
+    #[cfg(target_os = "linux")]
+    #[test] fn the_working_row_asks_for_five_frames_a_second() {
+        for (less, most) in [("0", 11), ("1", 4)] {
+            let home = crate::tmp::dir(&format!("pulse-{less}"));
+            let o = crate::screens::size_matrix::child("screens::timeline::tests::pulse_in_a_window", &home).env("BACKPLANE_REDUCE_MOTION", less).output().unwrap();
+            let said = String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success(), "{said}");
+            let n: usize = said.lines().find_map(|l| l.strip_prefix("PULSES ")).expect("a count").parse().unwrap();
+            assert!((2..=most).contains(&n), "less motion {less}: {n} frames asked for in 2 s, at most {most} wanted");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: the_working_row_asks_for_five_frames_a_second runs it in a home of its own"]
+    fn pulse_in_a_window() {
+        gpui::enable_headless_windows();
+        Application::headless().run(|cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(100.)));
+            let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| WorkingPulse::new(std::time::Instant::now(), false))).unwrap();
+            cx.spawn(async move |cx| {
+                let n = std::rc::Rc::new(std::cell::Cell::new(0));
+                let c = n.clone();
+                window.update(cx, |_, _, cx| cx.observe_self(move |_, _| c.set(c.get() + 1)).detach()).unwrap();
+                let (any, from): (AnyWindowHandle, _) = (window.into(), std::time::Instant::now());
+                while from.elapsed() < std::time::Duration::from_millis(2000) {
+                    any.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+                    cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
+                }
+                eprintln!("PULSES {}", n.get());
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
 
     #[test] fn a_selection_in_the_timeline_is_what_the_copy_chord_copies_wherever_the_keyboard_was() {
         // the composer's own Ctrl+C would copy its older selection (a draft copied before): it is dropped, the keyboard stays to type on
