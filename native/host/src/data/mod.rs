@@ -2610,7 +2610,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     // every frame after the hello compressed when the client asked for a codec this hub has (docs/PHONE-DATA.md, Compression)
     let mut tx = crate::wire::z::ZSink::new(tx, z);
     let (mut conn, _) = hub.connect(true);
-    let mut outbox = hub.attach(conn.client);
+    let mut outbox = hub.attach_as(conn.client, crate::term::frame::Form::Text);
     struct Detach(Arc<Hub>, u64); impl Drop for Detach { fn drop(&mut self) { layout::global(&self.0.cfg.home).forget_client(self.1); self.0.detach(self.1) } }
     let _detach = Detach(hub.clone(), conn.client);
     let browser = match principal {

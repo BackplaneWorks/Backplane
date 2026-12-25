@@ -227,7 +227,7 @@ pub async fn call(hub: &Arc<Hub>, client: u64, watch: &mut HashSet<String>, m: &
 pub fn push_of(watch: &HashSet<String>, f: &Value) -> Option<Value> {
     if s(f, "t") != "term" { return None }
     let key = s(f, "thread"); if !watch.contains(key) { return None }
-    let b: Vec<u8> = f["b"].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default();
+    let b = term::frame::output(f);
     let mut o = json!({"t":"d","k":"term","key":key,"b":b64(&b)});
     for k in ["g", "o", "reset", "state"] { if let Some(x) = f.get(k) { o[k] = x.clone() } }
     Some(o)

@@ -26,7 +26,7 @@ impl Tap {
     pub(crate) fn take(&self) -> Vec<Value> { std::mem::take(&mut *self.0.lock().unwrap()) }
 }
 fn drain(rx: &Tap, key: &str, acc: &mut Vec<u8>, resets: &mut Vec<Value>) {
-    for v in rx.take() { { if v["t"] == "term" && v["thread"] == key { acc.extend(v["b"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u8)); if v.get("reset").is_some() { resets.push(v["reset"].clone()) } } } }
+    for v in rx.take() { { if v["t"] == "term" && v["thread"] == key { acc.extend(frame::output(&v)); if v.get("reset").is_some() { resets.push(v["reset"].clone()) } } } }
 }
 
 // One deadline for all output and the exit notification, even if bytes keep arriving.
@@ -304,4 +304,138 @@ async fn machine_signin_terminal_attaches_owner_only_and_detach_keeps_signin_run
     t.kill(&key).await;
     hub.detach(owner);
     hub.detach(other);
+}
+
+// ---- the forms a frame travels in (frame.rs) ----
+fn screen_after(chunks: &[Value]) -> Vec<u8> { let mut vt = Vt::new(60, 12); for f in chunks { vt.feed(&frame::output(f)); } let mut s = emb::snap(&vt); s.extend(emb::text(&vt).into_bytes()); s }
+/// xorshift: the same bytes every run
+struct Rng(u64);
+impl Rng { fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 } fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize } }
+
+/// Any output, cut anywhere (in an escape sequence, in a character, not UTF-8 at all): the wire's two forms give back every byte in order, and the same screen.
+#[test] fn both_forms_of_random_output_give_the_same_bytes_and_the_same_screen() {
+    let bits: &[&[u8]] = &[b"\x1b[31m", b"\x1b[H", b"\x1b[2J", b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[5;9H", b"\x1b]0;title\x07", b"\r\n", "\u{2502}\u{2588}\u{6f22}\u{1f600}".as_bytes(), b"plain text ", b"\xff\xfe\x80", b"\0\x07\t"];
+    for seed in 1..=60u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)); let mut out = vec![];
+        while out.len() < 6000 { if r.below(4) == 0 { for _ in 0..r.below(40) { out.push(r.next() as u8) } } else { out.extend(bits[r.below(bits.len())]) } }
+        let (mut numbers, mut text, mut at) = (vec![], vec![], 0);
+        while at < out.len() {
+            let n = (1 + r.below(700)).min(out.len() - at); let mut f = frame("t1", Some(4), &out[at..at + n], None); f.set("o", json!(at)); at += n;
+            for view in [true, false] { for (t, to) in [(false, &mut numbers), (true, &mut text)] {
+                let Out::Raw(b) = f.out(frame::Form::Packed { view, text: t }) else { panic!("packed") };
+                let v = if view { crate::cbor::decode_view(&b) } else { crate::cbor::decode(&b) }.unwrap(); assert_eq!((v.get("s").is_some(), v.get("b").is_some()), (t, !t));
+                if view { to.push(v) } else { assert_eq!(Some(&v), to.last(), "one value in either dictionary") }
+            } }
+        }
+        for form in [&numbers, &text] { assert_eq!(form.iter().flat_map(frame::output).collect::<Vec<u8>>(), out, "seed {seed}"); }
+        assert_eq!(screen_after(&numbers), screen_after(&text), "seed {seed}");
+    }
+}
+/// A client that says nothing gets today's frame to the byte, and counts as much against its outbox.
+#[test] fn a_client_that_says_nothing_gets_the_frame_as_it_always_was() {
+    let mut f = frame("t1", Some(9), b"a\xff\0", Some((80, 24))); f.set("g", json!(7)); f.set("o", json!(12));
+    let was = json!({"t":"term","thread":"t1","pid":9,"b":[97,255,0],"reset":[80,24],"g":7,"o":12});
+    let Out::Value(v) = f.out(frame::Form::Numbers) else { panic!("a value") }; assert_eq!(v.to_string(), was.to_string());
+    let Out::Raw(b) = f.out(frame::Form::Packed { view: true, text: false }) else { panic!("packed") }; assert_eq!(b, crate::cbor::encode_view(&was));
+    let Out::Raw(b) = f.out(frame::Form::Packed { view: false, text: false }) else { panic!("packed") }; assert_eq!(b, crate::cbor::encode(&was));
+    assert_eq!(f.counts(), crate::hub::frame_bytes(&was));
+}
+/// Counts, not times: a chunk is built once a form however many windows take it, never for nobody, and costs a window that reads text about a byte a byte.
+#[tokio::test] async fn a_chunk_is_built_once_a_form_and_a_byte_of_text_is_a_byte_on_the_wire() {
+    use frame::Form::*;
+    let (hub, _home, _work) = hub_in("forms").await; let t = get(&hub).unwrap();
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 24), true, "running", 0, ""));
+    let chunk = b"the quick brown fox jumps over the lazy dog\r\n".repeat(80);
+    let built = || frame::BUILT.with(|n| n.replace(0));
+    built(); t.fed("t1", 0, &chunk).await; assert_eq!(built(), 0, "no client: no frame");
+    let mut text: Vec<_> = (1..=3).map(|c| hub.attach_as(c, Packed { view: true, text: true })).collect();
+    let mut old: Vec<_> = (4..=5).map(|c| hub.attach_as(c, Packed { view: true, text: false })).collect();
+    let mut plain = hub.attach(6);
+    t.fed("t1", 0, &chunk).await; assert_eq!(built(), 3, "six clients, three forms");
+    let raw = |o: &mut crate::hub::Outbox| match o.try_recv() { Ok(Out::Raw(b)) => b, _ => panic!("one packed frame") };
+    let (a, b): (Vec<_>, Vec<_>) = (text.iter_mut().map(raw).collect(), old.iter_mut().map(raw).collect());
+    assert!(a.windows(2).all(|w| w[0] == w[1]) && b.windows(2).all(|w| w[0] == w[1]));
+    assert!(a[0].len() <= chunk.len() + 80, "{} bytes on the wire for {} of output", a[0].len(), chunk.len());
+    assert!(b[0].len() > chunk.len() * 19 / 10, "an old window's numbers: {}", b[0].len());
+    let Ok(Out::Value(v)) = plain.try_recv() else { panic!("a value") }; assert_eq!(frame::output(&v), chunk); assert!(v["b"].is_array());
+    // the same budget for every form: a slow client may fall as far behind as before
+    t.fed("t1", 0, &chunk).await; for c in 1..=6 { assert_eq!(hub.outbox_pending(c), chunk.len() * 4 + 96) }
+}
+/// A phone's push is the same whichever form its socket took from the hub.
+#[test] fn a_phones_push_is_the_same_from_either_form() {
+    let watch = std::collections::HashSet::from(["t1".to_string()]); let mut f = frame("t1", Some(9), b"caf\xc3\xa9 \xff\0", Some((80, 24))); f.set("g", json!(7)); f.set("o", json!(12));
+    let push = |o| { let Out::Value(v) = o else { panic!("a value") }; crate::data::term::push_of(&watch, &v).unwrap() };
+    let (n, t) = (push(f.out(frame::Form::Numbers)), push(f.out(frame::Form::Text)));
+    assert_eq!(n, t); assert_eq!(n["b"], "Y2Fmw6kg/wA="); assert_eq!((n["o"].as_u64(), n["g"].as_u64()), (Some(12), Some(7)));
+}
+/// What is there goes as one chunk, in order and no larger than a read; nothing is waited for.
+#[tokio::test] async fn ready_output_is_joined_in_order_up_to_one_reads_size() {
+    let (tx, mut out) = tokio::sync::mpsc::channel(64); let all: Vec<u8> = (0..40 * 4096u32).map(|i| (i % 251) as u8).collect();
+    for c in all.chunks(4096) { tx.try_send(c.to_vec()).unwrap(); }
+    let (mut got, mut next, mut chunks) = (vec![], out.try_recv().ok(), 0);
+    while let Some(c) = next { let (c, rest) = join(c, &mut out); assert!(c.len() <= pty::CHUNK); chunks += 1; got.extend(c); next = rest.or_else(|| out.try_recv().ok()); }
+    assert_eq!(got, all); assert_eq!(chunks, 3, "40 reads of 4 KB in three frames");
+    assert_eq!(join(b"k".to_vec(), &mut out), (b"k".to_vec(), None), "a key's echo with nothing behind it goes as it is");
+    tx.try_send(vec![1; pty::CHUNK]).unwrap(); assert_eq!(join(vec![2; pty::CHUNK], &mut out), (vec![2; pty::CHUNK], Some(vec![1; pty::CHUNK])));
+}
+/// A client that does not read costs no snapshot a chunk: none is built until its outbox can take one.
+#[tokio::test] async fn a_stalled_client_costs_nothing_until_it_has_room() {
+    let (hub, _home, _work) = hub_in("stalled").await; hub.set_outbox_max(64 * 1024); let t = get(&hub).unwrap();
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 24), true, "running", 0, ""));
+    let mut stalled = hub.attach(1); let chunk = vec![b'x'; 4096];
+    while t.inner.lock().await.skipped.is_empty() { t.fed("t1", 0, &chunk).await }
+    while hub.has_room(1, 0) == Some(true) { assert!(hub.push(1, json!({"t":"x"}))) }
+    let built = || frame::BUILT.with(|n| n.replace(0));
+    built(); for _ in 0..50 { t.fed("t1", 0, &chunk).await } assert_eq!(built(), 0, "nothing is built for a client that cannot take it");
+    while stalled.try_recv().is_ok() {}
+    t.catch_up().await; let Ok(Out::Value(v)) = stalled.try_recv() else { panic!("its snapshot") }; assert_eq!(v["reset"], json!([80, 24])); assert_eq!(v["o"], json!(t.inner.lock().await.screens["t1"].off));
+}
+/// A client that reads is waited for, so it misses nothing; one that was skipped, or is gone, holds nobody up, and a stalled one only for the time given.
+#[tokio::test] async fn output_waits_for_a_client_that_reads_and_not_for_one_that_does_not() {
+    let (hub, _home, _work) = hub_in("pace").await; hub.set_outbox_max(1 << 20); let t = get(&hub).unwrap(); let long = Duration::from_secs(20);
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 24), true, "running", 0, ""));
+    let mut ob = hub.attach(1); let chunk = vec![b'x'; 8192]; let total = 60 * chunk.len();
+    let reader = tokio::spawn(async move { let mut n = 0; while n < total { let Some(Out::Value(v)) = ob.recv().await else { panic!("a frame") }; assert_eq!(v["o"], json!(n)); assert!(v.get("reset").is_none(), "skipped"); n += frame::output(&v).len(); tokio::time::sleep(Duration::from_millis(1)).await } ob });
+    for _ in 0..60 { let _turn = t.pace("t1", chunk.len(), long).await; t.fed("t1", 0, &chunk).await }
+    let _ob = tokio::time::timeout(long, reader).await.expect("it got every byte").unwrap();
+    // it stops reading: the time given, once, and then it is marked and not waited for
+    while hub.has_room(1, budget(chunk.len())) == Some(true) { t.fed("t1", 0, &chunk).await }
+    let a = Instant::now(); drop(t.pace("t1", chunk.len(), Duration::from_millis(30)).await); assert!(a.elapsed() >= Duration::from_millis(30));
+    // (a snapshot is smaller than a chunk: it is caught up with a few of those first, until its outbox takes none)
+    for _ in 0..1000 { if !t.inner.lock().await.skipped.is_empty() { break } t.fed("t1", 0, &chunk).await }
+    assert_eq!(t.inner.lock().await.skipped.len(), 1);
+    assert!(tokio::time::timeout(Duration::from_secs(5), t.pace("t1", chunk.len(), long)).await.is_ok(), "a skipped client is not waited for");
+    hub.detach(1); assert!(tokio::time::timeout(Duration::from_secs(5), t.pace("t1", chunk.len(), long)).await.is_ok(), "nor one that has gone");
+}
+/// Terminals that flood together share a client's room: it is skipped by none of them while it reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn terminals_that_print_together_do_not_fill_the_same_room() {
+    let (hub, _home, _work) = hub_in("together").await; hub.set_outbox_max(1 << 20); let t = get(&hub).unwrap(); let chunk = vec![b'x'; 32768];
+    for i in 0..8 { t.inner.lock().await.screens.insert(format!("t{i}"), Screen::new("", Vt::new(80, 24), true, "running", 0, "")); }
+    let mut ob = hub.attach_as(1, frame::Form::Text);
+    let reader = tokio::spawn(async move { let mut n = 0; while n < 8 * 10 * 32768 { let Some(Out::Value(v)) = ob.recv().await else { panic!("a frame") }; assert!(v.get("reset").is_none(), "skipped"); n += frame::output(&v).len(); tokio::time::sleep(Duration::from_millis(1)).await } });
+    let floods: Vec<_> = (0..8).map(|i| { let (t, chunk, k) = (t.clone(), chunk.clone(), format!("t{i}")); tokio::spawn(async move { for _ in 0..10 { let _turn = t.pace(&k, chunk.len(), Duration::from_secs(20)).await; t.fed(&k, 0, &chunk).await } }) }).collect();
+    for f in floods { f.await.unwrap() }
+    tokio::time::timeout(Duration::from_secs(20), reader).await.expect("it got every byte").unwrap();
+}
+/// One old window holds a flood to what it can take; with nobody watching there is no limit.
+#[tokio::test] async fn output_is_as_fast_as_its_slowest_kind_of_reader() {
+    use frame::Form::*;
+    let (hub, _home, _work) = hub_in("rate").await; let t = get(&hub).unwrap();
+    assert_eq!(t.rate("t1").await, None); let _new = hub.attach_as(1, Packed { view: true, text: true }); assert_eq!(t.rate("t1").await, Some(RATE));
+    let _phone = hub.attach_as(2, Text); assert_eq!(t.rate("t1").await, Some(RATE)); assert_eq!(t.rate("q:signin-claude").await, None, "a quiet terminal nobody is attached to");
+    let _old = hub.attach_as(3, Packed { view: true, text: false }); assert_eq!(t.rate("t1").await, Some(RATE_NUMBERS));
+}
+/// A program that writes a few bytes at a time makes no more frames than the rate allows, and every byte is in them.
+#[cfg(unix)]
+#[tokio::test] async fn small_writes_are_bounded_in_frames() {
+    assert_eq!(cost(1, RATE), cost(4096, RATE)); assert_eq!(cost(65536, RATE), 16 * cost(4096, RATE)); assert!(cost(1, RATE) < Duration::from_millis(1), "a key's echo is never ahead");
+    let (hub, _home, work) = hub_in("small").await; let t = get(&hub).unwrap(); let mut ob = hub.attach_as(1, frame::Form::Text); let a = Instant::now();
+    t.launch("t1", "/bin/sh", &["-c".into(), "yes | head -c 400000".into()], &work.to_string_lossy(), 80, 24, "", true).await.unwrap();
+    let (mut out, mut frames) = (vec![], 0u32);
+    while !String::from_utf8_lossy(&out[out.len().saturating_sub(40)..]).contains("[process exited 0]") {
+        let o = tokio::time::timeout(Duration::from_secs(30), ob.recv()).await.expect("output"); let Some(Out::Value(v)) = o else { continue };
+        if v["t"] == "term" && v.get("state").is_none() { assert_eq!(v["o"], json!(out.len())); out.extend(frame::output(&v)); frames += 1 }
+    }
+    assert_eq!(out.iter().filter(|&&b| b == b'y').count(), 200_000);
+    let most = a.elapsed().as_micros() / cost(1, RATE).as_micros() + 8; assert!(u128::from(frames) <= most, "{frames} frames, {most} at the most");
 }
