@@ -54,6 +54,32 @@ fn kills_by_name(line: &str) -> bool {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The hub meshes a STEP with `backplane-step2glb` beside itself, and without it every new STEP waits seconds for FreeCAD. dev-build.sh staged it
+/// and dev-cut.sh left it out of every published build, silently (found 2026-12-24).
+#[test] fn dev_cut_ships_the_step_mesher_and_says_when_there_is_none() {
+    let d = tmp("cut-step"); let (src, dev) = (d.join("src"), d.join("dev")); fs::create_dir_all(&src).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let prog = |n: &str| { let p = src.join(n); fs::write(&p, format!("\x7fELF fake {n}")).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); };
+    prog("backplane-hub"); prog("backplane-gpui"); prog("backplane");
+    // each cut under a name of its own: two in one second must not be one build
+    let cut = |name: &str| {
+        fs::write(src.join("COMMIT"), format!("{name}\n")).unwrap();
+        let o = Command::new(root().join("scripts/dev-cut.sh")).arg(&src).env("GPUI_DEV_DIR", &dev).env_remove("DEV_CUT_NO_GUARD").env_remove("SEXCRANDR_BUNDLE").output().unwrap();
+        assert!(o.status.success(), "the cut {name} failed: {o:?}");
+        let cur = fs::read_to_string(dev.join("CURRENT")).unwrap(); assert!(cur.trim().ends_with(name), "CURRENT is {cur}");
+        (dev.join("builds").join(cur.trim()).join("backplane-step2glb"), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let (mesher, err) = cut("without");
+    assert!(!mesher.exists());
+    assert!(err.contains("warning: no STEP mesher"), "a cut without the mesher did not say so: {err:?}");
+    prog("backplane-step2glb");
+    let (mesher, err) = cut("with");
+    assert_eq!(fs::read(&mesher).ok(), fs::read(src.join("backplane-step2glb")).ok(), "the staged mesher is not in the published build");
+    assert!(fs::metadata(&mesher).unwrap().permissions().mode() & 0o111 != 0, "the published mesher cannot be run");
+    assert!(!err.contains("STEP mesher"), "{err:?}");
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// The disk janitor (scripts/worktree-gc.sh; Nov 11: 157 GB of ~/.cache/bp-tmp and 137 GB of finished lanes' target/ dirs filled the disk): landed worktrees go, idle
 /// build dirs and temp entries go, sccache is trimmed to its cap, and nothing a process holds, nothing unlanded and nothing fresh is touched.
 /// Linux-only: scripts/worktree-gc.sh relies on /proc, flock, ionice, and GNU find/du/rm/touch.
