@@ -151,7 +151,7 @@ pub fn part_of_item(it: &Value) -> Option<bom::Part> {
     let get = |names: &[&str]| names.iter().find_map(|n| fields.iter().find(|f| f.k.eq_ignore_ascii_case(n)).map(|f| f.v.clone()).filter(|v| !v.is_empty())).unwrap_or_default();
     let a = &it["attributes"];
     Some(bom::Part { reference, value: txt(&it["value_field"]), footprint: txt(&it["footprint_field"]),
-        mpn: get(&["mpn", "manufacturer_part_number", "manufacturer part number", "mfr pn", "pn"]), mfr: get(&["manufacturer", "mfr"]),
+        mpn: get(&bom::MPN), mfr: get(&["manufacturer", "mfr"]),
         fields: fields.iter().filter(|f| matches!(f.k.to_ascii_lowercase().as_str(), "lcsc" | "mouser" | "digikey") && !f.v.is_empty()).cloned().collect(),
         dnp: a["do_not_populate"].as_bool().unwrap_or(false), inbom: !a["exclude_from_bill_of_materials"].as_bool().unwrap_or(false),
         lib: String::new(), sheet: String::new(), unit: it["unit"]["unit"].as_u64().unwrap_or(1) as u128 })

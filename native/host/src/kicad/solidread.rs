@@ -260,8 +260,6 @@ pub fn warm(path: &str, tools: &[Mesher]) -> bool {
     if stepglb::have(&out) { return false }
     export(true, false, false, path, &out, "", tools, stepglb::NORMAL, None).code == 0
 }
-/// Pv.child.solid: what `--plot KIND FILE INFOS` does for a 3D model. The note (parts without a model) goes to `infos`, as the child left it.
-pub fn read(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos: &str) -> Got { read_streaming(kind, path, cli, tools, infos, None, false, None) }
 /// Bounded in-memory LRU cache of decoded `Plot`s keyed by `(glb_path, file_revision, step)`.
 /// Eliminates repeated GLB disk reads, glTF parsing, decimation, and zigzag encoding on warm reopens
 /// and A→B→A switches while invalidating automatically whenever the GLB's filesystem revision changes.
@@ -372,9 +370,9 @@ mod tests {
         let d = work("big"); let f = d.join("m.glb"); let infos = d.join("i").to_string_lossy().into_owned();
         let big = vec![0u8; solid::MOST as usize + 1]; std::fs::write(&f, &big).unwrap();
         let p = f.to_string_lossy();
-        let g = read(2, &p, "", &[], &infos); assert_eq!((g.code, g.text.as_str()), (3, "This 3D model is too big to show here (13 MB; the hub reads models up to 12 MB)"));
+        let g = read_streaming(2, &p, "", &[], &infos, None, false, None); assert_eq!((g.code, g.text.as_str()), (3, "This 3D model is too big to show here (13 MB; the hub reads models up to 12 MB)"));
         let g = read_streaming(2, &p, "", &[], &infos, None, true, None); assert_eq!(g.code, 0, "asked for: read past the limit ({})", g.text);
         std::fs::write(&f, b"not a model").unwrap();
-        let g = read(2, &p, "", &[], &infos); assert_eq!(g.code, 0); let pl = g.plot.unwrap(); assert_eq!((pl.solid, pl.thick), (None, 0));
+        let g = read_streaming(2, &p, "", &[], &infos, None, false, None); assert_eq!(g.code, 0); let pl = g.plot.unwrap(); assert_eq!((pl.solid, pl.thick), (None, 0));
     }
 }

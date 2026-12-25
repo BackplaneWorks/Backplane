@@ -6,7 +6,7 @@
 //! The transport is the net lane's: `OwnerLink` (a signed POST to a linked machine) is installed with `Bots::set_owner_link`; with none, the outbox waits.
 //! The receiving side is `Bots::owner_received(link, request)`, which the /far/rpc route calls with the request's link and `{"m":"owner.mail","p":{..}}`.
 use super::{body_line, body_parse, store, Body, Conv, Hdr};
-use crate::{api::Fut, bots::{rpc::{now_s, Bots}, world::World}};
+use crate::{api::Fut, bots::{far::gs, rpc::{now_s, Bots}, world::World}};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -22,7 +22,6 @@ pub trait OwnerLink: Send + Sync {
 /// longest a walk waits on one request
 pub const POST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn gs<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 fn gn(v: &Value, k: &str) -> u64 { v.get(k).and_then(Value::as_u64).unwrap_or(0) }
 fn show(v: &Value) -> String { serde_json::to_string(v).unwrap_or_default() }
 fn set(k: &str, v: &str, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
@@ -172,7 +171,7 @@ impl Bots {
                     if conv.is_empty() || id.is_empty() { return false }
                     let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return true };
                     let only_owner = hdr.to == ub_addr || (hdr.to.starts_with("room:") && !mail_on);
-                    if !only_owner || hdr.kind == "launch" || super::done::triage_end_thread(id).is_some() { return true }
+                    if !only_owner || hdr.kind == "launch" || super::done::triage_end_thread_of_id(id).is_some() { return true }
                     let (blocked, queue) = conv_state.entry(conv.to_string()).or_insert_with(|| {
                         let held = !w.setting(&hold_key(&ub, conv), "").is_empty();
                         let live = !w.mail.live(&ub, conv).is_empty();

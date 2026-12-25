@@ -1,14 +1,10 @@
 //! Routines and reminders. A routine is a prompt a bot
 //! receives on a schedule or once; a reminder (kind "remind") is delivered to the person with no agent turn. The rules of time are clock.rs.
-use super::clock::{when_independent, when_parse, Cron, Plan, TzRule, Zones, WHEN_TEXT};
-use super::rpc::{now_s, Bots};
+use super::clock::{when_independent, when_parse, Cron, TzRule, Zones, WHEN_TEXT};
+use super::{far::gs, rpc::{err, now_s, ok, Bots}, sched_text::plan_of};
 use super::world::{Routine, World};
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
-fn err(id: &Value, e: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":e}) }
-fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
 
 /// What a routine's schedule or time asks for (RPick): the cron line ("" for a one-time routine), the UTC instant of a one-time one (0: repeats) and its zone
 #[derive(Debug, PartialEq)]
@@ -44,13 +40,12 @@ const REPEAT_TEXT: &str = "I can't read that schedule. I can read: every 15m, ev
 /// Bots.plan.repeats: the text asks for something that repeats (its first word says so)
 fn repeats(at: &str) -> bool { let l = at.trim().to_lowercase(); let w = l.split(' ').next().unwrap_or(""); ["every", "each", "daily", "hourly", "weekly", "monthly", "weekdays", "weekends", "nightly"].contains(&w) || w.starts_with('@') }
 /// Alert.text: one line, cut to max characters
-fn alert_text(t: &str, max: usize) -> String { t.trim().chars().take(max).map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect() }
+pub(super) fn alert_text(t: &str, max: usize) -> String { t.trim().chars().take(max).map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect() }
 /// the machine's offset at `now` for legacy routines (Tz{off, east}): from the zone the hub logged, else UTC
 pub fn machine_off(z: &Zones, now: u64) -> (u64, bool) {
     let mz = z.settings.get("tz.machine");
     let o = z.rule(mz.as_deref().unwrap_or("UTC")).unwrap_or_else(TzRule::utc0).off(now).off; (o.unsigned_abs(), o >= 0)
 }
-fn plan_of(r: &Routine) -> Plan<'_> { Plan { cron: &r.cron, on: r.on, deleted: r.deleted, done: r.done, last: r.last, once: r.once, tz: &r.tz, slot: r.slot } }
 
 /// A mail a firing files instead of delivering (the mailroom is on, or the bot is the uberbot: Mail.funnel)
 pub struct Filing { pub origin: super::mail::Origin, pub to: String, pub text: String, pub msg: String }

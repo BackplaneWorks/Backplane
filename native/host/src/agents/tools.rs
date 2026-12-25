@@ -1,10 +1,8 @@
 //! The MCP tools that act on threads, and answering an ask.
-use super::{lines::hub_id, mcp, now_s, Agents};
+use super::{lines::{hub_id, s as sv}, mcp::{self, fail}, now_s, Agents};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
-fn sv<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 /// Wait.clamp: how many seconds a thread_wait lasts: at least one, at most ten minutes
 pub fn wait_clamp(ms: u64) -> u64 { if ms < 1000 { 1 } else if ms > 600000 { 600 } else { ms / 1000 } }
 const NOT_HERE: &str = "that thread is not in this project";

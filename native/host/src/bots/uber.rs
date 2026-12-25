@@ -2,7 +2,7 @@
 //! registers by the state lane's fold, which `World::ub` runs); what the uberbot does here (memory, space, page, name and look, routines) becomes
 //! an op beside the change, a machine that joins gets the first ops, and the conversation's lease says which machine holds it.
 //! The exchange between machines (`uber.sync` over /far/rpc, takeover, the holder's beat) belongs with the net lane's transport; the ops are made here.
-use super::rpc::{now_s, Bots};
+use super::rpc::{err, now_s, ok, Bots};
 use std::sync::Arc;
 use super::world::{Routine, World};
 use serde_json::{json, Value};
@@ -97,9 +97,6 @@ impl World {
         out
     }
 }
-
-fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
-fn err(id: &Value, e: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":e}) }
 
 impl World {
     /// an uberbot with no thread: its id, its name, and the threads its own bind ops name (any machine's), best first
@@ -239,7 +236,7 @@ impl Bots {
         drop(_tx);
         if let Err(e) = r { return vec![err(id, &format!("{e:#}"))] }
         let (me, b2, t2) = (self.clone(), bot.clone(), th.clone());
-        self.job(async move { me.home_pub(&b2, &t2).await });
+        self.job(async move { me.home(&b2, &t2).await });
         vec![json!({"t":"reply","id":id,"ok":true,"bot":bot})]
     }
 }

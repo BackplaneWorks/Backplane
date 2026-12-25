@@ -920,7 +920,7 @@ pub fn files_of(path: &str) -> Option<project::Files> {
     if f.pro.is_empty() || norm(&f.pro) != norm(&pro) {
         let p = Path::new(&pro);
         let (pcb, sch) = (p.with_extension("kicad_pcb"), p.with_extension("kicad_sch"));
-        f = project::Files { pro: pro.clone(), pcb: if pcb.is_file() { pcb.to_string_lossy().into() } else { String::new() }, sch: if sch.is_file() { pcb_or_sch_str(&sch) } else { String::new() }, all: vec![] };
+        f = project::Files { pro: pro.clone(), pcb: if pcb.is_file() { pcb.to_string_lossy().into() } else { String::new() }, sch: if sch.is_file() { sch.to_string_lossy().into() } else { String::new() }, all: vec![] };
     }
     let (watch_stamps, watch_exists) = files_of_watch_stamps(path, &f);
     {
@@ -932,7 +932,6 @@ pub fn files_of(path: &str) -> Option<project::Files> {
     }
     Some(f)
 }
-fn pcb_or_sch_str(p: &Path) -> String { p.to_string_lossy().into() }
 
 /// The path a request names: `project` (or `path`), else the design root of `thread` (its project's root; a worktree's main copy).
 async fn named_path(hub: &Arc<Hub>, p: &Value) -> String {
@@ -983,7 +982,6 @@ pub(crate) fn has_select_items(route: &embed::GuiRoute) -> bool {
 }
 
 /// Select `n` in the project's open KiCad: Ok({kicad, found, not_found, via}); kicad false when none is open.
-pub async fn select_in_kicad(pro: &str, n: &Names, zoom: bool, show: &str) -> Result<Value, String> { select_in_kicad_steps(pro, n, zoom, show, false, &mut Steps::new()).await }
 async fn select_in_kicad_steps(pro: &str, n: &Names, zoom: bool, show: &str, quick: bool, st: &mut Steps) -> Result<Value, String> {
     let Some(route) = embed::gui_route(pro) else { return Ok(json!({"kicad": false})) };
     let bp9 = has_select_items(&route);

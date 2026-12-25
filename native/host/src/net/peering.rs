@@ -26,18 +26,6 @@ pub struct Peering {
 
 pub(crate) fn text(status: &'static str, body: &str) -> HttpReply { HttpReply::text(status, body) }
 pub(crate) fn json(status: &'static str, v: &Value) -> HttpReply { HttpReply { status, ctype: "application/json".into(), extra: String::new(), body: v.to_string().into_bytes() } }
-/// Att.unpct: a percent-encoded text, bytes as UTF-8.
-pub fn unpct(s: &str) -> String {
-    let b = s.as_bytes(); let mut out = Vec::with_capacity(b.len()); let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hexv(b[i + 1]), hexv(b[i + 2])) { out.push(h * 16 + l); i += 3; continue }
-        }
-        out.push(b[i]); i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-fn hexv(c: u8) -> Option<u8> { (c as char).to_digit(16).map(|d| d as u8) }
 
 impl Peering {
     pub fn new(home: PathBuf, reg: Arc<Registry>, table: Arc<PeerTable>, routes: Arc<AuthRoutes>, tailnet: bool, host: &str, port: u16) -> Peering {
@@ -47,7 +35,6 @@ impl Peering {
     pub fn with_clock(mut self, now: Box<dyn Fn() -> u64 + Send + Sync>) -> Peering { self.now = now; self }
     /// The listener's own authorities (Auth.owner.hosts): from its tailnet address and Self.DNSName only.
     pub fn set_own_hosts(&self, ip: &str, dns: &str) { *self.own_hosts.lock().unwrap() = owner::owner_hosts(ip, dns, &self.port.to_string()) }
-    pub(crate) fn token(&self) -> String { std::fs::read_to_string(self.home.join("token")).unwrap_or_default().trim().to_string() }
     pub(crate) fn credential(&self, r: &PReq) -> bool {
         let secret = bearer_or_cookie_or_query(r);
         let t = self.reg.resolve(&secret, 0, r.route());

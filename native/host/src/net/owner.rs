@@ -65,13 +65,6 @@ pub fn pair(hs: Headers, token: &str) -> bool {
 pub fn owner_hosts(ip: &str, dns: &str, port: &str) -> Vec<String> {
     [ip, dns].iter().filter(|n| !n.is_empty()).flat_map(|n| [n.to_lowercase(), format!("{}:{port}", n.to_lowercase())]).collect()
 }
-fn owner_host(own: &[String], host: &str) -> bool { own.iter().any(|x| !x.is_empty() && x == host) }
-/// Auth.owner.peer: the same identity on a linked machine's signed request; it vouches the link is the
-/// owner's own machine and grants nothing else (the signature is still checked).
-pub fn owner_peer(trusted: bool, own: &[String], hs: Headers) -> bool {
-    trusted && header_count(hs, "host") == 1 && header(hs, "origin").is_empty() && header(hs, "tailscale-user-login").is_empty()
-        && owner_host(own, &header(hs, "host").to_lowercase())
-}
 
 /// Auth.local.host: a Host naming this machine.
 pub fn local_host(host: &str) -> bool {
@@ -82,9 +75,6 @@ pub fn trusted(socket_trusted: bool, hs: Headers) -> bool {
     socket_trusted && header(hs, "tailscale-user-login").is_empty()
         && (local_host(&header(hs, "host").to_lowercase()) || (header(hs, "host").is_empty() && header(hs, "origin").is_empty()))
 }
-/// Auth.mcp.key: one thread's tools open with the token's HMAC of the segment, not the token.
-pub fn mcp_key(token: &str, seg: &str) -> String { hmac_hex(token, &format!("mcp\n{seg}")) }
-pub fn mcp_keyed(path: &str, token: &str, seg: &str) -> bool { !token.is_empty() && same(&param(path, "k"), &mcp_key(token, seg)) }
 /// Auth.cache_key: readable cache identity, a separate HMAC domain; "" for an empty token.
 pub fn cache_key(token: &str) -> String { if token.is_empty() { String::new() } else { hmac_hex(token, "ui-cache\nv1") } }
 /// Auth.cache_cookie: "" for an empty token (law cache_identity_empty_cookie).
@@ -101,22 +91,12 @@ pub fn pair_cookies(token: &str, https: bool) -> String {
 mod tests {
     use super::*;
     fn hs(v: &[(&str, &str)]) -> Vec<(String, String)> { v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
-    const OWN: [&str; 2] = ["100.1.2.3", "100.1.2.3:3787"];
-    fn own() -> Vec<String> { OWN.iter().map(|s| s.to_string()).collect() }
 
     #[test] fn hmac_matches_rfc4231() {
         // test case 2
         assert_eq!(hex::encode(hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
         // key longer than the block (case 6)
         assert_eq!(hex::encode(hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
-    }
-    #[test] fn owner_peer_grants_only_the_vouch() {
-        let ok = hs(&[("Host", "100.1.2.3")]);
-        assert!(owner_peer(true, &own(), &ok));
-        assert!(!owner_peer(false, &own(), &ok));
-        assert!(!owner_peer(true, &own(), &hs(&[("Host", "100.1.2.3"), ("Origin", "x")])));
-        assert!(!owner_peer(true, &own(), &hs(&[("Host", "100.1.2.3"), ("Tailscale-User-Login", "x")])));
-        assert!(!owner_peer(true, &own(), &hs(&[])));
     }
     #[test] fn pair_requires_the_bearer_and_ignores_loopback() {
         assert!(pair(&hs(&[("Authorization", "Bearer t"), ("Host", "127.0.0.1:1")]), "t"));
@@ -132,13 +112,6 @@ mod tests {
         assert!(!trusted(true, &hs(&[("Host", "evil.example")])));
         assert!(!trusted(true, &hs(&[("Origin", "http://x")])));
         assert!(!trusted(false, &hs(&[("Host", "localhost")])));
-    }
-    #[test] fn mcp_key_opens_one_segment() {
-        let k = mcp_key("tok", "t1.3");
-        assert!(mcp_keyed(&format!("/mcp/t1.3?k={k}"), "tok", "t1.3"));
-        assert!(!mcp_keyed(&format!("/mcp/t2.3?k={k}"), "tok", "t2.3"));
-        assert!(!mcp_keyed(&format!("/mcp/t1.3?k={k}"), "", "t1.3"));
-        assert!(!mcp_keyed("/mcp/t1.3", "tok", "t1.3"));
     }
     #[test] fn cache_request_takes_no_query_token() {
         assert!(!cache_request("GET", &hs(&[]), "t"));

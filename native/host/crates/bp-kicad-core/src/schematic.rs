@@ -504,7 +504,8 @@ fn form(out: &mut Vec<Item>, i: u32, x: &Sx, key: &str, sig: u32, c: &Ctx) {
 // Connections
 enum Cn { W { id: String, pts: Vec<Pt> }, P { id: String, at: Pt, name: String }, K { id: String, name: String } }
 impl Cn { fn id(&self) -> &str { match self { Cn::W { id, .. } | Cn::P { id, .. } | Cn::K { id, .. } => id } } }
-fn um(v: f32) -> u32 { if v < 0.0 { 0u32.wrapping_sub(fl::to_u32(fl::round((-v) * 1000.0))) } else { fl::to_u32(fl::round(v * 1000.0)) } }
+/// Num.um: millimetres to micrometres, two's complement
+pub fn um(v: f32) -> u32 { if v < 0.0 { 0u32.wrapping_sub(fl::to_u32(fl::round((-v) * 1000.0))) } else { fl::to_u32(fl::round(v * 1000.0)) } }
 fn conn_key(q: Pt) -> (u32, u32) { (um(q.x), um(q.y)) }
 fn conn_sym(out: &mut Vec<Cn>, x: &Sx, key: &str, lib: &HashMap<&str, Lib>) {
     let (rf, val) = (prop(x, "Reference"), prop(x, "Value"));

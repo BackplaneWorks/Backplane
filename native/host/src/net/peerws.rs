@@ -93,7 +93,6 @@ const REQ_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_MIN: Duration = Duration::from_secs(2);
-const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// The dial loop's round: `DIAL_EVERY` plus up to `DIAL_JITTER_MS` chosen anew each round.
 const DIAL_EVERY: Duration = Duration::from_secs(3);
 const DIAL_JITTER_MS: u64 = 2000;
@@ -1474,7 +1473,6 @@ where
         super::farview::peer_lost(&hub, &link).await;
         hub.far_peer_disconnected(&link);
     }
-    let _ = RECONNECT_MAX;
 }
 
 async fn dispatch_req(

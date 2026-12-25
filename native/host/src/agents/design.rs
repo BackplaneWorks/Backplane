@@ -4,7 +4,7 @@
 //! normal way. One writer per board or schematic: each has a named lock (locks.rs), gated on the
 //! hub's KiCad and file writes, released at the turn's end, and freed from a holder that sits idle
 //! or is gone (a crash). The setting `kicad.main.<thread>` = "on" marks a thread that works this way.
-use super::{lockrec::Party, lines::{hub_id, s}, now_s, Agents};
+use super::{lockrec::Party, lines::{hub_id, s}, mcp::fail, now_s, Agents};
 use crate::files::kicad::canonical as kc;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -14,7 +14,6 @@ pub const DESIGN_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// Bound on acquiring a free document lock in `kicad_gate_take` so a stalled `work_lock` never silently hangs `kicad_edit`.
 pub const LOCK_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 fn ipc_description_query(a: &Value) -> Result<Option<&str>, &'static str> {
     if let Some(q) = a.get("describe") {
         if a.get("type").is_some() || a.get("message").is_some() {
@@ -434,7 +433,7 @@ impl Agents {
             (r, SERVED.with(|s| s.borrow().word()))
         }).await;
         if kedit::writes(&a["ops"]) {
-            crate::files::kicad::coedit::agent_wrote(&crate::files::kicad::ipc::pro_of(path));
+            crate::files::kicad::coedit::hub_command(&crate::files::kicad::ipc::pro_of(path));
             if deferred_save_for_dirty {
                 crate::files::kicad::coedit::set_waiting_unsaved(&pro_for_gate, thread, path);
             }
@@ -660,19 +659,20 @@ impl Agents {
         }
         Ok((path.to_string(), args))
     }
+    /// `raw` on the thread's folder, as its canonical copy when that file exists; None: relative, and the thread has no folder.
+    async fn routed_path(&self, thread: &str, raw: &str) -> Option<String> {
+        let abs = if crate::plat::fs::is_abs(raw) { raw.to_string() } else {
+            let cwd = self.world().await.cwd(thread); if cwd.is_empty() { return None }
+            std::path::Path::new(&cwd).join(raw).to_string_lossy().into_owned()
+        };
+        let routed = kc::route(&abs);
+        Some(if std::path::Path::new(&routed).is_file() { routed } else { abs })
+    }
     /// The MCP tool `viewer_render`: render `.kicad_sch`, `.kicad_pcb` (2D or 3D), or `.step`/`.stp`/`.glb`/`.stl` to cached PNGs for agent inspection.
     pub async fn viewer_render(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let raw = a.get("path").and_then(Value::as_str).unwrap_or("").trim();
         if raw.is_empty() { return fail("path is required") }
-        let abs = if crate::plat::fs::is_abs(raw) {
-            raw.to_string()
-        } else {
-            let cwd = self.world().await.cwd(thread);
-            if cwd.is_empty() { return fail("path must be absolute") }
-            std::path::Path::new(&cwd).join(raw).to_string_lossy().into_owned()
-        };
-        let routed = kc::route(&abs);
-        let path = if std::path::Path::new(&routed).is_file() { routed } else { abs };
+        let Some(path) = self.routed_path(thread, raw).await else { return fail("path must be absolute") };
         let (target, args) = match self.resolve_render_target(thread, &path, a).await {
             Ok(v) => v,
             Err(error) => return fail(&error),
@@ -685,16 +685,7 @@ impl Agents {
         let raw_kind = a.get("kind").and_then(Value::as_str).unwrap_or("");
         let (ok, show_val) = self.viewer_show(thread, raw_path, raw_kind, true, true).await;
         if !ok { return (false, show_val) }
-        let trimmed = raw_path.trim();
-        let abs = if crate::plat::fs::is_abs(trimmed) {
-            trimmed.to_string()
-        } else {
-            let cwd = self.world().await.cwd(thread);
-            if cwd.is_empty() { return fail("path must be absolute") }
-            std::path::Path::new(&cwd).join(trimmed).to_string_lossy().into_owned()
-        };
-        let routed = kc::route(&abs);
-        let resolved = if std::path::Path::new(&routed).is_file() { routed } else { abs };
+        let Some(resolved) = self.routed_path(thread, raw_path.trim()).await else { return fail("path must be absolute") };
         let render_res = match self.resolve_render_target(thread, &resolved, a).await {
             Ok((target, ra)) => crate::files::kicad::vrender::render_inner(&self.hub, &target, &ra).await,
             Err(e) => Err(e),
@@ -793,8 +784,7 @@ impl Agents {
                 self.say(th, "warn", "git", "Design files not committed to main: commit task stopped unexpectedly.".into()).await;
             }
             Err(_) => {
-                let secs = limit.as_secs_f64();
-                let secs_str = if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") };
+                let secs_str = super::snapguard::fmt_limit(limit);
                 let prefix = if why == "save" { "Design files were saved, but committing to main" } else { "Committing design files to main" };
                 self.say(th, "warn", "git", format!("{prefix} did not finish within {secs_str} (git or the repository lock is still busy); it will finish in the background.")).await;
             }

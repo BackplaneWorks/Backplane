@@ -1,18 +1,12 @@
 //! The mail requests a client makes: mail.list, mail.read,
 //! mail.find, mail.mark, mail.tag, mail.send. They are the person's: always on, whatever `mail.on` says. Bodies are read from the journal (store.rs) only here.
-//! Not ported (PARITY): mail.read of a room's conversation (RoomHistory), owner.mail (the owner's exchange with other machines).
 use super::{file::subject, store, Body, Conv, Hdr, Origin};
-use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
-use crate::bots::{rpc::{now_s, Bots}, world::World};
+use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub, state::fam::json::gnat as gn};
+use crate::bots::{far::gs, rpc::{err, now_s, ok, Bots}, world::World};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn err(id: &Value, m: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":m}) }
-fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
 fn data(id: &Value, v: Value) -> Value { json!({"t":"reply","id":id,"ok":true,"result":v}) }
-fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
-/// J.Json.get_nat: a number, else the default
-fn gn(p: &Value, k: &str, d: u64) -> u64 { match p.get(k) { Some(Value::Number(n)) => n.as_u64().unwrap_or(d), Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => s.parse().unwrap_or(d), _ => d } }
 /// Mail.limit
 fn limit(n: u64) -> usize { n.min(200) as usize }
 

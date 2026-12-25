@@ -1,9 +1,9 @@
 //! The ledger tools of every thread's agent, a bot's or a plain thread's: told_check and told_mark (what the person was
 //! already told) and task_board_* (the shared task board). Records are the settings `told.<id>` and `board.<id>`, read from the model's index of the log; a change is a
 //! SettingSet committed through `World::also` like every tool's. order is kept where a list has ties: a family is read in reverse key order, then sorted stably.
-use super::rpc::Bots;
+use super::{api::ago, far::gs, rpc::Bots};
 use super::world::World;
-use crate::state::fam::turnend::{trim_ws as trim, key_norm};
+use crate::state::fam::{turnend::{trim_ws as trim, key_norm}, json::gnat};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -43,11 +43,9 @@ pub fn defs() -> Vec<Value> { serde_json::from_str(JSON).unwrap_or_default() }
 
 type Res = (bool, Value);
 fn fail(m: &str) -> Res { (false, json!({"error":m})) }
-fn gs<'a>(a: &'a Value, k: &str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or("") }
 /// J.Json.get_str(o, k, d)
 fn gsd<'a>(a: &'a Value, k: &str, d: &'a str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or(d) }
 /// J.Json.get_nat: a number, or a string of digits
-fn gnat(a: &Value, k: &str, d: u64) -> u64 { match a.get(k) { Some(Value::Number(n)) => n.as_u64().unwrap_or(d), Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => s.parse().unwrap_or(d), _ => d } }
 fn take(s: &str, n: usize) -> String { s.chars().take(n).collect() }
 fn drop_n(s: &str, n: usize) -> &str { s.char_indices().nth(n).map_or("", |(i, _)| &s[i..]) }
 fn len(s: &str) -> usize { s.chars().count() }
@@ -100,11 +98,6 @@ pub fn check<'a>(all: &'a [Told], now: u64, key: &str, text: &str, d: u64) -> Ve
         if (!k.is_empty() && r.key == k) || same(&qw, &words(&r.text)) { out.push(r) }
     }
     out
-}
-/// Ledger.ago.k
-fn ago(now: u64, at: u64) -> String {
-    let d = now.saturating_sub(at);
-    if d < 60 { "just now".into() } else if d < 3600 { format!("{}m ago", d / 60) } else if d < 86400 { format!("{}h ago", d / 3600) } else { format!("{}d ago", d / 86400) }
 }
 
 // ---- the board ----

@@ -340,8 +340,7 @@ fn text_form(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32) {
 pub fn hash(bs: &[u8], mut h: u32) -> u32 { for b in bs { h = (h ^ *b as u32).wrapping_mul(16777619) } h }
 pub const FNV: u32 = 2166136261;
 
-/// Pcb2.form: the items one top-level form draws. Board.index answers 9 for gr_poly and for what it does not know alike, and form 9 draws
-/// nothing, so a top-level gr_poly draws nothing here either, as in (kept for parity; reported).
+/// Pcb2.form: the items one top-level form draws.
 pub fn form(out: &mut Vec<Item>, x: &Sx, i: usize, sig: u32) { form_named(out, x, i, sig, &Nets::new()) }
 /// The board's net table (`(net 12 "GND")` at the top): a track, via or zone of a KiCad 9 file names its net by number, a pad by name.
 pub type Nets = std::collections::HashMap<String, String>;

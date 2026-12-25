@@ -838,8 +838,6 @@ pub fn mode_with(override_mode: Option<&str>, env: &Env, has_embed_schema: bool,
 /// runs (`runs`), and nothing in it is unsaved. A session that never said its runtime (a stand-in's) is left alone.
 pub fn runtime_moved(runs: &str, now: &str, unsaved: bool) -> bool { !runs.is_empty() && !now.is_empty() && runs != now && !unsaved }
 
-/// Command line for stock mode: `kicad --frame pcb <pcb>` when a board exists so `API_HANDLER_PCB` serves `RunAction`
-/// while `Kiway` stays project-suite (`IsSingle() == false`), else `--frame sch <sch>`, else `<pro>`.
 /// Stock KiCad 10.0: the project manager on the project (`kicad --frame pcb <board>` segfaults in 10.0.7 on a fresh config, exit 139);
 /// the client opens the editors with KiCad's own shortcuts (viewers/native_child.rs `stock_opener`).
 pub fn stock_argv(kicad_bin: &str, files: &Files) -> Vec<String> { vec![kicad_bin.into(), files.pro.clone()] }

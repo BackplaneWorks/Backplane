@@ -4,7 +4,7 @@
 //! A reservation also owns the OS flock of `<lock dir>/bp-<name>.lock`, so a raw `flock` is excluded and an existing one holds the grant back (position 0). A job inherits that flock: it outlives the hub with the job.
 //! `locks_tick` (every 15 s, and at start) drops parties that are gone, walks the leases and retries a grant. A copy of a log does none of it: the tools are refused, nothing is taken, nothing is re-armed.
 pub use super::lockrec::*;
-use super::{bg, lines::s, now_s, work, Agents};
+use super::{bg, lines::s, mcp::fail, now_s, work, Agents};
 use serde_json::{json, Value};
 use crate::plat::fs::OpenOptionsExt;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -26,7 +26,6 @@ const TICK: Duration = Duration::from_secs(15);
 pub const TIMED_OUT: &str = "watching (timed out, still running)";
 
 fn change(name: &str, l: &Lock, at: u64) -> Value { json!({"$":"LockChanged","name":name,"lock":l.json(),"at":at}) }
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 /// Who holds a flock on this file, from /proc/locks: {"pid","cmd","since"}. Elsewhere (no /proc), or with the holder out of sight, nobody is named.
 fn who_holds(path: &std::path::Path, now: u64) -> Option<Value> {
     use crate::plat::fs::MetadataExt;

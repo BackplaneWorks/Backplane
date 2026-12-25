@@ -115,14 +115,9 @@ struct State {
     onboard_started_ms: u64,
 }
 
+#[derive(Default)]
 pub struct Shared {
     st: Mutex<State>,
-}
-
-impl Default for Shared {
-    fn default() -> Self {
-        Self { st: Mutex::new(State::default()) }
-    }
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -259,10 +254,7 @@ impl RpcHandler for Rpc {
 }
 
 pub fn install(hub: &Arc<Hub>) {
-    install_with(hub, shared());
-}
-
-pub(crate) fn install_with(hub: &Arc<Hub>, sh: Arc<Shared>) {
+    let sh = shared();
     hub.register_rpc(Arc::new(Rpc(sh.clone())));
     if let Ok(Some((url, _))) = read_credentials(&hub.cfg.home) {
         {
@@ -1769,16 +1761,9 @@ async fn allocate_peer_listen_for_vm(hub: &Arc<Hub>, vm_id: &str) -> Result<Stri
         p.table
             .with(|t| t.live().iter().any(|x| super::machines::hostport(&x.url) == hp))
     });
-    let chosen = if !pref_taken_by_peer {
-        if let Ok(l) = TcpListener::bind(&pref_addr).await {
-            l.local_addr().map(|a| a.to_string()).unwrap_or(pref_addr)
-        } else {
-            let l = TcpListener::bind("127.0.0.1:0")
-                .await
-                .map_err(|e| format!("allocate local bridge port: {e}"))?;
-            let addr = l.local_addr().map_err(|e| format!("read bridge port: {e}"))?;
-            addr.to_string()
-        }
+    let pref_listener = if pref_taken_by_peer { None } else { TcpListener::bind(&pref_addr).await.ok() };
+    let chosen = if let Some(l) = pref_listener {
+        l.local_addr().map(|a| a.to_string()).unwrap_or(pref_addr)
     } else {
         let l = TcpListener::bind("127.0.0.1:0")
             .await
@@ -2096,7 +2081,6 @@ pub async fn act(
                 sh.st.lock().unwrap().err = denial.message.clone();
                 return Err(denial.message);
             }
-
 
             let peer_listen = allocate_peer_listen_for_vm(hub, &vm_id).await?;
             let local_hub = hub_local_url(hub);
@@ -2739,17 +2723,6 @@ mod tests {
     use crate::plat::fs::PermissionsExt;
     use tokio::io::AsyncReadExt;
 
-    struct NullPresenter;
-    impl crate::presenter::Presenter for NullPresenter {
-        fn name(&self) -> &'static str { "null" }
-        fn wants_log(&self) -> bool { false }
-        fn fold<'a>(&'a self, _f: &'a Value) -> crate::presenter::Fut<'a, ()> { Box::pin(async { Ok(()) }) }
-        fn view<'a>(&'a self, _p: &'a Value) -> crate::presenter::Fut<'a, Value> {
-            Box::pin(async { Ok(json!({"remoteReady": true, "shown": {}, "session": {}, "cmds": []})) })
-        }
-        fn ping(&self) -> crate::presenter::Fut<'_, ()> { Box::pin(async { Ok(()) }) }
-    }
-
     fn rand_uuid() -> String {
         let bytes: [u8; 16] = urandom(16).try_into().expect("16 random bytes");
         Uuid::from_bytes(bytes).to_string()
@@ -2765,7 +2738,7 @@ mod tests {
             os: "linux".into(),
             arch: "x64".into(),
         };
-        let hub = Hub::start(cfg, Arc::new(NullPresenter))
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({"remoteReady": true, "shown": {}, "session": {}, "cmds": []}) }))
             .await
             .expect("start test hub");
         crate::hub::TestHub::new(hub, tmp)
@@ -2849,7 +2822,6 @@ mod tests {
         assert!(normalize_enterprise_url("http://[::1]@evil.example").is_err());
         assert_eq!(normalize_enterprise_url("http://[::1]:8080").unwrap(), "http://[::1]:8080");
     }
-
 
     #[tokio::test]
     async fn create_is_single_flight_assigned_to_me_and_a_409_adopts_without_a_second_post() {

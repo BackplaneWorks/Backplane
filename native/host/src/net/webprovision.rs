@@ -506,6 +506,8 @@ pub fn spare_node_port(config: &Value) -> Option<u16> {
     (8443..=u16::MAX).find(|p| !ports.contains(p))
 }
 
+/// Arguments for the system-installed Tailscale executable. Pass directly
+/// to the process API so a path containing spaces stays a single argument.
 pub fn private_serve_args_for(
     service: Option<&str>,
     port: u16,
@@ -532,16 +534,6 @@ pub fn private_serve_args_for(
     args.push(format!("--https={port}"));
     args.push(proxy);
     Some(args)
-}
-
-/// Arguments for the system-installed Tailscale executable. Pass directly
-/// to the process API so a path containing spaces stays a single argument.
-pub fn private_serve_args(
-    service: Option<&str>,
-    port: u16,
-    socket: &std::path::Path,
-) -> Option<Vec<String>> {
-    private_serve_args_for(service, port, &BackendTarget::Unix(socket.to_path_buf()))
 }
 
 /// Inspect the exact node or Service scope before showing its URL. The
@@ -580,22 +572,6 @@ pub fn private_route_matches_target(
         && funnel_off(scope)
         && scope["TCP"][port.to_string()] == serde_json::json!({"HTTPS":true})
         && handler_matches
-}
-
-pub fn private_route_matches(
-    config: &Value,
-    service: Option<&str>,
-    authority: &str,
-    port: u16,
-    socket: &std::path::Path,
-) -> bool {
-    private_route_matches_target(
-        config,
-        service,
-        authority,
-        port,
-        &BackendTarget::Unix(socket.to_path_buf()),
-    )
 }
 
 /// Prefer a configured Service; fall back to this node's own HTTPS mapping.
@@ -1473,8 +1449,9 @@ mod tests {
     #[test]
     fn setup_targets_an_exclusive_unix_socket_in_the_selected_address_mode() {
         let path = std::path::Path::new("/run/private dir/browser.sock");
+        let unix = |p: &std::path::Path| BackendTarget::Unix(p.to_path_buf());
         assert_eq!(
-            private_serve_args(None, 8443, path).unwrap(),
+            private_serve_args_for(None, 8443, &unix(path)).unwrap(),
             [
                 "serve",
                 "--bg",
@@ -1483,7 +1460,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            private_serve_args(Some("bp"), 443, path).unwrap(),
+            private_serve_args_for(Some("bp"), 443, &unix(path)).unwrap(),
             [
                 "serve",
                 "--bg",
@@ -1492,29 +1469,29 @@ mod tests {
                 "unix:/run/private dir/browser.sock"
             ]
         );
-        assert!(private_serve_args(None, 443, path).is_none());
-        assert!(private_serve_args(Some("--other"), 443, path).is_none());
-        assert!(private_serve_args(None, 8443, std::path::Path::new("relative")).is_none());
+        assert!(private_serve_args_for(None, 443, &unix(path)).is_none());
+        assert!(private_serve_args_for(Some("--other"), 443, &unix(path)).is_none());
+        assert!(private_serve_args_for(None, 8443, &unix(std::path::Path::new("relative"))).is_none());
     }
 
     #[test]
     fn private_route_requires_exclusive_https_and_the_expected_scope() {
         let name = "bp.example.ts.net";
-        let socket = std::path::Path::new("/run/example/browser.sock");
+        let socket = &BackendTarget::Unix("/run/example/browser.sock".into());
         let route = json!({"TCP":{"8443":{"HTTPS":true}},
             "Web":{"bp.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"unix:/run/example/browser.sock"}}}}});
-        assert!(private_route_matches(&route, None, name, 8443, socket));
+        assert!(private_route_matches_target(&route, None, name, 8443, socket));
         let mut config = json!({"Services":{"svc:bp":route}});
-        assert!(private_route_matches(
+        assert!(private_route_matches_target(
             &config,
             Some("svc:bp"),
             name,
             8443,
             socket
         ));
-        assert!(!private_route_matches(&config, None, name, 8443, socket));
+        assert!(!private_route_matches_target(&config, None, name, 8443, socket));
         config["AllowFunnel"] = json!({"bp.example.ts.net:8443":true});
-        assert!(!private_route_matches(
+        assert!(!private_route_matches_target(
             &config,
             Some("svc:bp"),
             name,
@@ -1524,7 +1501,7 @@ mod tests {
         let mut shared = route;
         shared["Web"]["bp.example.ts.net:8443"]["Handlers"]["/other"] =
             json!({"Text":"another app"});
-        assert!(!private_route_matches(&shared, None, name, 8443, socket));
+        assert!(!private_route_matches_target(&shared, None, name, 8443, socket));
     }
 
     #[tokio::test]

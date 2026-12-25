@@ -251,10 +251,6 @@ async fn resolve_project_root(hub: &Arc<Hub>, project_id: &str) -> Option<PathBu
     p.is_dir().then_some(p)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    syncsafe::write_atomic(path, bytes)
-}
-
 /// The bytes of one pushed file: inline (`data`, base64), or staged beforehand by the chunked transfer (`net/farblob.rs`) under its hash.
 fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
     match item["data"].as_str() {
@@ -477,7 +473,7 @@ fn load_meta(dir: &Path, link: &str, project_id: &str) -> SyncMeta {
 
 fn save_meta(dir: &Path, meta: &SyncMeta) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(meta).unwrap_or_default();
-    write_atomic(&dir.join(META_FILE), &bytes)
+    syncsafe::write_atomic(&dir.join(META_FILE), &bytes)
 }
 
 /// How a pull treats a file the mirror changed.
@@ -514,7 +510,7 @@ async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &Manife
             .await
             .map_err(|e| format!("fetch {}: {e}", entry.rel))?
     };
-    write_atomic(local_path, &bytes).map_err(|e| e.to_string())
+    syncsafe::write_atomic(local_path, &bytes).map_err(|e| e.to_string())
 }
 
 /// What a pull does with each file: `(rel, decision)` from the record, the mirror's files and the owner's (`Pull::Merge`). A file
@@ -849,7 +845,7 @@ pub fn start_watcher(hub: Arc<Hub>, link: String, project_id: String, pro_file: 
 }
 
 /// The lock holder a local KiCad session asks for on the owner (which makes it `pid:remote-<its link for us>-…`).
-fn session_holder(project_id: &str) -> String { format!("{project_id}-{}", std::process::id()) }
+pub(super) fn session_holder(project_id: &str) -> String { format!("{project_id}-{}", std::process::id()) }
 
 /// Seamless `kicad.open` for a remote thread (`<link>~<far_th>`): resolves remote project, pulls design files,
 /// acquires the remote document lock, launches local native KiCad on the synced folder, and starts live save-back.

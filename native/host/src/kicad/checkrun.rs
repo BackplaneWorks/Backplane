@@ -628,7 +628,7 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
         // Avoid even probing KiCad for background work. If a request arrives during
         // this tick its wake will let us probe on the next one.
         let requested = with(&pro, |p| p.erc.sched.demand || p.drc.sched.demand).unwrap_or(false);
-        let ready = requested && super::edchecks::ready(hub, &pro).await.is_some();
+        let ready = requested && super::edchecks::ready(&pro).await.is_some();
         let others_busy = ready && embed::gui_route(&pro).is_some_and(|r| embed::others_busy(&r.sock, OTHERS_QUIET_MS));
         let mut acts = vec![]; let mut changed;
         {
@@ -717,7 +717,7 @@ async fn run(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &'static str, rev
 /// One run in the open editor (kicad/edchecks.rs): its outcome and whether it is of unsaved edits; None to run kicad-cli instead
 /// (no editor that checks itself, or it could not take the run now).
 async fn run_editor(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, cancel: &tokio::sync::Notify, full: bool) -> Option<(Outcome, bool)> {
-    let route = super::edchecks::ready(hub, pro).await?;
+    let route = super::edchecks::ready(pro).await?;
     // ERC in KiCad only where its schematic editor is open: without one, RunChecks{FK_SCH} answers AS_UNHANDLED (lane B, bp.13 batch 4),
     // so kicad-cli runs it on the saved files; asked here, with no round trip.
     // DRC too before batch 6: its parity test opened a schematic editor inside the check, which asked to be shown, and a message box
@@ -1200,7 +1200,7 @@ pub async fn request(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value, S
             let f = find(&pro, p["id"].as_str().unwrap_or("")).ok_or("no such finding (the checks ran again: list them anew)")?;
             mark("found");
             // an editor that selects by item and place (bp.13 embed-checks): the exact items (a track, a via, a zone), the box round them
-            let route = super::edchecks::ready(hub, &pro).await;
+            let route = super::edchecks::ready(&pro).await;
             mark("ready");
             if let Some(route) = route {
                 // the sheets' names only when the editor has not given the sheet's path already (a big schematic is slow to read)

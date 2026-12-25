@@ -63,9 +63,6 @@ fn set_listing(path: &Path, root: Option<&Path>) -> (Vec<PathBuf>, Option<std::t
     (out, newest)
 }
 
-/// The files of a set (containment checked against the set's own canonical folder).
-pub fn set_files(path: &Path) -> Vec<PathBuf> { set_files_in(path, None) }
-
 /// Whether a path is a Gerber set this reader draws: a fab file, or a folder holding some (directly).
 pub fn is_set_path(p: &Path) -> bool {
     if p.is_dir() { return std::fs::read_dir(p).map_or(false, |rd| rd.flatten().any(|e| { let n = e.file_name().to_string_lossy().into_owned(); is_gerber(&n) || is_drill(&n) })) }
@@ -113,7 +110,6 @@ pub fn newest_set(root: &Path) -> Option<(PathBuf, std::time::SystemTime)> {
     best.and_then(|(time, cd)| cd.strip_prefix(&canon_root).ok().map(|rel| (rel.to_owned(), time)))
 }
 
-
 /// The board a set was made from: the .kicad_pcb beside the first .kicad_pro in the set's folder or up to four ancestors,
 /// never leaving `root` when provided. Returns the canonical path when `root` is provided.
 pub fn board_of_in(set: &Path, root: Option<&Path>) -> Option<std::path::PathBuf> {
@@ -149,15 +145,7 @@ pub fn board_for_watch(set: &Path, root: &Path) -> Option<PathBuf> {
     Some(root.join(board.strip_prefix(canonical_root).ok()?))
 }
 
-/// The board a set was made from (unbounded ancestors; prefer `board_of_in` when the project root is known).
-pub fn board_of(set: &Path) -> Option<std::path::PathBuf> { board_of_in(set, None) }
-/// The path of a set compared with its board (kicad/plotread.rs reads it here): "gerbercmp\n<set>\n<board>".
-/// What "Open in GerbView" opens of a set (Backplane KiCad's in-process GerbView, `OpenGerbers`): its job file, which brings all its
-/// layers, else its Gerber and drill files, confined to `root` when provided.
-pub fn gerbview_files_in(set: &Path, root: Option<&Path>) -> Vec<String> {
-    open_files(&set_files_in(set, root))
-}
-
+/// What "Open in GerbView" opens of a set (Backplane KiCad's in-process GerbView, `OpenGerbers`), confined to `root`, and when it was made.
 pub fn shown_set(root: &Path, set: &Path, newest: Option<std::time::SystemTime>) -> (Vec<String>, Option<u64>) {
     let (files, listed) = set_listing(set, Some(root));
     if files.is_empty() { return Default::default() }
@@ -165,11 +153,12 @@ pub fn shown_set(root: &Path, set: &Path, newest: Option<std::time::SystemTime>)
     (open_files(&files), made_at)
 }
 
+/// A set's job file, which brings all its layers, else its Gerber and drill files.
 fn open_files(fs: &[PathBuf]) -> Vec<String> {
     if let Some(j) = fs.iter().find(|f| is_job(&f.to_string_lossy())) { return vec![j.to_string_lossy().into_owned()] }
     fs.iter().map(|f| f.to_string_lossy().into_owned()).collect()
 }
-pub fn gerbview_files(set: &Path) -> Vec<String> { gerbview_files_in(set, None) }
+/// The path of a set compared with its board (kicad/plotread.rs reads it here): "gerbercmp\n<set>\n<board>".
 pub const CMP: &str = "gerbercmp\n";
 pub fn cmp_path(set: &str, board: &str) -> String { format!("{CMP}{set}\n{board}") }
 /// The set a viewer's file names: itself, or the set of a comparison.

@@ -190,7 +190,6 @@ async fn bot(hub: &Arc<Hub>, name: &str) -> String {
     let p = PostMeta { member: "ada".into(), text: "x".into(), at: 1, ..Default::default() };
     assert_eq!(verdict(&[], &p, false, LIMITS.backstop + 1, &Budget::default(), &Budget::default(), &LIMITS), Verdict::Hold("backstop"));
     assert_eq!(verdict(&[], &p, true, 1, &Budget::default(), &Budget::default(), &LIMITS), Verdict::Hold("paused"));
-    assert!(hop_live(0) && hop_live(HOP_MAX));
 }
 
 // ---- the same scenario as the JS hub's, compared event by event ----

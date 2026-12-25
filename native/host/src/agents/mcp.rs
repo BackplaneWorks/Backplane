@@ -1,9 +1,6 @@
 //! The Backplane MCP server an agent is started with (`--mcp-config`): JSON-RPC over HTTP POST on a loopback port,
 //! one URL per thread and process generation (`/mcp/<thread>.<gen>?k=<HMAC>`), as src/core/mcp and server's
-//! Mcp.* do. Ported tools: permission_prompt (with its parked answer), thread_list, thread_read, thread_send,
-//! thread_interrupt, thread_wait, thread_update (title), viewer_show, orchestrator_capabilities, kicad_ipc and kicad_ipc_status (the files stream's crate::files::kicad::ipc). Every other tool the JS hub
-//! lists (delegation and tasks, work/wake/lock, secrets, terminals, browser, kicad_ipc, deploy, review, told, task board,
-//! settings) is not listed here and answers "unknown tool": it belongs to the stream that owns that area.
+//! Mcp.* do.
 //! tools/list is the JS hub's own definitions (fixtures/mcp-tools.json) for the tools implemented, plus the order tools, which depend on the thread (settings/order.rs).
 mod gate;
 pub(crate) mod page;
@@ -17,7 +14,7 @@ pub use registry::Registered;
 pub use ToolSet as Registered;
 pub(crate) mod kicad_code;
 pub(crate) mod pilot;
-use super::{lines::hub_id, now_s, Agents};
+use super::{lines::{hub_id, s as sv}, now_s, Agents};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{sync::{Arc, Weak}, time::Duration};
@@ -110,7 +107,7 @@ pub fn shaped(ok: bool, body: &Value) -> Value {
         _ => content(ok, body),
     }
 }
-fn fail(msg: &str) -> (bool, Value) { (false, json!({"error":msg})) }
+pub(super) fn fail(msg: &str) -> (bool, Value) { (false, json!({"error":msg})) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AltiumTools { None, WriteOnly, All }
@@ -133,7 +130,6 @@ pub fn perm_text(v: &Value) -> Value { json!({"content":[{"type":"text","text":v
 pub fn perm_allow(input: &Value) -> Value { json!({"behavior":"allow","updatedInput":input}) }
 pub fn perm_deny(msg: &str) -> Value { json!({"behavior":"deny","message":msg}) }
 pub const PLAN_NOTE: &str = "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request.";
-fn sv<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 pub fn perm_detail(input: &Value) -> String {
     for k in ["command", "file_path", "url", "pattern"] { let x = sv(input, k); if !x.is_empty() { return x.to_string() } }
     input.to_string().chars().take(400).collect()

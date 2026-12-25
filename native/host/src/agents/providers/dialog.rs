@@ -33,22 +33,8 @@ pub fn drop(s: &str, n: usize) -> String { s.chars().skip(n).collect() }
 pub fn num(raw: &str) -> Value { serde_json::from_str::<Value>(raw).ok().filter(Value::is_number).unwrap_or_else(|| json!(0)) }
 
 // ---- J.Json.show ----
-fn quote(s: &str, o: &mut String) {
-    o.push('"');
-    for c in s.chars() { match c { '"' => o.push_str("\\\""), '\\' => o.push_str("\\\\"), '\n' => o.push_str("\\n"), '\r' => o.push_str("\\r"), '\t' => o.push_str("\\t"),
-        c if (c as u32) < 32 => o.push_str(&format!("\\u{:04x}", c as u32)), c => o.push(c) } }
-    o.push('"');
-}
-fn show_into(v: &Value, o: &mut String) {
-    match v {
-        Value::Null => o.push_str("null"), Value::Bool(b) => o.push_str(if *b { "true" } else { "false" }), Value::Number(n) => o.push_str(&n.to_string()),
-        Value::String(s) => quote(s, o),
-        Value::Array(a) => { o.push('['); for (i, x) in a.iter().enumerate() { if i > 0 { o.push(',') } show_into(x, o) } o.push(']') }
-        Value::Object(m) => { o.push('{'); for (i, (k, x)) in m.iter().enumerate() { if i > 0 { o.push(',') } quote(k, o); o.push(':'); show_into(x, o) } o.push('}') }
-    }
-}
 /// J.Json.show.
-pub fn jshow(v: &Value) -> String { let mut o = String::new(); show_into(v, &mut o); o }
+pub fn jshow(v: &Value) -> String { crate::state::fam::json::show(v) }
 /// An object from pairs, in order (J.Json.obj).
 pub fn obj(kvs: Vec<(&str, Value)>) -> Value { let mut m = Map::new(); for (k, v) in kvs { m.insert(k.to_string(), v); } Value::Object(m) }
 /// Acp.event: `{"type": ty, ...kvs}` as a line.

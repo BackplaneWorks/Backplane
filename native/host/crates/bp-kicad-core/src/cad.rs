@@ -1,7 +1,5 @@
 //! core/cad in Rust: which tool a file belongs to, and KiCad's check and output commands as argv templates ({cli}, {pcb}, {sch},
-//! {out}, {name}). Pure data; the jobs (files/rv.rs) run the templates. Laws `cad_of_*`, `cad_fill_*`, `cad_shell_*`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hit { pub tool: String, pub role: String, pub draw: bool }
+//! {out}, {name}). Pure data; the jobs (files/rv.rs) run the templates. Laws `cad_fill_*`.
 pub struct Chk { pub id: &'static str, pub label: &'static str, pub argv: &'static [&'static str], pub report: &'static str }
 pub struct Out { pub id: &'static str, pub label: &'static str, pub argv: &'static [&'static str], pub on: bool }
 
@@ -25,22 +23,6 @@ pub const OUTS: [Out; 11] = [
     Out { id: "ipc2581", label: "IPC-2581", argv: &["{cli}", "pcb", "export", "ipc2581", "-o", "{out}/{name}-ipc2581.xml", "{pcb}"], on: false },
     Out { id: "odb", label: "ODB++", argv: &["{cli}", "pcb", "export", "odb", "-o", "{out}/{name}-odb.zip", "{pcb}"], on: false },
 ];
-/// Cad.tools: (name, draw, extensions with their roles), KiCad first; an extension two tools share is the first's.
-const TOOLS: [(&str, bool, &[(&str, &str)]); 5] = [
-    ("kicad", true, &[("kicad_pcb", "board"), ("kicad_sch", "schematic"), ("kicad_pro", "project"), ("kicad_sym", "symbols"), ("kicad_mod", "footprint")]),
-    ("altium", false, &[("pcbdoc", "board"), ("schdoc", "schematic"), ("prjpcb", "project")]),
-    ("orcad", false, &[("dsn", "schematic"), ("opj", "project")]),
-    ("allegro", false, &[("brd", "board")]),
-    ("eagle", false, &[("brd", "board"), ("sch", "schematic")]),
-];
-/// Cad.ext: the text after the last '.', lower case ("" when there is no dot anywhere)
-pub fn ext(path: &str) -> String { if path.contains('.') { path.rsplit('.').next().unwrap_or("").to_ascii_lowercase() } else { String::new() } }
-/// Cad.of
-pub fn of(path: &str) -> Hit {
-    let e = ext(path);
-    for (n, d, xs) in TOOLS { if let Some((_, r)) = xs.iter().find(|(x, _)| *x == e) { return Hit { tool: n.into(), role: (*r).into(), draw: d } } }
-    Hit { tool: String::new(), role: String::new(), draw: false }
-}
 /// Cad.sub: every "{key}" in s replaced by val
 pub fn sub(s: &str, key: &str, val: &str) -> String {
     let mut it = s.split('{'); let mut o = it.next().unwrap_or("").to_string(); let close = format!("{key}}}");
@@ -49,13 +31,3 @@ pub fn sub(s: &str, key: &str, val: &str) -> String {
 }
 /// Cad.fill: the variables go in one after the other, so a value holding "{out}" is filled by a later variable, as in
 pub fn fill(argv: &[&str], vars: &[(&str, &str)]) -> Vec<String> { argv.iter().map(|a| vars.iter().fold(a.to_string(), |s, (k, v)| sub(&s, k, v))).collect() }
-/// Cad.quote
-pub fn quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
-/// Cad.shell
-pub fn shell(xs: &[&str]) -> String { xs.iter().map(|x| quote(x)).collect::<Vec<_>>().join(" ") }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn cad_shell_quotes_a_quote() { assert_eq!(quote("a'b"), "'a'\\''b'") }
-}

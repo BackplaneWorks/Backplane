@@ -107,8 +107,6 @@ fn kept_chunks(p: &Value) -> std::collections::HashSet<u64> {
 }
 
 pub fn kind_of(name: &str) -> Option<u32> { Some(match name { "board" => 0, "schematic" => 1, "3d" => 2, "3d-bare" => 3, "3d-full" => 4, "board-net" => plotgen::NETCOLOR, _ => return None }) }
-/// FNV-1a of a key (Key.hash), the info file's name.
-pub fn fnv(s: &str) -> u32 { s.chars().fold(2166136261u32, |h, c| (h ^ c as u32).wrapping_mul(16777619)) }
 
 /// How long the next poll waits: a change puts the pace back to fast at once (the agent is at work; a source's first stamp is a
 /// change, so a fresh watch starts fast); a quiet tick grows it by half, up to POLL_MAX. 150 -> 225 -> 337 -> 505 -> 600.
@@ -251,7 +249,7 @@ impl Plots {
             self.read(hub, &k);
         }
     }
-    fn infos(&self, key: &str) -> PathBuf { self.dir.join(format!("{}.info", fnv(key))) }
+    fn infos(&self, key: &str) -> PathBuf { self.dir.join(format!("{}.info", stepglb::fnv(key))) }
 
     /// kicad.watch: kind "board", "schematic", "3d", "3d-bare" or "3d-full" shows it, anything else stops. The client's
     /// other views are dropped; a new plot view starts from the chunks of the one it replaces (Sub.carry), a 3D view also
@@ -1107,18 +1105,16 @@ impl Plots {
 /// `kept` of a watch: "<key>\t<model id in hex>", or an older phone's id alone (any of the view's models). A model is skipped only for that key.
 pub fn kept_of(k: &str) -> (&str, u64) { let (key, id) = k.rsplit_once('\t').unwrap_or(("", k)); (key, u64::from_str_radix(id, 16).unwrap_or(0)) }
 pub fn native() -> bool { std::env::var("BACKPLANE_PLOT_NATIVE").map_or(true, |v| v != "0") }
-/// Hist.kind: 0 a live file, 1 a file in a commit, 2 a comparison.
-pub fn hist_kind(p: &str) -> u8 { if p.starts_with("git\t") { 1 } else if p.starts_with("diff\n") { 2 } else { 0 } }
 /// Hist.rebase: another live file (abs) in the same commit as version p; abs itself when p is live.
-pub fn rebase(p: &str, abs: &str) -> String { if hist_kind(p) == 1 { let f: Vec<&str> = p.split('\t').collect(); format!("git\t{}\t{}\t{}\t{abs}", f.get(1).unwrap_or(&""), f.get(2).unwrap_or(&""), f.get(3).unwrap_or(&"")) } else { abs.to_string() } }
+pub fn rebase(p: &str, abs: &str) -> String { if plotread::kind_of(p) == 1 { let f: Vec<&str> = p.split('\t').collect(); format!("git\t{}\t{}\t{}\t{abs}", f.get(1).unwrap_or(&""), f.get(2).unwrap_or(&""), f.get(3).unwrap_or(&"")) } else { abs.to_string() } }
 /// Tree.root with Pv.tree.path: the file whose sheets are read (the project's root sheet, or `tree`, in the version shown; the file shown when there is none).
 pub fn tree_root(sch: &str, path: &str, tree: &str) -> String {
-    let shown = if hist_kind(path) == 2 { "" } else { path };
+    let shown = if plotread::kind_of(path) == 2 { "" } else { path };
     let top = if tree.is_empty() { sch } else { tree };
     if top.is_empty() { shown.to_string() } else { rebase(shown, top) }
 }
 /// Pv.tree.slot: which tree it is: "" the live design's, else "<gitdir>\t<commit>" of the version watched.
-pub fn tree_slot(path: &str) -> String { if hist_kind(path) == 1 { let f: Vec<&str> = path.split('\t').collect(); format!("{}\t{}", f.get(1).unwrap_or(&""), f.get(2).unwrap_or(&"")) } else { String::new() } }
+pub fn tree_slot(path: &str) -> String { if plotread::kind_of(path) == 1 { let f: Vec<&str> = path.split('\t').collect(); format!("{}\t{}", f.get(1).unwrap_or(&""), f.get(2).unwrap_or(&"")) } else { String::new() } }
 /// The live file path underlying a live, `git\t...`, or `diff\n...` watch path.
 fn live_path(p: &str) -> &str {
     if let Some(rest) = p.strip_prefix("git\t") { rest.split('\t').nth(3).unwrap_or("") }
@@ -1148,7 +1144,6 @@ pub fn family(ky: &str) -> String {
 /// What each thread's viewer shows, as the client reports it (`viewer.state`): kind, source key, part, sheet, layer, selection; with a counter that moves at every report.
 static VIEWER_STATE: std::sync::OnceLock<Mutex<HashMap<String, (u64, u64, Value)>>> = std::sync::OnceLock::new();
 fn vs() -> &'static Mutex<HashMap<String, (u64, u64, Value)>> { VIEWER_STATE.get_or_init(Default::default) }
-pub fn viewer_report(thread: &str, state: Value) { viewer_report_from(0, thread, state) }
 /// A client's viewer.state. A desktop client says whether its pane holds the embedded KiCad (`kicad`) and the frame it shows (`kicadFrame`):
 /// kept per window (`pane_key`: its `cid`, the same across a reconnect), so two windows on one hub (two projects' KiCads, two threads) each
 /// keep their own and a window that reconnects keeps its own; a report with no `kicad` (a phone, the web, an older client) says nothing of
@@ -1312,7 +1307,7 @@ impl RpcHandler for KicadRpc {
                     let key = s("key");
                     let watched = self.0.st.lock().unwrap().subs.get(&who.client).is_some_and(|subs| subs.iter().any(|sub| sub.key == key));
                     let file = self.0.st.lock().unwrap().srcs.get(&key).filter(|src| src.kind == 0).map(|src| src.file.clone());
-                    let Some(file) = file.filter(|f| watched && f.ends_with(".kicad_pcb") && hist_kind(f) == 0 && crate::files::threadpath::absolute(f)) else { return fail("Optimize works on the live board shown here") };
+                    let Some(file) = file.filter(|f| watched && f.ends_with(".kicad_pcb") && plotread::kind_of(f) == 0 && crate::files::threadpath::absolute(f)) else { return fail("Optimize works on the live board shown here") };
                     let op = match super::kedit::viewer_optimize_op(p) { Ok(op) => op, Err(e) => return fail(&e) };
                     // the thread the edit goes as: the one this connection shows (desktop), or the one a browser names; the board must be of its
                     // project (its root, or its worktree's main copy), so a board of another project shown beside it is never saved as this thread

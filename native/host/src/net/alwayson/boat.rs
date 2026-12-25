@@ -154,13 +154,12 @@ impl Boat {
         let e = r["stderr"].as_str().unwrap_or("");
         Err(format!("exit {}: {}", r["exitCode"], if e.trim().is_empty() { tail(&out) } else { tail(e) }).chars().take(300).collect())
     }
-    /// A detached command (a long install): its process id, then `command_status`.
+    /// A detached command (a long install): its process id.
     pub async fn detach(&self, id: &str, cmd: &str) -> Result<String, String> {
         let r = self.call("POST", &format!("/sandboxes/{id}/commands"), Some(json!({"command": cmd, "detached": true})), 60).await?;
         // (Boat's processId is a number; commandId names its history entry)
         r["processId"].as_u64().map(|n| n.to_string()).or_else(|| r["processId"].as_str().map(str::to_string)).ok_or_else(|| "The hosting provider started the command but named no process".into())
     }
-    pub async fn command_status(&self, id: &str, pid: &str) -> Result<Value, String> { self.get(&format!("/sandboxes/{id}/commands/{pid}")).await }
     /// A small text file on the Boat (`PUT /files`).
     pub async fn write(&self, id: &str, path: &str, content: &str) -> Result<(), String> {
         self.call("PUT", &format!("/sandboxes/{id}/files"), Some(json!({"path": path, "content": content, "encoding": "utf8"})), 60).await.map(|_| ())

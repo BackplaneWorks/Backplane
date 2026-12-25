@@ -17,7 +17,6 @@ struct Row { kind: &'static str, id: String, title: String, sub: String, state: 
 
 const IDLE_MAX: usize = 50;
 const IDLE_AGE: u64 = 86400;
-const ROUTINE_WINDOW: u64 = 900;
 fn lines(s: &str) -> Vec<&str> { s.split('\n').filter(|l| !l.is_empty()).collect() }
 fn field(l: &str, i: usize) -> &str { l.split('\t').nth(i).unwrap_or("") }
 /// M.Setting.get(st, k, "")
@@ -397,7 +396,7 @@ pub fn read_snap(st: &State, pw: &PlaneWorld, rooms: &[RoomNews], now: u64, idle
     news.sort_by(|a, b| b.at.cmp(&a.at));
     // Plane.routine.t: those on and not done; a busy bot's routine that fired within the window is running
     let mut rs: Vec<Row> = pw.routines.iter().map(|(rid, rname, th, sub, _, rlast, snext, is_remind)| {
-        let run = signal::active(c.signal(th)) && *rlast > 0 && now <= *rlast + ROUTINE_WINDOW;
+        let run = signal::active(c.signal(th)) && *rlast > 0 && now <= *rlast + super::api::ROUTINE_RUN_WINDOW;
         Row { kind: "routine", id: rid.clone(), title: rname.clone(), sub: sub.clone(), state: if run { "working" } else if *is_remind { "reminder" } else { "idle" }.into(), at: *snext }
     }).collect();
     rs.sort_by(|a, b| a.id.cmp(&b.id));

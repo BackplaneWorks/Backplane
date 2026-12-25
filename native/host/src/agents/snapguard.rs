@@ -45,7 +45,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
-fn fmt_limit(limit: std::time::Duration) -> String {
+pub(super) fn fmt_limit(limit: std::time::Duration) -> String {
     let secs = limit.as_secs_f64();
     if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") }
 }
@@ -160,7 +160,7 @@ impl Agents {
                 return Err(git_transient_error(&reason));
             }
         }
-        self.close_git_asks(th).await; // installed meanwhile (setup, or this ask's own press): the ask is done
+        self.close_asks(th, GIT_TOOL, "Git is installed").await; // installed meanwhile (setup, or this ask's own press): the ask is done
         let limit = self.hub.setting("snap.timeout.ms").await
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|&ms| ms > 0).map(std::time::Duration::from_millis)
@@ -211,7 +211,7 @@ impl Agents {
         let want = if review { "1" } else if text.is_none() { cur.as_str() } else { "" };
         if want != cur { let now = now_s(); self.commit_events(vec![json!({"$":"SettingSet","key":review_key(th),"value":want,"at":now})]).await }
         if review && !prev { self.guard_say(th, "info", format!("{REVIEW_WHY} Allow edits (over the message box) switches it off, or ask for a change in a message.")).await }
-        if new_turn { self.close_restore_asks(th).await }
+        if new_turn { self.close_asks(th, RESTORE_TOOL, RESTORE_NO).await }
         let root = kc::design_root(cwd);
         if !std::path::Path::new(&root).is_dir() { return TurnGuard { review, ..Default::default() } } // no folder: nothing to snapshot (the turn says why it cannot run there)
         let mut g = TurnGuard { review, ..Default::default() };
@@ -405,10 +405,11 @@ impl Agents {
         let pend = self.pending_ev(th, 1, "", now).await;
         self.commit_events(vec![json!({"$":"AskOpened","id":id,"thread":th,"kind":"input","tool":GIT_TOOL,"detail":format!("{GIT_MISSING} {}", crate::present::onboard::GIT_WHY),"options":format!("{GIT_YES}\nNot now"),"at":now}), pend]).await;
     }
-    /// Git runs now: this thread's open Install Git ask closes (else it stays "Needs you", and its phone alert open, after Git is installed).
-    async fn close_git_asks(&self, th: &str) {
-        let open: Vec<String> = { let w = self.world().await; w.asks.iter().filter(|(_, a)| a.thread == th && a.tool == GIT_TOOL).map(|(i, _)| i.clone()).collect() };
-        for id in open { let now = now_s(); let pend = self.pending_ev(th, 0, &id, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":id,"answer":"Git is installed","at":now}), pend]).await }
+    /// This thread's open asks of `tool` close, answered `answer`: Git runs now (else its ask, and the phone alert, stays open after Git is installed),
+    /// or a new turn starts and an earlier turn's restore ask closes as kept (its snapshot stays; `/restore <turn>` still works).
+    async fn close_asks(&self, th: &str, tool: &str, answer: &str) {
+        let open: Vec<String> = { let w = self.world().await; w.asks.iter().filter(|(_, a)| a.thread == th && a.tool == tool).map(|(i, _)| i.clone()).collect() };
+        for id in open { let now = now_s(); let pend = self.pending_ev(th, 0, &id, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":id,"answer":answer,"at":now}), pend]).await }
     }
     /// The person answered the Install Git ask.
     pub async fn git_answer(self: &Arc<Self>, ask: &str, th: &str, answer: &str) -> Result<(), String> {
@@ -420,11 +421,6 @@ impl Agents {
             Err(e) => self.guard_say(th, "error", format!("Git did not start installing: {e}. Install it from https://git-scm.com/downloads, then send your message again.")).await,
         }
         Ok(())
-    }
-    /// A new turn starts: an earlier turn's restore ask that is still open closes as kept (its snapshot stays; `/restore <turn>` still works).
-    async fn close_restore_asks(&self, th: &str) {
-        let open: Vec<String> = { let w = self.world().await; w.asks.iter().filter(|(_, a)| a.thread == th && a.tool == RESTORE_TOOL).map(|(i, _)| i.clone()).collect() };
-        for id in open { let now = now_s(); let pend = self.pending_ev(th, 0, &id, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":id,"answer":RESTORE_NO,"at":now}), pend]).await }
     }
     /// The person answered a restore ask.
     pub async fn restore_answer(self: &Arc<Self>, ask: &str, th: &str, answer: &str) -> Result<(), String> {

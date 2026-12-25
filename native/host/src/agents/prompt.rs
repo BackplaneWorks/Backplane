@@ -16,8 +16,6 @@ pub struct PromptEnv {
     /// Where this thread's design files and code go, and the document locks (`design_words`).
     pub design: String,
     pub keys: String, pub machines: String, pub buy: bool, pub lang: String,
-    /// Backplane's own skills (bundled.rs): (name, description, SKILL.md path)
-    pub skills: Vec<(String, String, String)>,
     /// KiStack's copy the agents get (kistack.rs); None when the hub has none, and then no prompt claims it
     pub kistack: Option<crate::agents::kistack::Copy>,
     /// SolidCraft on this machine (solidcraft/runtime.rs): "ok" names its tools and skill, "missing" says where it is installed, "" says nothing
@@ -35,7 +33,7 @@ pub struct PromptEnv {
 }
 impl Default for PromptEnv {
     fn default() -> Self { PromptEnv { fc: String::new(), render: String::new(), kicad: Kicad { status: "missing".into(), ..Default::default() }, kicad_ipc: true, models: String::new(), may_delegate: true, orders_on: true, routing_plan: false,
-        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), skills: vec![], kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false } }
+        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false } }
 }
 
 /// Detect whether `root` contains mechanical CAD artifacts (`mech/` directory or `.sc`/`.FCStd`/`.step`/`.stp` files).
@@ -201,12 +199,11 @@ pub fn key_name(raw: &str) -> String {
 pub fn key_names(text: &str) -> Vec<String> {
     text.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| { let mut p = l.trim().split('='); let n = p.next()?; p.next()?; if !n.is_empty() && key_name(n) == n { Some(n.to_string()) } else { None } }).collect()
 }
-fn shell_quote(s: &str) -> String { format!("'{}'", s.split('\'').collect::<Vec<_>>().join("'\\''")) }
 /// Keys.prompt: the api_keys block (names only, never the file); nothing when there are none.
 pub fn api_keys(path: &str, names: &[String]) -> String {
     if names.is_empty() { return String::new() }
     let k = T::KEYS_PROMPT_K; let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-    format!("{}{path}{}{list}{}{}{}{}{}{}{}{}{}{}", k[1], k[2], k[3], k[4], shell_quote(path), k[5], names.first().map_or("NAME", |s| s.as_str()), k[7], k[8], k[9], shell_quote(path), k[10])
+    format!("{}{path}{}{list}{}{}{}{}{}{}{}{}{}{}", k[1], k[2], k[3], k[4], crate::files::kicad::checkrun::shell_quote(path), k[5], names.first().map_or("NAME", |s| s.as_str()), k[7], k[8], k[9], crate::files::kicad::checkrun::shell_quote(path), k[10])
 }
 
 /// Prompt.lang
@@ -214,11 +211,6 @@ pub fn lang_line(setting: &str) -> &'static str { match setting { "ja" => T::PRO
 /// Prompt.lang for Spanish (prompt_text.rs is generated and has ja and en only).
 const PROMPT_LANG_ES: &str = "Reply in Spanish (español) unless the person writes in another language or asks otherwise. Keep code, commands, paths and identifiers as they are.";
 
-/// The backplane_skills block: one line per bundled skill, its SKILL.md named, so any provider can read it.
-pub fn bundled_skills(ss: &[(String, String, String)]) -> String {
-    let (b, l) = (T::PROMPT_BUNDLED, T::PROMPT_SKILL_LINE);
-    format!("{}{}{}", b[0], ss.iter().map(|(n, d, p)| format!("{}{n}{}{d}{}{p}{}", l[0], l[1], l[2], l[3])).collect::<Vec<_>>().join("\n"), b[1])
-}
 /// The kistack_skills block: KiStack's copy, each skill and its SKILL.md, and that it is the one to use. Every provider gets it;
 /// Claude (`--plugin-dir`, as `kistack:<name>`) and Pi (`--skill`) also load the same folder as skills of their own.
 pub fn kistack_skills(c: &crate::agents::kistack::Copy) -> String {
@@ -377,7 +369,6 @@ pub fn build(e: &PromptEnv) -> String {
     if !mac_note.is_empty() { blocks.push(mac_note.into()); }
     let mut s = blocks.join("\n\n");
     if let Some(k) = e.kistack.as_ref().filter(|k| !k.skills.is_empty()) { s += "\n\n"; s += &kistack_skills(k) }
-    if !e.skills.is_empty() { s += "\n\n"; s += &bundled_skills(&e.skills) }
     if !e.keys.is_empty() { s += "\n\n"; s += &e.keys }
     if !e.machines.is_empty() { s += "\n\n"; s += &e.machines }
     if has_kicad && e.kicad.status == "ok" && e.kicad_ipc {
@@ -583,13 +574,7 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
         }
     }
 
-    // 9. Bundled skills if explicitly passed
-    if !e.skills.is_empty() {
-        let list = e.skills.iter().map(|(n, d, p)| format!("- {n}: {d} (`{p}`)")).collect::<Vec<_>>().join("\n");
-        blocks.push(format!("<backplane_skills>\n{list}\n</backplane_skills>"));
-    }
-
-    // 10. Progressive disclosure trigger (only topics that add detail in this mode, with unambiguous hardware requirement on coding repos)
+    // 9. Progressive disclosure trigger (only topics that add detail in this mode, with unambiguous hardware requirement on coding repos)
     if include_hardware {
         if has_kicad_files && e.routing_plan {
             blocks.push("<on_demand>Call `harness_guide(topic)` if you need: `plan` (full corridor/plane floorplan rules), `ordering` (fab-spec/manufacturing-review details), `skills` (full skill index).</on_demand>".into());

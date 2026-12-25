@@ -155,7 +155,7 @@ async fn kicad(hub: &Arc<Hub>, typed: &str) -> Value {
     let Some(cli) = first_of(typed, &set, "BACKPLANE_KICAD_CLI", pf.kicad_names, places) else { return json!({"path": "", "runs": false}) };
     kicad_version(&cli, TIMEOUT).await
 }
-/// The KiCad at `cli` asked its version, via the shared single-flight probe cache (`ipc::cli_version_cached`) with pre-seeded
+/// The KiCad at `cli` asked its version, via the shared single-flight probe cache (`ipc::cli_version_cached_path`) with pre-seeded
 /// settings (`proc::ProbeHome`, #1204 / #1160) so it never writes the person's KiCad folders or triggers `FindPythonInterpreter`,
 /// and any hung process group is killed and reaped on timeout.
 async fn kicad_version(cli: &Path, limit: Duration) -> Value {

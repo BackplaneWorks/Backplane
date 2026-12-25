@@ -849,17 +849,6 @@ mod tests {
     use crate::net::enterprise_hub;
     use serde_json::json;
 
-    struct NullPresenter;
-    impl crate::presenter::Presenter for NullPresenter {
-        fn name(&self) -> &'static str { "null" }
-        fn wants_log(&self) -> bool { false }
-        fn fold<'a>(&'a self, _f: &'a Value) -> crate::presenter::Fut<'a, ()> { Box::pin(async { Ok(()) }) }
-        fn view<'a>(&'a self, _p: &'a Value) -> crate::presenter::Fut<'a, Value> {
-            Box::pin(async { Ok(json!({"remoteReady": true, "shown": {}, "session": {}, "cmds": []})) })
-        }
-        fn ping(&self) -> crate::presenter::Fut<'_, ()> { Box::pin(async { Ok(()) }) }
-    }
-
     async fn test_hub(label: &str) -> crate::hub::TestHub {
         let tmp = crate::plat::tmp::dir(&format!("bp-al-{label}"));
         let cfg = crate::hub::Cfg {
@@ -870,7 +859,7 @@ mod tests {
             os: "linux".into(),
             arch: "x64".into(),
         };
-        let hub = Hub::start(cfg, Arc::new(NullPresenter)).await.expect("start test hub");
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({"remoteReady": true, "shown": {}, "session": {}, "cmds": []}) })).await.expect("start test hub");
         crate::hub::TestHub::new(hub, tmp)
     }
 

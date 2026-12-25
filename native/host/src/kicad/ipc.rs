@@ -9,7 +9,7 @@
 //! wired). NOTHING HERE SENDS A SIGNAL TO ANY PROCESS: KiCad's servers end themselves (`--parent-pid`, `--idle-exit`,
 //! `Shutdown`); a child is only ever `wait`ed for.
 //!
-//! Entry points for the `agents` stream's MCP layer: [`kicad_ipc`] and [`kicad_ipc_status`] (the MCP tools of the same
+//! Entry points for the `agents` stream's MCP layer: [`kicad_ipc`] and [`kicad_ipc_status_in`] (the MCP tools of the same
 //! names), plus [`kicad_ipc_in`] / [`kicad_ipc_status_in`] which also take the calling thread so a fallback logs
 //! "KiCad: fell back to files: <why>" as an activity line, exactly like `KIpc.fallback`. Client RPC: `kicad.retry`.
 //! Deliberate difference from the JS hub: the project named by `path` must lie under a folder the hub knows (a project root
@@ -1060,10 +1060,6 @@ pub fn cli_version_cached_path(cli: &Path, limit: Duration, attempts: usize) -> 
     })
 }
 
-pub fn cli_version_cached(cli: &str, limit: Duration, attempts: usize) -> ProbeOutcome {
-    cli_version_cached_path(Path::new(cli), limit, attempts)
-}
-
 /// `<cli> --version`, its settings in a throwaway pre-seeded folder (proc::kicad_probe): the probe never writes the person's KiCad
 /// settings or triggers `FindPythonInterpreter`. Bounded (proc::probe_output_result): a run that hangs (#1160, macOS) has its process
 /// group killed and reaped, and is asked once more; concurrent callers share one probe and results are cached by `(path, mtime, size)`.
@@ -1153,7 +1149,7 @@ pub(crate) fn publish_cad_with(
         // and with no KiCad at all, the install (missing_offer): shown after the person's Edit press, installed only on their Install press
         let folder = super::install::folder_words(&super::install::parent(&hub.cfg.home), std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from).as_deref(), cfg!(windows));
         let update = super::install::update_offer(super::install::package(), &status, &version, &env.caps)
-            .or_else(|| super::install::missing_offer(super::install::package(), &status, &folder, super::install::this_os())).map_or(String::new(), |v| v.to_string());
+            .or_else(|| super::install::missing_offer(super::install::package(), &status, &folder)).map_or(String::new(), |v| v.to_string());
         if let Some(delay) = retry_delay {
             eprintln!("kicad: runtime probe timed out at {}; keeping {} and retrying in {} s (retry {}/{})", env.cli, status, delay.as_secs(), attempt + 1, retries.len());
         } else {
@@ -1290,8 +1286,6 @@ async fn ask_detailed(i: &Ipc, project: &str, env: &Env, ty: &str, msg: Value) -
         }
     }
 }
-#[cfg_attr(not(test), allow(dead_code))]
-async fn ask(i: &Ipc, project: &str, env: &Env, ty: &str, msg: Value) -> Value { ask_detailed(i, project, env, ty, msg).await.reply }
 async fn explain_begin_commit_timeout_headless(i: &Ipc, pro: &str, env: &Env, orig: &Value, orig_sock: &str, orig_gen: u64) -> String {
     let name = ks::name(pro);
     let unknown = "request outcome unknown if bytes reached KiCad";
@@ -1546,7 +1540,6 @@ pub fn approval_refused(type_: &str, msg: &Value) -> Option<String> {
     (short == "ApprovePlan" || (short == "RunAction" && ACTIONS.contains(&action))).then(|| format!("Approval is the person's alone: an agent cannot {}. Ask them with plan_approve and end your turn; Backplane tells you what they decided.", if short == "ApprovePlan" { "send ApprovePlan".to_string() } else { format!("run {action}") }))
 }
 /// The MCP tool `kicad_ipc_status`: Ok({"server","servers","argv","version","capabilities","detail"}); starts the server if it is not running.
-pub async fn kicad_ipc_status(hub: &Arc<Hub>, path: &str) -> Result<Value, String> { kicad_ipc_status_in(hub, None, path).await }
 pub async fn kicad_ipc_status_in(hub: &Arc<Hub>, thread: Option<&str>, path: &str) -> Result<Value, String> { run(hub, thread, path, "kiapi.backplane.GetCapabilities", json!({}), true).await }
 
 /// One command for the project's headless KiCad even while a GUI KiCad has the project: for a document that GUI does not have open

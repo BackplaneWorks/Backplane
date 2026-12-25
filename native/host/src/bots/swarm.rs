@@ -6,7 +6,7 @@ use crate::present::swarm_need as need;
 use super::post::{Heard, Pending, RoomRef};
 use super::rpc::{now_s, Bots};
 use super::world::{Room, World, THREAD};
-use super::xswarm;
+use super::{far::gs, xswarm};
 use crate::net::far as farid;
 use crate::api::{Caller, Fut, RpcHandler};
 use crate::hub::Hub;
@@ -129,7 +129,6 @@ pub(super) enum BoardMode {
 
 type Res = (bool, Value);
 fn fail(m: &str) -> Res { (false, json!({"error":m})) }
-fn gs<'a>(a: &'a Value, k: &str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or("") }
 
 /// A thread as a swarm sees it (agents' world): its agent, turn, whether it waits on the person, and where it works.
 #[derive(Clone, Debug, Default)]

@@ -15,8 +15,6 @@ pub const GUI_PROGRAMS: &[&str] = &["kicad", "pcbnew", "eeschema", "gerbview", "
 pub const GUI_REFUSAL: &str = "Backplane: agents do not open KiCad windows. Show a design with viewer_show, edit it with kicad_edit or kicad_ipc (the KiCad inside Backplane), or use kicad-cli.";
 /// The file a refusing shim appends its caller to (parent pid, image, command line); the hub moves it into its log (drain_refusals).
 pub const REFUSALS: &str = "refused.log";
-/// A GUI program's shim: its caller written to `log`, the one line, exit 1, nothing started.
-pub fn gui_shim_text(program: &str, log: &Path) -> String { if cfg!(windows) { cmd_gui_text(program, log) } else { sh_gui_text(program, &log.to_string_lossy()) } }
 fn cmd_gui_text(program: &str, log: &Path) -> String {
     let l = log.to_string_lossy();
     format!("@echo off\r\nrem Backplane: {program} is not for agents\r\npowershell -NoProfile -NonInteractive -Command \"$s=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID); $c=Get-CimInstance Win32_Process -Filter ('ProcessId='+$s.ParentProcessId); $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.ParentProcessId); Add-Content -LiteralPath '{l}' -Value ('caller '+$p.ProcessId+' '+$p.Name+': '+$p.CommandLine+' :: {program} '+$c.CommandLine)\" >nul 2>&1\r\necho {GUI_REFUSAL} 1>&2\r\nexit /b 1\r\n")
@@ -71,8 +69,6 @@ pub fn version_of(cli: &str) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// One shim's text: exec the selected program with the agent's arguments.
-pub fn shim_text(target: &Path) -> String { if cfg!(windows) { cmd_exec_text(target) } else { sh_exec_text(&target.to_string_lossy()) } }
 fn cmd_exec_text(target: &Path) -> String { format!("@echo off\r\nrem Backplane: the KiCad this hub has selected (rewritten at each turn)\r\n\"{}\" %*\r\n", target.to_string_lossy()) }
 /// The POSIX sh exec shim: `exec`, so the program's exit code, stdin, stdout and stderr are the caller's; LF line endings only.
 fn sh_exec_text(target: &str) -> String { format!("#!/bin/sh\n# Backplane: the KiCad this hub has selected (rewritten at each turn)\nexec {} \"$@\"\n", sh_quote(target)) }

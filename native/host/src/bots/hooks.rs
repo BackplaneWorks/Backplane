@@ -3,7 +3,7 @@
 //! The secret and the token are files (`<home>/secrets/hooks/<id>` and `<id>.token`, 0600); the log learns only the id, bot and name.
 //! A call proves itself by our signature (X-Backplane-Timestamp + X-Backplane-Signature, fresh, constant time), by GitHub's (X-Hub-Signature-256 with
 //! X-GitHub-Delivery as the replay key) or by `Authorization: Bearer <token>`; each is accepted once (the replay cache). A Pebble ring's form may also prove itself by the Index signature, over its bytes; any ring form becomes a kept note (bots/ring.rs).
-use super::rpc::{now_s, Bots};
+use super::{far::gs, rpc::{now_s, Bots}};
 use crate::voice::ring;
 use crate::{api::{Fut, HttpHandler, HttpReply}, auth::Req, hub::Hub, net::{botnet, owner, pairing, sign}};
 use serde_json::{json, Value};
@@ -24,7 +24,6 @@ fn make_secret(home: &std::path::Path, id: &str) -> String { botnet::mkdir(&dir(
 fn make_token(home: &std::path::Path, id: &str) -> String { botnet::mkdir(&dir(home)); let t = hex::encode(pairing::urandom(16)); if botnet::write_secret(&token_path(home, id), &t) { t } else { String::new() } }
 
 fn reply(id: &Value, ok: bool, extra: Value) -> Vec<Value> { let mut r = json!({"t":"reply","id":id,"ok":ok}); if let (Some(o), Some(e)) = (r.as_object_mut(), extra.as_object()) { for (k, v) in e { o.insert(k.clone(), v.clone()); } } vec![r] }
-fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
 
 /// Where a phone reaches this hub's webhooks: BACKPLANE_HOOK_URL, else the address the hub listens on.
 fn base(hub: &Hub) -> String { let e = std::env::var("BACKPLANE_HOOK_URL").unwrap_or_default(); let e = e.trim().trim_end_matches('/'); if e.is_empty() { format!("http://{}", hub.cfg.listen) } else { e.to_string() } }

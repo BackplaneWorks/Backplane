@@ -194,9 +194,7 @@ fn expand(s: &str, r: &str, v: &str) -> String { if s.contains("${") { s.replace
 
 // ---- pads
 
-#[derive(Clone, Copy, PartialEq)]
-enum Part2 { Both, Front, Back }
-fn pad_layers(x: &Sx, ty: &str) -> PadLayers {
+fn pad_layers(x: &Sx) -> PadLayers {
     let mut l = PadLayers::default();
     for n in x.get("layers").args() {
         match n.text() {
@@ -207,7 +205,6 @@ fn pad_layers(x: &Sx, ty: &str) -> PadLayers {
             _ => {}
         }
     }
-    let _ = ty;
     l
 }
 /// `key` from the layer's own entry of a 10.99 padstack, else from the pad.
@@ -270,7 +267,7 @@ fn drill_of(pad: &Sx, tf: &Tf, plated: bool) -> Option<Drill> {
 
 fn pads(out: &mut Vec<Pad>, pad: &Sx, tf: &Tf, fp_margin: Option<f64>, reference: &str) {
     let ty = pad.arg(1);
-    let layers = pad_layers(pad, ty);
+    let layers = pad_layers(pad);
     let drill = drill_of(pad, tf, ty != "np_thru_hole");
     let margin = match nf_opt(pad.get("solder_mask_margin")).or(fp_margin) { Some(m) => m, None => f64::NAN };
     let ps = pad.get("padstack");
@@ -278,18 +275,15 @@ fn pads(out: &mut Vec<Pad>, pad: &Sx, tf: &Tf, fp_margin: Option<f64>, reference
     let (fe, be) = (layer_entry("F.Cu"), layer_entry("B.Cu"));
     let front = pad_shapes(pad, fe, tf);
     let back = if matches!(be, Sx::End) && matches!(fe, Sx::End) { front.clone() } else { pad_shapes(pad, be, tf) };
-    let which = if layers.cu_top && layers.cu_bottom && front != back { Part2::Both } else { Part2::Front };
+    let both = layers.cu_top && layers.cu_bottom && front != back;
     let mk = |shapes: Vec<Shape>, l: PadLayers, drill: Option<Drill>| Pad { shapes, layers: l, drill, mask_margin: margin, reference: reference.to_string() };
-    match which {
-        Part2::Both => {
-            out.push(mk(front, PadLayers { cu_top: true, cu_bottom: false, mask_top: layers.mask_top, mask_bottom: false }, drill));
-            out.push(mk(back, PadLayers { cu_top: false, cu_bottom: true, mask_top: false, mask_bottom: layers.mask_bottom }, None));
-        }
-        _ => {
-            // only a back pad (no front copper) takes the back shape
-            let s = if !layers.cu_top && layers.cu_bottom { back } else { front };
-            out.push(mk(s, layers, drill));
-        }
+    if both {
+        out.push(mk(front, PadLayers { cu_top: true, cu_bottom: false, mask_top: layers.mask_top, mask_bottom: false }, drill));
+        out.push(mk(back, PadLayers { cu_top: false, cu_bottom: true, mask_top: false, mask_bottom: layers.mask_bottom }, None));
+    } else {
+        // only a back pad (no front copper) takes the back shape
+        let s = if !layers.cu_top && layers.cu_bottom { back } else { front };
+        out.push(mk(s, layers, drill));
     }
 }
 fn nf_opt(x: &Sx) -> Option<f64> { if matches!(x, Sx::End) { None } else { Some(nf(x, 0)) } }

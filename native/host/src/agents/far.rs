@@ -3,13 +3,10 @@
 //! (`FarServe`, installed with `Hub::set_far_mcp`): the caller there is the thread `<link>~<its id>`, which is no thread of that machine's project
 //! and may reach any of them. Everything is gated on the link being one of the owner's own machines (net/rpc.rs).
 //! A thread launched from elsewhere reports back the same way a local one does: its turn ends and asks go to the launcher as `launch_report`.
-use super::{lines::hub_id, now_s, Agents};
+use super::{lines::{hub_id, s as sv}, mcp::fail, now_s, Agents};
 use crate::net::far;
 use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
-
-fn sv<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
-fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
 fn remote_task_title_key(tool: &str, args: &Value) -> (&'static str, Vec<(String, String)>) {
     match tool {
@@ -314,20 +311,12 @@ impl Agents {
                 "models": crate::settings::models::info(),
             })),
             "launch_report" => self.far_report(link, from, a).await,
-            "lock_acquire" => {
+            "lock_acquire" | "lock_release" => {
                 let mut args = a.clone();
                 if !args["holder"].as_str().is_some_and(|h| h.starts_with("pid:")) {
                     args["holder"] = json!(format!("pid:remote-{link}-{}", from.replace('~', "-")));
                 }
-                let r = self.lock_http("acquire", &args).await;
-                (r.get("error").is_none(), r)
-            }
-            "lock_release" => {
-                let mut args = a.clone();
-                if !args["holder"].as_str().is_some_and(|h| h.starts_with("pid:")) {
-                    args["holder"] = json!(format!("pid:remote-{link}-{}", from.replace('~', "-")));
-                }
-                let r = self.lock_http("release", &args).await;
+                let r = self.lock_http(&tool["lock_".len()..], &args).await;
                 (r.get("error").is_none(), r)
             }
             _ => fail("not something this machine shares"),
