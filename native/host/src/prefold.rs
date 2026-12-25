@@ -230,7 +230,7 @@ fn check_all(store: &Store, spare: &Path) -> Result<i32> {
     for f in FOLDS {
         let (taken, t) = (spare.join(format!("{}.taken", f.file)), Instant::now());
         let Some(n) = covers(store, &taken, f.stamp) else { let _ = std::fs::remove_file(&taken); continue };
-        let whole = plain(store, f, n).and_then(|b| Ok(serde_json::from_slice::<Sum>(&b)?.0))?;
+        let whole = plain(store, f, n, &home_in(&taken, f)).and_then(|b| Ok(serde_json::from_slice::<Sum>(&b)?.0))?;
         if !store.stands() { return Err(anyhow!("{}: not checked: a line of the log broke the fold", f.file)) }
         // (one that cannot be read was not loaded either: the start folded the log)
         match held(store, &taken, f) {
@@ -243,10 +243,17 @@ fn check_all(store: &Store, spare: &Path) -> Result<i32> {
     }
     Ok(rc)
 }
-/// One plain fold of the first `n` lines, as JSON: no steps, no saved part.
-fn plain(s: &Store, f: &Fold, n: usize) -> Result<Vec<u8>> {
+/// The one value of a file that is not of the log: a hub writes the folder it runs on into its agents' fold, and a fold made here has none. Every start sets it again, so it is no difference.
+fn home_in(path: &Path, f: &Fold) -> String {
+    #[derive(serde::Deserialize)] struct World { home: String }
+    #[derive(serde::Deserialize)] struct Whole { data: World }
+    if f.file != "agents.json" { return String::new() }
+    ckpt::read_summed(path).and_then(|b| serde_json::from_slice::<Whole>(&b).ok()).map(|w| w.data.home).unwrap_or_default()
+}
+/// One plain fold of the first `n` lines, as JSON: no steps, no saved part. `home`: `home_in` the file it is held against.
+fn plain(s: &Store, f: &Fold, n: usize, home: &str) -> Result<Vec<u8>> {
     Ok(match f.file {
-        "agents.json" => { let mut w = crate::agents::world::World::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
+        "agents.json" => { let mut w = crate::agents::world::World::default(); w.home = home.into(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
         "bots.json" => { let mut w = crate::bots::world::World::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
         "commands.json" => { let mut w = crate::commands::fold::Fold::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
         "state.json" => { let mut c = crate::state::fam::policy::Core::new(); s.replay(0, n, |at, lines| for (i, l) in lines.iter().enumerate() { s.fold(at + i, l, |l| c.fold_line(l)) })?; serde_json::to_vec(&c.st)? }
@@ -318,7 +325,7 @@ mod tests {
     fn both(s: &Store, dir: &Path, f: &Fold, n: usize) -> (Value, Value) {
         let val = |k: &str| { let mut v: Value = serde_json::from_slice(&std::fs::read(dir.join(f.file)).unwrap()).unwrap(); v[k].take() };
         let file = match f.file { "model.bin" => crate::model::Model::load_from(s, &dir.join(f.file)).unwrap().digest(), "state.json" => val("st"), _ => val("data") };
-        (serde_json::from_slice(&plain(s, f, n).unwrap()).unwrap(), file)
+        (serde_json::from_slice(&plain(s, f, n, "").unwrap()).unwrap(), file)
     }
     fn log_of(home: &Path, lines: usize) -> PathBuf {
         let p = home.join("events.jsonl");
@@ -399,6 +406,23 @@ mod tests {
         for f in FOLDS { let t = spare.join(format!("{}.taken", f.file)); assert!(covers(&s, &t, f.stamp).is_some(), "{}: its head is right", f.file); assert_eq!(held(&s, &t, f), None, "{}", f.file); }
         assert_eq!(check_all(&s, &spare).unwrap(), 0, "no incident");
         for f in FOLDS { for x in ["taken", "wrong"] { assert!(!spare.join(format!("{}.{x}", f.file)).exists(), "{}.{x}", f.file); } }
+    }
+    /// A build that goes back to an earlier fold finds what a hub of that fold saved, with the hub's folder in it, and brings it up to date: that is right, and so is what the check says.
+    #[test] fn a_file_a_hub_saved_itself_is_no_wrong_fold() {
+        let d = crate::plat::tmp::dir("prefold-hubs-own"); log_of(&d, 30_000); let s = read_only(&d); fold_all(&s, 30_000);
+        let (ck, spare) = (d.join("ckpt"), d.join(DIR));
+        let mut w = crate::agents::world::World::load(&s).unwrap(); w.home = d.to_string_lossy().into(); ckpt::saved("agents", 0); w.save(&s);
+        let agents = &FOLDS[0]; assert_eq!(home_in(&ck.join(agents.file), agents), d.to_string_lossy());
+        std::fs::rename(&ck, &spare).unwrap(); std::fs::create_dir_all(&ck).unwrap(); std::fs::write(ck.join("agents.json"), "{}").unwrap();
+        take(&s); assert!(spare.join("agents.json.taken").exists());
+        assert_eq!(check_all(&s, &spare).unwrap(), 0, "no incident");
+        assert!(!spare.join("agents.json.wrong").exists());
+        // the same file with one value of the fold changed, and its sum right: that is a wrong fold, whatever folder is in it
+        let t = std::fs::read_to_string(ck.join("agents.json")).unwrap(); let v = "\"T 29997\""; assert!(t.contains(v), "a value to change");
+        ckpt::write_summed(&spare.join("agents.json.taken"), resummed(&t.replacen(v, "\"T 29996\"", 1)).as_bytes()).unwrap();
+        assert_eq!(home_in(&spare.join("agents.json.taken"), agents), d.to_string_lossy(), "the hub's folder is still in it");
+        assert_eq!(check_all(&s, &spare).unwrap(), EXIT_WRONG);
+        assert!(spare.join("agents.json.wrong").exists());
     }
     #[test] fn a_start_takes_only_a_spare_its_loader_would_and_gives_the_old_one_back() {
         let d = crate::plat::tmp::dir("prefold-take"); log_of(&d, 30_000); let s = read_only(&d);
