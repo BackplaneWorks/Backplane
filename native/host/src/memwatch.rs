@@ -363,12 +363,13 @@ mod tests {
             let mut r = Rig::new(&format!("end{ino}"), ino); let (a, b, c) = (r.kid(), r.kid(), r.kid());
             let (mut empty, mut gone, mut fine) = (r.scope("a", &[a], GB), r.scope("b", &[b], GB), r.scope("c", &[c], GB));
             r.run(Duration::from_secs(1));
+            r.put("memory.events", &events(1, 1)); // the slice's count, which every scope in it sees
             r.procs("a", &[]); r.put("a/memory.events", &events(1, 1)); r.put("a/cgroup.events", "populated 0\nfrozen 0\n"); // still there
             r.procs("c", &[]); r.put("c/cgroup.events", "populated 0\nfrozen 0\n"); // ended by itself
             r.run(FAST); let k = empty.try_recv().expect("told"); assert_eq!((k.big.unwrap().pid, k.why, k.whole), (a, Why::Cap, true));
             assert!(matches!(empty.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)));
             assert!(matches!(fine.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)), "no kill, nothing said, though the slice counted one");
-            r.put("memory.events", &events(1, 1)); r.put("memory.events.local", &events(1, 0)); std::fs::remove_dir_all(r.d.join("b")).unwrap(); // gone before a read
+            r.put("memory.events.local", &events(1, 0)); std::fs::remove_dir_all(r.d.join("b")).unwrap(); // gone before a read
             r.run(FAST); let k = gone.try_recv().expect("told from the slice's count"); assert_eq!((k.big.unwrap().pid, k.why, k.whole), (b, Why::Shared, true));
             assert!(r.w.scopes.is_empty() && r.w.limits.is_empty() && r.w.step(r.now).is_none(), "nothing left to wake for");
         }
