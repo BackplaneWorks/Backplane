@@ -93,6 +93,7 @@ fn lines(ev: &[Value], s: &str) -> usize { ev.iter().filter(|e| is(e, "ActivityL
     let w = w("fwt-hang", "claude", false, "").await; let job = Making::new(&w.hub, T1); let from = len(&w.hub).await;
     w.say("one").await; let ev = w.wait(from, "failed").await;
     assert_eq!((lines(&ev, "Making this thread's worktree"), lines(&ev, "is still being made after"), w.ran().len()), (1, 1, 0));
+    assert_eq!(lines(&ev, "Send the message again to wait for it, or start a new thread."), 1);
     // sent again it waits again, and starts in the worktree when the job does end
     let from = len(&w.hub).await; w.say("two").await; w.wait(from, "running").await; let own = w.set().await; drop(job);
     w.wait(from, "completed").await; assert_eq!(w.ran(), [own]); w.ag.shutdown();
@@ -150,4 +151,9 @@ async fn behind(w: &W, msg: &str) {
     let go = |copy, th: &str, mode: &str| { spawn_with(copy, old.hub.clone(), Arc::new(tokio::sync::Mutex::new(Default::default())), th.into(), old.work.to_str().unwrap().into(), mode.into(), String::new(), "claude".into(), String::new(), Default::default()); making(&old.hub, th).is_some() };
     assert_eq!([go(true, "t1-1", "auto"), go(false, "t1-2", "fork"), go(false, "improvement-0", "auto")], [false; 3]);
     assert!(go(false, "t1-3", "auto")); until(&old.hub, 0, 60, |ev| ev.iter().filter(|e| lines(std::slice::from_ref(e), "worktree ") == 1 || is(e, "WorktreeSkipped")).count() >= 4).await; old.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_fork_cut_by_a_restart_gets_no_worktree_without_its_sources_files() {
+    let extra = format!("{{\"$\":\"ThreadForked\",\"id\":\"{T1}\",\"source\":\"t0-0\",\"at\":{0}}}\n{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"measure the rails\",\"at\":{0}}}\n{{\"$\":\"TurnChanged\",\"thread\":\"{T1}\",\"state\":\"running\",\"at\":{0}}}\n", now_s());
+    let w = w("fwt-fork-restart", "claude", true, &extra).await;
+    let ev = w.wait(0, "completed").await; assert_eq!((w.ran(), ev.iter().filter(|e| is(e, "WorktreeSet")).count()), (vec![w.root()], 0)); w.ag.shutdown();
 }
