@@ -116,8 +116,9 @@ pub fn next_wait(wait: u64, changed: bool) -> u64 { if changed { POLL_MS } else 
 /// `parts`: a board model's part frames so far (the one that starts them first), `stop` its stream's (set when another replaces it)
 /// `focus`: a STEP the person zoomed in on, refined around this box (kicad.refine): read at that detail from then on
 /// `made_of`: the content `plot` was made from (plotread::read_board), None when it is not known: a save with the same content keeps the plot
+/// `index`: a 2D plot's info text until it is in its info file (`write_index`): the picture goes out first, and what is asked of it meanwhile is answered from here
 /// `asked`: the person asked for this model past the size limit (kicad.big, "Load it anyway"): read up to `solid::MOST_ASKED` from then on
-struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: bool, read_gen: u64, plot: Option<Arc<Plot>>, made_of: Option<plotread::Sum>, again: bool, parts: Vec<Arc<Vec<u8>>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>, focus: Option<[f64; 6]>, asked: bool }
+struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: bool, read_gen: u64, plot: Option<Arc<Plot>>, made_of: Option<plotread::Sum>, again: bool, parts: Vec<Arc<Vec<u8>>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>, focus: Option<[f64; 6]>, index: Option<Arc<String>>, asked: bool }
 /// `kept`: the id (`plot::mesh_id`) of the model the client already holds from an earlier visit; that model is not sent again
 /// `parts_at`: how many of its source's part frames this watcher has been sent
 struct Sub { key: String, held: Vec<plot::Chunk>, mesh: Vec<u8>, fresh: bool, base: String, kept: u64, kept_chunks: std::collections::HashSet<u64>, with_chunk_hashes: bool, parts_at: usize }
@@ -127,13 +128,23 @@ struct Sub { key: String, held: Vec<plot::Chunk>, mesh: Vec<u8>, fresh: bool, ba
 struct Wait { kind: u32, root: String, tree: String }
 /// The project's own file a view of `kind` shows ("" while the project has none): its schematic, or its board (the 3D views too).
 fn own_file(kind: u32, root: &str) -> String { let f = project::read(root); if kind == 1 { f.sch } else { f.pcb } }
+/// A drawing's info text: still in memory, or in its file.
+enum Index { Kept(Arc<String>), File(PathBuf) }
+impl Index {
+    fn read(&self) -> std::io::Result<String> { match self { Index::Kept(t) => Ok(t.to_string()), Index::File(f) => std::fs::read(f).map(|b| String::from_utf8_lossy(&b).into_owned()) } }
+    fn text(&self) -> String { self.read().unwrap_or_default() }
+}
+/// The longest a board's background 3D is put off for its 2D picture while saves keep coming (`pay_warm`).
+const WARM_LATEST: Duration = Duration::from_secs(5);
 #[derive(Default)]
+/// `writing`: the sources whose info text is being written to its file (one writer each: `write_index`)
+/// `warm_owed`: each board whose background 3D waits for its 2D picture, since when; `warm_turns`: one background 3D a board at a time
 /// `prewarmed`: each board whose part models were queued for conversion, by the revision it was then (pcb3d::stream::prewarm)
 /// `took`: how long the last read of each 3D source's file took (ms), told as the estimate of the next one
 /// `mech_warming`: the projects whose Mech parts are being meshed ahead (warm_mech)
 /// `waiting`: the clients whose view shows "no board/schematic yet", `wait_busy` while their projects are being looked at
 /// `warming`: each board's prewarm converting now, by its file: its stop, set when the board's 3D view starts its own parts (start_parts)
-struct State { srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, String>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+struct State { writing: std::collections::HashSet<String>, warm_owed: HashMap<String, std::time::Instant>, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, String>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
 
 /// How many 3D models one client stopped watching are remembered as sent (a thread switched away from and back to: the desktop keeps a few).
 pub const LEFT_MODELS: usize = 4;
@@ -220,8 +231,9 @@ impl Plots {
         }
         self.wake.notify_one();
         for (k, file) in to_read {
-            self.prewarm(hub, &file);
+            self.owe_warm(&file);
             self.read(hub, &k);
+            self.pay_warm(hub, &file, false);
         }
     }
 
@@ -246,9 +258,33 @@ impl Plots {
         }
         self.wake.notify_one();
         for (k, file) in to_read {
-            self.prewarm(hub, &file);
+            self.owe_warm(&file);
             self.read(hub, &k);
+            self.pay_warm(hub, &file, false);
         }
+    }
+    /// The info text of the drawing on show for `ky`: from memory until its file is written, so nobody waits for the disk or reads an older one's.
+    fn index(&self, st: &State, ky: &str) -> Index { match st.srcs.get(ky).and_then(|s| s.index.clone()) { Some(t) => Index::Kept(t), None => Index::File(self.infos(ky)) } }
+    /// `ky`'s info text into its file, behind the picture. One writer a source, and it goes on until the newest text is there: an older one
+    /// never lands last. What could not be written (a full disk) stays in memory.
+    fn write_index(self: &Arc<Self>, ky: &str) {
+        if !self.st.lock().unwrap().writing.insert(ky.to_string()) { return }
+        let (me, ky) = (self.clone(), ky.to_string());
+        tokio::task::spawn_blocking(move || {
+            let f = me.infos(&ky).to_string_lossy().into_owned();
+            let mut last: Option<(Arc<String>, bool)> = None;
+            loop {
+                let t = { let mut st = me.st.lock().unwrap();
+                    let now = st.srcs.get(&ky).and_then(|s| s.index.clone());
+                    match (now, last.take()) {
+                        (Some(n), Some((l, ok))) if Arc::ptr_eq(&n, &l) => { if ok { if let Some(s) = st.srcs.get_mut(&ky) { s.index = None } } st.writing.remove(&ky); return }
+                        (Some(n), _) => n,
+                        (None, _) => { st.writing.remove(&ky); return }
+                    } };
+                let ok = plotgen::put_infos(&f, &t);
+                last = Some((t, ok));
+            }
+        });
     }
     fn infos(&self, key: &str) -> PathBuf { self.dir.join(format!("{}.info", stepglb::fnv(key))) }
 
@@ -281,7 +317,8 @@ impl Plots {
         }
         self.st.lock().unwrap().waiting.remove(&client);
         let is_board = file.ends_with(".kicad_pcb"); // Pv.watch.go: only a board's model has a board beside it
-        if !solid_kind(kind) { self.prewarm(hub, &if is_board { file.clone() } else { project::read(root).pcb }) } // a 3D view converts its parts itself, at full speed
+        let warm = (!solid_kind(kind)).then(|| if is_board { file.clone() } else { project::read(root).pcb }); // a 3D view converts its parts itself, at full speed
+        if let Some(pcb) = &warm { self.owe_warm(pcb) }
         if solid_kind(kind) && solidread::is_step(&file) && !is_version(&file) { self.warm_mech(root, &file) }
         let mut views = vec![(kind, key(kind, root, path), file)];
         if solid_kind(kind) && is_board { views.push((0, key(0, root, path), board(0))) }
@@ -317,6 +354,7 @@ impl Plots {
           self.gc(&mut st);
           if !st.polling { st.polling = true; let me = self.clone(); let hub = hub.clone(); tokio::spawn(async move { me.poll(hub).await }); } }
         for ky in todo { self.fan_one(hub, &ky, Some(client)) }
+        if let Some(pcb) = &warm { self.pay_warm(hub, pcb, false) }
         if kind == 1 { self.sheets(hub, client, root, path, tree) }
         keys
     }
@@ -675,22 +713,40 @@ impl Plots {
     }
     /// A project's board opened (any of its views) or changed: its part models converted in the background, once a revision, so its 3D
     /// view finds them ready. Not for a saved version, nor when kicad-cli makes the 3D models (`viewer.board3d`).
+    /// Said before a board's 2D read starts, `pay_warm` after it: on few cores the background 3D took the processor from the picture the
+    /// person waits for (21 MB, 4 cores: 2.2 s instead of 0.2).
+    fn owe_warm(&self, pcb: &str) { if !pcb.is_empty() { self.st.lock().unwrap().warm_owed.entry(pcb.to_string()).or_insert_with(std::time::Instant::now); } }
+    /// The background 3D a board is owed, unless its 2D picture is still being made (that read pays it at its end) or was `thrown` away (the
+    /// file changed under the read: the next one pays). Saves that keep coming put it off for WARM_LATEST at most.
+    fn pay_warm(self: &Arc<Self>, hub: &Arc<Hub>, pcb: &str, thrown: bool) {
+        { let mut st = self.st.lock().unwrap();
+          let Some(since) = st.warm_owed.get(pcb) else { return };
+          let drawing = thrown || st.srcs.values().any(|s| s.busy && s.file == pcb && matches!(s.kind, 0 | plotgen::NETCOLOR));
+          if drawing && since.elapsed() < WARM_LATEST { return }
+          st.warm_owed.remove(pcb); }
+        self.prewarm(hub, pcb);
+    }
     fn prewarm(self: &Arc<Self>, hub: &Arc<Hub>, pcb: &str) {
         if !(pcb.ends_with(".kicad_pcb") || is_altium_board(pcb)) || is_version(pcb) { return }
         let rev = stamp(pcb).rev;
         if rev.is_empty() { return }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        { let mut st = self.st.lock().unwrap();
+        let turn = { let mut st = self.st.lock().unwrap();
           if st.prewarmed.get(pcb) == Some(&rev) { return }
           // a 3D view of this board is open: its own stream converts the parts, with every worker (a prewarm's one would hold it back)
           if st.subs.values().flatten().any(|s| solid_kind(s.key.split('|').next().and_then(|k| k.parse().ok()).unwrap_or(0)) && st.srcs.get(&s.key).map_or(false, |x| x.file == pcb)) { return }
           if st.prewarmed.len() > 64 { st.prewarmed.clear() }
           st.prewarmed.insert(pcb.to_string(), rev);
-          Self::start_warming(&mut st.warming, pcb, &stop); }
+          Self::start_warming(&mut st.warming, pcb, &stop);
+          if st.warm_turns.len() > 64 { st.warm_turns.retain(|_, t| Arc::strong_count(t) > 1) }
+          st.warm_turns.entry(pcb.to_string()).or_default().clone() };
         let (me, hub, pcb, home) = (self.clone(), hub.clone(), pcb.to_string(), self.home.clone());
         tokio::spawn(async move {
             if !is_altium_board(&pcb) && !Self::board3d_native(&hub).await { let mut st = me.st.lock().unwrap(); if st.warming.get(&pcb).map_or(false, |w| Arc::ptr_eq(w, &stop)) { st.warming.remove(&pcb); } return }
             let cli = super::ipc::runtime(&hub).await.cli;
+            // one a board at a time: the last one, told to stop, ends its step first; of those that waited only the newest runs
+            let _turn = turn.lock().await;
+            if stop.load(std::sync::atomic::Ordering::Relaxed) { let mut st = me.st.lock().unwrap(); if st.warming.get(&pcb).map_or(false, |w| Arc::ptr_eq(w, &stop)) { st.warming.remove(&pcb); } return }
             let _ = tokio::task::spawn_blocking(move || {
                 let bytes = std::fs::read(&pcb).unwrap_or_default();
                 // the board's own model too, kept by content, so its first 3D view reads it back instead of meshing it (Thunderscope: 1.5 s)
@@ -794,26 +850,28 @@ impl Plots {
             };
             if circuit { tokio::time::sleep(Duration::from_millis(POLL_MS)).await; }
             let before = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
+            // a newer save: the background 3D of the older one is of no use, and gives way to this picture
+            if matches!(kind, 0 | plotgen::NETCOLOR) && !is_version(&file) {
+                let rev = stamp(&file).rev; let st = me.st.lock().unwrap();
+                if st.prewarmed.get(&file) != Some(&rev) { if let Some(w) = st.warming.get(&file) { w.store(true, std::sync::atomic::Ordering::Relaxed) } }
+            }
             let mut parts = None;
             // a live board's plot on show and the content it was made from; not when its info file is gone (a full read writes that again)
             let board = kind == 0 && native() && plotread::is_live_board(&file);
-            let had = if board && me.infos(&ky).is_file() { me.st.lock().unwrap().srcs.get(&ky).and_then(|s| Some((s.made_of?, s.plot.clone()?))) } else { None };
+            let had = if board { let st = me.st.lock().unwrap(); st.srcs.get(&ky).filter(|s| s.index.is_some() || me.infos(&ky).is_file()).and_then(|s| Some((s.made_of?, s.plot.clone()?))) } else { None };
             let (mut sum, mut kept) = (None, None);
             let out = if super::tscircuit::is_source(&file) {
                 let cli = crate::update::tsci::prepare(&hub, &root).await;
                 match super::tscircuit::artifact(&me.home, &root, &file, &before.rev, kind, &cli).await {
                     Ok(path) if kind == 1 => {
-                        let infos = me.infos(&ky);
                         tokio::task::spawn_blocking(move || -> Result<_, String> {
                             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
                             let forms = super::sexpr::forms(&bytes).ok_or("Invalid compiled schematic")?;
                             let mut items = plotgen::sch_items(&forms);
                             items.retain(|item| item.key != "page" && item.layer != 0);
-                            let (plot, info) = plotgen::items_plot(items, 1);
-                            plotgen::write_infos(&infos.to_string_lossy(), &info);
-                            Ok(plot)
+                            Ok(plotgen::items_plot(items, 1))
                         }).await.ok().map(|result| match result {
-                            Ok(plot) => (0, String::new(), Some(plot)),
+                            Ok((plot, info)) => (0, info, Some(plot)),
                             Err(error) => (3, error, None),
                         })
                     }
@@ -822,10 +880,12 @@ impl Plots {
                 }
             } else if native3d { me.run_board3d(&hub, kind, &file, &ky).await.map(|r| match r { Ok((p, plan)) => { parts = plan; (0, String::new(), Some(p)) } Err(e) => (3, e, None) }) }
                 else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) }
-                else if board { me.run_board(&file, &ky, had.as_ref().map(|h| h.0)).await.map(|(s, same, r)| { sum = s; if same { kept = had.map(|h| h.1) } r }) }
+                else if board { me.run_board(&file, had.as_ref().map(|h| h.0)).await.map(|(s, same, r)| { sum = s; if same { kept = had.map(|h| h.1) } r }) }
                 else if native() { me.run_native(&hub, kind, &root, &file, &ky, asked).await } else { me.run_child(kind, &root, &file, &ky, asked).await.map(|(c, t)| (c, t, None)) };
             let after = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };
+            // a 2D reader in this process gives its info text with the plot: shown first, written after (write_index)
+            let (index, text) = if code == 0 && made.is_some() && !solid3 { (Some(Arc::new(text)), String::new()) } else { (None, text) };
             let mut plot = if code == 0 { Some(kept.unwrap_or_else(|| Arc::new(made.unwrap_or_else(|| plot::parse_child(&text))))) } else { None };
             // Keep `s.busy = true` across publication (`send_to_gen` + `revision_gen`) so no concurrent reader can
             // race into publication and reorder frames; also verify `s.read_gen == my_gen` under `self.st`.
@@ -835,7 +895,7 @@ impl Plots {
                       true
                   } else {
                       s.stamp = Some(before.clone());
-                      s.made_of = if code == 0 { sum } else { None }; // a read thrown away may have written its info file: the next one is made in full
+                      s.made_of = if code == 0 { sum } else { None }; // after a read thrown away or failed the next one is made in full
                       let had_warning = s.plot.as_ref().is_some_and(|p| p.warn);
                       if circuit && code == 3 {
                           plot = s.plot.take().map(|mut previous| {
@@ -847,6 +907,7 @@ impl Plots {
                       }
                       if let Some(p) = &plot {
                           s.plot = Some(p.clone());
+                          if let Some(t) = &index { s.index = Some(t.clone()) }
                           // An unchanged drawing can gain or lose a compile diagnostic.
                           if circuit && (had_warning || p.warn) {
                               for sub in st.subs.values_mut().flatten().filter(|sub| sub.key == ky) {
@@ -871,6 +932,7 @@ impl Plots {
                             me.revision_gen(&hub, &ky, None, Some(my_gen));
                             if let Some(plan) = parts.take() { me.start_parts(&hub, &ky, &file, before.rev.clone(), plan) }
                         }
+                        if index.is_some() { me.write_index(&ky) }
                     }
                     (None, 0 | 2) => {} // half written or read again: the next poll sees the file change
                     (None, _) => { // Pv.fail: every watcher told why, and holding nothing
@@ -894,13 +956,15 @@ impl Plots {
                   std::mem::take(&mut s.again)
               } else { false } };
             if again { me.read(&hub, &ky) }
+            me.pay_warm(&hub, &file, code == 2);
         });
     }
     /// `Pv.child` in this process (kicad/plotread.rs, kicad/solidread.rs): the plot, its info file written, and the child's exit code and
     /// message. A panic in a reader is an unread file, never the hub's end; a big file's memory goes back when it is done.
     async fn run_native(self: &Arc<Self>, hub: &Arc<Hub>, kind: u32, root: &str, file: &str, ky: &str, asked: bool) -> Option<(i32, String, Option<Plot>)> {
-        let (f, infos) = (file.to_string(), self.infos(ky));
+        let f = file.to_string();
         if solid_kind(kind) {
+            let infos = self.infos(ky);
             let (cli, home) = (super::ipc::runtime(hub).await.cli, self.home.clone());
             // a STEP not meshed yet streams: its parts go out as they are meshed, its whole model after them replaces them. A refined one
             // (zoomed in on) does not: the model on show stays until the finer one replaces it
@@ -936,7 +1000,7 @@ impl Plots {
         tokio::task::spawn_blocking(move || {
             let r = std::panic::catch_unwind(|| plotread::read_in(kind, &f, root.as_deref()));
             let o = match r {
-                Ok(plotgen::Read::Plot(p, t)) => { plotgen::write_infos(&infos.to_string_lossy(), &t); (0, String::new(), Some(*p)) }
+                Ok(plotgen::Read::Plot(p, t)) => (0, t, Some(*p)),
                 Ok(plotgen::Read::Half) => (2, String::new(), None),
                 Ok(plotgen::Read::Fail(m)) => (3, m, None),
                 Err(_) => (3, plotgen::UNREAD.to_string(), None),
@@ -945,14 +1009,14 @@ impl Plots {
             o
         }).await.ok()
     }
-    /// A live board's plot, its info file written; `had` is the content the plot on show was made from. The same content again is
+    /// A live board's plot, with its info text; `had` is the content the plot on show was made from. The same content again is
     /// neither parsed nor plotted: (its content, true, exit code 0 with no plot).
-    async fn run_board(&self, file: &str, ky: &str, had: Option<plotread::Sum>) -> Option<(Option<plotread::Sum>, bool, (i32, String, Option<Plot>))> {
-        let (f, infos) = (file.to_string(), self.infos(ky));
+    async fn run_board(&self, file: &str, had: Option<plotread::Sum>) -> Option<(Option<plotread::Sum>, bool, (i32, String, Option<Plot>))> {
+        let f = file.to_string();
         tokio::task::spawn_blocking(move || {
             let o = match std::panic::catch_unwind(|| plotread::read_board(&f, had)) {
                 Ok((sum, None)) => (sum, true, (0, String::new(), None)),
-                Ok((sum, Some(plotgen::Read::Plot(p, t)))) => { plotgen::write_infos(&infos.to_string_lossy(), &t); (sum, false, (0, String::new(), Some(*p))) }
+                Ok((sum, Some(plotgen::Read::Plot(p, t)))) => (sum, false, (0, t, Some(*p))),
                 Ok((_, Some(plotgen::Read::Half))) => (None, false, (2, String::new(), None)),
                 Ok((_, Some(plotgen::Read::Fail(m)))) => (None, false, (3, m, None)),
                 Err(_) => (None, false, (3, plotgen::UNREAD.to_string(), None)),
@@ -1045,8 +1109,9 @@ impl Plots {
             wait = next_wait(wait, !changed.is_empty());
             for k in changed {
                 let file = { let st = self.st.lock().unwrap(); st.srcs.get(&k).map(|s| s.file.clone()).unwrap_or_default() };
-                self.prewarm(&hub, &file); // a board that changed may use new models
-                self.read(&hub, &k)
+                self.owe_warm(&file); // a board that changed may use new models
+                self.read(&hub, &k);
+                self.pay_warm(&hub, &file, false);
             }
         }
     }
@@ -1087,20 +1152,20 @@ impl Plots {
     /// kicad.probe: the pieces of the chunks this client holds for `key` whose info has `name=value` (a net, a part with all its units, a schematic group),
     /// as (chunk index, piece index): the cross-probe's light.
     pub async fn probe(&self, client: u64, key_: &str, name: &str, value: &str) -> Vec<(usize, usize)> {
-        let sigs: Vec<u32> = { let st = self.st.lock().unwrap(); st.subs.get(&client).and_then(|v| v.iter().find(|s| s.key == key_)).map(|s| s.held.iter().map(|c| c.sig).collect()).unwrap_or_default() };
+        // the pieces held and the text that names them, taken together
+        let (sigs, f): (Vec<u32>, _) = { let st = self.st.lock().unwrap(); (st.subs.get(&client).and_then(|v| v.iter().find(|s| s.key == key_)).map(|s| s.held.iter().map(|c| c.sig).collect()).unwrap_or_default(), self.index(&st, key_)) };
         if sigs.is_empty() || name.is_empty() || value.is_empty() { return vec![] }
         // a connection from the other drawing comes as "<its key>\u{1}<group or net>": a schematic group lights the board nets of the pins it holds,
         // a board net the schematic groups holding its pads' pins (each found through the other drawing's info file); on its own drawing, itself
         let other = value.split_once('\u{1}').map(|(k, v)| (k.to_string(), v.to_string()));
-        let (f, of, name, value, key) = (self.infos(key_), other.as_ref().map(|o| self.infos(&o.0)), name.to_string(), value.to_string(), key_.to_string());
+        let (of, name, value, key) = (other.as_ref().map(|o| self.index(&self.st.lock().unwrap(), &o.0)), name.to_string(), value.to_string(), key_.to_string());
         let hits = tokio::task::spawn_blocking(move || {
-            let read = |p: &std::path::Path| String::from_utf8_lossy(&std::fs::read(p).unwrap_or_default()).into_owned();
-            let t = read(&f);
+            let t = f.text();
             match (other, of) {
                 (Some((src, v)), _) if src == key => plotgen::info_scan_any(&t, &name, &[v]),
                 (Some((_, v)), Some(of)) => match name.as_str() {
-                    "g" => plotgen::info_scan_any(&t, "net", &plotgen::nets_of_group(&read(&of), &t, &v)),
-                    "net" => plotgen::info_scan_any(&t, "g", &plotgen::groups_of_net(&read(&of), &t, &v)),
+                    "g" => plotgen::info_scan_any(&t, "net", &plotgen::nets_of_group(&of.text(), &t, &v)),
+                    "net" => plotgen::info_scan_any(&t, "g", &plotgen::groups_of_net(&of.text(), &t, &v)),
                     _ => vec![],
                 },
                 _ => plotgen::info_scan_any(&t, &name, &[value]),
@@ -1113,11 +1178,10 @@ impl Plots {
     }
     /// kicad.info: what a tapped piece is, of the chunk the phone holds at `at` for `key`, by the child that reads the info file.
     pub async fn info(&self, client: u64, key_: &str, at: usize, idx: usize) -> String {
-        let sig = { let st = self.st.lock().unwrap(); st.subs.get(&client).and_then(|v| v.iter().find(|s| s.key == key_)).and_then(|s| s.held.get(at)).map(|c| c.sig) };
+        let (sig, f) = { let st = self.st.lock().unwrap(); (st.subs.get(&client).and_then(|v| v.iter().find(|s| s.key == key_)).and_then(|s| s.held.get(at)).map(|c| c.sig), self.index(&st, key_)) };
         let Some(sig) = sig else { return String::new() };
         if native() {
-            let f = self.infos(key_);
-            return tokio::task::spawn_blocking(move || { let t = std::fs::read(f).unwrap_or_default(); plotgen::info_find(&String::from_utf8_lossy(&t), sig, idx).trim_end().to_string() }).await.unwrap_or_default();
+            return tokio::task::spawn_blocking(move || { plotgen::info_find(&f.text(), sig, idx).trim_end().to_string() }).await.unwrap_or_default();
         }
         let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, &self.bin).arg("--plot-info").arg(self.infos(key_)).arg(sig.to_string()).arg(idx.to_string()).stdin(std::process::Stdio::null()).output().await;
         match o { Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim_end().to_string(), _ => String::new() }
@@ -1360,21 +1424,20 @@ impl RpcHandler for KicadRpc {
                         return fail("Open a board or schematic in a thread")
                     }
                     let Ok(_slot) = self.0.readers.try_acquire() else {return fail("Plot reader busy. Try again")};
-                    let chunks = self.0.st.lock().unwrap().subs.get(&who.client)
-                        .and_then(|subs| subs.iter().find(|sub| sub.key == key && !sub.held.is_empty())).map(|sub|sub.held.clone());
+                    let (chunks, file) = { let st = self.0.st.lock().unwrap(); (st.subs.get(&who.client)
+                        .and_then(|subs| subs.iter().find(|sub| sub.key == key && !sub.held.is_empty())).map(|sub|sub.held.clone()), self.0.index(&st, &key)) };
                     let Some(chunks) = chunks else { return fail("View changed. Reopen the plot") };
-                    let file = self.0.infos(&key);
                     let dir = hub.cfg.home.join("kicad-comments");
                     let mut req = p.clone();
                     let board = {
                         let st = self.0.st.lock().unwrap();
                         let Some(src) = st.srcs.get(&key) else { return fail("View changed") };
                         req["source_file"] = json!(src.file);
-                        (src.kind == 1).then(|| self.0.infos(&self::key(0, &src.root, "")))
+                        (src.kind == 1).then(|| self.0.index(&st, &self::key(0, &src.root, "")))
                     };
                     let result = tokio::task::spawn_blocking(move || {
-                        let board = board.and_then(|f|std::fs::read_to_string(f).ok()).unwrap_or_default();
-                        let infos = std::fs::read_to_string(file).map_err(|_|"Missing plot index")?;
+                        let board = board.map(|f| f.text()).unwrap_or_default();
+                        let infos = file.read().map_err(|_|"Missing plot index")?;
                         super::redline::render(req, chunks, &infos, &board, dir)
                     }).await;
                     let comment = match result {Ok(Ok(c)) => c, Ok(Err(e))=>return fail(e), _=>return fail("Render failed")};
@@ -1534,7 +1597,7 @@ mod tests {
         let plots = Plots::new(&home); let ky = "2|/p/mech/lid.step|".to_string();
         let mut out = hub.attach(7);
         { let mut st = plots.st.lock().unwrap();
-          st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, read_gen: 0, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, asked: false });
+          st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, read_gen: 0, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
           st.subs.insert(7, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 }]); }
         let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(String::from_utf8_lossy(&b).into_owned()) } } v };
         let old = plots.step_stream(&ky);
@@ -1621,7 +1684,7 @@ mod tests {
         let plot_v2 = Arc::new(Plot { cs: vec![plot::Chunk { sig: 222, layer: 0, color: 2, alpha: 255, mode: 1, width: 200, d: vec![4, 5, 6], info: String::new() }], b: plot::Rect::default(), thick: 1600, solid: None, edge: plot::Rect::default(), note: String::new(), warn: false });
         {
             let mut st = plots.st.lock().unwrap();
-            st.srcs.insert(ky.clone(), Src { kind: 0, root: "/p".into(), file: "/p/board.kicad_pcb".into(), stamp: Some(Stamp { rev: "rev-2".into(), ok: true }), busy: true, read_gen: 2, plot: Some(plot_v2.clone()), made_of: None, again: false, parts: vec![], stop: None, focus: None, asked: false });
+            st.srcs.insert(ky.clone(), Src { kind: 0, root: "/p".into(), file: "/p/board.kicad_pcb".into(), stamp: Some(Stamp { rev: "rev-2".into(), ok: true }), busy: true, read_gen: 2, plot: Some(plot_v2.clone()), made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
             st.subs.insert(4, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 }]);
         }
         // Forced interleaving: gen=2 publishes first, then late gen=1 attempts to publish over it.
@@ -1665,6 +1728,118 @@ mod tests {
         }
         panic!("the save was not read");
     }
+    /// Until `ky`'s info text is in its file.
+    async fn written(plots: &Plots, ky: &str) {
+        for _ in 0..400 { { let st = plots.st.lock().unwrap(); if st.srcs[ky].index.is_none() && !st.writing.contains(ky) { return } } tokio::time::sleep(Duration::from_millis(25)).await; }
+        panic!("the info file was not written");
+    }
+    /// A click on the first piece of every chunk `client` holds, against what the board on disk says of the same picture.
+    async fn clicks_are_right(plots: &Plots, client: u64, ky: &str, f: &str) {
+        let plotgen::Read::Plot(want, text) = plotread::read(0, f) else { panic!() };
+        let held: Vec<u32> = plots.st.lock().unwrap().subs[&client].iter().find(|s| s.key == ky).unwrap().held.iter().map(|c| c.sig).collect();
+        assert_eq!(held, want.cs.iter().map(|c| c.sig).collect::<Vec<_>>(), "the picture sent is this save's");
+        assert_eq!(plotgen::lines(&plot_now(plots, ky)), plotgen::lines(&want));
+        let mut some = false;
+        for (at, sig) in held.iter().enumerate() {
+            let said = tokio::time::timeout(Duration::from_secs(5), plots.info(client, ky, at, 0)).await.expect("a click never waits for the disk");
+            assert_eq!(said, plotgen::info_find(&text, *sig, 0).trim_end()); some |= !said.is_empty();
+        }
+        assert!(some);
+    }
+    /// The board with its one net named `net`.
+    fn named(net: &str) -> String { BOARD.replace("GND", net) }
+    /// A pipe where an info file is written: the write hangs until this is dropped (also by a test that fails, which would hang with it).
+    #[cfg(unix)] struct Stuck(PathBuf);
+    #[cfg(unix)] impl Drop for Stuck { fn drop(&mut self) { let p = self.0.clone(); std::thread::spawn(move || { let _ = std::fs::read(p); }); } }
+    #[cfg(unix)] fn stuck(plots: &Plots, ky: &str) -> Stuck {
+        let new = PathBuf::from(format!("{}.new", plots.infos(ky).to_string_lossy()));
+        let c = std::ffi::CString::new(new.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0); Stuck(new)
+    }
+    /// The disk hangs while the info file is written: the picture is out all the same, a click and a net's light are answered from this
+    /// save's text (never the older file's), also after a second save, for another board and in a hub started again; the newest text lands last.
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn a_picture_and_its_clicks_do_not_wait_for_the_info_file() {
+        let (hub, plots, home, proj) = a_hub("info-late").await;
+        let (pcb, pcb2) = (proj.join("b.kicad_pcb"), proj.join("c.kicad_pcb")); for p in [&pcb, &pcb2] { std::fs::write(p, named("OLD")).unwrap() }
+        let s = |p: &PathBuf| p.to_string_lossy().into_owned(); let (root, f, f2) = (s(&proj.to_path_buf()), s(&pcb), s(&pcb2));
+        let (ky, ky2) = (key(0, &root, &f), key(0, &root, &f2));
+        let (_a, _b) = (hub.attach(1), hub.attach(2));
+        plots.watch(&hub, 1, Some(0), &root, &f, "", ("", 0), false); plots.watch(&hub, 2, Some(0), &root, &f2, "", ("", 0), false);
+        for (k, p) in [(&ky, &pcb), (&ky2, &pcb2)] { save_and_wait(&hub, &plots, k, p, &named("OLD")).await; written(&plots, k).await }
+        let pipe = stuck(&plots, &ky);
+        for net in ["ONE", "TWO"] { // two saves in a row
+            save_and_wait(&hub, &plots, &ky, &pcb, &named(net)).await;
+            assert!(std::fs::read_to_string(plots.infos(&ky)).unwrap().contains("OLD"), "the file is still the older save's");
+            clicks_are_right(&plots, 1, &ky, &f).await;
+            assert!(!plots.probe(1, &ky, "net", net).await.is_empty()); assert!(plots.probe(1, &ky, "net", "OLD").await.is_empty());
+        }
+        // another board meanwhile: its own text, and its file written
+        save_and_wait(&hub, &plots, &ky2, &pcb2, &named("THREE")).await; written(&plots, &ky2).await;
+        clicks_are_right(&plots, 2, &ky2, &f2).await; clicks_are_right(&plots, 1, &ky, &f).await;
+        // the hub killed here and started again: the older file is there, and is not what a click gets
+        { let again = Plots::new(&home); let _c = hub.attach(3);
+          again.st.lock().unwrap().writing.insert(ky.clone()); // (its own write has not begun: the pipe has the first one's)
+          again.watch(&hub, 3, Some(0), &root, &f, "", ("", 0), false);
+          for _ in 0..200 { tokio::time::sleep(Duration::from_millis(25)).await; let st = again.st.lock().unwrap(); if !st.srcs[&ky].busy && st.srcs[&ky].plot.is_some() { break } }
+          clicks_are_right(&again, 3, &ky, &f).await; again.stop(3);
+          drop(pipe); written(&plots, &ky).await; }
+        for _ in 0..400 { if !std::fs::read_to_string(plots.infos(&ky)).unwrap_or_default().contains("OLD") { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        let last = std::fs::read_to_string(plots.infos(&ky)).unwrap(); assert!(last.contains("TWO") && !last.contains("ONE"), "the newest text lands last");
+        clicks_are_right(&plots, 1, &ky, &f).await;
+        plots.stop(1); plots.stop(2);
+        let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&proj);
+    }
+    /// The info file cannot be written (a full disk): the picture and its clicks are right, and the next save writes it.
+    #[tokio::test(flavor = "multi_thread")] async fn an_info_file_that_cannot_be_written_costs_no_click() {
+        let (hub, plots, home, proj) = a_hub("info-fails").await;
+        let pcb = proj.join("b.kicad_pcb"); std::fs::write(&pcb, "").unwrap(); let (root, f) = (proj.to_string_lossy().into_owned(), pcb.to_string_lossy().into_owned());
+        let ky = key(0, &root, &f); let _a = hub.attach(1);
+        plots.watch(&hub, 1, Some(0), &root, &f, "", ("", 0), false);
+        save_and_wait(&hub, &plots, &ky, &pcb, &named("OLD")).await; written(&plots, &ky).await;
+        let new = PathBuf::from(format!("{}.new", plots.infos(&ky).to_string_lossy())); std::fs::create_dir(&new).unwrap();
+        for net in ["ONE", "TWO", "TWO"] {
+            save_and_wait(&hub, &plots, &ky, &pcb, &named(net)).await;
+            for _ in 0..200 { if !plots.st.lock().unwrap().writing.contains(&ky) { break } tokio::time::sleep(Duration::from_millis(10)).await; }
+            assert!(plots.st.lock().unwrap().srcs[&ky].index.is_some(), "kept in memory: it is nowhere else");
+            clicks_are_right(&plots, 1, &ky, &f).await;
+        }
+        std::fs::remove_dir(&new).unwrap();
+        save_and_wait(&hub, &plots, &ky, &pcb, &named("THREE")).await; written(&plots, &ky).await;
+        assert!(std::fs::read_to_string(plots.infos(&ky)).unwrap().contains("THREE"));
+        clicks_are_right(&plots, 1, &ky, &f).await;
+        plots.stop(1);
+        let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&proj);
+    }
+    /// The background 3D of a board starts when its 2D picture is out, not beside it; a newer save drops the older one's; and saves that
+    /// keep coming cannot put it off for more than WARM_LATEST.
+    #[tokio::test(flavor = "multi_thread")] async fn a_boards_background_3d_starts_after_its_picture() {
+        let (hub, plots, home, proj) = a_hub("warm-after").await;
+        let pcb = proj.join("b.kicad_pcb"); let text = |n: &str| named(&format!("{n}{}", std::process::id())); std::fs::write(&pcb, text("W")).unwrap();
+        let (root, f) = (proj.to_string_lossy().into_owned(), pcb.to_string_lossy().into_owned());
+        let ky = key(0, &root, &f); let mut a = hub.attach(1);
+        let meshed = |t: &str| pcb3d::stream::MESHED.lock().unwrap().iter().any(|b| b == t.as_bytes());
+        let held = plots.readers.acquire_many(READERS as u32).await.unwrap(); // the 2D readers are busy: the picture is not made yet
+        plots.watch(&hub, 1, Some(0), &root, &f, "", ("", 0), false);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(!meshed(&text("W")), "no 3D while the picture is waited for"); assert_eq!(came(&mut a).0, 0);
+        drop(held);
+        for _ in 0..400 { if meshed(&text("W")) { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        assert!(meshed(&text("W")), "it runs after it"); assert_eq!(came(&mut a).0, 1);
+        // the older save's, still at work, is told to stop when the newer save is read
+        for _ in 0..400 { if plots.st.lock().unwrap().warming.is_empty() { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        let old = Arc::new(std::sync::atomic::AtomicBool::new(false)); plots.st.lock().unwrap().warming.insert(f.clone(), old.clone());
+        save_and_wait(&hub, &plots, &ky, &pcb, &text("X")).await;
+        assert!(old.load(std::sync::atomic::Ordering::Relaxed));
+        for _ in 0..400 { if meshed(&text("X")) { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        assert!(meshed(&text("X")));
+        // a read always under way: put off, but not for ever
+        let owed = |s: u64| { let mut st = plots.st.lock().unwrap(); st.srcs.get_mut(&ky).unwrap().busy = true; st.warm_owed.insert(f.clone(), std::time::Instant::now() - Duration::from_secs(s)); };
+        owed(0); plots.pay_warm(&hub, &f, false); assert!(plots.st.lock().unwrap().warm_owed.contains_key(&f));
+        owed(WARM_LATEST.as_secs() + 1); plots.pay_warm(&hub, &f, false); assert!(!plots.st.lock().unwrap().warm_owed.contains_key(&f));
+        plots.st.lock().unwrap().srcs.get_mut(&ky).unwrap().busy = false;
+        plots.stop(1);
+        let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&proj);
+    }
     fn plot_now(plots: &Plots, ky: &str) -> Arc<Plot> { plots.st.lock().unwrap().srcs[ky].plot.clone().expect("a plot") }
     /// The frames that came, as (plots, "none"s, revisions).
     fn came(out: &mut crate::hub::Outbox) -> (usize, usize, Vec<String>) {
@@ -1707,11 +1882,11 @@ mod tests {
         save_and_wait(&hub, &plots, &ky, &pcb, &BOARD[..BOARD.len() / 2]).await;
         let info = plots.infos(&ky); std::fs::write(&info, "stale").unwrap();
         save_and_wait(&hub, &plots, &ky, &pcb, BOARD).await;
-        assert_ne!(std::fs::read_to_string(&info).unwrap(), "stale");
+        written(&plots, &ky).await; assert_ne!(std::fs::read_to_string(&info).unwrap(), "stale");
         assert_eq!(plotgen::lines(&plot_now(&plots, &ky)), plotgen::lines(&first));
         // the info file gone: a save writes it again, the same content or not
         std::fs::remove_file(&info).unwrap();
-        save_and_wait(&hub, &plots, &ky, &pcb, BOARD).await; assert!(info.is_file());
+        save_and_wait(&hub, &plots, &ky, &pcb, BOARD).await; written(&plots, &ky).await; assert!(info.is_file());
         // deleted: both views are told; the same content back: both are sent the drawing again
         came(&mut a); came(&mut b);
         std::fs::remove_file(&pcb).unwrap();
