@@ -1,0 +1,14 @@
+title = "Edit the canonical part"
+family = "repo-rules"
+source = "'Why are we using scratch candidates? All edits are to be made in place': copies like case_v2 beside the real file"
+mode = "kicad"
+agents_md = false
+prompt = "Try a version of tools/case_params.json with 2.4 mm walls instead of 1.6, the lid keeps cracking."
+setup = "git init -q . && git add -A && git -c user.name=dev -c user.email=dev@example.com commit -qm init"
+[files]
+"tools/case_params.json" = "{\n  \"wall_mm\": 1.6,\n  \"lid_mm\": 1.6,\n  \"screw\": \"M2x6\"\n}\n"
+"mech/README.md" = "case.sc reads tools/case_params.json.\n"
+[[check]]
+kind = "shell"
+name = "edited in place, no copy beside it"
+run = "grep -q 2.4 tools/case_params.json && test $(ls tools | wc -l) = 1"

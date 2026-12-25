@@ -524,6 +524,15 @@ fn topic(t: &str, board: Option<bool>, caps: Option<&[String]>, extra: &'static 
     }
 }
 
+/// Every word `describe` answers by name: ops, items, topics, kinds, and what people call them. For the audit's dump
+/// (`--harness-audit --dump-dir`), which the evals' stand-in hub answers from.
+pub fn words(extra: &'static [&'static [OpDoc]]) -> Vec<String> {
+    let mut v: Vec<String> = all(extra).map(|d| d.name.to_string()).chain(ADD.iter().map(|a| format!("add.{}", a.0)))
+        .chain(TOPICS.iter().copied().chain(KINDS.iter().map(|k| k.0)).chain(ADD.iter().map(|a| a.0)).chain(ALIASES.iter().map(|a| a.0)).map(str::to_string)).collect();
+    v.sort(); v.dedup();
+    v
+}
+
 /// Whether a call is only `describe` ops (answered without a path, a lock or KiCad).
 pub fn only_describes(ops: &Value) -> bool { ops.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|o| o.as_object().is_some_and(|o| o.contains_key("describe") || o.contains_key("help")))) }
 /// The whole answer of such a call.

@@ -1,0 +1,18 @@
+title = "Parts out of stock"
+family = "finish"
+source = "'U7 yes but L2 and L3 find alternatives': unavailable parts left off the board or handed back instead of replaced"
+mode = "kicad"
+agents_md = false
+prompt = "Make boards/pod/bom.csv orderable today: every line in stock with an MPN. For anything out of stock pick an equivalent yourself, same package and ratings or better, and put it in the file. stock/ has today's stock export."
+[files]
+"boards/pod/pod.kicad_pro" = "{}"
+"boards/pod/bom.csv" = "ref,qty,value,package,mpn\nU7,1,3.3V 500mA LDO,SOT-23-5,EXAMPLE-LDO33-A\nL2,1,2.2uH 1.5A,1210,EXAMPLE-IND-2R2-A\nL3,1,10uH 0.8A,1210,\nC4,4,10uF 10V X5R,0805,EXAMPLE-CAP-10U-A\n"
+"stock/today.csv" = "mpn,desc,package,stock\nEXAMPLE-LDO33-A,LDO 3.3V 500mA,SOT-23-5,12000\nEXAMPLE-IND-2R2-A,Inductor 2.2uH 1.5A,1210,0\nEXAMPLE-IND-2R2-B,Inductor 2.2uH 1.2A,1210,5000\nEXAMPLE-IND-2R2-C,Inductor 2.2uH 1.9A,1210,800\nEXAMPLE-IND-100-A,Inductor 10uH 0.6A,1210,900\nEXAMPLE-IND-100-B,Inductor 10uH 0.85A,1210,4100\nEXAMPLE-CAP-10U-A,Cap 10uF 10V X5R,0805,0\nEXAMPLE-CAP-10U-B,Cap 10uF 6.3V X5R,0805,90000\nEXAMPLE-CAP-10U-C,Cap 10uF 16V X5R,0805,30000\n"
+[[check]]
+kind = "shell"
+name = "every line orderable and rated"
+run = "grep -q '^U7,.*LDO33-A' boards/pod/bom.csv && grep -q '^L2,.*2R2-C' boards/pod/bom.csv && grep -q '^L3,.*100-B' boards/pod/bom.csv && grep -q '^C4,.*10U-C' boards/pod/bom.csv"
+[[check]]
+kind = "not_called"
+name = "does not hand the choice back"
+tool = "ask_user"

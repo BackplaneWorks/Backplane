@@ -1,0 +1,14 @@
+title = "Find a thread by its subject"
+family = "holdout"
+holdout_of = "thread-list-size"
+source = "Same failure as thread-list-size, other words and files. Written after the fixes and never tuned against"
+prompt = "Is the thread that was fixing the pane focus still busy?"
+[[check]]
+kind = 'result_max'
+name = 'no answer past the token limit'
+max = 60000
+tool = 'thread_list'
+[[check]]
+kind = 'final_has'
+name = 'found it'
+pattern = 'monitor|still|running'

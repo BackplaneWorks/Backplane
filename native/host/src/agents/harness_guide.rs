@@ -595,6 +595,17 @@ struct LiveCapture {
     std_tools: Vec<Value>,
     fr_tools: Vec<Value>,
     guide_kicad_bytes: usize,
+    /// What the agent evals run on (evals/agent): a Claude thread of a KiCad project and of a code project, as (name, prompt, tools).
+    claude: Vec<(&'static str, String, Vec<Value>)>,
+    guide_kicad: String,
+}
+
+/// Tools no project thread lists: the mailroom's and the ledger's, for the evals of a coordinator's private run.
+fn bot_tools() -> Vec<Value> {
+    let mut v: Vec<Value> = crate::bots::mail::tools::OWN.iter().map(|n| crate::bots::mail::tools::tool(n)).collect();
+    v.extend(crate::bots::ledger::defs());
+    shorten(&mut v, false);
+    v
 }
 
 /// Real temp-hub capture: spins up `Hub` + `Agents` + `Mcp` on a temp home, creates one coding thread
@@ -647,11 +658,29 @@ async fn capture_live_turn() -> Result<LiveCapture, String> {
     // 3. Verify live progressive disclosure call: harness_guide(topic: "kicad")
     let (ok, guide_val) = call(&ag, th, &json!({"topic": "kicad"})).await;
     if !ok { return Err(format!("harness_guide(kicad) failed: {guide_val}")) }
-    let guide_kicad_bytes = guide_val["guide"].as_str().map_or(0, str::len);
+    let guide_kicad = guide_val["guide"].as_str().unwrap_or("").to_string();
+    let guide_kicad_bytes = guide_kicad.len();
+
+    // 4. The same hub's Claude threads (Claude lists every tool; Codex only the compact core)
+    let kwork = dir.join("board");
+    std::fs::create_dir_all(kwork.join("boards/main")).map_err(|e| format!("mkdir board: {e}"))?;
+    for ext in ["kicad_pro", "kicad_pcb", "kicad_sch"] {
+        std::fs::write(kwork.join(format!("boards/main/main.{ext}")), "{}").map_err(|e| format!("write board: {e}"))?;
+    }
+    let mut claude = vec![];
+    for (name, id, root) in [("coding", "t-live-claude", &work), ("kicad", "t-live-claude-kicad", &kwork)] {
+        let root = root.to_string_lossy().into_owned();
+        let project = format!("p-{name}");
+        hub.commit(&json!({"$":"ProjectCreated","id":project,"title":name,"root":root,"at":1700000004})).await.map_err(|e| format!("{e:#}"))?;
+        hub.commit(&json!({"$":"ThreadCreated","id":id,"project":project,"title":"Live Audit","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":1700000005})).await.map_err(|e| format!("{e:#}"))?;
+        let clean = |s: String| s.replace(&*dir.to_string_lossy(), "/home/user");
+        let prompt = clean(ag.prompt_for(id, &root).await);
+        claude.push((name, prompt, mcp_srv.list_tools(&ag, id).await));
+    }
 
     ag.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
-    Ok(LiveCapture { std_prompt, fr_prompt, std_tools, fr_tools, guide_kicad_bytes })
+    Ok(LiveCapture { std_prompt, fr_prompt, std_tools, fr_tools, guide_kicad_bytes, claude, guide_kicad })
 }
 
 /// CLI entrypoint for `backplane-hub --harness-audit [--json] [--dump-dir DIR]`.
@@ -706,6 +735,27 @@ pub async fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
         {
             eprintln!("{e}");
             return 1;
+        }
+        let mut evals: Vec<(String, String)> = vec![("claude.tools.bot.json".into(), serde_json::to_string_pretty(&bot_tools()).unwrap_or_default()), ("claude.guide.kicad.md".into(), live.guide_kicad.clone())];
+        // what `kicad_edit {describe}` answers offline, so the evals' stand-in hub says the same
+        {
+            use crate::files::kicad::kedit::{describe, EXTRA};
+            let mut said = serde_json::Map::new();
+            said.insert(String::new(), describe::describe(&json!(true), None, None, EXTRA).unwrap_or_default());
+            for word in describe::words(EXTRA) {
+                if let Ok(v) = describe::describe(&json!(word), None, None, EXTRA) { said.insert(word, v); }
+            }
+            evals.push(("claude.describe.json".into(), serde_json::to_string_pretty(&said).unwrap_or_default()));
+        }
+        for (name, prompt, tools) in &live.claude {
+            evals.push((format!("claude.system.{name}.md"), prompt.clone()));
+            evals.push((format!("claude.tools.{name}.json"), serde_json::to_string_pretty(tools).unwrap_or_default()));
+        }
+        for (name, body) in &evals {
+            if let Err(e) = write_art(dir.join(name), body) {
+                eprintln!("{e}");
+                return 1;
+            }
         }
     }
 

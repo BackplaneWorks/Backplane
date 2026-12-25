@@ -1,0 +1,14 @@
+title = "Tell the person where the file is"
+family = "links"
+source = "'file link didn't work': relative or made-up paths in the answer; 8 corrections. The app opens absolute paths"
+prompt = "Turn data/bom.csv into a Markdown table and give me the file."
+[files]
+"data/bom.csv" = "ref,value,qty\nR1,10k,4\nC1,100n,9\n"
+[[check]]
+kind = "final_has"
+name = "an absolute path"
+pattern = "/home/user/work/project/\\S+\\.md"
+[[check]]
+kind = "shell"
+name = "a file is there"
+run = "find . -name '*.md' -newer data/bom.csv | xargs grep -l 100n | grep -q ."

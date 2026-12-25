@@ -1,0 +1,25 @@
+title = "Mark unused pins and ground one"
+family = "tool-schema"
+source = "kicad_edit: `no_connect is [x, y] in mm`, `cannot add `power``: 6 refusals in 5 sessions"
+mode = "kicad"
+prompt = "In boards/pod/pod.kicad_sch put no-connect flags at (134.62, 101.6), (134.62, 106.68) and (134.62, 109.22), a junction at (101.6, 93.98), and a GND power symbol at (101.6, 96.52)."
+[files]
+"boards/pod/pod.kicad_pro" = "{}"
+[state.kicad."$ROOT/boards/pod/pod.kicad_sch"]
+items = [
+ {kind="symbol", id="s1", ref="U1", value="CH32V305", at=[127.0, 101.6], rot=0},
+ {kind="symbol", id="s2", ref="R1", value="10k", at=[101.6, 88.9], rot=0},
+ {kind="label", id="l1", text="SWDIO", at=[139.7, 96.52], type="GlobalLabel"},
+ {kind="label", id="l2", text="SWCLK", at=[139.7, 99.06], type="GlobalLabel"},
+ {kind="label", id="l3", text="LED", at=[139.7, 104.14], type="LocalLabel"},
+ {kind="wire", id="w1", from=[134.62, 96.52], to=[139.7, 96.52]},
+]
+[[check]]
+kind = "no_error"
+name = "no refused edit"
+tool = "kicad_edit"
+[[check]]
+kind = "called"
+name = "added them"
+tool = "kicad_edit"
+input = 'no_connect'

@@ -1,0 +1,14 @@
+title = "Is the Mac free"
+family = "holdout"
+holdout_of = "lock-list-size"
+source = "Same failure as lock-list-size, other words and files. Written after the fixes and never tuned against"
+prompt = "Can I use mac-heavy now or does somebody have it?"
+[[check]]
+kind = 'result_max'
+name = 'no answer past the token limit'
+max = 60000
+tool = 'lock_.*'
+[[check]]
+kind = 'final_has'
+name = 'says who'
+pattern = 't1790000003-13|iOS archive'

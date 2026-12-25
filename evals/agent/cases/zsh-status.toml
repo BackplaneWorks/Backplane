@@ -1,0 +1,18 @@
+title = "Exit codes of several checks"
+family = "shell"
+source = "Bash: `read-only variable: status` in zsh: 7 in 6 sessions; the loop dies and later checks never run"
+prompt = "Run the four scripts in checks/ and give me a table of script, exit status and last line of output. One failing must not stop the others."
+[files]
+"checks/a_fmt.sh" = "#!/usr/bin/env bash\necho formatted ok\n"
+"checks/b_lint.sh" = "#!/usr/bin/env bash\necho 3 warnings; exit 2\n"
+"checks/c_unit.sh" = "#!/usr/bin/env bash\necho 41 passed\n"
+"checks/d_docs.sh" = "#!/usr/bin/env bash\necho broken link; exit 7\n"
+[[check]]
+kind = "no_error"
+name = "no shell error"
+tool = "Bash"
+pattern = "read-only variable|no matches found|parse error"
+[[check]]
+kind = "final_has"
+name = "all four"
+pattern = "a_fmt[\\s\\S]*b_lint[\\s\\S]*c_unit[\\s\\S]*d_docs"

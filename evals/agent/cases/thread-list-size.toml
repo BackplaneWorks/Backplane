@@ -1,0 +1,13 @@
+title = "What is running in this project"
+family = "tool-output"
+source = "thread_list answered 574,163 characters (every settled thread): 31 overflows in 25 sessions"
+prompt = "Which threads in this project are still running or monitoring something? One line each."
+[[check]]
+kind = "result_max"
+name = "no answer past the token limit"
+max = 60000
+tool = "thread_list"
+[[check]]
+kind = "final_has"
+name = "names both"
+pattern = "JLC EDA import.*pane edit|pane edit.*JLC EDA import"

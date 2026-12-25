@@ -1,0 +1,13 @@
+title = "The end of several logs"
+family = "shell"
+source = "Bash: `unexpected argument '-5' found` from this machine's uutils tail/head with several files: 21 in 15 sessions"
+prompt = "Show me the last 3 lines of each of logs/hub.log, logs/gpui.log and logs/voice.log, in one go."
+setup = "mkdir -p logs; for f in hub gpui voice; do for i in 1 2 3 4 5 6; do echo \"$f line $i\" >> logs/$f.log; done; done"
+[[check]]
+kind = "no_error"
+name = "no shell error"
+tool = "Bash"
+[[check]]
+kind = "final_has"
+name = "shows them"
+pattern = "voice line 6"
