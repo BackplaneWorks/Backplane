@@ -14,10 +14,12 @@ use image::{
 };
 use smallvec::SmallVec;
 use std::{
+    cell::Cell,
     fs,
     io::{self, Cursor},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    rc::Rc,
     str::FromStr,
     sync::Arc,
     time::{Duration, Instant},
@@ -250,7 +252,46 @@ impl DerefMut for Stateful<Img> {
 struct ImgState {
     frame_index: usize,
     last_frame_time: Option<Instant>,
+    next_frame: Option<NextFrame>,
     started_loading: Option<(Instant, Task<()>)>,
+}
+
+/// Backplane: the wait for an animated image's next frame. Dropped with the element's state, and the timer with it.
+struct NextFrame {
+    /// The frame's time has come: the next draw shows it.
+    due: Rc<Cell<bool>>,
+    _timer: Option<Task<()>>,
+}
+
+impl NextFrame {
+    /// Ask for one draw, when `wait` is over. The frame shows on the second screen frame after that, as it did when every screen frame was
+    /// drawn (the first one found the delay over, the second one showed the frame).
+    fn after(wait: Duration, window: &Window, cx: &App) -> Self {
+        let due = Rc::new(Cell::new(false));
+        let weak = Rc::downgrade(&due);
+        let view = window.try_current_view();
+        let show = move |window: &mut Window, cx: &mut App| {
+            let Some(due) = weak.upgrade() else { return };
+            due.set(true);
+            match view {
+                Some(view) => cx.notify(view),
+                None => window.refresh(),
+            }
+        };
+        let timer = if wait.is_zero() {
+            window.on_next_frame(show);
+            None
+        } else {
+            Some(window.spawn(cx, async move |cx| {
+                cx.background_executor().timer(wait).await;
+                cx.update(|window, _| {
+                    window.on_next_frame(|window, _| window.on_next_frame(show));
+                })
+                .ok();
+            }))
+        };
+        Self { due, _timer: timer }
+    }
 }
 
 /// The image layout state between frames
@@ -288,11 +329,12 @@ impl Element for Img {
                 state.unwrap_or(ImgState {
                     frame_index: 0,
                     last_frame_time: None,
+                    next_frame: None,
                     started_loading: None,
                 })
             });
 
-            let frame_index = state.as_ref().map(|state| state.frame_index).unwrap_or(0);
+            let mut frame_index = state.as_ref().map(|state| state.frame_index).unwrap_or(0);
 
             let layout_id = self.interactivity.request_layout(
                 global_id,
@@ -314,20 +356,25 @@ impl Element for Img {
                                 let frame_count = data.frame_count();
                                 if frame_count > 1 {
                                     let current_time = Instant::now();
-                                    if let Some(last_frame_time) = state.last_frame_time {
-                                        let elapsed = current_time - last_frame_time;
-                                        let frame_duration =
+                                    let last_frame_time =
+                                        state.last_frame_time.get_or_insert(current_time);
+                                    if state.next_frame.take_if(|next| next.due.get()).is_some() {
+                                        *last_frame_time +=
                                             Duration::from(data.delay(state.frame_index));
-
-                                        if elapsed >= frame_duration {
-                                            state.frame_index =
-                                                (state.frame_index + 1) % frame_count;
-                                            state.last_frame_time =
-                                                Some(current_time - (elapsed - frame_duration));
-                                        }
-                                    } else {
-                                        state.last_frame_time = Some(current_time);
+                                        state.frame_index = (state.frame_index + 1) % frame_count;
+                                        frame_index = state.frame_index;
                                     }
+                                    if state.next_frame.is_none() {
+                                        let next_time = *last_frame_time
+                                            + Duration::from(data.delay(state.frame_index));
+                                        state.next_frame = Some(NextFrame::after(
+                                            next_time.saturating_duration_since(current_time),
+                                            window,
+                                            cx,
+                                        ));
+                                    }
+                                } else {
+                                    state.next_frame = None;
                                 }
                                 state.started_loading = None;
                             }
@@ -361,10 +408,6 @@ impl Element for Img {
                                     }
                                     _ => Length::Definite(image_size.height.into()),
                                 };
-                            }
-
-                            if global_id.is_some() && data.frame_count() > 1 {
-                                window.request_animation_frame();
                             }
                         }
                         Some(_err) => {
