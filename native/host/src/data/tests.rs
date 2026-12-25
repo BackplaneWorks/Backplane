@@ -6,6 +6,23 @@ use crate::presenter::Canned;
 use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
 
+#[test]
+fn fleet_update_remembers_nonempty_changes_even_when_malformed() {
+    let valid = json!({"fleet.update": r#"{"n":1}"#});
+    let mut sent = s(&valid, "fleet.update").to_owned();
+    for info in [json!({}), json!({"fleet.update": 42}), json!({"fleet.update": ""}), valid.clone()] {
+        assert_eq!(changed_fleet_update(&info, &mut sent), None);
+        assert_eq!(sent, r#"{"n":1}"#);
+    }
+    let bad = json!({"fleet.update": "{"});
+    assert_eq!(changed_fleet_update(&bad, &mut sent), None);
+    assert_eq!(sent, "{");
+    assert_eq!(changed_fleet_update(&bad, &mut sent), None);
+    assert_eq!(changed_fleet_update(&valid, &mut sent), Some(json!({"n":1})));
+    assert_eq!(changed_fleet_update(&valid, &mut sent), None);
+    assert_eq!(changed_fleet_update(&json!({"fleet.update": "null"}), &mut sent), Some(Value::Null));
+}
+
 struct Fake(Arc<Hub>);
 impl RpcHandler for Fake {
     fn methods(&self) -> &'static [&'static str] { &["project.add", "project.new", "thread.create", "thread.move_project", "thread.modes", "thread.effort", "thread.provider", "ask.answer", "turn.interrupt", "thread.pin", "thread.rename", "thread.detach", "setting.set", "thread.review", "thread.snooze"] }
