@@ -37,7 +37,6 @@ struct DSecRow: Codable, Identifiable, Equatable {
     // a project's
     var kind: String
     var key: String; var running: Int; var needsCount: Int; var threads: [DSecRow]; var icon: String; var css: String; var dots: [DSecDot]; var more: Int
-    var projOff: Bool { off }
     /// a project's threads with no row under it (finished ones, on its page): counted on its row so none seems lost
     var rest: Int = 0
     /// its menu (SectionMenu.swift), the hub's; an older hub sends none
@@ -492,7 +491,7 @@ struct DataWaitingProjectRow: View {
                 let waitText = [r.waitTag, r.waitWhen].filter { !$0.isEmpty }.map { Tr.t($0) }.joined(separator: " · ")
                 Text(waitText).dui(12, weight: .medium).foregroundStyle(r.waitOver ? BackplaneDesign.bad : BackplaneDesign.warn).lineLimit(1).fixedSize()
             }
-        }.padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.projOff ? 0.55 : 1)
+        }.padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off ? 0.55 : 1)
     }
 }
 
@@ -633,7 +632,7 @@ struct DataSectionProject: View {
             if !r.age.isEmpty { Text(r.age).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize() }
             if r.pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim) }
             Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).accessibilityHidden(true)
-        }.padding(.leading, 8).padding(.trailing, 12).frame(minHeight: tall ? 52 : 46).contentShape(Rectangle()).opacity(faded || r.projOff ? 0.55 : 1)
+        }.padding(.leading, 8).padding(.trailing, 12).frame(minHeight: tall ? 52 : 46).contentShape(Rectangle()).opacity(faded || r.off ? 0.55 : 1)
     }
 }
 

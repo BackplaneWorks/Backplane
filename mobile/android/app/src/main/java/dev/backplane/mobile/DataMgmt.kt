@@ -196,28 +196,26 @@ private fun BomEdit(l: JSONObject, close: () -> Unit) {
     var mpn by remember(l) { mutableStateOf(l.optString("mpn")) }
     var said by remember(l) { mutableStateOf("") }
     var last by remember(l) { mutableStateOf<JSONObject?>(null) }
-    run {
-        Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 10.dp).testTag("mgmt.bom.edit"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DMono(Mgmt.refsFit(refs, 28), dcs.onSurface, 13, Modifier.weight(1f), bold = true)
-                Box(Modifier.size(36.dp).clickable(onClick = close).testTag("mgmt.bom.edit.close"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
-            }
-            DMono(listOf(l.optString("value"), Mgmt.pkg(l.optString("footprint"))).filter { it.isNotEmpty() }.joinToString(" · "), dcs.onSurfaceVariant, 11)
-            DField(mpn, { mpn = it }, Msg.gpui_mgmt_bom_mpn_ph, Modifier.testTag("mgmt.bom.edit.mpn"), mono = true)
-            fun write(field: String, value: String, undo: Boolean = false) = scope.launch {
-                said = Msg.gpui_mgmt_bom_writing
-                runCatching { DataClient.bomEdit(refs, field, value) }.onSuccess { r -> last = if (undo) null else r; said = when { undo -> Msg.gpui_mgmt_bom_putback; r.optInt("changed") == 0 -> Msg.gpui_mgmt_bom_nochange
-                    r.optString("via") == "kicad" && r.optString("undo") == "kicad" -> Msg.gpui_mgmt_bom_inkicad; r.optString("via") == "kicad" -> Msg.gpui_mgmt_bom_inkicad_save; else -> Msg.gpui_mgmt_bom_saved_file } }
-                    .onFailure { said = Tr.t(it.message ?: "") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DBtn(Msg.common_save, true, mpn != l.optString("mpn"), Modifier.testTag("mgmt.bom.edit.save")) { write("mpn", mpn.trim()) }
-                DBtn(Msg.gpui_mgmt_bom_dnp, l.optBoolean("dnp"), modifier = Modifier.testTag("mgmt.bom.edit.dnp")) { write("dnp", if (l.optBoolean("dnp")) "no" else "yes") }
-                // the panel's own undo: the old value written back the same way
-                last?.takeIf { it.optInt("changed") > 0 }?.let { r -> DBtn(Msg.gpui_mgmt_bom_undo, false, modifier = Modifier.testTag("mgmt.bom.edit.undo")) { write(r.optString("field"), r.optString("was"), undo = true) } }
-            }
-            if (said.isNotEmpty()) DText(said, dcs.onSurfaceVariant, 13, lines = 3)
+    Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 10.dp).testTag("mgmt.bom.edit"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DMono(Mgmt.refsFit(refs, 28), dcs.onSurface, 13, Modifier.weight(1f), bold = true)
+            Box(Modifier.size(36.dp).clickable(onClick = close).testTag("mgmt.bom.edit.close"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
         }
+        DMono(listOf(l.optString("value"), Mgmt.pkg(l.optString("footprint"))).filter { it.isNotEmpty() }.joinToString(" · "), dcs.onSurfaceVariant, 11)
+        DField(mpn, { mpn = it }, Msg.gpui_mgmt_bom_mpn_ph, Modifier.testTag("mgmt.bom.edit.mpn"), mono = true)
+        fun write(field: String, value: String, undo: Boolean = false) = scope.launch {
+            said = Msg.gpui_mgmt_bom_writing
+            runCatching { DataClient.bomEdit(refs, field, value) }.onSuccess { r -> last = if (undo) null else r; said = when { undo -> Msg.gpui_mgmt_bom_putback; r.optInt("changed") == 0 -> Msg.gpui_mgmt_bom_nochange
+                r.optString("via") == "kicad" && r.optString("undo") == "kicad" -> Msg.gpui_mgmt_bom_inkicad; r.optString("via") == "kicad" -> Msg.gpui_mgmt_bom_inkicad_save; else -> Msg.gpui_mgmt_bom_saved_file } }
+                .onFailure { said = Tr.t(it.message ?: "") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DBtn(Msg.common_save, true, mpn != l.optString("mpn"), Modifier.testTag("mgmt.bom.edit.save")) { write("mpn", mpn.trim()) }
+            DBtn(Msg.gpui_mgmt_bom_dnp, l.optBoolean("dnp"), modifier = Modifier.testTag("mgmt.bom.edit.dnp")) { write("dnp", if (l.optBoolean("dnp")) "no" else "yes") }
+            // the panel's own undo: the old value written back the same way
+            last?.takeIf { it.optInt("changed") > 0 }?.let { r -> DBtn(Msg.gpui_mgmt_bom_undo, false, modifier = Modifier.testTag("mgmt.bom.edit.undo")) { write(r.optString("field"), r.optString("was"), undo = true) } }
+        }
+        if (said.isNotEmpty()) DText(said, dcs.onSurfaceVariant, 13, lines = 3)
     }
 }
 
@@ -271,4 +269,3 @@ private fun ChecksPanel() {
         }
     }
 }
-

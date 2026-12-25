@@ -7,7 +7,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.*
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** The text rules of dictation, in characters (code points), pure: the hub's `edit` frame applied at the thread's mark (place::apply). */
@@ -203,7 +202,7 @@ object DataVoice {
             "always" -> { alwaysWanted = o.optBoolean("want"); if (alwaysWanted && !o.optBoolean("running") && !always) alwaysStart() else if (!alwaysWanted) { always = false; alwaysPaused = "" } }
             // always on started again by the hub: the microphone goes on into the new session
             "audio" -> { val path = o.optString("path"); val link = DataClient.link; if (always && path.isNotEmpty() && link != null) { if (!recorder.active) recorder.start(tid, link); recorder.address(path) } }
-            "page" -> rows = objects(o.optJSONArray("rows"))
+            "page" -> rows = jsonObjects(o.optJSONArray("rows"))
         }
     }
 
@@ -254,11 +253,7 @@ object DataVoice {
     fun deliver(id: Int) {
         val p = pending?.takeIf { it.id == id } ?: return
         pending = null
-        if (p.cmd == "send") {
-            val (imgs, files) = DataClient.takePendingAttachments(p.tid)
-            DataClient.send(p.tid, p.text, images = imgs, reply = DataClient.replying[p.tid], files = files)
-        }
-        val line = if (p.cmd == "send") Msg.voice_cmd_sent else Msg.voice_cmd_cleared; said = p.tid to line
+        val line = Msg.voice_cmd_cleared; said = p.tid to line
         scope.launch { delay(2000); if (said?.second == line) said = null }
     }
     /** Undo: the message stays; its text goes back in front of whatever was dictated since. */
@@ -271,11 +266,10 @@ object DataVoice {
         DataClient.setField(p.tid, TextFieldValue(t, TextRange(t.length)), typed = false)
     }
 
-    private fun objects(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
 
     // ---- Settings, Voice
     suspend fun loadPage() {
-        try { rows = objects(DataClient.call("voice.page").optJSONArray("rows")); pageError = "" } catch (e: Exception) { pageError = e.message ?: "" }
+        try { rows = jsonObjects(DataClient.call("voice.page").optJSONArray("rows")); pageError = "" } catch (e: Exception) { pageError = e.message ?: "" }
     }
     /** A button of the page. `secret-save` is voice.key with the key field's text; `voice-term` sends the term field's text. */
     suspend fun pageAct(action: String, value: String, fields: Map<String, String>) {

@@ -1266,7 +1266,7 @@ export class SettingsModal {
     frag.append(wrap);
   }
 
-  private renderAppearancePage(frag: DocumentFragment, onlyRows?: Set<string>): void {
+  private renderAppearancePage(frag: DocumentFragment): void {
     const card = mkEl("div", "bp-settings-card");
     const themePref = this.cb.onGetThemePref?.() ?? "auto";
     const hubTheme = this.cb.onGetHubTheme?.() ?? "dark";
@@ -1274,108 +1274,100 @@ export class SettingsModal {
     const themeTitle = t("settings.theme", "Theme");
     const langTitle = t("settings.lang", "Language");
 
-    if (!onlyRows || onlyRows.has(themeTitle)) {
-      const darkLabel = t("settings.theme.dark", "Dark");
-      const lightLabel = t("settings.theme.light", "Light");
-      const themeDesc = themePref === "auto"
-        ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}).`
-        : "";
+    const darkLabel = t("settings.theme.dark", "Dark");
+    const lightLabel = t("settings.theme.light", "Light");
+    const themeDesc = themePref === "auto"
+      ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}).`
+      : "";
 
-      card.append(this.makeSegmentedRow(
-        themeTitle,
-        themeDesc,
-        [
-          { value: "auto", label: "Auto" },
-          { value: "dark", label: darkLabel },
-          { value: "light", label: lightLabel },
-        ],
-        themePref,
-        "settings-theme",
-        "general-theme",
-        (next) => {
-          this.cb.onSetThemePref?.(next as WebThemePref);
-          this.render();
-        },
-      ));
-    }
-
-    if (!onlyRows || onlyRows.has("Open in Editor")) {
-      const target = editorTarget();
-      const pick = (next: string) => {
-        try { localStorage.setItem("bp.editor", next); } catch { return; }
+    card.append(this.makeSegmentedRow(
+      themeTitle,
+      themeDesc,
+      [
+        { value: "auto", label: "Auto" },
+        { value: "dark", label: darkLabel },
+        { value: "light", label: lightLabel },
+      ],
+      themePref,
+      "settings-theme",
+      "general-theme",
+      (next) => {
+        this.cb.onSetThemePref?.(next as WebThemePref);
         this.render();
-      };
-      const row = this.makeSegmentedRow(
-        "Open in Editor", "A local handler needs the same path on this computer.",
-        [{ value: "host", label: "Host desktop" }, { value: "local", label: "Local URI handler" }],
-        target === "host" ? "host" : "local", "settings-editor", "general-editor",
-        next => pick(next === "host" ? "host" : "vscode"),
-      );
-      card.append(row);
-      if (target === "host") {
-        const label = row.querySelector('[data-testid="settings-editor-host"]');
-        if (label) this.cb.onGetHostEditor?.().then(name => {
-          label.textContent = name ? "Host · " + name : "Host · unavailable";
-        }).catch(() => {});
-      } else {
-        card.append(this.makeSegmentedRow(
-          "Local editor", "Uses the selected application’s registered URI handler.",
-          [
-            { value: "vscode", label: "VS Code" },
-            { value: "vscode-insiders", label: "Insiders" },
-            { value: "cursor", label: "Cursor" },
-            { value: "windsurf", label: "Windsurf" },
-            { value: "zed", label: "Zed" },
-          ],
-          target, "settings-local-editor", "general-local-editor", pick,
-        ));
-      }
-    }
+      },
+    ));
 
-    if (!onlyRows || onlyRows.has(langTitle)) {
+    const target = editorTarget();
+    const pick = (next: string) => {
+      try { localStorage.setItem("bp.editor", next); } catch { return; }
+      this.render();
+    };
+    const row = this.makeSegmentedRow(
+      "Open in Editor", "A local handler needs the same path on this computer.",
+      [{ value: "host", label: "Host desktop" }, { value: "local", label: "Local URI handler" }],
+      target === "host" ? "host" : "local", "settings-editor", "general-editor",
+      next => pick(next === "host" ? "host" : "vscode"),
+    );
+    card.append(row);
+    if (target === "host") {
+      const label = row.querySelector('[data-testid="settings-editor-host"]');
+      if (label) this.cb.onGetHostEditor?.().then(name => {
+        label.textContent = name ? "Host · " + name : "Host · unavailable";
+      }).catch(() => {});
+    } else {
       card.append(this.makeSegmentedRow(
-        langTitle,
-        "",
+        "Local editor", "Uses the selected application’s registered URI handler.",
         [
-          { value: "auto", label: t("settings.lang.auto", "Automatic") },
-          { value: "en", label: t("settings.lang.en", "English") },
-          { value: "es", label: t("settings.lang.es", "Español") },
-          { value: "ja", label: t("settings.lang.ja", "日本語") },
+          { value: "vscode", label: "VS Code" },
+          { value: "vscode-insiders", label: "Insiders" },
+          { value: "cursor", label: "Cursor" },
+          { value: "windsurf", label: "Windsurf" },
+          { value: "zed", label: "Zed" },
         ],
-        localePref,
-        "settings-locale",
-        "general-language",
-        (next) => {
-          this.cb.onSetLocalePref?.(next as WebLocalePref);
-          this.render();
-        },
+        target, "settings-local-editor", "general-local-editor", pick,
       ));
     }
+
+    card.append(this.makeSegmentedRow(
+      langTitle,
+      "",
+      [
+        { value: "auto", label: t("settings.lang.auto", "Automatic") },
+        { value: "en", label: t("settings.lang.en", "English") },
+        { value: "es", label: t("settings.lang.es", "Español") },
+        { value: "ja", label: t("settings.lang.ja", "日本語") },
+      ],
+      localePref,
+      "settings-locale",
+      "general-language",
+      (next) => {
+        this.cb.onSetLocalePref?.(next as WebLocalePref);
+        this.render();
+      },
+    ));
 
     const streamerTitle = t("settings.streamer", "Streamer mode");
-    if (!onlyRows || onlyRows.has(streamerTitle)) {
-      const streamerOn = this.getStreamer();
-      const streamerRow = this.makeSwitchRow(
-        streamerTitle,
-        "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
-        streamerOn,
-        "settings-streamer",
-        "general-streamer",
-        (next) => {
-          this.setStreamer(next);
-          this.render();
-        },
-      );
-      const example = mkEl("div", "bp-settings-row-detail", "Preview · sam@example.org · /home/sam/board");
-      if (streamerOn) {
-        const counts = mkEl("span", "bp-streamer-counts", "…");
-        example.append(mkEl("br"), "Projects / accounts / groups · ", counts);
-      }
-      streamerRow.querySelector(".bp-settings-row-info")!.append(example);
-      card.append(streamerRow);
+    const streamerOn = this.getStreamer();
+    const streamerRow = this.makeSwitchRow(
+      streamerTitle,
+      "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
+      streamerOn,
+      "settings-streamer",
+      "general-streamer",
+      (next) => {
+        this.setStreamer(next);
+        this.render();
+      },
+    );
+    const example = mkEl("div", "bp-settings-row-detail", "Preview · sam@example.org · /home/sam/board");
+    if (streamerOn) {
+      const counts = mkEl("span", "bp-streamer-counts", "…");
+      example.append(mkEl("br"), "Projects / accounts / groups · ", counts);
     }
+    streamerRow.querySelector(".bp-settings-row-info")!.append(example);
+    card.append(streamerRow);
     if (card.childElementCount > 0) {
-      if (!onlyRows) this.appendGroupHeading(frag, "This browser");
+      this.appendGroupHeading(frag, "This browser");
       frag.append(card);
     }
   }
@@ -2545,38 +2537,30 @@ export class SettingsModal {
     frag.append(sec);
   }
 
-  private renderDevicesPage(frag: DocumentFragment, onlyRows?: Set<string>): void {
-    const showSelf = !onlyRows || onlyRows.has("This browser");
-    const showPaired = !onlyRows || onlyRows.has("Paired devices") || this.devicesRows.some((r) => onlyRows.has(r.title || r.head || ""));
+  private renderDevicesPage(frag: DocumentFragment): void {
+    // This browser (session logout)
+    const selfHead = mkEl("div", "bp-settings-subhead", "This browser");
+    frag.append(selfHead);
 
-    if (showSelf) {
-      // This browser (session logout)
-      const selfHead = mkEl("div", "bp-settings-subhead", "This browser");
-      frag.append(selfHead);
+    const selfRow = mkEl("div", "bp-settings-row");
+    this.applyRowHighlight(selfRow, "machines-this-browser");
+    const selfInfo = mkInfo("Browser session", "Signs out and revokes this browser.");
+    const selfDetail = selfInfo.lastElementChild as HTMLElement;
 
-      const selfRow = mkEl("div", "bp-settings-row");
-      this.applyRowHighlight(selfRow, "machines-this-browser");
-      const selfInfo = mkInfo("Browser session", "Signs out and revokes this browser.");
-      const selfDetail = selfInfo.lastElementChild as HTMLElement;
-
-      const logoutBtn = mkBtn("primary stop");
-      logoutBtn.textContent = t("agy.signout", "Sign out");
-      logoutBtn.setAttribute("data-testid", "logout-btn");
-      logoutBtn.addEventListener("click", () => {
-        logoutBtn.disabled = true;
-        void this.cb.onLogout().catch(() => {
-          selfDetail.setAttribute("role", "alert");
-          selfDetail.className = "bp-settings-row-detail bp-bad";
-          selfDetail.textContent = t("web.logout.failed", "Could not confirm sign-out. Try again.");
-          logoutBtn.disabled = false;
-        });
+    const logoutBtn = mkBtn("primary stop");
+    logoutBtn.textContent = t("agy.signout", "Sign out");
+    logoutBtn.setAttribute("data-testid", "logout-btn");
+    logoutBtn.addEventListener("click", () => {
+      logoutBtn.disabled = true;
+      void this.cb.onLogout().catch(() => {
+        selfDetail.setAttribute("role", "alert");
+        selfDetail.className = "bp-settings-row-detail bp-bad";
+        selfDetail.textContent = t("web.logout.failed", "Could not confirm sign-out. Try again.");
+        logoutBtn.disabled = false;
       });
-      selfRow.append(selfInfo, logoutBtn);
-      frag.append(selfRow);
-    }
-
-    if (!showPaired) return;
-
+    });
+    selfRow.append(selfInfo, logoutBtn);
+    frag.append(selfRow);
     // Paired devices from hub
     const devHead = mkEl("div", "bp-settings-subhead", "Paired devices");
     this.applyRowHighlight(devHead, "machines-paired");
@@ -2596,9 +2580,7 @@ export class SettingsModal {
       return;
     }
 
-    const visibleDevices = !onlyRows || onlyRows.has("Paired devices")
-      ? this.devicesRows
-      : this.devicesRows.filter((r) => onlyRows.has(r.title || r.head || ""));
+    const visibleDevices = this.devicesRows;
 
     if (visibleDevices.length === 0) {
       const empty = mkEl("div", "bp-settings-empty", "No paired devices listed.");
@@ -2648,10 +2630,8 @@ export class SettingsModal {
       }
     }
 
-    if (!onlyRows) {
-      const note = mkEl("div", "bp-settings-footnote", "Pair new browsers or phones, configure Tailscale HTTPS forwarding, or revoke access in desktop or mobile Settings → Devices.");
-      frag.append(note);
-    }
+    const note = mkEl("div", "bp-settings-footnote", "Pair new browsers or phones, configure Tailscale HTTPS forwarding, or revoke access in desktop or mobile Settings → Devices.");
+    frag.append(note);
   }
 
   private renderRingPage(frag: DocumentFragment): void {

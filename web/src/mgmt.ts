@@ -1955,9 +1955,6 @@ export class MgmtStrip {
             if (!activeLayers.includes(l.layer)) {
               this.planShownLayers = activeLayers.length >= 2 ? [activeLayers[0], l.layer] : [...activeLayers, l.layer];
             }
-          } else {
-            this.planGridMode = "single";
-            this.planShownLayers = [l.layer];
           }
           this.render();
         });

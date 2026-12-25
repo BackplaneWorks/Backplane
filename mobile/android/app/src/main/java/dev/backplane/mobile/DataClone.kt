@@ -79,9 +79,6 @@ object Clones {
     suspend fun signIn() { signin = CloneSignin.of(DataClient.call("clone.signin", JSONObject().put("restart", true))) }
 }
 
-/** The hub's words for a phase, a hint or a refusal, in the app's language where the catalog has them. */
-private fun hubWords(s: String) = Tr.t(s)
-
 @Composable
 internal fun ModeSwitch(clone: Boolean, set: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -136,7 +133,7 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
         DField(typed, { typed = it; picked = null; name = null; err = "" }, Msg.android_clone_repo_hint, Modifier.testTag("clone.repo"), mono = true)
         val r = repos
         if (picked == null && r != null) {
-            if (r.showsHint) DMono(hubWords(r.hint), dfaint, 12, Modifier.testTag("clone.hint"), lines = 3)
+            if (r.showsHint) DMono(Tr.t(r.hint), dfaint, 12, Modifier.testTag("clone.hint"), lines = 3)
             if (r.offersSignin) DBtn(Msg.android_clone_signin, false, modifier = Modifier.testTag("clone.signin")) { signing = true; scope.launch { runCatching { Clones.signIn() }.onFailure { err = it.message ?: "" } } }
             if (r.loading && r.repos.isEmpty()) DMono(Msg.android_clone_loading, dfaint, 12)
             r.repos.forEach { x ->
@@ -172,8 +169,8 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
             }
         }
         // a refusal for this folder (or an address the hub can't read, once nothing is suggested for it)
-        if (d != null && d.error.isNotEmpty() && (d.known || r?.repos.isNullOrEmpty())) Text(streamed(hubWords(d.error)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.dest.error"))
-        if (err.isNotEmpty()) Text(streamed(hubWords(err)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.error"))
+        if (d != null && d.error.isNotEmpty() && (d.known || r?.repos.isNullOrEmpty())) Text(streamed(Tr.t(d.error)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.dest.error"))
+        if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.error"))
         DBtn(Msg.android_clone_go, true, d != null && d.known && d.ok && d.repo.isNotEmpty() && !busy, Modifier.testTag("clone.go")) {
             val go = d ?: return@DBtn
             busy = true; err = ""
@@ -206,7 +203,7 @@ private fun SigninPanel() {
         when {
             s == null || (s.state == "starting" && s.code.isEmpty()) -> DMono(Msg.android_clone_signin_wait, dfaint, 12)
             s.state == "done" -> DMono(Msg.android_clone_signin_done, dok, 13, Modifier.testTag("clone.signin.done"))
-            s.state == "failed" || s.state == "cancelled" -> DMono(if (s.error.isNotEmpty()) hubWords(s.error) else Msg.android_clone_signin_failed, dcs.error, 12, lines = 3)
+            s.state == "failed" || s.state == "cancelled" -> DMono(if (s.error.isNotEmpty()) Tr.t(s.error) else Msg.android_clone_signin_failed, dcs.error, 12, lines = 3)
             else -> {
                 DMono(Msg.android_clone_signin_code, dcs.onSurfaceVariant, 12, lines = 2)
                 if (s.code.isNotEmpty()) {
@@ -229,12 +226,12 @@ private fun CloneProgress(j: CloneJob, signing: Boolean, setSigning: (Boolean) -
     Text(streamed(j.name.ifEmpty { j.repo }), color = dcs.onSurface, fontFamily = BpMono, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("clone.job.title"))
     if (j.destShown.isNotEmpty()) DMono(j.destShown, dfaint, 12, lines = 2)
     // a failure says why in its error; the phase it stopped in is not news
-    if (j.phase.isNotEmpty() && j.state != "failed") DMono(hubWords(j.phase), dcs.onSurfaceVariant, 13, Modifier.testTag("clone.job.phase"))
+    if (j.phase.isNotEmpty() && j.state != "failed") DMono(Tr.t(j.phase), dcs.onSurfaceVariant, 13, Modifier.testTag("clone.job.phase"))
     if (j.running) { val p = j.pct; if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("clone.job.bar")) else LinearProgressIndicator({ p / 100f }, Modifier.fillMaxWidth().testTag("clone.job.bar")) }
     if (j.detail.isNotEmpty()) DMono(j.detail, dfaint, 12, Modifier.testTag("clone.job.detail"))
-    if (j.error.isNotEmpty()) Text(streamed(hubWords(j.error)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.job.error"))
-    j.notes.forEach { DMono(hubWords(it), dcs.onSurface, 12, Modifier.testTag("clone.job.note"), lines = 6) }
-    if (err.isNotEmpty()) Text(streamed(hubWords(err)), color = dcs.error, fontSize = 13.sp)
+    if (j.error.isNotEmpty()) Text(streamed(Tr.t(j.error)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.job.error"))
+    j.notes.forEach { DMono(Tr.t(it), dcs.onSurface, 12, Modifier.testTag("clone.job.note"), lines = 6) }
+    if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontSize = 13.sp)
     if (signing) SigninPanel()
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         when {

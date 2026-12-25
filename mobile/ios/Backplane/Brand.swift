@@ -7,6 +7,10 @@ import SwiftUI
 // (src/web/favicon-light.svg, the #922 light-mode fix; scripts/icons.sh).
 // The web draws it 24 x 24 in the sidebar and phone headers.
 enum BrandArt {
+    static func rgb(_ v: Int) -> Color {
+        Color(red: Double((v >> 16) & 255) / 255, green: Double((v >> 8) & 255) / 255, blue: Double(v & 255) / 255)
+    }
+
     static let viewBox: CGFloat = 256
     static let tx: CGFloat = 26.950
     static let ty: CGFloat = 33.004
@@ -19,10 +23,6 @@ struct BrandMark: View {
     // the web's .conn square on the mark's corner (style.css .brand-mark .conn): nil draws none
     var conn: Bool? = nil
     @Environment(\.colorScheme) private var scheme
-
-    private func rgb(_ v: Int) -> Color {
-        Color(red: Double((v >> 16) & 255) / 255, green: Double((v >> 8) & 255) / 255, blue: Double(v & 255) / 255)
-    }
 
     var body: some View {
         let dark = scheme == .dark
@@ -39,10 +39,10 @@ struct BrandMark: View {
         .overlay(alignment: .bottomTrailing) {
             if let on = conn {
                 // 7 px square, a 1 px ring in the panel colour and a 1 px halo; right -2, bottom -1
-                Rectangle().fill(rgb(on ? (dark ? 0x58c28a : 0x1c8550) : (dark ? 0xf06a6a : 0xc93434)))
+                Rectangle().fill(BrandArt.rgb(on ? (dark ? 0x58c28a : 0x1c8550) : (dark ? 0xf06a6a : 0xc93434)))
                     .frame(width: 7, height: 7)
                     .padding(2)
-                    .background(rgb(dark ? 0x13161b : 0xf1f0ec))
+                    .background(BrandArt.rgb(dark ? 0x13161b : 0xf1f0ec))
                     .offset(x: 3, y: 2)
             }
         }

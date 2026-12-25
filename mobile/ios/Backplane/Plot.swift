@@ -607,14 +607,6 @@ final class PlotStore {
         ? ProcessInfo.processInfo.environment["BACKPLANE_QUALIFICATION_DROP_PLOTS"] ?? "" : ""
     #endif
 
-    // A dedicated simulator may withhold incoming geometry to qualify actual
-    // loading UX while the real socket remains healthy. Retry ends the drop.
-    func resumeQualificationDelivery() {
-        #if DEBUG && targetEnvironment(simulator)
-        qualificationDrop = ""
-        #endif
-    }
-
     func cachedMesh(_ key: String) -> MeshFrame? { assets.frame(key) }
 
     // The view on show: the hub's keys of the plots it shows (`viewer.watch` answers them), nil while its watch is on its way.
@@ -629,9 +621,6 @@ final class PlotStore {
     @ObservationIgnored private var disk: [String: Any]?
     /// The latest watch (`begin`): only its answer opens the gate
     @ObservationIgnored private var watching = 0
-    /// A 3D model's frames other than the model (`parts`, `part`: kicad's native board mesher streams the parts after the board), already
-    /// gated to the view on show; the parts' decoding hooks in here. A `parts` frame may come alone when the phone's kept model was the board.
-    @ObservationIgnored var more: ((String, [String: Any]) -> Void)?
     private func wanted(_ key: String) -> Bool? { accept.map { $0.contains(key) } }
     private func park(_ key: String, _ o: [String: Any]?, _ f: PlotFrame?) {
         // a newer plot or model replaces the parked one of its key; a model's parts all wait, in order
@@ -761,7 +750,7 @@ final class PlotStore {
             guard drop != "all", !(drop == "mesh" && solid) else { return }
             // a note about the model (parts with no 3D model) is not a model
             if o["none"] is String || solid {
-                // a model's other frames (its parts streaming in after it, `parts`/`part`) pass the same gate to `more`; a bare note does not
+                // A model and its streamed parts pass through the same routing checks.
                 if solid && o["none"] == nil && o["mesh"] == nil && !PlotStore.isPart(o) { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated { guard gen == self.generation else { return }; self.route(o) } }
                 return
@@ -829,7 +818,7 @@ final class PlotStore {
         switch wanted(key) { case .none: park(key, o, nil); return; case .some(false): return; default: break }
         let fam = (o["fam"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? key
         let solid = key.hasPrefix("2|") || key.hasPrefix("3|") || key.hasPrefix("4|")
-        if solid && PlotStore.isPart(o) { parts.receive(key, o); more?(key, o); return } // parts after (or without) the model: for the view on show only
+        if solid && PlotStore.isPart(o) { parts.receive(key, o); return } // parts after (or without) the model: for the view on show only
         let assets = self.assets, meshQueue = self.meshQueue, gen = generation, slot = self.slot
         guard let ticket = solid ? assets.issue(key, epoch: assets.epoch()) : 0 else { return }
         let previous = solid ? assets.frame(key)?.mesh : nil

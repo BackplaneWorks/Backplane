@@ -6,7 +6,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -77,7 +76,6 @@ object HubRescue {
 
     // ---- the hub's answers (a JSON null reads as "", which org.json's optString would not)
     private fun JSONObject.str(k: String) = if (isNull(k)) "" else opt(k).toString()
-    private fun objects(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
     private fun json(body: String) = runCatching { JSONObject(body) }.getOrNull()
 
     fun notice(o: JSONObject?) = if (o == null) HubNotice() else HubNotice(o.str("text"), o.str("tone"))
@@ -86,9 +84,9 @@ object HubRescue {
         if (code == 401) return HubFetch.Refused(o?.str("text").orEmpty())
         if (code !in 200..299 || o == null || !o.has("guard")) return HubFetch.Unreachable
         val g = o.optJSONObject("guard")
-        val actions = objects(g?.optJSONArray("actions")).map { a -> HubAction(a.str("id"), a.str("label").ifEmpty { a.str("id") }, a.str("text")) }
+        val actions = jsonObjects(g?.optJSONArray("actions")).map { a -> HubAction(a.str("id"), a.str("label").ifEmpty { a.str("id") }, a.str("text")) }
         // oldest first on the wire, `at` in seconds; newest first here
-        val incidents = objects(o.optJSONArray("incidents")).map { HubIncident(it.optLong("at") * 1000, it.str("what"), it.str("why"), it.str("did")) }.reversed()
+        val incidents = jsonObjects(o.optJSONArray("incidents")).map { HubIncident(it.optLong("at") * 1000, it.str("what"), it.str("why"), it.str("did")) }.reversed()
         return HubFetch.Got(HubStatus(g != null, g?.let { it.str("text").ifEmpty { it.str("state") } }.orEmpty(), actions, incidents, o.optJSONObject("notice")?.let(::notice)))
     }
     fun reply(code: Int, body: String): HubReply {

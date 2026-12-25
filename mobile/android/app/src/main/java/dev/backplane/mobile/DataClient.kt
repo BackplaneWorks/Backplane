@@ -1981,7 +1981,6 @@ object DataClient {
     suspend fun botDelete(bot: String) { call("bot.delete", JSONObject().put("bot", bot)); loadBots() }
     /** Delete room (`room.delete`; the row asked first), and the list is read again. */
     suspend fun roomDelete(room: String) { call("room.delete", JSONObject().put("room", room)); loadBots() }
-    suspend fun botSay(bot: String, text: String) { call("bot.say", JSONObject().put("bot", bot).put("text", text).put("clientId", UUID.randomUUID().toString())) }
 
     // alerts: only what the hub's gate lets through reaches here (native/host/src/push): all transports share one renderer
     private val alertTag get() = PhonePush.tag(usingKey)
@@ -2083,7 +2082,6 @@ object DataClient {
     }
     suspend fun bomEdit(refs: List<String>, field: String, value: String): JSONObject =
         call("mgmt.bom.edit", JSONObject().put("project", mgmtProject).put("refs", org.json.JSONArray(refs)).put("field", field).put("value", value))
-    suspend fun lifePart(key: String): JSONObject = call("mgmt.life.part", JSONObject().put("project", mgmtProject).put("key", key))
     suspend fun checksFix(id: String): String = call("kicad.checks.fix", JSONObject().put("project", mgmtProject).put("id", id)).optString("text")
     suspend fun checksFocus(id: String) { call("kicad.checks.focus", JSONObject().put("project", mgmtProject).put("id", id)) }
     suspend fun planGet(pro: String, board: Boolean = true): JSONObject =
@@ -2200,8 +2198,7 @@ object DataClient {
     data class Entry(val dir: Boolean, val size: Long, val name: String)
     suspend fun entries(tid: String, path: String): List<Entry> = call("files.entries", JSONObject().put("thread", tid).put("path", path)).optJSONArray("entries")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Entry(it.optBoolean("dir"), it.optLong("size"), it.optString("name")) } } ?: emptyList()
     data class Mech(val parts: List<String>, val renders: List<String>)
-    private fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
-    suspend fun mech(tid: String): Mech { val r = call("mech.list", JSONObject().put("thread", tid)); return Mech(strings(r.optJSONArray("parts")), strings(r.optJSONArray("renders"))) }
+    suspend fun mech(tid: String): Mech { val r = call("mech.list", JSONObject().put("thread", tid)); return Mech(r.optJSONArray("parts").strictStrings(), r.optJSONArray("renders").strictStrings()) }
     data class SolidCraftWebStatus(val installed: Boolean, val version: String, val size: Long, val installing: Boolean, val copy: Boolean, val state: String, val note: String, val done: Long, val total: Long)
     private fun parseSolidCraftWeb(r: JSONObject): SolidCraftWebStatus {
         val inst = r.optJSONObject("install")

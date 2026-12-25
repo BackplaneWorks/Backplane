@@ -1,3 +1,4 @@
+import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { editorButton } from "./editor";
 // Thread timeline matching GPUI native-chat.png:
@@ -231,24 +232,7 @@ export interface ChatCallbacks {
   hasProjects?: () => boolean;
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function makeTinyIcon(paths: string[]): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
+const makeTinyIcon = (paths: string[]) => pathIcon(paths, 12);
 
 function toMs(ts: number): number {
   return ts < 10_000_000_000 ? ts * 1000 : ts;

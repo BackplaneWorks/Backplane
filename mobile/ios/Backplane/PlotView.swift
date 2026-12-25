@@ -1613,10 +1613,3 @@ extension Color {
         self.init(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 }
-
-
-private func plotError(_ raw: String, _ lang: String) -> String {
-    if raw.hasPrefix("@bp.file-missing:") { return Tr.viewer_file_missing(name: String(raw.dropFirst(17))) }
-    if raw == "@bp.file-unread" { return Tr.k("viewer.file.unread") }
-    return Tr.t(raw)
-}

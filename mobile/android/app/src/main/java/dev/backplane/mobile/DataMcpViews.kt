@@ -40,7 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private fun org.json.JSONArray?.items(): List<JSONObject> = McpPage.objs(this)
+private fun org.json.JSONArray?.items(): List<JSONObject> = jsonObjects(this)
 
 /** A small chip: lit (the accent), the page's main one (outlined in the accent), or plain. */
 @Composable

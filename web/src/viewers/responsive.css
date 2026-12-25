@@ -3,13 +3,10 @@
    Square corners, desktop palette tokens from assets/web/style.css. */
 
 .bp-viewer-pane {
-  display: flex;
-  flex-direction: column;
   width: 48%;
   min-width: 340px;
   background: var(--panel);
   border-left: 1px solid var(--rule);
-  min-height: 0;
   overflow: hidden;
 }
 

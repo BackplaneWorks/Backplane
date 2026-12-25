@@ -81,8 +81,6 @@ class TermScreen(cols: Int = 80, rows: Int = 24) {
         }
     }
 
-    /** The phone cuts the screen to a size locally (its own full-screen view): the hub then sends a snapshot at the new size. */
-    fun resized(cols: Int, rows: Int) { if (cols != vt.cols() || rows != vt.rows()) { vt.resize(cols, rows); rev++ } }
 
     /** The state words: running, done N, exited N, stopped. */
     val stateLine get() = if (state.isEmpty()) (if (running) "running" else "") else state

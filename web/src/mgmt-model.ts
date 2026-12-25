@@ -1045,27 +1045,7 @@ export function planZoomCamera(cam: PlanCamera, factor: number, mx: number, my: 
 }
 
 export function planPolylineMidpoint(pts: Array<[number, number]>): [number, number] | null {
-  if (pts.length === 0) return null;
-  if (pts.length === 1) return pts[0];
-  let total = 0;
-  for (let i = 0; i + 1 < pts.length; i++) {
-    total += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-  }
-  if (total < 1e-6) return pts[0];
-  const target = total * 0.5;
-  let acc = 0;
-  for (let i = 0; i + 1 < pts.length; i++) {
-    const segLen = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-    if (acc + segLen >= target && segLen > 1e-9) {
-      const t = (target - acc) / segLen;
-      return [
-        pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t,
-        pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t,
-      ];
-    }
-    acc += segLen;
-  }
-  return pts[pts.length - 1];
+  return planPolylinePointAt(pts, 0.5);
 }
 
 export function planInsertVertex(
@@ -1305,18 +1285,6 @@ function planRectsOverlap(a: [number, number, number, number], b: [number, numbe
   return !(a[2] <= b[0] || a[0] >= b[2] || a[3] <= b[1] || a[1] >= b[3]);
 }
 
-function planPointInRing(x: number, y: number, ring: Array<[number, number]>): boolean {
-  if (ring.length < 3) return false;
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i];
-    const [xj, yj] = ring[j];
-    const intersect = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
 export function planPourLabelPoint(
   outer: Array<[number, number]>,
   holes: Array<Array<[number, number]>>,
@@ -1341,7 +1309,7 @@ export function planPourLabelPoint(
     }
   }
   for (const c of cands) {
-    if (planPointInRing(c[0], c[1], outer) && !holes.some((h) => planPointInRing(c[0], c[1], h))) {
+    if (pointInRing(c[0], c[1], outer) && !holes.some((h) => pointInRing(c[0], c[1], h))) {
       return c;
     }
   }
