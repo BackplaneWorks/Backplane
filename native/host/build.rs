@@ -60,6 +60,9 @@ fn main() {
     web_assets();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/fold_inputs.rs");
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    let deps = fold_inputs::deps(&fs::read_to_string("Cargo.lock").unwrap(), &fs::read_to_string("Cargo.toml").unwrap());
     let mut out = String::new();
     for (name, _, _) in fold_inputs::FOLDS {
         let files = fold_inputs::inputs(name);
@@ -70,7 +73,7 @@ fn main() {
                 fs::read_to_string(Path::new("src").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"))
             })
             .collect();
-        out.push_str(&format!("pub const {name}: u64 = {};\n", fold_inputs::stamp(texts.iter().map(String::as_str))));
+        out.push_str(&format!("pub const {name}: u64 = {};\n", fold_inputs::stamp(texts.iter().chain([&deps]).map(String::as_str))));
     }
     write_if_changed(&Path::new(&env::var("OUT_DIR").unwrap()).join("fold_stamps.rs"), &out);
     // Windows: the logo and VERSIONINFO of backplane-hub.exe (and every other binary of this crate)

@@ -36,10 +36,13 @@ pub const INFRA: &[(&str, &str)] = &[
 ];
 /// One input's reach that is not part of its fold: (input, reach, why). Each is a decision somebody made, so a new reach stops and asks.
 pub const NOT_INPUT: &[(&str, &str, &str)] = &[
+    ("bots/catrig.rs", "include", "the rigs a phone draws, answered when asked for; the fold's of_event() reads none of them"),
+    ("model.rs", "file::voice/mark.rs", "shows a spoken message's words when a row is read (parse_row); the fold keeps line numbers, never a row"),
     ("model.rs", "crate::plat::fs", "FileExt::read_exact_at for disk-backed model.bin reads; no fold logic"),
     ("commands/fold.rs", "crate::settings::fallback::hold_key", "the key prefix a query (holds_of) reads by, when asked; the fold stores each logged key as it came"),
     ("state/host.rs", "crate::guard", "guard::Folding marks a fold in progress for /healthz; it reads nothing and decides nothing"),
     ("agents/wake.rs", "crate::guard::safe", "safe mode holds a wake back as it fires (Book::fire); Book::apply reads only the log line"),
+    ("agents/wake.rs", "crate::settings::models::sanitize_model_now", "the model a plan's one turn goes back to, as the turn ends (plan_once_end); Book::apply reads only the log line"),
     ("agents/wake.rs", "crate::plat::fs::is_abs", "checks a wake tool's file target when it is asked for (error()); Book::apply reads only the log line"),
     ("agents/wake.rs", "super::launch", "the text of a wake as it fires; Book::apply reads only the log line"),
     ("agents/wake.rs", "super::lines", "the id of a new wake; Book::apply reads only the log line"),
@@ -69,7 +72,25 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("state/host.rs", "crate::present::sections::warm_hardware_cache_async", "background cache warm-up after boot; nothing from it is folded or saved"),
 ];
 
-/// A file's code: everything before its test module, with blank lines and whole-line comments dropped and indentation ignored. Editing a test or a comment refolds nothing.
+/// The crates that read and write every fold's lines and values: their versions, and the features asked of them here (`arbitrary_precision` decides how a number folds), are in every
+/// stamp. They change about once a year. Another crate an input starts to use is asked about by a test below.
+pub const DEPS: &[&str] = &["serde", "serde_core", "serde_json"];
+pub const NOT_DEPS: &[(&str, &str)] = &[
+    ("anyhow", "errors; nothing folded holds one"),
+    ("libc", "asks the machine; nothing folded holds an answer"),
+    ("tokio", "runs the hub's tasks; a fold is one plain loop"),
+];
+pub fn deps(lock: &str, toml: &str) -> String {
+    let mut out = String::new();
+    for d in DEPS {
+        let rest = lock.replace('\r', ""); let rest = rest.split_once(&format!("name = \"{d}\"\nversion = \"")).unwrap_or_else(|| panic!("{d} is not in Cargo.lock")).1;
+        out.push_str(&format!("{d} {}\n", &rest[..rest.find('"').unwrap()]));
+        for l in toml.lines().filter(|l| l.split('=').next().is_some_and(|k| k.trim() == *d)) { out.push_str(l.trim()); out.push('\n'); }
+    }
+    out
+}
+
+/// A file's code: all of it but its test modules, with blank lines and whole-line comments dropped and indentation ignored. Editing a test or a comment refolds nothing.
 pub fn code(s: &str) -> String {
     let mut out = String::new(); let mut lines = s.lines().peekable();
     while let Some(l) = lines.next() {
@@ -77,8 +98,14 @@ pub fn code(s: &str) -> String {
         if t.starts_with("#[cfg(test)]") {
             let after = t["#[cfg(test)]".len()..].trim();
             let next = if after.is_empty() { lines.peek().map_or("", |n| n.trim()) } else { after };
-            if next.starts_with("mod ") || next.starts_with("pub mod ") { break } // only the test module ends the code: an early `#[cfg(test)] use` must not cut a fold out of its own stamp
+            // only a test module is left out, up to its closing brace at the line's start: neither an early `#[cfg(test)] use` nor code below the tests may fall out of the stamp
+            if next.starts_with("mod ") || next.starts_with("pub mod ") {
+                if after.is_empty() { lines.next(); }
+                if !next.ends_with(';') && !next.ends_with('}') { for l in lines.by_ref() { if l.starts_with('}') { break } } }
+                continue
+            }
         }
+        if t.starts_with("#[cfg(all(test,") { for l in lines.by_ref() { if l.starts_with('}') { break } } continue } // an item for some test builds, to its closing brace
         if t.is_empty() || t.starts_with("//") { continue }
         out.push_str(t); out.push('\n');
     }
@@ -90,7 +117,7 @@ pub fn stamp<'a>(texts: impl Iterator<Item = &'a str>) -> u64 {
     h | 1 // never 0, which is what a checkpoint from before stamps reads as
 }
 
-/// The paths a file's code reaches: `crate::a::b`, `super::a`, `use super::{a, b::c}`, and `mod a;`.
+/// The paths a file's code reaches: `crate::a::b`, `super::a`, `use super::{a, b::c}`, `mod a;` (`file::<path>` when `#[path]` says where it is), and `include` for a file compiled in.
 pub fn reaches(src: &str) -> Vec<String> {
     let c = code(src); let mut out = vec![];
     let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
@@ -108,7 +135,14 @@ pub fn reaches(src: &str) -> Vec<String> {
             } else { let p = path_of(rest); if !p.is_empty() { out.push(format!("{root}{p}")) } else if rest.starts_with('*') { out.push(format!("{root}*")) } }
         }
     }
-    for l in c.lines() { let t = l.strip_prefix("pub ").unwrap_or(l); if let Some(n) = t.strip_prefix("mod ") { if let Some(n) = n.strip_suffix(';') { out.push(format!("mod::{n}")) } } }
+    let mut at: Option<&str> = None;
+    for l in c.lines() {
+        let mut t = l; while let Some((a, rest)) = t.strip_prefix("#[").and_then(|r| r.split_once(']')) { if let Some(p) = a.strip_prefix("path = \"") { at = Some(p.trim_end_matches('"')); } t = rest.trim_start(); }
+        if t.is_empty() { continue } // an attribute on its own line belongs to the next one
+        let t = t.strip_prefix("pub(crate) ").or(t.strip_prefix("pub ")).unwrap_or(t); let path = at.take();
+        if let Some(n) = t.strip_prefix("mod ").and_then(|n| n.split_once(';')) { out.push(path.map_or_else(|| format!("mod::{}", n.0), |p| format!("file::{p}"))) }
+    }
+    if ["include", "include_str", "include_bytes"].iter().any(|m| c.contains(&format!("{m}!("))) { out.push("include".into()) }
     out.sort(); out.dedup(); out
 }
 /// The module part of a path: lower-case segments, up to the first type or anything else.
@@ -129,6 +163,10 @@ mod tests {
     /// The source file a reach lands in, longest match first.
     fn resolve(root: &Path, from: &str, reach: &str) -> Option<String> {
         let dir = Path::new(from).parent().unwrap_or(Path::new(""));
+        if let Some(p) = reach.strip_prefix("file::") { // as `#[path]` finds it: from the file's own folder
+            let mut v: Vec<&str> = dir.to_str()?.split('/').filter(|s| !s.is_empty()).collect(); for s in p.split('/') { if s == ".." { v.pop(); } else { v.push(s) } }
+            let f = v.join("/"); return root.join(&f).is_file().then_some(f)
+        }
         let in_mod = from.ends_with("/mod.rs");
         let (base, rest): (PathBuf, &str) = if let Some(r) = reach.strip_prefix("crate::") { (PathBuf::new(), r) }
             else if let Some(r) = reach.strip_prefix("super::") { (if in_mod { dir.parent().unwrap_or(Path::new("")).to_path_buf() } else { dir.to_path_buf() }, r) }
@@ -139,6 +177,7 @@ mod tests {
             let p = base.join(segs[..n].join("/"));
             for c in [p.with_extension("rs"), p.join("mod.rs")] { if root.join(&c).is_file() { return Some(c.to_string_lossy().replace('\\', "/")) } }
         }
+        if reach.starts_with("mod::") { return None } // a module is a file: not found is a hole here, not an item
         // no file by that name: an item of the module itself (`super::head` in bots/mail/mailbox.rs is bots/mail/mod.rs)
         for c in [base.join("mod.rs"), base.with_extension("rs"), PathBuf::from("main.rs")] { if root.join(&c).is_file() && c != Path::new(".rs") { return Some(c.to_string_lossy().replace('\\', "/")) } }
         None
@@ -166,6 +205,32 @@ mod tests {
             let r = reaches(&std::fs::read_to_string(root.join(f)).unwrap());
             assert!(r.iter().any(|x| x == p || x.starts_with(&format!("{p}::"))), "{f} no longer reaches {p}: remove it from NOT_INPUT");
         }
+    }
+    #[test] fn every_crate_a_fold_uses_is_in_the_stamps_or_written_down() {
+        let toml = std::fs::read_to_string(src().join("../Cargo.toml")).unwrap(); let toml = toml.replace('\r', "");
+        let deps = toml.split("\n[").find_map(|s| s.strip_prefix("dependencies]")).unwrap();
+        let mut bad = vec![];
+        for d in deps.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k.trim()).filter(|k| !k.starts_with('#')) {
+            if DEPS.contains(&d) || NOT_DEPS.iter().any(|(n, _)| *n == d) { continue }
+            let used = format!("{}::", d.replace('-', "_"));
+            for (name, _, _) in FOLDS { for f in inputs(name) {
+                let c = code(&std::fs::read_to_string(src().join(f)).unwrap());
+                if c.match_indices(&used).any(|(i, _)| i == 0 || !(c.as_bytes()[i - 1].is_ascii_alphanumeric() || matches!(c.as_bytes()[i - 1], b'_' | b':'))) { bad.push(format!("{f} uses {d}")) }
+            } }
+        }
+        bad.sort(); bad.dedup();
+        assert!(bad.is_empty(), "a crate that shapes what is folded belongs in DEPS, another in NOT_DEPS with why:\n{}", bad.join("\n"));
+    }
+    #[test] fn a_reach_by_path_a_compiled_in_file_and_code_below_the_tests_are_seen() {
+        let r = reaches("#[path = \"voice/mark.rs\"]\npub mod a;\n#[path = \"../x.rs\"] mod b;\nmod c;\nstatic T: &str = include_str!(\"t.json\");\n");
+        assert_eq!(r, ["file::../x.rs", "file::voice/mark.rs", "include", "mod::c"]);
+        let s = |t: &str| stamp([t].into_iter());
+        let t = |tail: &str| format!("fn f() {{}}\n#[cfg(test)]\nmod tests {{\n    fn t() {{\n    }}\n}}\n{tail}");
+        assert_ne!(s(&t("fn g() { 1 }\n")), s(&t("fn g() { 2 }\n")), "code below the tests");
+        let lock = |v: &str| DEPS.iter().map(|d| format!("[[package]]\nname = \"{d}\"\nversion = \"{v}\"\n")).collect::<String>();
+        let toml = "serde = \"1\"\nserde_json = { version = \"1\", features = [\"a\"] }\ntokio = \"1\"\n";
+        assert_ne!(deps(&lock("1.0.1"), toml), deps(&lock("1.0.2"), toml)); assert_ne!(deps(&lock("1.0.1"), toml), deps(&lock("1.0.1"), &toml.replace("\"a\"", "\"b\"")));
+        assert_eq!(deps(&lock("1.0.1"), toml), deps(&lock("1.0.1"), &toml.replace("tokio = \"1\"", "tokio = \"2\"")), "another crate refolds nothing");
     }
     #[test] fn a_new_file_in_the_state_folder_must_be_listed() {
         let mut on_disk: Vec<String> = std::fs::read_dir(src().join("state")).unwrap().map(|e| format!("state/{}", e.unwrap().file_name().to_string_lossy())).filter(|n| n.ends_with(".rs")).collect();

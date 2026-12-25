@@ -195,3 +195,15 @@ async fn poisoned_nodes_and_their_parents_can_be_replaced(){
     assert_eq!(r.rc.stats(TH).await.2,0);
 }
 
+
+/// recall.json has no stamp of its code, only `RECALL_CKPT_TAG`: what it holds after a fixed history is written down (fold_golden.rs).
+#[tokio::test(flavor = "multi_thread")] async fn fold_golden_recall() {
+    let r = rig("golden", 60, StandIn::default()).await;
+    r.hub.commit_many(&[json!({"$":"SettingSet","key":"recall.jobs","value":"1","at":1700000000})]).await.unwrap(); r.build().await; let _ = r.rc.view(TH).await; r.rc.mark_ckpt_dirty(); r.rc.save_ckpt_if_dirty().await;
+    let mut v: Value = serde_json::from_slice(&crate::ckpt::read_summed(&recall_ckpt_path(&r.hub.store)).unwrap()).unwrap();
+    for k in ["sum", "stamp", "fp", "lines"] { v[k] = Value::Null } // (the hub's own lines may be among the log's)
+    assert!(!v["msgs"][TH]["leaves"].as_array().unwrap().is_empty() && v["audit"][TH].is_object() && !v["noted_lens"].as_array().unwrap().is_empty(), "{v}");
+    // which lines the compactor wrote its nodes on is the log's, not the fold's
+    v["audit"][TH]["through"] = Value::Null; let lens: Vec<Value> = v["noted_lens"].as_array().unwrap().iter().flat_map(|x| x[1].as_array().unwrap().clone()).collect(); v["noted_lens"] = lens.into();
+    crate::fold_golden::check("RECALL", crate::ckpt::fnv(RECALL_CKPT_TAG), v);
+}

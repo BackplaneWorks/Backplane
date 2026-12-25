@@ -137,7 +137,7 @@ fn apply(p: &mut Peers, events: &[Value], first_seq: u32) {
     }
 }
 /// Only a line that names `PeerSet` or `SettingSet` is parsed.
-fn fold_line(p: &mut Peers, l: &str) {
+pub(crate) fn fold_line(p: &mut Peers, l: &str) {
     if !(l.contains("PeerSet") || l.contains("SettingSet")) { return }
     if let Ok(e) = serde_json::from_str::<Value>(l) { p.fold(&e) }
 }

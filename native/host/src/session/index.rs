@@ -28,7 +28,7 @@ const FLUSH_DOCS: usize = 2_000;
 const FLUSH_TERMS: usize = 4_096;
 
 const MAGIC: &[u8; 8] = b"BPSIDX01";
-const FORMAT_VERSION: u64 = 1;
+pub(crate) const FORMAT_VERSION: u64 = 1;
 const HEADER_LEN: usize = 80;
 
 #[derive(Clone, Copy)]

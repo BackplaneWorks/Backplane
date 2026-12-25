@@ -174,7 +174,23 @@ pub const QUARANTINED: &str = "{\"$\":\"Quarantined\"}";
 /// Tells the person a line was quarantined (set by guard.rs in the hub).
 pub static ON_QUARANTINE: std::sync::OnceLock<fn(usize)> = std::sync::OnceLock::new();
 /// Lines read and folded so far: while it moves, a long start is working, not hung (the guard reads the age of `guard/phase`, which guard.rs keeps fresh from this).
+/// Folds done for one part of the start beside the others (`fold_for`) count in `ASIDE`, under its name.
 pub static PROGRESS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ASIDE: std::sync::Mutex<Vec<(String, &'static std::sync::atomic::AtomicU64)>> = std::sync::Mutex::new(Vec::new());
+thread_local! { static COUNT: std::cell::Cell<&'static std::sync::atomic::AtomicU64> = const { std::cell::Cell::new(&PROGRESS) }; }
+/// Run `f`: what it folds on this thread is `part`'s progress and holds up no other part's end (guard.rs `step`).
+pub fn fold_for<T>(part: &str, f: impl FnOnce() -> T) -> T {
+    struct Back(&'static std::sync::atomic::AtomicU64);
+    impl Drop for Back { fn drop(&mut self) { COUNT.set(self.0) } }
+    let n = { let mut a = ASIDE.lock().unwrap_or_else(|e| e.into_inner()); match a.iter().find(|(p, _)| p == part) { Some(x) => x.1, None => { let n: &'static _ = Box::leak(Box::new(std::sync::atomic::AtomicU64::new(0))); a.push((part.to_string(), n)); n } } };
+    let _back = Back(COUNT.replace(n));
+    f()
+}
+/// Lines folded so far: all of them, or those `part` can be waiting for (its own, and every fold nobody has a name for).
+pub fn progress(part: Option<&str>) -> u64 {
+    let get = |n: &std::sync::atomic::AtomicU64| n.load(std::sync::atomic::Ordering::Relaxed);
+    get(&PROGRESS) + ASIDE.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(p, _)| part.is_none_or(|x| x == p)).map(|(_, n)| get(n)).sum::<u64>()
+}
 /// (`BACKPLANE_FAULT=panic-line:<text>`, for test/guard/faults.sh: a fold panics on a line holding the text.)
 fn fault_line() -> Option<&'static str> { static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); F.get_or_init(|| std::env::var("BACKPLANE_FAULT").ok().and_then(|v| v.strip_prefix("panic-line:").map(str::to_string))).as_deref() }
 struct W { file: Option<File>, size: u64, torn: bool, hot_bad: usize }
@@ -241,7 +257,7 @@ impl Store {
     /// Run a fold over line `at` (0-based). A line that panics its fold is quarantined and the fold goes on: one bad record must not stop every start from here on, and this holds for
     /// every fold of the log, whichever thread it is on.
     pub fn fold(&self, at: usize, line: &str, f: impl FnOnce(&str)) {
-        PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        COUNT.get().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if fault_line().map_or(false, |t| line.contains(t)) { panic!("BACKPLANE_FAULT: a fold panicked on line {}", at + 1) } f(line) }));
         if r.is_err() { self.quarantine(at, line); }
     }
