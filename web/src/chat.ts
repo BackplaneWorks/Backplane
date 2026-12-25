@@ -1,3 +1,4 @@
+import { ChatFeed } from "./chat-feed";
 import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { editorButton } from "./editor";
@@ -430,7 +431,7 @@ export interface VirtualWindow {
 export const VIRTUAL_OVERSCAN_PX = 800;
 export const VIRTUAL_FALLBACK_WINDOW = 60;
 export const WEB_PREFETCH_RUNWAY_PX = 1600;
-export const WEB_LATEST_FAR_PX = 600;
+export { shouldShowLatestPill, WEB_LATEST_FAR_PX } from "./chat-feed";
 export const WEB_SLOW_OLDER_MS = 250;
 const ROW_CACHE_MAX = 256;
 
@@ -445,11 +446,6 @@ export function shouldPrefetchOlder(
   if (!hasMore || loadingOlder || hasError) return false;
   const runway = Math.max(WEB_PREFETCH_RUNWAY_PX, viewportHeight * 2);
   return scrollTop < runway;
-}
-
-/** Pure decision for showing the floating jump-to-latest pill. */
-export function shouldShowLatestPill(scrollHeight: number, scrollTop: number, clientHeight: number): boolean {
-  return clientHeight > 0 && (scrollHeight - scrollTop - clientHeight) > WEB_LATEST_FAR_PX;
 }
 
 /** Fenwick tree of row heights including the flex gap. Rebuild on edits,
@@ -625,8 +621,7 @@ export class ChatView {
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
   private olderStatusEl: HTMLElement;
-  private latestAnchorEl: HTMLElement;
-  private latestBtn: HTMLButtonElement;
+  private feed: ChatFeed;
   private cb: ChatCallbacks;
   private thread: ThreadItem | null = null;
   private entries: EntryItem[] = [];
@@ -655,7 +650,7 @@ export class ChatView {
   private noProvider: NoProviderNotice | null = null;
   private btwNote: { q: string; a: string } | null = null;
   private imageCache = new ImageUrlCache();
-  private pinnedToBottom = true;
+
   private openFolds = new Set<string>();
   private planExpanded = new Set<string>();
   private expandedPush = new Set<string>();
@@ -687,24 +682,11 @@ export class ChatView {
     this.olderStatusEl.setAttribute("data-testid", "older-status");
     this.olderStatusEl.setAttribute("aria-live", "polite");
 
-    // Dedicated non-overlapping bottom strip for the jump-to-latest pill (never covers message text).
-    this.latestAnchorEl = document.createElement("div");
-    this.latestAnchorEl.className = "bp-to-latest-bar bp-hidden";
-    this.latestBtn = document.createElement("button");
-    this.latestBtn.type = "button";
-    this.latestBtn.className = "bp-to-latest";
-    this.latestBtn.setAttribute("data-testid", "to-latest-btn");
-    this.latestBtn.textContent = `↓ ${t("web.chat.latest", "Latest")}`;
-    this.latestBtn.addEventListener("click", () => {
-      this.scrollToBottom();
-      this.updateLatestPill();
-    });
-    this.latestAnchorEl.appendChild(this.latestBtn);
+    this.feed = new ChatFeed(this.scrollEl, () => this.reconcileWindow(true));
 
     // Proactive runway prefetch on scroll-up, coalesced 1/frame virtual-window reconciliation,
     // and stick-to-bottom + jump-to-latest pill tracking.
     this.scrollEl.addEventListener("scroll", () => {
-      this.pinnedToBottom = this.isNearBottom();
       this.updateLatestPill();
       this.prefetchChainCount = 0;
       this.maybeTriggerOlderPrefetch();
@@ -717,7 +699,7 @@ export class ChatView {
       const ro = new ResizeObserver(() => {
         const h = this.scrollEl.clientHeight;
         if (lastHeight > 0 && h !== lastHeight) {
-          if (this.pinnedToBottom) {
+          if (this.feed.pinned) {
             this.reconcileWindow(true);
           } else {
             this.scheduleScrollReconcile();
@@ -734,7 +716,7 @@ export class ChatView {
     // (or preserve the current viewport anchor if scrolled up).
     this.listEl.addEventListener("load", () => {
       if (this.rowObserver) return;
-      if (this.pinnedToBottom) {
+      if (this.feed.pinned) {
         this.scrollToBottom();
       } else {
         this.scheduleScrollReconcile();
@@ -759,7 +741,7 @@ export class ChatView {
     this.grantNoticeHost.className = "bp-chat-grant-notice";
     attachTimelineCopyHandler(this.scrollEl);
     this.scrollEl.append(this.olderStatusEl, this.listEl, this.live.el, this.taskHost, this.grantNoticeHost);
-    container.append(this.bannerEl, this.pushBannerEl, this.scrollEl, this.latestAnchorEl);
+    container.append(this.bannerEl, this.pushBannerEl, this.scrollEl, this.feed.bar);
   }
 
   private renderGrantNotice(): void {
@@ -803,7 +785,7 @@ export class ChatView {
     actions.appendChild(dismissBtn);
     bar.append(msg, actions);
     this.grantNoticeHost.appendChild(bar);
-    if (this.pinnedToBottom) this.scrollToBottom();
+    if (this.feed.pinned) this.scrollToBottom();
   }
 
   /** Show the calm stale-approval notice when an approval card was already decided elsewhere. */
@@ -895,13 +877,7 @@ export class ChatView {
   }
 
   private updateLatestPill(): void {
-    const show = this.entries.length > 0 && shouldShowLatestPill(
-      this.scrollEl.scrollHeight,
-      this.scrollEl.scrollTop,
-      this.scrollEl.clientHeight,
-    );
-    this.latestAnchorEl.classList.toggle("bp-hidden", !show);
-    this.latestBtn.classList.toggle("bp-hidden", !show);
+    this.feed.update(this.entries.at(-1)?.id ?? "");
   }
 
   private startOlderPrefetch(): void {
@@ -1029,8 +1005,8 @@ export class ChatView {
       if (row.bottom <= top) drift += delta;
     }
     if (!changed || !this.scrollEl.clientHeight) return;
-    if (!this.pinnedToBottom && drift) this.scrollEl.scrollTop = top + drift;
-    this.reconcileWindow(this.pinnedToBottom);
+    if (!this.feed.pinned && drift) this.scrollEl.scrollTop = top + drift;
+    this.reconcileWindow(this.feed.pinned);
   }
 
   private scheduleScrollReconcile(): void {
@@ -1107,8 +1083,7 @@ export class ChatView {
     this.proposalModal.sync([]);
     this.renderBanners();
     this.renderOlderStatus();
-    this.latestAnchorEl.classList.add("bp-hidden");
-    this.latestBtn.classList.add("bp-hidden");
+    this.feed.reset();
     const el = document.createElement("div");
     el.className = "bp-empty-state";
     el.textContent = t("web.chat.loading", "Loading messages…");
@@ -1132,8 +1107,7 @@ export class ChatView {
     this.proposalModal.sync([]);
     this.renderBanners();
     this.renderOlderStatus();
-    this.latestAnchorEl.classList.add("bp-hidden");
-    this.latestBtn.classList.add("bp-hidden");
+    this.feed.reset();
     const box = document.createElement("div");
     box.className = "bp-empty-state";
     const msg = document.createElement("div");
@@ -1153,7 +1127,7 @@ export class ChatView {
 
   public refreshLocale(): void {
     const savedScroll = this.scrollEl.scrollTop;
-    this.latestBtn.textContent = `↓ ${t("web.chat.latest", "Latest")}`;
+    this.feed.localize();
     this.renderOlderStatus();
     this.renderBanners();
     for (const c of this.rowCache.values()) c.dispose?.();
@@ -1177,6 +1151,7 @@ export class ChatView {
       this.renderGrantNotice();
     }
     if (switching) {
+      this.feed.reset();
       this.live.set([]);
       this.resetRowCaches();
       this.openFolds.clear();
@@ -1192,7 +1167,7 @@ export class ChatView {
     this.unanswered = unanswered;
     this.btwNote = null;
     this.renderBanners();
-    this.renderEntries(true);
+    this.renderEntries(this.feed.pinned);
   }
 
   public updateThreadMeta(thread: ThreadItem): void {
@@ -1412,17 +1387,8 @@ export class ChatView {
     }
   }
 
-  private isNearBottom(): boolean {
-    const el = this.scrollEl;
-    // ScrollTop is fractional on high-DPI displays. Leave only a rounding
-    // allowance so the first upward wheel tick detaches a streaming reply.
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
-  }
-
-  private scrollToBottom(): void {
-    this.pinnedToBottom = true;
-    this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
-  }
+  private isNearBottom(): boolean { return this.feed.near(); }
+  private scrollToBottom(): void { this.feed.end(); }
 
   private renderBanners(): void {
     const frag = document.createDocumentFragment();
@@ -1840,8 +1806,7 @@ export class ChatView {
     this.renderOlderStatus();
     if (!this.thread) {
       this.resetRowCaches();
-      this.latestAnchorEl.classList.add("bp-hidden");
-      this.latestBtn.classList.add("bp-hidden");
+      this.feed.reset();
       this.listEl.replaceChildren(this.buildNoThreadEmpty());
       return;
     }

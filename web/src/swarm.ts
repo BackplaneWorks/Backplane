@@ -1,3 +1,4 @@
+import { ChatFeed } from "./chat-feed";
 // Swarm board view: full parity with GPUI desktop and mobile swarm rooms.
 // Uses the shared DOM-only markdown renderer (`md.ts`), incremental post DOM
 // reconciliation (so native text selection across posts is preserved across
@@ -342,7 +343,7 @@ export class SwarmView {
   private membersEl: HTMLElement;
   private scrollEl: HTMLElement;
   private feedEl: HTMLElement;
-  private latestBtn: HTMLButtonElement;
+  private follow: ChatFeed;
   private composerEl: HTMLElement;
   private inputEl: HTMLTextAreaElement;
   private postBtn: HTMLButtonElement;
@@ -370,7 +371,7 @@ export class SwarmView {
   }
   private postEls = new Map<string, { sig: string; el: HTMLElement }>();
   private imageCache = new ImageUrlCache();
-  private pinnedToBottom = true;
+
   private pollTimer: number | null = null;
   private loadingGen = -1;
 
@@ -392,19 +393,7 @@ export class SwarmView {
     this.feedEl = el("div", "bp-swarm-feed");
     this.scrollEl.appendChild(this.feedEl);
 
-    this.latestBtn = el("button", "bp-swarm-latest bp-hidden", t("gpui.swarm.latest", "Latest"));
-    this.latestBtn.type = "button";
-    this.latestBtn.addEventListener("click", () => {
-      this.pinnedToBottom = true;
-      this.latestBtn.classList.add("bp-hidden");
-      this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
-    });
-
-    this.scrollEl.addEventListener("scroll", () => {
-      const near = this.scrollEl.scrollHeight - this.scrollEl.scrollTop - this.scrollEl.clientHeight <= 24;
-      this.pinnedToBottom = near;
-      this.latestBtn.classList.toggle("bp-hidden", near);
-    });
+    this.follow = new ChatFeed(this.scrollEl);
 
     // Drag selection copy: strip hover Copy buttons and insert newlines between multiple posts.
     this.feedEl.addEventListener("copy", (e) => {
@@ -474,7 +463,7 @@ export class SwarmView {
     this.composerEl.append(this.inputEl, this.postBtn);
 
     const wrap = el("div", "bp-swarm-scroll-wrap");
-    wrap.append(this.scrollEl, this.latestBtn);
+    wrap.append(this.scrollEl, this.follow.bar);
 
     this.root.append(this.barEl, this.syncEl, this.membersEl, this.addEl, this.errEl, wrap, this.composerEl);
     container.appendChild(this.root);
@@ -497,8 +486,7 @@ export class SwarmView {
       this.syncEl.classList.add("bp-hidden");
       this.addOpen = false;
       this.addEl.classList.add("bp-hidden");
-      this.pinnedToBottom = true;
-      this.latestBtn.classList.add("bp-hidden");
+      this.follow.reset();
     }
     this.setError("");
     this.root.classList.remove("bp-hidden");
@@ -625,7 +613,7 @@ export class SwarmView {
       await this.cb.onPost(id, text, pictures.map(({ name, mime, data }) => ({ name, mime, data })));
       if (pictures !== this.pictures) return;
       this.resetComposer();
-      this.pinnedToBottom = true;
+      this.follow.end();
       await this.refresh(true, this.gen);
     } catch (e) {
       if (pictures !== this.pictures) return;
@@ -756,7 +744,7 @@ export class SwarmView {
     }
     const offThreads = new Set(b.members.filter((m) => m.reachSay !== "" && m.thread).map((m) => m.thread));
 
-    const wasAtBottom = this.pinnedToBottom;
+
     const prevNodes = new Set(b.posts.map((p) => p.id));
     for (const [id, rec] of this.postEls) {
       if (!prevNodes.has(id)) {
@@ -791,12 +779,8 @@ export class SwarmView {
       }
     }
 
-    if (wasAtBottom) {
-      this.scrollEl.scrollTop = this.scrollEl.scrollHeight;
-      this.latestBtn.classList.add("bp-hidden");
-    } else {
-      this.latestBtn.classList.remove("bp-hidden");
-    }
+    this.follow.update(b.posts.at(-1)?.id ?? "");
+    if (this.follow.pinned) this.follow.end();
   }
 
   /** Add member: an agent like the swarm's first member's, a role, and (with machines linked) where it runs. The hub's refusal is shown as it words it. */

@@ -7,7 +7,7 @@ use super::{md::{self, Block, Inline, Span}, settings::{flush_fields, Field, Fie
 use crate::{art, hub::Command, i18n::{tf, trs}, script::{Ctl, CtlEntry}, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
-use std::{collections::HashMap, rc::Rc, sync::atomic::{AtomicBool, Ordering::Relaxed}};
+use std::{collections::HashMap, rc::Rc};
 
 const SEP: char = '\u{1f}';
 fn arr<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> { v[k].as_array().into_iter().flatten() }
@@ -444,13 +444,6 @@ pub struct BoardMeta {
     pub machines: HashMap<String, (String, bool)>,
 }
 
-static SWARM_FAR: AtomicBool = AtomicBool::new(false);
-fn note_swarm_far(list: &ListState) -> bool {
-    let (max, y) = (f32::from(list.max_offset_for_scrollbar().height), -f32::from(list.scroll_px_offset_for_scrollbar().y));
-    let far = super::glue::far_from(max, y);
-    SWARM_FAR.swap(far, Relaxed) != far
-}
-
 impl Backplane {
     pub(crate) fn swarm_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let light = self.light();
@@ -487,7 +480,6 @@ impl Backplane {
         if self.screens.swarm_list_key != room_id {
             self.screens.swarm_list.reset(posts_slice.len());
             self.screens.swarm_list_key = room_id.clone();
-            SWARM_FAR.store(false, Relaxed);
         } else if let Some((range, count)) = diff_range(&self.screens.swarm_post_sigs, &sigs) {
             super::glue::splice_keeping(&self.screens.swarm_list, range, count);
         }
@@ -599,27 +591,8 @@ impl Backplane {
                     if needs_poll { window.refresh(); }
                 }
             }, |_, _, _, _| {}).absolute().size_0())
-            .child(canvas({
-                let me = cx.entity().downgrade();
-                move |_, _, cx| {
-                    let Some(this) = me.upgrade() else { return };
-                    if note_swarm_far(&this.read(cx).screens.swarm_list) {
-                        cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
-                    }
-                }
-            }, |_, _, _, _| {}).absolute().size_0())
-            .when(!no_posts && SWARM_FAR.load(Relaxed), |d| {
-                d.child(div().absolute().bottom_3().left_0().right_0().flex().justify_center()
-                    .child(div().id("swarm-to-latest").flex().items_center().gap_1().px_3().py_1().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
-                        .text_size(crate::scale::tpx(12.)).text_color(c("text")).tooltip(crate::keys::tip("Go to the newest post", "", light))
-                        .child(art::icon("chevron-down", 14., c("dim"))).child(trs("Latest"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let n = this.screens.swarm_list.item_count();
-                            this.screens.swarm_list.scroll_to(ListOffset { item_ix: n, offset_in_item: px(0.) });
-                            SWARM_FAR.store(false, Relaxed);
-                            cx.notify();
-                        }))))
-            })
+            .child(self.screens.swarm_feed.footer(cx, light, "swarm-to-latest", room_id.clone(),
+                posts_slice.last().map(|e| string(e, "id")).unwrap_or_default(), Some(self.screens.swarm_list.clone())))
             .when(!hover_text.is_empty(), |d| {
                 d.child(crate::ui::link_address(light, &hover_text, self.screens.swarm_list.viewport_bounds().size.width))
             });

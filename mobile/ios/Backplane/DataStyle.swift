@@ -222,3 +222,11 @@ struct DWorkingRow: View {
         .accessibilityIdentifier("data.thinking")
     }
 }
+
+extension View {
+    /// Extend only the paint below the dock. The keyboard still changes the
+    /// proposed height of the controls and the scrolling viewport above them.
+    func chatSurface(_ color: Color) -> some View {
+        background { color.ignoresSafeArea(.all, edges: .bottom) }
+    }
+}

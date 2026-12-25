@@ -42,10 +42,10 @@ pub enum Src { List(ListState), Handle(ScrollHandle) }
 
 impl Src {
     /// How far down it is scrolled (px, positive).
-    fn offset(&self) -> f32 {
+    pub(super) fn offset(&self) -> f32 {
         match self { Src::List(l) => -f32::from(l.scroll_px_offset_for_scrollbar().y), Src::Handle(h) => -f32::from(h.offset().y) }
     }
-    fn max(&self) -> f32 {
+    pub(super) fn max(&self) -> f32 {
         match self { Src::List(l) => f32::from(l.max_offset_for_scrollbar().height), Src::Handle(h) => f32::from(h.max_offset().height) }
     }
     /// Scroll to `o`. A bottom-aligned list given its end follows the newest rows again; anywhere above it stops following, as the wheel does.

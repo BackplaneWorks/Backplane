@@ -2296,31 +2296,14 @@ struct DataThreadView: View {
                 .onChange(of: openRuns) { _, now in splitRuns.formUnion(now); prependPosition.endWanted = false; prependPosition.touched() }
                 // over the rows, not one of them: it comes and goes without moving what is being read
                 .overlay(alignment: .top) { DOlderNotice(client: client, thread: id, retry: { readEarlier(retry: true) }) }
-                .overlay(alignment: .bottomTrailing) {
-                    if !atEnd && !list.isEmpty {
-                        Button {
-                            atEnd = true
-                            restoringAnchor = false
-                            anchorEntryId = nil
-                            client.updateScrollAnchor(id, entryId: nil, atEnd: true)
-                            prependPosition.endWanted = true
-                            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(BackplaneDesign.text)
-                                .frame(width: 36, height: 36)
-                                .background(BackplaneDesign.raised, in: Circle())
-                                .overlay(Circle().strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                                .shadow(color: Color.black.opacity(0.18), radius: 4, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.trailing, 14).padding(.bottom, 10)
-                        .accessibilityLabel(Tr.t("Jump to the end"))
-                        .accessibilityIdentifier("data.thread.bottom")
-                        .transition(.opacity)
-                    }
-                }
+                .modifier(ChatDock(atEnd: atEnd, tail: list.last?.id, tag: "thread") {
+                    atEnd = true
+                    restoringAnchor = false
+                    anchorEntryId = nil
+                    client.updateScrollAnchor(id, entryId: nil, atEnd: true)
+                    prependPosition.wantEnd()
+                    proxy.scrollTo("end", anchor: .bottom)
+                })
         }
     }
 
@@ -2762,7 +2745,7 @@ struct DataThreadView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
-        .background(BackplaneDesign.background)
+        .chatSurface(BackplaneDesign.background)
     }
     // Extracted from composer so SwiftUI Debug builds keep DataThreadView.composer's stack frame small (#2412)
     private func composerActions(_ pm: DPlanMode?, planActive: Bool, borderColor: Color, planPrimary: Bool) -> AnyView {
@@ -5048,5 +5031,81 @@ struct DataPendingPics: View {
             }
             Text(verbatim: dims + " · " + size).dmono(12).lineLimit(1).minimumScaleFactor(0.75)
         }.foregroundStyle(.white).frame(height: 60).padding(.leading, 8).padding(.trailing, 60)
+    }
+}
+
+/// A sibling of the viewport, so the last row remains fully readable.
+struct ChatDock: ViewModifier {
+    let atEnd: Bool
+    let tail: String?
+    let tag: String
+    let jump: () -> Void
+    @State private var unread = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            content
+            if !atEnd, tail != nil {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { jump() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down")
+                        Text(Tr.k("native.thread.latest"))
+                        if unread { Rectangle().fill(BackplaneDesign.accent).frame(width: 6, height: 6) }
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(BackplaneDesign.text)
+                    .padding(.horizontal, 14).frame(minHeight: 34)
+                    .background(BackplaneDesign.raised)
+                    .border(unread ? BackplaneDesign.accent : BackplaneDesign.line)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Tr.t("Jump to the end"))
+                .accessibilityIdentifier("data.\(tag).bottom")
+                .transition(.opacity)
+            }
+        }
+        .onChange(of: tail) { old, new in
+            unread = ThreadScrollLogic.unread(unread, old: old, new: new, atEnd: atEnd)
+        }
+        .onChange(of: atEnd) { _, end in if end { unread = false } }
+    }
+}
+
+/// Rooms and steps use the thread's geometry probe and settling policy,
+/// including late changes to the height of images and the software keyboard.
+struct ChatFeed<Rows: View>: View {
+    let tail: String?
+    let tag: String
+    @ViewBuilder let rows: () -> Rows
+    @State private var position = DPrependPosition()
+    @State private var atEnd = true
+    @State private var scrolling = false
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    rows()
+                    Color.clear.frame(height: 1).id("chat.end")
+                }
+                .background(DPrependProbe(position: position))
+            }
+            .modifier(DStick(position: position, atEnd: $atEnd, userScrolling: $scrolling))
+            .onChange(of: tail, initial: true) { _, _ in
+                if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: scrolling, restoringAnchor: false) {
+                    position.wantEnd()
+                    proxy.scrollTo("chat.end", anchor: .bottom)
+                }
+            }
+            .modifier(ChatDock(atEnd: atEnd, tail: tail, tag: tag) {
+                atEnd = true
+                position.wantEnd()
+                proxy.scrollTo("chat.end", anchor: .bottom)
+            })
+        }
     }
 }

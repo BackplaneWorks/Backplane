@@ -236,6 +236,26 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(chat.getEntries()).toEqual([tool, posted]);
   });
 
+  test("refresh keeps a detached reader in place, reaching the end or switching clears unread", () => {
+    const { chat, container, scrollEl } = mountChat();
+    const thread = { id: "t1" } as any;
+    chat.setThread(thread, makeEntries(100), false, null, null);
+    const button = container.childNodes.find((e: any) => e.className.includes("bp-to-latest-bar")).childNodes[0];
+    scrollEl.scrollTop = 1100;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    chat.setThread(thread, makeEntries(101), false, null, null);
+    expect(scrollEl.scrollTop).toBe(1100);
+    expect(button.classList.contains("bp-unread")).toBe(true);
+    scrollEl.scrollTop = scrollEl.scrollHeight - scrollEl.clientHeight;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    expect(button.classList.contains("bp-unread")).toBe(false);
+    scrollEl.scrollTop = 1100;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    chat.setThread({ id: "t2" } as any, makeEntries(100, "new"), false, null, null);
+    expect(button.classList.contains("bp-hidden")).toBe(true);
+    expect(scrollEl.scrollTop).toBe(scrollEl.scrollHeight);
+  });
+
   test("buttonless infinite scroll: no load-older-btn, proactive runway prefetch, error retry, and scroll stability on new replies", () => {
     // Pure runway decision checks
     expect(shouldPrefetchOlder(1500, 800, true, false, false)).toBe(true);
@@ -264,9 +284,11 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     const latestBtn = latestAnchor.childNodes[0] as any;
     expect(latestBtn.classList.contains("bp-hidden")).toBe(false);
 
+    expect(latestBtn.classList.contains("bp-unread")).toBe(false);
     // A completed reply while scrolled up leaves the viewport in place.
     chat.upsertEntry({ id: "a1", kind: "assistant", text: "Complete reply", at: 1700009001000 });
     expect(scrollEl.scrollTop).toBe(4000);
+    expect(latestBtn.classList.contains("bp-unread")).toBe(true);
 
     // Scroll into runway (< 1600px) -> auto-prefetches once without clicking any button
     scrollEl.scrollTop = 900;
@@ -294,6 +316,7 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     latestBtn.dispatchEvent({ type: "click" });
     expect(scrollEl.scrollTop).toBe(scrollEl.scrollHeight);
     expect(latestBtn.classList.contains("bp-hidden")).toBe(true);
+    expect(latestBtn.classList.contains("bp-unread")).toBe(false);
   });
 
   test("0-px anchor preservation across variable-height prepends and 2,000-row scroll perf", () => {

@@ -25,7 +25,7 @@ impl Backplane {
     /// Open a subagent's view (its call's id) over the thread on screen.
     pub(crate) fn sub_open(&mut self, key: String, cx: &mut Context<Self>) {
         let t = string(&self.data["thread"], "id"); if key.is_empty() || t.is_empty() { return }
-        self.screens.panels.sub_view = Some((t, key.clone())); self.screens.panels.sub_seen = 0;
+        self.screens.panels.sub_view = Some((t, key.clone())); self.screens.panels.sub_feed = Default::default();
         let _ = self.tx.try_send(Command::Sub(key)); self.ui_epoch += 1; cx.notify();
     }
     /// Back to the thread.
@@ -85,14 +85,13 @@ impl Backplane {
             };
             col = col.child(el);
         }
-        // live: a new step scrolls to it when the view was at its end (or was just opened)
-        let n = es.len(); let h = self.screens.panels.sub_scroll.clone();
-        let at_end = { let (o, m) = (h.offset().y, h.max_offset().height); -o >= m - px(40.) };
-        if n != self.screens.panels.sub_seen { if self.screens.panels.sub_seen == 0 || at_end { h.scroll_to_bottom(); } self.screens.panels.sub_seen = n; }
+        let feed = &mut self.screens.panels.sub_feed;
+        let footer = feed.footer(cx, light, "sub-latest", string(&v,"key"), es.len().to_string(), None);
+        let h = feed.handle.clone();
         div().id("subview").size_full().flex().flex_col()
             .child(div().w_full().flex().justify_center().border_b_1().border_color(c("line")).child(top))
             .child(div().id("sub-steps").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h).child(crate::ui::timeline_center_shell().child(div().w_full().min_w_0().max_w(px(930.)).px_4().pb_4().child(col))))
-            .into_any_element()
+            .child(footer).into_any_element()
     }
 }
 

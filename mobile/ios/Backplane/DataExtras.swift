@@ -385,7 +385,7 @@ struct DataRoomView: View {
     @State private var deleting: DPost?   // Delete post (feature `delete`), pressed: its confirm is up
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
+            ChatFeed(tail: posts.last?.id, tag: "room") {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(posts) { p in
                         Group {
@@ -418,7 +418,7 @@ struct DataRoomView: View {
                         .accessibilityElement(children: .contain).accessibilityIdentifier("data.room.post")
                     }
                 }.padding()
-            }
+            }.id(room.id)
             DLine()
             RoomComposer(hint: Tr.ios_room_post_to(room: room.name), tag: "room") { text, images in
                 try await client.roomPost(room.id, text, images: images)
