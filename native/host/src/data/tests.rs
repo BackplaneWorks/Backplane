@@ -1936,3 +1936,46 @@ async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
     expected["id"] = json!(2);
     assert_eq!(ask(&mut ws, 2, "projects.list", params.clone()).await, expected);
 }
+
+/// The first list after a start reads every thread's preview (`previews.rs`): together, not a page of rows per thread, and once for clients that ask at
+/// the same time. Each is still the newest message with words of the thread's newest page, whoever wrote it, never a deleted one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_first_list_reads_all_previews_together_and_once() {
+    const N: usize = 63;
+    let (mut log, mut want) = (String::new(), HashMap::new());
+    for i in 0..N {
+        let th = format!("w{i}"); let mut n = 0;
+        let mut add = |v: Value| { log += &format!("{v}\n"); };
+        add(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"W","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700001000}));
+        let mut msg = |role: &str, text: &str| { n += 1; add(json!({"$":"MessagePosted","thread":th,"msg":format!("{th}-{n}"),"role":role,"text":text,"at":1700001000 + n})); };
+        let old = format!("older words {i}"); let new = format!("newest words {i}");
+        msg("user", "first"); msg("assistant", &old);
+        let act = |k: usize| json!({"$":"ActivityLogged","thread":th,"act":format!("{th}-a{k}"),"tone":"tool","kind":"Bash","summary":"ls","at":1700002000});
+        let shown = match i % 7 {
+            0 => { msg("assistant", &new); new }
+            1 => { for k in 0..3 { add(act(k)) } old }
+            2 => { msg("system", &new); add(act(0)); new }
+            3 => { msg("assistant", " \n"); old }
+            4 => { msg("user", "\u{a0}"); msg("user", " "); old }
+            5 => { msg("user", "taken back"); add(json!({"$":"MessageDeleted","thread":th,"msg":format!("{th}-3"),"at":1700003000})); old }
+            _ => { for k in 0..25 { add(act(k)) } String::new() }
+        };
+        want.insert(th, shown);
+    }
+    let (h, port) = up_with("previews", &log).await;
+    let mut wss = vec![]; for _ in 0..3 { let mut ws = open(port, "&enc=json").await; next(&mut ws).await; wss.push(ws) }
+    h.hub.store.reset_get_many_calls();
+    let all = futures_util::future::join_all(wss.iter_mut().map(|ws| ask(ws, 1, "shell.sync", json!({})))).await;
+    let calls = h.hub.store.get_many_calls();
+    for r in &all {
+        let got: HashMap<String, String> = r["result"]["threads"].as_array().unwrap().iter().filter(|t| s(t, "id").starts_with('w')).map(|t| (s(t, "id").to_string(), s(t, "preview").to_string())).collect();
+        assert_eq!(got, want);
+    }
+    assert!(calls <= 8, "{calls} log reads for the previews of {N} threads and three clients");
+    // kept: a second list reads nothing, and a new message is shown at once
+    h.hub.store.reset_get_many_calls();
+    ask(&mut wss[0], 2, "threads.list", json!({"limit":200})).await;
+    assert_eq!(h.hub.store.get_many_calls(), 0);
+    h.hub.commit(&json!({"$":"MessagePosted","thread":"w0","msg":"w0-9","role":"assistant","text":"just now","at":1700009000})).await.unwrap();
+    let r = ask(&mut wss[1], 3, "threads.list", json!({"limit":200})).await;
+    assert_eq!(r["result"]["threads"].as_array().unwrap().iter().find(|t| t["id"] == "w0").unwrap()["preview"], "just now");
+}
