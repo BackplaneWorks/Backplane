@@ -50,7 +50,7 @@ pub struct VLine { pub runs: Vec<VRun> }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct VCur { pub x: usize, pub y: usize, pub visible: bool }
 
-enum Par { G, U { cp: u32, owe: u8 }, E, I(u8), C { pv: u8, ps: Vec<u32>, cur: u32, inter: u8 }, O { acc: Vec<u8>, esc: bool }, S { esc: bool } }
+enum Par { G, U { cp: u32, owe: u8 }, E, I(u8), C { pv: u8, ps: Vec<u32>, cur: u32, inter: u8 }, O { acc: Vec<u8>, esc: bool }, S { esc: bool, pm: bool } }
 
 pub struct Vt {
     cols: usize, rows: usize, top: usize, bot: usize,
@@ -270,7 +270,15 @@ impl Vt {
                 if esc { if b == b'\\' { self.osc(&acc) } else { self.after_esc(b) } }
                 else { match b { 7 => self.osc(&acc), 27 => self.par = Par::O { acc, esc: true }, 24 | 26 => {} _ => { if acc.len() < OSC_MAX { acc.push(b) } self.par = Par::O { acc, esc: false } } } }
             }
-            Par::S { esc } => match (esc, b) { (true, b'\\') | (_, 24) | (_, 26) => {} (_, 27) => self.par = Par::S { esc: true }, _ => self.par = Par::S { esc: false } },
+            // DCS, SOS, APC and PM: nothing of them is drawn, up to `ESC \`. A PM (`ESC ^`) is mostly none: output cut right after an ESC, then the tty's own
+            // echo of Ctrl-C or Ctrl-Z (`^C`), would hide the prompt and all that follows. So a PM ends at a line break or another escape sequence too, which then
+            // do their work. The others hold data that may have either (a tmux passthrough, sixel lines), and no echo starts one.
+            Par::S { esc, pm } => match (esc, b) {
+                (true, b'\\') | (_, 24) | (_, 26) => {}
+                (true, _) if pm => self.after_esc(b),
+                (false, b'\r' | b'\n') if pm => self.ctl(b),
+                _ => self.par = Par::S { esc: b == 27, pm },
+            },
         }
     }
     fn c0(&mut self, b: u8, stay: Par) { match b { 27 => self.par = Par::E, 24 | 26 => {} _ => { self.par = stay; self.ctl(b) } } }
@@ -292,7 +300,7 @@ impl Vt {
             0x20..=0x2f => self.par = Par::I(b),
             b'[' => self.par = Par::C { pv: 0, ps: vec![], cur: 0, inter: 0 },
             b']' => self.par = Par::O { acc: vec![], esc: false },
-            b'P' | b'X' | b'^' | b'_' => self.par = Par::S { esc: false },
+            b'P' | b'X' | b'^' | b'_' => self.par = Par::S { esc: false, pm: b == b'^' },
             0x30..=0x7e => self.esc(0, b),
             _ => {}
         }
