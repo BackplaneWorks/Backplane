@@ -508,13 +508,13 @@ impl Rng { fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 
 
 // ---- a client's own account of what it gets ----
 /// A client as the window is one: a snapshot replaces its screen, everything else is fed to it. It keeps its own account by the frames' offsets.
-struct Seen { vt: Vt, held: u64, got: Vec<u8>, resets: usize, gap: bool, wrong: Vec<String> }
+struct Seen { vt: Vt, last: (u64, usize, usize), held: u64, got: Vec<u8>, resets: usize, gap: bool, wrong: Vec<String> }
 impl Seen {
     fn take(&mut self, v: &Value) {
         let (b, o) = (frame::output(v), v["o"].as_u64().unwrap());
         if let Some(r) = v["reset"].as_array() {
             if o < self.held { self.wrong.push(format!("a snapshot at {o} came after the output up to {}", self.held)) }
-            self.vt = Vt::new(r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize); self.vt.feed(&b); self.held = o; self.resets += 1; self.gap = false;
+            self.vt = Vt::new(r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize); self.vt.feed(&b); self.held = o; self.last = (o, self.vt.cols(), self.vt.rows()); self.resets += 1; self.gap = false;
         } else if !b.is_empty() {
             if o < self.held { self.wrong.push(format!("output from {o} came twice, it had {}", self.held)) } else if o > self.held { self.gap = true }
             self.vt.feed(&b); self.held = o + b.len() as u64; self.got.extend(b);
@@ -529,7 +529,96 @@ impl Seen {
     let prints = { let (t, stop) = (t.clone(), stop.clone()); tokio::spawn(async move { let mut n = 0u64; while !stop.load(std::sync::atomic::Ordering::SeqCst) { t.fed("t1", 0, b"x").await; n += 1 } n }) };
     for i in 0..4000u16 { if i % 2 == 0 { t.resize("t1", 81 + i % 7, 24).await } else { t.snap(1, "t1").await } }
     stop.store(true, std::sync::atomic::Ordering::SeqCst); let printed = prints.await.unwrap();
-    let mut c = Seen { vt: Vt::new(80, 24), held: 0, got: vec![], resets: 0, gap: false, wrong: vec![] };
+    let mut c = Seen { vt: Vt::new(80, 24), last: (0, 0, 0), held: 0, got: vec![], resets: 0, gap: false, wrong: vec![] };
     while let Ok(f) = ob.try_recv() { if let Out::Value(v) = f { if v["thread"] == "t1" { c.take(&v) } } }
     assert!(c.wrong.is_empty(), "{} of {} snapshots, {printed} bytes printed; the first: {}", c.wrong.len(), c.resets, c.wrong[0]); assert_eq!(c.held, printed); assert!(printed > 100 && c.resets > 3000);
 }
+
+// ---- generated output, clients of every speed ----
+/// Output as programs make it, cut and mixed at random. `resized`: only what a snapshot carries (no scroll region, no other screen, no other character set, no
+/// line up to the right edge, no wide character half written over: see `emb::snap`), as every client is given one at each new size.
+fn generated(r: &mut Rng, resized: bool, len: usize) -> Vec<u8> {
+    const WORDS: &[&str] = &["plain ", "caf\u{e9} ", "\u{6f22}\u{5b57}", "\u{2502}\u{2588} ", "\u{1f600}", "0123456789 ", "x"];
+    let line = if resized { "\r\n\x1b[2K" } else { "\r\n" }; let mut o = vec![];
+    while o.len() < len {
+        let mut p = String::new();
+        match r.below(if resized { 9 } else { 14 }) {
+            0..=3 => { p += line; for _ in 0..r.below(7) { if r.below(3) == 0 { p += &format!("\x1b[{}m", [0, 1, 4, 7, 31, 44, 97][r.below(7)]) } p += WORDS[r.below(7)] } }
+            4 => p += &format!("\x1b[38;5;{};48;2;{};9;200m", r.below(256), r.below(256)),
+            5 if resized => p += &format!("\x1b[{}H\x1b[2K{}", 1 + r.below(12), WORDS[r.below(7)]),
+            5 => p += &format!("\x1b[{};{}H{}", 1 + r.below(12), 1 + r.below(20), WORDS[r.below(7)]),
+            6 => p += ["\r\x1b[K", "\r\x1b[2L", "\r\x1b[M", "\x1b[H\x1b[J", "\x1b[?25l", "\x1b[?25h", "\r\x1b[3P"][r.below(if resized { 6 } else { 7 })],
+            7 => p += &format!("\x1b]0;title {}\x07", r.below(99)),
+            8 => p += &format!("\x1b[m{line}$ "),
+            9 => p += ["\x1b[3;9r", "\x1b[r", "\x1b7", "\x1b8", "\x1b(0", "\x1b(B", "\x1b[4h", "\x1b[4l"][r.below(8)],
+            10 => p += ["\x1b[?1049h", "\x1b[?1049l"][r.below(2)],
+            11 => p += &"wide line ".repeat(1 + r.below(40)),
+            12 => { for _ in 0..r.below(30) { o.push(r.next() as u8) } }
+            _ => p += "\x1b_G;aGk=\x1b\\\x1bPq#1~\x1b\\",
+        }
+        // Ctrl-C: the output stops anywhere, the tty echoes it, a prompt follows
+        let cut = if r.below(40) == 0 { r.below(p.len() + 1) } else { p.len() }; o.extend(&p.as_bytes()[..cut]);
+        if cut < p.len() { if resized { o.extend(line.as_bytes()) } o.extend(format!("^C{line}$ ").as_bytes()) }
+    }
+    if !resized { o.extend(b"\x18\x1bc"); o.extend(generated(r, true, 3000)) } // what a snapshot leaves out is set back before the end
+    o
+}
+/// What can be seen of a screen: a blank has no colour of its own, and those at the end of a line are not there.
+fn drawn(v: &Vt) -> (Vec<Vec<(char, u32, u32, bool, bool)>>, String, vt::VCur) {
+    let line = |l: &vt::VLine| { let mut o: Vec<_> = l.runs.iter().flat_map(|r| r.text.chars().map(move |c| if c == ' ' && !r.underline { (c, 0, r.bg, false, false) } else { (c, r.fg, r.bg, r.bold, r.underline) })).collect();
+        while o.last() == Some(&(' ', 0, vt::DEFAULT_BG, false, false)) { o.pop(); } o };
+    (v.lines(0).iter().map(line).collect(), v.title().to_string(), v.cursor())
+}
+/// One seed: a program's output through `flow` to four clients. What went wrong, if anything, and how many snapshots the one that stopped reading got.
+async fn one_run(seed: u64, paced: bool, resized: bool) -> (Vec<String>, usize) {
+    let (hub, _home, _work) = hub_in(&format!("gen{seed}{paced}{resized}")).await; hub.set_outbox_max(1_200_000);
+    let t = Arc::new(Terms { hub: hub.clone(), inner: Default::default(), home: hub.cfg.home.clone(), shell: "/bin/sh".into(), pacing: Default::default(), paced });
+    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)); let out = generated(&mut r, resized, 300_000); let total = out.len() as u64;
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(100, 24), true, "running", 0, ""));
+    // a window that keeps up, an old one that reads numbers and keeps up, a slow one, and one that stops reading in the middle and comes back
+    let stop = 40_000 + r.below(60_000) as u64; let end = Arc::new(std::sync::atomic::AtomicBool::new(false)); let mut seen = vec![]; let mut tasks = vec![];
+    for (c, form) in [(1, frame::Form::Text), (2, frame::Form::Numbers), (3, frame::Form::Text), (4, frame::Form::Text)] {
+        let mut ob = hub.attach_as(c, form); let me = Arc::new(std::sync::Mutex::new(Seen { vt: Vt::new(100, 24), last: (0, 0, 0), held: 0, got: vec![], resets: 0, gap: false, wrong: vec![] })); seen.push(me.clone()); let end = end.clone();
+        tasks.push(tokio::spawn(async move { while let Some(f) = ob.recv().await {
+            if let Out::Value(v) = f { if v["thread"] == "t1" { me.lock().unwrap().take(&v) } }
+            if c == 3 { tokio::time::sleep(Duration::from_millis(4)).await }
+            if c == 4 && me.lock().unwrap().held > stop { while !end.load(std::sync::atomic::Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(2)).await } }
+        } }));
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let flow = { let t = t.clone(); tokio::spawn(async move { t.flow("t1", 0, &mut rx).await }) };
+    let sizes = { let t = t.clone(); let mut r = Rng(seed ^ 0x5DEECE66D); let keeps = seen[0].clone(); tokio::spawn(async move { if resized { for i in 1..=6u64 {
+        while keeps.lock().unwrap().held < total * i / 8 { tokio::time::sleep(Duration::from_micros(200)).await }
+        t.resize("t1", 100 + r.below(60) as u16, 14 + r.below(26) as u16).await } } }) };
+    let (mut at, mut stuck) = (0, false);
+    while at < out.len() && !stuck {
+        let n = (1 + if r.below(4) == 0 { r.below(9000) } else { r.below(300) }).min(out.len() - at); tx.send(out[at..at + n].to_vec()).await.unwrap(); at += n;
+        if r.below(60) == 0 { tokio::time::sleep(Duration::from_micros(r.below(3000) as u64)).await }
+        // the program is held until the two that keep up have all but 100 KB of it (more than one frame, less than makes the hub skip them): whether they are skipped is then no matter of how busy the machine is
+        let a = Instant::now(); while seen[..2].iter().any(|s| s.lock().unwrap().held + 100_000 < at as u64) { if a.elapsed() > Duration::from_secs(20) { stuck = true; break } tokio::time::sleep(Duration::from_micros(300)).await }
+    }
+    drop(tx); let mut wrong = vec![]; if stuck { wrong.push("a client that reads got no more output".to_string()) }
+    if tokio::time::timeout(Duration::from_secs(20), flow).await.is_err() { wrong.push("the output never ended".into()) }
+    let _ = tokio::time::timeout(Duration::from_secs(20), sizes).await; end.store(true, std::sync::atomic::Ordering::SeqCst);
+    // the last new size may come after the last byte: its snapshot counts too
+    let size = { let g = t.inner.lock().await; let v = &g.screens["t1"].vt; (v.cols(), v.rows()) };
+    let done = |s: &Seen| s.held == total && !s.gap && (s.vt.cols(), s.vt.rows()) == size;
+    let a = Instant::now(); while !seen.iter().all(|s| done(&s.lock().unwrap())) && a.elapsed() < Duration::from_secs(20) { t.catch_up().await; tokio::time::sleep(Duration::from_millis(5)).await }
+    let g = t.inner.lock().await; let sc = &g.screens["t1"]; assert_eq!(sc.off, total);
+    for (i, s) in seen.iter().enumerate() { let s = s.lock().unwrap(); let who = ["keeps up", "old, keeps up", "slow", "stops and comes back"][i];
+        wrong.extend(s.wrong.iter().take(3).map(|w| format!("{who}: {w}")));
+        if !done(&s) { wrong.push(format!("{who}: it has {} of {total}, gap {}, at {}x{} and not {size:?}", s.held, s.gap, s.vt.cols(), s.vt.rows())) } else if drawn(&s.vt) != drawn(&sc.vt) { let (c, h) = (drawn(&s.vt), drawn(&sc.vt)); let row = c.0.iter().zip(&h.0).position(|(a, b)| a != b); let line = |l: &[(char, u32, u32, bool, bool)]| l.iter().map(|x| x.0).collect::<String>();
+            wrong.push(format!("{who}: another screen than the hub's since the snapshot (offset, columns, rows) {:?}: cursor {:?} and {:?}, title {:?} and {:?}, row {row:?}{}", s.last, c.2, h.2, c.1, h.1, row.map_or(String::new(), |r| format!(" {:?} and {:?}", line(&c.0[r]), line(&h.0[r]))))) }
+        if i < 2 && s.got != out { wrong.push(format!("{who}: not every byte in order ({} of {total})", s.got.len())) }
+    }
+    for x in tasks { x.abort() }
+    let n = seen[3].lock().unwrap().resets; (wrong, n)
+}
+/// Every client ends with the hub's screen, and one that keeps up gets every byte in order: seeds 1 to 12, or TERM_SEEDS=<from>-<to> (one number twice repeats a failure's output). Paced and not, resized and not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn every_client_ends_with_the_hubs_screen_whatever_is_printed() {
+    let (from, to) = std::env::var("TERM_SEEDS").ok().and_then(|v| { let (a, b) = v.split_once('-')?; Some((a.parse().ok()?, b.parse().ok()?)) }).unwrap_or((1u64, 12u64));
+    let (mut bad, mut snaps) = (vec![], 0);
+    for seed in from..=to { let (paced, resized) = (seed % 3 != 0, seed % 2 == 0); let (w, n) = one_run(seed, paced, resized).await; snaps += n; if !w.is_empty() { bad.push(format!("seed {seed} (paced {paced}, resized {resized}): {}", w.join("; "))); if bad.len() == 5 { break } } }
+    assert!(bad.is_empty(), "{} seeds (of {from} to {to}, it stops at 5):\n{}", bad.len(), bad.join("\n")); assert!(snaps > 0, "the client that stopped reading was never behind");
+}
+#[test] fn only_a_zero_turns_pacing_off() { assert!(!pacing_on(Some("0"))); for v in [None, Some(""), Some("1"), Some("no")] { assert!(pacing_on(v), "{v:?}") } }

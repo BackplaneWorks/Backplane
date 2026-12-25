@@ -60,7 +60,12 @@ struct Inner { machine_owners: HashMap<String, u64>, shells: HashMap<String, She
 
 pub struct Terms { hub: Arc<Hub>, inner: Mutex<Inner>, home: PathBuf, shell: String,
     /// held by the one terminal whose large chunk is on its way to its clients (`pace`)
-    pacing: Mutex<()> }
+    pacing: Mutex<()>,
+    /// `pacing_on`, read once at the start
+    paced: bool }
+/// BACKPLANE_TERM_PACING=0: each read of a program's output goes to the clients at once, as before pacing came. Nothing is joined, held to a rate or waited
+/// for; a client that has no room is skipped and gets a snapshot when it has. Anything else, or nothing: paced.
+fn pacing_on(v: Option<&str>) -> bool { v != Some("0") }
 
 static TERMS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Terms>>>> = OnceLock::new();
 /// The terminals of the hub with this home (one hub per home).
@@ -87,7 +92,7 @@ pub fn start(hub: Arc<Hub>) {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     let home = hub.cfg.home.clone();
     let _ = std::fs::create_dir_all(home.join("terms"));
-    let t = Arc::new(Terms { hub: hub.clone(), inner: Mutex::new(Inner::default()), home, shell, pacing: Mutex::new(()) });
+    let t = Arc::new(Terms { hub: hub.clone(), inner: Mutex::new(Inner::default()), home, shell, pacing: Mutex::new(()), paced: pacing_on(std::env::var("BACKPLANE_TERM_PACING").ok().as_deref()) });
     TERMS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), t.clone());
     // a skipped client gets its snapshot even when the terminal prints nothing more
     { let t = t.clone(); tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_millis(500)); let mut n = 0u64;
@@ -225,21 +230,27 @@ impl Terms {
           rail_say(&self.hub, &g); }
         let (me, k) = (self.clone(), key.to_string());
         tokio::spawn(async move {
-            let (mut next, mut due) = (None, tokio::time::Instant::now());
-            while let Some(chunk) = match next.take() { Some(c) => Some(c), None => out.recv().await } {
-                let rate = me.rate(&k).await; let now = tokio::time::Instant::now();
-                // only a flood is ever ahead of its rate: a key's echo goes at once, and what is printed meanwhile joins the chunk
-                if rate.is_some() && due > now + std::time::Duration::from_millis(1) { tokio::time::sleep_until(due).await }
-                let (chunk, rest) = join(chunk, &mut out); next = rest;
-                if let Some(rate) = rate { due = due.max(now) + cost(chunk.len(), rate) }
-                let _turn = me.pace(&k, chunk.len(), std::time::Duration::from_micros(chunk.len() as u64 / PACE)).await;
-                me.fed(&k, pid, &chunk).await
-            }
+            me.flow(&k, pid, &mut out).await;
             let code = exit.await.unwrap_or(255);
             me.fed(&k, pid, format!("\r\n[process exited {code}]\r\n").as_bytes()).await;
             me.gone(&k, pid, code).await;
         });
         Ok(pid)
+    }
+
+    /// A program's output, from its first read to its last: joined, held to the rate and paced (`rate`, `pace`), or as it comes when pacing is off.
+    async fn flow(&self, key: &str, pid: i32, out: &mut tokio::sync::mpsc::Receiver<Vec<u8>>) {
+        if !self.paced { while let Some(chunk) = out.recv().await { self.fed(key, pid, &chunk).await } return }
+        let (mut next, mut due) = (None, tokio::time::Instant::now());
+        while let Some(chunk) = match next.take() { Some(c) => Some(c), None => out.recv().await } {
+            let rate = self.rate(key).await; let now = tokio::time::Instant::now();
+            // only a flood is ever ahead of its rate: a key's echo goes at once, and what is printed meanwhile joins the chunk
+            if rate.is_some() && due > now + std::time::Duration::from_millis(1) { tokio::time::sleep_until(due).await }
+            let (chunk, rest) = join(chunk, out); next = rest;
+            if let Some(rate) = rate { due = due.max(now) + cost(chunk.len(), rate) }
+            let _turn = self.pace(key, chunk.len(), std::time::Duration::from_micros(chunk.len() as u64 / PACE)).await;
+            self.fed(key, pid, &chunk).await
+        }
     }
 
     /// Who gets a terminal's output: every client, or its one owner. A quiet terminal's bytes go only to its attached owner-only remote viewer.
