@@ -1334,6 +1334,7 @@ impl Backplane {
         // the Backplane KiCad update at Edit: a row of its own above the pane (screens/kicad_update.rs), only while an editor is up
         let update = if self.screens.kicad.is_some() { crate::screens::kicad_update::view(self, cx) } else { None };
         self.screens.plots[0].loading.begin_frame(self.data["thread"]["id"].as_str().unwrap_or(""));
+        crate::screens::diffview::room(window.viewport_size().height, window.scale_factor());
         let review_panel = crate::screens::mgmt::review_panel(self, window, cx);
         let el = if docked {
             crate::screens::tiles::page(self, window, cx, light, review_panel)

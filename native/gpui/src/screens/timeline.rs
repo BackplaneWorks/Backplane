@@ -1280,6 +1280,14 @@ pub(crate) fn line_text(reg: &Reg, light: bool, shown: String, whole: &str) -> A
     reg.borrow_mut().mark_last(more); el
 }
 
+/// The block of a `line_text` or `code_line` that is out of view and not drawn (the Diff page's rows): the selection, Select all and a copy
+/// see the same blocks in the same order as if it were; it has no place on screen.
+pub(crate) fn line_undrawn(reg: &Reg, text: &str) {
+    let mut r = reg.borrow_mut();
+    let (entry, id, idx) = (r.entry, r.entry_id.clone(), r.next_idx());
+    r.push_block(Info { text: text.to_string(), entry, id, idx, links: vec![], copy_spans: vec![], layout: None, more: More { whole: None, tight: true, cell: None } });
+}
+
 /// A line of code that selects and copies as `line_text` does, drawn in the colours given: `paint` is each run's length in bytes, colour
 /// and shade, and covers the whole text (a paint that does not is dropped, and the line is drawn plain).
 pub(crate) fn code_line(reg: &Reg, light: bool, text: String, paint: Vec<(usize, Hsla, Option<Hsla>)>) -> AnyElement {

@@ -231,6 +231,11 @@ impl TaffyLayoutEngine {
             .expect(EXPECT_MESSAGE);
     }
 
+    /// Backplane: a laid out node's height in device pixels as the engine adds it up, before it is rounded to where the node stands.
+    pub fn unrounded_height(&self, id: LayoutId) -> f32 {
+        self.taffy.unrounded_layout(id.into()).size.height
+    }
+
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
         if let Some(layout) = self.absolute_layout_bounds.get(&id).cloned() {
             return layout;
