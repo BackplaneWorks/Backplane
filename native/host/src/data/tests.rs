@@ -1979,3 +1979,31 @@ async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
     let r = ask(&mut wss[1], 3, "threads.list", json!({"limit":200})).await;
     assert_eq!(r["result"]["threads"].as_array().unwrap().iter().find(|t| t["id"] == "w0").unwrap()["preview"], "just now");
 }
+
+/// A new message in a table past 20,000 previews costs its own read, not every listed thread's again: the others are still held after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_new_message_in_a_long_list_keeps_the_other_previews() {
+    let said = |th: &str, id: &str, text: &str| json!({"$":"MessagePosted","thread":th,"msg":id,"role":"assistant","text":text,"at":1700000099});
+    let (h, port) = up_with("previews-many", &format!("{}\n{}\n", said("t2", "n2", "two"), said("t3", "n3", "three"))).await;
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    ask(&mut ws, 1, "threads.list", json!({})).await;
+    let path = h.hub.store.path().to_path_buf();
+    { let mut c = PREVIEWS.lock().unwrap(); for i in 0..20_001 { c.insert((path.clone(), format!("x{i}")), Default::default()); } }
+    h.hub.commit(&said("t1", "n1", "just now")).await.unwrap();
+    ask(&mut ws, 2, "threads.list", json!({})).await;
+    let held = { let c = PREVIEWS.lock().unwrap(); ["t1", "t2", "t3"].iter().filter(|t| c.contains_key(&(path.clone(), t.to_string()))).count() };
+    assert_eq!(held, 3, "previews held after one new message");
+    let r = ask(&mut ws, 3, "shell.sync", json!({})).await;
+    assert!(r["result"]["threads"].as_array().unwrap().iter().any(|t| t["preview"] == "just now"));
+    let left = PREVIEWS.lock().unwrap().keys().filter(|(p, _)| *p == path).count();
+    assert!((2..10).contains(&left), "a whole list drops what it does not hold: {left} left");
+}
+/// The table's bound: twice the list, and never less than 20,000.
+#[test] fn a_list_past_the_bound_keeps_all_its_own_previews() {
+    let path = std::path::PathBuf::from("/previews-bound");
+    let count = || PREVIEWS.lock().unwrap().keys().filter(|(p, _)| *p == path).count();
+    { let mut c = PREVIEWS.lock().unwrap(); for i in 0..25_300 { c.insert((path.clone(), format!("x{i}")), Default::default()); } }
+    let mut listed: HashMap<String, ThreadSnap> = (0..25_300).map(|i| (format!("x{i}"), ThreadSnap { meta: Default::default(), tip: Default::default(), preview: None, preview_snap: None })).collect();
+    previews::trim(&path, &listed); assert_eq!(count(), 25_300);
+    listed.retain(|id, _| id == "x7");
+    previews::trim(&path, &listed); assert_eq!(count(), 1);
+}
