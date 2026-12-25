@@ -13,6 +13,8 @@ while IFS= read -r l; do case "$l" in *'"type":"user"'*)
 {rest}
 ;; esac; done
 "#) }
+/// `slow_us` for a disk that is always fast enough, and for one that never is
+const FAST: u64 = u64::MAX; const SLOW: u64 = 0;
 struct Run { hub: Arc<Hub>, ag: Arc<Agents>, sd: crate::plat::tmp::TempDir, from: usize, frames: tokio::sync::broadcast::Receiver<Value>, _d: [crate::plat::tmp::TempDir; 2] }
 impl Run {
     /// up to the pause: the first delta is handled and the hour has begun
@@ -20,7 +22,7 @@ impl Run {
     async fn paced(name: &str, rest: &str, ms: u64) -> Run {
         let sd = dir(&format!("{name}-bin")); script(&sd, "claude", &body(rest));
         let (hub, ag, h, w) = start(name, |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
-        ag.pace_ms.store(ms, Relaxed);
+        ag.pace_ms.store(ms, Relaxed); ag.slow_us.store(FAST, Relaxed);
         let from = len(&hub).await; let frames = hub.frames.subscribe();
         rpc(&hub, "turn.start", json!({"thread":T1,"text":"go"})).await;
         let r = Run { hub, ag, sd, from, frames, _d: [h, w] };
@@ -97,4 +99,107 @@ const TOOL: &str = r#"  printf '%s\n' '{"type":"assistant","message":{"id":"m2",
     let (n, frames) = tokio::time::timeout(Duration::from_secs(30), text).await.unwrap().unwrap();
     assert_eq!(n, 1_000_006, "in {frames} frames"); assert!(r.ag.stats.max_batch_lines.load(Relaxed) as usize <= BATCH_BYTES / 100, "one read stays bounded");
     r.ag.shutdown();
+}
+
+// ---- a slow disk ----
+#[tokio::test(flavor = "multi_thread")] async fn on_a_slow_disk_rows_wait_and_share_one_write_but_a_turns_end_brings_them() {
+    let rest = format!(r#"  printf '%s\n' '{{"type":"assistant","message":{{"id":"m1","role":"assistant","content":[{{"type":"text","text":"whole"}}]}},"session_id":"s"}}'
+{TOOL}
+  : > "$0.wrote"; gate go2
+  printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s"}}'"#);
+    let r = Run::new("pace-slow", &rest).await; r.ag.slow_us.store(SLOW, Relaxed);
+    r.open("go"); let end = Instant::now() + Duration::from_secs(60); while !r.sd.join("claude.wrote").exists() { assert!(Instant::now() < end); tokio::time::sleep(Duration::from_millis(10)).await }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!log_from(&r.hub, r.from).await.iter().any(|e| e["text"] == "whole" || e["act"] == "tool1"), "rows wait out the pause, as before there was a way round it");
+    let writes = r.writes(); r.open("go2"); let ev = r.until("the turn's end", |e| turn_is(e, "completed")).await;
+    let at = |f: &dyn Fn(&Value) -> bool| r.from + ev.iter().position(|e| f(e)).unwrap() + 1;
+    let (text, tool, done) = (at(&|e| e["text"] == "whole"), at(&|e| e["act"] == "tool1"), at(&|e| turn_is(e, "completed")));
+    assert!(text < tool && tool < done, "{ev:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await; let w = writes.lock().unwrap().clone();
+    assert!(!w.iter().any(|(_, b)| (text..done).contains(b)), "text, tool row and end went in one write: {w:?}, lines {text}, {tool}, {done}");
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn on_a_slow_disk_a_question_is_asked_at_once_behind_the_rows_before_it() {
+    let rest = format!(r#"  printf '%s\n' '{{"type":"assistant","message":{{"id":"m1","role":"assistant","content":[{{"type":"text","text":"whole"}}]}},"session_id":"s"}}'
+{TOOL}
+  printf '%s\n' '{{"type":"control_request","request_id":"r1","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"ls"}},"tool_use_id":"tool1"}}}}'"#);
+    let r = Run::new("pace-slowask", &rest).await; r.ag.slow_us.store(SLOW, Relaxed); r.open("go");
+    let ev = r.until("a question", |e| is(e, "AskOpened")).await;
+    assert_eq!(seen(&ev), ["text whole", "tool tool1", "ask"], "on main the question came before what led to it: {ev:?}"); r.ag.shutdown();
+}
+#[test] fn one_long_write_does_not_make_a_disk_slow_for_long() {
+    let took = crate::hub::write_mean;
+    let mut m = 0; for _ in 0..8 { m = took(m, 8_000) } assert!(m < lines::SLOW_WRITE_US);
+    m = took(m, 600_000); let mut n = 0; while m >= lines::SLOW_WRITE_US { m = took(m, 8_000); n += 1 } assert!(n <= 5, "{n} writes");
+    m = 0; for _ in 0..4 { m = took(m, 20_000) } assert!(m >= lines::SLOW_WRITE_US);
+}
+
+// ---- order: what a person sees comes in the order the agent wrote it ----
+/// What a person sees of a log, in order.
+fn seen(ev: &[Value]) -> Vec<String> {
+    ev.iter().filter_map(|e| match e["$"].as_str()? {
+        "MessagePosted" if e["role"] == "assistant" => Some(format!("text {}", e["text"].as_str()?)),
+        "ActivityLogged" if e["tone"] == "tool" => Some(format!("tool {}", e["act"].as_str()?)),
+        "AskOpened" => Some("ask".into()),
+        "TurnChanged" if e["state"] != "running" => Some(format!("end {}", e["state"].as_str()?)),
+        _ => None }).collect()
+}
+/// A turn of `n` steps: partial text, a finished message, a tool row, and at every fourth step a permission question it waits for; at irregular distances,
+/// so rows meet every state of the pause. `last`: how it goes.
+fn steps(n: usize, last: &str) -> (String, Vec<String>) {
+    let (mut sh, mut want) = (String::new(), vec![]);
+    for i in 0..n {
+        if i % 3 != 2 { sh += &format!("  d 'p{i} '\n") }
+        if i % 5 == 1 { sh += "  sleep 0.03\n" }
+        sh += &format!("  printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"id\":\"m{i}\",\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"t{i}\"}}]}},\"session_id\":\"s\"}}'\n"); want.push(format!("text t{i}"));
+        if i % 7 == 3 { sh += &format!("  sleep 0.01; d 'q{i} '\n") }
+        sh += &format!("  printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"id\":\"n{i}\",\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"u{i}\",\"name\":\"Bash\",\"input\":{{\"command\":\"ls\"}}}}]}},\"session_id\":\"s\"}}'\n"); want.push(format!("tool u{i}"));
+        if i % 4 == 0 { sh += &format!("  printf '%s\\n' '{{\"type\":\"control_request\",\"request_id\":\"r{i}\",\"request\":{{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{{\"command\":\"ls\"}},\"tool_use_id\":\"u{i}\"}}}}'\n  while IFS= read -r a; do case \"$a\" in *control_response*) break ;; esac; done\n"); want.push("ask".into()); }
+    }
+    (sh + last, want)
+}
+const RESULT: &str = r#"  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s"}'"#;
+impl Run {
+    /// the log's length at each write from now on: (from, to], 1-based
+    fn writes(&self) -> Arc<StdMutex<Vec<(usize, usize)>>> {
+        let (v, mut rx, mut at) = (Arc::new(StdMutex::new(vec![])), self.hub.changed.subscribe(), self.hub.store.len()); let out = v.clone();
+        tokio::spawn(async move { while let Ok(n) = rx.recv().await { out.lock().unwrap().push((at, n as usize)); at = n as usize } }); v
+    }
+    /// Answers every question, and turns the disk slow and fast and lets writes fail (`fail`) meanwhile, until the turn has ended.
+    async fn drive(&self, fail: bool) -> Vec<Value> {
+        let mut done = std::collections::HashSet::new(); let end = Instant::now() + Duration::from_secs(90); let mut k = 0u32;
+        loop {
+            let ev = log_from(&self.hub, self.from).await; if ev.iter().any(|e| is(e, "TurnChanged") && e["state"] != "running") { return ev }
+            assert!(Instant::now() < end, "the turn never ended: {:?}", seen(&ev));
+            for e in ev.iter().filter(|e| is(e, "AskOpened")) { let id = e["id"].as_str().unwrap().to_string(); if done.insert(id.clone()) { self.hub.fail_writes.store(false, Relaxed); let _ = self.ag.answer(&id, "accept").await; } }
+            k += 1; self.ag.slow_us.store(if k % 3 == 0 { SLOW } else { FAST }, Relaxed); 
+            if fail { let last = self.sd.join("claude.wrote").exists(); self.hub.fail_writes.store(k % 4 == 0 && !last, Relaxed); if last { self.open("go2") } }
+            tokio::time::sleep(Duration::from_millis(7)).await;
+        }
+    }
+}
+#[tokio::test(flavor = "multi_thread")] async fn rows_questions_and_the_end_keep_the_agents_order_on_fast_and_slow_disks() {
+    let (rest, mut want) = steps(60, RESULT); want.push("end completed".into());
+    let r = Run::paced("pace-steps", &rest, 40).await; r.open("go");
+    let ev = r.drive(false).await; assert_eq!(seen(&ev), want); r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_failed_write_loses_rows_but_never_reorders_them() {
+    // the process goes once writes hold again: a turn's end lost with its write would leave the turn running, on main as here
+    let (rest, mut want) = steps(60, "  : > \"$0.wrote\"; gate go2; exit 3"); want.push("end failed".into());
+    let r = Run::paced("pace-fail", &rest, 40).await; r.open("go");
+    let ev = r.drive(true).await; let got = seen(&ev); let mut it = want.iter().peekable();
+    assert!(r.ag.stats.commit_errors.load(Relaxed) > 0, "no write failed: nothing was tested");
+    for g in &got { loop { let w = it.next().unwrap_or_else(|| panic!("{g} out of its order in {got:?}")); if w == g { break } } }
+    let names: std::collections::HashSet<_> = got.iter().filter(|g| *g != "ask").collect(); assert_eq!(names.len(), got.iter().filter(|g| *g != "ask").count(), "none twice");
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_process_killed_in_mid_line_keeps_its_whole_lines_in_order_and_the_half_one_never_shows() {
+    for slow in [FAST, SLOW] {
+        let (rest, mut want) = steps(9, "  d 'tail '\n  printf '%s' '{\"type\":\"assistant\",\"message\":{\"id\":\"half\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hal'\n  kill -9 $$"); want.push("end failed".into());
+        let r = Run::paced("pace-kill", &rest, 40).await; r.open("go");
+        let end = Instant::now() + Duration::from_secs(90); let mut done = std::collections::HashSet::new();
+        let ev = loop { let ev = log_from(&r.hub, r.from).await; if ev.iter().any(|e| turn_is(e, "failed")) { break ev } assert!(Instant::now() < end, "{:?}", seen(&ev)); r.ag.slow_us.store(slow, Relaxed);
+            for e in ev.iter().filter(|e| is(e, "AskOpened")) { let id = e["id"].as_str().unwrap().to_string(); if done.insert(id.clone()) { let _ = r.ag.answer(&id, "accept").await; } } tokio::time::sleep(Duration::from_millis(7)).await };
+        assert_eq!(seen(&ev), want); assert_eq!(r.ag.stats.bad_lines.load(Relaxed), 1, "the half line was read, and dropped"); r.ag.shutdown();
+    }
 }

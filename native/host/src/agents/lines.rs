@@ -568,6 +568,13 @@ pub fn merge(lines: Vec<String>) -> Vec<String> {
 /// bg::Prog holds task progress for seconds). Every other line (a reply, a tool call or result, a question, a turn's end) ends the pause as it comes.
 pub fn can_wait(l: &str) -> bool { l.starts_with("{\"type\":\"stream_event\"") || l.starts_with("{\"type\":\"system\",\"subtype\":\"task_progress\"") }
 
+/// Whether a line that cannot wait ends the pause on any disk: a question (the agent does nothing until it is answered) and a turn's end. Nothing follows either
+/// that could have shared its write, so reading at once costs no write more.
+pub fn cannot_wait(l: &str) -> bool { ["{\"type\":\"control_", "{\"type\":\"result\""].iter().any(|p| l.starts_with(p)) }
+/// A log write slower than this (µs, the hub's lately: `Hub::write_us`) lets finished rows wait out the pause after all: they then share one write, where each
+/// on its own would queue for the disk.
+pub const SLOW_WRITE_US: u64 = 15_000;
+
 /// Delta.streaming: a read that ended in a stream event waits Delta.pace() before the next, unless a line that cannot wait comes first.
 pub fn streaming(lines: &[String]) -> bool { lines.last().map_or(false, |l| l.starts_with("{\"type\":\"stream_event\"")) }
 pub const PACE_MS: u64 = 200;

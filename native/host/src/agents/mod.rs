@@ -104,7 +104,9 @@ pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub
     /** idle persistent-process reap timeouts in ms (0 disables): normal threads (default 15m) vs ephemeral mailcoord-/run* threads (default 60s) (#2258) */
     idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64,
     /// the pause between reads of streamed text (lines::PACE_MS; tests make it long)
-    pace_ms: AtomicU64 }
+    pace_ms: AtomicU64,
+    /// from which write time on finished rows wait out that pause (lines::SLOW_WRITE_US; tests set it)
+    slow_us: AtomicU64 }
 
 /// Default idle timeouts for persistent agent processes (`claude`, warm `agy`) between turns (#2258).
 pub const DEFAULT_IDLE_PROC_SECS: u64 = 900;
@@ -179,7 +181,7 @@ impl Agents {
             mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)),
-            pace_ms: AtomicU64::new(lines::PACE_MS) });
+            pace_ms: AtomicU64::new(lines::PACE_MS), slow_us: AtomicU64::new(lines::SLOW_WRITE_US) });
         crate::present::bot_tasks::install_rpcs(&hub);
         // reap BEFORE the owner mark is set: marked children of this process (another test's, in a shared test binary) must not be taken for a dead hub's
         if no_dir && !crate::copy::on() { tokio::task::spawn_blocking(|| { let _ = proc::search_dirs(); }); } // the login shell's PATH is read now, off the workers, not inside the person's first send
@@ -1451,7 +1453,7 @@ impl Actor {
                 self.idle_since = None;
             }
             let pace = self.pacing; let due = self.lines.as_ref().map(|l| l.due());
-            let read = pace.map_or(true, |t| Instant::now() >= t) || due.as_ref().is_some_and(|d| d.any()); // only partial text waits out the pause
+            let read = pace.map_or(true, |t| Instant::now() >= t) || due.as_ref().is_some_and(|d| d.any(self.ag.hub.write_us() >= self.ag.slow_us.load(Relaxed))); // only partial text waits out the pause, and finished rows on a slow disk
             let esc = self.interrupt_deadline.map(|(_, t)| t);
             let idle = self.idle_since.and_then(|t| self.idle_timeout().map(|d| t + d));
             let look = idle.map(|t| if self.live_proc.is_some() { t.min(Instant::now() + IDLE_LOOK) } else { t });
@@ -1466,7 +1468,7 @@ impl Actor {
                 e = exit_opt(&mut self.exit), if self.exit.is_some() => { self.exit = None; let e = e.unwrap_or(Exit { code: None, signal: None, stderr: String::new() }); self.gone(e).await }
                 _ = wait_stop_opt(&mut self.pending_stop), if self.pending_stop.is_some() => { self.pending_stop = None }
                 _ = tokio::time::sleep_until(pace.unwrap_or_else(Instant::now).into()), if pace.is_some() => { self.pacing = None }
-                _ = came_opt(&due), if !read && due.is_some() => {} // round again: `read` is true now
+                _ = came_opt(&due), if !read && due.is_some() => {} // round again: `read` is true now, unless the disk is slow
                 _ = tokio::time::sleep_until(esc.unwrap_or_else(Instant::now).into()), if esc.is_some() => { self.interrupt_escalate(false).await }
                 _ = tokio::time::sleep_until(look.unwrap_or_else(Instant::now).into()), if look.is_some() => { if idle.is_some_and(|t| Instant::now() >= t) && self.reap_idle(&rx).await { break } }
                 _ = tokio::time::sleep_until(sched_exp.unwrap_or_else(Instant::now).into()), if sched_exp.is_some() => {}
@@ -2770,6 +2772,8 @@ impl Actor {
         for l in ls {
             if l.trim().is_empty() { continue }
             let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(&l)) else { self.ag.stats.bad_lines.fetch_add(1, Relaxed); continue };
+            // a question and its end are written as they are read: what the agent wrote before goes first
+            if (v["type"] == "control_request" || v["type"] == "control_cancel_request") && !events.is_empty() { if clear { self.live_close().await } self.commit(std::mem::take(&mut events)).await }
             if v["type"] == "control_request" && v["request"]["subtype"] == "can_use_tool" {
                 self.permission_request(v).await;
                 continue;
