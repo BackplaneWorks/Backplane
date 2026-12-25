@@ -637,6 +637,20 @@ pub async fn read_capped<R: AsyncBufReadExt + Unpin>(r: &mut R, cap: usize) -> s
     }
 }
 
+/// Where agents and their jobs put temporary files, when the hub was given a place (`BACKPLANE_AGENT_TMPDIR`): `TMPDIR` and Claude Code's own
+/// `CLAUDE_CODE_TMPDIR`. For a machine whose /tmp is a tmpfs: what agents leave there is RAM that no reclaim gets back, charged to the slice every
+/// agent shares (Dec 24: 5 GB of its 30). A sandboxed agent keeps the private folder its sandbox gives it, and the hub's own temp dir never moves.
+pub fn agent_tmp_env() -> &'static [(&'static str, PathBuf)] {
+    static T: std::sync::OnceLock<Vec<(&'static str, PathBuf)>> = std::sync::OnceLock::new();
+    T.get_or_init(|| agent_tmp_from(std::env::var_os("BACKPLANE_AGENT_TMPDIR").map(PathBuf::from)))
+}
+/// Nothing for a relative path or a folder that cannot be made: the agent then starts with the hub's own TMPDIR, as before.
+fn agent_tmp_from(dir: Option<PathBuf>) -> Vec<(&'static str, PathBuf)> {
+    let Some(d) = dir.filter(|d| d.is_absolute()) else { return vec![] };
+    let claude = d.join("claude");
+    if let Err(e) = std::fs::create_dir_all(&claude) { eprintln!("agents: BACKPLANE_AGENT_TMPDIR {}: {e}; temporary files stay where they were", d.display()); return vec![] }
+    vec![("TMPDIR", d), ("CLAUDE_CODE_TMPDIR", claude)]
+}
 static OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Every agent process carries BACKPLANE_AGENT_OWNER=<home>: after a hub is SIGKILLed (the kernel kills the agent itself, PDEATHSIG, but not what it
 /// started), the next hub on that home ends what is left. One hub per home, so nothing live is taken.
@@ -836,6 +850,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     if person.is_none() { for k in crate::settings::accounts_io::STORE_ENV { c.env_remove(k); } } // the default login is ~/.claude, never a profile store the hub itself inherited; a named account puts its own back below
     for k in api_vars { c.env_remove(k); } // a test hub's Codex inherits no OpenAI key from the lane's shell (#1321); what `env` passes below is kept
     for k in crate::settings::accounts_io::scrub_for(env) { c.env_remove(k); } // a named account's child inherits no provider credential (a sync account's token is its own, below)
+    if person.is_none() && sandbox.is_none() { for (k, v) in agent_tmp_env() { c.env(k, v); } } // before `env`: a provider's own TMPDIR wins
     for (k, v) in env.iter().filter(|(k, _)| k != super::kicadsel::SHIMS_KEY) { c.env(k, v); }
     match person {
         None => { if let Some(o) = OWNER.get() { c.env("BACKPLANE_AGENT_OWNER", o).env("BACKPLANE_LOCK_HOME", o); } } // scripts/bp-lock.sh finds its hub by it (never BACKPLANE_HOME: proc::HUB_ONLY)
@@ -997,6 +1012,14 @@ pub fn alive(pid: u32) -> bool { crate::plat::proc::alive(pid) }
 
 #[cfg(test)]
 mod tests {
+    #[test] fn agents_get_the_temp_folder_the_hub_was_given() {
+        let d = crate::plat::tmp::dir("agent-tmp"); let want = d.join("scratch");
+        assert_eq!(agent_tmp_from(Some(want.clone())), vec![("TMPDIR", want.clone()), ("CLAUDE_CODE_TMPDIR", want.join("claude"))]);
+        assert!(want.join("claude").is_dir(), "both are made");
+        assert!(agent_tmp_from(None).is_empty()); assert!(agent_tmp_from(Some("scratch".into())).is_empty(), "never relative to an agent's folder");
+        std::fs::write(d.join("file"), "").unwrap();
+        assert!(agent_tmp_from(Some(d.join("file"))).is_empty(), "a folder that cannot be made changes nothing");
+    }
     #[test] fn only_a_test_hubs_codex_loses_an_inherited_api_key() {
         for p in ["/usr/bin/codex", "/x/codex.cmd", "C:/npm/codex.exe", "/x/Codex", "/x/codex-aarch64-apple-darwin"] {
             assert!(no_api_key(Path::new(p), true).contains(&"OPENAI_API_KEY") && no_api_key(Path::new(p), true).contains(&"CODEX_API_KEY"), "{p}");

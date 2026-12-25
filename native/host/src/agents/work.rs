@@ -89,6 +89,7 @@ impl Agents {
             if scoped { c.args(["-c", "sh -c \"$0\"; e=$?; sleep 0.6; exit $e", cmd.as_str()]); } else { c.args(["-c", cmd.as_str()]); }
             let (o, e) = (so.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()), se.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
             c.current_dir(if cwd.is_empty() { self.hub.cfg.home.clone() } else { PathBuf::from(&cwd) }).env("BACKPLANE_LOCK_HOME", &self.hub.cfg.home).stdin(Stdio::null()).stdout(o).stderr(e).kill_on_drop(false);
+            for (k, v) in super::proc::agent_tmp_env() { c.env(k, v); }
             for (k, v) in super::kicadsel::job_env(&self.kicad_env.lock().unwrap_or_else(|e| e.into_inner()), std::env::var_os("PATH")) { c.env(k, v); } // the KiCad the agent was given (kicadsel.rs)
             crate::plat::proc::own_group_tokio(&mut c);
             if let Some(f) = &guard { crate::plat::proc::inherit(&mut c, f) } // the job inherits its lock's flock
