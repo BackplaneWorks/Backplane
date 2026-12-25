@@ -385,7 +385,7 @@ struct DataRoomView: View {
     @State private var deleting: DPost?   // Delete post (feature `delete`), pressed: its confirm is up
     var body: some View {
         VStack(spacing: 0) {
-            ChatFeed(tail: posts.last?.id, tag: "room") {
+            ChatFeed(items: posts, tag: "room") {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(posts) { p in
                         Group {

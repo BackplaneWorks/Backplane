@@ -18,12 +18,14 @@ import kotlinx.coroutines.launch
  * Only motion changes intent. A new last row, IME or image resize can all
  * make canScrollForward true while the reader is still following. */
 @Composable
-internal fun ChatFooter(
-    id: String, state: LazyListState, tail: String, tag: String,
+internal fun <T> ChatFooter(
+    id: String, state: LazyListState, rows: List<T>, tag: String,
     follow: MutableState<Boolean> = remember(id) { mutableStateOf(true) },
+    rowId: (T) -> String,
 ) {
+    val tail = rows.lastOrNull()?.let(rowId).orEmpty()
     var previous by remember(id) { mutableStateOf(tail) }
-    var unread by remember(id) { mutableStateOf(false) }
+    var unread by remember(id) { mutableIntStateOf(0) }
     var pinned by follow
     val scope = rememberCoroutineScope()
     LaunchedEffect(id, state) {
@@ -32,7 +34,7 @@ internal fun ChatFooter(
         }
     }
     LaunchedEffect(id, tail, pinned) {
-        unread = chatUnread(unread, previous, tail, pinned)
+        unread = chatUnread(unread, previous, rows, pinned, rowId)
         previous = tail
     }
     // Re-evaluate on idle, including the final delta delivered during a fling.
@@ -43,24 +45,27 @@ internal fun ChatFooter(
     }
     AnimatedVisibility(visible = !pinned && state.canScrollForward) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val ink = if (unread) dcs.primary else dcs.onSurface
+            val ink = if (unread > 0) dcs.primary else dcs.onSurface
             Row(Modifier.heightIn(min = 48.dp).testTag("$tag.bottom").clickable {
                 scope.launch {
                     state.chatEnd()
                     pinned = true
                 }
             }.padding(vertical = 6.dp).background(dcs.surfaceContainerHigh)
-                .border(1.dp, if (unread) ink else dcs.outlineVariant).padding(horizontal = 14.dp),
+                .border(1.dp, if (unread > 0) ink else dcs.outlineVariant).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 DMono("↓ " + Msg.native_thread_latest, ink, 13)
-                if (unread) Box(Modifier.padding(start = 8.dp).size(6.dp).background(ink))
+                if (unread > 0) DMono(unread.toString(), ink, 13, Modifier.padding(start = 8.dp))
             }
         }
     }
 }
 
-internal fun chatUnread(unread: Boolean, previous: String, tail: String, pinned: Boolean) =
-    !pinned && tail.isNotEmpty() && (unread || previous.isNotEmpty() && previous != tail)
+internal fun <T> chatUnread(unread: Int, previous: String, rows: List<T>, pinned: Boolean, rowId: (T) -> String): Int {
+    if (pinned || rows.isEmpty()) return 0
+    val index = rows.indexOfLast { rowId(it) == previous }
+    return if (index < 0) unread else unread + rows.lastIndex - index
+}
 
 internal suspend fun LazyListState.chatEnd() {
     val last = layoutInfo.totalItemsCount - 1

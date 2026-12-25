@@ -262,9 +262,11 @@ check(!ThreadScrollLogic.leftEnd(place(2100, 3100), from: place(2150), roomFor: 
 check(!ThreadScrollLogic.leftEnd(place(2100, visible: 400), from: place(2150, visible: 400), roomFor: 0.2, below: 500), "nor the list moving about as the keyboard comes")
 check(!ThreadScrollLogic.leftEnd(place(2100), from: place(2150), roomFor: 0, below: 200), "nor as the thread opens")
 
-check(!ThreadScrollLogic.unread(false, old: "a", new: "a", atEnd: false), "history prepend")
-check(ThreadScrollLogic.unread(false, old: "a", new: "b", atEnd: false), "detached append")
-check(!ThreadScrollLogic.unread(true, old: "a", new: "b", atEnd: true), "caught up")
+struct SampleRow: Identifiable { let id: String }
+let chatRows = ["history", "a", "b", "c"].map { SampleRow(id: $0) }
+check(ThreadScrollLogic.unread(0, old: "c", rows: chatRows, atEnd: false) == 0, "history prepend")
+check(ThreadScrollLogic.unread(1, old: "a", rows: chatRows, atEnd: false) == 3, "detached burst")
+check(ThreadScrollLogic.unread(3, old: "a", rows: chatRows, atEnd: true) == 0, "caught up")
 
 print("ThreadScrollLogicTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

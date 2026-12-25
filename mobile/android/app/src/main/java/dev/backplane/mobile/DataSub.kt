@@ -50,7 +50,7 @@ internal fun SubScreen(thread: String, key: String, back: () -> Unit) {
             if (v != null && v.entries.isEmpty()) item("none") { DMono(Msg.android_sub_none, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
             items(v?.entries ?: emptyList(), key = { it.id }) { e -> SubEntry(thread, e) }
         }
-        ChatFooter(key, state, v?.entries?.lastOrNull()?.id.orEmpty(), "sub")
+        ChatFooter(key, state, v?.entries.orEmpty(), "sub") { it.id }
     }
 }
 

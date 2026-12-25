@@ -672,7 +672,7 @@ fn talk_page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, light: b
     // Delete on a room's posts (msgdel.rs): the person's and the bots', in a room of this machine
     let room = if bot["kind"] == "room" { string(bot, "id") } else { String::new() };
     let footer = chat.footer(cx, light, "posts-latest", format!("{}:{}", field, string(bot,"id")),
-        bot["posts"].as_array().and_then(|a| a.last()).map(|p| p["id"].as_str().unwrap_or_else(|| p["text"].as_str().unwrap_or_default()).to_owned()).unwrap_or_default(), None);
+        bot["posts"].as_array().map(Vec::as_slice).unwrap_or_default(), None);
     let mut list = div().id("posts").track_scroll(&chat.handle).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_2().p_3()
         .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
         .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))

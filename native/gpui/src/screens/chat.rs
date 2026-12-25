@@ -1,14 +1,34 @@
 //! Shared in-flow footer. Virtual lists own their row anchor, including history
 //! splices. Ordinary scroll handles need an explicit follow request before layout.
 use super::scrollbar::Src;
-use crate::{art, i18n::trs, theme, Backplane};
+use crate::{i18n::trs, theme, Backplane};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 struct Position {
     away: bool,
-    unread: bool,
+    visible: bool,
+    offset: f32,
+    unread: usize,
+}
+
+impl Position {
+    fn measured(self, offset: f32, gap: f32) -> Self {
+        let away = gap > 2.;
+        let unread = if away { self.unread } else { 0 };
+        let visible = away && (unread > 0 || gap > if self.visible { 24. } else { 112. });
+        Self {
+            away,
+            visible,
+            offset,
+            unread,
+        }
+    }
+
+    fn follow(self, offset: f32) -> bool {
+        !self.away && offset >= self.offset - 2.
+    }
 }
 
 #[derive(Default)]
@@ -20,7 +40,14 @@ pub struct Feed {
 }
 
 impl Feed {
-    fn update(&mut self, key: String, tail: String) {
+    fn update(&mut self, key: String, rows: &[serde_json::Value]) {
+        fn id(row: &serde_json::Value) -> &str {
+            row["id"]
+                .as_str()
+                .or_else(|| row["text"].as_str())
+                .unwrap_or_default()
+        }
+        let tail = rows.last().map(id).unwrap_or_default();
         if self.key != key {
             *self = Self {
                 key,
@@ -29,9 +56,12 @@ impl Feed {
         }
         let mut pos = self.state.get();
         if pos.away && !self.tail.is_empty() && tail != self.tail && !tail.is_empty() {
-            pos.unread = true;
+            // Only the suffix after the old tail is new. Prepends can be batched with appends.
+            if let Some(delta) = rows.iter().rev().position(|row| id(row) == self.tail) {
+                pos.unread += delta;
+            }
         }
-        self.tail = tail;
+        self.tail = tail.to_owned();
         self.state.set(pos);
     }
 
@@ -41,10 +71,10 @@ impl Feed {
         light: bool,
         id: &'static str,
         key: String,
-        tail: String,
+        rows: &[serde_json::Value],
         list: Option<ListState>,
     ) -> Div {
-        self.update(key, tail);
+        self.update(key, rows);
         let state = self.state.clone();
         let pos = state.get();
         let src = list
@@ -52,7 +82,7 @@ impl Feed {
             .unwrap_or_else(|| Src::Handle(self.handle.clone()));
         // A wheel event may already have moved a plain handle since the
         // previous paint. Never overwrite that first upward tick.
-        if !pos.away && src.max() - src.offset() <= 2. {
+        if pos.follow(src.offset()) {
             if let Src::Handle(h) = &src {
                 h.scroll_to_bottom();
             }
@@ -70,12 +100,10 @@ impl Feed {
                         let src = src.clone();
                         move |_, _, cx| {
                             let gap = src.max() - src.offset();
-                            let away = gap > 2.;
-                            if away != state.get().away {
-                                state.set(Position {
-                                    away,
-                                    unread: false,
-                                });
+                            let previous = state.get();
+                            let next = previous.measured(src.offset(), gap);
+                            state.set(next);
+                            if next.visible != previous.visible {
                                 cx.defer(move |cx| {
                                     let _ = me.update(cx, |_, cx| cx.notify());
                                 });
@@ -87,8 +115,8 @@ impl Feed {
                 .absolute()
                 .size_0(),
             )
-            .when(pos.away, |bar| {
-                bar.py_1().child(
+            .when(pos.visible, |bar| {
+                bar.border_t_1().border_color(c("line")).py_1().child(
                     div()
                         .id(id)
                         .tab_index(0)
@@ -98,16 +126,18 @@ impl Feed {
                         .px_3()
                         .py_1()
                         .border_1()
-                        .border_color(c(if pos.unread { "accent" } else { "line" }))
+                        .border_color(c(if pos.unread > 0 { "accent" } else { "line" }))
                         .bg(c("raise"))
                         .cursor_pointer()
                         .hover(|s| s.bg(c("panel")))
                         .text_size(crate::scale::tpx(12.))
                         .text_color(c("text"))
                         .tooltip(crate::keys::tip("Go to the newest message", "", light))
-                        .child(art::icon("chevron-down", 14., c("dim")))
+                        .child("↓")
                         .child(trs("Latest"))
-                        .when(pos.unread, |d| d.child(div().size(px(6.)).bg(c("accent"))))
+                        .when(pos.unread > 0, |d| {
+                            d.child(div().text_color(c("accent")).child(pos.unread.to_string()))
+                        })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |_, _, _, cx| {
                             match &src {
@@ -131,16 +161,29 @@ mod tests {
     #[test]
     fn unread_tracks_tail_and_resets_on_switch() {
         let mut f = Feed::default();
-        f.update("a".into(), "2".into());
+        f.update("a".into(), &[serde_json::json!({"id":"2"})]);
         f.state.set(Position {
             away: true,
-            unread: false,
+            ..Default::default()
         });
-        f.update("a".into(), "2".into());
-        assert!(!f.state.get().unread);
-        f.update("a".into(), "3".into());
-        assert!(f.state.get().unread);
-        f.update("b".into(), "4".into());
+        let rows = ["1", "2", "3", "4"].map(|id| serde_json::json!({"id":id}));
+        f.update("a".into(), &rows[..2]);
+        assert_eq!(f.state.get().unread, 0);
+        f.update("a".into(), &rows);
+        assert_eq!(f.state.get().unread, 2);
+        f.update("b".into(), &rows);
         assert_eq!(f.state.get(), Position::default());
+    }
+
+    #[test]
+    fn growing_content_and_user_motion_are_distinct() {
+        let pinned = Position::default().measured(800., 0.);
+        assert!(pinned.follow(800.));
+        assert!(!pinned.follow(790.));
+        let reading = pinned.measured(790., 10.);
+        assert!(reading.away && !reading.visible);
+        let far = reading.measured(600., 200.);
+        assert!(far.visible && far.measured(710., 90.).visible);
+        assert!(!far.measured(780., 20.).visible);
     }
 }

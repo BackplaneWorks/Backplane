@@ -71,12 +71,14 @@ export class SubViewPane {
     this.close();
     this.open = { thread, key };
     this.feed.reset();
+    this.feed.observe();
     this.el.classList.remove("bp-hidden");
     this.el.replaceChildren(this.head(t("ios.sub.title", "Subagent"), ""));
     void this.refresh();
   }
 
   close(): void {
+    this.feed.disconnect();
     this.open = null;
     this.gen++;
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
@@ -164,7 +166,7 @@ export class SubViewPane {
       body.appendChild(row);
     }
     this.el.replaceChildren(head, body, this.feed.bar);
-    this.feed.update(String(v.more + v.entries.length));
+    this.feed.update(v.entries);
     if (this.feed.pinned) this.feed.end();
     else body.scrollTop = Math.max(0, keepScroll);
   }

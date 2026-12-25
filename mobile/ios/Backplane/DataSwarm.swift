@@ -164,7 +164,7 @@ struct DataSwarmView: View {
     }
 
     private var feed: some View {
-        ChatFeed(tail: board.posts.last?.id, tag: "swarm") {
+        ChatFeed(items: board.posts, tag: "swarm") {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if !loaded { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) }
                     ForEach(board.posts) { p in DataSwarmPost(post: p, claims: board.claims, authorOff: Swarm.off(p, board.members), hubHasCopy: client.has("copy"), allowRelativePaths: !board.room.project.isEmpty, project: board.room.project).id(p.id) }

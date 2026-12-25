@@ -473,7 +473,7 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
                 }
             }
         }
-        ChatFooter(room.id, list, posts.lastOrNull()?.id.orEmpty(), "room")
+        ChatFooter(room.id, list, posts, "room") { it.id }
         DLine()
         RoomComposer(room.id, "room", Msg.android_room_post_to(room.name), { text, images -> DataClient.roomPost(room.id, text, images) }) { load() }
     }

@@ -592,7 +592,7 @@ impl Backplane {
                 }
             }, |_, _, _, _| {}).absolute().size_0())
             .child(self.screens.swarm_feed.footer(cx, light, "swarm-to-latest", room_id.clone(),
-                posts_slice.last().map(|e| string(e, "id")).unwrap_or_default(), Some(self.screens.swarm_list.clone())))
+        posts_slice, Some(self.screens.swarm_list.clone())))
             .when(!hover_text.is_empty(), |d| {
                 d.child(crate::ui::link_address(light, &hover_text, self.screens.swarm_list.viewport_bounds().size.width))
             });

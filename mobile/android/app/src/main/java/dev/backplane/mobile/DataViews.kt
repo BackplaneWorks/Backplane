@@ -1825,7 +1825,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
         OlderNotice(id, Modifier.align(Alignment.TopCenter))
         }
-        ChatFooter(id, state, list.lastOrNull()?.id.orEmpty(), "thread", follow)
+        ChatFooter(id, state, list, "thread", follow) { it.id }
         DLine()
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
         review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }

@@ -2296,7 +2296,7 @@ struct DataThreadView: View {
                 .onChange(of: openRuns) { _, now in splitRuns.formUnion(now); prependPosition.endWanted = false; prependPosition.touched() }
                 // over the rows, not one of them: it comes and goes without moving what is being read
                 .overlay(alignment: .top) { DOlderNotice(client: client, thread: id, retry: { readEarlier(retry: true) }) }
-                .modifier(ChatDock(atEnd: atEnd, tail: list.last?.id, tag: "thread") {
+                .modifier(ChatDock(atEnd: atEnd, items: list, tag: "thread") {
                     atEnd = true
                     restoringAnchor = false
                     anchorEntryId = nil
@@ -5035,12 +5035,13 @@ struct DataPendingPics: View {
 }
 
 /// A sibling of the viewport, so the last row remains fully readable.
-struct ChatDock: ViewModifier {
+struct ChatDock<Row: Identifiable>: ViewModifier where Row.ID == String {
     let atEnd: Bool
-    let tail: String?
+    let items: [Row]
+    private var tail: String? { items.last?.id }
     let tag: String
     let jump: () -> Void
-    @State private var unread = false
+    @State private var unread = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
@@ -5053,32 +5054,34 @@ struct ChatDock: ViewModifier {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down")
                         Text(Tr.k("native.thread.latest"))
-                        if unread { Rectangle().fill(BackplaneDesign.accent).frame(width: 6, height: 6) }
+                        if unread > 0 { Text(verbatim: String(unread)).foregroundStyle(BackplaneDesign.accent) }
                     }
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(BackplaneDesign.text)
                     .padding(.horizontal, 14).frame(minHeight: 34)
                     .background(BackplaneDesign.raised)
-                    .border(unread ? BackplaneDesign.accent : BackplaneDesign.line)
+                    .border(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.line)
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Tr.t("Jump to the end"))
+                .accessibilityValue(unread > 0 ? String(unread) : "")
                 .accessibilityIdentifier("data.\(tag).bottom")
                 .transition(.opacity)
             }
         }
-        .onChange(of: tail) { old, new in
-            unread = ThreadScrollLogic.unread(unread, old: old, new: new, atEnd: atEnd)
+        .onChange(of: tail) { old, _ in
+            unread = ThreadScrollLogic.unread(unread, old: old, rows: items, atEnd: atEnd)
         }
-        .onChange(of: atEnd) { _, end in if end { unread = false } }
+        .onChange(of: atEnd) { _, end in if end { unread = 0 } }
     }
 }
 
 /// Rooms and steps use the thread's geometry probe and settling policy,
 /// including late changes to the height of images and the software keyboard.
-struct ChatFeed<Rows: View>: View {
-    let tail: String?
+struct ChatFeed<Row: Identifiable, Rows: View>: View where Row.ID == String {
+    let items: [Row]
+    private var tail: String? { items.last?.id }
     let tag: String
     @ViewBuilder let rows: () -> Rows
     @State private var position = DPrependPosition()
@@ -5101,7 +5104,7 @@ struct ChatFeed<Rows: View>: View {
                     proxy.scrollTo("chat.end", anchor: .bottom)
                 }
             }
-            .modifier(ChatDock(atEnd: atEnd, tail: tail, tag: tag) {
+            .modifier(ChatDock(atEnd: atEnd, items: items, tag: tag) {
                 atEnd = true
                 position.wantEnd()
                 proxy.scrollTo("chat.end", anchor: .bottom)

@@ -1414,7 +1414,7 @@ impl Backplane {
                 .child(div().id("older-loading").px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
                     .text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Loading earlier…")))))
             .child(self.screens.thread_feed.footer(cx, light, "to-latest", self.selected.clone(),
-                thread["entries"].as_array().and_then(|a| a.last()).map(|e| string(e, "id")).unwrap_or_default(), Some(self.timeline.clone())))
+        thread["entries"].as_array().map(Vec::as_slice).unwrap_or_default(), Some(self.timeline.clone())))
             .into_any_element()
     }
 }
