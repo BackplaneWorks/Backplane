@@ -69,6 +69,7 @@ cfb = "0.16" # Altium documents are OLE compound files (MIT)
 uuid = "1" # a compound file storage's CLSID, kept when an Altium library is rewritten (already in the tree through cfb)
 zip = { version = "2.6.1", default-features = false, features = ["deflate-flate2", "flate2"] } # Windows' KiCad zip, unpacked in-process (flate2: its pure-Rust miniz backend)
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] } # the zip's inflate: miniz_oxide, no C
+crc32fast = "1.5" # already in the tree through flate2: mech.list's POSIX cksum
 encoding_rs = "0.8" # Altium's 8-bit strings written on a Chinese Windows: GBK (code page 936)
 trash = "5" # the explorer's Delete to Trash (MIT): FreeDesktop trash, Finder, Recycle Bin — recoverable, never remove_dir_all
 
