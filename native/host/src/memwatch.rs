@@ -117,13 +117,16 @@ fn status(pid: u32, st: &str) -> Proc {
     Proc { big: Big { name: of("Name:").unwrap_or("").to_string(), pid, mb: rss.unwrap_or(0) >> 10 }, dying }
 }
 
-/// The processes `n` kills took, from the last look (`old`) and the processes now: the largest that are going down, else the largest that is gone.
-/// Never one that goes on. `told`: those already said.
+/// The processes `n` kills took, from the last look (`old`) and the processes now: the largest that are going down, then those
+/// that are gone: all, when no more are gone than were killed, else the largest, and only when none is going down. Never one that goes on. `told`: those already said.
 fn victims(old: &[Big], now: &[Proc], told: &[u32], n: usize) -> Vec<Big> {
     let was = |pid: u32| old.iter().find(|b| b.pid == pid).map_or(0, |b| b.mb);
     let mut v: Vec<Big> = now.iter().filter(|p| p.dying && !told.contains(&p.big.pid)).map(|p| Big { mb: p.big.mb.max(was(p.big.pid)), ..p.big.clone() }).collect();
     v.sort_by_key(|b| std::cmp::Reverse(b.mb)); v.truncate(n);
-    if v.is_empty() { v.extend(old.iter().filter(|b| !told.contains(&b.pid) && !now.iter().any(|p| p.big.pid == b.pid)).max_by_key(|b| b.mb).cloned()) }
+    let mut gone: Vec<Big> = old.iter().filter(|b| !told.contains(&b.pid) && !now.iter().any(|p| p.big.pid == b.pid)).cloned().collect();
+    gone.sort_by_key(|b| std::cmp::Reverse(b.mb));
+    if gone.len() > n - v.len() { gone.truncate(v.is_empty() as usize) } // more gone than killed: some ended by themselves
+    v.extend(gone);
     v
 }
 
@@ -529,6 +532,8 @@ mod tests {
         assert_eq!(victims(&old, &[p(1, 900, false), p(2, 0, true)], &[], 1), [b(2, 50)], "going down before gone");
         assert_eq!(victims(&old, &[p(1, 900, false), p(2, 0, true), p(3, 60, true)], &[], 2), [b(3, 70), b(2, 50)], "two at once");
         assert_eq!(victims(&old, &[p(1, 900, false)], &[3], 1), [b(2, 50)], "each once");
+        assert_eq!(victims(&old, &[p(1, 900, true)], &[], 3), [b(1, 900), b(3, 70), b(2, 50)], "three killed, and just those are gone or going");
+        assert_eq!(victims(&old, &[p(1, 900, true)], &[], 2), [b(1, 900)], "two gone and one more killed: which is not known");
         assert_eq!(victims(&old, &old.clone().map(|big| Proc { big, dying: false }), &[], 1), [], "nobody that goes on");
     }
 }
