@@ -130,6 +130,23 @@ fn quiet_window_around(m: u64) -> String {
     assert_eq!(s.fake.wait(2).await.len(), 2, "quiet off lets the held one go");
 }
 
+#[tokio::test] async fn urgent_bypass_keeps_done_quiet_and_delivers_it_without_through() {
+    let s = setup("quiet-done").await;
+    person(&s, 0).await;
+    set(&s.hub, push::QUIET, &quiet_around_now(&s).await).await;
+    set(&s.hub, push::QUIET_URGENT, "on").await;
+    settle(&s).await;
+    let r = notify(&s, "done", "Build finished", now_s()).await;
+    assert!(r.0, "{r:?}");
+    until(&s.hub, |l| l.iter().any(|e| e["key"] == push::BOOK && e["value"].as_str()
+        .and_then(|v| serde_json::from_str::<Book>(v).ok())
+        .is_some_and(|b| b.held.len() == 1 && b.held[0].reason == "done"))).await;
+    assert!(s.fake.alerts().is_empty());
+    set(&s.hub, push::QUIET, "off").await;
+    until(&s.hub, |l| l.iter().any(|e| e["$"] == "PushSent" && e["kind"] == "done" && e["through"] == false)).await;
+    assert_eq!(s.fake.alerts().len(), 1);
+}
+
 #[tokio::test] async fn a_dead_token_is_retired() {
     let s = setup_with("dead", Fake { dead: true, ..Fake::default() }).await;
     let r = notify(&s, "needs_you", "to a dead phone", now_s()).await; assert!(r.0, "{r:?}");

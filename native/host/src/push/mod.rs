@@ -957,7 +957,7 @@ impl Worker {
             }
             Msg::Prefs => {
                 let now = now_s();
-                let (q, _) = self.quiet(now).await;
+                let q = self.quiet_end(now).await;
                 // Only adjust quiet-held items; preserve active-session deferred timers and 1-hour secret reminders.
                 for i in &mut self.book.held {
                     if !i.deferred && !i.id.ends_with("-again") {
@@ -1005,14 +1005,19 @@ impl Worker {
         self.save().await;
         let _ = self.hub.commit(&e).await;
     }
-    /// The quiet window's end, if in one, and whether a needs_you passes it.
-    async fn quiet(&self, now: u64) -> (Option<u64>, bool) {
+    async fn quiet_end(&self, now: u64) -> Option<u64> {
         let spec = self.hub.setting(QUIET).await.unwrap_or_default();
         let spec = if spec.is_empty() { QUIET_DEFAULT.to_string() } else { spec };
         let rule = { let w = self.bots.world_read().await; let z = crate::bots::clock::Zones { settings: &w.settings }; let n = z.person();
             if n == "UTC" { crate::bots::clock::TzRule::parse(ZONE_DEFAULT) } else { z.rule(&n).or_else(|| crate::bots::clock::TzRule::parse(ZONE_DEFAULT)) } };
         let wall = rule.map_or(now, |r| r.wall(now));
-        (quiet_left(&spec, wall).map(|left| now + left), self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on"))
+        quiet_left(&spec, wall).map(|left| now + left)
+    }
+    async fn urgent_allowed(&self) -> bool {
+        self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on")
+    }
+    async fn through_quiet(&self, reason: &str) -> bool {
+        reason == "needs_you" && self.urgent_allowed().await
     }
     async fn order(&mut self, e: Value) {
         let (ok, is_swarm) = {
@@ -1050,9 +1055,10 @@ impl Worker {
             self.save().await;
             return persist_diag(&self.hub, &self.diag, now).await;
         }
-        let (quiet, allowed) = self.quiet(now).await;
+        let quiet = self.quiet_end(now).await;
+        let through = self.through_quiet(&item.reason).await;
         let burst = self.hub.setting(BURST).await.and_then(|v| v.parse().ok()).unwrap_or(BURST_S);
-        let base_due = route(now, self.book.last, burst, quiet, allowed && item.reason == "needs_you");
+        let base_due = route(now, self.book.last, burst, quiet, through);
         // Presence-aware active desktop/web suppression & grace timeout.
         let timeout_s = desk_timeout_s(self.hub.setting(DESK_TIMEOUT).await.as_deref());
         let presence = self.hub.desks.presence(&self.hub, &item.thread, now, timeout_s);
@@ -1085,7 +1091,7 @@ impl Worker {
         let mut d = self.book.due(now);
         // a reminder due in quiet hours waits for their end, as any order does (`route`)
         if d.iter().any(|i| i.id.ends_with("-again")) {
-            if let (Some(q), false) = self.quiet(now).await { let (wait, go): (Vec<Item>, Vec<Item>) = d.into_iter().partition(|i| i.id.ends_with("-again")); d = go; self.book.held.extend(wait.into_iter().map(|i| Item { due: q, ..i })); }
+            if let (Some(q), false) = (self.quiet_end(now).await, self.urgent_allowed().await) { let (wait, go): (Vec<Item>, Vec<Item>) = d.into_iter().partition(|i| i.id.ends_with("-again")); d = go; self.book.held.extend(wait.into_iter().map(|i| Item { due: q, ..i })); }
         }
         // Re-validate due items: drop already-closed asks and non-urgent deferred items whose thread is now actively viewed.
         // Never re-defer a once_deferred item (guarantees zero infinite deferral when user walks away).
@@ -1126,7 +1132,7 @@ impl Worker {
         self.book.open.retain(|o| !(thread_news(o) && items.iter().any(|i| thread_news(i) && i.thread == o.thread)));
         for i in &mut items { i.key = say.key.clone(); i.deferred = false; self.book.remember(&i.id, now); }
         self.book.open.extend(items.iter().cloned()); self.book.last = now; self.book.trim(now);
-        let through = self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on") && say.reason == "needs_you";
+        let through = self.through_quiet(&say.reason).await;
         let badge = self.book.badge(self.asks());
         let sound = sound_on(self.hub.setting(SOUND).await.as_deref());
         let root = crate::data::thread_root(&*self.hub.model.read().await, &say.thread);
