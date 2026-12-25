@@ -871,8 +871,9 @@ impl Recall {
             let (mut out, mut bytes) = (Vec::<(Part,String)>::new(), 0usize);
             for p in ordered {
                 if out.first().is_some_and(|(first,_)| first.0 != p.0) { continue }
+                if out.len() >= BATCH { break }
                 let Some(src) = r.source(p) else { continue };
-                if !out.is_empty() && (out.len() >= BATCH || bytes + src.len() > BATCH_BYTES) { break }
+                if !out.is_empty() && bytes + src.len() > BATCH_BYTES { break }
                 bytes += src.len(); out.push((p, src));
             }
             if out.is_empty() { None } else { Some(out) }
