@@ -383,6 +383,10 @@ impl<'a> Ctx<'a> {
         let at = self.now.max(last_u + GAP);
         if open > 0 { open.min(at) } else { at }
     }
+    /// Whether an end of `thread` waits in the batch
+    pub(super) fn tell_waits(&self, bot: &str, thread: &str) -> bool {
+        items(&self.setting(&batch_key(bot), "[]")).iter().any(|i| i["done"] == true && i["thread"] == thread && !lasting(i))
+    }
     /// Gate.collect: a finished thread's card (done.rs `done_admit`, `done: true`) joins the batch. A newer end of the same thread replaces its older one;
     /// what it landed or released stays, being news of its own.
     pub(super) fn tell_collect(&mut self, bot: &str, entry: Value) -> Step {
