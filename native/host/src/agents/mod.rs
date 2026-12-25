@@ -102,7 +102,9 @@ pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
     /** snapguard.rs: each running turn's snapshot and review mode */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
     /** idle persistent-process reap timeouts in ms (0 disables): normal threads (default 15m) vs ephemeral mailcoord-/run* threads (default 60s) (#2258) */
-    idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64 }
+    idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64,
+    /// the pause between reads of streamed text (lines::PACE_MS; tests make it long)
+    pace_ms: AtomicU64 }
 
 /// Default idle timeouts for persistent agent processes (`claude`, warm `agy`) between turns (#2258).
 pub const DEFAULT_IDLE_PROC_SECS: u64 = 900;
@@ -176,7 +178,8 @@ impl Agents {
         let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: RwLock::new(init_world), world_seen: AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: AtomicUsize::new(0), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
             mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
-            idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)) });
+            idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)),
+            pace_ms: AtomicU64::new(lines::PACE_MS) });
         crate::present::bot_tasks::install_rpcs(&hub);
         // reap BEFORE the owner mark is set: marked children of this process (another test's, in a shared test binary) must not be taken for a dead hub's
         if no_dir && !crate::copy::on() { tokio::task::spawn_blocking(|| { let _ = proc::search_dirs(); }); } // the login shell's PATH is read now, off the workers, not inside the person's first send
@@ -1157,7 +1160,7 @@ struct Actor {
     early: Option<oneshot::Sender<Result<(), String>>>,
     hist_tx: Option<mpsc::Sender<(Option<JobGuard>, HistJob)>>, person: bool, /** the newest turn here is the person's own press (Copy.turns) */ pressed: bool,
     ag: Arc<Agents>, th: String, cx: Cx, live_proc: Option<Live>,
-    lines: Option<mpsc::Receiver<String>>, exit: Option<oneshot::Receiver<Exit>>,
+    lines: Option<proc::Lines>, exit: Option<oneshot::Receiver<Exit>>,
     /// Stopped non-Claude process still exiting on SIGTERM (awaited before `codex_run` spawns a resume so `~/.codex/thread-writer-locks` is released, #2382).
     pending_stop: Option<StopWait>,
     live: String, live_gen: u64, ahead: String, last_user: String, recent: VecDeque<String>, pacing: Option<Instant>, rid: u64,
@@ -1337,13 +1340,14 @@ fn turn_end(ev: &[Value]) -> Option<String> { ev.iter().rev().find(|e| e["$"] ==
 /// An Interrupted the CLI wrote itself (it cancelled its own command after the limit) goes too: left in, it would tell the turn's task and launcher that it ended.
 fn failure_row(e: &Value) -> bool { (e["$"] == "TurnChanged" && (e["state"] == "failed" || e["state"] == "interrupted") && e["failover"] != true) || (e["$"] == "ActivityLogged" && e["tone"] == "error") }
 
-async fn next_batch(rx: &mut mpsc::Receiver<String>) -> Option<Vec<String>> {
+async fn next_batch(rx: &mut proc::Lines) -> Option<Vec<String>> {
     let first = rx.recv().await?; let mut bytes = first.len(); let mut v = vec![first];
     while bytes < BATCH_BYTES { match rx.try_recv() { Ok(l) => { bytes += l.len(); v.push(l) } Err(_) => break } }
     Some(v)
 }
 
-async fn recv_opt(r: &mut Option<mpsc::Receiver<String>>) -> Option<Vec<String>> { match r { Some(rx) => next_batch(rx).await, None => std::future::pending().await } }
+async fn recv_opt(r: &mut Option<proc::Lines>) -> Option<Vec<String>> { match r { Some(rx) => next_batch(rx).await, None => std::future::pending().await } }
+async fn came_opt(d: &Option<Arc<proc::Due>>) { match d { Some(d) => d.came().await, None => std::future::pending().await } }
 async fn exit_opt(r: &mut Option<oneshot::Receiver<Exit>>) -> Result<Exit, oneshot::error::RecvError> { match r { Some(rx) => rx.await, None => std::future::pending().await } }
 
 /// Report prolonged thinking once per uninterrupted run. A thinking delta
@@ -1446,7 +1450,8 @@ impl Actor {
             } else {
                 self.idle_since = None;
             }
-            let pace = self.pacing;
+            let pace = self.pacing; let due = self.lines.as_ref().map(|l| l.due());
+            let read = pace.map_or(true, |t| Instant::now() >= t) || due.as_ref().is_some_and(|d| d.any()); // only partial text waits out the pause
             let esc = self.interrupt_deadline.map(|(_, t)| t);
             let idle = self.idle_since.and_then(|t| self.idle_timeout().map(|d| t + d));
             let look = idle.map(|t| if self.live_proc.is_some() { t.min(Instant::now() + IDLE_LOOK) } else { t });
@@ -1454,13 +1459,14 @@ impl Actor {
             let tsk = self.task_stops.iter().map(|(_, t)| *t).min();
             tokio::select! {
                 c = rx.recv() => match c { None => break, Some(c) => self.cmd(c).await },
-                b = recv_opt(&mut self.lines), if self.lines.is_some() && pace.map_or(true, |t| Instant::now() >= t) => match b {
+                b = recv_opt(&mut self.lines), if self.lines.is_some() && read => match b {
                     Some(b) => self.batch(b).await,
                     None => { self.lines = None }
                 },
                 e = exit_opt(&mut self.exit), if self.exit.is_some() => { self.exit = None; let e = e.unwrap_or(Exit { code: None, signal: None, stderr: String::new() }); self.gone(e).await }
                 _ = wait_stop_opt(&mut self.pending_stop), if self.pending_stop.is_some() => { self.pending_stop = None }
                 _ = tokio::time::sleep_until(pace.unwrap_or_else(Instant::now).into()), if pace.is_some() => { self.pacing = None }
+                _ = came_opt(&due), if !read && due.is_some() => {} // round again: `read` is true now
                 _ = tokio::time::sleep_until(esc.unwrap_or_else(Instant::now).into()), if esc.is_some() => { self.interrupt_escalate(false).await }
                 _ = tokio::time::sleep_until(look.unwrap_or_else(Instant::now).into()), if look.is_some() => { if idle.is_some_and(|t| Instant::now() >= t) && self.reap_idle(&rx).await { break } }
                 _ = tokio::time::sleep_until(sched_exp.unwrap_or_else(Instant::now).into()), if sched_exp.is_some() => {}
@@ -2913,7 +2919,7 @@ impl Actor {
         if self.mcp_disconnected && !self.cx.running && !self.cmds.open("") {
             self.recycle_mcp_disconnected(at).await;
         }
-        if pace { self.pacing = Some(Instant::now() + Duration::from_millis(lines::PACE_MS)) }
+        self.pacing = pace.then(|| Instant::now() + Duration::from_millis(self.ag.pace_ms.load(Relaxed)));
     }
 
     /// The once-a-second beat: held progress lands once its gap is over; a running turn whose ledger shows nothing at work ends (Stuck).
