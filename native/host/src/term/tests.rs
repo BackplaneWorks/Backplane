@@ -310,12 +310,13 @@ async fn machine_signin_terminal_attaches_owner_only_and_detach_keeps_signin_run
 /// Recorded from a pty (`ls --color`, `grep --color`, a coloured flood with 256 and true colour and wide characters), then a title, a character set, a string and a character of four bytes.
 const CUT: &str = "drwxrwxr-x 4 1000 4096 12 \x1b[01;34m..\x1b[0m\r\n\x1b[35m\x1b[Knotes.txt\x1b[m\x1b[K\x1b[36m\x1b[K:\x1b[m\x1b[Kred \x1b[01;31m\x1b[Kfox\x1b[m\x1b[K\r\n\
 \x1b[31m000000000\x1b[0m \x1b[4;38;5;197muickbro\x1b[0m \x1b[48;5;20m | \x1b[0m \x1b[38;2;95;135;0mcaf\u{e9}\x1b[0m \u{2502} \u{6f22}\u{5b57}\r\n\
-\x1b]0;a title\x07\x1b]2;another\x1b\\\x1b(Bplain \x1bPq#1!12~\x1b\\\x1b_Ga=T;iVBO\x1b\\a\x1b^C\r\n$ \x1b^x\x1b[31mred\x1b[0m \x1b[?25l\u{1f600}\x1b[?2004h\x1b[?25h end";
-/// What a person reads: the text, the title and the cursor. (A snapshot has no colour in force, so colours are not compared.)
-fn reads(v: &Vt) -> (String, String, vt::VCur) { (emb::text(v), v.title().to_string(), v.cursor()) }
+\x1b]0;a title\x07\x1b]2;another\x1b\\\x1b(Bplain \x1bPq#1!12~\x1b\\\x1b_Ga=T;iVBO\x1b\\a\x1b^C\r\n$ \x1b^x\x1b[31mred\x1b[0m \x1b[?25l\u{1f600}\x1b[?2004h\x1b[?25h end\r\n\
+\x1b[1;2;4;7;93;104mall \x1b[22;27mfewer \x1b[8mhidden\x1b[28;39m \x1b[48;5;250m\x1b[K\x1b[24;49mplain\r\n\x1b[41mred to the end\x1b[J";
+/// What a person sees: the text with its colours and style, the title and the cursor.
+fn sees(v: &Vt) -> (Vec<vt::VLine>, String, vt::VCur) { (v.lines(0), v.title().to_string(), v.cursor()) }
 
-/// The hub's snapshots, each taken at every byte of the output, and what follows fed to a client's own emulator: the client reads what the hub does.
-#[tokio::test] async fn a_snapshot_at_any_byte_and_the_output_after_it_read_as_the_hubs_screen() {
+/// The hub's snapshots, each taken at every byte of the output, and what follows fed to a client's own emulator: the client shows what the hub does.
+#[tokio::test] async fn a_snapshot_at_any_byte_and_the_output_after_it_look_as_the_hubs_screen() {
     use base64::Engine as _;
     let (hub, _home, _work) = hub_in("cut").await; let t = get(&hub).unwrap(); let out = CUT.as_bytes();
     let mut ob = hub.attach(1); let mut wrong = vec![];
@@ -331,7 +332,7 @@ fn reads(v: &Vt) -> (String, String, vt::VCur) { (emb::text(v), v.title().to_str
         }
         t.fed("t1", 0, &out[cut..]).await;
         while let Ok(Out::Value(v)) = ob.try_recv() { if let Some(r) = v["reset"].as_array() { client = Vt::new(r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize) } client.feed(&frame::output(&v)) }
-        if reads(&client) != reads(&t.inner.lock().await.screens["t1"].vt) { wrong.push((way, cut)) }
+        if sees(&client) != sees(&t.inner.lock().await.screens["t1"].vt) { wrong.push((way, cut)) }
     } }
     assert!(wrong.is_empty(), "{} of {} snapshots, the first {:?}", wrong.len(), 4 * (out.len() + 1), &wrong[..wrong.len().min(6)]);
 }
@@ -350,11 +351,25 @@ fn reads(v: &Vt) -> (String, String, vt::VCur) { (emb::text(v), v.title().to_str
         b.feed(&tail); a.feed(&tail); assert_eq!(a.pending(), b.pending(), "seed {seed} {head:?} {tail:?}");
     }
 }
-/// The file of a chat terminal's last screen has only the screen: nothing comes after it, so nothing may be left begun.
-#[tokio::test] async fn the_screen_on_disk_ends_with_nothing_begun() {
-    let (hub, _home, _work) = hub_in("cutfile").await; let t = get(&hub).unwrap(); let mut vt = Vt::new(80, 24); vt.feed(b"done \x1b]0;half a ti");
+/// `style` sets on another emulator what is in force here, whatever was in force there, for any run of colour codes.
+#[test] fn the_style_in_force_is_set_from_none() {
+    for (s, want) in [("", ""), ("\x1b[31m", "\x1b[0;31m"), ("\x1b[1;2;4;7;8m", "\x1b[0;1;2;4;7;8m"), ("\x1b[97;40m", "\x1b[0;97;40m"), ("\x1b[38;5;15;48;5;16m", "\x1b[0;97;48;5;16m"), ("\x1b[38;2;0;0;0;48;2;255;254;1m", "\x1b[0;38;2;0;0;0;48;2;255;254;1m"), ("\x1b[1;31m\x1b[m", "")] {
+        let mut v = Vt::new(20, 3); v.feed(s.as_bytes()); assert_eq!(String::from_utf8(v.style()).unwrap(), want, "{s:?}");
+    }
+    let one = |r: &mut Rng| match r.below(8) { 0 => format!("38;5;{}", r.below(256)), 1 => format!("48;5;{}", r.below(256)), 2 => format!("38;2;{};{};{}", r.below(256), r.below(256), r.below(256)), 3 => format!("48;2;{};{};{}", r.below(256), r.below(256), r.below(256)), _ => r.below(110).to_string() };
+    for seed in 1..=4000u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)); let mut code = |n: usize| (0..n).map(|_| format!("\x1b[{}m", one(&mut r))).collect::<String>();
+        let (mut a, mut b) = (Vt::new(20, 3), Vt::new(20, 3)); a.feed(code(6).as_bytes()); let s = a.style();
+        // the other one has a style of its own; an empty `style` comes after a snapshot, which ends in a reset
+        b.feed(code(3).as_bytes()); b.feed(if s.is_empty() { b"\x1b[0m" } else { &s }); assert_eq!(b.style(), s, "seed {seed}");
+        for v in [&mut a, &mut b] { v.feed(b"x\x1b[K") } assert_eq!(a.lines(0), b.lines(0), "seed {seed}");
+    }
+}
+/// The file of a chat terminal's last screen has only the screen: nothing comes after it, so nothing may be left begun, and no colour in force.
+#[tokio::test] async fn the_screen_on_disk_ends_with_nothing_begun_and_no_colour() {
+    let (hub, _home, _work) = hub_in("cutfile").await; let t = get(&hub).unwrap(); let mut vt = Vt::new(80, 24); vt.feed(b"done \x1b[1;31;44m \x1b[m\x1b[7;32m\x1b]0;half a ti"); assert!(!vt.style().is_empty());
     let sc = Screen::new("", vt, true, "running", 0, ""); t.save("x:t1:cut", &sc);
-    t.snap(1, "x:t1:cut").await; let g = t.inner.lock().await; let sc = &g.screens["x:t1:cut"]; assert!(sc.vt.pending().is_empty()); assert_eq!(emb::text(&sc.vt), "done");
+    t.snap(1, "x:t1:cut").await; let g = t.inner.lock().await; let sc = &g.screens["x:t1:cut"]; assert!(sc.vt.pending().is_empty() && sc.vt.style().is_empty()); assert_eq!(emb::text(&sc.vt), "done  ", "a blank on blue is seen, so it is kept");
 }
 
 // ---- the forms a frame travels in (frame.rs) ----
