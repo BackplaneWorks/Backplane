@@ -1069,7 +1069,7 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     let (task, child) = (r["taskId"].as_str().unwrap().to_string(), r["childThreadId"].as_str().unwrap().to_string()); assert_eq!(r["depth"], 1);
     // the child is a subthread of its caller: the log says so, and thread_list and thread_read show it
     assert!(log_from(&hub, from).await.iter().any(|e| is(e, "ThreadParentSet") && e["id"] == child.as_str() && e["parent"] == T1));
-    let (_, l) = ag.tool_list(T1).await; assert_eq!(l["threads"].as_array().unwrap().iter().find(|t| t["id"] == child.as_str()).unwrap()["parent"], T1, "{l}");
+    let (_, l) = ag.tool_list(T1, &json!({})).await; assert_eq!(l["threads"].as_array().unwrap().iter().find(|t| t["id"] == child.as_str()).unwrap()["parent"], T1, "{l}");
     let (_, rd) = ag.tool_read(T1, &json!({"threadId":child,"limit":1})).await; assert_eq!(rd["status"]["parent"], T1);
     let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| is(e, "TaskDelivered"))).await;
     assert!(ev.iter().any(|e| is(e, "ThreadCreated") && e["id"] == child.as_str() && e["title"] == "Child"));
@@ -1287,6 +1287,7 @@ fn copy_turns_child(copy: bool) -> String {
 // ---- the limit fallback driver (settings::driver) is called for every provider line ----
 
 mod lock_list;
+mod thread_list;
 // ---- named locks (docs/locks.md) ----
 const T2: &str = "t1700001001-1"; const T3: &str = "t1700001002-2";
 fn lock_ev(name: &str, l: Value) -> String { format!("{}\n", json!({"$":"LockChanged","name":name,"lock":l,"at":1700000006})) }
