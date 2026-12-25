@@ -2210,11 +2210,16 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let bot = bot_chat(&th);
                 let backend = bot && {
                     use std::collections::hash_map::Entry;
-                    let t = match last_in.entry(th.clone()) {
-                        Entry::Occupied(t) => t.into_mut(),
-                        Entry::Vacant(t) => t.insert(bot_turn_before(hub, &th, start).await),
+                    let text = s(&e, "text");
+                    let backend = match last_in.entry(th.clone()) {
+                        Entry::Occupied(t) => t.into_mut().step(id, role, text),
+                        Entry::Vacant(t) => {
+                            let history = bot_turn_before(hub, &th, start);
+                            let turn = crate::present::thread::Turnk::first_step(id, role, text, history).await;
+                            t.insert(turn).backend
+                        }
                     };
-                    t.step(id, role, s(&e, "text")) && role == "assistant" && !crate::present::thread::told_row(id)
+                    backend && role == "assistant" && !crate::present::thread::told_row(id)
                 };
                 if crate::present::thread::hidden(bot, id, role, s(&e, "text")) || backend { en["agentOnly"] = json!(true) }
                 if let Some(a) = e.get("attachments") { en["attachments"] = a.clone() }
