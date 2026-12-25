@@ -177,6 +177,13 @@ jobs:
             (cd native/guard && cargo build --release) & g=$!
             (cd native/voice && cargo build --release --bin backplane-voice) & v=$!
             wait $g; rg=$?; wait $v; rv=$?; [ $((rg | rv)) -eq 0 ] || exit 1
+            # Avoid overlapping the hub's thin LTO and the client's fat LTO on
+            # small hosted Macs. Keep parallel codegen inside each Cargo build.
+            if [ "$RUNNER_OS" = macOS ] && [ "${{ runner.environment }}" = github-hosted ]; then
+              (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh)
+              (cd native/gpui && cargo build --release --features cef)
+              exit 0
+            fi
             (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh) & a=$!
             (cd native/gpui && cargo build --release --features cef) & b=$!
             wait $a; ra=$?; wait $b; rb=$?; exit $((ra | rb))
