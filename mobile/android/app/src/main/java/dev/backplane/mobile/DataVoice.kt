@@ -173,7 +173,8 @@ object DataVoice {
     fun background(away: Boolean) { if (away) { resumeAlways = always; if (always) alwaysToggle() } else if (resumeAlways) { resumeAlways = false; alwaysStart() } }
     /** Hold-to-talk: the hold begins (`start` starts dictation when it is off), or is let go (dictation stops and the message goes once its last words are in). */
     fun held(tid: String, begins: Boolean, start: () -> Unit) {
-        if (begins) { if (!on(tid)) { start(); holdStarted = tid } ; return }
+        // `start` may only have asked for the microphone: nothing is recorded yet, so there is no hold to let go of (and no draft to send)
+        if (begins) { if (!on(tid)) { start(); if (recorder.active) holdStarted = tid }; return }
         if (holdStarted == tid) { holdStarted = null; sendOnEnd.add(tid); stop(tid) }
     }
 

@@ -36,15 +36,25 @@ import org.json.JSONObject
 
 private fun JSONArray?.objs(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
+/** Waits for the finger to lift, then says the hold is let go: also when the gesture is cancelled under it (the chip left the screen), or
+ *  dictation would go on with nobody holding it. */
+internal suspend fun letGo(held: (Boolean) -> Unit, awaitRelease: suspend () -> Unit) { try { awaitRelease() } finally { held(false) } }
+
 /** The composer's mic chip: red while the hub has a session on. */
 @Composable
 internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, press: () -> Unit) {
     // a tap starts or stops; held (0.4 s), it is hold-to-talk: `held(true)` when the hold begins, `held(false)` when it is let go
-    val hold = Modifier.pointerInput(on) { detectTapGestures(
-        onTap = { press() },
-        onLongPress = { held(true) },
-        onPress = { tryAwaitRelease(); held(false) },
-    ) }
+    // The gesture is never keyed on what the chip shows: dictation starting flips `on` while the finger is still down, and a new key cancels the
+    // gesture. The callbacks are read when a press begins and kept to its end, so a tap or a hold stays in the thread it began in.
+    val pressNow by rememberUpdatedState(press); val heldNow by rememberUpdatedState(held)
+    val hold = Modifier.pointerInput(Unit) {
+        var tapped = pressNow; var mine = heldNow
+        detectTapGestures(
+            onTap = { tapped() },
+            onLongPress = { mine(true) },
+            onPress = { tapped = pressNow; mine = heldNow; letGo(mine) { tryAwaitRelease() } },
+        )
+    }
     Box(Modifier.size(40.dp).clip(dShape).background(if (on) dcs.error else dcs.surfaceVariant).border(BorderStroke(1.dp, if (on) dcs.error else dcs.outlineVariant), dShape).then(hold).testTag("thread.mic"), contentAlignment = Alignment.Center) {
         Icon(if (on) Icons.Default.Stop else Icons.Default.Mic, Msg.android_dictate, tint = if (on) dcs.onError else dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
