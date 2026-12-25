@@ -13,11 +13,13 @@
 # Anything that goes wrong BEFORE the command starts is exit code 98: the caller then waits for a local slot as it always did. BP_NO_BOAT=1 never offloads.
 # Secrets: nothing of the person's goes to a box. The box is made from a snapshot taken on a sandbox with no environment (`--no-env`, env bp-build injects nothing),
 # the job gets only the variables bo_env allows (build knobs, never a name that looks like a credential), and only `git ls-files` sources are copied (no .git, no home).
-# Env: BP_NO_BOAT, BP_BOAT_POOL (boxes, default 2), BP_BOAT_TYPE (small|default|large|xlarge; default large), BP_BOAT_IDLE (seconds idle before the box is stopped, default 300),
+# Env: BP_NO_BOAT, BP_BOAT_POOL (boxes, default 11: bp-build-0..10, which exist and keep their disks; a lease past those makes a new box), BP_BOAT_TYPE (small|default|large|xlarge; default large), BP_BOAT_IDLE (seconds idle before the box is stopped, default 300),
 #      BP_BOAT_COOLDOWN (seconds without offloading after boat itself failed, default 300), BP_BOAT_PASS (extra variable names to forward), BP_BOAT_BASE (snapshot name),
 #      BP_BOAT_DISK_HIGH / BP_BOAT_DISK_LOW (the disk guard's marks, default 70 / 55 %, scripts/boat-disk.py).
 BO_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$BO_HERE/lib-boat-ssh.sh"   # boat ssh/scp/rsync work under a hardened ~/.ssh/config
+# Every place that counts boxes reads this one. Two was the default while eleven boxes stood stopped (Dec 24: 15 land gates in line behind it).
+BP_BOAT_POOL=${BP_BOAT_POOL:-11}
 bo_dir() { echo "${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks}"; }
 bo_say() { echo "boat: $*" >&2; }
 bo_b() { boat --no-update "$@"; }

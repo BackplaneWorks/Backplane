@@ -5,7 +5,7 @@
 # Whatever the flags, a build whose hub cannot start on a real-shaped home is not published (scripts/smoke-start.sh; SKIP_SMOKE=1 only when that script itself is what is broken).
 # The strip estimates time from the last successful build with the same test suites outstanding: an incremental build compiles one crate, a full one
 # hundreds, so counting crates says nothing. The bar stops at 95% until the build is done.
-# When every local build slot is taken this queues locally, and runs the tests and builds on a Boat box after BQ_OFFLOAD_AFTER (default 0 s with a reserved main slot, 420 s otherwise) or with free memory under BQ_LOW_GB (8) (scripts/lib-boat.sh; BP_NO_BOAT=1 forces local) and copies the programs
+# When every local build slot is taken this queues locally, and runs the tests and builds on a Boat box after BQ_OFFLOAD_AFTER (default 0 s with a reserved main slot, 15 s otherwise) or with free memory under BQ_LOW_GB (8) (scripts/lib-boat.sh; BP_NO_BOAT=1 forces local) and copies the programs
 # back to the paths a local run writes, after a sha256 check; the stage, the smoke start (always, SKIP_SMOKE is ignored for a box's build) and the publish happen here as ever.
 # Env: GPUI_DEV_DIR (default ~/.backplane-gpui-dev), BACKPLANE_DEV_STATUS (the status file; default $DEV/BUILD), BUILD_ROOT (the checkout to build; default this one),
 #      BP_GATE_TEST_SECS (positive seconds per test binary, default 600, also applies to isolated retries),
