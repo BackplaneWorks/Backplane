@@ -143,6 +143,7 @@ mod tests {
     }
 
     /// A shim and a git that count their starts, as macOS has them.
+    /// `-u _`: macOS's sh loses the shell's `_` on the way through two scripts and keeps it through one; the real shim and git are no scripts.
     #[cfg(unix)] #[test] fn the_shim_is_started_once_and_again_only_when_the_git_changes() {
         use std::os::unix::fs::PermissionsExt;
         static KEPT: Kept = Mutex::new(None);
@@ -154,13 +155,13 @@ mod tests {
         let wait = |dev: &Path| { for _ in 0..500 { if let Some(g) = find(dev) { return g } std::thread::sleep(std::time::Duration::from_millis(10)) } panic!("no answer from the shim") };
         let shims = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
         assert_eq!(find(&dev), None, "no git in the developer folder"); assert_eq!(shims(), 0, "and the shim, which would offer to install one, is not started");
-        write(&real, "#!/bin/sh\nGIT_EXEC_PATH=/core exec /usr/bin/env\n".into());
+        write(&real, "#!/bin/sh\nGIT_EXEC_PATH=/core exec /usr/bin/env -u _\n".into());
         assert_eq!(find(&dev), None, "the first start does not wait");
         let g = wait(&dev);
         assert_eq!((g.program.as_path(), g.env.as_slice()), (real.as_path(), &[("SDKROOT".to_string(), "/sdk".to_string())][..]));
         for _ in 0..100 { assert!(find(&dev).is_some()) }
         assert_eq!(shims(), 1, "a hundred gits, one look");
-        write(&real, "#!/bin/sh\n# upgraded\nGIT_EXEC_PATH=/core exec /usr/bin/env\n".into());
+        write(&real, "#!/bin/sh\n# upgraded\nGIT_EXEC_PATH=/core exec /usr/bin/env -u _\n".into());
         assert_eq!(find(&dev), None, "an upgraded git is looked at again"); wait(&dev); assert_eq!(shims(), 2);
         // a git of the person's own before it on the PATH: never the shim's
         let mine = d.join("mine"); write(&mine.join("git"), "#!/bin/sh\n".into());
