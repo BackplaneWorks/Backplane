@@ -2,6 +2,7 @@ package dev.backplane.mobile
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,6 +31,12 @@ class UsageChartTest {
         assertNull(Usage.at(a, 19500.0, 60.0))
     }
 
+    @Test fun theMiddleOfAGapReadsNothingOnALongChartTooAndTheRangeLitIsTheChartsOwn() {
+        val week = Usage.parse(JSONObject("""{"now":604800,"frame":"7d","groups":[{"id":"300","from":0,"to":604800,"series":[{"ids":["a"],"segs":[{"reset":0,"pts":[[0,1,0,0],[7200,2,0,0]]},{"reset":0,"pts":[[14400,3,0,0],[21600,3,0,0]]}]}]}]}"""))!!.groups[0]
+        assertEquals(600.0, five.near, 0.0); assertEquals(3024.0, week.near, 0.0)
+        assertNull(Usage.at(week.series[0], 10_800.0, week.near)); assertNotNull(Usage.at(week.series[0], 8000.0, week.near))
+        val u = UsageState().apply { chart = c; frame = "7d" }; u.stay(); assertEquals("5h", u.frame)
+    }
     @Test fun tokensAreReadAWholeStepAtATimeInTheHubsZone() {
         val g = c.groups[1]
         assertEquals(15750.0, Usage.moment(g, 16000.0, c.now), 0.0); assertEquals(18000.0, Usage.moment(g, 17900.0, c.now), 0.0); assertEquals(123.0, Usage.moment(five, 123.0, c.now), 0.0)

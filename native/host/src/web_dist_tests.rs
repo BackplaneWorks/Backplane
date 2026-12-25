@@ -199,20 +199,23 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
 
     // 4. Size budget: JS + CSS <= 500 KB gzipped. It was 300 KB (P1); Plan Mode and Enterprise brought the
     //    bundle to 36 bytes under that even after the strips, so any further web change failed here.
-    //    The Files editor (assets/editor.js: CodeMirror 6 and its merge view, imported only when a file is opened)
+    //    The Files editor (assets/editor.js: CodeMirror 6 and its merge view, imported only when a file is opened),
+    //    the usage charts (assets/usage-chart.js, imported only when Settings, Accounts is opened)
     //    and the standalone Browser WASM app (assets/wasm.js + assets/wasm.css, loaded only by wasm.html) are not
-    //    part of what a normal hub page loads; each has a budget of its own, so neither grows unnoticed.
+    //    part of what a normal hub page loads; each has a budget of its own, so none grows unnoticed.
     let gz = manifest["totalAssetGzipBytes"]
         .as_u64()
         .expect("totalAssetGzipBytes must be a number");
     let editor = manifest["outputs"]["assets/editor.js"]["gzipBytes"].as_u64().unwrap_or(0);
     let wasm = manifest["outputs"]["assets/wasm.js"]["gzipBytes"].as_u64().unwrap_or(0)
         + manifest["outputs"]["assets/wasm.css"]["gzipBytes"].as_u64().unwrap_or(0);
+    let charts = manifest["outputs"]["assets/usage-chart.js"]["gzipBytes"].as_u64().unwrap_or(0);
     assert!(
-        gz - editor - wasm <= 500 * 1024,
-        "web bundle exceeds the 500 KB gz budget: {} bytes (editor {editor}, wasm {wasm})",
-        gz - editor - wasm
+        gz - editor - wasm - charts <= 500 * 1024,
+        "web bundle exceeds the 500 KB gz budget: {} bytes (editor {editor}, wasm {wasm}, charts {charts})",
+        gz - editor - wasm - charts
     );
+    assert!(charts <= 8 * 1024, "the lazy usage charts chunk exceeds its 8 KB gz budget: {charts} bytes");
     assert!(editor <= 320 * 1024, "the lazy Files editor chunk exceeds its 320 KB gz budget: {editor} bytes");
     assert!(wasm <= 64 * 1024, "the standalone Browser WASM bundle exceeds its 64 KB gz budget: {wasm} bytes");
 

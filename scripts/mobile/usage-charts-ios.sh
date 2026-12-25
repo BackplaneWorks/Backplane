@@ -2,11 +2,11 @@
 # The iOS app's unit tests, its simulator build, and the usage charts (Settings, Accounts) on a simulator of their own, against a hub on this machine with SIMULATED
 # history (scripts/usage-history-shot.py --hub: made-up readings, stand-in agents). The hub stays on loopback: the Mac reaches it through this ssh connection.
 #   scripts/mobile/usage-charts-ios.sh HUB_BIN OUT_DIR      start it with work_run {lock: "mac-heavy"}     env: MAC (hs-mac-mini), HUB_PORT (3876), DEVICE ("iPhone 17"),
-#   STEPS ("tests build shots")
+#   STEPS ("tests build shots"), KEEP=1 (the copy of the tree and its build stay on the Mac for the next run)
 set -eu
 cd "$(dirname "$0")/../.."; ROOT=$PWD; HUBBIN=$1; OUT=$2; MAC=${MAC:-hs-mac-mini}; PORT=${HUB_PORT:-3876}; DIR=bp-usage-graphs; . scripts/lib-bptmp.sh
 R=$(mktemp -d "$BP_TMP/usage-ios.XXXX"); mkdir -p "$OUT"; H=
-cleanup() { [ -z "$H" ] || { kill "$H" 2>/dev/null || true; wait "$H" 2>/dev/null || true; }; rm -rf "$R"; }; trap cleanup EXIT; trap 'exit 143' INT TERM
+cleanup() { [ -z "$H" ] || { kill "$H" 2>/dev/null || true; wait "$H" 2>/dev/null || true; }; rm -rf "$R"; [ -n "${KEEP:-}" ] || ssh "$MAC" "rm -rf ~/${DIR:?}" 2>/dev/null || true; }; trap cleanup EXIT; trap 'exit 143' INT TERM
 rsync -a --delete --exclude target --exclude node_modules --exclude /build --exclude /mobile/ios/build --exclude .git --exclude /mobile/android --exclude /marketing --exclude 'SolidCraftWeb.bundle' ./ "$MAC:$DIR/"
 python3 scripts/usage-history-shot.py --hub "$HUBBIN" "$PORT" "$R/hub" > "$R/hub.out" 2>&1 & H=$!
 for _ in $(seq 1 120); do grep -q ready "$R/hub.out" && break; kill -0 "$H" 2>/dev/null || break; sleep 1; done
@@ -27,7 +27,9 @@ xcrun simctl status_bar "$U" override --time 9:41 --batteryState charged --batte
 export SIMCTL_CHILD_BACKPLANE_LINK="http://127.0.0.1:$PORT/#token=$TOK" SIMCTL_CHILD_BACKPLANE_SELECT=@accounts
 shot() { # name appearance text-size group,range[,finger] [wait]
   xcrun simctl ui "$U" appearance "$2"; xcrun simctl ui "$U" content_size "$3"; xcrun simctl terminate "$U" dev.backplane.mobile >/dev/null 2>&1 || true
-  SIMCTL_CHILD_BACKPLANE_USAGE="$4" xcrun simctl launch "$U" dev.backplane.mobile -app.alerts '<false/>' -theme "$2" >/dev/null; sleep "${5:-6}"; xcrun simctl io "$U" screenshot "shots/$1.png" >/dev/null 2>&1; echo "shot $1"
+  # a simulator that has only just booted refuses the first launches on a busy Mac
+  for n in 1 2 3 4 5 6 7 8; do SIMCTL_CHILD_BACKPLANE_USAGE="$4" xcrun simctl launch "$U" dev.backplane.mobile -app.alerts '<false/>' -theme "$2" >/dev/null 2>launch.log && break; [ $n -lt 8 ] || { cat launch.log; exit 1; }; sleep 8; done
+  sleep "${5:-6}"; xcrun simctl io "$U" screenshot "shots/$1.png" >/dev/null 2>&1; echo "shot $1"
 }
 shot dark-24h dark large 300,24h 14
 shot dark-read dark large 300,24h,0.62
@@ -38,4 +40,6 @@ shot dark-ahead dark large 300,5h,0.9
 shot light-xxxl light accessibility-extra-extra-extra-large 300,24h
 MAC
 } | ssh -o ExitOnForwardFailure=yes -R "127.0.0.1:$PORT:127.0.0.1:$PORT" "$MAC" 'bash -s'
-rsync -a "$MAC:$DIR/shots/" "$OUT/" 2>/dev/null || true; ls "$OUT"
+case " ${STEPS:-tests build shots} " in *" shots "*) ;; *) exit 0;; esac
+rsync -a "$MAC:$DIR/shots/" "$OUT/"
+for n in dark-24h dark-read light-24h light-week-7d dark-tokens-7d dark-ahead light-xxxl; do [ -s "$OUT/$n.png" ] || { echo "no picture $n"; exit 1; }; echo "$OUT/$n.png"; done

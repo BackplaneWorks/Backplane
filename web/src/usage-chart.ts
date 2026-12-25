@@ -1,12 +1,19 @@
 // Usage over time at the top of the Accounts page: a smooth line for each account in each limit window and each provider's tokens, with a pointer (or a finger, or
 // the arrow keys) that reads every line at one moment, and a row for each line that shows or hides it. usage-chart-model.ts says what the hub's answer means.
 // The lines are drawn in a box that stretches (strokes keep their width), so a narrower window draws nothing again; only the axis's words are chosen anew.
-import { t, trs } from "./i18n";
-import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
+// Its own lazy chunk (/assets/usage-chart.js), loaded the first time the page opens, so app.js does not grow. The page gives it its words and the providers' marks
+// (`make`): importing them here would ship a second copy of the catalogs.
+import type * as I18n from "./i18n";
+import type * as Marks from "./provider-mark";
 import {
   across, colorOf, curve, headOf, human, momentOf, nearOf, parseUsage, percent, readAt, spanOf, ticksFor,
   type Chart, type Group, type Said, type Series,
 } from "./usage-chart-model";
+
+export type Host = Pick<typeof I18n, "t" | "trs"> & Pick<typeof Marks, "makeProviderMarkSvg" | "providerBadge">;
+let t: Host["t"], trs: Host["trs"], makeProviderMarkSvg: Host["makeProviderMarkSvg"], providerBadge: Host["providerBadge"];
+/** The chart, with the page's words and marks. `ask` and `drawn`: see the class. */
+export function make(host: Host, ask: (frame: string) => Promise<unknown>, drawn: () => void): UsageChart { ({ t, trs, makeProviderMarkSvg, providerBadge } = host); return new UsageChart(ask, drawn); }
 
 /** The hub's readings are five minutes apart; the page asks for them again this often while it is up. */
 const EVERY_MS = 60_000;
@@ -62,7 +69,8 @@ function labelOf(g: Group): string {
   }
 }
 
-export class UsageChart {
+export type { UsageChart };
+class UsageChart {
   readonly root = el("bp-usage-chart bp-hidden");
   private chart: Chart | null = null;
   private frame = "";
@@ -94,6 +102,9 @@ export class UsageChart {
   }
   /** The page is left: nothing more is asked, and an answer on its way is dropped. `load` starts it again. */
   dispose(): void { this.asked++; if (this.timer) clearTimeout(this.timer); this.timer = null; this.seen?.disconnect(); this.seen = null; }
+
+  /** The hub's words for a window, a pace or a reset, in the page's language. */
+  said(text: string): string { return said(text); }
 
   /** The small line of one window, by the id its account's row makes; null when the hub has no line for it. */
   spark(id: string): HTMLElement | null {
@@ -238,7 +249,7 @@ const factsNow = (s: Series): string => [s.pace, s.resets].filter(Boolean).map(s
 /** A line's value at a moment: "62%", "≈62%" ahead of now, "1.2M". */
 const valueOf = (g: Group, v: Said): string => g.tokens ? human(v.y) : `${v.ahead ? "≈" : ""}${percent(v.y)}`;
 /** The hub's words for a pace, a reset or a projection in the page's language (the hub writes them in English, their numbers inside). */
-export function said(text: string): string {
+function said(text: string): string {
   const m = (re: RegExp): string[] => re.exec(text) ?? [];
   const [, when, span] = m(/^Runs out (.+), (.+) before the reset$/); if (when) return t("gpui.usage.runs.out", text, { when, span });
   const [, pct] = m(/^On pace for (.+)% at the reset$/); if (pct) return t("gpui.usage.pace", text, { pct });
@@ -252,7 +263,7 @@ export function said(text: string): string {
   return trs(text);
 }
 /** What a moment adds to a line's value: how much the hour (or the day) before it added, and how long its window still had. */
-export function factsOf(g: Group, v: Said, when: number): string {
+function factsOf(g: Group, v: Said, when: number): string {
   if (g.tokens) return v.ahead || v.d < 1 ? "" : t("gpui.usage.turns", "{n, plural, one {# turn} other {# turns}}", { n: Math.round(v.d) });
   const out: string[] = [], minutes = Number(g.id);
   if (!v.ahead && Math.abs(v.d) >= 0.1) { const d = `${v.d > 0 ? "+" : "-"}${percent(Math.abs(v.d))}`; out.push(minutes > 0 && minutes <= 1440 ? t("gpui.usage.hour", "{d} in an hour", { d }) : t("gpui.usage.day", "{d} in a day", { d })); }
