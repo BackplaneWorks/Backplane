@@ -43,7 +43,7 @@ pub struct Hub {
     pub(crate) quiet: Arc<crate::net::quiet::Wake>,
     observers: std::sync::RwLock<Vec<Arc<dyn Observer>>>, transforms: std::sync::RwLock<Vec<Arc<dyn Transform>>>, far: std::sync::OnceLock<Arc<dyn FarView>>, far_router: std::sync::OnceLock<Arc<dyn crate::api::FarRouter>>, far_mcp: std::sync::OnceLock<Arc<dyn crate::api::FarMcp>>, mirror_feed: std::sync::OnceLock<Arc<dyn crate::api::MirrorFeed>>, mirror_gate: tokio::sync::Mutex<()>, mirrors: crate::mirror::Mirrors, rebuild_run: tokio::sync::Mutex<()>, rebuild_again: std::sync::atomic::AtomicBool, pairing: std::sync::OnceLock<Arc<dyn Pairing>>, auth_route: std::sync::OnceLock<Arc<dyn AuthRoute>>,
     live: std::sync::Mutex<std::collections::HashMap<String, String>>,
-    /// The finished paragraphs of the replies being written, for the desktop views that ask (paras.rs).
+    /// The finished paragraphs of the replies being written, for the views and subscriptions that ask (paras.rs).
     pub(crate) paras: crate::paras::Paras,
     /// The person's messages on their way into a thread (agents/mod.rs `deliver_k`): taken by the hub, not yet logged by the thread's agent, which
     /// logs a message only when it takes it (after an account check, behind a turn). Shown at the end of the thread meanwhile (present/thread.rs).
@@ -598,7 +598,7 @@ impl Hub {
             }).await;
             match wrote {
                 Ok((lines, Ok(first_idx))) => {
-                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); for c in &batch { hub.paras.committed(&c.events) } }
+                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); let mut seq = first_idx as u64 + 1; for c in &batch { hub.paras.committed(seq, &c.events); seq += c.events.len() as u64 } }
                     let mut all: Vec<Value> = Vec::with_capacity(total_events);
                     let mut waiters: Vec<(usize, tokio::sync::oneshot::Sender<Result<u64>>)> = Vec::with_capacity(batch.len());
                     for c in batch {
@@ -1035,7 +1035,7 @@ impl Hub {
     }
     /// A receiver that hears the log's new length after every commit.
     pub fn subscribe(&self) -> broadcast::Receiver<u64> { self.changed.subscribe() }
-    /// Keep the raw log and peer protocols compatible. UI subscribers see only committed messages, and a desktop view the finished paragraphs (paras.rs).
+    /// Keep the raw log and peer protocols compatible. UI subscribers see only committed messages, and one that asks the finished paragraphs (paras.rs).
     pub async fn live_delta(&self, thread: &str, text: &str) -> Result<()> {
         self.paras.delta(thread, text); // unmasked: it masks the joined text
         let masked = crate::settings::mask::mask_cow(text); let text: &str = &masked; // settings lane: Hub.tagged (a secret split across two chunks is a known limit, settings/mask.rs)

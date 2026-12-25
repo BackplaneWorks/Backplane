@@ -100,7 +100,7 @@ fn dots(n: usize) -> String { "\u{2022}".repeat(n) }
     p.end("t");
     with_secrets(&["LATE-SECRET-22"], || {
         assert_eq!(p.shown("t")[0].1, format!("Use {} now.", dots(14)));
-        p.committed(&[posted(&mask::mask("Use LATE-SECRET-22 now.\n\nNext"))]); assert!(p.shown("t").is_empty(), "and its message still takes its place");
+        p.committed(1, &[posted(&mask::mask("Use LATE-SECRET-22 now.\n\nNext"))]); assert!(p.shown("t").is_empty(), "and its message still takes its place");
     });
 }
 
@@ -111,13 +111,13 @@ fn posted(text: &str) -> Value { json!({"$":"MessagePosted","thread":"t","msg":"
     assert_eq!(p.shown("t")[0].1, "One.", "the reply is written, its message not in the thread yet");
     // the next block begins before the first one's message is in: two rows, each with its own id
     p.delta("t", "Three.\n\nFour"); let two = p.shown("t"); assert_eq!(two.len(), 2); assert_ne!(two[0].0, two[1].0);
-    p.committed(&[json!({"$":"MessagePosted","thread":"t","msg":"tell:1","role":"assistant","text":"Something else"}), json!({"$":"MessagePosted","thread":"u","role":"assistant","text":"One.\n\nTwo"})]);
+    p.committed(1, &[json!({"$":"MessagePosted","thread":"t","msg":"tell:1","role":"assistant","text":"Something else"}), json!({"$":"MessagePosted","thread":"u","role":"assistant","text":"One.\n\nTwo"})]);
     assert_eq!(p.shown("t").len(), 2, "another message takes nothing away");
-    p.committed(&[posted("One.\n\nTwo"), json!({"$":"TurnChanged","thread":"t","state":"running"})]);
+    p.committed(1, &[posted("One.\n\nTwo"), json!({"$":"TurnChanged","thread":"t","state":"running"})]);
     assert_eq!(p.shown("t"), two[1..]);
-    p.committed(&[json!({"$":"TurnChanged","thread":"t","state":"failed"})]); assert!(p.shown("t").is_empty(), "a turn that is over writes nothing");
+    p.committed(1, &[json!({"$":"TurnChanged","thread":"t","state":"failed"})]); assert!(p.shown("t").is_empty(), "a turn that is over writes nothing");
     // a reply whose message never came goes with the next one's
-    p.delta("t", "Lost.\n\nx"); p.end("t"); p.delta("t", "Kept.\n\nx"); p.end("t"); p.committed(&[posted("Kept.\n\nx")]); assert!(p.shown("t").is_empty());
+    p.delta("t", "Lost.\n\nx"); p.end("t"); p.delta("t", "Kept.\n\nx"); p.end("t"); p.committed(1, &[posted("Kept.\n\nx")]); assert!(p.shown("t").is_empty());
     p.delta("t", "Half a line"); p.end("t"); assert!(p.held().is_empty(), "nothing shown, nothing kept");
 }
 #[test] fn a_reply_thrown_away_takes_only_its_own_paragraphs() {
@@ -127,7 +127,17 @@ fn posted(text: &str) -> Value { json!({"$":"MessagePosted","thread":"t","msg":"
     p.dropped("t"); assert_eq!(p.shown("t").iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Done."], "a finished block waits for its message");
     assert_eq!(grew.try_recv().ok().as_deref(), Some("t"), "the view is told"); p.dropped("t"); assert!(grew.try_recv().is_err());
     p.delta("t", "Other.\n\nTwo"); assert_eq!(p.shown("t")[1].1, "Other.", "the next attempt starts from nothing");
-    p.committed(&[posted("Done.\n\nend"), posted("Other.\n\nTwo")]); p.end("t"); p.committed(&[posted("Other.\n\nTwo")]); assert!(p.shown("t").is_empty());
+    p.committed(1, &[posted("Done.\n\nend"), posted("Other.\n\nTwo")]); p.end("t"); p.committed(1, &[posted("Other.\n\nTwo")]); assert!(p.shown("t").is_empty());
+}
+/// A socket that has sent the log only as far as some line keeps the rows later lines took, and no others.
+#[test] fn a_row_leaves_with_the_line_that_took_it() {
+    let p = Paras::new(true); let left = |rows: &[(String, String)], upto| { let mut r = rows.to_vec(); p.left(&mut r, upto); r };
+    p.delta("t", "One.\n\nx"); p.end("t"); p.delta("t", "Two.\n\nx"); p.end("t"); p.delta("t", "Three.\n\nx"); let all = p.shown("t"); assert_eq!(all.len(), 3);
+    p.committed(10, &[json!({"$":"ActivityLogged","thread":"t"}), posted("One.\n\nx"), posted("Two.\n\nx")]);
+    assert_eq!((left(&all, 10), left(&all, 11), left(&all, 12)), (all.clone(), all[1..].to_vec(), all[2..].to_vec()));
+    p.committed(13, &[json!({"$":"TurnChanged","thread":"t","state":"idle"})]);
+    assert_eq!((left(&all, 12), left(&all, 13)), (all[2..].to_vec(), vec![]));
+    p.delta("t", "Thrown.\n\nx"); let row = p.shown("t"); assert_eq!(left(&row, 0), row); p.dropped("t"); assert!(left(&row, 0).is_empty(), "thrown away: no line will take it");
 }
 #[test] fn off_a_linked_machine_and_an_api_error_show_nothing() {
     let p = Paras::new(false); p.delta("t", "One.\n\nTwo"); assert!(p.shown("t").is_empty()); p.watch(1, Some("t")); assert!(!p.watched_by(1, "t"));

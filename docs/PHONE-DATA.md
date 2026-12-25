@@ -64,8 +64,16 @@ or free text for a question) · `turn.interrupt {thread}` → `{}`.
 `subscribe {topic:"lists"}` / `{topic:"thread", thread, sinceEntry?}` → `{sub}` · `unsubscribe {sub}`. Pushes `{"t":"d","sub","k",…}`: `thread` {thread} (upsert) · `thread.removed` {id} ·
 `project` {project} · `entry` {thread, entry} (appended or whole-replaced by id; a user entry carries the sender's clientId) · `turn` {thread, state}.
 Assistant entries appear once posted (`MessagePosted`), including completed blocks before tool calls. While the agent writes, clients show turn and tool activity.
-Partial text is absent from subscriptions, `thread.entries` and `thread.open`. Ignore legacy `live:true` assistant entries and `k:"text"` pushes.
+Partial text is absent from subscriptions, `thread.entries` and `thread.open`, but for a client that asks for finished paragraphs (below). Ignore legacy `live:true` assistant entries and `k:"text"` pushes.
 On reconnect the app resubscribes and re-reads lists and the open thread (no resume).
+### Paragraphs of a reply being written (feature `paras`; `native/host/src/data/live.rs`, `paras.rs`)
+With `paras: 1` in `subscribe {topic:"thread"}` or `thread.open`, the subscription also gets the finished paragraphs of a reply before its message is posted. A client that does not ask gets the same bytes as before.
+- The reply carries `paras: [{id, text}]`: the rows that show now, oldest first (also in an `unchanged` answer: paragraphs move no `seq`). It replaces every row the client held for the thread.
+- Push `{"t":"d","sub","k":"paras", thread, id?, append?|text?, ids?}`: `append` adds to row `id`; `text` is the row's whole text (a new row, last in order, or one whose masking changed). `ids`, when there, are all the rows that still show: drop the others. Apply one push as one state change.
+- An `entry` push of an assistant message carries `paras: [id]`, the rows that still show beside it. Add the entry and drop the other rows in ONE state change, so a reply is never shown twice nor gone for a moment. An `entry` without `paras` leaves the rows alone.
+- At most one push with text per thread and subscription each 250 ms. Rows that go with a log line (a turn's end) go at once.
+- Draw the rows under the last entry and above Working, as an assistant message, without its actions, time, files or pictures. Never save them, search them, read them aloud, or give them to a notification, a widget, CarPlay or Siri: only the posted message is the reply. Forget them when the socket closes or the thread is left.
+- Text is masked as the message's. A linked machine's thread and a turn a bot has with itself send none; `BACKPLANE_PARAGRAPHS=0` on the hub turns it off (the lists are then empty).
 
 ## Additions (2026-11-06, gpui-mobile; `native/host/src/data/ext.rs`)
 `hello.features` lists what a hub does beyond the base: `images` (above), `actions`, `search`, `models`, `mentions`, `bots`, `notify`. An app checks the feature before offering the control.

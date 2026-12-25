@@ -36,7 +36,7 @@ fn take_array(page: &mut Value, key: &str) -> Vec<Value> {
 /// Maximum log delta lines scanned to prove a thread was untouched since `sinceSeq`.
 const THREAD_FAST_SCAN_MAX: u64 = 512;
 
-/// `thread.open {thread, limit?, have?, sinceSeq?, epoch?}` → `{sub, thread?, ids?, entries, next?, work?, queue?, buy?, rail?, h?, seq, epoch, unchanged?}`:
+/// `thread.open {thread, limit?, have?, sinceSeq?, epoch?, paras?}` → `{sub, thread?, ids?, entries, next?, work?, queue?, buy?, rail?, h?, seq, epoch, unchanged?, paras?}`:
 /// subscribes (as `subscribe {topic:"thread"}`) and answers the newest page and the panels, each part only when the client's hash for it differs.
 /// When `epoch` matches `hub.epoch`, `sinceSeq` is valid, the thread is local and idle, and no log line since `sinceSeq` touched `thread`, returns
 /// `{sub, seq, epoch, unchanged: true, entries: []}` immediately without re-reading entries or panels.
@@ -51,6 +51,7 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
         }
     };
     if !known { return Err(err("unknown thread")) }
+    if live::asked(p) { live::caught_up(hub, subs.live.seen).await }
     let before_seq = hub.store.len() as u64;
     // Opening a local thread marks its newest reply read (same as view.open), so Recently finished clears Unread across Web/iOS/Android.
     let mut read_marked = false;
@@ -92,13 +93,15 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
                         subs.next += 1;
                         subs.subs.push((subs.next, Topic::Thread(th.clone())));
                         if hub.store.len() as u64 == after_seq {
-                            return Ok(json!({
+                            let mut r = json!({
                                 "sub": subs.next,
                                 "seq": after_seq,
                                 "epoch": hub.epoch,
                                 "unchanged": true,
                                 "entries": []
-                            }));
+                            });
+                            if live::asked(p) { r["paras"] = live::begin(hub, &mut subs.live, subs.next, &th).await }
+                            return Ok(r);
                         }
                         // An event landed concurrently; drop the speculative sub and fall through to full hash-diff.
                         subs.subs.pop();
@@ -119,6 +122,7 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.clone()))); far_seed(hub, subs, &th);
     let (mut out, mut h) = (serde_json::Map::new(), serde_json::Map::new());
     out.insert("sub".into(), json!(subs.next));
+    if live::asked(p) { out.insert("paras".into(), live::begin(hub, &mut subs.live, subs.next, &th).await); }
     out.insert("seq".into(), json!(final_seq));
     out.insert("epoch".into(), json!(hub.epoch));
     put(&mut out, &mut h, &have, "@thread", "thread", take_field(&mut page, "thread"));
