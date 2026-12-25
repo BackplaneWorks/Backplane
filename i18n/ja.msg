@@ -7282,3 +7282,7 @@ web.media.copy.unsupported = このブラウザではこの種類のファイル
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = {base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。
 thread.fetch.late.undated = {base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。
+# ---- agents start: what the hub says while its agents are not there yet (GPUI, web, iOS, Android) ----
+android.hub.err.agents.late = エージェントはまだ起動中です。少し待ってからもう一度お試しください。
+android.hub.err.agents.down = エージェントが動作していません。ハブを再起動してください。
+android.hub.guard.late = エージェントはまだ起動中です。

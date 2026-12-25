@@ -7084,6 +7084,9 @@ settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired m
 web.media.copy.unsupported	This browser cannot copy this file type.	このブラウザではこの種類のファイルをコピーできません。	Este navegador no puede copiar este tipo de archivo.
 thread.fetch.late	Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.	{base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
 thread.fetch.late.undated	Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.	{base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
+android.hub.err.agents.late	The agents are still starting: try again in a moment.	エージェントはまだ起動中です。少し待ってからもう一度お試しください。	Los agentes todavía se están iniciando: inténtalo de nuevo en un momento.
+android.hub.err.agents.down	The agents are not running: restart the hub.	エージェントが動作していません。ハブを再起動してください。	Los agentes no están en marcha: reinicia el hub.
+android.hub.guard.late	The agents are still starting.	エージェントはまだ起動中です。	Los agentes todavía se están iniciando.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

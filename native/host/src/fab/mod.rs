@@ -16,12 +16,12 @@ use model::{diff, sel_json, select, select_assembly, stackups, Profile};
 use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, sync::Arc};
 
-pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
+pub fn start(hub: &Arc<Hub>) {
     hub.register_rpc(Arc::new(Rpc));
     gather::start(hub); // the fab's published pages, read again a while after start and then daily
     crate::files::kicad::mgmt::register(Arc::new(panel::FabPanel)); // the Fab tab beside the design
-    if let Some(ag) = ag { ag.add_tools(Arc::new(Tools(hub.clone()))) }
 }
+pub fn tools(hub: &Arc<Hub>, ag: &Arc<crate::agents::Agents>) { ag.add_tools(Arc::new(Tools(hub.clone()))) }
 
 /// The project's fab files (as settings::fab reads them) and the head of its KiCad board.
 fn project_inputs(root: &Path) -> (Vec<(String, String)>, String) {

@@ -539,6 +539,7 @@ object DataClient {
             "info" -> o.optJSONObject("info")?.let { info ->
                 browserPanes.forEach { it.receive(info) }
                 if (info.has("hub.offer")) heardOffer(info.optString("hub.offer"))
+                if (info.has("hub.notice")) heardNotice(HubRescue.noticeInfo(info.optString("hub.notice")))
                 if (info.has("hub.back")) heardBack(info.optString("hub.back"))
                 if (info.has("provider.notice")) noProvider = DNoProvider.of(info.opt("provider.notice"))
                 heardMgmt(info)

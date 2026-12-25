@@ -65,6 +65,8 @@ enum HubRescue {
     private static func str(_ o: [String: Any]?, _ k: String) -> String { o?[k] as? String ?? "" }
 
     static func notice(_ o: [String: Any]?) -> HubNotice { HubNotice(text: str(o, "text"), tone: str(o, "tone")) }
+    /// info `hub.notice`: hello's `notice` as it changes, a JSON string, "" when all is well
+    static func noticeInfo(_ v: String) -> HubNotice { notice(json(Data(v.utf8))) }
     static func fetch(code: Int, body: Data) -> HubFetch {
         let o = json(body)
         if code == 401 { return .refused(str(o, "text")) }

@@ -79,6 +79,8 @@ object HubRescue {
     private fun json(body: String) = runCatching { JSONObject(body) }.getOrNull()
 
     fun notice(o: JSONObject?) = if (o == null) HubNotice() else HubNotice(o.str("text"), o.str("tone"))
+    /** info `hub.notice`: hello's `notice` as it changes, a JSON string, "" when all is well */
+    fun noticeInfo(v: String) = notice(json(v))
     fun fetch(code: Int, body: String): HubFetch {
         val o = json(body)
         if (code == 401) return HubFetch.Refused(o?.str("text").orEmpty())

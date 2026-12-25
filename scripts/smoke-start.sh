@@ -55,7 +55,7 @@ CKPT_BEFORE=$(grep -Ec 'checkpoint: (saved through|round finished without a writ
 "$B/backplane" hub run --home "$H" --port "$PORT" --host 127.0.0.1 --bin "$B" --log "$W/hub.log" -- --no-tailscale --foreground >> "$W/hub.log" 2>&1 < /dev/null & GP=$!
 well() {
   local i=0 s
-  while [ $i -lt $((BOOT*5)) ]; do s=$(hz | field status); [ "$s" = ok ] && return 0; [ "$s" = degraded ] && die "$1: the hub runs without $(hz | field degraded)"; kill -0 "$GP" 2>/dev/null || die "$1: the guard left"; sleep 0.2; i=$((i+1)); done
+  while [ $i -lt $((BOOT*5)) ]; do s=$(hz | field status); [ "$s" = ok ] && return 0; [ "$s" = degraded ] && die "$1: the hub runs without $(hz | field degraded) (late: $(hz | field late))"; kill -0 "$GP" 2>/dev/null || die "$1: the guard left"; sleep 0.2; i=$((i+1)); done
   die "$1: no answer in $BOOT s ($(hz))"
 }
 well "first start"

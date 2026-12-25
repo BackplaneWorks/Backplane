@@ -7259,3 +7259,7 @@ web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
 thread.fetch.late.undated = Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
+# ---- agents start: what the hub says while its agents are not there yet (GPUI, web, iOS, Android) ----
+android.hub.err.agents.late = Los agentes todavía se están iniciando: inténtalo de nuevo en un momento.
+android.hub.err.agents.down = Los agentes no están en marcha: reinicia el hub.
+android.hub.guard.late = Los agentes todavía se están iniciando.

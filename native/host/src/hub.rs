@@ -1207,6 +1207,8 @@ impl Hub {
             human(&out); return out;
         }
         prof_only! { if let Some(r) = crate::devprof::rpc(m, msg.get("p").unwrap_or(&Value::Null), &self.cfg.home) { return vec![json!({"t":"reply","id":id,"ok":true,"result":r})] } }
+        // nothing here would ever run the message, nor answer the others: say so, and the person keeps what they typed
+        if let Some(why) = crate::guard::agents_away().filter(|_| !m.starts_with("view.")) { return vec![json!({"t":"reply","id":id,"ok":false,"error":why})] }
         if m == "turn.start" { let out = self.turn_start(&id, msg.get("p").unwrap_or(&Value::Null)).await; human(&out); return out }
         if !m.starts_with("view.") {
             return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})];

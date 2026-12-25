@@ -220,7 +220,8 @@ impl TrayCache {
 async fn build_snapshot(hub: &Arc<Hub>, cache: &mut Option<TrayCache>) -> TraySnapshot {
     let degraded_items = crate::guard::degraded_list();
     let degraded = !degraded_items.is_empty();
-    let degraded_reason = state::format_degraded_reason(&degraded_items);
+    let late = crate::guard::late_list();
+    let (degraded, degraded_reason) = if degraded || late.is_empty() { (degraded, state::format_degraded_reason(&degraded_items)) } else { (true, format!("Still starting: {}", late.join(", "))) };
     let safe_mode = crate::guard::safe();
     let supervised = crate::guard::supervised();
     let info = hub.info_now();
