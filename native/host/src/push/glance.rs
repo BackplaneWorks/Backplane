@@ -91,25 +91,31 @@ fn ask_plan<'a>(mode: Snapshot, rows: &'a [Row], index: &'a [AskEntry])
     }))
 }
 
+/// What a glance may show, copied out of the model with its titles as they were written: `plain` costs microseconds a title, and an account has thousands.
+struct Picked { rows: Vec<Row>, recent: Vec<Row>, projects: HashMap<String, String> }
+
+fn pick(m: &crate::model::Model, open: &HashMap<&str, u64>) -> Picked {
+    let row = |id: &str, t: &crate::model::ThreadMeta, asks: u64| Row { id: id.into(), title: t.title.clone(), project: t.project.clone(), activity: t.activity, turn_seq: t.turn_seq, running: t.turn == "running", asks };
+    let (mut rows, mut recent) = (Vec::new(), Vec::new());
+    for (id, t) in m.threads.iter().filter(|(_, t)| !t.deleted && !t.archived) {
+        let asks = open.get(id.as_str()).copied().unwrap_or(0);
+        if t.turn == "running" || asks > 0 { rows.push(row(id, t, asks)) } else if t.activity > 0 { recent.push((t.activity, id, t)) }
+    }
+    // More than are shown: the bots' world hides some of them later, and the next ones move up.
+    let newest = |a: &(u64, &String, _), b: &(u64, &String, _)| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1));
+    if recent.len() > RECENT * 8 { recent.select_nth_unstable_by(RECENT * 8, newest); recent.truncate(RECENT * 8) }
+    recent.sort_unstable_by(newest);
+    Picked { rows, recent: recent.into_iter().map(|(_, id, t)| row(id, t, 0)).collect(),
+        projects: m.projects.iter().filter(|(_, p)| !p.removed).map(|(id, p)| (id.clone(), p.title.clone())).collect() }
+}
+
 async fn build_snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool, mode: Snapshot) -> Value {
     let streamer = hide || hub.setting("privacy.streamer").await.as_deref() == Some("on");
     let index = crate::data::open_ask_index(hub);
     let mut open: HashMap<&str, u64> = HashMap::new();
     for (_, th, _) in &index { *open.entry(th.as_str()).or_default() += 1 }
-    // Copy only the rows wanted, and let go of the model before the bots' world is taken.
-    let (mut rows, mut recent, mut projects) = {
-        let m = hub.model.read().await;
-        let (mut rows, mut recent) = (Vec::new(), Vec::new());
-        for (id, t) in m.threads.iter().filter(|(_, t)| !t.deleted && !t.archived) {
-            let asks = open.get(id.as_str()).copied().unwrap_or(0);
-            let row = || Row { id: id.clone(), title: plain(&t.title, 72), project: t.project.clone(), activity: t.activity, turn_seq: t.turn_seq, running: t.turn == "running", asks };
-            if t.turn == "running" || asks > 0 { rows.push(row()) } else if t.activity > 0 { recent.push(row()) }
-        }
-        let projects: HashMap<String, String> = m.projects.iter().filter(|(_, p)| !p.removed).map(|(id, p)| (id.clone(), plain(&p.title, 48))).collect();
-        (rows, recent, projects)
-    };
-    recent.sort_unstable_by(|a, b| b.activity.cmp(&a.activity).then_with(|| a.id.cmp(&b.id)));
-    recent.truncate(RECENT * 8);
+    // The model is let go here, before any title is cleaned and before the bots' world is taken.
+    let Picked { mut rows, mut recent, mut projects } = pick(&*hub.model.read().await, &open);
     let (mut names, bub, hidden): (HashMap<String, String>, Value, HashSet<String>) = {
         let w = bots.world_read().await;
         let keep = |id: &str| !w.private_is(id) && w.mail.run_of(id).is_none() && !id.starts_with("mailcoord-");
@@ -125,6 +131,9 @@ async fn build_snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool, mode: S
     if streamer {
         for r in rows.iter_mut().chain(&mut recent) { r.title = HIDDEN.into() }
         for t in projects.values_mut().chain(names.values_mut()) { *t = HIDDEN.into() }
+    } else {
+        for r in rows.iter_mut().chain(&mut recent) { r.title = plain(&r.title, 72) }
+        for t in projects.values_mut() { *t = plain(t, 48) }
     }
     rows.sort_unstable_by(|a, b| (a.asks == 0).cmp(&(b.asks == 0)).then_with(|| b.activity.cmp(&a.activity)).then_with(|| a.id.cmp(&b.id)));
     let tools = live.tools.lock().unwrap().clone();

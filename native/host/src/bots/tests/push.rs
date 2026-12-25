@@ -363,6 +363,36 @@ async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
     for hidden in ["Worker", "cargo test", "secret-plans"] { assert!(!t.contains(hidden), "{hidden} in {t}") }
     assert!(t.contains("\"a1\""), "the request is still counted and opens in the app");
 }
+/// An account of `n` threads put straight into the model: ties in activity, archived, deleted, never active and running ones, and the newest ones private.
+async fn account(s: &S, n: usize, private: usize) {
+    let mut m = s.hub.model.write().await;
+    for i in 0..n {
+        let id = if i < private { format!("mailcoord-x-{i}") } else { format!("g{i}") };
+        m.threads.insert(id, crate::model::ThreadMeta { project: format!("p{}", i % 7), title: format!("## **Thread** [{i}](https://example.com/{i}) `x`"), turn: if i % 997 == 500 { "running" } else { "completed" }.into(),
+            activity: if i % 53 == 52 { 0 } else { 5_000_000_000 - (i / 3) as u64 }, archived: i % 11 == 10, deleted: i % 13 == 12, ..Default::default() });
+    }
+}
+#[tokio::test] async fn a_glance_cleans_only_the_titles_it_shows_and_a_hidden_thread_gives_its_place_to_the_next() {
+    let s = setup("glance-titles").await;
+    for (n, private) in [(1_000, 0), (1_000, 20), (14_000, 20)] {
+        { let mut m = s.hub.model.write().await; m.threads.retain(|id, _| !id.starts_with('g') && !id.starts_with("mailcoord-x-")); }
+        account(&s, n, private).await;
+        push::CLEANED.with(|c| c.set(0));
+        let g = glance(&s.hub).await;
+        let cleaned = push::CLEANED.with(|c| c.get());
+        assert!(cleaned < 60, "{n} threads: {cleaned} titles cleaned to show {} running and {} recent", g["threads"].as_array().unwrap().len(), g["recent"].as_array().unwrap().len());
+        // what is shown, worked out the plain way: every thread, newest first, then by id
+        let mut want: Vec<(u64, String, String)> = s.hub.model.read().await.threads.iter()
+            .filter(|(id, t)| !t.deleted && !t.archived && t.turn != "running" && t.activity > 0 && !id.starts_with("mailcoord-"))
+            .map(|(id, t)| (t.activity, id.clone(), t.title.clone())).collect();
+        want.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let want: Vec<Value> = want.iter().take(8).map(|(at, id, title)| json!([id, push::plain(title, 72), at])).collect();
+        let got: Vec<Value> = g["recent"].as_array().unwrap().iter().map(|r| json!([r["thread"], r["title"], r["at"]])).collect();
+        assert_eq!(got, want, "{n} threads, the newest {private} private");
+        assert!(got.iter().all(|r| r[1].as_str().unwrap().starts_with("Thread ")), "cleaned: {got:?}");
+        assert!(g["threads"].as_array().unwrap().iter().all(|r| r["title"].as_str().unwrap().starts_with("Thread ")), "{}", g["threads"]);
+    }
+}
 #[tokio::test] async fn a_focus_that_hides_names_redacts_that_phone_and_no_other() {
     let s = setup("focus").await; device(&s.hub, "tok2").await;
     s.hub.commit(&crate::net::devices::prefs(&json!({"token":"tok2","private":true}), now_s()).unwrap()).await.unwrap();

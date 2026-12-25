@@ -221,10 +221,13 @@ pub fn short(t: &str, max: usize) -> String {
     format!("{}…", cut.rsplit_once(' ').map_or(cut.as_str(), |(a, _)| a).trim_end())
 }
 
+#[cfg(test)] thread_local! { /// how many texts `plain` cleaned on this thread
+    pub(crate) static CLEANED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// What a phone shows of a text: its first line with something to say, in plain words, at most `max` characters, ended at a sentence when one fits. Markdown goes (a
 /// link or image is its text; `**`, `*`, `__`, `~~`, backticks, headings, quotes and list marks are dropped), and so do backplane:// and file:// addresses and the hub's
 /// own ids (`t1794347576-102`, `p1794357742-592218`): Nov 10, a body read "The [Boat thread](backplane://thread/t…) has answered my questions. … **You can…".
 pub fn plain(t: &str, max: usize) -> String {
+    #[cfg(test)] CLEANED.with(|n| n.set(n.get() + 1));
     let line = t.lines().map(unmark).find(|l| !l.is_empty()).unwrap_or_default();
     if line.chars().count() <= max { return line }
     let cut: String = line.chars().take(max).collect();
