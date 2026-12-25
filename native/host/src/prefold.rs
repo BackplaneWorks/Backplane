@@ -1,6 +1,7 @@
 //! `backplane-hub --prefold --home DIR`: a new build folds the log for the checkpoints it would reject, while the hub of the old build still runs, so its own start folds only the last
 //! lines (docs/STARTUP.md, "Folding before the switch"). It reads the log and writes only `<home>/ckpt-spare/`; the folds are the hub's own, called step by step.
 //! `take` is the other half: the new hub's start puts a spare checkpoint in the place of one it would reject. The loaders then check it as they check any other.
+//! `check_taken` is the proof afterwards: with the hub serving, `--check` folds the log once more, whole, and compares. A file that differs is said to the person and never loaded again.
 use crate::ckpt::{self, stamps};
 use crate::store::Store;
 use anyhow::{anyhow, Result};
@@ -10,9 +11,11 @@ use std::time::{Duration, Instant};
 
 pub const FLAG: &str = "--prefold";
 pub const DIR: &str = "ckpt-spare";
-const USAGE: &str = "usage: backplane-hub --prefold --home DIR [--seconds N] [--memory MB]\n";
+const USAGE: &str = "usage: backplane-hub --prefold --home DIR [--check] [--seconds N] [--memory MB]\n";
 /// Not now: no room, no time, another one runs, the log is being archived. What was saved until then stays and counts.
 const EXIT_NOT_NOW: i32 = 75;
+/// `--check`: a file a start took is not what the log says.
+const EXIT_WRONG: i32 = 3;
 
 type Step = Box<dyn FnMut(&Store) -> Result<()>>;
 struct Fold { file: &'static str, stamp: u64, start: fn() -> Step }
@@ -71,6 +74,12 @@ pub fn take(store: &Store) {
     let (ck, spare) = (ckpt::dir(store.path()), home_of(store).join(DIR));
     if !spare.is_dir() { return }
     if !FOLDS.iter().any(|f| ck.join(f.file).exists()) { let _ = std::fs::remove_dir_all(&spare); return }
+    for f in FOLDS { // found wrong by `--check`: every file of that build's fold goes, wherever a swap put it, and this start folds the log
+        let mark = spare.join(format!("{}.wrong", f.file));
+        let Some(stamp) = std::fs::read_to_string(&mark).ok().and_then(|t| t.trim().parse::<u64>().ok()) else { continue };
+        for p in [ck.join(f.file), spare.join(f.file), spare.join(format!("{}.taken", f.file))] { if covers(store, &p, stamp).is_some() { let _ = std::fs::remove_file(p); } }
+        if stamp == f.stamp { crate::startup::mark(&format!("{} was wrong: folding the log for it", f.file)); let _ = std::fs::remove_file(mark); }
+    }
     // a run for this build that is still going has nothing left to do: it ends when its lock file is gone
     if std::fs::read_to_string(spare.join("lock")).is_ok_and(|t| t == mine()) { let _ = std::fs::remove_file(spare.join("lock")); }
     for f in FOLDS {
@@ -78,9 +87,34 @@ pub fn take(store: &Store) {
         if covers(store, &at, f.stamp).is_some() { continue }
         let Some(lines) = covers(store, &new, f.stamp) else { continue };
         let kept = !at.exists() || crate::plat::fs::rename(&at, &old).is_ok();
-        if kept && crate::plat::fs::rename(&new, &at).is_ok() { crate::startup::mark(&format!("{} folded before the start ({lines} lines)", f.file)); }
+        if kept && crate::plat::fs::rename(&new, &at).is_ok() {
+            // held for `--check` under a name of its own: the hub writes a newer file over this one within minutes (a new file, renamed: a link keeps its bytes)
+            let taken = spare.join(format!("{}.taken", f.file)); let _ = std::fs::remove_file(&taken); let _ = std::fs::hard_link(&at, &taken);
+            crate::startup::mark(&format!("{} folded before the start ({lines} lines)", f.file));
+        }
         if old.exists() { let _ = crate::plat::fs::rename(&old, if at.exists() { &new } else { &at }); }
     }
+}
+
+/// The files this start took, compared with a whole fold of the log: in a process of its own at idle priority, once the hub has served for a while. It ends with the hub.
+pub fn check_taken(home: &Path) {
+    let spare = home.join(DIR); let home = home.to_path_buf();
+    let any = move || FOLDS.iter().any(|f| spare.join(format!("{}.taken", f.file)).exists());
+    if !any() { return }
+    let wait = Duration::from_secs(std::env::var("BACKPLANE_PREFOLD_CHECK_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120));
+    // (the thread that starts the process stays for its whole life: Linux ends the process with it)
+    let _ = std::thread::Builder::new().name("prefold-check".into()).spawn(move || for _ in 0..12 {
+        std::thread::sleep(wait);
+        if !any() { return }
+        let Ok(exe) = std::env::current_exe() else { return };
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, exe); c.arg(FLAG).arg("--home").arg(&home).args(["--check", "--seconds", "3600"]).stdin(std::process::Stdio::null());
+        #[cfg(target_os = "linux")] unsafe { use std::os::unix::process::CommandExt; c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); Ok(()) }); }
+        match c.status().ok().and_then(|s| s.code()) {
+            Some(EXIT_NOT_NOW) => std::thread::sleep(Duration::from_secs(600).saturating_sub(wait)), // no room now: again later
+            Some(EXIT_WRONG) => return crate::guard::incident("A saved fold was wrong", "a checkpoint folded before this start differs from the log", "it is not used again: restart the hub to fold it from the log"),
+            _ => return,
+        }
+    });
 }
 
 /// What a run may use. Each is looked at all the time, and past any of them the process ends at once: every file is written beside and renamed, so an end is safe anywhere.
@@ -115,9 +149,10 @@ fn yield_to_all() {
 }
 
 pub fn main(a: &[String]) -> i32 {
-    let (mut home, mut seconds, mut memory_mb) = (None, 1800u64, 2048u64);
+    let (mut home, mut seconds, mut memory_mb, mut check) = (None, 1800u64, 2048u64, false);
     let mut it = a.iter();
     while let Some(k) = it.next() {
+        if k == "--check" { check = true; continue }
         let v = it.next();
         match (k.as_str(), v) {
             ("--home", Some(v)) => home = Some(PathBuf::from(v)),
@@ -127,10 +162,10 @@ pub fn main(a: &[String]) -> i32 {
         }
     }
     let Some(home) = home else { eprint!("{USAGE}"); return 2 };
-    match run(&home, Limits { until: Instant::now() + Duration::from_secs(seconds), memory_mb }) { Ok(()) => 0, Err(e) => { eprintln!("prefold: {e:#}"); 1 } }
+    match run(&home, Limits { until: Instant::now() + Duration::from_secs(seconds), memory_mb }, check) { Ok(rc) => rc, Err(e) => { eprintln!("prefold: {e:#}"); 1 } }
 }
 
-fn run(home: &Path, l: Limits) -> Result<()> {
+fn run(home: &Path, l: Limits, check: bool) -> Result<i32> {
     let log = home.join("events.jsonl");
     if !log.is_file() { return Err(anyhow!("no log in {}", home.display())) }
     crate::startup::begin();
@@ -145,9 +180,15 @@ fn run(home: &Path, l: Limits) -> Result<()> {
     let _ = ckpt::ELSEWHERE.set(spare.clone());
     let _ = rayon::ThreadPoolBuilder::new().num_threads(2).build_global(); // the archive's frames
     // one run at a time
-    let lock = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(spare.join("lock"))?;
-    if !crate::plat::hub::lock(&lock) { not_now("another one is running") }
-    let mine = mine();
+    let open = || std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(spare.join("lock"));
+    let mut lock = open()?;
+    if !crate::plat::hub::lock(&lock) {
+        // a check gives way to a fold: it ends when its lock file is gone
+        if check || !std::fs::read_to_string(spare.join("lock")).is_ok_and(|t| t.starts_with(CHECKING)) { not_now("another one is running") }
+        std::fs::remove_file(spare.join("lock"))?; lock = open()?;
+        if !crate::plat::hub::lock(&lock) { not_now("another one is running") }
+    }
+    let mine = if check { format!("{CHECKING}{}", mine()) } else { mine() };
     { use std::io::{Seek, Write}; let mut f = &lock; f.set_len(0)?; f.rewind()?; f.write_all(mine.as_bytes())?; }
     // what an ended run left half written
     for e in std::fs::read_dir(&spare)?.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.contains(".tmp") || n.ends_with(".old") { let _ = std::fs::remove_file(e.path()); } }
@@ -157,7 +198,8 @@ fn run(home: &Path, l: Limits) -> Result<()> {
     let ck = home.join("ckpt");
     let store = match Store::open_read_only(&log, &ck, Duration::from_secs(30)) { Ok(s) => s, Err(e) => not_now(&format!("{e:#}")) };
     let end = store.len();
-    if end < SEED { eprintln!("prefold: the log is short ({end} lines): nothing to do"); return Ok(()) }
+    if check { return check_all(&store, &spare) }
+    if end < SEED { eprintln!("prefold: the log is short ({end} lines): nothing to do"); return Ok(0) }
     let step = STEP.max(end / 4);
     for f in FOLDS {
         if covers(&store, &ck.join(f.file), f.stamp).is_some() { continue } // the start takes the hub's own
@@ -178,7 +220,75 @@ fn run(home: &Path, l: Limits) -> Result<()> {
         drop(go); ckpt::trim_heap();
         eprintln!("prefold: {} through {end} lines ({} folded) in {} ms, {} MB now", f.file, end - from, t.elapsed().as_millis(), own_mb());
     }
-    Ok(())
+    Ok(0)
+}
+
+const CHECKING: &str = "check ";
+/// Each file a start took against one whole fold of the same lines. A file that is right is let go; a wrong one leaves a mark `take` reads.
+fn check_all(store: &Store, spare: &Path) -> Result<i32> {
+    let mut rc = 0;
+    for f in FOLDS {
+        let (taken, t) = (spare.join(format!("{}.taken", f.file)), Instant::now());
+        let Some(n) = covers(store, &taken, f.stamp) else { let _ = std::fs::remove_file(&taken); continue };
+        let whole = plain(store, f, n).and_then(|b| Ok(serde_json::from_slice::<Sum>(&b)?.0))?;
+        if !store.stands() { return Err(anyhow!("{}: not checked: a line of the log broke the fold", f.file)) }
+        // (one that cannot be read was not loaded either: the start folded the log)
+        match held(store, &taken, f) {
+            Some(h) if h != whole => { std::fs::write(spare.join(format!("{}.wrong", f.file)), f.stamp.to_string())?; rc = EXIT_WRONG; eprintln!("prefold: {} DIFFERS from the log at line {n}", f.file) }
+            None => eprintln!("prefold: {} cannot be read: the start did not use it", f.file),
+            Some(_) => eprintln!("prefold: {} is what the log says through line {n} ({} ms, {} MB)", f.file, t.elapsed().as_millis(), own_mb()),
+        }
+        let _ = std::fs::remove_file(&taken);
+        ckpt::trim_heap();
+    }
+    Ok(rc)
+}
+/// One plain fold of the first `n` lines, as JSON: no steps, no saved part.
+fn plain(s: &Store, f: &Fold, n: usize) -> Result<Vec<u8>> {
+    Ok(match f.file {
+        "agents.json" => { let mut w = crate::agents::world::World::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
+        "bots.json" => { let mut w = crate::bots::world::World::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
+        "commands.json" => { let mut w = crate::commands::fold::Fold::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
+        "state.json" => { let mut c = crate::state::fam::policy::Core::new(); s.replay(0, n, |at, lines| for (i, l) in lines.iter().enumerate() { s.fold(at + i, l, |l| c.fold_line(l)) })?; serde_json::to_vec(&c.st)? }
+        "model.bin" => { s.end_at(n); let m = crate::model::Model::build(s); s.end_at(usize::MAX); serde_json::to_vec(&m?.digest())? }
+        x => return Err(anyhow!("{x}: say how it folds")),
+    })
+}
+/// The same of what a file holds.
+fn held(s: &Store, path: &Path, f: &Fold) -> Option<u64> {
+    #[derive(serde::Deserialize)] struct Whole { #[serde(alias = "st")] data: Sum }
+    if f.file == "model.bin" { return Some(serde_json::from_value::<Sum>(crate::model::Model::load_from(s, path)?.digest()).ok()?.0) }
+    serde_json::from_reader::<_, Whole>(std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path).ok()?)).ok().map(|w| w.data.0)
+}
+/// A number for the values of a JSON text, made as it is read. The order of a list does not count, as in `ckpt::check`: sets are written in hash order.
+struct Sum(u64);
+impl Sum {
+    fn of(kind: u8, b: &[u8]) -> u64 { Self::mix(ckpt::fnv_parts(&[&[kind], b])) }
+    fn mix(mut x: u64) -> u64 { x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9); x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); x ^ (x >> 31) }
+}
+impl<'de> serde::Deserialize<'de> for Sum {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Sum, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Sum;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("JSON") }
+            fn visit_unit<E>(self) -> Result<Sum, E> { Ok(Sum(Sum::of(0, b""))) }
+            fn visit_bool<E>(self, v: bool) -> Result<Sum, E> { Ok(Sum(Sum::of(1, &[v as u8]))) }
+            fn visit_u64<E>(self, v: u64) -> Result<Sum, E> { Ok(Sum(Sum::of(2, &(v as i128).to_le_bytes()))) }
+            fn visit_i64<E>(self, v: i64) -> Result<Sum, E> { Ok(Sum(Sum::of(2, &(v as i128).to_le_bytes()))) }
+            fn visit_f64<E>(self, v: f64) -> Result<Sum, E> { Ok(Sum(Sum::of(3, &v.to_bits().to_le_bytes()))) }
+            fn visit_str<E>(self, v: &str) -> Result<Sum, E> { Ok(Sum(Sum::of(4, v.as_bytes()))) }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> Result<Sum, A::Error> {
+                let (mut sum, mut n) = (0u64, 0u64); while let Some(Sum(x)) = a.next_element()? { sum = sum.wrapping_add(Sum::mix(x)); n += 1; }
+                Ok(Sum(Sum::of(5, &[sum.to_le_bytes(), n.to_le_bytes()].concat())))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> Result<Sum, A::Error> {
+                let (mut sum, mut n) = (0u64, 0u64); while let Some((k, Sum(x))) = a.next_entry::<String, Sum>()? { sum = sum.wrapping_add(Sum::of(6, &[k.as_bytes(), &x.to_le_bytes()].concat())); n += 1; }
+                Ok(Sum(Sum::of(7, &[sum.to_le_bytes(), n.to_le_bytes()].concat())))
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 #[cfg(test)]
@@ -207,19 +317,8 @@ mod tests {
     /// What one plain fold of the first `n` lines gives, and what the file in `dir` holds, as values.
     fn both(s: &Store, dir: &Path, f: &Fold, n: usize) -> (Value, Value) {
         let val = |k: &str| { let mut v: Value = serde_json::from_slice(&std::fs::read(dir.join(f.file)).unwrap()).unwrap(); v[k].take() };
-        let v = |x: serde_json::Result<Value>| x.unwrap();
-        match f.file {
-            "agents.json" => { let mut w = crate::agents::world::World::default(); w.sync_to(s, n).unwrap(); (v(serde_json::to_value(&w)), val("data")) }
-            "bots.json" => { let mut w = crate::bots::world::World::default(); w.sync_to(s, n).unwrap(); (v(serde_json::to_value(&w)), val("data")) }
-            "commands.json" => { let mut w = crate::commands::fold::Fold::default(); w.sync_to(s, n).unwrap(); (v(serde_json::to_value(&w)), val("data")) }
-            "state.json" => {
-                let mut c = crate::state::fam::policy::Core::new();
-                let mut at = 0; while at < n { let to = (at + 4096).min(n); for (i, l) in s.range(at, to).unwrap().iter().enumerate() { s.fold(at + i, l, |l| c.fold_line(l)) } at = to; }
-                (v(serde_json::to_value(&c.st)), val("st"))
-            }
-            "model.bin" => { s.end_at(n); let m = crate::model::Model::build(s).unwrap().digest(); s.end_at(usize::MAX); (m, crate::model::Model::load_from(s, &dir.join(f.file)).unwrap().digest()) }
-            x => panic!("{x}: say how it folds"),
-        }
+        let file = match f.file { "model.bin" => crate::model::Model::load_from(s, &dir.join(f.file)).unwrap().digest(), "state.json" => val("st"), _ => val("data") };
+        (serde_json::from_slice(&plain(s, f, n).unwrap()).unwrap(), file)
     }
     fn log_of(home: &Path, lines: usize) -> PathBuf {
         let p = home.join("events.jsonl");
@@ -266,6 +365,22 @@ mod tests {
             let (plain, pre) = both(&s, &home.join(DIR), f, n); let mut out = BTreeSet::new(); differ(&plain, &pre, "", &mut out);
             println!("{} through {n} lines, {} bytes as text: {out:?}", f.file, plain.to_string().len());
         }
+    }
+    /// Taken files are checked against the log; one with a single value changed is found, marked, and gone at the next start, also from the place a swap put it.
+    #[test] fn a_wrong_file_is_found_after_the_start_and_never_loaded_again() {
+        let d = crate::plat::tmp::dir("prefold-check"); log_of(&d, 30_000); let s = read_only(&d); fold_all(&s, 30_000);
+        let (ck, spare) = (d.join("ckpt"), d.join(DIR)); std::fs::rename(&ck, &spare).unwrap(); std::fs::create_dir_all(&ck).unwrap(); std::fs::write(ck.join("agents.json"), "{}").unwrap();
+        let p = spare.join("commands.json"); let t = std::fs::read_to_string(&p).unwrap(); assert!(t.contains("\"v29998\"") || t.contains("later"), "a value to change");
+        let bad = if t.contains("later") { t.replacen("later", "Later", 1) } else { t.replacen("v29998", "v29999", 1) }; std::fs::write(&p, bad).unwrap();
+        take(&s);
+        for f in FOLDS { assert!(spare.join(format!("{}.taken", f.file)).exists(), "{}", f.file); }
+        assert_eq!(check_all(&s, &spare).unwrap(), EXIT_WRONG);
+        for f in FOLDS { assert!(!spare.join(format!("{}.taken", f.file)).exists()); assert_eq!(spare.join(format!("{}.wrong", f.file)).exists(), f.file == "commands.json", "{}", f.file); }
+        std::fs::copy(ck.join("commands.json"), spare.join("commands.json")).unwrap();
+        take(&s);
+        assert!(!ck.join("commands.json").exists() && !spare.join("commands.json").exists() && !spare.join("commands.json.wrong").exists());
+        assert!(covers(&s, &ck.join("agents.json"), stamps::AGENTS).is_some(), "the others stay");
+        assert_eq!(check_all(&s, &spare).unwrap(), 0, "nothing taken, nothing to check");
     }
     #[test] fn a_start_takes_only_a_spare_its_loader_would_and_gives_the_old_one_back() {
         let d = crate::plat::tmp::dir("prefold-take"); log_of(&d, 30_000); let s = read_only(&d);

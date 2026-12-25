@@ -370,6 +370,7 @@ async fn run(a: Args) -> Result<()> {
     guard::ready();
     ckpt::trim_heap();
     startup::mark("serving");
+    prefold::check_taken(&hub.cfg.home);
     // Periodically return freed heap pages to the OS after post-startup background tasks (feed, probes, checkpoints).
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     tokio::spawn(async {
