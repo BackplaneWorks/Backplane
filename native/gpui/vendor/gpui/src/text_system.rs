@@ -332,12 +332,110 @@ impl TextSystem {
 // lines across those leaves. Bounds, hit tests and the filter's byte map
 // stay on the element. Separate widths are common in one flex layout.
 type ParagraphKey = (SharedString, Pixels, Option<Pixels>, Option<usize>);
-type ParagraphValue = (Vec<TextRun>, Arc<[WrappedLine]>);
 
+/// Paragraphs no longer drawn that are kept, by number and by bytes. Past either, the oldest go until a quarter is free.
+const OLD_PARAGRAPHS: usize = 256;
+const OLD_PARAGRAPH_BYTES: usize = 4 << 20;
+/// All paragraphs kept. One that does not fit is not kept: the line cache has its lines for the next frame.
+const PARAGRAPH_BYTES: usize = 16 << 20;
+
+struct Paragraph {
+    styles: Vec<TextRun>,
+    lines: Arc<[WrappedLine]>,
+    bytes: usize,
+    /// The last frame that drew it.
+    frame: u64,
+}
+
+/// A number of paragraphs and their bytes.
+#[derive(Clone, Copy, Default)]
+struct Kept {
+    count: usize,
+    bytes: usize,
+}
+
+/// What the last frame drew is never dropped: its lines came from here, so the line cache does not have them.
 #[derive(Default)]
 struct ParagraphCache {
-    entries: FxHashMap<ParagraphKey, ParagraphValue>,
-    order: std::collections::VecDeque<ParagraphKey>,
+    entries: FxHashMap<ParagraphKey, Paragraph>,
+    bytes: usize,
+    /// Those of `entries` this frame has drawn.
+    drawn: Kept,
+    frame: u64,
+    /// The paragraphs of this frame and of the one before, in the order first used: a view drawn again as it was names a range.
+    used: Vec<ParagraphKey>,
+    previously_used: Vec<ParagraphKey>,
+}
+
+impl ParagraphCache {
+    fn get(&mut self, key: &ParagraphKey, styles: &[TextRun]) -> Option<Arc<[WrappedLine]>> {
+        let paragraph = self.entries.get_mut(key).filter(|p| p.styles == styles)?;
+        if paragraph.frame != self.frame {
+            paragraph.frame = self.frame;
+            self.drawn.count += 1;
+            self.drawn.bytes += paragraph.bytes;
+            self.used.push(key.clone());
+        }
+        Some(paragraph.lines.clone())
+    }
+
+    fn insert(&mut self, key: ParagraphKey, styles: &[TextRun], lines: Arc<[WrappedLine]>) {
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes -= old.bytes;
+            if old.frame == self.frame {
+                self.drawn.count -= 1;
+                self.drawn.bytes -= old.bytes;
+            }
+        }
+        let glyphs: usize = lines.iter().flat_map(|l| &l.layout.unwrapped_layout.runs).map(|r| r.glyphs.len()).sum();
+        let bytes = size_of::<(ParagraphKey, Paragraph)>()
+            + 2 * key.0.len()
+            + size_of_val(styles)
+            + size_of_val(&*lines)
+            + glyphs * size_of::<ShapedGlyph>();
+        if self.bytes + bytes > PARAGRAPH_BYTES {
+            return;
+        }
+        self.bytes += bytes;
+        self.drawn.count += 1;
+        self.drawn.bytes += bytes;
+        self.used.push(key.clone());
+        self.entries.insert(key, Paragraph { styles: styles.to_vec(), lines, bytes, frame: self.frame });
+    }
+
+    fn reuse(&mut self, range: Range<usize>) {
+        for key in &self.previously_used[range] {
+            if let Some(paragraph) = self.entries.get_mut(key).filter(|p| p.frame != self.frame) {
+                paragraph.frame = self.frame;
+                self.drawn.count += 1;
+                self.drawn.bytes += paragraph.bytes;
+            }
+            self.used.push(key.clone());
+        }
+    }
+
+    fn finish_frame(&mut self) {
+        let frame = self.frame;
+        self.frame += 1;
+        std::mem::swap(&mut self.used, &mut self.previously_used);
+        self.used.clear();
+        let drawn = std::mem::take(&mut self.drawn);
+        if self.entries.len() - drawn.count <= OLD_PARAGRAPHS && self.bytes - drawn.bytes <= OLD_PARAGRAPH_BYTES {
+            return;
+        }
+        let mut old: Vec<_> = self.entries.iter().filter(|(_, p)| p.frame != frame).map(|(k, p)| (p.frame, p.bytes, k.clone())).collect();
+        old.sort_unstable_by_key(|o| o.0);
+        let mut left = Kept { count: old.len(), bytes: self.bytes - drawn.bytes };
+        for (_, bytes, key) in old {
+            if left.count <= OLD_PARAGRAPHS * 3 / 4 && left.bytes <= OLD_PARAGRAPH_BYTES * 3 / 4 {
+                break;
+            }
+            self.entries.remove(&key);
+            self.bytes -= bytes;
+            left.count -= 1;
+            left.bytes -= bytes;
+        }
+    }
 }
 
 /// The GPUI text layout subsystem.
@@ -358,15 +456,30 @@ impl WindowTextSystem {
         }
     }
 
+    /// The paragraphs kept and their bytes, about (tests).
+    pub fn paragraphs_kept(&self) -> (usize, usize) {
+        let paragraphs = self.paragraphs.lock();
+        (paragraphs.entries.len(), paragraphs.bytes)
+    }
+
+    /// How many lines the platform has shaped for this window (tests).
+    pub fn lines_shaped(&self) -> usize {
+        self.line_layout_cache.shaped.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn layout_index(&self) -> LineLayoutIndex {
-        self.line_layout_cache.layout_index()
+        let mut index = self.line_layout_cache.layout_index();
+        index.paragraphs_index = self.paragraphs.lock().used.len();
+        index
     }
 
     pub(crate) fn reuse_layouts(&self, index: Range<LineLayoutIndex>) {
+        self.paragraphs.lock().reuse(index.start.paragraphs_index..index.end.paragraphs_index);
         self.line_layout_cache.reuse_layouts(index)
     }
 
     pub(crate) fn truncate_layouts(&self, index: LineLayoutIndex) {
+        self.paragraphs.lock().used.truncate(index.paragraphs_index);
         self.line_layout_cache.truncate_layouts(index)
     }
 
@@ -425,30 +538,18 @@ impl WindowTextSystem {
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
     ) -> Result<Arc<[WrappedLine]>> {
-        // Bound both the number and size of retained paragraphs. A WrappedLine
-        // carries inline decoration storage even for a single newline.
+        // A WrappedLine carries inline decoration storage even for a single newline.
         if text.len() > 2048 || runs.len() > 32 || text.bytes().filter(|b| *b == b'\n').take(4).count() == 4 {
             return self.shape_text(text, font_size, runs, wrap_width, line_clamp)
                 .map(|v| v.into_vec().into());
         }
         let key = (text.clone(), font_size, wrap_width, line_clamp);
-        if let Some((styles, lines)) = self.paragraphs.lock().entries.get(&key)
-            && styles == runs
-        {
-            return Ok(lines.clone());
+        if let Some(lines) = self.paragraphs.lock().get(&key, runs) {
+            return Ok(lines);
         }
         let lines: Arc<[WrappedLine]> = self.shape_text(text, font_size, runs, wrap_width, line_clamp)?
             .into_vec().into();
-        let mut cache = self.paragraphs.lock();
-        if !cache.entries.contains_key(&key) {
-            if cache.order.len() == 256 {
-                if let Some(oldest) = cache.order.pop_front() {
-                    cache.entries.remove(&oldest);
-                }
-            }
-            cache.order.push_back(key.clone());
-        }
-        cache.entries.insert(key, (runs.to_vec(), lines.clone()));
+        self.paragraphs.lock().insert(key, runs, lines.clone());
         Ok(lines)
     }
 
@@ -574,6 +675,7 @@ impl WindowTextSystem {
     }
 
     pub(crate) fn finish_frame(&self) {
+        self.paragraphs.lock().finish_frame();
         self.line_layout_cache.finish_frame()
     }
 
