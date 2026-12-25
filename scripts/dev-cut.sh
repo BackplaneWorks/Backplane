@@ -37,6 +37,9 @@ mkdir "$tmp"; cp "$src/backplane-hub" "$src/backplane-gpui" "$tmp/"
 [ ! -x "$src/backplane-browser" ] || cp "$src/backplane-browser" "$tmp/"
 [ ! -x "$src/backplane-voice" ] || cp "$src/backplane-voice" "$tmp/"
 [ ! -f "$src/silero_vad.onnx" ] || cp "$src/silero_vad.onnx" "$tmp/"
+# the STEP mesher: the hub looks for it beside itself, and dev-build.sh reuses the current build's when it cannot build one. Optional (a machine may lack OpenCascade's headers), never dropped silently.
+if [ -x "$src/backplane-step2glb" ]; then cp "$src/backplane-step2glb" "$tmp/"
+else echo "dev-cut: warning: no STEP mesher (backplane-step2glb) in $src: this build opens new STEP files with FreeCAD, seconds each, or not at all without it" >&2; fi
 [ ! -x "$src/backplane" ] || cp "$src/backplane" "$tmp/"
 for f in libcef.so resources.pak chrome_100_percent.pak chrome_200_percent.pak icudtl.dat v8_context_snapshot.bin locales; do [ ! -e "$src/$f" ] || cp -P "$src/$f" "$tmp/"; done   # links to the shared stripped libcef and its runtime (dev-build.sh)
 [ ! -f "$src/COMMIT" ] || cp "$src/COMMIT" "$tmp/"
