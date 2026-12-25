@@ -955,8 +955,8 @@ def main():
         stop("A")
         stop("B")
 
-    finish()
+    return finish()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

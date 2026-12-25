@@ -711,7 +711,7 @@ def evaluate_b1_kind(kind: str, parsed_kind: dict, rail_map: dict[str, dict], em
     def _open_empty_words(eid: str, viewer: dict) -> str:
         if eid == "review":
             return str(viewer.get("empty_text") or "").strip()
-        return _empty_words_for_page(eid, viewer)
+        return _page_empty_words(eid, viewer)
 
     def check_transition(
         mark_name: str,

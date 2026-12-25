@@ -233,12 +233,12 @@ def main():
     check("no line came back twice (one memory)", n_mem == 1, str(n_mem))
     check("a delivery to B reaches A again", wait(lambda: post_hook(B.base, hid, tok) == 200, 30))
     stop("A"); stop("B")
-    finish()
+    return finish()
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     finally:
         for n in list(procs):
             stop(n)

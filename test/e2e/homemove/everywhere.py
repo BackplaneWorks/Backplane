@@ -264,12 +264,12 @@ def main():
     print("\n| item | worked before | works now |\n|---|---|---|")
     for n, b, w in TABLE:
         print(f"| {n} | {b} | {w} |")
-    finish()
+    return finish()
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     finally:
         for n in list(m.procs):
             m.stop(n)

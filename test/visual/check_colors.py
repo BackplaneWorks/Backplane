@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Colour check: every theme token of src/web/style.css must come out of GPUI with the same pixel value.
+"""Colour check: every theme token of assets/web/style.css must come out of GPUI with the same pixel value.
 
   check_colors.py SHOT.png LOG.txt SCHEME [--adapter NAME] [--selftest]
 
@@ -14,7 +14,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 FLAT_TOL, BLEND_TOL = 1, 2
 
 def css_tokens(scheme):
-    css = open(f"{ROOT}/src/web/style.css").read()
+    css = open(f"{ROOT}/assets/web/style.css").read()
     def block(sel):
         body = css.split(sel)[1].split("}")[0]
         return {k: int(v[1:], 16) for k, v in re.findall(r"--([a-z-]+):\s*(#[0-9a-fA-F]{6});", body)}
