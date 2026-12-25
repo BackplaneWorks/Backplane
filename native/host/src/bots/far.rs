@@ -296,8 +296,10 @@ impl Bots {
     /// The bots of the linked machines: name@machine
     pub async fn far_bots(&self) -> Value {
         let mut out = vec![];
-        for (id, name, _) in self.machines() {
-            match self.far_send(&id, "bots.list", json!({})).await {
+        // (asked at once, listed in the machines' order: one that is asleep never adds its wait to another's)
+        let said = futures_util::future::join_all(self.machines().into_iter().map(|(id, name, _)| async move { let r = self.far_send(&id, "bots.list", json!({})).await; (id, name, r) })).await;
+        for (id, name, r) in said {
+            match r {
                 Some((200, t)) => { let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null); for n in v["bots"].as_array().into_iter().flatten().filter_map(Value::as_str) { out.push(json!({"name":format!("{n}@{name}"),"machine":name,"link":id})) } }
                 _ => out.push(json!({"machine":name,"link":id,"away":true})),
             }

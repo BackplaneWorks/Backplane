@@ -626,6 +626,22 @@ struct Slow { n: std::sync::atomic::AtomicUsize }
 impl mail::owner::OwnerLink for Slow {
     fn post<'a>(&'a self, _l: &'a str, _b: String) -> Fut<'a, Option<(u16, String)>> { Box::pin(async move { self.n.fetch_add(1, std::sync::atomic::Ordering::SeqCst); tokio::time::sleep(std::time::Duration::from_millis(400)).await; None }) }
 }
+/// three machines, of which the first and the last are asleep; no answer comes before all three were asked
+struct AskedTogether(tokio::sync::Barrier);
+impl mail::owner::OwnerLink for AskedTogether {
+    fn post<'a>(&'a self, l: &'a str, b: String) -> Fut<'a, Option<(u16, String)>> { Box::pin(async move {
+        assert!(b.contains("bots.list")); self.0.wait().await;
+        (l == "L2").then(|| (200, json!({"bots":["ada","bob"]}).to_string()))
+    }) }
+    fn machines(&self) -> Vec<(String, String, String)> { (1..4).map(|i| (format!("L{i}"), format!("m{i}"), String::new())).collect() }
+}
+/// bot_list asks every linked machine at once (one asleep never adds its wait to another's) and lists them in their own order
+#[tokio::test] async fn the_bots_of_linked_machines_are_asked_for_at_once() {
+    let (_hub, bots, _r) = start("far-bots-at-once", "").await;
+    bots.set_owner_link(Arc::new(AskedTogether(tokio::sync::Barrier::new(3))));
+    let r = tokio::time::timeout(std::time::Duration::from_secs(10), bots.far_bots()).await.expect("the machines were asked one after another");
+    assert_eq!(r, json!([{"machine":"m1","link":"L1","away":true}, {"name":"ada@m2","machine":"m2","link":"L2"}, {"name":"bob@m2","machine":"m2","link":"L2"}, {"machine":"m3","link":"L3","away":true}]));
+}
 #[test] fn owner_copy_child_probe() {
     if std::env::var("BP_OWNER_COPY_PROBE").ok().as_deref() != Some("1") { return }
     assert!(crate::copy::on());
