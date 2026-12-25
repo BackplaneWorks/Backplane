@@ -27,6 +27,18 @@ const FAR_RENEW: u64 = 300;
 /// Parties that live by their lease alone (no thread of this hub stands behind them).
 fn leased(kind: &str) -> bool { kind == "client" || kind == "far" }
 const TICK: Duration = Duration::from_secs(15);
+/// How often a waiting client's record is read when no grant wakes it (a test's waiter is woken or gives up).
+const BEAT: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 1 });
+/// The answer as soon as it is held: read now, at each grant (`woke`), and every `beat` in case one was missed; as it stands after `limit`.
+async fn until_held<F: std::future::Future<Output = Value>>(woke: &tokio::sync::Notify, beat: Duration, limit: Duration, get: impl Fn() -> F) -> Value {
+    let end = tokio::time::Instant::now() + limit;
+    loop {
+        let next = woke.notified(); tokio::pin!(next); next.as_mut().enable(); // before the read: a grant between the two still wakes
+        let r = get().await; let now = tokio::time::Instant::now();
+        if r["held"] == true || now >= end { return r }
+        let _ = tokio::time::timeout_at(end.min(now + beat), next).await;
+    }
+}
 /// A timed-out job that holds a lock: the row stays, watched, until the command really ends.
 pub const TIMED_OUT: &str = "watching (timed out, still running)";
 
@@ -233,7 +245,7 @@ impl Agents {
                 if lost { l = self.lock_enter(name, Party { id: holder.into(), kind: "client".into(), thread: String::new(), note: s(a, "note").into(), since: now, lease: now + CLIENT_LEASE }, now).await; self.commit_events(vec![change(name, &l, now)]).await }
                 else if op != "status" { for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| p.id == holder) { p.lease = now + CLIENT_LEASE } self.commit_events(vec![change(name, &l, now)]).await }
                 let mut v = l.answer(holder); if lost && op != "acquire" { v["requeued"] = json!(true) } v } } };
-        if a["wait"].as_bool().unwrap_or(false) { let end = now + 25; while r["held"] != true && now_s() < end { tokio::time::sleep(Duration::from_millis(200)).await; r = self.lock_get(name).await.answer(holder) } }
+        if a["wait"].as_bool().unwrap_or(false) && r["held"] != true { r = until_held(&self.lock_woke, BEAT, Duration::from_secs(25), || async { self.lock_get(name).await.answer(holder) }).await }
         r
     }
     /// The holder `id` lets go: the next in line is granted. Under `work_lock`. false for anyone but the holder.
@@ -276,6 +288,7 @@ impl Agents {
                 "thread" => { self.commit_events(vec![change(name, &l, now)]).await; tells.push(LockTell { thread: p.thread.clone(), name: name.into(), say: format!("Lock {name} is yours (waited {}). Release it with lock_release when done.", age(now, p.since)) }); }
                 _ => self.commit_events(vec![change(name, &l, now)]).await,
             }
+            self.lock_woke.notify_waiters(); // written first: who looks now finds the grant
             return
         }
     }
@@ -406,5 +419,28 @@ impl crate::api::HttpHandler for Http {
             let op = req.target.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("");
             crate::api::HttpReply::ok("application/json", self.0.lock_http(op, &a).await.to_string().into_bytes())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    /// On the test clock: what `until_held` answered, after how many ms, and how often it read. The lock is granted at `at` ms.
+    async fn waited(at: u64, said: bool) -> (bool, u128, u64) {
+        let (woke, reads, t0) = (tokio::sync::Notify::new(), AtomicU64::new(0), tokio::time::Instant::now());
+        let get = || async { reads.fetch_add(1, SeqCst); json!({"held": t0.elapsed().as_millis() as u64 >= at}) };
+        let grant = async { tokio::time::sleep(Duration::from_millis(at)).await; if said { woke.notify_waiters() } std::future::pending::<()>().await };
+        let r = tokio::select! { r = until_held(&woke, Duration::from_secs(1), Duration::from_secs(25), get) => r, _ = grant => unreachable!() };
+        (r["held"] == true, t0.elapsed().as_millis(), reads.load(SeqCst))
+    }
+    #[tokio::test(start_paused = true)] async fn a_grant_ends_the_wait_at_once() { assert_eq!(waited(130, true).await, (true, 130, 2)); }
+    #[tokio::test(start_paused = true)] async fn a_grant_nobody_told_is_found_by_the_next_beat() { assert_eq!(waited(1130, false).await, (true, 2000, 3)); }
+    #[tokio::test(start_paused = true)] async fn a_wait_gives_up_after_its_limit() { assert_eq!(waited(60_000, false).await, (false, 25_000, 26)); }
+    #[tokio::test(start_paused = true)] async fn a_grant_while_it_reads_is_not_missed() {
+        let (woke, t0, n) = (tokio::sync::Notify::new(), tokio::time::Instant::now(), AtomicU64::new(0));
+        // the first read says no, and the grant comes before the wait begins
+        let r = until_held(&woke, Duration::from_secs(1), Duration::from_secs(25), || async { let k = n.fetch_add(1, SeqCst); if k == 0 { woke.notify_waiters() } json!({"held": k > 0}) }).await;
+        assert_eq!((r["held"] == true, t0.elapsed().as_millis()), (true, 0));
     }
 }
