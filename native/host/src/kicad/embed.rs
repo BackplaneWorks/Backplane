@@ -3594,12 +3594,14 @@ impl Actor {
             }
             Msg::CloseUnanswered { pro, gen, why, reply } => {
                 // its exit (if that is what it was) is recorded by ChildExited; a live KiCad whose Close was lost is live as it was
-                if let Some(s) = self.sessions.get_mut(&pro).filter(|s| s.gen == gen && s.is_live()) {
-                    let was = s.stop_reason.clone();
-                    if s.on_close_unanswered(ipc::now_s()) {
-                        eprintln!("kicad embed: {pro}: its {was} close got no answer ({why}): not taken for `exiting`; it is live as it was");
-                        let snap = s.clone(); self.publish(&snap, None);
-                    }
+                let Some(s) = self.sessions.get_mut(&pro).filter(|s| s.gen == gen && s.is_live()) else {
+                    if let Some(r) = reply { let _ = r.send(Ok(json!({"closed": true}))); }
+                    return;
+                };
+                let was = s.stop_reason.clone();
+                if s.on_close_unanswered(ipc::now_s()) {
+                    eprintln!("kicad embed: {pro}: its {was} close got no answer ({why}): not taken for `exiting`; it is live as it was");
+                    let snap = s.clone(); self.publish(&snap, None);
                 }
                 if let Some(r) = reply { let _ = r.send(Ok(json!({"closed": false, "error": format!("KiCad did not answer the close ({why})")}))); }
             }
@@ -5946,6 +5948,19 @@ mod tests {
         assert!(s.reopen && s.info_json()["reopen"] == json!(true), "the pane on show opens KiCad again");
         child.stop();
     }
+    #[tokio::test] async fn close_unanswered_after_child_exited_still_answers_closed() {
+        // KiCad can exit before its Close reply arrives, causing ChildExited to mark the session stopped and close its socket;
+        // the caller whose Close got no answer because KiCad already exited must still hear `closed: true`.
+        let mut child = sleep_child(); let pid = child.id();
+        let (mut a, _h) = test_actor().await;
+        let mut s = seq_session(pid); assert!(s.close_sent("closeAsked")); a.sessions.insert(s.pro.clone(), s);
+        child.stop();
+        a.handle(Msg::ChildExited { pro: "/p/a.kicad_pro".into(), gen: 3, pid, code: 0, how: String::new(), tail: String::new(), reply: None });
+        assert_eq!(a.sessions["/p/a.kicad_pro"].state, "stopped");
+        let (tx, rx) = oneshot::channel();
+        a.handle(Msg::CloseUnanswered { pro: "/p/a.kicad_pro".into(), gen: 3, why: "KiCad closed the connection before answering".into(), reply: Some(tx) });
+        assert_eq!(rx.await.unwrap().unwrap()["closed"], json!(true));
+    }
     #[tokio::test] async fn a_kicad_that_answered_exiting_then_was_killed_leaves_its_session_for_a_fresh_start() {
         // Carbon's Windows row: `exiting`, still alive 30 s later, killed (by anyone): the next Edit must start a new KiCad, never wait on
         // a failed session
@@ -6158,6 +6173,8 @@ mod tests {
 
         let dialog_open = Arc::new(AtomicBool::new(false));
         let dialog_srv = dialog_open.clone();
+        let allow_exit = Arc::new(tokio::sync::Notify::new());
+        let allow_exit_srv = allow_exit.clone();
         let pro_str = pro.to_string_lossy().to_string();
         let pcb_str = pcb.to_string_lossy().to_string();
         let sch_str = sch.to_string_lossy().to_string();
@@ -6240,6 +6257,9 @@ mod tests {
                         }
                     } else if txt.contains("embed.Close") {
                         stand_in::write_rep(&mut ms, id, &ok_close).await;
+                        // Hold the stand-in alive until the test observes the `closing: true` reply so ChildExited
+                        // cannot close the socket before `Close` reads `ok_close` under heavy load.
+                        let _ = tokio::time::timeout(Duration::from_secs(10), allow_exit_srv.notified()).await;
                         // as KiCad does once it has answered: it ends (the hub waits for the real exit since the close-wait PR)
                         let _ = std::fs::write(format!("{sock_path}.closed"), "");
                         break;
@@ -6293,6 +6313,7 @@ mod tests {
         assert_eq!(cls[0]["ok"], json!(true));
         assert_eq!(cls[0]["closed"], json!(true));
         assert_eq!(cls[0]["closing"], json!(true), "answered exiting: closing until its real exit: {cls:?}");
+        allow_exit.notify_one();
         // its real exit is what ends the session now (no made-up exit 0): the stand-in ends once it answered
         for _ in 0..100 {
             let cur = hub.info_now()[&key].as_str().unwrap_or("").to_string();
