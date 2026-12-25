@@ -81,6 +81,38 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     // no credential, no socket
     assert!(connect_async(format!("ws://127.0.0.1:{port}/ws?data=1&enc=json")).await.is_err());
 }
+#[test]
+fn entries_response_preserves_wire_bytes_and_reuses_buffers() {
+    for (id, next, meta) in [("local", Value::Null, true), ("L1~far", json!("42"), false)] {
+        let thread = json!({"id":id,"title":"sample"});
+        let out = vec![json!({"kind":"user","text":"sample","attachments":[{"id":"a"}]}); 32];
+        let buffers = |t: &Value, rows: &[Value], cursor: &Value| (
+            t["id"].as_str().unwrap().as_ptr(),
+            rows.as_ptr(),
+            cursor.as_str().map(str::as_ptr),
+        );
+        let original = buffers(&thread, &out, &next);
+        let mut old = json!({"thread":thread,"entries":out,"next":next});
+        let mut new = entries_response(thread, out, next);
+        for page in [&mut old, &mut new] {
+            if meta {
+                page["budget"] = json!({"paused":false});
+                page["quota"] = json!({"remaining":1});
+                page["tokChip"] = json!("1k");
+            }
+        }
+        for json_mode in [true, false] {
+            assert_eq!(pack(&old, json_mode), pack(&new, json_mode));
+        }
+        let stored = |page: &Value| buffers(&page["thread"], page["entries"].as_array().unwrap(), &page["next"]);
+        let before = stored(&old);
+        assert_ne!(before.0, original.0);
+        assert_ne!(before.1, original.1);
+        if original.2.is_some() { assert_ne!(before.2, original.2); }
+        assert_eq!(stored(&new), original);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_entries_newest_page_first_with_asks_but_no_partial_reply() {
     let (hub, port) = up("entries").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     let r = ask(&mut ws, 1, "thread.entries", json!({"thread":"t1","limit":2})).await; let e = r["result"]["entries"].as_array().unwrap();
