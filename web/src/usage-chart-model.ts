@@ -114,12 +114,20 @@ export function clockOf(c: Chart, t: number): string {
   const d = new Date((t + zone(c, t)) * 1000);
   return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()]} ${d.getUTCDate()} ${hourOf(c, t)}`;
 }
+/** The end of a step near `t`: steps are even by the hub's clock, so the one a clock change falls in is an hour longer or shorter than the others. */
+const edge = (c: Chart, g: Group, t: number): number => { const l = t + zone(c, t), step = g.step || 1; return t + Math.round(l / step) * step - l; };
 /** What a pointer's box is headed: the moment, or for a count of tokens the whole step it is of ("Dec 24 14:00 – 15:00"); `now` the word for the step still running. */
 export function headOf(c: Chart, g: Group, t: number, now: string): string {
   if (!g.tokens) return clockOf(c, t);
-  if (t < c.now) return `${clockOf(c, t - g.step / 2)} – ${hourOf(c, t + g.step / 2)}`;
+  if (t < c.now) return `${clockOf(c, edge(c, g, t - g.step / 2))} – ${hourOf(c, edge(c, g, t + g.step / 2))}`;
   const l = c.now + zone(c, c.now);
-  return `${clockOf(c, c.now - (l % (g.step || 1)))} – ${now}`;
+  return `${clockOf(c, edge(c, g, c.now - (l % (g.step || 1))))} – ${now}`;
+}
+/** Where an arrow key moves the crosshair from `f` (0..1): a sixtieth of the chart on, or to a stretch in between that is too short to be met otherwise. */
+export function stepFrom(g: Group, shown: readonly Series[], f: number, dir: 1 | -1): number {
+  const to = f + dir / 60, stops = shown.flatMap((s) => s.segs).map((q) => [across(g, q.pts[0].t), across(g, q.pts[q.pts.length - 1].t)])
+    .filter(([a, b]) => b - a < 1 / 60 && (b - f) * dir > 1e-6 && (to - b) * dir > 0).map((x) => x[1] * dir);
+  return stops.length ? Math.min(...stops) * dir : to;
 }
 const r1 = (n: number): number => Math.round(n * 10) / 10;
 export const human = (n: number): string => (n >= 1e9 ? `${r1(n / 1e9)}B` : n >= 1e6 ? `${r1(n / 1e6)}M` : n >= 1e3 ? `${r1(n / 1e3)}k` : String(Math.round(n)));

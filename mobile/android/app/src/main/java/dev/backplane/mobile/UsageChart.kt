@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -119,9 +120,11 @@ internal object Usage {
         val d = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply { timeInMillis = (t.toLong() + zone(c, t)) * 1000 }
         return "${listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[d.get(java.util.Calendar.MONTH)]} ${d.get(java.util.Calendar.DAY_OF_MONTH)} ${hour(c, t)}"
     }
+    /** The end of a step near `t`: steps are even by the hub's clock, so the one a clock change falls in is an hour longer or shorter than the others. */
+    private fun edge(c: UChart, g: UGroup, t: Double): Double { val l = t + zone(c, t); val step = max(g.step, 1.0); return t + Math.round(l / step) * step - l }
     /** The moment read, or for a count of tokens the whole step it is of; `now` the word for the step still running. */
-    fun head(c: UChart, g: UGroup, t: Double, now: String): String = if (!g.tokens) clock(c, t) else if (t < c.now) "${clock(c, t - g.step / 2)} – ${hour(c, t + g.step / 2)}"
-        else "${clock(c, c.now - Math.floorMod(c.now.toLong() + zone(c, c.now), max(g.step.toLong(), 1)))} – $now"
+    fun head(c: UChart, g: UGroup, t: Double, now: String): String = if (!g.tokens) clock(c, t) else if (t < c.now) "${clock(c, edge(c, g, t - g.step / 2))} – ${hour(c, edge(c, g, t + g.step / 2))}"
+        else "${clock(c, edge(c, g, c.now - Math.floorMod(c.now.toLong() + zone(c, c.now), max(g.step.toLong(), 1))))} – $now"
     private fun r1(n: Double) = (n * 10).roundToInt() / 10.0
     private fun short(n: Double) = r1(n).let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }
     fun human(n: Double): String = if (n >= 1e9) short(n / 1e9) + "B" else if (n >= 1e6) short(n / 1e6) + "M" else if (n >= 1e3) short(n / 1e3) + "k" else n.roundToInt().toString()
@@ -293,6 +296,8 @@ private fun UsagePlot(c: UChart, g: UGroup, shown: List<USeries>, whenAt: Double
 @Composable
 private fun UsageRow(g: UGroup, s: USeries, on: Boolean, whenAt: Double?, said: USaid?, press: () -> Unit) {
     val (name, more) = Usage.names(g, s); val reading = whenAt != null && on
+    // at the largest text the account has a line of its own, and the reset is written out
+    val large = LocalDensity.current.fontScale >= 1.5f
     val value = if (!reading) s.text else if (said == null) "–" else if (g.tokens) Usage.human(said.y) else (if (said.ahead) "≈" else "") + Usage.percent(said.y)
     val facts = (if (reading) said?.let { Usage.facts(g, it, whenAt!!) } ?: emptyList() else listOf(s.pace, s.resets)).filter { it.isNotEmpty() }.joinToString(" · ") { Tr.t(it) }
     val tone = if (reading) dcs.onSurface else if (s.tone == "bad") dcs.error else if (s.runsOut || s.tone == "warn") dwarn else dcs.onSurface
@@ -301,11 +306,12 @@ private fun UsageRow(g: UGroup, s: USeries, on: Boolean, whenAt: Double?, said: 
             Box(Modifier.size(14.dp, if (s.main) 3.dp else 2.dp).background(if (on) usageColor(s.slot) else dcs.outlineVariant))
             if (ProviderMarks.spec(s.provider) != null) ProviderMark(s.provider, 14.dp)
             DText(Tr.t(name), size = 14, lines = 1)
-            Text(streamed(more), Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (large) Spacer(Modifier.weight(1f)) else Text(streamed(more), Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             DText(value, tone, 14, bold = true, lines = 1)
         }
+        if (large && more.isNotEmpty()) DText(streamed(more), dcs.onSurfaceVariant, 13, Modifier.padding(start = 22.dp), lines = 1)
         // the rows keep their height while the finger moves
-        if (facts.isNotEmpty() || s.pace.isNotEmpty() || s.resets.isNotEmpty()) DText(facts.ifEmpty { " " }, dcs.onSurfaceVariant, 12, Modifier.padding(start = 22.dp), lines = 1)
+        if (facts.isNotEmpty() || s.pace.isNotEmpty() || s.resets.isNotEmpty()) DText(facts.ifEmpty { " " }, dcs.onSurfaceVariant, 12, Modifier.padding(start = 22.dp), lines = if (large) 2 else 1)
         if (s.note.isNotEmpty()) DText(Tr.t(s.note), if (s.runsOut) dwarn else dfaint, 12, Modifier.padding(start = 22.dp).alpha(if (reading) 0f else 1f))
     }
 }

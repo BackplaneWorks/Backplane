@@ -35,6 +35,9 @@ check(long.map { Usage.at($0.series[0], 10_800, near: $0.near) == nil && Usage.a
 
 same([Usage.moment(tokens, 16000, now: c.now), Usage.moment(tokens, 17900, now: c.now), Usage.moment(five, 123, now: c.now)], [15750, 18000, 123], "tokens are read a whole step at a time")
 same([Usage.head(c, tokens, 15750, now: "now"), Usage.head(c, tokens, 18000, now: "now"), Usage.head(c, five, 5400, now: "now")], ["Dec 31 23:15 – 23:30", "Jan 1 00:00 – now", "Dec 31 20:30"], "in the hub's zone")
+// New York, 6 hours by the clock: seven of them from midnight on the first of November
+func autumn(_ now: Int) -> UChart? { read("{\"now\":\(now),\"frame\":\"7d\",\"tz\":[[0,-14400],[1793512800,-18000]],\"groups\":[{\"id\":\"tokens\",\"unit\":\"tokens\",\"step\":21600,\"from\":0,\"to\":1,\"series\":[{\"ids\":[\"a\"],\"segs\":[]}]}]}") }
+same([autumn(1_793_600_000).map { Usage.head($0, $0.groups[0], 1_793_518_200, now: "now") }, autumn(1_793_527_200).map { Usage.head($0, $0.groups[0], 1_793_527_200, now: "now") }], ["Nov 1 00:00 – 06:00", "Nov 1 00:00 – now"], "the step a clock change falls in is named by its own ends")
 
 same(Usage.facts(five, Usage.at(a, 3600, near: 1)!, 3600), ["+20% in an hour", "resets in 1h 0m"], "what a reading adds")
 same(Usage.facts(tokens, USaid(y: 3000, d: 4, reset: 0, ahead: false), 16650), ["4 turns"], "turns with the tokens")

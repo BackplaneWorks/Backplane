@@ -78,8 +78,8 @@ pub struct History {
     pub tokens: BTreeMap<String, Vec<Bucket>>,
     /// since when turns are counted (0: not yet): before it the chart says nothing, not zero
     pub counted: u64,
-    /// the log's lines up to here have their turns in `tokens`
-    #[serde(default)] pub seq: u64,
+    /// the log's lines up to here have their turns in `tokens`; a file that does not say so cannot be added to, and is made again
+    pub seq: u64,
 }
 
 fn hashed(parts: &[&str], n: usize) -> String { use sha2::{Digest, Sha256}; hex::encode(Sha256::digest(parts.join("\n").as_bytes()))[..n].to_string() }
@@ -144,6 +144,8 @@ impl History {
         let n = own.or_else(|| FREE.into_iter().find(free)).unwrap_or(NEUTRAL);
         self.slots.insert(key.into(), n); n
     }
+    /// With no room for another account or provider, what has run out goes first.
+    fn room(&mut self, now: u64) { if self.lines.len() >= MAX_LINES || self.tokens.len() >= MAX_PROVIDERS { self.trim(now) } }
     /// One reading of one window. True when it said something new.
     fn put(&mut self, key: String, at: u64, pct: f64, reset: u64) -> bool {
         if !pct.is_finite() || self.lines.len() >= MAX_LINES && !self.lines.contains_key(&key) { return false }
@@ -349,23 +351,41 @@ fn rate_of(cycle: &[Run], minutes: u64) -> Option<f64> {
 /// The runs of the window that is open now: from the last reset on.
 fn cycle_of(line: &[Run]) -> &[Run] { let i = (1..line.len()).rev().find(|i| renewed(&line[i - 1], &line[*i])).unwrap_or(0); &line[i..] }
 
+/// A reading is never further than this from the curve, in percent: rounding is a half, twice.
+const OFF: f64 = 1.5;
+/// The curve between two readings at `t`, as a client draws it: a cubic Bézier, its handles a third of the way along on the slopes.
+fn curve_at(a: (u64, f64, f64), ma: f64, b: (u64, f64, f64), mb: f64, t: u64) -> f64 {
+    let (h, u) = ((b.0 - a.0) as f64 / 3600.0, (t - a.0) as f64 / (b.0 - a.0) as f64); let v = 1.0 - u;
+    v * v * v * a.1 + 3.0 * v * v * u * (a.1 + ma * h / 3.0) + 3.0 * v * u * u * (b.1 - mb * h / 3.0) + u * u * u * b.1
+}
 /// The readings that say something: accounts are read in whole percent, so one within a percent of the straight way between its neighbours is only its rounding, and a
-/// curve through every one of them trembles. Corners and jumps stay where they were read, and a rising line keeps a reading at least every `every` seconds.
+/// curve through every one of them trembles. Corners and jumps stay where they were read, a rising line keeps a reading at least every `every` seconds, and so is every
+/// one the curve would pass by more than [`OFF`].
 fn telling(p: &[(u64, f64, f64)], every: u64) -> Vec<(u64, f64, f64)> {
     // of the readings about the middle, the one nearest the straight way; the middle one where there is none
     let between = |a: usize, b: usize, off: &dyn Fn(usize) -> f64| {
         let (mid, near) = ((p[a].0 + p[b].0) / 2, (p[b].0 - p[a].0) / 4); let by = |i: &usize| p[*i].0.abs_diff(mid);
         (a + 1..b).filter(|i| by(i) <= near).min_by(|i, j| off(*i).total_cmp(&off(*j)).then(by(i).cmp(&by(j)))).or((a + 1..b).min_by_key(by)).unwrap_or(a + 1)
     };
-    let mut keep = vec![false; p.len()]; let mut todo = vec![(0, p.len().saturating_sub(1))];
+    let mut keep = vec![false; p.len()]; let mut todo = vec![(0, p.len().saturating_sub(1), 0)];
     if let Some(b) = p.len().checked_sub(1) { keep[0] = true; keep[b] = true }
-    while let Some((a, b)) = todo.pop() {
+    while let Some((a, b, deep)) = todo.pop() {
         if b <= a + 1 { continue }
         let (p0, p1) = (p[a], p[b]); let long = (p1.0 - p0.0).max(1) as f64;
         let off = |i: usize| (p[i].1 - p0.1 - (p1.1 - p0.1) * (p[i].0 - p0.0) as f64 / long).abs();
         let far = (a + 1..b).max_by(|i, j| off(*i).total_cmp(&off(*j))).unwrap_or(a + 1);
-        let at = if off(far) > 1.0 { far } else if p1.0 - p0.0 > every && p1.1 != p0.1 { between(a, b, &off) } else { continue };
-        keep[at] = true; todo.push((a, at)); todo.push((at, b));
+        // (a line that goes up and down at every reading would be taken apart from its ends, one at a time: past some depth it is halved)
+        let at = if off(far) > 1.0 { if deep < 48 { far } else { (a + b) / 2 } } else if p1.0 - p0.0 > every && p1.1 != p0.1 { between(a, b, &off) } else { continue };
+        keep[at] = true; todo.push((a, at, deep + 1)); todo.push((at, b, deep + 1));
+    }
+    for _ in 0..12 {
+        let on: Vec<usize> = (0..p.len()).filter(|i| keep[*i]).collect(); let m = slopes(&on.iter().map(|i| (p[*i].0 as f64, p[*i].1)).collect::<Vec<_>>());
+        let mut more = false;
+        for (k, w) in on.windows(2).enumerate() {
+            let missed = |i: usize| (curve_at(p[w[0]], m[k], p[w[1]], m[k + 1], p[i].0) - p[i].1).abs();
+            if let Some(i) = (w[0] + 1..w[1]).filter(|i| missed(*i) > OFF).max_by(|i, j| missed(*i).total_cmp(&missed(*j))) { keep[i] = true; more = true }
+        }
+        if !more { break }
     }
     p.iter().zip(keep).filter(|x| x.1).map(|x| *x.0).collect()
 }
@@ -467,7 +487,8 @@ pub fn view(h: &History, people: &[Value], zone: &str, now: u64, frame: &str) ->
             let cycle = cycle_of(&line);
             // the window is open and was read lately: only then does it have a pace, and a way to its reset
             let live = cycle.last().copied().filter(|r| (r.reset() == 0 || r.reset() > now) && now.saturating_sub(r.t1()) <= STALE_S);
-            let out = l["out"] == true || used >= 100.0;
+            // an account is out by one of its windows, or by a start that failed: only a full window is what it waits for
+            let (full, out) = (used >= 100.0, l["out"] == true || used >= 100.0);
             let rate = live.and_then(|_| rate_of(cycle, minutes));
             let short = minutes > 0 && minutes <= 1440;
             let (mut proj, mut note, mut runs_out) = (vec![], String::new(), 0u64);
@@ -483,7 +504,7 @@ pub fn view(h: &History, people: &[Value], zone: &str, now: u64, frame: &str) ->
                     proj = vec![(at, r.pct()), (end, last)];
                     note = format!("On pace for {}% at the reset", last.round() as u64);
                 }
-            } else if out && reset > 0 { note = format!("Out until {}", crate::agents::rules::when(zone, reset, now)) }
+            } else if full && reset > 0 { note = format!("Out until {}", crate::agents::rules::when(zone, reset, now)) }
             let pace = rate.filter(|_| !out).map(|v| if short { (v, "h") } else { (v * 24.0, "day") });
             let tone = match s(b, "tone") { "ok" if runs_out > 0 => "warn", t => t };
             let lead = leads(w, &bars);
@@ -531,7 +552,7 @@ fn tokens(h: &History, people: &[Value], clock: &Clock, now: u64, frame: &str, l
         let live = if let Some(x) = p.last() { json!([[x.0, x.1], [now, n]]) } else { json!([]) };
         if p.is_empty() { p.push((now, n as f64, k as f64)) }
         let m = slopes(&p.iter().map(|x| (x.0 as f64, x.1)).collect::<Vec<_>>());
-        let pts: Vec<Value> = p.iter().zip(m).map(|(x, m)| json!([x.0 - from, x.1 as u64, m.round(), x.2 as u64])).collect();
+        let pts: Vec<Value> = p.iter().zip(m).map(|(x, m)| json!([x.0 - from, x.1 as u64, r3(m), x.2 as u64])).collect();
         // the colour of the provider's first account
         let slot = h.slots.iter().filter(|(a, _)| a.split(':').next() == Some(pv)).map(|(_, n)| *n).min().unwrap_or(NEUTRAL);
         let name = people.iter().flat_map(|e| e["logins"].as_array().into_iter().flatten()).find(|l| l["provider"] == pv.as_str() && l["kind"] != "sync").map(|l| s(l, "title").to_string()).unwrap_or_else(|| super::fallback::provider_name(pv));
@@ -551,14 +572,16 @@ fn tokens(h: &History, people: &[Value], clock: &Clock, now: u64, frame: &str, l
 struct Inner { h: Arc<History>, ready: bool, waiting: Vec<(Vec<Value>, u64)>, turns: Vec<(u64, Value)>, dirty: bool, saved: u64, saving: bool, keep: bool }
 /// The one history of a hub's home. Readings that arrive while the file is read (or first filled from the log) wait for it, so they stay in order.
 pub struct Book { path: PathBuf, me: Weak<Book>, inner: Mutex<Inner>, /** the log's lines this has been told of */ seen: AtomicU64 }
-/// What is in a home's file: ours; nothing that can be used; or a later version's, which stays as it is.
-enum Kept { Ours(History), Nothing, Later }
+/// What is in a home's file: ours; nothing that can be used; or what is not this version's to replace (a later version's, one larger than ours can be, one that
+/// cannot be read just now), which stays as it is.
+enum Kept { Ours(History), Nothing, Foreign }
 fn read(path: &Path) -> Kept {
     use std::io::Read;
     let mut b = vec![];
-    match std::fs::File::open(path).and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut b)) { Ok(_) if b.len() as u64 <= MAX_FILE => {} _ => return Kept::Nothing }
+    let f = match std::fs::File::open(path) { Ok(f) => f, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Kept::Nothing, Err(_) => return Kept::Foreign };
+    match f.take(MAX_FILE + 1).read_to_end(&mut b) { Ok(n) if n as u64 <= MAX_FILE => {} _ => return Kept::Foreign }
     #[derive(Deserialize)] struct Version { v: u32 }
-    match serde_json::from_slice::<Version>(&b) { Ok(v) if v.v > 1 => Kept::Later, _ => serde_json::from_slice::<History>(&b).ok().filter(|h| h.v == 1).map_or(Kept::Nothing, Kept::Ours) }
+    match serde_json::from_slice::<Version>(&b) { Ok(v) if v.v > 1 => Kept::Foreign, _ => serde_json::from_slice::<History>(&b).ok().filter(|h| h.v == 1).map_or(Kept::Nothing, Kept::Ours) }
 }
 
 impl Book {
@@ -569,7 +592,7 @@ impl Book {
     /// The file's history with what the log has after it (`fill`, which a home without a file gets all of its history from); a file that cannot be read is started
     /// again, never repaired. Blocking.
     pub fn open(&self, now: u64, fill: impl FnOnce(History) -> History) {
-        let (kept, keep) = match read(&self.path) { Kept::Ours(h) => (h.sound(now), true), Kept::Nothing => (History::default(), true), Kept::Later => (History::default(), false) };
+        let (kept, keep) = match read(&self.path) { Kept::Ours(h) => (h.sound(now), true), Kept::Nothing => (History::default(), true), Kept::Foreign => (History::default(), false) };
         let mut h = fill(kept); h.v = 1;
         let mut g = self.lock();
         if g.ready { return }
@@ -585,16 +608,17 @@ impl Book {
         let mut g = self.lock();
         if !g.ready { if g.waiting.len() < 256 { g.waiting.push((people, now)) } return }
         let h = Arc::make_mut(&mut g.h);
-        let new = h.note(&people); if h.ahead(now) { h.mend(now) }
+        h.room(now); let new = h.note(&people); if h.ahead(now) { h.mend(now) }
         g.dirty |= new;
         drop(g); self.save_soon(now);
     }
     /// The turn on a line of the log.
     fn turn(&self, line: u64, e: &Value) {
         let mut g = self.lock();
-        if !g.ready { if g.turns.len() < 4096 { g.turns.push((line, e.clone())) } return }
+        // (all of them: one left out here would be left out for good, as the next file says its line is counted)
+        if !g.ready { g.turns.push((line, e.clone())); return }
         if line < g.h.seq { return }
-        let h = Arc::make_mut(&mut g.h); h.seq = line + 1;
+        let h = Arc::make_mut(&mut g.h); h.seq = line + 1; h.room(e["at"].as_u64().unwrap_or(0));
         if h.count(e) { g.dirty = true }
     }
     /// [`view`], of this history. Not for an async task: it may ask the system for the zone.
@@ -618,8 +642,13 @@ impl Book {
     }
 }
 impl Observer for Book {
+    fn committed(&self, _hub: &Arc<Hub>, events: &[Value], first_seq: u32) { self.told(events, first_seq) }
+    /// A thread or a bot moved here from another home brings its turns with it.
+    fn imported(&self, _hub: &Arc<Hub>, events: &[Value], first_seq: u32) { self.told(events, first_seq) }
+}
+impl Book {
     /// `first_seq` counts the log's lines from 1; a line's place in it ([`History::seq`]) is from 0.
-    fn committed(&self, _hub: &Arc<Hub>, events: &[Value], first_seq: u32) {
+    fn told(&self, events: &[Value], first_seq: u32) {
         let first = (first_seq as u64).saturating_sub(1); let mut at = 0;
         for (i, e) in events.iter().enumerate() { if e["$"] == "TurnUsage" { self.turn(first + i as u64, e); at = at.max(e["at"].as_u64().unwrap_or(0)) } }
         self.seen.fetch_max(first + events.len() as u64, Ordering::AcqRel);
@@ -761,7 +790,7 @@ mod tests {
         let real = |m: u64| if m < 100 { 0.0 } else if m < 300 { (m - 100) as f64 * 0.11 } else { 40.0 };
         let all: Vec<(u64, f64, f64)> = (0..90).map(|i| (T + i * 300, real(i * 5).round(), 0.0)).collect();
         let kept = telling(&all, 1 << 40);
-        assert!(kept.len() <= 9, "{kept:?}"); assert_eq!((kept[0], *kept.last().unwrap()), (all[0], all[89]));
+        assert!(kept.len() <= 10, "{kept:?}"); assert_eq!((kept[0], *kept.last().unwrap()), (all[0], all[89]));
         for x in &all {
             let i = kept.iter().position(|k| k.0 >= x.0).unwrap(); let (a, b) = (kept[i.saturating_sub(1)], kept[i]);
             let y = if b.0 == a.0 { b.1 } else { a.1 + (b.1 - a.1) * (x.0 - a.0) as f64 / (b.0 - a.0) as f64 }; assert!((y - x.1).abs() <= 1.0, "{x:?} is off the line ({y})");
@@ -856,6 +885,37 @@ mod tests {
         assert_eq!(h.lines[&format!("{}/300", hist_key("claude", "a@example.com", "o"))].len(), 2); assert_eq!(h.lines["grok:provider:grok/10080"].len(), 1);
         assert_eq!(h.tokens["claude"], vec![Bucket(T, 5, 1)]);
     }
+    #[test] fn a_reading_is_never_far_from_the_curve() {
+        let near = |p: &[(u64, f64, f64)]| {
+            let on = telling(p, LEAST_S); let m = slopes(&on.iter().map(|x| (x.0 as f64, x.1)).collect::<Vec<_>>());
+            for x in p { let k = on.windows(2).position(|w| w[0].0 <= x.0 && x.0 <= w[1].0).unwrap(); let y = curve_at(on[k], m[k], on[k + 1], m[k + 1], x.0); assert!((y - x.1).abs() <= OFF, "{x:?} is drawn at {y}") }
+            on.len()
+        };
+        // 20% is on the straight way from 0% to 40%, but the curve that turns flat at 40% would leave it at 25%
+        assert_eq!(near(&[(T, 0.0, 0.0), (T + 300, 20.0, 0.0), (T + 600, 40.0, 0.0), (T + 900, 40.0, 0.0)]), 4);
+        // up and down at every reading for a week: all of it, and not in the square of its length
+        let p: Vec<_> = (0..MAX_RUNS as u64).map(|i| (T + i * 300, if i % 2 == 0 { 10.0 } else { 14.0 }, 0.0)).collect();
+        let t = std::time::Instant::now(); assert_eq!(near(&p), p.len()); assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    }
+    #[test] fn a_full_history_makes_room_for_a_new_account() {
+        let mut h = History::default(); for k in 0..MAX_LINES { h.put(format!("claude:{k}/300"), T, 1.0, 0); }
+        let d = crate::plat::tmp::dir("usage-history-room"); let b = Book::at(&d); b.open(T, |_| h);
+        let p = |at: u64| person("a@example.com", "", at, json!([bar("300", 40.0, at + 3600)]));
+        b.note(p(T + 60), T + 60); assert_eq!(b.lock().h.lines.len(), MAX_LINES, "all of them still count");
+        let late = T + KEEP_S + 600; b.note(p(late), late); assert_eq!(b.lock().h.lines.len(), 1); assert!(b.lock().dirty);
+    }
+    #[test] fn every_turn_told_while_the_log_is_read_is_counted_an_imported_one_too() {
+        let d = crate::plat::tmp::dir("usage-history-many"); let b = Book::at(&d);
+        let turn = |n: u64| json!({"$":"TurnUsage","provider":"codex","at":T,"input":n,"basis":"b","key":"k"});
+        b.told(&(0..5000).map(|_| turn(1)).collect::<Vec<_>>(), 1); b.open(T, |h| h);
+        b.told(&[json!({"$":"Other"}), turn(7)], 5001); // `committed` and `imported` both come here
+        let g = b.lock(); assert_eq!((g.h.tokens["codex"][0].1, g.h.tokens["codex"][0].2, g.h.seq), (5007, 5001, 5002));
+    }
+    #[test] fn only_a_full_window_says_how_long_an_account_is_out() {
+        let mut p = person("a@example.com", "", T, json!([bar("300", 100.0, T + 3600), bar("10080", 20.0, T + 400_000)])); p[0]["logins"][0]["out"] = json!(true);
+        let v = view(&History::default(), &p, "", T, "24h"); let note = |id: &str| group(&v, id)["series"][0]["note"].as_str().unwrap().to_string();
+        assert!(note("300").starts_with("Out until "), "{}", note("300")); assert_eq!(note("10080"), "", "the week is not what it waits for");
+    }
     #[test] fn a_gap_is_no_reading_for_a_pace_or_a_rise() {
         let mut h = History::default(); let key = format!("{}/300", hist_key("claude", "a@example.com", "")); let reset = T + 5400;
         // 10% three hours ago, then nobody looked until it was 70%
@@ -898,7 +958,9 @@ mod tests {
         let f = d.join("usage-history.json"); std::fs::write(&f, r#"{"v":2,"lines":[],"more":true}"#).unwrap(); let rt = tokio::runtime::Runtime::new().unwrap(); let _in = rt.enter();
         let old = Book::at(&d); old.open(T, |h| h); old.turn(1, &turn(1)); old.save_soon(T + 9000); assert_eq!((sum(&old), old.lock().saving), (1, false)); assert!(std::fs::read_to_string(&f).unwrap().contains("more"));
         // one too large to be ours is not read in
-        std::fs::File::create(&f).unwrap().set_len(MAX_FILE + 2).unwrap(); assert!(matches!(read(&f), Kept::Nothing));
+        std::fs::File::create(&f).unwrap().set_len(MAX_FILE + 2).unwrap(); let old = Book::at(&d); old.open(T, |h| h); old.turn(1, &turn(1)); old.save_soon(T + 9000); assert!(matches!(read(&f), Kept::Foreign) && !old.lock().saving, "nor written over"); assert_eq!(std::fs::metadata(&f).unwrap().len(), MAX_FILE + 2);
+        // one that does not say which turns it has would have them counted again: made again from the log
+        std::fs::write(&f, r#"{"v":1,"lines":{},"slots":{},"tokens":{"codex":[[1800000000,5,1]]},"counted":1800000000}"#).unwrap(); assert!(matches!(read(&f), Kept::Nothing));
     }
     #[test] fn readings_wait_for_the_file_and_a_restart_reads_it_back() {
         let d = crate::plat::tmp::dir("usage-history"); let p = person("a@example.com", "", T, json!([bar("300", 40.0, T + 3600)]));
