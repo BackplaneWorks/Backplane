@@ -524,20 +524,18 @@ mod tests {
         assert_eq!(crate::agents::speed::takes(&gw_info, "claude", "opus-same"), ["fast"]);
     }
     #[cfg(unix)] #[tokio::test] async fn ask_waits_for_graceful_exit_before_killing() {
-        use crate::plat::fs::PermissionsExt as _;
         let dir = crate::plat::tmp::dir("probe-grace");
         let prog = dir.join("claude");
         let marker = dir.join("refresh.done");
         let pidf = dir.join("hang.pid");
         let clean = format!("#!/bin/sh\nread line\necho '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"models\",\"subtype\":\"success\",\"response\":{{\"models\":[{{\"value\":\"opus\"}}]}}}}}}'\nsleep 0.25\nprintf ok > '{}'\n", marker.display());
-        std::fs::write(&prog, clean).unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&prog, clean);
         let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), None, Duration::from_secs(10), Duration::from_secs(5)).await;
         assert_eq!(claude_listed(&out).len(), 1);
         assert!(marker.exists(), "ask should wait for clean exit after stdin closes");
 
         let hang = format!("#!/bin/sh\necho $$ > '{}'\nread line\necho '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"models\",\"subtype\":\"success\",\"response\":{{\"models\":[{{\"value\":\"opus\"}}]}}}}}}'\nexec sleep 30\n", pidf.display());
-        std::fs::write(&prog, hang).unwrap();
+        crate::plat::tmp::exe(&prog, hang);
         let t0 = std::time::Instant::now();
         let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), None, Duration::from_secs(10), Duration::from_millis(300)).await;
         assert_eq!(claude_listed(&out).len(), 1);

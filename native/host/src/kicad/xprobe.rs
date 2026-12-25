@@ -843,6 +843,12 @@ fn files_of_watch_stamps(raw: &str, files: &project::Files) -> (Vec<(PathBuf, Op
     // stamps so in-place saves stay a FILES_OF cache hit while deletes/renames/new files still invalidate.
     if let Some(p) = pcb_p { exists_paths.push(p); }
     if let Some(p) = sch_p { if !exists_paths.contains(&p) { exists_paths.push(p); } }
+    // One that is not there is watched by name: a file deleted and made again within one tick of the filesystem's clock leaves the folder's stamp as it was.
+    if !files.pro.is_empty() {
+        for (have, ext) in [(&files.pcb, "kicad_pcb"), (&files.sch, "kicad_sch")] {
+            if have.is_empty() { exists_paths.push(Path::new(&files.pro).with_extension(ext)); }
+        }
+    }
     let stamps = paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect();
     let exists = exists_paths.into_iter().map(|p| { let ex = p.is_file(); (p, ex) }).collect();
     (stamps, exists)
@@ -1306,91 +1312,5 @@ mod tests {
         assert_eq!(f4.pcb, pcb_s);
 
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_board_names_21mb_streaming_vs_sexpr_parse() {
-        fn old_board_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) {
-            for f in sexpr::forms(b).unwrap_or_default() {
-                if !matches!(super::super::schematic::head(f), b"footprint" | b"module" | b"net") { continue }
-                let x = sexpr::parse(f);
-                match x.name() {
-                    "footprint" | "module" => {
-                        let r = super::super::board::prop(&x, "Reference");
-                        let r = if r.is_empty() { x.all("fp_text").find(|t| t.arg(0) == "reference").map(|t| t.arg(1)).unwrap_or("") } else { r };
-                        if is_reference(r) { refs.insert(r.to_string()); }
-                    }
-                    "net" => { let n = if x.args().len() >= 2 { x.arg(1) } else { x.arg(0) }; if clean_net(n) { nets.insert(n.to_string()); } }
-                    _ => {}
-                }
-            }
-        }
-        // Build a realistic ~21 MB synthetic .kicad_pcb: 300 nets, 500 rich footprints (40 pads + 24 fp_lines each),
-        // 85,000 segments, 20,000 vias, and 40 copper zones.
-        let mut pcb = String::with_capacity(24 * 1024 * 1024);
-        pcb.push_str("(kicad_pcb (version 20241229) (generator \"pcbnew\")\n  (setup (stackup (copper_finish \"ENIG\")))\n");
-        for i in 0..300 {
-            pcb.push_str(&format!("  (net {i} \"NET_{i}_SIGNAL\")\n"));
-        }
-        for i in 1..=500 {
-            pcb.push_str(&format!("  (footprint \"Package_QFP:LQFP-48_7x7mm\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-{i:012}\") (at 100.0 100.0)\n"));
-            pcb.push_str(&format!("    (property \"Reference\" \"U{i}\" (at 0 -5 0) (layer \"F.SilkS\"))\n"));
-            pcb.push_str("    (property \"Value\" \"STM32G474\" (at 0 5 0) (layer \"F.Fab\"))\n");
-            for p in 1..=40 {
-                pcb.push_str(&format!("    (pad \"{p}\" smd roundrect (at {p}.0 3.5) (size 0.3 1.2) (layers \"F.Cu\" \"F.Paste\" \"F.Mask\") (net {} \"NET_{}_SIGNAL\"))\n", p % 300, p % 300));
-            }
-            for l in 0..24 {
-                pcb.push_str(&format!("    (fp_line (start {l}.0 0) (end {l}.0 7.0) (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"));
-            }
-            pcb.push_str("  )\n");
-        }
-        for i in 0..85_000 {
-            pcb.push_str(&format!("  (segment (start 10.123 20.456) (end 30.789 40.012) (width 0.2) (layer \"F.Cu\") (net {}) (uuid \"11111111-1111-1111-1111-{i:012}\"))\n", i % 300));
-        }
-        for i in 0..20_000 {
-            pcb.push_str(&format!("  (via (at 15.5 25.5) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net {}) (uuid \"22222222-2222-2222-2222-{i:012}\"))\n", i % 300));
-        }
-        for z in 0..40 {
-            pcb.push_str(&format!("  (zone (net {}) (net_name \"NET_{}_SIGNAL\") (layer \"In1.Cu\") (filled_polygon (layer \"In1.Cu\") (pts", z % 300, z % 300));
-            for k in 0..1000 {
-                pcb.push_str(&format!(" (xy {k}.12 {z}.34)"));
-            }
-            pcb.push_str(")))\n");
-        }
-        pcb.push_str(")\n");
-        let bytes = pcb.as_bytes();
-        let mb = bytes.len() as f64 / (1024.0 * 1024.0);
-
-        let (mut r_old, mut n_old) = (BTreeSet::new(), BTreeSet::new());
-        let (mut r_new, mut n_new) = (BTreeSet::new(), BTreeSet::new());
-        old_board_names(bytes, &mut r_old, &mut n_old);
-        board_names(bytes, &mut r_new, &mut n_new);
-        assert_eq!(r_new, r_old);
-        assert_eq!(n_new, n_old);
-
-        let iters = 10;
-        let t_old = std::time::Instant::now();
-        for _ in 0..iters {
-            let (mut r, mut n) = (BTreeSet::new(), BTreeSet::new());
-            old_board_names(bytes, &mut r, &mut n);
-            std::hint::black_box((r, n));
-        }
-        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-
-        let t_new = std::time::Instant::now();
-        for _ in 0..iters {
-            let (mut r, mut n) = (BTreeSet::new(), BTreeSet::new());
-            board_names(bytes, &mut r, &mut n);
-            std::hint::black_box((r, n));
-        }
-        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-
-        eprintln!(
-            "XPROBE_BOARD_NAMES_BENCH ({mb:.2} MB, {} refs, {} nets): old={old_ms:.2}ms | new={new_ms:.2}ms | speedup={:.1}x",
-            r_new.len(),
-            n_new.len(),
-            old_ms / new_ms.max(0.001)
-        );
     }
 }

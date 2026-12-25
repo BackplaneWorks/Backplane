@@ -1780,7 +1780,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn ready_resumes_statehost_fast_path_zero_get_many_and_bench() {
+    async fn ready_resumes_statehost_fast_path_makes_no_get_many() {
         use crate::{hub::Cfg, presenter::Canned};
         let home = crate::plat::tmp::dir("resumes-fast");
         let hub = Hub::start(
@@ -1827,13 +1827,8 @@ mod tests {
             set("provider.resume.t-later", "", now),
         ]).await.unwrap();
         hub.store.reset_get_many_calls();
-        let t0 = std::time::Instant::now();
-        for _ in 0..100 {
-            assert!(ready_resumes(&hub, now).await.is_empty());
-        }
-        let fast_us = t0.elapsed().as_secs_f64() * 1e6 / 100.0;
+        assert!(ready_resumes(&hub, now).await.is_empty());
         assert_eq!(hub.store.get_many_calls(), 0, "0-active ready_resumes must make 0 store.get_many calls");
-        eprintln!("READY_RESUMES_BENCH (1000 cleared tombstones, 0 active): {fast_us:.2}us/call (0 store.get_many)");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -4,7 +4,8 @@ use super::*;
 use serde_json::json;
 
 fn tool(ag: &Arc<Agents>, name: &str) -> Arc<dyn mcp::ToolSet> { ag.tool_sets().into_iter().find(|s| s.owns(name)).expect("a tool set serves it") }
-fn reports(ev: &[Value], to: &str) -> Vec<String> { ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] == to && e["msg"].as_str().map_or(false, |m| m.contains(":lr-"))).map(|e| e["text"].as_str().unwrap_or("").to_string()).collect() }
+/// The reports posted to `to`; not its own answer to one, whose id starts with the report's (cut short, and posted, when the next report comes mid-turn).
+fn reports(ev: &[Value], to: &str) -> Vec<String> { ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] == to && e["role"] != "assistant" && e["msg"].as_str().map_or(false, |m| m.contains(":lr-"))).map(|e| e["text"].as_str().unwrap_or("").to_string()).collect() }
 
 #[tokio::test(flavor = "multi_thread")] async fn launch_send_read_and_the_reports_come_back() {
     let (hub, ag, _sd) = codex_start("ce1").await; let from = len(&hub).await;

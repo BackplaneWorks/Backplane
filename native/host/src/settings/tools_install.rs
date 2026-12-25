@@ -788,9 +788,8 @@ async fn run(hub: &Arc<Hub>, tool: &str, prog: &str, args: &[String], cli_path: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)] use std::os::unix::fs::PermissionsExt;
 
-    #[cfg(unix)] fn exe(p: &Path, body: &str) { std::fs::write(p, body).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap() }
+    #[cfg(unix)] fn exe(p: &Path, body: &str) { crate::plat::tmp::exe(p, body) }
     #[cfg(unix)] fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("tools-{n}")) }
     #[cfg(unix)] fn tar_gz_fixture(serve: &Path, archive: &str, inner_name: &str, body: &str) -> (String, u64) {
         let pkg = serve.join(format!("pkg-{inner_name}"));

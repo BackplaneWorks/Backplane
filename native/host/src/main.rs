@@ -8,6 +8,10 @@ mod agents; mod memscope; mod scopeprobe; mod api; mod enterprise; mod fab; mod 
 mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod status_api; mod ckpt; mod ckptrun; #[cfg(test)] mod fold_inputs; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod term; mod tray; mod update; mod voice; mod wire; mod window;
 
 #[cfg(test)] #[path = "../../winres.rs"] mod winres; #[cfg(test)] mod winres_tests; #[cfg(test)] mod web_dist_tests;
+/// The test program never runs `main`: a shell's soft limit of 1,024 open files (256 on macOS) failed a dozen unrelated tests a run. Raised as the hub does it, before any test.
+#[cfg(all(test, unix))] #[used]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] #[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
+static TESTS_RAISE_NOFILE: extern "C" fn() = { extern "C" fn raise() { plat::hub::raise_nofile() } raise };
 
 use anyhow::{Context, Result};
 use auth::Req;

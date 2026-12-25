@@ -606,7 +606,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn perf_mimg_paths_parity_nonblocking_and_bench() {
+    fn mimg_paths_parity_and_nonblocking() {
         let d = tmp("perf-mimg");
         std::fs::write(d.join("shot.png"), png(4, 4)).unwrap();
         let dir = d.to_string_lossy().into_owned();
@@ -647,23 +647,5 @@ mod tests {
         );
         assert_eq!(paths(&prose_abs_img), vec![format!("{dir}/shot.png")]);
         assert_eq!(paths_for_present(&prose_abs_img), vec![format!("{dir}/shot.png")]);
-
-        // 3. Microbenchmark: old path (always calling is_dir on abs paths) vs optimized paths_for_present
-        let iters = 500u32;
-        let t_old = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(paths_with_cleaned(&prose_no_ext, true));
-        }
-        let old_us = t_old.elapsed().as_micros() as f64 / f64::from(iters);
-
-        let t_new = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(paths_for_present(&prose_no_ext));
-        }
-        let new_us = t_new.elapsed().as_micros() as f64 / f64::from(iters);
-        eprintln!(
-            "PERF_MIMG_PATHS (prose with dirs, no img ext): before_sync_stat={old_us:.2}us -> after_fast={new_us:.2}us ({:.1}x)",
-            old_us / new_us.max(0.01)
-        );
     }
 }

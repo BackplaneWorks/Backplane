@@ -1185,11 +1185,6 @@ mod tests {
         for a in [0, n - RECENT_LINES, n - 2, n - 1, n] {
             assert_eq!(s.range(a, usize::MAX).unwrap(), disk.range(a, n).unwrap());
         }
-        for (label, store) in [("disk", &disk), ("recent", &s)] {
-            let t = std::time::Instant::now();
-            for _ in 0..10000 { std::hint::black_box(store.range(n - 1, n).unwrap()); }
-            eprintln!("range {label} 10000 reads {:?}", t.elapsed());
-        }
         s.quarantine(n - 1, &s.get(n - 1).unwrap());
         assert_eq!(s.range(n - 1, n).unwrap(), [QUARANTINED]);
         s.append_many(&[&"x".repeat(RECENT_LINE_BYTES + 1), line]).unwrap();
@@ -1590,22 +1585,15 @@ mod tests {
         let rep = s.compact(&small_cfg()).unwrap();
         assert!(rep.compacted && rep.lines_archived > 0);
         let arch_n = s.archived_lines();
-        for i in 2000..3500 {
-            s.append(&format!(
-                "{{\"$\":\"MessagePosted\",\"thread\":\"t{}\",\"msg\":\"m{i}\",\"text\":\"disk-line-{i}\",\"at\":{i}}}",
-                i % 7
-            ))
-            .unwrap();
-        }
+        // one write a batch: a flush for each of the 1,600 lines was most of the time this test took
+        let append = |r: std::ops::Range<usize>, what: &str| {
+            let lines: Vec<String> = r.map(|i| format!("{{\"$\":\"MessagePosted\",\"thread\":\"t{}\",\"msg\":\"m{i}\",\"text\":\"{what}-line-{i}\",\"at\":{i}}}", i % 7)).collect();
+            s.append_many(&lines.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+        };
+        append(2000..3500, "disk");
         assert_eq!(s.save_index().unwrap(), 3500);
         // Append 100 more lines (first 36 in tail outside recent, last 64 in recent).
-        for i in 3500..3600 {
-            s.append(&format!(
-                "{{\"$\":\"MessagePosted\",\"thread\":\"t{}\",\"msg\":\"m{i}\",\"text\":\"tail-line-{i}\",\"at\":{i}}}",
-                i % 7
-            ))
-            .unwrap();
-        }
+        append(3500..3600, "tail");
         // Quarantine one archived, one disk-indexed, and one tail line.
         let q_arch = arch_n / 2;
         let q_disk = arch_n + 50;
@@ -1637,71 +1625,6 @@ mod tests {
         // Out-of-bounds must still return `no line {i}` error.
         let err = s.get_many(&[0, 3600, 1]).unwrap_err();
         assert!(err.to_string().contains("no line 3600"), "unexpected error: {err}");
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_store_get_many_scattered() {
-        use std::time::Instant;
-        let d = tmp_dir("bench-get-many-scattered");
-        let p = d.join("events.jsonl");
-        let n_lines = 40_000usize;
-        std::fs::write(&p, synth_log_bytes(n_lines)).unwrap();
-        let s = Store::open(&p).unwrap();
-        assert_eq!(s.save_index().unwrap(), n_lines);
-
-        // 500 scattered non-contiguous hot lines spanning 0..38_000 (stride ~73, well inside disk index).
-        let mut req: Vec<usize> = (0..500).map(|i| (i * 73) % 38_000).collect();
-        req.reverse(); // descending/scattered order like timeline hydration
-
-        // Warmup
-        let res = s.get_many(&req).unwrap();
-        assert_eq!(res.len(), req.len());
-
-        // Measure new coalesced off-lock `Store::get_many`
-        let iters = 30usize;
-        let t0 = Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(s.get_many(&req).unwrap());
-        }
-        let new_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-
-        // Measure `store.idx.read` hold time alone (in-memory classification only) vs old per-line `DiskIdx::get_range` under lock
-        let t_lock = Instant::now();
-        for _ in 0..iters {
-            let idx = s.inner.idx.read().unwrap();
-            let dlines = idx.disk.as_ref().map_or(0, |d| d.lines);
-            let mut disk_reqs = Vec::with_capacity(req.len());
-            for (pos, &i) in req.iter().enumerate() {
-                if i < dlines { disk_reqs.push((i, pos)); }
-            }
-            let disk = idx.disk.clone();
-            std::hint::black_box((disk_reqs, disk));
-            drop(idx);
-        }
-        let lock_hold_us = t_lock.elapsed().as_secs_f64() * 1e6 / iters as f64;
-
-        // Compare against old uncoalesced per-line `hot_range(i, i+1)` under lock (exact old behavior for non-contiguous lines)
-        let t_old = Instant::now();
-        for _ in 0..iters {
-            let idx = s.inner.idx.read().unwrap();
-            let mut spans = Vec::with_capacity(req.len());
-            for &i in &req {
-                let run = idx.hot_range(i, i + 1).unwrap();
-                spans.extend(run);
-            }
-            let hr = idx.hot_read.clone().unwrap();
-            drop(idx);
-            std::hint::black_box((spans, hr));
-        }
-        let old_idx_lock_ms = t_old.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-
-        eprintln!(
-            "BENCH_STORE_GET_MANY (40k disk-indexed hot lines, 500 scattered reqs):\n  \
-             old_idx_under_lock={old_idx_lock_ms:.3}ms -> new_lock_hold={lock_hold_us:.1}us ({:.1}x shorter lock hold)\n  \
-             new_get_many_total={new_ms:.3}ms",
-            (old_idx_lock_ms * 1000.0) / lock_hold_us.max(0.1),
-        );
     }
 
 }

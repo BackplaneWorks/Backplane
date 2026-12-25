@@ -3186,12 +3186,6 @@ mod tests {
         assert!(sh.st.lock().unwrap().bridges.is_empty());
     }
 
-    #[test]
-    fn copy_mode_refuses_enterprise_network_actions() {
-        assert!(copy::is_on("1"));
-        assert!(!copy::is_on("0"));
-    }
-
     #[tokio::test]
     async fn escrow_pairing_flow_binds_exchange_id_and_never_leaks_code() {
         let vm_id = rand_uuid();

@@ -115,6 +115,8 @@ opt-level = "s"
 debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
+# Layout, text shaping and image decoding are the dependencies' work: the size matrix test takes 11 s so, 77 s at opt-level 0.
+opt-level = 1
 
 [build-dependencies]
 cc = "1" # the Files drag-out bridges (build.rs)

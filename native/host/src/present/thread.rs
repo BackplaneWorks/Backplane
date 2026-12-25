@@ -1860,9 +1860,6 @@ pub(crate) struct CachedPageGuard {
 }
 
 impl CachedPageGuard {
-    pub(crate) fn set(page: Option<std::sync::Arc<Value>>) -> Self {
-        Self::set_source(page.map(CachedPageSource::from_arc))
-    }
     pub(crate) fn set_source(page: Option<CachedPageSource>) -> Self {
         let prev = CACHED_PAGE_JSON.with(|c| std::mem::replace(&mut *c.borrow_mut(), page));
         Self { prev }
@@ -2922,7 +2919,7 @@ mod tests {
     }
 
     #[test]
-    fn perf_timeline_prefix_reuse_parity_and_hit_bench() {
+    fn timeline_prefix_reuse_matches_a_full_build() {
         clear_timeline_cache_for_test();
         let mut st = State::new();
         st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1}));
@@ -2966,50 +2963,10 @@ mod tests {
         clear_timeline_cache_for_test();
         let (_, _, full_de, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p1, &session, &hub_info, "", false, true).unwrap();
         assert_eq!(reused_mat, full_de.unwrap().materialize(), "prefix-reused timeline must match uncached build byte-for-byte");
-
-        // Benchmark: streaming tail update (prefix-reused vs uncached full rebuild) + TimelineCache hit
-        let iters = 30u32;
-        let t_uncached = std::time::Instant::now();
-        for k in 0..iters {
-            clear_timeline_cache_for_test();
-            let mut r = base_rows.clone();
-            r[0] = json!(["32", "32", "a15", "t-pfx", "", "msg", "assistant", "", format!("Streaming update {k}"), (1990 + k as u64).to_string()]);
-            let p = json!({"page":{"thread":"t-pfx","rows":r,"pageSize":32},"now":2000_000u64});
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p, &session, &hub_info, "", false, true).unwrap());
-        }
-        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
-
-        // Prime cache once, then stream `iters` updates hitting prefix reuse
-        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p0, &session, &hub_info, "", false, true).unwrap();
-        let t_pfx = std::time::Instant::now();
-        for k in 0..iters {
-            let mut r = base_rows.clone();
-            r[0] = json!(["32", "32", "a15", "t-pfx", "", "msg", "assistant", "", format!("Streaming update {k}"), (1990 + k as u64).to_string()]);
-            let p = json!({"page":{"thread":"t-pfx","rows":r,"pageSize":32},"now":2000_000u64});
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p, &session, &hub_info, "", false, true).unwrap());
-        }
-        let pfx_ms = t_pfx.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
-
-        // Benchmark TimelineCache hit (with precomputed _fp + CachedPageGuard, like rapid typing)
-        let fp = fingerprint_rows(&base_rows, false);
-        let p_hit = json!({"page":{"thread":"t-pfx","pageSize":32,"_fp":fp.to_json(),"_fpBb":false},"now":2000_000u64});
-        let _guard = CachedPageGuard::set(Some(std::sync::Arc::new(json!({"thread":"t-pfx","rows":base_rows,"pageSize":32}))));
-        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p_hit, &session, &hub_info, "", false, true).unwrap();
-        let hit_iters = 500u32;
-        let t_hit = std::time::Instant::now();
-        for _ in 0..hit_iters {
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p_hit, &session, &hub_info, "", false, true).unwrap());
-        }
-        let hit_us = t_hit.elapsed().as_micros() as f64 / f64::from(hit_iters);
-
-        eprintln!(
-            "PERF_TIMELINE_PREFIX_AND_HIT (32 rich rows): uncached_miss={uncached_ms:.3}ms -> prefix_reused_miss={pfx_ms:.3}ms ({:.1}x) | cache_hit={hit_us:.1}us",
-            uncached_ms / pfx_ms.max(0.001)
-        );
     }
 
     #[test]
-    fn perf_timeline_prefix_reuse_across_running_waiting_end_transitions() {
+    fn timeline_prefix_reuse_across_running_waiting_end_transitions() {
         clear_timeline_cache_for_test();
         let mut st = State::new();
         st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1}));
@@ -3082,30 +3039,6 @@ mod tests {
         let es_check = page_ents(&base_rows, "t-trans").unwrap();
         assert!(find_prefix_split(&es_check, true, false, "u14").is_none(), "unread message in prefix must disable split");
         assert!(find_prefix_split(&es_check, true, false, "u15").is_some(), "unread message at tail u15 still splits cleanly");
-
-        // Benchmark: turn state flip (running <-> completed) uncached full rebuild vs prefix reuse.
-        st.apply(&json!({"$":"SettingSet","key":"wait.t-trans","value":"","at":2007}));
-        let iters = 30u32;
-        let t_uncached = std::time::Instant::now();
-        for k in 0..iters {
-            clear_timeline_cache_for_test();
-            st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":if k % 2 == 0 { "running" } else { "completed" },"at":2010 + k as u64}));
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap());
-        }
-        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
-
-        // Prime cache, then flip running <-> completed hitting prefix reuse every time.
-        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
-        let t_reuse = std::time::Instant::now();
-        for k in 0..iters {
-            st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":if k % 2 == 0 { "running" } else { "completed" },"at":2100 + k as u64}));
-            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap());
-        }
-        let reuse_ms = t_reuse.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
-        eprintln!(
-            "PERF_TIMELINE_STATE_FLIP (32 rich rows, running<->completed): uncached={uncached_ms:.3}ms -> prefix_reused={reuse_ms:.3}ms ({:.1}x)",
-            uncached_ms / reuse_ms.max(0.001)
-        );
     }
 
     #[test]

@@ -1318,11 +1318,13 @@ async fn positional_remote_catalog_and_desktop_launch() {
 
 async fn boot_unshared_policies(hub: &Arc<Hub>) -> Arc<crate::statehost::Policies> {
     let pol = crate::statehost::start_unshared(hub.clone());
-    for _ in 0..200 {
-        if pol.booted() { break }
+    // booted, and past the one write a start makes afterwards (the auto-settle version): it moved a revision a test had just read
+    let settled = || pol.booted() && pol.with_state(|st| st.settings.get("autosettle.version").is_some_and(|v| v == "1")).unwrap_or(false);
+    for _ in 0..500 {
+        if settled() { break }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(pol.booted(), "unshared policies must boot");
+    assert!(settled(), "unshared policies must boot");
     pol
 }
 
@@ -1569,140 +1571,6 @@ async fn far_pushes_parity_and_unchanged_skip() {
     assert!(p4.iter().any(|f| f["k"] == "project" && f["project"]["id"] == "p1" && f["project"]["waiting"] == 2), "expected ask-count project push: {p4:?}");
 }
 
-/// Scale microbenchmark (~10,000 threads, ~100 projects, ~150k settings) measuring before vs after.
-/// Run with: `scripts/cargo-q test --offline --profile fast data::tests::perf_bench_data_ws_hotpaths -- --ignored --nocapture`
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
-async fn perf_bench_data_ws_hotpaths() {
-    use std::time::Instant;
-    let dir = crate::plat::tmp::dir("data-ws-bench");
-    std::fs::write(dir.join("token"), "tok").unwrap();
-
-    let n_projs = 100usize;
-    let n_threads = 10_000usize;
-    let n_settings = 150_000usize;
-    let base_at = 1_700_000_000u64;
-    let mut log = String::with_capacity(32 * 1024 * 1024);
-    for p in 0..n_projs {
-        use std::fmt::Write;
-        let _ = writeln!(log, r#"{{"$":"ProjectCreated","id":"p{p}","title":"Project {p}","root":"/nonexistent/bench/p{p}","at":{}}}"#, base_at + p as u64);
-    }
-    for t in 0..n_threads {
-        use std::fmt::Write;
-        let p = t % n_projs;
-        let at = base_at + 1000 + t as u64;
-        let _ = writeln!(log, r#"{{"$":"ThreadCreated","id":"t{t}","project":"p{p}","title":"Thread {t}","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":{at}}}"#);
-        if t % 3 == 0 {
-            let _ = writeln!(log, r#"{{"$":"ThreadSettled","id":"t{t}","at":{}}}"#, at + 5);
-        }
-    }
-    for s_idx in 0..n_settings {
-        use std::fmt::Write;
-        let _ = writeln!(log, r#"{{"$":"SettingSet","key":"bench.k.{s_idx}","value":"v{s_idx}","at":{}}}"#, base_at + 20_000);
-    }
-    std::fs::write(dir.join("events.jsonl"), &log).unwrap();
-    drop(log);
-
-    let cfg = Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
-    let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-    let _pol = boot_unshared_policies(&hub).await;
-    let now = base_at + 20_100;
-
-    // 1. sidebar.sections: cold uncached rebuild vs warm cache hit
-    let sec_iters = 20usize;
-    let p_sec = json!({});
-    let t0 = Instant::now();
-    for _ in 0..sec_iters {
-        sidebar_sections_cache_clear();
-        let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
-    }
-    let sec_uncached_us = t0.elapsed().as_micros() as f64 / sec_iters as f64;
-
-    let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
-    let hit_iters = 500usize;
-    let t0 = Instant::now();
-    for _ in 0..hit_iters {
-        let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
-    }
-    let sec_cached_us = t0.elapsed().as_micros() as f64 / hit_iters as f64;
-
-    // 2. threads.list: old per-thread lock storm vs new single-pass
-    let local_raw: Vec<(String, u64)> = {
-        let g = hub.model().await;
-        g.threads.iter().filter(|(_, t)| !t.deleted && !t.archived).map(|(i, t)| (i.clone(), ms(t.activity.max(t.created)))).collect()
-    };
-    let pol = crate::statehost::policy_for(&hub).unwrap();
-    let t0 = Instant::now();
-    let old_cnt: usize = local_raw.iter().filter(|(i, _)| {
-        let hidden = pol.with_state(|st| st.run_hidden(i)).unwrap_or(false);
-        let (_, settled, _) = pol.with_state(|st| st.threads.get(i).map(shelf_flags)).flatten().unwrap_or((false, false, 0));
-        !hidden && !settled
-    }).count();
-    let tl_old_us = t0.elapsed().as_micros() as f64;
-
-    let tl_iters = 20usize;
-    let t0 = Instant::now();
-    let mut new_cnt = 0usize;
-    for _ in 0..tl_iters {
-        new_cnt = pol.with_state(|st| {
-            local_raw.iter().filter(|(i, _)| !st.run_hidden(i)).filter(|(i, _)| {
-                !st.threads.get(i).map(shelf_flags).unwrap_or((false, false, 0)).1
-            }).count()
-        }).unwrap();
-    }
-    let tl_new_us = t0.elapsed().as_micros() as f64 / tl_iters as f64;
-    assert_eq!(old_cnt, new_cnt);
-
-    // Single-project threads.list via pebble.project_threads
-    let t0 = Instant::now();
-    for _ in 0..100 {
-        let _ = pol.with_state(|st| {
-            st.pebble.project_threads("p0").into_iter().flatten().filter(|id| {
-                st.threads.get(*id).is_some_and(|t| !t.deleted && !t.archived && !st.run_hidden(id))
-            }).count()
-        }).unwrap();
-    }
-    let tl_proj_us = t0.elapsed().as_micros() as f64 / 100.0;
-
-    // 3. merged_row: old full-100-project merged_rows().find() vs new O(1) merged_row()
-    let projs = { let g = hub.model().await; capture_projects(&g) };
-    let asks = open_ask_counts(&hub);
-    let mr_iters = 50usize;
-    let t0 = Instant::now();
-    for _ in 0..mr_iters {
-        let _ = with_far(&hub, "", |far, un, _| {
-            merged_rows(&hub, &projs, &asks, far, un).into_iter().find(|x| x.1 == "p0").map(|x| x.2)
-        });
-    }
-    let mr_old_us = t0.elapsed().as_micros() as f64 / mr_iters as f64;
-
-    let t0 = Instant::now();
-    for _ in 0..mr_iters {
-        let _ = merged_row(&hub, &projs, &asks, "p0");
-    }
-    let mr_new_us = t0.elapsed().as_micros() as f64 / mr_iters as f64;
-
-    // 4. far_pushes: seed tick (batched) vs steady unchanged tick (fingerprinted skip)
-    let mut subs = Subs::default();
-    subs.subs.push((1, Topic::Lists));
-    let t0 = Instant::now();
-    let _ = far_pushes(&hub, &mut subs).await;
-    let fp_seed_us = t0.elapsed().as_micros() as f64;
-
-    let fp_iters = 500usize;
-    let t0 = Instant::now();
-    for _ in 0..fp_iters {
-        let _ = far_pushes(&hub, &mut subs).await;
-    }
-    let fp_steady_us = t0.elapsed().as_micros() as f64 / fp_iters as f64;
-
-    println!("\n=== data-ws hotpaths benchmark (10k threads, 100 projects, 150k settings) ===");
-    println!("sidebar.sections : uncached = {:8.1} us | cached hit = {:7.1} us ({:.1}x faster)", sec_uncached_us, sec_cached_us, sec_uncached_us / sec_cached_us.max(0.1));
-    println!("threads.list all : per-lock = {:8.1} us | 1-pass     = {:7.1} us ({:.1}x faster) | 1-proj pebble = {:.1} us", tl_old_us, tl_new_us, tl_old_us / tl_new_us.max(0.1), tl_proj_us);
-    println!("merged_row (1/100): all-100 = {:8.1} us | single-id  = {:7.1} us ({:.1}x faster)", mr_old_us, mr_new_us, mr_old_us / mr_new_us.max(0.1));
-    println!("far_pushes       : seed     = {:8.1} us | steady hit = {:7.1} us ({:.1}x faster)", fp_seed_us, fp_steady_us, fp_seed_us / fp_steady_us.max(0.1));
-}
-
 #[test]
 fn select_top_k_threads_matches_full_sort_with_ties_and_more_flag() {
     let mut base: Vec<(u64, String)> = (0..13_030usize)
@@ -1722,120 +1590,6 @@ fn select_top_k_threads_matches_full_sort_with_ties_and_more_flag() {
     base.clear();
     assert!(!select_top_k_threads(&mut base, 50));
     assert!(base.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "perf microbenchmark: run with --release -- --ignored --nocapture"]
-async fn bench_perf_rpcs_and_list() {
-    use std::time::{Duration, Instant};
-
-    // 1. data.threads.list (13,030 threads, all projects): old (model.read + local_raw clone + full sort) vs new (single policy state.read + select_top_k_threads)
-    let mut st = crate::state::State::default();
-    let n_threads = 13_030usize;
-    let mut model_threads: std::collections::HashMap<String, (u64, u64, String, bool, bool)> = std::collections::HashMap::with_capacity(n_threads);
-    for i in 0..n_threads {
-        let id = format!("th-{i:05}");
-        let proj = format!("p{}", i % 108);
-        let ts = 1_700_000_000u64 + ((i * 7919) % n_threads) as u64;
-        st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":"","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":ts}));
-        model_threads.insert(id, (ts, ts, proj, false, false));
-    }
-    let lim = 50usize;
-    let iters = 50usize;
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        let local_raw: Vec<(String, u64)> = model_threads.iter()
-            .filter(|(i, (_, _, proj, del, arch))| !*del && !*arch && proj != crate::sidebar::SCRATCH && !crate::state::is_mail_run_id(i))
-            .map(|(i, (act, cre, _, _, _))| (i.clone(), ms((*act).max(*cre))))
-            .collect();
-        let mut keyed: Vec<(u64, String)> = local_raw.iter().filter(|(i, _)| !st.run_hidden(i)).map(|(i, act_ms)| (*act_ms, i.clone())).collect();
-        keyed.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        keyed.truncate(lim);
-        std::hint::black_box(&keyed);
-    }
-    let tl_old_us = t0.elapsed().as_micros() as f64 / iters as f64;
-
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        let mut keyed: Vec<(u64, String)> = Vec::new();
-        for (id, t) in &st.threads {
-            if t.deleted || t.archived || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) || st.run_hidden(id) {
-                continue;
-            }
-            keyed.push((ms(t.activity.max(t.created)), id.clone()));
-        }
-        let _more = select_top_k_threads(&mut keyed, lim);
-        std::hint::black_box(&keyed);
-    }
-    let tl_new_us = t0.elapsed().as_micros() as f64 / iters as f64;
-
-    // 2. rpc.editor.kicad.theme: uncached disk check vs memoized ensure_themes_installed_in_dir + applied_themes dedup
-    let tmp = crate::plat::tmp::dir("bench-kicad-theme");
-    let ver_dir = tmp.join("10.99");
-    let _ = crate::files::kicad::ae_theme::install_color_themes(&ver_dir);
-    let theme_iters = 200usize;
-    let t0 = Instant::now();
-    for _ in 0..theme_iters {
-        let _ = crate::files::kicad::ae_theme::install_color_themes(&ver_dir);
-    }
-    let theme_disk_us = t0.elapsed().as_micros() as f64 / theme_iters as f64;
-
-    let _ = crate::files::kicad::ae_theme::ensure_themes_installed_in_dir(&ver_dir);
-    crate::files::kicad::embed::mark_theme_applied("/bench/board.kicad_pro", 99999, "dark");
-    let t0 = Instant::now();
-    for _ in 0..theme_iters {
-        std::hint::black_box(crate::files::kicad::ae_theme::ensure_themes_installed_in_dir(&ver_dir));
-        std::hint::black_box(crate::files::kicad::embed::theme_already_applied("/bench/board.kicad_pro", 99999, "dark"));
-    }
-    let theme_cached_us = t0.elapsed().as_micros() as f64 / theme_iters as f64;
-
-    // 3. rpc.file.open validation: shell spawn vs Rust validate_linux_open
-    let f = tmp.join("sample.txt");
-    std::fs::write(&f, "ok").unwrap();
-    let f_str = f.to_string_lossy().into_owned();
-    let open_iters = 20usize;
-    let t0 = Instant::now();
-    for _ in 0..open_iters {
-        let _ = crate::files::git::proc("sh", &["-c", "p=\"$1\"; [ -e \"$p\" ] && [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]", "sh", &f_str], "/", &[]).await;
-    }
-    let open_sh_us = t0.elapsed().as_micros() as f64 / open_iters as f64;
-
-    let t0 = Instant::now();
-    for _ in 0..1000usize {
-        std::hint::black_box(crate::files::misc::validate_linux_open(&f_str, None, true).unwrap());
-    }
-    let open_rust_us = t0.elapsed().as_micros() as f64 / 1000.0;
-
-    // 4. rpc.accounts status: sync CLI spawn (150ms stand-in) vs bg: true non-blocking
-    #[cfg(unix)]
-    let (acct_sync_ms, acct_bg_ms) = {
-        use std::os::unix::fs::PermissionsExt;
-        let prog = tmp.join("fake-claude");
-        std::fs::write(&prog, "#!/bin/sh\nsleep 0.15\necho '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"email\":\"b@example.com\",\"subscriptionType\":\"max\"}'\n").unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let p2 = prog.clone();
-        let mgr = std::sync::Arc::new(crate::settings::accounts_io::Accounts::open(&tmp.join("acct-home"), std::sync::Arc::new(move |_: &str| Ok(p2.clone()))));
-        let added = mgr.request(&json!({"op":"add","provider":"claude","label":"Bench"})).await;
-        let pid = added["made"].as_str().unwrap().to_string();
-        let t0 = Instant::now();
-        let _ = mgr.request(&json!({"op":"status","profile":pid})).await;
-        let sync_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let t0 = Instant::now();
-        let _ = mgr.request(&json!({"op":"status","profile":pid,"bg":true})).await;
-        let bg_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        (sync_ms, bg_ms)
-    };
-    #[cfg(not(unix))]
-    let (acct_sync_ms, acct_bg_ms) = (0.0f64, 0.0f64);
-
-    let _ = std::fs::remove_dir_all(&tmp);
-
-    println!("\n=== perf/rpcs-and-list benchmark (13,030 threads) ===");
-    println!("data.threads.list (13k) : old = {:8.1} us | new = {:7.1} us ({:.1}x faster)", tl_old_us, tl_new_us, tl_old_us / tl_new_us.max(0.1));
-    println!("editor.kicad.theme      : disk = {:7.1} us | memo+dedup = {:5.2} us ({:.0}x faster)", theme_disk_us, theme_cached_us, theme_disk_us / theme_cached_us.max(0.01));
-    println!("file.open validate      : sh   = {:7.1} us | rust = {:5.2} us ({:.0}x faster)", open_sh_us, open_rust_us, open_sh_us / open_rust_us.max(0.01));
-    println!("accounts status (150ms) : sync = {:7.2} ms | bg   = {:5.3} ms ({:.0}x faster)", acct_sync_ms, acct_bg_ms, acct_sync_ms / acct_bg_ms.max(0.001));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

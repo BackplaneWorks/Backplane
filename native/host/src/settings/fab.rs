@@ -728,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn estimate_cache_persists_across_restart_and_swr_bench() {
+    fn estimate_cache_persists_across_restart_and_refreshes_in_the_background() {
         let home = tmp("est-persist");
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
@@ -749,9 +749,7 @@ mod tests {
         let body = r#"{"parts":[{"name":"Amp","kind":"pcb","qty":4,"features":{"width_mm":50}}]}"#;
 
         // 1. Cold miss: synchronous fetch (~80ms) populates memory + persists to <home>/cache/fab-estimates.json.
-        let t_cold = std::time::Instant::now();
         let v1 = cached_estimate(&home, &url, "estimate", Some(body));
-        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(v1["label"], "from $12");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 
@@ -766,25 +764,20 @@ mod tests {
         let key = format!("{url}\x00estimate\x00{body}");
         ESTIMATE_CACHE.lock().unwrap().remove(&key);
         ESTIMATE_LOADED_HOMES.lock().unwrap().remove(&*home);
-        let t_fresh = std::time::Instant::now();
         let v2 = cached_estimate(&home, &url, "estimate", Some(body));
-        let fresh_ms = t_fresh.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(v2["label"], "from $12");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "fresh persisted estimate must not call curl after restart");
 
         // 3. Age persisted entry to 2h ago (past ESTIMATE_KEEP=600s, within 24h ESTIMATE_STALE_MAX) and simulate restart:
-        //    SWR returns immediately (<20ms vs 80ms RTT) and refreshes in background to "from $15".
+        //    the old answer comes at once and is refreshed in the background to "from $15".
         let mut disk_json: Value = serde_json::from_str(&std::fs::read_to_string(&disk_path).unwrap()).unwrap();
         disk_json["entries"][&key]["saved_at_s"] = json!(now_unix_s().saturating_sub(7200));
         std::fs::write(&disk_path, serde_json::to_vec(&disk_json).unwrap()).unwrap();
         ESTIMATE_CACHE.lock().unwrap().remove(&key);
         ESTIMATE_LOADED_HOMES.lock().unwrap().remove(&*home);
 
-        let t_swr = std::time::Instant::now();
         let v3 = cached_estimate(&home, &url, "estimate", Some(body));
-        let swr_ms = t_swr.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(v3["label"], "from $12");
-        assert!(swr_ms < 40.0, "warm-restart persisted SWR must return immediately without blocking on 80ms server (took {swr_ms:.2}ms)");
+        assert_eq!(v3["label"], "from $12", "a stale answer comes at once: waiting for the server would have said $15");
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
@@ -795,10 +788,6 @@ mod tests {
         }
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
 
-        eprintln!(
-            "PERF_FAB_PERSIST_SWR (80ms simulated RTT): cold_fetch={cold_ms:.2}ms -> restart_fresh={fresh_ms:.3}ms | restart_stale_swr={swr_ms:.3}ms ({:.0}x)",
-            cold_ms / swr_ms.max(0.001)
-        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

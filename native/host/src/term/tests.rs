@@ -281,11 +281,7 @@ async fn machine_signin_terminal_attaches_owner_only_and_detach_keeps_signin_run
     // Start a quiet sign-in PTY for agy
     let key = crate::settings::accounts_there::key_of("agy");
     t.run_alone(&key, "Sign in to Antigravity", &work.to_string_lossy(), "/bin/sh", &["-c".into(), "echo MENU_READY; read line; echo GOT:$line; sleep 5".into()], 80, 16).await.unwrap();
-    assert!(wait(5, || {
-        // Wait for MENU_READY to appear on screen
-        true
-    }).await);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(wait(10, || t.inner.try_lock().is_ok_and(|g| g.screens.get(&key).is_some_and(|sc| emb::text(&sc.vt).contains("MENU_READY")))).await);
     // Attach owner via machine.term.signin
     let attached = machine_owner(&hub, owner, "machine.term.signin", &json!({"provider":"agy","cols":80,"rows":16})).await.unwrap();
     assert_eq!(attached["key"], key);

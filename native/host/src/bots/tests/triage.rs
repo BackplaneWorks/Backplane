@@ -316,7 +316,9 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert_eq!(runs(&hub).len(), cap, "{n} conversations' inputs in a minute: {cap} runs");
     let w = (now_s() / 60).to_string(); let tripped = setting_of(&hub, &format!("mail.capped.{bub}"));
     assert!(tripped == w || tripped == (now_s() / 60 - 1).to_string(), "the trip is recorded once, for its minute: {tripped}");
-    assert_eq!(log(&hub).iter().filter(|e| e["$"] == "SettingSet" && e["key"] == format!("mail.capped.{bub}")).count(), 1, "once a minute");
+    // one trip for each minute (two when the clock passed into the next one on the way)
+    let trips: Vec<String> = log(&hub).iter().filter(|e| e["$"] == "SettingSet" && e["key"] == format!("mail.capped.{bub}")).map(|e| e["value"].to_string()).collect();
+    assert_eq!(trips.iter().collect::<std::collections::HashSet<_>>().len(), trips.len(), "once a minute: {trips:?}");
     let queued: usize = bots.world().await.settings.entries_with_prefix("triage.queue.").into_iter().map(|(_, v)| serde_json::from_str::<Vec<String>>(&v).map_or(0, |q| q.len())).sum();
     assert_eq!(queued, n - cap, "the mail over the cap waits in the owner's queues, none lost");
     bots.queues_due().await; settle(&bots).await;

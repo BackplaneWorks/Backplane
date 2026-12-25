@@ -1305,7 +1305,7 @@ mod tests {
     }
 
     #[test]
-    fn value_eq_ordered_respects_key_order_and_sidebar_miss_diff_bench() {
+    fn value_eq_ordered_respects_key_order_and_a_sidebar_miss_diffs_exactly() {
         // 1. Key-order sensitivity check (serde_json preserve_order ignores key order in PartialEq)
         let a: Value = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
         let b: Value = serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap();
@@ -1401,14 +1401,6 @@ mod tests {
         let ops_full = diff(&old_full, &new_full).unwrap();
         assert_eq!(ops_snap, ops_full, "SnapFields diff must match full diff bit-for-bit");
         assert_eq!(apply(&ops_snap, &old_full), new_full, "applied ops must reconstruct new body exactly");
-
-        let iters = 20;
-        let t0 = std::time::Instant::now();
-        for _ in 0..iters {
-            let _ = std::hint::black_box(diff_with_snaps(&old_body, &new_body, &ctx).unwrap());
-        }
-        let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-        eprintln!("VIEW_DELTA_BENCH (106 projects + 1000 jump, sidebar miss): {ms:.3}ms/diff");
     }
 
     #[test]

@@ -153,13 +153,13 @@ fn holder_pid(path: &Path) -> Option<u32> {
         let (dev, ino) = (m.dev(), m.ino());
         let (maj, min) = (((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff), (dev & 0xff) | ((dev >> 12) & !0xff));
         let want = format!("{maj:02x}:{min:02x}:{ino}");
-        let locks = std::fs::read_to_string("/proc/locks").ok()?;
-        return locks.lines().find_map(|l| {
+        // read again when no line names it: the file is served a page at a time, and a lock taken or dropped elsewhere meanwhile can hide one
+        return (0..5).find_map(|_| std::fs::read_to_string("/proc/locks").ok()?.lines().find_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             // "1: FLOCK  ADVISORY  WRITE 1332987 103:02:12345 0 EOF" (a blocked waiter's line has "->" after the number)
             let f: Vec<&str> = f.into_iter().filter(|x| *x != "->").collect();
             (f.get(1) == Some(&"FLOCK") && f.get(5).is_some_and(|d| same_dev_ino(d, &want))).then(|| f.get(4)?.parse().ok()).flatten()
-        });
+        }));
     }
     // macOS: no /proc/locks; lsof on the one file names the processes that have it open (lane M: ~50 ms, no sudo for one's own)
     #[cfg(target_os = "macos")]
