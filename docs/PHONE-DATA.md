@@ -224,9 +224,9 @@ The phones draw a thread as the desktop does; the words are the hub's.
   `{msg, tag, text, buttons:[{label, action, value}]}`. What the hub keeps here is handed-over context (a fork's start, a provider switch, `/give`: it goes with the next message) and what a Stop or a restart left held (its entry is the row's `msg`: show it in the strip, not the conversation).
   `queue.act {thread, action, value}` → `{}` presses a button: `q-steer` (into the running turn now, or a turn of its own), `q-remove`, `q-up`, `q-resume`; `q-edit` takes the
   message out of the queue and answers `{text}` for the draft. Ask again after a send and on the thread's pushes.
-  No message ever waits behind a running turn: every send (the person's from any client, a bot's, the uberbot's, another thread's `thread_send`, a report) cuts
-  into the running turn at once (Claude takes it with priority now; another provider's turn stops, keeps what it had written, and starts again with it), on this
-  machine or on the one a thread lives on. A message waits only while it physically cannot be delivered, and then cuts in the moment it can:
+  No message ever waits behind a running turn: the person's, from any client, cuts into it at once; one nobody typed in the thread (a bot's, another thread's
+  `thread_send`, a report) is read by Claude right after the running step's tool calls, in the same turn ("not read yet" under it until then), and by another
+  provider as the person's is: its turn stops, keeps what it had written, and starts again with it. On this machine or on the one a thread lives on. A message waits only while it physically cannot be delivered, and then cuts in the moment it can:
   - A thread on another machine (`<link>~<id>`) whose link is slow or down: the hub holds the message (`net/farsend.rs`; an agent's `thread_send` there and a launch
     report too), answers `message.send` at once, and tries the machine again every few seconds (5 s at most). Its rows
     come first, tagged `Sending` (on its way for over a second), `Unsent` (that machine is away; it goes, oldest first, when it is back) or `Refused` (that machine

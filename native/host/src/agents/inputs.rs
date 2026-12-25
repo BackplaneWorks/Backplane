@@ -101,10 +101,11 @@ pub fn claude_content(text: &str) -> Vec<Value> {
     out
 }
 
-pub fn claude_line_blocks(text: &str, uuid: &str, now: bool) -> String {
+/// `priority`: the CLI's own word for when it takes the line ("now", "next"), "" for none (agents/arrive.rs).
+pub fn claude_line_blocks(text: &str, uuid: &str, priority: &str) -> String {
     let content = claude_content(text);
     let mut o = serde_json::Map::new(); if !uuid.is_empty() { o.insert("uuid".into(), json!(uuid)); }
-    if now { o.insert("priority".into(), json!("now")); }
+    if !priority.is_empty() { o.insert("priority".into(), json!(priority)); }
     o.insert("type".into(), json!("user")); o.insert("message".into(), json!({"role":"user","content":content})); Value::Object(o).to_string()
 }
 /// Att.claude + Claude.tag: the stream-json user line, images first, then the text; the command's uuid first.
@@ -135,7 +136,7 @@ mod tests {
         assert_eq!(b[0]["text"], "Image 1 (a.png):"); assert_eq!(b[1]["source"]["data"], "AQID");
         assert_eq!(b[2]["text"], format!("Image 2 (b.png): not included inline; read it from {}", big.display()), "a file that is not a picture is not counted");
         assert_eq!(b[3]["text"], "Image 3 (c.jpg):"); assert_eq!(b[4]["source"]["media_type"], "image/jpeg");
-        let l: Value = serde_json::from_str(&claude_line_blocks(&text, "U", false)).unwrap(); assert_eq!(l["message"]["content"][5]["text"], text.as_str());
+        let l: Value = serde_json::from_str(&claude_line_blocks(&text, "U", "")).unwrap(); assert_eq!(l["message"]["content"][5]["text"], text.as_str());
         let one = format!("look\n\n[attachment: {}]", a.display()); let mut b1 = claude_content(&one); b1.pop(); assert_eq!(b1.len(), 1, "one picture: no label"); assert_eq!(b1[0]["type"], "image");
         assert!(claude_content(&format!("x\n\n[attachment: {}]", big.display())).len() == 1, "one too big: read by path, as before");
     }
@@ -146,7 +147,7 @@ mod tests {
         let quote = "old [Image 1]";
         let text = format!("<in_reply_to msg=m chars={}>\n{quote}\n</in_reply_to>\n\nCompare [Image 2] with [Image 1] — fix [Image 2]\n\n[attachment: {}]\n[attachment: x.pdf]\n[attachment: {}]",
             quote.chars().count(), a.display(), b.display());
-        let line: Value = serde_json::from_str(&claude_line_blocks(&text, "U", true)).unwrap();
+        let line: Value = serde_json::from_str(&claude_line_blocks(&text, "U", "now")).unwrap();
         assert_eq!(line["priority"], "now");
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 5);
