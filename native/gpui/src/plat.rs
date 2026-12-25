@@ -385,3 +385,54 @@ pub fn adopt_app_bundle() {
     unsafe { std::env::remove_var("CFProcessPath") }
 }
 
+/// When an X11 window counts as hidden, and what it draws then (vendor/gpui `x11/visibility.rs`).
+#[cfg(all(test, target_os = "linux"))]
+mod x11_sight_tests {
+    use gpui::{X11Sight, x11_hidden_wait};
+    use std::time::Duration;
+
+    /// The frames a window whose content always changes builds in `secs`, at 60 Hz while it can be seen.
+    fn frames(sight: &X11Sight, secs: u64) -> u32 {
+        let (mut at, mut ticks) = (Duration::ZERO, 0);
+        while at < Duration::from_secs(secs) {
+            at += if sight.seen() { Duration::from_micros(16_667) } else { x11_hidden_wait(ticks) };
+            ticks += 1;
+        }
+        ticks
+    }
+
+    /// i3 switches the workspace: it unmaps its frame, not our window. No event says so to the window; the server's map_state does.
+    #[test] fn a_window_whose_frame_is_unmapped_builds_a_frame_a_second() {
+        let mut s = X11Sight::default();
+        assert_eq!(frames(&s, 60), 3600);
+        s.set_viewable(Some(false));
+        let built = frames(&s, 60);
+        assert!((60..=63).contains(&built), "{built}: never none (render tells the hub the focus went), never the full rate");
+        s.set_viewable(Some(true));
+        assert!(s.seen());
+    }
+
+    #[test] fn a_window_is_visible_until_something_says_otherwise() {
+        let mut s = X11Sight::default();
+        assert!(s.seen());
+        s.set_viewable(None); // the server could not be asked
+        assert!(s.seen());
+        s.set_viewable(Some(false)); s.set_viewable(None);
+        assert!(s.seen());
+    }
+
+    #[test] fn a_covered_window_is_unseen_until_uncovered() {
+        let mut s = X11Sight::default(); s.set_obscured(true);
+        assert!(!s.seen());
+        s.set_obscured(false);
+        assert!(s.seen());
+        // that cannot make an unmapped window visible: only the server's answer does
+        s.set_viewable(Some(false)); s.set_obscured(false);
+        assert!(!s.seen());
+    }
+
+    #[test] fn the_server_is_asked_again_at_least_every_second() {
+        assert!((0..1000).all(|t| x11_hidden_wait(t) <= Duration::from_secs(1)));
+        assert!((0..3).map(x11_hidden_wait).sum::<Duration>() < Duration::from_millis(500), "the first frames and the lost focus come soon");
+    }
+}

@@ -266,6 +266,8 @@ pub struct X11WindowState {
     maximized_vertical: bool,
     maximized_horizontal: bool,
     hidden: bool,
+    /// Backplane patch (PATCH.md): no pixel of the window is on a screen (`X11Sight::seen`): its frames are built, not presented
+    pub(crate) unseen: bool,
     active: bool,
     hovered: bool,
     fullscreen: bool,
@@ -699,6 +701,7 @@ impl X11WindowState {
                 maximized_vertical: false,
                 maximized_horizontal: false,
                 hidden: false,
+                unseen: false,
                 appearance,
                 handle,
                 background_appearance: WindowBackgroundAppearance::Opaque,
@@ -1549,7 +1552,11 @@ impl PlatformWindow for X11Window {
 
     fn draw(&self, scene: &Scene) {
         let mut inner = self.0.state.borrow_mut();
-        inner.renderer.draw(scene);
+        if inner.unseen {
+            inner.renderer.draw_unseen();
+        } else {
+            inner.renderer.draw(scene);
+        }
     }
 
     fn flush_present(&self) {

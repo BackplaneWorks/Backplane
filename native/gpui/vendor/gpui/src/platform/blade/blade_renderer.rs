@@ -682,6 +682,17 @@ impl BladeRenderer {
         }
     }
 
+    /// Backplane patch (PATCH.md): what a frame does for the atlas, and nothing drawn or presented (a window nobody can see). The textures'
+    /// uploads must not wait for the next presented frame: a texture may be gone by then, and their staging memory would grow.
+    pub fn draw_unseen(&mut self) {
+        self.command_encoder.start();
+        self.atlas.before_frame(&mut self.command_encoder);
+        let sync_point = self.gpu.submit(&mut self.command_encoder);
+        self.atlas.after_frame(&sync_point);
+        self.wait_for_gpu();
+        self.last_sync_point = Some(sync_point);
+    }
+
     pub fn draw(&mut self, scene: &Scene) {
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);

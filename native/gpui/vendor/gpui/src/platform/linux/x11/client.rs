@@ -65,7 +65,8 @@ use crate::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, DisplayId, FileDropEvent, Keystroke,
     LinuxKeyboardLayout, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, Platform,
     PlatformDisplay, PlatformInput, PlatformKeyboardLayout, Point, RequestFrameOptions,
-    ScrollDelta, Size, TouchPhase, WindowParams, X11Window, modifiers_from_xinput_info, point, px,
+    ScrollDelta, Size, TouchPhase, WindowParams, X11Sight, X11Window,
+    modifiers_from_xinput_info, point, px, x11_hidden_wait,
 };
 
 /// Value for DeviceId parameters which selects all devices.
@@ -82,8 +83,12 @@ pub(crate) struct WindowRef {
     window: X11WindowStatePtr,
     refresh_state: Option<RefreshState>,
     expose_event_received: bool,
-    last_visibility: Visibility,
-    is_mapped: bool,
+    /// Backplane patch (PATCH.md): whether the window can be seen (visibility.rs)
+    sight: X11Sight,
+    /// mapped at least once: until then it draws nothing
+    was_mapped: bool,
+    /// the windows between this one and the root (a window manager's frame), whose mapping is watched
+    ancestors: Vec<xproto::Window>,
 }
 
 impl WindowRef {
@@ -103,11 +108,26 @@ impl Deref for WindowRef {
 enum RefreshState {
     Hidden {
         refresh_rate: Duration,
+        /// none with BACKPLANE_GPUI_HIDDEN_SLOW=0
+        event_loop_token: Option<RegistrationToken>,
     },
     PeriodicRefresh {
         refresh_rate: Duration,
         event_loop_token: RegistrationToken,
     },
+}
+
+impl RefreshState {
+    fn token(self) -> Option<RegistrationToken> {
+        match self {
+            Self::PeriodicRefresh {
+                event_loop_token, ..
+            } => Some(event_loop_token),
+            Self::Hidden {
+                event_loop_token, ..
+            } => event_loop_token,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -241,12 +261,11 @@ impl X11ClientStatePtr {
         };
         let mut state = client.0.borrow_mut();
 
-        if let Some(window_ref) = state.windows.remove(&x_window)
-            && let Some(RefreshState::PeriodicRefresh {
-                event_loop_token, ..
-            }) = window_ref.refresh_state
-        {
-            state.loop_handle.remove(event_loop_token);
+        if let Some(window_ref) = state.windows.remove(&x_window) {
+            if let Some(token) = window_ref.refresh_state.and_then(RefreshState::token) {
+                state.loop_handle.remove(token);
+            }
+            state.unwatch(window_ref.ancestors);
         }
         if state.mouse_focused_window == Some(x_window) {
             state.mouse_focused_window = None;
@@ -315,6 +334,10 @@ pub(crate) struct X11Client(Rc<RefCell<X11ClientState>>);
 /// refresh loop, on stderr as `GPUI_LOOP {...}` (Backplane's stall hunt; not upstream).
 pub(crate) fn loop_trace() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var_os("BACKPLANE_GPUI_LOOPTRACE").is_some()) }
 pub(crate) fn loop_note(what: &str, ms: f64) { if loop_trace() { let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()); eprintln!("GPUI_LOOP {{\"what\":\"{what}\",\"ms\":{ms:.1},\"at_ms\":{t}}}"); } }
+
+/// Backplane patch (PATCH.md): BACKPLANE_GPUI_HIDDEN_SLOW=0 turns off what is done for windows nobody can see: a window then stops only on
+/// its own UnmapNotify or FullyObscured, as upstream's does, and one whose frame was unmapped draws as if it were seen.
+fn hidden_slow() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var_os("BACKPLANE_GPUI_HIDDEN_SLOW").is_none_or(|v| v != "0")) }
 
 impl X11Client {
     pub(crate) fn new() -> anyhow::Result<Self> {
@@ -605,6 +628,7 @@ impl X11Client {
                 match xcb_connection.poll_for_event() {
                     Ok(Some(event)) => {
                         let event = self.from_key_proxy(event);
+                        self.0.borrow_mut().watch_visibility(&event);
                         match event {
                             Event::Expose(expose_event) => {
                                 windows_to_refresh.insert(expose_event.window);
@@ -938,22 +962,50 @@ impl X11Client {
         }
     }
 
+    /// One turn of a window's refresh loop: its frame, if it wants one, and the X events that came meanwhile.
+    fn refresh_window(&self, x_window: xproto::Window) {
+        let mut state = self.0.borrow_mut();
+        let xcb_connection = state.xcb_connection.clone();
+        let window = state.windows.get_mut(&x_window).map(|window_ref| {
+            (
+                window_ref.window.clone(),
+                std::mem::take(&mut window_ref.expose_event_received),
+            )
+        });
+        drop(state);
+        if let Some((window, expose_event_received)) = window {
+            let t = Instant::now();
+            window.refresh(RequestFrameOptions {
+                require_presentation: expose_event_received,
+                force_render: false,
+            });
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            if ms > 50. { loop_note("frame", ms) }
+        }
+        self.process_x11_events(&xcb_connection).log_err();
+    }
+
+    /// Backplane patch (PATCH.md): an X request answered anywhere on the main thread reads the events that came before its answer into
+    /// the connection's queue, where the socket no longer wakes the loop for them. A window's refresh loop reads them within a frame. A
+    /// window without one (hidden, or not mapped yet) may be waiting for the very event that starts it, so then the queue is read after
+    /// every turn of the main loop.
+    fn read_queued_events(&self) {
+        let xcb_connection = {
+            let state = self.0.borrow();
+            if !hidden_slow()
+                || state.windows.values().all(|w| matches!(w.refresh_state, Some(RefreshState::PeriodicRefresh { .. })))
+            {
+                return;
+            }
+            state.xcb_connection.clone()
+        };
+        self.process_x11_events(&xcb_connection).log_err();
+    }
+
     fn handle_event(&self, event: Event) -> Option<()> {
         match event {
-            Event::UnmapNotify(event) => {
-                let mut state = self.0.borrow_mut();
-                if let Some(window_ref) = state.windows.get_mut(&event.window) {
-                    window_ref.is_mapped = false;
-                }
-                state.update_refresh_loop(event.window);
-            }
+            // whether the window can be seen: `watch_visibility`, for every event as it is read
             Event::MapNotify(event) => {
-                let mut state = self.0.borrow_mut();
-                if let Some(window_ref) = state.windows.get_mut(&event.window) {
-                    window_ref.is_mapped = true;
-                }
-                state.update_refresh_loop(event.window);
-                drop(state);
                 self.sync_window_scale(event.window);
             }
             Event::ReparentNotify(event) => {
@@ -961,13 +1013,6 @@ impl X11Client {
             }
             Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
                 self.refresh_monitors_and_window_scales();
-            }
-            Event::VisibilityNotify(event) => {
-                let mut state = self.0.borrow_mut();
-                if let Some(window_ref) = state.windows.get_mut(&event.window) {
-                    window_ref.last_visibility = event.state;
-                }
-                state.update_refresh_loop(event.window);
             }
             Event::ClientMessage(event) => {
                 let window = self.get_window(event.window)?;
@@ -1820,8 +1865,9 @@ impl LinuxClient for X11Client {
             window: window.0.clone(),
             refresh_state: None,
             expose_event_received: false,
-            last_visibility: Visibility::UNOBSCURED,
-            is_mapped: false,
+            sight: X11Sight::default(),
+            was_mapped: false,
+            ancestors: Vec::new(),
         };
 
         state.windows.insert(x_window, window_ref);
@@ -1938,7 +1984,9 @@ impl LinuxClient for X11Client {
             return;
         };
 
-        event_loop.run(None, &mut self.clone(), |_| {}).log_err();
+        event_loop
+            .run(None, &mut self.clone(), |client| client.read_queued_events())
+            .log_err();
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
@@ -2036,86 +2084,220 @@ impl X11ClientState {
         self.xim_handler = Some(xim_handler);
     }
 
+    /// Backplane patch (PATCH.md): what an event says about whether a window can be seen. A reparenting window manager (i3) hides its own
+    /// frame, not our window, and the server tells our window nothing, so the frame's events are read too. An event is only the reason to
+    /// ask: the answer is the server's (`map_state`), so events read late or out of step cannot leave a wrong one.
+    fn watch_visibility(&mut self, event: &Event) {
+        match event {
+            Event::UnmapNotify(xproto::UnmapNotifyEvent { window, .. })
+            | Event::MapNotify(xproto::MapNotifyEvent { window, .. })
+            | Event::ReparentNotify(xproto::ReparentNotifyEvent { window, .. }) => {
+                let mapped = matches!(event, Event::MapNotify(_));
+                let moved = matches!(event, Event::ReparentNotify(_));
+                let ours: SmallVec<[_; 2]> = self
+                    .windows
+                    .iter()
+                    .filter(|(id, w)| *id == window || w.ancestors.contains(window))
+                    .map(|(id, _)| *id)
+                    .collect();
+                for x_window in ours {
+                    let Some(window_ref) = self.windows.get_mut(&x_window) else {
+                        continue;
+                    };
+                    let first = mapped && x_window == *window && !window_ref.was_mapped;
+                    if mapped {
+                        window_ref.was_mapped |= x_window == *window;
+                    }
+                    if !hidden_slow() {
+                        if !moved {
+                            window_ref.sight.set_viewable(Some(mapped));
+                            self.update_refresh_loop(x_window);
+                        }
+                        continue;
+                    }
+                    if moved || first {
+                        self.watch_ancestors(x_window);
+                    }
+                    self.ask_viewable(x_window);
+                }
+            }
+            Event::VisibilityNotify(event) => {
+                if let Some(window_ref) = self.windows.get_mut(&event.window) {
+                    window_ref
+                        .sight
+                        .set_obscured(event.state == Visibility::FULLY_OBSCURED);
+                    if hidden_slow() {
+                        self.ask_viewable(event.window);
+                    } else {
+                        self.update_refresh_loop(event.window);
+                    }
+                }
+            }
+            Event::FocusIn(xproto::FocusInEvent { event: window, .. })
+            | Event::ConfigureNotify(xproto::ConfigureNotifyEvent { window, .. }) => {
+                self.on_screen(*window, false)
+            }
+            Event::Expose(xproto::ExposeEvent { window, .. })
+            | Event::KeyPress(xproto::KeyPressEvent { event: window, .. })
+            | Event::XinputButtonPress(xinput::ButtonPressEvent { event: window, .. })
+            | Event::XinputMotion(xinput::MotionEvent { event: window, .. })
+            | Event::XinputEnter(xinput::EnterEvent { event: window, .. }) => {
+                self.on_screen(*window, true)
+            }
+            _ => {}
+        }
+    }
+
+    /// Something that happens to a window on a screen happened to this one: when it was believed hidden, the server is asked again.
+    /// `uncovered`: no window can be covering it (input or an Expose reached it).
+    fn on_screen(&mut self, x_window: xproto::Window, uncovered: bool) {
+        if hidden_slow()
+            && let Some(window_ref) = self.windows.get_mut(&x_window)
+            && !window_ref.sight.seen()
+        {
+            if uncovered {
+                window_ref.sight.set_obscured(false);
+            }
+            self.ask_viewable(x_window);
+        }
+    }
+
+    /// The server's word on whether the window and all its ancestors are mapped, and the refresh loop set by it.
+    fn ask_viewable(&mut self, x_window: xproto::Window) {
+        let viewable = self
+            .xcb_connection
+            .get_window_attributes(x_window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|attributes| attributes.map_state == xproto::MapState::VIEWABLE);
+        if let Some(window_ref) = self.windows.get_mut(&x_window) {
+            window_ref.sight.set_viewable(viewable);
+        }
+        self.update_refresh_loop(x_window);
+    }
+
+    /// Asks for the structure events of every window between this one and the root, each before its own parent is asked for, so a
+    /// reparent in between is heard of and walked again.
+    fn watch_ancestors(&mut self, x_window: xproto::Window) {
+        let mut ancestors = Vec::new();
+        let mut window = x_window;
+        while let Some(tree) = self
+            .xcb_connection
+            .query_tree(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            if tree.parent == tree.root || tree.parent == x11rb::NONE {
+                break;
+            }
+            window = tree.parent;
+            self.select_structure(window, EventMask::STRUCTURE_NOTIFY);
+            ancestors.push(window);
+        }
+        if let Some(window_ref) = self.windows.get_mut(&x_window) {
+            let old = std::mem::replace(&mut window_ref.ancestors, ancestors);
+            self.unwatch(old);
+        }
+    }
+
+    /// Windows that were ancestors of one of ours: their events are not asked for any more, unless they still are one's.
+    fn unwatch(&self, old: Vec<xproto::Window>) {
+        for window in old {
+            if !self.windows.values().any(|w| w.ancestors.contains(&window)) {
+                self.select_structure(window, EventMask::NO_EVENT);
+            }
+        }
+    }
+
+    /// (each client has its own event mask on a window: the window manager's is not touched. The window may be gone already.)
+    fn select_structure(&self, window: xproto::Window, mask: EventMask) {
+        if let Ok(cookie) = self.xcb_connection.change_window_attributes(
+            window,
+            &ChangeWindowAttributesAux::new().event_mask(mask),
+        ) {
+            cookie.ignore_error();
+        }
+    }
+
     fn update_refresh_loop(&mut self, x_window: xproto::Window) {
         let Some(window_ref) = self.windows.get_mut(&x_window) else {
             return;
         };
-        let is_visible = window_ref.is_mapped
-            && !matches!(window_ref.last_visibility, Visibility::FULLY_OBSCURED);
-        if loop_trace() { loop_note(&format!("refresh x{x_window:x} mapped={} visibility={:?} running={}", window_ref.is_mapped, window_ref.last_visibility, matches!(window_ref.refresh_state, Some(RefreshState::PeriodicRefresh { .. }))), 0.) }
-        match (is_visible, window_ref.refresh_state.take()) {
-            (false, refresh_state @ Some(RefreshState::Hidden { .. }))
-            | (false, refresh_state @ None)
-            | (true, refresh_state @ Some(RefreshState::PeriodicRefresh { .. })) => {
-                window_ref.refresh_state = refresh_state;
-            }
-            (
-                false,
-                Some(RefreshState::PeriodicRefresh {
-                    refresh_rate,
-                    event_loop_token,
-                }),
-            ) => {
-                self.loop_handle.remove(event_loop_token);
-                window_ref.refresh_state = Some(RefreshState::Hidden { refresh_rate });
-            }
-            (true, Some(RefreshState::Hidden { refresh_rate })) => {
-                let event_loop_token = self.start_refresh_loop(x_window, refresh_rate);
-                let Some(window_ref) = self.windows.get_mut(&x_window) else {
-                    return;
-                };
-                window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
-                    refresh_rate,
-                    event_loop_token,
-                });
-            }
-            (true, None) => {
-                let Some(screen_resources) = get_reply(
-                    || "Failed to get screen resources",
-                    self.xcb_connection
-                        .randr_get_screen_resources_current(x_window),
-                )
-                .log_err() else {
-                    return;
-                };
-
-                // Ideally this would be re-queried when the window changes screens, but there
-                // doesn't seem to be an efficient / straightforward way to do this. Should also be
-                // updated when screen configurations change.
-                let mode_info = screen_resources.crtcs.iter().find_map(|crtc| {
-                    let crtc_info = self
-                        .xcb_connection
-                        .randr_get_crtc_info(*crtc, x11rb::CURRENT_TIME)
-                        .ok()?
-                        .reply()
-                        .ok()?;
-
-                    screen_resources
-                        .modes
-                        .iter()
-                        .find(|m| m.id == crtc_info.mode)
-                });
-                let refresh_rate = match mode_info {
-                    Some(mode_info) => mode_refresh_rate(mode_info),
-                    None => {
-                        log::error!(
-                            "Failed to get screen mode info from xrandr, \
-                            defaulting to 60hz refresh rate."
-                        );
-                        Duration::from_micros(1_000_000 / 60)
-                    }
-                };
-
-                let event_loop_token = self.start_refresh_loop(x_window, refresh_rate);
-                let Some(window_ref) = self.windows.get_mut(&x_window) else {
-                    return;
-                };
-                window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
-                    refresh_rate,
-                    event_loop_token,
-                });
-            }
+        if !window_ref.was_mapped {
+            return;
         }
+        let is_visible = window_ref.sight.seen();
+        window_ref.window.state.borrow_mut().unseen = !is_visible;
+        let refresh_rate = match window_ref.refresh_state {
+            Some(RefreshState::PeriodicRefresh { .. }) if is_visible => return,
+            Some(RefreshState::Hidden { .. }) if !is_visible => return,
+            Some(
+                RefreshState::PeriodicRefresh { refresh_rate, .. }
+                | RefreshState::Hidden { refresh_rate, .. },
+            ) => refresh_rate,
+            None if !is_visible && !hidden_slow() => return,
+            None => match self.query_refresh_rate(x_window) {
+                Some(refresh_rate) => refresh_rate,
+                None => return,
+            },
+        };
+        if loop_trace() { loop_note(&format!("refresh x{x_window:x} seen={is_visible}"), 0.) }
+        let next = if is_visible {
+            RefreshState::PeriodicRefresh {
+                refresh_rate,
+                event_loop_token: self.start_refresh_loop(x_window, refresh_rate),
+            }
+        } else {
+            RefreshState::Hidden {
+                refresh_rate,
+                event_loop_token: hidden_slow().then(|| self.start_hidden_loop(x_window)),
+            }
+        };
+        let Some(window_ref) = self.windows.get_mut(&x_window) else {
+            return;
+        };
+        // the frames built while hidden were not presented: the first one now is, whether or not an Expose comes
+        window_ref.expose_event_received |= is_visible && hidden_slow();
+        let old = window_ref.refresh_state.replace(next);
+        if let Some(token) = old.and_then(RefreshState::token) {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    fn query_refresh_rate(&self, x_window: xproto::Window) -> Option<Duration> {
+        let screen_resources = get_reply(
+            || "Failed to get screen resources",
+            self.xcb_connection
+                .randr_get_screen_resources_current(x_window),
+        )
+        .log_err()?;
+
+        // Ideally this would be re-queried when the window changes screens, but there
+        // doesn't seem to be an efficient / straightforward way to do this. Should also be
+        // updated when screen configurations change.
+        let mode_info = screen_resources.crtcs.iter().find_map(|crtc| {
+            let crtc_info = self
+                .xcb_connection
+                .randr_get_crtc_info(*crtc, x11rb::CURRENT_TIME)
+                .ok()?
+                .reply()
+                .ok()?;
+
+            screen_resources
+                .modes
+                .iter()
+                .find(|m| m.id == crtc_info.mode)
+        });
+        Some(match mode_info {
+            Some(mode_info) => mode_refresh_rate(mode_info),
+            None => {
+                log::error!(
+                    "Failed to get screen mode info from xrandr, \
+                    defaulting to 60hz refresh rate."
+                );
+                Duration::from_micros(1_000_000 / 60)
+            }
+        })
     }
 
     #[must_use]
@@ -2127,25 +2309,7 @@ impl X11ClientState {
         self.loop_handle
             .insert_source(calloop::timer::Timer::immediate(), {
                 move |mut instant, (), client| {
-                    let xcb_connection = {
-                        let mut state = client.0.borrow_mut();
-                        let xcb_connection = state.xcb_connection.clone();
-                        if let Some(window) = state.windows.get_mut(&x_window) {
-                            let expose_event_received = window.expose_event_received;
-                            window.expose_event_received = false;
-                            let window = window.window.clone();
-                            drop(state);
-                            let t = Instant::now();
-                            window.refresh(RequestFrameOptions {
-                                require_presentation: expose_event_received,
-                                force_render: false,
-                            });
-                            let ms = t.elapsed().as_secs_f64() * 1e3;
-                            if ms > 50. { loop_note("frame", ms) }
-                        }
-                        xcb_connection
-                    };
-                    client.process_x11_events(&xcb_connection).log_err();
+                    client.refresh_window(x_window);
 
                     // Take into account that some frames have been skipped
                     let now = Instant::now();
@@ -2156,6 +2320,33 @@ impl X11ClientState {
                 }
             })
             .expect("Failed to initialize window refresh timer")
+    }
+
+    /// Backplane patch (PATCH.md): the refresh loop of a window that cannot be seen (visibility.rs)
+    #[must_use]
+    fn start_hidden_loop(&self, x_window: xproto::Window) -> RegistrationToken {
+        let mut ticks = 0;
+        self.loop_handle
+            .insert_source(
+                calloop::timer::Timer::from_duration(x11_hidden_wait(ticks)),
+                move |_, (), client| {
+                    let hidden = {
+                        let mut state = client.0.borrow_mut();
+                        state.ask_viewable(x_window);
+                        state.windows.get(&x_window).is_some_and(|w| {
+                            matches!(w.refresh_state, Some(RefreshState::Hidden { .. }))
+                        })
+                    };
+                    if !hidden {
+                        // seen again (its refresh loop is started), or closed
+                        return calloop::timer::TimeoutAction::Drop;
+                    }
+                    client.refresh_window(x_window);
+                    ticks += 1;
+                    calloop::timer::TimeoutAction::ToDuration(x11_hidden_wait(ticks))
+                },
+            )
+            .expect("Failed to initialize hidden window timer")
     }
 
     fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {
