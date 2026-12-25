@@ -63,6 +63,35 @@ struct Row { id: String, title: String, project: String, activity: u64, turn_seq
 
 /// The whole picture. `hide`: for a phone whose own Focus hides names, as Streamer Mode does for every phone.
 pub(super) async fn snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool) -> Value {
+    build_snapshot(hub, bots, live, hide, Snapshot::All).await
+}
+
+pub(super) async fn island_snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool) -> Value {
+    build_snapshot(hub, bots, live, hide, Snapshot::Island).await
+}
+
+#[derive(Clone, Copy)]
+enum Snapshot { All, Island }
+
+type AskEntry = (String, String, usize);
+
+fn ask_plan<'a>(mode: Snapshot, rows: &'a [Row], index: &'a [AskEntry])
+    -> (u64, impl Iterator<Item = (&'a AskEntry, &'a Row)>) {
+    // Counts came from this index, before limiting the display to 24 visible threads.
+    let pending = rows.iter().map(|r| r.asks).sum();
+    let details = match mode {
+        Snapshot::All => index,
+        Snapshot::Island => rows.first()
+            .and_then(|first| index.iter().find(|(_, th, _)| th == &first.id))
+            // Commit to the oldest match even if its event cannot be read.
+            .map(std::slice::from_ref).unwrap_or_default(),
+    };
+    (pending, details.iter().filter_map(move |entry| {
+        rows.iter().find(|r| r.id == entry.1).map(|row| (entry, row))
+    }))
+}
+
+async fn build_snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool, mode: Snapshot) -> Value {
     let streamer = hide || hub.setting("privacy.streamer").await.as_deref() == Some("on");
     let index = crate::data::open_ask_index(hub);
     let mut open: HashMap<&str, u64> = HashMap::new();
@@ -107,8 +136,8 @@ pub(super) async fn snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool) ->
             "state":if r.asks > 0 { "needs" } else if r.running { "running" } else { "idle" },"doing":doing,"startedAt":started,"at":r.activity,"asks":r.asks})
     };
     let mut asks = Vec::new();
-    for (id, th, line) in &index {
-        let Some(row) = rows.iter().find(|r| &r.id == th) else { continue };
+    let (pending, details) = ask_plan(mode, &rows, &index);
+    for ((id, th, line), row) in details {
         let e = event_at(hub, *line);
         let (kind, tool, detail) = (e["kind"].as_str().unwrap_or(""), e["tool"].as_str().unwrap_or(""), e["detail"].as_str().unwrap_or(""));
         let root = crate::data::thread_root(&*hub.model.read().await, th);
@@ -119,6 +148,9 @@ pub(super) async fn snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool) ->
             "quick":quick,"risk":r.word(),"at":e["at"]}));
     }
     let threads: Vec<Value> = rows.iter().take(24).map(draw).collect();
+    if matches!(mode, Snapshot::Island) {
+        return json!({"streamer":streamer,"pending":pending,"threads":threads,"asks":asks});
+    }
     let mut per: HashMap<&str, (u64, u64)> = HashMap::new();
     for r in &rows { let x = per.entry(r.project.as_str()).or_default(); if r.running { x.0 += 1 } x.1 += r.asks }
     let mut pulse: Vec<Value> = projects.iter().map(|(id, title)| { let (run, need) = per.get(id.as_str()).copied().unwrap_or_default(); json!({"id":id,"title":title,"running":run,"asks":need}) }).collect();
@@ -134,6 +166,47 @@ pub(super) async fn snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn island_ask_hydration_matches_full_state() {
+        // Already filtered and sorted. An older hidden ask and an offscreen ask precede the leader.
+        let rows: Vec<_> = (0..25).map(|i| Row {
+            id: format!("t{i}"), title: String::new(), project: String::new(), activity: 0,
+            turn_seq: 0, running: true, asks: if i == 0 { 2 } else { 1 },
+        }).collect();
+        let mut index = vec![("hidden".into(), "private".into(), 0)];
+        for i in (0..25).rev() { index.push((format!("a{i}"), format!("t{i}"), index.len())); }
+        index.push(("later".into(), "t0".into(), index.len()));
+        let threads: Vec<_> = rows.iter().take(24).enumerate().map(|(i, r)|
+            json!({"thread":r.id,"asks":r.asks,"startedAt":100-i})).collect();
+        for private in [false, true] {
+            for failed in [false, true] {
+                let render = |mode| {
+                    let (pending, details) = ask_plan(mode, &rows, &index);
+                    let mut reads = Vec::new();
+                    let mut asks = Vec::new();
+                    for ((id, th, line), _) in details {
+                        reads.push(*line);
+                        let text = if private { HIDDEN } else if failed && id == "a0" { "" } else { id.as_str() };
+                        asks.push(json!({"id":id,"thread":th,"text":text}));
+                    }
+                    let g = json!({"pending":pending,"threads":threads,"asks":asks,"streamer":private});
+                    (crate::push::island::state(&g), reads)
+                };
+                let (full, before) = render(Snapshot::All);
+                let (island, after) = render(Snapshot::Island);
+                assert_eq!(before, (1..=26).collect::<Vec<_>>());
+                assert_eq!(after, [25]);
+                assert_eq!(island, full);
+                assert_eq!(island["pending"], 26);
+                assert_eq!(island["startedAt"], 77);
+                assert_eq!(island["approvalId"], "a0");
+                assert_eq!(island["approvalText"], if private { HIDDEN } else if failed { "" } else { "a0" });
+            }
+        }
+        let (pending, details) = ask_plan(Snapshot::Island, &[], &index);
+        assert_eq!((pending, details.count()), (0, 0));
+    }
+
     #[test]
     fn a_tools_name_is_said_in_words() {
         for (k, w) in [("Agent", "Running a helper"), ("Task", "Running a helper"), ("Bash", "Running a command"), ("Edit", "Editing files"), ("Running tests", "Running tests"), ("mcp__x__y", "Working"), ("tool", "Working"), ("", "Working")] {
