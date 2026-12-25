@@ -837,7 +837,9 @@ impl Backplane {
                     col = col.children(crate::screens::timeline::attachments(cx, light, &Value::Array(files), &id, &self.screens.media_copy, self.screens.attacher.target.as_ref(), &self.screens.images));
                 }
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
-                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, false, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
+                // a reply still being written: its row under the text is laid out and not drawn, so nothing moves when the message comes
+                let partial = e["partial"] == true;
+                let del = (partial || crate::screens::msgdel::deletable(&self.selected, kind, &id, false, false)).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
                 let tools = msg_tools(cx, light, &id, text, del);
                 // s04: a reply inside a turn has no stamp of its own; its time (`hover`) shows while the pointer is on it
                 let hover = string(e, "hover"); let group = SharedString::from(format!("msg-{id}"));
@@ -846,7 +848,7 @@ impl Backplane {
                 // (the stamp, "Finished 03:55 · 46s", is selectable as the reply above it is)
                 let foot = if stamp.is_empty() && !hover.is_empty() { foot.child(tools).child(flex_label().invisible().group_hover(group.clone(), |s| s.visible()).child(crate::i18n::trs(&hover))) }
                     else { foot.child(if stamp.is_empty() { div().into_any_element() } else { flex_label().child(crate::screens::timeline::line_text(&reg, light, crate::i18n::trs(&stamp), "")).into_any_element() }).child(tools) };
-                col.group(group).child(foot).into_any_element()
+                col.group(group).child(if partial { foot.invisible() } else { foot }).into_any_element()
             }
             "incoming" => {
                 let cat = string(e, "category");

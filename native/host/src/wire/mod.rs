@@ -348,6 +348,9 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     let pack=|c:&Conn,v:&Value| if up {Message::Binary(cbor::encode_view(v))} else {self::pack(c,v)};
     if let Some(info) = hub.view_info_frame() { tx.send(pack(&conn, &info)).await?; }
     let mut changes = hub.changed.subscribe();
+    let mut paras = hub.paras.grew.subscribe();
+    // a new paragraph in the thread this view shows moves no revision (nothing is logged): it is told once, until the view asks again
+    let (mut grew, mut grew_told) = (false, false);
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
     let mut due: Option<tokio::time::Instant> = None;
     let mut cost = Duration::ZERO;
@@ -370,7 +373,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let view_request = v.get("m").and_then(Value::as_str).is_some_and(|m| m.starts_with("view."));
                 let asked = std::time::Instant::now();
                 for f in hub.request(&mut conn, &v).await { tx.send(pack(&conn, &f)).await?; }
-                if view_request { cost = asked.elapsed(); notified_rev = conn.lastrev; due = None; }
+                if view_request { cost = asked.elapsed(); notified_rev = conn.lastrev; due = None; (grew, grew_told) = (false, false); }
                 else if !conn.view_id.is_empty() {
                     // A client's own mutating RPC (turn.start, bots.say, bots.post...) already committed: tell its open view right away instead of waiting `change_gap(cost)`.
                     let rev = hub.revision().await;
@@ -384,9 +387,16 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
             n = changes.recv() => { match n { Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => if due.is_none() && !conn.view_id.is_empty() { due = Some(tokio::time::Instant::now() + change_gap(cost)) }, Err(_) => return Ok(()) } }
             _ = async { match due { Some(t) => tokio::time::sleep_until(t).await, None => std::future::pending().await } } => {
                 due = None; let rev = hub.revision().await;
-                if rev != conn.lastrev && notified_rev <= conn.lastrev {
+                if (rev != conn.lastrev || grew) && notified_rev <= conn.lastrev && !grew_told {
                     tx.send(pack(&conn, &hub.notice(&conn, rev))).await?;
-                    notified_rev = rev;
+                    notified_rev = rev; grew_told = grew;
+                }
+            }
+            p = paras.recv() => {
+                // (a receiver that fell behind may have missed this thread's)
+                if !matches!(&p, Ok(t) if !hub.paras.watched_by(conn.client, t)) && !conn.view_id.is_empty() {
+                    grew = true;
+                    if due.is_none() { due = Some(tokio::time::Instant::now() + change_gap(cost)) }
                 }
             }
             f = outbox.recv() => { let Some(f) = f else { return Ok(()) }; tx.send(match f { hub::Out::Value(v) => pack(&conn, &v), hub::Out::Raw(b) => Message::Binary(b.into()), hub::Out::Close => return Ok(()) }).await?; }

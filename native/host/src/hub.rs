@@ -43,6 +43,8 @@ pub struct Hub {
     pub(crate) quiet: Arc<crate::net::quiet::Wake>,
     observers: std::sync::RwLock<Vec<Arc<dyn Observer>>>, transforms: std::sync::RwLock<Vec<Arc<dyn Transform>>>, far: std::sync::OnceLock<Arc<dyn FarView>>, far_router: std::sync::OnceLock<Arc<dyn crate::api::FarRouter>>, far_mcp: std::sync::OnceLock<Arc<dyn crate::api::FarMcp>>, mirror_feed: std::sync::OnceLock<Arc<dyn crate::api::MirrorFeed>>, mirror_gate: tokio::sync::Mutex<()>, mirrors: crate::mirror::Mirrors, rebuild_run: tokio::sync::Mutex<()>, rebuild_again: std::sync::atomic::AtomicBool, pairing: std::sync::OnceLock<Arc<dyn Pairing>>, auth_route: std::sync::OnceLock<Arc<dyn AuthRoute>>,
     live: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The finished paragraphs of the replies being written, for the desktop views that ask (paras.rs).
+    pub(crate) paras: crate::paras::Paras,
     /// The person's messages on their way into a thread (agents/mod.rs `deliver_k`): taken by the hub, not yet logged by the thread's agent, which
     /// logs a message only when it takes it (after an account check, behind a turn). Shown at the end of the thread meanwhile (present/thread.rs).
     incoming: std::sync::Mutex<std::collections::HashMap<String, Vec<(String, String, u64)>>>,
@@ -234,6 +236,7 @@ impl Hub {
         }
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             write_us: AtomicU64::new(0), #[cfg(test)] fail_writes: Default::default(),
+            paras: Default::default(),
             quiet: Default::default(), agents: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub));
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
@@ -595,7 +598,7 @@ impl Hub {
             }).await;
             match wrote {
                 Ok((lines, Ok(first_idx))) => {
-                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
+                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); for c in &batch { hub.paras.committed(&c.events) } }
                     let mut all: Vec<Value> = Vec::with_capacity(total_events);
                     let mut waiters: Vec<(usize, tokio::sync::oneshot::Sender<Result<u64>>)> = Vec::with_capacity(batch.len());
                     for c in batch {
@@ -771,7 +774,7 @@ impl Hub {
     pub fn is_attached(&self, client: u64) -> bool { lock_or_recover(&self.outboxes).contains_key(&client) }
     /// Threads currently shown on any attached, focused client within `alerts::WINDOW_S`.
     pub fn viewed_threads(&self, now: u64) -> std::collections::HashSet<String> { crate::settings::alerts::viewed(&self.desks.live(self), now) }
-    pub fn detach(&self, client: u64) { crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); let no_clients_left = { let mut o = lock_or_recover(&self.outboxes); o.remove(&client); o.is_empty() }; lock_or_recover(&FAR_READS).retain(|(c, _), _| *c != client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } crate::present::screen::trim_on_detach(no_clients_left); }
+    pub fn detach(&self, client: u64) { self.paras.watch(client, None); crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); let no_clients_left = { let mut o = lock_or_recover(&self.outboxes); o.remove(&client); o.is_empty() }; lock_or_recover(&FAR_READS).retain(|(c, _), _| *c != client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } crate::present::screen::trim_on_detach(no_clients_left); }
     /// Installs the pairing registry and the /auth routes (net lane). Call it BEFORE the listener accepts: until then, devices-v1.json read once at start
     /// decides and no /auth route exists. Afterwards the registry decides every request.
     pub fn set_pairing(&self, p: Arc<dyn Pairing>, r: Arc<dyn AuthRoute>) { self.auth.set_pairing(p.clone()); let _ = self.pairing.set(p); let _ = self.auth_route.set(r); }
@@ -1032,8 +1035,9 @@ impl Hub {
     }
     /// A receiver that hears the log's new length after every commit.
     pub fn subscribe(&self) -> broadcast::Receiver<u64> { self.changed.subscribe() }
-    /// Keep the raw log and peer protocols compatible. UI subscribers see only committed messages.
+    /// Keep the raw log and peer protocols compatible. UI subscribers see only committed messages, and a desktop view the finished paragraphs (paras.rs).
     pub async fn live_delta(&self, thread: &str, text: &str) -> Result<()> {
+        self.paras.delta(thread, text); // unmasked: it masks the joined text
         let masked = crate::settings::mask::mask_cow(text); let text: &str = &masked; // settings lane: Hub.tagged (a secret split across two chunks is a known limit, settings/mask.rs)
         lock_or_recover(&self.live).entry(thread.to_string()).or_default().push_str(text);
         if self.frames.receiver_count() > 0 {
@@ -1044,6 +1048,7 @@ impl Hub {
     /// The stream for `thread` ended (its MessagePosted follows or has been committed).
     pub async fn live_end(&self, thread: &str) -> Result<()> {
         lock_or_recover(&self.live).remove(thread);
+        self.paras.end(thread);
         if self.frames.receiver_count() > 0 {
             let _ = self.frames.send(json!({"t":"delta_end","thread":thread}));
         }

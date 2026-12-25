@@ -148,6 +148,12 @@ impl Registry {
         }
         self.entry = row; self.entry_id = key; self.idx = 0;
     }
+    /// A row's id changed and it is the same row (history.rs `land`): a selection in it stays, and a drag goes on.
+    pub fn rename(&mut self, old: &str, new: &str) {
+        for k in self.keyed.iter_mut().chain(self.drag_origin.iter_mut()).flat_map(|(a, b)| [a, b]) { if k.entry == old { k.entry = new.to_string() } }
+        for b in &mut self.blocks { if b.id == old { b.id = new.to_string() } }
+        self.rebuild_index();
+    }
     fn next_idx(&mut self) -> usize { let i = self.idx; self.idx += 1; i }
     /// The asks' cards draw again (the window's own frame): what they drew last is gone.
     pub fn begin_asks(&mut self) { self.blocks.retain(|b| !b.id.starts_with(ASK_ID)); self.rebuild_index(); }
@@ -2576,6 +2582,18 @@ mod tests {
         frame(&mut r, &[("e0", 0, "old one"), ("e1", 0, "old two"), ("e2", 0, "second"), ("e3", 0, "third message")]);
         assert_eq!(select::extract(&r.texts(), &r.sel), "cond\n\nthird", "same text after the shift");
         assert_eq!((r.sel.anchor.block, r.sel.head.block), (2, 3));
+    }
+    #[test] fn a_selection_and_a_drag_go_on_when_the_message_takes_the_row_of_its_paragraphs() {
+        let mut r = Registry::default();
+        r.push_block(info("@paras:t:1", 0, "One line.")); r.push_block(info("@paras:t:1", 1, "Two."));
+        r.select(Selection { anchor: Pos { block: 0, off: 4 }, head: Pos { block: 1, off: 3 } });
+        r.rename("@paras:t:1", "m1");
+        r.begin(); // the next frame draws the whole message
+        for (i, t) in ["One line.", "Two.", "Three."].iter().enumerate() { r.push_block(info("m1", i, t)); }
+        r.resolve();
+        assert_eq!(r.sel, Selection { anchor: Pos { block: 0, off: 4 }, head: Pos { block: 1, off: 3 } });
+        r.extend(Pos { block: 2, off: 5 });
+        assert_eq!(r.sel, Selection { anchor: Pos { block: 0, off: 4 }, head: Pos { block: 2, off: 5 } });
     }
     #[test] fn copying_a_selection_scrolled_off_reads_the_rows_not_drawn() {
         let thread: Vec<Value> = ["one", "two", "three"].iter().enumerate().map(|(i, t)| serde_json::json!({"id": format!("e{}", i + 1), "text": t})).collect();
