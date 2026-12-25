@@ -188,7 +188,7 @@ private struct UsagePlot: View {
                         else { rule(CGPoint(x: x(t), y: r.minY), CGPoint(x: x(t), y: r.maxY), color.opacity(0.55), 1, dash: [2, 3]) }
                     }
                 }
-                for s in shown { usageLine(ctx, r, g, s, s.main ? usageColor(s.slot) : usageColor(s.slot).opacity(0.7), width: s.main ? 2 : 1.5, wash: shown.count == 1 ? 0.26 : shown.count <= 3 ? 0.1 : 0.05, ring: BackplaneDesign.panel) }
+                for s in shown { usageLine(ctx, r, g, s, s.main ? usageColor(s.slot) : usageColor(s.slot).opacity(0.7), width: s.main ? 2 : 1.5, wash: shown.count == 1 ? 0.26 : shown.count <= 3 ? 0.14 : 0.09, ring: BackplaneDesign.panel) }
                 if let moment {
                     rule(CGPoint(x: x(moment), y: r.minY), CGPoint(x: x(moment), y: r.maxY), BackplaneDesign.dim)
                     for s in shown { if let v = said[s.id] { usageDot(ctx, CGPoint(x: x(moment), y: y(v.y)), usageColor(s.slot), BackplaneDesign.panel) } }

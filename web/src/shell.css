@@ -4459,9 +4459,9 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-usage-ahead { stroke-width: 1.5px; stroke-dasharray: 4 4; opacity: .75; }
 .bp-usage-reset { stroke-width: 1px; stroke-dasharray: 2 3; opacity: .55; }
 .bp-usage-mark { stroke-width: 2px; opacity: .8; }
-.bp-usage-wash { opacity: .1; }
+.bp-usage-wash { opacity: .14; }
 .one > svg .bp-usage-wash, .bp-usage-spark .bp-usage-wash { opacity: .26; }
-.lots > svg .bp-usage-wash { opacity: .05; }
+.lots > svg .bp-usage-wash { opacity: .09; }
 .extra .bp-usage-curve { stroke-width: 1.5px; opacity: .7; }
 .bp-usage-dot { position: absolute; width: 8px; height: 8px; border-radius: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 0 2px var(--panel); pointer-events: none; }
 .bp-usage-dot.lone { width: 5px; height: 5px; box-shadow: none; }
