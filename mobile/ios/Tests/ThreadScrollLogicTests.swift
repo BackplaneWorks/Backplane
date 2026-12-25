@@ -230,5 +230,37 @@ check(!ThreadScrollLogic.movedUp(place(400), from: nil), "nor the first look")
 check(!ThreadScrollLogic.movedUp(place(400, visible: 740), from: place(500)), "nor the bars settling as a thread opens")
 check(!ThreadScrollLogic.movedUp(place(-300, 120), from: place(-100, 120)), "nor anything in a list that fits on the screen")
 
+// 12. The end of the list, with the keyboard up: 426 pt between the top of the screen and the composer, 116 of them under the bar.
+func rest(_ offset: Double, _ height: Double, viewport: Double = 426, atEnd: Bool = false, wanted: Bool = false) -> (offset: Double?, atEnd: Bool) {
+    ThreadScrollLogic.settled(offset: offset, contentHeight: height, viewportHeight: viewport, topInset: 116, bottomInset: 0, atEnd: atEnd, wanted: wanted)
+}
+func maxY(_ height: Double, _ viewport: Double, top: Double = 116) -> Double { ThreadScrollLogic.maxOffset(contentHeight: height, viewportHeight: viewport, topInset: top, bottomInset: 0) }
+check(maxY(5890, 426) == 5464, "the last row on the bottom edge")
+check(maxY(200, 426) == -116, "a short list has nowhere to go but its top")
+// a page of 2716 pt lands under a reader at 3006 as a message of 414 pt leaves the end: 5722 was 258 past it
+check(min(3006 + 2716, maxY(5890, 426)) == 5464, "a page landing goes no further than the new end")
+check(ThreadScrollLogic.isAtEnd(contentHeight: 5890, visibleMaxY: 6148, visibleHeight: 310, previouslyAtEnd: false, userScrolling: false), "past the end counts as at it")
+check(rest(5722, 5890) == (5464, true), "so the list itself has to go back", rest(5722, 5890))
+check(rest(5722, 5890, atEnd: true, wanted: true) == (5464, true), "for a reader who follows too")
+check(rest(5464, 5890, atEnd: true, wanted: true) == (nil, true) && rest(5464.6, 5890) == (nil, true), "at its end it stays")
+check(rest(5163, 5890, atEnd: true, wanted: true) == (5464, true), "the keyboard came up (301 pt less room) under a reader at the end: on to it")
+check(rest(5163, 5890, wanted: true) == (nil, false), "one who scrolled up stays where they are")
+check(rest(2000, 5890, atEnd: true) == (nil, false), "a run opened, or a message gone to: it stays, and is no longer at its end")
+check(rest(5450, 5890) == (nil, true), "near enough is at it")
+check(rest(-116, 200, atEnd: true, wanted: true) == (nil, true) && rest(-116, 200) == (nil, true), "a short list rests at its top, which is its end")
+check(rest(40, 200) == (-116, true), "and goes back to it")
+check(rest(-116, 400) == (nil, false), "400 pt of rows in 310 pt of room: its top is not its end")
+check(rest(0, 0, atEnd: true, wanted: true) == (nil, true) && rest(0, 900, viewport: 0, atEnd: false, wanted: true) == (nil, false), "not laid out: nothing to say")
+check(!ThreadScrollLogic.movedUp(place(-41, 790, viewport: 565, visible: 449), from: place(74, 790, viewport: 565, visible: 565)), "the bar's inset arriving late is no scroll")
+
+// 13. VoiceOver or a keyboard scrolling up from the end leaves it at once, or the next words of a reply would take the reader back.
+check(ThreadScrollLogic.leftEnd(place(2100), from: place(2150), roomFor: 2, below: 200), "well above the end: left")
+check(ThreadScrollLogic.leftEnd(place(2298), from: place(2300), roomFor: 2, below: 2), "from its first points, before the next words come")
+check(rest(5454, 5890) == (nil, true), "and one that ends 10 pt up is at the end again")
+check(!ThreadScrollLogic.leftEnd(place(2300), from: place(2340), roomFor: 2, below: 0), "a list going back to its end leaves nothing")
+check(!ThreadScrollLogic.leftEnd(place(2100, 3100), from: place(2150), roomFor: 2, below: 300), "nor rows changing")
+check(!ThreadScrollLogic.leftEnd(place(2100, visible: 400), from: place(2150, visible: 400), roomFor: 0.2, below: 500), "nor the list moving about as the keyboard comes")
+check(!ThreadScrollLogic.leftEnd(place(2100), from: place(2150), roomFor: 0, below: 200), "nor as the thread opens")
+
 print("ThreadScrollLogicTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

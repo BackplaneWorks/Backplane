@@ -2,6 +2,7 @@ import Combine
 import GameController
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import PhotosUI
 import UniformTypeIdentifiers
 import WidgetKit
@@ -1544,6 +1545,29 @@ struct DataNewThreadSheet: View {
     let marks = NSMapTable<NSString, UIView>.strongToWeakObjects()
     func sample() -> DScrollSample? { probe?.scroller.map(DScrollSample.init) }
     func capture() { probe?.capture() }
+    /// The end is where the list is going (ThreadScrollLogic.settled): set with each scroll of ours to it, dropped when the reader or we go elsewhere.
+    var endWanted = true
+    /// Sent with each scroll of ours to the end. It may move nothing (a word more on the last line), and then only this has the list settle.
+    let wants = PassthroughSubject<Void, Never>()
+    func wantEnd() { endWanted = true; wants.send() }
+    /// A finger touched a row, or a run was opened or shut (VoiceOver does so without one): what they look at is what that opened, and if it leaves the
+    /// end below, so do they, before a reply's next words.
+    private(set) var touchedAt: TimeInterval = 0
+    func touched() { touchedAt = ProcessInfo.processInfo.systemUptime }
+    /// UIKit is scrolling the list this moment, for a tap on the status bar, VoiceOver or a keyboard: a scroll of ours would end theirs before it showed.
+    var scrolledForThem: Bool {
+        guard #available(iOS 17.4, *) else { return false }
+        return probe?.scroller?.isScrollAnimating ?? false
+    }
+    /// Puts the list where it belongs, and answers whether its reader is at the end; nil while a finger or a fling has it.
+    func settle(atEnd: Bool) -> Bool? {
+        guard let s = probe?.scroller, !s.isTracking, !s.isDragging, !s.isDecelerating, !scrolledForThem else { return nil }
+        let to = ThreadScrollLogic.settled(offset: s.contentOffset.y, contentHeight: s.contentSize.height, viewportHeight: s.bounds.height,
+                                           topInset: s.adjustedContentInset.top, bottomInset: s.adjustedContentInset.bottom, atEnd: atEnd, wanted: endWanted)
+        endWanted = false
+        if let y = to.offset { s.bounds.origin.y = y }
+        return to.atEnd
+    }
     /// iOS 17 only: SwiftUI reports no scroll geometry there, so the probe reads it from the scroll view.
     let samples = PassthroughSubject<DScrollSample, Never>()
     /// iOS 17 only: true as a drag begins, false once the list is at rest after it.
@@ -1584,6 +1608,16 @@ enum DScrollCompat {
     }()
 }
 
+/// Notes each touch on the list and takes no part in it: it recognizes nothing, and neither stops nor waits for another.
+private final class DTouchNote: UIGestureRecognizer {
+    var note: () -> Void = {}
+    override func canPrevent(_: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by _: UIGestureRecognizer) -> Bool { false }
+    override func touchesBegan(_: Set<UITouch>, with _: UIEvent) { note() }
+    override func touchesEnded(_: Set<UITouch>, with _: UIEvent) { note(); state = .failed }
+    override func touchesCancelled(_: Set<UITouch>, with _: UIEvent) { state = .failed }
+}
+
 struct DPrependProbe: UIViewRepresentable {
     let position: DPrependPosition
     final class View: UIView {
@@ -1608,6 +1642,11 @@ struct DPrependProbe: UIViewRepresentable {
             }
             pending = (rows.sorted { $0.minY < $1.minY }, bounds.height, s.bounds.minY, ProcessInfo.processInfo.systemUptime)
         }
+        private lazy var touches: DTouchNote = {
+            let t = DTouchNote(); t.cancelsTouchesInView = false; t.delaysTouchesEnded = false
+            t.note = { [weak self] in self?.position?.touched() }
+            return t
+        }()
         // iOS 17: one sample a run loop, after layout, never from inside it
         weak var position: DPrependPosition?
         private var watches: [NSKeyValueObservation] = []
@@ -1616,6 +1655,8 @@ struct DPrependProbe: UIViewRepresentable {
         private var settle: Task<Void, Never>?
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            touches.view?.removeGestureRecognizer(touches)
+            if window != nil, let scroller { scroller.addGestureRecognizer(touches) }
             guard DScrollCompat.old else { return }
             watches = []; settle?.cancel()
             pan?.removeTarget(self, action: nil); pan = nil
@@ -1624,10 +1665,16 @@ struct DPrependProbe: UIViewRepresentable {
             watches = [
                 scroller.observe(\.contentOffset) { [weak self] s, _ in MainActor.assumeIsolated { self?.sample(s) } },
                 scroller.observe(\.contentSize) { [weak self] s, _ in MainActor.assumeIsolated { self?.sample(s) } },
+                scroller.observe(\.contentInset) { [weak self] s, _ in MainActor.assumeIsolated { self?.sample(s) } },
             ]
             // the finger itself: a drag let go at rest moves nothing, so the offset cannot tell it ended
             pan = scroller.panGestureRecognizer
             pan?.addTarget(self, action: #selector(panned))
+        }
+        /// The insets the system adds (bars, the keyboard) come through here, and may change nothing else.
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            if DScrollCompat.old, let scroller { sample(scroller) }
         }
         @objc private func panned(_ g: UIPanGestureRecognizer) {
             guard let s = g.view as? UIScrollView else { return }
@@ -1664,7 +1711,10 @@ struct DPrependProbe: UIViewRepresentable {
             guard abs(delta) > 0.25 else { return }
             // Avoid a programmatic scroll animation interrupting deceleration.
             var rect = scroll.bounds
-            rect.origin.y = prior.offset + delta
+            // The end may have come nearer in this same layout (a message went to the queue strip, the keyboard left): never past it.
+            rect.origin.y = min(prior.offset + delta, ThreadScrollLogic.maxOffset(
+                contentHeight: scroll.contentSize.height, viewportHeight: rect.height,
+                topInset: scroll.adjustedContentInset.top, bottomInset: scroll.adjustedContentInset.bottom))
             scroll.bounds = rect
         }
     }
@@ -1682,6 +1732,15 @@ private final class DScrollGeomBox {
     var visibleMaxY: Double = 0
     var visibleHeight: Double = 0
     var contentHeight: Double = 0
+    /// The place before this one, nil after a finger's scroll.
+    var last: ThreadScrollLogic.Place?
+    /// The room the list has, and since when.
+    var room: (place: ThreadScrollLogic.Place, since: TimeInterval)?
+    /// Where the list last came to rest.
+    var rest: ThreadScrollLogic.Place?
+    var settling: Task<Void, Never>?
+    /// `suppressAtEndUpdates` as it is now, for a task that outlives the view value it was made in.
+    var suppressed = false
 }
 
 // The list's one bottom anchor (it opens at the end unless restoring a saved mid-scroll anchor, and keeps the end in view as rows grow),
@@ -1696,15 +1755,56 @@ struct DStick: ViewModifier {
     var onScrollIdle: ((Double, Double) -> Void)? = nil
     @State private var geom = DScrollGeomBox()
     @State private var resting: Task<Void, Never>?
-    @State private var last: ThreadScrollLogic.Place?
     @State private var movedAt: TimeInterval = 0
-    /// A scroll with no finger on the list, once for each: `onUserDragStart` is what a finger's calls.
-    private func fingerless(_ place: ThreadScrollLogic.Place) {
-        defer { last = place }
-        guard !suppressAtEndUpdates, ThreadScrollLogic.movedUp(place, from: last) else { return }
+    /// The list moved or was laid out with no finger on it. A tap on the status bar, VoiceOver and a keyboard scroll so, and take the reader from the end
+    /// as a finger does; for the last two, which have no other way, `onUserDragStart` is called too, once for each scroll.
+    private func atRest(_ place: ThreadScrollLogic.Place) {
         let now = ProcessInfo.processInfo.systemUptime
-        if now - movedAt > 0.3 { onUserDragStart?() }
-        movedAt = now
+        if geom.room.map({ !place.sameRoom($0.place) }) ?? true { geom.room = (place, now) }
+        if !suppressAtEndUpdates, ThreadScrollLogic.movedUp(place, from: geom.last) {
+            if DScrollCompat.fingerless, now - movedAt > 0.3 { onUserDragStart?() }
+            movedAt = now
+            // at once, as with a finger: the next words of a reply would take them back
+            if let position, ThreadScrollLogic.leftEnd(place, from: geom.last, roomFor: position.scrolledForThem ? .infinity : now - (geom.room?.since ?? now), below: geom.contentHeight - geom.visibleMaxY) {
+                position.endWanted = false
+                if atEnd { atEnd = false }
+            }
+        }
+        if let position, geom.rest.map({ !place.sameRoom($0) }) ?? true { position.endWanted = true }
+        geom.last = place
+        settleSoon()
+    }
+    private func settleSoon() {
+        guard let position else { return }
+        geom.settling?.cancel()
+        geom.settling = Task { @MainActor in
+            // again while a finger rests on the list (it may leave without having moved it) or the thread is still being opened, and as long as it is shown
+            while (try? await Task.sleep(for: .milliseconds(120))) != nil, position.probe?.window != nil {
+                guard !geom.suppressed, let end = position.settle(atEnd: atEnd) else { continue }
+                if let last = geom.last { geom.rest = last }
+                if atEnd != end { atEnd = end }
+                return
+            }
+        }
+    }
+    /// A finger took the list: where it goes is the reader's.
+    private func taken() { geom.last = nil; geom.settling?.cancel(); position?.endWanted = false }
+    /// What the list's place says of the end while it moves. A finger leaves it at once. Without one a conversation's list waits until it settles
+    /// (`atRest`); arriving there counts however it happened.
+    private func moved(end: Bool) {
+        guard !suppressAtEndUpdates, end != atEnd else { return }
+        if let position {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard end ? now - movedAt > 0.1 : userScrolling || now - position.touchedAt < 0.5 else { return } // (at the end, but on the way up from it)
+        }
+        atEnd = end
+    }
+    private func sampled(_ s: DScrollSample) {
+        geom.contentHeight = s.contentHeight; geom.visibleHeight = s.visibleMaxY - s.offsetY - s.topInset
+        geom.visibleMinY = s.offsetY + s.topInset; geom.visibleMaxY = s.visibleMaxY
+    }
+    private func place(_ s: DScrollSample) -> ThreadScrollLogic.Place {
+        .init(offset: s.offsetY, height: s.contentHeight, viewport: s.viewportHeight, visible: s.visibleMaxY - s.offsetY - s.topInset)
     }
     private var legacyAtEnd: Bool {
         ThreadScrollLogic.isAtEnd(contentHeight: geom.contentHeight, visibleMaxY: geom.visibleMaxY, visibleHeight: geom.visibleHeight,
@@ -1712,6 +1812,12 @@ struct DStick: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        stuck(content)
+            .onChange(of: suppressAtEndUpdates, initial: true) { _, now in geom.suppressed = now }
+            .onReceive(position?.wants ?? PassthroughSubject()) { if !userScrolling { settleSoon() } }
+            .onDisappear { geom.settling?.cancel() }
+    }
+    @ViewBuilder private func stuck(_ content: Content) -> some View {
         if #available(iOS 18, *), !DScrollCompat.old {
             content
                 .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
@@ -1729,7 +1835,8 @@ struct DStick: ViewModifier {
                                 previouslyAtEnd: atEnd,
                                 userScrolling: false
                             )
-                            if atEnd != settledAtEnd { atEnd = settledAtEnd }
+                            let byHand = oldPhase == .tracking || oldPhase == .interacting || oldPhase == .decelerating
+                            if atEnd != settledAtEnd, settledAtEnd || byHand || position == nil { atEnd = settledAtEnd }
                         }
                         onScrollIdle?(geom.visibleMinY, geom.contentHeight)
                     }
@@ -1751,38 +1858,42 @@ struct DStick: ViewModifier {
                         userScrolling: userScrolling
                     )
                 } action: { _, v in
-                    guard !suppressAtEndUpdates else { return }
-                    if atEnd != v { atEnd = v }
+                    moved(end: v)
                 }
-                // (nothing to report, so no work, while a finger scrolls or for a reader who only has fingers)
+                // (nothing to report, so no work, while a finger scrolls or in a feed with no place to keep)
                 .onScrollGeometryChange(for: ThreadScrollLogic.Place?.self) { g in
-                    DScrollCompat.fingerless && !userScrolling ? .init(offset: g.contentOffset.y, height: g.contentSize.height, viewport: g.containerSize.height,
-                                                                       visible: g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom) : nil
+                    guard !userScrolling, position != nil || DScrollCompat.fingerless else { return nil }
+                    return .init(offset: g.contentOffset.y, height: g.contentSize.height, viewport: g.containerSize.height,
+                                 visible: g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom)
                 } action: { _, now in
-                    if let now { fingerless(now) } else { last = nil }
+                    if let now { atRest(now) } else if userScrolling { taken() }
                 }
         } else {
             content
                 .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
                 .onReceive(position?.samples ?? PassthroughSubject()) { s in
-                    geom.contentHeight = s.contentHeight; geom.visibleHeight = s.viewportHeight
-                    geom.visibleMinY = s.offsetY + s.topInset; geom.visibleMaxY = s.visibleMaxY
+                    sampled(s)
                     // only the reader's own motion leaves the end; arriving there counts however it happened
-                    let end = legacyAtEnd
-                    if DScrollCompat.fingerless, !userScrolling { // no finger says when it ends: it has when no more comes
-                        fingerless(.init(offset: s.offsetY, height: s.contentHeight, viewport: s.viewportHeight, visible: s.visibleMaxY - s.offsetY - s.topInset))
+                    moved(end: legacyAtEnd)
+                    if userScrolling { taken(); return }
+                    atRest(place(s))
+                    if DScrollCompat.fingerless { // no finger says when it ends: it has when no more comes
                         resting?.cancel()
                         resting = Task {
                             guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
                             onScrollIdle?(geom.visibleMinY, geom.contentHeight)
                         }
-                    } else { last = nil }
-                    guard !suppressAtEndUpdates, end != atEnd, end || userScrolling || DScrollCompat.fingerless else { return }
-                    atEnd = end
+                    }
+                }
+                // the keyboard and the composer change the room and may leave both the offset and the rows as they are
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                    guard let position else { return }
+                    DispatchQueue.main.async { if let s = position.sample() { position.samples.send(s) } }
                 }
                 .onReceive(position?.motion ?? PassthroughSubject()) { moving in
                     if userScrolling != moving { userScrolling = moving }
                     if moving { onUserDragStart?(); return }
+                    if let s = position?.sample() { sampled(s); atRest(place(s)) }
                     if !suppressAtEndUpdates, atEnd != legacyAtEnd { atEnd = legacyAtEnd }
                     onScrollIdle?(geom.visibleMinY, geom.contentHeight)
                 }
@@ -2120,10 +2231,9 @@ struct DataThreadView: View {
                     }
                 }
                 .onChange(of: list.last?.id) { _, _ in
-                    if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor) {
-                        var tx = Transaction(); tx.disablesAnimations = true
-                        withTransaction(tx) { proxy.scrollTo("end", anchor: .bottom) }
-                    }
+                    if ThreadScrollLogic.shouldAutoScrollToBottom(
+                        atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor, hasPendingAsk: asking
+                    ) { toEnd(proxy) }
                 }
                 .onChange(of: client.pendingAsk) { _, _ in toAsk(proxy) }
                 .onChange(of: list.count) { _, _ in
@@ -2142,16 +2252,12 @@ struct DataThreadView: View {
                         atEnd: atEnd,
                         userScrolling: userScrolling,
                         restoringAnchor: restoringAnchor,
-                        hasPendingAsk: !client.pendingAsk.isEmpty
-                    ) {
-                        var tx = Transaction(); tx.disablesAnimations = true
-                        withTransaction(tx) { proxy.scrollTo("end", anchor: .bottom) }
-                    }
-                    if expandingInitialWindow {
-                        DispatchQueue.main.async { expandingInitialWindow = false }
-                    }
+                        hasPendingAsk: asking
+                    ) { toEnd(proxy) }
                     toAsk(proxy)
                 }
+                // the whole page is in the list, whether or not that is more rows (one may wait in the queue strip)
+                .onChange(of: fullWindowReady) { _, _ in DispatchQueue.main.async { expandingInitialWindow = false } }
                 .onAppear {
                     if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
                         var tx = Transaction(); tx.disablesAnimations = true
@@ -2170,16 +2276,15 @@ struct DataThreadView: View {
                     toAsk(proxy)
                 }
                 .onChange(of: list.last?.text.count) { _, _ in
-                    if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor) {
-                        var tx = Transaction(); tx.disablesAnimations = true
-                        withTransaction(tx) { proxy.scrollTo("end", anchor: .bottom) }
-                    }
+                    if ThreadScrollLogic.shouldAutoScrollToBottom(
+                        atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor, hasPendingAsk: asking
+                    ) { toEnd(proxy) }
                 }
                 // Search in thread: to the message, loading earlier pages until it is here (a few at most)
                 .task(id: findGo) {
                     guard let m = findGo else { return }
                     for n in 0..<30 {
-                        if list.contains(where: { $0.id == m }) { atEnd = false; mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
+                        if list.contains(where: { $0.id == m }) { atEnd = false; prependPosition.endWanted = false; mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
                         if client.older[id] == nil { notice = "That message is no longer in this thread."; break }
                         // looking for it is asking: once past an earlier failure, and no further than the next (its Retry shows)
                         if n > 0, client.olderFailed.contains(id) { break }
@@ -2188,7 +2293,7 @@ struct DataThreadView: View {
                     }
                     findGo = nil
                 }
-                .onChange(of: openRuns) { _, now in splitRuns.formUnion(now) }
+                .onChange(of: openRuns) { _, now in splitRuns.formUnion(now); prependPosition.endWanted = false; prependPosition.touched() }
                 // over the rows, not one of them: it comes and goes without moving what is being read
                 .overlay(alignment: .top) { DOlderNotice(client: client, thread: id, retry: { readEarlier(retry: true) }) }
                 .overlay(alignment: .bottomTrailing) {
@@ -2198,6 +2303,7 @@ struct DataThreadView: View {
                             restoringAnchor = false
                             anchorEntryId = nil
                             client.updateScrollAnchor(id, entryId: nil, atEnd: true)
+                            prependPosition.endWanted = true
                             withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
                         } label: {
                             Image(systemName: "arrow.down")
@@ -2751,14 +2857,25 @@ struct DataThreadView: View {
         let at = ComposerHandle.view.map { VoiceEdit.chars(text, utf16: $0.selectedRange.location) } ?? VoiceEdit.count(text)
         client.voice.press(id, draft: text, caret: at)
     }
+    /// The approval a tapped notification is for is in this list, so it is gone to and not the end. (One that never comes, or is another thread's, stops nothing.)
+    private var asking: Bool { let e = "ask:" + client.pendingAsk; return !client.pendingAsk.isEmpty && list.contains { $0.id == e } }
     // a tapped notification lands on its approval, once it is loaded
     private func toAsk(_ proxy: ScrollViewProxy) {
+        guard asking else { return }
         let e = "ask:" + client.pendingAsk
-        guard !client.pendingAsk.isEmpty, list.contains(where: { $0.id == e }) else { return }
         restoreTask?.cancel()
         restoringAnchor = false
         client.pendingAsk = ""
+        // Shown where it is, until the list settles there and says whether that is its end: what comes in below does not take it away.
+        if list.last?.id != e { atEnd = false; prependPosition.endWanted = false }
         DispatchQueue.main.async { proxy.scrollTo(e, anchor: .center) }
+    }
+    /// Follow the newest message, at once.
+    private func toEnd(_ proxy: ScrollViewProxy) {
+        prependPosition.wantEnd()
+        guard !prependPosition.scrolledForThem else { return }
+        var tx = Transaction(); tx.disablesAnimations = true
+        withTransaction(tx) { proxy.scrollTo("end", anchor: .bottom) }
     }
     // a command of the composer: the hub runs it; a refusal leaves the draft and says why
     private func run(_ t: String) {
