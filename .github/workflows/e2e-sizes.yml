@@ -18,6 +18,11 @@ on:
       - "scripts/e2e-sizes.sh"
       - ".github/workflows/e2e-sizes.yml"
 env:
+  # rust-cache hashes CARGO* and RUST* variables. Match the jobs that seed
+  # the shared debug caches on main, including their diagnostic settings.
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
 concurrency:
@@ -169,7 +174,7 @@ jobs:
           workspaces: |
             native/host
             native/gpui
-          shared-key: sizes-windows-latest
+          shared-key: windows-smoke  # ci.yml and browser-e2e frames
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: enable lld-link
         run: |
@@ -273,7 +278,7 @@ jobs:
           workspaces: |
             native/host
             native/gpui
-          shared-key: sizes-macos-latest
+          shared-key: browser-e2e-frames
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: build
         run: |
@@ -431,7 +436,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/host
-          shared-key: sizes-hub-mac
+          shared-key: hub-macos-latest  # ci-hub.yml, same native/host dependency graph
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - id: ios-dd-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

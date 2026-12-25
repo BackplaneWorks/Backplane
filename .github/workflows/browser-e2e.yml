@@ -35,7 +35,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: 0
-  CARGO_TERM_COLOR: never
+  CARGO_TERM_COLOR: always
   CARGO_NET_RETRY: 10
   CARGO_PROFILE_DEV_DEBUG: 0
   RUST_BACKTRACE: short
@@ -63,7 +63,9 @@ jobs:
           workspaces: |
             native/host
             native/gpui
-          shared-key: browser-e2e-${{ matrix.mode }}
+          # The non-CEF Windows build matches ci.yml's smoke job. Keep different
+          # features and Linux images separate (rust-cache adds OS and arch).
+          shared-key: ${{ matrix.os == 'windows-latest' && matrix.mode == 'frames' && 'windows-smoke' || format('browser-e2e-{0}', matrix.mode) }}
           save-if: ${{ github.ref == 'refs/heads/main' }}   # only main writes (branches read main's): the repo's 10 GB cache was evicting the release's (docs/release-retro-0.16.0.md)
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.4 }
