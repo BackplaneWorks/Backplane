@@ -16,7 +16,7 @@ git merge-base --is-ancestor "$commit" origin/main || { echo "parity-snapshot: H
 src=$BRANCH/native/host/src/present/viewer_parity_tests.rs
 sed '/^\/\/ ---- branch-only/,$d' "$src" > native/host/src/present/viewer_parity_tests.rs
 grep -q 'mod viewer_parity_tests' native/host/src/present/mod.rs || sed -i 's|^pub mod window;|pub mod window;\n#[cfg(test)] mod viewer_parity_tests;|' native/host/src/present/mod.rs
-cmd="PARITY_MAIN_COMMIT=$commit cargo test --manifest-path native/host/Cargo.toml --bin backplane-hub present::viewer_parity_tests::generate_main_snapshot -- --ignored"
+cmd="cd native/host && PARITY_MAIN_COMMIT=$commit cargo test --bin backplane-hub present::viewer_parity_tests::generate_main_snapshot -- --ignored"
 if [ -n "${PARITY_REMOTE:-}" ]; then
   scripts/bp-build.sh "$PARITY_REMOTE" "$cmd"
   mkdir -p native/host/src/present/testdata

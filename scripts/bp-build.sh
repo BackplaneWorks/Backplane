@@ -1,7 +1,7 @@
 #!/bin/sh
 # Provisional builds and tests on h@backplane, to find failures early. Never a gating result: anything
 # that gates runs once on Boat too. Three slots of 5 GB and 5 cores (scripts/bp-slot.sh): take NO lock, and run focused tests.
-#   scripts/bp-build.sh LANE 'cargo test --manifest-path native/host/Cargo.toml net::'
+#   scripts/bp-build.sh LANE '(cd native/host && cargo test net::)'
 set -eu
 LANE=$1; shift
 REPO=$(git rev-parse --show-toplevel); D=bp-gpui-build/$LANE

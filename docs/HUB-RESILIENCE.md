@@ -56,6 +56,10 @@ The hub serves, the log and the views work, and nothing acts by itself: no agent
 - **A full disk**: writes fail with an error and the log is cut back to its last whole line. The hub still starts and serves what it has (`log writes` is degraded). The guard keeps 32 MB of ballast in `guard/` and gives it back when under 64 MB is free.
 - **A full temp folder** counts as a full disk. On this desktop `/tmp` is a 30 GB RAM tmpfs shared by every agent; when it fills, agents' writes fail with ENOSPC or EDQUOT. A start that fails on either is the machine's fault (exit 75), never the build's. Every 30 s the guard looks at the home's disk and the temp folder; under 1 GiB free, or under 5 % and under 10 GiB, is told once (log, incident, desktop) and again when there is room. While the temp folder is low and the home's disk is not, each hub start (and every agent under it) gets `TMPDIR=<home>/tmp`. `status.json` lists what is low in `low`.
 
+## One worker blocked
+
+The hub's runtime hands the watch over its sockets and timers to another worker before it runs a task, so a blocking call does not freeze every client (`hub_runtime` in `native/host/src/main.rs`). `BACKPLANE_DRIVER_HANDOFF=off` in the hub's environment leaves that out from the next start, without a new build. The start line in `hub.log` says which it is.
+
 ## Health
 
 `GET /healthz` needs no credential and tells nothing private. It is answered before anything else in the hub, and by the bound listener while the hub is still starting.
