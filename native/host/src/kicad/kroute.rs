@@ -737,6 +737,8 @@ impl Grid {
         self.block[(layer * self.ny + y) * self.nx + x] & ZONE_TRACK == 0
     }
 }
+/// Tests: (search with no estimate at all, then every search's steps and the cost of the way it found)
+#[cfg(test)] thread_local! { static SEARCHED: std::cell::RefCell<(bool, Vec<(usize, Option<f32>)>)> = const { std::cell::RefCell::new((false, vec![])) } }
 #[derive(PartialEq)] struct Node(f32, u32);
 impl Eq for Node {}
 impl Ord for Node { fn cmp(&self, o: &Self) -> std::cmp::Ordering { o.0.partial_cmp(&self.0).unwrap_or(std::cmp::Ordering::Equal) } }
@@ -752,6 +754,25 @@ pub fn windows(bb: (f64, f64, f64, f64), ob: Option<(f64, f64, f64, f64)>) -> Ve
         let w = ((bb.0 - m).max(ob.0 - 0.5).min(f.0), (bb.1 - m).max(ob.1 - 0.5).min(f.1), (bb.2 + m).min(ob.2 + 0.5).max(f.2), (bb.3 + m).min(ob.3 + 0.5).max(f.3));
         if f.0 - w.0 > 1.0 || f.1 - w.1 > 1.0 || w.2 - f.2 > 1.0 || w.3 - f.3 > 1.0 { out.push(w) } }
     out
+}
+
+/// At least how much a way from each grid cell to the nearest target cell costs (`target`: is this item of the net one?), whatever the
+/// layer: the eight-way distance over an empty grid. No step costs less than its length and a via only adds, so it is never more than the
+/// true cost and the way found stays a cheapest one. Two passes over the grid, however many pads the net has. Whole ten-thousandths of
+/// a cell (a diagonal step is 1.4142, as in the search), so nothing is lost to rounding on the way. No target on the grid: 0 everywhere.
+fn to_go(gr: &Grid, target: impl Fn(u32) -> bool) -> Vec<f32> {
+    const FAR: u32 = u32::MAX / 2; let (nx, ny) = (gr.nx, gr.ny); let n = nx * ny;
+    let mut d = vec![FAR; n];
+    for (lc, id) in gr.own.iter().enumerate() { if *id != 0 && target(*id) { d[lc % n] = 0 } }
+    for y in 0..ny { for x in 0..nx { let c = y * nx + x; let mut m = d[c];
+        if x > 0 { m = m.min(d[c - 1] + 10_000) }
+        if y > 0 { m = m.min(d[c - nx] + 10_000); if x > 0 { m = m.min(d[c - nx - 1] + 14_142) } if x + 1 < nx { m = m.min(d[c - nx + 1] + 14_142) } }
+        d[c] = m } }
+    for y in (0..ny).rev() { for x in (0..nx).rev() { let c = y * nx + x; let mut m = d[c];
+        if x + 1 < nx { m = m.min(d[c + 1] + 10_000) }
+        if y + 1 < ny { m = m.min(d[c + nx] + 10_000); if x > 0 { m = m.min(d[c + nx - 1] + 14_142) } if x + 1 < nx { m = m.min(d[c + nx + 1] + 14_142) } }
+        d[c] = m } }
+    d.into_iter().map(|v| if v >= FAR { 0.0 } else { (v as f64 * gr.g / 10_000.0) as f32 }).collect()
 }
 
 fn find(u: &mut Vec<usize>, mut i: usize) -> usize { while u[i] != i { u[i] = u[u[i]]; i = u[i] } i }
@@ -924,18 +945,21 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         let src = roots[0]; if roots.iter().all(|r| *r == src) { return Ok(None) }
         let other = (0..own.len()).find(|i| roots[*i] != src).unwrap();
         let what = format!("{} and {}", name(&b.items[own[0]], &b.layers), name(&b.items[own[other]], &b.layers));
-        // the target's box, for the search's estimate
+        // the box round every target, for what a failed search says
         let tb = (0..own.len()).filter(|i| roots[*i] != src).map(|i| b.items[own[i]].shape.bbox()).fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, x| (m.0.min(x.0), m.1.min(x.1), m.2.max(x.2), m.3.max(x.3)));
         let est = |p: P| { let (dx, dy) = ((tb.0 - p.0).max(p.0 - tb.2).max(0.0), (tb.1 - p.1).max(p.1 - tb.3).max(0.0)); (dx.max(dy) + 0.4142 * dx.min(dy)) as f32 };
+        // the search's own estimate: a box round several pads says 0 everywhere between them, and the search would flood it
+        let to_go = to_go(&gr, |id| roots[id as usize - 1] != src);
+        #[cfg(test)] let to_go = if SEARCHED.with_borrow(|t| t.0) { vec![0.0; n] } else { to_go };
         let states = n * nl * 8; let mut cost = vec![f32::MAX; states]; let mut from = vec![u32::MAX; states]; let mut how = vec![0u8; states]; let mut heap = BinaryHeap::new();
         // start: every free cell of the source group, as a move in no direction yet (kept as all eight directions at once)
         for l in 0..nl { if route & 1 << l == 0 { continue } for c in 0..n { let id = gr.own[l * n + c]; if id != 0 && roots[id as usize - 1] == src && gr.block[l * n + c] & TRACK == 0 {
-            for d in 0..8 { let s = (l * n + c) * 8 + d; cost[s] = 0.0; heap.push(Node(est(gr.at(c)), s as u32)) } } } }
+            for d in 0..8 { let s = (l * n + c) * 8 + d; cost[s] = 0.0; heap.push(Node(to_go[c], s as u32)) } } } }
         let no_start = heap.is_empty();
         let (mut goal, mut pops, mut gave_up) = (None, 0usize, false); let steps = o.steps.unwrap_or_else(|| step_budget(n * route.count_ones() as usize));
         while let Some(Node(f, s)) = heap.pop() {
             let s = s as usize; let (lc, d) = (s / 8, s % 8); let (l, c) = (lc / n, lc % n); let gc = cost[s];
-            if f > gc + est(gr.at(c)) + 1e-3 { continue }
+            if f > gc + to_go[c] + 1e-3 { continue }
             let id = gr.own[lc]; if id != 0 && roots[id as usize - 1] != src { goal = Some(s); break }
             pops += 1; if pops > steps || heap.len() >= HEAP_MAX { gave_up = true; break }
             if pops & 4095 == 0 && out_of(o.deadline) { timed_out = true; break }
@@ -948,15 +972,16 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                     let c2 = y as usize * gr.nx + x as usize; if gr.block[l * n + c2] & TRACK != 0 { continue }
                     let fl = gr.block[l * n + c2]; let stepc = if dx * dy != 0 { 1.4142 * g } else { g } as f32 * lm[l] * if fl & POUR != 0 { 3.0 } else { 1.0 } * if fl & NEAR != 0 { 1.08 } else { 1.0 };
                     let nc = gc + stepc + if gc > 0.0 { [0.0, 0.08, 0.35][turn as usize] } else { 0.0 }; let s2 = (l * n + c2) * 8 + nd;
-                    if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = 0; heap.push(Node(nc + est(gr.at(c2)), s2 as u32)) }
+                    if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = 0; heap.push(Node(nc + to_go[c2], s2 as u32)) }
                 }
             }
             for (si, sp) in spans.iter().enumerate().take(250) { if landings[si] & (1 << l) == 0 { continue }
                 if (sp.from..=sp.to).any(|k| gr.block[k * n + c] & (if sp.ty == "VT_MICRO" { UVIA } else { VIA | OWNPAD }) != 0) { continue }
                 for l2 in sp.from..=sp.to { if l2 == l || route & landings[si] & (1 << l2) == 0 || gr.block[l2 * n + c] & TRACK != 0 { continue }
                     // a via costs its detour's worth, more the more layers it drills through
-                    let nc = gc + 1.0 + 0.4 * (sp.to - sp.from) as f32 + rare[si] + if sp.ty != "VT_MICRO" && gr.block[c] & COURT != 0 { 3.0 } else { 0.0 }; for nd in 0..8 { let s2 = (l2 * n + c) * 8 + nd; if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = si as u8 + 1; heap.push(Node(nc + est(gr.at(c)), s2 as u32)) } } } }
+                    let nc = gc + 1.0 + 0.4 * (sp.to - sp.from) as f32 + rare[si] + if sp.ty != "VT_MICRO" && gr.block[c] & COURT != 0 { 3.0 } else { 0.0 }; for nd in 0..8 { let s2 = (l2 * n + c) * 8 + nd; if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = si as u8 + 1; heap.push(Node(nc + to_go[c], s2 as u32)) } } } }
         }
+        #[cfg(test)] SEARCHED.with_borrow_mut(|t| t.1.push((pops, goal.map(|s| cost[s]))));
         let Some(goal) = goal else {
             // Diagnose only a failed search. No obstacle maps or per-node logging in A*.
             if timed_out || out_of(o.deadline) { timed_out = true; break }
@@ -1976,6 +2001,45 @@ mod tests {
         assert_eq!(d["pad_escape_impossible"], false);
         assert!(d["frontier"]["at"][0].as_f64().unwrap() < 2.);
         assert!(e.contains("R1.1 and R2.1") && e.contains("without vias"), "{e}");
+    }
+    /// What each search for `A`'s first connection took (steps, the found way's cost), without an estimate or with it.
+    fn searched(b: &Board, o: &Opts, blind: bool) -> (bool, Vec<(usize, Option<f32>)>) {
+        SEARCHED.set((blind, vec![])); let ok = step(b, "A", o, &mut Value::Null).is_ok(); (ok, SEARCHED.take().1)
+    }
+    /// The estimate is the distance to the nearest target cell: exact over an empty grid, so never more than a way costs.
+    #[test] fn the_estimate_is_the_distance_to_the_nearest_target() {
+        let (nx, ny, g) = (37, 23, 0.025); let mut gr = Grid { x0: 0.0, y0: 0.0, g, nx, ny, nl: 2, block: vec![], own: vec![0; nx * ny * 2] };
+        assert!(to_go(&gr, |_| true).iter().all(|d| *d == 0.0), "no target on the grid: no estimate");
+        let at = [(3usize, 4usize, 0usize), (30, 20, 1), (18, 2, 1), (36, 0, 0)]; for (x, y, l) in at { gr.own[l * nx * ny + y * nx + x] = 2 }
+        gr.own[10 * nx + 10] = 1; // the net's own side: not a target
+        let d = to_go(&gr, |id| id == 2);
+        for y in 0..ny { for x in 0..nx {
+            let near = at.iter().map(|t| { let (a, b) = (x.abs_diff(t.0) as f64, y.abs_diff(t.1) as f64); (a.max(b) + 0.4142 * a.min(b)) * g }).fold(f64::MAX, f64::min);
+            assert!((d[y * nx + x] as f64 - near).abs() < 1e-6, "{x},{y}: {} not {near}", d[y * nx + x]) } }
+    }
+    /// The way found costs the same as one searched with no estimate, on boards with pads, tracks, holes in the way, a plane and vias.
+    #[test] fn the_estimate_never_changes_what_a_way_costs() {
+        let mut found = 0;
+        for seed in 1..=14u64 { let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15); let mut r = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 11) as f64 / (1u64 << 53) as f64 };
+            let four = seed % 3 == 0; let nl = if four { 4 } else { 2 }; let mut items = vec![];
+            for k in 0..14 { let c = P(4.0 * r(), 3.0 * r()); let mut p = pad(&format!("R{k}"), "1", if k < 5 { "A" } else { "B" }, c, 0.1 + 0.25 * r(), 0.1 + 0.25 * r(), (r() * 4.0).floor() * 45.0);
+                if r() < 0.3 { p.layers = (1 << nl) - 1; p.smd = false } else if r() < 0.4 { p.layers = 1 << (nl - 1) } items.push(p) }
+            for _ in 0..6 { let c = P(4.0 * r(), 3.0 * r()); items.push(Item { shape: Shape::Capsule(c, P(c.0 + 1.5 * r(), c.1 + 1.5 * r()), 0.1), layers: 1 << (r() * nl as f64) as usize, net: if r() < 0.3 { "A" } else { "B" }.into(), kind: Kind::Track, of: Default::default(), smd: false }) }
+            let mut b = board(items); if four { b.layers = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].map(String::from).to_vec(); b.spans[0].to = 3; b.planes = 2 }
+            let o = Opts { planes: seed % 2 == 0, ..opts() }; let (blind, sees) = (searched(&b, &o, true), searched(&b, &o, false));
+            assert_eq!(blind.0, sees.0, "board {seed}"); assert_eq!(blind.1.len(), sees.1.len(), "board {seed}: as many windows");
+            for (p, q) in blind.1.iter().zip(&sees.1) { match (p.1, q.1) {
+                (Some(c), Some(d)) => { found += 1; assert!((c - d).abs() < 1e-3, "board {seed}: {d} not {c}"); assert!(q.0 <= p.0, "board {seed}: {} steps, {} blind", q.0, p.0) }
+                (c, d) => assert_eq!(c, d, "board {seed}") } } }
+        assert!(found >= 8, "{found} ways found");
+    }
+    /// A net's search heads for its nearest pad. (An estimate to the one box round all the other pads was 0 between them, and
+    /// the search flooded the whole net: here 2.8 million steps.)
+    #[test] fn a_net_of_many_pads_does_not_flood_the_space_between_them() {
+        let pads: Vec<Item> = [(0.0, 0.0), (8.0, 0.0), (-8.0, 1.0), (1.0, 7.0), (0.5, -7.0), (7.0, 6.0), (-7.0, -6.0)].iter().enumerate()
+            .map(|(i, p)| pad(&format!("R{i}"), "1", "A", P(p.0, p.1), 0.2, 0.2, 0.0)).collect();
+        let (ok, s) = searched(&board(pads), &opts(), false);
+        assert!(ok && s.len() == 1 && s[0].1.is_some(), "{s:?}"); assert!(s[0].0 < 60_000, "{} steps", s[0].0);
     }
     /// A detour wider than 5 mm round the net is found in the wide window, which the board's outline bounds.
     #[test] fn a_long_detour_inside_the_outline() {
