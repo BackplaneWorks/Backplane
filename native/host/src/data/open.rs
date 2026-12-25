@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 /// A part's hash: the first 8 bytes of SHA-256 over its JSON, as hex. Opaque to clients.
 /// Streams JSON directly into the hasher without allocating an intermediate `String`.
-pub fn part_hash(v: &Value) -> String {
+fn part_hash(v: &impl serde::Serialize) -> String {
     struct HashWriter(Sha256);
     impl std::io::Write for HashWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.update(buf); Ok(buf.len()) }
@@ -23,6 +23,14 @@ fn put(out: &mut serde_json::Map<String, Value>, h: &mut serde_json::Map<String,
     let x = part_hash(&v); let send = held(have, key) != Some(x.as_str());
     if send { out.insert(wire.into(), v); }
     h.insert(key.into(), json!(x)); send
+}
+
+fn take_field(page: &mut Value, key: &str) -> Value {
+    page.as_object_mut().and_then(|o| o.remove(key)).unwrap_or(Value::Null)
+}
+
+fn take_array(page: &mut Value, key: &str) -> Vec<Value> {
+    match take_field(page, key) { Value::Array(rows) => rows, _ => Vec::new() }
 }
 
 /// Maximum log delta lines scanned to prove a thread was untouched since `sinceSeq`.
@@ -99,7 +107,7 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
             }
         }
     }
-    let page = entries(hub, &json!({"thread": th, "limit": limit_of(p, 40, 32)})).await?;
+    let mut page = entries(hub, &json!({"thread": th, "limit": limit_of(p, 40, 32)})).await?;
     let mut panels = serde_json::Map::new();
     for (key, m) in [("work", "thread.work"), ("queue", "thread.queue"), ("buy", "thread.buy"), ("rail", "viewer.rail")] {
         // a panel this thread has none of (no folder for a rail) is null, never a failed open
@@ -113,10 +121,10 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     out.insert("sub".into(), json!(subs.next));
     out.insert("seq".into(), json!(final_seq));
     out.insert("epoch".into(), json!(hub.epoch));
-    put(&mut out, &mut h, &have, "@thread", "thread", page["thread"].clone());
-    let list = page["entries"].as_array().cloned().unwrap_or_default();
-    let ids = json!(list.iter().map(|e| e["id"].clone()).collect::<Vec<_>>());
-    if put(&mut out, &mut h, &have, "@ids", "ids", ids) { out.insert("next".into(), page["next"].clone()); }
+    put(&mut out, &mut h, &have, "@thread", "thread", take_field(&mut page, "thread"));
+    let list = take_array(&mut page, "entries");
+    let ids = Value::Array(list.iter().map(|e| e["id"].clone()).collect());
+    if put(&mut out, &mut h, &have, "@ids", "ids", ids) { out.insert("next".into(), take_field(&mut page, "next")); }
     // an entry's hash rides on the entry (`h`), not in the reply's `h`: the client keeps it with the entry, and a warm open costs no list of them
     let sent: Vec<Value> = list.into_iter().filter_map(|mut e| { let x = part_hash(&e); let id = e["id"].as_str().unwrap_or("").to_string();
         (held(&have, &id) != Some(x.as_str())).then(|| { e["h"] = json!(x); e }) }).collect();
@@ -163,10 +171,10 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     }
     let mut projects: Vec<Value> = vec![]; let mut before = Value::Null;
     loop { // every project, a page at a time
-        let mut q = json!({"limit": 200}); if !before.is_null() { q["before"] = before.clone(); }
-        let r = call(hub, c, "projects.list", &q, is_browser).await?;
-        projects.extend(r["projects"].as_array().cloned().unwrap_or_default());
-        before = r["next"].clone(); if before.is_null() || projects.len() > 2000 { break }
+        let mut q = json!({"limit": 200}); if !before.is_null() { q["before"] = before; }
+        let mut r = call(hub, c, "projects.list", &q, is_browser).await?;
+        projects.extend(take_array(&mut r, "projects"));
+        before = take_field(&mut r, "next"); if before.is_null() || projects.len() > 2000 { break }
     }
     let sections = call(hub, c, "sidebar.sections", &sec_q, is_browser).await.unwrap_or(Value::Null);
     subs.next += 1; subs.subs.push((subs.next, Topic::Lists));
@@ -239,7 +247,7 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
         // an idle child whose parent is not listed would stand alone among the project's threads: it comes with its parent's shelf
         ts.retain(|t| { let parent = t["parent"].as_str().unwrap_or(""); parent.is_empty() || listed.contains(parent) || t["state"] != "idle" || t["pinned"] == true });
         let key = format!("p:{id}"); seen.insert(key.clone());
-        let x = part_hash(&json!([pr, ts]));
+        let x = part_hash(&(&pr, &ts));
         if held(&have, &key) != Some(x.as_str()) { rows.push(pr); threads.extend(ts); }
         h.insert(key, json!(x));
     }
@@ -261,9 +269,9 @@ pub fn sub_parts(thread: &str, key: &str, view: &Value, held: &mut HashMap<Strin
     let have = Value::Object(held.iter().map(|(k, v)| (k.clone(), json!(v))).collect());
     let (mut out, mut h) = (serde_json::Map::new(), serde_json::Map::new());
     out.insert("thread".into(), json!(thread)); out.insert("key".into(), json!(key));
-    let mut head = view.clone(); let list = head.as_object_mut().and_then(|o| o.remove("entries")).and_then(|e| e.as_array().cloned()).unwrap_or_default();
+    let mut head = view.clone(); let list = take_array(&mut head, "entries");
     put(&mut out, &mut h, &have, "@head", "head", head);
-    put(&mut out, &mut h, &have, "@ids", "ids", json!(list.iter().map(|e| e["id"].clone()).collect::<Vec<_>>()));
+    put(&mut out, &mut h, &have, "@ids", "ids", Value::Array(list.iter().map(|e| e["id"].clone()).collect()));
     let mut sent = vec![]; let mut now: HashMap<String, String> = h.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
     for mut e in list {
         let x = part_hash(&e); let id = e["id"].as_str().unwrap_or("").to_string();
@@ -274,3 +282,53 @@ pub fn sub_parts(thread: &str, key: &str, view: &Value, held: &mut HashMap<Strin
     *held = now; Value::Object(out)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_project_hash_matches_materialized_json() {
+        let project = json!({"name":"α","id":"p"});
+        for rows in [vec![], vec![json!({"id":"a","info":[null,true,"\n"]}), json!({"id":"b","n":1.25})]] {
+            let old = json!([project, rows]);
+            let pair = (&project, &rows);
+            assert_eq!(serde_json::to_vec(&pair).unwrap(), serde_json::to_vec(&old).unwrap());
+            assert_eq!(part_hash(&pair), part_hash(&old));
+        }
+    }
+
+    #[test]
+    fn owned_pages_keep_order_and_cursor_with_missing_arrays() {
+        let mut projects = vec![];
+        for (mut page, next) in [
+            (json!({"projects":[1,2],"next":"a"}), json!("a")),
+            (json!({"next":"b"}), json!("b")),
+            (json!({"projects":false,"next":"c"}), json!("c")),
+            (json!({"projects":[3]}), Value::Null),
+        ] {
+            projects.extend(take_array(&mut page, "projects"));
+            assert_eq!(take_field(&mut page, "next"), next);
+        }
+        assert_eq!(Value::Array(projects), json!([1,2,3]));
+        let mut page = json!({"thread":{"id":"t"},"next":42});
+        assert_eq!(take_field(&mut page, "thread"), json!({"id":"t"}));
+        assert!(take_array(&mut page, "entries").is_empty());
+        assert_eq!(take_field(&mut page, "next"), json!(42));
+    }
+
+    #[test]
+    fn sub_parts_preserves_cold_and_held_reply_bytes() {
+        let view = json!({"title":"T","entries":[{"id":"a","text":"hello"}],"next":7});
+        let head = json!({"title":"T","next":7});
+        let hashes = json!({"@head":part_hash(&head),"@ids":part_hash(&json!(["a"]))});
+        let cold = json!({"thread":"t","key":"k","head":head,"ids":["a"],
+            "entries":[{"id":"a","text":"hello","h":part_hash(&view["entries"][0])}],"h":hashes});
+        let warm = json!({"thread":"t","key":"k","entries":[],"h":hashes});
+        let mut held = HashMap::new();
+        for expected in [cold, warm] {
+            let actual = sub_parts("t", "k", &view, &mut held);
+            assert_eq!(serde_json::to_vec(&actual).unwrap(), serde_json::to_vec(&expected).unwrap());
+        }
+    }
+}
