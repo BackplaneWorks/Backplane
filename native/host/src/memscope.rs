@@ -393,59 +393,12 @@ fn watch_k(pid: u32, tell: impl Fn(Kill) + Send + 'static) {
         let Some(dir) = dir else { if dbg { eprintln!("memscope: pid {pid}: no scope found") } return };
         if dbg { eprintln!("memscope: pid {pid} in {}", dir.display()) }
         if in_agent_slice(&dir) { let _ = SLICE_DIR.set(dir.parent().map(|p| p.to_path_buf()).unwrap_or_default()); }
-        let ev = dir.join("memory.events");
-        let mut seen = 0; // a new scope: any kill counted there already is one to tell (a fast eater is killed before this first look)
-        let mut big: Option<Big> = None;
-        // the slice's count too: a scope whose last process the kernel killed is gone before its own count can be read (a lone KiCad), and the
-        // slice's (hierarchical) count went up by that kill
-        let pev = dir.parent().map(|p| p.join("memory.events"));
-        let slice_ev = || pev.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        // whether the slice hit its own cap: its local count (memory.events counts every scope in it too, a scope's own cap included)
-        let plocal = dir.parent().map(|p| p.join("memory.events.local"));
-        let slice_oom = || plocal.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| ooms(&s)).unwrap_or(0);
-        let s0 = slice_ev(); let (slice0, slice_oom0) = (kills(&s0), slice_oom());
-        let (mut cap, mut cap_b, mut oom_seen) = (String::new(), 0u64, 0u64);
-        loop {
-            let evs = std::fs::read_to_string(&ev).ok();
-            let Some(k) = evs.as_deref().and_then(kills) else {
-                let s1 = slice_ev();
-                if dbg { eprintln!("memscope: pid {pid}: scope gone (kills seen {seen}, slice {:?} -> {:?}, last biggest {:?})", slice0, kills(&s1), big) }
-                // its last process killed: the scope went with it (so did the watched process); its own counts are gone, the slice's say why
-                if seen == 0 && kills(&s1).zip(slice0).map_or(false, |(now, then)| now > then) && big.is_some() {
-                    // its own counts went with it: the slice's own cap, or near the scope's cap at the last look (sampled every 100 ms, so 80%), or the machine
-                    let w = if slice_oom() > slice_oom0 { Why::Shared } else if cap_b > 0 && big.as_ref().map_or(false, |b| (b.mb << 20) * 10 >= cap_b * 8) { Why::Cap } else { Why::Machine };
-                    tell(Kill { big: big.clone(), cap: cap.clone(), cap_bytes: cap_b, why: w, whole: true });
-                }
-                break // the scope is gone
-            };
-            if k > seen {
-                seen = k;
-                // the watched process itself, or something it started: the largest one was it, or it is gone a moment later
-                let mut whole = big.as_ref().map_or(false, |b| b.pid == pid);
-                for _ in 0..6 { if whole || !alive(pid) { whole = true; break } tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
-                let o = evs.as_deref().and_then(ooms).unwrap_or(0); let so = slice_oom();
-                let w = why((oom_seen, o), (slice_oom0, so)); oom_seen = o;
-                tell(Kill { big: big.clone(), cap: cap.clone(), cap_bytes: cap_b, why: w, whole });
-            }
-            if let Some(b) = std::fs::read_to_string(dir.join("memory.max")).ok().and_then(|s| s.trim().parse::<u64>().ok()) { cap = human(b); cap_b = b } else if cap.is_empty() { cap = scope_max() }
-            big = biggest(&dir).or(big);
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        #[cfg(target_os = "linux")] { let mut said = crate::memwatch::add(dir, pid); while let Some(k) = said.recv().await { tell(k) } }
+        #[cfg(not(target_os = "linux"))] { let _ = (dir, tell); } // never here: no scopes (`on`)
     });
 }
 /// Whether a scope is in the agents' slice (KiCad's own scope is in another: `wrap_helper`).
 fn in_agent_slice(scope: &std::path::Path) -> bool { scope.parent().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy() == slice()) }
-/// Whether `pid` still runs (a zombie waiting to be reaped does not).
-fn alive(pid: u32) -> bool { std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').map(|(_, r)| r.trim_start().chars().next() != Some('Z'))).unwrap_or(false) }
-/// The largest process in a cgroup now.
-fn biggest(dir: &std::path::Path) -> Option<Big> {
-    std::fs::read_to_string(dir.join("cgroup.procs")).ok()?.lines().filter_map(|l| l.trim().parse::<u32>().ok()).filter_map(|p| {
-        let st = std::fs::read_to_string(format!("/proc/{p}/status")).ok()?;
-        let mb = st.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())? >> 10;
-        let name = st.lines().find_map(|l| l.strip_prefix("Name:")).unwrap_or("").trim().to_string();
-        Some(Big { name, pid: p, mb })
-    }).max_by_key(|b| b.mb)
-}
 
 #[cfg(test)]
 mod tests {
