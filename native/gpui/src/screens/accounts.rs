@@ -445,8 +445,7 @@ fn attempt_panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, a: &Va
             .child(button(cx, light, format!("acct-copy-{aid}"), &trs("Copy link"), false, false, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(u2.clone())))));
     }
     if let Some(input) = st.codes.get(&aid).filter(|_| code.is_empty() && ready && !back_here) {
-        let (a1, a2, p2) = (aid.clone(), aid.clone(), pid.to_string());
-        let _ = (&a2, &p2);
+        let a1 = aid.clone();
         col = col.child(div().flex().items_center().gap_2()
             .child(div().flex_1().h(crate::scale::tpx(28.)).px_2().flex().items_center().bg(c("raise")).child(input.clone()))
             .child(button(cx, light, format!("acct-code-{aid}"), &trs("Submit code"), true, false, move |this, cx| respond(this, &a1, cx))));
@@ -740,7 +739,6 @@ pub fn panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, provider: 
 // ---- the chip's menu -------------------------------------------------------------------------------------------------------------------------------
 
 /// The account key: the one menu with the keyboard on its accounts (screens/combo.rs).
-pub fn toggle(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) { this.combo_account(window, cx) }
 /// A row pressed, by the mouse or its digit: a usable account is asked for; one that is not signed in goes to where it is signed in.
 fn press(this: &mut Backplane, row: &MenuRow, cx: &mut Context<Backplane>) {
     if row.usable {

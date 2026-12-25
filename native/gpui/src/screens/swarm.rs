@@ -269,8 +269,7 @@ fn inert(light: bool, label: String) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     div().px_2().py_1().text_size(crate::scale::tpx(12.)).border_1().border_color(c("line")).bg(c("raise")).text_color(c("faint")).opacity(0.6).child(label).into_any_element()
 }
-fn field_box(light: bool, fields: &HashMap<String, FieldSlot>, name: &str, min_h: f32) -> Option<AnyElement> { field_box_w(light, fields, name, min_h, Some(560.)) }
-/// `field_box` that spans its parent (`max` None): the New swarm form's boxes all end on the column's right edge.
+/// A field's box, at most `max` wide or spanning its parent (None): the New swarm form's boxes all end on the column's right edge.
 fn field_box_w(light: bool, fields: &HashMap<String, FieldSlot>, name: &str, min_h: f32, max: Option<f32>) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     fields.get(name).map(|s| div().w_full().when_some(max, |d, m| d.max_w(px(m))).min_h(px(min_h)).px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(s.input.clone()).into_any_element())
@@ -564,7 +563,7 @@ impl Backplane {
             div().flex().flex_col().gap_2().px_3().py_2().border_b_1().border_color(c("line")).bg(c("panel"))
                 .child(picks(cx, light, "swarm-add", add, &self.screens.fields, "safind", "swarm-add-provider", "swarm-add-model", ""))
                 .children(machine_picks(cx, light, "swarm-add", add, "swarm-add-machine", ""))
-                .child(div().flex().gap_2().items_center().children(field_box(light, &self.screens.fields, "sarole", 0.))
+                .child(div().flex().gap_2().items_center().children(field_box_w(light, &self.screens.fields, "sarole", 0., Some(560.)))
                     .child(div().id("swarm-add-cancel").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("raise")).border_color(c("line")).child(trs("Cancel")).on_click(cx.listener(|this, _, _, cx| send(this, "form-close", "@sadd", cx))))
                     .child(div().id("swarm-add-go").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Add")).on_click(cx.listener(move |this, _, _, cx| {
                         let role = this.screens.fields.get("sarole").map(|s| s.input.read(cx).content.to_string()).unwrap_or_default();

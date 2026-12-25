@@ -162,9 +162,7 @@ pub fn grid_size(w: f32, h: f32, cw: f32, lh: f32) -> (u16, u16) {
     let f = |a: f32, b: f32, max: usize| ((a / b.max(1.)).floor().max(1.) as usize).min(max) as u16;
     (f(w, cw, vt::MAX_COLS), f(h, lh, vt::MAX_ROWS))
 }
-/// The panel's place and size in a window of `vw` x `vh`: (x, y, w, h).
-pub fn panel(vw: f32, vh: f32) -> (f32, f32, f32, f32) { panel_in(vw, vh, 0., 0.) }
-/// The same between the sidebar (`left` wide) and the rail (`right`): centred on the thread's column, never over the sidebar (it hung 63 px over it).
+/// The panel's place and size, (x, y, w, h), in a window of `vw` x `vh` between the sidebar (`left` wide) and the rail (`right`): centred on the thread's column, never over the sidebar (it hung 63 px over it).
 pub fn panel_in(vw: f32, vh: f32, left: f32, right: f32) -> (f32, f32, f32, f32) {
     let area = (vw - left - right).max(320.);
     let w = (area - 160.).min(1000.).max(320.).min(area); let h = (vh * 0.48).min(460.).max(180.);

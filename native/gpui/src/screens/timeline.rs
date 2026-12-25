@@ -164,9 +164,7 @@ impl Registry {
     /// Whether a window point is on a block of the surface itself (not in a margin, a gutter or a button between blocks): a double or triple click
     /// selects only there.
     pub fn inside(&self, p: Point<Pixels>, rows_only: bool) -> bool { self.blocks.iter().any(|b| in_scope(b, Some(rows_only)) && b.layout.as_ref().is_some_and(|l| l.bounds().contains(&p))) }
-    /// From the first block of the rows' surface to the end of its last: Select all.
-    pub fn rows_span(&self) -> Option<Selection> { self.span(true) }
-    /// From the first block of a surface (the rows, or the open document's page) to the end of its last.
+    /// From the first block of a surface (the rows, or the open document's page) to the end of its last: Select all.
     pub fn span(&self, rows_only: bool) -> Option<Selection> {
         let first = self.blocks.iter().position(|b| in_scope(b, Some(rows_only)))?; let last = self.blocks.iter().rposition(|b| in_scope(b, Some(rows_only)))?;
         Some(Selection { anchor: Pos { block: first, off: 0 }, head: Pos { block: last, off: self.blocks[last].text.len() } })
@@ -262,11 +260,9 @@ impl Registry {
         }
         anchor.zip(head).map_or(String::new(), |(anchor, head)| select::extract(&texts, &Selection { anchor, head }))
     }
-    pub fn anchor(&self) -> Selection { self.sel }
     pub fn texts(&self) -> Vec<Text> { self.blocks.iter().map(|b| Text { text: b.text.clone(), entry: b.entry, more: b.more.clone() }).collect() }
     /// The position under a window point: inside a block its character; elsewhere the nearest block, above it its start, below its end.
-    pub fn hit(&self, p: Point<Pixels>) -> Option<Pos> { self.hit_scoped(p, None) }
-    /// Like `hit`, optionally restricted to timeline row blocks (`Some(true)`) or doc/outside blocks (`Some(false)`).
+    /// Optionally restricted to timeline row blocks (`Some(true)`) or doc/outside blocks (`Some(false)`).
     pub fn hit_scoped(&self, p: Point<Pixels>, rows_only: Option<bool>) -> Option<Pos> {
         let matches = |b: &Info| in_scope(b, rows_only);
         // the block under the point first (a table's cells share a row, so distance alone would pick the first), else the nearest
@@ -642,9 +638,6 @@ impl BlockLayout {
     pub fn line_height(&self) -> Pixels {
         match self { Self::Text(l) => l.line_height(), Self::Flow(l) => l.line_height }
     }
-    pub fn index_for_position(&self, p: Point<Pixels>) -> Result<usize, usize> {
-        match self { Self::Text(l) => l.index_for_position(p), Self::Flow(l) => l.index_for_position(p) }
-    }
     pub fn closest_index_for_position(&self, p: Point<Pixels>) -> Result<usize, usize> {
         match self { Self::Text(l) => l.closest_index_for_position(p), Self::Flow(l) => l.index_for_position(p) }
     }
@@ -670,7 +663,6 @@ pub struct FlowLine {
     pub height: Pixels,
     pub text_y: Pixels,
     pub range: Range<usize>,
-    pub has_chip: bool,
     pub items: Vec<FlowItem>,
 }
 
@@ -832,7 +824,6 @@ struct BuiltLine {
     height: Pixels,
     text_y: Pixels,
     range: Range<usize>,
-    has_chip: bool,
     items: Vec<BuiltItem>,
 }
 
@@ -1038,7 +1029,7 @@ impl FlowText {
 
         for hl in hard_lines {
             if hl.pieces.is_empty() {
-                built_lines.push(BuiltLine { top: y, height: lh, text_y: px(0.), range: hl.range.clone(), has_chip: false, items: Vec::new() });
+                built_lines.push(BuiltLine { top: y, height: lh, text_y: px(0.), range: hl.range.clone(), items: Vec::new() });
                 y += lh;
                 continue;
             }
@@ -1139,7 +1130,7 @@ impl FlowText {
                     }
                 }
                 max_w = max_w.max(x.ceil());
-                built_lines.push(BuiltLine { top: y, height: line_h, text_y, range: line_byte_range, has_chip, items: merged });
+                built_lines.push(BuiltLine { top: y, height: line_h, text_y, range: line_byte_range, items: merged });
                 y += line_h;
             }
         }
@@ -1200,7 +1191,7 @@ impl Element for FlowText {
                     FlowItem::Chip { rect, range, amp, label, amp_x, label_x, paint }
                 }
             }).collect();
-            FlowLine { top, height: vl.height, text_y: vl.text_y, range: vl.range, has_chip: vl.has_chip, items }
+            FlowLine { top, height: vl.height, text_y: vl.text_y, range: vl.range, items }
         }).collect();
         let layout = FlowLayout { bounds, line_height: built.lh, text_len: self.text_len, lines };
 
@@ -2174,7 +2165,7 @@ impl Backplane {
     }
     /// Select all (the right-click menu): every block of the thread's rows on screen, and the asks' cards under them.
     pub(crate) fn timeline_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let all = self.screens.reg.borrow().rows_span();
+        let all = self.screens.reg.borrow().span(true);
         if let Some(s) = all { self.screens.reg.borrow_mut().select(s); self.timeline_selection_made(window, cx); }
         self.notify_sel(true, cx);
     }

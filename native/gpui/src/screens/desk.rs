@@ -189,7 +189,7 @@ pub fn deep_link_url(f: &Value) -> String {
 
 /// Parse a `backplane://` / `bpgpui://` / `backplane-gpui://` deep-link URL into a structured `NotifyTarget`.
 pub fn parse_target_url(url: &str) -> Option<NotifyTarget> {
-    use super::linkroute::unpct as pct_decode;
+    use crate::viewers::downloads::unpct as pct_decode;
     let raw = url.trim();
     if !crate::pairing::is_open_link(raw) { return None }
     let rest = ["backplane://", "bpgpui://", "backplane-gpui://"] // i18n-ok: protocol schemes

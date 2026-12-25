@@ -67,14 +67,13 @@ fn reference(dir: &str, wav: &Path) -> String {
 
 const NONE: &str = "http://127.0.0.1:9/v1";
 
-fn live_run(dir: &str, wav: &Path, extra: &[&str], feed: impl FnOnce(&mut Run)) -> Run {
+fn live_run(dir: &str, extra: &[&str], feed: impl FnOnce(&mut Run)) -> Run {
     let mut args = vec!["live", "--engine", "local", "--local-dir", dir, "--source", "stdin"];
     args.extend_from_slice(extra);
     let mut r = Run::new(&args, NONE, &[]);
     feed(&mut r);
     let code = r.done();
     assert_eq!(code, 0, "{:?}", r.names());
-    let _ = wav;
     r
 }
 
@@ -97,7 +96,7 @@ fn live_in_real_time_hyps_settle_into_a_done_with_real_words() {
         let pcm = pcm_of(wav);
         // real time, 100 ms at a time, then a second of silence
         let all = [pcm, vec![0u8; 32000]].concat();
-        let r = live_run(&dir, wav, &[], |r| {
+        let r = live_run(&dir, &[], |r| {
             let t0 = Instant::now();
             for (i, c) in all.chunks(3200).enumerate() {
                 r.write(c);
@@ -140,7 +139,7 @@ fn a_resident_server_decodes_for_live_and_file_and_a_session_without_it_loads_it
     // a live session and a ring's file at once, both through the one recognizer
     let p = wav.to_str().unwrap();
     let mut f = Run::new(&["file", p, "--engine", "local", "--local-dir", &dir, "--server", sock], NONE, &[]);
-    let r = live_run(&dir, wav, &["--server", sock], |r| {
+    let r = live_run(&dir, &["--server", sock], |r| {
         r.write(&all);
         r.close_stdin();
     });
@@ -153,7 +152,7 @@ fn a_resident_server_decodes_for_live_and_file_and_a_session_without_it_loads_it
     let ft = f.events()[1]["text"].as_str().unwrap().to_string();
     assert!(overlap(&ft, &want) >= 0.9, "{ft:?} against {want:?}");
     // no server there: the session builds its own
-    let r = live_run(&dir, wav, &["--server", &format!("{sock}.none")], |r| {
+    let r = live_run(&dir, &["--server", &format!("{sock}.none")], |r| {
         r.write(&all);
         r.close_stdin();
     });

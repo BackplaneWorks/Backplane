@@ -562,7 +562,6 @@ impl Tab {
         self.host(|h| { h.notify_screen_info_changed(); h.was_resized(); });
     }
     pub fn resize_ms(&self) -> f64 { *self.resize_done.lock().unwrap() }
-    fn resize_ms_cell(&self) -> Arc<Mutex<f64>> { self.resize_done.clone() }
     /// windowed: click at (x, y) and time how long until that pixel of Chromium's window changes (written to `out`, ms; the e2e's latency probe)
     pub fn probe_click(&self, x: i32, y: i32, out: Arc<Mutex<f64>>) {
         let w = self.native(); let before = native::pixel(w, x, y); *out.lock().unwrap() = -1.0;
@@ -635,7 +634,7 @@ impl Tab {
             if *last != (r.w, r.h) { let first = *last == (0, 0); *last = (r.w, r.h); if first { return self.place_now(w, Some(r)) }
                 // native::inner_size is only implemented on Linux/X11 (returns None on Windows/macOS).
                 if cfg!(target_os = "linux") {
-                    let (t0, done, want) = (std::time::Instant::now(), self.resize_ms_cell(), (r.w, r.h));
+                    let (t0, done, want) = (std::time::Instant::now(), self.resize_done.clone(), (r.w, r.h));
                     std::thread::spawn(move || { while t0.elapsed().as_secs() < 2 { if native::inner_size(w) == Some(want) { *done.lock().unwrap() = t0.elapsed().as_secs_f64() * 1e3; return } std::thread::sleep(std::time::Duration::from_millis(1)); } });
                 } } }
         self.place_now(w, r)

@@ -296,20 +296,7 @@ fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: 
     } else {
         d.border_color(gpui::transparent_black()).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
     };
-    let cmd = std::cell::RefCell::new(Some(cmd));
-    d.child(label).on_click(cx.listener(move |this, _, _, cx| { if let Some(Command::Action(a, v)) = cmd.borrow().as_ref().map(|c| match c { Command::Action(a, v) => Command::Action(a.clone(), v.clone()), _ => Command::Page(String::new()) }) { if a == "studio-png" { this.studio_action("png",cx); return; } let _ = this.tx.try_send(Command::Action(a, v)); } cx.notify(); })).into_any_element()
-}
-
-/// Mech: a chip per part over the part's 3D; the bar stays on the header's line, and empty/loading states sit centred in the pane body below it.
-pub(crate) fn mech_controls(viewer: &Value) -> Vec<crate::pane_tool::PaneTool<Command>> {
-    use crate::pane_tool::PaneTool;
-    let mut controls: Vec<_> = mech_parts(viewer).into_iter().enumerate().map(|(i, part)| {
-        let mut tool = PaneTool::new(format!("mech-part-{i}"), part.label, Command::Action("mech-part".into(), part.value));
-        tool.active = part.on;
-        tool
-    }).collect();
-    controls.push(PaneTool::new("mech-refresh", trs("Refresh"), Command::Action("mech-refresh".into(), String::new())));
-    controls
+    d.child(label).on_click(cx.listener(move |this, _, _, cx| { if let Command::Action(a, v) = &cmd { if a == "studio-png" { this.studio_action("png",cx); return; } let _ = this.tx.try_send(Command::Action(a.clone(), v.clone())); } cx.notify(); })).into_any_element()
 }
 
 /// A download the hub offers (`down`, a hub address, and `downName`): the Mech part on show (`viewer.mech`) or a part of its list.
@@ -657,8 +644,6 @@ pub fn diff_controls(diff: &Value) -> Vec<(&'static str, &'static str, &'static 
 
 /// The room (px) the pane's controls take in a page's top right corner, left free by the 3D page's own floating tools.
 pub const CORNER_ROOM: f32 = 182.0;
-/// What the Boards menu's button adds to that room on 3D (its 260 px and the gap after it), so the view buttons wrap before it, never under it.
-pub const BOARDS_ROOM: f32 = 266.0;
 /// The pane's own controls, at the end of the page's toolbar row: where the page comes from (another machine's thread: "desktop: boards/x.kicad_pcb"),
 /// Open in KiCad (while there is a board or schematic) and Close. They were the tab bar's; the rail picks the page now.
 /// Explicit two-segment `[ Viewer | KiCad ]` mode switcher so the user always sees both modes and which one is active
@@ -913,14 +898,6 @@ fn close_only(cx: &mut Context<Backplane>, light: bool, page: Option<&str>) -> i
     let button = match page { Some(page) => crate::ui::with_rect(button, || format!("pane-close:{page}")), None => button };
     crate::ui::with_rect(button, || "ui:CloseViewer".to_string()).size(crate::scale::tpx(super::head::BTN_H)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&trs("Close the viewer"), "", light))
         .child(crate::art::icon("x", 14., c("dim"))).on_click(cx.listener(|this, _, _, cx| { this.screens.rail_pending = Some(String::new()); this.screens.rail_at = Some(std::time::Instant::now()); let _ = this.tx.try_send(close()); cx.notify(); }))
-}
-/// The 3D page's corner: the Boards menu (a project with several boards) before the pane's own controls.
-fn with_boards(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &super::plotview::PlotView, actions: AnyElement) -> AnyElement {
-    match crate::viewers::boards::picker(cx, light, viewer, &pv.boards) { Some(b) => div().flex().items_center().gap_1().child(b).child(actions).into_any_element(), None => actions }
-}
-/// A page drawn to its edges with the pane's controls over its top right corner.
-fn in_corner(page: AnyElement, actions: AnyElement) -> AnyElement {
-    div().relative().size_full().child(page).child(div().absolute().top_1().right_2().flex().justify_end().max_w(px(CORNER_ROOM + 440.)).child(actions)).into_any_element()
 }
 /// The 3D page before its first picture: the model's own ground (the viewer background setting, raster::Backdrop) with what it waits for and elapsed
 /// seconds centred in its middle, so the picture replaces it in place instead of a line of text on the panel's ground.
@@ -1607,10 +1584,7 @@ pub(super) fn review_body(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut t
     if blocks.is_empty() { col = col.child(div().text_color(c("dim")).child(if review["busy"] == true { trs("Working…") } else { trs(&string(review, "note")) })); }
     else {
         let parsed = parsed.doc(&format!("doc:review:{slot}:{page}"), &blocks);
-        let mut body = div().flex().flex_col().gap_3()
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
-            .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx)));
+        let mut body = doc_text(cx, div().flex().flex_col().gap_3());
         for el in timeline::blocks(cx, reg, light, &parsed, "review") { body = body.child(el); }
         col = col.child(body);
     }
@@ -1618,10 +1592,7 @@ pub(super) fn review_body(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut t
         col = col.child(doc_text(cx, div().text_color(c("dim"))).child(timeline::line_text(reg, light, trs(&string(&review["release"], "note")), "")));
         let nodes = review["release"]["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
         let parsed = parsed.doc(&format!("doc:release:{slot}:{page}"), nodes);
-        let rel = div().flex().flex_col().gap_3()
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
-            .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx)))
+        let rel = doc_text(cx, div().flex().flex_col().gap_3())
             .children(timeline::blocks(cx, reg, light, &parsed, "release"));
         col = col.child(rel);
     }
@@ -2317,16 +2288,10 @@ mod tests {
         // a frame accepted but not decoded yet: the page still holds nothing (or the old key), so it is not ready
         assert!(!solid_ready("2|/a|", "")); assert!(!solid_ready("2|/b|", "2|/a|"));
     }
-    #[test] fn mech_controls_keep_part_paths_and_the_refresh_action() {
+    #[test] fn mech_parts_keep_their_paths_and_which_one_is_on() {
         let viewer = serde_json::json!({"mech":{"parts":[{"label":"Shell","value":"mech/body.step","on":true}]}});
-        let tools = mech_controls(&viewer);
-        assert_eq!(tools.len(), 2);
-        let expected = [("mech-part-0", "Shell".to_owned(), true, "mech-part", "mech/body.step"),
-            ("mech-refresh", trs("Refresh"), false, "mech-refresh", "")];
-        for (tool, (id, label, active, action, value)) in tools.iter().zip(expected) {
-            assert_eq!((&*tool.id, &tool.label, tool.active, tool.enabled), (id, &label, active, true));
-            assert!(matches!(&tool.action, Command::Action(a, v) if a == action && v == value));
-        }
+        let parts = mech_parts(&viewer);
+        assert_eq!(parts.iter().map(|p| (p.label.as_str(), p.value.as_str(), p.on)).collect::<Vec<_>>(), [("Shell", "mech/body.step", true)]);
     }
 
 

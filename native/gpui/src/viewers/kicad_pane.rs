@@ -231,7 +231,7 @@ pub fn frame_for(open: &str) -> &'static str { match open { "schematic" => "SCH"
 /// KiCad to show its PCB editor, which mapped over the Files pane when the pane's KiCad belonged to another page.) Pure.
 pub fn rail_frame(page: &str) -> Option<&'static str> { matches!(page, "board" | "schematic" | "3d").then(|| frame_for(page)) } // i18n-ok: rail page kinds
 
-fn is_abs_path(s: &str) -> bool {
+pub(super) fn is_abs_path(s: &str) -> bool {
     s.starts_with('/') || s.starts_with('\\')
         || (s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' && matches!(s.as_bytes()[2], b'/' | b'\\'))
 }
@@ -645,7 +645,6 @@ impl HostSends {
     pub fn next_look(&self) -> Option<std::time::Instant> {
         self.retry_at.or_else(|| (self.inflight > 0).then(|| self.sent_at.map(|t| t + std::time::Duration::from_millis(HOST_LOST_MS))).flatten())
     }
-    /// A new hub (reconnected): nothing of the old one's is in flight.
     /// A new hub (reconnected): nothing of the old one's is in flight, and nothing it refused is sent again (the reattach's own
     /// placement is the latest from here).
     /// Answers the latest push it drops (kicad_rejoin sends a hide again when no pane will push).

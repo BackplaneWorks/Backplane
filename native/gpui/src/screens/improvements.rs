@@ -62,10 +62,9 @@ pub struct Imp {
     /// A test hook only (script op `runtime`): the permission mode to give the hand-off thread before its turn. Unset, the thread has the normal configuration.
     runtime: Option<String>,
     modes_sent: bool,
-    /// the hub's project rows for the search in `find` (newest question wins: `pick_seq`), and whether its remembered choice was taken for this draft
+    /// the hub's project rows for the search in `find` (newest question wins: `pick_seq`)
     picks: Vec<Value>,
     pick_seq: u64,
-    picked: bool,
     /// the words last searched: the box notifies on every blink and focus, and only new words are asked (each question waits in `next`, which is bounded)
     find_q: Option<String>,
 }
@@ -74,7 +73,7 @@ impl Imp {
     pub fn new(drafts_path: &Path, target: Option<super::attach::Target>) -> Self {
         let scope = target.as_ref().map_or("offline".to_string(), |t| t.addr.clone());
         Self { open: false, draft: Draft::default(), loaded: false, inputs: None, ctx: Value::Null, projects: vec![], note: String::new(), busy: false, hidden: false, xid: None, rec: None, rec_text: String::new(),
-            next: HashMap::new(), seq: 0, dir: drafts_path.with_file_name("gpui-improvements"), scope, target, diag: String::new(), url: String::new(), review_open: false, flushing: false, syncing: false, shot: None, auto_shot: false, origin: (String::new(), String::new()), evidence_ok: false, previewed: false, focus_pending: false, runtime: None, modes_sent: false, picks: vec![], pick_seq: 0, picked: false, find_q: None }
+            next: HashMap::new(), seq: 0, dir: drafts_path.with_file_name("gpui-improvements"), scope, target, diag: String::new(), url: String::new(), review_open: false, flushing: false, syncing: false, shot: None, auto_shot: false, origin: (String::new(), String::new()), evidence_ok: false, previewed: false, focus_pending: false, runtime: None, modes_sent: false, picks: vec![], pick_seq: 0, find_q: None }
     }
     /// Retarget improvements uploads and local drafts folder when switching hubs in-process.
     pub fn retarget(&mut self, drafts_path: &Path, target: Option<super::attach::Target>) {
@@ -140,7 +139,7 @@ fn find(this: &mut Backplane, q: &str, cx: &mut Context<Backplane>) {
 /// The project the request goes to, as a row: this machine's from the context, a linked machine's from the search.
 fn chosen(imp: &Imp) -> Option<Project> {
     let id = &imp.draft.project; if id.is_empty() { return None }
-    imp.projects.iter().find(|p| &p.id == id).cloned().or_else(|| imp.picks.iter().find(|p| p["id"].as_str() == Some(id)).map(|p| Project { id: id.clone(), title: s(p, "title"), root: s(p, "root") }))
+    imp.projects.iter().find(|p| &p.id == id).cloned().or_else(|| imp.picks.iter().find(|p| p["id"].as_str() == Some(id)).map(|p| Project { id: id.clone(), title: string(p, "title"), root: string(p, "root") }))
 }
 /// A box was edited by the person. A box set by the code (loading a draft) changes nothing.
 fn edited(this: &mut Backplane, which: u8, text: String, cx: &mut Context<Backplane>) {
@@ -244,7 +243,7 @@ pub fn answered(this: &mut Backplane, id: u64, reply: Value, cx: &mut Context<Ba
             if !imp.draft.writer_project.is_empty() && imp.draft.writer.is_none() && !imp.projects.iter().any(|p| p.id == imp.draft.writer_project) { imp.draft.writer_project.clear(); }
             if imp.draft.writer_project.is_empty() {
                 let work: Vec<&Project> = imp.projects.iter().filter(|p| p.id != "scratch" && !p.root.is_empty()).collect();
-                let src = s(&r, "project");
+                let src = string(&r, "project");
                 // the Backplane source project first (backplane-gpui), then the project the person is in, then the only one there is
                 imp.draft.writer_project = backplane_project(&imp.projects).filter(|b| work.iter().any(|p| p.id == b.id)).map(|p| p.id.clone())
                     .or_else(|| work.iter().find(|p| p.id == src).map(|p| p.id.clone())).or_else(|| (work.len() == 1).then(|| work[0].id.clone())).unwrap_or_default();
@@ -256,7 +255,7 @@ pub fn answered(this: &mut Backplane, id: u64, reply: Value, cx: &mut Context<Ba
             match then { Then::Review => preview_step(this, cx), Then::Write => prompt_step(this, cx) }
         }
         Next::Preview => {
-            let (body, url) = (s(&r, "body"), s(&r, "url"));
+            let (body, url) = (string(&r, "body"), string(&r, "url"));
             let imp = &mut this.screens.imp;
             // an older answer for text the person has since edited is dropped
             if !imp.draft.report.is_empty() && imp.draft.report != body { return }
@@ -269,17 +268,17 @@ pub fn answered(this: &mut Backplane, id: u64, reply: Value, cx: &mut Context<Ba
             let _ = save_now(this);
         }
         Next::Template => {
-            let t = s(&r, "template");
+            let t = string(&r, "template");
             let imp = &mut this.screens.imp;
             imp.draft.forget_report(); imp.draft.report = t.clone(); imp.draft.issue_body = t.clone(); imp.previewed = false; imp.review_open = true; imp.evidence_ok = false; imp.busy = false;
             /* i18n-ok: drawn through tr */ imp.note = "Fill the unknown fields in this editable template, then press Review issue.".into();
             if let Some(e) = imp.inputs.as_ref().map(|i| i.review.clone()) { set_box(this, &e, &t, cx); }
             let _ = save_now(this);
         }
-        Next::Prompt => { let prompt = s(&r, "prompt"); writer_init(this, prompt, cx); }
+        Next::Prompt => { let prompt = string(&r, "prompt"); writer_init(this, prompt, cx); }
         Next::WCreate => {
             let thread = this.screens.imp.draft.writer.as_ref().map(|w| w.thread()).unwrap_or_default();
-            /* i18n-ok: drawn through tr */ if s(&r, "thread") != thread { return fail(this, "The hub did not confirm the report thread. Retry the same writer.".into(), cx) }
+            /* i18n-ok: drawn through tr */ if string(&r, "thread") != thread { return fail(this, "The hub did not confirm the report thread. Retry the same writer.".into(), cx) }
             if let Some(w) = this.screens.imp.draft.writer.as_mut() { w.created = true; }
             let _ = save_now(this); advance_writer(this, cx);
         }
@@ -294,7 +293,7 @@ pub fn answered(this: &mut Backplane, id: u64, reply: Value, cx: &mut Context<Ba
             let _ = save_now(this);
         }
         Next::Load => {
-            let body = s(&r, "body");
+            let body = string(&r, "body");
             /* i18n-ok: drawn through tr */ if r["done"] != true { return fail(this, "The report agent is still working. Open its thread for questions, then load the report when it finishes.".into(), cx) }
             /* i18n-ok: drawn through tr */ if body.trim().is_empty() || body.len() > MAX_BODY { return fail(this, "No complete report is available. Open the report thread and check the agent response.".into(), cx) }
             let imp = &mut this.screens.imp; imp.busy = false;
@@ -305,7 +304,7 @@ pub fn answered(this: &mut Backplane, id: u64, reply: Value, cx: &mut Context<Ba
         }
         Next::ICreate => {
             let want = made_thread(&this.screens.imp.draft.project, &this.screens.imp.draft.key);
-            /* i18n-ok: drawn through tr */ if s(&r, "thread") != want { return fail(this, "The hub did not confirm this conversation. Retry Send.".into(), cx) }
+            /* i18n-ok: drawn through tr */ if string(&r, "thread") != want { return fail(this, "The hub did not confirm this conversation. Retry Send.".into(), cx) }
             this.screens.imp.draft.thread = want; let _ = save_now(this); advance_internal(this, cx);
         }
         Next::ICtx => match r["accountBinding"].as_str() {
@@ -316,13 +315,11 @@ pub fn answered(this: &mut Backplane, id: u64, reply: Value, cx: &mut Context<Ba
         Next::Picks => {
             let imp = &mut this.screens.imp; if id != imp.pick_seq { return }
             imp.picks = r["projects"].as_array().cloned().unwrap_or_default();
-            let last = s(&r, "project");
-            let _ = last; // the project is Backplane's own: the remembered choice no longer moves it
         }
         Next::Remember => {}
         Next::ITurn => {
             let thread = this.screens.imp.draft.thread.clone();
-            this.screens.imp.draft.accepted = true; this.screens.imp.picked = false; let _ = save_now(this);
+            this.screens.imp.draft.accepted = true; let _ = save_now(this);
             let _ = this.tx.try_send(Command::Select(thread));
             /* i18n-ok: drawn through tr */ let imp = &mut this.screens.imp; imp.forget_files(); imp.draft = Draft::default(); imp.busy = false; imp.open = false; imp.note = "Request sent. Opening the new thread.".into();
             fill_boxes(this, cx);
@@ -330,7 +327,6 @@ pub fn answered(this: &mut Backplane, id: u64, reply: Value, cx: &mut Context<Ba
     }
     cx.notify();
 }
-fn s(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or("").to_string() }
 /// How many of the search's projects the panel shows.
 const PICK_ROWS: usize = 8;
 
@@ -642,7 +638,7 @@ pub fn act(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
         "open-github" => return open_github(this, cx),
         _ if id.starts_with("proj:") && !locked && this.screens.imp.draft.thread.is_empty() => {
             // a key from a Send that made no thread is dropped with the old choice: the next Send makes its thread in this project
-            let p = id[5..].to_string(); if this.screens.imp.draft.project != p { this.screens.imp.draft.key.clear(); } this.screens.imp.draft.project = p.clone(); this.screens.imp.picked = true;
+            let p = id[5..].to_string(); if this.screens.imp.draft.project != p { this.screens.imp.draft.key.clear(); } this.screens.imp.draft.project = p.clone();
             ask(this, "improvements.project", json!({"project": p}), Next::Remember, cx); // remembered for the next request
         }
         _ if id.starts_with("wproj:") && !locked => { let d = &mut this.screens.imp.draft; d.writer_project = id[6..].to_string(); d.forget_report(); this.screens.imp.review_open = false; }
@@ -720,7 +716,7 @@ fn all_controls(imp: &Imp) -> Vec<(String, String)> {
     /* i18n-ok: e2e control labels */ if capture::unavailable().is_none() { v.push(("record", "Record screen")); }
     /* i18n-ok: e2e control labels */ if !d.recording.is_empty() { v.extend([("rec-play", "Play recording"), ("chk-rec", "Attach recording"), ("rec-discard", "Discard recording")]); }
     let mut out: Vec<(String, String)> = v.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-    /* i18n-ok: e2e control labels */ if d.internal { out.extend(imp.picks.iter().take(PICK_ROWS).map(|p| (format!("proj:{}", s(p, "id")), format!("Project {}", s(p, "title"))))); } else { out.extend(imp.projects.iter().map(|p| (format!("wproj:{}", p.id), format!("Project {}", p.title)))); }
+    /* i18n-ok: e2e control labels */ if d.internal { out.extend(imp.picks.iter().take(PICK_ROWS).map(|p| (format!("proj:{}", string(p, "id")), format!("Project {}", string(p, "title"))))); } else { out.extend(imp.projects.iter().map(|p| (format!("wproj:{}", p.id), format!("Project {}", p.title)))); }
     out
 }
 

@@ -51,7 +51,6 @@ fn kills_by_name(line: &str) -> bool {
     assert!(o.status.success(), "a whole build was refused: {o:?}");
     let cur = fs::read_to_string(dev.join("CURRENT")).unwrap();
     assert!(dev.join("builds").join(cur.trim()).join("backplane").is_file(), "the guard is not in the published build");
-    let _ = fs::remove_dir_all(&d);
 }
 
 /// The hub meshes a STEP with `backplane-step2glb` beside itself, and without it every new STEP waits seconds for FreeCAD. dev-build.sh staged it
@@ -174,7 +173,6 @@ fn kills_by_name(line: &str) -> bool {
     let left: Vec<String> = fs::read_dir(&scc).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert!(left.len() <= 3 && left.iter().any(|n| n == "o5") && !left.iter().any(|n| n == "o0"), "sccache trimmed to its cap, oldest first: {left:?}\n{out}");
     assert!(out.contains("janitor: freed") && out.contains("aot-build") && paused.contains("landed"), "it says what it freed (the landed worktree went in the paused run: a pause stops only the tmp sweeps):\n{paused}\n{out}");
-    let _ = fs::remove_dir_all(&d);
 }
 
 fn walk_rs(d: &Path, out: &mut Vec<PathBuf>) {

@@ -2,7 +2,7 @@
 //! hub action the hub already answers (commands/actions.rs); Delete and Remove ask in the menu itself, as 0.14 did (law menu_delete_asks): the first
 //! click turns the item into "Click again to delete", the second does it; nothing is drawn over the window. A thread's Delete arms the hub's own
 //! confirm with the first click (`@del`), and a menu shut with it armed disarms it (`delete-no`). The menu opens where the mouse was pressed.
-use crate::{hub::Command, theme, Backplane};
+use crate::{hub::Command, screens::attach::raw_id, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 
@@ -65,8 +65,6 @@ pub const LOCAL_FIELD: &str = "local:field";
 pub const LOCAL_TERM: &str = "local:term";
 /// Select all in the thread: every block of its rows on screen (`Backplane::timeline_select_all`).
 pub const LOCAL_SELECT_ALL: &str = "local:select-all";
-fn s(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or("").to_string() }
-fn raw(id: &str) -> &str { id.rsplit('|').next().unwrap_or(id) }
 /// A right-click with text selected in the timeline: Copy and Quote (nothing without a selection).
 pub fn selection_items(selected: &str) -> Vec<Item> {
     if selected.is_empty() { vec![] }
@@ -140,23 +138,23 @@ pub fn folder_items(menu: &Value) -> Vec<Item> {
 }
 /// The items for a thread row of the sidebar (`t` is its row, `project` the raw id of the project it is in).
 pub fn thread_items(t: &Value, project: &str) -> Vec<Item> {
-    let qid = s(t, "id");
+    let qid = string(t, "id");
     let mut v = vec![];
     /* i18n-ok: menu labels, tested; drawn through trs in render */ v.push(if t["pinned"].as_bool().unwrap_or(false) { item("Unpin", "row-unpin", &qid, false) } else { item("Pin", "row-pin", &qid, false) });
-    if let Some(l) = t["lead"].as_array().and_then(|l| l.first()) { v.push(item(&s(l, "label"), &s(l, "action"), &s(l, "value"), false)); }
+    if let Some(l) = t["lead"].as_array().and_then(|l| l.first()) { v.push(item(&string(l, "label"), &string(l, "action"), &string(l, "value"), false)); }
     // a row of the sections (the hub's `menu`): Settle or Unsettle, by hand (the clock never settles a pinned thread)
-    else if let Some(m) = t["menu"].as_array().and_then(|m| m.iter().find(|x| matches!(x["id"].as_str(), Some("settle" | "unsettle")))) { v.push(item(&s(m, "label"), &s(m, "action"), &s(m, "value"), false)); }
-    /* i18n-ok: menu labels, tested; drawn through trs in render */ for o in t["trail"].as_array().into_iter().flatten().flat_map(|x| x["options"].as_array().into_iter().flatten()) { v.push(item(&format!("Snooze {}", s(o, "label").to_lowercase()), "row-snooze", &s(o, "value"), false)); }
+    else if let Some(m) = t["menu"].as_array().and_then(|m| m.iter().find(|x| matches!(x["id"].as_str(), Some("settle" | "unsettle")))) { v.push(item(&string(m, "label"), &string(m, "action"), &string(m, "value"), false)); }
+    /* i18n-ok: menu labels, tested; drawn through trs in render */ for o in t["trail"].as_array().into_iter().flatten().flat_map(|x| x["options"].as_array().into_iter().flatten()) { v.push(item(&format!("Snooze {}", string(o, "label").to_lowercase()), "row-snooze", &string(o, "value"), false)); }
     // a chat in no project (the hub's `chat`): Move to project… (the hub's `menu` item, a second menu of the projects), and no subthread: it has no project to be under
     let chat = t["chat"] == true;
     v.extend(move_item(&t["menu"]));
     v.extend(move_machine_item(&t["menu"]));
     v.extend(folder_items(&t["menu"]));
-    /* i18n-ok: menu labels, tested; drawn through trs in render */ if !chat && t["canChild"].as_bool().unwrap_or(true) { v.push(item("New subthread", "thread-child", &format!("{}|{}", raw(&qid), project), false)); }
-    /* i18n-ok: menu labels, tested; drawn through trs in render */ if t["depth"].as_u64().unwrap_or(0) > 0 { v.push(item("Move to top level", "row-detach", raw(&qid), false)); }
-    /* i18n-ok: menu labels, tested; drawn through trs in render */ if t["depth"].is_u64() && !project.is_empty() { v.push(item("Move under\u{2026}", LOCAL_MOVE, &format!("{}|{}", raw(&qid), project), false)); }
-    /* i18n-ok: menu labels, tested; drawn through trs in render */ v.push(item("Rename", "row-rename", raw(&qid), false));
-    /* i18n-ok: menu labels, tested; drawn through trs in render */ v.push(item("Regenerate title", "row-retitle", raw(&qid), false));
+    /* i18n-ok: menu labels, tested; drawn through trs in render */ if !chat && t["canChild"].as_bool().unwrap_or(true) { v.push(item("New subthread", "thread-child", &format!("{}|{}", raw_id(&qid), project), false)); }
+    /* i18n-ok: menu labels, tested; drawn through trs in render */ if t["depth"].as_u64().unwrap_or(0) > 0 { v.push(item("Move to top level", "row-detach", raw_id(&qid), false)); }
+    /* i18n-ok: menu labels, tested; drawn through trs in render */ if t["depth"].is_u64() && !project.is_empty() { v.push(item("Move under\u{2026}", LOCAL_MOVE, &format!("{}|{}", raw_id(&qid), project), false)); }
+    /* i18n-ok: menu labels, tested; drawn through trs in render */ v.push(item("Rename", "row-rename", raw_id(&qid), false));
+    /* i18n-ok: menu labels, tested; drawn through trs in render */ v.push(item("Regenerate title", "row-retitle", raw_id(&qid), false));
     // no Archive: it is Settle (the hub reads an archive as a settle), already above
     /* i18n-ok: menu labels, tested; drawn through trs in render */ v.push(item("Delete", "row-delete", &qid, true));
     v
@@ -165,20 +163,20 @@ pub fn thread_items(t: &Value, project: &str) -> Vec<Item> {
 /// not a row of its own subtree (the rows after it that stand deeper) and not the parent it has now; `(title, row-reparent value)` each.
 /// The hub checks the move again (same project, no cycle).
 pub fn parent_choices(data: &Value, project: &str, tid: &str) -> Vec<Item> {
-    let Some(p) = data["projects"].as_array().into_iter().flatten().find(|p| raw(p["id"].as_str().unwrap_or("")) == project) else { return vec![] };
+    let Some(p) = data["projects"].as_array().into_iter().flatten().find(|p| raw_id(p["id"].as_str().unwrap_or("")) == project) else { return vec![] };
     let rows: Vec<&Value> = ["threads", "settled"].iter().flat_map(|k| p[*k].as_array().into_iter().flatten()).collect();
     let depth = |r: &Value| r["depth"].as_u64().unwrap_or(0);
-    let Some(at) = rows.iter().position(|r| raw(&s(r, "id")) == tid) else { return vec![] };
+    let Some(at) = rows.iter().position(|r| raw_id(&string(r, "id")) == tid) else { return vec![] };
     let d = depth(rows[at]);
     let subtree_end = rows[at + 1..].iter().position(|r| depth(r) <= d).map_or(rows.len(), |n| at + 1 + n);
-    let parent = (d > 0).then(|| rows[..at].iter().rev().find(|r| depth(r) < d).map(|r| raw(&s(r, "id")).to_string())).flatten();
-    rows.iter().enumerate().filter(|(i, r)| (*i < at || *i >= subtree_end) && parent.as_deref() != Some(raw(&s(r, "id"))))
-        .map(|(_, r)| item(&s(r, "title"), "row-reparent", &format!("{tid}|{}", raw(&s(r, "id"))), false)).collect()
+    let parent = (d > 0).then(|| rows[..at].iter().rev().find(|r| depth(r) < d).map(|r| raw_id(&string(r, "id")).to_string())).flatten();
+    rows.iter().enumerate().filter(|(i, r)| (*i < at || *i >= subtree_end) && parent.as_deref() != Some(raw_id(&string(r, "id"))))
+        .map(|(_, r)| item(&string(r, "title"), "row-reparent", &format!("{tid}|{}", raw_id(&string(r, "id"))), false)).collect()
 }
 /// A thread's row in the sidebar's picture (top level, settled or a subthread under another), by its raw id.
 fn find_row<'a>(v: &'a Value, rid: &str) -> Option<&'a Value> {
     match v {
-        Value::Object(m) => { if m.get("id").and_then(Value::as_str).map_or(false, |id| raw(id) == rid) && m.contains_key("title") { return Some(v) } m.values().find_map(|x| find_row(x, rid)) }
+        Value::Object(m) => { if m.get("id").and_then(Value::as_str).map_or(false, |id| raw_id(id) == rid) && m.contains_key("title") { return Some(v) } m.values().find_map(|x| find_row(x, rid)) }
         Value::Array(a) => a.iter().find_map(|x| find_row(x, rid)),
         _ => None,
     }
@@ -188,7 +186,7 @@ fn find_row<'a>(v: &'a Value, rid: &str) -> Option<&'a Value> {
 /// tools (Pin, Settle, Archive, Fork) are on the header itself. Empty with no thread.
 pub fn title_items(data: &Value) -> Vec<Item> {
     let thread = &data["thread"];
-    let rid = raw(thread["id"].as_str().unwrap_or("")).to_string();
+    let rid = raw_id(thread["id"].as_str().unwrap_or("")).to_string();
     if rid.is_empty() { return vec![] }
     let row = find_row(&data["projects"], &rid);
     let project = row.map(|_| crate::keys::project_of(data, &rid)).unwrap_or_default();
@@ -213,37 +211,36 @@ pub fn section_row<'a>(data: &'a Value, rid: &str) -> Option<&'a Value> {
 }
 /// The row of a chat in no project in the sections (`id` "chats"), by its raw id.
 pub fn chat_row<'a>(data: &'a Value, rid: &str) -> Option<&'a Value> {
-    data["sections"].as_array()?.iter().filter(|s| s["id"] == crate::keys::CHATS).flat_map(|s| s["rows"].as_array().into_iter().flatten()).find(|t| raw(t["id"].as_str().unwrap_or("")) == rid)
+    data["sections"].as_array()?.iter().filter(|s| s["id"] == crate::keys::CHATS).flat_map(|s| s["rows"].as_array().into_iter().flatten()).find(|t| raw_id(t["id"].as_str().unwrap_or("")) == rid)
 }
 /// The items for a project's header.
 /// A project that is also on linked machines (the hub's `newOn`): one New thread per machine, this one first, each naming its machine.
 pub fn new_items(pid_raw: &str, new_on: &Value) -> Vec<Item> {
     // (the hub's machine picker: a machine, Wait for <machine>, Clone it here, a Boat; one it says is not ready yet is left out)
-    let on: Vec<Item> = new_on.as_array().into_iter().flatten().filter(|n| n["disabled"] != true).map(|n| item(&s(n, "label"), n["action"].as_str().filter(|a| !a.is_empty()).unwrap_or("new-thread"), &s(n, "value"), false)).filter(|i| !i.label.is_empty() && !i.value.is_empty()).collect();
+    let on: Vec<Item> = new_on.as_array().into_iter().flatten().filter(|n| n["disabled"] != true).map(|n| item(&string(n, "label"), n["action"].as_str().filter(|a| !a.is_empty()).unwrap_or("new-thread"), &string(n, "value"), false)).filter(|i| !i.label.is_empty() && !i.value.is_empty()).collect();
     /* i18n-ok: menu labels, drawn through trs in render */ if on.len() > 1 { on } else { vec![item("New thread", "new-thread", pid_raw, false)] }
 }
 /// The composer's machine picker (the hub's `newOn`, default first): a machine or Wait for one is chosen for the next new thread (`run-on`
 /// `<project>|<where>`); Clone it here and a Boat send their own action. One the hub says is not ready is left out.
 pub fn run_items(pid_raw: &str, new_on: &Value) -> Vec<Item> {
     new_on.as_array().into_iter().flatten().filter(|n| n["disabled"] != true).filter_map(|n| {
-        let (label, value) = (s(n, "label"), s(n, "value")); if label.is_empty() || value.is_empty() { return None }
+        let (label, value) = (string(n, "label"), string(n, "value")); if label.is_empty() || value.is_empty() { return None }
         Some(match n["action"].as_str().filter(|a| !a.is_empty()) { Some(a) => item(&label, a, &value, false), None => item(&label, "run-on", &format!("{pid_raw}|{value}"), false) })
     }).collect()
 }
-pub fn project_items(pid_raw: &str) -> Vec<Item> { project_items_on(pid_raw, &Value::Null) }
 pub fn project_items_on(pid_raw: &str, new_on: &Value) -> Vec<Item> { let mut v = new_items(pid_raw, new_on); /* i18n-ok: a menu label, drawn through trs in render */ v.push(item("New swarm", "swarm-new", pid_raw, false)); v.extend(project_rest(pid_raw)); v }
 /// A project's menu with the hub's Link with… entries (a project with no remote: `linkWith`, each `proj-link`) before Remove.
 pub fn project_items_of(pid_raw: &str, project: &Value) -> Vec<Item> {
     let mut v = project_items_on(pid_raw, &project["newOn"]);
     let at = v.len().saturating_sub(1);
-    for (i, l) in project["linkWith"].as_array().into_iter().flatten().enumerate() { v.insert(at + i, item(&s(l, "label"), "proj-link", &s(l, "value"), false)); }
+    for (i, l) in project["linkWith"].as_array().into_iter().flatten().enumerate() { v.insert(at + i, item(&string(l, "label"), "proj-link", &string(l, "value"), false)); }
     v
 }
 /// A project row's menu in the hub's sections: the hub's `menu` (present/sections.rs `project_menu`) as it is, Open folder the window's own
 /// (the folder opens on the hub's machine) and Move to group a second menu. The hub decides the items, their order and which group is left out.
 pub fn section_items(menu: &Value) -> Vec<Item> {
     fn one(i: &Value) -> Item {
-        let (id, label, action, value) = (s(i, "id"), s(i, "label"), s(i, "action"), s(i, "value"));
+        let (id, label, action, value) = (string(i, "id"), string(i, "label"), string(i, "action"), string(i, "value"));
         let label = if (id == "group" && action == "group-move" && !value.ends_with('\u{1f}')) || (id == "folder" && action == "thread-file") {
             crate::streamer::group_shown(&label)
         } else if action == "row-move-project" {
@@ -256,7 +253,7 @@ pub fn section_items(menu: &Value) -> Vec<Item> {
             return item(&label, LOCAL_SUB, &Value::Array(sub).to_string(), false)
         }
         if id == "open" { return item(&label, LOCAL_FILE_OPEN, &value, false) }
-        Item { note: s(i, "note"), ..item(&label, &action, &value, i["confirm"] == true) }
+        Item { note: string(i, "note"), ..item(&label, &action, &value, i["confirm"] == true) }
     }
     menu.as_array().into_iter().flatten().map(one).filter(|i| !i.label.is_empty() && (!i.action.is_empty())).collect()
 }
@@ -312,7 +309,7 @@ impl Backplane {
         }).detach();
     }
     pub(crate) fn file_open(&mut self, path: &str, reveal: bool) {
-        let thread = raw(self.data["thread"]["id"].as_str().unwrap_or("")).to_string();
+        let thread = raw_id(self.data["thread"]["id"].as_str().unwrap_or("")).to_string();
         let _ = self.tx.try_send(Command::Rpc("file.open".into(), crate::screens::settings::Secret(serde_json::json!({"path": path, "thread": thread, "how": if reveal { "reveal" } else { "open" }})), "fileopen"));
     }
     /// Esc or a click outside: true when there was a menu to close.
@@ -356,9 +353,9 @@ impl Backplane {
                 let Ok((id,rel)) = serde_json::from_str::<(String,String)>(&v) else { return };
                 let thread = &self.data["thread"];
                 if self.screens.elsewhere.is_some() || thread["id"] != id || thread["viewer"]["file"]["rel"] != rel ||
-                    raw(&id).contains('~') || self.selected != raw(&id) || self.thread_source != "hub" { return }
+                    raw_id(&id).contains('~') || self.selected != raw_id(&id) || self.thread_source != "hub" { return }
                 let open = a == PREVIEW_OPEN;
-                let params = serde_json::json!({"thread":raw(&id),"path":rel,"how":if open {"open"} else {"reveal"}});
+                let params = serde_json::json!({"thread":raw_id(&id),"path":rel,"how":if open {"open"} else {"reveal"}});
                 let _ = self.tx.try_send(Command::Rpc("files.reveal".into(),super::settings::Secret(params),if open {"files-open"} else {"files-reveal"}));
                 return
             }
@@ -424,7 +421,7 @@ pub fn press(m: &mut Menu, i: usize, data: &Value) -> Step {
         m.armed = Some(i);
         return Step { send: if it.action == "row-delete" { send } else { None }, close: false };
     }
-    if it.action == "row-delete" && raw(&s(&data["deleting"], "id")) != raw(&it.value) { return Step { send, close: false } }
+    if it.action == "row-delete" && raw_id(&string(&data["deleting"], "id")) != raw_id(&it.value) { return Step { send, close: false } }
     Step { send, close: true }
 }
 /// A menu shut with a thread's Delete armed: the hub's confirm goes too, so a later Delete asks again.
@@ -508,7 +505,7 @@ mod tests {
         // shut with Delete armed: the hub's confirm goes too; shut with nothing armed sends nothing
         assert_eq!(sent(&disarm(&m2)), Some(("delete-no".into(), String::new()))); m2.armed = None; assert!(disarm(&m2).is_none());
         // a project's Remove asks in the menu, the hub hears only the second click
-        let mut p = Menu::new(Point::default(), project_items("p1"), "ctx");
+        let mut p = Menu::new(Point::default(), project_items_on("p1", &Value::Null), "ctx");
         let s = press(&mut p, 5, &Value::Null); assert!(s.send.is_none() && !s.close); assert_eq!(armed_label(&p.items[5]), "Click again to remove"); assert!(disarm(&p).is_none());
         let s = press(&mut p, 5, &Value::Null); assert_eq!(sent(&s.send), Some(("proj-remove".into(), "p1".into()))); assert!(s.close);
         // any other item does what it says at once

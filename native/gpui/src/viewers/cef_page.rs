@@ -38,9 +38,8 @@ impl CefPage {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await; // at most ~60 repaints a second
             }
         }).detach();
-        let mut me = CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
-            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false };
-        me
+        CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
+            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false }
     }
     pub(super) fn settled(&self) -> Option<&'static str> {
         let tab = self.tab()?;
@@ -571,9 +570,8 @@ impl CefPage {
         cx.notify();
     }
     fn mouse_up(&mut self, e: &MouseUpEvent, b: u8) {
-        let (x, y) = self.local(e.position); let held = self.buttons; self.buttons &= !(1 << (4 + b));
+        let (x, y) = self.local(e.position); self.buttons &= !(1 << (4 + b));
         if let Some(t) = self.tab() { t.mouse_click(x, y, Self::mods(&e.modifiers, self.buttons), b, true, e.click_count as i32); }
-        let _ = held;
     }
 }
 /// The page going away (its thread left, the window closing) closes its browsers: CEF's client holds each `Tab`, and the `Tab` holds its browser, so

@@ -265,7 +265,6 @@ fn cache() -> &'static Mutex<HashMap<String, String>> { static C: OnceLock<Mutex
 
 /// The device's choice: "auto", "en", "ja" or "es" (anything else is "auto"). Clears what was translated.
 pub fn set_choice(v: &str) { CHOICE.store(match v { "en" => EN, "ja" => JA, "es" => ES, _ => AUTO }, Ordering::Relaxed); if let Ok(mut c) = cache().lock() { c.clear(); } }
-pub fn choice() -> &'static str { match current() { EN => "en", JA => "ja", ES => "es", _ => "auto" } }
 /// The language currently in force: the choice, and for Automatic the system's language.
 pub fn active_lang() -> Lang { match current() { JA => Lang::Ja, ES => Lang::Es, EN => Lang::En, _ => system_lang() } }
 /// Whether the interface is in Japanese now.
@@ -278,7 +277,6 @@ pub fn system_lang() -> Lang {
     static S: OnceLock<Lang> = OnceLock::new();
     *S.get_or_init(|| { let s = system_language(); if language_is_ja(&s) { Lang::Ja } else if language_is_es(&s) { Lang::Es } else { Lang::En } })
 }
-pub fn system_is_ja() -> bool { system_lang() == Lang::Ja }
 pub fn language_is_ja(tag: &str) -> bool { let t = tag.trim().to_ascii_lowercase(); t == "ja" || t.starts_with("ja_") || t.starts_with("ja-") || t.starts_with("ja.") || t.starts_with("ja@") }
 pub fn language_is_es(tag: &str) -> bool { let t = tag.trim().to_ascii_lowercase(); t == "es" || t.starts_with("es_") || t.starts_with("es-") || t.starts_with("es.") || t.starts_with("es@") }
 fn system_language() -> String {

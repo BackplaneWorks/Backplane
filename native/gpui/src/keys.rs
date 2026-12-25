@@ -58,9 +58,6 @@ macro_rules! file_shortcut_scope {
     /* i18n-ok: key contexts */ "CtxMenu > FindInput", "CtxMenu > PadLength", "CtxMenu > Terminal", "CtxMenu > Copyable", "CtxMenu > CopyRun", "CtxMenu > Viewer", "CtxMenu > FilesPage", "CtxMenu > Sidebar"];
 
 include!("../../host/src/settings/shortcut_table.rs");
-/// Keys the old client had that this one cannot do yet (no equivalent): listed, not faked.
-pub const MISSING: &[(&str, &str)] = &[
-];
 
 pub fn find(id: &str) -> Option<&'static Entry> { TABLE.iter().find(|x| x.id == id) }
 pub fn rebindable(id: &str) -> bool { find(id).map_or(false, |x| x.kind != Fixed) }

@@ -18,7 +18,6 @@ thread_local! { static TILES: std::cell::RefCell<(Vec<Value>, Vec<Value>)> = con
 pub type SplitterDrag = Box<dyn Fn(&str, [f32; 2], [f32; 2], u32, &mut App) -> bool>;
 thread_local! { static DRAG_HOOK: std::cell::RefCell<Option<SplitterDrag>> = const { std::cell::RefCell::new(None) }; }
 /// Called by the tile renderer on every tile, layout or frame change: stores what is drawn (selectors resolve against it) and emits the `tiles` metric.
-#[allow(dead_code)]
 pub fn tiles_metric(started: Instant, tiles: Vec<Value>, splitters: Vec<Value>) {
     TILES.with_borrow_mut(|last| {
         if last.0 != tiles || last.1 != splitters {
@@ -28,7 +27,6 @@ pub fn tiles_metric(started: Instant, tiles: Vec<Value>, splitters: Vec<Value>) 
     });
 }
 /// Called by the tile renderer once: how a scripted splitter drag is delivered as a real pointer drag.
-#[allow(dead_code)]
 pub fn set_splitter_drag(f: SplitterDrag) { DRAG_HOOK.with(|h| *h.borrow_mut() = Some(f)); }
 fn rect_center(v: &Value) -> Option<[f32; 2]> {
     let f = |k: &str| v["rect"][k].as_f64().map(|x| x as f32);
@@ -513,17 +511,7 @@ impl Backplane {
             let state = match self.viewer_settled(&kind, cx) {
                 Some(st) => st,
                 None if (t0.elapsed().as_millis() as u64) < timeout_ms => {
-                    if !polling {
-                        if let Some(Pending { goal: Goal::WaitSettled { polling, .. }, .. }) = &mut self.pending { *polling = true; }
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(Duration::from_millis(100)).await;
-                            let _ = this.update(cx, |t, cx| {
-                                if let Some(Pending { seq: s, goal: Goal::WaitSettled { polling, .. }, .. }) = &mut t.pending {
-                                    if *s == seq { *polling = false; cx.notify(); }
-                                }
-                            });
-                        }).detach();
-                    }
+                    if !polling { self.poll_settle(seq, cx); }
                     return;
                 }
                 None => "timeout",
@@ -544,17 +532,7 @@ impl Backplane {
                 Some(want) => match self.viewer_settled(want, cx) {
                     Some(st) => st,
                     None if (t0.elapsed().as_millis() as u64) < timeout_ms => {
-                        if !polling {
-                            if let Some(Pending { goal: Goal::Shot { polling, .. }, .. }) = &mut self.pending { *polling = true; }
-                            cx.spawn(async move |this, cx| {
-                                cx.background_executor().timer(Duration::from_millis(100)).await;
-                                let _ = this.update(cx, |t, cx| {
-                                    if let Some(Pending { seq: s, goal: Goal::Shot { polling, .. }, .. }) = &mut t.pending {
-                                        if *s == seq { *polling = false; cx.notify(); }
-                                    }
-                                });
-                            }).detach();
-                        }
+                        if !polling { self.poll_settle(seq, cx); }
                         return;
                     }
                     None => "timeout",
@@ -591,8 +569,8 @@ impl Backplane {
         let (label, t0, seq) = (p.label.clone(), p.started, p.seq);
         if let Some(p) = &mut self.pending { p.armed = true; }
         if let Some((id, action)) = self.click_info.take() { self.m("click", json!({"id": id, "changed": true, "action": action})); }
-        // where the result came from: the hub, the cache of a thread seen before, or rows drawn locally while the hub answers
-        let source = if self.popup_local() { "local" } else { self.thread_source };
+        // where the result came from: the hub or the cache of a thread seen before
+        let source = self.thread_source;
         if source != "hub" { self.confirm = Some((format!("{}:hub", self.pending.as_ref().map_or(String::new(), |p| p.label.clone())), self.pending.as_ref().map_or(Instant::now(), |p| p.started))); }
         // where the time went: hub round trip, decode, delta/merge, applying the body, building the tree, waiting for the frame
         let phases = match (&self.timing, self.applied_at) {
@@ -1129,40 +1107,26 @@ impl Backplane {
                 // the e2e hook for typing into a named form field (the rename box): its text set as typing would
                 let input = match name.as_str() { "pq" => self.screens.projects.search.clone(), "picker" => self.screens.projects.folder.clone(), "dc" => crate::screens::diffview::write_input(), _ => self.screens.fields.get(&name).map(|s| s.input.clone()) };
                 if let Some(input) = input { input.update(cx, |i, cx| i.set(text.clone(), cx)); }
-                self.seq += 1; let seq = self.seq;
-                self.pending = Some(Pending { label: "field".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(100)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+                self.sleep_step("field", 100, cx);
             }
             Step::Action(a, v) => {
                 // the e2e hook for a view action a menu or a row would send (e.g. a delete asked on a thread that is not selected)
                 let v = if a.starts_with("row-") { crate::screens::tools::qualify(&self.data, &v) } else { v.clone() }; // a row's own menu sends the id as the sidebar carries it
                 let _ = self.tx.try_send(crate::hub::Command::Action(a.clone(), v));
-                self.seq += 1; let seq = self.seq;
-                self.pending = Some(Pending { label: "action".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(100)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+                self.sleep_step("action", 100, cx);
             }
             Step::Imp(op) => {
                 // Improvements e2e hook (screens::improvements::script_op): the same code as the panel, then a short wait for its effect
                 crate::screens::improvements::script_op(self, &op, cx);
-                self.seq += 1; let seq = self.seq;
-                self.pending = Some(Pending { label: "imp".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(250)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+                self.sleep_step("imp", 250, cx);
             }
             Step::Attach(path) => {
                 // the e2e hook for a dropped or picked file: the same path as a drop on the window (screens::glue::attach_event)
                 self.attach_event(&crate::screens::composer::ComposerEvent::Files(vec![std::path::PathBuf::from(path)]), cx);
-                self.seq += 1; let seq = self.seq;
-                self.pending = Some(Pending { label: "attach".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(100)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+                self.sleep_step("attach", 100, cx);
             }
             Step::Wait(ms) => {
-                self.seq += 1;
-                let seq = self.seq;
-                self.pending = Some(Pending { label: "wait".into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(ms)).await;
-                    let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } });
-                }).detach();
+                self.sleep_step("wait", ms, cx);
             }
         }
     }
@@ -1253,8 +1217,24 @@ impl Backplane {
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::Node(a, p) => { if a == "open-thread" { self.select_id(p.clone(), cx); return format!("view.action {a}"); } if a == "run-on" { if let Some((pj, to)) = p.split_once('|') { self.screens.projects.picked.insert(pj.to_string(), to.to_string()); } } if a == "flag" && p == "settings" { self.open_settings(cx); return format!("view.action {a}"); } if a == "proj-add" || a == "proj-new" || a == "new-thread" || crate::screens::tools::makes_thread(&a) { self.arm_new(); } self.go(&a, p.clone(), cx); format!("view.action {a}") }
         }
     }
-    /// The popup is always the hub's rows now (no client-side rows), so a popup step is never local.
-    pub fn popup_local(&self) -> bool { false }
+    /// A step that only waits `ms`, then the next one runs.
+    fn sleep_step(&mut self, label: &str, ms: u64, cx: &mut Context<Self>) {
+        self.seq += 1; let seq = self.seq;
+        self.pending = Some(Pending { label: label.into(), started: Instant::now(), goal: Goal::Sleep, armed: true, seq });
+        cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(ms)).await; let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } }); }).detach();
+    }
+    /// Look again in 100 ms whether the viewer the step `seq` waits on (a WaitSettled or a Shot) has settled.
+    fn poll_settle(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let set = move |t: &mut Self, on: bool| match &mut t.pending {
+            Some(Pending { seq: s, goal: Goal::WaitSettled { polling, .. } | Goal::Shot { polling, .. }, .. }) if *s == seq => { *polling = on; true }
+            _ => false,
+        };
+        set(self, true);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let _ = this.update(cx, |t, cx| if set(t, false) { cx.notify(); });
+        }).detach();
+    }
     fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.input.update(cx, |i, cx| i.set(text, cx));
     }

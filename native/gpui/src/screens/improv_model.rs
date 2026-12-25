@@ -23,9 +23,8 @@ pub fn thread_for(key: &str) -> String { format!("improvement-{key}") }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project { pub id: String, pub title: String, pub root: String }
 pub fn projects(ctx: &Value) -> Vec<Project> {
-    ctx["projects"].as_array().into_iter().flatten().map(|p| Project { id: s(p, "id"), title: s(p, "title"), root: s(p, "root") }).filter(|p| !p.id.is_empty()).collect()
+    ctx["projects"].as_array().into_iter().flatten().map(|p| Project { id: crate::string(p, "id"), title: crate::string(p, "title"), root: crate::string(p, "root") }).filter(|p| !p.id.is_empty()).collect()
 }
-fn s(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or("").to_string() }
 
 /// The one checkout of Backplane's own source among the projects: the folder `backplane-gpui`, else `backplane`.
 /// More than one match is the person's choice.
@@ -77,17 +76,16 @@ pub fn writer_message(prompt: &str, path: &str, video: &str) -> String {
 }
 fn reference(kind: &str, id: &str, name: &str) -> Value {
     if id.is_empty() { return Value::Null }
-    json!({"id": id, "name": name, "url": format!("backplane://{kind}/{}", enc(id))})
+    json!({"id": id, "name": name, "url": format!("backplane://{kind}/{}", super::attach::enc(id))})
 }
-fn enc(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 /// improvementContext: where the request came from (reference data) and where it will be made.
 pub fn context(origin_thread: &str, origin_name: &str, view: &str, ctx: &Value, target: Option<&Project>) -> Value {
     let ps = projects(ctx);
-    let src = ps.iter().find(|p| p.id == s(ctx, "project"));
+    let src = ps.iter().find(|p| p.id == crate::string(ctx, "project"));
     json!({"app": "Backplane", "appVersion": ctx["appVersion"].as_str().unwrap_or("unknown"),
         "sourceThread": reference("thread", if origin_thread.is_empty() { ctx["thread"].as_str().unwrap_or("") } else { origin_thread }, origin_name),
         "sourceBot": Value::Null,
-        "sourceProject": src.map(|p| json!({"id": p.id, "name": p.title, "url": format!("backplane://project/{}", enc(&p.id)), "root": p.root})),
+        "sourceProject": src.map(|p| json!({"id": p.id, "name": p.title, "url": format!("backplane://project/{}", super::attach::enc(&p.id)), "root": p.root})),
         "view": view, "path": "",
         "implementationProject": target.map(|p| json!({"id": p.id, "title": p.title, "root": p.root})),
         "projects": ctx["projects"]})
@@ -162,14 +160,14 @@ impl Draft {
     pub fn from_json(v: &Value) -> Option<Draft> {
         if v["v"] != 1 { return None }
         let b = |k: &str| v[k].as_bool().unwrap_or(false);
-        let writer = v["writer"].as_object().map(|_| { let w = &v["writer"]; Writer { key: s(w, "key"), project: s(w, "project"), prompt: s(w, "prompt"), with_image: w["with_image"].as_bool().unwrap_or(false),
-            with_video: w["with_video"].as_bool().unwrap_or(false), binding: w["binding"].as_str().map(str::to_string), path: s(w, "path"), video_key: s(w, "video_key"), video_path: s(w, "video_path"),
-            message: s(w, "message"), created: w["created"].as_bool().unwrap_or(false), started: w["started"].as_bool().unwrap_or(false) } });
-        Some(Draft { scope: s(v, "scope"), internal: b("internal"), text: s(v, "text"), evidence: s(v, "evidence"), details: s(v, "details"), project: s(v, "project"), writer_project: s(v, "writer_project"),
+        let writer = v["writer"].as_object().map(|_| { let w = &v["writer"]; Writer { key: crate::string(w, "key"), project: crate::string(w, "project"), prompt: crate::string(w, "prompt"), with_image: w["with_image"].as_bool().unwrap_or(false),
+            with_video: w["with_video"].as_bool().unwrap_or(false), binding: w["binding"].as_str().map(str::to_string), path: crate::string(w, "path"), video_key: crate::string(w, "video_key"), video_path: crate::string(w, "video_path"),
+            message: crate::string(w, "message"), created: w["created"].as_bool().unwrap_or(false), started: w["started"].as_bool().unwrap_or(false) } });
+        Some(Draft { scope: crate::string(v, "scope"), internal: b("internal"), text: crate::string(v, "text"), evidence: crate::string(v, "evidence"), details: crate::string(v, "details"), project: crate::string(v, "project"), writer_project: crate::string(v, "writer_project"),
             inc_shot: b("inc_shot"), inc_diag: b("inc_diag"), inc_details: b("inc_details"), inc_rec: b("inc_rec"), rec_reviewed: b("rec_reviewed"),
-            image: s(v, "image"), recording: s(v, "recording"), recording_ms: v["recording_ms"].as_u64().unwrap_or(0), report: s(v, "report"), issue_body: s(v, "issue_body"), opened: b("opened"),
-            key: s(v, "key"), thread: s(v, "thread"), binding: v["binding"].as_str().map(str::to_string), path: s(v, "path"), video_key: s(v, "video_key"), video_path: s(v, "video_path"),
-            message: s(v, "message"), accepted: b("accepted"), writer })
+            image: crate::string(v, "image"), recording: crate::string(v, "recording"), recording_ms: v["recording_ms"].as_u64().unwrap_or(0), report: crate::string(v, "report"), issue_body: crate::string(v, "issue_body"), opened: b("opened"),
+            key: crate::string(v, "key"), thread: crate::string(v, "thread"), binding: v["binding"].as_str().map(str::to_string), path: crate::string(v, "path"), video_key: crate::string(v, "video_key"), video_path: crate::string(v, "video_path"),
+            message: crate::string(v, "message"), accepted: b("accepted"), writer })
     }
 }
 

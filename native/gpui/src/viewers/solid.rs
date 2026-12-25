@@ -798,12 +798,6 @@ pub fn refine_focus(cam: &Camera, radius: f32, aspect: f32) -> Option<([f32; 3],
 }
 /// Whether the sphere `b` lies within the sphere `a` (a view inside one refined already asks nothing).
 pub fn covers(a: ([f32; 3], f32), b: ([f32; 3], f32)) -> bool { dot(sub(a.0, b.0), sub(a.0, b.0)).sqrt() + b.1 <= a.1 }
-/// The watch that asks the hub for a 3D source again: kind "3d" with the key's root and path ("2|<root>|<path>").
-pub fn retry_watch(key: &str) -> Option<serde_json::Value> {
-    let mut p = key.splitn(3, '|');
-    let (k, root, path) = (p.next()?, p.next()?, p.next()?);
-    is_solid_key(key).then(|| serde_json::json!({"kind": if k == "2" { "3d" } else if k == "3" { "3d-bare" } else { "3d-full" }, "root": root, "path": path, "tree": ""}))
-}
 /// Target render pixel size `(w, h)` for a panel of logical size `(pw, ph)` at scale `sf`.
 /// Returns `None` when the panel has not been laid out yet (`pw <= 0.0 || ph <= 0.0`).
 pub fn target_px(pw: f32, ph: f32, sf: f32, draft: bool, draft_scale: f32) -> Option<(usize, usize)> {

@@ -16,17 +16,9 @@ pub fn settings_page(href: &str) -> Option<String> {
     (!page.is_empty()).then(|| page.to_string())
 }
 
-/// `%XX` decoded (a link's path segments, as the hub's md/refs.rs `uri` writes them); a bad escape is kept as it is.
-pub(super) fn unpct(s: &str) -> String {
-    let b = s.as_bytes(); let mut out = Vec::with_capacity(b.len()); let mut i = 0;
-    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    while i < b.len() { if b[i] == b'%' && i + 3 <= b.len() { if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) { out.push(h * 16 + l); i += 3; continue } } out.push(b[i]); i += 1 }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 pub fn route(href: &str, file: bool) -> Route {
     let h = href.trim();
-    if let Some(rel) = h.strip_prefix("backplane://plan/").map(|r| r.split(['#', '?']).next().unwrap_or("")).filter(|r| !r.is_empty()) { return Route::Plan(rel.split('/').map(unpct).collect::<Vec<_>>().join("/")) }
+    if let Some(rel) = h.strip_prefix("backplane://plan/").map(|r| r.split(['#', '?']).next().unwrap_or("")).filter(|r| !r.is_empty()) { return Route::Plan(rel.split('/').map(crate::viewers::downloads::unpct).collect::<Vec<_>>().join("/")) }
     if let Some(page) = settings_page(h) { return Route::Settings(page) }
     if let Some(w) = h.strip_prefix(super::xprobe::HREF).filter(|w| !w.is_empty()) { return Route::Design(w.to_string()) }
     if h.starts_with("backplane://") || crate::pairing::is_open_link(h) { return Route::Hub(h.to_string()) }
@@ -58,7 +50,7 @@ pub(super) fn bare(p: &str) -> String {
     }
     let p = p.split('#').next().unwrap_or(p);
     let p = p.split('?').next().unwrap_or(p);
-    let mut decoded = unpct(p);
+    let mut decoded = crate::viewers::downloads::unpct(p);
     if cfg!(windows) {
         let b = decoded.as_bytes();
         if b.len() >= 3 && (b[0] == b'/' || b[0] == b'\\') && b[1].is_ascii_alphabetic() && b[2] == b':' {

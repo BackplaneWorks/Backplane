@@ -9,8 +9,6 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// The ask's tool (host settings/proposal.rs `TOOL`).
-pub const TOOL: &str = "settings_proposal";
 /// The most settings one proposal shows (the hub refuses more).
 pub const MAX_ITEMS: usize = 24;
 /// The dialog's width and its greatest height.

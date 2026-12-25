@@ -114,8 +114,6 @@ pub fn send_space(this: &mut Backplane, action: &str, cx: &mut Context<Backplane
 }
 
 pub fn act(a: &str, v: &str) -> Command { Command::Action(a.into(), v.into()) }
-/// A provider choice is a form field change: "provider<unit>value".
-pub fn provider_choice(p: &Provider) -> Command { Command::Action("bfield".into(), format!("provider{SEP}{}", p.provider)) }
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, cmd: fn(&str) -> Command, arg: String) -> AnyElement {
     let c = |n: &str| theme::color(light, n);

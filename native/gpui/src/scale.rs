@@ -14,8 +14,6 @@ pub fn set(pct: u32) { PCT.store(pct.clamp(crate::local::TEXT_PCT.0, crate::loca
 pub fn s() -> f32 { at(1., PCT.load(Ordering::Relaxed)) }
 /// `n` px at 100%, at the size in force.
 pub fn tpx(n: f32) -> Pixels { px(n * s()) }
-/// `n` px at 100%, at the size in force but never over `max`: a label in a box whose width is fixed by the layout (the rail's 72 px).
-pub fn tpx_max(n: f32, max: f32) -> Pixels { px((n * s()).min(max)) }
 /// `n` at `pct` percent (whole pixels' fractions kept: the layout rounds).
 pub fn at(n: f32, pct: u32) -> f32 { n * pct as f32 / 100. }
 
