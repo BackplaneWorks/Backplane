@@ -17,8 +17,11 @@ pub const VERSION: u64 = 1;
 /// A fold that changes reads the same log differently, so its old checkpoint is ignored and the log folded again. No one has to remember to bump anything.
 pub mod stamps { include!(concat!(env!("OUT_DIR"), "/fold_stamps.rs")); }
 
+/// The one folder this process keeps checkpoints in instead of the log's own: set by the fold-only mode (prefold.rs) before it opens anything, never in a hub.
+pub static ELSEWHERE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// `<home>/ckpt` for a log at `<home>/events.jsonl`.
-pub fn dir(events: &Path) -> PathBuf { events.parent().unwrap_or(Path::new(".")).join("ckpt") }
+pub fn dir(events: &Path) -> PathBuf { if let Some(d) = ELSEWHERE.get() { return d.clone() } events.parent().unwrap_or(Path::new(".")).join("ckpt") }
 
 pub fn fnv(bytes: &[u8]) -> u64 { fnv_parts(&[bytes]) }
 /// FNV-1a over several slices without concatenating them into a temporary buffer.

@@ -260,11 +260,19 @@ pub struct SegmentReader {
 
 impl SegmentReader {
     fn open(dir: &Path, meta: SegmentMeta) -> Result<Self> {
+        Self::open_as(dir, meta, false)
+    }
+
+    /// `read_only`: a damaged `.idx` is an error, not something to rebuild.
+    fn open_as(dir: &Path, meta: SegmentMeta, read_only: bool) -> Result<Self> {
         let zst_path = dir.join(&meta.file);
         let idx_path = dir.join(&meta.idx);
         let zst_file = File::open(&zst_path)
             .with_context(|| format!("open archive segment {}", zst_path.display()))?;
-        let parsed = Self::load_idx(&idx_path, &meta).or_else(|_| {
+        let parsed = Self::load_idx(&idx_path, &meta).or_else(|e| {
+            if read_only {
+                return Err(e.context(format!("read {}", idx_path.display())));
+            }
             // Self-heal: rebuild .idx deterministically from .jsonl.zst if missing or corrupt.
             rebuild_idx_from_zst(&zst_path, &idx_path, &meta)?;
             Self::load_idx(&idx_path, &meta)
@@ -523,6 +531,54 @@ impl Archive {
             return Err(anyhow!("unsupported archive manifest version {}", manifest.v));
         }
         cleanup_orphans(log_path, &dir, &manifest);
+        Self::of_manifest(&dir, manifest, false)
+    }
+
+    /// The archive as its owner has it now, for a reader beside the hub that owns it: nothing is recovered, cleaned up or rebuilt. The manifest's bytes go to `settled`
+    /// once the hot log is open as well, which says whether the two belong together.
+    pub fn open_read_only(log_path: &Path) -> Result<(Self, Option<Vec<u8>>)> {
+        let dir = archive_dir(log_path);
+        if !dir.exists() {
+            return Ok((Self::empty(), None));
+        }
+        let raw = match std::fs::read(dir.join(MANIFEST_FILE)) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Self::empty(), None)),
+            Err(e) => return Err(e.into()),
+        };
+        let manifest: Manifest = serde_json::from_slice(&raw).context("parse the archive's manifest")?;
+        if manifest.v != MANIFEST_VERSION {
+            return Err(anyhow!("unsupported archive manifest version {}", manifest.v));
+        }
+        Ok((Self::of_manifest(&dir, manifest, true)?, Some(raw)))
+    }
+
+    /// Whether a hot log opened AFTER the manifest `raw` was read is that manifest's own. A cutover writes `commit.pending`, swaps the hot log, swaps the manifest, removes
+    /// `commit.pending`: so a hot log from after a swap, with the manifest from before it, always shows here as a pending commit or, once that is gone, as another manifest.
+    /// The order of the two reads below matters.
+    pub fn settled(log_path: &Path, raw: Option<&[u8]>, hot: &File) -> Result<bool> {
+        let dir = archive_dir(log_path);
+        if dir.join(COMMIT_PENDING).exists() {
+            return Ok(false);
+        }
+        let now = match std::fs::read(dir.join(MANIFEST_FILE)) {
+            Ok(raw) => Some(raw),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if now.as_deref() != raw {
+            return Ok(false);
+        }
+        // and the manifest says how the hot log it was written with begins
+        let Some(raw) = raw else { return Ok(true) };
+        let m: Manifest = serde_json::from_slice(raw)?;
+        if hot.metadata()?.len() < m.hot_head_len as u64 {
+            return Ok(false);
+        }
+        Ok(head_fingerprint(hot, m.hot_head_len as u64)? == (m.hot_head_fnv, m.hot_head_len))
+    }
+
+    fn of_manifest(dir: &Path, manifest: Manifest, read_only: bool) -> Result<Self> {
         let mut segments = Vec::with_capacity(manifest.segments.len());
         let mut expected_line = 0usize;
         for meta in &manifest.segments {
@@ -535,7 +591,7 @@ impl Archive {
                 ));
             }
             expected_line += meta.lines;
-            segments.push(Arc::new(SegmentReader::open(&dir, meta.clone())?));
+            segments.push(Arc::new(SegmentReader::open_as(dir, meta.clone(), read_only)?));
         }
         if expected_line != manifest.archived_lines {
             return Err(anyhow!(

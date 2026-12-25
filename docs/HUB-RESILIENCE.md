@@ -6,7 +6,7 @@ What keeps a hub up, and how to bring one back. Four layers, each for what the o
 |---|---|---|
 | The hub | `native/host/src/guard.rs`, `store.rs` | Starts on bad state: quarantines a bad record or checkpoint, goes on without a part that panics or hangs. Says how it is on `/healthz`. |
 | The guard | `native/guard` (`backplane`) | A small program that shares no code with the hub. Starts the hub, watches it, walks the ladder below, answers on the hub's port while it is down. Same on Windows, Linux and macOS. |
-| The watcher | `scripts/fresh-watch.sh` | Follows `CURRENT`, relaunches when no turn is running, passes over builds in `BAD`. |
+| The watcher | `scripts/fresh-watch.sh` | Follows `CURRENT`, relaunches when no turn is running, passes over builds in `BAD`. Before it relaunches on a new hub, that build folds the log beside the running one (`docs/STARTUP.md`, Folding before the switch). |
 | The outside watchdog | `scripts/hub-watchdog.sh` | A systemd user timer that shares nothing with the others. For when the guard or the watcher is what died. |
 
 ## One command

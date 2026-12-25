@@ -45,6 +45,24 @@ A refold is a start without that checkpoint, and it costs what the log costs: on
 3. The model gives its decoded batches to the bot fold through a two-batch queue. If the bot checkpoint is behind the first batch or the reader stalls, the bot fold reads the missing suffix from the store. Before registering bot requests it catches up with any events appended during bootstrap and recovery.
 4. The listener serves requests once startup registration completes. The policy fold catches up after registering the commit transform. The first workspace view waits for this state, so measure both `serving` and `policy state booted` when profiling a cold start.
 
+## Folding before the switch (`backplane-hub --prefold`)
+
+A new build whose folds changed rejects the checkpoints and would read the whole log before it serves. So while the old hub still runs, the new build's own binary makes the checkpoints it will want, and its start folds only the lines since (`native/host/src/prefold.rs`).
+
+`backplane-hub --prefold --home DIR [--seconds N] [--memory MB]` (defaults 1800 s, 2048 MB) is not a hub: it opens no port, takes no hub lock and starts no agents.
+
+- **What it reads.** The log, through `Store::open_read_only`: the lines that were there when it opened, whatever the hub appends or archives after that. It opens only between two archive cutovers (no `commit.pending`, the same manifest before and after), and waits up to 30 s for that.
+- **What it writes.** Only `<home>/ckpt-spare/`; on Linux Landlock holds it to that. `ckpt/` belongs to the running hub and is only read.
+- **What it folds.** `agents.json`, `model.bin`, `bots.json`, `state.json`, `commands.json`, one at a time, and only those the build would reject. A spare file from an earlier run is carried on with when it passes the same checks. Each fold is saved at least four times on the way (every million lines on a short log), so a run that is ended loses little. The other folds (`wakes`, `feed`, `peers`, `asks`, `term_tasks`) change rarely and are left to the start.
+- **What it may use.** Idle processor and disk class, first to go when memory runs out. It ends itself (exit 75, what was saved stays) when its time or memory is used up, when the machine has under 1 GB of memory or the disk under 1 GB free, or when the build's hub has started. A line that breaks a fold, or a log cut back under it, drops that file (exit 1). The disk class does nothing on a drive without an I/O scheduler (`none`, usual for NVMe).
+- **How a hub takes one.** At its start, before anything loads, `prefold::take` looks at each of the five: where the file in `ckpt/` would be rejected and the spare one's version, stamp, line count and fingerprint are this build's and this log's, the two change places. The loader then checks it as it checks any other. So the build before finds its own checkpoints again if it comes back. When `ckpt/` holds none of the five (deleted, or set aside by the guard), the spare folder is deleted and everything is folded from the log.
+
+`scripts/fresh-watch.sh` runs it for each new build that waits, and holds the relaunch until it ends, within the same cap (`GPUI_RELOAD_CAP`, 600 s). Restart now, Enter, the cap or a dead hub end it with SIGKILL and the relaunch goes ahead at once with what is saved; a fold that was not finished is carried on by the start. A build from before the flag prints its usage and the relaunch is as it was. `FRESH_NO_PREFOLD=1` turns it off; its output is in `<fresh dir>/prefold.log`. The guard's own update does not run it yet.
+
+The spare folder takes about as much disk as those five files in `ckpt/`.
+
+Tests: `prefold::tests`, `store::tests` (read only), `test/fresh-watch-prefold.sh`. On a copy of a home: `PREFOLD_HOME=<copy> cargo test a_homes_spare -- --ignored --nocapture` compares its spare folder with a plain fold, and `BACKPLANE_CKPT_CHECK=1` does the same at a start.
+
 ## Proof and measurement
 
 - `BACKPLANE_CKPT_CHECK=1`: after each checkpoint loads (and its tail is folded), the whole log is folded the old way too and the two are compared; the log says `ckpt-check <name>: equal` or names what differs. Run on a truncated copy so the tail is 391,000 lines: model, policy state, agents world, bots world, command fold and wake book all equal.
