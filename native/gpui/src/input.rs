@@ -348,8 +348,7 @@ impl EntityInputHandler for TextInput {
         }
         self.selected_range = new_selected_range_utf16
             .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .map(|new_range| new_range.start + range.start..new_range.end + range.end)
+            .map(|selected| marked_selection(range.start, new_text, selected))
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
 
         cx.notify();
@@ -389,6 +388,23 @@ impl EntityInputHandler for TextInput {
         let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_x)?;
         Some(self.offset_to_utf16(utf8_index))
     }
+}
+
+/// The selection an input method asks for with its marked text: UTF-16 offsets into `new_text` itself, which now starts at byte `start` of the
+/// content. Always on a character boundary inside the new text.
+fn marked_selection(start: usize, new_text: &str, selected_utf16: &Range<usize>) -> Range<usize> {
+    let byte = |offset: usize| {
+        let mut utf16_count = 0;
+        new_text
+            .char_indices()
+            .find(|(_, ch)| {
+                let reached = utf16_count >= offset;
+                utf16_count += ch.len_utf16();
+                reached
+            })
+            .map_or(new_text.len(), |(at, _)| at)
+    };
+    start + byte(selected_utf16.start)..start + byte(selected_utf16.end)
 }
 
 /// The line's scroll for a caret at `caret` (x in the line) in a box `width` wide, from the last one: none while the line fits; else just
@@ -692,3 +708,52 @@ pub fn bindings_for(mac: bool) -> Vec<KeyBinding> {
     v
 }
 
+#[cfg(test)]
+mod tests {
+    use super::marked_selection;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_marked_texts_selection_is_relative_to_that_text() {
+        // "abc" replaced by a shorter "x", the caret after it: 1..1, not 1..4 past the end of the content
+        assert_eq!(marked_selection(0, "x", &(1..1)), 1..1);
+        // composing after other text: the offsets count in the new text, not in what stands before it
+        let content = "\u{e9}\u{e9}\u{65e5}\u{672c}";
+        let got = marked_selection(4, "\u{65e5}\u{672c}", &(1..2));
+        assert_eq!(got, 7..10);
+        assert_eq!(&content[got], "\u{672c}");
+        // a surrogate pair counts as two; an offset past the text is its end
+        assert_eq!(marked_selection(2, "\u{1f600}a", &(2..3)), 6..7);
+        assert_eq!(marked_selection(2, "a", &(0..9)), 2..3);
+        assert_eq!(marked_selection(5, "", &(0..0)), 5..5);
+    }
+
+    /// The handler itself, on a real field in a window that draws nowhere: composing over a selection after a two-byte letter.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn composing_over_a_selection_keeps_the_caret_inside() {
+        let tmp = crate::tmp::dir("input-ime");
+        let o = crate::screens::size_matrix::child("input::tests::composing_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by composing_over_a_selection_keeps_the_caret_inside in a home of its own"]
+    fn composing_in_a_window() {
+        use super::TextInput;
+        use gpui::{AppContext as _, EntityInputHandler as _};
+        gpui::enable_headless_windows();
+        gpui::Application::headless().run(|cx| {
+            let window = cx.open_window(Default::default(), |_, cx| cx.new(TextInput::new)).unwrap();
+            window.update(cx, |input, window, cx| {
+                input.set("\u{e9}abc".into(), cx);
+                input.replace_and_mark_text_in_range(Some(1..4), "x", Some(1..1), window, cx);
+                assert_eq!((input.content.as_ref(), input.selected_range.clone()), ("\u{e9}x", 3..3));
+                input.replace_and_mark_text_in_range(None, "\u{65e5}\u{672c}", Some(1..2), window, cx);
+                assert_eq!(input.content.get(input.selected_range.clone()), Some("\u{672c}"));
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+}
