@@ -2428,12 +2428,19 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
         let turn = hub.mirrors().shown(|far| machines::holder(far, &th).map_or(String::new(), |(_, st)| st.threads.get(&th).map_or(String::new(), |t| turn_word(t.turn.word()).to_string())));
         let targets = subs.threads(&th); let bot = far_bot(hub, &th);
         let known = subs.far_rows.entry(th.clone()).or_insert_with(|| (rows.iter().map(|r| r.id.clone()).collect(), turn.clone()));
-        let backend = if bot { let o = oldest_ord(&page.rows); backend_of(&th, &page.rows, if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
+        // Only new visible rows need bot history. Share it across this page's entries.
+        let backend = std::cell::OnceCell::new();
         let mut noise = crate::present::thread::Noise::default();
         for r in rows {
             let shows = noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text);
             if !known.0.insert(r.id.clone()) || !shows { continue }
-            if let Some(mut en) = row_entry_hid(r, bot, &backend) {
+            let hidden = backend.get_or_init(|| {
+                if !bot { return HashSet::new() }
+                let o = oldest_ord(&page.rows);
+                let older = if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] };
+                backend_of(&th, &page.rows, older)
+            });
+            if let Some(mut en) = row_entry_hid(r, bot, hidden) {
                 push_projects(hub, std::slice::from_mut(&mut en));
                 for sub in &targets { out.push(d(*sub, "entry", json!({"thread":th,"entry":en}))) }
             }

@@ -451,6 +451,74 @@ fn entries_response_preserves_wire_bytes_and_reuses_buffers() {
     let r = ask(&mut ws, 4, "viewer.watch", json!({"thread":"t1","kind":"split","board":"/etc/x.kicad_pcb"})).await; assert_eq!(r["ok"], false, "{r}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn far_pushes_bot_history_reads() {
+    use crate::model::{Page, Row};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    const TH: &str = "peer~t9";
+    #[derive(Default)]
+    struct View { extra: AtomicUsize, history: AtomicUsize }
+    impl crate::api::FarView for View {
+        fn has(&self, t: &str) -> bool { t == TH }
+        fn latest_context(&self, _: &str) -> Vec<Row> { vec![] }
+        fn page(&self, t: &str, before: u64, _: usize) -> Option<Page> {
+            assert_eq!(t, TH);
+            let row = |ord: u64, role: &str| Row {
+                seq: ord, ord, id: format!("m{ord}"), thread: TH.into(), src: String::new(),
+                kind: if role == "warn" { "act" } else { "msg" }, role: role.into(),
+                akind: String::new(), text: "same".into(), at: ord,
+            };
+            let rows = if before == 0 {
+                let mut rows = vec![row(2, "warn")];
+                for ord in 3..3 + self.extra.load(Relaxed) as u64 {
+                    rows.push(row(ord, if ord == 3 { "warn" } else { "assistant" }));
+                }
+                rows
+            } else {
+                assert_eq!(before, 2);
+                self.history.fetch_add(1, Relaxed);
+                vec![row(1, "system")]
+            };
+            Some(Page { display: None, ids: rows.iter().map(|r| r.ord).collect(), below: 0, above: 0, rows })
+        }
+    }
+
+    let (h, _port) = up("far-bot-history").await;
+    let view = Arc::new(View::default());
+    h.set_far(view.clone());
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[
+        json!({"$":"ProjectCreated","id":"peer~p9","title":"Lab","root":"/work/lab","at":1}),
+        json!({"$":"ThreadCreated","id":TH,"project":"peer~p9","title":"Bot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+        json!({"$":"BotSet","id":"peer~b","name":"Bot","thread":TH,"persona":"Reviewer","at":3}),
+    ]);
+    assert!(far_bot(&h.hub, TH));
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Thread(TH.into())));
+    far_seed(&h.hub, &mut subs, TH);
+    let reads = || view.history.swap(0, Relaxed);
+    for _ in 0..10 { assert!(far_pushes(&h.hub, &mut subs).await.is_empty()); }
+    let unchanged = reads();
+    h.mirrors().fold("peer", &[json!({"$":"TurnChanged","thread":TH,"state":"running","at":4})]);
+    assert_eq!(far_pushes(&h.hub, &mut subs).await, vec![d(1, "turn", json!({"thread":TH,"state":"working"}))]);
+    let turn = reads();
+    view.extra.store(1, Relaxed); // repeated warning
+    assert!(far_pushes(&h.hub, &mut subs).await.is_empty());
+    assert!(subs.far_rows[TH].0.contains("m3"));
+    let noise = reads();
+    view.extra.store(3, Relaxed);
+    let pushes = far_pushes(&h.hub, &mut subs).await;
+    assert_eq!(pushes.len(), 2);
+    for (push, id) in pushes.iter().zip(["m4", "m5"]) {
+        assert_eq!(push["k"], "entry");
+        assert_eq!(push["entry"]["id"], id);
+        assert_eq!(push["entry"]["agentOnly"], true);
+    }
+    let counts = [unchanged, turn, noise, reads()];
+    println!("historical pages (10 unchanged, turn, noise, two replies): {counts:?}");
+    assert_eq!(counts, [0, 0, 0, 1]);
+}
+
 /// A phone's message to a thread on a linked machine goes through the far router (held there while that machine is away, cutting into its turn when it arrives),
 /// never refused as "unknown thread"; pictures are refused with why; its queue rows' buttons go the same way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_a_message_to_a_thread_on_another_machine_goes_through_the_far_router() {
