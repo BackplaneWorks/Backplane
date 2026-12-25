@@ -356,6 +356,45 @@ impl LibIndex {
         Self::discover(proj, rt, cfg.as_deref(), ver.as_deref())
     }
 
+    /// What a design check of a project may read of libraries, for the revision of a kept report (checkrun.rs): the project's and the
+    /// person's tables, and the libraries' files (of the runtime's own libraries only the library itself: they are installed with it).
+    /// None when a table names a place that cannot be told from here, or there is too much to look at.
+    pub fn check_inputs(project_dir: &Path, runtime_root: &str, runtime_version: &str, config_root: Option<&Path>) -> Option<Vec<PathBuf>> {
+        const MOST: usize = 20_000;
+        let root = (!runtime_root.is_empty()).then(|| Path::new(runtime_root));
+        let own = root.and_then(share_kicad_dir);
+        let version = libtables::settings_version(runtime_version);
+        let index = Self::discover(Some(project_dir), root, config_root, version.as_deref());
+        let mut out = vec![];
+        let mut tables: Vec<PathBuf> = vec![];
+        for dir in [Some(project_dir.to_path_buf()), config_root.zip(version).map(|(c, v)| c.join(v))].into_iter().flatten() { tables.extend(["sym-lib-table", "fp-lib-table"].map(|n| dir.join(n))) }
+        let mut at = 0;
+        while let Some(table) = tables.get(at).cloned() {
+            at += 1;
+            if at > 64 { return None }
+            if let Ok(bytes) = std::fs::read(&table) {
+                for lib in sexpr::parse(&bytes).all("lib") {
+                    let uri = expand_vars(lib.attr("uri").trim(), &index.vars);
+                    if uri.contains("${") || uri.contains("://") { return None }
+                    let place = table.parent()?.join(&uri);
+                    if lib.attr("type").trim().eq_ignore_ascii_case("Table") { if !tables.contains(&place) { tables.push(place) } } else { out.push(place) }
+                }
+            }
+            out.push(table);
+        }
+        out.extend(index.symbols.iter().chain(&index.footprints).map(|e| e.path.clone()));
+        out.sort(); out.dedup();
+        let mut files = vec![];
+        for p in out {
+            if p.is_dir() && !own.as_ref().is_some_and(|r| p.starts_with(r)) {
+                for e in std::fs::read_dir(&p).ok()?.flatten() { files.push(e.path()) }
+                if files.len() > MOST { return None }
+            }
+            files.push(p);
+        }
+        Some(files)
+    }
+
     fn find_sym_entry(&self, nick: &str) -> Option<&LibEntry> {
         self.symbols.iter().find(|e| e.nickname == nick)
     }
