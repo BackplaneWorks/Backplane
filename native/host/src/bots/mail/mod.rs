@@ -106,11 +106,12 @@ fn classify_base(from: &str, system: bool) -> Origin {
 }
 fn envelope_from(from: &str, label: &str) -> String {
     let name = until(&drop_(label, 14), ' ').to_string();
-    if !from.is_empty() { addr_of(from) } else if name == "you" || name.starts_with("person@") { "person".into() } else if name.contains('@') { format!("peer:{}", name.rsplit('@').next().unwrap_or("")) } else { format!("bot:{name}") }
+    if !from.is_empty() { addr_of(from) } else if name == "you" || name.starts_with("person@") || name.starts_with("you@") { "person".into() } else if name.contains('@') { format!("peer:{}", name.rsplit('@').next().unwrap_or("")) } else { format!("bot:{name}") }
 }
 fn direct_unlinked(name: &str) -> Origin {
-    Origin { from: if name.starts_with("person@") { "person".into() } else if name.contains('@') { format!("peer:{name}") } else { format!("bot:{name}") },
-        kind: if name.starts_with("person@") { "person".into() } else if name.contains('@') { "peer".into() } else { "bot".into() }, r#ref: String::new() }
+    let is_person = name.starts_with("person@") || name.starts_with("you@");
+    Origin { from: if is_person { "person".into() } else if name.contains('@') { format!("peer:{name}") } else { format!("bot:{name}") },
+        kind: if is_person { "person".into() } else if name.contains('@') { "peer".into() } else { "bot".into() }, r#ref: String::new() }
 }
 /// Mail.classify: what a delivered text and its message id say of where it came from
 pub fn classify(from: &str, msg: &str, system: bool, text: &str) -> Origin {

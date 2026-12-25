@@ -248,16 +248,23 @@ pub fn step_for(o: &Value) -> Option<String> {
 }
 
 // ---- Riding mail: a message for a running Codex turn waits as the setting `ride.<thread>` ----
-fn ride_entries(v: &str) -> Vec<(String, String, bool)> {
+#[derive(Clone, Copy, PartialEq)]
+enum Wake { Normal, Room, Quiet }
+fn ride_entries(v: &str) -> Vec<(String, String, Wake)> {
     serde_json::from_str::<Value>(v).ok().and_then(|j| j.as_array().map(|a| a.iter().map(|x| {
         let id = s(x, "id").to_string();
         let quiet = x.get("quiet").and_then(Value::as_bool).unwrap_or(false) || id.starts_with("told:");
-        (id, s(x, "text").to_string(), quiet)
+        let wake = if quiet { Wake::Quiet } else if x["room"] == true { Wake::Room } else { Wake::Normal };
+        (id, s(x, "text").to_string(), wake)
     }).collect())).unwrap_or_default()
 }
-fn ride_show_entries(xs: &[(String, String, bool)]) -> String {
+fn ride_show_entries(xs: &[(String, String, Wake)]) -> String {
     if xs.is_empty() { return String::new() }
-    Value::Array(xs.iter().map(|(i, t, q)| if *q { json!({"id":i,"text":t,"quiet":true}) } else { json!({"id":i,"text":t}) }).collect()).to_string()
+    Value::Array(xs.iter().map(|(i, t, wake)| match wake {
+        Wake::Quiet => json!({"id":i,"text":t,"quiet":true}),
+        Wake::Room => json!({"id":i,"text":t,"room":true}),
+        Wake::Normal => json!({"id":i,"text":t}),
+    }).collect()).to_string()
 }
 pub fn ride_read(v: &str) -> Vec<(String, String)> {
     ride_entries(v).into_iter().map(|(i, t, _)| (i, t)).collect()
@@ -266,19 +273,30 @@ pub fn ride_show(xs: &[(String, String)]) -> String {
     if xs.is_empty() { String::new() } else { Value::Array(xs.iter().map(|(i, t)| json!({"id":i,"text":t})).collect()).to_string() }
 }
 /// Whether the waiting ride carries at least one wake-worthy entry (not solely quiet context notes like `told:` or `ride_note`).
-pub fn ride_wakes(v: &str) -> bool { ride_entries(v).iter().any(|(_, _, quiet)| !*quiet) }
+pub fn ride_wakes(v: &str) -> bool { ride_entries(v).iter().any(|(_, _, wake)| *wake != Wake::Quiet) }
+/// A deliberate Stop leaves pending room posts for the next real turn. Other wakes keep their usual priority.
+pub fn ride_stop_rooms(v: &str) -> Option<String> {
+    let mut xs = ride_entries(v);
+    if !xs.iter().any(|(_, _, wake)| *wake == Wake::Room) { return None }
+    for (_, _, wake) in &mut xs { if *wake == Wake::Room { *wake = Wake::Quiet } }
+    Some(ride_show_entries(&xs))
+}
+pub fn ride_add_room(v: &str, id: &str, text: &str) -> String { ride_append(v, id, text, Wake::Room) }
 /// Ride.add: once (a message already there is not added again). The mailroom's `told:` notes (bots/mail/escalate.rs `private_tell`: "your private mailroom just told
 /// the person this") fold into ONE waiting entry, the newest's id: they start no turn, so before Nov 20 they waited until the person wrote and arrived 110 and 41 at a time.
 pub fn ride_add(v: &str, id: &str, text: &str) -> String { ride_add_k(v, id, text, id.starts_with("told:")) }
 /// Ride.add with explicit quietness: `quiet` entries wait for the next Backplane tool result or the next real turn and never start a turn on their own.
 pub fn ride_add_k(v: &str, id: &str, text: &str, quiet: bool) -> String {
+    ride_append(v, id, text, if quiet { Wake::Quiet } else { Wake::Normal })
+}
+fn ride_append(v: &str, id: &str, text: &str, wake: Wake) -> String {
     let mut xs = ride_entries(v); if xs.iter().any(|(i, _, _)| i == id) { return ride_show_entries(&xs) }
-    if !id.starts_with("told:") { xs.push((id.into(), text.into(), quiet)); return ride_show_entries(&xs) }
+    if !id.starts_with("told:") { xs.push((id.into(), text.into(), wake)); return ride_show_entries(&xs) }
     let (mut earlier, mut told) = (0, vec![]);
     for t in xs.iter().filter(|(i, _, _)| i.starts_with("told:")).map(|(_, t, _)| t.as_str()).chain([text]) { let (n, mut ys) = told_items(t); earlier += n; told.append(&mut ys) }
     xs.retain(|(i, _, _)| !i.starts_with("told:"));
     let text = if told.len() == 1 && earlier == 0 { text.to_string() } else { told_fold(earlier, &told) };
-    xs.push((id.into(), text, true)); ride_show_entries(&xs)
+    xs.push((id.into(), text, Wake::Quiet)); ride_show_entries(&xs)
 }
 const TOLD_HEAD: &str = "[Backplane] Your private mailroom told the person these in your conversation since your last turn. They are on screen there, and no phone alert went out: only your notify_person reaches their phone, so call it if they must know now. Do not repeat them otherwise, take them into account. If you have nothing to add, end with an empty reply.";
 const TOLD_KEEP: usize = 8;
@@ -426,5 +444,22 @@ mod laws {
         let mixed = ride_add_k(&q2, "room:r1:p1", "peer post", false);
         assert!(ride_wakes(&mixed), "adding a wake-worthy entry flips ride_wakes to true");
         assert_eq!(ride_read(&mixed).len(), 3);
+    }
+    #[test] fn room_ride_entries_wake_normally_and_become_quiet_on_stop() {
+        assert_eq!(ride_stop_rooms(""), None);
+        let q = ride_add_k("", "note-1", "fyi", true);
+        assert_eq!(ride_stop_rooms(&q), None);
+        let r = ride_add_room(&q, "p1", "peer 1");
+        let r = ride_add_room(&r, "p2", "peer 2");
+        assert!(ride_wakes(&r));
+        let held = ride_stop_rooms(&r).expect("room entries downgraded on stop");
+        assert!(!ride_wakes(&held), "stopped room entries do not immediately wake");
+        assert_eq!(ride_read(&held).len(), 3, "unread room entries stay preserved in order");
+        assert_eq!(ride_stop_rooms(&held), None, "already quiet");
+        // Normal wakes keep their priority even when room entries are downgraded.
+        let both = ride_add_room(&ride_add("", "w1", "urgent wake"), "p3", "peer 3");
+        let kept = ride_stop_rooms(&both).expect("room entry downgraded");
+        assert!(ride_wakes(&kept), "normal wake still wakes after stop");
+        assert_eq!(ride_read(&kept).len(), 2);
     }
 }

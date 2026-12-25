@@ -2,6 +2,73 @@
 use super::*;
 use super::lost::rig;
 
+async fn room_post(ag: &Arc<Agents>, from: &str, id: &str, body: &str) {
+    let name = if from == "person" { "you" } else { "peer" };
+    let text = format!("[message from {name} in #lab]\n{body}");
+    ag.deliver(T1, id, &text, Some((from.into(), "room".into(), "lab".into())), vec![]).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn room_burst_waits_for_the_original_codex_reply_and_runs_once_in_order() {
+    let (hub, ag, sd) = codex_start("room-burst").await;
+    let from = len(&hub).await;
+    room_post(&ag, "bot:one", "first", "slow original").await;
+    wait_file(&sd.join("pid")).await;
+    for id in ["update-a", "update-b", "update-b", "update-c"] {
+        room_post(&ag, "bot:two", id, id).await;
+    }
+    let ev = until(&hub, from, 20, |ev| ev.iter().filter(|e| turn_is(e, "completed")).count() >= 2).await;
+    assert!(!ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"));
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2);
+    let replies: Vec<_> = ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "assistant").map(|e| e["text"].as_str().unwrap()).collect();
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert!(replies[0].contains("slow original") && !replies[0].contains("update-"));
+    let mut rest = replies[1];
+    for id in ["update-a", "update-b", "update-c"] {
+        assert_eq!(ev.iter().filter(|e| is(e, "MessageFrom") && e["msg"] == id && e["from"] == "bot:two" && e["kind"] == "room").count(), 1);
+        assert_eq!(replies[1].matches(id).count(), 1);
+        rest = rest.split_once(id).unwrap().1;
+    }
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn room_stop_holds_pending_posts_and_does_not_replay_tool_delivery() {
+    for take in [false, true] {
+        let (hub, ag, sd) = codex_start("room-stop").await;
+        room_post(&ag, "person", "initial", "hang").await;
+        wait_file(&sd.join("pid")).await;
+        room_post(&ag, "bot:peer", "p1", "waiting-peer").await;
+        if take {
+            let (a, b) = tokio::join!(ag.ride_take(T1), ag.ride_take(T1));
+            let blocks: Vec<_> = [a, b].into_iter().flatten().collect();
+            assert_eq!(blocks.len(), 1);
+            assert!(blocks[0].contains("waiting-peer"));
+        }
+        ag.interrupt(T1).await.unwrap();
+        assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1);
+        let pending = ag.world().await.setting(&format!("ride.{T1}")).to_string();
+        assert!(!codex::ride_wakes(&pending));
+        assert_eq!(pending.contains("waiting-peer"), !take);
+        let from = len(&hub).await;
+        room_post(&ag, "person", "next", "continue").await;
+        let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+        let reply = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "assistant").unwrap();
+        assert_eq!(reply["text"].as_str().unwrap().contains("waiting-peer"), !take);
+        ag.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn room_person_can_still_redirect_a_busy_codex_turn() {
+    let (hub, ag, sd) = codex_start("room-person").await;
+    room_post(&ag, "bot:peer", "initial", "hang").await;
+    wait_file(&sd.join("pid")).await;
+    let from = len(&hub).await;
+    room_post(&ag, "person", "redirect", "new direction").await;
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"));
+    assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "assistant" && e["text"].as_str().unwrap().contains("new direction")));
+    ag.shutdown();
+}
+
 const SESSION_OK: &str = "{\"$\":\"SessionSet\",\"id\":\"t1700000001-2\",\"session\":\"fresh-old\",\"at\":1700000060}\n";
 
 #[tokio::test(flavor = "multi_thread")] async fn a_note_on_an_idle_thread_starts_no_turn_and_the_next_message_takes_it() {
@@ -162,5 +229,108 @@ async fn agy_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Temp
     assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "deferred wake started after turn end");
     let prompts = std::fs::read_to_string(sd.join("prompts.log")).unwrap_or_default();
     assert!(prompts.contains("peer posted an update"), "deferred note delivered in follow-up turn: {prompts}");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn room_peer_post_defers_on_antigravity_and_stop_preserves_deferred_posts() {
+    let (hub, ag, sd) = agy_start("agy-room-stop").await;
+    let from = len(&hub).await;
+    room_post(&ag, "person", "init", "wait-bg work").await;
+    wait_file(&sd.join("pid")).await;
+    #[cfg(unix)]
+    let pid: u32 = {
+        let pid: u32 = std::fs::read_to_string(sd.join("pid")).unwrap().trim().parse().unwrap();
+        assert!(proc::alive(pid));
+        pid
+    };
+    room_post(&ag, "bot:peer", "p1", "peer-room-update").await;
+    ag.ride_defer(T1, "room:r1:p2", "swarm-peer-update").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    #[cfg(unix)]
+    assert!(proc::alive(pid), "peer room posts must not kill a running non-Claude turn");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1);
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"));
+
+    // Pressing Stop preserves both unread peer posts without waking a follow-up turn.
+    ag.interrupt(T1).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "Stop must not wake deferred peer posts");
+    let pending = ag.world().await.setting(&format!("ride.{T1}")).to_string();
+    assert!(!codex::ride_wakes(&pending), "pending room posts downgraded to quiet: {pending}");
+    assert!(pending.contains("peer-room-update") && pending.contains("swarm-peer-update"), "unread peer posts preserved: {pending}");
+
+    // Next real turn from the person delivers both preserved posts and empties the ride.
+    let from_next = len(&hub).await;
+    room_post(&ag, "person", "next", "carry on").await;
+    let ev = until(&hub, from_next, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "completed")));
+    let prompts = std::fs::read_to_string(sd.join("prompts.log")).unwrap_or_default();
+    let second = prompts.lines().nth(1).unwrap_or("");
+    assert!(second.contains("peer-room-update") && second.contains("swarm-peer-update") && second.contains("carry on"), "second prompt carries preserved peer posts: {prompts}");
+    assert_eq!(ag.world().await.setting(&format!("ride.{T1}")), "");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn remote_person_room_post_still_steers_busy_codex_turn() {
+    let (hub, ag, sd) = codex_start("room-far-person").await;
+    room_post(&ag, "bot:peer", "initial", "hang").await;
+    wait_file(&sd.join("pid")).await;
+    // Matches `bots/far.rs` (`far_room_post`) -> `bots/post.rs` (`mail::classify`): person posts from a paired machine arrive as `you@<machine>`.
+    let text = "[message from you@winbox in #lab]\nremote redirect";
+    let origin = crate::bots::mail::classify("", "m-far-1", false, text);
+    assert_eq!(origin.from, "person", "paired machine person room post classifies as person: {origin:?}");
+    assert_eq!(origin.kind, "room");
+    let from = len(&hub).await;
+    ag.deliver(T1, "m-far-1", text, Some((origin.from, origin.kind, origin.r#ref)), vec![]).await.unwrap();
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"), "remote person room post must steer: {ev:?}");
+    assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "assistant" && e["text"].as_str().unwrap().contains("remote redirect")));
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn stale_generation_ride_take_does_not_swallow_new_turns_room_posts() {
+    let (_hub, ag, sd) = codex_start("room-gen").await;
+    room_post(&ag, "person", "initial", "hang").await;
+    wait_file(&sd.join("pid")).await;
+    let cur_gen = ag.gen_of(T1).expect("active process generation");
+    room_post(&ag, "bot:peer", "p1", "fresh-peer-post").await;
+    assert!(ag.ride_take_gen(T1, "stale-gen-from-killed-proc").await.is_none(), "stale generation must not drain ride");
+    assert!(ag.world().await.setting(&format!("ride.{T1}")).contains("fresh-peer-post"), "ride untouched by stale gen");
+    let got = ag.ride_take_gen(T1, &cur_gen).await.expect("current generation drains ride");
+    assert!(got.contains("fresh-peer-post"));
+    assert_eq!(ag.world().await.setting(&format!("ride.{T1}")), "");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn room_stop_during_pending_end_capture_preserves_held_posts() {
+    let (hub, ag, sd) = codex_start("room-stop-settle").await;
+    room_post(&ag, "person", "initial", "hang").await;
+    wait_file(&sd.join("pid")).await;
+    room_post(&ag, "bot:peer", "p1", "waiting-peer").await;
+    ag.interrupt(T1).await.unwrap();
+    assert!(ag.world().await.setting(&format!("ride.{T1}")).contains("waiting-peer"));
+
+    // Hold a simulated end capture so the next turn drains `ride` and blocks in `settle_ends()`.
+    let ends = ag.ends_of(T1);
+    ends.n.fetch_add(1, Relaxed);
+    let from = len(&hub).await;
+    room_post(&ag, "person", "next", "continue").await;
+    until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await;
+    // Interrupt before the capture settles: `user()` returns before spawning and restores the held room post.
+    ag.interrupt(T1).await.unwrap();
+    ends.n.fetch_sub(1, Relaxed);
+    ends.done.notify_waiters();
+
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "cancelled turn never spawned a process");
+    let pending = ag.world().await.setting(&format!("ride.{T1}")).to_string();
+    assert!(!codex::ride_wakes(&pending), "restored post stays quiet: {pending}");
+    assert!(pending.contains("waiting-peer"), "held room post was not lost across Stop during settle_ends: {pending}");
+
+    let from2 = len(&hub).await;
+    room_post(&ag, "person", "final", "really continue").await;
+    let ev = until(&hub, from2, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    let reply = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "assistant").unwrap();
+    assert!(reply["text"].as_str().unwrap().contains("waiting-peer"), "next real turn still receives the preserved post: {reply}");
+    assert_eq!(ag.world().await.setting(&format!("ride.{T1}")), "");
     ag.shutdown();
 }

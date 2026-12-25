@@ -666,7 +666,7 @@ impl Mcp {
                 }
             } else { human::interactive(ag, thread, gen, name, call).await };
             let mut res = result(id, shaped(ok, &body));
-            if let Some(block) = ag.ride_take(thread).await {
+            if let Some(block) = ag.ride_take_gen(thread, gen).await {
                 if let Some(arr) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) {
                     arr.push(json!({"type":"text","text":block}));
                 }
@@ -826,7 +826,7 @@ impl Mcp {
             _ => fail("unknown tool"),
         };
         let mut res = result(id, shaped(ok, &body));
-        if let Some(block) = ag.ride_take(thread).await { if let Some(a) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) { a.push(json!({"type":"text","text":block})) } }
+        if let Some(block) = ag.ride_take_gen(thread, gen).await { if let Some(a) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) { a.push(json!({"type":"text","text":block})) } }
         Some(res)
     }
 
