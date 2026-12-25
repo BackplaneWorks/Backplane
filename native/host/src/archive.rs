@@ -352,6 +352,8 @@ impl SegmentReader {
     }
 
     fn line_span(&self, local_line: usize) -> Result<(u32, u32)> {
+        #[cfg(test)]
+        batch_tests::record(local_line, 1);
         let mut b = [0u8; 8];
         self.idx_file
             .read_exact_at(&mut b, self.lines_off + (local_line as u64) * LINE_ENTRY_BYTES)?;
@@ -363,6 +365,8 @@ impl SegmentReader {
         if n == 0 {
             return Ok(Vec::new());
         }
+        #[cfg(test)]
+        batch_tests::record(a, n);
         let mut buf = vec![0u8; n * (LINE_ENTRY_BYTES as usize)];
         self.idx_file
             .read_exact_at(&mut buf, self.lines_off + (a as u64) * LINE_ENTRY_BYTES)?;
@@ -662,12 +666,27 @@ impl Archive {
         for (gi, &(seg_idx, _, start, end)) in groups.iter().enumerate() {
             let seg = &self.segments[seg_idx];
             let raw = frames[gi].as_ref().unwrap();
-            for &(_, _, local_line, out_pos) in &grouped[start..end] {
-                let (off, len) = seg.line_span(local_line)?;
-                let slice = raw
-                    .get(off as usize..(off as usize + len as usize))
-                    .ok_or_else(|| anyhow!("line span out of bounds in frame"))?;
-                out[out_pos] = clean(&String::from_utf8_lossy(slice)).into_owned();
+            // Only join adjacent entries within this frame. Gaps (including held
+            // lines) and duplicates start a new run. Bound each read to 2 KiB.
+            let mut i = start;
+            while i < end {
+                let first = grouped[i].2;
+                let mut j = i + 1;
+                while j < end && j - i < 256 && grouped[j].2 == grouped[j - 1].2 + 1 {
+                    j += 1;
+                }
+                let spans: &[_] = if j == i + 1 {
+                    &[seg.line_span(first)?]
+                } else {
+                    &seg.line_spans_range(first, first + (j - i))?
+                };
+                for (&(_, _, _, out_pos), &(off, len)) in grouped[i..j].iter().zip(spans) {
+                    let slice = raw
+                        .get(off as usize..(off as usize + len as usize))
+                        .ok_or_else(|| anyhow!("line span out of bounds in frame"))?;
+                    out[out_pos] = clean(&String::from_utf8_lossy(slice)).into_owned();
+                }
+                i = j;
             }
         }
         Ok(())
@@ -1299,4 +1318,71 @@ pub fn create_hot_tmp(log_path: &Path) -> std::io::Result<(File, String, PathBuf
         .write(true)
         .open(&path)?;
     Ok((file, name, path))
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use crate::store::{Store, QUARANTINED};
+    use std::cell::RefCell;
+
+    // Line index reads run on the caller, independent of parallel frame decoding.
+    thread_local! {
+        static READS: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(first: usize, count: usize) {
+        READS.with_borrow_mut(|reads| {
+            if let Some(reads) = reads {
+                reads.push((first, count));
+            }
+        });
+    }
+
+    fn trace<T>(expected: &[(usize, usize)], read: impl FnOnce() -> T) -> T {
+        READS.set(Some(Vec::new()));
+        let result = read();
+        assert_eq!(READS.take().unwrap(), expected);
+        result
+    }
+
+    #[test]
+    fn get_many_archive_index_reads() -> Result<()> {
+        let dir = crate::plat::tmp::dir("archive-batch");
+        let path = dir.join("events.jsonl");
+        // Fixed-width JSON strings, 300 lines per frame.
+        let raw: String = (0..900).map(|i| format!("\"{i:03}\"\n")).collect();
+        std::fs::write(&path, raw)?;
+        let store = Store::open(&path)?;
+        let report = store.compact(&CompactConfig {
+            trigger_bytes: 1,
+            hot_target_bytes: 0,
+            min_archive_bytes: 1,
+            frame_bytes: 300 * 6,
+            ..Default::default()
+        })?;
+        assert_eq!(report.lines_archived, 900);
+
+        let check = |lines: &[usize], runs: &[(usize, usize)]| -> Result<()> {
+            let scalar: Vec<_> = lines.iter().copied().filter(|&i| i != 42).map(|i| (i, 1)).collect();
+            let expected = trace(&scalar, || lines.iter().map(|&i| store.get(i)).collect::<Result<Vec<_>>>())?;
+            let actual = trace(runs, || store.get_many(lines))?;
+            assert_eq!(actual, expected);
+            Ok(())
+        };
+        store.quarantine(42, &store.get(42)?);
+        assert_eq!(store.get(42)?, QUARANTINED);
+        check(&(300..600).rev().collect::<Vec<_>>(), &[(300, 256), (556, 44)])?;
+        check(&[99, 3, 31], &[(3, 1), (31, 1), (99, 1)])?;
+        check(&[12, 11, 10, 11], &[(10, 2), (11, 2)])?;
+        check(&[301, 298, 300, 299], &[(298, 2), (300, 2)])?;
+        check(&[42, 44, 41, 42, 40, 43], &[(40, 2), (43, 2)])?;
+
+        // Truncate after open so startup recovery cannot rebuild the index.
+        let idx = OpenOptions::new().write(true).open(archive_dir(&path).join(idx_filename(1)))?;
+        idx.set_len(IDX_HEADER_BYTES + 3 * FRAME_ENTRY_BYTES + 302 * LINE_ENTRY_BYTES - 1)?;
+        let err = trace(&[(298, 2), (300, 2)], || store.get_many(&[298, 299, 300, 301])).unwrap_err();
+        assert_eq!(err.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::UnexpectedEof);
+        Ok(())
+    }
 }
