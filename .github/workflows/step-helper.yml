@@ -1,0 +1,58 @@
+name: STEP helper
+# Isolate the attestation identity from release jobs, signing keys and mutable
+# caches. Refresh before the 30-day artifact expires. No PR or manual trigger.
+on:
+  schedule:
+    - cron: '37 6 1,15 * *'
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/step-helper.yml
+      - native/step2glb/**
+      - scripts/build-occt.sh
+      - scripts/build-step2glb.sh
+      - scripts/restore-mesher.py
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  helper:
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-x64, os: ubuntu-22.04}
+          - {target: linux-arm64, os: ubuntu-22.04-arm}
+          - {target: windows-x64, os: windows-latest}
+          - {target: darwin-arm64, os: macos-latest}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          set -euo pipefail
+          helper=dist/backplane-step2glb${{ runner.os == 'Windows' && '.exe' || '' }}
+          STATIC=1 scripts/build-step2glb.sh "$helper"
+          python3 scripts/restore-mesher.py prepare "${{ matrix.target }}" "$helper"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/step-manifest.json
+          create-storage-record: false
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.build.outputs.key }}
+          path: |
+            dist/backplane-step2glb${{ runner.os == 'Windows' && '.exe' || '' }}
+            dist/step-manifest.json
+          if-no-files-found: error
+          retention-days: 30
