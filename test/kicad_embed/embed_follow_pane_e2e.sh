@@ -23,7 +23,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib/env_xvfb.sh"
 [ "$EMBED_MODE" = "fork" ] || { echo "embed_follow_pane_e2e: fork only"; exit 0; }
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 DESC="$(dirname "$KICAD_BIN")/../share/backplane/api.desc"
 { [ -f "$DESC" ] && grep -aq "canvas_input_ago_ms" "$DESC"; } || { echo "embed_follow_pane_e2e: $KICAD_BIN has no canvas_input_ago_ms (bp.13): nothing to check"; exit 0; }

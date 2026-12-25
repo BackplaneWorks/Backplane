@@ -36,7 +36,6 @@ wait_mark() { for _ in $(seq 600); do grep -q "\"name\":\"$1\",\"event\":\"mark\
 rep() { last_kicad_report "$OUT/client.log" "$1"; }
 field() { python3 -c 'import json,sys; r=json.loads(sys.argv[1]); v=r.get(sys.argv[2]); print(v if v is not None else "")' "$1" "$2"; }
 klog() { { grep -o "GPUI_LOG {\"kcomment\":\"$1\"[^}]*}" "$OUT/client.log" || true; } | tail -1 | sed 's/^GPUI_LOG //'; }
-now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
 wait_klog() { for _ in $(seq 100); do [ -n "$(klog "$1")" ] && return 0; sleep 0.05; done; return 1; }
 
 wait_mark ready || true; sleep 1; R=$(rep ready); SOCK=$(field "$R" sock); SHOWN=$(field "$R" shown)
@@ -52,10 +51,7 @@ grep "reserved keys" "$OUT/hub.log" | tail -1 || true
 SEL=$(python3 "$IPC_PY" select-items "$SOCK" pcb "R1,C1" 0 2>>"$OUT/ipc.err" || echo '{}'); echo "$SEL" >"$OUT/select.json"
 sleep 0.5
 # the chord pressed in KiCad: its reserved-chord path hands it to Backplane
-xfocus() { python3 -c 'import ctypes,ctypes.util,os
-x=ctypes.CDLL(ctypes.util.find_library("X11")); x.XOpenDisplay.restype=ctypes.c_void_p; d=ctypes.c_void_p(x.XOpenDisplay(os.environ["DISPLAY"].encode()))
-w=ctypes.c_ulong(); r=ctypes.c_int(); x.XGetInputFocus(d, ctypes.byref(w), ctypes.byref(r)); print(hex(w.value))'; }
-echo "x focus before the chord: $(xfocus) (editor $(printf 0x%x "$SHOWN"))"
+echo "x focus before the chord: $(xfocus_chain) (editor $(printf 0x%x "$SHOWN"))"
 # Ctrl held, then ';' pressed: T0 is the moment the ';' press reached the X server (XSync), the key event KiCad acts on
 T0=$(python3 - <<'PY2'
 import ctypes, ctypes.util, os, time

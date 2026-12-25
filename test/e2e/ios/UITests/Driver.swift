@@ -20,9 +20,7 @@ final class Driver {
         self.journey = journey
         out = ProcessInfo.processInfo.environment["OUT"] ?? NSTemporaryDirectory()
         try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
-        continueAfterFailure = false
     }
-    var continueAfterFailure: Bool { get { false } set {} }
 
     var env: [String: String] { ProcessInfo.processInfo.environment }
     // a one-time pairing invitation from the hub (HUB_INVITE_FILE: drive.sh asks the hub for it through its tailnet address), the real
@@ -101,16 +99,6 @@ final class Driver {
         let sem = DispatchSemaphore(value: 0); var ok = false
         URLSession.shared.dataTask(with: r) { _, resp, _ in ok = (resp as? HTTPURLResponse)?.statusCode == 200; sem.signal() }.resume()
         _ = sem.wait(timeout: .now() + 20); return ok
-    }
-
-    // (older) the runner script (run.sh) executes HUB_CUT_CMD / HUB_RESTORE_CMD when these request files appear
-    func request(_ what: String, timeout: TimeInterval = 60) -> Bool {
-        let req = "\(out)/\(what).req", ack = "\(out)/\(what).ack"
-        try? FileManager.default.removeItem(atPath: ack)
-        FileManager.default.createFile(atPath: req, contents: Data())
-        let end = Date().addingTimeInterval(timeout)
-        while Date() < end { if FileManager.default.fileExists(atPath: ack) { return true }; Thread.sleep(forTimeInterval: 0.2) }
-        return false
     }
 
     func finish() {

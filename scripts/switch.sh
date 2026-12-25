@@ -103,7 +103,6 @@ guards() {   # `guards source` (start only) adds the source/hold check; rollback
   case "$SW" in "$HOME/.backplane-bend"*|"$HOME/.local/share/backplane"*|"$ROOT"*|"$HERE"*) die "state dir $SW is not allowed there";; esac
   case "$SW" in ""|"/"|"$HOME"|"$HOME/") die "state dir $SW is not allowed";; esac
   [ -x "$HUB_BIN" ] || die "no hub binary $HUB_BIN"
-  USE_POLICY=0  # the hub has no helper
 }
 
 source_file() {
@@ -193,7 +192,6 @@ launch_hub() {
   printf '#!/bin/sh\nexec %s %s "$@"\n' "$(command -v bun)" "$HERE/test/tools/claude_standin.ts" > "$SW/bin/claude"; chmod +x "$SW/bin/claude"
   local n; for n in codex grok muse; do printf '#!/bin/sh\nexit 1\n' > "$SW/bin/$n"; chmod +x "$SW/bin/$n"; done
   # the hub in its own scope, a fake HOME (no real credentials), copy guard on, loopback only
-  local pol=()
   local envx; if [ "$MODE" = side ]; then
     # the hub itself has the FAKE home; the real one goes only to a person's-turn child (BACKPLANE_PERSON_HOME, which the hub strips from
     # that child with every other BACKPLANE_*); BACKPLANE_LIVE_LOG is read-only, for the same-folder check; no BACKPLANE_AGENTS
@@ -205,7 +203,7 @@ launch_hub() {
   local sd_noexp=(); [ "$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')" -ge 254 ] 2>/dev/null && sd_noexp=(--expand-environment=no)
   ( cd "$SW/proj" && exec setsid env -i PATH="$PATH" LC_ALL=C XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}" "${envx[@]}" \
       systemd-run --user --scope ${sd_noexp[@]+"${sd_noexp[@]}"} -q -- \
-      env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR "$HUB_BIN" --home "$H" --port "$PORT" --host 127.0.0.1 --no-tailscale --foreground "${pol[@]}" \
+      env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR "$HUB_BIN" --home "$H" --port "$PORT" --host 127.0.0.1 --no-tailscale --foreground \
       > "$SW/hub.log" 2>&1 < /dev/null ) &
   echo $! > "$SW/hub.pid"; echo "$HUB_BIN" > "$SW/hub.bin"
   local hp; hp=$(cat "$SW/hub.pid") i=0

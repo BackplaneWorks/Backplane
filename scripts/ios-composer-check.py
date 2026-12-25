@@ -25,7 +25,6 @@ a = s.get('c1'); need(a and a['view'] == a['model'] == 'draft kept across relaun
 a = r.get('r1'); need(a and a['view'] == a['model'] == 'draft kept across relaunch', f'draft restored after relaunch (r1={a})')
 msgs = [l.rstrip('\n') for l in open(d + '/user-messages.txt')]
 base = int(re.search(r'\d+', open(d + '/baseline.txt').read())[0])
-sent = [m for m in msgs]
 print('user messages at the hub:', len(msgs), 'baseline', base)
 need(len(msgs) - base == 2, f'exactly two sends reached the hub (Send mid-composition, Return) (got {len(msgs) - base})')
 need(int(open(d + '/attach-count.txt').read().strip() or 0) >= 1, 'pasted image reached the hub')

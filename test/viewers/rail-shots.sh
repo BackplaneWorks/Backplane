@@ -491,12 +491,7 @@ for kind in "${KINDS[@]}"; do
 
   seed_project "$kind" "$RUN/proj-$kind"
 
-  USE_EMBED=0
-  if [ "$EMBED_MODE_FLAG" = "1" ]; then
-    USE_EMBED=1
-  fi
-
-  python3 - "$HHOME" "$PROJ" "$kind" "$USE_EMBED" "${EMBED_KICAD_CLI:-}" <<'PY'
+  python3 - "$HHOME" "$PROJ" "$kind" "$EMBED_MODE_FLAG" "${EMBED_KICAD_CLI:-}" <<'PY'
 import json, sys, time
 hhome, proj, kind, use_embed, kcli = sys.argv[1:6]
 now = int(time.time())
@@ -522,7 +517,7 @@ PY
   seed_thread_change "$PROJ" "t1"
 
   PORT=$(free_port)
-  if [ "$USE_EMBED" = "1" ]; then
+  if [ "$EMBED_MODE_FLAG" = "1" ]; then
     # Embedded KiCad mode: hub spawns fork KiCad on our private Xvfb display ($DISP) with software GL.
     own env -u WAYLAND_DISPLAY \
       HOME="$NEUTRAL_RUN/fakehome" \
@@ -578,7 +573,7 @@ PY
 
   SCRIPT_JSON="$RUN/script-$kind.json"
   DRV_EXTRA=()
-  [ "$USE_EMBED" = "1" ] && DRV_EXTRA+=(--embed)
+  [ "$EMBED_MODE_FLAG" = "1" ] && DRV_EXTRA+=(--embed)
   if [[ -n ${RAIL_SCRIPT_FILE:-} ]]; then
     cp -- "$RAIL_SCRIPT_FILE" "$SCRIPT_JSON"
   elif [[ -n ${RAIL_B2_SIZE:-} ]]; then
@@ -610,8 +605,8 @@ PY
     BACKPLANE_GPUI_RECTS=1 \
     BACKPLANE_GPUI_SHOT_DIR="$SHOT_DIR" \
     BACKPLANE_GPUI_LOCAL="$RUN/local-settings.json" \
-    $([ "$USE_EMBED" = "1" ] && echo BACKPLANE_KICAD_DEBUG=1) \
-    "$CLIENT_BIN" ${RAIL_THEME:+--theme "$RAIL_THEME"} --url "http://127.0.0.1:$PORT" --token-file "$HHOME/token" --script "$SCRIPT_JSON" --exit-after "$([ "$USE_EMBED" = "1" ] && echo 900 || echo 420)" >"$KIND_OUT/client.log" 2>&1
+    $([ "$EMBED_MODE_FLAG" = "1" ] && echo BACKPLANE_KICAD_DEBUG=1) \
+    "$CLIENT_BIN" ${RAIL_THEME:+--theme "$RAIL_THEME"} --url "http://127.0.0.1:$PORT" --token-file "$HHOME/token" --script "$SCRIPT_JSON" --exit-after "$([ "$EMBED_MODE_FLAG" = "1" ] && echo 900 || echo 420)" >"$KIND_OUT/client.log" 2>&1
   CLIENT_PG=$!
   # RAIL_POINTER="x,y": hold the pointer there for the run (a hovered rail row's controls), on this run's private display only
   if [[ -n ${RAIL_POINTER:-} ]]; then

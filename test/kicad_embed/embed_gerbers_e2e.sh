@@ -15,7 +15,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ "${3:-}" != "" ] && OUT=$(mkdir -p "$3" && cd "$3" && pwd)
 if [ "$EMBED_MODE" = "spike" ]; then echo "SKIP embed_gerbers_e2e: product modes only (EMBED_MODE=stock|fork)"; exit 0; fi
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 [ -n "${KICAD_CLI:-}" ] || KICAD_CLI="$(dirname "${KICAD_BIN:-/usr/bin/kicad}")/kicad-cli"
 init_isolated_dirs

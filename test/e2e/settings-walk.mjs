@@ -4,14 +4,13 @@
 //   read the hub's setting (`settings.get`-style: the SettingSet in events.jsonl), restart the hub, reopen, and confirm it is still lit.
 // Form rows (fields + a Save/Set button) are walked with a typed value. Output: OUTDIR/settings-walk.json, one record per control: {page,label,control,value,applied,persisted,effect,note}.
 // `effect` is only true where a probe below proves the hub acts on the value; every other control says effect:null (not probed): never pass.
-import {mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {makeStandins,startHub,stopHub,sleep,pidAlive} from '../perf/lib.mjs';
 import {viewClient} from '../perf/view.mjs';
 import {encode} from '../wire.mjs';
 const [bin,out,port0]=process.argv.slice(2);const port=Number(port0||3830);
 rmSync(out,{recursive:true,force:true});mkdirSync(out+'/bin',{recursive:true});makeStandins(out+'/bin');
 const home=out+'/home';process.env.NO_SCOPE='1';
-const walk=(o,f,d=0)=>{if(d>14||!o||typeof o!=='object')return;f(o);for(const k of Object.keys(o))walk(o[k],f,d+1)};
 let hub=null,v=null;
 async function up(){hub=await startHub({bin,home,port,standins:out+'/bin',log:out+'/hub.log'});v=await viewClient(hub,{mobile:true,delta:false,native:true});await v.open();await act('flag','settings')}
 async function down(){try{v.close()}catch{}stopHub(hub);for(let i=0;i<100&&pidAlive(hub.pid);i++)await sleep(100);await sleep(500)}
@@ -30,7 +29,7 @@ const todo=[]; // {page,label,button}
 for(const p of pages){const rows=await openPage(p);for(const row of rows)for(const b of row.buttons||[])if(b.action==='telemetry-on')todo.push({page:p,label:row.label,key:'telemetry.share',val:'on',was:!!b.on,via:'telemetry-on'});
   else if(b.action==='setting'&&b.value.includes('='))todo.push({page:p,label:row.label,key:b.value.split('=')[0],val:b.value.slice(b.value.indexOf('=')+1),was:!!b.on});
   else if(b.action!=='settings-page'&&!['hook-url','hook-secret'].includes(b.action))todo.push({page:p,label:row.label,other:b.action,val:b.value,name:b.label})}
-const first=[];const lastOn=[];
+const lastOn=[];
 for(const t of todo.filter(x=>x.key&&x.was))lastOn.push(t);
 const gate=x=>x.key==='order.enabled'; // turning Ordering off hides the chips after it
 todo.splice(0,todo.length,...todo.filter(x=>(!x.was||!x.key)&&!gate(x)),...todo.filter(x=>(!x.was||!x.key)&&gate(x)),...lastOn);
@@ -53,7 +52,7 @@ for(const f of forms){await openPage(f.page);await act('bfield',f.field+'\u001f'
   rec({page:f.page,label:f.label,control:'form',key:f.key,value:f.want,applied:st[f.key]===f.want&&(!f.shows||shown.includes(f.shows)),stored:st[f.key]??null})}
 {const rows=await openPage('devices');const b=rows.flatMap(r=>r.buttons||[]).find(b=>b.action==='device-invite');if(b){await act('device-invite','');await sleep(800);const after=JSON.stringify(await openPage('devices'));rec({page:'devices',label:'Add a device',control:'form',applied:/Pairing link|pair/i.test(after)&&after!==JSON.stringify(rows),note:'an invitation row appears'})}}
 // restart and confirm persistence
-const before=hubSettings();await down();await up();
+await down();await up();
 const after=hubSettings();const walked=todo.filter(t=>t.key);
 for(const t of walked){const target=t.key+'='+t.val;const rows=await openPage(t.page);let lit=false;for(const row of rows)for(const b of row.buttons||[])if(((b.action==='setting'&&b.value===target)||(t.via&&b.action===t.via))&&b.on)lit=true;
   // the last chip clicked for a key is the one that must be lit after the restart

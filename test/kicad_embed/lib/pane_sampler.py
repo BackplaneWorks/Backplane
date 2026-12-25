@@ -10,18 +10,21 @@ Analysis per event, from the samples:
 Sampling costs about 3 to 6 ms a picture for an 800x900 pane, so intervals below that are not seen; a frame shown for less than one sample is missed."""
 import ctypes, ctypes.util, json, os, sys, time, zlib
 
-def run(x, y, w, h, out, stop, max_s):
-    import numpy as np
+def _x11_init():
     x11 = ctypes.CDLL(ctypes.util.find_library("X11"))
     x11.XOpenDisplay.restype = ctypes.c_void_p; x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
     x11.XDefaultRootWindow.restype = ctypes.c_ulong; x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
     x11.XGetImage.restype = ctypes.c_void_p
     x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
     x11.XDestroyImage.argtypes = [ctypes.c_void_p]
-    # XImage: width, height, xoffset, format, data (char*) ... bytes_per_line at a fixed offset; read data pointer at offset 16 and bpl at 44 (x86_64)
     d = x11.XOpenDisplay(os.environ.get("DISPLAY", ":0").encode())
+    return x11, d, x11.XDefaultRootWindow(d) if d else 0
+
+def run(x, y, w, h, out, stop, max_s):
+    import numpy as np
+    # XImage: width, height, xoffset, format, data (char*) ... bytes_per_line at a fixed offset; read data pointer at offset 16 and bpl at 44 (x86_64)
+    x11, d, root = _x11_init()
     if not d: sys.exit("cannot open display")
-    root = x11.XDefaultRootWindow(d)
     f = open(out, "w", buffering=1)
     t_end = time.time() + max_s; last = None; last_t = 0.0
     band = int(os.environ.get("KEMBED_SAMPLE_BANDS", "0") or 0)
@@ -55,14 +58,8 @@ def grab(x, y, w, h):
     """One picture of a root rectangle as a numpy array (h, w) of 0xRRGGBB, for the drivers' pixel diffs."""
     import numpy as np
     if not _GRAB:
-        x11 = ctypes.CDLL(ctypes.util.find_library("X11"))
-        x11.XOpenDisplay.restype = ctypes.c_void_p; x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-        x11.XDefaultRootWindow.restype = ctypes.c_ulong; x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-        x11.XGetImage.restype = ctypes.c_void_p
-        x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
-        x11.XDestroyImage.argtypes = [ctypes.c_void_p]
-        d = x11.XOpenDisplay(os.environ.get("DISPLAY", ":0").encode())
-        _GRAB.update(x11=x11, d=d, root=x11.XDefaultRootWindow(d))
+        x11, d, root = _x11_init()
+        _GRAB.update(x11=x11, d=d, root=root)
     x11, d = _GRAB["x11"], _GRAB["d"]
     img = x11.XGetImage(d, _GRAB["root"], x, y, w, h, 0xFFFFFFFF, 2)
     data = ctypes.c_void_p.from_address(img + 16).value; bpl = ctypes.c_int.from_address(img + 44).value

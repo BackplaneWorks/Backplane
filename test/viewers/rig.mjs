@@ -2,7 +2,7 @@
 // the `send` commands of a reply forwarded as product RPCs, view.changed answered with view.update. Temp homes and stand-in agents only.
 // The hub is started as the person's is (--home --port --host 127.0.0.1 --foreground), with NO --policy-bin; start() checks it has no child process.
 import {spawn, execFileSync} from 'node:child_process';
-import {mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, copyFileSync, chmodSync} from 'node:fs';
+import {mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, copyFileSync, chmodSync, openSync} from 'node:fs';
 import {decode, encode} from '../wire.mjs';
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -36,7 +36,7 @@ export function changeProject(dir) {   // real changes: a modified file, a delet
 export async function startHub({bin, rig, port}) {
   rmSync(rig + '/home', {recursive: true, force: true}); mkdirSync(rig + '/home', {recursive: true}); mkdirSync(rig + '/agents', {recursive: true});
   for (const n of ['claude', 'codex', 'grok', 'muse']) { writeFileSync(rig + '/agents/' + n, '#!/bin/sh\nexit 1\n'); chmodSync(rig + '/agents/' + n, 0o755); }
-  const log = rig + '/hub.log'; const out = require_fs().openSync(log, 'w');
+  const log = rig + '/hub.log'; const out = openSync(log, 'w');
   const envForHub = {...process.env};
   delete envForHub.DISPLAY;
   delete envForHub.WAYLAND_DISPLAY;
@@ -49,7 +49,6 @@ export async function startHub({bin, rig, port}) {
   return {proc: p, pid: p.pid, log, token: readFileSync(rig + '/home/token', 'utf8').trim(), children: kids, agentsEnv: env.find(x => x.startsWith('BACKPLANE_AGENTS=')), cmd,
     stop() { p.kill('SIGTERM') }};
 }
-import * as fs from 'node:fs'; const require_fs = () => fs;
 
 export class Client {
   constructor(port, token) { this.port = port; this.token = token; this.session = {sel: '', rid: Date.now() % 100000 + 1000, drafts: {}, open: {}, adding: false, panel: false, info: {}}; this.target = {kind: 'recent', id: ''}; this.viewId = ''; this.rev = 0; this.next = 2 ** 47 + 100; this.rpcid = 5000; this.waiters = []; this.frames = []; this.dirty = false; }

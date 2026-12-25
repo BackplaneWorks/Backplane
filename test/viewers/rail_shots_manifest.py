@@ -76,15 +76,6 @@ B1_ENTRIES = [
     ("browser", "Browser", "rail:Browser", "browser", "w", "Browser"),
 ]
 
-B1_TOOL_ENTRIES = [
-    ("terminal", "Terminal", "rail:Terminal", "`"),
-    ("commands", "Commands", "rail:Commands", ""),
-]
-
-B1_EMBED_ENTRIES = [
-    ("simulation", "Simulation", "rail:Simulation", "i"),
-]
-
 B1_OMITTED_ENTRIES = ["simulation"]
 
 # Extra check shots for partial-design kinds (missing document + edit from no-editor pages).
@@ -178,7 +169,6 @@ def expected_shots(kind: str, embed: bool = False, schema: int = 3) -> list[str]
 
 
 if __name__ == "__main__":
-    import sys
     if len(sys.argv) >= 2 and sys.argv[1] == "validate":
         try:
             valid = validate_kinds(sys.argv[2:])

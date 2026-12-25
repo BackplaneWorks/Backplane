@@ -12,7 +12,6 @@ if [ -z "${LIB_W:-}" ]; then rc=0; for w in 0 380; do LIB_W=$w OUT= bash "$0" ||
 . "$HERE/lib/env_xvfb.sh"
 [ "$EMBED_MODE" = "fork" ] || { echo "embed_lib_opening_e2e: fork only"; exit 0; }
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 init_isolated_dirs
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
@@ -21,52 +20,6 @@ start_xvfb_and_wm
 export BACKPLANE_KICAD_DEBUG=1
 export BACKPLANE_TEST_EDITOR_REQUEST_DELAY_MS=6000
 start_hub
-
-calls() { local n; n=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null) || true; echo "${n:-0}"; }
-ask() { local N; N="$1-$(date +%s%N)"; local before; before=$(calls)
-  local text; text=$(python3 -c 'import json,sys; print(json.dumps("mcpcall:" + json.dumps({"name": sys.argv[1], "arguments": json.loads(sys.argv[2])})))' "$1" "$2")
-  hub_rpc "[{\"method\":\"turn.start\",\"params\":{\"thread\":\"t1\",\"text\":$text,\"msg\":\"mcl$N\"}}]" >>"$OUT/rpc.log" 2>&1 || true
-  for _ in $(seq 480); do [ "$(calls)" -gt "$before" ] && break; sleep 0.25; done; sleep 1.5
-  { grep "^MCPCALL $1 " "$OUT/standin.log" || true; } | tail -1 | sed "s/^MCPCALL $1 //" | python3 -c 'import json,sys
-try: o=json.loads(sys.stdin.read()); print(o["result"]["content"][0]["text"].replace("\n"," "))
-except Exception as e: print("?")'; }
-# an agent's saving kicad_edit: part $1 moved by $2 mm in x
-edit_move() { ask kicad_edit "{\"path\":\"$PCB\",\"ops\":[{\"move\":\"$1\",\"by\":[$2,0]}]}"; }
-landed() { echo "$1" | grep -q '"served_by":"embedded"' && echo "$1" | grep -q "\"saved\":\"$PCB\""; }
-hub_lines() { wc -l <"$OUT/hub.log"; }
-since() { tail -n +"$(( $1 + 1 ))" "$OUT/hub.log"; }
-sel() { python3 "$IPC_PY" selection "$SOCK" "$1" 2>/dev/null || echo '{}'; }
-has_ref() { python3 -c 'import json,sys; print(int(sys.argv[2] in json.loads(sys.argv[1]).get("refs",[])))' "$1" "$2" 2>/dev/null || echo 0; }
-# the editor frames mapped on screen now (X: KiCad's PCB Editor / Schematic Editor windows that are viewable)
-shown_frame() { python3 "$DRIVER_PY" list-windows --pid "$KP" 2>/dev/null | python3 -c 'import json,sys
-t=[w.get("title") or "" for w in json.load(sys.stdin) if w.get("shown") and w.get("w",0)>=200]
-print(",".join([k for k,s in (("PCB","PCB Editor"),("SCH","Schematic Editor")) if any(s in x for x in t)]) or "-")' 2>/dev/null || echo "?"; }
-# a click on a control the window drew: its rect from the latest `controls` or `rects` metric (the Follow toggle is only a rect)
-ctl() {
-  local xy; xy=$(python3 - "$OUT/client.log" "$DRIVER_PY" "$GPUI_XID" "$1" "${3:-0}" <<'PY'
-import json, subprocess, sys
-log, drv, gx_s, cid, dx = sys.argv[1:6]
-rect = None
-for line in open(log, encoding="utf-8", errors="replace"):
-    if "GPUI_METRIC " not in line or cid not in line: continue
-    try: o = json.loads(line.split("GPUI_METRIC ", 1)[1])
-    except Exception: continue
-    for c in (o.get("controls") or []) + (o.get("rects") or []):
-        if c.get("id") == cid: rect = c.get("rect") or c
-if not rect: sys.exit(0)
-gid = int(gx_s, 0); gx = gy = 0
-for w in json.loads(subprocess.check_output([sys.executable, drv, "list-windows"], text=True)):
-    if w["xid_int"] == gid: gx, gy = w["root_x"], w["root_y"]; break
-print(int(gx + rect["x"] + rect["w"] / 2 + float(dx)), int(gy + rect["y"] + rect["h"] / 2))
-PY
-)
-  [ -n "$xy" ] || { echo "DIAG ctl: '$1' not drawn"; return 1; }
-  # shellcheck disable=SC2086
-  python3 "$XINPUT_PY" click $xy; sleep "${2:-1.5}"
-}
-# the person back in Backplane's composer (left of its Send button): never a fixed point of the thread, where a file link to the board
-# can come to sit as the agent's calls add rows (a click there opened the Board page)
-person_in_chat() { ctl send 0.8 -200 || { python3 "$XINPUT_PY" click 400 500; sleep 0.8; }; }
 
 cat >"$OUT/script.json" <<'JSON'
 [{"select":0},{"wait":2000},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
@@ -89,7 +42,6 @@ titles() { python3 "$DRIVER_PY" list-windows --pid "$KP" 2>/dev/null | python3 -
 print("|".join(sorted({(w.get("title") or "").split(" — ")[-1].split(" - ")[-1] for w in json.load(sys.stdin) if w.get("shown") and w.get("w",0)>=200})))' 2>/dev/null || echo "?"; }
 last_tab() { grep -a '"kicad_tab"' "$OUT/client.log" | tail -1 | python3 -c 'import json,sys
 l=sys.stdin.read(); print(json.loads(l.split("GPUI_LOG ",1)[1])["kicad_tab"]["to"] if l.strip() else "-")' 2>/dev/null || echo "?"; }
-# one case: on frame TAB, the part REF selected, Ctrl+E in KiCad; the EDITOR (window title word) must be on show and its tab the client's
 # the ids in the client's last drawn rects (GPUI_METRIC rects)
 rects_now() { python3 -c '
 import json, sys

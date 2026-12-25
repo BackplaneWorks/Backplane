@@ -14,7 +14,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ "${3:-}" != "" ] && OUT=$(mkdir -p "$3" && cd "$3" && pwd)
 if [ "$EMBED_MODE" != "fork" ]; then echo "SKIP embed_checks_panel_e2e: EMBED_MODE=fork only (SelectItems)"; exit 0; fi
 discover_bins
-[ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 init_isolated_dirs
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"

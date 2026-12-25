@@ -684,30 +684,29 @@ else:
         },
     )
 
-    if mode != "spike":
-        try:
-            agent_commit = json.load(open(os.path.join(out_dir, "agent_commit.json")))
-        except (OSError, ValueError):
-            agent_commit = {}
-        r_awsch = reps.get("agent_warm_sch", {})
-        r_aw3d = reps.get("agent_warm_3d", {})
-        r_awpcb = reps.get("agent_warm_pcb", {})
-        f_awpcb = shown_frame(r_awpcb)
-        check(
-            "After a real agent (agent:*) commit opens KiCad's Agents pane, switching tabs still repaints the PCB at once",
-            agent_commit.get("ok") is True
-            and (f_awpcb.get("painted") or 0) > 15
-            and wait_ms(r_awsch) < 250
-            and wait_ms(r_aw3d) < 250
-            and wait_ms(r_awpcb) < 250,
-            {
-                "agent_commit": agent_commit,
-                "warm_sch_ms": r_awsch.get("wait_ms"),
-                "warm_3d_ms": r_aw3d.get("wait_ms"),
-                "warm_pcb_ms": r_awpcb.get("wait_ms"),
-                "pcb_painted": f_awpcb.get("painted"),
-            },
-        )
+    try:
+        agent_commit = json.load(open(os.path.join(out_dir, "agent_commit.json")))
+    except (OSError, ValueError):
+        agent_commit = {}
+    r_awsch = reps.get("agent_warm_sch", {})
+    r_aw3d = reps.get("agent_warm_3d", {})
+    r_awpcb = reps.get("agent_warm_pcb", {})
+    f_awpcb = shown_frame(r_awpcb)
+    check(
+        "After a real agent (agent:*) commit opens KiCad's Agents pane, switching tabs still repaints the PCB at once",
+        agent_commit.get("ok") is True
+        and (f_awpcb.get("painted") or 0) > 15
+        and wait_ms(r_awsch) < 250
+        and wait_ms(r_aw3d) < 250
+        and wait_ms(r_awpcb) < 250,
+        {
+            "agent_commit": agent_commit,
+            "warm_sch_ms": r_awsch.get("wait_ms"),
+            "warm_3d_ms": r_aw3d.get("wait_ms"),
+            "warm_pcb_ms": r_awpcb.get("wait_ms"),
+            "pcb_painted": f_awpcb.get("painted"),
+        },
+    )
 
     r_view = reps.get("view_mode", {})
     check(

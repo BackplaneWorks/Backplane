@@ -15,11 +15,10 @@ Rules:
   no-frame      the dump had no app window (the app crashed, or the screen did not open)
 uiautomator reports bounds clipped to the visible part, so a node cut by the screen edge shows as a node touching it: `edge` is reported as clip-x for text
 that touches a screen edge with no room (< 2 dp) while its parent is wider than the screen... only when the parent says so. Icons and drawing without a view are not seen."""
-import re, sys, xml.etree.ElementTree as ET
+import re, xml.etree.ElementTree as ET
 
 TOL = 2          # px
 MIN_DP = 48.0   # Android's; iOS passes 44 (tree['min_dp'])
-SYSTEM = ('com.android.systemui', 'com.google.android.inputmethod', 'com.android.inputmethod', 'com.google.android.apps.nexuslauncher')
 
 def _b(s):
     m = re.match(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]', s or '')
