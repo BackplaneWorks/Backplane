@@ -505,3 +505,31 @@ impl Rng { fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 
     assert_eq!(out.iter().filter(|&&b| b == b'y').count(), 200_000);
     let most = a.elapsed().as_micros() / cost(1, RATE).as_micros() + 8; assert!(u128::from(frames) <= most, "{frames} frames, {most} at the most");
 }
+
+// ---- a client's own account of what it gets ----
+/// A client as the window is one: a snapshot replaces its screen, everything else is fed to it. It keeps its own account by the frames' offsets.
+struct Seen { vt: Vt, held: u64, got: Vec<u8>, resets: usize, gap: bool, wrong: Vec<String> }
+impl Seen {
+    fn take(&mut self, v: &Value) {
+        let (b, o) = (frame::output(v), v["o"].as_u64().unwrap());
+        if let Some(r) = v["reset"].as_array() {
+            if o < self.held { self.wrong.push(format!("a snapshot at {o} came after the output up to {}", self.held)) }
+            self.vt = Vt::new(r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize); self.vt.feed(&b); self.held = o; self.resets += 1; self.gap = false;
+        } else if !b.is_empty() {
+            if o < self.held { self.wrong.push(format!("output from {o} came twice, it had {}", self.held)) } else if o > self.held { self.gap = true }
+            self.vt.feed(&b); self.held = o + b.len() as u64; self.got.extend(b);
+        }
+    }
+}
+/// A snapshot leaves in its turn: output read after it was made is sent after it. Sent before, it would be wiped from the window by the older screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_new_size_while_a_program_prints_loses_no_output() {
+    let (hub, _home, _work) = hub_in("turns").await; let t = get(&hub).unwrap(); hub.set_outbox_max(1 << 30);
+    t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(80, 24), true, "running", 0, ""));
+    let mut ob = hub.attach_as(1, frame::Form::Text); let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let prints = { let (t, stop) = (t.clone(), stop.clone()); tokio::spawn(async move { let mut n = 0u64; while !stop.load(std::sync::atomic::Ordering::SeqCst) { t.fed("t1", 0, b"x").await; n += 1 } n }) };
+    for i in 0..4000u16 { if i % 2 == 0 { t.resize("t1", 81 + i % 7, 24).await } else { t.snap(1, "t1").await } }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst); let printed = prints.await.unwrap();
+    let mut c = Seen { vt: Vt::new(80, 24), held: 0, got: vec![], resets: 0, gap: false, wrong: vec![] };
+    while let Ok(f) = ob.try_recv() { if let Out::Value(v) = f { if v["thread"] == "t1" { c.take(&v) } } }
+    assert!(c.wrong.is_empty(), "{} of {} snapshots, {printed} bytes printed; the first: {}", c.wrong.len(), c.resets, c.wrong[0]); assert_eq!(c.held, printed); assert!(printed > 100 && c.resets > 3000);
+}

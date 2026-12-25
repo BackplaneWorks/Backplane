@@ -375,7 +375,9 @@ impl Terms {
         if let Some(sc) = g.screens.get_mut(key) { if (sc.vt.cols(), sc.vt.rows()) != (cols as usize, rows as usize) {
             sc.vt.resize(cols as usize, rows as usize); f = Some(sframe(key, sc, None, &emb::live(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off)) } }
         let recipient = if quiet(key) { g.machine_owners.get(key).copied() } else { Some(g.machine_owners.get(key).copied().unwrap_or(ALL)) };
-        drop(g); if let (Some(recipient), Some(f)) = (recipient, f) { self.send_to(recipient, f) }
+        // sent before the table is let go, as output is (`fed`): output that came in between would be wiped by this older screen
+        if let (Some(recipient), Some(f)) = (recipient, f) { self.send_to(recipient, f) }
+        drop(g);
     }
     /// A chat terminal's command on a pty of its own (TRun); `again` hangs up the one running first.
     pub async fn run(self: &Arc<Self>, key: &str, title: &str, cwd: &str, cmd: &str, cols: u32, rows: u32, again: bool) { self.run_with(crate::copy::on(), key, title, cwd, cmd, cols, rows, again).await }
@@ -405,7 +407,7 @@ impl Terms {
         let mut g = self.inner.lock().await; self.load(&mut g, key);
         let f = match g.screens.get(key) { Some(sc) => { let mut f = sframe(key, sc, None, &emb::live(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off); f.set("state", json!(sc.state)); f }
             None => frame(key, None, &[], Some((emb::cols(0) as usize, emb::rows(0) as usize))) };
-        drop(g); self.send_to(client, f);
+        self.send_to(client, f); drop(g); // in its turn, as in `resize`
     }
     /// TRead: ("state", report) and the agent has now seen it; None: no such terminal.
     pub async fn read(&self, key: &str) -> Option<(String, String)> {
