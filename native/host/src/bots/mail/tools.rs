@@ -270,9 +270,27 @@ impl Bots {
     }
     /// Context.read: the owner's whole conversation, a page at a time; no other thread can be named
     async fn mail_context(&self, caller: &str, a: &Value) -> Res {
-        let owner = { let w = self.world_read().await; let live = |t: &str| t == "running";
-            let m = self.hub.model().await; let turn = m.threads.get(caller).map(|t| t.turn.clone()).unwrap_or_default(); drop(m);
-            if w.private_is(caller) && live(&turn) { w.triage_thread() } else { match w.mail.run_of(caller) { Some(r) if r.live && live(&turn) && w.run_of(caller).is_some() => w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default(), _ => String::new() } } };
+        // Read `caller`'s turn state from `model.read()` and drop it BEFORE acquiring `bots.world`
+        // so we never nest `model.read()` inside `bots.world` (lock-order inversion).
+        let live = {
+            let m = self.hub.model().await;
+            m.threads.get(caller).is_some_and(|t| t.turn == "running")
+        };
+        let owner = if !live {
+            String::new()
+        } else {
+            let w = self.world_read().await;
+            if w.private_is(caller) {
+                w.triage_thread()
+            } else {
+                match w.mail.run_of(caller) {
+                    Some(r) if r.live && w.run_of(caller).is_some() => {
+                        w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default()
+                    }
+                    _ => String::new(),
+                }
+            }
+        };
         let shape = a.as_object().map_or(a.is_null(), |o| o.iter().all(|(k, v)| (k == "query" && v.is_string()) || (k == "before" && v.is_number())));
         if owner.is_empty() || !shape { return (true, json!({"error":"mail_context requires a live owner-scoped mailroom run and only query/before arguments"})) }
         let q: String = gs(a, "query").chars().take(200).collect::<String>().to_lowercase(); let before = a.get("before").and_then(Value::as_u64).unwrap_or(0);

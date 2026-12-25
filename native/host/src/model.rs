@@ -636,6 +636,9 @@ pub struct Model {
     own_mat: HashSet<String>,               // threads whose `own` was materialized into RAM (after MessageDeleted)
     sent_mat: HashSet<String>,              // threads whose `sent` was materialized into RAM (after MessageDeleted)
     pub threads: HashMap<String, ThreadMeta>,
+    /// Non-deleted threads whose `turn` is currently `"running"` or `"failed"`.
+    /// Kept in exact sync across `TurnChanged`, `ThreadDeleted`, `ThreadCreated`, and checkpoint load.
+    pub active_turns: HashSet<String>,
     pub projects: HashMap<String, ProjectMeta>,
     /// Live setting deltas over `disk` (`Some(seq)` = set, `None` = removed). When `disk` is None, holds all settings.
     settings: BTreeMap<String, Option<u32>>,
@@ -1096,8 +1099,12 @@ impl Model {
         let (own, sent) = (read_index(&h["own"])?, read_index(&h["sent"])?);
         if at != flen { return None }
         let disk = DiskModel { file, settings_off, settings_end, settings_count, settings_idx, all_off, all_len, own, sent };
+        let active_turns: HashSet<String> = meta.threads.iter()
+            .filter(|(_, th)| !th.deleted && (th.turn == "running" || th.turn == "failed"))
+            .map(|(k, _)| k.clone())
+            .collect();
         Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(std::sync::Arc::new(disk)), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
-            folds: meta.folds, threads: meta.threads, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
+            folds: meta.folds, threads: meta.threads, active_turns, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
     }
     pub fn apply_line(&mut self, seq: u32, line: &str) { self.lines = self.lines.max(seq); if let Ok(e) = serde_json::from_str::<Ev>(line) { self.apply(seq, &e) } }
 
@@ -1118,18 +1125,38 @@ impl Model {
             }
             "ProjectCreated" => { self.projects.insert(t(&e.id), ProjectMeta { title: t(&e.title), root: t(&e.root), removed: false }); return }
             "ProjectRemoved" => { if let Some(p) = self.projects.get_mut(&t(&e.id)) { p.removed = true } return }
-            "ThreadCreated" => { self.threads.insert(t(&e.id), ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: t(&e.worktree),
+            "ThreadCreated" => { let th_id = t(&e.id); self.active_turns.remove(&th_id); self.threads.insert(th_id, ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: t(&e.worktree),
                 provider: t(&e.provider), model: t(&e.model), turn: "idle".into(), created: e.at.unwrap_or(0), activity: e.at.unwrap_or(0), ..Default::default() }); return }
             "ThreadRenamed" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.title = t(&e.title) } return }
             "ThreadProjectSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.project = t(&e.project); th.env = "local".into(); th.branch.clear(); th.worktree.clear(); } return }
-            "TurnChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.turn = t(&e.state); th.activity = e.at.unwrap_or(th.activity); th.turn_seq = seq } return }
+            "TurnChanged" => {
+                let th_id = t(&e.thread);
+                if let Some(th) = self.threads.get_mut(&th_id) {
+                    th.turn = t(&e.state);
+                    th.activity = e.at.unwrap_or(th.activity);
+                    th.turn_seq = seq;
+                    if !th.deleted && (th.turn == "running" || th.turn == "failed") {
+                        self.active_turns.insert(th_id);
+                    } else {
+                        self.active_turns.remove(&th_id);
+                    }
+                }
+                return;
+            }
             "PendingChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.pending = e.count.unwrap_or(0) } return }
             "SessionSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.session = t(&e.session) } return }
             "WorktreeSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.branch = t(&e.branch); th.worktree = t(&e.worktree) } return }
             "ProviderSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.provider = t(&e.provider); th.model = t(&e.model) } return }
             // an archive is read as a settle (state/mod.rs says why): the thread stays listed
             "ThreadArchived" => return,
-            "ThreadDeleted" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.deleted = true } return }
+            "ThreadDeleted" => {
+                let th_id = t(&e.id);
+                if let Some(th) = self.threads.get_mut(&th_id) {
+                    th.deleted = true;
+                    self.active_turns.remove(&th_id);
+                }
+                return;
+            }
             // a message the person deleted (session/msgdel.rs): its entries leave the thread's pages at `settle`
             "MessageDeleted" => { let (th, msg) = (t(&e.thread), t(&e.msg)); if !th.is_empty() && !msg.is_empty() { self.dead.push((th, msg, seq)) } return }
             _ => return,
@@ -1849,6 +1876,70 @@ mod tests {
         assert_eq!(opened.digest(), fresh.digest(), "advanced checkpoint + tail must match fresh Model::build");
 
         let _ = init_lines.len();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn active_turns_parity_across_live_apply_deletes_and_checkpoint_load() {
+        let d = crate::plat::tmp::dir("model-active-turns");
+        let p = d.join("events.jsonl");
+        let mut lines = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string(),
+        ];
+        // Create 15,000 threads, 5 active (3 running, 2 failed), 2 deleted while active.
+        for i in 0..15_000usize {
+            lines.push(json!({"$":"ThreadCreated","id":format!("t-{i:05}"),"project":"p1","title":format!("Thread {i}"),"at":2}).to_string());
+        }
+        lines.push(json!({"$":"TurnChanged","thread":"t-00010","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00100","state":"failed","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-01000","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-05000","state":"failed","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-10000","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00020","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00020","state":"completed","at":4}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00030","state":"running","at":3}).to_string());
+        lines.push(json!({"$":"ThreadDeleted","id":"t-00030","at":4}).to_string());
+        lines.push(json!({"$":"TurnChanged","thread":"t-00030","state":"failed","at":5}).to_string());
+        std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let s = Store::open(&p).unwrap();
+
+        let live = Model::build(&s).unwrap();
+        let expected: HashSet<String> = live.threads.iter()
+            .filter(|(_, th)| !th.deleted && (th.turn == "running" || th.turn == "failed"))
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert_eq!(expected.len(), 5);
+        assert_eq!(live.active_turns, expected, "live Model::active_turns must match full threads scan");
+
+        // Save checkpoint and reload from disk: active_turns must still match 100%.
+        assert!(live.save(&s).unwrap());
+        let loaded = Model::load(&s).expect("checkpoint must load");
+        assert_eq!(loaded.active_turns, expected, "loaded Model::active_turns must match full threads scan");
+
+        // Microbenchmark: 1,000 iterations of active_turns scan vs full 15,000-thread scan.
+        let t0 = std::time::Instant::now();
+        let mut c_full = 0usize;
+        for _ in 0..1000 {
+            for (_, th) in &loaded.threads {
+                if !th.deleted && (th.turn == "running" || th.turn == "failed") { c_full += 1; }
+            }
+        }
+        let full_elapsed = t0.elapsed();
+        let t1 = std::time::Instant::now();
+        let mut c_fast = 0usize;
+        for _ in 0..1000 {
+            for k in &loaded.active_turns {
+                if let Some(th) = loaded.threads.get(k) {
+                    if !th.deleted && (th.turn == "running" || th.turn == "failed") { c_fast += 1; }
+                }
+            }
+        }
+        let fast_elapsed = t1.elapsed();
+        assert_eq!(c_full, c_fast);
+        eprintln!(
+            "BENCH model active_turns (15,000 threads, 5 active, 1000 iters): full_scan={:?} vs active_turns={:?}",
+            full_elapsed, fast_elapsed
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

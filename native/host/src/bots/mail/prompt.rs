@@ -84,7 +84,7 @@ impl Bots {
         who()
     }
 
-    pub(super) async fn turn_context(&self, thread: &str, text: &str, now: u64) -> String {
+    pub(crate) async fn turn_context(&self, thread: &str, text: &str, now: u64) -> String {
         let (mems, chat, private, settings, owner, owner_thread, projects) = {
             let w = self.world_read().await;
             let Some(bot) = w.run_bot(thread) else { return String::new() };
@@ -116,8 +116,7 @@ impl Bots {
             let audit = triage_audit_from_settings(&settings, &owner);
             if private {
                 let snap = self.hub.model().await.thread_ents_snap(&owner_thread, 0);
-                let recent = crate::model::Model::hydrate_page(&self.hub.store, snap.resolve().page_picks(0,32))
-                    .map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == owner_thread).map(|r| r.text).collect::<Vec<_>>()).unwrap_or_default();
+                let recent = super::run::hydrate_recent_messages_async(self.hub.store.clone(), owner_thread.clone(), snap).await;
                 context = triage_context_from(&owner_thread, &recent, &audit) + &pref_block(&refs);
             } else if !audit.trim().is_empty() {
                 context = format!("{}{}{}", T::ASSESS[0], audit.chars().take(8000).collect::<String>(), T::ASSESS[1]);
