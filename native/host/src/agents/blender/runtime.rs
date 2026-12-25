@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::{process::Command, time::timeout};
 
-const VERSION: &str = "4.5.10";
+pub(super) const VERSION: &str = "4.5.10";
 // blender-4.5.10.sha256 from release/Blender4.5, pinned independently of the transport.
 fn archive() -> Result<(&'static str, &'static str)> {
     Ok(match (env::consts::OS, env::consts::ARCH) {
@@ -37,7 +37,7 @@ fn archive() -> Result<(&'static str, &'static str)> {
         _ => bail!("No managed archive for this platform. Install Blender 4.5+ on PATH."),
     })
 }
-fn binary(root: &Path) -> PathBuf {
+pub(super) fn binary(root: &Path) -> PathBuf {
     root.join(if cfg!(windows) {
         "blender.exe"
     } else if cfg!(target_os = "macos") {

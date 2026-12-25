@@ -541,20 +541,6 @@ def gpu_can_denoise(cycles, width, height):
     )
 
 
-def draw_with_fallback(cycles, draw):
-    """Draw, and on an error give up the GPU denoiser first, then the GPU."""
-    while True:
-        try:
-            return draw()
-        except RuntimeError:
-            if cycles.device == "CPU":
-                raise
-            if getattr(cycles, "denoising_use_gpu", False):
-                cycles.denoising_use_gpu = False
-            else:
-                cycles.device = "CPU"
-
-
 def render(a):
     s = bpy.context.scene
     final = a.get("quality") == "final"
@@ -583,15 +569,25 @@ def render(a):
         return bpy.ops.render.render(write_still=True)
 
     start = time.monotonic()
-    denoise_gpu = getattr(s.cycles, "denoising_use_gpu", None)
-    if gpu_can_denoise(s.cycles, s.render.resolution_x, s.render.resolution_y):
+    if a.get("gpu_denoise", True) and gpu_can_denoise(
+        s.cycles, s.render.resolution_x, s.render.resolution_y
+    ):
+        # A denoiser short of graphics memory can break the GPU for this whole process, so
+        # there is no second try here. The hub repeats the request in a fresh worker.
+        print("BP_GPU_DENOISE", flush=True)
+        chosen = s.cycles.denoising_use_gpu
         s.cycles.denoising_use_gpu = True
-    try:
-        outcome = draw_with_fallback(s.cycles, draw)
-    finally:
+        outcome = draw()
         # The scene is saved and can be opened in Blender. Leave its own choice in it.
-        if denoise_gpu is not None:
-            s.cycles.denoising_use_gpu = denoise_gpu
+        s.cycles.denoising_use_gpu = chosen
+    else:
+        try:
+            outcome = draw()
+        except RuntimeError:
+            if s.cycles.device == "CPU":
+                raise
+            s.cycles.device = "CPU"
+            outcome = draw()
     if "FINISHED" not in outcome or not os.path.isfile(a["path"]):
         raise RuntimeError("Blender did not finish writing the image or movie")
     s.render.filepath = "//product"
