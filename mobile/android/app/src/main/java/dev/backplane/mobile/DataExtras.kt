@@ -445,8 +445,9 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
     val canDel = DataClient.has("delete")
     Column(Modifier.fillMaxSize()) {
         DBar("#${room.name}", back) { ChatTermButton(chatTerm) }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("room.list"), contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(posts.size) { i ->
+        val list = chatList(room.id)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("room.list"), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
+            items(posts.size, key = { posts[it].id }) { i ->
                 val p = posts[i]
                 val press = if (canDel && MessageDelete.post(room.id, p.id, p.from)) Modifier.combinedClickable(onClick = {}, onLongClick = { deleting = p }) else Modifier
                 if (SwarmUi.isRoomPostMine(p.from)) {
@@ -472,6 +473,7 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
                 }
             }
         }
+        ChatFooter(room.id, list, posts.lastOrNull()?.id.orEmpty(), "room")
         DLine()
         RoomComposer(room.id, "room", Msg.android_room_post_to(room.name), { text, images -> DataClient.roomPost(room.id, text, images) }) { load() }
     }

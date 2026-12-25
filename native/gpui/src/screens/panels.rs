@@ -9,7 +9,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct Panels { pub todos_open: HashMap<String, bool>, pub subs_open: HashMap<String, bool>, /** the sandbox sheet, by thread: shut until its cell is pressed */ pub sandbox_open: HashMap<String, bool>,
     /** the subagent whose own view is open (subview.rs): the thread it opened over and its key */ pub sub_view: Option<(String, String)>,
-    /** that view's scroll, the steps it last drew, and the results opened whole */ pub sub_scroll: ScrollHandle, pub sub_seen: usize, pub sub_results: std::collections::HashSet<String> }
+    /** that view's scroll, the steps it last drew, and the results opened whole */ pub sub_feed: super::chat::Feed, pub sub_results: std::collections::HashSet<String> }
 
 pub fn todos_is_open(p: &Panels, thread: &Value) -> bool { thread["todos"].is_object() && p.todos_open.get(&string(thread, "id")).copied().unwrap_or(false) }
 /// Open while any is at work, unless the person chose.

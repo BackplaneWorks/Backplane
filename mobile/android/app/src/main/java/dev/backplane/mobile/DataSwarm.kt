@@ -321,24 +321,12 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
         }
         DLine()
         // the board, one feed, oldest first
-        val list = rememberLazyListState()
-        val lastId = b.posts.lastOrNull()?.id.orEmpty()
-        var initScrolled by remember(room) { mutableStateOf(false) }
-        var prevCount by remember(room) { mutableStateOf(0) }
-        LaunchedEffect(lastId, b.posts.size) {
-            if (b.posts.isEmpty()) { prevCount = 0; return@LaunchedEffect }
-            val lastVisible = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            val nearBottom = !initScrolled || lastVisible >= (prevCount - 2).coerceAtLeast(0)
-            prevCount = b.posts.size
-            if (nearBottom) {
-                initScrolled = true
-                list.scrollToItem(b.posts.size - 1)
-            }
-        }
+        val list = chatList(room)
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("swarm.board"), state = list, contentPadding = PaddingValues(vertical = 6.dp)) {
             if (b.posts.isEmpty()) item("none") { DMono(Msg.android_swarm_none, dfaint, 12, Modifier.padding(14.dp)) }
             items(b.posts, key = { it.id }) { p -> SwarmPost(p, b.claims, authorOff = SwarmUi.off(p, b.members), allowRelativePaths = b.room.project.isNotEmpty(), project = b.room.project) }
         }
+        ChatFooter(room, list, b.posts.lastOrNull()?.id.orEmpty(), "swarm")
         if (!SwarmUi.ended(b.room.state)) {
             DLine()
             RoomComposer(room, "swarm", Msg.android_swarm_post_hint, { text, images -> Swarms.post(room, text, images) }) { read(false) }

@@ -1,3 +1,4 @@
+import { ChatFeed } from "./chat-feed";
 // One subagent's own view (hub feature `subview`; the desktop's and the phones' drill-down), opened from its row in the Background work
 // strip: its head as the row says it (state, how long, harness and model, where it runs), what it was asked, its steps oldest first (what it
 // said, each tool call with its state, what it reported, how it ended) and the hub's Stop while it works. `thread.sub {thread, key}` →
@@ -51,6 +52,8 @@ export function subAct(v: SubView): { thread: string; act: string; value: string
 
 export class SubViewPane {
   private el: HTMLElement;
+  private body = document.createElement("div");
+  private feed = new ChatFeed(this.body);
   private open: { thread: string; key: string } | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private gen = 0;
@@ -67,6 +70,7 @@ export class SubViewPane {
   show(thread: string, key: string): void {
     this.close();
     this.open = { thread, key };
+    this.feed.reset();
     this.el.classList.remove("bp-hidden");
     this.el.replaceChildren(this.head(t("ios.sub.title", "Subagent"), ""));
     void this.refresh();
@@ -139,7 +143,8 @@ export class SubViewPane {
       b.addEventListener("click", () => { b.disabled = true; this.onAct(act).then(() => this.refresh(), () => this.refresh()); });
       head.insertBefore(b, head.lastChild);
     }
-    const body = document.createElement("div");
+    const body = this.body;
+    body.replaceChildren();
     body.className = "bp-sub-body";
     if (v.where) { const w = document.createElement("div"); w.className = "bp-sub-where"; w.textContent = trs(v.where); body.appendChild(w); }
     if (v.more > 0) { const m = document.createElement("div"); m.className = "bp-sub-note"; m.textContent = t("android.sub.more", "{n} earlier steps not shown", { n: v.more }); body.appendChild(m); }
@@ -158,9 +163,9 @@ export class SubViewPane {
       if (l.state) { const s = document.createElement("span"); s.className = "bp-sub-state"; s.textContent = trs(l.state); row.appendChild(s); }
       body.appendChild(row);
     }
-    this.el.replaceChildren(head, body);
-    // a view at work follows its newest step unless the person scrolled up; one read again keeps its place
-    const was = keepScroll < 0 ? -1 : keepScroll;
-    if (was < 0 || v.live) body.scrollTop = body.scrollHeight; else body.scrollTop = was;
+    this.el.replaceChildren(head, body, this.feed.bar);
+    this.feed.update(String(v.more + v.entries.length));
+    if (this.feed.pinned) this.feed.end();
+    else body.scrollTop = Math.max(0, keepScroll);
   }
 }

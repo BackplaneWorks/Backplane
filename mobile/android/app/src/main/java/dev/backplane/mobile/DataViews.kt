@@ -1505,7 +1505,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         SideEffect { DataClient.markFirstCachedPaint("thread:$id", rows.size) }
     }
     // the reader's place: the list follows the newest row only while they are at the end of it
-    var stick by remember(id) { mutableStateOf(initialAnchor?.stick ?: true) }
+    val follow = remember(id) { mutableStateOf(initialAnchor?.stick ?: true) }
+    var stick by follow
     var anchoredEntryId by remember(id) { mutableStateOf(initialAnchor?.entryId ?: "") }
     var anchoredOffsetPx by remember(id) { mutableStateOf(initialAnchor?.offsetPx ?: 0) }
     val latestRows by rememberUpdatedState(rows)
@@ -1514,7 +1515,6 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         // offset here on every tick used to write two Compose states per frame.
         snapshotFlow { state.isScrollInProgress to state.canScrollForward }
             .collect { (moving, more) ->
-                stick = ThreadScroll.shouldFollow(stick, moving, more)
                 if (moving) {
                     DataClient.markFirstLocalAction("thread_scroll")
                 } else {
@@ -1574,24 +1574,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             }
         }
     }
-    suspend fun toEnd() { if (!state.isScrollInProgress && state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE) }
-    // A final delta can land during a fling. Re-evaluate on idle even if
-    // no further text arrives, but leave a detached reader where they are.
-    LaunchedEffect(rows.size, list.lastOrNull()?.text?.length, paras.sumOf { it.length }, thread?.state, state.isScrollInProgress, state.canScrollForward, stick) {
-        if (ThreadScroll.canFollowTail(stick, state.isScrollInProgress) && state.canScrollForward) toEnd()
-    }
-    // the keyboard opening: a reader at the end (or within ~80 dp of it) keeps the newest row above the composer while the list shrinks; one who
-    // had scrolled up stays where they are
     @OptIn(ExperimentalLayoutApi::class)
     val imeUp = WindowInsets.isImeVisible
-    val nearPx = with(androidx.compose.ui.platform.LocalDensity.current) { 80.dp.roundToPx() }
-    LaunchedEffect(imeUp) {
-        if (!imeUp) return@LaunchedEffect
-        val li = state.layoutInfo; val last = li.visibleItemsInfo.lastOrNull()
-        if (!stick && (last == null || last.index != li.totalItemsCount - 1 || last.offset + last.size - li.viewportEndOffset > nearPx)) return@LaunchedEffect
-        stick = true
-        snapshotFlow { state.layoutInfo.viewportSize }.collect { if (stick) toEnd() }
-    }
     val field = DataClient.field(id); val draft = field.text
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val pending = remember(id) { DataClient.pendingImages(id) }
@@ -1841,6 +1825,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
         OlderNotice(id, Modifier.align(Alignment.TopCenter))
         }
+        ChatFooter(id, state, list.lastOrNull()?.id.orEmpty(), "thread", follow)
         DLine()
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
         review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }

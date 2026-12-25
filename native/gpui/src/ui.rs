@@ -1403,11 +1403,6 @@ impl Backplane {
                 if needs_poll { window.refresh(); }
                 cx.defer(move |cx| this.update(cx, |this, cx| this.history_want(cx)));
             } }, |_, _, _, _| {}).absolute().size_0())
-            // far up a long thread: "Latest" goes back to the end (0.14 had the page's scrollbar); it shows and goes as the list is read
-            .child(canvas({ let me = cx.entity().downgrade(); move |_, _, cx| {
-                let Some(this) = me.upgrade() else { return };
-                if this.read(cx).note_far() { cx.defer(move |cx| this.update(cx, |_, cx| cx.notify())); }
-            } }, |_, _, _, _| {}).absolute().size_0())
             .when(!no_rows && self.screens.paging_error.is_some(), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
                 .child(div().id("older-retry").min_w_0().flex().items_center().gap_2().px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
                     .text_size(crate::scale::tpx(11.)).text_color(c("dim"))
@@ -1418,9 +1413,8 @@ impl Backplane {
             .when(!no_rows && self.screens.paging_error.is_none() && self.screens.paging.is_some_and(|t| t.elapsed().as_millis() >= crate::screens::history::SLOW_PAGING_MS as u128), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
                 .child(div().id("older-loading").px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
                     .text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Loading earlier…")))))
-            .when(!no_rows && self.far_from_end(), |d| d.child(div().id("to-latest").absolute().bottom_2().right_5().flex().items_center().gap_1().px_3().py_1().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
-                .text_size(crate::scale::tpx(11.)).text_color(c("text")).tooltip(crate::keys::tip("Go to the newest message", "", light)).child(ic(light, "chevron-down", 13., "dim")).child(trs("Latest"))
-                .on_click(cx.listener(|this, _, _, cx| { this.timeline_to_end(); cx.notify(); }))))
+            .child(self.screens.thread_feed.footer(cx, light, "to-latest", self.selected.clone(),
+                thread["entries"].as_array().and_then(|a| a.last()).map(|e| string(e, "id")).unwrap_or_default(), Some(self.timeline.clone())))
             .into_any_element()
     }
 }
@@ -2293,7 +2287,7 @@ impl Render for Backplane {
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
                                 crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
-                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &mut self.screens.parsed, &self.screens.images, &self.screens.attacher, &self.screens.delete_ask.clone()) }).flatten())
+                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &mut self.screens.parsed, &self.screens.images, &self.screens.attacher, &self.screens.delete_ask.clone()) }).flatten())
                     .children(crate::screens::siderow::bar(cx, light, &self.screens.fields, &self.data, side_shown))
                     .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data))
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))

@@ -33,11 +33,7 @@ internal fun SubScreen(thread: String, key: String, back: () -> Unit) {
     DisposableEffect(thread, key) { DataClient.openSub(thread, key); onDispose { DataClient.closeSub() } }
     val v = DataClient.subView?.takeIf { it.key == key && it.thread == thread }
     val title = DataClient.threads.firstOrNull { it.id == thread }?.title ?: Msg.android_sub_thread
-    val state = rememberLazyListState()
-    val n = v?.entries?.size ?: 0
-    // live: a new step is followed while the reader is at the end (or has just opened it)
-    var seen by remember(key) { mutableStateOf(0) }
-    LaunchedEffect(n) { if (n > 0 && (seen == 0 || !state.canScrollForward || state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= seen - 1 } == true)) state.scrollToItem(n + 1); seen = n }
+    val state = chatList(key)
     Column(Modifier.fillMaxSize().testTag("sub.screen")) {
         DBar(v?.title ?: Msg.android_hub_work_subagent, back)
         Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -54,6 +50,7 @@ internal fun SubScreen(thread: String, key: String, back: () -> Unit) {
             if (v != null && v.entries.isEmpty()) item("none") { DMono(Msg.android_sub_none, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
             items(v?.entries ?: emptyList(), key = { it.id }) { e -> SubEntry(thread, e) }
         }
+        ChatFooter(key, state, v?.entries?.lastOrNull()?.id.orEmpty(), "sub")
     }
 }
 

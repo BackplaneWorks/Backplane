@@ -393,17 +393,8 @@ impl Backplane {
             "y": -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y), "max": f32::from(self.timeline.max_offset_for_scrollbar().height),
             "seeking": self.screens.seeking.is_some(), "paging": self.screens.paging.is_some(), "older": !crate::string(&self.data["thread"], "historyOlder").is_empty()}));
     }
-    /// Whether the reader is far from the end of the thread (more than about a screen of rows below): the "Latest" chip shows then. Kept here,
-    /// one window per process, so the timeline's part can show it without a field of its own.
-    pub(crate) fn far_from_end(&self) -> bool { LATEST_FAR.load(std::sync::atomic::Ordering::Relaxed) }
-    /// The newest reading of the list: true when what is below the screen is more than FAR px. Answers whether it changed.
-    pub(crate) fn note_far(&self) -> bool {
-        let (max, y) = (f32::from(self.timeline.max_offset_for_scrollbar().height), -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y));
-        let far = far_from(max, y);
-        LATEST_FAR.swap(far, std::sync::atomic::Ordering::Relaxed) != far
-    }
     /// The end of the thread, and following it again. (Past the last row: the list takes it for its end.)
-    pub(crate) fn timeline_to_end(&self) { self.timeline.scroll_to(ListOffset { item_ix: self.timeline.item_count(), offset_in_item: px(0.) }); LATEST_FAR.store(false, std::sync::atomic::Ordering::Relaxed); }
+    pub(crate) fn timeline_to_end(&self) { self.timeline.scroll_to(ListOffset { item_ix: self.timeline.item_count(), offset_in_item: px(0.) }); }
     /// Scroll the timeline up (`dir < 0`) or down (`dir > 0`) by ~85% of one viewport (PageUp / PageDown),
     /// proactively triggering older-history prefetch when scrolling up and resuming stick-to-bottom at the end.
     pub(crate) fn timeline_page(&mut self, dir: i32, cx: &mut Context<Self>) {
@@ -415,7 +406,6 @@ impl Backplane {
             self.timeline_to_end();
         } else {
             self.timeline.scroll_by(px(dir.signum() as f32 * step));
-            let _ = self.note_far();
             if dir < 0 { self.history_want(cx); }
         }
         cx.notify();
@@ -424,7 +414,6 @@ impl Backplane {
     pub(crate) fn timeline_to_top(&mut self, cx: &mut Context<Self>) {
         if self.data["thread"]["entries"].as_array().map_or(true, |a| a.is_empty()) { return; }
         self.timeline.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
-        let _ = self.note_far();
         self.history_want(cx);
         cx.notify();
     }
@@ -908,12 +897,6 @@ pub fn browser_owner(data: &serde_json::Value, selected: &str) -> String {
 pub fn start_page(data: &serde_json::Value) -> String {
     data["browserStart"].as_str().filter(|s| !s.is_empty()).unwrap_or("https://www.google.com").to_string() /* i18n-ok: an address */
 }
-
-/// How far below the screen the thread may go on before "Latest" is offered (about a screen of rows).
-pub const FAR: f32 = 600.0;
-static LATEST_FAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// `max` the list's scroll range, `y` how far down it is (both px): far when more than FAR is left below.
-pub fn far_from(max: f32, y: f32) -> bool { max - y > FAR }
 
 #[cfg(test)]
 mod tests {

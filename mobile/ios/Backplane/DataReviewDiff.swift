@@ -848,6 +848,7 @@ struct DataReviewComposer: View {
             }
         }
         .padding(16)
+        .chatSurface(BackplaneDesign.panel)
         .onAppear { text = draft.text; typing = true }
         .presentationDetents([.medium, .large]).dataSheet()
         .accessibilityElement(children: .contain).accessibilityIdentifier("data.diff.composer")
