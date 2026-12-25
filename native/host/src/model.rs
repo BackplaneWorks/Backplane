@@ -1385,10 +1385,11 @@ impl Model {
     /// Pure in-memory snapshot of a thread's (or `@sub:<thread>` log's) `own` slice for `tail_ents` outside `model.read()`.
     pub(crate) fn tail_ents_snap(&self, thread: &str, n: usize) -> TailEntsSnap {
         let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };
+        let own = self.own.get(thread).map_or(&[][..], Vec::as_slice);
         TailEntsSnap {
             disk: self.disk.as_ref().map(std::sync::Arc::clone),
             own_disk,
-            own_tail: self.own.get(thread).cloned().unwrap_or_default(),
+            own_tail: own[own.len().saturating_sub(n)..].to_vec(),
             n,
         }
     }
@@ -1599,6 +1600,15 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     fn fixtures() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/hub/fixtures") }
+    #[test] fn tail_snapshot_copies_only_requested_entries() {
+        let mut model = Model::default();
+        model.own.insert("t".into(), (1..=10_000).map(|i| Ent { seq: i, ord: i }).collect());
+        for n in [0, 1, 128, usize::MAX] {
+            let snap = model.tail_ents_snap("t", n);
+            assert_eq!(snap.own_tail.len(), n.min(10_000));
+            assert_eq!(snap.resolve(), model.tail_ents("t", n));
+        }
+    }
     #[test] fn older_cursor_is_bounded_and_matches_full_index() {
         let mut model = Model::default();
         for i in 1..=100_000 {
@@ -1722,6 +1732,18 @@ mod tests {
         assert_eq!(loaded.setting_seq("k.9999"), Some(s.len() as u32));
         assert_eq!(loaded.settings_count(), 200);
         assert_eq!(loaded.digest(), Model::build(&s).unwrap().digest());
+
+        assert_eq!(loaded.tail_ents_snap("t1", 1).resolve(), loaded.tail_ents("t1", 1));
+        loaded.own.entry("t1".into()).or_default().push(Ent { seq: 206, ord: 3 });
+        for n in [1, 2, usize::MAX] {
+            assert_eq!(loaded.tail_ents_snap("t1", n).resolve(), loaded.tail_ents("t1", n));
+        }
+        let full = loaded.read_own("t1");
+        loaded.own.insert("t1".into(), full);
+        loaded.own_mat.insert("t1".into());
+        let snap = loaded.tail_ents_snap("t1", 4);
+        assert!(snap.own_disk.is_none());
+        assert_eq!(snap.resolve(), loaded.tail_ents("t1", 4));
     }
     #[test] fn has_recent_message_deduplicates_persisted_ids_across_restart() {
         let d = crate::plat::tmp::dir("model-dedup");
