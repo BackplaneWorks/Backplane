@@ -957,7 +957,7 @@ impl Plots {
                 Ok((_, Some(plotgen::Read::Fail(m)))) => (None, false, (3, m, None)),
                 Err(_) => (None, false, (3, plotgen::UNREAD.to_string(), None)),
             };
-            #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); }
+            #[cfg(all(target_os = "linux", target_env = "gnu"))] if !o.1 { unsafe { libc::malloc_trim(0); } } // (nothing was built for the same content; the trim waits on every allocating thread)
             o
         }).await.ok()
     }
