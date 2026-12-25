@@ -163,9 +163,11 @@ async fn review(cwd: &str, a: &Value) -> (bool, Value) {
 /// it is now (run first, scope "order", when there is none): its must-changes lead the issues and make the verdict "issues" whatever the
 /// agent says; the agent's own issues follow (eight at most in all); `.backplane/review.md` is the run's findings with the agent's notes.
 pub fn merge_record(run: &Value, a: &Value) -> Value {
-    let mut issues = crate::review::must_lines(run, ISSUES_KEPT);
+    // a DRC or ERC that did not run leads: no order passes on a check nobody made
+    let not_run = review_lines(&run["not_run"]);
+    let mut issues = not_run.clone(); issues.extend(crate::review::must_lines(run, ISSUES_KEPT - not_run.len()));
     for x in review_lines(&a["issues"]) { if issues.len() >= ISSUES_KEPT { break } if !issues.contains(&x) { issues.push(x) } }
-    let verdict = if run["verdict"] == "issues" || verdict(sv(a, "verdict")) == "issues" { "issues" } else { "ok" };
+    let verdict = if !not_run.is_empty() || run["verdict"] == "issues" || verdict(sv(a, "verdict")) == "issues" { "issues" } else { "ok" };
     let c = &run["counts"]; let own = sv(a, "summary").trim();
     let mut summary = format!("{}{}{} must change, {} should, {} notes (design review)", own, if own.is_empty() { "" } else { "; " }, c["error"], c["warning"], c["info"]);
     // a review never reads as clean on a DRC that can miss a short: the warning (or what the second opinion ran) in the verdict's words
