@@ -2331,8 +2331,9 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     let moved: Vec<String> = moved.into_iter().filter(|pid| upsert.iter().any(|th| !batch.is_run_hidden(th) && snaps.get(th).is_some_and(|s| s.meta.project == *pid))).collect();
     let asks = open_ask_counts(hub);
     for th in &upsert { if let Some(s) = snaps.get(th) {
-        let t = thread_json_batched_from_snap(hub, th, s, &asks, &batch);
         let targets: Vec<u64> = if batch.is_run_hidden(th) { subs.threads(th) } else { lists.iter().copied().chain(subs.threads(th)).collect() };
+        if targets.is_empty() { continue }
+        let t = thread_json_batched_from_snap(hub, th, s, &asks, &batch);
         for sub in targets { out.push(d(sub, "thread", json!({"thread":t}))) }
     } }
     // pushed only when a count moved (a message in a thread leaves them as they were)
