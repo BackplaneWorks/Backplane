@@ -4,6 +4,7 @@
 //! (`bp_safe`) and the capped diff behave exactly as there. Every command runs with Proc.git.env: no fsmonitor, no hooks,
 //! no pager. stdout and stderr come back together, as P.Proc.run gives them. Answers are text: the result, or "error: <git's output>".
 use std::path::Path;
+use super::idxmemo;
 
 pub const SAFE: &str = include_str!("scripts/safe.sh");
 // (scripts/index_seed.sh stays in the tree for test/files/extract_scripts.py's equality check and files/snapshot.rs's own use;
@@ -44,6 +45,7 @@ fn past_the_wrapper(args: &[&str], env: &[(&str, &str)]) -> bool {
 
 /// P.Proc.run: `cmd args` in `cwd`, stdin closed (or fed `stdin`), stdout then stderr, code 127 when it cannot start.
 async fn spawn(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool) -> Ran { spawn_in(cmd, args, cwd, env, kill, write, None).await }
+tokio::task_local! { /** the commands this task starts get the lowest priority */ static LOW: (); }
 async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool, stdin: Option<&[u8]>) -> Ran {
     // default-deny on a copy (BACKPLANE_COPY=1): only a call that says it is a read (`read`, `proc_ro`, `run_ro`, `sh_ro`) runs; `proc`, `run`, `run_idx`, `sh` are writes or unknown
     if let Some(why) = write_refused(crate::copy::on(), write, cmd) { return Ran { code: 126, out: why } }
@@ -56,6 +58,10 @@ async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kil
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(env.iter().copied()).kill_on_drop(kill);
     // a listed read on a copy must not refresh the real repository's index or take its lock while a live agent works there (git status would)
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
+    if LOW.try_with(|_| ()).is_ok() {
+        #[cfg(unix)] unsafe { c.pre_exec(|| { libc::setpriority(libc::PRIO_PROCESS as _, 0, 19); Ok(()) }); }
+        #[cfg(windows)] { const BELOW_NORMAL: u32 = 0x0000_4000; c.creation_flags(crate::plat::proc::NO_WINDOW | BELOW_NORMAL); }
+    }
     // the exit through proc::output (proc::wait): tokio's own output() waits for SIGCHLD once the pipes close, and a macOS hub that misses it waits for ever (#1108, #1110).
     // When `kill` is set (bounded reads), isolate in a process group / Windows Job Object so dropping the future kills descendants too.
     let res = if kill { crate::proc::output_in_group(&mut c, stdin).await } else { crate::proc::output_in(&mut c, stdin).await };
@@ -509,17 +515,52 @@ pub async fn snapshot(cwd: &str, thread: &str) -> Result<String, String> {
     with_safe_if_needed(cwd, async {
         let gd = own_git_dir(cwd).await?;
         let own = own_index(&gd, thread).await;
-        seed_in(cwd, &gd, &own.idx).await?;
-        seq(run_idx(cwd, &own.idx, &["add", "-A"]).await, false)?;
-        seq(run_idx(cwd, &own.idx, &["write-tree"]).await, false)
+        if !idxmemo::on() || own.beside.is_some() { return plain_tree(cwd, &gd, &own.idx).await }
+        let turn = idxmemo::began(&gd);
+        if let Some((tree, taken)) = remembered_tree(cwd, &gd, &own.idx, idxmemo::CLOCK).await {
+            if taken > 0 && idxmemo::due(&gd) { tokio::spawn(look_later(cwd.to_string(), gd.clone(), own.idx.clone(), tree.clone(), turn)); }
+            return Ok(tree)
+        }
+        idxmemo::forget(&gd);
+        plain_tree(cwd, &gd, &own.idx).await
     }).await
+}
+/// How long after a snapshot its check starts: the checkpoint is written and a message sent at once has been taken by then.
+const LOOK_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+/// The tree a remembered snapshot gave, made the plain way too (`idxmemo::due`: the first few of a checkout, then one now and then). At the lowest
+/// priority, one at a time, and given up once the next snapshot of the checkout has begun. A wrong one switches the memory off until the hub restarts.
+async fn look_later(cwd: String, gd: String, idx: String, tree: String, turn: u64) {
+    static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    tokio::time::sleep(LOOK_AFTER).await;
+    let Ok(_one) = ONE.try_acquire() else { return }; let still = || idxmemo::on() && idxmemo::turn(&gd) == turn;
+    let same = LOW.scope((), async { let mut same = None; let _ = with_safe_if_needed(&cwd, async { same = same_tree(&cwd, &gd, &idx, &tree, idxmemo::CLOCK, &still).await; Ok::<String, String>(String::new()) }).await; same }).await;
+    looked(&gd, same);
+}
+fn looked(gd: &str, same: Option<bool>) {
+    match same { None => {} Some(true) => idxmemo::checked(gd), Some(false) => { idxmemo::distrust(gd); eprintln!("checkpoint: the remembered index gave another tree than a plain git add; it is not used again until the hub restarts") } }
+}
+/// Whether `tree`, a remembered snapshot's, is what the plain way gives. Another tree is no proof, a file may have changed since: the plain way, the
+/// remembered one and the plain one again are made now, and only two like plain ones around another remembered one are. None: not known.
+async fn same_tree(cwd: &str, gd: &str, idx: &str, tree: &str, clock: idxmemo::Clock, still: &(dyn Fn() -> bool + Sync)) -> Option<bool> {
+    let own = beside(idx); let i = &own.0;
+    if !still() { return None } let plain = plain_tree(cwd, gd, i).await.ok()?; if plain == tree { return Some(true) }
+    if !still() { return None } let (_, _, taken) = seed_known(cwd, gd, i, clock).await?; if taken == 0 { return None }
+    seq(run_idx(cwd, i, &["add", "-A"]).await, false).ok()?; let known = tree_id(run_idx(cwd, i, &["write-tree"]).await).ok()?;
+    if !still() { return None } let again = plain_tree(cwd, gd, i).await.ok()?;
+    (plain == again).then_some(known == plain)
 }
 /// A lock on a thread's private index this old belongs to nobody: git holds it for one `add`.
 const LOCK_LEFT: std::time::Duration = std::time::Duration::from_secs(600);
 /// The private index one snapshot or revert of a thread writes: `idx` is the thread's own, or one beside it while its lock is held. One job
 /// of this hub at a time has it (a turn's end, the Diff page and a revert use the same). The snapshot before a turn has its own (snapshot.rs).
-pub(super) struct OwnIndex { pub idx: String, pub beside: bool, _one: tokio::sync::OwnedMutexGuard<()> }
-impl Drop for OwnIndex { fn drop(&mut self) { if self.beside { for f in [self.idx.clone(), format!("{}.lock", self.idx)] { let _ = std::fs::remove_file(f); } } } }
+pub(super) struct OwnIndex { pub idx: String, pub beside: Option<Beside>, _one: tokio::sync::OwnedMutexGuard<()> }
+/// An index for one job, gone with it.
+pub(super) struct Beside(String);
+impl Drop for Beside { fn drop(&mut self) { for f in [self.0.clone(), format!("{}.lock", self.0)] { let _ = std::fs::remove_file(f); } } }
+fn beside(idx: &str) -> Beside {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    Beside(format!("{idx}.{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
 /// `OwnIndex` of `thread`. A hub killed in the middle of an `add` leaves the index's lock, and every later `add` of the thread failed on it, for
 /// good and without a word: a lock older than `LOCK_LEFT` goes, a younger one (the killed hub's git may still be at work) is stepped round.
 async fn own_index(gd: &str, thread: &str) -> OwnIndex { free_index(format!("{gd}/backplane-{}.index", b64url(thread))).await }
@@ -533,21 +574,58 @@ pub(super) fn snapshot_running() -> bool { BUSY.lock().unwrap_or_else(|e| e.into
 /// `idx` held as a snapshot holds it (one that begins meanwhile waits), None while one has it.
 pub(super) fn hold_index(idx: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> { index_turn(idx).try_lock_owned().ok() }
 pub(super) async fn free_index(idx: String) -> OwnIndex {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let lock = format!("{idx}.lock");
     let one = index_turn(&idx).lock_owned().await;
     if std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > LOCK_LEFT)) { let _ = std::fs::remove_file(&lock); drop_beside(&idx); }
-    if !Path::new(&lock).exists() { return OwnIndex { idx, beside: false, _one: one } }
-    OwnIndex { idx: format!("{idx}.{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), beside: true, _one: one }
+    if !Path::new(&lock).exists() { return OwnIndex { idx, beside: None, _one: one } }
+    let b = beside(&idx); OwnIndex { idx: b.0.clone(), beside: Some(b), _one: one }
 }
-/// The indexes made beside a held lock (`<idx>.<pid>-<n>` and their locks) that a killed hub left.
+/// The indexes made beside a thread's own (`<idx>.<pid>-<n>`, their locks and seeds, and its own seed) that a killed hub left.
 fn drop_beside(idx: &str) {
     let p = Path::new(idx); let (Some(dir), Some(name)) = (p.parent(), p.file_name().map(|n| format!("{}.", n.to_string_lossy()))) else { return };
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name(); let Some(rest) = n.to_str().and_then(|n| n.strip_prefix(&name)) else { continue };
-        let ours = rest.strip_suffix(".lock").unwrap_or(rest).split_once('-').is_some_and(|(a, b)| [a, b].iter().all(|x| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit())));
+        let ours = rest == "seed" || rest.strip_suffix(".lock").or(rest.strip_suffix(".seed")).unwrap_or(rest).split_once('-').is_some_and(|(a, b)| [a, b].iter().all(|x| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit())));
         if ours { let _ = std::fs::remove_file(e.path()); }
     }
+}
+/// The work tree as a tree id from a fresh copy of the real index.
+async fn plain_tree(cwd: &str, gd: &str, idx: &str) -> Result<String, String> {
+    seed_in(cwd, gd, idx).await?;
+    seq(run_idx(cwd, idx, &["add", "-A"]).await, false)?;
+    tree_id(run_idx(cwd, idx, &["write-tree"]).await)
+}
+/// `write-tree`'s answer: the id alone. Now and then git warns below it (a `.gitattributes` that is a link), and that is no part of the tree.
+fn tree_id(r: Ran) -> Result<String, String> { seq(r, false).map(|s| s.lines().next().unwrap_or("").to_string()) }
+/// `plain_tree`, with what the last one hashed (files/idxmemo.rs), and how many entries that was. None: not for this repository, or git refused; the caller then goes the plain way.
+async fn remembered_tree(cwd: &str, gd: &str, idx: &str, clock: idxmemo::Clock) -> Option<(String, usize)> {
+    if split_index_in(gd) { return None }
+    if !idxmemo::wants(gd) { // nothing worth it last time: as before, then look whether that has changed
+        let tree = plain_tree(cwd, gd, idx).await.ok()?;
+        let (g, i) = (gd.to_string(), idx.to_string()); let _ = tokio::task::spawn_blocking(move || idxmemo::look_again(&g, &i)).await;
+        return Some((tree, 0))
+    }
+    let (place, seeded, taken) = seed_known(cwd, gd, idx, clock).await?;
+    if run_idx(cwd, idx, &["add", "-A"]).await.code != 0 { return None }
+    let tree = tree_id(run_idx(cwd, idx, &["write-tree"]).await).ok()?;
+    let i = idx.to_string(); let _ = tokio::task::spawn_blocking(move || idxmemo::learn(&place, &i, seeded, clock)).await;
+    Some((tree, taken))
+}
+/// `idx` made from the real index and the remembered entries that hold, and how many those are.
+async fn seed_known(cwd: &str, gd: &str, idx: &str, clock: idxmemo::Clock) -> Option<(idxmemo::Place, idxmemo::Seeded, usize)> {
+    let d = dirs_of(cwd).await.filter(|d| d.object_format == "sha1")?;
+    let place = idxmemo::Place { top: d.top.clone(), gd: gd.to_string(), common: d.common };
+    let config = proc_ro("git", &["config", "--list", "-z"], cwd, &[]).await; if config.code != 0 { return None }
+    let (p, c) = (place.clone(), config.out.clone());
+    let mut plan: idxmemo::Plan = tokio::task::spawn_blocking(move || idxmemo::plan(&p, &c, clock)).await.ok()??;
+    let ask = std::mem::take(&mut plan.ask); let taken = plan.taken();
+    let ignored = if ask.is_empty() { None } else {
+        let r = spawn_in("git", &["check-ignore", "--no-index", "-z", "--stdin"], &d.top, &[], false, false, Some(&nul_list(&ask))).await;
+        matches!(r.code, 0 | 1).then(|| r.out.split('\0').map(str::to_string).collect::<std::collections::HashSet<String>>())
+    };
+    let (p, i, c) = (place.clone(), idx.to_string(), config.out);
+    let seeded = tokio::task::spawn_blocking(move || idxmemo::write(&p, &i, plan, ignored.as_ref(), c, clock)).await.ok()??;
+    Some((place, seeded, taken))
 }
 /// This checkout's own git dir (`dirs_of`, no git once known), else `git rev-parse --absolute-git-dir`.
 async fn own_git_dir(cwd: &str) -> Result<String, String> {
@@ -1315,6 +1393,233 @@ mod tests {
         assert_eq!(checkpoint_revert(&w, "th", 0).await, "");
         assert_eq!(std::fs::read_to_string(format!("{w}/code.py")).unwrap(), "one\n");
         assert!(!Path::new(&format!("{w}/a.kicad_pcb")).exists(), "no design file appears in the code worktree");
+    }
+    // ---- files/idxmemo.rs: a snapshot with what the last one hashed is the one without it ----
+    /// The margin a test can wait for (Windows stamps files with a clock that moves every 16 ms), and an index dated far ahead: git then trusts every entry it is given, so one given wrongly shows.
+    const TEST_CLOCK: idxmemo::Clock = idxmemo::Clock { quiet: std::time::Duration::from_millis(if cfg!(windows) { 50 } else { 12 }), ahead: std::time::Duration::from_secs(100), files: 1 };
+    async fn both(d: &str, th: &str) -> (Option<String>, Result<String, String>) {
+        let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-{th}.index");
+        // the plain way first: it is what the files are now, and writes only its own index
+        let plain = plain_tree(d, &gd, &format!("{gd}/plain-{th}.index")).await;
+        (remembered_tree(d, &gd, &idx, TEST_CLOCK).await.map(|x| x.0), plain)
+    }
+    async fn fresh_repo(n: &str) -> crate::plat::tmp::TempStr {
+        let d = tmp(n); assert_eq!(g(&d, &["init", "-q", "-b", "main"]).await.code, 0);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false"), ("gc.auto", "0")] { g(&d, &["config", k, v]).await; } d
+    }
+    const NAP: std::time::Duration = std::time::Duration::from_millis(if cfg!(windows) { 100 } else { 30 });
+
+    #[tokio::test] async fn a_snapshot_keeps_what_the_last_one_hashed() {
+        let d = fresh_repo("memo").await; let d: &str = &d;
+        std::fs::write(format!("{d}/a"), "a").unwrap(); g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        std::fs::create_dir(format!("{d}/u")).unwrap();
+        for i in 0..300 { std::fs::write(format!("{d}/u/{i}"), vec![i as u8; 5000]).unwrap() }
+        let gd = own_git_dir(d).await.unwrap(); std::thread::sleep(NAP);
+        let mut taken = vec![];
+        for _ in 0..3 {
+            let (m, p) = both(d, "th").await; assert_eq!(m.unwrap(), p.unwrap()); std::thread::sleep(NAP);
+            taken.push(idxmemo::taken(d, &gd, TEST_CLOCK));
+        }
+        assert!(taken.iter().all(|&n| n >= 300), "each untracked file is known after the first: {taken:?}");
+        // one written again, with the same size and its old time back: only that one is read (on Windows it would not be seen: `idxmemo::TESTED`)
+        let f = format!("{d}/u/7"); let old = std::fs::metadata(&f).unwrap().modified().unwrap(); std::fs::write(&f, vec![200u8; 5000]).unwrap();
+        if cfg!(unix) { std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(old).unwrap(); }
+        assert_eq!(idxmemo::taken(d, &gd, TEST_CLOCK), taken[2] - 1);
+        { let (m, p) = both(d, "th").await; assert_eq!(m.unwrap(), p.unwrap()); }
+        assert_eq!(g(d, &["status", "--porcelain"]).await.out, "?? u/\n", "the real index has none of it");
+        // another thread of the same checkout starts with it
+        std::thread::sleep(NAP); let (m, p) = both(d, "other").await; assert_eq!(m.unwrap(), p.unwrap());
+    }
+    #[test] fn a_warning_is_no_part_of_a_tree_id() {
+        assert_eq!(tree_id(Ran { code: 0, out: "0274ee\nwarning: unable to access '.gitattributes'\n".into() }), Ok("0274ee".into()));
+        assert_eq!(tree_id(Ran { code: 128, out: "fatal: a\nb".into() }), Err("error: fatal: a\nb".into()));
+    }
+    /// `.gitattributes` deleted in the folder: git reads the index's copy while its entry is there, and `add -A` keeps to it for the whole run once a
+    /// changed file before it in the index (`.a.txt`) made it look. The files next to it are hashed by rules that are gone at the next snapshot.
+    #[tokio::test] async fn attributes_only_the_index_still_has_are_not_remembered_by() {
+        for (sub, link) in [("", false), ("p/", false), ("", true)] {
+            if link && !cfg!(unix) { continue }
+            let d = fresh_repo("memo-attrs").await; let d: &str = &d; g(d, &["config", "core.autocrlf", "false"]).await; let gd = own_git_dir(d).await.unwrap();
+            let at = |f: &str| format!("{d}/{sub}{f}"); let attrs = format!("{sub}.gitattributes"); std::fs::create_dir_all(at("")).unwrap();
+            std::fs::write(at(".a.txt"), "x\r\n").unwrap(); g(d, &["add", "."]).await; std::fs::write(at(".gitattributes"), "*.txt text\n").unwrap(); g(d, &["add", &attrs]).await; g(d, &["commit", "-qm", "i"]).await;
+            std::fs::write(at(".a.txt"), "x\r\ny\r\n").unwrap(); for i in 0..5 { std::fs::write(at(&format!("u{i}.txt")), format!("{i}\r\n")).unwrap() }
+            let u = |t: &str| { let f = format!("{t}:{sub}u1.txt"); async move { g(d, &["cat-file", "-p", &f]).await.out } };
+            let step = |what: &'static str| async move { std::thread::sleep(NAP); let mut t = String::new();
+                for i in 0..2 { let (m, p) = both(d, "th").await; assert_eq!(m.as_ref(), p.as_ref().ok(), "{sub} link {link}, {what}, {i}"); t = p.unwrap(); std::thread::sleep(NAP); } t };
+            let t = step("the file is there").await; assert_eq!(u(&t).await, "1\n"); assert!(idxmemo::taken(d, &gd, TEST_CLOCK) >= 6);
+            std::fs::remove_file(at(".gitattributes")).unwrap(); #[cfg(unix)] { if link { std::fs::write(at("rules"), "").unwrap(); std::os::unix::fs::symlink("rules", at(".gitattributes")).unwrap(); } }
+            let t = step("only the index has it").await; assert_eq!(u(&t).await, "1\n", "by the index's rules"); assert_eq!(idxmemo::taken(d, &gd, TEST_CLOCK), 0);
+            g(d, &["rm", "-q", "--cached", "--", &attrs]).await;
+            let t = step("gone from the index too").await; assert_eq!(u(&t).await, "1\r\n"); assert!(link || idxmemo::taken(d, &gd, TEST_CLOCK) >= 6);
+            g(d, &["reset", "-q", "--", &attrs]).await;
+            let t = step("back in the index only").await; assert_eq!(u(&t).await, "1\n");
+            g(d, &["rm", "-q", "--cached", "--", &attrs]).await; g(d, &["commit", "-qm", "gone"]).await;
+            let t = step("its deletion committed").await; assert_eq!(u(&t).await, "1\r\n");
+        }
+    }
+    #[tokio::test] async fn a_file_changed_in_the_tick_after_it_was_read_is_seen() {
+        let d = fresh_repo("memo-tick").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap();
+        for i in 0..260 { std::fs::write(format!("{d}/f{i}"), "0000").unwrap() } g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        let f = format!("{d}/f0"); let idx = format!("{gd}/backplane-t.index");
+        let rounds: u32 = std::env::var("BP_MEMO_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+        for i in 0..rounds {
+            std::fs::write(&f, format!("{i:04}")).unwrap(); let at = std::fs::metadata(&f).unwrap().modified().unwrap();
+            // the shipping margin: a file this new is never remembered. The index git compares with is dated ahead, as if git trusted all of it
+            let c = idxmemo::Clock { ahead: std::time::Duration::from_secs(100), ..idxmemo::CLOCK };
+            remembered_tree(d, &gd, &idx, c).await.unwrap();
+            std::fs::write(&f, format!("{:04}", i + 5000)).unwrap(); std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(at).unwrap();
+            let t = remembered_tree(d, &gd, &idx, c).await.unwrap().0;
+            assert_eq!(run_ro(d, &["cat-file", "-p", &format!("{t}:f0")]).await.out, format!("{:04}", i + 5000), "round {i}");
+        }
+    }
+    #[tokio::test] async fn a_kept_index_would_be_wrong_here() {
+        let step = |d: &str| { let d = d.to_string(); async move { std::thread::sleep(NAP); let (m, p) = both(&d, "k").await; assert_eq!(m, p.ok()); } };
+        let filler = |d: &str| for i in 0..260 { std::fs::write(format!("{d}/z{i}"), "z").unwrap() };
+        let w = |d: &str, f: &str, s: &str| std::fs::write(format!("{d}/{f}"), s).unwrap();
+        // untracked, later ignored; and ignored by the repository's own exclude file
+        let d = fresh_repo("k1").await; filler(&d); w(&d, "u.log", "x"); for _ in 0..3 { step(&d).await } w(&d, ".gitignore", "*.log\n"); step(&d).await; w(&d, ".git/info/exclude", "z1*\n"); step(&d).await;
+        // tracked but ignored: deleted, then made again
+        let d = fresh_repo("k2").await; filler(&d); w(&d, "t.o", "1"); g(&d, &["add", "t.o"]).await; g(&d, &["commit", "-qm", "i"]).await; w(&d, ".gitignore", "*.o\n");
+        step(&d).await; step(&d).await; std::fs::remove_file(format!("{d}/t.o")).unwrap(); step(&d).await; step(&d).await; w(&d, "t.o", "2"); step(&d).await;
+        // an untracked folder becomes a repository; attributes and config that change what is stored
+        let d = fresh_repo("k3").await; filler(&d); std::fs::create_dir_all(format!("{d}/n/m")).unwrap(); w(&d, "n/m/x", "1"); w(&d, "c.txt", "a\r\nb\r\n"); step(&d).await; step(&d).await;
+        w(&d, "n/m/.gitattributes", "x text\n"); w(&d, "n/m/x", "1\r\n"); step(&d).await; step(&d).await; w(&d, ".gitattributes", "*.txt text\n"); step(&d).await; step(&d).await; std::fs::remove_file(format!("{d}/.gitattributes")).unwrap(); step(&d).await;
+        g(&d, &["config", "core.autocrlf", "input"]).await; step(&d).await; step(&d).await; g(&d, &["config", "core.autocrlf", "false"]).await; step(&d).await;
+        g(&format!("{d}/n"), &["init", "-q"]).await; g(&format!("{d}/n"), &["add", "-A"]).await; g(&format!("{d}/n"), &["commit", "-qm", "n"]).await; step(&d).await; step(&d).await;
+    }
+    #[tokio::test] async fn a_file_is_known_only_once_it_was_left_alone() {
+        let d = fresh_repo("memo-quiet").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-q.index");
+        for i in 0..300 { std::fs::write(format!("{d}/u{i}"), "x").unwrap() }
+        for _ in 0..2 { remembered_tree(d, &gd, &idx, idxmemo::CLOCK).await.unwrap(); assert_eq!(idxmemo::taken(d, &gd, idxmemo::CLOCK), 0, "written just before git read them") }
+        std::thread::sleep(idxmemo::CLOCK.quiet + NAP); remembered_tree(d, &gd, &idx, idxmemo::CLOCK).await.unwrap();
+        assert_eq!(idxmemo::taken(d, &gd, idxmemo::CLOCK), 300);
+    }
+    #[tokio::test] async fn another_entry_in_the_real_index_asks_git_again() {
+        // git keeps a file's CRLF where the index has it with CRLF, else stores LF: what a file is stored as depends on the real index's entry
+        let d = fresh_repo("memo-base").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap(); g(d, &["config", "core.autocrlf", "input"]).await;
+        for i in 0..260 { std::fs::write(format!("{d}/z{i}"), "z").unwrap() }
+        let blob = |t: &'static str| async move { std::fs::write(format!("{d}/.git/x"), t).unwrap(); g(d, &["hash-object", "-w", "--no-filters", ".git/x"]).await.out.trim().to_string() };
+        let (lf, crlf) = (blob("a\nb\n").await, blob("a\r\nb\r\nc\r\n").await); std::fs::write(format!("{d}/f.txt"), "a\r\nb\r\n").unwrap();
+        let mut trees = vec![];
+        for base in [&lf, &crlf, &lf] {
+            assert_eq!(g(d, &["update-index", "--add", "--cacheinfo", &format!("100644,{base},f.txt")]).await.code, 0); std::thread::sleep(NAP);
+            for _ in 0..2 { let (m, p) = both(d, "b").await; assert_eq!(m, p.clone().ok()); trees.push(p.unwrap()); std::thread::sleep(NAP); }
+            assert!(idxmemo::taken(d, &gd, TEST_CLOCK) >= 260);
+        }
+        assert_ne!(trees[0], trees[2], "the two bases do differ");
+    }
+    #[tokio::test] async fn a_wrong_remembered_entry_is_caught_and_switches_the_memory_off() {
+        let d = fresh_repo("memo-wrong").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-{}.index", b64url("th"));
+        for i in 0..300 { std::fs::write(format!("{d}/u{i}"), format!("{i:04}")).unwrap() }
+        let next = || async { std::thread::sleep(NAP); remembered_tree(d, &gd, &idx, TEST_CLOCK).await.unwrap() };
+        next().await; let (tree, taken) = next().await; assert!(taken >= 300, "{taken}"); let yes = || true;
+        let left = || std::fs::read_dir(&gd).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("backplane-")).count();
+        assert_eq!(same_tree(d, &gd, &idx, &tree, TEST_CLOCK, &yes).await, Some(true)); assert_eq!(left(), 1, "the check leaves nothing");
+        // a file changed after the snapshot is no fault of the memory
+        std::fs::write(format!("{d}/u7"), "new!").unwrap(); assert_eq!(same_tree(d, &gd, &idx, &tree, TEST_CLOCK, &yes).await, Some(true));
+        // the next turn has begun: given up
+        assert_eq!(same_tree(d, &gd, &idx, &tree, TEST_CLOCK, &|| false).await, None);
+        next().await; std::thread::sleep(NAP); idxmemo::spoil(&gd, "u5", "u6"); let (bad, _) = next().await;
+        let u5 = g(d, &["cat-file", "-p", &format!("{bad}:u5")]).await; assert_eq!(u5.out, "0006", "the wrong entry got into the snapshot, or this test proves nothing");
+        let same = same_tree(d, &gd, &idx, &bad, TEST_CLOCK, &yes).await; assert_eq!(same, Some(false)); assert_eq!(left(), 1);
+        assert!(idxmemo::on()); looked(&gd, same); assert!(!idxmemo::on(), "off until the hub restarts");
+        let t = snapshot(d, "th").await.unwrap(); assert_eq!(g(d, &["cat-file", "-p", &format!("{t}:u5")]).await.out, "0005"); assert_eq!(idxmemo::taken(d, &gd, TEST_CLOCK), 0);
+    }
+    #[test] fn the_memory_is_on_by_itself_only_where_it_was_tested() {
+        assert_eq!(idxmemo::TESTED, cfg!(target_os = "linux"));
+        for tested in [true, false] {
+            assert_eq!((idxmemo::wanted(None, tested), idxmemo::wanted(Some(""), tested)), (tested, tested));
+            for v in ["on", "1", "true"] { assert!(idxmemo::wanted(Some(v), tested)) } for v in ["off", "0", "false"] { assert!(!idxmemo::wanted(Some(v), tested)) }
+        }
+    }
+    #[test] fn the_first_snapshots_are_checked_and_then_one_in_fifty() {
+        let gd = "/memo-due"; let due: Vec<u64> = (1..=200).filter(|_| idxmemo::due(gd)).collect(); assert_eq!(due.len(), 3 + 20, "none got to the end: one in ten");
+        let gd = "/memo-due-2"; let due: Vec<u64> = (1..=200).filter(|_| { let d = idxmemo::due(gd); if d { idxmemo::checked(gd) } d }).collect(); assert_eq!(due, [1, 2, 3, 50, 100, 150, 200]);
+    }
+    #[tokio::test] async fn a_broken_index_or_a_left_lock_costs_the_turn_nothing() {
+        let d = fresh_repo("memo-broken").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-{}.index", b64url("th"));
+        for i in 0..300 { std::fs::write(format!("{d}/u{i}"), "x").unwrap() }
+        let want = snapshot(d, "th").await.unwrap();
+        for bad in [&b""[..], b"DIRC", b"DIRC\0\0\0\x02\0\0\x01\x2c garbage that is no index at all, long enough"] { std::fs::write(&idx, bad).unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), want); }
+        let half = std::fs::read(&idx).unwrap(); std::fs::write(&idx, &half[..half.len() / 2]).unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), want);
+        std::fs::write(format!("{idx}.lock"), "half").unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), want, "beside a lock that is held");
+        assert!(Path::new(&format!("{idx}.lock")).exists(), "which is left to its owner");
+        // what hubs killed beside it left goes with it; nothing else does
+        let other = format!("{gd}/backplane-{}.index.77-1", b64url("th2")); for f in [format!("{idx}.77-1"), format!("{idx}.77-1.lock"), format!("{idx}.seed"), other.clone()] { std::fs::write(f, "x").unwrap() }
+        std::fs::OpenOptions::new().write(true).open(format!("{idx}.lock")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        assert_eq!(snapshot(d, "th").await.unwrap(), want); assert!(!Path::new(&format!("{idx}.lock")).exists(), "an old one goes"); std::fs::remove_file(&other).expect("another thread's is not touched");
+        // a hashed blob git has thrown away since
+        for e in std::fs::read_dir(format!("{gd}/objects")).unwrap().flatten() { if e.file_name().len() == 2 { std::fs::remove_dir_all(e.path()).unwrap() } }
+        assert_eq!(snapshot(d, "th").await.unwrap(), want); assert_eq!(g(d, &["cat-file", "-e", &format!("{want}:u5")]).await.code, 0);
+        let left: Vec<String> = std::fs::read_dir(&gd).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("backplane-")).collect();
+        assert_eq!(left, vec![format!("backplane-{}.index", b64url("th"))], "one index, as before");
+        // many at once, some of them the same thread, with the person's own git beside them
+        let git = async { for i in 0..12 { g(d, &["add", &format!("u{i}")]).await; g(d, &["status"]).await; } };
+        let snaps = futures_util::future::join_all((0..16).map(|i| async move { snapshot(d, ["th", "a", "b"][i % 3]).await }));
+        for t in tokio::join!(git, snaps).1 { assert_eq!(t.unwrap(), want) }
+        assert_eq!(run_ro(d, &["diff", "--cached", "--name-only"]).await.code, 0); assert_eq!(run_ro(d, &["ls-files"]).await.out.lines().count(), 12, "the real index has what the person added");
+    }
+    /// Several hundred random steps of an agent and a person at work; after each the remembered way and the plain way give one tree.
+    #[tokio::test] async fn random_work_gives_the_same_trees() {
+        let seeds: u64 = std::env::var("BP_MEMO_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(1); let steps: usize = std::env::var("BP_MEMO_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+        let first: u64 = std::env::var("BP_MEMO_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let mut used = 0usize; let mut errors = 0usize; let mut same = 0usize; let mut left = 0usize;
+        for seed in first..first + seeds {
+            let d = fresh_repo("memo-rand").await; let d: &str = &d; let gd = own_git_dir(d).await.unwrap();
+            let mut x = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1; let mut r = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
+            for i in 0..270 { std::fs::create_dir_all(format!("{d}/k{}", i % 9)).unwrap(); std::fs::write(format!("{d}/k{}/{i}", i % 9), format!("{i}\n")).unwrap() }
+            let sub = fresh_repo("memo-sub").await; std::fs::write(format!("{sub}/s"), "s").unwrap(); g(&sub, &["add", "."]).await; g(&sub, &["commit", "-qm", "s"]).await;
+            g(d, &["add", "k0", "k1", "k2", "k3"]).await; g(d, &["commit", "-qm", "0"]).await; let mut log: Vec<String> = vec![];
+            let names = ["a", "b.txt", "c.log", "p/a", "p/b.txt", "p/q/c.log", "p/q/d", "k1/1", "k1/10", "k5/5", "k5/14", "k2", "A", "p", "s.sh", "\u{e9}.txt", "sp ace", ".a.txt", "p/.a.txt"];
+            for step in 0..steps {
+                let f = names[r(names.len())]; let p = format!("{d}/{f}"); let is_dir = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir());
+                let text = ["1\n", "2\n", "a\r\nb\r\n", "a\nb\n", "", "$Id$\n"][r(6)]; let k = r(41);
+                match k {
+                    0..=7 => if !is_dir { let _ = Path::new(&p).parent().map(std::fs::create_dir_all); let _ = std::fs::write(&p, text); },
+                    8..=9 => { let _ = std::fs::remove_file(&p); }
+                    10 => { let _ = std::fs::rename(&p, format!("{d}/{}", names[r(names.len())])); }
+                    #[cfg(unix)] 11 => { use std::os::unix::fs::PermissionsExt; if !is_dir { let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode([0o644, 0o755][r(2)])); } }
+                    #[cfg(unix)] 12 => { let _ = std::fs::remove_file(&p); let _ = std::os::unix::fs::symlink(["a", "p", "nowhere"][r(3)], &p); }
+                    #[cfg(not(unix))] 11 => { g(d, &["update-index", ["--chmod=+x", "--chmod=-x"][r(2)], "--", f]).await; }
+                    #[cfg(not(unix))] 12 => { let _ = std::fs::remove_file(&p); let _ = std::fs::write(&p, ["a", "p", "nowhere"][r(3)]); }
+                    13 => { let _ = std::fs::remove_file(&p); let _ = std::fs::remove_dir_all(&p); let _ = std::fs::create_dir_all(&p); let _ = std::fs::write(format!("{p}/in"), text); }
+                    14 => { let _ = std::fs::remove_dir_all(&p); let _ = std::fs::write(&p, text); }
+                    15..=16 => { let _ = std::fs::write(format!("{d}/{}", [".gitignore", "p/.gitignore", ".git/info/exclude"][r(3)]), ["*.log\n", "p\n", "", "k5/\n!k5/5\n", "b.txt\n"][r(5)]); }
+                    17..=18 => { let _ = std::fs::write(format!("{d}/{}", [".gitattributes", "p/.gitattributes", "k5/.gitattributes", ".git/info/attributes"][r(4)]), ["* text\n", "*.txt eol=crlf\n", "", "* ident\n", "* -text\n"][r(5)]); }
+                    19 => { g(d, &["config", "core.autocrlf", ["true", "input", "false"][r(3)]]).await; }
+                    20 => { g(d, &["config", "core.filemode", ["true", "false"][r(2)]]).await; }
+                    21..=22 => { g(d, &["add", "--", f]).await; }
+                    23 => { g(d, &["add", ["-A", "-N"][r(2)], "."]).await; }
+                    24 => { g(d, &["reset", "-q", ["--mixed", "--hard"][r(2)]]).await; }
+                    25..=26 => { g(d, &["commit", "-qam", "c"]).await; }
+                    27 => { g(d, &["checkout", "-q", "-B", ["x", "y"][r(2)]]).await; }
+                    28 => { g(d, &["checkout", "-q", ["x", "y", "main"][r(3)]]).await; }
+                    29 => { g(d, &["stash", ["push", "pop"][r(2)]]).await; }
+                    30 => { g(d, &[["rebase", "merge"][r(2)], ["x", "y", "main"][r(3)]]).await; if r(2) == 0 { g(d, &["rebase", "--abort"]).await; g(d, &["merge", "--abort"]).await; } }
+                    31 => { g(d, &["update-index", ["--skip-worktree", "--no-skip-worktree", "--assume-unchanged", "--no-assume-unchanged"][r(4)], "--", ["k1/1", "k1/10", "k2/2"][r(3)]]).await; }
+                    32 => { g(d, &["rm", "-q", "--cached", "-r", "--", f]).await; }
+                    33 => { g(d, &["config", ["core.untrackedCache", "core.fsmonitor"][r(2)], ["true", "false"][r(2)]]).await; g(d, &["status"]).await; }
+                    34 => { if r(3) == 0 { g(d, &["update-index", ["--split-index", "--no-split-index"][r(2)]]).await; } g(d, &["update-index", "--index-version", ["2", "3", "4"][r(3)]]).await; }
+                    35 => { let n = format!("{d}/k{}", 6 + r(2)); if Path::new(&format!("{n}/.git")).exists() { let _ = std::fs::remove_dir_all(format!("{n}/.git")); } else { g(&n, &["init", "-q"]).await; g(&n, &["add", "-A"]).await; g(&n, &["commit", "-qm", "n"]).await; } }
+                    36 => { g(d, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub, "sub"]).await; let _ = std::fs::write(format!("{d}/sub/s"), text); }
+                    // an attributes file gone from the folder, the index or both, and back: git falls back from the one to the other
+                    37..=39 => { let a = [".gitattributes", "p/.gitattributes", "k5/.gitattributes"][r(3)]; match r(6) { 0..=1 => { let _ = std::fs::remove_file(format!("{d}/{a}")); }
+                        2 => { g(d, &["rm", "-q", "--cached", "--", a]).await; } 3 => { g(d, &["reset", "-q", "--", a]).await; } 4 => { g(d, &["add", "--", a]).await; } _ => { g(d, &["commit", "-qm", "attrs", "--", a]).await; } } }
+                    _ => { if r(2) == 0 { g(d, &["sparse-checkout", "set", "k1", "p"]).await; } else { g(d, &["sparse-checkout", "disable"]).await; } }
+                }
+                log.push(format!("{k}:{f}")); if r(3) > 0 { std::thread::sleep(NAP); }
+                if split_index_in(&gd) { continue }
+                used += idxmemo::taken(d, &gd, TEST_CLOCK);
+                let before = std::fs::read(format!("{gd}/index")).ok();
+                let (m, p) = both(d, ["th", "tw"][r(2)]).await;
+                assert_eq!(std::fs::read(format!("{gd}/index")).ok(), before, "the real index is not touched");
+                match (m, p) { (Some(m), Ok(p)) => { same += 1; assert_eq!(m, p, "seed {seed} step {step}: {:?}", &log[log.len().saturating_sub(12)..]) } (_, Err(_)) => { errors += 1;
+                    // out of what git add refuses, or the rest of the run compares nothing
+                    g(d, &["sparse-checkout", "disable"]).await; g(d, &["config", "--unset", "core.sparseCheckout"]).await;
+                    for n in ["k6", "k7", "sub"] { let _ = std::fs::remove_dir_all(format!("{d}/{n}/.git")); let _ = std::fs::remove_file(format!("{d}/{n}/.git")); } g(d, &["rm", "-rq", "--cached", "sub", "k6", "k7"]).await; } (None, Ok(_)) => left += 1 }
+            }
+        }
+        eprintln!("same tree: {same} steps, entries taken over: {used}, left to the plain way: {left}, the plain way failed: {errors}"); assert!(used > 300, "{used}");
     }
     #[tokio::test] async fn a_private_index_gets_every_skip_worktree_bit_in_one_git() {
         // sha256: the index is listed and rebuilt, not copied
