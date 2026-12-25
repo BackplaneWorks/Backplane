@@ -1132,7 +1132,7 @@ mod tests {
         // other tests may hold the workers for a moment: one of these gets them
         let can = checkout_budget(std::thread::available_parallelism().map_or(1, |n| n.get()), cfg!(target_os = "macos")) > 0 && !spins(d);
         for i in 0..40 {
-            let r = crate::commands::worktree::thread_wt(d, false, &format!("w{i}"), "").await; assert!(Path::new(&format!("{r}/a.txt")).is_file(), "{r}");
+            let r = crate::commands::worktree::thread_wt(d, false, &format!("w{i}"), "", &mut None).await; assert!(Path::new(&format!("{r}/a.txt")).is_file(), "{r}");
             if !can || adds().iter().any(several) { break }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }

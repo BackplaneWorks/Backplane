@@ -2546,7 +2546,7 @@ export class ChatView {
           onOpenRef: this.cb.onOpenRef,
         }));
       } else {
-        body.appendChild(renderMarkdown(entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
+        body.appendChild(renderMarkdown(entry.kind === "note" && entry.tone === "warn" ? trs(entry.text || "") : entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
       }
       row.appendChild(body);
     }

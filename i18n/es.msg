@@ -7256,3 +7256,6 @@ settings.row.local.handler = Un controlador local necesita la misma ruta en este
 settings.row.managed.app = Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope = Backplane y las CLI de agentes, en este equipo y en los emparejados.
 web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.
+# ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
+thread.fetch.late = Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
+thread.fetch.late.undated = Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.

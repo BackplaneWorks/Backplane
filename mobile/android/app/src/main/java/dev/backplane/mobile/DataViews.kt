@@ -2238,17 +2238,18 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
         else -> if (e.card == "review") ReviewSentCard(tid, e) else {
             // a hub note longer than two lines (the worktree, uncommitted design files) shows two lines and "…"; a tap opens it whole, a tap again
             // folds it. `long` is null until the folded text was measured; a short note is then drawn as before (links, selection).
-            var long by remember(e.id, e.text) { mutableStateOf<Boolean?>(null) }
+            val said = if (e.tone == "warn") Tr.t(e.text) else e.text // the hub's own words
+            var long by remember(e.id, said) { mutableStateOf<Boolean?>(null) }
             var open by remember(e.id) { mutableStateOf(false) }
-            val md = e.text.contains('`') || !e.copy.isNullOrEmpty()
+            val md = said.contains('`') || !e.copy.isNullOrEmpty()
             Row(Modifier.fillMaxWidth().then(if (long == true) Modifier.clickable { open = !open }.testTag("thread.note.fold") else Modifier).padding(horizontal = 14.dp, vertical = 4.dp)) {
                 val c = if (e.tone == "error") dcs.error else dcs.onSurfaceVariant
                 if (e.label.isNotEmpty()) { Text(streamed(Tr.t(e.label)), color = c, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
                 Column(Modifier.weight(1f)) {
-                    if (long != false && !open) Text(streamed(if (md) e.text.replace("`", "") else e.text), color = c, fontFamily = BpMono, fontSize = 12.sp, lineHeight = if (md) 18.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+                    if (long != false && !open) Text(streamed(if (md) said.replace("`", "") else said), color = c, fontFamily = BpMono, fontSize = 12.sp, lineHeight = if (md) 18.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, onTextLayout = { if (long == null) long = it.hasVisualOverflow })
-                    else if (md) MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy")), color = c, fontSize = 12, mono = true, allowRelativePaths = threadAllowsRelativePaths(tid))
-                    else LinkText(e.text, tid, color = c, size = 12)
+                    else if (md) MdText(said, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy")), color = c, fontSize = 12, mono = true, allowRelativePaths = threadAllowsRelativePaths(tid))
+                    else LinkText(said, tid, color = c, size = 12)
                 }
             }
         }

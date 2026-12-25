@@ -4,6 +4,7 @@
 //! kicad/canonical.rs); or the thread works in the project folder.
 //! Runs after the thread is committed and logs what the server's job reports: `WorktreeSet` / `WorktreeSkipped` and a note.
 //! Nothing here runs on a copy of a log (it writes git).
+use super::fetch;
 use crate::{files::git::{self, Ran, SAFE}, hub::Hub};
 use serde_json::json;
 use std::sync::Arc;
@@ -27,7 +28,6 @@ pub fn sanitize(s: &str) -> String {
     t.trim_end_matches(|c| c == '.' || c == '/' || c == '-').to_string()
 }
 
-const UPSTREAM: &str = "bp_safe; bp_fetchable() { c=$(git config --show-scope --name-only --list 2>/dev/null) || return 1; ! printf '%s\\n' \"$c\" | awk -F '\\t' '$1 == \"local\" || $1 == \"worktree\" { print tolower($2) }' | grep -Eq '^(core[.](sshcommand|gitproxy|askpass|alternaterefscommand)|credential[.].*|protocol[.].*|url[.].*|ssh[.].*|uploadpack[.].*|remote[.].*[.](uploadpack|receivepack|vcs|proxy))$'; }; [ \"$1\" = 1 ] && git ls-files -m -o -d --exclude-standard | grep -v -e '-backups/' -e '\\.lck$' -e 'fp-info-cache$' -e '_autosave-' | grep -q . && exit 0; git remote get-url origin >/dev/null 2>&1 || exit 0; b=$(git symbolic-ref -q --short refs/remotes/origin/HEAD); b=${b:-origin/main}; t=; command -v timeout >/dev/null 2>&1 && t='timeout 30'; bp_fetchable && GIT_TERMINAL_PROMPT=0 $t git fetch -q --no-recurse-submodules origin \"${b#origin/}\" </dev/null >/dev/null 2>&1; git rev-parse -q --verify \"refs/remotes/$b\" >/dev/null && printf %s \"$b\"; exit 0";
 const EXCLUDE: &str = "f=\"$1/info/exclude\"; mkdir -p \"$1/info\" && { grep -qxF '/.backplane/' \"$f\" 2>/dev/null || printf '\\n# Backplane thread worktrees\\n/.backplane/\\n' >> \"$f\"; }";
 const CARRY: &str = "set -eu\nexport GIT_OPTIONAL_LOCKS=0\ncd \"$1\"\nbp_safe\ntest -d \"$2\"\nd=$(mktemp -d \"${TMPDIR:-/tmp}/bp-carry.XXXXXX\")\ntrap 'rm -rf \"$d\"' 0\n\
 git diff --no-renames --name-only -z --diff-filter=d HEAD -- > \"$d/changed\"\ngit ls-files -z -o --exclude-standard >> \"$d/changed\"\n\
@@ -44,8 +44,9 @@ fn err(r: &Ran) -> String { format!("error: {}", r.out.trim()) }
 fn sub(prefix: &str) -> &str { prefix.strip_suffix('/').unwrap_or(prefix) }
 fn is_tree(r: &Ran) -> bool { r.code == 0 && r.out.trim() == "tree" }
 
-/// Git.thread_wt: the thread's directory, "skip: <why>" when there is no repository to branch, or "error: ...".
-pub async fn thread_wt(cwd: &str, carry: bool, branch: &str, onto: &str) -> String {
+/// Git.thread_wt: the thread's directory, "skip: <why>" when there is no repository to branch, or "error: ...". `late`: the line that says the
+/// worktree starts from an earlier fetch, when this one was not waited for (commands/fetch.rs).
+pub async fn thread_wt(cwd: &str, carry: bool, branch: &str, onto: &str, late: &mut Option<String>) -> String {
     let b = sanitize(branch);
     let r = git::run_ro(cwd, &["rev-parse", "--show-toplevel"]).await;
     let top = if r.code == 0 { r.out.trim().to_string() } else { String::new() };
@@ -56,24 +57,23 @@ pub async fn thread_wt(cwd: &str, carry: bool, branch: &str, onto: &str) -> Stri
     if !prefix.is_empty() && !is_tree(&git::run_ro(&top, &["cat-file", "-t", &format!("HEAD:{}", sub(&prefix))]).await) { return format!("skip: not a git repository (inside {top}, which does not track it)") }
     if git::run_ro(cwd, &["rev-parse", "--verify", "-q", "HEAD"]).await.code != 0 { return "skip: no commit yet".into() }
     // Git.exclude: /.backplane/ in the repository's info/exclude, once
-    let r = git::run_ro(&top, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await; if r.code != 0 { return err(&r) }
-    let common = r.out.trim().to_string();
+    let r = git::run_ro(&top, &["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"]).await; if r.code != 0 { return err(&r) }
+    let (common, gitdir) = r.out.trim().split_once('\n').map_or_else(|| (r.out.trim().to_string(), String::new()), |(c, g)| (c.trim().to_string(), g.trim().to_string()));
     let r = git::proc("sh", &["-c", EXCLUDE, "sh", &common], &top, &[]).await; if r.code != 0 { return err(&r) }
     // A named base (an Improvements send): that LOCAL branch and nothing else: no fetch, no origin default, no carried work; a base that is not there is an error, never main
     if !onto.is_empty() {
         let r = git::run_ro(&top, &["rev-parse", "--verify", "-q", &format!("refs/heads/{onto}^{{commit}}")]).await;
         if r.code != 0 { return format!("error: base branch {onto} does not exist") }
     }
-    // Git.upstream: origin's default branch, fetched first; "" (HEAD) when there is no origin or uncommitted work is carried
-    let script = format!("{SAFE}{UPSTREAM}");
-    let r = if onto.is_empty() { git::proc("sh", &["-c", &script, "sh", if carry { "1" } else { "0" }], &top, &[]).await } else { git::Ran { code: 0, out: onto.to_string() } };
-    let mut base = if r.code == 0 { r.out.trim().to_string() } else { String::new() };
+    // Git.upstream: origin's default branch, fetched first (waited for 2 s at most when there is an earlier fetch); "" (HEAD) when there is no origin or uncommitted work is carried
+    let from = if onto.is_empty() { fetch::base(&top, &gitdir, &common, carry, fetch::WAIT, fetch::END).await } else { fetch::Base { name: onto.into(), at: onto.into(), late: None } };
+    let mut base = from.at;
     // a subdirectory project may only exist on the checked-out branch
     if onto.is_empty() && !base.is_empty() && !prefix.is_empty() {
         let r = git::run_ro(&top, &["cat-file", "-t", &format!("{base}:{}", sub(&prefix))]).await;
         if !is_tree(&r) {
             let h = git::run_ro(&top, &["cat-file", "-t", &format!("HEAD:{}", sub(&prefix))]).await;
-            if is_tree(&h) { base = String::new() } else { return format!("error: project directory {} is not a directory in {base} or HEAD", sub(&prefix)) }
+            if is_tree(&h) { base = String::new() } else { return format!("error: project directory {} is not a directory in {} or HEAD", sub(&prefix), from.name) }
         }
     }
     let path = format!("{top}/.backplane/worktrees/{}", b.replace('/', "-"));
@@ -84,6 +84,7 @@ pub async fn thread_wt(cwd: &str, carry: bool, branch: &str, onto: &str) -> Stri
         let script = format!("{SAFE}{CARRY}");
         let r = git::proc("sh", &["-c", &script, "sh", &top, &path], &top, &[]).await; if r.code != 0 { return err(&r) }
     }
+    *late = from.late.filter(|_| !base.is_empty());
     cwd_out
 }
 
@@ -137,7 +138,8 @@ pub fn spawn_with(copy: bool, hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super:
         let named = !opts.base.is_empty();
         let carry = mode != "fork" && !named && { let r = root.clone(); tokio::task::spawn_blocking(move || hardware(&r)).await.unwrap_or(false) };
         let branch = if sanitize(&opts.branch).is_empty() { temp_branch(seed(&th)) } else { opts.branch.clone() };
-        let mut r = thread_wt(&root, carry, &branch, &opts.base).await;
+        let mut late = None;
+        let mut r = thread_wt(&root, carry, &branch, &opts.base, &mut late).await;
         if mode == "fork" && !git::failed(&r) && !r.starts_with("skip: ") {
             let n = git::checkpoint_count(&r, &src).await;
             if n > 0 { let _ = git::checkpoint_revert(&r, &src, n - 1).await; }
@@ -157,6 +159,7 @@ pub fn spawn_with(copy: bool, hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super:
             let hw = { let rr = root.clone(); tokio::task::spawn_blocking(move || hardware(&rr)).await.unwrap_or(false) };
             let stripped = if hw { crate::files::kicad::canonical::strip_design(&r).await.ok() } else { None };
             if stripped.is_some() { let _ = hub.commit_many(&[json!({"$":"SettingSet","key":crate::agents::design::main_key(&th),"value":"on","at":super::now_s()})]).await; }
+            if let Some(l) = late { let _ = hub.commit_many(&note(&hub, &th, "warn", l).await).await; }
             ready(&hub, &fold, &th, &provider, &binding, json!({"$":"WorktreeSet","id":th,"branch":sanitize(&branch),"worktree":r,"at":super::now_s()})).await;
             let what = match stripped { Some(n) => format!("code worktree {r} ({n} design file{} left in the main checkout, where this thread edits them)", if n == 1 { "" } else { "s" }), None => format!("worktree {r}{}", if carry { " (with the folder's uncommitted work)" } else { "" }) };
             let _ = hub.commit_many(&note(&hub, &th, "info", what).await).await;
@@ -169,7 +172,7 @@ mod tests {
     use super::*;
     #[tokio::test] async fn a_folder_that_is_not_a_repository_is_skipped() {
         let d = crate::plat::tmp::dir("wt");
-        assert_eq!(thread_wt(d.to_str().unwrap(), false, "backplane/x", "").await, "skip: not a git repository");
+        assert_eq!(thread_wt(d.to_str().unwrap(), false, "backplane/x", "", &mut None).await, "skip: not a git repository");
     }
     #[tokio::test] async fn a_repository_gets_a_worktree_on_its_own_branch_and_carries_code_but_never_kicad_documents() {
         // The hybrid split: uncommitted code rides into the thread's worktree; KiCad documents
@@ -178,10 +181,10 @@ mod tests {
         let p = d.to_str().unwrap();
         let g = |a: &[&str]| { let o = std::process::Command::new("git").args(a).current_dir(p).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap(); assert!(o.status.success(), "{a:?}"); };
         g(&["init", "-q"]); std::fs::write(d.join("a.kicad_pro"), "{}").unwrap(); g(&["add", "."]); g(&["commit", "-qm", "x"]);
-        assert!(thread_wt(p, false, "backplane/none", "").await.starts_with("skip:") == false);
+        assert!(thread_wt(p, false, "backplane/none", "", &mut None).await.starts_with("skip:") == false);
         std::fs::write(d.join("new.kicad_sch"), "uncommitted").unwrap();
         std::fs::write(d.join("code.rs"), "uncommitted code").unwrap();
-        let r = thread_wt(p, true, "backplane/carry1", "").await;
+        let r = thread_wt(p, true, "backplane/carry1", "", &mut None).await;
         assert!(r.ends_with("/.backplane/worktrees/backplane-carry1"), "{r}");
         assert_eq!(std::fs::read_to_string(format!("{r}/code.rs")).unwrap(), "uncommitted code");
         assert!(!std::path::Path::new(&format!("{r}/new.kicad_sch")).exists(), "a KiCad document is never carried into a worktree");
