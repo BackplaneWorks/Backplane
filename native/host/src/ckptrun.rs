@@ -4,18 +4,21 @@ use std::sync::Arc;
 
 /// Keeps the checkpoints fresh while the hub runs: the line index and the read model as they are (when no write is between them and the log),
 /// the policies' fold brought forward from its own file, and every registered fold. The first round waits for the hub to settle; a round that
-/// finds nothing new writes nothing.
+/// finds nothing new writes nothing. A fold that registers after a round (a start that read a long log) is saved once things settle again, not two minutes
+/// later: a restart before that would read the log again.
 pub fn start(hub: Arc<crate::hub::Hub>) {
     tokio::spawn(async move {
-        let mut wait = std::env::var("BACKPLANE_CKPT_INITIAL_SECS")
+        let settle = std::env::var("BACKPLANE_CKPT_INITIAL_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .map(|s| s.clamp(1, 600))
             .unwrap_or(10);
+        let settle = std::time::Duration::from_secs(settle);
+        tokio::time::sleep(settle).await;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(wait)).await; wait = 120;
             let h = hub.clone();
             let _ = tokio::task::spawn_blocking(move || crate::store::fold_for("checkpoints", || round(&h))).await;
+            tokio::select! { _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => {} _ = late_saver() => tokio::time::sleep(settle).await }
         }
     });
 }
