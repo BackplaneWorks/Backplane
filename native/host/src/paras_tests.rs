@@ -120,6 +120,15 @@ fn posted(text: &str) -> Value { json!({"$":"MessagePosted","thread":"t","msg":"
     p.delta("t", "Lost.\n\nx"); p.end("t"); p.delta("t", "Kept.\n\nx"); p.end("t"); p.committed(&[posted("Kept.\n\nx")]); assert!(p.shown("t").is_empty());
     p.delta("t", "Half a line"); p.end("t"); assert!(p.held().is_empty(), "nothing shown, nothing kept");
 }
+#[test] fn a_reply_thrown_away_takes_only_its_own_paragraphs() {
+    let p = Paras::new(true); let mut grew = p.grew.subscribe();
+    p.dropped("t"); assert!(grew.try_recv().is_err(), "nothing written, nothing to tell");
+    p.delta("t", "Done.\n\nend"); p.end("t"); p.delta("t", "One.\n\nTw"); while grew.try_recv().is_ok() {}
+    p.dropped("t"); assert_eq!(p.shown("t").iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Done."], "a finished block waits for its message");
+    assert_eq!(grew.try_recv().ok().as_deref(), Some("t"), "the view is told"); p.dropped("t"); assert!(grew.try_recv().is_err());
+    p.delta("t", "Other.\n\nTwo"); assert_eq!(p.shown("t")[1].1, "Other.", "the next attempt starts from nothing");
+    p.committed(&[posted("Done.\n\nend"), posted("Other.\n\nTwo")]); p.end("t"); p.committed(&[posted("Other.\n\nTwo")]); assert!(p.shown("t").is_empty());
+}
 #[test] fn off_a_linked_machine_and_an_api_error_show_nothing() {
     let p = Paras::new(false); p.delta("t", "One.\n\nTwo"); assert!(p.shown("t").is_empty()); p.watch(1, Some("t")); assert!(!p.watched_by(1, "t"));
     let p = Paras::new(true); p.delta("link~t", "One.\n\nTwo"); assert!(p.shown("link~t").is_empty());

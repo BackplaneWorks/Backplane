@@ -1045,6 +1045,8 @@ impl Hub {
         }
         Ok(())
     }
+    /// The text streamed for `thread` since its last finished message was thrown away by the agent's program: no message follows.
+    pub async fn live_drop(&self, thread: &str) -> Result<()> { self.paras.dropped(thread); self.live_end(thread).await }
     /// The stream for `thread` ended (its MessagePosted follows or has been committed).
     pub async fn live_end(&self, thread: &str) -> Result<()> {
         lock_or_recover(&self.live).remove(thread);
