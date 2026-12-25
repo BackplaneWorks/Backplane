@@ -544,11 +544,13 @@ pub(super) fn of_bytes_with(kind: u32, b: &[u8], fixed: bool, path: &str, settin
     Read::Plot(Box::new(p), t)
 }
 /// Pv.write: a file written whole, then put in place (a reader never sees half of it)
-pub fn write_infos(path: &str, text: &str) {
-    if path.is_empty() { return }
+pub fn write_infos(path: &str, text: &str) { put_infos(path, text); }
+/// `write_infos`, and whether the file is there now
+pub fn put_infos(path: &str, text: &str) -> bool {
+    if path.is_empty() { return false }
     if let Some((d, _)) = path.rsplit_once('/') { let _ = std::fs::create_dir_all(d); }
     let new = format!("{path}.new");
-    if std::fs::write(&new, text).is_ok() { let _ = crate::plat::fs::rename(&new, path); }
+    std::fs::write(&new, text).is_ok() && crate::plat::fs::rename(&new, path).is_ok()
 }
 /// Line.plot: the lines child prints (a byte goes as the char of that number), for comparing with it
 pub fn lines(p: &Plot) -> Vec<u8> {
