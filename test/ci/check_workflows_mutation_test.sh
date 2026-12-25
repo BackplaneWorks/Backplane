@@ -19,7 +19,7 @@ PY
   if CHECK_WORKFLOWS_ROOT="$tmp/t" bash "$ROOT/test/ci/check_workflows_test.sh" >/dev/null 2>&1; then echo "FAIL: not caught: $1: $2" >&2; exit 1; fi
   n=$((n + 1))
 }
-CHECK_WORKFLOWS_ROOT="$ROOT" bash "$ROOT/test/ci/check_workflows_test.sh" >/dev/null || { echo "FAIL: the real workflows do not pass" >&2; exit 1; }
+CHECK_WORKFLOWS_ROOT="$ROOT" bash "$ROOT/test/ci/check_workflows_test.sh" || { echo "FAIL: the real workflows do not pass" >&2; exit 1; }
 # a job of a pull-request workflow on our runners outright
 mut ci.yml 're.sub(r"runs-on: \$\{\{ fromJSON\(needs\.plan\.outputs\.on_linux[^\n]*", "runs-on: [self-hosted, linux, x64, backplane]", s)'
 mut windows-install.yml 's.replace("runs-on: windows-latest", "runs-on: [self-hosted, windows]")'
