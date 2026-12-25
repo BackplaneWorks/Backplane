@@ -356,6 +356,13 @@ mod tests {
         assert_eq!(c.japanese("New thread").as_deref(), Some("新しいスレッド")); assert!(c.japanese("Delete my plan?").unwrap().contains("my plan"));
         assert_eq!(c.japanese("2 threads").as_deref(), Some("スレッド2件"));
     }
+    #[test] fn a_thread_that_did_not_wait_for_the_fetch_says_so_in_each_language() {
+        let c = cat(); let (dated, undated) = ("Fetching origin/main took more than 2 s, so this thread starts from the copy fetched 3 h ago.", "Fetching origin/main took more than 2 s, so this thread starts from the last fetched copy.");
+        for (l, a, b) in [(Lang::Ja, "origin/main の取得に2秒以上かかったため、このスレッドは3 h前に取得した内容から始めます。", "origin/main の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。"),
+            (Lang::Es, "Obtener origin/main tardó más de 2 s, así que este hilo empieza con la copia obtenida hace 3 h.", "Obtener origin/main tardó más de 2 s, así que este hilo empieza con la última copia obtenida.")] {
+            assert_eq!((c.translate_to(dated, l).as_deref(), c.translate_to(undated, l).as_deref()), (Some(a), Some(b)));
+        }
+    }
     /// The release check: every English message has a Japanese and Spanish one with the same arguments, and no translation is left over.
     #[test] fn every_key_has_a_japanese_and_spanish_entry_and_the_same_arguments() {
         let en = entries(EN_MSG);

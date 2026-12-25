@@ -7082,6 +7082,8 @@ settings.row.local.handler	A local handler needs the same path on this computer.
 settings.row.managed.app	Managed in the desktop or phone app.	デスクトップまたはスマートフォンのアプリで管理します。	Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired machines.	このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。	Backplane y las CLI de agentes, en este equipo y en los emparejados.
 web.media.copy.unsupported	This browser cannot copy this file type.	このブラウザではこの種類のファイルをコピーできません。	Este navegador no puede copiar este tipo de archivo.
+thread.fetch.late	Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.	{base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
+thread.fetch.late.undated	Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.	{base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11178,4 +11180,10 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
 
     /// settings.row.last.seen = Last seen {day}
     static func settings_row_last_seen(day: String) -> String { f("settings.row.last.seen", ["day": day]) }
+
+    /// thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
+    static func thread_fetch_late(base: String, age: String) -> String { f("thread.fetch.late", ["base": base, "age": age]) }
+
+    /// thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.
+    static func thread_fetch_late_undated(base: String) -> String { f("thread.fetch.late.undated", ["base": base]) }
 }

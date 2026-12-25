@@ -67,5 +67,7 @@ export function trs(english: string): string {
   if (refusal) {
     return t("bot.tools.not.allowed.on.machine", english, { machine: refusal[1] });
   }
+  const late = /^Fetching (.+?) took more than 2 s, so this thread starts from the (?:copy fetched (.+?) ago|last fetched copy)\.$/.exec(english);
+  if (late) return late[2] ? t("thread.fetch.late", english, { base: late[1], age: late[2] }) : t("thread.fetch.late.undated", english, { base: late[1] });
   return english;
 }

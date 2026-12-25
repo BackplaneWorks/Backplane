@@ -263,6 +263,8 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     "prompt.second.machine.skip",
     "prompt.second.machine.settings.hint",
     "bot.tools.not.allowed.on.machine",
+    "thread.fetch.late",
+    "thread.fetch.late.undated",
     "onboard.cloud.cost.summary",
     "onboard.cloud.cost.confirm",
     "onboard.cloud.cost.cancel",
