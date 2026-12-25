@@ -50,7 +50,9 @@ export class ChatFeed {
   disconnect(): void { this.observer?.disconnect(); }
 
   localize(): void {
-    const label = `↓ ${t("web.chat.latest", "Latest")}` + (this.unread ? " · " + this.unread : "");
+    const label = "↓ " + (this.unread
+      ? t("native.thread.new", "{n} new", { n: this.unread })
+      : t("web.chat.latest", "Latest"));
     if (this.button.textContent !== label) {
       this.button.textContent = label;
       this.button.setAttribute("aria-label", label);

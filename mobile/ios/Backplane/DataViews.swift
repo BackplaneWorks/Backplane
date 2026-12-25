@@ -5053,11 +5053,10 @@ struct ChatDock<Row: Identifiable>: ViewModifier where Row.ID == String {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down")
-                        Text(Tr.k("native.thread.latest"))
-                        if unread > 0 { Text(verbatim: String(unread)).foregroundStyle(BackplaneDesign.accent) }
+                        Text(unread > 0 ? Tr.native_thread_new(n: String(unread)) : Tr.k("native.thread.latest"))
                     }
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(BackplaneDesign.text)
+                    .foregroundStyle(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.text)
                     .padding(.horizontal, 14).frame(minHeight: 34)
                     .background(BackplaneDesign.raised)
                     .border(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.line)

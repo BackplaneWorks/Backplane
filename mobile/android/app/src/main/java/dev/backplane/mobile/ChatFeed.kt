@@ -54,8 +54,8 @@ internal fun <T> ChatFooter(
             }.padding(vertical = 6.dp).background(dcs.surfaceContainerHigh)
                 .border(1.dp, if (unread > 0) ink else dcs.outlineVariant).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                DMono("↓ " + Msg.native_thread_latest, ink, 13)
-                if (unread > 0) DMono(unread.toString(), ink, 13, Modifier.padding(start = 8.dp))
+                val label = if (unread > 0) Msg.native_thread_new(unread) else Msg.native_thread_latest
+                DMono("↓ $label", ink, 13)
             }
         }
     }

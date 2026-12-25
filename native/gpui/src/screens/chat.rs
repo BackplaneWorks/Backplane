@@ -131,12 +131,16 @@ impl Feed {
                         .cursor_pointer()
                         .hover(|s| s.bg(c("panel")))
                         .text_size(crate::scale::tpx(12.))
-                        .text_color(c("text"))
+                        .text_color(c(if pos.unread > 0 { "accent" } else { "text" }))
                         .tooltip(crate::keys::tip("Go to the newest message", "", light))
                         .child("↓")
-                        .child(trs("Latest"))
-                        .when(pos.unread > 0, |d| {
-                            d.child(div().text_color(c("accent")).child(pos.unread.to_string()))
+                        .child(if pos.unread > 0 {
+                            crate::i18n::tf(
+                                "native.thread.new",
+                                &[("n", (pos.unread as u64).into())],
+                            )
+                        } else {
+                            trs("Latest")
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |_, _, _, cx| {
