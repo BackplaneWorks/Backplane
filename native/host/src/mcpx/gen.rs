@@ -64,6 +64,11 @@ fn toml_tbl(kv: &[(String, String)]) -> String { format!("{{{}}}", kv.iter().map
 /// environment policy's default excludes).
 /// The name Codex's process carries the thread's url in ("TOKEN": kept out of the commands Codex runs); the wrapper reads it (mcpx/run.rs).
 pub const CODEX_URL_VAR: &str = "BACKPLANE_MCP_URL_TOKEN";
+/// Every variable an agent's process may carry its thread's key in (`?k=` of a hub address, or the key itself): whoever has it can call Backplane's
+/// tools as that thread, so a person's own MCP server is started without them (run.rs). A provider's new one belongs here:
+/// `every_variable_that_carries_the_threads_key_is_kept_from_a_persons_server` (agents/tests/parts.rs) reads each provider's `env`.
+pub const KEY_VARS: &[&str] = &["BACKPLANE_MCP_URL", CODEX_URL_VAR, crate::agents::codex::BEARER_VAR,
+    "BACKPLANE_PI_MCP", "BACKPLANE_PI_PCBPARTS", "BACKPLANE_PI_SERVERS", "BACKPLANE_OMP_MCP", "BACKPLANE_OMP_PCBPARTS", "BACKPLANE_OMP_SERVERS"];
 pub fn codex_var(id: &str, i: usize) -> String { format!("BACKPLANE_MCP_{}_{i}_TOKEN", id.to_ascii_uppercase().replace('-', "_")) }
 /// Codex's `-c` overrides for the list (Backplane's own and pcbparts are set by codex.rs), and the env the Codex process needs for secret headers.
 /// A secret the vault does not hold is left out (the server then answers 401, which its card shows).

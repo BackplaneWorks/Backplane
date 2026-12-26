@@ -659,7 +659,8 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
     0
 }
 
-fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
+/// The command a person's own server is started with: its env from the list, and nothing that holds the thread's key.
+pub(crate) fn server_cmd(id: &str, spec: &Value) -> std::process::Command {
     let s = |k: &str| spec[k].as_str().unwrap_or("").to_string();
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Shell, s("command"));
     if id.starts_with("project-") {
@@ -670,10 +671,13 @@ fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
     }
     c.args(spec["args"].as_array().into_iter().flatten().filter_map(Value::as_str));
     for kv in spec["env"].as_array().into_iter().flatten() { if let (Some(k), Some(v)) = (kv[0].as_str(), kv[1].as_str()) { c.env(k, v); } }
-    for name in ["BACKPLANE_MCP_URL", super::gen::CODEX_URL_VAR, "BACKPLANE_PI_MCP", "BACKPLANE_OMP_MCP"] {
-        c.env_remove(name);
-    }
+    for name in super::gen::KEY_VARS { c.env_remove(name); }
     let cwd = s("cwd"); if !cwd.is_empty() { c.current_dir(&cwd); }
+    c
+}
+fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
+    let s = |k: &str| spec[k].as_str().unwrap_or("").to_string();
+    let mut c = server_cmd(id, spec);
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = match c.spawn() { Ok(ch) => ch, Err(e) => {
         let msg = format!("could not start {}: {e}", s("command")); eprintln!("{msg}");
