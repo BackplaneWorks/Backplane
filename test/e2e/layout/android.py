@@ -120,14 +120,32 @@ def open_link(kind, arg=None):
     sh("am start -W -a android.intent.action.VIEW -d '%s' %s" % (u, A.pkg)); time.sleep(1.5)
 
 def settle(fast=False):
-    """wait until two dumps agree (an animation or a load has ended)"""
-    prev = None
-    if not fast: return dump()
-    for _ in range(6):
-        x = dump(); k = re.sub(r'\s+', '', x)
-        if k == prev: return x
-        prev = k; time.sleep(0.5)
-    return x
+    """wait until two dumps agree (an animation or a load has ended).
+    Returns (xml, witness_tree): witness_tree is None when settled (or single dump), or the
+    preceding parsed tree when tries ran out so capture() can reject transient single-frame
+    mid-scroll overlaps while still failing persistent overlaps."""
+    if not fast: return dump(), None
+    prev_k = prev_t = witness = None
+    x = ''
+    for _ in range(8):
+        x = dump()
+        if not x:
+            if prev_k == '': return '', None
+            witness, prev_k, prev_t = prev_t, '', None
+            time.sleep(0.15)
+            continue
+        # Compare app-window structure (ignoring status bar clock and per-dump window ids) so
+        # streaming captures settle inside the quiet interval between stand-in appends instead of
+        # accepting a torn mid-scroll uiautomator dump where two LazyColumn items share bounds.
+        try:
+            t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size'])
+            k = page_key(t)
+        except (ParseError, ValueError):
+            t, k = None, None
+        if k and k == prev_k: return x, None
+        witness, prev_k, prev_t = prev_t, k, t
+        time.sleep(0.15)
+    return x, witness
 
 def keyboard_up():
     return 'mInputShown=true' in sh('dumpsys input_method | grep mInputShown')
@@ -663,14 +681,15 @@ def capture(sc, d, findings, seen, approach):
         findings.append({'rule': 'missing', 'scenario': name, 'text': text, 'detail': detail})
     pages = list(approach)
     first = None
+    witness = None
     try:
         if sc.get('scroll'):
             x, t = capture_page(sc)
         else:
-            x = settle(sc.get('settle', False))
+            x, witness = settle(sc.get('settle', False))
             t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
             if t and dismiss_anr(t):
-                x = settle(sc.get('settle', False))
+                x, witness = settle(sc.get('settle', False))
                 t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
         if name == 'pair-code': x, t = pair_top(x, t, pages)
         if not t: raise ValueError('no view tree')
@@ -686,7 +705,14 @@ def capture(sc, d, findings, seen, approach):
         detail = 'ADB timeout' if isinstance(e, subprocess.TimeoutExpired) else str(e)
         missing(name, 'scroll capture failed: ' + detail)
     # Audit every settled page and report outstanding landmarks even on failure.
+    # If settle(True) exhausted retries without two consecutive identical dumps (e.g. slow emulator
+    # racing periodic streaming appends), require an overlap to appear in both of the last two
+    # dumps so a single torn mid-scroll dump does not cause a false overlap failure.
+    witness_overlaps = ({f['text'] for f in ck.check(witness, dict(sc, text=[])) if f['rule'] == 'overlap'}
+                        if witness is not None and app_nodes(witness) else None)
     for f in ck.check_pages(pages, dict(sc, text=[])):
+        if witness_overlaps is not None and f['rule'] == 'overlap' and f['text'] not in witness_overlaps:
+            continue
         key = (f['rule'], f['scenario'], f['text'])
         if key not in seen: seen.add(key); findings.append(f)
     t = pages[first] if first is not None else None
