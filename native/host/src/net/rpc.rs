@@ -680,8 +680,8 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     // the design mirrors' transport (remote KiCad, remote SolidCraft): a file staged in pieces (net/farblob.rs), "its files changed" (net/farwatch.rs)
     if m == "stage.has" || m == "stage.put" { return json_reply(&super::farblob::serve(hub, &link, m, &p).await) }
     if m == "design.watch" || m == "design.sig" { return json_reply(&super::farwatch::serve(hub, &link, m, &p).await) }
-    if matches!(m, "kicad.manifest" | "kicad.blob" | "kicad.push" | "kicad.project" | "kicad.lock" | "kicad.unlock") { return json_reply(&crate::files::kicad::remote::serve(hub, &link, m, &p).await) }
-    if matches!(m, "solidcraft.manifest" | "solidcraft.blob" | "solidcraft.push" | "solidcraft.project" | "solidcraft.lock" | "solidcraft.unlock") { return json_reply(&crate::solidcraft::remote::serve(hub, &link, m, &p).await) }
+    if matches!(m, "kicad.manifest" | "kicad.blob" | "kicad.blobs" | "kicad.push" | "kicad.project" | "kicad.lock" | "kicad.unlock") { return json_reply(&crate::files::kicad::remote::serve(hub, &link, m, &p).await) }
+    if matches!(m, "solidcraft.manifest" | "solidcraft.blob" | "solidcraft.blobs" | "solidcraft.push" | "solidcraft.project" | "solidcraft.lock" | "solidcraft.unlock") { return json_reply(&crate::solidcraft::remote::serve(hub, &link, m, &p).await) }
     if m == "mcp.call" {
         let tool = p["tool"].as_str().unwrap_or("");
         if !MCP_REMOTE.contains(&tool) { return refused_not_allowed("not something this machine shares") }

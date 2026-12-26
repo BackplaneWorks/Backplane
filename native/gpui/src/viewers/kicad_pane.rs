@@ -491,7 +491,7 @@ pub fn waiting_on(info: &Value, have_frame: bool, windows: bool) -> Option<Strin
         "starting" if info["reason"] == "kicad-recover-prompt" => Some(crate::i18n::t("gpui.c.kicad.recover.prompt")),
         "starting" if info["reason"] == "mac-permission-prompt" => Some(crate::i18n::trs("macOS is asking for permission for Backplane: answer the prompt to let KiCad start.")),
         _ if info["task_wait"].as_str().is_some_and(|w| !w.is_empty()) => Some(crate::i18n::tf("gpui.c.kicad.task.wait", &[("what", info["task_wait"].as_str().unwrap_or("").to_string().into())])),
-        "starting" => Some(starting_words(info)),
+        "starting" => Some(fetching(&info["sync"]).unwrap_or_else(|| starting_words(info))),
         _ => Some(crate::i18n::trs("Starting KiCad…")),
     }
 }
@@ -693,6 +693,12 @@ pub fn starting_words(info: &Value) -> String {
         _ => crate::i18n::tf("gpui.c.kicad.phase.none", &[]),
     };
     crate::i18n::tf("gpui.c.kicad.starting.slow", &[("what", what.into()), ("secs", secs.to_string().into())])
+}
+
+/// "120 of 2000" while the files of another machine's project come and it takes longer (the hub's `sync`), for both editors.
+pub fn fetching(sync: &Value) -> Option<String> {
+    let n = |k: &str| sync[k].as_u64().filter(|_| sync["state"] == "syncing").map(|n| n.to_string());
+    Some(crate::i18n::tf("mirror.fetch", &[("done", n("done")?.into()), ("of", n("total")?.into())]))
 }
 
 /// KiCad's own dialog up while the keyboard is elsewhere (an agent's or the API's Plot, DRC...: it never takes the person's keyboard,

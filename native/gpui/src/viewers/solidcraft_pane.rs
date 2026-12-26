@@ -280,7 +280,7 @@ pub fn pane_status(info: &Value, has_child: bool, popped: bool) -> PaneStatus {
             let reason = info["reason"].as_str().unwrap_or("").trim();
             let msg = if reason.is_empty() {
                 if info["sync"]["state"].as_str() == Some("syncing") {
-                    t("gpui.connecting")
+                    super::kicad_pane::fetching(&info["sync"]).unwrap_or_else(|| t("gpui.connecting"))
                 } else {
                     trs("Starting SolidCraft…")
                 }
@@ -3483,6 +3483,12 @@ mod tests {
     fn remote_status_banner_and_auto_fallback_cover_syncing_conflict_offline_and_missing_runtime() {
         let syncing = json!({"state": "starting", "sync": {"state": "syncing"}});
         assert_eq!(pane_status(&syncing, false, false), PaneStatus::Starting(t("gpui.connecting")));
+        // a pull that takes longer says how far it is, in KiCad's pane too, and only while it runs
+        let far = |state: &str| json!({"state": "starting", "sync": {"state": state, "done": 120, "total": 2000}});
+        let PaneStatus::Starting(said) = pane_status(&far("syncing"), false, false) else { panic!() };
+        assert!(said.contains("120") && said.contains("2000"), "{said}");
+        assert_eq!(super::super::kicad_pane::waiting_on(&far("syncing"), false, false), Some(said.clone()));
+        assert_ne!(super::super::kicad_pane::waiting_on(&far("synced"), false, false), Some(said));
 
         let conflict = json!({
             "state": "ready",

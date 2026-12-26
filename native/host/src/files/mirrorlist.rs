@@ -26,8 +26,9 @@ pub struct Entry {
     pub mtime: u64,
 }
 
-/// One editor's mirror: its name in the requests, the most files one answer lists, the largest file, which files it keeps and how one is hashed.
-pub struct Kind { pub name: &'static str, pub max: usize, pub max_file: u64, pub takes: fn(&str) -> bool, pub hash: fn(&Path, &Metadata) -> Option<String> }
+/// One editor's mirror: its name in the requests, the most files one answer lists, the largest file, the largest one that
+/// is fetched in one answer, which files it keeps and how one is hashed.
+pub struct Kind { pub name: &'static str, pub max: usize, pub max_file: u64, pub whole: u64, pub takes: fn(&str) -> bool, pub hash: fn(&Path, &Metadata) -> Option<String> }
 
 /// Which files a cut list keeps: the design documents first, then libraries and models, then outputs and the rest.
 pub fn rank(rel: &str) -> u8 {
@@ -75,7 +76,7 @@ pub fn walk(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, bool
 }
 
 /// The one file `rel`, if `walk` would find it: not under a folder it skips, nor behind a link. Err: it cannot be told.
-fn found(root: &Path, kind: &Kind, rel: &str) -> Result<Option<(String, PathBuf, Metadata)>, ()> {
+pub fn found(root: &Path, kind: &Kind, rel: &str) -> Result<Option<(String, PathBuf, Metadata)>, ()> {
     if !(kind.takes)(rel) { return Ok(None) }
     let (mut path, mut dirs) = (root.to_path_buf(), rel.split('/').peekable());
     while let Some(part) = dirs.next() {
@@ -228,9 +229,13 @@ pub(crate) mod tests {
     use super::*;
     /// Project folders whose hub answers as one of before: the last named folders first, cut without a word, and it does not know `names`.
     static BEFORE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    pub fn as_before(root: &Path, kind: &Kind) -> Option<Value> {
+    pub fn is_before(root: &Path) -> bool {
         let real = crate::plat::fs::canonicalize(root).ok(); // (a Mac's temp folder is behind a link)
-        if !BEFORE.lock().unwrap().iter().any(|r| r == root || Some(r) == real.as_ref()) { return None }
+        BEFORE.lock().unwrap().iter().any(|r| r == root || Some(r) == real.as_ref())
+    }
+    pub fn before(own: &Path) { BEFORE.lock().unwrap().extend([own.to_path_buf(), PathBuf::from(own.to_string_lossy().trim_start_matches(r"\\?\"))]) }
+    pub fn as_before(root: &Path, kind: &Kind) -> Option<Value> {
+        if !is_before(root) { return None }
         let mut files = walk(root, kind).0;
         // in a folder its own files come first, then its folders, the last named first
         let key = |rel: &str| { let mut p: Vec<&str> = rel.split('/').collect(); let name = p.pop().unwrap().to_string(); (p.iter().map(|d| d.bytes().map(|b| 255 - b).chain([255]).collect::<Vec<u8>>()).collect::<Vec<_>>(), name) };
@@ -259,7 +264,7 @@ pub(crate) mod tests {
     pub async fn more_files_than_a_list_holds<P, S>(own: &Path, here: &Path, kind: &Kind, doc: &str, part: &str, old: bool, pull: impl Fn(bool) -> P, push: impl Fn(&'static str) -> S)
     where P: std::future::Future<Output = Result<Value, String>>, S: std::future::Future<Output = Result<Value, String>> {
         let own = &crate::plat::fs::canonicalize(own).unwrap(); let max = kind.max; let read = |root: &Path, rel: &str| std::fs::read_to_string(root.join(rel)).ok();
-        if old { BEFORE.lock().unwrap().extend([own.to_path_buf(), PathBuf::from(own.to_string_lossy().trim_start_matches(r"\\?\"))]) }
+        if old { before(own) }
         let docs: Vec<String> = ["a", "b", "c", "d"].iter().map(|n| format!("boards/{n}.{doc}")).collect();
         for d in &docs { put(own, d, "document") }
 

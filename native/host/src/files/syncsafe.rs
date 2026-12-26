@@ -48,6 +48,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 fn folder(path: &Path) -> &Path { path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")) }
 
+/// The bytes of this one file to the disk, before it gets its name: a half-written file under its name would look like the person's own edit after a power cut.
+fn flush(f: &std::fs::File, _tmp: &Path) -> std::io::Result<()> {
+    f.sync_all()?;
+    #[cfg(test)] tests::SAFE.lock().unwrap().insert(_tmp.to_path_buf());
+    Ok(())
+}
+
 /// `write_atomic` without the flush of the folder: for a pull of many files, which flushes each folder once (`Folders`).
 pub fn write_unflushed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -56,7 +63,7 @@ pub fn write_unflushed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let name = path.file_name().map_or_else(|| "f".into(), |n| n.to_string_lossy().into_owned());
     let tmp = dir.join(format!(".{name}.bp-tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
-    let r = (|| { let mut f = std::fs::File::create(&tmp)?; f.write_all(bytes)?; f.sync_all()?; drop(f); crate::plat::fs::rename(&tmp, path) })();
+    let r = (|| { let mut f = std::fs::File::create(&tmp)?; f.write_all(bytes)?; flush(&f, &tmp)?; drop(f); #[cfg(test)] tests::landed(&tmp, path); crate::plat::fs::rename(&tmp, path) })();
     if r.is_err() { let _ = std::fs::remove_file(&tmp); }
     #[cfg(test)] tests::snap(path);
     r
@@ -83,15 +90,23 @@ impl Folders {
             match d.parent() { Some(p) if d != root && up(d) => d = p, _ => break }
         }
     }
-    /// Each folder once, off the async threads. One that is gone holds no file to keep, and a disk that cannot flush a folder is left at that, as `write_atomic` does.
+    /// Each folder once, off the async threads and many at a time, as the files are. One that is gone holds no file to keep, and a disk that cannot flush a folder is left at that, as `write_atomic` does.
     pub async fn flush(self) -> Result<(), String> {
         use std::io::ErrorKind::{InvalidInput, NotFound, Unsupported};
-        tokio::task::spawn_blocking(move || {
-            for d in self.0 {
-                match sync_dir(&d) { Err(e) if !matches!(e.kind(), NotFound | InvalidInput | Unsupported) => return Err(format!("could not flush {} to the disk: {e}", d.display())), _ => {} }
-            }
-            Ok(())
-        }).await.map_err(|e| e.to_string())?
+        let (dirs, mut all) = (Arc::new(self.0.into_iter().collect::<Vec<_>>()), tokio::task::JoinSet::new());
+        let n = dirs.len().min(super::mirrorfetch::WRITES);
+        for i in 0..n {
+            let dirs = dirs.clone();
+            all.spawn_blocking(move || {
+                for d in dirs.iter().skip(i).step_by(n) {
+                    match sync_dir(d) { Err(e) if !matches!(e.kind(), NotFound | InvalidInput | Unsupported) => return Err(format!("could not flush {} to the disk: {e}", d.display())), _ => {} }
+                }
+                Ok(())
+            });
+        }
+        let mut done = Ok(());
+        while let Some(r) = all.join_next().await { done = done.and(r.map_err(|e| e.to_string()).and_then(|r| r)) }
+        done
     }
 }
 
@@ -188,10 +203,16 @@ pub(crate) mod tests {
     pub fn snap(path: &Path) {
         if let Some((root, to, n)) = SNAPS.lock().unwrap().iter_mut().find(|(root, ..)| path.starts_with(root)) { copy(root, &to.join(n.to_string())); *n += 1 }
     }
+    /// Temp files whose bytes are on the disk, and files that got their name without that: after a power cut only half of such a file is there.
+    pub static SAFE: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
+    static HALF: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
+    pub fn landed(tmp: &Path, path: &Path) { let safe = SAFE.lock().unwrap().remove(tmp); let mut h = HALF.lock().unwrap(); if safe { h.remove(path); } else { h.insert(path.to_path_buf()); } }
+    /// The folder as a power cut would leave it.
     fn copy(from: &Path, to: &Path) {
         let _ = std::fs::create_dir_all(to);
         for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
-            let (p, q) = (e.path(), to.join(e.file_name())); if p.is_dir() { copy(&p, &q) } else { let _ = std::fs::copy(p, q); }
+            let (p, q) = (e.path(), to.join(e.file_name())); if p.is_dir() { copy(&p, &q); continue }
+            if HALF.lock().unwrap().contains(&p) { let b = std::fs::read(&p).unwrap_or_default(); let _ = std::fs::write(q, &b[..b.len() / 2]); } else { let _ = std::fs::copy(p, q); }
         }
     }
     fn put_back(from: &Path, to: &Path) { for e in std::fs::read_dir(to).unwrap().flatten() { let p = e.path(); if p.is_dir() { std::fs::remove_dir_all(p).unwrap() } else { std::fs::remove_file(p).unwrap() } } copy(from, to) }
@@ -201,7 +222,7 @@ pub(crate) mod tests {
         (0..n).map(|i| to.join(i.to_string())).collect()
     }
 
-    /// A pull killed at every step, for both editors: the owner changes the same files again, goes back to the old ones, or does nothing; the person edits one
+    /// A pull killed, or cut off with the power, at every step, for both editors: the owner changes the same files again, goes back to the old ones, or does nothing; the person edits one
     /// file or none; then the next pull, or a push and then the pull. Nothing but the person's file is ever a conflict or sent, and theirs always stays.
     pub async fn a_killed_pull<P, S>(own: &Path, here: &Path, ext: &str, pull: impl Fn() -> P, push: impl Fn() -> S)
     where P: std::future::Future<Output = Result<serde_json::Value, String>>, S: std::future::Future<Output = Result<serde_json::Value, String>> {

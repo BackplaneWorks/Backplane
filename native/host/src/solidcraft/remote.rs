@@ -1,7 +1,7 @@
 //! Remote Native SolidCraft (zero-frame-streaming CAD across linked Backplane machines).
 //!
 //! Architecture:
-//! - Owning hub serves `solidcraft.{project,manifest,blob,push,lock,unlock}` over the signed owner
+//! - Owning hub serves `solidcraft.{project,manifest,blobs,blob,push,lock,unlock}` over the signed owner
 //!   link (`/far/ws` / `/far/rpc`), sharing `net/farblob.rs` for chunked >256 KB transfer and
 //!   `net/farwatch.rs` for stat-based design-change notices.
 //! - Mirror hub pulls CAD designs and sidecars (`farwatch::follows("solidcraft", rel)`) into
@@ -16,7 +16,7 @@
 //!   `farblob::unstage` -> `ExternalGuard::reload_written`.
 use crate::{
     api::{Caller, Fut, RpcHandler},
-    files::{kicad::canonical, mirrorlist, syncsafe},
+    files::{kicad::canonical, mirrorfetch, mirrorlist, syncsafe},
     hub::Hub,
     net::{botnet, farblob, farwatch},
 };
@@ -89,7 +89,7 @@ pub enum PullMode {
 }
 
 pub use crate::files::mirrorlist::Entry as ManifestEntry;
-pub const LIST: mirrorlist::Kind = mirrorlist::Kind { name: "solidcraft", max: 1024, max_file: MAX_CAD_FILE, takes: is_syncable, hash: sha256_cached };
+pub const LIST: mirrorlist::Kind = mirrorlist::Kind { name: "solidcraft", max: 1024, max_file: MAX_CAD_FILE, whole: 0, takes: is_syncable, hash: sha256_cached };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConflictEntry {
@@ -229,6 +229,10 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let p = p.clone();
             let list = tokio::task::spawn_blocking(move || mirrorlist::answer(&r, &LIST, &p)).await;
             mirrorlist::reply(list)
+        }
+        "solidcraft.blobs" => {
+            let p = p.clone();
+            mirrorlist::reply(tokio::task::spawn_blocking(move || mirrorfetch::answer(&root, &LIST, &p)).await)
         }
         "solidcraft.blob" => {
             let rel = p["rel"].as_str().unwrap_or("").to_string();
@@ -508,7 +512,7 @@ async fn put(dir: &Path, mode: PullMode, ready: Vec<(String, Option<Vec<u8>>)>, 
     let (gone, mut new): (Vec<_>, Vec<_>) = ready.into_iter().partition(|(_, bytes)| bytes.is_none());
     let mut first_err = None;
     let mut turns: Vec<Vec<_>> = vec![gone];
-    while !new.is_empty() { turns.push(new.drain(..new.len().min(MAX_CONCURRENT_BLOBS)).collect()) }
+    while !new.is_empty() { turns.push(new.drain(..new.len().min(mirrorfetch::WRITES)).collect()) }
     for turn in turns {
         let writes: Vec<_> = turn.into_iter().map(|(rel, bytes)| {
             let (path, base) = (dir.join(&rel), meta.bases.get(&rel).cloned());
@@ -659,46 +663,26 @@ pub async fn sync_pull_with_unsaved(
 
     let mut failed = None;
     if !to_download.is_empty() {
-        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOBS));
-        let mut set = tokio::task::JoinSet::new();
-        for entry in to_download {
-            let permit = sem.clone();
-            let hub_c = hub.clone();
-            let link_c = link.to_string();
-            let proj_c = project_id.to_string();
-            set.spawn(async move {
-                let p = permit.acquire_owned().await.map_err(|_| "download semaphore closed".to_string())?;
-                let bytes = farblob::download(
-                    &hub_c,
-                    &link_c,
-                    "solidcraft.blob",
-                    &json!({"project": proj_c, "rel": entry.rel, "sha256": entry.sha256}),
-                    &entry.sha256,
-                    entry.bytes,
-                )
-                .await
-                .map_err(|e| format!("fetch {} failed: {e}", entry.rel))?;
-                // the permit goes along until the bytes are taken, so no more than these few wait during a `put`
-                Ok::<_, String>((entry.rel, bytes, p))
-            });
-        }
+        let count = mirrorfetch::Count::new(&dir, to_download.len());
+        let mut come = mirrorfetch::bring(hub, &LIST, link, project_id, to_download);
         // one question to SolidCraft for all of them, or for each 64 MB of a large project
         let mut held = 0;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok((rel, bytes, _p))) => {
+        while let Some(got) = come.recv().await {
+            match got {
+                Ok(got) => for (e, bytes) in got.files {
+                    count.add(1);
                     held += bytes.len() as u64;
-                    ready.push((rel, Some(bytes)));
-                }
-                Ok(Err(e)) => failed = Some(e),
-                Err(e) => failed = Some(format!("download task failed: {e}")),
+                    ready.push((e.rel, Some(bytes)));
+                },
+                Err(e) => failed = Some(e),
             }
             if failed.is_none() && held >= MAX_CAD_FILE {
                 held = 0;
                 failed = put(&dir, mode, std::mem::take(&mut ready), remote_map, &mut meta, &mut conflicts, &mut done).await.err();
             }
-            if failed.is_some() { set.abort_all(); break }
+            if failed.is_some() { break }
         }
+        failed = failed.or(count.whole().err());
     }
     // what arrived before a failure is kept too
     let last = put(&dir, mode, ready, remote_map, &mut meta, &mut conflicts, &mut done).await;
@@ -1432,6 +1416,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn more_files_than_a_list_holds_at_an_owner_of_before() { over_the_limit(true).await }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn small_files_come_together() {
+        let (_keep, hub, link, own, here) = pulled("sc-many", &["x.sc"]).await;
+        mirrorfetch::tests::small_files_come_together(&hub.cfg.home, own.parent().unwrap(), here.parent().unwrap(), &LIST, "step", || sync_pull(&hub, &link, "p1", PullMode::Merge)).await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {
