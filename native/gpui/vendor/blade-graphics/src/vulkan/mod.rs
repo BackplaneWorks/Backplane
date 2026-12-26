@@ -103,6 +103,7 @@ pub struct Surface {
     next_semaphore: vk::Semaphore,
     swapchain: Swapchain,
     full_screen_exclusive: bool,
+    out_of_date: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -295,6 +296,7 @@ pub struct CommandEncoder {
     device: Device,
     update_data: Vec<u8>,
     present: Option<Presentation>,
+    present_out_of_date: bool,
     crash_handler: Option<CrashHandler>,
     temp_label: Vec<u8>,
     timings: crate::Timings,
@@ -444,6 +446,7 @@ impl crate::traits::CommandDevice for Context {
             device: self.device.clone(),
             update_data: Vec::new(),
             present: None,
+            present_out_of_date: false,
             crash_handler,
             temp_label: Vec::new(),
             timings: Default::default(),
@@ -523,7 +526,9 @@ impl crate::traits::CommandDevice for Context {
                 .image_indices(&image_indices)
                 .wait_semaphores(&wait_semaphores);
             let ret = unsafe { khr_swapchain.queue_present(queue.raw, &present_info) };
-            let _ = encoder.check_gpu_crash(ret);
+            if encoder.check_gpu_crash(ret).is_none() {
+                encoder.present_out_of_date = true;
+            }
         }
 
         SyncPoint { progress }

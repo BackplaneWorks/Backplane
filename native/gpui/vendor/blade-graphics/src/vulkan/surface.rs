@@ -43,6 +43,7 @@ impl super::Surface {
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 log::warn!("Acquire failed because the surface is out of date");
+                self.out_of_date = true;
                 super::Frame {
                     internal: self.frames[0],
                     swapchain: self.swapchain,
@@ -51,6 +52,11 @@ impl super::Surface {
             }
             Err(other) => panic!("Aquire image error {}", other),
         }
+    }
+
+    /// Backplane (PATCH.md): whether `acquire_frame` had no image since the last call, so the picture drawn with it was not presented.
+    pub fn take_out_of_date(&mut self) -> bool {
+        mem::take(&mut self.out_of_date)
     }
 }
 
@@ -136,6 +142,7 @@ impl super::Context {
                 target_size: [0; 2],
             },
             full_screen_exclusive: fullscreen_exclusive_ext.full_screen_exclusive_supported != 0,
+            out_of_date: false,
         })
     }
 

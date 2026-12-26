@@ -409,6 +409,12 @@ pub struct BladeRenderer {
     path_intermediate_msaa_texture: Option<gpu::Texture>,
     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
     rendering_parameters: RenderingParameters,
+    /// Backplane (PATCH.md): a picture was not presented, not yet asked for by `take_lost_picture`.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    lost_picture: bool,
+    /// Backplane (PATCH.md): the swapchain is out of date: it takes no picture until it is made anew.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    out_of_date: bool,
 }
 
 impl BladeRenderer {
@@ -510,6 +516,10 @@ impl BladeRenderer {
             path_intermediate_msaa_texture,
             path_intermediate_msaa_texture_view,
             rendering_parameters,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            lost_picture: false,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            out_of_date: false,
         })
     }
 
@@ -542,10 +552,7 @@ impl BladeRenderer {
     /// Like `update_drawable_size` but skips the check that the size has changed. This is useful in
     /// cases like restoring a window from minimization where the size is the same but the
     /// renderer's swap chain needs to be recreated.
-    #[cfg_attr(
-        any(target_os = "macos", target_os = "linux", target_os = "freebsd"),
-        allow(dead_code)
-    )]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn update_drawable_size_even_if_unchanged(&mut self, size: Size<DevicePixels>) {
         self.update_drawable_size_impl(size, true);
     }
@@ -562,6 +569,10 @@ impl BladeRenderer {
             self.surface_config.size = gpu_size;
             self.gpu
                 .reconfigure_surface(&mut self.surface, self.surface_config);
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            {
+                self.out_of_date = false;
+            }
             self.gpu.destroy_texture(self.path_intermediate_texture);
             self.gpu
                 .destroy_texture_view(self.path_intermediate_texture_view);
@@ -794,6 +805,18 @@ impl BladeRenderer {
         if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
             self.gpu.destroy_texture_view(msaa_view);
         }
+    }
+
+    /// Backplane (PATCH.md): whether a picture given to `draw` since the last call was not presented.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn take_lost_picture(&mut self) -> bool {
+        std::mem::take(&mut self.lost_picture)
+    }
+
+    /// Backplane (PATCH.md): whether no picture can be presented before `update_drawable_size_even_if_unchanged`.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn is_out_of_date(&self) -> bool {
+        self.out_of_date
     }
 
     /// Backplane patch (PATCH.md): what a frame does for the atlas, and nothing drawn or presented (a window nobody can see). The textures'
@@ -1082,6 +1105,11 @@ impl BladeRenderer {
 
         self.command_encoder.present(frame);
         let sync_point = self.gpu.submit(&mut self.command_encoder);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if self.surface.take_out_of_date() | self.command_encoder.take_present_out_of_date() {
+            self.lost_picture = true;
+            self.out_of_date = true;
+        }
 
         profiling::scope!("finish");
         self.instance_belt.flush(&sync_point);
