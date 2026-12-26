@@ -1219,8 +1219,12 @@ mod tests {
         assert!(workers_from(two).is_none(), "a third at once is git's default"); drop(a); assert!(workers_from(two).is_some(), "given back");
     }
     #[tokio::test] async fn a_new_worktree_is_written_by_several_workers_unless_the_person_chose() {
+        async fn ok(d: &str, a: &[&str]) -> String { let r = g(d, a).await; assert_eq!(r.code, 0, "{a:?}: {}", r.out); r.out }
         // the real folder, which git names and `started` compares: macOS's temp folder is reached through a link
-        let d = crate::plat::tmp::canonical_str("wtw"); let d: &str = &d; g(d, &["init", "-q"]).await; std::fs::write(format!("{d}/a.txt"), "x\n").unwrap(); g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        let d = crate::plat::tmp::canonical_str("wtw"); let d: &str = &d; ok(d, &["init", "-q"]).await; let a_txt = format!("{d}/a.txt"); std::fs::write(&a_txt, "x\n").unwrap();
+        // older than the index, so git never has to read it again to know it is unchanged
+        std::fs::OpenOptions::new().write(true).open(&a_txt).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        ok(d, &["add", "."]).await; ok(d, &["commit", "-qm", "i"]).await;
         let adds = || started(d).into_iter().filter(|a| a.iter().any(|x| x == "add") && a.iter().any(|x| x == "worktree")).collect::<Vec<_>>();
         let several = |a: &Vec<String>| a[..2] == ["-c", "checkout.workers=4"];
         // other tests may hold the workers for a moment: one of these gets them
@@ -1233,8 +1237,9 @@ mod tests {
         assert_eq!(adds().iter().any(several), can, "{:?}", adds());
         assert_ne!(g(d, &["config", "--get", "checkout.workers"]).await.code, 0, "nothing is written to a config");
         // the person's own value, and the filters to blank, in one `git config`
-        g(d, &["config", "checkout.workers", "1"]).await; g(d, &["config", "filter.x.smudge", "false"]).await; g(d, &["config", "filter.x.required", "true"]).await;
-        std::fs::write(format!("{d}/.gitattributes"), "*.txt filter=x\n").unwrap(); g(d, &["add", ".gitattributes"]).await; g(d, &["commit", "-qm", "f"]).await;
+        ok(d, &["config", "checkout.workers", "1"]).await; ok(d, &["config", "filter.x.smudge", "tr x y"]).await;
+        std::fs::write(format!("{d}/.gitattributes"), "*.txt filter=x\n").unwrap(); ok(d, &["add", ".gitattributes"]).await; ok(d, &["commit", "-qm", "f"]).await;
+        assert_eq!(ok(d, &["show", "HEAD:.gitattributes"]).await, "*.txt filter=x\n", "a new worktree is due the filter");
         let (adds0, conf) = (adds().len(), |v: Vec<Vec<String>>| v.iter().filter(|a| a[0] == "config").count()); let conf0 = conf(started(d));
         let r = worktree_add(d, &["-q", "--detach", &format!("{d}/.backplane/worktrees/own"), "HEAD"]).await; assert_eq!(r.code, 0, "{}", r.out);
         assert_eq!(adds()[adds0][..2], ["worktree", "add"], "the person's value stands"); assert_eq!(conf(started(d)) - conf0, 1);
