@@ -5,7 +5,7 @@
 # with no environment, so nothing of the person's is on them), one job per box under the same lease, so a job never shares a box with a build:
 #   1. a free lease: every box busy, it waits (said every minute), at most --wait SECS when given (then exit 75);
 #   2. the worktree copied exactly to ~/ws/src on the box (bo_sync: tracked and untracked files, nothing git ignores; an --include-file such as
-#      stage/<binary> goes with it as long as git does not ignore it), each --artifact path removed there, the box's lifetime set to cover the run;
+#      stage/<binary> goes with it as long as git does not ignore it), each --artifact path removed there, the box kept on until the job ends (bo_keep);
 #   3. CMD from ~/ws/src with CI=1, under `timeout -k 30 SECS` (default 1800), streamed here and to the job's job.log, with its exit code;
 #   4. each --artifact (a file or folder, relative to the worktree) copied back to <job>/artifacts/<its name>, however the command ended (a cancel too);
 #   5. the lease released and the box's idle stop armed (bo_finish: scripts/boat-pool.sh reap).
@@ -99,8 +99,8 @@ finish() {   # however the run ended: artifacts back, the lease's box left to st
   bo_finish "$i" "$id" "$job"; echo "exit $rc · logs $OUT"; exit "$rc"; }
 on_signal() { cancelled=1; rc=$1; [ -n "$pid" ] && { kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; say "cancelled"; finish; }
 trap 'on_signal 143' TERM HUP; trap 'on_signal 130' INT
+bo_keep "$i" "$id" "$job"
 bo_sync "$id" "$root" "$job" || { say "could not copy the worktree to $id"; rc=98; finish; }
-bo_b extend "$id" --ttl $(( TIMEOUT + 900 )) > /dev/null 2>&1 || say "could not extend the box's lifetime; a long job may be cut off"
 rm_art=; for a in "${ART[@]}"; do rm_art+="rm -rf $(printf '%q' "$a"); "; done
 body="export CI=1; ulimit -s 65536 2>/dev/null; $rm_art exec timeout -k 30 $TIMEOUT $(printf '%q ' "$@")"
 # the job script on the box (bo_run's, with its own traps here so a cancel still copies the artifacts back)

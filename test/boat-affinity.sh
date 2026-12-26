@@ -98,7 +98,7 @@ eq next-box "$o" "ran-on $(sed -n 2p "$d/tried")"
 cat > "$T/cq" <<EOF
 #!/bin/bash
 . "$root/scripts/lib-boat.sh"
-bo_box() { echo "bx_\$1"; }; bo_sync() { :; }; bo_finish() { :; }
+bo_box() { echo "bx_\$1"; }; bo_sync() { :; }; bo_finish() { :; }; bo_keep() { :; }
 bo_run() { local i=\${1#bx_}; echo "\$i" >> "\$BUILD_LOCK_DIR/ran"; [ "\$(cat "\$BUILD_LOCK_DIR/boat.\$i.mem")" -ge "\$FIT_GB" ] || return 95; return 0; }
 bo_cargo "\$@"; rc=\$?; [ "\$rc" = 98 ] && exit 98; exit "\$rc"
 EOF
@@ -125,7 +125,7 @@ cat > "$T/cf" <<EOF
 #!/bin/bash
 . "$root/scripts/lib-boat.sh"
 is() { case " \${!1:-} " in *" \$2 "*) return 0;; esac; return 1; }
-bo_box() { [ -z "\${NOLIST:-}" ] || return 2; is NOBOX "\$1" && return 1; echo "bx_\$1"; }; bo_sync() { ! is NOCOPY "\${1#bx_}"; }; bo_finish() { :; }
+bo_box() { [ -z "\${NOLIST:-}" ] || return 2; is NOBOX "\$1" && return 1; echo "bx_\$1"; }; bo_sync() { ! is NOCOPY "\${1#bx_}"; }; bo_finish() { :; }; bo_keep() { :; }
 bo_run() { is LOST "\${1#bx_}" && return 98; echo "\${1#bx_}" >> "\$BUILD_LOCK_DIR/ran"; return 0; }
 bo_cargo "\$@"; rc=\$?; [ "\$rc" = 98 ] && exit 98; exit "\$rc"
 EOF

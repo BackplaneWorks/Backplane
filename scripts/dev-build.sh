@@ -130,6 +130,7 @@ boat_core() {
   BJOB="$(date +%s)-$$"; mark "boat"; local pullcef=0 ver RT body rc PULL f
   BOXID=$(bo_box "$BX") || { [ $? = 2 ] && { bo_down "no box"; exit 98; }; bo_fault "$BX" "bp-build-$BX cannot be used"; exit 200; }
   bo_say "all build slots are busy: $([ "$GATE" = 1 ] && echo 'testing and ')building on Boat bp-build-$BX ($BOXID)"
+  bo_keep "$BX" "$BOXID" "$BJOB"
   bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_fault "$BX" "could not copy the worktree to $BOXID"; exit 200; }
   if [ -n "$FEATURES" ]; then ver=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";.*/\1/p' "$ROOT/native/gpui/src/viewers/cef.rs" | head -1); RT=${XDG_CACHE_HOME:-$HOME/.cache}/backplane/cef-runtime/$ver
     { [ -f "$RT/libcef.so" ] && [ -f "$RT/icudtl.dat" ]; } || pullcef=1; fi   # the Chromium runtime is already cached here, or it comes back with the window

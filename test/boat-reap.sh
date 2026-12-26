@@ -44,7 +44,7 @@ FAKE
 chmod +x "$d/boat" "$d/sleep"
 exec 7> "$d/boat.3"
 flock -n 7
-echo 0 > "$d/boat.2.last"
+for i in 0 1 2; do echo 0 > "$d/boat.$i.last"; done
 timeout 15 bash scripts/boat-pool.sh reap 5>&- 6>&- 7>&- &
 pid=$!
 expect() { read -rt 5 event <&5 && [ "$event" = "$1" ] || { echo "expected $1, got ${event:-timeout}"; exit 1; }; }
