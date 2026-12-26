@@ -721,23 +721,28 @@ fragment float4 polychrome_sprite_fragment(
 struct PathRasterizationVertexOutput {
   float4 position [[position]];
   float2 st_position;
-  uint vertex_id [[flat]];
+  uint path_id [[flat]];
   float clip_rect_distance [[clip_distance]][4];
 };
 
 struct PathRasterizationFragmentInput {
   float4 position [[position]];
   float2 st_position;
-  uint vertex_id [[flat]];
+  uint path_id [[flat]];
 };
 
 vertex PathRasterizationVertexOutput path_rasterization_vertex(
   uint vertex_id [[vertex_id]],
-  constant PathRasterizationVertex *vertices [[buffer(PathRasterizationInputIndex_Vertices)]],
-  constant Size_DevicePixels *atlas_size [[buffer(PathRasterizationInputIndex_ViewportSize)]]
+  uint path_id [[instance_id]],
+  const device PathRasterizationVertex *vertices [[buffer(PathRasterizationInputIndex_Vertices)]],
+  constant Size_DevicePixels *atlas_size [[buffer(PathRasterizationInputIndex_ViewportSize)]],
+  const device PathRasterizationPath *paths [[buffer(PathRasterizationInputIndex_Paths)]]
 ) {
   PathRasterizationVertex v = vertices[vertex_id];
-  float2 vertex_position = float2(v.xy_position.x, v.xy_position.y);
+  Bounds_ScaledPixels bounds = paths[path_id].bounds;
+  float2 vertex_position =
+      (float2(v.xy_position.x, v.xy_position.y) +
+       float2(paths[path_id].offset.x, paths[path_id].offset.y)) * paths[path_id].scale;
   float4 position = float4(
     vertex_position * float2(2. / atlas_size->width, -2. / atlas_size->height) + float2(-1., 1.),
     0.,
@@ -746,26 +751,25 @@ vertex PathRasterizationVertexOutput path_rasterization_vertex(
   return PathRasterizationVertexOutput{
       position,
       float2(v.st_position.x, v.st_position.y),
-      vertex_id,
+      path_id,
       {
-        v.xy_position.x - v.bounds.origin.x,
-        v.bounds.origin.x + v.bounds.size.width - v.xy_position.x,
-        v.xy_position.y - v.bounds.origin.y,
-        v.bounds.origin.y + v.bounds.size.height - v.xy_position.y
+        vertex_position.x - bounds.origin.x,
+        bounds.origin.x + bounds.size.width - vertex_position.x,
+        vertex_position.y - bounds.origin.y,
+        bounds.origin.y + bounds.size.height - vertex_position.y
       }
   };
 }
 
 fragment float4 path_rasterization_fragment(
   PathRasterizationFragmentInput input [[stage_in]],
-  constant PathRasterizationVertex *vertices [[buffer(PathRasterizationInputIndex_Vertices)]]
+  const device PathRasterizationPath *paths [[buffer(PathRasterizationInputIndex_Paths)]]
 ) {
   float2 dx = dfdx(input.st_position);
   float2 dy = dfdy(input.st_position);
 
-  PathRasterizationVertex v = vertices[input.vertex_id];
-  Background background = v.color;
-  Bounds_ScaledPixels path_bounds = v.bounds;
+  Background background = paths[input.path_id].color;
+  Bounds_ScaledPixels path_bounds = paths[input.path_id].bounds;
   float alpha;
   if (length(float2(dx.x, dy.x)) < 0.001) {
     alpha = 1.0;

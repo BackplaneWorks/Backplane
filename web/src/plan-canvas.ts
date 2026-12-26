@@ -2,6 +2,7 @@
 // Matches native/gpui/src/screens/mgmt_plan_canvas.rs in visual styling, 10-step back-to-front
 // paint order, hit testing, pan/zoom synchronization, and direct vertex/midpoint/keyboard steering.
 import { t } from "./i18n";
+import { kicadLabel } from "./viewers/kicad-icons";
 import {
   planAllCanvasLayers,
   planBandStrokePx,
@@ -325,7 +326,7 @@ export class PlanFloorplannerCanvas {
     const okBtn = document.createElement("button");
     okBtn.type = "button";
     okBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
-    okBtn.textContent = t("android.hub.machines.approve", "Approve");
+    kicadLabel(okBtn, "check", t("android.hub.machines.approve", "Approve"), 12);
     okBtn.title = t("gpui.mgmt.plan.layer", "Approve layer");
     okBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -335,7 +336,7 @@ export class PlanFloorplannerCanvas {
     const noBtn = document.createElement("button");
     noBtn.type = "button";
     noBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
-    noBtn.textContent = t("gpui.mgmt.plan.reject", "Reject");
+    kicadLabel(noBtn, "error", t("gpui.mgmt.plan.reject", "Reject"), 12);
     noBtn.title = t("gpui.mgmt.plan.rejectlayer", "Reject layer");
     noBtn.addEventListener("click", (e) => {
       e.stopPropagation();

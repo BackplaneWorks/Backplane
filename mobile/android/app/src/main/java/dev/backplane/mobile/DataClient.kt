@@ -2150,12 +2150,42 @@ object DataClient {
         val r = call("limits.get", JSONObject().put("editors", true))
         return EditorsConfig(r.optString("edaBackend").ifEmpty { "auto" }, r.optString("tscircuitCli"))
     }
-    suspend fun labsConfig(): Pair<Boolean, Boolean> {
-        val r = call("limits.get", JSONObject())
-        return r.optBoolean("kicadCodeSupported") to r.optBoolean("kicadCode")
+    data class LabsConfig(val kicadCodeSupported: Boolean, val kicadCode: Boolean, val blood: BloodOffer?)
+    private fun parseBloodButtons(arr: org.json.JSONArray?): List<BloodButton> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            BloodButton(o.optString("label"), o.optString("action"), o.optString("value"))
+        }
+    }
+    private fun parseBloodOffer(o: JSONObject?): BloodOffer? {
+        if (o == null) return null
+        val conf = o.optJSONObject("confirmation")
+        val confBtns = parseBloodButtons(conf?.optJSONArray("buttons"))
+        val installBtn = confBtns.firstOrNull { it.action == "kicad-blood-install" }
+        return BloodOffer(
+            label = o.optString("label"),
+            note = o.optString("note"),
+            active = o.optBoolean("active", false),
+            running = o.optBoolean("running", false),
+            buttons = parseBloodButtons(o.optJSONArray("buttons")),
+            confirmNote = conf?.optString("note").orEmpty(),
+            confirmVersion = installBtn?.value.orEmpty(),
+            confirmLabel = installBtn?.label.orEmpty(),
+        )
+    }
+    suspend fun labsConfig(): LabsConfig {
+        val r = call("limits.get", JSONObject().put("labs", true))
+        return LabsConfig(r.optBoolean("kicadCodeSupported"), r.optBoolean("kicadCode"), parseBloodOffer(r.optJSONObject("blood")))
     }
     suspend fun setKicadCode(enabled: Boolean) {
         call("limits.set", JSONObject().put("key", "labs.kicad_code").put("value", if (enabled) "on" else "off"))
+    }
+    suspend fun setKicadEngine(value: String) {
+        call("limits.set", JSONObject().put("key", "kicad.engine").put("value", value))
+    }
+    suspend fun installBlood(version: String) {
+        call("kicad.blood.install", JSONObject().put("version", version).put("consent", true))
     }
     suspend fun setEdaBackend(value: String) {
         call("limits.set", JSONObject().put("key", "eda.backend").put("value", value))
@@ -2174,10 +2204,12 @@ object DataClient {
     suspend fun stopWatchAwait(tid: String) { runCatching { call("viewer.watch", JSONObject().put("thread", tid).put("kind", "")) } }
     /** A viewer (tab, file, thread) opens: the last one's plots go at once and late ones for it are dropped (PlotStore.begin/shown);
      *  a 3D view shows its own cached model once the hub names that model's file among the view's. A stop changes nothing here. */
-    /** One sheet of the schematic on show: its depth in the hierarchy, whether it has no sheets of its own, its name and its file. */
-    data class Sheet(val depth: Int, val leaf: Boolean, val name: String, val file: String)
+    /** One sheet of the schematic on show: its depth in the hierarchy, whether it has no sheets of its own, its name, file, and pre-order ordinal for multi-instance sheets. */
+    data class Sheet(val depth: Int, val leaf: Boolean, val name: String, val file: String, val ordinal: Int = 0) {
+        val id: String get() = "$file|$ordinal"
+    }
     /** The rows of a `sheets` message: `depth TAB leaf TAB name TAB file` a line (the desktop's plot.rs `sheet_rows`). */
-    fun parseSheets(rows: String): List<Sheet> = rows.lines().mapNotNull { l -> val f = l.split('\t'); if (f.size < 4) null else Sheet(f[0].toIntOrNull() ?: 0, f[1] == "1", f[2], f[3]) }
+    fun parseSheets(rows: String): List<Sheet> = parseSheetRows(rows)
     var sheets by mutableStateOf<List<Sheet>>(emptyList())
     private var sheetsGen = 0L
     suspend fun watch(tid: String, kind: String, path: String = "", board: String = "", tree: String = "") {
@@ -2188,7 +2220,7 @@ object DataClient {
         val keptChunks = if (sendKeptChunks) {
             withContext(Dispatchers.Main) { plots.keptChunkHashes() }
         } else emptyList()
-        val r = try { call("viewer.watch", JSONObject().put("thread", tid).put("kind", kind).apply { if (path.isNotEmpty()) put("path", path); if (kept.isNotEmpty()) put("kept", kept); if (sendKeptChunks) put("keptChunks", JSONArray(keptChunks)); if (board.isNotEmpty()) put("board", board); if (tree.isNotEmpty()) put("tree", tree) }) }
+        val r = try { call("viewer.watch", JSONObject().put("thread", tid).put("kind", kind).apply { if (kind == "schematic") put("sheets", true); if (path.isNotEmpty()) put("path", path); if (kept.isNotEmpty()) put("kept", kept); if (sendKeptChunks) put("keptChunks", JSONArray(keptChunks)); if (board.isNotEmpty()) put("board", board); if (tree.isNotEmpty()) put("tree", tree) }) }
             catch (e: Exception) { if (kind.isNotEmpty()) withContext(Dispatchers.Main) { plots.failed(serial) }; throw e }
         if (kind.isEmpty()) return
         val keys = r.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()

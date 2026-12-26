@@ -29,6 +29,19 @@ internal fun rendering(phase: String) = phase in setOf(
 internal fun renderFraction(step: Int, total: Int): Float? =
     if (step > 0 && total > 0) (step.toFloat() / total).coerceAtMost(1f) else null
 
+internal fun renderStandinsText(
+    standins: JSONObject?,
+    format: (Int, String) -> String = { n, parts -> Msg.sexcrandr_standins(n, parts) }
+): String? {
+    if (standins == null) return null
+    val count = standins.optInt("count", 0)
+    if (count <= 0) return null
+    val arr = standins.optJSONArray("refs")
+    val refs = if (arr != null) List(arr.length()) { arr.optString(it) }.filter { it.isNotEmpty() } else emptyList()
+    val parts = refs.joinToString(", ") + if (count > refs.size) "…" else ""
+    return format(count, parts)
+}
+
 private fun label(value: String) = when (value) {
     "prepare" -> Msg.sexcrandr_starting
     "geometry" -> Msg.sexcrandr_geometry
@@ -101,6 +114,7 @@ private fun JSONObject.choices(key: String): List<String> {
     var high by remember { mutableStateOf(true) }
     var result by remember { mutableStateOf<ByteArray?>(null) }
     var revision by remember { mutableStateOf<String?>(null) }
+    var standinsNote by remember { mutableStateOf<String?>(null) }
     var request by remember { mutableIntStateOf(0) }
     val name = pcb.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.') + "-" + shot + ".png"
     val context = LocalContext.current
@@ -128,7 +142,7 @@ private fun JSONObject.choices(key: String): List<String> {
             }.getOrNull() ?: continue
             ensureActive()
             when (reply.optString("phase")) {
-                "board" -> { result = null; phase = "board"; revision = "" }
+                "board" -> { result = null; standinsNote = null; phase = "board"; revision = "" }
                 "changed" -> { request++; break }
                 "unavailable" -> break
             }
@@ -166,13 +180,16 @@ private fun JSONObject.choices(key: String): List<String> {
                 state = call("poll")
             }
             if (phase == "done") {
+                val note = renderStandinsText(state.optJSONObject("standins"))
                 phase = "download"
                 val path = state.getString("blob")
                 result = requireNotNull(withContext(Dispatchers.IO) { DataClient.httpGetBlob(path) })
+                standinsNote = note
                 phase = "done"
                 revision = state.optString("revision").takeIf { it.isNotBlank() }
             } else if (previous != null && phase in listOf("busy", "failed", "board")) {
                 result = null
+                standinsNote = null
                 revision = previous
             }
         } catch (e: CancellationException) {
@@ -180,6 +197,7 @@ private fun JSONObject.choices(key: String): List<String> {
         } catch (_: Exception) {
             phase = "failed"
             result = null
+            standinsNote = null
             revision = previous
         } finally {
             if (job.isNotBlank()) withContext(NonCancellable) { runCatching { call("cancel") } }
@@ -197,6 +215,9 @@ private fun JSONObject.choices(key: String): List<String> {
                 when {
                     bytes != null -> {
                         ZoomPic(bytes, Modifier.weight(1f).fillMaxWidth().testTag("sexcrandr.image"), zoomKey = pcb)
+                        standinsNote?.let { note ->
+                            DText(note, size = 12, modifier = Modifier.fillMaxWidth().testTag("sexcrandr.standins"))
+                        }
                         if (!DataClient.streamer) {
                             @OptIn(ExperimentalLayoutApi::class)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -211,7 +232,7 @@ private fun JSONObject.choices(key: String): List<String> {
                             }
                             if (saveFailed) DText(Msg.sexcrandr_phone_savefailed, dcs.error)
                         }
-                        if (phase == "done") DBtn(Msg.sexcrandr_phone_mode, false) { revision = null; result = null; phase = "ready" }
+                        if (phase == "done") DBtn(Msg.sexcrandr_phone_mode, false) { revision = null; result = null; standinsNote = null; phase = "ready" }
                     }
                     rendering(phase) || phase == "download" -> {
                         Spacer(Modifier.weight(1f))

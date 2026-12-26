@@ -306,6 +306,8 @@ fn icons() -> &'static HashMap<String, Value> {
 pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        #[cfg(feature = "kicad-blood")]
+        if let Some(svg) = kicad_blood_gpui::ui::load_icon_asset(path) { return Ok(Some(svg)) }
         Ok(path.strip_prefix("icon/").and_then(|p| p.strip_suffix(".svg")).and_then(icon_svg).map(|s| std::borrow::Cow::Owned(s.into_bytes())))
     }
     fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> { Ok(Vec::new()) }

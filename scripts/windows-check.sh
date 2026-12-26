@@ -37,7 +37,15 @@ if [ "${1:-}" = --xwin ]; then
   (cd "$HERE/native/voice" && "$HERE/scripts/cargo-q" xwin build --offline --target x86_64-pc-windows-msvc --profile "$prof" --bin backplane-voice)   # dictation's helper, beside the hub
   d=$prof; [ "$d" = dev ] && d=debug
   for f in backplane-hub.exe bp-sh.exe backplane-gpui.exe backplane-voice.exe; do cp "$tgt/x86_64-pc-windows-msvc/$d/$f" "$out/"; done
-  [ -z "$feat" ] || "$HERE/scripts/cef-runtime-files.sh" "$tgt/x86_64-pc-windows-msvc/$d" "$out" windows
+  if [ -n "$feat" ]; then
+    # With Cargo's per-build-script subdirectory layout, cef-rs stages
+    # the Windows distribution one level below the profile directory.
+    cef_dir="$tgt/x86_64-pc-windows-msvc/$d"
+    if [ ! -f "$cef_dir/libcef.dll" ] && [ -f "$cef_dir/build/libcef.dll" ]; then
+      cef_dir="$cef_dir/build"
+    fi
+    "$HERE/scripts/cef-runtime-files.sh" "$cef_dir" "$out" windows
+  fi
   cp "$HERE/native/voice/vad/silero_vad.onnx" "$HERE/native/voice/vad/silero_vad.LICENSE" "$out/"   # as release.yml ships it
   cp "$tgt/x86_64-pc-windows-msvc/release/backplane.exe" "$out/"
   git -C "$HERE" rev-parse HEAD > "$out/COMMIT"

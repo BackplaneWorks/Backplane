@@ -589,7 +589,14 @@ private class PlotMeshAssets {
     @Synchronized fun put(key: String, n: Int, bytes: ByteArray, mesh: PlotMesh, ticket: Long) {
         if (!current(key, ticket)) return
         entries[key] = Entry(n, bytes, MeshFrame(key, mesh, "", System.currentTimeMillis()))
-        fun size() = entries.values.sumOf { it.bytes.size.toLong() + (it.frame.mesh?.verts?.size ?: 0) * 4L + (it.frame.mesh?.colors?.size ?: 0) * 4L }
+        fun size() = entries.values.sumOf { e ->
+            val m = e.frame.mesh
+            e.bytes.size.toLong() +
+                (m?.verts?.size ?: 0) * 4L +
+                (m?.colors?.size ?: 0) * 4L +
+                (m?.packed?.size ?: 0) * 4L +
+                (m?.edges?.size ?: 0) * 4L
+        }
         while (entries.size > 4 || (size() > (64L shl 20) && entries.size > 1)) entries.remove(entries.keys.first())
     }
 }
@@ -668,12 +675,14 @@ class PlotStore {
     }
     private fun showDisk(o: Map<String, Any?>, key: String) {
         val bytes = o["mesh"] as ByteArray
+        val n = o.int("n")
         val ticket = assets.issue(key, assets.epoch()) ?: return
         val gen = generation
         meshQueue.execute {
             if (!assets.current(key, ticket)) return@execute
-            val m = runCatching { PlotMesh.decode(o) { !assets.current(key, ticket) } }.getOrNull() ?: return@execute
-            assets.put(key, o.int("n"), bytes, m, ticket)
+            val cached = assets.same(key, n, bytes)
+            val m = cached ?: runCatching { PlotMesh.decode(o) { !assets.current(key, ticket) } }.getOrNull() ?: return@execute
+            if (cached == null) assets.put(key, n, bytes, m, ticket)
             main.post { if (gen == generation && assets.current(key, ticket)) mesh = MeshFrame(key, m, "", System.currentTimeMillis()) }
         }
     }
@@ -795,9 +804,12 @@ class PlotStore {
         fun isModel(o: Map<String, Any?>?): Boolean = o != null && o["mesh"] != null && !isPart(o)
         /** Two parked frames of one key the later replaces: two models (parts all wait, in order). */
         fun sameKind(a: Map<String, Any?>?, b: Map<String, Any?>?): Boolean = isModel(a) && isModel(b)
+        private fun isAbsPath(p: String): Boolean =
+            p.startsWith("/") || p.startsWith("\\\\") ||
+                (p.length >= 3 && ((p[0] in 'A'..'Z') || (p[0] in 'a'..'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\'))
         /** The keys a view shows by the hub's rule (kicad/watch.rs `key`), for a hub that does not answer them. */
         fun keys(kind: String, root: String, path: String): List<String> {
-            val p = if (path.isEmpty() || path.startsWith("/")) path else "$root/$path"
+            val p = if (path.isEmpty() || isAbsPath(path)) path else "$root/$path"
             fun k(n: Int, q: String) = "$n|$root|$q"
             return when (kind) {
                 "board" -> listOf(k(0, p)); "schematic" -> listOf(k(1, p))

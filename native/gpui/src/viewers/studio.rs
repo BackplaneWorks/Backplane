@@ -21,7 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(windows, target_os = "macos"))]
+mod stream;
+
 pub(crate) const BRAND: &str = "SexyRendr"; // i18n-ok: product name
+const PNG_OK: &str = "png ok"; // i18n-ok: renderer reply
 const PNG: &str = "PNG"; // i18n-ok: file format
 const SHOTS: &[&str] = &[
     "hero", "top", "bottom", "front", "right", "back", "left", "closeup", "edge", "corner",
@@ -141,6 +145,8 @@ impl Drop for ClipboardDir {
 }
 
 struct ChildPane {
+    #[cfg(any(windows, target_os = "macos"))]
+    stream: stream::Stream,
     notice: Option<(Instant, String)>,
     status: String,
     bindings: String,
@@ -174,6 +180,16 @@ impl Drop for ChildPane {
     }
 }
 impl ChildPane {
+    fn ready(&self) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.stream.image.is_some()
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            self.frame.is_some()
+        }
+    }
     fn start(scene: &Path, cx: &mut Context<Backplane>) -> Option<Self> {
         let bin = executable()?;
         if !scene.is_absolute() || !scene.is_file() {
@@ -227,6 +243,19 @@ impl ChildPane {
         } else {
             cmd.env_remove("BACKPLANE_STUDIO_COPY"); // i18n-ok: child environment
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        let stream = {
+            cmd.arg("--serve");
+            stream::Stream {
+                png: clipboard.as_ref().map(|d| d.0.join("copy.png")),
+                dof: true,
+                mat: true,
+                aperture: 180,
+                ..Default::default()
+            }
+        };
+        #[cfg(any(windows, target_os = "macos"))]
+        let export = stream.export.clone();
         let mut child = cmd.spawn().ok()?;
         let started = Instant::now();
         let mut pipe = child.stdin.take().expect("piped stdin");
@@ -240,10 +269,22 @@ impl ChildPane {
                 }
             }
         });
-        let (sender, events) = async_channel::bounded(32);
+        let (sender, events) =
+            async_channel::bounded(if cfg!(any(windows, target_os = "macos")) { 2 } else { 32 });
         std::thread::spawn(move || {
-            for mut line in BufReader::new(output).lines().map_while(Result::ok) {
-                let bytes = if line == "copied" || line == "snapshot" {
+            let mut reader = BufReader::new(output);
+            while let Some(mut line) = (&mut reader).lines().next().and_then(Result::ok) {
+                #[cfg(any(windows, target_os = "macos"))]
+                if line.starts_with("frame ") {
+                    let Some(data) = stream::read_frame(&line, &mut reader) else {
+                        break;
+                    };
+                    if sender.send_blocking((line, Some(data))).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let bytes = if matches!(line.as_str(), "copied" | "snapshot" | PNG_OK) {
                     clipboard.as_ref().and_then(|dir| {
                         let path = dir.0.join("copy.png");
                         let data = std::fs::read(&path).ok();
@@ -253,6 +294,16 @@ impl ChildPane {
                 } else {
                     None
                 };
+                #[cfg(any(windows, target_os = "macos"))]
+                if line.starts_with("png ") {
+                    let action = export.swap(0, Ordering::Relaxed);
+                    line = match (line.as_str(), action) {
+                        (PNG_OK, stream::SAVE) => "snapshot",
+                        (PNG_OK, stream::COPY) => "copied",
+                        _ => "failed",
+                    }
+                    .into();
+                }
                 if line == "snapshot" {
                     line = bytes
                         .as_deref()
@@ -266,7 +317,20 @@ impl ChildPane {
             }
         });
         cx.spawn(async move |weak, cx| {
+            #[cfg(any(windows, target_os = "macos"))]
+            let mut last_frame = None;
             while let Ok((event, bytes)) = events.recv().await {
+                #[cfg(any(windows, target_os = "macos"))]
+                let (event, bytes, picture) = if event.starts_with("frame ") {
+                    let Some(jpeg) = bytes else { continue };
+                    let picture = cx
+                        .background_executor()
+                        .spawn(async move { super::browser::decode_jpeg(&jpeg) })
+                        .await;
+                    (event, None, picture)
+                } else {
+                    (event, bytes, None)
+                };
                 if !weak
                     .update(cx, |app, cx| {
                         let Some(p) = app
@@ -278,6 +342,30 @@ impl ChildPane {
                         else {
                             return false;
                         };
+                        #[cfg(any(windows, target_os = "macos"))]
+                        {
+                            if let Some(image) = picture {
+                                p.stream.image = Some(image.clone());
+                                if let Some(old) = last_frame.replace(image) {
+                                    cx.drop_image(old, None);
+                                }
+                                let fields: Vec<_> = event.split_whitespace().collect();
+                                if let [_, _, _, _, samples, ortho, view] = fields.as_slice() {
+                                    p.ortho = *ortho == "1";
+                                    p.view = view.to_string();
+                                    p.status = if *samples == "0" {
+                                        t("sexcrandr.realtime")
+                                    } else {
+                                        String::new()
+                                    };
+                                    if std::env::var_os("BACKPLANE_STUDIO_TIMING").is_some() {
+                                        eprintln!("GPUI Studio {event}");
+                                    }
+                                }
+                                cx.notify();
+                                return true;
+                            }
+                        }
                         if event == "refresh" {
                             app.studio_action("refresh", cx);
                             return true;
@@ -356,9 +444,17 @@ impl ChildPane {
                     break;
                 }
             }
+            // GPUI's atlas outlives the pane. Release the final uploaded texture
+            // even when the pane was closed before the renderer pipe drained.
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(image) = last_frame {
+                let _ = cx.update(|app| app.drop_image(image, None));
+            }
         })
         .detach();
         Some(Self {
+            #[cfg(any(windows, target_os = "macos"))]
+            stream,
             notice: None,
             status: String::new(),
             bindings: String::new(),
@@ -372,7 +468,7 @@ impl ChildPane {
             dependencies: Default::default(),
             scene: scene.to_owned(),
             modified: bp_plat::plat::file_stamp(scene).ok().flatten(),
-            embedded: false,
+            embedded: cfg!(any(windows, target_os = "macos")),
             top: 0,
             container: 0,
             frame: None,
@@ -478,7 +574,9 @@ impl ChildPane {
         if self.container != 0 {
             nc::discard_events_for(self.container);
         }
-        self.frame.is_some() || self.started.elapsed() < Duration::from_secs(15)
+        // A software GPU can take longer to compile shaders before its first frame.
+        let timeout = if cfg!(windows) { 60 } else { 15 };
+        self.ready() || self.started.elapsed() < Duration::from_secs(timeout)
     }
 }
 
@@ -504,11 +602,29 @@ pub struct Studio {
     high: bool,
     pub fallback: bool,
     status: String,
+    /// The parts drawn as simple shapes, having no 3D model; empty when every part has its own.
+    standins: String,
     blob: String,
     timer: u64,
     parked: Option<Instant>,
     width: f32,
     more: bool,
+}
+
+fn standins(r: &Value) -> String {
+    let n = r["count"].as_u64().unwrap_or(0);
+    if n == 0 {
+        return String::new();
+    }
+    let refs: Vec<&str> = r["refs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let more = if n > refs.len() as u64 { "…" } else { "" };
+    let parts = format!("{}{more}", refs.join(", "));
+    crate::i18n::tf("sexcrandr.standins", &[("n", n.into()), ("parts", parts.as_str().into())])
+}
+
+/// The corner's line: the renderer's status, which stays once a picture is done, and the parts drawn without a model.
+fn badge(status: &str, standins: &str) -> String {
+    [status, standins].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 fn pcb_key(key: &str) -> Option<&str> {
@@ -697,6 +813,16 @@ impl Backplane {
 
     pub(crate) fn studio_action(&mut self, action: &str, cx: &mut Context<Self>) {
         let st = &mut self.screens.studio;
+        #[cfg(any(windows, target_os = "macos"))]
+        if matches!(
+            action,
+            "dof" | "mat" | "light" | "dark" | "realtime" | "trace" | "ev-" | "ev+" | "f-" | "f+"
+        ) && let Some(p) = &mut st.child
+        {
+            p.stream_action(action);
+            cx.notify();
+            return;
+        }
         if action == "more" {
             st.more = !st.more;
             if let Some(frame) = st.child.as_ref().and_then(|p| p.frame) {
@@ -709,7 +835,10 @@ impl Backplane {
         if SHOTS.contains(&action)
             || matches!(action, "fit" | "ortho" | "inspector" | "export" | "copy")
         {
-            if let Some(p) = &st.child {
+            if let Some(p) = &mut st.child {
+                #[cfg(any(windows, target_os = "macos"))]
+                p.stream_action(action);
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let _ = p.commands.send(format!("{action}\n"));
                 if let Some(frame) = p.frame {
                     nc::focus(frame);
@@ -780,6 +909,7 @@ impl Backplane {
         }
         if matches!(phase, "scene" | "done") {
             st.revision = r["revision"].as_str().map(String::from);
+            st.standins = standins(&r["standins"]);
             st.missing = false;
             st.pending_revision = None;
         }
@@ -908,11 +1038,11 @@ impl Backplane {
                         }
                         st.watch(&app.tx);
                         if let Some(p) = st.child.as_mut() {
-                            let pending = p.frame.is_none();
+                            let pending = !p.ready();
                             if !p.tick() {
                                 st.fail();
                                 cx.notify();
-                            } else if pending && p.frame.is_some() {
+                            } else if pending && p.ready() {
                                 cx.notify();
                             }
                         } else if st.request != 0 {
@@ -968,11 +1098,7 @@ impl Backplane {
             // frame callback hides the native surface, and studio_tick
             // continues reaping the process until it expires.
             let st = &mut self.screens.studio;
-            if let Some(p) = st
-                .child
-                .as_mut()
-                .filter(|p| p.frame.is_some() && st.request == 0)
-            {
+            if let Some(p) = st.child.as_mut().filter(|p| p.ready() && st.request == 0) {
                 st.checking = 0;
                 p.generation = 0;
                 *p.marker.lock().unwrap() = None;
@@ -1005,7 +1131,7 @@ impl Backplane {
         };
         let thread = attach::raw_id(th["id"].as_str()?);
         let target = self.screens.attacher.target.as_ref();
-        let local = cfg!(any(target_os = "linux", windows))
+        let local = cfg!(any(target_os = "linux", windows, target_os = "macos"))
             && self.screens.offers.on_home.is_none()
             && target.is_some_and(|t| kicad_pane::local(Some(&t.addr), th))
             && kicad_pane::top_of(window).is_some()
@@ -1058,6 +1184,10 @@ impl Backplane {
         let button = |cx: &mut Context<Self>, id: &'static str, label: String| {
             div()
                 .id(id)
+                .when(crate::art::rects_on(), |d| {
+                    d.relative()
+                        .child(crate::art::probe_rect(format!("studio:{id}")))
+                })
                 .max_w_full()
                 .truncate()
                 .px_2()
@@ -1078,6 +1208,7 @@ impl Backplane {
             return None;
         }
         if let Some(p) = st.child.as_mut() {
+            #[cfg(not(any(windows, target_os = "macos")))]
             if p.bind(window, cx).is_none() {
                 st.fail();
                 return None;
@@ -1085,20 +1216,19 @@ impl Backplane {
             if p.frame.is_none() {
                 p.tick();
             }
-            if !st.missing && p.frame.is_some() && (p.generation != 0 || st.request == 0) {
+            if !st.missing && p.ready() && (p.generation != 0 || st.request == 0) {
                 let marker = p.marker.clone();
                 let scheme = crate::mousecfg::solid();
                 let config = json!({"drag":scheme.drags.map(|a| a.name()),"wheel":scheme.wheels.map(|a| a.name()),"invert":crate::mousecfg::invert(),"scale":crate::scale::s()}).to_string();
-                if config != p.bindings {
+                if !cfg!(any(windows, target_os = "macos")) && config != p.bindings {
                     let _ = p.commands.send(format!("bindings {config}\n")); // i18n-ok: child IPC
                     p.bindings = config;
                 }
                 let badge = p
                     .notice
                     .as_ref()
-                    .map(|(_, msg)| msg)
-                    .unwrap_or(&p.status)
-                    .clone();
+                    .map(|(_, msg)| msg.clone())
+                    .unwrap_or_else(|| badge(&p.status, &st.standins));
                 let mut tools = vec![
                     ("fit", t("viewer.fit"), false),
                     ("inspector", t("sexcrandr.studio"), p.inspector),
@@ -1177,6 +1307,10 @@ impl Backplane {
                     row = row.child(
                         div()
                             .id(id)
+                            .when(crate::art::rects_on(), |d| {
+                                d.relative()
+                                    .child(crate::art::probe_rect(format!("studio:{id}")))
+                            })
                             .flex_none()
                             .p_1()
                             .cursor_pointer()
@@ -1188,6 +1322,9 @@ impl Backplane {
                             .on_click(cx.listener(move |app, _, _, cx| app.studio_action(id, cx))),
                     );
                 }
+                #[cfg(any(windows, target_os = "macos"))]
+                let mut viewport = p.surface(cx);
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let mut viewport = div()
                     .relative()
                     .w_full()
@@ -1204,6 +1341,61 @@ impl Backplane {
                         )
                         .size_full(),
                     );
+                #[cfg(any(windows, target_os = "macos"))]
+                if p.inspector {
+                    let mut controls = div()
+                        .id("studio-options")
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .max_h_full()
+                        .overflow_y_scroll()
+                        .bg(c("raise"))
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .p_2()
+                        .gap_1();
+                    for options in [
+                        [
+                            ("realtime", "sexcrandr.realtime", p.stream.realtime),
+                            ("trace", "sexcrandr.trace", !p.stream.realtime),
+                        ],
+                        [
+                            ("dark", "settings.theme.dark", !p.stream.light),
+                            ("light", "settings.theme.light", p.stream.light),
+                        ],
+                        [
+                            ("mat", "sexcrandr.mat", p.stream.mat),
+                            ("dof", "sexcrandr.dof", p.stream.dof),
+                        ],
+                    ] {
+                        let mut choices = div().flex().gap_1();
+                        for (id, key, active) in options {
+                            choices = choices.child(
+                                button(cx, id, t(key)).when(active, |d| d.text_color(c("accent"))),
+                            );
+                        }
+                        controls = controls.child(choices);
+                    }
+                    for (key, value, minus, plus) in [
+                        ("sexcrandr.exposure", p.stream.exposure, "ev-", "ev+"),
+                        ("sexcrandr.aperture", p.stream.aperture, "f-", "f+"),
+                    ] {
+                        controls = controls.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(t(key))
+                                .child(div().flex_1())
+                                .child(button(cx, minus, "−".into()))
+                                .child(format!("{:.1}", value as f32 / 10.))
+                                .child(button(cx, plus, "+".into())),
+                        );
+                    }
+                    viewport = viewport.child(controls);
+                }
                 if !badge.is_empty() {
                     viewport = viewport.child(
                         div()
@@ -1329,6 +1521,9 @@ impl Backplane {
                                         .w_full()
                                         .object_fit(ObjectFit::Contain),
                                 )
+                                .when(!st.standins.is_empty(), |d| {
+                                    d.child(div().w_full().px_2().py_1().truncate().child(st.standins.clone()))
+                                })
                                 .into_any_element(),
                         );
                     }
@@ -1372,6 +1567,15 @@ impl Backplane {
 mod tests {
     use super::{Command, Studio, board_key, unchanged};
     use serde_json::json;
+    #[test]
+    fn parts_without_a_model_are_counted_and_named() {
+        assert_eq!(super::standins(&json!(null)), "");
+        assert_eq!(super::standins(&json!({"count":2,"refs":["C4","R1"]})), "No 3D model, drawn as simple shapes (2): C4, R1");
+        let note = "No 3D model, drawn as simple shapes (1): C4";
+        assert_eq!(super::badge("32 spp · OIDN", note), format!("32 spp · OIDN · {note}"));
+        assert_eq!((super::badge("", note), super::badge("32 spp · OIDN", "")), (note.into(), "32 spp · OIDN".into()));
+        assert!(super::standins(&json!({"count":14,"refs":["C4"]})).ends_with("(14): C4…"));
+    }
     #[test]
     fn studio_copy_offers_only_the_exported_png_and_reports_rejection() {
         use gpui::{Image, ImageFormat};

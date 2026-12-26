@@ -480,7 +480,46 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 .unwrap_or_else(|| (Value::Null, Value::Null));
             Ok(json!({"thread": th, "usage": usage, "combo": combo}))
         }
+        "kicad.blood.install" => {
+            let version = s(p, "version");
+            if p["consent"] != true || !crate::files::kicad::install::blood_package().is_some_and(|bp| bp.version == version && crate::files::kicad::install::is_blood_package(bp)) {
+                Err(err("Choose a KiCad Blood version and confirm the installation."))
+            } else {
+                crate::files::kicad::install::install_version(hub, true, Some(version)).await.map(|_| json!({"started":true})).map_err(|e| err(e))
+            }
+        }
         "limits.get" => {
+            // Use the same confirmation, progress and rollback actions as native Settings.
+            let blood = if p["labs"] == true || p["editors"] == true {
+                use crate::files::kicad::install;
+                let home = hub.cfg.home.clone();
+                let info = hub.info_arc();
+                let (legacy, installed, package) = tokio::task::spawn_blocking(move ||
+                    (install::legacy_on_disk(&home), install::blood_on_disk(&home), install::blood_package())
+                ).await.unwrap_or_default();
+                let progress: Value = serde_json::from_str(s(&info, "kicad.install")).unwrap_or_default();
+                let running = progress["state"] == "running" && package.is_some_and(|bp| progress["version"] == bp.version);
+                let read = |st: &crate::state::State| {
+                    let row = |session: Value| crate::present::settings::blood_try_row(
+                        st, &session, &info, package, legacy.as_deref(), installed.as_deref(), install::OFFER_BLOOD);
+                    let mut view = row(json!({}))?;
+                    // Editors shows the active runtime and optional rollback only.
+                    let cli = std::path::Path::new(s(&info, "kicad.cli")).file_name().and_then(|n| n.to_str());
+                    // Regular KiCad chosen: Go back is taking effect, or it is gone from disk and the row offers KiCad Blood again.
+                    let active = (matches!(cli, Some("blood-kicad-cli" | "blood-kicad-cli.exe"))
+                        || install::is_blood_version(s(&info, "kicad.package_version")))
+                        && st.settings.get("kicad.engine").map(String::as_str) != Some("legacy");
+                    if p["labs"] != true && !active { return None }
+                    view["active"] = json!(active);
+                    view["running"] = json!(running);
+                    if view["buttons"][0]["action"] == "kicad-blood-ask" {
+                        view["confirmation"] = row(json!({"drafts":{"@kblood":"ask"}}))?;
+                    }
+                    Some(view)
+                };
+                crate::statehost::with_state_of(hub, read)
+                    .or_else(|| crate::statehost::policies().and_then(|p| p.with_state(read))).flatten()
+            } else { None };
             let cli = if p["editors"] == true {
                 let root = root_of(hub, s(p,"thread")).await.unwrap_or_default();
                 let configured = hub.setting("tscircuit.path").await.unwrap_or_default();
@@ -500,9 +539,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 if !d.is_empty() { d } else { setting_of("tz.machine") }
             };
             Ok(json!({
+                "blood": blood,
                 "kicadCodeSupported": crate::agents::mcp::pilot::SUPPORTED,
                 "kicadCode": setting_of(crate::agents::mcp::kicad_code::SETTING) == "on" && crate::agents::mcp::pilot::SUPPORTED,
-                "edaBackend": setting_of("eda.backend"), "tscircuitCli": cli,
+                "kicadEngine": setting_of("kicad.engine"), "edaBackend": setting_of("eda.backend"), "tscircuitCli": cli,
                 "budgetDefault": budget_default,
                 "quotaFiveHour": quota_five_hour,
                 "quotaWeekly": quota_weekly,
@@ -605,6 +645,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 Ok(q) => rpc(hub, c, m, q).await.map(|r| json!({"result": r["result"]})),
                 Err(e) => Err(e),
             }
+        }
+        // A large scene can carry a million polygon vertices. Move the result out of the RPC envelope.
+        "kicad.blood.scene" | "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.blood.review_focus" => {
+            rpc(hub, c, m, p.clone()).await.map(|mut r| r["result"].take())
         }
         // feature "mgmt": the management panels (docs/MANAGEMENT.md) and the design checks, the same calls the desktop makes; a BOM edit from the
         // phone is the person's, as the desktop's (kicad/bomedit.rs)
@@ -1330,7 +1374,7 @@ pub(crate) fn browser_requests(th: &str, p: &Value) -> Result<Vec<Value>, String
 pub fn wants_raw(b: &[u8]) -> bool { b.len() > 7 && (0xA0..=0xB7).contains(&b[0]) && b[1] == 1 && b[2..7] == [0x64, b'p', b'l', b'o', b't'] }
 pub fn wants_value(v: &Value, sheets: bool) -> bool {
     if s(v, "t") == "sheets" { return sheets }
-    matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout") || (s(v, "t") == "d" && s(v, "k") == "btw")
+    matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout") || (s(v, "t") == "d" && matches!(s(v, "k"), "btw" | "kicad.review.focus"))
 }
 
 /// `composer.run {thread, text}`: the draft is one of `hello.commands`, run the way the desktop runs it (session/composer.rs). The answer's `kind` says what became of it: `btw` (a side
@@ -1594,6 +1638,7 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
     }
     let clean = match key {
         crate::agents::mcp::kicad_code::SETTING if matches!(val, "on" | "off") => val.to_owned(),
+        "kicad.engine" if matches!(val, "auto" | "blood" | "legacy") => val.to_owned(),
         "eda.backend" if matches!(val, "auto" | "kicad" | "tscircuit") => val.to_owned(),
         k if k == crate::agents::budget::DEFAULT_KEY => crate::agents::budget::validate_input(val)?,
         k if k == crate::agents::quota::FIVE_HOUR_KEY || k == crate::agents::quota::WEEKLY_KEY => {

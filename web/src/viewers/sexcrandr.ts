@@ -1,6 +1,7 @@
 import { mediaCopyButton } from "../media-copy";
 import { t, trs } from "../i18n";
 import type { HubClient } from "../ws";
+import { liveStudio } from "./studio-live";
 
 interface Reply {
   phase: string;
@@ -10,6 +11,16 @@ interface Reply {
   job?: string;
   blob?: string;
   revision?: string;
+  standins?: Standins | null;
+}
+
+/** Parts the scene draws as simple shapes, having no 3D model of them. */
+export interface Standins { count: number; refs: string[] }
+
+export function standinsText(s?: Standins | null): string {
+  if (!s?.count) return "";
+  const parts = s.refs.join(", ") + (s.count > s.refs.length ? "…" : "");
+  return t("sexcrandr.standins", "No 3D model, drawn as simple shapes ({n}): {parts}", { n: s.count, parts });
 }
 
 // Resolve the requested board before choosing a renderer. Split may start
@@ -57,9 +68,35 @@ export async function watchScene(
   }
 }
 
-// Only an explicit capability miss selects the old mesh. A busy GPU or a broken
-// connection keeps the studio visible and retryable.
+/** The board's 3D view: a live camera, or preset stills from a hub whose renderer predates one. */
 export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb: string) {
+  let view: ReturnType<typeof stills> = liveStudio(parent, hub, thread, pcb, captureProgress, standinsText);
+  let dead = false;
+  return {
+    start(onFallback: () => void) {
+      view.start(() => {
+        if (dead) return;
+        view.destroy();
+        view = stills(parent, hub, thread, pcb);
+        view.start(() => {
+          view.destroy();
+          const note = document.createElement("div");
+          note.className = "bp-studio-none";
+          note.setAttribute("role", "status");
+          note.textContent = t("sexcrandr.phone.unavailable", "This hub needs SexyRendr, KiCad and the scene preparation tools.");
+          parent.append(note);
+          view = { start() {}, fit() {}, destroy: () => note.remove() };
+          onFallback();
+        });
+      });
+    },
+    fit: () => view.fit(),
+    destroy() { dead = true; view.destroy(); },
+  };
+}
+
+// A busy GPU or a broken connection keeps the studio visible and retryable.
+function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string) {
   const box = document.createElement("div");
   box.className = "bp-studio";
   const bar = document.createElement("div");
@@ -220,7 +257,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       image.hidden = save.hidden = copy.hidden = false;
       revision = r.revision;
       if (!live) fit();
-      status.textContent = "";
+      status.textContent = standinsText(r.standins);
     } catch {
       revision = attempted ?? revision;
       status.textContent = t("sexcrandr.phone.error", "Render failed");

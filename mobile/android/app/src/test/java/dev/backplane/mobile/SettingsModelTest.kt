@@ -25,4 +25,124 @@ class SettingsModelTest {
         assertEquals(SettingsSectionId.ABOUT, SettingsSectionId.canonical("developer"))
         assertNull(SettingsSectionId.canonical("unknown.page"))
     }
+
+    @Test
+    fun bloodActionResolvesInstallEngineAndMissingOffer() {
+        assertNull(bloodAction(null))
+        val ask = BloodOffer(
+            label = "KiCad Blood (Experimental)",
+            note = "An experimental version...",
+            active = false,
+            running = false,
+            buttons = listOf(BloodButton("Install", "kicad-blood-ask", "")),
+            confirmNote = "Downloads experimental KiCad Blood 10.99.0-bp.18.0...",
+            confirmVersion = "10.99.0-bp.18.0",
+            confirmLabel = "Install",
+        )
+        assertEquals(
+            BloodAction.Install("Install", "10.99.0-bp.18.0", "Downloads experimental KiCad Blood 10.99.0-bp.18.0...", "Install"),
+            bloodAction(ask),
+        )
+        assertNull(bloodAction(ask.copy(confirmVersion = "")))
+        val back = BloodOffer(
+            label = "KiCad Blood (Experimental)",
+            note = "Using experimental KiCad Blood 10.99.0-bp.18.0.",
+            active = true,
+            running = false,
+            buttons = listOf(BloodButton("Go back to 10.99.0-bp.17.3", "setting", "kicad.engine=legacy")),
+        )
+        assertEquals(BloodAction.Engine("Go back to 10.99.0-bp.17.3", "legacy"), bloodAction(back))
+        val use = back.copy(active = false, buttons = listOf(BloodButton("Use KiCad Blood", "setting", "kicad.engine=auto")))
+        assertEquals(BloodAction.Engine("Use KiCad Blood", "auto"), bloodAction(use))
+        assertNull(bloodAction(back.copy(running = true, buttons = emptyList())))
+    }
+
+    @Test
+    fun labsSearchFindsKicadBlood() {
+        val entries = SettingsCatalog.searchEntries(SettingsCapabilities(editors = true))
+        val hits = SettingsCatalog.search("KiCad Blood", entries)
+        assertEquals("kicad-blood", hits.firstOrNull()?.entry?.rowId)
+        assertEquals(SettingsSectionId.LABS, hits.firstOrNull()?.entry?.section)
+    }
+
+    @Test
+    fun reconcileBloodOfferHandlesOlderHubSwitchAndInstallGaps() {
+        val prevBlood = BloodOffer(
+            label = "KiCad Blood (Experimental)",
+            note = "Using experimental KiCad Blood 10.99.0-bp.18.0.",
+            active = true,
+            running = false,
+            buttons = listOf(BloodButton("Go back to 10.99.0-bp.17.3", "setting", "kicad.engine=legacy")),
+        )
+        val legacyReady = prevBlood.copy(
+            active = false,
+            buttons = listOf(BloodButton("Use KiCad Blood", "setting", "kicad.engine=auto")),
+        )
+        val running = prevBlood.copy(active = false, running = true, buttons = emptyList())
+
+        // 1. Nil from an older hub: shows nothing and never polls.
+        assertEquals(
+            BloodRowState(shown = null, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(previous = null, incoming = null, pending = BloodPending.NONE, elapsedMs = 0L),
+        )
+
+        // 2. Nil row after a switch ("Go back"): keeps previous at 400ms then 1500ms, drops at 60s, settles on Use KiCad Blood.
+        assertEquals(
+            BloodRowState(shown = prevBlood, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_FAST_MS),
+            reconcileBloodOffer(prevBlood, incoming = null, pending = BloodPending.SWITCH_TO_LEGACY, elapsedMs = 1_000L),
+        )
+        assertEquals(
+            BloodRowState(shown = prevBlood, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_SLOW_MS),
+            reconcileBloodOffer(prevBlood, incoming = null, pending = BloodPending.SWITCH_TO_LEGACY, elapsedMs = 6_000L),
+        )
+        assertEquals(
+            BloodRowState(shown = null, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(prevBlood, incoming = null, pending = BloodPending.SWITCH_TO_LEGACY, elapsedMs = BLOOD_WAIT_TIMEOUT_MS),
+        )
+        assertEquals(
+            BloodRowState(shown = legacyReady, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(prevBlood, incoming = legacyReady, pending = BloodPending.SWITCH_TO_LEGACY, elapsedMs = 1_200L),
+        )
+
+        // 3. Nil row after an install: polls at 1500ms while running, keeps last row during post-install nil gap, drops at 60s, settles on active Blood.
+        assertEquals(
+            BloodRowState(shown = running, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_SLOW_MS),
+            reconcileBloodOffer(prevBlood, incoming = running, pending = BloodPending.INSTALL, elapsedMs = 90_000L),
+        )
+        assertEquals(
+            BloodRowState(shown = running, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_FAST_MS),
+            reconcileBloodOffer(running, incoming = null, pending = BloodPending.INSTALL, elapsedMs = 800L),
+        )
+        assertEquals(
+            BloodRowState(shown = null, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(running, incoming = null, pending = BloodPending.INSTALL, elapsedMs = BLOOD_WAIT_TIMEOUT_MS),
+        )
+        assertEquals(
+            BloodRowState(shown = prevBlood, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(running, incoming = prevBlood, pending = BloodPending.INSTALL, elapsedMs = 1_600L),
+        )
+
+        // 4. Failed install settles immediately so "Try again" is enabled (both after a running row and on fast failure with changed note).
+        val preInstall = prevBlood.copy(
+            active = false,
+            note = "An experimental version of KiCad.",
+            buttons = listOf(BloodButton("Install", "kicad-blood-ask", "")),
+        )
+        val failedInstall = preInstall.copy(
+            note = "Download failed: connection reset",
+            buttons = listOf(BloodButton("Try again", "kicad-blood-ask", "")),
+        )
+        assertEquals(
+            BloodRowState(shown = failedInstall, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(running, incoming = failedInstall, pending = BloodPending.INSTALL, elapsedMs = 400L),
+        )
+        assertEquals(
+            BloodRowState(shown = failedInstall, keepPolling = false, settled = true, nextDelayMs = 0L),
+            reconcileBloodOffer(preInstall, incoming = failedInstall, pending = BloodPending.INSTALL, elapsedMs = 400L),
+        )
+        assertEquals(
+            BloodRowState(shown = preInstall, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_FAST_MS),
+            reconcileBloodOffer(preInstall, incoming = preInstall, pending = BloodPending.INSTALL, elapsedMs = 400L),
+        )
+    }
 }

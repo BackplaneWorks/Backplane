@@ -859,15 +859,136 @@ internal fun SettingsSubScreen(
                     var enabled by remember { mutableStateOf(false) }
                     var saving by remember { mutableStateOf(false) }
                     var note by remember { mutableStateOf("Loading…") }
+                    var blood by remember { mutableStateOf<BloodOffer?>(null) }
+                    var bloodBusy by remember { mutableStateOf(false) }
+                    var bloodError by remember { mutableStateOf("") }
+                    var bloodConfirm by remember { mutableStateOf<BloodAction.Install?>(null) }
+                    var bloodPending by remember { mutableStateOf(BloodPending.NONE) }
+                    var bloodPollEpoch by remember { mutableStateOf(0) }
                     val detail = Msg.mobile_kicad_code_detail
                     val scope = rememberCoroutineScope()
+                    suspend fun reloadLabs(pending: BloodPending = bloodPending, elapsedMs: Long = 0L): BloodRowState? {
+                        var state: BloodRowState? = null
+                        runCatching { DataClient.labsConfig() }.onSuccess { cfg ->
+                            supported = cfg.kicadCodeSupported
+                            enabled = cfg.kicadCode
+                            note = if (cfg.kicadCodeSupported) detail else Msg.mobile_kicad_code_linux
+                            val s = reconcileBloodOffer(blood, cfg.blood, pending, elapsedMs)
+                            blood = s.shown
+                            if (s.settled && pending != BloodPending.NONE) {
+                                bloodPending = BloodPending.NONE
+                                bloodBusy = false
+                            }
+                            state = s
+                        }.onFailure { note = it.message ?: Msg.mobile_kicad_code_load }
+                        return state
+                    }
                     LaunchedEffect(DataClient.conn) {
                         supported = false
-                        runCatching { DataClient.labsConfig() }.onSuccess { (available, on) ->
-                            supported = available
-                            enabled = on
-                            note = if (available) detail else Msg.mobile_kicad_code_linux
-                        }.onFailure { note = it.message ?: Msg.mobile_kicad_code_load }
+                        reloadLabs(bloodPending, 0L)
+                    }
+                    LaunchedEffect(bloodPending, bloodPollEpoch, blood?.running) {
+                        val activePending = bloodPending
+                        if (activePending == BloodPending.NONE && blood?.running != true) return@LaunchedEffect
+                        var gapStartMs = android.os.SystemClock.elapsedRealtime()
+                        var nextDelay = if (blood?.running == true) BLOOD_POLL_SLOW_MS else BLOOD_POLL_FAST_MS
+                        while (true) {
+                            kotlinx.coroutines.delay(nextDelay)
+                            val elapsed = android.os.SystemClock.elapsedRealtime() - gapStartMs
+                            val s = reloadLabs(activePending, elapsed)
+                            if (s == null) {
+                                if (elapsed >= BLOOD_WAIT_TIMEOUT_MS) {
+                                    bloodPending = BloodPending.NONE
+                                    bloodBusy = false
+                                    break
+                                }
+                                nextDelay = BLOOD_POLL_SLOW_MS
+                                continue
+                            }
+                            if (s.shown?.running == true) {
+                                gapStartMs = android.os.SystemClock.elapsedRealtime()
+                            }
+                            if (!s.keepPolling) break
+                            nextDelay = s.nextDelayMs
+                        }
+                    }
+                    blood?.let { offer ->
+                        val act = bloodAction(offer)
+                        val title = offer.label.ifBlank { Msg.settings_kicad_blood_label }
+                        val sub = bloodError.ifBlank { offer.note }
+                        val disabled = bloodBusy || bloodPending != BloodPending.NONE
+                        SettingsCard(modifier = anchorMod("kicad-blood")) {
+                            SettingsBlockRow(title, sub, highlighted = isLit("kicad-blood")) {
+                                if (act != null) {
+                                    val btnLabel = when (act) {
+                                        is BloodAction.Engine -> when {
+                                            act.engine == "auto" -> Msg.settings_kicad_blood_use
+                                            act.engine == "legacy" && act.label.startsWith("Go back to ") ->
+                                                Msg.settings_kicad_blood_back(act.label.removePrefix("Go back to "))
+                                            else -> act.label
+                                        }
+                                        is BloodAction.Install -> act.label
+                                    }
+                                    Button(
+                                        onClick = {
+                                            if (disabled) return@Button
+                                            when (act) {
+                                                is BloodAction.Install -> bloodConfirm = act
+                                                is BloodAction.Engine -> {
+                                                    bloodBusy = true; bloodError = ""
+                                                    val nextPending = if (act.engine == "legacy") BloodPending.SWITCH_TO_LEGACY else BloodPending.SWITCH_TO_BLOOD
+                                                    scope.launch {
+                                                        val res = runCatching { DataClient.setKicadEngine(act.engine) }
+                                                        if (res.isSuccess) {
+                                                            bloodPending = nextPending
+                                                            bloodPollEpoch += 1
+                                                            val s = reloadLabs(nextPending, 0L)
+                                                            if (s?.settled == true) bloodBusy = false
+                                                        } else {
+                                                            bloodError = res.exceptionOrNull()?.message ?: ""
+                                                            reloadLabs(BloodPending.NONE, 0L)
+                                                            bloodBusy = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        enabled = !disabled,
+                                        modifier = Modifier.testTag("kicad.blood.action"),
+                                    ) { Text(btnLabel) }
+                                }
+                            }
+                        }
+                    }
+                    bloodConfirm?.let { pending ->
+                        AlertDialog(
+                            onDismissRequest = { bloodConfirm = null },
+                            title = { Text(Msg.settings_kicad_blood_try_ask) },
+                            text = { Text("${pending.confirmNote}\n\n${Msg.settings_kicad_blood_hub_note}") },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    bloodConfirm = null
+                                    if (bloodBusy || bloodPending != BloodPending.NONE) return@TextButton
+                                    bloodBusy = true; bloodError = ""
+                                    scope.launch {
+                                        val res = runCatching { DataClient.installBlood(pending.version) }
+                                        if (res.isSuccess) {
+                                            bloodPending = BloodPending.INSTALL
+                                            bloodPollEpoch += 1
+                                            val s = reloadLabs(BloodPending.INSTALL, 0L)
+                                            if (s?.settled == true) bloodBusy = false
+                                        } else {
+                                            bloodError = res.exceptionOrNull()?.message ?: ""
+                                            reloadLabs(BloodPending.NONE, 0L)
+                                            bloodBusy = false
+                                        }
+                                    }
+                                }) { Text(pending.confirmLabel) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { bloodConfirm = null }) { Text(Msg.common_cancel) }
+                            },
+                        )
                     }
                     SettingsCard(modifier = anchorMod("kicad-code")) {
                         SettingsBlockRow(Msg.mobile_kicad_code_title, note, highlighted = isLit("kicad-code")) {

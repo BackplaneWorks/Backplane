@@ -101,6 +101,8 @@ pub fn admit(prev: Option<&Doc>, new: Doc, now: u64) -> Result<Doc, String> {
 pub fn choose<'a>(doc: &'a Doc, compiled: &Package, hub: &str, now: u64, os_have: &str) -> Option<&'a Pin> {
     if doc.expires <= now { return None }
     let p = doc.pins.iter().find(|p| p.platform == compiled.platform)?;
+    // Never let a feed pin switch between regular KiCad (17.x) and Blood (18.0+).
+    if !doc.test && install::is_blood_version(&p.version) != install::is_blood_package(compiled) { return None }
     if !install::older_than(compiled.version, &p.version) && !doc.test { return None }
     if rel::Ver::parse(&p.min_hub).newer(&rel::Ver::parse(hub)) { return None }
     let below = install::os_floor(compiled).and_then(|(name, f)| install::below(name, if p.min_os.is_empty() { f } else { &p.min_os }, os_have));
@@ -112,7 +114,8 @@ pub fn choose<'a>(doc: &'a Doc, compiled: &Package, hub: &str, now: u64, os_have
 pub fn package_of(p: &Pin, c: &'static Package) -> &'static Package {
     let s = |x: &str| -> &'static str { Box::leak(x.to_string().into_boxed_str()) };
     let caps: Vec<&'static str> = p.caps.iter().map(|c| s(c)).collect();
-    Box::leak(Box::new(Package { platform: c.platform, version: s(&p.version), release: s(&p.release), asset: s(&p.asset), sha256: s(&p.sha256), format: c.format, cli: c.cli, size: p.size,
+    let cli = install::cli_for(c.platform, install::is_blood_version(&p.version));
+    Box::leak(Box::new(Package { platform: c.platform, version: s(&p.version), release: s(&p.release), asset: s(&p.asset), sha256: s(&p.sha256), format: c.format, cli, size: p.size,
         caps: Box::leak(caps.into_boxed_slice()), min_os: Box::leak(p.min_os.clone().into_boxed_slice()) }))
 }
 
@@ -124,7 +127,7 @@ impl Feed {
     pub const fn new() -> Feed { Feed { doc: None, taken: None, hub: String::new(), last_try: 0, test: false } }
     /// The pin taken for `compiled`'s platform while its document is unexpired and it is still newer than `compiled`.
     pub fn taken(&self, compiled: &Package, now: u64) -> Option<&'static Package> {
-        self.taken.filter(|(p, exp)| p.platform == compiled.platform && *exp > now && (self.test || install::older(compiled.version, p))).map(|(p, _)| p)
+        self.taken.filter(|(p, exp)| p.platform == compiled.platform && *exp > now && (self.test || (install::is_blood_package(p) == install::is_blood_package(compiled) && install::older(compiled.version, p)))).map(|(p, _)| p)
     }
     /// Take `doc` (opened) when `admit` lets it replace the last good one: keep it, and the pin it gives a hub on `here` (this computer's compiled
     /// pin; None: none is published for it) and `os_have`. Ok((whether the pin taken changed, what to log)).
@@ -415,5 +418,27 @@ mod tests {
             if no.is_null() { b.as_object_mut().unwrap().remove("expires"); } else { b["expires"] = no.clone(); }
             assert!(open(&seal(&serde_json::to_vec(&b).unwrap(), &pair(3), "k1"), &keys()).unwrap_err().contains("no expiry"), "expires {no}");
         }
+    }
+
+    #[test] fn a_feed_pin_never_switches_between_regular_and_blood_and_picks_its_own_launcher() {
+        let blood_doc = open(&seal(&body(5, 2_000_000_000, serde_json::json!({
+            "linux-x86_64": entry("linux-x86_64", "10.99.0-bp.18.1"),
+            "windows-x86_64": entry("windows-x86_64", "10.99.0-bp.18.1"),
+        })), &pair(3), "k1"), &keys()).unwrap();
+        // Regular compiled pin refuses a Blood feed pin
+        assert_eq!(choose(&blood_doc, &install::LINUX, "0.18.0", NOW, ""), None);
+        assert_eq!(choose(&blood_doc, &install::WINDOWS, "0.18.0", NOW, ""), None);
+        // Blood compiled pin takes a newer Blood feed pin and gets the Blood launcher
+        let lp = choose(&blood_doc, &install::LINUX_BLOOD, "0.18.0", NOW, "").expect("linux blood pin");
+        assert_eq!(package_of(lp, &install::LINUX_BLOOD).cli, "bin/blood-kicad-cli");
+        assert_eq!(package_of(lp, &install::LINUX).cli, "bin/blood-kicad-cli", "launcher comes from the pin kind, not compiled.cli");
+        let wp = choose(&blood_doc, &install::WINDOWS_BLOOD, "0.18.0", NOW, "").expect("windows blood pin");
+        assert_eq!(package_of(wp, &install::WINDOWS_BLOOD).cli, "bin/blood-kicad-cli.exe");
+        assert_eq!(package_of(wp, &install::WINDOWS).cli, "bin/blood-kicad-cli.exe");
+        // Blood compiled pin refuses a regular feed pin
+        let reg_doc = open(&good(6), &keys()).unwrap();
+        assert_eq!(choose(&reg_doc, &install::LINUX_BLOOD, "0.18.0", NOW, ""), None);
+        let rp = choose(&reg_doc, &install::LINUX, "0.18.0", NOW, "").expect("linux regular pin");
+        assert_eq!(package_of(rp, &install::LINUX_BLOOD).cli, "bin/kicad-cli", "regular pin always gets bin/kicad-cli");
     }
 }

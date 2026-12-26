@@ -1459,6 +1459,12 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list(&js
     assert_eq!(ag.kicad_gate_take(T3, &twin, "kiapi.common.commands.GetItems").await.unwrap(), board); assert!(lock_now(&ag, &name).await["holder"].is_null(), "a read takes no lock");
     assert_eq!(ag.kicad_gate_take(T1, &twin, write).await.unwrap(), board); assert_eq!(lock_now(&ag, &name).await["holder"]["id"], T1);
     assert!(ag.kicad_gate_take(T3, &twin, write).await.unwrap_err().contains(T1));
+    // a write of the board's file by an agent's own call (a stackup) takes a free lock too, and never another thread's
+    let why = ag.doc_gate_take(T3, &board).await.unwrap_err(); assert!(why.contains(T1) && why.contains("read only"), "{why}");
+    let sheet = format!("{root}/boards/main/main.kicad_sch"); let sheet_lock = crate::files::kicad::canonical::doc_lock(&sheet);
+    assert!(lock_now(&ag, &sheet_lock).await["holder"].is_null());
+    ag.doc_gate_take(T3, &sheet).await.unwrap(); assert_eq!(lock_now(&ag, &sheet_lock).await["holder"]["id"], T3);
+    assert_eq!(ag.doc_locks_free(T3).await.len(), 1, "and the end of the turn frees it");
     // the plan's approval stays the person's, whatever tool carries it, and is refused before any lock is taken
     let sch = format!("{root}/boards/main/main.kicad_sch");
     for (ty, msg) in [("kiapi.backplane.plan.ApprovePlan", json!({})), ("kiapi.common.commands.RunAction", json!({"action": "pcbnew.Plan.accept"}))] {
@@ -2552,3 +2558,53 @@ async fn agents_advance_checkpoint_off_lock_parity_and_single_flight_preload() {
 mod human_waits;
 mod parts;
 mod retry;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires BACKPLANE_KICAD_BLOOD and BLOOD_TEST_BOARD in an isolated folder"]
+async fn review_view_mcp_png_and_browser_focus() {
+    let board = std::fs::canonicalize(std::env::var("BLOOD_TEST_BOARD").unwrap()).unwrap();
+    let root = board.parent().unwrap();
+    let sd = dir("review-bin");
+    perf_standin(&sd, 1);
+    let (hub, ag, _home, _work) = start("review", |_| base_log(root, 1, ""), |_| Cli::standin(&sd)).await;
+    hub.register_rpc(Arc::new(crate::files::kicad::ipc::IpcRpc));
+    let mut out = hub.attach(caller().client);
+    let method = "kicad.blood.review_focus";
+    let params = json!({"root":root, "path":board});
+    assert_eq!(rpc(&hub, method, params.clone()).await["result"]["active"], false);
+    let (_, reply) = rpc_mcp(
+        &ag,
+        T1,
+        "",
+        "tools/call",
+        json!({
+            "name":"viewer_render",
+            "arguments":{"path":board, "width":900, "inline":false, "review_view":{
+                "nets":["GND*"], "footprints":["U*"], "sync_editor":true,
+                "callouts":[{"net":"GND","label":"Check return current"}]
+            }}
+        }),
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let meta: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["renderer"], "blood-render-view", "{meta}");
+    assert_eq!(meta["editor_sync"]["web_clients"], 1, "{meta}");
+    assert!(Path::new(meta["paths"][0].as_str().unwrap()).is_file());
+    let mut pushed = Value::Null;
+    while let Ok(frame) = out.try_recv() {
+        if let crate::hub::Out::Value(v) = frame {
+            if v["k"] == "kicad.review.focus" {
+                pushed = v["v"].clone();
+            }
+        }
+    }
+    assert_eq!(pushed["active"], true);
+    assert_eq!(pushed["nets"], json!(["GND*"]));
+    assert_eq!(pushed, rpc(&hub, method, params.clone()).await["result"]);
+    let clear = rpc(&hub, method, json!({"root":root,"path":board,"clear":true})).await;
+    assert_eq!(clear["result"]["active"], false, "{clear}");
+    assert_eq!(rpc(&hub, method, params).await["result"]["active"], false);
+    hub.detach(caller().client);
+    ag.shutdown();
+}

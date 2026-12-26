@@ -109,6 +109,7 @@ export class HubRpcError extends Error {
 }
 
 interface PendingCall {
+  scene: boolean;
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   timer: number;
@@ -187,6 +188,7 @@ export class HubClient {
         reject(new Error(`RPC timeout: ${method}`));
       }, timeoutMs);
       this.pending.set(id, {
+        scene: method === "kicad.blood.scene",
         resolve: DEV_PROFILE ? (v: unknown) => { devRecord("rpc." + method, performance.now() - t0); (resolve as (v: unknown) => void)(v); } : resolve as (v: unknown) => void,
         reject,
         timer,
@@ -276,7 +278,11 @@ export class HubClient {
           let raw: Uint8Array;
           try {
             const b = new Uint8Array(ev.data);
-            raw = this.replies ? this.replies.reply(b, (x, max) => this.inflater!.feed(x, max)) : this.inflater.feed(b);
+            // Large copper pours can have over a million vertices in one
+            // scene. Keep the default cap outside a pending scene request,
+            // and always respect the patch decoder's smaller explicit cap.
+            const limit = [...this.pending.values()].some(p => p.scene) ? 64 << 20 : undefined;
+            raw = this.replies ? this.replies.reply(b, (x, max) => this.inflater!.feed(x, max ?? limit)) : this.inflater.feed(b, limit);
           } catch {
             // Broken deflate stream: close and reconnect.
             ws.close();

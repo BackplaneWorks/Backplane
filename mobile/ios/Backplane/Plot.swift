@@ -657,9 +657,14 @@ final class PlotStore {
         if let o = disk, let key = o["key"] as? String { accept = [key]; showDisk(o, key) }
         disk = nil
     }
+    private static func isAbsPath(_ p: String) -> Bool {
+        if p.hasPrefix("/") || p.hasPrefix("\\\\") { return true }
+        let u = Array(p.utf8)
+        return u.count >= 3 && ((u[0] >= 65 && u[0] <= 90) || (u[0] >= 97 && u[0] <= 122)) && u[1] == 58 && (u[2] == 47 || u[2] == 92)
+    }
     /// The keys a view shows by the hub's rule (kicad/watch.rs `key`), for a hub that does not answer them.
     static func keys(kind: String, root: String, path: String) -> [String] {
-        let p = path.isEmpty || path.hasPrefix("/") ? path : root + "/" + path
+        let p = path.isEmpty || isAbsPath(path) ? path : root + "/" + path
         let k = { (n: Int, q: String) in "\(n)|\(root)|\(q)" }
         switch kind {
         case "board": return [k(0, p)]

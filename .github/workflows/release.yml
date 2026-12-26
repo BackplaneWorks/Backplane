@@ -172,11 +172,23 @@ jobs:
             else export BACKPLANE_TELEMETRY_URL=https://backplaneworks.com/api/v1/events BACKPLANE_TELEMETRY_KID="$TM_KID" BACKPLANE_TELEMETRY_KEY="$TM_KEY"; echo "telemetry baked (key id only: $TM_KID)"; fi
           fi
           unset TM_KID TM_KEY
+          # Windows installs the guard alone at the shortcut target. Keep its CRT
+          # static even though the rest of the build carries the runtime DLLs.
+          build_guard() (
+            cd native/guard || exit 1
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              target=x86_64-pc-windows-msvc
+              RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" cargo build --release --target "$target" || exit 1
+              mkdir -p target/release && cp "target/$target/release/backplane.exe" target/release/
+            else
+              cargo build --release
+            fi
+          )
           # On low-core hosted runners (e.g. 3-core macos-latest), running 4 simultaneous release/LTO builds thrashes CPU & RAM.
           # Stage the two small crates (guard, voice) first when cores <= 4, then build host + gpui; self-hosted / >4-core runners build all 4 at once.
           cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
           if [ "$cores" -le 4 ]; then
-            (cd native/guard && cargo build --release) & g=$!
+            build_guard & g=$!
             (cd native/voice && cargo build --release --bin backplane-voice) & v=$!
             wait $g; rg=$?; wait $v; rv=$?; [ $((rg | rv)) -eq 0 ] || exit 1
             # Avoid overlapping the hub's thin LTO and the client's fat LTO on
@@ -193,7 +205,7 @@ jobs:
             (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh) & a=$!
             # the client with the embedded Chromium (feature cef) on every platform; its runtime is packaged beside it below (docs/browser-gpui-cef.md)
             (cd native/gpui && cargo build --release --features cef) & b=$!
-            (cd native/guard && cargo build --release) & g=$!   # the guard: it starts the hub, updates it and brings it back (docs/deploy.md)
+            build_guard & g=$!   # the guard: it starts the hub, updates it and brings it back (docs/deploy.md)
             (cd native/voice && cargo build --release --bin backplane-voice) & v=$!   # dictation's helper: the hub runs it from beside itself (voice/session.rs)
             wait $a; ra=$?; wait $b; rb=$?; wait $g; rg=$?; wait $v; rv=$?; exit $((ra | rb | rg | rv))
           fi
@@ -491,7 +503,19 @@ jobs:
           [ -s $d/assets/icons.json ] && [ "$(ls $d/assets/cat-rigs | wc -l)" -ge 576 ] || { echo "::error::assets/icons.json or assets/cat-rigs missing from the archive"; exit 1; }
           git rev-parse HEAD > $d/COMMIT
           scripts/licenses.sh $d ${{ matrix.target }} build/licenses/rust   # licenses/: every third-party notice (deploy/licenses/README.md)
+          vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')
+          tools="$(cygpath -u "$vs")/VC"
+          ver=$(tr -d '\r\n' < "$tools/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt")
+          imports=$(MSYS2_ARG_CONV_EXCL='*' "$tools/Tools/MSVC/$ver/bin/Hostx64/x64/dumpbin.exe" /dependents "$d/backplane.exe")
+          echo "$imports"
+          grep -qi 'kernel32[.]dll' <<< "$imports" || exit 1
+          if grep -Eqi 'vcruntime|msvcp[0-9]' <<< "$imports"; then
+            echo "::error::The standalone Windows guard requires the Visual C++ runtime"
+            exit 1
+          fi
+          scripts/windows-redist.sh "$d"
           for f in backplane-hub.exe backplane-gpui.exe backplane.exe bp-sh.exe backplane-voice.exe silero_vad.onnx backplane-browser.exe backplane-step2glb.exe COMMIT assets/icons.json assets/cat-rigs kistack/REVISION \
+                   vcruntime140.dll vcruntime140_1.dll msvcp140.dll licenses/msvc/Redist.txt \
                    licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/silero-vad/LICENSE licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt \
                    libcef.dll chrome_elf.dll icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html; do
             [ -e "$d/$f" ] || { echo "::error::$f missing from the windows-x64 archive"; exit 1; }; done

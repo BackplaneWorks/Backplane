@@ -338,6 +338,34 @@ def _meniscus(vias, start, shape, mm_per_px, support=None):
     return depth
 
 
+def plot_layers(pcb_path, out_dir, kicad_cli):
+    """Plot the six faces' layers to one PDF. Needs nothing from the board but its file."""
+    pdf_path = out_dir / "_layers.pdf"
+    layers_arg = "F.Cu,F.Mask,F.SilkS,B.Cu,B.Mask,B.SilkS"
+    subprocess.run(
+        [
+            kicad_cli,
+            "pcb",
+            "export",
+            "pdf",
+            "--mode-multipage",
+            "--layers",
+            layers_arg,
+            "--black-and-white",
+            "--subtract-soldermask",
+            "--no-property-popups",
+            "--drill-shape-opt",
+            "2",
+            "-o",
+            str(pdf_path),
+            str(pcb_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return pdf_path
+
+
 def _strip_rows(px_w: int, overlap: int) -> int:
     """Rows of output per strip. A strip also computes `overlap` rows on both sides.
 
@@ -356,7 +384,7 @@ def _strip_rows(px_w: int, overlap: int) -> int:
     return min(256, int(rows)) if worth else 256
 
 
-def raster_layers(pcb_path, out_dir, bbox_mm, kicad_cli, max_dim_px):
+def raster_layers(pcb_path, out_dir, bbox_mm, kicad_cli, max_dim_px, plot=None):
     """Rasterize all pages on a single worker, independent of assembly geometry."""
     x0, y0, x1, y1 = bbox_mm
     w_mm = max(1.0, x1 - x0)
@@ -373,29 +401,7 @@ def raster_layers(pcb_path, out_dir, bbox_mm, kicad_cli, max_dim_px):
     scale_x = px_w / (w_mm * MM_TO_PT)
     scale_y = px_h / (h_mm * MM_TO_PT)
 
-    pdf_path = out_dir / "_layers.pdf"
-    layers_arg = "F.Cu,F.Mask,F.SilkS,B.Cu,B.Mask,B.SilkS"
-    subprocess.run(
-        [
-            kicad_cli,
-            "pcb",
-            "export",
-            "pdf",
-            "--mode-multipage",
-            "--layers",
-            layers_arg,
-            "--black-and-white",
-            "--subtract-soldermask",
-            "--drill-shape-opt",
-            "2",
-            "-o",
-            str(pdf_path),
-            str(pcb_path),
-        ],
-        check=True,
-        capture_output=True,
-    )
-
+    pdf_path = plot.result() if plot else plot_layers(pcb_path, out_dir, kicad_cli)
     clip = pymupdf.Rect(x0 * MM_TO_PT, y0 * MM_TO_PT, x1 * MM_TO_PT, y1 * MM_TO_PT)
     mat = pymupdf.Matrix(scale_x, scale_y)
 

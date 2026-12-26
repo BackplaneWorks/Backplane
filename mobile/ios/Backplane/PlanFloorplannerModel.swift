@@ -681,14 +681,21 @@ enum PlanFloorplannerLogic {
         return (b.n ?? 0, tone)
     }
 
+    private static func isAbsPath(_ p: String) -> Bool {
+        if p.hasPrefix("/") || p.hasPrefix("\\\\") { return true }
+        let u = Array(p.utf8)
+        return u.count >= 3 && ((u[0] >= 65 && u[0] <= 90) || (u[0] >= 97 && u[0] <= 122)) && u[1] == 58 && (u[2] == 47 || u[2] == 92)
+    }
+
     private static func normPath(_ raw: String, root: String) -> String {
         var p = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
-        while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+        while p.count > 1 && p.hasSuffix("/") && !(p.count == 3 && isAbsPath(p)) { p.removeLast() }
         guard !p.isEmpty else { return "" }
-        if p.hasPrefix("/") { return p }
+        if isAbsPath(p) { return p }
         var r = root.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
-        while r.count > 1 && r.hasSuffix("/") { r.removeLast() }
-        return r.isEmpty ? p : "\(r)/\(p)"
+        while r.count > 1 && r.hasSuffix("/") && !(r.count == 3 && isAbsPath(r)) { r.removeLast() }
+        if r.isEmpty { return p }
+        return r.hasSuffix("/") ? "\(r)\(p)" : "\(r)/\(p)"
     }
 
     private static func parentDir(_ path: String) -> String {

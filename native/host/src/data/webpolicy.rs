@@ -11,6 +11,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         "keybinds.list" | "keybinds.sync" => Passive,
         "devices.page" => Devices,
         "blender.runtime" => Denied,
+        "kicad.blood.install" => if params["consent"] == true && params["version"].as_str().is_some_and(|v| !v.trim().is_empty()) { Activity } else { Denied },
         "machines.setup.page" | "machines.setup.act" => MachineSetup,
         // a project's page asking for its first thread (`ensure`, data/ext.rs) makes one, as `thread.create` does
         "viewer.rail" if params["ensure"] == true => Activity,
@@ -28,6 +29,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         "ask.answer"
         | "bot.say"
         | "find"
+        | "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.blood.review_focus"
         | "kicad.checks.focus"
         | "kicad.checks.run"
         | "message.delete"
@@ -150,6 +152,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "improvements.project"
         | "improvements.projects"
         | "kicad.checks.fix"
+        | "kicad.blood.scene"
         | "kicad.checks.list"
         | "kicad.checks.watch"
         | "limits.get"
@@ -222,8 +225,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "accounts.usage"
         | "accounts.page" => Passive,
         "sexcrandr.pane" => match params["action"].as_str() {
-            Some("status" | "poll" | "revision") => Passive,
-            Some("start" | "cancel") => Activity,
+            Some("status" | "poll" | "revision" | "frame") => Passive,
+            Some("start" | "cancel" | "live" | "input" | "png") => Activity,
             _ => Denied,
         },
         "account.act" => match params["action"].as_str() {
@@ -354,9 +357,19 @@ mod tests {
     fn allowed(m: &str, p: &Value) -> bool { matches!(policy(m, p), Policy::Passive | Policy::Activity) }
 
     #[test]
+    fn blood_install_requires_consent_and_a_version() {
+        use serde_json::json;
+        let method = "kicad.blood.install";
+        for p in [json!({}), json!({"consent":true}), json!({"version":"18"}), json!({"version":"18","consent":false})] {
+            assert_eq!(policy(method, &p), Policy::Denied);
+        }
+        assert_eq!(policy(method, &json!({"version":"18","consent":true})), Policy::Activity);
+    }
+
+    #[test]
     fn browser_captures_without_launching_a_window() {
         use serde_json::json;
-        for action in ["status", "poll", "revision", "start", "cancel"] {
+        for action in ["status", "poll", "revision", "start", "cancel", "frame", "live", "input", "png"] {
             assert!(allowed("sexcrandr.pane", &json!({"action":action})));
         }
         for action in ["scene", "open", ""] {

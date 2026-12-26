@@ -46,7 +46,9 @@ async fn kicad_with(argv: &[String], ro: bool) -> Ran {
     let Some((c, rest)) = argv.split_first() else { return Ran { code: 127, out: MISSING.into() } };
     if c.is_empty() { return Ran { code: 127, out: MISSING.into() } }
     let a = rest.iter().map(String::as_str).collect::<Vec<_>>();
-    if ro { proc_ro(c, &a, "/", &[]).await } else { proc(c, &a, "/", &[]).await }
+    let models = super::kicad::blood::model_env(c);
+    let env = models.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>();
+    if ro { proc_ro(c, &a, "/", &env).await } else { proc(c, &a, "/", &env).await }
 }
 
 // Versions: core/hist
@@ -279,14 +281,15 @@ fn tick(cwd: &str, index: u64) -> Option<String> {
 
 // Releases
 fn rel_report(thread: &str, md: &str, why: &str) -> Value { json!({"report":{"thread":thread,"page":"release","md":md,"err":why}}) }
-/// Rvr.run.cmd: an export counts when its command worked and left new nonempty output
-async fn export_step(argv: &[String], label: &str) -> String {
+/// Rvr.run.cmd: an export counts when its command worked and left new nonempty output; what it warned of all the same goes to `warned`
+async fn export_step(argv: &[String], label: &str, warned: &mut Vec<String>) -> String {
     if argv.is_empty() { return format!("{label} failed: no export command") }
     let path = argv.iter().position(|a| a == "-o").and_then(|i| argv.get(i + 1)).cloned().unwrap_or_default();
     let before = sh(REL_OUTPUT, &[&path], "/").await;
     if before.code != 0 { return release::command_error(&format!("{label} output inspection"), before.code, &before.out) }
     let ran = kicad(argv).await;
     if ran.code != 0 { return release::command_error(label, ran.code, &ran.out) }
+    for w in release::export_warnings(&ran.out) { if !warned.contains(&w) { warned.push(w) } }
     let after = sh(REL_OUTPUT, &[&path], "/").await;
     if after.code != 0 { return release::command_error(&format!("{label} output inspection"), after.code, &after.out) }
     if bj::trim(&after.out).is_empty() || before.out == after.out { format!("{label} produced no new nonempty output") } else { String::new() }
@@ -307,7 +310,7 @@ async fn drawing_step(stage: &str, pcb: &str, tag: &str, commit: &str) -> Result
     }).await.unwrap_or_else(|e| Err(format!("drawings failed: {e}")))
 }
 /// Rvr.outputs.done: the BOM change, the notes, the file list, the metadata, and the staged folder renamed into place
-async fn publish_stage(ls: &[String], tag: &str, sch: &str, open: &[String]) -> J {
+async fn publish_stage(ls: &[String], tag: &str, sch: &str, open: &[String], warned: &[String]) -> J {
     let (t, src, gd, top, c, prev, pc, fin, stage, object) = (at(ls, 0), at(ls, 1), at(ls, 2), at(ls, 3), at(ls, 4), at(ls, 5), at(ls, 6), at(ls, 7), at(ls, 8), at(ls, 10));
     let rel = bj::drop(sch, 1 + bj::len(src));
     let prefix = bj::drop(src, 5 + bj::len(t));
@@ -319,12 +322,12 @@ async fn publish_stage(ls: &[String], tag: &str, sch: &str, open: &[String]) -> 
     if lst.code != 0 { return err(release::command_error("list release outputs", lst.code, &lst.out)) }
     let files: Vec<String> = bj::trim(&lst.out).split('\n').filter(|x| !bj::trim(x).is_empty()).map(str::to_string).collect();
     let when = iso_utc(now_s());
-    let written = std::fs::write(format!("{stage}/notes.md"), &notes).is_ok() & std::fs::write(format!("{stage}/manifest.json"), release::manifest(tag, c, &when, &files, open)).is_ok();
+    let written = std::fs::write(format!("{stage}/notes.md"), &notes).is_ok() & std::fs::write(format!("{stage}/manifest.json"), release::manifest(tag, c, &when, &files, open, warned)).is_ok();
     if !written { return err("release metadata could not be written; no outputs published, retry the same tag") }
     let done = sh(REL_COMMIT, &[stage, fin, gd, tag, c], "/").await;
     if done.code != 0 { return err(release::command_error("publish output directory", done.code, &done.out)) }
     J::obj(&[("dir", J::str(fin)), ("files", J::Arr(files.into_iter().map(J::Str).collect())), ("notes", J::Str(notes)), ("prev", J::str(prev)), ("commit", J::str(c)), ("tagObject", J::str(object)),
-        ("open", J::Arr(open.iter().map(|x| J::str(x)).collect()))])
+        ("open", J::Arr(open.iter().map(|x| J::str(x)).collect())), ("warnings", J::Arr(warned.iter().map(|x| J::str(x)).collect()))])
 }
 /// Rvr.in: the outputs built from the snapshot into a private staging folder; both it and the snapshot go, and the lock with them
 async fn release_in(ls: &[String], tag: &str, cli: &str) -> J {
@@ -343,12 +346,12 @@ async fn release_in(ls: &[String], tag: &str, cli: &str) -> J {
         else if let Err(e) = made { err(format!("create export directory failed: {e}")) }
         else if steps.is_empty() { err("no supported design files or export steps; no outputs published") }
         else {
-            let mut e = String::new();
-            for s in &steps { e = export_step(&s.argv, &format!("{} ({})", s.label, s.id)).await; if !e.is_empty() { break } }
+            let (mut e, mut warned) = (String::new(), vec![]);
+            for s in &steps { e = export_step(&s.argv, &format!("{} ({})", s.label, s.id), &mut warned).await; if !e.is_empty() { break } }
             let open = if e.is_empty() { match drawing_step(stage, &f.pcb, tag, at(ls, 4)).await { Ok(open) => open, Err(why) => { e = why; vec![] } } } else { vec![] };
             // a schematic-only project has no drawings: its empty drawings/ is not an output
             if f.pcb.is_empty() { let _ = std::fs::remove_dir(format!("{stage}/drawings")); }
-            if e.is_empty() { publish_stage(ls, tag, &f.sch, &open).await } else { err(format!("{e}; no outputs published, retry the same tag")) }
+            if e.is_empty() { publish_stage(ls, tag, &f.sch, &open, &warned).await } else { err(format!("{e}; no outputs published, retry the same tag")) }
         };
     if !t.is_empty() { let _ = std::fs::remove_dir_all(t); }
     if !stage.is_empty() { let _ = std::fs::remove_dir_all(stage); }
@@ -392,7 +395,7 @@ fn done_md(o: &J, published: &str) -> String {
     let list = |k: &str| -> Vec<String> { o.get_obj(k).elems().iter().map(|x| if let J::Str(s) = x { s.clone() } else { String::new() }).collect() };
     let (dir, names) = (o.get_str("dir", ""), list("files"));
     let files: Vec<String> = names.iter().map(|f| format!("- `{f}`")).collect();
-    format!("{}\n\n{}**Files** in `{dir}`\n\n{}{}", o.get_str("notes", ""), release::package_md(dir, &names, &list("open")), files.join("\n"), if published.is_empty() { String::new() } else { format!("\n\n{published}") })
+    format!("{}\n\n{}{}**Files** in `{dir}`\n\n{}{}", o.get_str("notes", ""), release::warnings_md(&list("warnings")), release::package_md(dir, &names, &list("open")), files.join("\n"), if published.is_empty() { String::new() } else { format!("\n\n{published}") })
 }
 /// RvJob.release: a release of the thread's folder at a resolved immutable commit
 async fn release_job(cli: &str, thread: &str, cwd: &str, tag: &str, publish_it: bool, force: bool, home: &str) -> Value {
@@ -610,7 +613,7 @@ mod tests {
     /// a stand-in kicad-cli: every export writes what -o names, ERC and DRC write empty reports
     fn fake_cli(dir: &str) -> String {
         let p = format!("{dir}/kicad-cli");
-        std::fs::write(&p, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac;;\nesac\n").unwrap();
+        std::fs::write(&p, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac; echo \"warning: font 'Lato' is not installed\" >&2;;\nesac\n").unwrap();
         use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); p
     }
     fn sym(r: &str, v: &str) -> String { format!("(symbol (lib_id \"Device:R\") (property \"Reference\" \"{r}\") (property \"Value\" \"{v}\") (property \"Footprint\" \"R_0603\"))\n") }
@@ -628,6 +631,8 @@ mod tests {
         let r = release_job(&cli, "t", &d, "v1", false, false, &home).await; assert!(r["report"]["err"].as_str().unwrap().contains("commit or stash working changes"), "{r}"); std::fs::remove_file(format!("{d}/dirty.txt")).unwrap();
         let r = release_job(&cli, "t", &d, "v1", false, false, &home).await; assert_eq!(r["report"]["err"], "", "{r}");
         let md = r["report"]["md"].as_str().unwrap(); assert!(md.starts_with("# v1\n\nCommit `") && md.contains("First release.") && md.contains("- `b-bom.csv`") && md.contains("- `gerbers/gerbers.gbr`"), "{md}");
+        // every export warned of the same font: told once, though each worked
+        assert_eq!(md.matches("- font 'Lato' is not installed").count(), 1, "{md}");
         // the drawing package: the hub's fabrication and drill drawings and KiCad's two assembly views, on the page by their paths and in the manifest
         let fin = format!("{d}/.backplane/releases/v1");
         // release_prep.sh reports cygpath -m paths on Windows. Readback uses the caller's folder.

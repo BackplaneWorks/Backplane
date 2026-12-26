@@ -1291,9 +1291,18 @@ mod tests {
     }
     #[test]
     fn drag_exports_only_existing_paths_in_the_checkout() {
-        let dir = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(drag_path(dir, &super::super::linkroute::bare("Cargo.toml:23")),Some(PathBuf::from(dir).join("Cargo.toml")));
-        assert_eq!(drag_path(dir, "../host/Cargo.toml"),None);
+        // A cross-build's manifest path may have no drive on the test machine.
+        let root = crate::tmp::dir("drag-checkout");
+        for name in ["gpui", "host"] {
+            let folder = root.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("Cargo.toml"), b"").unwrap();
+        }
+        let project = root.join("gpui");
+        let dir = project.to_str().unwrap();
+        assert_eq!(drag_path(dir, &super::super::linkroute::bare("Cargo.toml:23")), Some(project.join("Cargo.toml")));
+        assert_eq!(drag_path(dir, "../host/Cargo.toml"), None);
+        assert_eq!(drag_path(dir, "missing.txt"), None);
         assert_eq!(drag_path("", "/etc/hosts"),None);
         assert_eq!(drag_path(dir, "/etc/hosts"),None);
     }

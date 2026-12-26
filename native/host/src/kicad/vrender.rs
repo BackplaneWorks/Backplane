@@ -136,6 +136,113 @@ pub enum Focus {
     Box(Bbox),
 }
 
+/// First-class intermediate review view specification (`review-view`).
+/// Supports highlighting nets, footprints, ratsnest, pad nets, courtyards, DRC markers,
+/// callout pins (`{x, y, label}` / `{ref, label}` / `{net, label}`), and a color legend.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ReviewViewSpec {
+    pub nets: Vec<String>,
+    pub footprints: Vec<String>,
+    pub layers: Vec<String>,
+    pub dim_others: bool,
+    pub show_ratsnest: bool,
+    pub show_pad_nets: bool,
+    pub show_courtyards: bool,
+    pub show_drc: bool,
+    pub focus_mode: Option<String>,
+    pub callouts: Vec<Value>,
+    pub show_legend: bool,
+    pub sync_editor: bool,
+    pub title: Option<String>,
+}
+
+impl ReviewViewSpec {
+    fn parse(a: &Value, default_layers: &[String]) -> Result<Option<Self>, String> {
+        let src = a
+            .get("review_view")
+            .or_else(|| a.get("review"))
+            .filter(|v| v.is_object())
+            .unwrap_or(a);
+
+        let has_review_fields = a.get("review_view").and_then(Value::as_object).is_some()
+            || a.get("review").and_then(Value::as_object).is_some()
+            || src.get("nets").is_some()
+            || src.get("footprints").is_some()
+            || src.get("callouts").is_some()
+            || src.get("dim_others").is_some()
+            || src.get("show_ratsnest").is_some()
+            || src.get("show_pad_nets").is_some()
+            || src.get("show_courtyards").is_some()
+            || src.get("show_drc").is_some()
+            || src.get("show_legend").is_some()
+            || src.get("sync_editor").is_some();
+        if !has_review_fields {
+            return Ok(None);
+        }
+
+        let nets = parse_str_list(src.get("nets"), "nets")?.unwrap_or_default();
+        let footprints = parse_str_list(src.get("footprints"), "footprints")?.unwrap_or_default();
+        let layers = parse_str_list(src.get("layers"), "layers")?
+            .unwrap_or_else(|| default_layers.to_vec());
+        let bool_opt = |k: &str, d: bool| src.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let focus_mode = src
+            .get("focus")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "auto" | "board"));
+        let callouts = match src.get("callouts") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) => arr.clone(),
+            Some(_) => return Err("callouts must be an array of {x,y,label} / {ref,label} / {net,label} objects".into()),
+        };
+        for c in &callouts {
+            if c["label"].as_str().is_none_or(|s| s.trim().is_empty())
+                || !(c["ref"].is_string() || c["net"].is_string() || (c["x"].is_number() && c["y"].is_number())) {
+                return Err("A review callout needs a label and either ref, net or x and y in mm".into());
+            }
+        }
+        let title = src
+            .get("title")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        Ok(Some(ReviewViewSpec {
+            nets,
+            footprints,
+            layers,
+            dim_others: bool_opt("dim_others", true),
+            show_ratsnest: bool_opt("show_ratsnest", false),
+            show_pad_nets: bool_opt("show_pad_nets", false),
+            show_courtyards: bool_opt("show_courtyards", false),
+            show_drc: bool_opt("show_drc", false),
+            focus_mode,
+            callouts,
+            show_legend: bool_opt("show_legend", true),
+            sync_editor: bool_opt("sync_editor", false),
+            title,
+        }))
+    }
+
+    fn cache_json(&self) -> String {
+        json!({
+            "nets": self.nets,
+            "footprints": self.footprints,
+            "layers": self.layers,
+            "dim_others": self.dim_others,
+            "show_ratsnest": self.show_ratsnest,
+            "show_pad_nets": self.show_pad_nets,
+            "show_courtyards": self.show_courtyards,
+            "show_drc": self.show_drc,
+            "focus_mode": self.focus_mode,
+            "callouts": self.callouts,
+            "show_legend": self.show_legend,
+            "title": self.title,
+        })
+        .to_string()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
     pub kind: Kind,
@@ -147,6 +254,7 @@ pub struct Params {
     pub width: Option<u32>,
     pub dpi: Option<f64>,
     pub inline: bool,
+    pub review_view: Option<ReviewViewSpec>,
 }
 
 fn round4(v: f64) -> f64 {
@@ -312,7 +420,16 @@ impl Params {
             Kind::Schematic | Kind::Pcb => raw_views.unwrap_or_default(),
         };
 
-        let focus = parse_focus(a.get("focus"))?;
+        // Let Blood choose all copper touched by the review when no layers were requested.
+        let review_view = ReviewViewSpec::parse(a, if a.get("layers").is_some() { &layers } else { &[] })?;
+        let raw_focus = a
+            .get("focus")
+            .or_else(|| a.get("review_view").and_then(|v| v.get("focus")))
+            .or_else(|| a.get("review").and_then(|v| v.get("focus")));
+        let focus = match raw_focus.and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("auto") | Some("board") => None,
+            _ => parse_focus(raw_focus)?,
+        };
         if focus.is_some() && !matches!(kind, Kind::Schematic | Kind::Pcb) {
             return Err(format!(
                 "focus is only supported for schematic and 2D pcb renders (got kind {:?})",
@@ -361,6 +478,7 @@ impl Params {
             width,
             dpi,
             inline,
+            review_view,
         })
     }
 
@@ -433,6 +551,9 @@ pub fn cache_key(content_hash: &str, cli_version: &str, params: &Params) -> Stri
         "dpi",
         &params.dpi.map(|d| format!("{d:.4}")).unwrap_or_default(),
     );
+    if let Some(rv) = &params.review_view {
+        feed("review_view_flags_v1", &rv.cache_json());
+    }
     hex::encode(h.finalize())[..24].to_string()
 }
 
@@ -1028,6 +1149,7 @@ async fn run_local_with_dirs(
     if headless_display {
         cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     }
+    cmd.envs(super::blood::model_env(&program.to_string_lossy()));
     if let Some(dir) = kicad_config {
         cmd.env("KICAD_CONFIG_HOME", dir);
     }
@@ -1560,6 +1682,211 @@ async fn render_schematic(
     Ok(meta)
 }
 
+/// Compute the union bounding box across a list of footprint/symbol references in a board or schematic.
+fn union_refdes_bbox(bytes: &[u8], kind: Kind, refs: &[String]) -> Option<Bbox> {
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    let mut found = false;
+    for r in refs {
+        let bb = match kind {
+            Kind::Pcb => pcb_refdes_bbox(bytes, r),
+            Kind::Schematic => sch_refdes_bbox(bytes, r),
+            _ => None,
+        };
+        if let Some(b) = bb {
+            x0 = x0.min(b.x_mm);
+            y0 = y0.min(b.y_mm);
+            x1 = x1.max(b.x_mm + b.w_mm);
+            y1 = y1.max(b.y_mm + b.h_mm);
+            found = true;
+        }
+    }
+    found.then(|| Bbox {
+        x_mm: x0,
+        y_mm: y0,
+        w_mm: (x1 - x0).max(0.5),
+        h_mm: (y1 - y0).max(0.5),
+    })
+}
+
+fn review_spec(params: &Params, rv: &ReviewViewSpec) -> Value {
+    let mut refs = rv.footprints.clone();
+    let focus = match &params.focus {
+        Some(Focus::Box(b)) => format!("{},{},{},{}", b.x_mm, b.y_mm, b.x_mm + b.w_mm, b.y_mm + b.h_mm),
+        Some(Focus::Refdes(r)) => {
+            refs.push(r.clone());
+            "auto".into()
+        }
+        None => rv.focus_mode.clone().unwrap_or_else(|| "auto".into()),
+    };
+    let callouts: Vec<_> = rv
+        .callouts
+        .iter()
+        .map(|c| {
+            let kind = if c["ref"].is_string() {
+                "ref"
+            } else if c["net"].is_string() {
+                "net"
+            } else {
+                "xy"
+            };
+            json!({"kind":kind, "target":c[kind].as_str().unwrap_or(""), "label":c["label"],
+            "x_mm":c["x"].as_f64().unwrap_or_default(), "y_mm":c["y"].as_f64().unwrap_or_default()})
+        })
+        .collect();
+    json!({"nets":rv.nets, "refs":refs, "layers":rv.layers, "focus":focus, "callouts":callouts,
+        "dim_others":if rv.dim_others {0.18} else {1.0}, "ratsnest":rv.show_ratsnest,
+        "drc":rv.show_drc, "pad_nets":rv.show_pad_nets, "courtyards":rv.show_courtyards,
+        "legend":rv.show_legend, "width":params.width.unwrap_or(DEFAULT_2D_WIDTH), "format":"png"})
+}
+
+/// Render the open document before consulting the disk cache. The revision and
+/// PNG come from a single IPC response, including edits that have yet to save.
+pub(super) async fn live_review(
+    socket: &str,
+    path: &str,
+    params: &Params,
+    rv: &ReviewViewSpec,
+    cache: &Path,
+) -> Result<Value, String> {
+    let mut reply = super::blood::v2::as_client(
+        socket,
+        path,
+        "RenderReviewView",
+        json!({"spec":review_spec(params,rv)}),
+        "hub:review".into(),
+    )
+    .await?;
+    if reply["ok"] != true || reply["doc_id"] != path {
+        return Err(reply["error"]
+            .as_str()
+            .unwrap_or("Unexpected live review document")
+            .into());
+    }
+    let data = reply["png_base64"].take();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_str().ok_or("Missing review image")?)
+        .map_err(|e| e.to_string())?;
+    let (width, height) = png_dimensions(&bytes).ok_or("Invalid review PNG")?;
+    let dir = cache.join(hex::encode(Sha256::digest(&bytes)));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let png = dir.join("review.png");
+    if !png.exists() {
+        let part = unique_part_path(&png, "part");
+        std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
+        crate::plat::fs::rename(&part, &png).map_err(|e| e.to_string())?;
+    }
+    Ok(
+        json!({"paths":[png],"width":width,"height":height,"renderer":"blood-live","kind":params.kind.as_str(),
+        "cached":false,"seq":reply["seq"],"matched_nets":reply["matched_nets"],"matched_refs":reply["matched_refs"],
+        "layers":reply["layers"],"bbox_mm":reply["bbox_mm"],"review_view":rv}),
+    )
+}
+
+fn review_args(params: &Params, rv: &ReviewViewSpec) -> Option<Vec<String>> {
+    let subcmd = match params.kind {
+        Kind::Pcb => "pcb",
+        Kind::Schematic => "sch",
+        _ => return None,
+    };
+    let mut args = vec![subcmd.to_owned(), "render-view".to_owned()];
+    for (flag, values) in [
+        ("--nets", &rv.nets),
+        ("--refs", &rv.footprints),
+        ("--layers", &rv.layers),
+    ] {
+        if !values.is_empty() {
+            args.extend([flag.to_owned(), values.join(",")]);
+        }
+    }
+    let focus = match &params.focus {
+        Some(Focus::Box(b)) => format!("{},{},{},{}", b.x_mm, b.y_mm, b.x_mm + b.w_mm, b.y_mm + b.h_mm),
+        Some(Focus::Refdes(r)) => {
+            args.extend(["--refs".into(), r.clone()]);
+            "auto".into()
+        }
+        None => rv.focus_mode.clone().unwrap_or_else(|| "auto".into()),
+    };
+    args.extend([
+        "--focus".into(),
+        focus,
+        "--width".into(),
+        params.width.unwrap_or(DEFAULT_2D_WIDTH).to_string(),
+        "--dim-others".into(),
+        if rv.dim_others { "0.18" } else { "1" }.into(),
+    ]);
+    for (name, enabled) in [
+        ("ratsnest", rv.show_ratsnest),
+        ("pad-nets", rv.show_pad_nets),
+        ("courtyards", rv.show_courtyards),
+        ("legend", rv.show_legend),
+    ] {
+        args.push(if enabled {
+            format!("--{name}")
+        } else {
+            format!("--no-{name}")
+        });
+    }
+    if rv.show_drc {
+        args.push("--drc".into());
+    }
+    for c in &rv.callouts {
+        let label = c["label"].as_str()?;
+        if let Some(r) = c["ref"].as_str() {
+            args.extend(["--callout-ref".into(), format!("{r},{label}")]);
+        } else if let Some(net) = c["net"].as_str() {
+            args.extend(["--callout-net".into(), format!("{net},{label}")]);
+        } else {
+            args.extend([
+                "--callout".into(),
+                format!("{},{},{label}", c["x"].as_f64()?, c["y"].as_f64()?),
+            ]);
+        }
+    }
+    Some(args)
+}
+
+/// Older installations without render-view use the existing 2D fallback.
+async fn try_render_blood_review_view(
+    cli: &str,
+    src: &Path,
+    params: &Params,
+    rv: &ReviewViewSpec,
+    out_dir: &Path,
+) -> Option<Value> {
+    let mut args = review_args(params, rv)?;
+    let stem = sanitize_stem(src.file_stem().and_then(|s| s.to_str()).unwrap_or("view"));
+    let png_path = out_dir.join(format!("{stem}.{}.review.png", params.kind.as_str()));
+    let part_path = unique_part_path(&png_path, "part.png");
+    args.extend([
+        "-o".into(),
+        part_path.to_string_lossy().into_owned(),
+        src.to_string_lossy().into_owned(),
+    ]);
+    if run_kicad_cli(cli, &args, None).await.is_err() {
+        let _ = std::fs::remove_file(&part_path);
+        return None;
+    }
+    let bytes = std::fs::read(&part_path).ok()?;
+    let dims = png_dimensions(&bytes)?;
+    if crate::plat::fs::rename(&part_path, &png_path).is_err() {
+        let _ = std::fs::remove_file(&part_path);
+        return None;
+    }
+    Some(json!({
+        "paths": [png_path.to_string_lossy()],
+        "width": dims.0,
+        "height": dims.1,
+        "kind": params.kind.as_str(),
+        "layers": rv.layers,
+        "renderer": "blood-render-view",
+        "review_view": rv,
+        "cached": false,
+    }))
+}
+
 async fn render_pcb_2d(
     cli: &str,
     path: &Path,
@@ -1621,6 +1948,80 @@ async fn render_pcb_2d(
         meta["focus_bbox"] = vb.to_json();
     }
     Ok(meta)
+}
+
+fn sexcrandr_shot_for_view(view: &str) -> &'static str {
+    match view {
+        "top" => "top",
+        "bottom" => "bottom",
+        "front" => "front",
+        "back" => "back",
+        "left" => "left",
+        "right" => "right",
+        "iso_bottom" => "hero_bottom",
+        "iso" | _ => "hero",
+    }
+}
+
+/// Prefer SexyRendr for 3D PCB renders when installed; return `None` to fall back to `kicad-cli pcb render`.
+async fn try_render_pcb_3d_sexcrandr(
+    hub: &Arc<Hub>,
+    path: &Path,
+    params: &Params,
+    out_dir: &Path,
+) -> Option<Value> {
+    crate::agents::sexcrandr::runtime::probe(&hub.cfg.home)?;
+    let project_dir = path.parent()?.to_string_lossy().into_owned();
+    let pcb_str = path.to_string_lossy().into_owned();
+    let stem = sanitize_stem(path.file_stem().and_then(|s| s.to_str()).unwrap_or("pcb"));
+    let w = params.width.unwrap_or(DEFAULT_3D_WIDTH).clamp(200, 2400);
+    let h = (w * 3 / 4).max(200);
+
+    let mut paths = Vec::with_capacity(params.views.len());
+    let mut first_dims = (w, h);
+    let mut warning = Value::Null;
+    for (idx, view) in params.views.iter().enumerate() {
+        let shot = sexcrandr_shot_for_view(view);
+        let args = json!({
+            "pcb": pcb_str,
+            "shot": shot,
+            "width": w,
+            "height": h,
+            "mode": "pathtrace",
+        });
+        let (ok, val) = crate::agents::sexcrandr::call(hub, &project_dir, "sexcrandr_render", &args).await;
+        if !ok {
+            return None;
+        }
+        warning = val["warning"].clone();
+        let src_png = val.get("path")
+            .and_then(Value::as_str)
+            .or_else(|| val.get("paths").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str))?;
+        let bytes = std::fs::read(src_png).ok()?;
+        let dims = png_dimensions(&bytes)?;
+        let dst_png = out_dir.join(format!("{stem}.3d.{view}.png"));
+        let part_path = unique_part_path(&dst_png, "part.png");
+        std::fs::write(&part_path, &bytes).ok()?;
+        if crate::plat::fs::rename(&part_path, &dst_png).is_err() {
+            let _ = std::fs::remove_file(&part_path);
+            return None;
+        }
+        if idx == 0 {
+            first_dims = dims;
+        }
+        paths.push(dst_png.to_string_lossy().into_owned());
+    }
+
+    Some(json!({
+        "paths": paths,
+        "width": first_dims.0,
+        "height": first_dims.1,
+        "kind": params.kind.as_str(),
+        "views": params.views,
+        "renderer": "sexcrandr",
+        "warning": warning,
+        "cached": false,
+    }))
 }
 
 /// 3D views drawn at once in this hub, whatever number of calls asked for them (each call may always draw one).
@@ -1775,6 +2176,7 @@ async fn render_pcb_3d(
     params: &Params,
     out_dir: &Path,
     view_dir: &(dyn Fn(&str) -> PathBuf + Sync),
+    seats: &Seats,
     room: &(dyn Fn() -> (usize, Option<u64>) + Sync),
 ) -> Result<Value, String> {
     let w = params.width.unwrap_or(DEFAULT_3D_WIDTH).clamp(200, 2400);
@@ -1785,7 +2187,7 @@ async fn render_pcb_3d(
     let kept: Vec<PathBuf> = params.views.iter().map(|v| view_dir(v).join(name(v))).collect();
     let todo: Vec<usize> = (0..kept.len()).filter(|&i| picture_dims(&kept[i]).is_none()).collect();
     let mb = view_mb(std::fs::metadata(path).map_or(0, |m| m.len()));
-    side_by_side(todo.len(), mb, &VIEW_SEATS, room, |n| {
+    side_by_side(todo.len(), mb, seats, room, |n| {
         let (view, png_path) = (&params.views[todo[n]], &kept[todo[n]]);
         async move {
             if let Some(dir) = png_path.parent() {
@@ -2018,16 +2420,34 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
     }
 
     let mut params = Params::parse(path, a)?;
-    let cli_env = if matches!(params.kind, Kind::Schematic | Kind::Pcb | Kind::Pcb3d) {
+    let has_sexcrandr = params.kind == Kind::Pcb3d
+        && crate::agents::sexcrandr::runtime::probe(&hub.cfg.home).is_some();
+    let cli_env = if matches!(params.kind, Kind::Schematic | Kind::Pcb)
+        || (params.kind == Kind::Pcb3d && !has_sexcrandr)
+    {
         let rt = super::ipc::runtime(hub).await;
         if rt.cli.is_empty() {
             return Err("KiCad CLI (kicad-cli) is not installed on this machine".into());
         }
         Some(rt)
+    } else if params.kind == Kind::Pcb3d {
+        let rt = super::ipc::runtime(hub).await;
+        (!rt.cli.is_empty()).then_some(rt)
     } else {
         None
     };
 
+    if let Some(rv) = params.review_view.as_ref().filter(|_| matches!(params.kind,Kind::Pcb|Kind::Schematic)) {
+        let file = src.canonicalize().map_err(|e|e.to_string())?;
+        let path = file.to_str().ok_or("Invalid review path")?;
+        if let Some(socket) = super::review_focus::socket(hub,path).await {
+            let docs = super::blood::v2::as_client(&socket,path,"ListDocuments",json!({}),"hub:review".into()).await?;
+            if docs["documents"].as_array().is_some_and(|ds| ds.iter().any(|d| d["doc_id"] == path || d["path"] == path)) {
+                let cache = hub.cfg.home.join("cache/viewer-render");
+                return live_review(&socket,path,&params,rv,&cache).await.map(|m|(m,params.inline));
+            }
+        }
+    }
     let hash_src = if params.kind == Kind::Schematic {
         let (root_sch, auto_sheet) = resolve_root_schematic(src);
         if params.sheet.is_none() {
@@ -2038,8 +2458,14 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
         src.to_path_buf()
     };
     let chash = content_hash_for(&hash_src, params.kind)?;
-    let cli_ver = cli_env.as_ref().map(|r| r.version.as_str()).unwrap_or("");
-    let mut key = cache_key(&chash, cli_ver, &params);
+    let mut made_with = cli_env.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+    // A picture made before a 3D model folder was found is made again with it.
+    if let Some(rt) = cli_env.as_ref().filter(|_| params.kind == Kind::Pcb3d) {
+        for (k, v) in super::blood::model_env(&rt.cli) {
+            made_with.push_str(&format!("\n{k}={v}"));
+        }
+    }
+    let mut key = cache_key(&chash, &made_with, &params);
     // which way drew it; with the built-in one off, the name the kept picture always had
     if matches!(params.kind, Kind::Schematic | Kind::Pcb) && svgpic::on() {
         key.push_str("-b1");
@@ -2060,20 +2486,67 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
         Kind::Schematic => {
             let rt = cli_env.as_ref().unwrap();
             let stage = StageDir::new(&cache_root)?;
-            render_schematic(&rt.cli, &hash_src, &params, &out_dir, &stage.0).await?
+            if let Some(rv) = params.review_view.clone() {
+                if let Some(m) = try_render_blood_review_view(&rt.cli, src, &params, &rv, &out_dir).await {
+                    m
+                } else {
+                    let mut fallback = params.clone();
+                    if fallback.focus.is_none() && rv.focus_mode.as_deref() != Some("board") && !rv.footprints.is_empty() {
+                        if let Ok(bytes) = std::fs::read(&hash_src) {
+                            if let Some(bb) = union_refdes_bbox(&bytes, Kind::Schematic, &rv.footprints) {
+                                fallback.focus = Some(Focus::Box(bb.expand(fallback.effective_margin_for_refdes())));
+                            }
+                        }
+                    }
+                    let mut m = render_schematic(&rt.cli, &hash_src, &fallback, &out_dir, &stage.0).await?;
+                    m["review_view"] = json!(rv);
+                    m["review_renderer"] = json!("fallback-2d");
+                    m
+                }
+            } else {
+                render_schematic(&rt.cli, &hash_src, &params, &out_dir, &stage.0).await?
+            }
         }
         Kind::Pcb => {
             let rt = cli_env.as_ref().unwrap();
             let stage = StageDir::new(&cache_root)?;
-            render_pcb_2d(&rt.cli, src, &params, &out_dir, &stage.0).await?
+            if let Some(rv) = params.review_view.clone() {
+                if let Some(m) = try_render_blood_review_view(&rt.cli, src, &params, &rv, &out_dir).await {
+                    m
+                } else {
+                    let mut fallback = params.clone();
+                    if !rv.layers.is_empty() {
+                        fallback.layers = rv.layers.clone();
+                    }
+                    if fallback.focus.is_none() && rv.focus_mode.as_deref() != Some("board") && !rv.footprints.is_empty() {
+                        if let Ok(bytes) = std::fs::read(src) {
+                            if let Some(bb) = union_refdes_bbox(&bytes, Kind::Pcb, &rv.footprints) {
+                                fallback.focus = Some(Focus::Box(bb.expand(fallback.effective_margin_for_refdes())));
+                            }
+                        }
+                    }
+                    let mut m = render_pcb_2d(&rt.cli, src, &fallback, &out_dir, &stage.0).await?;
+                    m["review_view"] = json!(rv);
+                    m["review_renderer"] = json!("fallback-2d");
+                    m
+                }
+            } else {
+                render_pcb_2d(&rt.cli, src, &params, &out_dir, &stage.0).await?
+            }
         }
         Kind::Pcb3d => {
-            let rt = cli_env.as_ref().unwrap();
-            let view_dir = |view: &str| {
-                let one = Params { views: vec![view.to_string()], ..params.clone() };
-                cache_root.join(cache_key(&chash, cli_ver, &one))
-            };
-            render_pcb_3d(&rt.cli, src, &params, &out_dir, &view_dir, &views_room).await?
+            if let Some(meta) = try_render_pcb_3d_sexcrandr(hub, src, &params, &out_dir).await {
+                meta
+            } else {
+                let rt = cli_env
+                    .as_ref()
+                    .ok_or_else(|| "SexyRendr failed and KiCad CLI (kicad-cli) is not installed".to_string())?;
+                let view_dir = |view: &str| {
+                    let one = Params { views: vec![view.to_string()], ..params.clone() };
+                    cache_root.join(cache_key(&chash, &made_with, &one))
+                };
+                render_pcb_3d(&rt.cli, src, &params, &out_dir, &view_dir, &VIEW_SEATS, &views_room).await?
+            }
         }
         Kind::Mech => render_mech(&hub.cfg.home, src, &params, &out_dir).await?,
     };
@@ -2089,6 +2562,88 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires BACKPLANE_KICAD_BLOOD and BLOOD_TEST_BOARD"]
+    async fn review_view_native_png() {
+        let path = std::env::var("BLOOD_TEST_BOARD").unwrap();
+        let env = super::super::blood::runtime().await.unwrap();
+        let out = crate::plat::tmp::dir("review");
+        let p = Params::parse(
+            &path,
+            &json!({"review_view":{"nets":["GND"],"footprints":["U1"],
+            "callouts":[{"ref":"U1","label":"Check escape"}],"show_ratsnest":true}}),
+        )
+        .unwrap();
+        let result =
+            try_render_blood_review_view(&env.cli, Path::new(&path), &p, p.review_view.as_ref().unwrap(), &out)
+                .await
+                .expect("native review PNG");
+        assert_eq!(result["renderer"], "blood-render-view");
+        assert!(result["width"].as_u64().unwrap() >= 200);
+        println!("Native review PNG: {} x {}", result["width"], result["height"]);
+    }
+
+    #[test]
+    fn review_view_cli_flags() {
+        let p = Params::parse(
+            "/boards/b.kicad_pcb",
+            &json!({"review_view":{
+            "footprints":["U3"],"focus":{"x_mm":1,"y_mm":2,"w_mm":3,"h_mm":4},
+            "callouts":[{"net":"GND","label":"Return path"},{"x":2,"y":3,"label":"Check via"}]}}),
+        )
+        .unwrap();
+        let args = review_args(&p, p.review_view.as_ref().unwrap()).unwrap();
+        for expected in [
+            ["--refs", "U3"],
+            ["--focus", "1,2,4,6"],
+            ["--callout-net", "GND,Return path"],
+            ["--callout", "2,3,Check via"],
+        ] {
+            assert!(args.windows(2).any(|w| w == expected), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn review_view_parses_and_varies_cache_key_and_computes_union_bbox() {
+        let a = json!({
+            "nets": ["+3V3", "GND"],
+            "footprints": ["U1", "R1"],
+            "dim_others": true,
+            "show_ratsnest": true,
+            "show_legend": true,
+            "focus": "auto",
+            "callouts": [{"ref": "U1", "label": "Check decoupling"}],
+            "sync_editor": true,
+        });
+        let p1 = Params::parse("/tmp/b.kicad_pcb", &a).expect("review_view parses");
+        let rv = p1.review_view.as_ref().expect("review_view present");
+        assert_eq!(rv.nets, vec!["+3V3", "GND"]);
+        assert_eq!(rv.footprints, vec!["U1", "R1"]);
+        assert!(rv.dim_others && rv.show_ratsnest && rv.show_legend && rv.sync_editor);
+        assert_eq!(rv.focus_mode.as_deref(), Some("auto"));
+        assert!(p1.focus.is_none());
+
+        let p2 = Params::parse("/tmp/b.kicad_pcb", &json!({})).expect("plain params");
+        assert_ne!(cache_key("abc", "10.0", &p1), cache_key("abc", "10.0", &p2));
+
+        let pcb = include_bytes!("../../../../test/files/fixtures/plot/ecc83-pp.kicad_pcb");
+        let u1 = pcb_refdes_bbox(pcb, "U1").expect("U1");
+        let r1 = pcb_refdes_bbox(pcb, "R1").expect("R1");
+        let u = union_refdes_bbox(pcb, Kind::Pcb, &["U1".into(), "R1".into()]).expect("union");
+        assert!(u.x_mm <= u1.x_mm.min(r1.x_mm) + 1e-6);
+        assert!(u.x_mm + u.w_mm >= (u1.x_mm + u1.w_mm).max(r1.x_mm + r1.w_mm) - 1e-6);
+    }
+
+    #[test]
+    fn sexcrandr_shot_mapping_covers_all_pcb3d_views() {
+        assert_eq!(sexcrandr_shot_for_view("iso"), "hero");
+        assert_eq!(sexcrandr_shot_for_view("top"), "top");
+        assert_eq!(sexcrandr_shot_for_view("bottom"), "bottom");
+        assert_eq!(sexcrandr_shot_for_view("iso_bottom"), "hero_bottom");
+        assert_eq!(sexcrandr_shot_for_view("front"), "front");
+        assert_eq!(sexcrandr_shot_for_view("right"), "right");
+    }
 
     #[test]
     fn pcb_and_sch_refdes_bbox_extract_from_real_and_10_99_fixtures() {
@@ -2253,7 +2808,7 @@ mod tests {
         assert_eq!([0, 5 << 20, 21 << 20].map(view_mb), [350, 925, 2765]);
     }
 
-    /// One test, as every part of it draws through the hub's one `VIEW_SEATS`. The stand-in kicad-cli writes `+ view pid` when it starts
+    /// Its seats are its own: another test that draws real views at the same time would take some of the hub's `VIEW_SEATS`. The stand-in kicad-cli writes `+ view pid` when it starts
     /// and `- view` when its picture is written.
     #[cfg(unix)]
     #[tokio::test]
@@ -2284,6 +2839,7 @@ echo "- $v" >> "$D/log"
         let board = d.join("b.kicad_pcb");
         std::fs::write(&board, "(kicad_pcb)").unwrap();
 
+        static SEATS: Seats = Seats(std::sync::Mutex::new((0, 0)));
         const PLENTY: (usize, Option<u64>) = (32, Some(1 << 20));
         let (cli, board) = (cli.to_string_lossy().into_owned(), board);
         // `cache`: a fresh one draws everything again
@@ -2293,7 +2849,7 @@ echo "- $v" >> "$D/log"
                 let params = Params::parse(&board.to_string_lossy(), &json!({"kind": "3d", "views": views})).unwrap();
                 let out = root.join(views.join(","));
                 std::fs::create_dir_all(&out).unwrap();
-                render_pcb_3d(&cli, &board, &params, &out, &|v: &str| root.join(v), &move || room).await
+                render_pcb_3d(&cli, &board, &params, &out, &|v: &str| root.join(v), &SEATS, &move || room).await
             }
         };
         let log = || std::fs::read_to_string(d.join("log")).unwrap_or_default();
@@ -2358,6 +2914,6 @@ echo "- $v" >> "$D/log"
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
-        assert_eq!(*VIEW_SEATS.0.lock().unwrap(), (0, 0));
+        assert_eq!(*SEATS.0.lock().unwrap(), (0, 0));
     }
 }

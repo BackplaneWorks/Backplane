@@ -108,7 +108,9 @@ fn unsaved(app: &Backplane, cx: &App) -> bool {
 fn install(app: &mut Backplane) {
     app.screens.kicad_update.refused.clear();
     app.screens.kicad_update.pressed_at = Some(std::time::Instant::now());
-    let _ = app.tx.try_send(Command::Rpc("kicad.install".into(), Secret(json!({"consent": true})), "kicad"));
+    let to = app.screens.kicad_update.offer["to"].as_str().unwrap_or("").trim();
+    let payload = if to.is_empty() { json!({"consent": true}) } else { json!({"consent": true, "version": to}) };
+    let _ = app.tx.try_send(Command::Rpc("kicad.install".into(), Secret(payload), "kicad"));
 }
 /// Set a path…: Settings → CAD, where the KiCad path field is (no dialog of its own).
 fn set_path(app: &mut Backplane, cx: &mut Context<Backplane>) {
@@ -123,11 +125,15 @@ pub fn turned_since(pressed: Option<std::time::Instant>, person: Option<std::tim
 pub fn person_acted(app: &mut Backplane) { app.screens.kicad_update.person_at = Some(std::time::Instant::now()); }
 fn reopen(app: &mut Backplane, cx: &mut Context<Backplane>) {
     app.screens.kicad_update.reopened = true;
+    crate::viewers::kicad_pane::look_again();
     if let Some(p) = app.screens.kicad.clone() {
         // a pane whose Edit had no KiCad in it (refused: "KiCad was not found", before the install) attaches with its own container: a
         // restart has no container to start KiCad in and started it in a window of its own (bp.13.3 first install). A pane on a running
         // KiCad keeps the restart, which keeps that session's container
-        if p.read(cx).is_adrift() {
+        // so does one that can have the built-in editor now: its package is what was installed
+        let since = { let p = p.read(cx); (!p.is_native()).then(|| (p.project.clone(), p.root.clone())) }
+            .is_some_and(|(project, root)| crate::viewers::kicad_pane::native_since(&app.data, &project, &root));
+        if since || p.read(cx).is_adrift() {
             use crate::viewers::kicad_pane::{reattach_why, AdriftRoad};
             let thread = app.data["thread"].clone();
             let on_screen = app.kicad_for(&thread, cx).as_ref() == Some(&p);
@@ -149,8 +155,11 @@ pub fn view(app: &mut Backplane, cx: &mut Context<Backplane>) -> Option<AnyEleme
     let unsaved = unsaved(app, cx);
     // the person's own Edit on this pane (a deliberate pane): a missing KiCad is offered only then
     let edited = app.screens.kicad.as_ref().is_some_and(|p| p.read(cx).why == crate::viewers::kicad_pane::ShowBy::Deliberate);
+    // the pane cannot open the design without the update: "Not now" does not hide it there
+    let needed = app.screens.kicad.as_ref().is_some_and(|p| p.read(cx).trouble.is_some());
     let u = &app.screens.kicad_update;
-    let r = row_for(&u.offer, &u.install, &u.refused, put_off(&app.local.kicad_update_later, &string(&u.offer, "to"), now_s()), unsaved, edited);
+    let later = !needed && put_off(&app.local.kicad_update_later, &string(&u.offer, "to"), now_s());
+    let r = row_for(&u.offer, &u.install, &u.refused, later, unsaved, edited);
     if r == Row::None { return None }
     let light = app.light();
     let c = |n: &str| theme::color(light, n);

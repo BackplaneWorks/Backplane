@@ -3,22 +3,29 @@
 # usage: scripts/mac-build.sh [cold|check] [extra cargo args...]
 #   MAC_DEST=<dir under ~ on the Mac> (default bp-gpui-desktop): a lane's own copy, so lanes do not build each other's sources
 #   GPUI_FEATURES (default cef, as dev-build.sh): with cef, dist/ also gets the embedded Chromium's framework and helper apps (scripts/cef-mac-helpers.sh)
+# MAC_HOST overrides the SSH destination (default hs-mac-mini).
 # Takes the Mac-side lock itself: lockf -k /tmp/bp-mac-heavy.lockf (the Mac has no flock; the hub has no named locks).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SSH=${MAC_SSH:-$ROOT/build/gpui/mac-ssh}; [ -x "$SSH" ] || SSH=$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/build/gpui/mac-ssh
 # MAC_SSH may also be a command name (ssh), and a checkout without build/gpui/mac-ssh falls back to the ssh on PATH
 [ -x "$SSH" ] || SSH=$(command -v "${MAC_SSH:-ssh}" 2>/dev/null || command -v ssh)
-HOST=hs-mac-mini; DEST=${MAC_DEST:-bp-gpui-desktop}; FEAT=${GPUI_FEATURES-cef}
+HOST=${MAC_HOST:-hs-mac-mini}; DEST=${MAC_DEST:-bp-gpui-desktop}; FEAT=${GPUI_FEATURES-cef}
+case "$DEST" in ''|.|..|*[!A-Za-z0-9_.-]*) echo "invalid MAC_DEST" >&2; exit 2;; esac
 COLD=0; CHECK=0; [ "${1:-}" = cold ] && { COLD=1; shift; }; [ "${1:-}" = check ] && { CHECK=1; shift; }
 export RSYNC_RSH="$SSH"
 $SSH $HOST "mkdir -p ~/$DEST/src/i18n ~/$DEST/src/native/host/src/term ~/$DEST/src/assets/web ~/$DEST/src/scripts ~/$DEST/dist ~/$DEST/logs"
-rsync -a --delete --exclude target --exclude '*.rs.bk' "$ROOT/native/gpui/" $HOST:$DEST/src/native/gpui/
+rsync -a --delete --exclude target --exclude target-wincheck --exclude '*.rs.bk' "$ROOT/native/gpui/" $HOST:$DEST/src/native/gpui/
 # every file outside native/gpui the client's build reads (its #[path] modules and include_str!/include_bytes!, followed): derived from the
 # sources each time (scripts/gpui-outside-files.py), so a fresh copy builds (Nov 20: native/winres.rs and three hub files were missing)
 OUTSIDE=$(python3 -I "$ROOT/scripts/gpui-outside-files.py" "$ROOT")
-printf '%s\n' "$OUTSIDE" | rsync -a --files-from=- "$ROOT/" $HOST:$DEST/src/
-rsync -a --exclude cat-rigs "$ROOT/assets/" $HOST:$DEST/src/assets/   # the client compiles in fonts, provider marks and the web colours
+# Cargo resolves local path dependencies, including the optional profiler,
+# even when no Rust file references them through an explicit path attribute.
+{
+    printf '%s\n' "$OUTSIDE"
+    git -C "$ROOT" ls-files native/host/crates/bp-plat native/host/crates/bp-prof
+} | rsync -a --files-from=- "$ROOT/" $HOST:$DEST/src/
+rsync -a "$ROOT/assets/" $HOST:$DEST/src/assets/   # the client compiles in fonts, provider marks and the web colours
 rsync -a --delete "$ROOT/i18n/" $HOST:$DEST/src/i18n/   # the client compiles in the language catalogs (i18n.rs include_str!)
 rsync -a "$ROOT/scripts/cef-mac-helpers.sh" "$ROOT/scripts/cef-runtime-files.sh" $HOST:$DEST/src/scripts/
 # ssh joins its arguments into one command line for the remote shell: each one quoted here, so an empty GPUI_FEATURES stays an empty
@@ -28,7 +35,8 @@ ARGS=; for a in "$DEST" "$FEAT" "$COLD" "$CHECK" "$@"; do ARGS="$ARGS $(q "$a")"
 $SSH $HOST "lockf -k /tmp/bp-mac-heavy.lockf sh -s --$ARGS" <<'REMOTE'
 set -eu
 DEST=$HOME/$1; FEAT=${2-}; COLD=${3:-0}; CHECK=${4:-0}; shift 4
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+[ ! -d /Applications/Xcode.app/Contents/Developer ] || export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 cd $DEST/src/native/gpui
 export CARGO_TARGET_DIR=$DEST/target CEF_PATH=$HOME/.cache/backplane/cef-rs
 [ "$COLD" = 1 ] && rm -rf "$CARGO_TARGET_DIR"

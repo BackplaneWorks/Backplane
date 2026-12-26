@@ -334,6 +334,25 @@ async fn board_from_mode_batches_member_info_in_one_info_many_call() {
     assert_eq!(peers.info_calls.load(std::sync::atomic::Ordering::Relaxed), 0, "board() must not call serial info() per member");
 }
 
+/// Two peers never hold one file because they spelled its path differently.
+#[test]
+fn a_file_is_one_lock_however_its_path_is_written() {
+    use crate::bots::swarm::lock_for;
+    for file in ["boards/main.kicad_pcb", "src/a b/main.rs"] {
+        let back = file.replace('/', "\\");
+        for (root, slashed) in [("C:\\work\\amp", "C:/work/amp"), ("\\\\server\\share\\amp", "//server/share/amp")] {
+            let one = lock_for(root, file);
+            for same in [format!("./{file}"), back.clone(), format!("{root}\\{back}"), format!("{slashed}/{file}"), format!("{}/{file}", slashed.to_lowercase())] {
+                assert_eq!(lock_for(root, &same), one, "{root} {same}");
+            }
+            for other in [format!("{slashed}2/{file}"), format!("{slashed}/x/{file}"), format!("D:/work/amp/{file}")] {
+                assert_ne!(lock_for(root, &other), one, "{root} {other}");
+            }
+        }
+        assert_eq!(lock_for("/w/amp", &format!("/w/amp/{file}")), lock_for("/w/amp", file));
+        assert_ne!(lock_for("/w/amp", &format!("/w/amp2/{file}")), lock_for("/w/amp", file));
+    }
+}
 #[tokio::test(flavor = "multi_thread")]
 async fn give_ready_steady_state_zero_reads_and_edge_case_parity() {
     let (hub, bots, peers) = hub_of("give-ready-opt").await;
@@ -515,5 +534,3 @@ async fn plane_world_raw_and_agenda_refresh_match_reference_parity() {
     bots.agenda_refresh().await;
     bots.x_tick(now).await;
 }
-
-

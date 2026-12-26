@@ -837,11 +837,17 @@ fn files_of_watch_stamps(raw: &str, files: &project::Files) -> (Vec<(PathBuf, Op
             }
         }
     }
+    // Directory timestamps can stay unchanged across a fast delete/recreate
+    // on Windows. Watch the expected siblings even when absent or when a
+    // differently named board or schematic is currently selected.
+    for ext in ["kicad_pcb", "kicad_sch"] {
+        exists_paths.push(pro_p.with_extension(ext));
+    }
     push_unique(pro_p);
     // Editing an existing .kicad_pcb / .kicad_sch in place does not change which files belong to
     // the project; watch existence (`is_file()`) alongside the directory + .backplane.json + .kicad_pro
     // stamps so in-place saves stay a FILES_OF cache hit while deletes/renames/new files still invalidate.
-    if let Some(p) = pcb_p { exists_paths.push(p); }
+    if let Some(p) = pcb_p { if !exists_paths.contains(&p) { exists_paths.push(p); } }
     if let Some(p) = sch_p { if !exists_paths.contains(&p) { exists_paths.push(p); } }
     // One that is not there is watched by name: a file deleted and made again within one tick of the filesystem's clock leaves the folder's stamp as it was.
     if !files.pro.is_empty() {
@@ -981,9 +987,280 @@ pub(crate) fn has_select_items(route: &embed::GuiRoute) -> bool {
     route.mode == "fork" && !route.desc.is_empty() && super::proto::load(&route.desc).has_own("kiapi.backplane.embed.SelectItems")
 }
 
+/// Where the names are in one document's live scene (`kicad.blood.scene`): the items to select and light, the area to show, and what was found.
+#[derive(Default, Debug)]
+struct BloodHits { select: Vec<String>, light: Vec<String>, area: Option<[f64; 4]>, found: Names }
+
+/// A pad or a pin is selected by itself: by its UUID, or its part's and its number where the file gives it none ("U3.4" would miss a
+/// pin on another unit of the part).
+/// `sheet`: the sheet's name path ("/" for the root, "/Power/"), which its own labels' nets begin with.
+fn blood_hits(scene: &Value, n: &Names, sheet: &str) -> BloodHits {
+    const PAD: u64 = 2; const ZONE: u64 = 5; const PIN: u64 = 21; const LABEL: u64 = 26;
+    let none = vec![];
+    let items = scene["items"].as_array().unwrap_or(&none);
+    let top = |i: &Value| {
+        let mut at = i;
+        for _ in 0..8 { match at["parent"].as_u64().and_then(|p| items.get(p as usize)) { Some(p) => at = p, None => break } }
+        at.clone()
+    };
+    let id = |i: &Value| i["uuid"].as_str().filter(|u| !u.is_empty() && !u.starts_with("00000000-0000-0000")).map(str::to_string);
+    let mut out = BloodHits::default();
+    let (mut spots, mut pours) = (vec![], vec![]);
+    let push = |v: &mut Vec<String>, u: Option<String>| if let Some(u) = u { if !v.contains(&u) { v.push(u) } };
+    let mut lit = BTreeSet::new();
+    for i in items {
+        let kind = i["kind"].as_u64().unwrap_or(0);
+        let mut show = false;
+        // every unit of a part, on every sheet of the file, has its reference
+        if i["parent"].as_u64().is_none_or(|p| p as usize >= items.len()) {
+            if let Some(r) = i["ref"].as_str().filter(|r| n.references.iter().any(|w| w == r)) {
+                push(&mut out.select, id(i)); push(&mut out.found.references, Some(r.into())); show = true;
+            }
+        }
+        if (kind == PAD || kind == PIN) && !n.pins.is_empty() {
+            let part = top(i);
+            let pin = format!("{}.{}", part["ref"].as_str().unwrap_or(""), i["name"].as_str().unwrap_or(""));
+            if n.pins.contains(&pin) {
+                let own = id(i).or_else(|| Some(format!("{}.{}", id(&part)?, i["name"].as_str()?)));
+                push(&mut out.select, own); push(&mut out.found.pins, Some(pin)); show = true
+            }
+        }
+        let net = n.nets.iter().find(|w| {
+            i["net"] == json!(w) || (kind == LABEL && {
+                // the schematic's items carry no net: a label names it, "/SDA" for the root sheet's own "SDA"
+                let name = i["name"].as_str().unwrap_or("");
+                name == w.as_str() || w.strip_prefix(sheet).is_some_and(|l| l == name)
+            })
+        });
+        if let Some(net) = net {
+            if let Some(u) = id(&top(i)) { if lit.insert(u.clone()) { out.light.push(u) } }
+            push(&mut out.found.nets, Some(net.clone())); show = true;
+        }
+        if show {
+            let b = ["x0", "y0", "x1", "y1"].map(|k| i[k].as_f64().unwrap_or(0.0) / 1e6);
+            if kind == ZONE { pours.push(b) } else { spots.push(b) }
+        }
+    }
+    // a pour can cover the board: it sets the view only when there is nothing else to show
+    out.area = (if spots.is_empty() { pours } else { spots }).into_iter().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+    out
+}
+
+/// The camera that shows `area` (mm) with room around it. The pane's size is not known here, so this fits a small one (600 x 450).
+fn blood_camera([x0, y0, x1, y1]: [f64; 4]) -> Value {
+    let scale = (420.0 / (x1 - x0).max(0.01)).min(315.0 / (y1 - y0).max(0.01)).clamp(0.5, 40.0);
+    json!({"center_mm": [(x0 + x1) / 2.0, (y0 + y1) / 2.0], "px_per_mm": scale})
+}
+
+/// One document to look in: the board, or the schematic sheet that has the names.
+struct BloodDoc { kind: &'static str, path: String, sheet: String, scene: Value }
+
+/// One place a sheet file is used: its own path of sheet ids ("/<root>/<sheet>"), and of names ("/Power/").
+struct SheetUse { file: PathBuf, ids: String, names: String }
+
+/// The hierarchy under `root` in KiCad's order, a file used twice twice. Files are read once, into `texts`.
+fn sheet_uses(root: &Path, texts: &mut HashMap<PathBuf, Vec<u8>>) -> Vec<SheetUse> {
+    fn walk(file: PathBuf, ids: String, names: String, above: &mut Vec<PathBuf>, texts: &mut HashMap<PathBuf, Vec<u8>>, kids: &mut HashMap<PathBuf, (String, Vec<[String; 3]>)>, out: &mut Vec<SheetUse>) {
+        if above.contains(&file) || above.len() > 32 || out.len() >= 4096 { return }
+        if !texts.contains_key(&file) {
+            let Ok(b) = std::fs::read(&file) else { return };
+            let mut own = (String::new(), vec![]);
+            for f in sexpr::forms(&b).unwrap_or_default() {
+                if f.starts_with(b"(uuid") { own.0 = sexpr::parse(f).arg(0).to_string() }
+                if f.starts_with(b"(sheet") && f.get(6).is_some_and(|c| c.is_ascii_whitespace() || *c == b'(') {
+                    let x = sexpr::parse(f);
+                    let prop = |a, b| super::schematic::sheet_prop(&x, a, b).to_string();
+                    own.1.push([x.attr("uuid").to_string(), prop("Sheetname", "Sheet name"), prop("Sheetfile", "Sheet file")]);
+                }
+            }
+            kids.insert(file.clone(), own); texts.insert(file.clone(), b);
+        }
+        let (id, subs) = kids[&file].clone();
+        let ids = if above.is_empty() { format!("/{id}") } else { ids };
+        out.push(SheetUse { file: file.clone(), ids: ids.clone(), names: names.clone() });
+        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        above.push(file);
+        for [uuid, name, f] in subs {
+            if f.is_empty() { continue }
+            let f = if cfg!(windows) { f } else { f.replace('\\', "/") };
+            let Ok(sub) = crate::plat::fs::canonicalize(dir.join(f)) else { continue };
+            walk(sub, format!("{ids}/{uuid}"), format!("{names}{name}/"), above, texts, kids, out);
+        }
+        above.pop();
+    }
+    let mut out = vec![];
+    walk(root.to_path_buf(), String::new(), "/".into(), &mut vec![], texts, &mut HashMap::new(), &mut out);
+    out
+}
+
+/// Each place `file` is used under `root`, as a request's `sheet_path`.
+pub(super) fn sheet_ids(root: &str, file: &str) -> Vec<Value> {
+    let (Ok(root), Ok(file)) = (crate::plat::fs::canonicalize(root), crate::plat::fs::canonicalize(file)) else { return vec![] };
+    sheet_uses(&root, &mut HashMap::new()).iter().filter(|u| u.file == file)
+        .map(|u| json!({"path": u.ids.split('/').filter(|s| !s.is_empty()).map(|id| json!({"value": id})).collect::<Vec<_>>()})).collect()
+}
+
+/// Each symbol's reference in one use of its sheet, by the symbol's id.
+fn refs_in(symbols: &[sexpr::Sx], ids: &str) -> HashMap<String, String> {
+    symbols.iter().map(|s| {
+        let own = s.get("instances").all("project").flat_map(|p| p.all("path").collect::<Vec<_>>())
+            .find(|p| p.arg(0) == ids).map(|p| p.attr("reference").to_string()).filter(|r| !r.is_empty());
+        (s.attr("uuid").to_lowercase(), own.unwrap_or_else(|| super::schematic::sheet_prop(s, "Reference", "Reference").to_string()))
+    }).collect()
+}
+
+/// The sheet that has the most of the names, the first of equals (the root before its sub-sheets), and its symbols' references there.
+/// None: no sheet has one.
+fn sheet_with(root: &Path, n: &Names) -> Option<(SheetUse, HashMap<String, String>)> {
+    let mut texts = HashMap::new();
+    let uses = sheet_uses(root, &mut texts);
+    let part = |pin: &String| pin.split_once('.').map(|p| p.0.to_string());
+    let parts: BTreeSet<String> = n.references.iter().cloned().chain(n.pins.iter().filter_map(part)).collect();
+    // parsing is the slow part: only the files that hold one of the names
+    let mut parsed = HashMap::new();
+    for (file, b) in &texts {
+        let text = String::from_utf8_lossy(b);
+        let label = |w: &String| text.contains(&format!("label \"{}\"", w.rsplit('/').next().unwrap_or(w)));
+        if !parts.iter().any(|r| text.contains(&format!("\"{r}\""))) && !n.nets.iter().any(label) { continue }
+        let (mut symbols, mut labels) = (vec![], BTreeSet::new());
+        for f in sexpr::forms(b).unwrap_or_default() {
+            if f.starts_with(b"(symbol") { symbols.push(sexpr::parse(f)) }
+            else if [&b"(label"[..], b"(global_label", b"(hierarchical_label"].iter().any(|h| f.starts_with(h)) { labels.insert(sexpr::parse(f).arg(0).to_string()); }
+        }
+        parsed.insert(file.clone(), (symbols, labels));
+    }
+    let mut best: Option<(usize, SheetUse, HashMap<String, String>)> = None;
+    for at in uses {
+        let Some((symbols, labels)) = parsed.get(&at.file) else { continue };
+        let refs = refs_in(symbols, &at.ids);
+        let here: BTreeSet<&String> = refs.values().collect();
+        let score = n.references.iter().filter(|r| here.contains(r)).count()
+            + n.pins.iter().filter(|p| part(p).is_some_and(|r| here.contains(&r))).count()
+            + n.nets.iter().filter(|w| labels.contains(*w) || w.strip_prefix(&at.names).is_some_and(|l| labels.contains(l))).count();
+        if score > best.as_ref().map_or(0, |b| b.0) { best = Some((score, at, refs)) }
+    }
+    best.map(|(_, at, refs)| (at, refs))
+}
+
+#[cfg(unix)]
+async fn blood_connect(socket: &str) -> std::io::Result<tokio::net::UnixStream> { tokio::net::UnixStream::connect(socket).await }
+#[cfg(windows)]
+async fn blood_connect(socket: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    const ALL_IN_USE: i32 = 231; // ERROR_PIPE_BUSY
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(format!(r"\\.\pipe\{socket}")) {
+            Err(e) if e.raw_os_error() == Some(ALL_IN_USE) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            r => return r,
+        }
+    }
+}
+
+/// `go`: the editor was asked for, so it turns to the sheet that has the names. Otherwise a sheet is changed only where that leaves the
+/// person's tab alone.
+async fn blood_select(socket: &str, names: &Names, docs: &[BloodDoc], zoom: bool, go: bool) -> Result<Value, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    // The native editor multiplexes KiCad NNG and newline-delimited UI commands.
+    // Use its UI commands for selection so no document transaction is opened.
+    let request = async {
+        let stream = blood_connect(socket).await.map_err(|e| e.to_string())?;
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = BufReader::new(reader.take(1 << 20));
+        let mut ask = async |cmd: &str, params: Value, document: &str| -> Result<Result<(), String>, String> {
+            let msg = json!({"id": 1, "cmd": cmd, "params": params, "document": document});
+            writer.write_all(format!("{msg}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+            let mut line = String::new();
+            reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
+            let reply: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            Ok(if reply["ok"] == true { Ok(()) } else { Err(reply["error"].as_str().unwrap_or("KiCad selection failed").to_owned()) })
+        };
+        let (mut replies, mut frames, mut failed) = (vec![], vec![], String::new());
+        for doc in docs {
+            let hits = blood_hits(&doc.scene, names, &doc.sheet);
+            let sch = doc.kind == "SCH";
+            let mut error = String::new();
+            if sch && !hits.found.is_empty() {
+                // By name the editor finds which use of a repeated sheet it is. It may not know the name: the file is opened next.
+                if let (true, Some(name)) = (doc.sheet != "/", hits.found.pins.first().or(hits.found.references.first())) {
+                    let _ = ask("selection.set", json!({"ids": [name]}), "sch").await?;
+                }
+                let real = crate::plat::fs::canonicalize(&doc.path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut at = ask("camera.get", json!({}), &doc.path).await?;
+                if at.is_err() && !real.is_empty() && real != doc.path { at = ask("camera.get", json!({}), &real).await? }
+                if let Err(e) = at {
+                    error = if go { ask("open", json!({"path": doc.path}), "").await?.err().unwrap_or_default() } else { e };
+                }
+            }
+            let mut cmds = vec![("selection.set", json!({"ids": hits.select}))];
+            cmds.push(match hits.found.nets.as_slice() {
+                [] => ("highlight.clear", json!({})),
+                // by name, the layer panel shows the net too; the schematic's nets are its labels
+                [net] if !sch => ("highlight.set", json!({"net": net, "ids": []})),
+                _ => ("highlight.set", json!({"ids": hits.light})),
+            });
+            if let (true, Some(area)) = (zoom, hits.area) { cmds.push(("camera.set", blood_camera(area))) }
+            for (cmd, params) in cmds {
+                if !error.is_empty() { break }
+                if let Err(e) = ask(cmd, params, if sch { "sch" } else { "pcb" }).await? { error = e }
+            }
+            // the other document may not be open in the editor: what the first found stands
+            if error.is_empty() {
+                frames.push(doc.kind);
+                replies.push(json!({"found": hits.found.to_json(), "not_found": {}}));
+            } else if failed.is_empty() { failed = error }
+        }
+        if replies.is_empty() { return Err(if failed.is_empty() { "No KiCad document to select in".into() } else { failed }) }
+        let (found, _) = merge_found(&replies);
+        let (_, missing) = merge_found(&[json!({"found": found.to_json(), "not_found": names.to_json()})]);
+        Ok(json!({"kicad": true, "via": "blood", "frames": frames, "found": found.to_json(), "not_found": missing.to_json()}))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), request).await
+        .map_err(|_| "KiCad selection timed out".to_string())?
+}
+
+/// The live scenes to look the names up in: the shown document, or both when no editor is asked for. The schematic's is the sheet that
+/// has the names, its symbols under their references in that use of it.
+async fn blood_scenes(pro: &str, show: &str, n: &Names) -> Result<Vec<BloodDoc>, String> {
+    let hub = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade).ok_or("Backplane is closing")?;
+    let files = files_of(pro).ok_or("The KiCad project was not found")?;
+    let root = Path::new(&files.pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+    let (mut out, mut failed) = (vec![], String::from("The project has no such document"));
+    for (kind, path) in [("PCB", &files.pcb), ("SCH", &files.sch)] {
+        if path.is_empty() || (!show.is_empty() && show != kind) { continue }
+        let (mut path, mut sheet, mut refs) = (path.clone(), "/".to_string(), HashMap::new());
+        if kind == "SCH" {
+            let (top, n) = (path.clone(), n.clone());
+            let at = tokio::task::spawn_blocking(move || sheet_with(&crate::plat::fs::canonicalize(top).ok()?, &n)).await.map_err(|e| e.to_string())?;
+            if let Some((at, own)) = at {
+                // the root keeps the path the project gives it: the editor opened it by that
+                if at.names != "/" { path = at.file.to_string_lossy().into_owned(); }
+                (sheet, refs) = (at.names, own);
+            }
+        }
+        match super::blood::rpc(&hub, "kicad.blood.scene", &json!({"root": root, "path": path})).await {
+            Ok(mut scene) => {
+                name_symbols(&mut scene, &refs);
+                out.push(BloodDoc { kind, path, sheet, scene })
+            }
+            Err(e) => failed = e,
+        }
+    }
+    if out.is_empty() { Err(failed) } else { Ok(out) }
+}
+
+/// A repeated sheet's file holds the references of one of its uses: give the scene's symbols those of the use that is meant.
+fn name_symbols(scene: &mut Value, refs: &HashMap<String, String>) {
+    if refs.is_empty() { return }
+    for i in scene["items"].as_array_mut().into_iter().flatten() {
+        if i["ref"].is_string() {
+            if let Some(r) = i["uuid"].as_str().and_then(|u| refs.get(&u.to_lowercase())) { i["ref"] = json!(r) }
+        }
+    }
+}
+
 /// Select `n` in the project's open KiCad: Ok({kicad, found, not_found, via}); kicad false when none is open.
 async fn select_in_kicad_steps(pro: &str, n: &Names, zoom: bool, show: &str, quick: bool, st: &mut Steps) -> Result<Value, String> {
     let Some(route) = embed::gui_route(pro) else { return Ok(json!({"kicad": false})) };
+    if route.mode == "blood" { return blood_select(&route.sock, n, &blood_scenes(pro, show, n).await?, zoom, show == "SCH").await }
     let bp9 = has_select_items(&route);
     let open = if route.mode == "fork" { open_frames(&route).await } else { vec![] };
     st.mark("frames");
@@ -1098,6 +1375,237 @@ impl RpcHandler for XprobeRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run beside the GPUI embedded_window smoke test in a private XDG_RUNTIME_DIR.
+    /// Use a scratch PCB that contains components and at least two named nets.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires an embedded Blood window and BACKPLANE_BLOOD_FIXTURE"]
+    async fn live_blood_desktop_probe() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let path = std::fs::canonicalize(std::env::var("BACKPLANE_BLOOD_FIXTURE").unwrap()).unwrap();
+        let root = path.parent().unwrap();
+        let socket = super::super::blood::desktop_socket(path.with_extension("kicad_pro").to_str().unwrap()).unwrap();
+        if std::env::var_os("BACKPLANE_TEST_TAKEOVER").is_some() {
+            super::super::blood::test_claims(&socket, path.to_str().unwrap()).await;
+        }
+        let home = crate::plat::tmp::dir("xp-live");
+        std::fs::write(home.join("events.jsonl"), "").unwrap();
+        std::fs::write(home.join("token"), "test").unwrap();
+        let hub = Hub::start(crate::hub::Cfg {
+            home: home.to_path_buf(), version: "test".into(), commit: "test".into(),
+            listen: "127.0.0.1:3799".into(), os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into(),
+        }, Arc::new(crate::presenter::Canned { reply: Value::Null })).await.unwrap();
+        hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"PCB","root":root,"at":1})).await.unwrap();
+        let scene = super::super::blood::rpc(&hub, "kicad.blood.scene", &json!({"root": root, "path":path})).await.unwrap();
+        let items = scene["items"].as_array().unwrap();
+        if std::env::var_os("BACKPLANE_TEST_REVIEW").is_some() {
+            // Resolve a real connected pad, preferring a local signal over a board-wide plane.
+            let (part, net) = items.iter().filter(|i| i["kind"] == 2).filter_map(|pad| {
+                let part = items.get(pad["parent"].as_u64()? as usize)?["ref"].as_str()?;
+                let net = pad["net"].as_str()?;
+                (is_reference(part) && clean_net(net)).then_some((part, net))
+            }).min_by_key(|(part, net)| (net.contains("GND") || net.starts_with('+'), !part.starts_with('U')))
+                .expect("a connected footprint");
+            let spec = json!({
+                "title":"Routing review", "nets":[net], "footprints":[part],
+                "dim_others":true, "show_ratsnest":true, "show_legend":true,
+                "show_pad_nets":true, "show_courtyards":true, "focus":"auto",
+                "callouts":[{"ref":part,"label":"Check escape"},{"net":net,"label":"Trace path"}]
+            });
+            let mut meta = json!({"review_view":spec});
+            let args = json!({"review_view":{"sync_editor":true,"focus":"auto"}});
+            super::super::review_focus::sync(&hub, "review-fixture", path.to_str().unwrap(), &args, &mut meta).await;
+            assert!(meta["editor_sync"]["blood_revision"].as_u64().is_some_and(|r| r > 0), "{meta}");
+            println!("Review focus applied {meta}");
+            return;
+        }
+        let reference = items.iter().filter_map(|i| i["ref"].as_str()).find(|r|is_reference(r)).unwrap();
+        let nets: BTreeSet<_> = items.iter().filter_map(|i|i["net"].as_str()).filter(|n|clean_net(n)).collect();
+        let (pad, pin) = items.iter().filter(|i| i["kind"] == 2).find_map(|i| {
+            let pin = format!("{}.{}", items.get(i["parent"].as_u64()? as usize)?["ref"].as_str()?, i["name"].as_str()?);
+            is_pin(&pin).then(|| (i["uuid"].clone(), pin))
+        }).unwrap();
+        let names = names_of(&json!({"references":[reference,"ZZ999999"],"nets":nets.iter().take(2).collect::<Vec<_>>(),"pins":[pin]}));
+        assert_eq!(names.nets.len(), 2);
+        let hits = blood_hits(&scene, &names, "/");
+        assert!(!hits.select.is_empty() && !hits.light.is_empty());
+        let result = blood_select(&socket, &names, &[doc("PCB", scene)], true, false).await.unwrap();
+        assert_eq!(result["not_found"]["references"],json!(["ZZ999999"]));
+        assert_eq!(result["found"]["nets"].as_array().unwrap().len(),2);
+        let (read,mut write) = tokio::net::UnixStream::connect(socket).await.unwrap().into_split();
+        let mut lines = BufReader::new(read).lines();
+        for cmd in ["selection.get","camera.get"] {
+            let msg = json!({"id":1,"cmd":cmd,"document":"pcb"});
+            write.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+            let line = tokio::time::timeout(std::time::Duration::from_secs(5),lines.next_line()).await.unwrap().unwrap().unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["ok"],true,"{reply}");
+            if cmd == "camera.get" {
+                assert_eq!(reply["result"],blood_camera(hits.area.unwrap()));
+            } else {
+                let ids: Vec<_> = reply["result"]["uuids"].as_array().unwrap().iter().chain(reply["result"]["children"].as_array().unwrap().iter().map(|c| &c["uuid"])).cloned().collect();
+                assert_eq!(ids.len(),hits.select.len(),"{reply}");
+                assert!(hits.select.iter().all(|u| ids.contains(&json!(u))) && ids.contains(&pad),"{reply}");
+            }
+        }
+    }
+
+    fn doc(kind: &'static str, scene: Value) -> BloodDoc { BloodDoc { kind, path: String::new(), sheet: "/".into(), scene } }
+
+    /// main -> A and B, both ch.kicad_sch, whose U1 is U201 in A and U301 in B, and Power -> Filter.
+    fn repeated_sheets() -> (crate::plat::tmp::TempDir, PathBuf) {
+        let dir = crate::plat::tmp::dir("xp-sheets");
+        let sheet = |id: &str, name: &str, file: &str| format!("(sheet (at 1 1) (size 5 5) (uuid \"{id}\") (property \"Sheetname\" \"{name}\") (property \"Sheetfile\" \"{file}\"))");
+        let write = |f: &str, id: &str, body: String| std::fs::write(dir.join(f), format!("(kicad_sch (version 20250114) (uuid \"{id}\") (lib_symbols (symbol \"X:U201\")) {body} (sheet_instances (path \"/\" (page \"1\"))))")).unwrap();
+        std::fs::create_dir(dir.join("sch")).unwrap();
+        write("main.kicad_sch", "r", sheet("a", "A", "sch/ch.kicad_sch") + &sheet("b", "B", "sch/ch.kicad_sch") + &sheet("p", "Power", "sch/power.kicad_sch"));
+        write("sch/ch.kicad_sch", "c", "(symbol (lib_id \"X:U\") (uuid \"S1\") (property \"Reference\" \"U201\") (instances (project \"main\" (path \"/r/a\" (reference \"U201\") (unit 1)) (path \"/r/b\" (reference \"U301\") (unit 1))))) (label \"SDA\" (at 0 0 0))".into());
+        write("sch/power.kicad_sch", "w", sheet("f", "Filter", "filter.kicad_sch"));
+        write("sch/filter.kicad_sch", "x", "(symbol (uuid \"S2\") (property \"Reference\" \"C9\"))".into());
+        let root = crate::plat::fs::canonicalize(dir.join("main.kicad_sch")).unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn names_are_found_on_the_sheet_and_the_use_of_it_that_has_them() {
+        let (_dir, root) = repeated_sheets();
+        let find = |p: Value| sheet_with(&root, &names_of(&p)).map(|(at, refs)| (at.names, at.file.file_name().unwrap().to_string_lossy().into_owned(), refs));
+        let u301 = find(json!({"pins": ["U301.1"]})).unwrap();
+        assert_eq!((u301.0.as_str(), u301.1.as_str(), u301.2["s1"].as_str()), ("/B/", "ch.kicad_sch", "U301"));
+        assert_eq!(find(json!({"references": ["U201"]})).unwrap().0, "/A/");
+        assert_eq!(find(json!({"references": ["C9"]})).unwrap().0, "/Power/Filter/", "a sheet's file is beside the sheet that names it");
+        assert_eq!(find(json!({"nets": ["/B/SDA"]})).unwrap().0, "/B/");
+        assert!(find(json!({"references": ["U999"]})).is_none());
+        // the file's own reference is A's: the scene says B's
+        let mut scene = json!({"items": [{"kind": 20, "parent": u32::MAX, "uuid": "s1", "ref": "U201"}, {"kind": 21, "parent": 0, "uuid": "p1", "name": "1"}]});
+        name_symbols(&mut scene, &u301.2);
+        assert_eq!(blood_hits(&scene, &names_of(&json!({"pins": ["U301.1"]})), "/B/").select, ["p1"]);
+    }
+
+    /// The commands an editor showing `at` is sent for a pin on the sheet `/p/ch.kicad_sch`. One that knows sheets turns to a name's sheet.
+    #[cfg(unix)]
+    async fn commands_for_a_child_pin(knows_sheets: bool, go: bool) -> (Vec<(String, String)>, Result<Value, String>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let dir = crate::plat::tmp::dir("xp-child");
+        let path = dir.join("s");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.split();
+            let mut lines = BufReader::new(read).lines();
+            let (mut seen, mut at) = (vec![], "/p/main.kicad_sch".to_string());
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let q: Value = serde_json::from_str(&line).unwrap();
+                let (cmd, doc) = (q["cmd"].as_str().unwrap().to_string(), q["document"].as_str().unwrap().to_string());
+                let named = q["params"]["ids"][0] == "U301.1";
+                if cmd == "open" { at = q["params"]["path"].as_str().unwrap().into() }
+                if named && knows_sheets { at = "/p/ch.kicad_sch".into() }
+                let ok = if named { knows_sheets } else { doc.is_empty() || doc == "sch" || doc == at };
+                seen.push((cmd, doc));
+                write.write_all(format!("{}\n", json!({"ok": ok, "error": "not open"})).as_bytes()).await.unwrap();
+            }
+            seen
+        });
+        let scene = json!({"items": [{"kind": 20, "parent": u32::MAX, "uuid": "s1", "ref": "U301"}, {"kind": 21, "parent": 0, "uuid": "p1", "name": "1"}]});
+        let docs = [BloodDoc { kind: "SCH", path: "/p/ch.kicad_sch".into(), sheet: "/B/".into(), scene }];
+        let result = blood_select(path.to_str().unwrap(), &names_of(&json!({"pins": ["U301.1"]})), &docs, true, go).await;
+        (server.await.unwrap(), result)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pin_on_another_sheet_turns_the_editor_to_it_first() {
+        let cmds = |seen: &[(String, String)]| seen.iter().map(|s| s.0.clone()).collect::<Vec<_>>();
+        let (seen, result) = commands_for_a_child_pin(false, true).await;
+        assert_eq!(cmds(&seen), ["selection.set", "camera.get", "open", "selection.set", "highlight.clear", "camera.set"]);
+        assert_eq!(result.unwrap()["found"]["pins"], json!(["U301.1"]));
+        let (seen, result) = commands_for_a_child_pin(true, false).await;
+        assert_eq!(cmds(&seen), ["selection.set", "camera.get", "selection.set", "highlight.clear", "camera.set"], "already there: not opened again");
+        assert!(result.is_ok());
+        // nobody asked for the schematic: the person's tab stays, and nothing is selected on the wrong sheet
+        let (seen, result) = commands_for_a_child_pin(false, false).await;
+        assert_eq!(cmds(&seen), ["selection.set", "camera.get"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    #[ignore = "needs BP_XPROBE_SCH, a root schematic, and BP_XPROBE_NAMES, comma-separated pins or references"]
+    fn real_board_names_have_a_sheet() {
+        let root = crate::plat::fs::canonicalize(std::env::var("BP_XPROBE_SCH").unwrap()).unwrap();
+        for name in std::env::var("BP_XPROBE_NAMES").unwrap().split(',') {
+            let t0 = std::time::Instant::now();
+            let n = names_of(&if is_pin(name) { json!({"pins": [name]}) } else { json!({"references": [name]}) });
+            let (at, _) = sheet_with(&root, &n).unwrap_or_else(|| panic!("no sheet has {name}"));
+            println!("{name}: {} {} in {:?}", at.names, at.file.display(), t0.elapsed());
+        }
+    }
+
+    fn blood_scene() -> Value {
+        let top = u32::MAX;
+        let item = |kind: u32, parent: u32, u: &str, name: &str, net: &str, b: [i64; 4]| json!({"kind": kind, "parent": parent, "uuid": u,
+            "name": name, "net": net, "x0": b[0] * 1_000_000, "y0": b[1] * 1_000_000, "x1": b[2] * 1_000_000, "y1": b[3] * 1_000_000});
+        let mut u1 = item(1, top, "u1", "QFN", "", [0, 0, 10, 10]); u1["ref"] = json!("U1");
+        let mut r1 = item(1, top, "r1", "R0603", "", [50, 0, 52, 1]); r1["ref"] = json!("R1");
+        json!({"items": [u1, item(2, 0, "p4", "4", "GND", [9, 4, 10, 5]), item(2, 0, "p5", "5", "VCC", [9, 6, 10, 7]), r1,
+            item(3, top, "t1", "", "GND", [10, 4, 20, 5]), item(3, top, "t2", "", "VCC", [10, 6, 30, 7]), item(5, top, "z1", "", "GND", [0, 0, 100, 100])]})
+    }
+
+    #[test]
+    fn blood_finds_pins_every_net_and_where_to_look() {
+        let find = |p: Value| blood_hits(&blood_scene(), &names_of(&p), "/");
+        let pin = find(json!({"pins": ["U1.4", "U1.99"]}));
+        assert_eq!((pin.select, pin.found.pins, pin.area), (vec!["p4".into()], vec!["U1.4".into()], Some([9.0, 4.0, 10.0, 5.0])), "the pin, not its part");
+        let mut old = blood_scene(); old["items"][1]["uuid"] = json!("00000000-0000-0000-0000-000000000000");
+        assert_eq!(blood_hits(&old, &names_of(&json!({"pins": ["U1.4"]})), "/").select, ["u1.4"], "a pad without a UUID goes by its part's and its number");
+        let nets = find(json!({"nets": ["GND", "VCC"]}));
+        assert_eq!(nets.light, ["u1", "t1", "t2", "z1"]);
+        assert_eq!(nets.found.nets, ["GND", "VCC"]);
+        assert_eq!(nets.area, Some([9.0, 4.0, 30.0, 7.0]), "a pour does not widen the view");
+        let none = find(json!({"references": ["U9"]}));
+        assert!(none.select.is_empty() && none.area.is_none() && none.found.is_empty());
+        // a schematic net is found by its label
+        let sch = json!({"items": [{"kind": 26, "parent": u32::MAX, "uuid": "l1", "name": "SDA", "net": ""}]});
+        assert_eq!(blood_hits(&sch, &names_of(&json!({"nets": ["/SDA"]})), "/").light, ["l1"]);
+        assert!(blood_hits(&sch, &names_of(&json!({"nets": ["/Sensors/SDA"]})), "/").light.is_empty(), "another sheet's net of that name is not it");
+        assert_eq!(blood_camera([9.0, 4.0, 10.0, 5.0]), json!({"center_mm": [9.5, 4.5], "px_per_mm": 40.0}));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn blood_cross_probe_selects_lights_and_zooms() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let dir = crate::plat::tmp::dir("xp");
+        let path = dir.join("s");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.split();
+            let mut lines = BufReader::new(read).lines();
+            let mut seen = vec![];
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let q: Value = serde_json::from_str(&line).unwrap();
+                // the schematic is not open in this editor
+                let ok = q["document"] == "pcb";
+                seen.push((q["cmd"].as_str().unwrap().to_string(), q["params"].clone()));
+                write.write_all(format!("{}\n", json!({"ok": ok, "error": "sch is not open"})).as_bytes()).await.unwrap();
+            }
+            seen
+        });
+        let names = names_of(&json!({"references": ["U1", "U9"], "nets": ["GND", "VCC"]}));
+        let scenes = [doc("PCB", blood_scene()), doc("SCH", json!({"items": []}))];
+        let result = blood_select(path.to_str().unwrap(), &names, &scenes, true, false).await.unwrap();
+        assert_eq!(result["found"], json!({"references": ["U1"], "nets": ["GND", "VCC"], "pins": []}));
+        assert_eq!(result["not_found"], json!({"references": ["U9"], "nets": [], "pins": []}));
+        assert_eq!(result["frames"], json!(["PCB"]));
+        let seen = server.await.unwrap();
+        assert_eq!(seen[0], ("selection.set".into(), json!({"ids": ["u1"]})), "an unknown name does not lose the known one");
+        assert_eq!(seen[1], ("highlight.set".into(), json!({"ids": ["u1", "t1", "t2", "z1"]})));
+        assert_eq!(seen[2].0, "camera.set");
+        let only_sch = [doc("SCH", json!({"items": []}))];
+        let dir2 = crate::plat::tmp::dir("xp2");
+        assert!(blood_select(dir2.join("none").to_str().unwrap(), &names, &only_sch, true, false).await.is_err());
+    }
 
     #[test] fn names_answer_per_file_cache_detects_pcb_root_and_subsheet_edits() {
         let d = crate::plat::tmp::dir("xprobe-per-file-cache");
@@ -1301,6 +1809,11 @@ mod tests {
         let w4 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(w4 - w3, 1, "deleting .kicad_pcb must invalidate FILES_OF");
         assert!(f3.pcb.is_empty(), "deleted .kicad_pcb must no longer be reported");
+
+        // Require a direct existence watch, independent of directory mtime resolution.
+        let (_, watched) = files_of_watch_stamps(&dir_s, &f3);
+        assert!(watched.contains(&(pcb.clone(), false)));
+        assert!(watched.contains(&(sch.clone(), true)));
 
         // Re-creating .kicad_pcb must invalidate FILES_OF immediately.
         std::fs::write(&pcb, "(kicad_pcb (version 20240108))").unwrap();

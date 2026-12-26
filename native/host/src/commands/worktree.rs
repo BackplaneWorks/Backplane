@@ -145,10 +145,10 @@ pub fn spawn(hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super::fold::Fold>>, th
 }
 pub fn spawn_with(copy: bool, hub: Arc<Hub>, fold: Arc<tokio::sync::Mutex<super::fold::Fold>>, th: String, root: String, mode: String, src: String, provider: String, binding: String, opts: Opts) {
     if root.is_empty() { return }
-    // a copy of a log runs no git that writes: its job runs on "/" (Copy.nowhere) and says at once that the thread uses the project folder
-    let root = if copy { "/".to_string() } else { root };
+    // A copied log skips the worktree unconditionally. Never probe its paths or
+    // substitute "/" as a project, which starts a hardware scan of the filesystem.
     // a project folder that is gone gets no worktree and no "not a git repository" note: the turn's start says it is gone (agents::folder_gone)
-    if crate::agents::folder_gone(&root, &root).is_some() { return }
+    if !copy && crate::agents::folder_gone(&root, &root).is_some() { return }
     // an Improvements thread has its own wait; a copy makes no worktree. A fork's job ends when its source's files are in it
     let making = (!copy && !th.starts_with("improvement-")).then(|| Making::new(&hub, &th));
     tokio::spawn(job(copy, hub, Some(fold), th, root, mode, src, provider, binding, opts, making));
@@ -173,10 +173,10 @@ async fn job(copy: bool, hub: Arc<Hub>, fold: Option<Arc<tokio::sync::Mutex<supe
         let mut opts = opts;
         if opts.base.is_empty() && !opts.prefer.is_empty() && !copy && git::run_ro(&root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{}^{{commit}}", opts.prefer)]).await.code == 0 { opts.base = opts.prefer.clone() }
         let named = !opts.base.is_empty();
-        let carry = mode != "fork" && !named && { let r = root.clone(); tokio::task::spawn_blocking(move || hardware(&r)).await.unwrap_or(false) };
+        let carry = !copy && mode != "fork" && !named && { let r = root.clone(); tokio::task::spawn_blocking(move || hardware(&r)).await.unwrap_or(false) };
         let branch = if sanitize(&opts.branch).is_empty() { temp_branch(seed(&th)) } else { opts.branch.clone() };
         let mut late = None;
-        let mut r = thread_wt_say(&root, carry, &branch, &opts.base, &mut late, &|what| if let Some(m) = &making { m.copies(what) }).await;
+        let mut r = if copy { "skip: not a git repository".to_string() } else { thread_wt_say(&root, carry, &branch, &opts.base, &mut late, &|what| if let Some(m) = &making { m.copies(what) }).await };
         if mode == "fork" && !git::failed(&r) && !r.starts_with("skip: ") {
             let n = git::checkpoint_count(&r, &src).await;
             if n > 0 { let _ = git::checkpoint_revert(&r, &src, n - 1).await; }

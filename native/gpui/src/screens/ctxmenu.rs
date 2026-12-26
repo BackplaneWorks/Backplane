@@ -113,7 +113,7 @@ pub fn link_items(href: &str, file: bool, download: Option<(String, String)>) ->
 /// The menu of a picture in a message: copy it, save it, and when it is a file on the hub's machine open it, show it in its folder, or copy its path.
 pub fn image_items(path: &str) -> Vec<Item> {
     /* i18n-ok: menu labels, drawn through trs in render */ let mut v = vec![item("Copy image", LOCAL_COPY_IMAGE, "", false), item("Save image as\u{2026}", LOCAL_SAVE_IMAGE, "", false)];
-    /* i18n-ok: menu labels, drawn through trs in render */ if path.starts_with('/') || path.starts_with("~/") { v.extend([item("Open", LOCAL_FILE_OPEN, path, false), item("Show in folder", LOCAL_FILE_REVEAL, path, false), item("Copy path", LOCAL_COPY, path, false)]); }
+    /* i18n-ok: menu labels, drawn through trs in render */ if super::linkroute::whole_path(path) { v.extend([item("Open", LOCAL_FILE_OPEN, path, false), item("Show in folder", LOCAL_FILE_REVEAL, path, false), item("Copy path", LOCAL_COPY, path, false)]); }
     v
 }
 

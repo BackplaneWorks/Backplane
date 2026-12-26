@@ -2545,6 +2545,7 @@ fn rpc_reply(id: Value, res: Result<Value, Value>) -> Value {
 /// so a machine that is slow or away holds up nothing else on this phone; its reply comes when it comes.
 fn waits_far(v: &Value) -> bool {
     let (m, p) = (s(v, "m"), v.get("p").unwrap_or(&Value::Null));
+    if matches!(m, "kicad.blood.scene" | "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.blood.review_focus") || (m == "sexcrandr.pane" && matches!(s(p, "action"), "frame" | "live")) { return true }
     if matches!(m, "machine.term.new" | "machine.term.signin") || m.starts_with("term.") { return term::far_wait(m, p) }
     if matches!(m, "subscribe" | "unsubscribe" | "thread.entries" | "thread.open" | "link.resolve") { return false }
     // A command can name a remote project in the draft itself.

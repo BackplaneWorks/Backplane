@@ -115,6 +115,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     // the project's boards (two or more: the hub's `boards`): a pick shows that board on Board, Schematic, 3D and Split, as the desktop's Boards menu does
     var boardPick by remember(thread.id) { mutableStateOf("") }
     var sheetPick by remember(thread.id, boardPick) { mutableStateOf("") }
+    var sheetInstance by remember(thread.id, boardPick) { mutableStateOf("") }
     val designStep = DataClient.entries[thread.id]?.lastOrNull { it.kind == "step" }?.id.orEmpty()
     fun selectBoard(path: String, reply: DataClient.ProjectFiles) {
         val rel = BoardPreference.relativePath(path, reply.root)
@@ -166,7 +167,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     }
     LaunchedEffect(scope, online, liveThread?.state, designStep, filesListingSig) {
         if (loadedScope != null && loadedScope != scope) {
-            files = null; loadedScope = null; linkedBoard = ""; boardPick = ""; target = null; sheetPick = ""
+            files = null; loadedScope = null; linkedBoard = ""; boardPick = ""; target = null; sheetPick = ""; sheetInstance = ""
         }
         if (!online) return@LaunchedEffect
         if (files == null) {
@@ -387,6 +388,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                                     if (scope != currentScope) return@onSuccess
                                     linkedBoard = ""
                                     sheetPick = ""
+                                    sheetInstance = ""
                                     target = null
                                     DataClient.lightRefs = emptyList()
                                     accept(updated, scope)
@@ -406,6 +408,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 linkedBoard = ""
                 boardPick = picked.value
                 sheetPick = ""
+                sheetInstance = ""
                 target = null
                 DataClient.lightRefs = emptyList()
             }
@@ -436,7 +439,12 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 "Schematic" -> Column(Modifier.fillMaxSize()) {
                     // the sheet on show: the one picked, else the board's top sheet; its sheets come with it (the hub's `sheets`, read from `tree`)
                     val schPath = target?.path?.takeIf { target?.tab == "Schematic" } ?: sheetPick.ifEmpty { board?.sch.orEmpty() }
-                    if (DataClient.sheets.size > 1) SheetPicker(DataClient.sheets, schPath) { sheetPick = if (it == DataClient.sheets.first().file) "" else it; target = null; DataClient.lightRefs = emptyList() }
+                    if (DataClient.sheets.size > 1) SheetPicker(DataClient.sheets, schPath, sheetInstance) { picked ->
+                        sheetPick = if (picked.ordinal == 0 && picked.file == DataClient.sheets.first().file) "" else picked.file
+                        sheetInstance = picked.id
+                        target = null
+                        DataClient.lightRefs = emptyList()
+                    }
                     var hasPanels by remember(root) { mutableStateOf(false) }
                     var mgmtOpen by remember(root) { mutableStateOf("") }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -549,19 +557,32 @@ private fun BoardPicker(boards: List<DataClient.BoardRow>, on: DataClient.BoardR
     }
 }
 
+/** Parse a `sheets` message (`depth TAB leaf TAB name TAB file` per line) with distinct pre-order ordinals for multi-instance sheets. */
+internal fun parseSheetRows(rows: String): List<DataClient.Sheet> =
+    rows.lines().mapNotNull { l ->
+        val f = l.split('\t')
+        if (f.size < 4) null else DataClient.Sheet(f[0].toIntOrNull() ?: 0, f[1] == "1", f[2], f[3])
+    }.mapIndexed { idx, s -> s.copy(ordinal = idx) }
+
+/** The active sheet row for [path] and optional per-instance [instanceId] (distinguishing repeated sheet files like 4x channel.kicad_sch). */
+internal fun activeSheet(sheets: List<DataClient.Sheet>, path: String, instanceId: String = ""): DataClient.Sheet =
+    sheets.firstOrNull { it.id == instanceId && it.file == path }
+        ?: sheets.firstOrNull { it.file == path }
+        ?: sheets.first()
+
 /** The schematic's sheet on show (the hub's `sheets`, top first); a press opens the hierarchy in a sheet, each indented by its depth.
  *  A search (more than 10 sheets, as the desktop's) keeps the sheets whose name has every word, flat, each under its parent path. */
 @Composable
-private fun SheetPicker(sheets: List<DataClient.Sheet>, path: String, pick: (String) -> Unit) {
+private fun SheetPicker(sheets: List<DataClient.Sheet>, path: String, instanceId: String = "", pick: (DataClient.Sheet) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val on = sheets.firstOrNull { it.file == path } ?: sheets.first()
+    val on = activeSheet(sheets, path, instanceId)
     PickerHead(Msg.android_viewer_sheet, on.name, Msg.android_viewer_sheets_n(sheets.size), "viewer.sheets") { open = true }
     if (open) PickerSheet(Msg.android_viewer_sheets, close = { open = false }, search = sheets.size > 10) { q ->
         val words = q.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         sheets.forEachIndexed { i, sh ->
             if (words.any { !sh.name.contains(it, ignoreCase = true) }) return@forEachIndexed
             val up = if (words.isEmpty()) "" else sheetPath(sheets, i)
-            PickerRow(sh.name, up.ifEmpty { sh.file.substringAfterLast('/') }, sh.file == on.file, if (words.isEmpty()) sh.depth else 0, "viewer.sheet.${sh.file.substringAfterLast('/')}") { open = false; pick(sh.file) }
+            PickerRow(sh.name, up.ifEmpty { sh.file.substringAfterLast('/') }, sh.id == on.id, if (words.isEmpty()) sh.depth else 0, "viewer.sheet.${sh.ordinal}.${sh.file.substringAfterLast('/')}") { open = false; pick(sh) }
         }
     }
 }
@@ -677,14 +698,18 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
     var shadingMode by remember(thread.id, kind, path) { mutableStateOf(ShadingMode.SHADED) }
     var hiddenBodies by remember(thread.id, kind, path) { mutableStateOf(emptySet<Int>()) }
     var hudCollapsed by remember(thread.id, kind, path) { mutableStateOf(false) }
+    var drawnFam by remember(thread.id, kind, path) { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize().background(dcs.background)) {
-        AndroidView(factory = { PlotSurface(it).also { surfaceRef = it } }, modifier = Modifier.fillMaxSize().testTag("viewer.surface"), update = { s ->
+        AndroidView(factory = { PlotSurface(it).also { s -> s.defaultBg(bg); surfaceRef = s } }, modifier = Modifier.fillMaxSize().testTag("viewer.surface"), onRelease = { it.releaseGl(); if (surfaceRef === it) surfaceRef = null }, update = { s ->
             surfaceRef = s
+            s.defaultBg(bg)
+            s.onDrawn = { fam -> drawnFam = fam }
             s.bindSource(thread.id + "\u0000" + kind + "\u0000" + path)
             s.setThree(three)
             s.backdrop(vbg)
             s.onOrbitBasisChanged = { o -> orbitHolder.value = o }
             s.onPresetChanged = { p -> activePreset = p }
+            s.onError = { msg -> error = msg }
             if (three) {
                 s.setOrthographic(orthographic)
                 s.setShadingMode(shadingMode)
@@ -707,6 +732,10 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
             if (three) { s.mesh(mesh); s.parts(parts) }
             if (s.renderer.off != off || s.renderer.dim != dim || s.renderer.lift != lift) { s.renderer.off = off; s.renderer.dim = dim; s.renderer.lift = lift; s.requestRender() }
         })
+        val waitingDraw = waitingForFirstDraw(three, frame, drawnFam)
+        if ((!three && (frame == null || waitingDraw)) || (three && mesh?.mesh == null && frame == null)) {
+            Box(Modifier.fillMaxSize().background(dcs.background))
+        }
         val say = when {
             !has -> none
             error.isNotEmpty() -> error
@@ -717,7 +746,7 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
         if (say.isNotEmpty() && three && mesh?.mesh != null) DMono(Tr.t(say), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.TopStart).padding(8.dp).background(dcs.surfaceVariant.copy(alpha = 0.85f)).padding(8.dp).testTag("viewer.note"))
         else if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 12, Modifier.align(Alignment.Center).padding(24.dp))
         else if (three && (mesh?.mesh == null || mesh.decoding)) Loading(Msg.android_viewer_loading3d, Modifier.align(Alignment.Center))
-        else if (frame == null && !three) CircularProgressIndicator(Modifier.align(Alignment.Center))
+        else if (!three && (frame == null || waitingDraw)) CircularProgressIndicator(Modifier.align(Alignment.Center))
         val progress = parts?.label.orEmpty()
         if (progress.isNotEmpty() && mesh?.mesh != null) DMono(Tr.t(progress), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.BottomStart).padding(8.dp).background(dcs.surfaceVariant.copy(alpha = 0.85f)).padding(horizontal = 8.dp, vertical = 4.dp).testTag("viewer.parts"))
         val l = layers
@@ -1090,13 +1119,16 @@ private fun MechSolid(thread: DThread, path: String) {
     var shadingMode by remember(thread.id, path) { mutableStateOf(ShadingMode.SHADED) }
     var hiddenBodies by remember(thread.id, path) { mutableStateOf(emptySet<Int>()) }
     var hudCollapsed by remember(thread.id, path) { mutableStateOf(false) }
+    val mechBg = dcs.background.toArgb() and 0xFFFFFF
     Box(Modifier.fillMaxSize().background(dcs.background)) {
-        AndroidView(factory = { PlotSurface(it).also { surfaceRef = it } }, modifier = Modifier.fillMaxSize().testTag("mech.surface"), update = { s ->
+        AndroidView(factory = { PlotSurface(it).also { s -> s.defaultBg(mechBg); surfaceRef = s } }, modifier = Modifier.fillMaxSize().testTag("mech.surface"), onRelease = { it.releaseGl(); if (surfaceRef === it) surfaceRef = null }, update = { s ->
             surfaceRef = s
+            s.defaultBg(mechBg)
             s.bindSource(thread.id + "\u0000mech\u0000" + path); s.setThree(true)
             s.backdrop(vbg)
             s.onOrbitBasisChanged = { o -> orbitHolder.value = o }
             s.onPresetChanged = { p -> activePreset = p }
+            s.onError = { msg -> error = msg }
             s.setOrthographic(orthographic)
             s.setShadingMode(shadingMode)
             s.setHiddenBodies(hiddenBodies)
@@ -1935,7 +1967,8 @@ private fun SplitPane(label: String, source: String, frame: PlotFrame?, mesh: Me
     val vbg = viewerBackdrop()   // the 3D background: the setting, or the theme's (redraws when either changes)
     val aeLight = !appDark()
     Box(modifier.border(BorderStroke(1.dp, dcs.outlineVariant)).background(dcs.background)) {
-        AndroidView(factory = { PlotSurface(it) }, modifier = Modifier.fillMaxSize().testTag("split.$label"), update = { s ->
+        AndroidView(factory = { PlotSurface(it).also { s -> s.defaultBg(bg) } }, modifier = Modifier.fillMaxSize().testTag("split.$label"), onRelease = { it.releaseGl() }, update = { s ->
+            s.defaultBg(bg)
             s.bindSource(source); s.setThree(three)
             s.backdrop(vbg)
             if (frame != null && frame.none.isEmpty()) s.show(frame, AeTheme.background(aeLight, frame.key), 0x1f6f43, AeTheme.look(aeLight, frame.key))

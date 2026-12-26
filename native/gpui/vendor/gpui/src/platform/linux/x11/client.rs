@@ -341,6 +341,30 @@ fn hidden_slow() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::Onc
 
 impl X11Client {
     pub(crate) fn new() -> anyhow::Result<Self> {
+        // Device discovery and creation do not need an X window. Run them
+        // alongside XKB, font discovery, and monitor/clipboard setup. The
+        // surface still belongs to the main thread. A scoped worker cannot
+        // outlive a failed X11 connection.
+        let init = || BladeContext::new().context("Unable to init GPU context");
+        #[cfg(target_os = "linux")]
+        if BladeContext::may_retry_driver_discovery() {
+            let gpu = init()?;
+            return Self::connect(|| Ok(gpu));
+        }
+        std::thread::scope(|scope| {
+            let gpu = std::thread::Builder::new()
+                .name("gpui-vulkan-init".into())
+                .spawn_scoped(scope, init);
+            match gpu {
+                Ok(worker) => Self::connect(|| {
+                    worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                }),
+                Err(_) => Self::connect(init),
+            }
+        })
+    }
+
+    fn connect(gpu: impl FnOnce() -> anyhow::Result<BladeContext>) -> anyhow::Result<Self> {
         let event_loop = EventLoop::try_new()?;
 
         let (xcb_connection, x_root_index) = XCBConnection::connect(None)?;
@@ -427,8 +451,6 @@ impl X11Client {
             .layout_get_name(layout_idx)
             .to_string();
         let keyboard_layout = LinuxKeyboardLayout::new(layout_name.into());
-
-        let gpu_context = BladeContext::new().context("Unable to init GPU context")?;
 
         let (common, main_receiver) = LinuxCommon::new(event_loop.get_signal());
 
@@ -542,6 +564,7 @@ impl X11Client {
 
         xcb_flush(&xcb_connection);
 
+        let gpu_context = gpu()?;
         Ok(X11Client(Rc::new(RefCell::new(X11ClientState {
             modifiers: Modifiers::default(),
             capslock: Capslock::default(),
@@ -990,15 +1013,7 @@ impl X11Client {
     /// window without one (hidden, or not mapped yet) may be waiting for the very event that starts it, so then the queue is read after
     /// every turn of the main loop.
     fn read_queued_events(&self) {
-        let xcb_connection = {
-            let state = self.0.borrow();
-            if !hidden_slow()
-                || state.windows.values().all(|w| matches!(w.refresh_state, Some(RefreshState::PeriodicRefresh { .. })))
-            {
-                return;
-            }
-            state.xcb_connection.clone()
-        };
+        let xcb_connection = self.0.borrow().xcb_connection.clone();
         self.process_x11_events(&xcb_connection).log_err();
     }
 
@@ -1984,6 +1999,8 @@ impl LinuxClient for X11Client {
             return;
         };
 
+        // Backplane: take what is already in xcb's queue before every wait, the first one included (`read_queued_events`).
+        self.read_queued_events();
         event_loop
             .run(None, &mut self.clone(), |client| client.read_queued_events())
             .log_err();

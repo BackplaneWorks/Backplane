@@ -207,16 +207,20 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
         .as_u64()
         .expect("totalAssetGzipBytes must be a number");
     let editor = manifest["outputs"]["assets/editor.js"]["gzipBytes"].as_u64().unwrap_or(0);
+    let kicad_editor = manifest["outputs"]["assets/kicad-editor.js"]["gzipBytes"].as_u64().unwrap_or(0);
+    let solid3d = manifest["outputs"]["assets/solid3d.js"]["gzipBytes"].as_u64().unwrap_or(0);
     let wasm = manifest["outputs"]["assets/wasm.js"]["gzipBytes"].as_u64().unwrap_or(0)
         + manifest["outputs"]["assets/wasm.css"]["gzipBytes"].as_u64().unwrap_or(0);
     let charts = manifest["outputs"]["assets/usage-chart.js"]["gzipBytes"].as_u64().unwrap_or(0);
     assert!(
-        gz - editor - wasm - charts <= 500 * 1024,
-        "web bundle exceeds the 500 KB gz budget: {} bytes (editor {editor}, wasm {wasm}, charts {charts})",
-        gz - editor - wasm - charts
+        gz - editor - kicad_editor - solid3d - wasm - charts <= 500 * 1024,
+        "web bundle exceeds the 500 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts})",
+        gz - editor - kicad_editor - solid3d - wasm - charts
     );
     assert!(charts <= 8 * 1024, "the lazy usage charts chunk exceeds its 8 KB gz budget: {charts} bytes");
     assert!(editor <= 320 * 1024, "the lazy Files editor chunk exceeds its 320 KB gz budget: {editor} bytes");
+    assert!(kicad_editor <= 64 * 1024, "the lazy KiCad editor chunk exceeds its 64 KB gz budget: {kicad_editor} bytes");
+    assert!(solid3d <= 32 * 1024, "the lazy Solid3D chunk exceeds its 32 KB gz budget: {solid3d} bytes");
     assert!(wasm <= 64 * 1024, "the standalone Browser WASM bundle exceeds its 64 KB gz budget: {wasm} bytes");
 
     // 5. S8 CSP guard: HTML shells must contain no inline scripts or inline style attributes.

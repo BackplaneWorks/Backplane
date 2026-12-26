@@ -20,6 +20,10 @@ pub mod native_child;
 pub mod studio;
 pub mod kicad_lifecycle;
 pub mod kicad_pane;
+#[cfg(feature = "kicad-blood")]
+pub mod kicad_blood_embed;
+#[cfg(feature = "kicad-blood")]
+pub mod kicad_blood_package;
 pub mod solidcraft_pane;
 pub mod raster;
 pub mod solid;

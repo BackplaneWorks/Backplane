@@ -44,11 +44,56 @@ pub fn drawings(files: &[String]) -> Vec<Drawing> {
     DRAWINGS.iter().flat_map(|(kind, title, end)| files.iter().filter(move |f| f.strip_prefix("drawings/").map_or(false, |n| !n.contains('/') && n.len() > end.len() && n.ends_with(end))).map(move |f| Drawing { kind, title, file: f.clone() })).collect()
 }
 /// Release.manifest: `files` is every output; `drawings` names the drawing package among them; `openFabNotes` are the fabrication notes the
-/// board does not answer (printed OPEN on the fabrication drawing, never defaulted)
-pub fn manifest(tag: &str, commit: &str, date: &str, files: &[String], open: &[String]) -> String {
+/// board does not answer (printed OPEN on the fabrication drawing, never defaulted); `exportWarnings` are what the exports warned of
+pub fn manifest(tag: &str, commit: &str, date: &str, files: &[String], open: &[String], warnings: &[String]) -> String {
     let ds = drawings(files).iter().map(|d| J::obj(&[("kind", J::str(d.kind)), ("title", J::str(d.title)), ("file", J::str(&d.file))])).collect();
     J::obj(&[("tag", J::str(tag)), ("commit", J::str(commit)), ("date", J::str(date)), ("files", J::Arr(files.iter().map(|f| J::str(f)).collect())),
-        ("drawings", J::Arr(ds)), ("openFabNotes", J::Arr(open.iter().map(|f| J::str(f)).collect()))]).show()
+        ("drawings", J::Arr(ds)), ("openFabNotes", J::Arr(open.iter().map(|f| J::str(f)).collect())), ("exportWarnings", J::Arr(warnings.iter().map(|f| J::str(f)).collect()))]).show()
+}
+/// What an export that worked still warned of: a font that is not installed changes the text on the board, a part's 3D model that is
+/// not found leaves the part out, and the command exits 0.
+pub fn export_warnings(out: &str) -> Vec<String> {
+    let mut found = said_warnings(out);
+    found.extend(left_out(out));
+    found
+}
+/// The parts a STEP or GLB was written without, as one line. KiCad says them in two lines each, and a board can have hundreds:
+/// "Could not add 3D model for C1." then "File not found: ${KICAD6_3DMODEL_DIR}/a.3dshapes/b.wrl".
+fn left_out(out: &str) -> Option<String> {
+    let (mut parts, mut files): (Vec<&str>, Vec<(&str, usize)>) = (vec![], vec![]);
+    let mut lines = out.lines().map(str::trim).peekable();
+    while let Some(l) = lines.next() {
+        let Some(part) = l.strip_prefix("Could not add 3D model for ") else { continue };
+        let part = part.trim_end_matches('.');
+        if !parts.contains(&part) { parts.push(part) }
+        let Some(file) = lines.peek().and_then(|n| n.strip_prefix("File not found: ")) else { continue };
+        let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        match files.iter_mut().find(|f| f.0 == name) { Some(f) => f.1 += 1, None => files.push((name, 1)) }
+    }
+    if parts.is_empty() { return None }
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+    let lost = if files.is_empty() { String::new() } else { format!(". Model files not found: {}", some(files.iter().map(|(f, n)| if *n > 1 { format!("{f} ({n} times)") } else { f.to_string() }).collect(), 5)) };
+    Some(format!("{}{lost}", missing_parts(&parts)))
+}
+fn some(all: Vec<String>, most: usize) -> String { let more = all.len().saturating_sub(most); let shown = all.into_iter().take(most).collect::<Vec<_>>().join(", "); if more > 0 { format!("{shown} and {more} more") } else { shown } }
+/// "the 3D model is missing 2 parts: C1, R4"
+pub fn missing_parts(parts: &[&str]) -> String {
+    format!("the 3D model is missing {} {}: {}", parts.len(), if parts.len() == 1 { "part" } else { "parts" }, some(parts.iter().map(|p| p.to_string()).collect(), 12))
+}
+/// The warnings an export says as such, each once.
+pub fn said_warnings(out: &str) -> Vec<String> {
+    let mut found: Vec<String> = vec![];
+    for l in out.lines().map(str::trim) {
+        // KiCad stamps the time in front: "04:54:39 AM: Font 'X' not found; substituting 'Y'."
+        let said = if l.get(..8).is_some_and(|h| h.eq_ignore_ascii_case("warning:")) { l[8..].trim() } else if l.contains("not found; substituting") { l.find("Font '").map_or(l, |i| &l[i..]) } else { continue };
+        if !said.is_empty() && !found.iter().any(|f| f == said) { found.push(said.to_string()) }
+    }
+    found
+}
+/// Release.warnings_md: those warnings on the Release page, above the files
+pub fn warnings_md(warnings: &[String]) -> String {
+    if warnings.is_empty() { return String::new() }
+    format!("**Check before ordering**: the exports warned of this\n\n{}\n\n", warnings.iter().map(|w| format!("- {w}")).collect::<Vec<_>>().join("\n"))
 }
 /// Release.package_md: the drawing package as the Release page shows it: each drawing by its full path (a path opens it), then what is open
 pub fn package_md(dir: &str, files: &[String], open: &[String]) -> String {
@@ -67,7 +112,7 @@ pub fn released_md(dir: &str, manifest: &str) -> Option<String> {
     let list = |k: &str| -> Vec<String> { m.get_obj(k).elems().iter().filter_map(|x| if let J::Str(s) = x { Some(s.clone()) } else { None }).collect() };
     let files = list("files");
     let rows: Vec<String> = files.iter().map(|f| format!("- `{f}`")).collect();
-    Some(format!("# {tag}\n\nCommit `{commit}`, made {}.\n\n{}**Files** in `{dir}`\n\n{}", m.get_str("date", ""), package_md(dir, &files, &list("openFabNotes")), rows.join("\n")))
+    Some(format!("# {tag}\n\nCommit `{commit}`, made {}.\n\n{}{}**Files** in `{dir}`\n\n{}", m.get_str("date", ""), warnings_md(&list("exportWarnings")), package_md(dir, &files, &list("openFabNotes")), rows.join("\n")))
 }
 fn sec(title: &str, body: &str) -> String { let b = bj::trim(body); if b.is_empty() { String::new() } else { format!("\n## {title}\n\n{b}\n") } }
 /// Release.notes: the tag, the commit, what it is since the previous tag, the checks' summary and the BOM changes
@@ -104,9 +149,27 @@ mod tests {
         assert_eq!(show(plan_at(&["cpl", "sch-pdf"], out, "kicad-cli", "", "/r/x.kicad_sch")), ["sch-pdf:kicad-cli|sch|export|pdf|-o|/r/.backplane/releases/v1/x-schematic.pdf|/r/x.kicad_sch"]);
         assert!(plan_at(&[], out, "kicad-cli", "/r/a.kicad_pcb", "").is_empty());
     }
+    #[test] fn a_missing_font_is_told_though_the_export_worked() {
+        let blood = "warning: font 'Lato' is not installed: drawn with the letters stored in the board, where KiCad picks another font";
+        let w = export_warnings(&format!("{blood}\nPlotted to 'a.gbr'.\n{blood}\n04:54:39 AM: Font 'Lato' not found; substituting 'Noto Sans'.\n"));
+        assert_eq!(w, [&blood[9..], "Font 'Lato' not found; substituting 'Noto Sans'."]);
+        assert!(export_warnings("Plotted to 'a.gbr'.\nüüüüüü\n").is_empty());
+        let md = released_md("/d", &manifest("v1", "c", "d", &["b.step".to_string()], &[], &w)).unwrap();
+        assert!(md.contains("**Check before ordering**") && md.contains("- Font 'Lato' not found; substituting 'Noto Sans'."), "{md}");
+    }
+    #[test] fn parts_left_out_of_the_3d_model_are_told() {
+        // as KiCad 17.4 and Blood say them for the video demo
+        let mut log = String::new();
+        for i in 1..=14 { log += &format!("Could not add 3D model for C{i}.\nFile not found: ${{KICAD6_3DMODEL_DIR}}/Resistor_SMD.3dshapes/R_1206_3216Metric.wrl\n") }
+        log += "Could not add 3D model for U9.\nFile not found: C:\\models\\odd.step\nCould not add 3D model for J1.\nWarning: Board outline is malformed. Run DRC for a full analysis.\nSTEP file '/d/a.step' created.\n";
+        assert_eq!(export_warnings(&log), ["Board outline is malformed. Run DRC for a full analysis.",
+            "the 3D model is missing 16 parts: C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12 and 4 more. Model files not found: R_1206_3216Metric.wrl (14 times), odd.step"]);
+        assert_eq!(export_warnings("Could not add 3D model for R1.\n"), ["the 3D model is missing 1 part: R1"]);
+        assert!(export_warnings("STEP file '/d/a.step' created.\n").is_empty());
+    }
     #[test] fn release_made_reads_back_from_its_manifest() {
         let files = ["a-bom.csv", "drawings/a-drill.pdf"].map(String::from);
-        let md = released_md("/r/.backplane/releases/v1", &manifest("v1", "abc123", "2026-10-12T00:00:00Z", &files, &["Silkscreen".to_string()])).unwrap();
+        let md = released_md("/r/.backplane/releases/v1", &manifest("v1", "abc123", "2026-10-12T00:00:00Z", &files, &["Silkscreen".to_string()], &[])).unwrap();
         assert_eq!(md, "# v1\n\nCommit `abc123`, made 2026-10-12T00:00:00Z.\n\n**Drawings**\n\n- Drill drawing: `/r/.backplane/releases/v1/drawings/a-drill.pdf`\n\nOpen fabrication notes, not in the board (agree them with the fabricator): Silkscreen.\n\n**Files** in `/r/.backplane/releases/v1`\n\n- `a-bom.csv`\n- `drawings/a-drill.pdf`");
         // a manifest written before the drawing package has files only
         assert_eq!(released_md("/d", "{\"tag\":\"v0\",\"commit\":\"c\",\"date\":\"d\",\"files\":[\"x.step\"]}").unwrap(), "# v0\n\nCommit `c`, made d.\n\n**Files** in `/d`\n\n- `x.step`");

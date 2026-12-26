@@ -1273,6 +1273,61 @@ fn apply_common_text_attrs(
     Ok(())
 }
 
+/// The values an update was to change (`was` to `want`) that `got`, the item KiCad answered, still has as they were: "path (still old)".
+/// A value KiCad wrote its own way (rounded, snapped) differs from both and is not one of these.
+pub fn unkept(was: &Value, want: &Value, got: &Value, path: &str, out: &mut Vec<String>) {
+    // proto3 leaves out what is at its default, and 64-bit numbers are text
+    fn blank(v: &Value) -> bool {
+        match v {
+            Value::Null => true,
+            Value::Bool(b) => !b,
+            Value::Number(n) => n.as_f64() == Some(0.0),
+            Value::String(s) => s.is_empty() || s == "0" || s.ends_with("_UNKNOWN"),
+            Value::Array(a) => a.is_empty(),
+            Value::Object(o) => o.values().all(blank),
+        }
+    }
+    fn number(v: &Value) -> Option<f64> { v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())) }
+    fn equal(a: &Value, b: &Value) -> bool {
+        if blank(a) && blank(b) { return true }
+        match (number(a), number(b)) { (Some(x), Some(y)) => (x - y).abs() < 1e-6, _ => a == b }
+    }
+    if was == want { return }
+    if was.is_object() || want.is_object() {
+        let mut keys: Vec<&String> = was.as_object().into_iter().chain(want.as_object()).flat_map(|o| o.keys()).collect();
+        keys.sort(); keys.dedup();
+        for k in keys {
+            // plumbing that says nothing to a reader: `value_field.size.x_nm`, not `value_field.text.text.attributes.size.x_nm`
+            let at = if matches!(k.as_str(), "text" | "attributes") && (want[k.as_str()].is_object() || was[k.as_str()].is_object()) { path.to_string() }
+                else if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+            unkept(&was[k.as_str()], &want[k.as_str()], &got[k.as_str()], &at, out);
+        }
+    } else if let (Value::Array(a), Value::Array(b), Value::Array(c)) = (was, want, got) {
+        // by place, and only where all three have the same number of rows: a list KiCad reordered or grew cannot be told apart
+        if a.len() == b.len() && b.len() == c.len() && a.iter().zip(c).all(|(x, y)| x["id"] == y["id"]) {
+            for (n, ((x, y), z)) in a.iter().zip(b).zip(c).enumerate() {
+                let name = y["number"].as_str().or(y["name"].as_str()).filter(|t| !t.is_empty()).map_or_else(|| n.to_string(), str::to_string);
+                unkept(x, y, z, &format!("{path}[{name}]"), out);
+            }
+        }
+    } else if !equal(was, want) && equal(got, was) {
+        let old = if got.is_null() { if want.is_boolean() { "false".into() } else { "not set".into() } } else { got.as_str().map_or_else(|| got.to_string(), str::to_string) };
+        out.push(format!("`{path}` (still {old})"));
+    }
+}
+
+/// The rows `apply_field_op` answered, read again from `got`, the item as KiCad has it.
+pub fn field_rows(kind: &str, got: &Value, rows: &[Value]) -> Vec<Value> {
+    rows.iter().map(|r| {
+        let name = r["field"].as_str().unwrap_or("");
+        let slot = canonical_builtin_field(name).map(|(slot, _)| &got[slot]).filter(|f| f.is_object());
+        let list = if kind == "symbol" { &got["user_fields"] } else { &got["definition"]["items"] };
+        let Some(f) = slot.or_else(|| list.as_array().into_iter().flatten().find(|f| f["name"] == *name)) else { return r.clone() };
+        if kind == "symbol" { sch_field_row(text2(&got["reference_field"]), name, f, r["sheet"].as_str().unwrap_or("/")) }
+        else { board_field_row(text3(&got["reference_field"]), name, f) }
+    }).collect()
+}
+
 fn sch_field_row(sym_ref: &str, field_name: &str, f: &Value, sheet: &str) -> Value {
     let t = &f["text"];
     let a = &t["attributes"];
@@ -2111,4 +2166,58 @@ mod tests {
         assert_eq!(final_sym["value_field"]["visible"], false);
     }
 
+
+    /// A footprint engine that answers OK and skips the attributes and a field's looks, as KiCad 18.0 did for `dnp` and a field's size.
+    #[tokio::test]
+    async fn a_value_kicad_did_not_keep_is_said_and_never_answered_as_done() {
+        use std::sync::Mutex;
+        struct Deaf(Mutex<Value>, bool);
+        impl Call for Deaf {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> super::super::Fut<'a> {
+                Box::pin(async move {
+                    Ok(match ty.rsplit('.').next().unwrap() {
+                        "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"path": "/p"}}]}),
+                        "BeginCommit" => json!({"id": {"value": "c1"}}),
+                        "GetItems" if msg["types"][0] == "KOT_PCB_FOOTPRINT" => json!({"items": [self.0.lock().unwrap().clone()]}),
+                        "GetItems" => json!({"items": []}),
+                        "UpdateItems" => {
+                            let mut it = self.0.lock().unwrap();
+                            let mut new = msg["items"][0].clone();
+                            if !self.1 {
+                                new["attributes"] = it["attributes"].clone();
+                                new["reference_field"]["text"]["text"]["attributes"] = it["reference_field"]["text"]["text"]["attributes"].clone();
+                            }
+                            *it = new;
+                            json!({"updated_items": [{"status": {"code": "ISC_OK"}, "item": it.clone()}]})
+                        }
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+        let fp = sample_fp_with_pads();
+        let r = text3(&fp["reference_field"]).to_string();
+        let ops = json!({"ops": [{"set": r, "dnp": true}, {"set": {"ref": r, "field": "Reference"}, "size": 2.5}, {"move": r, "by": [1, 0]}]});
+        let deaf = run(&Deaf(Mutex::new(fp.clone()), false), "/p/b.kicad_pcb", &ops).await.unwrap();
+        let res = &deaf["results"];
+        assert!(res[0]["warnings"][0].as_str().unwrap().contains("do_not_populate"), "{deaf}");
+        assert!(res[0]["updated"][0]["dnp"].is_null(), "the row is the part as KiCad has it: {deaf}");
+        assert!(res[1]["warnings"][0].as_str().unwrap().contains("size"), "{deaf}");
+        assert_ne!(res[1]["updated"][0]["size"], json!([2.5, 2.5]), "{deaf}");
+        assert!(res[2]["warnings"].is_null(), "what was kept is not warned about: {deaf}");
+        let good = run(&Deaf(Mutex::new(fp), true), "/p/b.kicad_pcb", &ops).await.unwrap();
+        assert!(good["results"].as_array().unwrap().iter().all(|x| x["warnings"].is_null()), "{good}");
+        assert_eq!(good["results"][0]["updated"][0]["dnp"], true);
+        assert_eq!(good["results"][1]["updated"][0]["size"], json!([2.5, 2.5]));
+    }
+    #[test]
+    fn unkept_names_only_what_stayed_as_it_was() {
+        let say = |was: Value, want: Value, got: Value| { let mut v = vec![]; unkept(&was, &want, &got, "", &mut v); v };
+        assert_eq!(say(json!({"a": {"x_nm": "1000"}}), json!({"a": {"x_nm": "2000"}}), json!({"a": {"x_nm": "1000"}})), ["`a.x_nm` (still 1000)"]);
+        assert!(say(json!({"a": "1000"}), json!({"a": "2003"}), json!({"a": "2000"})).is_empty(), "KiCad's own rounding");
+        assert!(say(json!({"on": true}), json!({"on": false}), json!({})).is_empty(), "false is left out of an answer");
+        assert_eq!(say(json!({}), json!({"on": true}), json!({})), ["`on` (still false)"]);
+        assert_eq!(say(json!({"on": true}), json!({}), json!({"on": true})), ["`on` (still true)"]);
+        assert!(say(json!({"l": [1, 2]}), json!({"l": [1, 3]}), json!({"l": [2]})).is_empty(), "a list of another length says nothing");
+    }
 }

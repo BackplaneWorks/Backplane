@@ -197,6 +197,20 @@ pub fn missing_note(log: &str) -> String {
     if n == 0 { return String::new() }
     format!("{n} {} no 3D model on the hub's machine (KiCad's 3D library is not installed there, or the paths are wrong)", if n == 1 { "part has" } else { "parts have" })
 }
+/// What a board's export left out or warned of, for its watchers: the parts with no 3D model, then each warning on a line of its own
+fn board_note(log: &str) -> String {
+    let mut note: Vec<String> = Some(missing_note(log)).filter(|n| !n.is_empty()).into_iter().collect();
+    note.extend(bp_kicad_core::release::said_warnings(log));
+    note.join("\n")
+}
+/// A cached model's note. The export says it once (`log`); the model comes from the cache from then on (None), so it is kept beside it.
+fn kept_note(glb: &str, log: Option<&str>) -> String {
+    let at = format!("{glb}.note");
+    let Some(log) = log else { return std::fs::read_to_string(at).unwrap_or_default() };
+    let note = board_note(log);
+    if note.is_empty() { let _ = std::fs::remove_file(at); } else { plotgen::write_infos(&at, &note) }
+    note
+}
 /// The staged export's file name: the board's own, because kicad-cli writes its output's stem as the model's `pcb_name`, which names the
 /// board's layers (`<pcb_name>_soldermask`...). Other characters than a file name's plain ones become `_`.
 pub fn stage_name(path: &str) -> String {
@@ -221,7 +235,7 @@ fn export(step: bool, bare: bool, full: bool, path: &str, out: &str, cli: &str, 
     } else {
         let a = flags(bare, full, &at, path);
         let mut argv = vec![cli]; argv.extend(a.iter().map(String::as_str));
-        stepglb::run_merged(&argv, true)
+        stepglb::run_merged(&argv, true, &super::blood::model_env(cli))
     };
     let r = stepglb::publish(r, &stage, out);
     let _ = std::fs::remove_dir_all(&dir);
@@ -325,9 +339,10 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
     }
     let out = glb_at(kind, &model_path, fine);
     let detail = fine.map_or(stepglb::NORMAL, stepglb::Detail::refined);
-    let r = if isglb || stepglb::have(&out) { Ran::default() } else { export(step, kind == 3, kind == 4, &model_path, &out, cli, tools, detail, on) };
+    let made = !isglb && !stepglb::have(&out);
+    let r = if !made { Ran::default() } else { export(step, kind == 3, kind == 4, &model_path, &out, cli, tools, detail, on) };
     if r.code != 0 { return fail(format!("3D export failed: {}", r.out.trim().chars().take(600).collect::<String>())) }
-    plotgen::write_infos(infos, &missing_note(&r.out));
+    plotgen::write_infos(infos, &if isglb || step { String::new() } else { kept_note(&out, made.then_some(r.out.as_str())) });
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     if !solid::fits_asked(size, step, asked) { return fail(solid::big_for(size, step, asked)) }
     let out_rev = revision(&out);
@@ -364,6 +379,15 @@ mod tests {
         assert_eq!(ca, cb, "two worktrees' copies: one mesh");
         let legacy = cached(&dir, &a, &revision(&a), true, false, false); std::fs::write(&legacy, b"glb").unwrap();
         take_over(&legacy, &ca); assert_eq!(std::fs::read(&cb).unwrap(), b"glb", "0.14's mesh serves the copy too");
+    }
+    #[test] fn what_a_boards_export_warned_of_is_still_told_when_the_model_comes_from_the_cache() {
+        let d = work("note"); let out = d.join("board-1.glb").to_string_lossy().into_owned();
+        let log = "Could not add 3D model for C1.\nFile not found: a.wrl\nWarning: the flexible layers are not in this file\n";
+        let want = "1 part has no 3D model on the hub's machine (KiCad's 3D library is not installed there, or the paths are wrong)\nthe flexible layers are not in this file";
+        assert_eq!(kept_note(&out, None), "", "a model cached before notes were kept");
+        assert_eq!(kept_note(&out, Some(log)), want);
+        assert_eq!(kept_note(&out, None), want, "from the cache");
+        assert_eq!((kept_note(&out, Some("GLB file created.\n")), kept_note(&out, None)), (String::new(), String::new()), "made again with nothing to warn of");
     }
     fn work(tag: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("solidread-{tag}")) }
     #[test] fn a_glb_too_big_is_refused_saying_so_and_garbage_is_no_model() {

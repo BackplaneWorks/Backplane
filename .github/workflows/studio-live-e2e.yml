@@ -1,0 +1,105 @@
+# Software/headless CI coverage for the live SexyRendr 3D Studio camera in the web 3D tab
+# (web/test/studio-live-e2e.mjs): orbit, zoom, presets, Save PNG, and hot reload on a disposable
+# board copy using Mesa lavapipe software Vulkan.
+name: studio-live-e2e
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - 'native/sexcrandr_wgpu/**'
+      - 'native/sexcrandr/**'
+      - 'deploy/sexcrandr/**'
+      - 'native/host/src/agents/sexcrandr.rs'
+      - 'scripts/build-sexcrandr.sh'
+      - 'web/src/viewers/**'
+      - 'web/test/studio-live-e2e.mjs'
+      - 'test/web/rig.mjs'
+      - '.github/workflows/studio-live-e2e.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'native/sexcrandr_wgpu/**'
+      - 'native/sexcrandr/**'
+      - 'deploy/sexcrandr/**'
+      - 'native/host/src/agents/sexcrandr.rs'
+      - 'scripts/build-sexcrandr.sh'
+      - 'web/src/viewers/**'
+      - 'web/test/studio-live-e2e.mjs'
+      - 'test/web/rig.mjs'
+      - '.github/workflows/studio-live-e2e.yml'
+concurrency:
+  group: studio-live-e2e-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: short
+permissions:
+  contents: read
+jobs:
+  studio-live:
+    if: github.event.action != 'closed'
+    name: studio-live-e2e ubuntu-latest (lavapipe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/host
+          shared-key: studio-live-e2e
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: 1.4.4 }
+      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - name: system dependencies (lavapipe, cmake, python3)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake ninja-build pkg-config libsdl2-dev python3-venv mesa-vulkan-drivers libvulkan1 \
+            libnss3 libatk-bridge2.0-0 libgbm1 libxkbcommon0 libasound2t64 > /dev/null
+      - name: build SexyRendr bundle and Python prep venv
+        run: |
+          mkdir -p dist/sexcrandr
+          sh scripts/build-sexcrandr.sh dist/sexcrandr/backplane-sexcrandr
+          python3 -m venv dist/sexcrandr/sexcrandr-venv
+          dist/sexcrandr/sexcrandr-venv/bin/pip install --quiet --no-cache-dir numpy pillow pymupdf
+      - name: build web bundle and Playwright browser
+        run: |
+          cd web
+          bun install --frozen-lockfile
+          bun run build
+          bunx playwright install chromium
+      - name: build hub test binary
+        working-directory: native/host
+        run: cargo test --locked --bin backplane-hub --no-run
+      - name: run studio-live-e2e (software Vulkan)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bp-tmp" out/studio-live
+          hub_bin=$(find native/host/target/debug -type f -executable -name 'backplane_hub-*' | head -n 1)
+          test -x "$hub_bin"
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' | head -n 1)
+          test -f "$icd"
+          export VK_ICD_FILENAMES="$icd"
+          export VK_DRIVER_FILES="$icd"
+          export LP_NUM_THREADS=4
+          export SEXCRANDR_SOFTWARE=1
+          export STUDIO_LIVE_SOFTWARE=1
+          export BP_TMP="$RUNNER_TEMP/bp-tmp"
+          export SEXCRANDR="$PWD/dist/sexcrandr"
+          bun web/test/studio-live-e2e.mjs "$hub_bin" "$PWD/out/studio-live"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: studio-live-e2e
+          path: out/studio-live
+          retention-days: 5

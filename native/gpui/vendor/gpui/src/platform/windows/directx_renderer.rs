@@ -20,8 +20,9 @@ use windows::{
 };
 
 use crate::{
-    platform::windows::directx_renderer::shader_resources::{
-        RawShaderBytes, ShaderModule, ShaderTarget,
+    platform::windows::{
+        directx_renderer::shader_resources::{RawShaderBytes, ShaderModule, ShaderTarget},
+        kept_vertices::KeptVertices,
     },
     *,
 };
@@ -43,6 +44,7 @@ pub(crate) struct DirectXRenderer {
     resources: ManuallyDrop<DirectXResources>,
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
+    kept_vertices: KeptVertices,
     direct_composition: Option<DirectComposition>,
     font_info: &'static FontInfo,
 }
@@ -79,7 +81,7 @@ struct DirectXResources {
 struct DirectXRenderPipelines {
     shadow_pipeline: PipelineState<Shadow>,
     quad_pipeline: PipelineState<Quad>,
-    path_rasterization_pipeline: PipelineState<PathRasterizationSprite>,
+    path_rasterization_pipeline: PipelineState<PathRasterizationPath>,
     path_sprite_pipeline: PipelineState<PathSprite>,
     underline_pipeline: PipelineState<Underline>,
     mono_sprites: PipelineState<MonochromeSprite>,
@@ -148,6 +150,8 @@ impl DirectXRenderer {
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectX render pipelines")?;
+        let kept_vertices =
+            KeptVertices::new(&devices.device).context("Creating path vertex buffers")?;
 
         let direct_composition = if disable_direct_composition {
             None
@@ -167,6 +171,7 @@ impl DirectXRenderer {
             resources,
             globals,
             pipelines,
+            kept_vertices,
             direct_composition,
             font_info: Self::get_font_info(),
         })
@@ -262,6 +267,7 @@ impl DirectXRenderer {
         )?;
         let globals = DirectXGlobalElements::new(&devices.device)?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)?;
+        let kept_vertices = KeptVertices::new(&devices.device)?;
 
         let direct_composition = if disable_direct_composition {
             None
@@ -278,6 +284,7 @@ impl DirectXRenderer {
         self.resources = resources;
         self.globals = globals;
         self.pipelines = pipelines;
+        self.kept_vertices = kept_vertices;
         self.direct_composition = direct_composition;
 
         unsafe {
@@ -290,12 +297,21 @@ impl DirectXRenderer {
 
     pub(crate) fn draw(&mut self, scene: &Scene) -> Result<()> {
         self.pre_draw()?;
+        self.kept_vertices.prepare(
+            &self.devices.device,
+            &self.devices.device_context,
+            &scene.paths,
+            &scene.ahead,
+        );
+        // (the batch's first path, by its place in the scene)
+        let mut first_path = 0;
         for batch in scene.batches() {
             match batch {
                 PrimitiveBatch::Shadows(shadows) => self.draw_shadows(shadows),
                 PrimitiveBatch::Quads(quads) => self.draw_quads(quads),
                 PrimitiveBatch::Paths(paths) => {
-                    self.draw_paths_to_intermediate(paths)?;
+                    self.draw_paths_to_intermediate(paths, first_path)?;
+                    first_path += paths.len();
                     self.draw_paths_from_intermediate(paths)
                 }
                 PrimitiveBatch::Underlines(underlines) => self.draw_underlines(underlines),
@@ -400,7 +416,11 @@ impl DirectXRenderer {
         )
     }
 
-    fn draw_paths_to_intermediate(&mut self, paths: &[Path<ScaledPixels>]) -> Result<()> {
+    fn draw_paths_to_intermediate(
+        &mut self,
+        paths: &[Path<ScaledPixels>],
+        first: usize,
+    ) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
         }
@@ -419,30 +439,37 @@ impl DirectXRenderer {
                 .OMSetRenderTargets(Some(&self.resources.path_intermediate_msaa_view), None);
         }
 
-        // Collect all vertices and sprites for a single draw call
-        let mut vertices = Vec::new();
-
-        for path in paths {
-            vertices.extend(path.vertices.iter().map(|v| PathRasterizationSprite {
-                xy_position: v.xy_position,
-                st_position: v.st_position,
+        let data: Vec<_> = paths
+            .iter()
+            .map(|path| PathRasterizationPath {
                 color: path.color,
                 bounds: path.clipped_bounds(),
-            }));
-        }
+                offset: path.projection.0.map(|p| p.0),
+                scale: path.projection.1,
+            })
+            .collect();
 
         self.pipelines.path_rasterization_pipeline.update_buffer(
             &self.devices.device,
             &self.devices.device_context,
-            &vertices,
+            &data,
         )?;
-        self.pipelines.path_rasterization_pipeline.draw(
+        let pipeline = &self.pipelines.path_rasterization_pipeline;
+        set_pipeline_state(
             &self.devices.device_context,
-            &self.resources.viewport,
-            &self.globals.global_params_buffer,
+            &pipeline.view,
             D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-            vertices.len() as u32,
-            1,
+            &self.resources.viewport,
+            &pipeline.vertex,
+            &pipeline.fragment,
+            &self.globals.global_params_buffer,
+            &pipeline.blend_state,
+        );
+        self.kept_vertices.draw(
+            &self.devices.device,
+            &self.devices.device_context,
+            paths,
+            first,
         )?;
 
         // Resolve MSAA to non-MSAA intermediate texture
@@ -475,7 +502,10 @@ impl DirectXRenderer {
         // disjoint, so we can copy each path's bounds individually. If this
         // batch combines different draw orders, we perform a single copy
         // for a minimal spanning rect.
-        let sprites = if paths.last().unwrap().order == first_path.order {
+        // A shared clip run can overlap even at a single order (`Path::shared_order`).
+        let sprites = if paths.last().unwrap().order == first_path.order
+            && !paths.iter().any(|path| path.shared_order)
+        {
             paths
                 .iter()
                 .map(|path| PathSprite {
@@ -991,11 +1021,11 @@ impl<T> PipelineState<T> {
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct PathRasterizationSprite {
-    xy_position: Point<ScaledPixels>,
-    st_position: Point<f32>,
+struct PathRasterizationPath {
     color: Background,
     bounds: Bounds<ScaledPixels>,
+    offset: Point<f32>,
+    scale: f32,
 }
 
 #[derive(Clone, Copy)]

@@ -214,6 +214,12 @@ impl Backplane {
             }
             self.status=s.into();
         }
+        #[cfg(all(any(unix, windows), feature = "kicad-blood"))]
+        if matches!(&event, Event::Restarting(_) | Event::Error(_))
+            || matches!(&event, Event::Status(status) if status != "Connected")
+        {
+            viewers::kicad_blood_embed::set_hub(None, cx);
+        }
         match event {
             Event::NetWake=>{self.wake_at=Some(Instant::now());self.m("net",serde_json::json!({"event":"hub_reachable_again"}));},
             Event::Picture(r,timing)=>{
@@ -221,6 +227,12 @@ impl Backplane {
                 let t_apply=Instant::now();self.ui_epoch+=1;
                 if let Some(w)=self.wake_at.take(){self.reconnected=true;self.m("net",serde_json::json!({"event":"reconnected","ms":(w.elapsed().as_secs_f64()*1e6).round()/1e3}));}
                 let mut r=r;let prev=self.data["thread"].take();let prev_bot=self.data["bot"].take();self.data=r["shown"].take();self.room_picture(&prev_bot);screens::sound::on_data(&self.data);if self.screens.streamer.why.is_some(){self.streamer_apply(cx);}mousecfg::apply(&self.data["mouse"]);crate::viewers::kicad_pane::test_hold_key(&mut self.data);screens::picker::reconcile_fav_pending(&self.data["thread"],&mut self.screens.pick.fav_pending);self.screens.settings_ui.in_flight.reconcile(&self.data["settings"]);self.picker_migrate_local_favs();self.picture_applied(cx);self.kicad_warm();screens::histbar::picture(self);
+                #[cfg(all(any(unix, windows), feature = "kicad-blood"))]
+                {
+                    let addr = self.screens.attacher.target.as_ref().map(|target| target.addr.as_str());
+                    let pid = viewers::kicad_blood_embed::local_hub(addr, &self.data["thread"]);
+                    viewers::kicad_blood_embed::set_hub(pid, cx);
+                }
                 self.timeline_picture(prev,&r["window"]);
                 if self.data["deleting"].is_object(){eprintln!("GPUI_LOG {{\"deleting\":{}}}",self.data["deleting"]["id"]);}let selected=string(&self.data["thread"],"id");
                 screens::accounts::thread_changed(self,&selected);if !selected.is_empty() {let selected=screens::attach::raw_id(&selected).to_string();self.picture_arrived(&selected,cx);self.selected=selected;}

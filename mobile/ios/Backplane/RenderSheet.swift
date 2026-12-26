@@ -71,6 +71,7 @@ private struct RenderSheet: View {
     @State private var saveFailed = false
     @State private var request = 0
     @State private var revision: String?
+    @State private var standins: RenderStandins?
 
     private var name: String { URL(fileURLWithPath: pcb).deletingPathExtension().lastPathComponent + "-" + shot + ".png" }
 
@@ -79,6 +80,13 @@ private struct RenderSheet: View {
             VStack(spacing: 10) {
                 if let result {
                     DZoom(decoded: result.1, active: true, preserveZoom: true).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if let note = standins?.note({ Tr.sexcrandr_standins(n: $0, parts: $1) }) {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("sexcrandr.standins")
+                    }
                     if !client.streamer {
                         FlowRow(spacing: 12) {
                             Button(Tr.k("common.save")) { saving = true }
@@ -92,7 +100,7 @@ private struct RenderSheet: View {
                         }
                         if saveFailed { Text(Tr.k("sexcrandr.phone.savefailed")).foregroundStyle(.red) }
                     }
-                    Button(Tr.k("sexcrandr.phone.mode")) { revision = nil; self.result = nil; state = RenderState(phase: "ready") }
+                    Button(Tr.k("sexcrandr.phone.mode")) { revision = nil; self.result = nil; standins = nil; state = RenderState(phase: "ready") }
                         .disabled(state.phase != "done")
                 } else if state.running || state.phase == "download" {
                     Spacer()
@@ -147,6 +155,7 @@ private struct RenderSheet: View {
                 if reply.phase == "unavailable" { return }
                 if reply.phase == "board" {
                     result = nil
+                    standins = nil
                     state = reply
                     self.revision = ""
                 } else if reply.phase == "changed" {
@@ -165,6 +174,7 @@ private struct RenderSheet: View {
         defer {
             if previous != nil && !Task.isCancelled && state.phase != "done" {
                 result = nil
+                standins = nil
                 if state.phase != "unavailable" { revision = previous }
             }
             if let job {
@@ -193,6 +203,7 @@ private struct RenderSheet: View {
                 return
             }
             let rendered = state.revision
+            let renderedStandins = state.standins
             state = RenderState(phase: "download")
             guard let data = await client.blobBytes(blob),
                   let decoded = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(data) }).value else {
@@ -200,6 +211,7 @@ private struct RenderSheet: View {
                 return
             }
             revision = rendered
+            standins = renderedStandins
             result = (data, decoded)
             state = RenderState(phase: "done")
         } catch {

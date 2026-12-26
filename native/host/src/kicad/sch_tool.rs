@@ -118,12 +118,18 @@ fn today() -> String {
     format!("{:04}-{month:02}-{day:02}", yoe + era * 400 + i64::from(month <= 2))
 }
 
-/// A path with `.` and `..` steps taken out, as text: how two sheet files are compared.
-fn norm(p: &str) -> String {
+/// A path with `.` and `..` steps taken out, as text with `/`: how two sheet files are compared. Windows' long form (`\\?\C:\a`,
+/// `\\?\UNC\server\share`) is written as the plain path, and a share keeps its two leading separators.
+pub(super) fn norm(p: &str) -> String {
+    let p = p.replace('\\', "/");
+    let (lead, rest) = if let Some(r) = p.strip_prefix("//?/UNC/") { ("//", r) } else if let Some(r) = p.strip_prefix("//?/") { ("", r) }
+        else if let Some(r) = p.strip_prefix("//") { (if cfg!(windows) { "//" } else { "/" }, r) } else if let Some(r) = p.strip_prefix('/') { ("/", r) } else { ("", p.as_str()) };
     let mut out: Vec<&str> = vec![];
-    for c in p.split(['/', '\\']) { match c { "" | "." => {}, ".." => { out.pop(); } c => out.push(c) } }
-    format!("{}{}", if p.starts_with('/') { "/" } else { "" }, out.join("/"))
+    for c in rest.split('/') { match c { "" | "." => {}, ".." => { out.pop(); } c => out.push(c) } }
+    format!("{lead}{}", out.join("/"))
 }
+/// Whether two `norm` paths are one file: Windows' file names have no case.
+fn same_path(a: &str, b: &str) -> bool { a == b || cfg!(windows) && a.to_lowercase() == b.to_lowercase() }
 /// Every sheet instance of the hierarchy under `root` whose file is `target`, by its names' path ("/Power/", "/Power/Filter/"). `read`: a
 /// schematic file's text by path.
 pub fn sheet_instances(root: &str, target: &str, read: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
@@ -135,29 +141,82 @@ pub fn sheet_instances(root: &str, target: &str, read: &dyn Fn(&str) -> Option<S
             if f.is_empty() { continue }
             let path = norm(&if crate::plat::fs::is_abs(f) { f.to_string() } else { format!("{}{f}", file.rfind(['/', '\\']).map(|i| &file[..=i]).unwrap_or("")) });
             let n = format!("{names}{name}/");
-            if path == target { out.push(n.clone()) }
+            if same_path(&path, target) { out.push(n.clone()) }
             walk(&path, &n, target, read, out, depth + 1);
         }
     }
     let mut out = vec![]; walk(&norm(root), "/", &norm(target), read, &mut out, 0); out
 }
 /// KiCad opens and locks the hierarchy root, even for a cold edit of a child.
-/// Keep the requested file separate for the redraw and its clear selectors.
-pub fn schematic_target(path: &str, plan: bool) -> Result<(String, String), String> {
-    let p = Path::new(path);
-    let read = |f: &str| std::fs::read_to_string(f).ok();
-    for dir in p.ancestors().skip(1).take(9) {
-        let Ok(entries) = std::fs::read_dir(dir) else { continue };
-        if !entries.flatten().any(|e| e.path().extension().is_some_and(|ext| ext == "kicad_pro")) { continue }
-        let project = super::project::read(&dir.to_string_lossy());
-        let root = project.sch;
-        if root.is_empty() || norm(&root) == norm(path) { break }
-        let instances = sheet_instances(&root, path, &read);
-        if !plan && instances.is_empty() { break }
-        if !plan { return Ok((root, String::new())) }
-        return plan_target(&root, path, instances)
+/// Keep the requested file separate for the redraw and its clear selectors, and its sheet (the first, of a file used more than once)
+/// for what an edit adds.
+pub fn schematic_target(path: &str, plan: bool, boundary: &Path) -> Result<(String, String), String> {
+    let boundary = crate::plat::fs::canonicalize(boundary).map_err(|e| e.to_string())?;
+    let target = crate::plat::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if !target.starts_with(&boundary) { return Err("Sheet outside the project".into()) }
+    let read = |f: &str| {
+        let file = crate::plat::fs::canonicalize(f).ok()?;
+        if !file.starts_with(&boundary) || !file.is_file() { return None }
+        std::fs::read_to_string(file).ok()
+    };
+    select_target(&target.to_string_lossy(), plan, &boundary, |dir| {
+        Ok(std::fs::read_dir(dir).map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "kicad_pro") && e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.path().with_extension("kicad_sch")).collect())
+    }, &read)
+}
+
+fn select_target(path: &str, plan: bool, boundary: &Path,
+    roots: impl Fn(&Path) -> Result<Vec<std::path::PathBuf>, String>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Result<(String, String), String> {
+    for dir in Path::new(path).ancestors().skip(1).take(9).take_while(|dir| dir.starts_with(boundary)) {
+        let candidates = roots(dir)?;
+        if candidates.is_empty() { continue }
+        if candidates.iter().any(|root| root == Path::new(path)) { break }
+        let mut owner = None;
+        for candidate in &candidates {
+            let root = candidate.to_string_lossy();
+            let instances = sheet_instances(&root, path, read);
+            if instances.is_empty() { continue }
+            if owner.is_some() { return Err(format!("Several KiCad projects reference {path}. Nothing was changed.")) }
+            owner = Some((root.into_owned(), instances));
+        }
+        if let Some((root, instances)) = owner {
+            return if plan { plan_target(&root, path, instances) } else { let sheet = instances[0].clone(); Ok((root, sheet)) }
+        }
+        if plan { return plan_target(&candidates[0].to_string_lossy(), path, vec![]) }
+        break
     }
     Ok((path.to_string(), "/".into()))
+}
+
+#[test]
+fn nested_sheet_owner_is_bounded_and_unambiguous() {
+    let sheet = "/project/sch/io.kicad_sch";
+    let run = |boundary: &str, local: bool, duplicate: bool| select_target(sheet, false, Path::new(boundary), |dir| {
+        Ok(if dir == Path::new("/project") { vec![dir.join("a.kicad_sch"), dir.join("b.kicad_sch")] }
+           else if local { vec![dir.join("local.kicad_sch")] } else { vec![] })
+    }, &|name| (name == "/project/b.kicad_sch" || duplicate && name == "/project/a.kicad_sch")
+        .then(|| r#"(kicad_sch (sheet (property "Sheetname" "IO") (property "Sheetfile" "sch/io.kicad_sch")))"#.into()));
+    assert_eq!(Path::new(&run("/project", false, false).unwrap().0), Path::new("/project/b.kicad_sch"));
+    assert_eq!(run("/project", false, false).unwrap().1, "/IO/");
+    assert_eq!(run("/project", true, false).unwrap().0, sheet);
+    assert_eq!(run("/project/sch", false, false).unwrap().0, sheet);
+    assert!(run("/project", false, true).is_err());
+}
+
+#[test]
+fn sheet_paths_compare_in_windows_forms() {
+    assert_eq!(norm(r"\\?\C:\p\sch\..\io.kicad_sch"), "C:/p/io.kicad_sch");
+    assert_eq!(norm(r"C:\p\.\io.kicad_sch"), "C:/p/io.kicad_sch");
+    assert_eq!(norm(r"\\?\UNC\nas\p\io.kicad_sch"), "//nas/p/io.kicad_sch");
+    assert_eq!(norm("/p/sch/../io.kicad_sch"), "/p/io.kicad_sch");
+    assert_eq!(same_path("C:/P/IO.kicad_sch", "C:/p/io.kicad_sch"), cfg!(windows));
+    let root = r"\\?\C:\p\main.kicad_sch";
+    let read = |f: &str| (f == "C:/p/main.kicad_sch").then(|| r#"(kicad_sch (sheet (property "Sheetname" "IO") (property "Sheetfile" "sch/io.kicad_sch")))"#.to_string());
+    assert_eq!(sheet_instances(root, r"C:\p\sch\io.kicad_sch", &read), ["/IO/"]);
 }
 
 pub(super) fn plan_target(root: &str, path: &str, instances: Vec<String>) -> Result<(String, String), String> {
@@ -166,6 +225,18 @@ pub(super) fn plan_target(root: &str, path: &str, instances: Vec<String>) -> Res
         [] => Err(format!("NOT APPLIED: {path} is not the root schematic {root} and no sheet of its hierarchy uses it. Nothing was changed.")),
         _ => Err(format!("NOT APPLIED: {path} has {} sheets ({}) or an unnamed instance. A redraw requires one unique sheet. Nothing was changed.", instances.len(), instances.join(", "))),
     }
+}
+/// The ops of an edit sent for a sheet's own file: what they draw without naming a sheet goes on that one, not on the root that is opened.
+pub fn drawn_on(ops: &mut Value, sheet: &str) {
+    for op in ops.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        if ["add", "page_settings", "title_block"].iter().any(|k| op.contains_key(*k)) && op.get("sheet").is_none_or(Value::is_null) { op.insert("sheet".into(), json!(sheet)); }
+    }
+}
+#[test]
+fn what_a_sheets_own_file_gets_is_drawn_on_that_sheet() {
+    let mut ops = json!([{"add": [{"wire": [[0, 0], [5, 0]]}]}, {"add": [], "sheet": "/"}, {"title_block": {"rev": "B"}}, {"set": "R1", "value": "1k"}]);
+    drawn_on(&mut ops, "/IO/");
+    assert_eq!(ops.as_array().unwrap().iter().map(|o| o["sheet"].as_str()).collect::<Vec<_>>(), [Some("/IO/"), Some("/"), Some("/IO/"), None]);
 }
 /// An op of the plan aimed at one sheet: `sheet` on the op, and in a selector, so that a `delete` or `set` matches on that sheet only.
 fn on_sheet(mut op: Value, sheet: &str) -> Value {

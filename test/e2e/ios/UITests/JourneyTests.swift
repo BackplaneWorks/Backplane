@@ -1396,4 +1396,67 @@ extension Journeys {
         guard see("data.viewer.sheets") else { return }
         shot("resume")
     }
+
+    /// Real iOS app viewing Board, Schematic (with multi-sheet / multi-instance Sheets picker + child sheet navigation),
+    /// and 3D against a Blood-backed hub (no regular C++ KiCad). Threads passed in HUB_VIEWER_THREAD (comma-separated).
+    func test_blood_viewers() {
+        d = Driver("blood-viewers"); defer { d.finish() }
+        let rawThreads = (d.env["HUB_VIEWER_THREAD"] ?? "t-fcc").split(separator: ",").map(String.init).filter { !$0.isEmpty }
+        let threads = rawThreads.isEmpty ? ["t-fcc"] : rawThreads
+        for tid in threads {
+            d.app.terminate()
+            d.app.launchArguments = ["-app.alerts", "<false/>"]
+            d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "viewer:" + tid, "BACKPLANE_PERFORMANCE": "1"]
+            d.app.launch(); d.skipTour()
+            let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            if sb.buttons["Allow"].waitForExistence(timeout: 3) { sb.buttons["Allow"].tap() }
+
+            guard d.step("\(tid): Viewer opens", timeout: 45, act: {}, expect: {
+                self.d.el("data.vtab.Board").exists
+            }) else { d.shot("\(tid)-no-viewer"); return }
+            guard d.step("\(tid): Board tab renders surface", timeout: 45, act: { self.d.tap(self.d.el("data.vtab.Board")) }, expect: {
+                self.d.el("data.viewer.surface").exists && !self.d.label("No board in this project yet").exists
+            }) else { d.shot("\(tid)-no-board"); return }
+            if d.el("data.viewer.layers").waitForExistence(timeout: 15) {
+                d.step("\(tid): Board layers menu opens", timeout: 15, act: { self.d.tap(self.d.el("data.viewer.layers")) }, expect: { self.d.el("data.layer.mode.0").exists })
+                d.shot("\(tid)-board-layers")
+                d.tap(d.el("data.viewer.layers"))
+            }
+            Thread.sleep(forTimeInterval: 1)
+            d.shot("\(tid)-board")
+
+            guard d.step("\(tid): Schematic tab renders surface + sheets", timeout: 45, act: { self.d.tap(self.d.el("data.vtab.Schematic")) }, expect: {
+                self.d.el("data.viewer.surface").exists && self.d.el("data.viewer.sheets").exists
+            }) else { d.shot("\(tid)-no-sch"); return }
+            d.shot("\(tid)-schematic-root")
+
+            let sheetsBtn = d.el("data.viewer.sheets")
+            let rootHeader = sheetsBtn.label
+            // Extract root filename (e.g. "quad_power_profiler.kicad_sch") so we pick a strictly different child sheet.
+            let rootFile = rootHeader.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\n" })
+                .map(String.init).first(where: { $0.hasSuffix(".kicad_sch") }) ?? ""
+            let childPred = rootFile.isEmpty
+                ? NSPredicate(format: "label CONTAINS '.kicad_sch'")
+                : NSPredicate(format: "label CONTAINS '.kicad_sch' AND NOT (label CONTAINS %@)", rootFile)
+            let childBtn = d.app.buttons.matching(childPred).firstMatch
+            guard d.step("\(tid): Sheets picker lists child sheets", timeout: 20, act: { self.d.tap(sheetsBtn) }, expect: {
+                childBtn.exists
+            }) else { d.shot("\(tid)-no-sheets"); return }
+            d.shot("\(tid)-sheets-picker")
+            d.step("\(tid): Child sheet opens", timeout: 30, act: { childBtn.tap() }, expect: {
+                !childBtn.exists && self.d.el("data.viewer.surface").exists && self.d.el("data.viewer.sheets").label != rootHeader
+            })
+            Thread.sleep(forTimeInterval: 1)
+            d.shot("\(tid)-schematic-child")
+
+            guard d.step("\(tid): 3D tab renders loaded model", timeout: 90, act: { self.d.tap(self.d.el("data.vtab.3D")) }, expect: {
+                self.d.el("data.viewer.surface").exists
+                    && self.d.app.buttons["Isometric view"].exists
+                    && !self.d.label("No board in this project yet").exists
+                    && !self.d.label("Loading 3D model\u{2026}").exists
+            }) else { d.shot("\(tid)-no-3d"); return }
+            Thread.sleep(forTimeInterval: 1)
+            d.shot("\(tid)-3d")
+        }
+    }
 }

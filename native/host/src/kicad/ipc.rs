@@ -27,6 +27,11 @@ use tokio::sync::{mpsc, oneshot};
 pub const READY_WAIT: Duration = Duration::from_secs(30);
 /// A reply that says KiCad is up but still loading (AS_NOT_READY, "KiCad is not ready to reply").
 pub fn not_ready(reply: &Value) -> bool { reply["ok"] != true && (reply["status"] == "AS_NOT_READY" || reply["error"].as_str().is_some_and(|e| e.contains("not ready to reply"))) }
+/// How long the first call of a server whose socket is there may be refused before its start counts as failed.
+pub const REFUSED_WAIT: Duration = Duration::from_secs(10);
+/// A reply that says nobody listened at the socket. No byte was sent, so it is safe to ask again. (`is_dial_refused` also holds for a
+/// connection that was made and then failed.)
+pub fn nobody_listens(reply: &Value) -> bool { is_dial_refused(reply) && reply["error"].as_str().is_some_and(|e| e.ends_with(": Connection refused")) }
 /// What the runtime is: the kicad-cli, its root, the capabilities its manifest names, its version and API level (KEnv).
 #[derive(Clone, Debug, Default)]
 pub struct Env { pub cli: String, pub root: String, pub caps: Vec<String>, pub version: String, pub api: u64, pub status: String, pub why: String }
@@ -115,7 +120,9 @@ fn send_pending(reply: PendingReply, sock: &str, launch_gen: u64, val: Value, de
 }
 
 enum Msg {
-    Ask { project: String, env: Env, ty: String, msg: Value, deadline: std::time::Instant, reply: oneshot::Sender<AskOutcome> },
+    Ask { client: String, project: String, env: Env, ty: String, msg: Value, deadline: std::time::Instant, reply: oneshot::Sender<AskOutcome> },
+    /// The server at `sock` never answered its first call.
+    Unheard { project: String, sock: String, why: String, launch_gen: u64 },
     Raw { sock: String, env: Env, ty: String, msg: Value, timeout_ms: Option<u64>, fence: Option<(String, u64)>, reply: oneshot::Sender<Value> },
     Retire { project: String, reply: oneshot::Sender<Value> },
     Retired { project: String, launch_gen: u64, ok: bool, why: String, reply: oneshot::Sender<Value> },
@@ -133,7 +140,7 @@ enum Msg {
     Evicted { victim: String, victim_gen: u64, project: String, project_gen: u64, ok: bool, why: String },
 }
 
-struct Wt { project: String, ty: String, msg: Value, env: Env, deadline: std::time::Instant, reply: oneshot::Sender<AskOutcome> }
+struct Wt { client: String, project: String, ty: String, msg: Value, env: Env, deadline: std::time::Instant, reply: oneshot::Sender<AskOutcome> }
 /// What carries the actor's requests. It takes request objects and answers, through the actor's mailbox, with
 /// the objects it writes (`Msg::Line`): replies by id, and `{"event":"line"|"exit"}` for a server.
 trait Transport: Send {
@@ -160,6 +167,13 @@ struct Actor {
 pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 pub fn now_ms() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) }
 
+/// The variables a server is started with, `models` being the 3D model folders it cannot find itself.
+fn server_env(cli: &str, models: Vec<(String, String)>) -> Map<String, Value> {
+    let mut e: Map<String, Value> = ["BACKPLANE_KICAD_LIBRARY", "KICAD_CONFIG_HOME"].iter().map(|k| (k.to_string(), json!(std::env::var(k).unwrap_or_default()))).collect();
+    if super::blood::is_cli(cli) { e.insert(super::blood::SCHEMA_ENV.into(), json!(super::blood::schema())); }
+    e.extend(models.into_iter().map(|(k, v)| (k, json!(v))));
+    e
+}
 /// Socket directory for headless `kicad-cli api-server`: `ks::dir` when `<dir>/api.sock` fits macOS's 104-byte `SUN_LEN`,
 /// else a short per-UID temp folder so long macOS home paths never fail Unix socket bind/connect.
 pub(crate) fn sock_dir_for(rt: &str, home: &str, project: &str) -> String {
@@ -318,13 +332,15 @@ impl Actor {
             return;
         }
         let req_timeout = self.timeout_override_ms.unwrap_or_else(|| timeout_ms_for(&w.ty)).min(rem_ms).max(1);
-        let f = self.call_fields(&sock, &w.env, &w.ty, w.msg, Some(req_timeout));
+        let mut f = self.call_fields(&sock, &w.env, &w.ty, w.msg, Some(req_timeout));
+        if !w.client.is_empty() { f["client"] = json!(w.client); }
         self.put(srv);
         self.call_for(Some(&w.project), &sock, launch_gen, f, PendingReply::Ask(w.reply));
     }
     fn call_fields(&self, sock: &str, env: &Env, ty: &str, msg: Value, timeout_ms: Option<u64>) -> Value { // KServe.call.fields
         let timeout = timeout_ms.unwrap_or_else(|| self.timeout_override_ms.unwrap_or_else(|| timeout_ms_for(ty)));
-        json!({"sock":sock,"type":ty,"message":msg,"desc":ks::desc(&env.root, &env.caps),"lib":format!("{}/lib", env.root),"timeout":timeout})
+        let desc = if super::blood::is_cli(&env.cli) { super::blood::schema() } else { ks::desc(&env.root, &env.caps) };
+        json!({"sock":sock,"type":ty,"message":msg,"desc":desc,"lib":format!("{}/lib", env.root),"timeout":timeout})
     }
     fn fail_project(&mut self, project: &str, text: &str) { // KServe.fail.project
         let (mine, rest): (Vec<Wt>, Vec<Wt>) = std::mem::take(&mut self.wait).into_iter().partition(|w| w.project == project);
@@ -348,9 +364,17 @@ impl Actor {
         }
         #[cfg(not(unix))]
         { let _ = std::fs::create_dir_all(&dir); }
-        let argv = ks::argv(&self.env.cli, project, &dir, self.hub_pid, &self.env.caps);
-        let envv: Map<String, Value> = ["BACKPLANE_KICAD_LIBRARY", "KICAD_CONFIG_HOME"].iter().map(|k| (k.to_string(), json!(std::env::var(k).unwrap_or_default()))).collect();
-        self.sink(json!({"op":"spawn","key":project,"gen":launch_gen,"argv":argv,"memory":"1536M","env":envv}));
+        let argv = super::blood::argv(&self.env, project, &dir, self.hub_pid);
+        let envv = server_env(&self.env.cli, super::blood::model_env(&self.env.cli));
+        let (t, started) = oneshot::channel();
+        self.call(json!({"op":"spawn","key":project,"gen":launch_gen,"argv":argv,"memory":"1536M","env":envv}), t);
+        // a start that is refused has no process and so no exit to hear of: it is said at once, not after 30 s of waiting for one to listen
+        let (me, name) = (self.me.clone(), project.to_string());
+        tokio::spawn(async move {
+            if let Ok(o) = started.await {
+                if o["ok"] == false { let _ = me.send(Msg::Bad { project: name, why: format!("it could not be started: {}", o["error"].as_str().unwrap_or("")), launch_gen }); }
+            }
+        });
         let s = self.srv(project).starting(now); self.put(s);
         if self.helper.is_some() { self.later(30.0, Msg::Late { project: project.into(), born: now, launch_gen }) }
         self.emit();
@@ -416,17 +440,30 @@ impl Actor {
             // KiCad listens before it has finished loading and says so ("KiCad is not ready to reply", AS_NOT_READY): that is asked again for
             // up to READY_WAIT, never taken as a failed server (which stays failed until the person retries it)
             let mut p = ask("kiapi.common.commands.Ping").await.unwrap_or_else(|_| failed("no reply"));
-            let until = std::time::Instant::now() + READY_WAIT;
-            while not_ready(&p) && std::time::Instant::now() < until { tokio::time::sleep(Duration::from_millis(250)).await; p = ask("kiapi.common.commands.Ping").await.unwrap_or_else(|_| failed("no reply")); }
-            if !p["ok"].as_bool().unwrap_or(false) { let _ = me.send(Msg::Bad { project, why: format!("it did not answer Ping: {}", p["error"].as_str().unwrap_or("")), launch_gen }); return }
+            // A refused call is asked again too: its socket is seen as soon as it is bound, which is before the server listens; and when the
+            // server has ended instead, its exit says why and starts it again, which a start already marked failed would prevent.
+            let from = std::time::Instant::now(); let mut refused = 0u32;
+            loop {
+                if nobody_listens(&p) {
+                    if from.elapsed() >= REFUSED_WAIT { break }
+                    refused += 1;
+                    if refused == 1 { use std::io::Write; let _ = writeln!(std::io::stderr(), "kicad ipc: {project}: first call refused (socket file {}); asking again", if Path::new(&sock).exists() { "there" } else { "gone" }); }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                } else if not_ready(&p) && from.elapsed() < READY_WAIT { tokio::time::sleep(Duration::from_millis(250)).await }
+                else { break }
+                p = ask("kiapi.common.commands.Ping").await.unwrap_or_else(|_| failed("no reply"));
+            }
+            if !p["ok"].as_bool().unwrap_or(false) { let _ = me.send(Msg::Unheard { project, sock, why: format!("it did not answer Ping: {}", p["error"].as_str().unwrap_or("")), launch_gen }); return }
+            if refused > 0 { use std::io::Write; let _ = writeln!(std::io::stderr(), "kicad ipc: {project}: answered after {refused} refused calls, {} ms", from.elapsed().as_millis()); }
             let o = ask("kiapi.common.commands.GetVersion").await.unwrap_or_else(|_| failed("no reply"));
             let full = o["message"]["version"]["full_version"].as_str().unwrap_or("").to_string();
-            // status says the manifest's version (a test build's GetVersion is a describe name, "...-dirty-bp.13"); KiCad's own string is logged
-            if o["ok"].as_bool().unwrap_or(false) && ks::version_ok(&full, &env.version) {
+            // status says the manifest's engine version (or version for legacy runtimes); KiCad's own string is logged
+            let expect = engine_version(&env);
+            if o["ok"].as_bool().unwrap_or(false) && ks::version_ok(&full, &expect) {
                 // (written so that a closed stderr cannot stop the handshake: eprintln! panics there, and the server would never be handed its requests)
-                { use std::io::Write; let _ = writeln!(std::io::stderr(), "kicad ipc: {project} up, KiCad says {full} (manifest {})", env.version); }
-                let _ = me.send(Msg::Up { project, version: shown_version(&env.version, &full), launch_gen }); }
-            else { let err = o["error"].as_str().unwrap_or(""); let _ = me.send(Msg::Bad { project, why: if err.is_empty() { format!("this KiCad is {full}, not the {} Backplane installed", env.version) } else { format!("it did not answer GetVersion: {err}") }, launch_gen }); }
+                { use std::io::Write; let _ = writeln!(std::io::stderr(), "kicad ipc: {project} up, KiCad says {full} (manifest {expect})"); }
+                let _ = me.send(Msg::Up { project, version: shown_version(&expect, &full), launch_gen }); }
+            else { let err = o["error"].as_str().unwrap_or(""); let _ = me.send(Msg::Bad { project, why: if err.is_empty() { format!("this KiCad is {full}, not the {expect} Backplane installed") } else { format!("it did not answer GetVersion: {err}") }, launch_gen }); }
         });
     }
 
@@ -641,7 +678,7 @@ impl Actor {
     }
     fn handle(&mut self, m: Msg) {
         match m {
-            Msg::Ask { project, env, ty, msg, deadline, reply } => { self.env = env.clone(); self.reap_dead(); self.ask(Wt { project, ty, msg, env, deadline, reply }) }
+            Msg::Ask { client, project, env, ty, msg, deadline, reply } => { self.env = env.clone(); self.reap_dead(); self.ask(Wt { client, project, ty, msg, env, deadline, reply }) }
             Msg::Raw { sock, env, ty, msg, timeout_ms, fence, reply } => {
                 if reply.is_closed() { return }
                 if let Some((proj, expected_gen)) = fence {
@@ -657,7 +694,7 @@ impl Actor {
             Msg::Retired { project, launch_gen, ok, why, reply } => self.retired(project, launch_gen, ok, why, reply),
             Msg::Busy(r) => { self.reap_dead(); let _ = r.send(ks::count(&self.srvs) > 0); }
             Msg::Info(r) => { self.reap_dead(); let _ = r.send(ks::lines(&self.srvs)); }
-            Msg::Argv { project, env, reply } => { let d = self.sock_dir(&project); let _ = reply.send(ks::argv(&env.cli, &project, &d, self.hub_pid, &env.caps).join(" ")); }
+            Msg::Argv { project, env, reply } => { let d = self.sock_dir(&project); let _ = reply.send(super::blood::argv(&env, &project, &d, self.hub_pid).join(" ")); }
             Msg::ReadySock { project, reply } => {
                 self.reap_dead();
                 let s = self.srv(&project);
@@ -692,6 +729,8 @@ impl Actor {
             Msg::Line(gen, t) => if self.helper.as_ref().map(|h| h.gen) == Some(gen) { self.line(t) },
             Msg::Up { project, version, launch_gen } => self.up(project, version, launch_gen),
             Msg::Bad { project, why, launch_gen } => self.bad(project, why, launch_gen),
+            // its process may have ended meanwhile and wait to be started again: that start has not failed
+            Msg::Unheard { project, sock, why, launch_gen } => if self.srv(&project).sock == sock { self.bad(project, why, launch_gen) },
             Msg::Late { project, born, launch_gen } => {
                 let s = self.srv(&project);
                 if s.state == "starting" && s.started == born && s.sock.is_empty() && self.launch_gen(&project) == launch_gen {
@@ -722,7 +761,7 @@ pub fn start(hub: &Arc<Hub>) {
         let mut rx = h.subscribe(); let mut seen = String::from("\u{0}");
         loop {
             let fcp = h.setting("freecad.path").await.unwrap_or_default(); super::stepglb::set_freecad_setting(&fcp);
-            let now = format!("{}\u{1}{fcp}", h.setting("kicad.path").await.unwrap_or_default());
+            let now = format!("{}\u{1}{fcp}\u{1}{}", h.setting("kicad.path").await.unwrap_or_default(), h.setting("kicad.engine").await.unwrap_or_default());
             if now != seen { seen = now; publish_cad(&h).await }
             match rx.recv().await { Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {} Err(_) => return }
         }
@@ -738,7 +777,10 @@ pub fn servers() -> String { IPC.get().map(|i| i.lines.lock().unwrap().clone()).
 fn newest_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut v: Vec<(String, PathBuf)> = dirs.iter().flat_map(|d| std::fs::read_dir(d).map(|r| r.flatten().filter_map(|e| e.file_name().into_string().ok().map(|n| (n, d.clone()))).collect::<Vec<_>>()).unwrap_or_default()).collect();
     v.sort_by(|a, b| match (ks::version_ge(&a.0, &b.0), ks::version_ge(&b.0, &a.0)) { (true, true) => std::cmp::Ordering::Equal, (true, false) => std::cmp::Ordering::Less, _ => std::cmp::Ordering::Greater });
-    v.into_iter().filter(|(n, d)| !n.starts_with('.') && crate::update::bundles::visible(&d.join(n))).flat_map(|(n, d)| [d.join(&n).join("bin").join("kicad-cli"), d.join(n).join("bin").join("kicad-cli.exe")]).collect()
+    v.into_iter().filter(|(n, d)| !n.starts_with('.') && crate::update::bundles::visible(&d.join(n))).flat_map(|(n, d)| {
+        let bin = d.join(n).join("bin");
+        [bin.join("blood-kicad-cli"), bin.join("blood-kicad-cli.exe"), bin.join("kicad-cli"), bin.join("kicad-cli.exe")]
+    }).collect()
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProbeKey {
@@ -771,6 +813,15 @@ pub(crate) fn resolve_probe_path(cli: &Path) -> Option<PathBuf> {
         }
         hit?
     };
+    // The display-oriented canonicalizer removes the verbatim prefix. CreateProcess
+    // needs it for long executable paths, including Settings' --version check.
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        if cand.as_os_str().encode_wide().count() >= 260 {
+            return Some(cand.canonicalize().unwrap_or(cand));
+        }
+    }
     Some(crate::plat::fs::canonicalize(&cand).unwrap_or(cand))
 }
 
@@ -1106,6 +1157,8 @@ pub(crate) fn publish_cad_with(
     Box::pin(async move {
         if gen_ctr.load(std::sync::atomic::Ordering::SeqCst) != gen { return }
         let env = runtime(&hub).await;
+        // Blood in the place of a KiCad whose Simulator the rail offered: no attach of its own says so
+        if super::blood::is_cli(&env.cli) && super::embed::note_runtime(&env) { hub.bump_views() }
         let cli = env.cli.clone();
         let outcome = if cli.is_empty() {
             None
@@ -1148,15 +1201,17 @@ pub(crate) fn publish_cad_with(
         // Backplane runtime, with what it brings and its size; "" when there is none (install.rs `update_offer`)
         // and with no KiCad at all, the install (missing_offer): shown after the person's Edit press, installed only on their Install press
         let folder = super::install::folder_words(&super::install::parent(&hub.cfg.home), std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from).as_deref(), cfg!(windows));
-        let update = super::install::update_offer(super::install::package(), &status, &version, &env.caps)
+        let pkg_ver = package_version(&env);
+        let update = super::install::update_offer(super::install::package(), &status, &pkg_ver, &env.caps)
             .or_else(|| super::install::missing_offer(super::install::package(), &status, &folder)).map_or(String::new(), |v| v.to_string());
         if let Some(delay) = retry_delay {
             eprintln!("kicad: runtime probe timed out at {}; keeping {} and retrying in {} s (retry {}/{})", env.cli, status, delay.as_secs(), attempt + 1, retries.len());
         } else {
             eprintln!("kicad: runtime {} {} at {}; update offer: {}", status, if version.is_empty() { "-" } else { &version }, if env.cli.is_empty() { "-" } else { &env.cli }, if update.is_empty() { "none" } else { &update });
         }
-        for (k, v) in [("kicad.cli", env.cli.as_str()), ("kicad.version", version.as_str()), ("kicad.status", status.as_str()), ("kicad.source", source), ("kicad.caps", caps.as_str()), ("kicad.library", library.as_str()), ("kicad.update", update.as_str()), ("freecad", fc.as_str())] { hub.set_info(k, v).await; }
-        if attempt > 0 { hub.bump_views(); }
+        for (k, v) in [("kicad.cli", env.cli.as_str()), ("kicad.version", version.as_str()), ("kicad.package_version", pkg_ver.as_str()), ("kicad.status", status.as_str()), ("kicad.source", source), ("kicad.caps", caps.as_str()), ("kicad.library", library.as_str()), ("kicad.update", update.as_str()), ("freecad", fc.as_str())] { hub.set_info(k, v).await; }
+        // info keys are not in the log: open views ask again (Settings > Labs after a switch)
+        hub.bump_views();
         // the libraries the selected runtime registers by default reach the person's existing tables (libtables.rs); a copy of the log changes nothing
         if !env.root.is_empty() && !crate::copy::on() && retry_delay.is_none() {
             let (root, ver, home) = (PathBuf::from(&env.root), version.clone(), hub.cfg.home.clone());
@@ -1216,7 +1271,7 @@ pub fn candidates(p: &Places) -> Vec<PathBuf> {
     if let Some(s) = p.setting.as_ref().filter(|s| !s.is_empty()) {
         // the field takes the command line itself, or a folder that holds it (an install's bin/, or a macOS KiCad.app)
         let f = PathBuf::from(s);
-        if f.is_dir() { for r in ["kicad-cli", "kicad-cli.exe", "bin/kicad-cli", "bin/kicad-cli.exe", "Contents/MacOS/kicad-cli", "KiCad.app/Contents/MacOS/kicad-cli"] { c.push(r.split('/').fold(f.to_path_buf(), |a, s| a.join(s))) } } else { c.push(f) }
+        if f.is_dir() { for r in ["blood-kicad-cli", "blood-kicad-cli.exe", "bin/blood-kicad-cli", "bin/blood-kicad-cli.exe", "kicad-cli", "kicad-cli.exe", "bin/kicad-cli", "bin/kicad-cli.exe", "Contents/MacOS/kicad-cli", "KiCad.app/Contents/MacOS/kicad-cli"] { c.push(r.split('/').fold(f.to_path_buf(), |a, s| a.join(s))) } } else { c.push(f) }
     }
     c.extend(p.env_cli.clone()); c.extend(p.beside.clone());
     let mut managed = vec![PathBuf::from(&p.data).join("backplane/kicad"), p.install.clone(), p.hub_home.join("kicad")]; managed.dedup();
@@ -1228,10 +1283,36 @@ pub fn candidates(p: &Places) -> Vec<PathBuf> {
     }
     c
 }
+/// Legacy asks for regular KiCad: every candidate of one before Blood's own command line, the order otherwise kept. Blood's stay at the end, so
+/// checks and exports still run where no regular KiCad is installed.
+fn regular_first(c: Vec<PathBuf>) -> Vec<PathBuf> {
+    let (blood, mut regular): (Vec<_>, Vec<_>) = c.into_iter().partition(|p| super::blood::is_cli(p));
+    regular.extend(blood); regular
+}
 /// The first candidate that is there, read (`Env.status` "missing" when none is).
 pub fn pick(c: Vec<PathBuf>) -> Env { match c.into_iter().find(|p| p.is_file()) { Some(p) => read_runtime(&p), None => Env { status: "missing".into(), ..Default::default() } } }
 /// The runtime to use: the one Backplane has selected, for the hub's own work and every agent's (agents/kicadsel.rs).
-pub async fn runtime(hub: &Arc<Hub>) -> Env { pick(candidates(&places(&hub.cfg.home, hub.setting("kicad.path").await))) }
+pub async fn runtime(hub: &Arc<Hub>) -> Env {
+    let setting = std::env::var("BACKPLANE_KICAD_ENGINE").ok().or(hub.setting("kicad.engine").await).unwrap_or_default();
+    let path = hub.setting("kicad.path").await;
+    let prefer_blood = setting != "legacy" && (setting == "blood" || path.as_deref().unwrap_or("").is_empty());
+    let places = places(&hub.cfg.home, path);
+    let mut managed = vec![PathBuf::from(&places.data).join("backplane/kicad"), places.install.clone(), places.hub_home.join("kicad")];
+    managed.dedup();
+    let known = if setting == "legacy" { regular_first(candidates(&places)) } else { candidates(&places) };
+    // Legacy with no regular KiCad here: Blood, started as Blood is (its command line taken for KiCad's never listened: 30 s, then an error)
+    let only_blood = setting == "legacy" && known.iter().find(|p| p.is_file()).is_some_and(super::blood::is_cli);
+    let native = if prefer_blood || only_blood { super::blood::runtime_in(&managed).await } else { None };
+    super::pcb3d::models::remember_installs(&known);
+    if native.is_some() && !super::blood::schema().is_empty() { return native.unwrap() }
+    let installed = pick(known);
+    super::blood::remember_schema(&installed.root);
+    if let Some(n) = native.as_ref().filter(|_| super::blood::schema().is_empty()) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("kicad: {} is not used: no share/backplane/api.desc beside it or in an installed Backplane KiCad", n.cli));
+    }
+    native.filter(|_| !super::blood::schema().is_empty()).unwrap_or(installed)
+}
 /// The Backplane library a runtime pins, as Settings says it: "2026.11.13 (314532f)", from its manifest's `backplaneLibrary` (`version`, the
 /// fork's bundle label, and `commit`, the pin; the short commit keeps the label from reading as a tag of the library's repository). ""
 /// for a runtime without one (stock KiCad, bp.12.x and older).
@@ -1245,6 +1326,24 @@ pub fn library_label(manifest: &Value) -> String {
 pub fn manifest_of(root: &str) -> Value {
     let text = std::fs::read_to_string(format!("{root}/manifest.json")).or_else(|_| std::fs::read_to_string(format!("{root}/Contents/Resources/manifest.json"))).unwrap_or_default();
     serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+/// The installed package version for upgrade/install comparisons: `manifest.json`'s `version` when present, else `env.version`.
+pub fn package_version(env: &Env) -> String {
+    if !env.root.is_empty() {
+        if let Some(v) = manifest_of(&env.root)["version"].as_str().filter(|v| !v.is_empty()) {
+            return v.to_string();
+        }
+    }
+    env.version.clone()
+}
+/// The engine version expected from IPC `GetVersion`: `manifest.json`'s `engineVersion` when present, else `env.version`.
+pub fn engine_version(env: &Env) -> String {
+    if !env.root.is_empty() {
+        if let Some(v) = manifest_of(&env.root)["engineVersion"].as_str().filter(|v| !v.is_empty()) {
+            return v.to_string();
+        }
+    }
+    env.version.clone()
 }
 /// Rt.manifest + KH.status from the runtime's manifest.json (no version probe: `runs` is taken as true when a manifest is read).
 pub fn read_runtime(cli: &Path) -> Env {
@@ -1265,10 +1364,15 @@ fn ask_timeout(ty: &str) -> Duration {
 }
 
 async fn ask_detailed(i: &Ipc, project: &str, env: &Env, ty: &str, msg: Value) -> AskOutcome {
+    ask_as(i, project, env, ty, msg, "").await
+}
+#[cfg(test)]
+async fn ask_reply(i: &Ipc, project: &str, env: &Env, ty: &str, msg: Value) -> Value { ask_detailed(i, project, env, ty, msg).await.reply }
+async fn ask_as(i: &Ipc, project: &str, env: &Env, ty: &str, msg: Value, client: &str) -> AskOutcome {
     let limit = ask_timeout(ty);
     let deadline = std::time::Instant::now() + limit;
     let (t, r) = oneshot::channel();
-    if i.tx.send(Msg::Ask { project: project.into(), env: env.clone(), ty: ty.into(), msg, deadline, reply: t }).is_err() {
+    if i.tx.send(Msg::Ask { client: client.into(), project: project.into(), env: env.clone(), ty: ty.into(), msg, deadline, reply: t }).is_err() {
         return AskOutcome { reply: failed("no reply"), sock: String::new(), launch_gen: 0, dead_invalidated: false };
     }
     match tokio::time::timeout(limit, r).await {
@@ -1404,6 +1508,12 @@ async fn busy_on(i: &Ipc) -> bool {
     if i.tx.send(Msg::Busy(t)).is_err() { return true }
     !matches!(tokio::time::timeout(Duration::from_secs(2), r).await, Ok(Ok(false)))
 }
+pub(super) async fn ready_socket(project: &str) -> Option<String> {
+    let (tx, rx) = oneshot::channel();
+    IPC.get()?.tx.send(Msg::ReadySock { project: project.into(), reply: tx }).ok()?;
+    rx.await.ok().flatten().map(|(sock, _)| sock)
+}
+
 async fn info_on(i: &Ipc) -> String {
     let (t, r) = oneshot::channel();
     if i.tx.send(Msg::Info(t)).is_err() { return String::new() }
@@ -1423,12 +1533,52 @@ pub async fn retire(project: &str) -> Value {
     r.await.unwrap_or_else(|_| json!({"ok":true,"retired":false}))
 }
 
+// Resolve a nested schematic once per request, keeping every IPC step on the same
+// server. Unscoped callers of pro_of never walk above their own directory.
+tokio::task_local! { static SHEET_OWNER: (String, String); }
+
+pub(crate) async fn sheet_boundary(hub: &Arc<Hub>, path: &str) -> Option<PathBuf> {
+    let mirror = super::far_kicad_mirror_root(&hub.cfg.home, path);
+    let m = hub.model().await;
+    let root = m.projects.values().filter(|p| !p.removed).map(|p| p.root.as_str())
+        .chain(m.threads.values().map(|t| t.worktree.as_str()))
+        .chain(mirror.as_deref())
+        .filter(|r| super::is_under(path, r)).max_by_key(|r| r.len())?;
+    Some(PathBuf::from(root))
+}
+
+async fn with_sheet_owner<F: std::future::Future<Output = Result<Value, String>>>(
+    hub: &Arc<Hub>, path: &str, request: F,
+) -> Result<Value, String> {
+    if !path.ends_with(".kicad_sch") || SHEET_OWNER.try_with(|(p, _)| p == path).unwrap_or(false) {
+        return request.await
+    }
+    let path = super::canonical::route(path);
+    let Some(boundary) = sheet_boundary(hub, &path).await else { return request.await };
+    let target = path.clone();
+    let owner = tokio::task::spawn_blocking(move || {
+        let (root, _) = super::sch_tool::schematic_target(&target, false, &boundary)?;
+        Ok::<_, String>(if root == target { String::new() } else {
+            Path::new(&root).with_extension("kicad_pro").to_string_lossy().into_owned()
+        })
+    }).await.map_err(|e| e.to_string())??;
+    SHEET_OWNER.scope((path, owner), request).await
+}
+
 /// KIpc.pro: the project of a path: the .kicad_pro itself, a project folder, or the one beside a board or schematic ("" for none).
 /// A canonical document named by its worktree twin resolves to main's copy first (canonical.rs).
 pub fn pro_of(path: &str) -> String {
     if !crate::plat::fs::is_abs(path) { return String::new() }
     let path = super::canonical::route(path);
     if path.ends_with(".kicad_pro") { return path }
+    // When a folder contains multiple projects, the exact root schematic wins.
+    if path.ends_with(".kicad_sch") {
+        let sibling = Path::new(&path).with_extension("kicad_pro");
+        if sibling.symlink_metadata().is_ok_and(|m| m.is_file()) { return sibling.to_string_lossy().into_owned() }
+    }
+    if let Ok(Some(owner)) = SHEET_OWNER.try_with(|(p, pro)| (p == &path && !pro.is_empty()).then(|| pro.clone())) {
+        return owner
+    }
     let here = if Path::new(&path).is_dir() { project::read(&super::canonical::design_root(&path)).pro } else { Path::new(&path).parent().map(|d| project::read(&d.to_string_lossy()).pro).unwrap_or_default() };
     if !here.is_empty() { return here }
     // fab output (mfg/<board>/gerber/...: kicad/gerber) is its project's: the folders above it, three at most
@@ -1587,6 +1737,8 @@ pub async fn save_gate(gui: &super::embed::GuiRoute, msg: &Value, path: &str, sa
     let skip = |why: String| json!({"type": "kiapi.common.commands.SaveDocumentResponse", "message": {}, "not_saved": why});
     let coedit = gui.caps.iter().any(|c| c == "coedit");
     match super::savegate::modified_result(gui, &msg["document"]).await {
+        // the root's save writes its changed sheets too: "unmodified" speaks of the root's own file
+        Ok(false) if gui.mode == "blood" && !saves_board && msg["document"]["sheet_path"]["path"].as_array().is_none_or(Vec::is_empty) && super::blood::sheets_unsaved(&gui.sock).await => {}
         Ok(false) => return Err(skip(super::savegate::NOTHING_CHANGED.into())),
         Err(why) if coedit => return Err(skip(format!("not saved (fail-closed): could not verify whether KiCad holds unsaved edits ({why})"))),
         _ => {}
@@ -1604,6 +1756,9 @@ pub fn board_save(msg: &Value, path: &str) -> bool {
 }
 async fn run(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg: Value, status: bool) -> Result<Value, String> { run_on(hub, thread, path, ty, msg, status, true, false).await }
 async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg: Value, status: bool, gui_first: bool, beside: bool) -> Result<Value, String> {
+    with_sheet_owner(hub, path, Box::pin(run_scoped(hub, thread, path, ty, msg, status, gui_first, beside))).await
+}
+async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg: Value, status: bool, gui_first: bool, beside: bool) -> Result<Value, String> {
     let msg = if msg.is_object() { msg } else { json!({}) }; // KIpc.msg: a missing message is {}
     let routed = super::canonical::route(path); let path = &routed; // main's copy, whichever thread named it
     let pro = pro_of(path);
@@ -1628,6 +1783,10 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
         let setting = hub.setting("kicad.ipc").await.unwrap_or_else(|| "on".into());
         if setting == "off" { let why = "KiCad IPC is turned off in Settings"; log_fallback(hub, thread, why).await; return Err(ks::unavailable(why, &gui.cli)) }
         if !status { dispatch(EMBEDDED, ty.rsplit('.').next().unwrap_or(ty))?; }
+        // before the save and revert checks: they ask about the document the request names
+        let mut msg = msg;
+        let mut places = vec![];
+        if gui.mode == "blood" { match super::blood::desktop_sheet(&gui, path, ty, &mut msg).await? { super::blood::Desk::Answer(a) => return Ok(a), super::blood::Desk::Ask(at) => places = at } }
         // the person's unsaved edits are never written by an agent's save (SaveDocument, SaveDocumentAs); its commits are tracked for that.
         // A co-editing runtime (bp.11, `coedit`) is different: the agent edits the person's live document, its save includes both
         // sides' edits on purpose, and nobody is asked to save, revert, close KiCad or wait (docs/kicad-coedit.md).
@@ -1645,7 +1804,7 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
         // (a co-editing KiCad says who made each change: there the person counts only by their own, ET_DOCUMENT_EDITED, #1169)
         if short == "BeginCommit" && !coedit { let pending = !super::embed::agent_unsaved(&pro).is_empty(); super::embed::unsaved_update(&pro, |u| u.agent_begins(pending)); }
         let commits = short == "EndCommit" && msg_commits(&msg);
-        let actor = if coedit { super::coedit::client_name(&super::coedit::Who::Agent(thread.unwrap_or(""))) } else { String::new() };
+        let actor = if super::blood::browser_edit() { super::blood::person() } else if coedit { super::coedit::client_name(&super::coedit::Who::Agent(thread.unwrap_or(""))) } else { String::new() };
         let mut held = None;
         if let Some(th) = thread.filter(|t| coedit && !t.is_empty()) {
             // what this thread works on, in the editor's Agents panel and as an area on the canvas
@@ -1669,6 +1828,8 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
         // (plan_get's GetPlan with derived data, plan_verify, plan_route; the Plan panel's reads), wait for the task and go again; a refusal
         // did nothing, so going again is safe. Past READ_TASK_WAIT the agent is told in words what KiCad is busy with and to ask again.
         let o = if patient_of(ty) { super::embed::gui_call_patient(&gui, ty, msg, &actor, super::embed::READ_TASK_WAIT).await } else { super::embed::gui_call_as(&gui, ty, msg, &actor).await };
+        let mut o = o;
+        if !places.is_empty() { super::blood::shape(short, &places, &mut o["message"]) }
         if let Some(note) = held { log_fallback(hub, thread, &note).await; }
         if commits && o["ok"].as_bool().unwrap_or(false) { super::embed::unsaved_update(&pro, |u| u.agent_committed()); }
         // the hub's own record of an agent's change not on disk (KiCad does not mark a document modified for it)
@@ -1712,11 +1873,34 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
     let Some(i) = IPC.get() else { let why = "this Backplane has no KiCad IPC helper"; log_fallback(hub, thread, why).await; return Err(ks::unavailable(why, &env.cli)) };
     let msg_for_warning = msg.clone();
     if !status { dispatch(HEADLESS, ty.rsplit('.').next().unwrap_or(ty))?; }
-    let mut outcome = ask_detailed(i, &pro, &env, ty, msg.clone()).await;
-    if !status && outcome.dead_invalidated && is_dial_refused(&outcome.reply) {
-        outcome = ask_detailed(i, &pro, &env, ty, msg).await;
+    let client = if super::blood::browser_edit() {
+        super::blood::person()
+    } else if super::blood::is_cli(&env.cli) {
+        super::coedit::client_name(&super::coedit::Who::Agent(thread.unwrap_or("")))
+    } else { String::new() };
+    let mut msg = msg;
+    let sheets = env.caps.iter().any(|c| c == super::blood::SHEETS_CAP);
+    let mut child: Option<(String, Vec<Value>)> = None;
+    if super::blood::is_cli(&env.cli) {
+        super::blood::drop_own_sheet(path, &mut msg);
+        let sock = ready_socket(&pro).await;
+        if sheets { child = super::blood::child_sheet(path, ty, &msg).await }
+        let asked = child.as_ref().map_or(path.as_str(), |(root, _)| root);
+        if super::blood::sheet_gate(sock.as_deref(), &pro, asked, ty, &msg, &client, false, sheets).await? == super::blood::Sheet::Switch {
+            let closed = ask_as(i, &pro, &env, "kiapi.common.commands.CloseDocument", json!({"document": {"type": "DOCTYPE_SCHEMATIC"}}), &client).await.reply;
+            if closed["ok"] != true { return Err(err_of(&closed)) }
+        }
+        if let Some((root, at)) = &child {
+            let short = ty.rsplit('.').next().unwrap_or(ty);
+            if short == "OpenDocument" { msg["path"] = json!(root) } else { super::blood::address(&mut msg, short, at) }
+        }
     }
-    let (o, orig_sock, orig_gen) = (outcome.reply, outcome.sock, outcome.launch_gen);
+    let mut outcome = ask_as(i, &pro, &env, ty, msg.clone(), &client).await;
+    if !status && outcome.dead_invalidated && is_dial_refused(&outcome.reply) {
+        outcome = ask_as(i, &pro, &env, ty, msg, &client).await;
+    }
+    let (mut o, orig_sock, orig_gen) = (outcome.reply, outcome.sock, outcome.launch_gen);
+    if let Some((_, at)) = &child { super::blood::shape(ty.rsplit('.').next().unwrap_or(ty), at, &mut o["message"]) }
     let ok = o["ok"].as_bool().unwrap_or(false);
     let short = ty.rsplit('.').next().unwrap_or(ty);
     if !ok && short == "BeginCommit" && !begin_unknown(&o) { unpin() }
@@ -1808,8 +1992,26 @@ pub fn doc_file(path: &str, pro: &str) -> String {
 /// Client RPC `kicad.retry` (Hub.kretry): failed servers are forgotten; the next request starts them.
 pub struct IpcRpc;
 impl RpcHandler for IpcRpc {
-    fn methods(&self) -> &'static [&'static str] { &["kicad.retry"] }
+    fn methods(&self) -> &'static [&'static str] { &["kicad.retry", "kicad.blood.scene", "kicad.blood.edit", "kicad.blood.takeover", "kicad.blood.review_focus"] }
     fn call<'a>(&'a self, _hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, _method: &'a str, _p: &'a Value) -> Fut<'a, Vec<Value>> {
+        if _method != "kicad.retry" {
+            return Box::pin(async move {
+                let result = if _method == "kicad.blood.review_focus" {
+                    super::review_focus::rpc(_hub, _who.client, _p).await
+                } else {
+                    let file = Path::new(_p["root"].as_str().unwrap_or("")).join(_p["path"].as_str().unwrap_or(""));
+                    with_sheet_owner(_hub, &file.to_string_lossy(), Box::pin(super::blood::rpc(_hub, _method, _p))).await
+                };
+                match result {
+                    Ok(result) => {
+                        let mut reply = json!({"t":"reply","id":id,"ok":true});
+                        reply["result"] = result;
+                        vec![reply]
+                    }
+                    Err(error) => vec![json!({"t":"reply","id":id,"ok":false,"error":error})],
+                }
+            });
+        }
         Box::pin(async move { if let Some(i) = IPC.get() { let _ = i.tx.send(Msg::Clear); } vec![json!({"t":"reply","id":id,"ok":true})] })
     }
 }
@@ -1819,6 +2021,20 @@ fn shown_version(manifest: &str, full: &str) -> String { if manifest.is_empty() 
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn long_version_probe_keeps_the_executable_path_verbatim() {
+        let t = crate::plat::tmp::dir("kprobe");
+        let dir = t.path().join("x".repeat(130)).join("y".repeat(130));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join("blood-kicad-cli.exe");
+        std::fs::write(&cli, b"fixture").unwrap();
+        let extended = cli.canonicalize().unwrap();
+        for path in [&cli, &extended] {
+            assert_eq!(super::resolve_probe_path(path).unwrap().as_os_str(), extended.as_os_str());
+        }
+    }
+
     /// A BeginCommit that timed out or lost its connection may still open its commit (report 03): it keeps its KiCad for the drop after it;
     /// a refusal of KiCad's and a dial that never reached it opened nothing.
     #[test] fn a_begin_commit_of_unknown_outcome_keeps_its_kicad() {
@@ -1943,6 +2159,17 @@ mod tests {
         assert!(found.ends_with("10.99.0-bp.6/bin/kicad-cli.exe"), "{found:?}");
     }
     use super::*;
+    #[test] fn legacy_takes_the_newest_regular_kicad_and_bloods_only_without_one() {
+        let d = crate::plat::tmp::dir("legacy-pick");
+        let put = |version: &str, name: &str| { let b = d.join("kicad").join(version).join("bin"); std::fs::create_dir_all(&b).unwrap(); let f = b.join(name); std::fs::write(&f, "").unwrap(); f };
+        let of = |c: Vec<PathBuf>| c.into_iter().find(|p| p.is_file()).unwrap();
+        let blood = put("10.99.0-bp.18.0", "blood-kicad-cli");
+        let all = || newest_in(&[d.join("kicad")]);
+        assert_eq!(of(regular_first(all())), blood, "none installed: checks and exports still run");
+        put("10.99.0-bp.13.6", "kicad-cli"); let newest = put("10.99.0-bp.17.4", "kicad-cli");
+        assert_eq!(of(all()), blood);
+        assert_eq!(of(regular_first(all())), newest);
+    }
     #[test] fn live_document_text_is_a_read_but_file_saves_still_require_a_writer() {
         let snapshot = "kiapi.common.commands.SaveDocumentToString";
         assert!(is_read(snapshot) && patient_of(snapshot));
@@ -1979,6 +2206,57 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires BACKPLANE_KICAD_BLOOD and BLOOD_TEST_BOARD"]
+    async fn blood_native_transport() {
+        let root = crate::plat::tmp::short_dir("kb");
+        let path = std::env::var("BLOOD_TEST_BOARD").unwrap();
+        let project = pro_of(&path);
+        assert!(!project.is_empty());
+        let env = super::super::blood::runtime().await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let lines = Arc::new(std::sync::Mutex::new(String::new()));
+        let mut actor = Actor { me: tx.clone(), home: String::new(), rt: root.to_string_lossy().into_owned(), hub_pid: std::process::id(), helper: None, gen: 0, pend: HashMap::new(), next: 0, srvs: vec![], srv_gen: HashMap::new(), wait: vec![], shown: String::new(), env: Env::default(), lines: lines.clone(), timeout_override_ms: None };
+        tokio::spawn(async move { while let Some(m) = rx.recv().await { actor.handle(m) } });
+        let ipc = Ipc { tx, lines };
+        let start = std::time::Instant::now();
+        let r = ask_detailed(&ipc, &project, &env, "kiapi.common.commands.GetOpenDocuments", json!({"type":"DOCTYPE_PCB"})).await;
+        assert_eq!(r.reply["ok"], true, "{}", r.reply);
+        println!("Blood IPC launch through GetOpenDocuments: {:?}", start.elapsed());
+        // Probe after opening the board. Blood only advertises document commands when
+        // the corresponding document is present. Never issue a write to test availability.
+        let live = ask_reply(&ipc, &project, &env, "kiapi.backplane.GetCapabilities", json!({})).await;
+        assert_eq!(live["ok"], true, "{live}");
+        let caps = live["message"]["capabilities"].as_array().unwrap();
+        assert_eq!(caps.iter().any(|v| v == ks::FP_CAP), env.caps.iter().any(|v| v == ks::FP_CAP),
+            "live footprint update safety differs from --describe");
+        let commands = live["message"]["commands"].as_array().unwrap();
+        let serves = |name: &str| commands.iter().any(|c| c.as_str() == Some(name));
+        assert!(serves("kiapi.common.commands.GetOpenDocuments"));
+        let missing: Vec<_> = ["RefillZones", "FlipItems", "PlaceFootprintFromLibrary", "GetBoardStackup",
+            "UpdateBoardStackup", "GetBoardEnabledLayers", "SetBoardEnabledLayers", "ImportNetlist"]
+            .into_iter().filter(|name| !serves(&format!("kiapi.board.commands.{name}"))).collect();
+        println!("Blood board command audit: {} commands, missing {missing:?}", commands.len());
+        let get = "kiapi.board.commands.GetBoardStackup";
+        let stack = ask_reply(&ipc, &project, &env, get, json!({"board": r.reply["message"]["documents"][0]})).await;
+        if !serves(get) {
+            let status = stack["status"].as_str().unwrap_or_default();
+            assert!(matches!(status, "AS_UNHANDLED" | "AS_UNIMPLEMENTED"), "{stack}");
+            println!("Blood board stackup: {status}");
+        }
+        assert_eq!(stack["ok"], serves(get), "GetCapabilities disagrees with {get}: {stack}");
+        if serves("kiapi.backplane.v2.SetReviewFocus") {
+            super::super::review_focus::test_transport(&r.sock, &path, serves("kiapi.backplane.v2.RenderReviewView")).await;
+        }
+        super::super::blood::test_claims(&r.sock, &path).await;
+        let snapshot = ask_reply(&ipc, &project, &env, "kiapi.common.commands.SaveDocumentToString", json!({"document":r.reply["message"]["documents"][0]})).await;
+        assert!(snapshot["message"]["contents"].as_str().is_some_and(|s| s.contains("(kicad_pcb")), "{}", snapshot["error"]);
+        let (tx, rx) = oneshot::channel();
+        ipc.tx.send(Msg::Retire { project, reply: tx }).unwrap();
+        rx.await.unwrap();
+    }
+
     /// The whole path through the actor on the default transport, no Bun: a request starts the server, waits while it starts,
     /// Ping and GetVersion hand it over, and only then the request goes out; its clean exit leaves the record stopped.
     #[cfg(unix)]
@@ -2003,7 +2281,7 @@ mod tests {
         tokio::spawn(async move { while let Some(m) = rx.recv().await { a.handle(m) } });
         let env = Env { cli, version: "10.99.0-bp.4".into(), ..Default::default() };
         let (t, r) = oneshot::channel();
-        tx.send(Msg::Ask { project: project.clone(), env, ty: "kiapi.common.commands.GetVersion".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: t }).unwrap();
+        tx.send(Msg::Ask { client: String::new(), project: project.clone(), env, ty: "kiapi.common.commands.GetVersion".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: t }).unwrap();
         let o = tokio::time::timeout(Duration::from_secs(10), r).await.expect("an answer in time").unwrap().reply;
         assert_eq!(o["ok"], json!(true), "{o}"); assert_eq!(o["message"]["version"]["full_version"], json!("10.99.0-unknown-bp.4"));
         let asked = srv.await.unwrap();
@@ -2071,6 +2349,87 @@ mod tests {
         (Ipc { tx: tx.clone(), lines }, frx, tx, alive, pids)
     }
 
+    /// What the hub really starts a server with, on a machine where a model folder is found and no variable names it, is what the transport takes.
+    #[test]
+    fn every_variable_a_server_is_started_with_is_accepted() {
+        let dir = crate::plat::tmp::short_dir("ipc-models");
+        let models = super::super::pcb3d::models::Env::build(vec![], &[], &[dir.to_path_buf()], None).missing_from(|_| None);
+        assert_eq!(models.len(), kipc::MODEL_VARS.len(), "{models:?}");
+        for cli in ["/k/bin/blood-kicad-cli", "/k/bin/kicad-cli"] {
+            for k in server_env(cli, models.clone()).keys() { assert!(kipc::server_var(k), "{cli}: {k} would refuse the start") }
+        }
+    }
+    /// A start the transport refuses has no process, so no line and no exit ever come: the request hears why at once, not after 30 s.
+    #[tokio::test]
+    async fn a_refused_start_answers_at_once_with_its_reason() {
+        let root = crate::plat::tmp::short_dir("ipc-refused");
+        let (_ipc, mut frx, tx, _alive, _pids) = mock_actor(root.to_string_lossy().to_string());
+        let (atx, arx) = oneshot::channel();
+        tx.send(Msg::Ask { client: String::new(), project: "/p/refused.kicad_pro".into(), env: Env { cli: "/k/kicad-cli".into(), version: "10.99.0-bp.13".into(), ..Default::default() }, ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
+        let spawn = frx.recv().await.unwrap();
+        assert_eq!(spawn["op"], "spawn");
+        tx.send(Msg::Line(1, json!({"id":spawn["id"],"ok":false,"error":"invalid KiCad environment"}))).unwrap();
+        let said = tokio::time::timeout(Duration::from_secs(5), arx).await.expect("answered without the 30 s wait").unwrap();
+        assert!(said.reply["error"].as_str().unwrap().contains("could not be started: invalid KiCad environment"), "{}", said.reply);
+    }
+
+    /// A server of `project` that was started and whose socket was seen: its first Ping, the project's waiting request, and what is needed to go on.
+    async fn first_ping(tag: &str) -> (Ipc, mpsc::UnboundedReceiver<Value>, mpsc::UnboundedSender<Msg>, oneshot::Receiver<AskOutcome>, String, u64, Value) {
+        let root = crate::plat::tmp::short_dir(tag);
+        let (ipc, mut frx, tx, alive, _pids) = mock_actor(root.to_string_lossy().to_string());
+        let project = format!("/p/{tag}.kicad_pro");
+        alive.lock().unwrap().insert(project.clone(), true);
+        let (atx, arx) = oneshot::channel();
+        tx.send(Msg::Ask { client: String::new(), project: project.clone(), env: Env { cli: "/k/kicad-cli".into(), version: "10.99.0-bp.13".into(), ..Default::default() }, ty: "kiapi.common.commands.GetNets".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
+        let spawn = frx.recv().await.unwrap();
+        assert_eq!(spawn["op"], "spawn");
+        let g = spawn["gen"].as_u64().unwrap();
+        tx.send(Msg::Line(1, json!({"event":"line","key":project,"gen":g,"text":"KiCad API server listening at ipc:///nowhere/api.sock"}))).unwrap();
+        let ping = next_of(&mut frx, "kiapi.common.commands.Ping").await;
+        (ipc, frx, tx, arx, project, g, ping)
+    }
+    /// The next request of this type, past the others (a closed connection says so too).
+    async fn next_of(frx: &mut mpsc::UnboundedReceiver<Value>, ty: &str) -> Value {
+        loop { let m = tokio::time::timeout(Duration::from_secs(5), frx.recv()).await.unwrap_or_else(|_| panic!("no {ty}")).unwrap(); if m["type"] == ty { return m } }
+    }
+    fn refuse(tx: &mpsc::UnboundedSender<Msg>, ask: &Value) { tx.send(Msg::Line(1, json!({"id":ask["id"],"ok":false,"error":"dial ipc:///nowhere/api.sock: Connection refused"}))).unwrap() }
+
+    /// A socket is seen when it is bound, a moment before the server listens: a refused first call is asked again and the start goes on.
+    #[tokio::test]
+    async fn a_refused_first_ping_is_asked_again() {
+        let (ipc, mut frx, tx, arx, _p, _g, ping) = first_ping("rping").await;
+        refuse(&tx, &ping);
+        let again = next_of(&mut frx, "kiapi.common.commands.Ping").await; refuse(&tx, &again);
+        let again = next_of(&mut frx, "kiapi.common.commands.Ping").await;
+        tx.send(Msg::Line(1, json!({"id":again["id"],"ok":true,"message":{}}))).unwrap();
+        let v = next_of(&mut frx, "kiapi.common.commands.GetVersion").await;
+        tx.send(Msg::Line(1, json!({"id":v["id"],"ok":true,"message":{"version":{"full_version":"10.99.0-bp.13"}}}))).unwrap();
+        let nets = next_of(&mut frx, "kiapi.common.commands.GetNets").await;
+        tx.send(Msg::Line(1, json!({"id":nets["id"],"ok":true,"message":{}}))).unwrap();
+        assert_eq!(arx.await.unwrap().reply["ok"], true);
+        assert!(info_on(&ipc).await.contains("|ready|"));
+    }
+    /// A server that ended before its first call is started again, and the late word of the old start does not stop that.
+    #[tokio::test]
+    async fn a_server_that_ends_before_its_first_ping_is_started_again() {
+        let (ipc, mut frx, tx, _arx, project, g, ping) = first_ping("rexit").await;
+        refuse(&tx, &ping);
+        tx.send(Msg::Line(1, json!({"event":"exit","key":project,"gen":g,"code":134,"tail":"it broke"}))).unwrap();
+        tx.send(Msg::Unheard { project: project.clone(), sock: "/nowhere/api.sock".into(), why: "it did not answer Ping".into(), launch_gen: g }).unwrap();
+        let info = info_on(&ipc).await;
+        assert!(info.contains("|starting|") && !info.contains("|failed|"), "{info}");
+        let spawn = loop { let m = tokio::time::timeout(Duration::from_secs(5), frx.recv()).await.expect("started again").unwrap(); if m["op"] == "spawn" { break m } if m["type"] == "kiapi.common.commands.Ping" { refuse(&tx, &m) } };
+        assert!(spawn["gen"].as_u64().unwrap() > g);
+    }
+    /// Only a refusal is asked again: a connection that is made and fails, or one not permitted, still ends the start at once.
+    #[tokio::test]
+    async fn other_failures_of_the_first_ping_are_not_asked_again() {
+        let (_ipc, _frx, tx, arx, _p, _g, ping) = first_ping("rperm").await;
+        tx.send(Msg::Line(1, json!({"id":ping["id"],"ok":false,"error":"dial ipc:///nowhere/api.sock: Permission denied"}))).unwrap();
+        let said = tokio::time::timeout(Duration::from_secs(2), arx).await.expect("said at once").unwrap();
+        assert!(said.reply["error"].as_str().unwrap().contains("Permission denied"), "{}", said.reply);
+    }
+
     #[tokio::test]
     async fn process_exit_invalidates_ready_state_and_clears_stale_socket() {
         let root = crate::plat::tmp::short_dir("ipc-exit");
@@ -2087,7 +2446,7 @@ mod tests {
         let env = Env { cli: "/k/kicad-cli".into(), version: "10.99.0-bp.13".into(), ..Default::default() };
 
         let (atx, arx) = oneshot::channel();
-        tx.send(Msg::Ask { project: project.clone(), env: env.clone(), ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
+        tx.send(Msg::Ask { client: String::new(), project: project.clone(), env: env.clone(), ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
         let spawn = frx.recv().await.unwrap();
         assert_eq!(spawn["op"], "spawn");
         let launch_gen = spawn["gen"].as_u64().unwrap();
@@ -2116,7 +2475,7 @@ mod tests {
         // Next request sees stopped state and launches a fresh server instead of talking to dead socket.
         alive.lock().unwrap().insert(project.clone(), true);
         let (atx2, _arx2) = oneshot::channel();
-        tx.send(Msg::Ask { project: project.clone(), env, ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx2 }).unwrap();
+        tx.send(Msg::Ask { client: String::new(), project: project.clone(), env, ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx2 }).unwrap();
         let mut saw_spawn = false;
         while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(500), frx.recv()).await {
             if msg["op"] == "spawn" { saw_spawn = true; break }
@@ -2140,7 +2499,7 @@ mod tests {
         let env = Env { cli: "/k/kicad-cli".into(), version: "10.99.0-bp.13".into(), ..Default::default() };
 
         let (atx, _arx) = oneshot::channel();
-        tx.send(Msg::Ask { project: project.clone(), env, ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
+        tx.send(Msg::Ask { client: String::new(), project: project.clone(), env, ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
         let spawn1 = frx.recv().await.unwrap();
         let g1 = spawn1["gen"].as_u64().unwrap();
         tx.send(Msg::Line(1, json!({"event":"line","key":project,"gen":g1,"text":format!("KiCad API server listening at ipc://{sock1}")}))).unwrap();
@@ -2279,7 +2638,7 @@ mod tests {
 
         // Request 1: short deadline that expires while waiting in "starting".
         let (t1, r1) = oneshot::channel();
-        tx.send(Msg::Ask {
+        tx.send(Msg::Ask { client: String::new(),
             project: project.clone(),
             env: env.clone(),
             ty: "kiapi.common.commands.BeginCommit".into(),
@@ -2289,7 +2648,7 @@ mod tests {
         }).unwrap();
         // Request 2: receiver dropped before server becomes ready.
         let (t2, r2) = oneshot::channel();
-        tx.send(Msg::Ask {
+        tx.send(Msg::Ask { client: String::new(),
             project: project.clone(),
             env,
             ty: "kiapi.common.commands.BeginCommit".into(),
@@ -2316,7 +2675,7 @@ mod tests {
 
     #[tokio::test]
     async fn delayed_retire_evict_and_timeout_probe_cannot_affect_replacement_generation() {
-        let root = crate::plat::tmp::short_dir("ipc-stale-gen");
+        let root = crate::plat::tmp::short_dir("sg");
         let rt = root.to_string_lossy().to_string();
         let proj_a = "/p/a.kicad_pro".to_string();
         let proj_b = "/p/b.kicad_pro".to_string();
@@ -2333,7 +2692,7 @@ mod tests {
 
         // Start proj_a on gen 1 -> crash -> launch gen 2 on sock_a2 and bring it ready.
         let (t1, _r1) = oneshot::channel();
-        tx.send(Msg::Ask { project: proj_a.clone(), env: env.clone(), ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: t1 }).unwrap();
+        tx.send(Msg::Ask { client: String::new(), project: proj_a.clone(), env: env.clone(), ty: "kiapi.common.commands.Ping".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: t1 }).unwrap();
         let sp1 = frx.recv().await.unwrap();
         let g1 = sp1["gen"].as_u64().unwrap();
         tx.send(Msg::Line(1, json!({"event":"line","key":proj_a,"gen":g1,"text":format!("KiCad API server listening at ipc://{sock_a1}")}))).unwrap();
@@ -2410,7 +2769,7 @@ mod tests {
         let env = Env { cli: "/k/kicad-cli".into(), version: "10.99.0-bp.13".into(), ..Default::default() };
 
         let (atx, arx) = oneshot::channel();
-        tx.send(Msg::Ask {
+        tx.send(Msg::Ask { client: String::new(),
             project: project.clone(),
             env: env.clone(),
             ty: "kiapi.common.commands.Ping".into(),
@@ -2475,7 +2834,9 @@ mod tests {
         });
         let gen_ctr = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let retries: Arc<[Duration]> = Arc::from([Duration::from_millis(40)]);
+        let before = hub.revision().await;
         publish_cad_with(hub.clone(), gen_ctr, 1, 0, retries, probe).await;
+        assert!(hub.revision().await > before, "the first look already tells open views to ask again");
         assert_eq!(hub.info_now()["kicad.status"], "checking", "single startup timeout must not mark runtime broken");
 
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -2486,6 +2847,23 @@ mod tests {
         }).await.expect("background retry should recover to stock");
         assert_eq!(hub.info_now()["kicad.version"], "10.0.9");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn blood_manifest_distinguishes_package_and_engine_versions() {
+        let t = crate::plat::tmp::dir("ipc-versions");
+        std::fs::write(
+            t.join("manifest.json"),
+            r#"{"version":"10.99.0-bp.18.0","engineVersion":"10.99.0-bp.17.4+blood","platform":"linux-x86_64"}"#,
+        ).unwrap();
+        let env = Env { root: t.path().to_string_lossy().into(), version: "10.99.0-bp.17.4+blood".into(), ..Default::default() };
+        assert_eq!(package_version(&env), "10.99.0-bp.18.0");
+        assert_eq!(engine_version(&env), "10.99.0-bp.17.4+blood");
+        let legacy_dir = crate::plat::tmp::dir("ipc-legacy-ver");
+        std::fs::write(legacy_dir.join("manifest.json"), r#"{"version":"10.99.0-bp.17.3"}"#).unwrap();
+        let legacy = Env { root: legacy_dir.path().to_string_lossy().into(), version: "10.99.0-bp.17.3".into(), ..Default::default() };
+        assert_eq!(package_version(&legacy), "10.99.0-bp.17.3");
+        assert_eq!(engine_version(&legacy), "10.99.0-bp.17.3");
     }
 
 }

@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 mock.module("virtual:i18n", () => ({ CATALOGS: { en: {}, es: {}, ja: {} } }));
-const { cameraOrder, captureProgress, studioBoard, viewerBoard, watchScene } = await import("../src/viewers/sexcrandr");
+const { cameraOrder, captureProgress, standinsText, studioBoard, viewerBoard, watchScene } = await import("../src/viewers/sexcrandr");
 
 test("the selected board wins, split ignores a schematic and STEP stays in Mech", () => {
   expect(studioBoard("boards/b.KICAD_PCB", "a.kicad_pcb")).toBe("boards/b.KICAD_PCB");
@@ -46,4 +46,10 @@ test("a watch response after leaving Studio or starting another shot is discarde
     return {phase: "changed"};
   }, () => {}, () => reloads++, async () => {});
   expect(reloads).toBe(0);
+});
+
+test("parts with no 3D model are counted and named", () => {
+  expect(standinsText(null)).toBe("");
+  expect(standinsText({ count: 2, refs: ["C4", "R1"] })).toBe("No 3D model, drawn as simple shapes (2): C4, R1");
+  expect(standinsText({ count: 14, refs: ["C4"] })).toEndWith("(14): C4…");
 });

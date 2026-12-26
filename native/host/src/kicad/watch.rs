@@ -1309,7 +1309,7 @@ impl RpcHandler for KicadRpc {
                     Err(why) => vec![json!({"t":"reply","id":id,"ok":false,"error":why})],
                 },
                 // Install KiCad (Settings > CAD): refused, or started; how it goes is the info key `kicad.install` (kicad/install.rs)
-                "kicad.install" => match super::install::install(hub, p.get("consent").and_then(Value::as_bool).unwrap_or(false)).await {
+                "kicad.install" => match super::install::install_version(hub, p.get("consent").and_then(Value::as_bool).unwrap_or(false), p.get("version").and_then(Value::as_str)).await {
                     Ok(what) => vec![json!({"t":"reply","id":id,"ok":true,"result":{"started":what}})],
                     Err(why) => vec![json!({"t":"reply","id":id,"ok":false,"error":why})],
                 },
@@ -1570,7 +1570,7 @@ mod tests {
         plots.watch(&hub, 3, Some(0), &root, &pcb_s, "", ("", 0), false);
 
         async fn recv_rev(out: &mut crate::hub::Outbox, ky: &str, after: &str) -> Option<String> {
-            let dl = tokio::time::Instant::now() + Duration::from_secs(3);
+            let dl = tokio::time::Instant::now() + Duration::from_secs(30);
             while tokio::time::Instant::now() < dl {
                 if let Ok(Some(Out::Value(v))) = tokio::time::timeout(Duration::from_millis(50), out.recv()).await {
                     if v["t"] == "plotrevision" && v["key"] == ky {
@@ -1583,16 +1583,25 @@ mod tests {
         }
 
         let rev0 = recv_rev(&mut out, &ky, "").await.expect("initial plotrevision");
-        // Let poll back off toward POLL_MAX (600ms)
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        // The read holds `busy` until just after it publishes.
+        let dl = tokio::time::Instant::now() + Duration::from_secs(30);
+        while plots.st.lock().unwrap().srcs[&ky].busy {
+            assert!(tokio::time::Instant::now() < dl, "the first read never finished");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let gen0 = plots.st.lock().unwrap().srcs[&ky].read_gen;
         let edited = base.replace("(end 20 20)", "(end 25 25)");
-        let t0 = std::time::Instant::now();
         std::fs::write(&pcb, &edited).unwrap();
         notify_changed(&hub, &pcb_s);
+        // No await since the write and one test thread: the poll cannot have run, so only notify_changed can have
+        // started this read. How long the read then takes is up to the machine, so it is not timed.
+        {
+            let st = plots.st.lock().unwrap();
+            let s = &st.srcs[&ky];
+            assert!(s.busy && s.read_gen == gen0.wrapping_add(1), "notify_changed starts the read itself, without the poll");
+        }
         let rev1 = recv_rev(&mut out, &ky, &rev0).await.expect("refreshed plotrevision");
-        let elapsed = t0.elapsed();
         assert_ne!(rev1, rev0);
-        assert!(elapsed < Duration::from_millis(350), "event-driven notify_changed should beat POLL_MAX (got {elapsed:?})");
 
         // Verify KEPT > 4 keeps at least 6 idle sources warm
         assert!(KEPT >= 16);
