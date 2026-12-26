@@ -23,7 +23,7 @@ export PATH=$T/real:/usr/bin:/bin BOAT_T=$T BUILD_LOCK_DIR=$d GPUI_DEV_DIR=$T/de
 git init -q "$T/r"; cd "$T/r"
 fail() { echo "boat-pause: FAILED: $case: $*" >&2; sed 's/^/    /' "$T/err" >&2; exit 1; }
 pause() { echo "no box: some reason" > "$d/boat.pause"; }
-job() { rc=0; s=$(date +%s%N); case "$case" in *-dev) bash "$S/dev-build.sh";; *) bash "$S/cargo-q" "${@:-test}";; esac > /dev/null 2> "$T/err" || rc=$?; ms=$(( ($(date +%s%N) - s) / 1000000 )); }
+job() { rc=0; s=$(date +%s%N); case "$case" in *-dev) timeout 30 bash "$S/dev-build.sh";; *) timeout 30 bash "$S/cargo-q" "${@:-test}";; esac > /dev/null 2> "$T/err" || rc=$?; ms=$(( ($(date +%s%N) - s) / 1000000 )); }
 ran() { [ "$rc:$(cat "$T/ran" 2> /dev/null)" = "0:$1" ] || fail "to run in: $1; exit $rc, ran: $(cat "$T/ran" 2> /dev/null)"; }
 never() { [ "$rc" = "$1" ] && [ ! -e "$T/ran" ] || fail "exit $rc, not $1, or it ran"; grep -q "$2" "$T/err" || fail "'$2' is not said"; }
 once() { [ "$(grep -c 'paused (no box: some reason): waiting' "$T/err")" = 1 ] || fail "that it waits, and why, is to be said once"; ! grep -q 'waiting for  ' "$T/err" || fail "it says it waits for nothing"; }
