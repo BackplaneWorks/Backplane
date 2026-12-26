@@ -15,7 +15,8 @@ const SET_UP: &str = "set up dictation in Settings, Voice: download the local mo
 /// After its stop a client's sound may still be on its way: stdin closes once none has come for this long (a client that sends again what broke, `at`, may be silent longer) ...
 const UPLOAD_GRACE: Duration = Duration::from_secs(3);
 /// ... and this long after the stop whatever still comes: a client that goes on recording is not listened to. A client with `at` has at most 1 s of sound left when it says stop.
-/// One without sends all that waits after it, 200 ms a request: 15 s of speech over an encrypted line with a 120 ms round trip are in 12.7 s after the end.
+/// One without `at` that was stopped elsewhere may not know it and go on recording: its sound closes `UPLOAD_GRACE` after the stop, whatever still comes.
+/// One without that stopped itself sends all that waits after it, 200 ms a request: 15 s of speech over an encrypted line with a 120 ms round trip are in 12.7 s after the end.
 const STOP_HARD: Duration = Duration::from_secs(15);
 /// A helper told to stop has this long to finish its last words.
 const STOP_LIMIT: Duration = Duration::from_secs(20);
@@ -279,10 +280,10 @@ impl Voice {
         if by != Some(client) { hub.push(client, frame(&thread, "stop", json!({}))); }
         if !upload { return self.close_audio(id) }
         if !first { return }
-        let v = self.clone();
+        let (v, elsewhere) = (self.clone(), by != Some(client));
         tokio::spawn(async move { loop {
             let closes = { let g = v.st.lock().unwrap(); let Some(l) = g.live.as_ref().filter(|l| l.id == id && l.audio.is_some()) else { return };
-                let (got, hard) = (l.got.lock().unwrap(), t0 + STOP_HARD); if got.resumes { hard } else { hard.min(got.at.max(t0) + UPLOAD_GRACE) } };
+                let (got, hard) = (l.got.lock().unwrap(), t0 + STOP_HARD); if got.resumes { hard } else if elsewhere { t0 + UPLOAD_GRACE } else { hard.min(got.at.max(t0) + UPLOAD_GRACE) } };
             if v.clock.now() >= closes { return v.close_audio(id) } v.clock.until(closes).await;
         } });
     }
