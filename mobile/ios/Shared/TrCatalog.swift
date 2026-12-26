@@ -5719,6 +5719,8 @@ web.chat.answered	Answered: {answer}	回答済み: {answer}	Respondido: {answer}
 web.chat.review.mode	Review mode	レビューモード	Modo de revisión
 web.composer.attach	Attach file	ファイルを添付	Adjuntar archivo
 web.composer.voice	Voice dictation	音声入力	Dictado por voz
+web.voice.limit	Dictation stops after 2 minutes. What you said after that was not heard.	音声入力は2分で止まります。それ以降の発言は聞き取られていません。	El dictado se detiene a los 2 minutos. Lo que dijiste después no se escuchó.
+web.voice.tail	The end of what you said did not reach the hub.	発言の最後の部分がハブに届きませんでした。	El final de lo que dijiste no llegó al hub.
 web.composer.unsupported	Unsupported image type: {type}	未対応の画像形式です: {type}	Tipo de imagen no compatible: {type}
 web.composer.maximages	At most {max} images per message.	1 件のメッセージに添付できる画像は最大 {max} 枚です。	Como máximo {max} imágenes por mensaje.
 web.logout.failed	Could not confirm sign-out. Try again.	サインアウトを確認できませんでした。もう一度お試しください。	No se pudo confirmar el cierre de sesión. Inténtalo de nuevo.
