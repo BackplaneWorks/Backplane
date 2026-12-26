@@ -127,12 +127,47 @@ final class VoiceModel {
     func sendOnEnd(_ thread: String) { sendsOnEnd.insert(thread) }
     @ObservationIgnored weak var client: DataClient?
 
-    init() { recorder.onGone = { [weak self] in self?.recorderGone() } }
+    /// Threads whose last dictation did not all reach the hub: the strip says so until it is closed or dictation starts again.
+    private var lost: Set<String> = []
+    /// The thread whose last words are still on their way, the microphone off.
+    private(set) var finishing: String?
+
+    init() {
+        recorder.onOff = { [weak self] in self?.micWentOff() }
+        recorder.onDone = { [weak self] thread, n, over in self?.uploaded(thread, n, over) }
+    }
+    /// The recorder ended: until its upload is over the strip says so.
+    private func micWentOff() { finishing = recorder.sending ? recorder.thread : nil; if active == recorder.thread { active = nil } }
+    /// A recording's upload is over: `n` bytes never arrived; `over`: because the hub had ended the session.
+    private func uploaded(_ thread: String, _ n: Int, _ over: Bool) {
+        if n > 0 { lost.insert(thread); sendsOnEnd.remove(thread) } // a message held to talk stays in the draft
+        if finishing == thread { finishing = nil }
+        if !recorder.active, active == thread { active = nil }
+        if views[thread]?.on != true { sendHeld(thread) }
+    }
+    /// Hold-to-talk let go: the session ended with its last words written and all the sound arrived; the draft goes, with the undo window.
+    private func sendHeld(_ thread: String) {
+        guard finishing != thread, sendsOnEnd.remove(thread) != nil else { return }
+        var v = meta[thread] ?? [:]; v["via"] = "hold"; command(thread, cmd: "send", cut: 0, o: ["voice": v])
+    }
+    /// The hub hears of a stop (nil: always on).
+    private func tellStop(_ thread: String?) { guard let client else { return }; Task { _ = try? await client.call("voice.stop", thread.map { ["thread": $0] } ?? [:], as: DEmpty.self) } }
+    /// The microphone off, the hub knowing it; what was heard still goes.
+    private func micStopped() { recorder.stop(knows: true); micWentOff() }
+    /// The connection to the hub is gone, and the session with it (the hub ends it when its client goes).
+    func down() {
+        let thread = recorder.thread
+        guard recorder.active || recorder.sending else { return }
+        recorder.gone(); micWentOff(); always = false; lost.insert(thread); sendsOnEnd.remove(thread)
+        views[thread]?.on = false; marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; level = 0
+    }
 
     func shown(_ thread: String) -> DVoiceView? {
         var v = views[thread] ?? DVoiceView()
         if v.note.isEmpty, let n = local[thread] { v.note = n; v.bad = true }
+        if v.note.isEmpty, lost.contains(thread) { v.note = Tr.voice_error(error: Tr.t("the upload did not arrive whole")); v.bad = true }
         if active == thread { v.on = true }
+        if finishing == thread { v.on = true; v.status = "Finishing…" }
         if pending?.thread == thread || countdown?.thread == thread || (said?.thread == thread && said!.until > Date()) { return v }
         return v.showing ? v : nil
     }
@@ -141,15 +176,15 @@ final class VoiceModel {
     // MARK: the press
     func press(_ thread: String, draft: String, caret: Int) {
         guard let client else { return }
-        local[thread] = nil
+        if finishing == thread { return } // its last words are still on their way
+        local[thread] = nil; lost.remove(thread)
         if listening(thread) {
-            recorder.stop(); let was = active == thread; if was { active = nil }
-            Task { _ = try? await client.call("voice.stop", ["thread": thread], as: DEmpty.self) }
+            if active == thread, recorder.stop() { micWentOff() } else { tellStop(thread) }
             return
         }
         guard active == nil, let link = client.link else { return }
         Task {
-            switch await recorder.begin(link: link) {
+            switch await recorder.begin(link: link, thread: thread, tell: { [weak self] in self?.tellStop(thread) }) {
             case .refused: local[thread] = "Microphone access is off for Backplane. Turn it on in Settings, then press the mic again."; return
             case .failed: local[thread] = "The microphone could not start."; return
             case .ok: break
@@ -165,10 +200,9 @@ final class VoiceModel {
             }
         }
     }
-    private func recorderGone() { active = nil }
 
     func act(_ thread: String, _ b: DVoiceButton, value: String? = nil, draft: String) {
-        if b.action == "voice-err" { local[thread] = nil }
+        if b.action == "voice-err" { local[thread] = nil; lost.remove(thread) }
         guard let client else { return }
         Task { _ = try? await client.call("voice.act", ["thread": thread, "action": b.action, "value": value ?? b.value, "draft": draft], as: DEmpty.self) }
     }
@@ -208,9 +242,8 @@ final class VoiceModel {
             let view = DVoiceView(v)
             if let a = v["always"] as? [String: Any], a["on"] as? Bool == true { alwaysPaused = a["paused"] as? String ?? "" }
             views[thread] = view
-            if !view.on { marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; if countdown?.thread == thread { countdown = nil }; level = 0; if active == thread { recorder.gone(); active = nil } }
-            // hold-to-talk let go: the session ended with its last words written; the draft goes, with the undo window
-            if !view.on && sendsOnEnd.remove(thread) != nil { var v = meta[thread] ?? [:]; v["via"] = "hold"; command(thread, cmd: "send", cut: 0, o: ["voice": v]) }
+            if !view.on { marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; if countdown?.thread == thread { countdown = nil }; level = 0; if recorder.thread == thread { recorder.gone(); if active == thread { active = nil } } }
+            if !view.on { sendHeld(thread) }
         case "level": level = max(0, min(100, n("v")))
         case "edit":
             if let c = o["cut"] as? Int, c < (cuts[thread] ?? 0) { return } // made before this phone's send: it belongs to nothing now
@@ -229,11 +262,13 @@ final class VoiceModel {
         case "command": countdown = nil; command(thread, cmd: o["cmd"] as? String ?? "", cut: n("cut"), o: o)
         case "always":
             alwaysWanted = o["want"] as? Bool ?? false
-            if alwaysWanted, o["running"] as? Bool != true, !always { alwaysStart() } else if !alwaysWanted { always = false; alwaysPaused = "" }
+            if alwaysWanted, o["running"] as? Bool != true, !always { alwaysStart() } else if !alwaysWanted { if always { micStopped() }; always = false; alwaysPaused = "" }
+        case "stop": // stopped, but not here (another window, Settings)
+            if recorder.active, always || recorder.thread == thread { always = false; micStopped() }
         case "audio":
             // always on started again by the hub: the microphone goes on into the new session
             if always, let path = o["path"] as? String, !path.isEmpty, let link = client.link {
-                Task { if !recorder.active { _ = await recorder.begin(link: link) }; active = thread; recorder.address(path: path) }
+                Task { if !recorder.active { _ = await recorder.begin(link: link, thread: thread, tell: { [weak self] in self?.tellStop(nil) }) }; active = thread; recorder.address(path: path) }
             }
         case "countdown": countdown = n("ms") > 0 ? (thread, Date().addingTimeInterval(Double(n("ms")) / 1000)) : nil
         case "meta": meta[thread] = o["voice"] as? [String: Any]
@@ -255,7 +290,7 @@ final class VoiceModel {
         always = true; alwaysPaused = ""
         let thread = openThread
         Task {
-            guard await recorder.begin(link: link) == .ok else { always = false; return }
+            guard await recorder.begin(link: link, thread: thread, tell: { [weak self] in self?.tellStop(nil) }) == .ok else { always = false; return }
             active = thread; marks[thread] = 0
             if let r: DVoiceStart = try? await client.call("voice.start", ["thread": thread, "draft": "", "caret": 0, "always": true]), !r.path.isEmpty { recorder.address(path: r.path) }
             else { recorder.gone(); active = nil; always = false }
@@ -263,8 +298,7 @@ final class VoiceModel {
     }
     /// The pill: stop listening (always-on is muted until pressed again), or listen.
     func alwaysToggle() {
-        guard let client else { return }
-        if always { always = false; recorder.stop(); active = nil; Task { _ = try? await client.call("voice.stop", [:], as: DEmpty.self) } } else { alwaysStart() }
+        if always { always = false; if recorder.stop() { micWentOff() } else { active = nil; tellStop(nil) } } else { alwaysStart() }
     }
     /// The app went to the background (it stops listening) or came back (it listens again if it was).
     func background(_ away: Bool) { if away { resumeAlways = always; if always { alwaysToggle() } } else if resumeAlways { resumeAlways = false; alwaysStart() } }

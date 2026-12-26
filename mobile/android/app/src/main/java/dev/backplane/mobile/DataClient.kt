@@ -394,7 +394,7 @@ object DataClient {
         olderRequests.values.toList().forEach { it.cancel() }
         olderRequests.clear()
         watchdog?.cancel(); reconnect?.cancel()
-        ws?.cancel(); ws = null
+        ws?.cancel(); ws = null; DataVoice.down()
         inflater?.end(); inflater = null
         calls.values.forEach { it.completeExceptionally(Exception(Msg.android_offline_cap)) }; calls.clear()
         listSub = 0; threadSub = 0

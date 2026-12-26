@@ -1,0 +1,86 @@
+// The voice upload loop (Backplane/VoiceUpload.swift) against a stand-in hub, ten times as fast as life: the line's delays, the sound and the hub's limits
+// alike. The sound is numbers, never speech. Compiled with that file alone, outside the app: scripts/mobile/ios-unit-tests.sh.
+import Foundation
+
+let fast = 10.0
+var failed = 0, passed = 0
+@MainActor func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
+func life(_ s: Double) async { if s > 0 { try? await Task.sleep(nanoseconds: UInt64(s / fast * 1e9)) } }
+func beat() -> Double { ProcessInfo.processInfo.systemUptime * fast }
+func sound(_ s: Double) -> Data { var d = Data(); for i in 0..<UInt32(s * 8000) { withUnsafeBytes(of: (i &* 2_654_435_761).littleEndian) { d.append(contentsOf: $0) } }; return d }
+
+/// `cut`: from 5 s to 7 s every request breaks, the first half way. `noAnswer`: the sound arrives and the answer does not, the 3rd request and the last. `over`: the session is over after 3 s.
+enum Trouble { case none, cut, noAnswer, over }
+@MainActor final class Hub {
+    let rtt: Double, rate: Double, old: Bool, trouble: Trouble, t0 = beat()
+    var got = Data(), stopped: Double?, ended = false, broke = false, requests = 0, tells = 0
+    init(rtt: Double = 0, rate: Double = 1e9, old: Bool = false, trouble: Trouble = .none) { self.rtt = rtt; self.rate = rate; self.old = old; self.trouble = trouble }
+    /// One request: `old` as every hub before `at` was, else as voice/session.rs answers now.
+    func answer(_ query: String, _ body: Data) async -> VoiceUpload.Answer {
+        let i = requests; requests += 1; precondition(i < 1000, "requests without end")
+        let cut = trouble == .cut && beat() - t0 > 5 && beat() - t0 < 7
+        if cut && broke { return .broke(sent: false) }
+        await life(2 * rtt); let end = query.contains("&end=1")
+        // a stop closes the sound 3 s later; a request that began before is still taken
+        let closed = ended || stopped.map { beat() - $0 > 3 } == true, over = trouble == .over && beat() - t0 > 3
+        await life(rtt + Double(body.count) / rate); if end { check(stopped != nil, "the end before the stop: always on would listen again") }
+        let at = Int(query.split(separator: "&").first { $0.hasPrefix("at=") }!.dropFirst(3))!, b = cut ? body.prefix(body.count / 2) : body
+        var missed = false
+        if !over { let skip = old ? 0 : max(0, min(got.count - at, b.count)); if skip < b.count { if closed { missed = true } else { got.append(b.dropFirst(skip)) } } }
+        if end && !cut { ended = true }
+        if cut || trouble == .noAnswer && (i == 2 || end && !broke) { broke = true; return .broke(sent: true) }
+        return over ? .got(status: 404, has: nil) : old ? .got(status: 200, has: nil) : .got(status: missed ? 409 : 200, has: got.count)
+    }
+}
+struct Told { var got: Data, lost: Int, over: Bool, late: Double }
+@MainActor func dictate(_ secs: Double, _ h: Hub) async -> Told {
+    var lost: Int?, over = false; let all = sound(secs)
+    let u = VoiceUpload(patience: .init(last: 3, deaf: 0.5, again: 0.025, address: 0.8), post: h.answer, tell: { h.tells += 1; h.stopped = h.stopped ?? beat() }, off: {}, done: { lost = $0; over = $1 })
+    u.start(); u.address(); var i = 0
+    while i < all.count { let n = min(6400, all.count - i); await life(h.t0 + Double(i + n) / 32_000 - beat()); u.add(all.subdata(in: i..<i + n)); i += n }
+    let t = beat(); u.end(); while (lost == nil || h.tells == 0) && beat() - t < 200 { await life(0.02) }
+    return Told(got: h.got, lost: lost ?? -1, over: over, late: beat() - t)
+}
+@MainActor func one(_ u: VoiceUpload, _ over: () -> Bool) async { let t = beat(); while !over() && beat() - t < 50 { await life(0.02) } }
+
+/// The cases wait most of the time, so they run side by side.
+var jobs: [Task<Void, Never>] = []
+@MainActor func job(_ f: @escaping @MainActor () async -> Void) { jobs.append(Task { await f() }) }
+
+for old in [false, true] {
+    for (rtt, secs) in [(0.12, 15.0), (0.2, 15.0), (0.2, 60.0)] {
+        job { let h = Hub(rtt: rtt, old: old), t = await dictate(secs, h)
+        check(t.got == sound(secs) && t.lost == 0 && h.tells == 1 && t.late < 6, "a long round trip loses nothing: \(rtt) s, \(secs) s, old \(old)", (t.got.count, t.lost, h.tells, t.late)) }
+    }
+    job { let t = await dictate(15, Hub(rtt: 0.1, rate: 16_000, old: old)); check(t.got == sound(15) && t.lost == 0 && t.late > 10, "a line slower than speech gets it all there, old \(old)", (t.got.count, t.lost, t.late)) }
+    job {
+        let t = await dictate(15, Hub(rtt: 0.05, old: old, trouble: .cut)), all = sound(15)
+        if !old { check(t.got == all && t.lost == 0, "a line cut for two seconds", (t.got.count, t.lost)) } else {
+            // an older hub cannot say what it heard of the request that broke: that one is not sent again, and the person is told
+            let k = zip(t.got, all).prefix { $0 == $1 }.count, gap = all.count - t.got.count
+            check(gap > 0 && t.got.dropFirst(k) == all.dropFirst(k + gap) && t.lost >= gap && t.lost < all.count / 4, "one gap, nothing twice", (t.lost, gap))
+        }
+    }
+    job { let h = Hub(old: old, trouble: .noAnswer), t = await dictate(6, h); check(t.got == sound(6) && (t.lost > 0) == old && h.tells == 1, "an answer that never came puts nothing in twice, old \(old)", (t.got.count, t.lost, h.tells)) }
+    job { let h = Hub(old: old), t = await dictate(6, h); check(t.got == sound(6) && h.requests <= 31 && t.late < 1.5, "a quick line: a request per 200 ms, and the end at once, old \(old)", (h.requests, t.late)) }
+    job { // half of a sample at the end must not turn into empty requests without a pause (an older hub answers each "ok")
+        let h = Hub(old: old), all = sound(1) + [7]; var lost: Int?
+        let u = VoiceUpload(post: h.answer, tell: { h.stopped = beat() }, off: {}, done: { l, _ in lost = l }); u.add(all); u.end(); u.address(); u.start(); await one(u) { lost != nil }
+        check(lost == 0 && h.got == all && h.requests == 1, "half a sample at the end is the end, old \(old)", (h.requests, lost ?? -1))
+    }
+}
+job { let h = Hub(rtt: 0.5, trouble: .over), t = await dictate(6, h); check(t.lost > 0 && t.over && h.tells == 1, "a session that ended under it is said", (t.lost, t.over, h.tells)) }
+job {
+    let t0 = beat(); var off: Double?, lost: Int?
+    let u = VoiceUpload(patience: .init(last: 1.5, deaf: 0.3, again: 0.025), post: { _, _ in .broke(sent: false) }, tell: nil, off: { off = off ?? beat() - t0 }, done: { l, _ in lost = l })
+    u.add(sound(2)); u.end(); u.address(); u.start(); await one(u) { lost != nil }
+    check(lost == 64_000 && (off ?? 99) < 10, "with no way through the microphone goes off before the last try", (lost ?? -1, off ?? -1))
+}
+// the hub ended the session itself: what was just on its way is no loss, a queue is
+for (n, want) in [(6000, 0), (64_000, 64_000)] {
+    job { var lost: Int?; let u = VoiceUpload(post: { _, _ in await life(0.5); return .broke(sent: false) }, tell: nil, off: {}, done: { l, _ in lost = l })
+    u.add(Data(count: n)); u.address(); u.start(); await life(1); u.close(); await one(u) { lost != nil }
+    check(lost == want, "the hub ends the session with \(n) waiting", lost ?? -1) }
+}
+for j in jobs { await j.value }
+print("\(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

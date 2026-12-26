@@ -8,12 +8,13 @@ import android.net.Uri
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
 
-// The phone's microphone for dictation (docs/PHONE-DATA.md, Dictation): 16 kHz mono s16le in about 200 ms pieces, each POSTed in order to the path
-// voice.start answered (with the pairing's bearer token), the last with &end=1; a 404 means the session is over. Recording starts on the press and what
-// is heard before the path comes waits for it. Nothing here decides anything about dictation.
-class VoiceRecorder(private val ended: (String) -> Unit) {
+// The phone's microphone for dictation (docs/PHONE-DATA.md, Dictation): 16 kHz mono s16le, POSTed in order to the path voice.start answered (with the
+// pairing's bearer token) by VoiceUpload, the last with &end=1. Recording starts on the press and what is heard before the path comes waits for it.
+// The microphone is off at once when the person, the hub or a line with no way through ends it; what was heard until then still goes. Nothing here
+// decides anything about dictation.
+/** `off`: the recording was ended for want of a way to the hub. `done`: an upload is over, with so much sound that never arrived. */
+class VoiceRecorder(private val off: (String) -> Unit, private val done: (thread: String, lost: Int, over: Boolean) -> Unit) {
     companion object {
         const val RATE = 16000
         const val PIECE_BYTES = RATE * 2 / 5 // 200 ms of s16le mono
@@ -26,26 +27,31 @@ class VoiceRecorder(private val ended: (String) -> Unit) {
     @Volatile var thread = ""
         private set
     private var link = ""
-    private var url: String? = null
-    private var token: String? = null
-    private val held = ArrayList<ByteArray>()
-    private var ending = false
-    private var dead = false
+    // this recording's way to the hub, and what tells the hub of its stop
+    private var up: Upload? = null
     private var record: AudioRecord? = null
     private var reader: Thread? = null
     private var started = 0L
     private var tail: ByteArray? = null
-    // in order: one POST at a time, each after the one before it
-    private val posts = Executors.newSingleThreadExecutor()
+    private inner class Upload(val thread: String, @Volatile var tell: (() -> Unit)?) {
+        @Volatile var url: String? = null; @Volatile var token: String? = null
+        val loop = VoiceUpload({ q, b, opened -> post(url + q, token, b, opened) }, { tell?.invoke() }, { if (halt(this)) off(thread) }, { lost, over ->
+            // over: the hub ended this session itself, and a stop now could end the one after it
+            synchronized(lock) { if (over) tell = null; if (up === this) { up = null; stopLocked() } }
+            done(thread, lost, over)
+        }).also { it.start() }
+    }
+    /** The microphone is off and what it heard is still on its way. */
+    fun sending(tid: String): Boolean = synchronized(lock) { !active && up?.thread == tid }
 
     // the press: start recording for a thread's session (false: no microphone); the caller has the RECORD_AUDIO permission
     @SuppressLint("MissingPermission")
-    fun start(thread: String, link: String): Boolean { synchronized(lock) {
+    fun start(thread: String, link: String, tell: () -> Unit): Boolean { synchronized(lock) {
         if (active) return true
-        url = null; token = null; held.clear(); ending = false; dead = false; tail = null
+        tail = null
         if (BuildConfig.DEBUG && java.io.File("/data/local/tmp/voice-fake").exists()) {
             // an emulator with a silent microphone (the hub drops pure silence): a 440 Hz tone, so the rest of the path can be driven. Debug builds only
-            this.thread = thread; this.link = link; active = true; started = System.currentTimeMillis()
+            this.thread = thread; this.link = link; active = true; started = System.currentTimeMillis(); up = Upload(thread, tell)
             reader = Thread({ fakeTone() }, "voice-fake").also { it.start() }
             return true
         }
@@ -61,6 +67,7 @@ class VoiceRecorder(private val ended: (String) -> Unit) {
         record = r
         active = true
         started = System.currentTimeMillis()
+        up = Upload(thread, tell)
         reader = Thread({ read(r) }, "voice-mic").also { it.start() }
         return true
     } }
@@ -74,8 +81,8 @@ class VoiceRecorder(private val ended: (String) -> Unit) {
                 b[2 * i] = v.toByte(); b[2 * i + 1] = (v shr 8).toByte()
             }
             synchronized(lock) {
-                if (url == null && System.currentTimeMillis() - started > 8000) { stopLocked(); held.clear(); return }
-                if (active) take(b, false)
+                if (up?.url == null && System.currentTimeMillis() - started > 8000) { goneLocked(); return }
+                if (active) up?.loop?.add(b)
             }
             try { Thread.sleep(200) } catch (e: InterruptedException) { return }
         }
@@ -92,8 +99,8 @@ class VoiceRecorder(private val ended: (String) -> Unit) {
                 val b = piece.toByteArray(); piece.reset()
                 synchronized(lock) {
                     // a start the hub never answered (an older hub, a refused request)
-                    if (url == null && System.currentTimeMillis() - started > 8000) { stopLocked(); held.clear(); return }
-                    if (active) take(b, false)
+                    if (up?.url == null && System.currentTimeMillis() - started > 8000) { goneLocked(); return }
+                    if (active) up?.loop?.add(b)
                 }
             }
         }
@@ -101,52 +108,43 @@ class VoiceRecorder(private val ended: (String) -> Unit) {
         synchronized(lock) { if (piece.size() > 0) tail = piece.toByteArray() }
     }
 
-    // under lock: a piece out, or held until the address comes
-    private fun take(b: ByteArray, last: Boolean) {
-        if (dead) return
-        if (url == null) { held.add(b); if (last) ending = true; return }
-        post(b, last)
-    }
-
     // voice.start's reply: where the audio goes
     fun address(path: String) {
         synchronized(lock) {
-            if (!(active || ending) || dead) return
+            val u = up?.takeIf { it.url == null } ?: return
             val p = Uri.parse(path)
-            url = Pairing.http(link, p.path ?: return, p.encodedQuery ?: "", token = false)
-            token = Uri.parse(Pairing.socket(link) ?: return).getQueryParameter("token")
-            for (b in held) post(b, false)
-            held.clear()
-            if (ending) { ending = false; post(ByteArray(0), true) }
+            u.token = Uri.parse(Pairing.socket(link) ?: return).getQueryParameter("token")
+            u.url = Pairing.http(link, p.path ?: return, p.encodedQuery ?: "", token = false)
+            u.loop.address()
         }
     }
 
-    // the person stopped: what is left goes, with the end mark
-    fun stop() {
+    /** The microphone goes off; what it heard still goes, and the hub hears of the stop (start's `tell`) with the last of it: told at once, it closes the
+     *  sound a few seconds later and a slow line loses the rest. `knows`: the hub stopped it. False: nothing was recorded. Blocks for a moment. */
+    fun stop(knows: Boolean = false): Boolean {
+        val u = synchronized(lock) { up?.takeIf { active }?.also { if (knows) it.tell = null } } ?: return false
+        return halt(u)
+    }
+    private fun halt(u: Upload): Boolean {
         val t: Thread?
         synchronized(lock) {
-            if (!active) return
+            if (!active || up !== u) return false
             t = reader
             active = false
         }
         try { t?.join(500) } catch (e: InterruptedException) {}
         synchronized(lock) {
-            val rest = tail ?: ByteArray(0)
+            tail?.let { u.loop.add(it) }
             tail = null
             release()
-            take(rest, true)
+            u.loop.end()
         }
+        return true
     }
 
-    // the hub ended the session (idle, an error, a 404): nothing more to send
-    fun gone() {
-        synchronized(lock) {
-            dead = true
-            stopLocked()
-            held.clear()
-            ending = false
-        }
-    }
+    // the hub ended the session (idle, an error): nothing more to send
+    fun gone() = synchronized(lock) { goneLocked() }
+    private fun goneLocked() { stopLocked(); up?.let { it.tell = null; it.loop.close() } }
 
     private fun stopLocked() {
         active = false
@@ -160,15 +158,11 @@ class VoiceRecorder(private val ended: (String) -> Unit) {
         r.release()
     }
 
-    private fun post(body: ByteArray, last: Boolean) {
-        val base = url ?: return
-        val to = base + (if (last) "&end=1" else "")
-        val bearer = token
-        val th = thread
-        posts.execute {
-            if (dead) return@execute
+    private fun post(to: String, bearer: String?, body: ByteArray, opened: () -> Unit): VoiceUpload.Answer {
+        var sent = false
+        try {
+            val c = URL(to).openConnection() as HttpURLConnection
             try {
-                val c = URL(to).openConnection() as HttpURLConnection
                 c.requestMethod = "POST"
                 c.doOutput = true
                 c.connectTimeout = 10_000
@@ -176,12 +170,12 @@ class VoiceRecorder(private val ended: (String) -> Unit) {
                 c.setFixedLengthStreamingMode(body.size)
                 c.setRequestProperty("Content-Type", "application/octet-stream")
                 bearer?.let { c.setRequestProperty("Authorization", "Bearer $it") }
+                c.connect(); sent = true; opened()
                 c.outputStream.use { it.write(body) }
                 val code = c.responseCode
-                c.disconnect()
-                if (code == 404) { gone(); ended(th) }
-            } catch (e: Exception) {
-            }
-        }
+                val said = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().decodeToString() } ?: ""
+                return VoiceUpload.Answer.Got(code, said.trim().substringAfterLast(' ').toLongOrNull())
+            } finally { c.disconnect() }
+        } catch (e: Exception) { return VoiceUpload.Answer.Broke(sent) }
     }
 }
