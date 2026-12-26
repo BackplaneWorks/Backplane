@@ -148,6 +148,13 @@ fn matches(nodes: &[Node], text: &str, hash: Hash, caps: &mut Caps, k: &mut dyn 
     }
 }
 fn has_hash(nodes: &[Node]) -> bool { nodes.iter().any(|n| match n { Node::Hash => true, Node::Plural(_, bs) => bs.iter().any(|(_, b)| has_hash(b)), Node::Select(_, bs) => bs.iter().any(|(_, b)| has_hash(b)), _ => false }) }
+/// Whether `text` has the fixed parts of `nodes`, in their order: `matches` holds for no text that has not, and takes far longer to say so.
+fn has_fixed(nodes: &[Node], text: &str) -> bool {
+    let mut rest = text;
+    if let Some(Node::Text(t)) = nodes.first() { if !text.starts_with(t.as_str()) { return false } }
+    if let Some(Node::Text(t)) = nodes.last() { if !text.ends_with(t.as_str()) { return false } }
+    nodes.iter().all(|n| match n { Node::Text(t) => rest.split_once(t.as_str()).map(|(_, r)| rest = r).is_some(), _ => true })
+}
 /// The digit run (commas allowed) at the start of `text`, with every shorter prefix too: (value, rest).
 fn number_prefix(text: &str) -> impl Iterator<Item = (u64, &str)> {
     let len = text.char_indices().take_while(|(_, c)| c.is_ascii_digit() || *c == ',').last().map_or(0, |(i, _)| i + 1);
@@ -208,10 +215,12 @@ impl Catalog {
         };
         let mut s = String::new(); render(nodes, args, None, &mut s); Some(s)
     }
+    /// The templates `text` may be a rendering of, in their order.
+    fn likely<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a String> { self.templates.iter().map(|(k, _)| k).filter(move |k| has_fixed(&self.en[*k], text)) }
     /// The key of the message that says exactly this in English, with the arguments it captured.
     pub fn find(&self, text: &str) -> Option<(String, Caps)> {
         if let Some(k) = self.exact.get(text) { return Some((k.clone(), Vec::new())) }
-        for (k, _) in &self.templates {
+        for k in self.likely(text) {
             let mut caps = Caps::new();
             if matches(&self.en[k], text, None, &mut caps, &mut |rest, _| rest.is_empty()) { return Some((k.clone(), caps)) }
         }
@@ -220,7 +229,7 @@ impl Catalog {
     /// `find`, but a message whose key starts with `prefix` wins when several say the same English (a screen knows which of them it means).
     pub fn find_pref(&self, text: &str, prefix: &str) -> Option<(String, Caps)> {
         if let Some(k) = self.exact.get(text) { return Some((k.clone(), Vec::new())) }
-        for (k, _) in self.templates.iter().filter(|(k, _)| k.starts_with(prefix)) {
+        for (k, _) in self.templates.iter().filter(|(k, _)| k.starts_with(prefix) && has_fixed(&self.en[k], text)) {
             let mut caps = Caps::new();
             if matches(&self.en[k], text, None, &mut caps, &mut |rest, _| rest.is_empty()) { return Some((k.clone(), caps)) }
         }
@@ -380,6 +389,56 @@ mod tests {
             for (k, _) in &cat { if !enm.contains_key(k) { bad.push(format!("{k}: {lang} without English")); } }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+    /// `find` without the quick look at the fixed parts.
+    fn find_all(c: &Catalog, text: &str, prefix: &str) -> Option<(String, Caps)> {
+        if let Some(k) = c.exact.get(text) { return Some((k.clone(), Vec::new())) }
+        c.templates.iter().filter(|(k, _)| k.starts_with(prefix)).find_map(|(k, _)| { let mut caps = Caps::new(); matches(&c.en[k], text, None, &mut caps, &mut |rest, _| rest.is_empty()).then(|| (k.clone(), caps)) })
+    }
+    /// The arguments of a message, every one with a value made of `n`; a select takes its `n`th branch.
+    fn values<'a>(nodes: &'a [Node], n: usize, out: &mut Vec<(&'a str, Arg)>) {
+        for x in nodes { match x {
+            Node::Arg(a, true) => out.push((a, Arg::Num([0, 1, 2, 1234567][n % 4]))),
+            Node::Arg(a, false) => out.push((a, Arg::Str(["main.rs", "the reset pin, 3", "日本 é", "1,234 of 5: a…"][n % 4].into()))),
+            Node::Plural(a, bs) => { out.push((a, Arg::Num([0, 1, 2, 37][n % 4]))); for (_, b) in bs { values(b, n, out) } }
+            Node::Select(a, bs) => { out.push((a, Arg::Str(bs[n % bs.len()].0.clone()))); for (_, b) in bs { values(b, n, out) } }
+            _ => {}
+        } }
+    }
+    #[test] fn a_quick_look_at_the_fixed_parts_changes_no_answer() {
+        let c = cat(); let next = std::sync::atomic::AtomicUsize::new(0);
+        let count = std::sync::atomic::AtomicUsize::new(0); let found = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| for _ in 0..8 { s.spawn(|| loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some((k, _)) = c.templates.get(i) else { break };
+            let mut texts = Vec::new();
+            for n in 0..4 { let mut args = Vec::new(); values(&c.en[k], n, &mut args); let mut t = String::new(); render(&c.en[k], &args, None, &mut t); texts.push(t); }
+            // and near misses: a letter less at each end, one changed in the middle, the halves the other way round, words before and after
+            let t: Vec<char> = texts[i % 4].chars().collect();
+            if t.len() > 2 {
+                let str = |c: &[char]| c.iter().collect::<String>(); let half = t.len() / 2;
+                let mut changed = t.clone(); changed[half] = '~';
+                texts.extend([str(&t[1..]), str(&t[..t.len() - 1]), str(&changed), str(&t[half..]) + &str(&t[..half]), format!("So {}", str(&t)), format!("{} so.", str(&t))]);
+            }
+            for t in &texts {
+                let want = find_all(&c, t, "");
+                assert_eq!(c.find(t), want, "{t:?}");
+                assert_eq!(c.find_pref(t, "gpui."), find_all(&c, t, "gpui.").or_else(|| want.clone()), "{t:?}");
+                count.fetch_add(1, Ordering::Relaxed); if want.is_some() { found.fetch_add(1, Ordering::Relaxed); }
+            }
+        }); });
+        let (count, found) = (count.into_inner(), found.into_inner());
+        println!("{count} texts, {found} found");
+        assert!(count > 9 * c.templates.len() && found >= 4 * c.templates.len() && found < count);
+    }
+    #[test] fn few_templates_are_tried_on_a_text() {
+        let c = cat();
+        let long: String = "Error: could not read the file src/main.rs, line 12 (it is not there); tried again in 3 s. ".chars().cycle().take(1600).collect();
+        for t in ["Fix the reset pin on the board", "Reading src/screens/timeline.rs", &long] {
+            let n = c.likely(t).count();
+            println!("{n} of {} templates for {} bytes", c.templates.len(), t.len());
+            assert!(n * 5 <= c.templates.len(), "{n} templates tried on {:?}", &t[..30]);
+        }
     }
     fn names(nodes: &[Node]) -> std::collections::BTreeSet<String> {
         let mut s = std::collections::BTreeSet::new();
