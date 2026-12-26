@@ -253,13 +253,15 @@ impl Agents {
         r
     }
     /// Every lock in `names` for the client `holder`, or none of them, in one record write. One it holds already is renewed in memory: a mirror holds thousands and
-    /// renews them all the time, and a restart gives every client a fresh lease anyway (`locks_extend`). When one is someone else's, nothing is taken or queued for, and `holder` and `lock` say whose and which.
+    /// renews them all the time, and a restart gives every client a fresh lease anyway (`locks_extend`). When one is someone else's, nothing more is taken and nothing queued for, and `holder` and `lock` say whose and which.
     pub async fn locks_take(self: &Arc<Self>, holder: &str, names: &[String], note: &str) -> Value {
         if crate::copy::on() { return json!({"error":COPY_LINE}) }
         if !holder.starts_with("pid:") { return json!({"error":"holder must begin pid:"}) }
         if let Some(n) = names.iter().find(|n| !name_ok(n)) { return json!({"error":bad_name(n)}) }
         let _g = self.work_lock.lock().await; let now = now_s(); let lease = now + CLIENT_LEASE;
         let had: Vec<Lock> = { let w = self.world().await; names.iter().map(|n| Lock::read(&w.setting(&format!("lock.{n}")))).collect() };
+        // first, and also when another name is refused: the open editor must not lose the board it draws because an agent makes a new one beside it
+        { let mut g = self.renewed.lock().unwrap_or_else(|e| e.into_inner()); for (n, l) in names.iter().zip(&had) { if l.owner() == holder && l.ready { g.insert(n.clone(), (holder.into(), lease)); } } }
         let (mut ev, mut taken) = (vec![], vec![]);
         for (name, mut l) in names.iter().zip(had) {
             let mine = l.owner() == holder;
@@ -271,7 +273,6 @@ impl Agents {
             l.ready = true; l.outside = None;
             ev.push(change(name, &l, now));
         }
-        { let mut g = self.renewed.lock().unwrap_or_else(|e| e.into_inner()); for n in names { g.insert(n.clone(), (holder.into(), lease)); } }
         if !ev.is_empty() { self.commit_events(ev).await }
         json!({"held":true,"holder":holder})
     }

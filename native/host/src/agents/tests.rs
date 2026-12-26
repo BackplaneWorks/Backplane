@@ -1393,6 +1393,10 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
     let out = |ag: Arc<Agents>| async move { let mut ev = vec![]; for i in 0..60 { let mut l = super::locks::Lock::read(&ag.world().await.setting(&format!("lock.doc-{i}"))); if let Some(h) = &mut l.holder { h.lease = 1; ev.push(json!({"$":"LockChanged","name":format!("doc-{i}"),"lock":l.json(),"at":now_s()})) } } ag.commit_events(ev).await };
     out(ag.clone()).await; ag.locks_tick().await; assert_eq!(held(ag.clone()).await, 60);
     ag.renewed.lock().unwrap().retain(|n, _| n == "doc-7"); ag.locks_tick().await; assert_eq!((held(ag.clone()).await, ag.guards.lock().unwrap().len()), (1, 1));
+    // an agent takes one more name of the list: refused, and the one held stays held past its lease all the same
+    assert!(ag.tool_lock_acquire(T1, &json!({"name":"doc-new"})).await.0); let both = ["doc-7".to_string(), "doc-new".to_string()]; ag.renewed.lock().unwrap().clear(); let n = len(&hub).await;
+    assert_eq!(ag.locks_take(a, &both, "").await, json!({"held":false,"holder":T1,"lock":"doc-new"})); ag.locks_tick().await; assert_eq!((lock_now(&ag, "doc-7").await["holder"]["id"].as_str(), len(&hub).await), (Some(a), n));
+    assert!(ag.tool_lock_release(T1, &json!({"name":"doc-new"})).await.0);
     // let go: those it holds and no other's, and the next in line is granted
     assert_eq!(ag.locks_take(b, &names[..7], "").await["held"], true); assert_eq!(ag.tool_lock_acquire(T1, &json!({"name":"doc-7"})).await.1["position"], 1);
     assert_eq!(ag.locks_let_go(a, &names).await, json!({"released":1})); assert_eq!((held(ag.clone()).await, lock_now(&ag, "doc-7").await["holder"]["id"].as_str()), (8, Some(T1)));

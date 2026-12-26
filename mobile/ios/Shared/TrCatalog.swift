@@ -5691,6 +5691,8 @@ gpui.c.kicad.openfailed	The {editor} did not open	{editor}が開きませんで�
 mirror.short	{here} of {of} files here	{of}個中{here}個のファイルがここにあります	{here} de {of} archivos aquí
 mirror.short.unknown	The first {here} files are here	最初の{here}個のファイルがここにあります	Aquí están los primeros {here} archivos
 mirror.short.tip	This project has more files than are copied to this computer. Boards, schematics and parts come first. The other files are not gone: they are on the other machine.	このプロジェクトには、このコンピューターにコピーされる数より多くのファイルがあります。基板、回路図、部品を優先します。残りのファイルは失われておらず、もう一方のマシンにあります。	Este proyecto tiene más archivos de los que se copian a este equipo. Las placas, los esquemas y las piezas van primero. Los demás archivos no se han perdido: están en la otra máquina.
+mirror.empty	The folder is empty on the other machine	もう一方のマシンのフォルダーは空です	La carpeta está vacía en la otra máquina
+mirror.empty.tip	This project's folder has no files on the other machine. Perhaps a drive is missing there. The files here stay as they are.	このプロジェクトのフォルダーには、もう一方のマシンにファイルがありません。ドライブが接続されていない可能性があります。ここにあるファイルはそのまま残ります。	La carpeta de este proyecto no tiene archivos en la otra máquina. Quizá falte una unidad allí. Los archivos de aquí se quedan como están.
 viewer.tile.rail.add	Shift-click or middle-click to add beside the focused tile.	Shift＋クリックまたは中央クリックで、選択中のタイルの隣に追加します。	Mayús+clic o clic central para añadir junto al panel activo.
 viewer.tile.add	Add beside	隣に追加	Añadir al lado
 viewer.tile.maximize	Maximize tile	タイルを最大化	Maximizar panel
