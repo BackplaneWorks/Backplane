@@ -239,10 +239,10 @@ impl Agents {
             Ok(e) if !e.top.is_empty() => e.top,
             _ => sn::top_of(root).await?,
         };
-        let (turn, title) = tokio::join!(sn::next_turn(&top, th), self.thread_title(th));
-        match sn::snapshot(&top, th, &sn::snap_ref(th, turn), &sn::snap_msg(th, turn, &title, ""), off).await {
+        let title = self.thread_title(th).await;
+        match sn::snapshot_next(&top, th, |turn| sn::snap_msg(th, turn, &title, ""), off).await {
             // every turn's snapshot is logged, a quiet line (present::thread::quiet_act): the person's message offers Restore to before this from it
-            Ok(s) => { self.guard_say(th, "info", s.line()).await; Some((top, turn, s.reference)) }
+            Ok(s) => { self.guard_say(th, "info", s.line()).await; Some((top, s.turn, s.reference)) }
             Err(e) => { self.guard_say(th, "warn", format!("No snapshot before this turn: {e}")).await; None }
         }
     }

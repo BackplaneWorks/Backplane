@@ -323,13 +323,9 @@ pub async fn code_page_apart(hub: &Arc<Hub>, thread: &str, cwd: &str, scope: hun
     tokio::spawn(async move { code_page(&hub, &thread, &cwd, scope, ctx).await }).await.unwrap_or_else(|e| Err(e.to_string()))
 }
 pub async fn code_page(hub: &Arc<Hub>, thread: &str, cwd: &str, scope: hunks::Scope, ctx: u64) -> Result<Value, String> {
-    let text = hunks::scope_text(cwd, thread, scope, ctx).await;
-    if git::failed(&text) { return Err(text) }
-    // since the thread began: which of its changes the index holds already (not worth a second diff past a few megabytes of it)
-    let index = if scope == hunks::Scope::Thread && text.contains("diff --git ") { hunks::base_to_index(cwd, thread, ctx, None).await.ok().filter(|b| b.len() < 4 << 20) } else { None };
+    let (text, index, counts) = hunks::page_text(cwd, thread, scope, ctx).await?;
     let comments = thread_comments(hub, thread).await;
     let undo = hunks::undo_label(thread);
-    let counts = hunks::scope_counts(cwd).await;
     // Reading and colouring a large diff is work for a thread of its own: off the workers that serve every connection, and on a stack that is its own
     // (the request can come in many futures deep: a browser's `viewer.review` is asked from inside the data connection's own handler).
     tokio::task::spawn_blocking(move || {
@@ -345,6 +341,7 @@ pub async fn note(hub: &Arc<Hub>, thread: &str, tone: &str, summary: &str) {
     let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("g{at}-{seq}"),"tone":tone,"kind":"git","summary":summary,"at":at})).await;
 }
 
+#[cfg(test)] mod git_once_tests;
 /// PR #960 on the real handlers (8aa5a45900): every folder route, asked about a thread or project home that does not resolve, answers the one refusal and
 /// schedules nothing; the same routes still work for a thread that does. The handlers are the registered ones, the hub is a real `Hub` on a temp home.
 #[cfg(test)]
