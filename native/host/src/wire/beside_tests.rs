@@ -24,7 +24,7 @@ impl crate::api::RpcHandler for Rpc {
             if let Some(l) = lock { std::fs::remove_file(l).unwrap() }
             if let Some(d) = p["commit"].as_str() { let said = crate::files::git::act(d, "commit", "m", "", "").await; f.note(format!("{n}:{said}")) }
             if let Some(ms) = p["ms"].as_u64() { tokio::time::sleep(Duration::from_millis(ms)).await }
-            f.note(format!("{n}-")); vec![json!({"t":"reply","id":id,"ok":true})]
+            f.note(format!("{n}-")); vec![json!({"t":"reply","id":id,"ok":true,"big":"x".repeat(p["big"].as_u64().unwrap_or(0) as usize)})]
         })
     }
 }
@@ -37,8 +37,8 @@ async fn t(name: &str) -> T {
 }
 impl T {
     fn take(&mut self, frames: Vec<Value>) { self.got.extend(frames.iter().filter(|f| f["t"] == "reply").map(|f| (f["id"].as_u64().unwrap(), f["ok"] == true))) }
-    fn drain(&mut self) { while let Ok(o) = self.out.try_recv() { if let hub::Out::Value(v) = o { self.take(vec![v]) } } }
-    async fn ask(&mut self, id: u64, m: &str, p: Value) { let a = self.b.request(&self.hub, &mut self.c, &json!({"id":id,"m":m,"p":p}), &self.out).await; self.take(a) }
+    fn drain(&mut self) { let late = self.b.came(); self.take(late) }
+    async fn ask(&mut self, id: u64, m: &str, p: Value) { let a = self.b.request(&self.hub, &mut self.c, &json!({"id":id,"m":m,"p":p})).await; self.take(a) }
     /// Asks what must wait: it is not answered until `id` is opened.
     async fn held_by(&mut self, open: u64, id: u64, m: &str, p: Value) {
         let f = self.f.clone(); let begun = format!("{id}+");
@@ -91,9 +91,9 @@ impl T {
     t.ask(5, "git.act", json!({"thread":"t2","action":"commit"})).await; assert!(!t.f.log().contains("5+"), "git may hold the index");
     t.f.open(1); let got = t.answers(5).await; let at = |id: u64| got.iter().position(|g| *g == id).unwrap();
     assert!(at(1) < at(2), "{got:?}"); assert!(t.f.at("1-") < t.f.at("2+") && t.f.at("1-") < t.f.at("5+") && t.f.at("2-") < t.f.at("5+"), "{}", t.f.log());
-    // an answer that is ready at once goes behind a late one still in the outbox
+    // an answer that is ready at once goes behind a late one the loop has not taken yet
     let mut got = t.got.len(); t.ask(6, "pdf.page", json!({"gate":true})).await; t.f.open(6);
-    while t.out.is_empty() { tokio::time::sleep(Duration::from_millis(2)).await }
+    while !t.f.log().contains("6-") { tokio::time::sleep(Duration::from_millis(2)).await }
     t.ask(7, "pdf.page", json!({})).await; got += 2; assert_eq!(t.answers(got).await[got - 2..], [6, 7]);
 }
 /// Two threads share a folder: git reads for one of them and holds the index, the other's commit waits and comes through.
@@ -108,6 +108,40 @@ impl T {
     t.ask(2, "git.act", json!({"thread":"t2","action":"commit","commit":d.as_str()})).await; t.f.open(1); t.answers(2).await;
     let log = t.f.log(); assert!(!log.contains("index.lock") && !log.contains("error"), "{log}");
     assert_eq!(crate::files::git::proc("git", &["log", "--format=%s"], &d, &[]).await.out.trim(), "m");
+}
+/// The other way round: a read of another thread that shares the folder does not begin while a commit runs, or it could take the index just as the
+/// commit comes to it.
+#[tokio::test] async fn a_read_does_not_begin_beside_another_threads_commit() {
+    let mut t = t("beside-index2").await; let d = crate::plat::tmp::dir_str("beside-index2-repo"); let index = format!("{d}/.git/index.lock");
+    for a in [&["init", "-q"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"]] { assert_eq!(crate::files::git::proc("git", a, &d, &[]).await.code, 0) }
+    std::fs::write(format!("{d}/a"), "a").unwrap();
+    t.ask(1, "git.act", json!({"thread":"t1","action":"commit","gate":true,"commit":d.as_str()})).await;
+    t.ask(2, "git.status", json!({"thread":"t2","gate":true,"index":index})).await;
+    for _ in 0..30 { if std::path::Path::new(&index).exists() { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    t.f.open(1); t.answers(1).await; t.f.open(2); assert_eq!(t.answers(2).await, [1, 2]);
+    let log = t.f.log(); assert!(!log.contains("index.lock") && !log.contains("error"), "{log}"); assert!(t.f.at("1-") < t.f.at("2+"), "{log}");
+}
+/// A window on a slow line: 20 late answers of 1 MB and chat meanwhile. It is never dropped, and gets every answer once, in the order asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_window_that_reads_slowly_keeps_its_connection_and_its_answers() {
+    let t = t("beside-slow").await; let known = t.hub.clients();
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws?view=1&mobile=1&enc=cbor&token=tok&late=1", t.port)).await.unwrap(); let (mut tx, mut rx) = ws.split();
+    let me = loop { if let Some(c) = t.hub.clients().into_iter().find(|c| !known.contains(c)) { break c } tokio::time::sleep(Duration::from_millis(5)).await };
+    for id in 1..=20u64 { tx.send(Message::Binary(cbor::encode(&json!({"id":id,"m":"pdf.page","p":{"thread":"t1","gate":true,"big":1 << 20}})).into())).await.unwrap() }
+    for _ in 0..3000 { if t.f.log().contains("1+") { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    tokio::time::sleep(Duration::from_millis(200)).await; for id in 1..=20 { t.f.open(id) }
+    for _ in 0..3000 { if t.f.log().contains("20-") { break } tokio::time::sleep(Duration::from_millis(10)).await } t.f.at("20-");
+    // nothing is read yet; chat goes on
+    let mut most = 0; for n in 0..50 { assert!(t.hub.push(me, json!({"t":"chat","n":n})), "dropped before it read anything"); most = most.max(t.hub.outbox_pending(me)); tokio::time::sleep(Duration::from_millis(5)).await }
+    assert!(most < 1 << 20, "{most} bytes wait in the outbox");
+    let (mut got, mut chat) = (vec![], vec![]);
+    while got.len() < 20 || chat.len() < 50 {
+        let m = tokio::time::timeout(Duration::from_secs(60), rx.next()).await.expect("nothing came").expect("the hub ended the connection").unwrap(); let Message::Binary(b) = m else { continue };
+        // the decoder takes 512 KiB (a request's most): the filler is taken out first, whole
+        let filler = b.windows(5).position(|w| w == [0x7a, 0, 0x10, 0, 0]); let thin = filler.map_or(b.to_vec(), |k| { let end = k + 5 + (1 << 20); assert!(b[k + 5..end].iter().all(|x| *x == b'x')); [&b[..k], &[0x60], &b[end..]].concat() });
+        let v = cbor::decode(&thin).unwrap(); if v["t"] == "chat" { chat.push(v["n"].as_u64().unwrap()) }
+        if v["t"] == "reply" { assert!(filler.is_some()); got.push(v["id"].as_u64().unwrap()); tokio::time::sleep(Duration::from_millis(20)).await }
+    }
+    assert_eq!((got, chat), ((1..=20).collect::<Vec<_>>(), (0..50).collect::<Vec<_>>())); assert!(t.hub.is_attached(me));
 }
 #[tokio::test] async fn a_commit_goes_ahead_of_a_read_that_hangs_but_never_of_a_commit() {
     let mut t = t("beside-hangs").await; t.b.reads = Duration::from_millis(200);
@@ -139,6 +173,22 @@ impl T {
     assert_eq!(places.available_permits(), MOST, "one is left over"); for i in 2..=most { t.f.at(&format!("{i}-")); }
     assert!(!t.hub.is_attached(t.c.client)); while let Ok(o) = t.out.try_recv() { assert!(!matches!(o, hub::Out::Value(v) if v["t"] == "reply"), "an answer for nobody") }
 }
+/// Answers the loop has not taken keep their places, and only the loop takes them: it must not wait for a place, or for a writer, without doing so.
+#[tokio::test] async fn the_loop_never_waits_for_an_answer_only_it_can_take() {
+    let most = MOST as u64; let soon = Duration::from_secs(60);
+    let mut t = t("beside-full").await;
+    for i in 1..=most { t.ask(i, "pdf.page", json!({"thread":format!("t{i}"),"gate":true})).await }
+    for i in 1..=most { t.f.open(i) } while (1..=most).any(|i| !t.f.log().split(' ').any(|l| l == format!("{i}-"))) { tokio::time::sleep(Duration::from_millis(5)).await }
+    tokio::time::timeout(soon, t.ask(most + 1, "pdf.page", json!({"thread":"other"}))).await.expect("no place for the 33rd");
+    let mut got = t.answers(most as usize + 1).await; got.sort(); assert_eq!(got, (1..=most + 1).collect::<Vec<_>>());
+    // full again, a writer among them: the message behind it, and one more after that
+    let from = 100; t.ask(from, "git.act", json!({"thread":"t0","action":"commit","gate":true})).await;
+    for i in 1..most { t.ask(from + i, "pdf.page", json!({"thread":format!("t{i}"),"gate":true})).await }
+    let f = t.f.clone(); let open = tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(100)).await; for i in 0..most { f.open(from + i) } });
+    tokio::time::timeout(soon, t.ask(200, "turn.start", json!({"thread":"t0"}))).await.expect("the message waits for ever");
+    tokio::time::timeout(soon, t.ask(201, "git.act", json!({"thread":"t0","action":"commit"}))).await.expect("the commit waits for ever"); open.await.unwrap();
+    let all = t.answers(2 * most as usize + 3).await; assert_eq!(all.len(), 2 * most as usize + 3); assert!(t.f.at("100-") < t.f.at("200+"));
+}
 /// 1,000 requests with random delays: each is answered once, and those that depend on each other run one after the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thousand_mixed_requests_keep_their_order() {
     let mut t = t("beside-mixed").await; let mut r = 7u64; let mut any = |n: u64| { r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (r >> 33) % n };
@@ -151,9 +201,11 @@ impl T {
     let log = t.f.log.lock().unwrap().clone(); let at: std::collections::HashMap<&str, usize> = log.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
     let sent: std::collections::HashMap<u64, usize> = order.iter().enumerate().map(|(i, g)| (*g, i)).collect();
     let in_loop = |m: &str| matches!(m, "files.save" | "turn.start");
-    for (i, a) in asked.iter().enumerate() { for b in asked[i + 1..].iter().filter(|b| b.2 == a.2) {
+    for (i, a) in asked.iter().enumerate() { for b in asked[i + 1..].iter() {
         let a_done = at[format!("{}{}", a.0, if a.3 { "+" } else { "-" }).as_str()]; // a push holds back nothing once it began to send
         let b_begun = at[format!("{}+", b.0).as_str()];
+        let git = |m: &str| matches!(m, "git.status" | "git.diff"); if a.1 == "git.act" && git(b.1) || git(a.1) && b.1 == "git.act" { assert!(a_done < b_begun, "{a:?} {b:?}") } // whatever their threads
+        if a.2 != b.2 { continue }
         if a.1 == b.1 && !a.3 || matches!(a.1, "git.act" | "review.checks") && (in_loop(b.1) || b.1 == "git.act") { assert!(a_done < b_begun, "{a:?} {b:?}") }
         if a.1 == b.1 && !a.3 && !in_loop(a.1) { assert!(sent[&a.0] < sent[&b.0], "answers of {a:?} {b:?}") }
     } }

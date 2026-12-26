@@ -1,10 +1,10 @@
 //! Slow requests of a window beside its connection. The loop that reads them also sends chat, changes and the heartbeat: a request of `LIST`
-//! runs as its own task, the loop waits a moment for it and answers in place, as ever; one that takes longer is answered through the client's
-//! outbox. Every other request runs in the loop to its end, in the order asked. Only for a window that can take answers in another order (`late=1`).
+//! runs as its own task, the loop waits a moment for it and answers in place, as ever; one that takes longer is answered later, by
+//! the loop as well (`late`): a slow line slows it down, as ever, and fills no outbox. Every other request runs in the loop to its end, in the order asked. Only for a window that can take answers in another order (`late=1`).
 //! A request comes on the list when it can take long and what it writes was read; `waits` says what it then waits for.
 use super::*;
 use std::{future::Future, panic::AssertUnwindSafe, sync::Arc};
-use tokio::sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 
 /// The most requests of a connection that may be unfinished; past it the loop waits for one to end.
 const MOST: usize = 32;
@@ -39,7 +39,9 @@ fn always(m: &str) -> bool { m.starts_with("view.") || m.starts_with("term.") ||
 fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
     match new {
         None => !apart && matches!(old, Side | Write),
+        // git takes the index of a folder, and two threads or projects may share one
         Some(Write) => matches!(old, Write | Repo) || !apart,
+        Some(Repo) => old == Write || !apart && same,
         Some(_) => !apart && (same || old == Write),
     }
 }
@@ -77,13 +79,26 @@ pub async fn answered(id: Value, f: impl Future<Output = Vec<Value>>) -> Vec<Val
     AssertUnwindSafe(f).catch_unwind().await.unwrap_or_else(|_| vec![json!({"t":"reply","id":id,"ok":false,"error":"Something went wrong inside Backplane, and this was not finished. Try it again."})])
 }
 
-pub struct Beside { places: Arc<Semaphore>, left: Duration, reads: Duration, open: Vec<Open> }
+/// A late answer, with the place its request keeps until the loop takes it: at most `MOST` lie here.
+type Late = (Vec<Value>, OwnedSemaphorePermit);
+pub struct Beside { places: Arc<Semaphore>, left: Duration, reads: Duration, open: Vec<Open>, tell: mpsc::UnboundedSender<Late>, late: mpsc::UnboundedReceiver<Late> }
+/// The next late answer; the loop sends it.
+pub async fn late(b: &mut Option<Beside>) -> Vec<Value> {
+    if let Some(b) = b { if let Some((f, _)) = b.late.recv().await { return f } }
+    std::future::pending().await
+}
 impl Beside {
     /// None: every request in the loop, as before (a window that does not say `late=1`, or `BACKPLANE_LATE=0`).
     pub fn of(late: bool) -> Option<Beside> { Self::on(late, std::env::var("BACKPLANE_LATE").ok().as_deref()) }
-    fn on(late: bool, set: Option<&str>) -> Option<Beside> { (late && set != Some("0")).then(|| Beside { places: Arc::new(Semaphore::new(MOST)), left: HERE, reads: READS, open: vec![] }) }
-    /// The frames to send now for `v`; none when its answer comes through `outbox`.
-    pub async fn request(&mut self, hub: &Arc<Hub>, c: &mut Conn, v: &Value, outbox: &hub::Outbox) -> Vec<Value> {
+    fn on(late: bool, set: Option<&str>) -> Option<Beside> {
+        if !late || set == Some("0") { return None }
+        let (tell, late) = mpsc::unbounded_channel();
+        Some(Beside { places: Arc::new(Semaphore::new(MOST)), left: HERE, reads: READS, open: vec![], tell, late })
+    }
+    /// The late answers that are there.
+    fn came(&mut self) -> Vec<Value> { let mut all = vec![]; while let Ok((f, _)) = self.late.try_recv() { all.extend(f) } all }
+    /// The frames to send now: late answers first, then that to `v`, if it is there.
+    pub async fn request(&mut self, hub: &Arc<Hub>, c: &mut Conn, v: &Value) -> Vec<Value> {
         let (m, p) = (v["m"].as_str().unwrap_or(""), &v["p"]);
         let (thread, project) = (p["thread"].as_str().unwrap_or(""), p["project"].as_str().unwrap_or(""));
         let listed = LIST.iter().find(|l| l.0 == m).copied();
@@ -93,29 +108,35 @@ impl Beside {
         for o in self.open.iter().filter(|o| waits(kind, o.kind, o.m == m, o.apart(thread, project))) {
             if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) } else { before.push(o.end.clone()) }
         }
-        let Some((m, kind)) = listed else { ended(before).await; return hub.request(c, v).await };
+        let Some((m, kind)) = listed else {
+            ended(before).await;
+            let out = hub.request(c, v).await;
+            let mut all = self.came(); all.extend(out); return all
+        };
+        let mut all = vec![];
         if self.places.available_permits() == 0 { eprintln!("a window has {MOST} unfinished requests: {m} waits until one ends") }
-        let Ok(permit) = self.places.clone().acquire_owned().await else { return vec![] };
+        let permit = loop {
+            // an answer that lies here has a place too, and nobody but this loop takes it
+            tokio::select! { p = self.places.clone().acquire_owned() => match p { Ok(p) => break p, Err(_) => return all }, Some((f, _)) = self.late.recv() => all.extend(f) }
+        };
         if self.places.available_permits() == MOST - 1 { self.left = HERE } // nothing else is unfinished
         let push = m == "git.act" && matches!(p["action"].as_str(), Some("push" | "create_pr" | "commit_push" | "commit_push_pr"));
         let pushes = self.open.iter().filter(|o| push && o.push && !o.apart(thread, project)).map(|o| o.net.clone()).collect();
         let ((end_tx, end), (net_tx, net)) = (watch::channel(()), watch::channel(()));
         self.open.push(Open { m, kind, thread: thread.into(), project: project.into(), push, end, net });
         let (answer, mut here) = oneshot::channel();
-        tokio::spawn(run(hub.clone(), c.asker(), v.clone(), (before, reads, self.reads), Hold { end: Some(end_tx), pushes }, (net_tx, permit), answer));
+        tokio::spawn(run(hub.clone(), c.asker(), v.clone(), (before, reads, self.reads), Hold { end: Some(end_tx), pushes }, (net_tx, permit), (answer, self.tell.clone())));
         let t = tokio::time::Instant::now();
         let out = tokio::time::timeout(self.left, &mut here).await;
         self.left = self.left.saturating_sub(t.elapsed());
-        // closed first: an answer sent in this very moment is taken here, one after it goes to the outbox
+        // closed first: an answer sent in this very moment is taken here, one after it comes late
         let out = match out { Ok(r) => r.ok(), Err(_) => { here.close(); here.try_recv().ok() } };
-        let Some(out) = out else { return vec![] };
-        hub.asked(c, v, &out, false);
-        if outbox.is_empty() { return out }
-        for f in out { hub.push(c.client, f); } // behind the late answer that waits there: an older one never comes after a newer one
-        vec![]
+        all.extend(self.came()); // before this one: an older answer never comes after a newer one
+        if let Some(out) = out { hub.asked(c, v, &out, false); all.extend(out) }
+        all
     }
 }
-async fn run(hub: Arc<Hub>, mut c: Conn, v: Value, (before, reads, most): (Vec<End>, Vec<(&'static str, End)>, Duration), hold: Hold, _held: (watch::Sender<()>, OwnedSemaphorePermit), answer: oneshot::Sender<Vec<Value>>) {
+async fn run(hub: Arc<Hub>, mut c: Conn, v: Value, (before, reads, most): (Vec<End>, Vec<(&'static str, End)>, Duration), hold: Hold, (_net, permit): (watch::Sender<()>, OwnedSemaphorePermit), (answer, tell): (oneshot::Sender<Vec<Value>>, mpsc::UnboundedSender<Late>)) {
     // what waits for this one goes on when its answer is on its way, not before
     HOLD.scope(std::cell::RefCell::new(hold), async {
         read(v["m"].as_str().unwrap_or(""), reads, most).await;
@@ -124,7 +145,7 @@ async fn run(hub: Arc<Hub>, mut c: Conn, v: Value, (before, reads, most): (Vec<E
         let Err(out) = answer.send(out) else { return };
         if !hub.is_attached(c.client) { return } // the window left: nothing is kept for it
         hub.asked(&c, &v, &out, true);
-        for f in out { hub.push(c.client, f); }
+        let _ = tell.send((out, permit));
     }).await
 }
 

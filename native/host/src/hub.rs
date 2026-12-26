@@ -187,7 +187,6 @@ pub struct Outbox { rx: tokio::sync::mpsc::UnboundedReceiver<(Out, usize)>, pend
 impl Outbox {
     fn took(&self, n: usize) { if n == BIG { self.read.big.store(false, Relaxed) } else { self.pending.fetch_sub(n, Relaxed); } self.read.room.notify_waiters() }
     pub async fn recv(&mut self) -> Option<Out> { let (o, n) = self.rx.recv().await?; self.took(n); Some(o) }
-    pub fn is_empty(&self) -> bool { self.rx.is_empty() }
     /// Without waiting (tests, drains): Err(Empty) when nothing is queued, Err(Disconnected) when the client was dropped and the queue is empty.
     pub fn try_recv(&mut self) -> Result<Out, tokio::sync::mpsc::error::TryRecvError> { let (o, n) = self.rx.try_recv()?; self.took(n); Ok(o) }
 }
