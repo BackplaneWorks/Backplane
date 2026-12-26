@@ -102,14 +102,17 @@ cat > /dev/null; kill $b
 
     const CASES: &[&str] = &["always off in Settings", "stopped in another window", "always on stopped in another window", "the mic pressed again", "always on muted", "another thread opened",
         "the hub ended the session", "the hub takes no more", "the hub does not answer", "the connection is lost", "the hub restarts", "the window is closed", "a recorder that does not listen",
-        "hold to talk let go", "the helper stopped with an error", "the hub refuses the start", "the app quits"];
+        "hold to talk let go", "the helper stopped with an error", "the hub refuses the start", "the session ends while a request hangs", "the app quits"];
+    /// "hang": the request has arrived.
+    static HANGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    /// A hub for `POST /voice/in`: `st` for every request, none at all when empty.
+    /// A hub for `POST /voice/in`: `st` for every request, none at all when empty; "hang": an answer that never ends, so the upload waits in that request for good.
     fn stand_in(st: &'static str) -> String {
         let l = std::net::TcpListener::bind("127.0.0.2:0").unwrap(); let a = l.local_addr().unwrap().to_string();
         std::thread::spawn(move || for c in l.incoming() { let Ok(mut c) = c else { return }; if st.is_empty() { continue } std::thread::spawn(move || {
             let (mut h, mut b) = (vec![], [0u8; 1]); while !h.ends_with(b"\r\n\r\n") { if c.read(&mut b).unwrap_or(0) == 0 { return } h.push(b[0]) }
             let n = String::from_utf8(h).unwrap().split("Content-Length: ").nth(1).unwrap().split('\r').next().unwrap().parse().unwrap(); let mut b = vec![0u8; n]; let _ = c.read_exact(&mut b);
+            if st == "hang" { HANGS.store(true, std::sync::atomic::Ordering::SeqCst); while c.write_all(b"H").is_ok() { std::thread::sleep(Duration::from_secs(5)) } return }
             let _ = write!(c, "HTTP/1.1 {st}\r\nContent-Length: 2\r\n\r\nok");
         }); });
         a
@@ -144,7 +147,7 @@ cat > /dev/null; kill $b
             })).unwrap();
             cx.spawn(async move |cx| {
                 let timers = cx.background_executor().clone(); let wait = |ms| timers.timer(Duration::from_millis(ms));
-                let addr = stand_in(match case.as_str() { "the hub takes no more" => "409 Conflict", "the hub does not answer" => "", _ => "200 OK" });
+                let addr = stand_in(match case.as_str() { "the hub takes no more" => "409 Conflict", "the hub does not answer" => "", "the session ends while a request hangs" => "hang", _ => "200 OK" });
                 let always = case.contains("lways on") || case.starts_with("always off");
                 let frame = |f: serde_json::Value| move |a: &mut Backplane, _: &mut Window, cx: &mut Context<Backplane>| a.voice_frame(f, cx);
                 window.update(cx, |a, _, cx| {
@@ -157,6 +160,7 @@ cat > /dev/null; kill $b
                 let t0 = Instant::now(); while !ran() { assert!(t0.elapsed() < STUCK, "the recorder runs"); wait(50).await }
                 let t0 = Instant::now();
                 if !case.starts_with("the hub takes") && !case.starts_with("the hub does") { wait(700).await; assert!(on(&bin), "it goes on until it is stopped") }
+                if case.ends_with("hangs") { while !HANGS.load(std::sync::atomic::Ordering::SeqCst) { assert!(t0.elapsed() < STUCK, "a request comes"); wait(50).await } }
                 match case.as_str() {
                     "always off in Settings" => window.update(cx, frame(json!({"ev": "always", "want": false}))).unwrap(),
                     "stopped in another window" | "always on stopped in another window" => window.update(cx, frame(json!({"ev": "stop", "thread": "t1"}))).unwrap(),
@@ -166,7 +170,7 @@ cat > /dev/null; kill $b
                     "hold to talk let go" => window.update(cx, |a, _, cx| a.voice_up(cx)).unwrap(),
                     "the helper stopped with an error" | "the hub refuses the start" => window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": false, "bad": true, "note": "no"}}))).unwrap(),
                     "the app quits" => { println!("MIC OFF: seen from outside"); std::process::exit(0) }
-                    "the hub ended the session" => window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": false}}))).unwrap(),
+                    "the hub ended the session" | "the session ends while a request hangs" => window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": false}}))).unwrap(),
                     "the connection is lost" => window.update(cx, |a, _, cx| a.receive(hub::Event::Error("gone".into()), cx)).unwrap(),
                     "the hub restarts" => window.update(cx, |a, _, cx| a.receive(hub::Event::Status("Hub is opening its log…".into()), cx)).unwrap(),
                     "the window is closed" => window.update(cx, |_, w, _| w.remove_window()).unwrap(),
