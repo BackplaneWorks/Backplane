@@ -128,3 +128,4 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
 - `src/elements/img.rs`: an animated `img` asks for a draw when its frame's delay is over (one timer an image, held in the element's state), not on
   every screen frame (upstream: `request_animation_frame` for as long as it is laid out). The frames show when they did (the client's `screens/gif_frames.rs`), but one more
   than a second behind goes on from the frame it is at. Another image under the same id with fewer frames starts at its first (upstream: a panic).
+- `src/platform/windows/window.rs`: `activate` leaves out its simulated Alt press when the window is in front already (upstream: always).
