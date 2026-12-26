@@ -100,6 +100,10 @@ final class DataClient {
     private(set) var projects: [DProject] = []
     private(set) var threads: [DThread] = []
     private(set) var entries: [String: [DEntry]] = [:]
+    // the open thread's reply as far as it is written (LiveParas.swift): never in `entries`, so never saved, found or read aloud
+    private var paraRows: (thread: String, rows: [LivePara]) = ("", [])
+    @ObservationIgnored private var live = LiveParas() { didSet { if live.thread != paraRows.thread || live.rows != paraRows.rows { paraRows = (live.thread, live.rows) } } }
+    func paras(_ id: String) -> [LivePara] { paraRows.thread == id ? paraRows.rows : [] }
     private(set) var older: [String: String] = [:]
     /// Threads whose last older page could not be read: Retry shows until it is pressed or the hub is back.
     private(set) var olderFailed: Set<String> = []
@@ -621,6 +625,7 @@ final class DataClient {
         for (_, k) in calls { k.resume(throwing: DError(code: "OFFLINE", message: "Offline")) }
         calls = [:]
         listSub = 0; threadSub = 0
+        live.clear()
         mgmtAsked = ""
         lastLookKey = ""
         lookBeat?.cancel(); lookBeat = nil
@@ -1090,6 +1095,7 @@ final class DataClient {
         if activeThreadId == id { activeThreadId = nil }
         if open == id {
             open = nil
+            live.leave(id)
             deletedOpenThread = id
         }
     }
@@ -1392,6 +1398,7 @@ final class DataClient {
     func openThread(_ id: String) {
         let switched = open != nil && open != id
         if switched {
+            live.clear()
             let oldSub = threadSub; threadSub = 0
             if oldSub != 0, conn == .online { Task { _ = try? await call("unsubscribe", ["sub": oldSub], as: DEmpty.self) } }
         }
@@ -1444,10 +1451,13 @@ final class DataClient {
             params["sinceSeq"] = seq
             params["epoch"] = hubEpoch
         }
+        let ask = has("paras") ? live.ask(id) : 0
+        if ask != 0 { params["paras"] = 1 }
         let r: DThreadOpenReply
         do {
             r = try await call("thread.open", params)
         } catch {
+            live.failed(ask)
             if g == gen, let de = error as? DError, de.message.lowercased().contains("unknown thread") {
                 markThreadDeleted(id)
             } else if g == gen, open == id, conn == .online {
@@ -1463,6 +1473,7 @@ final class DataClient {
             return
         }
         if g != gen || open != id || deletedThreadsThisSync.contains(id) {
+            live.failed(ask)
             if r.sub != 0 { _ = try? await call("unsubscribe", ["sub": r.sub], as: DEmpty.self) }
             return
         }
@@ -1473,6 +1484,8 @@ final class DataClient {
                 Task { _ = try? await call("unsubscribe", ["sub": prev], as: DEmpty.self) }
             }
         }
+        // with the entries below: nothing is awaited between the two, so one frame shows both
+        live.answer(ask, sub: r.sub, rows: r.paras.map { LivePara(id: $0.id, pieces: [$0.text]) })
         let prevSeq = threadSeqs[id] ?? 0
         let cur = SnapshotReconcile.advanceCursor(currentEpoch: hubEpoch, currentSeq: prevSeq, incomingEpoch: r.epoch, incomingSeq: r.seq)
         if cur.epochChanged { hubEpoch = cur.epoch; shellSeq = 0; threadSeqs = [:] }
@@ -1587,6 +1600,7 @@ final class DataClient {
         olderRequests[id] = nil
         olderFailed.remove(id)
         open = nil
+        live.leave(id)
         if activeThreadId == id { activeThreadId = nil; scheduleSave() }
         sendDeskLook(force: false)
         let sub = threadSub; threadSub = 0
@@ -1696,6 +1710,9 @@ final class DataClient {
         case "entry":
             flushText()
             if let tid = o["thread"] as? String, let e = decode("entry", DEntry.self) { put(e, in: tid); if e.kind == "user", queues[tid] != nil { Task { await self.loadQueue(tid) } } }
+            live.push(o) // the message, and the rows it replaces gone: one change
+        case "paras":
+            live.push(o)
         // feature `delete`: the hub deleted a message of an open thread, or a room's post (the room's page reads its posts again)
         case "entry.removed":
             flushText()

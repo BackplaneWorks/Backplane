@@ -1459,4 +1459,81 @@ extension Journeys {
             d.shot("\(tid)-3d")
         }
     }
+
+    // The finished paragraphs of a reply being written (hub feature `paras`). Rig: scripts/mobile/ios-paras-journey.sh, whose hub and control port are
+    // scripts/mobile/ios-paras.mjs (HUB_CTL): /write a reply, /posted and /writing say whether its message is there, /streamer, /kill and /start.
+    func test_paras() {
+        d = Driver("paras"); defer { d.finish() }
+        d.app.terminate(); d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "t1"]; d.app.launch(); d.skipTour()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]; if allow.waitForExistence(timeout: 4) { allow.tap() }
+        func texts(_ t: String) -> XCUIElementQuery { d.app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", t)) }
+        func sees(_ t: String) -> Bool { texts(t).firstMatch.exists }
+        func write(_ k: String, _ n: Int, _ ms: Int) { _ = d.ctl("/write?k=\(k)&n=\(n)&ms=\(ms)") }
+        func posted(_ k: String, _ t: TimeInterval = 60) -> Bool { let end = Date().addingTimeInterval(t); while Date() < end { if d.ctl("/posted?k=\(k)") { return true }; usleep(300_000) }; return false }
+        func writing(_ k: String) -> Bool { d.ctl("/writing?k=\(k)") }
+        func toEnd() { let b = d.el("data.thread.bottom"); if b.exists { b.tap(); sleep(1) } }
+        guard d.step("the thread is open", timeout: 40, act: {}, expect: { sees("Earlier message 39.") }) else { return }
+
+        // a reader at the end
+        d.step("a paragraph shows before the reply is posted", timeout: 30, act: { write("one", 900, 80) }, expect: { sees("Reply one.") && writing("one") })
+        d.step("later ones too, once each", timeout: 30, act: {}, expect: { sees("stitch the planes") && writing("one") && texts("Reply one.").count == 1 })
+        d.shot("before-the-end")
+        d.step("the message takes over: everything once, no unfinished row left", timeout: 40, act: { _ = posted("one") },
+               expect: { texts("Reply one.").count == 1 && texts("That is all.").count == 1 && !d.el("data.para").exists })
+        d.step("the end of the reply is on screen", act: {}, expect: { texts("That is all.").firstMatch.isHittable })
+        d.shot("after")
+
+        // a reader who has scrolled up
+        d.app.swipeDown(); d.app.swipeDown(); sleep(2)
+        let mine = d.app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Earlier message'")).allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > 200 }
+        if let mine {
+            let word = mine.label, at = mine.frame.minY; var most: CGFloat = 0, looks = 0
+            write("two", 900, 40)
+            while !d.ctl("/posted?k=two"), looks < 200 { most = max(most, abs(texts(word).firstMatch.frame.minY - at)); looks += 1 }
+            sleep(1); most = max(most, abs(texts(word).firstMatch.frame.minY - at))
+            d.metrics["scrolled_up_moved_pt"] = most; d.metrics["scrolled_up_looks"] = looks
+            d.step("a reader who has scrolled up stays where they are", timeout: 1, act: {}, expect: { most < 1 && looks > 2 })
+        } else { d.step("an earlier message on screen", timeout: 1, act: {}, expect: { false }) }
+
+        // a reader inside the unfinished reply
+        toEnd()
+        d.step("a long reply is being written", timeout: 30, act: { write("three", 6000, 30) }, expect: { sees("Reply three.") })
+        sleep(12); d.app.swipeDown(velocity: .slow); sleep(2)
+        let line = d.app.descendants(matching: .any).matching(identifier: "data.para").staticTexts.allElementsBoundByIndex.first { $0.frame.minY > 200 && $0.frame.minY < 600 && $0.label.count > 60 }
+        if let line, writing("three") {
+            let word = String(line.label.prefix(60)), at = line.frame.minY
+            _ = posted("three", 90); sleep(1)
+            let q = d.app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", word)).allElementsBoundByIndex.map { abs($0.frame.minY - at) }.min() ?? 9999
+            d.metrics["inside_moved_pt"] = q
+            d.step("the line being read stays when the message takes over", timeout: 1, act: {}, expect: { q < 1 && !d.el("data.para").exists })
+        } else { d.step("a line of the unfinished reply on screen", timeout: 1, act: {}, expect: { false }) }
+
+        // left and opened again in mid reply
+        toEnd()
+        d.step("another reply is being written", timeout: 30, act: { write("four", 900, 150) }, expect: { sees("Reply four.") })
+        func go(_ t: String) { // back to the list, then the other row
+            if d.el("thread.composer").exists { d.tap(d.app.navigationBars.buttons.element(boundBy: 0)) }
+            d.tap(d.app.buttons.matching(identifier: "data.section.thread.\(t)").firstMatch)
+        }
+        d.step("another thread shows nothing of it", timeout: 20, act: { go("t2") }, expect: { sees("Something else.") && !sees("Reply four.") })
+        d.step("back in the thread, it is there again, once, before it is posted", timeout: 15, act: { go("t1") }, expect: { texts("Reply four.").count == 1 && writing("four") })
+        _ = posted("four")
+
+        // streamer mode: as in a message (looked for in the unfinished reply alone: the older replies name the file too)
+        _ = d.ctl("/streamer?on=1"); sleep(1)
+        let path = d.app.descendants(matching: .any).matching(identifier: "data.para").staticTexts.matching(NSPredicate(format: "label CONTAINS 'The file is'"))
+        var said = ""
+        d.step("streamer mode hides the person's folder in the unfinished reply", timeout: 30, act: { write("five", 900, 100) },
+               expect: { if path.firstMatch.exists { said = path.firstMatch.label }; return said.contains("~/board.txt") && !sees("someone") && writing("five") })
+        d.note("streamer mode, unfinished: \(said)")
+        d.shot("streamer")
+        d.step("and in its message", timeout: 30, act: { _ = posted("five") }, expect: { !d.el("data.para").exists && sees("~/board.txt") && !sees("someone") })
+        _ = d.ctl("/streamer?on=0")
+
+        // the hub dies in mid reply and comes back
+        d.step("a reply is being written when the hub dies", timeout: 30, act: { write("six", 6000, 60) }, expect: { sees("Reply six.") })
+        d.step("nothing of it stays", timeout: 15, act: { _ = d.ctl("/kill") }, expect: { !sees("Reply six.") && !d.el("data.para").exists })
+        d.step("the hub is back: the next reply shows as it is written", timeout: 60, act: { _ = d.ctl("/start"); sleep(6); write("seven", 900, 150) }, expect: { texts("Reply seven.").count == 1 && writing("seven") })
+        _ = posted("seven")
+    }
 }

@@ -1004,7 +1004,10 @@ struct DThreadOpenReply: Decodable {
     let seq: UInt64?
     let epoch: String?
     let unchanged: Bool
-    enum CodingKeys: String, CodingKey { case sub, thread, ids, entries, next, work, queue, h, seq, epoch, unchanged }
+    /// the paragraphs of a reply still being written (feature `paras`)
+    struct Para: Decodable { let id, text: String }
+    let paras: [Para]
+    enum CodingKeys: String, CodingKey { case sub, thread, ids, entries, next, work, queue, h, seq, epoch, unchanged, paras }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         sub = (try? c.decode(Int.self, forKey: .sub)) ?? 0
@@ -1019,6 +1022,7 @@ struct DThreadOpenReply: Decodable {
         seq = try? c.decode(UInt64.self, forKey: .seq)
         epoch = try? c.decode(String.self, forKey: .epoch)
         unchanged = (try? c.decode(Bool.self, forKey: .unchanged)) ?? false
+        paras = (try? c.decode([Para].self, forKey: .paras)) ?? []
     }
 }
 /// A long result shows three lines until tapped (the desktop's subview.rs `result_lines`).
