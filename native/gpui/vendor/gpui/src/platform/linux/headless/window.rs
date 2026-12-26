@@ -41,6 +41,10 @@ pub(crate) fn enabled() -> bool {
 #[derive(Default)]
 pub struct HeadlessScreen {
     software: Cell<bool>,
+    fixed_rate: Cell<bool>,
+    failing: Cell<bool>,
+    lost: Cell<bool>,
+    draws: Cell<usize>,
     presents: Cell<usize>,
     request_frame: RefCell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
 }
@@ -55,6 +59,22 @@ impl HeadlessScreen {
     /// Make the adapter one that draws on the processor, or a real one (as it starts).
     pub fn set_software(&self, software: bool) {
         self.software.set(software);
+    }
+    /// Make the monitor one whose rate never changes, or one whose rate may (as it starts).
+    pub fn set_fixed_rate(&self, fixed: bool) {
+        self.fixed_rate.set(fixed);
+    }
+    /// From now on no picture reaches the monitor, or every one does (as it starts).
+    pub fn set_failing(&self, failing: bool) {
+        self.failing.set(failing);
+    }
+    /// The graphics card reports now that the last picture was lost.
+    pub fn lose_last(&self) {
+        self.lost.set(true);
+    }
+    /// How many pictures were drawn for the monitor so far, the lost ones too.
+    pub fn draws(&self) -> usize {
+        self.draws.get()
     }
     /// The monitor refreshes `n` times. Answers how many pictures were presented. Call it outside an `App` update.
     pub fn refresh(&self, n: usize, exposed: bool) -> usize {
@@ -180,7 +200,12 @@ impl PlatformWindow for HeadlessWindow {
     fn on_close(&self, _: Box<dyn FnOnce()>) {}
     fn on_appearance_changed(&self, _: Box<dyn FnMut()>) {}
     fn draw(&self, _: &Scene) {
-        self.screen.presents.set(self.screen.presents.get() + 1);
+        self.screen.draws.set(self.screen.draws.get() + 1);
+        if self.screen.failing.get() {
+            self.screen.lost.set(true);
+        } else {
+            self.screen.presents.set(self.screen.presents.get() + 1);
+        }
     }
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.atlas.clone()
@@ -191,6 +216,12 @@ impl PlatformWindow for HeadlessWindow {
     }
     fn draws_in_software(&self) -> bool {
         self.screen.software.get()
+    }
+    fn repeats_presents(&self) -> bool {
+        !self.draws_in_software() && !self.screen.fixed_rate.get()
+    }
+    fn take_lost_picture(&self) -> bool {
+        self.screen.lost.take()
     }
 }
 

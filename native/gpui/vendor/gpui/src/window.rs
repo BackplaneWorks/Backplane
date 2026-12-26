@@ -55,6 +55,7 @@ use uuid::Uuid;
 
 mod prompts;
 
+use crate::present::PresentRetry;
 use crate::util::atomic_incr_if_not_zero;
 pub use prompts::*;
 
@@ -866,6 +867,7 @@ pub struct Window {
     active: Rc<Cell<bool>>,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    present_retry: Rc<RefCell<PresentRetry>>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
@@ -994,6 +996,7 @@ impl Window {
         let active = Rc::new(Cell::new(platform_window.is_active()));
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
+        let present_retry = Rc::new(RefCell::new(PresentRetry::default()));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let last_input_timestamp = Rc::new(Cell::new(Instant::now()));
 
@@ -1024,6 +1027,7 @@ impl Window {
             let invalidator = invalidator.clone();
             let active = active.clone();
             let needs_present = needs_present.clone();
+            let present_retry = present_retry.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
             move |request_frame_options| {
@@ -1040,9 +1044,9 @@ impl Window {
 
                 // Keep presenting the current scene for 1 extra second since the
                 // last input to prevent the display from underclocking the refresh rate.
-                // Backplane: not where the processor draws the picture (see below).
-                let must_present =
-                    request_frame_options.require_presentation || needs_present.get();
+                // Backplane: not where that is no use (`PlatformWindow::repeats_presents`).
+                let must_present = request_frame_options.require_presentation
+                    || (needs_present.get() && present_retry.borrow_mut().due());
                 let keep_refresh_rate = active.get()
                     && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
 
@@ -1061,8 +1065,7 @@ impl Window {
                 } else if must_present || keep_refresh_rate {
                     handle
                         .update(&mut cx, |_, window, _| {
-                            // A repeat costs a software renderer a whole picture on the processor.
-                            if must_present || !window.platform_window.draws_in_software() {
+                            if must_present || window.platform_window.repeats_presents() {
                                 window.present()
                             }
                         })
@@ -1071,6 +1074,11 @@ impl Window {
 
                 handle
                     .update(&mut cx, |_, window, _| {
+                        // Backplane: a lost picture is presented again, also when nothing changes any more.
+                        if window.platform_window.take_lost_picture() {
+                            window.needs_present.set(true);
+                            window.present_retry.borrow_mut().lost();
+                        }
                         window.complete_frame();
                     })
                     .log_err();
@@ -1258,6 +1266,7 @@ impl Window {
             active,
             hovered,
             needs_present,
+            present_retry,
             last_input_timestamp,
             refreshing: false,
             activation_observers: SubscriberSet::new(),
@@ -2033,6 +2042,7 @@ impl Window {
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
         self.needs_present.set(true);
+        self.present_retry.take();
 
         // Backplane patch: the frame-drawn listeners (a listener answering false is dropped; one added meanwhile is kept)
         let mut listeners = mem::take(&mut *self.frame_drawn_listeners.borrow_mut());

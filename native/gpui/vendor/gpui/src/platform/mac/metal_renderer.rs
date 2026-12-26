@@ -25,7 +25,15 @@ use metal::{
 use objc::{self, msg_send, sel, sel_impl};
 use parking_lot::Mutex;
 
-use std::{cell::Cell, ffi::c_void, mem, ptr, sync::Arc};
+use std::{
+    cell::Cell,
+    ffi::c_void,
+    mem, ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 // Exported to metal
 pub(crate) type PointF = crate::Point<f32>;
@@ -117,6 +125,8 @@ pub(crate) struct MetalRenderer {
     path_intermediate_texture: Option<metal::Texture>,
     path_intermediate_msaa_texture: Option<metal::Texture>,
     path_sample_count: u32,
+    // Backplane: a picture did not reach the screen (set here or, for a failed command buffer, on Metal's thread)
+    lost_picture: Arc<AtomicBool>,
 }
 
 #[repr(C)]
@@ -274,6 +284,7 @@ impl MetalRenderer {
             path_intermediate_texture: None,
             path_intermediate_msaa_texture: None,
             path_sample_count: PATH_SAMPLE_COUNT,
+            lost_picture: Arc::default(),
         }
     }
 
@@ -350,6 +361,11 @@ impl MetalRenderer {
         // nothing to do
     }
 
+    /// Backplane: whether a picture was lost since the last call.
+    pub fn take_lost_picture(&self) -> bool {
+        self.lost_picture.swap(false, Ordering::Relaxed)
+    }
+
     pub fn draw(&mut self, scene: &Scene) {
         let layer = self.layer.clone();
         let viewport_size = layer.drawable_size();
@@ -364,6 +380,7 @@ impl MetalRenderer {
                 "failed to retrieve next drawable, drawable size: {:?}",
                 viewport_size
             );
+            self.lost_picture.store(true, Ordering::Relaxed);
             return;
         };
 
@@ -377,7 +394,19 @@ impl MetalRenderer {
                 Ok(command_buffer) => {
                     let instance_buffer_pool = self.instance_buffer_pool.clone();
                     let instance_buffer = Cell::new(Some(instance_buffer));
-                    let block = ConcreteBlock::new(move |_| {
+                    let lost_picture = self.lost_picture.clone();
+                    // a drawable made before the layer got its present size shows a stretched picture: draw it again
+                    let texture = drawable.texture();
+                    if texture.width() != viewport_size.width.0 as u64
+                        || texture.height() != viewport_size.height.0 as u64
+                    {
+                        lost_picture.store(true, Ordering::Relaxed);
+                    }
+                    let block = ConcreteBlock::new(move |buffer: &metal::CommandBufferRef| {
+                        if matches!(buffer.status(), metal::MTLCommandBufferStatus::Error) {
+                            log::error!("the graphics card did not finish a picture");
+                            lost_picture.store(true, Ordering::Relaxed);
+                        }
                         if let Some(instance_buffer) = instance_buffer.take() {
                             instance_buffer_pool.lock().release(instance_buffer);
                         }
@@ -404,6 +433,7 @@ impl MetalRenderer {
                     let buffer_size = instance_buffer_pool.buffer_size;
                     if buffer_size >= 256 * 1024 * 1024 {
                         log::error!("instance buffer size grew too large: {}", buffer_size);
+                        self.lost_picture.store(true, Ordering::Relaxed);
                         break;
                     }
                     instance_buffer_pool.reset(buffer_size * 2);
