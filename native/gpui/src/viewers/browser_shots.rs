@@ -317,9 +317,10 @@ mod tests {
     }
     #[test] fn a_page_that_moves_by_itself_keeps_its_old_pace_and_a_person_who_acts_gets_more() {
         let mut r = rig(true, 0, 0); r.shows(9);
-        let run = |r: &mut Rig, from: u64| { let a = r.seen.len(); for n in from..from + 60 { r.draw(n); r.pass(20); } r.shows(from + 59); r.seen.len() - a };
-        let alone = run(&mut r, 10); r.asks.act(); let acting = run(&mut r, 100); r.forward();
-        assert!(alone <= 22, "at most one in 66 ms: {alone}"); assert!(acting > alone * 3 / 2, "{alone} left alone, {acting} while acting");
+        // each picture is made when the one before it is shown: how long it takes to come is the pace (a busy computer only adds to it, the median hides that)
+        let run = |r: &mut Rig, from: u64| { let mut v: Vec<Duration> = (from..from + 15).map(|n| { let t = Instant::now(); r.draw(n); r.shows(n); t.elapsed() }).collect(); v.sort(); v[7] };
+        let alone = run(&mut r, 10); r.asks.act(); r.draw(100); r.shows(100); let acting = run(&mut r, 101); r.forward();
+        assert!(alone >= ms(55), "about one in 66 ms: {alone:?}"); assert!(acting < alone * 2 / 3, "{alone:?} left alone, {acting:?} while acting");
     }
     #[test] fn a_far_line_has_two_questions_while_the_person_acts_and_a_thin_one_never() {
         let mut far = rig(true, 40, 0); far.two(); let mut n = *far.seen.last().unwrap();
