@@ -2302,9 +2302,10 @@ object DataClient {
         val slot = if (kind.startsWith("3d")) listOf(hubAddr, tid, kind, path).joinToString("|") else ""
         val begun = if (kind.isNotEmpty()) withContext(Dispatchers.Main) { plots.begin(slot) } else null
         val kept = begun?.kept.orEmpty(); val serial = begun?.serial ?: 0
+        val pages = PlotStore.pages(kind, threads.firstOrNull { it.id == tid }?.project ?: tid, path, board)
         val sendKeptChunks = has("keptChunks") && !whole && PlotStore.shows2D(kind, path)
         val keptChunks = if (sendKeptChunks) {
-            withContext(Dispatchers.Main) { plots.keptChunkHashes() }
+            withContext(Dispatchers.Main) { plots.keptChunkHashes(pages) }
         } else emptyList()
         if (kind.isNotEmpty()) withContext(Dispatchers.Main) {
             plots.watchWhole = if (keptChunks.isEmpty()) null else ({ scope.launch { runCatching { watch(tid, kind, path, board, tree, whole = true) } } })
@@ -2313,7 +2314,10 @@ object DataClient {
             catch (e: Exception) { if (kind.isNotEmpty()) withContext(Dispatchers.Main) { plots.failed(serial) }; throw e }
         if (kind.isEmpty()) return
         val keys = r.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
-        withContext(Dispatchers.Main) { plots.shown(keys.ifEmpty { PlotStore.keys(kind, r.optString("root"), path) }, serial) }
+        withContext(Dispatchers.Main) {
+            val all = keys.ifEmpty { PlotStore.keys(kind, r.optString("root"), path) }
+            plots.opened(pages, all); plots.shown(all, serial)
+        }
     }
     /** `viewer.layers`: what a press does, and what to draw; the rules are the hub's (present/viewer.rs `layer_reply`). `rows`: the layers, then a comparison's marks. */
     data class LayerRow(val layer: Int, val name: String, val on: Boolean, val active: Boolean)

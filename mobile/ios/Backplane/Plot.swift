@@ -131,6 +131,7 @@ final class PlotChunk: @unchecked Sendable {
     let alpha: Float
     // File-authored color or a tint (a fill with a width).
     let own: Bool
+    var name = "" // the hash of what is in it, when the hub gave one
     var caps: [Float] = []
     var tris: [Float] = []
     var pieces: [Piece] = []
@@ -601,11 +602,29 @@ struct HeldPieces<T> {
 }
 
 /// 2D pieces by the hash of what is in them (`keptChunks`): a watch names them, and the hub sends a piece it was named as its hash alone.
+/// Names go up the line, 19 bytes each: a watch names only what the last picture of its own page had.
 struct KeptPieces<T> {
+    private var pictures: [String: [String]] = [:], seen: [String] = [] // by the hub's key of the plot
+    private var plots: [String: String] = [:], pages: [String] = []     // the plot a page showed last
     private var all: [String: T] = [:], order: [String] = []
     private let most: Int
     init(most: Int = 1024) { self.most = most }
-    var names: [String] { order }
+    mutating func picture(_ key: String, _ names: [String]) {
+        pictures[key] = names; seen.removeAll { $0 == key }; seen.append(key)
+        while seen.count > 16 { pictures[seen.removeFirst()] = nil }
+    }
+    /// The hub answered a page's watch with the keys of its plots.
+    mutating func opened(_ pages: [String], _ keys: [String]) {
+        for p in pages {
+            guard let key = keys.first(where: { $0.hasPrefix(p.prefix { $0 != "|" } + "|") }) else { continue }
+            plots[p] = key; self.pages.removeAll { $0 == p }; self.pages.append(p)
+        }
+        while self.pages.count > 64 { plots[self.pages.removeFirst()] = nil }
+    }
+    func names(_ pages: [String]) -> [String] {
+        var had = Set<String>()
+        return pages.flatMap { plots[$0].flatMap { pictures[$0] } ?? [] }.filter { all[$0] != nil && had.insert($0).inserted }
+    }
     /// One picture: its new pieces are kept, and the ones it only names are answered. Those are looked up first: a big board's new pieces
     /// may push out the very ones it names.
     mutating func take(_ fresh: [(String, T)], named: [String]) -> [String: T] {
@@ -649,7 +668,8 @@ final class PlotStore {
     @ObservationIgnored private var parked: [(key: String, o: [String: Any]?, f: PlotFrame?)] = []
     /// Content-addressed 2D chunk cache (`keptChunks`) surviving board/tab switches.
     @ObservationIgnored private var kept2D = KeptPieces<PlotChunk>()
-    func keptChunkHashes() -> [String] { kept2D.names }
+    func keptChunkHashes(_ pages: [String]) -> [String] { kept2D.names(pages) }
+    func opened(_ pages: [String], _ keys: [String]) { kept2D.opened(pages, keys) }
     /// Watches the view on show again without naming pieces: set by a watch that named some, used once when one of them is not here after all
     @ObservationIgnored var watchWhole: (() -> Void)?
     /// This view's cached model (MeshDisk), drawn once the hub names its key among the view's
@@ -703,6 +723,16 @@ final class PlotStore {
         case "board", "schematic", "gerbers", "split": return true
         case "3d", "3d-bare", "3d-full": return path.isEmpty || path.hasSuffix(".kicad_pcb")
         default: return false
+        }
+    }
+    /// The pages whose last picture a watch may name pieces of: the first part of the plot's key (0 board, 1 schematic), the project (its
+    /// threads show the same boards) and the file. A board's page and its 3D are one; the hub shows Gerbers as a board, on a page of their own.
+    nonisolated static func pages(kind: String, project: String, path: String, board: String) -> [String] {
+        switch kind {
+        case "split": return ["1|\(project)|", "0|\(project)|\(board)"]
+        case "schematic": return ["1|\(project)|\(path)"]
+        case "gerbers": return ["0|\(project)|\(path)|gerbers"]
+        default: return ["0|\(project)|\(path)"]
         }
     }
     /// The keys a view shows by the hub's rule (kicad/watch.rs `key`), for a hub that does not answer them.
@@ -823,6 +853,7 @@ final class PlotStore {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard gen == self.generation else { return }
+                    for (i, h) in hashes { cs[i]?.name = h }
                     let named = self.kept2D.take(hashes.compactMap { i, h in cs[i].map { (h, $0) } }, named: refs.compactMap { $0 as? String })
                     let from = self.held.of(base)
                     for (i, r) in refs.enumerated() {
@@ -842,6 +873,7 @@ final class PlotStore {
                     }
                     let all = cs.compactMap { $0 }
                     self.held.keep(key, all) // the hub's deltas count on what it sent, shown or not
+                    self.kept2D.picture(key, all.compactMap { $0.name.isEmpty ? nil : $0.name })
                     let f = PlotFrame(key: key, fam: fam, box: box, edge: edge, thick: thick, chunks: all, fresh: fresh, none: "", at: Date())
                     switch self.wanted(key) {
                     case .some(true): self.frame = f; self.keepFrame()

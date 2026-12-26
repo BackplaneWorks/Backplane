@@ -58,7 +58,28 @@ class PlotStoreGateTest {
         val kept = KeptPieces<String>(3)
         assertEquals(emptyMap<String, String>(), kept.take(listOf("a" to "A", "b" to "B", "c" to "C"), emptyList()))
         assertEquals("one never held is not made up", mapOf("a" to "A", "b" to "B"), kept.take(listOf("d" to "D", "e" to "E"), listOf("a", "b", "x")))
-        assertEquals("the least used go", listOf("b", "d", "e"), kept.names())
+        kept.picture("0|/p|a", listOf("a", "b", "d", "e")); kept.opened(listOf("0|p|a"), listOf("0|/p|a"))
+        assertEquals("the least used went, and what is gone is not named", listOf("b", "d", "e"), kept.names(listOf("0|p|a")))
+    }
+
+    @Test fun aWatchNamesOnlyItsOwnPagesPieces() {
+        val kept = KeptPieces<String>()
+        val big = (0 until 900).map { "%016x".format(it) }; val small = listOf("%016x".format(5000), big[3]); val sch = listOf("%016x".format(6000))
+        kept.take((big + small + sch).distinct().map { it to "x" }, emptyList())
+        fun page(kind: String, path: String = "", board: String = "", project: String = "p") = PlotStore.pages(kind, project, path, board)
+        assertEquals("nothing was seen yet", emptyList<String>(), kept.names(page("board")))
+        kept.opened(page("board"), listOf("0|/p|")); kept.picture("0|/p|", big)
+        kept.opened(page("board", "small.kicad_pcb"), listOf("0|/p|/p/small.kicad_pcb")); kept.picture("0|/p|/p/small.kicad_pcb", small)
+        kept.opened(page("schematic"), listOf("1|/p|")); kept.picture("1|/p|", sch)
+        assertEquals("a small board after a big one", small, kept.names(page("3d", "small.kicad_pcb")))
+        assertEquals("the board's page and its 3D are one", big, kept.names(page("3d")))
+        assertEquals("a board not seen yet", emptyList<String>(), kept.names(page("board", "new.kicad_pcb")))
+        assertEquals("another project", emptyList<String>(), kept.names(page("board", project = "q")))
+        assertEquals("schematic and board side by side", (sch + small).toSet(), kept.names(page("split", board = "small.kicad_pcb")).toSet())
+        kept.opened(page("gerbers"), listOf("0|/p|/p/mfg")); kept.picture("0|/p|/p/mfg", sch)
+        assertEquals("Gerbers have a board's key and their own page", listOf(sch, big), listOf(kept.names(page("gerbers")), kept.names(page("board"))))
+        kept.opened(page("3d"), listOf("2|/p|", "0|/p|")); kept.picture("0|/p|", small)
+        assertEquals("after a save the new picture counts", small, kept.names(page("board")))
     }
 
     @Test fun onlyAViewWithA2dPlotNamesPieces() {

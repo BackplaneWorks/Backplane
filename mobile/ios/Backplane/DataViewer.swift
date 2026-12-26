@@ -83,13 +83,17 @@ extension DataClient {
         var serial = 0
         if !kind.isEmpty { let b = plots.begin(slot); serial = b.serial; if !b.kept.isEmpty { p["kept"] = b.kept } }
         if !kind.isEmpty { plots.watchWhole = nil }
+        let pages = PlotStore.pages(kind: kind, project: threads.first { $0.id == thread }?.project ?? thread, path: path, board: board)
         if has("keptChunks") && !whole && PlotStore.shows2D(kind: kind, path: path) {
-            let names = plots.keptChunkHashes(); p["keptChunks"] = names
+            let names = plots.keptChunkHashes(pages); p["keptChunks"] = names
             if !names.isEmpty { plots.watchWhole = { [weak self] in Task { try? await self?.watch(thread, kind: kind, path: path, board: board, tree: tree, whole: true) } } }
         }
         do {
             let r: DWatch = try await call("viewer.watch", p)
-            if !kind.isEmpty { plots.shown(r.keys.isEmpty ? PlotStore.keys(kind: kind, root: r.root, path: path) : r.keys, of: serial) }
+            if !kind.isEmpty {
+                let keys = r.keys.isEmpty ? PlotStore.keys(kind: kind, root: r.root, path: path) : r.keys
+                plots.opened(pages, keys); plots.shown(keys, of: serial)
+            }
         } catch { if !kind.isEmpty { plots.failed(of: serial) }; throw error }
     }
     func layers(_ kind: String, present: UInt32, own: UInt32, focus: String, action: String = "", value: String = "") async -> DLayers? {
