@@ -329,6 +329,24 @@ pub fn pack(_c: &Conn, v: &Value) -> Message { Message::Binary(cbor::encode(v).i
 /// Coalescing window for `view.changed` notices after a log/view change: 50 ms when pictures are cheap,
 /// scaling up with the last picture's cost (capped at 500 ms) so heavy rooms/views do not starve clicks or GPU frames.
 pub fn change_gap(cost: Duration) -> Duration { cost.clamp(Duration::from_millis(50), Duration::from_millis(500)) }
+/// A request that takes longer than this no longer holds back what else is for its client.
+const SLOW: Duration = Duration::from_secs(1);
+/// While a request of this connection runs past `SLOW` (an editor opening a project of another machine): what is queued for the client and the
+/// heartbeat go out all the same, until `done`; the requests of `beside::LIST` do not hold the loop in the first place.
+/// What a quick request brings about still comes after its answer. Some(end): the connection is over (the request itself still runs to its end, as before).
+async fn meanwhile<S>(done: &tokio::sync::Notify, tx: &mut S, outbox: &mut hub::Outbox, beat: &mut tokio::time::Interval, enc: impl Fn(&Value) -> Message) -> Option<Result<()>>
+where S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin {
+    tokio::select! { biased; _ = done.notified() => return None, _ = tokio::time::sleep(SLOW) => {} }
+    loop {
+        let m = tokio::select! {
+            biased;
+            _ = done.notified() => return None,
+            f = outbox.recv() => match f { Some(hub::Out::Value(v)) => enc(&v), Some(hub::Out::Raw(b)) => Message::Binary(b.into()), Some(hub::Out::Close) | None => return Some(Ok(())) },
+            _ = beat.tick() => enc(&json!({"t":"hb"})),
+        };
+        if let Err(e) = tx.send(m).await { return Some(Err(e.into())) }
+    }
+}
 /// `token` is the verified credential from `require_http_auth` (`AuthGrant.token`).
 /// `z`: the frame codec the request asked for and this hub has (wire/z.rs), None for frames as they are.
 /// `term_text`: the window reads terminal output as a string (`tb=1`, term/frame.rs); one that does not say so gets numbers.
@@ -351,7 +369,8 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     if !hub.admit_blocking(conn.client, token.clone()).await { return Ok(()) }
     tx.send(pack(&conn, &greeting)).await?;
     tx.arm(); // the greeting went as it is: what follows is compressed (when a codec was chosen)
-    let pack=|c:&Conn,v:&Value| if up {Message::Binary(cbor::encode_view(v))} else {self::pack(c,v)};
+    let enc = |v: &Value| Message::Binary(if up { cbor::encode_view(v) } else { cbor::encode(v).into() });
+    let pack = |_: &Conn, v: &Value| enc(v);
     if let Some(info) = hub.view_info_frame() { tx.send(pack(&conn, &info)).await?; }
     let mut changes = hub.changed.subscribe();
     let mut paras = hub.paras.grew.subscribe();
@@ -379,7 +398,13 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let v = match decode(&m) { None => continue, Some(Err(reply)) => { tx.send(pack(&conn, &reply)).await?; continue } Some(Ok(v)) => v };
                 let view_request = v.get("m").and_then(Value::as_str).is_some_and(|m| m.starts_with("view."));
                 let asked = std::time::Instant::now();
-                let out = match beside.as_mut() { Some(b) => b.request(&hub, &mut conn, &v).await, None => hub.request(&mut conn, &v).await };
+                let ask = async { match beside.as_mut() { Some(b) => b.request(&hub, &mut conn, &v).await, None => hub.request(&mut conn, &v).await } };
+                let out = if view_request { ask.await } else {
+                    let done = tokio::sync::Notify::new();
+                    let (out, end) = tokio::join!(async { let out = ask.await; done.notify_one(); out }, meanwhile(&done, &mut tx, &mut outbox, &mut beat, enc));
+                    if let Some(end) = end { return end }
+                    out
+                };
                 for f in out { tx.send(pack(&conn, &f)).await?; }
                 if view_request { cost = asked.elapsed(); notified_rev = conn.lastrev; due = None; (grew, grew_told) = (false, false); }
                 else if !conn.view_id.is_empty() {
