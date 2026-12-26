@@ -60,7 +60,9 @@ impl RpcHandler for ProgressRpc {
             if !super::known_root(hub, std::path::Path::new(&pro).parent().and_then(|p| p.to_str()).unwrap_or(""), "").await { return err("not in a project this hub knows") }
             let Some(gui) = embed::gui_route(&pro) else { return err("KiCad is not running") };
             // on KiCad's events socket: a load the hub's own ShowFrame started holds the main socket until it ends (bp.12)
-            let mut ev = gui.clone(); ev.sock = format!("{}.events", gui.sock);
+            // (KiCad Blood takes it on the main socket also while it works. On the other it would wait behind the hub's own NextEvents, one
+            // request at a time to a socket: up to 25 s for a job that tells nothing until it ends)
+            let mut ev = gui.clone(); if gui.mode != "blood" { ev.sock = format!("{}.events", gui.sock); }
             let o = embed::gui_call(&ev, "kiapi.backplane.embed.CancelProgress", json!({"id": p["id"].as_u64().unwrap_or(0)})).await;
             if o["ok"].as_bool().unwrap_or(false) { vec![json!({"t":"reply","id":id,"ok":true,"result":o["message"].clone()})] } else { err(&format!("CancelProgress: {}", o["error"].as_str().unwrap_or(""))) }
         })
