@@ -133,4 +133,10 @@ class VoiceUploadTest {
             val did = ArrayList<String>(); HubSession.endOld({ did.add(it); there }) { did.add("stop") }; assertEquals(want, did)
         }
     }
+    /** The line fell and the button was pressed to stop: that press starts nothing, the next one does. */
+    @Test fun aStopThatCameLateStartsNothing() {
+        val l = LateStop(); assertFalse("nothing fell", l.takes("a", 500))
+        l.off("a", 10_000); assertFalse("another thread", l.takes("b", 10_100)); assertTrue(l.takes("a", 10_900)); assertFalse("pressed again it starts", l.takes("a", 10_950))
+        l.off("a", 20_000); assertFalse("a second later it starts", l.takes("a", 21_000))
+    }
 }

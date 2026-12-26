@@ -2839,8 +2839,9 @@ struct DataThreadView: View {
                     Image(systemName: on ? "mic.fill" : "mic").font(.system(size: 16)).foregroundStyle(on ? BackplaneDesign.bad : BackplaneDesign.dim).frame(width: 40, height: 40).dbox(fill: BackplaneDesign.panel)
                         .contentShape(Rectangle())
                         .onTapGesture { micPress() }
-                        .onLongPressGesture(minimumDuration: 0.4, perform: { if !on { micPress(); holdStarted = true } }, onPressingChanged: { pressing in
-                            if !pressing && holdStarted { holdStarted = false; client.voice.sendOnEnd(id); micPress() }
+                        .onLongPressGesture(minimumDuration: 0.4, perform: { if !on, micPress() { client.voice.holding = id } }, onPressingChanged: { pressing in
+                            if pressing { client.voice.holding = nil } // one whose view went away was never let go
+                            else if client.voice.holding == id { client.voice.holding = nil; client.voice.sendOnEnd(id); micPress() }
                         })
                         .accessibilityAddTraits(.isButton).accessibilityLabel(streamed(Tr.t(on ? "Stop dictation" : "Dictate"))).accessibilityIdentifier("data.mic")
                 }
@@ -2893,10 +2894,9 @@ struct DataThreadView: View {
                 .buttonStyle(.plain).accessibilityLabel(Tr.t("Cancel reply")).accessibilityIdentifier("data.reply.drop")
         }.fixedSize(horizontal: false, vertical: true).padding(.trailing, 2).dbox(fill: BackplaneDesign.panel)
     }
-    @State private var holdStarted = false
-    private func micPress() {
+    @discardableResult private func micPress() -> Bool {
         let at = ComposerHandle.view.map { VoiceEdit.chars(text, utf16: $0.selectedRange.location) } ?? VoiceEdit.count(text)
-        client.voice.press(id, draft: text, caret: at)
+        return client.voice.press(id, draft: text, caret: at)
     }
     /// The approval a tapped notification is for is in this list, so it is gone to and not the end. (One that never comes, or is another thread's, stops nothing.)
     private var asking: Bool { let e = "ask:" + client.pendingAsk; return !client.pendingAsk.isEmpty && list.contains { $0.id == e } }

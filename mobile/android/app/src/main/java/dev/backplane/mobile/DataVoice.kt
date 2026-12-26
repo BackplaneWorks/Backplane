@@ -84,6 +84,7 @@ object DataVoice {
     fun press(tid: String) {
         if (recorder.sending(tid)) return // its last words are still on their way
         if (on(tid) || (recorder.active && recorder.thread == tid)) { stop(tid); return }
+        if (late.takes(tid, System.nanoTime() / 1_000_000)) return
         val link = DataClient.link ?: return
         val tf = DataClient.field(tid)
         val caret = VoiceText.length(tf.text.substring(0, tf.selection.start.coerceIn(0, tf.text.length)))
@@ -93,7 +94,8 @@ object DataVoice {
             try {
                 withTimeoutOrNull(6000) { while (askOld()) delay(300) } // it records already; a start beside the old session is refused
                 val path = DataClient.call("voice.start", JSONObject().put("thread", tid).put("draft", tf.text).put("caret", caret)).optString("path")
-                if (path.isEmpty()) recorder.gone() else recorder.address(path)
+                // a recording begun while the line was away is dropped as the app dials again: the hub must not go on listening to nobody
+                if (path.isEmpty()) recorder.gone() else if (!recorder.address(path)) tellStop(tid)
             } catch (e: Exception) { recorder.gone(); local(tid, e.message ?: Msg.android_dictation_failed) }
         }
     }
@@ -117,6 +119,8 @@ object DataVoice {
         val tid = recorder.thread; if (!recorder.active && !recorder.busy) return
         // always on: nobody may have spoken, and a line that goes for a moment is no news
         if (!recorder.always) lost.add(tid)
+        late.off(tid, System.nanoTime() / 1_000_000)
+        if (holdStarted == tid) holdStarted = null // letting go later would leave the mark to send, and the next dictation would go by itself
         recorder.drop(); ended(tid); sendOnEnd.remove(tid); views[tid]?.let { show(tid, JSONObject(it.toString()).put("on", false)) }
     }
     /** A chip, the ask's buttons or the fix field's Save: the hub's action with the draft as it is now. */
@@ -163,6 +167,7 @@ object DataVoice {
     private fun sendHeld(tid: String) {
         if (!recorder.sending(tid) && sendOnEnd.remove(tid)) command(tid, "send", 0, JSONObject((meta[tid] ?: JSONObject()).toString()).put("via", "hold"))
     }
+    private val late = LateStop()
     private val sendOnEnd = HashSet<String>(); private var holdStarted: String? = null
     /** Always on (the hub's always.rs), while the app is open: this phone runs it; Settings has it on; why it is paused; the thread open now. */
     var always by mutableStateOf(false); private set

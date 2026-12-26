@@ -119,6 +119,19 @@ final class VoiceUpload {
     }
 }
 
+/// A lost connection turns the microphone off, and the same button then starts. A press just after that was meant to stop: it is taken once, so nothing
+/// is recorded that nobody asked for and the note about the lost words stays.
+struct LateStop {
+    /// Seconds: longer than it takes to press what was seen, shorter than to read the note and start again.
+    static let within = 1.0
+    private var thread = "", at = -Double.infinity
+    mutating func off(_ t: String, now: Double) { thread = t; at = now }
+    mutating func takes(_ t: String, now: Double) -> Bool {
+        guard t == thread, now - at < Self.within else { return false }
+        at = -.infinity; return true
+    }
+}
+
 /// The voice session the hub has for this phone, as the views it pushes say. Always-on starts again only when there is none and no last words are on their
 /// way: the stop those bring with them would end the new session, and the hub refuses a second one beside the first. The end of a session whose connection
 /// is gone is pushed to nobody: after a reconnect the phone asks (`ask`) until that thread's view is off.
