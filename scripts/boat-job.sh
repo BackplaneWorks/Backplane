@@ -12,7 +12,7 @@
 # The job folder is $XDG_STATE_HOME/backplane/boat/jobs/<job> (~/.local/state/...); the first and last lines say it ("logs <folder>").
 # --size, --idle, --exclude and --no-reuse are accepted from the launcher this replaces (removed in 3a37a3e8c3) and ignored: the pool's boxes have one
 # size (BP_BOAT_TYPE), stop when idle, and keep their disk between jobs (apt installs, $HOME, ~/target), unlike that launcher's one-off sandboxes.
-# Exit: the command's own code (200 becomes 1: it means "every box busy" to the lease); 124 timed out; 75 no lease within --wait; 99 the command passed but an artifact could not be copied back (the line was dead, twice); 98 no box could be used.
+# Exit: the command's own code (200 and 201 become 1: to the lease they mean "every box busy" and "not this box"); 124 timed out; 75 no lease within --wait; 94 three boxes could not be had, probably a fault on this side; 99 the command passed but an artifact could not be copied back (the line was dead, twice); 98 no box could be used.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib-boat.sh"; BO_HERE=$HERE
 say() { echo "boat-job: $*" >&2; }
@@ -43,7 +43,8 @@ if [ -z "${BP_BOAT_IDX:-}" ]; then
   # A competing waiter may win the race back to bo_try, so keep one deadline.
   start=$(python3 -I -c 'import time; print(time.monotonic())') || exit 98
   while :; do
-    bo_try "$0" "${ARGS[@]}" & child=$!; wait "$child"; rc=$?; child=
+    { bo_try "$0" "${ARGS[@]}"; rc=$?; echo "${BO_BAD:-}" > "$BJ_PIDFILE.bad"; exit "$rc"; } & child=$!; wait "$child"; rc=$?; child=
+    BO_BAD=$(cat "$BJ_PIDFILE.bad" 2>/dev/null); rm -f "$BJ_PIDFILE.bad"
     [ "$rc" = 200 ] || { rm -f "$BJ_PIDFILE"; exit "$rc"; }
     python3 -I - "$(bo_dir)" "${BP_BOAT_POOL:-2}" "$WAIT" "$start" "$$" "${BP_BOAT_COOLDOWN:-300}" <<'PYWAIT' &
 import fcntl, os, sys, time
@@ -87,7 +88,7 @@ root=$(git rev-parse --show-toplevel) || exit 98
 i=$BP_BOAT_IDX; unset BP_BOAT_IDX; job="$(date +%s)-$$"
 OUT=${XDG_STATE_HOME:-$HOME/.local/state}/backplane/boat/jobs/$job; mkdir -p "$OUT/artifacts" || exit 98
 echo "job $job: logs and artifacts in $OUT"
-id=$(bo_box "$i") || { [ $? = 2 ] && { say "no box"; exit 98; }; bo_fault "$i" "bp-build-$i cannot be used"; exit 200; }
+id=$(bo_box "$i") || { [ $? = 2 ] && { say "no box${id:+: $id}"; exit 98; }; bo_fault "$i" "bp-build-$i cannot be used"; exit; }
 say "running on Boat bp-build-$i ($id): $*"
 pid=; rc=; cancelled=
 finish() {   # however the run ended: artifacts back, the lease's box left to stop when idle
@@ -120,6 +121,6 @@ wait "$pid"; rc=$?; pid=
 case "$rc" in
   124) say "timed out after $TIMEOUT s" ;;
   97) say "lost the connection to $id and could not get it back" ;;
-  200) say "the command exited 200; reported as 1"; rc=1 ;;
+  200|201) say "the command exited $rc; reported as 1"; rc=1 ;;
 esac
 finish

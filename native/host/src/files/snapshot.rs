@@ -494,7 +494,7 @@ async fn work_tree_with_status(
         run_full_add(top, &idx, big).await.map_err(fail)?;
         mode = "full";
     }
-    if keep && !own.beside {
+    if keep && own.beside.is_none() {
         turn_stamps().lock().unwrap_or_else(|x| x.into_inner()).insert(idx.clone(), want_turn_stamp);
     }
     if !big.is_empty() {

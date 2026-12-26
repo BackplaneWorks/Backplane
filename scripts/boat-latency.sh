@@ -3,6 +3,7 @@
 # Needs scripts/boat-build.sh first (the client) and the Rust hub binary (HUB_BIN, default test/hubbin/backplane-hub, uploaded with
 # --include-file). Synthetic events from test/perf/gen_log.py (EVENTS, default 6000: about 40 threads). Output: build/gpui-latency/.
 set -u
+[ "$(id -un)" = user ] || { echo "boat-latency.sh: not a Boat sandbox (user $(id -un)); refusing" >&2; exit 3; }
 V=build/gpui-latency; mkdir -p $V; : > $V/results.txt
 BIN=$PWD/build/gpui-target/release/backplane-gpui; export BACKPLANE_GPUI_ASSETS=$PWD/build/gpui-artifacts/assets
 HUB=${HUB_BIN:-$PWD/test/hubbin/backplane-hub}; chmod +x test/hubbin/* 2>/dev/null

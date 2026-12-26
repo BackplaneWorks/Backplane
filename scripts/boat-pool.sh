@@ -30,7 +30,7 @@ case "${1:-status}" in
       while read -r n id st _; do live "$st" || continue
         if leased "$n"; then echo "bp-build-$n ($id): in use: skipped (its job cleaned it first)"; continue; fi
         out=$(exec 9> "$d/boat.$n"; flock -n 9 || { echo "taken by a job just now: skipped"; exit 0; }
-          bo_b exec "$id" --json --timeout 120 -- bash -c "$(cat "$HERE/boat-agents-clean.sh")" 2>/dev/null | bo_py 'import sys,json
+          bo_b exec "$id" --json --timeout 120 -- env BP_BOX_CLEAN=1 bash -c "$(cat "$HERE/boat-agents-clean.sh")" 2>/dev/null | bo_py 'import sys,json
 d=json.load(sys.stdin); sys.stdout.write((d.get("stderr") or "") + "exit %s" % d.get("exitCode"))')
         echo "bp-build-$n ($id): ${out:-no answer}"; case "$out" in *"exit 0"|*skipped) ;; *) bad=1;; esac
       done < <(boxes); exit $bad ;;

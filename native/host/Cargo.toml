@@ -52,6 +52,7 @@ tiny-skia = "0.11.4"
 # text as paths. "raster-images" for the pictures placed in a schematic.
 resvg = { version = "0.45.0", default-features = false, features = ["raster-images"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sha1 = "0.10"
 sha2 = "0.10"
 ed25519-compact = { path = "vendor/ed25519-compact", default-features = false }
 aes-gcm = "0.10"

@@ -19,7 +19,8 @@ case " $* " in *" --no-cut "*) [ -n "${BACKPLANE_DEV_STATUS:-}" ] || ST=$DEV/BUI
 # compiling together and filling RAM. This script runs again inside the slot (BQ_HELD); nothing it leaves behind can keep the slot.
 if [ -z "${BQ_HELD:-}" ]; then . "$HERE/lib-buildslot.sh"; export BQ_HELD=1
   queued() { mkdir -p "$DEV"; printf '{"phase":"building","text":"Queued behind %s local builds","done":0,"total":0}\n' "${1:-other}" > "$ST"; }
-  bo_ready && export BQ_OFFLOAD=1   # every slot taken: queue locally; a Boat box when eligible (lib-buildslot.sh bq_offload_now)
+  bq_boat && export BQ_OFFLOAD=1   # every slot taken: queue locally; a Boat box when eligible (lib-buildslot.sh bq_offload_now)
+  [ "$(bq_slots)" != 0 ] || [ -n "${BQ_OFFLOAD:-}" ] || [ -n "${BQ_MAIN:-}" ] || { echo "dev-build: BUILD_SLOTS=0, and Boat is off, or boat, rsync or flock is missing: not waiting forever" >&2; exit 2; }
   bq_run queued "$0" "$@"; rc=$?; rm -f "$ST"; exit $rc; fi
 . "$HERE/lib-buildslot.sh"; bp_notmp_target "${HOST_TARGET:-}" && bp_notmp_target "${GPUI_TARGET:-}" || exit 1   # lane temp and target dirs are on disk (lib-bptmp.sh)
 declare -A KEY SKIP   # the gate's suite keys; read by the smoke start on every path (a Boat build has none: `${KEY[hub]:-}` on an undeclared name is an unbound variable under set -u)
@@ -128,10 +129,10 @@ buildall() {
 # comes back into $LOG, and the programs are copied back to $HT/$GT/$VT/$UT/$PROFILE, hashed on the box and again here. The stage, the smoke start and the publish below stay local.
 boat_core() {
   BJOB="$(date +%s)-$$"; mark "boat"; local pullcef=0 ver RT body rc PULL f
-  BOXID=$(bo_box "$BX") || { [ $? = 2 ] && { bo_down "no box"; exit 98; }; bo_fault "$BX" "bp-build-$BX cannot be used"; exit 200; }
+  BOXID=$(bo_box "$BX") || { [ $? = 2 ] && { rc=$BOXID; BOXID=; bo_down "no box${rc:+: $rc}"; exit 98; }; BOXID=; bo_fault "$BX" "bp-build-$BX cannot be used"; exit; }
   bo_say "all build slots are busy: $([ "$GATE" = 1 ] && echo 'testing and ')building on Boat bp-build-$BX ($BOXID)"
   bo_keep "$BX" "$BOXID" "$BJOB"
-  bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_fault "$BX" "could not copy the worktree to $BOXID"; exit 200; }
+  bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_fault "$BX" "could not copy the worktree to $BOXID"; exit; }
   if [ -n "$FEATURES" ]; then ver=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";.*/\1/p' "$ROOT/native/gpui/src/viewers/cef.rs" | head -1); RT=${XDG_CACHE_HOME:-$HOME/.cache}/backplane/cef-runtime/$ver
     { [ -f "$RT/libcef.so" ] && [ -f "$RT/icudtl.dat" ]; } || pullcef=1; fi   # the Chromium runtime is already cached here, or it comes back with the window
   body="export BP_REMOTE_CORE=1 BQ_HELD=1 BACKPLANE_DEV_PROFILE=${BACKPLANE_DEV_PROFILE:-} BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BACKPLANE_DEV_VERSION=$BACKPLANE_DEV_VERSION BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
@@ -139,7 +140,7 @@ boat_core() {
   [ "$GATE" = 0 ] || body+=" BP_GATE_TEST_SECS=$test_secs BP_TEST_REPORT_COMPILER=1"
   body+=" HOST_TARGET=\$HOME/target/native-host GPUI_TARGET=\$HOME/target/native-gpui VOICE_TARGET=\$HOME/target/native-voice GUARD_TARGET=\$HOME/target/native-guard"$'\n'"exec bash ~/ws/src/scripts/dev-build.sh$([ "$GATE" = 1 ] && echo ' --gate') --no-cut"
   bo_run "$BOXID" "$BJOB" "" "$body" > "$LOG" 2>&1; rc=$?
-  [ "$rc" = 98 ] && { bo_fault "$BX" "the build could not run on $BOXID"; exit 200; }
+  [ "$rc" = 98 ] && { bo_fault "$BX" "the build could not run on $BOXID"; exit; }
   [ "$rc" = 0 ] || fail "$(phase)"
   grep -E '^(gate: |build: |time: (compiling tests|testing) )' "$LOG"
   if [ "$GATE" = 1 ] && [ "${ok:-0}" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ] && grep -Fxq "gate-compiler: $GATE_COMPILER" "$LOG"; then for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] || { g=$(grep "^gate: $k tests" "$LOG" | tail -1); case "$g" in *" 0 failed"*) gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$g (on Boat bp-build-$BX)";; esac; }; done; fi

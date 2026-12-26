@@ -3,6 +3,7 @@
 # Run ON the sandbox by scripts/boat-pool.sh (`boat-pool.sh base`), which then saves it as the snapshot `bp-build-base`; every pool box starts from that snapshot,
 # so a build never installs anything. No secrets are read or written here. Safe to run again.
 set -eu
+[ "$(id -un)" = user ] || { echo "boat-base.sh: not a Boat sandbox (user $(id -un)); refusing" >&2; exit 3; }
 RUST=${BP_BOAT_RUST:-stable}; SCCACHE=${BP_BOAT_SCCACHE:-v0.10.0}
 export DEBIAN_FRONTEND=noninteractive
 sudo -n apt-get update -qq --allow-releaseinfo-change   # a PPA of the Boat image renamed its Label (Nov 21): accept it, not fail
