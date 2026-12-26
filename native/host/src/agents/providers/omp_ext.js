@@ -78,7 +78,7 @@ const connect = async (pi, server, url, config = null) => {
     pi.on('session_start', (_e, ctx) => ctx.ui.notify(who + ' are not available: ' + String(e && e.message || e), 'warning'));
     return;
   }
-  for (const t of tools) {
+  return () => { for (const t of tools) {
     pi.registerTool({
       name: 'mcp__' + server + '__' + t.name, label: server + '/' + t.name,
       description: t.description || (server + ': ' + t.name),
@@ -89,7 +89,7 @@ const connect = async (pi, server, url, config = null) => {
         return { content: Array.isArray(r.content) ? r.content : [{ type: 'text', text: JSON.stringify(r) }], isError: !!r.isError };
       },
     });
-  }
+  } };
 };
 export default async function (pi) {
   const url = process.env.BACKPLANE_OMP_MCP || '';
@@ -97,6 +97,8 @@ export default async function (pi) {
   const parts = process.env.BACKPLANE_OMP_PCBPARTS || '';
   const servers = JSON.parse(process.env.BACKPLANE_OMP_SERVERS || '[]');
   delete process.env.BACKPLANE_OMP_SERVERS;
-  await Promise.all([connect(pi, 'backplane', url), parts ? connect(pi, 'pcbparts', parts) : null,
+  // asked at the same time, registered in one order whoever answers first: the request's front, and the prompt cache, stay the same
+  const add = await Promise.all([connect(pi, 'backplane', url), parts ? connect(pi, 'pcbparts', parts) : null,
     ...servers.map(server => connect(pi, server.name, server.url, server))]);
+  for (const register of add) register?.();
 }

@@ -265,7 +265,7 @@ pub(super) enum Permission {
 
 pub struct Parked { pub thread: String, pub tool: String, pub input: Value, pub id: Value, pub tx: oneshot::Sender<String> }
 
-pub struct Mcp { pub port: u16, pub(crate) secret: String, ag: Weak<Agents>, tools: Vec<Value>, sem: Arc<Semaphore> }
+pub struct Mcp { pub port: u16, pub(crate) secret: String, ag: Weak<Agents>, tools: Vec<Value>, sem: Arc<Semaphore>, /** the parts server at our own address (mcpx/parts.rs) */ pub parts: Arc<crate::mcpx::parts::Parts> }
 
 impl Mcp {
     pub async fn start(ag: &Arc<Agents>) -> anyhow::Result<Arc<Mcp>> {
@@ -296,7 +296,8 @@ impl Mcp {
         let port = l.local_addr()?.port();
         let all: Value = serde_json::from_str(TOOLS_JSON)?;
         let tools: Vec<Value> = all["result"]["tools"].as_array().cloned().unwrap_or_default().into_iter().filter(|t| IMPLEMENTED.contains(&sv(t, "name"))).collect();
-        let m = Arc::new(Mcp { port, secret, ag: Arc::downgrade(ag), tools, sem: Arc::new(Semaphore::new(MAX_CONNS)) });
+        let parts = Arc::new({ let h = home.clone(); tokio::task::spawn_blocking(move || crate::mcpx::parts::Parts::load(&h)).await? });
+        let m = Arc::new(Mcp { port, secret, ag: Arc::downgrade(ag), tools, sem: Arc::new(Semaphore::new(MAX_CONNS)), parts });
         if m.port != want_port || saved["secret"].as_str() != Some(m.secret.as_str()) {
             let (file, body) = (home.join("mcp").join("endpoint.json"), json!({"port": m.port, "secret": m.secret}).to_string());
             let _ = tokio::task::spawn_blocking(move || { let _ = std::fs::create_dir_all(file.parent().unwrap_or(std::path::Path::new("."))); let _ = std::fs::write(&file, body); }).await;
@@ -403,6 +404,7 @@ impl Mcp {
             trace(port, cid, &format!("head {method} {} clen={clen} chunked={chunked} close={close} got={}", target.split('?').next().unwrap_or(""), buf.len() - head_len));
             let (path, query) = target.split_once('?').unwrap_or((&target, ""));
             let seg = path.strip_prefix("/mcp/").unwrap_or("");
+            let (seg, parts) = match seg.strip_suffix("/parts") { Some(s) => (s, true), None => (seg, false) }; // the parts server, by the same key
             // the key rides in `Authorization: Bearer` (Codex: its argv never carries it, F-009) or, for a client that can only hold a URL, in `?k=`
             let k = if bearer.is_empty() { query.split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("") } else { bearer.as_str() };
             if seg.is_empty() || !same(k, &mcp_key(&self.secret, seg)) {
@@ -464,6 +466,11 @@ impl Mcp {
                 trace(port, cid, &format!("405 {method} seg={seg}"));
                 let msg = if method == "HEAD" { String::new() } else { error(&Value::Null, -32600, "method not allowed: use POST").to_string() };
                 if let Err(e) = s.write_all(reply("405 Method Not Allowed", &msg, close, "Allow: POST\r\n").as_bytes()).await { trace(port, cid, &format!("WRITE FAILED {e}")); return Err(e.into()) }
+                if close { finish_close(&mut s).await; return Ok(()) }
+                continue;
+            }
+            if parts {
+                self.parts.serve(self.ag.upgrade(), seg, &body, &mut s, close).await?;
                 if close { finish_close(&mut s).await; return Ok(()) }
                 continue;
             }
@@ -915,7 +922,7 @@ impl Mcp {
     }
 }
 
-async fn disconnected(sock: &mut TcpStream) {
+pub(crate) async fn disconnected(sock: &mut TcpStream) {
     let mut probe = [0u8; 1];
     while matches!(sock.read(&mut probe).await, Ok(1)) {}
 }

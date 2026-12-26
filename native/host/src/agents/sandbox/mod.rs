@@ -376,6 +376,13 @@ pub async fn for_thread(ag: &super::Agents, th: &str, cwd: &str, program: &Path,
         Err(e) => { view::ended(th); Err(e) }
     }
 }
+/// True when this thread's programs are to have no network: what the hub itself would ask outside for them is refused too.
+pub async fn net_off(ag: &super::Agents, th: &str) -> bool {
+    let home = home_of(ag, None); let w = ag.world().await;
+    let project = w.threads.get(th).map(|t| t.project.clone()).unwrap_or_default();
+    let p = policy::resolve(&|k: &str| w.setting(k).to_string(), &project, &home);
+    p.profile != Profile::Off && !p.net
+}
 /// What of the sandbox a running agent was started with, as a word in its process key: a change starts the agent again at its next turn.
 pub async fn key_for(ag: &super::Agents, th: &str) -> String {
     let home = home_of(ag, None);

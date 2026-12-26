@@ -78,7 +78,10 @@ pub fn profile_toml(a: &ArgsIn) -> String {
     // a long kicad_edit (a route, a plan_apply) runs past Codex's 60 s default for one tool call: the hub's tools bound themselves
     lines.push(format!("mcp_servers.backplane.tool_timeout_sec = {}", TOOL_TIMEOUT_SEC));
     if !a.pcbparts.is_empty() {
-        lines.push(format!("mcp_servers.pcbparts.url = {}", Value::String(a.pcbparts.into())));
+        // at the hub's own address it takes the thread's key, as `backplane` does: by the env var, never written here
+        let (url, key) = split_key(a.pcbparts);
+        lines.push(format!("mcp_servers.pcbparts.url = {}", Value::String(url.into())));
+        if !key.is_empty() { lines.push(format!("mcp_servers.pcbparts.bearer_token_env_var = \"{BEARER_VAR}\"")); }
         lines.push(format!("mcp_servers.pcbparts.default_tools_approval_mode = \"{}\"", backplane_mcp_approval(a.runtime)));
     }
     let mut i = 0;

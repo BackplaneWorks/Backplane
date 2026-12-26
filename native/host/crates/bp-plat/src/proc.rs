@@ -1083,7 +1083,8 @@ mod tests {
         // tray/linux.rs: local D-Bus session bus unix socket for Freedesktop SNI (`tray::start` returns a no-op immediately on a copy, never connecting);
         // agents/sandbox/bridge.rs: the sandboxed agent's way to this hub's own MCP server: 127.0.0.1 only on the hub's side, and a unix socket this hub
         // made (0700, under its own runtime folder) on the agent's side; started only for an agent this hub starts, never to another machine
-        const ALLOWED: [&str; 11] = ["presenter.rs", "kicad/nng.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs", "tray/linux.rs", "agents/sandbox/bridge.rs"];
+        // mcpx/remote.rs: `dial`, the hub's calls of the built-in parts service (one fixed address): returns an error at once on a copy, never connecting
+        const ALLOWED: [&str; 12] = ["mcpx/remote.rs", "presenter.rs", "kicad/nng.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs", "tray/linux.rs", "agents/sandbox/bridge.rs"];
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { if p.file_name().map_or(false, |n| n == "bin") { continue } walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) } } }
         let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = vec![]; walk(&host.join("src"), &mut files); walk(&host.join("crates"), &mut files);

@@ -108,6 +108,7 @@ dependencies = [
  "sha2",
  "tiny-skia",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "trash",
  "uuid",

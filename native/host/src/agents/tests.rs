@@ -613,7 +613,7 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     // the fixture is the prompt of every platform: the note macOS adds to it (prompt.rs) is taken out before the two are compared
     let mac_note = prompt::macos_privacy(cfg!(target_os = "macos"));
     for (i, (a, b)) in g.iter().zip(w.iter()).enumerate() { if a.ends_with(".mcp.json") && !a.starts_with('{') { assert!(b.starts_with("mcp:") && std::path::Path::new(a).is_absolute() && !a.contains("k="), "{a}"); continue }
-        if a.starts_with('{') && a.contains("mcpServers") { assert!(a.contains("\"pcbparts\":{\"type\":\"http\",\"url\":\"https://pcbparts.dev/mcp\"}") && b.contains("pcbparts")); continue }
+        if a.starts_with('{') && a.contains("mcpServers") { assert!(a.contains("\"pcbparts\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:") && a.contains("/parts?k=") && b.contains("pcbparts")); continue }
         let a = if mac_note.is_empty() { a.to_string() } else { a.replacen(&format!("\n\n{mac_note}"), "", 1) };
         assert_eq!(a[..], b[..], "argument {i}") }
     assert!(got.last().unwrap().ends_with(".mcp.json") && got.iter().all(|a| !a.contains("?k=") && !a.contains("mcpServers")), "no key and no config in argv: {got:?}"); ag.shutdown();
@@ -2550,4 +2550,5 @@ async fn agents_advance_checkpoint_off_lock_parity_and_single_flight_preload() {
 }
 
 mod human_waits;
+mod parts;
 mod retry;

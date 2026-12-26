@@ -561,7 +561,7 @@ pub fn ws_url_for(url: &str) -> Option<(String, bool)> {
     }
 }
 
-fn default_tls_config() -> Arc<rustls::ClientConfig> {
+pub(crate) fn default_tls_config() -> Arc<rustls::ClientConfig> {
     static CFG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CFG.get_or_init(|| {
         let mut roots = rustls::RootCertStore::empty();
