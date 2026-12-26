@@ -8,15 +8,20 @@ import UIKit
 // VoiceOver reads "Copy" and the text; with a hardware keyboard the button takes focus, Return or Cmd+C copies, Return on Run in terminal runs it.
 
 /// Run in terminal for the chat on screen: set by the thread, bot chat and room screens when the hub has `termChat`; nil hides the button.
-private struct RunInTerminalKey: EnvironmentKey { static let defaultValue: ((String) -> Void)? = nil }
+private struct RunInTerminalKey: EnvironmentKey { static let defaultValue: RunIn<DataClient>? = nil }
 extension EnvironmentValues {
-    var runInTerminal: ((String) -> Void)? { get { self[RunInTerminalKey.self] } set { self[RunInTerminalKey.self] = newValue } }
+    var runInTerminal: RunIn<DataClient>? { get { self[RunInTerminalKey.self] } set { self[RunInTerminalKey.self] = newValue } }
 }
 
 /// The chat's terminal for the screens that have one: Run in terminal for their content, and the bar's Terminal button (DChatTermButton).
-@MainActor func dRunIn(_ client: DataClient, chat: String, title: String) -> ((String) -> Void)? {
+@MainActor func dRunIn(_ client: DataClient, chat: String, title: String) -> RunIn<DataClient>? {
     guard client.has("termChat"), !chat.isEmpty else { return nil }
-    return { cmd in Task { do { try await client.terms.runInTerminal(cmd, chat: chat, title: title) } catch { client.say(client.conn == .online ? error.localizedDescription : "Not connected to the hub.") } } }
+    return RunIn(client: client, chat: chat, title: title)
+}
+extension RunIn<DataClient> {
+    @MainActor func callAsFunction(_ cmd: String) {
+        Task { do { try await client.terms.runInTerminal(cmd, chat: chat, title: title) } catch { client.say(client.conn == .online ? error.localizedDescription : "Not connected to the hub.") } }
+    }
 }
 
 /// The copy button for `text`. `word`: "Copy"/"Copied" beside the icon (a code block's bar, a labelled press of the hub's).
