@@ -1,111 +1,114 @@
 //! When an animated picture is drawn (vendor/gpui `src/elements/img.rs`): each frame shows on the screen frame it showed on when the window was
 //! drawn again on every one, and between two frames nothing is drawn.
-use core::prelude::v1::test;
-use gpui::*;
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::{Duration, Instant}};
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+    use gpui::*;
+    use std::{cell::RefCell, rc::Rc, sync::Arc, time::{Duration, Instant}};
 
-/// Frame `i` is `i + 1` px wide: a picture's width tells its frame.
-fn animation(delays: &[u32]) -> Arc<RenderImage> {
-    let frame = |(i, ms): (usize, &u32)| image::Frame::from_parts(image::RgbaImage::new(i as u32 + 1, 1), 0, 0, image::Delay::from_numer_denom_ms(*ms, 1));
-    Arc::new(RenderImage::new(delays.iter().enumerate().map(frame).collect::<Vec<_>>()))
-}
-
-struct Pictures { all: Vec<Arc<RenderImage>>, shown: bool, draws: usize, frames: Rc<RefCell<Vec<usize>>> }
-impl Render for Pictures {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.draws += 1;
-        let all = if self.shown { &self.all[..] } else { &[] };
-        div().flex().items_start().children(all.iter().enumerate().map(|(i, p)| {
-            let frames = self.frames.clone();
-            let look = move |b: Bounds<Pixels>, _: &mut Window, _: &mut App| frames.borrow_mut()[i] = f32::from(b.size.width).round() as usize - 1;
-            div().relative().flex_shrink_0().child(img(p.clone()).id(i)).child(canvas(look, |_, _, _, _| {}).absolute().size_full())
-        }))
+    /// Frame `i` is `i + 1` px wide: a picture's width tells its frame.
+    fn animation(delays: &[u32]) -> Arc<RenderImage> {
+        let frame = |(i, ms): (usize, &u32)| image::Frame::from_parts(image::RgbaImage::new(i as u32 + 1, 1), 0, 0, image::Delay::from_numer_denom_ms(*ms, 1));
+        Arc::new(RenderImage::new(delays.iter().enumerate().map(frame).collect::<Vec<_>>()))
     }
-}
 
-/// The frame on show after each of `ticks`, by the rule of before: every screen frame draws, shows the frame it has, then steps once if that
-/// frame's delay is over. `opened`: the first draw.
-fn drawn_every_time(delays: &[u32], opened: Instant, ticks: &[Instant]) -> Vec<usize> {
-    let (mut frame, mut since) = (0, opened);
-    ticks.iter().map(|t| {
-        let (shown, delay) = (frame, Duration::from_millis(delays[frame] as u64));
-        if delays.len() > 1 && *t - since >= delay { frame = (frame + 1) % delays.len(); since += delay }
-        shown
-    }).collect()
-}
-/// The screen frames at which another picture came, with that picture (the window opens on the first one).
-fn changes(frames: &[usize]) -> Vec<(usize, usize)> { frames.iter().enumerate().filter(|(i, f)| **f != if *i == 0 { 0 } else { frames[i - 1] }).map(|(i, f)| (i, *f)).collect() }
-/// The window stands still before this screen frame.
-const STALL: usize = 90;
+    struct Pictures { all: Vec<Arc<RenderImage>>, shown: bool, draws: usize, frames: Rc<RefCell<Vec<usize>>> }
+    impl Render for Pictures {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.draws += 1;
+            let all = if self.shown { &self.all[..] } else { &[] };
+            div().flex().items_start().children(all.iter().enumerate().map(|(i, p)| {
+                let frames = self.frames.clone();
+                let look = move |b: Bounds<Pixels>, _: &mut Window, _: &mut App| frames.borrow_mut()[i] = f32::from(b.size.width).round() as usize - 1;
+                div().relative().flex_shrink_0().child(img(p.clone()).id(i)).child(canvas(look, |_, _, _, _| {}).absolute().size_full())
+            }))
+        }
+    }
 
-const CASES: &[(&str, &[&[u32]])] = &[
-    ("20 ms", &[&[20; 5]]), ("40 ms", &[&[40; 5]]), ("100 ms", &[&[100; 5]]), ("500 ms", &[&[500; 5]]),
-    ("0 ms", &[&[0; 5]]), ("10 ms", &[&[10; 5]]), ("uneven", &[&[30, 200, 70, 20, 110]]), ("one frame", &[&[100]]),
-    ("two together", &[&[40; 5], &[70; 4]]), ("the same twice", &[&[100; 5], &[100; 5]]),
-];
+    /// The frame on show after each of `ticks`, by the rule of before: every screen frame draws, shows the frame it has, then steps once if that
+    /// frame's delay is over. `opened`: the first draw.
+    fn drawn_every_time(delays: &[u32], opened: Instant, ticks: &[Instant]) -> Vec<usize> {
+        let (mut frame, mut since) = (0, opened);
+        ticks.iter().map(|t| {
+            let (shown, delay) = (frame, Duration::from_millis(delays[frame] as u64));
+            if delays.len() > 1 && *t - since >= delay { frame = (frame + 1) % delays.len(); since += delay }
+            shown
+        }).collect()
+    }
+    /// The screen frames at which another picture came, with that picture (the window opens on the first one).
+    fn changes(frames: &[usize]) -> Vec<(usize, usize)> { frames.iter().enumerate().filter(|(i, f)| **f != if *i == 0 { 0 } else { frames[i - 1] }).map(|(i, f)| (i, *f)).collect() }
+    /// The window stands still before this screen frame.
+    const STALL: usize = 90;
 
-#[test]
-#[ignore = "run by a_frame_shows_when_it_did_and_nothing_is_drawn_between, in a process of its own"]
-fn frames() {
-    gpui::enable_headless_windows();
-    Application::headless().run(|cx| {
-        cx.spawn(async move |cx| {
-            let mut bad = Vec::new();
-            let windows: Vec<_> = CASES.iter().map(|(_, delays)| {
-                let frames = Rc::new(RefCell::new(vec![0; delays.len()]));
-                let view = Pictures { all: delays.iter().map(|d| animation(d)).collect(), shown: true, draws: 0, frames: frames.clone() };
-                let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view)).unwrap()).unwrap();
-                (window, HeadlessScreen::last().unwrap(), frames, Instant::now())
-            }).collect();
-            let draws = |cx: &mut AsyncApp| windows.iter().map(|w| w.0.update(cx, |v, _, _| v.draws).unwrap()).collect::<Vec<_>>();
-            let tick = async |cx: &mut AsyncApp| {
-                cx.background_executor().timer(Duration::from_micros(16_667)).await;
-                let now = Instant::now();
-                for w in &windows { w.1.refresh(1, false); }
-                now
-            };
-            let (mut ticks, mut seen) = (Vec::new(), vec![Vec::new(); windows.len()]);
-            let before = draws(cx);
-            while ticks.len() < 180 {
-                if ticks.len() == STALL { std::thread::sleep(Duration::from_millis(300)) }
-                ticks.push(tick(cx).await);
-                for (s, w) in seen.iter_mut().zip(&windows) { s.push(w.2.borrow().clone()) }
-            }
-            for (i, (name, delays)) in CASES.iter().enumerate() {
-                let n = draws(cx)[i] - before[i];
-                let (mut steps, mut late) = (std::collections::BTreeSet::new(), 0);
-                for (p, d) in delays.iter().enumerate() {
-                    let new = changes(&seen[i].iter().map(|s| s[p]).collect::<Vec<_>>());
-                    let old = changes(&drawn_every_time(d, windows[i].3, &ticks));
-                    // a delay that ends as the screen frame begins falls on either side of it, and after a stall the timer is one more late
-                    let same = new.len().abs_diff(old.len()) <= 1 && new.iter().zip(&old).all(|(a, b)| a.1 == b.1 && a.0.abs_diff(b.0) <= if (STALL..STALL + 10).contains(&b.0) { 2 } else { 1 });
-                    if !same { bad.push(format!("{name}: (screen frame, picture) {new:?}, not {old:?}")) }
-                    late += new.iter().zip(&old).filter(|(a, b)| a.0 != b.0).count();
-                    steps.extend(new.iter().map(|c| c.0));
+    const CASES: &[(&str, &[&[u32]])] = &[
+        ("20 ms", &[&[20; 5]]), ("40 ms", &[&[40; 5]]), ("100 ms", &[&[100; 5]]), ("500 ms", &[&[500; 5]]),
+        ("0 ms", &[&[0; 5]]), ("10 ms", &[&[10; 5]]), ("uneven", &[&[30, 200, 70, 20, 110]]), ("one frame", &[&[100]]),
+        ("two together", &[&[40; 5], &[70; 4]]), ("the same twice", &[&[100; 5], &[100; 5]]),
+    ];
+
+    #[test]
+    #[ignore = "run by a_frame_shows_when_it_did_and_nothing_is_drawn_between, in a process of its own"]
+    fn frames() {
+        gpui::enable_headless_windows();
+        Application::headless().run(|cx| {
+            cx.spawn(async move |cx| {
+                let mut bad = Vec::new();
+                let windows: Vec<_> = CASES.iter().map(|(_, delays)| {
+                    let frames = Rc::new(RefCell::new(vec![0; delays.len()]));
+                    let view = Pictures { all: delays.iter().map(|d| animation(d)).collect(), shown: true, draws: 0, frames: frames.clone() };
+                    let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view)).unwrap()).unwrap();
+                    (window, HeadlessScreen::last().unwrap(), frames, Instant::now())
+                }).collect();
+                let draws = |cx: &mut AsyncApp| windows.iter().map(|w| w.0.update(cx, |v, _, _| v.draws).unwrap()).collect::<Vec<_>>();
+                let tick = async |cx: &mut AsyncApp| {
+                    cx.background_executor().timer(Duration::from_micros(16_667)).await;
+                    let now = Instant::now();
+                    for w in &windows { w.1.refresh(1, false); }
+                    now
+                };
+                let (mut ticks, mut seen) = (Vec::new(), vec![Vec::new(); windows.len()]);
+                let before = draws(cx);
+                while ticks.len() < 180 {
+                    if ticks.len() == STALL { std::thread::sleep(Duration::from_millis(300)) }
+                    ticks.push(tick(cx).await);
+                    for (s, w) in seen.iter_mut().zip(&windows) { s.push(w.2.borrow().clone()) }
                 }
-                eprintln!("{name}: {} screen frames, {} with a new picture ({late} one off), {n} draws", ticks.len(), steps.len());
-                if n > steps.len() + 2 { bad.push(format!("{name}: {n} draws for {} new pictures", steps.len())) }
-            }
-            // away from the screen: no draw is asked for; back on it, from the first frame
-            for w in &windows { w.0.update(cx, |v, _, cx| { v.shown = false; cx.notify() }).unwrap() }
-            tick(cx).await;
-            let gone = draws(cx);
-            for _ in 0..40 { tick(cx).await; }
-            if draws(cx) != gone { bad.push(format!("drawn while no picture is shown: {gone:?}, then {:?}", draws(cx))) }
-            for w in &windows { w.0.update(cx, |v, _, cx| { v.shown = true; cx.notify() }).unwrap() }
-            tick(cx).await;
-            if windows.iter().any(|w| w.2.borrow().iter().any(|f| *f != 0)) { bad.push("back on the screen, not at the first frame".into()) }
-            if !bad.is_empty() { eprintln!("{}", bad.join("\n")); std::process::exit(1) }
-            eprintln!("frames compared");
-            cx.update(|cx| cx.quit()).unwrap();
-        }).detach();
-    });
-}
+                for (i, (name, delays)) in CASES.iter().enumerate() {
+                    let n = draws(cx)[i] - before[i];
+                    let (mut steps, mut late) = (std::collections::BTreeSet::new(), 0);
+                    for (p, d) in delays.iter().enumerate() {
+                        let new = changes(&seen[i].iter().map(|s| s[p]).collect::<Vec<_>>());
+                        let old = changes(&drawn_every_time(d, windows[i].3, &ticks));
+                        // a delay that ends as the screen frame begins falls on either side of it
+                        let same = new.len().abs_diff(old.len()) <= 1 && new.iter().zip(&old).all(|(a, b)| a.1 == b.1 && a.0.abs_diff(b.0) <= 1);
+                        if !same { bad.push(format!("{name}: (screen frame, picture) {new:?}, not {old:?}")) }
+                        late += new.iter().zip(&old).filter(|(a, b)| a.0 != b.0).count();
+                        steps.extend(new.iter().map(|c| c.0));
+                    }
+                    eprintln!("{name}: {} screen frames, {} with a new picture ({late} one off), {n} draws", ticks.len(), steps.len());
+                    if n > steps.len() + 2 { bad.push(format!("{name}: {n} draws for {} new pictures", steps.len())) }
+                }
+                // away from the screen: no draw is asked for; back on it, from the first frame
+                for w in &windows { w.0.update(cx, |v, _, cx| { v.shown = false; cx.notify() }).unwrap() }
+                tick(cx).await;
+                let gone = draws(cx);
+                for _ in 0..40 { tick(cx).await; }
+                if draws(cx) != gone { bad.push(format!("drawn while no picture is shown: {gone:?}, then {:?}", draws(cx))) }
+                for w in &windows { w.0.update(cx, |v, _, cx| { v.shown = true; cx.notify() }).unwrap() }
+                tick(cx).await;
+                if windows.iter().any(|w| w.2.borrow().iter().any(|f| *f != 0)) { bad.push("back on the screen, not at the first frame".into()) }
+                if !bad.is_empty() { eprintln!("{}", bad.join("\n")); std::process::exit(1) }
+                eprintln!("frames compared");
+                cx.update(|cx| cx.quit()).unwrap();
+            }).detach();
+        });
+    }
 
-#[test]
-fn a_frame_shows_when_it_did_and_nothing_is_drawn_between() {
-    let o = super::size_matrix::child("screens::gif_frames::frames", &crate::tmp::dir("gif-frames")).output().unwrap();
-    let err = String::from_utf8_lossy(&o.stderr);
-    println!("{err}");
-    assert!(o.status.success() && err.contains("frames compared"), "{err}");
+    #[test]
+    fn a_frame_shows_when_it_did_and_nothing_is_drawn_between() {
+        let o = crate::screens::size_matrix::child("screens::gif_frames::tests::frames", &crate::tmp::dir("gif-frames")).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        println!("{err}");
+        assert!(o.status.success() && err.contains("frames compared"), "{err}");
+    }
 }
