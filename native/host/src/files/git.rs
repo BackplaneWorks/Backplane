@@ -1213,8 +1213,17 @@ async fn step_commit(cwd: &str, msg: &str) -> Result<String, String> {
     }).await)
 }
 async fn branch(cwd: &str) -> Result<String, String> { let b = seq(run(cwd, &["symbolic-ref", "--short", "-q", "HEAD"]).await, false).unwrap_or_default(); if b.is_empty() { Err("error: detached HEAD".into()) } else { Ok(b) } }
+/// The hub's pushes of one repository (its common git dir: worktrees share it) go one after the other, first come, first served: of two at once the server
+/// refuses one. Held while git talks to the server, so nothing but a push may wait for it, and nobody takes it while they hold `repo_lock`.
+pub async fn push_lock(cwd: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static M: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+    let key = super::kicad::canonical::same_file(&dirs_of(cwd).await.map_or_else(|| cwd.to_string(), |d| d.common));
+    let m = M.lock().unwrap().entry(key).or_default().clone();
+    m.lock_owned().await
+}
 async fn step_push(cwd: &str) -> Result<String, String> {
     label("push", async {
+        let _one = push_lock(cwd).await;
         let b = branch(cwd).await?;
         let up = run(cwd, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).await;
         if up.code == 0 { seq(push(cwd, &["push"]).await, false)?; Ok(format!("push: {b}")) }
@@ -1223,6 +1232,7 @@ async fn step_push(cwd: &str) -> Result<String, String> {
 }
 async fn step_pr(cwd: &str, title: &str, body: &str) -> Result<String, String> {
     label("pr", async {
+        drop(push_lock(cwd).await); // behind the pushes before it; `gh` has no time limit, and no push waits for it
         let b = branch(cwd).await?;
         let args: Vec<&str> = if title.trim().is_empty() { vec!["pr", "create", "--fill", "--head", &b] } else { vec!["pr", "create", "--title", title, "--body", body, "--head", &b] };
         let out = seq(plain(cwd, "gh", &args).await, false)?;

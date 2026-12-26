@@ -486,7 +486,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
     let r = git::run_ro(root, &["rev-parse", "--show-toplevel"]).await;
     if r.code != 0 { return Err("the project is not in a git repository".into()) }
     let top = r.out.trim().to_string();
-    let _l = crate::files::snapshot::repo_lock(&top).await; // one hub git write at a time on a repository: the turn snapshots (#1163) use the same index
+    let one = crate::files::snapshot::repo_lock(&top).await; // one hub git write at a time on a repository: the turn snapshots (#1163) use the same index
     let r = git::run_ro(&top, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
     // a detached HEAD: never committed onto (as before); kept off the branch, the change is recorded on refs/backplane/design/detached
     if (r.code != 0 || r.out.trim().is_empty()) && !off_branch { return Err("the main checkout is not on a branch".into()) }
@@ -600,6 +600,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
             return Err(commit_refused(&r.out));
         }
         let commit = git::run_ro(&top, &["rev-parse", "--short", "HEAD"]).await.out.trim().to_string();
+        drop(one); // no commit or snapshot waits for the network
         let pushed = if push { push_upstream(&top, &branch).await } else { String::new() };
         Ok(Recorded { commit, files, pushed, new_boards, reference: String::new() })
     }).await
@@ -614,6 +615,7 @@ pub async fn push_upstream(top: &str, branch: &str) -> String {
     let up = upstream(top, branch).await;
     if up.is_empty() { return up }
     let (remote, rb) = up.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
+    let _one = crate::files::git::push_lock(top).await;
     let p = crate::files::git::push(top, &["push", "-q", &remote, &format!("{branch}:{rb}")]).await;
     if p.code == 0 { up } else { format!("not pushed: {}", p.out.trim().lines().last().unwrap_or("")) }
 }
