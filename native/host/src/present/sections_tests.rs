@@ -1342,4 +1342,88 @@ fn bench_selected_2453_and_swarm_churn() {
     clear_proj_row_cache();
 }
 
+#[test]
+fn deferred_facts_jump_and_recent_parity_unsorted_and_open_recent() {
+    let _guard = proj_row_cache_test_lock();
+    clear_proj_row_cache();
+    let now = 1_800_000_000u64;
+    let mut st = State::default();
+    for pi in 0..8usize {
+        let pid = format!("p{pi:02}");
+        assert!(st.apply(&pc(&pid, &format!("Proj {pi}"), &format!("/tmp/p{pi:02}"), 100 + pi as u64)));
+        for ti in 0..40usize {
+            let tid = format!("t_{pi:02}_{ti:03}");
+            // Deliberately non-monotonic activities so `threads_desc` is tested for both sorted & unsorted orders.
+            let age = if ti % 5 == 0 {
+                (ti as u64) * 300 + (pi as u64) * 7 // within RECENT (2 days)
+            } else if ti % 5 == 1 {
+                3 * 86_400 + (ti as u64) * 100 + (pi as u64) * 7 // between RECENT and UNREAD_KEEP (14 days)
+            } else {
+                20 * 86_400 + (ti as u64) * 600 + (pi as u64) * 7 // older than UNREAD_KEEP
+            };
+            let at = now - age;
+            assert!(st.apply(&tc(&tid, &pid, at)));
+            assert!(st.apply(&turn(&tid, "completed", at)));
+            if ti % 5 == 1 && pi < 3 {
+                // Unread result between 2d and 14d old
+                assert!(st.apply(&json!({"$":"SettingSet","key":format!("autosettle.output.{tid}"),"value":"out-1","at":at})));
+            }
+            if ti == 3 && pi == 0 {
+                // Needs-you special thread
+                assert!(st.apply(&json!({"$":"PendingChanged","thread":tid,"n":1,"at":now - 10})));
+            }
+            if ti == 4 && pi == 1 {
+                // Archived thread (must be excluded from recent & jump)
+                assert!(st.apply(&json!({"$":"ThreadArchived","id":tid,"archived":true,"at":at})));
+            }
+        }
+    }
+    // Add a live swarm with 2 members inside p00
+    assert!(st.apply(&json!({
+        "$":"RoomSet","id":"sw_live","name":"Live Swarm","kind":"swarm","project":"p00",
+        "state":"active","members":"thread:t_00_005\nthread:t_00_006","at":now - 5
+    })));
+    assert!(st.apply(&turn("t_00_005", "running", now - 2)));
+    st.rebuild_pebble_index();
+    let init_merged = merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &st, &[]);
+
+    for open_recent in [false, true] {
+        let mut open = HashSet::new();
+        if open_recent {
+            open.insert("sec:recent".to_string());
+        }
+        let c = Ctx { hub: "local", now, query: "", open: &open, selected: "t_00_001" };
+
+        // Reference: caches disabled + eager hydrate
+        set_proj_row_cache_disabled(true);
+        let rows_ref = cm.hydrate(&st, &[]);
+        let (sec_ref, jump_ref, groups_ref, _, _) =
+            build_and_jump_cached_with_page(&st, &rows_ref, &Value::Null, &c, None, None, None, None);
+
+        // Cached: warm ProjFactsCache then hit deferred path on lazy hydrate
+        set_proj_row_cache_disabled(false);
+        clear_proj_row_cache();
+        for pass in 0..3 {
+            let (mut rows_lazy, def) = cm.hydrate_lazy(&st, &[]);
+            let (sec_got, jump_got, groups_got, _, _) = build_and_jump_cached_with_page_lazy(
+                &st,
+                &mut rows_lazy,
+                LazySource { cm: &cm, deferred: &def },
+                &Value::Null,
+                &c,
+                None,
+                None,
+                None,
+                None,
+            );
+            assert_eq!(sec_got, sec_ref, "sections mismatch (open_recent={open_recent}, pass={pass})");
+            assert_eq!(jump_got, jump_ref, "jump mismatch (open_recent={open_recent}, pass={pass})");
+            assert_eq!(groups_got, groups_ref, "groups mismatch (open_recent={open_recent}, pass={pass})");
+        }
+    }
+    clear_proj_row_cache();
+}
+
+
 

@@ -2608,6 +2608,34 @@ async fn agents_advance_checkpoint_off_lock_parity_and_single_flight_preload() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn ride_duplicate_id_commits_no_redundant_setting_set() {
+    let sd = dir("ride-dup-bin");
+    perf_standin(&sd, 1);
+    let (hub, ag, home, work) = start("ride-dup", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    // First quiet ride note writes one SettingSet("ride.t1", ...)
+    let before = hub.store.len();
+    ag.ride_note(T1, "note-dup-1", "same notice").await.unwrap();
+    let after_first = hub.store.len();
+    assert!(after_first > before, "first ride_note must commit SettingSet");
+
+    // Repeated ride_note with the same id must be a no-op (zero additional log commits/fsyncs)
+    for _ in 0..5 {
+        ag.ride_note(T1, "note-dup-1", "same notice").await.unwrap();
+    }
+    assert_eq!(
+        hub.store.len(),
+        after_first,
+        "duplicate ride_note with an already-present id must commit zero redundant SettingSet events"
+    );
+    assert!(ag.world().await.setting(&format!("ride.{T1}")).contains("same notice"));
+
+    ag.shutdown();
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::remove_dir_all(&sd);
+}
+
 mod halt_wait;
 mod human_waits;
 mod parts;

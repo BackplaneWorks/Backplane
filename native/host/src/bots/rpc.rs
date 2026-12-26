@@ -284,9 +284,10 @@ impl Bots {
         let store = hub.store.clone();
         let w = tokio::task::spawn_blocking(move || {
             let mut w = crate::ckpt::take("bots", &store, || World::load(&store)).unwrap_or_default();
+            let had_ckpt = w.seen() > 0;
             let from = w.seen();
             if let Err(e) = w.sync(&store) { eprintln!("bots: reading the log: {e:#}") }
-            if w.seen().saturating_sub(from) > 20_000 { w.save(&store); }
+            if (!had_ckpt && w.seen() >= 5_000) || w.seen().saturating_sub(from) > 20_000 { w.save(&store); }
             if w.settings.needs_compaction() { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
             w
         }).await.unwrap_or_default();
