@@ -164,6 +164,10 @@ pub fn restart_cut(zone: &str, at: u64) -> String { format!("Backplane restarted
 pub fn restart_bg(zone: &str, at: u64, titles: &[String]) -> String { format!("Backplane restarted at {} and stopped this thread's background work: {}.", clock(zone, at), titles.join(", ")) }
 /// Carry.cut
 pub const CARRY_CUT: &str = "If a tool call was running when it stopped, its result was lost, and what it started may still be running or have partly run: check its effect before running it again.";
+/// Said to an agent at rest whose requests a restart lost: it ended its turn to hear of them, and nothing would come.
+pub fn requests_lost(what: &[String]) -> String {
+    format!("[Backplane] Backplane restarted while you were waiting for the person. This was not answered, and nothing was done:\n{}\nAsk again if you still need it.", what.join("\n"))
+}
 /// Rec.quote / Rec.unanswered: what went unanswered when the hub restarted.
 pub fn rec_quote(x: &str) -> String { let l = x.split('\n').next().unwrap_or("").trim(); if l.is_empty() { String::new() } else { format!(": \u{201C}{l}\u{201D}") } }
 pub fn unanswered(kind: &str, tool: &str, detail: &str) -> String {

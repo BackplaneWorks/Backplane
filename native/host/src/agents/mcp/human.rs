@@ -162,7 +162,7 @@ fn receipt(id: &str) -> Value {
         "note":"End your turn now. The card stays open and the result will wake this thread. Do not retry or assume approval."})
 }
 
-/// The person's last answer to this thread's `ask_user` (`ask.last.<thread>`), unless it still waits in the ride: a turn that a restart cut may not have read it.
+/// The person's last answer to this thread's `ask_user`, or a restart's note on lost requests (`ask.last.<thread>`), unless it still waits in the ride: a turn that a restart cut may not have read it.
 pub(crate) fn answer_unread(w: &super::super::world::World, th: &str) -> String {
     let last = w.setting(&format!("ask.last.{th}")).to_string();
     if super::super::codex::ride_read(&w.setting(&format!("ride.{th}"))).iter().any(|(_, t)| *t == last) { String::new() } else { last }

@@ -339,3 +339,32 @@ async fn a_restart_keeps_no_card_that_nothing_would_hear() {
     let from = len(&hub).await; ag.interrupt(T1).await.unwrap(); ag.answer(&kept, "USB-C").await.unwrap();
     let ev = log_from(&hub, from).await; assert_eq!((closes(&ev, &kept), runs(&ev, T1)), (1, 0)); ag.shutdown();
 }
+
+/// A restart loses what an agent at rest waits for: it is told once, of all of it, whatever restarts follow. Not a running turn, nor a card the hub asked by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_whose_requests_a_restart_lost_is_told_once() {
+    let done = |t: &str| json!({"$":"TurnChanged","thread":t,"state":"completed","at":1700000020});
+    let ask = |id: &str, t: &str, kind: &str, tool: &str| json!({"$":"AskOpened","id":id,"thread":t,"kind":kind,"tool":tool,"detail":format!("detail {id}\nmore"),"options":"","at":1700000021});
+    let work = dir("lost-work"); let base = two(&work);
+    let log: String = base + &[done(T1), done(T2), ask("q1", T1, "approval", "project_create"), ask("q2", T1, "input", "ask_user"), ask("q3", T2, "input", "checks_ok"), ask("q4", T2, "plan", "ExitPlanMode")].iter().map(|e| format!("{e}\n")).collect::<String>();
+    let from = log.lines().count();
+    let (hub, ag, sd) = on("lost-a", &log).await; let ev = ended(&hub, from, T1).await; tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!((runs(&ev, T1), runs(&log_from(&hub, from).await, T2)), (1, 0)); assert!(ag.world().await.asks.is_empty());
+    assert_eq!((given(&sd, "nothing was done"), given(&sd, "- project_create: detail q1"), given(&sd, "- ask_user: detail q2")), (1, 1, 1));
+    // killed after the note was saved and before its turn began, or in that turn before the agent read it: the next start tells it; after the turn: nobody is told again
+    let all = log_from(&hub, 0).await; let end = all.len(); ag.shutdown();
+    let saved = all.iter().position(|e| is(e, "SettingSet") && e["key"] == format!("ride.{T1}") && e["value"].as_str().unwrap().contains("nothing was done")).unwrap() + 1;
+    let begun = saved + all[saved..].iter().position(|e| is(e, "SettingSet") && e["key"] == format!("ride.{T1}") && e["value"] == "").unwrap() + 1;
+    let begun = begun.max(saved + all[saved..].iter().position(|e| is(e, "TurnChanged") && e["thread"] == T1 && e["state"] == "running").unwrap() + 1);
+    assert!(!all[..begun].iter().skip(saved).any(|e| is(e, "TurnChanged") && e["state"] == "completed")); assert!(all.iter().rfind(|e| is(e, "SettingSet") && e["key"] == format!("ask.last.{T1}")).unwrap()["value"] == "", "the turn that read it is over");
+    for (n, times) in [(saved, 1), (begun, 1), (end, 0)] {
+        let (h2, a2, s2) = on(&format!("lost-{n}"), &text(&hub, n)).await;
+        if times == 1 { ended(&h2, n, T1).await; } tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!((runs(&log_from(&h2, n).await, T1), given(&s2, "nothing was done")), (times, times), "line {n}"); a2.shutdown();
+    }
+    // told not to go on after a restart: the note waits for the person's next message
+    let off = json!({"$":"SettingSet","key":"restart.continue","value":"off","at":1700000022});
+    let (h3, a3, s3) = on("lost-off", &format!("{log}{off}\n")).await; tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(given(&s3, "nothing was done"), 0); let n = len(&h3).await;
+    rpc(&h3, "turn.start", json!({"thread":T1,"text":"go on"})).await; ended(&h3, n, T1).await; assert_eq!(given(&s3, "nothing was done"), 1); a3.shutdown();
+}
