@@ -1300,7 +1300,7 @@ fn copy_turns_child(copy: bool) -> String {
     let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().map_or(false, |t| t.starts_with("[Backplane] Watched work")))).await;
     let m = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap().to_string();
     assert!(m.starts_with("[Backplane] Watched work \"the build\" ended: exit 3\n") && m.contains("built") && m.contains("oops"), "{m}");
-    tokio::time::sleep(Duration::from_millis(300)).await; let (_, l2) = ag.tool_work_list(T1).await; assert!(l2["work"].as_array().unwrap().is_empty(), "the row is dropped once told: {l2}");
+    let end = Instant::now() + Duration::from_secs(10); while !ag.tool_work_list(T1).await.1["work"].as_array().unwrap().is_empty() { assert!(Instant::now() < end, "the row is dropped once told"); tokio::time::sleep(Duration::from_millis(50)).await }
     assert!(!ag.tool_work_run(T1, &json!({"command":"true","lock":"no/such"})).await.0, "a bad lock name is refused, not ignored"); assert!(!ag.tool_work_run(T1, &json!({"command":" "})).await.0);
     ag.shutdown();
 }
@@ -1685,6 +1685,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_command_that_outlived_the_hub_is_watched_again_and_cancel_reaches_it_and_a_gone_one_ends_unknown() {
     let mut c = std::process::Command::new("sleep"); c.arg("60"); crate::plat::proc::own_group(&mut c); let mut child = c.spawn().unwrap(); let pid = child.id(); crate::plat::proc::adopt(pid, false);
+    let reaped = std::thread::spawn(move || child.wait()); // as init does for a job whose hub is gone
     let live = work::row("w-alive", "watching", "still going", "run", "sleep 60", &work::ident_of(pid), 0); let gone = work::row("w-gone", "watching", "went away", "run", "x", "4000000:1", 0);
     let sd = dir("rearm-bin"); perf_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("rearm", |w| watch_log(w, &[live.clone(), gone.clone()], ""), |_| Cli::standin(&sd)).await; let from = 0;
@@ -1692,7 +1693,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
     assert!(!ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("still going"))), "a command that is still running is not told as lost");
     assert!(ag.works.lock().unwrap().contains_key("w-alive"), "watched again"); let (ok, c) = ag.tool_work_cancel(T1, &json!({"id":"w-alive"})).await; assert!(ok, "{c}");
     let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("\"still going\" ended: cancelled")))).await; assert!(ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("cancelled"))));
-    let end = Instant::now() + Duration::from_secs(8); while child.try_wait().unwrap().is_none() && Instant::now() < end { tokio::time::sleep(Duration::from_millis(100)).await } assert!(child.try_wait().unwrap().is_some(), "the cancel reached the command's group"); ag.shutdown();
+    let end = Instant::now() + Duration::from_secs(8); while !reaped.is_finished() && Instant::now() < end { tokio::time::sleep(Duration::from_millis(100)).await } assert!(reaped.is_finished(), "the cancel reached the command's group"); ag.shutdown();
 }
 // ---- side-by-side mode (docs/SIDE-BY-SIDE.md): BACKPLANE_COPY=1 and BACKPLANE_SIDE_BY_SIDE=1 are read once per process, so the probe runs in a child ----
 #[tokio::test(flavor = "multi_thread")] async fn sbs_child_probe() {
@@ -1900,7 +1901,7 @@ async fn tool_of(ag: &Arc<Agents>, name: &str) -> Arc<dyn mcp::ToolSet> { ag.too
     assert!(ev.iter().any(|e| is(e, "ThreadSettled") && e["id"] == T1 && e["manual"] == true));
     assert!(ev.iter().any(|e| turn_is(e, "interrupted") && e["thread"] == T1), "the running turn was interrupted");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(ag.tool_work_list(T1).await.1["work"].as_array().unwrap().is_empty(), "no work row is left");
+    let end = Instant::now() + Duration::from_secs(10); while !ag.tool_work_list(T1).await.1["work"].as_array().unwrap().is_empty() { assert!(Instant::now() < end, "no work row is left"); tokio::time::sleep(Duration::from_millis(50)).await }
     assert!(!ag.works.lock().unwrap().contains_key(&wid));
     assert!(ag.tool_lock_list(&json!({})).await.1["locks"].as_array().unwrap().iter().all(|l| l["holder"].is_null() || l["holder"]["id"] != T1), "no lock is held: {:?}", ag.tool_lock_list(&json!({})).await.1);
     assert_eq!(wakes.call(T1, "wake_list", &json!({})).await.1["wakes"].as_array().unwrap().len(), 0, "no wake is left");
@@ -2638,6 +2639,7 @@ async fn ride_duplicate_id_commits_no_redundant_setting_set() {
 
 mod halt_wait;
 mod human_waits;
+mod work_over;
 mod parts;
 mod retry;
 

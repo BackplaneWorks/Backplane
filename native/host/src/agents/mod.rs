@@ -844,7 +844,8 @@ impl Agents {
         struct Done<'a>(&'a std::sync::atomic::AtomicUsize); impl Drop for Done<'_> { fn drop(&mut self) { self.0.fetch_sub(1, SeqCst); } }
         self.carrying.fetch_add(1, SeqCst); let _done = Done(&self.carrying);
         if self.carry_gone.load(SeqCst) { return }
-        let now = now_s(); let id = hub_id("c", now, self.seq());
+        let now = now_s(); let mut id = hub_id("c", now, self.seq());
+        while self.hub.has_recent_message(th, &id).await { id = hub_id("c", now, self.seq()) } // a hub killed in this same second counted from 1 too: its id is not said again, and the turn would never go on
         let note = json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"info","kind":"restart","summary":"Continuing after the restart","at":now});
         let (waited, lost) = { let w = self.world().await; (w.setting(&wait_key(th)) == "1", w.threads.get(th).filter(|t| t.turn != "running" && t.turn != "interrupted").map(|_| world::bg_live(&w.setting(&format!("bg.{th}")))).unwrap_or_default()) };
         let extra = if waited { vec![note, set(wait_key(th), String::new(), now)] } else { vec![note] };
@@ -853,6 +854,7 @@ impl Agents {
         { // what the cut may have kept from the agent: an answer it was being given, and that its open question needs no second one
             let w = self.world().await; let last = mcp::answer_unread(&w, th);
             if !last.is_empty() { text += &format!("\n\n{}, in case you had not read it yet:\n{last}", if last.starts_with("[Backplane]") { "What Backplane told you last" } else { "The person's last answer" }) }
+            let ends = work::ends_unread(&w, th); if !ends.is_empty() { text += &format!("\n\nThis came in during that turn, in case you had not read it yet:\n{ends}") }
             for (id, a) in w.asks.iter().filter(|(_, a)| a.wake && a.thread == th) { text += &format!("\n\nYour question (request {id}) is still open for the person, and the answer will wake this thread. Do not ask it again: {}", a.detail) }
         }
         // cut before its agent ever got the message (it waited for its worktree, or for the snapshot): "continue" alone would say nothing to it
@@ -1635,6 +1637,10 @@ impl Actor {
         if ev.is_empty() { return }
         if ev.iter().any(|e| e["$"] == "TurnChanged" && matches!(e["state"].as_str(), Some("completed" | "interrupted"))) && !mcp::answer_unread(&*self.ag.world().await, &self.th).is_empty() {
             ev.push(set(format!("ask.last.{}", self.th), String::new(), now_s())); // the turn that read the answer is over
+        }
+        if let Some(v) = if work::last_moves(&ev) { let was = self.ag.world().await.setting(&work::last_key(&self.th)).to_string(); work::last_after(&was, &ev) } else { None } {
+            // a batch torn by a power cut: an end is kept before its message is there, and let go only after its turn is over
+            let at = if v.is_empty() { ev.len() } else { 0 }; ev.insert(at, set(work::last_key(&self.th), v, now_s()))
         }
         // halt.rs: a turn that ends on a full context says so in plain words, with its card
         if ev.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed") && ev.iter().any(|e| e["$"] == "ActivityLogged" && e["tone"] == "error") {

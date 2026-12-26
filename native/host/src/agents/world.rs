@@ -123,7 +123,7 @@ pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): 
     #[serde(skip)] thread_slug_of: HashMap<String, String>,
     seen: usize }
 
-const KEYS: &[&str] = &["sandbox.", "halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "account.default.", "account.fallback.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "restart.retry.", "provider.resume.", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "ask.last.", "plan.once.", "plan.ask.once."];
+const KEYS: &[&str] = &["sandbox.", "halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "account.default.", "account.fallback.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "restart.retry.", "provider.resume.", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "ask.last.", "work.last.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") || k.starts_with("harness.") }
 
 pub const CARRY_TEXT: &str = "Backplane restarted while you were working. Continue where you left off.";
@@ -592,7 +592,7 @@ impl World {
     /// Work.busy (without delegated tasks, which this module does not run): the thread's background and watched rows, ended ones included
     /// (their outcome is still owed), and what they are called.
     pub fn work(&self, th: &str) -> (usize, Vec<String>) {
-        let rows: Vec<String> = super::bg::lines(&self.setting(&format!("bg.{th}"))).into_iter().chain(super::bg::lines(&self.setting(&format!("watch.{th}")))).collect();
+        let rows: Vec<String> = super::bg::lines(&self.setting(&format!("bg.{th}"))).into_iter().chain(super::bg::lines(&self.setting(&format!("watch.{th}"))).into_iter().filter(|l| super::bg::doing(l).strip_prefix(super::bg::ENDED).map_or(true, |x| x == "unknown"))).collect(); // a watched job whose end is being told is over
         (rows.len(), rows.iter().map(|l| super::bg::work_title(l)).collect())
     }
     pub fn running(&self, th: &str) -> bool { self.threads.get(th).map_or(false, |t| t.turn == "running") }
