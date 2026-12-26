@@ -205,4 +205,42 @@ mod window_tests {
             }).detach();
         });
     }
+    #[test] fn a_thread_renamed_in_running_or_waiting_has_its_title_box() {
+        let o = child("screens::rows_in_view::window_tests::title_box_in_a_window", &crate::tmp::dir("title-box-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    /// Rename on a one-line row (Running, a snoozed thread) opened no box: the hub waited for a title nobody could type.
+    #[test]
+    #[ignore = "run by a_thread_renamed_in_running_or_waiting_has_its_title_box, in a home of its own"]
+    fn title_box_in_a_window() {
+        gpui::enable_headless_windows(); gpui::audit::enable();
+        let token_file = crate::tmp::dir("title-box").join("unused");
+        Application::headless().with_assets(art::Assets).run(move |cx| {
+            art::load_fonts(cx);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.)));
+            let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, move |w, cx| cx.new(|cx| {
+                let mut a = test_app(w, cx, token_file); (a.pair, a.usable, a.sidebar_open) = (None, true, true); a
+            })).unwrap();
+            cx.spawn(async move |cx| {
+                // 0 asks (two lines), 7 is at work, 9001 is snoozed
+                for id in ["h|t0", "h|t7", "h|t9001"] {
+                    let mut p = shown(10, false); p["renaming"] = json!({"id": id, "kind": "thread", "title": "Rename thread", "text": "Its title"});
+                    window.update(cx, |a, _, cx| a.receive(hub::Event::Picture(json!({"shown": p}), Default::default()), cx)).unwrap();
+                    let b = |r: &Value, i: usize| r["b"][i].as_f64().unwrap(); let m = |r: &Value, i: usize| r["mask"][i].as_f64().unwrap();
+                    let whole = |s: &Seen| s.recs.iter().find(|r| r["id"] == format!("thread-in-{id}") && b(r, 1) >= m(r, 1) && b(r, 1) + b(r, 3) <= m(r, 1) + m(r, 3)).cloned();
+                    // scrolled until its row is whole in view
+                    let (seen, row) = (0..30).find_map(|k| {
+                        window.update(cx, |a, _, cx| { a.pane_scroll("focus").set_offset(point(px(0.), px(k as f32 * -20.))); cx.notify(); }).unwrap();
+                        let s = draw(window, cx); whole(&s).map(|r| (s, r))
+                    }).unwrap_or_else(|| panic!("{id}: its row comes into view"));
+                    let title = seen.recs.iter().find(|r| r["k"] == "t" && r["s"] == "Its title").unwrap_or_else(|| panic!("{id}: the title is in a box"));
+                    let boxed = seen.recs.iter().find(|r| r["id"] == format!("rename-{id}")).unwrap_or_else(|| panic!("{id}: its row has the box"));
+                    assert!(b(boxed, 1) >= b(&row, 1) && b(boxed, 1) + b(boxed, 3) <= b(&row, 1) + b(&row, 3), "{id}: the box is in its row: {boxed} {row}");
+                    assert!(b(boxed, 2) > b(&row, 2) * 0.7, "{id}: the box has the row's width: {boxed} {row}");
+                    assert!(b(title, 1) >= b(boxed, 1) - 1. && b(title, 0) >= b(boxed, 0), "{id}: the title is in the box: {title} {boxed}");
+                }
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
 }
