@@ -6,7 +6,7 @@ text: Auto, On this machine, OpenAI; setting `voice.engine`):
 
 - **local**: NVIDIA Parakeet TDT 0.6B (int8, sherpa-onnx, Silero VAD) on the
   hub's machine. No key, no network, private, offline. Downloaded once
-  from Settings (about 480 MB; `voice.model` parakeet-v2 English, or
+  from Settings (about 660 MB; `voice.model` parakeet-v2 English, or
   parakeet-v3, 25 languages). Auto uses it once it is downloaded.
 - **cloud**: OpenAI's GPT-Live-Transcribe (`gpt-live-transcribe`), with an
   `sk-` key.
@@ -28,9 +28,8 @@ only that names exist: a piece that is not whole is fetched again, and a
 
 - the runtime: sherpa-onnx's C library and ONNX Runtime, from npm, sha512
   pinned;
-- the model: from sherpa-onnx's releases, each file it holds pinned by size
-  and sha256, with Hugging Face as the second source when the archive fails or
-  does not match;
+- the model: its four files, each pinned by size and sha256, from one fixed
+  commit of the publisher's Hugging Face repository, which nobody can replace;
 - the voice activity model, `silero_vad.onnx` (644 KB): the one piece the
   package carries, beside `backplane-voice` (release archives and dev cuts
   alike), because GitHub, its only source, fails for hours at a time. The copy
