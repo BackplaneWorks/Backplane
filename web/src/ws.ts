@@ -108,7 +108,11 @@ export class HubRpcError extends Error {
   }
 }
 
+/** The shortest time a call took on this connection, in ms: about the line's round trip, and next to nothing when the hub is on this machine. */
+export let quickestAnswer = Infinity;
+
 interface PendingCall {
+  sent: number;
   scene: boolean;
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
@@ -207,6 +211,7 @@ export class HubClient {
         reject(new Error(`RPC timeout: ${method}`));
       }, timeoutMs);
       this.pending.set(id, {
+        sent: performance.now(),
         scene: method === "kicad.blood.scene",
         resolve: DEV_PROFILE ? (v: unknown) => { devRecord("rpc." + method, performance.now() - t0); (resolve as (v: unknown) => void)(v); } : resolve as (v: unknown) => void,
         reject,
@@ -240,6 +245,7 @@ export class HubClient {
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     this.heard = Date.now();
+    quickestAnswer = Infinity;
 
     const handleJson = (text: string): void => {
       if (DEV_PROFILE) { const t0 = performance.now(); try { handleJsonInner(text); } finally { devRecord("ws.frame", performance.now() - t0); } return; }
@@ -270,6 +276,7 @@ export class HubClient {
         const call = this.pending.get(frame.id);
         if (call) {
           this.pending.delete(frame.id);
+          quickestAnswer = Math.min(quickestAnswer, performance.now() - call.sent);
           window.clearTimeout(call.timer);
           if (frame.ok) {
             call.resolve(frame.result ?? {});
