@@ -405,6 +405,62 @@ impl View {
         assert!(v.want_pages.is_empty());
     }
 
+    /// The hub makes a studio scene beside the connection: what was asked after it is answered and drawn first, and the scene goes to who asked.
+    #[test] fn a_late_answer_goes_to_its_own_asker_and_holds_up_no_view() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let tok = TempToken::new("late-answer");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv_hub = format!("http://127.0.0.1:{port}");
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.send(Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into())).await.unwrap();
+                let mut asked = vec![];
+                while let Some(req) = next_req(&mut ws).await {
+                    match req["m"].as_str().unwrap_or("") {
+                        "view.open" => ws.send(view_reply(&req, &srv_hub, json!({"phase":"open"}))).await.unwrap(),
+                        "sexcrandr.pane" => asked.push(req),
+                        "view.update" => {
+                            ws.send(view_reply(&req, &srv_hub, json!({"phase":"after"}))).await.unwrap();
+                            // the last asked first
+                            for r in asked.drain(..).rev() {
+                                ws.send(Message::Text(json!({"t":"reply","id":r["id"],"ok":true,"result":{"of":r["p"]["action"]}}).to_string().into())).await.unwrap();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let mut cfg = test_config();
+            cfg.hub = format!("ws://127.0.0.1:{port}");
+            cfg.token_file = tok.0.clone();
+            let mut v = View::fresh(&cfg);
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(32);
+            let (ev_tx, ev_rx) = async_channel::unbounded();
+            let mut queued = VecDeque::new();
+            let sess = tokio::spawn(async move { session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await });
+
+            assert_eq!(next_picture(&ev_rx).await["shown"]["phase"], "open");
+            cmd_tx.send(Command::Ask("sexcrandr.pane".into(), json!({"action":"scene"}), 11)).await.unwrap();
+            cmd_tx.send(Command::Ask("sexcrandr.pane".into(), json!({"action":"revision"}), 12)).await.unwrap();
+            cmd_tx.send(Command::Sub("s1".into())).await.unwrap();
+            let mut seen = vec![];
+            while seen.len() < 3 {
+                match tokio::time::timeout(Duration::from_secs(5), ev_rx.recv()).await.unwrap().unwrap() {
+                    Event::Picture(p, _) => seen.push(p["shown"]["phase"].as_str().unwrap().to_string()),
+                    Event::Answer(tag, r) => seen.push(format!("{tag} {}", r["result"]["of"].as_str().unwrap())), // i18n-ok: test
+                    _ => {}
+                }
+            }
+            assert_eq!(seen, ["after", "12 revision", "11 scene"]); // i18n-ok: test
+            drop(cmd_tx);
+            assert!(matches!(sess.await.unwrap().unwrap(), SessionEnd::Quit));
+            server.await.unwrap();
+        });
+    }
+
     #[test] fn session_delta_error_on_view_page_recovers_older_on_and_draws_subsequent_updates() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {

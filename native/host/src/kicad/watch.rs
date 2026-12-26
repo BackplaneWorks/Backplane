@@ -1454,6 +1454,7 @@ impl RpcHandler for KicadRpc {
                     Ok(what) => vec![json!({"t":"reply","id":id,"ok":true,"result":{"opened":what}})],
                     Err(why) => vec![json!({"t":"reply","id":id,"ok":false,"error":why})],
                 },
+                "sexcrandr.pane" if p["action"] == "scene" => { crate::agents::sexcrandr::pane::scene_later(hub, who.client, id, p); vec![] }
                 "sexcrandr.pane" => match crate::agents::sexcrandr::pane::request(hub, who.client, p).await {
                     Ok(result) => vec![json!({"t":"reply","id":id,"ok":true,"result":result})],
                     Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e.to_string()})],

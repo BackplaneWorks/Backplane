@@ -438,3 +438,57 @@ async fn http_auth_consistency_across_hub_endpoints_for_root_and_paired_devices(
     assert!(connect_async(rev_req).await.is_err(), "revoked device must be refused on /ws");
     assert!(connect_async(ws_url).await.is_err(), "missing token must be refused on /ws");
 }
+
+/// Everything after a scene request waited for the scene (28 s on a big board): chat, the heartbeat, every other answer. Now the scene is made
+/// beside the connection: later requests are answered first, one board is prepared once for all who ask, and one window's boards in turn.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_studio_scene_holds_up_nothing_else_on_its_connection() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = crate::plat::tmp::dir("scene-beside-project"); let root = crate::plat::fs::canonicalize(&*tmp).unwrap();
+    let log = json!({"$":"ProjectCreated","id":"p1","title":"p","root":root,"at":1}).to_string() + "\n"
+        + &json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}).to_string() + "\n";
+    let (hub, port) = test_hub("scene-beside", &log).await;
+    crate::files::kicad::start(&hub);
+    let s = hub.cfg.home.join("sexcrandr");
+    for d in ["assets/shaders", "py", "sexcrandr-venv/bin"] { std::fs::create_dir_all(s.join(d)).unwrap() }
+    for f in ["backplane-sexcrandr", "assets/shaders/pathtrace.wgsl", "py/cli.py"] { std::fs::write(s.join(f), "").unwrap() }
+    // the stand-in for the preparation: notes that it began, and goes on when `go` is there
+    let py = s.join("sexcrandr-venv/bin/python"); let (go, began) = (s.join("go"), s.join("began"));
+    std::fs::write(&py, format!("#!/bin/sh\n[ \"$2\" = -c ] && exit 0\necho x >> '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\ncat \"$5.answer\"\n", began.display(), go.display())).unwrap();
+    std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for b in ["a", "b"] {
+        let (board, dir) = (root.join(format!("{b}.kicad_pcb")), root.join(".kicad-mcp/sexcrandr").join(b));
+        std::fs::create_dir_all(&dir).unwrap(); std::fs::write(&board, b).unwrap(); std::fs::write(dir.join("scene.json"), "{}").unwrap();
+        let stamp = bp_plat::plat::file_stamp(&board).unwrap().map(|t| (t.0, t.1));
+        std::fs::write(root.join(format!("{b}.kicad_pcb.answer")), json!({"schema":4,"scene_json":dir.join("scene.json"),"assets":[],"inputs":{(board.to_str().unwrap()):stamp}}).to_string()).unwrap();
+    }
+    let scene = |id: u64, b: &str, force: bool| json!({"id":id,"m":"sexcrandr.pane","p":{"action":"scene","thread":"t1","pcb":format!("{b}.kicad_pcb"),"force":force}});
+    let begun = || std::fs::read_to_string(&began).unwrap_or_default().lines().count();
+    let ids = |c: &Probe| c.frames.lock().unwrap().iter().filter(|f| f["t"] == "reply").map(|f| (f["id"].as_u64().unwrap(), f["result"]["phase"] == "scene")).collect::<Vec<_>>();
+    async fn until(what: &str, f: impl Fn() -> bool) { for _ in 0..500 { if f() { return } tokio::time::sleep(Duration::from_millis(20)).await } panic!("{what}") }
+    let view = || async { let mut c = join(port, None).await; c.task.abort(); // the window's own stream
+        let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap(); let (tx, mut rx) = ws.split(); let f = c.frames.clone(); f.lock().unwrap().clear();
+        c.task = tokio::spawn(async move { while let Some(Ok(m)) = rx.next().await { if let Message::Binary(b) = m { f.lock().unwrap().push(cbor::decode(&b).unwrap()) } } }); c.tx = tx; c };
+
+    let (mut one, mut two) = (view().await, view().await);
+    one.send(scene(10, "a", false)).await; one.send(scene(11, "a", false)).await; two.send(scene(20, "a", false)).await;
+    until("no preparation began", || begun() == 1).await;
+    one.send(json!({"id":12,"m":"no.such.method","p":{}})).await;
+    until("a later request waited for the scene", || ids(&one) == [(12, false)]).await;
+    std::fs::write(&go, "").unwrap();
+    until("the scenes were not answered", || ids(&one).len() == 3 && ids(&two).len() == 1).await;
+    assert!(ids(&one)[1..].iter().all(|r| r.1) && ids(&one)[1..].iter().map(|r| r.0).sum::<u64>() == 21, "{:?}", ids(&one)); assert_eq!(ids(&two), [(20, true)]);
+    assert_eq!(begun(), 1, "one board is prepared once, whoever asks");
+
+    // a window that leaves: its scene is made all the same, for who asks next; the next board of one window waits for the one before
+    std::fs::remove_file(&go).unwrap();
+    two.send(scene(21, "a", true)).await; until("not made again by hand", || begun() == 2).await;
+    two.tx.close().await.unwrap(); two.task.abort();
+    one.send(scene(13, "a", false)).await; one.send(scene(14, "b", false)).await;
+    one.send(json!({"id":15,"m":"no.such.method","p":{}})).await; until("held", || ids(&one).len() == 4).await;
+    assert_eq!(begun(), 2, "one window's boards one at a time");
+    std::fs::write(&go, "").unwrap(); until("both boards", || ids(&one).len() == 6).await;
+    assert!(ids(&one)[4..].iter().all(|r| r.1)); assert_eq!(begun(), 3, "the scene of the window that left was used");
+    one.task.abort();
+}
