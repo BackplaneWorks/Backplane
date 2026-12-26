@@ -145,7 +145,7 @@ pub async fn capture(cwd: &str, name: &str) -> Option<String> {
     }
     let mut add: Vec<&str> = vec!["add", "-A", "--"]; add.extend(&specs); add.extend(EXCLUDE);
     let _ = git::proc("git", &add, cwd, &env).await;
-    let tree = ok(&git::proc("git", &["write-tree"], cwd, &env).await)?;
+    let tree = git::id_line(&ok(&git::proc("git", &["write-tree"], cwd, &env).await)?); // the id without the warning git may print below it
     // kept only when every tracked file went in: one that could not be read is forced again next time
     if !forced { FORCED.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|m| m.remove(&idx)); }
     else if let Some(st) = stamp(&idx) { FORCED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(idx.clone(), (h, st)); }
@@ -165,6 +165,12 @@ fn same_dir(a: &str, b: &str) -> bool { matches!((std::fs::canonicalize(a), std:
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// None hands the step to the script, a second way of the same work.
+    #[cfg(unix)] #[tokio::test] async fn a_warning_does_not_hand_a_step_to_the_script() {
+        let (_d, top) = crate::files::snapshot::tests::a_repo_git_warns_in("warn-step", &["b.kicad_pcb"]).await;
+        let out = capture(&top, "th").await.expect("taken here"); assert_eq!(out.lines().next().map(str::len), Some(40), "{out}"); assert!(out.contains("b.kicad_pcb"), "{out}");
+        assert_eq!(capture(&top, "th").await.as_deref(), Some(""), "nothing changed: no second step");
+    }
     #[test] fn the_patterns_a_step_adds_are_the_ones_that_match() {
         assert_eq!(specs_of(["b.kicad_pcb", "s.kicad_sch", "p.kicad_pro"].into_iter()), vec![SPEC]);
         assert_eq!(specs_of(["hw/Board.PcbDoc", "x.KICAD_PCB"].into_iter()), vec![SPEC, ":(icase)*.pcbdoc"], "an upper-case KiCad name git listed is still KiCad's");

@@ -596,7 +596,9 @@ async fn plain_tree(cwd: &str, gd: &str, idx: &str) -> Result<String, String> {
     tree_id(run_idx(cwd, idx, &["write-tree"]).await)
 }
 /// `write-tree`'s answer: the id alone. Now and then git warns below it (a `.gitattributes` that is a link), and that is no part of the tree.
-fn tree_id(r: Ran) -> Result<String, String> { seq(r, false).map(|s| s.lines().next().unwrap_or("").to_string()) }
+fn tree_id(r: Ran) -> Result<String, String> { seq(r, false).map(|s| id_line(&s)) }
+/// The id in what `write-tree` answered: its first line.
+pub(super) fn id_line(out: &str) -> String { out.trim().lines().next().unwrap_or("").to_string() }
 /// `plain_tree`, with what the last one hashed (files/idxmemo.rs), and how many entries that was. None: not for this repository, or git refused; the caller then goes the plain way.
 async fn remembered_tree(cwd: &str, gd: &str, idx: &str, clock: idxmemo::Clock) -> Option<(String, usize)> {
     if split_index_in(gd) { return None }
