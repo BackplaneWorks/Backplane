@@ -10,7 +10,7 @@
 # full path, PATH has no real one, and in the real one's place is a trap that only writes down that it was called. (Dec 26: a leftover reaper of this
 # test found the real boat and stopped nine build boxes.) A case ends when all it started has ended, and only then its folder goes.
 set -eu
-CASES="long next stopped silent mute killed reap-nofolder reap-empty reap-one reap-kept"
+CASES="long next stopped silent mute killed brief grab middle giveup dead dead-mid reap-nofolder reap-empty reap-one reap-kept"
 if [ $# = 0 ]; then
   pids=(); bad=0
   for c in $CASES; do bash "$0" "$c" & pids+=($!); done
@@ -23,10 +23,12 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "$BP_TMP/boat-on.XXXXXX"); REAL=$(mktemp -d "$BP_TMP/boat-real.XXXXXX")   # REAL: the trap; it outlives T
 S=$T/scripts; mkdir -p "$T/bin" "$T/locks" "$S"; cp -r "${BOAT_SCRIPTS:-$root/scripts}/." "$S"   # (/. : a link is not copied as one)
 printf '#!/bin/bash\necho "$*" >> "%s/called"\nexit 1\n' "$REAL" > "$REAL/boat"; chmod +x "$REAL/boat"
-sed -i "s|\bboat --no-update|$T/bin/boat --no-update|g; s|sleep 20 |sleep 1 |; s|sleep 10;|sleep 1;|" "$S"/lib-boat.sh "$S"/boat-*.sh   # (and the reaper looks every second)
+sed -i "s|\bboat --no-update|$T/bin/boat --no-update|g; s|sleep 20 |sleep 1 |; s|sleep 5$|sleep 1|" "$S"/lib-boat.sh "$S"/boat-*.sh   # (and the reaper looks every second)
 sed -i "s|\"boat\", \"--no-update\"|\"$T/bin/boat\", \"--no-update\"|g" "$S/boat-run.py"
 export BOAT_API_URL=http://127.0.0.1:9   # and a real one could not get through
 export PATH=$REAL:/usr/bin:/bin BOAT_T=$T S BUILD_LOCK_DIR=$T/locks BP_BOAT_POOL=2 BP_BOAT_TTL=6 BP_BOAT_QUIET=1 BP_BOAT_AFFINITY=0
+IFS=: read -ra dirs <<< "$PATH"   # no boat but the trap, or this test does not run
+for x in "${dirs[@]}"; do [ "$x" = "$REAL" ] || [ ! -e "$x/boat" ] || { echo "boat-stays-on: REFUSED: a boat that is not the stand-in is on PATH: $x/boat" >&2; rm -rf "$T" "$REAL"; exit 2; }; done
 unset BP_BOAT_IDX BP_BOAT_KEY BP_BOAT_IDLE BP_NO_BOAT BP_ON_BOAT
 : > "$T/calls"; : > "$T/err"; git init -q "$T/r"
 
@@ -52,7 +54,8 @@ case "$1 $#" in
   "info 3") box "$2"; [ "$3" = --json ] || unknown "$all"; echo "$2 asked" >> "$BOAT_T/calls"
     [ ! -e "$BOAT_T/mute" ] || { echo '{"code":"internal","status":500}'; exit 1; }; echo "{\"sandbox\":{\"id\":\"$2\",\"state\":\"$(state "$2")\"}}" ;;
   "resume 2") box "$2"; rm -f "$BOAT_T/$2/off"; echo $(( $(date +%s) + 900 )) > "$BOAT_T/$2/until" ;;
-  "extend 4") box "$2"; [ "$3" = --ttl ] || unknown "$all"; off "$2" && exit 1; [ "$4" != 900 ] || [ ! -e "$BOAT_T/hiccup" ] || { rm "$BOAT_T/hiccup"; exit 1; }; echo "$2 ttl $4" >> "$BOAT_T/calls"; echo $(( $(date +%s) + $4 )) > "$BOAT_T/$2/until" ;;
+  "extend 4") box "$2"; [ "$3" = --ttl ] || unknown "$all"; off "$2" && exit 1; [ "$4" != 900 ] || [ ! -e "$BOAT_T/hiccup" ] || { rm "$BOAT_T/hiccup"; exit 1; }
+    [ "$4" != 900 ] || [ ! -e "$BOAT_T/slow-short" ] || { : > "$BOAT_T/shortening"; sleep 2; }; echo "$2 ttl $4" >> "$BOAT_T/calls"; echo $(( $(date +%s) + $4 )) > "$BOAT_T/$2/until" ;;
   "stop 2") box "$2"; echo "$2 stop" >> "$BOAT_T/calls"; : > "$BOAT_T/$2/off" ;;
   "exec 5"|"exec 6") b=$2; box "$b"; [ "$3" = --json ] || unknown "$all"
     case "$4 $#" in
@@ -78,7 +81,9 @@ EOF
 cat > "$T/bin/cq" <<'EOF'
 #!/bin/bash
 . "$S/lib-boat.sh"; bo_sync() { mkdir -p "$BOAT_T/$1/.bpjobs/$3"; }
-echo $$ > "$BOAT_T/jobpid"; bo_cargo "$@"
+echo $$ > "$BOAT_T/jobpid"; echo "bx_$BP_BOAT_IDX taken" >> "$BOAT_T/calls"
+if [ -e "$BOAT_T/slow-begin" ]; then eval "real_$(declare -f bo_box)"; bo_box() { sleep 5; real_bo_box "$@"; }; fi   # the lease is held long before bo_keep
+bo_cargo "$@"
 EOF
 chmod +x "$T/bin/boat" "$T/bin/cq" "$T/job"
 
@@ -97,7 +102,7 @@ long) # a job longer than the box has left, and longer than any one time that is
   : > "$T/hiccup"
   boxes 3; echo 12 > "$T/secs"; run
   [ "$rc:$out" = "7:built on bx_0" ] || fail "rc $rc, '$out'"
-  ! grep -q '^bx_0 off' "$T/calls" || fail "the box switched off under its job"; [ "$(head -1 "$T/calls")" = "bx_0 ttl 6" ] || fail "the time was not set before the job"
+  ! grep -q '^bx_0 off' "$T/calls" || fail "the box switched off under its job"; [ "$(grep -v taken "$T/calls" | head -1)" = "bx_0 ttl 6" ] || fail "the time was not set before the job"
   short bx_0; [ ! -e "$T/hiccup" ] || fail "Boat did not fail once" ;;
 next) # two jobs right after each other: the first one's end does not touch the second's time
   boxes 3; echo 5 > "$T/secs"; run; run
@@ -121,6 +126,26 @@ killed) # a job that goes without a word (killed) does not leave its box on for 
   [ "$rc" = 137 ] || fail "rc $rc"
   short bx_0; ! grep -q end "$T/calls" || fail "the short time came only when the command had ended"
   kill -- "-$(cat "$T"/bx_0/*.pid)" ;;
+brief) # someone holds the lease for a moment just when the short time is due: it is set after that
+  export BP_BOAT_TTL=40; boxes 900; echo 1 > "$T/secs"; { until grep -q end "$T/calls"; do sleep 0.05; done; flock "$T/locks/boat.0" sleep 6; echo "let go" >> "$T/calls"; } & run
+  [ "$rc" = 7 ] || fail "rc $rc"; short bx_0; [ "$(grep -E 'let go|ttl 900' "$T/calls" | tr '\n' ' ')" = "let go bx_0 ttl 900 " ] || fail "the order" ;;
+grab|middle) # the next job takes the box long before it says so (grab), or in the very moment the short time is set (middle): never the short time while it has it
+  export BP_BOAT_POOL=1 BP_BOAT_TTL=40; boxes 900; echo 4 > "$T/secs"; [ "$case" = grab ] || : > "$T/slow-short"; run; [ "$rc" = 7 ] || fail "rc $rc"
+  [ "$case" = grab ] || until [ -e "$T/shortening" ]; do sleep 0.05; done; [ "$case" = middle ] || : > "$T/slow-begin"
+  rc=200; n=0; while [ "$rc" = 200 ]; do n=$((n + 1)); [ "$n" -lt 100 ] || fail "the box was never free"; run; [ "$rc" != 200 ] || sleep 0.1; done; [ "$rc:$out" = "7:built on bx_0" ] || fail "second job: rc $rc"
+  [ "$case" = grab ] || [ "$n" -gt 1 ] || fail "the second job did not come in the middle"
+  awk '/taken/{n++} /end/{e++} n == 2 && e < 2 && /ttl 900/{f=1} END{exit f}' "$T/calls" || fail "the short time was set on the second job"
+  [ "$case" = middle ] && [ "$(grep -c 'ttl 900' "$T/calls")" != 1 ] && fail "the first job's short time was not the one before the second"
+  ! grep -q '^bx_0 off' "$T/calls" || fail "the box switched off under its job"; short bx_0 ;;
+giveup) # the lease stays held and no job says so: it stops trying, with one line in the log
+  export BP_BOAT_SHORT_TRY=3 BP_BOAT_TTL=40; boxes 900; echo 1 > "$T/secs"; { until grep -q end "$T/calls"; do sleep 0.05; done; flock "$T/locks/boat.0" sleep 12; } & h=$!; run; [ "$rc" = 7 ] || fail "rc $rc"
+  wait $h; sleep 2; ! grep -q 'ttl 900' "$T/calls" || fail "it went on trying"; [ "$(grep -c 'bp-build-0 (bx_0): could not set its short time (its lease was held)' "$T/locks/boat.log")" = 1 ] || fail "not said once: $(cat "$T/locks/boat.log")" ;;
+dead|dead-mid) # everything here is killed, right after the job or during it: a later reaper leaves the box while its time could still be a job's, then stops it
+  boxes 900; echo 2 > "$T/secs"; if [ "$case" = dead ]; then run; [ "$rc" = 7 ] || fail "rc $rc"; else { started; kill -9 $(mine); } 2> /dev/null & run; fi
+  kill -9 $(mine) 2> /dev/null || :; gone 25 || fail "not all killed"; ! grep -q 'ttl 900' "$T/calls" || fail "it was shortened: nothing to see here"
+  [ -e "$T/locks/boat.0.last" ] || echo 1000 > "$T/locks/boat.0.last"; echo $(( $(date +%s) + 3000 )) > "$T/bx_0/until"; : > "$T/bx_1/off"
+  BP_BOAT_TTL=3600 BP_BOAT_IDLE=2 reap; sleep 5; ! grep -q stop "$T/calls" || fail "stopped while its time could be a running job's"
+  echo $(( $(date +%s) + 2600 )) > "$T/bx_0/until"; stopped 0 ;;
 reap-nofolder|reap-empty) # a reaper that knows nothing about the boxes stops none, and looks again later
   boxes 900; [ "$case" = reap-empty ] || rm -r "$T/locks"
   BP_BOAT_IDLE=300 reap; seen 0; seen 1; sleep 3; ! grep -q stop "$T/calls" || fail "a box without a record was stopped" ;;
@@ -130,7 +155,8 @@ reap-one) # one box has no record: only the other one, idle for long, is stopped
   stopped 1 ;;
 reap-kept) # a box a job keeps on, whose lease is not in this folder: not stopped, however old the record; when its time is a finished job's, it is
   boxes 3000; echo 1000 > "$T/locks/boat.0.last"; echo 1000 > "$T/locks/boat.1.last"
-  BP_BOAT_IDLE=300 reap; sleep 4; ! grep -q stop "$T/calls" || fail "a box with a job on it was stopped"
+  echo $(( $(date +%s) + 2000 )) > "$T/bx_1/until"   # (also when its time runs low: no job of this folder was ever on it)
+  BP_BOAT_TTL=3600 BP_BOAT_IDLE=300 reap; sleep 4; ! grep -q stop "$T/calls" || fail "a box with a job on it was stopped"
   echo $(( $(date +%s) + 900 )) > "$T/bx_0/until"; stopped 0; ! grep -q 'bx_1 stop' "$T/calls" || fail "the box with the job was stopped too" ;;
 *) fail "no such case" ;;
 esac
