@@ -186,12 +186,27 @@ fn row_text(vt: &Vt, abs: usize) -> String {
     let start = abs.min(hist);
     vt.lines(hist - start).get(abs - start).map(|l| l.runs.iter().map(|r| r.text.as_str()).collect()).unwrap_or_default()
 }
+/// The texts of `rows` (absolute), each as `row_text` has it. The emulator builds a whole screen at a time: each is asked for once.
+fn row_texts(vt: &Vt, rows: std::ops::Range<usize>) -> Vec<String> { row_texts_from(vt.history(), vt.rows(), rows, |scroll| vt.lines(scroll)) }
+fn row_texts_from(hist: usize, high: usize, rows: std::ops::Range<usize>, mut screen: impl FnMut(usize) -> Vec<vt::VLine>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(rows.len());
+    let written = rows.end.min(hist + high);
+    while rows.start + out.len() < written {
+        let abs = rows.start + out.len();
+        let start = abs.min(hist);
+        let lines = screen(hist - start);
+        let Some(seen) = lines.get(abs - start..).filter(|l| !l.is_empty()) else { break };
+        out.extend(seen.iter().take(written - abs).map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>()));
+    }
+    out.resize(rows.len(), String::new());
+    out
+}
 /// What a selection covers, rows joined by newlines (trailing blanks are not part of a row).
 pub fn selected_text(vt: &Vt, s: &Sel) -> String {
     let ((r0, c0), (r1, c1)) = s.span();
     let mut out = vec![];
-    for r in r0..=r1 {
-        let t: Vec<char> = row_text(vt, r).chars().collect();
+    for (r, t) in (r0..=r1).zip(row_texts(vt, r0..r1 + 1)) {
+        let t: Vec<char> = t.chars().collect();
         let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { usize::MAX });
         out.push(t.iter().skip(from).take(to.saturating_sub(from)).collect::<String>().trim_end().to_string());
     }
@@ -222,7 +237,7 @@ pub struct CardView<'a> { pub vt: &'a Vt, pub state: &'a str, pub focus: Option<
 /// All text currently in a terminal screen (scrollback + active rows), trailing blank lines stripped.
 pub fn card_text(vt: &Vt) -> String {
     let total = vt.history() + vt.rows();
-    let mut lines: Vec<String> = (0..total).map(|r| row_text(vt, r).trim_end().to_string()).collect();
+    let mut lines: Vec<String> = row_texts(vt, 0..total).iter().map(|t| t.trim_end().to_string()).collect();
     while lines.last().is_some_and(|l| l.is_empty()) { lines.pop(); }
     lines.join("\n")
 }
@@ -1271,5 +1286,49 @@ mod tests {
         assert_eq!(selected_text(&vt, &Sel { a: (2, 1), b: (0, 4) }), "two\nthree\nfo", "either direction, trailing blanks dropped");
         let mut vt = Vt::new(10, 2); vt.feed(b"a\r\nb\r\nc\r\nd"); assert_eq!(vt.history(), 2);
         assert_eq!(selected_text(&vt, &Sel { a: (0, 0), b: (3, 0) }), "a\nb\nc\nd", "rows in the scrollback too");
+    }
+    /// Screens of every kind of text, in a scrollback that is empty, short and at its limit: a copy is what it was row by row.
+    #[test] fn a_copy_is_the_text_of_its_rows_and_builds_each_screen_once() {
+        let by_row = |vt: &Vt, s: &Sel| {
+            let ((r0, c0), (r1, c1)) = s.span();
+            (r0..=r1).map(|r| {
+                let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { usize::MAX });
+                row_text(vt, r).chars().skip(from).take(to.saturating_sub(from)).collect::<String>().trim_end().to_string()
+            }).collect::<Vec<_>>().join("\n")
+        };
+        for (cols, rows, lines) in [(20, 3, 0), (20, 3, 2), (20, 6, 9), (33, 7, 60), (80, 24, 500), (30, 5, 2600)] {
+            let mut vt = Vt::new(cols, rows);
+            for i in 0..lines {
+                vt.feed(match i % 7 {
+                    0 => format!("line {i} that is longer than the screen is wide, so it wraps once or more\r\n"),
+                    1 => format!("日本語 {i} 漢字の行です。もう一つ広い文字の長い行\r\n"),
+                    2 => format!("  {i} blanks after   \t   \r\n"),
+                    3 => "\r\n".into(),
+                    4 => format!("\x1b[31mred {i}\x1b[0m plain \x1b[1;44mbold\x1b[0m    \r\n"),
+                    5 => format!("e\u{301} 👩‍🔧 {i} \u{a0}\r\n"),
+                    _ => format!("{i}\r\n"),
+                }.as_bytes());
+            }
+            vt.feed(b"$ last");
+            let (hist, high) = (vt.history(), vt.rows());
+            let all = hist + high;
+            if lines == 2600 { let before = hist; vt.feed(b"\r\nmore\r\nmore"); assert_eq!(vt.history(), before, "the scrollback is at its limit") }
+            let whole: Vec<String> = (0..all + 3).map(|r| row_text(&vt, r)).collect();
+            assert_eq!(row_texts(&vt, 0..all + 3), whole);
+            let mut card: Vec<&str> = whole.iter().map(|t| t.trim_end()).collect();
+            while card.last().is_some_and(|l| l.is_empty()) { card.pop(); }
+            assert_eq!(card_text(&vt), card.join("\n"));
+            for (from, to) in [(0, 0), (0, all - 1), (all - 1, all - 1), (hist.saturating_sub(1), hist), (all / 3, all / 2), (hist.saturating_sub(high), hist), (all - 1, all + 2), (all + 1, all + 2)] {
+                for (c0, c1) in [(0, 0), (3, 1), (1, cols as usize - 1), (cols as usize - 1, 4)] {
+                    let s = Sel { a: (from, c0), b: (to, c1) };
+                    assert_eq!(selected_text(&vt, &s), by_row(&vt, &s), "{cols}x{rows}, {s:?}");
+                    let up = Sel { a: s.b, b: s.a };
+                    assert_eq!(selected_text(&vt, &up), by_row(&vt, &up), "{cols}x{rows}, {up:?}");
+                }
+            }
+            let mut built = 0;
+            row_texts_from(hist, high, 0..all, |scroll| { built += 1; vt.lines(scroll) });
+            assert_eq!(built, all.div_ceil(high), "screens built for {all} rows, {high} at a time");
+        }
     }
 }
