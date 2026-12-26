@@ -62,13 +62,11 @@ echo ended >> "$S/log"
 
 struct Rig { _tmp: crate::plat::tmp::TempDir, root: PathBuf, state: PathBuf, seam: Seam, pane: Arc<AtomicBool>, s: Session }
 fn rig() -> Rig {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = crate::plat::tmp::dir("solidcad");
     let (root, state, dir) = (tmp.path().join("proj"), tmp.path().join("state"), tmp.path().join("home"));
     for d in [&root, &state] { std::fs::create_dir_all(d).unwrap() }
     let prog = tmp.path().join("solidcraft-cli");
-    std::fs::write(&prog, SERVER.replace("__STATE__", &state.to_string_lossy())).unwrap();
-    std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::plat::tmp::exe(&prog, SERVER.replace("__STATE__", &state.to_string_lossy()));
     let pane = Arc::new(AtomicBool::new(false)); let p2 = pane.clone();
     let seam = Seam { cli: Box::new(move || Some(prog.clone())), control: Box::new(move |_| p2.load(Ordering::SeqCst).then(|| (27878, "tok".to_string()))) };
     let s = Session::new(root.clone(), dir);

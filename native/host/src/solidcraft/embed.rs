@@ -2449,7 +2449,7 @@ mod tests {
         assert!(!crate::plat::proc::alive(pid) && control(&root).is_none());
         let r = hub.request(&mut conn, &json!({"id": 11, "m": "editor.solidcraft.bring_back", "p": {"project": root, "container": 1, "toplevel": 1}})).await.into_iter().find(|f| f["t"] == "reply").unwrap(); assert_eq!(r["ok"], false);
         // a program that dies at once: failed, with what it said
-        std::fs::write(bin.join("solidcraft"), "#!/bin/sh\necho 'error: no GPU adapter' >&2\nexit 7\n").unwrap();
+        crate::plat::tmp::exe(bin.join("solidcraft"), "#!/bin/sh\necho 'error: no GPU adapter' >&2\nexit 7\n");
         let r = hub.request(&mut conn, &json!({"id": 12, "m": "editor.solidcraft.attach", "p": {"project": root, "file": "mech/a.step"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap(); assert_eq!(r["gen"], 2, "{r}");
         for _ in 0..200 { if info(&hub)["state"] == "failed" { break } tokio::time::sleep(Duration::from_millis(25)).await; }
         let i = info(&hub); assert!(i["state"] == "failed" && i["reason"].as_str().unwrap().contains("code 7") && i["reason"].as_str().unwrap().contains("no GPU adapter"), "{i}");
@@ -2481,7 +2481,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn remote_attach_syncs_mirror_spawns_solidcraft_and_closes_cleanly() {
         use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
-        use std::os::unix::fs::PermissionsExt;
 
         let owner = node_extra("sc-emb-owner", false, false, None).await;
         let viewer = node_extra("sc-emb-viewer", false, false, None).await;
@@ -2526,8 +2525,7 @@ mod tests {
         let bin = viewer.home.join("standin-bin");
         std::fs::create_dir_all(&bin).unwrap();
         let noted = viewer.home.join("noted");
-        std::fs::write(bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}'\nexec sleep 300\n", n = noted.display())).unwrap();
-        std::fs::set_permissions(bin.join("solidcraft"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&bin.join("solidcraft"), format!("#!/bin/sh\necho \"$@\" > '{n}'\nexec sleep 300\n", n = noted.display()));
         runtime::test_over().lock().unwrap().insert(viewer.home.clone(), bin.clone());
 
         let (mut vconn, _) = viewer.hub.connect(true);

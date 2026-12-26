@@ -1119,19 +1119,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn warm_script(cli: &std::path::Path) {
-        let t = std::time::Instant::now();
-        loop {
-            match std::process::Command::new(cli).arg("--bp-test-noop").status() {
-                Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && t.elapsed() < std::time::Duration::from_secs(30) => {
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                _ => break,
-            }
-        }
-    }
-
-    #[cfg(unix)]
     fn pid_signal_ok(pid: &str) -> bool {
         std::process::Command::new("kill")
             .args(["-0", pid])
@@ -1146,21 +1133,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_output_kills_sigterm_ignoring_process_group_and_reaps_child() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("probe-kill-grp");
         let (cli, parent_pid_file, gc_pid_file) = (d.join("kicad-cli"), d.join("parent.pid"), d.join("gc.pid"));
-        std::fs::write(
+        crate::plat::tmp::exe(
             &cli,
             format!(
-                "#!/bin/sh\n[ \"$1\" = \"--bp-test-noop\" ] && exit 0\ntrap '' TERM\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\nexec sleep 60\n",
+                "#!/bin/sh\ntrap '' TERM\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\nexec sleep 60\n",
                 gc_pid_file.display(),
                 gc_pid_file.display(),
                 parent_pid_file.display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        warm_script(&cli);
+        );
 
         let mut c = std_cmd(Kind::Local, &cli);
         c.arg("--version");
@@ -1183,21 +1166,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_output_kills_descendant_holding_pipes_after_leader_exits() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("probe-pipe-hold");
         let (cli, parent_pid_file, gc_pid_file) = (d.join("kicad-cli"), d.join("parent.pid"), d.join("gc.pid"));
-        std::fs::write(
+        crate::plat::tmp::exe(
             &cli,
             format!(
-                "#!/bin/sh\n[ \"$1\" = \"--bp-test-noop\" ] && exit 0\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\necho 10.99.0\nexit 0\n",
+                "#!/bin/sh\nsh -c \"trap '' TERM; echo \\$\\$ > '{}'; exec sleep 60\" &\nwhile [ ! -s '{}' ]; do sleep 0.01; done\necho $$ > '{}'\necho 10.99.0\nexit 0\n",
                 gc_pid_file.display(),
                 gc_pid_file.display(),
                 parent_pid_file.display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        warm_script(&cli);
+        );
 
         let mut c = std_cmd(Kind::Local, &cli);
         c.arg("--version");
@@ -1220,20 +1199,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn probe_output_until_enforces_deadline_before_spawn_and_completion() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("probe-dl");
         let (early_cli, marker, late_cli) = (d.join("early"), d.join("ran"), d.join("late"));
-        std::fs::write(&early_cli, format!("#!/bin/sh\n: > '{}'\necho ok\n", marker.display())).unwrap();
-        std::fs::set_permissions(&early_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&early_cli, format!("#!/bin/sh\n: > '{}'\necho ok\n", marker.display()));
 
         let expired = std::time::Instant::now();
         let res_expired = probe_output_until(std_cmd(Kind::Local, &early_cli), expired, Some(expired), std::time::Duration::from_secs(1));
         assert!(matches!(res_expired, Err(ProbeError::Timeout)), "{res_expired:?}");
         assert!(!marker.exists(), "probe must not execute after deadline");
 
-        std::fs::write(&late_cli, "#!/bin/sh\n[ \"$1\" = \"--bp-test-noop\" ] && exit 0\nsleep 0.12\necho late\n").unwrap();
-        std::fs::set_permissions(&late_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        warm_script(&late_cli);
+        crate::plat::tmp::exe(&late_cli, "#!/bin/sh\nsleep 0.12\necho late\n");
 
         let mut c = std_cmd(Kind::Local, &late_cli);
         c.arg("--version");

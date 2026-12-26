@@ -1527,7 +1527,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn push_refuses_when_owner_session_has_unsaved_agent_edit() {
         use crate::agents::solidcad::session::{Seam, Session};
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = crate::plat::tmp::dir("sc-dirty-push");
         let (proj, state, shome) = (dir.join("proj"), dir.join("state"), dir.join("shome"));
@@ -1561,8 +1560,7 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        std::fs::write(&cli, script.replace("__STATE__", &state.to_string_lossy())).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&cli, script.replace("__STATE__", &state.to_string_lossy()));
 
         let seam = Seam { cli: Box::new(move || Some(cli.clone())), control: Box::new(|_| None) };
         let sess = Session::new(proj.clone(), shome);
@@ -1606,7 +1604,6 @@ done
     #[tokio::test(flavor = "multi_thread")]
     async fn push_refuses_fail_closed_when_inspect_design_errors() {
         use crate::agents::solidcad::session::{Seam, Session};
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = crate::plat::tmp::dir("sc-busy-push");
         let (proj, state, shome) = (dir.join("proj"), dir.join("state"), dir.join("shome"));
@@ -1637,8 +1634,7 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        std::fs::write(&cli, script.replace("__STATE__", &state.to_string_lossy())).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&cli, script.replace("__STATE__", &state.to_string_lossy()));
 
         let seam = Seam { cli: Box::new(move || Some(cli.clone())), control: Box::new(|_| None) };
         let sess = Session::new(proj.clone(), shome);

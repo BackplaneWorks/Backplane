@@ -869,9 +869,7 @@ mod tests {
 
     /// a fake step2glb: sleeps as long as the source file says (ms), then writes a GLB-ish file; "bad" fails
     fn fake_tool(d: &Path) -> String {
-        use crate::plat::fs::PermissionsExt;
-        let t = d.join("fake"); std::fs::write(&t, "#!/bin/sh\nms=$(cat \"$1\")\nif [ \"$ms\" = bad ]; then echo broken >&2; exit 1; fi\nsleep $(awk \"BEGIN{print $ms/1000}\")\nprintf glb > \"$2\"\n").unwrap();
-        std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o755)).unwrap(); t.to_string_lossy().into_owned()
+        let t = d.join("fake"); crate::plat::tmp::exe(&t, "#!/bin/sh\nms=$(cat \"$1\")\nif [ \"$ms\" = bad ]; then echo broken >&2; exit 1; fi\nsleep $(awk \"BEGIN{print $ms/1000}\")\nprintf glb > \"$2\"\n"); t.to_string_lossy().into_owned()
     }
     #[test] fn a_model_inside_the_board_is_written_out_once_and_resolved_by_name() {
         use base64::Engine;

@@ -1076,13 +1076,8 @@ pub(in crate::agents) mod tests {
         let _ = child.kill(); let _ = child.wait();
     }
     use super::*;
-    /// Runs `f` (no arguments, no environment, output dropped) until its exec is no longer "Text file busy" (at most 120 s): a script written a moment ago can
-    /// still be open for writing in a child another test thread just forked, until that child execs.
-    #[cfg(unix)]
-    fn wait_execs(f: &Path) { let t = std::time::Instant::now();
-        while matches!(std::process::Command::new(f).env_clear().stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(), Err(ref e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY)) && t.elapsed() < std::time::Duration::from_secs(120) { std::thread::sleep(std::time::Duration::from_millis(25)) } }
     fn dir(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("agents-{name}")) }
-    fn script(d: &Path, name: &str, body: &str) -> PathBuf { use crate::plat::fs::PermissionsExt; let p = d.join(name); std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); p }
+    fn script(d: &Path, name: &str, body: &str) -> PathBuf { let p = d.join(name); crate::plat::tmp::exe(&p, format!("#!/bin/sh\n{body}\n")); p }
 
     #[test] fn test_mode_runs_only_the_standin_folder() {
         let d = dir("res"); script(&d, "claude", "exit 0"); let a = Cli::standin(&d);
@@ -1186,9 +1181,6 @@ pub(in crate::agents) mod tests {
         let h = dir("shell");
         // a stand-in shell: interactive (-ilc) it reads "rc" (prints a greeting, adds .grok/bin, or hangs when told to), then runs the command
         let sh = script(&h, "fakesh", "case \"$1\" in -ilc) echo hello from rc; [ -f \"$HOME/hang\" ] && sleep 30; PATH=\"$HOME/.grok/bin:$PATH\";; esac\nPATH=\"$HOME/.login/bin:$PATH\"\nexport PATH\neval \"$2\"");
-        // "Text file busy": the script written a moment ago can still be open for writing in a child another test thread just forked, and then the probe gets no PATH
-        // at all (a full --all-targets run under load, once). Wait until it execs.
-        wait_execs(&sh);
         let got = shell_path_dirs(sh.to_str().unwrap(), Some(&h), 5);
         assert_eq!(got[..2], [h.join(".login/bin"), h.join(".grok/bin")], "{got:?}");
         std::fs::write(h.join("hang"), "").unwrap(); let t = std::time::Instant::now();

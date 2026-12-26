@@ -590,7 +590,6 @@ mod tests {
     /// A stand-in Blender: `first` is what the first worker does once told to draw.
     #[cfg(unix)]
     async fn rendered(first: &str) -> (Result<Value>, String) {
-        use std::os::unix::fs::PermissionsExt;
         let temp = crate::plat::tmp::dir("blender-retry");
         let home = temp.path().join("home");
         let project = temp.path().join("project");
@@ -612,8 +611,7 @@ read -r a
 "#,
             log = log.display()
         );
-        fs::write(&exe, script).unwrap();
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&exe, script);
         fs::write(home.join("blender/selection"), "managed").unwrap();
         let out = run(&home, &project, "render", json!({"path":"a.png"})).await;
         (out, fs::read_to_string(log).unwrap())

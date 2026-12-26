@@ -186,12 +186,11 @@ mod tests {
     /// reports the short the runtime missed; found by `find` (not one of ours), its extras compared against the runtime's findings.
     #[cfg(unix)]
     #[tokio::test] async fn stockdrc_stand_in_stock_cli_finds_the_missed_short() {
-        use std::os::unix::fs::PermissionsExt;
         let t = crate::plat::tmp::dir("stockdrc"); let r: &Path = &t;
         let proj = r.join("p"); std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(proj.join("b.kicad_pro"), "{}").unwrap(); std::fs::write(proj.join("b.kicad_pcb"), "(kicad_pcb (zone (filled_polygon)))").unwrap();
         let rt = r.join("rt/bin"); std::fs::create_dir_all(&rt).unwrap(); std::fs::write(r.join("rt/manifest.json"), r#"{"version":"10.99.0-bp.12"}"#).unwrap();
-        let script = |p: &Path, body: &str| { std::fs::write(p, format!("#!/bin/sh\n{body}\n")).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap(); };
+        let script = |p: &Path, body: &str| { crate::plat::tmp::exe(p, format!("#!/bin/sh\n{body}\n")); };
         script(&rt.join("kicad-cli"), r#"[ "$1" = "--version" ] && { echo 10.0.8; exit 0; }
 while [ $# -gt 1 ]; do [ "$1" = "-o" ] && out=$2; shift; done; mkdir -p "$out"; cp "$(dirname "$1")"/b.kicad_pcb "$out"/"#);
         let stock = r.join("stock-kicad-cli");

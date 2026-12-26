@@ -9,8 +9,7 @@ fn rig(name: &str) -> Rig {
     let d = crate::plat::tmp::dir(&format!("cxkey-{name}"));
     std::fs::write(d.join("key"), "sk-test-not-real\n").unwrap();
     let fake = d.join("codex");
-    std::fs::write(&fake, format!("#!/bin/sh\necho \"key=$OPENAI_API_KEY home=$CODEX_HOME args=$*\" >> '{}'\n", d.join("calls").display())).unwrap();
-    { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    crate::plat::tmp::exe(&fake, format!("#!/bin/sh\necho \"key=$OPENAI_API_KEY home=$CODEX_HOME args=$*\" >> '{}'\n", d.join("calls").display()));
     Rig { d, fake }
 }
 impl Rig {

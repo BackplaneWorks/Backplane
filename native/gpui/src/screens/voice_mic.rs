@@ -92,7 +92,7 @@ mod tests {
     use core::prelude::v1::test;
     use gpui::*;
     use serde_json::json;
-    use std::{io::{Read, Write}, os::unix::fs::PermissionsExt, path::Path, time::{Duration, Instant}};
+    use std::{io::{Read, Write}, path::Path, time::{Duration, Instant}};
 
     /// Sound until its stdin ends; `deaf` in its folder: also after that.
     const RECORDER: &str = r#"#!/bin/sh
@@ -109,7 +109,7 @@ cat > /dev/null; kill $b
 
     fn recorder(home: &Path) -> std::path::PathBuf {
         let bin = home.join("bin"); std::fs::create_dir_all(&bin).unwrap(); let f = bin.join("rec");
-        std::fs::write(&f, RECORDER).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap(); f
+        crate::tmp::exe(&f, RECORDER); f
     }
 
     const CASES: &[&str] = &["always off in Settings", "stopped in another window", "always on stopped in another window", "the mic pressed again", "always on muted", "another thread opened",

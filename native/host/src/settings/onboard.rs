@@ -682,18 +682,16 @@ mod tests {
     /// rename), its cache and its documents folder, each to its KICAD_*_HOME when set, else into `person` (the person's home); it logs
     /// the folders it was given. With `hang`, it hangs mid-save as a stuck probe does (#1160): the temp written, SIGTERM ignored.
     #[cfg(unix)] fn writing_kicad(dir: &Path, person: &Path, hang: bool) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let (cli, log) = (dir.join("kicad-cli"), dir.join("given.log"));
         let p = person.display();
-        std::fs::write(&cli, format!(r#"#!/bin/sh
+        crate::plat::tmp::exe(&cli, format!(r#"#!/bin/sh
 echo "$$ ${{KICAD_CONFIG_HOME:-}} ${{KICAD_CACHE_HOME:-}} ${{KICAD_DOCUMENTS_HOME:-}}" >> '{log}'
 C="${{KICAD_CONFIG_HOME:-{p}/.config/kicad}}/10.99"; mkdir -p "$C" "${{KICAD_CACHE_HOME:-{p}/.cache/kicad}}/10.99" "${{KICAD_DOCUMENTS_HOME:-{p}/.local/share/kicad}}/10.99"
 echo '{{"rewritten": true}}' > "$C/kicad_common.json.kicad-save-$$-0"
 {hang}
 mv "$C/kicad_common.json.kicad-save-$$-0" "$C/kicad_common.json"
 echo 10.99.0
-"#, log = log.display(), hang = if hang { "trap '' TERM; exec sleep 60" } else { "" })).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#, log = log.display(), hang = if hang { "trap '' TERM; exec sleep 60" } else { "" }));
         (cli, log)
     }
     /// Every file under `d` with its bytes (the person's home as a probe found it).

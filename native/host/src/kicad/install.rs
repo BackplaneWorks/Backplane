@@ -970,9 +970,8 @@ async fn start_install(hub: &Arc<Hub>, consent: bool, automatic: bool, requested
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)] use std::os::unix::fs::PermissionsExt;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kinst-{n}")) }
-    #[cfg(unix)] fn exe(p: &Path, body: &str) { std::fs::write(p, body).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap() }
+    #[cfg(unix)] fn exe(p: &Path, body: &str) { crate::plat::tmp::exe(p, body) }
     fn rt() -> tokio::runtime::Runtime { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() }
 
     #[test] fn blood_package_pin_and_version_comparison_work() {

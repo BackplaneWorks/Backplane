@@ -163,10 +163,8 @@ echo ended >> "$S/log"
 "#;
     /// The four views with `fault` on: the answer, and what the stand-in logged.
     async fn draw(fault: &str, limit: Duration) -> (Result<Vec<String>, String>, Vec<String>) {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = crate::plat::tmp::dir("mechviews"); let d = tmp.path();
-        let cli = d.join("solidcraft-cli"); std::fs::write(&cli, CLI.replace("__STATE__", &d.to_string_lossy())).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = d.join("solidcraft-cli"); crate::plat::tmp::exe(&cli, CLI.replace("__STATE__", &d.to_string_lossy()));
         if !fault.is_empty() { std::fs::write(d.join(fault), "").unwrap(); }
         let src = d.join("a.step"); std::fs::write(&src, "x").unwrap();
         let want: Vec<String> = ["iso", "front", "top", "right"].map(String::from).into();

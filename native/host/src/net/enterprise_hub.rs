@@ -3122,15 +3122,7 @@ mod tests {
 
         let args_log = th.cfg.home.join("bridge-argv.txt");
         let shim = th.cfg.home.join("fake-bp-ent-relay.sh");
-        {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o755)
-                .open(&shim)
-                .unwrap();
-            writeln!(f, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nsleep 30\n", args_log.display()).unwrap();
-        }
+        crate::plat::tmp::exe(&shim, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nsleep 30\n\n", args_log.display()));
         std::env::set_var("BP_ENT_RELAY_BIN", &shim);
 
         let out = act(&th, &sh, "enterprise-vm-connect", &vm_id, &json!({})).await.unwrap();

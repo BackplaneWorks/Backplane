@@ -763,7 +763,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reap_ghost_guard_pid_kills_blocked_signal_ghost_guard_and_spares_other_homes() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::tmp::dir("ghost-guard");
         let target_home = dir.join("target-home");
         let other_home = dir.join("other-home");
@@ -771,11 +770,7 @@ mod tests {
         fs::create_dir_all(&other_home).unwrap();
 
         let fake_guard = dir.join("backplane");
-        fs::write(
-            &fake_guard,
-            "#!/bin/sh\ntrap '' TERM ABRT\nprintf ready > \"$6\"\nread _dummy\n",
-        ).unwrap();
-        fs::set_permissions(&fake_guard, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::tmp::exe(&fake_guard, "#!/bin/sh\ntrap '' TERM ABRT\nprintf ready > \"$6\"\nread _dummy\n");
 
         let target_marker = dir.join("target.ready");
         let other_marker = dir.join("other.ready");

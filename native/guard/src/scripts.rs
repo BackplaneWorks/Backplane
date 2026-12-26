@@ -243,13 +243,12 @@ kill -9 "${own[@]}"
 /// A gate whose steps are ended from outside (killed, out of memory) says FAILED and which steps gave no result. It exited 1 but printed "nothing to
 /// compile … passed" when none of them reported (found 2026-12-26). Those words are for a PR that starts no step.
 #[cfg(target_os = "linux")] #[test] fn land_gate_names_the_steps_that_were_ended_and_never_calls_that_passed() {
-    use std::os::unix::fs::PermissionsExt;
     let d = tmp("land-gate"); let repo = d.join("repo"); fs::create_dir_all(repo.join("native/guard")).unwrap(); fs::create_dir_all(repo.join("scripts")).unwrap();
     fs::copy(root().join("scripts/hub-outside-files.py"), repo.join("scripts/hub-outside-files.py")).unwrap();
     let git = |a: &[&str]| { let o = Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(a).output().unwrap(); assert!(o.status.success(), "git {a:?}: {o:?}"); String::from_utf8_lossy(&o.stdout).trim().to_string() };
     let commit = |f: &str| { fs::write(repo.join(f), f).unwrap(); git(&["add", "-A"]); git(&["commit", "-q", "-m", f]); git(&["rev-parse", "HEAD"]) };
     git(&["init", "-q"]); let (first, docs, guard) = (commit("a"), commit("README.md"), commit("native/guard/b"));
-    let step = |n: &str| { let p = d.join(n); fs::write(&p, STEP.replace("@N@", n)).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); p };
+    let step = |n: &str| { let p = d.join(n); crate::tmp::exe(&p, STEP.replace("@N@", n)); p };
     let (cargo, win) = (step("cargo"), step("win"));
     let gate = |base: &str, head: &str, killed: &str| {
         git(&["checkout", "-q", head]);

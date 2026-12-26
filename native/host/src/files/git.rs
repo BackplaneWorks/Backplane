@@ -1651,8 +1651,7 @@ mod tests {
         let r = act(&d, "commit_push", "third", "", "").await; assert!(r.lines().nth(1).unwrap().starts_with("error: push: "), "{r}");
         g(&d, &["checkout", "-q", "--detach"]).await; assert_eq!(act(&d, "push", "", "", "").await, "error: push: detached HEAD");
         // the pull request goes through gh: a stand-in on PATH answers
-        let fake = tmp("fakegh"); std::fs::write(format!("{fake}/gh"), "#!/bin/sh\necho creating\necho https://example.invalid/pr/7\n").unwrap();
-        use crate::plat::fs::PermissionsExt; std::fs::set_permissions(format!("{fake}/gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake = tmp("fakegh"); crate::plat::tmp::exe(&format!("{fake}/gh"), "#!/bin/sh\necho creating\necho https://example.invalid/pr/7\n");
         g(&d, &["checkout", "-q", "work"]).await;
         let old_path = std::env::var_os("PATH");
         let mut paths = vec![fake.path().to_path_buf()];
@@ -1734,7 +1733,6 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")] async fn git_probe_timeout_twice_reports_transient_error_not_missing() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("git-probe-timeout-twice");
         let count_file = d.join("count");
         let script_path = d.join("fake-git");
@@ -1744,8 +1742,7 @@ mod tests {
              exec sleep 5\n",
             cf = count_file.display()
         );
-        std::fs::write(&script_path, body).unwrap();
-        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&script_path, body);
 
         let res = probe_git_cmd(
             &script_path.to_string_lossy(),

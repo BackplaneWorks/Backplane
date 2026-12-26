@@ -316,7 +316,6 @@ fn has_token_since(p: &str, token: &str, seen: &mut Option<(u64, std::time::Syst
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     const TRICKY_CMD: &str = concat!(
         "X=hello; echo \"brace=${X}\"\n",
@@ -409,15 +408,7 @@ if not no_expand:
     cmd = expanded
 os.execvp(cmd[0], cmd)
 "#;
-        std::fs::write(&fake, script).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // A parallel test thread's fork may briefly hold the newly written script open (ETXTBSY).
-        for _ in 0..200 {
-            match std::process::Command::new(&fake).args(["--", "true"]).stdout(Stdio::null()).stderr(Stdio::null()).status() {
-                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)),
-                _ => break,
-            }
-        }
+        crate::plat::tmp::exe(&fake, script);
 
         // 1. Even WITHOUT --expand-environment=no (e.g. systemd < 254 or backported expansion),
         //    apply_work_cmd keeps the command out of systemd-run argv completely.
@@ -467,11 +458,9 @@ os.execvp(cmd[0], cmd)
             let bin = d.join(format!("bin-{ver}"));
             std::fs::create_dir_all(&bin).unwrap();
             let fake_sr = bin.join("systemd-run");
-            std::fs::write(&fake_sr, format!("#!/bin/sh\necho \"systemd {ver} (test)\"\n")).unwrap();
-            std::fs::set_permissions(&fake_sr, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::plat::tmp::exe(&fake_sr, format!("#!/bin/sh\necho \"systemd {ver} (test)\"\n"));
             let fake_sc = bin.join("systemctl");
-            std::fs::write(&fake_sc, "#!/bin/sh\nexit 0\n").unwrap();
-            std::fs::set_permissions(&fake_sc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::plat::tmp::exe(&fake_sc, "#!/bin/sh\nexit 0\n");
             let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
             let out = tokio::process::Command::new("bash")
                 .args(["-c", ". \"$1\" && bq_scope && printf '%s\\n' \"${BQ_SCOPE[@]}\"", "bash", lib.to_str().unwrap()])
@@ -502,8 +491,7 @@ os.execvp(cmd[0], cmd)
             let stub_bin = d.join("stub-systemctl");
             std::fs::create_dir_all(&stub_bin).unwrap();
             let stub_sc = stub_bin.join("systemctl");
-            std::fs::write(&stub_sc, "#!/bin/sh\nexit 0\n").unwrap();
-            std::fs::set_permissions(&stub_sc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::plat::tmp::exe(&stub_sc, "#!/bin/sh\nexit 0\n");
             let path = format!("{}:{}", stub_bin.display(), std::env::var("PATH").unwrap_or_default());
             let out = tokio::process::Command::new("bash")
                 .args([
@@ -537,10 +525,9 @@ os.execvp(cmd[0], cmd)
 #[cfg(all(test, target_os = "linux"))]
 mod hold_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     const NONE: &str = "low 0\nhigh 0\nmax 9\noom 1\noom_kill 0\noom_group_kill 0\n";
     const KILL: &str = "low 0\nhigh 0\nmax 9\noom 1\noom_kill 1\noom_group_kill 0\n";
-    fn program(p: &std::path::Path, text: &str) { std::fs::write(p, text).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    fn program(p: &std::path::Path, text: &str) { crate::plat::tmp::exe(p, text); }
     /// Its exit code, its sleeps (a `sleep` that only writes down what it was asked, and runs `then`), and whether it said that nothing was killed.
     fn job(cmd: &str, events: Option<&str>, left: bool, then: &str) -> (i32, Vec<String>, bool) {
         let d = crate::plat::tmp::dir("workhold"); let f = |n: &str| d.join(n);
