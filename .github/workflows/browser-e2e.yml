@@ -16,6 +16,7 @@ on:
       - 'tools/browser/**'
       - 'test/browser/**'
       - 'scripts/cef-runtime-files.sh'
+      - 'scripts/strip-cef-linux.sh'
       - 'scripts/cef-mac-helpers.sh'
       - '.github/workflows/browser-e2e.yml'
   push:
@@ -27,6 +28,7 @@ on:
       - 'tools/browser/**'
       - 'test/browser/**'
       - 'scripts/cef-runtime-files.sh'
+      - 'scripts/strip-cef-linux.sh'
       - 'scripts/cef-mac-helpers.sh'
       - '.github/workflows/browser-e2e.yml'
 # a new push to a pull request cancels its older run; a run for main is never cancelled (each main commit keeps its own result)
