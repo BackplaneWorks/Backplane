@@ -1,5 +1,5 @@
 //! How the Browser page gets the hub's pictures. The window asks "the picture after number N" (`screen.jpg?newer=N&c=<asker>`, native/host/src/term/shots.rs)
-//! and the hub answers when there is one. Left alone, the page has one question open, each on a connection of its own and at the pace it always had; a page
+//! and the hub answers when there is one. Left alone, the page has one question open at a time, each on a new connection and at the pace it always had; a page
 //! at rest costs an empty answer every few seconds. While the person acts on the page, and for ACTING after, questions follow at once on kept connections,
 //! and a second one is open whenever a picture downloads faster than the line's round trip: a far line then always has a picture under way, and a thin one,
 //! where a second picture would only delay the first, never has two. A hub that does not know the question answers as ever (no `X-Shot`), and the page
@@ -116,8 +116,9 @@ fn read_answer(s: &mut Stream, asked: Instant) -> Result<Answer, String> {
         if end.is_some_and(|(at, len)| raw.len() >= at + len) { break }
         if raw.len() as u64 > MAX_JPEG + 8192 { return Err("the answer is too large".into()) } // i18n-ok: a protocol diagnostic
         let n = match s.read(&mut buf) { Ok(n) => n, Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) if end.is_none() && raw.windows(4).any(|w| w == b"\r\n\r\n") => 0, Err(e) => return Err(e.to_string()) };
-        if n == 0 { if end.is_some() || raw.is_empty() { return Err("the hub hung up".into()) } break } // i18n-ok: a protocol diagnostic
+            Err(_) if end.is_none() && raw.windows(4).any(|w| w == b"\r\n\r\n") => 0,
+            Err(_) => return Err("no answer".into()) }; // i18n-ok: a protocol diagnostic
+        if n == 0 { if end.is_some() || raw.is_empty() { return Err("no answer".into()) } break } // i18n-ok: a protocol diagnostic
         first.get_or_insert_with(Instant::now); raw.extend_from_slice(&buf[..n]);
         if end.is_none() { if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&raw[..at]).into_owned();
@@ -318,6 +319,13 @@ mod tests {
         for n in 10..20 { r.draw(n); r.shows(n); } r.forward();
         r.pass(300); let asked = lock(&r.hub.asked).len(); r.pass(1500); let more = lock(&r.hub.asked).len() - asked; assert!((1..=3).contains(&more), "at rest every 700 ms: {more}");
         assert_eq!(r.hub.most.load(SeqCst), 1); assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
+    #[test] fn a_hub_that_says_nothing_is_no_answer() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap(); let c = TcpStream::connect(l.local_addr().unwrap()).unwrap(); let (mut held, _) = l.accept().unwrap();
+        c.set_read_timeout(Some(ms(50))).unwrap(); let mut s = crate::pairing::Stream::Plain(c);
+        assert_eq!(super::read_answer(&mut s, Instant::now()).err().as_deref(), Some("no answer"));
+        held.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf").unwrap(); drop(held);
+        assert_eq!(super::read_answer(&mut s, Instant::now()).err().as_deref(), Some("no answer"), "half a picture is none");
     }
     #[test] fn a_slow_window_gets_the_last_picture_too() {
         let mut r = rig(true, 0, 0); r.shows(9); r.asks.act();

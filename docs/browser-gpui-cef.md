@@ -74,6 +74,7 @@ Chromium's own on Windows and macOS and gpui's picker on Linux, popups as tabs, 
   `/bots/<id>/screen.jpg`; each request is its lease (the hub asks the helper to `cast` for 2.5 s), the screencast runs while it lasts and stops after. The embedded desktop
   page never polls. `test/cef/cef_e2e.sh` asserts: no `shots/<id>.jpg` and no screencast with only the desktop attached; a lease turns it on and `screen.jpg` is a JPEG; after
   the lease the screencast is off and nothing is written.
+- The hub-frame fallback asks for the frame after the one it has and the hub holds the question until there is one (`docs/bots.md`, Browser); an open question renews the lease.
 - In the hub-frame fallback the page takes the pane's size (the window tells the hub, `bots.browser {op: "viewport"}`), so it fills the pane.
 
 ## The chrome
