@@ -3505,6 +3505,8 @@ function mountApp(): void {
     settings.resetMachineSetup();
     if (state === "connected" && hello) {
       refreshKeys();
+      chat.connected();
+      swarmView.connected();
       if (hello.locale) {
         hubLocale = hello.locale;
         applyEffectiveLocale();

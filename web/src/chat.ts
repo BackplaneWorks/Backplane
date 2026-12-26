@@ -6,6 +6,7 @@ import { editorButton } from "./editor";
 // Bottom-anchored conversation, right-aligned user bubble with Copy · Reply · time,
 // left-aligned plain assistant reply with Finished time · Copy · Reply,
 // hidden routine git/system notes, load-on-scroll pagination, asks, #1309 review bar, #1311 unanswered notice.
+import { Pictures } from "./picture-again";
 import { ImageUrlCache } from "./snapshot-cache";
 import { getLocale, t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
@@ -649,7 +650,7 @@ export class ChatView {
   private unanswered: UnansweredNotice | null = null;
   private noProvider: NoProviderNotice | null = null;
   private btwNote: { q: string; a: string } | null = null;
-  private imageCache = new ImageUrlCache();
+  private pictures = new Pictures(new ImageUrlCache());
 
   private openFolds = new Set<string>();
   private planExpanded = new Set<string>();
@@ -1125,6 +1126,11 @@ export class ChatView {
     return this.entries.slice();
   }
 
+  /** A new connection to the hub is up: pictures that failed are asked for again. */
+  public connected(): void {
+    this.pictures.connected();
+  }
+
   public refreshLocale(): void {
     const savedScroll = this.scrollEl.scrollTop;
     this.feed.localize();
@@ -1381,6 +1387,7 @@ export class ChatView {
     const next = this.entries.filter((e) => e.id !== entryId);
     if (next.length !== this.entries.length) {
       this.entries = next;
+      this.rowCache.get(entryId)?.dispose?.();
       this.rowCache.delete(entryId);
       this.rowHeights.delete(entryId);
       this.renderEntries(false);
@@ -2567,15 +2574,11 @@ export class ChatView {
           img.decoding = "async";
           if (a.previewUrl) img.src = a.previewUrl;
           else if (a.id && this.cb.hub) {
-            const key = "attachment:" + a.id;
-            const cached = this.imageCache.get(key);
-            if (cached) img.src = cached;
-            else void this.cb.hub.rpc<{ blob?: string; mime?: string; data?: string }>("attachment.get", {
-              id: a.id, metaOnly: this.cb.hub.hasFeature("blobs"),
-            }).then(({ blob, mime, data }) => {
-              const url = blob?.startsWith("/blob/") ? blob : mime && data ? `data:${mime};base64,${data}` : "";
-              if (url) { this.imageCache.set(key, url); img.src = url; }
-            }).catch(() => { /* keep the file name */ });
+            const hub = this.cb.hub, id = a.id;
+            this.pictures.show(img, "attachment:" + id, async () => {
+              const { blob, mime, data } = await hub.rpc<{ blob?: string; mime?: string; data?: string }>("attachment.get", { id, metaOnly: hub.hasFeature("blobs") });
+              return blob?.startsWith("/blob/") ? blob : mime && data ? `data:${mime};base64,${data}` : "";
+            });
           }
           img.alt = a.name || "attachment";
           if (a.path && openPath) this.makeImageOpenable(img, a.path, openPath);
@@ -2633,18 +2636,10 @@ export class ChatView {
         img.decoding = "async";
         img.alt = p;
         if (openPath) this.makeImageOpenable(img, p, openPath);
-        const cacheKey = `${entry.id}|${p}`;
-        const cached = this.imageCache.get(cacheKey);
-        if (cached) img.src = cached;
-        else {
-          void this.cb.onLoadImage(entry.id, p).then((res) => {
-            if (!res) return;
-            const url = res.url ?? (res.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
-            if (!url) return;
-            this.imageCache.set(cacheKey, url);
-            img.src = url;
-          });
-        }
+        this.pictures.show(img, `${entry.id}|${p}`, async () => {
+          const res = await this.cb.onLoadImage(entry.id, p);
+          return res?.url ?? (res?.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
+        });
         const frame = document.createElement("div");
         frame.className = "bp-entry-picture";
         frame.append(img, mediaCopyButton("bp-tool-pill", () => img.src, p, true));
@@ -2654,7 +2649,7 @@ export class ChatView {
     }
 
     row.appendChild(this.makeEntryActions(entry, entry.kind === "user", prevUserAt));
-    return { fp, el: row };
+    return { fp, el: row, dispose: () => this.pictures.release(row) };
   }
 
   /** A picture in the timeline opens in the right viewer on a press (Enter or Space from the keyboard). */

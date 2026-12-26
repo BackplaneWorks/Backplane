@@ -103,6 +103,18 @@ describe("Swarm web model and view parity", () => {
       expect(host.querySelectorAll(".bp-swarm-picture").length).toBe(0);
     } finally { view.hide(); Object.assign(globalThis, { FileReader: reader }); }
   });
+  test("a room picture whose ask failed is asked for again on the next connection", async () => {
+    const asked: string[] = [];
+    const view = new SwarmView(document.createElement("div"), {
+      onLoad: async () => parseSwarmBoard(SAMPLE_BOARD), onPost: async () => {}, onAct: async () => {}, onOpenThread: () => {},
+      onLoadImage: async (id, path) => { asked.push(`${id}|${path}`); return null; },
+    });
+    view.open("r1");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(asked.length).toBe(1);
+    view.connected();
+    expect(asked).toEqual(["p1|out/plot.png", "p1|out/plot.png"]);
+  });
   test("SwarmView renders posts incrementally and preserves untouched post DOM nodes", async () => {
     const host = document.createElement("div");
     let current = parseSwarmBoard(SAMPLE_BOARD);
