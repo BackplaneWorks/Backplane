@@ -3533,6 +3533,11 @@ mod tests {
         // Spin up two linked hubs (source A -> target B) over a real persistent /far/ws socket.
         let a = node_extra("warm-e2e-a", false, false, None).await;
         let b = node_extra("warm-e2e-b", false, false, None).await;
+        // The target keeps the secret in the vault, and the process has one: without the lock this test met one that another test had locked on purpose.
+        use crate::settings::vault;
+        let _vault = tokio::task::block_in_place(|| vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
+        assert_eq!(vault::open(&b.home)["locked"], false);
         know(&a, &b);
         know(&b, &a);
         let link_id = link_by_code(&b, &a).await;

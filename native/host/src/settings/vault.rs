@@ -477,9 +477,24 @@ pub async fn run(spec: Value) -> Value {
 pub(crate) fn test_home(tag: &str) -> crate::plat::tmp::TempDir {
     crate::plat::tmp::dir(&format!("vault-{tag}"))
 }
-/// The vault is process-wide, so tests that open one take this lock.
+/// The vault is process-wide, so tests that open one, or keep a secret, take this lock. When it is let go, also by a test that failed, the vault is
+/// as in a new process: a test that locks one on purpose leaves nothing for the next.
 #[cfg(test)]
-pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static TEST_LOCK: TestLock = TestLock(Mutex::new(()));
+#[cfg(test)]
+pub(crate) struct TestLock(Mutex<()>);
+#[cfg(test)]
+pub(crate) struct TestVault(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+#[cfg(test)]
+impl TestLock {
+    pub(crate) fn lock(&'static self) -> std::sync::LockResult<TestVault> {
+        self.0.lock().map(TestVault).map_err(|e| std::sync::PoisonError::new(TestVault(e.into_inner())))
+    }
+}
+#[cfg(test)]
+impl Drop for TestVault {
+    fn drop(&mut self) { *V.lock().unwrap_or_else(|e| e.into_inner()) = None } // the lock itself goes after this
+}
 
 #[cfg(test)]
 mod tests {
