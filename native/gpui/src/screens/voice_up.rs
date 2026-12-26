@@ -16,8 +16,9 @@ const WAIT: Duration = Duration::from_secs(30);
 const AGAIN: Duration = Duration::from_millis(250);
 /// With no way through for this long, nobody hears the microphone: it goes off (`off`). What was said until then is still tried for `patience`.
 const DEAF: Duration = Duration::from_secs(5);
-/// Unsent sound shorter than this, when the hub itself ended the session, is what was on its way at that moment.
-const ON_ITS_WAY: usize = 2 * PIECE;
+/// Unsent sound shorter than this, when the hub itself ended the session while the microphone was on, is what was on its way at that moment, not a loss: what is said during two
+/// requests, 2 s of sound for a round trip up to 0.4 s.
+const ON_ITS_WAY: usize = 64_000;
 
 /// Where to; `patience`: how long requests that fail are tried again (`WAIT`).
 pub struct To { pub addr: String, pub token: String, pub patience: Duration, pub deaf: Duration }
@@ -126,7 +127,7 @@ mod tests {
     use std::{cell::Cell, net::TcpListener, rc::Rc};
     const RATE: f64 = 32_000.0; const PIECE_S: f64 = PIECE as f64 / RATE; const CUT: f64 = 5.05;
     fn sound(s: f64) -> Vec<u8> { (0..(s * RATE) as u32 / 4).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect() }
-    #[derive(Clone, Copy, PartialEq)] enum Trouble { None, /** for 2 s from `CUT` on: what is under way breaks half way, and nothing connects */ Cut, /** the sound arrives and the answer does not: the first request, the 3rd, and the last */ NoAnswer, /** the hub ends the session after 3 s */ Over, /** nobody listens there */ Dead }
+    #[derive(Clone, Copy, PartialEq)] enum Trouble { None, /** for 2 s from `CUT` on: what is under way breaks half way, and nothing connects */ Cut, /** the sound arrives and the answer does not: the first request, the 3rd, and the last */ NoAnswer, /** the hub ends the session after 3 s, by itself */ Over, /** nobody listens there */ Dead }
     /// `old`: a hub from before `at`.
     #[derive(Clone, Copy)] struct Line { rtt: f64, bytes_s: f64, old: bool, trouble: Trouble }
     const FINE: Line = Line { rtt: 0.0, bytes_s: 1e9, old: false, trouble: Trouble::None };
@@ -201,9 +202,13 @@ mod tests {
         for old in [false, true] { let t = dictate(sound(6.0), Line { old, ..FINE }); assert!(t.got == sound(6.0)); assert_eq!(t.requests, 30); assert!(t.late < 1e-3, "{}", t.late); }
     }
     #[test] fn sound_that_never_arrives_is_said() {
-        let t = dictate(sound(6.0), Line { trouble: Trouble::Over, rtt: 0.5, ..FINE }); assert!(t.lost > 0, "the session ended under it");
+        let t = dictate(sound(6.0), Line { trouble: Trouble::Over, rtt: 1.0, ..FINE }); assert!(t.lost > 0, "the session ended under it, and the line was seconds behind");
         // nobody listens there: the microphone goes off after 5 s, the sound is tried for 30
         let t = dictate(sound(60.0), Line { trouble: Trouble::Dead, ..FINE }); assert_eq!((t.got.len(), t.lost), (0, sound(30.4).len())); let off = t.off.expect("the microphone goes off"); assert!((5.0..6.0).contains(&off) && (30.0..31.0).contains(&t.over), "{off} {}", t.over);
+    }
+    /// Stopped elsewhere: the last piece finds the session gone. Nobody is told of a loss.
+    #[test] fn what_was_on_its_way_when_the_hub_ended_it_is_no_loss() {
+        for old in [false, true] { for rtt in 0..=40 { let t = dictate(sound(6.0), Line { trouble: Trouble::Over, rtt: rtt as f64 / 100.0, old, ..FINE }); assert_eq!(t.lost, 0, "round trip {rtt}0 ms, old {old}"); } }
     }
     /// The recorder gives whole samples; half of one at the end must not turn into empty requests without a pause (an older hub answers each "ok").
     #[test] fn half_a_sample_at_the_end_is_the_end() {

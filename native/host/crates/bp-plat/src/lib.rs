@@ -1,4 +1,6 @@
+pub mod ask;
 pub mod copy;
+pub mod pause;
 pub mod plat;
 pub mod proc;
 #[cfg(any(target_os = "macos", windows, test))]

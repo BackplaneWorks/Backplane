@@ -191,11 +191,18 @@ starts:
   starts with it (else the one title that has it as a word) and is not written. The window tells the hub when
   another thread opens (`voice-target`); a message already going stays where it started.
 - **Send.** End of turn (above) with its countdown and undo; then it listens for the next, no click.
-- **Pause.** Checked every 2 s: the screen locked (logind `LockedHint`), another app using the microphone
-  (`pw-dump` capture streams, else `pactl`; our own recorder and the person's "may use the microphone" list
-  excepted: Discord in a voice channel or a game's voice chat count, as a call would), and, when asked, Backplane
-  in the background. Paused, the helper stops (the microphone is closed) and the strip says why; it listens
-  again when that ends.
+- **Pause.** Checked every 2 s (`bp_plat::pause`, the same code for the hub and for a window that records): the
+  screen locked (logind `LockedHint`, and the lockers that do not set it, while they run: i3lock, swaylock,
+  hyprlock, ...), another app using the microphone (PipeWire's capture streams, else `pactl`; our own recorder
+  and the person's "may use the microphone" list excepted: Discord in a voice channel or a game's voice chat
+  count, as a call would), and, when asked, Backplane in the background. Paused, the helper stops (the microphone
+  is closed) and the strip says why; it listens again when that ends. The first look comes before the microphone
+  opens. Each program asked has 0.8 s. One that does not answer in time (a busy machine, a program that hangs)
+  leaves what was known as it was, as does one that fails after it has answered once; before its first answer the
+  microphone stays closed. What cannot be seen at all (no such program, no session) pauses nothing and is asked
+  for again after 30 s. The cheap questions
+  come first: `pw-cli` says which streams there are, and `pw-dump`, several times as dear, is asked only while one is
+  there that it did not say is ours; a new login session is noticed within 30 s.
 - **Controls.** A pill beside the mic in the composer, on the desktop and the phones, whenever it is on in
   Settings: "● Listening · Stop" (or "Paused · Stop"); one press stops it, and muted it reads "Always on ·
   Listen", the same press to listen again. The desktop's sidebar top line says the same, and Ctrl/Cmd+Shift+M
@@ -204,11 +211,19 @@ starts:
   the session as on the desktop, telling the phone where to send the audio next (`audio`); the app going to
   the background stops it and coming back starts it again. This machine's lock and microphone do not pause a
   phone's always-on.
+- **A window on another machine** records itself and pauses for the same three reasons, seen on its own machine
+  (`voice_pause.rs`), looked for before the microphone opens and every 2 s after, by the same rules. Paused, it
+  ends its recorder as a stop does (what was said before still arrives) and starts again when no reason is left
+  and always-on is still wanted. On Linux it looks as the hub does. On Windows the lock is the session's lock
+  state (`WTSSessionInfoEx`), and another app is Windows' own record (`ConsentStore`). On macOS the lock is
+  `CGSSessionScreenIsLocked`, and another app is not seen. What cannot be seen pauses nothing, and Settings says so
+  ("Not seen on this machine"), also for the hub's own microphone, which is watched on Linux only.
 - **Privacy.** Audio stays on this machine; nothing is kept or sent before a message starts; only a message's
   words go to its thread (and to Jev at its pauses, when Jev is on).
 
 Idle cost on this desktop (2026-11-11, 30 s of quiet, the resident recognizer already loaded): the helper 0.33 %
-of one core and 41 MB, pw-record 0.1 % and 9 MB.
+of one core and 41 MB, pw-record 0.1 % and 9 MB. The look every 2 s (2026-12-26, a desktop at load 30 to 40): 11.9 ms
+of processor time, 0.6 % of one core, and about 30 ms while another app records.
 
 - **Speaker check** (off by default, the person's call 2026-11-11; `voice/speaker.rs`). Off, nothing of it is
   fetched or loaded: always-on relies on the real-word gate and the Stop pill. On: Only the person's voice starts a message. The helper

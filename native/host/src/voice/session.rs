@@ -5,6 +5,7 @@
 //! The key is a secret (`<home>/secrets/openai.key`, 0600): the helper reads the file, so it is never in an argv, an environment, the log or a message.
 use super::{dictation::{Dictation, Out, Reader}, page::{self, Prefs}, resident, vdict::{self, VDict}, words};
 use crate::{api::{Body, Caller, Fut, HttpHandler, HttpReply, RpcHandler}, auth::Req, hub::{now_ms, Hub}, net::{botnet, pairing}, proc::{self, Kind}};
+use bp_plat::{ask::Ask, pause::Machine};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, sync::mpsc};
@@ -21,6 +22,8 @@ const STOP_HARD: Duration = Duration::from_secs(15);
 /// A helper told to stop has this long to finish its last words.
 const STOP_LIMIT: Duration = Duration::from_secs(20);
 const PIECE_MAX: u64 = 4 << 20;
+/// Always-on was turned on with this hub's microphone: it opens after the first look, not before.
+const NOT_LOOKED: &str = "it is not known yet what to pause for";
 
 pub fn key_path(home: &Path) -> PathBuf { home.join("secrets/openai.key") }
 fn dir(home: &Path) -> PathBuf { home.join("voice") }
@@ -60,6 +63,8 @@ fn live_args(home: &Path, engine: &str, model: &str, upload: bool, device: &str,
     if engine == "local" && !server.is_empty() { a.extend(["--server".to_string(), server.to_string()]) }
     a
 }
+/// Whether always-on is wanted and runs, and what pauses it: a window on another machine looks at its own (`voice_pause.rs` there).
+fn always_frame(p: &Prefs, want: bool, running: bool) -> Value { let c = super::always::Cfg::of(p); frame("", "always", json!({"want": want, "running": running, "pause": {"lock": c.pause_lock, "call": c.pause_call, "away": c.pause_away, "ignore": c.ignore}})) }
 fn frame(thread: &str, ev: &str, mut body: Value) -> Value { body["t"] = json!("voice"); body["thread"] = json!(thread); body["ev"] = json!(ev); body }
 
 // Match the resident recognizer's maximum input of 120 seconds at 16 kHz, signed 16-bit PCM.
@@ -84,7 +89,7 @@ struct Got { bytes: u64, at: Instant, resumes: bool }
 /// To a live session's reader: a client's send while dictating (cut, seq), Keep talking in an end-of-turn countdown, Jev's answer about a pause.
 enum Ctl { Cut(u64, u64), Hold, Jev(u64, Option<f64>), /** always on: the open thread changed (between messages only) */ Target(String) }
 /// Always-on (always.rs): who turned it on and how to start it again; why it is paused ("" listening); muted by the person; the window's focus.
-struct Always { client: u64, params: Value, paused: String, off: bool, focused: bool, watching: bool }
+struct Always { client: u64, params: Value, /** the draft and the caret of the start that waits for the first look: that one start only */ typed: Option<(Value, Value)>, paused: String, off: bool, focused: bool, watching: bool }
 #[derive(Default)]
 struct St { always: Option<Always>, live: Option<Live>, /** the last upload's key and count, once its session is over */ past: Option<(String, Arc<Mutex<Got>>)>, dicts: HashMap<String, Dictation>, job: bool, next: u64, /** when each thread's last end-of-turn send went */ auto: HashMap<String, Instant> }
 /// The time that stops and uploads go by. A test may hold it (`tests::Hand`) and move it itself, so that what it finds does not depend on how fast the machine is.
@@ -95,7 +100,9 @@ impl Clock {
     async fn until(&self, t: Instant) { #[cfg(test)] if let Some(h) = self.hand.get() { return h.until(t).await } tokio::time::sleep_until(t.into()).await }
 }
 #[derive(Default)]
-pub struct Voice { st: Mutex<St>, clock: Clock }
+pub struct Voice { st: Mutex<St>, clock: Clock, /** look now, not in 2 s */ wake: tokio::sync::Notify, #[cfg(test)] seen: std::sync::OnceLock<Mutex<Shown>>, /** the looks acted on */ #[cfg(test)] looks: std::sync::atomic::AtomicU64 }
+/// Who else uses the microphone, and whether the screen is locked.
+type Shown = (Ask<Vec<String>>, Ask<bool>);
 
 impl Voice {
     fn with<T>(&self, thread: &str, f: impl FnOnce(&mut Dictation) -> T) -> T { let mut g = self.st.lock().unwrap(); if g.dicts.len() > 64 { let keep = g.live.as_ref().map(|l| l.thread.clone()); g.dicts.retain(|k, _| Some(k) == keep.as_ref()); } f(g.dicts.entry(thread.to_string()).or_default()) }
@@ -112,9 +119,12 @@ impl Voice {
             // no thread open: Bub's chat
             if thread.is_empty() { thread = bub_thread(hub).await.unwrap_or_default() }
             if thread.is_empty() { return json!({"path": "", "error": "no thread to dictate into: open one, or set up Bub"}) }
-            let watch = { let mut g = self.st.lock().unwrap(); let a = g.always.get_or_insert_with(|| Always { client, params: Value::Null, paused: String::new(), off: false, focused: true, watching: false });
-                a.client = client; a.params = json!({"thread": thread, "always": true, "src": s(p, "src")}); a.off = false; !std::mem::replace(&mut a.watching, true) };
+            let first = !upload && p["looked"] != true;
+            let watch = { let mut g = self.st.lock().unwrap(); let a = g.always.get_or_insert_with(|| Always { client, params: Value::Null, typed: None, paused: String::new(), off: false, focused: true, watching: false });
+                a.client = client; a.params = json!({"thread": thread, "always": true, "src": s(p, "src"), "looked": true}); a.off = false; a.typed = first.then(|| (p["draft"].clone(), p["caret"].clone())); if first { a.paused = NOT_LOOKED.into() } !std::mem::replace(&mut a.watching, true) };
             if watch { let (v, h) = (self.clone(), hub.clone()); let w: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move { v.watch(h).await }); tokio::spawn(w); }
+            if upload { blind(hub, s(p, "blind")).await }
+            if first { self.wake.notify_one(); return json!({"path": ""}) }
             if !self.st.lock().unwrap().always.as_ref().map_or(true, |a| a.paused.is_empty()) { self.tell(hub, client, &thread); return json!({"path": ""}) }
         }
         let draft = s(p, "draft"); let caret = p["caret"].as_u64().map_or(words::len(draft), |c| c as usize);
@@ -208,24 +218,39 @@ impl Voice {
         let st = self.with(&from, |d| { let s = d.clone(); d.idle(); s }); self.with(to, |d| *d = st);
         self.tell(hub, client, &from); self.tell(hub, client, to);
     }
-    /// Always on: pauses for a lock, a call or the background (always.rs `pause_reason`) and listens again after; every 2 s while it is on.
+    /// Always on: pauses for a lock, a call or the background (always.rs `pause_reason`) and listens again after; at once when it is turned on, then every 2 s while it is on.
+    /// What does not answer in time stays as it was; before the first answer the microphone is not opened.
     async fn watch(self: Arc<Self>, hub: Arc<Hub>) {
+        let (mut machine, mut known) = (Machine::default(), Shown::default());
         loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            let Some((client, focused, paused, off, params)) = ({ let g = self.st.lock().unwrap(); g.always.as_ref().map(|a| (a.client, a.focused, a.paused.clone(), a.off, a.params.clone())) }) else { break };
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.wake.notified()).await;
+            let Some((focused, off, params)) = ({ let g = self.st.lock().unwrap(); g.always.as_ref().map(|a| (a.focused, a.off, a.params.clone())) }) else { break };
             if off { self.st.lock().unwrap().always.as_mut().map(|a| a.watching = false); break }
             let cfg = super::always::Cfg::of(&prefs(&hub).await);
-            let (apps, locked) = tokio::task::spawn_blocking({ let ig = cfg.ignore.clone(); move || system_state(&ig) }).await.unwrap_or_default();
-            // a phone's always-on (it records itself) pauses by itself when its app is not open; this machine's lock and microphone are not its
-            let why = if s(&params, "src") == "client" { String::new() } else { super::always::pause_reason(&cfg, &apps, locked, focused) };
+            // a client that records pauses by itself (a phone when its app is not open, a window by its own machine: voice_pause.rs there); this machine's lock and microphone are not its
+            let why = if s(&params, "src") == "client" { known = Shown::default(); String::new() } else {
+                let (apps, locked) = self.look(&mut machine, cfg.ignore.clone()).await; known = (apps.after(known.0), locked.after(known.1));
+                blind(&hub, match (known.1 == Ask::Not, known.0 == Ask::Not) { (true, true) => "lock,call", (true, _) => "lock", (_, true) => "call", _ => "" }).await;
+                super::always::pause_reason(&cfg, &known.0, &known.1, focused) };
+            // as it is after the look, which takes a moment: a stop meanwhile holds, and another client may have it now
+            let Some((client, paused, params)) = self.st.lock().unwrap().always.as_mut().filter(|a| !a.off && (a.params["src"] == "client") == (params["src"] == "client")).map(|a| {
+                let mut p = a.params.clone();
+                // told of a pause, the client forgets where its caret was: then the words go to the end of what is typed
+                if !why.is_empty() { if let Some(t) = a.typed.as_mut() { t.1 = Value::Null } } else if let Some((draft, caret)) = a.typed.take() { p["draft"] = draft; p["caret"] = caret }
+                (a.client, std::mem::replace(&mut a.paused, why.clone()), p)
+            }) else { continue };
             let thread = s(&params, "thread").to_string();
             if why != paused {
-                self.st.lock().unwrap().always.as_mut().map(|a| a.paused = why.clone());
-                self.with(&thread, |d| d.paused = why.clone());
+                self.with(&thread, |d| { d.paused = why.clone(); d.always |= !why.is_empty(); });
                 if !why.is_empty() { let id = self.st.lock().unwrap().live.as_ref().filter(|l| l.always).map(|l| l.id); if let Some(id) = id { self.close_audio(id) } self.tell(&hub, client, &thread); }
-                else if self.st.lock().unwrap().live.is_none() { let _ = self.again(hub.clone(), client, params).await; }
+                else if paused == NOT_LOOKED || self.st.lock().unwrap().live.is_none() { let _ = self.again(hub.clone(), client, params).await; }
             }
+            #[cfg(test)] self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+    async fn look(&self, machine: &mut Machine, ignore: Vec<String>) -> Shown {
+        #[cfg(test)] if let Some(m) = self.seen.get() { return m.lock().unwrap().clone() }
+        let mut m = std::mem::take(machine); let Ok((m, shown)) = tokio::task::spawn_blocking(move || { let s = m.look(&ignore); (m, s) }).await else { return (Ask::Failed, Ask::Failed) }; *machine = m; shown
     }
     /// What a reader's step gives, to the client: each edit with the session's cut count and its number (`Reader::cut`); an end-of-turn question
     /// goes to Jev (its answer comes back on `me`), a countdown is timed in `due`, an end-of-turn send is counted for the undo log.
@@ -389,21 +414,27 @@ impl Voice {
         if let Some(t) = a.draft { hub.push(client, frame(thread, "draft", json!({"text": t}))); }
         self.tell(hub, client, thread); Ok(())
     }
+    /// What pauses always-on was changed at `client`: a window that records looks for it itself. `running`: nobody starts it for this.
+    async fn pauses(&self, hub: &Hub, client: u64) {
+        let pr = prefs(hub).await; let on = super::always::Cfg::of(&pr).on; let had = self.st.lock().unwrap().always.as_ref().map(|a| a.client);
+        for c in std::iter::once(client).chain(had.filter(|c| *c != client)) { hub.push(c, always_frame(&pr, on, true)); }
+    }
     /// A button of the Voice page (`voice-op`), or a line typed to the dictionary (`voice-term`), or a `setting`.
     pub async fn page_act(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, action: &str, value: &str) -> Result<(), String> {
         match action {
             "setting" => {
                 let (k, v) = value.split_once('=').unwrap_or((value, "")); if !k.starts_with("voice.") { return Err("not a voice setting".into()) } commit(hub, &[(k.to_string(), v.to_string())]).await?; if let Some(r) = resident::of(&hub.cfg.home) { r.kick() }
                 if k == super::always::SPEAKER && v == "on" { if let Some(r) = resident::of(&hub.cfg.home) { r.may_fetch() } }
+                if [super::always::PAUSE_LOCK, super::always::PAUSE_CALL, super::always::PAUSE_AWAY].contains(&k) { self.pauses(hub, client).await }
                 // always on turned on: this client starts it in its open thread; off: it stops
-                if k == super::always::ON { if v == "on" { hub.push(client, frame("", "always", json!({"want": true}))); } else {
+                if k == super::always::ON { if v == "on" { hub.push(client, always_frame(&prefs(hub).await, true, false)); } else {
                     self.stop(hub, None); let had = self.st.lock().unwrap().always.take().map(|a| a.client);
                     for c in std::iter::once(client).chain(had.filter(|c| *c != client)) { hub.push(c, frame("", "always", json!({"want": false}))); }
                 } }
             }
             "voice-term" => commit(hub, &page::term_settings(value)).await?,
             "voice-phrases" => commit(hub, &[page::phrases_setting(value)]).await?,
-            "voice-always-ignore" => commit(hub, &[(super::always::IGNORE.to_string(), value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))]).await?,
+            "voice-always-ignore" => { commit(hub, &[(super::always::IGNORE.to_string(), value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))]).await?; self.pauses(hub, client).await }
             "voice-jev-model" => commit(hub, &[(super::eot::MODEL.to_string(), value.trim().to_string())]).await?,
             "voice-op" => { self.op(hub, client, value).await?; }
             _ => return Err("unknown voice action".into()),
@@ -460,8 +491,8 @@ impl RpcHandler for VoiceRpc {
                 "stop" => { v.stop(hub, Some(who.client)); ok(json!({})) }
                 "view" => ok(json!({"view": v.view(s(p, "thread"))})),
                 // a client starting up: whether always-on is wanted (then it starts it), and whether it is already running
-                "always" => { let want = super::always::Cfg::of(&prefs(hub).await).on; let running = v.st.lock().unwrap().always.as_ref().map_or(false, |a| !a.off);
-                    hub.push(who.client, frame("", "always", json!({"want": want, "running": running}))); ok(json!({"want": want, "running": running})) }
+                "always" => { let pr = prefs(hub).await; let want = super::always::Cfg::of(&pr).on; let running = v.st.lock().unwrap().always.as_ref().map_or(false, |a| !a.off && hub.is_attached(a.client));
+                    hub.push(who.client, always_frame(&pr, want, running)); ok(json!({"want": want, "running": running})) }
                 "act" => done(v.act(hub, who.client, p).await),
                 "page" => { let rows = page::phone_rows(&prefs(hub).await, &hub.info_now()); ok(json!({"rows": rows})) }
                 "page-act" => done(v.page_act(hub, who.client, s(p, "action"), s(p, "value")).await),
@@ -565,15 +596,8 @@ async fn route_to(hub: &Arc<Hub>, name: &str) -> Option<String> {
     if let Some(b) = bub_thread(hub).await { ts.retain(|(id, _)| *id != b); ts.push((b, "Bub".into())) }
     super::always::resolve(name, &ts).map(str::to_string)
 }
-/// Who else has the microphone (pw-dump, else pactl), and whether the screen is locked (loginctl): what always-on pauses for.
-fn system_state(ignore: &[String]) -> (Vec<String>, bool) {
-    let run = |c: &str, a: &[&str]| crate::proc::std_cmd(Kind::Local, c).args(a).stderr(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let apps = run("pw-dump", &[]).or_else(|| run("pactl", &["-f", "json", "list", "source-outputs"])).map_or(vec![], |j| super::always::capturing(&j, ignore));
-    let ids: Vec<String> = run("loginctl", &["list-sessions", "--no-legend"]).unwrap_or_default().lines().filter_map(|l| l.split_whitespace().next().map(String::from)).collect();
-    let shows: Vec<String> = ids.iter().filter_map(|id| run("loginctl", &["show-session", id, "-p", "LockedHint", "-p", "Type"])).collect();
-    (apps, super::always::locked(&shows))
-}
-
+/// What the machine with always-on's microphone cannot see, for Settings ("lock", "call"; page.rs).
+async fn blind(hub: &Hub, what: &str) { if hub.info_now()[page::BLIND].as_str().unwrap_or("") != what { hub.set_info(page::BLIND, what).await; } }
 /// Registers `bots.voice` and `/voice/in`, and starts the resident recognizer's keeper (before `settings::start`, which then leaves `bots.voice` alone).
 pub fn start(hub: &Arc<Hub>) -> Arc<Voice> { resident::start(hub); let v = Arc::new(Voice::default()); let _ = hub.voice_service.set(v.clone()); hub.register_rpc(Arc::new(VoiceRpc(v.clone()))); hub.register_http(Arc::new(VoiceIn(v.clone()))); v }
 

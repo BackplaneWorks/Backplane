@@ -2,6 +2,7 @@
 use super::*;
 use crate::{hub::{Cfg, Out}, presenter::Canned};
 use crate::plat::fs::PermissionsExt;
+use std::sync::atomic::Ordering::SeqCst;
 
 const HELPER: &str = r#"#!/bin/sh
 here=$(dirname "$0")
@@ -80,6 +81,7 @@ async fn rig(tag: &str) -> Rig {
     let bin = setup_bin(&home);
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     let out = hub.attach(1); let v = start(&hub); let _ = v.clock.hand.set(Hand { now: tokio::sync::watch::Sender::new(Instant::now()), next: Mutex::new(None) });
+    let _ = v.seen.set(Mutex::new((Ask::Seen(vec![]), Ask::Seen(false)))); // nobody else records, not locked: never what the machine shows that runs the tests
     Rig { hub, v, out, bin, home }
 }
 impl Rig {
@@ -103,8 +105,9 @@ impl Rig {
     }
 }
 fn off(v: &Value) -> bool { v["ev"] == "view" && v["view"]["on"] == false }
-fn replay(fs: &[Value], draft: &str) -> String {
-    let (mut t, mut m) = (draft.to_string(), words::len(draft));
+fn replay(fs: &[Value], draft: &str) -> String { edits(fs, draft, words::len(draft)) }
+fn edits(fs: &[Value], draft: &str, caret: usize) -> String {
+    let (mut t, mut m) = (draft.to_string(), caret);
     for f in fs { if f["ev"] == "edit" { let e = crate::voice::place::Edit { del: f["del"].as_u64().unwrap() as usize, ins: f["ins"].as_str().unwrap().into(), adv: f["adv"].as_u64().unwrap() as usize, to: f["to"].as_u64().unwrap() as usize, back: f["back"].as_u64().unwrap_or(0) as usize }; (t, m, _) = crate::voice::place::apply(&t, m, &e); } }
     t
 }
@@ -222,6 +225,22 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
     if w.end != End::HelperDies && r.v.st.lock().unwrap().always.as_ref().is_some_and(|a| !a.off && a.paused.is_empty()) { return Some("it is about to start again".into()) }
     for _ in 0..15 { send(&r, "").await; tokio::time::sleep(Duration::from_millis(80)).await } (!r.over()).then(|| "it started again".into())
 }
+/// A window that records looks at its own machine: it gets what the person set, also when that changes elsewhere, and says what it cannot see. A lost one is not "running".
+#[tokio::test(flavor = "multi_thread")] async fn a_window_that_records_is_told_what_pauses_always_on() {
+    let _g = ONE.lock().await; let mut r = rig("pause").await; r.key(); let _other = r.hub.attach(2); let on = format!("{}=on", super::super::always::ON);
+    let h = r.hub.rpc_for("bots.voice").unwrap(); let call = async |r: &Rig, client: u64, p: Value| { let a = h.call(&r.hub, &Caller { gen: "2".into(), client }, &json!(8), "bots.voice", &p).await.remove(0); assert_eq!(a["ok"], true, "{a}") };
+    let set = |v: &str| json!({"op":"page-act","action":"setting","value":v});
+    call(&r, 1, set(&on)).await; let f = r.until(|v| v["ev"] == "always").await.pop().unwrap(); assert_eq!((&f["want"], &f["running"], &f["pause"]), (&json!(true), &json!(false), &json!({"lock":true,"call":true,"away":false,"ignore":[]})));
+    call(&r, 1, json!({"op":"start","thread":"t1","draft":"","src":"client","always":true,"blind":"lock"})).await; assert_eq!(r.hub.info_now()[page::BLIND], "lock");
+    // changed at another client: nobody starts for it
+    call(&r, 2, set(&format!("{}=on", super::super::always::PAUSE_AWAY))).await; let f = r.until(|v| v["ev"] == "always").await.pop().unwrap(); assert_eq!((&f["running"], &f["pause"]["away"]), (&json!(true), &json!(true)));
+    call(&r, 2, json!({"op":"page-act","action":"voice-always-ignore","value":"Zoom, OBS"})).await; let f = r.until(|v| v["ev"] == "always").await.pop().unwrap(); assert_eq!(f["pause"]["ignore"], json!(["Zoom", "OBS"]));
+    // its connection is lost, and it comes back as another client
+    r.hub.detach(1); r.out = r.hub.attach(3); call(&r, 3, json!({"op":"always"})).await; let f = r.until(|v| v["ev"] == "always").await.pop().unwrap(); assert_eq!((&f["want"], &f["running"]), (&json!(true), &json!(false)));
+    let rows = |p: &[(&str, &str)], blind: &str| page::phone_rows(&p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), &json!({page::BLIND: blind})).iter().filter(|r| r["label"] == "Not seen on this machine").map(|r| r["note"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let on = (super::super::always::ON, "on"); assert!(rows(&[on], "").is_empty() && rows(&[on, (super::super::always::PAUSE_LOCK, "off")], "lock").is_empty());
+    assert_eq!(rows(&[on], "lock"), ["Whether the screen is locked. The microphone stays open then."]); assert!(rows(&[on], "lock,call")[0].contains("another app"));
+}
 #[tokio::test(flavor = "multi_thread")] async fn a_client_that_goes_away_stops_the_microphone() {
     let _g = ONE.lock().await; let mut r = rig("gone").await; r.key();
     r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await; r.until(|v| v["ev"] == "edit").await;
@@ -283,3 +302,46 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
     assert!(std::fs::read_to_string(r.bin.join("serve-args")).unwrap().contains("--model parakeet-v3"));
 }
 
+
+/// Always-on with the hub's own microphone, look by look: what the machine shows (`app`, `locked`), and whether the microphone is open after it.
+#[tokio::test(flavor = "multi_thread")] async fn a_look_that_does_not_answer_leaves_the_hubs_microphone_as_it_was() {
+    let _g = ONE.lock().await; let (free, none) = (|| Ask::Seen(false), || Ask::Seen(vec![])); let zoom = || Ask::Seen(vec!["Zoom".to_string()]);
+    let cases: Vec<(&str, Vec<(Shown, bool)>)> = vec![
+        ("locked, then it hangs", vec![((none(), free()), true), ((none(), Ask::Seen(true)), false), ((none(), Ask::Late), false), ((Ask::Late, Ask::Late), false), ((none(), free()), true)]),
+        ("another app, then it hangs", vec![((none(), free()), true), ((zoom(), free()), false), ((Ask::Late, free()), false), ((none(), free()), true)]),
+        ("free, then it hangs", vec![((none(), free()), true), ((Ask::Late, Ask::Late), true), ((Ask::Late, Ask::Seen(true)), false)]),
+        ("it hangs from the start", vec![((Ask::Late, Ask::Late), false), ((none(), Ask::Late), false), ((Ask::Late, free()), true)]),
+        ("only the apps hang from the start", vec![((Ask::Late, free()), false), ((none(), free()), true)]),
+        ("locked before it is turned on", vec![((none(), Ask::Seen(true)), false), ((none(), free()), true)]),
+        ("it cannot be seen here", vec![((Ask::Not, Ask::Not), true)]),
+    ];
+    for (i, (name, looks)) in cases.into_iter().enumerate() {
+        let r = rig(&format!("hangs{i}")).await; r.key(); let mut on = false;
+        for (n, (seen, open)) in looks.into_iter().enumerate() {
+            let cannot = seen.0 == Ask::Not; *r.v.seen.get().unwrap().lock().unwrap() = seen;
+            if n == 0 { r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub","always":true})).await; }
+            // two looks that began after the change: what the second one wakes for, the first has done
+            for _ in 0..2 { let t = r.v.looks.load(SeqCst); r.v.wake.notify_one(); assert!(comes(|| r.v.looks.load(SeqCst) > t).await, "{name}, look {n}: nobody looks") }
+            if open != on { assert!(comes(|| r.hears() == open).await, "{name}, look {n}: the microphone is {}", if open { "closed" } else { "open" }) }
+            assert_eq!(r.hears(), open, "{name}, look {n}"); on = open;
+            assert_eq!(r.hub.info_now()[page::BLIND].as_str().unwrap_or(""), if cannot { "lock,call" } else { "" }, "{name}, look {n}");
+            // the helper writes this down as it starts: before the first look that allows it, the microphone was not open even for a moment
+            if n == 0 && !open { assert!(comes(|| r.over()).await); assert!(!r.bin.join("always-args").exists(), "{name}: it was on before the look") }
+            if !open { assert!(comes(|| r.over()).await); assert_ne!(r.v.view("t1")["always"]["paused"], "", "{name}, look {n}: it says why") }
+        }
+        r.rpc(json!({"op":"stop"})).await; assert!(comes(|| r.over()).await);
+    }
+}
+/// What is typed already counts for the first words, also when they wait for the look (or for the screen to be unlocked), and for no later start.
+#[tokio::test(flavor = "multi_thread")] async fn always_on_with_the_hubs_microphone_goes_on_after_what_is_typed() {
+    let _g = ONE.lock().await;
+    for (i, (name, draft, caret, locked, want)) in [("free", "see", 3, false, "see ship it today."), ("in the middle", "see  now", 4, false, "see ship it today"), ("locked at first", "see", 3, true, "see ship it today."), ("nothing typed", "", 0, false, "Ship it today.")].into_iter().enumerate() {
+        let mut r = rig(&format!("typed{i}")).await; commit(&r.hub, &[("voice.engine".to_string(), "local".to_string())]).await.unwrap(); if locked { r.v.seen.get().unwrap().lock().unwrap().1 = Ask::Seen(true) }
+        r.rpc(json!({"op":"start","thread":"t1","draft":draft,"caret":caret,"src":"hub","always":true})).await;
+        if locked { r.until(|v| v["ev"] == "view" && v["view"]["always"]["paused"] == "the screen is locked").await; r.v.seen.get().unwrap().lock().unwrap().1 = Ask::Seen(false); r.v.wake.notify_one() }
+        let fs = r.until(|v| v["ev"] == "edit").await; let t = edits(&fs, draft, caret); assert!(t.starts_with(want) && t.ends_with(if caret < words::len(draft) { " now" } else { want }), "{name}: {t:?} {fs:?}");
+        // the session ends by itself, and always-on starts again: that draft is gone, sent or not
+        let id = r.v.st.lock().unwrap().live.as_ref().unwrap().id; r.v.close_audio(id); let fs = r.until(|v| v["ev"] == "edit").await; assert_eq!(edits(&fs, "", 0), "Ship it today.", "{name}, the next one: {fs:?}");
+        r.rpc(json!({"op":"stop"})).await; assert!(comes(|| r.over()).await);
+    }
+}

@@ -112,6 +112,8 @@ pub fn rows(p: &Prefs, info: &Value, term: &str, key_err: &str) -> Vec<Value> {
         row("Learned fixes", if learned.is_empty() { "None yet. Use Fix on a misheard word." } else { "Each applies by itself once made twice." }, fixes),
     ].into_iter().chain(always_rows(p, info)).chain(eot_rows(p, info)).chain(command_rows(p)).collect()
 }
+/// The info key of what cannot be seen where always-on's microphone is: "lock", "call", both with a comma.
+pub const BLIND: &str = "voice.always.blind";
 /// Always on (always.rs): on/off, what starts a message, what pauses it, where messages go.
 fn always_rows(p: &Prefs, info: &Value) -> Vec<Value> {
     use super::always::{Cfg, IGNORE, ON, PAUSE_AWAY, PAUSE_CALL, PAUSE_LOCK, SPEECH_MS, TARGET, WORDS};
@@ -126,6 +128,11 @@ fn always_rows(p: &Prefs, info: &Value) -> Vec<Value> {
     v.push(json!({"label": "Pause while", "note": if c.ignore.is_empty() { "The microphone is closed meanwhile.".to_string() } else { format!("The microphone is closed meanwhile. Not paused by: {}.", c.ignore.join(", ")) },
         "fields": [{"name": "valwign", "hint": "Apps that may use the microphone (comma separated)", "secret": false, "value": ""}],
         "buttons": [t("The screen is locked", PAUSE_LOCK, c.pause_lock, true), t("Another app uses the microphone", PAUSE_CALL, c.pause_call, true), t("Backplane is in the background", PAUSE_AWAY, c.pause_away, false), btn("Save apps", "voice-always-ignore", "", false)]}));
+    let b = info[BLIND].as_str().unwrap_or(""); let (lock, call) = (c.pause_lock && b.contains("lock"), c.pause_call && b.contains("call"));
+    if lock || call {
+        v.push(row("Not seen on this machine", match (lock, call) { (true, true) => "Whether the screen is locked, and whether another app uses the microphone. The microphone stays open then.",
+            (true, _) => "Whether the screen is locked. The microphone stays open then.", _ => "Whether another app uses the microphone. The microphone stays open then." }, vec![]));
+    }
     let n: u32 = info["voice.print"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
     let note = if n >= super::speaker::ENROLLED { format!("Only your voice starts a message. Learned on this machine from {n} stretches.") }
         else { format!("Learning your voice from dictation: {n} of {} stretches. Until then any voice starts a message.", super::speaker::ENROLLED) };
