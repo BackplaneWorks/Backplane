@@ -255,6 +255,91 @@ pub fn frames_of(body: &Value) -> Vec<Out> {
 mod tests {
     use super::*;
 
+    /// The connection ends after the second part of a picture. The next one brings it whole and byte for byte, and nothing of the first half shows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_picture_cut_between_its_parts_comes_whole_on_the_next_connection() {
+        use crate::{
+            api::{Caller, Fut, RpcHandler},
+            net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router},
+        };
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        struct Picture(Vec<u8>);
+        impl RpcHandler for Picture {
+            fn methods(&self) -> &'static [&'static str] { &["kicad.watch"] }
+            fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+                Box::pin(async move {
+                    if !p["kind"].as_str().unwrap_or("").is_empty() { hub.push_raw(who.client, self.0.clone()); }
+                    vec![json!({"t":"reply","id":id,"ok":true,"result":{"root":p["root"],"keys":["0|/proj|"]}})]
+                })
+            }
+        }
+        let a = node_extra("fv-cut-a", false, false, None).await;
+        let b = node_extra("fv-cut-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link = link_by_code(&a, &b).await;
+        let mut x = 1u64;
+        let picture: Vec<u8> = (0..3 << 19).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+        a.hub.register_rpc(Arc::new(Picture(picture.clone())));
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        b.hub.set_far_router(Arc::new(Router::with_copy(sb.clone(), false)));
+        peerws::start(&a.hub, sa.clone());
+        peerws::start(&b.hub, sb.clone());
+
+        let la = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to_a = la.local_addr().unwrap();
+        let ha = a.hub.clone();
+        let srv = tokio::spawn(async move { while let Ok((s, _)) = la.accept().await { let h = ha.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+        // The road between them: the first connection ends once 600 KB came from the owner, so in the third part of 256 KB.
+        let road = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", road.local_addr().unwrap());
+        let ends = Arc::new(AtomicUsize::new(0));
+        let e2 = ends.clone();
+        let cut = tokio::spawn(async move {
+            let mut nth = 0;
+            while let Ok((c, _)) = road.accept().await {
+                nth += 1;
+                let (first, ends) = (nth == 1, e2.clone());
+                tokio::spawn(async move {
+                    let (mut cr, mut cw) = c.into_split();
+                    let (mut ar, mut aw) = tokio::net::TcpStream::connect(to_a).await.unwrap().into_split();
+                    let up = tokio::spawn(async move { let _ = tokio::io::copy(&mut cr, &mut aw).await; });
+                    let (mut buf, mut n) = (vec![0; 16 << 10], 0);
+                    while let Ok(k) = ar.read(&mut buf).await {
+                        if k == 0 || cw.write_all(&buf[..k]).await.is_err() { break }
+                        n += k;
+                        if first && n > 600 << 10 { ends.fetch_add(1, Ordering::SeqCst); break }
+                    }
+                    up.abort();
+                });
+            }
+        });
+        let dial = || { let (hb, sb, l, u) = (b.hub.clone(), sb.clone(), link.clone(), url.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(hb, sb, l, u).await; }) };
+        let up = || async { for _ in 0..200 { if peerws::connected(&a.home, &link) && peerws::connected(&b.home, &link) { return } tokio::time::sleep(Duration::from_millis(30)).await } panic!("not connected") };
+
+        let first = dial();
+        up().await;
+        let client = b.hub.fresh_client();
+        let mut ob = b.hub.attach(client);
+        let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
+        let _ = b.hub.request(&mut c, &json!({"id": 1, "m": "kicad.watch", "p": {"kind":"board","root":"/proj","path":"","on": link}})).await;
+        tokio::time::timeout(Duration::from_secs(20), first).await.expect("the first connection ends").unwrap();
+        assert_eq!(ends.load(Ordering::SeqCst), 1, "cut between the parts");
+        for _ in 0..200 { if !peerws::connected(&a.home, &link) && !peerws::connected(&b.home, &link) { break } tokio::time::sleep(Duration::from_millis(30)).await }
+        while let Ok(o) = ob.try_recv() { assert!(!matches!(o, Out::Raw(_)), "half a picture was shown") }
+
+        let second = dial();
+        up().await;
+        let got = loop {
+            if let Out::Raw(r) = tokio::time::timeout(Duration::from_secs(20), ob.recv()).await.expect("the picture comes").unwrap() { break r }
+        };
+        assert!(got == picture, "{} bytes of {}", got.len(), picture.len());
+        assert_eq!(ends.load(Ordering::SeqCst), 1);
+        second.abort(); cut.abort(); srv.abort();
+    }
+
     /// Real two-hub paired `/far/ws` E2E:
     /// 1. Open remote viewer over persistent `/far/ws` -> binary `VRaw` & `VJson` frames arrive with zero `viewer.pull`.
     /// 2. Live file-edit reload on Hub A -> updated frames push to Hub B over `/far/ws`.

@@ -66,8 +66,10 @@ pub const TAG_BLOB_RPC: u8 = 0x08;
 pub const TAG_PART: u8 = 0x0a;
 /// The largest message that is sent whole to a peer that joins parts: the relay bridge ends the socket above 1 MiB
 /// (guard/src/cloud/bridge.rs `MAX_WS_BRIDGE_BYTES`), and a drawing that is sent again on the next socket ends that one too.
-const PART: usize = 960 << 10;
-/// How long a message above `PART` waits for the peer's hello, which says whether it joins parts.
+const WHOLE_MAX: usize = 960 << 10;
+/// What one part carries. The writer gives each message `WRITE_TIMEOUT`: a line of 0.2 Mbit/s takes this much in that time.
+const PART: usize = 256 << 10;
+/// How long a message above `WHOLE_MAX` waits for the peer's hello, which says whether it joins parts.
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 
 pub const BLOB_RPC_REQ: u8 = 0x01;
@@ -294,9 +296,9 @@ pub enum Frame {
 
 /// One message as the messages that carry it.
 fn parts(b: Vec<u8>) -> Vec<Vec<u8>> {
-    if b.len() <= PART { return vec![b] }
-    let n = b.len().div_ceil(PART - 2);
-    b.chunks(PART - 2).enumerate().map(|(i, c)| [&[TAG_PART, u8::from(i + 1 == n)], c].concat()).collect()
+    if b.len() <= WHOLE_MAX { return vec![b] }
+    let n = b.len().div_ceil(PART);
+    b.chunks(PART).enumerate().map(|(i, c)| [&[TAG_PART, u8::from(i + 1 == n)], c].concat()).collect()
 }
 /// Add a received part. `Ok(Some)`: the whole message; `Err`: larger than a message may be.
 fn join(held: &mut Vec<u8>, part: &[u8]) -> Result<Option<Vec<u8>>, ()> {
@@ -1153,7 +1155,7 @@ where
                         } else {
                             (std::mem::take(&mut ready[sent]), 1)
                         };
-                        let split = b.len() > PART && matches!(tokio::time::timeout(HELLO_WAIT, joins.wait_for(Option::is_some)).await, Ok(Ok(j)) if *j == Some(true));
+                        let split = b.len() > WHOLE_MAX && matches!(tokio::time::timeout(HELLO_WAIT, joins.wait_for(Option::is_some)).await, Ok(Ok(j)) if *j == Some(true));
                         for b in if split { parts(b) } else { vec![b] } {
                             if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(b))).await, Ok(Ok(()))) {
                                 let _ = writer_shutdown.send(true);
@@ -1536,11 +1538,11 @@ mod tests {
 
     #[test]
     fn a_large_message_goes_in_parts_the_relay_takes_and_comes_back_whole() {
-        for n in [1, PART - 1, PART, PART + 1, 2 * (PART - 2), 2 * (PART - 2) + 1, 7_388_000] {
+        for n in [1, WHOLE_MAX, WHOLE_MAX + 1, 4 * PART, 4 * PART + 1, 7_388_000] {
             let b: Vec<u8> = (0..n).map(|i| (i * 7 + i / 251) as u8 & 7).collect();
             let sent = parts(b.clone());
-            assert!(sent.iter().all(|p| p.len() <= PART), "{n}");
-            if n <= PART { assert_eq!(sent, [b]); continue }
+            if n <= WHOLE_MAX { assert_eq!(sent, [b]); continue }
+            assert!(sent.iter().all(|p| p.len() <= PART + 2), "{n}");
             let mut held = vec![];
             let got: Vec<_> = sent.iter().filter_map(|p| join(&mut held, p).unwrap()).collect();
             assert!(got == [b] && held.is_empty(), "{n}");
