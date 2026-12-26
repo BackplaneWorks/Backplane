@@ -11,7 +11,7 @@ fn put(d: &Path, p: &str, t: &str) { let p = d.join(p); fs::create_dir_all(p.par
 fn disk(d: &Path) -> Vec<(String, String, Vec<u8>)> {
     fn walk(top: &Path, d: &Path, out: &mut Vec<(String, String, Vec<u8>)>) {
         for e in fs::read_dir(d).unwrap().flatten() {
-            let p = e.path(); if e.file_name() == ".git" { continue } let m = fs::symlink_metadata(&p).unwrap(); let rel = p.strip_prefix(top).unwrap().to_string_lossy().into_owned();
+            let p = e.path(); let rel = p.strip_prefix(top).unwrap().to_string_lossy().into_owned(); if e.file_name() == ".git" { if d != top { out.push((rel, "repository".into(), vec![])) } continue } let m = fs::symlink_metadata(&p).unwrap();
             #[cfg(unix)] let x = { use std::os::unix::fs::PermissionsExt; m.permissions().mode() & 0o777 }; #[cfg(not(unix))] let x = 0;
             if m.is_dir() { out.push((rel, "dir".into(), vec![])); walk(top, &p, out) }
             else if m.file_type().is_symlink() { out.push((rel, "link".into(), fs::read_link(&p).unwrap().to_string_lossy().into_owned().into_bytes())) }
@@ -357,33 +357,164 @@ async fn old_way(top: &str, to: &str) -> Result<(), String> {
     let _ = snapshot(top, "t", &format!("{to}-restored"), "m", true).await; Ok(()) // `restore` says so when this one fails, and is done all the same
 }
 fn same_again(from: &Path, to: &Path) { for e in fs::read_dir(to).unwrap().flatten() { if e.file_name() != ".git" { wipe(&e.path()) } } fn copy(a: &Path, b: &Path, top: bool) { for e in fs::read_dir(a).unwrap().flatten() { if top && e.file_name() == ".git" { continue } let (p, q) = (e.path(), b.join(e.file_name())); let m = fs::symlink_metadata(&p).unwrap(); if m.is_dir() { fs::create_dir(&q).unwrap(); copy(&p, &q, false) } else if m.file_type().is_symlink() { #[cfg(unix)] std::os::unix::fs::symlink(fs::read_link(&p).unwrap(), &q).unwrap(); } else { fs::copy(&p, &q).unwrap(); } } } copy(from, to, true) }
-/// (restores compared, those where only the old way lost a file to the case of its name, those both refused)
-async fn random_work(seed: u64, steps: usize) -> (usize, usize, usize) {
-    let t = crate::plat::tmp::dir("undo-random"); let (a, b) = (t.join("here"), t.join("before")); let mut r = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1); let (mut n, mut case, mut no) = (0, 0, 0); let mut log: Vec<String> = vec![];
+/// The same for "revert to turn".
+async fn old_revert(top: &str, to: &str) -> Result<(), String> {
+    let idx = format!("{top}/.git/old-way"); let _ = fs::remove_file(&idx); let real = format!("{top}/.git/index");
+    // with its time, as the hub copies it: git reads a file again that is as young as its index
+    if fs::copy(&real, &idx).is_ok() { fs::OpenOptions::new().write(true).open(&idx).unwrap().set_modified(fs::metadata(&real).unwrap().modified().unwrap()).unwrap() } ok(g(top, Some(&idx), &["add", "-A"]).await, "add")?; ok(g(top, Some(&idx), &["read-tree", "-u", "--reset", &format!("{to}^{{tree}}")]).await, "read-tree").map(|_| ())
+}
+async fn mark(top: &str, n: u64, revert: bool) -> Result<(), String> { if revert { git::checkpoint_capture(top, "t", n).await.map(|_| ()) } else { snapshot(top, "t", &snap_ref("t", n), "m", true).await.map(|_| ()) } }
+fn said(e: String) -> Result<(), String> { if e.is_empty() { Ok(()) } else { Err(e) } }
+/// (restores compared, those where only the old way lost a file to the case of its name, those both refused, those only refused here: `over`)
+async fn random_work(seed: u64, steps: usize, revert: bool) -> (usize, usize, usize, usize) {
+    let t = crate::plat::tmp::dir("undo-random"); let (a, b) = (t.join("here"), t.join("before")); let mut r = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1); let (mut n, mut case, mut no, mut kept) = (0, 0, 0, 0); let mut log: Vec<String> = vec![];
     for d in [&a, &b] { fs::create_dir(d).unwrap(); git(d, &["init", "-q", "-b", "main"]); put(d, ".gitattributes", "*.crlf text eol=crlf\n"); put(d, "a.txt", "one\n"); try_git(d, &["add", "."]); try_git(d, &["commit", "-qm", "i"]); }
     let (ta, tb) = (top_of(&a.to_string_lossy()).await.unwrap(), top_of(&b.to_string_lossy()).await.unwrap()); let ignores = a.join("A.TXT").exists(); let mut turns = 0;
     for s in 0..steps {
         for _ in 0..1 + r.roll(4) { log.push(work(&mut r, [&a, &b]).into()) } assert_eq!(disk(&a), disk(&b), "seed {seed} step {s}: the work itself {log:?}");
-        if turns == 0 || r.roll(3) == 0 { let (x, y) = (snapshot(&ta, "t", &snap_ref("t", turns + 1), "m", true).await, snapshot(&tb, "t", &snap_ref("t", turns + 1), "m", true).await); assert_eq!(x.is_ok(), y.is_ok(), "seed {seed} step {s}"); if x.is_ok() { turns += 1; log.push(format!("SNAPSHOT {turns}")) } continue }
-        let to = snap_ref("t", 1 + r.roll(turns as usize) as u64); let was = disk(&a); let index = [git(&a, &["ls-files", "-s", "-t"]), git(&b, &["ls-files", "-s", "-t"])]; log.push(format!("RESTORE {}", to.rsplit('/').next().unwrap()));
-        let (x, y) = (restore(&ta, "t", &to, "t", true).await, old_way(&tb, &to).await); let (da, db) = (disk(&a), disk(&b)); let at = || format!("seed {seed} step {s}: {log:?}\nhere {x:?}\nbefore {y:?}");
+        if turns == 0 || r.roll(3) == 0 { let (x, y) = (mark(&ta, turns + 1, revert).await, mark(&tb, turns + 1, revert).await); assert_eq!(x.is_ok(), y.is_ok(), "seed {seed} step {s}: {log:?}\nhere {x:?}\nbefore {y:?}"); if x.is_ok() { turns += 1; log.push(format!("SNAPSHOT {turns}")) } continue }
+        let k = 1 + r.roll(turns as usize) as u64; let to = if revert { git::checkpoint_ref("t", k) } else { snap_ref("t", k) }; let was = disk(&a); let index = [git(&a, &["ls-files", "-s", "-t"]), git(&b, &["ls-files", "-s", "-t"])]; log.push(format!("RESTORE {}", to.rsplit('/').next().unwrap()));
+        let (x, y) = if revert { (said(git::checkpoint_revert(&ta, "t", k).await), old_revert(&tb, &to).await) } else { (restore(&ta, "t", &to, "t", true).await.map(|_| ()), old_way(&tb, &to).await) }; let (da, db) = (disk(&a), disk(&b)); let at = || format!("seed {seed} step {s}: {log:?}\nhere {x:?}\nbefore {y:?}");
         assert_eq!(index, [git(&a, &["ls-files", "-s", "-t"]), git(&b, &["ls-files", "-s", "-t"])], "the person's index, {}", at()); assert_eq!(index[0], index[1], "{}", at()); n += 1;
-        if x.is_err() { assert!(y.is_err(), "{}", at()); assert_eq!(da, was, "{}", at()); no += 1; same_again(&a, &b); continue }
+        // and a file of the person's in the place of a submodule left out, where the turn has something too: the old way wrote over it
+        let over = |e: &String| revert && e.split_once(" was changed on disk, and git leaves it out").is_some_and(|(p, _)| { let p = p.trim_start_matches("error: "); let (l, is) = (git(&a, &["ls-files", "-s", "-t", "--", p]), fs::symlink_metadata(a.join(p))); !is.unwrap().is_dir() && l.starts_with("S 160000") });
+        if let Err(e) = &x { assert!(y.is_err() || over(e), "{}", at()); if y.is_ok() { kept += 1 } else { no += 1 } assert_eq!(da, was, "{}", at()); same_again(&a, &b); continue }
         if da != db || y.is_err() {
             // only where the disk ignores case may they differ: the old way lost files there. Here each is there, with the snapshot's text
             let want = files_of(&ta, &to).await.unwrap(); let other: Vec<_> = da.iter().filter(|f| !db.contains(f)).map(|f| ("here", f)).chain(db.iter().filter(|f| !da.contains(f)).map(|f| ("before", f))).map(|(w, f)| (w, &f.0, &f.1, String::from_utf8_lossy(&f.2).into_owned())).collect(); assert!(ignores, "{}\ndiffer: {other:?}", at());
-            for p in &want { if want.iter().any(|q| q != p && q.to_lowercase() == p.to_lowercase()) { continue } assert!(fs::symlink_metadata(a.join(p)).is_ok(), "{p} is missing, {}", at()); if fs::symlink_metadata(a.join(p)).unwrap().is_file() { let h = git(&a, &["hash-object", p]); assert_eq!(h, git(&a, &["rev-parse", &format!("{to}:{p}")]), "{p}, {}", at()) } }
+            for p in &want { if want.iter().any(|q| q != p && q.to_lowercase() == p.to_lowercase()) { continue }
+                // left out by sparse checkout and the same in the turn: not touched, whatever is there
+                if revert && git(&a, &["ls-files", "-s", "-t", "--", p]).starts_with(&format!("S {}", git(&a, &["ls-tree", &to, "--", p]).replace("blob ", "").replace("commit ", "").split('\t').next().unwrap())) { let q = p.replace('/', std::path::MAIN_SEPARATOR_STR); assert_eq!(da.iter().find(|f| f.0 == q), was.iter().find(|f| f.0 == q), "{p}, {}", at()); continue }
+                assert!(fs::symlink_metadata(a.join(p)).is_ok(), "{p} is missing, {}", at()); if fs::symlink_metadata(a.join(p)).unwrap().is_file() { let h = git(&a, &["hash-object", p]); assert_eq!(h, git(&a, &["rev-parse", &format!("{to}:{p}")]), "{p}, {}", at()) } }
             case += 1; same_again(&a, &b);
         }
     }
-    (n, case, no)
+    (n, case, no, kept)
 }
-async fn random_part(seeds: std::ops::Range<u64>, steps: usize) {
-    let t = std::time::Instant::now(); let mut all = vec![]; for s in seeds { all.push(tokio::spawn(random_work(s, steps))) } let mut sum = (0, 0, 0); for j in all { let x = j.await.unwrap(); sum = (sum.0 + x.0, sum.1 + x.1, sum.2 + x.2) }
-    println!("RANDOM {} restores the same as before, {} where the old way lost a file to the case of its name, {} refused by both, {} s", sum.0 - sum.1 - sum.2, sum.1, sum.2, t.elapsed().as_secs());
+async fn random_part(seeds: std::ops::Range<u64>, steps: usize, revert: bool) {
+    let t = std::time::Instant::now(); let mut all = vec![]; for s in seeds { all.push(tokio::spawn(random_work(s, steps, revert))) } let mut sum = (0, 0, 0, 0); for j in all { let x = j.await.unwrap(); sum = (sum.0 + x.0, sum.1 + x.1, sum.2 + x.2, sum.3 + x.3) }
+    println!("RANDOM {} {} the same as before, {} where the old way lost a file to the case of its name, {} refused by both, {} refused only here (the old way wrote over a file no checkpoint has), {} s", sum.0 - sum.1 - sum.2 - sum.3, if revert { "reverts" } else { "restores" }, sum.1, sum.2, sum.3, t.elapsed().as_secs());
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn random_work_is_restored_as_before() { if cfg!(windows) { random_part(0..2, 8).await } else { random_part(0..4, 15).await } } // starting git is slow there
-#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_work_long_1() { random_part(100..108, 150).await }
-#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_work_long_2() { random_part(200..208, 150).await }
-#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_work_long_3() { random_part(300..308, 150).await }
-#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_work_long_4() { random_part(400..408, 150).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn random_work_is_restored_as_before() { if cfg!(windows) { random_part(0..2, 8, false).await } else { random_part(0..4, 15, false).await } } // starting git is slow there
+#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_work_long_1() { random_part(100..108, 150, false).await }
+#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_work_long_2() { random_part(200..208, 150, false).await }
+#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_work_long_3() { random_part(300..308, 150, false).await }
+#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_work_long_4() { random_part(400..408, 150, false).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn random_work_is_reverted_as_before() { if cfg!(windows) { random_part(0..2, 8, true).await } else { random_part(0..4, 15, true).await } } // starting git is slow there
+#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_reverts_long_1() { random_part(100..108, 150, true).await }
+#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_reverts_long_2() { random_part(200..208, 150, true).await }
+#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_reverts_long_3() { random_part(300..308, 150, true).await }
+#[ignore = "about a minute each"] #[tokio::test(flavor = "multi_thread", worker_threads = 8)] async fn random_reverts_long_4() { random_part(400..408, 150, true).await }
+
+/// "Revert to turn" (git.rs `checkpoint_revert`) stops as cleanly: the person committed a new text of the filtered file, or removed it, since.
+#[tokio::test] async fn a_revert_to_a_turn_is_whole_or_changes_nothing() {
+    for required in [true, false] {
+        let (d, top) = filtered("revert-same", required).await; git::checkpoint_capture(&top, "t", 0).await.unwrap(); let was = disk(&d); a_turn(&d);
+        assert_eq!(git::checkpoint_revert(&top, "t", 0).await, ""); assert_eq!(disk(&d), was); assert!(!left(&d));
+        for gone in [false, true] {
+            a_turn(&d); if gone { git(&d, &["rm", "-qf", "a.enc"]); } else {
+                put(&d, "a.enc", "a longer secret\n"); fs::OpenOptions::new().write(true).open(d.join("a.enc")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap(); git(&d, &["add", "a.enc"]);
+            }
+            git(&d, &["commit", "-qm", "mine"]); let was = disk(&d); let e = git::checkpoint_revert(&top, "t", 0).await;
+            assert!(e.starts_with("error: a.enc (filter \"enc\") changed since") && e.ends_with("No file was changed."), "required {required}, gone {gone}: {e}"); assert_eq!(disk(&d), was);
+            put(&d, "a.txt", "one\n"); put(&d, "gone.txt", "back\n"); let _ = fs::remove_dir_all(d.join("new"));
+        }
+    }
+}
+/// A turn's checkpoint says which filtered files it holds as they were on disk, as a snapshot does: those are reverted, others never.
+#[tokio::test] async fn a_revert_writes_a_filtered_file_only_when_the_checkpoint_lists_it() {
+    let (d, top) = filtered("revert-exact", false).await; put(&d, "sub/b.enc", "exact\r\n"); let was = disk(&d); let r = git::checkpoint_ref("t", 0);
+    git::checkpoint_capture(&d.join("sub").to_string_lossy(), "t", 0).await.unwrap(); assert_eq!(listed(&d, &r).into_iter().map(|x| x.0).collect::<Vec<_>>(), ["sub/b.enc"], "also when taken in a folder of the project");
+    assert_eq!(message(&d, &r).lines().next(), Some("backplane checkpoint t turn 0")); a_turn(&d); put(&d, "sub/b.enc", "the turn's\n"); assert_eq!(git::checkpoint_revert(&top, "t", 0).await, ""); assert_eq!(disk(&d), was); assert!(!left(&d));
+    // both kinds changed: refused as a whole
+    a_turn(&d); put(&d, "sub/b.enc", "y\n"); put(&d, "a.enc", "x\n"); let now = disk(&d); let e = git::checkpoint_revert(&top, "t", 0).await;
+    assert!(e.starts_with("error: a.enc (filter \"enc\") changed since") && e.ends_with("No file was changed."), "{e}"); assert_eq!(disk(&d), now);
+    // a checkpoint from before the list
+    let o = Command::new("git").arg("-C").arg(&*d).args(["commit-tree", "-m", "backplane checkpoint t turn 0", &format!("{r}^{{tree}}")]).envs(AUTHOR).output().unwrap(); git(&d, &["update-ref", &r, String::from_utf8_lossy(&o.stdout).trim()]);
+    let e = git::checkpoint_revert(&top, "t", 0).await; assert!(e.contains("from before the update") && e.ends_with("No file was changed."), "{e}"); assert_eq!(disk(&d), now);
+    // without the filter: as before
+    git(&d, &["config", "--unset", "filter.enc.clean"]); git(&d, &["config", "--unset", "filter.enc.smudge"]); git::checkpoint_capture(&top, "t", 1).await.unwrap(); assert_eq!(message(&d, &git::checkpoint_ref("t", 1)), "backplane checkpoint t turn 1");
+}
+/// The same project and turn twice: one reverted, one with the git command a revert ran before.
+#[tokio::test] async fn a_revert_of_an_ordinary_repository_gives_the_same_bytes_as_before() {
+    let d = crate::plat::tmp::dir("revert-plain"); let mut got = vec![];
+    for n in ["now", "before"] {
+        let d = d.join(n); fs::create_dir(&d).unwrap(); git(&d, &["init", "-q", "-b", "main"]);
+        for (p, t) in [(".gitattributes", "*.crlf text eol=crlf\n"), (".gitignore", "*.log\n"), ("a.txt", "one\n"), ("same.txt", "s\n"), ("t.crlf", "a\r\nb\r\n"), ("dir/deep/x", "x\n"), ("to-dir", "file\n"), ("to-file/x", "x\n"), ("ünï/f g", "n\n")] { put(&d, p, t) }
+        git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        put(&d, "a.txt", "two\n"); fs::remove_dir_all(d.join("dir")).unwrap(); fs::remove_file(d.join("to-dir")).unwrap(); put(&d, "to-dir/y", "y\n"); fs::remove_dir_all(d.join("to-file")).unwrap(); put(&d, "to-file", "f\n"); put(&d, "new/one", "1\n"); put(&d, "new/kept.log", "ignored\n"); put(&d, "t.crlf", "c\r\n"); fs::remove_file(d.join("ünï/f g")).unwrap();
+        if n == "now" { assert_eq!(git::checkpoint_revert(&top, "t", 0).await, "") } else {
+            let idx = d.join(".git/old").to_string_lossy().into_owned(); fs::copy(d.join(".git/index"), &idx).unwrap(); ok(g(&top, Some(&idx), &["add", "-A"]).await, "add").unwrap();
+            ok(g(&top, Some(&idx), &["read-tree", "-u", "--reset", &format!("{}^{{tree}}", git::checkpoint_ref("t", 0))]).await, "read-tree").unwrap();
+        }
+        got.push(disk(&d));
+    }
+    assert_eq!(got[0], got[1]);
+}
+
+/// Only the case of a name differs: `/restore` has the cases, a revert goes the same way.
+#[tokio::test] async fn a_revert_keeps_a_file_whose_name_changed_only_in_case() {
+    for (then, now) in [("README.md", "readme.md"), ("Docs/a", "docs/a"), ("caf\u{e9}.txt", "cafe\u{301}.txt")] { for edited in [false, true] {
+        let d = crate::plat::tmp::dir("revert-case"); git(&d, &["init", "-q", "-b", "main"]); put(&d, then, "text\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        let (a, b) = (then.split('/').next().unwrap(), now.split('/').next().unwrap()); fs::rename(d.join(a), d.join("between")).unwrap(); fs::rename(d.join("between"), d.join(b)).unwrap(); if edited { put(&d, now, "new text\n") }
+        git(&d, &["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", "rm", "-q", "--cached", then]); git(&d, &["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", "add", "."]); git(&d, &["commit", "-qm", "renamed"]);
+        assert_eq!(git::checkpoint_revert(&top, "t", 0).await, ""); assert_eq!(fs::read_to_string(d.join(then)).ok().as_deref(), Some("text\n"), "{then}, edited {edited}"); assert_eq!(disk(&d).iter().filter(|f| f.1 != "dir").count(), 1); assert!(!left(&d));
+    } }
+}
+#[tokio::test] async fn whichever_step_of_a_revert_fails_it_is_whole_or_nothing() {
+    let d = crate::plat::tmp::dir("revert-each"); let top = every_kind(&d).await; let was = disk(&d); let mut n = 0; // a checkpoint of what is there, then back to the start and on to it
+    git::checkpoint_capture(&top, "t", 0).await.unwrap(); restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap(); let now = disk(&d);
+    loop {
+        n += 1; super::super::swap::fault::set(Path::new(&top), &[n], false); let e = git::checkpoint_revert(&top, "t", 0).await; let seen = super::super::swap::fault::clear(Path::new(&top)); assert!(!left(&d), "{n}");
+        if seen < n { assert_eq!(e, ""); break } assert!(e.ends_with("No file was changed."), "{n}: {e}"); assert_eq!(disk(&d), now, "{n}: {e}");
+    }
+    assert!(n > 12, "{n}"); assert_eq!(disk(&d), was); println!("{n} steps of a revert");
+}
+/// A file a sparse checkout leaves out: untouched while the turn has the same text, else written or removed, and nothing at all when the person changed it on disk.
+#[tokio::test] async fn a_revert_treats_a_file_the_checkout_leaves_out_as_git_does() {
+    for (on_disk, now, then) in [(None, "new\n", "old\n"), (Some("new\n"), "new\n", "old\n"), (Some("mine, longer\n"), "new\n", "old\n"), (Some("mine, longer\n"), "same\n", "same\n"), (None, "new\n", ""), (Some("new\n"), "new\n", ""), (Some("mine, longer\n"), "new\n", "")] {
+        let d = crate::plat::tmp::dir("revert-sparse"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); if !then.is_empty() { put(&d, "sub/c", then) } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        put(&d, "a.txt", "two\n"); if now != then { put(&d, "sub/c", now) } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "j"]); git(&d, &["update-index", "--skip-worktree", "sub/c"]);
+        match on_disk { None => fs::remove_file(d.join("sub/c")).unwrap(), Some(t) if t != now => put(&d, "sub/c", t), _ => {} }
+        let was = disk(&d); let e = git::checkpoint_revert(&top, "t", 0).await; let has = fs::read_to_string(d.join("sub/c")).ok(); let at = format!("{on_disk:?} {now:?} {then:?}: {e}");
+        if on_disk.is_some_and(|t| t != now) && now != then { assert!(e.contains("sub/c") && e.ends_with("No file was changed."), "{at}"); assert_eq!(disk(&d), was, "{at}"); continue }
+        assert_eq!(e, "", "{at}"); assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "one\n"); assert_eq!(has.as_deref(), if now == then { on_disk } else if then.is_empty() { None } else { Some(then) }, "{at}");
+    }
+}
+/// Something else is where the checkout leaves a file or a submodule out: it is in no checkpoint, so it is never written over.
+#[tokio::test] async fn a_revert_keeps_what_is_in_the_place_of_something_left_out() {
+    // (left out, what is there now, the turn has it, the revert is done)
+    for (left, there, had, done) in [("file", "folder", true, false), ("file", "folder", false, false), ("submodule", "file", false, true), ("submodule", "file", true, false), ("submodule", "folder", false, true)] {
+        let d = crate::plat::tmp::dir("revert-place"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); if had { put(&d, "p", "old\n") } git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        put(&d, "a.txt", "two\n"); wipe(&d.join("p")); if left == "file" { put(&d, "p", "new\n") } else { put(&d, "p/m", "m\n"); let m = d.join("p"); git(&m, &["init", "-q", "-b", "main"]); git(&m, &["add", "."]); git(&m, &["commit", "-qm", "m"]); }
+        try_git(&d, &["add", "."]); git(&d, &["commit", "-qm", "j"]); git(&d, &["update-index", "--skip-worktree", "p"]); wipe(&d.join("p")); if there == "file" { put(&d, "p", "mine\n") } else { fs::create_dir(d.join("p")).unwrap() }
+        let was = disk(&d); let e = git::checkpoint_revert(&top, "t", 0).await; let at = format!("{left} {there} {had}: {e}");
+        if !done { assert!(e.starts_with("error: p was changed on disk") && e.ends_with("No file was changed."), "{at}"); assert_eq!(disk(&d), was, "{at}"); continue }
+        assert_eq!(e, "", "{at}"); assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "one\n", "{at}"); if there == "file" { assert_eq!(fs::read_to_string(d.join("p")).unwrap(), "mine\n", "{at}") }
+    }
+}
+/// The turn has a submodule where now a folder of files is, or the same submodule under another case: its folder is there again, empty, as git leaves it.
+#[tokio::test] async fn a_revert_leaves_the_folder_of_a_submodule() {
+    for now in ["p/x", "P"] {
+        let d = crate::plat::tmp::dir("revert-sub"); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); put(&d, "p/m", "m\n"); let m = d.join("p"); git(&m, &["init", "-q", "-b", "main"]); git(&m, &["add", "."]); git(&m, &["commit", "-qm", "m"]);
+        try_git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap(); let id = git(&d, &["rev-parse", "HEAD:p"]);
+        wipe(&m); git(&d, &["rm", "-q", "--cached", "p"]); put(&d, "a.txt", "two\n"); if now == "P" { fs::create_dir(d.join("P")).unwrap(); git(&d, &["update-index", "--add", "--cacheinfo", &format!("160000,{id},P")]); } else { put(&d, now, "x\n"); }
+        assert_eq!(git::checkpoint_revert(&top, "t", 0).await, "", "{now}"); assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "one\n", "{now}"); assert!(d.join("p").is_dir() && fs::read_dir(d.join("p")).unwrap().next().is_none(), "{now}: {:?}", disk(&d));
+    }
+}
+#[tokio::test] async fn the_revert_that_is_killed() {
+    let Ok(top) = std::env::var("BP_KILL_TOP") else { return }; super::super::swap::fault::set(Path::new(&top), &[std::env::var("BP_KILL_AT").unwrap().parse().unwrap()], true);
+    assert_eq!(git::checkpoint_revert(&top, "t", 0).await, ""); println!("not killed");
+}
+/// As for `/restore`: a revert killed at any step is put back as it was, or run again ends as it should have.
+#[tokio::test] async fn a_revert_killed_at_any_step_is_put_back() {
+    let mut n = 0; let mut half = 0;
+    loop {
+        n += 1; let d = crate::plat::tmp::dir("revert-kill"); let top = every_kind(&d).await; let was = disk(&d); git::checkpoint_capture(&top, "t", 1).await.unwrap(); restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap(); let first = disk(&d);
+        assert_eq!(git::checkpoint_revert(&top, "t", 1).await, ""); assert_eq!(disk(&d), was); if !killed(&top, "the_revert_that_is_killed", n) { assert_eq!(disk(&d), first); break }
+        let now = disk(&d); let done = d.join(".git/backplane-undo/o.done").exists(); if now != was { half += 1 }
+        if n % 2 == 0 { let cut = cut_here(&top); assert_eq!(put_cut_back(&top).await.unwrap(), cut.map_or(0, |c| { assert_eq!(c.0, "t"); c.1 }), "{n}"); if !done { assert_eq!(disk(&d), was, "{n}") } }
+        assert_eq!(git::checkpoint_revert(&top, "t", 0).await, "", "{n}"); assert_eq!(disk(&d), first, "{n}"); assert!(!d.join(".git/backplane-undo").exists(), "{n}");
+    }
+    println!("KILL {} steps of a revert, {half} half way", n - 1); assert!(n > 15 && half > 5);
+}

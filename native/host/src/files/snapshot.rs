@@ -777,7 +777,7 @@ async fn entries(top: &str, c: &str) -> Result<Entries, String> {
     Ok((map, names))
 }
 /// The filters `safe` blanks, by name (`filter.<name>.<setting>`).
-fn blanked(safe: &[(String, String)]) -> std::collections::BTreeSet<String> {
+pub(super) fn blanked(safe: &[(String, String)]) -> std::collections::BTreeSet<String> {
     safe.iter().filter(|(k, _)| k.starts_with("GIT_CONFIG_KEY_")).filter_map(|(_, v)| v.strip_prefix("filter.")?.rsplit_once('.').map(|x| x.0.to_string())).collect()
 }
 /// Which of `paths` go through one of `names`, and which: by the attributes on disk, or by those the index `idx` holds.
@@ -905,25 +905,43 @@ pub fn cut_restores(folders: &std::collections::HashSet<String>) -> Vec<(String,
 pub fn is_cut(top: &str) -> bool { super::swap::git_folder(Path::new(top)).is_some_and(|(g, _)| super::swap::cut(Path::new(top), &g.join("backplane-undo")).is_some()) }
 /// The files of `restore`, its repository locked: how many it removed, and the big ones it left.
 async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, safe: &[(String, String)]) -> Result<(usize, Vec<String>), String> {
-    let whole = |e: String| format!("{e}. No file was changed.");
-    let (now, now_names) = entries(top, &before.reference).await.map_err(whole)?;
-    let (want, want_names) = entries(top, to).await.map_err(whole)?;
-    let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse").map_err(whole)?;
+    let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse").map_err(|e| format!("{e}. No file was changed."))?;
     let own = git::free_index(format!("{gd}/backplane-restore-{}.index", git::b64url(thread))).await; // a killed hub's lock would fail the read-tree
-    let side = Path::new(&gd).join("backplane-undo");
+    let r = put_back(PutBack { top, gd: &gd, thread, idx: &own.idx, now: &before.reference, to, safe, skipped: &before.skipped, big: BIG, changed_only: false, held_by: &format!("Snapshot {} has them, and they", before.commit) }).await;
+    let _ = std::fs::remove_file(&own.idx);
+    r
+}
+/// The work tree `top` from the tree `now` to the tree `to`, whole or not at all (`restore`, git.rs `checkpoint_revert`; the repository locked).
+pub(super) struct PutBack<'a> {
+    pub top: &'a str, pub gd: &'a str, pub thread: &'a str,
+    /** a private index: it holds `to` afterwards */ pub idx: &'a str,
+    pub now: &'a str, pub to: &'a str,
+    /** the filters not run (`Cfg.safe_env`) */ pub safe: &'a [(String, String)],
+    /** big files `now` does not hold as they are */ pub skipped: &'a [String],
+    /** a file over this many bytes is left as it is */ pub big: u64,
+    /** only what differs between the two is written, not every file; and the empty folder of a submodule `to` lacks goes */ pub changed_only: bool,
+    /** who has a file that could not be put back: "<this> are in <folder>" */ pub held_by: &'a str,
+}
+/// How many files it removed, and the big ones it left.
+pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>), String> {
+    let PutBack { top, idx, safe, big: limit, .. } = b;
+    let whole = |e: String| format!("{e}. No file was changed.");
+    let (now, now_names) = entries(top, b.now).await.map_err(whole)?;
+    let (want, want_names) = entries(top, b.to).await.map_err(whole)?;
+    let side = Path::new(b.gd).join("backplane-undo");
     let step = || super::swap::step(Path::new(top)).map_err(|e| whole(e.to_string()));
     let r = async {
-        step()?; ok(g(top, Some(&own.idx), &["read-tree", to]).await, "read-tree").map_err(whole)?;
+        step()?; ok(g(top, Some(idx), &["read-tree", b.to]).await, "read-tree").map_err(whole)?;
         let names = blanked(safe); let (mut filtered, mut then) = (std::collections::BTreeMap::new(), Default::default());
         if !names.is_empty() {
             let mut all = vec![]; for (n, _) in now_names.iter().chain(&want_names) { all.extend(n); all.push(0) }
-            then = through(top, Some(&own.idx), &all, &names).await.map_err(whole)?; filtered = through(top, None, &all, &names).await.map_err(whole)?; filtered.extend(then.clone());
+            then = through(top, Some(idx), &all, &names).await.map_err(whole)?; filtered = through(top, None, &all, &names).await.map_err(whole)?; filtered.extend(then.clone());
             filtered.retain(|p, _| blob(now.get(p)).or(blob(want.get(p))).is_some());
         }
-        let big = |p: &str| super::swap::big_in_the_way(Path::new(top), Path::new(p), BIG).map(|b| b.to_string_lossy().into_owned());
+        let big = |p: &str| super::swap::big_in_the_way(Path::new(top), Path::new(p), limit).map(|b| b.to_string_lossy().into_owned());
         let mut left = std::collections::BTreeSet::new();
         // a big one keeps HEAD's text in the snapshot: changed is what the snapshot says it left out
-        for p in filtered.keys() { if now.get(p) != want.get(p) || before.skipped.contains(p) { left.extend(big(p)) } }
+        for p in filtered.keys() { if now.get(p) != want.get(p) || b.skipped.contains(p) { left.extend(big(p)) } }
         // what goes. Where the disk takes two spellings for one file, one that `to` keeps under its other spelling is not gone
         let mut gone: Vec<&String> = now.keys().filter(|p| !want.contains_key(*p)).collect();
         if !gone.is_empty() {
@@ -939,7 +957,7 @@ async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, safe: &[
         // a changed one is written or removed only when both states are held as they were on disk: the one to come, and the one it replaces
         let changed: Vec<(&String, &String)> = filtered.iter().filter(|(p, _)| now.get(*p) != want.get(*p) && !left.contains(*p)).collect();
         if !changed.is_empty() {
-            let said = noted(top, to).await; let sizes: std::collections::HashMap<_, _> = now_names.iter().map(|(n, s)| (String::from_utf8_lossy(n), *s)).collect();
+            let said = noted(top, b.to).await; let sizes: std::collections::HashMap<_, _> = now_names.iter().map(|(n, s)| (String::from_utf8_lossy(n), *s)).collect();
             let here: Vec<(&str, &str, u64)> = changed.iter().filter_map(|(p, _)| Some((p.as_str(), blob(now.get(*p))?, *sizes.get(p.as_str())?))).collect();
             let here = held(top, &here, safe).await.map_err(whole)?; let many = here.is_none(); let here = here.unwrap_or_default(); let is = |h: &Held, p: &str, id: &str| h.contains(&(p.to_string(), id.to_string()));
             let not_then: Vec<_> = changed.iter().filter(|(p, _)| then.contains_key(*p) && blob(want.get(*p)).is_some_and(|id| !matches!(&said, Noted::Held(h) if is(h, p, id)))).collect();
@@ -948,11 +966,11 @@ async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, safe: &[
                 Noted::Nothing => "This restore point is from before the update, or from before the filter was set: it does not say whether it has the file as it was on disk",
                 Noted::NotSaid => "This restore point does not say which of these files it has as they were on disk: there were too many, or they could not be read",
                 Noted::Held(_) => "This restore point has the text the filter made of it, not the file as it was on disk" }) }
-            else { (not_now, if many { "These are too many to check that each could be brought back as it is now" } else { "The file as it is now would be lost: its snapshot has the text the filter made of it" }) };
+            else { (not_now, if many { "These are too many to check that each could be brought back as it is now" } else { "The file as it is now would be lost: git has only the text the filter made of it" }) };
             if !bad.is_empty() {
                 let anyway = if lost_now { String::new() } else { bad[0].0.clone() };
                 let bad: Vec<String> = bad.iter().map(|(p, f)| format!("{p} (filter \"{f}\")")).collect();
-                let how = if anyway.is_empty() { "To go on, move it out of the project and restore again".into() } else { format!("To get it back anyway, run `git checkout {} -- \"{anyway}\"` in the project's folder: your own git runs the filter, and writes it over the file there now", short(top, to).await) };
+                let how = if anyway.is_empty() { "To go on, move it out of the project and restore again".into() } else { format!("To get it back anyway, run `git checkout {} -- \"{anyway}\"` in the project's folder: your own git runs the filter, and writes it over the file there now", short(top, b.to).await) };
                 return Err(whole(format!("{} changed since, and goes through a filter set in this repository's own git config, which Backplane does not run. {why}. {how}", some(&bad))))
             }
         }
@@ -960,24 +978,24 @@ async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, safe: &[
         // an older hub's that was killed: old files it did not get to put back are kept, the rest goes
         if !side.join("o.done").exists() && std::fs::read_dir(&kept).is_ok_and(|mut d| d.next().is_some()) { std::fs::rename(&side, side.with_extension(crate::agents::now_s().to_string())).map_err(|e| whole(e.to_string()))? }
         let _ = std::fs::remove_dir_all(&side);
-        let _held = super::swap::begin(&side, thread).map_err(|e| whole(e.to_string()))?;
+        let _held = super::swap::begin(&side, b.thread).map_err(|e| whole(e.to_string()))?;
         // written beside, some at a time; those the disk has already are dropped again
         let prefix = format!("--prefix={}/", new.to_string_lossy()); let mut files = vec![];
         let (mut lists, mut size): (Vec<Vec<u8>>, u64) = (vec![], u64::MAX);
         for (n, s) in &want_names {
-            let p = String::from_utf8_lossy(n); if filtered.contains_key(&*p) && now.get(&*p) == want.get(&*p) { continue }
+            let p = String::from_utf8_lossy(n); if (b.changed_only || filtered.contains_key(&*p)) && now.get(&*p) == want.get(&*p) { continue }
             size = size.saturating_add(*s); if size > AT_ONCE { lists.push(vec![]); size = *s }
             if let Some(l) = lists.last_mut() { l.extend(n); l.push(0) }
         }
         let named: std::sync::Arc<std::collections::HashSet<std::path::PathBuf>> = std::sync::Arc::new(now.keys().map(Into::into).collect());
         for list in lists {
-            step()?; ok(git::with_safe_env(top, unrequired(safe), g_in(top, Some(&own.idx), &["checkout-index", "-f", "-z", "--stdin", &prefix], &list)).await, "checkout-index").map_err(whole)?;
+            step()?; ok(git::with_safe_env(top, unrequired(safe), g_in(top, Some(idx), &["checkout-index", "-f", "-z", "--stdin", &prefix], &list)).await, "checkout-index").map_err(whole)?;
             // there already: only under the very name the disk was last seen to have, or the file goes with its old spelling in `gone`
             let (t, n, named) = (std::path::PathBuf::from(top), new.clone(), named.clone()); let have: std::collections::HashSet<std::path::PathBuf> = files.iter().cloned().collect();
             let (more, big) = tokio::task::spawn_blocking(move || super::swap::written(&n).map(|v| {
                 let mut big = vec![];
                 let more: Vec<_> = v.into_iter().filter(|p| !have.contains(p) && {
-                    let keep = named.contains(p) && super::swap::same(&n.join(p), &t.join(p)) || super::swap::big_in_the_way(&t, p, BIG).map(|b| big.push(b)).is_some();
+                    let keep = named.contains(p) && super::swap::same(&n.join(p), &t.join(p)) || super::swap::big_in_the_way(&t, p, limit).map(|b| big.push(b)).is_some();
                     if keep { let _ = std::fs::remove_file(n.join(p)); } !keep
                 }).collect();
                 (more, big)
@@ -989,14 +1007,18 @@ async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, safe: &[
         if let Err(u) = r {
             if u.lost.is_empty() { return Err(whole(u.why)) }
             let lost: Vec<String> = u.lost.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            return Err(format!("{}, and these could not be put back: {}. Snapshot {} has them, and they are in {}.", u.why, lost.join(", "), before.commit, kept.display()))
+            return Err(format!("{}, and these could not be put back: {}. {} are in {}.", u.why, lost.join(", "), b.held_by, kept.display()))
         }
-        for p in &gone { let mut d = Path::new(top).join(p); while d.pop() && d != Path::new(top) { if std::fs::remove_dir(&d).is_err() { break } } }
+        // the empty folder of a submodule `to` has stays, though it may be the one of `gone` under another spelling
+        let subs: Vec<&Path> = if b.changed_only { want.iter().filter(|(_, e)| e.starts_with("160000")).map(|(p, _)| Path::new(p.as_str())).collect() } else { vec![] };
+        let sub = |p: &Path| subs.iter().any(|s| *s == p || super::swap::one_file(Path::new(top), p, s));
+        if b.changed_only { for p in &gone { if !sub(p) && std::fs::symlink_metadata(Path::new(top).join(p)).is_ok_and(|m| m.is_dir()) { let _ = std::fs::remove_dir(Path::new(top).join(p)); } } }
+        for p in &gone { let mut d = Path::new(top).join(p); while d.pop() && d != Path::new(top) { if d.strip_prefix(top).is_ok_and(sub) || std::fs::remove_dir(&d).is_err() { break } } }
         // one file under two spellings is named once, as the disk has it
         if left.len() > 1 { let all = left.clone(); left.retain(|p| now.contains_key(p) || !all.iter().any(|q| q != p && q.to_lowercase() == p.to_lowercase() && super::swap::one_file(Path::new(top), Path::new(p), Path::new(q)))) }
         Ok((n, left.into_iter().collect()))
     }.await;
-    let _ = std::fs::remove_file(&own.idx); if !r.as_ref().is_err_and(|e| e.contains("could not be put back")) { let _ = std::fs::remove_dir_all(&side); }
+    if !r.as_ref().is_err_and(|e| e.contains("could not be put back")) { let _ = std::fs::remove_dir_all(&side); }
     r
 }
 
