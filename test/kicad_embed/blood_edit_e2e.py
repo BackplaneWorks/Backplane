@@ -96,7 +96,7 @@ def uses(sch):
 
 
 class Hub:
-    def __init__(self, out, dirs):
+    def __init__(self, out, dirs, **more_env):
         self.out, self.home = out, out / "hub"
         for d in ("hub", "agents", "user", "run"):
             (out / d).mkdir(mode=0o700)
@@ -136,6 +136,7 @@ class Hub:
                        BP_STANDIN_MCPCALL_MAX="4000000", FAKE_LOG=str(out / "said.log"))
             if shutil.which("kicad-cli.exe", path=env["PATH"]):
                 sys.exit("Unexpected stock KiCad on the test PATH")
+        env.update(more_env)
         binary = os.environ.get("HUB_BIN", ROOT / "native/host/target/debug/backplane-hub")
         self.log = open(out / "hub.log", "w")
         self.proc = subprocess.Popen([binary, "--home", self.home, "--host", "127.0.0.1", "--port", str(self.port), "--no-tailscale", "--foreground"],

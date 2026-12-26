@@ -446,7 +446,12 @@ impl Backplane {
             },
             Event::TrayQuit=>{
                 eprintln!("GPUI_LOG {}",serde_json::json!({"tray_quit":true}));
+                // The hub stops all of Backplane after this, so it is told to wait before anything here takes time: until this window has gone, or the person stays.
+                let tx=self.tx.clone();
+                let say=move|asking:bool|{let _=tx.try_send(Command::Rpc("tray.quit".into(),screens::settings::Secret(serde_json::json!({"asking":asking})),"desk"));};
+                say(true);
                 self.close_window(cx);
+                closing::if_they_stay(move||say(false));
             },
             Event::ViewShow(thread,kind,path,frame,token)=>{self.view_show(&thread,&kind,&path,&token,cx);self.kicad_bring(&thread,&frame,cx);self.solidcraft_follow(&thread,&path,cx);},
             Event::Pick(info)=>{ let slot=self.screens.pick_slot.unwrap_or(0); let card=screens::plot::card(&info); let still_picked={ let pv=self.screens.pv(slot); if pv.picked.is_some() { pv.card=card.clone(); true } else { false } }; if still_picked { if let Some(c)=card { screens::plotview::cross_probe(self,slot,&c); } } screens::plotview::flush_pending_ctx(self, slot, cx); screens::plotview::report_state(self); cx.notify(); }
