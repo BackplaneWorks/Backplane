@@ -1,13 +1,14 @@
-//! Layers to a GLB: one mesh per layer (`pcb3d_<layer>`), glTF 2.0 binary, metres, y up.
+//! Layers to triangles in glTF's axes (metres, y up), and for the tests and test/pcb3d/compare.py to a whole GLB: one mesh per layer
+//! (`pcb3d_<layer>`), glTF 2.0 binary. The hub writes no board GLB: nothing read it.
 //!
 //! Board (x, y, z) goes to glTF (x, z, y) / 1000, which glb::tris and solid::of read back as board coordinates. That map swaps two
 //! axes, which mirrors, so each triangle's last two corners swap too and its front face stays outward.
 //! A primitive holds at most 65535 vertices (16-bit indices): a bigger layer is several primitives of one mesh.
 use super::Layer;
 use super::super::glb::Tri3;
-use std::fmt::Write;
+#[cfg(test)] use std::fmt::Write;
 
-const MAX_VERT: usize = 65535;
+#[cfg(test)] const MAX_VERT: usize = 65535;
 
 fn gl(p: [f32; 3]) -> [f32; 3] { [p[0] / 1000.0, p[2] / 1000.0, p[1] / 1000.0] }
 
@@ -23,9 +24,9 @@ pub fn tris(layers: &[Layer]) -> Vec<Tri3> {
 }
 
 /// One primitive: its vertices (glTF convention) and 16-bit indices.
-struct Prim { pos: Vec<[f32; 3]>, idx: Vec<u16> }
+#[cfg(test)] struct Prim { pos: Vec<[f32; 3]>, idx: Vec<u16> }
 
-fn split_with_scratch(l: &Layer, local: &mut Vec<u16>, stamp: &mut Vec<u32>, gen: &mut u32) -> Vec<Prim> {
+#[cfg(test)] fn split_with_scratch(l: &Layer, local: &mut Vec<u16>, stamp: &mut Vec<u32>, gen: &mut u32) -> Vec<Prim> {
     if local.len() < l.pos.len() {
         local.resize(l.pos.len(), 0);
         stamp.resize(l.pos.len(), 0);
@@ -69,12 +70,12 @@ fn split_with_scratch(l: &Layer, local: &mut Vec<u16>, stamp: &mut Vec<u32>, gen
     prims
 }
 
-fn pad4(b: &mut Vec<u8>) {
+#[cfg(test)] fn pad4(b: &mut Vec<u8>) {
     let rem = b.len() & 3;
     if rem != 0 { b.resize(b.len() + (4 - rem), 0); }
 }
 
-fn escape_json(name: &str) -> String {
+#[cfg(test)] fn escape_json(name: &str) -> String {
     let mut esc = String::with_capacity(name.len());
     for c in name.chars() {
         match c {
@@ -87,7 +88,7 @@ fn escape_json(name: &str) -> String {
 }
 
 /// The GLB of the layers (empty layers are left out). `name` goes in the asset's extras.
-pub fn glb(layers: &[Layer], name: &str) -> Vec<u8> {
+#[cfg(test)] pub fn glb(layers: &[Layer], name: &str) -> Vec<u8> {
     let est_bin: usize = layers.iter().filter(|l| !l.idx.is_empty()).map(|l| l.pos.len() * 12 + l.idx.len() * 2 + 16).sum();
     let mut bin: Vec<u8> = Vec::with_capacity(est_bin);
     let (mut views, mut accs, mut meshes, mut mats, mut nodes, mut scene) = (String::new(), String::new(), String::new(), String::new(), String::new(), String::new());

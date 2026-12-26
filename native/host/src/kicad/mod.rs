@@ -88,6 +88,12 @@ use std::sync::Arc;
 pub fn start(hub: &Arc<Hub>) {
     let plots = watch::Plots::new(&hub.cfg.home);
     hub.register_rpc(Arc::new(watch::KicadRpc(plots)));
+    // once, well after the start, and slowly: there can be thousands
+    #[cfg(not(test))] std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let (n, bytes) = pcb3d::stream::drop_old_glbs(std::path::Path::new(&stepglb::cache_dir()), std::time::Duration::from_secs(1));
+        if n > 0 { eprintln!("pcb3d: {n} old board GLB files taken away, {:.0} MB", bytes as f64 / 1048576.0) }
+    });
     pins::start(hub);
     ipc::start(hub);
     embed::start(hub);

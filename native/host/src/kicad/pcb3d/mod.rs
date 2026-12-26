@@ -1,8 +1,7 @@
 //! A board's 3D model straight from its .kicad_pcb, no kicad-cli: the file is parsed (parse.rs) into the board's shapes in board
 //! coordinates, each layer is meshed on its own core (mesh.rs, polygon booleans by i_overlay, rayon across layers), and the result is
-//! both a GLB (glbw.rs: one mesh per layer, 16-bit indices where they fit, cached) and the `solid` frame the clients already draw. The
-//! parts come after, lazily (models.rs resolves and converts each unique 3D model once, cached by content; stream.rs sends each model
-//! as it is ready with the transforms of its instances, and the clients fade them in).
+//! the `solid` frame the clients already draw. The parts come after, lazily (models.rs resolves and converts each unique 3D model once,
+//! cached by content; stream.rs sends each model as it is ready with the transforms of its instances, and the clients fade them in).
 //!
 //! Units and axes, everywhere in this module: millimetres, board axes as the file has them (x right, y DOWN), z up from the laminate's
 //! bottom face. Angles in degrees as KiCad writes them (counter-clockwise on screen, so with y down a positive angle turns x towards -y).
