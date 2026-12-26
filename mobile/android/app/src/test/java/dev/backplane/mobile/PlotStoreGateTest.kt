@@ -41,6 +41,19 @@ class PlotStoreGateTest {
         assertEquals(listOf("parts"), g.shown(PlotStore.keys("3d", a, "")))
     }
 
+    @Test fun aSavedBoardInSplitIsBuiltFromTheBoardNotFromTheSchematic() {
+        val held = HeldPieces<String>()
+        held.keep("0|$a|", listOf("track", "pad")); held.keep("1|$a|", listOf("wire", "symbol"))   // Split: the schematic came last
+        assertEquals("the board's own pieces", listOf("track", "pad"), held.of("0|$a|"))
+        held.keep("0|$a|", listOf("track 2", "pad"))
+        assertEquals("the schematic keeps its own", listOf("wire", "symbol"), held.of("1|$a|"))
+        assertEquals("no picture named: the last one", listOf("track 2", "pad"), held.of(""))
+        assertEquals("a picture not held gives nothing", emptyList<String>(), held.of("0|$b|"))
+        for (i in 1..4) held.keep("0|/p/$i|", listOf("$i"))
+        assertEquals("old pictures go", emptyList<String>(), held.of("1|$a|"))
+        held.clear(); assertEquals(emptyList<String>(), held.of(""))
+    }
+
     @Test fun keysAndInlineImagesAcceptWindowsDriveAndUncPaths() {
         val winRoot = "C:\\work\\proj"
         assertEquals(listOf("0|$winRoot|C:\\work\\proj\\a.kicad_pcb"), PlotStore.keys("board", winRoot, "C:\\work\\proj\\a.kicad_pcb"))
