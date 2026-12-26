@@ -14,7 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::fallback::FontFallbackIter;
 use crate::{
     math, Align, AttrsList, CacheKeyFlags, Color, Font, FontSystem, LayoutGlyph, LayoutLine,
-    Metrics, ShapePlanCache, Wrap,
+    Metrics, ShapePlanCache, ShapedWords, Wrap,
 };
 
 /// The shaping strategy of some text.
@@ -80,6 +80,9 @@ impl Shaping {
 pub struct ShapeBuffer {
     /// Shape plans of the words shaped before (Backplane's patch, PATCH.md).
     pub(crate) shape_plan_cache: ShapePlanCache,
+
+    /// The words shaped before (Backplane's patch, PATCH.md).
+    pub(crate) shaped_words: ShapedWords,
 
     /// Buffer for holding unicode text.
     rustybuzz_buffer: Option<rustybuzz::UnicodeBuffer>,
@@ -615,6 +618,22 @@ impl ShapeWord {
 
         let span_rtl = level.is_rtl();
 
+        // Backplane's patch (PATCH.md): a word shaped before is not shaped again
+        let keep = matches!(shaping, Shaping::Advanced);
+        if keep
+            && font_system.shape_buffer.shaped_words.get(
+                line,
+                attrs_list,
+                &word_range,
+                span_rtl,
+                &mut glyphs,
+            )
+        {
+            self.blank = blank;
+            self.glyphs = glyphs;
+            return;
+        }
+
         let mut start_run = word_range.start;
         let mut attrs = attrs_list.defaults();
         for (egc_i, _egc) in word.grapheme_indices(true) {
@@ -647,6 +666,16 @@ impl ShapeWord {
                 start_run,
                 word_range.end,
                 span_rtl,
+            );
+        }
+
+        if keep {
+            font_system.shape_buffer.shaped_words.put(
+                line,
+                attrs_list,
+                &word_range,
+                span_rtl,
+                &glyphs,
             );
         }
 
