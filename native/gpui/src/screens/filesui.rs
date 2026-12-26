@@ -148,26 +148,21 @@ pub struct FilesUi {
     /// Every project file as a row (`files.tree` find), for a filter's search of the whole project; asked once per listing version.
     pub found: Option<Vec<FileRow>>,
     found_asked: bool,
+    /// The project has more files than `found` holds: the hub searches those (`ask_hits`), and `hits` are the files it found that `found`
+    /// does not hold, for the text `hits_for`.
+    found_more: bool,
+    pub hits: Vec<FileRow>,
+    hits_for: String,
     found_for: String,
 }
 
 // ------------------------------------------------------------------ pure rules
 
-/// How well `q` matches a project path, best first: None when it does not. The name containing the text beats the path containing it,
-/// which beats the letters in order (a fuzzy match: "mtrrs" finds firmware/src/motor.rs); an earlier and tighter match ranks higher.
-pub fn fuzzy_score(path: &str, q: &str) -> Option<i64> {
-    let (p, q) = (path.to_lowercase(), q.trim().to_lowercase());
-    if q.is_empty() { return Some(0) }
-    let name = p.rsplit('/').next().unwrap_or(&p);
-    if let Some(i) = name.find(&q) { return Some(3_000_000 - i as i64 * 100 - name.len() as i64) }
-    if let Some(i) = p.find(&q) { return Some(2_000_000 - i as i64 * 100 - p.len() as i64) }
-    let (mut at, mut first, mut last) = (0usize, None, 0usize);
-    for ch in q.chars() {
-        let rest = &p[at..]; let j = rest.find(ch)?;
-        let k = at + j; if first.is_none() { first = Some(k) } last = k; at = k + ch.len_utf8();
-    }
-    Some(1_000_000 - (last - first.unwrap_or(0)) as i64 * 50 - p.len() as i64)
-}
+// how a text matches a path: the hub's own rule, so its matches and this window's rank alike
+#[path = "../../../host/src/files/find_score.rs"]
+#[allow(dead_code)]
+mod find_score;
+pub use find_score::fuzzy_score;
 /// The rows on show and each one's depth: with a filter, the whole project's files that match it (best first, at most 300; the folder
 /// on show only, while the project's list has not come); without, the folder's rows with each open folder's rows under it.
 /// A folder the hub would not list (`files.tree` refused, `{error, path}`): it closes again rather than stay open with no rows (F2), and
@@ -180,12 +175,11 @@ pub fn tree_refused(u: &mut FilesUi, v: &Value) -> String {
     let e = v["error"].as_str().unwrap_or("").trim();
     if e.is_empty() { trs("That folder could not be listed") } else { trs(e) }
 }
-pub fn listing(base: Vec<FileRow>, kids: &HashMap<String, Vec<FileRow>>, open: &HashSet<String>, found: Option<&Vec<FileRow>>, q: &str) -> (Vec<FileRow>, Vec<u16>) {
+pub fn listing(base: Vec<FileRow>, kids: &HashMap<String, Vec<FileRow>>, open: &HashSet<String>, found: Option<&Vec<FileRow>>, more: &[FileRow], q: &str) -> (Vec<FileRow>, Vec<u16>) {
     if !q.trim().is_empty() {
-        let pool: Vec<FileRow> = match found { Some(f) => f.clone(), None => base };
-        let mut hits: Vec<(i64, FileRow)> = pool.into_iter().filter_map(|r| fuzzy_score(if r.value.is_empty() { &r.label } else { &r.value }, q).map(|s| (s, r))).collect();
+        let mut hits: Vec<(i64, &FileRow)> = found.unwrap_or(&base).iter().chain(more).filter_map(|r| fuzzy_score(if r.value.is_empty() { &r.label } else { &r.value }, q).map(|s| (s, r))).collect();
         hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.value.cmp(&b.1.value)));
-        let rows: Vec<FileRow> = hits.into_iter().take(300).map(|(_, r)| r).collect();
+        let rows: Vec<FileRow> = hits.into_iter().take(300).map(|(_, r)| r.clone()).collect();
         let n = rows.len(); return (rows, vec![0; n])
     }
     fn add(out: &mut (Vec<FileRow>, Vec<u16>), rows: &[FileRow], d: u16, kids: &HashMap<String, Vec<FileRow>>, open: &HashSet<String>) {
@@ -331,6 +325,30 @@ fn ask_found(this: &mut Backplane) {
     this.screens.files.found_asked = true;
     let _ = this.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(this), "find": true})), "files-tree"));
 }
+/// A project with more files than the list here: the hub is asked for the text typed, once it has stood for 60 ms.
+fn ask_hits(this: &mut Backplane, q: String, cx: &mut Context<Backplane>) {
+    let u = &mut this.screens.files;
+    if !u.found_more || u.far || q.is_empty() || q == u.hits_for { return }
+    u.hits_for = q.clone();
+    cx.spawn(async move |this, cx| {
+        gpui::Timer::after(std::time::Duration::from_millis(60)).await;
+        let _ = this.update(cx, |app, _| if app.screens.files.hits_for == q {
+            let _ = app.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(app), "find": true, "q": q})), "files-tree"));
+        });
+    }).detach();
+}
+/// A `find` reply: the project's list, or the hub's matches for the text typed (one for an older text is dropped).
+fn found_reply(u: &mut FilesUi, v: &Value, rows: Vec<FileRow>) {
+    let thread = v["thread"].as_str().unwrap_or("");
+    match v["q"].as_str() {
+        Some(q) => if q == u.hits_for && thread == u.found_for { u.hits = rows; }
+        None => { u.found = Some(rows); u.found_for = thread.to_string(); u.found_more = v["more"] == true; u.hits_for.clear(); if !u.found_more { u.hits.clear(); } }
+    }
+    if let (Some(f), false) = (&u.found, u.hits.is_empty()) {
+        let have: HashSet<&str> = f.iter().map(|r| r.value.as_str()).collect();
+        u.hits.retain(|r| !have.contains(r.value.as_str()));
+    }
+}
 /// The folder a project path is in ("" at the top).
 fn fm_parent(rel: &str) -> &str { rel.rsplit_once('/').map_or("", |(p, _)| p) }
 fn thread_id_of(data: &Value) -> String { let t = data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
@@ -356,7 +374,7 @@ fn editor_action(cx: &mut Context<Backplane>, light: bool, path: String, line: u
 fn thread_id(this: &Backplane) -> String { let t = this.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
 fn rows_now(this: &Backplane, cx: &App) -> (Vec<FileRow>, Vec<u16>, String) {
     let f = super::tile_pages::focused_files(&this.data["thread"]); let u = &this.screens.files;
-    let (rows, depth) = listing(viewer::file_rows(f), &u.kids, &u.open_dirs, u.found.as_ref(), &filter_text(this, cx));
+    let (rows, depth) = listing(viewer::file_rows(f), &u.kids, &u.open_dirs, u.found.as_ref(), &u.hits, &filter_text(this, cx));
     (rows, depth, cur_dir(f))
 }
 fn filter_text(this: &Backplane, cx: &App) -> String { this.screens.files.filter.as_ref().map_or(String::new(), |f| f.read(cx).content.to_string()) }
@@ -368,7 +386,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         f.update(cx, |i, _| i.set_placeholder(&trs("Search files")));
         // typed text searches the whole project: its file list is asked for at the first letter (sync runs only when the hub's data
         // comes, so asking there waited for the next update)
-        cx.observe(&f, |this, f, cx| { this.screens.files.sel = None; if !f.read(cx).content.trim().is_empty() { ask_found(this); } cx.notify(); }).detach();
+        cx.observe(&f, |this, f, cx| { this.screens.files.sel = None; let q = f.read(cx).content.trim().to_string(); if !q.is_empty() { ask_found(this); ask_hits(this, q, cx); } cx.notify(); }).detach();
         let n = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.max_lines = 1.0; c });
         cx.subscribe(&n, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { commit_name(this, cx); }).detach();
         this.screens.files.filter = Some(f); this.screens.files.name = Some(n); this.screens.files.focus = Some(cx.focus_handle());
@@ -388,7 +406,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
             // the project changed (a save, a trash, the watcher): the open folders and the search list are asked for again (the old
             // list stays on show until the new one comes)
             this.screens.files.found_asked = false;
-            if this.screens.files.found_for != thread_id_of(&this.data) { this.screens.files.found = None; }
+            if this.screens.files.found_for != thread_id_of(&this.data) { let u = &mut this.screens.files; u.found = None; u.found_more = false; u.hits.clear(); u.hits_for.clear(); }
             for d in this.screens.files.open_dirs.clone() { let _ = this.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(this), "path": d})), "files-tree")); }
         }
         if this.screens.files.filter.as_ref().is_some_and(|f| !f.read(cx).content.trim().is_empty()) { ask_found(this); }
@@ -598,7 +616,13 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
             let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
             if !ok { let why = tree_refused(&mut this.screens.files, &v); return say(this, why, cx) }
             let rows = viewer::file_rows(&v);
-            if v["find"] == true { this.screens.files.found = Some(rows); this.screens.files.found_for = v["thread"].as_str().unwrap_or("").to_string(); } else if let Some(p) = v["path"].as_str() { this.screens.files.kids.insert(p.to_string(), rows); }
+            if v["find"] == true {
+                // more matches move the rows: the selected file stays the selected one
+                let sel = this.screens.files.sel.and_then(|i| rows_now(this, cx).0.get(i).map(|r| r.value.clone()));
+                found_reply(&mut this.screens.files, &v, rows);
+                if let Some(p) = sel { this.screens.files.sel = rows_now(this, cx).0.iter().position(|r| r.value == p); }
+                let q = filter_text(this, cx).trim().to_string(); ask_hits(this, q, cx);
+            } else if let Some(p) = v["path"].as_str() { this.screens.files.kids.insert(p.to_string(), rows); }
             cx.notify();
         }
         "files-git" => {
@@ -856,7 +880,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     let standalone = bar.is_some();
     let c = |n: &str| theme::color(light, n);
     let q = ui.filter.as_ref().map(|f| f.read(cx).content.to_string()).unwrap_or_default();
-    let (rows, depth) = listing(viewer::file_rows(files), &ui.kids, &ui.open_dirs, ui.found.as_ref(), &q);
+    let (rows, depth) = listing(viewer::file_rows(files), &ui.kids, &ui.open_dirs, ui.found.as_ref(), &ui.hits, &q);
     let vis: Vec<usize> = (0..rows.len()).collect();
     let focus = ui.focus.clone();
     let mut col = div().size_full().flex().flex_col().relative();
@@ -1232,6 +1256,29 @@ pub fn image_meta_line(dims: Option<(u32, u32)>, bytes: u64) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn a_file_past_the_projects_list_is_found_through_the_hub() {
+        let row = |p: &str| json!({"label": p.rsplit('/').next().unwrap(), "value": p, "kind": "text", "action": "fm-open"});
+        let reply = |u: &mut FilesUi, v: Value| { let rows = viewer::file_rows(&v); found_reply(u, &v, rows) };
+        let shown = |u: &FilesUi, q: &str| listing(vec![], &u.kids, &u.open_dirs, u.found.as_ref(), &u.hits, q).0.into_iter().map(|r| r.value).collect::<Vec<_>>();
+        let mut u = FilesUi::default();
+        reply(&mut u, json!({"find": true, "thread": "t", "more": true, "rows": [row("a/motor.rs"), row("a/x.rs")]}));
+        assert!(u.found_more); assert!(shown(&u, "last").is_empty());
+        // the answer for an older text, or another project, is dropped
+        u.hits_for = "last".into();
+        reply(&mut u, json!({"find": true, "thread": "t", "q": "la", "rows": [row("zz/lab.rs")]}));
+        reply(&mut u, json!({"find": true, "thread": "other", "q": "last", "rows": [row("zz/last.rs")]}));
+        assert!(u.hits.is_empty());
+        reply(&mut u, json!({"find": true, "thread": "t", "q": "last", "rows": [row("zz/last.rs")]}));
+        assert_eq!(shown(&u, "last"), ["zz/last.rs"]);
+        // a match both lists hold shows once
+        u.hits_for = "rs".into();
+        reply(&mut u, json!({"find": true, "thread": "t", "q": "rs", "rows": [row("a/x.rs"), row("zz/last.rs")]}));
+        assert_eq!(shown(&u, "rs"), ["a/x.rs", "zz/last.rs", "a/motor.rs"]);
+        // the project is small now: nothing of the hub's search is left
+        reply(&mut u, json!({"find": true, "thread": "t", "rows": [row("a/x.rs")]}));
+        assert!(!u.found_more && u.hits.is_empty() && u.hits_for.is_empty());
+    }
     #[cfg(unix)]
     #[test]
     fn a_drag_cannot_follow_a_project_symlink_outside_the_checkout() {

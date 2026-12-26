@@ -13,7 +13,7 @@ import type { PaneHandle } from "./panes";
 import type { CodeEditorHandle, CodeEditorOptions } from "./editor";
 import {
   badgeOf, baseName, dragPayload, ext, formatSize, fuzzyFilter, handoffOf, iconOf, joinPath, languageOf, menuFor, nameProblem, parentOf,
-  isTextKind, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, type DiffMode, type MenuItem, type ViewerKind,
+  isTextKind, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, withHits, type DiffMode, type MenuItem, type ViewerKind,
 } from "./files-model";
 import { mountMediaPlayer, type MediaPlayerHandle } from "./media-player";
 import { mountArchiveView, mountFontView, mountHexView, mountHtmlView, mountJsonView, rangeSource, type RichView } from "./rich-views";
@@ -94,6 +94,9 @@ export function mountFilesExplorer(
   let sel = "";
   let filter = "";
   let allPaths: string[] | null = null;
+  /** The project has more files than `allPaths`: the hub searches those, and `farther` are its matches for the text last typed. */
+  let more = false;
+  let farther: string[] = [];
   const docs: Doc[] = [];
   let active = -1;
   let editor: CodeEditorHandle | null = null;
@@ -209,7 +212,7 @@ export function mountFilesExplorer(
   function rebuildFlat(): void {
     flat = [];
     if (filter.trim()) {
-      const pool = allPaths ?? [...listings.entries()].flatMap(([d, es]) => es.filter((e) => !e.dir).map((e) => joinPath(d, e.name)));
+      const pool = allPaths ? withHits(allPaths, farther) : [...listings.entries()].flatMap(([d, es]) => es.filter((e) => !e.dir).map((e) => joinPath(d, e.name)));
       for (const m of fuzzyFilter(filter, pool, 400)) flat.push({ path: m.path, dir: false, depth: 0, size: -1, hits: m.hits });
       return;
     }
@@ -377,9 +380,20 @@ export function mountFilesExplorer(
     clearTimeout(filterT);
     filterT = window.setTimeout(async () => {
       if (filter.trim() && allPaths === null && !far) {
-        try { const r = await rpc<{ files?: string[] }>("files.find", {}); allPaths = Array.isArray(r?.files) ? r.files : []; } catch { allPaths = null; }
+        try { const r = await rpc<{ files?: string[]; more?: boolean }>("files.find", {}); allPaths = Array.isArray(r?.files) ? r.files : []; more = r?.more === true; farther = []; } catch { allPaths = null; }
       }
       if (alive) { drawTree(); if (flat[0]) select(flat[0].path); }
+      // the matcher here ignores spaces, the hub's does not
+      const typed = filter, q = typed.replace(/\s+/g, "");
+      if (!alive || !more || !q || allPaths === null) return;
+      try {
+        const r = await rpc<{ files?: string[]; q?: string }>("files.find", { q });
+        if (!alive || filter !== typed || r?.q !== q || !Array.isArray(r.files)) return;
+        farther = r.files;
+        const atFirst = !flat[0] || flat[0].path === sel;
+        drawTree();
+        if (atFirst && flat[0]) select(flat[0].path);
+      } catch { /* the files listed here are on show */ }
     }, 60);
   });
   filterIn.addEventListener("keydown", (e) => {

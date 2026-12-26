@@ -460,7 +460,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "files.act" => { let op = s(p, "op");
             if !matches!(op, "save" | "trash" | "duplicate" | "newfile" | "mkdir" | "rename") { return Some(Err(err("op: save, trash, duplicate, newfile, mkdir or rename"))) }
             rpc(hub, c, "files.op", json!({"thread":s(p, "thread"),"op":op,"path":s(p, "path"),"to":s(p, "to"),"text":s(p, "text"),"base":s(p, "base")})).await.map(result) }
-        "files.find" => rpc(hub, c, "files.list", json!({"thread":s(p, "thread")})).await.map(result),
+        "files.find" => rpc(hub, c, "files.list", json!({"thread":s(p, "thread"),"q":s(p, "q")})).await.map(result),
         "files.git" => rpc(hub, c, "files.git", json!({"thread":s(p, "thread"),"path":s(p, "path")})).await.map(result),
         "files.reveal" => rpc(hub, c, "files.reveal", json!({"thread":s(p, "thread"),"path":s(p, "path"),"how":s(p, "how"),"line":p["line"],"col":p["col"]})).await.map(result),
         "thread.context" | "thread.context.mcp" => rpc(hub, c, m, p.clone()).await.map(result),

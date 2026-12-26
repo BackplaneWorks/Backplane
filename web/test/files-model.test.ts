@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { badgeOf, dragPayload, handoffOf, nameProblem, parseCsv, sepOf, viewerOf } from "../src/viewers/files-model";
+import { badgeOf, dragPayload, fuzzyFilter, handoffOf, nameProblem, parseCsv, sepOf, viewerOf, withHits } from "../src/viewers/files-model";
 
 describe("files-model: which viewer a file opens in", () => {
   test("design files hand off, documents get their viewer, the rest is code", () => {
@@ -51,5 +51,14 @@ describe("files-model: explorer actions", () => {
     expect(badgeOf({ "a.rs": "?" }, "a.rs")?.title).toBe("Untracked");
     expect(badgeOf({ src: "•" }, "src")?.letter).toBe("•");
     expect(badgeOf({}, "x")).toBeNull();
+  });
+});
+
+describe("files-model: the hub's matches in a project with more files than the list here", () => {
+  test("a file the list does not hold is found, one both hold shows once", () => {
+    const paths = ["a/motor.rs", "a/x.rs"];
+    expect(fuzzyFilter("last", withHits(paths, []))).toEqual([]);
+    expect(fuzzyFilter("last", withHits(paths, ["zz/last.rs"])).map((m) => m.path)).toEqual(["zz/last.rs"]);
+    expect(withHits(paths, ["a/x.rs", "zz/last.rs"])).toEqual(["a/motor.rs", "a/x.rs", "zz/last.rs"]);
   });
 });
