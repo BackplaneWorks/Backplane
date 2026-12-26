@@ -10,6 +10,7 @@ panel clicks) stays in .
 scripts/build-browser.sh              # -> dist/backplane-browser (bun --compile)
 dist/backplane-browser --frames /tmp/bp-preview.rgb --profile ~/.x/browser-profile --jpeg-dir ~/.x/shots
 bun tools/browser/test/smoke.ts [URL] # end-to-end check (src/main.ts, or $BACKPLANE_BROWSER)
+bun test ./tools/browser/test/shotfile.test.ts # the JPEG writer, without a browser
 bun tools/browser/test/pages.ts       # pages per owner, the new ops, profile persistence
 bun tools/browser/test/record.ts      # the in-page recorder
 ```
@@ -269,6 +270,10 @@ screencast began. The newest frame is written to
 `--jpeg-fps` times a second (a frame arriving early waits for its slot;
 older ones are dropped; a frame identical to the last is skipped), and
 announced with `{"event":"frame","page":<owner>,"n":<seq>,"path":...,"all":...}`.
+The write runs beside the main loop, one at a time over all pages: a disk
+that stands still holds up frames, never an op. The newest frame waits for
+it, so the last one of a page at rest is always written; the event goes out
+after the rename. A closed page gets no frame any more.
 `n` counts that owner's writes from 1 in this helper run. While a `cast`
 lease is on (a client shows the page and renews it every second or so),
 the cap is `--cast-fps` instead; frames past the `--jpeg-fps` rate carry
