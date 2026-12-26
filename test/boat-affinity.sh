@@ -119,7 +119,7 @@ grep -q 'no other box of the pool (4) can take it: failed without a result' "$T/
 rm -rf "$d"; mkdir -p "$d"; echo 16 > "$d/boat.0.mem"
 rc=0; (cd "$T/r/native/guard" && BP_BOAT_AFFINITY=0 FIT_GB=64 BP_BOAT_POOL=2 bo_try "$T/cq" test) 2> /dev/null || rc=$?
 eq off95-rc "$rc" 95; [ ! -e "$d/boat.0.unfit" ] || fail "affinity off wrote an unfit marker"
-# 13. one box fails the job (it cannot be had, its copy fails, its connection is lost): it alone is left out for a while and the job goes to the next;
+# 13. one box fails the job (it cannot be had, its copy fails, its connection is lost): it alone is left out for a while and the job goes to the next (94 at the third: test/boat-fault.sh);
 # Boat is marked down only when Boat itself fails, or every box did. Then the box is tried again.
 cat > "$T/cf" <<EOF
 #!/bin/bash
@@ -131,12 +131,13 @@ bo_cargo "\$@"; rc=\$?; [ "\$rc" = 98 ] && exit 98; exit "\$rc"
 EOF
 chmod +x "$T/cf"; f() { (cd "$T/r/native/guard" && env BP_BOAT_POOL=4 "$@" bash -c '. "$0/scripts/lib-boat.sh"; bo_try "$1" test --locked' "$root" "$T/cf") 2>> "$T/err"; }
 rm -rf "$d"; mkdir -p "$d"; h=$(bo_order "$d" 4 native-guard.build | tr '\n' ' '); read -r b0 b1 b2 b3 <<< "$h"
-rc=0; f NOBOX="$b0" NOCOPY="$b1" LOST="$b2" || rc=$?; eq fault-rc "$rc" 0; eq fault-ran "$(cat "$d/ran")" "$b3"
+rc=0; f NOBOX="$b0" NOCOPY="$b1" || rc=$?; eq fault-rc "$rc" 0; eq fault-ran "$(cat "$d/ran")" "$b2"
+rc=0; f LOST="$b2" || rc=$?; eq lost-rc "$rc" 0; eq lost-ran "$(tail -1 "$d/ran")" "$b3"
 [ ! -e "$d/boat.pause" ] || fail "one bad box marked Boat down"
 for i in "$b0" "$b1" "$b2"; do [ -e "$d/boat.$i.down" ] || fail "box $i is not left out"; done; [ ! -e "$d/boat.$b3.down" ] || fail "the good box is left out"
 bo_warm "$d" "$b0" native-guard.build; f || fail "after a fault"; eq fault-skipped "$(tail -1 "$d/ran")" "$b3"    # well again, and warm, but still left out
 touch -d '10 minutes ago' "$d/boat.$b0.down"; touch -d '1 minute' "$d/boat.$b0.warm/native-guard.build"; f || fail "after the cooldown"; eq fault-back "$(tail -1 "$d/ran")" "$b0"
-rm -rf "$d"; mkdir -p "$d"; rc=0; f NOBOX="0 1 2 3" || rc=$?; eq all-bad "$rc" 200; rc=0; f || rc=$?; eq all-bad-next "$rc" 98; [ -e "$d/boat.pause" ] || fail "every box bad: Boat is not marked down"
+rm -rf "$d"; mkdir -p "$d"; rc=0; f NOBOX="0 1 2 3" || rc=$?; eq third-bad "$rc" 94; rc=0; f NOBOX="0 1 2 3" || rc=$?; eq all-bad "$rc" 200; rc=0; f || rc=$?; eq all-bad-next "$rc" 98; [ -e "$d/boat.pause" ] || fail "every box bad: Boat is not marked down"
 rm -rf "$d"; mkdir -p "$d"; rc=0; f NOLIST=1 || rc=$?; eq nolist "$rc" 98; [ -e "$d/boat.pause" ] || fail "no list: Boat is not marked down"; [ -z "$(ls "$d" | grep 'boat\..*\.down')" ] || fail "no list: a box was blamed"
 # bo_box itself with a stand-in boat: a box in error is resumed once, and refused when that does not help
 bo_b() { case "$1" in list) echo "{\"sandboxes\":[{\"id\":\"bx_e\",\"name\":\"bp-build-1\",\"state\":\"$(cat "$T/st")\",\"memoryGB\":16}]}";; resume) echo r >> "$T/res"; cp "$T/after" "$T/st";; esac; }
