@@ -17,35 +17,43 @@ pub const KEPT_IDLE: Duration = Duration::from_secs(30);
 const WRITE_MAX: Duration = Duration::from_secs(60);
 /// The page's lease is renewed this often while a question is held (Browser::watch passes on one a second at most).
 const LEASE: Duration = Duration::from_millis(700);
+/// Nobody watched the page until this question: its newest picture is a leftover from then, and a new one is being drawn. An asker that shows a picture
+/// already gets the leftover only when nothing new came in this time, so that a slow line does not carry an old picture first and the new one after it.
+const FRESH: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 150 }); // the tests hold on a computer of any speed
 const PER_ASKER: usize = 2;
 const MAX_ASKERS: usize = 64;
 
 #[derive(Default)]
-struct Inner { newest: HashMap<String, u64>, last: u64, askers: HashMap<(String, String), Asker> }
+struct Inner { newest: HashMap<String, u64>, /// a page that was not watched: its leftover picture's number, and until when a new one is waited for
+    leftover: HashMap<String, (u64, Instant)>, last: u64, askers: HashMap<(String, String), Asker> }
 #[derive(Default)]
 struct Asker { open: usize, sent: u64 }
 pub struct Shots { st: Mutex<Inner>, tick: watch::Sender<u64> }
 impl Default for Shots { fn default() -> Self { Shots { st: Mutex::default(), tick: watch::channel(0).0 } } }
 
 #[derive(Debug, PartialEq)]
-enum Next { New(u64), Wait, Gone }
+enum Next { New(u64), Wait, /// only a leftover is there: look again then
+    Until(Instant), Gone }
 impl Shots {
     fn st(&self) -> std::sync::MutexGuard<'_, Inner> { self.st.lock().unwrap_or_else(|e| e.into_inner()) }
     /// The page has a new picture. The number is the hub's own (the helper counts from 1 again when it restarts) and grows over a restart of the hub too.
     pub fn arrived(&self, page: &str) {
         { let mut st = self.st(); st.last = (st.last + 1).max(crate::hub::now_ms() as u64); let n = st.last;
-          if st.newest.len() >= super::browser::MAX_OWNERS && !st.newest.contains_key(page) { st.newest.clear(); }
-          st.newest.insert(page.to_string(), n); }
+          if st.newest.len() >= super::browser::MAX_OWNERS && !st.newest.contains_key(page) { st.newest.clear(); st.leftover.clear(); }
+          st.newest.insert(page.to_string(), n); st.leftover.remove(page); }
         self.tick.send_modify(|n| *n += 1);
     }
     /// The page was closed: whoever waits for its next picture is told now.
-    pub fn gone(&self, page: &str) { self.st().newest.remove(page); self.tick.send_modify(|n| *n += 1); }
+    pub fn gone(&self, page: &str) { { let mut st = self.st(); st.newest.remove(page); st.leftover.remove(page); } self.tick.send_modify(|n| *n += 1); }
     fn known(&self, page: &str) -> bool { self.st().newest.contains_key(page) }
+    /// Nobody watched the page until now: what it has is a leftover, for FRESH from the first question on, whoever asks.
+    fn unwatched(&self, page: &str) { let mut st = self.st(); if let Some(&n) = st.newest.get(page) { st.leftover.insert(page.to_string(), (n, Instant::now() + FRESH)); } }
     fn next(&self, who: &(String, String), has: u64) -> Next {
         let mut st = self.st();
         let Some(&n) = st.newest.get(&who.0) else { return Next::Gone };
         let sent = st.askers.get(who).map_or(0, |a| a.sent);
         if n == has || n == sent { return Next::Wait }
+        if let Some(&(old, until)) = st.leftover.get(&who.0).filter(|_| has != 0) { if old == n && Instant::now() < until { return Next::Until(until) } }
         if let Some(a) = st.askers.get_mut(who) { a.sent = n; }
         Next::New(n)
     }
@@ -126,14 +134,16 @@ async fn wait(b: &Arc<Browser>, hub: &Arc<Hub>, who: &(String, String), has: u64
         if !b.shots.known(page) { b.shots.arrived(page); }
     }
     loop {
-        b.watch(page).await;
+        if !b.watch(page).await { b.shots.unwatched(page); }
+        let mut look = Instant::now() + LEASE;
         match b.shots.next(who, has) {
             Next::New(n) => { let held = start.elapsed().as_millis(); return match super::driver::shot_file(hub, page).await { Some(b) => Got::Picture(n, held, b), None => Got::NoPage } }
             Next::Gone => return Got::NoPage,
+            Next::Until(t) => look = look.min(t),
             Next::Wait => {}
         }
         if Instant::now() >= end { return Got::Nothing }
-        tokio::select! { _ = tick.changed() => {}, _ = tokio::time::sleep_until(end.min(Instant::now() + LEASE)) => {} }
+        tokio::select! { _ = tick.changed() => {}, _ = tokio::time::sleep_until(end.min(look)) => {} }
     }
 }
 
