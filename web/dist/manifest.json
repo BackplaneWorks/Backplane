@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 902911,
+  "totalAssetGzipBytes": 903126,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1274,7 +1274,7 @@
     "web/src/web-notify.ts": "096beee9c0b2513d18a1e4f227e21bbee497b84a88491c40aa48976977487eb0",
     "web/src/work-strip.ts": "8c6100a1c70dfd4e73b4339450db6a5feae6d74ad412a2985fa600f5bdf9962a",
     "web/src/workspace.ts": "4ab06c68ea187394413295a04a58b69d5c29daf78b60f355e4735b2fedb079f1",
-    "web/src/ws.ts": "231de3db50f294a061694d024a7b05a02514e6be74f6b0b05bf60f24801677ab",
+    "web/src/ws.ts": "40fa0cf191b18cdd843b58fa63b9b7e512964e52503b523b23e93c0932ee826b",
     "web/vendor/bp-wasm-core/bp-wasm-core.wasm": "612d18a39e5226a594a88d98a1b93279a0afea72a9580045b224acb7b41afd66",
     "web/vendor/codemirror/LICENSE": "b32fc7c21b6509ed74ff34ff1cab6cf87c2e4ce9052ac3a79bbda2112ee72d76",
     "web/vendor/codemirror/VERSION": "54fc29bcc1ccf6d90a5a15a2fdfb101f129d9e7a5f920c121963d8af06181e9d",
@@ -1301,9 +1301,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1044390,
-      "gzipBytes": 306071,
-      "sha256": "2ff459fb0ef3d71634a14201639dff0128ac0ebb3a035d1df94014d914d24df5"
+      "bytes": 1045086,
+      "gzipBytes": 306286,
+      "sha256": "eadf298f16c55351d412974e005f4351b4ca22145b4c3b7de64d70f1686bb244"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1389872,
