@@ -14,12 +14,14 @@ const LAST: usize = 32_000;
 /// How long a request may stand still, and how long failed ones are tried again.
 const WAIT: Duration = Duration::from_secs(30);
 const AGAIN: Duration = Duration::from_millis(250);
+/// With no way through for this long, nobody hears the microphone: it goes off (`off`). What was said until then is still tried for `patience`.
+const DEAF: Duration = Duration::from_secs(5);
 /// Unsent sound shorter than this, when the hub itself ended the session, is what was on its way at that moment.
 const ON_ITS_WAY: usize = 2 * PIECE;
 
 /// Where to; `patience`: how long requests that fail are tried again (`WAIT`).
-pub struct To { pub addr: String, pub token: String, pub patience: Duration }
-impl To { pub fn new(addr: String, token: String) -> To { To { addr, token, patience: WAIT } } }
+pub struct To { pub addr: String, pub token: String, pub patience: Duration, pub deaf: Duration }
+impl To { pub fn new(addr: String, token: String) -> To { To { addr, token, patience: WAIT, deaf: DEAF } } }
 #[derive(Default)]
 struct Held { buf: Vec<u8>, ended: bool }
 enum Broke { /** nothing was sent */ Unsent, /** the hub may have heard some or all of it */ Unsure }
@@ -38,17 +40,18 @@ fn post(to: &To, target: &str, body: &[u8], opened: &mut dyn FnMut()) -> Result<
 }
 
 /// Sends what `out` (the recorder) gives until it ends, to the address that comes on `path`; that channel's end is the session's end. `stop` is called once after the recorder
-/// ended, as the last request starts, when all the others have arrived: it tells the hub. (Not called when it never comes to that: the caller tells it.) Returns how much sound never arrived, as far as this side can know (0: all of it did).
-pub fn run(mut out: impl Read + Send + 'static, to: &To, path: Receiver<String>, mut stop: impl FnMut()) -> usize {
+/// ended, as the last request starts, when all the others have arrived: it tells the hub. (Not called when it never comes to that: the caller tells it.) `off` is called when
+/// requests have failed for `deaf`: end the recorder. Returns how much sound never arrived, as far as this side can know (0: all of it did).
+pub fn run(mut out: impl Read + Send + 'static, to: &To, path: Receiver<String>, mut stop: impl FnMut(), mut off: impl FnMut()) -> usize {
     let held = Arc::new((Mutex::new(Held::default()), Condvar::new())); let h2 = held.clone();
     std::thread::spawn(move || { let mut b = [0u8; PIECE]; loop {
         let n = out.read(&mut b).unwrap_or(0); let mut h = h2.0.lock().unwrap(); if n == 0 { h.ended = true } else { h.buf.extend_from_slice(&b[..n]) } h2.1.notify_all(); if n == 0 { return }
     } });
     let mut told = false;
-    send(&held, to, &path, &mut || if !std::mem::replace(&mut told, true) { stop() })
+    send(&held, to, &path, &mut || if !std::mem::replace(&mut told, true) { stop() }, &mut off)
 }
 
-fn send(held: &(Mutex<Held>, Condvar), to: &To, path: &Receiver<String>, tell: &mut dyn FnMut()) -> usize {
+fn send(held: &(Mutex<Held>, Condvar), to: &To, path: &Receiver<String>, tell: &mut dyn FnMut(), off: &mut dyn FnMut()) -> usize {
     let t0 = Instant::now();
     let target = loop { match path.recv_timeout(Duration::from_millis(100)) {
         Ok(p) => break p,
@@ -63,14 +66,14 @@ fn send(held: &(Mutex<Held>, Condvar), to: &To, path: &Receiver<String>, tell: &
         let (body, last) = { let mut h = held.0.lock().unwrap(); loop {
             if matches!(path.try_recv(), Err(TryRecvError::Disconnected)) { drop(h); return lost + left(true) }
             let n = h.buf.len();
-            if h.ended { let last = n <= LAST; break (h.buf[..if last { n } else { BATCH.min(n - LAST) & !1 }].to_vec(), last) }
+            if h.ended { let last = n <= LAST + 1; break (h.buf[..if last { n } else { BATCH.min(n - LAST) & !1 }].to_vec(), last) }
             if n >= PIECE { break (h.buf[..BATCH.min(n) & !1].to_vec(), false) }
             h = held.1.wait_timeout(h, Duration::from_millis(200)).unwrap().0;
         } };
         let took = |n: usize, base: &mut u64| { held.0.lock().unwrap().buf.drain(..n); *base += n as u64; };
         let r = match unsure { Some(_) => post(to, &format!("{target}&at={base}"), &[], &mut || {}),
             None => post(to, &format!("{target}&at={base}{}", if last { "&end=1" } else { "" }), &body, &mut || if last { tell() }) };
-        macro_rules! tired { () => { { if broke.get_or_insert_with(Instant::now).elapsed() > to.patience { return lost + left(false) } std::thread::sleep(AGAIN) } } }
+        macro_rules! tired { () => { { let b = broke.get_or_insert_with(Instant::now).elapsed(); if b > to.deaf { off() } if b > to.patience { return lost + left(false) } std::thread::sleep(AGAIN) } } }
         match r {
             Ok((200, Some(has))) => {
                 counts = true; let asked = unsure.take().is_some(); let n = (has.saturating_sub(base) as usize).min(body.len()); took(n, &mut base);
@@ -110,8 +113,8 @@ mod tests {
         let (hub, n, t0) = (Arc::new(Mutex::new(Heard::default())), Arc::new(AtomicUsize::new(0)), Instant::now());
         { let (hub, n) = (hub.clone(), n.clone()); std::thread::spawn(move || for c in s.incoming() { let (hub, i) = (hub.clone(), n.fetch_add(1, SeqCst)); let Ok(c) = c else { return }; assert!(i < 1000, "requests without end"); std::thread::spawn(move || answer(c, &hub, l, i, t0)); }); }
         let (tx, rx) = std::sync::mpsc::channel(); tx.send("/voice/in?s=k".to_string()).unwrap(); let all = sound(secs);
-        let h2 = hub.clone(); let to = To { patience: life(30.0), ..To::new(addr, "t".into()) };
-        let lost = run(Mic { all, at: 0, t0 }, &to, rx, move || { h2.lock().unwrap().stopped = Some(Instant::now()); });
+        let h2 = hub.clone(); let to = To { patience: life(30.0), deaf: life(5.0), ..To::new(addr, "t".into()) };
+        let lost = run(Mic { all, at: 0, t0 }, &to, rx, move || { h2.lock().unwrap().stopped = Some(Instant::now()); }, || {});
         let late = t0.elapsed().saturating_sub(life(secs)); drop(tx); let got = std::mem::take(&mut hub.lock().unwrap().got);
         Told { got, lost, requests: n.load(SeqCst), late }
     }
@@ -166,6 +169,20 @@ mod tests {
         let t = dictate(6.0, Line { trouble: Trouble::Over, rtt: 0.5, ..FINE }); assert!(t.lost > 0, "the session ended under it");
         let s = TcpListener::bind("127.0.0.1:0").unwrap(); let addr = s.local_addr().unwrap().to_string(); drop(s); // nobody listens there
         let (tx, rx) = std::sync::mpsc::channel(); tx.send("/voice/in?s=k".to_string()).unwrap();
-        assert_eq!(run(std::io::Cursor::new(sound(2.0)), &To { patience: Duration::from_millis(400), ..To::new(addr, "t".into()) }, rx, || {}), sound(2.0).len());
+        assert_eq!(run(std::io::Cursor::new(sound(2.0)), &To { patience: Duration::from_millis(400), ..To::new(addr.clone(), "t".into()) }, rx, || {}, || panic!("tried too short a time to call it deaf")), sound(2.0).len());
+        // the microphone goes off well before the last try
+        let (tx, rx) = std::sync::mpsc::channel(); tx.send("/voice/in?s=k".to_string()).unwrap(); let (t0, mut off) = (Instant::now(), None);
+        run(std::io::Cursor::new(sound(2.0)), &To { patience: Duration::from_millis(1500), deaf: Duration::from_millis(300), ..To::new(addr, "t".into()) }, rx, || {}, || { off.get_or_insert(t0.elapsed()); });
+        assert!(off.unwrap() < Duration::from_millis(1000), "{off:?}");
+    }
+    /// The recorder gives whole samples; half of one at the end must not turn into empty requests without a pause (an older hub answers each "ok").
+    #[test] fn half_a_sample_at_the_end_is_the_end() {
+        both(|old| { let mut all = sound(1.0); all.push(7); assert_eq!(all.len(), LAST + 1);
+            let s = TcpListener::bind("127.0.0.1:0").unwrap(); let addr = s.local_addr().unwrap().to_string(); let (hub, n) = (Arc::new(Mutex::new(Heard { stopped: Some(Instant::now()), ..Heard::default() })), Arc::new(AtomicUsize::new(0)));
+            { let (hub, n) = (hub.clone(), n.clone()); std::thread::spawn(move || for c in s.incoming() { let i = n.fetch_add(1, SeqCst); if i > 20 { return } answer(c.unwrap(), &hub, Line { old, ..FINE }, i, Instant::now()) }); }
+            let (tx, rx) = std::sync::mpsc::channel(); tx.send("/voice/in?s=k".to_string()).unwrap(); let (done, end) = std::sync::mpsc::channel(); let a = all.clone();
+            // the recording is over before the address comes, so all of it waits at once
+            std::thread::spawn(move || { let held = (Mutex::new(Held { buf: a, ended: true }), Condvar::new()); let _ = done.send(send(&held, &To::new(addr, "t".into()), &rx, &mut || {}, &mut || {})); });
+            assert_eq!(end.recv_timeout(Duration::from_secs(3)), Ok(0), "old {old}: {} requests", n.load(SeqCst)); assert!(hub.lock().unwrap().got == all); assert_eq!(n.load(SeqCst), 1); drop(tx); });
     }
 }
