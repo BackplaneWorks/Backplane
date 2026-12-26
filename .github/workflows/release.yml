@@ -401,7 +401,7 @@ jobs:
               done
             fi ;;
           esac
-          cp -r assets $d/assets
+          scripts/stage-assets.sh assets "$d"
           scripts/build-kistack.sh $d/kistack   # KiStack's skills beside the hub (deploy/kistack.lock; agents/host.rs looks in <exe dir>/kistack)
           # the client's generated assets (assets/GENERATED.md): without them it draws no icons and no cats
           [ -s $d/assets/icons.json ] && [ "$(ls $d/assets/cat-rigs | wc -l)" -ge 576 ] || { echo "::error::assets/icons.json or assets/cat-rigs missing from the archive"; exit 1; }
@@ -496,7 +496,7 @@ jobs:
           echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  $d/silero_vad.onnx" | sha256sum -c - || { echo "::error::silero_vad.onnx is not the pinned file (native/voice/src/local.rs)"; exit 1; }
           (cd tools/browser && bun install --frozen-lockfile && bun build.ts "$PWD/../../$d/backplane-browser.exe")
           cp dist/backplane-step2glb.exe $d/   # the STEP mesher, native (built above)
-          cp -r assets $d/assets
+          scripts/stage-assets.sh assets "$d"
           scripts/build-kistack.sh $d/kistack
           [ -s $d/assets/icons.json ] && [ "$(ls $d/assets/cat-rigs | wc -l)" -ge 576 ] || { echo "::error::assets/icons.json or assets/cat-rigs missing from the archive"; exit 1; }
           git rev-parse HEAD > $d/COMMIT

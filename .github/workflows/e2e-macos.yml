@@ -359,7 +359,7 @@ jobs:
           scripts/cef-runtime-files.sh "$(dirname "$fw")" dist macos
           scripts/cef-mac-helpers.sh dist native/gpui/target/release/backplane-cef-helper
           gh run download ${{ inputs.archive_run }} -n archive-darwin-arm64 -D arc && tar -xzf arc/*.tar.gz -C arc
-          cp arc/backplane-hub arc/backplane-browser dist/; cp -r assets dist/assets; ls -l dist
+          cp arc/backplane-hub arc/backplane-browser dist/; scripts/stage-assets.sh assets dist; ls -l dist
       - name: the Browser tab and the agent's browser tools
         run: |
           set -o pipefail; mkdir -p out; B="$PWD/dist"
@@ -401,7 +401,7 @@ jobs:
           mkdir -p dist; cp native/host/target/release/backplane-hub native/gpui/target/release/backplane-gpui dist/
           # the browser helper (tools/browser, a bun program) comes from the release archive: bun's download is not always reachable from a runner
           gh run download ${{ inputs.archive_run }} -n archive-darwin-arm64 -D arc && tar -xzf arc/*.tar.gz -C arc && cp arc/backplane-browser dist/backplane-browser
-          cp -r assets dist/assets; echo "$BACKPLANE_COMMIT" > dist/COMMIT; ls -l dist
+          scripts/stage-assets.sh assets dist; echo "$BACKPLANE_COMMIT" > dist/COMMIT; ls -l dist
       - name: input and screenshot tools, FreeCAD
         run: |
           brew install cliclick
