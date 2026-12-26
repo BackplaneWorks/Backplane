@@ -35,7 +35,7 @@ pub(crate) fn settings_info(key: &str) -> bool { matches!(key, "web.status" | "t
 
 #[cfg(test)] mod status_tests{use super::*;use core::prelude::v1::test;
     #[test] fn ws_request_sends_bearer_header_not_query_token(){
-        let req=ws_request("wss://remote.ts.net:8451/","0123456789abcdef0123456789abcdef\n").unwrap();
+        let req=ws_request("wss://remote.ts.net:8451/","0123456789abcdef0123456789abcdef\n",false).unwrap();
         assert!(!req.uri().to_string().contains("token="),"{}",req.uri());
         assert_eq!(req.headers().get("authorization").and_then(|v|v.to_str().ok()),Some("Bearer 0123456789abcdef0123456789abcdef"));
     }
@@ -835,9 +835,19 @@ fn term_output(x:&Value)->Vec<u8> {
     if let Some(s)=x["s"].as_str() {return s.chars().map(|c|c as u32 as u8).collect();}
     x["b"].as_array().map(|a|a.iter().map(|n|n.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default()
 }
-fn ws_request(hub:&str,token:&str)->Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+/// Whether the hub at this address runs on this computer: a loopback address, and the hub that holds the token's own home (`<home>/hub.lock`: pid and port)
+/// is alive and serves that port. A loopback address alone does not say so: it can be a tunnel to a far hub (`ssh -L`, a proxy). Not sure is no.
+fn beside(hub:&str,token_file:&std::path::Path)->bool {
+    if !crate::hubs::is_loopback(hub) {return false;}
+    let Some(lock)=crate::launch::home_of_token(token_file).and_then(|home|std::fs::read_to_string(home.join("hub.lock")).ok()) /* i18n-ok: lock file path */ else {return false};
+    let port=crate::launch::lock_port(&lock);
+    port.is_some()&&port==crate::launch::url_port(hub)
+        &&lock.split_whitespace().next().and_then(|pid|pid.parse().ok()).is_some_and(bp_plat::plat::proc::alive)
+}
+/// `plain`: frames as they are. Between a window and a hub on one computer, packing and unpacking them only costs time.
+fn ws_request(hub:&str,token:&str,plain:bool)->Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest,http::header::{AUTHORIZATION,HeaderValue}};
-    let url=format!("{}/ws?view=1&mobile=1&z=deflate&up=1&upv=2&tb=1&dict={}",hub.trim_end_matches('/'),wire::view_keys::version());
+    let url=format!("{}/ws?view=1&mobile=1{}&up=1&upv=2&tb=1&dict={}",hub.trim_end_matches('/'),if plain {""} else {"&z=deflate"},wire::view_keys::version());
     let mut req=url.into_client_request()?;
     /* i18n-ok: HTTP auth header */ req.headers_mut().insert(AUTHORIZATION,HeaderValue::from_str(&format!("Bearer {}",token.trim()))?);
     Ok(req)
@@ -845,7 +855,7 @@ fn ws_request(hub:&str,token:&str)->Result<tokio_tungstenite::tungstenite::hands
 async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mut VecDeque<Command>,events:&async_channel::Sender<Event>,v:&mut View,back:Option<String>)->Result<SessionEnd> {
     let token=std::fs::read_to_string(&config.token_file)?;
     /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(token.trim().chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'),"invalid token file");
-    let req=ws_request(&config.hub,&token)?;
+    let req=ws_request(&config.hub,&token,beside(&config.hub,&config.token_file))?;
     let limits=WebSocketConfig::default().max_message_size(Some(64<<20)).max_frame_size(Some(64<<20));
     let (socket,_)=tokio::time::timeout(Duration::from_secs(5),tokio_tungstenite::connect_async_with_config(req,Some(limits),true)).await??;
     let (sink,mut source)=socket.split();let mut sink=wire::Requests::new(sink);let mut last=tokio::time::Instant::now();let mut inflater:Option<wire::Inflater>=None;
@@ -1278,5 +1288,43 @@ mod rpc_tests {
         assert_eq!(term_output(&text.unwrap()),all); assert_eq!(term_output(&numbers.unwrap()),all); assert!(term_output(&json!({"t":"term","state":"stopped"})).is_empty());
     }
     /// The window says it reads the string; a hub that does not know `tb` sends numbers.
-    #[test] fn the_window_asks_for_the_string() { let r=ws_request("ws://127.0.0.1:1","t").unwrap(); assert!(r.uri().query().unwrap().split('&').any(|p|p=="tb=1")); }
+    #[test] fn the_window_asks_for_the_string() { let r=ws_request("ws://127.0.0.1:1","t",true).unwrap(); assert!(r.uri().query().unwrap().split('&').any(|p|p=="tb=1")); }
+    /// A window beside its hub asks for no compression. Every other window does, also one whose hub has a local address but is not proven to run here: a tunnel.
+    #[test] fn only_a_window_beside_its_hub_leaves_compression_out() {
+        let packed=|plain:bool|ws_request("ws://127.0.0.1:3797","t",plain).unwrap().uri().query().unwrap().split('&').any(|p|p=="z=deflate");
+        assert!(!packed(true)&&packed(false));
+        let home=crate::tmp::uncreated("hub-beside");std::fs::create_dir_all(&home).unwrap();let token=home.join("token");
+        let lock=|text:String|std::fs::write(home.join("hub.lock"),text).unwrap();let me=std::process::id();
+        assert!(!beside("ws://127.0.0.1:3797",&token),"a token alone: nothing says a hub runs here");
+        lock(format!("{me} 3797 flock\n"));
+        for hub in ["ws://127.0.0.1:3797","ws://localhost:3797/","http://[::1]:3797"] {assert!(beside(hub,&token),"{hub}");}
+        for hub in ["ws://127.0.0.1:3798","wss://desk.example.ts.net:3797","ws://192.168.1.5:3797","ws://127.0.0.1",""] {assert!(!beside(hub,&token),"{hub}");}
+        assert!(!beside("ws://127.0.0.1:3797",std::path::Path::new("token")));
+        for bad in ["","3797","x 3797 flock","0 3797 flock","2147483647 3797 flock"] {lock(bad.into());assert!(!beside("ws://127.0.0.1:3797",&token),"{bad:?}");}
+        let _=std::fs::remove_dir_all(&home);
+    }
+    /// The question is asked at every connect, not once: a hub started again on its port gets plain frames; a tunnel that took the port after the hub ended
+    /// (its lock file stays, naming a process that is gone) gets compressed ones, and the hub plain ones again when it is back.
+    #[test] fn whether_the_hub_is_beside_is_asked_at_every_connect() {
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let home=crate::tmp::uncreated("hub-beside-again");std::fs::create_dir_all(&home).unwrap();
+            let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let port=listener.local_addr().unwrap().port();
+            std::fs::write(home.join("token"),"test-token").unwrap();
+            let me=std::process::id();let gone=i32::MAX;
+            let config=Config{hub:format!("ws://127.0.0.1:{port}"),token_file:home.join("token"),exit_after:None,script:Some(PathBuf::new())/* a scripted window keeps no place on disk */,swatches:false,gallery:false,fonts:false,solid_demo:None,theme:None,paired:false,unpaired:false,pair_link:None,pending:false,launched:false};
+            let mut client=None;
+            for (what,lock,packed) in [("the hub",format!("{me} {port} flock\n"),false),("started again as another version",format!("{me} {port} flock 9.9.9\n"),false),
+                ("a tunnel on the port it had",format!("{gone} {port} flock\n"),true),("the hub on another port, a tunnel here",format!("{me} {} flock\n",port.wrapping_add(1)),true),("the hub is back",format!("{me} {port} flock\n"),false)] {
+                std::fs::write(home.join("hub.lock"),lock).unwrap();
+                if client.is_none() {client=Some(connect(config.clone()));}
+                let (tcp,_)=tokio::time::timeout(Duration::from_secs(20),listener.accept()).await.expect(what).unwrap();
+                let mut asked=None;
+                // refused before any greeting: the window tries again after its usual wait
+                let _=tokio_tungstenite::accept_hdr_async(tcp,|r:&tokio_tungstenite::tungstenite::handshake::server::Request,a|{asked=Some(r.uri().query().unwrap_or("").split('&').any(|p|p=="z=deflate"));Ok(a)}).await;
+                assert_eq!(asked,Some(packed),"{what}");
+            }
+            drop(client);let _=std::fs::remove_dir_all(&home);
+        });
+    }
 }

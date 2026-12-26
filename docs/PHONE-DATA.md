@@ -448,6 +448,8 @@ Every addition is opt-in: a client that asks for none of it gets data/1 and `?vi
 ### Compression (`z=`)
 - A client asks with `z=<codecs>` on the socket's query, its choices in order of preference, comma-separated: `/ws?data=1&z=deflate&token=…`, `/ws?view=1&z=deflate&token=…`.
   The only codec now is `deflate`; `zstd` may be added later under the same parameter (`z=zstd,deflate`), so a client must accept whichever the hub names.
+  The desktop window asks for none when its hub runs on the same computer: a loopback address whose port a live hub's `hub.lock`, beside the token in use, names. A loopback
+  address that is a tunnel to a far hub fails that check and keeps compression.
 - The first frame (`hello` on data/1, the greeting on `?view=1`) is always sent uncompressed, as today, and says what the hub chose: `"z":"deflate"`, or no `z` when it compresses
   nothing (an older hub, or no codec in common). A client decides from that field alone, never from its own request.
 - With `z:"deflate"`, every later frame from the hub is a **binary** WebSocket frame whose payload is raw DEFLATE (RFC 1951, no zlib or gzip header) of the frame as it would
