@@ -10,10 +10,10 @@ export interface Sent {
   clientId: string;
   /** The message it answers, "" for none. */
   reply: string;
-  /** The pictures' bytes (base64) and the files, in order; null after a reload, which keeps the words only. */
+  /** The pictures (each one's own key) and the files, in order; null after a reload, which keeps the words only. */
   parts: ReadonlyArray<string | File> | null;
 }
-interface Send extends Sent { failed: boolean; arrived: boolean }
+interface Send extends Sent { failed: boolean; arrived: boolean; loose?: boolean }
 
 const KEY = "bp.sentonce.v1";
 const KEEP = 20;
@@ -25,22 +25,27 @@ export function sameParts(a: ReadonlyArray<string | File>, b: ReadonlyArray<stri
 
 export class SentOnce {
   private sends: Send[] = [];
+  /** What the page before this one had not finished sending: its words, for the draft. It may still have arrived, as after an error. */
+  readonly unfinished: Sent[] = [];
 
   constructor(private readonly storage: StorageLike | null = null) {
     try {
-      const rows = JSON.parse(storage?.getItem(KEY) ?? "[]") as Array<Partial<Sent>>;
+      const rows = JSON.parse(storage?.getItem(KEY) ?? "[]") as Array<Partial<Sent & { open: boolean }>>;
       for (const r of rows.slice(-KEEP)) {
         if (r.thread && r.clientId && typeof r.text === "string") {
-          this.sends.push({ thread: r.thread, text: r.text, clientId: r.clientId, reply: r.reply ?? "", parts: null, failed: true, arrived: false });
+          const s = { thread: r.thread, text: r.text, clientId: r.clientId, reply: r.reply ?? "", parts: null, failed: true, arrived: false };
+          this.sends.push(s);
+          if (r.open && s.text.trim()) this.unfinished.push(s);
         }
       }
+      if (this.unfinished.length) this.save();
     } catch { /* storage that cannot be read holds nothing */ }
   }
 
   private save(): void {
     try {
-      this.storage?.setItem(KEY, JSON.stringify(this.sends.filter((s) => s.failed && s.text.length <= MAX_TEXT)
-        .map(({ thread, text, clientId, reply }) => ({ thread, text, clientId, reply }))));
+      this.storage?.setItem(KEY, JSON.stringify(this.sends.filter((s) => !s.arrived && s.text.length <= MAX_TEXT)
+        .map(({ thread, text, clientId, reply, failed, loose }) => ({ thread, text, clientId, reply, ...(failed && !loose ? {} : { open: true }) }))));
     } catch { /* full or private: a reload forgets, as before */ }
   }
 
@@ -49,12 +54,13 @@ export class SentOnce {
     const again = this.sends.find((s) => s.failed && s.thread === m.thread && s.text === m.text && s.reply === m.reply
       && s.parts !== null && sameParts(s.parts, m.parts));
     if (again) {
-      again.failed = false;
+      again.failed = again.loose = false;
       this.save();
       return again.clientId;
     }
     const clientId = newId();
     this.sends.push({ ...m, clientId, failed: false, arrived: false });
+    this.save();
     return clientId;
   }
 
@@ -67,6 +73,17 @@ export class SentOnce {
     if (old.length > KEEP) this.sends.splice(this.sends.indexOf(old[0]), 1);
     this.save();
     return true;
+  }
+
+  /** It failed and stays a message in its thread, not a draft: a reload finds its words as unfinished. */
+  keep(clientId: string): void {
+    const s = this.sends.find((x) => x.clientId === clientId);
+    if (s) { s.loose = true; this.save(); }
+  }
+
+  /** The thread shows it, though its send has had no answer yet. */
+  stands(clientId: string): boolean {
+    return this.sends.some((x) => x.clientId === clientId && x.arrived);
   }
 
   done(clientId: string): void {

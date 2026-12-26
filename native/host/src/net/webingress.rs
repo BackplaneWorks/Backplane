@@ -1297,7 +1297,8 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
                 asset_json_response("400 Bad Request", crate::files::attach::failed_plain(&thread, "invalid request"))
             } else {
                 let mut stream = (&bytes[end..]).chain(&mut reader);
-                let (status, v) = crate::files::attach::receive(&hub.cfg.home, &thread, &key, &name, len, &lim, crate::api::STREAM_MAX, &mut stream).await;
+                let param = |k: &str| crate::files::fm::from_uri(&req.param(k));
+                let (status, v) = if crate::files::waiting::asked(param) { crate::files::waiting::receive(&hub.cfg.home, param, len, &mut stream).await } else { crate::files::attach::receive(&hub.cfg.home, &thread, &key, &name, len, &lim, crate::api::STREAM_MAX, &mut stream).await };
                 asset_json_response(status, v)
             }
         } else {

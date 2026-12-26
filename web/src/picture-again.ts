@@ -23,6 +23,11 @@ export class Pictures {
 
   constructor(private readonly urls: ImageUrlCache, private readonly draw: Draw = (img, url) => { img.src = url; }) {}
 
+  /** The address is known without asking; when it no longer loads, the hub is asked. */
+  own(key: string, url: string): void {
+    this.urls.set(key, url);
+  }
+
   /** `ask` answers the picture's address, or "" when there is none. */
   show(img: HTMLImageElement, key: string, ask: () => Promise<string>): void {
     const w: Waiting = { key, ask, asked: -1, failed: false, url: this.urls.get(key) ?? "", answered: -1 };

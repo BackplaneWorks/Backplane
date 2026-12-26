@@ -1,6 +1,7 @@
 import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
-import { preparePostImage } from "./image-upload";
+import { preparePicture } from "./image-upload";
+import { pictureKey, type PictureUpload } from "./picture-uploads";
 import { sameParts } from "./sent-once";
 import {matchesKey} from "./keybinds";
 import { discardImages, insertImage } from "./image-tokens";
@@ -68,23 +69,36 @@ const PICK_KINDS: Record<string, string> = { "@": "bot", ">": "thread", "%": "pr
 export interface PendingAttachment {
   name: string;
   mime: string;
-  data: string; // raw base64 (empty for streamed video files)
+  data: string; // raw base64 of a picture an older hub gets inside the message; made when it is sent
   previewUrl: string;
   bytes?: number;
   failed?: boolean;
   file?: File;
+  /** A picture's own: it goes up and is sent under this key. */
+  key?: string;
+  /** What the hub gets, once `ready`; no blob then = it could not be read. */
+  blob?: Blob;
+  ready?: Promise<void>;
+  up?: PictureUpload;
 }
 
 export function holdsParts(list: readonly PendingAttachment[], parts: ReadonlyArray<string | File> | null): boolean {
-  return sameParts([...list.filter((a) => !a.file).map((a) => a.data), ...list.flatMap((a) => a.file ?? [])], parts ?? []);
+  return sameParts([...list.filter((a) => !a.file).map((a) => a.key ?? a.data), ...list.flatMap((a) => a.file ?? [])], parts ?? []);
+}
+
+/** Over what the hub takes in one message, as base64. */
+export function tooMuch(pictures: readonly PendingAttachment[]): boolean {
+  return pictures.reduce((sum, a) => sum + (a.blob ? a.blob.size * 4 / 3 : a.data.length), 0) > 36 << 20;
 }
 
 export interface ComposerCallbacks {
   onSend: (
     text: string,
-    attachments: Array<{ name: string; mime: string; data: string }>,
+    attachments: PendingAttachment[],
     videos?: Array<{ name: string; mime: string; file: File; previewUrl: string }>,
   ) => void;
+  /** A picture is in the box, or was taken out of it. */
+  onPicture?: (picture: PendingAttachment, here: boolean) => void;
   onRunCommand: (text: string) => void;
   onInterrupt: () => void;
   onComplete?: (text: string, caret: number) => Promise<Completion>;
@@ -200,6 +214,7 @@ export class ComposerView {
   private popupIdx = 0;
   private enabled = false;
   private attachments: PendingAttachment[] = [];
+  private readonly bars = new WeakMap<PendingAttachment, HTMLElement>();
   private planMode: PlanModeInfo | null = null;
 
   constructor(container: HTMLElement, cb: ComposerCallbacks) {
@@ -1405,6 +1420,7 @@ export class ComposerView {
     this.attachments = this.attachments.filter((a) => {
       if (a.file || !removed.has(++count)) return true;
       if (a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
+      this.cb.onPicture?.(a, false);
       return false;
     });
     this.writeEdit(discardImages(this.getDraft(), this.getCaret(), count, removed));
@@ -1461,18 +1477,19 @@ export class ComposerView {
       // finish after another paste, a removal or even a thread switch.
       const n = this.attachments.filter((a) => !a.file).length + 1;
       const image: PendingAttachment = {
-        name: file.name || `image-${n}.png`, mime: file.type, bytes: file.size, data: "", previewUrl: URL.createObjectURL(file),
+        name: file.name || `image-${n}.png`, mime: file.type, bytes: file.size, data: "", previewUrl: URL.createObjectURL(file), key: pictureKey(),
       };
       this.attachments.push(image);
       this.writeEdit(insertImage(this.getDraft(), this.getCaret(), n));
-      void this.prepareImage(image, file);
+      image.ready = this.prepareImage(image, file);
+      this.cb.onPicture?.(image, true);
     }
     this.renderAttachments();
   }
 
   private async prepareImage(image: PendingAttachment, file: File): Promise<void> {
     try {
-      await preparePostImage(image, file);
+      image.blob = await preparePicture(image, file);
     } catch {
       image.failed = true;
       if (this.attachments.includes(image)) {
@@ -1480,6 +1497,14 @@ export class ComposerView {
         this.showError("Could not read this picture. Try pasting a PNG.");
       }
     }
+  }
+
+  /** How far a picture is on its way to the hub; nothing once it is there. */
+  public showProgress(a: PendingAttachment): void {
+    const bar = this.bars.get(a);
+    if (!bar) return;
+    bar.hidden = a.up?.state !== "up";
+    if (a.up) bar.style.width = `${Math.round(100 * a.up.sent / a.up.blob.size)}%`;
   }
 
   private renderAttachments(): void {
@@ -1578,7 +1603,11 @@ export class ComposerView {
         };
         img.addEventListener("load", describe);
         if (img.naturalWidth) describe();
-        preview.append(img, badge, info);
+        const bar = document.createElement("span");
+        bar.className = "bp-attach-progress";
+        this.bars.set(att, bar);
+        this.showProgress(att);
+        preview.append(img, badge, info, bar);
         preview.onclick = () => {
           const dialog = document.createElement("dialog");
           dialog.className = "bp-image-dialog";
@@ -1700,18 +1729,15 @@ export class ComposerView {
       }
     }
 
-    if (this.attachments.some((a) => !a.file && !a.data)) {
-      this.showError("Wait for pictures to load or remove unreadable images.");
+    if (this.attachments.some((a) => a.failed)) {
+      this.showError("Remove the unreadable image before sending.");
       return;
     }
-    if (this.attachments.reduce((sum, a) => sum + a.data.length, 0) > 36 << 20) {
+    const outAtts = this.attachments.filter((a) => !a.file);
+    if (tooMuch(outAtts)) {
       this.showError("Send these images in smaller groups.");
       return;
     }
-    for (const a of this.attachments) {
-      if (!a.file && a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
-    }
-    const outAtts = this.attachments.filter((a) => !a.file).map(({ name, mime, data }) => ({ name, mime, data }));
     const outVideos = this.attachments
       .filter((a): a is PendingAttachment & { file: File } => Boolean(a.file))
       .map(({ name, mime, file, previewUrl }) => ({ name, mime, file, previewUrl }));

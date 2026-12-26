@@ -104,9 +104,10 @@ export class WebOutbox {
     return entry;
   }
 
-  public next(): OutboxItem | null {
+  /** `held`: threads whose messages wait for one with pictures that was sent before them. */
+  public next(held: (thread: string) => boolean = () => false): OutboxItem | null {
     if (this.inFlightId !== null) return null;
-    return this.items.find((x) => !x.why) ?? null;
+    return this.items.find((x) => !x.why && !held(x.thread)) ?? null;
   }
 
   public markInFlight(clientId: string): void {

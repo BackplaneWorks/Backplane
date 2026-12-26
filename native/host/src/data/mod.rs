@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -1314,37 +1314,40 @@ async fn stored_entry(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
 }
 
 const MAX_ATTACH: usize = 8;
-const MAX_ATTACH_BYTES: usize = 8 << 20;
-fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/3gpp") }
-fn mime_of(name: &str) -> &'static str { match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "heic" => "image/heic", "heif" => "image/heif", "mp4" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm", "m4v" => "video/x-m4v", "3gp" => "video/3gpp", _ => "application/octet-stream" } }
-/// Stores a message's images under `<home>/attachments/<thread>/` (safe names, 0600) and returns their metadata and paths.
-fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value>, Vec<String>), Value> {
+pub(crate) const MAX_ATTACH_BYTES: usize = 8 << 20;
+pub(crate) fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/3gpp") }
+pub(crate) fn mime_of(name: &str) -> &'static str { match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "heic" => "image/heic", "heif" => "image/heif", "mp4" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm", "m4v" => "video/x-m4v", "3gp" => "video/3gpp", _ => "application/octet-stream" } }
+/// Stores a message's images under `<home>/attachments/<thread>/` (safe names, 0600) and returns their metadata and paths, and the names of those that
+/// went up before the message did (`{key, name, mime, bytes}` for `data`; files/waiting.rs). One of those that is not all here: `errorCode` attachment.gone, nothing stored.
+fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value>, Vec<String>, Vec<String>), Value> {
     use base64::Engine; use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
-    let Some(xs) = list.as_array() else { return Ok((vec![], vec![])) };
+    let Some(xs) = list.as_array() else { return Ok((vec![], vec![], vec![])) };
     if xs.len() > MAX_ATTACH { return Err(err(format!("at most {MAX_ATTACH} images in a message"))) }
     if xs.iter().map(|x| s(x, "data").len()).sum::<usize>() > 36 << 20 { return Err(err("attachments too large for one message")) }
     let dir = crate::files::attach::dir(&hub.cfg.home, thread);
-    let (mut meta, mut paths) = (vec![], vec![]);
+    let up = |x: &Value| x["key"].is_string();
+    if xs.iter().any(|x| up(x) && crate::files::waiting::whole(&hub.cfg.home, thread, x).is_none()) { return Err(json!({"message":"a picture has to go up again","errorCode":"attachment.gone"})) }
+    let (mut meta, mut paths, mut taken) = (vec![], vec![], vec![]);
     for x in xs {
         let (name, mime) = (s(x, "name"), s(x, "mime"));
         if !mime_ok(mime) { return Err(err("images and videos only: jpeg, png, webp, gif, heic, mp4, mov, webm, m4v")) }
+        if let Some(stored) = up(x).then(|| crate::files::waiting::whole(&hub.cfg.home, thread, x)).flatten() {
+            let path = crate::files::waiting::take(&hub.cfg.home, thread, &stored).map_err(|_| err("cannot store the image"))?;
+            meta.push(json!({"id":format!("{}~{}",crate::files::attach::safe(thread),stored),"name":name,"mime":mime,"bytes":x["bytes"]}));
+            paths.push(path.to_string_lossy().into_owned()); taken.push(stored);
+            continue
+        }
         let bytes = base64::engine::general_purpose::STANDARD.decode(s(x, "data")).map_err(|_| err("an image is not valid base64"))?;
         if bytes.is_empty() || bytes.len() > MAX_ATTACH_BYTES { return Err(err("an image must be 1 byte to 8 MB")) }
         let key = hex::encode(&crate::net::pairing::urandom(8));
-        let mut stored = crate::files::attach::stored(&key, if name.is_empty() { "image" } else { name });
-        // Image numbers are derived from stored extensions. Keep extensionless
-        // clipboard files and long names truncated by safe() in the same slot.
-        if mime_of(&stored) != mime && matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
-            stored.push('.');
-            stored.push_str(&mime[6..]);
-        }
+        let stored = crate::files::waiting::stored(&key, name, mime);
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|_| err("cannot store the image"))?;
         let path = dir.join(&stored);
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).and_then(|mut f| f.write_all(&bytes)).map_err(|_| err("cannot store the image"))?;
         meta.push(json!({"id":format!("{}~{}",crate::files::attach::safe(thread),stored),"name":name,"mime":mime,"bytes":bytes.len()}));
         paths.push(path.to_string_lossy().into_owned());
     }
-    Ok((meta, paths))
+    Ok((meta, paths, taken))
 }
 /// Feature `reply`: `replyTo {id, text}` on a send is the desktop's Reply (session/composer.rs): the message answered and its text as the phone shows it. The hub keeps the
 /// `<in_reply_to msg=… chars=…>` block ahead of what the person wrote (bots/reply.rs `wrap`), so the agent reads the same as from the desktop.
@@ -1365,14 +1368,14 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
     else if !hub.model().await.threads.get(thread).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
     if !far && !client_id.is_empty() { if let Some(e) = stored_entry(hub, thread, client_id).await { remember(hub, thread, client_id, &e); return Ok(e) } }
-    let (meta, paths) = store_attachments(hub, thread, attachments)?;
+    let (meta, paths, taken) = store_attachments(hub, thread, attachments)?;
     let body = text; let wrapped = wrapped_reply(reply, body); let text = wrapped.as_deref().unwrap_or(body);
     let agent_text = if paths.is_empty() { String::new() } else { format!("{}{}{}", text, if text.is_empty() { "" } else { "\n\n" }, paths.iter().map(|p| format!("[attachment: {p}]")).collect::<Vec<_>>().join("\n")) };
     let msg = if client_id.is_empty() { format!("m{}-{}", now_ms(), hub.fresh_client()) } else { client_id.to_string() };
     let mut p = json!({"thread":thread,"text":text,"msg":msg});
     if !meta.is_empty() { p["attachments"] = json!(meta); p["agentText"] = json!(agent_text) }
     if voice.is_object() { p["voice"] = voice.clone() } // dictated (voice/mark.rs): the agent is told
-    rpc(hub, c, "turn.start", p).await?;
+    if let Err(e) = rpc(hub, c, "turn.start", p).await { for f in &taken { crate::files::waiting::put_back(&hub.cfg.home, thread, f) } return Err(e) }
     let mut e = user_entry(&msg, text, now_ms());
     with_refs(&mut e); if !far { with_skill_refs(&mut e, thread) } with_attached(&mut e, body);
     if voice.is_object() { e["voice"] = voice.clone() }

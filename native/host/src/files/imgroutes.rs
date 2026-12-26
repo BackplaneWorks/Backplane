@@ -18,6 +18,11 @@ pub fn start(hub: &Arc<Hub>) {
     hub.register_http(Arc::new(super::attach_http::Attach));
     let h = hub.clone();
     tokio::spawn(async move { retain_loop(h, retained).await });
+    let home = hub.cfg.home.clone();
+    tokio::spawn(async move { loop {
+        let h = home.clone(); let _ = tokio::task::spawn_blocking(move || super::waiting::sweep(&h, super::waiting::KEEP)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    } });
 }
 /// The longest a request waits for the snapshot loop to catch up with the log (a message naming several 24 MiB images is read, hashed and written one at a time).
 const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(5);

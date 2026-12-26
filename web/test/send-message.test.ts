@@ -1,7 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { EntryItem } from "../src/chat";
 import type { PendingAttachment } from "../src/composer";
-import { sendMessage, type ReplyTarget } from "../src/send-message";
+import { discard, Outgoing, sendAgain, sendMessage, takeBack, type ReplyTarget, type SendMessageContext, type WirePicture } from "../src/send-message";
+import { HubRpcError } from "../src/ws";
 import { SentOnce } from "../src/sent-once";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
@@ -30,6 +31,10 @@ function createHarness() {
   let replying: ReplyTarget | null = null;
   let clientSeq = 0;
   const sent = new SentOnce();
+  const outgoing = new Outgoing();
+  const elsewhere = new Map<string, { text: string; attachments: PendingAttachment[] }>();
+  const line = { again: false, pictures: null as null | ((gone: boolean) => WirePicture[] | Promise<WirePicture[]>), delivered: [] as string[] };
+  const box: { ctx?: SendMessageContext } = {};
 
   const draftChanges: string[] = [];
   const upserted: EntryItem[] = [];
@@ -61,11 +66,11 @@ function createHarness() {
       },
       onSend: (
         text: string,
-        attachments: Array<{ name: string; mime: string; data: string }>,
+        attachments: PendingAttachment[],
         videos?: Array<{ name: string; mime: string; file: File; previewUrl: string }>,
       ) => {
         const p = sendMessage(
-          {
+          box.ctx = {
             getSelectedThreadId: () => selectedThreadId,
             getThreadGen: () => threadGen,
             getReplying: () => replying,
@@ -75,6 +80,15 @@ function createHarness() {
             hasReplyFeature: () => true,
             makeClientId: () => `cid-${++clientSeq}`,
             sent,
+            outgoing,
+            pictures: (m, gone) => line.pictures ? line.pictures(gone) : m.attachments.map(({ name, mime, data }) => ({ name, mime, data })),
+            tryAgain: async (signal) => line.again && !signal.aborted,
+            delivered: (m) => line.delivered.push(m.clientId),
+            restoreElsewhere: (thread, text, attachments) => {
+              if (elsewhere.has(thread)) return false;
+              elsewhere.set(thread, { text, attachments });
+              return true;
+            },
             replyLine: (s) => s.trim(),
             queuePlainText: () => {},
             upsertEntry: (entry) => upserted.push(entry),
@@ -120,6 +134,10 @@ function createHarness() {
 
   return {
     sent,
+    outgoing,
+    elsewhere,
+    line,
+    get ctx() { return box.ctx!; },
     composer,
     textarea,
     mockImage,
@@ -178,7 +196,9 @@ describe("sendMessage + ComposerView.submit draft preservation (issue #2566)", (
     expect(h.draftChanges).toEqual(["Second note 0"]);
     expect(h.composer.getAttachments()).toEqual([]);
     expect(h.getReplying()).toBeNull();
-    expect(h.removed).toEqual(["local-cid-1"]);
+    // and the message that failed stays in the thread, to retry or edit
+    expect(h.removed).toEqual([]);
+    expect(h.upserted.at(-1)).toMatchObject({ id: "local-cid-1", localState: "failed", localWhy: "RPC rejected" });
     expect(h.errors).toHaveLength(1);
   });
 
@@ -227,12 +247,10 @@ describe("sendMessage + ComposerView.submit draft preservation (issue #2566)", (
     expect(h.errors).toHaveLength(0);
   });
 
-  test("does not overwrite draft when thread ID or generation changes before rejection", async () => {
-    // Thread ID and generation both change
+  test("a send that fails while another thread is open gives its draft back to its own thread", async () => {
     const h1 = createHarness();
     h1.composer.setAttachments([h1.mockImage]);
     h1.composer.setDraft("First note 0");
-    h1.draftChanges.length = 0;
 
     h1.submit();
     h1.setThread("thread-2", 2);
@@ -242,31 +260,37 @@ describe("sendMessage + ComposerView.submit draft preservation (issue #2566)", (
     await Promise.all(h1.pendingSends);
 
     expect(h1.textarea.value).toBe("Second note 0");
-    expect(h1.draftChanges).toEqual(["Second note 0"]);
     expect(h1.composer.getAttachments()).toEqual([]);
-    expect(h1.removed).toEqual([]);
+    expect(h1.elsewhere.get("thread-1")).toEqual({ text: "First note 0", attachments: [h1.mockImage] });
+    expect(h1.outgoing.bubbles("thread-1", [])).toEqual([]);
     expect(h1.errors).toHaveLength(0);
 
-    // Same thread ID, but generation changed (switched away and back) and editor is empty
+    // that thread has a newer draft: the message stays there, not sent
+    const h3 = createHarness();
+    h3.elsewhere.set("thread-1", { text: "newer", attachments: [] });
+    h3.composer.setAttachments([h3.mockImage]);
+    h3.composer.setDraft("First note 0");
+    h3.submit();
+    h3.setThread("thread-2", 2);
+    h3.rpcCalls[0].defer.reject(new Error("RPC rejected"));
+    await Promise.all(h3.pendingSends);
+    expect(h3.elsewhere.get("thread-1")?.text).toBe("newer");
+    expect(h3.outgoing.bubbles("thread-1", [])).toMatchObject([{ text: "First note 0", localState: "failed" }]);
+
+    // switched away and back: the box is that thread's again
     const h2 = createHarness();
     h2.composer.setAttachments([h2.mockImage]);
     h2.composer.setDraft("First note 0");
-    h2.draftChanges.length = 0;
-
     h2.submit();
     h2.setThread("thread-1", 3);
-
     h2.rpcCalls[0].defer.reject(new Error("RPC rejected"));
     await Promise.all(h2.pendingSends);
-
-    expect(h2.textarea.value).toBe("");
-    expect(h2.draftChanges).toEqual([]);
-    expect(h2.composer.getAttachments()).toEqual([]);
-    expect(h2.removed).toEqual([]);
-    expect(h2.errors).toHaveLength(0);
+    expect(h2.textarea.value).toBe("First note 0");
+    expect(h2.composer.getAttachments()).toEqual([h2.mockImage]);
+    expect(h2.errors).toHaveLength(1);
   });
 
-  test("keeps a newer draft intact when video upload rejects and revokes un-restored blob URL", async () => {
+  test("keeps a newer draft intact when video upload rejects; dismissing the message revokes its blob URL", async () => {
     const h = createHarness();
     const videoAtt: PendingAttachment = {
       name: "clip.mp4",
@@ -289,7 +313,10 @@ describe("sendMessage + ComposerView.submit draft preservation (issue #2566)", (
     expect(h.textarea.value).toBe("Second note 0");
     expect(h.draftChanges).toEqual(["Second note 0"]);
     expect(h.composer.getAttachments()).toEqual([]);
+    expect(h.revokedUrls).toEqual([]);
+    discard(h.ctx, h.outgoing.get("cid-1")!);
     expect(h.revokedUrls).toEqual(["blob:http://localhost/clip-1"]);
+    expect(h.removed).toEqual(["local-cid-1"]);
     expect(h.errors).toHaveLength(1);
   });
 
@@ -503,11 +530,137 @@ describe("a message is never posted twice", () => {
     const m = { thread: "thread-1", text: "Look", reply: "", parts: ["AAAA"] };
     const a = new SentOnce(storage);
     a.start(m, () => "cid-1");
-    expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toEqual([]); // still on its way: nothing came back
+    // reloaded while it was on its way: the words are the draft's again, once
+    const during = new Map(box);
+    const b = new SentOnce({ getItem: (k) => during.get(k) ?? null, setItem: (k, v) => void during.set(k, v) });
+    expect(b.unfinished.map((s) => s.text)).toEqual(["Look"]);
+    expect(new SentOnce({ getItem: (k) => during.get(k) ?? null, setItem: () => {} }).unfinished).toEqual([]);
     a.failed("cid-1");
+    expect(new SentOnce(storage).unfinished).toEqual([]); // its draft has the words already
     expect(box.get("bp.sentonce.v1")).not.toContain("AAAA");
     expect(new SentOnce(storage).start({ ...m, parts: [] }, () => "cid-2")).toBe("cid-2");
     expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toEqual([{ ...m, clientId: "cid-1", parts: null, failed: true, arrived: true }]);
     expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toEqual([]);
+  });
+});
+
+describe("pictures that go up before their message", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const up = { key: "0011223344556677", name: "mock.png", mime: "image/png", bytes: 8 };
+  function sendWaiting(again = true) {
+    const h = createHarness();
+    const ready: Array<Deferred<WirePicture[]>> = [];
+    const asked: boolean[] = [];
+    h.line.again = again;
+    h.line.pictures = (gone) => { asked.push(gone); ready.push(deferred()); return ready.at(-1)!.promise; };
+    const picture = { ...h.mockImage, data: "", key: up.key };
+    h.composer.setAttachments([picture]);
+    h.composer.setDraft("Look at [Image 1]");
+    h.submit();
+    return { h, ready, asked, picture };
+  }
+
+  test("Enter during the upload: the message waits, seen, and goes by itself, also with another thread open", async () => {
+    const { h, ready } = sendWaiting();
+    await tick();
+    expect(h.textarea.value).toBe("");
+    expect(h.upserted.at(-1)).toMatchObject({ localState: "uploading", text: "Look at [Image 1]" });
+    expect(h.rpcCalls).toHaveLength(0);
+    h.setThread("thread-2", 2);
+    ready[0].resolve([up]);
+    await tick();
+    expect(h.rpcCalls.map((c) => c.params)).toEqual([{ thread: "thread-1", text: "Look at [Image 1]", clientId: "cid-1", attachments: [up] }]);
+    h.rpcCalls[0].defer.resolve({});
+    await Promise.all(h.pendingSends);
+    expect(h.line.delivered).toEqual(["cid-1"]);
+    expect(h.outgoing.bubbles("thread-1", [])).toEqual([]);
+  });
+
+  test("taken back while it waits: a draft with its picture, and nothing is sent; not once it is with the hub", async () => {
+    const { h, ready, picture } = sendWaiting();
+    await tick();
+    expect(takeBack(h.ctx, h.outgoing.get("cid-1")!)).toBe(true);
+    ready[0].resolve([up]);
+    await Promise.all(h.pendingSends);
+    expect(h.rpcCalls).toHaveLength(0);
+    expect(h.composer.getDraft()).toBe("Look at [Image 1]");
+    expect(h.composer.getAttachments()).toEqual([picture]);
+    expect(h.errors).toEqual([]);
+    h.submit();
+    await tick();
+    ready[1].resolve([up]);
+    await tick();
+    expect(takeBack(h.ctx, h.outgoing.get("cid-1")!)).toBe(false);
+    expect(h.rpcCalls).toHaveLength(1);
+  });
+
+  test("a box with something newer in it is not overwritten by taking one back", async () => {
+    const { h } = sendWaiting();
+    h.composer.setDraft("newer");
+    expect(takeBack(h.ctx, h.outgoing.get("cid-1")!)).toBe(false);
+    expect(h.composer.getDraft()).toBe("newer");
+    expect(h.outgoing.get("cid-1")).toBeDefined();
+  });
+
+  test("a line that falls during the send: asked again under the same id, no error and no second message", async () => {
+    const { h, ready } = sendWaiting();
+    ready[0].resolve([up]);
+    await tick();
+    h.rpcCalls[0].defer.reject(new Error("Connection closed"));
+    await tick();
+    ready[1].resolve([up]);
+    await tick();
+    expect(h.rpcCalls.map((c) => c.params.clientId)).toEqual(["cid-1", "cid-1"]);
+    // the first one shows up in the thread: the second answer is not waited for as a failure
+    expect(h.sent.arrived("thread-1", [{ id: "cid-1" }])).toEqual([]);
+    h.rpcCalls[1].defer.reject(new Error("RPC timeout: message.send"));
+    await Promise.all(h.pendingSends);
+    expect(h.rpcCalls).toHaveLength(2);
+    expect(h.errors).toEqual([]);
+    expect(h.line.delivered).toEqual(["cid-1"]);
+  });
+
+  test("a hub that no longer has the pictures gets them again; one that refuses the message is not asked twice", async () => {
+    const { h, ready, asked } = sendWaiting();
+    ready[0].resolve([up]);
+    await tick();
+    h.rpcCalls[0].defer.reject(new HubRpcError("a picture has to go up again", { code: "attachment.gone" }));
+    await tick();
+    expect(asked).toEqual([false, true]);
+    ready[1].resolve([up]);
+    await tick();
+    h.rpcCalls[1].defer.reject(new HubRpcError("unknown thread"));
+    await Promise.all(h.pendingSends);
+    expect(h.rpcCalls).toHaveLength(2);
+    expect(h.composer.getDraft()).toBe("Look at [Image 1]");
+    expect(h.errors).toHaveLength(1);
+  });
+
+  test("messages with pictures of one thread keep their order", async () => {
+    const { h, ready, picture } = sendWaiting();
+    h.composer.setAttachments([{ ...picture, key: "ffff223344556677" }]);
+    h.composer.setDraft("second [Image 1]");
+    h.submit();
+    await tick();
+    expect(ready).toHaveLength(1);
+    ready[0].resolve([up]);
+    await tick();
+    h.rpcCalls[0].defer.resolve({});
+    await tick();
+    ready[1].resolve([up]);
+    await tick();
+    expect(h.rpcCalls.map((c) => c.params.text)).toEqual(["Look at [Image 1]", "second [Image 1]"]);
+  });
+
+  test("Retry sends one that failed under its own id", async () => {
+    const h = createHarness();
+    h.composer.setAttachments([h.mockImage]);
+    h.composer.setDraft("First");
+    h.submit();
+    h.composer.setDraft("newer");
+    h.rpcCalls[0].defer.reject(new Error("RPC timeout: message.send"));
+    await Promise.all(h.pendingSends);
+    void sendAgain(h.ctx, h.outgoing.get("cid-1")!);
+    expect(h.rpcCalls.map((c) => c.params.clientId)).toEqual(["cid-1", "cid-1"]);
   });
 });
