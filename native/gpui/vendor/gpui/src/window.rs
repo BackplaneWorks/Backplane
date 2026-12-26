@@ -872,6 +872,7 @@ pub struct Window {
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
+    pub(crate) hidden_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
     passive_focus: Vec<WeakFocusHandle>,
@@ -1149,6 +1150,26 @@ impl Window {
                     .log_err();
             }
         }));
+        // Backplane patch: told in a turn of its own, as the platform may be in the middle of something
+        platform_window.on_hidden_status_change(Box::new({
+            let cx = cx.to_async();
+            move || {
+                let mut cx = cx.clone();
+                cx.foreground_executor()
+                    .clone()
+                    .spawn(async move {
+                        handle
+                            .update(&mut cx, |_, window, cx| {
+                                window
+                                    .hidden_observers
+                                    .clone()
+                                    .retain(&(), |callback| callback(window, cx));
+                            })
+                            .ok();
+                    })
+                    .detach();
+            }
+        }));
         platform_window.on_input({
             let mut cx = cx.to_async();
             Box::new(move |event| {
@@ -1280,6 +1301,7 @@ impl Window {
             last_input_timestamp,
             refreshing: false,
             activation_observers: SubscriberSet::new(),
+            hidden_observers: SubscriberSet::new(),
             focus: None,
             focus_enabled: true,
             passive_focus: Vec::new(),
@@ -1815,6 +1837,12 @@ impl Window {
     /// Returns whether this window is focused by the operating system (receiving key events).
     pub fn is_window_active(&self) -> bool {
         self.active.get()
+    }
+
+    /// Whether the system says that no pixel of this window is on a screen (Backplane patch, PATCH.md): X11, macOS, and on Windows only
+    /// when it is minimised. False where the system does not say so.
+    pub fn is_hidden(&self) -> bool {
+        self.platform_window.is_hidden()
     }
 
     /// Returns whether this window is considered to be the window

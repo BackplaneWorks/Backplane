@@ -2244,7 +2244,7 @@ impl X11ClientState {
             return;
         }
         let is_visible = window_ref.sight.seen();
-        window_ref.window.state.borrow_mut().unseen = !is_visible;
+        window_ref.window.set_unseen(!is_visible);
         let refresh_rate = match window_ref.refresh_state {
             Some(RefreshState::PeriodicRefresh { .. }) if is_visible => return,
             Some(RefreshState::Hidden { .. }) if !is_visible => return,

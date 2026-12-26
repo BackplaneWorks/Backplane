@@ -171,6 +171,14 @@ impl WindowsWindowInner {
     fn handle_size_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let mut lock = self.state.borrow_mut();
 
+        // Backplane patch (PATCH.md): the callback only takes note, so it may be called with the state held
+        let minimized = wparam.0 == SIZE_MINIMIZED as usize;
+        if std::mem::replace(&mut lock.minimized, minimized) != minimized
+            && let Some(callback) = lock.callbacks.hidden_status_change.as_mut()
+        {
+            callback();
+        }
+
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
         if wparam.0 == SIZE_MINIMIZED as usize {

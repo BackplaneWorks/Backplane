@@ -412,6 +412,9 @@ struct MacWindowState {
     repeats: Repeats,
     // Backplane: the next refresh presents the picture even when nothing changed
     present_next: bool,
+    // Backplane: the system's word that no pixel of the window is on a screen, and who is told when it changes
+    hidden: bool,
+    hidden_callback: Option<Box<dyn FnMut()>>,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
@@ -528,6 +531,15 @@ impl MacWindowState {
         {
             display_link.start().log_err();
             self.display_link = Some(display_link);
+        }
+    }
+
+    // Backplane: the callback only takes note (window.rs), so it may be called with the lock held
+    fn set_hidden(&mut self, hidden: bool) {
+        if std::mem::replace(&mut self.hidden, hidden) != hidden
+            && let Some(callback) = self.hidden_callback.as_mut()
+        {
+            callback();
         }
     }
 
@@ -729,6 +741,8 @@ impl MacWindow {
                 display_link: None,
                 repeats: Repeats::AfterEveryInput,
                 present_next: false,
+                hidden: false,
+                hidden_callback: None,
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1474,6 +1488,14 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().activate_callback = Some(callback);
     }
 
+    fn is_hidden(&self) -> bool {
+        self.0.as_ref().lock().hidden
+    }
+
+    fn on_hidden_status_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.as_ref().lock().hidden_callback = Some(callback);
+    }
+
     fn on_hover_status_change(&self, _: Box<dyn FnMut(bool)>) {}
 
     fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
@@ -2024,8 +2046,10 @@ extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
             lock.move_traffic_light();
             lock.present_next = true;
             lock.start_display_link();
+            lock.set_hidden(false);
         } else {
             lock.stop_display_link();
+            lock.set_hidden(true);
         }
     }
 }

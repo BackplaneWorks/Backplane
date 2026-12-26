@@ -240,6 +240,7 @@ pub struct Callbacks {
     input: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
     hovered_status_change: Option<Box<dyn FnMut(bool)>>,
+    hidden_status_change: Option<Box<dyn FnMut()>>,
     resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
     moved: Option<Box<dyn FnMut()>>,
     should_close: Option<Box<dyn FnMut() -> bool>>,
@@ -267,7 +268,7 @@ pub struct X11WindowState {
     maximized_horizontal: bool,
     hidden: bool,
     /// Backplane patch (PATCH.md): no pixel of the window is on a screen (`X11Sight::seen`): its frames are built, not presented
-    pub(crate) unseen: bool,
+    unseen: bool,
     active: bool,
     hovered: bool,
     fullscreen: bool,
@@ -1206,6 +1207,16 @@ impl X11WindowStatePtr {
         }
     }
 
+    /// Backplane patch (PATCH.md): what `X11Sight::seen` says, told on when it changed.
+    pub(crate) fn set_unseen(&self, unseen: bool) {
+        let was = std::mem::replace(&mut self.state.borrow_mut().unseen, unseen);
+        if was != unseen
+            && let Some(ref mut fun) = self.callbacks.borrow_mut().hidden_status_change
+        {
+            fun();
+        }
+    }
+
     pub fn set_hovered(&self, focus: bool) {
         if let Some(ref mut fun) = self.callbacks.borrow_mut().hovered_status_change {
             fun(focus);
@@ -1521,6 +1532,14 @@ impl PlatformWindow for X11Window {
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.0.callbacks.borrow_mut().active_status_change = Some(callback);
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.0.state.borrow().unseen
+    }
+
+    fn on_hidden_status_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().hidden_status_change = Some(callback);
     }
 
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {
