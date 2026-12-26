@@ -300,19 +300,41 @@ v=$(sed -n 's/.*\(VER_[a-z0-9]*\).*/\1/p' "$last" 2>/dev/null | head -n 1)
 sev=warning; case "$v" in *bad*) sev=error;; esac
 one="[{\"type\":\"clearance\",\"severity\":\"$sev\",\"description\":\"$v\",\"items\":[]}]"
 case "$1 $2" in
-'pcb drc') [ -e "$BP_REVIEW_DIR/fail" ] && { echo 'the board could not be loaded' >&2; exit 3; }; while [ -e "$BP_REVIEW_DIR/long" ]; do sleep 0.05; done; echo "{\"violations\":$one,\"unconnected_items\":[],\"schematic_parity\":[]}" > "$out";;
+'pcb drc') [ "$v" = VER_two ] && : > "$BP_REVIEW_DIR/begun"; [ -e "$BP_REVIEW_DIR/fail" ] && { echo 'the board could not be loaded' >&2; exit 3; }; while [ -e "$BP_REVIEW_DIR/long" ]; do sleep 0.05; done; echo "{\"violations\":$one,\"unconnected_items\":[],\"schematic_parity\":[]}" > "$out";;
 'sch erc') [ -e "$BP_REVIEW_DIR/fail-erc" ] && exit 3; echo "{\"sheets\":[{\"path\":\"/\",\"violations\":$one}]}" > "$out";;
 'pcb export') n=$(grep -c 'pcb export' "$BP_REVIEW_DIR/runs"); while [ -e "$BP_REVIEW_DIR/hold-$n" ]; do sleep 0.05; done; echo 'G04*' > "$out/a-F_Cu.gtl";;
 *) exit 1;;
 esac
 "#;
+/// A parts service of the tests' own: it takes one part (its price steps known), writes each tool call to `parts`, and "parts" answers no
+/// tool call before the DRC of the board as saved last has begun; "silent" takes every request and never answers.
+fn parts_service(case: &str, d: &std::path::Path) -> Option<String> {
+    use std::io::{BufRead, Read, Write};
+    let silent = match case { "parts" => false, "silent" => true, _ => return None };
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}/mcp", l.local_addr().unwrap()); let d = d.to_path_buf();
+    std::thread::spawn(move || for c in l.incoming().flatten() { let d = d.clone(); std::thread::spawn(move || {
+        let mut c = std::io::BufReader::new(c); let mut n = 0;
+        loop { let mut h = String::new(); if c.read_line(&mut h).unwrap_or(0) == 0 { return } if h.trim().is_empty() { break }
+            if let Some((k, v)) = h.split_once(':') { if k.eq_ignore_ascii_case("content-length") { n = v.trim().parse().unwrap() } } }
+        let mut b = vec![0; n]; if c.read_exact(&mut b).is_err() { return }
+        let q: Value = serde_json::from_slice(&b).unwrap(); let tool = q["params"]["name"].as_str().unwrap_or("").to_string();
+        { let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("parts")).unwrap(); writeln!(f, "{}", if tool.is_empty() { q["method"].as_str().unwrap() } else { &tool }).unwrap(); }
+        if silent { std::thread::sleep(Duration::from_secs(60)); return }
+        if tool == "jlc_get_part" { let end = Instant::now() + Duration::from_secs(60);
+            while !d.join("begun").exists() && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)) } }
+        let part = json!({"lcsc":"C1","model":"LDO-1","stock":3,"library_type":"basic","prices":[{"qty":"1+","price":1.0},{"qty":"10+","price":0.5}]});
+        let body = match q["id"].as_u64() { None => String::new(), Some(id) => json!({"jsonrpc":"2.0","id":id,"result":if tool == "jlc_get_part" { json!({"structuredContent":{"mpn":"LDO-1","total":1,"results":[part]}}) } else { json!({"structuredContent":{}}) }}).to_string() };
+        let _ = c.get_mut().write_all(format!("HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", if body.is_empty() { 202 } else { 200 }, body.len()).as_bytes());
+    }); });
+    Some(url)
+}
 /// One case in a process of its own: the check loop and what it knows are the process's, and so is the environment.
 fn review_case(case: &str) {
     let d = dir(&format!("or-files-{case}")); let cli = d.join("review-cli"); // not "kicad-cli": the check loop puts a check off while it sees one that is not its own, of the tests beside this too
     crate::plat::tmp::exe(&cli, REVIEW_CLI);
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, std::env::current_exe().unwrap());
     c.args(["agents::tests::order::review_probe", "--exact", "--nocapture", "--test-threads=1"]).env("BP_REVIEW_PROBE", case).env("BP_REVIEW_DIR", &*d)
-        .env("BACKPLANE_KICAD_CLI", &cli).env("BACKPLANE_STOCK_KICAD_CLI", d.join("none")).env("BACKPLANE_PCBPARTS_URL", "http://127.0.0.1:9/mcp")
+        .env("BACKPLANE_KICAD_CLI", &cli).env("BACKPLANE_STOCK_KICAD_CLI", d.join("none")).env("BACKPLANE_PCBPARTS_URL", parts_service(case, &d).unwrap_or("http://127.0.0.1:9/mcp".into())).env("BACKPLANE_PARTS_GAP_MS", "0")
         .env("BACKPLANE_CHECKS_FREE_MB", if case == "memory" { "100" } else { "64000" }).env("BACKPLANE_REVIEW_WAIT_SECS", if ["never", "memory", "long"].contains(&case) { "4" } else { "300" }).env("BACKPLANE_CHECKS_NO_SCOPE", "1");
     let o = c.output().unwrap(); let out = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && out.contains("review_probe ... ok"), "{out}{}", String::from_utf8_lossy(&o.stderr));
@@ -333,6 +355,8 @@ fn review_case(case: &str) {
 #[cfg(unix)] #[test] fn a_review_does_not_wait_for_another_kicad_cli_and_a_background_check_does() { review_case("other") }
 #[cfg(unix)] #[test] fn an_order_does_not_run_a_good_drc_again_for_a_failed_erc() { review_case("erc") }
 #[cfg(unix)] #[test] fn a_review_does_not_take_a_drc_of_unsaved_edits() { review_case("unsaved") }
+#[cfg(unix)] #[test] fn a_review_asks_for_the_parts_while_its_checks_run_and_two_ask_once() { review_case("parts") }
+#[cfg(unix)] #[test] fn a_review_does_not_wait_long_for_a_silent_parts_service() { review_case("silent") }
 #[cfg(unix)] #[test] fn a_project_without_a_board_is_ordered_without_a_drc() { review_case("noboard") }
 
 #[tokio::test(flavor = "multi_thread")] async fn review_probe() {
@@ -375,6 +399,17 @@ fn review_case(case: &str) {
             assert_eq!(bom(&read("design-review.json")), 0);
             std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch)\n\t(symbol\n\t\t(lib_id \"lib:LDO\")\n\t\t(at 10 10 0)\n\t\t(unit 1)\n\t\t(in_bom yes)\n\t\t(on_board yes)\n\t\t(property \"Reference\" \"U1\")\n\t\t(property \"Value\" \"LDO\")\n\t)\n)\n").unwrap();
             review("full").await; assert_eq!(bom(&read("design-review.json")), 1, "the part the save added has no MPN");
+        }
+        "parts" | "silent" => {
+            crate::files::kicad::bompanel::start(&r.hub); crate::files::kicad::parts::start(&r.hub);
+            std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch)\n\t(symbol\n\t\t(lib_id \"lib:LDO\")\n\t\t(at 10 10 0)\n\t\t(unit 1)\n\t\t(in_bom yes)\n\t\t(on_board yes)\n\t\t(property \"Reference\" \"U1\")\n\t\t(property \"Value\" \"LDO\")\n\t\t(property \"MPN\" \"LDO-1\")\n\t)\n)\n").unwrap(); save("two");
+            let t = Instant::now(); tokio::join!(review("full"), review("order")); let took = t.elapsed();
+            let v = read("design-review.json"); assert_eq!(drc(&v), ["VER_two"]);
+            let pending = v["skipped"].as_array().unwrap().iter().any(|s| s == "BOM stock: lookup pending for U1");
+            let asked = std::fs::read_to_string(tmp.join("parts")).unwrap(); let n = |k: &str| asked.lines().filter(|l| *l == k).count();
+            if case == "silent" { assert!(pending, "{}", v["skipped"]); assert!(took < Duration::from_secs(20), "{took:?}"); assert_eq!(n("jlc_get_part"), 0) }
+            // the service answered only once the DRC had begun: a review that waited for it first had none of its answer
+            else { assert!(!pending, "{}", v["skipped"]); assert!(v["findings"].as_array().unwrap().iter().any(|f| f["rule"] == "bom_stock_low"), "3 in stock: {}", v["findings"]); assert_eq!(n("jlc_get_part"), 1, "{asked}") }
         }
         "during" => {
             let n = runs("pcb export"); std::fs::write(hold(n + 1), "").unwrap();

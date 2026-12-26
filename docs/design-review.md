@@ -23,7 +23,10 @@ the tool's answer: "must change", "should", "note".
   costs-more limits and the recommendation (tracks 0.127 mm, vias 0.3/0.45 mm).
 - `bom`: the BOM the hub publishes (`mgmt.bom.<digest>`, lane D's): an MPN on every placed line; with D's stock, lifecycle and library
   fields, out of stock or short at the order's quantity (must change), NRND (should), EOL (must change), extended parts (note). Lines not
-  checked yet are listed, never guessed; the parts service is never asked from here.
+  checked yet are listed, never guessed; the parts service is never asked from here. The lookups start with the
+  review and its other checks run meanwhile: it waits for them up to 20 s from its start (longer only while those checks still run), less
+  when lookups are paused by a rate limit, two calls in a row failed, or nothing at all was heard for 8 s. They go on behind it, and what
+  comes later is there for the next review. The hub log says how many lines stayed without an answer.
 - `outputs`: the newest Gerber set in `mfg/`: every copper layer of the board, the outline, both masks, the drill files, and their smallest
   tools against the fab's smallest hole (laser files against the microvia minimum). A full or order review also exports the saved board
   again and compares it with the set (review/fresh.rs): copper, masks and outline layer by layer (dates left out; a layer is known by its

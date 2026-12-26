@@ -209,10 +209,26 @@ fn session_unknown(code: u16, m: &[Value]) -> bool {
 }
 /// initialize and initialized: the session id, "" when the server gives none.
 async fn open_session(s: &Resolved) -> Result<String, String> {
-    let (code, sid, _, m) = post(s, "", &init()).await?; if code == 429 { return Err(rate_limited(&m)) } if !(200..300).contains(&code) { return Err(call_http_err(code)) }
+    let (code, sid, _, m) = send(s, "", &init()).await?; if code == 429 { return Err(rate_limited(&m)) } if !(200..300).contains(&code) { return Err(call_http_err(code)) }
     if let Some(e) = m.iter().find(|a| a["id"] == 1).and_then(|a| a.get("error")) { return Err(format!("initialize failed: {}", e["message"].as_str().unwrap_or(""))) }
-    let _ = post(s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+    let _ = send(s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
     Ok(sid)
+}
+
+/// How a server took the calls of `call_tool` lately: when it last answered a request at all, how many calls in a row it failed (none of
+/// them a rate limit or a tool's own error: those are answers), and when the last of these was.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Reach { pub heard: Option<Instant>, pub failed: u32, pub failed_at: Option<Instant> }
+static REACH: std::sync::Mutex<Vec<(String, Reach)>> = std::sync::Mutex::new(Vec::new());
+pub fn reach(url: &str) -> Reach { REACH.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == url).map(|x| x.1).unwrap_or_default() }
+fn note(url: &str, f: impl FnOnce(&mut Reach)) {
+    let mut m = REACH.lock().unwrap_or_else(|e| e.into_inner());
+    if !m.iter().any(|x| x.0 == url) { m.push((url.into(), Reach::default())); if m.len() > SESSION_URLS { m.remove(0); } }
+    if let Some(x) = m.iter_mut().find(|x| x.0 == url) { f(&mut x.1) }
+}
+/// `post` for `call_tool`: an answer of whatever kind is noted.
+async fn send(s: &Resolved, session: &str, body: &Value) -> Result<(u16, String, Option<String>, Vec<Value>), String> {
+    let r = post(s, session, body).await; if r.is_ok() { note(&s.url, |r| r.heard = Some(Instant::now())) } r
 }
 
 /// One tool call on a streamable-HTTP server, as a client of its own (the hub's parts lookups, kicad/parts.rs): tools/call on the URL's kept
@@ -225,26 +241,33 @@ pub async fn call_tool(url: &str, tool: &str, args: &Value) -> Result<Value, Str
     let go = async {
         let kept = sessions().get(url); let reused = kept.is_some();
         let mut sid = match kept { Some(k) => k, None => open_session(&s).await? };
-        let mut got = post(&s, &sid, &call).await;
+        let mut got = send(&s, &sid, &call).await;
         if reused && matches!(&got, Ok((code, _, _, m)) if session_unknown(*code, m)) {
             sessions().forget(url, &sid);
             sid = open_session(&s).await?;
-            got = post(&s, &sid, &call).await;
+            got = send(&s, &sid, &call).await;
         }
         let r = match got {
             Err(e) => Err(e),
             Ok((429, _, _, m)) => return Err(rate_limited(&m)), // the session is as good as before
             Ok((code, _, _, _)) if !(200..300).contains(&code) => Err(call_http_err(code)),
             Ok((_, _, _, m)) => match m.into_iter().find(|a| a["id"] == 2) {
-                Some(a) if a.get("error").is_none() => { sessions().keep(url, &sid); return tool_result(&a) }
-                Some(a) => tool_result(&a),
+                Some(a) if a.get("error").is_none() => { sessions().keep(url, &sid); return Ok(tool_result(&a)) }
+                Some(a) => Ok(tool_result(&a)),
                 None => Err("no answer to tools/call".into()),
             },
         };
         sessions().forget(url, &sid); // whatever went wrong, the next call starts anew
         r
     };
-    match tokio::time::timeout(std::time::Duration::from_secs(45), go).await { Ok(r) => r, Err(_) => Err("no answer in 45 s".into()) }
+    // Ok: the tool answered, an error of its own too; Err: the server or the way to it failed the call
+    let r = tokio::time::timeout(std::time::Duration::from_secs(45), go).await.unwrap_or_else(|_| Err("no answer in 45 s".into()));
+    match &r {
+        Ok(_) => note(url, |x| x.failed = 0),
+        Err(e) if retry_after(e).is_some() => {}
+        Err(_) => note(url, |x| { x.failed += 1; x.failed_at = Some(Instant::now()) }),
+    }
+    r?
 }
 /// A 429's error: "429 retry_after=<s>", the seconds the server asked for (its body's `retry_after`, any depth; 60 when it gave none).
 pub fn rate_limited(m: &[Value]) -> String {
@@ -412,6 +435,18 @@ mod tests {
         m.lock().unwrap().call = None; go().await.unwrap(); asked(&m);
         m.lock().unwrap().drop_calls = true; assert!(go().await.is_err()); assert_eq!(asked(&m).len(), 1);
         m.lock().unwrap().drop_calls = false; go().await.unwrap(); assert_eq!(asked(&m).len(), 3);
+    }
+    #[cfg(unix)] #[tokio::test] async fn failed_calls_in_a_row_are_counted_and_an_answer_starts_over() {
+        let m = std::sync::Arc::new(std::sync::Mutex::new(Mock::default())); let url = mock(m.clone()).await;
+        let go = || async { let _ = call_tool(&url, "t", &json!({})).await; reach(&url) };
+        assert!(reach(&url).heard.is_none()); let r = go().await; assert!(r.heard.is_some() && r.failed == 0 && r.failed_at.is_none(), "{r:?}");
+        m.lock().unwrap().call = Some((500, json!({}))); go().await; let r = go().await; assert_eq!(r.failed, 2); assert!(r.failed_at.is_some());
+        // a rate limit is no failure and no success; a tool's own error is an answer
+        m.lock().unwrap().call = Some((429, json!({}))); assert_eq!(go().await.failed, 2);
+        m.lock().unwrap().call = Some((200, json!({"error":{"message":"boom"}}))); assert_eq!(go().await.failed, 0);
+        // nobody there at all
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let gone = format!("http://{}/mcp", l.local_addr().unwrap()); drop(l);
+        for _ in 0..2 { assert!(call_tool(&gone, "t", &json!({})).await.is_err()) } let r = reach(&gone); assert!(r.failed == 2 && r.heard.is_none(), "{r:?}");
     }
     #[cfg(unix)] #[tokio::test] async fn a_server_without_session_ids_is_initialized_once() {
         let m = std::sync::Arc::new(std::sync::Mutex::new(Mock { no_ids: true, ..Default::default() })); let url = mock(m.clone()).await;
