@@ -65,11 +65,12 @@ pub fn begin() {
 
 pub fn name() -> &'static str { if je() { "jemalloc" } else { "the system's" } }
 
+// Never inlined: with link-time optimisation the choice was copied to every place that allocates, 10 MB of code.
 unsafe impl GlobalAlloc for Heap {
-    #[inline] unsafe fn alloc(&self, l: Layout) -> *mut u8 { if je() { Jemalloc.alloc(l) } else { System.alloc(l) } }
-    #[inline] unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if je() { Jemalloc.alloc_zeroed(l) } else { System.alloc_zeroed(l) } }
-    #[inline] unsafe fn dealloc(&self, p: *mut u8, l: Layout) { if je() { Jemalloc.dealloc(p, l) } else { System.dealloc(p, l) } }
-    #[inline] unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 { if je() { Jemalloc.realloc(p, l, n) } else { System.realloc(p, l, n) } }
+    #[inline(never)] unsafe fn alloc(&self, l: Layout) -> *mut u8 { if je() { Jemalloc.alloc(l) } else { System.alloc(l) } }
+    #[inline(never)] unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if je() { Jemalloc.alloc_zeroed(l) } else { System.alloc_zeroed(l) } }
+    #[inline(never)] unsafe fn dealloc(&self, p: *mut u8, l: Layout) { if je() { Jemalloc.dealloc(p, l) } else { System.dealloc(p, l) } }
+    #[inline(never)] unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 { if je() { Jemalloc.realloc(p, l, n) } else { System.realloc(p, l, n) } }
 }
 
 #[cfg(test)]
