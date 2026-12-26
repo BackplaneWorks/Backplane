@@ -225,7 +225,7 @@
     },
     "include_archived": {
      "type": "boolean",
-     "description": "Include notes older than 30 days. Defaults to false."
+     "description": "Include unpinned notes older than 30 days and unpinned facts and preferences older than 90 days. Defaults to false."
     }
    },
    "required": [
@@ -261,7 +261,7 @@
     },
     "include_archived": {
      "type": "boolean",
-     "description": "Include notes older than 30 days. Defaults to false."
+     "description": "Include unpinned notes older than 30 days and unpinned facts and preferences older than 90 days. Defaults to false."
     }
    },
    "required": []

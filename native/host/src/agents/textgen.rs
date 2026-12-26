@@ -68,9 +68,19 @@ pub fn is_limit(why: &str) -> bool { let l = why.to_lowercase(); l.contains("lim
 fn retry_delay(why: &str) -> Option<u64> {
     if is_limit(why) { return Some(3600) }
     let lower = why.to_ascii_lowercase();
+    if matches!(lower.as_str(), "no answer" | "no answer in 60 s") { return Some(180); }
     (lower.ends_with("(401)") || lower.starts_with("not logged in") ||
         lower.starts_with("invalid api key") || lower.contains("authentication_error")).then_some(600)
 }
+// A single empty answer can be transient. Track consecutive misses per
+// login generation, clearing the streak on success or a different error.
+fn login_delay(misses: &mut std::collections::BTreeSet<String>, key: String, failure: Option<&str>) -> Option<u64> {
+    let delay = failure.and_then(retry_delay);
+    if delay == Some(180) && misses.insert(key.clone()) { return None }
+    misses.remove(&key);
+    delay
+}
+
 fn login_key(id: &str, epoch: u64) -> String { format!("{id}:{epoch}") }
 /// Logins a one-shot found out (key `id:epoch`, "" the default login) and until when; in memory only: a restart tries them again.
 fn limited_logins() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> { static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = std::sync::OnceLock::new(); M.get_or_init(Default::default) }
@@ -165,7 +175,7 @@ impl Agents {
     }
     /// A one-shot on a Claude login that can take it, in the failover's order: the CLI's own login unless it is held (a limit a turn recorded, or one
     /// a one-shot met within the hour), then the named accounts, the one with the most allowance left first (settings/fallback.rs `pick_untried`).
-    /// One-shots skip a rate-limited login for an hour and a rejected login for ten minutes. `who` names the job in the hub's log. None when every login failed.
+    /// One-shots skip a rate-limited login for an hour and a rejected login for ten minutes. Two consecutive empty answers hold a login for three minutes. `who` names the job in the hub's log. None when every login failed.
     pub async fn shot_healthy(&self, model: &str, system: &str, input: &str, who: &str) -> Option<String> {
         let now = super::now_s();
         let (profiles, holds) = {
@@ -177,6 +187,8 @@ impl Agents {
         let default = holds.get("account.default.claude").and_then(|d| serde_json::from_str::<Value>(d).ok()).and_then(|d| d["id"].as_str().map(str::to_string)).unwrap_or_default();
         let order = healthy_order(&profiles, &|k: &str| holds.get(k).cloned().unwrap_or_default(), now, model, &out, &default);
         if order.is_empty() { eprintln!("{who}: every Claude login is out; asked again later"); return None }
+        static MISSES: std::sync::Mutex<std::collections::BTreeSet<String>> =
+            std::sync::Mutex::new(std::collections::BTreeSet::new());
         for (id, epoch) in order {
             let name = if id.is_empty() { "the default login".to_string() } else { profiles.iter().find(|p| p["id"] == id.as_str()).and_then(|p| p["label"].as_str()).unwrap_or("an account").to_string() };
             let via = if id.is_empty() { Launch::default() } else {
@@ -184,13 +196,17 @@ impl Agents {
                 match mgr.launch_plan(&id, &epoch.to_string(), "claude").await { Ok(pl) => Launch { program: Some(pl.program), args: pl.args, env: pl.env }, Err(e) => { eprintln!("{who}: {name} cannot run it ({e})"); continue } }
             };
             match self.shot_r("claude", model, system, input, &via).await {
-                Ok(a) => return Some(a),
+                Ok(a) => {
+                    login_delay(&mut MISSES.lock().unwrap(), login_key(&id, epoch), None);
+                    return Some(a)
+                },
                 Err(e) => {
                     eprintln!("{who}: {name} gave nothing: {e}");
-                    if let Some(delay) = retry_delay(&e) {
+                    let key = login_key(&id, epoch);
+                    if let Some(delay) = login_delay(&mut MISSES.lock().unwrap(), key.clone(), Some(&e)) {
                         let until = super::now_s() + delay;
                         let mut holds = limited_logins().lock().unwrap();
-                        let hold = holds.entry(login_key(&id, epoch)).or_default();
+                        let hold = holds.entry(key).or_default();
                         *hold = (*hold).max(until);
                     }
                 }
@@ -334,4 +350,20 @@ mod tests {
         let x = args("codex", "", "SYS"); assert_eq!(x.last().unwrap(), "-"); assert!(!x.iter().any(|a| a.contains("SYS")), "the instructions go on stdin: {x:?}");
         assert!(x.contains(&"--ephemeral".to_string()) && !x.contains(&"-m".to_string()));
     }
+}
+
+#[test]
+fn audit_timeouts_have_a_short_hold() {
+    for error in ["no answer", "no answer in 60 s"] {
+        assert!(matches!(retry_delay(error), Some(120..=300)));
+    }
+    assert_eq!(retry_delay("network offline"), None);
+    let mut misses = Default::default();
+    let mut delay = |epoch, error| login_delay(&mut misses, login_key("a", epoch), error);
+    assert_eq!(delay(1, Some("no answer")), None);
+    assert_eq!(delay(2, Some("no answer")), None);
+    assert_eq!(delay(1, None), None);
+    assert_eq!(delay(1, Some("no answer in 60 s")), None);
+    assert_eq!(delay(1, Some("no answer")), Some(180));
+    assert_eq!(delay(2, Some("no answer in 60 s")), Some(180));
 }

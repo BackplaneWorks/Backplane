@@ -707,6 +707,14 @@ impl World {
                         self.settings.remove(k);
                     } else {
                         self.settings.insert(k.into(), v.into());
+                        // Bound the projection on replay as well as on new deliveries.
+                        if let Some((bot, _)) = k.strip_prefix("triage.audit.").and_then(|s| s.split_once('.')) {
+                            let mut keys = self.settings.keys_with_prefix(&format!("triage.audit.{bot}."));
+                            if keys.len() > 32 {
+                                keys.sort_unstable();
+                                for key in &keys[..keys.len()-32] { self.settings.remove(key); }
+                            }
+                        }
                     }
                 }
             }

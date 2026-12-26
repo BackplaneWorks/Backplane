@@ -117,9 +117,9 @@ impl Bots {
             if private {
                 let snap = self.hub.model().await.thread_ents_snap(&owner_thread, 0);
                 let recent = super::run::hydrate_recent_messages_async(self.hub.store.clone(), owner_thread.clone(), snap).await;
-                context = triage_context_from(&owner_thread, &recent, &audit) + &pref_block(&refs);
+                context = triage_context_from(&owner_thread, &recent, &audit) + &pref_block(&refs, now);
             } else if !audit.trim().is_empty() {
-                context = format!("{}{}{}", T::ASSESS[0], audit.chars().take(8000).collect::<String>(), T::ASSESS[1]);
+                context = format!("{}{}{}", T::ASSESS[0], audit, T::ASSESS[1]);
             }
         }
         [memory, index, context].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")

@@ -7,7 +7,9 @@ const STOP: &[&str] = &[
     "to", "of", "in", "on", "at", "is", "it", "be", "or", "as", "we", "my", "so", "no", "if", "do",
     "by", "an", "up", "go", "the", "and", "for", "you", "your", "with", "that", "this", "are",
     "was", "can", "will", "what", "how", "please", "from", "have", "not", "but", "about", "into",
-    "our", "any", "all",
+    "our", "any", "all", "working", "system", "currently", "using", "does", "did", "has",
+    "had", "been", "just", "really", "make", "want", "need", "right", "now", "also", "still",
+    "check", "status", "would", "could", "should", "there", "here", "doing", "get", "then",
 ];
 
 fn tokens(s: &str) -> impl Iterator<Item = String> + '_ {
@@ -18,7 +20,17 @@ fn tokens(s: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 pub fn archived(m: &Mem, now: u64) -> bool {
-    m.kind == "note" && now.saturating_sub(m.updated) > 30 * 86400
+    if m.pinned || m.kind == "user" { return false }
+    let days = match m.kind.as_str() {
+        "note" => 30,
+        "pref" | "fact" => 90,
+        _ => return false,
+    };
+    now.saturating_sub(m.updated) > days * 86400
+}
+
+pub fn preference(m: &Mem) -> bool {
+    m.kind == "pref" || m.key.starts_with("pref.")
 }
 
 // Only conflate simple plurals. Never expand short technical terms into prefixes.
@@ -71,7 +83,7 @@ fn for_each_token(s: &str, mut f: impl FnMut(&str)) {
 /// BM25 (k1=1.2, b=0.75) with title/tag weighting and an exact-token bonus.
 /// Keep only query terms in the per-document frequency maps. Sorted terms and a
 /// key tie-break make the ordering independent of the memory map's iteration order.
-pub fn rank<'a>(ms: &[&'a Mem], query: &str) -> Vec<(f64, &'a Mem)> {
+pub fn rank<'a>(ms: &[&'a Mem], query: &str, now: u64) -> Vec<(f64, &'a Mem)> {
     let words: BTreeSet<_> = tokens(query).collect();
     let terms: crate::state::FastMap<&str, usize> = words
         .iter()
@@ -135,7 +147,8 @@ pub fn rank<'a>(ms: &[&'a Mem], query: &str) -> Vec<(f64, &'a Mem)> {
                     idf * (2.2 * tf as f64 / (tf as f64 + norm) + if exact { 0.4 } else { 0.0 })
                 })
                 .sum();
-            (score, m)
+            let age = if m.pinned || m.kind == "user" { 0 } else { now.saturating_sub(m.updated) };
+            (score / (1.0 + age as f64 / (30.0 * 86400.0)), m)
         })
         .collect();
     out.sort_by(|a, b| {
@@ -159,10 +172,12 @@ pub fn guidance(ms: &[&Mem], key: &str, kind: &str, text: &str) -> String {
         let q = keys(key);
         let mut similar: Vec<_> = ms
             .iter()
-            .filter(|m| m.kind == kind)
+            .filter(|m| m.kind == kind || (key.starts_with("pref.") && preference(m)))
             .filter_map(|m| {
                 let other = keys(&m.key);
-                (5 * q.intersection(&other).count() > 3 * q.union(&other).count())
+                let common = q.intersection(&other).count();
+                let union = q.len() + other.len() - common;
+                (5 * common > 3 * union || (common >= 3 && 2 * common >= union))
                     .then_some(m.key.as_str())
             })
             .collect();
@@ -202,9 +217,9 @@ pub fn block(ms: &[&Mem], text: &str, now: u64, project: &str, name: &str) -> St
     } else {
         format!("{text} {name} {project}")
     };
-    for (score, m) in rank(&eligible, &query) {
+    for (score, m) in rank(&eligible, &query, now) {
         let scoped = m.scope.starts_with("project:");
-        if matches!(m.kind.as_str(), "user" | "pref") {
+        if m.kind == "user" || preference(m) {
             standing.push((priority(m), scoped || score > 0.0, m));
         } else if score > 0.0 || scoped {
             recalled.push(m);
@@ -224,10 +239,17 @@ pub fn block(ms: &[&Mem], text: &str, now: u64, project: &str, name: &str) -> St
         ("recalled_memory", 4000, recalled),
     ] {
         out.push_str(&format!("<{tag}>\n"));
+        let mut skips = 0;
         for m in list {
-            let line = super::mail::route::mem_line(m);
+            let mut line = super::mail::route::mem_line(m);
+            if tag == "recalled_memory" && line.chars().nth(600).is_some() {
+                line = line.chars().take(599).collect();
+                line.push('…');
+            }
             let len = line.chars().count() + 1;
             if len > room {
+                skips += 1;
+                if skips > 2 { break; }
                 continue;
             }
             room -= len;
@@ -285,13 +307,14 @@ mod tests {
             "pref.rf",
             "project.local",
             "project.match",
+            "fact.rf",
             "project.fresh",
             "<memory_index>Showing",
             "49 total",
         ] {
             assert!(block.contains(word), "{word}")
         }
-        for word in ["project.stale", "pref.oversize", "fact.rf"] {
+        for word in ["project.stale", "pref.oversize"] {
             assert!(!block.contains(word), "{word}")
         }
         for (tag, max) in [("standing_rules", 6000), ("recalled_memory", 4000)] {
@@ -305,5 +328,44 @@ mod tests {
             assert!(body.chars().count() <= max && !body.is_empty());
         }
         assert!(!super::block(&refs, "scoped", now, "p2", "").contains("project.local"));
+    }
+
+    #[test]
+    fn audit_age_weight_exemptions_and_meta_words() {
+        let now = 4_000_000;
+        let recent = mem("a", "fact", "memory", now);
+        let old = mem("b", "fact", "memory", now - 30 * 86400);
+        let mut pinned = old.clone();
+        pinned.pinned = true;
+        let user = mem("c", "user", "memory", old.updated);
+        let ranked = rank(&[&recent, &old, &pinned, &user], "memory", now);
+        assert_eq!(ranked[0].0, ranked[2].0);
+        assert!(ranked[3].0 < ranked[2].0);
+        assert_eq!(tokens("How's the memory system working? currently using does did has had been just really make want need right now also still check status").collect::<Vec<_>>(),["memory"]);
+    }
+
+    #[test]
+    fn audit_archiving_duplicate_keys_and_misclassified_rules() {
+        let now = 100 * 86400;
+        let mut m = mem("pref.claude-opus-direct", "fact", "choose provider", 1);
+        assert!(archived(&m, now));
+        m.pinned = true;
+        assert!(!archived(&m, now));
+        assert!(block(&[&m], "", now, "", "").contains(&m.key));
+        assert!(guidance(&[&m], "pref.claude-opus-provider", "pref", "").contains(&m.key));
+        assert!(!archived(&mem("x", "user", "y", 1), now));
+        assert!(archived(&mem("x", "pref", "y", 1), now));
+    }
+
+    #[test]
+    fn audit_caps_recalled_notes_and_stops_packing_after_misses() {
+        let huge = mem("mega", "note", &"target ".repeat(450), 20);
+        let rendered = block(&[&huge], "target", 20, "", "");
+        assert!(rendered.contains("…") && rendered.chars().count() < 900);
+        let mut rules: Vec<_> = (0..16)
+            .map(|i| mem(&format!("pref.{i}"), "pref", &"x".repeat(500), 20))
+            .collect();
+        rules.push(mem("pref.stale", "pref", "short", 1));
+        assert!(!block(&rules.iter().collect::<Vec<_>>(), "", 20, "", "").contains("pref.stale"));
     }
 }
