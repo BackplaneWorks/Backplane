@@ -550,7 +550,7 @@ pub async fn sync_pull(
 /// Put what a pull has ready on disk: removals (`None`) first, then the fetched files. In `PullMode::Merge` a file SolidCraft has unsaved now, or whose
 /// bytes are no longer those of the last pull, stays as it is and becomes a conflict. If SolidCraft cannot answer nothing is touched, and the error
 /// makes the caller pull again. The disk is looked at only when a file's turn comes: after a rename in upper/lower case only, a disk that ignores case
-/// answers for the new name with the old file until that one is removed.
+/// answers for the new name with the old file until that one is removed. The folders are not flushed here: the caller does that once, before it saves the record.
 async fn put(dir: &Path, mode: PullMode, ready: Vec<(String, Option<Vec<u8>>)>, remote: &BTreeMap<String, ManifestEntry>, meta: &mut SyncMeta, conflicts: &mut Vec<ConflictEntry>, done: &mut Vec<String>) -> Result<(), String> {
     if ready.is_empty() { return Ok(()) }
     let merge = mode == PullMode::Merge;
@@ -567,7 +567,7 @@ async fn put(dir: &Path, mode: PullMode, ready: Vec<(String, Option<Vec<u8>>)>, 
             (rel, tokio::task::spawn_blocking(move || {
                 if open { return Ok(Some("unsaved local edit")) }
                 if merge && std::fs::read(&path).is_ok_and(|b| Some(farblob::sha256_hex(&b)) != base) { return Ok(Some("")) }
-                match bytes { Some(b) => syncsafe::write_atomic(&path, &b)?, None => { let _ = std::fs::remove_file(&path); } }
+                match bytes { Some(b) => syncsafe::write_unflushed(&path, &b)?, None => { let _ = std::fs::remove_file(&path); } }
                 Ok::<_, std::io::Error>(None)
             }))
         }).collect();
@@ -625,6 +625,7 @@ pub async fn sync_pull_with_unsaved(
     let mut ready = Vec::<(String, Option<Vec<u8>>)>::new();
     let mut conflicts = Vec::<ConflictEntry>::new();
     let mut to_download = Vec::<ManifestEntry>::new();
+    let mut folders = syncsafe::Folders::default();
 
     for rel in all_rels {
         let base = meta.bases.get(&rel).map(String::as_str);
@@ -646,6 +647,7 @@ pub async fn sync_pull_with_unsaved(
         match decision {
             syncsafe::Decision::InSync => {
                 if let Some(sha) = remote_sha {
+                    if base != Some(sha) { folders.found(&dir, &rel) }
                     meta.bases.insert(rel, sha.to_string());
                 } else {
                     meta.bases.remove(&rel);
@@ -666,6 +668,7 @@ pub async fn sync_pull_with_unsaved(
                     continue;
                 }
                 if let Some(entry) = remote_ent {
+                    folders.writes(&dir, &rel);
                     to_download.push(entry.clone());
                 } else {
                     ready.push((rel, None));
@@ -731,13 +734,14 @@ pub async fn sync_pull_with_unsaved(
     // what arrived before a failure is kept too
     let last = put(&dir, mode, ready, &remote_map, &mut meta, &mut conflicts, &mut done).await;
     if let Some(e) = failed.or(last.err()) {
-        let _ = save_meta(&dir, &meta);
+        match folders.flush().await { Ok(()) => { let _ = save_meta(&dir, &meta); } Err(why) => eprintln!("solidcraft: the record of a pull was not saved: {why}") }
         return Err(e);
     }
     done.sort();
     let (updated, removed): (Vec<String>, Vec<String>) = done.into_iter().partition(|rel| remote_map.contains_key(rel));
 
     meta.conflicts = conflicts.clone();
+    folders.flush().await?;
     save_meta(&dir, &meta).map_err(|e| e.to_string())?;
     Ok(json!({
         "dir": dir.to_string_lossy(),
@@ -1435,6 +1439,27 @@ mod tests {
         let v = sync_pull(&hub, &link, "p1", PullMode::Discard).await.unwrap();
         assert_eq!((all(&here), v["conflicts"].clone()), (["owner v2", "owner v2", "owner v2", ""].map(String::from), json!([])), "Reload still takes the owner's");
         super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
+    }
+
+    /// The folder flushes of a pull are counted by folder, not by file, and come before its record; a pull whose flush fails leaves the record as it was, says
+    /// so, and the next one ends without a conflict.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pull_flushes_each_folder_once_before_its_record() {
+        use crate::files::syncsafe::tests::{flushed, BAD};
+        let (_keep, hub, link, own, here) = pulled("sc-flush", &["a.sc"]).await; let root = here.parent().unwrap();
+        let pull = || sync_pull(&hub, &link, "p1", PullMode::Merge);
+        assert_eq!(flushed(root), ["", "", "mech"], "the first pull made the folder");
+        for i in 0..20 { std::fs::write(own.join(format!("f{i}.sc")), format!("{i}")).unwrap() }
+        let v = pull().await.unwrap(); assert_eq!((v["pulled"].as_u64(), flushed(root)), (Some(20), ["", "mech"].map(String::from).to_vec()), "{v}");
+        // what a killed pull left: the files are here, the record knows nothing of them
+        std::fs::remove_file(root.join(META_FILE)).unwrap(); let v = pull().await.unwrap();
+        assert_eq!((v["pulled"].as_u64(), v["conflicts"].clone(), flushed(root)), (Some(0), json!([]), ["", "", "mech"].map(String::from).to_vec()), "{v}");
+        let before = load_meta(root, &link, "p1").bases; BAD.lock().unwrap().push(here.clone()); std::fs::write(own.join("a.sc"), b"v2").unwrap();
+        let why = pull().await.unwrap_err(); assert!(why.contains("could not flush"), "{why}");
+        assert_eq!(load_meta(root, &link, "p1").bases, before, "the record stays");
+        BAD.lock().unwrap().retain(|d| *d != here); let v = pull().await.unwrap();
+        assert_eq!((v["conflicts"].clone(), std::fs::read(here.join("a.sc")).unwrap()), (json!([]), b"v2".to_vec()), "{v}");
+        assert_ne!(load_meta(root, &link, "p1").bases, before);
     }
 
     /// A rename on the owner in upper/lower case only, both ways, leaves one file with the owner's bytes; with the old name open and unsaved the old file

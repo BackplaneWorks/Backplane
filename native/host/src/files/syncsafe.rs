@@ -41,15 +41,56 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 /// Write `bytes` to `path` so that a reader (the editor, a watcher, a manifest) sees the old file or the new one, never part of one: a
 /// temporary file beside it (its own name: two writes into one folder never share one), flushed, renamed over, the folder flushed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_unflushed(path, bytes)?;
+    let _ = sync_dir(folder(path));
+    Ok(())
+}
+
+fn folder(path: &Path) -> &Path { path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")) }
+
+/// `write_atomic` without the flush of the folder: for a pull of many files, which flushes each folder once (`Folders`).
+pub fn write_unflushed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = folder(path);
     std::fs::create_dir_all(dir)?;
     let name = path.file_name().map_or_else(|| "f".into(), |n| n.to_string_lossy().into_owned());
     let tmp = dir.join(format!(".{name}.bp-tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     let r = (|| { let mut f = std::fs::File::create(&tmp)?; f.write_all(bytes)?; f.sync_all()?; drop(f); crate::plat::fs::rename(&tmp, path) })();
-    if r.is_err() { let _ = std::fs::remove_file(&tmp); return r }
-    let _ = crate::plat::fs::sync_dir(dir);
-    Ok(())
+    if r.is_err() { let _ = std::fs::remove_file(&tmp); }
+    r
+}
+
+fn sync_dir(d: &Path) -> std::io::Result<()> {
+    #[cfg(test)] { tests::FLUSHED.lock().unwrap().push(d.to_path_buf()); if tests::BAD.lock().unwrap().iter().any(|b| b == d) { return Err(std::io::Error::other("no")) } }
+    crate::plat::fs::sync_dir(d)
+}
+
+/// The folders one pull has to flush before it saves its record. The record must never name a version whose file name is not on the disk yet:
+/// after a power cut the old bytes under a new base would look like the person's own edit and be sent over the owner's.
+#[derive(Default)]
+pub struct Folders(std::collections::BTreeSet<PathBuf>);
+impl Folders {
+    /// `rel` of `root` is about to be written: its folder, and for each folder not made yet the one it will be in.
+    pub fn writes(&mut self, root: &Path, rel: &str) { self.add(root, rel, |d| !d.exists()) }
+    /// `rel` is there already and only the record moves to it. A pull that was killed may have left it, so nothing above it is known to be flushed.
+    pub fn found(&mut self, root: &Path, rel: &str) { self.add(root, rel, |_| true) }
+    fn add(&mut self, root: &Path, rel: &str, up: impl Fn(&Path) -> bool) {
+        let path = root.join(rel); let mut d = folder(&path);
+        loop {
+            self.0.insert(d.to_path_buf());
+            match d.parent() { Some(p) if d != root && up(d) => d = p, _ => break }
+        }
+    }
+    /// Each folder once, off the async threads. One that is gone holds no file to keep, and a disk that cannot flush a folder is left at that, as `write_atomic` does.
+    pub async fn flush(self) -> Result<(), String> {
+        use std::io::ErrorKind::{InvalidInput, NotFound, Unsupported};
+        tokio::task::spawn_blocking(move || {
+            for d in self.0 {
+                match sync_dir(&d) { Err(e) if !matches!(e.kind(), NotFound | InvalidInput | Unsupported) => return Err(format!("could not flush {} to the disk: {e}", d.display())), _ => {} }
+            }
+            Ok(())
+        }).await.map_err(|e| e.to_string())?
+    }
 }
 
 /// Whether `name` is one of `write_atomic`'s temporary files (a manifest never lists one, a watcher never sends one).
@@ -111,9 +152,35 @@ pub fn remote_holder(link: &str, asked: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use Decision::*;
+    /// Every flush of a folder in this process, and the folders whose flush fails.
+    pub static FLUSHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    pub static BAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    /// The folder flushes under `root` since the last question, as paths from there, sorted.
+    pub fn flushed(root: &Path) -> Vec<String> {
+        let mut out = vec![];
+        FLUSHED.lock().unwrap().retain(|d| match d.strip_prefix(root) { Ok(r) => { out.push(r.to_string_lossy().replace('\\', "/")); false } Err(_) => true });
+        out.sort(); out
+    }
+
+    #[tokio::test] async fn a_pull_flushes_a_folder_once_and_every_other_write_its_own() {
+        let d = crate::plat::tmp::dir("syncsafe-folders"); std::fs::create_dir_all(d.join("old/x")).unwrap();
+        let mut f = Folders::default();
+        for rel in ["a", "old/x/1", "old/x/2", "new/y/1", "new/y/2"] { f.writes(&d, rel) }
+        for rel in ["a", "old/x/1", "old/x/2", "new/y/1", "new/y/2"] { write_unflushed(&d.join(rel), b"x").unwrap() }
+        assert_eq!(flushed(&d), [""; 0], "writing flushes no folder");
+        f.flush().await.unwrap();
+        assert_eq!(flushed(&d), ["", "new", "new/y", "old/x"], "each that got a file, and a new one's parent");
+        let mut f = Folders::default(); f.found(&d, "new/y/1"); f.writes(&d, "gone/1"); f.flush().await.unwrap();
+        assert_eq!(flushed(&d), ["", "gone", "new", "new/y"], "all above a file that was found; one that is not there is no error");
+        BAD.lock().unwrap().push(d.join("old/x")); let mut f = Folders::default(); f.writes(&d, "old/x/1");
+        assert!(f.flush().await.unwrap_err().contains("could not flush"));
+        flushed(&d); for i in 0..3 { write_atomic(&d.join(format!("new/{i}")), b"x").unwrap() }
+        write_all_or_none(&[(d.join("new/3"), vec![]), (d.join("new/4"), vec![])]).unwrap();
+        assert_eq!(flushed(&d), ["new"; 5], "a write outside a pull still flushes its folder at once");
+    }
 
     #[test] fn three_way_never_loses_a_side_that_changed() {
         let (a, b, c) = (Some("a"), Some("b"), Some("c"));

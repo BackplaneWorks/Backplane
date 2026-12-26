@@ -488,6 +488,7 @@ pub enum Pull {
 /// One remote file into the mirror (by hash, checked). Files up to [`SINGLE_SHOT_PULL_MAX`] are fetched in a
 /// single `/far/ws` round-trip (eliminating 12+ serial 128 KiB piece hops for typical PCBs/schematics), falling
 /// back transparently to chunked `farblob::download` for larger files or errors.
+/// The folder is not flushed here: the caller does that once for all files, before it saves the record.
 /// `held` is asked when the bytes are here, right before the file is replaced: true leaves the file as it is, and the answer is Ok(false).
 async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &ManifestEntry, local_path: &Path, held: impl Fn() -> bool) -> Result<bool, String> {
     let p = json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256});
@@ -512,7 +513,7 @@ async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &Manife
             .map_err(|e| format!("fetch {}: {e}", entry.rel))?
     };
     if held() { return Ok(false) }
-    syncsafe::write_atomic(local_path, &bytes).map_err(|e| e.to_string())?;
+    syncsafe::write_unflushed(local_path, &bytes).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -624,6 +625,7 @@ pub async fn sync_pull_with_unsaved(
     let remote: BTreeMap<String, String> = manifest.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect();
     let (mut pulled, mut removed, mut unchanged, mut pending) = (0usize, 0usize, 0usize, 0usize);
     let mut conflicts = Vec::new();
+    let mut folders = syncsafe::Folders::default();
     let manifest_by_rel: HashMap<&str, &ManifestEntry> = manifest.iter().map(|e| (e.rel.as_str(), e)).collect();
     let mut to_fetch: Vec<ManifestEntry> = Vec::new();
     let conflict = |rel: &str, meta: &SyncMeta| ConflictEntry { rel: rel.into(), base_sha256: meta.bases.get(rel).cloned().unwrap_or_default(), remote_sha256: remote.get(rel).cloned().unwrap_or_default() };
@@ -634,14 +636,14 @@ pub async fn sync_pull_with_unsaved(
     for (rel, d) in plan_pull(&meta.bases, &local, &remote, mode) {
         match d {
             Decision::InSync => {
-                match remote.get(&rel) { Some(sha) => { meta.bases.insert(rel, sha.clone()); } None => { meta.bases.remove(&rel); } }
+                match remote.get(&rel) { Some(sha) => { if meta.bases.get(&rel) != Some(sha) { folders.found(&dir, &rel) } meta.bases.insert(rel, sha.clone()); } None => { meta.bases.remove(&rel); } }
                 unchanged += 1;
             }
             // a file to fetch is looked at on disk right before its write, not here: after a rename in upper/lower case only, a disk that ignores
             // case still answers for the new name with the old file, which goes further down this list
             Decision::TakeRemote if open(&rel) || !remote.contains_key(&rel) && touched(&rel, meta.bases.get(&rel)) => conflicts.push(conflict(&rel, &meta)),
             Decision::TakeRemote => match manifest_by_rel.get(rel.as_str()) {
-                Some(entry) => to_fetch.push((*entry).clone()),
+                Some(entry) => { folders.writes(&dir, &rel); to_fetch.push((*entry).clone()) }
                 None => { let _ = std::fs::remove_file(dir.join(&rel)); meta.bases.remove(&rel); removed += 1; }
             },
             Decision::PushLocal => pending += 1,
@@ -682,12 +684,13 @@ pub async fn sync_pull_with_unsaved(
         }
         if let Some(e) = first_err {
             // what was fetched before the failure is recorded, or the next pull would take those files for local edits
-            let _ = save_meta(&dir, &meta);
+            match folders.flush().await { Ok(()) => { let _ = save_meta(&dir, &meta); } Err(why) => eprintln!("kicad: the record of a pull was not saved: {why}") }
             if pulled > 0 { super::watch::notify_dir(hub, &dir); }
             return Err(e);
         }
     }
     meta.conflicts = conflicts.clone();
+    folders.flush().await?;
     save_meta(&dir, &meta).map_err(|e| e.to_string())?;
     if pulled > 0 || removed > 0 {
         super::watch::notify_dir(hub, &dir);
