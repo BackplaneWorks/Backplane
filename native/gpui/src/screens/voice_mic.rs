@@ -94,7 +94,8 @@ if [ -e "$here/deaf" ]; then while :; do head -c 6400 /dev/zero || exit; sleep 0
 (while :; do head -c 6400 /dev/zero || exit; sleep 0.2; done) & b=$!
 cat > /dev/null; kill $b
 "#;
-    fn on(d: &Path) -> bool { let Ok(p) = std::fs::read_to_string(d.join("pid")) else { return false }; std::fs::read_to_string(format!("/proc/{}/stat", p.trim())).is_ok_and(|s| !s.contains(") Z ")) }
+    /// The recorder runs. One that has ended is a zombie (Z) until its parent looks, and for a moment X while it is cleared away.
+    fn on(d: &Path) -> bool { let Ok(p) = std::fs::read_to_string(d.join("pid")) else { return false }; std::fs::read_to_string(format!("/proc/{}/stat", p.trim())).is_ok_and(|s| ![") Z ", ") X ", ") x "].iter().any(|e| s.contains(e))) }
 
     /// Only a fault waits this long, however slow the machine: a microphone that stays on stays on for good.
     const STUCK: Duration = Duration::from_secs(120);
@@ -124,8 +125,9 @@ cat > /dev/null; kill $b
         }).collect();
         let bad: Vec<String> = kids.into_iter().filter_map(|(case, k)| { let o = k.wait_with_output().unwrap(); let e = String::from_utf8_lossy(&o.stderr).lines().filter(|l| !l.starts_with("GPUI_")).collect::<Vec<_>>().join("\n");
             let bin = tmp.join(format!("h{}", CASES.iter().position(|c| c == case).unwrap())).join("bin");
-            let t0 = Instant::now(); while on(&bin) && t0.elapsed() < STUCK { std::thread::sleep(Duration::from_millis(50)) } // the app is gone: the recorder must be too
-            (on(&bin) || !o.status.success() || !String::from_utf8_lossy(&o.stdout).contains("MIC OFF")).then(|| format!("{case}: {} {e}", o.status)) }).collect();
+            let t0 = Instant::now(); let left = loop { if !on(&bin) { break false } if t0.elapsed() > STUCK { break true } std::thread::sleep(Duration::from_millis(50)) }; // the app is gone: the recorder must be too
+            let said = String::from_utf8_lossy(&o.stdout).contains("MIC OFF");
+            (left || !o.status.success() || !said).then(|| format!("{case}: {}, the recorder {}, the case {} {e}", o.status, if left { "runs" } else { "is gone" }, if said { "went to its end" } else { "did not get to its end" })) }).collect();
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
