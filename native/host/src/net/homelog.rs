@@ -310,19 +310,21 @@ mod tests {
     struct Bad { to: Mutex<Arc<Hub>>, calls: AtomicUsize, at_once: AtomicUsize, most: AtomicUsize, biggest: AtomicUsize, lost: AtomicUsize, every: usize, restart_at: Vec<usize>, spoil: bool }
     impl Bad { fn to(h: &Arc<Hub>, every: usize, restart_at: Vec<usize>) -> Arc<Bad> { Arc::new(Bad { to: Mutex::new(h.clone()), calls: 0.into(), at_once: 0.into(), most: 0.into(), biggest: 0.into(), lost: 0.into(), every, restart_at, spoil: false }) } }
     struct Route(Arc<Bad>);
+    /// One call on the way, until it is answered or its sender drops it (`send` drops those left when the other hub was restarted).
+    struct OnWay<'a>(&'a AtomicUsize);
+    impl Drop for OnWay<'_> { fn drop(&mut self) { self.0.fetch_sub(1, SeqCst); } }
     impl FarRouter for Route {
         fn wants(&self, _: &str, _: &Value) -> bool { false }
         fn call<'a>(&'a self, _: &'a Arc<Hub>, _: u64, _: &'a Value, _: &'a str, _: &'a Value) -> Fut<'a, Vec<Value>> { Box::pin(async { vec![] }) }
         fn raw<'a>(&'a self, _: &'a Arc<Hub>, _: &'a str, m: &'a str, p: &'a Value) -> Fut<'a, (u16, String)> {
             Box::pin(async move {
                 let b = &self.0; let k = b.calls.fetch_add(1, SeqCst) + 1; b.biggest.fetch_max(json!({"id":0,"m":m,"p":p}).to_string().len(), SeqCst);
-                b.most.fetch_max(b.at_once.fetch_add(1, SeqCst) + 1, SeqCst);
+                b.most.fetch_max(b.at_once.fetch_add(1, SeqCst) + 1, SeqCst); let _way = OnWay(&b.at_once);
                 tokio::time::sleep(Duration::from_millis((k as u64 * 7) % 23)).await; // any order
                 // restarted: what it held in memory is gone, its files are as they were
                 if b.restart_at.contains(&k) { let h = b.to.lock().unwrap().clone(); *h.home_move.intake.lock().await = None; *h.home_move.seen.lock().unwrap() = None; }
                 let hub = b.to.lock().unwrap().clone(); let bad = b.every > 0 && k % b.every == 0; if bad { b.lost.fetch_add(1, SeqCst); }
-                let r = if bad && k % (2 * b.every) == 0 { (0, String::new()) } else { let mut p = p.clone(); if b.spoil && p["end"].is_u64() { p["hash"] = json!("x") } let v = super::super::serve(&hub, "L", m, &p).await; if bad { (0, String::new()) } else { (200, v.to_string()) } };
-                b.at_once.fetch_sub(1, SeqCst); r
+                if bad && k % (2 * b.every) == 0 { (0, String::new()) } else { let mut p = p.clone(); if b.spoil && p["end"].is_u64() { p["hash"] = json!("x") } let v = super::super::serve(&hub, "L", m, &p).await; if bad { (0, String::new()) } else { (200, v.to_string()) } }
             })
         }
     }
