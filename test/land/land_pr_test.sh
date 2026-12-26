@@ -123,7 +123,7 @@ echo '<html>2' > "$LANE/web/dist/index.html"; g commit -qam "web/dist only"
 gland > "$T/o20"; rc=$?; [ $rc = 0 ] && [ ! -s "$T/cargolog" ] && grep -q "host: web/dist only: every file it names is there; no build" "$T/o20"; ok $? "a web/dist-only PR builds nothing (the hub embeds web/dist), and lands (rc $rc)"
 mkdir -p "$LANE/native/gpui/src"; echo 'fn g() {}' > "$LANE/native/gpui/src/g.rs"; g add -A; g commit -qm "gpui: g"
 gland > "$T/o21"; rc=$?; [ $rc = 0 ] && [ "$(cut -d' ' -f1 "$T/cargolog" | sort -u | tr '\n' ' ')" = "gpui wincheck " ] && grep -q -x "wincheck gpui" "$T/cargolog"; ok $? "a gpui PR: the gpui crate alone, its Windows check too (rc $rc)"
-grep -q -x "gpui check --locked --offline --features cef,dev-profile --tests" "$T/cargolog" && grep -q "gate: passed in .*gpui: with the browser engine [0-9]*s" "$T/o21"; ok $? "a gpui PR is checked with the browser engine"
+grep -q -x "gpui check --locked --offline --features cef --tests" "$T/cargolog" && grep -q "gate: passed in .*gpui: with the browser engine [0-9]*s" "$T/o21"; ok $? "a gpui PR is checked with the browser engine"
 ! grep -q "browser engine" "$T/o19" "$T/o18"; ok $? "a PR that does not touch gpui is not"
 # 21a. the engine's check: red for the PR's own error; an engine that cannot be fetched is asked for twice, said in the summary, and fails nothing
 printf '#!/bin/sh\necho "$(basename "$PWD") $*" >> %s\ncase "$*" in *cef*) cat "$SAYS"; exit 101;; esac\nexit 0\n' "$T/cargolog" > "$T/engcargo"; chmod +x "$T/engcargo"
