@@ -523,12 +523,19 @@ impl Drop for OwnIndex { fn drop(&mut self) { if self.beside { for f in [self.id
 /// `OwnIndex` of `thread`. A hub killed in the middle of an `add` leaves the index's lock, and every later `add` of the thread failed on it, for
 /// good and without a word: a lock older than `LOCK_LEFT` goes, a younger one (the killed hub's git may still be at work) is stepped round.
 async fn own_index(gd: &str, thread: &str) -> OwnIndex { free_index(format!("{gd}/backplane-{}.index", b64url(thread))).await }
+/// The private indexes in use or waited for, by path.
+static BUSY: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
+fn index_turn(idx: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut g = BUSY.lock().unwrap_or_else(|e| e.into_inner()); let g = g.get_or_insert_with(Default::default); g.retain(|_, m| std::sync::Arc::strong_count(m) > 1); g.entry(idx.to_string()).or_default().clone()
+}
+/// Whether a snapshot of any checkout is being made.
+pub(super) fn snapshot_running() -> bool { BUSY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|g| g.values().any(|m| std::sync::Arc::strong_count(m) > 1)) }
+/// `idx` held as a snapshot holds it (one that begins meanwhile waits), None while one has it.
+pub(super) fn hold_index(idx: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> { index_turn(idx).try_lock_owned().ok() }
 pub(super) async fn free_index(idx: String) -> OwnIndex {
-    static BUSY: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let lock = format!("{idx}.lock");
-    let m = { let mut g = BUSY.lock().unwrap_or_else(|e| e.into_inner()); let g = g.get_or_insert_with(Default::default); g.retain(|_, m| std::sync::Arc::strong_count(m) > 1); g.entry(idx.clone()).or_default().clone() };
-    let one = m.lock_owned().await;
+    let one = index_turn(&idx).lock_owned().await;
     if std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > LOCK_LEFT)) { let _ = std::fs::remove_file(&lock); drop_beside(&idx); }
     if !Path::new(&lock).exists() { return OwnIndex { idx, beside: false, _one: one } }
     OwnIndex { idx: format!("{idx}.{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), beside: true, _one: one }

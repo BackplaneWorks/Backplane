@@ -15,6 +15,7 @@ pub mod ops;
 pub mod watch_dir;
 pub mod tools;
 pub mod git;
+mod oldindex;
 
 pub mod stepcap;
 pub mod hunks;
@@ -43,6 +44,7 @@ use std::{path::PathBuf, sync::Arc};
 
 pub fn start(hub: Arc<Hub>) {
     watch_dir::start(hub.clone());
+    oldindex::start(&hub);
     hub.register_http(Arc::new(Img));
     hub.register_http(Arc::new(webimg::WebImg));
     hub.register_http(Arc::new(blob::BlobHttp));
