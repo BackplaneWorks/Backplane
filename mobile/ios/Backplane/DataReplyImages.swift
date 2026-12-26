@@ -152,11 +152,9 @@ struct DReplyTile: View {
         .onTapGesture { tap() }
         .dImageMenu(decoded?.image)
         .background { if !carousel { DImageHeightProbe() } }
-        .onGeometryChange(for: Bool.self) { geometry in
-            guard let viewport = geometry.bounds(of: .scrollView) else { return true }
-            return viewport.insetBy(dx: 0, dy: -viewport.height)
-                .intersects(CGRect(origin: .zero, size: geometry.size))
-        } action: { nearby = $0 }
+        .onGeometryChange(for: DNearby.self) { geometry in
+            DNearby(viewport: geometry.bounds(of: .scrollView), row: geometry.size)
+        } action: { if nearby != $0.near { nearby = $0.near } }
         .dPictureTask(nearby || carousel ? pic.id : nil) { [nearby] in // as it was drawn: a row on its way back asks in its own run, not in this one as well
             guard nearby || carousel else { decoded = nil; return true }
             let result = await DReplyStore.thumb(pic)
