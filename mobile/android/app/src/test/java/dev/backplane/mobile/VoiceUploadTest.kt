@@ -72,12 +72,26 @@ class VoiceUploadTest {
         val t = dictate(6.0, Hub(old = old, trouble = Trouble.NO_ANSWER)); assertArrayEquals("old $old", sound(6.0), t.got); assertEquals("an older hub: it may be missing, so it is said", old, t.lost > 0); assertEquals(1, t.tells)
     }
     @Test fun aQuickLineIsAsItWasARequestPer200MsAndTheEndAtOnce() = both { old ->
-        val t = dictate(6.0, Hub(old = old)); assertArrayEquals(sound(6.0), t.got); assertTrue("${t.requests}", t.requests <= 31); assertTrue("${t.late}", t.late < 1.5)
+        val t = dictate(6.0, Hub(old = old)); assertArrayEquals(sound(6.0), t.got); assertTrue("${t.requests}", t.requests <= 31)
+        // the end comes while the loop sleeps for want of sound. One that slept on would be late every time, a pause of the test only makes some late: the quickest of five
+        val quickest = (1..5).minOf {
+            val h = Hub(old = old); val sent = CountDownLatch(1); val done = CountDownLatch(1)
+            val u = VoiceUpload({ q, b, o -> h.answer(q, b, o).also { sent.countDown() } }, { h.stopped = System.nanoTime() }, {}, { _, _ -> done.countDown() })
+            u.add(sound(0.2)); u.address(); u.start(); assertTrue(sent.await(5, TimeUnit.SECONDS)); rest(0.2); val t = h.at(); u.end(); assertTrue(done.await(5, TimeUnit.SECONDS)); h.at() - t
+        }
+        assertTrue("$quickest", quickest < 1.5)
     }
     @Test fun soundThatNeverArrivesIsSaidAndTheHubIsToldAllTheSame() {
         val t = dictate(6.0, Hub(1.0, trouble = Trouble.OVER)); assertTrue(t.lost > 0); assertTrue(t.over); assertEquals(1, t.tells)
-        // what was on its way as the hub ended it (dictation stopped elsewhere) is no loss to report
-        val u = dictate(6.0, Hub(0.12, trouble = Trouble.OVER)); assertEquals(0, u.lost); assertTrue(u.over)
+    }
+    /** What was on its way as the hub ended it (dictation stopped elsewhere) is no loss to report, a second or more is. The hub's answer ends the session
+     *  while exactly `waits` bytes are unsent or in flight: by amount, not by the clock, so a pause of the test changes nothing. */
+    @Test fun whatWasOnItsWayAsTheHubEndedItIsNoLoss() {
+        for ((waits, want) in listOf(6400 to 0, VoiceUpload.LAST - 2 to 0, VoiceUpload.LAST to VoiceUpload.LAST, 96_000 to 96_000)) {
+            val done = CountDownLatch(1); var lost = -1; var over = false; var n = 0; lateinit var u: VoiceUpload
+            u = VoiceUpload({ _, b, _ -> n++; u.add(ByteArray(if (n == 1) 6400 else waits - b.size)); if (n == 1) VoiceUpload.Answer.Got(200, b.size.toLong()) else VoiceUpload.Answer.Got(404, null) }, {}, {}, { l, o -> lost = l; over = o; done.countDown() })
+            u.add(ByteArray(6400)); u.address(); u.start(); assertTrue(done.await(5, TimeUnit.SECONDS)); assertEquals("$waits", want, lost); assertTrue(over); assertEquals(2, n)
+        }
     }
     @Test fun withNoWayThroughTheMicrophoneGoesOffBeforeTheLastTry() {
         val t0 = System.nanoTime(); var off = 0L; var lost = -1; val done = CountDownLatch(1)
@@ -99,9 +113,9 @@ class VoiceUploadTest {
     }
     /** The connection is gone: a request that a dead line swallowed comes back much later, and nobody hears of it. */
     @Test fun anUploadLetGoSaysNothingLater() = together(*listOf<Pair<Boolean, VoiceUpload.Answer>>(true to VoiceUpload.Answer.Broke(true), false to VoiceUpload.Answer.Broke(true), true to VoiceUpload.Answer.Got(404, null)).map { (ended, late) -> {
-        var said = 0; var requests = 0; val back = CountDownLatch(1)
-        val u = VoiceUpload({ _, _, _ -> requests++; Thread.sleep(300); back.countDown(); late }, { said++ }, { said++ }, { _, _ -> said++ }, deaf = 0, again = 20)
-        u.add(sound(2.0)); u.address(); if (ended) u.end(); u.start(); Thread.sleep(100); u.drop(); assertTrue(u.dropped)
+        var said = 0; var requests = 0; val sent = CountDownLatch(1); val line = CountDownLatch(1); val back = CountDownLatch(1)
+        val u = VoiceUpload({ _, _, _ -> requests++; sent.countDown(); line.await(); back.countDown(); late }, { said++ }, { said++ }, { _, _ -> said++ }, deaf = 0, again = 20)
+        u.add(sound(2.0)); u.address(); if (ended) u.end(); u.start(); assertTrue(sent.await(5, TimeUnit.SECONDS)); u.drop(); assertTrue(u.dropped); line.countDown()
         assertTrue(back.await(3, TimeUnit.SECONDS)); Thread.sleep(150); assertEquals(1, requests); assertEquals("ended $ended", 0, said)
     } }.toTypedArray())
     /** Always-on starts again when the hub has no session for this phone and no last words are on their way. */
