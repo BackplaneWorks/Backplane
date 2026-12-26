@@ -37,6 +37,9 @@ macro_rules! file_shortcut_scope {
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_MAC_COMPOSER: &str = outside_fields!("!Composer");
 /// Where Esc is the field's or the page's own: the viewer does not shut under it.
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const ESC_OWNERS: [&str; 12] = ["BloodEditor", "CodeInput", "TextInput", "PickInput", "FindInput", "AskInput", "ImpInput", "Terminal", "BrowserBar", "BrowserView", "CefBar", "CefPage"];
+/// Esc that nothing over the page took goes on to the hub's pictures of a page (its own Esc) or to the address field (back to the page). An action that
+/// ran ends its key, so without this the key was lost. The embedded engine hears of its page's keys in its own way.
+pub fn escape_is_the_pages(window: &Window) -> bool { window.context_stack().iter().any(|k| k.contains("BrowserView") || k.contains("BrowserBar")) }
 /// Where a bare backtick shows the terminal: nowhere that types. Every text field (the message box too, #1172: a backtick there is typed, for code),
 /// the shell and a viewer keep their backticks; Ctrl+J (Cmd+J on a Mac) remains available outside file editing.
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const TERM_BARE: &str = outside_fields!("!Composer && !Viewer && !BrowserBar && !FilesPage && !Terminal");
