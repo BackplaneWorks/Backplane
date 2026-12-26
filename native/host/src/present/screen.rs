@@ -3493,21 +3493,26 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             Value::Object(sm)
         };
         // the sections (docs/ALWAYS-ON.md section 8): Bub, Needs you, Pinned, Active, groups, Quiet; the project page; Ctrl+K's list
-        { let owned_rows;
-          let rows=match pre_merged {
-              Some(r)=>r,
-              None=>{
-                  prof!("present.unified.hydrate");
-                  owned_rows=match env.cached_merged {
+        { let mut owned_rows: Vec<super::merged::MergedProject<'_>> = Vec::new();
+          let mut lazy_deferred: Option<(&super::merged::CachedMerged, Vec<Option<usize>>)> = None;
+          let use_lazy = pre_merged.is_none() && mpick.is_empty() && query.is_empty() && env.cached_merged.is_some();
+          if pre_merged.is_none() {
+              prof!("present.unified.hydrate");
+              if use_lazy {
+                  let cm = env.cached_merged.unwrap();
+                  let (r, d) = cm.hydrate_lazy(st, far);
+                  owned_rows = r;
+                  lazy_deferred = Some((cm, d));
+              } else {
+                  owned_rows = match env.cached_merged {
                       Some(cm) => cm.hydrate(st, far),
                       None => match (env.mirrors, env.reg_keep) {
                           (Some(m), Some(reg)) => merged_list_with_reg(st, far, m, reg),
                           _ => merged_here(st, far, un),
                       },
                   };
-                  &owned_rows
               }
-          };
+          }
           let open=super::sections::opened(&session);
           let c=super::sections::Ctx{ hub,now:opts.now,query:&query,open:&open,selected:side_sel };
           let bub=shown["bots"].as_array().and_then(|b|b.iter().find(|r|r["uber"]==json!(true))).cloned().unwrap_or(Value::Null);
@@ -3543,7 +3548,23 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
           });
           let ppage_key = text(&session["drafts"], "@ppage");
           let page_req = (!ppage_key.is_empty()).then_some((ppage_key, open.contains("page-done")));
-          let (sections_val, jump_val, groups_to_val, built_chats, built_page) = super::sections::build_and_jump_cached_with_page(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req);
+          let (sections_val, jump_val, groups_to_val, built_chats, built_page) = if let Some((cm, ref def)) = lazy_deferred {
+              super::sections::build_and_jump_cached_with_page_lazy(
+                  st,
+                  &mut owned_rows,
+                  super::sections::LazySource { cm, deferred: def },
+                  &bub,
+                  &c,
+                  cached_jump,
+                  cached_groups_to,
+                  cached_chats_val,
+                  page_req,
+              )
+          } else {
+              let rows: &[super::merged::MergedProject<'_>] = pre_merged.unwrap_or(&owned_rows);
+              super::sections::build_and_jump_cached_with_page(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req)
+          };
+          let rows: &[super::merged::MergedProject<'_>] = pre_merged.unwrap_or(&owned_rows);
           if let (Some(ck), Some(bc), Some(cm)) = (chats_key, built_chats, env.cache) {
               let mut valid_until = u64::MAX;
               for cid in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {

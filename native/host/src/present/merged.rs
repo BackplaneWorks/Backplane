@@ -445,6 +445,8 @@ pub struct CachedMergedProject {
     pub all_local: bool,
     /// True when any thread in `threads` is a member of a swarm in `st.swarm_of`.
     pub has_swarm_member: bool,
+    /// Per-project sidebar revision (`st.proj_sidebar_rev(here)`) when built.
+    pub proj_sidebar_rev: u64,
 }
 pub struct CachedMerged {
     pub id_arena: String,
@@ -458,6 +460,8 @@ pub struct CachedMerged {
     /// Local `State` identity and `non_swarm_sidebar_rev` when built (enables zero-sort fast path on swarm-only churn).
     pub state_id: u64,
     pub non_swarm_sidebar_rev: u64,
+    /// Global project sidebar revision (`st.proj_sidebar_global_rev`) when built.
+    pub proj_sidebar_global_rev: u64,
 }
 impl CachedMerged {
     pub fn from_merged(list: &[MergedProject<'_>], st: &State, far: &[(String, &State)]) -> Self {
@@ -531,6 +535,7 @@ impl CachedMerged {
             }
             let base_activity = if p.last_activity > max_th { p.last_activity } else { 0 };
             let settings_of = p.settings_of.as_ref().and_then(|(s, id)| state_idx_of(s).map(|idx| (idx, id.to_string())));
+            let proj_sidebar_rev = p.here.as_deref().map_or(0, |h| st.proj_sidebar_rev(h));
             CachedMergedProject {
                 key: p.key.to_string(),
                 was: p.was.to_string(),
@@ -549,6 +554,7 @@ impl CachedMerged {
                 settings_of,
                 all_local,
                 has_swarm_member,
+                proj_sidebar_rev,
             }
         }).collect();
         Self {
@@ -560,24 +566,80 @@ impl CachedMerged {
             far_revs,
             state_id: st.state_id.0,
             non_swarm_sidebar_rev: st.non_swarm_sidebar_rev,
+            proj_sidebar_global_rev: st.proj_sidebar_global_rev,
         }
     }
 
+    #[inline]
+    pub fn thread_id_of(&self, t: &CachedMergedThread) -> &str {
+        let off = t.id_off as usize;
+        &self.id_arena[off..(off + t.id_len as usize)]
+    }
+
+    #[inline]
+    pub fn hydrate_local_thread<'a>(&'a self, t: &CachedMergedThread, st: &'a State) -> MergedThread<'a> {
+        let id = self.thread_id_of(t);
+        let thread = st.threads.get(id);
+        let title = match thread {
+            Some(th) => Cow::Borrowed(th.title.as_str()),
+            None => Cow::Borrowed(""),
+        };
+        MergedThread {
+            machine: Cow::Borrowed(""),
+            id: Cow::Borrowed(id),
+            title,
+            activity: t.activity,
+            pinned: t.pinned,
+            archived: t.archived,
+            src: Some(st),
+            thread,
+            status: Cow::Borrowed(""),
+        }
+    }
+
+    pub fn hydrate_local_project_threads<'a>(&'a self, cm_idx: usize, st: &'a State) -> Vec<MergedThread<'a>> {
+        let p = &self.projects[cm_idx];
+        let mut threads = Vec::with_capacity(p.threads.len());
+        for t in &p.threads {
+            threads.push(self.hydrate_local_thread(t, st));
+        }
+        threads
+    }
+
     pub fn hydrate<'a>(&'a self, st: &'a State, far: &[(String, &'a State)]) -> Vec<MergedProject<'a>> {
+        self.hydrate_inner(st, far, false).0
+    }
+
+    /// Like `hydrate`, but skips hydrating `threads` for unchanged local-only non-swarm projects,
+    /// returning a parallel `Vec<Option<usize>>` mapping each output project index to its
+    /// `CachedMerged::projects` index when its `threads` were deferred (`None` when already hydrated).
+    pub fn hydrate_lazy<'a>(&'a self, st: &'a State, far: &[(String, &'a State)]) -> (Vec<MergedProject<'a>>, Vec<Option<usize>>) {
+        self.hydrate_inner(st, far, true)
+    }
+
+    fn hydrate_inner<'a>(&'a self, st: &'a State, far: &[(String, &'a State)], lazy: bool) -> (Vec<MergedProject<'a>>, Vec<Option<usize>>) {
         let state_of = |idx: u16| -> Option<&'a State> {
             if idx == 0 { Some(st) } else { far.get((idx - 1) as usize).map(|(_, f)| *f) }
         };
         let arena = self.id_arena.as_str();
         let local_threads = &st.threads;
+        let same_state = st.state_id.0 == self.state_id;
         let non_swarm_unchanged = far.is_empty()
-            && st.state_id.0 == self.state_id
+            && same_state
             && st.non_swarm_sidebar_rev == self.non_swarm_sidebar_rev;
+        let local_global_unchanged = same_state
+            && st.proj_sidebar_global_rev == self.proj_sidebar_global_rev;
         let mut projects_sorted = true;
         let mut prev_proj_act = u64::MAX;
         let mut prev_proj_key: Option<&str> = None;
-        let mut out: Vec<MergedProject<'a>> = Vec::with_capacity(self.projects.len());
-        for p in &self.projects {
-            let mut threads: Vec<MergedThread<'a>> = Vec::with_capacity(p.threads.len());
+        let mut out: Vec<(MergedProject<'a>, Option<usize>)> = Vec::with_capacity(self.projects.len());
+        for (orig_idx, p) in self.projects.iter().enumerate() {
+            let proj_unchanged = p.all_local
+                && !p.has_swarm_member
+                && (non_swarm_unchanged
+                    || (local_global_unchanged
+                        && p.here.as_deref().is_some_and(|h| st.proj_sidebar_rev(h) == p.proj_sidebar_rev)));
+            let mut deferred_idx: Option<usize> = None;
             let mut max_th = 0u64;
             // Maintain sorted order incrementally when only a handful of active threads moved up
             // (avoiding O(N log N) re-sort of thousands of 120-byte `MergedThread`s on every view update).
@@ -602,9 +664,14 @@ impl CachedMerged {
                     }
                 }
             }
-            if p.all_local && non_swarm_unchanged && !p.has_swarm_member {
+            let mut threads: Vec<MergedThread<'a>> = if proj_unchanged && lazy {
+                deferred_idx = Some(orig_idx);
+                max_th = p.last_activity;
+                Vec::new()
+            } else if proj_unchanged {
                 // Fast path: no non-swarm thread in this project changed since `CachedMerged` was built,
                 // so order, activity, pinned, archived, and `last_activity` are guaranteed unchanged.
+                let mut threads = Vec::with_capacity(p.threads.len());
                 for t in &p.threads {
                     let off = t.id_off as usize;
                     let id = &arena[off..(off + t.id_len as usize)];
@@ -626,7 +693,9 @@ impl CachedMerged {
                     });
                 }
                 max_th = p.last_activity;
+                threads
             } else if p.all_local {
+                let mut threads = Vec::with_capacity(p.threads.len());
                 let mut prev_act = u64::MAX;
                 let mut prev_id = "";
                 for t in &p.threads {
@@ -666,7 +735,9 @@ impl CachedMerged {
                         prev_id = id;
                     }
                 }
+                threads
             } else {
+                let mut threads = Vec::with_capacity(p.threads.len());
                 for t in &p.threads {
                     let off = t.id_off as usize;
                     let id = &arena[off..(off + t.id_len as usize)];
@@ -700,7 +771,8 @@ impl CachedMerged {
                     });
                     fix_order(&mut threads, &mut incr_moves, &mut need_full_sort);
                 }
-            }
+                threads
+            };
             if need_full_sort {
                 threads.sort_unstable_by(|a, b| b.activity.cmp(&a.activity).then(a.id.as_ref().cmp(b.id.as_ref())));
             }
@@ -715,7 +787,7 @@ impl CachedMerged {
             prev_proj_act = last_activity;
             prev_proj_key = Some(p.key.as_str());
             let settings_of = p.settings_of.as_ref().and_then(|(idx, id)| state_of(*idx).map(|s| (s, Cow::Borrowed(id.as_str()))));
-            out.push(MergedProject {
+            out.push((MergedProject {
                 key: Cow::Borrowed(p.key.as_str()),
                 was: Cow::Borrowed(p.was.as_str()),
                 name: Cow::Borrowed(p.name.as_str()),
@@ -730,12 +802,18 @@ impl CachedMerged {
                 color: Cow::Borrowed(p.color.as_str()),
                 css: p.css,
                 settings_of,
-            });
+            }, deferred_idx));
         }
         if !projects_sorted {
-            out.sort_by(|a, b| b.last_activity.cmp(&a.last_activity).then(a.key.cmp(&b.key)));
+            out.sort_by(|a, b| b.0.last_activity.cmp(&a.0.last_activity).then(a.0.key.cmp(&b.0.key)));
         }
-        out
+        let mut projects = Vec::with_capacity(out.len());
+        let mut deferred = if lazy { Vec::with_capacity(out.len()) } else { Vec::new() };
+        for (mp, di) in out {
+            projects.push(mp);
+            if lazy { deferred.push(di); }
+        }
+        (projects, deferred)
     }
 }
 
