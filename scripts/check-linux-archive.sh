@@ -14,11 +14,21 @@ done
 [ -x "$T/backplane-gpui" ] || miss "backplane-gpui is not executable"
 [ "$(ls "$T/locales" 2>/dev/null | grep -c '\.pak$')" -ge 20 ] || miss "locales/ has fewer than 20 .pak files"
 [ ! -L "$T/libcef.so" ] || miss "libcef.so is a link (CEF would look for its files beside the link's target)"
+for font in "$T"/assets/fonts/noto-sans-cjk-jp/*.otf "$T"/assets/fonts/jetbrains-mono/*.ttf; do
+  [ ! -e "$font" ] || miss "loose font in archive: ${font#"$T"/}"
+done
 elf_arch() {
   readelf -h "$1" 2>/dev/null | sed -n 's/.*Machine:.*X86-64.*/x86_64/p; s/.*Machine:.*AArch64.*/aarch64/p'
 }
 cef_mode=unknown; bin_arch=
 if command -v readelf > /dev/null; then
+  for lib in libcef.so libvk_swiftshader.so libvulkan.so.1; do
+    [ -f "$T/$lib" ] || continue  # SwiftShader and the Vulkan loader are optional
+    sections=$(readelf -SW "$T/$lib") || miss "cannot read $lib sections"
+    if echo "$sections" | grep -Eq '[[:space:]]\.(z?debug_|symtab[[:space:]])'; then
+      miss "$lib is unstripped"
+    fi
+  done
   bin_arch=$(elf_arch "$T/backplane-gpui")
   lib_arch=$(elf_arch "$T/libcef.so")
   if [ -n "$bin_arch" ] && [ "$bin_arch" != "$lib_arch" ]; then
