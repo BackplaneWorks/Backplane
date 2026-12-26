@@ -297,8 +297,8 @@ pub mod proc {
     /// No signal dispositions to inherit on Windows.
     pub fn default_signals(_: &mut std::process::Command) {}
     pub fn default_signals_tokio(_: &mut tokio::process::Command) {}
-    /// This thread, not the process, behind everything else.
-    pub fn lower_thread_priority_now() { unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); } }
+    /// Nothing here: below normal, a thread gets no processor beside busy programs at normal priority (measured: at least 4.7 s against 0.53 s).
+    pub fn lower_thread_priority_now() {}
     #[allow(dead_code)]
     pub fn lower_priority(_: &mut std::process::Command) {}
     #[allow(dead_code)]

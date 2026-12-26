@@ -2,7 +2,7 @@
 //!
 //! The answer is `image/jpeg` (`image/png` where the picture has real transparency) or the original: anything this file does not surely do
 //! right, or not within a second, goes out as it is. A hub from before this ignores the parameter and sends the original too.
-//! Copies are made by at most two threads of lower priority, only for a hash this home already registered (files/blob.rs), and kept in
+//! Copies are made by at most two threads of lower priority (Windows: normal), only for a hash this home already registered (files/blob.rs), and kept in
 //! `<home>/cache/blob-small` (KEEP_BYTES, the longest unused out first; not part of a home's move, net/homemove.rs).
 //! Off: `BACKPLANE_NO_SMALL_PICTURES=1`.
 use sha2::{Digest, Sha256};
