@@ -2750,6 +2750,11 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         }
         if thread.contains('~') && std::ptr::eq(tst, st) { return refused("thread.far-unknown") }
     }
+    // The first thread a connection draws may come with the tiles its window had before a lost connection or a hub restart.
+    if action.is_empty() && !thread.is_empty() && text(&session["drafts"],"@view.on").is_empty() {
+        let locale=p["locale"].as_str().filter(|s|!s.is_empty()).unwrap_or_else(||st.settings.get("ui.lang").map_or("",String::as_str));
+        if let Some(o)=super::viewer::reopened(st,hub,&session,p["designDesktop"].as_u64(),locale) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
+    }
     // A remembered layout comes back by itself: only on a client that says it can draw tiles (`tiles` in its request), once per session and thread, onto a
     // thread of this machine with nothing open in this session; any other client, or a session with a page open, is never changed.
     if action.is_empty() && p["tiles"]==true && !thread.is_empty() && !thread.contains('~') && text(&session["drafts"],&format!("@view.mem:{thread}")).is_empty() {
@@ -4236,6 +4241,12 @@ mod thread_binding_tests {
         assert_eq!(serde_json::from_str::<layout::Layout>(&layout_of(&out)).unwrap().tiles().len(),2,"it comes back");
         assert_eq!(sets(&out),1,"with its watches");
         assert!(layout_of(&req(Some(true),json!({format!("@view:{tid}"):"files"}))).is_empty(),"a session with a page open is not changed");
+        // a window that comes back with its own tiles (a new connection) keeps them, whatever the project remembers from another window, and they are watched
+        let mine=layout::add(&layout::Layout::single(tile("m1",layout::PageKind::Files,"")).unwrap(),Some("m1"),layout::Side::Bottom,tile("m2",layout::PageKind::Files,""),false,None).unwrap();
+        let mine=serde_json::to_string(&mine).unwrap();
+        let mut r=p0.clone(); r["session"]=json!({"drafts":{format!("@view:{tid}"):"files",format!("@view.layout:{tid}"):mine}}); r["tiles"]=json!(true);
+        let taken=crate::session::ViewActor::default().input("v",&r);
+        let own=req(Some(true),taken["drafts"].clone()); assert_eq!(layout_of(&own),mine); assert_eq!(sets(&own),1);
         // once per session and thread: the same session, asked again, is left as it is (the person may have closed the tiles)
         let mut again=p0.clone(); again["tiles"]=json!(true); again["session"]=out["session"].clone(); again["session"]["drafts"][format!("@view.layout:{tid}")]=json!(""); again["session"]["drafts"][format!("@view:{tid}")]=json!("");
         let o2=recent(&st,&again).unwrap();

@@ -711,6 +711,20 @@ mod tests {
         };
         // the revision lacks gone.kicad_pcb: that tile is left out; the others come back
         assert_eq!(restored(&st), ["t1", "t2", "t3", "t4"]);
+        // the tiles a window brings back over a reconnect: as they are while everything is there; a tile whose file is gone is closed, the others keep their
+        // place, and nothing is written to what the project remembers; fewer than two left: the one open page
+        let mut mine = layout::Layout::single(tile("t1", layout::PageKind::Board, "unit.kicad_pcb", None)).unwrap();
+        for t in [tile("t2", layout::PageKind::Files, "", None), tile("t3", layout::PageKind::Schematic, "unit.kicad_sch", None)] { mine = layout::add(&mine, None, layout::Side::Right, t, false, None).unwrap(); }
+        let back = |l: &layout::Layout| { let mut s = fresh.clone(); s["drafts"] = json!({"@view:tv":"board","@view.layout:tv":serde_json::to_string(l).unwrap()}); viewer::reopened(&st, "h", &s, Some(2), "en").map(|o| {
+            assert!(!o.before.iter().any(|c| c["text"].as_str().unwrap().contains("setting.set")), "{:?}", o.before);
+            let sets = o.before.iter().filter(|c| c["text"].as_str().unwrap().contains("kicad.watch.set")).count();
+            crate::session::patch::merge(&mut s, &o.patch); (serde_json::from_str::<layout::Layout>(s["drafts"]["@view.layout:tv"].as_str().unwrap()).map(|l| l.tiles().iter().map(|t| t.id.clone()).collect::<Vec<_>>()).unwrap_or_default(), sets, s["drafts"]["@view:tv"].clone()) }) };
+        assert!(back(&mine).is_none(), "nothing is gone: nothing is changed");
+        std::fs::rename(d.join("unit.kicad_sch"), d.join("kept")).unwrap();
+        assert_eq!(back(&mine), Some((vec!["t1".to_string(), "t2".into()], 1, json!("board"))));
+        let pair = layout::close(&mine, "t2", None).unwrap();
+        assert_eq!(back(&pair), Some((vec![], 0, json!("board"))), "one is left: one page");
+        std::fs::rename(d.join("kept"), d.join("unit.kicad_sch")).unwrap();
         // two named files deleted: the Schematic and the extra board: t1 and the versioned t4 remain: two
         std::fs::remove_file(d.join("unit.kicad_sch")).unwrap(); std::fs::remove_file(d.join("extra.kicad_pcb")).unwrap();
         assert_eq!(restored(&st), ["t1", "t4"], "tiles whose files are gone are dropped");
