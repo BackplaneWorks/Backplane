@@ -134,3 +134,16 @@ final class SendLanes {
         jobs[thread] = (id, Task { await before?.value; await send(taken); if jobs[thread]?.id == id { jobs[thread] = nil; ended() } })
     }
 }
+
+/// The time iOS gives an app that is left or locked (about 30 s), while a sent message with pictures is on its way. Asked for at Send, given back when
+/// none is left; when iOS says it is over, given back at once (an app that keeps it is ended).
+@MainActor
+final class AwakeTime {
+    /// Asks for the time and answers how to give it back; what it is handed is called when the time is over.
+    private let begin: @MainActor (_ over: @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void
+    private var end: (@MainActor () -> Void)?
+    init(begin: @escaping @MainActor (_ over: @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void) { self.begin = begin }
+    func want(_ on: Bool) {
+        if on { if end == nil { end = begin { [weak self] in self?.want(false) } } } else { let e = end; end = nil; e?() }
+    }
+}

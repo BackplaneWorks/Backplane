@@ -640,6 +640,7 @@ final class DataClient {
     @ObservationIgnored private var lookBeat: Task<Void, Never>?
     func setForeground(_ active: Bool) {
         isForeground = active
+        if active { awake.want(!lanes.busy.isEmpty) } // the time ran out while the app was away: the next time it is left it gets it again
         sendDeskLook(force: false)
         if active { startLookBeat() } else { lookBeat?.cancel(); lookBeat = nil }
     }
@@ -1892,6 +1893,7 @@ final class DataClient {
             lanes.add(tid, take: { takeUploads(tid, images) }) { [unowned self] up in
                 await sendOlder(hub, older, wait: up != nil); await deliver(tid, text, cid, images, voice: voice, reply: rp, up: up, hub: hub)
             }
+            awake.want(true)
         }
         return cid
     }
@@ -1939,7 +1941,7 @@ final class DataClient {
         l[i].failed = false; l[i].sending = true; entries[tid] = l
         let hub = hubKey
         if entry.localImages.isEmpty { Task { await deliver(tid, entry.text, cid, [], reply: entry.replyParam, hub: hub) } }
-        else { lanes.add(tid, take: { takeUploads(tid, entry.localImages) }) { [unowned self] up in await deliver(tid, entry.text, cid, entry.localImages, reply: entry.replyParam, up: up, hub: hub) } }
+        else { lanes.add(tid, take: { takeUploads(tid, entry.localImages) }) { [unowned self] up in await deliver(tid, entry.text, cid, entry.localImages, reply: entry.replyParam, up: up, hub: hub) }; awake.want(true) }
     }
     /// Pictures as `message.send` and `thread.create` take them: name, mime and the bytes in base64.
     static func attachmentsParam(_ images: [Data]) -> [[String: String]] {
@@ -1970,7 +1972,13 @@ final class DataClient {
     /// The composer's pictures changed (or its thread came up): new ones start, those taken out end.
     func picturesOfDraft(_ tid: String) { if has("attachPictures") { uploads.draft(tid, pendingImages[tid] ?? []) } }
     private func takeUploads(_ tid: String, _ images: [Data]) -> [PictureUpload]? { images.isEmpty || !has("attachPictures") ? nil : uploads.take(tid, images) }
-    @ObservationIgnored private lazy var lanes = SendLanes { [unowned self] in if conn == .online { let g = gen; Task { await flushOutbox(g) } } }
+    @ObservationIgnored private lazy var lanes: SendLanes = SendLanes { [unowned self] in
+        let g = gen; Task { if conn == .online { await flushOutbox(g) }; awake.want(!lanes.busy.isEmpty) } // a text behind the photo goes too
+    }
+    @ObservationIgnored private let awake = AwakeTime { gone in
+        let id = UIApplication.shared.beginBackgroundTask(withName: "photo.send", expirationHandler: gone)
+        return { if id != .invalid { UIApplication.shared.endBackgroundTask(id) } }
+    }
     private func at(_ hub: String) -> Bool { conn == .online && hubKey == hub }
     /// Texts written before a message with pictures, still in the outbox: they go first. `wait`: false when the pictures travel inside the message, which
     /// does not wait for a line either.
