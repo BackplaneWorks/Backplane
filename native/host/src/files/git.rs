@@ -22,9 +22,13 @@ pub const GIT_ENV: [(&str, &str); 12] = [("GIT_CONFIG_COUNT", "5"), ("GIT_CONFIG
 
 pub struct Ran { pub code: i32, pub out: String }
 
-/// Every program `spawn_in` started, (folder, program, arguments): what a test counts, by its own folder.
-#[cfg(test)] pub static STARTED: std::sync::Mutex<Vec<(String, String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
-#[cfg(test)] pub fn started(cwd: &str) -> Vec<Vec<String>> { STARTED.lock().unwrap().iter().filter(|(d, c, _)| d == cwd && c == "git").map(|x| x.2.clone()).collect() }
+/// Every program `spawn_in` started, (folder, program, arguments, the folder's real path): what a test counts, by its own folder, however that is
+/// written or reached: git names a test's `C:\a` as `C:/a` and macOS's `/var/x` as `/private/var/x`, and the hub then starts it there.
+#[cfg(test)] pub static STARTED: std::sync::Mutex<Vec<(String, String, Vec<String>, Option<std::path::PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)] pub fn started(cwd: &str) -> Vec<Vec<String>> {
+    let real = std::fs::canonicalize(cwd).ok();
+    STARTED.lock().unwrap().iter().filter(|(d, c, _, r)| c == "git" && (super::threadpath::path_eq(d, cwd) || real.is_some() && *r == real)).map(|x| x.2.clone()).collect()
+}
 /// git for `args`: the real program instead of macOS's or Git for Windows' wrapper around it (bp_plat::realgit) for the commands below, which are
 /// nearly all the hub starts. They run no hook and no fsmonitor here (GIT_ENV), none signs (each commit-tree says --no-gpg-sign), and what one may still start (a person's own filter, a partial
 /// clone's fetch) sees the wrapper's environment. Any other command, and one given variables that are not git's own, starts `git` as before;
@@ -53,7 +57,7 @@ async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kil
     if cwd.is_empty() { return Ran { code: 2, out: "No working folder: refusing to use the hub working directory".into() } }
     // a copy of a log runs no network command (copy.rs: curl, gh, ssh, git push/fetch..., also through sh -c)
     if crate::copy::refused(cmd, args) { return Ran { code: 126, out: crate::copy::refusal(cmd) } }
-    #[cfg(test)] STARTED.lock().unwrap().push((cwd.to_string(), cmd.to_string(), args.iter().map(|a| a.to_string()).collect()));
+    #[cfg(test)] STARTED.lock().unwrap().push((cwd.to_string(), cmd.to_string(), args.iter().map(|a| a.to_string()).collect(), std::fs::canonicalize(cwd).ok()));
     let mut c = if cmd == "git" { git_cmd(args, env) } else { crate::proc::tokio_cmd(crate::proc::Kind::Local, cmd) };
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(env.iter().copied()).kill_on_drop(kill);
     // a listed read on a copy must not refresh the real repository's index or take its lock while a live agent works there (git status would)
@@ -1464,6 +1468,14 @@ mod tests {
         assert!(started(d).iter().any(|a| a.iter().any(|x| x == "prune")));
         // a linked worktree is the same repository
         let w = format!("{d}/w"); assert_eq!(worktree_add(d, &["-q", "--detach", &w, "HEAD"]).await.code, 0); assert!(std::sync::Arc::ptr_eq(&l, &worktrees_of(&w).await));
+    }
+    #[tokio::test] async fn a_git_started_in_a_folder_is_counted_however_the_folder_is_named() {
+        let d = tmp("counted"); let d: &str = &d; let (a, b) = (format!("{d}/a"), format!("{d}/b")); for x in [&a, &b] { std::fs::create_dir(x).unwrap(); }
+        g(&a, &["init", "-q"]).await; let top = run_ro(&a, &["rev-parse", "--show-toplevel"]).await.out.trim().to_string();
+        let n = started(&a).len(); assert_eq!(n, 2); run_ro(&top, &["for-each-ref"]).await; // as git names it
+        assert_eq!((started(&a).len(), started(&top).len(), started(&b).len()), (n + 1, n + 1, 0));
+        #[cfg(unix)] { let link = format!("{d}/link"); std::os::unix::fs::symlink(&a, &link).unwrap(); assert_eq!(started(&link).len(), n + 1); run_ro(&link, &["for-each-ref"]).await; assert_eq!(started(&a).len(), n + 2); }
+        #[cfg(windows)] { let (x, y) = (a.replace('/', "\\"), a.replace('\\', "/")); assert_ne!(x, y); assert_eq!((started(&x).len(), started(&y).len()), (n + 1, n + 1)); }
     }
     async fn until(f: impl Fn() -> bool) { let t = std::time::Instant::now(); while !f() { assert!(t.elapsed().as_secs() < 30); tokio::time::sleep(std::time::Duration::from_millis(5)).await } }
     #[tokio::test] async fn a_code_worktrees_design_files_are_not_taken_for_deleted() {
