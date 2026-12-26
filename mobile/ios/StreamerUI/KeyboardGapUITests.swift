@@ -15,7 +15,7 @@ final class KeyboardGapUITests: XCTestCase {
         guard env["HISTORY_LINK"] != nil, env["HISTORY_CTL"] != nil else { throw XCTSkip("Requires HISTORY_LINK and HISTORY_CTL") }
         continueAfterFailure = true
     }
-    override func tearDown() async throws { if thread == "keys3" { try? await ctl("mode/") } }
+    override func tearDown() async throws { if ["keys3", "keys7"].contains(thread) { try? await ctl("mode/") } }
 
     @discardableResult private func ctl(_ path: String) async throws -> String {
         String(decoding: try await URLSession.shared.data(from: URL(string: env["HISTORY_CTL"]! + path)!).0, as: UTF8.self)
@@ -69,6 +69,11 @@ final class KeyboardGapUITests: XCTestCase {
         guard let top, let end else { return nil }
         return top - end
     }
+    /// The thread's page is in and the list at rest. The page may take its time (a busy machine: the hub once stood still for 13 s); what is measured is what follows.
+    @MainActor private func settled() throws {
+        for _ in 0..<60 where try gapIfThere("Step 60 ") == nil { usleep(500_000) }
+        sleep(2); room = try gap("Step 60 ")
+    }
     @MainActor private func atRest(_ last: String, _ what: String) throws {
         let g = try gap(last)
         print("GAP \(thread) \(what): \(g)")
@@ -90,7 +95,7 @@ final class KeyboardGapUITests: XCTestCase {
 
     /// The keyboard up, turns short and long; messages that go away; the composer growing and shrinking.
     @MainActor func testRepliesWithTheKeyboardUp() async throws {
-        open("keys1"); sleep(3); room = try gap("Step 60 "); XCTAssertEqual(room, 57, accuracy: 12)
+        open("keys1"); try settled(); XCTAssertEqual(room, 57, accuracy: 12)
         type(); sleep(1); try atRest("Step 60 ", "keyboard")
         for (n, l) in [("short", 1), ("long", 12)] { try await play(turn(n, lines: l)); usleep(1_800_000); try atRest("Ending \(n).", n) }
         for g in [0, 60] {
@@ -104,7 +109,7 @@ final class KeyboardGapUITests: XCTestCase {
     /// Opened again and tapped at once, with a turn that ends as the keyboard comes up. (The second opening, from what the phone kept, once stayed
     /// thirty messages above the end: the room changing around the first rows was taken for the reader leaving.)
     @MainActor func testAReplyAsTheKeyboardRises() async throws {
-        open("keys2"); sleep(3); room = try gap("Step 60 ")
+        open("keys2"); try settled()
         for (i, ms) in [0, 200, 500, 900].enumerated() {
             open("keys2"); try await play(turn("rise\(i)", lines: 6, after: ms, gap: 20)); type(); usleep(2_500_000)
             try atRest("Ending rise\(i).", "rise\(i)")
@@ -114,7 +119,7 @@ final class KeyboardGapUITests: XCTestCase {
     /// A reader just above the end, an older page on its way: it lands in the same layout that takes a tall message from the end. The list went as far
     /// down as the page was tall, past its new end, and stayed: the last message at the top edge over an empty screen.
     @MainActor func testAPageLandsAsTheEndComesNearer() async throws {
-        open("keys3", ["BACKPLANE_PAGE_DROPS": "tall"]); sleep(3); room = try gap("Step 60 ")
+        open("keys3", ["BACKPLANE_PAGE_DROPS": "tall"]); try settled()
         try await play([(0, entry("last", "Ending page.")), (50, entry("tall", tall(9)))]); sleep(1)
         try await ctl("mode/hold:keys3")
         func asked() async throws -> Int { try await ctl("pages").split(separator: "\n").filter { $0.hasPrefix("keys3 ") }.count }   // (the rig may have served an earlier run)
@@ -139,7 +144,7 @@ final class KeyboardGapUITests: XCTestCase {
     /// A long run opened by a reader at the end: wherever the list rests, it is at its newest message or offers the way there; and then the next reply
     /// is followed or not, as that says.
     @MainActor func testAnOpenedRunLeavesNoOneStranded() async throws {
-        open("keys5"); sleep(3); room = try gap("Step 60 ")
+        open("keys5"); try settled()
         try await play((0..<30).map { (5, entry("run\($0)", "kicad-cli pcb drc board\($0)", kind: "tool", ["tool": ["name": "Bash"]])) } + [(20, entry("tail", "Ending run."))]); sleep(1)
         type(); sleep(1); try atRest("Ending run.", "run")
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'tool calls'")).firstMatch.tap(); sleep(1)
@@ -154,7 +159,7 @@ final class KeyboardGapUITests: XCTestCase {
     /// A tap on the status bar goes to the top in the middle of a reply, and its next words do not take the reader back. (One in five taps is lost at
     /// this pace, two in five before: SwiftUI holds the list to a scroll of ours made just ahead of the tap. So it is tapped again.)
     @MainActor func testTheStatusBarInAReply() async throws {
-        open("keys6"); sleep(3); room = try gap("Step 60 ")
+        open("keys6"); try settled()
         try await play(turn("bar", lines: 400, gap: 50)); sleep(1)
         for i in 0..<2 {
             for _ in 0..<6 where !jump.exists { screen.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.025)).tap(); usleep(700_000) }
@@ -166,9 +171,21 @@ final class KeyboardGapUITests: XCTestCase {
         jump.tap(); sleep(1); try atRest("Ending bar.", "bar")
     }
 
+    /// The same tap in a thread opened from what the phone kept, its page still on the way: neither the opening, nor a reply, nor the page takes the reader back.
+    @MainActor func testTheStatusBarWhileThePageIsOnItsWay() async throws {
+        open("keys7"); try settled(); XCUIDevice.shared.press(.home); sleep(2)
+        try await ctl("mode/open:keys7"); open("keys7")
+        for _ in 0..<6 where !jump.exists { screen.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.025)).tap(); usleep(700_000) }
+        func atTop(_ what: String) throws { XCTAssertTrue(jump.exists, "taken back: \(what)"); XCTAssertFalse(try steps().contains(60), what) }
+        sleep(1); try atTop("the opening")
+        try await play(turn("held", lines: 5)); usleep(1_800_000)
+        XCTAssertLessThan(try gap("Ending held."), 0); try atTop("a reply")
+        try await ctl("mode/"); sleep(3); try atTop("the page")
+    }
+
     /// Opened part-way up, where it was left: a reply and the keyboard leave the reader there; back down at the end, it is followed again.
     @MainActor func testOpenedPartWayUp() async throws {
-        open("keys4"); sleep(3); room = try gap("Step 60 ")
+        open("keys4"); try settled()
         pull(0.3, 0.75, 1500, hold: 0.2); pull(0.3, 0.75, 1500, hold: 0.2); sleep(1)
         let left = try steps(); XCTAssertFalse(left.isEmpty || left.contains(60), "\(left)")
         XCUIDevice.shared.press(.home); sleep(2)

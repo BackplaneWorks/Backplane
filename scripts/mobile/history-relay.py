@@ -1,5 +1,5 @@
 # A WebSocket relay for the history checks (history-rig.sh): listen on 127.0.0.1 LPORT, forward to 127.0.0.1 RPORT. It counts a phone's
-# older-page requests (`thread.entries` with `before`) and, as a file DIR/mode says, holds each back ("hold", or "hold:<thread>" for one thread's; the phone's later requests wait behind it, until the mode is another) or has the hub refuse it
+# older-page requests (`thread.entries` with `before`) and, as a file DIR/mode says, holds each back ("hold", or "hold:<thread>" for one thread's; the phone's later requests wait behind it, until the mode is another; "open:<thread>" does so with the request that opens it) or has the hub refuse it
 # ("fail": the method's name is changed on the way). "tail" lets it through
 # and has 40 new messages reach the phone at the end of that thread together with the page. "cut" closes every connection and takes none. DIR/pages gets a line per request: thread, cursor. LPORT+1 answers GET /mode/<mode>, /pages and /clear.
 # GET /play?<json, percent-encoded> sends [[ms, frame], ...] to every phone as the hub's own frames, each `ms` after the one before it: a turn that runs and ends.
@@ -39,6 +39,9 @@ async def up(r, w):
         h, ext, mask, body = await frame(r)
         if mask and b"" != body:
             plain = bytes(b ^ mask[i & 3] for i, b in enumerate(body))
+            if b'"thread.open"' in plain:
+                t = json.loads(plain).get("p", {}).get("thread")
+                while mode() == f"open:{t}": await asyncio.sleep(0.05)
             if b"thread.entries" in plain and b'"before"' in plain:
                 q = json.loads(plain); p = q.get("p", {}); asked[q.get("id")] = p.get("thread")
                 with open(os.path.join(d, "pages"), "a") as f: f.write(f"{p.get('thread')} {p.get('before')}\n")
