@@ -16,6 +16,7 @@ pub mod recorder;
 pub mod resident;
 pub mod session;
 pub mod sherpa;
+pub mod spin;
 pub mod stop;
 pub mod turn;
 pub mod util;

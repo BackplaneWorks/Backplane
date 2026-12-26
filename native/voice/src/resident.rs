@@ -393,6 +393,7 @@ mod unix {
             });
             match loaded {
                 Ok((rec, api)) => {
+                    let quiet = rec.lock().map_or(0, |r| r.quiet);
                     let ms = t0.elapsed().as_millis() as u64;
                     let has_turn = local::turn_ok(&st.dir);
                     {
@@ -401,7 +402,7 @@ mod unix {
                         st.touch();
                         st.load.1.notify_all();
                     }
-                    emit(json!({"event": "loaded", "ms": ms, "rss_kb": rss_kb(), "model": st.model, "turn": has_turn}));
+                    emit(json!({"event": "loaded", "ms": ms, "rss_kb": rss_kb(), "model": st.model, "turn": has_turn, "quiet": quiet}));
                 }
                 Err(e) => {
                     {
