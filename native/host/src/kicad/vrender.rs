@@ -1980,23 +1980,11 @@ async fn try_render_pcb_3d_sexcrandr(
     let mut paths = Vec::with_capacity(params.views.len());
     let mut first_dims = (w, h);
     let mut warning = Value::Null;
-    for (idx, view) in params.views.iter().enumerate() {
-        let shot = sexcrandr_shot_for_view(view);
-        let args = json!({
-            "pcb": pcb_str,
-            "shot": shot,
-            "width": w,
-            "height": h,
-            "mode": "pathtrace",
-        });
-        let (ok, val) = crate::agents::sexcrandr::call(hub, &project_dir, "sexcrandr_render", &args).await;
-        if !ok {
-            return None;
-        }
-        warning = val["warning"].clone();
-        let src_png = val.get("path")
-            .and_then(Value::as_str)
-            .or_else(|| val.get("paths").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str))?;
+    let shots: Vec<&str> = params.views.iter().map(|v| sexcrandr_shot_for_view(v)).collect();
+    let args = json!({"pcb": pcb_str, "width": w, "height": h, "mode": "pathtrace"});
+    let photos = crate::agents::sexcrandr::photos(hub, &project_dir, &args, &shots).await?;
+    for (idx, (view, (src_png, warn))) in params.views.iter().zip(photos).enumerate() {
+        warning = warn;
         let bytes = std::fs::read(src_png).ok()?;
         let dims = png_dimensions(&bytes)?;
         let dst_png = out_dir.join(format!("{stem}.3d.{view}.png"));
