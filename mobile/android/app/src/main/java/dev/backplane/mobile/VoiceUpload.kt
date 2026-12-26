@@ -119,6 +119,16 @@ class VoiceUpload(
     private fun now() = System.nanoTime() / 1_000_000 + 1
 }
 
+/** A lost connection turns the microphone off, and the same button then starts. A press just after that was meant to stop: it is taken once, so nothing is
+ *  recorded that nobody asked for and the note about the lost words stays. */
+class LateStop {
+    private var thread: String? = null; private var at = 0L
+    fun off(tid: String, now: Long) { thread = tid; at = now }
+    fun takes(tid: String, now: Long): Boolean { if (tid != thread || now - at >= WITHIN) return false; thread = null; return true }
+    /** Milliseconds: longer than it takes to press what was seen, shorter than to read the note and start again. */
+    companion object { const val WITHIN = 1_000L }
+}
+
 /** The voice session the hub has for this phone, as the views it pushes say. Always-on starts again only when there is none and no last words are on
  *  their way: the stop those bring with them would end the new session, and the hub refuses a second one beside the first. The end of a session whose
  *  connection is gone is pushed to nobody: after a reconnect the phone asks (`ask`) until that thread's view is off. */

@@ -121,5 +121,10 @@ do { // the last request waits until the hub has the stop
 for (there, want) in [(true, ["&at=4000000000", "stop", "&at=4000000000&end=1"]), (false, ["&at=4000000000"])] {
     var did: [String] = []; await HubSession.endOld(post: { did.append($0); return there }, stop: { did.append("stop") }); check(did == want, "its old session, there \(there)", did)
 }
+do { // the line fell and the button was pressed to stop: that press starts nothing, the next one does
+    var l = LateStop(); check(!l.takes("a", now: 0.5), "nothing fell")
+    l.off("a", now: 10); check(!l.takes("b", now: 10.1), "another thread"); check(l.takes("a", now: 10.9), "the stop that came late"); check(!l.takes("a", now: 10.95), "pressed again it starts")
+    l.off("a", now: 20); check(!l.takes("a", now: 21), "a second later it starts")
+}
 for j in jobs { await j.value }
 print("\(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

@@ -129,6 +129,9 @@ final class VoiceModel {
     /// Threads whose dictation ends in a send (hold-to-talk let go).
     @ObservationIgnored private var sendsOnEnd: Set<String> = []
     func sendOnEnd(_ thread: String) { sendsOnEnd.insert(thread) }
+    /// The thread whose mic button is held to talk; nil once the connection is lost, so letting go does not start another recording.
+    @ObservationIgnored var holding: String?
+    @ObservationIgnored private var late = LateStop()
     @ObservationIgnored weak var client: DataClient?
 
     /// Threads whose last dictation did not all reach the hub: the strip says so until it is closed or dictation starts again.
@@ -177,6 +180,7 @@ final class VoiceModel {
         guard recorder.active || recorder.sending else { return }
         // always on: nobody may have spoken, and a line that goes for a moment is no news
         if !recorder.always { lost.insert(thread) }
+        late.off(thread, now: ProcessInfo.processInfo.systemUptime); if holding == thread { holding = nil }
         recorder.drop(); micWentOff(); sendsOnEnd.remove(thread)
         views[thread]?.on = false; marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; level = 0
     }
@@ -193,7 +197,12 @@ final class VoiceModel {
     func listening(_ thread: String) -> Bool { active == thread || views[thread]?.on == true }
 
     // MARK: the press
-    func press(_ thread: String, draft: String, caret: Int) {
+    /// False: the press was the stop of a recording that a lost connection had just ended.
+    @discardableResult func press(_ thread: String, draft: String, caret: Int) -> Bool {
+        if !listening(thread), late.takes(thread, now: ProcessInfo.processInfo.systemUptime) { return false }
+        toggle(thread, draft: draft, caret: caret); return true
+    }
+    private func toggle(_ thread: String, draft: String, caret: Int) {
         guard let client else { return }
         if finishing == thread { return } // its last words are still on their way
         local[thread] = nil; lost.remove(thread)
@@ -214,7 +223,9 @@ final class VoiceModel {
                 let until = Date().addingTimeInterval(6) // it records already; a start beside the old session is refused
                 while await askOld(), Date() < until { try? await Task.sleep(for: .milliseconds(300)) }
                 let r: DVoiceStart = try await client.call("voice.start", ["thread": thread, "draft": draft, "caret": caret])
-                if r.path.isEmpty { recorder.gone(); if active == thread { active = nil } } else { recorder.address(path: r.path) }
+                if r.path.isEmpty { recorder.gone(); if active == thread { active = nil } }
+                // a recording begun while the line was away is dropped as the app dials again: the hub must not go on listening to nobody
+                else if !recorder.address(path: r.path) { tellStop(thread) }
             } catch {
                 recorder.gone(); if active == thread { active = nil }
                 local[thread] = error.localizedDescription
