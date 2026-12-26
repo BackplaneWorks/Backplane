@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 pub mod gh;
+mod subs;
 pub mod view;
 #[cfg(test)] mod tests;
 
@@ -340,14 +341,15 @@ async fn run(hub: Arc<Hub>, id: String, r: Repo, dest: PathBuf, same: bool, s: S
         if let Err(e) = std::fs::create_dir_all(&parent) { return fail(&id, format!("Couldn't make {}: {e}", tilde(&parent.to_string_lossy(), &home())), false) }
         let stage = parent.join(format!(".bp-clone-{id}"));
         let mut last = (String::new(), false);
-        let mut done = false;
+        let mut done = None;
         for (n, url) in r.urls.iter().enumerate() {
             if let Err(e) = std::fs::create_dir(&stage) { return fail(&id, format!("Couldn't make a folder in {}: {e}", tilde(&parent.to_string_lossy(), &home())), false) }
             update(&id, |j| { j.phase = "Connecting".into(); j.pct = None; j.detail = String::new(); }); tell(&id, true);
             let mut cmd = git_cmd(url);
-            cmd.args(["clone", "--progress", "--recurse-submodules", "--", url]).arg(&stage);
+            // the submodules come after it (subs.rs); submodule.active is what --recurse-submodules leaves in the clone's settings
+            cmd.args(["clone", "--progress", "-c", "submodule.active=.", "--", url]).arg(&stage);
             match watch(&id, cmd, &j.cancel, &j.cancelled).await {
-                Ok(()) => { done = true; break }
+                Ok(()) => { done = Some(url); break }
                 Err(None) => { let _ = std::fs::remove_dir_all(&stage); return cancelled(&id) }
                 Err(Some(tail)) => {
                     let _ = std::fs::remove_dir_all(&stage);
@@ -358,7 +360,12 @@ async fn run(hub: Arc<Hub>, id: String, r: Repo, dest: PathBuf, same: bool, s: S
                 }
             }
         }
-        if !done { return fail(&id, last.0, last.1) }
+        let Some(url) = done else { return fail(&id, last.0, last.1) };
+        match subs::fetch(&id, url, &stage, &j.cancel, &j.cancelled).await {
+            Ok(bad) if bad.is_empty() => {}
+            Ok(bad) => { let w = subs::note(&bad); update(&id, |j| { j.hold = true; j.notes.push(w) }); tell(&id, true); }
+            Err(()) => { let _ = std::fs::remove_dir_all(&stage); return cancelled(&id) }
+        }
         // Git LFS: the large files, after the checkout (the clone itself skipped them, so its progress is the repository's)
         if uses_lfs(&stage) {
             if lfs_installed().await {

@@ -41,9 +41,15 @@ access. A repository another signed-in gh account sees is cloned as `https://<ac
 (`https://github.com/login/device`) are shown in the client, so the person signs in from whatever device they are on. When it is done the
 repository list is read again.
 
-## Large repositories and LFS
+## Submodules, large repositories and LFS
 
-The clone is `git clone --progress --recurse-submodules` with `GIT_LFS_SKIP_SMUDGE=1`. A repository that uses LFS (`filter=lfs` in its
+The clone is `git clone --progress` with `GIT_LFS_SKIP_SMUDGE=1`, then `git submodule update --init --recursive --jobs 8` as a step of its own
+(`clone/subs.rs`). When a submodule cannot be fetched the others are taken one by one, also those inside another; the project is added, and a
+note names each one that is missing, why, and the command that gets it later. A server that sends nothing for 30 seconds is given up (http and
+https). Cancel in this step leaves nothing, as at any time before the project is added. A submodule's failure never asks for a sign-in and
+never starts the clone again over ssh; only the main repository's does.
+
+A repository that uses LFS (`filter=lfs` in its
 `.gitattributes`, or a `.lfsconfig`) then gets `git lfs pull`, with its own progress, when git-lfs is installed; when it is not, the project
 is added and a note says the large files are placeholders until git-lfs is installed.
 
