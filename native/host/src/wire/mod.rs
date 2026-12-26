@@ -332,7 +332,8 @@ pub fn change_gap(cost: Duration) -> Duration { cost.clamp(Duration::from_millis
 /// `token` is the verified credential from `require_http_auth` (`AuthGrant.token`).
 /// `z`: the frame codec the request asked for and this hub has (wire/z.rs), None for frames as they are.
 /// `term_text`: the window reads terminal output as a string (`tb=1`, term/frame.rs); one that does not say so gets numbers.
-pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token: String, local_view_socket: bool, z: Option<&'static str>, up: bool, term_text: bool) -> Result<()> {
+/// `late`: the window takes answers in another order than it asked (`late=1`, wire/beside.rs).
+pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token: String, local_view_socket: bool, z: Option<&'static str>, up: bool, term_text: bool, late: bool) -> Result<()> {
     let _ = s.set_nodelay(true);
     let mut cfg = WebSocketConfig::default(); cfg.max_message_size = Some(524288); cfg.max_frame_size = Some(524288);
     let (tx, mut rx) = tokio_tungstenite::accept_async_with_config(s, Some(cfg)).await?.split();
@@ -361,6 +362,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     let mut cost = Duration::ZERO;
     // the highest revision we already notified this connection about since its last `view.*` reply: avoids spamming duplicate `view.changed` frames while a client has not yet fetched `view.update`
     let mut notified_rev: u64 = 0;
+    let mut beside = beside::Beside::of(late);
     loop {
         tokio::select! {
             m = rx.next() => {
@@ -377,7 +379,8 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let v = match decode(&m) { None => continue, Some(Err(reply)) => { tx.send(pack(&conn, &reply)).await?; continue } Some(Ok(v)) => v };
                 let view_request = v.get("m").and_then(Value::as_str).is_some_and(|m| m.starts_with("view."));
                 let asked = std::time::Instant::now();
-                for f in hub.request(&mut conn, &v).await { tx.send(pack(&conn, &f)).await?; }
+                let out = match beside.as_mut() { Some(b) => b.request(&hub, &mut conn, &v, &outbox).await, None => hub.request(&mut conn, &v).await };
+                for f in out { tx.send(pack(&conn, &f)).await?; }
                 if view_request { cost = asked.elapsed(); notified_rev = conn.lastrev; due = None; (grew, grew_told) = (false, false); }
                 else if !conn.view_id.is_empty() {
                     // A client's own mutating RPC (turn.start, bots.say, bots.post...) already committed: tell its open view right away instead of waiting `change_gap(cost)`.
@@ -543,7 +546,7 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
             s.write_all(&response("400 Bad Request", "text/plain; charset=utf-8", "", b"this hub serves renderer mobile only")).await?; s.shutdown().await.ok(); return Ok(());
         }
         let local = local_view_socket(req.peer.is_some_and(|p| p.ip().is_loopback()), &req.headers);
-        return socket_inner(hub, s, req.param("enc") == "cbor", grant.token, local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version(), req.param("tb") == "1").await;
+        return socket_inner(hub, s, req.param("enc") == "cbor", grant.token, local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version(), req.param("tb") == "1", req.param("late") == "1").await;
     }
     let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
     match crate::term::shots::answer(&hub, &mut s, &req, &mut seat).await? {
@@ -560,6 +563,7 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
 mod tests;
 pub(crate) mod json_patch;
 pub mod z;
+pub mod beside;
 #[path = "../../../view_uplink.rs"]
 mod uplink;
 fn uplink_value(b:&[u8])->Option<Value>{cbor::decode(b).ok()}

@@ -187,6 +187,7 @@ pub struct Outbox { rx: tokio::sync::mpsc::UnboundedReceiver<(Out, usize)>, pend
 impl Outbox {
     fn took(&self, n: usize) { if n == BIG { self.read.big.store(false, Relaxed) } else { self.pending.fetch_sub(n, Relaxed); } self.read.room.notify_waiters() }
     pub async fn recv(&mut self) -> Option<Out> { let (o, n) = self.rx.recv().await?; self.took(n); Some(o) }
+    pub fn is_empty(&self) -> bool { self.rx.is_empty() }
     /// Without waiting (tests, drains): Err(Empty) when nothing is queued, Err(Disconnected) when the client was dropped and the queue is empty.
     pub fn try_recv(&mut self) -> Result<Out, tokio::sync::mpsc::error::TryRecvError> { let (o, n) = self.rx.try_recv()?; self.took(n); Ok(o) }
 }
@@ -243,6 +244,10 @@ pub struct SentPicture {
 }
 
 pub struct Conn { pub local_view_socket: bool, pub sent: Vec<SentBody>, pub client: u64, pub gen: String, pub view_id: String, pub target: Value, pub cbor: bool, pub lastrev: u64 }
+impl Conn {
+    /// Who asks, for a request that runs beside the connection.
+    pub fn asker(&self) -> Conn { Conn { local_view_socket: self.local_view_socket, sent: vec![], client: self.client, gen: self.gen.clone(), view_id: self.view_id.clone(), target: self.target.clone(), cbor: self.cbor, lastrev: self.lastrev } }
+}
 
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 pub fn limits() -> Value { json!({"replyBytes":262144,"entries":32,"recent":24,"searchResults":25,"searchCandidates":128,"chunkBytes":65536}) }
@@ -1163,10 +1168,20 @@ impl Hub {
 
     /// One inbound request -> the frames to send back, in order.
     pub async fn request(&self, c: &mut Conn, msg: &Value) -> Vec<Value> {
+        let out = self.run(c, msg).await;
+        self.asked(c, msg, &out, false);
+        out
+    }
+    /// `request` but for what the answer means to the view (`asked`).
+    pub async fn run(&self, c: &mut Conn, msg: &Value) -> Vec<Value> {
         let method = msg.get("m").and_then(Value::as_str).unwrap_or("");
         // a view session that names the accounts wire version may manage accounts (settings/accounts_hub.rs `note_request`)
         crate::settings::accounts_hub::note_request(&c.gen, c.client, !c.view_id.is_empty() || method.starts_with("view."), msg);
-        let out = prof_trace!({ let n = bp_prof::intern("rpc", method); bp_prof::note_site(n, file!(), line!(), module_path!()); n }, self.request_one(c, msg)).await;
+        prof_trace!({ let n = bp_prof::intern("rpc", method); bp_prof::note_site(n, file!(), line!(), module_path!()); n }, self.request_one(c, msg)).await
+    }
+    /// The answer `out` to `msg` as the view `c` showed when it asked is told of it. `late`: it comes behind the answers to what was asked after it.
+    pub fn asked(&self, c: &Conn, msg: &Value, out: &[Value], late: bool) {
+        let method = msg.get("m").and_then(Value::as_str).unwrap_or("");
         // a read sent to a linked machine is answered later (net/rpc.rs pushes it): kept, so it is recorded for the view when it comes (`far_replied`)
         if out.is_empty() && !c.view_id.is_empty() && matches!(method, "git.diff" | "git.status" | "git.act" | "git.revert" | "git.review" | "git.hunk" | "review.code" | "files.dir" | "boards.list" | "history.refs")
             && !crate::net::far::params_link(msg.get("p").unwrap_or(&Value::Null)).is_empty() {
@@ -1178,7 +1193,7 @@ impl Hub {
         // the intent written: the reply brings the composer back (pages::apply_reads), on the very next view request
         if method == "fab.intent" && !c.view_id.is_empty() { if let Some(r) = out.first().filter(|r| r["t"] == "reply") { crate::session::record_reply_bound(c.client, method, r, &c.view_id, &c.target); } }
         if matches!(method, "files.dir" | "pdf.page" | "mech.list" | "mech.render" | "boards.list" | "history.refs") && !c.view_id.is_empty() {
-            if let Some(r) = out.first().filter(|r| r["t"] == "reply") { crate::session::record_reply(c.client, method, r); }
+            if let Some(r) = out.first().filter(|r| r["t"] == "reply") { if late { crate::session::record_reply_bound(c.client, method, r, &c.view_id, &c.target) } else { crate::session::record_reply(c.client, method, r) } }
         }
         // Diff and Review are the same kind of read (U.Ui.recv takes git.diff's reply by its `diff` field and a review page's by its @rp.req id), but the policy
         // helper's list of read kinds predates them: it drops any other kind, so the reply is handed over under one it takes.
@@ -1190,8 +1205,7 @@ impl Hub {
         // the Settings pages' status reads (secret box, API keys/voice): the policy applies the hub's own answer to the view's Ui (settings::read_of)
         if !c.view_id.is_empty() && !method.is_empty() { if let (Some(id), Some(f)) = (msg.get("id").and_then(Value::as_u64), out.first()) { if let Some((kind, ok, body)) = crate::settings::read_of(method, f) { crate::session::record_read(c.client, &c.view_id, kind, id, ok, body); } } }
         // the view actor folds the answer of a request its own commands sent (session/actor.rs: @rp.req, @telemetry.req)
-        if !method.starts_with("view.") { if let Some(id) = msg.get("id").and_then(Value::as_u64) { if crate::session::is_job(method) { crate::session::replied_late(c.client, id) } else { crate::session::replied(c.client, id) } } }
-        out
+        if !method.starts_with("view.") { if let Some(id) = msg.get("id").and_then(Value::as_u64) { if late || crate::session::is_job(method) { crate::session::replied_late(c.client, id) } else { crate::session::replied(c.client, id) } } }
     }
     async fn request_one(&self, c: &mut Conn, msg: &Value) -> Vec<Value> { self.request_one_r(c, msg, true).await }
     /// A linked machine answered a read this client's view sent (`request` kept it): recorded as the view's read, as a reply here would be.

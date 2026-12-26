@@ -46,7 +46,7 @@ async fn join(port: u16, since: Option<(usize, String)>) -> Probe {
     Probe { items, frames, log_since, origin, lives, task, tx }
 }
 
-async fn test_hub(name: &str, log: &str) -> (hub::TestHub, u16) {
+pub(super) async fn test_hub(name: &str, log: &str) -> (hub::TestHub, u16) {
     let dir = crate::plat::tmp::dir(name);
     std::fs::write(dir.join("token"), "tok").unwrap(); std::fs::write(dir.join("events.jsonl"), log).unwrap();
     let cfg = hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };

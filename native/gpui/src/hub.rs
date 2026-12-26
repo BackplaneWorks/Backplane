@@ -1173,7 +1173,7 @@ fn beside(hub:&str,token_file:&std::path::Path)->bool {
 /// `plain`: frames as they are. Between a window and a hub on one computer, packing and unpacking them only costs time.
 fn ws_request(hub:&str,token:&str,plain:bool)->Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest,http::header::{AUTHORIZATION,HeaderValue}};
-    let url=format!("{}/ws?view=1&mobile=1{}&up=1&upv=2&tb=1&dict={}",hub.trim_end_matches('/'),if plain {""} else {"&z=deflate"},wire::view_keys::version());
+    let url=format!("{}/ws?view=1&mobile=1{}&up=1&upv=2&tb=1&late=1&dict={}",hub.trim_end_matches('/'),if plain {""} else {"&z=deflate"},wire::view_keys::version());
     let mut req=url.into_client_request()?;
     /* i18n-ok: HTTP auth header */ req.headers_mut().insert(AUTHORIZATION,HeaderValue::from_str(&format!("Bearer {}",token.trim()))?);
     Ok(req)

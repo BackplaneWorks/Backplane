@@ -1238,6 +1238,7 @@ pub async fn act(cwd: &str, action: &str, message: &str, title: &str, body: &str
     let steps: &[&str] = match action { "commit" => &["c"], "push" => &["p"], "create_pr" => &["r"], "commit_push" => &["c", "p"], "commit_push_pr" => &["c", "p", "r"], "init" => &["i"], _ => return format!("error: unknown action {action}") };
     let mut log = String::new();
     for s in steps {
+        if matches!(*s, "p" | "r") { crate::wire::beside::network().await }
         let line = match *s { "c" => step_commit(cwd, message).await, "p" => step_push(cwd).await, "r" => step_pr(cwd, title, body).await, _ => step_init(cwd).await };
         let (l, bad) = match line { Ok(l) => (l, false), Err(e) => (e, true) };
         log = if log.is_empty() { l } else { format!("{log}\n{l}") };
