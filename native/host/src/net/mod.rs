@@ -32,6 +32,7 @@ pub mod feed;
 pub mod farsend;
 pub mod farsync;
 pub mod farview;
+pub mod fartype;
 pub mod farstore;
 pub mod listener;
 pub mod machinespage;
