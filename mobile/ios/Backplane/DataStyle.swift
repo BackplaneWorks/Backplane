@@ -209,16 +209,15 @@ struct DChoices<V: Hashable>: View {
     }
 }
 
-/// The working square: breathes while the turn runs (the one animation on screen, and only while this row is).
+/// The working square beside its word, while the turn runs.
 struct DWorkingRow: View {
-    @State private var up = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         HStack(spacing: 8) {
-            ZStack { Rectangle().fill(BackplaneDesign.ok).frame(width: up ? 12 : 5, height: up ? 12 : 5).opacity(up ? 1 : 0.45) }.frame(width: 12, height: 12)
+            DWorkingSquare(still: reduceMotion).frame(width: WorkingSquare.side, height: WorkingSquare.side)
             Text(Tr.t("Working…")).dui(14).foregroundStyle(BackplaneDesign.dim)
         }
         .padding(.vertical, 6)
-        .onAppear { withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) { up = true } }
         .accessibilityIdentifier("data.thinking")
     }
 }
