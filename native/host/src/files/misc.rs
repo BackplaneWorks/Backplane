@@ -24,21 +24,6 @@ pub fn mech_error(code: i32, out: &str) -> String {
     let fallback = if text.is_empty() { format!("backplane --render failed (exit {code})") } else { text.chars().take(300).collect() };
     text.split('\n').map(str::trim).find(|l| l.starts_with("backplane --render:")).map(|l| l.chars().take(300).collect()).unwrap_or(fallback)
 }
-/// FileList.cmd outside a repository: files up to eight folders down, not under a hidden folder or node_modules, 3000 at most (sorted: find's own order is unspecified).
-fn walk_files(root: &std::path::Path) -> Vec<String> {
-    fn go(dir: &std::path::Path, rel: &str, depth: usize, out: &mut Vec<String>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut es: Vec<_> = rd.flatten().collect(); es.sort_by_key(|e| e.file_name());
-        for e in es {
-            let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
-            if name.starts_with('.') || out.len() >= 3000 { continue }
-            let Ok(ft) = e.file_type() else { continue };
-            let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 8 && name != "node_modules" && !crate::plat::tcc_protected_dir(&e.path()) { go(&e.path(), &p, depth + 1, out) } } else if ft.is_file() { out.push(p) }
-        }
-    }
-    let mut v = vec![]; go(root, "", 1, &mut v); v
-}
 /// PdfJob.why
 fn pdf_why(out: &str) -> String { if out.contains("nopoppler") { "PDFs show here with poppler's pdftoppm (the poppler or poppler-utils package)".into() } else { out.trim().into() } }
 
@@ -426,19 +411,22 @@ impl RpcHandler for Misc {
                         reply(true, json!({"resolved":{"thread":thread,"side":side,"ref":rf,"commit":at(0),"git":at(1),"top":at(2)}})) }
                     else { err(if r.out.trim().is_empty() { format!("could not resolve {rf}") } else { r.out.trim().to_string() }) }
                 }
-                // the file picker's list (FileList.cmd): git's view of the tree in a repository (cached + untracked, not ignored), else a bounded walk; 3000 at most
+                // the Files search's list (filelist.rs): the project's first 3,000 files, with `more: true` when there are more; with `q`, the
+                // best matches among all of them, and `q` again so a late answer is known
                 "files.list" => {
                     let thread = s("thread");
                     // `pane` (the Files tab's search, files.tree find): the folder the tab lists, a hardware project's main checkout (mod.rs pane_root)
                     let root = if p.get("pane") == Some(&Value::Bool(true)) { super::pane_root(hub, &thread).await } else { super::root_of(hub, &thread).await };
                     let Some(cwd_p) = root else { return vec![super::threadpath::refusal(id)] };
                     let cwd = cwd_p.to_string_lossy().into_owned();
-                    let files: Vec<String> = if super::git::is_repo(&cwd).await {
-                        let r = super::git::run_ro(&cwd, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).await;
-                        if r.code != 0 { return reply(false, json!({"text":r.out})) }
-                        r.out.split('\0').filter(|x| !x.is_empty()).take(3000).map(str::to_string).collect()
-                    } else { tokio::task::spawn_blocking(move || walk_files(std::path::Path::new(&cwd))).await.unwrap_or_default() };
-                    reply(true, json!({"files":files,"thread":thread}))
+                    let q = s("q");
+                    if !q.trim().is_empty() {
+                        return match super::filelist::search(&cwd, &q).await { Ok(files) => reply(true, json!({"files":files,"thread":thread,"q":q})), Err(why) => reply(false, json!({"text":why})) }
+                    }
+                    match super::filelist::first(&cwd).await {
+                        Ok((files, more)) => { let mut r = json!({"files":files,"thread":thread}); if more { r["more"] = json!(true); } reply(true, r) }
+                        Err(why) => reply(false, json!({"text":why})),
+                    }
                 }
                 // jobs the Rust hub does not run yet: the folder is resolved first (a thread without one is refused as everywhere), then they say so
                 "kicad.components" => {

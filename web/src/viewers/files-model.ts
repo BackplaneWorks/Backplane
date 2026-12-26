@@ -146,6 +146,12 @@ export function fuzzy(query: string, path: string): { score: number; hits: numbe
   if (baseName(p).startsWith(q)) score += 10;
   return { score, hits };
 }
+/** The paths a filter searches: the project's list, and the hub's matches that list does not hold. */
+export function withHits(paths: string[], hits: string[]): string[] {
+  if (!hits.length) return paths;
+  const have = new Set(paths);
+  return [...paths, ...hits.filter((p) => !have.has(p))];
+}
 export function fuzzyFilter(query: string, paths: string[], limit = 200): { path: string; hits: number[] }[] {
   const out: { path: string; score: number; hits: number[] }[] = [];
   for (const path of paths) { const m = fuzzy(query, path); if (m) out.push({ path, score: m.score, hits: m.hits }); }

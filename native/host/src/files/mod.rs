@@ -23,6 +23,9 @@ pub mod snapshot;
 pub mod syncsafe;
 pub mod reviewask;
 mod mech_list;
+mod filelist;
+#[allow(dead_code)] // the desktop calls more of it
+mod find_score;
 pub mod misc;
 pub mod rv;
 pub mod serve;
@@ -425,7 +428,10 @@ mod boundary_tests {
         let m = rows.iter().find(|r| r["label"] == "m.txt").unwrap(); assert_eq!((m["value"].as_str(), m["action"].as_str(), m["kind"].as_str()), (Some("sub/m.txt"), Some("fm-open"), Some("text")), "{t}");
         assert_eq!(call("files.tree", json!({"thread":"ok","path":"../x"})).await["ok"], false);
         let f = call("files.tree", json!({"thread":"ok","find":true})).await; let found = f["result"]["rows"].as_array().unwrap();
-        let n = found.iter().find(|r| r["value"] == "sub/new.rs").unwrap_or_else(|| panic!("{f}")); assert_eq!((n["label"].as_str(), n["detail"].as_str()), (Some("new.rs"), Some("sub")));
+        let n = found.iter().find(|r| r["value"] == "sub/new.rs").unwrap_or_else(|| panic!("{f}")); assert_eq!((n["label"].as_str(), n["detail"].as_str()), (Some("new.rs"), Some("sub"))); assert!(f["result"]["more"].is_null() && f["result"]["q"].is_null(), "{f}");
+        // with a text: the hub's best matches among every file, and the text back (filelist.rs)
+        let f = call("files.tree", json!({"thread":"ok","find":true,"q":"nwrs"})).await; let found = f["result"]["rows"].as_array().unwrap();
+        assert_eq!((found.len(), found[0]["value"].as_str(), f["result"]["q"].as_str()), (1, Some("sub/new.rs"), Some("nwrs")), "{f}");
         // a committed secret's text never comes back as the Diff's `head`; an ordinary file's does
         std::fs::write(proj.join("tls.key"), "SECRET").unwrap(); std::fs::write(proj.join("plain.rs"), "fn a() {}\n").unwrap();
         let cwd = proj.to_string_lossy().into_owned();
@@ -563,16 +569,19 @@ async fn files_git(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
 
 /// `files.tree {thread, path}` -> `{path, rows}`: a folder's rows exactly as the Files listing has them (present/viewer.rs `rows_of`: kind,
 /// open action, size, download), for a folder the desktop's tree expands in place. `{thread, find: true}` -> `{find, rows}`: every project
-/// file (files.list: git's view, else a bounded walk; 3000 at most) as a row with its folder, for the filter's search of the whole project.
+/// file (files.list: git's view, else a bounded walk; the first 3,000, and `more` when there are more) as a row with its folder, for the
+/// filter's search of the whole project; with `q`, the best matches among all files instead.
 /// A reply only: the Files page on show stays where it is (files.dir's reply moves it).
 async fn files_tree(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Value {
     let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
     if p.get("find") == Some(&Value::Bool(true)) {
         let Some(h) = hub.rpc_for("files.list") else { return json!({"t":"reply","id":id,"ok":false,"error":"no file list"}) };
-        let mut r = h.call(hub, who, id, "files.list", &json!({"thread": thread, "pane": true})).await.remove(0);
+        let mut r = h.call(hub, who, id, "files.list", &json!({"thread": thread, "pane": true, "q": p["q"]})).await.remove(0);
         if r["ok"] != true { return r }
         let rows: Vec<Value> = r["result"]["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| fm::files_safe(f)).map(|f| crate::present::viewer::found_row(thread, f)).collect();
-        r["result"] = json!({"find": true, "rows": rows, "thread": thread});
+        let mut out = json!({"find": true, "rows": rows, "thread": thread});
+        for k in ["more", "q"] { if !r["result"][k].is_null() { out[k] = r["result"][k].take(); } }
+        r["result"] = out;
         return r
     }
     // every refusal names the folder asked for (`result.path`): the client closes it and says why, never a folder left open with no rows
