@@ -299,6 +299,10 @@ final class DataClient {
     @ObservationIgnored private var open: String?
     @ObservationIgnored private var openBot: DBot?   // the bot whose chat is open, as last listed (a home move follows it)
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var shellTask: Task<Void, Never>?
+    @ObservationIgnored private var shellOwed: String? // the hub whose list has changes that are not on disk
+    @ObservationIgnored private var shellHold = ShellHold()
+    @ObservationIgnored private var placeSaved: SavedPlace? // as last written, alone or in the list
     @ObservationIgnored private var pushToken: String?
     @ObservationIgnored private var islandObservers = Set<String>()
     @ObservationIgnored private var downSince: Date?
@@ -525,6 +529,7 @@ final class DataClient {
         let current = Pairing.key(link ?? "") == key
         try? FileManager.default.removeItem(at: Self.outboxURL(key))
         try? FileManager.default.removeItem(at: Self.cacheURL(for: key))
+        if shellOwed == key { shellOwed = nil } // or leaving it, below, would write it back
         snapshotStore.removeHub(key)
         links = HubList.forget(links, key, key: Pairing.key); PairingStore.save(links)
         if key == homeKey { setHome(""); if onHome { leaveHome(); close(); reset(); loadCache(); loadOutbox(); connect() } }
@@ -533,7 +538,9 @@ final class DataClient {
         if link != nil { connect() } else { conn = .offline }
     }
     private func reset() {
-        saveTask?.cancel()
+        saveTask?.cancel(); shellTask?.cancel(); shellTask = nil
+        if let hub = shellOwed { snapshotStore.saveShellAsync(shellSnapshot(hub)) } // another hub is next: what was held of this one goes to disk now
+        shellOwed = nil; shellHold = ShellHold(); placeSaved = nil
         hubEpoch = ""; shellSeq = 0; threadSeqs = [:]; dirtyThreads = []; deletedThreadsThisSync = []
         activeThreadId = nil; restoredThreadId = nil; deletedOpenThread = ""; scrollAnchors = [:]
         shellHashes = [:]; threadHashes = [:]; threadIds = [:]; subEntriesById = [:]; subEntryIds = []
@@ -2693,19 +2700,27 @@ final class DataClient {
         NSLog("BPWake cache_load v2=false threads=%d sections=%d ms=%.1f", threads.count, sections.count, ms)
         #endif
     }
+    /// Something kept on disk changed. Open threads are saved in a moment; the list is one file, rewritten whole whatever changed in it, so it is
+    /// held back (ShellHold): what waits is written when the app leaves the front or another hub is used. What the hub cannot send again (the open
+    /// thread and the places read to) does not wait: SavedPlace.
     private func scheduleSave() {
+        shellOwed = link.flatMap { Pairing.key($0) }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled, let self else { return }
-            self.flushCacheNow()
+            let wait = self.shellHold.wait(now: ProcessInfo.processInfo.systemUptime)
+            self.save(shell: wait == 0)
+            guard wait > 0, self.shellTask == nil else { return }
+            self.shellTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let self else { return }
+                self.save(shell: true)
+            }
         }
     }
-    /// Captures immutable snapshots on MainActor and writes them atomically on SnapshotStore's background queue.
-    func flushCacheNow() {
-        saveTask?.cancel(); saveTask = nil
-        guard let hub = link.flatMap({ Pairing.key($0) }) else { return }
-        let shell = ShellSnapshot(
+    private func shellSnapshot(_ hub: String) -> ShellSnapshot<DSection, DGroupTo, DSwarmRow> {
+        ShellSnapshot(
             hub: hub,
             epoch: hubEpoch,
             seq: shellSeq,
@@ -2724,6 +2739,13 @@ final class DataClient {
             scrollAnchors: scrollAnchors,
             chips: chips
         )
+    }
+    func flushCacheNow() { save(shell: true) }
+    /// Captures immutable snapshots on MainActor and writes them atomically on SnapshotStore's background queue.
+    private func save(shell: Bool) {
+        saveTask?.cancel(); saveTask = nil
+        guard let hub = link.flatMap({ Pairing.key($0) }) else { return }
+        if shell { shellTask?.cancel(); shellTask = nil; shellOwed = nil; shellHold.wrote(now: ProcessInfo.processInfo.systemUptime) }
         let keepIds = SnapshotReconcile.pinnedThreadIds(
             activeThreadId: activeThreadId,
             botThreadIds: bots.map(\.thread),
@@ -2767,6 +2789,9 @@ final class DataClient {
             ))
         }
         let snapsToWrite = threadSnaps
+        let place = SavedPlace(hub: hub, activeThreadId: activeThreadId, scrollAnchors: scrollAnchors), moved = place != placeSaved
+        placeSaved = place
+        guard shell || moved || !snapsToWrite.isEmpty else { return }
         let pinnedIds: Set<String> = Set([activeThreadId].compactMap { $0 })
         var bgTaskId = UIBackgroundTaskIdentifier.invalid
         bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "BackplaneSnapshotSave") {
@@ -2783,13 +2808,10 @@ final class DataClient {
                 }
             }
         }
-        snapshotStore.saveShellAsync(shell) { [snapshotStore] in
-            if snapsToWrite.isEmpty {
-                endBg()
-            } else {
-                snapshotStore.saveThreadsAsync(hubKey: hub, snapshots: snapsToWrite, keepIds: keepIds, pinnedIds: pinnedIds, onComplete: endBg)
-            }
-        }
+        // (one queue: the list or the place first, then the threads)
+        if shell { snapshotStore.saveShellAsync(shellSnapshot(hub), onComplete: snapsToWrite.isEmpty ? endBg : nil) }
+        else if moved { snapshotStore.savePlaceAsync(place, onComplete: snapsToWrite.isEmpty ? endBg : nil) }
+        if !snapsToWrite.isEmpty { snapshotStore.saveThreadsAsync(hubKey: hub, snapshots: snapsToWrite, keepIds: keepIds, pinnedIds: pinnedIds, onComplete: endBg) }
     }
 }
 
