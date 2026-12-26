@@ -2,7 +2,7 @@
 #   long, fling, fail    400 messages "Step n", thirteen pages (one thread for each check, so that none starts from what another has read)
 #   short   46 messages, so the first page is most of the thread and it opens inside the zone that loads older pages
 #   runs    a message, 300 tool calls in one run, a message: eight pages that fold into one row
-#   keys1-6 60 messages each, for the replies that come in with the keyboard up (KeyboardGapUITests)
+#   keys1-7 60 messages each, for the replies that come in with the keyboard up (KeyboardGapUITests)
 import json, time
 at = int(time.time()) - 5000
 def out(**e): print(json.dumps(e, separators=(",", ":")))
@@ -13,7 +13,7 @@ for t in ("long", "fling", "fail"):
     for n in range(1, 401): say(t, n, f"Step {n} of the layout." + (" Routed the next net and checked its clearance to the pour." * (n % 4)))
 thread("short", "Short history")
 for n in range(1, 47): say("short", n, f"Step {n} ok")
-for t in ("keys1", "keys2", "keys3", "keys4", "keys5", "keys6"):
+for t in ("keys1", "keys2", "keys3", "keys4", "keys5", "keys6", "keys7"):
     thread(t, "Keyboard")
     for n in range(1, 61): say(t, n, f"Step {n} of the layout." + (" Routed the next net and checked its clearance to the pour." * (n % 4)))
 thread("runs", "Long run")
