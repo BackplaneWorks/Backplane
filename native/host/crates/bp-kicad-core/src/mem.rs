@@ -57,16 +57,8 @@ pub fn free_mb() -> Option<u64> {
     #[cfg(target_os = "linux")]
     { return kb_field(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:").map(|kb| kb / 1024) }
     #[cfg(target_os = "macos")]
-    unsafe {
-        let mut v: libc::vm_statistics64 = std::mem::zeroed();
-        let mut n = libc::HOST_VM_INFO64_COUNT;
-        #[allow(deprecated)]
-        let host = libc::mach_host_self();
-        if libc::host_statistics64(host, libc::HOST_VM_INFO64, &mut v as *mut _ as libc::host_info64_t, &mut n) != libc::KERN_SUCCESS { return None }
-        #[allow(deprecated)]
-        let page = libc::vm_page_size as u64;
-        return Some(mac_free_mb(v.free_count as u64, v.inactive_count as u64, v.purgeable_count as u64, v.speculative_count as u64, page))
-    }
+    { let (v, page) = mac_vm()?;
+      return Some(mac_free_mb(v.free_count as u64, v.inactive_count as u64, v.purgeable_count as u64, v.speculative_count as u64, page)) }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -75,6 +67,32 @@ pub fn free_mb() -> Option<u64> {
     }
     #[allow(unreachable_code)]
     None
+}
+
+/// The machine's page counts and the size of a page.
+#[cfg(target_os = "macos")]
+fn mac_vm() -> Option<(libc::vm_statistics64, u64)> {
+    unsafe {
+        let mut v: libc::vm_statistics64 = std::mem::zeroed();
+        let mut n = libc::HOST_VM_INFO64_COUNT;
+        #[allow(deprecated)]
+        let host = libc::mach_host_self();
+        if libc::host_statistics64(host, libc::HOST_VM_INFO64, &mut v as *mut _ as libc::host_info64_t, &mut n) != libc::KERN_SUCCESS { return None }
+        #[allow(deprecated)]
+        let page = libc::vm_page_size as u64;
+        Some((v, page))
+    }
+}
+
+/// What MemAvailable means, on every system: memory that is free or holds files the system can read again, in MB, and no program's own pages.
+/// [`free_mb`] on macOS counts the inactive pages of programs, which must be compressed first, and misses file cache in use: on a small Mac it
+/// can stay low for good. Linux and Windows: [`free_mb`].
+pub fn avail_mb() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    { let (v, page) = mac_vm()?;
+      return Some(mac_avail_mb(v.free_count as u64, v.speculative_count as u64, v.purgeable_count as u64, v.external_page_count as u64, page)) }
+    #[allow(unreachable_code)]
+    free_mb()
 }
 
 /// [`free_mb`], or less when this process runs under a memory limit (Linux: its cgroup's or a parent's, which what it starts counts
@@ -137,6 +155,10 @@ pub fn psi_full_avg10(text: &str) -> Option<f64> {
 pub fn mac_free_mb(free: u64, inactive: u64, purgeable: u64, speculative: u64, page: u64) -> u64 {
     (free.saturating_sub(speculative) + inactive + purgeable) * page >> 20
 }
+/// macOS: free pages, purgeable ones and those of files. Speculative pages are in the free count and among the files': counted once.
+pub fn mac_avail_mb(free: u64, speculative: u64, purgeable: u64, files: u64, page: u64) -> u64 {
+    (free.saturating_sub(speculative) + purgeable + files) * page >> 20
+}
 
 #[cfg(test)]
 mod tests {
@@ -164,7 +186,7 @@ mod tests {
         let held = std::hint::black_box(vec![1u8; 64 << 20]); // written, so it is really there
         let with = own_mb().unwrap();
         assert!(with >= 60 && with >= before, "64 MB held, read {with} MB (before: {before})"); drop(held);
-        assert!(free_mb().unwrap() > 0);
+        assert!(free_mb().unwrap() > 0 && avail_mb().unwrap() > 0 && avail_mb() <= total_mb());
     }
     #[test] fn a_memory_limit_leaves_what_is_not_used_for_good() {
         let stat = "anon 1073741824\nfile 8589934592\nshmem 536870912\nslab_reclaimable 104857600\nslab_unreclaimable 536870912\n";

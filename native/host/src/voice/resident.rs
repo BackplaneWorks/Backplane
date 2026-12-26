@@ -53,8 +53,8 @@ pub fn decide(want: Option<&str>, running: Option<&str>, avail_mb: Option<u64>, 
     }
 }
 
-/// What the rule reads: Linux MemAvailable, macOS the pages that can be had without paging, Windows the available physical memory. None: the call failed.
-fn avail_mb() -> Option<u64> { bp_kicad_core::mem::free_mb() }
+/// What the rule reads: Linux MemAvailable, macOS the same from its page counts, Windows the available physical memory. None: the call failed.
+fn avail_mb() -> Option<u64> { bp_kicad_core::mem::avail_mb() }
 /// The server's resident memory, in MB (0: it is gone).
 fn rss_mb(pid: u32) -> u64 { bp_kicad_core::mem::proc_mb(pid).map_or(0, |m| m.0) }
 /// The socket, `<home>/voice/engine.sock`; None where a Unix socket cannot be (Windows) or the path is too long for one.
@@ -296,12 +296,14 @@ mod tests {
     }
     /// A Mac's page counts (16 KB pages), through both limits.
     #[test] fn a_macs_page_counts_reach_the_limits() {
-        let m = Some("parakeet-v2"); let mb = |free, inactive, purgeable, speculative| Some(bp_kicad_core::mem::mac_free_mb(free, inactive, purgeable, speculative, 16384));
-        let short = mb(20_000, 30_000, 1_000, 8_000); assert_eq!(short, Some(671));
+        let m = Some("parakeet-v2"); let mb = |free, speculative, purgeable, files| Some(bp_kicad_core::mem::mac_avail_mb(free, speculative, purgeable, files, 16384));
+        let short = mb(20_000, 8_000, 1_000, 30_000); assert_eq!(short, Some(671));
         assert_eq!(decide(m, m, short, false, false, false), (Do::Stop, true), "let go");
         assert_eq!(decide(m, m, short, true, true, false), (Do::Nothing, false), "not under a session");
         assert_eq!(decide(m, None, short, true, true, false), (Do::Nothing, true), "not loaded");
-        let room = mb(100_000, 100_000, 5_000, 20_000); assert_eq!(room, Some(2890));
-        assert_eq!(decide(m, None, room, true, true, false), (Do::Start, false));
+        // an 8 GB Mac, 2 GB of it file cache, little free: that cache is memory to have
+        let small = mb(36_000, 4_000, 2_000, 131_072); assert_eq!(small, Some(2579));
+        assert_eq!(decide(m, m, small, false, false, false), (Do::Nothing, false), "kept");
+        assert_eq!(decide(m, None, small, true, true, false), (Do::Start, false), "and loaded");
     }
 }
