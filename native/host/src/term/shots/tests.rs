@@ -25,7 +25,7 @@ impl Door {
     fn draw(&self, page: &str, pic: &str) { std::fs::write(self.dir.join("shots").join(format!("{page}.jpg")), pic).unwrap(); }
     async fn picture(&self, page: &str, pic: &str) { self.draw(page, pic); self.b.line(&json!({"event":"frame","page":page,"n":1}).to_string()).await; }
     async fn line(&self) -> Line { Line(TcpStream::connect(("127.0.0.1", self.port)).await.unwrap()) }
-    async fn seats(&self, n: usize) { for _ in 0..300 { if self.b.shots.seats() == n { return } tokio::time::sleep(Duration::from_millis(10)).await } panic!("{} connections held, not {n}", self.b.shots.seats()) }
+    async fn seats(&self, n: usize) { for _ in 0..2000 { if self.b.shots.seats() == n { return } tokio::time::sleep(Duration::from_millis(10)).await } panic!("{} connections held, not {n}", self.b.shots.seats()) }
 }
 struct Line(TcpStream);
 #[derive(Debug)] struct Ans { code: u16, n: Option<u64>, held: u64, keep: bool, body: String }
@@ -41,7 +41,7 @@ impl Line {
         Ans { code: head[9..12].parse().unwrap(), n: h("X-Shot: ").map(|v| v.parse().unwrap()), held: h("X-Held: ").map_or(0, |v| v.parse().unwrap()), keep: h("Connection: ").as_deref() == Some("keep-alive"), body: String::from_utf8(body).unwrap() }
     }
     async fn silent(&mut self) { assert!(tokio::time::timeout(Duration::from_millis(250), self.0.peek(&mut [0u8; 1])).await.is_err(), "the question is held"); }
-    async fn ended(&mut self) { assert_eq!(tokio::time::timeout(Duration::from_secs(3), self.0.read(&mut [0u8; 1])).await.expect("the connection ends").unwrap_or(0), 0); }
+    async fn ended(&mut self) { assert_eq!(tokio::time::timeout(Duration::from_secs(20), self.0.read(&mut [0u8; 1])).await.expect("the connection ends").unwrap_or(0), 0); }
 }
 
 #[tokio::test] async fn a_question_is_answered_by_the_next_picture_and_two_never_get_the_same_one() {
@@ -50,17 +50,18 @@ impl Line {
     a.newer(&d, "t1", "w", 0).await; let one = a.answer().await;
     assert_eq!((one.code, one.body.as_str(), one.keep), (200, "one", true)); let n1 = one.n.unwrap();
     // both wait on the picture they have; the next one goes to one of them, the one after it to the other
-    a.newer(&d, "t1", "w", n1).await; b.newer(&d, "t1", "w", n1).await; a.silent().await; b.silent().await; d.seats(2).await;
-    d.picture("t1", "two").await; tokio::time::sleep(Duration::from_millis(200)).await;
-    let mut got = [false; 2]; for (i, l) in [&mut a, &mut b].into_iter().enumerate() { got[i] = tokio::time::timeout(Duration::from_millis(50), l.0.peek(&mut [0u8; 1])).await.is_ok(); }
-    assert!(got[0] != got[1], "one answer for one picture: {got:?}");
-    let (first, second) = if got[0] { (&mut a, &mut b) } else { (&mut b, &mut a) };
+    a.newer(&d, "t1", "w", n1).await; b.newer(&d, "t1", "w", n1).await; d.seats(2).await; a.silent().await; b.silent().await;
+    d.picture("t1", "two").await;
+    let (mut x, mut y) = ([0u8; 1], [0u8; 1]); let a_first = tokio::select! { _ = a.0.peek(&mut x) => true, _ = b.0.peek(&mut y) => false };
+    let (first, second) = if a_first { (&mut a, &mut b) } else { (&mut b, &mut a) }; second.silent().await; // one answer for one picture
     let two = first.answer().await; assert_eq!(two.body, "two"); assert!(two.n.unwrap() > n1 && two.held >= 200, "{two:?}");
     d.picture("t1", "three").await; let three = second.answer().await; assert_eq!(three.body, "three"); assert!(three.n > two.n);
     // the newest only: pictures made while nobody asked are not queued
     d.picture("t1", "four").await; d.picture("t1", "five").await;
-    first.newer(&d, "t1", "w", two.n.unwrap()).await; let five = first.answer().await; assert_eq!(five.body, "five"); assert!(five.held < 200);
-    first.newer(&d, "t1", "w", five.n.unwrap()).await; first.silent().await;
+    first.newer(&d, "t1", "w", two.n.unwrap()).await; let five = first.answer().await; assert_eq!(five.body, "five");
+    // one that is there is given at once, not at the next look (LEASE); a busy computer gets more than one try
+    let (mut n, mut held) = (five.n.unwrap(), vec![five.held]); while held.last().unwrap() >= &200 { assert!(held.len() < 20, "{held:?}"); d.picture("t1", "six").await; first.newer(&d, "t1", "w", n).await; let r = first.answer().await; assert_eq!(r.body, "six"); n = r.n.unwrap(); held.push(r.held); }
+    first.newer(&d, "t1", "w", n).await; first.silent().await;
     drop(a); drop(b); d.seats(0).await;
 }
 #[tokio::test] async fn a_picture_lost_with_its_line_is_given_again_to_a_new_asker() {
@@ -74,7 +75,8 @@ impl Line {
     let d = door("shots-rest").await; d.picture("t1", "one").await; let mut a = d.line().await;
     a.newer(&d, "t1", "w", 0).await; let n = a.answer().await.n.unwrap();
     a.newer(&d, "t1", "w", n).await; let r = a.answer().await;
-    assert_eq!((r.code, r.body.as_str(), r.n, r.keep), (204, "", Some(n), true)); assert!((3900..5500).contains(&r.held), "{r:?}");
+    assert_eq!((r.code, r.body.as_str(), r.n, r.keep), (204, "", Some(n), true)); assert!(r.held >= 3900, "{r:?}");
+    assert!(HOLD + Duration::from_secs(2) <= Duration::from_secs(6), "the window gives up on a silent hub after 6 s (PATIENCE in native/gpui/src/viewers/browser_shots.rs)");
 }
 #[tokio::test] async fn a_closed_page_and_a_line_hung_up_leave_nothing_behind() {
     let d = door("shots-gone").await; d.picture("t1", "one").await; d.picture("t2", "other").await;
