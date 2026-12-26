@@ -1349,10 +1349,29 @@ impl Plan<'_> {
     /// Build only the rows selected by `choose` (indices into each list of visible tree identities).
     /// The chooser owns paging, not order/group/tree semantics. A hidden shelf offers an empty list.
     pub fn project(&self,id: &str,choose: &mut dyn FnMut(&str,&[&str])->(Vec<usize>,Value)) -> Option<Value> {
+        self.project_with_vu(id, choose, None)
+    }
+    pub fn project_with_vu(&self,id: &str,choose: &mut dyn FnMut(&str,&[&str])->(Vec<usize>,Value), mut vu_out: Option<(&mut u64, &mut u64)>) -> Option<Value> {
         use std::sync::OnceLock;
         static PROJECT_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
         let (p,quiet)=self.find(id)?; let st=self.st; let o=self.o; let sh=&p.sh;
         let meta=&st.projects[id];
+        #[inline]
+        fn ago_next(now: u64, at: u64) -> u64 {
+            let s = now.saturating_sub(at);
+            if s < 60 {
+                at.saturating_add(60)
+            } else if s < 3600 {
+                at.saturating_add((s / 60 + 1) * 60)
+            } else if s < 86400 {
+                at.saturating_add((s / 3600 + 1) * 3600)
+            } else {
+                at.saturating_add((s / 86400 + 1) * 86400)
+            }
+        }
+        let mut base_vu_acc = u64::MAX;
+        let mut swarm_vu_acc = u64::MAX;
+        let track_vu = vu_out.is_some();
         // a search that only the project's threads answer shows those threads, wherever they stand; one its name answers shows the project as it is
         let narrow=!o.query.is_empty() && !fuzzy_hit(&meta.title,o.query);
         let mut live: Vec<&str> = Vec::with_capacity(sh.pinned.len()+sh.active.len());
@@ -1387,7 +1406,18 @@ impl Plan<'_> {
             Vec::new()
         };
         let swarms = match self.swarms_by_proj.get(id) {
-            Some(v) => { let mut list = v.clone(); swarm_rows_from(st, o, &mut list) }
+            Some(v) => {
+                if track_vu {
+                    for &(_, r) in v {
+                        if r.last > 0 {
+                            let nt = ago_next(o.now, r.last);
+                            if nt > o.now && nt < swarm_vu_acc { swarm_vu_acc = nt; }
+                        }
+                    }
+                }
+                let mut list = v.clone();
+                swarm_rows_from(st, o, &mut list)
+            }
             None => vec![],
         };
         let mut proj_map = PROJECT_TMPL.get_or_init(|| {
@@ -1451,6 +1481,10 @@ impl Plan<'_> {
                 let (indices, pager) = choose(kind, roots);
                 let values: Vec<Value> = indices.into_iter().filter_map(|i| roots.get(i).copied()).filter_map(|tid| {
                     let t = st.threads.get(tid)?;
+                    if track_vu && t.activity > 0 {
+                        let nt = ago_next(o.now, t.activity);
+                        if nt > o.now && nt < base_vu_acc { base_vu_acc = nt; }
+                    }
                     let children = if p.proj_has_kid { self.data.tree.kids_by.get(tid).map_or(0, Vec::len) } else { 0 };
                     let r = Row { id: tid, t, depth: 0, expanded: false, children };
                     let until = if has_snooze && (t.pebble_bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(tid).copied().unwrap_or(0) } else { 0 };
@@ -1469,11 +1503,19 @@ impl Plan<'_> {
             let ids: Vec<&str>=rows.iter().map(|r|r.id).collect();
             let (indices,pager)=choose(kind,&ids);
             let values: Vec<Value>=indices.into_iter().filter_map(|i|rows.get(i)).map(|r| {
+                if track_vu && r.t.activity > 0 {
+                    let nt = ago_next(o.now, r.t.activity);
+                    if nt > o.now && nt < base_vu_acc { base_vu_acc = nt; }
+                }
                 let until=if has_snooze && (r.t.pebble_bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(r.id).copied().unwrap_or(0) } else { 0 };
                 let shelf=match shelf_at(r.t,until,o.now) { Shelf::Settled=>1,Shelf::Snoozed=>2,Shelf::Hidden=>3,_=>0 };
                 thread_json_pre(st,o,r,shelf,until,Some(&self.approvals))
             }).collect();
             project[kind]=Value::Array(values); project[page]=pager;
+        }
+        if let Some((bvu, svu)) = vu_out.as_mut() {
+            if base_vu_acc < **bvu { **bvu = base_vu_acc; }
+            if swarm_vu_acc < **svu { **svu = swarm_vu_acc; }
         }
         Some(project)
     }
