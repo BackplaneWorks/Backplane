@@ -207,6 +207,7 @@ impl Backplane {
     }
     fn receive(&mut self,event:Event,cx:&mut Context<Self>) {
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
+        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);} // i18n-ok: protocol status
         if let Some(s)=hub::status_for(&event){
             if self.status=="Connected" { // i18n-ok: protocol status
                 self.lost=Some(Instant::now());
