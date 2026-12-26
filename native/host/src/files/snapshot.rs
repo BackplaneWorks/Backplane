@@ -144,11 +144,8 @@ impl Ensured {
     }
 }
 /// The note for files a snapshot left out.
-pub fn skipped_note(skipped: &[String]) -> String {
-    if skipped.is_empty() { return String::new() }
-    let names: Vec<&str> = skipped.iter().take(5).map(String::as_str).collect();
-    format!(" Left out, over {} MB each: {}{}.", BIG / 1024 / 1024, names.join(", "), if skipped.len() > 5 { format!(" and {} more", skipped.len() - 5) } else { String::new() })
-}
+pub fn skipped_note(skipped: &[String]) -> String { big_note("Left out", skipped) }
+fn big_note(what: &str, files: &[String]) -> String { if files.is_empty() { String::new() } else { format!(" {what}, over {} MB each: {}.", BIG / 1024 / 1024, some(files)) } }
 
 /// The folder `root` is a git repository afterwards, or says why not. A folder already inside a repository is left as it is (its
 /// uncommitted work is the next `snapshot`'s). One that is in none: `git init`, the default .gitignore, `/.backplane/` excluded, and a
@@ -593,7 +590,7 @@ pub async fn snapshot(top: &str, thread: &str, reference: &str, msg: &str, off_b
     let cfg = read_repo_cfg(top).await;
     let t_cfg = t0.elapsed();
     let (owned_repo, split_index) = (cfg.owned, cfg.split_index);
-    git::with_safe_env(top, cfg.safe_env, snapshot_held(top, thread, reference, msg, off_branch, owned_repo, split_index, t0, t_cfg)).await
+    git::with_safe_env(top, cfg.safe_env.clone(), snapshot_held(top, thread, reference, msg, off_branch, owned_repo, split_index, &cfg.safe_env, t0, t_cfg)).await
 }
 /// `snapshot`, its repository locked and its safe environment read once.
 async fn snapshot_held(
@@ -604,6 +601,7 @@ async fn snapshot_held(
     off_branch: bool,
     owned_repo: bool,
     split_index: bool,
+    safe: &[(String, String)],
     t0: std::time::Instant,
     t_cfg: std::time::Duration,
 ) -> Result<Snap, String> {
@@ -628,7 +626,7 @@ async fn snapshot_held(
 
     if st_ran.code != 0 {
         // Fallback when `git status` fails unexpectedly (e.g. unusual repo state).
-        return snapshot_held_fallback(top, thread, reference, msg, off_branch, owned_repo).await;
+        return snapshot_held_fallback(top, thread, reference, msg, off_branch, owned_repo, safe).await;
     }
 
     let st = parse_status_v2(&st_ran.out);
@@ -662,7 +660,8 @@ async fn snapshot_held(
         if !st.head.is_empty() && head_tree == tree {
             (st.head.clone(), false, m)
         } else {
-            let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", msg, tree.as_str()];
+            let m2 = if on_branch { msg.to_string() } else { with_note(top, &tree, msg, safe).await };
+            let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", &m2, tree.as_str()];
             if !st.head.is_empty() { a.extend(["-p", st.head.as_str()]) }
             let c = ok(g_fast(top, &a).await, "commit-tree")?;
             if on_branch {
@@ -679,7 +678,8 @@ async fn snapshot_held(
 
     let t_ref0 = std::time::Instant::now();
     let ref_msg = msg.lines().next().unwrap_or(msg);
-    let ref_args = ["update-ref", "-m", ref_msg, reference, &full];
+    let point = if made && !on_branch { full.clone() } else { noted_point(top, &full, msg, safe).await };
+    let ref_args = ["update-ref", "-m", ref_msg, reference, &point];
     let (ref_res, short_id) = tokio::join!(
         g_fast(top, &ref_args),
         short(top, &full)
@@ -703,7 +703,7 @@ async fn snapshot_held(
     Ok(Snap { top: top.to_string(), turn, commit: short_id, reference: reference.to_string(), made, on_branch, skipped: big })
 }
 /// Fallback path if `git status --porcelain=v2` returns non-zero.
-async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &str, off_branch: bool, owned_repo: bool) -> Result<Snap, String> {
+async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &str, off_branch: bool, owned_repo: bool, safe: &[(String, String)]) -> Result<Snap, String> {
     let mine = owned_repo && !off_branch;
     let on_branch = mine && g_ro(top, &["symbolic-ref", "-q", "HEAD"]).await.code == 0;
     let (commit, made, skipped) = if on_branch {
@@ -717,14 +717,16 @@ async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &
         let head = g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.out.trim().to_string();
         let same = !head.is_empty() && g_ro(top, &["rev-parse", &format!("{head}^{{tree}}")]).await.out.trim() == tree;
         if same { (head.clone(), false, big) } else {
-            let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", msg, tree.as_str()];
+            let m2 = with_note(top, &tree, msg, safe).await;
+            let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", &m2, tree.as_str()];
             if !head.is_empty() { a.extend(["-p", head.as_str()]) }
             (ok(g_fast(top, &a).await, "commit-tree")?, true, big)
         }
     };
     let full = g_ro(top, &["rev-parse", &commit]).await.out.trim().to_string();
     let ref_msg = msg.lines().next().unwrap_or(msg);
-    let ref_args = ["update-ref", "-m", ref_msg, reference, &full];
+    let point = if made && !on_branch { full.clone() } else { noted_point(top, &full, msg, safe).await };
+    let ref_args = ["update-ref", "-m", ref_msg, reference, &point];
     let (ref_res, short_id) = tokio::join!(
         g_fast(top, &ref_args),
         short(top, &full)
@@ -735,40 +737,220 @@ async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &
 }
 
 /// The files of a commit's tree (repo-relative).
-async fn files_of(top: &str, c: &str) -> Result<std::collections::BTreeSet<String>, String> {
+#[cfg(test)] async fn files_of(top: &str, c: &str) -> Result<std::collections::BTreeSet<String>, String> {
     let r = git::run_ro(top, &["ls-tree", "-r", "-z", "--name-only", c]).await;
     if r.code != 0 { return Err(format!("git ls-tree: {}", r.out.trim())) }
     Ok(r.out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
 }
-/// What a restore did.
+/// What a restore did. `unsaved`: why the result has no snapshot of its own ("" when it has: `commit`). `left`: files over `BIG` it did not
+/// replace or remove.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct Restored { pub to: String, pub saved: String, pub commit: String, pub removed: usize }
+pub struct Restored { pub to: String, pub saved: String, pub commit: String, pub removed: usize, pub unsaved: String, pub left: Vec<String> }
+impl Restored { pub fn left_note(&self) -> String { big_note("Left as they are", &self.left) } }
+/// The files a restore writes at once before it drops those that are on disk already: what it needs free is this and the files that differ.
+const AT_ONCE: u64 = 256 * 1024 * 1024;
+/// A tree's entries, `path -> "<mode> <type> <id>"`, and each one's name as git gave it with its size.
+type Entries = (std::collections::BTreeMap<String, String>, Vec<(Vec<u8>, u64)>);
+async fn entries(top: &str, c: &str) -> Result<Entries, String> {
+    let raw = git::run_ro_bytes(top, &["ls-tree", "-r", "-l", "-z", c], &[]).await.map_err(|e| format!("git ls-tree: {e}"))?;
+    let (mut map, mut names) = (std::collections::BTreeMap::new(), vec![]);
+    for e in raw.split(|b| *b == 0) {
+        let Some(tab) = e.iter().position(|b| *b == b'\t') else { continue };
+        let head = String::from_utf8_lossy(&e[..tab]); let (id, size) = head.trim_end().rsplit_once(' ').unwrap_or((&head, ""));
+        map.insert(String::from_utf8_lossy(&e[tab + 1..]).into_owned(), id.trim_end().to_string()); names.push((e[tab + 1..].to_vec(), size.parse().unwrap_or(0)));
+    }
+    Ok((map, names))
+}
+/// The filters `safe` blanks, by name (`filter.<name>.<setting>`).
+fn blanked(safe: &[(String, String)]) -> std::collections::BTreeSet<String> {
+    safe.iter().filter(|(k, _)| k.starts_with("GIT_CONFIG_KEY_")).filter_map(|(_, v)| v.strip_prefix("filter.")?.rsplit_once('.').map(|x| x.0.to_string())).collect()
+}
+/// Which of `paths` go through one of `names`, and which: by the attributes on disk, or by those the index `idx` holds.
+async fn through(top: &str, idx: Option<&str>, paths: &[u8], names: &std::collections::BTreeSet<String>) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let a: &[&str] = if idx.is_some() { &["check-attr", "--cached", "-z", "--stdin", "filter"] } else { &["check-attr", "-z", "--stdin", "filter"] };
+    let r = g_in(top, idx, a, paths).await; if r.code != 0 { return Err(format!("git check-attr: {}", r.out.trim())) }
+    let f: Vec<&str> = r.out.split('\0').collect();
+    for x in f.chunks_exact(3) { if names.contains(x[2]) { out.insert(x[0].to_string(), x[2].to_string()); } }
+    Ok(out)
+}
+/// The last line of a snapshot's or checkpoint's message, in a repository whose own config has a filter one of its files goes through: those of
+/// them the tree holds byte for byte as they were on disk, `[["<path>","<blob id>"],...]` as JSON, or a string when that is not said. git keeps
+/// such a file's filtered text, but what the hub stores itself is the file as it is (it runs no such filter), and the tree alone does not tell
+/// the two apart. Only on commits of refs/backplane/, never on a branch. Longer than a thread's title in `snap_msg` leaves room for, so that no title can be one.
+const NOTE: &str = "Backplane-Filtered-Files-Held-As-On-Disk: ";
+/// More such files than this are not noted (nor read).
+const NOTE_MAX: usize = 300;
+/// Nor is a longer line: the message is one argument to git, and Linux takes 128 KB.
+const NOTE_LEN: usize = 64 * 1024;
+type Held = std::collections::HashSet<(String, String)>;
+/// What a restore point says of its filtered files.
+pub(super) enum Noted { /** from before the note, or before the filter was set */ Nothing, NotSaid, Held(Held) }
+/// `tree`'s entry for a regular file: its blob id (a link goes through no filter).
+fn blob(e: Option<&String>) -> Option<&str> { e?.strip_prefix("100")?.split_once(" blob ").map(|x| x.1) }
+/// `safe` with the blanked filters not required: git refuses to do without a required one. Only to hash, and to write a file that is held as it
+/// was on disk; never to add one, which would store the unfiltered text for good.
+fn unrequired(safe: &[(String, String)]) -> Vec<(String, String)> {
+    let mut n = safe.iter().find(|(k, _)| k == "GIT_CONFIG_COUNT").and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(0); let mut v: Vec<_> = safe.iter().filter(|(k, _)| k != "GIT_CONFIG_COUNT").cloned().collect();
+    for f in blanked(safe) { v.push((format!("GIT_CONFIG_KEY_{n}"), format!("filter.{f}.required"))); v.push((format!("GIT_CONFIG_VALUE_{n}"), "false".into())); n += 1 }
+    v.push(("GIT_CONFIG_COUNT".into(), n.to_string())); v
+}
+/// Which of `files` (path, blob id, size) are on disk now with just the bytes of their blob, or those with the line ends git's own settings give;
+/// None when there are too many to look at. A blob much smaller or larger than its file is not read.
+async fn held(top: &str, files: &[(&str, &str, u64)], safe: &[(String, String)]) -> Result<Option<Held>, String> {
+    let (mut same, mut ends) = (vec![], vec![]);
+    for (p, id, size) in files {
+        if p.contains(['\n', '\u{fffd}']) || p.starts_with('"') { continue } // hash-object reads a line a path, a quoted one its own way
+        let Ok(m) = std::fs::symlink_metadata(Path::new(top).join(p)) else { continue }; if !m.is_file() || m.len() > BIG { continue }
+        if m.len() == *size { same.push((*p, *id)) } else if m.len() > *size && m.len() <= size * 2 { ends.push((*p, *id)) }
+    }
+    if same.len() + ends.len() > NOTE_MAX { return Ok(None) }
+    let mut out = Held::new();
+    for (list, args) in [(same, &["hash-object", "--no-filters", "--stdin-paths"][..]), (ends, &["hash-object", "--stdin-paths"])] {
+        if list.is_empty() { continue }
+        let mut paths = String::new(); for (p, _) in &list { paths.push_str(p); paths.push('\n') }
+        let ids = ok(git::with_safe_env(top, unrequired(safe), g_in(top, None, args, paths.as_bytes())).await, "hash-object")?;
+        for ((p, id), is) in list.iter().zip(ids.lines()) { if *id == is { out.insert((p.to_string(), id.to_string())); } }
+    }
+    Ok(Some(out))
+}
+/// The `NOTE` line for `tree`, which was just made from the work tree: None when no filter of the repository's own is on one of its files.
+pub(super) async fn note(top: &str, tree: &str, safe: &[(String, String)]) -> Option<String> {
+    let names = blanked(safe); if names.is_empty() { return None }
+    let said = async {
+        let (map, list) = entries(top, tree).await?; let mut all = vec![]; for (n, _) in &list { all.extend(n); all.push(0) }
+        let on = through(top, None, &all, &names).await?;
+        let files: Vec<(String, String, u64)> = list.iter().filter_map(|(n, size)| { let p = String::from_utf8_lossy(n).into_owned(); if !on.contains_key(&p) { return None } let id = blob(map.get(&p))?.to_string(); Some((p, id, *size)) }).collect();
+        if files.is_empty() { return Ok(None) }
+        let files: Vec<(&str, &str, u64)> = files.iter().map(|(p, id, s)| (p.as_str(), id.as_str(), *s)).collect();
+        Ok::<_, String>(Some(held(top, &files, safe).await?.map_or_else(|| serde_json::json!("too many"), |h| { let mut v: Vec<_> = h.into_iter().collect(); v.sort(); serde_json::json!(v) })))
+    }.await;
+    // files that could not be looked at are not said: a restore then refuses them
+    match said { Ok(None) => None, Ok(Some(v)) => { let l = format!("{NOTE}{v}"); Some(if l.len() > NOTE_LEN { format!("{NOTE}\"too many\"") } else { l }) }, Err(_) => Some(format!("{NOTE}\"not read\"")) }
+}
+/// `msg` with the `NOTE` line of `tree`, when there is one to add.
+pub(super) async fn with_note(top: &str, tree: &str, msg: &str, safe: &[(String, String)]) -> String {
+    note(top, tree, safe).await.map_or_else(|| msg.to_string(), |n| format!("{msg}\n\n{n}"))
+}
+/// What a snapshot's ref names when the snapshot is a commit of the person's branch: that commit, or, when there is a note to add, one of the
+/// ref's own on top of it with the same tree (the branch and its messages are not touched).
+async fn noted_point(top: &str, commit: &str, msg: &str, safe: &[(String, String)]) -> String {
+    let Some(n) = note(top, commit, safe).await else { return commit.to_string() };
+    let r = g_fast(top, &["commit-tree", "--no-gpg-sign", "-m", &format!("{msg}\n\n{n}"), "-p", commit, &format!("{commit}^{{tree}}")]).await;
+    if r.code == 0 { r.out.trim().to_string() } else { commit.to_string() }
+}
+/// What the commit `c` says in its last line, when Backplane made it.
+pub(super) async fn noted(top: &str, c: &str) -> Noted {
+    let m = g_ro(top, &["cat-file", "commit", c]).await; if m.code != 0 { return Noted::Nothing }
+    let Some((head, text)) = m.out.split_once("\n\n") else { return Noted::Nothing };
+    if !head.lines().any(|l| l.starts_with("committer Backplane <backplane@localhost> ")) { return Noted::Nothing }
+    let Some(l) = text.trim_end().rsplit('\n').next().and_then(|l| l.strip_prefix(NOTE)) else { return Noted::Nothing };
+    serde_json::from_str::<Vec<(String, String)>>(l).map_or(Noted::NotSaid, |v| Noted::Held(v.into_iter().collect()))
+}
+/// "a, b and 3 more"
+fn some(names: &[String]) -> String { let n = names.len().min(5); format!("{}{}", names[..n].join(", "), if names.len() > n { format!(" and {} more", names.len() - n) } else { String::new() }) }
 /// The work tree of `top` exactly as `to_ref` had it, as a new snapshot. The current state is snapshotted first (`<ref>-before-restore`),
-/// then every file `to_ref` has is written and every file of that current snapshot that `to_ref` lacks is removed (ignored and huge files
-/// are in neither, so never touched), and the result is snapshotted again (`<ref>-restored`): on the branch in a repository Backplane made,
+/// then every file `to_ref` has is written and every file of that current snapshot that `to_ref` lacks is removed (ignored files are in neither,
+/// so never touched; a file over `BIG` now is in no snapshot as it is, so it is left alone and named), and the result is snapshotted again (`<ref>-restored`): on the branch in a repository Backplane made,
 /// else on that ref, the person's branch untouched. Nothing is lost either way: the state before the restore is a commit too.
+/// It is done whole or not at all (files/swap.rs). A file that goes through a filter of the repository's own, which the hub does not run
+/// (`safe_env`), is left alone while both snapshots have the same of it. A changed one is restored when both have it as it was on disk (`NOTE`),
+/// else nothing is.
 pub async fn restore(top: &str, thread: &str, to_ref: &str, what: &str, off_branch: bool) -> Result<Restored, String> {
     if crate::copy::on() { return Err("a hub on a copy restores nothing".into()) }
     let to = ok(git::run_ro(top, &["rev-parse", "--verify", &format!("{to_ref}^{{commit}}")]).await, "rev-parse")?;
     let before = snapshot(top, thread, &format!("{to_ref}-before-restore"), &format!("Backplane: snapshot before restoring {what}"), off_branch).await
-        .map_err(|e| format!("not restored: the current state could not be snapshotted first ({e})"))?;
-    let removed = {
-        let _l = repo_lock(top).await;
-        let now = files_of(top, &before.reference).await?;
-        let want = files_of(top, &to).await?;
-        let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse")?;
-        let own = git::free_index(format!("{gd}/backplane-restore-{}.index", git::b64url(thread))).await; let idx = own.idx.clone(); // a killed hub's lock would fail the read-tree
-        let rt = g(top, Some(&idx), &["read-tree", &to]).await;
-        let co = if rt.code == 0 { g(top, Some(&idx), &["checkout-index", "-a", "-f"]).await } else { rt };
-        let _ = std::fs::remove_file(&idx);
-        ok(co, "checkout-index")?;
-        let gone: Vec<&String> = now.difference(&want).collect();
-        for p in &gone { let _ = std::fs::remove_file(Path::new(top).join(p)); }
-        for p in &gone { let mut d = Path::new(top).join(p); while d.pop() && d != Path::new(top) { if std::fs::remove_dir(&d).is_err() { break } } }
-        gone.len()
+        .map_err(|e| format!("the current state could not be snapshotted first ({e}). No file was changed."))?;
+    let (removed, left) = {
+        let _l = repo_lock(top).await; let safe = read_repo_cfg(top).await.safe_env;
+        let held: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(usize, Vec<String>), String>> + Send + '_>> = Box::pin(restore_held(top, thread, &before, &to, &safe));
+        git::with_safe_env(top, safe.clone(), held).await?
     };
-    let after = snapshot(top, thread, &format!("{to_ref}-restored"), &format!("Backplane: restore {what}"), off_branch).await?;
-    Ok(Restored { to: short(top, &to).await, saved: before.commit, commit: after.commit, removed })
+    let after = snapshot(top, thread, &format!("{to_ref}-restored"), &format!("Backplane: restore {what}"), off_branch).await;
+    let (commit, unsaved) = match after { Ok(s) => (s.commit, String::new()), Err(e) => (String::new(), e) };
+    // a commit made only for the note shows as the one it stands on
+    let to = if matches!(noted(top, &to).await, Noted::Nothing) { to } else {
+        let t = g_ro(top, &["rev-parse", &format!("{to}^{{tree}}"), &format!("{to}^^{{tree}}")]).await; let mut l = t.out.lines();
+        if t.code == 0 && l.next() == l.next() { format!("{to}^") } else { to }
+    };
+    Ok(Restored { to: short(top, &to).await, saved: before.commit, commit, removed, unsaved, left })
+}
+/// The files of `restore`, its repository locked: how many it removed, and the big ones it left.
+async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, safe: &[(String, String)]) -> Result<(usize, Vec<String>), String> {
+    let whole = |e: String| format!("{e}. No file was changed.");
+    let (now, now_names) = entries(top, &before.reference).await.map_err(whole)?;
+    let (want, want_names) = entries(top, to).await.map_err(whole)?;
+    let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse").map_err(whole)?;
+    let own = git::free_index(format!("{gd}/backplane-restore-{}.index", git::b64url(thread))).await; // a killed hub's lock would fail the read-tree
+    let side = Path::new(&gd).join("backplane-undo");
+    let r = async {
+        ok(g(top, Some(&own.idx), &["read-tree", to]).await, "read-tree").map_err(whole)?;
+        let names = blanked(safe); let (mut filtered, mut then) = (std::collections::BTreeMap::new(), Default::default());
+        if !names.is_empty() {
+            let mut all = vec![]; for (n, _) in now_names.iter().chain(&want_names) { all.extend(n); all.push(0) }
+            then = through(top, Some(&own.idx), &all, &names).await.map_err(whole)?; filtered = through(top, None, &all, &names).await.map_err(whole)?; filtered.extend(then.clone());
+            filtered.retain(|p, _| blob(now.get(p)).or(blob(want.get(p))).is_some());
+        }
+        let big = |p: &str| super::swap::big_in_the_way(Path::new(top), Path::new(p), BIG).map(|b| b.to_string_lossy().into_owned());
+        let mut left = std::collections::BTreeSet::new();
+        // a big one keeps HEAD's text in the snapshot: changed is what the snapshot says it left out
+        for p in filtered.keys() { if now.get(p) != want.get(p) || before.skipped.contains(p) { left.extend(big(p)) } }
+        // a changed one is written or removed only when both states are held as they were on disk: the one to come, and the one it replaces
+        let changed: Vec<(&String, &String)> = filtered.iter().filter(|(p, _)| now.get(*p) != want.get(*p) && !left.contains(*p)).collect();
+        if !changed.is_empty() {
+            let said = noted(top, to).await; let sizes: std::collections::HashMap<_, _> = now_names.iter().map(|(n, s)| (String::from_utf8_lossy(n), *s)).collect();
+            let here: Vec<(&str, &str, u64)> = changed.iter().filter_map(|(p, _)| Some((p.as_str(), blob(now.get(*p))?, *sizes.get(p.as_str())?))).collect();
+            let here = held(top, &here, safe).await.map_err(whole)?; let many = here.is_none(); let here = here.unwrap_or_default(); let is = |h: &Held, p: &str, id: &str| h.contains(&(p.to_string(), id.to_string()));
+            let not_then: Vec<_> = changed.iter().filter(|(p, _)| then.contains_key(*p) && blob(want.get(*p)).is_some_and(|id| !matches!(&said, Noted::Held(h) if is(h, p, id)))).collect();
+            let not_now: Vec<_> = changed.iter().filter(|(p, _)| blob(now.get(*p)).is_some_and(|id| !is(&here, p, id))).collect();
+            let (bad, why) = if !not_then.is_empty() { (not_then, match said {
+                Noted::Nothing => "This restore point is from before the update, or from before the filter was set: it does not say whether it has the file as it was on disk",
+                Noted::NotSaid => "This restore point does not say which of these files it has as they were on disk: there were too many, or they could not be read",
+                Noted::Held(_) => "This restore point has the text the filter made of it, not the file as it was on disk" }) }
+            else { (not_now, if many { "These are too many to check that each could be brought back as it is now" } else { "The file as it is now would be lost: its snapshot has the text the filter made of it" }) };
+            if !bad.is_empty() {
+                let bad: Vec<String> = bad.iter().map(|(p, f)| format!("{p} (filter \"{f}\")")).collect();
+                return Err(whole(format!("{} changed since, and goes through a filter set in this repository's own git config, which Backplane does not run. {why}", some(&bad))))
+            }
+        }
+        let (new, kept) = (side.join("n"), side.join("o"));
+        // a killed hub's: old files it did not get to put back are kept, the rest goes
+        if std::fs::read_dir(&kept).is_ok_and(|mut d| d.next().is_some()) { std::fs::rename(&side, side.with_extension(crate::agents::now_s().to_string())).map_err(|e| whole(e.to_string()))? }
+        let _ = std::fs::remove_dir_all(&side);
+        for d in [&new, &kept] { std::fs::create_dir_all(d).map_err(|e| whole(e.to_string()))? }
+        // written beside, some at a time; those the disk has already are dropped again
+        let prefix = format!("--prefix={}/", new.to_string_lossy()); let mut files = vec![];
+        let (mut lists, mut size): (Vec<Vec<u8>>, u64) = (vec![], u64::MAX);
+        for (n, s) in &want_names {
+            let p = String::from_utf8_lossy(n); if filtered.contains_key(&*p) && now.get(&*p) == want.get(&*p) { continue }
+            size = size.saturating_add(*s); if size > AT_ONCE { lists.push(vec![]); size = *s }
+            if let Some(l) = lists.last_mut() { l.extend(n); l.push(0) }
+        }
+        for list in lists {
+            ok(git::with_safe_env(top, unrequired(safe), g_in(top, Some(&own.idx), &["checkout-index", "-f", "-z", "--stdin", &prefix], &list)).await, "checkout-index").map_err(whole)?;
+            let (t, n) = (std::path::PathBuf::from(top), new.clone()); let have: std::collections::HashSet<std::path::PathBuf> = files.iter().cloned().collect();
+            let (more, big) = tokio::task::spawn_blocking(move || super::swap::written(&n).map(|v| {
+                let mut big = vec![];
+                let more: Vec<_> = v.into_iter().filter(|p| !have.contains(p) && {
+                    let keep = super::swap::same(&n.join(p), &t.join(p)) || super::swap::big_in_the_way(&t, p, BIG).map(|b| big.push(b)).is_some();
+                    if keep { let _ = std::fs::remove_file(n.join(p)); } !keep
+                }).collect();
+                (more, big)
+            })).await.map_err(|e| whole(e.to_string()))?.map_err(|e| whole(e.to_string()))?;
+            files.extend(more); left.extend(big.iter().map(|b| b.to_string_lossy().into_owned()));
+        }
+        let gone: Vec<std::path::PathBuf> = now.keys().filter(|p| !want.contains_key(*p)).filter(|p| big(p).map(|b| left.insert(b)).is_none()).map(Into::into).collect(); let n = gone.len(); let (t, k) = (std::path::PathBuf::from(top), kept.clone());
+        let (r, gone) = tokio::task::spawn_blocking(move || (super::swap::swap(&t, &new, &files, &gone, &k), gone)).await.map_err(|e| e.to_string())?;
+        if let Err(u) = r {
+            if u.lost.is_empty() { return Err(whole(u.why)) }
+            let lost: Vec<String> = u.lost.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            return Err(format!("{}, and these could not be put back: {}. Snapshot {} has them, and they are in {}.", u.why, lost.join(", "), before.commit, kept.display()))
+        }
+        for p in &gone { let mut d = Path::new(top).join(p); while d.pop() && d != Path::new(top) { if std::fs::remove_dir(&d).is_err() { break } } }
+        Ok((n, left.into_iter().collect()))
+    }.await;
+    let _ = std::fs::remove_file(&own.idx); if !r.as_ref().is_err_and(|e| e.contains("could not be put back")) { let _ = std::fs::remove_dir_all(&side); }
+    r
 }
 
 /// git as the repository's own identity (`mine`), else as Backplane; the safe environment either way.
@@ -867,6 +1049,7 @@ pub fn mass_loss(file: &str, before: usize, after: usize) -> Option<String> {
 }
 
 #[cfg(test)] #[path = "snapshot_pin_tests.rs"] mod pin_tests;
+#[cfg(test)] #[path = "restore_tests.rs"] mod restore_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

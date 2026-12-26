@@ -454,7 +454,7 @@ impl Agents {
         if self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") { let m = "Not restored: the thread's turn is still running. Stop it first, then restore.".to_string(); self.guard_say(th, "warn", m.clone()).await; return Err(m) }
         let r = sn::restore(top, th, &sn::snap_ref(th, turn), &format!("{th} to before turn {turn}"), self.off_branch().await).await;
         match &r {
-            Ok(x) => self.guard_say(th, "info", format!("Restored the project to before turn {turn} (snapshot {}) as {}. The state before the restore is kept as {}.{}", x.to, x.commit, x.saved, if x.removed > 0 { format!(" Removed {} file{} added since.", x.removed, if x.removed == 1 { "" } else { "s" }) } else { String::new() })).await,
+            Ok(x) => self.guard_say(th, "info", format!("Restored the project to before turn {turn} (snapshot {}){}. The state before the restore is kept as {}.{}", x.to, if x.unsaved.is_empty() { format!(" as {}", x.commit) } else { format!(", but the result could not be snapshotted ({})", x.unsaved) }, x.saved, if x.removed > 0 { format!(" Removed {} file{} added since.", x.removed, if x.removed == 1 { "" } else { "s" }) } else { String::new() } + &x.left_note())).await,
             Err(e) => self.guard_say(th, "error", format!("Not restored: {e}")).await,
         }
         r

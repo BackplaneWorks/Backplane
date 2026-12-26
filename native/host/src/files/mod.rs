@@ -16,6 +16,7 @@ pub mod watch_dir;
 pub mod tools;
 pub mod git;
 mod oldindex;
+mod swap;
 
 pub mod stepcap;
 pub mod hunks;
