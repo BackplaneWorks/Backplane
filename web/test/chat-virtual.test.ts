@@ -81,6 +81,10 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
         list.push(fn);
         this.__listeners.set(type, list);
       };
+      if (!("childElementCount" in proto)) Object.defineProperty(proto, "childElementCount", { get() { return this.childNodes.filter((c: any) => c.nodeType === 1).length; } });
+      proto.contains ??= function (node: any): boolean {
+        return node === this || this.childNodes.some((c: any) => c === node || c.contains?.(node));
+      };
       proto.dispatchEvent = function (ev: { type: string }) {
         const list = this.__listeners?.get(ev.type) ?? [];
         for (const fn of list) fn(ev);
@@ -220,6 +224,26 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     const foundSame = listEl.children.includes(sampleBefore);
     expect(foundSame).toBe(true);
     expect(chat.getVirtualStats().mountedRows).toBeLessThan(40);
+  });
+
+  test("sent and reply pictures whose ask failed are asked for again on the next connection, not after the thread is closed", async () => {
+    const asked: string[] = [];
+    const { chat } = mountChat(async (_, path) => { asked.push(path); return null; });
+    (chat as any).cb.hub = { hasFeature: () => true, rpc: async (_: string, p: { id: string }) => { asked.push(p.id); throw new Error("Not connected to hub"); } };
+    const entries: EntryItem[] = [
+      { id: "u", kind: "user", text: "Look", at: 1, attachments: [{ id: "sent.png", name: "sent.png", mime: "image/png" }] },
+      { id: "a", kind: "assistant", text: "Done", at: 2, images: ["/p/reply.png"] },
+    ];
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    chat.setThread({ id: "t1" } as any, entries, false, null, null);
+    await settle();
+    expect(asked.sort()).toEqual(["/p/reply.png", "sent.png"]);
+    chat.connected();
+    await settle();
+    expect(asked.sort()).toEqual(["/p/reply.png", "/p/reply.png", "sent.png", "sent.png"]);
+    chat.setThread(null, [], false, null, null);
+    chat.connected();
+    expect(asked.length).toBe(4);
   });
 
   test("opening and updating a running thread hides provisional replies until the posted entry", () => {

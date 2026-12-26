@@ -11,6 +11,7 @@ import { ChatFeed } from "./chat-feed";
 // or was just put right); Add member offers the linked machines (`room.machines`).
 import { el } from "./dom";
 import { preparePostImage, type PostImage } from "./image-upload";
+import { Pictures } from "./picture-again";
 import { ImageUrlCache } from "./snapshot-cache";
 import { t, trs } from "./i18n";
 import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
@@ -370,7 +371,7 @@ export class SwarmView {
     this.renderBoard();
   }
   private postEls = new Map<string, { sig: string; el: HTMLElement }>();
-  private imageCache = new ImageUrlCache();
+  private postPictures = new Pictures(new ImageUrlCache());
 
   private pollTimer: number | null = null;
   private loadingGen = -1;
@@ -472,6 +473,11 @@ export class SwarmView {
   public currentRoomId(): string { return this.roomId; }
   public currentRoom(): SwarmRoom | null { return this.board?.room ?? null; }
 
+  /** A new connection to the hub is up: pictures that failed are asked for again. */
+  public connected(): void {
+    this.postPictures.connected();
+  }
+
   public open(roomId: string): void {
     const changed = this.roomId !== roomId;
     this.roomId = roomId;
@@ -480,6 +486,7 @@ export class SwarmView {
       this.resetComposer();
       this.board = null;
       this.postEls.clear();
+      this.postPictures.clear();
       this.feedEl.replaceChildren(el("div", "bp-dim bp-swarm-empty", t("common.loading", "Loading…")));
       this.barEl.replaceChildren();
       this.membersEl.replaceChildren();
@@ -735,6 +742,7 @@ export class SwarmView {
     // Posts (reconcile incrementally so selection is kept)
     if (b.posts.length === 0) {
       this.postEls.clear();
+      this.postPictures.clear();
       this.feedEl.replaceChildren(el("div", "bp-dim bp-swarm-empty", t("android.swarm.none", "No posts yet.")));
       return;
     }
@@ -751,6 +759,7 @@ export class SwarmView {
     for (const [id, rec] of this.postEls) {
       if (!prevNodes.has(id)) {
         rec.el.remove();
+        this.postPictures.release(rec.el);
         this.postEls.delete(id);
       }
     }
@@ -771,6 +780,7 @@ export class SwarmView {
         const node = this.buildPostEl(p, claimState, memberMap, off);
         if (rec.el === cursor) cursor = node;
         rec.el.replaceWith(node);
+        this.postPictures.release(rec.el);
         rec.sig = sig;
         rec.el = node;
       }
@@ -981,18 +991,10 @@ export class SwarmView {
         const img = document.createElement("img");
         img.className = "bp-reply-img";
         img.alt = path;
-        const key = `${p.id}|${path}`;
-        const cached = this.imageCache.get(key);
-        if (cached) img.src = cached;
-        else {
-          void this.cb.onLoadImage(p.id, path).then((res) => {
-            if (!res) return;
-            const url = res.url ?? (res.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
-            if (!url) return;
-            this.imageCache.set(key, url);
-            img.src = url;
-          });
-        }
+        this.postPictures.show(img, `${p.id}|${path}`, async () => {
+          const res = await this.cb.onLoadImage(p.id, path);
+          return res?.url ?? (res?.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
+        });
         imgsEl.appendChild(img);
       }
     }
