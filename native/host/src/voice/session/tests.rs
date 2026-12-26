@@ -111,10 +111,38 @@ fn replay(fs: &[Value], draft: &str) -> String {
     let key = path.split('=').nth(1).unwrap().to_string();
     r.until(|v| v["ev"] == "edit").await;
     assert!(r.v.sink("").is_none() && r.v.sink("wrong").is_none(), "no key, no way in");
-    let (id, tx) = r.v.sink(&key).unwrap(); tx.unwrap().send(b"pcm-bytes".to_vec()).await.unwrap(); r.v.close_audio(id);
+    let (id, tx, _) = r.v.sink(&key).unwrap(); tx.unwrap().send(b"pcm-bytes".to_vec()).await.unwrap(); r.v.close_audio(id);
     r.until(off).await;
     assert_eq!(std::fs::read(r.bin.join("audio")).unwrap(), b"pcm-bytes"); assert!(std::fs::read_to_string(r.bin.join("args")).unwrap().contains("--source stdin --rate 16000"));
     assert!(r.v.sink(&key).is_none(), "the session is gone, and its key with it");
+}
+/// One `POST /voice/in` over a real socket.
+async fn upload(r: &Rig, target: &str, body: &[u8]) -> (String, String) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let addr = l.local_addr().unwrap(); let b = body.to_vec();
+    let c = tokio::spawn(async move { let mut c = tokio::net::TcpStream::connect(addr).await.unwrap(); c.write_all(&b).await.unwrap(); c });
+    let (mut s, _) = l.accept().await.unwrap(); let req = Req { method: "POST".into(), target: target.into(), headers: vec![], body: vec![], peer: None, trusted: false };
+    let a = VoiceIn(r.v.clone()).call_body(&r.hub, &req, Body::new(&mut s, body.len() as u64, false)).await; drop(c.await); (a.status.into(), String::from_utf8(a.body).unwrap())
+}
+#[tokio::test(flavor = "multi_thread")] async fn sound_sent_again_is_heard_once_and_sound_nobody_hears_is_never_ok() {
+    let _g = ONE.lock().await; let mut r = rig("again").await; r.key(); let ok = |n: u32| ("200 OK".to_string(), format!("ok {n}"));
+    let a = r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"client"})).await; let p = a["path"].as_str().unwrap().to_string();
+    r.until(|v| v["ev"] == "edit").await;
+    assert_eq!(upload(&r, &format!("{p}&at=0"), b"abcd").await, ok(4));
+    assert_eq!(upload(&r, &format!("{p}&at=0"), b"abcdef").await, ok(6), "the part it had is skipped");
+    assert_eq!(upload(&r, &format!("{p}&at=2"), b"cd").await, ok(6));
+    assert_eq!(upload(&r, &format!("{p}&at=6"), b"").await, ok(6), "asked how much it has");
+    for at in ["9", "18446744073709551615"] { assert_eq!(upload(&r, &format!("{p}&at={at}"), b"x").await.0, "409 Conflict", "a hole is not filled with what comes after it") }
+    assert_eq!(upload(&r, &p, b"gh").await, ("200 OK".into(), "ok".into()), "a client that does not say where its sound begins: as ever");
+    // the person stopped: sound still on its way is waited for as long as it keeps coming, past the 3 s
+    r.rpc(json!({"op":"stop"})).await;
+    for (i, b) in [b"ij", b"kl"].iter().enumerate() { tokio::time::sleep(Duration::from_secs(2)).await; assert_eq!(upload(&r, &format!("{p}&at={}", 8 + 2 * i), *b).await.0, "200 OK"); }
+    assert_eq!(upload(&r, &format!("{p}&at=12&end=1"), b"m").await, ok(13));
+    let late = upload(&r, &format!("{p}&at=13"), b"never heard").await.0; assert!(late.starts_with("409") || late.starts_with("404"), "{late}");
+    r.until(off).await; assert_eq!(std::fs::read(r.bin.join("audio")).unwrap(), b"abcdefghijklm");
+    for _ in 0..50 { if r.v.st.lock().unwrap().live.is_none() { break } tokio::time::sleep(Duration::from_millis(20)).await }
+    assert_eq!(upload(&r, &format!("{p}&at=12&end=1"), b"m").await, ok(13), "the answer to the last request was lost: all of it did arrive");
+    assert_eq!(upload(&r, &format!("{p}&at=13"), b"n").await, ("404 Not Found".into(), "no such session 13".into()));
+    assert_eq!(upload(&r, &p, b"n").await, ("404 Not Found".into(), "no such session".into()));
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_client_that_goes_away_stops_the_microphone() {
     let _g = ONE.lock().await; let mut r = rig("gone").await; r.key();
