@@ -1822,14 +1822,17 @@ fn unsaved_seen_frames(pro: &str, any_modified: bool) -> Unsaved {
 pub(crate) async fn save_continue_open_docs(gui: &GuiRoute) -> Result<Vec<String>, String> {
     let person_actor = super::coedit::client_name(&super::coedit::Who::Person);
     let mut saved: Vec<String> = Vec::new();
-    for kind in ["DOCTYPE_PCB", "DOCTYPE_SCHEMATIC"] {
+    for (kind, ext) in [("DOCTYPE_PCB", ".kicad_pcb"), ("DOCTYPE_SCHEMATIC", ".kicad_sch")] {
+        let blood = gui.mode == "blood";
+        if blood && !super::blood::unsaved(&gui.sock, ext).await.map_err(|e| format!("ListDocuments failed (fail-closed): {e}"))? { continue }
         let open = gui_call(gui, "kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await;
         if !open["ok"].as_bool().unwrap_or(false) {
             return Err(format!("GetOpenDocuments ({kind}) failed (fail-closed): {}", open["error"].as_str().unwrap_or("no answer")));
         }
         let docs = open["message"]["documents"].as_array().cloned().unwrap_or_default();
         for doc in &docs {
-            let is_mod = super::savegate::modified_result(gui, doc).await
+            // KiCad Blood's save of the root writes its changed sheets too
+            let is_mod = blood || super::savegate::modified_result(gui, doc).await
                 .map_err(|e| format!("GetDocumentModifiedState ({kind}) failed (fail-closed): {e}"))?;
             if is_mod {
                 let s = gui_call_as(gui, "kiapi.common.commands.SaveDocument", json!({"document": doc}), &person_actor).await;
