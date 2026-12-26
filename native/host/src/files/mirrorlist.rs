@@ -4,6 +4,8 @@
 //! list is not a file that is gone. The mirror asks for each file it holds that the list leaves out by name (`names`), and only what the owner says of that
 //! file counts. An owner of before says nothing: a list of exactly the limit is taken as cut, a file nobody edited here is left as it is, and for the others
 //! the file itself is asked for. This side's own list is never cut: it is not sent anywhere.
+//! What the owner cannot read is not gone either: its list is cut then too, and asked by name it says `unsure`. And a list with no file at all removes
+//! nothing: a drive that is not there looks like an emptied project.
 use crate::{hub::Hub, net::farblob};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -39,13 +41,16 @@ pub fn rank(rel: &str) -> u8 {
 
 fn skipped(folder: &str) -> bool { matches!(folder, ".git" | "target" | "node_modules" | "copies") || folder.ends_with("-backups") }
 
-/// Every file of `root` the mirror keeps, by name. No file is opened, and the disk is asked about those files only, not about each file of the project.
-pub fn walk(root: &Path, kind: &Kind) -> Vec<(String, PathBuf, Metadata)> {
-    let mut out = Vec::new();
-    let Ok(root) = crate::plat::fs::canonicalize(root) else { return out };
+/// Whether an error leaves open what is there: anything but "it is not there".
+fn unread(e: &std::io::Error) -> bool { !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) }
+
+/// Every file of `root` the mirror keeps, by name, and whether every folder could be read. No file is opened, and the disk is asked about those files only, not about each file of the project.
+pub fn walk(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, bool) {
+    let (mut out, mut whole) = (Vec::new(), true);
+    let Ok(root) = crate::plat::fs::canonicalize(root) else { return (out, false) };
     let mut stack = vec![(root, String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let rd = match std::fs::read_dir(&dir) { Ok(rd) => rd, Err(e) => { whole &= !unread(&e); continue } };
         for ent in rd.flatten() {
             let name = ent.file_name().to_string_lossy().into_owned();
             if skipped(&name) { continue }
@@ -56,43 +61,46 @@ pub fn walk(root: &Path, kind: &Kind) -> Vec<(String, PathBuf, Metadata)> {
                 if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) { stack.push((path, rel)) }
             } else if what.is_file() && (kind.takes)(&rel) {
                 let path = ent.path();
-                if let Ok(meta) = std::fs::symlink_metadata(&path) { if meta.is_file() && meta.len() <= kind.max_file { out.push((rel, path, meta)) } }
+                match std::fs::symlink_metadata(&path) { Ok(meta) => if meta.is_file() && meta.len() <= kind.max_file { out.push((rel, path, meta)) }, Err(e) => whole &= !unread(&e) }
             }
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+    (out, whole)
 }
 
-/// The one file `rel`, if `walk` would find it: not under a folder it skips, nor behind a link.
-fn found(root: &Path, kind: &Kind, rel: &str) -> Option<(String, PathBuf, Metadata)> {
-    if !(kind.takes)(rel) { return None }
+/// The one file `rel`, if `walk` would find it: not under a folder it skips, nor behind a link. Err: it cannot be told.
+fn found(root: &Path, kind: &Kind, rel: &str) -> Result<Option<(String, PathBuf, Metadata)>, ()> {
+    if !(kind.takes)(rel) { return Ok(None) }
     let (mut path, mut dirs) = (root.to_path_buf(), rel.split('/').peekable());
     while let Some(part) = dirs.next() {
-        path.push(part); let meta = std::fs::symlink_metadata(&path).ok()?;
-        if skipped(part) { return None }
-        if dirs.peek().is_none() { return (meta.is_file() && meta.len() <= kind.max_file).then(|| (rel.to_string(), path, meta)) }
-        if part.starts_with('.') || !meta.is_dir() { return None }
+        path.push(part); if skipped(part) { return Ok(None) }
+        let meta = match std::fs::symlink_metadata(&path) { Ok(m) => m, Err(e) if unread(&e) => return Err(()), Err(_) => return Ok(None) };
+        if dirs.peek().is_none() { return Ok((meta.is_file() && meta.len() <= kind.max_file).then(|| (rel.to_string(), path, meta))) }
+        if part.starts_with('.') || !meta.is_dir() { return Ok(None) }
     }
-    None
+    Ok(None)
 }
 
-fn hashed(files: Vec<(String, PathBuf, Metadata)>, kind: &Kind) -> Vec<Entry> {
-    files.into_iter().filter_map(|(rel, path, meta)| {
-        let sha256 = (kind.hash)(&path, &meta)?;
+/// The files with their hashes, and the names of those that are there and cannot be read.
+fn hashed(files: Vec<(String, PathBuf, Metadata)>, kind: &Kind) -> (Vec<Entry>, Vec<String>) {
+    let mut unsure = Vec::new();
+    let list = files.into_iter().filter_map(|(rel, path, meta)| {
+        let Some(sha256) = (kind.hash)(&path, &meta) else { if std::fs::symlink_metadata(&path).map_or_else(|e| unread(&e), |_| true) { unsure.push(rel) } return None };
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
         Some(Entry { rel, sha256, bytes: meta.len(), mtime })
-    }).collect()
+    }).collect();
+    (list, unsure)
 }
 
 /// All of `root`: what a mirror knows of itself.
-pub fn all(root: &Path, kind: &Kind) -> Vec<Entry> { hashed(walk(root, kind), kind) }
+pub fn all(root: &Path, kind: &Kind) -> Vec<Entry> { hashed(walk(root, kind).0, kind).0 }
 
-/// The files of `root` one list holds, and how many there are.
-pub fn listed(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, usize) {
-    let mut files = walk(root, kind); let found = files.len();
+/// The files of `root` one list holds, how many there are, and whether every folder could be read.
+pub fn listed(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, usize, bool) {
+    let (mut files, whole) = walk(root, kind); let found = files.len();
     if found > kind.max { files.sort_by_cached_key(|f| (rank(&f.0), f.0.clone())); files.truncate(kind.max); files.sort_by(|a, b| a.0.cmp(&b.0)); }
-    (files, found)
+    (files, found, whole)
 }
 
 /// The reply that carries `answer`. A folder that cannot be opened is an error, never an empty list: the mirror would remove everything.
@@ -104,24 +112,28 @@ pub fn answer(root: &Path, kind: &Kind, p: &Value) -> Result<Value, String> {
     #[cfg(test)] if let Some(v) = tests::as_before(root, kind) { return Ok(v) }
     std::fs::read_dir(root).map_err(|e| format!("the project's folder cannot be opened on that machine: {e}"))?;
     if let Some(names) = p["names"].as_array() {
-        let files = names.iter().filter_map(Value::as_str).filter_map(|rel| found(root, kind, rel)).collect();
-        return Ok(json!({"root": root.to_string_lossy(), "files": hashed(files, kind)}))
+        let (mut files, mut lost) = (vec![], vec![]);
+        for rel in names.iter().filter_map(Value::as_str) { match found(root, kind, rel) { Ok(f) => files.extend(f), Err(()) => lost.push(rel.to_string()) } }
+        let (files, unsure) = hashed(files, kind); lost.extend(unsure);
+        return Ok(json!({"root": root.to_string_lossy(), "files": files, "unsure": lost}))
     }
-    let (files, found) = listed(root, kind);
-    Ok(json!({"root": root.to_string_lossy(), "files": hashed(files, kind), "cut": found > kind.max, "found": found}))
+    let (files, found, whole) = listed(root, kind); let (files, unsure) = hashed(files, kind);
+    Ok(json!({"root": root.to_string_lossy(), "files": files, "cut": found > kind.max || !whole || !unsure.is_empty(), "found": found}))
 }
 
-/// A mirror that does not have every file: how many are here, and of how many (0: the owner did not say).
+/// A mirror that does not have every file: how many are here, and of how many (0: the owner did not say); or `empty`: the owner's folder has none at all.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Short { pub here: usize, pub of: usize }
+pub struct Short { pub here: usize, pub of: usize, #[serde(default)] pub empty: bool }
 impl Short {
     /// For the answers of the tools and the log.
     pub fn say(&self) -> String {
+        if self.empty { return format!("The folder of this project is empty on the other machine. The {} files here stay as they are.", self.here) }
         let n = if self.of > 0 { format!("Only {} of the {} files of this project are here.", self.here, self.of) } else { format!("Only the first {} files of this project are here; there may be more on the other machine.", self.here) };
         format!("{n} A file that is not here is not gone: it is on the other machine.")
     }
     pub fn tell(short: Option<Short>, answer: &mut Value) {
         let Some(s) = short else { return };
+        if s.empty { answer["empty"] = json!(true); answer["here"] = json!(s.here); answer["note"] = json!(s.say()); return }
         answer["cut"] = json!(true); answer["here"] = json!(s.here); answer["found"] = if s.of > 0 { json!(s.of) } else { Value::Null }; answer["note"] = json!(s.say());
     }
 }
@@ -139,12 +151,14 @@ pub struct Owner {
     /// Files of the mirror the owner's list says nothing about: nothing is concluded, and nothing done to them or their record.
     pub unsure: BTreeSet<String>,
     cut: bool,
-    found: usize,
+    empty: bool,
+    /// (None: an owner of before does not say)
+    found: Option<usize>,
 }
 impl Owner {
     /// What is left out once the pull is done, `here` files being in the record; and, when that is new, it is kept and said in the log.
     pub fn short(&self, dir: &Path, here: usize, before: Option<Short>) -> Option<Short> {
-        let s = (self.cut && (self.found == 0 || here < self.found)).then_some(Short { here, of: self.found });
+        let s = (self.empty || self.cut && self.found.is_none_or(|n| here < n)).then_some(Short { here, of: self.found.unwrap_or(0), empty: self.empty });
         SHORT.lock().unwrap().insert(dir.to_path_buf(), s);
         if let Some(s) = s.filter(|s| before != Some(*s)) { eprintln!("mirror: {}", s.say()) }
         s
@@ -159,9 +173,12 @@ const NAMES: usize = 100 << 10;
 pub async fn complete(hub: &Arc<Hub>, link: &str, project: &str, kind: &Kind, first: &Value, bases: &BTreeMap<String, String>, local: &BTreeMap<String, String>, asked: &HashSet<String>, discard: bool) -> Result<Owner, String> {
     let read = |v: &Value| serde_json::from_value::<Vec<Entry>>(v["files"].clone()).map_err(|e| e.to_string());
     let list = read(first)?; let told = first["cut"].as_bool();
-    let mut own = Owner { cut: told.unwrap_or(list.len() >= kind.max), found: first["found"].as_u64().unwrap_or(0) as usize, ..Default::default() };
+    let mut own = Owner { cut: told.unwrap_or(list.len() >= kind.max), found: first["found"].as_u64().map(|n| n as usize), ..Default::default() };
     own.files = list.into_iter().map(|e| (e.rel.clone(), e)).collect();
-    if !own.cut { return Ok(own) }
+    if !own.cut {
+        if own.files.is_empty() && !bases.is_empty() { own.empty = true; own.unsure = bases.keys().cloned().collect(); }
+        return Ok(own)
+    }
     let out: BTreeSet<&String> = bases.keys().chain(local.keys()).filter(|r| !own.files.contains_key(*r)).collect();
     if told.is_some() {
         let mut parts: Vec<(usize, Vec<&String>)> = vec![];
@@ -169,6 +186,7 @@ pub async fn complete(hub: &Arc<Hub>, link: &str, project: &str, kind: &Kind, fi
         for (_, names) in parts {
             let v = farblob::ask(hub, link, &format!("{}.manifest", kind.name), &json!({"project": project, "names": names})).await?;
             own.files.extend(read(&v)?.into_iter().map(|e| (e.rel.clone(), e)));
+            own.unsure.extend(v["unsure"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(String::from)));
         }
         return Ok(own)
     }
@@ -206,22 +224,23 @@ pub(crate) mod tests {
     /// Project folders whose hub answers as one of before: the last named folders first, cut without a word, and it does not know `names`.
     static BEFORE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     pub fn as_before(root: &Path, kind: &Kind) -> Option<Value> {
-        if !BEFORE.lock().unwrap().iter().any(|r| r == root) { return None }
-        let mut files = walk(root, kind);
+        let real = crate::plat::fs::canonicalize(root).ok(); // (a Mac's temp folder is behind a link)
+        if !BEFORE.lock().unwrap().iter().any(|r| r == root || Some(r) == real.as_ref()) { return None }
+        let mut files = walk(root, kind).0;
         // in a folder its own files come first, then its folders, the last named first
         let key = |rel: &str| { let mut p: Vec<&str> = rel.split('/').collect(); let name = p.pop().unwrap().to_string(); (p.iter().map(|d| d.bytes().map(|b| 255 - b).chain([255]).collect::<Vec<u8>>()).collect::<Vec<_>>(), name) };
         files.sort_by_cached_key(|f| key(&f.0)); files.truncate(kind.max); files.sort_by(|a, b| a.0.cmp(&b.0));
-        Some(json!({"root": root.to_string_lossy(), "files": hashed(files, kind)}))
+        Some(json!({"root": root.to_string_lossy(), "files": hashed(files, kind).0}))
     }
     fn put(root: &Path, rel: &str, text: &str) { let p = root.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap() }
     fn tree(root: &Path, kind: &Kind) -> BTreeMap<String, String> { all(root, kind).into_iter().map(|e| (e.rel, e.sha256)).collect() }
     /// Exactly `n` files in `root`, by adding or removing `lib/f…`, and the owner's hash of the files.
     fn fill(root: &Path, kind: &Kind, ext: &str, n: usize) {
-        let have = walk(root, kind); let mut lib: Vec<_> = have.iter().filter(|f| f.0.starts_with("lib/f")).map(|f| f.0.clone()).collect();
+        let have = walk(root, kind).0; let mut lib: Vec<_> = have.iter().filter(|f| f.0.starts_with("lib/f")).map(|f| f.0.clone()).collect();
         for _ in n..have.len() { std::fs::remove_file(root.join(lib.pop().unwrap())).unwrap() }
         let next = lib.last().map_or(0, |l| l[5..10].parse::<usize>().unwrap() + 1);
         for i in 0..n.saturating_sub(have.len()) { put(root, &format!("lib/f{:05}.{ext}", next + i), &format!("part {i}")) }
-        assert_eq!(walk(root, kind).len(), n);
+        assert_eq!(walk(root, kind).0.len(), n);
     }
     fn conflicts(v: &Value) -> Vec<&str> { v["conflicts"].as_array().unwrap().iter().map(|c| c["rel"].as_str().unwrap()).collect() }
 
@@ -284,6 +303,29 @@ pub(crate) mod tests {
         // under the limit again: the same files on both sides, and nothing more to say
         fill(own, kind, part, max - 3); let v = pull(false).await.unwrap();
         assert_eq!((tree(here, kind), v["cut"].is_null(), conflicts(&v).len()), (tree(own, kind), true, 0), "{v}");
+
+        // a folder, and a file, the owner cannot read: neither is gone, and an edit there stays a conflict
+        #[cfg(unix)] if !old {
+            use std::os::unix::fs::PermissionsExt; let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+            let e = format!("lib/f00000.{part}"); if !own.join(&e).is_file() { put(own, &e, "part"); pull(false).await.unwrap(); }
+            put(own, &e, "theirs"); put(here, &e, "mine"); let v = pull(false).await.unwrap(); assert_eq!(conflicts(&v), [e.as_str()]); let before = tree(here, kind);
+            for (what, m, back) in [(own.join("lib"), 0o000, 0o755), (own.join("lib"), 0o600, 0o755), (own.join(&docs[0]), 0o000, 0o644)] {
+                mode(&what, m); let shut = std::fs::read(if what.is_dir() { own.join(&e) } else { what.clone() }).is_err(); let v = pull(false).await; mode(&what, back);
+                if shut { let v = v.unwrap(); assert_eq!((tree(here, kind) == before, v["cut"].is_null(), conflicts(&v)), (true, true, vec![e.as_str()]), "{} {m:o}: {v}", what.display()) }
+            }
+            pull(true).await.unwrap(); assert_eq!(read(here, &e).as_deref(), Some("theirs"));
+        }
+
+        // the owner's folder has no file at all (a drive that is not there): nothing is removed, also not by "take the owner's version", and it is said
+        let away = crate::plat::tmp::dir("mirrorlist-away"); let before = tree(here, kind); let to = |a: &Path, b: &Path| for e in std::fs::read_dir(a).unwrap().flatten() { std::fs::rename(e.path(), b.join(e.file_name())).unwrap() };
+        to(own, &away);
+        for discard in [false, true] {
+            let v = pull(discard).await.unwrap(); assert_eq!((tree(here, kind) == before, v["empty"].clone(), v["here"].as_u64(), v["removed"].as_u64().unwrap_or(0)), (true, json!(true), Some(before.len() as u64), 0), "{:?}", v["note"]);
+            assert!(v["note"].as_str().unwrap().contains("is empty on the other machine"), "{v}");
+        }
+        let e = before.keys().next().unwrap(); put(here, e, "drawn meanwhile"); let _ = push("").await; pull(false).await.unwrap(); assert_eq!(read(here, e).as_deref(), Some("drawn meanwhile"));
+        for e in std::fs::read_dir(own).unwrap().flatten() { panic!("written into the empty folder: {:?}", e.path()) } to(&away, own);
+        let v = pull(false).await.unwrap(); assert!(v["empty"].is_null() && conflicts(&v).is_empty(), "{v}"); push("").await.unwrap(); assert_eq!(tree(here, kind), tree(own, kind));
 
         // a first pull over the limit: the documents are here, and it is said how many of how many
         fill(own, kind, part, max + 52); for e in std::fs::read_dir(here).unwrap().flatten() { if e.path().is_dir() { std::fs::remove_dir_all(e.path()).unwrap() } else { std::fs::remove_file(e.path()).unwrap() } }

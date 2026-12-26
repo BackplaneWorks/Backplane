@@ -5829,6 +5829,8 @@ gpui.c.kicad.openfailed = The {editor} did not open
 mirror.short = {here} of {of} files here
 mirror.short.unknown = The first {here} files are here
 mirror.short.tip = This project has more files than are copied to this computer. Boards, schematics and parts come first. The other files are not gone: they are on the other machine.
+mirror.empty = The folder is empty on the other machine
+mirror.empty.tip = This project's folder has no files on the other machine. Perhaps a drive is missing there. The files here stay as they are.
 
 viewer.tile.rail.add = Shift-click or middle-click to add beside the focused tile.
 viewer.tile.add = Add beside

@@ -545,7 +545,8 @@ pub async fn sync_pull_with_unsaved(
     meta.incoming = plan.iter().filter(|(_, d)| *d == Decision::TakeRemote).map(|(rel, _)| (rel.clone(), remote.get(rel).cloned())).collect();
     if !meta.incoming.is_empty() { if let Err(e) = save_meta(&dir, &meta) { eprintln!("kicad: a pull goes on without a note of what it brings: {e}") } }
     let (mut pulled, mut removed, mut unchanged, mut pending) = (0usize, 0usize, own.unsure.len(), 0usize);
-    let mut conflicts = Vec::new();
+    // a conflict in a file the owner cannot tell about is still one
+    let mut conflicts: Vec<ConflictEntry> = meta.conflicts.iter().filter(|c| own.unsure.contains(&c.rel) && local.get(&c.rel) != meta.bases.get(&c.rel)).cloned().collect();
     let mut folders = syncsafe::Folders::default();
     let mut to_fetch: Vec<ManifestEntry> = Vec::new();
     let conflict = |rel: &str, meta: &SyncMeta| ConflictEntry { rel: rel.into(), base_sha256: meta.bases.get(rel).cloned().unwrap_or_default(), remote_sha256: remote.get(rel).cloned().unwrap_or_default() };

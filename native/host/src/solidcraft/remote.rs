@@ -587,7 +587,8 @@ pub async fn sync_pull_with_unsaved(
     let mut unchanged = own.unsure.len();
     let mut done = Vec::<String>::new();
     let mut ready = Vec::<(String, Option<Vec<u8>>)>::new();
-    let mut conflicts = Vec::<ConflictEntry>::new();
+    // a conflict in a file the owner cannot tell about is still one
+    let mut conflicts: Vec<ConflictEntry> = meta.conflicts.iter().filter(|c| own.unsure.contains(&c.rel) && local_map.get(&c.rel) != meta.bases.get(&c.rel)).cloned().collect();
     let mut to_download = Vec::<ManifestEntry>::new();
     let mut folders = syncsafe::Folders::default();
 

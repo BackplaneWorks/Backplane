@@ -3446,6 +3446,7 @@ mod tests {
         let short = |v: Value| super::remote_strip_state(&v).unwrap().short;
         assert_eq!(short(json!({"link": "desk", "cut": true, "here": 2048, "found": 2100})).unwrap(), "2048 of 2100 files here");
         assert_eq!(short(json!({"link": "desk", "cut": true, "here": 2048, "found": null})).unwrap(), "The first 2048 files are here");
+        assert_eq!(short(json!({"link": "desk", "empty": true, "here": 12})).unwrap(), "The folder is empty on the other machine");
     }
     #[test] fn theme_sync_fires_on_initial_dark_attach_ready_restart_and_live_toggle() {
         use super::{should_sync_theme_on_info, theme_mode_str, theme_sync_needed};
@@ -3532,8 +3533,9 @@ pub struct RemoteStripState {
     pub short: Option<String>,
 }
 
-/// "2048 of 2100 files here" for a mirror that does not have every file (`cut`, `here`, `found` of the hub's state), else None.
+/// "2048 of 2100 files here" for a mirror that does not have every file (`cut`, `here`, `found` of the hub's state), that the folder is empty there (`empty`), else None.
 pub fn files_here(sync: &Value) -> Option<String> {
+    if sync["empty"] == true { return Some(crate::i18n::t("mirror.empty")) }
     let n = |k: &str| sync[k].as_u64().map(|n| n.to_string());
     if sync["cut"] != true { return None }
     let here = n("here")?;
@@ -4239,12 +4241,12 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
                     .into_any_element()
             }
             None => {
-                let short = files_here(&pane.read(cx).remote_info);
+                let (short, empty) = { let r = &pane.read(cx).remote_info; (files_here(r), r["empty"] == true) };
                 crate::ui::with_rect(div().id("kicad-coedit-idle"), || "kicad:coedit-idle".to_string())
                     .w_full().h(crate::scale::tpx(26.)).px_2().flex().items_center().justify_between()
                     .bg(c("bg")).border_b_1().border_color(c("line"))
                     .text_size(crate::scale::tpx(11.)).text_color(c(if short.is_some() { "warn" } else { "dim" }))
-                    .when(short.is_some(), |d| d.tooltip(crate::keys::tip(&crate::i18n::t("mirror.short.tip"), "", light)))
+                    .when(short.is_some(), |d| d.tooltip(crate::keys::tip(&crate::i18n::t(if empty { "mirror.empty.tip" } else { "mirror.short.tip" }), "", light)))
                     .child(short.unwrap_or_else(|| "Live co-edit ready".into()))
                     .into_any_element()
             }

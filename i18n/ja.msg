@@ -5852,6 +5852,8 @@ gpui.c.kicad.openfailed = {editor}が開きませんでした
 mirror.short = {of}個中{here}個のファイルがここにあります
 mirror.short.unknown = 最初の{here}個のファイルがここにあります
 mirror.short.tip = このプロジェクトには、このコンピューターにコピーされる数より多くのファイルがあります。基板、回路図、部品を優先します。残りのファイルは失われておらず、もう一方のマシンにあります。
+mirror.empty = もう一方のマシンのフォルダーは空です
+mirror.empty.tip = このプロジェクトのフォルダーには、もう一方のマシンにファイルがありません。ドライブが接続されていない可能性があります。ここにあるファイルはそのまま残ります。
 
 viewer.tile.rail.add = Shift＋クリックまたは中央クリックで、選択中のタイルの隣に追加します。
 viewer.tile.add = 隣に追加
