@@ -25,7 +25,7 @@ import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./secon
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
-import { SentOnce } from "./sent-once";
+import { claimLeft, newPage, SentOnce, withoutLeft } from "./sent-once";
 import {
   discard, Outgoing, sendAgain, sendMessage as dispatchSendMessage, takeBack,
   type OutgoingMessage, type SendMessageContext, type SendVideoAttachment, type WirePicture,
@@ -3332,8 +3332,18 @@ function mountApp(): void {
   }
 
   const outbox = new WebOutbox(typeof window !== "undefined" ? window.localStorage : null);
-  const sentOnce = new SentOnce(typeof window !== "undefined" ? window.localStorage : null);
-  for (const u of sentOnce.unfinished) draftStore.set(u.thread, draftStore.get(u.thread) ? draftWithEdit(draftStore.get(u.thread), u.text) : u.text);
+  const page = newPage();
+  const sentOnce = new SentOnce(typeof window !== "undefined" ? window.localStorage : null, page);
+  void claimLeft(sentOnce, page, navigator.locks, window.sessionStorage).then((left) => {
+    for (const u of left) {
+      const here = u.thread === selectedThreadId;
+      const text = draftWithEdit(here ? composer.getDraft() : draftStore.get(u.thread), u.text);
+      draftStore.set(u.thread, text);
+      if (here) composer.setDraft(text, false, false);
+      // the thread may have been drawn already, with the message in it
+      seenByHub(u.thread, threadCache.get(u.thread)?.entries ?? []);
+    }
+  }, () => { /* the words stay where they are, for the next page */ });
   const outgoing = new Outgoing();
   const pictureOf = new WeakMap<PictureUpload, PendingAttachment>();
   const takenOut = new WeakSet<PendingAttachment>();
@@ -3444,7 +3454,12 @@ function mountApp(): void {
         composer.setAttachments([]);
         composer.setDraft("", false);
         if (replying?.id === s.reply) startReply(null);
+        continue;
       }
+      const rest = withoutLeft(here ? composer.getDraft() : draftStore.get(threadId), s);
+      if (rest === null) continue;
+      draftStore.set(threadId, rest);
+      if (here) composer.setDraft(rest, false);
     }
   }
 

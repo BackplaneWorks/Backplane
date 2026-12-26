@@ -1317,7 +1317,7 @@ const MAX_ATTACH: usize = 8;
 pub(crate) const MAX_ATTACH_BYTES: usize = 8 << 20;
 pub(crate) fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/3gpp") }
 pub(crate) fn mime_of(name: &str) -> &'static str { match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "heic" => "image/heic", "heif" => "image/heif", "mp4" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm", "m4v" => "video/x-m4v", "3gp" => "video/3gpp", _ => "application/octet-stream" } }
-/// Stores a message's images under `<home>/attachments/<thread>/` (safe names, 0600) and returns their metadata and paths, and the names of those that
+/// Stores a message's images under `<home>/attachments/<thread>/` (safe names, 0600) and returns their metadata and paths, and the names of those moved here that
 /// went up before the message did (`{key, name, mime, bytes}` for `data`; files/waiting.rs). One of those that is not all here: `errorCode` attachment.gone, nothing stored.
 fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value>, Vec<String>, Vec<String>), Value> {
     use base64::Engine; use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
@@ -1332,9 +1332,9 @@ fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value
         let (name, mime) = (s(x, "name"), s(x, "mime"));
         if !mime_ok(mime) { return Err(err("images and videos only: jpeg, png, webp, gif, heic, mp4, mov, webm, m4v")) }
         if let Some(stored) = up(x).then(|| crate::files::waiting::whole(&hub.cfg.home, thread, x)).flatten() {
-            let path = crate::files::waiting::take(&hub.cfg.home, thread, &stored).map_err(|_| err("cannot store the image"))?;
+            let (path, moved) = crate::files::waiting::take(&hub.cfg.home, thread, &stored).map_err(|_| err("cannot store the image"))?;
             meta.push(json!({"id":format!("{}~{}",crate::files::attach::safe(thread),stored),"name":name,"mime":mime,"bytes":x["bytes"]}));
-            paths.push(path.to_string_lossy().into_owned()); taken.push(stored);
+            paths.push(path.to_string_lossy().into_owned()); if moved { taken.push(stored) }
             continue
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(s(x, "data")).map_err(|_| err("an image is not valid base64"))?;
@@ -1375,7 +1375,14 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     let mut p = json!({"thread":thread,"text":text,"msg":msg});
     if !meta.is_empty() { p["attachments"] = json!(meta); p["agentText"] = json!(agent_text) }
     if voice.is_object() { p["voice"] = voice.clone() } // dictated (voice/mark.rs): the agent is told
-    if let Err(e) = rpc(hub, c, "turn.start", p).await { for f in &taken { crate::files::waiting::put_back(&hub.cfg.home, thread, f) } return Err(e) }
+    if let Err(e) = rpc(hub, c, "turn.start", p).await {
+        // an error is no proof that the message is not in the log: a running agent of another provider is told of it only after its commit (agents/mod.rs
+        // `user`, `steer_as`), and a thread's worker can end while its commit is still on the way. So: what is queued is written, then a look.
+        if !taken.is_empty() && hub.ping_writer().await.is_ok() && !hub.has_recent_message(thread, &msg).await {
+            for f in &taken { crate::files::waiting::put_back(&hub.cfg.home, thread, f) }
+        }
+        return Err(e)
+    }
     let mut e = user_entry(&msg, text, now_ms());
     with_refs(&mut e); if !far { with_skill_refs(&mut e, thread) } with_attached(&mut e, body);
     if voice.is_object() { e["voice"] = voice.clone() }

@@ -13,7 +13,9 @@ export interface Sent {
   /** The pictures (each one's own key) and the files, in order; null after a reload, which keeps the words only. */
   parts: ReadonlyArray<string | File> | null;
 }
-interface Send extends Sent { failed: boolean; arrived: boolean; loose?: boolean }
+interface Send extends Sent { failed: boolean; arrived: boolean; loose?: boolean; page: string }
+/** `open`: still a message on its way (or one that failed and stands in its thread); without it, a draft that came back. */
+interface Row { thread: string; text: string; clientId: string; reply: string; page: string; open?: boolean }
 
 const KEY = "bp.sentonce.v1";
 const KEEP = 20;
@@ -25,28 +27,40 @@ export function sameParts(a: ReadonlyArray<string | File>, b: ReadonlyArray<stri
 
 export class SentOnce {
   private sends: Send[] = [];
-  /** What the page before this one had not finished sending: its words, for the draft. It may still have arrived, as after an error. */
-  readonly unfinished: Sent[] = [];
 
-  constructor(private readonly storage: StorageLike | null = null) {
-    try {
-      const rows = JSON.parse(storage?.getItem(KEY) ?? "[]") as Array<Partial<Sent & { open: boolean }>>;
-      for (const r of rows.slice(-KEEP)) {
-        if (r.thread && r.clientId && typeof r.text === "string") {
-          const s = { thread: r.thread, text: r.text, clientId: r.clientId, reply: r.reply ?? "", parts: null, failed: true, arrived: false };
-          this.sends.push(s);
-          if (r.open && s.text.trim()) this.unfinished.push(s);
-        }
-      }
-      if (this.unfinished.length) this.save();
-    } catch { /* storage that cannot be read holds nothing */ }
+  /** `page` names this page load: the storage is shared by every tab, and each writes its own rows only. */
+  constructor(private readonly storage: StorageLike | null = null, private readonly page = "") {
+    // drafts are shared too: one that came back in another tab is known here, so that its late arrival ends it here as well
+    for (const r of this.rows()) if (!r.open) this.sends.push(known(r, r.page));
   }
 
-  private save(): void {
+  private rows(): Row[] {
     try {
-      this.storage?.setItem(KEY, JSON.stringify(this.sends.filter((s) => !s.arrived && s.text.length <= MAX_TEXT)
-        .map(({ thread, text, clientId, reply, failed, loose }) => ({ thread, text, clientId, reply, ...(failed && !loose ? {} : { open: true }) }))));
+      return (JSON.parse(this.storage?.getItem(KEY) ?? "[]") as Array<Partial<Row>>)
+        .filter((r) => r.thread && r.clientId && typeof r.text === "string").slice(-KEEP)
+        .map((r) => ({ thread: r.thread!, text: r.text!, clientId: r.clientId!, reply: r.reply ?? "", page: r.page ?? "", ...(r.open ? { open: true } : {}) }));
+    } catch { return []; /* storage that cannot be read holds nothing */ }
+  }
+
+  private save(over = ""): void {
+    const mine = this.sends.filter((s) => s.page === this.page && !s.arrived && s.text.length <= MAX_TEXT);
+    const others = this.rows().filter((r) => r.page !== this.page && r.clientId !== over);
+    try {
+      this.storage?.setItem(KEY, JSON.stringify([...others, ...mine.map(({ thread, text, clientId, reply, page, failed, loose }): Row =>
+        ({ thread, text, clientId, reply, page, ...(failed && !loose ? {} : { open: true }) }))]));
     } catch { /* full or private: a reload forgets, as before */ }
+  }
+
+  /** What pages that are gone left behind is this page's now. Answers the messages they had not finished sending: their words are drafts again.
+   *  They may still have arrived, as after an error. */
+  claim(gone: (page: string) => boolean): Sent[] {
+    const left = this.rows().filter((r) => r.page !== this.page && gone(r.page));
+    const ids = new Set(left.map((r) => r.clientId));
+    if (!ids.size) return [];
+    this.sends = [...this.sends.filter((s) => !ids.has(s.clientId)), ...left.map((r) => known(r, this.page))];
+    try { this.storage?.setItem(KEY, JSON.stringify(this.rows().filter((r) => !ids.has(r.clientId)))); } catch { /* as above */ }
+    this.save();
+    return this.sends.filter((s) => left.some((r) => r.open && r.clientId === s.clientId && r.text.trim()));
   }
 
   /** The id for this message: the one it already went out with, when it failed and nothing in it has changed since. */
@@ -55,11 +69,12 @@ export class SentOnce {
       && s.parts !== null && sameParts(s.parts, m.parts));
     if (again) {
       again.failed = again.loose = false;
+      again.page = this.page;
       this.save();
       return again.clientId;
     }
     const clientId = newId();
-    this.sends.push({ ...m, clientId, failed: false, arrived: false });
+    this.sends.push({ ...m, clientId, failed: false, arrived: false, page: this.page });
     this.save();
     return clientId;
   }
@@ -89,7 +104,7 @@ export class SentOnce {
   done(clientId: string): void {
     const n = this.sends.length;
     this.sends = this.sends.filter((x) => x.clientId !== clientId);
-    if (this.sends.length !== n) this.save();
+    if (this.sends.length !== n) this.save(clientId);
   }
 
   /** The hub shows these entries in `thread`: the failed sends found among them, which are over now. */
@@ -101,4 +116,31 @@ export class SentOnce {
     for (const s of over) this.done(s.clientId);
     return over;
   }
+}
+
+/** A draft that words brought back were put under, without them; null when they are not there as they were. */
+export function withoutLeft(draft: string, s: Sent): string | null {
+  const tail = `\n\n${s.text}`;
+  return s.parts === null && draft.endsWith(tail) ? draft.slice(0, -tail.length) : null;
+}
+
+function known(r: Row, page: string): Send {
+  return { thread: r.thread, text: r.text, clientId: r.clientId, reply: r.reply, parts: null, failed: true, arrived: false, page };
+}
+
+const LIVES = "bp.page.";
+export function newPage(): string { return Math.random().toString(36).slice(2, 14); }
+
+/** Claims what pages that are gone left. A page holds a lock while it lives, however it ends; a reload gives it up too, now and then a moment after
+ *  the new page has started. Without locks (a plain http address) only the page this tab showed before is known to be gone. */
+export async function claimLeft(sent: SentOnce, page: string, locks: LockManager | undefined, tab: StorageLike | null): Promise<Sent[]> {
+  const before = tab?.getItem(LIVES) ?? "";
+  tab?.setItem(LIVES, page);
+  if (!locks) return sent.claim((p) => !p || p === before);
+  void locks.request(LIVES + page, () => new Promise(() => {}));
+  if (before) await locks.request(LIVES + before, { signal: AbortSignal.timeout(1_000) }, () => {}).catch(() => { /* a copy of a tab that lives */ });
+  return locks.request("bp.sentonce", async () => {
+    const live = new Set((await locks.query()).held?.map((l) => l.name));
+    return sent.claim((p) => !live.has(LIVES + p));
+  });
 }

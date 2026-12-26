@@ -203,7 +203,9 @@ async function deliver(ctx: SendMessageContext, m: OutgoingMessage, before?: Pro
         if (e instanceof HubRpcError ? e.code !== "attachment.gone" || ++gone > 3 : false) throw e;
         show(ctx, m, "uploading");
         if (e instanceof HubRpcError) { wire = ctx.pictures(m, true); continue; }
-        // no answer: the hub takes an id once, so it is asked again when there is a line
+        // no answer. The hub takes an id once, so a message that only names its pictures is asked again when there is a line; one that carries them would
+        // hold the line up each time: once, as ever
+        if (wire.some((p) => "data" in p)) throw e;
         if (!await ctx.tryAgain(signal)) throw e;
         if (ctx.sent.stands(m.clientId)) break;
         wire = ctx.pictures(m, false);

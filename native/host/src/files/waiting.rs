@@ -35,11 +35,13 @@ fn waits(home: &Path, thread: &str, file: &str) -> PathBuf { root(home).join(att
 /// A plain file's size; a link is no file here.
 fn size(p: &Path) -> Option<u64> { std::fs::symlink_metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len()) }
 
+fn folder(d: &Path) -> std::io::Result<()> { std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d) }
+
 fn append(path: &Path, at: u64, of: u64, piece: &[u8]) -> std::io::Result<u64> {
     let _one = APPEND.lock().unwrap_or_else(|e| e.into_inner());
     let have = size(path).unwrap_or(0);
     if piece.is_empty() || at != have || have + piece.len() as u64 > of { return Ok(have) }
-    if let Some(d) = path.parent() { std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)? }
+    if let Some(d) = path.parent() { folder(d)? }
     let mut f = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).custom_flags(crate::plat::fs::O_NOFOLLOW as _).open(path)?;
     // a full disk leaves no half piece behind: the length is what the page goes on from
     if let Err(e) = f.write_all(piece) { let _ = f.set_len(have); return Err(e) }
@@ -77,18 +79,19 @@ pub fn whole(home: &Path, thread: &str, x: &Value) -> Option<String> {
     let (file, bytes) = (stored(t("key"), t("name"), t("mime")), x["bytes"].as_u64().filter(|n| (1..=MAX).contains(n))?);
     [waits(home, thread, &file), attach::dir(home, thread).join(&file)].iter().any(|p| size(p) == Some(bytes)).then_some(file)
 }
-/// From waiting into the thread's folder, where a message's pictures are.
-pub fn take(home: &Path, thread: &str, file: &str) -> std::io::Result<PathBuf> {
+/// From waiting into the thread's folder, where a message's pictures are; and whether this moved it there. False: it stood there already, and may be
+/// the picture of a message that was sent.
+pub fn take(home: &Path, thread: &str, file: &str) -> std::io::Result<(PathBuf, bool)> {
     let (from, to) = (waits(home, thread, file), attach::dir(home, thread).join(file));
-    if size(&from).is_none() && size(&to).is_some() { return Ok(to) }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(attach::dir(home, thread))?;
+    if size(&to).is_some() { let _ = std::fs::remove_file(from); return Ok((to, false)) }
+    folder(&attach::dir(home, thread))?;
     std::fs::rename(from, &to)?;
-    Ok(to)
+    Ok((to, true))
 }
-/// The message was refused: its picture is a draft's again.
+/// The message was refused and is nowhere in the log: the picture `take` moved for it is a draft's again.
 pub fn put_back(home: &Path, thread: &str, file: &str) {
     let to = waits(home, thread, file);
-    if let Some(d) = to.parent() { let _ = std::fs::create_dir_all(d); }
+    if let Some(d) = to.parent() { let _ = folder(d); }
     let _ = std::fs::rename(attach::dir(home, thread).join(file), to);
 }
 /// Removes what has waited longer than `keep` since its last piece, and folders left empty.
@@ -126,9 +129,10 @@ mod tests {
         for _ in 0..2 { assert_eq!(post(&home, &[("of", "5000"), ("at", "3000")], &pic[3000..], 2000).await.1["have"], 5000); }
         let file = whole(&home, "t1", &x).unwrap(); assert_eq!(file, format!("{K}-a_b.png"));
         assert_eq!(whole(&home, "t2", &x), None, "its own thread only");
-        let to = take(&home, "t1", &file).unwrap(); assert_eq!(std::fs::read(&to).unwrap(), pic); assert_eq!(to, attach::dir(&home, "t1").join(&file));
-        assert_eq!((whole(&home, "t1", &x), take(&home, "t1", &file).unwrap()), (Some(file.clone()), to.clone()), "the same send again");
-        put_back(&home, "t1", &file); assert!(!to.exists());
+        let (to, moved) = take(&home, "t1", &file).unwrap(); assert!(moved); assert_eq!(std::fs::read(&to).unwrap(), pic); assert_eq!(to, attach::dir(&home, "t1").join(&file));
+        assert_eq!((whole(&home, "t1", &x), take(&home, "t1", &file).unwrap()), (Some(file.clone()), (to.clone(), false)), "the same send again moves nothing");
+        std::fs::remove_dir_all(root(&home)).unwrap(); put_back(&home, "t1", &file); assert!(!to.exists());
+        { use crate::plat::fs::{mode_bits, PermissionsExt}; for d in [root(&home), root(&home).join("t1")] { assert_eq!(mode_bits(d.metadata().unwrap().permissions().mode() & 0o777, 0o700), 0o700, "private: {d:?}") } }
         assert_eq!(sweep(&home, KEEP), 0, "a draft may wait"); assert_eq!(sweep(&home, Duration::ZERO), 1); assert_eq!(whole(&home, "t1", &x), None);
         // taken out of the draft
         post(&home, &[("of", "5000"), ("at", "0")], &pic[..3000], 3000).await;
