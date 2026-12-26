@@ -37,6 +37,8 @@ struct State { items: HashMap<String, Entry>, queue: VecDeque<Job>, workers: usi
     scale: f32,
     /// jobs queued or at work
     jobs: usize,
+    /// the next frame draws every part of the window again (`every_part`)
+    every: bool,
     /// asked for since the poll last looked (`looked`): one that is here before the poll starts is drawn all the same
     asked: bool }
 
@@ -46,13 +48,14 @@ impl State {
         let k = self.scale.max(1.);
         ((super::timeline::CHAT_IMG_MAX_W * k).ceil() as u32, (super::timeline::CHAT_IMG_MAX_H * k).ceil() as u32)
     }
-    /// Retire the least recently drawn images that were not drawn in the current frame until the cache is within `budget` bytes.
+    /// Retire the least recently drawn images until the cache is within `budget` bytes, but none that is in view: `tick` counts the frames that draw
+    /// every part, so a picture not asked for since the one before the last began was left out of a whole one (the last may still be at it).
     /// One pass: the total is summed once and the candidates sorted once (it was summed and searched again for every image let go).
     fn evict(&mut self, budget: usize) {
         let mut total = self.items.values().fold(0usize, |a, e| a.saturating_add(e.bytes));
         if total <= budget { return }
         let tick = self.tick;
-        let mut old: Vec<(u64, String, usize)> = self.items.iter().filter(|(_, e)| e.used < tick && e.bytes > 0).map(|(k, e)| (e.used, k.clone(), e.bytes)).collect();
+        let mut old: Vec<(u64, String, usize)> = self.items.iter().filter(|(_, e)| e.used + 1 < tick && e.bytes > 0).map(|(k, e)| (e.used, k.clone(), e.bytes)).collect();
         old.sort_unstable();
         for (_, k, bytes) in old {
             if total <= budget { break }
@@ -391,18 +394,23 @@ impl Images {
     }
 
     #[cfg(test)]
+    pub(crate) fn whole_frames(&self) -> u64 { self.s.0.lock().unwrap().tick }
+    #[cfg(test)]
     pub(super) fn queued(&self) -> Vec<(String, String)> {
         self.s.0.lock().unwrap().queue.iter().map(|job| (job.target.base(), job.url().to_string())).collect()
     }
 
-    /// A new frame: what is asked for from now on counts as drawn in it.
-    pub fn frame(&self) { if let Ok(mut st) = self.s.0.lock() { st.tick += 1; } }
+    /// A new frame. One that some part of the window asked for (a caret, a cat, a hover) reuses the others, which then ask for no picture though theirs
+    /// are in view: only a frame that draws every part counts, and what was over the byte cap and is out of view goes.
+    pub fn frame(&self) { if let Ok(mut st) = self.s.0.lock() { if std::mem::take(&mut st.every) { st.tick += 1; st.evict(CACHE_BYTES); } } }
+    /// Every part of the window is drawn again in the next frame (part.rs).
+    pub fn every_part(&self) { if let Ok(mut st) = self.s.0.lock() { st.every = true; } }
 
     /// The previous thread's last paint is no longer the current frame.
     /// Leave the next render to retire GPUI assets even if no fetch is running.
     pub fn leave_thread(&self) {
         if let Ok(mut st) = self.s.0.lock() {
-            st.tick += 1;
+            st.tick += 2;
             st.evict(1 << 20);
         }
     }
@@ -469,7 +477,7 @@ impl Images {
     /// The poll draws what came so far.
     pub fn looked(&self) { if let Ok(mut st) = self.s.0.lock() { st.asked = false; } }
     pub fn bytes(&self) -> usize { self.s.0.lock().map_or(0, |st| st.items.values().fold(0usize, |a, e| a.saturating_add(e.bytes))) }
-    /// Retires least-recently-used images not drawn in the current frame down to `budget_bytes`
+    /// Retires least-recently-used images out of view down to `budget_bytes`
     /// (called on thread switches so off-screen decoded bitmaps and GPU atlas tiles are released promptly).
     pub fn evict_stale(&self, budget_bytes: usize) {
         if let Ok(mut st) = self.s.0.lock() { st.evict(budget_bytes); }
@@ -544,7 +552,7 @@ impl Images {
             if let Some(Slot::Ready(old)) = old { st.retired.push(old); }
         }
         st.done += 1;
-        // over the byte cap: drop the least recently drawn images that were not drawn in the current frame
+        // over the byte cap: drop the least recently drawn images that are out of view
         st.evict(CACHE_BYTES);
     }
 }
@@ -953,7 +961,8 @@ mod tests {
             for _ in 0..1200 { match im.get_kept(Some(t), u) { Slot::Loading => std::thread::sleep(Duration::from_millis(5)), Slot::Failed => return Vec::new(), Slot::Ready(_) => return im.decoded(&shown_key(u)).map_or(vec![0], |r| r.as_bytes(0).unwrap().to_vec()) } }
             panic!("still loading after 6 s")
         }).collect();
-        im.frame(); im.evict_stale(0); assert_eq!(im.bytes(), 0);
+        for _ in 0..2 { im.every_part(); im.frame(); }
+        im.evict_stale(0); assert_eq!(im.bytes(), 0);
         out
     }
     #[test] fn pictures_that_scroll_back_are_not_downloaded_again() {
@@ -1002,6 +1011,28 @@ mod tests {
         served.lock().unwrap().files.insert(urls[7].clone(), screenshot(200, 1000, 1000));
         let now = pass(&im, &t, &urls);
         assert_eq!(now[7], [200, 200, 200, 255].repeat(360 * 360)); assert_eq!(now[6], first[6]);
+    }
+    /// Two pictures at scale 2 are more than the cache holds, and both are in view: frames that reuse the thread's part ask for neither, and a third
+    /// that arrives between them lets go of none. Drawn again without one, that one goes.
+    #[test] fn a_picture_in_view_is_never_let_go() {
+        let t = small_hub(Default::default()); let im = Images::recording(); im.set_scale(2.);
+        let urls = ["a", "b", "c"].map(|n| format!("/message-image?entry={n}&path=%2Fa.png"));
+        let draw = |shown: &[String]| { im.every_part(); im.frame(); for u in shown { im.get_kept(Some(&t), u); } };
+        let arrive = |shade: u8| { let job = im.s.0.lock().unwrap().queue.pop_front().unwrap();
+            im.took(job, Some(make(Arc::new(Image::from_bytes(ImageFormat::Png, screenshot(shade, 1920, 1440))), 960))); };
+        let here = || urls.iter().map(|u| matches!(im.s.0.lock().unwrap().items.get(&shown_key(u)).map(|e| &e.slot), Some(Slot::Ready(_)))).collect::<Vec<_>>();
+        draw(&urls[..2]); im.frame(); arrive(1); im.frame(); im.frame(); arrive(2);
+        assert!(im.bytes() > CACHE_BYTES); assert_eq!(here(), [true, true, false]);
+        // a new picture comes in under them, and the sidebar's cat steps while it is made
+        draw(&urls); for _ in 0..5 { im.frame(); } arrive(3);
+        assert_eq!(here(), [true; 3], "all three are in view");
+        // a frame at work, its rows not drawn yet
+        im.every_part(); im.frame(); im.evict_stale(CACHE_BYTES); assert_eq!(here(), [true; 3]);
+        for u in &urls[1..] { im.get_kept(Some(&t), u); }
+        // the first is scrolled out: it goes, with no other picture on its way; the two in view stay however full the cache is
+        for _ in 0..3 { draw(&urls[1..]); }
+        assert_eq!(here(), [false, true, true]); assert!(im.bytes() > CACHE_BYTES);
+        im.leave_thread(); assert_eq!(here(), [false; 3], "another thread is opened");
     }
     /// On a display of another scale the pictures are made again from their files, the ones in hand drawn until then.
     #[test] fn another_display_scale_makes_the_pictures_again() {
