@@ -1553,7 +1553,16 @@ struct DataNewThreadSheet: View {
     /// A finger touched a row, or a run was opened or shut (VoiceOver does so without one): what they look at is what that opened, and if it leaves the
     /// end below, so do they, before a reply's next words.
     private(set) var touchedAt: TimeInterval = 0
-    func touched() { touchedAt = ProcessInfo.processInfo.systemUptime }
+    func touched() { touchedAt = ProcessInfo.processInfo.systemUptime; opening = false }
+    /// A thread is being opened at its end, and nobody has touched it yet. The list goes to its end before the title bar and the home bar are known;
+    /// when they come it is moved off it by their height, and would show so until the rest of the page is in.
+    var opening = false
+    /// In the layout pass that brings the bars, before anything is drawn.
+    func holdEnd() {
+        guard opening, let s = probe?.scroller, s.window != nil, !s.isTracking, !s.isDragging, !s.isDecelerating else { return }
+        if let y = ThreadScrollLogic.settled(offset: s.contentOffset.y, contentHeight: s.contentSize.height, viewportHeight: s.bounds.height,
+                                             topInset: s.adjustedContentInset.top, bottomInset: s.adjustedContentInset.bottom, atEnd: true, wanted: true).offset { s.bounds.origin.y = y }
+    }
     /// UIKit is scrolling the list this moment, for a tap on the status bar, VoiceOver or a keyboard: a scroll of ours would end theirs before it showed.
     var scrolledForThem: Bool {
         guard #available(iOS 17.4, *) else { return false }
@@ -1704,6 +1713,7 @@ struct DPrependProbe: UIViewRepresentable {
         }
         override func layoutSubviews() {
             super.layoutSubviews()
+            position?.holdEnd()
             guard let prior = pending, let scroll else { return }
             pending = nil
             guard ProcessInfo.processInfo.systemUptime - prior.time < 0.5 else { return }
@@ -2257,7 +2267,7 @@ struct DataThreadView: View {
                     toAsk(proxy)
                 }
                 // the whole page is in the list, whether or not that is more rows (one may wait in the queue strip)
-                .onChange(of: fullWindowReady) { _, _ in DispatchQueue.main.async { expandingInitialWindow = false } }
+                .onChange(of: fullWindowReady) { _, _ in DispatchQueue.main.async { expandingInitialWindow = false; prependPosition.opening = false } }
                 .onAppear {
                     if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
                         var tx = Transaction(); tx.disablesAnimations = true
@@ -2272,6 +2282,7 @@ struct DataThreadView: View {
                         }
                     } else {
                         restoringAnchor = false
+                        prependPosition.opening = atEnd && !fullWindowReady
                     }
                     toAsk(proxy)
                 }
@@ -2851,6 +2862,7 @@ struct DataThreadView: View {
         client.pendingAsk = ""
         // Shown where it is, until the list settles there and says whether that is its end: what comes in below does not take it away.
         if list.last?.id != e { atEnd = false; prependPosition.endWanted = false }
+        prependPosition.opening = false
         DispatchQueue.main.async { proxy.scrollTo(e, anchor: .center) }
     }
     /// Follow the newest message, at once.
