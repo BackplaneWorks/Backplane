@@ -352,6 +352,19 @@ whole"), and a message held to talk then stays in the draft. The hub copies each
 and the helper converts it to the engine's rate. The dictionary and learned fixes are the hub's settings, so every
 client of that hub shares them.
 
+One session at a time: a start while another client is heard is refused ("already
+listening"), and changes nothing for the session that runs. A client whose
+connection broke without the hub hearing of it (another Wi-Fi, an app that was
+killed) is not heard any more, and a new start takes its place: from the same
+paired device over another connection after 2 s without a byte of its sound (the
+start waits for that, 4 s at most: a phone gives up on it after 8 s; it is
+refused then only if the old one began a new request meanwhile, as one that still
+records does), from any
+other device after 65 s, because a client that still records may be silent for
+60 s on a line that stands still. The old session is cut off: what it heard last
+is lost, its client is told `stop`, and its sound is answered 404. The hub's own
+microphone, and a session that was stopped already, keep their place.
+
 ## Pieces
 
 - `native/voice/` builds `backplane-voice` (Rust): it records the microphone

@@ -363,12 +363,85 @@ impl Two {
     }
     async fn helper(&self) -> String { let f = self.r.bin.join("live-pid"); assert!(comes(|| std::fs::read_to_string(&f).is_ok_and(|p| p.ends_with('\n'))).await, "no helper"); std::fs::read_to_string(&f).unwrap().trim().into() }
     fn live(&self) -> Option<(u64, String)> { self.r.v.st.lock().unwrap().live.as_ref().map(|l| (l.client, l.thread.clone())) }
+    fn go(&self, ms: u64) { self.r.v.clock.hand.get().unwrap().now.send_modify(|n| *n += Duration::from_millis(ms)) }
+    /// A start waits for its turn now, until a moment that is still to come.
+    async fn held(&self) { let h = self.r.v.clock.hand.get().unwrap(); assert!(comes(|| h.next.lock().unwrap().is_some_and(|t| t > h.now())).await, "no start is held") }
     /// What `client` was told since the last time.
     fn told(&mut self, client: u64) -> Vec<Value> { let o = self.outs.get_mut(&client).unwrap(); let mut all = vec![]; while let Ok(f) = o.try_recv() { if let Out::Value(v) = f { if v["t"] == "voice" { all.push(v) } } } all }
 }
+/// What a start is answered, held or not: never nothing.
+async fn answer(s: tokio::task::JoinHandle<Value>) -> Value { tokio::time::timeout(STUCK, s).await.expect("the start is never answered").unwrap() }
 fn alive(pid: &str) -> bool { crate::proc::std_cmd(crate::proc::Kind::Local, "kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success() }
 fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["view"]["note"] == format!("Dictation: {BUSY}")) }
 
+/// Who may take the place of a client that records, after how long without a byte of its sound.
+#[tokio::test(flavor = "multi_thread")] async fn a_start_takes_the_place_of_a_client_that_is_not_heard_and_of_no_other() {
+    let _g = ONE.lock().await;
+    // (what, who starts, ms of silence before it, ms more while it is held, taken)
+    for (i, (name, by, before, held, taken)) in [("the same device, silent for 2 s", 2, 2000, 0, true), ("the same device, silent for less", 2, 200, 1800, true), ("another device, silent for 4 s", 3, 4000, 0, false),
+        ("another device, silent for 64.9 s", 3, 64_900, 0, false), ("another device, silent for 65 s", 3, 65_000, 0, true), ("the hub's own token, silent for 64.9 s", 4, 64_900, 0, false), ("the hub's own token, silent for 65 s", 4, 65_000, 0, true)].into_iter().enumerate() {
+        for always in [false, true] {
+            let name = format!("{name}{}", if always { ", always on" } else { "" }); let mut t = two(&format!("take{i}{always}")).await;
+            let (old, pid) = t.runs(1, "t1", always).await; t.go(500); assert_eq!(upload(&t.r, &format!("{old}&at=0"), &[1; 640]).await.0, "200 OK", "{name}"); let _ = std::fs::remove_file(t.r.bin.join("live-pid"));
+            t.go(before); let s = t.start(by, "t1", always); if held > 0 { t.held().await; assert_eq!(t.live().unwrap().0, 1, "{name}: not yet"); t.go(held) }
+            let a = answer(s).await; let p = a["path"].as_str().unwrap().to_string(); assert_eq!(!p.is_empty(), taken, "{name}: {a}");
+            if !taken { assert!(refused(&t.told(by)), "{name}"); assert!(alive(&pid)); assert_eq!(t.live().unwrap().0, 1, "{name}"); assert_eq!(upload(&t.r, &format!("{old}&at=640"), &[1; 640]).await, ("200 OK".into(), "ok 1280".into()), "{name}"); continue }
+            // the old one is told, its helper is gone and its sound goes nowhere, also what was on its way
+            let fs = t.told(1); assert!(fs.iter().any(|f| f["ev"] == "stop") && fs.iter().any(off), "{name}: {fs:?}"); assert!(comes(|| !alive(&pid)).await, "{name}");
+            assert_eq!(upload(&t.r, &format!("{old}&at=640"), &[1; 640]).await, ("404 Not Found".into(), "no such session 640".into()), "{name}"); let mine = t.helper().await;
+            assert_eq!(upload(&t.r, &format!("{p}&at=0"), &[2; 320]).await, ("200 OK".into(), "ok 320".into()), "{name}");
+            // told, it says stop, as the web page does, and that line stalls again and again: the new one goes on, and nothing starts for the old one
+            assert_eq!(t.call(1, json!({"op":"stop"})).await.unwrap()["ok"], true); for _ in 0..3 { t.go(3000); tokio::time::sleep(Duration::from_millis(500)).await }
+            assert_eq!((t.live().map(|l| l.0), t.r.hears(), alive(&mine)), (Some(by), true, true), "{name}"); let fs = t.told(1); assert!(!fs.iter().any(|f| f["ev"] == "audio"), "{name}: {fs:?}");
+            if always { let g = t.r.v.st.lock().unwrap(); let a = g.always.as_ref().unwrap(); assert_eq!((a.client, a.off), (by, false), "{name}") }
+            // its own end is as ever; always-on goes on at the client that has it now
+            assert_eq!(upload(&t.r, &format!("{p}&at=320&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.r.v.sink(p.split('=').nth(1).unwrap()).is_none()).await, "{name}");
+            if always { assert!(comes(|| t.live().is_some_and(|l| l.0 == by)).await, "{name}") } else { assert_eq!(std::fs::read(t.r.bin.join("audio")).unwrap(), [2; 320], "{name}") }
+        }
+    }
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_client_that_is_heard_or_was_stopped_and_the_hubs_microphone_keep_their_place() {
+    let _g = ONE.lock().await;
+    // the hub's own microphone, however long
+    let mut t = two("keep-hub").await; t.call(1, json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await.unwrap(); t.helper().await; t.go(1_000_000);
+    for by in [2, 3] { assert_eq!(t.start(by, "t2", false).await.unwrap()["path"], ""); assert!(refused(&t.told(by))); } assert_eq!(t.live(), Some((1, "t1".into())));
+    // stopped, its last sound may still come
+    let mut t = two("keep-stopped").await; let (p, _) = t.runs(1, "t1", false).await; assert_eq!(upload(&t.r, &format!("{p}&at=0"), &[1; 64]).await.0, "200 OK"); t.call(1, json!({"op":"stop"})).await.unwrap(); t.go(5000);
+    assert_eq!(t.start(2, "t1", false).await.unwrap()["path"], ""); assert!(refused(&t.told(2))); assert_eq!(upload(&t.r, &format!("{p}&at=64"), &[1; 64]).await, ("200 OK".into(), "ok 128".into()));
+    // it comes back while the other one waits
+    let mut t = two("keep-back").await; let (p, _) = t.runs(1, "t1", true).await; t.go(1000); let s = t.start(2, "t1", true); t.held().await; t.go(900); assert_eq!(upload(&t.r, &format!("{p}&at=0"), &[1; 64]).await.0, "200 OK"); t.go(100);
+    // it was no 2 s without sound: the start waits on, as long as a phone does, and then it is refused
+    t.held().await; assert_eq!(t.live().unwrap().0, 1); t.go(1500); assert_eq!(upload(&t.r, &format!("{p}&at=64"), &[1; 64]).await.0, "200 OK"); t.go(400); assert_eq!(answer(s).await["path"], ""); assert!(refused(&t.told(2))); assert_eq!(t.live().unwrap().0, 1); assert!(t.r.hears());
+}
+/// One request that takes 10 s, a few bytes a second: that is a client that is heard.
+#[tokio::test(flavor = "multi_thread")] async fn a_slow_request_is_sound_that_arrives() {
+    let _g = ONE.lock().await; let mut t = two("slow").await; let (p, _) = t.runs(1, "t1", false).await; assert_eq!(upload(&t.r, &format!("{p}&at=0"), &[1; 64]).await.0, "200 OK");
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let mut c = tokio::net::TcpStream::connect(l.local_addr().unwrap()).await.unwrap(); let (mut s, _) = l.accept().await.unwrap(); let (v, hub) = (t.r.v.clone(), t.r.hub.clone());
+    // the second half was sent before: what comes again shows as well that the line lives
+    let up = tokio::spawn(async move { let req = Req { method: "POST".into(), target: format!("{p}&at=0"), headers: vec![], body: vec![], peer: None, trusted: false }; VoiceIn(v).call_body(&hub, &req, Body::new(&mut s, 100, false)).await.status });
+    let at = |t: &Two| t.r.v.st.lock().unwrap().live.as_ref().unwrap().got.lock().unwrap().at;
+    for _ in 0..10 { t.go(1000); let now = t.r.v.clock.now(); c.write_all(&[1; 10]).await.unwrap(); assert!(comes(|| at(&t) == now).await, "bytes came, and nobody noted it"); }
+    t.go(1500); let s = t.start(2, "t1", false); t.held().await; assert_eq!(t.live().unwrap().0, 1); assert_eq!(up.await.unwrap(), "200 OK"); t.go(500); assert!(!answer(s).await["path"].as_str().unwrap().is_empty(), "after the last byte 2 s went by"); assert!(!refused(&t.told(2)));
+}
+#[tokio::test(flavor = "multi_thread")] async fn starts_that_meet_and_one_nobody_waits_for() {
+    let _g = ONE.lock().await;
+    // the second one is told at once, and the first one gets its turn; twice as many change nothing
+    let mut t = two("meet").await; t.runs(1, "t1", false).await; t.go(500); let s = t.start(2, "t1", false); t.held().await;
+    for by in [3, 4, 5] { assert_eq!(tokio::time::timeout(STUCK, async { t.start(by, "t3", false).await.unwrap() }).await.unwrap()["path"], ""); assert!(refused(&t.told(by))) }
+    t.go(1500); assert_ne!(answer(s).await["path"], ""); assert_eq!(t.live().unwrap().0, 2);
+    // nobody listens: of many at the same moment one starts
+    let mut t = two("meet-free").await; let all: Vec<_> = [1, 3, 4, 5].map(|c| t.start(c, &format!("t{c}"), false)).into_iter().collect(); let mut got = 0; for s in all { if answer(s).await["path"] != "" { got += 1 } } assert_eq!(got, 1);
+    assert_eq!([1, 3, 4, 5].iter().filter(|c| refused(&t.told(**c))).count(), 3);
+    // it goes away while it is held: the old one stays, and the next start may come. Or it says stop: the place is free then, and it does not take it
+    for gone in [true, false] {
+        let t = two(&format!("meet-gone{gone}")).await; let (p, _) = t.runs(1, "t1", false).await; t.go(500); let s = t.start(2, "t1", false); t.held().await;
+        if gone { t.r.hub.detach(2); t.go(1500) } else { t.call(2, json!({"op":"stop"})).await.unwrap(); assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); }
+        assert_eq!(answer(s).await["path"], "", "gone {gone}"); assert_eq!(t.live().map(|l| l.0), gone.then_some(1)); assert!(t.r.v.st.lock().unwrap().starting.is_none());
+        if gone { assert_eq!(upload(&t.r, &format!("{p}&at=0"), &[1; 64]).await.0, "200 OK"); t.go(65_000); assert_ne!(t.start(3, "t1", false).await.unwrap()["path"], "") }
+    }
+    // the old session ends by itself: the held start need not wait for the rest
+    let t = two("meet-ends").await; let (p, _) = t.runs(1, "t1", false).await; t.go(500); let s = t.start(2, "t1", false); t.held().await; upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await; assert_ne!(answer(s).await["path"], "");
+}
 /// A refused start is told to the client that asked, and to nobody else.
 #[tokio::test(flavor = "multi_thread")] async fn a_refused_start_changes_nothing() {
     let _g = ONE.lock().await;
@@ -396,5 +469,41 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
         let mut t = two(&format!("after{src}")).await; let (p, _) = t.runs(1, "t1", false).await; t.told(1);
         assert_eq!(t.call(1, json!({"op":"start","thread":"t1","draft":"","src":src,"always":true})).await.unwrap()["path"], ""); let fs = t.told(1); assert!(refused(&fs) && !fs.iter().any(off), "{src}: {fs:?}"); assert!(t.r.hears());
         assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.r.v.st.lock().unwrap().live.as_ref().is_some_and(|l| l.always && l.client == 1 && l.upload == (src == "client"))).await, "{src}");
+    }
+}
+/// The web page's sound has a way of its own into the session: it counts as well, from the first byte of a piece on.
+#[tokio::test(flavor = "multi_thread")] async fn sound_from_a_browser_is_heard_as_it_comes() {
+    let _g = ONE.lock().await; let t = two("browser").await; let (p, _) = t.runs(1, "t1", false).await; let key = p.split('=').nth(1).unwrap(); t.r.v.st.lock().unwrap().live.as_mut().unwrap().browser_owner = Some("b".into());
+    let silent = || t.r.v.clock.now() - t.r.v.st.lock().unwrap().live.as_ref().unwrap().got.lock().unwrap().at;
+    t.go(1000); t.r.v.browser_heard("other", key, true); t.r.v.browser_heard("b", "wrong", true); assert_eq!(t.r.v.browser_chunk("b", key, vec![], false), Ok(1)); assert_eq!(silent(), Duration::from_secs(1), "not its sound, or none");
+    let began = || t.r.v.st.lock().unwrap().live.as_ref().unwrap().got.lock().unwrap().began; t.r.v.browser_heard("b", key, true); let b = began(); assert_eq!((silent(), b), (Duration::ZERO, t.r.v.clock.now())); t.go(500); t.r.v.browser_heard("b", key, false); assert_eq!((silent(), began()), (Duration::ZERO, b)); t.go(1000); assert_eq!(t.r.v.browser_chunk("b", key, vec![0; 64], false), Ok(1)); assert_eq!(silent(), Duration::ZERO);
+}
+/// A dictation takes the place of an always-on session: always-on is off then, and does not start at the client that only dictated.
+#[tokio::test(flavor = "multi_thread")] async fn a_dictation_that_takes_the_place_of_always_on_ends_it() {
+    let _g = ONE.lock().await; let mut t = two("ends-always").await; t.runs(1, "t1", true).await; t.go(2000); let (p, _) = t.runs(2, "t1", false).await; assert_eq!(t.r.v.view("t1")["always"]["on"], false);
+    assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.live().is_none()).await); t.told(2);
+    tokio::time::sleep(Duration::from_millis(2500)).await; assert_eq!(t.live(), None); let fs = t.told(2); assert!(!fs.iter().any(|f| f["ev"] == "audio"), "{fs:?}");
+}
+/// The client is gone, and what it had sent still trickles in: one request, begun before the start. It holds the place no longer than a start waits; for another device it is heard.
+#[tokio::test(flavor = "multi_thread")] async fn what_is_left_of_a_gone_clients_sound_does_not_hold_its_place() {
+    let _g = ONE.lock().await; let mut t = two("rest").await; let (p, _) = t.runs(1, "t1", true).await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let mut c = tokio::net::TcpStream::connect(l.local_addr().unwrap()).await.unwrap(); let (mut s, _) = l.accept().await.unwrap(); let (v, hub, q) = (t.r.v.clone(), t.r.hub.clone(), format!("{p}&at=0"));
+    let up = tokio::spawn(async move { let req = Req { method: "POST".into(), target: q, headers: vec![], body: vec![], peer: None, trusted: false }; VoiceIn(v).call_body(&hub, &req, Body::new(&mut s, 700, false)).await });
+    let at = |t: &Two| t.r.v.st.lock().unwrap().live.as_ref().unwrap().got.lock().unwrap().at; let mut more = async |t: &Two| { let now = t.r.v.clock.now(); c.write_all(&[1; 100]).await.unwrap(); assert!(comes(|| t.live().unwrap().0 == 1 && at(t) == now).await) };
+    t.go(500); more(&t).await; t.go(100); let s = t.start(2, "t1", true); t.held().await;
+    for _ in 0..5 { t.go(500); more(&t).await; assert_eq!(t.live().unwrap().0, 1, "not yet"); }
+    assert_eq!(answer(t.start(3, "t1", false)).await["path"], ""); assert!(refused(&t.told(3)));
+    t.go(500); assert_ne!(answer(s).await["path"], "", "3 s are over"); assert_eq!(t.live().unwrap().0, 2);
+    c.write_all(&[1; 100]).await.unwrap(); assert_eq!(up.await.unwrap().status, "409 Conflict", "the rest goes nowhere"); assert_eq!(t.r.v.st.lock().unwrap().live.as_ref().unwrap().got.lock().unwrap().bytes, 0);
+}
+/// Always-on is about to start again when another start is on its way, which then comes to nothing; or the person stops it in that moment.
+#[tokio::test(flavor = "multi_thread")] async fn always_on_starts_again_after_a_start_that_came_to_nothing_and_not_after_a_stop() {
+    let _g = ONE.lock().await;
+    for stopped in [false, true] {
+        let t = two(&format!("nothing{stopped}")).await; let (p, _) = t.runs(1, "t1", true).await; let key = p.split('=').nth(1).unwrap().to_string();
+        assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.r.v.sink(&key).is_none()).await); tokio::time::sleep(Duration::from_millis(200)).await;
+        if stopped { t.call(1, json!({"op":"stop"})).await.unwrap(); } else { t.r.v.st.lock().unwrap().starting = Some((3, false)) }
+        tokio::time::sleep(Duration::from_millis(1800)).await; assert_eq!(t.live(), None, "stopped {stopped}");
+        if !stopped { t.r.v.st.lock().unwrap().starting = None; assert!(comes(|| t.live() == Some((1, "t1".into()))).await, "always-on is off for good"); }
     }
 }

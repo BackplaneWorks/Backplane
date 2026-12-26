@@ -921,6 +921,15 @@ mod tests {
             .unwrap();
         assert_eq!(got, b"hello-world");
     }
+    #[tokio::test]
+    async fn a_body_that_comes_in_pieces_is_told_of_piece_by_piece() {
+        use tokio::io::AsyncWriteExt;
+        let n = std::sync::atomic::AtomicUsize::new(0); let heard = || { n.fetch_add(1, std::sync::atomic::Ordering::SeqCst); };
+        let (mut far, mut near) = tokio::io::duplex(64);
+        let read = async { read_exact_body(&mut Heard(&mut near, heard), Vec::new(), 4, std::time::Duration::from_secs(60)).await.unwrap() };
+        let write = async { for (i, b) in b"abcd".iter().enumerate() { far.write_all(&[*b]).await.unwrap(); while n.load(std::sync::atomic::Ordering::SeqCst) <= i { tokio::task::yield_now().await } } };
+        assert_eq!(tokio::join!(read, write).0, b"abcd");
+    }
 
 }
 
@@ -1076,6 +1085,16 @@ fn is_loopback_host(host: &str, port: u16) -> bool {
         && (rest.len() == 1 || !rest.starts_with('0'))
         && rest.bytes().all(|b| b.is_ascii_digit())
         && rest.parse::<u16>().ok() == Some(port)
+}
+
+/// A reader that tells of each arrival.
+struct Heard<'a, R, F>(&'a mut R, F);
+impl<R: tokio::io::AsyncRead + Unpin, F: Fn() + Unpin> tokio::io::AsyncRead for Heard<'_, R, F> {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        let had = buf.filled().len(); let r = std::pin::Pin::new(&mut *self.0).poll_read(cx, buf);
+        if buf.filled().len() > had { (self.1)() }
+        r
+    }
 }
 
 async fn read_exact_body<R>(
@@ -1342,7 +1361,11 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
             if size.is_some_and(|n| n > 1 << 20) { "413 Payload Too Large" }
             else if let Some(len) = size.filter(|&n| n >= bytes.len() - end
                 && !req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))) {
-                let body = read_exact_body(&mut reader, bytes.split_off(end), len, Duration::from_secs(5)).await?;
+                // each byte counts as sound that arrives, not only the whole piece: a slow line is not a dead one
+                let first = std::sync::atomic::AtomicBool::new(true);
+                let heard = || if let (Some(v), Some(key)) = (hub.voice_service.get(), single_header(&req, "x-voice-session")) { v.browser_heard(&device, key, first.swap(false, std::sync::atomic::Ordering::Relaxed)) };
+                let came = bytes.split_off(end); if !came.is_empty() { heard() }
+                let body = read_exact_body(&mut Heard(&mut reader, heard), came, len, Duration::from_secs(5)).await?;
                 if hub.setting("web.enabled").await.as_deref() != Some("1")
                     || crate::auth::browser_device(&reg, &req, &login).as_ref() != Some(&device) { "401 Unauthorized" }
                 else if let (Some(service), Some(key)) = (hub.voice_service.get(), single_header(&req, "x-voice-session")) {

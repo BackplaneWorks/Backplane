@@ -21,6 +21,14 @@ const UPLOAD_GRACE: Duration = Duration::from_secs(3);
 const STOP_HARD: Duration = Duration::from_secs(15);
 /// A helper told to stop has this long to finish its last words.
 const STOP_LIMIT: Duration = Duration::from_secs(20);
+/// A new start may take the place of a client that records and is not heard any more: no sound came from it for this long. The same paired device over another connection
+/// (its old one broke, and the hub has not heard of that): it is the same person. Not at once: two tabs of one browser are one device too.
+const SILENT_SAME: Duration = Duration::from_secs(2);
+/// Any other device: longer than a client that still records can be silent. A request may stand still for 30 s, and so may the next, before the client gives up (`WAIT`, `DEAF` in the window's voice_up.rs).
+const SILENT_OTHER: Duration = Duration::from_secs(65);
+/// How long a start waits for `SILENT_SAME` at most (a client that begins new requests until then keeps its place), and then for the old helper to be gone: 4 s together. The phones give up on a start after 8 s.
+const HOLD: Duration = Duration::from_secs(3);
+const CUT: Duration = Duration::from_secs(1);
 const BUSY: &str = "already listening: stop the other dictation first";
 const PIECE_MAX: u64 = 4 << 20;
 /// Always-on was turned on with this hub's microphone: it opens after the first look, not before.
@@ -86,13 +94,13 @@ fn browser_audio_session_ceiling() {
 /// Active dictation and its client audio channel.
 struct Live { browser_owner: Option<String>, chunk_window: Instant, chunks: u32, accepted_bytes: usize, always: bool, id: u64, client: u64, thread: String, key: String, upload: bool, audio: Option<mpsc::Sender<Vec<u8>>>, got: Arc<Mutex<Got>>, /** when the first stop came */ asked: Option<Instant>, stopped: Option<Instant>, ctl: mpsc::UnboundedSender<Ctl> }
 /// How much of an upload the helper was given, when the last of it came, and whether the client says where each request's sound begins.
-struct Got { bytes: u64, at: Instant, resumes: bool }
+struct Got { bytes: u64, /** when the last byte came, also of a piece sent again */ at: Instant, /** when the first byte of the last request came */ began: Instant, resumes: bool }
 /// To a live session's reader: a client's send while dictating (cut, seq), Keep talking in an end-of-turn countdown, Jev's answer about a pause.
-enum Ctl { Cut(u64, u64), Hold, Jev(u64, Option<f64>), /** always on: the open thread changed (between messages only) */ Target(String) }
+enum Ctl { Cut(u64, u64), Hold, Jev(u64, Option<f64>), /** always on: the open thread changed (between messages only) */ Target(String), /** another start took its place: end now, and say so */ End(tokio::sync::oneshot::Sender<()>) }
 /// Always-on (always.rs): who turned it on and how to start it again; why it is paused ("" listening); muted by the person; the window's focus.
 struct Always { client: u64, params: Value, /** the draft and the caret of the start that waits for the first look: that one start only */ typed: Option<(Value, Value)>, paused: String, off: bool, focused: bool, watching: bool }
 #[derive(Default)]
-struct St { always: Option<Always>, live: Option<Live>, /** the last upload's key and count, once its session is over */ past: Option<(String, Arc<Mutex<Got>>)>, dicts: HashMap<String, Dictation>, job: bool, next: u64, /** when each thread's last end-of-turn send went */ auto: HashMap<String, Instant> }
+struct St { /** the client whose start is on its way (one at a time), and whether it said stop meanwhile */ starting: Option<(u64, bool)>, /** clients whose session was cut off, until they start one again */ cut: std::collections::HashSet<u64>, always: Option<Always>, live: Option<Live>, /** the last upload's key and count, once its session is over */ past: Option<(String, Arc<Mutex<Got>>)>, dicts: HashMap<String, Dictation>, job: bool, next: u64, /** when each thread's last end-of-turn send went */ auto: HashMap<String, Instant> }
 /// The time that stops and uploads go by. A test may hold it (`tests::Hand`) and move it itself, so that what it finds does not depend on how fast the machine is.
 #[derive(Default)]
 struct Clock { #[cfg(test)] hand: std::sync::OnceLock<tests::Hand> }
@@ -101,11 +109,44 @@ impl Clock {
     async fn until(&self, t: Instant) { #[cfg(test)] if let Some(h) = self.hand.get() { return h.until(t).await } tokio::time::sleep_until(t.into()).await }
 }
 #[derive(Default)]
-pub struct Voice { st: Mutex<St>, clock: Clock, /** look now, not in 2 s */ wake: tokio::sync::Notify, #[cfg(test)] seen: std::sync::OnceLock<Mutex<Shown>>, /** the looks acted on */ #[cfg(test)] looks: std::sync::atomic::AtomicU64 }
+pub struct Voice { st: Mutex<St>, clock: Clock, /** look now, not in 2 s */ wake: tokio::sync::Notify, /** a session is over */ freed: tokio::sync::Notify, #[cfg(test)] seen: std::sync::OnceLock<Mutex<Shown>>, /** the looks acted on */ #[cfg(test)] looks: std::sync::atomic::AtomicU64 }
 /// Who else uses the microphone, and whether the screen is locked.
 type Shown = (Ask<Vec<String>>, Ask<bool>);
 
+/// The one start under way; dropped, the next may come.
+struct Turn<'a>(&'a Voice);
+impl Drop for Turn<'_> { fn drop(&mut self) { self.0.st.lock().unwrap().starting = None } }
+
 impl Voice {
+    /// The turn to start a session. Err(true): another client is still heard, or is starting; Err(false): nobody waits for it any more. A client that records and is not heard any more is cut off for it (`SILENT_SAME`, `SILENT_OTHER`).
+    async fn turn(&self, hub: &Arc<Hub>, client: u64) -> Result<Turn<'_>, bool> {
+        { let mut g = self.st.lock().unwrap(); if g.starting.is_some() { return Err(true) } g.starting = Some((client, false)); }
+        let (turn, asked) = (Turn(self), self.clock.now()); let last = asked + HOLD; let reg = crate::net::start::registry(&hub.cfg.home); let device = |c| reg.as_ref().and_then(|r| r.device_of(c));
+        loop {
+            let freed = self.freed.notified(); tokio::pin!(freed); freed.as_mut().enable();
+            let (due, old) = {
+                let mut g = self.st.lock().unwrap(); let Some(l) = g.live.as_ref() else { return Ok(turn) };
+                if !l.upload || l.asked.is_some() || l.stopped.is_some() || l.client == client { return Err(true) }
+                let same = device(client).is_some_and(|d| device(l.client) == Some(d)); let (at, began) = { let g = l.got.lock().unwrap(); (g.at, g.began) };
+                // bytes still come, but of no request begun since the start: the rest of what a client sent before it was gone holds the place no longer than `HOLD`
+                let due = at + if same { SILENT_SAME } else { SILENT_OTHER }; let due = if same && began < asked { due.min(last) } else { due };
+                if self.clock.now() < due { if !same || due > last { return Err(true) } (due, None) } else {
+                    let l = g.live.take().unwrap(); g.past = Some((l.key.clone(), l.got.clone())); g.cut.retain(|c| hub.is_attached(*c)); g.cut.insert(l.client);
+                    // always-on was that client's: it does not start again there
+                    if let Some(a) = g.always.as_mut().filter(|_| l.always) { a.off = true; a.paused.clear() } (due, Some(l)) }
+            };
+            let taken = old.is_some(); if let Some(l) = old { self.cut(hub, l).await } else { tokio::select! { _ = self.clock.until(due) => {} _ = &mut freed => {} } }
+            if !hub.is_attached(client) || self.st.lock().unwrap().starting.is_some_and(|s| s.1) { return Err(false) }
+            if taken { return Ok(turn) }
+        }
+    }
+    /// The end of a session whose place a new start takes: its last words would go to a connection nobody reads, so they are not waited for.
+    async fn cut(&self, hub: &Hub, l: Live) {
+        let (tx, gone) = tokio::sync::oneshot::channel(); let _ = l.ctl.send(Ctl::End(tx));
+        self.with(&l.thread, |d| { d.idle(); if l.always { d.always = false; d.paused.clear() } });
+        hub.push(l.client, frame(&l.thread, "stop", json!({}))); self.tell(hub, l.client, &l.thread); drop(l);
+        let _ = tokio::time::timeout(CUT, gone).await;
+    }
     fn with<T>(&self, thread: &str, f: impl FnOnce(&mut Dictation) -> T) -> T { let mut g = self.st.lock().unwrap(); if g.dicts.len() > 64 { let keep = g.live.as_ref().map(|l| l.thread.clone()); g.dicts.retain(|k, _| Some(k) == keep.as_ref()); } f(g.dicts.entry(thread.to_string()).or_default()) }
     fn view(&self, thread: &str) -> Value { self.with(thread, |d| d.view()) }
     fn tell(&self, hub: &Hub, client: u64, thread: &str) { hub.push(client, frame(thread, "view", json!({"view": self.view(thread)}))); }
@@ -128,22 +169,23 @@ impl Voice {
             if thread.is_empty() { thread = bub_thread(hub).await.unwrap_or_default() }
             if thread.is_empty() { return json!({"path": "", "error": "no thread to dictate into: open one, or set up Bub"}) }
         }
-        let live = self.st.lock().unwrap().live.as_ref().map(|l| l.client == client && !l.always); let taken = live.is_some();
-        // the hub's own start of always-on (`again`) found that a session runs already: nobody asked, so nobody is told, and a client does not take that for the end of its new session
-        if taken && p["looked"] == true { return json!({"path": ""}) }
+        let turn = self.turn(hub, client).await;
         // refused, nothing changes: always-on stays whose it is. Only for the client's own dictation it is noted, and starts after that
-        if taken && !(always && live == Some(true)) { return self.busy(hub, client, &thread) }
+        // the hub's own start of always-on (`again`) found that a session runs already: nobody asked, so nobody is told, and a client does not take that for the end of its new session
+        if matches!(turn, Err(false)) || turn.is_err() && p["looked"] == true { return json!({"path": ""}) }
+        if turn.is_err() && !(always && self.st.lock().unwrap().live.as_ref().is_some_and(|l| l.client == client && !l.always)) { return self.busy(hub, client, &thread) }
+        // always-on with the hub's microphone starts after the first look (`again`), which may come at once: this start gives its turn back before that
+        let first = always && !upload && p["looked"] != true; let refused = turn.is_err(); let _turn = turn.ok().filter(|_| !first);
         if always {
-            let first = !upload && p["looked"] != true;
             let watch = { let mut g = self.st.lock().unwrap(); let a = g.always.get_or_insert_with(|| Always { client, params: Value::Null, typed: None, paused: String::new(), off: false, focused: true, watching: false });
                 a.client = client; a.params = json!({"thread": thread, "always": true, "src": s(p, "src"), "looked": true}); a.off = false; a.typed = first.then(|| (p["draft"].clone(), p["caret"].clone())); if first { a.paused = NOT_LOOKED.into() } !std::mem::replace(&mut a.watching, true) };
             if watch { let (v, h) = (self.clone(), hub.clone()); let w: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move { v.watch(h).await }); tokio::spawn(w); }
             if upload { blind(hub, s(p, "blind")).await }
-            if first { self.wake.notify_one(); return if taken { self.busy(hub, client, &thread) } else { json!({"path": ""}) } }
+            if first { self.wake.notify_one(); return if refused { self.busy(hub, client, &thread) } else { json!({"path": ""}) } }
             if !self.st.lock().unwrap().always.as_ref().map_or(true, |a| a.paused.is_empty()) { self.tell(hub, client, &thread); return json!({"path": ""}) }
         }
         let draft = s(p, "draft"); let caret = p["caret"].as_u64().map_or(words::len(draft), |c| c as usize);
-        if taken { return self.busy(hub, client, &thread) }
+        if refused { return self.busy(hub, client, &thread) }
         self.with(&thread, |d| d.err.clear());
         if crate::copy::on() { return self.fail(hub, client, &thread, COPY_NO) }
         let pr = prefs(hub).await; let model = pr.get("voice.model").cloned().unwrap_or_default();
@@ -168,7 +210,7 @@ impl Voice {
         let browser_owner = crate::net::start::registry(&hub.cfg.home).and_then(|r| r.browser_owner(client));
         let upload_info = if browser_owner.is_some() { json!({"session":key}) }
             else if upload { json!({"path":format!("/voice/in?s={key}")}) } else { json!({"path":""}) };
-        let id = { let mut g = self.st.lock().unwrap(); g.next += 1; let id = g.next; g.live = Some(Live { browser_owner, chunk_window: Instant::now(), chunks: 0, accepted_bytes: 0, always, id, client, thread: thread.clone(), key: key.clone(), upload, audio: Some(tx), got: Arc::new(Mutex::new(Got { bytes: 0, at: self.clock.now(), resumes: false })), asked: None, stopped: None, ctl: ctl_tx.clone() }); id };
+        let id = { let mut g = self.st.lock().unwrap(); g.next += 1; g.cut.remove(&client); let id = g.next; g.live = Some(Live { browser_owner, chunk_window: Instant::now(), chunks: 0, accepted_bytes: 0, always, id, client, thread: thread.clone(), key: key.clone(), upload, audio: Some(tx), got: Arc::new(Mutex::new(Got { bytes: 0, at: self.clock.now(), began: self.clock.now(), resumes: false })), asked: None, stopped: None, ctl: ctl_tx.clone() }); id };
         self.with(&thread, |x| { x.begin(); x.engine = engine.to_string(); x.always = always; });
         self.tell(hub, client, &thread);
         if upload { hub.push(client, frame(&thread, "audio", upload_info.clone())); }
@@ -184,6 +226,7 @@ impl Voice {
         // the end-of-turn countdown: when it ends, and the pause it is about
         let mut due: Option<(tokio::time::Instant, u64)> = None;
         loop {
+            if self.st.lock().unwrap().live.as_ref().map(|l| l.id) != Some(id) { return } // cut off: the thread may be another session's by now (the helper dies with `child`)
             let at = due.map(|d| d.0);
             tokio::select! {
                 l = lines.next_line() => { let Ok(Some(l)) = l else { break };
@@ -201,7 +244,8 @@ impl Voice {
                     self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
                 }
                 Some(c) = ctl.recv() => {
-                    let outs = match c { Ctl::Cut(n, seq) => self.with(&thread, |d| r.cut(n, seq, d)), Ctl::Hold => r.eot_hold(), Ctl::Jev(gen, p) => r.eot_answer(gen, p),
+                    let outs = match c { Ctl::End(gone) => { let _ = child.start_kill(); let _ = child.wait().await; let _ = gone.send(()); return }
+                        Ctl::Cut(n, seq) => self.with(&thread, |d| r.cut(n, seq, d)), Ctl::Hold => r.eot_hold(), Ctl::Jev(gen, p) => r.eot_answer(gen, p),
                         Ctl::Target(t) => { if !r.started() && !t.is_empty() && t != thread { self.retarget(&hub, client, id, &mut thread, &t); } vec![] } };
                     self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
                 }
@@ -217,7 +261,8 @@ impl Voice {
             }
         }
         let code = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.ok().and_then(|r| r.ok()).and_then(|s| s.code());
-        { let mut g = self.st.lock().unwrap(); if let Some(l) = g.live.take_if(|l| l.id == id) { if l.upload { g.past = Some((l.key, l.got)) } } }
+        { let mut g = self.st.lock().unwrap(); let Some(l) = g.live.take_if(|l| l.id == id) else { return }; if l.upload { g.past = Some((l.key, l.got)) } }
+        self.freed.notify_waiters();
         self.with(&thread, |d| { d.idle(); if code != Some(0) && d.err.is_empty() { d.err = "the voice helper stopped".into() } });
         self.tell(&hub, client, &thread);
         // always on: it listens again unless the person muted it, it is paused (the watcher starts it when that ends) or nobody is there
@@ -225,7 +270,11 @@ impl Voice {
         if let Some(p) = again { self.with(&thread, |d| d.err.clear()); tokio::time::sleep(Duration::from_secs(1)).await; let _ = self.again(hub.clone(), client, p).await; }
     }
     /// Always on: start again (boxed: start, read and watch reach one another).
-    fn again(self: &Arc<Self>, hub: Arc<Hub>, client: u64, p: Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>> { let v = self.clone(); Box::pin(async move { v.start(&hub, client, &p).await }) }
+    fn again(self: &Arc<Self>, hub: Arc<Hub>, client: u64, p: Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>> { let v = self.clone(); Box::pin(async move {
+        // a start on its way may come to nothing: wait and see. Switched off meanwhile: no
+        while v.st.lock().unwrap().starting.is_some() { tokio::time::sleep(Duration::from_millis(100)).await }
+        if !v.st.lock().unwrap().always.as_ref().is_some_and(|a| !a.off) { return json!({"path": ""}) }
+        v.start(&hub, client, &p).await }) }
     /// Always on: the message goes to another thread from here on (its strip shows there).
     fn retarget(&self, hub: &Hub, client: u64, id: u64, thread: &mut String, to: &str) {
         let from = std::mem::replace(thread, to.to_string());
@@ -239,8 +288,8 @@ impl Voice {
         let (mut machine, mut known) = (Machine::default(), Shown::default());
         loop {
             let _ = tokio::time::timeout(Duration::from_secs(2), self.wake.notified()).await;
-            let Some((focused, off, params)) = ({ let g = self.st.lock().unwrap(); g.always.as_ref().map(|a| (a.focused, a.off, a.params.clone())) }) else { break };
-            if off { self.st.lock().unwrap().always.as_mut().map(|a| a.watching = false); break }
+            let Some((focused, off, params)) = ({ let mut g = self.st.lock().unwrap(); g.always.as_mut().map(|a| { if a.off { a.watching = false } (a.focused, a.off, a.params.clone()) }) }) else { break };
+            if off { break }
             let cfg = super::always::Cfg::of(&prefs(&hub).await);
             // a client that records pauses by itself (a phone when its app is not open, a window by its own machine: voice_pause.rs there); this machine's lock and microphone are not its
             let why = if s(&params, "src") == "client" { known = Shown::default(); String::new() } else {
@@ -313,6 +362,10 @@ impl Voice {
     /// The person stopped it, at the client `by` (None: not at the one that records, as far as is known). A client that records and did not say so itself is told
     /// (`stop`), so its microphone goes off now and not when the session has ended.
     fn stop(self: &Arc<Self>, hub: &Hub, by: Option<u64>) {
+        // cut off, a client ends its recorder and says so (the web page, a window): that is not a stop of the session that took its place
+        if by.is_some_and(|c| self.st.lock().unwrap().cut.contains(&c)) { return }
+        // its own start still waits for its turn: it is not wanted any more
+        if let Some(s) = self.st.lock().unwrap().starting.as_mut().filter(|s| Some(s.0) == by) { s.1 = true }
         // always-on is muted (it starts again only when turned on)
         let was = { let mut g = self.st.lock().unwrap(); g.always.as_mut().map(|a| { a.off = true; a.paused.clear(); s(&a.params, "thread").to_string() }) };
         if let Some(t) = was { self.with(&t, |d| { d.always = false; d.paused.clear(); }) }
@@ -327,6 +380,8 @@ impl Voice {
             if v.clock.now() >= closes { return v.close_audio(id) } v.clock.until(closes).await;
         } });
     }
+    /// Sound from a browser is arriving, its request not whole yet; `first`: the first of that request.
+    pub(crate) fn browser_heard(&self, owner: &str, key: &str, first: bool) { if let Some(l) = self.st.lock().unwrap().live.as_ref().filter(|l| l.browser_owner.as_deref() == Some(owner) && l.key == key) { let mut g = l.got.lock().unwrap(); g.at = self.clock.now(); if first { g.began = g.at } } }
     /// A piece of a client's audio into the helper's stdin; None when no session has this key.
     pub(crate) fn browser_chunk(&self, owner: &str, key: &str, body: Vec<u8>, end: bool) -> Result<u64, &'static str> {
         let mut g = self.st.lock().unwrap();
@@ -340,7 +395,7 @@ impl Voice {
         live.chunks += 1;
         let tx = live.audio.as_ref().ok_or("409 Conflict")?;
         let total = browser_audio_total(live.accepted_bytes, body.len())?;
-        if !body.is_empty() { tx.try_send(body).map_err(|_| "429 Too Many Requests")?; }
+        if !body.is_empty() { live.got.lock().unwrap().at = self.clock.now(); tx.try_send(body).map_err(|_| "429 Too Many Requests")?; }
         live.accepted_bytes = total;
         if end { live.audio = None; live.stopped.get_or_insert_with(|| self.clock.now()); }
         Ok(live.client)
@@ -542,13 +597,13 @@ impl HttpHandler for VoiceIn {
             // held only while a piece goes in: once the sound is closed, a request that is still being read does not keep the helper listening
             let tx = tx.map(|t| t.downgrade());
             let known = pos.is_some(); if known { got.lock().unwrap().resumes = true }
-            let mut buf = vec![0u8; 16 << 10]; let mut missed = false;
+            let mut buf = vec![0u8; 16 << 10]; let (mut missed, mut first) = (false, true);
             loop {
                 let n = match body.read(&mut buf).await { Ok(0) => break, Ok(n) => n, Err(_) => return HttpReply::text("400 Bad Request", "upload stopped") };
                 let up = tx.as_ref().and_then(|t| t.upgrade()); let room = match &up { Some(t) => t.reserve().await.ok(), None => None };
                 // two requests with the same sound (the first one's line broke, the hub is still reading it): whichever comes first is taken, under the lock
-                let mut g = got.lock().unwrap(); let at = pos.unwrap_or(g.bytes); let skip = g.bytes.saturating_sub(at).min(n as u64) as usize;
-                if skip < n { match room { Some(r) if at <= g.bytes => { r.send(buf[skip..n].to_vec()); g.bytes += (n - skip) as u64; g.at = self.0.clock.now() } _ => missed = true } }
+                let mut g = got.lock().unwrap(); g.at = self.0.clock.now(); if std::mem::take(&mut first) { g.began = g.at } let at = pos.unwrap_or(g.bytes); let skip = g.bytes.saturating_sub(at).min(n as u64) as usize;
+                if skip < n { match room { Some(r) if at <= g.bytes => { r.send(buf[skip..n].to_vec()); g.bytes += (n - skip) as u64 } _ => missed = true } }
                 pos = pos.map(|p| p.saturating_add(n as u64));
             }
             let has = got.lock().unwrap().bytes;
