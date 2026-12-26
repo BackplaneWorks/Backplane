@@ -149,10 +149,26 @@ impl Cad {
         }).clone()
     }
 
+    /// Closes this session's headless program once nobody uses it (`Session::close_idle`). One watcher while there is a program, none after.
+    fn watch(&self, s: &Arc<Session>) {
+        if !s.watch() { return }
+        let (s, ag) = (Arc::downgrade(s), self.ag.clone());
+        tokio::spawn(async move {
+            let limit = session::idle_limit(); let mut wait = limit;
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(s) = s.upgrade() else { return };
+                let ag = ag.clone();
+                let turns = |threads: Vec<String>| async move { let Some(ag) = ag.upgrade() else { return true }; let w = ag.world().await; threads.iter().any(|t| w.running(t)) };
+                match s.close_idle(limit, turns).await { session::Idle::Wait(d) => wait = d, _ => return }
+            }
+        });
+    }
+
     /// Local desktop input. Use the agent session's serialization, document checks, checkpoint
     /// and autosave. A human action has no agent turn to snapshot.
     pub(crate) async fn pane_script(&self, root: &str, file: &str, source: &str, dry_run: bool) -> Value {
-        let session = self.session(Path::new(root));
+        let session = self.session(Path::new(root)); let _using = session.using(""); self.watch(&session);
         let args = json!({"source":source, "dry_run":dry_run});
         let (ok, reply) = session.call_on(&self.seam, "run_script", &args, &|_| Box::pin(async { Ok(()) }), Some(file)).await;
         script_result(ok, &reply)
@@ -198,7 +214,7 @@ impl Cad {
 
     async fn run(&self, thread: &str, name: &str, a: &Value) -> (bool, Value) {
         let Some(root) = self.root_of(thread).await else { return (false, json!({"error":"this thread has no project folder: SolidCraft works on a project's files"})) };
-        let s = self.session(&root);
+        let s = self.session(&root); let _using = s.using(thread); self.watch(&s);
         let (ag, th) = (self.ag.clone(), thread.to_string());
         let guard = move |paths: Vec<String>| -> Fut<'static, Result<(), String>> { let (ag, th) = (ag.clone(), th.clone()); Box::pin(async move {
             let Some(ag) = ag.upgrade() else { return Ok(()) };
