@@ -839,9 +839,7 @@ impl Plots {
                 // half made it is dropped when a newer save or the 3D view itself comes
                 let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
                 let meta = pcb3d::stream::companion_bytes(std::path::Path::new(&pcb));
-                let _ = std::panic::catch_unwind(|| if !now || stopped() {} else if let Ok((made, rev)) = pcb3d::mesh::unless(&stop, || pcb3d::stream::board_model_saved(&bytes, meta.as_deref(), &pcb, true)) {
-                    if !made.layers.is_empty() { let name = std::path::Path::new(&pcb).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(); pcb3d::stream::keep_glb(&made.layers, &name, &pcb, &rev) }
-                });
+                let _ = std::panic::catch_unwind(|| if !now || stopped() {} else { let _ = pcb3d::mesh::unless(&stop, || pcb3d::stream::board_model_saved(&bytes, meta.as_deref())); });
                 #[cfg(all(target_os = "linux", target_env = "gnu"))] if now { unsafe { libc::malloc_trim(0); } } // the meshing's memory goes back
                 let r = std::panic::catch_unwind(|| pcb3d::stream::prewarm(&bytes, &pcb, &cli, &stepglb::machine(&home), &pcb3d::models::Cache::standard(), &stop));
                 { let mut st = me.st.lock().unwrap(); if st.warming.get(&pcb).map_or(false, |w| Arc::ptr_eq(w, &stop)) { st.warming.remove(&pcb); } }
@@ -875,7 +873,7 @@ impl Plots {
     /// Whether a board's 3D model is made here (pcb3d) rather than by kicad-cli: the setting `viewer.board3d` (`native`, the default, or `kicad-cli`).
     async fn board3d_native(hub: &Arc<Hub>) -> bool { hub.setting("viewer.board3d").await.as_deref() != Some("kicad-cli") }
     /// pcb3d: the bare board from its file (a saved version's too), and for a model with parts the plan of its parts, with the note of the
-    /// missing ones written. The GLB goes into the models cache behind it, by the file's revision.
+    /// missing ones written.
     async fn run_board3d(&self, hub: &Arc<Hub>, kind: u32, file: &str, ky: &str) -> Option<Result<(Plot, Option<Arc<(pcb3d::stream::Plan, u64)>>), String>> {
         // its model being made ahead gives way: one board is meshed at a time, and the person waits for this one
         if !is_version(file) { if let Some(w) = self.st.lock().unwrap().warming.get(file) { w.store(true, std::sync::atomic::Ordering::Relaxed) } }
@@ -885,10 +883,9 @@ impl Plots {
                 let t = std::time::Instant::now();
                 let bytes = plotread::version(&f);
                 let abs = f.rsplit(['\t', '\n']).next().unwrap_or(&f).to_string();
-                // kept by content: a reopened board (after a restart, in another worktree, an old version) is read back, not meshed again;
-                // a file whose own GLB is not kept yet is meshed (its layers make that GLB)
+                // kept by content: a reopened board (after a restart, in another worktree, an old version) is read back, not meshed again
                 let meta = if is_version(&f) { None } else { pcb3d::stream::companion_bytes(std::path::Path::new(&abs)) };
-                let (made, rev) = pcb3d::stream::board_model_saved(&bytes, meta.as_deref(), &abs, !is_version(&f))?;
+                let made = pcb3d::stream::board_model_saved(&bytes, meta.as_deref())?;
                 let tris = made.plot.solid.as_ref().map_or(0, |s| s.n as u64);
                 eprintln!("pcb3d: {abs} board {:.0} ms (parse {:.0}, mesh {:.0}), {tris} triangles", t.elapsed().as_secs_f64() * 1000.0, made.ms.0, made.ms.1);
                 let light = pcb3d::stream::without_note(made.without);
@@ -901,10 +898,6 @@ impl Plots {
                     plotgen::write_infos(&infos.to_string_lossy(), &words);
                     Some(Arc::new((p, tris)))
                 };
-                if !is_version(&f) && !made.layers.is_empty() { // the GLB, kept by revision: one per board
-                    let (layers, name) = (made.layers, std::path::Path::new(&abs).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-                    std::thread::spawn(move || pcb3d::stream::keep_glb(&layers, &name, &abs, &rev));
-                }
                 if let Some(why) = pcb3d::stream::too_large(tris) { return Err(why) }
                 Ok((made.plot, plan))
             });

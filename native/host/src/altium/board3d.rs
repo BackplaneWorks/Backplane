@@ -23,7 +23,7 @@ use crate::files::kicad::pcb3d::{geom, Board, Drill, Footprint, ModelRef, Pad, P
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// This reader's version, in the names of the board models kept from it (stream.rs `board_model_kept`): raise it when it draws differently.
+/// This reader's version, in the names of the board models kept from it (stream.rs `board_model_saved`): raise it when it draws differently.
 pub const VERSION: &str = "alt2-";
 
 /// The board model of a .PcbDoc's bytes; the models it carries are written into `models` (named by content: written once).
