@@ -19,6 +19,9 @@ bq_main_running() {
 }
 # Overflow can use Boat immediately when a local slot is reserved for main.
 bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-${2:-15}}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
+# bq_boat: asked once, as a job starts: may it go to a box? A pause of the boxes (bo_paused) says no, but not to a job with no local slot
+# (BUILD_SLOTS=0): it has nowhere else to go, so bq_run waits for the pause to end.
+bq_boat() { bo_ready || { [ "$(bq_slots)" = 0 ] && bo_able; }; }
 # cargo -j for one build holding a slot: about 2 GB a job from this slot's share of what is free (every slot may fill at once: each sizing itself from all the free memory
 # is how three builds asked for 60 GB on a 62 GB machine, Nov 12), a share of the cores, capped at 12 (BQ_MAX_JOBS), at least 1.
 # Main takes one of these same slots (below). Its reservation is not an extra build.
@@ -125,7 +128,7 @@ bq_ahead() {
 }
 bq_now() { local t; t=$(date +%s%N); case "$t" in *[!0-9]*) t=$(date +%s)000000000;; esac; echo "$t"; }   # (a date without %N)
 bq_slot_busy() { [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; }
-bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy mslot rc waited=0 tick=0 fair=${BQ_FAIR:-1} said=-60 me= t= bt= lt= local_ok=1 boat_ok= mine offload_after REPLY; shift; mkdir -p "$d"; bq_scope
+bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy mslot rc waited=0 tick=0 fair=${BQ_FAIR:-1} said=-60 me= t= bt= lt= local_ok=1 boat_ok= paused= mine offload_after REPLY; shift; mkdir -p "$d"; bq_scope
   [ "$fair" != 0 ] && [ -z "${BQ_MAIN:-}" ] || fair=
   [ "$(bq_slots)" != 0 ] || [ -n "${BQ_MAIN:-}" ] || local_ok=
   local run=("$@")
@@ -210,11 +213,15 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
         run=(sh -c 'rm -f -- "$1"/line.*."$2" "$1"/boatline.*."$2"; shift 2; exec "$@"' sh "$d" "$me" "$@")
       fi
     fi
-    if [ -n "$t" ] && [ $((tick - said)) -ge 60 ]; then said=$tick; echo "cargo-q: waiting for $(bq_places) ($((tick / 60)) min so far)" >&2; fi
+    # the boxes are paused and there is no slot here: said once. No box is asked for until bo_ready says so (above).
+    if [ -z "$local_ok$paused" ] && [ -n "${BQ_OFFLOAD:-}" ] && bo_paused; then paused=1
+      echo "cargo-q: no local build slot, and the build boxes are paused ($(bq_why)): waiting for the pause to end" >&2; fi
+    if [ -n "$t" ] && [ -n "$local_ok$bt" ] && [ $((tick - said)) -ge 60 ]; then said=$tick; echo "cargo-q: waiting for $(bq_places) ($((tick / 60)) min so far)" >&2; fi
     # BQ_WAIT_MAX (seconds; the merge gate sets it): a wait that long ends with a line instead of waiting for good
     if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then
-      echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($([ -z "$t" ] || echo "waiting for $(bq_places); ")$(bq_slots) here$([ -n "${BQ_OFFLOAD:-}" ] && echo ', and no Boat box free' || echo ', Boat not usable for this command')): giving up" >&2; bq_untake; return 75; fi
+      echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($([ -z "$t" ] || [ -z "$local_ok$bt" ] || echo "waiting for $(bq_places); ")$(bq_slots) here$(if [ -z "${BQ_OFFLOAD:-}" ]; then echo ', Boat not usable for this command'; elif bo_paused; then echo ", and the build boxes are paused: $(bq_why)"; else echo ', and no Boat box free'; fi)): giving up" >&2; bq_untake; return 75; fi
     tick=$((tick + 1)); sleep 1; done; }
+bq_why() { local w; w=$(head -c 270 "$(bo_dir)/boat.pause" 2> /dev/null | head -1); echo "${w:-no reason given}"; }
 # The three below run inside bq_run and use its variables: this job's tickets removed, put back, and its places said.
 bq_untake() { [ -z "$t" ] || rm -f -- "$d"/line.*."$me" "$d"/boatline.*."$me"; }
 bq_retake() { [ -n "$t" ] || return 0; [ -z "$local_ok" ] || : > "$lt"; [ -z "$bt" ] || : > "$d/boatline.$bt.$me"; }
