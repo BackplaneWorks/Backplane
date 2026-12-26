@@ -144,7 +144,7 @@ message sends itself; a thinking pause, "and…" or "um" keeps listening, howeve
 3. The countdown starts at the pause itself (the `turn` event) when the audio model says done, and Jev is
    asked at that moment alongside: its "not done" (under the threshold) stops the countdown, its "done" starts
    one the audio model did not. The segment's last decode lands while it runs. At or over the threshold (0.65
-   by default; Eager 0.50 to Patient 0.85) the client shows "Sending…" with Keep talking for 1 s (a little
+   by default; Eager 0.50 to Patient 0.85) the client shows "Sending…" with Keep talking for 2.5 s (a little
    longer when patient); new speech or Keep talking cancels it; when it ends the hub cuts the transcript and
    the client posts the message at once (`command`), shown in the thread like a typed one. Undo is on that
    message's bubble for 4 s: it takes the message back (out of the queue, or its turn stopped) and its words
@@ -153,7 +153,7 @@ message sends itself; a thinking pause, "and…" or "um" keeps listening, howeve
    threshold 0.02 more patient (at most +0.15), each kept send 0.002 less (at most −0.05)
    (`voice.eot.learned`, Reset learning in Settings).
 
-Frames: `{"ev":"countdown","ms":1500,"by":"jev|audio|silence"}` (`ms` 0: cancelled), then `command`. Client acts:
+Frames: `{"ev":"countdown","ms":2500,"by":"jev|audio|silence"}` (`ms` 0: cancelled), then `command`. Client acts:
 `voice-hold` (Keep talking), `voice-undid` (an Undo of a voice send).
 
 Measured 2026-11-11 on this desktop:
@@ -278,7 +278,7 @@ sends the client what it knows of the draft as it is dictated (`meta`), so a Sen
 
 Timings on this desktop (2026-11-11), from the end of speech: the segment closes at ~480 ms (the VAD's half
 second); the countdown starts there, and the final decode (~110 ms) and Jev (~140 ms) run inside it; the
-countdown is 1000 ms; then the message is shown at once and the hub has it ~10 ms later (turn.start answered in
+countdown was 1000 ms then (2500 ms now); then the message is shown at once and the hub has it ~10 ms later (turn.start answered in
 7–11 ms). Before: Jev waited for the final decode, the countdown was 1500 ms and a 3000 ms undo window held the
 message back ("Sending by voice…"), so the message came 3 s or more after the countdown ended.
 

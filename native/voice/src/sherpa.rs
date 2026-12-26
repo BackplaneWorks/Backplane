@@ -323,6 +323,7 @@ impl Api {
             stream_finished: sym!(lib, "SherpaOnnxOnlineStreamInputFinished"),
             stream_destroy: sym!(lib, "SherpaOnnxDestroyOnlineStream"),
         };
+        crate::spin::install(&onnx);
         Ok(Arc::new(Api { f, _onnx: onnx, _lib: lib }))
     }
 }
@@ -339,6 +340,8 @@ fn lit(s: &str) -> CString {
 pub struct Recognizer {
     api: Arc<Api>,
     h: Handle,
+    /// Its sessions whose threads soon sleep between pieces of work (spin.rs): the three of them, or 0 when that could not be had.
+    pub quiet: usize,
 }
 
 // the handle is only ever used by whoever owns this
@@ -362,11 +365,14 @@ impl Recognizer {
         cfg.model_config.provider = provider.as_ptr();
         cfg.model_config.model_type = model_type.as_ptr();
         cfg.decoding_method = method.as_ptr();
-        let h = unsafe { (api.f.create_recognizer)(&cfg) };
+        let (h, quiet) = crate::spin::quiet(|| unsafe { (api.f.create_recognizer)(&cfg) });
         if h.is_null() {
             return Err("sherpa-onnx refused the model's configuration".into());
         }
-        Ok(Recognizer { api: api.clone(), h })
+        if quiet == 0 && crate::spin::ready() {
+            crate::out::log("the recognizer was made past the helper's setting: its threads spin on between pieces of work");
+        }
+        Ok(Recognizer { api: api.clone(), h, quiet })
     }
 
     /// One decode; the result is sherpa-onnx's JSON.
