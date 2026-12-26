@@ -75,12 +75,22 @@ fn pair(this: &mut Backplane, i: Invitation, cx: &mut Context<Backplane>) {
         /* i18n-ok: status is English (the rig reads it), drawn through trs */ let r = cx.background_executor().spawn(async move { let (at, t) = pairing::exchange(&i, &pairing::name())?; crate::hubs::adopt_saved(&at, &t).map(|_| ()).map_err(|_| "This pairing could not be saved here.".to_string()) }).await;
         // a failed exchange leaves any existing pairing as it was
         let _ = weak.update(cx, |this, cx| {
-            let why = match r { Ok(()) => { eprintln!("GPUI_LOG {}", serde_json::json!({"paired": o})); format!("Could not restart: {}", pairing::relaunch()) } Err(e) => e };
+            let why = match r { Ok(()) => { eprintln!("GPUI_LOG {}", serde_json::json!({"paired": o})); return restart(this, cx) } Err(e) => e };
             note("refused", &why);
             if let Some(ui) = &mut this.pair { ui.busy = false; ui.status = why }
             cx.notify();
         });
     }).detach();
+}
+
+/// Paired, and the pairing is kept: it is used from the next start on, which is now unless the person stays with unsaved work.
+fn restart(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let me = cx.entity().downgrade();
+    let free = crate::closing::free(cx, move |cx| { let _ = me.update(cx, |this, cx| restart(this, cx)); });
+    /* i18n-ok: status is English (the rig reads it), drawn through trs */ let why = if free { format!("Could not restart: {}", pairing::relaunch()) } else { "Paired. Restart Backplane to use it.".to_string() };
+    note("refused", &why);
+    if let Some(ui) = &mut this.pair { ui.busy = false; ui.status = why }
+    cx.notify();
 }
 
 fn btn(id: &'static str, label: &'static str, strong: bool, light: bool) -> Stateful<Div> {

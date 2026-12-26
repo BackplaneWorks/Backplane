@@ -274,6 +274,19 @@ fn socket(_: &Path) -> Option<PathBuf> {
 struct Editors(std::collections::HashMap<PathBuf, Entity<KicadBloodEmbedView>>);
 impl gpui::Global for Editors {}
 
+/// Every file with changes that end with this process (kicad_blood_unsaved.rs).
+pub(super) fn unsaved(cx: &mut gpui::App) -> Vec<PathBuf> {
+    super::kicad_blood_unsaved::unsaved(&open_editors(cx), cx)
+}
+pub(super) fn save_all(cx: &mut gpui::App) -> Result<(), String> {
+    super::kicad_blood_unsaved::save_all(&open_editors(cx), cx)
+}
+/// The editors on screen, and those kept after their pane went. A project is named as the editor names it.
+fn open_editors(cx: &mut gpui::App) -> Vec<super::kicad_blood_unsaved::Open> {
+    let views: Vec<_> = cx.default_global::<Editors>().0.iter().map(|(p, v)| (document(p, "SCH").with_extension("kicad_pro"), v.clone())).collect(); // i18n-ok: the hub's name for an editor
+    views.into_iter().map(|(p, v)| (p, v.read(cx).pane.clone())).collect()
+}
+
 #[cfg(any(unix, windows))]
 pub(crate) fn local_hub(addr: Option<&str>, thread: &serde_json::Value) -> Option<u32> {
     let (host, port) = addr?.rsplit_once(':')?;
@@ -334,7 +347,8 @@ pub(super) fn acquire(
             return;
         };
         let pane = view.read(cx).pane.clone();
-        if pane.update(cx, |p, cx| p.unsaved(cx)).is_empty() {
+        // `unsaved` is of what its tabs show: an agent may have changed a sheet that nobody opened
+        if pane.update(cx, |p, cx| p.unsaved(cx)).is_empty() && !super::kicad_blood_unsaved::kept_by_engine(&document(&key, "SCH")) { // i18n-ok: the hub's name for an editor
             cx.default_global::<Editors>().0.remove(&key);
         }
     })
