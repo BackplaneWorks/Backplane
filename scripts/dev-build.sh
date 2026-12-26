@@ -19,7 +19,8 @@ case " $* " in *" --no-cut "*) [ -n "${BACKPLANE_DEV_STATUS:-}" ] || ST=$DEV/BUI
 # compiling together and filling RAM. This script runs again inside the slot (BQ_HELD); nothing it leaves behind can keep the slot.
 if [ -z "${BQ_HELD:-}" ]; then . "$HERE/lib-buildslot.sh"; export BQ_HELD=1
   queued() { mkdir -p "$DEV"; printf '{"phase":"building","text":"Queued behind %s local builds","done":0,"total":0}\n' "${1:-other}" > "$ST"; }
-  bo_ready && export BQ_OFFLOAD=1   # every slot taken: queue locally; a Boat box when eligible (lib-buildslot.sh bq_offload_now)
+  bq_boat && export BQ_OFFLOAD=1   # every slot taken: queue locally; a Boat box when eligible (lib-buildslot.sh bq_offload_now)
+  [ "$(bq_slots)" != 0 ] || [ -n "${BQ_OFFLOAD:-}" ] || [ -n "${BQ_MAIN:-}" ] || { echo "dev-build: BUILD_SLOTS=0, and Boat is off, or boat, rsync or flock is missing: not waiting forever" >&2; exit 2; }
   bq_run queued "$0" "$@"; rc=$?; rm -f "$ST"; exit $rc; fi
 . "$HERE/lib-buildslot.sh"; bp_notmp_target "${HOST_TARGET:-}" && bp_notmp_target "${GPUI_TARGET:-}" || exit 1   # lane temp and target dirs are on disk (lib-bptmp.sh)
 declare -A KEY SKIP   # the gate's suite keys; read by the smoke start on every path (a Boat build has none: `${KEY[hub]:-}` on an undeclared name is an unbound variable under set -u)

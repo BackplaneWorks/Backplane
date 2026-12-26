@@ -26,7 +26,9 @@ same command on a Boat sandbox and the caller cannot tell, except for a line on 
    `dev-build.sh` then stages, **smoke-starts** (always, for a box's build) and publishes locally as ever.
 6. `bo_finish`: removes the job, saves `scripts/boat-disk.py report` as `BUILD_LOCK_DIR/boat.N.disk` (`boat-pool.sh status` shows it while the box is stopped), sets the box's own TTL (`BP_BOAT_IDLE`+600 s; not when the next job has the box already; a lease that is only held is tried again for 5 minutes) and starts `scripts/boat-pool.sh reap`, which stops a box idle for `BP_BOAT_IDLE` (300 s). A box without a record (`boat.N.last`) counts as idle from now, and one with more time left than `bo_finish` sets has a job on it, wherever its lease is: neither is stopped. (Nobody renews that time below three quarters of `BP_BOAT_TTL`: then it counts as idle when a job of this machine had it.) A stopped box keeps its disk (14 days): the next job resumes it warm.
 
-Anything wrong before the command starts is exit 98: the caller waits for a local slot as before, and offloading is off for `BP_BOAT_COOLDOWN` (300 s). A command that cannot give the same result on a box is never offloaded
+Anything wrong before the command starts is exit 98: the caller waits for a local slot as before, and offloading is off for `BP_BOAT_COOLDOWN` (300 s).
+A job with no local slot (`BUILD_SLOTS=0`: the merge gate), also one that starts during such a pause, says so once, waits for the pause to end and asks again; it gives up (75) only at its own limit, `BQ_WAIT_MAX`. With `BP_NO_BOAT=1` it fails at once.
+Test: `bash test/boat-pause.sh`. A command that cannot give the same result on a box is never offloaded
 (`bo_cargo_ok`). Not offloaded: the main builder (`BQ_MAIN`), iOS/macOS (Mac mini, `mac-heavy`).
 
 ## Secrets

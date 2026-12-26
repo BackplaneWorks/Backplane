@@ -38,14 +38,11 @@ for l in sys.stdin:
     if j.get("type") == "stdout": sys.stdout.write(j.get("data") or "")
     elif "stdout" in j and "type" not in j: sys.stdout.write(j["stdout"] or "")'; }
 
-# Offloading is possible: not switched off, not already on a box, the tools are here, boat did not fail a moment ago.
-bo_ready() {
-  [ -z "${BP_NO_BOAT:-}" ] && [ -z "${BP_ON_BOAT:-}" ] || return 1
-  local c f; for c in boat python3 rsync git flock base64 gzip sha256sum; do command -v "$c" > /dev/null 2>&1 || return 1; done
-  f=$(bo_dir)/boat.pause
-  [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt "${BP_BOAT_COOLDOWN:-300}" ] && return 1
-  return 0
-}
+# Offloading is possible: not switched off, not already on a box, the tools are here (bo_able), boat did not fail a moment ago (bo_paused).
+bo_ready() { bo_able && ! bo_paused; }
+bo_able() { [ -z "${BP_NO_BOAT:-}" ] && [ -z "${BP_ON_BOAT:-}" ] || return 1
+  local c; for c in boat python3 rsync git flock base64 gzip sha256sum; do command -v "$c" > /dev/null 2>&1 || return 1; done; }
+bo_paused() { local f; f=$(bo_dir)/boat.pause; [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt "${BP_BOAT_COOLDOWN:-300}" ]; }
 # bo_down WHY: Boat itself failed (no list, no new box): nobody offloads for a while. One box that failed is bo_fault's.
 # WHY is kept in the mark, for whoever looks later; what counts is the mark's age (bo_ready). The mark is boat.pause; boat.down is that of
 # older scripts, which old worktrees still run and where one bad box may pause everybody: it is neither read nor written, so they pause only each other.
