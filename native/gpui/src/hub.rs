@@ -163,7 +163,10 @@ struct View {
 /// page was opened again. `asked`: when this connection last asked for a watch; `quick`: connections in a row lost within FOLLOW_PROVED of
 /// that. From FOLLOW_TRIES on the watch may be what ends them (a hub that drops a client over a model it cannot send), so the first picture's
 /// order is `held` until the connection has stood that long. `opened`: this connection had its first picture; what a person opens is not held.
-#[derive(Default)] struct Follow { asked:Option<std::time::Instant>, quick:u32, opened:bool, held:Option<Value> }
+#[derive(Default)] struct Follow { asked:Option<std::time::Instant>, quick:u32, opened:bool, held:Option<Held>, /// the thread on show
+    shown:Value }
+/// A watch that waits: its request, the thread it is of, the session's mark of it (`@view.at`), and of a layout's tiles what they are told when it goes out.
+#[derive(Debug,PartialEq)] struct Held { request:Value, thread:Value, mark:Value, tiles:Option<Value> }
 const FOLLOW_PROVED:Duration=Duration::from_secs(60);
 const FOLLOW_TRIES:u32=3;
 impl Follow {
@@ -174,10 +177,15 @@ impl Follow {
     }
     /// A picture came with its orders: whether a watch among them waits.
     fn waits(&mut self,open:bool)->bool {open&&!std::mem::replace(&mut self.opened,true)&&self.quick>=FOLLOW_TRIES}
-    /// The watch held back, once the connection has stood since `greeted`.
-    fn due(&mut self,greeted:Option<std::time::Instant>,now:std::time::Instant)->Option<Value> {
-        if !greeted.is_some_and(|at|now.saturating_duration_since(at)>=FOLLOW_PROVED) {return None}
-        let held=self.held.take()?;self.asked=Some(now);self.quick=FOLLOW_TRIES-1;Some(held)
+    /// The watch held back, once the connection has stood since `greeted` and its page is on show. Dropped when the session's mark is of another page or
+    /// none. Over the list, or a thread without a page, the mark stays and the hub does not order the page again on the way back: it waits on.
+    fn due(&mut self,greeted:Option<std::time::Instant>,now:std::time::Instant,session:&Value)->Option<Held> {
+        let (d,shown)=(&session["drafts"],&self.shown);
+        if self.held.as_ref().is_some_and(|h|h.mark!=d["@view.at"]) {self.held=None;}
+        // (another thread may show the same drawing: one mark, one watch)
+        let on_show=self.held.as_ref().is_some_and(|h|h.thread==*shown||shown.as_str().is_some_and(|t|!d[format!("@view:{t}")].as_str().unwrap_or("").is_empty()));
+        if !on_show||!greeted.is_some_and(|at|now.saturating_duration_since(at)>=FOLLOW_PROVED) {return None}
+        self.asked=Some(now);self.quick=FOLLOW_TRIES-1;self.held.take()
     }
 }
 fn forget_watch(session:&mut Value) {if let Some(d)=session["drafts"].as_object_mut(){d.remove("@view.on");d.remove("@view.at");}}
@@ -211,6 +219,22 @@ impl View {
     fn reset_connection(&mut self) {
         self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.greeting=Value::Null;self.paging=None;self.want_pages.clear();self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();
         self.follow.lost(std::time::Instant::now());forget_watch(&mut self.session);
+    }
+    /// A command of the hub's is about to go out: what it does to the watch. False: it waits (`hold`). `thread`: the picture the command came with (None: it
+    /// was not drawn); a layout's tiles are bound to their sources from it, when the watch goes out.
+    fn follow(&mut self,request:&mut Value,hold:bool,thread:Option<&Value>,dock:&mut Option<(u64,Value)>,announce:&mut bool)->bool {
+        let m=request["m"].as_str().unwrap_or("").to_string();
+        if !m.starts_with("kicad.watch") {return true}
+        self.follow.held=None;
+        let tiles=thread.filter(|_|m=="kicad.watch.set").map(|t|dock_watch_request(request,t));
+        if hold&&follows(&m,&request["p"]) {self.follow.held=Some(Held{thread:thread.map_or(Value::Null,|t|t["id"].clone()),mark:self.session["drafts"]["@view.at"].clone(),request:request.take(),tiles});return false}
+        self.followed(request,tiles,dock,announce);true
+    }
+    fn followed(&mut self,request:&mut Value,tiles:Option<Value>,dock:&mut Option<(u64,Value)>,announce:&mut bool) {
+        let m=request["m"].as_str().unwrap_or("").to_string();
+        *announce=tiles.is_some();*dock=tiles.map(|t|(request["id"].as_u64().unwrap_or(0),t));
+        if follows(&m,&request["p"]) {self.follow.asked=Some(std::time::Instant::now());}
+        with_kept(&m,request);
     }
     /// the session key the composer's text goes under: the thread on show (a bot's target shows its chat thread), else the target
     fn draft_key(&self)->String {self.session["sel"].as_str().filter(|s|!s.is_empty()).or(self.target["id"].as_str()).unwrap_or("").to_string()}
@@ -586,16 +610,45 @@ impl View {
     /// A watch that ends its connection each time is asked for three times, then once a minute; what a person opens is asked for at once.
     #[test] fn a_watch_that_ends_every_connection_is_not_a_loop() {
         let t0 = std::time::Instant::now(); let at = |s: u64| t0 + Duration::from_secs(s);
-        let mut f = Follow::default();
+        let mark = json!({"drafts":{"@view.at":"0|/p|"}}); // i18n-ok: test
+        let held = |n: u64| Some(Held { request: json!(n), thread: json!("t1"), mark: json!("0|/p|"), tiles: None }); // i18n-ok: test
+        let mut f = Follow { shown: json!("t1"), ..Default::default() }; // i18n-ok: test
         assert!(!f.waits(true)); f.lost(at(0)); assert_eq!(f.quick, 0, "nothing was asked for: a plain reconnect"); // i18n-ok: test
         for k in 0..FOLLOW_TRIES as u64 { assert!(!f.waits(true), "try {k}"); f.asked = Some(at(10 * k)); f.lost(at(10 * k + 5)); } // i18n-ok: test
-        assert!(f.waits(true)); f.held = Some(json!(1));
+        assert!(f.waits(true)); f.held = held(1);
         assert!(!f.waits(true) && !f.waits(false), "a page opened after the first picture"); // i18n-ok: test
-        assert_eq!(f.due(Some(at(30)), at(89)), None); f.lost(at(89));
-        assert!(f.waits(true), "lost without having asked: still not"); f.held = Some(json!(2)); // i18n-ok: test
-        assert_eq!(f.due(Some(at(90)), at(150)), Some(json!(2)), "a connection that stood a minute asks"); assert_eq!(f.due(Some(at(90)), at(300)), None, "once"); // i18n-ok: test
-        f.lost(at(155)); assert!(f.waits(true), "that ended it too: not at once"); f.held = Some(json!(3)); // i18n-ok: test
-        assert!(f.due(Some(at(160)), at(220)).is_some()); f.lost(at(280)); assert!(!f.waits(true), "it held: from here on as always"); // i18n-ok: test
+        assert_eq!(f.due(Some(at(30)), at(89), &mark), None); f.lost(at(89));
+        assert!(f.waits(true), "lost without having asked: still not"); f.held = held(2); // i18n-ok: test
+        assert_eq!(f.due(Some(at(90)), at(150), &mark), held(2), "a connection that stood a minute asks"); assert_eq!(f.due(Some(at(90)), at(300), &mark), None, "once"); // i18n-ok: test
+        f.lost(at(155)); assert!(f.waits(true), "that ended it too: not at once"); f.held = held(3); // i18n-ok: test
+        assert!(f.due(Some(at(160)), at(220), &mark).is_some()); f.lost(at(280)); assert!(!f.waits(true), "it held: from here on as always"); // i18n-ok: test
+    }
+    /// A watch that waits says nothing of itself: a layout's tiles are bound to it when it goes out. A page left meanwhile, by whatever way, is not asked for;
+    /// one the person opens goes out at once and ends the wait, also when the picture it came with was not drawn.
+    #[test] fn a_watch_that_waits_is_told_when_it_goes_out_and_dropped_with_its_page() {
+        let (mut dock, mut announce) = (None, false); let mut v = View::fresh(&test_config()); let old = std::time::Instant::now().checked_sub(FOLLOW_PROVED).unwrap(); let now = std::time::Instant::now;
+        let set = || json!({"id":7,"m":"kicad.watch.set","p":{"root":"/p","sources":[{"tile":"a","kind":"board","path":""}]}}); // i18n-ok: test
+        let one = || json!({"id":8,"m":"kicad.watch","p":{"kind":"board","root":"/q","path":""}}); // i18n-ok: test
+        let thread = json!({"id":"t1","viewer":{"tiles":{"a":{"kind":"board"}}}});
+        let at = |at: &str| json!({"drafts":{"@view:t1":"board","@view.at":at}}); let here = at("0|/p|\u{0}set"); v.session = here.clone(); v.follow.shown = json!("t1"); // i18n-ok: test
+        assert!(!v.follow(&mut set(), true, Some(&thread), &mut dock, &mut announce));
+        assert!(dock.is_none() && !announce && v.follow.asked.is_none(), "nothing is said to be on its way"); // i18n-ok: test
+        let Held { mut request, tiles, .. } = v.follow.due(Some(old), now(), &here).unwrap(); v.followed(&mut request, tiles, &mut dock, &mut announce);
+        assert!(announce && v.follow.asked.is_some()); let (id, told) = dock.clone().unwrap(); assert_eq!((id, &told["thread"], &told["tiles"]), (7, &json!("t1"), &json!({"a":["0|/p|"]})));
+        for page in ["", "0|/q|"] { v.follow(&mut set(), true, Some(&thread), &mut dock, &mut announce); assert_eq!(v.follow.due(Some(now()), now(), &at(page)), None); assert!(v.follow.held.is_none(), "another page or none: for good"); } // i18n-ok: test
+        // the list or a thread without a page over it: nobody looks, nothing is asked; back on it, or on a thread that shows the same drawing, it is
+        for (over, back) in [(Value::Null, "t1"), (json!("t2"), "t1"), (json!("t2"), "t3")] { // i18n-ok: test
+            v.follow(&mut set(), true, Some(&thread), &mut dock, &mut announce); v.follow.shown = over; let mut s = here.clone(); s["drafts"]["@view:t3"] = json!("board"); // i18n-ok: test
+            assert_eq!(v.follow.due(Some(old), now(), &s), None); v.follow.shown = json!(back); assert!(v.follow.due(Some(old), now(), &s).is_some());
+        }
+        v.follow.shown = json!("t1"); // i18n-ok: test
+        for drawn in [Some(&thread), None] {
+            v.follow(&mut set(), true, Some(&thread), &mut dock, &mut announce); v.follow.asked = None; let mut r = one();
+            assert!(v.follow(&mut r, false, drawn, &mut dock, &mut announce)); assert!(v.follow.held.is_none() && v.follow.asked.is_some() && dock.is_none()); assert!(r["p"]["keptChunks"].is_array());
+        }
+        v.follow(&mut set(), true, Some(&thread), &mut dock, &mut announce); v.follow.asked = None;
+        assert!(v.follow(&mut json!({"id":9,"m":"kicad.watch","p":{"kind":""}}), true, None, &mut dock, &mut announce)); assert!(v.follow.held.is_none() && v.follow.asked.is_none(), "a stop is no watch and never waits"); // i18n-ok: test
+        assert!(v.follow(&mut json!({"id":9,"m":"chat.send","p":{}}), true, None, &mut dock, &mut announce)); // i18n-ok: test
     }
     #[test] fn outbox_send_retries_with_same_msg_id_across_hub_restart() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -1078,12 +1131,12 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                                     for command in &cmds {
                                         if let Some(e)=client_cmd(command) {let _=events.send(e).await;continue;}
                                         if command["type"]!="send" || !(command["hub"].is_null()||command["hub"]==v.hub) {continue;}
-                                        let Some(request)=command["text"].as_str().and_then(|t|serde_json::from_str::<Value>(t).ok()) else {continue};
-                                        let (Some(rpc_id),m)=(request["id"].as_u64(),request["m"].as_str().unwrap_or("")) else {continue};
+                                        let Some(mut request)=command["text"].as_str().and_then(|t|serde_json::from_str::<Value>(t).ok()) else {continue};
+                                        let (Some(rpc_id),m)=(request["id"].as_u64(),request["m"].as_str().unwrap_or("").to_string()) else {continue};
                                         if m.starts_with("view.")||rpc_id>=(1<<47) {continue;}
                                         eprintln!("GPUI_LOG {{\"rpc_sent\":\"{m}\",\"thread\":{},\"delta_fallback\":true}}",request["p"]["thread"]);
-                                        if matches!(m, "kicad.watch" | "kicad.watch.set") { dock_watch = None; }
-                                        v.outgoing.insert(rpc_id,is_post(m)||m=="chat.send");insert_bounded(&mut v.rpc_names,64,rpc_id,m.to_string());
+                                        v.follow(&mut request,false,None,&mut dock_watch,&mut announce);
+                                        v.outgoing.insert(rpc_id,is_post(&m)||m=="chat.send");insert_bounded(&mut v.rpc_names,64,rpc_id,m);
                                         sink.send(Message::Binary(wire::encode(&request).into())).await?;
                                     }
                                 }
@@ -1110,12 +1163,12 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                             for command in r["cmds"].as_array().into_iter().flatten() {
                                 if let Some(e)=client_cmd(command) {let _=events.send(e).await;continue;}
                                 if command["type"]!="send" || !(command["hub"].is_null()||command["hub"]==v.hub) {continue;}
-                                let Some(request)=command["text"].as_str().and_then(|t|serde_json::from_str::<Value>(t).ok()) else {continue};
-                                let (Some(rpc_id),m)=(request["id"].as_u64(),request["m"].as_str().unwrap_or("")) else {continue};
+                                let Some(mut request)=command["text"].as_str().and_then(|t|serde_json::from_str::<Value>(t).ok()) else {continue};
+                                let (Some(rpc_id),m)=(request["id"].as_u64(),request["m"].as_str().unwrap_or("").to_string()) else {continue};
                                 if m.starts_with("view.")||rpc_id>=(1<<47) {continue;}
                                 eprintln!("GPUI_LOG {{\"rpc_sent\":\"{m}\",\"thread\":{},\"stale\":true}}",request["p"]["thread"]);
-                                if matches!(m, "kicad.watch" | "kicad.watch.set") { dock_watch = None; }
-                                v.outgoing.insert(rpc_id,is_post(m)||m=="chat.send");insert_bounded(&mut v.rpc_names,64,rpc_id,m.to_string());
+                                v.follow(&mut request,false,None,&mut dock_watch,&mut announce);
+                                v.outgoing.insert(rpc_id,is_post(&m)||m=="chat.send");insert_bounded(&mut v.rpc_names,64,rpc_id,m);
                                 sink.send(Message::Binary(wire::encode(&request).into())).await?;
                             }
                         }
@@ -1135,7 +1188,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(r["version"]==1&&r["hub"]==v.hub&&r["generation"]==v.greeting["generation"]&&r["epoch"]==v.greeting["epoch"]&&r["requestRevision"]==revision&&r["target"]==target,"view identity mismatch");
                     v.view_id=r["viewId"].as_str().context("missing view id")?.to_string();
                     /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(r["session"].is_object(),"missing session");v.session=r["session"].clone();v.restored=Restore::None;v.drawn=true;crate::screens::place::note_view(&v.target,&v.session);
-                    let wait=v.follow.waits(method=="view.open");
+                    let wait=v.follow.waits(method=="view.open");v.follow.shown=r["shown"]["thread"]["id"].clone();
                     for command in r["cmds"].as_array().into_iter().flatten(){
                         if let Some(e)=client_cmd(command) {let _=events.send(e).await;continue;}
                         if command["type"]=="send" {
@@ -1143,18 +1196,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                             let mut request:Value=serde_json::from_str(command["text"].as_str().context("missing command text")?)?;
                             let rpc_id=request["id"].as_u64().context("missing RPC id")?;
                             let m=request["m"].as_str().unwrap_or("").to_string();ensure!(!m.starts_with("view.")&&rpc_id<(1<<47),"invalid product RPC");let hold=wait&&follows(&m,&request["p"]);eprintln!("GPUI_LOG {{\"{}\":\"{m}\",\"thread\":{}}}",if hold {"rpc_held"} else {"rpc_sent"},request["p"]["thread"]);
-                            if m.starts_with("kicad.watch") { v.follow.held = None; }
-                            if m == "kicad.watch.set" {
-                                dock_watch = Some((rpc_id, dock_watch_request(&request, &r["shown"]["thread"])));
-                                announce = true;
-                            } else if m == "kicad.watch" {
-                                dock_watch = None;
-                            }
-                            if follows(&m, &request["p"]) {
-                                if hold { v.follow.held = Some(request); continue; }
-                                v.follow.asked = Some(std::time::Instant::now());
-                            }
-                            with_kept(&m, &mut request);
+                            if !v.follow(&mut request,wait,Some(&r["shown"]["thread"]),&mut dock_watch,&mut announce) {continue;}
                             v.outgoing.insert(rpc_id,method=="view.action"&&is_post(&m));insert_bounded(&mut v.rpc_names,64,rpc_id,m.clone());
                             // The send action's canonical command is named by the hub; ACK all sends from this action.
                             if method=="view.action" && m=="chat.send" {v.outgoing.insert(rpc_id,true);}
@@ -1234,8 +1276,9 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
             else if !v.want_pages.is_empty()&&v.pending.is_empty()&&v.paging.is_none()&&!v.view_id.is_empty(){let cursor=v.want_pages.pop_front().unwrap_or_default();let request=v.page(&cursor);sink.send(Message::Binary(wire::encode(&request).into())).await?;}
         },
         /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ _=heartbeat.tick()=>{ensure!(last.elapsed()<Duration::from_secs(35),"hub heartbeat timeout");
-            if let Some(mut request)=v.follow.due(v.greeted,std::time::Instant::now()) {
-                let (m,id)=(request["m"].as_str().unwrap_or("").to_string(),request["id"].as_u64().unwrap_or(0));with_kept(&m,&mut request);
+            if let Some(Held{mut request,tiles,..})=v.follow.due(v.greeted,std::time::Instant::now(),&v.session) {
+                v.followed(&mut request,tiles,&mut dock_watch,&mut announce);
+                let (m,id)=(request["m"].as_str().unwrap_or("").to_string(),request["id"].as_u64().unwrap_or(0));
                 eprintln!("GPUI_LOG {{\"rpc_sent\":\"{m}\",\"held\":true}}");v.outgoing.insert(id,false);insert_bounded(&mut v.rpc_names,64,id,m);
                 sink.send(Message::Binary(wire::encode(&request).into())).await?;
             }
