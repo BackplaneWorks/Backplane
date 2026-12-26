@@ -145,7 +145,7 @@ fn main() {
     }
     tune_allocator();
     let inherited = plat::hub::reset_inherited_signals();
-    #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "memory-bench")))]
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", not(feature = "memory-bench")))]
     alloc::begin();
     // before the runtime: what it restricts itself to must hold for every thread it makes
     if std::env::args().nth(1).as_deref() == Some(prefold::FLAG) { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(prefold::main(&a)) }
@@ -266,7 +266,7 @@ async fn run(a: Args) -> Result<()> {
     plat::set_hub_home(&a.home);
     guard::begin(&a.home);
     eprintln!("backplane-hub: {}", handoff_line(handoff_wanted()));
-    #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "memory-bench")))]
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", not(feature = "memory-bench")))]
     eprintln!("backplane-hub: heap {}", alloc::name());
     if guard::safe() { eprintln!("backplane-hub: SAFE MODE: agents, routines, bots and the policies do nothing by themselves"); }
     let _lock = take_lock(&a.home, a.port)?;
@@ -785,7 +785,7 @@ mod wire_private_tests {
 }
 
 // the memory benches count through a global allocator of their own
-#[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "memory-bench")))]
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", not(feature = "memory-bench")))]
 mod alloc;
 #[cfg(all(feature = "memory-bench", target_os = "linux"))]
 #[path = "../../memory_meter.rs"]

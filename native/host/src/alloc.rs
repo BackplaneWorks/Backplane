@@ -1,9 +1,10 @@
-//! The hub's Rust heap on Linux (glibc): jemalloc. glibc's malloc with two arenas (`tune_allocator`) kept memory low, but every thread of the hub waited
+//! The hub's Rust heap on Linux x64 (glibc): jemalloc. glibc's malloc with two arenas (`tune_allocator`) kept memory low, but every thread of the hub waited
 //! in line for the same two locks. jemalloc gives each thread a cache of its own, and gives memory back within a second.
 //! C code in this process stays on glibc's malloc, and so does everything in the helper runs of this program (`--sandbox-exec`, `--prefold`, `--mcp-stdio`, ...):
 //! they are short, and one that restricts itself must have no thread it did not make.
 //! Which of the two it is gets decided once, before main, and holds for the life of the process: a block goes back to the allocator it came from.
 //! `BACKPLANE_ALLOCATOR=system` is the way back without a new build.
+//! Not on arm64: not measured there, and jemalloc is built for one page size, while arm64 kernels have pages of 4, 16 or 64 KB.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
@@ -32,17 +33,16 @@ static DECIDE: extern "C" fn(c_int, *const *const c_char) = {
     extern "C" fn decide(n: c_int, v: *const *const c_char) {
         let arg = |i: usize| unsafe { CStr::from_ptr(*v.add(i)) };
         let off = unsafe { let p = libc::getenv(c"BACKPLANE_ALLOCATOR".as_ptr()); !p.is_null() && CStr::from_ptr(p) == c"system" };
-        settle(choose((1..n.max(1) as usize).map(arg), off, unsafe { libc::sysconf(libc::_SC_PAGESIZE) }));
+        settle(choose((1..n.max(1) as usize).map(arg), off));
     }
     decide
 };
 
-/// jemalloc for the hub itself (`--home DIR --port N`, which no helper run has both of). It is built for 4 KB pages and gives none at all on a
-/// kernel with larger ones (some arm64 kernels: 16 or 64 KB), so there it stays glibc's.
-fn choose<'a>(args: impl Iterator<Item = &'a CStr>, off: bool, page: libc::c_long) -> u8 {
+/// jemalloc for the hub itself (`--home DIR --port N`, which no helper run has both of).
+fn choose<'a>(args: impl Iterator<Item = &'a CStr>, off: bool) -> u8 {
     let (mut home, mut port) = (false, false);
     for a in args { home |= a == c"--home"; port |= a == c"--port"; }
-    if home && port && !off && page == 4096 { JEMALLOC } else { SYSTEM }
+    if home && port && !off { JEMALLOC } else { SYSTEM }
 }
 
 /// The first decision stays, whoever made it.
@@ -77,16 +77,15 @@ unsafe impl GlobalAlloc for Heap {
 mod tests {
     use super::*;
 
-    fn picks(args: &[&CStr], off: bool, page: libc::c_long) -> u8 { choose(args.iter().copied(), off, page) }
+    fn picks(args: &[&CStr], off: bool) -> u8 { choose(args.iter().copied(), off) }
 
     #[test]
     fn only_the_hub_itself_gets_jemalloc() {
         let hub = [c"--home", c"/h", c"--port", c"3799", c"--no-tailscale", c"--foreground"];
-        assert_eq!(picks(&hub, false, 4096), JEMALLOC);
-        assert_eq!(picks(&hub, true, 4096), SYSTEM, "BACKPLANE_ALLOCATOR=system");
-        for page in [16384, 65536, -1] { assert_eq!(picks(&hub, false, page), SYSTEM, "pages of {page}"); }
+        assert_eq!(picks(&hub, false), JEMALLOC);
+        assert_eq!(picks(&hub, true), SYSTEM, "BACKPLANE_ALLOCATOR=system");
         for helper in [&[c"--prefold", c"--home", c"/h", c"--check"][..], &[c"--sandbox-exec", c"job", c"--", c"claude"], &[c"--mcp-stdio"], &[c"--agent-reaper"], &[c"--render", c"a.step"], &[]] {
-            assert_eq!(picks(helper, false, 4096), SYSTEM, "{helper:?}");
+            assert_eq!(picks(helper, false), SYSTEM, "{helper:?}");
         }
     }
 
