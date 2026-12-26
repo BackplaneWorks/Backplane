@@ -361,6 +361,164 @@ async fn ensure_scene(
     Ok((sj, meta))
 }
 
+/// A photo's mode, width, height and samples: the asked ones, else the defaults.
+fn photo_size<'a>(inst: &runtime::Installation, args: &'a Value) -> (&'a str, i64, i64, i64) {
+    let int = |k: &str, d: i64| args.get(k).and_then(Value::as_i64).unwrap_or(d);
+    let mode = args.get("mode").and_then(Value::as_str).unwrap_or("pathtrace");
+    let samples = if inst.is_wgpu && mode == "pathtrace" { 32 } else { 64 };
+    (mode, int("width", 1920), int("height", 1080), int("samples", samples))
+}
+
+/// The renderer's call for a photo of `scene_json`, but for which view and where to.
+fn photo_cmd(inst: &runtime::Installation, scene_json: &Path, args: &Value) -> tokio::process::Command {
+    let (mode, width, height, samples) = photo_size(inst, args);
+    let flag = |k: &str, d: bool| args.get(k).and_then(Value::as_bool).unwrap_or(d);
+    let mut cmd = tokio_cmd(Kind::Shell, &inst.bin);
+    cmd.env("SEXCRANDR_ASSETS_DIR", &inst.assets)
+        .arg("--headless")
+        .arg("--scene")
+        .arg(scene_json)
+        .arg("--studio")
+        .arg(args.get("studio").and_then(Value::as_str).unwrap_or("dark"))
+        .arg("--width")
+        .arg(width.to_string())
+        .arg("--height")
+        .arg(height.to_string())
+        .arg("--samples")
+        .arg(samples.to_string());
+    if inst.is_wgpu {
+        cmd.arg("--assets").arg(&inst.assets);
+        if mode == "pathtrace" {
+            cmd.arg("--pathtrace").arg("--oidn");
+        }
+    }
+    if let Some(hdri) = args.get("hdri").and_then(Value::as_str).filter(|h| !h.is_empty()) {
+        cmd.arg("--hdri").arg(hdri);
+    }
+    if flag("ortho", false) {
+        cmd.arg("--ortho");
+    }
+    if !flag("dof", true) {
+        cmd.arg("--no-dof");
+    }
+    if !flag("mat", true) {
+        cmd.arg("--no-mat");
+    }
+    if !inst.is_wgpu {
+        if let Some(fs) = args.get("focus_stack").and_then(Value::as_i64).filter(|&v| v > 1) {
+            cmd.arg("--focus-stack").arg(fs.to_string());
+        }
+    }
+    for (k, flag) in [
+        ("fstop", "--fstop"),
+        ("focus_offset", "--focus-offset"),
+        ("exposure", "--exposure"),
+        ("yaw", "--yaw"),
+        ("pitch", "--pitch"),
+    ] {
+        if let Some(v) = args.get(k).and_then(Value::as_f64) {
+            cmd.arg(flag).arg(format!("{v:.4}"));
+        }
+    }
+    cmd
+}
+
+/// The views one renderer may draw one after another. The close-ups are not among them: each leaves its lens to the views after it.
+const TOGETHER: &[&str] = &["hero", "top", "bottom", "front", "back", "left", "right"];
+
+/// A folder that goes with its value.
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new(home: &Path) -> Result<Scratch> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = home.join("cache/sexcrandr").join(format!("shots-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        Ok(Scratch(dir))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether `path` is a PNG written to its end.
+fn whole_png(path: &Path) -> bool {
+    fs::read(path).is_ok_and(|b| b.starts_with(b"\x89PNG\r\n\x1a\n") && b.ends_with(b"IEND\xaeB`\x82"))
+}
+
+/// `shots` drawn by one renderer into `dir`, `<shot>.png` each. What is missing after it (a view that failed, those behind it, a renderer
+/// that does not know `--shots`) is for the caller to draw alone. Err: no view came for `patience`, the renderer is stuck.
+async fn draw_together(inst: &runtime::Installation, scene_json: &Path, args: &Value, shots: &[&str], dir: &Path, patience: Duration) -> Result<()> {
+    let mut cmd = photo_cmd(inst, scene_json, args);
+    cmd.arg("--shots").arg(shots.join(",")).arg("--out-dir").arg(dir);
+    // a renderer that takes no `--out-dir` writes where it runs
+    cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    let Ok(mut child) = cmd.spawn() else { return Ok(()) };
+    let came = || shots.iter().filter(|s| dir.join(format!("{s}.png")).is_file()).count();
+    let mut had = 0;
+    while timeout(patience, child.wait()).await.is_err() {
+        let now = came();
+        ensure!(now > had, "SexyRendr render timed out after {}s", patience.as_secs());
+        had = now;
+    }
+    Ok(())
+}
+
+/// Photos of one board from several views, in order, each as `sexcrandr_render` makes it (the same file under renders/, the same bytes): its
+/// path and the scene's warning. One renderer draws them, so the program, the scene and the shaders start once. None when one cannot be had.
+pub async fn photos(hub: &Arc<Hub>, project_dir: &str, args: &Value, shots: &[&str]) -> Option<Vec<(PathBuf, Value)>> {
+    let mut made = std::collections::HashMap::new();
+    let mut views = shots.to_vec();
+    views.sort_unstable();
+    views.dedup();
+    if views.len() > 1 && views.iter().all(|s| TOGETHER.contains(s)) {
+        made = photos_together(hub, Path::new(project_dir), args, &views).await.ok()?;
+    }
+    in_order(shots, made, |shot| async move {
+        let mut args = args.clone();
+        args["shot"] = json!(shot);
+        let (ok, v) = call(hub, project_dir, "sexcrandr_render", &args).await;
+        ok.then(|| Some((PathBuf::from(v["path"].as_str()?), v["warning"].clone()))).flatten()
+    }).await
+}
+
+/// Every one of `shots` from `made`, else by `alone`, which stops at the first that fails.
+async fn in_order<T: Clone, F: std::future::Future<Output = Option<T>>>(
+    shots: &[&str], made: std::collections::HashMap<String, T>, alone: impl Fn(String) -> F,
+) -> Option<Vec<T>> {
+    let mut out = Vec::with_capacity(shots.len());
+    for shot in shots {
+        out.push(match made.get(*shot) { Some(t) => t.clone(), None => alone(shot.to_string()).await? });
+    }
+    Some(out)
+}
+
+async fn photos_together(hub: &Arc<Hub>, root: &Path, args: &Value, shots: &[&str]) -> Result<std::collections::HashMap<String, (PathBuf, Value)>> {
+    validate("render", args)?;
+    let mut made = std::collections::HashMap::new();
+    let Some(inst) = runtime::probe(&hub.cfg.home).filter(|i| i.is_wgpu) else { return Ok(made) };
+    let pcb = resolve_pcb(root, args.get("pcb").and_then(Value::as_str))?;
+    let (scene_json, meta) = ensure_scene(hub, &inst, &pcb, false, None).await?;
+    let warning = json!(standins_note(&meta));
+    let Ok(scratch) = Scratch::new(&hub.cfg.home) else { return Ok(made) };
+    draw_together(&inst, &scene_json, args, shots, &scratch.0, Duration::from_secs(180)).await?;
+    for shot in shots {
+        let from = scratch.0.join(format!("{shot}.png"));
+        let to = safe_rel_path(root, &photo_name(&pcb, shot))?;
+        if whole_png(&from) && to.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) && fs::copy(&from, &to).is_ok() {
+            made.insert(shot.to_string(), (to, warning.clone()));
+        }
+    }
+    Ok(made)
+}
+
+/// Where a board's photo from `shot` goes when nobody says, under the project.
+fn photo_name(pcb: &Path, shot: &str) -> String {
+    format!("renders/{}_{shot}.png", pcb.file_stem().and_then(|s| s.to_str()).unwrap_or("board"))
+}
+
 async fn run(
     hub: &Arc<Hub>, project_dir: &Path, op: &str, args: &Value, capture: Option<&Capture<'_>>,
 ) -> Result<Value> {
@@ -416,21 +574,10 @@ async fn run(
     }
 
     if op == "render" {
-        let mode = args.get("mode").and_then(Value::as_str).unwrap_or("pathtrace");
-        let default_samples = if inst.is_wgpu && mode == "pathtrace" { 32 } else { 64 };
-        let width = args.get("width").and_then(Value::as_i64).unwrap_or(1920);
-        let height = args.get("height").and_then(Value::as_i64).unwrap_or(1080);
-        let samples = args.get("samples").and_then(Value::as_i64).unwrap_or(default_samples);
-        let ortho = args.get("ortho").and_then(Value::as_bool).unwrap_or(false);
-        let dof = args.get("dof").and_then(Value::as_bool).unwrap_or(true);
-        let mat = args.get("mat").and_then(Value::as_bool).unwrap_or(true);
+        let (mode, width, height, samples) = photo_size(&inst, args);
         let watermark = args.get("watermark").and_then(Value::as_bool).unwrap_or(false);
 
-        let stem = pcb
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("board");
-        let default_out = format!("renders/{stem}_{shot}.png");
+        let default_out = photo_name(&pcb, shot);
         let out_raw = args
             .get("out")
             .and_then(Value::as_str)
@@ -445,57 +592,8 @@ async fn run(
         }
 
         let started = Instant::now();
-        let mut cmd = tokio_cmd(Kind::Shell, &inst.bin);
-        cmd.env("SEXCRANDR_ASSETS_DIR", &inst.assets)
-            .arg("--headless")
-            .arg("--scene")
-            .arg(&scene_json)
-            .arg("--shot")
-            .arg(shot)
-            .arg("--studio")
-            .arg(studio)
-            .arg("--width")
-            .arg(width.to_string())
-            .arg("--height")
-            .arg(height.to_string())
-            .arg("--samples")
-            .arg(samples.to_string())
-            .arg("--out")
-            .arg(&out_path);
-        if inst.is_wgpu {
-            cmd.arg("--assets").arg(&inst.assets);
-            if mode == "pathtrace" {
-                cmd.arg("--pathtrace").arg("--oidn");
-            }
-        }
-        if !hdri.is_empty() {
-            cmd.arg("--hdri").arg(hdri);
-        }
-        if ortho {
-            cmd.arg("--ortho");
-        }
-        if !dof {
-            cmd.arg("--no-dof");
-        }
-        if !mat {
-            cmd.arg("--no-mat");
-        }
-        if !inst.is_wgpu {
-            if let Some(fs) = args.get("focus_stack").and_then(Value::as_i64).filter(|&v| v > 1) {
-                cmd.arg("--focus-stack").arg(fs.to_string());
-            }
-        }
-        for (k, flag) in [
-            ("fstop", "--fstop"),
-            ("focus_offset", "--focus-offset"),
-            ("exposure", "--exposure"),
-            ("yaw", "--yaw"),
-            ("pitch", "--pitch"),
-        ] {
-            if let Some(v) = args.get(k).and_then(Value::as_f64) {
-                cmd.arg(flag).arg(format!("{v:.4}"));
-            }
-        }
+        let mut cmd = photo_cmd(&inst, &scene_json, args);
+        cmd.arg("--shot").arg(shot).arg("--out").arg(&out_path);
         if let Some(c) = capture {
             (c.progress)("render", 0, samples as u32);
             cmd.env("SEXCRANDR_PROGRESS", "1");
@@ -790,5 +888,72 @@ mod tests {
             assert!(safe_rel_path(root, "renders/out.png").is_err());
             assert!(safe_rel_path(root, "out.png").is_err());
         }
+    }
+
+    /// A stand-in renderer that notes each start and "draws" a view as a PNG with the view's name in it. `shots`: what it does with `--shots`.
+    #[cfg(unix)]
+    fn stand_in(dir: &Path, shots: &str) -> runtime::Installation {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("renderer");
+        fs::write(&bin, format!(r#"#!/bin/sh
+echo start >> "{0}/starts"
+draw() {{ printf '\211PNG\r\n\032\n%s' "$1" > "$2"; [ -n "$3" ] || printf 'IEND\256B`\202' >> "$2"; }}
+while [ $# -gt 0 ]; do case "$1" in --shots) shots=$2; shift;; --out-dir) into=$2; shift;; esac; shift; done
+{shots}
+"#, dir.display())).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        runtime::Installation { bin, assets: dir.to_owned(), prep_cli: None, is_wgpu: true }
+    }
+
+    /// What one renderer leaves of top, bottom and hero, and what is then drawn alone, in order.
+    #[cfg(unix)]
+    async fn three(shots: &str) -> (Vec<String>, Vec<String>, usize) {
+        let tmp = crate::plat::tmp::dir("sexcrandr-shots");
+        let into = Scratch::new(tmp.path()).unwrap();
+        let inst = stand_in(tmp.path(), shots);
+        let want = ["top", "bottom", "hero"];
+        draw_together(&inst, Path::new("/scene.json"), &json!({}), &want, &into.0, Duration::from_secs(20)).await.unwrap();
+        let made = want.iter().filter(|s| whole_png(&into.0.join(format!("{s}.png")))).map(|s| (s.to_string(), format!("together {s}"))).collect();
+        let alone = std::sync::Mutex::new(vec![]);
+        let all = in_order(&want, made, |s| { alone.lock().unwrap().push(s.clone()); async move { Some(format!("alone {s}")) } }).await.unwrap();
+        let starts = fs::read_to_string(tmp.path().join("starts")).unwrap().lines().count();
+        let dir = into.0.clone();
+        drop(into);
+        assert!(!dir.exists(), "the scratch folder stays");
+        (all, alone.into_inner().unwrap(), starts)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn three_views_start_one_renderer_and_a_missing_one_is_drawn_alone() {
+        let all = r#"for s in $(echo "$shots" | tr , ' '); do draw $s "$into/$s.png"; done"#;
+        assert_eq!(three(all).await, (vec!["together top".into(), "together bottom".into(), "together hero".into()], vec![], 1));
+        // the second view fails: the renderer stops there, and leaves half a file
+        let fails = r#"draw top "$into/top.png"; draw bottom "$into/bottom.png" half; exit 5"#;
+        assert_eq!(three(fails).await, (vec!["together top".into(), "alone bottom".into(), "alone hero".into()], vec!["bottom".into(), "hero".into()], 1));
+        // one that does not know --shots draws its default where it runs, or refuses
+        for old in [r#"draw hero sexcrandr_out.png"#, "exit 2"] {
+            assert_eq!(three(old).await.1, ["top", "bottom", "hero"], "{old}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stuck_renderer_is_given_up_and_a_slow_one_is_not() {
+        let tmp = crate::plat::tmp::dir("sexcrandr-stuck");
+        let run = |shots: &'static str| {
+            let (dir, inst) = (Scratch::new(tmp.path()).unwrap(), stand_in(tmp.path(), shots));
+            async move { draw_together(&inst, Path::new("/scene.json"), &json!({}), &["top", "hero"], &dir.0, Duration::from_millis(1500)).await }
+        };
+        assert!(run("exec sleep 30").await.is_err());
+        assert!(run(r#"sleep 1; draw top "$into/top.png"; sleep 1; draw hero "$into/hero.png""#).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_view_that_cannot_be_drawn_alone_ends_the_photos_and_equal_views_are_drawn_once() {
+        let none = in_order(&["top", "hero"], [("top".to_string(), 1)].into(), |_| async { None }).await;
+        assert_eq!(none, None);
+        let twice = in_order(&["hero", "top", "hero"], [("hero".to_string(), 1), ("top".to_string(), 2)].into(), |_| async { None }).await;
+        assert_eq!(twice, Some(vec![1, 2, 1]));
     }
 }
