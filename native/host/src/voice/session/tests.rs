@@ -345,3 +345,56 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
         r.rpc(json!({"op":"stop"})).await; assert!(comes(|| r.over()).await);
     }
 }
+
+/// Two or more clients and one hub: 1 and 2 are the same paired device (two connections, or two tabs), 3 is another one, 4 and 5 have the hub's own token.
+struct Two { r: Rig, _reg: Arc<crate::net::pairing::Registry>, outs: HashMap<u64, crate::hub::Outbox> }
+async fn two(tag: &str) -> Two {
+    let r = rig(tag).await; r.key(); std::fs::write(r.home.join("token"), "roottoken").unwrap(); let (reg, _) = crate::net::start::open(&r.home, "127.0.0.1", 3787).unwrap();
+    for clients in [&[1, 2][..], &[3]] { let t = reg.enroll("t", reg.create(&["https://m.ts.net".to_string()])["code"].as_str().unwrap(), "P")["token"].as_str().unwrap().to_string(); for c in clients { assert_eq!(reg.resolve(&t, *c, "/ws"), t); } }
+    let outs = (1..=5).map(|c| (c, r.hub.attach(c))).collect(); Two { r, _reg: reg, outs }
+}
+impl Two {
+    fn call(&self, client: u64, p: Value) -> tokio::task::JoinHandle<Value> { let hub = self.r.hub.clone(); tokio::spawn(async move { let h = hub.rpc_for("bots.voice").unwrap(); h.call(&hub, &Caller { gen: "1".into(), client }, &json!(7), "bots.voice", &p).await.remove(0) }) }
+    fn start(&self, client: u64, thread: &str, always: bool) -> tokio::task::JoinHandle<Value> { self.call(client, json!({"op":"start","thread":thread,"draft":"","src":"client","always":always})) }
+    /// A session of `client`, its helper listening: its address and the helper's process.
+    async fn runs(&self, client: u64, thread: &str, always: bool) -> (String, String) {
+        let f = self.r.bin.join("live-pid"); let _ = std::fs::remove_file(&f);
+        let a = self.start(client, thread, always).await.unwrap(); let p = a["path"].as_str().unwrap().to_string(); assert!(!p.is_empty(), "{a}"); (p, self.helper().await)
+    }
+    async fn helper(&self) -> String { let f = self.r.bin.join("live-pid"); assert!(comes(|| std::fs::read_to_string(&f).is_ok_and(|p| p.ends_with('\n'))).await, "no helper"); std::fs::read_to_string(&f).unwrap().trim().into() }
+    fn live(&self) -> Option<(u64, String)> { self.r.v.st.lock().unwrap().live.as_ref().map(|l| (l.client, l.thread.clone())) }
+    /// What `client` was told since the last time.
+    fn told(&mut self, client: u64) -> Vec<Value> { let o = self.outs.get_mut(&client).unwrap(); let mut all = vec![]; while let Ok(f) = o.try_recv() { if let Out::Value(v) = f { if v["t"] == "voice" { all.push(v) } } } all }
+}
+fn alive(pid: &str) -> bool { crate::proc::std_cmd(crate::proc::Kind::Local, "kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success() }
+fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["view"]["note"] == format!("Dictation: {BUSY}")) }
+
+/// A refused start is told to the client that asked, and to nobody else.
+#[tokio::test(flavor = "multi_thread")] async fn a_refused_start_changes_nothing() {
+    let _g = ONE.lock().await;
+    for (by, src) in [(3, "client"), (3, "hub"), (4, "client")] {
+        let mut t = two(&format!("refused{by}{src}")).await; let (p, _) = t.runs(1, "t1", true).await; assert!(comes(|| t.r.v.view("t1")["state"] == "live").await); tokio::time::sleep(Duration::from_millis(200)).await; t.told(1);
+        let state = |t: &Two| { let g = t.r.v.st.lock().unwrap(); let a = g.always.as_ref().unwrap(); (a.client, a.off, a.paused.clone(), a.params.clone()) }; let (was, view) = (state(&t), t.r.v.view("t1"));
+        for th in ["t1", "t2"] { for always in [true, false] { let a = t.call(by, json!({"op":"start","thread":th,"draft":"","src":src,"always":always})).await.unwrap(); assert_eq!(a["path"], ""); let fs = t.told(by); assert!(refused(&fs) && fs.iter().any(off), "{by} {src} {th} {always}: {fs:?}"); } }
+        assert_eq!((state(&t), t.r.v.view("t1")), (was, view), "{by} {src}"); let fs = t.told(1); assert!(!fs.iter().any(off) && !refused(&fs), "{fs:?}"); assert_eq!(upload(&t.r, &format!("{p}&at=0"), &[1; 64]).await.0, "200 OK");
+    }
+}
+/// Always-on ended by its last request, before the stop: the hub starts it again a second later. The client was faster, and its new session is not disturbed.
+#[tokio::test(flavor = "multi_thread")] async fn the_hubs_own_start_of_always_on_leaves_a_running_session_alone() {
+    let _g = ONE.lock().await;
+    for always in [true, false] {
+        let mut t = two(&format!("own{always}")).await; let (p, _) = t.runs(1, "t1", true).await; let key = p.split('=').nth(1).unwrap().to_string();
+        assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.r.v.sink(&key).is_none()).await); t.told(1);
+        let (_, pid) = t.runs(1, "t1", always).await; tokio::time::sleep(Duration::from_millis(2500)).await;
+        let fs = t.told(1); assert!(!fs.iter().any(off) && !refused(&fs), "always on {always}: {fs:?}"); assert_eq!((t.live(), alive(&pid), t.r.v.view("t1")["on"].clone()), (Some((1, "t1".into())), true, json!(true)), "always on {always}");
+    }
+}
+/// Refused because the same client dictates: always-on is noted, and starts when that is over.
+#[tokio::test(flavor = "multi_thread")] async fn always_on_asked_for_while_the_same_client_dictates_starts_after_that() {
+    let _g = ONE.lock().await;
+    for src in ["client", "hub"] {
+        let mut t = two(&format!("after{src}")).await; let (p, _) = t.runs(1, "t1", false).await; t.told(1);
+        assert_eq!(t.call(1, json!({"op":"start","thread":"t1","draft":"","src":src,"always":true})).await.unwrap()["path"], ""); let fs = t.told(1); assert!(refused(&fs) && !fs.iter().any(off), "{src}: {fs:?}"); assert!(t.r.hears());
+        assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.r.v.st.lock().unwrap().live.as_ref().is_some_and(|l| l.always && l.client == 1 && l.upload == (src == "client"))).await, "{src}");
+    }
+}
