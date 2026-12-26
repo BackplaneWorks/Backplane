@@ -3,7 +3,8 @@ import ActivityKit
 import Speech
 import SwiftUI
 
-// A spoken conversation with Bub or a thread: listen, send, wait, read the answer aloud, listen again. The app's talk screen and the car both drive this one. The words are
+// A spoken conversation with Bub or a thread: listen, send, wait, read the answer aloud, paragraph by paragraph as the agent
+// writes it (SpokenTurn), listen again. The app's talk screen and the car both drive this one. The words are
 // made on this phone when it can (Speech, on device), so nothing waits on a dictation model at the hub, and the answer is the thread's own, read back over the data protocol.
 @MainActor
 @Observable
@@ -59,10 +60,19 @@ final class HandsFree: NSObject {
     @ObservationIgnored private var activity: Activity<VoiceAttributes>?
     @ObservationIgnored private var spoken: (() -> Void)?
     @ObservationIgnored private var round = 0
+    /// What is left to say of the turn that answers the last message; nil when none is waited for.
+    @ObservationIgnored private var turn: SpokenTurn?
+    @ObservationIgnored private var checking = false
+    /// The hubs as they were asked for requests a moment ago; used once.
+    @ObservationIgnored private var asked: Overview?
+    /// Something of the answer was said, and the agent may still be at work: a press cuts in, also between two pieces.
+    private(set) var begun = false
     @ObservationIgnored private var observer: NSObjectProtocol?
     /// A person who has said nothing for this long after an answer is done talking.
     private let patience: Double = 9
     private let pause: Double = 1.6
+    /// The hub has not answered for this long: the talk ends and says so.
+    private let lost: Double = 45
 
     var active: Bool { switch phase { case .idle, .failed: false; default: true } }
 
@@ -91,7 +101,7 @@ final class HandsFree: NSObject {
         switch phase {
         case .listening: finish()
         case .speaking, .failed, .idle: Task { await listen() }
-        case .thinking: break
+        case .thinking: if begun { Task { await listen() } }
         }
     }
     /// The words are complete: send them.
@@ -115,7 +125,7 @@ final class HandsFree: NSObject {
     // MARK: hearing
     private func halt() {
         round += 1
-        deaf(); waiting?.cancel(); waiting = nil; spoken = nil
+        deaf(); waiting?.cancel(); waiting = nil; spoken = nil; turn = nil; asked = nil; begun = false
         if speaker.isSpeaking { speaker.stopSpeaking(at: .immediate) }
     }
     private func deaf() {
@@ -210,44 +220,101 @@ final class HandsFree: NSObject {
         guard let t = target else { return }
         turns.append(Turn(you: words)); phase = .thinking
         let mine = round, id = UUID().uuidString
+        turn = SpokenTurn(); begun = false
         waiting = Task {
             do { try await SurfaceHubs.send(t.hub, thread: t.thread, words, id: id) } catch {
                 guard mine == round else { return }
                 phase = .failed((error as? HubWire.Refused).map { .refused(Tr.t($0.message)) } ?? .offline); release(); return
             }
             SurfaceCenter.shared.refresh()
-            var misses = 0, looks = 0
+            // the last time the hub answered, or a piece was being said
+            var good = Date.now, looks = 0, rounds = 0, missed = false, over = false, ends = 0, known: Set<String> = []
             while !Task.isCancelled, mine == round {
-                try? await Task.sleep(for: .seconds(looks < 20 ? 1.2 : 3)); looks += 1
+                try? await Task.sleep(for: .seconds(looks < 20 || over || ends > 0 ? 1.2 : 3)); looks += 1; rounds += 1
                 guard !Task.isCancelled, mine == round else { return }
+                // all of it is here: what is left is only the saying
+                if over {
+                    await speakOn(mine)
+                    if turn?.speaking == true { good = .now } else if good.timeIntervalSinceNow < -lost, mine == round, turn != nil { phase = .failed(.offline); release(); return }
+                    continue
+                }
                 do {
-                    let a = try await SurfaceHubs.answer(t.hub, thread: t.thread, to: id); misses = 0
+                    let a = try await SurfaceHubs.look(t.hub, thread: t.thread, to: id, known: known, missed: missed, begun: turn?.started == true); good = .now
                     guard mine == round else { return }
-                    if !a.text.isEmpty { turns[turns.count - 1].them = a.text; show() }
-                    if a.done { // Streamer Mode or a Focus may have come on while it worked: asked again before a word is said aloud
-                        await SurfaceCenter.shared.load(); guard mine == round else { return }
-                        reply(Briefing.answer(a.text, hidden: SurfaceCenter.shared.hides)); return
-                    }
-                    // it stopped to ask: say the request, the answer to it is a press
-                    if looks % 3 == 0, let ask = await SurfaceCenter.shared.load().asks.first(where: { $0.hub == t.hub && $0.ask.thread == t.thread }) {
-                        guard mine == round else { return }
+                    missed = !a.there && missed
+                    ends = a.over ? ends + 1 : 0
+                    if a.cut || a.stopped && ends > 1 { silence(); return }
+                    // an older hub's answer is said whole at its end, as it always was
+                    over = a.over && (ends > 1 || a.rows == nil)
+                    if a.there { known = a.ids }
+                    if turn?.look(posted: a.posted.map { .init(id: $0.id, text: $0.text) }, rows: a.rows?.map { .init(id: $0.id, text: $0.text) }, over: over) == true { looks = 0 }
+                    shown()
+                    if !a.stopped { await speakOn(mine) }
+                    guard mine == round else { return }
+                    // it stopped to ask: once all before it is said, say the request, the answer to it is a press
+                    // Not waited for: another paired hub that does not answer would hold up the next paragraph.
+                    let ask = asked?.asks.first { $0.hub == t.hub && $0.ask.thread == t.thread }; asked = nil
+                    if rounds % 3 == 0, !a.over, quietNow { Task { let o = await SurfaceCenter.shared.load(); if mine == round { asked = o } } }
+                    if let ask, !a.over, quietNow {
                         let text = Briefing.ask(ask.ask, streamer: SurfaceCenter.shared.hides)
                         turns[turns.count - 1].them = text; turns[turns.count - 1].ask = true; reply(text, asks: true); return
                     }
                 } catch {
-                    misses += 1
-                    if misses >= 6 { guard mine == round else { return }; phase = .failed(.offline); release(); return }
+                    missed = true
+                    // the line may be back in a moment, and then all that came meanwhile is said; what is being said is said to its end
+                    if good.timeIntervalSinceNow < -lost, turn?.speaking != true { guard mine == round else { return }; phase = .failed(.offline); release(); return }
                 }
+                if turn?.speaking == true { looks = min(looks, 20) }
                 // a long piece of work is not waited for aloud: the thread tells when it is done
                 if looks > 90 { reply(Tr.k("surface.voice.long"), asks: true); return }
             }
         }
     }
+    /// The voice is free and nothing that came is left to say.
+    private var quietNow: Bool {
+        guard var t = turn else { return true }
+        return !t.speaking && (!SurfaceCenter.shared.speaks || t.next(hidden: false) == .wait)
+    }
+    private func shown() {
+        guard let t = turn, !t.shown.isEmpty, !turns.isEmpty, turns[turns.count - 1].them != t.shown else { return }
+        turns[turns.count - 1].them = t.shown; show()
+    }
+    /// The next piece, when the voice is free. The microphone opens only once the turn is over and all of it was said.
+    private func speakOn(_ mine: Int) async {
+        guard mine == round, !checking, let t = turn, !t.speaking, let to = target else { return }
+        guard SurfaceCenter.shared.speaks else { if t.over { heardAll() }; return }
+        var probe = t
+        switch probe.next(hidden: false) {
+        case .wait: if phase == .speaking { phase = .thinking }; return
+        case .end: heardAll(); return
+        case .say: guard session() else { if t.over { heardAll() }; return }
+        }
+        // Streamer Mode or a Focus may have come on while it worked: asked again before each piece. The hub that talks answers now; the others as they last said.
+        checking = true; defer { checking = false }
+        SurfaceCenter.shared.refresh()
+        guard let hides = await SurfaceHubs.streams(to.hub) else { if mine == round, phase == .speaking { phase = .thinking }; return }
+        guard mine == round, turn?.speaking == false else { return }
+        guard case .say(let words) = turn?.next(hidden: hides || SurfaceCenter.shared.hides) else { if phase == .speaking { phase = .thinking }; return }
+        begun = true; phase = .speaking; shown()
+        utter(words) { [weak self] in
+            guard let self, mine == self.round else { return }
+            self.turn?.finished()
+            Task { await self.speakOn(mine) }
+        }
+    }
+    private func heardAll() {
+        waiting?.cancel(); waiting = nil; turn = nil; begun = false
+        if once { phase = .idle; release() } else { Task { await listen() } }
+    }
+    /// The person stopped the agent or wrote to it: nothing more of that turn is said, and nobody is listened to.
+    private func silence() { halt(); phase = .idle; release() }
+    func cut(_ hub: String, thread: String) { if turn != nil, target?.hub == hub, target?.thread == thread { silence() } }
     /// `text` as it is to be said.
     private func reply(_ text: String, asks: Bool = false) {
         waiting = nil
         let again: () -> Void = { [weak self] in
             guard let self else { return }
+            self.turn = nil; self.begun = false
             if self.once || asks { self.phase = .idle; self.release() } else { Task { await self.listen() } }
         }
         guard SurfaceCenter.shared.speaks, session() else { again(); return }

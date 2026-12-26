@@ -185,8 +185,15 @@ enum Briefing {
 
 /// The end of a thread, as `thread.entries` gives it. The hub keeps a sent message under the id the phone gave it.
 struct ThreadPage: Decodable {
-    struct Entry: Decodable { var id: String?; var kind: String?; var text: String?; var live: Bool? }
+    struct Entry: Decodable { var id: String?; var kind: String?; var text: String?; var live: Bool?; var agentOnly: Bool? }
+    struct Row: Decodable { var id: String; var text: String }
     var entries: [Entry]
+    /// How the thread's turn stands ("running", "completed", "failed", "interrupted"), with `paras`.
+    var turn: String?
+    /// Where the page before this one ends.
+    var next: String?
+    /// The finished paragraphs of replies still being written, when they were asked for; nil from a hub that knows of none.
+    var paras: [Row]?
     init(_ d: Data) throws { self = try JSONDecoder().decode(ThreadPage.self, from: d) }
     /// What the agent has said since that message, and whether those words are whole.
     func answer(to id: String) -> (text: String, whole: Bool) {
@@ -194,4 +201,6 @@ struct ThreadPage: Decodable {
         guard let last = entries[(from + 1)...].last(where: { $0.kind == "assistant" && $0.text?.isEmpty == false }) else { return ("", false) }
         return (last.text ?? "", last.live != true)
     }
+    /// The entries behind the message `id`, or all of them when it is on an older page.
+    func since(_ id: String) -> ArraySlice<Entry> { entries.lastIndex { $0.id == id }.map { entries[($0 + 1)...] } ?? entries[...] }
 }

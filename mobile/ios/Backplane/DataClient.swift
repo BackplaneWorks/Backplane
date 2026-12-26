@@ -100,7 +100,7 @@ final class DataClient {
     private(set) var projects: [DProject] = []
     private(set) var threads: [DThread] = []
     private(set) var entries: [String: [DEntry]] = [:]
-    // the open thread's reply as far as it is written (LiveParas.swift): never in `entries`, so never saved, found or read aloud
+    // the open thread's reply as far as it is written (LiveParas.swift): never in `entries`, so never saved or found; the voice reads its own (HandsFree)
     private var paraRows: (thread: String, rows: [LivePara]) = ("", [])
     @ObservationIgnored private var live = LiveParas() { didSet { if live.thread != paraRows.thread || live.rows != paraRows.rows { paraRows = (live.thread, live.rows) } } }
     func paras(_ id: String) -> [LivePara] { paraRows.thread == id ? paraRows.rows : [] }
@@ -1869,7 +1869,7 @@ final class DataClient {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = DAttachedFile.join(words, files)
         guard !text.isEmpty || !images.isEmpty else { return "" }
-        markLocalAction("send")
+        markLocalAction("send"); SurfaceCenter.shared.voice.cut(usingKey, thread: tid)
         let cid = UUID().uuidString
         let rp = reply.flatMap { has("reply") && !text.isEmpty ? ReplyDraft.param($0) : nil }
         queueError[tid] = nil; replying[tid] = nil
@@ -2223,7 +2223,7 @@ final class DataClient {
     func restore(_ tid: String, _ r: DRestore) async {
         do { _ = try await call("thread.restore", ["thread": tid, "turn": r.turn, "commit": r.commit], as: DEmpty.self) } catch { failure = error.localizedDescription }
     }
-    func interrupt(_ tid: String) async { _ = try? await call("turn.interrupt", ["thread": tid], as: DEmpty.self) }
+    func interrupt(_ tid: String) async { SurfaceCenter.shared.voice.cut(usingKey, thread: tid); _ = try? await call("turn.interrupt", ["thread": tid], as: DEmpty.self) }
     func addProject(path: String, title: String = "") async throws -> DProject {
         var p: [String: Any] = ["path": path]; if !title.isEmpty { p["title"] = title }
         let r: DProjectReply = try await call("project.add", p)

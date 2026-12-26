@@ -8,7 +8,7 @@ struct LivePara: Equatable, Identifiable {
 }
 
 /// The finished paragraphs of the open thread's unfinished reply (hub feature `paras`, docs/PHONE-DATA.md). They are no entries: the thread's saved
-/// copy, find, reply, copy, delete, voice, CarPlay and Siri know the posted message alone. No UI here: Tests/LiveParasTests.swift runs it by itself.
+/// copy, find, reply, copy, delete and Siri know the posted message alone. The voice (HandsFree, also in the car) reads its own of the thread it talks to. No UI here: Tests/LiveParasTests.swift runs it by itself.
 struct LiveParas {
     private(set) var thread = ""
     private(set) var rows: [LivePara] = []

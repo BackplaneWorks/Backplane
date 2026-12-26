@@ -210,6 +210,7 @@ final class SurfaceCenter {
     var hides: Bool { overview.streamer || focus.hide || client.streamer || !client.streamerHubs.isEmpty }
     @discardableResult func stop(_ hub: String, thread: String) async -> Bool {
         guard sending[thread] == nil else { return false }
+        voice.cut(hub, thread: thread)
         sending[thread] = "stop"; problem[thread] = nil
         defer { sending[thread] = nil }
         do { try await SurfaceHubs.stop(hub, thread: thread); await load(); return true } catch { problem[thread] = SurfaceError.text(error); return false }

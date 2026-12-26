@@ -105,4 +105,59 @@ enum SurfaceHubs {
         let g = try JSONDecoder().decode(Glance.self, from: try await HubWire.call(h.socket, "glance.get"))
         return (a.text, !g.threads.contains { $0.thread == thread && $0.state == "running" })
     }
+    /// Whether names are hidden there now; nil when it does not answer.
+    static func streams(_ hub: String) async -> Bool? {
+        guard let h = try? self.hub(hub), let d = try? await HubWire.call(h.socket, "glance.get", seconds: 6) else { return nil }
+        return (try? JSONDecoder().decode(Glance.self, from: d))?.streamer
+    }
+    /// One look at a turn that is being read aloud (`HandsFree`): every message since the one sent with `id`, and the finished paragraphs of those not yet posted.
+    struct Look {
+        var posted: [(id: String, text: String)] = [], rows: [(id: String, text: String)]?
+        /// The message sent with `id` is in the thread.
+        var there = false
+        /// No turn runs now. It is this one's end once two looks in a row say so: words sent into a running turn may end it and start the next.
+        var over = false
+        /// And it was stopped, not finished.
+        var stopped = false
+        /// The person wrote something else since, here or on another device.
+        var cut = false
+        /// The page itself said how the turn stands.
+        fileprivate var told = false
+        /// Every entry read, so the next look knows how far back it must reach.
+        var ids: Set<String> = []
+    }
+    /// `known`: the ids of the last look, empty before the message was seen. `missed`: a look failed since. `begun`: something of the turn was seen.
+    static func look(_ hub: String, thread: String, to id: String, known: Set<String>, missed: Bool, begun: Bool) async throws -> Look {
+        let h = try self.hub(hub)
+        func read() async throws -> Look {
+            var page = try ThreadPage(try await HubWire.call(h.socket, "thread.entries", ["thread": thread, "limit": 30, "paras": 1])), all = page
+            // more came than a page holds, in a long pause between two looks: back to what is known, so nothing is left out
+            var left = !known.isEmpty || missed ? 12 : 0
+            while left > 0, let before = page.next, !all.entries.contains(where: { $0.id == id || $0.id.map(known.contains) == true }) {
+                page = try ThreadPage(try await HubWire.call(h.socket, "thread.entries", ["thread": thread, "limit": 30, "before": before]))
+                all.entries = page.entries + all.entries; left -= 1
+            }
+            var out = Look(rows: all.paras?.map { ($0.id, $0.text) })
+            out.there = !known.isEmpty || all.entries.contains { $0.id == id }
+            guard out.there else { return out }
+            out.ids = Set(all.entries.compactMap(\.id)).union([id])
+            for e in all.since(id) where e.agentOnly != true {
+                if e.kind == "user" { out.cut = true }
+                if e.kind == "assistant", e.live != true, let i = e.id, let t = e.text, !t.isEmpty { out.posted.append((i, t)) }
+            }
+            // before the first word of an answer the turn may be the one before the message
+            guard let turn = all.turn, begun || !out.posted.isEmpty else { return out }
+            out.told = true; out.over = turn != "running"; out.stopped = turn == "interrupted"
+            return out
+        }
+        let a = try await read()
+        guard a.there, !a.cut, !a.told, begun || !a.posted.isEmpty else { return a }
+        // a linked machine's thread, or an older hub: as `answer` asks it
+        let g = try JSONDecoder().decode(Glance.self, from: try await HubWire.call(h.socket, "glance.get"))
+        guard !g.threads.contains(where: { $0.thread == thread && $0.state == "running" }) else { return a }
+        // its last message may have come between the two readings
+        var b = try await read()
+        b.over = true
+        return b
+    }
 }

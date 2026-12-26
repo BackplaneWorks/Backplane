@@ -106,6 +106,11 @@ check(pageHalf.answer(to: "A") == ("Seco", false) && pageHalf.answer(to: "C") ==
 let pageWhole = try! ThreadPage(Data(#"{"entries":[{"id":"B","kind":"user","text":"Two"},{"id":"m2","kind":"assistant","text":"Second"}]}"#.utf8))
 check(pageWhole.answer(to: "B") == ("Second", true), "a finished answer is found by the id the phone sent", pageWhole.answer(to: "B"))
 
+// MARK: a look at a turn being read aloud
+let look = try! ThreadPage(Data(#"{"entries":[{"id":"m0","kind":"assistant","text":"Before"},{"id":"B","kind":"user","text":"Two"},{"id":"m2","kind":"assistant","text":"Second"}],"next":null,"paras":[{"id":"r1","text":"Third."}],"turn":"running"}"#.utf8))
+check(look.since("B").compactMap(\.id) == ["m2"] && look.since("gone").count == 3, "what came behind the message, or the whole page when it is on an older one")
+check(look.paras?.map(\.text) == ["Third."] && look.turn == "running" && pageWhole.paras == nil && pageWhole.turn == nil, "paragraphs and the turn, nil from an older hub")
+
 // MARK: a Focus
 let gate = { (f: FocusRule, words: String) in f.predicate.evaluate(with: words) }
 let news = FocusRule.criteria(needs: false, project: "p2", hidden: false), wants = FocusRule.criteria(needs: true, project: "p2", hidden: false)
