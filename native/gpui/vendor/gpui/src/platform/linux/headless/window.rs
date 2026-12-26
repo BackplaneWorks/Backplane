@@ -41,7 +41,7 @@ pub(crate) fn enabled() -> bool {
 #[derive(Default)]
 pub struct HeadlessScreen {
     software: Cell<bool>,
-    fixed_rate: Cell<bool>,
+    repeats: Cell<Option<crate::Repeats>>,
     failing: Cell<bool>,
     lost: Cell<bool>,
     draws: Cell<usize>,
@@ -60,9 +60,9 @@ impl HeadlessScreen {
     pub fn set_software(&self, software: bool) {
         self.software.set(software);
     }
-    /// Make the monitor one whose rate never changes, or one whose rate may (as it starts).
-    pub fn set_fixed_rate(&self, fixed: bool) {
-        self.fixed_rate.set(fixed);
+    /// Make the monitor one that needs these repeats, or one that does not say (as it starts).
+    pub fn set_repeats(&self, repeats: Option<crate::Repeats>) {
+        self.repeats.set(repeats);
     }
     /// From now on no picture reaches the monitor, or every one does (as it starts).
     pub fn set_failing(&self, failing: bool) {
@@ -217,8 +217,12 @@ impl PlatformWindow for HeadlessWindow {
     fn draws_in_software(&self) -> bool {
         self.screen.software.get()
     }
-    fn repeats_presents(&self) -> bool {
-        !self.draws_in_software() && !self.screen.fixed_rate.get()
+    fn repeats_presents(&self) -> crate::Repeats {
+        if self.draws_in_software() {
+            crate::Repeats::Never
+        } else {
+            self.screen.repeats.get().unwrap_or(crate::Repeats::AfterEveryInput)
+        }
     }
     fn take_lost_picture(&self) -> bool {
         self.screen.lost.take()

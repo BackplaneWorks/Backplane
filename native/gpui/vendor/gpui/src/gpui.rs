@@ -89,7 +89,7 @@ use key_dispatch::*;
 pub use keymap::*;
 pub use path_builder::*;
 pub use platform::*;
-pub use present::screen_rate_is_fixed;
+pub use present::{InputRate, Repeats, screen_rate_is_fixed, screen_repeats};
 pub use refineable::*;
 pub use scene::*;
 pub use shared_string::*;
