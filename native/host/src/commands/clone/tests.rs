@@ -89,3 +89,115 @@ async fn a_hung_clone_is_cancelled_and_leaves_no_folder() {
     assert!(!dest.exists(), "the folder it made is gone");
 }
 
+// ---- submodules ----
+
+type Asked = Arc<Mutex<Vec<String>>>;
+/// Bare repositories in `dir` as `/o/<name>.git` over plain http, as files (git fetches from any web server). `/deny/` answers 401, `/hang/` never answers, what is
+/// not there 404. Every path asked for is kept.
+async fn web(dir: &Path) -> (u16, Asked) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = l.local_addr().unwrap().port();
+    let asked: Asked = Default::default(); let (a, d) = (asked.clone(), dir.to_path_buf());
+    tokio::spawn(async move { loop { let Ok((mut s, _)) = l.accept().await else { return }; let (a, d) = (a.clone(), d.clone()); tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut q: Vec<u8> = vec![]; let mut b = [0u8; 4096];
+        while !q.windows(4).any(|w| w == b"\r\n\r\n") { match s.read(&mut b).await { Ok(n) if n > 0 => q.extend_from_slice(&b[..n]), _ => return } }
+        let q = String::from_utf8_lossy(&q).into_owned(); let p = q.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").trim_start_matches('/').to_string();
+        a.lock().unwrap().push(p.clone());
+        if p.starts_with("hang/") { tokio::time::sleep(std::time::Duration::from_secs(120)).await; return }
+        let (code, body) = if p.starts_with("deny/") { ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"", vec![]) } else { match std::fs::read(d.join(p.strip_prefix("o/").unwrap_or(&p))) { Ok(b) => ("200 OK", b), Err(_) => ("404 Not Found", vec![]) } };
+        let _ = s.write_all(format!("HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await; let _ = s.write_all(&body).await;
+    }); } });
+    (port, asked)
+}
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = crate::proc::std_cmd(crate::proc::Kind::Local, "git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+const NO_COMMIT: &str = "1111111111111111111111111111111111111111";
+/// A repository `name` in `dir`, served by `web` as `<name>.git`, with one file and `subs` (path, address, commit) as its submodules. Its commit.
+fn repo(dir: &Path, name: &str, subs: &[(&str, String, String)]) -> String {
+    let w = dir.join(name); std::fs::create_dir_all(&w).unwrap(); git(&w, &["init", "-q"]); std::fs::write(w.join("part.txt"), name).unwrap();
+    let conf: String = subs.iter().map(|(p, u, _)| format!("[submodule \"{p}\"]\n\tpath = {p}\n\turl = {u}\n")).collect();
+    if !conf.is_empty() { std::fs::write(w.join(".gitmodules"), conf).unwrap(); }
+    git(&w, &["add", "-A"]);
+    for (p, _, c) in subs { git(&w, &["update-index", "--add", "--cacheinfo", &format!("160000,{c},{p}")]); }
+    git(&w, &["commit", "-q", "-m", "x"]); git(dir, &["clone", "-q", "--bare", name, &format!("{name}.git")]); git(&dir.join(format!("{name}.git")), &["update-server-info"]);
+    git(&w, &["rev-parse", "HEAD"])
+}
+async fn clone_of(h: &Arc<Hub>, repo: String, dest: &Path) -> Value {
+    let j = call(h, "clone.start", &json!({"repo": repo, "dest": dest.to_string_lossy(), "thread": false})).await.unwrap();
+    until_over(j["id"].as_str().unwrap()).await
+}
+/// No folder of a clone's own is left beside `dest`.
+fn no_stage(dest: &Path) -> bool { !std::fs::read_dir(dest.parent().unwrap()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".bp-clone-")) }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_submodule_that_cannot_be_fetched_is_named_and_every_other_one_is_there() {
+    let _turn = parent_turn(); let h = hub("subs").await; let fx = crate::plat::tmp::dir("clone-subs"); let (port, asked) = web(&fx).await;
+    let at = |p: &str| format!("http://127.0.0.1:{port}/o/{p}.git");
+    let good = repo(&fx, "good", &[]);
+    let gone = |p: &'static str| (p, at("gone"), good.clone()); let ok = |p: &'static str| (p, at("good"), good.clone());
+    // one inside another: the bad one in it does not take the good one after it along, nor the ones beside it
+    let nest = repo(&fx, "nest", &[gone("in/a"), ok("in/b")]);
+    // (addresses with a token and a password in them)
+    let secret = |p: &'static str| (p, format!("http://tokenA:secretB@127.0.0.1:{port}/deny/x.git"), good.clone());
+    let token = |p: &'static str| (p, format!("http://tokenC@127.0.0.1:{port}/deny/y.git"), good.clone());
+    let cases: Vec<(&str, Vec<(&str, String, String)>, Vec<&str>)> = vec![
+        ("none", vec![ok("a"), ok("libs/b"), ("n", at("good"), good.clone())], vec![]),
+        ("first", vec![gone("a"), ok("b"), ok("c"), ok("d")], vec!["a"]),
+        ("middle", vec![ok("a"), ok("b"), gone("c"), ok("d"), ok("e")], vec!["c"]),
+        ("last", vec![ok("a"), ok("b"), ok("c"), gone("z")], vec!["z"]),
+        ("two", vec![secret("a"), ok("b"), ok("c"), token("d"), ok("e")], vec!["a", "d"]),
+        ("nested", vec![("a", at("nest"), nest.clone()), ok("b"), ("c", at("good"), NO_COMMIT.into()), ok("d")], vec!["c", "a/in/a"]),
+        // (submodules may not come from a folder on this machine: git's own protection, kept)
+        ("local", vec![("a", format!("file://{}", fx.join("good.git").display()), good.clone()), ok("b")], vec!["a"]),
+    ];
+    for (name, subs, bad) in cases {
+        repo(&fx, name, &subs); asked.lock().unwrap().clear();
+        let dest = fx.join(format!("out-{name}")); let j = clone_of(&h, at(name), &dest).await;
+        assert_eq!((j["state"].as_str(), j["auth"].as_bool(), j["hold"].as_bool()), (Some("done"), Some(false), Some(!bad.is_empty())), "{name}: {j}");
+        assert_eq!(std::fs::read_to_string(dest.join("part.txt")).unwrap(), name);
+        let mut want: Vec<String> = subs.iter().map(|s| s.0.to_string()).collect(); if name == "nested" { want.extend(["a/in/a".to_string(), "a/in/b".to_string()]); }
+        for p in want { assert_eq!(dest.join(&p).join("part.txt").is_file(), !bad.contains(&p.as_str()), "{name}: {p}: {j}"); }
+        let notes = j["notes"].to_string();
+        assert_eq!(notes.contains("didn't download"), !bad.is_empty(), "{name}: {notes}");
+        for b in &bad { assert!(notes.contains(&format!("{b} (")), "{name}: {b} is named: {notes}"); }
+        for s in ["tokenA", "secretB", "tokenC", "http://"] { assert!(!j.to_string().replace(&at(name), "").contains(s), "{name}: {s} is in {j}"); }
+        assert_eq!(asked.lock().unwrap().iter().filter(|p| **p == format!("o/{name}.git/info/refs")).count(), 1, "{name}: the main repository is cloned once");
+        assert!(git(&dest, &["status", "--porcelain"]).is_empty(), "{name}: the clone is clean"); assert!(no_stage(&dest));
+        // the command in the note gets it once it is there
+        if name == "first" { git(&fx, &["clone", "-q", "--bare", "good", "gone.git"]); git(&fx.join("gone.git"), &["update-server-info"]); git(&dest, &["submodule", "update", "--init", "--recursive"]); assert!(dest.join("a/part.txt").is_file()); std::fs::remove_dir_all(fx.join("gone.git")).unwrap(); }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_submodule_server_that_never_answers_ends_by_itself_and_cancel_there_leaves_nothing() {
+    let _turn = parent_turn(); let h = hub("subs-hang").await; let fx = crate::plat::tmp::dir("clone-subs-hang"); let (port, asked) = web(&fx).await;
+    let good = repo(&fx, "good", &[]); let hang = |p: &'static str| (p, format!("http://127.0.0.1:{port}/hang/{p}.git"), good.clone());
+    repo(&fx, "main", &[hang("a"), ("b", format!("http://127.0.0.1:{port}/good.git"), good.clone()), hang("c")]);
+    let main = format!("http://127.0.0.1:{port}/o/main.git"); let dest = fx.join("cancelled");
+    let j = call(&h, "clone.start", &json!({"repo": main, "dest": dest.to_string_lossy(), "thread": false})).await.unwrap(); let id = j["id"].as_str().unwrap().to_string();
+    for _ in 0..1000 { if asked.lock().unwrap().iter().any(|p| p.starts_with("hang/")) { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+    assert_eq!(call(&h, "clone.cancel", &json!({"id": id})).await.unwrap()["cancelAccepted"], true);
+    let j = until_over(&id).await; assert_eq!(j["state"], "cancelled", "{j}"); assert!(!dest.exists() && no_stage(&dest), "nothing is left");
+    let dest = fx.join("waited"); let j = clone_of(&h, main, &dest).await;
+    assert_eq!(j["state"], "done", "{j}"); assert!(dest.join("b/part.txt").is_file());
+    assert!(j["notes"].to_string().contains("a (no connection to 127.0.0.1); c (no connection to 127.0.0.1)"), "{j}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_main_repository_that_is_refused_fails_as_before() {
+    let _turn = parent_turn(); let h = hub("subs-main").await; let fx = crate::plat::tmp::dir("clone-subs-main"); let (port, _) = web(&fx).await;
+    let dest = fx.join("x"); let j = clone_of(&h, format!("http://127.0.0.1:{port}/deny/x.git"), &dest).await;
+    assert_eq!((j["state"].as_str(), j["auth"].as_bool()), (Some("failed"), Some(true)), "{j}"); assert!(!dest.exists() && no_stage(&dest));
+}
+
+#[test] fn a_submodules_failure_is_said_without_its_address() {
+    use subs::{note, why, Why};
+    for (t, w) in [("fatal: could not read Username for 'https://github.com': terminal prompts disabled", Why::SignIn), ("git@github.com: Permission denied (publickey).", Why::Key),
+        ("fatal: unable to access 'http://x/': Could not resolve host: x", Why::Offline), ("ssh: connect to host x port 22: Connection timed out", Why::Offline), ("fatal: repository 'https://x/y' not found", Why::Missing),
+        ("fatal: transport 'file' not allowed", Why::Kind), ("fatal: Fetched in submodule path 'c', but it did not contain 11", Why::Commit), ("fatal: write error: No space left on device", Why::DiskFull),
+        ("error: unable to create file a: Filename too long", Why::LongName), ("fatal: something new", Why::Other)] { assert_eq!(why(t), w, "{t}"); }
+    let n = note(&(0..23).map(|i| (format!("l{i}\u{7}"), "not found, or private".to_string())).collect::<Vec<_>>());
+    assert!(n.starts_with("23 submodules didn't download: l0 (not found, or private); l1 (") && n.contains("; and 3 more. ") && !n.contains('\u{7}'), "{n}");
+}
