@@ -43,6 +43,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
@@ -60,6 +62,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // Screens for the data/1 app, in the desktop client's language (native/gpui): flat panels on the same tokens, a state dot per thread; on a phone the controls are rounded (dShape, dShapeCard) and interface text is the system face (DText), mono stays for code, paths and small labels (DMono).
@@ -2075,13 +2079,28 @@ private fun ParaRow(tid: String, p: LivePara) {
     }
 }
 
-/** The working square: breathes while the turn runs (the one animation on screen, and only while this row is). */
+/** The working square beside its word, while the turn runs. Its pose is read only where it is drawn: a step draws one frame and composes nothing. */
 @Composable
 private fun WorkingRow() {
-    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "working")
-    val a by t.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(550), androidx.compose.animation.core.RepeatMode.Reverse), label = "breath")
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val pose = remember { mutableFloatStateOf(1f) }
+    // the steps stop with the app out of sight, and start again (or not, with animations turned off meanwhile) when it is back
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                val now = android.os.SystemClock.uptimeMillis()
+                pose.floatValue = WorkingSquare.pose(now)
+                delay(WorkingSquare.untilNext(now))
+            }
+            pose.floatValue = 1f
+        }
+    }
+    val color = dok
     Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp).testTag("thread.working"), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) { Box(Modifier.size((5 + 7 * a).dp).alpha(.45f + .55f * a).background(dok)) }
+        Box(Modifier.size(WorkingSquare.SIDE.dp).drawBehind {
+            val d = pose.floatValue; val side = WorkingSquare.size(d).dp.toPx()
+            drawRect(color, Offset((size.width - side) / 2, (size.height - side) / 2), Size(side, side), alpha = WorkingSquare.opacity(d))
+        })
         Spacer(Modifier.width(8.dp)); DText(Msg.phase_working, dcs.onSurfaceVariant, 14, lines = 1)
     }
 }
