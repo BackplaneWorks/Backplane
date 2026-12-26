@@ -141,14 +141,44 @@ pub enum Out { Value(Value), Raw(Vec<u8>), /// end the connection (its device wa
 /// from its cursor) rather than growing the hub without limit; droppable frames (terminal output, plots) are skipped once
 /// the outbox is half full, so frames that must arrive keep their room.
 /// One big frame at a time (over an eighth of it: a board's model, up to some 12 MB) has a place of its own beside these bytes, so what comes
-/// after it still fits. A client's outbox holds at most OUTBOX_MAX and one such frame.
+/// after it still fits. A client's outbox holds at most OUTBOX_MAX and one such frame. Up to where a frame did not fit without it (the client was
+/// ended there) every frame gets the answer it always got.
 pub const OUTBOX_MAX: usize = 8 << 20;
 struct Slot { tx: tokio::sync::mpsc::UnboundedSender<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize>, read: Arc<Reading>, term: crate::term::frame::Form }
 impl Drop for Slot { fn drop(&mut self) { self.read.room.notify_waiters() } }
-/// Whether an outbox's place for one big frame is taken, and the word to who waits for room in it (`room_for_view`).
-#[derive(Default)] struct Reading { big: std::sync::atomic::AtomicBool, room: tokio::sync::Notify }
+/// Whether an outbox's place for one big frame is taken, whether the client has been behind (a frame did not fit beside the others), and the word
+/// to who waits for room in it (`room_for_view`).
+#[derive(Default)] struct Reading { big: std::sync::atomic::AtomicBool, behind: std::sync::atomic::AtomicBool, room: tokio::sync::Notify }
 /// The size a frame is queued with when it lies in the big one's place: none of the budget's bytes are its.
 const BIG: usize = usize::MAX;
+/// Where a frame of `n` bytes goes: Some(the size it is queued with), or None (no room). Called under the outboxes' lock: only the reader changes
+/// them meanwhile, and it only makes room.
+impl Slot {
+    fn now(&self) -> (usize, bool) { (self.pending.load(Relaxed), self.read.big.load(Relaxed)) }
+    fn budget(&self, n: usize) -> Option<usize> { self.pending.fetch_add(n, Relaxed); Some(n) }
+    fn big(&self) -> Option<usize> { self.read.big.store(true, Relaxed); Some(BIG) }
+    /// One that must arrive. None: the client is too slow, it is dropped.
+    fn must(&self, n: usize, max: usize) -> Option<usize> {
+        let (held, big) = self.now();
+        if held + n <= max { return self.budget(n) }
+        if big || (held > 0 && n <= max / 8) { return None }
+        if held > 0 { self.read.behind.store(true, Relaxed) }
+        self.big()
+    }
+    fn takes_droppable(&self, n: usize, max: usize) -> bool { let (held, big) = self.now(); !big && (held == 0 || held + n <= max / 2) }
+    /// One that may be skipped: to an outbox half full at most, or an empty one.
+    fn may(&self, n: usize, max: usize) -> Option<usize> { if !self.takes_droppable(n, max) { None } else if n > max { self.big() } else { self.budget(n) } }
+    /// A view's. None: later. A client that has been behind keeps half the budget for the frames that must arrive.
+    fn view(&self, n: usize, max: usize) -> Option<usize> {
+        let (held, big) = self.now();
+        if !self.read.behind.load(Relaxed) {
+            if !big && held + n <= max { return self.budget(n) }
+            if !big && held == 0 { return self.big() }
+            self.read.behind.store(true, Relaxed);
+        }
+        if n <= max && (held == 0 || held + n <= max / 2) { self.budget(n) } else if n > max / 8 && !big { self.big() } else { None }
+    }
+}
 /// What became of a view's frame (`push_view`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Pushed { Sent, /// not queued: no room until the client has read (`room_for_view`)
     Later, Gone }
@@ -714,8 +744,8 @@ impl Hub {
     pub fn push_budgeted(&self, client: u64, frame: Value, bytes: usize) -> bool { self.enqueue(client, Out::Value(frame), bytes, true) }
     /// Whether a droppable frame of `bytes` would be taken now (as `enqueue` decides it); None: the client has gone.
     pub fn has_room(&self, client: u64, bytes: usize) -> Option<bool> {
-        let cap = self.outbox_max.load(Relaxed) / 2;
-        lock_or_recover(&self.outboxes).get(&client).map(|s| { let held = s.pending.load(Relaxed); held == 0 || held + bytes <= cap })
+        let max = self.outbox_max.load(Relaxed);
+        lock_or_recover(&self.outboxes).get(&client).map(|s| s.takes_droppable(bytes, max))
     }
     /// Whether the client reads terminal output as numbers (the form of a client that says nothing); None: it has gone.
     pub fn term_numbers(&self, client: u64) -> Option<bool> {
@@ -732,14 +762,12 @@ impl Hub {
     pub fn push_term_all(&self, f: &mut crate::term::frame::Frame) { for c in self.clients() { self.push_term(c, f, None); } }
     /// A droppable frame to every connection that has room (terminal output...): skipped, never dropping a client. Returns how many took it.
     pub fn push_all_budgeted(&self, frame: &Value, bytes: usize) -> usize {
-        let cap = self.outbox_max.load(Relaxed) / 2;
+        let max = self.outbox_max.load(Relaxed);
         let m = lock_or_recover(&self.outboxes);
         let mut sent = 0usize;
         for s in m.values() {
-            let held = s.pending.load(Relaxed);
-            if held > 0 && held + bytes > cap { continue }
-            s.pending.fetch_add(bytes, Relaxed);
-            if s.tx.send((Out::Value(frame.clone()), bytes)).is_ok() { sent += 1; }
+            let Some(size) = s.may(bytes, max) else { continue };
+            if s.tx.send((Out::Value(frame.clone()), size)).is_ok() { sent += 1; }
         }
         sent
     }
@@ -750,30 +778,21 @@ impl Hub {
     /// Tests: the byte bound.
     pub fn set_outbox_max(&self, n: usize) { self.outbox_max.store(n, Relaxed) }
     fn enqueue(&self, client: u64, out: Out, bytes: usize, droppable: bool) -> bool {
-        let max = self.outbox_max.load(Relaxed); let cap = if droppable { max / 2 } else { max };
+        let max = self.outbox_max.load(Relaxed);
         let mut m = lock_or_recover(&self.outboxes);
         let Some(s) = m.get(&client) else { return false };
-        let held = s.pending.load(Relaxed);
-        if held + bytes <= cap || (droppable && held == 0) {
-            s.pending.fetch_add(bytes, Relaxed);
-            return s.tx.send((out, bytes)).is_ok()
-        }
-        if droppable { return false }
-        if bytes > max / 8 && !s.read.big.swap(true, Relaxed) { return s.tx.send((out, BIG)).is_ok() }
+        let place = if droppable { s.may(bytes, max) } else { s.must(bytes, max) };
+        if let Some(size) = place { return s.tx.send((out, size)).is_ok() }
         // a frame that must arrive cannot: the client is too slow. Drop it; it reconnects and resumes from its cursor.
-        m.remove(&client);
+        if !droppable { m.remove(&client); }
         false
     }
-    /// A view's frame (a board's picture, a 3D model, its parts): `Later` instead of dropping a client that has not read the last ones yet. Views
-    /// fill half the budget at most, so the frames that must arrive keep their room; a big one goes to the big frame's place when that is free.
+    /// A view's frame (a board's picture, a 3D model, its parts): `Later` instead of dropping a client that has not read the last ones yet.
     pub fn push_view(&self, client: u64, bytes: Vec<u8>) -> Pushed {
         let (n, max) = (bytes.len(), self.outbox_max.load(Relaxed));
         let m = lock_or_recover(&self.outboxes);
         let Some(s) = m.get(&client) else { return Pushed::Gone };
-        let held = s.pending.load(Relaxed);
-        let size = if n <= max && (held == 0 || held + n <= max / 2) { s.pending.fetch_add(n, Relaxed); n }
-            else if n > max / 8 && !s.read.big.swap(true, Relaxed) { BIG }
-            else { return Pushed::Later };
+        let Some(size) = s.view(n, max) else { return Pushed::Later };
         if s.tx.send((Out::Raw(bytes), size)).is_ok() { Pushed::Sent } else { Pushed::Gone }
     }
     /// Until the client has read its big frame and most of the rest, so that a view's next frame fits. False: it has gone.
@@ -791,20 +810,11 @@ impl Hub {
     pub fn push_raw(&self, client: u64, bytes: Vec<u8>) -> bool { let n = bytes.len(); self.enqueue(client, Out::Raw(bytes), n, false) }
     /// ... to every connection.
     pub fn push_all(&self, frame: &Value) {
-        let cap = self.outbox_max.load(Relaxed);
+        let max = self.outbox_max.load(Relaxed);
         let mut m = lock_or_recover(&self.outboxes);
         if m.is_empty() { return }
         let n = frame_bytes(frame);
-        m.retain(|_, s| {
-            let held = s.pending.load(Relaxed);
-            if held + n > cap {
-                if n > cap / 8 && !s.read.big.swap(true, Relaxed) { let _ = s.tx.send((Out::Value(frame.clone()), BIG)); return true }
-                return false
-            }
-            s.pending.fetch_add(n, Relaxed);
-            let _ = s.tx.send((Out::Value(frame.clone()), n));
-            true
-        });
+        m.retain(|_, s| match s.must(n, max) { Some(size) => { let _ = s.tx.send((Out::Value(frame.clone()), size)); true } None => false });
     }
     pub fn attach(&self, client: u64) -> Outbox { self.attach_as(client, Default::default()) }
     /// `attach`, for a connection that said how it takes terminal output.
@@ -1381,6 +1391,32 @@ mod tests {
 
 }
 
+/// For the random tests of the outbox: numbers from a seed, and the outbox as it was before one big frame had a place of its own.
+#[cfg(test)] pub mod queue_model {
+    pub struct Rng(pub u64);
+    impl Rng {
+        pub fn next(&mut self) -> u64 { self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15); let mut z = self.0; z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9); z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); z ^ (z >> 31) }
+        pub fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+        /// A size, mostly small, else at or one beside a limit of the budget `max`; at most `top`.
+        pub fn size(&mut self, max: usize, top: usize) -> usize {
+            let near = [max / 8, max / 4, max / 2, max, max + max / 2, 3 * max][self.below(6)] + self.below(3);
+            (if self.below(10) < 5 { 40 + self.below(200) } else if self.below(5) == 0 { 40 + self.below(max) } else { near - 1 }).clamp(40, top.max(40))
+        }
+    }
+    /// What the outbox was: a frame must fit beside the others unless there are none; one that must arrive and does not fit ends the client.
+    #[derive(Default)] pub struct Old { pub held: usize, pub over: bool }
+    impl Old {
+        pub fn must(&mut self, n: usize, max: usize) -> bool { if self.over || (self.held > 0 && self.held + n > max) { self.over = true; return false } self.held += n; true }
+        pub fn may(&mut self, n: usize, max: usize) -> bool { if self.over || (self.held > 0 && self.held + n > max / 2) { return false } self.held += n; true }
+    }
+    /// How a client reads: how many frames after step `k` of a sequence.
+    #[derive(Clone, Copy, PartialEq, Debug)] pub enum Reads { Fast, Slow, Bursts, Never }
+    impl Reads {
+        pub fn any(r: &mut Rng) -> Reads { [Reads::Fast, Reads::Slow, Reads::Bursts, Reads::Never][r.below(4)] }
+        pub fn at(self, k: usize) -> usize { match self { Reads::Fast => usize::MAX, Reads::Slow => (k % 4 == 3) as usize, Reads::Bursts if k % 12 == 11 => usize::MAX, _ => 0 } }
+    }
+}
+
 #[cfg(test)]
 mod write_tests {
     use super::*; use crate::presenter::Canned;
@@ -1420,6 +1456,52 @@ mod write_tests {
         // reading frees the budget
         let mut o = hub.attach(4); assert!(hub.push(4, frame.clone())); let before = hub.outbox_pending(4); assert!(before > 0);
         o.recv().await.unwrap(); assert_eq!(hub.outbox_pending(4), 0);
+    }
+
+    /// 24,000 random sequences of frames that must arrive and ones that may be skipped, to one client and to all, read fast, slowly, in bursts or
+    /// never. While the outbox of before would still have the client, every answer is the same; it never ends one that that would have kept; what
+    /// was taken arrives whole and in order; what lies unread is the budget and one frame at most; and who reads again gets on. Every second
+    /// sequence has small frames only: there every answer is the same to the end (it prints a sum of them, to compare with another build).
+    #[tokio::test] async fn random_frames_get_the_answers_they_always_got() {
+        use super::queue_model::*; use std::hash::{Hash, Hasher};
+        let dir = crate::plat::tmp::dir("outbox-random");
+        let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        struct C { id: u64, o: Outbox, how: Reads, old: Old, lies: std::collections::VecDeque<(u64, usize)>, end: bool }
+        let of = |x: Out| match x { Out::Raw(b) => (u64::from_le_bytes(b[..8].try_into().unwrap()), b.len()), Out::Value(v) => (v["i"].as_u64().unwrap(), frame_bytes(&v)), Out::Close => panic!("close") };
+        let value = |i: u64, n: usize| { let e = frame_bytes(&json!({"i":i,"d":""})); json!({"i":i,"d":"x".repeat(n.saturating_sub(e))}) };
+        let (mut id, mut kept, mut both, mut sum) = (1000u64, 0, 0, std::collections::hash_map::DefaultHasher::new());
+        for seed in 0..24_000u64 {
+            let (mut r, small) = (Rng(seed), seed % 2 == 1); let max = 800 + r.below(1600); hub.set_outbox_max(max);
+            let top = if small { max / 8 } else { 3 * max };
+            let mut cs: Vec<C> = (0..1 + r.below(3)).map(|_| { id += 1; C { id, o: hub.attach(id), how: Reads::any(&mut r), old: Old::default(), lies: Default::default(), end: false } }).collect();
+            for k in 0..30 {
+                let (i, n, kind, to) = (k as u64 + 1, r.size(max, top), r.below(10), r.below(cs.len()));
+                let raw = || { let mut b = vec![0u8; n]; b[..8].copy_from_slice(&i.to_le_bytes()); b };
+                let v = value(i, n);
+                let (all, skip) = (kind >= 8, kind == 9 || (5..8).contains(&kind));
+                let room: Vec<bool> = cs.iter().map(|c| hub.has_room(c.id, n) == Some(true)).collect();
+                let one = match kind { 0..=2 => hub.push_raw(cs[to].id, raw()), 3 | 4 => hub.push(cs[to].id, v), 5..=7 => hub.push_budgeted(cs[to].id, v, n), 8 => { hub.push_all(&v); true } _ => { hub.push_all_budgeted(&v, n); true } };
+                for (j, c) in cs.iter_mut().enumerate().filter(|(j, _)| all || *j == to) {
+                    let had = !c.old.over; let was = if skip { c.old.may(n, max) } else { c.old.must(n, max) };
+                    let took = if !all { one } else if skip { room[j] } else { hub.is_attached(c.id) && !c.end };
+                    if skip { assert_eq!(took, room[j], "seed {seed}: has_room says what is done") }
+                    if had && (!c.old.over || small) { assert_eq!(took, was, "seed {seed} step {k}: as before") }
+                    if had && c.old.over { if took { kept += 1 } else { both += 1 } }
+                    if took { c.lies.push_back((i, n)) }
+                    c.end = !hub.is_attached(c.id); assert!(!c.end || c.old.over, "seed {seed} step {k}: ended, and was not before");
+                    (seed % 2 == 1).then(|| (took, c.end).hash(&mut sum));
+                    let (all, most) = c.lies.iter().fold((0, 0), |(a, m), x| (a + x.1, m.max(x.1))); assert!(all <= max + most, "seed {seed}: {all} bytes lie unread, the budget is {max}");
+                }
+                for c in &mut cs { for _ in 0..c.how.at(k) { let Ok(x) = c.o.try_recv() else { break }; let x = of(x); assert_eq!(Some(x), c.lies.pop_front(), "seed {seed}: whole and in order"); if !c.old.over { c.old.held -= x.1 } } }
+            }
+            for c in &mut cs { // read again: all that was taken is there, and a client that was not ended gets on
+                while let Ok(x) = c.o.try_recv() { assert_eq!(Some(of(x)), c.lies.pop_front(), "seed {seed}") }
+                assert!(c.lies.is_empty(), "seed {seed}: something taken did not arrive");
+                assert_eq!(hub.push_raw(c.id, vec![1; max]), !c.end, "seed {seed}"); hub.detach(c.id);
+            }
+        }
+        assert!(kept > 1000 && both > 1000, "both were tried: {kept} {both}");
+        println!("QUEUE small frames: {:016x}; ended before, now kept {kept}, now ended too {both}", sum.finish())
     }
 
     // a view's frame waits for a slow reader instead of ending its connection; small frames go on meanwhile
