@@ -207,6 +207,7 @@ pub fn layers(b: &Board) -> Vec<Layer> { layers_within(b, MOST_TRIS) }
 pub const MOST_TRIS_WITH_PARTS: usize = 380_000;
 /// `layers`, as fine as fits `most` triangles: degrades solder mask relief (full relief -> copper tint without walls -> flat mask)
 /// before coarsening arcs so small boards keep full PBR relief and dense boards stay within budget for their 3D parts.
+/// Within `unless`: nothing, once it is stopped.
 pub fn layers_within(b: &Board, most: usize) -> Vec<Layer> {
     let _turn = DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     struct ResetDetail;
@@ -216,14 +217,26 @@ pub fn layers_within(b: &Board, most: usize) -> Vec<Layer> {
     ladder(b, most, &mut KNOWN.lock().unwrap_or_else(|e| e.into_inner())).0
 }
 
+thread_local! { static STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) }; }
+/// `f`, whose meshing on this thread is given up soon after `stop` is set: a board made ahead that nobody waits for.
+pub fn unless<R>(stop: &std::sync::Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> R) -> R {
+    struct Back; impl Drop for Back { fn drop(&mut self) { STOP.with(|s| *s.borrow_mut() = None) } }
+    STOP.with(|s| *s.borrow_mut() = Some(stop.clone())); let _back = Back;
+    f()
+}
+fn stopped(s: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool { s.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) }
+
 /// The first detail that fits `most`, else the last one, and how many of a board's pieces were meshed to find it. A detail is given up as
 /// soon as the triangles it is sure to have are over `most`: the same detail is kept as when each is meshed to its end and counted.
 fn ladder(b: &Board, most: usize, known: &mut Known) -> (Vec<Layer>, usize) {
     let mut pieces = 0;
+    let halt = STOP.with(|s| s.borrow().clone());
     for (step, &(tol, min)) in DETAILS.iter().enumerate() {
+        if stopped(&halt) { break }
         geom::set_detail(tol, min);
         let last = step + 1 == DETAILS.len();
         let got = layers_at(b, most, step, !last, known, &mut pieces).filter(|ls| last || ls.iter().map(Layer::tris).sum::<usize>() <= most);
+        if got.is_none() && stopped(&halt) { break }
         known.over[step] = got.is_none();
         if let Some(ls) = got { return (ls, pieces) }
     }
@@ -259,14 +272,14 @@ fn key_of(rings: &[&[Ring]], also: &[f64]) -> [u8; 16] {
 }
 
 /// One piece's triangles that are in the model whatever the mask's relief, added to the whole pass's as they are known.
-struct Sure<'a> { most: usize, all: &'a std::sync::atomic::AtomicUsize, before: usize, mine: std::sync::atomic::AtomicUsize }
+struct Sure<'a> { halt: &'a Option<std::sync::Arc<std::sync::atomic::AtomicBool>>, most: usize, all: &'a std::sync::atomic::AtomicUsize, before: usize, mine: std::sync::atomic::AtomicUsize }
 impl Sure<'_> {
     fn add(&self, n: usize) {
         use std::sync::atomic::Ordering::Relaxed;
         let was = self.mine.fetch_add(n, Relaxed);
         self.all.fetch_add((was + n).max(self.before) - was.max(self.before), Relaxed);
     }
-    fn over(&self) -> bool { self.all.load(std::sync::atomic::Ordering::Relaxed) > self.most }
+    fn over(&self) -> bool { stopped(self.halt) || self.all.load(std::sync::atomic::Ordering::Relaxed) > self.most }
 }
 
 /// The wire's unit (mm): positions reach the clients in 10 um (solid.rs `unit`).
@@ -379,7 +392,8 @@ fn layers_at(b: &Board, most: usize, step: usize, stop: bool, known: &mut Known,
     }).collect();
     let before: Vec<usize> = from.iter().map(|f| known.tris.get(&f.2).copied().unwrap_or(0)).collect();
     let all = std::sync::atomic::AtomicUsize::new(before.iter().sum());
-    let sure: Vec<Sure> = before.iter().map(|&n| Sure { most: if stop { most } else { usize::MAX }, all: &all, before: n, mine: Default::default() }).collect();
+    let halt = STOP.with(|s| s.borrow().clone());
+    let sure: Vec<Sure> = before.iter().map(|&n| Sure { halt: &halt, most: if stop { most } else { usize::MAX }, all: &all, before: n, mine: Default::default() }).collect();
     let mesh = |i: usize| -> Option<TaskOut> { let (ref rings, ref op, _) = from[i]; let sure = &sure[i]; if sure.over() { return None } Some(match tasks[i] {
         K::Laminate => {
             let sub = Rgba { a: 1.0, ..st.substrate.unwrap_or(KICAD_FR4) };
@@ -740,6 +754,27 @@ mod tests {
         }
         let kept = c.iter().position(|&n| n <= most).unwrap();
         assert!(kept >= 2 && meshed <= saves * (6 + kept) + 5 * kept, "{meshed} pieces in {saves} saves, detail {kept} kept");
+    }
+
+    /// A board made ahead is dropped when it is told to stop: nothing of it comes out, whenever that is, and what was counted meanwhile changes no later model.
+    #[test]
+    fn a_board_told_to_stop_is_whole_or_nothing() {
+        let _turn = turn();
+        use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc};
+        let b = busy_board(24);
+        let c = all_counted(&b, usize::MAX).1; let most = c[2].min(c[1] - 1);
+        let whole = ladder(&b, most, &mut Known::new()).0;
+        let mut known = Known::new();
+        let (none, pieces) = unless(&Arc::new(AtomicBool::new(true)), || ladder(&b, most, &mut known));
+        assert!(none.is_empty() && pieces == 0, "told before it began: nothing is meshed");
+        let took = { let t = std::time::Instant::now(); ladder(&b, most, &mut Known::new()); t.elapsed() };
+        for k in 0..12 {
+            let stop = Arc::new(AtomicBool::new(false)); let s = stop.clone();
+            let t = std::thread::spawn(move || { std::thread::sleep(took * k / 10); s.store(true, Relaxed) });
+            let got = unless(&stop, || ladder(&b, most, &mut known).0); t.join().unwrap();
+            assert!(got.is_empty() || same(&got, &whole), "a part of a board, stopped at {k}");
+            assert!(same(&ladder(&b, most, &mut known).0, &whole), "the next one, not told to stop, is whole");
+        }
     }
 
     #[test]

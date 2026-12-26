@@ -137,16 +137,24 @@ impl Index {
 }
 /// The longest a board's background 3D is put off for its 2D picture while saves keep coming (`pay_warm`).
 const WARM_LATEST: Duration = Duration::from_secs(5);
+/// A board's own 3D model is made ahead after every save only while its 3D view was on show within this time (it was over half of a save's
+/// processor time for people who only look at the board).
+const SEEN_3D: Duration = Duration::from_secs(15 * 60);
+/// Else once, when the board has been still this long: no save, no agent holding it, and a client still showing it in 2D.
+const STILL: Duration = Duration::from_secs(2 * 60);
 #[derive(Default)]
 /// `writing`: the sources whose info text is being written to its file (one writer each: `write_index`)
 /// `warm_owed`: each board whose background 3D waits for its 2D picture, since when; `warm_turns`: one background 3D a board at a time
-/// `prewarmed`: each board whose part models were queued for conversion, by the revision it was then (pcb3d::stream::prewarm)
+/// `prewarmed`: each board whose part models were queued for conversion, by the revision it was then (pcb3d::stream::prewarm), and whether its own model was
+/// made ahead with them
+/// `seen_3d`: the boards whose 3D view was on show within SEEN_3D: None while it is, else when the last client left it
+/// `later`: each board whose own model waits until it has been `still` that long: one timer a board
 /// `took`: how long the last read of each 3D source's file took (ms), told as the estimate of the next one
 /// `mech_warming`: the projects whose Mech parts are being meshed ahead (warm_mech)
 /// `places`: the clients that put equal parts at their places themselves (`viewer.watch {places}`: plot::short_frame)
 /// `waiting`: the clients whose view shows "no board/schematic yet", `wait_busy` while their projects are being looked at
 /// `warming`: each board's prewarm converting now, by its file: its stop, set when the board's 3D view starts its own parts (start_parts)
-struct State { /** the clients a `catch_up` waits for, one each */ catching: std::collections::HashSet<u64>, writing: std::collections::HashSet<String>, warm_owed: HashMap<String, std::time::Instant>, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, places: std::collections::HashSet<u64>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, String>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+struct State { /** the clients a `catch_up` waits for, one each */ catching: std::collections::HashSet<u64>, writing: std::collections::HashSet<String>, warm_owed: HashMap<String, (std::time::Instant, bool)>, seen_3d: HashMap<String, Option<std::time::Instant>>, later: HashMap<String, tokio::task::AbortHandle>, still: Duration, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, places: std::collections::HashSet<u64>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, (String, bool)>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
 
 /// How many 3D models one client stopped watching are remembered as sent (a thread switched away from and back to: the desktop keeps a few).
 pub const LEFT_MODELS: usize = 4;
@@ -199,7 +207,7 @@ impl Plots {
     pub fn new(home: &std::path::Path) -> Arc<Plots> {
         let bin = std::env::var_os("BACKPLANE_PLOT_BIN").map(PathBuf::from).unwrap_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(format!("backplane-serve{}", std::env::consts::EXE_SUFFIX)))).unwrap_or_else(|| "backplane-serve".into()));
         let dir = home.join("plot"); let _ = std::fs::create_dir_all(&dir);
-        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State::default()), bin, dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid_readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), wake: Arc::new(tokio::sync::Notify::new()) });
+        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State { still: STILL, ..Default::default() }), bin, dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid_readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), wake: Arc::new(tokio::sync::Notify::new()) });
         {
             let mut reg = plots_registry().lock().unwrap();
             if reg.len() > 64 { reg.retain(|_, w| w.strong_count() > 0); }
@@ -238,7 +246,7 @@ impl Plots {
         }
         self.wake.notify_one();
         for (k, file) in to_read {
-            self.owe_warm(&file);
+            self.owe_warm(&file, false);
             self.read(hub, &k);
             self.pay_warm(hub, &file, false);
         }
@@ -265,7 +273,7 @@ impl Plots {
         }
         self.wake.notify_one();
         for (k, file) in to_read {
-            self.owe_warm(&file);
+            self.owe_warm(&file, false);
             self.read(hub, &k);
             self.pay_warm(hub, &file, false);
         }
@@ -325,7 +333,7 @@ impl Plots {
         self.st.lock().unwrap().waiting.remove(&client);
         let is_board = file.ends_with(".kicad_pcb"); // Pv.watch.go: only a board's model has a board beside it
         let warm = (!solid_kind(kind)).then(|| if is_board { file.clone() } else { project::read(root).pcb }); // a 3D view converts its parts itself, at full speed
-        if let Some(pcb) = &warm { self.owe_warm(pcb) }
+        if let Some(pcb) = &warm { self.owe_warm(pcb, true) }
         if solid_kind(kind) && solidread::is_step(&file) && !is_version(&file) { self.warm_mech(root, &file) }
         let mut views = vec![(kind, key(kind, root, path), file)];
         if solid_kind(kind) && is_board { views.push((0, key(0, root, path), board(0))) }
@@ -443,6 +451,7 @@ impl Plots {
         if planned.is_empty() { self.drop_subs(client); return Ok((vec![], vec![])) }
         { let mut st = self.st.lock().unwrap(); st.waiting.remove(&client); st.sets.insert(client, crate::session::target_thread(client)); }
         let keys: Vec<String> = planned.iter().map(|p| p.1.clone()).collect();
+        let boards: std::collections::BTreeSet<String> = planned.iter().filter(|v| matches!(v.0, 0 | plotgen::NETCOLOR) && !is_version(&v.2) && (v.2.ends_with(".kicad_pcb") || is_altium_board(&v.2))).map(|v| v.2.clone()).collect();
         let mut todo = vec![];
         { let mut st = self.st.lock().unwrap();
           let mut old = st.subs.remove(&client).unwrap_or_default();
@@ -460,6 +469,9 @@ impl Plots {
               todo.push(ky);
           }
           self.gc(&mut st);
+          // a board shown in a tile: its own model once it has been still, unless it was made ahead already
+          for f in boards { let made = st.prewarmed.get(&f).is_some_and(|p| p.1 && p.0 == stamp(&f).rev);
+              if !made && !st.later.contains_key(&f) && st.seen_3d.get(&f) != Some(&None) { self.make_later(hub, &mut st, &f) } }
           if !st.polling { st.polling = true; let me = self.clone(); let hub = hub.clone(); tokio::spawn(async move { me.poll(hub).await }); } }
         let fresh = todo.clone();
         for ky in todo { self.fan_one(hub, &ky, Some(client)) }
@@ -525,6 +537,7 @@ impl Plots {
     }
     fn gc(&self, st: &mut State) {
         let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
+        Self::note_shown(st, &watched);
         let mut keep_idle: Vec<String> = vec![];
         for (limit, versions) in [(KEPT, false), (VERSIONS_KEPT, true)] {
             let mut idle: Vec<String> = st.srcs.iter().filter(|(k, s)| !watched.contains(*k) && is_version(&s.file) == versions).map(|(k, _)| k.clone()).collect();
@@ -534,6 +547,16 @@ impl Plots {
             keep_idle.extend(idle.into_iter().skip(drop));
         }
         st.idle = keep_idle;
+    }
+    /// Which boards' 3D views are on show, or were lately; and the late models no client's 2D page or tile waits for any more are let go.
+    fn note_shown(st: &mut State, watched: &std::collections::HashSet<String>) {
+        let on = |st: &State, solid: bool| -> std::collections::HashSet<String> { st.srcs.iter().filter(|(k, s)| watched.contains(*k) && !is_version(&s.file)
+            && if solid { solid_kind(s.kind) } else { matches!(s.kind, 0 | plotgen::NETCOLOR) }).map(|(_, s)| s.file.clone()).collect() };
+        let (solid, flat) = (on(st, true), on(st, false));
+        for f in &solid { st.seen_3d.insert(f.clone(), None); }
+        st.seen_3d.retain(|f, left| { if left.is_none() && !solid.contains(f) { *left = Some(std::time::Instant::now()) } left.is_none_or(|t| t.elapsed() < SEEN_3D) });
+        // (with its 3D view on show the view makes the model itself)
+        st.later.retain(|f, timer| { let keep = flat.contains(f) && !solid.contains(f); if !keep { timer.abort() } keep });
     }
     /// kicad.warm / PWarm: a saved version plotted ahead and kept, no view watching it (scrubbing the history comes back to it at once).
     pub fn warm(self: &Arc<Self>, hub: &Arc<Hub>, kind: u32, root: &str, path: &str) {
@@ -760,31 +783,49 @@ impl Plots {
     /// view finds them ready. Not for a saved version, nor when kicad-cli makes the 3D models (`viewer.board3d`).
     /// Said before a board's 2D read starts, `pay_warm` after it: on few cores the background 3D took the processor from the picture the
     /// person waits for (21 MB, 4 cores: 2.2 s instead of 0.2).
-    fn owe_warm(&self, pcb: &str) { if !pcb.is_empty() { self.st.lock().unwrap().warm_owed.entry(pcb.to_string()).or_insert_with(std::time::Instant::now); } }
+    /// `opened`: a view of the board opened, not a save.
+    fn owe_warm(&self, pcb: &str, opened: bool) { if !pcb.is_empty() { self.st.lock().unwrap().warm_owed.entry(pcb.to_string()).or_insert_with(|| (std::time::Instant::now(), false)).1 |= opened; } }
     /// The background 3D a board is owed, unless its 2D picture is still being made (that read pays it at its end) or was `thrown` away (the
     /// file changed under the read: the next one pays). Saves that keep coming put it off for WARM_LATEST at most.
     fn pay_warm(self: &Arc<Self>, hub: &Arc<Hub>, pcb: &str, thrown: bool) {
-        { let mut st = self.st.lock().unwrap();
-          let Some(since) = st.warm_owed.get(pcb) else { return };
+        let opened = { let mut st = self.st.lock().unwrap();
+          let Some((since, opened)) = st.warm_owed.get(pcb).copied() else { return };
           let drawing = thrown || st.srcs.values().any(|s| s.busy && s.file == pcb && matches!(s.kind, 0 | plotgen::NETCOLOR));
           if drawing && since.elapsed() < WARM_LATEST { return }
-          st.warm_owed.remove(pcb); }
-        self.prewarm(hub, pcb);
+          st.warm_owed.remove(pcb); opened };
+        self.prewarm(hub, pcb, opened);
     }
-    fn prewarm(self: &Arc<Self>, hub: &Arc<Hub>, pcb: &str) {
+    /// The board's own model once it has been still for a while (STILL; an agent that holds the board is still at work on it). A newer save starts the time
+    /// again, and it ends with the last client that shows the board (`note_shown`): one timer a board, nothing polled.
+    fn make_later(self: &Arc<Self>, hub: &Arc<Hub>, st: &mut State, pcb: &str) {
+        let (me, hub, f, still) = (self.clone(), hub.clone(), pcb.to_string(), st.still);
+        let timer = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(still).await;
+                let lock = hub.setting(&format!("lock.{}", super::canonical::doc_lock(&f))).await.unwrap_or_default();
+                if crate::agents::lockrec::Lock::read(&lock).holder.is_none() { break }
+            }
+            if me.st.lock().unwrap().later.remove(&f).is_some() { me.prewarm(&hub, &f, true) }
+        });
+        if let Some(old) = st.later.insert(pcb.to_string(), timer.abort_handle()) { old.abort() }
+    }
+    /// `now`: the board's own model too, whether its 3D view was on show lately or not.
+    fn prewarm(self: &Arc<Self>, hub: &Arc<Hub>, pcb: &str, now: bool) {
         if !(pcb.ends_with(".kicad_pcb") || is_altium_board(pcb)) || is_version(pcb) { return }
         let rev = stamp(pcb).rev;
         if rev.is_empty() { return }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let turn = { let mut st = self.st.lock().unwrap();
-          if st.prewarmed.get(pcb) == Some(&rev) { return }
+        let (turn, now) = { let mut st = self.st.lock().unwrap();
+          let now = now || st.seen_3d.get(pcb).is_some_and(|left| left.is_none_or(|t| t.elapsed() < SEEN_3D));
+          if st.prewarmed.get(pcb).is_some_and(|p| p.0 == rev && (p.1 || !now)) { return }
           // a 3D view of this board is open: its own stream converts the parts, with every worker (a prewarm's one would hold it back)
           if st.subs.values().flatten().any(|s| solid_kind(s.key.split('|').next().and_then(|k| k.parse().ok()).unwrap_or(0)) && st.srcs.get(&s.key).map_or(false, |x| x.file == pcb)) { return }
           if st.prewarmed.len() > 64 { st.prewarmed.clear() }
-          st.prewarmed.insert(pcb.to_string(), rev);
+          st.prewarmed.insert(pcb.to_string(), (rev, now));
+          if !now { self.make_later(hub, &mut st, pcb) } else if let Some(timer) = st.later.remove(pcb) { timer.abort() }
           Self::start_warming(&mut st.warming, pcb, &stop);
           if st.warm_turns.len() > 64 { st.warm_turns.retain(|_, t| Arc::strong_count(t) > 1) }
-          st.warm_turns.entry(pcb.to_string()).or_default().clone() };
+          (st.warm_turns.entry(pcb.to_string()).or_default().clone(), now) };
         let (me, hub, pcb, home) = (self.clone(), hub.clone(), pcb.to_string(), self.home.clone());
         tokio::spawn(async move {
             if !is_altium_board(&pcb) && !Self::board3d_native(&hub).await { let mut st = me.st.lock().unwrap(); if st.warming.get(&pcb).map_or(false, |w| Arc::ptr_eq(w, &stop)) { st.warming.remove(&pcb); } return }
@@ -794,13 +835,14 @@ impl Plots {
             if stop.load(std::sync::atomic::Ordering::Relaxed) { let mut st = me.st.lock().unwrap(); if st.warming.get(&pcb).map_or(false, |w| Arc::ptr_eq(w, &stop)) { st.warming.remove(&pcb); } return }
             let _ = tokio::task::spawn_blocking(move || {
                 let bytes = std::fs::read(&pcb).unwrap_or_default();
-                // the board's own model too, kept by content, so its first 3D view reads it back instead of meshing it (Thunderscope: 1.5 s)
+                // the board's own model too, kept by content, so its first 3D view reads it back instead of meshing it (Thunderscope: 1.5 s);
+                // half made it is dropped when a newer save or the 3D view itself comes
                 let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
                 let meta = pcb3d::stream::companion_bytes(std::path::Path::new(&pcb));
-                let _ = std::panic::catch_unwind(|| if stopped() {} else if let Ok((made, rev)) = pcb3d::stream::board_model_saved(&bytes, meta.as_deref(), &pcb, true) {
+                let _ = std::panic::catch_unwind(|| if !now || stopped() {} else if let Ok((made, rev)) = pcb3d::mesh::unless(&stop, || pcb3d::stream::board_model_saved(&bytes, meta.as_deref(), &pcb, true)) {
                     if !made.layers.is_empty() { let name = std::path::Path::new(&pcb).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(); pcb3d::stream::keep_glb(&made.layers, &name, &pcb, &rev) }
                 });
-                #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); } // the meshing's memory goes back
+                #[cfg(all(target_os = "linux", target_env = "gnu"))] if now { unsafe { libc::malloc_trim(0); } } // the meshing's memory goes back
                 let r = std::panic::catch_unwind(|| pcb3d::stream::prewarm(&bytes, &pcb, &cli, &stepglb::machine(&home), &pcb3d::models::Cache::standard(), &stop));
                 { let mut st = me.st.lock().unwrap(); if st.warming.get(&pcb).map_or(false, |w| Arc::ptr_eq(w, &stop)) { st.warming.remove(&pcb); } }
                 match r { Ok(Ok((n, fresh, ms))) if fresh > 0 => eprintln!("pcb3d: prewarm {pcb}: {fresh} of {n} part models to convert, {ms:.0} ms{}", if stopped() { " (stopped: its 3D view converts them)" } else { "" }), Ok(Err(e)) => eprintln!("pcb3d: prewarm {pcb}: {e}"), _ => {} }
@@ -835,6 +877,8 @@ impl Plots {
     /// pcb3d: the bare board from its file (a saved version's too), and for a model with parts the plan of its parts, with the note of the
     /// missing ones written. The GLB goes into the models cache behind it, by the file's revision.
     async fn run_board3d(&self, hub: &Arc<Hub>, kind: u32, file: &str, ky: &str) -> Option<Result<(Plot, Option<Arc<(pcb3d::stream::Plan, u64)>>), String>> {
+        // its model being made ahead gives way: one board is meshed at a time, and the person waits for this one
+        if !is_version(file) { if let Some(w) = self.st.lock().unwrap().warming.get(file) { w.store(true, std::sync::atomic::Ordering::Relaxed) } }
         let (f, infos, cli) = (file.to_string(), self.infos(ky), super::ipc::runtime(hub).await.cli);
         tokio::task::spawn_blocking(move || {
             let r = std::panic::catch_unwind(|| {
@@ -901,7 +945,7 @@ impl Plots {
             // a newer save: the background 3D of the older one is of no use, and gives way to this picture
             if matches!(kind, 0 | plotgen::NETCOLOR) && !is_version(&file) {
                 let rev = stamp(&file).rev; let st = me.st.lock().unwrap();
-                if st.prewarmed.get(&file) != Some(&rev) { if let Some(w) = st.warming.get(&file) { w.store(true, std::sync::atomic::Ordering::Relaxed) } }
+                if st.prewarmed.get(&file).is_none_or(|p| p.0 != rev) { if let Some(w) = st.warming.get(&file) { w.store(true, std::sync::atomic::Ordering::Relaxed) } }
             }
             let mut parts = None;
             // a live board's plot on show and the content it was made from; not when its info file is gone (a full read writes that again)
@@ -1161,7 +1205,7 @@ impl Plots {
             wait = next_wait(wait, !changed.is_empty());
             for k in changed {
                 let file = { let st = self.st.lock().unwrap(); st.srcs.get(&k).map(|s| s.file.clone()).unwrap_or_default() };
-                self.owe_warm(&file); // a board that changed may use new models
+                self.owe_warm(&file, false); // a board that changed may use new models
                 self.read(&hub, &k);
                 self.pay_warm(&hub, &file, false);
             }
@@ -2015,16 +2059,61 @@ mod tests {
         // the older save's, still at work, is told to stop when the newer save is read
         for _ in 0..400 { if plots.st.lock().unwrap().warming.is_empty() { break } tokio::time::sleep(Duration::from_millis(25)).await; }
         let old = Arc::new(std::sync::atomic::AtomicBool::new(false)); plots.st.lock().unwrap().warming.insert(f.clone(), old.clone());
+        plots.st.lock().unwrap().seen_3d.insert(f.clone(), Some(std::time::Instant::now())); // its 3D view was on show a moment ago: after every save
         save_and_wait(&hub, &plots, &ky, &pcb, &text("X")).await;
         assert!(old.load(std::sync::atomic::Ordering::Relaxed));
         for _ in 0..400 { if meshed(&text("X")) { break } tokio::time::sleep(Duration::from_millis(25)).await; }
         assert!(meshed(&text("X")));
         // a read always under way: put off, but not for ever
-        let owed = |s: u64| { let mut st = plots.st.lock().unwrap(); st.srcs.get_mut(&ky).unwrap().busy = true; st.warm_owed.insert(f.clone(), std::time::Instant::now() - Duration::from_secs(s)); };
+        let owed = |s: u64| { let mut st = plots.st.lock().unwrap(); st.srcs.get_mut(&ky).unwrap().busy = true; st.warm_owed.insert(f.clone(), (std::time::Instant::now() - Duration::from_secs(s), false)); };
         owed(0); plots.pay_warm(&hub, &f, false); assert!(plots.st.lock().unwrap().warm_owed.contains_key(&f));
         owed(WARM_LATEST.as_secs() + 1); plots.pay_warm(&hub, &f, false); assert!(!plots.st.lock().unwrap().warm_owed.contains_key(&f));
         plots.st.lock().unwrap().srcs.get_mut(&ky).unwrap().busy = false;
         plots.stop(1);
+        let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&proj);
+    }
+    /// A board whose 3D view nobody looked at lately: its own model is not made after every save but once, when the board has been still for a while, no agent
+    /// holds it and a client still shows it. With its 3D view on show within SEEN_3D it is made after every save.
+    #[tokio::test(flavor = "multi_thread")] async fn a_boards_3d_is_made_after_every_save_only_while_somebody_looks_at_it() {
+        let (hub, plots, home, proj) = a_hub("late-3d").await;
+        let pcb = proj.join("b.kicad_pcb"); let text = |n: &str| named(&format!("{n}{}", std::process::id())); std::fs::write(&pcb, text("OPEN")).unwrap();
+        let (root, f) = (proj.to_string_lossy().into_owned(), pcb.to_string_lossy().into_owned()); let ky = key(0, &root, &f);
+        let _a = hub.attach(1); let _b = hub.attach(2);
+        let meshed = |t: &str| pcb3d::stream::MESHED.lock().unwrap().iter().filter(|b| *b == t.as_bytes()).count();
+        async fn soon(f: impl Fn() -> bool) -> bool { for _ in 0..800 { if f() { return true } tokio::time::sleep(Duration::from_millis(25)).await; } false }
+        let timer = || plots.st.lock().unwrap().later.contains_key(&f);
+        plots.st.lock().unwrap().still = Duration::from_secs(3600);
+        plots.watch(&hub, 1, Some(0), &root, &f, "", ("", 0), false);
+        assert!(soon(|| meshed(&text("OPEN")) == 1).await, "made when the board opens"); assert!(!timer());
+        // saves in a row: one timer, nothing made; an agent holding the board keeps it from being made; then once, of the last save
+        let lock = format!("lock.{}", super::super::canonical::doc_lock(&f));
+        let held = |v: &str| { let (hub, e) = (hub.clone(), json!({"$":"SettingSet","key":lock,"value":v,"at":1})); async move { hub.commit(&e).await.unwrap(); } };
+        held(&json!({"holder":{"id":"x","kind":"turn","thread":"t","note":"","since":1,"lease":0},"waiters":[],"ready":true}).to_string()).await;
+        for n in ["S1", "S2", "S3"] { save_and_wait(&hub, &plots, &ky, &pcb, &text(n)).await; assert!(soon(timer).await) }
+        plots.st.lock().unwrap().still = Duration::from_millis(300);
+        save_and_wait(&hub, &plots, &ky, &pcb, &text("S4")).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await; assert_eq!(meshed(&text("S4")), 0, "an agent is at work on it");
+        held("").await;
+        assert!(soon(|| meshed(&text("S4")) == 1).await, "still: made once"); assert!(soon(|| !timer()).await);
+        assert_eq!(["S1", "S2", "S3"].map(|n| meshed(&text(n))), [0; 3], "not after every save");
+        // another client looks at its 3D view (which makes the model itself), then leaves it: after every save, at once
+        plots.st.lock().unwrap().still = Duration::from_secs(3600);
+        plots.watch(&hub, 2, Some(3), &root, &f, "", ("", 0), false);
+        assert_eq!(plots.st.lock().unwrap().seen_3d.get(&f), Some(&None), "on show");
+        assert!(soon(|| plots.st.lock().unwrap().srcs.get(&key(3, &root, &f)).is_some_and(|s| !s.busy && s.plot.is_some())).await, "its picture came");
+        plots.stop(2); assert!(matches!(plots.st.lock().unwrap().seen_3d.get(&f), Some(Some(_))), "left now");
+        save_and_wait(&hub, &plots, &ky, &pcb, &text("L1")).await;
+        assert!(soon(|| meshed(&text("L1")) == 1).await, "at once: {}", meshed(&text("L1"))); assert!(!timer());
+        // longer ago than SEEN_3D: late again; and the timer goes with the last client that shows the board
+        if let Some(long) = std::time::Instant::now().checked_sub(SEEN_3D + Duration::from_secs(1)) {
+            plots.st.lock().unwrap().seen_3d.insert(f.clone(), Some(long));
+            save_and_wait(&hub, &plots, &ky, &pcb, &text("L2")).await;
+            assert!(soon(timer).await); assert_eq!(meshed(&text("L2")), 0);
+            plots.stop(1); assert!(!timer(), "nobody shows it");
+            // shown again, in a tile: it waits for its time there too
+            plots.watch_set(&hub, 1, &root, &[(0, f.clone(), false)]).unwrap(); assert!(timer());
+        }
+        plots.stop(1); assert!(!timer());
         let _ = std::fs::remove_dir_all(&home); let _ = std::fs::remove_dir_all(&proj);
     }
     fn plot_now(plots: &Plots, ky: &str) -> Arc<Plot> { plots.st.lock().unwrap().srcs[ky].plot.clone().expect("a plot") }
