@@ -46,7 +46,9 @@ With its flag on, every bot's thread keeps one conversation that never ends, aft
   nodes or a closing message at least 150 seconds old. The default
   concurrency is two calls (`recall.jobs`). A failed call holds a thread
   for a minute, doubling to half an hour. Three invalid answers defer
-  a node for five minutes. Two consecutive empty answers or timeouts
+  a missing node for five minutes. If an optional upgrade fails validation
+  three times, the hub keeps the usable extract until the next restart.
+  Two consecutive empty answers or timeouts
   hold a Claude login for three minutes. Once caught up, the writer
   can replace visible historical extracts with model summaries.
   Nothing runs on a copy of a log or in safe mode.
