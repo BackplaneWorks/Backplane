@@ -10,6 +10,7 @@
 //!    must-change, a warning a should. Stock 10.0.8 reports the probe that bp.12 misses. When stock ran and added nothing, the warning
 //!    drops to a note that says exactly what was run.
 //! The stock cli runs on the copy only, in the hub's cache; nothing is written beside the design. Linux, macOS and Windows install paths.
+use super::kept;
 use crate::files::kicad::findings::{self as fd, Anchor, Finding};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -130,7 +131,16 @@ fn dropped_of(o: &std::process::Output) -> Vec<String> {
 }
 /// Export the board for 10.0 with the runtime's cli (its .kicad_pro, .kicad_pcb and .kicad_dru copied first, so nothing else of the
 /// folder goes in; forced when a feature must be dropped, and that said) and run stock DRC on the copy: its findings and what was dropped.
-pub async fn stock_drc(cache: &Path, runtime_cli: &str, stock: &Path, pro: &str) -> Result<(Vec<Finding>, Vec<String>), String> {
+/// The report is kept (kept.rs) and read again while the files, both programs (`versions`: the runtime's, stock's) and the settings are
+/// the same. The key of a run is of the copies it read, taken before and after it.
+pub async fn stock_drc(cache: &Path, runtime_cli: &str, stock: &Path, versions: (&str, &str), settings: fn() -> String, pro: &str) -> Result<(Vec<Finding>, Vec<String>), String> {
+    let stem = Path::new(pro).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let key = |dir: PathBuf| {
+        let (stem, rt, stock, v) = (stem.clone(), PathBuf::from(runtime_cli), stock.to_path_buf(), (versions.0.to_string(), versions.1.to_string()));
+        async move { tokio::task::spawn_blocking(move || kept::key(&dir, &stem, &[(&rt, &v.0), (&stock, &v.1)], &settings())).await.ok().flatten() }
+    };
+    let folder = Path::new(pro).parent().unwrap_or(Path::new("")).to_path_buf();
+    if let Some(e) = key(folder).await.and_then(|k| kept::get(cache, &k)) { if let Some(fs) = fd::drc(&e.report) { return Ok((fs, e.dropped)) } }
     let free = free_mb();
     if !fd::admit(free, &[], NEED_MB) { return Err(format!("not run: low memory ({free} MB free)")) }
     let dir = cache.join("stock-drc").join(crate::files::kicad::kserve::digest(pro));
@@ -138,18 +148,23 @@ pub async fn stock_drc(cache: &Path, runtime_cli: &str, stock: &Path, pro: &str)
     let r = async {
         let (src, out) = (dir.join("in"), dir.join("project"));
         std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
-        let p = Path::new(pro); let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        for ext in ["kicad_pro", "kicad_pcb", "kicad_dru"] { let f = p.with_extension(ext); if f.is_file() { std::fs::copy(&f, src.join(format!("{stem}.{ext}"))).map_err(|e| e.to_string())?; } }
+        let p = Path::new(pro);
+        for ext in kept::FILES { let f = p.with_extension(ext); if f.is_file() { std::fs::copy(&f, src.join(format!("{stem}.{ext}"))).map_err(|e| e.to_string())?; } }
+        let before = key(src.clone()).await;
         let staged = src.join(format!("{stem}.kicad_pro"));
         let dg = |force: bool| { let mut a: Vec<String> = vec![runtime_cli.into(), "project".into(), "downgrade".into(), "--target".into(), "10.0".into()]; if force { a.push("--force".into()) } a.extend(["-o".into(), out.to_string_lossy().into(), staged.to_string_lossy().into()]); a };
         let mut o = run_cmd(&dg(false)).await?;
         let mut dropped = vec![];
         if !o.status.success() && format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).contains("--force") { dropped = dropped_of(&o); o = run_cmd(&dg(true)).await? }
+        let exported = o.status.success();
         let pcb = out.join(format!("{stem}.kicad_pcb"));
         if !pcb.is_file() { return Err(format!("the export for KiCad 10.0 failed (exit {}){}", o.status.code().unwrap_or(-1), { let l = last_line(&o); if l.is_empty() { l } else { format!(": {l}") } })) }
         let report = dir.join("drc.json");
         let o = run_cmd(&[stock.to_string_lossy().into(), "pcb".into(), "drc".into(), "--format".into(), "json".into(), "--severity-all".into(), "--units".into(), "mm".into(), "-o".into(), report.to_string_lossy().into(), pcb.to_string_lossy().into()]).await?;
-        let fs = fd::drc(&std::fs::read_to_string(&report).unwrap_or_default()).ok_or_else(|| format!("stock kicad-cli DRC failed (exit {}){}", o.status.code().unwrap_or(-1), { let l = last_line(&o); if l.is_empty() { l } else { format!(": {l}") } }))?;
+        let text = std::fs::read_to_string(&report).unwrap_or_default();
+        let fs = fd::drc(&text).ok_or_else(|| format!("stock kicad-cli DRC failed (exit {}){}", o.status.code().unwrap_or(-1), { let l = last_line(&o); if l.is_empty() { l } else { format!(": {l}") } }))?;
+        // kept only when both programs ended well and nothing the key is of changed meanwhile
+        if exported && o.status.success() && before.is_some() && key(src).await == before { kept::put(cache, &before.unwrap_or_default(), &kept::Entry { report: text, dropped: dropped.clone() }) }
         Ok((fs, dropped))
     }.await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -167,7 +182,7 @@ pub async fn check(hub: &std::sync::Arc<crate::hub::Hub>, pro: &str, pcb: &str, 
             None => None,
             Some(_) if rt.cli.is_empty() => Some(Err("not run: no Backplane KiCad to export the project for 10.0".into())),
             Some(_) if fork.is_none() => Some(Err("not run: this KiCad's own DRC is not fresh, so there is nothing to compare".into())),
-            Some((cli, v)) => Some(stock_drc(&hub.cfg.home.join("cache"), &rt.cli, &cli, pro).await.map(|(fs, dropped)| (v.clone(), soften(extra(&fs, fork.unwrap_or(&[])), &dropped)))),
+            Some((cli, v)) => Some(stock_drc(&hub.cfg.home.join("cache"), &rt.cli, &cli, (&rt.version, &v), kept::settings, pro).await.map(|(fs, dropped)| (v.clone(), soften(extra(&fs, fork.unwrap_or(&[])), &dropped)))),
         }
     };
     let (f, mut s) = findings(guard, fills, stock);
@@ -203,7 +218,7 @@ echo '{"coordinate_units":"mm","violations":[{"type":"shorting_items","severity"
         let (cli, v) = find(&rt.join("kicad-cli").to_string_lossy()).await.expect("the stand-in stock cli is found");
         std::env::remove_var("BACKPLANE_STOCK_KICAD_CLI");
         assert_eq!((cli.as_path(), v.as_str()), (stock.as_path(), "10.0.8"));
-        let (fs, dropped) = stock_drc(&r.join("cache"), &rt.join("kicad-cli").to_string_lossy(), &cli, &proj.join("b.kicad_pro").to_string_lossy()).await.unwrap();
+        let (fs, dropped) = stock_drc(&r.join("cache"), &rt.join("kicad-cli").to_string_lossy(), &cli, ("10.99", &v), String::new, &proj.join("b.kicad_pro").to_string_lossy()).await.unwrap();
         assert!(dropped.is_empty());
         let own = vec![v_("clearance", &["a"], (1.0, 2.0))];
         let ex = extra(&fs, &own);
@@ -212,5 +227,38 @@ echo '{"coordinate_units":"mm","violations":[{"type":"shorting_items","severity"
         assert_eq!((f[0].severity.as_str(), f[0].source.as_str()), ("error", SOURCE));
         assert!(!r.join("cache/stock-drc").read_dir().map_or(false, |mut d| d.next().is_some()), "the copy is removed after the run");
         fn v_(rule: &str, u: &[&str], at: (f64, f64)) -> Finding { super::tests::v(rule, "error", u, Some(at)) }
+    }
+    /// The kept report: the stock cli runs again only when something it depends on changed, and only a run that ended well is kept.
+    #[cfg(unix)]
+    #[tokio::test] async fn stockdrc_runs_once_for_the_same_board_and_keeps_only_a_run_that_ended_well() {
+        let t = crate::plat::tmp::dir("stockdrc-kept"); let r: &Path = &t; let p = r.join("p"); std::fs::create_dir_all(&p).unwrap(); std::fs::create_dir_all(r.join("rt")).unwrap(); std::fs::create_dir_all(r.join("st")).unwrap();
+        let script = |f: &str, body: &str| { crate::plat::tmp::exe(&r.join(f), format!("#!/bin/sh\n{body}\n")); };
+        const OUT: &str = r#"while [ $# -gt 1 ]; do [ "$1" = "-o" ] && out=$2; shift; done"#;
+        script("rt/kicad-cli", &format!(r#"{OUT}; mkdir -p "$out"; cp "$(dirname "$1")"/b.kicad_pcb "$out"/"#));
+        let report = r#"{"coordinate_units":"mm","violations":[{"type":"clearance","severity":"error","description":"Clearance violation","items":[{"uuid":"a","description":"Pad","pos":{"x":1.234567,"y":2.0}}]}],"unconnected_items":[],"schematic_parity":[]}"#;
+        let stock = |then: &str| script("st/kicad-cli", &format!("{OUT}; echo x >> '{}'; echo '{report}' > \"$out\"; {then}", r.join("runs").display()));
+        let runs = || std::fs::read_to_string(r.join("runs")).map_or(0, |t| t.lines().count());
+        let write = |ext: &str, t: &str| std::fs::write(p.join(format!("b.{ext}")), t).unwrap();
+        let (cache, rt, st, pro) = (r.join("cache"), r.join("rt/kicad-cli").to_string_lossy().to_string(), r.join("st/kicad-cli"), p.join("b.kicad_pro").to_string_lossy().to_string());
+        let go = |v: &'static str| stock_drc(&cache, &rt, &st, ("10.99", v), String::new, &pro);
+        write("kicad_pro", "{}"); write("kicad_pcb", "(kicad_pcb)"); stock("exit 0");
+        let first = go("10.0.8").await.unwrap(); assert_eq!((first.0.len(), runs()), (1, 1));
+        assert_eq!(go("10.0.8").await.unwrap(), first, "read again, word for word"); assert_eq!(runs(), 1);
+        // each thing it depends on
+        let mut n = 1; let mut again = |what: &str| { n += 1; assert_eq!(runs(), n, "{what}") };
+        write("kicad_pcb", "(kicad_pcb (a))"); go("10.0.8").await.unwrap(); again("the board");
+        write("kicad_pro", r#"{"a":1}"#); go("10.0.8").await.unwrap(); again("the project file");
+        write("kicad_dru", "(version 1)"); go("10.0.8").await.unwrap(); again("rules added");
+        go("10.0.9").await.unwrap(); again("the version"); stock("exit 0 # another build"); go("10.0.9").await.unwrap(); again("the program's file");
+        go("10.0.9").await.unwrap(); assert_eq!(runs(), n);
+        // a damaged entry is run again
+        for f in std::fs::read_dir(cache.join("stock-drc-kept")).unwrap().flatten() { let t = std::fs::read(f.path()).unwrap(); std::fs::write(f.path(), &t[..t.len() - 9]).unwrap() }
+        go("10.0.9").await.unwrap(); n += 1; assert_eq!(runs(), n, "a damaged entry");
+        // never kept: a run that ended with an error, a report that does not parse, a program replaced while it ran, text in the system's fonts
+        let twice = |what: &'static str| { let go = &go; let runs = &runs; async move { let a = runs(); let _ = go("10.0.9").await; let _ = go("10.0.9").await; assert_eq!(runs(), a + 2, "{what}") } };
+        stock("exit 3"); twice("an error").await;
+        stock("echo '{' > \"$out\""); twice("no report").await;
+        stock(&format!("touch -d @$(wc -l < '{}') '{}'", r.join("runs").display(), r.join("rt/kicad-cli").display())); twice("a program changed meanwhile").await;
+        stock("exit 0"); write("kicad_pcb", "(kicad_pcb (font (face \"Arial\")))"); twice("system fonts").await;
     }
 }

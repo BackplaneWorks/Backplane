@@ -114,6 +114,9 @@ and advertises the capability `drc-zone-guard`. Source `stockdrc` ("Stock DRC (s
   should. After a forced export, only a short stays a must-change; anything else becomes a should naming what was dropped. When
   stock ran and added nothing, the warning drops to a note: "Second opinion (stock KiCad 10.0.x DRC on the exported project): no
   additional violations". Stock staying quiet is said as that, never as the board being clean. The copy is removed after the run.
+- The stock report is kept in the hub's cache (review/kept.rs) and read again while everything it depends on is the same: the three
+  files, both KiCad programs, KiCad's path variables, language and footprint tables. Only a run that ended well is kept. A board that
+  draws text with system fonts is checked anew each time.
 - With `drc-zone-guard` present the warning and the note go; the stock cross-check still runs when stock is installed.
 
 Measured: Hubble_DK copy, bp.13 test build against stock 10.0.7, 534 vs 564 violations, no extras (the export dropped the custom
