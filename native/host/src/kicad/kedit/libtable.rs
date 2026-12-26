@@ -688,7 +688,8 @@ pub async fn run(c: &dyn Call, doc_path: &str, spec: &Value, board: bool) -> Res
                 }
                 return Ok(out);
             }
-            Err(e) if is_ipc_unsupported(&e) => {}
+            // (a KiCad before 10.99.0-bp.17.4 has the commands, but no `plugin_type` in the entry: nothing was sent, the file names the type)
+            Err(e) if is_ipc_unsupported(&e) || e.contains("unknown field \"plugin_type\"") => {}
             Err(e) => return Err(e),
         }
     }
@@ -782,6 +783,31 @@ mod tests {
                 }
                 Err(format!("unexpected call {ty}"))
             })
+        }
+    }
+
+    /// KiCad 10.99.0-bp.17.2 and older: the table commands are there, an entry's `plugin_type` is not, and the whole message is refused.
+    #[tokio::test]
+    async fn an_entry_an_older_kicad_has_no_type_for_is_written_to_the_file() {
+        struct Older(MockCall);
+        impl Call for Older {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    if !msg["entry"]["plugin_type"].is_null() {
+                        return Err(format!("KiCad answered AS_BAD_REQUEST: bad message for {ty}: .kiapi.common.types.LibraryTableEntry: unknown field \"plugin_type\" (not in this KiCad API description; known: nickname, uri)"));
+                    }
+                    self.0.call(ty, msg).await
+                })
+            }
+        }
+        let tmp = crate::plat::tmp::dir("libtable-older");
+        let doc = tmp.path().join("b.kicad_pcb").to_string_lossy().into_owned();
+        let k = Older(MockCall::new(true));
+        for (action, uri) in [("add", "${KIPRJMOD}/A.pretty"), ("update", "${KIPRJMOD}/B.pretty"), ("upsert", "${KIPRJMOD}/C.pretty")] {
+            let out = run(&k, &doc, &json!({"action": action, "kind": "footprint", "scope": "project", "name": "Mine", "uri": uri}), true).await.unwrap();
+            assert_eq!(out["via"], "file+reload", "{out}");
+            let table = std::fs::read_to_string(tmp.path().join("fp-lib-table")).unwrap();
+            assert!(table.contains(uri) && table.contains("KiCad"), "{table}");
         }
     }
 

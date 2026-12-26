@@ -1448,9 +1448,6 @@ fn apply_board_field_wrapper(
         &mut set_text,
         &mut moved,
     )?;
-    if moved {
-        f["allow_auto_place"] = json!(false);
-    }
     if let Some(b) = set_visible {
         f["visible"] = json!(b);
     }
@@ -2209,6 +2206,43 @@ mod tests {
         assert!(good["results"].as_array().unwrap().iter().all(|x| x["warnings"].is_null()), "{good}");
         assert_eq!(good["results"][0]["updated"][0]["dnp"], true);
         assert_eq!(good["results"][1]["updated"][0]["size"], json!([2.5, 2.5]));
+    }
+    /// A part's text on a board moves: KiCad's board field has no `allow_auto_place` (a schematic's has), and a message with a key KiCad
+    /// does not know is refused whole.
+    #[tokio::test]
+    async fn moving_a_parts_text_sends_only_what_a_board_field_has() {
+        struct Strict(Value);
+        impl Call for Strict {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> super::super::Fut<'a> {
+                Box::pin(async move {
+                    Ok(match ty.rsplit('.').next().unwrap() {
+                        "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"path": "/p"}}]}),
+                        "BeginCommit" => json!({"id": {"value": "c1"}}),
+                        "GetItems" if msg["types"][0] == "KOT_PCB_FOOTPRINT" => json!({"items": [self.0.clone()]}),
+                        "GetItems" => json!({"items": []}),
+                        "UpdateItems" => {
+                            // kiapi.board.types.Field
+                            for field in ["reference_field", "value_field"] {
+                                for k in msg["items"][0][field].as_object().into_iter().flatten().map(|(k, _)| k.as_str()) {
+                                    if !["id", "name", "text", "visible", "custom_properties"].contains(&k) {
+                                        return Err(format!("KiCad answered AS_BAD_REQUEST: bad message: unknown field {k:?} in {field}"));
+                                    }
+                                }
+                            }
+                            json!({"updated_items": [{"status": {"code": "ISC_OK"}, "item": msg["items"][0].clone()}]})
+                        }
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+        for (op, at) in [
+            (json!({"move": {"ref": "Q1", "field": "Reference"}, "by": [0, -1]}), json!([100.0, 47.0])),
+            (json!({"set": {"ref": "Q1", "field": "Value"}, "at": [101, 53]}), json!([101.0, 53.0])),
+        ] {
+            let out = run(&Strict(sample_fp_with_pads()), "/p/b.kicad_pcb", &json!({"ops": [op]})).await.unwrap();
+            assert_eq!(out["results"][0]["updated"][0]["at"], at, "{out}");
+        }
     }
     #[test]
     fn unkept_names_only_what_stayed_as_it_was() {
