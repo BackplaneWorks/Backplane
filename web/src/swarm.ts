@@ -12,6 +12,7 @@ import { ChatFeed } from "./chat-feed";
 import { el } from "./dom";
 import { preparePostImage, type PostImage } from "./image-upload";
 import { Pictures } from "./picture-again";
+import { showSmallPicture } from "./small-picture";
 import { ImageUrlCache } from "./snapshot-cache";
 import { t, trs } from "./i18n";
 import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
@@ -371,7 +372,7 @@ export class SwarmView {
     this.renderBoard();
   }
   private postEls = new Map<string, { sig: string; el: HTMLElement }>();
-  private postPictures = new Pictures(new ImageUrlCache());
+  private postPictures = new Pictures(new ImageUrlCache(), showSmallPicture);
 
   private pollTimer: number | null = null;
   private loadingGen = -1;
