@@ -10,6 +10,36 @@ use std::sync::Arc;
 pub enum Funnel { Deliver, Filed(Result<(), String>), Tee }
 pub type Origin = (String, String, String);
 
+/// Compact visibility rules for a single `caller` snapshotted from the mailroom,
+/// letting `thread_page` filter in one `model.read` pass without cloning all thread IDs.
+#[derive(Default)]
+pub struct VisibilityFilter {
+    /// Mail run IDs explicitly visible to `caller` (e.g. live runs of `caller`'s own bot).
+    pub allow_runs: std::collections::HashSet<String>,
+    /// Non-`is_mail_run_id` threads explicitly hidden from `caller` (e.g. private back-office or custom-named runs).
+    pub deny_extra: std::collections::HashSet<String>,
+}
+
+impl VisibilityFilter {
+    #[inline]
+    pub fn is_visible(&self, id: &str) -> bool {
+        if !self.allow_runs.is_empty() && self.allow_runs.contains(id) {
+            return true;
+        }
+        if !self.deny_extra.is_empty() && self.deny_extra.contains(id) {
+            return false;
+        }
+        !crate::state::is_mail_run_id(id)
+    }
+
+    #[inline]
+    pub fn needs_private_check(&self, id: &str) -> bool {
+        id.starts_with("mailcoord-")
+            && !self.allow_runs.contains(id)
+            && !self.deny_extra.contains(id)
+    }
+}
+
 pub trait Mailroom: Send + Sync {
     /// `extra`: the producer's acknowledgements, committed with the delivery or the header; `r`: the reference the mail is filed under
     fn funnel<'a>(&'a self, role: &'a str, to: &'a str, msg: &'a str, text: &'a str, origin: &'a Origin, r: &'a str, extra: &'a [Value]) -> Fut<'a, Funnel>;
@@ -34,6 +64,11 @@ pub trait Mailroom: Send + Sync {
             }
             out
         })
+    }
+    /// Snapshot compact visibility rules for `caller` under a single mailroom read lock,
+    /// avoiding cloning all model thread IDs. Returns `None` for test doubles that only implement `hidden`/`filter_visible`.
+    fn visibility_for<'a>(&'a self, _caller: &'a str) -> Fut<'a, Option<VisibilityFilter>> {
+        Box::pin(async { None })
     }
     /// the thread a launch from `thread` is made as (a back office launches as its owner)
     fn launcher<'a>(&'a self, thread: &'a str) -> Fut<'a, String>;

@@ -161,6 +161,35 @@ pub(crate) fn finalize_threads_json(rows: Vec<ListRow>, mut snap: ThreadsJsonSna
     out
 }
 
+/// Allocation-free ASCII case-insensitive substring check (`needle_lower` is already lowercased),
+/// falling back to Unicode `to_lowercase()` when either side contains non-ASCII bytes.
+#[inline]
+fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() { return true }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let hb = haystack.as_bytes();
+        let nb = needle_lower.as_bytes();
+        if nb.len() > hb.len() { return false }
+        let first = nb[0];
+        let last = hb.len() - nb.len();
+        let mut i = 0;
+        while i <= last {
+            if hb[i].to_ascii_lowercase() == first
+                && hb[i + 1..i + nb.len()]
+                    .iter()
+                    .zip(&nb[1..])
+                    .all(|(a, b)| a.to_ascii_lowercase() == *b)
+            {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
 impl Agents {
     pub fn seq_n(&self) -> u64 { self.seq() }
     pub fn gen_of(&self, thread: &str) -> Option<String> { self.gens.lock().unwrap().get(thread).cloned() }
@@ -219,48 +248,135 @@ impl Agents {
         let page = mcp::page::Page::new(args);
         let query = sv(args, "query").trim().to_lowercase();
         let turn = sv(args, "turn").trim();
-        let scope = |id: &str, t: &crate::model::ThreadMeta| {
-            !t.deleted && project.map_or(!t.project.is_empty(), |p| t.project == p)
+        let want_settled = args["settled"] == true;
+        let matches_filter = |id: &str, t: &crate::model::ThreadMeta| {
+            !t.deleted
+                && project.map_or(!t.project.is_empty(), |p| t.project == p)
                 && (!caller.is_empty() || !crate::state::is_mail_run_id(id))
+                && (turn.is_empty() || turn == t.turn)
+                && (query.is_empty()
+                    || contains_ci(id, &query)
+                    || contains_ci(&t.title, &query))
         };
-        // The mailroom filters IDs before counting or selecting a page. Never
-        // await its lock while holding the model, or reveal hidden matches.
-        let visible = if let Some(room) = self.mailroom() {
-            let ids = {
-                let m = self.hub.model().await;
-                m.threads.iter().filter(|(id, t)| scope(id, t)).map(|(id, _)| id.clone()).collect()
-            };
-            Some(room.filter_visible(caller, ids).await)
-        } else { None };
+        // Snapshot visibility rules before reading the model: never hold model.read across mailroom/world awaits.
+        enum Vis {
+            Filter(crate::agents::mailroom::VisibilityFilter),
+            Ids(Vec<String>),
+            NoMailroom,
+        }
+        let room_opt = self.mailroom();
+        let mut vis = if let Some(ref room) = room_opt {
+            if let Some(f) = room.visibility_for(caller).await {
+                Vis::Filter(f)
+            } else {
+                // Fallback for test doubles that only override `hidden`/`filter_visible`:
+                // apply scope + turn + query before cloning IDs.
+                let ids = {
+                    let m = self.hub.model().await;
+                    m.threads
+                        .iter()
+                        .filter(|(id, t)| matches_filter(id, t))
+                        .map(|(id, _)| id.clone())
+                        .collect()
+                };
+                Vis::Ids(room.filter_visible(caller, ids).await)
+            }
+        } else {
+            Vis::NoMailroom
+        };
         // Read before the model: the two locks are never held together.
-        let resting: std::collections::HashSet<String> = if args["settled"] == true { Default::default() } else {
+        // Invert the snapshot when `settled` is false: collect only the small active/non-resting set
+        // (~hundreds) instead of cloning ~14,000 settled/archived IDs.
+        let (has_resting, active_ids): (bool, std::collections::HashSet<String>) = if want_settled {
+            (false, Default::default())
+        } else {
             let w = self.world().await;
-            w.threads.iter().filter(|(id, t)| (t.settled || t.archived) && project.map_or(true, |p| t.project == p)
-                && !w.bg_nonempty.contains_key(*id) && !w.watch_nonempty.contains_key(*id)).map(|(id, _)| id.clone()).collect()
+            let mut any_resting = false;
+            let mut active = std::collections::HashSet::new();
+            for (id, t) in &w.threads {
+                if !project.map_or(true, |p| t.project == p) {
+                    continue;
+                }
+                if (!t.settled && !t.archived)
+                    || w.bg_nonempty.contains_key(id.as_str())
+                    || w.watch_nonempty.contains_key(id.as_str())
+                {
+                    active.insert(id.clone());
+                } else {
+                    any_resting = true;
+                }
+            }
+            (any_resting, active)
         };
-        let (total, hidden, rows) = {
-            let m = self.hub.model().await;
-            let mut hits: Vec<_> = match &visible {
-                Some(ids) => ids.iter().filter_map(|id| m.threads.get(id).map(|t| (id, t))).collect(),
-                None => m.threads.iter().filter(|(id, _)| !crate::state::is_mail_run_id(id)).collect(),
+        let (total, hidden, rows) = loop {
+            let mut private_check: Vec<String> = Vec::new();
+            let res = {
+                let m = self.hub.model().await;
+                let mut hits: Vec<(&String, &crate::model::ThreadMeta)> = match &vis {
+                    Vis::Filter(f) => {
+                        let mut v = Vec::new();
+                        for (id, t) in &m.threads {
+                            if !matches_filter(id, t) {
+                                continue;
+                            }
+                            if f.needs_private_check(id) {
+                                private_check.push(id.clone());
+                            } else if f.is_visible(id) {
+                                v.push((id, t));
+                            }
+                        }
+                        v
+                    }
+                    Vis::Ids(ids) => ids
+                        .iter()
+                        .filter_map(|id| m.threads.get(id).filter(|t| matches_filter(id, t)).map(|t| (id, t)))
+                        .collect(),
+                    Vis::NoMailroom => m
+                        .threads
+                        .iter()
+                        .filter(|(id, t)| !crate::state::is_mail_run_id(id) && matches_filter(id, t))
+                        .collect(),
+                };
+                if !private_check.is_empty() {
+                    None
+                } else {
+                    let matched = hits.len();
+                    if has_resting {
+                        hits.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(*id));
+                    }
+                    let total = hits.len();
+                    // Partition at both page boundaries. Only sort and clone the selected metadata.
+                    let cmp = |a: &(&String, &crate::model::ThreadMeta), b: &(&String, &crate::model::ThreadMeta)| {
+                        b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0))
+                    };
+                    let start = page.offset.min(total);
+                    if start > 0 && start < total { hits.select_nth_unstable_by(start, cmp); }
+                    let window = &mut hits[start..];
+                    if window.len() > page.limit { window.select_nth_unstable_by(page.limit, cmp); }
+                    let end = window.len().min(page.limit);
+                    let window = &mut window[..end];
+                    window.sort_unstable_by(cmp);
+                    Some((total, matched - total, window.iter().map(|(id, t)| ListRow::from_meta(id, t)).collect()))
+                }
             };
-            hits.retain(|(id, t)| scope(id, t) && (turn.is_empty() || turn == t.turn)
-                && (query.is_empty() || id.to_lowercase().contains(&query) || t.title.to_lowercase().contains(&query)));
-            let matched = hits.len();
-            hits.retain(|(id, t)| t.turn == "running" || t.pending > 0 || !resting.contains(*id));
-            let total = hits.len();
-            // Partition at both page boundaries. Only sort and clone the selected metadata.
-            let cmp = |a: &(&String, &crate::model::ThreadMeta), b: &(&String, &crate::model::ThreadMeta)| {
-                b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0))
-            };
-            let start = page.offset.min(total);
-            if start > 0 && start < total { hits.select_nth_unstable_by(start, cmp); }
-            let window = &mut hits[start..];
-            if window.len() > page.limit { window.select_nth_unstable_by(page.limit, cmp); }
-            let end = window.len().min(page.limit);
-            let window = &mut window[..end];
-            window.sort_unstable_by(cmp);
-            (total, matched - total, window.iter().map(|(id, t)| ListRow::from_meta(id, t)).collect())
+            if let Some(done) = res {
+                break done;
+            }
+            // Rare path: resolve only the handful of `mailcoord-*` private back-office candidates off `model.read`.
+            if let (Some(room), Vis::Filter(f)) = (&room_opt, &mut vis) {
+                let kept: std::collections::HashSet<String> = room
+                    .filter_visible(caller, private_check.clone())
+                    .await
+                    .into_iter()
+                    .collect();
+                for id in private_check {
+                    if kept.contains(&id) {
+                        f.allow_runs.insert(id);
+                    } else {
+                        f.deny_extra.insert(id);
+                    }
+                }
+            }
         };
         let rows = self.threads_json(rows).await;
         let mut body = page.answer("threads", total, rows, |row| json!({
