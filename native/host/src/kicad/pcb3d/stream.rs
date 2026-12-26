@@ -40,8 +40,12 @@ fn plot_for(b: &Board, layers: &[super::Layer], budget: usize, most: usize) -> (
     let whole = plot(layers);
     if b.silk.is_empty() || whole.solid.as_ref().is_none_or(|s| s.n as usize <= most) { return (whole, Without::Nothing) }
     let (light, without) = lighter(b);
-    (plot(&mesh::layers_within(&light, budget)), without)
+    let mut p = plot(&mesh::layers_within(&light, budget));
+    if let Some(s) = p.solid.as_mut() { s.without = word(without) }
+    (p, without)
 }
+/// What the apps are told of it (the model's `without`), for them to say in the person's language.
+fn word(w: Without) -> &'static str { match w { Without::Nothing => "", Without::Lettering => "lettering", Without::Silkscreen => "silkscreen" } }
 /// What the 3D view says of a board drawn without something ("" for one drawn whole).
 pub fn without_note(w: Without) -> &'static str {
     match w { Without::Nothing => "", Without::Lettering => "This board is very large: its lettering is left out in 3D", Without::Silkscreen => "This board is very large: its silkscreen is left out in 3D" }
@@ -161,7 +165,7 @@ fn read_kept(b: &[u8]) -> Option<(super::super::plot::Solid, (f64, f64), Without
     let (n, bx) = (u(4), std::array::from_fn(|k| u(8 + 4 * k)));
     // (one kept whole by an older hub that no app takes is made again)
     if n == 0 || (without == Without::Nothing && n as usize > APPS_TRIS) { return None }
-    Some((super::super::plot::Solid { n, b: bx, d: b[48..].to_vec(), faces: vec![] }, (f(32), f(40)), without))
+    Some((super::super::plot::Solid { n, b: bx, d: b[48..].to_vec(), faces: vec![], without: word(without) }, (f(32), f(40)), without))
 }
 /// The newest `keep` kept boards stay.
 fn prune_kept(dir: &Path, keep: usize) {
@@ -599,8 +603,11 @@ mod tests {
         let whole = solid::plot(solid::of(&super::super::glbw::tris(&layers))); let n = bytes(&whole).0 as usize;
         let (same, w) = plot_for(&b, &layers, mesh::MOST_TRIS, n); assert_eq!((bytes(&same), w), (bytes(&whole), Without::Nothing));
         let (less, w) = plot_for(&b, &layers, mesh::MOST_TRIS, n - 1); assert_eq!(w, Without::Lettering); assert!(bytes(&less).0 < bytes(&whole).0);
+        // the apps are told on the model itself, also when it is read back; a board drawn whole says nothing
+        let told = |p: &Plot| p.solid.as_ref().unwrap().without; assert_eq!((told(&whole), told(&less)), ("", "lettering"));
         assert_eq!(bytes(&less), bytes(&solid::plot(solid::of(&super::super::glbw::tris(&mesh::layers(&light))))));
         for w in [Without::Nothing, Without::Lettering, Without::Silkscreen] { assert_eq!(read_kept(&write_kept(less.solid.as_ref().unwrap(), (1.0, 2.0), w)).unwrap().2, w); }
+        assert_eq!(read_kept(&write_kept(less.solid.as_ref().unwrap(), (1.0, 2.0), Without::Silkscreen)).unwrap().0.without, "silkscreen");
         let mut big = less.solid.clone().unwrap(); big.n = APPS_TRIS as u32 + 1;
         assert!(read_kept(&write_kept(&big, (1.0, 2.0), Without::Nothing)).is_none()); assert!(read_kept(&write_kept(&big, (1.0, 2.0), Without::Lettering)).is_some());
         assert_eq!(too_large(APPS_TRIS as u64), None);

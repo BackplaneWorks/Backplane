@@ -7288,3 +7288,5 @@ hub.halt.next.itself = sigue por sí solo cuando haya espacio
 hub.halt.resumed.itself = Reanudado por sí solo
 settings.memory.resume = Reanudar tras una parada por memoria
 settings.memory.resume.note = Si la memoria que comparten todos los agentes estaba llena, el hilo detenido sigue por sí solo cuando haya espacio. Esto consume tu cuota de agentes.
+gpui.c.solid.large.lettering = Esta placa es muy grande: en 3D se omiten sus textos
+gpui.c.solid.large.silkscreen = Esta placa es muy grande: en 3D se omite su serigrafía
