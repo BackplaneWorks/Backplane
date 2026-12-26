@@ -39,7 +39,8 @@ type Waiting = Arc<StdMutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
 pub struct Client {
     child: StdMutex<Option<Child>>,
-    stdin: tokio::sync::Mutex<ChildStdin>,
+    /// None: the child was asked to end (`close`)
+    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     waiting: Waiting,
     next: AtomicU64,
     gone: Arc<AtomicBool>,
@@ -55,7 +56,9 @@ const MAX_LINE: usize = 64 << 20; // a screenshot's base64 rides in one line
 
 impl Client {
     /// Starts the child and does the MCP handshake. Err: why it could not be started or did not answer.
-    pub async fn start(s: &Spawn, init_budget: Duration) -> Result<Client, String> {
+    pub async fn start(s: &Spawn, init_budget: Duration) -> Result<Client, String> { Self::start_with(s, init_budget, |_| {}).await }
+    /// [`Client::start`], with a last word on the command (a render's child ends with the hub).
+    pub async fn start_with(s: &Spawn, init_budget: Duration, last: impl FnOnce(&mut tokio::process::Command)) -> Result<Client, String> {
         let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &s.program);
         c.args(args(s)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         // 0.67 defaults to a small core list. Keep save, open, export and the rest discoverable too.
@@ -64,6 +67,7 @@ impl Client {
         c.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("SOLIDCRAFT_CONTROL_PORT");
         for (k, v) in &s.env { c.env(k, v); }
         if let Mode::Bridged { token, .. } = &s.mode { c.env("SOLIDCRAFT_CONTROL_TOKEN", token); }
+        last(&mut c);
         // (a program written a moment ago, an install just unpacked, can be "text file busy" while another thread forks: tried again)
         let mut tries = 0;
         let mut child = loop { match c.spawn() {
@@ -90,7 +94,7 @@ impl Client {
             let mut r = BufReader::new(stderr).lines();
             while let Ok(Some(l)) = r.next_line().await { let mut s = e.lock().unwrap(); s.push_str(&l); s.push('\n'); if s.len() > STDERR_KEEP { let cut = s.len() - STDERR_KEEP; let cut = (cut..s.len()).find(|i| s.is_char_boundary(*i)).unwrap_or(s.len()); s.drain(..cut); } }
           }); }
-        let mut cl = Client { program: s.program.clone(), child: StdMutex::new(Some(child)), stdin: tokio::sync::Mutex::new(stdin), waiting, next: AtomicU64::new(1), gone, stderr: errs, mode: s.mode.clone(), instructions: String::new() };
+        let mut cl = Client { program: s.program.clone(), child: StdMutex::new(Some(child)), stdin: tokio::sync::Mutex::new(Some(stdin)), waiting, next: AtomicU64::new(1), gone, stderr: errs, mode: s.mode.clone(), instructions: String::new() };
         let init = cl.request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"backplane","version":crate::build_version::VERSION}}), init_budget).await
             .map_err(|e| format!("the SolidCraft MCP server did not start: {}", say(&e)))?;
         cl.instructions = init.pointer("/instructions").and_then(Value::as_str).unwrap_or("").to_string();
@@ -101,6 +105,7 @@ impl Client {
     async fn write(&self, v: &Value) -> Result<(), CallErr> {
         let mut line = v.to_string(); line.push('\n');
         let mut w = self.stdin.lock().await;
+        let Some(w) = w.as_mut() else { return Err(CallErr::Exited(self.stderr_tail())) };
         if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() { return Err(CallErr::Exited(self.stderr_tail())) }
         Ok(())
     }
@@ -131,6 +136,13 @@ impl Client {
     }
     pub fn alive(&self) -> bool { !self.gone.load(Ordering::SeqCst) }
     pub fn stderr_tail(&self) -> String { let s = self.stderr.lock().unwrap(); let t: Vec<&str> = s.lines().rev().take(6).collect(); t.into_iter().rev().collect::<Vec<_>>().join("\n") }
+    /// Lets the child end by itself (its input ends), and kills it when it has not in `limit`.
+    pub async fn close(&self, limit: Duration) {
+        self.gone.store(true, Ordering::SeqCst);
+        drop(self.stdin.lock().await.take());
+        let child = self.child.lock().unwrap().take();
+        if let Some(mut c) = child { if tokio::time::timeout(limit, c.wait()).await.is_err() { crate::proc::kill_and_reap(c) } }
+    }
     /// Kills the child (a stalled kernel never ends by itself) and reaps it.
     pub fn kill(&self) { if let Some(c) = self.child.lock().unwrap().take() { crate::proc::kill_and_reap(c) } self.gone.store(true, Ordering::SeqCst); self.waiting.lock().unwrap().clear(); }
 }
