@@ -415,9 +415,9 @@ async fn untouched_step_import_allows_bridged_open_and_edited_import_blocks_it()
 async fn idle(s: &Session, turn: bool) -> session::Idle { s.close_idle(Duration::ZERO, |_| async move { turn }).await }
 
 #[test]
-fn an_idle_time_of_zero_means_never() {
-    assert_eq!(session::idle_from(None), Some(Duration::from_secs(1800))); assert_eq!(session::idle_from(Some("x")), Some(Duration::from_secs(1800)));
-    assert_eq!(session::idle_from(Some("8")), Some(Duration::from_secs(8))); assert_eq!(session::idle_from(Some("0")), None);
+fn an_unused_program_is_closed_only_when_a_time_is_set() {
+    for never in [None, Some("0"), Some(""), Some("x"), Some("-5")] { assert_eq!(session::idle_from(never), None, "{never:?}") }
+    assert_eq!(session::idle_from(Some("8")), Some(Duration::from_secs(8)));
 }
 
 #[tokio::test]
@@ -446,7 +446,7 @@ async fn a_program_in_use_or_with_something_to_lose_is_not_ended() {
     let f = r.opened().await; let s = Arc::new(r.s); let state = &r.state;
     wait(idle(&s, true).await);
     { let _using = s.using("t1"); wait(idle(&s, false).await); }
-    wait(s.close_idle(Duration::from_secs(1800), |_| async { if true { panic!("asked too early") } true }).await);
+    wait(s.close_idle(Duration::from_secs(600), |_| async { if true { panic!("asked too early") } true }).await);
     s.close_idle(Duration::ZERO, |t| async move { assert_eq!(t, ["t1"]); true }).await;
     for flag in ["dirty", "works", "inspect_fail"] { std::fs::write(state.join(flag), "").unwrap(); wait(idle(&s, false).await); std::fs::remove_file(state.join(flag)).unwrap(); }
     // the file is not the one the program knows: its state may be the only copy

@@ -149,7 +149,8 @@ impl Cad {
         }).clone()
     }
 
-    /// Closes this session's headless program once nobody uses it (`Session::close_idle`). One watcher while there is a program, none after.
+    /// Closes this session's headless program once nobody uses it (`Session::close_idle`), when a time is set for that; else nothing
+    /// watches it (`session::idle_limit`). One watcher while there is a program, none after.
     fn watch(&self, s: &Arc<Session>) {
         let Some(limit) = session::idle_limit() else { return };
         if !s.watch() { return }
