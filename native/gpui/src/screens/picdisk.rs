@@ -9,7 +9,8 @@ use std::{collections::VecDeque, fs::File, io::{Read, Seek, SeekFrom, Write}, pa
 pub const DISK_BYTES: u64 = 256 << 20;
 const MAX_ITEMS: usize = 2048;
 
-struct Item { key: String, at: u64, len: usize }
+/// `own`: this window uploaded it, so the hub has nothing newer to give (`name`).
+struct Item { key: String, at: u64, len: usize, own: bool }
 pub struct Disk { file: Option<File>, cap: u64, next: u64, items: VecDeque<Item> }
 
 impl Default for Disk {
@@ -35,6 +36,14 @@ impl Disk {
         if f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut b)).is_err() { self.items.remove(i); return None }
         Some(b)
     }
+    /// What was kept under `from` before its address was known gets it: a picture this window uploaded.
+    pub fn name(&mut self, from: &str, to: &str) {
+        if !self.items.iter().any(|x| x.key == from) { return }
+        self.items.retain(|x| x.key != to);
+        for x in self.items.iter_mut().filter(|x| x.key == from) { x.key = to.into(); x.own = true; }
+    }
+    pub fn own(&self, key: &str) -> bool { self.items.iter().any(|x| x.key == key && x.own) }
+    pub fn forget(&mut self, key: &str) { self.items.retain(|x| x.key != key); }
     pub fn put(&mut self, key: &str, bytes: &[u8]) {
         let len = bytes.len() as u64;
         self.items.retain(|x| x.key != key);
@@ -45,7 +54,7 @@ impl Disk {
         if f.seek(SeekFrom::Start(at)).and_then(|_| f.write_all(bytes)).is_err() { return }
         self.next = at + len;
         if self.items.len() >= MAX_ITEMS { self.items.pop_front(); }
-        self.items.push_back(Item { key: key.into(), at, len: bytes.len() });
+        self.items.push_back(Item { key: key.into(), at, len: bytes.len(), own: false });
     }
     #[cfg(test)] fn on_disk(&self) -> u64 { self.file.as_ref().map_or(0, |f| f.metadata().unwrap().len()) }
 }

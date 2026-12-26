@@ -3,7 +3,7 @@
 //! window repaints while any is loading (glue.rs). The credential travels in `Authorization: Bearer` and is never logged.
 use super::attach::Target;
 use gpui::{actions, prelude::*, *};
-use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, net::TcpStream, sync::{Arc, Condvar, Mutex}, time::Duration};
+use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, net::TcpStream, sync::{mpsc, Arc, Condvar, Mutex}, time::Duration};
 
 pub const MAX_BYTES: usize = 24 << 20;
 /// What the cache may hold, counted as drawn (width x height x 4: GPUI keeps each image decoded, and again in its texture atlas), and how
@@ -70,8 +70,10 @@ impl State {
 /// Shared by the render and the fetch workers.
 #[derive(Clone, Default)]
 pub struct Images { s: Arc<(Mutex<State>, Condvar)>,
-    /// opened by the first picture kept; only the fetch threads touch it
-    disk: Arc<Mutex<Option<super::picdisk::Disk>>> }
+    /// opened by the first picture kept; only the fetch and upload threads touch it
+    disk: Arc<Mutex<Option<super::picdisk::Disk>>>,
+    /// uploaded pictures no message has shown yet, by their name on disk
+    sent: Arc<Mutex<HashMap<String, Held>>> }
 
 /// The image format by its first bytes; None for anything else (a hub error page is not an image).
 pub fn sniff(b: &[u8]) -> Option<ImageFormat> {
@@ -152,18 +154,22 @@ pub fn shrink_and_decode(img: Arc<Image>, side: u32) -> (Arc<Image>, Option<Arc<
         return (img, painted);
     }
     let Ok(full) = image::load_from_memory(&img.bytes) else { return (img, None) };
+    let (small, painted) = shrink_decoded(full, side);
+    (small.unwrap_or(img), Some(painted))
+}
+/// `shrink_and_decode` for a picture decoded already.
+fn shrink_decoded(full: image::DynamicImage, side: u32) -> (Option<Arc<Image>>, Arc<RenderImage>) {
     let mut small = smaller(full, side);
     let mut out = Vec::new();
     let enc = image::codecs::png::PngEncoder::new_with_quality(&mut out, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
     use image::ImageEncoder;
     let shrunk = if enc.write_image(small.as_raw(), small.width(), small.height(), image::ExtendedColorType::Rgba8).is_ok() {
-        Arc::new(Image::from_bytes(ImageFormat::Png, out))
+        Some(Arc::new(Image::from_bytes(ImageFormat::Png, out)))
     } else {
-        img
+        None
     };
     for px in small.chunks_exact_mut(4) { px.swap(0, 2); }
-    let painted = Some(Arc::new(RenderImage::new(vec![image::Frame::new(small)])));
-    (shrunk, painted)
+    (shrunk, Arc::new(RenderImage::new(vec![image::Frame::new(small)])))
 }
 /// `full` with a longest side of `side`, by the image crate's CatmullRom filter (small text stays readable) at about a tenth of its time:
 /// whole rows are summed first, which the compiler turns into vector code.
@@ -306,6 +312,24 @@ fn announced(head: &[u8]) -> Option<usize> {
 }
 /// A URL whose picture never changes: a message's picture (the hub's copy from when the message came, host files/mimg.rs) and a blob, named by its hash.
 fn fixed(url: &str) -> bool { url.starts_with("/message-image?") || url.starts_with("/blob/") }
+/// Where the hub serves an uploaded file, spelled as it spells it (host present/thread.rs `chip`). Spelled otherwise by some hub, its picture is
+/// only fetched.
+fn uploaded_url(path: &str) -> String {
+    /* i18n-ok: a URL */ format!("/img?path={}", path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/.-_".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>())
+}
+fn small_key(key: &str, most: (u32, u32)) -> String { format!("{key}#{}x{}", most.0, most.1) }
+/// A thread of the window's own makes pictures: the poll draws them as it does those the hub sends. Dropped, it ends.
+pub struct Making(Images);
+impl Making {
+    /// One can be drawn.
+    pub fn made(&self) { if let Ok(mut st) = self.0.s.0.lock() { st.done += 1; } }
+}
+impl Drop for Making {
+    fn drop(&mut self) { if let Ok(mut st) = self.0.s.0.lock() { st.jobs = st.jobs.saturating_sub(1); st.done += 1; } }
+}
+/// A picture this window uploads, kept on disk with the copy a thread shows until the hub says where it is (`uploaded`).
+/// `kept`: it ends when both are written.
+pub struct Held { key: String, most: (u32, u32), kept: mpsc::Receiver<()> }
 /// The name a thread's picture has in the cache: beside the whole one of the same URL, which a file's viewer or a document shows.
 pub fn shown_key(url: &str) -> String { format!("{url}#shown") }
 /// The longest side of a `w` x `h` picture made to fit `most`.
@@ -484,16 +508,50 @@ impl Images {
     }
     fn on_disk(&self, key: &str) -> Option<Vec<u8>> { self.disk.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(key) }
     fn to_disk(&self, key: &str, bytes: &[u8]) { self.disk.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().put(key, bytes) }
+    pub fn making(&self) -> Making { if let Ok(mut st) = self.s.0.lock() { st.jobs += 1; } Making(self.clone()) }
+    /// Keep a picture that is being uploaded, named `id`; `pic`: it decoded, when it had to be. `at_work` is called before the work begins.
+    pub fn hold(&self, id: &str, img: &Image, pic: Option<image::DynamicImage>, at_work: impl FnOnce(Held)) {
+        let most = self.s.0.lock().map_or((1, 1), |st| st.shown_box());
+        let (key, (_done, kept)) = (format!("upload:{id}"), mpsc::channel());
+        at_work(Held { key: key.clone(), most, kept });
+        self.to_disk(&key, &img.bytes);
+        if let (Some(pic), ImageFormat::Png | ImageFormat::Jpeg) = (pic, img.format) {
+            let from = (pic.width(), pic.height()); let side = side_in(from, most);
+            if from.0.max(from.1) > side {
+                if let Some(small) = shrink_decoded(pic, side).0 { self.to_disk(&small_key(&key, most), &pack(&sha256(&img.bytes), from, &small.bytes)); }
+            }
+        }
+    }
+    /// The hub has it as the file `path`: the message that carries it asks for nothing.
+    pub fn uploaded(&self, t: &Target, held: Held, path: &str) {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).insert(format!("{}{}", t.base(), uploaded_url(path)), held);
+    }
+    pub fn not_uploaded(&self, held: Held) { self.name(held, None) }
+    /// Once `held` is written: its name on disk is `to`, or it goes.
+    fn name(&self, held: Held, to: Option<&str>) {
+        let _ = held.kept.recv();
+        let mut disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+        let disk = disk.get_or_insert_default();
+        let whole = |k: &str, _: (u32, u32)| k.to_string();
+        for of in [whole as fn(&str, (u32, u32)) -> String, small_key] {
+            let from = of(&held.key, held.most);
+            match to { Some(to) => disk.name(&from, &of(to, held.most)), None => disk.forget(&from) }
+        }
+    }
+    /// The picture at `url` cannot be another one by now, or is the one this window put there.
+    fn settled(&self, key: &str, url: &str) -> bool { fixed(url) || self.disk.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|d| d.own(key)) }
     /// A thread's picture no larger than `most`, from the disk: the smaller copy made last time, else made from the file. The hub is asked first
-    /// whether the file changed unless it cannot have (`fixed`); a new one is fetched and kept.
+    /// whether the file changed unless it cannot have (`settled`); a new one is fetched and kept.
     fn kept(&self, t: &Target, url: &str, most: (u32, u32)) -> Option<Made> {
         let key = format!("{}{url}", t.base());
-        let small_key = format!("{key}#{}x{}", most.0, most.1);
+        let sent = self.sent.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        if let Some(held) = sent { self.name(held, Some(&key)); }
+        let small_key = small_key(&key, most);
         let small = self.on_disk(&small_key).and_then(unpack);
         // the file itself is read only when there is no smaller copy of it
         let held = if small.is_some() { None } else { self.on_disk(&key).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b)))) };
         let sha = small.as_ref().map(|s| s.0.clone()).or_else(|| held.as_ref().map(|i| sha256(&i.bytes)));
-        let (img, whole) = if sha.is_some() && fixed(url) { (held, true) } else {
+        let (img, whole) = if sha.is_some() && (self.settled(&key, url) || self.settled(&small_key, url)) { (held, true) } else {
             match ask(t, url, sha.as_deref())? {
                 Answer::Same => (held, true),
                 Answer::Came(img, whole) => { if whole { self.to_disk(&key, &img.bytes); } (Some(img), whole) }
@@ -507,8 +565,9 @@ impl Images {
     /// The picture's file, whole: a thread's from the disk (asked about first when it may have changed; as it was when the hub does not
     /// answer), any other from the hub.
     fn whole(&self, t: &Target, url: &str) -> Option<Arc<Image>> {
-        let Some(held) = self.on_disk(&format!("{}{url}", t.base())).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b)))) else { return fetch(t, url) };
-        if fixed(url) { return Some(held) }
+        let key = format!("{}{url}", t.base());
+        let Some(held) = self.on_disk(&key).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b)))) else { return fetch(t, url) };
+        if self.settled(&key, url) { return Some(held) }
         Some(match ask(t, url, Some(&sha256(&held.bytes))) { Some(Answer::Came(img, true)) => img, _ => held })
     }
     /// The picture as its file is (bytes and format): the copy in hand, or the file again when that one was made smaller (Copy image, Save image as).

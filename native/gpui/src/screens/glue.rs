@@ -83,7 +83,7 @@ impl Backplane {
                 self.error = crate::i18n::tf("gpui.attach.first", &[("max", attach::MAX_FILES.into()), ("skipped", skipped.into())]);
             }
             if slots > 0 {
-                if let Err(e) = self.screens.attacher.event(&self.tx, &room, 8 << 20, limited.as_ref().unwrap_or(event), "", 0) { self.error = e; }
+                if let Err(e) = self.screens.attacher.event(&self.tx, &self.screens.images, &room, 8 << 20, limited.as_ref().unwrap_or(event), "", 0) { self.error = e; }
             }
             cx.notify();
             return
@@ -92,7 +92,7 @@ impl Backplane {
         let to = box_thread(&self.selected, self.project_page.is_some()).to_string();
         // on a page, its own line by the box says why (it goes with the page), not the window's error line, which stayed after it
         let editor = self.input.read(cx).editor();
-        if let Err(e) = self.screens.attacher.event(&self.tx, &to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
+        if let Err(e) = self.screens.attacher.event(&self.tx, &self.screens.images, &to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
         cx.notify();
     }
     pub(super) fn remove_images(&mut self, numbers: &[usize], cx: &mut Context<Self>) {
