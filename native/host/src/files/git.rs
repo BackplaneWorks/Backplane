@@ -721,7 +721,11 @@ async fn capture_on(cwd: &str, thread: &str, n: u64, prev: Option<String>) -> Re
     with_safe_if_needed(cwd, async {
         let tree = snapshot(cwd, thread).await?;
         let parents: Vec<String> = match prev { Some(p) if !p.is_empty() => vec!["-p".into(), p], _ => vec![] };
-        let msg = format!("backplane checkpoint {thread} turn {n}");
+        let mut msg = format!("backplane checkpoint {thread} turn {n}");
+        let safe = SAFE_HELD.try_with(|(_, e)| e.clone()).unwrap_or_default();
+        if !super::snapshot::blanked(&safe).is_empty() {
+            if let Some(d) = dirs_of(cwd).await { msg = with_safe_env(&d.top, safe.clone(), super::snapshot::with_note(&d.top, &tree, &msg, &safe)).await }
+        }
         let mut a: Vec<&str> = vec!["commit-tree", "--no-gpg-sign", "-m", &msg, &tree];
         a.extend(parents.iter().map(String::as_str));
         let env = [("GIT_AUTHOR_NAME", "Backplane"), ("GIT_AUTHOR_EMAIL", "backplane@localhost"), ("GIT_COMMITTER_NAME", "Backplane"), ("GIT_COMMITTER_EMAIL", "backplane@localhost")];
@@ -854,17 +858,42 @@ pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
     } else { checkpoint_diff(cwd, thread, an, b.parse().unwrap_or(0)).await }
 }
 /// Git.checkpoint.revert: the work tree exactly as checkpoint n had it; HEAD, the branch and the real index do not move. "" when done.
+/// Whole or not at all, by the same steps as `/restore` (snapshot.rs `put_back`), but only what differs is written. A file the checkout leaves out
+/// (skip-worktree) that differs is written or removed too, unless it was changed on disk: that is in no checkpoint, so nothing is done then.
 pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
-    let go = with_safe_if_needed(cwd, async {
-        let gd = seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)?;
-        let tree = seq(run(cwd, &["rev-parse", "--verify", &format!("{}^{{tree}}", checkpoint_ref(thread, n))]).await, false)?;
-        let own = own_index(&gd, thread).await; let idx = &own.idx;
-        seed_in(cwd, &gd, idx).await?;
-        seq(run_idx(cwd, idx, &["add", "-A"]).await, false)?;
-        seq(run_idx(cwd, idx, &["read-tree", "-u", "--reset", &tree]).await, false)?;
-        Ok::<String, String>(String::new())
+    let Some(dirs) = dirs_of(cwd).await else { return "error: not a git repository".into() };
+    if let Err(e) = super::snapshot::put_cut_back(&dirs.top).await { return format!("error: {e}. No file was changed.") }
+    let _l = super::snapshot::repo_lock(&dirs.top).await; let safe = safe_env(cwd).await;
+    let go: std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>> = Box::pin(async {
+        let (top, gd) = (dirs.top.as_str(), dirs.git_dir.as_str());
+        let to = seq(run(top, &["rev-parse", "--verify", &format!("{}^{{commit}}", checkpoint_ref(thread, n))]).await, false)?;
+        let own = own_index(gd, thread).await; let idx = &own.idx;
+        seed_in(top, gd, idx).await?;
+        seq(run_idx(top, idx, &["add", "-A"]).await, false)?;
+        let mut now = seq(run_idx(top, idx, &["write-tree"]).await, false)?;
+        let out = run_idx(top, idx, &["ls-files", "-t", "-z"]).await; let mut skip = skip_worktree(&seq(out, true)?);
+        if !skip.is_empty() {
+            let d = seq(run_ro(top, &["diff-tree", "-r", "--no-renames", "--raw", "-z", &now, &to]).await, true)?; let d: Vec<&str> = d.split('\0').collect();
+            let d: std::collections::HashMap<&str, &str> = d.chunks_exact(2).map(|c| (c[1], c[0])).collect(); skip.retain(|p| d.contains_key(p.as_str()));
+            if !skip.is_empty() {
+                seq(run_idx_in(top, idx, &["update-index", "--no-skip-worktree", "-z", "--stdin"], &nul_list(&skip)).await, false)?;
+                // a submodule may be at any commit, as for git itself
+                let m = seq(run_idx(top, idx, &["diff-files", "--name-only", "--ignore-submodules=all", "-z"]).await, true)?; let m: std::collections::HashSet<&str> = m.split('\0').collect();
+                let mut leave = vec![];
+                for p in &skip {
+                    let Ok(on) = std::fs::symlink_metadata(Path::new(top).join(p)) else { continue };
+                    // something else in the place of a submodule stays where the turn has nothing there, as with git itself
+                    let other = d[p.as_str()].starts_with(":160000") && !on.is_dir(); let under = format!("{p}/");
+                    if other && d[p.as_str()].split(' ').nth(1) == Some("000000") && !d.keys().any(|q| q.starts_with(&under)) { leave.push(p.clone()) }
+                    else if other || m.contains(p.as_str()) { return Err(format!("error: {p} was changed on disk, and git leaves it out of this checkout, so it is in no checkpoint. Move it out of the project, then revert again. No file was changed.")) }
+                }
+                if !leave.is_empty() { seq(run_idx_in(top, idx, &["update-index", "--force-remove", "-z", "--stdin"], &nul_list(&leave)).await, false)?; now = seq(run_idx(top, idx, &["write-tree"]).await, false)?; }
+            }
+        }
+        super::snapshot::put_back(super::snapshot::PutBack { top, gd, thread, idx, now: &now, to: &to, safe: &safe, skipped: &[], big: u64::MAX, changed_only: true, held_by: "They" }).await.map_err(|e| format!("error: {e}"))?;
+        Ok(String::new())
     });
-    flat(go.await)
+    flat(with_safe_env(&dirs.top, safe.clone(), go).await)
 }
 /// Git.step.capture: a step of the thread's KiCad files ("" when nothing changed); `reg` is the hub's history.trusted file.
 pub async fn step_capture(cwd: &str, thread: &str, reg: &str) -> String {

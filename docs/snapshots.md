@@ -116,6 +116,12 @@ the thread and does nothing else. `/restore` alone then only puts the files back
 Restore button do that first and go on. When one of those files was changed since, nothing is touched: the message names it
 and the folder with the old files, and the next try goes on without them. After a power cut the last steps may be missing from that record.
 
+"Revert to turn" puts a turn's checkpoint back by the same steps and the same rule; the checkpoint's own message has the line. After a cut
+restore or revert it puts the files back first, too. It writes only what
+differs and has no limit of 50 MB. A file a sparse checkout leaves out is written or removed too when it differs, unless it was changed on disk:
+then nothing is reverted, and the message names it. The same when something else is in the place of a submodule left out, unless the turn has
+nothing there: then it stays.
+
 A file over 50 MB is in no snapshot as it is on disk, so a restore never replaces or removes one. It is named: `Left as they are, over 50 MB
 each: ...`. The rest is restored.
 
