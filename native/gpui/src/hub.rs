@@ -1080,6 +1080,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                             let mut request:Value=serde_json::from_str(command["text"].as_str().context("missing command text")?)?;
                             let rpc_id=request["id"].as_u64().context("missing RPC id")?;
                             let m=request["m"].as_str().unwrap_or("").to_string();ensure!(!m.starts_with("view.")&&rpc_id<(1<<47),"invalid product RPC");eprintln!("GPUI_LOG {{\"rpc_sent\":\"{m}\",\"thread\":{}}}",request["p"]["thread"]);
+                            if matches!(m.as_str(), "kicad.watch" | "kicad.watch.set") && let Some(p) = request["p"].as_object_mut() { p.insert("places".into(), json!(true)); } // viewers/solid.rs unfolds them
                             if m == "kicad.watch.set" {
                                 dock_watch = Some((rpc_id, dock_watch_request(&request, &r["shown"]["thread"])));
                                 announce = true;

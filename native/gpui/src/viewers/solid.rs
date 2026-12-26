@@ -8,6 +8,7 @@
 use gpui::{prelude::*, *};
 use crate::i18n::{t, tf, trs};
 use super::raster::{self, render};
+#[path = "../../../host/crates/bp-kicad-core/src/unfold.rs"] #[allow(dead_code)] mod unfold;
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Condvar, Mutex};
 
 pub const MAX_TRIANGLES: usize = (64 << 20) / 84;
@@ -420,8 +421,17 @@ pub fn parse_frame(b: &[u8]) -> Option<SolidFrame> {
         return Some(match decode_part_faces(n, mesh, at, runs) { Ok(mut m) => { m.refs = refs; SolidFrame::Part(key, m, done) } Err(e) => SolidFrame::Bad(e) })
     }
     let Some(ItemRef::Bytes(mesh)) = get("mesh") else { return None }; // a note about the parts is not a model
-    /* i18n-ok: the note is drawn through note_words */ let n = match get("n") { Some(ItemRef::Int(n)) if *n > 0 => *n as usize, _ => return Some(SolidFrame::Bad("missing triangle count".into())) };
+    let count = match get("n") { Some(ItemRef::Int(n)) if *n >= 0 => *n as usize, _ => 0 };
     let runs = match get("faces") { Some(ItemRef::Bytes(b)) => *b, _ => &[] };
+    let whole = match get("same") {
+        Some(ItemRef::Bytes(same)) => match unfold::unfold(&unfold::Short { n: count as u32, d: mesh.to_vec(), faces: runs.to_vec(), same: same.to_vec() }, MAX_TRIANGLES) {
+            Some(w) => Some(w),
+            /* i18n-ok: the note is drawn through note_words */ None => return Some(SolidFrame::Bad("Invalid or oversized model".into())),
+        },
+        _ => None,
+    };
+    let (n, mesh, runs) = whole.as_ref().map_or((count, *mesh, runs), |(n, d, f)| (*n as usize, d.as_slice(), f.as_slice()));
+    /* i18n-ok: the note is drawn through note_words */ if n == 0 { return Some(SolidFrame::Bad("missing triangle count".into())) }
     Some(match decode_mesh_faces(n, mesh, runs) { Ok(m) => SolidFrame::Model(key, m), Err(e) => SolidFrame::Bad(e) })
 }
 
@@ -1523,7 +1533,7 @@ mod tests {
         assert!(!super::note_keeps_model("", "2|/b|"));
     }
     // not `use super::*`: that glob brings gpui's own `test` attribute macro into scope and #[test] then expands into itself
-    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, Mesh, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part};
+    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, Mesh, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part, unfold};
     use std::sync::Arc;
     
     fn put(out: &mut Vec<u8>, mut v: u32) { loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { out.push(b); return } out.push(b | 0x80); } }
@@ -1598,6 +1608,23 @@ mod tests {
     fn parts_frame(key: &str, of: u8) -> Vec<u8> { let mut f = vec![0xa2]; cbor_text(&mut f, "key"); cbor_text(&mut f, key); cbor_text(&mut f, "parts"); f.push(0xa2); cbor_text(&mut f, "of"); f.push(of); cbor_text(&mut f, "rev"); cbor_text(&mut f, "1.2.3"); f }
     const ID: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     fn at(m: &Mesh, d: [f32; 3]) -> Arc<Mesh> { let mut m = m.clone(); for t in &mut m.tris { for k in 0..9 { t[k] += d[k % 3] } } m.center = add(m.center, d); Arc::new(m) }
+    #[test] fn a_model_with_its_equal_parts_once_reads_as_the_whole_one() {
+        let vu = |o: &mut Vec<u8>, mut z: u32| { while z >= 128 { o.push((z & 127) as u8 | 128); z >>= 7 } o.push(z as u8) };
+        let mut mesh = vec![]; vu(&mut mesh, 0xff0000); for v in [0i32, 0, 0, 5000, 0, 0, -5000, 7000, 90] { vu(&mut mesh, ((v << 1) ^ (v >> 31)) as u32) }
+        let mut same: Vec<u8> = [1u32, 3, mesh.len() as u32, 1].iter().flat_map(|w| w.to_le_bytes()).collect();
+        for m in [[1f32, 0., 0., 10., 0., 1., 0., 0., 0., 0., 1., 0.], [0., -1., 0., 0., 1., 0., 0., 9000., 0., 0., 1., 0.], [-1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 7.]] { same.extend(m.iter().flat_map(|x| x.to_le_bytes())) }
+        same.extend(&mesh); same.push(1);
+        let bytes = |f: &mut Vec<u8>, b: &[u8]| { f.push(0x59); f.extend((b.len() as u16).to_be_bytes()); f.extend(b) };
+        let frame = |n: u8, mesh: &[u8], faces: &[u8], same: Option<&[u8]>| { let mut f = vec![0xa4 + same.is_some() as u8];
+            cbor_text(&mut f, "key"); cbor_text(&mut f, "2|/p|a.step"); cbor_text(&mut f, "n"); f.push(n); cbor_text(&mut f, "mesh"); bytes(&mut f, mesh); cbor_text(&mut f, "faces"); bytes(&mut f, faces);
+            if let Some(s) = same { cbor_text(&mut f, "same"); bytes(&mut f, s) } f };
+        let (n, d, faces) = unfold::unfold(&unfold::Short { n: 0, d: vec![], faces: vec![], same: same.clone() }, 9).unwrap();
+        assert_eq!((n, faces.as_slice()), (3, &[1u8, 1, 1][..]));
+        let short = parse_frame(&frame(0, &[], &[], Some(&same)));
+        assert!(matches!(&short, Some(SolidFrame::Model(_, m)) if m.tris.len() == 3), "{short:?}");
+        assert_eq!(short, parse_frame(&frame(3, &d, &faces, None)));
+        assert!(matches!(parse_frame(&frame(0, &[], &[], Some(&same[..40]))), Some(SolidFrame::Bad(_))));
+    }
     #[test] fn the_cpu_mesh_grows_by_the_parts_that_came_and_is_the_same_as_made_whole() {
         let m = mesh(); let (a, b, c) = (at(&m, [0.0; 3]), at(&m, [3.0, 0.0, 0.0]), at(&m, [0.0, 7.0, 0.0]));
         let mut d = Drawer::default();

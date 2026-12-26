@@ -27,6 +27,11 @@ A STEP is meshed by `backplane-step2glb` (`native/step2glb/step2glb.cpp`): OpenC
 - **Colours:** a face's own colour, else its solid's, else a tint from the palette `freecad_gui.py` uses. The colours move from each
   unhealed face to what healing made of it, through the processor's map. FreeCAD's default grey-blue counts as no colour.
 - **Output:** the same GLB the FreeCAD scripts write (mm, Z up, one primitive a colour, linear light), so the hub reads both the same way.
+- **Equal parts:** a solid that stands in several places with one colour is written once, with a node a place (only with `--parts`, and up
+  to 600,000 placed triangles; else flat). The hub sends such a model with its equal parts once and their places (`same`,
+  `bp-kicad-core/src/unfold.rs`) to a client whose `viewer.watch`/`kicad.watch` says `places: true` (the desktop, the web), when that is
+  under three quarters of the bytes; every other client gets the whole mesh. Both are the same model to the byte: the hub makes the whole mesh by the
+  same `unfold` the clients run. The parts streamed before it carry their places in the part frames every client already reads.
 - **Streaming:** with `--parts DIR`, each batch of placed solids is written as its own GLB the moment its meshes are done (about 20,000
   triangles, or 60 ms, a batch) and announced on stdout. The hub (`watch.rs` `run_native`, `step_stream`) sends each batch to the views
   as the board's part frames, in the model's own integer coordinates (`solid::part_mesh`). The whole model follows and replaces them, and
