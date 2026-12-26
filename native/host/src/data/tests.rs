@@ -309,6 +309,30 @@ fn entries_response_preserves_wire_bytes_and_reuses_buffers() {
     assert_eq!(v["entry"]["id"], "ask:q1", "the same entry id as when it opened"); let _ = hub;
 }
 
+/// A send whose answer was lost comes again under its id: at once on another line, after the first is done, and after a restart (which forgets `SENT`).
+/// Every time the hub answers with the message it has, keeps one copy of the picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_send_with_a_picture_asked_again_is_one_message() {
+    use base64::Engine;
+    let (hub, port) = up("sent-once").await;
+    let (mut a, mut b) = (open(port, "&enc=json").await, open(port, "&enc=json").await); next(&mut a).await; next(&mut b).await;
+    let data = base64::engine::general_purpose::STANDARD.encode([0x89u8, b'P', b'N', b'G', 13, 10, 26, 10, 1, 2]);
+    let p = json!({"thread":"t2","text":"look [Image 1]","clientId":"once-1","attachments":[{"name":"p.png","mime":"image/png","data":data}]});
+    let (x, y) = tokio::join!(ask(&mut a, 1, "message.send", p.clone()), ask(&mut b, 1, "message.send", p.clone()));
+    assert_eq!((&x["ok"], &x["result"]["entry"]), (&json!(true), &y["result"]["entry"]), "{x} {y}");
+    let files = || std::fs::read_dir(hub.cfg.home.join("attachments/t2")).unwrap().count();
+    assert_eq!(files(), 1, "the two at once");
+    forget_sent(&hub);
+    let z = ask(&mut a, 2, "message.send", p.clone()).await;
+    assert_eq!(files(), 1, "after a restart");
+    for k in ["id", "clientId", "kind", "text", "attachments"] { assert_eq!(z["result"]["entry"][k], x["result"]["entry"][k], "{k}: {z}") }
+    let id = z["result"]["entry"]["attachments"][0]["id"].clone();
+    assert_eq!(ask(&mut a, 3, "attachment.get", json!({"id":id})).await["ok"], true, "the picture it names is there");
+    let posts = (0..hub.store.len()).filter(|i| { let l = hub.store.get(*i).unwrap(); l.contains("\"MessagePosted\"") && l.contains("once-1") }).count();
+    assert_eq!(posts, 1);
+    // the id names a message in its own thread only
+    let other = ask(&mut a, 4, "message.send", json!({"thread":"t1","text":"look","clientId":"once-1"})).await;
+    assert_eq!(other["result"]["entry"]["text"], "look", "{other}");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_images_are_stored_told_to_the_agent_and_read_back() {
     use base64::Engine; let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     let (hub, port) = up("images").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;

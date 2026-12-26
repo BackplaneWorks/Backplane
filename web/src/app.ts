@@ -16,7 +16,7 @@ import { parseIds, parseParas } from "./live-paras";
 import { FocusView } from "./focus";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
-import { ComposerView, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
+import { ComposerView, holdsParts, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
 import { DraftStore } from "./drafts";
 import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
@@ -25,6 +25,7 @@ import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./secon
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
+import { SentOnce } from "./sent-once";
 import { sendMessage as dispatchSendMessage, type SendImageAttachment, type SendVideoAttachment } from "./send-message";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { SubViewPane } from "./sub-view";
@@ -2993,7 +2994,7 @@ function mountApp(): void {
     queueStrip.set(threadId, null);
     void refreshQueue(threadId);
     if (cached) {
-      outbox.ackSeen(threadId, cached.entries);
+      seenByHub(threadId, cached.entries);
       const merged = [...cached.entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), cached.entries)];
       chat.setThread(th, merged, Boolean(cached.olderCursor), cached.review, cached.unanswered);
       railItems = cached.rail;
@@ -3087,7 +3088,7 @@ function mountApp(): void {
       const hashes = res.h ?? cached?.hashes ?? {};
       // sent only when it differs from what this tab holds (its hash is among `hashes`)
       const work = "work" in res ? parseWork(res.work) : (cached?.work ?? null);
-      outbox.ackSeen(threadId, entries);
+      seenByHub(threadId, entries);
       threadCache.set(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
       chat.setThread(th, [...entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), entries)], Boolean(olderCursor), review, unanswered);
       chat.setParas(parseParas(res.paras));
@@ -3144,7 +3145,7 @@ function mountApp(): void {
 
     const review: ReviewBar | null = cached?.review ?? null;
     const entries = res.entries ?? [];
-    outbox.ackSeen(threadId, entries);
+    seenByHub(threadId, entries);
     const unanswered = res.unanswered ?? null;
     threadCache.set(threadId, {
       entries,
@@ -3305,7 +3306,24 @@ function mountApp(): void {
   }
 
   const outbox = new WebOutbox(typeof window !== "undefined" ? window.localStorage : null);
+  const sentOnce = new SentOnce(typeof window !== "undefined" ? window.localStorage : null);
   let outboxFlushing = false;
+
+  /** Entries the hub has: what waited for a sign of them is over. A message that came after its error takes the error and its unchanged draft along. */
+  function seenByHub(threadId: string, entries: readonly EntryItem[]): void {
+    outbox.ackSeen(threadId, entries);
+    for (const s of sentOnce.arrived(threadId, entries)) {
+      const here = threadId === selectedThreadId;
+      if (here) composer.clearError();
+      if (here ? composer.holds(s.text, s.parts) : draftStore.get(threadId).trim() === s.text && holdsParts(draftStore.getAttachments(threadId), s.parts)) {
+        draftStore.clear(threadId);
+        if (!here) continue;
+        composer.setAttachments([]);
+        composer.setDraft("", false);
+        if (replying?.id === s.reply) startReply(null);
+      }
+    }
+  }
 
   function isOutboxOnline(): boolean {
     return hub.getState() === "connected" && !hub.restarting;
@@ -3369,6 +3387,7 @@ function mountApp(): void {
         setReplying: (r) => startReply(r),
         hasReplyFeature: () => hub.hasFeature("reply"),
         makeClientId,
+        sent: sentOnce,
         replyLine,
         queuePlainText: (item) => {
           outbox.push(item);
@@ -3682,7 +3701,7 @@ function mountApp(): void {
       case "entry": {
         if (p.entry && typeof p.thread === "string") {
           const entry = p.entry as EntryItem;
-          outbox.ackSeen(p.thread, [entry]);
+          seenByHub(p.thread, [entry]);
           if (p.thread === selectedThreadId) {
             chat.upsertEntry(entry, parseIds(p.paras));
             // a message of the person's (from here or another client) joins or leaves the queue

@@ -1,5 +1,6 @@
 import type { EntryItem } from "./chat";
 import type { PendingAttachment } from "./composer";
+import type { SentOnce } from "./sent-once";
 
 export interface SendImageAttachment {
   name: string;
@@ -35,6 +36,8 @@ export interface SendMessageContext {
   setReplying(reply: ReplyTarget | null): void;
   hasReplyFeature(): boolean;
   makeClientId(): string;
+  /** What went out and is not certain yet: a draft that came back keeps its id. */
+  sent: SentOnce;
   replyLine(text: string): string;
   queuePlainText(item: {
     thread: string;
@@ -64,8 +67,6 @@ export async function sendMessage(
   if (!selectedThreadId) return;
   const gen = ctx.getThreadGen();
   const threadId = selectedThreadId;
-  const clientId = ctx.makeClientId();
-  const localId = `local-${clientId}`;
   const replying = ctx.getReplying();
   const reply = replying && text.trim() && ctx.hasReplyFeature() ? replying : null;
   if (reply) ctx.setReplying(null);
@@ -78,13 +79,16 @@ export async function sendMessage(
     ctx.queuePlainText({
       thread: threadId,
       text,
-      clientId,
+      clientId: ctx.makeClientId(),
       at: now(),
       replyTo: reply ? { id: reply.id, text: reply.text } : null,
     });
     return;
   }
 
+  const parts = [...attachments.map((a) => a.data), ...videos.map((v) => v.file)];
+  const clientId = ctx.sent.start({ thread: threadId, text, reply: reply?.id ?? "", parts }, ctx.makeClientId);
+  const localId = `local-${clientId}`;
   ctx.upsertEntry({
     id: localId,
     kind: "user",
@@ -123,6 +127,7 @@ export async function sendMessage(
     if (attachments.length > 0) params.attachments = attachments;
     if (reply) params.replyTo = { id: reply.id, text: reply.text };
     const res = await ctx.rpc<{ entry?: EntryItem }>("message.send", params);
+    ctx.sent.done(clientId);
     for (const v of videos) {
       if (v.previewUrl.startsWith("blob:")) revokeUrl(v.previewUrl);
     }
@@ -131,7 +136,11 @@ export async function sendMessage(
     if (res.entry) ctx.upsertEntry(res.entry);
   } catch (e) {
     let restored = false;
-    if (gen === ctx.getThreadGen() && ctx.getSelectedThreadId() === threadId) {
+    if (!ctx.sent.failed(clientId)) {
+      // no answer came, but the message stands in the thread: it was sent
+      if (gen === ctx.getThreadGen() && ctx.getSelectedThreadId() === threadId) ctx.removeEntry(localId);
+      ctx.refreshQueue(threadId);
+    } else if (gen === ctx.getThreadGen() && ctx.getSelectedThreadId() === threadId) {
       ctx.removeEntry(localId);
       restored = ctx.composer.restoreDraftIfEmpty(text, [
         ...attachments.map((a) => ({ ...a, previewUrl: `data:${a.mime};base64,${a.data}` })),
@@ -141,6 +150,7 @@ export async function sendMessage(
       ctx.showSendError(e, "Failed to send message");
     }
     if (!restored) {
+      ctx.sent.done(clientId);
       for (const v of videos) {
         if (v.previewUrl.startsWith("blob:")) revokeUrl(v.previewUrl);
       }

@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { EntryItem } from "../src/chat";
 import type { PendingAttachment } from "../src/composer";
 import { sendMessage, type ReplyTarget } from "../src/send-message";
+import { SentOnce } from "../src/sent-once";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
@@ -28,6 +29,7 @@ function createHarness() {
   let threadGen = 1;
   let replying: ReplyTarget | null = null;
   let clientSeq = 0;
+  const sent = new SentOnce();
 
   const draftChanges: string[] = [];
   const upserted: EntryItem[] = [];
@@ -72,6 +74,7 @@ function createHarness() {
             },
             hasReplyFeature: () => true,
             makeClientId: () => `cid-${++clientSeq}`,
+            sent,
             replyLine: (s) => s.trim(),
             queuePlainText: () => {},
             upsertEntry: (entry) => upserted.push(entry),
@@ -116,6 +119,7 @@ function createHarness() {
   };
 
   return {
+    sent,
     composer,
     textarea,
     mockImage,
@@ -398,5 +402,112 @@ describe("sendMessage + ComposerView.submit draft preservation (issue #2566)", (
     h.rpcCalls[0].defer.resolve({});
     await Promise.all(h.pendingSends);
     expect(h.errors).toHaveLength(0);
+  });
+});
+
+describe("a message is never posted twice", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const ids = (h: ReturnType<typeof createHarness>) => h.rpcCalls.map((c) => c.params.clientId);
+  function sendOne() {
+    const h = createHarness();
+    h.composer.setAttachments([h.mockImage]);
+    h.composer.setDraft("Look at [Image 1]");
+    h.submit();
+    return h;
+  }
+
+  test("the draft that comes back after an error goes out under its first id", async () => {
+    const h = sendOne();
+    h.rpcCalls[0].defer.reject(new Error("RPC timeout: message.send"));
+    await tick();
+    h.submit();
+    expect(ids(h)).toEqual(["cid-1", "cid-1"]);
+    // and once more after a second error
+    h.rpcCalls[1].defer.reject(new Error("Connection closed"));
+    await tick();
+    h.submit();
+    expect(ids(h)).toEqual(["cid-1", "cid-1", "cid-1"]);
+    // sent at last: the same words and picture again are a new message
+    h.rpcCalls[2].defer.resolve({});
+    await tick();
+    h.composer.setAttachments([h.mockImage]);
+    h.composer.setDraft("Look at [Image 1]");
+    h.submit();
+    expect(ids(h)[3]).toBe("cid-2");
+  });
+
+  test("other words, another picture, another reply or another thread are a new message", async () => {
+    const changes: Array<(h: ReturnType<typeof createHarness>) => void> = [
+      (h) => h.composer.setDraft("Look at [Image 1] please"),
+      (h) => h.composer.setAttachments([{ ...h.mockImage, data: "AAAA" }]),
+      (h) => h.composer.setAttachments([h.mockImage, h.mockImage]),
+      (h) => h.setReplying({ id: "m9", text: "quoted", role: "assistant" }),
+      (h) => h.setThread("thread-2", 2),
+    ];
+    for (const change of changes) {
+      const h = sendOne();
+      h.rpcCalls[0].defer.reject(new Error("RPC timeout: message.send"));
+      await tick();
+      change(h);
+      h.submit();
+      expect(ids(h)).toEqual(["cid-1", "cid-2"]);
+    }
+  });
+
+  test("a file keeps the id too", async () => {
+    const h = createHarness();
+    const pdf = new File(["%PDF-1.7"], "a.pdf", { type: "application/pdf" });
+    (h.composer as unknown as { addFiles: (f: File[]) => void }).addFiles([pdf]);
+    h.composer.setDraft("Read it");
+    h.submit();
+    h.uploadCalls[0].defer.resolve({ name: "a.pdf", path: "/h/k1-a.pdf" });
+    await tick();
+    h.rpcCalls[0].defer.reject(new Error("RPC timeout: message.send"));
+    await tick();
+    h.submit();
+    h.uploadCalls[1].defer.resolve({ name: "a.pdf", path: "/h/k2-a.pdf" });
+    await tick();
+    expect(ids(h)).toEqual(["cid-1", "cid-1"]);
+  });
+
+  test("a message that shows up before its error is no error, and no draft comes back", async () => {
+    const h = sendOne();
+    expect(h.sent.arrived("thread-1", [{ id: "cid-1" }])).toEqual([]);
+    h.rpcCalls[0].defer.reject(new Error("RPC timeout: message.send"));
+    await tick();
+    expect(h.errors).toEqual([]);
+    expect(h.composer.getDraft()).toBe("");
+    expect(h.composer.getAttachments()).toEqual([]);
+    expect(h.removed).toEqual(["local-cid-1"]);
+  });
+
+  test("a message that shows up after its error: the unchanged draft is its own, a changed one is the person's", async () => {
+    const h = sendOne();
+    h.rpcCalls[0].defer.reject(new Error("RPC timeout: message.send"));
+    await tick();
+    expect(h.sent.arrived("thread-2", [{ id: "cid-1" }])).toEqual([]);
+    expect(h.sent.arrived("thread-1", [{ id: "local-cid-1", clientId: "cid-1" }])).toEqual([]);
+    const [s] = h.sent.arrived("thread-1", [{ id: "other" }, { id: "cid-1" }]);
+    expect(h.composer.holds(s.text, s.parts)).toBe(true);
+    h.composer.setDraft("Look at [Image 1] now");
+    expect(h.composer.holds(s.text, s.parts)).toBe(false);
+    h.composer.setDraft("Look at [Image 1]");
+    h.composer.setAttachments([]);
+    expect(h.composer.holds(s.text, s.parts)).toBe(false);
+    expect(h.sent.arrived("thread-1", [{ id: "cid-1" }])).toEqual([]);
+  });
+
+  test("a reload keeps the words of a failed send, so its late arrival still ends them; without the pictures it is a new message", () => {
+    const box = new Map<string, string>();
+    const storage = { getItem: (k: string) => box.get(k) ?? null, setItem: (k: string, v: string) => void box.set(k, v) };
+    const m = { thread: "thread-1", text: "Look", reply: "", parts: ["AAAA"] };
+    const a = new SentOnce(storage);
+    a.start(m, () => "cid-1");
+    expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toEqual([]); // still on its way: nothing came back
+    a.failed("cid-1");
+    expect(box.get("bp.sentonce.v1")).not.toContain("AAAA");
+    expect(new SentOnce(storage).start({ ...m, parts: [] }, () => "cid-2")).toBe("cid-2");
+    expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toEqual([{ ...m, clientId: "cid-1", parts: null, failed: true, arrived: true }]);
+    expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toEqual([]);
   });
 });
