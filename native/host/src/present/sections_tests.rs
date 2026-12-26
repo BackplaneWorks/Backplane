@@ -988,4 +988,205 @@ fn perf_bench_sections_hydrate_14k() {
     clear_proj_row_cache();
 }
 
+#[test]
+fn proj_facts_and_row_cache_parity_with_selected_and_live_swarm() {
+    let _guard = proj_row_cache_test_lock();
+    let now = 1_800_000_000u64;
+    let mut st = State::new();
+    // Create 6 projects; p000 has 40 threads + 1 live swarm (3 members) + 1 subthread.
+    for pi in 0..6usize {
+        let pid = format!("p{pi:03}");
+        assert!(st.apply(&pc(&pid, &format!("Proj {pi}"), &format!("/p/{pi}"), now - 100_000 + pi as u64)));
+        let n_th = if pi == 0 { 40 } else { 8 };
+        for ti in 0..n_th {
+            let tid = format!("t_{pi:03}_{ti:03}");
+            let at = now - 5_000 - (ti as u64) * 60;
+            assert!(st.apply(&tc(&tid, &pid, at)));
+            if pi == 0 && ti == 0 {
+                assert!(st.apply(&json!({"$":"ThreadPinned","id":tid,"pinned":true,"at":at + 1})));
+                assert!(st.apply(&turn(&tid, "completed", at + 2)));
+            } else if pi == 0 && ti == 1 {
+                assert!(st.apply(&turn(&tid, "running", at + 2)));
+            } else if pi == 0 && ti == 2 {
+                assert!(st.apply(&json!({"$":"PendingChanged","thread":tid,"count":1,"at":at + 2})));
+            } else if pi == 0 && ti == 3 {
+                // Subthread of t_000_000
+                assert!(st.apply(&json!({"$":"ThreadParentSet","id":tid,"parent":"t_000_000","at":at + 2})));
+                assert!(st.apply(&turn(&tid, "completed", at + 3)));
+                assert!(st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 4})));
+            } else if pi == 0 && (10..13).contains(&ti) {
+                assert!(st.apply(&turn(&tid, "idle", at + 2)));
+            } else {
+                assert!(st.apply(&turn(&tid, "completed", at + 2)));
+                assert!(st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 4})));
+            }
+        }
+    }
+    // Live swarm in p000 with members t_000_010..012
+    assert!(st.apply(&json!({
+        "$":"RoomSet","id":"sw1","name":"Swarm 1","kind":"swarm","project":"p000","state":"active",
+        "members":"thread:t_000_010\nthread:t_000_011\nthread:t_000_012","at":now - 200
+    })));
+    st.rebuild_pebble_index();
+
+    let init_merged = merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &st, &[]);
+    let open = HashSet::new();
+
+    let verify_parity = |st: &State, cm: &crate::present::merged::CachedMerged, sel: &str, label: &str| {
+        let c = Ctx { hub: "h", now, query: "", open: &open, selected: sel };
+        // Warm cached lazy path (2 passes to arm ProjRowCache + hit ProjFactsCache)
+        set_proj_row_cache_disabled(false);
+        let (mut r1, d1) = cm.hydrate_lazy(st, &[]);
+        let _ = build_and_jump_cached_with_page_lazy(st, &mut r1, LazySource { cm, deferred: &d1 }, &Value::Null, &c, None, None, None, None);
+        let (mut r2, d2) = cm.hydrate_lazy(st, &[]);
+        let (sec_cached, jump_cached, grp_cached, _, _) = build_and_jump_cached_with_page_lazy(st, &mut r2, LazySource { cm, deferred: &d2 }, &Value::Null, &c, None, None, None, None);
+
+        // Reference uncached eager path
+        set_proj_row_cache_disabled(true);
+        let eager = cm.hydrate(st, &[]);
+        let (sec_ref, jump_ref, grp_ref, _, _) = build_and_jump_cached_with_page(st, &eager, &Value::Null, &c, None, None, None, None);
+        set_proj_row_cache_disabled(false);
+
+        assert_eq!(sec_cached, sec_ref, "sections parity failed ({label})");
+        assert_eq!(jump_cached, jump_ref, "jump parity failed ({label})");
+        assert_eq!(grp_cached, grp_ref, "groupsTo parity failed ({label})");
+    };
+
+    // 1. Attention-only mode: selected is a plain thread inside p000
+    clear_proj_row_cache();
+    verify_parity(&st, &cm, "t_000_005", "attention-plain-sel");
+
+    // 2. Switch selected to a subthread inside p000 (exercises nest_on_show on deferred project)
+    verify_parity(&st, &cm, "t_000_003", "attention-subthread-sel");
+
+    // 3. Live swarm churn (TurnChanged + MessagePosted on live swarm member; non_swarm_sidebar_rev unchanged!)
+    let nsr0 = st.non_swarm_sidebar_rev;
+    let pr0 = st.proj_sidebar_rev("p000");
+    assert!(st.apply(&turn("t_000_010", "running", now - 20)));
+    assert!(st.apply(&json!({"$":"MessagePosted","thread":"t_000_010","role":"assistant","text":"working","at":now - 10})));
+    assert_eq!(st.non_swarm_sidebar_rev, nsr0);
+    assert_eq!(st.proj_sidebar_rev("p000"), pr0);
+    verify_parity(&st, &cm, "t_000_005", "attention-after-swarm-running");
+
+    // 4. Swarm member finishes turn
+    assert!(st.apply(&turn("t_000_010", "completed", now - 5)));
+    assert_eq!(st.non_swarm_sidebar_rev, nsr0);
+    verify_parity(&st, &cm, "t_000_005", "attention-after-swarm-completed");
+
+    // 5. Switch to `sidebar.attention = off` (every mode) and test parity with selected thread + swarm churn
+    assert!(st.apply(&json!({"$":"SettingSet","key":ATTENTION,"value":"off","at":now - 2})));
+    let cm2 = crate::present::merged::CachedMerged::from_merged(
+        &merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]),
+        &st,
+        &[],
+    );
+    clear_proj_row_cache();
+    verify_parity(&st, &cm2, "t_000_001", "every-mode-active-sel");
+    verify_parity(&st, &cm2, "t_000_005", "every-mode-done-sel");
+    assert!(st.apply(&turn("t_000_011", "running", now - 1)));
+    verify_parity(&st, &cm2, "t_000_001", "every-mode-after-swarm-churn");
+    clear_proj_row_cache();
+}
+
+#[test]
+#[ignore]
+fn bench_selected_2453_and_swarm_churn() {
+    let _guard = proj_row_cache_test_lock();
+    let now = 1_800_000_000u64;
+    let mut st = State::new();
+    let n_projs = 111usize;
+    for pi in 0..n_projs {
+        let pid = format!("p{pi:03}");
+        assert!(st.apply(&pc(&pid, &format!("Project {pi:03}"), &format!("/p/{pi:03}"), now - 500_000 + pi as u64)));
+        let n_th = if pi == 0 { 2453 } else if pi < 10 { 60 } else { 15 };
+        for ti in 0..n_th {
+            let tid = format!("t_{pi:03}_{ti:04}");
+            let at = now - 300_000 + (ti as u64) * 5;
+            assert!(st.apply(&tc(&tid, &pid, at)));
+            if pi == 0 && ti == 0 {
+                assert!(st.apply(&turn(&tid, "running", at + 2)));
+            } else if pi == 0 && ti == 1 {
+                assert!(st.apply(&json!({"$":"PendingChanged","thread":tid,"count":1,"at":at + 2})));
+            } else if pi == 0 && (2..10).contains(&ti) {
+                assert!(st.apply(&turn(&tid, "idle", at + 2)));
+            } else {
+                assert!(st.apply(&turn(&tid, "completed", at + 2)));
+                assert!(st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 4})));
+            }
+        }
+    }
+    let members: Vec<String> = (2..10).map(|i| format!("thread:t_000_{i:04}")).collect();
+    assert!(st.apply(&json!({
+        "$":"RoomSet","id":"sw_live","name":"Live Swarm","kind":"swarm","project":"p000","state":"active",
+        "members":members.join("\n"),"at":now - 100
+    })));
+    st.rebuild_pebble_index();
+    let init_merged = merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &st, &[]);
+    let open = HashSet::new();
+    // Selected thread is inside the 2,453-thread project `p000` (Helmut's live Backplane case!)
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "t_000_0020" };
+
+    let iters = 30u32;
+
+    // BEFORE: eager hydrate + uncached sections (what happened before because check_sel & has_live_swarm_member bypassed caches)
+    set_proj_row_cache_disabled(true);
+    let t0 = std::time::Instant::now();
+    for i in 0..iters {
+        let turn_s = if i % 2 == 0 { "running" } else { "completed" };
+        assert!(st.apply(&turn("t_000_0002", turn_s, now - 50 + i as u64)));
+        let rows = cm.hydrate(&st, &[]);
+        let res = build_and_jump_cached_with_page(&st, &rows, &Value::Null, &c, Some(Value::Null), Some(Value::Null), Some(Value::Null), None);
+        std::hint::black_box(res);
+    }
+    let before_no_jump_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t1 = std::time::Instant::now();
+    for i in 0..iters {
+        let turn_s = if i % 2 == 0 { "running" } else { "completed" };
+        assert!(st.apply(&turn("t_000_0002", turn_s, now - 20 + i as u64)));
+        let rows = cm.hydrate(&st, &[]);
+        let res = build_and_jump_cached_with_page(&st, &rows, &Value::Null, &c, None, Some(Value::Null), Some(Value::Null), None);
+        std::hint::black_box(res);
+    }
+    let before_with_jump_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // AFTER: lazy hydrate + warm ProjFactsCache + ProjRowCache (even with c.selected inside p000 + live swarm!)
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    for _ in 0..2 {
+        let (mut r, d) = cm.hydrate_lazy(&st, &[]);
+        let _ = build_and_jump_cached_with_page_lazy(&st, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, None, Some(Value::Null), Some(Value::Null), None);
+    }
+
+    let t2 = std::time::Instant::now();
+    for i in 0..iters {
+        let turn_s = if i % 2 == 0 { "running" } else { "completed" };
+        assert!(st.apply(&turn("t_000_0002", turn_s, now + 20 + i as u64)));
+        let (mut r, d) = cm.hydrate_lazy(&st, &[]);
+        let res = build_and_jump_cached_with_page_lazy(&st, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, Some(Value::Null), Some(Value::Null), Some(Value::Null), None);
+        std::hint::black_box(res);
+    }
+    let after_no_jump_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t3 = std::time::Instant::now();
+    for i in 0..iters {
+        let turn_s = if i % 2 == 0 { "running" } else { "completed" };
+        assert!(st.apply(&turn("t_000_0002", turn_s, now + 60 + i as u64)));
+        let (mut r, d) = cm.hydrate_lazy(&st, &[]);
+        let res = build_and_jump_cached_with_page_lazy(&st, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, None, Some(Value::Null), Some(Value::Null), None);
+        std::hint::black_box(res);
+    }
+    let after_with_jump_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    eprintln!(
+        "BENCH_SELECTED_2453_SWARM projects={n_projs} p000_threads=2453 total_threads={}\n\
+         BEFORE (eager+uncached)  sections_only={before_no_jump_ms:.3}ms  sections+jump={before_with_jump_ms:.3}ms\n\
+         AFTER  (lazy+cached)     sections_only={after_no_jump_ms:.3}ms  sections+jump={after_with_jump_ms:.3}ms",
+        st.threads.len(),
+    );
+    clear_proj_row_cache();
+}
+
 

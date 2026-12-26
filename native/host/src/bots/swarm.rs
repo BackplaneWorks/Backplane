@@ -16,8 +16,15 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Two-generation bounded cache of parsed `RoomPosted` JSON events keyed by `(store_id, 0-based line)`.
-type SwarmEventCache = crate::retained::Cache<(u64, usize), Arc<Value>, 512, { 512 << 10 }>;
+type SwarmEventCache = crate::retained::Cache<(u64, usize), Arc<Value>, 2048, { 4 << 20 }>;
 static SWARM_EVENT_CACHE: OnceLock<Mutex<SwarmEventCache>> = OnceLock::new();
+
+pub(super) fn read_room_events_cached(store: &crate::store::Store, lines: &[usize], limit: usize) -> Vec<Arc<Value>> {
+    read_room_events_from_store(store, lines, limit, "")
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect()
+}
 
 fn read_room_events_from_store(store: &crate::store::Store, lines: &[usize], limit: usize, stop_id: &str) -> Vec<(usize, Arc<Value>)> {
     if lines.is_empty() || limit == 0 { return vec![] }
@@ -1586,13 +1593,21 @@ impl Bots {
     }
     /// The swarms of a project (all with ""), newest first: the sidebar's rows and swarm.list.
     pub async fn swarm_list(&self, project: &str) -> Vec<Value> {
-        let w = self.world_read().await; let mut v: Vec<&Room> = w.rooms.values().filter(|r| !r.deleted && r.swarm() && (project.is_empty() || r.project == project)).collect();
+        let (settings, mut v): (crate::ckpt::DiskMap, Vec<Room>) = {
+            let w = self.world_read().await;
+            let rs = w.rooms.values()
+                .filter(|r| !r.deleted && r.swarm() && (project.is_empty() || r.project == project))
+                .cloned()
+                .collect();
+            (w.settings.clone(), rs)
+        };
         v.sort_by(|a, b| b.created.cmp(&a.created).then(b.id.cmp(&a.id)));
         let now = now_s();
         v.into_iter().map(|r| { let mut row = json!({"id":r.id,"name":r.name,"project":r.project,"goal":r.goal,"state":if r.state.is_empty() { "active" } else { r.state.as_str() },"reason":r.reason,"members":r.threads().len(),"last":r.last});
             // a swarm that spans machines: the others' names, how many members run elsewhere, and whether they answer (`sync`: live, reconnecting, offline)
-            let home = xswarm::home_of(&w, &r.id); let sync = self.x_board(home.as_deref(), r, 0, now);
-            if !sync.is_null() { self.x_spans(); let names: Vec<String> = match &home { Some(h) => vec![self.x_machine(h)], None => xswarm::links_of(r).iter().map(|l| self.x_machine(l)).collect() };
+            let home = settings.get(&format!("room.home.{}", r.id)).filter(|s| !s.is_empty()).map(|s| s.into_owned());
+            let sync = self.x_board(home.as_deref(), &r, 0, now);
+            if !sync.is_null() { self.x_spans(); let names: Vec<String> = match &home { Some(h) => vec![self.x_machine(h)], None => xswarm::links_of(&r).iter().map(|l| self.x_machine(l)).collect() };
                 row["machines"] = json!(names); row["remote"] = json!(r.threads().iter().filter(|t| farid::is(t)).count()); row["sync"] = sync["state"].clone();
                 if let Some(h) = &home { row["home"] = json!(self.x_machine(h)) }
                 // the row's one line of it, as the sidebar says it: "2 on Desk", "home: Bench", and what is wrong with reaching them

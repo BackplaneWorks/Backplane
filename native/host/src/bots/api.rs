@@ -136,6 +136,27 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
         }).collect();
         return (chat_th, Some(v));
     }
+    if on == "memory" {
+        let mut ms: Vec<super::world::Mem> = w.mems.values().filter(|m| m.bot == bot).cloned().collect();
+        drop(w);
+        ms.sort_by(|a, c| c.updated.cmp(&a.updated).then_with(|| a.key.cmp(&c.key)));
+        let starts = memory_pages(ms.iter().map(|m| m.text.len() + m.key.len() + 96));
+        let at = starts.iter().rposition(|s| *s <= from).unwrap_or(0); let first = starts.get(at).copied().unwrap_or(0);
+        let end = starts.get(at + 1).copied().unwrap_or(ms.len());
+        let rows: Vec<Value> = ms[first..end].iter().map(|m| json!({"key":m.key,"kind":m.kind,"text":m.text,"tags":m.tags,"updated":ago(now, m.updated)})).collect();
+        v["memoryMore"] = json!(ms.len() - end); v["memoryFrom"] = json!(first); v["memoryTotal"] = json!(ms.len()); v["memory"] = Value::Array(rows);
+        if end < ms.len() { v["memoryNext"] = json!(end) }
+        if at > 0 { v["memoryPrev"] = json!(starts[at - 1]) }
+        return (chat_th, Some(v));
+    }
+    if on == "space" {
+        let spec = w.spaces.get(bot).cloned().unwrap_or_default();
+        let has_page = w.pages.get(bot).map_or(false, |p| !p.0.is_empty());
+        drop(w);
+        v["space"] = serde_json::from_str::<Value>(&spec).ok().filter(Value::is_object).unwrap_or(Value::Null);
+        v["spacePage"] = json!(has_page);
+        return (chat_th, Some(v));
+    }
     if tab_of_world(&w, bot, on, now, from, &mut v) {
         // Settings: the memory tree's state (its engine reads the world itself)
         if on == "settings" && v["recall"].is_object() { drop(w); if let Some(rc) = b.recall.get() { let (n, lines, left) = rc.stats(&me.thread).await; v["recall"]["messages"] = json!(n); v["recall"]["lines"] = json!(lines); v["recall"]["left"] = json!(left); if v["recall"]["on"] == true && rc.on(&me.thread) { v["recall"]["progress"] = rc.publish(&me.thread, false).await; } } }
@@ -143,7 +164,9 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
     }
     match on {
         "hooks" => {
-            let mut hs: Vec<_> = w.hooks.values().filter(|h| h.bot == bot && !h.revoked).collect(); hs.sort_by(|a, c| a.id.cmp(&c.id));
+            let mut hs: Vec<super::world::Hook> = w.hooks.values().filter(|h| h.bot == bot && !h.revoked).cloned().collect();
+            drop(w);
+            hs.sort_by(|a, c| a.id.cmp(&c.id));
             v["hooks"] = hs.iter().map(|h| json!({"id":h.id,"name":h.name,"path":format!("/hook/{}", h.id),"count":h.count,"last":ago(now, h.last)})).collect();
         }
         "status" => {
@@ -420,7 +443,7 @@ pub async fn room_page(hub: &Arc<Hub>, room: &str, now: u64) -> Option<Value> {
         (r.name.clone(), super::swarm::names(&w, r).into_iter().map(|x| x.1).collect::<Vec<_>>(), (r.ephemeral, r.closed), sw, lines, snap)
     };
     let posts: Vec<Value> = if swarm { vec![] } else {
-        room_posts_from_lines(hub, &lines, 200).into_iter().map(|p| { let from = p["from"].as_str().unwrap_or("").to_string();
+        room_posts_from_lines_async(hub, lines, 200).await.into_iter().map(|p| { let from = p["from"].as_str().unwrap_or("").to_string();
             post_json(&p, &from, now) }).collect()
     };
     // Life.keep: a bots' exchange opened by its id offers Keep (a linked machine's is kept there)
@@ -473,15 +496,15 @@ fn room_post(hub: &Hub, e: &Value) -> Value {
     }
     post
 }
-fn room_posts_from_lines(hub: &Arc<Hub>, lines: &[usize], limit: usize) -> Vec<serde_json::Value> {
-    let idxs: Vec<usize> = lines.iter().rev().take(limit).rev().copied().filter(|l| *l > 0).map(|l| l - 1).collect();
-    let mut out = vec![];
-    for raw in hub.store.get_many(&idxs).unwrap_or_default() {
-        if let Ok(e) = serde_json::from_str::<serde_json::Value>(&raw) {
-            out.push(room_post(hub, &e));
-        }
-    }
-    out
+async fn room_posts_from_lines_async(hub: &Arc<Hub>, lines: Vec<usize>, limit: usize) -> Vec<serde_json::Value> {
+    if lines.is_empty() || limit == 0 { return vec![] }
+    let hub2 = hub.clone();
+    tokio::task::spawn_blocking(move || {
+        super::swarm::read_room_events_cached(&hub2.store, &lines, limit)
+            .into_iter()
+            .map(|e| room_post(&hub2, &e))
+            .collect()
+    }).await.unwrap_or_default()
 }
 /// `room.posts`: the newest `limit` posts of a room, oldest first (`{id, from, text, at}`).
 pub async fn room_posts(hub: &Arc<Hub>, room: &str, limit: usize) -> Option<Vec<serde_json::Value>> {
@@ -496,7 +519,7 @@ pub async fn room_posts(hub: &Arc<Hub>, room: &str, limit: usize) -> Option<Vec<
     w.room(room)?;
     let lines = w.room_lines.get(room).cloned().unwrap_or_default();
     drop(w);
-    Some(room_posts_from_lines(hub, &lines, limit))
+    Some(room_posts_from_lines_async(hub, lines, limit).await)
 }
 
 #[cfg(test)]

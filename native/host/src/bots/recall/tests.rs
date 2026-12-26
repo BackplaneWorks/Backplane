@@ -207,3 +207,33 @@ async fn poisoned_nodes_and_their_parents_can_be_replaced(){
     v["audit"][TH]["through"] = Value::Null; let lens: Vec<Value> = v["noted_lens"].as_array().unwrap().iter().flat_map(|x| x[1].as_array().unwrap().clone()).collect(); v["noted_lens"] = lens.into();
     crate::fold_golden::check("RECALL", crate::ckpt::fnv(RECALL_CKPT_TAG), v);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stats_uses_caches_and_matches_uncached_reader() {
+    let r = rig("stats-cache", 64, StandIn::default()).await;
+    // Partial compaction so `left > 0`
+    { let b = r.rc.batch(TH).await.unwrap(); r.rc.write(TH, b).await; }
+
+    let leaves = r.rc.leaves(TH).await;
+    let kept = r.rc.kept(TH, &leaves).await;
+    let uncached = Reader::new(&r.hub.store, &kept, &leaves);
+    let expected = (leaves.len(), kept.written(), tree::todo(leaves.len() as u64, &|p| uncached.built(p)).len());
+
+    // First call populates stats_cache + noted_lens
+    let got1 = r.rc.stats(TH).await;
+    assert_eq!(got1, expected, "cold Recall::stats must match uncached Reader::new");
+
+    // Repeated warm calls must hit stats_cache with 0 store.get_many calls
+    r.hub.store.reset_get_many_calls();
+    for _ in 0..5 {
+        let got = r.rc.stats(TH).await;
+        assert_eq!(got, expected);
+    }
+    assert_eq!(r.hub.store.get_many_calls(), 0, "warm Recall::stats must make 0 store.get_many calls");
+
+    // Advancing the tree invalidates stats_cache and returns the updated counts
+    r.build().await;
+    let got_done = r.rc.stats(TH).await;
+    assert_eq!(got_done.0, 64);
+    assert_eq!(got_done.2, 0);
+}

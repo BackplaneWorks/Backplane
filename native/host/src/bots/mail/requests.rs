@@ -22,7 +22,14 @@ fn scope<'a>(w: &'a World, bot: &str) -> Vec<&'a Conv> {
     let mut v: Vec<&'a Conv> = w.mail.convs.values().filter(|c| bot == "*" || c.parts.contains(&key)).collect();
     v.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.id.cmp(&b.id))); v
 }
-fn has(s: &str, q: &str) -> bool { s.to_lowercase().contains(q) }
+fn has(s: &str, q_lower: &str) -> bool {
+    if q_lower.is_empty() { return true }
+    if s.is_ascii() && q_lower.is_ascii() {
+        let qb = q_lower.as_bytes();
+        return s.as_bytes().windows(qb.len()).any(|w| w.eq_ignore_ascii_case(qb));
+    }
+    s.to_lowercase().contains(q_lower)
+}
 /// Box.search over short header metadata
 fn search(w: &World, bot: &str, c: &Conv, q: &str) -> bool {
     q.is_empty() || has(&c.subject, q) || c.parts.iter().any(|p| has(p, q)) || c.tags.iter().any(|t| has(t, q)) || w.mail.mark_of(bot, &c.id).tags.iter().any(|t| has(t, q)) || has(&w.mail.newest(&c.id).head, q)

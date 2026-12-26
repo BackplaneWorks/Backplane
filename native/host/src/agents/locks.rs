@@ -171,29 +171,30 @@ impl Agents {
         let name = s(args, "name");
         if !name.is_empty() && !name_ok(name) { return fail(&bad_name(name)) }
         let query = s(args, "query").trim().to_ascii_lowercase();
-        let (total, records) = {
+        let (st, active_names): (crate::ckpt::DiskMap, Vec<String>) = {
             let w = self.world().await;
-            let mut names = if !name.is_empty() {
-                // An exact lookup includes an idle lock without scanning the history.
-                if w.setting(&format!("lock.{name}")).is_empty() { vec![] } else { vec![name.to_string()] }
-            } else if args["includeIdle"] == true || !query.is_empty() {
-                bg::lines(&w.setting("locks.names")).into_iter().filter(|n| n.to_ascii_lowercase().contains(&query)).collect()
-            } else {
-                w.active_lock_names().map(str::to_owned).collect()
-            };
-            names.sort_unstable();
-            if !query.is_empty() {
-                // The matches in use first, so free ones never push them off the page.
-                let live: std::collections::HashSet<&str> = w.active_lock_names().collect();
-                names.sort_by_key(|n| !live.contains(n.as_str()));
-            }
-            let total = names.len();
-            let records = names.into_iter().skip(page.offset).take(page.limit).map(|n| {
-                let raw = w.setting(&format!("lock.{n}")).into_owned();
-                (n, raw)
-            }).collect::<Vec<_>>();
-            (total, records)
+            (w.st.clone(), w.active_lock_names().map(str::to_owned).collect())
         };
+        let mut names = if !name.is_empty() {
+            // An exact lookup includes an idle lock without scanning the history.
+            if st.get(&format!("lock.{name}")).map_or(true, |s| s.is_empty()) { vec![] } else { vec![name.to_string()] }
+        } else if args["includeIdle"] == true || !query.is_empty() {
+            let raw_names = st.get("locks.names");
+            bg::lines(raw_names.as_deref().unwrap_or("")).into_iter().filter(|n| n.to_ascii_lowercase().contains(&query)).collect()
+        } else {
+            active_names.clone()
+        };
+        names.sort_unstable();
+        if !query.is_empty() {
+            // The matches in use first, so free ones never push them off the page.
+            let live: std::collections::HashSet<&str> = active_names.iter().map(String::as_str).collect();
+            names.sort_by_key(|n| !live.contains(n.as_str()));
+        }
+        let total = names.len();
+        let records = names.into_iter().skip(page.offset).take(page.limit).map(|n| {
+            let raw = st.get(&format!("lock.{n}")).map(|s| s.into_owned()).unwrap_or_default();
+            (n, raw)
+        }).collect::<Vec<_>>();
         let rows = records.into_iter().map(|(n, raw)| {
             let mut lock = Lock::read(&raw);
             let count = lock.waiters.len();
