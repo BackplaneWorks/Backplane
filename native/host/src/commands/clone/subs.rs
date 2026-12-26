@@ -28,8 +28,8 @@ async fn read(url: &str, dir: &Path, args: &[&str]) -> String {
     let mut c = cmd(url, dir); c.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     c.output().await.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
-/// The submodules of the repository in `dir` that have an address: (path, host), in the tree's order.
-async fn list(url: &str, dir: &Path) -> Vec<(String, String)> {
+/// The submodules of the repository in `dir` that have an address: (path, host, whether the address is relative), in the tree's order.
+async fn list(url: &str, dir: &Path) -> Vec<(String, String, bool)> {
     let links = read(url, dir, &["ls-files", "-s", "-z"]).await;
     let conf = read(url, dir, &["config", "-z", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.(path|url)$"]).await;
     let mut by: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
@@ -37,11 +37,13 @@ async fn list(url: &str, dir: &Path) -> Vec<(String, String)> {
         if let Some(n) = k.strip_suffix(".path") { by.entry(n).or_default().0 = v } else if let Some(n) = k.strip_suffix(".url") { by.entry(n).or_default().1 = v }
     }
     let of: BTreeMap<&str, &str> = by.into_values().filter(|(p, u)| !p.is_empty() && !u.is_empty()).collect();
-    links.split('\0').filter_map(|l| l.strip_prefix("160000 ")?.split_once('\t')).filter_map(|(_, p)| Some((p.to_string(), host_of(of.get(p)?, url)))).collect()
+    links.split('\0').filter_map(|l| l.strip_prefix("160000 ")?.split_once('\t')).filter_map(|(_, p)| { let a = of.get(p)?; Some((p.to_string(), host_of(a, url), relative(a))) }).collect()
 }
+/// As git tells them: a relative address is one of these two.
+fn relative(addr: &str) -> bool { addr.starts_with("./") || addr.starts_with("../") }
 /// The host of a submodule's address (`parent`'s for a relative one), without a user, password or port. "" when there is none to name.
 fn host_of(addr: &str, parent: &str) -> String {
-    let a = if addr.starts_with("./") || addr.starts_with("../") { parent } else { addr };
+    let a = if relative(addr) { parent } else { addr };
     let auth = match a.split_once("://") { Some((_, r)) => r.split('/').next().unwrap_or(""), None => a.split_once(':').map_or("", |(h, _)| h) };
     let h = auth.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("");
     if h.len() <= 100 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') { h.to_lowercase() } else { String::new() }
@@ -87,32 +89,71 @@ pub(super) fn note(bad: &[(String, String)]) -> String {
     format!("{n} didn't download: {}. The rest of the project is here. To get {them} later, run git submodule update --init --recursive in the folder.", l.join("; "))
 }
 
-/// Fetch the submodules of the clone in `top`, which came from `url`. Ok: those that are not there and why; Err: cancelled.
-pub(super) async fn fetch(id: &str, url: &str, top: &Path, cancel: &tokio::sync::Notify, cancelled: &AtomicBool) -> Result<Vec<(String, String)>, ()> {
-    let mut bad: Vec<(String, String)> = vec![];
-    let mut silent: HashMap<String, u32> = HashMap::new(); // submodules in a row a host did not answer for: past `DEAD` it is not waited for again
-    let mut full = false;
-    let mut todo = vec![(top.to_path_buf(), String::new())];
-    while let Some((dir, at)) = todo.pop() {
-        if !dir.join(".gitmodules").is_file() { continue }
-        let mut c = cmd(url, &dir); c.args(["submodule", "update", "--init", "--recursive", "--progress", "--jobs", JOBS_ARG]);
-        match watch(id, c, cancel, cancelled).await { Ok(()) => continue, Err(None) => return Err(()), Err(Some(_)) => {} }
-        for (path, host) in list(url, &dir).await {
-            let shown = format!("{at}{path}");
-            let fetched = dir.join(&path).join(".git").exists(); // only its files are missing: that needs no connection
-            let w = if full { Why::DiskFull } else if !fetched && !host.is_empty() && silent.get(&host).is_some_and(|n| *n >= DEAD) { Why::Offline } else {
-                let mut c = cmd(url, &dir); c.args(["--literal-pathspecs", "submodule", "update", "--init", "--checkout", "--force", "--progress", "--", &path]);
-                match watch(id, c, cancel, cancelled).await {
-                    Ok(()) => { silent.remove(&host); todo.push((dir.join(&path), format!("{shown}/"))); continue }
-                    Err(None) => return Err(()),
-                    Err(Some(tail)) => why(&tail),
+/// A submodule that is not there. `follows`: its address is relative, and so is that of every submodule it is in: it is where the main repository is.
+struct Miss { dir: PathBuf, path: String, shown: String, host: String, why: Why, follows: bool }
+/// A repository whose submodules are to be fetched: its folder, what its submodules' paths are shown under, and `Miss::follows` of it.
+type Todo = Vec<(PathBuf, String, bool)>;
+struct Fetch<'a> { id: &'a str, url: &'a str, cancel: &'a tokio::sync::Notify, cancelled: &'a AtomicBool, /** submodules in a row a host did not answer for */ silent: HashMap<String, u32>, full: bool }
+impl Fetch<'_> {
+    async fn run(&self, c: tokio::process::Command) -> Result<(), Option<String>> { watch(self.id, c, self.cancel, self.cancelled).await }
+    /// One submodule by itself. Ok(None): it is there; Ok(Some): why not; Err: cancelled.
+    async fn one(&mut self, dir: &Path, path: &str, host: &str) -> Result<Option<Why>, ()> {
+        let fetched = dir.join(path).join(".git").exists(); // only its files are missing: that needs no connection
+        if self.full { return Ok(Some(Why::DiskFull)) }
+        if !fetched && !host.is_empty() && self.silent.get(host).is_some_and(|n| *n >= DEAD) { return Ok(Some(Why::Offline)) }
+        let mut c = cmd(self.url, dir); c.args(["--literal-pathspecs", "submodule", "update", "--init", "--checkout", "--force", "--progress", "--", path]);
+        let w = match self.run(c).await { Ok(()) => None, Err(None) => return Err(()), Err(Some(tail)) => Some(why(&tail)) };
+        match w { Some(Why::DiskFull) => self.full = true, Some(Why::Offline) => *self.silent.entry(host.to_string()).or_default() += 1, _ => { self.silent.remove(host); } }
+        // left as one that was never fetched: an empty folder, which a later `submodule update --init` fills
+        if w.is_some() { read(self.url, dir, &["--literal-pathspecs", "submodule", "deinit", "-q", "-f", "--", path]).await; }
+        Ok(w)
+    }
+    /// Every submodule of `todo`, and those inside them. Ok: the ones that are not there; Err: cancelled.
+    async fn all(&mut self, mut todo: Todo) -> Result<Vec<Miss>, ()> {
+        let mut bad = vec![];
+        while let Some((dir, at, follows)) = todo.pop() {
+            if !dir.join(".gitmodules").is_file() { continue }
+            let mut c = cmd(self.url, &dir); c.args(["submodule", "update", "--init", "--recursive", "--progress", "--jobs", JOBS_ARG]);
+            match self.run(c).await { Ok(()) => continue, Err(None) => return Err(()), Err(Some(_)) => {} }
+            for (path, host, relative) in list(self.url, &dir).await {
+                let (shown, follows) = (format!("{at}{path}"), follows && relative);
+                match self.one(&dir, &path, &host).await? {
+                    None => todo.push((dir.join(&path), format!("{shown}/"), follows)),
+                    Some(why) => bad.push(Miss { dir: dir.clone(), path, shown, host, why, follows }),
                 }
-            };
-            match w { Why::DiskFull => full = true, Why::Offline => *silent.entry(host.clone()).or_default() += 1, _ => { silent.remove(&host); } }
-            // left as one that was never fetched: an empty folder, which a later `submodule update --init` fills
-            read(url, &dir, &["--literal-pathspecs", "submodule", "deinit", "-q", "-f", "--", &path]).await;
-            bad.push((shown, words(w, &host)));
+            }
+        }
+        Ok(bad)
+    }
+}
+/// The main repository's address, and with it that of every submodule that follows it, made `to` (git's own `submodule sync`).
+async fn move_to(url: &str, top: &Path, to: &str) { read(url, top, &["remote", "set-url", "origin", to]).await; read(url, top, &["submodule", "sync", "-q", "--recursive"]).await; }
+
+/// Fetch the submodules of the clone in `top`, which came from `url`. Ok: those that are not there and why; Err: cancelled.
+///
+/// `other`: the address that would have been tried next (ssh after https). A submodule with a relative address is where the main repository is, so
+/// one refused for access may be let in there: the clone is moved to that address, when it lets this machine in at all, and they are taken again.
+/// Nothing that is here already is fetched twice. When none comes that way either, the clone is moved back.
+pub(super) async fn fetch(id: &str, url: &str, other: Option<&str>, top: &Path, cancel: &tokio::sync::Notify, cancelled: &AtomicBool) -> Result<Vec<(String, String)>, ()> {
+    let mut f = Fetch { id, url, cancel, cancelled, silent: HashMap::new(), full: false };
+    let mut bad = f.all(vec![(top.to_path_buf(), String::new(), true)]).await?;
+    let refused = |m: &Miss| m.follows && matches!(m.why, Why::SignIn | Why::Missing);
+    if let Some(to) = other.filter(|_| bad.iter().any(refused)) {
+        let mut c = cmd(to, top); c.args(["ls-remote", "-q", "--", to, "HEAD"]);
+        if ssh_is_ours() { c.env("GIT_SSH_COMMAND", format!("{SSH} -o ConnectTimeout=20")); } // a network that drops ssh is not waited for longer
+        match f.run(c).await {
+            Err(None) => return Err(()),
+            Err(Some(_)) => {}
+            Ok(()) => {
+                move_to(url, top, to).await;
+                let (again, mut left): (Vec<Miss>, Vec<Miss>) = bad.into_iter().partition(refused);
+                let mut came: Todo = vec![];
+                for m in again { if f.one(&m.dir, &m.path, &m.host).await?.is_none() { came.push((m.dir.join(&m.path), format!("{}/", m.shown), true)) } else { left.push(m) } }
+                if came.is_empty() { move_to(url, top, url).await }
+                left.extend(f.all(came).await?);
+                bad = left;
+            }
         }
     }
-    Ok(bad)
+    Ok(bad.into_iter().map(|m| (m.shown, words(m.why, &m.host))).collect())
 }

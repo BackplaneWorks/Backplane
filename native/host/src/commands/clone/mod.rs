@@ -341,7 +341,7 @@ async fn run(hub: Arc<Hub>, id: String, r: Repo, dest: PathBuf, same: bool, s: S
         if let Err(e) = std::fs::create_dir_all(&parent) { return fail(&id, format!("Couldn't make {}: {e}", tilde(&parent.to_string_lossy(), &home())), false) }
         let stage = parent.join(format!(".bp-clone-{id}"));
         let mut last = (String::new(), false);
-        let mut done = None;
+        let mut done = None; // the address it came from, and the next one
         for (n, url) in r.urls.iter().enumerate() {
             if let Err(e) = std::fs::create_dir(&stage) { return fail(&id, format!("Couldn't make a folder in {}: {e}", tilde(&parent.to_string_lossy(), &home())), false) }
             update(&id, |j| { j.phase = "Connecting".into(); j.pct = None; j.detail = String::new(); }); tell(&id, true);
@@ -349,7 +349,7 @@ async fn run(hub: Arc<Hub>, id: String, r: Repo, dest: PathBuf, same: bool, s: S
             // the submodules come after it (subs.rs); submodule.active is what --recurse-submodules leaves in the clone's settings
             cmd.args(["clone", "--progress", "-c", "submodule.active=.", "--", url]).arg(&stage);
             match watch(&id, cmd, &j.cancel, &j.cancelled).await {
-                Ok(()) => { done = Some(url); break }
+                Ok(()) => { done = Some((url, r.urls.get(n + 1))); break }
                 Err(None) => { let _ = std::fs::remove_dir_all(&stage); return cancelled(&id) }
                 Err(Some(tail)) => {
                     let _ = std::fs::remove_dir_all(&stage);
@@ -360,8 +360,8 @@ async fn run(hub: Arc<Hub>, id: String, r: Repo, dest: PathBuf, same: bool, s: S
                 }
             }
         }
-        let Some(url) = done else { return fail(&id, last.0, last.1) };
-        match subs::fetch(&id, url, &stage, &j.cancel, &j.cancelled).await {
+        let Some((url, other)) = done else { return fail(&id, last.0, last.1) };
+        match subs::fetch(&id, url, other.map(String::as_str), &stage, &j.cancel, &j.cancelled).await {
             Ok(bad) if bad.is_empty() => {}
             Ok(bad) => { let w = subs::note(&bad); update(&id, |j| { j.hold = true; j.notes.push(w) }); tell(&id, true); }
             Err(()) => { let _ = std::fs::remove_dir_all(&stage); return cancelled(&id) }
@@ -413,12 +413,20 @@ async fn run(hub: Arc<Hub>, id: String, r: Repo, dest: PathBuf, same: bool, s: S
     }
 }
 
+const SSH: &str = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new";
+/// Whether ssh is ours to set up: the person has not said how git runs it. (In a test, a stand-in's.)
+fn ssh_is_ours() -> bool {
+    #[cfg(test)] if TEST_SSH.lock().unwrap().is_some() { return false }
+    std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none()
+}
+#[cfg(test)] static TEST_SSH: Mutex<Option<String>> = Mutex::new(None);
 /// `git` with the person's credentials and no prompt: GitHub's https through gh (when it is here), ssh through the agent with no question
 /// asked (BatchMode; a host seen the first time is taken, as `accept-new` does), the messages in English (they are read), LFS files later.
 fn git_cmd(url: &str) -> tokio::process::Command {
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Net, "git");
     c.env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never").env("GIT_LFS_SKIP_SMUDGE", "1").env("LC_ALL", "C").env("LANGUAGE", "en");
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none() { c.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"); }
+    if ssh_is_ours() { c.env("GIT_SSH_COMMAND", SSH); }
+    #[cfg(test)] if let Some(s) = TEST_SSH.lock().unwrap().as_ref() { c.env("GIT_SSH_COMMAND", s); }
     if std::env::var_os("SSH_AUTH_SOCK").is_none() { if let Some(sock) = agent_socket() { c.env("SSH_AUTH_SOCK", sock); } }
     if let Some(helper) = gh::credential_helper(url) { c.arg("-c").arg(helper); }
     c
