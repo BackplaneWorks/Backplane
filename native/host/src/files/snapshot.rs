@@ -150,30 +150,66 @@ pub fn skipped_note(skipped: &[String]) -> String {
     format!(" Left out, over {} MB each: {}{}.", BIG / 1024 / 1024, names.join(", "), if skipped.len() > 5 { format!(" and {} more", skipped.len() - 5) } else { String::new() })
 }
 
+/// Resolve the local exclude file for `gd` (`$GIT_COMMON_DIR/info/exclude` for linked worktrees, else `<gd>/info/exclude`).
+fn exclude_path_for(gd: &str) -> std::path::PathBuf {
+    let gd_p = Path::new(gd);
+    if let Ok(c) = std::fs::read_to_string(gd_p.join("commondir")) {
+        let c = c.trim();
+        if !c.is_empty() {
+            let base = if Path::new(c).is_absolute() { std::path::PathBuf::from(c) } else { gd_p.join(c) };
+            return base.join("info/exclude");
+        }
+    }
+    gd_p.join("info/exclude")
+}
+
+/// Idempotently add `/.backplane/` to the repository's local `.git/info/exclude` without modifying tracked `.gitignore`.
+fn ensure_local_exclude(gd: &str) {
+    let excl = exclude_path_for(gd);
+    if let Some(d) = excl.parent() { let _ = std::fs::create_dir_all(d); }
+    let mut ex = std::fs::read_to_string(&excl).unwrap_or_default();
+    if !ex.lines().any(|l| l.trim() == "/.backplane/") {
+        if !ex.is_empty() && !ex.ends_with('\n') { ex.push('\n'); }
+        ex.push_str("/.backplane/\n");
+        let _ = std::fs::write(&excl, ex);
+    }
+}
+
+/// Whether `old_head..new_head` touched any `.gitignore` file (conservative: returns `true` on empty/unreadable diff).
+async fn head_changed_gitignore(top: &str, old_head: &str, new_head: &str) -> bool {
+    if old_head.is_empty() || new_head.is_empty() { return true }
+    let r = g_ro(top, &["diff", "--name-only", old_head, new_head]).await;
+    if r.code != 0 { return true }
+    r.out.lines().any(|p| p == ".gitignore" || p.ends_with("/.gitignore"))
+}
+
 /// The folder `root` is a git repository afterwards, or says why not. A folder already inside a repository is left as it is (its
-/// uncommitted work is the next `snapshot`'s). One that is in none: `git init`, the default .gitignore, `/.backplane/` excluded, and a
+/// uncommitted work is the next `snapshot`'s, with `/.backplane/` excluded locally in `.git/info/exclude`). One that is in none: `git init`, the default .gitignore, `/.backplane/` excluded, and a
 /// first commit of everything there (huge files left out, named): on the branch, or with `off_branch` on `FIRST_REF` (the branch unborn).
 pub async fn ensure_repo(root: &str, user_home: Option<&Path>, off_branch: bool) -> Result<Ensured, String> {
     if crate::copy::on() { return Err("a hub on a copy makes no repositories".into()) }
     if root.is_empty() || !Path::new(root).is_dir() { return Err(format!("{root} is not a folder")) }
-    if let Some(top) = top_of(root).await { return Ok(Ensured { top, ..Default::default() }) }
+    if let Some(top) = top_of(root).await {
+        if let Ok(gd) = git_dir_fast(&top).await { ensure_local_exclude(&gd); }
+        return Ok(Ensured { top, ..Default::default() })
+    }
     let (r2, h2) = (std::path::PathBuf::from(root), user_home.map(Path::to_path_buf));
     if let Some(why) = tokio::task::spawn_blocking(move || not_a_project(&r2, h2.as_deref())).await.unwrap_or(None) { return Ok(Ensured { not_made: why, ..Default::default() }) }
     let _l = repo_lock(root).await;
-    if let Some(top) = top_of(root).await { return Ok(Ensured { top, ..Default::default() }) } // made meanwhile
+    if let Some(top) = top_of(root).await {
+        if let Ok(gd) = git_dir_fast(&top).await { ensure_local_exclude(&gd); }
+        return Ok(Ensured { top, ..Default::default() })
+    } // made meanwhile
     ok(g(root, None, &["init", "-q"]).await, "init")?;
     ok(g(root, None, &["config", OWNED_KEY, "true"]).await, "config")?;
-    let excl = Path::new(root).join(".git/info/exclude");
-    if let Some(d) = excl.parent() { let _ = std::fs::create_dir_all(d); }
-    let mut ex = std::fs::read_to_string(&excl).unwrap_or_default();
-    if !ex.contains("/.backplane/") { if !ex.is_empty() && !ex.ends_with('\n') { ex.push('\n') } ex.push_str("/.backplane/\n"); let _ = std::fs::write(&excl, ex); }
+    let top = top_of(root).await.ok_or("git init made no repository")?;
+    if let Ok(gd) = git_dir_fast(&top).await { ensure_local_exclude(&gd); }
     let gi = Path::new(root).join(".gitignore");
     let have = std::fs::read_to_string(&gi).unwrap_or_default();
     if !have.contains("# Backplane: KiCad's scratch") {
         let text = if have.is_empty() { GITIGNORE.to_string() } else { format!("{have}{}\n{GITIGNORE}", if have.ends_with('\n') { "" } else { "\n" }) };
         std::fs::write(&gi, text).map_err(|e| format!("could not write .gitignore: {e}"))?;
     }
-    let top = top_of(root).await.ok_or("git init made no repository")?;
     if off_branch {
         let (tree, big) = work_tree(&top, "first").await?;
         let c = ok(g(&top, None, &["commit-tree", "--no-gpg-sign", "-m", FIRST, tree.as_str()]).await, "commit-tree")?;
@@ -486,8 +522,18 @@ async fn work_tree_with_status(
             mode = "full";
         }
     } else {
-        let turn_stale = turn_stamps().lock().unwrap_or_else(|x| x.into_inner()).get(&idx) != Some(&want_turn_stamp);
-        if !keep || !Path::new(&idx).exists() || st.gitignore_dirty || turn_stale {
+        let prev_stamp = turn_stamps().lock().unwrap_or_else(|x| x.into_inner()).get(&idx).cloned();
+        let must_reseed = if !keep || !Path::new(&idx).exists() || st.gitignore_dirty {
+            true
+        } else {
+            match &prev_stamp {
+                None => true,
+                Some(prev) if prev.exclude != want_turn_stamp.exclude || prev.common_exclude != want_turn_stamp.common_exclude => true,
+                Some(prev) if prev.head != want_turn_stamp.head => head_changed_gitignore(top, &prev.head, &st.head).await,
+                Some(_) => false,
+            }
+        };
+        if must_reseed {
             let _ = std::fs::remove_file(&idx);
             let _ = seed_private_index(top, gd, &idx, split_index, status_idx).await?;
         }
@@ -1051,5 +1097,65 @@ mod tests {
         ok(g(&top, None, &["commit", "-qm", "user commit"]).await, "commit2").unwrap();
         let s3 = snapshot(&top, "t1", &snap_ref("t1", 3), "turn 3", false).await.unwrap();
         assert!(!s3.made, "after user commits everything, snapshot must be clean: {s3:?}");
+    }
+    #[tokio::test] async fn ensure_repo_adds_backplane_exclude_for_existing_git_repo() {
+        let d = crate::plat::tmp::dir("snap-existing-excl");
+        let top = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("a.txt"), "one\n").unwrap();
+        ok(g(&top, None, &["init", "-q"]).await, "init").unwrap();
+        ok(g(&top, None, &["add", "-A"]).await, "add").unwrap();
+        ok(g(&top, None, &["commit", "-qm", "init"]).await, "commit").unwrap();
+        std::fs::create_dir_all(d.join(".backplane/cache")).unwrap();
+        std::fs::write(d.join(".backplane/cache/state.bin"), "internal\n").unwrap();
+
+        let ensured = ensure_repo(&top, None, false).await.unwrap();
+        assert!(!ensured.made, "existing repo is not re-initialized");
+        let excl = std::fs::read_to_string(d.join(".git/info/exclude")).unwrap();
+        assert!(excl.lines().any(|l| l.trim() == "/.backplane/"), "expected /.backplane/ in .git/info/exclude: {excl}");
+
+        // Snapshot should be clean because .backplane/ is locally excluded and tracked .gitignore is untouched.
+        let s1 = snapshot(&top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
+        assert!(!s1.made, "internal .backplane/ files must not trigger a snapshot commit: {s1:?}");
+        assert!(!d.join(".gitignore").exists(), "must not touch tracked .gitignore on existing repos");
+    }
+    #[tokio::test] async fn head_commit_without_gitignore_preserves_turn_index_and_with_gitignore_reseeds() {
+        let d = crate::plat::tmp::dir("snap-turn-index-head");
+        let top = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("base.txt"), "v1\n").unwrap();
+        ok(g(&top, None, &["init", "-q"]).await, "init").unwrap();
+        ok(g(&top, None, &["add", "-A"]).await, "add").unwrap();
+        ok(g(&top, None, &["commit", "-qm", "init"]).await, "commit").unwrap();
+
+        // Create >32 untracked files so snapshot takes the persistent turn-index full-add path.
+        std::fs::create_dir_all(d.join("exports")).unwrap();
+        for i in 0..35 {
+            std::fs::write(d.join(format!("exports/part_{i:02}.stl")), format!("solid {i}\n")).unwrap();
+        }
+        let s1 = snapshot(&top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap();
+        assert!(s1.made);
+        let gd = git_dir_fast(&top).await.unwrap();
+        let turn_idx = Path::new(&gd).join("backplane-snap-turn.index");
+        assert!(turn_idx.is_file(), "persistent turn index created");
+
+        // Commit a regular tracked file (no .gitignore change): turn index stays valid and snapshot captures both new HEAD and untracked files.
+        std::fs::write(d.join("base.txt"), "v2\n").unwrap();
+        ok(g(&top, None, &["add", "base.txt"]).await, "add base").unwrap();
+        ok(g(&top, None, &["commit", "-qm", "update base"]).await, "commit base").unwrap();
+        std::fs::write(d.join("exports/part_00.stl"), "solid 0 updated\n").unwrap();
+        let s2 = snapshot(&top, "t1", &snap_ref("t1", 2), "turn 2", false).await.unwrap();
+        assert!(s2.made);
+        assert_eq!(g_ro(&top, &["show", &format!("{}:base.txt", snap_ref("t1", 2))]).await.out, "v2\n");
+        assert_eq!(g_ro(&top, &["show", &format!("{}:exports/part_00.stl", snap_ref("t1", 2))]).await.out, "solid 0 updated\n");
+
+        // Now commit a .gitignore rule ignoring exports/*.stl -> must re-seed turn index and drop newly-ignored files.
+        std::fs::write(d.join(".gitignore"), "exports/*.stl\n").unwrap();
+        ok(g(&top, None, &["add", ".gitignore"]).await, "add gi").unwrap();
+        ok(g(&top, None, &["commit", "-qm", "ignore stl"]).await, "commit gi").unwrap();
+        std::fs::write(d.join("note.txt"), "after ignore\n").unwrap();
+        let s3 = snapshot(&top, "t1", &snap_ref("t1", 3), "turn 3", false).await.unwrap();
+        assert!(s3.made);
+        let f3 = files_of(&top, &snap_ref("t1", 3)).await.unwrap();
+        assert!(!f3.contains("exports/part_00.stl"), "committed .gitignore must drop newly ignored files from turn index: {f3:?}");
+        assert!(f3.contains("note.txt") && f3.contains(".gitignore"));
     }
 }
