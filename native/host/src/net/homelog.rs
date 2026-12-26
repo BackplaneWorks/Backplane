@@ -239,7 +239,8 @@ pub async fn send(hub: &Arc<Hub>, link: &str, src: Arc<Lines>, fresh: bool, prog
                 for (p, _) in out.values() { go(&mut set, p.clone()) }
             }
             tokio::select! {
-                m = rx.recv(), if end.is_none() && out.len() < WINDOW => match m {
+                // (an answer may speak for calls whose own answers are still to come: those count as on the way too)
+                m = rx.recv(), if end.is_none() && out.len() < WINDOW && set.len() < WINDOW => match m {
                     Some(Ok(Made::Call { z, upto })) => { let p = Arc::new(json!({"move": id, "n": n, "z": z})); out.insert(n, (p.clone(), upto)); n += 1; go(&mut set, p) }
                     Some(Ok(Made::End { hash })) => end = Some(hash),
                     Some(Err(e)) => { set.abort_all(); return Err(e) }
@@ -404,12 +405,10 @@ mod tests {
     #[test] fn the_off_switch_is_read_as_a_person_writes_it() { for on in [None, Some(""), Some("0"), Some(" ")] { assert!(!off_by(on), "{on:?}") } for o in ["1", "true", "yes"] { assert!(off_by(Some(o))) } }
     #[tokio::test(flavor = "multi_thread")] async fn a_receiver_switched_off_does_not_offer_the_new_way_nor_take_it() {
         let ls: Vec<String> = (0..40).map(|i| ev(i, 1)).collect(); let ((_a, a, _), _b, n) = pair("hl-off-b", &ls).await; let b = &n.0;
-        assert_eq!(super::super::serve(b, "L", "home.state", &json!({})).await["log"], V, "offered as long as nobody switched it off");
-        let bh = crate::plat::tmp::dir("hl-off-b2"); let b = hub_at(&bh).await; b.home_move.one_by_one.set(true).unwrap();
-        let st = super::super::serve(&b, "L", "home.state", &json!({})).await; assert!(st["ok"] == true && st.get("log").is_none(), "{st}");
-        assert_eq!(serve(&b, "L", &json!({"move":"m","open":true})).await["ok"], false);
-        let n = Arc::new(Names(b.clone(), Mutex::new(vec![]))); a.set_far_router(Arc::new(Named(n.clone())));
-        super::super::send_lines(&a, "B", st["log"].as_u64().is_some(), all(&a, 40), false, None).await.unwrap(); assert_eq!(went(&n), ["home.import"]); assert_eq!(mine(&b), ls);
+        assert_eq!(super::super::serve(&a, "L", "home.state", &json!({})).await["log"], V, "offered as long as nobody switched it off");
+        b.home_move.one_by_one.set(true).unwrap(); let st = super::super::serve(b, "L", "home.state", &json!({})).await; assert!(st["ok"] == true && st.get("log").is_none(), "{st}");
+        assert_eq!(serve(b, "L", &json!({"move":"m","open":true})).await["ok"], false);
+        super::super::send_lines(&a, "B", st["log"].as_u64().is_some(), all(&a, 40), false, None).await.unwrap(); assert_eq!(went(&n), ["home.import"]); assert_eq!(mine(b), ls);
     }
     #[tokio::test(flavor = "multi_thread")] async fn a_sender_switched_off_uses_the_old_way_to_a_receiver_that_offers_the_new() {
         let ls: Vec<String> = (0..40).map(|i| ev(i, 1)).collect(); let ((_a, a, _), _b, n) = pair("hl-off-a", &ls).await; a.home_move.one_by_one.set(true).unwrap();
