@@ -256,4 +256,27 @@ store.flushForTesting()
 expect(store.loadThread(hubKey: capHub, threadId: "t-pin") != nil, "pinned active thread survives total byte cap")
 expect(store.loadThread(hubKey: capHub, threadId: "t-old") == nil, "oldest non-pinned thread evicted when over total byte cap")
 
+// the list is one file, rewritten whole: a change 350 ms after the last one, for a minute, writes it once every ten seconds and not 170 times
+var hold = ShellHold(), writes: [Double] = []
+for i in 0..<171 { let now = 5 + Double(i) * 0.35; if hold.wait(now: now) == 0 { hold.wrote(now: now); writes.append(now) } }
+expect(writes.first == 5, "the first change after a start is saved at once")
+expect(writes.count == 6 && zip(writes, writes.dropFirst()).allSatisfy { $1 - $0 >= 10 && $1 - $0 < 10.4 }, "then one write every ten seconds, not \(writes)")
+expect(hold.wait(now: writes.last! + 4) == 6, "a change in between waits for the rest of the ten")
+expect(hold.wait(now: writes.last! + 3600) == 0 && ShellHold().wait(now: 9) == 0, "after a quiet hour, or with another hub, at once")
+
+// while the list waits, the open thread and the places read to are on disk at once, and an older list never brings back an older place
+typealias StubShell = ShellSnapshot<StubSection, StubGroup, StubSwarm>
+func places() -> (String?, [String: ScrollAnchor])? { store.flushForTesting(); return store.loadShell(hubKey: hubA, as: StubShell.self).map { ($0.activeThreadId, $0.scrollAnchors) } }
+var listed = shellA; listed.activeThreadId = "t-list"; listed.scrollAnchors = [:]
+store.saveShellAsync(listed)
+expect(places()?.0 == "t-list", "the list alone")
+let there = ["t-new": ScrollAnchor(entryId: "m-9", atEnd: false)]
+store.savePlaceAsync(SavedPlace(hub: hubA, activeThreadId: "t-new", scrollAnchors: there))
+expect(places()?.0 == "t-new" && places()?.1 == there, "a place saved after the list wins")
+store.savePlaceAsync(SavedPlace(hub: hubA, activeThreadId: nil, scrollAnchors: there))
+expect(places() != nil && places()?.0 == nil, "also when no thread is open any more")
+listed.activeThreadId = "t-later"; store.saveShellAsync(listed)
+expect(places()?.0 == "t-later" && places()?.1 == [:], "the next list has the newer place, and the file beside it is gone")
+expect(store.loadShell(hubKey: hubB, as: StubShell.self) == nil, "and no other hub sees it")
+
 print(String(format: "SnapshotStoreTests: PASS (cold split load=%.2f ms)", loadMs))

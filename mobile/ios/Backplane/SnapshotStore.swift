@@ -30,6 +30,23 @@ struct ShellSnapshot<Section: Codable & Equatable, GroupTo: Codable & Equatable,
     var chips: [DChip]?
 }
 
+/// The open thread and the places read to: the part of the shell snapshot the hub does not know and cannot send again. Kept beside it while the
+/// shell is held back (ShellHold), so that part is never older than a moment; writing the shell takes it away.
+struct SavedPlace: Codable, Equatable {
+    var hub: String
+    var activeThreadId: String?
+    var scrollAnchors: [String: ScrollAnchor]
+}
+
+/// When the shell snapshot may be written again: the first change after a start (or another hub) at once, then one write every `every` seconds.
+struct ShellHold {
+    static let every: TimeInterval = 10
+    private var last: TimeInterval?
+    /// Seconds until the next write; 0: now.
+    func wait(now: TimeInterval) -> TimeInterval { last.map { max(0, $0 + Self.every - now) } ?? 0 }
+    mutating func wrote(now: TimeInterval) { last = now }
+}
+
 /// Per-thread entry snapshot stored independently so cold launch only decodes the active thread (zero 20-thread JSON stall).
 struct ThreadSnapshot: Codable, Equatable {
     var version: Int = 2
@@ -79,6 +96,10 @@ final class SnapshotStore: @unchecked Sendable {
         hubDir(for: hubKey).appendingPathComponent("shell.json")
     }
 
+    func placeURL(for hubKey: String) -> URL {
+        hubDir(for: hubKey).appendingPathComponent("place.json")
+    }
+
     func threadsDir(for hubKey: String) -> URL {
         hubDir(for: hubKey).appendingPathComponent("threads", isDirectory: true)
     }
@@ -96,8 +117,11 @@ final class SnapshotStore: @unchecked Sendable {
         guard !hubKey.isEmpty else { return nil }
         let url = shellURL(for: hubKey)
         guard let data = try? Data(contentsOf: url),
-              let snap = try? JSONDecoder().decode(ShellSnapshot<S, G, W>.self, from: data),
+              var snap = try? JSONDecoder().decode(ShellSnapshot<S, G, W>.self, from: data),
               snap.hub == hubKey else { return nil }
+        if let d = try? Data(contentsOf: placeURL(for: hubKey)), let place = try? JSONDecoder().decode(SavedPlace.self, from: d), place.hub == hubKey {
+            snap.activeThreadId = place.activeThreadId; snap.scrollAnchors = place.scrollAnchors
+        }
         return snap
     }
 
@@ -118,12 +142,21 @@ final class SnapshotStore: @unchecked Sendable {
         onComplete: (@Sendable () -> Void)? = nil
     ) {
         let dir = hubDir(for: snapshot.hub)
-        let url = shellURL(for: snapshot.hub)
+        let url = shellURL(for: snapshot.hub), place = placeURL(for: snapshot.hub)
         ioQueue.async {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: url, options: .atomic)
+            if let data = try? JSONEncoder().encode(snapshot), (try? data.write(to: url, options: .atomic)) != nil {
+                try? FileManager.default.removeItem(at: place) // the shell has it, and newer
             }
+            onComplete?()
+        }
+    }
+
+    func savePlaceAsync(_ place: SavedPlace, onComplete: (@Sendable () -> Void)? = nil) {
+        let dir = hubDir(for: place.hub), url = placeURL(for: place.hub)
+        ioQueue.async {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(place) { try? data.write(to: url, options: .atomic) }
             onComplete?()
         }
     }
