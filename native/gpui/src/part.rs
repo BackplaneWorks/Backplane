@@ -94,7 +94,7 @@ impl Backplane {
 mod tests {
     #![cfg(target_os = "linux")] // windows that draw nowhere are the Linux client's
     use crate::{art, part::*, screens::{size_matrix::child, text_bounds::test_app}};
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
     #[core::prelude::v1::test]
@@ -161,6 +161,53 @@ mod tests {
     fn show(a: &mut Backplane, mood: &str, cx: &mut Context<Backplane>) {
         let shown = json!({"bots": (0..10).map(|i| json!({"id": format!("b{i}"), "name": format!("Bot {i}"), "mood": mood, "look": i, "uber": i == 0})).collect::<Vec<_>>()});
         a.receive(crate::hub::Event::Picture(json!({"shown": shown}), Default::default()), cx);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_letter_the_hub_took_redraws_nothing() {
+        let tmp = crate::tmp::dir("letter-home");
+        let o = child("part::tests::a_letter_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[core::prelude::v1::test]
+    #[ignore = "opens a window: a_letter_the_hub_took_redraws_nothing runs it in a home of its own"]
+    fn a_letter_in_a_window() {
+        gpui::enable_headless_windows();
+        let token_file = crate::tmp::dir("letter").join("unused");
+        Application::headless().with_assets(art::Assets).run(move |cx| {
+            art::load_fonts(cx);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.)));
+            let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, move |w, cx| cx.new(|cx| {
+                let mut a = test_app(w, cx, token_file);
+                (a.pair, a.usable, a.sidebar_open) = (None, true, true);
+                a
+            })).unwrap();
+            cx.spawn(async move |cx| {
+                let n: Rc<RefCell<usize>> = Default::default();
+                window.update(cx, |_, _, cx| { let n = n.clone(); cx.observe_self(move |_, _| *n.borrow_mut() += 1).detach(); }).unwrap();
+                let picture = |cx: &mut AsyncApp, skills: Value| window.update(cx, |a, _, cx| {
+                    let shown = json!({"thread": {"id": "t1", "draft": "", "draftCaret": 0, "skills": skills, "entries": []}});
+                    a.receive(crate::hub::Event::Picture(json!({"shown": shown}), Default::default()), cx);
+                }).unwrap();
+                // (redraws asked for, the picture's draft and caret, whether the shown data counts as new)
+                let letter = |cx: &mut AsyncApp, thread: &str, draft: &str, caret: Value| {
+                    *n.borrow_mut() = 0;
+                    let epoch = window.update(cx, |a, _, _| a.ui_epoch).unwrap();
+                    window.update(cx, |a, _, cx| a.receive(crate::hub::Event::DraftSeen(crate::delta::DraftSeen { thread: json!(thread), draft: json!(draft), caret }, Default::default()), cx)).unwrap();
+                    let t = window.update(cx, |a, _, _| (a.data["thread"]["draft"].clone(), a.data["thread"].get("draftCaret").cloned(), a.ui_epoch != epoch)).unwrap();
+                    (*n.borrow(), t.0, t.1, t.2)
+                };
+                picture(cx, json!([]));
+                assert_eq!(letter(cx, "t1", "h", Value::Null), (0, json!("h"), None, false));
+                assert_eq!(letter(cx, "t1", "he", json!(1)), (0, json!("he"), Some(json!(1)), false));
+                assert_eq!(letter(cx, "t2", "other", Value::Null), (0, json!("he"), Some(json!(1)), false), "another thread's draft is not this one's");
+                // popup rows are drawn only while they fit the box: they are looked at again
+                picture(cx, json!([{"name": "/btw"}]));
+                assert_eq!(letter(cx, "t1", "/", Value::Null), (1, json!("/"), None, false));
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
     }
 
     #[core::prelude::v1::test]
