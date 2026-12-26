@@ -748,6 +748,15 @@ profile, so logins last). The page's frames are JPEG files the hub serves at
 `GET /bots/<id>/screen.jpg`; a `{"t":"shot","bot":...,"n":...}` message says
 when a new one is ready, and only clients showing that tab fetch it.
 
+A desktop window that shows its own hub's frames asks for the next one instead:
+`screen.jpg?newer=N&c=<asker>` is held for up to 4 s until the page has a frame
+that is not number N and that this asker was not given yet (`X-Shot` names it,
+`X-Held` says how many ms the hub waited; `204` when there was none). It keeps
+one question open, and a second one on a far line while the person acts on the
+page (and 10 s after). Phones, the web client and pages on a linked machine
+fetch the plain address, as does any client of a hub that answers without
+`X-Shot`. (`native/host/src/term/shots.rs`, `native/gpui/src/viewers/browser_shots.rs`)
+
 ## Google
 
 Gmail and Calendar through Google's APIs, not the browser: OAuth 2.0 for
