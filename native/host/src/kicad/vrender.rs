@@ -1539,12 +1539,56 @@ fn plotted_sheet(path: &Path, stem: &str, target: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// KiCad's export of a schematic (every sheet as an SVG) for the pictures of one call: exported once, and again only when one of its
+/// files has changed since (`hash`: `content_hash_for`, taken before each picture).
+#[derive(Default)]
+pub(super) struct SheetExport(tokio::sync::Mutex<Option<(String, Arc<StageDir>)>>);
+impl SheetExport {
+    async fn at(&self, hash: &str, cli: &str, root_sch: &Path, cache_root: &Path) -> Result<Arc<StageDir>, String> {
+        let mut kept = self.0.lock().await;
+        if let Some((_, dir)) = kept.as_ref().filter(|(h, _)| h == hash) {
+            return Ok(dir.clone());
+        }
+        let dir = Arc::new(StageDir::new(cache_root)?);
+        export_sheets(cli, root_sch, None, &dir.0).await?;
+        *kept = Some((hash.to_string(), dir.clone()));
+        Ok(dir)
+    }
+}
+
+/// Where `export_sheets` writes in its staging dir.
+const SHEET_SVGS: &str = "sch_svg";
+
+/// The schematic's sheets as SVGs from kicad-cli, all of them or one page.
+async fn export_sheets(cli: &str, root_sch: &Path, page: Option<&str>, stage: &Path) -> Result<(), String> {
+    let svg_dir = stage.join(SHEET_SVGS);
+    std::fs::create_dir_all(&svg_dir)
+        .map_err(|e| format!("could not create {}: {e}", svg_dir.display()))?;
+    let mut args = vec![
+        "sch".into(),
+        "export".into(),
+        "svg".into(),
+        "-o".into(),
+        svg_dir.to_string_lossy().into_owned(),
+    ];
+    if let Some(s) = page {
+        args.push("--pages".into());
+        args.push(s.to_string());
+    }
+    args.push(root_sch.to_string_lossy().into_owned());
+    // Newer CLIs plot hops by default. Use a fresh profile so local editor
+    // preferences cannot override Small when the project has no preference.
+    run_kicad_cli(cli, &args, Some(&stage.join("config"))).await
+}
+
+/// `once`: the export the call's pictures share, with the hash of the files as they are now.
 async fn render_schematic(
     cli: &str,
     path: &Path,
     params: &Params,
     out_dir: &Path,
     stage: &Path,
+    once: Option<(&SheetExport, &str)>,
 ) -> Result<Value, String> {
     let (root_sch, auto_sheet) = resolve_root_schematic(path);
     let root_stem = root_sch
@@ -1581,29 +1625,20 @@ async fn render_schematic(
         }
     };
 
-    let svg_dir = stage.join("sch_svg");
-    std::fs::create_dir_all(&svg_dir)
-        .map_err(|e| format!("could not create {}: {e}", svg_dir.display()))?;
-    let mut args = vec![
-        "sch".into(),
-        "export".into(),
-        "svg".into(),
-        "-o".into(),
-        svg_dir.to_string_lossy().into_owned(),
-    ];
-    let pages_filtered = effective_sheet
+    let page = effective_sheet
         .as_deref()
-        .is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
-    if pages_filtered {
-        if let Some(s) = effective_sheet.as_deref() {
-            args.push("--pages".into());
-            args.push(s.to_string());
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+    let pages_filtered = page.is_some();
+    let shared = match once {
+        Some((export, hash)) if !pages_filtered => {
+            Some(export.at(hash, cli, &root_sch, stage.parent().unwrap_or(stage)).await?)
         }
-    }
-    args.push(root_sch.to_string_lossy().into_owned());
-    // Newer CLIs plot hops by default. Use a fresh profile so local editor
-    // preferences cannot override Small when the project has no preference.
-    run_kicad_cli(cli, &args, Some(&stage.join("config"))).await?;
+        _ => {
+            export_sheets(cli, &root_sch, page, stage).await?;
+            None
+        }
+    };
+    let svg_dir = shared.as_ref().map_or(stage, |d| &d.0).join(SHEET_SVGS);
 
     let mut svgs: Vec<PathBuf> = std::fs::read_dir(&svg_dir)
         .map_err(|e| format!("could not read {}: {e}", svg_dir.display()))?
@@ -2398,6 +2433,11 @@ pub async fn call(hub: &Arc<Hub>, path: &str, a: &Value) -> (bool, Value) {
 
 /// Core render helper returning `(metadata_json, inline_flag)`.
 pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Value, bool), String> {
+    render_with(hub, path, a, None).await
+}
+
+/// `render_inner` for one of several pictures of a call, which share the schematic's export.
+pub(super) async fn render_with(hub: &Arc<Hub>, path: &str, a: &Value, once: Option<&SheetExport>) -> Result<(Value, bool), String> {
     if path.trim().is_empty() {
         return Err("path is required".into());
     }
@@ -2488,13 +2528,13 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
                             }
                         }
                     }
-                    let mut m = render_schematic(&rt.cli, &hash_src, &fallback, &out_dir, &stage.0).await?;
+                    let mut m = render_schematic(&rt.cli, &hash_src, &fallback, &out_dir, &stage.0, None).await?;
                     m["review_view"] = json!(rv);
                     m["review_renderer"] = json!("fallback-2d");
                     m
                 }
             } else {
-                render_schematic(&rt.cli, &hash_src, &params, &out_dir, &stage.0).await?
+                render_schematic(&rt.cli, &hash_src, &params, &out_dir, &stage.0, once.map(|o| (o, chash.as_str()))).await?
             }
         }
         Kind::Pcb => {
@@ -2796,6 +2836,60 @@ mod tests {
         drop((a, b, c, d));
         assert_eq!(*s.0.lock().unwrap(), (0, 0));
         assert_eq!([0, 5 << 20, 21 << 20].map(view_mb), [350, 925, 2765]);
+    }
+
+    /// The pictures of one call share KiCad's export of the sheet; an edit between two of them, in the sheet or in one below it, is
+    /// exported again and drawn. The stand-in kicad-cli counts its runs and draws the sheet as one bar, as wide as the file says.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_pictures_of_a_call_share_one_export_until_a_sheet_changes() {
+        let tmp = crate::plat::tmp::dir("sheetonce");
+        let d = tmp.path();
+        let cli = d.join("kicad-cli");
+        crate::plat::tmp::exe(&cli, r##"#!/bin/sh
+D=$(dirname "$0"); echo run >> "$D/log"
+[ -e "$D/fail" ] && exit 3
+while [ $# -gt 1 ]; do case $1 in -o) out=$2;; esac; shift; done
+W=$(sed -n 's/.*bar \([0-9]*\).*/\1/p' "$D/sub.kicad_sch")
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="0" y="0" width="%s" height="100" fill="#000000"/></svg>' "$W" > "$out/t.svg"
+"##);
+        let (root, sub) = (d.join("t.kicad_sch"), d.join("sub.kicad_sch"));
+        std::fs::write(&root, "(kicad_sch (sheet (property \"Sheetname\" \"S\") (property \"Sheetfile\" \"sub.kicad_sch\")))").unwrap();
+        std::fs::write(&sub, "(kicad_sch (text \"bar 20\"))").unwrap();
+        let cli = cli.to_string_lossy().into_owned();
+        let once = SheetExport::default();
+        let draw = |n: &'static str, x: f64, share: bool| {
+            let (cli, root, once, out) = (&cli, &root, &once, d.join(n));
+            async move {
+                let params = Params::parse(&root.to_string_lossy(), &json!({"kind": "schematic", "margin_mm": 0, "width": 50, "focus": {"x_mm": x, "y_mm": 0, "w_mm": 50, "h_mm": 50}})).unwrap();
+                std::fs::create_dir_all(&out).unwrap();
+                let hash = content_hash_for(root, Kind::Schematic).unwrap();
+                let stage = StageDir::new(d).unwrap();
+                let m = render_schematic(cli, root, &params, &out, &stage.0, share.then_some((once, hash.as_str()))).await?;
+                Ok::<_, String>(std::fs::read(m["paths"][0].as_str().unwrap()).unwrap())
+            }
+        };
+        let runs = || std::fs::read_to_string(d.join("log")).unwrap_or_default().lines().count();
+        // an export that failed is not kept
+        std::fs::write(d.join("fail"), "").unwrap();
+        assert!(draw("f", 0.0, true).await.is_err());
+        std::fs::remove_file(d.join("fail")).unwrap();
+        std::fs::remove_file(d.join("log")).unwrap();
+        let (a, b) = (draw("a", 0.0, true).await.unwrap(), draw("b", 10.0, true).await.unwrap());
+        assert_eq!(runs(), 1, "one export for both");
+        assert_ne!(a, b);
+        // the same pictures as with an export each
+        assert_eq!((draw("c", 0.0, false).await.unwrap(), draw("d", 10.0, false).await.unwrap()), (a.clone(), b));
+        assert_eq!(runs(), 3);
+        // the sheet below changes: the next picture shows it
+        std::fs::write(&sub, "(kicad_sch (text \"bar 40\"))").unwrap();
+        let after = draw("e", 0.0, true).await.unwrap();
+        assert_eq!(runs(), 4);
+        assert_ne!(after, a);
+        assert_eq!(after, draw("g", 0.0, false).await.unwrap());
+        // nothing is left behind
+        drop(once);
+        assert!(!std::fs::read_dir(d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".tmp-")));
     }
 
     /// Its seats are its own: another test that draws real views at the same time would take some of the hub's `VIEW_SEATS`. The stand-in kicad-cli writes `+ view pid` when it starts
