@@ -20,6 +20,8 @@ accepted = [
     "CDLA-Permissive-2.0",
     "bzip2-1.0.6",
     "OpenSSL",
+    # the DCT of jpeg-encoder (the hub's small pictures): permissive, asks for an acknowledgement, which README.md gives
+    "IJG",
     # weak copyleft, per file: used unmodified (dwrote on Windows, option-ext); the notice says where their source is
     "MPL-2.0",
 ]
@@ -28,3 +30,15 @@ ignore-build-dependencies = true
 ignore-dev-dependencies = true
 # Backplane's own crates (publish = false) are MIT under the repository's LICENSE
 private = { ignore = true }
+
+# its own IJG text (1991-2020), not the older general one
+[jpeg-encoder.clarify]
+license = "MIT AND IJG"
+[[jpeg-encoder.clarify.files]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503"
+[[jpeg-encoder.clarify.files]]
+path = "LICENSE-IJG"
+license = "IJG"
+checksum = "a21e92ec88aefc6823f0c51994783571a849e8d9b43d9ade61ec9d886776721e"

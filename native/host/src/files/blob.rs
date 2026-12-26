@@ -132,8 +132,16 @@ impl HttpHandler for BlobHttp {
             let Some(entry) = entry else {
                 return blob_error("404 Not Found", "unknown blob");
             };
-            let etag = format!("\"{hash}\"");
             let inm = req.header("if-none-match").trim().to_string();
+            // a thread's pictures are asked for small (`?side=`); None: the original, as without it
+            if let Some(side) = super::blobsmall::side_of(&req.target) {
+                if let Some(s) = super::blobsmall::small(&hub.cfg.home, hash, side, &entry.path).await {
+                    let etag = format!("\"{hash}-{side}\"");
+                    let same = inm == etag || inm == format!("W/{etag}");
+                    return blob_reply(if same { "304 Not Modified" } else { "200 OK" }, s.ctype.into(), &etag, if same { Vec::new() } else { s.body });
+                }
+            }
+            let etag = format!("\"{hash}\"");
             let path = entry.path.clone();
             let mime = entry.mime.clone();
             let hash_s = hash.to_string();

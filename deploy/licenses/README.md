@@ -23,4 +23,10 @@ notices for everything else in this archive, one folder per component.
 | `fonts/strokefont-cjk/` | The CJK ideographs of KiCad's newstroke stroke font, drawn from Source Han Sans by Lingdong Huang's code (`strokefont_cjk.LICENSE`): Chinese and Japanese text on Altium and KiCad sheets and boards | compiled into backplane-hub | OFL-1.1, MIT |
 | `icons/` | Lucide's icons (`lucide-LICENSE`), drawn from assets/icons.json; simple-icons' provider marks (`simple-icons.md`) | assets/icons.json, assets/providers | ISC (and MIT for the Feather icons); CC0-1.0 |
 
+**IJG** (the Independent JPEG Group's licence, `rust/hub.txt`). The hub makes small copies of a thread's pictures as JPEG with `jpeg-encoder`,
+whose DCT comes from the group's code. The desktop client holds such code too: the JPEG encoder of its `image` crate has a DCT translated from
+the group's `jfdctint.c`, though the crate itself is under MIT or Apache-2.0. The licence is permissive, for commercial use too. It asks that
+the documentation says: this software is based in part on the work of the Independent JPEG Group. This line says it for both programs, and
+`rust/hub.txt` for the hub.
+
 Settings → About in the desktop client shows where this folder is on your machine.

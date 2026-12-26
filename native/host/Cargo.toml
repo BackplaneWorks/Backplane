@@ -51,6 +51,13 @@ tiny-skia = "0.11.4"
 # KiCad's SVG drawn to the PNG an agent sees (kicad/svgpic.rs; Apache-2.0/MIT, the version the window app has). No "text": KiCad draws its
 # text as paths. "raster-images" for the pictures placed in a schematic.
 resvg = { version = "0.45.0", default-features = false, features = ["raster-images"] }
+# A thread's pictures made small (files/blobsmall.rs). The decoders are the ones resvg brings; the encoder is new: pure Rust, no
+# dependencies, no unsafe code without its "simd" ((MIT OR Apache-2.0) AND IJG).
+png = "0.17.16"
+zune-jpeg = "0.4.21"
+zune-core = "0.4.12"
+image-webp = "0.2.5"
+jpeg-encoder = "0.7.1"
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 sha2 = "0.10"
 ed25519-compact = { path = "vendor/ed25519-compact", default-features = false }
