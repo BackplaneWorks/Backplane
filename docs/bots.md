@@ -756,7 +756,9 @@ one question open, and a second one on a far line while the person acts on the
 page (and 10 s after). While the person acts, a question follows when the frame
 before it is on the screen, so a slow window fetches only what it shows. Phones, the web client and pages on a linked machine
 fetch the plain address, as does any client of a hub that answers without
-`X-Shot`. (`native/host/src/term/shots.rs`, `native/gpui/src/viewers/browser_shots.rs`)
+`X-Shot`. When nobody had looked at the page for 2.5 s, an asker that already has
+a picture waits up to 150 ms for a new one before it gets the one left from then.
+(`native/host/src/term/shots.rs`, `native/gpui/src/viewers/browser_shots.rs`)
 
 ## Google
 
