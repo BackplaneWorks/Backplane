@@ -1790,31 +1790,50 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
             let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &empty_rows }, &pick);
             let reg = crate::net::registry::cached_arc();
             let (j_arc, cm_arc, pre_merged) = crate::present::screen::shared_join_and_merged(st, far, mirrors, &reg);
-            let hydrated_rows;
-            let rows: &[crate::present::merged::MergedProject] = match pre_merged {
-                Some(ref m) => m,
-                None => {
-                    hydrated_rows = cm_arc.hydrate(st, far);
-                    &hydrated_rows
+            let use_lazy = pre_merged.is_none() && pick.is_empty() && cache_key.query.is_empty();
+            let mut owned_rows: Vec<crate::present::merged::MergedProject<'_>> = Vec::new();
+            let mut lazy_deferred: Option<Vec<Option<usize>>> = None;
+            if pre_merged.is_none() {
+                if use_lazy {
+                    let (r, d) = cm_arc.hydrate_lazy(st, far);
+                    owned_rows = r;
+                    lazy_deferred = Some(d);
+                } else {
+                    owned_rows = cm_arc.hydrate(st, far);
                 }
-            };
+            }
             let c = crate::present::sections::Ctx { hub: "", now, query: &cache_key.query, open: &open, selected: "" };
             let page_req = (!cache_key.page.is_empty()).then_some((cache_key.page.as_str(), done));
             let reuse_jump = cached_jump_hit.as_ref().filter(|_| st.jump_rev == st_jump_rev);
             let groups_was_cached = cached_groups_hit.is_some();
             let (sections, jump, groups_to, built_chats_val, page_opt) = if pick.is_empty() {
-                let (s, j, g, bc, p_opt) = crate::present::sections::build_and_jump_cached_with_page(
-                    st,
-                    rows,
-                    &Value::Null,
-                    &c,
-                    if !want_jump || reuse_jump.is_some() { Some(Value::Null) } else { None },
-                    cached_groups_hit,
-                    cached_chats_hit,
-                    page_req,
-                );
-                (s, j, g, bc, p_opt)
+                if let Some(ref def) = lazy_deferred {
+                    crate::present::sections::build_and_jump_cached_with_page_lazy(
+                        st,
+                        &mut owned_rows,
+                        crate::present::sections::LazySource { cm: &cm_arc, deferred: def },
+                        &Value::Null,
+                        &c,
+                        if !want_jump || reuse_jump.is_some() { Some(Value::Null) } else { None },
+                        cached_groups_hit,
+                        cached_chats_hit,
+                        page_req,
+                    )
+                } else {
+                    let rows: &[crate::present::merged::MergedProject<'_>] = pre_merged.as_deref().unwrap_or(&owned_rows);
+                    crate::present::sections::build_and_jump_cached_with_page(
+                        st,
+                        rows,
+                        &Value::Null,
+                        &c,
+                        if !want_jump || reuse_jump.is_some() { Some(Value::Null) } else { None },
+                        cached_groups_hit,
+                        cached_chats_hit,
+                        page_req,
+                    )
+                }
             } else {
+                let rows: &[crate::present::merged::MergedProject<'_>] = pre_merged.as_deref().unwrap_or(&owned_rows);
                 // one machine picked (`machine`, as projects.list takes it): skip building discarded unpicked sections
                 let sections = crate::present::sections::build_picked(st, rows, &Value::Null, &c, &pick);
                 let groups_to = cached_groups_hit.unwrap_or_else(|| crate::present::sections::move_targets(st, rows));
@@ -1822,6 +1841,7 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
                 let page_opt = page_req.map(|(pk, pd)| crate::present::sections::page(st, rows, pk, &c, pd));
                 (sections, jump, groups_to, None, page_opt)
             };
+            let rows: &[crate::present::merged::MergedProject<'_>] = pre_merged.as_deref().unwrap_or(&owned_rows);
             let built_groups_to = (!groups_was_cached).then(|| (groups_key, Arc::new(groups_to.clone())));
             let built_chats = match (chats_key, built_chats_val) {
                 (Some(ck), Some(bc)) => {

@@ -1569,8 +1569,6 @@ fn fingerprint_ents(es: &[Ent]) -> (usize, u64, u64) {
 /// `es[..u]`'s packed base array in O(1).
 fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> Option<usize> {
     if es.len() < 4 { return None; }
-    // Ensure every assistant reply in `es` is within the newest 30 (`newest_replies`).
-    if es.iter().filter(|e| e.msg && e.role == "assistant").count() > 30 { return None; }
     // Skip split when push cards are present so `mailpush::fold_bursts` / `push_summary` run over the whole page.
     if es.iter().any(|e| e.msg && !e.id.starts_with("@live:") && super::mailpush::card(&e.id, &e.akind, &e.text, e.at).is_some()) {
         return None;
@@ -1584,6 +1582,18 @@ fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> 
             && incoming_info(&e.id, &e.role, &e.text).is_none()
             && !tool(&es[i - 1])
     })?;
+    // `newest_replies` only attaches `images` to the newest 30 assistant replies. If `es[u..]` has
+    // `tail_asst` assistant replies, only the `<= 30` replies in `es[..u]` displaced out of the
+    // newest-30 window could differ between rendering `es[..u]` alone vs full `es`.
+    let tail_asst = es[u..].iter().filter(|e| e.msg && e.role == "assistant").count();
+    if tail_asst > 0 {
+        let displaced_has_img = es[..u].iter().rev()
+            .filter(|e| e.msg && e.role == "assistant")
+            .skip(30usize.saturating_sub(tail_asst))
+            .take(tail_asst.min(30))
+            .any(|e| crate::files::mimg::may(&e.text));
+        if displaced_has_img { return None; }
+    }
     // A warning in `es[u..]` could dedup against an identical warning in `es[..u]` via `Noise`.
     if es[u..].iter().any(|e| !e.msg && e.role == "warn") { return None; }
     // If waiting && !running, `waits` attaches to the newest assistant reply; require one in `es[u..]`.
@@ -1664,16 +1674,46 @@ impl ProcessedBlocksCache {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LiveParaKey {
+    id_h: u64,
+    text_len: usize,
+    text_h1: u64,
+    text_h2: u64,
+    repo_h: u64,
+    unbound: bool,
+    is_far: bool,
+    rel_roots_h: u64,
+}
+
+#[derive(Clone)]
+struct LiveParaEntry {
+    id: std::sync::Arc<str>,
+    rel_ver: Option<u64>,
+    value: std::sync::Arc<Value>,
+}
+
+const LIVE_PARA_CACHE_CAP: usize = 256;
+const LIVE_PARA_CACHE_BYTES: usize = 4 << 20;
+const LIVE_PARA_ITEM_MAX: usize = 512 << 10;
+
+presenter_cache!(live_para_cache: crate::retained::Cache<LiveParaKey, LiveParaEntry, LIVE_PARA_CACHE_CAP, LIVE_PARA_CACHE_BYTES> = crate::retained::Cache::default());
+
 presenter_cache!(processed_blocks_cache: ProcessedBlocksCache = ProcessedBlocksCache::default());
 
-/// Release the hot-decoded `ProcessedBlocksCache` tier (called by `crate::retained::release_buffers()`
-/// / `trim_when_idle()`), keeping the compact cold byte tier intact.
+/// Release the hot-decoded `ProcessedBlocksCache` and `LiveParaCache` tiers (called by
+/// `crate::retained::release_buffers()` / `trim_when_idle()`), keeping the compact cold byte tier intact.
 pub(crate) fn release_hot_processed_blocks() {
     let old = {
         let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut g.hot)
     };
     drop(old);
+    let old_live = {
+        let mut g = live_para_cache().lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    };
+    drop(old_live);
 }
 
 fn processed_blocks(
@@ -2117,16 +2157,63 @@ pub(super) fn thread_with_projects(
     let mut ref_idx: Option<crate::session::composer::mention::RefIndex<'_>> = None;
     let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
 
+    let repo_h = {
+        let (a, b) = hash_bytes_128(repo.as_bytes());
+        a ^ b.rotate_left(17)
+    };
+    let mut rel_roots_h: u64 = 0xcbf2_9ce4_8422_2325;
+    for r in &rel_roots {
+        let (a, b) = hash_bytes_128(r.as_bytes());
+        rel_roots_h = (rel_roots_h.rotate_left(7) ^ a ^ b.rotate_left(13)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
     // Only posted messages belong in the history. While a turn runs, append the finished paragraphs of the reply being
     // written and the same Working indicator on cache hits, misses and deferred views.
     let paras = |backend: bool| -> Vec<std::sync::Arc<Value>> {
         if backend { return vec![] }
-        params["liveParas"].as_array().into_iter().flatten().filter_map(|p| {
+        let Some(arr) = params["liveParas"].as_array().filter(|a| !a.is_empty()) else {
+            return vec![];
+        };
+        let cur_ver = md::links::rel_cache_version();
+        let eff_unbound = unbound || proj_root.is_empty();
+        let is_far = thread.contains('~');
+        arr.iter().filter_map(|p| {
             let (id, text) = (p["id"].as_str()?, p["text"].as_str()?);
-            let mut blocks = md_fresh(text);
-            if text.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
-            filter_blocks(&mut blocks);
-            Some(std::sync::Arc::new(paras_entry(id, text, blocks)))
+            let (ia, ib) = hash_bytes_128(id.as_bytes());
+            let (text_h1, text_h2) = hash_bytes_128(text.as_bytes());
+            let key = LiveParaKey {
+                id_h: ia ^ ib.rotate_left(17),
+                text_len: text.len(),
+                text_h1,
+                text_h2,
+                repo_h,
+                unbound: eff_unbound,
+                is_far,
+                rel_roots_h,
+            };
+            {
+                let mut g = live_para_cache().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(hit) = g.get_if(key, |e| {
+                    e.id.as_ref() == id
+                        && e.rel_ver.is_none_or(|v| v == cur_ver)
+                        && e.value["text"].as_str() == Some(text)
+                }) {
+                    return Some(hit.value);
+                }
+            }
+            let (blocks, rel_ver, _) = processed_blocks(text, text.contains('#'), &repo, repo_h, unbound, rel_roots_h, &filter_blocks);
+            let val = std::sync::Arc::new(paras_entry(id, text, blocks));
+            let cost = text.len().max(crate::json_budget::weight(&val));
+            if cost <= LIVE_PARA_ITEM_MAX {
+                let mut g = live_para_cache().lock().unwrap_or_else(|e| e.into_inner());
+                g.evict(&key);
+                g.put(key, LiveParaEntry {
+                    id: std::sync::Arc::from(id),
+                    rel_ver,
+                    value: std::sync::Arc::clone(&val),
+                }, cost);
+            }
+            Some(val)
         }).collect()
     };
     let timeline = |cached: &CachedTimeline| {
@@ -2186,15 +2273,6 @@ pub(super) fn thread_with_projects(
         // Filter step_base and dedup_ids once in place so `entries_w_with_blocks_deduped` never clones `es`.
         es.retain(|e| !step_base(e));
         dedup_ids(&mut es);
-        let repo_h = {
-            let (a, b) = hash_bytes_128(repo.as_bytes());
-            a ^ b.rotate_left(17)
-        };
-        let mut rel_roots_h: u64 = 0xcbf2_9ce4_8422_2325;
-        for r in &rel_roots {
-            let (a, b) = hash_bytes_128(r.as_bytes());
-            rel_roots_h = (rel_roots_h.rotate_left(7) ^ a ^ b.rotate_left(13)).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
         let watched_rel_ver = std::cell::Cell::new(None::<u64>);
         let watched_rel_hrefs: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
         let render_blocks = |text: &str, link_issues: bool| -> Vec<Value> {
@@ -3101,6 +3179,154 @@ mod tests {
         assert_eq!(open_rows[2]["label"], "shell");
         assert_eq!(open_rows[2]["now"], true);
         assert!(open_rows[2]["text"].as_str().unwrap().contains("cargo test --offline"));
+    }
+
+    #[test]
+    fn live_paras_cache_parity_and_prefix_split_over_30_replies() {
+        clear_timeline_cache_for_test();
+        release_hot_processed_blocks();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/no-such-proj","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-long","project":"p1","title":"Long","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-long","state":"running","at":5000}));
+
+        // Build 40 user+assistant turns (> 30 assistant replies!) without images
+        let mut rows_no_img = Vec::new();
+        for k in (0..40usize).rev() {
+            let seq_a = (k * 2 + 2).to_string();
+            let seq_u = (k * 2 + 1).to_string();
+            rows_no_img.push(json!([seq_a, seq_a, format!("a{k}"), "t-long", "", "msg", "assistant", "", format!("Reply {k} referencing #42 with `code_{k}`"), (1000 + k * 20 + 10).to_string()]));
+            rows_no_img.push(json!([seq_u, seq_u, format!("u{k}"), "t-long", "", "msg", "user", "", format!("Prompt {k}"), (1000 + k * 20).to_string()]));
+        }
+        let live_paras: Vec<Value> = (0..10).map(|i| json!({
+            "id": format!("@live:p{i}"),
+            "text": format!("Paragraph {i} with **bold**, `inline_code_{i}`, and issue #123.\n\n```rust\nfn f_{i}() -> usize {{ {i} }}\n```"),
+        })).collect();
+        let session = json!({"info":{}});
+        let hub_info = json!({});
+        let p = json!({
+            "page": {"thread": "t-long", "rows": rows_no_img, "pageSize": 80},
+            "liveParas": live_paras,
+            "now": 5000_000u64,
+        });
+
+        // 1. First call populates TimelineCache (with prefix split even at 40 replies!) and LiveParaCache
+        let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-long", &p, &session, &hub_info, "", false, true).unwrap();
+        let de1 = de1.unwrap();
+        let base_id_1 = de1.base_id;
+        let mat1 = de1.materialize();
+
+        // 2. Second call hits both TimelineCache and LiveParaCache — must reuse exact Arc pointers for liveParas
+        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-long", &p, &session, &hub_info, "", false, true).unwrap();
+        let de2 = de2.unwrap();
+        assert_eq!(de2.base_id, base_id_1);
+        assert_eq!(de2.materialize(), mat1, "cached liveParas must match cold build bit-for-bit");
+        // Verify Arc pointer reuse on liveParas entries
+        let lp1: Vec<_> = de1.tail.iter().filter(|v| v["partial"] == true).collect();
+        let lp2: Vec<_> = de2.tail.iter().filter(|v| v["partial"] == true).collect();
+        assert_eq!(lp1.len(), 10);
+        for (a, b) in lp1.iter().zip(&lp2) {
+            assert!(std::sync::Arc::ptr_eq(a, b), "liveParas cache hit must reuse the exact Arc<Value>");
+        }
+
+        // 3. Running -> completed on 40-reply thread MUST reuse prefix base_id and match cold build bit-for-bit!
+        st.apply(&json!({"$":"TurnChanged","thread":"t-long","state":"completed","at":5001}));
+        let p_done = json!({"page": {"thread": "t-long", "rows": rows_no_img, "pageSize": 80}, "now": 5001_000u64});
+        let (_, _, de_done, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-long", &p_done, &session, &hub_info, "", false, true).unwrap();
+        let de_done = de_done.unwrap();
+        assert_eq!(de_done.base_id, base_id_1, "40-reply thread without displaced images must reuse prefix base_id");
+        let done_mat = de_done.materialize();
+        clear_timeline_cache_for_test();
+        let (_, _, cold_done, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-long", &p_done, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(done_mat, cold_done.unwrap().materialize(), "40-reply prefix split must match cold build bit-for-bit");
+
+        // 4. Displaced reply containing an image filename safely disables prefix split
+        let mut rows_with_img = rows_no_img.clone();
+        // Reply a9 is the 30th newest assistant reply in es[..u] (indices 0..39 -> 39 is newest, 38..9 is 30 replies; tail has a39)
+        // Put an image path in a9 so it sits at reverse-index 29 of es[..u] (displaced by tail's a39)
+        for row in &mut rows_with_img {
+            if row[2] == "a9" {
+                row[8] = json!("Here is the screenshot:\n/tmp/shot.png");
+            }
+        }
+        let es_img = page_ents(&rows_with_img, "t-long").unwrap();
+        assert!(find_prefix_split(&es_img, false, false, "").is_none(), "displaced reply with image filename must safely disable prefix split");
+
+        // 5. release_hot_processed_blocks() clears live_para_cache()
+        release_hot_processed_blocks();
+        assert_eq!(live_para_cache().lock().unwrap().len(), 0, "release_hot_processed_blocks must clear live_para_cache");
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_bench_live_paras_and_long_timeline() {
+        clear_timeline_cache_for_test();
+        release_hot_processed_blocks();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/no-such-proj","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-bench","project":"p1","title":"Bench","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-bench","state":"running","at":5000}));
+
+        let rich_md = "### Analysis\n\nChecked `native/host/src/present/thread.rs` and fixed #1042:\n\n- **Cache**: bounded LRU keyed by 128-bit hash\n- **Parity**: exact JSON output\n\n```rust\nfn fast_path(x: u64) -> u64 {\n    x.wrapping_mul(0x517c_c1b7_2722_0a95)\n}\n```\n";
+        let mut rows = Vec::new();
+        for k in (0..45usize).rev() {
+            let seq_a = (k * 2 + 2).to_string();
+            let seq_u = (k * 2 + 1).to_string();
+            rows.push(json!([seq_a, seq_a, format!("a{k}"), "t-bench", "", "msg", "assistant", "", format!("Turn {k}:\n{rich_md}"), (1000 + k * 20 + 10).to_string()]));
+            rows.push(json!([seq_u, seq_u, format!("u{k}"), "t-bench", "", "msg", "user", "", format!("Question {k}"), (1000 + k * 20).to_string()]));
+        }
+        let live_paras: Vec<Value> = (0..25).map(|i| json!({
+            "id": format!("@live:p{i}"),
+            "text": format!("Streaming paragraph {i}:\n{rich_md}"),
+        })).collect();
+        let session = json!({"info":{}});
+        let hub_info = json!({});
+        let p = json!({
+            "page": {"thread": "t-bench", "rows": rows, "pageSize": 90},
+            "liveParas": live_paras,
+            "now": 5000_000u64,
+        });
+
+        let iters = 40usize;
+        // Cold liveParas (simulating uncached md_fresh per call on TimelineCache hit)
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            release_hot_processed_blocks();
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        }
+        let cold_lp_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Warm liveParas (TimelineCache hit + LiveParaCache hit)
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        }
+        let warm_lp_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Long 45-turn timeline: full cold rebuild vs prefix-split reuse when tail changes
+        let t2 = std::time::Instant::now();
+        for _ in 0..iters {
+            clear_timeline_cache_for_test();
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p, &session, &hub_info, "", false, true).unwrap();
+        }
+        let cold_long_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t3 = std::time::Instant::now();
+        for i in 0..iters {
+            let mut r2 = rows.clone();
+            r2.insert(0, json!([(91 + i).to_string(), (91 + i).to_string(), format!("act{i}"), "t-bench", "", "act", "shell", "shell", format!("step {i}"), (5000 + i).to_string()]));
+            let p2 = json!({"page": {"thread": "t-bench", "rows": r2, "pageSize": 91}, "liveParas": live_paras, "now": 5000_000u64});
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &p2, &session, &hub_info, "", false, true).unwrap();
+        }
+        let split_long_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH timeline liveParas(25): cold={cold_lp_ms:.3}ms warm={warm_lp_ms:.3}ms ({:.1}x) | 45-turn tail update: full={cold_long_ms:.3}ms prefix_split={split_long_ms:.3}ms ({:.1}x)",
+            cold_lp_ms / warm_lp_ms.max(0.001),
+            cold_long_ms / split_long_ms.max(0.001),
+        );
     }
 }
 

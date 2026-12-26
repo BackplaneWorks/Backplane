@@ -2527,15 +2527,26 @@ struct CachedProjRow {
 }
 
 const PROJ_ROW_CACHE_MAX: usize = 512;
+const PROJ_ROW_CACHE_SCOPES: usize = 4;
+const PROJ_ROW_CACHE_TOTAL_MAX: usize = 1024;
 
 struct ProjRowCacheScope {
     key: ProjRowScopeKey,
     rows: crate::state::FastMap<String, CachedProjRow>,
 }
 
-fn proj_row_cache() -> &'static std::sync::Mutex<Option<ProjRowCacheScope>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ProjRowCacheScope>>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+fn proj_row_cache() -> &'static std::sync::Mutex<Vec<ProjRowCacheScope>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<ProjRowCacheScope>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Release the hot `ProjRowCache` tier (called by `crate::retained::release_buffers()` / `trim_when_idle()`).
+pub(crate) fn release_hot_proj_row_cache() {
+    let old = {
+        let mut g = proj_row_cache().lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    };
+    drop(old);
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -2731,7 +2742,7 @@ pub(crate) fn set_proj_row_cache_disabled(disabled: bool) {
 #[cfg(test)]
 pub(crate) fn clear_proj_row_cache() {
     if let Ok(mut g) = proj_row_cache().lock() {
-        *g = None;
+        g.clear();
     }
     if let Ok(mut g) = proj_facts_cache().lock() {
         *g = None;
@@ -3948,12 +3959,30 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
     });
     let scope_warm_for_call = if let Some(skey) = proj_scope_key.as_ref() {
         if let Ok(mut g) = proj_row_cache().lock() {
-            if g.as_ref().is_some_and(|sc| sc.key == *skey) {
+            if let Some(pos) = g.iter().position(|sc| sc.key == *skey) {
+                let last = g.len() - 1;
+                if pos != last {
+                    let sc = g.remove(pos);
+                    g.push(sc);
+                }
                 true
             } else {
                 // 2-hit scope admission (once per `build_with`): arm the new scope without
                 // deep-cloning rows on the first cold pass so global misses never regress.
-                *g = Some(ProjRowCacheScope { key: skey.clone(), rows: crate::state::FastMap::default() });
+                // Replace any stale scope for the same `(st_ptr, state_id, hub)` first so
+                // `hub: ""` (`data.sidebar.sections`) and `hub: "local"` (`rpc.view.update`)
+                // stay warm side by side without evicting each other.
+                if let Some(stale) = g.iter().position(|sc| {
+                    sc.key.st_ptr == skey.st_ptr
+                        && sc.key.state_id == skey.state_id
+                        && sc.key.hub == skey.hub
+                }) {
+                    g.remove(stale);
+                }
+                while g.len() >= PROJ_ROW_CACHE_SCOPES {
+                    g.remove(0);
+                }
+                g.push(ProjRowCacheScope { key: skey.clone(), rows: crate::state::FastMap::default() });
                 false
             }
         } else {
@@ -4224,7 +4253,7 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
         let mut out_rows: Vec<Option<Value>> = (0..items.len()).map(|_| None).collect();
         if any_cacheable {
             if let Ok(g) = proj_row_cache().lock() {
-                if let Some(sc) = g.as_ref().filter(|sc| sc.key == *skey) {
+                if let Some(sc) = g.iter().rev().find(|sc| sc.key == *skey) {
                     for (i, (it, meta_opt)) in items.iter().zip(&metas).enumerate() {
                         let Some(meta) = meta_opt else { continue };
                         if let Some(entry) = sc.rows.get(it.p.key.as_ref()) {
@@ -4270,13 +4299,17 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
         }
         if !to_store.is_empty() {
             if let Ok(mut g) = proj_row_cache().lock() {
-                if let Some(sc) = g.as_mut().filter(|sc| sc.key == *skey) {
+                if let Some(sc) = g.iter_mut().rev().find(|sc| sc.key == *skey) {
                     if sc.rows.len() + to_store.len() > PROJ_ROW_CACHE_MAX {
                         sc.rows.clear();
                     }
                     for (k, v) in to_store {
                         sc.rows.insert(k, v);
                     }
+                }
+                let mut total: usize = g.iter().map(|sc| sc.rows.len()).sum();
+                while g.len() > 1 && total > PROJ_ROW_CACHE_TOTAL_MAX {
+                    total -= g.remove(0).rows.len();
                 }
             }
         }

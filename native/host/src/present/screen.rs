@@ -5880,6 +5880,7 @@ fn run_idle_stage1() {
 fn run_idle_stage2() {
     crate::session::release_hot_windows();
     crate::retained::release_buffers();
+    super::sections::release_hot_proj_row_cache();
     let freed = unsafe { libc::malloc_trim(0) };
     if std::env::var_os("BP_TRACE_TRIM").is_some() {
         eprintln!("idle trim stage2 returned {freed}");
