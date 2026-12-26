@@ -622,7 +622,7 @@ impl Bar {
 mod tests {
     /// A page between the window's own keys and a message box: what the box gets is what a person's typing lost.
     #[cfg(target_os = "linux")]
-    struct Desk { page: gpui::Entity<super::BrowserPage>, focus: gpui::FocusHandle, typed: String, did: Vec<&'static str> }
+    struct Desk { page: gpui::Entity<super::BrowserPage>, focus: gpui::FocusHandle, typed: String, did: Vec<&'static str>, app: gpui::Entity<crate::Backplane> }
     #[cfg(target_os = "linux")]
     impl gpui::Render for Desk {
         fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
@@ -630,6 +630,7 @@ mod tests {
             use {crate::keys::*, crate::{FindInThreadKey, SelectAllKey}};
             let mut el = gpui::div().size_full().flex().flex_col().key_context("Backplane").child(self.page.clone());
             macro_rules! did { ($($a:ident),*) => { $( el = el.on_action(cx.listener(|this, _: &$a, _, _| this.did.push(stringify!($a)))); )* } }
+            el = el.on_action(cx.listener(|this, e: &crate::ClosePopup, w, cx| this.app.update(cx, |a, cx| a.close_popup(e, w, cx))));   // Esc: the app's real handler
             did!(FindInThreadKey, TextBigger, TextSmaller, TextReset, CycleLayers, RenameThread, GoBack, GoForward, TimelinePageUp, TimelinePageDown);
             el
                 .on_action(cx.listener(|this, _: &FocusComposer, w, cx| if w.context_stack().iter().any(|k| k.contains("Viewer")) { cx.propagate() } else { w.focus(&this.focus) }))
@@ -655,10 +656,12 @@ mod tests {
             crate::art::load_fonts(cx);
             crate::keys::bind_all(cx, &Default::default());
             let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-            let window = cx.open_window(Default::default(), |_, cx| cx.new(|cx| {
+            let token = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("token"); std::fs::write(&token, "tok").unwrap();
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
                 // a hub on another machine: its pictures, never the engine
                 let page = cx.new(|cx| super::BrowserPage::new(cx, "http://192.0.2.1:9".into(), "t1".into(), "tok".into(), tx));
-                Desk { page, focus: cx.focus_handle(), typed: String::new(), did: vec![] }
+                let app = cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, token); a.pair = None; a.usable = true; a });
+                Desk { page, focus: cx.focus_handle(), typed: String::new(), did: vec![], app }
             })).unwrap();
             let any: gpui::AnyWindowHandle = window.into();
             let page = window.update(cx, |d, _, _| d.page.clone()).unwrap();
