@@ -518,6 +518,7 @@ pub struct AgyDriver { turn: AgyTurn, st: Acp, cli: Option<std::path::PathBuf>, 
 impl AgyDriver {
     pub fn new() -> AgyDriver { AgyDriver { turn: AgyTurn::default(), st: Acp::default(), cli: None, cs: Default::default(), bases: vec![], unset: vec![], need_ssh: false } }
     pub fn done(&self) -> bool { if self.cli.is_some() { self.cs.done } else { self.st.done } }
+    #[cfg(test)] pub fn with_cli(p: &str) -> AgyDriver { AgyDriver { cli: Some(p.into()), ..AgyDriver::new() } }
     /// Whether this turn runs the person's agy CLI.
     pub fn on_cli(&self) -> bool { self.cli.is_some() }
 }

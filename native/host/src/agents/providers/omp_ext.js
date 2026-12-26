@@ -45,7 +45,7 @@ const stdio = (server) => {
 
 const connect = async (pi, server, url, config = null) => {
   if (config?.type === 'sse') return;
-  const pipe = config?.command ? stdio(config) : null;
+  let pipe = null;
   let session = '', n = 0;
   const post = (body, signal) => {
     const headers = { ...Object.fromEntries((config?.headers || []).map(({ name, value }) => [name, value])), 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
@@ -69,6 +69,7 @@ const connect = async (pi, server, url, config = null) => {
   };
   let tools = [];
   try {
+    if (config?.command) pipe = stdio(config); // in here: nobody waits for this one yet, so it must not reject
     await call('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'backplane-omp', version: '1' } });
     const ready = { jsonrpc: '2.0', method: 'notifications/initialized' };
     if (pipe) await pipe(ready); else await post(ready).then(r => r.text()).catch(() => {});
@@ -97,8 +98,9 @@ export default async function (pi) {
   const parts = process.env.BACKPLANE_OMP_PCBPARTS || '';
   const servers = JSON.parse(process.env.BACKPLANE_OMP_SERVERS || '[]');
   delete process.env.BACKPLANE_OMP_SERVERS;
-  // asked at the same time, registered in one order whoever answers first: the request's front, and the prompt cache, stay the same
-  const add = await Promise.all([connect(pi, 'backplane', url), parts ? connect(pi, 'pcbparts', parts) : null,
-    ...servers.map(server => connect(pi, server.name, server.url, server))]);
-  for (const register of add) register?.();
+  // All are asked at the same time and registered in one order, whoever answers first, so that the request's front, and with it the
+  // prompt cache, stays the same. Each as soon as those before it are in: a silent server holds back only those after it.
+  const all = [connect(pi, 'backplane', url), parts ? connect(pi, 'pcbparts', parts) : null,
+    ...servers.map(server => connect(pi, server.name, server.url, server))];
+  for (const p of all) (await p)?.();
 }

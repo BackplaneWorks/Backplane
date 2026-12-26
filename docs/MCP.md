@@ -74,6 +74,8 @@ Muse, Pi and Oh My Pi still get Backplane's own server and none of the list.
 
 - The list ships with the app (`mcpx/pcbparts.json`), is kept in `<home>/mcp/pcbparts.json`, and is asked again in the background at an agent's start when it is 6 hours old, or after a call that says a tool is unknown. A bad answer never replaces a good list. A new list is given to processes that start after it.
 - `setting.set` `mcp.pcbparts.direct` = `on` gives agents the service's own address again, each from its next start. The hub does the same by itself when it runs with `HTTPS_PROXY`, `ALL_PROXY` or `NODE_EXTRA_CA_CERTS` set: programs know how to use those, its own client does not.
+- The address carries the thread's key, and whoever has the key can call Backplane's tools as that thread. The variables an agent's process may hold it in are one list, `gen::KEY_VARS`: a person's own stdio server is started without them, and a test reads every provider's `env` against it.
+- Oh My Pi asks all its servers at the same time and registers them in one order (Backplane's own, pcbparts, the project's), each as soon as those before it are in.
 - The agy CLI always has the service's own address: its config file is shared by all threads and cannot hold a thread's key.
 - The card in Settings > MCP says when the service itself last answered the hub, or how it failed.
 

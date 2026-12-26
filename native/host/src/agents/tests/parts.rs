@@ -284,10 +284,40 @@ for (const slow of ['own', 'parts']) {
   const got = []; await omp({ registerTool: t => got.push(t.name), on() {} });
   assert.deepEqual(got, ['mcp__backplane__z', 'mcp__backplane__a', 'mcp__pcbparts__z', 'mcp__pcbparts__a'], 'slow: ' + slow);
 }
+// a person's own server that never answers: Backplane's own and the parts are there all the same, and one after it waits
+process.env.BACKPLANE_OMP_SERVERS = JSON.stringify([{ type: 'http', name: 'project-silent', url: 'http://a/silent', headers: [] }, { type: 'http', name: 'project-late', url: 'http://a/late', headers: [] }, { name: 'project-broken', command: 'a\0b', args: [], env: [] }]);
+const asked = new Set(), got = [];
+globalThis.fetch = async (url, o) => { asked.add(url); if (url.endsWith('silent')) await new Promise(() => {}); if (url.endsWith('own')) await new Promise(r => setTimeout(r, 30)); const q = JSON.parse(o.body); return { headers: new Map(), text: async () => JSON.stringify({ result: { tools: q.method === 'tools/list' ? [{ name: 'z' }] : [] } }) }; };
+let ended = false; omp({ registerTool: t => got.push(t.name), on() {} }).then(() => { ended = true; });
+for (let i = 0; i < 500 && got.length < 2; i++) await new Promise(r => setTimeout(r, 10));
+await new Promise(r => setTimeout(r, 50));
+assert.deepEqual([got, asked.size, ended], [['mcp__backplane__z', 'mcp__pcbparts__z'], 4, false]);
 console.log('all good');
 "#).unwrap();
     let o = std::process::Command::new(node).arg("t.mjs").current_dir(&*d).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("all good"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+}
+
+/// Whoever has a thread's key can call Backplane's tools as that thread. Each provider's `env` is read with a key in every address it is given:
+/// a variable that holds it, and is not on the list, would reach the MCP servers a person adds.
+#[test] fn every_variable_that_carries_the_threads_key_is_kept_from_a_persons_server() {
+    use crate::mcpx::{gen, model::Server, run::server_cmd}; use providers::Driver;
+    const KEY: &str = "0123456789abcdefCANARY"; let own = format!("http://127.0.0.1:4000/mcp/t1.9?k={KEY}"); let at = crate::mcpx::parts::local(&own).unwrap();
+    let c = gen::Ctx { exe: "/bp/hub".into(), url: own.clone(), parts: at.clone() };
+    let s: Vec<Server> = ["mine", "project-mine"].iter().map(|id| serde_json::from_value(json!({"id":id,"transport":"stdio","command":"x"})).unwrap()).collect(); let refs: Vec<&Server> = s.iter().collect();
+    let (codex_args, codex_env) = gen::codex(&refs, &c, &|_| None);
+    let a = providers::TurnIn { thread: T1.into(), gen: "9".into(), mcp_url: own, pcbparts_url: at, mcp: crate::mcpx::svc::Launch { acp: gen::acp(&refs, &c, &|_| None), codex_args, codex_env, ..Default::default() }, ..Default::default() };
+    let mut found = std::collections::BTreeSet::new();
+    let mut read = |who: &str, env: Vec<(String, String)>| for (k, v) in env { if v.contains(KEY) { assert!(gen::KEY_VARS.contains(&k.as_str()), "{who} puts the thread's key in {k}: add it to KEY_VARS (mcpx/gen.rs)"); found.insert(k); } };
+    for p in ["codex", "grok", "opencode", "muse", "antigravity", "pi", "omp", "deepseek"] { read(p, providers::driver(p).unwrap_or_else(|| panic!("{p}")).driver.env(&a)) }
+    read("agy's own CLI", providers::agy::AgyDriver::with_cli("/x/agy").env(&a)); for x in &refs { read("the wrapper", gen::wrapper(x, &c).2) }
+    assert_eq!(found, gen::KEY_VARS.iter().map(|k| k.to_string()).collect(), "the list names what is really set, and all of it");
+    for id in ["mine", "project-mine"] {
+        let cmd = server_cmd(id, &json!({"command":"x","args":[],"env":[["OWN","1"]]})); let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(env.get(std::ffi::OsStr::new("OWN")), Some(&Some(std::ffi::OsStr::new("1"))));
+        // a command that starts from an empty environment has nothing to take out
+        if id == "mine" { for k in gen::KEY_VARS { assert_eq!(env.get(std::ffi::OsStr::new(k)), Some(&None), "{k}") } } else { assert!(gen::KEY_VARS.iter().all(|k| !matches!(env.get(std::ffi::OsStr::new(k)), Some(Some(_))))) }
+    }
 }
 
 /// Run by the test below in a process of its own (the copy switch is read once): on a copy the hub's client never connects, and agents get the service's own address as before.
