@@ -63,6 +63,26 @@ impl Mailroom for Room {
             }).collect()
         })
     }
+    fn visibility_for<'a>(&'a self, caller: &'a str) -> Fut<'a, Option<crate::agents::mailroom::VisibilityFilter>> {
+        Box::pin(async move {
+            let Some(b) = self.0.upgrade() else {
+                return Some(crate::agents::mailroom::VisibilityFilter::default());
+            };
+            let w = b.world_read().await;
+            let caller_run = w.run_is(caller);
+            let caller_bot_id = if caller_run { w.run_bot(caller).map(|x| x.id.as_str()) } else { None };
+            let mut filter = crate::agents::mailroom::VisibilityFilter::default();
+            for (tid, r) in &w.mail.runs {
+                let visible = caller_run && r.live && caller_bot_id == Some(r.bot.as_str());
+                if visible {
+                    filter.allow_runs.insert(tid.clone());
+                } else if !crate::state::is_mail_run_id(tid) {
+                    filter.deny_extra.insert(tid.clone());
+                }
+            }
+            Some(filter)
+        })
+    }
     fn launcher<'a>(&'a self, thread: &'a str) -> Fut<'a, String> {
         Box::pin(async move { let Some(b) = self.0.upgrade() else { return thread.to_string() }; let w = b.world_read().await; if w.private_is(thread) { w.triage_thread() } else { thread.to_string() } })
     }

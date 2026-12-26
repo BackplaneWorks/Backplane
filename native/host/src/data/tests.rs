@@ -2092,3 +2092,159 @@ mod live_tests;
     assert!(links[..3].iter().all(|l| h.mirrors().away_since(l).is_some()) && links[3..].iter().all(|l| h.mirrors().away_since(l).is_none()));
     let t = Instant::now(); call_core(&h.hub, &mut c, "projects.list", &json!({}), false).await.unwrap(); assert!(took(t) < 100); assert_eq!(far.asks.lock().unwrap().len(), 6);
 }
+
+async fn wait_for_policy_state(hub: &Arc<Hub>, pred: impl Fn(&crate::state::State) -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if crate::statehost::policy_for(hub).and_then(|p| p.with_state(|st| pred(st))) == Some(true) {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for policy state");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidebar_sections_subcaches_groups_chats_and_pack_reply_parity() {
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _) = up("sidebar-subcaches").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let now = crate::hub::now_ms() / 1000;
+    let d1 = crate::plat::tmp::dir("sb-sub-p1");
+    let d2 = crate::plat::tmp::dir("sb-sub-p2");
+    h.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":d1.to_string_lossy(),"at":now - 600}),
+        json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":d2.to_string_lossy(),"at":now - 500}),
+        json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Build","provider":"claude","at":now - 120}),
+        json!({"$":"ThreadCreated","id":"c1","project":"chats","title":"Quick question","provider":"claude","at":now - 90}),
+        json!({"$":"SettingSet","key":"sidebar.groups","value":"on","at":now - 80}),
+    ]).await.unwrap();
+    wait_for_policy_state(&h.hub, |st| {
+        st.projects.contains_key("p2") && st.threads.contains_key("c1") && st.settings.get("sidebar.groups").map(String::as_str) == Some("on")
+    }).await;
+
+    let p_base = json!({});
+    let p_open = json!({"open":["sec:quiet"]});
+
+    // 1. Cold build populates outer + groups_to + chats caches.
+    sidebar_sections_cache_clear();
+    let entry = sidebar_sections_cached_at(&h.hub, &p_base, now).unwrap();
+    let gid = entry.value["groupsTo"].as_array().and_then(|a| a.first()).and_then(|g| g["value"].as_str()).expect("non-empty groupsTo").to_string();
+
+    // 2. Wire parity of `pack_reply_cached` vs `pack(&rpc_reply(...))` in both JSON and CBOR modes.
+    for id in [json!(42), json!("req-7")] {
+        for json_mode in [true, false] {
+            let fast = pack_reply_cached(&id, &entry, json_mode);
+            let ref_msg = pack(&rpc_reply(id.clone(), Ok(entry.value.clone())), json_mode);
+            assert_eq!(fast, ref_msg, "pack_reply_cached mismatch for id={id} json_mode={json_mode}");
+        }
+    }
+
+    // 3. Outer miss (different `open` param) reuses both `groups_to` and `chats` subcaches with 100% parity.
+    let g_hits0 = sidebar_groups_to_cache_hits();
+    let c_hits0 = sidebar_chats_cache_hits();
+    let reused = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
+    assert!(sidebar_groups_to_cache_hits() > g_hits0, "expected groups_to subcache hit on outer miss");
+    assert!(sidebar_chats_cache_hits() > c_hits0, "expected chats subcache hit on outer miss");
+
+    sidebar_sections_cache_clear();
+    let cold_open = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
+    assert_eq!(reused, cold_open, "subcache-reused sidebar.sections must match cold build identically");
+
+    // 4. Mutate group name -> invalidates groups_to subcache and matches cold build.
+    let rename_key = format!("sidebar.group.name.{gid}");
+    h.commit_many(&[
+        json!({"$":"SettingSet","key":rename_key,"value":"Boards","at":now - 10}),
+    ]).await.unwrap();
+    wait_for_policy_state(&h.hub, |st| st.settings.get(&rename_key).map(String::as_str) == Some("Boards")).await;
+    let after_group = sidebar_sections_at(&h.hub, &p_base, now).unwrap();
+    assert!(after_group["groupsTo"].to_string().contains("Boards"), "groupsTo did not reflect rename: {}", after_group["groupsTo"]);
+    sidebar_sections_cache_clear();
+    assert_eq!(after_group, sidebar_sections_at(&h.hub, &p_base, now).unwrap());
+
+    // 5. Add a new Quick Chat -> invalidates chats subcache and matches cold build.
+    h.commit_many(&[
+        json!({"$":"ThreadCreated","id":"c2","project":"chats","title":"Second quick chat","provider":"claude","at":now - 5}),
+    ]).await.unwrap();
+    wait_for_policy_state(&h.hub, |st| st.threads.contains_key("c2")).await;
+    let after_chat = sidebar_sections_at(&h.hub, &p_base, now).unwrap();
+    assert!(after_chat["sections"].to_string().contains("Second quick chat"));
+    sidebar_sections_cache_clear();
+    assert_eq!(after_chat, sidebar_sections_at(&h.hub, &p_base, now).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "release microbenchmark for sidebar.sections subcaches and zero-clone pack"]
+async fn bench_sidebar_sections_subcaches_and_pack() {
+    use std::time::Instant;
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
+    let (h, _) = up("bench-sidebar-sub").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let now = crate::hub::now_ms() / 1000;
+    let mut evs = Vec::new();
+    for g in 0..10 {
+        evs.push(json!({"$":"SettingSet","key":format!("sidebar.group.name.g{g}"),"value":format!("Group {g}"),"at":now - 7200}));
+    }
+    for p in 0..60 {
+        let pid = format!("p{p:02}");
+        evs.push(json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p:02}"),"root":format!("/work/bp-bench-p{p:02}"),"at":now - 7000}));
+        evs.push(json!({"$":"SettingSet","key":format!("sidebar.group.of.p{p:02}"),"value":format!("g{}", p % 10),"at":now - 6900}));
+        for t in 0..30 {
+            let tid = format!("t{p:02}_{t:02}");
+            evs.push(json!({"$":"ThreadCreated","id":tid,"project":format!("p{p:02}"),"title":format!("Work item {p}-{t}"),"provider":"claude","at":now - 3600 + (t as u64 * 10)}));
+        }
+    }
+    for c in 0..20 {
+        evs.push(json!({"$":"ThreadCreated","id":format!("chat_{c:02}"),"project":"chats","title":format!("Quick chat {c:02}"),"provider":"claude","at":now - 1200 + (c as u64 * 10)}));
+    }
+    h.commit_many(&evs).await.unwrap();
+    wait_for_policy_state(&h.hub, |st| st.threads.contains_key("chat_19") && st.projects.contains_key("p59")).await;
+
+    let p_sec = json!({"open":["sec:quiet"]});
+    let id = json!(1);
+    let iters = 30usize;
+
+    // Warm join cache once.
+    sidebar_sections_cache_clear();
+    let _ = sidebar_sections_cached_at(&h.hub, &p_sec, now).unwrap();
+
+    // Miss with cold subcaches (old behavior: groups_to & chats rebuilt every miss + Value clone).
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        sidebar_sections_cache_clear();
+        let v = sidebar_sections_at(&h.hub, &p_sec, now).unwrap();
+        let _ = pack(&rpc_reply(id.clone(), Ok(v)), false);
+    }
+    let miss_cold_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Miss with warm groups_to & chats subcaches + zero-clone pack.
+    let _ = sidebar_sections_cached_at(&h.hub, &p_sec, now).unwrap();
+    let t1 = Instant::now();
+    for _ in 0..iters {
+        sidebar_sections_outer_cache_clear();
+        let e = sidebar_sections_cached_at(&h.hub, &p_sec, now).unwrap();
+        let _ = pack_reply_cached(&id, &e, false);
+    }
+    let miss_warm_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Hit: old Value::clone + re-encode CBOR vs new Arc + cached CBOR memcpy.
+    let hit_iters = 200usize;
+    let t2 = Instant::now();
+    for _ in 0..hit_iters {
+        let v = sidebar_sections_at(&h.hub, &p_sec, now).unwrap();
+        let _ = pack(&rpc_reply(id.clone(), Ok(v)), false);
+    }
+    let hit_old_ms = t2.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+
+    let t3 = Instant::now();
+    for _ in 0..hit_iters {
+        let e = sidebar_sections_cached_at(&h.hub, &p_sec, now).unwrap();
+        let _ = pack_reply_cached(&id, &e, false);
+    }
+    let hit_new_ms = t3.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+
+    println!(
+        "BENCH_SIDEBAR_SECTIONS miss_cold_ms={miss_cold_ms:.2} miss_warm_subcache_ms={miss_warm_ms:.2} hit_old_ms={hit_old_ms:.3} hit_new_ms={hit_new_ms:.4} hit_speedup={:.1}x",
+        hit_old_ms / hit_new_ms.max(0.0001)
+    );
+}

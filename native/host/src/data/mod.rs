@@ -1431,11 +1431,80 @@ struct SidebarSectionsKey {
     want_jump: bool,
 }
 
+pub(super) struct CachedSidebarSections {
+    pub value: Value,
+    json_bytes: std::sync::OnceLock<Arc<str>>,
+    cbor_bytes: std::sync::OnceLock<Arc<[u8]>>,
+}
+
+impl CachedSidebarSections {
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            json_bytes: std::sync::OnceLock::new(),
+            cbor_bytes: std::sync::OnceLock::new(),
+        }
+    }
+    pub(super) fn json(&self) -> &str {
+        self.json_bytes.get_or_init(|| Arc::from(self.value.to_string().into_boxed_str()))
+    }
+    pub(super) fn cbor(&self) -> &[u8] {
+        self.cbor_bytes.get_or_init(|| {
+            let mut o = Vec::new();
+            cbor_plain(&self.value, &mut o);
+            Arc::from(o)
+        })
+    }
+}
+
+/// Pack a `sidebar.sections` reply directly from a cached entry without cloning `Value`
+/// or re-serializing the cached payload on hits. Wire-identical to `pack(&rpc_reply(id, Ok(v)), json_mode)`.
+pub(super) fn pack_reply_cached(id: &Value, entry: &CachedSidebarSections, json_mode: bool) -> Message {
+    if json_mode {
+        let id_s = id.to_string();
+        let res_s = entry.json();
+        let mut s = String::with_capacity(38 + id_s.len() + res_s.len());
+        s.push_str("{\"t\":\"reply\",\"id\":");
+        s.push_str(&id_s);
+        s.push_str(",\"ok\":true,\"result\":");
+        s.push_str(res_s);
+        s.push('}');
+        Message::Text(s.into())
+    } else {
+        let res_b = entry.cbor();
+        let mut o = Vec::with_capacity(32 + res_b.len());
+        head(&mut o, 5, 4);
+        head(&mut o, 3, 1); o.extend_from_slice(b"t");
+        head(&mut o, 3, 5); o.extend_from_slice(b"reply");
+        head(&mut o, 3, 2); o.extend_from_slice(b"id");
+        cbor_plain(id, &mut o);
+        head(&mut o, 3, 2); o.extend_from_slice(b"ok");
+        o.push(0xf5);
+        head(&mut o, 3, 6); o.extend_from_slice(b"result");
+        o.extend_from_slice(res_b);
+        Message::Binary(o.into())
+    }
+}
+
+#[inline]
+fn ago_next_change_s(now: u64, at: u64) -> u64 {
+    let s = now.saturating_sub(at);
+    if s < 60 {
+        at.saturating_add(60)
+    } else if s < 3600 {
+        at.saturating_add((s / 60 + 1) * 60)
+    } else if s < 86400 {
+        at.saturating_add((s / 3600 + 1) * 3600)
+    } else {
+        at.saturating_add((s / 86400 + 1) * 86400)
+    }
+}
+
 struct SidebarSectionsEntry {
     key: SidebarSectionsKey,
     valid_from: u64,
     valid_until: u64,
-    value: Arc<Value>,
+    value: Arc<CachedSidebarSections>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1458,23 +1527,87 @@ struct SidebarJumpEntry {
     value: Arc<Value>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct SidebarGroupsToKey {
+    store_path: std::path::PathBuf,
+    projects_non_swarm_rev: u64,
+    groups_settings_fp: u64,
+    mirrors_gen: u64,
+    mirrors_state_gen: u64,
+    mirrors_names: Vec<(String, String)>,
+    registry_fp: u64,
+    roots_gen: u64,
+    hw_gen: u64,
+}
+
+fn groups_settings_fp(st: &crate::state::State) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for (k, v) in st.settings_prefix("sidebar.group") {
+        h = crate::ckpt::fnv_parts(&[&h.to_le_bytes(), k.as_bytes(), b"\0", v.as_bytes(), b"\xff"]);
+    }
+    h
+}
+
+struct SidebarGroupsToEntry {
+    key: SidebarGroupsToKey,
+    value: Arc<Value>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SidebarChatsKey {
+    store_path: std::path::PathBuf,
+    chats_rev: u64,
+    projects_non_swarm_rev: u64,
+}
+
+struct SidebarChatsEntry {
+    key: SidebarChatsKey,
+    valid_from: u64,
+    valid_until: u64,
+    value: Arc<Value>,
+}
+
 const SIDEBAR_SECTIONS_CACHE_CAP: usize = 16;
 const SIDEBAR_JUMP_CACHE_CAP: usize = 4;
+const SIDEBAR_GROUPS_TO_CACHE_CAP: usize = 4;
+const SIDEBAR_CHATS_CACHE_CAP: usize = 4;
 static SIDEBAR_SECTIONS_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarSectionsEntry>>> =
     std::sync::LazyLock::new(Default::default);
 static SIDEBAR_JUMP_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarJumpEntry>>> =
     std::sync::LazyLock::new(Default::default);
+static SIDEBAR_GROUPS_TO_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarGroupsToEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+static SIDEBAR_CHATS_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarChatsEntry>>> =
+    std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
 static SIDEBAR_SECTIONS_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(test)]
+static SIDEBAR_GROUPS_TO_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+static SIDEBAR_CHATS_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
 pub(super) fn sidebar_sections_cache_hits() -> u64 { SIDEBAR_SECTIONS_HITS.load(std::sync::atomic::Ordering::Relaxed) }
+#[cfg(test)]
+pub(super) fn sidebar_groups_to_cache_hits() -> u64 { SIDEBAR_GROUPS_TO_HITS.load(std::sync::atomic::Ordering::Relaxed) }
+#[cfg(test)]
+pub(super) fn sidebar_chats_cache_hits() -> u64 { SIDEBAR_CHATS_HITS.load(std::sync::atomic::Ordering::Relaxed) }
 #[cfg(test)]
 pub(super) fn sidebar_sections_cache_clear() {
     SIDEBAR_SECTIONS_CACHE.lock().unwrap().clear();
     SIDEBAR_JUMP_CACHE.lock().unwrap().clear();
+    SIDEBAR_GROUPS_TO_CACHE.lock().unwrap().clear();
+    SIDEBAR_CHATS_CACHE.lock().unwrap().clear();
+}
+#[cfg(test)]
+pub(super) fn sidebar_sections_outer_cache_clear() {
+    SIDEBAR_SECTIONS_CACHE.lock().unwrap().clear();
 }
 
 pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result<Value, Value> {
+    sidebar_sections_cached_at(hub, p, now).map(|e| e.value.clone())
+}
+
+pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result<Arc<CachedSidebarSections>, Value> {
     prof!("data.sidebar.sections");
     let Some(pol) = crate::statehost::policy_for(hub) else { return Err(err("state is starting")) };
     let Some((st_sidebar_rev, st_jump_rev, _)) = pol.state_revs() else {
@@ -1549,7 +1682,7 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
                 }
             }
         }
-        return Ok((*cached).clone());
+        return Ok(cached);
     }
     let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
     let _nb_hw = crate::present::sections::NonblockingHwGuard::enter();
@@ -1583,7 +1716,7 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
             None
         }
     });
-    let (v, valid_until, actual_revs, warm_plan, keep_arcs, built_jump) = pol.with_state(|st| {
+    let (v, valid_until, actual_revs, warm_plan, keep_arcs, built_jump, built_groups_to, built_chats) = pol.with_state(|st| {
         let missing_roots = crate::mirror::missing_project_roots(
             st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
         );
@@ -1595,8 +1728,62 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
         } else {
             Vec::new()
         };
-        let (v, valid_until, keep_arcs, built_jump) = mirrors.shown(|far| {
+        let groups_key = SidebarGroupsToKey {
+            store_path: cache_key.store_path.clone(),
+            projects_non_swarm_rev: st.projects_non_swarm_rev,
+            groups_settings_fp: groups_settings_fp(st),
+            mirrors_gen: cache_key.mirrors_gen,
+            mirrors_state_gen: cache_key.mirrors_state_gen,
+            mirrors_names: cache_key.mirrors_names.clone(),
+            registry_fp: cache_key.registry_fp,
+            roots_gen: cache_key.roots_gen,
+            hw_gen: cache_key.hw_gen,
+        };
+        let cached_groups_hit: Option<Value> = {
+            let mut guard = SIDEBAR_GROUPS_TO_CACHE.lock().unwrap();
+            if let Some(idx) = guard.iter().position(|e| e.key == groups_key) {
+                let last = guard.len() - 1;
+                if idx != last {
+                    let entry = guard.remove(idx);
+                    guard.push(entry);
+                }
+                #[cfg(test)]
+                SIDEBAR_GROUPS_TO_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Some((*guard.last().unwrap().value).clone())
+            } else {
+                None
+            }
+        };
+        let chats_key = if cache_key.query.is_empty() {
+            Some(SidebarChatsKey {
+                store_path: cache_key.store_path.clone(),
+                chats_rev: st.chats_rev,
+                projects_non_swarm_rev: st.projects_non_swarm_rev,
+            })
+        } else {
+            None
+        };
+        let (v, valid_until, keep_arcs, built_jump, built_groups_to, built_chats) = mirrors.shown(|far| {
             let pick = machines::pick_of(&cache_key.machine, far);
+            let cached_chats_hit: Option<Value> = if pick.is_empty() {
+                chats_key.as_ref().and_then(|ck| {
+                    let mut guard = SIDEBAR_CHATS_CACHE.lock().unwrap();
+                    if let Some(idx) = guard.iter().position(|e| now >= e.valid_from && now < e.valid_until && e.key == *ck) {
+                        let last = guard.len() - 1;
+                        if idx != last {
+                            let entry = guard.remove(idx);
+                            guard.push(entry);
+                        }
+                        #[cfg(test)]
+                        SIDEBAR_CHATS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        Some((*guard.last().unwrap().value).clone())
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
             let marks = mirrors.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
             let none = HashMap::new();
             let empty_rows = HashMap::new();
@@ -1614,25 +1801,42 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
             let c = crate::present::sections::Ctx { hub: "", now, query: &cache_key.query, open: &open, selected: "" };
             let page_req = (!cache_key.page.is_empty()).then_some((cache_key.page.as_str(), done));
             let reuse_jump = cached_jump_hit.as_ref().filter(|_| st.jump_rev == st_jump_rev);
-            let (sections, jump, groups_to, page_opt) = if pick.is_empty() {
-                let (s, j, g, _, p_opt) = crate::present::sections::build_and_jump_cached_with_page(
+            let groups_was_cached = cached_groups_hit.is_some();
+            let (sections, jump, groups_to, built_chats_val, page_opt) = if pick.is_empty() {
+                let (s, j, g, bc, p_opt) = crate::present::sections::build_and_jump_cached_with_page(
                     st,
                     rows,
                     &Value::Null,
                     &c,
                     if !want_jump || reuse_jump.is_some() { Some(Value::Null) } else { None },
-                    None,
-                    None,
+                    cached_groups_hit,
+                    cached_chats_hit,
                     page_req,
                 );
-                (s, j, g, p_opt)
+                (s, j, g, bc, p_opt)
             } else {
                 // one machine picked (`machine`, as projects.list takes it): skip building discarded unpicked sections
                 let sections = crate::present::sections::build_picked(st, rows, &Value::Null, &c, &pick);
-                let groups_to = crate::present::sections::move_targets(st, rows);
+                let groups_to = cached_groups_hit.unwrap_or_else(|| crate::present::sections::move_targets(st, rows));
                 let jump = if want_jump && reuse_jump.is_none() { crate::present::sections::jump(st, rows, &c) } else { Value::Null };
                 let page_opt = page_req.map(|(pk, pd)| crate::present::sections::page(st, rows, pk, &c, pd));
-                (sections, jump, groups_to, page_opt)
+                (sections, jump, groups_to, None, page_opt)
+            };
+            let built_groups_to = (!groups_was_cached).then(|| (groups_key, Arc::new(groups_to.clone())));
+            let built_chats = match (chats_key, built_chats_val) {
+                (Some(ck), Some(bc)) => {
+                    let mut c_vu = u64::MAX;
+                    for cid in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
+                        if let Some(t) = st.threads.get(cid) {
+                            c_vu = c_vu.min(ago_next_change_s(now, t.activity));
+                        }
+                        if let Some(&u) = st.snooze_until.get(cid) {
+                            if u > now { c_vu = c_vu.min(u); }
+                        }
+                    }
+                    (c_vu > now).then(|| (ck, Arc::new(bc), c_vu))
+                }
+                _ => None,
             };
             // the sidebar's tabs (in the person's saved order, defaulting to Focus, Projects, Crew) with their counts, as the window's `sideTabs`
             let tabs = crate::present::sections::tabs_for(st, &sections, 0);
@@ -1657,9 +1861,9 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
             if want_jump {
                 valid_until = valid_until.min(jump_vu);
             }
-            (v, valid_until, (j_arc, cm_arc, reg), built_jump)
+            (v, valid_until, (j_arc, cm_arc, reg), built_jump, built_groups_to, built_chats)
         });
-        (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs, built_jump)
+        (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs, built_jump, built_groups_to, built_chats)
     }).ok_or_else(|| err("state is starting"))?;
     if let (Some(mut jk), Some((arc_j, j_vu))) = (jump_key, built_jump) {
         let here_after = mirrors.here();
@@ -1676,6 +1880,30 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
             guard.remove(0);
         }
         guard.push(SidebarJumpEntry { key: jk, valid_from: now, valid_until: j_vu, value: arc_j });
+    }
+    if let Some((mut gk, arc_g)) = built_groups_to {
+        let here_after = mirrors.here();
+        gk.mirrors_gen = mirrors.generation();
+        gk.mirrors_state_gen = mirrors.state_gen();
+        gk.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
+        gk.roots_gen = crate::mirror::roots_cache_gen();
+        gk.hw_gen = crate::present::sections::hw_cache_gen();
+        let mut guard = SIDEBAR_GROUPS_TO_CACHE.lock().unwrap();
+        if let Some(idx) = guard.iter().position(|e| e.key == gk) {
+            guard.remove(idx);
+        } else if guard.len() >= SIDEBAR_GROUPS_TO_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push(SidebarGroupsToEntry { key: gk, value: arc_g });
+    }
+    if let Some((ck, arc_c, c_vu)) = built_chats {
+        let mut guard = SIDEBAR_CHATS_CACHE.lock().unwrap();
+        if let Some(idx) = guard.iter().position(|e| e.key == ck) {
+            guard.remove(idx);
+        } else if guard.len() >= SIDEBAR_CHATS_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push(SidebarChatsEntry { key: ck, valid_from: now, valid_until: c_vu, value: arc_c });
     }
     let (missing_roots, missing_hw, all_roots) = warm_plan;
     if !missing_roots.is_empty() {
@@ -1698,6 +1926,7 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
     crate::present::screen::drop_arc_off_thread(Some(j_arc));
     crate::present::screen::drop_arc_off_thread(Some(cm_arc));
     crate::present::screen::drop_arc_off_thread(Some(reg_arc));
+    let arc_v = Arc::new(CachedSidebarSections::new(v));
     if valid_until > now {
         let here_after = mirrors.here();
         cache_key.sidebar_rev = actual_revs.0;
@@ -1708,7 +1937,6 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
         cache_key.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
         cache_key.roots_gen = crate::mirror::roots_cache_gen();
         cache_key.hw_gen = crate::present::sections::hw_cache_gen();
-        let arc_v = Arc::new(v.clone());
         let mut guard = SIDEBAR_SECTIONS_CACHE.lock().unwrap();
         if let Some(idx) = guard.iter().position(|e| e.key == cache_key) {
             guard.remove(idx);
@@ -1719,10 +1947,10 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
             key: cache_key,
             valid_from: now,
             valid_until,
-            value: arc_v,
+            value: Arc::clone(&arc_v),
         });
     }
-    Ok(v)
+    Ok(arc_v)
 }
 
 async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Result<Value, Value> {
@@ -2779,6 +3007,14 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         let res = match term::far_wait(&m, &p) { true => term::far_call(&hub, c2.client, &m, &p).await, false => call(&hub, &mut c2, &m, &p, is_browser).await };
                         let _ = late.send(rpc_reply(id, res));
                     });
+                    continue
+                }
+                if method == "sidebar.sections" {
+                    let msg = match sidebar_sections_cached_at(&hub, params, crate::hub::now_ms() / 1000) {
+                        Ok(entry) => pack_reply_cached(&v["id"], &entry, json_mode),
+                        Err(e) => pack(&err_reply(v["id"].clone(), e), json_mode),
+                    };
+                    if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, msg).await? { return Ok(()) }
                     continue
                 }
                 let r = handle_for_boxed(&hub, &mut conn, &mut subs, &v, browser.is_some()).await;

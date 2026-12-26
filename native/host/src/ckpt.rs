@@ -161,38 +161,182 @@ pub fn take<T: 'static>(name: &str, store: &Store, f: impl FnOnce() -> Option<T>
     match h { Some(h) => h.join().ok().flatten().and_then(|b| b.downcast::<T>().ok()).map(|b| *b), None => f() }
 }
 
-/// Disk-backed sorted string map with a 1-in-64 sparse index in RAM (~100 KB for 130k keys)
-/// and a tiny in-RAM delta overlay for live mutations. Serializes/deserializes as a normal JSON map.
+/// Strictly byte-budgeted LRU cache of raw immutable `DiskMapBase` blocks.
+///
+/// Keyed by sparse-index block number (`bi`). Once a `DiskMapBase` is constructed its underlying
+/// file is immutable, so cached blocks never go stale.
+struct DiskMapBlockCache {
+    max_bytes: usize,
+    max_block_bytes: usize,
+    used_bytes: usize,
+    clock: u64,
+    entries: HashMap<usize, (Arc<[u8]>, u64)>,
+    /// Monotonic access sequence -> block index, for O(log N) exact LRU eviction.
+    by_seq: BTreeMap<u64, usize>,
+    #[cfg(test)]
+    hits: u64,
+    #[cfg(test)]
+    misses: u64,
+    #[cfg(test)]
+    evictions: u64,
+}
+
+impl DiskMapBlockCache {
+    fn new(max_bytes: usize, max_block_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            max_block_bytes,
+            used_bytes: 0,
+            clock: 0,
+            entries: HashMap::new(),
+            by_seq: BTreeMap::new(),
+            #[cfg(test)]
+            hits: 0,
+            #[cfg(test)]
+            misses: 0,
+            #[cfg(test)]
+            evictions: 0,
+        }
+    }
+
+    fn get(&mut self, bi: usize) -> Option<Arc<[u8]>> {
+        if let Some((block, seq)) = self.entries.get_mut(&bi) {
+            self.by_seq.remove(seq);
+            self.clock = self.clock.wrapping_add(1);
+            *seq = self.clock;
+            self.by_seq.insert(*seq, bi);
+            #[cfg(test)]
+            { self.hits += 1; }
+            Some(Arc::clone(block))
+        } else {
+            #[cfg(test)]
+            { self.misses += 1; }
+            None
+        }
+    }
+
+    /// Read a cached block without touching LRU order or stats (for prefix scans).
+    fn peek(&self, bi: usize) -> Option<Arc<[u8]>> {
+        self.entries.get(&bi).map(|(b, _)| Arc::clone(b))
+    }
+
+    fn insert(&mut self, bi: usize, block: Arc<[u8]>) {
+        let len = block.len();
+        if len == 0 || len > self.max_block_bytes || len > self.max_bytes {
+            return;
+        }
+        if let Some((_, seq)) = self.entries.get_mut(&bi) {
+            self.by_seq.remove(seq);
+            self.clock = self.clock.wrapping_add(1);
+            *seq = self.clock;
+            self.by_seq.insert(*seq, bi);
+            return;
+        }
+        while self.used_bytes + len > self.max_bytes {
+            let Some((_, evict_bi)) = self.by_seq.pop_first() else { break };
+            if let Some((evicted, _)) = self.entries.remove(&evict_bi) {
+                self.used_bytes = self.used_bytes.saturating_sub(evicted.len());
+                #[cfg(test)]
+                { self.evictions += 1; }
+            }
+        }
+        if self.used_bytes + len > self.max_bytes {
+            return;
+        }
+        self.clock = self.clock.wrapping_add(1);
+        let seq = self.clock;
+        self.used_bytes += len;
+        self.entries.insert(bi, (block, seq));
+        self.by_seq.insert(seq, bi);
+    }
+}
+
+/// Disk-backed sorted string map with a 1-in-64 sparse index in RAM (~100 KB for 130k keys),
+/// a strictly byte-budgeted LRU block cache (<= 4 MiB), and an Arc-wrapped in-RAM delta overlay
+/// for O(1) CoW cloning. Serializes/deserializes as a normal JSON map.
 struct DiskMapBase {
     file: File,
     end: u64,
     count: usize,
     /// Every 64th key -> byte offset in `file`.
     idx: Vec<(Box<str>, u64)>,
+    block_cache: std::sync::Mutex<DiskMapBlockCache>,
 }
 
 const DISK_MAP_STRIDE: usize = 64;
+const DISK_MAP_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+const DISK_MAP_CACHE_MAX_BLOCK: usize = 512 * 1024;
 
 impl DiskMapBase {
-    fn get(&self, key: &str) -> Option<String> {
-        if self.idx.is_empty() { return None }
-        let bi = match self.idx.binary_search_by(|(k, _)| k.as_ref().cmp(key)) {
-            Ok(i) => i,
-            Err(0) => return None,
-            Err(i) => i - 1,
-        };
+    fn with_cache_limits(
+        file: File,
+        end: u64,
+        count: usize,
+        idx: Vec<(Box<str>, u64)>,
+        max_bytes: usize,
+        max_block_bytes: usize,
+    ) -> Self {
+        Self {
+            file,
+            end,
+            count,
+            idx,
+            block_cache: std::sync::Mutex::new(DiskMapBlockCache::new(max_bytes, max_block_bytes)),
+        }
+    }
+
+    #[inline]
+    fn block_bounds(&self, bi: usize) -> (u64, usize) {
         let start = self.idx[bi].1;
         let end = if bi + 1 < self.idx.len() { self.idx[bi + 1].1 } else { self.end };
-        let mut buf = vec![0u8; (end - start) as usize];
+        (start, (end - start) as usize)
+    }
+
+    /// Fetch block `bi` from the LRU cache, or read it from disk without holding the cache mutex.
+    /// Blocks larger than `max_block_bytes` bypass the cache to keep RSS strictly bounded.
+    fn with_block<R>(&self, bi: usize, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let cached = {
+            let mut cache = self.block_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.get(bi)
+        };
+        if let Some(block) = cached {
+            return Some(f(&block));
+        }
+        let (start, len) = self.block_bounds(bi);
+        let mut buf = vec![0u8; len];
         self.file.read_exact_at(&mut buf, start).ok()?;
+        let res = f(&buf);
+        let should_cache = {
+            let cache = self.block_cache.lock().unwrap_or_else(|e| e.into_inner());
+            len > 0 && len <= cache.max_block_bytes && len <= cache.max_bytes
+        };
+        if should_cache {
+            let arc: Arc<[u8]> = Arc::from(buf);
+            let mut cache = self.block_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.insert(bi, arc);
+        }
+        Some(res)
+    }
+
+    fn locate_block(&self, key: &str) -> Option<usize> {
+        if self.idx.is_empty() { return None }
+        match self.idx.binary_search_by(|(k, _)| k.as_ref().cmp(key)) {
+            Ok(i) => Some(i),
+            Err(0) => None,
+            Err(i) => Some(i - 1),
+        }
+    }
+
+    /// Search a sorted block using raw byte comparisons (identical ordering to `str::cmp` for UTF-8),
+    /// validating UTF-8 and allocating only on a matching value.
+    fn search_block_value(buf: &[u8], key: &[u8]) -> Option<String> {
         let mut p = 0usize;
         while p + 6 <= buf.len() {
             let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
-            let vlen = le32(&buf, p + 2) as usize;
+            let vlen = le32(buf, p + 2) as usize;
             p += 6;
             if p + klen + vlen > buf.len() { break }
-            let k = std::str::from_utf8(&buf[p..p + klen]).ok()?;
-            match k.cmp(key) {
+            match buf[p..p + klen].cmp(key) {
                 std::cmp::Ordering::Equal => {
                     return std::str::from_utf8(&buf[p + klen..p + klen + vlen]).ok().map(str::to_string);
                 }
@@ -202,6 +346,35 @@ impl DiskMapBase {
             p += klen + vlen;
         }
         None
+    }
+
+    fn search_block_exists(buf: &[u8], key: &[u8]) -> bool {
+        let mut p = 0usize;
+        while p + 6 <= buf.len() {
+            let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
+            let vlen = le32(buf, p + 2) as usize;
+            p += 6;
+            if p + klen + vlen > buf.len() { break }
+            match buf[p..p + klen].cmp(key) {
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Greater => return false,
+                std::cmp::Ordering::Less => {}
+            }
+            p += klen + vlen;
+        }
+        false
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        let bi = self.locate_block(key)?;
+        let kb = key.as_bytes();
+        self.with_block(bi, |buf| Self::search_block_value(buf, kb))?
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        let Some(bi) = self.locate_block(key) else { return false };
+        let kb = key.as_bytes();
+        self.with_block(bi, |buf| Self::search_block_exists(buf, kb)).unwrap_or(false)
     }
 
     fn scan_prefix(&self, prefix: &str, out: &mut BTreeMap<String, String>) {
@@ -215,24 +388,34 @@ impl DiskMapBase {
                 Err(i) => i - 1,
             }
         };
+        let pb = prefix.as_bytes();
         let mut buf = Vec::new();
         while bi < self.idx.len() {
-            let start = self.idx[bi].1;
-            let end = if bi + 1 < self.idx.len() { self.idx[bi + 1].1 } else { self.end };
-            buf.resize((end - start) as usize, 0);
-            if self.file.read_exact_at(&mut buf, start).is_err() { break }
+            let cached = {
+                let cache = self.block_cache.lock().unwrap_or_else(|e| e.into_inner());
+                cache.peek(bi)
+            };
+            let slice: &[u8] = if let Some(ref arc) = cached {
+                arc
+            } else {
+                let (start, len) = self.block_bounds(bi);
+                buf.resize(len, 0);
+                if self.file.read_exact_at(&mut buf, start).is_err() { break }
+                &buf
+            };
             let mut p = 0usize;
-            while p + 6 <= buf.len() {
-                let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
-                let vlen = le32(&buf, p + 2) as usize;
+            while p + 6 <= slice.len() {
+                let klen = u16::from_le_bytes([slice[p], slice[p + 1]]) as usize;
+                let vlen = le32(slice, p + 2) as usize;
                 p += 6;
-                if p + klen + vlen > buf.len() { break }
-                if let (Ok(k), Ok(v)) = (std::str::from_utf8(&buf[p..p + klen]), std::str::from_utf8(&buf[p + klen..p + klen + vlen])) {
-                    if prefix.is_empty() || k.starts_with(prefix) {
+                if p + klen + vlen > slice.len() { break }
+                let kb = &slice[p..p + klen];
+                if pb.is_empty() || kb.starts_with(pb) {
+                    if let (Ok(k), Ok(v)) = (std::str::from_utf8(kb), std::str::from_utf8(&slice[p + klen..p + klen + vlen])) {
                         out.insert(k.to_string(), v.to_string());
-                    } else if k > prefix {
-                        return;
                     }
+                } else if kb > pb {
+                    return;
                 }
                 p += klen + vlen;
             }
@@ -253,30 +436,40 @@ impl DiskMapBase {
             },
             None => self.idx.len() - 1,
         };
+        let pb = prefix.as_bytes();
         let mut out: Vec<(String, String)> = Vec::with_capacity(limit);
         let mut buf = Vec::new();
         let mut block_matches: Vec<(String, String)> = Vec::new();
         let mut bi = start_bi;
         loop {
-            let start = self.idx[bi].1;
-            let end = if bi + 1 < self.idx.len() { self.idx[bi + 1].1 } else { self.end };
-            buf.resize((end - start) as usize, 0);
-            if self.file.read_exact_at(&mut buf, start).is_err() { break }
+            let cached = {
+                let cache = self.block_cache.lock().unwrap_or_else(|e| e.into_inner());
+                cache.peek(bi)
+            };
+            let slice: &[u8] = if let Some(ref arc) = cached {
+                arc
+            } else {
+                let (start, len) = self.block_bounds(bi);
+                buf.resize(len, 0);
+                if self.file.read_exact_at(&mut buf, start).is_err() { break }
+                &buf
+            };
             block_matches.clear();
             let mut p = 0usize;
-            while p + 6 <= buf.len() {
-                let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
-                let vlen = le32(&buf, p + 2) as usize;
+            while p + 6 <= slice.len() {
+                let klen = u16::from_le_bytes([slice[p], slice[p + 1]]) as usize;
+                let vlen = le32(slice, p + 2) as usize;
                 p += 6;
-                if p + klen + vlen > buf.len() { break }
-                if let (Ok(k), Ok(v)) = (std::str::from_utf8(&buf[p..p + klen]), std::str::from_utf8(&buf[p + klen..p + klen + vlen])) {
-                    if prefix.is_empty() || k.starts_with(prefix) {
+                if p + klen + vlen > slice.len() { break }
+                let kb = &slice[p..p + klen];
+                if pb.is_empty() || kb.starts_with(pb) {
+                    if let (Ok(k), Ok(v)) = (std::str::from_utf8(kb), std::str::from_utf8(&slice[p + klen..p + klen + vlen])) {
                         if !delta.contains_key(k) {
                             block_matches.push((k.to_string(), v.to_string()));
                         }
-                    } else if k > prefix {
-                        break;
                     }
+                } else if kb > pb {
+                    break;
                 }
                 p += klen + vlen;
             }
@@ -310,7 +503,7 @@ fn prefix_upper_bound(prefix: &str) -> Option<String> {
 #[derive(Default, Clone)]
 pub struct DiskMap {
     disk: Option<Arc<DiskMapBase>>,
-    delta: BTreeMap<String, Option<String>>,
+    delta: Arc<BTreeMap<String, Option<String>>>,
 }
 
 impl std::fmt::Debug for DiskMap {
@@ -331,16 +524,16 @@ impl DiskMap {
     }
     pub fn contains_key(&self, key: &str) -> bool {
         if let Some(v) = self.delta.get(key) { return v.is_some() }
-        self.disk.as_ref().map_or(false, |d| d.get(key).is_some())
+        self.disk.as_ref().map_or(false, |d| d.contains_key(key))
     }
     pub fn insert(&mut self, key: String, val: String) {
-        self.delta.insert(key, Some(val));
+        Arc::make_mut(&mut self.delta).insert(key, Some(val));
     }
     pub fn remove(&mut self, key: &str) {
         if self.disk.is_some() {
-            self.delta.insert(key.to_string(), None);
-        } else {
-            self.delta.remove(key);
+            Arc::make_mut(&mut self.delta).insert(key.to_string(), None);
+        } else if self.delta.contains_key(key) {
+            Arc::make_mut(&mut self.delta).remove(key);
         }
     }
     /// A loaded checkpoint already has a disk base. Keep small live tails in its
@@ -350,8 +543,8 @@ impl DiskMap {
     pub fn len(&self) -> usize {
         let Some(d) = &self.disk else { return self.delta.values().filter(|v| v.is_some()).count() };
         let mut n = d.count as isize;
-        for (k, v) in &self.delta {
-            let had = d.get(k).is_some();
+        for (k, v) in self.delta.iter() {
+            let had = d.contains_key(k);
             match (had, v.is_some()) {
                 (false, true) => n += 1,
                 (true, false) => n -= 1,
@@ -364,7 +557,7 @@ impl DiskMap {
         let mut out = BTreeMap::new();
         if let Some(d) = &self.disk { d.scan_prefix(prefix, &mut out); }
         if prefix.is_empty() {
-            for (k, v) in &self.delta {
+            for (k, v) in self.delta.iter() {
                 match v { Some(val) => { out.insert(k.clone(), val.clone()); } None => { out.remove(k); } }
             }
         } else {
@@ -414,13 +607,16 @@ impl DiskMap {
     pub fn to_map(&self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         if let Some(d) = &self.disk { d.scan_prefix("", &mut out); }
-        for (k, v) in &self.delta {
+        for (k, v) in self.delta.iter() {
             match v { Some(val) => { out.insert(k.clone(), val.clone()); } None => { out.remove(k); } }
         }
         out
     }
     /// Compact all entries into a sorted binary file at `path`, keeping only a 1-in-64 sparse index in RAM.
     pub fn compact_to(&mut self, path: &Path) -> std::io::Result<()> {
+        self.compact_to_with_limits(path, DISK_MAP_CACHE_MAX_BYTES, DISK_MAP_CACHE_MAX_BLOCK)
+    }
+    fn compact_to_with_limits(&mut self, path: &Path, max_cache_bytes: usize, max_block_bytes: usize) -> std::io::Result<()> {
         let merged = self.to_map();
         if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
@@ -454,8 +650,8 @@ impl DiskMap {
         }
         idx.shrink_to_fit();
         let file = File::open(path)?;
-        self.disk = Some(Arc::new(DiskMapBase { file, end: pos, count, idx }));
-        self.delta = BTreeMap::new();
+        self.disk = Some(Arc::new(DiskMapBase::with_cache_limits(file, pos, count, idx, max_cache_bytes, max_block_bytes)));
+        self.delta = Arc::default();
         drop(merged);
         trim_heap();
         Ok(())
@@ -477,8 +673,8 @@ impl serde::Serialize for DiskMap {
 impl<'de> serde::Deserialize<'de> for DiskMap {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = HashMap::<String, String>::deserialize(d)?;
-        let delta = raw.into_iter().map(|(k, v)| (k, Some(v))).collect();
-        Ok(DiskMap { disk: None, delta })
+        let delta: BTreeMap<String, Option<String>> = raw.into_iter().map(|(k, v)| (k, Some(v))).collect();
+        Ok(DiskMap { disk: None, delta: Arc::new(delta) })
     }
 }
 
@@ -567,5 +763,210 @@ mod tests {
         let m2: DiskMap = serde_json::from_str(&j).unwrap();
         assert_eq!(m2.len(), 600);
         assert_eq!(m2.get("gamma.1").as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn disk_map_block_cache_hits_eviction_cap_and_negative_lookups() {
+        let d = crate::plat::tmp::dir("ckpt-diskmap-cache");
+        let p = d.join("cache.bin");
+        let mut m = DiskMap::default();
+        // 8 blocks (512 entries, 64/block), each value ~100 bytes => ~7.5 KB per block.
+        let val = "v".repeat(100);
+        for b in 0..8 {
+            for j in 0..64 {
+                m.insert(format!("b{b:02}.k{j:03}"), format!("{b}-{j}-{val}"));
+            }
+        }
+        // Budget fits at most 2 blocks (~15 KB < 20 KB), skips any single block > 12 KB.
+        m.compact_to_with_limits(&p, 20_000, 12_000).unwrap();
+        let base = m.disk.as_ref().unwrap();
+        assert_eq!(base.idx.len(), 8);
+
+        // 1. Cold miss then warm hit on block 0 (both positive and negative lookups).
+        assert_eq!(m.get("b00.k010").as_deref(), Some(format!("0-10-{val}").as_str()));
+        assert_eq!(m.get("b00.k010").as_deref(), Some(format!("0-10-{val}").as_str()));
+        assert_eq!(m.get("b00.k999"), None); // negative lookup in cached block 0
+        assert!(!m.contains_key("b00.k999"));
+        assert!(m.contains_key("b00.k063"));
+        {
+            let c = base.block_cache.lock().unwrap();
+            assert_eq!(c.misses, 1);
+            assert_eq!(c.hits, 4);
+            assert!(c.used_bytes <= 20_000);
+            assert_eq!(c.entries.len(), 1);
+        }
+
+        // 2. Touch blocks 1, 2, 3 -> forces LRU eviction while strictly staying <= max_bytes.
+        for b in 1..=3 {
+            let k = format!("b{b:02}.k005");
+            assert!(m.get(&k).is_some());
+            let c = base.block_cache.lock().unwrap();
+            assert!(c.used_bytes <= 20_000, "used_bytes {} exceeded cap", c.used_bytes);
+        }
+        {
+            let c = base.block_cache.lock().unwrap();
+            assert!(c.evictions >= 2, "expected LRU evictions, got {}", c.evictions);
+            assert!(c.entries.len() <= 2);
+            // Block 0 was LRU and must have been evicted; block 3 must still be resident.
+            assert!(!c.entries.contains_key(&0));
+            assert!(c.entries.contains_key(&3));
+        }
+
+        // 3. Prefix scans read cached blocks via peek without polluting/evicting LRU entries.
+        let before_entries: Vec<usize> = {
+            let c = base.block_cache.lock().unwrap();
+            let mut ks: Vec<usize> = c.entries.keys().copied().collect();
+            ks.sort_unstable();
+            ks
+        };
+        let pref = m.entries_with_prefix("b05.");
+        assert_eq!(pref.len(), 64);
+        let rev = m.entries_with_prefix_rev_limit("b06.", 5);
+        assert_eq!(rev.len(), 5);
+        assert_eq!(rev[0].0, "b06.k063");
+        let after_entries: Vec<usize> = {
+            let c = base.block_cache.lock().unwrap();
+            let mut ks: Vec<usize> = c.entries.keys().copied().collect();
+            ks.sort_unstable();
+            ks
+        };
+        assert_eq!(before_entries, after_entries, "prefix scans must not pollute LRU");
+
+        // 4. Oversized block (> max_block_bytes) bypasses cache without evicting existing entries.
+        let p_big = d.join("big.bin");
+        let mut m_big = DiskMap::default();
+        let big_val = "x".repeat(500);
+        for j in 0..64 {
+            m_big.insert(format!("big.{j:03}"), big_val.clone());
+        }
+        // Single block is ~33 KB > max_block_bytes (12 KB).
+        m_big.compact_to_with_limits(&p_big, 64_000, 12_000).unwrap();
+        assert_eq!(m_big.get("big.010").as_deref(), Some(big_val.as_str()));
+        {
+            let c = m_big.disk.as_ref().unwrap().block_cache.lock().unwrap();
+            assert_eq!(c.entries.len(), 0, "oversized block must not be cached");
+            assert_eq!(c.used_bytes, 0);
+        }
+    }
+
+    #[test]
+    fn disk_map_clone_cow_isolation_and_serde_roundtrip() {
+        let d = crate::plat::tmp::dir("ckpt-diskmap-cow");
+        let p = d.join("cow.bin");
+        let mut m1 = DiskMap::default();
+        for i in 0..128 {
+            m1.insert(format!("k.{i:04}"), format!("disk-{i}"));
+        }
+        m1.compact_to(&p).unwrap();
+        for i in 0..200 {
+            m1.insert(format!("live.{i:04}"), format!("v-{i}"));
+        }
+        let mut m2 = m1.clone();
+        assert!(Arc::ptr_eq(&m1.delta, &m2.delta), "DiskMap::clone must share delta Arc in O(1)");
+
+        // Mutate m2: CoW splits delta; m1 remains completely isolated.
+        m2.insert("live.0001".into(), "mutated".into());
+        m2.insert("k.0005".into(), "override-disk".into());
+        m2.remove("k.0010");
+        assert!(!Arc::ptr_eq(&m1.delta, &m2.delta));
+        assert_eq!(m1.get("live.0001").as_deref(), Some("v-1"));
+        assert_eq!(m1.get("k.0005").as_deref(), Some("disk-5"));
+        assert_eq!(m1.get("k.0010").as_deref(), Some("disk-10"));
+        assert_eq!(m2.get("live.0001").as_deref(), Some("mutated"));
+        assert_eq!(m2.get("k.0005").as_deref(), Some("override-disk"));
+        assert_eq!(m2.get("k.0010"), None);
+
+        // Mutate m1: m2 remains isolated.
+        m1.insert("only.m1".into(), "yes".into());
+        assert_eq!(m2.get("only.m1"), None);
+
+        // Serde round-trip parity.
+        let json = serde_json::to_string(&m2).unwrap();
+        let m3: DiskMap = serde_json::from_str(&json).unwrap();
+        assert_eq!(m3.to_map(), m2.to_map());
+    }
+
+    #[test]
+    #[ignore = "release microbenchmark for DiskMap block cache and O(1) clone"]
+    fn bench_disk_map_cache_and_clone() {
+        use std::time::Instant;
+        let d = crate::plat::tmp::dir("ckpt-diskmap-bench");
+        let p_cached = d.join("cached.bin");
+        let p_uncached = d.join("uncached.bin");
+        let mut m_cached = DiskMap::default();
+        let mut m_uncached = DiskMap::default();
+        // 20 blocks x 64 keys x ~1.6 KB value => ~104 KB/block (matching bots_settings.bin p95).
+        let payload = "p".repeat(1600);
+        for b in 0..20 {
+            for j in 0..64 {
+                let k = format!("s{b:02}.key{j:03}");
+                let v = format!("{b}:{j}:{payload}");
+                m_cached.insert(k.clone(), v.clone());
+                m_uncached.insert(k, v);
+            }
+        }
+        m_cached.compact_to(&p_cached).unwrap();
+        m_uncached.compact_to_with_limits(&p_uncached, 0, 0).unwrap();
+
+        let queries: Vec<String> = (0..10_000)
+            .map(|i| {
+                let b = i % 10; // 10 hot blocks (~1 MB total, fits easily in 4 MiB cache)
+                if i % 3 == 0 {
+                    format!("s{b:02}.absent") // absent key in hot block
+                } else {
+                    format!("s{b:02}.key{:03}", (i * 7) % 64)
+                }
+            })
+            .collect();
+
+        // Warm cached blocks once.
+        for b in 0..10 {
+            let _ = m_cached.get(&format!("s{b:02}.key000"));
+        }
+
+        let t0 = Instant::now();
+        let mut hits_uncached = 0usize;
+        for q in &queries {
+            if m_uncached.get(q).is_some() { hits_uncached += 1; }
+        }
+        let uncached_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        let mut hits_cached = 0usize;
+        for q in &queries {
+            if m_cached.get(q).is_some() { hits_cached += 1; }
+        }
+        let cached_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(hits_uncached, hits_cached);
+
+        // Clone benchmark with 5,000 live delta entries.
+        for i in 0..5_000 {
+            m_cached.insert(format!("delta.{i:05}"), format!("val-{i:05}"));
+        }
+        let raw_btree: BTreeMap<String, Option<String>> = (*m_cached.delta).clone();
+        let t2 = Instant::now();
+        let mut sink = 0usize;
+        for _ in 0..2_000 {
+            let c = raw_btree.clone();
+            sink += c.len();
+        }
+        let old_clone_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        let t3 = Instant::now();
+        for _ in 0..2_000 {
+            let c = m_cached.clone();
+            sink += c.delta.len();
+        }
+        let new_clone_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert!(sink > 0);
+
+        println!(
+            "BENCH_DISKMAP_GET 10000_lookups uncached_ms={uncached_ms:.2} cached_ms={cached_ms:.2} speedup={:.1}x",
+            uncached_ms / cached_ms.max(0.001)
+        );
+        println!(
+            "BENCH_DISKMAP_CLONE 2000x5000_delta old_btree_ms={old_clone_ms:.2} new_arc_ms={new_clone_ms:.4} speedup={:.0}x",
+            old_clone_ms / new_clone_ms.max(0.0001)
+        );
     }
 }
