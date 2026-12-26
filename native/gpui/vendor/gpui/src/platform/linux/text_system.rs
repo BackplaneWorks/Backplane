@@ -457,6 +457,9 @@ impl CosmicTextSystemState {
             None,
         );
         let layout = layout_lines.first().unwrap();
+        // A caret at the line's end stands at `width`. cosmic-text's own width adds up words, its glyphs' places add up glyphs: in 50,000 letters
+        // the rounding of the two sums lies ten letters apart. So the width is where the last glyph ends.
+        let end = layout.glyphs.iter().map(|g| g.x + g.w).fold(0f32, f32::max);
 
         let mut runs: Vec<ShapedRun> = Vec::new();
         for glyph in &layout.glyphs {
@@ -495,7 +498,7 @@ impl CosmicTextSystemState {
 
         LineLayout {
             font_size,
-            width: layout.w.into(),
+            width: end.into(),
             ascent: layout.max_ascent.into(),
             descent: layout.max_descent.into(),
             runs,
