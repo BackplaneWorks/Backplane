@@ -41,6 +41,7 @@ import { parseProjectHome, projectCrumbTarget, rawProjectId } from "./project-ho
 import { parseSwarmBoard, SwarmView } from "./swarm";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
 import { parseRingList } from "./ring-model";
+import { SidebarSaver } from "./sidebar-save";
 import {
   buildProjectRailParams,
   frameAffectsRail,
@@ -1811,6 +1812,7 @@ function mountApp(): void {
     onFleetUpdateSettings: async (patch) => hub.rpc("fleet.update.settings", patch),
     onOpenChange: () => { sendDeskLook(); },
     onLogout: () => signOut(() => {
+      sidebarSaver.stop();
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       hub.disconnect();
       window.location.replace("/");
@@ -2622,9 +2624,9 @@ function mountApp(): void {
     return false;
   }
 
-  function persistSidebarCache(): void {
+  const sidebarSaver = new SidebarSaver(() => {
     try {
-      saveSidebarCache(window.localStorage, {
+      return saveSidebarCache(window.localStorage, {
         hostName: hostDisplayName || undefined,
         machines: machineList,
         sections,
@@ -2635,8 +2637,10 @@ function mountApp(): void {
         shellHashes,
         openSectionFolds: Array.from(openSectionFolds),
       });
-    } catch { /* ignore */ }
-  }
+    } catch { return false; }
+  }, () => threads.length + projects.length);
+  window.addEventListener("pagehide", () => sidebarSaver.flush());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) sidebarSaver.flush(); });
 
   function syncProjectsFromSections(list: SidebarSection[]): void {
     const out: ProjectItem[] = [];
@@ -2684,9 +2688,9 @@ function mountApp(): void {
       sections = list;
       notifySound.onSections(list);
       syncProjectsFromSections(list);
-      sidebar.setData(projects, threads, bots, rooms);
+      sidebar.setData(projects, threads, bots, rooms, false);
       sidebar.setSections(list, bots, rooms, tabs, reqQuery);
-      persistSidebarCache();
+      sidebarSaver.changed();
       updateHeader();
       if (homeProjectId) void loadHomeThreads(homeProjectId, homeGen);
       if (selectedSwarmId) void swarmView.refresh(true);
@@ -2702,7 +2706,7 @@ function mountApp(): void {
     sectionsRefreshTimer = window.setTimeout(() => {
       sectionsRefreshTimer = null;
       void refreshSections();
-      void focusView.refresh();
+      focusView.refreshSoon();
     }, 150);
   }
 
@@ -2788,7 +2792,7 @@ function mountApp(): void {
       if (sRes.h) shellHashes = sRes.h;
       sidebar.setData(projects, threads, bots, rooms);
       sidebar.setSections(sections, bots, rooms, tabs);
-      persistSidebarCache();
+      sidebarSaver.changed();
     } else if (hub.hasFeature("sections")) {
       const [bRes, secRes, tRes] = await Promise.all([
         botsPromise,
@@ -2835,7 +2839,7 @@ function mountApp(): void {
         sidebar.setSections(null, bots, rooms);
         sidebar.setData(projects, threads, bots, rooms);
       }
-      persistSidebarCache();
+      sidebarSaver.changed();
       await hub.rpc("subscribe", { topic: "lists" }).catch(() => {});
     } else {
       sections = null;
@@ -2852,7 +2856,7 @@ function mountApp(): void {
       threads = tRes.threads ?? [];
       sidebar.setSections(null, bots, rooms);
       sidebar.setData(projects, threads, bots, rooms);
-      persistSidebarCache();
+      sidebarSaver.changed();
       await hub.rpc("subscribe", { topic: "lists" }).catch(() => {});
     }
 
@@ -3560,6 +3564,7 @@ function mountApp(): void {
       syncOutboxBubbles(selectedThreadId);
       if (state === "revoked") {
         webNotifier.clearAll();
+        sidebarSaver.stop();
         try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       }
       voice.cancel();
