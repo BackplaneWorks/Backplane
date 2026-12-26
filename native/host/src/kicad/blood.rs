@@ -479,6 +479,11 @@ fn lease(leases: &mut Leases, pro: &str, client: &str, sheet: &str, short: &str)
 /// The schematics Blood has open and whether each is unsaved. The first is the one a request without a
 /// sheet path reaches; the others are its sub-sheets.
 async fn open_schematics(sock: &str) -> Result<Vec<(String, bool)>, String> {
+    open_files(sock, ".kicad_sch").await
+}
+
+/// The files of one kind Blood has open and whether each is unsaved.
+async fn open_files(sock: &str, ext: &str) -> Result<Vec<(String, bool)>, String> {
     let docs = v2::call(sock, "", "ListDocuments", json!({})).await?;
     let docs = docs["documents"]
         .as_array()
@@ -487,10 +492,16 @@ async fn open_schematics(sock: &str) -> Result<Vec<(String, bool)>, String> {
         .iter()
         .filter_map(|d| {
             let path = d["path"].as_str().or_else(|| d["doc_id"].as_str())?;
-            path.ends_with(".kicad_sch")
+            path.ends_with(ext)
                 .then(|| (path.to_owned(), d["modified"] == true))
         })
         .collect())
+}
+
+/// Whether a file of this kind has unsaved edits, sub-sheets included. Blood answers GetOpenDocuments
+/// with an error for a kind it has not open, and GetDocumentModifiedState only for the root's own file.
+pub(super) async fn unsaved(sock: &str, ext: &str) -> Result<bool, String> {
+    Ok(open_files(sock, ext).await?.iter().any(|(_, unsaved)| *unsaved))
 }
 
 /// A symbol's own sheet path, sent back with its edit, has one step. In a sub-sheet opened as its own

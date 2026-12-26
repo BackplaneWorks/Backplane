@@ -864,6 +864,8 @@ pub struct KicadPane {
     pub conflicts: Vec<String>,
     /// live co-editing activity, waiting-on-unsaved state, and notices (info `kicad.coedit.<digest>`)
     pub coedit: Value,
+    /// why the last "Save & continue" did not save, until it does
+    save_failed: String,
     /// sequence number of the last dismissed co-edit notice
     coedit_dismissed_seq: u64,
     /// KiCad's long jobs now (bp.12 ET_PROGRESS via info `kicad.progress.<digest>`): id, title, detail, fraction (-1 indeterminate), cancellable
@@ -1318,7 +1320,7 @@ impl KicadPane {
             #[cfg(feature = "kicad-blood")]
             blood: None,
             born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, save_failed: String::new(), coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1372,7 +1374,9 @@ impl KicadPane {
         if self.why == ShowBy::Automatic { self.why = ShowBy::Deliberate; eprintln!("GPUI_LOG {}", json!({"kicad_auto_to_deliberate": by})); }
     }
     fn rpc(&self, name: &str, mut params: Value) {
-        if self.native && name.starts_with("editor.kicad.") { return }
+        // KiCad Blood is no program of the hub's to place or show: only what the person presses in the strip goes to it through the hub
+        const PRESSED: [&str; 1] = ["editor.kicad.save_continue"];
+        if self.native && name.starts_with("editor.kicad.") && !PRESSED.contains(&name) { return }
         if !self.bound.is_empty() && params.get("project").and_then(|v| v.as_str()) == Some(self.project.as_str()) {
             params["project"] = json!(self.bound);
         }
@@ -1654,14 +1658,20 @@ impl KicadPane {
     /// The hub's `kicad.coedit.<digest>`: live agent editing state, waiting-on-unsaved prompt, and co-edit notices.
     pub fn set_coedit(&mut self, v: Value, cx: &mut Context<Self>) {
         if !self.matches(&v) { return }
-        if v != self.coedit { self.coedit = v; cx.notify(); }
+        if v != self.coedit {
+            if v["waiting_unsaved"] != true { self.save_failed.clear(); }
+            self.coedit = v; cx.notify();
+        }
     }
-    /// Save the person's modified documents as `Who::Person` and clear the agent waiting-on-unsaved banner, immediately handing keyboard focus back to KiCad.
+    /// Save the person's modified documents as `Who::Person`, immediately handing keyboard focus back to KiCad. The banner stays until the hub
+    /// says that they are saved (`set_coedit`), or says why not (`save_refused`).
     pub fn save_continue(&mut self, cx: &mut Context<Self>) {
-        if let Some(o) = self.coedit.as_object_mut() { o.insert("waiting_unsaved".into(), json!(false)); }
+        self.save_failed.clear();
         self.rpc("editor.kicad.save_continue", json!({"project": self.project}));
         self.give_keys(cx);
     }
+    /// The hub could not save them: the banner says so, as the file still has not what the person sees.
+    pub fn save_refused(&mut self, why: String, cx: &mut Context<Self>) { self.save_failed = why; cx.notify(); }
     /// Keep editing without saving: dismiss the waiting-on-unsaved banner while preserving unsaved-edit protection, immediately handing keyboard focus back to KiCad.
     pub fn coedit_keep(&mut self, cx: &mut Context<Self>) {
         if let Some(o) = self.coedit.as_object_mut() { o.insert("waiting_unsaved".into(), json!(false)); }
@@ -3654,6 +3664,9 @@ impl crate::Backplane {
                 eprintln!("GPUI_LOG {}", json!({"kicad_host_refused": why, "id": reply["id"], "retry_ms": at.map(|t| t.saturating_duration_since(std::time::Instant::now()).as_millis() as u64), "at_ms": crate::screens::kcomment::epoch_ms() as u64}));
                 self.host_retry_watch(cx);
             }
+            if method == "editor.kicad.save_continue" {
+                if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, cx| p.save_refused(why.clone(), cx)); }
+            }
             if method == "editor.kicad.attach" {
                 if let Some(p) = self.screens.kicad.clone() {
                     p.update(cx, |p, cx| p.set_info(json!({"state": "failed", "reason": why}), cx));
@@ -4166,7 +4179,10 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
         match coedit_chip {
             Some(CoeditChip::WaitingUnsaved { doc_name }) => {
                 let (ps, pk) = (pane.clone(), pane.clone());
-                let label = if doc_name.is_empty() {
+                let failed = pane.read(cx).save_failed.clone();
+                let label = if !failed.is_empty() {
+                    format!("Not saved: {failed}")
+                } else if doc_name.is_empty() {
                     "Unsaved edits · Agent waiting to save".to_string()
                 } else {
                     format!("Unsaved edits in {doc_name} · Agent waiting")
