@@ -5,7 +5,11 @@ use serde_json::json;
 /// How long making a picture waits first, by home; panics when it is u64::MAX.
 static BEFORE: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
 static MADE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// The nice value of the thread that makes pictures, by home.
+#[cfg(target_os = "linux")] static NICE: Mutex<Vec<(PathBuf, i32)>> = Mutex::new(Vec::new());
+#[cfg(target_os = "linux")] fn nice() -> i32 { unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) } }
 pub(crate) fn before(home: &Path) {
+    #[cfg(target_os = "linux")] NICE.lock().unwrap().push((home.into(), nice()));
     MADE.lock().unwrap().push(home.into());
     let ms = BEFORE.lock().unwrap().iter().find(|x| x.0 == home).map(|x| x.1);
     match ms { Some(u64::MAX) => panic!("a decoder that panics"), Some(ms) => std::thread::sleep(Duration::from_millis(ms)), None => {} }
@@ -216,6 +220,18 @@ fn rgb_jpeg(d: &[u8], names: &[u8; 3], adobe: Option<u8>, mark_last: bool) -> Ve
         assert_eq!(made(&dir), i + 2, "case {i}: made again"); assert!(std::fs::read(&f).unwrap() == whole, "case {i}: kept again");
     }
     assert_eq!(get(&h, &url, "").await.body, first.body); assert_eq!(made(&dir), 10, "a whole one is used");
+}
+
+/// Somebody waits for a copy: made behind the hub's own work, but ahead of what agents run (nice 10, plat::proc::lower_priority_now).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")] async fn a_copy_is_made_a_little_behind_the_hub_not_behind_everything() {
+    let dir = crate::plat::tmp::dir("blob-small-nice"); let h = hub(&dir).await; let own = nice();
+    let p = dir.join("a.png"); std::fs::write(&p, png_of(1300, 900, 3, &px(1300, 900, 3, 255), &[])).unwrap(); let (sha, _) = blob::register_file(&dir, p, "image/png").unwrap();
+    assert_eq!(get(&h, &format!("/blob/{sha}?side=640"), "").await.ctype, "image/jpeg");
+    // a test run that is itself at a lower priority than that stays there: raising it is not allowed
+    let made = NICE.lock().unwrap().iter().find(|x| x.0 == *dir).unwrap().1;
+    assert!(made == 5 || own > 5 && made == own, "{made}, the hub {own}");
+    assert_eq!(nice(), own, "the thread's own, not the hub's");
 }
 
 #[test] fn a_full_cache_lets_the_longest_unused_go() {
