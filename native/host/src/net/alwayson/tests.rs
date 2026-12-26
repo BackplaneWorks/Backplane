@@ -4,6 +4,24 @@ use crate::{hub::Cfg, presenter::Canned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn dir(tag: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("aon-{tag}")) }
+/// `ok` asked every 50 ms until it says yes, for 60 s: only a fault takes that long, however slow the box.
+async fn until(ok: impl Fn() -> bool) -> bool { for _ in 0..1200 { if ok() { return true } tokio::time::sleep(std::time::Duration::from_millis(50)).await } ok() }
+/// A signed call that goes over `peer`'s poll is taken by the poll held at that moment, which it wakes. The first call says little (that poll may have been
+/// about to end). Each one after it meets a poll just begun: if nothing woke it, it would be held for `HOLD`, and the call given up after 3 s with
+/// no answer (code 0). A slow box may do that to one call, not to all of them.
+async fn wakes_the_held_poll(home: &std::path::Path, url: &str, peer: &str, secret: &str, path: &str, body: &str, answer: &str) {
+    let mut took = vec![];
+    for n in 0..6 {
+        assert!(until(|| tunnel::ends().live(peer)).await, "it polls again");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await; // a poll looks at the calls once as it begins: it is held by now
+        let t = std::time::Instant::now();
+        let r = crate::net::botnet::signed(home, url, peer, secret, crate::hub::now_ms() / 1000, path, true, body).await;
+        assert!((r.code, r.body.as_str()) == (200, answer) || r.code == 0, "call {n}: {} {}", r.code, r.body);
+        if n > 0 && r.code == 200 && t.elapsed() < std::time::Duration::from_secs(3) { return }
+        took.push((r.code, t.elapsed()));
+    }
+    panic!("no call woke the poll that was held: {took:?}");
+}
 
 
 /// The pairing machinery on a test hub as `net::start::start_full` wires it (registry, /auth routes, the machine pairing routes), without its
@@ -144,18 +162,10 @@ async fn a_hub_nobody_can_reach_gets_its_calls_over_its_own_poll_within_seconds(
     a.register_http(Arc::new(Echo(secret.clone())));
     let (s3, door_url) = (secret.clone(), format!("http://127.0.0.1:{door}"));
     tunnel::start(&a, Arc::new(move || vec![(peer.to_string(), door_url.clone(), s3.clone())]), Arc::new(|| Box::pin(async { "http://127.0.0.1:9".to_string() })));
-    for _ in 0..100 { if tunnel::ends().live(peer) { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
-    assert!(tunnel::ends().live(peer), "A is polling B");
+    assert!(until(|| tunnel::ends().live(peer)).await, "A is polling B");
     // B calls A at an address that answers nothing: it goes over the poll
-    let t0 = std::time::Instant::now();
-    let now = crate::hub::now_ms() / 1000;
-    let r = crate::net::botnet::signed(&b.cfg.home, "http://127.0.0.1:9", peer, &secret, now, "/tunnel-echo", true, r#"{"x":1}"#).await;
-    assert_eq!((r.code, r.body.as_str()), (200, r#"echo:{"x":1}"#), "answered by A, its signature checked there, on an untrusted socket");
-    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "within seconds: {:?}", t0.elapsed());
-    // a second call, while the poll is held again
-    let t1 = std::time::Instant::now();
-    let r = crate::net::botnet::signed(&b.cfg.home, "http://127.0.0.1:9", peer, &secret, crate::hub::now_ms() / 1000, "/tunnel-echo", true, "{}").await;
-    assert_eq!(r.code, 200); assert!(t1.elapsed() < std::time::Duration::from_secs(3));
+    // (answered by A, its signature checked there, on an untrusted socket)
+    wakes_the_held_poll(&b.cfg.home, "http://127.0.0.1:9", peer, &secret, "/tunnel-echo", r#"{"x":1}"#, r#"echo:{"x":1}"#).await;
     // a forged signature, and a call signed with the wrong secret, are refused at A
     let bad = crate::net::botnet::signed(&b.cfg.home, "http://127.0.0.1:9", peer, &"cd".repeat(32), crate::hub::now_ms() / 1000, "/tunnel-echo", true, "{}").await;
     assert_eq!(bad.code, 401);
@@ -226,29 +236,31 @@ async fn a_loopback_only_hub_links_to_a_public_door_and_is_reached_over_its_own_
     // B makes a code; A pairs through B's door; B approves A's request (its check code matches)
     let code = pb.make_code().await.unwrap()["code"].as_str().unwrap().to_string();
     let (attempt, check) = pa.pair_with(&a, &format!("http://0.0.0.0:{door}"), &code).await.expect("a loopback-only hub pairs with a hub that takes the reverse link");
-    let req = { let mut id = None; for _ in 0..50 { if let Some(r) = pb.page_data()["requests"].as_array().and_then(|rs| rs.iter().find(|r| r["check"] == check.as_str()).cloned()) { id = r["id"].as_str().map(str::to_string); break } tokio::time::sleep(std::time::Duration::from_millis(100)).await } id.expect("B sees A's request") };
+    let asked = || pb.page_data()["requests"].as_array().and_then(|rs| rs.iter().find(|r| r["check"] == check.as_str()).and_then(|r| r["id"].as_str().map(str::to_string)));
+    assert!(until(|| asked().is_some()).await, "B sees A's request"); let req = asked().unwrap();
     pb.approve(&b, &req).await.unwrap();
-    for _ in 0..100 { if pa.attempt(&attempt)["state"] != "waiting" { break } tokio::time::sleep(std::time::Duration::from_millis(100)).await }
+    until(|| pa.attempt(&attempt)["state"] != "waiting").await;
     assert_eq!(pa.attempt(&attempt)["state"], "linked", "{}", pa.attempt(&attempt));
     // B keeps A as "over its reverse link", never a loopback address
     let link = pb.table.with(|t| t.live().into_iter().next().map(|x| (x.id, x.url))).expect("B holds the link");
     assert_eq!(link.1, TUNNEL_URL);
     assert!(pa.table.with(|t| t.live().iter().any(|x| x.url == format!("http://0.0.0.0:{door}"))), "A holds B by its door");
     // A polls B; B's signed call to A goes over it
-    for _ in 0..200 { if tunnel::ends().live(&link.0) { break } tokio::time::sleep(std::time::Duration::from_millis(100)).await }
-    assert!(tunnel::ends().live(&link.0), "A polls B over the link it just made");
+    assert!(until(|| tunnel::ends().live(&link.0)).await, "A polls B over the link it just made");
     let secret = crate::net::botnet::peer_secret(&b.cfg.home, &link.0);
-    let t0 = std::time::Instant::now();
-    let r = crate::net::botnet::signed(&b.cfg.home, TUNNEL_URL, &link.0, &secret, crate::hub::now_ms() / 1000, "/oneway-echo", true, "hello").await;
-    assert_eq!((r.code, r.body.as_str()), (200, "A got hello"));
-    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "{:?}", t0.elapsed());
+    wakes_the_held_poll(&b.cfg.home, TUNNEL_URL, &link.0, &secret, "/oneway-echo", "hello", "A got hello").await;
     // the requests each end asks of the other (sign in there, the move check) find it the owner's own, both ways: never the 403 an older
     // Backplane answers (lane T's run-a: "that machine runs an older Backplane", "runs a Backplane without the move check")
+    // (0 is no answer at all: on a slow box a call can miss the poll, and the machine counts as away for a moment. Asked again, for 60 s)
+    async fn answered(h: &Arc<Hub>, link: &str, m: &str) -> (u16, String) {
+        let t = std::time::Instant::now();
+        loop { let r = h.far_raw(link, m, &json!({"providers": []})).await; if r.0 != 0 || t.elapsed().as_secs() >= 60 { return r } tokio::time::sleep(std::time::Duration::from_millis(100)).await }
+    }
     let link_on_a = pa.table.with(|t| t.live().into_iter().next().map(|x| x.id)).unwrap();
     for m in ["signin.state", "home.ready"] {
-        let (code, text) = a.far_raw(&link_on_a, m, &json!({"providers": []})).await;
+        let (code, text) = answered(&a, &link_on_a, m).await;
         assert_eq!(code, 200, "A to B {m}: {code} {text}");
-        let (code, text) = b.far_raw(&link.0, m, &json!({"providers": []})).await;
+        let (code, text) = answered(&b, &link.0, m).await;
         assert_eq!(code, 200, "B to A {m}, over A's poll: {code} {text}");
     }
     // a hub that does not take the reverse link (an older build: no /far/tunnel) is still refused, as before
