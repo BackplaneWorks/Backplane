@@ -19,6 +19,20 @@ use std::{collections::BTreeMap, io::{Read, Write}, path::PathBuf, sync::Arc, ti
 
 /// What `home.state` says a hub takes.
 pub const V: u64 = 1;
+/// `BACKPLANE_MOVE_ONE_BY_ONE=1` on either machine: this hub neither offers nor uses `home.log`; a move's log goes by `home.import` as before it.
+fn off_by(v: Option<&str>) -> bool { !matches!(v.map(str::trim), None | Some("" | "0")) }
+fn off(hub: &Hub) -> bool { *hub.home_move.one_by_one.get_or_init(|| off_by(std::env::var("BACKPLANE_MOVE_ONE_BY_ONE").ok().as_deref())) }
+/// Whether this hub takes `home.log` (its `home.state` says so).
+pub fn offered(hub: &Hub) -> bool { !off(hub) }
+/// Whether this hub sends `home.log` to that machine: not when switched off, nor after it failed there (`failed`).
+pub fn usable(hub: &Hub, link: &str) -> bool { !off(hub) && !hub.home_move.log_failed.lock().unwrap_or_else(|e| e.into_inner()).contains(link) }
+/// A log that did not go over by `home.log`. Unless that machine was only away (then the next try goes on where this one stopped), the next moves
+/// to it use `home.import` until this hub restarts, so a fault of this way over cannot refuse every press.
+pub fn failed(hub: &Hub, link: &str, why: &str) {
+    if why.starts_with(super::AWAY) { return }
+    eprintln!("backplane: home move: home.log failed ({why}): the next try sends one call after another");
+    hub.home_move.log_failed.lock().unwrap_or_else(|e| e.into_inner()).insert(link.to_string());
+}
 /// Calls on the way at once (a far connection takes 32 requests at a time, net/peerws.rs).
 const WINDOW: usize = 16;
 /// Calls a receiver holds before their turn.
@@ -39,7 +53,8 @@ const STEP: usize = 512;
 pub struct Intake { id: String, link: String, from: (u64, String), next: u64, count: u64, hash: String, early: BTreeMap<u64, Vec<String>> }
 
 /// Adds the lines this hub does not hold yet (a move back carries what came from here) to its log, on disk when it returns. Answers how many it
-/// took and all of them as the log holds them. When the write fails none counts as held, so a later try takes them.
+/// took and all of them as the log holds them (one that it gives back otherwise than it came: that, and "" each time it comes again, so the
+/// chain never says "the same" for it). When the write fails none counts as held, so a later try takes them.
 pub async fn take(hub: &Arc<Hub>, lines: Vec<String>) -> Result<(usize, Vec<String>), String> {
     let _one = hub.home_move.taking.lock().await; // (a call sent again while the first is still being written waits for it)
     let h = hub.clone();
@@ -50,7 +65,8 @@ pub async fn take(hub: &Arc<Hub>, lines: Vec<String>) -> Result<(usize, Vec<Stri
         (lines, fresh)
     }).await.map_err(|_| "this hub's log could not be read".to_string())?;
     let new: Vec<String> = lines.iter().zip(&fresh).filter(|(_, f)| **f).map(|(l, _)| l.clone()).collect();
-    let n = new.len(); if n == 0 { return Ok((0, lines)) }
+    let n = new.len();
+    if n == 0 { let altered = hub.home_move.altered.lock().unwrap_or_else(|e| e.into_inner()); return Ok((0, lines.into_iter().map(|l| if !altered.is_empty() && altered.contains(&line_hash(&l)) { String::new() } else { l }).collect())) }
     let parsed: Vec<Value> = new.iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let hashes: Vec<_> = new.iter().map(|l| line_hash(l)).collect();
     match hub.import_lines(new).await {
@@ -59,7 +75,11 @@ pub async fn take(hub: &Arc<Hub>, lines: Vec<String>) -> Result<(usize, Vec<Stri
             let store = hub.store.clone();
             let mut kept = tokio::task::spawn_blocking(move || store.range(end as usize - n, end as usize)).await.ok().and_then(Result::ok).filter(|k| k.len() == n)
                 .ok_or("the lines just written could not be read back")?.into_iter();
-            Ok((n, lines.into_iter().zip(fresh).map(|(l, f)| if f { kept.next().unwrap_or_default() } else { l }).collect()))
+            let mut altered = hub.home_move.altered.lock().unwrap_or_else(|e| e.into_inner());
+            Ok((n, lines.into_iter().zip(fresh).map(|(l, f)| {
+                if !f { return if !altered.is_empty() && altered.contains(&line_hash(&l)) { String::new() } else { l } }
+                let k = kept.next().unwrap_or_default(); if k != l { altered.insert(line_hash(&l)); } k
+            }).collect()))
         }
         Err(e) => {
             if let Some(seen) = hub.home_move.seen.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { for x in &hashes { seen.remove(x); } }
@@ -84,7 +104,7 @@ fn kept(hub: &Hub, link: &str) -> (u64, String) {
     if fits { (v["count"].as_u64().unwrap_or(0), gs(&v, "hash").to_string()) } else { (0, String::new()) }
 }
 /// The move is over: nothing of it is held.
-pub async fn done(hub: &Arc<Hub>) { *hub.home_move.intake.lock().await = None; let _ = std::fs::remove_file(record(hub)); }
+pub async fn done(hub: &Arc<Hub>) { *hub.home_move.intake.lock().await = None; hub.home_move.altered.lock().unwrap_or_else(|e| e.into_inner()).clear(); let _ = std::fs::remove_file(record(hub)); }
 
 fn unpack(z: &str) -> Result<Vec<String>, String> {
     let b = base64::engine::general_purpose::STANDARD.decode(z).map_err(|_| "not base64")?;
@@ -109,6 +129,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     match tokio::spawn(async move { serve_in(&h, &l, &p).await }).await { Ok(Ok(v)) => { let mut v = v; v["ok"] = json!(true); v } Ok(Err(e)) => json!({"ok": false, "error": e}), Err(_) => json!({"ok": false, "error": "the lines could not be taken"}) }
 }
 async fn serve_in(hub: &Arc<Hub>, link: &str, p: &Value) -> Result<Value, String> {
+    if !offered(hub) { return Err("this machine takes a log one call after another (BACKPLANE_MOVE_ONE_BY_ONE)".into()) }
     let id = gs(p, "move"); if id.is_empty() { return Err("no move named".into()) }
     if p["open"] == true {
         if !ready(hub).await { return Ok(json!({"wait": true})) }
@@ -123,6 +144,7 @@ async fn serve_in(hub: &Arc<Hub>, link: &str, p: &Value) -> Result<Value, String
     let call = match (end, p["n"].as_u64()) { (Some(_), _) => None, (None, Some(n)) => { let z = gs(p, "z").to_string(); Some((n, tokio::task::spawn_blocking(move || unpack(&z)).await.map_err(|_| "the call could not be unpacked")??)) } _ => return Err("no call number".into()) };
     let mut g = hub.home_move.intake.lock().await;
     let Some(i) = g.as_mut().filter(|i| i.id == id && i.link == link) else { return Ok(json!({"gone": true})) };
+    #[cfg(test)] if end.is_some() && hub.home_move.spoil.load(std::sync::atomic::Ordering::SeqCst) { i.hash = "spoilt".into() }
     if let Some(end) = end { return Ok(json!({"same": i.next == end && i.count == p["count"].as_u64().unwrap_or(0) && i.hash == gs(p, "hash"), "next": i.next, "count": i.count, "hash": i.hash})) }
     if let Some((n, lines)) = call { if n >= i.next && n < i.next + EARLY { i.early.insert(n, lines); } }
     while i.early.contains_key(&i.next) {
@@ -361,5 +383,51 @@ mod tests {
         *b.home_move.state.lock().unwrap() = None; // restarted: it knows of no move
         tokio::time::timeout(Duration::from_secs(20), t).await.expect("it ends").unwrap(); assert_eq!(state(&a)["state"], "failed", "a new move can be asked for");
         assert!(a.setting("home.moving").await.unwrap_or_default().contains("failed"));
+    }
+    // ---- the way back to `home.import` ----
+
+    /// Counts what goes over by name, then passes it on.
+    struct Names(Arc<Hub>, Mutex<Vec<String>>);
+    struct Named(Arc<Names>);
+    impl FarRouter for Named {
+        fn wants(&self, _: &str, _: &Value) -> bool { false }
+        fn call<'a>(&'a self, _: &'a Arc<Hub>, _: u64, _: &'a Value, _: &'a str, _: &'a Value) -> Fut<'a, Vec<Value>> { Box::pin(async { vec![] }) }
+        fn raw<'a>(&'a self, _: &'a Arc<Hub>, _: &'a str, m: &'a str, p: &'a Value) -> Fut<'a, (u16, String)> { Box::pin(async move { self.0.1.lock().unwrap().push(m.into()); (200, super::super::serve(&self.0.0, "L", m, p).await.to_string()) }) }
+    }
+    async fn pair(tag: &str, ls: &[String]) -> ((crate::plat::tmp::TempDir, Arc<Hub>, Arc<Lines>), crate::plat::tmp::TempDir, Arc<Names>) {
+        let s = sender(&format!("{tag}-a"), ls).await; let bh = crate::plat::tmp::dir(&format!("{tag}-b")); let names = Arc::new(Names(hub_at(&bh).await, Mutex::new(vec![])));
+        s.1.set_far_router(Arc::new(Named(names.clone()))); (s, bh, names)
+    }
+    fn all(h: &Arc<Hub>, n: usize) -> Lines { Lines::At(h.store.clone(), (0..n as u32).collect()) }
+    fn went(n: &Names) -> Vec<String> { let mut v = std::mem::take(&mut *n.1.lock().unwrap()); v.dedup(); v }
+
+    #[test] fn the_off_switch_is_read_as_a_person_writes_it() { for on in [None, Some(""), Some("0"), Some(" ")] { assert!(!off_by(on), "{on:?}") } for o in ["1", "true", "yes"] { assert!(off_by(Some(o))) } }
+    #[tokio::test(flavor = "multi_thread")] async fn a_receiver_switched_off_does_not_offer_the_new_way_nor_take_it() {
+        let ls: Vec<String> = (0..40).map(|i| ev(i, 1)).collect(); let ((_a, a, _), _b, n) = pair("hl-off-b", &ls).await; let b = &n.0;
+        assert_eq!(super::super::serve(b, "L", "home.state", &json!({})).await["log"], V, "offered as long as nobody switched it off");
+        let bh = crate::plat::tmp::dir("hl-off-b2"); let b = hub_at(&bh).await; b.home_move.one_by_one.set(true).unwrap();
+        let st = super::super::serve(&b, "L", "home.state", &json!({})).await; assert!(st["ok"] == true && st.get("log").is_none(), "{st}");
+        assert_eq!(serve(&b, "L", &json!({"move":"m","open":true})).await["ok"], false);
+        let n = Arc::new(Names(b.clone(), Mutex::new(vec![]))); a.set_far_router(Arc::new(Named(n.clone())));
+        super::super::send_lines(&a, "B", st["log"].as_u64().is_some(), all(&a, 40), false, None).await.unwrap(); assert_eq!(went(&n), ["home.import"]); assert_eq!(mine(&b), ls);
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_sender_switched_off_uses_the_old_way_to_a_receiver_that_offers_the_new() {
+        let ls: Vec<String> = (0..40).map(|i| ev(i, 1)).collect(); let ((_a, a, _), _b, n) = pair("hl-off-a", &ls).await; a.home_move.one_by_one.set(true).unwrap();
+        super::super::send_lines(&a, "B", true, all(&a, 40), false, None).await.unwrap(); assert_eq!(went(&n), ["home.import"]); assert_eq!(mine(&n.0), ls);
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn after_a_failure_of_the_new_way_itself_the_next_try_takes_the_old_and_after_a_cut_it_does_not() {
+        let ls: Vec<String> = (0..40).map(|i| ev(i, 1)).collect(); let ((_a, a, _), _b, n) = pair("hl-back", &ls).await;
+        failed(&a, "B", &format!("{}: home.log of 9 bytes had no answer after 5 tries", super::super::AWAY)); assert!(usable(&a, "B"), "a cut connection is not the new way's fault");
+        n.0.home_move.spoil.store(true, SeqCst);
+        let e = super::super::send_lines(&a, "B", true, all(&a, 40), false, None).await.unwrap_err(); assert!(e.contains("not the same as here"), "{e}"); assert_eq!(went(&n), ["home.log"]);
+        assert!(!usable(&a, "B") && usable(&a, "C"), "only for that machine");
+        super::super::send_lines(&a, "B", true, all(&a, 40), false, None).await.unwrap(); assert_eq!(went(&n), ["home.import"]); assert_eq!(mine(&n.0), ls, "what came before the failure is taken once");
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_line_the_log_gives_back_otherwise_never_passes_for_the_same() {
+        let home = crate::plat::tmp::dir("hl-alt"); let hub = hub_at(&home).await;
+        // half an emoji: the log reads it as U+FFFD (store::clean); a sender's own log would have given it so already
+        let ls = vec![ev(1, 1), r#"{"$":"MessagePosted","thread":"tb","msg":"x","role":"user","text":"\ud83d","at":1}"#.to_string(), ev(2, 1)];
+        for (round, new) in [3, 0, 0].into_iter().enumerate() { let (n, held) = take(&hub, ls.clone()).await.unwrap(); assert_eq!(n, new); assert_ne!(chain(&held), chain(&ls), "round {round}"); assert_eq!((&held[0], &held[2]), (&ls[0], &ls[2])) }
+        let (n, held) = take(&hub, vec![ls[1].clone(), ev(3, 1)]).await.unwrap(); assert_eq!(n, 1); assert_ne!(held[0], ls[1]);
     }
 }

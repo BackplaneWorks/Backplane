@@ -35,6 +35,13 @@ pub struct MoveRuntime {
     /// one taking of lines at a time (`homelog::take`)
     taking: tokio::sync::Mutex<()>,
     intake: tokio::sync::Mutex<Option<homelog::Intake>>,
+    /// hashes of lines taken that this hub's log gives back otherwise than they came (`homelog::take`)
+    altered: Mutex<HashSet<[u8; 32]>>,
+    /// the switch `BACKPLANE_MOVE_ONE_BY_ONE`, read once
+    one_by_one: std::sync::OnceLock<bool>,
+    /// machines `home.log` failed to: the next move there uses `home.import`
+    log_failed: Mutex<HashSet<String>>,
+    #[cfg(test)] spoil: std::sync::atomic::AtomicBool,
     preflight: Mutex<Option<HashMap<String, Value>>>,
     preflight_in_flight: Mutex<HashSet<String>>,
     pub ownership: tokio::sync::Mutex<()>,
@@ -973,7 +980,9 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let status = uber_status(hub).await;
             let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();
             let epoch = current_reclaim_epoch(hub).await;
-            ok(json!({"mid":mid,"uber": status.uber, "uber_empty": status.empty, "uber_used": status.used, "version": hub.cfg.version, "commit": hub.cfg.commit, "log": homelog::V, "features": super::peerver::PEER_FEATURES, "capabilities": super::peerver::REQUIRED_MOVE_CAPABILITIES, "reclaim_epoch": epoch, "lines": hub.store.len(), "here": hub.setting("home.here").await.unwrap_or_default(), "at": hub.setting("home.at").await.unwrap_or_default(), "move": hub.home_move.state.lock().unwrap().clone().unwrap_or(Value::Null)}))
+            let mut st = json!({"mid":mid,"uber": status.uber, "uber_empty": status.empty, "uber_used": status.used, "version": hub.cfg.version, "commit": hub.cfg.commit, "features": super::peerver::PEER_FEATURES, "capabilities": super::peerver::REQUIRED_MOVE_CAPABILITIES, "reclaim_epoch": epoch, "lines": hub.store.len(), "here": hub.setting("home.here").await.unwrap_or_default(), "at": hub.setting("home.at").await.unwrap_or_default(), "move": hub.home_move.state.lock().unwrap().clone().unwrap_or(Value::Null)});
+            if homelog::offered(hub) { st["log"] = json!(homelog::V) }
+            ok(st)
         }
         "home.ping" => {
             let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();
@@ -1159,6 +1168,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             }
             ev.push(json!({"$":"SettingSet","key":"home.here","value":json!({"from":link,"at":now}).to_string(),"at":now}));
             ev.push(json!({"$":"SettingSet","key":"home.at","value":"","at":now}));
+            ev.push(json!({"$":"SettingSet","key":"home.moving","value":"","at":now})); // (one asked back that `watch_back` had given up on)
             if incoming_epoch > local_epoch {
                 ev.push(json!({"$":"SettingSet","key":RECLAIM_EPOCH_KEY,"value":incoming_epoch.to_string(),"at":now}));
             }
@@ -1198,6 +1208,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             }
             if let Err(e) = hub.commit_many(&ev).await { return no(&format!("{e:#}")) }
             drop(_tx);
+            if job(hub)["state"] == "failed" { tell(hub, "done", "moved", "this machine").await }
             // the ring's front door (bots/front.rs): this hub owns its hooks now. When it is the front, it takes them itself; otherwise it asks the front to pass them here
             let front = hub.setting("ring.front").await.unwrap_or_default();
             let me = crate::bots::ring::base(hub).await;
@@ -2268,6 +2279,8 @@ pub async fn tries<F, Fu>(waits: &[u64], unit: std::time::Duration, mut call: F)
 /// One of the move's own calls (each idempotent on the receiver: a chunk taken again is taken once): sent to the paired machine whatever another
 /// caller's last answer marked it (away), tried again on no answer or a 5xx, and logged with its size and time so a failure says which.
 /// While a move is active, transient away-flaps surface a visible `retrying` state (attempt N/5) distinct from normal progress and failure.
+/// How an error of `far_move` begins when the machine gave no answer at all.
+const AWAY: &str = "that machine is away";
 async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Value, String> {
     let size = p.to_string().len();
     let t0 = std::time::Instant::now();
@@ -2326,7 +2339,7 @@ async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Valu
         }
     }
     eprintln!("backplane: home move: {m} {size} B: {code} in {} ms{}", t0.elapsed().as_millis(), if n > 1 { format!(" after {n} tries") } else { String::new() });
-    if code == 0 { return Err(format!("that machine is away: {m} of {size} bytes had no answer after {n} tries")) }
+    if code == 0 { return Err(format!("{AWAY}: {m} of {size} bytes had no answer after {n} tries")) }
     if code != 200 {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
             if let Some(err) = v["error"].as_str().filter(|s| !s.is_empty()) {
@@ -2408,10 +2421,10 @@ async fn send_files_concurrent(hub: &Arc<Hub>, link: &str, items: Vec<(&'static 
     Ok(())
 }
 /// The lines to the receiver: by `home.log` when it takes that (`log`: its `home.state` said so), then compared on both sides before this returns;
-/// to an older one by one `home.import` after another, as it always was.
+/// to an older one by one `home.import` after another, as it always was (also when switched off, or after `home.log` failed there).
 async fn send_lines(hub: &Arc<Hub>, link: &str, log: bool, lines: homelog::Lines, fresh: bool, progress: Option<(usize, usize)>) -> Result<(), String> {
     let lines = Arc::new(lines);
-    if log { return homelog::send(hub, link, lines, fresh, progress).await.map(|_| ()) }
+    if log && homelog::usable(hub, link) { return homelog::send(hub, link, lines, fresh, progress).await.map(|_| ()).inspect_err(|e| homelog::failed(hub, link, e)) }
     let mut at = 0;
     loop {
         // (a few calls' lines at a time, so the log is never in memory whole)
@@ -4107,7 +4120,14 @@ mod tests {
         assert!(matches!(policy::state_for(&b.home), policy::PolicyState::Active(_)), "Hub B must be Active post-preflight");
 
         // Phase 2: Full move A -> B over /far/ws + /far/rpc (real outbox::run replicates mirrors organically!).
+        // First with logs that B says differ: the move fails, the home stays on A, nothing is switched; pressed again it goes by `home.import`.
+        b.hub.home_move.spoil.store(true, Ordering::SeqCst);
+        let e = move_to_with(&a.hub, &link_id, false).await.expect_err("logs that differ must not hand the home over");
+        assert!(e.contains("not the same as here"), "{e}"); assert_eq!(job(&a.hub)["state"], "failed");
+        assert_eq!(bots_a.world_read().await.uber_bot(), "b-bub"); assert!(bots_b.world_read().await.uber_bot().is_empty());
+        for key in ["home.at", "home.switching"] { assert!(a.hub.setting(key).await.unwrap_or_default().is_empty(), "{key}") }
         let moved = move_to_with(&a.hub, &link_id, false).await.expect("move A -> B must succeed");
+        b.hub.home_move.spoil.store(false, Ordering::SeqCst);
         assert_eq!(moved["bots"], 2, "{moved}");
         assert_eq!(bots_b.world_read().await.uber_bot(), "b-bub");
         assert!(bots_a.world_read().await.uber_bot().is_empty());
@@ -4147,6 +4167,15 @@ mod tests {
         }).await.unwrap_or_else(|_| panic!("home.pull B -> A did not finish in 15 s, last (A, B): {last:?}"));
         assert_eq!(bots_a.world_read().await.uber_bot(), "b-bub", "Uberbot must return to A via async home.pull");
         assert!(bots_b.world_read().await.uber_bot().is_empty(), "B must retire the returned Uberbot");
+
+        // Phase 4b: the same way back when A had given up waiting for it: the finished move takes A's "failed" away.
+        move_to_with(&a.hub, &link_id, false).await.expect("move A -> B again");
+        set_moving(&a.hub, json!({"to": "A", "state": "failed", "why": "no word", "at": now_s()})).await;
+        tell(&a.hub, "failed", "back", "no word").await;
+        let (pc, pb) = a.hub.far_raw_paired(&link_id, "home.pull", &json!({})).await; assert_eq!(pc, 200, "{pb}");
+        tokio::time::timeout(Duration::from_secs(15), async { while bots_a.world_read().await.uber_bot().is_empty() || !job(&b.hub).is_null() || !b.hub.setting("home.moving").await.unwrap_or_default().is_empty() { tokio::time::sleep(Duration::from_millis(100)).await } }).await.expect("the home comes back");
+        assert!(a.hub.setting("home.moving").await.unwrap_or_default().is_empty(), "the row says nothing of a failed move");
+        assert!(job(&a.hub).is_null(), "and the note is gone: {}", job(&a.hub));
 
         // Phase 5: Move A -> B again, disconnect /far/ws, run `Reclaim here now` on A, verify stale epoch rejection
         // (both explicit epoch 0 AND omitted `reclaimEpoch`!), unrelated-peer demotion guard,

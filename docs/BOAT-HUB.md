@@ -25,6 +25,9 @@ The always-on push (docs/ALWAYS-ON.md, D1-D10) made the move a single press with
   it. After a cut, a restart of either hub or a move that stopped, it goes on from the last line both have (the receiver's
   `home-move-in.json`, held against a hash of the sender's lines). Before the home changes hands both sides compare the number of lines and a
   hash over all of them; when they differ the home stays where it is. A receiver from before this gets `home.import`, one call after another.
+  `BACKPLANE_MOVE_ONE_BY_ONE=1` in the hub's environment on either machine goes back to that. A move whose log fails for a reason of this way
+  itself (refused, or the logs differ; not a machine that is away) ends as failed with the home where it was; the next try to that machine uses
+  `home.import`, without the comparison, until the sending hub restarts.
 - **Move it** (`home.move`, net/homemove.rs): as below ("The cutover as run", "Live"), now with Bub in sight the whole time:
   - Bub's row says "Moving to boat-hub" (the setting `home.moving`; data/1 `bots.list` gives it as `note`).
   - What reaches a moving thread is held and delivered once at the new home, or here if the move failed. That covers the person's message
