@@ -74,7 +74,7 @@ print(re.sub(r"[A-Za-z0-9_+/=.-]{24,}|\b(?=\w*\d)\w{12,}", "...", s)[:200])'; }
 
 # bo_list NAME: "ID STATE" of box NAME (" none": there is no such box), then "mem N GB" of every pool box. One failed list says little (Dec 26: one
 # paused the pool for 5 minutes, twice, and failed a merge gate), so it is asked again after 2, 4 and 8 s, each time for at most 15 s. 1: four did not
-# answer, 14 to 82 s in all (2 s more each for one that ignores the signal), and the reason is what is printed.
+# answer, 14 to 74 s in all (82 when each ignores the signal), and the reason is what is printed.
 bo_list() { local ef out rec why rc p secs=${BP_BOAT_LIST_SECS:-15}
   ef=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-err.XXXXXX") || ef=/dev/null
   for p in ${BP_BOAT_LIST_WAITS-2 4 8} last; do
