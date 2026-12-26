@@ -31,6 +31,7 @@ const LIST: &[(&str, Kind)] = &[
     ("onboard.connect", Side), // the account it makes and signs in
     ("git.status", Repo), ("git.diff", Repo), ("git.review", Repo), ("history.refs", Repo), ("history.resolve", Repo), ("history.steps", Repo), ("files.git", Repo), ("files.list", Repo),
     ("files.video", Read), ("pdf.page", Read), ("fab.look", Read), ("mgmt.bom.alts", Read), ("mgmt.bom.recheck", Read),
+    ("project.home", Read), // the window only reads with it; its `op: "intent"` writes the goal and notes, and no window sends that
     ("thread.btw", Read), // a side question: no turn sees it and nothing is logged
 ];
 /// Keys and what the window shows wait for nothing.
