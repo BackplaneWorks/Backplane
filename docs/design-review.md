@@ -26,9 +26,12 @@ the tool's answer: "must change", "should", "note".
   checked yet are listed, never guessed; the parts service is never asked from here.
 - `outputs`: the newest Gerber set in `mfg/`: every copper layer of the board, the outline, both masks, the drill files, and their smallest
   tools against the fab's smallest hole (laser files against the microvia minimum). A full or order review also exports the saved board
-  again (kicad-cli, the board's own plot settings, into the hub's cache) and compares it with the set, layer by layer: written by the same
-  KiCad, the whole drawing (dates left out); by another KiCad, whose apertures and zone fills are its own, only the outline's points, and
-  the run says so (Hubble_DK's outputs, made by bp.4: the outline compared, 1.3 s).
+  again and compares it with the set (review/fresh.rs): copper, masks and outline layer by layer (dates left out; a layer is known by its
+  Gerber's own words, so a renamed one counts too), and the holes by place, size and plating, whatever the drill files' units and however
+  they are split. The export is made the way the Buy it skill makes it; only when that does not match whole, once more with the board's
+  own plot settings, always as Gerber. Differences count against the closer of the two. A set made by another KiCad (only the outline and
+  the holes are compared), with other options or from another origin is not called out of date: before an order a finding says that its age
+  is not known (should, as for an outdated set), in a full review a line does.
 - `assembly` (assembled rigid boards): parts on both sides (a note: the standard service), fiducials then, the placement file in the
   outputs against the board (parts missing, parts on the other side).
 - `mech`: fab files of 3D-printed, CNC and sheet metal parts: their own DFM results (a SendCutSend part's failed rules with their sources).
