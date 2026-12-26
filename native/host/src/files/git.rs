@@ -905,7 +905,7 @@ struct Known { dirs: Dirs, depth: usize, dot: DotGit, real: Option<std::path::Pa
 static DIRS: std::sync::Mutex<Option<std::collections::HashMap<String, Known>>> = std::sync::Mutex::new(None);
 const DIRS_KEPT: std::time::Duration = std::time::Duration::from_secs(300);
 const DIRS_MAX: usize = 256;
-fn git_env_set() -> bool { ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"].iter().any(|k| std::env::var_os(k).is_some()) }
+pub(crate) fn git_env_set() -> bool { ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"].iter().any(|k| std::env::var_os(k).is_some()) }
 /// `cwd`'s ancestor `depth` folders up, and whether each folder below it still has no `.git`.
 fn up(cwd: &str, depth: usize) -> Option<std::path::PathBuf> {
     let mut p = Path::new(cwd);
