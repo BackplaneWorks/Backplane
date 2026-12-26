@@ -205,8 +205,21 @@ void panCamera(CameraState& camera, float aspect, float dx, float dy) {
 // ---- Streamed session (--serve) ----
 // Text commands on stdin, one per line. On stdout a `frame` header line is
 // followed by that many bytes of JPEG. The hub relays both to a browser.
-void writeFrame(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, uint32_t samples,
-                const CameraState& cam, const std::string& shot) {
+// With --raw (a window on this machine) the header says `raw` and the bytes are
+// the picture's opaque BGRA pixels. A renderer without it goes on with JPEG.
+void writeFrame(std::vector<uint8_t> rgba, uint32_t w, uint32_t h, uint32_t samples,
+                const CameraState& cam, const std::string& shot, bool raw) {
+    if (raw) {
+        for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
+            std::swap(rgba[i], rgba[i + 2]);
+            rgba[i + 3] = 255;
+        }
+        std::cout << "raw " << rgba.size() << ' ' << w << ' ' << h << ' ' << samples << ' '
+                  << (cam.ortho ? 1 : 0) << ' ' << shot << '\n';
+        std::cout.write(reinterpret_cast<const char*>(rgba.data()), static_cast<std::streamsize>(rgba.size()));
+        std::cout.flush();
+        return;
+    }
     std::vector<uint8_t> jpeg;
     jpeg.reserve(w * h / 4);
     stbi_write_jpg_to_func([](void* out, void* bytes, int len) {
@@ -221,7 +234,7 @@ void writeFrame(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, uint32
 }
 
 int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, const Json& schema, Json s,
-          const std::filesystem::path& assetsDir, const CliOptions& cli) {
+          const std::filesystem::path& assetsDir, const CliOptions& cli, bool raw) {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
@@ -313,7 +326,7 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
             rs.realtime = true;
             renderer.resetAccumulation();
             renderer.renderSample(ctx, cam, rs, renderer.offscreenView(), true);
-            writeFrame(renderer.readOffscreen(ctx), w, h, 0, cam, shot);
+            writeFrame(renderer.readOffscreen(ctx), w, h, 0, cam, shot, raw);
             done = s.value("realtime", false);
             continue;
         }
@@ -335,7 +348,7 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
         if (n >= kSamples) {
             if (renderer.denoiseAccumulated(ctx)) renderer.presentAccumulated(ctx, renderer.offscreenView());
             done = true;
-            writeFrame(renderer.readOffscreen(ctx), w, h, n, cam, shot);
+            writeFrame(renderer.readOffscreen(ctx), w, h, n, cam, shot, raw);
         }
     }
     return 0;
@@ -349,7 +362,7 @@ int main(int argc, char** argv) {
         bool flagPathtrace = false;
         bool flagRtIndirect = false;
         bool flagOidn = false;
-        bool flagServe = false;
+        bool flagServe = false, flagRaw = false;
         std::string customAssetsDir;
         std::string customShadersDir;
         std::vector<char*> filteredArgv;
@@ -360,6 +373,7 @@ int main(int argc, char** argv) {
             if (a == "--rt") { flagRtIndirect = true; continue; }
             if (a == "--oidn") { flagOidn = true; continue; }
             if (a == "--serve") { flagServe = true; continue; }
+            if (a == "--raw") { flagRaw = true; continue; }
             if (a == "--assets" && i + 1 < argc) { customAssetsDir = argv[++i]; continue; }
             if (a == "--shaders" && i + 1 < argc) { customShadersDir = argv[++i]; continue; }
             filteredArgv.push_back(argv[i]);
@@ -369,7 +383,7 @@ int main(int argc, char** argv) {
         if (cli.sceneJsonPath.empty()) {
             std::cerr << "Usage: sexcrandr_wgpu --scene <scene.json> [--headless --out out.png] "
                          "[--shot hero|closeup|macro|top|bottom|...] [--width W] [--height H] "
-                         "[--samples N] [--pathtrace] [--rt] [--oidn] [--serve]\n";
+                         "[--samples N] [--pathtrace] [--rt] [--oidn] [--serve [--raw]]\n";
             return 1;
         }
 
@@ -450,7 +464,7 @@ int main(int argc, char** argv) {
                 return 4;
             }
 
-            if (flagServe) return serve(ctx, renderer, std::move(manifest), schema, std::move(s), assetsDir, cli);
+            if (flagServe) return serve(ctx, renderer, std::move(manifest), schema, std::move(s), assetsDir, cli, flagRaw);
 
             std::vector<std::string> shots = cli.shots;
             if (shots.empty()) shots.push_back(cli.shot);
