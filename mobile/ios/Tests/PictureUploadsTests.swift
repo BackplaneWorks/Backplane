@@ -77,6 +77,14 @@ Task { @MainActor in
         go = true; while !lanes.busy.isEmpty { await Task.yield() }
         check(out == ["k0", "k1"] && h.sent == a.count + b.count && h.drops.isEmpty && ended == 1, "a second photo message keeps what is up", (out, h.sent, ended)) }
     do { var s = SendAgain(), waits: [Double] = []; while waits.count < 100, let w = s.next() { waits.append(w) }; check(waits.count == SendAgain.tries - 1 && waits.first == 1 && waits.max() == 15, "sending again ends", waits) }
+    // the time in the background: one for all messages on their way, given back when the last is posted, or at once when iOS ends it
+    do { var begun = 0, ended = 0, over: (@MainActor () -> Void)?
+        let awake = AwakeTime { gone in begun += 1; over = gone; return { ended += 1 } }
+        awake.want(false); check(begun == 0 && ended == 0, "no time without a sent message")
+        awake.want(true); awake.want(true); check(begun == 1 && ended == 0, "once for two messages", begun)
+        awake.want(false); awake.want(false); check(ended == 1, "given back once", ended)
+        awake.want(true); over?(); check(begun == 2 && ended == 2, "over: given back at once", ended)
+        awake.want(false); check(ended == 2, "and not twice", ended); awake.want(true); check(begun == 3, "in front again: asked for again", begun) }
     print("picture uploads: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)
 }
 RunLoop.main.run()
