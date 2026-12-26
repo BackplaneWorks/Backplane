@@ -164,6 +164,20 @@ let mergedDedup = SnapshotReconcile.mergeThreadOpen(
 )
 expect(mergedDedup.entries.map(\.id) == ["m-1", "m-42"], "outbox clientId deduplicated cleanly")
 
+// 6b. 25 s without an answer: "Not sent". Then the hub's entry comes after all: one row, however it comes and whether the hub still knows the clientId
+func notSent(_ cid: String) -> DEntry { var e = makeEntry("local:" + cid, kind: "user", text: "photo", clientId: cid); e.failed = true; return e }
+let heldRows = [makeEntry("m-1"), notSent("c1"), notSent("c2")]
+for known in ["c1", nil] as [String?] {
+    let echo = makeEntry("c1", kind: "user", text: "photo", clientId: known)
+    expect(SnapshotReconcile.pushed(heldRows, echo)?.map(\.id) == ["m-1", "c1", "local:c2"], "a pushed entry ends its Not sent row")
+    expect(SnapshotReconcile.pushed([makeEntry("m-1"), echo] + heldRows.dropFirst(), echo)?.map(\.id) == ["m-1", "c1", "local:c2"], "also beside a copy that is there")
+    expect(SnapshotReconcile.unsent(heldRows, in: [makeEntry("m-1"), echo]).map(\.id) == ["local:c2"], "a page read again ends it")
+    let opened = SnapshotReconcile.mergeThreadOpen(existing: heldRows, existingOlder: nil, existingIds: ["m-1"], replyEntries: [echo], replyIds: ["m-1", "c1"], hasNext: false, replyNext: nil, unchanged: false)
+    expect(opened.entries.map(\.id) == ["m-1", "c1", "local:c2"], "opening the thread ends it")
+}
+expect(SnapshotReconcile.waiting([makeEntry("c1", kind: "user", clientId: "c1")], "c1") == nil, "a late error does not mark the delivered message")
+expect(SnapshotReconcile.waiting([makeEntry("m-1"), pendingLocal], "cid-1") == 1, "the one that waits is marked")
+
 // 7. advanceCursor: monotonic seq & epoch change reset
 let c1 = SnapshotReconcile.advanceCursor(currentEpoch: "e1", currentSeq: 100, incomingEpoch: "e1", incomingSeq: 120)
 expect(c1.epoch == "e1" && c1.seq == 120 && !c1.epochChanged, "monotonic advance")

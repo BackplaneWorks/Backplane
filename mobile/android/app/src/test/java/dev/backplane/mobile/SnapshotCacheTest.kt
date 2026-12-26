@@ -233,6 +233,19 @@ class SnapshotCacheTest {
         assertTrue(merged[2].sending)
     }
 
+    /** 25 s without an answer: "Not sent". Then the hub's entry comes after all: one row, however it comes and whether the hub still knows the clientId. */
+    @Test
+    fun aDeliveredMessageEndsItsNotSentRow() {
+        val first = DEntry("e1", "user", "first", 1L)
+        val held = listOf(first, DEntry("local:c1", "user", "photo", 2L, clientId = "c1", failed = true), DEntry("local:c2", "user", "other", 3L, clientId = "c2", failed = true))
+        for (echo in listOf(DEntry("c1", "user", "photo", 2L, clientId = "c1"), DEntry("c1", "user", "photo", 2L))) {
+            assertEquals(listOf("e1", "c1", "local:c2"), SnapshotCache.reconcilePushedEntry(held, echo).map { it.id })
+            assertEquals(listOf("e1", "c1", "local:c2"), SnapshotCache.reconcilePushedEntry(listOf(first, echo) + held.drop(1), echo).map { it.id })
+            assertEquals(listOf("e1", "c1", "local:c2"), SnapshotCache.reconcileThreadEntries(held, listOf(echo), listOf("e1", "c1"), false).map { it.id })
+            assertEquals(listOf("local:c2"), SnapshotCache.unsent(held, listOf(first, echo)).map { it.id })
+        }
+    }
+
     @Test
     fun reconcilePushedEntryHandlesLiveToFinalAndReplacesAndDedup() {
         val start = listOf(

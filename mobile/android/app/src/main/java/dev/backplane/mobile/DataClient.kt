@@ -1297,7 +1297,7 @@ object DataClient {
                 val r = runCatching { call("thread.entries", JSONObject().put("thread", id).put("limit", 40)) }.getOrNull() ?: return@launch
                 if (g != gen || id == open || id in deletedThreads) return@launch
                 val fresh = parseEntries(r.optJSONArray("entries"))
-                val pending = (entries[id] ?: emptyList()).filter { (it.sending || it.failed) && fresh.none { f -> f.clientId != null && f.clientId == it.clientId } }
+                val pending = SnapshotCache.unsent(entries[id] ?: emptyList(), fresh)
                 entries = entries + (id to fresh + pending)
                 older = if (r.isNull("next")) older - id else older + (id to r.optString("next"))
                 olderUnknown.remove(id); pageStart(id, fresh.firstOrNull()?.id, older[id])
@@ -1353,7 +1353,7 @@ object DataClient {
         val r = runCatching { call("thread.entries", JSONObject().put("thread", id).put("limit", 40)) }.getOrNull() ?: return
         if (g != gen || id in deletedThreads) return
         val fresh = parseEntries(r.optJSONArray("entries"))
-        val pending = (entries[id] ?: emptyList()).filter { (it.sending || it.failed) && fresh.none { f -> f.clientId != null && f.clientId == it.clientId } }
+        val pending = SnapshotCache.unsent(entries[id] ?: emptyList(), fresh)
         entries = entries + (id to fresh + pending)
         older = if (r.isNull("next")) older - id else older + (id to r.optString("next"))
         olderUnknown.remove(id); pageStart(id, fresh.firstOrNull()?.id, older[id])
