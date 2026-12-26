@@ -1,6 +1,7 @@
 import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { preparePostImage } from "./image-upload";
+import { sameParts } from "./sent-once";
 import {matchesKey} from "./keybinds";
 import { discardImages, insertImage } from "./image-tokens";
 // Composer matching GPUI native-chat.png:
@@ -72,6 +73,10 @@ export interface PendingAttachment {
   bytes?: number;
   failed?: boolean;
   file?: File;
+}
+
+export function holdsParts(list: readonly PendingAttachment[], parts: ReadonlyArray<string | File> | null): boolean {
+  return sameParts([...list.filter((a) => !a.file).map((a) => a.data), ...list.flatMap((a) => a.file ?? [])], parts ?? []);
 }
 
 export interface ComposerCallbacks {
@@ -1234,6 +1239,11 @@ export class ComposerView {
       this.errorEl.replaceChildren(txt);
     }
     this.errorEl.classList.remove("bp-hidden");
+  }
+
+  /** Whether the box still holds exactly this message. `parts` null: only the words are known, and no picture is in the box. */
+  public holds(text: string, parts: ReadonlyArray<string | File> | null): boolean {
+    return this.textarea.value.trim() === text && holdsParts(this.attachments, parts);
   }
 
   public clearError(): void {

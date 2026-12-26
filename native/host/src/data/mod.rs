@@ -1289,6 +1289,30 @@ fn recalled(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
     SENT.lock().unwrap().as_ref().and_then(|(m, _)| m.get(&sent_key(hub, thread, id)).cloned())
 }
 
+/// What a restart does to `SENT`, for this hub alone.
+#[cfg(test)] fn forget_sent(hub: &Hub) { if let Some((m, _)) = SENT.lock().unwrap().as_mut() { m.retain(|k, _| k.0 != hub.store.path()) } }
+/// One send of an id at a time: the same message asked again while the first is still on its way (a new line, an impatient retry) waits here and finds it posted.
+async fn alone(key: SentKey) -> tokio::sync::OwnedMutexGuard<()> {
+    static AT_WORK: Mutex<Option<HashMap<SentKey, std::sync::Weak<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
+    let gate = {
+        let mut g = AT_WORK.lock().unwrap(); let m = g.get_or_insert_with(Default::default);
+        m.retain(|_, w| w.strong_count() > 0);
+        match m.get(&key).and_then(std::sync::Weak::upgrade) { Some(x) => x, None => { let x = Arc::new(tokio::sync::Mutex::new(())); m.insert(key, Arc::downgrade(&x)); x } }
+    };
+    gate.lock_owned().await
+}
+/// The entry of a message the thread's log already has (`recalled` forgets with the process): asked before anything of the send is stored, so a
+/// retry after a restart leaves no second copy of its pictures and wakes nobody it names again.
+async fn stored_entry(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
+    if !hub.has_recent_message(thread, id).await { return None }
+    let rows = hub.tail(thread, 128).await;
+    let r = rows.iter().find(|r| r.kind == "msg" && r.role == "user" && r.id == id)?;
+    let mut e = row_entry(r, bot_chat(thread)).filter(|e| e["kind"] == "user")?;
+    if let Some(a) = attachments_of(hub, r) { e["attachments"] = a }
+    e["clientId"] = json!(id);
+    Some(e)
+}
+
 const MAX_ATTACH: usize = 8;
 const MAX_ATTACH_BYTES: usize = 8 << 20;
 fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/3gpp") }
@@ -1334,10 +1358,13 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     if text.trim().is_empty() && !has { return Err(err("empty message")) }
     // a command of the composer is never a message: an app that does not know `composer.run` would post a side question to the thread, or a secret to the log
     if crate::session::composer::word_of(text).is_some() { return Err(err("This app is too old for this composer command. Update it. Nothing was sent.")) }
-    if !client_id.is_empty() { if !safe_id(client_id) { return Err(err("clientId: letters, digits and - _ . : only, 64 at most")) } if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
+    if !client_id.is_empty() { if !safe_id(client_id) { return Err(err("clientId: letters, digits and - _ . : only, 64 at most")) } }
+    let _alone = if client_id.is_empty() { None } else { Some(alone(sent_key(hub, thread, client_id)).await) };
+    if !client_id.is_empty() { if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
     let far = machines::is_far(thread);
     if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
     else if !hub.model().await.threads.get(thread).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
+    if !far && !client_id.is_empty() { if let Some(e) = stored_entry(hub, thread, client_id).await { remember(hub, thread, client_id, &e); return Ok(e) } }
     let (meta, paths) = store_attachments(hub, thread, attachments)?;
     let body = text; let wrapped = wrapped_reply(reply, body); let text = wrapped.as_deref().unwrap_or(body);
     let agent_text = if paths.is_empty() { String::new() } else { format!("{}{}{}", text, if text.is_empty() { "" } else { "\n\n" }, paths.iter().map(|p| format!("[attachment: {p}]")).collect::<Vec<_>>().join("\n")) };
