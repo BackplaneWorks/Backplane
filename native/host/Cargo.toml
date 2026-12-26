@@ -126,3 +126,7 @@ opt-level = 3
 debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
+# the hub's heap (src/alloc.rs): without this its C code is built with -O0, and everything that allocates is half as slow again in a debug hub
+[profile.dev.package.tikv-jemalloc-sys]
+opt-level = 3
+debug = false
