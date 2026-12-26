@@ -246,6 +246,8 @@ check(rest(5464, 5890, atEnd: true, wanted: true) == (nil, true) && rest(5464.6,
 check(rest(5163, 5890, atEnd: true, wanted: true) == (5464, true), "the keyboard came up (301 pt less room) under a reader at the end: on to it")
 check(rest(5163, 5890, wanted: true) == (nil, false), "one who scrolled up stays where they are")
 check(rest(2000, 5890, atEnd: true) == (nil, false), "a run opened, or a message gone to: it stays, and is no longer at its end")
+check(rest(2500, 3377, viewport: 727, atEnd: true, wanted: true) == (2650, true), "a thread opened at its end, once the title bar and the home bar came (150 pt): to its end")
+check(rest(806, 3261, viewport: 683, wanted: true) == (nil, false), "one opened part way up stays there")
 check(rest(5450, 5890) == (nil, true), "near enough is at it")
 check(rest(-116, 200, atEnd: true, wanted: true) == (nil, true) && rest(-116, 200) == (nil, true), "a short list rests at its top, which is its end")
 check(rest(40, 200) == (-116, true), "and goes back to it")
