@@ -214,7 +214,7 @@ fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Wind
     };
     crate::ui::with_rect(div().id("br-url"), || "ui:BrowserAddress".to_string()).flex_1().min_w_0().overflow_hidden().tooltip(crate::keys::tip_raw(&safe, "", i.light)).h(crate::scale::tpx(28.)).px_1().flex().flex_row().items_center().gap_1().text_size(crate::scale::tpx(12.)).bg(c("panel")).border_1().border_color(border)
             .when(i.loading, |d| d.border_b_2().border_color(c("accent")))
-            .track_focus(i.bar_focus).key_context("BrowserBar").key_context("Viewer").cursor_text()
+            .track_focus(i.bar_focus).key_context("BrowserBar Viewer").cursor_text()
             .on_key_down(cx.listener(move |this, e, w, cx| key(this, e, w, cx)))
             .on_click(cx.listener(move |this, _, w, cx| on(this, Act::FocusBar, w, cx)))
             .child(shown).into_any_element()
