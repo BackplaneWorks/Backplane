@@ -52,4 +52,12 @@ d.ended("p", on: 1, ok: false); check(d.key("p", 2) != first && d.due("p", 2) &&
 var f = DPictureTries(); f.away(); let near = f.key("p", 1)
 f.ended("p", on: 1, ok: false); check(f.key("p", 1) != near && f.due("p", 2), "it failed, so it follows the connection")
 
+// a row of 160 points, by where the screen's part of 600 points lies from the row's top
+func seen(_ y: CGFloat) -> DNearby { DNearby(viewport: CGRect(x: 0, y: y, width: 400, height: 600), row: CGSize(width: 400, height: 160)) }
+check(seen(-400).near && seen(-1100).near && seen(700).near, "on the screen, and a screen above or below it")
+check(!seen(-1300).near && !seen(900).near, "not further away")
+check(seen(-400) != seen(-399), "a near row tells of each move: a change that was lost is made good by the next")
+check(seen(-1300) == seen(-2000) && seen(-1300) == seen(900), "a far row does not")
+check(DNearby(viewport: nil, row: .zero).near, "a row in no list is near")
+
 print(wrong == 0 ? "ok" : "\(wrong) failed"); exit(wrong == 0 ? 0 : 1)
