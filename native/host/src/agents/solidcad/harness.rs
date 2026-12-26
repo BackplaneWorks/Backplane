@@ -47,6 +47,17 @@ pub fn class(tool: &str, args: &Value) -> Class {
     }
 }
 
+/// A call that needs what the program remembers of this session: its undo steps, or an `edit.checkpoint`.
+pub fn needs_history(tool: &str, args: &Value) -> Option<History> {
+    let a = args.to_string(); let names = |c: &str| a.contains(&format!("\"{c}\""));
+    if names("edit.restore_checkpoint") { return Some(History::Checkpoint) }
+    (matches!(tool, "undo" | "redo") || names("edit.undo") || names("edit.redo")).then_some(History::Undo)
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum History { Undo, Checkpoint }
+/// Tools that say something of SolidCraft itself and touch no design.
+pub fn about_program(tool: &str) -> bool { matches!(tool, "version" | "find_commands" | "list_commands" | "describe_command" | "skill_reference") }
+
 /// How long a call may take before it counts as stuck. Opening a large STEP assembly and meshing a fine export are the slow ones.
 pub fn budget(tool: &str, class: Class) -> Duration {
     Duration::from_secs(match (tool, class) {
