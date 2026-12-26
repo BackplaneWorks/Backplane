@@ -26,7 +26,7 @@ the tool's answer: "must change", "should", "note".
   checked yet are listed, never guessed; the parts service is never asked from here. The lookups start with the
   review and its other checks run meanwhile: it waits for them up to 20 s from its start (longer only while those checks still run), less
   when lookups are paused by a rate limit, two calls in a row failed, or nothing at all was heard for 8 s. They go on behind it, and what
-  comes later is there for the next review. The hub log says how many lines stayed without an answer.
+  comes later is there for the next review; one within a minute also has the time the early stop left. The hub log says how many lines stayed without an answer.
 - `outputs`: the newest Gerber set in `mfg/`: every copper layer of the board, the outline, both masks, the drill files, and their smallest
   tools against the fab's smallest hole (laser files against the microvia minimum). A full or order review also exports the saved board
   again and compares it with the set (review/fresh.rs): copper, masks and outline layer by layer (dates left out; a layer is known by its

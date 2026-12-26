@@ -217,6 +217,18 @@ fn against_board(cli: &str, pcb: &str, tmp: &Path, kept: &Path) -> Result<fresh:
 
 /// The longest a review waits for the parts service, counted from the review's start and for all parts together. The checks run meanwhile.
 const PARTS_WAIT: Duration = Duration::from_secs(20);
+/// What a review that stopped early left of `PARTS_WAIT`, by project, and when: the next one within a minute has it on top. Its lookups are
+/// the same ones, still under way, so a slow service has as long for both reviews as if the first had waited to its end.
+static LEFT: std::sync::Mutex<Vec<(String, Instant, Duration)>> = std::sync::Mutex::new(Vec::new());
+const LEFT_FOR: Duration = Duration::from_secs(60);
+fn leave(pro: &str, now: Instant, waited: Duration) {
+    let mut m = LEFT.lock().unwrap_or_else(|e| e.into_inner()); m.retain(|x| x.0 != pro && now.duration_since(x.1) < LEFT_FOR);
+    let left = PARTS_WAIT.saturating_sub(waited); if !left.is_zero() { m.push((pro.into(), now, left)) }
+}
+fn take_left(pro: &str, now: Instant) -> Duration {
+    let mut m = LEFT.lock().unwrap_or_else(|e| e.into_inner()); let i = m.iter().position(|x| x.0 == pro);
+    i.map(|i| m.remove(i)).filter(|x| now.duration_since(x.1) < LEFT_FOR).map_or(Duration::ZERO, |x| x.2)
+}
 /// How long to wait for the stock lookups: up to `PARTS_WAIT` after `from`, and as long as the checks beside it run (`done` turns true).
 pub struct PartsWait { from: Instant, done: tokio::sync::watch::Receiver<bool> }
 /// The BOM's lines looked up that have no answer: still being checked, or their lookup failed (a part the fab does not have is an answer, and
@@ -239,16 +251,17 @@ pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, wait: Option<PartsWait>) -> Ve
     bompanel::BomPanel.watch(hub, pro);
     bompanel::refresh(hub, pro).await; // the lines of the files on disk now: its own look comes twice a second
     if let Some(PartsWait { from, mut done }) = wait {
-        let asked = Instant::now();
+        let asked = Instant::now(); let limit = PARTS_WAIT + take_left(pro, asked);
         loop {
             let bom = read(hub);
             let why = if bom.as_ref().is_some_and(|v| v["checking"].as_u64().unwrap_or(0) == 0) { Some("the calls failed") }
-                else if from.elapsed() >= PARTS_WAIT { Some("the time was up") }
+                else if from.elapsed() >= limit { Some("the time was up") }
                 else { bom.as_ref().and_then(|_| parts::no_answer(asked)) };
             let ended = *done.borrow_and_update();
             let checking = bom.as_ref().map_or(true, |v| v["checking"].as_u64().unwrap_or(0) > 0);
             if let (Some(why), true) = (why, ended || !checking) {
                 let n = bom.as_ref().map_or(0, unanswered);
+                if checking { leave(pro, Instant::now(), from.elapsed()) }
                 if n > 0 { eprintln!("review: the parts service left {n} of {} BOM lines without an answer after {:.1} s: {why}", bom.as_ref().map_or(0, |v| v["lookups"].as_u64().unwrap_or(0)), from.elapsed().as_secs_f32()) }
                 break
             }
@@ -729,6 +742,13 @@ mod tests {
         for key in ["b.fab.json", "via_fill", "impedance", "impedance_tolerance_pct", "stackup"] {
             assert!(issues[0].contains(key), "{issues:?}");
         }
+    }
+    #[test] fn a_review_that_stopped_early_leaves_its_time_to_the_next() {
+        let t = Instant::now(); let s = Duration::from_secs; let (a, b) = ("/left/a.kicad_pro", "/left/b.kicad_pro");
+        assert_eq!(take_left(a, t), s(0));
+        leave(a, t, s(8)); assert_eq!(take_left(b, t), s(0), "another project's"); assert_eq!(take_left(a, t + s(5)), s(12)); assert_eq!(take_left(a, t + s(5)), s(0), "once");
+        leave(a, t, s(25)); assert_eq!(take_left(a, t), s(0), "it waited to its end");
+        leave(a, t, s(8)); assert_eq!(take_left(a, t + s(60)), s(0), "a minute later it starts as any other");
     }
     #[test] fn outputs_that_could_not_be_compared_are_a_finding_before_an_order_and_a_line_otherwise() {
         let found = |differ: &[&str], unknown: &[&str]| Ok(fresh::Found { differ: differ.iter().map(|s| s.to_string()).collect(), unknown: unknown.iter().map(|s| s.to_string()).collect(), same: 1 });
