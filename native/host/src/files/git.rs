@@ -637,7 +637,11 @@ async fn capture_on(cwd: &str, thread: &str, n: u64, prev: Option<String>) -> Re
     with_safe_if_needed(cwd, async {
         let tree = snapshot(cwd, thread).await?;
         let parents: Vec<String> = match prev { Some(p) if !p.is_empty() => vec!["-p".into(), p], _ => vec![] };
-        let msg = format!("backplane checkpoint {thread} turn {n}");
+        let mut msg = format!("backplane checkpoint {thread} turn {n}");
+        let safe = SAFE_HELD.try_with(|(_, e)| e.clone()).unwrap_or_default();
+        if !super::snapshot::blanked(&safe).is_empty() {
+            if let Some(d) = dirs_of(cwd).await { msg = with_safe_env(&d.top, safe.clone(), super::snapshot::with_note(&d.top, &tree, &msg, &safe)).await }
+        }
         let mut a: Vec<&str> = vec!["commit-tree", "--no-gpg-sign", "-m", &msg, &tree];
         a.extend(parents.iter().map(String::as_str));
         let env = [("GIT_AUTHOR_NAME", "Backplane"), ("GIT_AUTHOR_EMAIL", "backplane@localhost"), ("GIT_COMMITTER_NAME", "Backplane"), ("GIT_COMMITTER_EMAIL", "backplane@localhost")];
@@ -770,17 +774,23 @@ pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
     } else { checkpoint_diff(cwd, thread, an, b.parse().unwrap_or(0)).await }
 }
 /// Git.checkpoint.revert: the work tree exactly as checkpoint n had it; HEAD, the branch and the real index do not move. "" when done.
+/// Whole or not at all, by the same steps as `/restore` (snapshot.rs `put_back`): what differs is written, but a file the checkout leaves out
+/// (skip-worktree) never is.
 pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
-    let go = with_safe_if_needed(cwd, async {
-        let gd = seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)?;
-        let tree = seq(run(cwd, &["rev-parse", "--verify", &format!("{}^{{tree}}", checkpoint_ref(thread, n))]).await, false)?;
-        let own = own_index(&gd, thread).await; let idx = &own.idx;
-        seed_in(cwd, &gd, idx).await?;
-        seq(run_idx(cwd, idx, &["add", "-A"]).await, false)?;
-        seq(run_idx(cwd, idx, &["read-tree", "-u", "--reset", &tree]).await, false)?;
-        Ok::<String, String>(String::new())
+    let Some(dirs) = dirs_of(cwd).await else { return "error: not a git repository".into() };
+    let _l = super::snapshot::repo_lock(&dirs.top).await; let safe = safe_env(cwd).await;
+    let go: std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>> = Box::pin(async {
+        let (top, gd) = (dirs.top.as_str(), dirs.git_dir.as_str());
+        let to = seq(run(top, &["rev-parse", "--verify", &format!("{}^{{commit}}", checkpoint_ref(thread, n))]).await, false)?;
+        let own = own_index(gd, thread).await; let idx = &own.idx;
+        seed_in(top, gd, idx).await?;
+        seq(run_idx(top, idx, &["add", "-A"]).await, false)?;
+        let now = seq(run_idx(top, idx, &["write-tree"]).await, false)?;
+        let out = run_idx(top, idx, &["ls-files", "-t", "-z"]).await; let skip = skip_worktree(&seq(out, true)?).into_iter().collect();
+        super::snapshot::put_back(super::snapshot::PutBack { top, gd, idx, now: &now, to: &to, safe: &safe, skipped: &[], big: u64::MAX, changed_only: Some(&skip), held_by: "They" }).await.map_err(|e| format!("error: {e}"))?;
+        Ok(String::new())
     });
-    flat(go.await)
+    flat(with_safe_env(&dirs.top, safe.clone(), go).await)
 }
 /// Git.step.capture: a step of the thread's KiCad files ("" when nothing changed); `reg` is the hub's history.trusted file.
 pub async fn step_capture(cwd: &str, thread: &str, reg: &str) -> String {
