@@ -84,6 +84,22 @@ fn origin(f: &str, k: &str, r: &str) -> (String, String, String) { (f.into(), k.
     assert!(!log(&hub).iter().any(|e| e["$"] == "ThreadCreated" && e["id"].as_str().unwrap().starts_with("mailcoord-")));
 }
 
+#[tokio::test] async fn a_mail_run_has_its_three_tools_loaded_up_front_and_no_other_thread_does() {
+    let (hub, bots, _r, bub, chat) = uber("loaded").await;
+    let loaded = |th: &str| -> Vec<String> { MailTools(bots.clone()).list(th).iter().filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true).map(|t| t["name"].as_str().unwrap().to_string()).collect() };
+    let listed = |th: &str| -> Vec<String> { MailTools(bots.clone()).list(th).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect() };
+    // with the mailroom on every thread lists `decide` and `escalate`: only the run has them loaded
+    hub.commit(&json!({"$":"SettingSet","key":"mail.on","value":"on","at":1})).await.unwrap(); settle(&bots).await;
+    routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await;
+    let run = runs(&hub)[0]["thread"].as_str().unwrap().to_string();
+    running(&hub, &run).await; settle(&bots).await;
+    assert_eq!(loaded(&run), ["decide", "escalate", "mail_dispose"]);
+    for th in [chat.as_str(), "an-ordinary-thread"] {
+        assert!(listed(th).contains(&"decide".to_string()), "{th} lists it: {:?}", listed(th));
+        assert!(loaded(th).is_empty(), "{th}: {:?}", loaded(th));
+    }
+}
+
 #[tokio::test] async fn a_stop_holds_the_queue_with_the_input_at_its_front_and_a_restart_cut_does_not() {
     let (hub, bots, _r, bub, _) = uber("hold").await;
     routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await;

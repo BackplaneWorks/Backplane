@@ -2,7 +2,7 @@
 //! back office and (with the mailroom on) any thread may call. What a thread lists follows what it is (`lists`); every call checks again on the state it runs on. Bodies stay in the journal.
 //! Not served: `mail` to a room (it is `Bots.mail.room`: the net lane's rooms are not all here), `Bots.call.private`'s relay of notify_person is `notify_relay` below.
 use super::{escalate::{disposition_key, disposition_pending}, requests, route::{Ctx, RouteOut, Step}, Origin};
-use crate::{agents::mcp::ToolSet, api::Fut, bots::{clock::when_parse, far::gs, rpc::{now_s, Bots}, sched_text::person_rule, world::World}};
+use crate::{agents::mcp::{always_load, ToolSet}, api::Fut, bots::{clock::when_parse, far::gs, rpc::{now_s, Bots}, sched_text::person_rule, world::World}};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
@@ -59,7 +59,10 @@ pub struct MailTools(pub Arc<Bots>);
 impl ToolSet for MailTools {
     fn list(&self, thread: &str) -> Vec<Value> {
         let l = self.0.mail_lists.read().unwrap();
-        l.get(thread).or_else(|| l.get("*")).map_or_else(Vec::new, |v| v.iter().map(|n| tool(n)).collect())
+        let mut v: Vec<Value> = l.get(thread).or_else(|| l.get("*")).map_or_else(Vec::new, |v| v.iter().map(|n| tool(n)).collect());
+        // only a live mail run lists `mail_dispose`, and nearly every one ends in one of these three: loaded up front, it has no request that only searches for them
+        if v.iter().any(|t| t["name"] == "mail_dispose") { for n in ["mail_dispose", "decide", "escalate"] { always_load(&mut v, n) } }
+        v
     }
     fn owns(&self, name: &str) -> bool { OWN.contains(&name) }
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> Fut<'a, Res> { Box::pin(async move { self.0.mail_tool(thread, name, a).await }) }
