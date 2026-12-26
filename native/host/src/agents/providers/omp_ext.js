@@ -52,6 +52,9 @@ const connect = async (pi, server, url, config = null) => {
     if (session) headers['mcp-session-id'] = session;
     return fetch(url, { method: 'POST', headers, signal, body: JSON.stringify(body) });
   };
+  // Oh My Pi waits for this whole extension: a project's server that never answers must not keep a turn from starting. As long as a
+  // stdio server has for a request, at the start only: a tool call may take its time.
+  const limit = () => config ? AbortSignal.timeout(30_000) : undefined;
   const call = async (method, params, signal) => {
     const request = { jsonrpc: '2.0', id: ++n, method, params };
     if (pipe) {
@@ -59,7 +62,7 @@ const connect = async (pi, server, url, config = null) => {
       if (reply.error) throw new Error(reply.error.message || server + ' MCP error');
       return reply.result || {};
     }
-    const r = await post(request, signal);
+    const r = await post(request, method === 'tools/call' ? signal : limit());
     session = r.headers.get('mcp-session-id') || session;
     const text = (await r.text()).trim();
     const body = text.startsWith('{') ? text : (text.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5)).pop() || '{}');
@@ -72,7 +75,7 @@ const connect = async (pi, server, url, config = null) => {
     if (config?.command) pipe = stdio(config); // in here: nobody waits for this one yet, so it must not reject
     await call('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'backplane-omp', version: '1' } });
     const ready = { jsonrpc: '2.0', method: 'notifications/initialized' };
-    if (pipe) await pipe(ready); else await post(ready).then(r => r.text()).catch(() => {});
+    if (pipe) await pipe(ready); else await post(ready, limit()).then(r => r.text()).catch(() => {});
     tools = (await call('tools/list', {})).tools || [];
   } catch (e) {
     const who = server === 'backplane' ? 'Backplane tools' : 'The ' + server + ' tools';
