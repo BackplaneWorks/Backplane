@@ -21,10 +21,10 @@ class StubEl {
   parentNode: StubEl | null = null;
   listeners: Record<string, Listener[]> = {};
   classList = {
-    add: (_c: string) => {},
-    remove: (_c: string) => {},
-    toggle: (_c: string, _on?: boolean) => {},
-    contains: (_c: string) => false,
+    add: (...cs: string[]) => { for (const c of cs) if (!this.classList.contains(c)) this.className = `${this.className} ${c}`.trim(); },
+    remove: (...cs: string[]) => { this.className = this.className.split(" ").filter((c) => !cs.includes(c)).join(" "); },
+    toggle: (c: string, on = !this.classList.contains(c)) => { if (on) this.classList.add(c); else this.classList.remove(c); },
+    contains: (c: string) => this.className.split(" ").includes(c),
   };
   constructor(tag: string) { this.tagName = tag.toUpperCase(); }
   setAttribute(k: string, v: string): void { this.attrs[k] = v; }
@@ -45,6 +45,14 @@ class StubEl {
     c.parentNode = this;
     this.children.splice(this.children.indexOf(at), 0, c);
     return c;
+  }
+  get firstChild(): StubEl | null { return this.children[0] ?? null; }
+  replaceWith(c: StubEl): void {
+    const at = this.parentNode;
+    if (!at) return;
+    at.children[at.children.indexOf(this)] = c;
+    c.parentNode = at;
+    this.parentNode = null;
   }
   prepend(c: StubEl): void {
     c.remove();
@@ -80,13 +88,15 @@ class StubEl {
     for (const fn of this.listeners[type] ?? []) fn({ preventDefault() {}, stopPropagation() {}, target: this });
   }
   click(): void { this.dispatch("click"); }
+  focus(): void {}
+  select(): void {}
   /** `.class` selectors only (what sidebar.ts render asks for: saving and restoring pane scroll positions). */
   querySelectorAll(sel: string): StubEl[] {
-    const cls = sel.startsWith(".") ? sel.slice(1) : "";
+    const cls = sel.split(", ").map((x) => x.replace(/^(input)?\./, ""));
     const out: StubEl[] = [];
     const walk = (n: StubEl): void => {
       for (const c of n.children) {
-        if (cls && c.className.split(/\s+/).includes(cls)) out.push(c);
+        if (cls.some((x) => c.className.split(/\s+/).includes(x))) out.push(c);
         walk(c);
       }
     };
@@ -172,13 +182,15 @@ describe("the sidebar draws once for a push", () => {
     const after = sidebar();
     for (const [name, s] of PUSHES) {
       before.sb.setData(s.projects, s.threads, s.bots, []);
+      before.sb.render();
       before.sb.setSections(s.secs, s.bots, [], null, "");
+      before.sb.render();
       after.sb.setData(s.projects, s.threads, s.bots, [], false);
       after.sb.setSections(s.secs, s.bots, [], null, "");
       expect([name, picture(after.host)]).toEqual([name, picture(before.host)]);
     }
-    expect(before.draws()).toBe(PUSHES.length * 2);
-    expect(after.draws()).toBe(PUSHES.length);
+    expect(before.draws()).toBeGreaterThanOrEqual(PUSHES.length * 2);
+    expect(after.draws()).toBeLessThanOrEqual(PUSHES.length);
   });
 
   test("Executive Focus draws when it is switched or its count changes, and only then", () => {
@@ -328,4 +340,117 @@ describe("Executive Focus asks the hub", () => {
     f.view.refreshSoon();
     expect(f.asked()).toBe(4);
   });
+});
+
+/** Two threads under a project, one of them running; `extra` changes the running one's row. */
+const running = (extra: object = {}) => {
+  const t1 = { ...row("t1", "working"), activity: 1, ago: "now", ...extra };
+  return secs([], [t1], [proj("p1", "Amp", [{ ...t1 }, row("t2", "idle")])]) as unknown as Secs;
+};
+const thread = (id: string, extra: object = {}) => ({ id, title: id, project: "p1", state: "working", updatedAt: Date.now() / 1000, ...extra });
+const all = (el: StubEl): StubEl[] => [el, ...el.children.flatMap(all)];
+
+describe("what the hub sends draws only what it changes", () => {
+  test("a message of a running thread draws nothing, and the same list 150 ms later neither", () => {
+    const { sb, host, draws } = sidebar();
+    const push = (n: number) => {
+      sb.setData([], [thread("t1", { updatedAt: Date.now() / 1000 + n }), thread("t2")] as unknown as Args[1], [], []);
+      sb.setSections(running({ activity: n }), [], [], null, "");
+    };
+    push(1);
+    sb.setSelected("t1");
+    const n = draws(), els = all(host);
+    for (let i = 2; i < 50; i++) push(i);
+    expect(draws()).toBe(n);
+    expect(all(host).every((el, i) => el === els[i])).toBe(true);
+  });
+
+  test("what one row says draws that row alone, wherever it is listed, and it answers a click", () => {
+    const { sb, host, draws } = sidebar();
+    sb.setSections(running(), [], [], null, "");
+    const n = draws(), els = all(host), t2 = host.find("thread-row-t2");
+    sb.setSections(running({ ago: "1m", detail: "runs the tests" }), [], [], null, "");
+    expect(draws()).toBe(n);
+    const rows = all(host).filter((el) => el.attrs["data-testid"] === "thread-row-t1");
+    expect(rows.length).toBe(2);
+    for (const el of rows) expect([els.includes(el), el.listeners.click.length, all(el).some((x) => x.textContent === "1m")]).toEqual([false, 1, true]);
+    expect(host.find("thread-row-t2")).toBe(t2);
+    expect(all(host).filter((el) => !els.includes(el)).every((el) => rows.some((r2) => all(r2).includes(el)))).toBe(true);
+  });
+
+  test("a name being typed for a folder stays through the messages of other threads", () => {
+    const host = new StubEl("div");
+    const sb = new SidebarView(host as unknown as HTMLElement, { onSelectThread: () => {}, onNewThread: () => {}, onSelectBot: () => {}, onFolderAct: () => {} });
+    const list = (ago: string) => secs([], [{ ...row("t1", "working"), ago }], [{ ...proj("p1", "Amp"), key: "p1", folders: [{ id: "f1", title: "Old", project: "p1", open: true, count: 0, threads: [] }] }]) as unknown as Secs;
+    sb.setSections(list("now"), [], [], null, "");
+    all(host).find((el) => el.className === "bp-folder-act")!.click();
+    const box = all(host).find((el) => el.tagName === "INPUT" && el.value === "Old")!;
+    box.value = "New na";
+    sb.setData([], [thread("t1")] as unknown as Args[1], [], []);
+    sb.setSections(list("1m"), [], [], null, "");
+    sb.setSections(list("2m")!.slice(1), [], [], null, "");
+    expect(all(host).includes(box)).toBe(true);
+    for (const fn of box.listeners.blur) fn({});
+    expect([all(host).includes(box), all(host).some((el) => el.textContent.startsWith("NEEDS YOU")), all(host).some((el) => el.textContent === "2m")]).toEqual([false, false, true]);
+  });
+
+  test("a pane or a row being dragged stays, and the news is there with the first after the drop", () => {
+    const { sb, host } = sidebar();
+    sb.setSections(running(), [], [], null, "");
+    const head = host.find("sidebar-tab-focus")!;
+    head.dispatch("dragstart");
+    sb.setSections(running({ title: "new" }), [], [], null, "");
+    sb.setSections([], [], [], null, "");
+    expect(host.find("sidebar-tab-focus")).toBe(head);
+    expect(host.find("thread-row-t1")).not.toBe(null);
+    head.dispatch("dragend");
+    sb.setSections([], [], [], null, "");
+    expect(host.find("thread-row-t1")).toBe(null);
+  });
+
+  test("after each of 3,000 random pushes the sidebar is the one a whole draw makes", () => {
+    let seed = 7;
+    const rnd = (n: number) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+    const pick = <T,>(...xs: T[]): T => xs[rnd(xs.length)];
+    const IDS = ["t1", "t2", "t3", "t4", "t5", "b1t"];
+    const content = new Map<string, Record<string, unknown>>(IDS.map((id) => [id, row(id, "idle")]));
+    const threads = new Map<string, Record<string, unknown>>(IDS.map((id) => [id, thread(id)]));
+    const shape = { needs: [] as string[], running: ["t1"], recent: ["t2"], open: true, p1: ["t1", "t2"], done: ["t3"], doneOpen: true, folder: ["t4"], folded: false, age: "3d", faded: false, swarm: { id: "s1", title: "swarm", kind: "swarm", working: 1, members: 3, need: null as unknown }, mark: null as unknown, wait: "due", tabs: null as unknown };
+    const bots = [{ id: "b1", name: "helper", thread: "b1t", mood: "", note: "" }];
+    const rowsOf = (ids: string[]) => ids.map((id) => ({ ...content.get(id) }));
+    const list = () => [
+      { id: "needs", kind: "threads", title: "Needs you", count: shape.needs.length, rows: rowsOf(shape.needs) },
+      { id: "running", kind: "threads", title: "Running", count: shape.running.length, rows: rowsOf(shape.running) },
+      { id: "waiting", kind: "waiting", title: "Waiting", rows: [{ id: "p9", key: "p9", kind: "project", title: "Case", waitTag: "Fab", waitWhen: shape.wait }, { ...content.get("t5") }] },
+      { id: "recent", kind: "threads", title: "Recent", fold: true, open: shape.open, toggle: "sec:recent", count: 5, rows: rowsOf(shape.recent) },
+      { id: "active", kind: "projects", title: "Recent", rows: [
+        { ...proj("p1", "Amp", rowsOf(shape.p1)), key: "p1", mark: shape.mark, folded: shape.folded, age: shape.age, swarms: [{ ...shape.swarm }], done: rowsOf(shape.done), doneCount: shape.done.length, doneOpen: shape.doneOpen, doneToggle: "done:p1",
+          folders: [{ id: "f1", title: "Tests", project: "p1", open: true, count: 1, threads: rowsOf(shape.folder).map((r2) => ({ ...r2, faded: shape.faded })) }] }, proj("p2", "Radio")] },
+    ] as unknown as Secs;
+    const change = (o: Record<string, unknown>) => Object.assign(o, pick<object>({ ago: pick("now", "1m", "2m") }, { title: pick("a", "b b", "swarm x") }, { word: pick("idle", "needs", "failed", "working") }, { status: pick("active", "idle", "blocked") }, { state: pick("working", "needs", "done", "failed", "idle") }, { label: pick("Input", "Working", "") }, { detail: pick("", "runs", "asks") }, { unread: pick(true, false) }, { activity: rnd(1e6) }, { pinned: pick(true, false) }, { mark: pick(null, { short: "mini" }) }, { updatedAt: Date.now() / 1000 - pick(0, 200, 4000) }, { icon: pick("", "cpu") }, { off: pick(false, false, true) }, { waiting: pick(0, 1) }));
+    const a = sidebar(), b = sidebar();
+    let same = 0, whole = 0, step = 0;
+    const both = (fn: (sb: typeof a.sb) => void) => { fn(a.sb); fn(b.sb); };
+    const check = () => { b.sb.render(); expect([step, picture(a.host)]).toEqual([step, picture(b.host)]); };
+    for (; step < 3000; step++) {
+      const kind = rnd(20), id = pick(...IDS);
+      if (kind < 9) { change(content.get(id)!); if (threads.has(id)) change(threads.get(id)!); }
+      else if (kind < 11) threads.set(id, change({ ...threads.get(id)! }) as Record<string, unknown>);
+      else if (kind === 11) { const l = pick(shape.needs, shape.running, shape.recent, shape.p1, shape.done, shape.folder), i = l.indexOf(id); if (i < 0) l.push(id); else l.splice(i, 1); }
+      else if (kind === 12) Object.assign(shape, pick<object>({ open: !shape.open }, { doneOpen: !shape.doneOpen }, { folded: !shape.folded }, { age: pick("3d", "4d") }, { faded: !shape.faded }, { mark: pick(null, { short: "mini" }) }, { wait: pick("due", "in 3d") }));
+      else if (kind === 13) Object.assign(shape.swarm, pick<object>({ working: rnd(3) }, { state: pick("", "paused", "done") }, { title: pick("swarm", "other") }));
+      else if (kind === 14) Object.assign(bots[0], pick<object>({ mood: pick("", "work", "wait", "sleep") }, { note: pick("", "busy") }));
+      else if (kind === 15) { const sel = pick(...IDS, "", "t9"); both((sb) => sb.setSelected(sel)); }
+      else if (kind === 16) shape.tabs = pick<unknown>(null, [{ id: "projects", title: "Projects", count: rnd(3) }, { id: "focus", title: "Focus", count: rnd(3), open: rnd(2) === 0 }, { id: "crew", title: "Crew", count: 0 }]);
+      else if (kind === 17) threads.delete(id);
+      else if (kind === 18) threads.set(id, thread(id));
+      const th = [...threads.values()].map((x) => ({ ...x })) as unknown as Args[1], bs = bots.map((x) => ({ ...x })) as unknown as Args[2], n = a.draws();
+      both((sb) => sb.setData([{ id: "p1", title: "Amp" }], th, bs, []));
+      check();
+      if (rnd(4)) { const secsNow = JSON.stringify(list()), tabs = JSON.stringify(shape.tabs); both((sb) => sb.setSections(JSON.parse(secsNow), bs, [], JSON.parse(tabs), "")); check(); }
+      if (a.draws() === n) same++; else whole++;
+    }
+    expect(same).toBeGreaterThan(1000);
+    expect(whole).toBeGreaterThan(300);
+  }, 60000);
 });

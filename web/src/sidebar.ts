@@ -1129,6 +1129,13 @@ export function rawThreadId(qid: string): string {
   return idx >= 0 ? qid.slice(idx + 1) : qid;
 }
 
+/** A row's place, as `renderSectionThreadRow` is told it. */
+type RowPlace = [showTreeBranch: boolean, isInbox?: boolean, sectionId?: string, compact?: boolean];
+/** All the list is drawn from: its thread rows, each with its content, and the rest in one string (with the rows' ids and order). */
+type Drawn = { rest: string; rows: { row: SectionThreadRow; said: string }[] };
+
+const isProjectRow = (r: SectionProjectRow | SectionThreadRow | SectionAgendaRow): boolean => (r as SectionProjectRow).kind === "project" || Boolean((r as SectionProjectRow).key);
+
 export class SidebarView {
   private el: HTMLElement;
   /** Which machines' work the list shows (machine-switch.ts); the one control that does. */
@@ -1169,6 +1176,9 @@ export class SidebarView {
   /** a need's refusal, by row, until its next press */
   private needErr = new Map<string, string>();
   private needBusy = new Set<string>();
+  /** What the list shows now; null: not known, so the next `draw` draws it all. */
+  private drawn: Drawn | null = null;
+  private rowEls = new Map<SectionThreadRow, { el: HTMLElement; how: RowPlace }>();
   private execFocusEnabled = false;
   private execFocusPending = 0;
   private onOpenExecFocus?: () => void;
@@ -1375,7 +1385,7 @@ export class SidebarView {
     this.threads = threads;
     this.bots = bots;
     this.rooms = rooms;
-    if (draw) this.render();
+    if (draw) this.draw();
   }
 
   public setSections(sections: SidebarSection[] | null, bots: BotItem[], rooms: RoomItem[], tabs?: SideTab[] | null, query = ""): void {
@@ -1388,7 +1398,7 @@ export class SidebarView {
       this.paneOpenLocal.clear();
       this.paneSizeLocal.clear();
     }
-    this.render();
+    this.draw();
   }
 
   public setActiveTab(tab: SidebarTabId): void {
@@ -2378,7 +2388,13 @@ export class SidebarView {
     return el;
   }
 
-  private renderSectionThreadRow(row: SectionThreadRow, showTreeBranch: boolean, isInbox = false, sectionId = "", compact = false): HTMLElement {
+  private renderSectionThreadRow(row: SectionThreadRow, ...how: RowPlace): HTMLElement {
+    const el = this.makeThreadRow(row, ...how);
+    this.rowEls.set(row, { el, how });
+    return el;
+  }
+
+  private makeThreadRow(row: SectionThreadRow, showTreeBranch: boolean, isInbox = false, sectionId = "", compact = false): HTMLElement {
     const isWaitDue = row.kind === "wait";
     const target = row.nav || row.id;
     const isRoomNav = target.startsWith("@room:");
@@ -3770,7 +3786,64 @@ export class SidebarView {
     this.render();
   }
 
+  /** All that `render` reads of what the hub sends. Null: it must draw (an older hub's list, or the workspace's own line). */
+  private picture(): Drawn | null {
+    if (this.workspaceStatus || !this.sections) return null;
+    const q = this.filterText;
+    const rows: Drawn["rows"] = [];
+    // `activity` moves on with every message and is not drawn; a faded row in a folder is dimmed from outside
+    const apart = (list?: SectionThreadRow[]): unknown => list?.map((row) => {
+      rows.push({ row, said: JSON.stringify({ ...row, activity: 0 }) });
+      return [row.id, row.faded];
+    });
+    const listed = new Set<string>();
+    const sections = this.sections.map((sec) => {
+      if (sec.kind === "threads") {
+        if (sectionTabOf(sec) === "projects") for (const r of sec.rows) listed.add(r.id).add(rawThreadId(r.id));
+        return { ...sec, rows: apart(sec.rows as SectionThreadRow[]) };
+      }
+      if (sec.kind === "waiting") return { ...sec, rows: sec.rows.map((r) => isProjectRow(r) ? r : apart([r as SectionThreadRow])) };
+      if (sec.kind !== "projects") return sec;
+      return { ...sec, rows: (sec.rows as SectionProjectRow[]).map((p) => {
+        for (const th of [...(p.threads ?? []), ...(p.done ?? [])]) listed.add(th.id).add(rawThreadId(th.id));
+        return { ...p, threads: apart(p.threads), done: apart(p.done), folders: p.folders?.map((f) => ({ ...f, threads: apart(f.threads) })) };
+      }) };
+    });
+    const open = this.selectedThreadId ? this.threads.find((x) => x.id === this.selectedThreadId) : undefined;
+    return { rows, rest: JSON.stringify([
+      sections,
+      deriveSideTabs(this.sections, this.bots, this.hubTabs).map((tb) => [tb, this.paneOpenLocal.get(tb.id), this.paneSizeLocal.get(tb.id)]),
+      this.bots, this.bots.map((b) => botEffectiveMood(b, this.threads, this.sections)), this.rooms,
+      // the open thread: its project leaves its machine to it, and it has a row of its own where the hub lists none
+      open && [open.project, open.mark, !listed.has(open.id) && [open.id, open.title, open.status, open.state, formatAge(open.updatedAt), open.pinned]],
+      this.cb.canOpenProject?.(), this.cb.hasRoomView,
+      q && [q, this.sectionsQuery === q, this.projects],
+    ]) };
+  }
+
+  /** Bring the list up to date with what the hub sent: nothing new draws nothing, a thread row's news draws that row, all else the list. */
+  private draw(): void {
+    const was = this.drawn;
+    const now = was && this.picture();
+    // a folder's name is being typed, or a row dragged: news would take it out of the person's hand, and comes with the first after that
+    if (now && was && this.listEl.querySelector("input.bp-side-search, .bp-dragging, .bp-tab-dragging")) return;
+    if (!was || !now || now.rest !== was.rest) return this.render();
+    const news = now.rows.flatMap((r, i) => r.said === was.rows[i].said ? [] : [i]);
+    if (news.length > 0 && this.filterText) return this.render(); // what a row says decides if it is there
+    for (const i of news) {
+      const shown = this.rowEls.get(was.rows[i].row); // none: folded away
+      this.rowEls.delete(was.rows[i].row);
+      was.rows[i] = now.rows[i];
+      if (!shown) continue;
+      const el = this.renderSectionThreadRow(now.rows[i].row, ...shown.how);
+      for (const c of ["bp-thread-in-folder", "bp-thread-settled"]) if (shown.el.classList.contains(c)) el.classList.add(c);
+      shown.el.replaceWith(el);
+    }
+  }
+
   public render(): void {
+    this.rowEls.clear();
+    this.drawn = this.picture();
     if (this.workspaceStatus) {
       const el = document.createElement("div");
       el.className = "bp-side-empty";
