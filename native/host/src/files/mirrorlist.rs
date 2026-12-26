@@ -95,15 +95,20 @@ pub fn listed(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, us
     (files, found)
 }
 
+/// The reply that carries `answer`. A folder that cannot be opened is an error, never an empty list: the mirror would remove everything.
+pub fn reply(list: Result<Result<Value, String>, tokio::task::JoinError>) -> Value {
+    match list.unwrap_or_else(|_| Err("the files of the project could not be listed".into())) { Ok(v) => json!({"t":"reply","ok":true,"result":v}), Err(e) => json!({"t":"reply","ok":false,"error":e}) }
+}
 /// The owner's answer to `<kind>.manifest`: the files, or with `names` those of them that are there.
-pub fn answer(root: &Path, kind: &Kind, p: &Value) -> Value {
-    #[cfg(test)] if let Some(v) = tests::as_before(root, kind) { return v }
+pub fn answer(root: &Path, kind: &Kind, p: &Value) -> Result<Value, String> {
+    #[cfg(test)] if let Some(v) = tests::as_before(root, kind) { return Ok(v) }
+    std::fs::read_dir(root).map_err(|e| format!("the project's folder cannot be opened on that machine: {e}"))?;
     if let Some(names) = p["names"].as_array() {
         let files = names.iter().filter_map(Value::as_str).filter_map(|rel| found(root, kind, rel)).collect();
-        return json!({"root": root.to_string_lossy(), "files": hashed(files, kind)})
+        return Ok(json!({"root": root.to_string_lossy(), "files": hashed(files, kind)}))
     }
     let (files, found) = listed(root, kind);
-    json!({"root": root.to_string_lossy(), "files": hashed(files, kind), "cut": found > kind.max, "found": found})
+    Ok(json!({"root": root.to_string_lossy(), "files": hashed(files, kind), "cut": found > kind.max, "found": found}))
 }
 
 /// A mirror that does not have every file: how many are here, and of how many (0: the owner did not say).
@@ -239,7 +244,7 @@ pub(crate) mod tests {
 
         // more over the limit: the files the list leaves out, of those here
         for i in 1..9 { put(own, &format!("lib/0{i}.{part}"), "new") }
-        let v = pull(false).await.unwrap(); let listed: HashSet<String> = answer(own, kind, &json!({}))["files"].as_array().unwrap().iter().map(|f| f["rel"].as_str().unwrap().to_string()).collect();
+        let v = pull(false).await.unwrap(); let listed: HashSet<String> = answer(own, kind, &json!({})).unwrap()["files"].as_array().unwrap().iter().map(|f| f["rel"].as_str().unwrap().to_string()).collect();
         assert_eq!(listed.len(), max); let out: Vec<String> = tree(here, kind).into_keys().filter(|r| !listed.contains(r)).collect();
         assert!(out.len() >= 4, "{out:?}"); if old { assert!(docs.iter().all(|d| out.contains(d)), "{out:?}") } else { assert!(docs.iter().all(|d| listed.contains(d)), "documents first") }
         assert!(docs.iter().all(|d| here.join(d).is_file()), "{v}"); assert!(conflicts(&v).is_empty(), "{v}");
@@ -269,6 +274,13 @@ pub(crate) mod tests {
         for i in 0..3 { put(here, &format!("0new/{i}.{part}"), &format!("made here {i}")) } put(here, &docs[3], "mine too");
         let v = push("").await.unwrap(); assert_eq!(v["pushed"], 4, "{v}"); assert_eq!((read(own, &docs[3]).as_deref(), read(own, &format!("0new/2.{part}")).as_deref()), (Some("mine too"), Some("made here 2")));
 
+        // the owner cannot open its folder: an error, and the mirror stays as it is (an owner of before answered with an empty list)
+        #[cfg(unix)] if !old {
+            use std::os::unix::fs::PermissionsExt; let mode = |m| std::fs::set_permissions(own, std::fs::Permissions::from_mode(m)).unwrap(); let before = tree(here, kind);
+            mode(0o000); let shut = std::fs::read_dir(own).is_err(); let r = pull(false).await; mode(0o755);
+            if shut { assert!(r.unwrap_err().contains("cannot be opened")); assert_eq!(tree(here, kind), before) }
+        }
+
         // under the limit again: the same files on both sides, and nothing more to say
         fill(own, kind, part, max - 3); let v = pull(false).await.unwrap();
         assert_eq!((tree(here, kind), v["cut"].is_null(), conflicts(&v).len()), (tree(own, kind), true, 0), "{v}");
@@ -288,8 +300,8 @@ pub(crate) mod tests {
         #[cfg(unix)] { std::os::unix::fs::symlink(d.join("boards"), d.join("link")).unwrap(); std::os::unix::fs::symlink(d.join("a.kicad_pcb"), d.join("l.kicad_pcb")).unwrap(); }
         let names = ["a.kicad_pcb", "boards/b.kicad_sch", ".hid/c.kicad_sch", "copies/x/d.kicad_sch", "node_modules/e.kicad_sch", "x-backups/f.kicad_sch", "boards/notes.txt", "link/b.kicad_sch", "l.kicad_pcb", "../a.kicad_pcb", "gone.kicad_sch", "boards"];
         let rels = |v: Value| v["files"].as_array().unwrap().iter().map(|f| f["rel"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(rels(answer(&d, kind, &json!({"names": names}))), ["a.kicad_pcb", "boards/b.kicad_sch"]);
-        assert_eq!(rels(answer(&d, kind, &json!({}))), ["a.kicad_pcb", "boards/b.kicad_sch"]);
+        assert_eq!(rels(answer(&d, kind, &json!({"names": names})).unwrap()), ["a.kicad_pcb", "boards/b.kicad_sch"]);
+        assert_eq!(rels(answer(&d, kind, &json!({})).unwrap()), ["a.kicad_pcb", "boards/b.kicad_sch"]);
     }
 
     #[test] fn documents_come_before_libraries_and_outputs_last() {

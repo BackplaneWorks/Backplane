@@ -61,6 +61,11 @@ and renews its lease. A running helper renews every 30 seconds; an unrenewed
 lease expires after 90 seconds, checked on the hub's 15-second heartbeat.
 No MCP tool long-polls.
 
+A mirror of a KiCad project on another machine holds the lock of every board and
+schematic its list names while the editor is open. These are taken together, all or
+none, in one write. Its renewal every 30 seconds is kept in memory and writes nothing;
+the 90-second lease is the same. A save takes only the locks of what it writes.
+
 Normal exits release/cancel the request. The renewer exits when its parent
 helper disappears. If renewal fails, it warns and keeps retrying while the
 captured command continues. The native guard keeps exclusion until that

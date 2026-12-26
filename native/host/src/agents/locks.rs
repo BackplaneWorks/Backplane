@@ -55,6 +55,9 @@ fn who_holds(path: &std::path::Path, now: u64) -> Option<Value> {
 /// The flocks this hub holds: name to (holder, the open file). The lock goes with the file, or with a job that inherited it.
 pub type Guards = std::sync::Mutex<std::collections::HashMap<String, (String, std::fs::File)>>;
 
+/// Leases renewed since the record was written (`locks_take`): name to (holder, until).
+pub type Renewed = std::sync::Mutex<std::collections::HashMap<String, (String, u64)>>;
+
 /// A lock notice queued under `work_lock` and delivered via `flush_lock_tells` after `work_lock` is released.
 pub(super) struct LockTell { pub thread: String, pub name: String, pub say: String }
 
@@ -77,7 +80,7 @@ impl Agents {
         g.insert(name.to_string(), (id.to_string(), f)); true
     }
     /// The unlock acts on the open file, so a stray process that inherited it from a job holds nothing back.
-    fn guard_drop(&self, name: &str, id: &str) { let mut g = self.guards.lock().unwrap_or_else(|e| e.into_inner()); if g.get(name).is_some_and(|(h, _)| h == id) { if let Some((_, f)) = g.remove(name) { let _ = f.unlock(); } } }
+    fn guard_drop(&self, name: &str, id: &str) { self.renewed.lock().unwrap_or_else(|e| e.into_inner()).remove(name); let mut g = self.guards.lock().unwrap_or_else(|e| e.into_inner()); if g.get(name).is_some_and(|(h, _)| h == id) { if let Some((_, f)) = g.remove(name) { let _ = f.unlock(); } } }
     /// A descriptor of the flock for a job to inherit.
     pub fn guard_file(&self, name: &str, id: &str) -> Option<std::fs::File> { self.guards.lock().unwrap_or_else(|e| e.into_inner()).get(name).filter(|(h, _)| h == id).and_then(|(_, f)| f.try_clone().ok()) }
 
@@ -249,6 +252,46 @@ impl Agents {
         if a["wait"].as_bool().unwrap_or(false) && r["held"] != true { r = until_held(&self.lock_woke, BEAT, Duration::from_secs(25), || async { self.lock_get(name).await.answer(holder) }).await }
         r
     }
+    /// Every lock in `names` for the client `holder`, or none of them, in one record write. One it holds already is renewed in memory: a mirror holds thousands and
+    /// renews them all the time, and a restart gives every client a fresh lease anyway (`locks_extend`). When one is someone else's, nothing is taken or queued for, and `holder` and `lock` say whose and which.
+    pub async fn locks_take(self: &Arc<Self>, holder: &str, names: &[String], note: &str) -> Value {
+        if crate::copy::on() { return json!({"error":COPY_LINE}) }
+        if !holder.starts_with("pid:") { return json!({"error":"holder must begin pid:"}) }
+        if let Some(n) = names.iter().find(|n| !name_ok(n)) { return json!({"error":bad_name(n)}) }
+        let _g = self.work_lock.lock().await; let now = now_s(); let lease = now + CLIENT_LEASE;
+        let had: Vec<Lock> = { let w = self.world().await; names.iter().map(|n| Lock::read(&w.setting(&format!("lock.{n}")))).collect() };
+        let (mut ev, mut taken) = (vec![], vec![]);
+        for (name, mut l) in names.iter().zip(had) {
+            let mine = l.owner() == holder;
+            if mine && l.ready { continue }
+            let by = if !mine && !l.idle() { l.owner().to_string() } else if !self.guard_take(name, holder) { "another program".into() } else { String::new() };
+            if !by.is_empty() { for n in taken { self.guard_drop(n, holder) } return json!({"held":false,"holder":by,"lock":name}) }
+            taken.push(name);
+            if !mine { l.acquire(Party { id: holder.into(), kind: "client".into(), thread: String::new(), note: note.into(), since: now, lease }) }
+            l.ready = true; l.outside = None;
+            ev.push(change(name, &l, now));
+        }
+        { let mut g = self.renewed.lock().unwrap_or_else(|e| e.into_inner()); for n in names { g.insert(n.clone(), (holder.into(), lease)); } }
+        if !ev.is_empty() { self.commit_events(ev).await }
+        json!({"held":true,"holder":holder})
+    }
+    /// `holder` lets go of those of `names` it holds, in one record write; whoever waits for one is granted it.
+    pub async fn locks_let_go(self: &Arc<Self>, holder: &str, names: &[String]) -> Value {
+        if crate::copy::on() { return json!({"error":COPY_LINE}) }
+        let mut tells = vec![]; let mut released = 0;
+        {
+            let _g = self.work_lock.lock().await; let now = now_s(); let (mut ev, mut next) = (vec![], vec![]);
+            let had: Vec<Lock> = { let w = self.world().await; names.iter().map(|n| Lock::read(&w.setting(&format!("lock.{n}")))).collect() };
+            for (name, mut l) in names.iter().zip(had) {
+                if !l.release(holder) { continue }
+                self.guard_drop(name, holder); released += 1; if l.holder.is_some() { next.push(name) } ev.push(change(name, &l, now));
+            }
+            if !ev.is_empty() { self.commit_events(ev).await }
+            for name in next { self.lock_grant(name, &mut tells).await }
+        }
+        self.flush_lock_tells(tells).await;
+        json!({"released":released})
+    }
     /// The holder `id` lets go: the next in line is granted. Under `work_lock`. false for anyone but the holder.
     /// Any thread notifications are queued into `tells` and must be delivered via `flush_lock_tells` AFTER `work_lock` is dropped.
     pub(super) async fn lock_free(self: &Arc<Self>, name: &str, id: &str, tells: &mut Vec<LockTell>) -> bool {
@@ -273,7 +316,7 @@ impl Agents {
         loop {
             let mut l = self.lock_get(name).await; self.lock_words(name, &l).await;
             let Some(p) = l.holder.clone() else { return }; if l.ready { return }
-            if !self.party_live(&p, now_s()).await { l.promote(); self.commit_events(vec![change(name, &l, now_s())]).await; continue }
+            if !self.party_live(name, &p, now_s()).await { l.promote(); self.commit_events(vec![change(name, &l, now_s())]).await; continue }
             let now = now_s();
             if !self.guard_take(name, &p.id) {
                 let o = who_holds(&self.lock_file(name), now); let same = |a: &Option<Value>, b: &Option<Value>| a.as_ref().map(|v| &v["pid"]) == b.as_ref().map(|v| &v["pid"]);
@@ -315,8 +358,8 @@ impl Agents {
         if stopped { self.commit_events(vec![post]).await } else if self.inbound("system", th, &msg, say, (from, "system".into(), "lock".into()), vec![]).await.is_err() { self.commit_events(vec![post]).await }
     }
     /// Locks.live: a thread's party while its thread is live, a job's while its row is open, a client's while its lease runs.
-    async fn party_live(&self, p: &Party, now: u64) -> bool {
-        if leased(&p.kind) { return p.lease > now }
+    async fn party_live(&self, name: &str, p: &Party, now: u64) -> bool {
+        if leased(&p.kind) { return p.lease > now || self.renewed.lock().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|(h, until)| *h == p.id && *until > now) }
         let w = self.world().await; if !w.threads.get(&p.thread).is_some_and(|t| !t.archived && !t.deleted) { return false }
         p.kind != "work" || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| bg::field(r, 0) == bg::clean(&p.id) && !bg::ended(r))
     }
@@ -339,11 +382,13 @@ impl Agents {
                 }
                 out
             };
+            let mut free = vec![]; // locks nobody holds any more, written at once: a mirror that went away leaves one for each of its documents
             for (name, l) in active {
                 let mut n = l.clone(); let mut keep = vec![];
-                for p in std::mem::take(&mut n.waiters) { if self.party_live(&p, now).await { keep.push(p) } } n.waiters = keep;
-                let gone = match &n.holder { Some(h) if !self.party_live(h, now).await => Some(h.id.clone()), _ => None };
+                for p in std::mem::take(&mut n.waiters) { if self.party_live(&name, &p, now).await { keep.push(p) } } n.waiters = keep;
+                let gone = match &n.holder { Some(h) if !self.party_live(&name, h, now).await => Some(h.id.clone()), _ => None };
                 if let Some(id) = &gone { n.release(id); self.guard_drop(&name, id); }
+                if n.holder.is_none() { if n != l { free.push(change(&name, &n, now)) } continue }
                 if n != l { self.commit_events(vec![change(&name, &n, now)]).await }
                 if n.holder.is_some() && !n.ready { self.lock_grant(&name, &mut tells).await; continue }
                 let Some(h) = n.holder.clone() else { continue };
@@ -351,6 +396,7 @@ impl Agents {
                 if super::design::doc_lock_idle(self, &name, &h, now, &mut tells).await { continue } // a document's lock goes with its holder's turn
                 if !leased(&h.kind) { self.lock_lease(&name, &n, &h, now, &mut tells).await }
             }
+            if !free.is_empty() { self.commit_events(free).await }
         }
         self.flush_lock_tells(tells).await;
     }
@@ -384,11 +430,12 @@ impl Agents {
             }
             out
         };
+        let mut ev = vec![];
         for (name, mut l) in active {
-            let mut moved = false;
-            for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| leased(&p.kind)) { p.lease = now + if p.kind == "far" { FAR_LEASE } else { CLIENT_LEASE }; moved = true }
-            if moved { self.commit_events(vec![change(&name, &l, now)]).await }
+            for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| leased(&p.kind)) { p.lease = now + if p.kind == "far" { FAR_LEASE } else { CLIENT_LEASE } } // (every one of these has such a party)
+            ev.push(change(&name, &l, now));
         }
+        if !ev.is_empty() { self.commit_events(ev).await }
     }
     /// At start, and every TICK after. What the log says is the truth: a restart with a holder and waiters goes on from it.
     pub fn locks_start(self: &Arc<Self>) {

@@ -1280,23 +1280,7 @@ mod tests {
     impl crate::api::FarMcp for DocLocks {
         fn serve<'a>(&'a self, _link: &'a str, _from: &'a str, tool: &'a str, a: &'a Value) -> Fut<'a, (bool, Value)> {
             Box::pin(async move {
-                let (n, h) = (
-                    a["name"].as_str().unwrap_or("").to_string(),
-                    a["holder"].as_str().unwrap_or("").to_string(),
-                );
-                let mut g = self.0.lock().unwrap();
-                match tool {
-                    "lock_acquire" => {
-                        let cur = g.entry(n).or_insert(h.clone()).clone();
-                        (true, json!({"held": cur == h, "holder": cur}))
-                    }
-                    _ => {
-                        if g.get(&n) == Some(&h) {
-                            g.remove(&n);
-                        }
-                        (true, json!({"released": true}))
-                    }
-                }
+                super::super::remote::tests::all_or_none(&mut self.0.lock().unwrap(), tool, a)
             })
         }
     }
