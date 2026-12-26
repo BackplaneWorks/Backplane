@@ -79,9 +79,11 @@ impl ProbeBudget {
     pub fn run(&self, c: std::process::Command) -> bool {
         let left = self.end.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() { return false }
+        #[cfg(test)] PROBES.with(|n| n.set(n.get() + 1));
         succeeds_within(c, left.min(PROBE_DEADLINE))
     }
 }
+#[cfg(test)] thread_local! { /** how many probes this thread started */ pub static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Whether the revision `id` of the repository at `git_dir` holds the file `rel` (a read of the object store, nothing is checked out), within the budget.
 pub fn version_has_file_in(budget: &ProbeBudget, git_dir: &str, id: &str, rel: &str) -> bool {
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "git");
