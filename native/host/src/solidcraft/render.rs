@@ -7,7 +7,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use std::{ffi::OsString, path::{Path, PathBuf}, process::Stdio, time::Duration};
 
-/// The longest one view may take (a 76 MB assembly's import is tens of seconds; past this the kernel is taken as stalled).
+/// The longest one `snapshot` may take, and the one program for opening the file and all its pictures together (a 76 MB assembly's import is tens of seconds; past this the kernel is taken as stalled).
 pub const LIMIT: Duration = Duration::from_secs(180);
 /// The one program's start: it does nothing with a file yet.
 const START: Duration = Duration::from_secs(20);
@@ -55,7 +55,7 @@ pub async fn snapshot(cli: &Path, src: &Path, out: &Path, view: &str, w: u32, h:
 enum One { Views(Vec<Option<String>>), Stalled }
 
 /// The views from one headless `solidcraft-cli mcp`: the file is imported once, not once a view. Its pictures are `snapshot`'s, byte
-/// for byte (both draw the model fitted to the view).
+/// for byte (both draw the model fitted to the view). `limit` is for the file and all pictures together; `Stalled` when it ran out.
 async fn in_one(cli: &Path, env: &[(&'static str, OsString)], src: &Path, outs: &[(String, PathBuf)], w: u32, h: u32, limit: Duration) -> One {
     let spawn = Spawn { program: cli.to_path_buf(), mode: Mode::Headless, allow: src.parent().map(Path::to_path_buf).into_iter().collect(), env: env.to_vec() };
     let c = match Client::start_with(&spawn, START, |c| { super::die_with_hub_tokio(c); if let Some(d) = src.parent() { c.current_dir(d); } }).await {
@@ -68,16 +68,22 @@ async fn in_one(cli: &Path, env: &[(&'static str, OsString)], src: &Path, outs: 
 }
 async fn drawn(c: &Client, src: &Path, outs: &[(String, PathBuf)], w: u32, h: u32, limit: Duration) -> One {
     let none = || One::Views(vec![None; outs.len()]);
-    match c.call("open", &json!({"path": src}), limit).await {
+    let end = tokio::time::Instant::now() + limit;
+    let left = || end.saturating_duration_since(tokio::time::Instant::now());
+    match c.call("open", &json!({"path": src}), left()).await {
         Ok(r) if !client::is_error(&r) => {}
         Err(CallErr::Timeout) => return One::Stalled,
         Ok(r) => { eprintln!("viewer_render: {} was not opened: {}", src.display(), client::first_text(&r)); return none() }
         Err(e) => { eprintln!("viewer_render: {} was not opened: {}", src.display(), client::say(&e)); return none() }
     }
-    let mut got = Vec::with_capacity(outs.len());
-    for (view, out) in outs {
-        let r = c.call("screenshot", &json!({"view": view, "width": w, "height": h, "source": "model"}), limit).await;
-        got.push(match r { Ok(r) if !client::is_error(&r) => keep(&r, out), _ => None });
+    let mut got = vec![None; outs.len()];
+    for ((view, out), got) in outs.iter().zip(&mut got) {
+        match c.call("screenshot", &json!({"view": view, "width": w, "height": h, "source": "model"}), left()).await {
+            Ok(r) if !client::is_error(&r) => *got = keep(&r, out),
+            Err(CallErr::Timeout) => return One::Stalled,
+            Err(CallErr::Exited(why)) => { eprintln!("viewer_render: SolidCraft ended while it drew {}: {}", src.display(), why.trim()); break }
+            _ => {}
+        }
     }
     One::Views(got)
 }
@@ -107,8 +113,8 @@ async fn views_within(cli: &Path, env: &[(&'static str, OsString)], src: &Path, 
     if outs.len() > 1 {
         match in_one(cli, env, src, &outs, w, h, limit).await {
             One::Views(v) => got = v,
-            // every `snapshot` would import the same file under the same limit
-            One::Stalled => return Err(format!("solidcraft-cli did not open the file within {} s and was stopped", limit.as_secs())),
+            // every `snapshot` would import and draw the same file under the same limit
+            One::Stalled => return Err(format!("solidcraft-cli did not open and draw the file within {} s and was stopped", limit.as_secs())),
         }
     }
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_VIEWS));
@@ -147,13 +153,13 @@ while IFS= read -r line; do
   case "$line" in
     *'"initialize"'*) c='{"type":"text","text":"hi"}';;
     *'"name":"open"'*) [ -f "$S/die" ] && exit 3; [ -f "$S/stall" ] && exec sleep 60; c='{"type":"text","text":"{}"}';;
+    *'"view":"front"'*) [ -f "$S/hang" ] && { echo hangs >> "$S/log"; exec sleep 60; }; [ -f "$S/die_drawing" ] && exit 3; c='{"type":"image","data":"'$P'"}';;
     *'"view":"top"'*) if [ -f "$S/no_top" ]; then printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[]}}\n' "$id"; continue; fi; c='{"type":"image","data":"'$P'"}';;
     *) c='{"type":"image","data":"'$P'"}';;
   esac
   printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[%s]}}\n' "$id" "$c"
 done
 echo ended >> "$S/log"
-[ -f "$S/linger" ] && exec sleep 60
 "#;
     /// The four views with `fault` on: the answer, and what the stand-in logged.
     async fn draw(fault: &str, limit: Duration) -> (Result<Vec<String>, String>, Vec<String>) {
@@ -170,12 +176,13 @@ echo ended >> "$S/log"
             assert!(paths.iter().all(|p| is_png(Path::new(p))));
         }
         let log = || std::fs::read_to_string(d.join("log")).unwrap().lines().map(String::from).collect::<Vec<_>>();
-        // the program ends on its own time, after the answer
-        if !matches!(fault, "die" | "stall") { for _ in 0..400 { if log().iter().any(|l| l == "ended") { break } tokio::time::sleep(Duration::from_millis(10)).await; } }
+        // the answer is there before the program is even told to end (this runtime has one thread: nothing else ran in between)
+        if fault.is_empty() { assert_eq!(log(), ["mcp"], "the answer waited for the program's end"); }
+        if matches!(fault, "" | "no_top") { for _ in 0..400 { if log().iter().any(|l| l == "ended") { break } tokio::time::sleep(Duration::from_millis(10)).await; } }
         (r, log())
     }
     #[tokio::test]
-    async fn four_views_open_the_file_in_one_program_that_ends_by_itself() {
+    async fn four_views_open_the_file_in_one_program_that_ends_by_itself_after_the_answer() {
         let (r, log) = draw("", LIMIT).await; r.unwrap();
         assert_eq!(log, ["mcp", "ended"]);
     }
@@ -190,14 +197,18 @@ echo ended >> "$S/log"
         assert_eq!(log.iter().filter(|l| *l == "snapshot").count(), 4);
     }
     #[tokio::test]
-    async fn nobody_waits_for_a_program_that_works_on_after_its_input_has_ended() {
-        let t = std::time::Instant::now();
-        let (r, log) = draw("linger", LIMIT).await; r.unwrap();
-        assert_eq!(log, ["mcp", "ended"]); assert!(t.elapsed() < CLOSE, "{:?}", t.elapsed());
+    async fn a_program_that_dies_while_drawing_leaves_the_other_views_to_snapshots() {
+        let (r, log) = draw("die_drawing", LIMIT).await; r.unwrap();
+        assert_eq!(log.iter().filter(|l| *l == "snapshot").count(), 3); assert!(!log.contains(&"snapshot-of iso".into()), "{log:?}");
+    }
+    #[tokio::test]
+    async fn a_program_that_hangs_at_a_picture_gets_no_second_round() {
+        let (r, log) = draw("hang", Duration::from_secs(4)).await;
+        assert!(r.unwrap_err().contains("did not open and draw the file within 4 s")); assert_eq!(log, ["mcp", "hangs"]);
     }
     #[tokio::test]
     async fn a_file_that_cannot_be_opened_in_time_is_not_imported_four_times_more() {
         let (r, log) = draw("stall", Duration::from_millis(400)).await;
-        assert!(r.unwrap_err().contains("did not open the file within")); assert_eq!(log, ["mcp"]);
+        assert!(r.unwrap_err().contains("did not open and draw the file within")); assert_eq!(log, ["mcp"]);
     }
 }
