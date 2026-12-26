@@ -7,6 +7,7 @@
 //! Triggers: policy.rs. Tool: `design_review {scope}`.
 pub mod checks;
 pub mod fresh;
+pub mod kept;
 pub mod judged;
 pub mod markers;
 pub mod stockdrc;
