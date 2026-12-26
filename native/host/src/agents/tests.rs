@@ -778,13 +778,13 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
          LOCK='{}'\n\
          CONFLICT='{}'\n\
          if [ -n \"$res\" ]; then\n\
-           if [ -f \"$LOCK\" ]; then\n\
+           if [ -f \"$LOCK\" ] && kill -0 \"$(cat \"$LOCK\")\" 2>/dev/null; then\n\
              echo \"conflict pid=$$\" >> \"$CONFLICT\"\n\
              echo \"ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread $res already has an active writer\" >&2\n\
              exit 1\n\
            fi\n\
            case \"$last\" in *slow*)\n\
-             trap 'sleep 1; rm -f \"$LOCK\"; exit 0' TERM\n\
+             trap 'while [ -f \"$LOCK.hold\" ]; do sleep 0.05; done; sleep 0.3; rm -f \"$LOCK\"; exit 0' TERM\n\
              echo $$ > \"$LOCK\"\n\
              echo '{{\"type\":\"thread.started\",\"thread_id\":\"'\"$res\"'\"}}'\n\
              echo '{{\"type\":\"item.delta\",\"text\":\"working again\"}}'\n\
@@ -810,35 +810,44 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
     let from = len(&hub).await;
     let d0 = ag.stats.deltas.load(Relaxed);
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"first turn"})).await;
-    let end = Instant::now() + Duration::from_secs(30);
+    let end = Instant::now() + Duration::from_secs(60);
     while (ag.stats.deltas.load(Relaxed) == d0 || !lock.exists()) && Instant::now() < end {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(lock.exists(), "first codex turn never acquired writer lock");
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"steer while locked"})).await;
-    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    let ev = until(&hub, from, 60, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
     assert!(ev.iter().any(|e| turn_is(e, "completed")), "steered turn must complete: {ev:?}");
     assert!(!ev.iter().any(|e| turn_is(e, "failed")), "must not fail: {ev:?}");
     assert!(!conflict.exists(), "resume started before stopped process released its writer lock: {:?}", std::fs::read_to_string(&conflict));
     assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "must succeed on first resume spawn without needing retries");
 
     // Also verify explicit interrupt returns immediately (non-blocking Stop button) while the next turn still waits for lock release.
-    let from2 = len(&hub).await;
-    let d1 = ag.stats.deltas.load(Relaxed);
-    rpc(&hub, "turn.start", json!({"thread":T1,"text":"slow again"})).await;
-    let end = Instant::now() + Duration::from_secs(30);
-    while (ag.stats.deltas.load(Relaxed) == d1 || !lock.exists()) && Instant::now() < end {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    // The old process cleans up for as long as `hold` is there, and the hub kills it 2 s after Stop. An interrupt that waits for its end answers when it is dead,
+    // every time; one that does not wait finds it alive, but for the odd round in which a slow box took over 2 s to answer.
+    // (killed before it removed its lock, it holds none: the stand-in's lock counts only while its writer lives)
+    let hold = sd.join("writer.lock.hold"); let (mut from2, mut rounds, mut lives) = (0, 0, false);
+    while !lives && rounds < 5 {
+        rounds += 1; from2 = len(&hub).await;
+        let d1 = ag.stats.deltas.load(Relaxed);
+        rpc(&hub, "turn.start", json!({"thread":T1,"text":"slow again"})).await;
+        let end = Instant::now() + Duration::from_secs(60);
+        while (ag.stats.deltas.load(Relaxed) == d1 || !lock.exists()) && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(lock.exists(), "restarted slow turn never acquired writer lock");
+        std::fs::write(&hold, "").unwrap(); let old: u32 = std::fs::read_to_string(&lock).unwrap().trim().parse().unwrap();
+        rpc(&hub, "turn.interrupt", json!({"thread":T1})).await;
+        lives = crate::plat::proc::alive(old);
+        if !lives { let _ = std::fs::remove_file(&lock); } // (the next round waits for a new one)
+        std::fs::remove_file(&hold).unwrap();
     }
-    assert!(lock.exists(), "restarted slow turn never acquired writer lock");
-    let t_int = Instant::now();
-    rpc(&hub, "turn.interrupt", json!({"thread":T1})).await;
-    assert!(t_int.elapsed() < Duration::from_millis(900), "turn.interrupt must not stall waiting for SIGTERM cleanup: {:?}", t_int.elapsed());
+    assert!(lives, "turn.interrupt must not stall waiting for SIGTERM cleanup");
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"resume right after interrupt"})).await;
-    let ev2 = until(&hub, from2, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    let ev2 = until(&hub, from2, 60, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
     assert!(ev2.iter().any(|e| turn_is(e, "completed")), "resume after interrupt must complete: {ev2:?}");
     assert!(!conflict.exists(), "resume after interrupt started before stopped process released its writer lock: {:?}", std::fs::read_to_string(&conflict));
-    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 4);
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 3 + rounds);
     ag.shutdown();
 }
 /// #2382: safety-net bounded retry when `codex exec resume` still hits a transient `"already has an active writer"`
