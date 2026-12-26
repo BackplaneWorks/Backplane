@@ -569,10 +569,9 @@ pub fn is_live_non_zombie(pid: &str) -> bool {
         .is_ok_and(|s| s.success());
     if !ok { return false; }
     #[cfg(target_os = "linux")]
-    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        if let Some((_, rest)) = stat.rsplit_once(')') {
-            if rest.trim_start().starts_with('Z') { return false; }
-        }
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => if stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])) { return false; },
+        Err(_) => return false, // cleared away since the question above
     }
     #[cfg(target_os = "macos")]
     if let Ok(o) = std::process::Command::new("ps").args(["-o", "state=", "-p", pid]).output() {

@@ -97,21 +97,8 @@ fn text(body: &Value) -> String { body["$content"][0]["text"].as_str().unwrap().
 }
 
 #[cfg(unix)]
-fn proc_gone(pid: u32) -> bool {
-    if !crate::agents::proc::alive(pid) { return true }
-    // On Linux containers without a PID-1 zombie reaper, a killed grandchild stays a 'Z' zombie
-    // (kill(pid, 0) == 0 even though the process is already dead).
-    #[cfg(target_os = "linux")]
-    if let Ok(s) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        if let Some((_, rest)) = s.rsplit_once(')') {
-            if rest.trim_start().starts_with('Z') { return true }
-        }
-    }
-    false
-}
-
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")] async fn browser_idle_reap_and_stop_kill_entire_process_group() {
+    use crate::agents::proc::gone as proc_gone;
     let d = crate::plat::tmp::dir("br-reap");
     let pidf = d.join("helper.pid");
     let kidf = d.join("chrome.pid");

@@ -1049,6 +1049,20 @@ pub fn terminate(pid: u32, grace: std::time::Duration) {
 /// Whether a process is still there (kill 0): for tests that check nothing is left.
 pub fn alive(pid: u32) -> bool { crate::plat::proc::alive(pid) }
 
+/// Whether a process has ended, for tests. One that nobody has waited for yet counts as ended (`Z`; a killed grandchild stays so in a container
+/// whose PID 1 waits for nobody), and so does one that is cleared away right between the two questions (`X`, or no stat file any more).
+#[cfg(all(test, unix))]
+pub fn gone(pid: u32) -> bool {
+    if !alive(pid) { return true }
+    #[cfg(target_os = "linux")]
+    return match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(s) => s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])),
+        Err(_) => !alive(pid),
+    };
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 #[cfg(test)]
 pub(in crate::agents) mod tests {
     #[test] fn agents_get_the_temp_folder_the_hub_was_given() {
