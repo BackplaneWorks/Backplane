@@ -157,6 +157,9 @@ pub(super) async fn post(b: &Arc<Bots>, th: &str, a: Value) -> (bool, Value) { b
     let ls = rpc(&hub, "swarm.list", json!({"project":"p1"})).await; assert_eq!(ls["result"]["swarms"][0]["state"], "done");
 }
 
+/// Nothing moved for this long: stuck, not slow. The whole test may take longer: on a box with slow disk syncs its 16 tasks took up to 37 s, and
+/// up to 14 s went by without one ending, with no deadlock (400 runs).
+const STUCK: std::time::Duration = std::time::Duration::from_secs(60);
 /// Regression for the overnight AB-BA deadlock between `bots.world` and `agents.work_lock`:
 /// - `room_post` with `tags: ["claim"]` used to call `inbox.claim` (`agents.work_lock`) while holding `bots.world`.
 /// - `locks_tick` / `tool_lock_release` / `work_end` used to call `lock_tell` / `work_tell` (`inbound` -> mailroom -> `bots.world`) while holding `agents.work_lock`.
@@ -186,7 +189,7 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
             b2.tool_call("t1", "room_post", &json!({"room":"r1","text":"claiming a.rs","tags":["claim"],"files":["a.rs"]})).await
         });
         // Wait until the room_post commits RoomPosted and reaches finish_claim (blocked on work_lock).
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(STUCK, async {
             loop {
                 if let Ok(w) = tokio::time::timeout(std::time::Duration::from_millis(200), bots.world()).await {
                     if w.room_lines.get("r1").map_or(false, |v| !v.is_empty()) { break }
@@ -195,7 +198,7 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
             }
         }).await.expect("bots.world() must remain acquirable while room_post claim waits on agents.work_lock");
         drop(held_work);
-        let (ok, r) = tokio::time::timeout(std::time::Duration::from_secs(5), claim_task).await.expect("claim task finishes").unwrap();
+        let (ok, r) = tokio::time::timeout(STUCK, claim_task).await.expect("claim task finishes").unwrap();
         assert!(ok && r["claim"]["state"] == "held", "claim succeeded: {r}");
     }
 
@@ -208,17 +211,17 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
         let ag2 = ag.clone();
         let rel_task = tokio::spawn(async move { ag2.tool_lock_release("t1", &json!({"name":"shared-lk"})).await });
         // Give rel_task time to complete the lock transition, drop work_lock, and park on bots.world inside lock_tell.
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(STUCK, async {
             loop {
                 if ag.lock_of("t2").await.map_or(false, |(_, l)| l.owner() == "t2" && l.ready) { break }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }).await.expect("lock transition must commit even while bots.world is held");
         // Now verify work_lock is free while bots.world is still held!
-        let _wl = tokio::time::timeout(std::time::Duration::from_secs(2), ag.work_lock.lock()).await.expect("agents.work_lock must be released before lock_tell waits on bots.world");
+        let _wl = tokio::time::timeout(STUCK, ag.work_lock.lock()).await.expect("agents.work_lock must be released before lock_tell waits on bots.world");
         drop(_wl);
         drop(held_bots);
-        let (ok, r) = tokio::time::timeout(std::time::Duration::from_secs(5), rel_task).await.expect("release task finishes").unwrap();
+        let (ok, r) = tokio::time::timeout(STUCK, rel_task).await.expect("release task finishes").unwrap();
         assert!(ok && r["released"] == true, "{r}");
     }
 
@@ -242,16 +245,25 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
                 a.locks_tick().await;
             });
         }
-        while let Some(res) = js.join_next().await { res.unwrap(); }
+        while !js.is_empty() {
+            match tokio::time::timeout(STUCK, js.join_next()).await {
+                Ok(r) => r.unwrap().unwrap(),
+                Err(_) => panic!("concurrent claims and lock releases must not deadlock: {} of 16 are left and none ended for {STUCK:?}", js.len()),
+            }
+        }
     };
-    // Windows git snapshots and NTFS fsync across 16 concurrent claims + lock releases can exceed 15s without deadlocking.
-    let stress_budget = std::time::Duration::from_secs(if cfg!(windows) { 90 } else { 15 });
-    tokio::time::timeout(stress_budget, stress).await.expect("concurrent claims and lock releases must not deadlock");
+    stress.await;
     // 4. Verify zero-I/O `ping_writer` answers with the current log length without appending.
-    let before_ping = hub.store.len() as u64;
-    let pinged = tokio::time::timeout(std::time::Duration::from_secs(2), hub.ping_writer()).await.expect("ping_writer answers").unwrap();
-    assert_eq!(pinged, before_ping);
-    assert_eq!(hub.store.len() as u64, before_ping);
+    //    What the claims set going may still log a line meanwhile, so ping until the log was still around one: a ping that appended would never see that.
+    let mut still = false;
+    for _ in 0..600 {
+        let before = hub.store.len() as u64;
+        let pinged = tokio::time::timeout(STUCK, hub.ping_writer()).await.expect("ping_writer answers").unwrap();
+        let after = hub.store.len() as u64; assert!(before <= pinged && pinged <= after, "{before} <= {pinged} <= {after}");
+        if before == after { still = true; break }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(still, "a ping adds nothing to the log");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
