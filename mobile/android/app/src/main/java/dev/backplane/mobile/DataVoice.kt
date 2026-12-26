@@ -72,6 +72,8 @@ object DataVoice {
     private fun uploaded(tid: String, n: Int, over: Boolean) {
         if (n > 0) { lost.add(tid); sendOnEnd.remove(tid) } // a message held to talk stays in the draft
         if (over) ended(tid)
+        // always on: the hub starts it again a second after a session's end (`audio`); if not, and it is not paused, it was switched off elsewhere
+        if (over && always) scope.launch { delay(3000); if (always && !recorder.active && alwaysPaused.isEmpty()) always = false }
         if (n > 0 && !views.containsKey(tid)) show(tid, JSONObject().put("on", false)) else redraw(tid)
         if (!on(tid)) sendHeld(tid)
     }

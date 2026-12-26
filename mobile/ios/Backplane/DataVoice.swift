@@ -143,6 +143,8 @@ final class VoiceModel {
         if n > 0 { lost.insert(thread); sendsOnEnd.remove(thread) } // a message held to talk stays in the draft
         if finishing == thread { finishing = nil }
         if !recorder.active, active == thread { active = nil }
+        // always on: the hub starts it again a second after a session's end (`audio`); if not, and it is not paused, it was switched off elsewhere
+        if over, always { Task { try? await Task.sleep(for: .seconds(3)); if always, !recorder.active, alwaysPaused.isEmpty { always = false } } }
         if views[thread]?.on != true { sendHeld(thread) }
     }
     /// Hold-to-talk let go: the session ended with its last words written and all the sound arrived; the draft goes, with the undo window.
