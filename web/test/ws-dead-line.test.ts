@@ -1,0 +1,89 @@
+import { afterEach, beforeEach, expect, jest, setSystemTime, test } from "bun:test";
+import { HubClient } from "../src/ws";
+
+class FakeSocket extends EventTarget {
+  static readonly OPEN = 1;
+  static all: FakeSocket[] = [];
+  readyState = 1;
+  binaryType = "";
+  sent: string[] = [];
+  constructor(public url: string) { super(); FakeSocket.all.push(this); }
+  send(text: string): void { this.sent.push(text); }
+  close(): void { /* a dead line: the close event does not come */ }
+  hear(frame: object): void { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) })); }
+}
+
+const saved: Record<string, unknown> = {};
+let win: EventTarget & Record<string, unknown>;
+let doc: EventTarget & { hidden: boolean };
+let hub: HubClient;
+let t = 0;
+
+/** Lets `ms` go by, the clock with it; `each` runs every second. */
+async function wait(ms: number, each?: (second: number) => void): Promise<void> {
+  for (let i = 1; i <= ms / 1000; i++) {
+    setSystemTime(new Date((t += 1000)));
+    jest.advanceTimersByTime(1000);
+    each?.(i);
+    for (let k = 0; k < 5; k++) await Promise.resolve();
+  }
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  setSystemTime(new Date((t = 1_800_000_000_000)));
+  win = Object.assign(new EventTarget(), {
+    location: { protocol: "https:", host: "hub.test", replace: () => {} },
+    setTimeout: (f: () => void, ms: number) => setTimeout(f, ms), clearTimeout: (id: Timer) => clearTimeout(id), setInterval: (f: () => void, ms: number) => setInterval(f, ms),
+  });
+  doc = Object.assign(new EventTarget(), { hidden: false });
+  const fakes: Record<string, unknown> = { window: win, document: doc, WebSocket: FakeSocket, fetch: async () => new Response("ok") };
+  for (const k in fakes) { saved[k] = (globalThis as Record<string, unknown>)[k]; (globalThis as Record<string, unknown>)[k] = fakes[k]; }
+  FakeSocket.all = [];
+  hub = new HubClient();
+  hub.connect();
+  FakeSocket.all[0].hear({ t: "hello" });
+});
+afterEach(() => {
+  hub.disconnect();
+  for (const k in saved) (globalThis as Record<string, unknown>)[k] = saved[k];
+  setSystemTime();
+  jest.useRealTimers();
+});
+
+test("a line that is heard every 15 s is left alone", async () => {
+  await wait(180_000, (s) => { if (s % 15 === 0) FakeSocket.all[0].hear({ t: "hb" }); });
+  expect(FakeSocket.all).toHaveLength(1);
+  expect(FakeSocket.all[0].sent).toHaveLength(0);
+});
+
+test("a line that died without a close is replaced, and its open calls fail so that they can be sent again", async () => {
+  let failed = "";
+  await wait(28_000);
+  hub.rpc("message.send", {}).catch((e) => { failed = String(e.message); });
+  await wait(19_000);
+  expect(failed).toBe("Connection closed");
+  expect(FakeSocket.all).toHaveLength(2);
+  FakeSocket.all[1].hear({ t: "hello" });
+  expect(hub.getState()).toBe("connected");
+  // the old socket's late close does not take the new one with it
+  FakeSocket.all[0].dispatchEvent(Object.assign(new Event("close"), { code: 1006 }));
+  await wait(3_000);
+  expect(FakeSocket.all).toHaveLength(2);
+  expect(hub.getState()).toBe("connected");
+});
+
+test("back at the page after a sleep the line is asked at once, and kept when it answers", async () => {
+  setSystemTime(new Date((t += 3_600_000)));
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all[0].sent).toHaveLength(1);
+  FakeSocket.all[0].hear({ t: "hb" });
+  await wait(10_000);
+  expect(FakeSocket.all).toHaveLength(1);
+});
+
+test("a big scene on its way is not taken for silence", async () => {
+  hub.rpc("kicad.blood.scene", {}, 120_000).catch(() => {});
+  await wait(90_000);
+  expect(FakeSocket.all).toHaveLength(1);
+});
