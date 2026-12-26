@@ -323,6 +323,7 @@ export interface PickHit {
 
 export interface Plot2DCallbacks {
   onMarkup?: PostMarkup;
+  markupKey?: () => string;
   onPick?: (hit: PickHit | null) => void;
   onUserMove?: () => void;
   onToolPointer?: (ev: ToolPointerEvent) => void;
@@ -340,6 +341,7 @@ function rgbCss(color: number, alpha: number): string {
 
 export class Plot2DViewer {
   private markup?:Redline;
+  dockMarkup(toolbar?: HTMLElement) { this.markup?.dock(toolbar); }
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private layerCanvas: HTMLCanvasElement;
@@ -404,7 +406,7 @@ export class Plot2DViewer {
     this.layerCtx = lctx;
 
     if(cbs.onMarkup)this.markup=new Redline(this.canvas,()=>({
-      key:this.frame?.key??"",size:[this.canvas.clientWidth,this.canvas.clientHeight],
+      key:cbs.markupKey?.()??this.frame?.key??"",size:[this.canvas.clientWidth,this.canvas.clientHeight],
       scale:this.scale*1000,center:[this.cx/1000,this.cy/1000],light:this.lightTheme,...this.masks,
       off:this.masks.off>>>0,dim:this.masks.dim>>>0
     }),()=>this.scheduleDraw(),cbs.onMarkup);
@@ -1575,7 +1577,7 @@ export class Plot2DViewer {
     this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
 
     // In interactive tool modes, left-button drives the active EDA tool; middle/right button pans.
-    if (this.toolMode !== "pan" && ev.button === 0 && this.pointers.size === 1) {
+    if (!this.markup?.drawing && this.toolMode !== "pan" && ev.button === 0 && this.pointers.size === 1) {
       this.toolDragging = true;
       this.dragStart = null;
       this.emitToolPointer("down", ev);
@@ -1684,7 +1686,7 @@ export class Plot2DViewer {
     if (this.pointers.size < 2) this.pinchStart = null;
     if (this.pointers.size === 0) this.dragStart = null;
 
-    if (wasClick) {
+    if (wasClick && !this.markup?.drawing) {
       const rect = this.canvas.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;

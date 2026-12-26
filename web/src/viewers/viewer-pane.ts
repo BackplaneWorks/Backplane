@@ -1534,6 +1534,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     kicadEditor?.destroy();
     kicadEditor = null;
     liveFrame = null;
+    activePlotKey = "";
     clearTimeout(sceneReload);
     plot2d?.destroy();
     plot2d = null;
@@ -1583,6 +1584,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       };
       kicadEditor?.destroy();
       kicadEditor = new Ctor({
+        dockMarkup: bar => targetPlot.dockMarkup(bar),
         hub: api.hub,
         getRoot: () => filesInfo.root || "",
         getPath: () => activeKicadDocPath(),
@@ -1905,6 +1907,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       }
     } else if (page === "board" || page === "schematic" || page === "gerbers") {
       plot2d = new Plot2DViewer(stage, {
+        markupKey: () => activePlotKey,
         onMarkup: page==="gerbers" ? undefined : payload=>api.hub.rpc("viewer.redline",{thread:threadId,...payload}),
         onPick: (hit) => {
           if (hit && liveFrame && kicadEditor?.hasScene()) {
@@ -2065,6 +2068,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     setBanner(frame.note, frame.warn);
 
     if (plot2d) {
+      // Redline uses the hub's watched plot even when the editor draws a local blood: scene.
+      activePlotKey = frame.key;
       if (liveFrame && kicadEditor?.hasScene() && !key.includes("|diff\n")) {
         // The design changed (an agent, another machine): show it through the live scene, whose items
         // the editor acts on, instead of a plot that numbers them otherwise.
@@ -2073,7 +2078,6 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         return;
       }
       liveFrame = null;
-      activePlotKey = frame.key;
       plot2d.setFrame(frame);
       const present = plot2d.presentMask();
       if (present !== layerPresent && isLayerPage(page)) {

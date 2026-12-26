@@ -148,6 +148,7 @@ export interface KicadEditorCallbacks {
   onViolationsChange?: (pins: ViolationPin[]) => void;
   onLeasesChange?: (leases: CoeditLeaseOverlay[]) => void;
   onOpenSheet?: (sheetFile: string) => void;
+  dockMarkup?: (toolbar?: HTMLElement) => void;
   onOpen3D?: () => void;
   onFixViolation?: (v: KicadEditorViolation) => void;
   onSceneReloaded?: (scene: BloodSceneSnapshot, rawFfi?: unknown) => void;
@@ -828,6 +829,7 @@ export class KicadWebEditor {
     window.removeEventListener("backplane:review-focus", this.onReviewFocusBound);
     this.unsubHubFrame?.();
     this.unsubHubFrame = null;
+    this.cb.dockMarkup?.();
     this.root.remove();
   }
 
@@ -1253,7 +1255,7 @@ export class KicadWebEditor {
     // A key belongs to the design only while the person is on it: Backspace elsewhere on the page
     // must not delete the selected part.
     const pane = this.root.parentElement;
-    if (e.defaultPrevented || !pane || !(pane.matches(":hover") || pane.contains(document.activeElement))) return;
+    if (e.defaultPrevented || !pane || pane.classList.contains("bp-mark-active") || !(pane.matches(":hover") || pane.contains(document.activeElement))) return;
     if (e.key === "Enter" && this.draftPoints.length >= 2) {
       e.preventDefault();
       this.commitDraftPolyline();
@@ -1480,6 +1482,7 @@ export class KicadWebEditor {
       });
       this.topBar.appendChild(btn);
     }
+    this.cb.dockMarkup?.(this.topBar);
   }
 
   private renderLeaseBar(): void {
