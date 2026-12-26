@@ -19,6 +19,10 @@ final class VoiceRecorder {
     /// This recording's way to the hub; there while its last words are still on their way.
     private var up: VoiceUpload?
     private(set) var thread = ""
+    /// What it records, or still sends, is always-on's, not a dictation the person started.
+    private(set) var always = false
+    /// The hub ended the session of `up`, or never began one: when another recording takes its place it has nothing more to say.
+    private var over = false
     /// The microphone is off and what it heard is still on its way.
     var sending: Bool { !active && up != nil }
     private var link = ""
@@ -30,12 +34,12 @@ final class VoiceRecorder {
 
     // the press: ask for the microphone the first time, then record at once. `tell` tells the hub of the stop, with the last of the sound: told at once,
     // it closes the sound a few seconds later and a slow line loses the rest
-    func begin(link: String, thread: String, tell: @escaping @MainActor () -> Void) async -> Start {
+    func begin(link: String, thread: String, always: Bool, tell: @escaping @MainActor () async -> Void) async -> Start {
         if active { return .ok }
         guard await Self.permission() else { return .refused }
         if active { return .ok }
         self.link = link
-        self.thread = thread
+        self.thread = thread; self.always = always
         active = true
         started = Date()
         upload(tell)
@@ -75,7 +79,7 @@ final class VoiceRecorder {
         }
     }
 
-    private func upload(_ tell: @escaping @MainActor () -> Void) {
+    private func upload(_ tell: @escaping @MainActor () async -> Void) {
         let thread = thread
         weak var mine: VoiceUpload?
         let u = VoiceUpload(post: { [weak self] q, b in
@@ -91,7 +95,8 @@ final class VoiceRecorder {
             if self.up === mine { self.up = nil; self.micOff() }
             self.onDone?(thread, lost, over)
         })
-        mine = u; up = u
+        if over, let up { targets[ObjectIdentifier(up)] = nil; up.drop() }
+        mine = u; up = u; over = false
         u.start()
     }
     /// Where each upload goes (one may still send its last words while the next records).
@@ -101,7 +106,7 @@ final class VoiceRecorder {
     @discardableResult func address(path: String) -> Bool {
         guard let up, let target = Self.target(link, path) else { return false }
         if let has = targets[ObjectIdentifier(up)] { return has.url == target.url }
-        targets[ObjectIdentifier(up)] = target
+        targets[ObjectIdentifier(up)] = target; self.path = path
         up.address()
         return true
     }
@@ -118,8 +123,25 @@ final class VoiceRecorder {
     // the session is over (the hub ended it, an error): nothing more to send
     func gone() {
         micOff()
+        over = true
         up?.tell = nil
         up?.close()
+    }
+    /// The connection to the hub is gone, and the session with it: no more waiting for a request on its way, and no word from it later.
+    func drop() {
+        micOff()
+        if let up { old = over || targets[ObjectIdentifier(up)] == nil ? nil : path; targets[ObjectIdentifier(up)] = nil; up.tell = nil; up.drop() }
+        up = nil
+    }
+    /// Where the session of the newest upload is, and that of the one a lost connection left behind (taken once).
+    private var path = "", old: String?
+    func takeOld() -> String? { defer { old = nil }; return old }
+    /// An empty request to a session's address on the hub as it is reached now: is it still there?
+    static func there(_ link: String, _ path: String, _ query: String) async -> Bool {
+        guard let to = target(link, path) else { return false }
+        // a kept connection may have died with the line: not long on one, and once more on a new one
+        for _ in 0..<2 { if case .got(let status, _) = await post(to.url, to.token, query, Data(), patience: 4) { return status == 200 } }
+        return false
     }
     private func micOff() {
         timer?.invalidate(); timer = nil
@@ -138,9 +160,9 @@ final class VoiceRecorder {
         if active, let up, targets[ObjectIdentifier(up)] == nil, Date().timeIntervalSince(started) > 8 { gone(); onOff?() }
     }
 
-    private static func post(_ to: URL, _ token: String?, _ query: String, _ body: Data) async -> VoiceUpload.Answer {
+    private static func post(_ to: URL, _ token: String?, _ query: String, _ body: Data, patience: TimeInterval = 30) async -> VoiceUpload.Answer {
         guard let u = URL(string: to.absoluteString + query) else { return .broke(sent: false) }
-        var req = URLRequest(url: u, timeoutInterval: 30)
+        var req = URLRequest(url: u, timeoutInterval: patience)
         req.httpMethod = "POST"
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }

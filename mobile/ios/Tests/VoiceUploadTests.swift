@@ -83,5 +83,29 @@ for (n, want) in [(6000, 0), (64_000, 64_000)] {
     u.add(Data(count: n)); u.address(); u.start(); await life(1); u.close(); await one(u) { lost != nil }
     check(lost == want, "the hub ends the session with \(n) waiting", lost ?? -1) }
 }
+// the connection is gone: a request that a dead line swallowed comes back much later, and nobody hears of it
+for (ended, late) in [(true, VoiceUpload.Answer.broke(sent: true)), (false, .broke(sent: true)), (true, .got(status: 404, has: nil))] {
+    job { var said = 0, requests = 0, back = false
+    let u = VoiceUpload(patience: .init(deaf: 0, again: 0.02), post: { _, _ in requests += 1; await withCheckedContinuation { k in DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { k.resume() } }; back = true; return late }, tell: { said += 1 }, off: { said += 1 }, done: { _, _ in said += 1 })
+    u.add(sound(2)); u.address(); if ended { u.end() }; u.start(); while requests == 0 { await life(0.02) }; let before = said; u.drop(); await one(u) { back }; await life(1.5)
+    check(back && requests == 1 && said == before, "an upload let go says nothing later, ended \(ended)", (requests, said, before)) }
+}
+do { // always-on starts again when the hub has no session for this phone and no last words are on their way
+    var s = HubSession(); check(s.free(sending: false) && !s.free(sending: true), "last words on their way")
+    s.view("a", on: true); s.view("b", on: false); check(!s.free(sending: false), "another thread's view"); s.view("a", on: false); check(s.free(sending: false), "its own view")
+    s.view("a", on: true); s.view("a", on: false); s.view("b", on: true); check(!s.free(sending: false), "it went to another thread");
+    check(s.ask == nil, "nothing to ask"); s.gone(); check(!s.free(sending: false) && s.ask == "b", "the hub may still have it")
+    s.asked("b", on: true); s.asked("a", on: false); check(!s.free(sending: false), "still on"); s.asked("b", on: false); check(s.free(sending: false) && s.ask == nil, "the hub ended it")
+    s.gone(); check(s.free(sending: false), "there was none"); s.view("c", on: true); s.asked("c", on: false); check(s.ask == nil && !s.free(sending: false), "a new one, on this connection")
+}
+do { // the last request waits until the hub has the stop
+    var order: [String] = [], over = false
+    let u = VoiceUpload(post: { q, _ in order.append(q.hasSuffix("&end=1") ? "end" : "sound"); return .got(status: 200, has: 6400) }, tell: { order.append("stop"); await life(0.3); order.append("told") }, off: {}, done: { _, _ in over = true })
+    u.add(sound(0.2)); u.end(); u.address(); u.start(); await one(u) { over }; check(order == ["stop", "told", "end"], "the stop before the end", order)
+}
+// back after a lost connection: the phone stops its own old session, and nobody else's
+for (there, want) in [(true, ["&at=4000000000", "stop", "&at=4000000000&end=1"]), (false, ["&at=4000000000"])] {
+    var did: [String] = []; await HubSession.endOld(post: { did.append($0); return there }, stop: { did.append("stop") }); check(did == want, "its old session, there \(there)", did)
+}
 for j in jobs { await j.value }
 print("\(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

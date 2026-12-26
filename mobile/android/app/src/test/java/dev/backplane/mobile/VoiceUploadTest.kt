@@ -2,6 +2,8 @@ package dev.backplane.mobile
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -93,6 +95,28 @@ class VoiceUploadTest {
         for ((n, want) in listOf(6000 to 0, 64_000 to 64_000)) {
             val done = CountDownLatch(1); var lost = -1; val u = VoiceUpload({ _, _, _ -> Thread.sleep(50); VoiceUpload.Answer.Broke(false) }, {}, {}, { l, _ -> lost = l; done.countDown() }, again = 20)
             u.add(ByteArray(n)); u.address(); u.start(); Thread.sleep(100); u.close(); assertTrue(done.await(3, TimeUnit.SECONDS)); assertEquals(want, lost)
+        }
+    }
+    /** The connection is gone: a request that a dead line swallowed comes back much later, and nobody hears of it. */
+    @Test fun anUploadLetGoSaysNothingLater() = together(*listOf<Pair<Boolean, VoiceUpload.Answer>>(true to VoiceUpload.Answer.Broke(true), false to VoiceUpload.Answer.Broke(true), true to VoiceUpload.Answer.Got(404, null)).map { (ended, late) -> {
+        var said = 0; var requests = 0; val back = CountDownLatch(1)
+        val u = VoiceUpload({ _, _, _ -> requests++; Thread.sleep(300); back.countDown(); late }, { said++ }, { said++ }, { _, _ -> said++ }, deaf = 0, again = 20)
+        u.add(sound(2.0)); u.address(); if (ended) u.end(); u.start(); Thread.sleep(100); u.drop(); assertTrue(u.dropped)
+        assertTrue(back.await(3, TimeUnit.SECONDS)); Thread.sleep(150); assertEquals(1, requests); assertEquals("ended $ended", 0, said)
+    } }.toTypedArray())
+    /** Always-on starts again when the hub has no session for this phone and no last words are on their way. */
+    @Test fun alwaysOnWaitsForTheSessionBefore() {
+        val s = HubSession(); assertTrue(s.free(false)); assertFalse("last words on their way", s.free(true))
+        s.view("a", true); assertFalse(s.free(false)); s.view("b", false); assertFalse("another thread's view", s.free(false)); s.view("a", false); assertTrue(s.free(false))
+        s.view("a", true); s.view("a", false); s.view("b", true); assertFalse("it went to another thread", s.free(false));
+        assertNull(s.ask); s.gone(); assertFalse("the hub may still have it", s.free(false)); assertEquals("b", s.ask)
+        s.asked("b", true); s.asked("a", false); assertFalse(s.free(false)); s.asked("b", false); assertTrue("the hub ended it", s.free(false)); assertNull(s.ask)
+        s.gone(); assertTrue("there was none", s.free(false)); s.view("c", true); assertNull("a new one, on this connection", s.ask); s.asked("c", false); assertFalse(s.free(false))
+    }
+    /** Back after a lost connection: the phone stops its own old session, and nobody else's. */
+    @Test fun onlyItsOwnOldSessionIsStopped() = kotlinx.coroutines.runBlocking {
+        for ((there, want) in listOf(true to listOf("&at=4000000000", "stop", "&at=4000000000&end=1"), false to listOf("&at=4000000000"))) {
+            val did = ArrayList<String>(); HubSession.endOld({ did.add(it); there }) { did.add("stop") }; assertEquals(want, did)
         }
     }
 }

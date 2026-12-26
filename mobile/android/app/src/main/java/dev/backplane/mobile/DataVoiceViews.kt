@@ -63,7 +63,7 @@ internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, press: () -> Uni
 /** Always on: one tap stops it ("● Listening · Stop"), the same to listen again ("Always on · Listen"). */
 @Composable
 internal fun AlwaysPill() {
-    val stops = DataVoice.always; val paused = DataVoice.alwaysPaused.isNotEmpty()
+    val stops = DataVoice.always; val paused = DataVoice.alwaysPaused.isNotEmpty() || DataVoice.alwaysWaits
     Row(Modifier.heightIn(min = 40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (stops) dcs.error else dcs.outlineVariant), dShape).clickable { DataVoice.alwaysToggle() }.padding(horizontal = 8.dp).testTag("voice.always"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         DDot(if (!stops) dcs.outlineVariant else if (paused) dcs.onSurfaceVariant else dcs.error, 8)

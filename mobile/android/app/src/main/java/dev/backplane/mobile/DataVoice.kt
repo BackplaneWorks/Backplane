@@ -52,7 +52,7 @@ object DataVoice {
     private val marks = HashMap<String, Int>()
     /** This session's sends while dictating, and the number of the last edit written, per thread (the hub's `Reader::cut`). */
     private val cuts = HashMap<String, Int>(); private val seqs = HashMap<String, Int>()
-    private val recorder: VoiceRecorder = VoiceRecorder({ th -> scope.launch { redraw(th) } }) { th, lost, over -> scope.launch { uploaded(th, lost, over) } }
+    private val recorder: VoiceRecorder = VoiceRecorder({ th -> scope.launch { redraw(th) } }) { th, lost, over, up -> scope.launch { if (!up.dropped) uploaded(th, lost, over) } }
     /** Threads whose last dictation did not all reach the hub: the strip says so until it is closed or dictation starts again. */
     private val lost = HashSet<String>()
 
@@ -73,7 +73,7 @@ object DataVoice {
         if (n > 0) { lost.add(tid); sendOnEnd.remove(tid) } // a message held to talk stays in the draft
         if (over) ended(tid)
         // always on: the hub starts it again a second after a session's end (`audio`); if not, and it is not paused, it was switched off elsewhere
-        if (over && always) scope.launch { delay(3000); if (always && !recorder.active && alwaysPaused.isEmpty()) always = false }
+        if (over && always) scope.launch { delay(3000); if (always && !alwaysWaits && !recorder.active && alwaysPaused.isEmpty()) always = false }
         if (n > 0 && !views.containsKey(tid)) show(tid, JSONObject().put("on", false)) else redraw(tid)
         if (!on(tid)) sendHeld(tid)
     }
@@ -88,9 +88,10 @@ object DataVoice {
         val tf = DataClient.field(tid)
         val caret = VoiceText.length(tf.text.substring(0, tf.selection.start.coerceIn(0, tf.text.length)))
         marks[tid] = caret; cuts.remove(tid); seqs.remove(tid); if (lost.remove(tid)) views[tid]?.let { show(tid, JSONObject(it.toString()).put("note", "").put("bad", false)) }
-        if (!recorder.start(tid, link, { tellStop(tid) })) { local(tid, Msg.android_mic_failed); return }
+        if (!recorder.start(tid, link, false, { tellStop(tid) })) { local(tid, Msg.android_mic_failed); return }
         scope.launch {
             try {
+                withTimeoutOrNull(6000) { while (askOld()) delay(300) } // it records already; a start beside the old session is refused
                 val path = DataClient.call("voice.start", JSONObject().put("thread", tid).put("draft", tf.text).put("caret", caret)).optString("path")
                 if (path.isEmpty()) recorder.gone() else recorder.address(path)
             } catch (e: Exception) { recorder.gone(); local(tid, e.message ?: Msg.android_dictation_failed) }
@@ -102,13 +103,19 @@ object DataVoice {
         scope.launch { if (!here || !withContext(Dispatchers.IO) { recorder.stop() }) tellStop(tid) else redraw(recorder.thread) }
     }
     /** The hub hears of a stop ("" always on). */
+    /** Always-on's stop, on the upload's own thread: the last request goes when the hub has it (a second at most). A session that ends before the hub knows
+     *  of the stop is started again by the hub, beside the phone's next one. */
+    private fun tellAlwaysStop() { runBlocking { withTimeoutOrNull(1000) { withContext(Dispatchers.Main) { runCatching { DataClient.call("voice.stop") } } } } }
     private fun tellStop(tid: String) { scope.launch { runCatching { DataClient.call("voice.stop", if (tid.isEmpty()) JSONObject() else JSONObject().put("thread", tid)) } } }
     /** The microphone off, the hub knowing it or gone; what was heard still goes. */
     private fun micOff() { scope.launch { val tid = recorder.thread; if (withContext(Dispatchers.IO) { recorder.stop(knows = true) }) redraw(tid) } }
     /** The connection to the hub is gone, and the session with it (the hub ends it when its client goes). */
     fun down() {
-        val tid = recorder.thread; if (!recorder.active && !recorder.sending(tid)) return
-        recorder.gone(); always = false; ended(tid); lost.add(tid); sendOnEnd.remove(tid); views[tid]?.let { show(tid, JSONObject(it.toString()).put("on", false)) }
+        session.gone(); noWait(); always = false
+        val tid = recorder.thread; if (!recorder.active && !recorder.busy) return
+        // always on: nobody may have spoken, and a line that goes for a moment is no news
+        if (!recorder.always) lost.add(tid)
+        recorder.drop(); ended(tid); sendOnEnd.remove(tid); views[tid]?.let { show(tid, JSONObject(it.toString()).put("on", false)) }
     }
     /** A chip, the ask's buttons or the fix field's Save: the hub's action with the draft as it is now. */
     fun act(tid: String, action: String, value: String) {
@@ -139,6 +146,8 @@ object DataVoice {
         val v = r.optJSONObject("view") ?: return
         // asked before the hub had heard of a recording that began meanwhile: its answer does not end that (the hub's own frame or a refused upload does)
         if (!v.optBoolean("on") && recorder.active && recorder.thread == tid) return
+        // the session a lost connection left behind: its end is told to nobody, and the mic button would stop it for ever instead of starting
+        session.asked(tid, v.optBoolean("on")); if (session.ask == tid) return
         view(tid, v)
     }
 
@@ -157,6 +166,9 @@ object DataVoice {
     var always by mutableStateOf(false); private set
     var alwaysWanted by mutableStateOf(false); private set
     var alwaysPaused by mutableStateOf(""); private set
+    /** It listens again once the hub is done with the session before. */
+    var alwaysWaits by mutableStateOf(false); private set
+    private var restart: Job? = null; private val session = HubSession()
     private var openThread = ""; private var resumeAlways = false
     /** What the hub knows of each thread's dictated draft (its `meta` frame), and whether the person typed in it since. */
     private val meta = HashMap<String, JSONObject>(); private val typedIn = HashSet<String>()
@@ -181,17 +193,40 @@ object DataVoice {
         if (r.reply != null && r.tid !in DataClient.replying) DataClient.startReply(r.tid, r.reply)
     }
     /** The app connected: the hub says whether always-on is wanted (its `always` frame starts it). */
-    fun connected() { if (available) scope.launch { runCatching { DataClient.call("voice.always") } } }
+    fun connected() { if (available) scope.launch {
+        recorder.takeOld()?.let { path -> HubSession.endOld({ q -> withContext(Dispatchers.IO) { recorder.there(path, q) } }) { if (session.ask != null) runCatching { DataClient.call("voice.stop") } } }
+        runCatching { DataClient.call("voice.always") }
+    } }
     /** The thread the person has open ("" none): the next message goes there (Bub's chat when none). */
     fun open(tid: String) {
         if (openThread == tid) return; openThread = tid
         if (always) scope.launch { runCatching { DataClient.call("voice.act", JSONObject().put("thread", "").put("action", "voice-target").put("value", tid).put("draft", "")) } }
     }
     fun alwaysStart() {
+        if (DataClient.link == null || recorder.active || alwaysWaits) return
+        if (session.free(recorder.busy)) { alwaysBegin(); return }
+        always = true; alwaysPaused = ""; alwaysWaits = true
+        restart = scope.launch {
+            withTimeoutOrNull(40_000) { // after a stop the hub waits up to 15 s for the last sound, and up to 20 s for its words
+                while (!session.free(recorder.busy)) {
+                    askOld()
+                    if (!session.free(recorder.busy)) delay(if (session.ask == null) 50 else 300)
+                }
+            }
+            alwaysWaits = false; if (recorder.active) always = false else if (always) alwaysBegin()
+        }
+    }
+    /** Is the session that a lost connection left behind still on? */
+    private suspend fun askOld(): Boolean {
+        val t = session.ask ?: return false
+        runCatching { DataClient.call("voice.view", JSONObject().put("thread", t)) }.getOrNull()?.optJSONObject("view")?.let { session.asked(t, it.optBoolean("on")) }
+        return session.ask != null
+    }
+    private fun noWait() { restart?.cancel(); alwaysWaits = false }
+    private fun alwaysBegin() {
         val link = DataClient.link ?: return
-        if (recorder.active) return
         val tid = openThread
-        if (!recorder.start(tid, link, { tellStop("") })) { always = false; return }
+        if (!recorder.start(tid, link, true, { tellAlwaysStop() })) { always = false; return }
         always = true; alwaysPaused = ""; marks[tid] = 0
         scope.launch {
             val path = runCatching { DataClient.call("voice.start", JSONObject().put("thread", tid).put("draft", "").put("caret", 0).put("always", true)).optString("path") }.getOrDefault("")
@@ -200,7 +235,8 @@ object DataVoice {
     }
     /** The pill: stop listening (always-on is muted until pressed again), or listen. */
     fun alwaysToggle() {
-        if (always) { always = false; stop("") } else alwaysStart()
+        if (alwaysWaits) { noWait(); always = false } // the stop before it is told already, or goes with the last words
+        else if (always) { always = false; stop("") } else alwaysStart()
     }
     /** The app went to the background (it stops listening) or came back (it listens again if it was). */
     fun background(away: Boolean) { if (away) { resumeAlways = always; if (always) alwaysToggle() } else if (resumeAlways) { resumeAlways = false; alwaysStart() } }
@@ -215,7 +251,7 @@ object DataVoice {
     fun frame(o: JSONObject) {
         val tid = o.optString("thread")
         when (o.optString("ev")) {
-            "view" -> o.optJSONObject("view")?.let { view(tid, it) }
+            "view" -> o.optJSONObject("view")?.let { session.view(tid, it.optBoolean("on")); view(tid, it) }
             "level" -> level = o.optInt("v").coerceIn(0, 100)
             "edit" -> {
                 if (o.has("cut") && o.optInt("cut") < (cuts[tid] ?: 0)) return // made before this phone's send: it belongs to nothing now
@@ -233,11 +269,11 @@ object DataVoice {
             "command" -> { countdown = null; command(tid, o.optString("cmd"), o.optInt("cut"), o.optJSONObject("voice")) }
             "meta" -> o.optJSONObject("voice")?.let { meta[tid] = it }
             "countdown" -> countdown = if (o.optInt("ms") > 0) tid else null
-            "always" -> { alwaysWanted = o.optBoolean("want"); if (alwaysWanted && !o.optBoolean("running") && !always) alwaysStart() else if (!alwaysWanted) { if (always) micOff(); always = false; alwaysPaused = "" } }
+            "always" -> { alwaysWanted = o.optBoolean("want"); if (alwaysWanted && !o.optBoolean("running") && !always) alwaysStart() else if (!alwaysWanted) { noWait(); if (always) micOff(); always = false; alwaysPaused = "" } }
             // stopped, but not here (another window, Settings)
             "stop" -> if (recorder.active && (always || recorder.thread == tid)) { always = false; micOff() }
             // always on started again by the hub: the microphone goes on into the new session
-            "audio" -> { val path = o.optString("path"); val link = DataClient.link; if (always && path.isNotEmpty() && link != null) { if (!recorder.address(path)) { recorder.gone(); if (recorder.start(tid, link, { tellStop("") })) recorder.address(path) } } }
+            "audio" -> { val path = o.optString("path"); val link = DataClient.link; if (always && path.isNotEmpty() && link != null) { if (!recorder.address(path)) { recorder.gone(); if (recorder.start(tid, link, true, { tellAlwaysStop() })) recorder.address(path) } } }
             "page" -> rows = jsonObjects(o.optJSONArray("rows"))
         }
     }

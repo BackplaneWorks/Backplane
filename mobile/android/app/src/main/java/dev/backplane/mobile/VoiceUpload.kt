@@ -46,10 +46,15 @@ class VoiceUpload(
     fun address() = synchronized(lock) { addressed = true; lock.notifyAll() }
     /** The hub ended the session: nothing more goes. */
     fun close() = synchronized(lock) { closed = true; lock.notifyAll() }
+    /** Nobody waits for it any more (its connection is gone, or another recording took its place after its session ended): nothing more goes and it
+     *  says nothing, whenever the request in flight comes back. */
+    fun drop() { dropped = true; close() }
+    @Volatile var dropped = false
+        private set
 
-    fun start() = Thread({ val (lost, over) = send(); done(lost, over); tellOnce() }, "voice-up").start()
+    fun start() = Thread({ val (lost, over) = send(); if (!dropped) done(lost, over); tellOnce() }, "voice-up").start()
 
-    private fun tellOnce() { if (!told) { told = true; tell() } }
+    private fun tellOnce() { if (!told && !dropped) { told = true; tell() } }
     private fun waits() = to - from
     private fun left(over: Boolean) = synchronized(lock) { if (over && !ended && waits() < ON_ITS_WAY) 0 else waits() }
     private fun took(n: Int) = synchronized(lock) { from += n }
@@ -105,11 +110,33 @@ class VoiceUpload(
             }
             if (failed) {
                 val now = now(); if (broke == 0L) broke = now
-                if (now - broke > deaf) off()
+                if (now - broke > deaf && !dropped) off()
                 if (now - broke > patience) return lost + left(false) to false
                 synchronized(lock) { if (!closed) lock.wait(again) }
             }
         }
     }
     private fun now() = System.nanoTime() / 1_000_000 + 1
+}
+
+/** The voice session the hub has for this phone, as the views it pushes say. Always-on starts again only when there is none and no last words are on
+ *  their way: the stop those bring with them would end the new session, and the hub refuses a second one beside the first. The end of a session whose
+ *  connection is gone is pushed to nobody: after a reconnect the phone asks (`ask`) until that thread's view is off. */
+class HubSession {
+    private var thread: String? = null; private var lost = false
+    fun view(tid: String, on: Boolean) { if (on) { thread = tid; lost = false } else if (thread == tid) thread = null }
+    /** The connection is gone; the hub ends the session a moment later. */
+    fun gone() { lost = true }
+    /** The thread whose view to ask for: its session began on a connection that is gone. */
+    val ask: String? get() = if (lost) thread else null
+    /** The answer. */
+    fun asked(tid: String, on: Boolean) { if (!on && ask == tid) thread = null }
+    fun free(sending: Boolean) = !sending && thread == null
+
+    companion object {
+        /** Back on a new connection: a hub that has not noticed the end of the old one keeps its session, which hears nobody and refuses every other.
+         *  `post`: an empty request to that session's own address, true when it is still there. So only the phone's own is ever stopped, and
+         *  with the end mark the hub does not wait for more sound. The position is past any recording: a session that is over answers a lower one "ok". */
+        suspend fun endOld(post: suspend (String) -> Boolean, stop: suspend () -> Unit) { if (post("&at=4000000000")) { stop(); post("&at=4000000000&end=1") } }
+    }
 }

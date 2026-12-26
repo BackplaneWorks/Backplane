@@ -2782,7 +2782,7 @@ struct DataThreadView: View {
                 Spacer(minLength: 4)
                 if client.has("voice"), client.voice.always || client.voice.alwaysWanted {
                     // always on: one tap stops it, the same to listen again
-                    let (what, stops) = client.voice.always ? (client.voice.alwaysPaused.isEmpty ? "Listening" : "Paused", true) : ("Always on", false)
+                    let (what, stops) = client.voice.always ? (client.voice.alwaysPaused.isEmpty && !client.voice.alwaysWaits ? "Listening" : "Paused", true) : ("Always on", false)
                     Button { client.voice.alwaysToggle() } label: {
                         HStack(spacing: 4) {
                             Rectangle().fill(stops ? (client.voice.alwaysPaused.isEmpty ? BackplaneDesign.bad : BackplaneDesign.dim) : BackplaneDesign.faint).frame(width: 8, height: 8)
