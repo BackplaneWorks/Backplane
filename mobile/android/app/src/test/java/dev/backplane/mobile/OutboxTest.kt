@@ -22,6 +22,10 @@ class OutboxTest {
         assertNull(Outbox().next("h"))
     }
 
+    @Test fun nextLeavesOutThreadsBehindPictures() {
+        assertEquals("c2", two.next("h", setOf("t1"))?.clientId); assertEquals(null, two.next("h", setOf("t1", "t2"))); assertEquals("c1", two.next("h")?.clientId)
+    }
+
     @Test fun persistenceRoundTrips() {
         assertEquals(two, Outbox.decode(two.encode()))
         assertEquals("first\nmore", Outbox.decode(two.encode()).item("c1")?.text)

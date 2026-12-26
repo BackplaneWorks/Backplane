@@ -58,6 +58,14 @@ final class OutboxTests: XCTestCase {
         XCTAssertTrue(o.isEmpty)
     }
 
+    func testNextLeavesOutThreadsBehindPictures() {
+        var o = Outbox()
+        o.push(thread: "t1", text: "a", clientId: "c1"); o.push(thread: "t2", text: "b", clientId: "c2"); o.push(thread: "t1", text: "c", clientId: "c3")
+        XCTAssertEqual(o.next(behind: ["t1"])?.clientId, "c2")
+        XCTAssertNil(o.next(behind: ["t1", "t2"]))
+        XCTAssertEqual(o.next(behind: [])?.clientId, "c1")
+    }
+
     func testSentDropsOnlyThatOne() {
         var o = Outbox()
         o.push(thread: "t1", text: "a", clientId: "c1"); o.push(thread: "t1", text: "b", clientId: "c2")

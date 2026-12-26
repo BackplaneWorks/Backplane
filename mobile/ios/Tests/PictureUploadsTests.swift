@@ -7,23 +7,27 @@ var failed = 0, passed = 0
 struct Broke: Error {}
 
 @MainActor final class Hub {
-    let rate: Double; var held: [String: Data] = [:], drops: [String] = [], posts = 0, sent = 0, pauses = 0, biggest = 0, clock = 0.0
+    let rate: Double; var held: [String: Data] = [:], drops: [String] = [], posts = 0, sent = 0, pauses = 0, biggest = 0, clock = 0.0, name = "hub", order: [String] = []
+    var bad = ""
     var trouble: (_ post: Int, _ size: Int) -> String = { _, _ in "" }
     init(_ rate: Double = 1_000_000) { self.rate = rate }
     func post(_ u: PictureUpload, _ at: Int, _ piece: Data, _ drop: Bool) async throws -> PictureUploads.Answer {
         precondition(posts < 1000, "requests without end")
-        await Task.yield(); if drop { drops.append(u.key); held[u.key] = nil; return .init(status: 200, have: nil) }
+        await Task.yield(); if u.hub != name { posts += 1; throw Broke() }
+        if drop { drops.append(u.key); held[u.key] = nil; return .init(status: 200, have: nil) }
+        if u.key == bad { posts += 1; return .init(status: 500, have: nil) }
         let t = trouble(posts, piece.count); posts += 1; sent += piece.count; biggest = max(biggest, piece.count); clock += 0.03 + Double(piece.count) / rate
         switch t { case "cut": throw Broke(); case "old": return .init(status: 200, have: nil); case "413", "503": return .init(status: Int(t)!, have: nil); default: break }
         var b = held[u.key] ?? Data(); let skip = b.count - at
         if skip >= 0, skip < piece.count { b.append(piece.dropFirst(skip)) }
         held[u.key] = b
         if t == "lost" { throw Broke() }
+        if b.count >= u.bytes.count, !order.contains(u.key) { order.append(u.key) }
         return .init(status: 200, have: b.count)
     }
     func uploads() -> PictureUploads {
         var n = -1
-        return PictureUploads(line: .init(post: post, pause: { self.pauses += 1; self.clock += $0; await Task.yield() }, now: { self.clock }), hub: { "hub" }, newKey: { n += 1; return "k\(n)" })
+        return PictureUploads(line: .init(post: post, pause: { self.pauses += 1; self.clock += $0; await Task.yield() }, now: { self.clock }), hub: { self.name }, newKey: { n += 1; return "k\(n)" })
     }
 }
 func picture(_ n: Int, _ seed: UInt32 = 1) -> Data { var x = seed, d = Data(capacity: n); while d.count < n { x = x &* 1_664_525 &+ 1_013_904_223; d.append(UInt8(x >> 24)) }; return d }
@@ -51,6 +55,28 @@ Task { @MainActor in
         check(us.map(\.key) == ["k0", "k1"] && h.held.count == 2, "the same picture twice is two", us.map(\.key)) }
     do { let h = Hub(), ups = h.uploads(), a = picture(600_000), u = ups.take("t", [a])[0]; await u.settled(); h.held = [:]; ups.again(u); await u.settled()
         check(u.state == .there && h.held["k0"] == a, "up again when the hub lost it") }
+    // a draft of another computer rests and goes on when that one is in use again; nothing waits for it
+    do { let h = Hub(), ups = h.uploads(), a = picture(3_000_000, 1), b = picture(600_000, 2)
+        ups.draft("t", [a]); while h.held["k0"]?.isEmpty != false { await Task.yield() }
+        h.name = "other"; let u = ups.take("t", [b])[0]; await u.settled(); check(u.state == .there && h.held["k1"] == b, "two hubs: the one in use goes", u.state)
+        let posts = h.posts; for _ in 0..<50 { await Task.yield() }; check(h.posts == posts && h.held["k0"]!.count < a.count, "two hubs: the other rests", h.posts - posts)
+        h.name = "hub"; ups.wake(); let o = ups.take("t", [a])[0]; await o.settled(); check(o.key == "k0" && h.held["k0"] == a && h.sent <= a.count + b.count + PictureUploads.most, "two hubs: it goes on from what is there", h.sent) }
+    do { let h = Hub(), ups = h.uploads(), big = picture(6_000_000, 1), c = picture(600_000, 2), b = picture(600_000, 3)
+        ups.draft("one", [big, c]); while h.held["k0"]?.isEmpty != false { await Task.yield() }
+        await ups.take("two", [b])[0].settled(); for u in ups.take("one", [big, c]) { await u.settled() }
+        check(h.order.first == "k2" && h.sent <= 7_200_000, "a sent message goes before drafts", (h.order, h.sent)) }
+    do { let h = Hub(), ups = h.uploads(); h.bad = "k0"; let us = ups.take("t", [picture(70_000, 1), picture(600_000, 2)]); await us[1].settled()
+        check(us[1].state == .there && us[0].state == .up, "one that fails and fails does not hold the others"); ups.forget("hub") }
+    do { let h = Hub(), ups = h.uploads(), u = ups.take("t", [picture(3_000_000)])[0]; await Task.yield(); h.name = "other"; ups.forget("hub"); await u.settled()
+        let posts = h.posts; for _ in 0..<20 { await Task.yield() }; check(u.state == .gone && h.posts <= posts + 1, "a forgotten hub ends its uploads", h.posts - posts) }
+    // two photo messages one behind the other: the second's upload, begun in the draft, goes on while the first is still being sent
+    do { let h = Hub(), ups = h.uploads(), a = picture(2_000_000, 1), b = picture(2_000_000, 2); var go = false, out: [String] = [], ended = 0
+        let lanes = SendLanes { ended += 1 }
+        @MainActor func send(_ p: Data, _ wait: Bool) { ups.draft("t", [p]); lanes.add("t", take: { ups.take("t", [p]) }) { us in for u in us { await u.settled() }; while wait, !go { await Task.yield() }; out.append(us[0].key); ups.release(us) }; ups.draft("t", []) }
+        send(a, true); send(b, false); while h.order.count < 2 { await Task.yield() }; check(out.isEmpty && lanes.busy == ["t"], "the second waits for the first", out)
+        go = true; while !lanes.busy.isEmpty { await Task.yield() }
+        check(out == ["k0", "k1"] && h.sent == a.count + b.count && h.drops.isEmpty && ended == 1, "a second photo message keeps what is up", (out, h.sent, ended)) }
+    do { var s = SendAgain(), waits: [Double] = []; while waits.count < 100, let w = s.next() { waits.append(w) }; check(waits.count == SendAgain.tries - 1 && waits.first == 1 && waits.max() == 15, "sending again ends", waits) }
     print("picture uploads: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)
 }
 RunLoop.main.run()
