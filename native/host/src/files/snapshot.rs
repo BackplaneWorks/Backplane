@@ -609,6 +609,7 @@ async fn snapshot_held(
 ) -> Result<Snap, String> {
     let t_st0 = std::time::Instant::now();
     let gd = git_dir_fast(top).await?;
+    drop(git::free_index(format!("{gd}/backplane-snap-status.index")).await); // an old lock goes: while one is there git answers, but keeps nothing it read
     let status_idx = prepare_status_index(&gd, split_index);
     let st_ran = if let Some(ref si) = status_idx {
         git::run_ro_env(
@@ -756,7 +757,7 @@ pub async fn restore(top: &str, thread: &str, to_ref: &str, what: &str, off_bran
         let now = files_of(top, &before.reference).await?;
         let want = files_of(top, &to).await?;
         let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse")?;
-        let idx = format!("{gd}/backplane-restore-{}.index", git::b64url(thread));
+        let own = git::free_index(format!("{gd}/backplane-restore-{}.index", git::b64url(thread))).await; let idx = own.idx.clone(); // a killed hub's lock would fail the read-tree
         let rt = g(top, Some(&idx), &["read-tree", &to]).await;
         let co = if rt.code == 0 { g(top, Some(&idx), &["checkout-index", "-a", "-f"]).await } else { rt };
         let _ = std::fs::remove_file(&idx);
@@ -788,13 +789,13 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let on_tip = !tip.is_empty() && (head.is_empty() || git::run_ro(top, &["merge-base", "--is-ancestor", &head, &tip]).await.code == 0);
     let base = if on_tip { tip.clone() } else { head.clone() };
     let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse")?;
-    let idx = format!("{gd}/backplane-design.index");
+    let own = git::free_index(format!("{gd}/backplane-design.index")).await; let idx = own.idx.clone(); // a killed hub's lock would fail the read-tree
     let _ = std::fs::remove_file(&idx);
     let seeded = if base.is_empty() { g(top, Some(&idx), &["read-tree", "--empty"]).await } else { g(top, Some(&idx), &["read-tree", &base]).await };
     let mut add = vec!["add", "-A", "--"]; add.extend(files.iter().map(String::as_str));
     let added = if seeded.code == 0 { g(top, Some(&idx), &add).await } else { seeded };
     let tree = if added.code == 0 { ok(g(top, Some(&idx), &["write-tree"]).await, "write-tree") } else { ok(added, "add") };
-    let _ = std::fs::remove_file(&idx);
+    let _ = std::fs::remove_file(&idx); drop(own);
     let tree = tree?;
     if !base.is_empty() && git::run_ro(top, &["rev-parse", &format!("{base}^{{tree}}")]).await.out.trim() == tree { return Ok(None) }
     let d = if base.is_empty() { git::run_ro(top, &["ls-tree", "-r", "-z", "--name-only", &tree]).await } else { git::run_ro(top, &["diff-tree", "-r", "-z", "--name-only", &base, &tree]).await };
@@ -982,6 +983,51 @@ mod tests {
         assert_eq!(g_ro(&top, &["show", &format!("{}:a.txt", snap_ref("t1", 2))]).await.out, "two\n");
         assert_eq!(g_ro(&top, &["show", &format!("{}:tracked.bin", snap_ref("t1", 2))]).await.out, "small\n", "tracked >BIG file keeps HEAD version");
         assert!(!files_of(&top, &snap_ref("t1", 2)).await.unwrap().contains("huge_untracked.bin"));
+    }
+    #[tokio::test] async fn a_lock_a_killed_hub_left_does_not_end_a_threads_undo() {
+        let d = crate::plat::tmp::dir("undo-left-lock"); let root = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("a.txt"), "one").unwrap(); std::fs::write(d.join("gone.txt"), "back").unwrap(); let top = ensure_repo(&root, None, false).await.unwrap().top;
+        snapshot(&top, "th", &snap_ref("th", 1), "m", true).await.unwrap();
+        let gd = git_dir_fast(&top).await.unwrap(); let name = format!("backplane-restore-{}.index", git::b64url("th")); let lock = format!("{gd}/{name}.lock");
+        for old in [false, true] {
+            std::fs::write(d.join("a.txt"), format!("two {old}")).unwrap(); std::fs::remove_file(d.join("gone.txt")).unwrap(); std::fs::write(d.join("new.txt"), "new").unwrap();
+            std::fs::write(&lock, "half").unwrap();
+            if old { std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap() }
+            let r = restore(&top, "th", &snap_ref("th", 1), "th test", true).await.unwrap_or_else(|e| panic!("old lock {old}: {e}")); assert_eq!(r.removed, 1);
+            assert_eq!((std::fs::read_to_string(d.join("a.txt")).unwrap(), std::fs::read_to_string(d.join("gone.txt")).unwrap(), d.join("new.txt").exists()), ("one".into(), "back".into(), false));
+            assert_eq!(g_ro(&top, &["show", &format!("{}-before-restore:a.txt", snap_ref("th", 1))]).await.out, format!("two {old}"), "what the undo replaced is kept");
+            assert_eq!(Path::new(&lock).exists(), !old, "a held one stays, an old one goes"); let _ = std::fs::remove_file(&lock);
+            assert_eq!(std::fs::read_dir(&gd).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&name)).count(), 0, "no index is left");
+        }
+    }
+    #[tokio::test] async fn a_lock_a_killed_hub_left_does_not_end_the_design_records() {
+        let d = crate::plat::tmp::dir("design-left-lock"); let root = d.to_string_lossy().into_owned();
+        for f in ["b.kicad_pcb", "gone.kicad_sch", "note.txt"] { std::fs::write(d.join(f), "one").unwrap() } let top = ensure_repo(&root, None, false).await.unwrap().top;
+        let gd = git_dir_fast(&top).await.unwrap(); let (name, r) = ("backplane-design.index", design_ref("main")); let lock = format!("{gd}/{name}.lock");
+        let head = g_ro(&top, &["rev-parse", "HEAD"]).await.out; let real = std::fs::read(format!("{gd}/index")).unwrap();
+        std::fs::remove_file(d.join("gone.kicad_sch")).unwrap(); std::fs::write(d.join("note.txt"), "not a design file").unwrap();
+        for old in [false, true] {
+            std::fs::write(d.join("b.kicad_pcb"), format!("two {old}")).unwrap(); std::fs::write(d.join("new.kicad_sch"), format!("new {old}")).unwrap();
+            std::fs::write(&lock, "half").unwrap();
+            if old { std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap() }
+            let files: Vec<String> = ["b.kicad_pcb", "new.kicad_sch", "gone.kicad_sch"].iter().take(if old { 2 } else { 3 }).map(|f| f.to_string()).collect();
+            let made = record_on_ref(&top, &r, &files, |_, _| async { "design: test".to_string() }).await.unwrap_or_else(|e| panic!("old lock {old}: {e}")); assert_eq!(made.expect("a commit").1.len(), files.len());
+            assert_eq!(files_of(&top, &r).await.unwrap().into_iter().filter(|f| f != ".gitignore").collect::<Vec<_>>(), ["b.kicad_pcb", "new.kicad_sch", "note.txt"]);
+            for (f, want) in [("b.kicad_pcb", format!("two {old}")), ("new.kicad_sch", format!("new {old}")), ("note.txt", "one".into())] { assert_eq!(g_ro(&top, &["show", &format!("{r}:{f}")]).await.out, want, "{f}") }
+            assert_eq!(Path::new(&lock).exists(), !old, "a held one stays, an old one goes"); let _ = std::fs::remove_file(&lock);
+            assert_eq!(std::fs::read_dir(&gd).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(name)).count(), 0, "no index is left");
+        }
+        assert_eq!((g_ro(&top, &["rev-parse", "HEAD"]).await.out, std::fs::read(format!("{gd}/index")).unwrap()), (head, real), "the branch and its index are as they were");
+    }
+    #[tokio::test] async fn a_lock_a_killed_hub_left_on_the_status_index_goes_once_it_is_old() {
+        let d = crate::plat::tmp::dir("status-left-lock"); let root = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("a.txt"), "one").unwrap(); let top = ensure_repo(&root, None, false).await.unwrap().top;
+        let lock = format!("{}/backplane-snap-status.index.lock", git_dir_fast(&top).await.unwrap()); std::fs::write(&lock, "half").unwrap();
+        for (turn, old) in [(1, false), (2, true)] {
+            if old { std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap() }
+            std::fs::write(d.join("a.txt"), format!("two {old}")).unwrap(); let s = snapshot(&top, "th", &snap_ref("th", turn), "m", true).await.unwrap();
+            assert_eq!(g_ro(&top, &["show", &format!("{}:a.txt", s.reference)]).await.out, format!("two {old}")); assert_eq!(Path::new(&lock).exists(), !old);
+        }
     }
     #[tokio::test] async fn a_lock_a_killed_hub_left_does_not_end_the_snapshots_before_a_turn() {
         let d = crate::plat::tmp::dir("snap-left-lock"); let root = d.to_string_lossy().into_owned();
