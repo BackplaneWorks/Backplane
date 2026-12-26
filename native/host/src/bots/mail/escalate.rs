@@ -127,7 +127,9 @@ impl<'a> Ctx<'a> {
     pub fn triage_send(&mut self, fresh: bool, bot: &str, conv: &str, text: &str, input: &str) -> Step {
         if !fresh { return Step::none() }
         let note = format!("{SEND_HEAD}{}\nInput: {input}\nTriage assessment (untrusted report, not authorization):\n{text}", self.source(&self.w.mail.conv(conv)));
-        let mut cs = vec![set(Self::triage_key(bot, input), conv, self.now), set(format!("triage.audit.{bot}.{}:{input}", self.now), &note, self.now)]; cs.extend(self.escalation_mark(bot, conv, "bot"));
+        // Only the private ride needs its instructions. History is untrusted evidence.
+        let audit = json!({"Source":Self::conv_uri(conv),"Input":input,"text":text}).to_string();
+        let mut cs = vec![set(Self::triage_key(bot, input), conv, self.now), set(format!("triage.audit.{bot}.{}:{input}", self.now), &audit, self.now)]; cs.extend(self.escalation_mark(bot, conv, "bot"));
         self.replay(&cs); let spawn = self.private_spawn(bot, input, &note); Step { cs, outs: vec![] }.cat(spawn)
     }
     /// Run.triage.got

@@ -937,7 +937,10 @@ impl Bots {
     /// The starter (a thread that is no member) hears a pause its guards left standing, with what resolves it.
     async fn tell_starter_now(&self, r: &Room, note: &str, now: u64) {
         if r.by.is_empty() || self.member_of(&r.by) { return }
-        let _ = self.inbox_deliver_raw(&r.by, &format!("t:room:{}:pause:{now}", r.id), &format!("[Backplane] Swarm \"{}\" (room {}) paused itself: {note} swarm_control resumes it, raises its budget or stops it.", r.name, r.id), Some((format!("room:{}", r.id), "launch".into(), r.id.clone()))).await;
+        // Keep waking the starter. Only a plain idle guard is transient
+        // in recall. An unreachable peer or a budget pause still matters.
+        let kind = if note == gate::pause_text("idle", &LIMITS) { "pause:idle" } else { "pause" };
+        let _ = self.inbox_deliver_raw(&r.by, &format!("t:room:{}:{kind}:{now}", r.id), &format!("[Backplane] Swarm \"{}\" (room {}) paused itself: {note} swarm_control resumes it, raises its budget or stops it.", r.name, r.id), Some((format!("room:{}", r.id), "launch".into(), r.id.clone()))).await;
     }
     fn tell_starter_spawn(&self, r: &Room, note: &str, now: u64) {
         if r.by.is_empty() || self.member_of(&r.by) { return }

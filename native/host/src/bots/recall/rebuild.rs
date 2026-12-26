@@ -3,12 +3,30 @@
 //! are resumable. Subsequent turns use the configured one-shot writer.
 use super::{compact, now_s, tree, Kept, Leaf, LeafTexts, NotedLens, NotedTexts, Part, Reader, Recall, Store, BATCH};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::{Arc, OnceLock}};
+
+/// A validated tree and its immutable index. Keep both out of the checkpoint.
+#[derive(Default)]
+pub(super) struct Snapshot {
+    tree: Kept,
+    lines: OnceLock<Vec<usize>>,
+    written: OnceLock<usize>,
+}
+impl std::ops::Deref for Snapshot {
+    type Target = Kept;
+    fn deref(&self) -> &Kept { &self.tree }
+}
+impl Snapshot {
+    pub(super) fn all_lines(&self) -> &[usize] { self.lines.get_or_init(|| self.tree.all_lines()) }
+    pub(super) fn written(&self) -> usize { *self.written.get_or_init(|| self.tree.written()) }
+}
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Audit {
     pub(super) through: usize,
     pub(super) bad: HashSet<Part>,
+    #[serde(skip)]
+    cached: Option<Arc<Snapshot>>,
 }
 
 impl Audit {
@@ -90,7 +108,7 @@ impl Audit {
 }
 
 impl Reader<'_> {
-    fn preload_messages(&self, parts: &[Part]) {
+    pub(super) fn preload_messages(&self, parts: &[Part]) {
         let q = self.store.quarantine_count();
         let mut msg_lines: Vec<usize> = Vec::new();
         {
@@ -138,7 +156,7 @@ impl Reader<'_> {
         }
     }
 
-    fn historical(&mut self, th: &str) -> Vec<Value> {
+    pub(super) fn historical(&mut self, th: &str) -> Vec<Value> {
         let count = self.leaves.len() as u64;
         let mut events = vec![];
         let now = now_s();
@@ -168,7 +186,7 @@ impl Reader<'_> {
                 self.draft.insert(p, line);
             }
             for nodes in level.chunks(BATCH) {
-                events.push(json!({"$":"RecallNotedV2","thread":th,"nodes":nodes,"at":now}));
+                events.push(json!({"$":"RecallNotedV2","filter":2,"thread":th,"nodes":nodes,"at":now}));
             }
         }
         events
@@ -176,15 +194,25 @@ impl Reader<'_> {
 }
 
 impl Recall {
-    pub(super) async fn kept(&self, th: &str, leaves: &[Leaf]) -> Kept {
-        let Some(b) = self.bots.upgrade() else {
-            return Kept::default();
-        };
-        let Some(mut kept) = b.world_read().await.recall_v2.get(th).cloned() else {
-            return Kept::default();
-        };
+    pub(super) async fn kept(&self, th: &str, leaves: &[Leaf]) -> Arc<Snapshot> {
+        let Some(b) = self.bots.upgrade() else { return Default::default() };
         let mut guard = self.audit.lock().await;
         let audit = guard.entry(th.to_owned()).or_default();
+        let mut kept = {
+            let world = b.world_read().await;
+            let Some(tree) = world.recall_v2.get(th) else {
+                *audit = Audit::default();
+                return Default::default();
+            };
+            if let Some(hit) = &audit.cached {
+                if hit.revision == tree.revision && hit.parts == tree.parts
+                    && super::tree::end(&hit.parts) <= leaves.len() as u64 {
+                    return hit.clone();
+                }
+            }
+            tree.clone()
+        };
+        audit.cached = None;
         if audit.through != kept.revision {
             let mut next = if audit.through > kept.revision {
                 Audit::default()
@@ -204,14 +232,16 @@ impl Recall {
             })
             .await
             else {
-                return Kept::default();
+                return Default::default();
             };
             kept = checked;
             *audit = updated;
             self.mark_ckpt_dirty();
         }
         audit.mask(&mut kept, leaves.len());
-        kept
+        let snapshot = Arc::new(Snapshot { tree: kept, ..Default::default() });
+        audit.cached = Some(snapshot.clone());
+        snapshot
     }
 
     pub(super) async fn migrate(&self, th: &str) {

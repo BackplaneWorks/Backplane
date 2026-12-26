@@ -75,7 +75,7 @@ fn message(v: &Value) -> Option<(u8, String, u64)> {
 #[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Check { wake: Option<Leaf>, interrupted: bool }
 
-fn leaf_of(seq: u32, line: &str, pending: &mut Check, out: &mut Vec<Leaf>) {
+fn leaf_of(seq: u32, line: &str, pending: &mut Check, out: &mut Vec<Leaf>, legacy: bool) {
     let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(line)) else { return };
     if v["$"] == "ActivityLogged" && v["tone"] == "tool" {
         let summary = v["summary"].as_str().unwrap_or_default().trim_start();
@@ -92,20 +92,41 @@ fn leaf_of(seq: u32, line: &str, pending: &mut Check, out: &mut Vec<Leaf>) {
     let leaf = Leaf { seq, at, bytes: said.len() as u32, shown_bytes: tree::clip(&said).len() as u16, who };
     if who == 3 && super::uber::restart_wake(&t) { *pending = Check { wake: Some(leaf), interrupted: false }; return }
     let msg = v["msg"].as_str().unwrap_or_default();
-    if who == 1 {
-        let told = crate::present::thread::told_row(msg);
-        let check = std::mem::take(pending);
-        if let Some(wake) = check.wake {
-            if !told { return }
-            out.push(wake);
-        } else if check.interrupted && !told && t.trim_start().to_ascii_lowercase().starts_with("restart check complete") {
+    if legacy {
+        // Old V2 references are positional. Preserve the historical filter
+        // only for the prefix already referenced by those events.
+        if who == 1 {
+            let told = crate::present::thread::told_row(msg);
+            let check = std::mem::take(pending);
+            if let Some(wake) = check.wake {
+                if !told { return }
+                out.push(wake);
+            } else if check.interrupted && !told && t.trim_start().to_ascii_lowercase().starts_with("restart check complete") {
+                return
+            }
+        } else {
+            pending.interrupted = (pending.wake.take().is_some() || pending.interrupted)
+                && crate::present::thread::input_backend(msg, if who == 0 { "user" } else { "system" }, &t);
+        }
+    } else if who == 1 {
+        // A push card isn't a reply. Only the check's own answer ends it.
+        if !crate::present::thread::told_row(msg) {
+            let check = std::mem::take(pending);
+            if check.wake.is_some() || check.interrupted { return }
+        }
+    } else if who == 0 {
+        // Filter only the guard's routine delivery, after the starter was
+        // woken. Budget and other escalations remain in the conversation.
+        if msg.starts_with("t:room:") && (msg.contains(":pause:idle:")
+            || (msg.contains(":pause:") && t.starts_with("[Backplane] Swarm ")
+                && t.contains(") paused itself: Paused: every member has been idle for ")
+                && t.ends_with(" minutes. swarm_control resumes it, raises its budget or stops it."))) {
             return
         }
-    } else {
-        // A worker report can steer an active check. Keep that report and any
-        // substantive answer. A direct question always ends the private filter.
-        pending.interrupted = (pending.wake.take().is_some() || pending.interrupted)
-            && crate::present::thread::input_backend(msg, if who == 0 { "user" } else { "system" }, &t);
+        if !crate::present::thread::input_backend(msg, "user", &t) {
+            out.extend(pending.wake.take());
+            pending.interrupted = false;
+        }
     }
     out.push(leaf);
 }
@@ -133,7 +154,7 @@ impl Writer for AgentsWriter {
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Msgs { scanned: usize, last: u32, pending: Check, leaves: Vec<Leaf> }
 
-const RECALL_CKPT_TAG: &[u8] = b"recall_ckpt:v1";
+const RECALL_CKPT_TAG: &[u8] = b"recall_ckpt:v2";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RecallCkpt {
@@ -313,7 +334,7 @@ pub struct Recall {
     kick: tokio::sync::Notify,
     /// what a thread's progress was last measured from (messages, lines written, the kept view's lines, held until): a round measures it again only when one moved
     measured: StdMutex<HashMap<String, (usize, usize, usize, Option<u64>)>>,
-    /// Cached `Recall::stats` result per thread keyed by `(leaves.len(), kept.written(), kept.parts.len())`.
+    /// Cached `Recall::stats` result per thread keyed by `(leaves.len(), kept.revision, kept.parts.len())`.
     stats_cache: StdMutex<HashMap<String, ((usize, usize, usize), (usize, usize, usize))>>,
     /// True when `msgs`, `audit`, or `noted_lens` advanced since the last `ckpt/recall.json` write.
     ckpt_dirty: std::sync::atomic::AtomicBool,
@@ -704,6 +725,10 @@ impl Recall {
         let m = g.entry(th.to_string()).or_default();
         let snap = { let model = self.hub.model().await; if model.count(th) == m.scanned && model.tip(th).1 == m.last { return m.leaves.clone() } model.own_ents_snap(th) };
         let (store, from, last, mut pending) = (self.hub.store.clone(), m.scanned, m.last, m.pending);
+        let legacy_through = match self.bots.upgrade() {
+            Some(b) => b.world_read().await.recall_v2.get(th).map_or(0, |k| k.legacy_through),
+            None => 0,
+        };
         let scan = tokio::task::spawn_blocking(move || {
             let ents = snap.read();
             let reset = from > 0 && ents.get(from - 1).map(|e| e.seq) != Some(last);
@@ -714,7 +739,7 @@ impl Recall {
                 // A failed frame must never permanently renumber later messages.
                 let lines = store.get_many(&idxs)?;
                 for (idx, line) in idxs.into_iter().zip(lines) {
-                    leaf_of((idx + 1) as u32, &line, &mut pending, &mut out);
+                    leaf_of((idx + 1) as u32, &line, &mut pending, &mut out, idx < legacy_through);
                 }
             }
             Ok::<_, anyhow::Error>((reset, ents.len(), ents.last().map_or(0, |e| e.seq), pending, out))
@@ -741,7 +766,7 @@ impl Recall {
         let (store, noted_lens, noted_texts, leaf_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone(), self.leaf_texts.clone());
         let (parts, changed, block, lens_added) = tokio::task::spawn_blocking(move || {
             let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
-            let lens_added = r.preload_noted_lens(&kept.all_lines());
+            let lens_added = r.preload_noted_lens(kept.all_lines());
             let (parts, changed) = tree::fit(&kept.parts, to as u64, &|p| r.size(p), &|p| r.built(p), HIGH);
             let mut from = 0usize;
             let mut total: usize = parts.iter().map(|p| r.size(*p)).sum();
@@ -793,11 +818,11 @@ impl Recall {
 
     /// What the bot's Settings show: (messages, lines the compactor wrote, nodes it has still to write).
     /// Runs off Tokio workers using shared `noted_lens`/`noted_texts`/`leaf_texts` caches and caches the
-    /// result by `(leaves.len(), kept.written(), kept.parts.len())` so warm calls perform 0 disk reads.
+    /// result by `(leaves.len(), kept.revision, kept.parts.len())` so warm calls perform 0 disk reads.
     pub async fn stats(&self, th: &str) -> (usize, usize, usize) {
         let leaves = self.leaves(th).await;
         let kept = self.kept(th, &leaves).await;
-        let sig = (leaves.len(), kept.written(), kept.parts.len());
+        let sig = (leaves.len(), kept.revision, kept.parts.len());
         if let Some(&(cached_sig, res)) = self.stats_cache.lock().unwrap().get(th) {
             if cached_sig == sig {
                 return res;
@@ -813,7 +838,7 @@ impl Recall {
         );
         let (left, lens_added) = tokio::task::spawn_blocking(move || {
             let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
-            let lens_added = r.preload_noted_lens(&kept.all_lines());
+            let lens_added = r.preload_noted_lens(kept.all_lines());
             let left = tree::todo(leaves.len() as u64, &|p| r.built(p)).len();
             (left, lens_added)
         }).await.unwrap_or((0, false));
@@ -842,7 +867,7 @@ impl Recall {
     pub async fn publish(&self, th: &str, force: bool) -> Value {
         let rows = self.leaves(th).await; let leaves = rows.len(); let kept = self.kept(th, &rows).await;
         let retry = self.hold.lock().unwrap().get(th).map(|(u, _)| *u).filter(|u| *u > now_s());
-        let sig = (leaves, kept.written(), kept.parts.len(), retry);
+        let sig = (leaves, kept.revision, kept.parts.len(), retry);
         let home = self.hub.cfg.home.clone();
         if !force && self.measured.lock().unwrap().get(th) == Some(&sig) { if let Some(v) = progress::shown(&home, th) { return v } }
         let p = self.measure(th).await;
@@ -936,13 +961,27 @@ impl Recall {
         let (store, noted_lens, noted_texts, leaf_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone(), self.leaf_texts.clone());
         tokio::task::spawn_blocking(move || {
             let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
-            let todo: Vec<Part> = tree::todo(leaves.len() as u64, &|p| r.built(p)).into_iter().filter(|p| !busy.contains(p)).collect();
+            let mut todo: Vec<Part> = tree::todo(leaves.len() as u64, &|p| r.built(p)).into_iter().filter(|p| !busy.contains(p)).collect();
+            // Upgrade only the displayed frontier when ordinary compaction
+            // is idle. Never schedule a parent alongside a changing child.
+            if todo.is_empty() && busy.is_empty() && !kept.extractive.is_empty() {
+                for &p in &kept.parts {
+                    if kept.extractive.contains(&p) && tree::halves(p).iter().all(|&h| r.built(h)) {
+                        todo.push(p);
+                    }
+                }
+            }
             if todo.is_empty() { return None; }
+            // The closing message is when both halves first exist. Don't
+            // delay historical work or let a quiet thread wait indefinitely.
+            if todo.len() < 4 && !todo.iter().any(|&p| {
+                leaves.get(tree::span(p).1 as usize).is_some_and(|l| now_s().saturating_sub(l.at) >= 150)
+            }) { return None; }
             let recent = |p: &Part| p.0 == 0 && p.1 as usize + RECENT >= leaves.len();
             let ordered: Vec<Part> = todo.iter().filter(|p| recent(p)).chain(todo.iter().filter(|p| !recent(p))).copied().collect();
-            if let Some(first_level) = ordered.first().map(|p| p.0) {
+            {
                 let mut to_preload: Vec<Part> = Vec::with_capacity(BATCH * 2);
-                for &p in ordered.iter().filter(|p| p.0 == first_level).take(BATCH) {
+                for &p in ordered.iter().take(BATCH) {
                     if p.0 == 0 {
                         to_preload.push(p);
                     } else {
@@ -953,7 +992,6 @@ impl Recall {
             }
             let (mut out, mut bytes) = (Vec::<(Part,String)>::new(), 0usize);
             for p in ordered {
-                if out.first().is_some_and(|(first,_)| first.0 != p.0) { continue }
                 if out.len() >= BATCH { break }
                 let Some(src) = r.source(p) else { continue };
                 if !out.is_empty() && bytes + src.len() > BATCH_BYTES { break }
@@ -984,7 +1022,7 @@ impl Recall {
             }
         }
         let n = nodes.len();
-        if n > 0 { if let Err(e) = self.hub.commit_many(&[json!({"$":"RecallNotedV2","thread":th,"nodes":nodes,"at":now_s()})]).await { eprintln!("recall: {th}: lines not kept: {e:#}") } }
+        if n > 0 { if let Err(e) = self.hub.commit_many(&[json!({"$":"RecallNotedV2","filter":2,"model":true,"thread":th,"nodes":nodes,"at":now_s()})]).await { eprintln!("recall: {th}: lines not kept: {e:#}") } }
         if let Some(b) = self.bots.upgrade() { let _ = b.world_read().await; } // the lines folded before the nodes are let go, so the next batch sees them written
         { let mut b = self.busy.lock().unwrap(); for (p, _) in &batch { b.remove(&(th.to_string(), *p)); } }
         self.publish(th, false).await;
@@ -994,7 +1032,7 @@ impl Recall {
 
 /// A thread's progress from its messages, its tree as kept and its hold (progress.rs): the lines there and to write, the messages
 /// whose own line is not written, and the view's bytes as the next turn would read it (a batch merge it would make included).
-fn measure_of(store: &Store, kept: &Kept, leaves: &[Leaf], retry: Option<u64>, noted_lens: &NotedLens, noted_texts: Option<&NotedTexts>) -> (progress::Progress, bool) {
+fn measure_of(store: &Store, kept: &rebuild::Snapshot, leaves: &[Leaf], retry: Option<u64>, noted_lens: &NotedLens, noted_texts: Option<&NotedTexts>) -> (progress::Progress, bool) {
     let r = Reader::with_caches(store, kept, leaves, noted_lens, noted_texts, None); let count = leaves.len() as u64;
     let (mut done, mut behind) = (0u64, 0u64);
     for l in 0..=40u32 { let n = count >> l; if n == 0 { break } for i in 0..n { if r.built((l, i)) { done += 1 } else if l == 0 { behind += 1 } } }
@@ -1003,7 +1041,7 @@ fn measure_of(store: &Store, kept: &Kept, leaves: &[Leaf], retry: Option<u64>, n
     let (view, lens_added) = if to == 0 {
         (0, false)
     } else {
-        let added = r.preload_noted_lens(&kept.all_lines());
+        let added = r.preload_noted_lens(kept.all_lines());
         let (parts, _) = tree::fit(&kept.parts, to as u64, &|p| r.size(p), &|p| r.built(p), HIGH);
         (parts.iter().map(|p| r.size(*p) as u64).sum(), added)
     };

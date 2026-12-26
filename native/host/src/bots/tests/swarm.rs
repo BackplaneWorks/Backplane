@@ -534,3 +534,38 @@ async fn plane_world_raw_and_agenda_refresh_match_reference_parity() {
     bots.agenda_refresh().await;
     bots.x_tick(now).await;
 }
+
+#[tokio::test]
+async fn audit_idle_guard_still_wakes_bot_starter_to_resume() {
+    let (hub, bots, peers) = hub_of("idle-recall").await;
+    let now = now_s();
+    hub.hub
+        .commit(&json!({"$":"BotSet","id":"starter","thread":"t-bot","name":"Starter","at":now}))
+        .await
+        .unwrap();
+    let (ok, r) = bots
+        .tool_call(
+            "t-bot",
+            "swarm_create",
+            &json!({"topic":"idle","goal":"test idle","members":[{"provider":"codex"},{"provider":"claude"}]}),
+        )
+        .await;
+    assert!(ok, "{r}");
+    let room = r["room"].as_str().unwrap();
+    hub.hub
+        .commit(&json!({"$":"SettingSet","key":format!("room.auto.{room}"),"value":"100","at":now}))
+        .await
+        .unwrap();
+    bots.swarm_tick(now + crate::bots::gate::LIMITS.idle + 30).await;
+    assert!(peers
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(th, text)| th == "t-bot" && text.contains("paused itself")));
+    let (ok, v) = bots
+        .tool_call("t-bot", "swarm_control", &json!({"room":room,"action":"resume"}))
+        .await;
+    assert!(ok, "{v}");
+    assert!(!bots.world().await.room(room).unwrap().paused());
+}

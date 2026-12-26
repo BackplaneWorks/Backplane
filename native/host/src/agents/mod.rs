@@ -338,9 +338,9 @@ impl Agents {
     }
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.
     async fn prompt_context(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> context::Prompt {
-        self.prompt_context_with(th, cwd, provider, model, isolated, None).await
+        self.prompt_context_with(th, cwd, provider, model, isolated, None, false).await
     }
-    async fn prompt_context_with(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool, turn_text: Option<&str>) -> context::Prompt {
+    async fn prompt_context_with(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool, turn_text: Option<&str>, fresh: bool) -> context::Prompt {
         let (project, bot_id, tier_ov, tier_extra, buy) = {
             let w = self.world().await;
             (
@@ -353,13 +353,11 @@ impl Agents {
         };
         let tier = tier::ModelTier::classify(provider, model, &tier_ov, &tier_extra);
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
-        let (base_part, include_hardware) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty(), turn_text).await;
+        let (machines, tasks) = if fresh { Default::default() } else { self.dynamic_context(th).await };
+        let (base_part, include_hardware) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty(), turn_text, machines).await;
         let mut base = format!("{base_part}{bot_prompt}");
         if discovery::compact(provider) { base.push_str(discovery::GUIDE); }
-        if let Some(driver) = crate::term::driver::get(&self.hub) {
-            let tasks = driver.task_block(&crate::term::driver::browser_owner(&self.hub, th)).await;
-            if !tasks.is_empty() { base.push_str("\n"); base.push_str(&tasks); }
-        }
+        if !tasks.is_empty() { base.push_str("\n"); base.push_str(&tasks); }
         let include_cad_skills = include_hardware || buy;
         let env = skills::env_from(&self.host.user_home, &self.host.home, self.host.kistack.as_deref());
         let (cwd, provider, model) = (cwd.to_string(), provider.to_string(), model.to_string());
@@ -396,7 +394,7 @@ impl Agents {
     pub(super) async fn resolved_kicad(&self) -> prompt::Kicad {
         self.refresh_kicad_env().await.unwrap_or_else(|| self.host.kicad.clone())
     }
-    async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier, is_bot: bool, turn_text: Option<&str>) -> (String, bool) {
+    async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier, is_bot: bool, turn_text: Option<&str>, machines: String) -> (String, bool) {
         let (ipc, orders, lang, buy, code, plan, th_hw, th_title) = { let w = self.world().await;
             let t = w.threads.get(th);
             let code = t.filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
@@ -411,7 +409,6 @@ impl Agents {
         let (root, home, mut host) = (cwd.to_string(), self.host.home.clone(), self.host.clone());
         // the KiCad the hub has selected, resolved for this turn: the prompt names it, and the turn runs with its env and shims (kicadsel.rs)
         if let Some(k) = self.refresh_kicad_env().await { host.kicad = k; }
-        let machines = crate::bots::api::of(&self.hub).map(|b| b.machines_prompt()).unwrap_or_default(); // the paired machines, by name
         tokio::task::spawn_blocking(move || {
             // KiCad's files are the main checkout's, even when this thread's folder is a worktree:
             // the agent is handed main's real paths, where its code goes, and each document's lock
@@ -2094,7 +2091,7 @@ impl Actor {
         let session = if fresh { String::new() } else { session };
         let resumed_session = session.clone();
         let orig_text = text.to_string();
-        let text = if fresh { let v = self.ag.recall_view(&th).await; if v.is_empty() { text.to_string() } else { format!("{v}\n\n{text}") } } else { text.to_string() };
+        let text = if fresh { self.ag.recall_turn(&th, text).await } else { text.to_string() };
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let t_ctx = Instant::now();
         // Resumed standalone `agy` CLI turns do not send `a.prompt` (`agy_cli::input` only prepends instructions when session is empty).
@@ -2105,7 +2102,7 @@ impl Actor {
                     self.ag.refresh_kicad_env().await;
                     String::new()
                 } else {
-                    self.ag.prompt_context_with(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty(), Some(&orig_text)).await.text()
+                    self.ag.prompt_context_with(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty(), Some(&orig_text), fresh).await.text()
                 }
             },
             crate::mcpx::svc::launch(&th, &t.provider, &url, cwd),
@@ -2412,7 +2409,7 @@ impl Actor {
                 let (why, kind) = start_failed("claude", &e); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(why, kind, &format!("spawn-{now}")).await; return
             }
             self.acct_tries = 0;
-            if fresh { self.handover = false; let v = self.ag.recall_view(&th).await; if !v.is_empty() { agent_text = format!("{v}\n\n{agent_text}") } }
+            if fresh { self.handover = false; agent_text = self.ag.recall_turn(&th, &agent_text).await; }
             else if std::mem::take(&mut self.handover) { let ctx = crate::commands::lost_session_context(&self.ag.hub, &th, &text).await; if !ctx.is_empty() { agent_text = format!("{ctx}\n\n{agent_text}") } }
             self.spawn_in = Some((msg.to_string(), text.to_string(), agent_text.to_string()));
         }
@@ -2639,13 +2636,14 @@ impl Actor {
                 if let Some(s) = s { session = s; self.handover = true; }
             }
         }
-        if std::mem::take(&mut self.recall_fresh) { session = String::new(); self.handover = false; } // a new turn with infinite context: a fresh session, the view goes with its message
+        let fresh = std::mem::take(&mut self.recall_fresh);
+        if fresh { session = String::new(); self.handover = false; } // a new turn with infinite context: a fresh session, the view goes with its message
         let gen = format!("{now}-{}", self.ag.seq()); // Hub.gen: the process's generation, which its MCP URL names
         let model = crate::settings::models::sanitize_model_now("claude", &t.model);
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let isolated_ctx = self.person || !acct_env.is_empty();
         let (prompt, mcp) = tokio::join!(
-            async { self.ag.prompt_context_with(&th, cwd, &t.provider, &model, isolated_ctx, turn_text).await.text() },
+            async { self.ag.prompt_context_with(&th, cwd, &t.provider, &model, isolated_ctx, turn_text, fresh).await.text() },
             crate::mcpx::svc::launch(&th, "claude", &url, cwd),
         );
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }

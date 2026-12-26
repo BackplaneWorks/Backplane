@@ -186,7 +186,7 @@ impl Bots {
                 let k = gs(a, "kind");
                 ms.iter().filter(|m| k.is_empty() || m.kind == k).map(mem_json).collect()
             } else {
-                super::memory::rank(&ms.iter().collect::<Vec<_>>(), gs(a, "query")).into_iter()
+                super::memory::rank(&ms.iter().collect::<Vec<_>>(), gs(a, "query"), now).into_iter()
                     .filter(|(score, _)| *score > 0.0).take(gn(a, "limit", 8)).map(|(_, m)| mem_json(m)).collect()
             };
             return (true, Value::Array(hits))
