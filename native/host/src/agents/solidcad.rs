@@ -130,7 +130,7 @@ impl Cad {
         if let Ok(tools) = c.tools(Duration::from_secs(30)).await {
             if (self.seam.cli)().as_ref() == Some(&spawn.program) { self.learned(&tools) }
         }
-        c.kill();
+        c.close(session::CLOSE).await; // (killed, it leaves its folder in the temp folder)
     }
     fn learned(&self, tools: &[Value]) { let v: Vec<Value> = tools.iter().filter_map(h::listed).collect(); if !v.is_empty() { *self.defs.lock().unwrap() = Some(v) } }
 
