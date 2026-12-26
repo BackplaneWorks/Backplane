@@ -447,19 +447,14 @@ async function buildInto(outDir: string): Promise<void> {
     },
   };
 
-  const viewerPanePath = join(SRC_DIR, "viewers/viewer-pane.ts");
-  const viewerPlugin: Bun.BunPlugin = {
-    name: "backplane-viewer-pane",
+  // The viewer pane (viewers/viewer-lazy.ts) is a chunk of its own. These it takes from app.js, which is always loaded before it and exports what the pane
+  // uses: no second copy is sent, and the language is one for both. (An ES module is run once: importing app.js again does nothing.)
+  const VIEWER_SHARED = new Set(["i18n", "md", "editor", "media-copy", "sidebar", "viewer-popout-model", "viewers/media-player", "viewers/kicad-icons"].map((n) => join(SRC_DIR, n)));
+  const viewerSharedPlugin: Bun.BunPlugin = {
+    name: "backplane-viewer-shared",
     setup(build) {
-      build.onResolve({ filter: /^virtual:viewer-pane$/ }, () =>
-        existsSync(viewerPanePath)
-          ? { path: viewerPanePath }
-          : { path: "virtual:viewer-pane", namespace: "bp-viewer-stub" },
-      );
-      build.onLoad({ filter: /.*/, namespace: "bp-viewer-stub" }, () => ({
-        contents: "export const mountViewerPane = null;\n",
-        loader: "ts",
-      }));
+      build.onResolve({ filter: /^\.\.?\// }, ({ path, importer }) =>
+        VIEWER_SHARED.has(resolve(dirname(importer), path)) ? { path: "./app.js", external: true } : undefined);
     },
   };
 
@@ -514,8 +509,9 @@ async function buildInto(outDir: string): Promise<void> {
   const termEntry = join(SRC_DIR, "viewers/terminal.ts");
   const kicadEditorEntry = join(SRC_DIR, "viewers/kicad-editor.ts");
   const solid3dEntry = join(SRC_DIR, "viewers/solid3d.ts");
-  const builds: Array<[readonly string[], string]> = [
+  const builds: Array<[readonly string[], string, Bun.BunPlugin[]?]> = [
     [entrypoints, i18nSource],
+    [[join(SRC_DIR, "viewers/viewer-pane.ts")], i18nSource, [viewerSharedPlugin]],
     [[pair], buildI18nBundle(literalI18nKeys([pair])).source],
   ];
   if (existsSync(termEntry)) {
@@ -532,7 +528,7 @@ async function buildInto(outDir: string): Promise<void> {
   if (existsSync(solid3dEntry)) {
     builds.push([[solid3dEntry], buildI18nBundle(literalI18nKeys([solid3dEntry])).source]);
   }
-  for (const [entries, catalog] of builds) {
+  for (const [entries, catalog, plugins = []] of builds) {
     const res = await Bun.build({
       entrypoints: [...entries],
       outdir: assetsDir,
@@ -542,13 +538,19 @@ async function buildInto(outDir: string): Promise<void> {
       sourcemap: "none",
       splitting: false,
       naming: "[name].[ext]",
-      plugins: [i18nPlugin(catalog), providerMarksPlugin, viewerPlugin, xtermCspPlugin],
+      plugins: [...plugins, i18nPlugin(catalog), providerMarksPlugin, xtermCspPlugin],
       define: { __BP_DEV_PROFILE__: DEV_PROFILE ? "true" : "false" },
     });
     if (!res.success) {
       for (const log of res.logs) console.error(log);
       process.exit(1);
     }
+  }
+  // a name the pane imports and app.js does not export would stop the pane from loading in the browser
+  const given = new Set([...readFileSync(join(assetsDir, "app.js"), "utf8").matchAll(/export\s*\{([^}]*)\}/g)].flatMap((m) => m[1].split(",").map((x) => x.trim().split(/\s+as\s+/).pop())));
+  for (const m of readFileSync(join(assetsDir, "viewer-pane.js"), "utf8").matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/app\.js"/g)) {
+    const missing = m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter((n) => !given.has(n));
+    if (missing.length) { console.error(`viewer-pane.js imports from app.js what it does not export: ${missing.join(", ")}`); process.exit(1); }
   }
   for (const f of walkFiles(assetsDir)) {
     if (!f.endsWith(".js")) continue;

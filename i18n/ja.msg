@@ -7299,3 +7299,5 @@ thread.fetch.late.undated = {base} の取得に2秒以上かかったため、�
 android.hub.err.agents.late = エージェントはまだ起動中です。少し待ってからもう一度お試しください。
 android.hub.err.agents.down = エージェントが動作していません。ハブを再起動してください。
 android.hub.guard.late = エージェントはまだ起動中です。
+# ---- web: the viewer pane's own file did not load ----
+viewer.reload.page = ページのこの部分を読み込めませんでした。使うにはページを再読み込みしてください。

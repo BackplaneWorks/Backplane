@@ -7276,3 +7276,5 @@ thread.fetch.late.undated = Obtener {base} tardó más de 2 s, así que este hil
 android.hub.err.agents.late = Los agentes todavía se están iniciando: inténtalo de nuevo en un momento.
 android.hub.err.agents.down = Los agentes no están en marcha: reinicia el hub.
 android.hub.guard.late = Los agentes todavía se están iniciando.
+# ---- web: the viewer pane's own file did not load ----
+viewer.reload.page = Esta parte de la página no se cargó. Vuelve a cargar la página para usarla.

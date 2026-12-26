@@ -88,9 +88,17 @@ import { swarmOfRoomLink } from "./linkroom";
 import { ViewerPopoutHost, canPopOut, runPopoutWindow } from "./viewer-popout";
 import { overflowEdges } from "./overflow-edges";
 import { parsePopoutHash, popoutTabs, type PopoutSpec } from "./viewer-popout-model";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore resolved by web/build.ts to ./viewers/viewer-pane.ts when present
-import { mountViewerPane } from "virtual:viewer-pane";
+import { mountViewerPane } from "./viewers/viewer-lazy";
+
+// What the viewer pane's chunk takes from this one instead of a second copy (build.ts VIEWER_SHARED)
+export { onLocaleChange, t, trs } from "./i18n";
+export { renderMarkdown } from "./md";
+export { editorButton, openEditor } from "./editor";
+export { mediaCopyButton } from "./media-copy";
+export { GLYPH_PATHS } from "./sidebar";
+export { mountMediaPlayer } from "./viewers/media-player";
+export { kicadLabel } from "./viewers/kicad-icons";
+export { canPopOut } from "./viewer-popout-model";
 
 export interface RailHas {
   board?: boolean;
@@ -119,7 +127,7 @@ export interface ViewerHostApi {
   onPageChange?: (kind: string, label: string, file: string, path: string) => void;
 }
 
-type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
+export type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
   open: (kind: string, threadId: string, target?: { path?: string; line?: number }) => void;
   close: () => void;
   reconcileHas?: (has: RailHas) => void;
@@ -2431,8 +2439,8 @@ function mountApp(): void {
     viewerEl.classList.remove("bp-hidden");
     syncRightArea();
     if (persist) saveHostPaneState(targetThread);
-    if (!viewerController && typeof mountViewerPane === "function") {
-      viewerController = (mountViewerPane as ViewerMountFn)(viewerEl, {
+    if (!viewerController) {
+      viewerController = mountViewerPane(viewerEl, {
         hub,
         getThreadId: () => activeViewerThread(),
         closeViewer: () => closeViewer(true, true),
@@ -2454,30 +2462,10 @@ function mountApp(): void {
         ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, false) } : {}),
       });
     }
-    if (viewerController) {
-      // PR #1367 rule (3): direct destination open replaces active watch without a separate stop first.
-      viewerController.open(kind, targetThread, target);
-      viewerController.refreshHeader?.();
-      scheduleRailRefresh();
-    } else {
-      const box = document.createElement("div");
-      box.className = "bp-viewer-placeholder";
-      const head = document.createElement("div");
-      head.className = "bp-viewer-bar";
-      const lbl = document.createElement("span");
-      lbl.textContent = kind.toUpperCase();
-      const closeBtn = document.createElement("button");
-      closeBtn.type = "button";
-      closeBtn.className = "icon";
-      closeBtn.textContent = "×";
-      closeBtn.addEventListener("click", () => closeViewer(true, true));
-      head.append(lbl, closeBtn);
-      const bodyMsg = document.createElement("div");
-      bodyMsg.className = "bp-dim bp-viewer-msg";
-      bodyMsg.textContent = `Viewer pane (${kind}).`;
-      box.append(head, bodyMsg);
-      viewerEl.replaceChildren(box);
-    }
+    // PR #1367 rule (3): direct destination open replaces active watch without a separate stop first.
+    viewerController.open(kind, targetThread, target);
+    viewerController.refreshHeader?.();
+    scheduleRailRefresh();
   }
 
   function openSecondaryViewer(kind: string, overrideThreadId?: string, persist = true): void {
@@ -2494,8 +2482,8 @@ function mountApp(): void {
     splitDividerEl.classList.remove("bp-hidden");
     syncRightArea();
     if (persist) saveHostPaneState(targetThread);
-    if (!secondaryViewerController && typeof mountViewerPane === "function") {
-      secondaryViewerController = (mountViewerPane as ViewerMountFn)(secondaryViewerEl, {
+    if (!secondaryViewerController) {
+      secondaryViewerController = mountViewerPane(secondaryViewerEl, {
         hub,
         getThreadId: () => activeViewerThread(),
         closeViewer: () => closeSecondaryViewer(true),
@@ -2505,10 +2493,8 @@ function mountApp(): void {
         ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, true) } : {}),
       });
     }
-    if (secondaryViewerController) {
-      secondaryViewerController.open(kind, targetThread);
-      secondaryViewerController.refreshHeader?.();
-    }
+    secondaryViewerController.open(kind, targetThread);
+    secondaryViewerController.refreshHeader?.();
   }
 
   let railRefreshTimer = 0;
@@ -4146,7 +4132,7 @@ function mountPopoutApp(spec: PopoutSpec): void {
         : t("web.popout.dock.none", "The main window is closed: open Backplane to dock this");
     };
     dockBtn.addEventListener("click", () => papi.dock(curKind, curPath ? { path: curPath } : undefined));
-    const ctl = (mountViewerPane as ViewerMountFn)(paneEl, {
+    const ctl = mountViewerPane(paneEl, {
       hub,
       getThreadId: papi.getThreadId,
       closeViewer: papi.closeViewer,
@@ -4160,6 +4146,12 @@ function mountPopoutApp(spec: PopoutSpec): void {
         }
         papi.onPageChange(kind, label, file, path);
       },
+    }, () => {
+      // rows that may not fit a narrow window: one line each, scrolled, with named ‹ › edges when something is cut off
+      const actions = paneEl.querySelector<HTMLElement>(".bp-vh-actions");
+      if (actions) overflowEdges(actions, t("web.popout.tools", "Viewer tools"), "popout-tools");
+      const historyBar = paneEl.querySelector<HTMLElement>(".bp-history-bar");
+      if (historyBar) overflowEdges(historyBar, t("web.popout.history", "History"), "popout-history");
     });
     const open = (kind: string, thread: string, target?: { path?: string; line?: number }): void => {
       if (thread !== curThread) {
@@ -4176,11 +4168,6 @@ function mountPopoutApp(spec: PopoutSpec): void {
       void refreshRail();
     };
     openPage = (kind) => open(kind, curThread);
-    // rows that may not fit a narrow window: one line each, scrolled, with named ‹ › edges when something is cut off
-    const actions = paneEl.querySelector<HTMLElement>(".bp-vh-actions");
-    if (actions) overflowEdges(actions, t("web.popout.tools", "Viewer tools"), "popout-tools");
-    const historyBar = paneEl.querySelector<HTMLElement>(".bp-history-bar");
-    if (historyBar) overflowEdges(historyBar, t("web.popout.history", "History"), "popout-history");
     const strip = footEl.querySelector<HTMLElement>(".bp-mgmt-strip");
     if (strip) overflowEdges(strip, t("web.popout.project.tools", "Project tools"), "popout-strip");
     syncDock();

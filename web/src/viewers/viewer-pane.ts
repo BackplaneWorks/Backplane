@@ -1,5 +1,5 @@
 // Unified Web Viewer Pane for Backplane: Board, Schematic, 3D (+ worker), Mech, Gerbers.
-// Plugs into app.ts via `virtual:viewer-pane` (`mountViewerPane(el, api)`).
+// A chunk of its own: viewer-lazy.ts fetches it when a pane first opens, and app.ts mounts it through that.
 // Panel-C header: `page · file`, Layers, Fit, Follow agent, Close. No KiCad toggle, no Split pane, no compare kinds.
 // Shared empty/loading/error states honor the hub's `retryable` flag and send `force: true` on Retry.
 

@@ -1,0 +1,110 @@
+// The viewer pane (viewer-pane.ts and all it draws: board, schematic, 3D, Files, Diff, Review, Browser) is a chunk of its own,
+// /assets/viewer-pane.js, fetched when a pane first opens: a page on which none is opened never downloads it.
+// `mountViewerPane` answers at once; what is asked of the pane before its code is here is kept and done when it is.
+import type { RailHas, ViewerHostApi, ViewerMountFn } from "../app";
+import { t } from "../i18n";
+
+type Mount = (container: HTMLElement, api: ViewerHostApi) => Required<ReturnType<ViewerMountFn>>;
+type Load = (attempt: number) => Promise<{ mountViewerPane: Mount }>;
+
+let attempts = 0;
+let loaded: Promise<Mount> | null = null;
+/** Each try has a name of its own (the part after # is not sent): a browser may keep a failed import and answer it from memory. */
+const fetchChunk: Load = (attempt) => import(/* @vite-ignore */ ["", "assets", "viewer-pane.js"].join("/") + (attempt ? `#${attempt}` : ""));
+
+function loadPane(load: Load): Promise<Mount> {
+  if (!loaded) {
+    const p = load(attempts++).then((m) => m.mountViewerPane);
+    loaded = p;
+    p.catch(() => { if (loaded === p) loaded = null; });
+  }
+  return loaded;
+}
+
+/** `ready` runs once the pane's own elements are in `container`. `load` is the tests'. */
+export function mountViewerPane(container: HTMLElement, api: ViewerHostApi, ready?: () => void, load: Load = fetchChunk): ReturnType<Mount> {
+  let pane: ReturnType<Mount> | null = null;
+  let waiting: Parameters<ReturnType<Mount>["open"]> | null = null;
+  let has: RailHas | null = null;
+  let state: "" | "loading" | "failed" = "";
+  /** The chunk came but does not fit this page (it wants a name app.js does not give): the hub was updated since the page was loaded. */
+  let mismatch = false;
+  /** Asking again can't help, or did not although the hub answers: only a fresh page can. */
+  const mustReload = (): boolean => mismatch || (api.hub.getState() === "connected" && navigator.onLine !== false);
+
+  function draw(): void {
+    const box = document.createElement("div");
+    box.className = "bp-viewer-placeholder";
+    box.setAttribute("data-testid", `viewer-pane-${state}`);
+    if (!api.hideClose) {
+      const bar = document.createElement("div");
+      bar.className = "bp-viewer-bar";
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "icon";
+      close.textContent = "×";
+      close.addEventListener("click", () => api.closeViewer());
+      bar.append(document.createElement("span"), close);
+      box.append(bar);
+    }
+    const msg = document.createElement("div");
+    msg.className = "bp-dim bp-viewer-msg";
+    msg.setAttribute("role", "status");
+    const reload = state === "failed" && mustReload();
+    msg.textContent = state === "loading" ? t("viewer.loading", "Loading…")
+      : reload ? t("viewer.reload.page", "This part of the page did not load. Reload the page to use it.")
+      : t("gpui.acct.the.hub.is.not.reachable", "The hub is not reachable. Try again.");
+    box.append(msg);
+    if (state === "failed") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "bp-v-btn is-primary";
+      retry.textContent = reload ? t("common.reload", "Reload") : t("tools.retry", "Retry");
+      retry.addEventListener("click", () => { if (reload && mustReload()) location.reload(); else start(); }); // offline meanwhile: a reload would lose the page
+      msg.append(document.createElement("br"), retry);
+    }
+    container.replaceChildren(box);
+  }
+
+  function start(): void {
+    if (pane || state === "loading") return;
+    state = "loading";
+    draw();
+    loadPane(load).then((mount) => {
+      state = "";
+      pane = mount(container, api);
+      ready?.();
+      if (!waiting) return; // closed meanwhile
+      pane.open(...waiting);
+      pane.refreshHeader();
+      if (has) pane.reconcileHas(has);
+    }, (e) => {
+      state = "failed";
+      mismatch = e instanceof SyntaxError;
+      draw();
+    });
+  }
+
+  // the connection is back: asked again without a press; it is lost: said so
+  api.hub.onState((s) => {
+    if (state !== "failed" || mismatch) return;
+    if (s === "connected" && waiting) start(); else draw();
+  });
+
+  return {
+    open(kind, threadId, target) {
+      if (pane) { pane.open(kind, threadId, target); return; }
+      waiting = [kind, threadId, target];
+      has = null;
+      start();
+    },
+    close() {
+      waiting = null;
+      pane?.close();
+    },
+    reconcileHas(h) {
+      if (pane) pane.reconcileHas(h); else has = h;
+    },
+    refreshHeader() { pane?.refreshHeader(); },
+  };
+}

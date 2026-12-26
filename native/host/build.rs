@@ -43,7 +43,7 @@ fn web_assets() {
     use std::io::Write;
     let (dist, out) = (Path::new("../../web/dist/assets"), Path::new(&env::var("OUT_DIR").unwrap()).join("web/assets"));
     fs::create_dir_all(&out).unwrap();
-    for name in ["app.js", "mesh-worker.js", "terminal.js", "editor.js", "kicad-editor.js", "solid3d.js", "usage-chart.js", "pair.js", "style.css", "xterm.css", "favicon.svg", "favicon-light.svg", "notify.mp3"] {
+    for name in ["app.js", "mesh-worker.js", "terminal.js", "editor.js", "kicad-editor.js", "solid3d.js", "usage-chart.js", "viewer-pane.js", "pair.js", "style.css", "xterm.css", "favicon.svg", "favicon-light.svg", "notify.mp3"] {
         println!("cargo:rerun-if-changed=../../web/dist/assets/{name}");
         let plain = fs::read(dist.join(name)).unwrap_or_else(|e| panic!("web/dist/assets/{name}: {e}"));
         let hash: String = sha2::Sha256::digest(&plain)[..16].iter().map(|b| format!("{b:02x}")).collect();

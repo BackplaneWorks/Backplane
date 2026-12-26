@@ -7100,6 +7100,7 @@ thread.fetch.late.undated	Fetching {base} took more than 2 s, so this thread sta
 android.hub.err.agents.late	The agents are still starting: try again in a moment.	エージェントはまだ起動中です。少し待ってからもう一度お試しください。	Los agentes todavía se están iniciando: inténtalo de nuevo en un momento.
 android.hub.err.agents.down	The agents are not running: restart the hub.	エージェントが動作していません。ハブを再起動してください。	Los agentes no están en marcha: reinicia el hub.
 android.hub.guard.late	The agents are still starting.	エージェントはまだ起動中です。	Los agentes todavía se están iniciando.
+viewer.reload.page	This part of the page did not load. Reload the page to use it.	ページのこの部分を読み込めませんでした。使うにはページを再読み込みしてください。	Esta parte de la página no se cargó. Vuelve a cargar la página para usarla.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
