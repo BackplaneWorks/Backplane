@@ -25,13 +25,18 @@ mod tests {
         }
     }
 
-    /// The frame on show after each of `ticks`, by the rule of before: every screen frame draws, shows the frame it has, then steps once if that
-    /// frame's delay is over. `opened`: the first draw.
+    /// A picture that comes this much too late starts its delay anew (`MAX_BEHIND` in img.rs). A 10 ms GIF gets there on every screen: each picture
+    /// waits for the next screen frame, and the slower those come, the sooner and the more often it starts anew, one screen frame later each time.
+    const BEHIND: Duration = Duration::from_secs(1);
+
+    /// The frame on show after each of `ticks`, the screen frames as they really came, by the rule of before: every screen frame draws, shows the
+    /// frame it has, then steps once if that frame's delay is over. `opened`: the first draw.
     fn drawn_every_time(delays: &[u32], opened: Instant, ticks: &[Instant]) -> Vec<usize> {
-        let (mut frame, mut since) = (0, opened);
+        let (mut frame, mut since, mut new) = (0, opened, false);
         ticks.iter().map(|t| {
             let (shown, delay) = (frame, Duration::from_millis(delays[frame] as u64));
-            if delays.len() > 1 && *t - since >= delay { frame = (frame + 1) % delays.len(); since += delay }
+            if std::mem::take(&mut new) && *t > since + delay + BEHIND { since = *t }
+            if delays.len() > 1 && *t - since >= delay { frame = (frame + 1) % delays.len(); since += delay; new = true }
             shown
         }).collect()
     }
