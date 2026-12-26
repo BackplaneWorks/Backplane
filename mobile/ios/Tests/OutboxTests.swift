@@ -58,6 +58,11 @@ final class OutboxTests: XCTestCase {
         XCTAssertTrue(o.isEmpty)
     }
 
+    func testTheDictatedMarkIsKept() {
+        var o = Outbox(); o.push(thread: "t", text: "a", clientId: "c", voice: "{\"stt\":\"x\"}"); o.push(thread: "t", text: "b", clientId: "d")
+        XCTAssertEqual(Outbox.decoded(o.encoded()), o); XCTAssertEqual(Outbox.decoded(o.encoded()).items.map(\.voice), ["{\"stt\":\"x\"}", nil])
+    }
+
     func testNextLeavesOutThreadsBehindPictures() {
         var o = Outbox()
         o.push(thread: "t1", text: "a", clientId: "c1"); o.push(thread: "t2", text: "b", clientId: "c2"); o.push(thread: "t1", text: "c", clientId: "c3")

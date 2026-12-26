@@ -59,6 +59,13 @@ final class PictureUploads {
     }
     /// The pictures of a message being sent, in its order; `release` when it is posted or given up.
     func take(_ thread: String, _ pictures: [Data]) -> [PictureUpload] { let us = find(thread, pictures); us.forEach { $0.taken = true }; wake(); return us }
+    /// Pictures of a message kept on disk (SentPhotos), after the app was closed: taken to be up under their old keys. If one is not, the hub says so, and
+    /// `again` goes on from what is there.
+    func restore(hub: String, thread: String, _ pictures: [(key: String, name: String, mime: String, bytes: Data)]) -> [PictureUpload] {
+        let us = pictures.map { PictureUpload(hub: hub, thread: thread, key: $0.key, name: $0.name, mime: $0.mime, bytes: $0.bytes) }
+        for u in us { u.taken = true; u.settle(.there); all.append(u) }
+        return us
+    }
     func release(_ us: [PictureUpload]) { all.removeAll { u in us.contains { $0 === u } } }
     /// Back in the draft: shown again, and dropped when it is taken out.
     func giveBack(_ us: [PictureUpload]) { us.forEach { $0.taken = false } }

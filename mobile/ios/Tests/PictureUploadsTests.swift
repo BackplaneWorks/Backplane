@@ -69,6 +69,12 @@ Task { @MainActor in
         check(us[1].state == .there && us[0].state == .up, "one that fails and fails does not hold the others"); ups.forget("hub") }
     do { let h = Hub(), ups = h.uploads(), u = ups.take("t", [picture(3_000_000)])[0]; await Task.yield(); h.name = "other"; ups.forget("hub"); await u.settled()
         let posts = h.posts; for _ in 0..<20 { await Task.yield() }; check(u.state == .gone && h.posts <= posts + 1, "a forgotten hub ends its uploads", h.posts - posts) }
+    // after a start: nothing goes up before the hub has said that a picture is missing; then it goes on from what is there
+    do { let h = Hub(), ups = h.uploads(), a = picture(3_000_000, 1), b = picture(600_000, 2); h.held = ["x1": a.prefix(2_000_000), "x2": b]
+        let us = ups.restore(hub: "hub", thread: "t", [("x1", "photo-1.jpg", "image/jpeg", a), ("x2", "photo-2.jpg", "image/jpeg", b)])
+        for u in us { await u.settled() }; for _ in 0..<20 { await Task.yield() }; check(h.posts == 0 && us.allSatisfy { $0.state == .there }, "kept: the hub is asked first", h.posts)
+        us.forEach(ups.again); for u in us { await u.settled() }
+        check(h.sent == 1_000_000 && h.held["x1"] == a && us.allSatisfy { $0.state == .there }, "kept: only what was missing", h.sent) }
     // two photo messages one behind the other: the second's upload, begun in the draft, goes on while the first is still being sent
     do { let h = Hub(), ups = h.uploads(), a = picture(2_000_000, 1), b = picture(2_000_000, 2); var go = false, out: [String] = [], ended = 0
         let lanes = SendLanes { ended += 1 }

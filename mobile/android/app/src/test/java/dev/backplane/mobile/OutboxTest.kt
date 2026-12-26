@@ -26,6 +26,10 @@ class OutboxTest {
         assertEquals("c2", two.next("h", setOf("t1"))?.clientId); assertEquals(null, two.next("h", setOf("t1", "t2"))); assertEquals("c1", two.next("h")?.clientId)
     }
 
+    @Test fun theDictatedMarkIsKept() {
+        val o = Outbox().push("h", "t", "a", "c", voice = "{\"stt\":\"x\"}").push("h", "t", "b", "d"); assertEquals(o, Outbox.decode(o.encode())); assertEquals("{\"stt\":\"x\"}", Outbox.decode(o.encode()).item("c")?.voice)
+    }
+
     @Test fun persistenceRoundTrips() {
         assertEquals(two, Outbox.decode(two.encode()))
         assertEquals("first\nmore", Outbox.decode(two.encode()).item("c1")?.text)
