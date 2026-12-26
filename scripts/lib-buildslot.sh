@@ -203,7 +203,9 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
     fi
     if [ "${mine%boat}" != "$mine" ] && bo_ready; then
       bq_untake; bo_try "$@"; rc=$?
-      case "$rc" in 98) [ -z "$t" ] || bt=$(bq_now); bq_retake;; 200) bq_retake;; *) return "$rc";; esac
+      case "$rc" in 98) [ -z "$t" ] || bt=$(bq_now); bq_retake;;
+        94) [ -n "$local_ok" ] || return 94; BQ_OFFLOAD=; boat_ok=; bt=; bq_retake;;   # (bo_fault said why) only a slot here is left for this job
+        200) bq_retake;; *) return "$rc";; esac
     fi
     if [ "$waited" = 0 ]; then waited=1; [ -z "$cb" ] || "$cb" "$(bq_slots)"
       if [ -n "$fair" ]; then

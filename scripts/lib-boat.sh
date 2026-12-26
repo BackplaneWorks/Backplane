@@ -48,18 +48,25 @@ bo_paused() { local f; f=$(bo_dir)/boat.pause; [ -f "$f" ] && [ $(( $(date +%s) 
 # older scripts, which old worktrees still run and where one bad box may pause everybody: it is neither read nor written, so they pause only each other.
 bo_down() { mkdir -p "$(bo_dir)"; echo "$*" > "$(bo_dir)/boat.pause"; bo_say "$*; building locally (no offload for ${BP_BOAT_COOLDOWN:-300}s)"; }
 # bo_fault IDX WHY: this box failed the job (it did not start, its copy failed, the connection was lost). It alone is left out for BP_BOAT_COOLDOWN
-# seconds, and 200 tells bo_try "not this box": the job goes to the next one. (Dec 25: one dead box paused the pool for 5 minutes, 7 boxes idle and
-# 43 jobs waiting.)
-bo_fault() { mkdir -p "$(bo_dir)"; : > "$(bo_dir)/boat.$1.down"; bo_say "$2; bp-build-$1 is left out for ${BP_BOAT_COOLDOWN:-300}s, trying another box"; return 200; }
+# seconds, and 201 tells bo_try "not this box": the job goes to the next one. (Dec 25: one dead box paused the pool for 5 minutes, 7 boxes idle and
+# 43 jobs waiting.) One job marks at most two boxes (BP_BOAT_BAD: those it has marked, from bo_try). A third is not marked, and 94 ends the job's
+# offloading: the fault is then probably on this side. (Dec 26: ssh here refused its own config, and one job marked seven good boxes.)
+# BO_WHY: the copy's own error, where there is one (bo_sync).
+bo_fault() { local b n=0; for b in ${BP_BOAT_BAD:-}; do [ "$b" = "$1" ] || n=$((n + 1)); done
+  if [ "$n" -ge 2 ]; then
+    bo_say "$2: the third box that fails for this job, after bp-build-${BP_BOAT_BAD// / and bp-build-}. The fault is probably on this side, not the boxes'${BO_WHY:+: $BO_WHY}. No more boxes are tried or left out"; return 94; fi
+  mkdir -p "$(bo_dir)"; : > "$(bo_dir)/boat.$1.down"; bo_say "$2; bp-build-$1 is left out for ${BP_BOAT_COOLDOWN:-300}s, trying another box"; return 201; }
 bo_faulty() { local f; f=$(bo_dir)/boat.$1.down; [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt "${BP_BOAT_COOLDOWN:-300}" ]; }
 
-# bo_try CMD...: run CMD under the first free boat lease (BP_BOAT_IDX=N in its environment). 200 = every lease is taken (or CMD said "not this box": 200 too, and the next one is tried); 98 = CMD said the box was unavailable; 95 = no box of the pool can hold this job.
+# bo_try CMD...: run CMD under the first free boat lease (BP_BOAT_IDX=N in its environment). 200 = every lease is taken (or CMD said "not this box": 200 too, and the next one is tried); 98 = CMD said the box was unavailable; 95 = no box of the pool can hold this job; 94 = three boxes failed for it (bo_fault).
+# BO_BAD: the boxes this job has marked, kept from call to call.
 bo_try() { local d n=${BP_BOAT_POOL:-2} i rc key well=; d=$(bo_dir); mkdir -p "$d"
   key=$(bo_key "${@:2}")   # the boxes in the order of lib-boat-affinity.sh: warm for this job first, then from its home box round
   # no box of the pool may run this job (each is marked unfit for it: the compiler was killed there): 95 at once, a failure with its reason,
   # rather than "all taken" and a wait that no box would ever end
   if [ "$n" -gt 0 ] && [ -z "$(bo_order "$d" "$n" "$key")" ]; then bo_say "no box of the pool ($n) can run this job ($key): the compiler was killed on each (BUILD_LOCK_DIR/boat.N.unfit/$key); failed without a result (a larger box: BP_BOAT_TYPE, scripts/boat-pool.sh)"; return 95; fi
-  for i in $(bo_order "$d" "$n" "$key"); do bo_faulty "$i" && continue; well=1; flock -n -E 200 -o "$d/boat.$i" env BP_BOAT_IDX=$i BP_BOAT_KEY="$key" "$@"; rc=$?; [ "$rc" -ne 200 ] && return "$rc"; done
+  for i in $(bo_order "$d" "$n" "$key"); do bo_faulty "$i" && continue; well=1; flock -n -E 200 -o "$d/boat.$i" env BP_BOAT_IDX=$i BP_BOAT_KEY="$key" BP_BOAT_BAD="${BO_BAD:-}" "$@"; rc=$?
+    case "$rc" in 200) ;; 201) case " ${BO_BAD:-} " in *" $i "*) ;; *) BO_BAD=${BO_BAD:+$BO_BAD }$i;; esac;; *) return "$rc";; esac; done
   [ -n "$well" ] || { bo_down "every box this job may use failed a moment ago"; return 98; }   # not one box's fault then
   return 200; }
 
@@ -128,7 +135,8 @@ bo_env() { local v; for v in $(compgen -e); do
 
 # bo_sync ID ROOT JOB: the worktree at ROOT, exactly, in ~/ws/src on the box (prune + throttled disk guard in one exec round-trip)
 # BP_BOAT_COPY_QUIET (default 300): the seconds the copy may stand still before the box counts as failed.
-bo_sync() { local id=$1 root=$2 job=$3 lf rc=0 out every=${BP_BOAT_GUARD_EVERY:-300}
+# When the copy fails, BO_WHY is the first line of its error, fit to be said (bo_why).
+bo_sync() { local id=$1 root=$2 job=$3 lf rc=0 out every=${BP_BOAT_GUARD_EVERY:-300}; BO_WHY=
   lf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-list.XXXXXX") || return 1
   # --cached includes unstaged deletions. Subtract the R records before
   # sending either list, even when the whole parent directory disappeared.
@@ -140,7 +148,8 @@ deleted = {r[2:] for r in rows if r.startswith(b"R ")}
 sys.stdout.buffer.writelines(r[2:]+b"\0" for r in rows if r and r[2:] not in deleted)' > "$lf"
   ) || { rm -f "$lf"; return 1; }
   # --timeout: seconds without a byte either way, not the length of the copy. rsync's own keep-alives go out at half of it, between files.
-  rsync -dlp --checksum --no-times --timeout="${BP_BOAT_COPY_QUIET:-300}" --from0 --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$root/" "$id:/home/user/ws/src/" > /dev/null || rc=$?
+  rsync -dlp --checksum --no-times --timeout="${BP_BOAT_COPY_QUIET:-300}" --from0 --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$root/" "$id:/home/user/ws/src/" > /dev/null 2> "$lf.err" || rc=$?
+  cat "$lf.err" >&2; [ "$rc" = 0 ] || BO_WHY=$(bo_why < "$lf.err"); rm -f "$lf.err"
   if [ "$rc" = 0 ]; then
     local cmd="mkdir -p ~/.bpjobs/$job && echo $(gzip -c "$lf" | base64 -w0) | base64 -d | gunzip > ~/.bpjobs/$job/list && python3 -IS ~/ws/src/scripts/boat-prune.py ~/ws/src ~/.bpjobs/$job/list"
     cmd="$cmd && { now=\$(date +%s); last=\$(cat ~/.bpjobs/.guard-ts 2>/dev/null || echo 0); if [ \$((now - last)) -ge $every ]; then echo \$now > ~/.bpjobs/.guard-ts; python3 -I ~/ws/src/scripts/boat-disk.py guard --high ${BP_BOAT_DISK_HIGH:-70} --low ${BP_BOAT_DISK_LOW:-55} || true; fi; }"
@@ -285,15 +294,15 @@ bo_cargo_ok() { local root a
     --no-run|--target-dir|--target-dir=*|--out-dir|--out-dir=*|--message-format|--message-format=*|--artifact-dir|--artifact-dir=*|--config|--config=*|--manifest-path|--manifest-path=*|-Z*) return 1;;
     /*) case "$a" in "$root"/*) ;; *) return 1;; esac;; esac; done
   return 0; }
-# bo_cargo ARGS...: run `scripts/cargo-q ARGS` on box BP_BOAT_IDX, in the same directory of the same worktree. Returns the command's exit code, or 98 when the box could not be used.
+# bo_cargo ARGS...: run `scripts/cargo-q ARGS` on box BP_BOAT_IDX, in the same directory of the same worktree. Returns the command's exit code, 98 when Boat could not be used, or what bo_fault says when this box could not.
 bo_cargo() { local i=${BP_BOAT_IDX} id job root rel slug body rc lt tdir args=() a build=
   root=$(git rev-parse --show-toplevel) || return 98; rel=${PWD#"$root"}; rel=${rel#/}; slug=${rel//\//-}; slug=${slug:-root}
   job="$(date +%s)-$$"; unset BP_BOAT_IDX
   id=$(bo_box "$i"); rc=$?
-  case "$rc" in 0) ;; 2) bo_down "no box${id:+: $id}"; return 98;; *) bo_fault "$i" "bp-build-$i cannot be used"; return 200;; esac
+  case "$rc" in 0) ;; 2) bo_down "no box${id:+: $id}"; return 98;; *) bo_fault "$i" "bp-build-$i cannot be used"; return;; esac
   bo_say "all build slots are busy: cargo $1 runs on Boat bp-build-$i ($id) in $rel"
   bo_keep "$i" "$id" "$job"
-  bo_sync "$id" "$root" "$job" || { bo_fault "$i" "could not copy the worktree to $id"; bo_finish "$i" "$id" "$job"; return 200; }
+  bo_sync "$id" "$root" "$job" || { bo_fault "$i" "could not copy the worktree to $id"; rc=$?; bo_finish "$i" "$id" "$job"; return "$rc"; }
   for a in "$@"; do [ "$a" = --offline ] || args+=("$a"); done          # the box has the network and no registry mirror
   [ "$1" = build ] || [ "$1" = b ] && build=1
   [ -n "$build" ] && args+=(--message-format=json-render-diagnostics)
@@ -301,7 +310,7 @@ bo_cargo() { local i=${BP_BOAT_IDX} id job root rel slug body rc lt tdir args=()
   if [ -n "$build" ]; then body+=$'\n'"bash ~/ws/src/scripts/cargo-q $(printf '%q ' "${args[@]}") > \$BP_JOB/msgs; rc=\$?"$'\n'"[ \$rc = 0 ] && python3 -I ~/ws/src/scripts/boat-artifacts.py \$BP_JOB/msgs \$T \$BP_JOB/artifacts \$BP_JOB/sha256"$'\n''exit $rc'
   else body+=$'\n'"exec bash ~/ws/src/scripts/cargo-q $(printf '%q ' "${args[@]}")"; fi
   bo_run "$id" "$job" "$rel" "$body"; rc=$?
-  if [ "$rc" = 98 ]; then bo_fault "$i" "the run did not start, or was lost, on $id"; bo_finish "$i" "$id" "$job"; return 200; fi
+  if [ "$rc" = 98 ]; then bo_fault "$i" "the run did not start, or was lost, on $id"; rc=$?; bo_finish "$i" "$id" "$job"; return "$rc"; fi
   # 95 (scripts/cargo-q on the box): the compiler was killed there, most likely for memory: no result for this change, and nothing wrong with Boat
   # (no bo_down). This box is left out for this job from now on (bo_unfit), and the job goes to the next box that may hold it: 200 tells bo_try
   # "not this box". When no other box of the pool may hold it, 95 is the result: a failure, said plainly, never a pass.
