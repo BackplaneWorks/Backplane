@@ -1630,6 +1630,32 @@ mod tests {
         assert_eq!(after.conflicts.len(), 3, "and they are remembered");
     }
 
+    /// The folder flushes of a pull are counted by folder, not by file, and come before its record; a pull whose flush fails leaves the record as it was, says
+    /// so, and the next one ends without a conflict.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pull_flushes_each_folder_once_before_its_record() {
+        use crate::files::syncsafe::tests::{flushed, BAD};
+        let rig = TwoHubRig::new("rembed-flush", "p-flush").await; let (own, here) = (&rig.proj, &rig.mirror_dir);
+        let pull = || remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge);
+        pull().await.unwrap();
+        for d in ["lib/a", "lib/b"] { std::fs::create_dir_all(own.join(d)).unwrap(); for i in 0..20 { std::fs::write(own.join(format!("{d}/f{i}.kicad_mod")), format!("(footprint {d} {i})")).unwrap() } }
+        flushed(here); let v = pull().await.unwrap();
+        assert_eq!((v["pulled"].as_u64(), flushed(here)), (Some(40), ["", "", "lib", "lib/a", "lib/b"].map(String::from).to_vec()), "one a folder and one for the record: {v}");
+        std::fs::write(own.join("lib/a/f1.kicad_mod"), "(footprint v2)").unwrap(); pull().await.unwrap();
+        assert_eq!(flushed(here), ["", "lib/a"], "one changed file");
+        pull().await.unwrap(); assert_eq!(flushed(here), [""], "nothing changed");
+        // what a killed pull left: the files are here, the record knows nothing of them
+        std::fs::remove_file(here.join(".bp-sync.json")).unwrap(); let v = pull().await.unwrap();
+        assert_eq!((v["pulled"].as_u64(), v["conflicts"].clone(), flushed(here)), (Some(0), json!([]), ["", "", "lib", "lib/a", "lib/b", "libs.pretty", "mech"].map(String::from).to_vec()), "every folder with a file found: {v}");
+        let before = load_sync_meta(here).unwrap().bases; BAD.lock().unwrap().push(here.join("lib/b"));
+        for d in ["a", "b"] { std::fs::write(own.join(format!("lib/{d}/f2.kicad_mod")), "(footprint v2)").unwrap() }
+        let why = pull().await.unwrap_err(); assert!(why.contains("could not flush"), "{why}");
+        assert_eq!(load_sync_meta(here).unwrap().bases, before, "the record stays");
+        BAD.lock().unwrap().retain(|d| !d.starts_with(here)); let v = pull().await.unwrap();
+        assert_eq!((v["conflicts"].clone(), std::fs::read(here.join("lib/b/f2.kicad_mod")).unwrap()), (json!([]), b"(footprint v2)".to_vec()), "{v}");
+        assert_ne!(load_sync_meta(here).unwrap().bases, before);
+    }
+
     /// A rename on the owner in upper/lower case only, both ways, leaves one file with the owner's bytes; with the old name open and unsaved the old file
     /// stays as it is. It says something only on a disk that ignores case (macOS, Windows): there the new name finds the old file.
     #[tokio::test(flavor = "multi_thread")]
