@@ -81,6 +81,12 @@ o=$(bo_order "$d" 4 native-gpui.build | tr '\n' ' '); case " $o" in *" 1 "*) fai
 [ ! -e "$d/boat.1.warm/native-gpui.build" ] || fail "bo_unfit left the warm marker"
 perm "$(bo_order "$d" 4 native-guard.build | tr '\n' ' ')" 4
 echo 32 > "$d/boat.1.mem"; perm "$(bo_order "$d" 4 native-gpui.build | tr '\n' ' ')" 4
+# (and any box once its marker is three hours old; a kill there marks it anew)
+bo_unfit "$d" 1 native-gpui.build; touch -d '170 minutes ago' "$d/boat.1.unfit/native-gpui.build"
+eq unfit-stays "$(bo_order "$d" 4 native-gpui.build | grep -c '^1$')" 0
+touch -d '181 minutes ago' "$d/boat.1.unfit/native-gpui.build"; perm "$(bo_order "$d" 4 native-gpui.build | tr '\n' ' ')" 4
+[ ! -e "$d/boat.1.unfit/native-gpui.build" ] || fail "an old unfit marker is still there for a script that knows no age"
+bo_unfit "$d" 1 native-gpui.build; eq unfit-again "$(bo_order "$d" 4 native-gpui.build | grep -c '^1$')" 0
 for i in 0 1 2 3; do bo_unfit "$d" "$i" native-guard.build; done
 eq all-unfit "$(bo_order "$d" 4 native-guard.build)" ""
 # (every box unfit before the job starts: 95 at once with the reason, the job not run, never "all taken" and a 45 minute wait)
