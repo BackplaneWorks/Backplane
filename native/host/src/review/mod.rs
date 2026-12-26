@@ -274,6 +274,8 @@ async fn drc_erc(hub: &Arc<Hub>, pro: &str) -> Checked {
         while std::time::Instant::now() < end {
             tokio::time::sleep(Duration::from_secs(2)).await;
             if let Ok(v) = cr::watch_now(hub, pro).await { if !v.is_null() { sum = v } }
+            // a save took the place of the run asked for, and the one after it waits as a background run does: this one is asked for too
+            if each(&sum, &|s| s["state"] == "deferred" && s["asked"] != true) { let _ = cr::request(hub, "kicad.checks.run", &json!({"project": pro, "saved": true})).await; }
             if !each(&sum, &|s| !of_saved(s)) || !each(&sum, &|s| s["asked"] == true || s["state"] == "running" || s["state"] == "deferred") { break }
         }
     }

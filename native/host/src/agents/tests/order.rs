@@ -330,6 +330,7 @@ fn review_case(case: &str) {
 #[cfg(unix)] #[test] fn an_order_does_not_pass_on_a_drc_that_never_started() { review_case("never") }
 #[cfg(unix)] #[test] fn an_order_does_not_pass_on_a_drc_put_off_for_memory() { review_case("memory") }
 #[cfg(unix)] #[test] fn an_order_takes_a_long_drc_once_it_has_ended() { review_case("long") }
+#[cfg(unix)] #[test] fn a_review_does_not_wait_for_another_kicad_cli_and_a_background_check_does() { review_case("other") }
 #[cfg(unix)] #[test] fn an_order_does_not_run_a_good_drc_again_for_a_failed_erc() { review_case("erc") }
 #[cfg(unix)] #[test] fn a_review_does_not_take_a_drc_of_unsaved_edits() { review_case("unsaved") }
 #[cfg(unix)] #[test] fn a_project_without_a_board_is_ordered_without_a_drc() { review_case("noboard") }
@@ -340,6 +341,8 @@ fn review_case(case: &str) {
     let r = rig("or-files", "result", SESSION_OK).await; let d = cwd(&r.ag).await;
     set(&r.hub, &format!("buy.{T1}"), "t0").await; // the gate is a buy thread's
     r.ag.add_tools(std::sync::Arc::new(crate::review::Tools(r.hub.clone())));
+    // a kicad-cli of somebody else's on this computer holds back the check loop's own runs: only "long" is to pass beside a real one
+    if case != "long" { crate::files::kicad::checkrun::PRETEND_OTHER_CLI.store(2, std::sync::atomic::Ordering::SeqCst) }
     if case != "never" { crate::files::kicad::checkrun::start(&r.hub) }
     let save = |v: &str| std::fs::write(d.join("a.kicad_pcb"), format!("(kicad_pcb (title VER_{v}))")).unwrap();
     std::fs::write(d.join("a.kicad_pro"), "{}").unwrap(); std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch))").unwrap(); if case != "noboard" { save("one") }
@@ -353,7 +356,7 @@ fn review_case(case: &str) {
     let review = |scope: &'static str| { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "design_review", json!({"scope": scope})).await; assert!(ok, "{t}"); } };
     let record = || { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "order_review", json!({"action":"record","verdict":"ok","summary":"fine"})).await; assert!(ok, "{t}"); serde_json::from_str::<Value>(&t).unwrap() } };
     let check = || { let ag = r.ag.clone(); async move { let (ok, t) = call(&ag, "order_review", json!({"action":"check"})).await; assert!(ok, "{t}"); serde_json::from_str::<Value>(&t).unwrap() } };
-    // the check loop has started this many of them by itself (it may put a check off for a kicad-cli of another test, longer than a short wait)
+    // the check loop has started this many of them by itself
     let started = |drc: usize, erc: usize| { let tmp = tmp.clone(); async move { let end = Instant::now() + Duration::from_secs(120);
         loop { let t = std::fs::read_to_string(tmp.join("runs")).unwrap_or_default(); let of = |k: &str| t.lines().filter(|l| *l == k).count();
             if of("pcb drc") >= drc && of("sch erc") >= erc { return } assert!(Instant::now() < end, "not started: {t}"); tokio::time::sleep(Duration::from_millis(50)).await } } };
@@ -449,11 +452,28 @@ fn review_case(case: &str) {
             }
         }
         "long" => {
-            let n = runs("pcb drc"); std::fs::write(tmp.join("long"), "").unwrap(); save("two"); started(n + 1, 0).await;
+            let n = runs("pcb drc"); std::fs::write(tmp.join("long"), "").unwrap(); save("two");
+            // asked for, as a review asks: the check loop's own would wait for a kicad-cli of somebody else's
+            let pro = json!({"project": d.join("a.kicad_pro"), "saved": true}); { use crate::files::kicad::checkrun as cr; cr::watch_now(&r.hub, pro["project"].as_str().unwrap()).await.unwrap(); cr::request(&r.hub, "kicad.checks.run", &pro).await.unwrap(); }
+            started(n + 1, 0).await;
             assert_eq!(record().await["verdict"], "issues"); assert_eq!(read("review.json")["issues"], json!(["DRC did not run on the saved board: it had not ended after 4 seconds"]));
             // recorded again while that DRC still runs: its result is taken when it ends, no other is started
             let t = tokio::spawn(record()); tokio::time::sleep(Duration::from_millis(500)).await; std::fs::remove_file(tmp.join("long")).unwrap();
             assert_eq!(t.await.unwrap()["verdict"], "ok"); assert_eq!(drc(&read("design-review.json")), ["VER_two"]); assert_eq!(runs("pcb drc"), n + 1);
+        }
+        "other" => {
+            use crate::files::kicad::checkrun as cr; let pro = d.join("a.kicad_pro").to_string_lossy().into_owned();
+            cr::PRETEND_OTHER_CLI.store(1, std::sync::atomic::Ordering::SeqCst);
+            // after a save the check loop's own run is put off, and stays so
+            let n = runs("pcb drc"); save("two"); let end = Instant::now() + Duration::from_secs(60);
+            loop { let s = cr::watch_now(&r.hub, &pro).await.unwrap(); if s["drc"]["state"] == "deferred" { assert_eq!(s["drc"]["reason"], "another kicad-cli is running"); break }
+                assert!(Instant::now() < end && runs("pcb drc") == n, "a background check does not wait: {s}"); tokio::time::sleep(Duration::from_millis(100)).await }
+            tokio::time::sleep(Duration::from_millis(crate::files::kicad::findings::DEFER_MS + 1000)).await; assert_eq!(runs("pcb drc"), n, "it still waits at the next look");
+            // the review asks for one: it runs beside it
+            review("full").await; assert_eq!(drc(&read("design-review.json")), ["VER_two"]); assert_eq!(runs("pcb drc"), n + 1);
+            assert_eq!(record().await["verdict"], "ok"); assert!(gate().await.contains("current and passed"));
+            // the other one gone, the background check runs again by itself
+            cr::PRETEND_OTHER_CLI.store(2, std::sync::atomic::Ordering::SeqCst); save("three"); started(n + 2, 0).await;
         }
         "erc" => {
             std::fs::write(tmp.join("fail-erc"), "").unwrap(); std::fs::write(d.join("a.kicad_sch"), "(kicad_sch (title VER_sch2))").unwrap();
