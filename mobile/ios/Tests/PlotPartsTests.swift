@@ -190,6 +190,28 @@ check(throwsDecode(1, tri + [1], floats([identity])), "bytes left over are refus
 check(throwsDecode(1, tri, floats([[Float.nan] + identity.dropFirst()])), "a non-finite placement is refused")
 check(throwsDecode(0, tri, floats([identity])), "no triangles is refused")
 
+// ---- a STEP's streamed frame as the hub sends it: three equal boxes once with their three places, and the same three written out ----
+let placedFrame: String = "qQFkcGxvdBgfZTJ8L2J8ZHBhcnRlc3RlcDFhbgxkbWVzaFivg5DoBAAAoAYA1wSfBgDYBAAAAACgBgDXBAAAAJ8GAJAD2ASgBgAAnwYA1wQAAADYBKAGANcEnwYAAKAGAADYBACPAwCfBpADAAAAAACgBo8DAAAAAJ8GAJAD1wSgBgAAnwaP" +
+    "AwAAAJADAKAGjwMAnwYAAKAGAJADAJ8GjwPYBAAA1wQAAJADAAAA2AQAjwMAAACQA9cEoAaPAwAAANgEAACQA9cEAI8D2AQAkAMAAGJhdFiQAACAPwAAAIAAAAAAAAAAAAAAAIAAAIA/AAAAgAAAAIAAAAAAAAAAgAAAgD8AAAAAZjp+P2bv" +
+    "xT2Krog9AAB6RPVLyr0To34/36bwPAAAAICzI4K9zX4SvYpRfz8AAAAAWvB4P2xHQj4l7wo+AAD6RDj4Sr6AkXo/TLBUPQAAAIDly/u98nyevcBIfT8AAAAAZHJlZnOAZGRvbmUDZWZhY2VzRgICAgICAg=="
+let flatFrame: String = "qQFkcGxvdBgfZTJ8L2J8ZHBhcnRlc3RlcDFhbhgkZG1lc2hZAgqDkOgEAACgBgDXBJ8GANgEAAAAAKAGANcEAAAAnwYAkAPYBKAGAACfBgDXBAAAANgEoAYA1wSfBgAAoAYAANgEAI8DAJ8GkAMAAAAAAKAGjwMAAAAAnwYAkAPXBKAGAACf" +
+    "Bo8DAAAAkAMAoAaPAwCfBgAAoAYAkAMAnwaPA9gEAADXBAAAkAMAAADYBACPAwAAAJAD1wSgBo8DAAAA2AQAAJAD1wQAjwPYBACQAwAAAPYMGAFv6wSHBjrUBBUANhieBjnVBBY1FZ0GAPwDxATuBTMXnQY50wQWAG7sBIgGbesEhwY0GJ4G" +
+    "ADrUBBXBAxCDBo4DJxkANBieBosDKBo1F50GAIgD4wSaBjMXnQaNAygaAMIDD4QGwQMQgwY2Fp4GANgCPbcG0wL8BAQ50wQWAI4DJxk61AQVjQMoGgCIA+MEmgaLAyYaOtYEFQDSAvsEA9EC/AQEjAMnGQD6DDoU3QH1BOkFcswELQBsKpgG" +
+    "ccsELmsplwYA5ASmBLgFbSmXBm/JBDAA3gH0BOgF3QHzBOcFbCiWBgByzAQt8QMm5QWEA08xAG4qmAaFA1AyaymXBgCAA/EElAZrJ5UGhQNOMADyAyXmBfEDJuUFbCqYBgCaAnfHBpMCmgUCccsELgCGA00vcMoEL4MDUDIAgAPxBJQGhQNQ" +
+    "MnLMBC0AlAKbBQOTApwFBIYDTzFiYXRYMAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAGRyZWZzgGRkb25lA2VmYWNlc1ICAgICAgICAgICAgICAgICAgI="
+do {
+    func read(_ s: String) -> [String: Any] { Cbor.decode(Data(base64Encoded: s)!) as! [String: Any] }
+    func mesh(_ o: [String: Any]) -> PartGroup? { if case .part(let g, _)? = PartFrame.parse(o) { return g }; return nil }
+    let a = read(placedFrame), b = read(flatFrame)
+    check(a["n"] as? Int == 12 && (a["at"] as? Data)?.count == 144 && b["n"] as? Int == 36 && (b["at"] as? Data)?.count == 48, "12 triangles at three places, and 36 at one")
+    if let m = mesh(a), let w = mesh(b) {
+        check(m.count == 108 && m.colors == w.colors, "the count and colours of the flat frame", m.count)
+        // the flat frame's corners are rounded to 10 µm, so a placed one is within half of that
+        let off = zip(m.verts, w.verts).enumerated().filter { abs($0.element.0 - $0.element.1) > ($0.offset % 6 < 3 ? 5.1 : 0.01) }
+        check(m.verts.count == w.verts.count && off.isEmpty, "every corner where the flat frame has it", off.count)
+    } else { check(false, "both frames decode") }
+}
+
 // ---- the gate tells a part frame (which carries a mesh of its own) from the board's model ----
 do {
     let part = Cbor.decode(partFrame(key, id: "0123456789abcdef", n: 1, mesh: tri, at: floats([identity]), refs: ["R1"], done: 1)) as! [String: Any]

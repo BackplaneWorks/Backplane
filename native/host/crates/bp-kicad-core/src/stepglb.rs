@@ -267,6 +267,11 @@ pub fn event(line: &str) -> Option<Event> {
         _ => None,
     }
 }
+/// BACKPLANE_STEP_FLAT=1: every STEP's equal parts are meshed and sent once a place, as before they went once with their places.
+pub fn flat() -> bool { flat_said(std::env::var("BACKPLANE_STEP_FLAT").ok().as_deref()) }
+fn flat_said(v: Option<&str>) -> bool { v == Some("1") }
+/// The mesher's arguments for a model that streams its parts into `dir`.
+fn parts_args(dir: &str, flat: bool) -> Vec<&str> { let mut a = vec!["--parts", dir]; if flat { a.push("--flat") } a }
 /// backplane-step2glb on `src` into `stage`, its stdout read line by line as it is written: each `Event` to `on` the moment it is said
 /// (the batch's GLB is there until this returns), and all its output in the answer. Stopped after STEP2GLB_SECS.
 fn step2glb_run(tool: &str, src: &str, stage: &str, detail: Option<Detail>, nice: bool, mut on: Option<&mut (dyn FnMut(Event) + '_)>) -> Ran {
@@ -274,7 +279,7 @@ fn step2glb_run(tool: &str, src: &str, stage: &str, detail: Option<Detail>, nice
     let parts = format!("{stage}.parts");
     let mut c = command(nice, tool); c.args([src, stage]);
     if let Some(d) = detail { c.args(d.args()); }
-    if on.is_some() { if std::fs::create_dir_all(&parts).is_err() { on = None } else { c.args(["--parts", &parts]); } }
+    if on.is_some() { if std::fs::create_dir_all(&parts).is_err() { on = None } else { c.args(parts_args(&parts, flat())); } }
     let started = (|| {
         let (r, w) = std::io::pipe()?;
         c.stdout(w.try_clone()?).stderr(w);
@@ -324,6 +329,11 @@ pub fn convert_streaming(tools: &[Mesher], src: &str, stage: &str, detail: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn equal_parts_stay_flat_only_when_the_hub_is_told() {
+        assert_eq!([None, Some(""), Some("0"), Some("1")].map(flat_said), [false, false, false, true]);
+        assert_eq!(parts_args("/s.parts", false), ["--parts", "/s.parts"]);
+        assert_eq!(parts_args("/s.parts", true), ["--parts", "/s.parts", "--flat"]);
+    }
     #[test] fn headless_sets_qt_and_freecad_appimage_offscreen_platform() {
         let mut c = Command::new("true");
         c.env("DISPLAY", ":0");

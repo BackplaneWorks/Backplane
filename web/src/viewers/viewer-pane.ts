@@ -1929,7 +1929,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       return;
     }
 
-    const params: Record<string, unknown> = { thread: threadId };
+    const params: Record<string, unknown> = { thread: threadId, places: true }; // equal parts of a 3D model come once (mesh-worker.ts unfold)
     if (force) params.force = true;
 
     if (page === "mech") {
