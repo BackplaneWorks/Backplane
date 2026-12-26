@@ -1772,12 +1772,13 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
     let id = SharedString::from(format!("cimg-{key}"));
     match imgs.get_kept(target, &url) {
         Slot::Ready(pic) => {
-            let shrunk = imgs.shrunk(&url);
+            let key_in = super::images::shown_key(&url);
+            let shrunk = imgs.shrunk(&key_in);
             let natural = shrunk.or_else(|| super::images::dims(&pic.bytes)).map(|(w, h)| (w as f32, h as f32));
             let size = PictureBox::new(img, natural, true).unwrap_or(PictureBox { pixels: Some(240.), fraction: 1., aspect: 1.5 });
             let frame = size.frame().id(id).border_1().border_color(c("line")).cursor_pointer();
             let (shown, link) = (pic.clone(), img.link.clone());
-            let src_img = imgs.decoded(&url).map_or(ImageSource::Image(pic), ImageSource::Render);
+            let src_img = imgs.decoded(&key_in).map_or(ImageSource::Image(pic), ImageSource::Render);
             let open = super::images::Shown { img: shown, name: file_name, file: String::new(), src: target.cloned().map(|t| (t, url.clone())), shrunk };
             let open2 = open.clone();
             frame
@@ -1885,17 +1886,18 @@ pub fn images_n(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &st
         let name = shown_name(it);
         let el = match imgs.get_kept(target, url) {
             Slot::Ready(img) => { let shown = img.clone(); let n = name.clone();
-                let (bw, bh) = match super::images::dims(&img.bytes) { Some((w, h)) => thumb_size(w, h, if numbered { items.len() } else { 1 }), None => (480., 120.) };
+                let key_in = super::images::shown_key(url); let shrunk = imgs.shrunk(&key_in);
+                let (bw, bh) = match shrunk.or_else(|| super::images::dims(&img.bytes)) { Some((w, h)) => thumb_size(w, h, if numbered { items.len() } else { 1 }), None => (480., 120.) };
                 // a box of the picture's own aspect: layout and paint agree, so the picture never spills over the rows below. In a column
                 // narrower than the picture (a viewer open beside the thread) the box narrows with it and its height follows, so the picture
                 // is drawn whole instead of being cut at the column's edge.
                 let (copy, ipath) = (img.clone(), it["path"].as_str().unwrap_or("").to_string());
                 let mut frame = div().w(px(bw)).max_w_full().flex_none(); frame.style().aspect_ratio = Some(bw / bh.max(1.0));
-                let open = super::images::Shown { img: shown, name: n, file: ipath.clone(), src: target.cloned().map(|t| (t, url.to_string())), shrunk: imgs.shrunk(url) };
+                let open = super::images::Shown { img: shown, name: n, file: ipath.clone(), src: target.cloned().map(|t| (t, url.to_string())), shrunk };
                 let save = super::images::Save { img: copy.clone(), name: open.name.clone(), src: open.src.clone(), shrunk: open.shrunk.is_some() };
                 frame.overflow_hidden().cursor_pointer().on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); this.screens.ctx_img = Some(copy.clone()); this.screens.ctx_save = Some(save.clone()); this.ctx_open(e.position, super::ctxmenu::image_items(&ipath), cx); }))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| { this.lightbox_open(open.clone(), window, cx); }))
-                    .child(gpui::img(imgs.decoded(url).map_or(ImageSource::Image(img), ImageSource::Render)).id(SharedString::from(format!("timg-{key}-{i}"))).size_full().object_fit(ObjectFit::Contain)).into_any_element() }
+                    .child(gpui::img(imgs.decoded(&key_in).map_or(ImageSource::Image(img), ImageSource::Render)).id(SharedString::from(format!("timg-{key}-{i}"))).size_full().object_fit(ObjectFit::Contain)).into_any_element() }
             Slot::Loading => div().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.timeline.loading", &[("name", name.as_str().into())])).into_any_element(),
             Slot::Failed => div().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(crate::i18n::tf("gpui.timeline.could.not.load", &[("name", name.as_str().into())])).into_any_element(),
         };
@@ -1959,6 +1961,15 @@ pub fn attachments(cx: &mut Context<Backplane>, light: bool, list: &Value, key: 
     out
 }
 
+/// For a list that has drawn its rows, which ask for their pictures after the window looked whether a poll is needed: it starts when this
+/// frame is over, not with whatever draws the next one.
+pub fn poll_after_frame(this: &Entity<Backplane>, window: &mut Window, cx: &mut App) {
+    let needed = |b: &Backplane| !b.screens.img_poll && b.screens.images.loading();
+    if !needed(this.read(cx)) { return }
+    let this = this.clone();
+    window.defer(cx, move |window, cx| this.update(cx, |b, cx| if needed(b) { b.screens.img_poll = true; poll(window, cx); }));
+}
+
 /// Repaint a few times a second while an image is still arriving, then stop (no standing repaint loop).
 pub fn poll(window: &mut Window, cx: &mut Context<Backplane>) {
     let mut seen = None;
@@ -1970,7 +1981,10 @@ pub fn poll(window: &mut Window, cx: &mut Context<Backplane>) {
             // Check loading first: if the last worker finishes between the two reads, we must see its new count before stopping.
             let more = this.screens.images.loading();
             let done = this.screens.images.done();
-            if seen != Some(done) { seen = Some(done); this.screens.images.release(window, cx); cx.notify(); }
+            this.screens.images.looked();
+            // the only place their textures go: never in a frame (a part GPUI reuses paints its pictures from the last one, and with a texture
+            // gone the renderer panics), and every part is drawn again without them
+            if this.screens.images.release(window, cx) | (seen != Some(done)) { seen = Some(done); cx.notify(); }
             if !more { this.screens.img_poll = false; } more
         }) else { return };
         if !more { return; }

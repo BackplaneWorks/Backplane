@@ -1492,12 +1492,13 @@ impl Backplane {
                                     .px_2()
                                     .cursor_pointer()
                                     .child(label)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         let (save, key) = (copy.clone(), key.clone());
+                                        let images = this.screens.images.clone();
                                         cx.spawn(async move |weak, cx| {
                                             let original = cx
                                                 .background_executor()
-                                                .spawn(async move { images::original(&save) })
+                                                .spawn(async move { images.original(&save) })
                                                 .await;
                                             let _ = weak.update(cx, |app, cx| {
                                                 let ok = original.is_ok_and(|img| {

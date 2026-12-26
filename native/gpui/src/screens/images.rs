@@ -11,28 +11,41 @@ pub const MAX_BYTES: usize = 24 << 20;
 pub const CACHE_BYTES: usize = 4 << 20;
 pub const WORKERS: usize = 4;
 
-#[derive(Clone)]
-pub enum Slot { Loading, Ready(Arc<Image>), Failed }
+#[derive(Clone, Default)]
+pub enum Slot { #[default] Loading, Ready(Arc<Image>), Failed }
 
 struct Job {
     key: String,
     target: Target,
     // Usually the key is the URL itself. A PDF uses a connection-local key.
     url: Option<String>,
-    /// a thread's picture: its file is kept on disk (picdisk.rs)
-    keep: bool,
+    /// a thread's picture: its file is kept on disk (picdisk.rs), and in memory a copy no larger than this box (`State::shown_box`)
+    keep: Option<(u32, u32)>,
 }
 impl Job {
     fn url(&self) -> &str { self.url.as_deref().unwrap_or(&self.key) }
 }
 
-struct Entry { slot: Slot, used: u64, bytes: usize }
+/// `made_for`: the box a thread's picture was made to fit (`Job::keep`).
+#[derive(Default)]
+struct Entry { slot: Slot, used: u64, bytes: usize, made_for: Option<(u32, u32)> }
 #[derive(Default)]
 struct State { items: HashMap<String, Entry>, queue: VecDeque<Job>, workers: usize, tick: u64, done: u64, retired: Vec<Arc<Image>>, decoded: HashMap<String, Arc<RenderImage>>, retired_decoded: Vec<Arc<RenderImage>>,
     /// the pictures kept smaller than they came (`shrink`), with their own size: zoom and Save image as fetch those again whole
-    shrunk: HashMap<String, (u32, u32)> }
+    shrunk: HashMap<String, (u32, u32)>,
+    /// the display's scale factor (0: not told yet, taken as 1)
+    scale: f32,
+    /// jobs queued or at work
+    jobs: usize,
+    /// asked for since the poll last looked (`looked`): one that is here before the poll starts is drawn all the same
+    asked: bool }
 
 impl State {
+    /// The most pixels a thread draws a picture with: its largest box there at this display's scale.
+    fn shown_box(&self) -> (u32, u32) {
+        let k = self.scale.max(1.);
+        ((super::timeline::CHAT_IMG_MAX_W * k).ceil() as u32, (super::timeline::CHAT_IMG_MAX_H * k).ceil() as u32)
+    }
     /// Retire the least recently drawn images that were not drawn in the current frame until the cache is within `budget` bytes.
     /// One pass: the total is summed once and the candidates sorted once (it was summed and searched again for every image let go).
     fn evict(&mut self, budget: usize) {
@@ -136,7 +149,7 @@ pub fn shrink_and_decode(img: Arc<Image>, side: u32) -> (Arc<Image>, Option<Arc<
         return (img, painted);
     }
     let Ok(full) = image::load_from_memory(&img.bytes) else { return (img, None) };
-    let mut small = full.resize(side, side, image::imageops::FilterType::Triangle).into_rgba8();
+    let mut small = smaller(full, side);
     let mut out = Vec::new();
     let enc = image::codecs::png::PngEncoder::new_with_quality(&mut out, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
     use image::ImageEncoder;
@@ -148,6 +161,42 @@ pub fn shrink_and_decode(img: Arc<Image>, side: u32) -> (Arc<Image>, Option<Arc<
     for px in small.chunks_exact_mut(4) { px.swap(0, 2); }
     let painted = Some(Arc::new(RenderImage::new(vec![image::Frame::new(small)])));
     (shrunk, painted)
+}
+/// `full` with a longest side of `side`, by the image crate's CatmullRom filter (small text stays readable) at about a tenth of its time:
+/// whole rows are summed first, which the compiler turns into vector code.
+fn smaller(full: image::DynamicImage, side: u32) -> image::RgbaImage {
+    let (w, h) = (full.width() as usize, full.height() as usize);
+    let k = side as f64 / w.max(h) as f64;
+    let (nw, nh) = (((w as f64 * k).round() as usize).max(1), ((h as f64 * k).round() as usize).max(1));
+    let (n, px) = match full { image::DynamicImage::ImageRgb8(i) => (3, i.into_raw()), other => (4, other.into_rgba8().into_raw()) };
+    // for each place in the result: the first place it takes from, and how much of each from there on
+    let taps = |from: usize, to: usize| -> Vec<(usize, Vec<f32>)> {
+        let r = (from as f32 / to as f32).max(1.);
+        (0..to).map(|i| {
+            let mid = (i as f32 + 0.5) * from as f32 / to as f32;
+            let (lo, hi) = (((mid - 2. * r).floor().max(0.)) as usize, ((mid + 2. * r).ceil() as usize).min(from));
+            let mut of: Vec<f32> = (lo..hi).map(|x| { let d = ((x as f32 + 0.5 - mid) / r).abs();
+                if d < 1. { 1.5 * d * d * d - 2.5 * d * d + 1. } else if d < 2. { -0.5 * d * d * d + 2.5 * d * d - 4. * d + 2. } else { 0. } }).collect();
+            let sum: f32 = of.iter().sum(); for v in &mut of { *v /= sum; }
+            (lo, of)
+        }).collect()
+    };
+    let (rows, cols) = (taps(h, nh), taps(w, nw));
+    let mut out = Vec::with_capacity(nw * nh * 4);
+    let mut line = vec![0f32; w * n];
+    for (top, of) in &rows {
+        line.fill(0.);
+        for (y, k) in of.iter().enumerate() {
+            let row = &px[(top + y) * w * n..][..w * n];
+            for (sum, v) in line.iter_mut().zip(row) { *sum += *k * *v as f32; }
+        }
+        for (left, of) in &cols {
+            let mut p = [0f32, 0., 0., if n == 3 { 255. } else { 0. }];
+            for (px, k) in line[left * n..].chunks_exact(n).zip(of) { for (sum, v) in p.iter_mut().zip(px) { *sum += k * v; } }
+            out.extend(p.map(|v| (v + 0.5) as u8));
+        }
+    }
+    image::RgbaImage::from_raw(nw as u32, nh as u32, out).unwrap_or_default()
 }
 /// Decode an image for painting, resizing directly to `side` without re-encoding to PNG first.
 pub fn decode_capped(img: &Image, side: u32) -> Option<Arc<RenderImage>> {
@@ -254,6 +303,30 @@ fn announced(head: &[u8]) -> Option<usize> {
 }
 /// A URL whose picture never changes: a message's picture (the hub's copy from when the message came, host files/mimg.rs) and a blob, named by its hash.
 fn fixed(url: &str) -> bool { url.starts_with("/message-image?") || url.starts_with("/blob/") }
+/// The name a thread's picture has in the cache: beside the whole one of the same URL, which a file's viewer or a document shows.
+pub fn shown_key(url: &str) -> String { format!("{url}#shown") }
+/// The longest side of a `w` x `h` picture made to fit `most`.
+fn side_in((w, h): (u32, u32), most: (u32, u32)) -> u32 {
+    let (w, h) = fit(w, h, most.0 as f32, most.1 as f32);
+    ((w.max(h) - 0.01).ceil() as u32).clamp(1, MAX_SIDE)
+}
+/// A picture as the cache keeps it: the copy in hand, it decoded, and its own size when the copy was made smaller.
+type Made = (Arc<Image>, Option<Arc<RenderImage>>, Option<(u32, u32)>);
+fn make(came: Arc<Image>, side: u32) -> Made {
+    let (img, painted) = shrink_and_decode(came.clone(), side);
+    let from = if Arc::ptr_eq(&came, &img) { None } else { dims(&came.bytes) };
+    (img, painted, from)
+}
+/// A smaller copy on disk: the SHA-256 of the file it was made from, that file's own size, the copy (PNG).
+fn pack(sha: &str, (w, h): (u32, u32), small: &[u8]) -> Vec<u8> { [sha.as_bytes(), &w.to_le_bytes(), &h.to_le_bytes(), small].concat() }
+fn unpack(b: Vec<u8>) -> Option<(String, Made)> {
+    let sha = std::str::from_utf8(b.get(..64)?).ok()?.to_string();
+    let n = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    let from = (n(64)?, n(68)?);
+    let img = Arc::new(Image::from_bytes(ImageFormat::Png, b[72..].to_vec()));
+    let painted = decode(&img)?;
+    Some((sha, (img, Some(painted), Some(from))))
+}
 fn sha256(b: &[u8]) -> String { ring::digest::digest(&ring::digest::SHA256, b).as_ref().iter().map(|x| format!("{x:02x}")).collect() }
 
 /// Pixel size of an image from its header: PNG's IHDR, a JPEG's start-of-frame, a GIF's screen, WebP's VP8/VP8L/VP8X chunk.
@@ -303,6 +376,12 @@ fn decoded_bytes(img: &Image, frames: usize) -> usize {
 pub fn safe_url(url: &str) -> bool { url.starts_with('/') && !url.starts_with("//") && !url.chars().any(|c| c.is_whitespace() || c.is_control()) }
 
 impl Images {
+    /// The cache lets go of a picture.
+    #[cfg(test)]
+    pub(crate) fn retire(&self, r: Arc<RenderImage>) { self.s.0.lock().unwrap().retired_decoded.push(r); }
+    #[cfg(test)]
+    pub(crate) fn retired(&self) -> usize { self.s.0.lock().unwrap().retired_decoded.len() }
+
     /// Record the real fetch queue without starting workers or opening sockets.
     #[cfg(test)]
     pub(super) fn recording() -> Self {
@@ -317,11 +396,7 @@ impl Images {
     }
 
     /// A new frame: what is asked for from now on counts as drawn in it.
-    pub fn frame(&self) -> bool {
-        let Ok(mut st) = self.s.0.lock() else { return false };
-        st.tick += 1;
-        !st.retired.is_empty() || !st.retired_decoded.is_empty()
-    }
+    pub fn frame(&self) { if let Ok(mut st) = self.s.0.lock() { st.tick += 1; } }
 
     /// The previous thread's last paint is no longer the current frame.
     /// Leave the next render to retire GPUI assets even if no fetch is running.
@@ -331,22 +406,33 @@ impl Images {
             st.evict(1 << 20);
         }
     }
+    /// The display's scale factor, told each frame: a thread's pictures made for another one are made again as they are drawn.
+    pub fn set_scale(&self, scale: f32) { if let Ok(mut st) = self.s.0.lock() { st.scale = scale; } }
     /// The image for `url` if it has arrived; the first ask queues the fetch. A failed one stays failed until `retry`.
     pub fn get(&self, t: Option<&Target>, url: &str) -> Slot { self.get_as(t, url, url) }
-    /// `get` for a thread's picture, which scrolls out of view and back: its file is kept on disk and not downloaded again while it is the same.
-    pub fn get_kept(&self, t: Option<&Target>, url: &str) -> Slot { self.want(t, url, url, true) }
+    /// `get` for a thread's picture, which scrolls out of view and back: its file is kept on disk and not downloaded again while it is the same,
+    /// and in memory only a copy of the size it is shown at, named `shown_key(url)` here (`decoded`, `shrunk`).
+    pub fn get_kept(&self, t: Option<&Target>, url: &str) -> Slot { self.want(t, &shown_key(url), url, true) }
 
     pub(super) fn get_as(&self, t: Option<&Target>, key: &str, url: &str) -> Slot { self.want(t, key, url, false) }
     fn want(&self, t: Option<&Target>, key: &str, url: &str, keep: bool) -> Slot {
         let Ok(mut st) = self.s.0.lock() else { return Slot::Failed };
         let tick = st.tick;
-        if let Some(e) = st.items.get_mut(key) { e.used = tick; return e.slot.clone(); }
-        let Some(t) = t.cloned().filter(|_| safe_url(url)) else { st.items.insert(key.to_string(), Entry { slot: Slot::Failed, used: tick, bytes: 0 }); return Slot::Failed };
-        st.items.insert(key.to_string(), Entry { slot: Slot::Loading, used: tick, bytes: 0 });
+        let keep = keep.then(|| st.shown_box());
+        let mut again = false; // on a display of another scale: made again, and the copy in hand drawn until then
+        if let Some(e) = st.items.get_mut(key) {
+            e.used = tick;
+            again = e.made_for != keep && matches!(e.slot, Slot::Ready(_));
+            if !again || t.is_none() { return e.slot.clone(); }
+            e.made_for = keep;
+        }
+        let Some(t) = t.cloned().filter(|_| safe_url(url)) else { st.items.insert(key.to_string(), Entry { slot: Slot::Failed, used: tick, ..Default::default() }); return Slot::Failed };
+        if !again { st.items.insert(key.to_string(), Entry { used: tick, made_for: keep, ..Default::default() }); }
+        st.jobs += 1; st.asked = true;
         st.queue.push_back(Job { key: key.to_string(), target: t, url: (key != url).then(|| url.to_string()), keep });
         if st.workers < WORKERS { st.workers += 1; let me = self.clone(); std::thread::spawn(move || me.work()); }
         self.s.1.notify_one();
-        Slot::Loading
+        st.items.get(key).map_or(Slot::Loading, |e| e.slot.clone())
     }
     /// The image for `url` if it was asked for (its state), without asking: a document's pictures are asked for only near the screen.
     pub fn peek(&self, url: &str) -> Option<Slot> {
@@ -378,55 +464,88 @@ impl Images {
         }
         !gone.is_empty() || !gone_decoded.is_empty()
     }
-    pub fn loading(&self) -> bool { self.s.0.lock().map_or(false, |st| st.items.values().any(|e| matches!(e.slot, Slot::Loading))) }
+    /// The poll (timeline.rs) has work: a picture is on its way or came since it looked, or one was let go of and its texture is to go.
+    pub fn loading(&self) -> bool { self.s.0.lock().map_or(false, |st| st.jobs > 0 || st.asked || !st.retired.is_empty() || !st.retired_decoded.is_empty() || st.items.values().any(|e| matches!(e.slot, Slot::Loading))) }
+    /// The poll draws what came so far.
+    pub fn looked(&self) { if let Ok(mut st) = self.s.0.lock() { st.asked = false; } }
     pub fn bytes(&self) -> usize { self.s.0.lock().map_or(0, |st| st.items.values().fold(0usize, |a, e| a.saturating_add(e.bytes))) }
     /// Retires least-recently-used images not drawn in the current frame down to `budget_bytes`
     /// (called on thread switches so off-screen decoded bitmaps and GPU atlas tiles are released promptly).
     pub fn evict_stale(&self, budget_bytes: usize) {
         if let Ok(mut st) = self.s.0.lock() { st.evict(budget_bytes); }
     }
-    /// A thread's picture from the disk, asking the hub first whether it changed unless it cannot have (`fixed`); else fetched and kept.
-    fn kept(&self, t: &Target, url: &str) -> Option<Arc<Image>> {
+    fn on_disk(&self, key: &str) -> Option<Vec<u8>> { self.disk.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(key) }
+    fn to_disk(&self, key: &str, bytes: &[u8]) { self.disk.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().put(key, bytes) }
+    /// A thread's picture no larger than `most`, from the disk: the smaller copy made last time, else made from the file. The hub is asked first
+    /// whether the file changed unless it cannot have (`fixed`); a new one is fetched and kept.
+    fn kept(&self, t: &Target, url: &str, most: (u32, u32)) -> Option<Made> {
         let key = format!("{}{url}", t.base());
-        let disk = || self.disk.lock().unwrap_or_else(|e| e.into_inner());
-        let held = disk().get_or_insert_default().get(&key).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b))));
-        if held.is_some() && fixed(url) { return held }
-        let sha = held.as_ref().map(|i| sha256(&i.bytes));
-        match ask(t, url, sha.as_deref())? {
-            Answer::Same => held,
-            Answer::Came(img, whole) => { if whole { disk().get_or_insert_default().put(&key, &img.bytes); } Some(img) }
-        }
+        let small_key = format!("{key}#{}x{}", most.0, most.1);
+        let small = self.on_disk(&small_key).and_then(unpack);
+        // the file itself is read only when there is no smaller copy of it
+        let held = if small.is_some() { None } else { self.on_disk(&key).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b)))) };
+        let sha = small.as_ref().map(|s| s.0.clone()).or_else(|| held.as_ref().map(|i| sha256(&i.bytes)));
+        let (img, whole) = if sha.is_some() && fixed(url) { (held, true) } else {
+            match ask(t, url, sha.as_deref())? {
+                Answer::Same => (held, true),
+                Answer::Came(img, whole) => { if whole { self.to_disk(&key, &img.bytes); } (Some(img), whole) }
+            }
+        };
+        let Some(img) = img else { return small.map(|s| s.1) };
+        let made = make(img.clone(), dims(&img.bytes).map_or(MAX_SIDE, |d| side_in(d, most)));
+        if let (true, Some(from)) = (whole, made.2) { self.to_disk(&small_key, &pack(&sha256(&img.bytes), from, &made.0.bytes)); }
+        Some(made)
     }
+    /// The picture's file, whole: a thread's from the disk (asked about first when it may have changed; as it was when the hub does not
+    /// answer), any other from the hub.
+    fn whole(&self, t: &Target, url: &str) -> Option<Arc<Image>> {
+        let Some(held) = self.on_disk(&format!("{}{url}", t.base())).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b)))) else { return fetch(t, url) };
+        if fixed(url) { return Some(held) }
+        Some(match ask(t, url, Some(&sha256(&held.bytes))) { Some(Answer::Came(img, true)) => img, _ => held })
+    }
+    /// The picture as its file is (bytes and format): the copy in hand, or the file again when that one was made smaller (Copy image, Save image as).
+    pub fn original(&self, s: &Save) -> Result<Arc<Image>, String> {
+        if !s.shrunk { return Ok(s.img.clone()) }
+        let (t, url) = s.src.as_ref().ok_or_else(|| crate::i18n::t("gpui.c.image.err.nohub"))?;
+        self.whole(t, url).ok_or_else(|| crate::i18n::t("gpui.c.image.err.unsent"))
+    }
+    /// Write the original to `path`.
+    pub fn save_to(&self, s: &Save, path: &std::path::Path) -> Result<(), String> { std::fs::write(path, &self.original(s)?.bytes).map_err(|e| e.to_string()) }
     fn work(&self) {
         loop {
             let job = {
                 let Ok(mut st) = self.s.0.lock() else { return };
                 loop { if let Some(j) = st.queue.pop_front() { break j; } st = match self.s.1.wait_timeout(st, Duration::from_secs(30)) { Ok((g, to)) => { if to.timed_out() && g.queue.is_empty() { let mut g = g; g.workers -= 1; return; } g } Err(_) => return }; }
             };
-            let came = if job.keep { self.kept(&job.target, job.url()) } else { fetch(&job.target, job.url()) };
-            let (img, painted) = match came.clone() {
-                Some(c) => { let (i, p) = shrink_and_decode(c, MAX_SIDE); (Some(i), p) }
-                None => (None, None),
-            };
-            let smaller = match (&came, &img) { (Some(c), Some(i)) if !Arc::ptr_eq(c, i) => dims(&c.bytes), _ => None };
-            drop(came);
-            let Ok(mut st) = self.s.0.lock() else { return };
-            let frames = painted.as_ref().map_or(1, |r| r.frame_count().max(1));
-            // Retain both the encoded file and the decoded BGRA frames for paint.
-            let bytes = img.as_ref().map_or(0, |i| decoded_bytes(i, frames).saturating_add(i.bytes.len()));
-            if st.items.contains_key(&job.key) {
-                match smaller { Some(d) => { st.shrunk.insert(job.key.clone(), d); } None => { st.shrunk.remove(&job.key); } }
-                if let Some(r) = painted {
-                    if let Some(old) = st.decoded.insert(job.key.clone(), r) { st.retired_decoded.push(old); }
-                } else if let Some(old) = st.decoded.remove(&job.key) {
-                    st.retired_decoded.push(old);
-                }
-                if let Some(e) = st.items.get_mut(&job.key) { e.slot = img.map_or(Slot::Failed, Slot::Ready); e.bytes = bytes; }
-            }
-            st.done += 1;
-            // over the byte cap: drop the least recently drawn images that were not drawn in the current frame
-            st.evict(CACHE_BYTES);
+            let made = match job.keep { Some(most) => self.kept(&job.target, job.url(), most), None => fetch(&job.target, job.url()).map(|c| make(c, MAX_SIDE)) };
+            self.took(job, made);
         }
+    }
+    /// A job ended: what it made goes into the cache.
+    fn took(&self, job: Job, made: Option<Made>) {
+        let (img, painted, smaller) = made.map_or((None, None, None), |(i, p, d)| (Some(i), p, d));
+        let Ok(mut st) = self.s.0.lock() else { return };
+        st.jobs = st.jobs.saturating_sub(1);
+        // the scale changed again meanwhile: a later job makes the copy that is wanted, and may already have
+        if st.items.get(&job.key).is_some_and(|e| e.made_for != job.keep) { return }
+        let frames = painted.as_ref().map_or(1, |r| r.frame_count().max(1));
+        // Retain both the encoded file and the decoded BGRA frames for paint.
+        let bytes = img.as_ref().map_or(0, |i| decoded_bytes(i, frames).saturating_add(i.bytes.len()));
+        // made again for another scale and it could not be: the copy in hand stays
+        let stays = img.is_none() && st.items.get(&job.key).is_some_and(|e| matches!(e.slot, Slot::Ready(_)));
+        if !stays && st.items.contains_key(&job.key) {
+            match smaller { Some(d) => { st.shrunk.insert(job.key.clone(), d); } None => { st.shrunk.remove(&job.key); } }
+            if let Some(r) = painted {
+                if let Some(old) = st.decoded.insert(job.key.clone(), r) { st.retired_decoded.push(old); }
+            } else if let Some(old) = st.decoded.remove(&job.key) {
+                st.retired_decoded.push(old);
+            }
+            let old = st.items.get_mut(&job.key).map(|e| { e.bytes = bytes; std::mem::replace(&mut e.slot, img.map_or(Slot::Failed, Slot::Ready)) });
+            if let Some(Slot::Ready(old)) = old { st.retired.push(old); }
+        }
+        st.done += 1;
+        // over the byte cap: drop the least recently drawn images that were not drawn in the current frame
+        st.evict(CACHE_BYTES);
     }
 }
 
@@ -519,14 +638,6 @@ impl Zoom {
 /// in hand was made smaller than the file (then the file is fetched again, whole).
 #[derive(Clone)]
 pub struct Save { pub img: Arc<Image>, pub name: String, pub src: Option<(Target, String)>, pub shrunk: bool }
-/// The file's bytes as they came: the copy in hand, or fetched again when that one was made smaller. Never the smaller copy.
-pub fn original_bytes(s: &Save) -> Result<Vec<u8>, String> { original(s).map(|i| i.bytes.clone()) }
-/// The picture as its file is (bytes and format): the copy in hand, or fetched again when that one was made smaller (Copy image, Save image as).
-pub fn original(s: &Save) -> Result<Arc<Image>, String> {
-    if !s.shrunk { return Ok(s.img.clone()) }
-    let (t, url) = s.src.as_ref().ok_or_else(|| crate::i18n::t("gpui.c.image.err.nohub"))?;
-    fetch(t, url).ok_or_else(|| crate::i18n::t("gpui.c.image.err.unsent"))
-}
 /// The file name offered: the picture's own name (no folders, nothing a file system refuses), with the extension of its format when it has none.
 pub fn save_name(name: &str, format: ImageFormat) -> String {
     let base: String = name.rsplit(['/', '\\']).next().unwrap_or("").chars().map(|c| if c.is_control() || ":*?\"<>|".contains(c) { '_' } else { c }).collect();
@@ -535,8 +646,6 @@ pub fn save_name(name: &str, format: ImageFormat) -> String {
     let ext = match format { ImageFormat::Png => "png", ImageFormat::Jpeg => "jpg", ImageFormat::Gif => "gif", ImageFormat::Webp => "webp", ImageFormat::Svg => "svg", ImageFormat::Bmp => "bmp", ImageFormat::Tiff => "tiff", _ => "img" };
     if base.rsplit_once('.').map_or(false, |(stem, e)| !stem.is_empty() && !e.is_empty() && e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric())) { base } else { format!("{base}.{ext}") }
 }
-/// Write the original to `path`.
-pub fn save_to(s: &Save, path: &std::path::Path) -> Result<(), String> { std::fs::write(path, original_bytes(s)?).map_err(|e| e.to_string()) }
 
 /// A picture opened large: the copy in hand, its name, its file on the hub's machine ("" when it is none), where the hub serves it, and its
 /// own size when the copy in hand was made smaller.
@@ -547,7 +656,10 @@ pub enum Full { None, Loading, Ready(Arc<Image>, Option<Arc<RenderImage>>), Fail
 /// The lightbox: the picture, its zoom, the area it was last drawn in, a drag in progress, its keyboard focus (and the one to give back),
 /// and a word after a save.
 pub struct Lightbox { pub gallery: Vec<Shown>, pub id: u64, pub shown: Shown, pub paint: Option<Arc<RenderImage>>, pub full: Full, pub zoom: Zoom,
-    pub area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>, pub drag: Option<Point<Pixels>>, pub focus: FocusHandle, pub back: Option<FocusHandle>, pub note: String }
+    pub area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>, pub drag: Option<Point<Pixels>>, pub focus: FocusHandle, pub back: Option<FocusHandle>, pub note: String,
+    /// the original has been on its way for SAY_LOADING: say so (before that the line would only flash)
+    pub slow: bool }
+const SAY_LOADING: Duration = Duration::from_millis(200);
 impl Lightbox {
     /// The picture's own size in pixels.
     pub fn dims(&self) -> Option<(u32, u32)> { self.shown.shrunk.or_else(|| dims(&self.shown.img.bytes)) }
@@ -580,14 +692,19 @@ impl crate::Backplane {
     pub(crate) fn lightbox_open(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         if self.screens.lightbox.is_some() { self.lightbox_close(window, cx); }
         let id = LIGHTBOX_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let paint = shown.src.as_ref().and_then(|(_, u)| self.screens.images.decoded(u));
+        let paint = shown.src.as_ref().and_then(|(_, u)| self.screens.images.decoded(u).or_else(|| self.screens.images.decoded(&shown_key(u))));
         let again = shown.shrunk.and(shown.src.clone());
         let focus = cx.focus_handle(); let back = window.focused(cx);
         window.focus(&focus);
         self.screens.lightbox = Some(Lightbox { gallery: Vec::new(), id, shown, paint, full: if again.is_some() { Full::Loading } else { Full::None }, zoom: Zoom::default(),
-            area: Default::default(), drag: None, focus, back, note: String::new() });
+            area: Default::default(), drag: None, focus, back, note: String::new(), slow: false });
         if let Some((t, url)) = again {
-            let task = cx.background_executor().spawn(async move { let orig = fetch(&t, &url)?; let paint = decode_capped(&orig, PAINT_SIDE); Some((orig, paint)) });
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SAY_LOADING).await;
+                let _ = this.update(cx, |this, cx| if let Some(lb) = this.screens.lightbox.as_mut().filter(|lb| lb.id == id && matches!(lb.full, Full::Loading)) { lb.slow = true; cx.notify(); });
+            }).detach();
+            let images = self.screens.images.clone();
+            let task = cx.background_executor().spawn(async move { let orig = images.whole(&t, &url)?; let paint = decode_capped(&orig, PAINT_SIDE); Some((orig, paint)) });
             cx.spawn(async move |this, cx| {
                 let got = task.await;
                 let _ = this.update(cx, |this, cx| { if let Some(lb) = this.screens.lightbox.as_mut().filter(|lb| lb.id == id) { lb.full = got.map_or(Full::Failed, |(o, p)| Full::Ready(o, p)); cx.notify(); } });
@@ -617,11 +734,12 @@ impl crate::Backplane {
         // test hook (no file dialog portal on a bare Xvfb): save to this path instead of asking the person
         let test = std::env::var_os("BACKPLANE_SAVE_TEST_FILE").filter(|f| !f.is_empty()).map(std::path::PathBuf::from);
         let r = test.is_none().then(|| cx.prompt_for_new_path(&crate::viewers::downloads::downloads_folder(), Some(&name)));
+        let images = self.screens.images.clone();
         cx.spawn(async move |this, cx| {
             let picked = match r { Some(r) => r.await.ok().and_then(|r| r.ok()).flatten(), None => test };
             let Some(path) = picked else { return };
             let p2 = path.clone();
-            let said = cx.background_executor().spawn(async move { save_to(&s, &p2) }).await;
+            let said = cx.background_executor().spawn(async move { images.save_to(&s, &p2) }).await;
             let note = match &said { Ok(()) => crate::i18n::tf("gpui.c.image.saved", &[("path", path.display().to_string().into())]), Err(e) => { eprintln!("save image: {e}"); crate::i18n::tf("gpui.c.image.save.failed", &[("why", e.clone().into())]) } };
             let _ = this.update(cx, |this, cx| { if let Some(lb) = this.screens.lightbox.as_mut() { lb.note = note; cx.notify(); } });
         }).detach();
@@ -694,7 +812,7 @@ pub fn lightbox(cx: &mut Context<crate::Backplane>, lb: Option<&Lightbox>, media
     let btn = |id: &'static str, label: String| crate::ui::with_rect(div().id(id), move || id.replace('-', ":")).px_2().border_1().border_color(gpui::rgb(0x5a5f69)).text_color(fg).cursor_pointer().hover(|s| s.bg(gpui::rgb(0x30343b))).child(label);
     let size = lb.dims().map(|(w, h)| crate::i18n::tf("gpui.c.image.size", &[("w", w.into()), ("h", h.into())]));
     let pct = g.map(|g| format!("{}%", lb.zoom.percent(&g)));
-    let state = match lb.full { Full::Loading => Some(crate::i18n::t("gpui.c.image.loading.full")), Full::Failed => Some(crate::i18n::t("gpui.c.image.full.failed")), _ => None };
+    let state = match lb.full { Full::Loading if lb.slow => Some(crate::i18n::t("gpui.c.image.loading.full")), Full::Failed => Some(crate::i18n::t("gpui.c.image.full.failed")), _ => None };
     /* i18n-ok: a number with its unit */ let actual_label = "100%".to_string();
     let count = lb.gallery.len();
     let index = lb.gallery.iter().position(|s| s.file == lb.shown.file);
@@ -832,7 +950,7 @@ mod tests {
     /// Each of `urls` scrolls into view (what is painted), then all are out of view and let go.
     fn pass(im: &Images, t: &Target, urls: &[String]) -> Vec<Vec<u8>> {
         let out = urls.iter().map(|u| {
-            for _ in 0..1200 { match im.get_kept(Some(t), u) { Slot::Loading => std::thread::sleep(Duration::from_millis(5)), Slot::Failed => return Vec::new(), Slot::Ready(_) => return im.decoded(u).map_or(vec![0], |r| r.as_bytes(0).unwrap().to_vec()) } }
+            for _ in 0..1200 { match im.get_kept(Some(t), u) { Slot::Loading => std::thread::sleep(Duration::from_millis(5)), Slot::Failed => return Vec::new(), Slot::Ready(_) => return im.decoded(&shown_key(u)).map_or(vec![0], |r| r.as_bytes(0).unwrap().to_vec()) } }
             panic!("still loading after 6 s")
         }).collect();
         im.frame(); im.evict_stale(0); assert_eq!(im.bytes(), 0);
@@ -858,6 +976,84 @@ mod tests {
         // the same path on another hub is another picture
         let there = Arc::new(Mutex::new(Served::default())); there.lock().unwrap().files.insert(urls[0].clone(), png(99));
         assert_eq!(pass(&im, &small_hub(there), &urls[..1])[0], vec![99; 64 * 64 * 4]);
+    }
+    fn screenshot(shade: u8, w: u32, h: u32) -> Vec<u8> {
+        use image::ImageEncoder; let mut b = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut b).write_image(&vec![shade; (w * h * 3) as usize], w, h, image::ExtendedColorType::Rgb8).unwrap(); b
+    }
+    fn arrived(im: &Images, t: &Target, url: &str) -> Arc<RenderImage> {
+        for _ in 0..1200 { if !matches!(im.get_kept(Some(t), url), Slot::Loading) { return im.decoded(&shown_key(url)).unwrap() } std::thread::sleep(Duration::from_millis(5)); }
+        panic!("still loading after 6 s")
+    }
+    /// A thread's pictures are kept at the size they are shown at, and come back from that copy: the file itself is not read or decoded again.
+    #[test] fn pictures_that_scroll_back_are_not_decoded_whole_again() {
+        let served = Arc::new(Mutex::new(Served::default())); let t = small_hub(served.clone());
+        let urls: Vec<String> = (0..12).map(|i| if i < 6 { format!("/message-image?entry=e{i}&path=%2Fa.png") } else { format!("/img?path=%2F{i}.png") }).collect();
+        for (i, u) in urls.iter().enumerate() { served.lock().unwrap().files.insert(u.clone(), screenshot(i as u8, 1920, 1200)); }
+        let im = Images::default();
+        for u in &urls { let r = arrived(&im, &t, u); assert_eq!((r.size(0).width.0, r.size(0).height.0), (480, 300)); assert_eq!(im.shrunk(&shown_key(u)), Some((1920, 1200))); }
+        assert!(im.bytes() < 12 * 600_000, "{} bytes for twelve pictures", im.bytes());
+        // without the files on the disk a picture made from its file would have to be fetched again
+        for u in &urls { im.to_disk(&format!("{}{u}", t.base()), b"-"); }
+        let first = pass(&im, &t, &urls);
+        for _ in 0..3 { assert_eq!(pass(&im, &t, &urls), first); }
+        assert_eq!(served.lock().unwrap().log.iter().filter(|x| x.1 == 200).count(), 12, "each file sent and decoded once");
+        // changed under the same address
+        served.lock().unwrap().files.insert(urls[7].clone(), screenshot(200, 1000, 1000));
+        let now = pass(&im, &t, &urls);
+        assert_eq!(now[7], [200, 200, 200, 255].repeat(360 * 360)); assert_eq!(now[6], first[6]);
+    }
+    /// On a display of another scale the pictures are made again from their files, the ones in hand drawn until then.
+    #[test] fn another_display_scale_makes_the_pictures_again() {
+        let served = Arc::new(Mutex::new(Served::default())); let t = small_hub(served.clone()); let url = "/message-image?entry=e&path=%2Fa.png";
+        served.lock().unwrap().files.insert(url.into(), screenshot(9, 1920, 1200));
+        let im = Images::default(); let width = || im.decoded(&shown_key(url)).unwrap().size(0).width.0;
+        arrived(&im, &t, url); assert_eq!(width(), 480);
+        for (scale, w) in [(2., 960), (1.25, 600), (1., 480)] {
+            im.set_scale(scale); im.frame();
+            assert!(matches!(im.get_kept(Some(&t), url), Slot::Ready(_)), "never an empty box");
+            for _ in 0..1200 { if width() == w { break } std::thread::sleep(Duration::from_millis(5)); }
+            assert_eq!(width(), w);
+        }
+        assert_eq!(served.lock().unwrap().log.len(), 1);
+    }
+    /// The scale changes twice and both copies are being made at once; the first one asked for is ready last and is not taken.
+    #[test] fn a_copy_for_a_scale_that_is_over_is_dropped() {
+        let t = Target { addr: "127.0.0.1:9".into(), token: "t".into(), tls: false }; let url = "/message-image?entry=e&path=%2Fa.png";
+        let im = Images::recording(); let file = Arc::new(Image::from_bytes(ImageFormat::Png, screenshot(9, 1920, 1200)));
+        let ask = |scale: f32| { im.set_scale(scale); im.frame(); im.get_kept(Some(&t), url); im.s.0.lock().unwrap().queue.pop_front().unwrap() };
+        let end = |job: Job| { let side = side_in((1920, 1200), job.keep.unwrap()); im.took(job, Some(make(file.clone(), side))) };
+        let width = || im.decoded(&shown_key(url)).unwrap().size(0).width.0;
+        end(ask(1.)); assert_eq!(width(), 480);
+        assert!(im.loading(), "here before the poll looked: it still has to be drawn"); im.looked(); assert!(!im.loading());
+        let (first, second) = (ask(2.), ask(1.25));
+        end(second); assert_eq!(width(), 600);
+        end(first); assert_eq!(width(), 600, "the copy for the scale of now stays"); assert_eq!(im.s.0.lock().unwrap().jobs, 0);
+    }
+    /// Shown large, copied and saved: the file as the hub sent it, also when the hub is not there; a file that changed is the new one.
+    #[test] fn the_whole_picture_comes_from_the_disk() {
+        let served = Arc::new(Mutex::new(Served::default())); let t = small_hub(served.clone());
+        let (mine, may_change) = ("/message-image?entry=e&path=%2Fa.png", "/img?path=%2Fb.png");
+        let (a, b, c) = (screenshot(1, 1920, 1200), screenshot(2, 1920, 1200), screenshot(3, 800, 800));
+        served.lock().unwrap().files.extend([(mine.to_string(), a.clone()), (may_change.to_string(), b.clone())]);
+        let im = Images::default(); for u in [mine, may_change] { arrived(&im, &t, u); }
+        assert_eq!(im.whole(&t, mine).unwrap().bytes, a); assert_eq!(im.whole(&t, may_change).unwrap().bytes, b);
+        assert_eq!(served.lock().unwrap().log.iter().filter(|x| x.1 == 200).count(), 2, "sent once");
+        served.lock().unwrap().files.remove(may_change); assert_eq!(im.whole(&t, may_change).unwrap().bytes, b, "the hub has it no more");
+        served.lock().unwrap().files.insert(may_change.into(), c.clone()); assert_eq!(im.whole(&t, may_change).unwrap().bytes, c);
+    }
+    /// `smaller` gives what the image crate's filter gives, for wide, tall, thin and see-through pictures.
+    #[test] fn a_smaller_copy_is_the_image_crates() {
+        use image::{DynamicImage, RgbImage, RgbaImage, imageops::FilterType::CatmullRom};
+        let v = |x: u32, y: u32, c: u32| ((x * (7 + c) ^ y * 13) % 256) as u8;
+        for (w, h, side) in [(640, 400, 160), (401, 903, 100), (1000, 9, 480), (700, 700, 699)] {
+            for full in [DynamicImage::ImageRgb8(RgbImage::from_fn(w, h, |x, y| image::Rgb([v(x, y, 0), v(x, y, 1), v(x, y, 2)]))), DynamicImage::ImageRgba8(RgbaImage::from_fn(w, h, |x, y| image::Rgba([v(x, y, 0), v(x, y, 1), v(x, y, 2), v(x, y, 3)])))] {
+                let theirs = full.resize(side, side, CatmullRom).into_rgba8(); let ours = smaller(full, side);
+                assert_eq!(ours.dimensions(), theirs.dimensions());
+                let most = ours.as_raw().iter().zip(theirs.as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(most <= 1, "{w}x{h} to {side}: off by {most}");
+            }
+        }
     }
     #[test] fn a_download_that_was_cut_off_is_not_kept() {
         let served = Arc::new(Mutex::new(Served::default())); let t = small_hub(served.clone());
@@ -896,14 +1092,14 @@ mod tests {
         assert_eq!(dims(&kept.bytes), Some((MAX_SIDE, 32)), "kept smaller"); assert_eq!(im.shrunk(url), Some((4096, 64)));
         let save = Save { img: kept.clone(), name: "big.png".into(), src: Some((t.clone(), url.into())), shrunk: im.shrunk(url).is_some() };
         let dir = crate::tmp::dir("img-save");
-        let out = dir.join(save_name(&save.name, kept.format)); save_to(&save, &out).unwrap();
+        let out = dir.join(save_name(&save.name, kept.format)); im.save_to(&save, &out).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), big, "the file as the hub has it, at 4096 x 64");
         // as it came: no fetch, the bytes in hand
         let before = hits.load(std::sync::atomic::Ordering::SeqCst);
         let small = Save { img: Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3])), name: "s".into(), src: Some((t, url.into())), shrunk: false };
-        assert_eq!(original_bytes(&small).unwrap(), vec![1, 2, 3]); assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
+        assert_eq!(im.original(&small).unwrap().bytes, vec![1, 2, 3]); assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
         // kept smaller with no hub to ask: refused, never the smaller copy
-        assert!(original_bytes(&Save { src: None, shrunk: true, ..small }).is_err());
+        assert!(im.original(&Save { src: None, shrunk: true, ..small }).is_err());
     }
 
     /// What Linux programs are offered for a copied picture (vendor/gpui clipboard_offer.rs): upstream gpui offered every item as text only,
@@ -920,8 +1116,8 @@ mod tests {
         {
             let mut st = im.s.0.lock().unwrap();
             st.tick = 5;
-            st.items.insert("/old".into(), Entry { slot: Slot::Ready(dummy.clone()), used: 1, bytes: 8 << 20 });
-            st.items.insert("/cur".into(), Entry { slot: Slot::Ready(dummy), used: 5, bytes: 4 << 20 });
+            st.items.insert("/old".into(), Entry { slot: Slot::Ready(dummy.clone()), used: 1, bytes: 8 << 20, ..Default::default() });
+            st.items.insert("/cur".into(), Entry { slot: Slot::Ready(dummy), used: 5, bytes: 4 << 20, ..Default::default() });
         }
         assert_eq!(im.bytes(), 12 << 20);
         im.evict_stale(4 << 20);
