@@ -58,6 +58,7 @@ struct DPictureTask: ViewModifier {
         let connection = DataClient.shared.connection
         content.task(id: tries.key(id, connection)) {
             guard tries.due(id, connection) else { return }
+            guard let id else { tries.away(); _ = await ask(); return }
             let ok = await ask()
             tries.ended(id, on: connection, ok: ok, cancelled: Task.isCancelled)
         }
@@ -156,7 +157,7 @@ struct DReplyTile: View {
             return viewport.insetBy(dx: 0, dy: -viewport.height)
                 .intersects(CGRect(origin: .zero, size: geometry.size))
         } action: { nearby = $0 }
-        .dPictureTask(nearby || carousel ? pic.id : nil) {
+        .dPictureTask(nearby || carousel ? pic.id : nil) { [nearby] in // as it was drawn: a row on its way back asks in its own run, not in this one as well
             guard nearby || carousel else { decoded = nil; return true }
             let result = await DReplyStore.thumb(pic)
             guard !Task.isCancelled else { return false }
