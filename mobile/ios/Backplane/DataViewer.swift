@@ -1163,7 +1163,7 @@ struct DataMechSolid: View {
             if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(24) }
             else if mesh?.mesh == nil || mesh?.decoding == true { DLoading(text: Tr.t("Loading 3D model…")) }
         }
-        .task(id: path) { error = ""; do { try await client.watch(thread.id, kind: "3d", path: path) } catch { self.error = error.localizedDescription } }
+        .task(id: path + "|\(client.conn == .online)") { error = ""; do { try await client.watch(thread.id, kind: "3d", path: path) } catch { self.error = error.localizedDescription } }
     }
 }
 
@@ -2573,7 +2573,8 @@ struct DataSplitTab: View {
             }
             if geo.size.width > geo.size.height { HStack(spacing: 0) { panes } } else { VStack(spacing: 0) { panes } }
         }
-        .task(id: root + "|" + bp) { if !root.isEmpty { try? await client.watch(thread.id, kind: "split", board: bp) } }
+        // asked again once the line is back: the hub forgets what a connection watched when it closes
+        .task(id: root + "|" + bp + "|\(client.conn == .online)") { if !root.isEmpty { try? await client.watch(thread.id, kind: "split", board: bp) } }
         .accessibilityIdentifier("data.split")
     }
     @ViewBuilder private func pane(_ label: String, _ id: String, _ frame: PlotFrame?, _ mesh: MeshFrame?, _ open: String, _ none: String) -> some View {
