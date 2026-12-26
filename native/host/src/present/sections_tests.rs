@@ -1242,6 +1242,104 @@ fn proj_facts_and_row_cache_parity_with_selected_and_live_swarm() {
     clear_proj_row_cache();
 }
 
+/// Three projects: one with a thread that needs the person, one that runs, one that is quiet.
+fn three_projects(every: bool) -> State {
+    let mut evs = vec![
+        pc("p1", "Alpha", "/w/acme/alpha", NOW - 5000), pc("p2", "Beta", "/w/acme/beta", NOW - 6000), pc("p3", "Gamma", "/w/acme/gamma", NOW - 40 * DAY),
+        tc("t1", "p1", NOW - 400), json!({"$":"PendingChanged","thread":"t1","count":1,"at":NOW - 350}),
+        tc("t1b", "p1", NOW - 900), turn("t1b", "completed", NOW - 800),
+        tc("t2", "p2", NOW - 300), turn("t2", "running", NOW - 200),
+        tc("t3", "p3", NOW - 35 * DAY), turn("t3", "completed", NOW - 35 * DAY),
+    ];
+    if every { evs.push(set(ATTENTION, "off", NOW - 10)); }
+    let mut s = st(&evs);
+    s.rebuild_pebble_index();
+    s
+}
+
+/// The sections and the jump list from lazily hydrated rows with the caches on, and from full rows without a cache.
+fn lazy_and_plain(s: &State, far: &[(String, &State)], cm: &crate::present::merged::CachedMerged, open: &HashSet<String>) -> ((Value, Value), (Value, Value)) {
+    let c = Ctx { hub: "h", now: NOW, query: "", open, selected: "" };
+    let (mut rows, deferred) = cm.hydrate_lazy(s, far);
+    let (sec, jump, _, _, _) = build_and_jump_cached_with_page_lazy(s, &mut rows, LazySource { cm, deferred: &deferred }, &Value::Null, &c, None, None, None, None);
+    set_proj_row_cache_disabled(true);
+    let full = cm.hydrate(s, far);
+    let (sec0, jump0, _, _, _) = build_and_jump_cached_with_page(s, &full, &Value::Null, &c, None, None, None, None);
+    set_proj_row_cache_disabled(false);
+    ((sec, jump), (sec0, jump0))
+}
+
+/// Whatever another build does to the facts cache after this one looked into it, no project is drawn without its threads.
+#[test]
+fn a_facts_cache_changed_after_the_look_never_empties_a_project() {
+    let _guard = proj_row_cache_test_lock();
+    set_proj_row_cache_disabled(false);
+    fn another_key() {
+        let key = ProjFactsScopeKey { st_ptr: 1, state_id: u64::MAX, proj_sidebar_global_rev: 0, every: false };
+        *proj_facts_cache().lock().unwrap() = Some(ProjFactsCacheScope { key, rows: Default::default() });
+    }
+    fn full_and_cleared() { if let Some(sc) = proj_facts_cache().lock().unwrap().as_mut() { sc.rows.clear() } }
+    fn gone() { *proj_facts_cache().lock().unwrap() = None }
+    struct Unhook;
+    impl Drop for Unhook { fn drop(&mut self) { AFTER_FACTS_LOOK.with(|h| h.set(None)) } }
+    let _unhook = Unhook;
+    let open = HashSet::from(["sec:all".to_string(), "sec:quiet".to_string()]);
+    let mut wrong = vec![];
+    for every in [false, true] {
+        let s = three_projects(every);
+        let cm = crate::present::merged::CachedMerged::from_merged(&merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]), &s, &[]);
+        for (what, f) in [("another key", another_key as fn()), ("cleared", full_and_cleared), ("gone", gone)] {
+            clear_proj_row_cache();
+            AFTER_FACTS_LOOK.with(|h| h.set(None));
+            let (warm, plain) = lazy_and_plain(&s, &[], &cm, &open);
+            assert_eq!(warm, plain, "first build, every={every}");
+            // only the facts are left, so that every row is drawn anew
+            proj_row_cache().lock().unwrap().clear();
+            AFTER_FACTS_LOOK.with(|h| h.set(Some(f)));
+            let (got, plain) = lazy_and_plain(&s, &[], &cm, &open);
+            if got != plain { wrong.push(format!("{what}, every={every}")); }
+            // and nothing wrong was kept for the next one
+            AFTER_FACTS_LOOK.with(|h| h.set(None));
+            for n in 1..3 {
+                let (got, plain) = lazy_and_plain(&s, &[], &cm, &open);
+                if got != plain { wrong.push(format!("{what}, every={every}, build {n} after it")); }
+            }
+        }
+    }
+    clear_proj_row_cache();
+    assert!(wrong.is_empty(), "drawn unlike the plain build: {wrong:#?}");
+}
+
+/// A machine is linked that has one of the projects too, without a thread in it: the project keeps this machine's threads.
+#[test]
+fn a_project_that_a_linked_machine_has_too_keeps_its_threads() {
+    let _guard = proj_row_cache_test_lock();
+    set_proj_row_cache_disabled(false);
+    let open = HashSet::from(["sec:all".to_string(), "sec:quiet".to_string()]);
+    let mut wrong = vec![];
+    for every in [false, true] {
+        let s = three_projects(every);
+        let lap = st(&[pc("L~q1", "Alpha", "/home/x/alpha", NOW - 9000)]);
+        let far = vec![("laptop".to_string(), &lap)];
+        let origin = |r: &str| if r == "/w/acme/alpha" { "example.org/acme/alpha".to_string() } else { String::new() };
+        let merged = |far: &[(String, &State)]| crate::present::merged::CachedMerged::from_merged(
+            &crate::present::merged::merged_projects_in(&s, far, &|_| false, &|_| "example.org/acme/alpha".to_string(), &|_| String::new(), "desk", &[], &origin, &|_| String::new()), &s, far);
+        clear_proj_row_cache();
+        let alone = merged(&[]);
+        for _ in 0..2 { let (got, plain) = lazy_and_plain(&s, &[], &alone, &open); assert_eq!(got, plain, "before the link, every={every}"); }
+        let linked = merged(&far);
+        let (rows, deferred) = linked.hydrate_lazy(&s, &far);
+        let i = rows.iter().position(|p| p.here.as_deref() == Some("p1")).unwrap();
+        assert_eq!((rows[i].ids.len(), deferred[i].is_some()), (2, true), "one row for both copies, its threads left for later");
+        for n in 1..4 {
+            let (got, plain) = lazy_and_plain(&s, &far, &linked, &open);
+            if got != plain { wrong.push(format!("every={every}, build {n} after the link")); }
+        }
+    }
+    clear_proj_row_cache();
+    assert!(wrong.is_empty(), "drawn unlike the plain build: {wrong:#?}");
+}
+
 #[test]
 #[ignore]
 fn bench_selected_2453_and_swarm_churn() {

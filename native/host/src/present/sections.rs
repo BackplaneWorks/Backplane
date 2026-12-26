@@ -2896,7 +2896,75 @@ pub fn build_and_jump_cached_with_page(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
-    build_and_jump_cached_with_page_inner(st, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, None)
+    let look = look_up_facts(st, rows, None, c, page_req.map(|(k, _)| k));
+    build_and_jump_cached_with_page_inner(st, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, None, look)
+}
+
+/// What one build found in `proj_facts_cache`. The cache is looked into once per build and the hits are copied out: a project whose threads were
+/// left out because of a hit is drawn from that hit, whatever another build does to the cache meanwhile.
+struct FactsLook {
+    /// This build may use the cache and store into it.
+    eligible: bool,
+    key: ProjFactsScopeKey,
+    /// Per project of `rows`.
+    hits: Vec<Option<std::sync::Arc<CachedProjFacts>>>,
+}
+
+/// Facts are kept only for a project that is on this machine alone (`has_remote_projects`: some project of the list is on another one too).
+#[inline]
+fn facts_local_only(p: &MergedProject, has_remote_projects: bool) -> bool {
+    !has_remote_projects || (p.ids.len() == 1 && p.here.is_some())
+}
+
+fn any_remote_project(rows: &[MergedProject]) -> bool {
+    rows.iter().any(|p| p.ids.iter().any(|(m, _)| !m.is_empty()))
+}
+
+fn look_up_facts(st: &State, rows: &[MergedProject], lazy: Option<LazySource>, c: &Ctx, page_key: Option<&str>) -> FactsLook {
+    let any_active_snooze_local = !st.snooze_until.is_empty() && st.snooze_until.values().any(|&u| u > c.now);
+    let eligible = c.query.is_empty() && !any_active_snooze_local;
+    #[cfg(test)]
+    let eligible = eligible && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
+    let key = ProjFactsScopeKey {
+        st_ptr: st as *const State as usize,
+        state_id: st.state_id.0,
+        proj_sidebar_global_rev: st.proj_sidebar_global_rev,
+        every: !attention_only(st),
+    };
+    let mut hits: Vec<Option<std::sync::Arc<CachedProjFacts>>> = vec![None; rows.len()];
+    if eligible {
+        let has_remote_projects = any_remote_project(rows);
+        if let Ok(mut g) = proj_facts_cache().lock() {
+            if let Some(sc) = g.as_ref().filter(|sc| sc.key == key) {
+                for (pi, p) in rows.iter().enumerate() {
+                    if !facts_local_only(p, has_remote_projects) || page_key.is_some_and(|pk| p.key == pk) { continue }
+                    let Some(pid) = p.here.as_deref() else { continue };
+                    let Some(entry) = sc.rows.get(pid) else { continue };
+                    let tcount = match lazy.and_then(|ls| ls.deferred[pi].map(|ci| ls.cm.projects[ci].threads.len())) {
+                        Some(n) if p.threads.is_empty() => n,
+                        _ => p.threads.len(),
+                    };
+                    let act_ok = if entry.live_swarm_thread_ids.is_empty() {
+                        entry.last_activity == p.last_activity
+                    } else {
+                        p.last_activity >= entry.last_activity
+                    };
+                    if entry.proj_rev == st.proj_sidebar_rev(pid) && act_ok && entry.thread_count == tcount {
+                        hits[pi] = Some(std::sync::Arc::clone(entry));
+                    }
+                }
+            } else {
+                *g = Some(ProjFactsCacheScope { key: key.clone(), rows: crate::state::FastMap::default() });
+            }
+        }
+    }
+    FactsLook { eligible, key, hits }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does to the facts cache after a lazy build has looked into it and before it draws (another build at the same time).
+    static AFTER_FACTS_LOOK: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
 /// Like `build_and_jump_cached_with_page`, accepting lazily-hydrated `rows` from `CachedMerged::hydrate_lazy`
@@ -2913,63 +2981,17 @@ pub fn build_and_jump_cached_with_page_lazy<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
-    // Pre-hydrate only projects that cannot hit `ProjFactsCache` (query, snooze, selected project,
-    // page_req target, or cold/missing cache entry), leaving all cached unchanged projects empty.
-    let every_mode = !attention_only(st);
-    let any_active_snooze_local = !st.snooze_until.is_empty() && st.snooze_until.values().any(|&u| u > c.now);
+    // Hydrate every deferred project without a hit (query, snooze, page_req target, on another machine too, cold or changed entry);
+    // the ones with a hit stay empty and are drawn from it.
+    let look = look_up_facts(st, rows, Some(lazy), c, page_req.map(|(k, _)| k));
+    for (pi, cm_idx) in lazy.deferred.iter().enumerate() {
+        if let (Some(cm_idx), None) = (cm_idx, &look.hits[pi]) {
+            rows[pi].threads = lazy.cm.hydrate_local_project_threads(*cm_idx, st);
+        }
+    }
     #[cfg(test)]
-    let cache_ok = c.query.is_empty() && !any_active_snooze_local && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(test))]
-    let cache_ok = c.query.is_empty() && !any_active_snooze_local;
-    let page_key = page_req.map(|(k, _)| k);
-    let fscope_key = ProjFactsScopeKey {
-        st_ptr: st as *const State as usize,
-        state_id: st.state_id.0,
-        proj_sidebar_global_rev: st.proj_sidebar_global_rev,
-        every: every_mode,
-    };
-    let mut need_hydrate: Vec<(usize, usize)> = Vec::new();
-    if cache_ok {
-        let guard = proj_facts_cache().lock().ok();
-        let scope_ref = guard.as_ref().and_then(|g| g.as_ref()).filter(|sc| sc.key == fscope_key);
-        for (pi, p) in rows.iter().enumerate() {
-            let Some(cm_idx) = lazy.deferred[pi] else { continue };
-            let is_page = page_key.is_some_and(|pk| p.key == pk);
-            let mut hit = false;
-            if !is_page {
-                if let (Some(sc), Some(pid)) = (scope_ref, p.here.as_deref()) {
-                    let prev_rev = st.proj_sidebar_rev(pid);
-                    let tcount = lazy.cm.projects[cm_idx].threads.len();
-                    if let Some(entry) = sc.rows.get(pid) {
-                        let act_ok = if entry.live_swarm_thread_ids.is_empty() {
-                            entry.last_activity == p.last_activity
-                        } else {
-                            p.last_activity >= entry.last_activity
-                        };
-                        if entry.proj_rev == prev_rev
-                            && act_ok
-                            && entry.thread_count == tcount
-                        {
-                            hit = true;
-                        }
-                    }
-                }
-            }
-            if !hit {
-                need_hydrate.push((pi, cm_idx));
-            }
-        }
-    } else {
-        for (pi, &cm_idx_opt) in lazy.deferred.iter().enumerate() {
-            if let Some(cm_idx) = cm_idx_opt {
-                need_hydrate.push((pi, cm_idx));
-            }
-        }
-    }
-    for (pi, cm_idx) in need_hydrate {
-        rows[pi].threads = lazy.cm.hydrate_local_project_threads(cm_idx, st);
-    }
-    build_and_jump_cached_with_page_inner(st, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, Some(lazy))
+    if let Some(f) = AFTER_FACTS_LOOK.with(|h| h.get()) { f() }
+    build_and_jump_cached_with_page_inner(st, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, Some(lazy), look)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2983,12 +3005,13 @@ fn build_and_jump_cached_with_page_inner<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
     lazy: Option<LazySource<'a>>,
+    look: FactsLook,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
     let need_jump = cached_jump.is_none();
     let need_groups = cached_groups_to.is_none();
     let (sections, built_groups_to, built_chats, built_page, facts_build, facts_flags, facts_jump_overrides, deferred_facts, swarm_cache) = {
         prof!("present.sections");
-        let has_remote_projects = rows.iter().any(|p| p.ids.iter().any(|(m, _)| !m.is_empty()));
+        let has_remote_projects = any_remote_project(rows);
         let hidden_map: crate::state::FastMap<&str, u64> = if has_remote_projects {
             st.settings_prefix("sidebar.hide.")
                 .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
@@ -3003,54 +3026,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
         let has_sel = !c.selected.is_empty();
         let every_mode = !attention_only(st);
         let sel_proj_local = if has_sel { st.threads.get(c.selected).map(|t| t.project.as_str()) } else { None };
-        let page_key = page_req.map(|(k, _)| k);
-        let any_active_snooze_local = !st.snooze_until.is_empty() && st.snooze_until.values().any(|&u| u > c.now);
-        #[cfg(test)]
-        let facts_cache_eligible = c.query.is_empty() && !any_active_snooze_local && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
-        #[cfg(not(test))]
-        let facts_cache_eligible = c.query.is_empty() && !any_active_snooze_local;
-        let fscope_key = ProjFactsScopeKey {
-            st_ptr: st as *const State as usize,
-            state_id: st.state_id.0,
-            proj_sidebar_global_rev: st.proj_sidebar_global_rev,
-            every: every_mode,
-        };
-        // Single lock lookup of all cached local-only project facts.
-        let mut cached_hits: Vec<Option<std::sync::Arc<CachedProjFacts>>> = vec![None; rows.len()];
-        if facts_cache_eligible {
-            if let Ok(mut g) = proj_facts_cache().lock() {
-                if let Some(sc) = g.as_ref().filter(|sc| sc.key == fscope_key) {
-                    for (pi, p) in rows.iter().enumerate() {
-                        let local_only = !has_remote_projects || (p.ids.len() == 1 && p.here.is_some());
-                        if !local_only { continue }
-                        let is_page = page_key.is_some_and(|pk| p.key == pk);
-                        if is_page { continue }
-                        let Some(pid) = p.here.as_deref() else { continue };
-                        let prev_rev = st.proj_sidebar_rev(pid);
-                        let tcount = if p.threads.is_empty() {
-                            lazy.and_then(|ls| ls.deferred[pi].map(|ci| ls.cm.projects[ci].threads.len())).unwrap_or(0)
-                        } else {
-                            p.threads.len()
-                        };
-                        if let Some(entry) = sc.rows.get(pid) {
-                            let act_ok = if entry.live_swarm_thread_ids.is_empty() {
-                                entry.last_activity == p.last_activity
-                            } else {
-                                p.last_activity >= entry.last_activity
-                            };
-                            if entry.proj_rev == prev_rev
-                                && act_ok
-                                && entry.thread_count == tcount
-                            {
-                                cached_hits[pi] = Some(std::sync::Arc::clone(entry));
-                            }
-                        }
-                    }
-                } else {
-                    *g = Some(ProjFactsCacheScope { key: fscope_key.clone(), rows: crate::state::FastMap::default() });
-                }
-            }
-        }
+        let FactsLook { eligible: facts_cache_eligible, key: fscope_key, hits: mut cached_hits } = look;
         let total_threads: usize = rows.iter().enumerate().map(|(pi, p)| if cached_hits[pi].is_some() { 0 } else { p.threads.len() }).sum();
         let mut fb_flat: Vec<Th> = Vec::with_capacity(total_threads);
         let mut fb_ranges: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
@@ -3150,7 +3126,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
             }
             let mut pf = ProjFlags::default();
             let mut prev_act = u64::MAX;
-            let local_only = !has_remote_projects || (p.ids.len() == 1 && p.here.is_some());
+            let local_only = facts_local_only(p, has_remote_projects);
             if local_only {
                 let has_pagehost = pre_local.has_pagehost;
                 let check_sel = has_sel && sel_proj_local.is_some() && p.here.as_deref() == sel_proj_local;
