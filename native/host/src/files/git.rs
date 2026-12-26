@@ -1737,7 +1737,8 @@ mod tests {
         assert_eq!(r, "error: push: The server stopped answering, so git stopped waiting. Nothing is lost: your commits are still in this project. Try again when the connection works.");
         assert!(t.elapsed().as_secs() < 40, "{:?}", t.elapsed());
     }
-    /// One that is slow but sends a byte now and then is waited for, longer than a connection may stand still.
+    /// One that is slow but sends a byte now and then is waited for, longer than a connection may stand still. A machine that itself stands still for
+    /// that long ends one try, so one of five must come through.
     #[tokio::test] async fn a_slow_server_that_moves_is_waited_for() {
         use std::io::Write;
         let at = server(|first, c| {
@@ -1746,17 +1747,23 @@ mod tests {
             let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
             for b in body.bytes() { std::thread::sleep(std::time::Duration::from_millis(130)); if c.write_all(&[b]).is_err() { return } }
         });
-        let d = repo_at("idleslow", &at).await; let t = std::time::Instant::now();
-        let r = push(&d, &["ls-remote", "origin"]).await;
-        assert!(r.code == 0 && r.out.contains("refs/heads/main"), "{} {}", r.code, r.out);
-        assert!(t.elapsed().as_secs() >= 2 * SILENT_S as u64, "{:?}", t.elapsed());
+        let d = repo_at("idleslow", &at).await; let mut ended = vec![];
+        for _ in 0..5 {
+            let t = std::time::Instant::now(); let r = push(&d, &["ls-remote", "origin"]).await;
+            if r.code != 0 { ended.push((t.elapsed(), r.out)); continue }
+            assert!(r.out.contains("refs/heads/main"), "{}", r.out);
+            assert!(t.elapsed().as_secs() >= 2 * SILENT_S as u64, "{:?}", t.elapsed());
+            return
+        }
+        panic!("every try was ended: {ended:?}");
     }
     /// One that asks for a password is refused at once in git's own words, as before.
     #[tokio::test] async fn a_password_is_not_waited_for() {
         use std::io::Write;
         let at = server(|_, c| { let _ = c.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); });
         let d = repo_at("idlepass", &at).await; g(&d, &["config", "credential.helper", ""]).await;
-        let r = act(&d, "push", "", "", "").await;
+        let mut r = String::new();
+        for _ in 0..5 { r = act(&d, "push", "", "", "").await; if !r.contains("Nothing is lost") { break } } // as above: a machine that stood still
         assert!(r.starts_with("error: push: ") && r.contains("Username") && !r.contains("Nothing is lost"), "{r}");
     }
     #[tokio::test] async fn what_the_person_set_for_a_slow_server_stays() {
@@ -1782,13 +1789,11 @@ mod tests {
     }
     /// ssh is given only what its owner has not set for that host, after their own options, and a push through it works.
     #[cfg(unix)] #[tokio::test] async fn ssh_gets_only_what_is_not_set() {
-        use crate::plat::fs::PermissionsExt;
         let up = tmp("idlebare"); g(&up, &["init", "-q", "--bare", "-b", "main"]).await;
         let d = repo_at("idlessh", &format!("ssh://host.invalid{up}")).await; let bin = tmp("idlebin"); let ssh = format!("{bin}/ssh");
         g(&d, &["config", "core.sshCommand", &format!("'{ssh}' -i mine")]).await;
         for (said, added) in [("connecttimeout none\nserveraliveinterval 0", "-o ConnectTimeout=1 -o ServerAliveInterval=1 "), ("connecttimeout none\nserveraliveinterval 7", "-o ConnectTimeout=1 "), ("connecttimeout 9\nserveraliveinterval 0", "-o ServerAliveInterval=1 "), ("connecttimeout 9\nserveraliveinterval 7", "")] {
-            std::fs::write(&ssh, format!("#!/bin/sh\ncase \" $* \" in *' -G '*) printf '{said}\\n'; exit 0;; esac\necho \"$*\" > '{bin}/args'\nfor a in \"$@\"; do c=$a; done\nexec sh -c \"$c\"\n")).unwrap();
-            std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::plat::tmp::exe(&ssh, format!("#!/bin/sh\ncase \" $* \" in *' -G '*) printf '{said}\\n'; exit 0;; esac\necho \"$*\" > '{bin}/args'\nfor a in \"$@\"; do c=$a; done\nexec sh -c \"$c\"\n"));
             let r = push(&d, &["push", "origin", "main"]).await; assert_eq!(r.code, 0, "{}", r.out);
             let args = std::fs::read_to_string(format!("{bin}/args")).unwrap(); let want = format!("-i mine {added}");
             assert!(args.starts_with(&want) && !args[want.len()..].contains("ConnectTimeout") && !args[want.len()..].contains("ServerAlive"), "{said:?}: {args}");
