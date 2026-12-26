@@ -6,7 +6,7 @@
 //! app binary check in scratch, one rename into `builds/<tag>/`. It then writes `app-update/next`, and nothing else: the next launch of the app
 //! tries it (`appkeep::start`) and only a window that presented moves `CURRENT`. It never touches a running build and never starts or stops a hub.
 //! The feed comes only from the environment (`BACKPLANE_UPDATE_FEED`), and `BACKPLANE_NO_UPDATE=1` turns it off, as for the hub.
-use crate::{appkeep, rel, upd_run as run};
+use crate::{appkeep, rel, upd_run::{self as run, part}};
 use serde_json::json;
 use std::{fs, path::{Path, PathBuf}, process::Command};
 
@@ -25,6 +25,11 @@ fn curl(url: &str, out: &Path, max: u64) -> Result<(), String> {
     c.args(run::curl_args(https, max, "backplane-guard")).arg("-o").arg(out).arg("--").arg(url);
     let o = c.output().map_err(|e| format!("curl: {e}"))?;
     if o.status.success() { Ok(()) } else { Err(format!("could not reach the release feed (curl {})", o.status.code().unwrap_or(-1))) }
+}
+/// The hub's `svc::curl_part`: goes on from the part of the archive that is there.
+fn curl_part(url: &str, out: &Path, size: u64) -> Result<(), String> {
+    let https = run::curl_url_ok(url, &feed())?;
+    part::fetch(&|a| { let mut c = quiet("curl"); c.args(a); c }, https, "backplane-guard", url, out, size, &|| out.parent().and_then(crate::sys::free_bytes))
 }
 /// The hub's `svc::tar`: listed and checked (`run::members_ok`) before anything is written, then unpacked owning nothing. A zip (Windows) goes
 /// through Windows' own tar.exe, which reads zip; Git's GNU tar, often first on PATH there, does not.
@@ -184,10 +189,11 @@ fn look(o: &Args, scratch: &Path) -> Result<Option<String>, String> {
     let list = scratch.join("releases.json"); curl(&feed(), &list, 8 << 20)?;
     let l = run::listing(&fs::read(&list).map_err(|e| e.to_string())?)?;
     let Some(f) = run::find(&run::Ask { current: &floor_tag, channel: &o.channel, target, keys: &rel::keys(), bad: &bad }, &l, scratch, &curl)? else {
+        part::forget(p);
         return Ok(waiting);
     };
     let t = f.tag.clone(); appkeep::set_status(p, |s| { s["state"] = json!("downloading"); s["available"] = json!(t); });
-    run::stage_with_commit(&f, p, &curl, &tar, &app_present_in, &|_| appkeep::commit_next_unlocked(p, &f.tag))?;
+    run::stage_with_commit(&f, p, &curl_part, &tar, &app_present_in, &|_| appkeep::commit_next_unlocked(p, &f.tag))?;
     Ok(Some(f.tag))
 }
 

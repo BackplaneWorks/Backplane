@@ -2,7 +2,7 @@
 //!
 //! Only a hub the guard runs from a builds folder updates itself (`BACKPLANE_BUILDS`); a package install or a hub run from a plain folder says `update: "package"` and does nothing here.
 //! An update never cuts a turn: "install" is a wish that is carried out once no turn runs, whoever asked and from wherever.
-use super::{rel, run};
+use super::{rel, run::{self, part}};
 use crate::{api::{Caller, Fut, RpcHandler, Ticker}, hub::{now_ms, Hub}, proc::{self, Kind}};
 use serde_json::{json, Value};
 use std::{fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc, Mutex}};
@@ -35,6 +35,11 @@ pub(crate) fn curl_for_feed(url: &str, feed_url: &str, out: &Path, max: u64) -> 
     if o.status.success() { Ok(()) } else { Err(format!("could not reach the release feed (curl {})", o.status.code().unwrap_or(-1))) }
 }
 pub(crate) fn curl(url: &str, out: &Path, max: u64) -> Result<(), String> { curl_for_feed(url, &feed(), out, max) }
+/// An update's archive: goes on from the part of it that is there (`part::fetch`).
+fn curl_part(url: &str, out: &Path, size: u64) -> Result<(), String> {
+    let https = run::curl_url_ok(url, &feed())?;
+    part::fetch(&|a| { let mut c = proc::std_cmd(Kind::Net, "curl"); c.args(a); c }, https, "backplane-hub", url, out, size, &|| out.parent().and_then(crate::files::kicad::install::free_bytes))
+}
 /// Listed and checked (`run::members_ok`) before anything is written, then unpacked owning nothing but what this hub owns.
 /// A zip (a Windows build, `run::stage` names it `archive.zip`) goes through Windows' own `tar.exe`, bsdtar, which reads zip and lists it the same way;
 /// Git's GNU tar, often first on PATH there, reads no zip.
@@ -161,7 +166,9 @@ impl Updates {
             let list = s2.join("releases.json"); curl(&feed(), &list, 8 << 20)?;
             let l = run::listing(&fs::read(&list).map_err(|e| e.to_string())?)?;
             let bad: Vec<String> = bad_lines(&b2).into_iter().map(|x| x.0).collect();
-            run::find(&run::Ask { current: &c2, channel: &ch2, target, keys: &rel::keys(), bad: &bad }, &l, &s2, &curl)
+            let found = run::find(&run::Ask { current: &c2, channel: &ch2, target, keys: &rel::keys(), bad: &bad }, &l, &s2, &curl)?;
+            if found.is_none() { part::forget(&b2) }
+            Ok(found)
         }).await.unwrap_or_else(|e| Err(e.to_string()));
         let at = now;
         let found = match found {
@@ -172,7 +179,7 @@ impl Updates {
         let tag = found.tag.clone();
         let t = tag.clone(); self.tell(hub, |s| { s.state = "downloading".into(); s.available = t; s.checked = at; }).await;
         let (f2, b3) = (found.clone(), b.clone());
-        let staged = tokio::task::spawn_blocking(move || run::stage(&f2, &b3, &curl, &tar)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let staged = tokio::task::spawn_blocking(move || run::stage(&f2, &b3, &curl_part, &tar)).await.unwrap_or_else(|e| Err(e.to_string()));
         if let Err(e) = staged {
             self.tell(hub, |s| { s.state = "failed".into(); s.note = e; }).await;
             self.wanted.store(false, SeqCst); self.working.store(false, SeqCst); return

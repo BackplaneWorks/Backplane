@@ -3,9 +3,13 @@
 //! The order is the safety: the small signed files are checked before the archive is fetched, the archive is checked before it is unpacked, and a build appears in `builds/<tag>`
 //! by one rename, whole or not at all. From there the guard (`native/guard`) owns everything: it alone moves `CURRENT`, and only once the new build has proved itself.
 use super::rel::{self, Asset, Rel};
+use part::Part;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Read, path::{Path, PathBuf}};
+
+// (by path: the guard compiles this file under another name)
+#[path = "part.rs"] pub mod part;
 
 pub const FEED: &str = "https://api.github.com/repos/BackplaneWorks/Backplane/releases";
 /// A nightly's signed files, under names of their own: 0.15.0-0.15.3 call any prerelease beta and would offer a nightly to their beta hubs, then refuse its
@@ -62,7 +66,7 @@ pub fn curl_args(https: bool, max: u64, agent: &str) -> Vec<String> {
     v
 }
 
-/// Fetch a URL into a file, refusing more than the given bytes.
+/// Fetch a URL into a file, refusing more than the given bytes. For an archive (`stage`) the bytes are its exact size, and the file may hold the first part of it.
 pub type Get<'a> = &'a dyn Fn(&str, &Path, u64) -> Result<(), String>;
 /// Unpack an archive into an empty folder.
 pub type Unpack<'a> = &'a dyn Fn(&Path, &Path) -> Result<(), String>;
@@ -257,7 +261,8 @@ fn staged_ok(dest: &Path, f: &Found, zip: bool, extra: &dyn Fn(&Path) -> Result<
     extra(dest)
 }
 
-/// Fetch, check and unpack, then one rename makes `builds/<tag>`. Scratch sits beside it, on the same disk, and is gone however this ends.
+/// Fetch, check and unpack, then one rename makes `builds/<tag>`. Scratch sits beside it, on the same disk, and is gone however this ends; only a download that
+/// stopped keeps its part (`part.rs`), for the next time.
 pub fn stage(f: &Found, builds: &Path, get: Get, unpack: Unpack) -> Result<PathBuf, String> {
     stage_with(f, builds, get, unpack, &|_| Ok(()))
 }
@@ -297,13 +302,11 @@ pub fn stage_with_commit(
             Err(e) => return Err(e.to_string()),
         }
     }
+    let part = Part::take(builds)?;
+    let a = part.archive(f, get)?;
     let work = builds.join("builds").join(format!(".stage-{}-{}", f.tag, std::process::id()));
     let _ = fs::remove_dir_all(&work); fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let r = (|| {
-        // the unpacker tells the kinds apart by this name, which comes from the verified manifest (rel::archive_name)
-        let a = work.join(if zip { "archive.zip" } else { "archive.tar.gz" }); get(&f.url, &a, f.asset.size)?;
-        if fs::metadata(&a).map_err(|e| e.to_string())?.len() != f.asset.size { return Err("the download is the wrong size".to_string()) }
-        if sha256(&a)? != f.asset.sha256 { return Err("the download's checksum does not match".to_string()) }
         let x = work.join("build"); fs::create_dir(&x).map_err(|e| e.to_string())?;
         unpack(&a, &x)?; check_tree(&x, zip)?; extra(&x)?;
         // written after all checks, by us, from the verified manifest: an archive cannot choose what its build is held to
@@ -348,6 +351,7 @@ pub fn stage_with_commit(
         }
     })();
     let _ = fs::remove_dir_all(&work);
+    part.drop_files(); // unpacked, or no good
     r.map(|_| dest)
 }
 
