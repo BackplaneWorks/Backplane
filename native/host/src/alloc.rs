@@ -5,7 +5,7 @@
 //! Which of the two it is gets decided once, before main, and holds for the life of the process: a block goes back to the allocator it came from.
 //! `BACKPLANE_ALLOCATOR=system` is the way back without a new build.
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use tikv_jemallocator::Jemalloc;
 
@@ -18,10 +18,10 @@ struct Heap;
 #[global_allocator]
 static HEAP: Heap = Heap;
 
-/// Two arenas (more held more memory and were no faster); free pages go back after a second, by a thread of jemalloc's own: without it a hub
-/// that goes quiet keeps them. `_RJEM_MALLOC_CONF` in the environment overrides these.
-static SETTINGS: &CStr = c"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,background_thread:true,max_background_threads:1";
-/// jemalloc's `malloc_conf`: it reads this at its first allocation.
+/// Two arenas (more held more memory and were no faster); free pages go back after a second, by a thread of jemalloc's own (`begin`).
+/// `_RJEM_MALLOC_CONF` in the environment overrides these.
+static SETTINGS: &CStr = c"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,max_background_threads:1";
+/// jemalloc's `malloc_conf`. jemalloc reads it as the program is loaded, in every run of it, whoever serves the heap: so nothing here may start a thread.
 #[export_name = "_rjem_malloc_conf"]
 static CONF: Option<&'static c_char> = Some(unsafe { &*SETTINGS.as_ptr() });
 
@@ -37,8 +37,8 @@ static DECIDE: extern "C" fn(c_int, *const *const c_char) = {
     decide
 };
 
-/// jemalloc for the hub itself (`--home DIR --port N`, which no helper run has both of). It is built for 4 KB pages and stops a program on a kernel
-/// with larger ones (some arm64 kernels: 16 or 64 KB), so there it stays glibc's.
+/// jemalloc for the hub itself (`--home DIR --port N`, which no helper run has both of). It is built for 4 KB pages and gives none at all on a
+/// kernel with larger ones (some arm64 kernels: 16 or 64 KB), so there it stays glibc's.
 fn choose<'a>(args: impl Iterator<Item = &'a CStr>, off: bool, page: libc::c_long) -> u8 {
     let (mut home, mut port) = (false, false);
     for a in args { home |= a == c"--home"; port |= a == c"--port"; }
@@ -51,6 +51,17 @@ fn settle(want: u8) -> u8 { match WHICH.compare_exchange(UNDECIDED, want, Relaxe
 
 #[inline(always)]
 fn je() -> bool { match WHICH.load(Relaxed) { UNDECIDED => settle(SYSTEM) == JEMALLOC, w => w == JEMALLOC } }
+
+extern "C" { #[link_name = "_rjem_mallctl"] fn mallctl(name: *const c_char, old: *mut c_void, len: *mut usize, new: *mut c_void, n: usize) -> c_int; }
+
+/// Starts the thread that gives free pages back: jemalloc does it on its own only while the program keeps allocating, so a hub that goes quiet would
+/// keep them. The hub's main calls this once; in a helper run it does nothing.
+pub fn begin() {
+    if !je() { return }
+    let mut on = true;
+    let e = unsafe { mallctl(c"background_thread".as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), (&mut on as *mut bool).cast(), size_of::<bool>()) };
+    if e != 0 { eprintln!("backplane-hub: jemalloc's own thread did not start ({}): freed memory goes back only while the hub works", std::io::Error::from_raw_os_error(e)); }
+}
 
 pub fn name() -> &'static str { if je() { "jemalloc" } else { "the system's" } }
 
@@ -81,10 +92,9 @@ mod tests {
     /// The decision is made before main, and the settings are the ones jemalloc really runs with: a misspelt one it only complains about.
     #[test]
     fn decided_before_main_and_the_settings_hold() {
-        extern "C" { fn _rjem_mallctl(name: *const c_char, old: *mut libc::c_void, len: *mut usize, new: *mut libc::c_void, n: usize) -> c_int; }
         fn read<T: Default>(name: &CStr) -> T {
             let (mut v, mut n) = (T::default(), size_of::<T>());
-            assert_eq!(unsafe { _rjem_mallctl(name.as_ptr(), (&mut v as *mut T).cast(), &mut n, std::ptr::null_mut(), 0) }, 0, "{name:?}");
+            assert_eq!(unsafe { mallctl(name.as_ptr(), (&mut v as *mut T).cast(), &mut n, std::ptr::null_mut(), 0) }, 0, "{name:?}");
             v
         }
         assert_eq!(WHICH.load(Relaxed), SYSTEM, "a test run is not a hub");
@@ -92,7 +102,7 @@ mod tests {
         assert_eq!(read::<libc::c_uint>(c"opt.narenas"), 2);
         assert_eq!(read::<isize>(c"opt.dirty_decay_ms"), 1000);
         assert_eq!(read::<isize>(c"opt.muzzy_decay_ms"), 0);
-        assert!(read::<bool>(c"opt.background_thread"));
+        assert!(!read::<bool>(c"background_thread"), "a run that is not the hub has a thread of jemalloc's");
         assert_eq!(read::<usize>(c"opt.max_background_threads"), 1);
     }
 }
