@@ -65,8 +65,10 @@ connect in ~15 ms, and a ring recording costs ~50 MB in the helper instead of
 stdout), so a crash ends one session. With the cloud engine nothing loads. The
 hub looks again every 5 s and at once after a voice setting, an install or a
 remove; it lets the recognizer go after 3 min idle, when no feature uses the
-local model, or when MemAvailable drops under 1 GB (never mid-session), and
-loads it again on the next dictation once 2.5 GB is available. `serve` also
+local model, or when available memory drops under 1 GB (never mid-session), and
+loads it again on the next dictation once 2.5 GB is available (Linux
+MemAvailable; macOS free, inactive and purgeable pages, without the speculative
+ones; Windows available physical memory). `serve` also
 lazy-loads the end-of-turn model on first use (~20 MB saved when EOT is unused).
 A server that dies unexpectedly is backed off from 5 s, doubling to 5 min.
 Settings shows it (`voice.resident` info) on the Local model row while loaded.
