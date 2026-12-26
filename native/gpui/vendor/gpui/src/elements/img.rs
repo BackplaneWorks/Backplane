@@ -256,6 +256,10 @@ struct ImgState {
     started_loading: Option<(Instant, Task<()>)>,
 }
 
+/// Backplane: an animated image further behind than this (its window was hidden, the program stood still) goes on from the frame it is at.
+/// One less behind catches up, a frame each screen frame.
+const MAX_BEHIND: Duration = Duration::from_secs(1);
+
 /// Backplane: the wait for an animated image's next frame. Dropped with the element's state, and the timer with it.
 struct NextFrame {
     /// The frame's time has come: the next draw shows it.
@@ -356,6 +360,13 @@ impl Element for Img {
                         Some(Ok(data)) => {
                             if let Some(state) = &mut state {
                                 let frame_count = data.frame_count();
+                                // Backplane: another image under the same id, with fewer frames: from its first one.
+                                if state.frame_index >= frame_count {
+                                    frame_index = 0;
+                                    state.frame_index = 0;
+                                    state.last_frame_time = None;
+                                    state.next_frame = None;
+                                }
                                 if frame_count > 1 {
                                     let current_time = Instant::now();
                                     let last_frame_time =
@@ -367,8 +378,11 @@ impl Element for Img {
                                         frame_index = state.frame_index;
                                     }
                                     if state.next_frame.is_none() {
-                                        let next_time = *last_frame_time
-                                            + Duration::from(data.delay(state.frame_index));
+                                        let delay = Duration::from(data.delay(state.frame_index));
+                                        if current_time > *last_frame_time + delay + MAX_BEHIND {
+                                            *last_frame_time = current_time;
+                                        }
+                                        let next_time = *last_frame_time + delay;
                                         state.next_frame = Some(NextFrame::after(
                                             next_time.saturating_duration_since(current_time),
                                             window,

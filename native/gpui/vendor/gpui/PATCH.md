@@ -92,4 +92,5 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
 - `src/platform/linux/headless/window.rs`, `src/window.rs`: `gpui::set_headless_scale` gives headless windows a display scale other than 1, and
   `Window::bounds_changed` is `pub` so a test can move an open window to it. For the client's tests; nothing else calls either.
 - `src/elements/img.rs`: an animated `img` asks for a draw when its frame's delay is over (one timer an image, held in the element's state), not on
-  every screen frame (upstream: `request_animation_frame` for as long as it is laid out). The frames show when they did (the client's `screens/gif_frames.rs`).
+  every screen frame (upstream: `request_animation_frame` for as long as it is laid out). The frames show when they did (the client's `screens/gif_frames.rs`), but one more
+  than a second behind goes on from the frame it is at. Another image under the same id with fewer frames starts at its first (upstream: a panic).
