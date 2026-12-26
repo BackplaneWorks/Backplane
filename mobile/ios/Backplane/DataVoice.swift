@@ -227,7 +227,8 @@ final class VoiceModel {
     func resync() async {
         guard let client else { return }
         for t in Set(views.filter { $0.value.on }.keys).union(active.map { [$0] } ?? []) {
-            if let r: DVoiceViewReply = try? await client.call("voice.view", ["thread": t]) { frame(["ev": "view", "thread": t, "view": r.view]) }
+            // an answer from before the hub had heard of a recording that began meanwhile does not end that (its own frame or a refused upload does)
+            if let r: DVoiceViewReply = try? await client.call("voice.view", ["thread": t]), r.view["on"] as? Bool == true || !recorder.active || recorder.thread != t { frame(["ev": "view", "thread": t, "view": r.view]) }
         }
     }
 
@@ -268,7 +269,10 @@ final class VoiceModel {
         case "audio":
             // always on started again by the hub: the microphone goes on into the new session
             if always, let path = o["path"] as? String, !path.isEmpty, let link = client.link {
-                Task { if !recorder.active { _ = await recorder.begin(link: link, thread: thread, tell: { [weak self] in self?.tellStop(nil) }) }; active = thread; recorder.address(path: path) }
+                Task {
+                    if !recorder.address(path: path) { recorder.gone(); _ = await recorder.begin(link: link, thread: thread, tell: { [weak self] in self?.tellStop(nil) }); recorder.address(path: path) }
+                    active = thread
+                }
             }
         case "countdown": countdown = n("ms") > 0 ? (thread, Date().addingTimeInterval(Double(n("ms")) / 1000)) : nil
         case "meta": meta[thread] = o["voice"] as? [String: Any]

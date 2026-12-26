@@ -61,7 +61,9 @@ object DataVoice {
     fun hasFixes(tid: String): Boolean { val v = views[tid] ?: return false; return v.optJSONArray("fixes")?.length().let { it != null && it > 0 } || (v.has("ask") && !v.isNull("ask")) }
 
     private fun show(tid: String, v: JSONObject) {
-        if (v.optBoolean("on") && recorder.sending(tid)) v.put("status", Msg.voice_finishing)
+        // the hub's own words for it come back when the upload is over and the hub still listens
+        v.optString("was").ifEmpty { null }?.let { v.put("status", it); v.remove("was") }
+        if (v.optBoolean("on") && recorder.sending(tid)) v.put("was", v.optString("status")).put("status", Msg.voice_finishing)
         if (tid in lost && v.optString("note").isEmpty()) v.put("note", Msg.voice_error(Msg.upload_incomplete)).put("bad", true)
         views = views + (tid to v)
     }
@@ -132,7 +134,10 @@ object DataVoice {
     /** After opening a thread or a reconnect: what the hub shows now. */
     suspend fun refresh(tid: String) {
         val r = runCatching { DataClient.call("voice.view", JSONObject().put("thread", tid)) }.getOrNull() ?: return
-        r.optJSONObject("view")?.let { view(tid, it) }
+        val v = r.optJSONObject("view") ?: return
+        // asked before the hub had heard of a recording that began meanwhile: its answer does not end that (the hub's own frame or a refused upload does)
+        if (!v.optBoolean("on") && recorder.active && recorder.thread == tid) return
+        view(tid, v)
     }
 
     private fun view(tid: String, v: JSONObject) {
@@ -230,7 +235,7 @@ object DataVoice {
             // stopped, but not here (another window, Settings)
             "stop" -> if (recorder.active && (always || recorder.thread == tid)) { always = false; micOff() }
             // always on started again by the hub: the microphone goes on into the new session
-            "audio" -> { val path = o.optString("path"); val link = DataClient.link; if (always && path.isNotEmpty() && link != null) { if (!recorder.active) recorder.start(tid, link, { tellStop("") }); recorder.address(path) } }
+            "audio" -> { val path = o.optString("path"); val link = DataClient.link; if (always && path.isNotEmpty() && link != null) { if (!recorder.address(path)) { recorder.gone(); if (recorder.start(tid, link, { tellStop("") })) recorder.address(path) } } }
             "page" -> rows = jsonObjects(o.optJSONArray("rows"))
         }
     }

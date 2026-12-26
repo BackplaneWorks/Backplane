@@ -108,14 +108,16 @@ class VoiceRecorder(private val off: (String) -> Unit, private val done: (thread
         synchronized(lock) { if (piece.size() > 0) tail = piece.toByteArray() }
     }
 
-    // voice.start's reply: where the audio goes
-    fun address(path: String) {
+    /** voice.start's reply: where the audio goes. False: there is no recording for it (none, or one that has gone to another session). */
+    fun address(path: String): Boolean {
         synchronized(lock) {
-            val u = up?.takeIf { it.url == null } ?: return
-            val p = Uri.parse(path)
-            u.token = Uri.parse(Pairing.socket(link) ?: return).getQueryParameter("token")
-            u.url = Pairing.http(link, p.path ?: return, p.encodedQuery ?: "", token = false)
+            val u = up ?: return false
+            val p = Uri.parse(path); val to = Pairing.http(link, p.path ?: return false, p.encodedQuery ?: "", token = false)
+            if (u.url != null) return u.url == to
+            u.token = Uri.parse(Pairing.socket(link) ?: return false).getQueryParameter("token")
+            u.url = to
             u.loop.address()
+            return true
         }
     }
 
