@@ -223,6 +223,20 @@ MainActor.assumeIsolated {
     check(store.frame == nil, "reset (a viewer switch) holds nothing")
 }
 
+// ---- a saved board in Split is built from the board's own pieces, not from the schematic's ----
+do {
+    var held = HeldPieces<String>()
+    held.keep("0|/p|", ["track", "pad"]); held.keep("1|/p|", ["wire", "symbol"])   // Split: the schematic came last
+    check(held.of("0|/p|") == ["track", "pad"], "a board's change counts in the board's pieces")
+    held.keep("0|/p|", ["track 2", "pad"])
+    check(held.of("1|/p|") == ["wire", "symbol"], "the schematic keeps its own")
+    check(held.of("") == ["track 2", "pad"], "no picture named: the last one")
+    check(held.of("0|/q|").isEmpty, "a picture not held gives nothing")
+    for i in 1...4 { held.keep("0|/p/\(i)|", ["\(i)"]) }
+    check(held.of("1|/p|").isEmpty, "old pictures go")
+    held.clear(); check(held.of("").isEmpty, "a new connection holds nothing")
+}
+
 // ---- PlotStore.keys preserves Unix and Windows absolute paths without prepending root ----
 MainActor.assumeIsolated {
     let winRoot = "C:\\work\\proj"
