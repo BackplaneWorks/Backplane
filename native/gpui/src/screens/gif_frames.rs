@@ -58,12 +58,16 @@ mod tests {
         Application::headless().run(|cx| {
             cx.spawn(async move |cx| {
                 let mut bad = Vec::new();
+                // a timer runs from when the timer thread has it, and on a busy machine that thread itself starts some 50 ms late: only once it is up
+                cx.background_executor().timer(Duration::from_millis(1)).await;
                 let windows: Vec<_> = CASES.iter().map(|(_, delays)| {
                     let frames = Rc::new(RefCell::new(vec![0; delays.len()]));
                     let view = Pictures { all: delays.iter().map(|d| animation(d)).collect(), shown: true, draws: 0, frames: frames.clone() };
                     let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view)).unwrap()).unwrap();
                     (window, HeadlessScreen::last().unwrap(), frames, Instant::now())
                 }).collect();
+                // the main thread is busy after the first draw: a delay runs from the draw all the same, not from when the thread is free
+                std::thread::sleep(Duration::from_millis(60));
                 let draws = |cx: &mut AsyncApp| windows.iter().map(|w| w.0.update(cx, |v, _, _| v.draws).unwrap()).collect::<Vec<_>>();
                 let tick = async |cx: &mut AsyncApp| {
                     cx.background_executor().timer(Duration::from_micros(16_667)).await;
