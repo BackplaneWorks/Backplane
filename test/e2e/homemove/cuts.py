@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A home move with a big log over a slow connection that is cut in the middle, on two temp-home hubs. Nothing of the person's is touched.
 
-  cuts.py HUB_A HUB_B WORK [--mb 60] [--delay 30] [--cuts 6] [--kill-b] [--kill-a] [--seed 1] [--once]
+  cuts.py HUB_A HUB_B WORK [--mb 60] [--delay 30] [--cuts 6] [--kill-b] [--kill-a] [--seed 1] [--once] [--off A|B|AB]
 
 Each hub knows the other only by the address of a proxy here, which holds every byte back for half the round trip (--delay, ms) and, at --cuts
 random places of the log's copying, drops every connection and refuses new ones for up to three seconds. --kill-b also kills the receiver once
@@ -18,6 +18,7 @@ ap.add_argument("a"); ap.add_argument("b"); ap.add_argument("work")
 ap.add_argument("--mb", type=float, default=60); ap.add_argument("--delay", type=float, default=30); ap.add_argument("--cuts", type=int, default=6)
 ap.add_argument("--kill-b", action="store_true"); ap.add_argument("--kill-a", action="store_true"); ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--once", action="store_true", help="press once (a sender from before this starts two moves on two presses)")
+ap.add_argument("--off", default="", help="A, B or AB: started with BACKPLANE_MOVE_ONE_BY_ONE=1")
 ap.add_argument("--port", type=int, default=4390)
 O = ap.parse_args()
 rnd = random.Random(O.seed)
@@ -105,6 +106,7 @@ def start(name):
         os.chmod(cl, 0o755)
     env = dict(os.environ, BACKPLANE_AGENTS=agents, BACKPLANE_NO_UPDATE="1", BACKPLANE_NAME=f"hub-{name.lower()}", BACKPLANE_BOTS_DIR=os.path.join(home, "botsdir"), BACKPLANE_UBER_GRACE="600", BACKPLANE_COMPACT_TRIGGER_MB="100000", BACKPLANE_URL=f"http://127.0.0.1:{VIA[name]}", HOME=os.path.join(O.work, f"home-{name}"),
                http_proxy="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", ALL_PROXY="http://127.0.0.1:9", no_proxy="127.0.0.1,localhost")
+    env["BACKPLANE_MOVE_ONE_BY_ONE"] = "1" if name in O.off else ""
     for k in ("DISPLAY", "WAYLAND_DISPLAY", "BACKPLANE_HOOK_URL", "BACKPLANE_HTTPS_PORT"):
         env.pop(k, None)
     os.makedirs(env["HOME"], exist_ok=True)
