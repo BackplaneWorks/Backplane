@@ -82,6 +82,8 @@ async fn g_ro(cwd: &str, args: &[&str]) -> Ran { git::proc_ro("git", args, cwd, 
 /// Write git plumbing (`commit-tree`, `update-ref`) that never invokes repository clean/smudge filters.
 async fn g_fast(cwd: &str, args: &[&str]) -> Ran { git::proc("git", args, cwd, &AUTHOR).await }
 fn ok(r: Ran, what: &str) -> Result<String, String> { if r.code == 0 { Ok(r.out.trim().to_string()) } else { Err(format!("git {what}: {}", r.out.trim())) } }
+/// `write-tree`'s id, without the warning git may print below it (git.rs `tree_id`).
+fn tree_ok(r: Ran) -> Result<String, String> { ok(r, "write-tree").map(|s| git::id_line(&s)) }
 
 /// The top of the repository `dir` is in, None when it is in none.
 pub async fn top_of(dir: &str) -> Option<String> {
@@ -505,7 +507,7 @@ async fn work_tree_with_status(
             else { let _ = g(top, Some(&idx), &["rm", "-q", "--cached", "--ignore-unmatch", "--", p]).await; }
         }
     }
-    let tree = ok(g(top, Some(&idx), &["write-tree"]).await, "write-tree");
+    let tree = tree_ok(g(top, Some(&idx), &["write-tree"]).await);
     if !keep { let _ = std::fs::remove_file(&idx); }
     Ok((tree.map_err(fail)?, mode))
 }
@@ -542,7 +544,7 @@ async fn work_tree(top: &str, tag: &str) -> Result<(String, Vec<String>), String
             else { let _ = g(top, Some(&idx), &["rm", "-q", "--cached", "--ignore-unmatch", "--", p]).await; }
         }
     }
-    let tree = ok(g(top, Some(&idx), &["write-tree"]).await, "write-tree");
+    let tree = tree_ok(g(top, Some(&idx), &["write-tree"]).await);
     if !keep { let _ = std::fs::remove_file(&idx); }
     Ok((tree.map_err(fail)?, big))
 }
@@ -794,7 +796,7 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let seeded = if base.is_empty() { g(top, Some(&idx), &["read-tree", "--empty"]).await } else { g(top, Some(&idx), &["read-tree", &base]).await };
     let mut add = vec!["add", "-A", "--"]; add.extend(files.iter().map(String::as_str));
     let added = if seeded.code == 0 { g(top, Some(&idx), &add).await } else { seeded };
-    let tree = if added.code == 0 { ok(g(top, Some(&idx), &["write-tree"]).await, "write-tree") } else { ok(added, "add") };
+    let tree = if added.code == 0 { tree_ok(g(top, Some(&idx), &["write-tree"]).await) } else { ok(added, "add") };
     let _ = std::fs::remove_file(&idx); drop(own);
     let tree = tree?;
     if !base.is_empty() && git::run_ro(top, &["rev-parse", &format!("{base}^{{tree}}")]).await.out.trim() == tree { return Ok(None) }
@@ -868,7 +870,7 @@ pub fn mass_loss(file: &str, before: usize, after: usize) -> Option<String> {
 
 #[cfg(test)] #[path = "snapshot_pin_tests.rs"] mod pin_tests;
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[test] fn items_are_counted_at_the_top_level_and_a_mass_deletion_needs_a_fifth_and_the_floor() {
         let pcb = "(kicad_pcb (version 20241229)\n (net 0 \"\")\n (footprint \"R\" (at 1 2) (pad \"1\" smd rect))\n (footprint \"C\" (property \"Reference\" \"(segment\"))\n (segment (start 0 0) (end 1 1))\n (via (at 1 1))\n (zone (net 1))\n (gr_line (start 0 0))\n)";
@@ -1018,6 +1020,32 @@ mod tests {
             assert_eq!(std::fs::read_dir(&gd).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(name)).count(), 0, "no index is left");
         }
         assert_eq!((g_ro(&top, &["rev-parse", "HEAD"]).await.out, std::fs::read(format!("{gd}/index")).unwrap()), (head, real), "the branch and its index are as they were");
+    }
+    /// A `.gitattributes` that is a link, which git does not follow and warns of, and files dated ahead, which `write-tree` reads again each time: it then warns every time.
+    #[cfg(unix)] pub(in crate::files) async fn a_repo_git_warns_in(name: &str, files: &[&str]) -> (crate::plat::tmp::TempDir, String) {
+        let d = crate::plat::tmp::dir(name); let root = d.to_string_lossy().into_owned();
+        for f in files { std::fs::write(d.join(f), "one").unwrap() }
+        let top = ensure_repo(&root, None, false).await.unwrap().top; // before the link: its first commit is another place that takes an id
+        std::fs::write(d.join("rules"), "").unwrap(); std::os::unix::fs::symlink("rules", d.join(".gitattributes")).unwrap();
+        let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(1_000_000);
+        for f in files { std::fs::write(d.join(f), "two").unwrap(); std::fs::OpenOptions::new().write(true).open(d.join(f)).unwrap().set_modified(ahead).unwrap() }
+        let i = format!("{}/warns.index", git_dir_fast(&top).await.unwrap()); let _ = g(&top, Some(&i), &["add", "-A"]).await;
+        let t = g(&top, Some(&i), &["write-tree"]).await; assert!(t.code == 0 && t.out.contains("\nwarning: "), "git warns below the id, or this test proves nothing: {}", t.out); let _ = std::fs::remove_file(&i);
+        (d, top)
+    }
+    #[cfg(unix)] #[tokio::test] async fn a_warning_does_not_end_the_snapshot_before_a_turn() {
+        let (_d, top) = a_repo_git_warns_in("warn-turn", &["a.txt"]).await;
+        for (turn, off) in [(1, true), (2, false)] { let s = snapshot(&top, "th", &snap_ref("th", turn), "m", off).await.unwrap(); assert_eq!(g_ro(&top, &["show", &format!("{}:a.txt", s.reference)]).await.out, "two"); }
+    }
+    #[cfg(unix)] #[tokio::test] async fn a_warning_is_no_part_of_the_tree_now() {
+        let (_d, top) = a_repo_git_warns_in("warn-now", &["a.txt"]).await;
+        let t = tree_now(&top, "review").await.unwrap(); assert_eq!(t.len(), 40, "{t}"); assert_eq!(g_ro(&top, &["cat-file", "-p", &format!("{t}:a.txt")]).await.out, "two");
+    }
+    #[cfg(unix)] #[tokio::test] async fn a_warning_does_not_end_the_design_records() {
+        let (_d, top) = a_repo_git_warns_in("warn-design", &["b.kicad_pcb"]).await; let r = design_ref("main"); let files = ["b.kicad_pcb".to_string()];
+        let made = record_on_ref(&top, &r, &files, |_, _| async { "design: test".to_string() }).await.unwrap(); assert_eq!(made.expect("a commit").1, files);
+        assert_eq!(g_ro(&top, &["show", &format!("{r}:b.kicad_pcb")]).await.out, "two");
+        assert!(record_on_ref(&top, &r, &files, |_, _| async { "design: again".to_string() }).await.unwrap().is_none(), "nothing changed: no second commit");
     }
     #[tokio::test] async fn a_lock_a_killed_hub_left_on_the_status_index_goes_once_it_is_old() {
         let d = crate::plat::tmp::dir("status-left-lock"); let root = d.to_string_lossy().into_owned();
