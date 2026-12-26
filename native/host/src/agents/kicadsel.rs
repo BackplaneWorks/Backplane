@@ -87,7 +87,7 @@ fn is_ours(f: &Path) -> bool {
     String::from_utf8_lossy(&b[..n]).lines().nth(1).is_some_and(|l| l.starts_with("rem Backplane:") || l.starts_with("# Backplane:"))
 }
 /// Remove every shim of ours in `dir` (a program's name, or a file with our mark) that is not in `keep` (a program the install lost, one that left GUI_PROGRAMS, the sh shim of a
-/// `.cmd` that goes): `refused.log` and files being written (`.name.pid`) are left.
+/// `.cmd` that goes): `refused.log` and files being written (`.name.pid.n`) are left.
 fn sweep(dir: &Path, keep: &[String]) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -100,21 +100,28 @@ fn sweep(dir: &Path, keep: &[String]) {
 
 /// Write `dir`'s shims for the selected `cli`: one per program in PROGRAMS that the install has beside it, a refusal per GUI program, and
 /// any other shim of ours removed. Each is replaced whole (written aside, then renamed) and only when its text changes, so a turn running
-/// one never reads half of it.
+/// one never reads half of it. One at a time (`WRITING`): turns start together, and two that wrote the same shims at once shared the file written
+/// aside, so one renamed it while the other still wrote it, and the other then found it gone and its turn ran without shims.
 pub fn write_shims(dir: &Path, cli: &Path) -> std::io::Result<()> { write_shims_for(dir, cli, cfg!(windows)) }
+/// Held while a shims' folder is changed.
+fn writing() -> std::sync::MutexGuard<'static, ()> { static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(()); WRITING.lock().unwrap_or_else(|e| e.into_inner()) }
 fn write_shims_for(dir: &Path, cli: &Path, windows: bool) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    let _one = writing(); std::fs::create_dir_all(dir)?;
     let wants = PROGRAMS.iter().map(|p| (*p, Some(cli.to_path_buf()))).chain(GUI_PROGRAMS.iter().map(|p| (*p, None)));
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // each file written aside has a name of its own
     let mut keep = vec![];
     for (p, target) in wants {
         if target.as_ref().is_some_and(|t| !t.is_file()) { continue }
         for (name, text) in shim_files(p, target.as_deref(), &dir.join(REFUSALS), windows) {
             let at = dir.join(&name); keep.push(name.clone());
             if std::fs::read_to_string(&at).map_or(false, |t| t == text) { continue }
-            let tmp = dir.join(format!(".{name}.{}", std::process::id()));
-            std::fs::write(&tmp, &text)?;
-            #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
-            std::fs::rename(&tmp, &at)?;
+            let tmp = dir.join(format!(".{name}.{}.{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            let put = || -> std::io::Result<()> {
+                std::fs::write(&tmp, &text)?;
+                #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
+                std::fs::rename(&tmp, &at)
+            };
+            put().inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?;
         }
     }
     sweep(dir, &keep);
@@ -132,7 +139,7 @@ pub fn select(env: &Env, shims: &Path, version_of: impl FnOnce(&str) -> Option<S
     let kicad = kicad_of(env, version_of);
     if env.cli.is_empty() {
         if let Some(m) = SHIM_CACHE.get() { m.lock().unwrap().remove(shims); }
-        sweep(shims, &[]);
+        { let _one = writing(); sweep(shims, &[]); }
         return Selected { kicad, env: vec![] }
     }
     let mut e = vec![("BACKPLANE_KICAD_CLI".to_string(), env.cli.clone())];
@@ -215,6 +222,25 @@ mod tests {
         let s2 = select(&pick(candidates(&p)), &shims, |_| None); assert_eq!(s2.kicad.version, "10.99.0-bp.8");
         assert!(std::fs::read_to_string(shims.join("kicad-cli")).unwrap().contains("10.99.0-bp.8/bin/kicad-cli"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Two turns that start together while the shims are out of date (the selected KiCad changed): each gets the shims, and finds every one whole.
+    #[cfg(unix)]
+    #[test] fn two_turns_that_start_together_both_get_whole_shims() {
+        let d = tmp("together"); let shims = d.join("shims"); let clis = [runtime(&d, "10.99.0-bp.8"), runtime(&d, "10.99.0-bp.9")]; let at = std::sync::Barrier::new(2);
+        let turn = || { let mut bad = vec![]; for i in 0..300 {
+            let cli = &clis[i % 2]; let env = Env { cli: cli.to_string_lossy().into(), version: "10.99.0-bp.9".into(), status: "ok".into(), ..Default::default() };
+            at.wait(); let s = select(&env, &shims, |_| None);
+            if !s.env.iter().any(|(k, _)| k == SHIMS_KEY) { bad.push(format!("round {i}: a turn without shims")) }
+            for (p, t) in PROGRAMS.iter().map(|p| (p, Some(cli.as_path()))).chain(GUI_PROGRAMS.iter().map(|p| (p, None))) {
+                let want = &shim_files(p, t, &shims.join(REFUSALS), false)[0].1; let got = std::fs::read_to_string(shims.join(p)).unwrap_or_default();
+                if got != *want { bad.push(format!("round {i}: {p} has {} of {} bytes", got.len(), want.len())) }
+            }
+            at.wait(); // the next KiCad only when both turns are done with this one
+        } bad };
+        let bad = std::thread::scope(|s| { let (a, b) = (s.spawn(turn), s.spawn(turn)); [a.join().unwrap(), b.join().unwrap()].concat() });
+        assert!(bad.is_empty(), "{} faults in 300 rounds, the first: {:?}", bad.len(), &bad[..bad.len().min(5)]);
+        let left: Vec<_> = std::fs::read_dir(&shims).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with('.')).collect(); assert!(left.is_empty(), "{left:?}");
     }
 
     /// Every GUI program's shim refuses with the one line and exit 1, on every platform: an agent never opens a KiCad window
