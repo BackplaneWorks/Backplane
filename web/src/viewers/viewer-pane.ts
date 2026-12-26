@@ -1880,8 +1880,9 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         plot2d.setTheme(light);
       }
       const pcb = studioBoard(selectedPath, filesInfo.pcb);
-      // KiCad PCBs always use SexyRendr for 3D (never the legacy solid3d box fallback).
-      if (pcb && (!legacy || filesInfo.sexcrandr !== false)) {
+      // SexyRendr first. Published packages do not carry it, so a hub without it
+      // comes back here with `legacy` and gets the plain 3D board.
+      if (!legacy && filesInfo.sexcrandr && pcb) {
         const mod = await loadKicadEditorMod().catch(e => {
           if (gen === watchGen) setOverlay("error", String(e), true);
           return null;
@@ -1890,7 +1891,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         setOverlay("none");
         capture = mod.studio(model, api.hub, threadId, pcb);
         capture.start(() => {
-          if (gen === watchGen && !pcb) void startWatch(force, true);
+          if (gen === watchGen) void startWatch(force, true);
         });
         if (page === "3d") {
           void api.hub.rpc("viewer.watch", {thread: threadId, kind: ""}).catch(() => {});

@@ -503,8 +503,23 @@ try {
                 assert.equal(hasStudio, true, `${b.name}: expected SexyRendr .bp-studio to mount on 3D tab`);
                 assert.equal(rendered3d, true, `${b.name}: expected SexyRendr 3D frame to finish rendering`);
               }
+              if (!hasSexcrandrRuntime) {
+                // Published packages carry no renderer: the tab must end on the plain 3D board, not on a note
+                await pane.locator('canvas.bp-viewer-canvas').first().waitFor({ timeout: 45000 });
+                assert.equal(await pane.locator('.bp-studio, .bp-studio-none').count(), 0, `${b.name}: expected the plain 3D board without SexyRendr`);
+                // and draw something: a blank canvas has one colour
+                await page.waitForFunction(() => {
+                  const c = document.querySelector('[data-testid="viewer-pane"] canvas.bp-viewer-canvas');
+                  if (!c || !c.width) return false;
+                  const s = document.createElement('canvas');
+                  s.width = s.height = 64;
+                  const g = s.getContext('2d');
+                  g.drawImage(c, 0, 0, 64, 64);
+                  return new Set(new Uint32Array(g.getImageData(0, 0, 64, 64).data.buffer)).size > 20;
+                }, null, { timeout: 45000 });
+              }
               await shot(page, `${b.id}-03-3d-sexcrandr`);
-              step(`${b.name}: 3D tab uses SexyRendr`, { hasStudio, rendered3d, hasSexcrandrRuntime });
+              step(`${b.name}: 3D tab ${hasSexcrandrRuntime ? "uses SexyRendr" : "falls back to the plain board"}`, { hasStudio, rendered3d, hasSexcrandrRuntime });
             }
 
             // Close the viewer pane before the heavy RPC edit phase so SexyRendr releases its scene memory.
