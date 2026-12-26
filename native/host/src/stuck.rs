@@ -72,10 +72,12 @@ mod tests {
     }
     #[cfg(target_os = "linux")]
     #[test] fn the_kernel_shows_work_and_a_program_that_runs() {
-        let d = crate::plat::tmp::dir("stuck"); let a = look(&d).expect("this machine tells");
-        let t = std::thread::spawn(|| { let t0 = std::time::Instant::now(); while t0.elapsed().as_millis() < 700 { std::hint::spin_loop() } std::thread::sleep(std::time::Duration::from_secs(2)); });
-        std::thread::sleep(std::time::Duration::from_millis(1500)); let b = look(&d).unwrap(); t.join().unwrap();
-        assert!(b.ran.iter().any(|(t, n)| n - a.ran.get(t).copied().unwrap_or(0) >= WORK_NS));
+        let d = crate::plat::tmp::dir("stuck"); let (say, said) = std::sync::mpsc::channel(); let (go, gone) = std::sync::mpsc::channel::<()>();
+        // One thread, by its number, alive at both looks: the kernel gives the number of a thread that ended to another, and other tests' threads run too.
+        let t = std::thread::spawn(move || { say.send(unsafe { libc::syscall(libc::SYS_gettid) } as u32).unwrap(); gone.recv().unwrap();
+            let t0 = std::time::Instant::now(); while t0.elapsed().as_millis() < 700 { std::hint::spin_loop() } say.send(0).unwrap(); let _ = gone.recv(); });
+        let id = said.recv().unwrap(); let a = look(&d).expect("this machine tells"); go.send(()).unwrap(); said.recv().unwrap(); let b = look(&d).unwrap(); drop(go); t.join().unwrap();
+        assert!(b.ran[&id] - a.ran[&id] >= WORK_NS, "{} ns", b.ran[&id] - a.ran[&id]);
         let mut c = std::process::Command::new("sleep").arg("30").spawn().unwrap(); assert!(look(&d).unwrap().waits); let _ = c.kill(); let _ = c.wait();
     }
 }
