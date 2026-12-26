@@ -226,7 +226,7 @@ impl Desks {
             })
         }).collect()
     }
-    pub fn forget(&self, client: u64) { self.looks.lock().unwrap().remove(&client); }
+    pub fn forget(&self, client: u64) { self.looks.lock().unwrap().remove(&client); self.quitting.forget(client); }
 }
 
 pub fn start(hub: &Arc<Hub>) -> Arc<Desks> {
@@ -242,6 +242,7 @@ impl RpcHandler for DeskRpc {
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if m == "tray.quit" { self.0.quitting.said(who.client, p["asking"] == true); return vec![json!({"t":"reply","id":id,"ok":true})] }
+            if p["kind"] == "desktop" { self.0.quitting.desktop(who.client) }
             let raw = p.get("thread").and_then(Value::as_str).unwrap_or("");
             let thread = raw.rsplit('|').next().unwrap_or(raw);
             let focused = p.get("focused").and_then(Value::as_bool).unwrap_or(false);
