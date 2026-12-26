@@ -26,7 +26,7 @@ pub struct Ran { pub code: i32, pub out: String }
 #[cfg(test)] pub static STARTED: std::sync::Mutex<Vec<(String, String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)] pub fn started(cwd: &str) -> Vec<Vec<String>> { STARTED.lock().unwrap().iter().filter(|(d, c, _)| d == cwd && c == "git").map(|x| x.2.clone()).collect() }
 /// git for `args`: the real program instead of macOS's or Git for Windows' wrapper around it (bp_plat::realgit) for the commands below, which are
-/// nearly all the hub starts. They run no hook and no fsmonitor here (GIT_ENV), and what one may still start (a person's own filter, a partial
+/// nearly all the hub starts. They run no hook and no fsmonitor here (GIT_ENV), none signs (each commit-tree says --no-gpg-sign), and what one may still start (a person's own filter, a partial
 /// clone's fetch) sees the wrapper's environment. Any other command, and one given variables that are not git's own, starts `git` as before;
 /// so does everything on Linux.
 fn git_cmd(args: &[&str], env: &[(&str, &str)]) -> tokio::process::Command {
@@ -40,7 +40,7 @@ fn git_cmd(args: &[&str], env: &[(&str, &str)]) -> tokio::process::Command {
 #[cfg(any(target_os = "macos", windows, test))]
 fn past_the_wrapper(args: &[&str], env: &[(&str, &str)]) -> bool {
     env.iter().all(|(k, _)| k.starts_with("GIT_")) && subcommand(args).is_some_and(|i| matches!(args[i], "rev-parse" | "for-each-ref" | "ls-files" | "ls-tree" | "cat-file" | "status"
-        | "diff" | "diff-tree" | "log" | "rev-list" | "merge-base" | "show-ref" | "config" | "write-tree" | "add"))
+        | "diff" | "diff-tree" | "log" | "rev-list" | "merge-base" | "show-ref" | "config" | "write-tree" | "add" | "commit-tree" | "update-ref"))
 }
 
 /// P.Proc.run: `cmd args` in `cwd`, stdin closed (or fed `stdin`), stdout then stderr, code 127 when it cannot start.
@@ -887,15 +887,17 @@ fn logical_top(cwd: &str, cdup: &str, real_top: &str) -> String {
     }
     real_top.to_string()
 }
-/// A repository's folders as git names them: the common git dir, the top as the caller opened it (`logical_top`) and this checkout's own git dir.
+/// A repository's folders as git names them: the common git dir, the top as the caller opened it (`logical_top`), the top as git says it and this
+/// checkout's own git dir.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Dirs { pub common: String, pub top: String, pub git_dir: String, /** `sha1` or `sha256` */ pub object_format: String }
-/// What `<top>/.git` was when its folders were read: a folder, or a worktree's `gitdir:` file (its length and time).
+pub struct Dirs { pub common: String, pub top: String, pub real_top: String, pub git_dir: String, /** `sha1` or `sha256` */ pub object_format: String }
+/// What `<top>/.git` was when its folders were read: a folder (its `config`: `core.worktree` there moves the top), or a worktree's `gitdir:`
+/// file; each with its length and time.
 #[derive(Clone, Copy, PartialEq)]
-enum DotGit { Dir, File(u64, Option<std::time::SystemTime>) }
+enum DotGit { Dir(Option<(u64, Option<std::time::SystemTime>)>), File(u64, Option<std::time::SystemTime>) }
 fn dot_git(top: &Path) -> Option<DotGit> {
     let m = std::fs::symlink_metadata(top.join(".git")).ok()?;
-    if m.is_dir() { Some(DotGit::Dir) } else if m.is_file() { Some(DotGit::File(m.len(), m.modified().ok())) } else { None }
+    if m.is_dir() { Some(DotGit::Dir(std::fs::metadata(top.join(".git/config")).ok().map(|c| (c.len(), c.modified().ok())))) } else if m.is_file() { Some(DotGit::File(m.len(), m.modified().ok())) } else { None }
 }
 struct Known { dirs: Dirs, depth: usize, dot: DotGit, real: Option<std::path::PathBuf>, at: std::time::Instant }
 /// #2310: each folder's `Dirs`, read with one `git rev-parse` and then kept: a panel opening, a step after each tool call and a turn's
@@ -942,7 +944,7 @@ pub async fn dirs_of(cwd: &str) -> Option<Dirs> {
     let mut lines = r.out.lines();
     let (raw_top, cdup, gd, own, fmt) = (lines.next().unwrap_or(""), lines.next().unwrap_or("").trim(), lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or("").trim());
     if raw_top.is_empty() || gd.is_empty() || own.is_empty() { return None }
-    let d = Dirs { common: gd.to_string(), top: logical_top(cwd, cdup, raw_top), git_dir: own.to_string(), object_format: fmt.to_string() };
+    let d = Dirs { common: gd.to_string(), top: logical_top(cwd, cdup, raw_top), real_top: raw_top.to_string(), git_dir: own.to_string(), object_format: fmt.to_string() };
     dirs_keep(cwd, &d, cdup);
     Some(d)
 }
@@ -1238,9 +1240,9 @@ mod tests {
     use super::*;
 
     #[test] fn only_reads_add_and_write_tree_go_past_gits_wrapper() {
-        for a in [&["rev-parse", "HEAD"][..], &["-c", "core.quotepath=false", "status", "--porcelain=v1"], &["--literal-pathspecs", "add", "-f"], &["write-tree"], &["config", "--get-regexp", "x"]] { assert!(past_the_wrapper(a, &[("GIT_INDEX_FILE", "i")]), "{a:?}") }
+        for a in [&["rev-parse", "HEAD"][..], &["-c", "core.quotepath=false", "status", "--porcelain=v1"], &["--literal-pathspecs", "add", "-f"], &["write-tree"], &["commit-tree", "--no-gpg-sign", "x"], &["update-ref", "x", "y"], &["config", "--get-regexp", "x"]] { assert!(past_the_wrapper(a, &[("GIT_INDEX_FILE", "i")]), "{a:?}") }
         // hooks, passwords, the network, a checkout; an alias or a word that is no command of the list
-        for a in ["commit", "push", "fetch", "pull", "clone", "merge", "rebase", "checkout", "switch", "restore", "worktree", "stash", "submodule", "ls-remote", "remote", "lfs", "init", "update-ref", "commit-tree", "co"] { assert!(!past_the_wrapper(&[a], &[]), "{a}") }
+        for a in ["commit", "push", "fetch", "pull", "clone", "merge", "rebase", "checkout", "switch", "restore", "worktree", "stash", "submodule", "ls-remote", "remote", "lfs", "init", "reset", "co"] { assert!(!past_the_wrapper(&[a], &[]), "{a}") }
         assert!(!past_the_wrapper(&["-c", "status"], &[]) && !past_the_wrapper(&[], &[]));
         assert!(!past_the_wrapper(&["status"], &[("PATH", "/x")]), "a caller's own search path decides");
     }
@@ -1271,6 +1273,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
     fn tmp(n: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::dir_str(&format!("git-{n}")) }
+    /// commit-tree and update-ref as the hub starts them (past the wrapper where there is one) and as a bare `git` in the same settings write the same
+    /// repository, byte for byte, in one whose own settings ask for signing and that has hooks: no hook runs either way, `reference-transaction` too.
+    #[tokio::test] async fn commits_and_refs_made_past_the_wrapper_are_the_same_bytes() {
+        #[cfg(windows)] for _ in 0..500 { if bp_plat::realgit::find().is_some() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+        const DATED: [(&str, &str); 6] = [("GIT_AUTHOR_NAME", "Zo\u{eb}"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "Zo\u{eb}"), ("GIT_COMMITTER_EMAIL", "t@t"), ("GIT_AUTHOR_DATE", "1700000000 +0130"), ("GIT_COMMITTER_DATE", "1700000001 +0000")];
+        async fn bare(cwd: &str, args: &[&str]) -> Ran {
+            let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git").args(args).current_dir(cwd).envs(GIT_ENV).envs(DATED).output().await.unwrap();
+            Ran { code: o.status.code().unwrap_or(1), out: format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) }
+        }
+        fn files(dir: &Path, base: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { let p = e.path(); if p.is_dir() { files(&p, base, out) } else { out.insert(p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&p).unwrap()); } }
+        }
+        let mut seen = vec![];
+        for direct in [true, false] {
+            let d = tmp("same-bytes"); let cwd = d.replace('\\', "/"); let git = Path::new(&*d).join(".git");
+            for a in [&["init", "-q", "-b", "main"][..], &["config", "core.autocrlf", "false"], &["config", "core.logAllRefUpdates", "always"], &["config", "commit.gpgSign", "true"], &["config", "tag.gpgSign", "true"], &["config", "gpg.program", "./sign.sh"]] { assert_eq!(bare(&cwd, a).await.code, 0) }
+            let marks = |what: &str| format!("#!/bin/sh\necho {what} >> \"{cwd}/ran\"\nexit 1\n");
+            std::fs::write(d.path().join("sign.sh"), marks("sign")).unwrap(); std::fs::create_dir_all(git.join("hooks")).unwrap();
+            let hooks = ["reference-transaction", "pre-commit", "commit-msg", "post-commit", "update", "post-index-change"]; for h in hooks { std::fs::write(git.join("hooks").join(h), marks(h)).unwrap() }
+            #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; for f in hooks.iter().map(|h| git.join("hooks").join(h)).chain([d.path().join("sign.sh")]) { std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap() } }
+            let run = |a: Vec<String>| { let cwd = cwd.clone(); async move { let a: Vec<&str> = a.iter().map(String::as_str).collect(); let r = if direct { proc("git", &a, &cwd, &DATED).await } else { bare(&cwd, &a).await }; format!("{} {}", r.code, r.out) } };
+            let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>(); let id = |s: &str| s.split_whitespace().nth(1).unwrap().to_string();
+            std::fs::write(d.path().join("f"), "one\n").unwrap(); bare(&cwd, &["add", "f"]).await; let tree = id(&run(v(&["write-tree"])).await); let mut said = vec![];
+            let c1 = run(v(&["commit-tree", "--no-gpg-sign", "-m", "subj\u{e9}ct\n\n\"quoted\" {braces} $HOME\\ end\n", &tree])).await; said.push(c1.clone()); let c1 = id(&c1);
+            let c2 = run(v(&["commit-tree", "--no-gpg-sign", "-m", "two", &tree, "-p", &c1])).await; said.push(c2.clone()); let c2 = id(&c2);
+            for a in [&["update-ref", "-m", "first", "HEAD", &c1][..], &["update-ref", "-m", "sna\u{fc}p", "refs/backplane/snapshots/dGg/1", &c1], &["update-ref", "--create-reflog", "-m", "d", "refs/backplane/design/main", &c1], &["update-ref", "-m", "on", "HEAD", &c2, &c1],
+                // the old value is not that one: refused, and in the same words
+                &["update-ref", "HEAD", &c1, &c1], &["update-ref", "refs/bad..name", &c1], &["commit-tree", "--no-gpg-sign", "-m", "x", &c1]] { said.push(run(v(a)).await) }
+            assert!(!d.path().join("ran").exists(), "a hook or the signing program ran: {}", std::fs::read_to_string(d.path().join("ran")).unwrap_or_default());
+            assert!(said[..6].iter().all(|s| s.starts_with("0 ")) && said[6..].iter().all(|s| !s.starts_with("0 ")), "{said:?}");
+            let mut all = Default::default(); for part in ["objects", "refs", "logs"] { files(&git.join(part), &git, &mut all) } all.insert("HEAD".into(), std::fs::read(git.join("HEAD")).unwrap());
+            assert!(all.len() >= 11, "{:?}", all.keys());
+            // the hook is a working one: a git without the hub's settings runs it, and its refusal stops the change
+            let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git").args(["update-ref", "refs/x", &c1]).current_dir(&cwd).envs(DATED).output().await.unwrap();
+            assert!(!o.status.success() && std::fs::read_to_string(d.path().join("ran")).unwrap().contains("reference-transaction"));
+            seen.push((said, all));
+        }
+        assert_eq!(seen[0].0, seen[1].0, "the answers"); assert_eq!(seen[0].1, seen[1].1, "objects, refs and their logs");
+        #[cfg(windows)] if let Some(g) = bp_plat::realgit::find() { for a in ["commit-tree", "update-ref"] { assert_eq!(git_cmd(&[a], &DATED).as_std().get_program(), g.program.as_os_str()) } eprintln!("compared with the real git") }
+    }
     async fn g(cwd: &str, a: &[&str]) -> Ran { proc("git", a, cwd, &[("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).await }
     /// The native index seed (index_seed, was scripts/index_seed.sh through sh): the thread's private
     /// index holds exactly what the repository's own does — its write-tree gives the same tree id —

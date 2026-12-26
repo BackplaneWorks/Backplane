@@ -85,9 +85,11 @@ fn ok(r: Ran, what: &str) -> Result<String, String> { if r.code == 0 { Ok(r.out.
 /// `write-tree`'s id, without the warning git may print below it (git.rs `tree_id`).
 fn tree_ok(r: Ran) -> Result<String, String> { ok(r, "write-tree").map(|s| git::id_line(&s)) }
 
-/// The top of the repository `dir` is in, None when it is in none.
+/// The top of the repository `dir` is in, None when it is in none. Kept from the last time while nothing about it changed (`git::dirs_of`).
 pub async fn top_of(dir: &str) -> Option<String> {
     if dir.is_empty() || !Path::new(dir).is_dir() { return None }
+    if let Some(d) = git::dirs_of(dir).await { return Some(d.real_top) }
+    // no repository, or a git too old for all `dirs_of` asks
     let r = g_ro(dir, &["rev-parse", "--show-toplevel"]).await;
     (r.code == 0 && !r.out.trim().is_empty()).then(|| r.out.trim().to_string())
 }
@@ -596,6 +598,17 @@ pub async fn snapshot(top: &str, thread: &str, reference: &str, msg: &str, off_b
     let t_cfg = t0.elapsed();
     let (owned_repo, split_index) = (cfg.owned, cfg.split_index);
     git::with_safe_env(top, cfg.safe_env, snapshot_held(top, thread, reference, msg, off_branch, owned_repo, split_index, t0, t_cfg)).await
+}
+/// The snapshot before a thread's next turn, that turn's number found meanwhile: git is asked for the thread's earlier ones while it reads the
+/// repository's settings. `msg` makes the commit's message of the number.
+pub async fn snapshot_next(top: &str, thread: &str, msg: impl FnOnce(u64) -> String, off_branch: bool) -> Result<Snap, String> {
+    if crate::copy::on() { return Err("a hub on a copy takes no snapshots".into()) }
+    let _l = repo_lock(top).await;
+    let t0 = std::time::Instant::now();
+    let (cfg, turn) = tokio::join!(read_repo_cfg(top), next_turn(top, thread));
+    let t_cfg = t0.elapsed();
+    let (owned_repo, split_index) = (cfg.owned, cfg.split_index);
+    git::with_safe_env(top, cfg.safe_env, snapshot_held(top, thread, &snap_ref(thread, turn), &msg(turn), off_branch, owned_repo, split_index, t0, t_cfg)).await
 }
 /// `snapshot`, its repository locked and its safe environment read once.
 async fn snapshot_held(
