@@ -1992,7 +1992,11 @@ impl Run<'_> {
     }
     fn blood_sheets(&self) -> bool { !self.board && self.c.caps().iter().any(|c| c == super::blood::SHEETS_CAP) }
     /// Every raw item of a kind, with the sheet it is on (Null on a board; a symbol's own path).
-    async fn items(&mut self, kind: &str) -> Result<Vec<(Value, Value)>, String> { Ok(self.read(kind).await?.to_vec()) }
+    /// All of them copied: what only looks something up in the list uses `read`.
+    async fn items(&mut self, kind: &str) -> Result<Vec<(Value, Value)>, String> {
+        #[cfg(test)] tests::COPIES.with(|n| n.set(n.get() + 1));
+        Ok(self.read(kind).await?.to_vec())
+    }
     async fn read(&mut self, kind: &str) -> Result<&[(Value, Value)], String> {
         if self.cache.items.contains_key(kind) { return Ok(&self.cache.items[kind]) }
         let (types, board) = kind_types_for(kind, self.board).ok_or_else(|| batch::unknown_kind(kind))?;
@@ -2262,7 +2266,7 @@ impl Run<'_> {
         let (r, p) = name.rsplit_once('.').ok_or(format!("`{name}` is not a point [x, y] or a pin REF.PIN"))?;
         if !self.added.iter().any(|a| a == r) { self.added.push(r.to_string()) }
         let mut pins: Vec<(String, String, (f64, f64), (f64, f64))> = self.planned.get(r).map(sym_pins).unwrap_or_default();
-        if pins.is_empty() { pins = self.items("symbol").await?.iter().filter(|(s, _)| text2(&s["reference_field"]) == r).flat_map(|(s, _)| sym_pins(s)).collect(); if pins.is_empty() { return Err(format!("no symbol `{r}` (for the pin `{name}`)")) } }
+        if pins.is_empty() { pins = self.read("symbol").await?.iter().filter(|(s, _)| text2(&s["reference_field"]) == r).flat_map(|(s, _)| sym_pins(s)).collect(); if pins.is_empty() { return Err(format!("no symbol `{r}` (for the pin `{name}`)")) } }
         pins.iter().find(|x| x.0 == p).or_else(|| pins.iter().find(|x| x.1 == p)).cloned().ok_or(format!("{r} has no pin `{p}`: {}", pins.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(", ")))
     }
     /// One `add` with every new symbol placed once by KiCad (its template), pins given as points resolved ("U7.3" in a wire, a label's `at`),
@@ -3325,7 +3329,7 @@ impl Run<'_> {
                         for p in &picked.names {
                             let mut of: Vec<String> = all.iter().filter_map(|r| r["net"]["name"].as_str()).filter(|n| !n.is_empty() && net_match(p, n)).map(str::to_string).collect();
                             if of.is_empty() { let (r, pad) = p.rsplit_once('.').map_or((p.as_str(), None), |(r, n)| (r, Some(n)));
-                                for (fp, _) in self.items("footprint").await? { for row in pad_rows(&fp) { let (pr, net) = (row["ref"].as_str().unwrap_or(""), row["net"].as_str().unwrap_or(""));
+                                for (fp, _) in self.read("footprint").await? { for row in pad_rows(fp) { let (pr, net) = (row["ref"].as_str().unwrap_or(""), row["net"].as_str().unwrap_or(""));
                                     if !net.is_empty() && !of.iter().any(|x| x == net) && (pr == p || (pr == r && pad == row["pad"].as_str())) { of.push(net.to_string()) } } } }
                             if of.is_empty() { return Err(format!("no net, part or track matches `{p}`")) }
                             want.extend(of);
@@ -5561,5 +5565,54 @@ mod tests {
         let k = Parts::new(false, true);
         assert!(k.run(false, json!([{"set": "R1", "value": "a"}, {"set": "R77", "value": "x"}])).unwrap_err().contains("nothing matches"));
         assert_eq!(k.count("GetItems"), 2);
+    }
+    thread_local! { pub(super) static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    /// `Parts` with two pins on every symbol, 2.54 mm above and below its middle, that also deletes and creates.
+    struct Pins(Parts);
+    impl Pins {
+        fn new() -> Self {
+            let k = Parts::new(false, true);
+            let pin = |n: &str, y: f64| json!({"unit": {"unit": 0}, "item": {"@type": "type.googleapis.com/kiapi.schematic.types.SchematicPin", "number": n, "name": n, "position": to_xy(0.0, y)}});
+            for s in k.items.lock().unwrap().iter_mut() { s["definition"] = json!({"items": [pin("1", -2.54), pin("2", 2.54)]}); s["transform"] = json!({"orientation": "SSO_R0"}); }
+            Pins(k)
+        }
+        fn run(&self, ops: Value) -> Result<Value, String> {
+            tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(run(self, "/p/b.kicad_sch", &json!({"ops": ops, "check": false, "save": false})))
+        }
+        fn made(&self) -> Vec<(String, f64, f64)> {
+            self.0.log.lock().unwrap().iter().filter(|(t, _)| t == "CreateItems").flat_map(|(_, m)| m["items"].as_array().unwrap().clone())
+                .map(|l| (text2(&json!({"text": l["text"]})).to_string(), mm(&l["position"]["x_nm"]), mm(&l["position"]["y_nm"]))).collect()
+        }
+    }
+    impl Call for Pins {
+        fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
+            let short = ty.rsplit('.').next().unwrap_or("").to_string(); let said = self.0.call(ty, msg.clone()).await?;
+            Ok(match short.as_str() {
+                "CreateItems" => json!({"created_items": msg["items"].as_array().unwrap().iter().map(|i| json!({"status": {"code": "ISC_OK"}, "item": i})).collect::<Vec<_>>()}),
+                "DeleteItems" => { let ids = msg["item_ids"].as_array().unwrap(); self.0.items.lock().unwrap().retain(|i| !ids.contains(&i["id"]));
+                    json!({"deleted_items": ids.iter().map(|i| json!({"id": i, "status": "IDS_OK"})).collect::<Vec<_>>()}) }
+                _ => said,
+            })
+        }) }
+    }
+    fn at_pin(pin: &str) -> Value { json!({"label": {"text": pin, "at": pin, "type": "local"}}) }
+    #[test] fn a_pin_by_name_is_where_the_part_stands_after_the_ops_before_it() {
+        let k = Pins::new();
+        k.run(json!([{"add": [at_pin("R5.1"), at_pin("R6.2")]}, {"move": "R5", "by": [0, 10.16]}, {"add": [at_pin("R5.1"), at_pin("R6.2")]},
+            {"move": "R6", "by": [0, 0], "rot": 180}, {"add": [at_pin("R5.1"), at_pin("R6.2")]}])).unwrap();
+        let ys: Vec<(f64, f64)> = k.made().into_iter().map(|(_, x, y)| (x, y)).collect();
+        assert_eq!(ys, [(5.0, -2.54), (6.0, 2.54), (5.0, 7.62), (6.0, 2.54), (5.0, 7.62), (6.0, -2.54)]);
+        // a part deleted, and one renamed, in the same call are no longer there
+        for (first, pin) in [(json!({"delete": {"kind": "symbol", "ref": "R7"}}), "R7.1"), (json!({"set": "R8", "ref": "R80"}), "R8.1")] {
+            let k = Pins::new();
+            assert!(k.run(json!([{"add": [at_pin(pin)]}, first, {"add": [at_pin(pin)]}])).unwrap_err().contains("no symbol"), "{pin}");
+        }
+    }
+    #[test] fn a_part_looked_up_by_name_copies_no_list() {
+        let copies = |f: &dyn Fn()| { COPIES.with(|n| n.set(0)); f(); COPIES.with(|n| n.get()) };
+        let labels = |n: usize| copies(&|| { let k = Pins::new(); k.run(json!([{"add": (0..n).map(|i| at_pin(&format!("R{}.{}", i % 20 + 1, i / 20 + 1))).collect::<Vec<_>>()}])).unwrap(); assert_eq!(k.made().len(), n); assert_eq!(k.0.count("GetItems"), 1); });
+        assert_eq!(labels(40), labels(1), "one more pin is one more look, not one more copy of every symbol");
+        let optimize = |pads: &[&str]| copies(&|| { let f = Fake { caps: vec![OPTIMIZE_TRACKS.into()], ..fake(None) }; go(&f, json!({"ops": [{"optimize": pads}], "check": false, "save": false})).unwrap(); });
+        assert_eq!(optimize(&["R1.1", "R2.1", "C1.1"]), optimize(&["R1.1"]), "nor one more copy of every footprint for one more pad");
     }
 }
