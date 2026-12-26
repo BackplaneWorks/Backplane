@@ -76,7 +76,9 @@ pub fn capturing(json: &str, ignore: &[String]) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return vec![] };
     let mut out: Vec<String> = vec![];
     for o in v.as_array().into_iter().flatten() {
-        let p = if o["info"]["props"].is_object() { if !o["info"]["props"]["media.class"].as_str().map_or(false, |c| c.starts_with("Stream/Input/Audio")) { continue } &o["info"]["props"] } else { &o["properties"] };
+        // pw-dump lists everything PipeWire has (each with a `type`), also what has no `info.props`: only a capture stream counts there. pactl lists nothing but capture streams
+        let (node, pipewire) = (&o["info"]["props"], o["type"].as_str().is_some_and(|t| t.starts_with("PipeWire:")));
+        let p = if pipewire || node.is_object() { if !node["media.class"].as_str().is_some_and(|c| c.starts_with("Stream/Input/Audio")) { continue } node } else { &o["properties"] };
         let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
         let (app, bin) = (s("application.name"), s("application.process.binary"));
         let ours = ["pw-record", "parecord", "arecord", "backplane-voice", "backplane"].iter().any(|x| bin == *x || app.eq_ignore_ascii_case(x)) || app.to_lowercase().contains("backplane");
@@ -100,3 +102,29 @@ pub fn pause_reason(c: &Cfg, apps: &[String], locked: bool, focused: bool) -> St
     String::new()
 }
 
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+    /// What every PipeWire desktop lists with nobody recording: the last three have no `info.props`, and each was taken for "another app", so always-on stayed paused.
+    const QUIET: &str = r#"{"id":0,"type":"PipeWire:Interface:Core","info":{"props":{"core.name":"pipewire-0"}}},
+        {"id":40,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Source","node.name":"made-up-microphone"}}},
+        {"id":41,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Output/Audio","application.name":"Made-up Player"}}},
+        {"id":2,"type":"PipeWire:Interface:SecurityContext","version":3,"permissions":["r","w","x","m"],"props":{"object.serial":2}},
+        {"id":3,"type":"PipeWire:Interface:Profiler","version":3,"permissions":["r","w","x","m"],"props":{"object.serial":3}},
+        {"id":35,"type":"PipeWire:Interface:Metadata","version":3,"permissions":["r","w","x","m"],"props":{"metadata.name":"default"},"metadata":[]}"#;
+    fn apps(more: &str) -> Vec<String> { super::capturing(&format!("[{QUIET}{more}]"), &[]) }
+    fn stream(props: &str) -> String { format!(r#",{{"id":90,"type":"PipeWire:Interface:Node","info":{{"props":{{"media.class":"Stream/Input/Audio"{props}}}}}}}"#) }
+    #[test] fn pw_dump_only_a_capture_stream_is_another_app() {
+        assert!(apps("").is_empty(), "nobody records: {:?}", apps(""));
+        // one that says no name records all the same
+        assert_eq!(apps(&(stream(r#","application.name":"Made-up Call""#) + &stream(""))), ["Made-up Call", "another app"]);
+        let ours = stream(r#","application.name":"pw-record""#) + &stream(r#","application.process.binary":"backplane-voice""#);
+        assert!(apps(&(ours + &stream(r#","application.name":"Made-up Meter","target.object":"made-up-speakers.monitor""#))).is_empty(), "ours, and what a speaker plays");
+    }
+    #[test] fn pactl_lists_capture_streams_only() {
+        let of = |j: &str| super::capturing(j, &["Music".into()]);
+        assert_eq!(of(r#"[{"index":7,"source":"51","properties":{"application.name":"Made-up Call"}},{"index":8,"source":"51","properties":{}}]"#), ["Made-up Call", "another app"]);
+        assert!(of(r#"[{"index":9,"source":"made-up-speakers.monitor","properties":{"application.name":"Made-up Meter"}},{"index":10,"source":"51","properties":{"application.name":"parecord"}},{"index":11,"source":"51","properties":{"application.name":"Made-up Music"}}]"#).is_empty());
+        assert!(of("[]").is_empty());
+    }
+}
