@@ -314,7 +314,22 @@ A window whose hub is on its own machine (127.0.0.1) lets the hub record its
 microphone. A window on another machine records itself (`backplane-voice
 record`) and a phone natively, 16 kHz s16le, and starts with `src: "client"`;
 the hub names `/voice/in?s=<key>`, where it POSTs ~200 ms pieces in order
-(`&end=1` last). The hub copies each body straight into the helper's stdin
+(`&end=1` last). The window (`voice_up.rs`) puts all the sound that waits in each
+request, at most 10 s, so a slow line does not fall behind; `&at=<n>` says where
+it begins, in bytes since the start. The hub skips what it has already and
+answers `ok <how much it has>`, so a request that broke is sent again and nothing
+is heard twice (a hub from before `at` answers `ok`: there it is not sent again).
+A stop waits for the sound: the window ends its recorder at once and tells the
+hub as its last request starts. The hub closes the sound 3 s after the last of it
+came (a client that sends `at` may be silent longer), and 15 s after the stop
+whatever still comes: a client that goes on recording is not listened to. Sound
+that comes later is answered 409, never `ok`. A stop that did not come from the
+client that records (another window, Settings) is told to it as `{"t":"voice",
+"ev":"stop","thread"}`: it ends its recorder. The window also ends it when the
+hub's connection is gone, when the hub takes no more, and after 5 s without a way
+through. What
+did not arrive is said in the strip ("Dictation: the upload did not arrive
+whole"), and a message held to talk then stays in the draft. The hub copies each body straight into the helper's stdin
 and the helper converts it to the engine's rate. The dictionary and learned fixes are the hub's settings, so every
 client of that hub shares them.
 

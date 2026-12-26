@@ -25,7 +25,9 @@ pub struct Voice { pub views: HashMap<String, Value>, marks: HashMap<String, usi
     meta: HashMap<String, Value>, typed: std::collections::HashSet<String>, pub recent: Option<(String, String, String, std::time::Instant)>,
     /// the mic pressed in a thread while another thread's dictation was still ending (the hub has one session at a time): that thread and when,
     /// started once the other one's strip goes off (`due`)
-    after: Option<(String, std::time::Instant)> }
+    after: Option<(String, std::time::Instant)>,
+    /// threads whose last dictation from this machine's microphone did not all reach the hub: the strip says so until it is closed or dictation starts again
+    lost: std::collections::HashSet<String> }
 /// How long a message sent by voice offers Undo on its bubble.
 pub const UNDO_ON_BUBBLE: std::time::Duration = std::time::Duration::from_secs(4);
 /// Held this long, the mic chip is hold-to-talk: letting go stops and sends.
@@ -102,7 +104,8 @@ impl Win {
                 // hold-to-talk let go: the session has ended with its last words written; the draft goes, with the undo window
                 if !on && self.screens.voice.send_on_end.remove(&thread) { self.voice_command(&thread, &json!({"cmd": "send", "cut": 0}), cx); }
                 if f["view"]["ask"]["fixing"] == true { self.voice_fix_open(s(&f["view"]["ask"]["field"], "value").to_string(), cx); } else { self.screens.voice.fix = None; }
-                self.screens.voice.views.insert(thread, f["view"].clone());
+                self.screens.voice.views.insert(thread.clone(), f["view"].clone()); self.voice_finishing(&thread);
+                if self.screens.voice.lost.contains(&thread) { self.voice_lost_note(&thread) }
                 // the thread left has stopped: the mic pressed in the open one meanwhile starts now
                 if !on && due(self.screens.voice.after.as_ref(), &self.screens.voice.views, &self.selected) { self.screens.voice.after = None; self.voice_press(cx); }
             }
@@ -120,7 +123,9 @@ impl Win {
             "audio" => self.voice_mic_send(s(&f, "path")),
             "meta" => { self.screens.voice.meta.insert(thread.clone(), f["voice"].clone()); }
             // the hub: always-on is wanted (start it here, in the open thread), or not
-            "always" => { self.screens.voice.always_wanted = f["want"] == true; if f["want"] == true && f["running"] != true && !self.screens.voice.always { self.voice_always_start(cx) } else if f["want"] == false { let v = &mut self.screens.voice; v.always = false; v.always_live = false; v.always_paused.clear(); } }
+            "always" => { self.screens.voice.always_wanted = f["want"] == true; if f["want"] == true && f["running"] != true && !self.screens.voice.always { self.voice_always_start(cx) } else if f["want"] == false { let v = &mut self.screens.voice; v.always = false; v.always_live = false; v.always_paused.clear(); if self.voice_upload().as_ref().is_some_and(|u| u.always) { self.voice_mic_end(Value::Null) } } }
+            // stopped, but not here (another window, a phone, Settings): this machine's microphone goes off now, and what it heard still goes
+            "stop" => { let v = &mut self.screens.voice; if v.always { (v.always, v.always_live) = (false, false) } if self.voice_upload().as_ref().is_some_and(|u| u.always || u.thread == thread) { self.voice_mic_end(Value::Null); self.voice_finishing(&thread) } }
             "command" => { self.screens.voice.countdown = None; self.voice_command(&thread, &f, cx) }
             // end of turn: the hub will send when this runs out unless more is said (or Keep talking is pressed)
             "countdown" => {
@@ -267,13 +272,13 @@ impl Win {
     pub fn voice_always_start(&mut self, cx: &mut Context<Self>) {
         let thread = self.selected.clone(); let text = self.input.read(cx).content.to_string(); let caret = text.chars().count();
         self.screens.voice.marks.insert(thread.clone(), caret);
-        let src = if self.voice_mic_begin() { "client" } else { "hub" };
+        let src = if self.voice_mic_begin(&thread, true, cx) { "client" } else { "hub" };
         let v = &mut self.screens.voice; v.always = true; v.always_target = thread.clone(); v.always_focus = None;
         rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src, "always": true})); cx.notify();
     }
     /// Always on: mute (the hub stops listening until it is turned on again), or listen.
     pub fn voice_always_toggle(&mut self, cx: &mut Context<Self>) {
-        if self.screens.voice.always { self.screens.voice.always = false; self.screens.voice.always_live = false; self.voice_mic_end(); rpc(self, json!({"op": "stop"})); cx.notify(); } else { self.voice_always_start(cx) }
+        if self.screens.voice.always { self.screens.voice.always = false; self.screens.voice.always_live = false; self.voice_mic_end(json!({"op": "stop"})); cx.notify(); } else { self.voice_always_start(cx) }
     }
     /// Always on, every frame drawn: the hub hears when another thread opens (the next message goes there) and when the window's focus changes.
     pub fn voice_watch(&mut self, active: bool) {
@@ -321,24 +326,40 @@ impl Win {
         let v = &mut self.screens.voice; if v.after.as_ref().is_some_and(|a| a.0 != to) { v.after = None }
         if !stops_on_leave(&v.views, from, to, v.always) { return }
         v.press = None; v.send_on_end.remove(from); v.countdown.take_if(|c| c.0 == from);
-        self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": from})); cx.notify();
+        self.voice_mic_end(json!({"op": "stop", "thread": from})); cx.notify();
     }
     /// The mic chip: start listening into the open thread, or stop.
     pub fn voice_press(&mut self, cx: &mut Context<Self>) {
         let thread = self.selected.clone(); if thread.is_empty() { return }
-        if self.screens.voice.views.get(&thread).map_or(false, |v| v["on"] == true) { self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": thread})); return }
+        if self.screens.voice.views.get(&thread).map_or(false, |v| v["on"] == true) { self.voice_mic_end(json!({"op": "stop", "thread": thread})); self.voice_finishing(&thread); return cx.notify() }
         // pressed again while waiting: it does not start after all
         if self.screens.voice.after.as_ref().is_some_and(|a| a.0 == thread) { self.screens.voice.after = None; self.screens.voice.send_on_end.remove(&thread); return cx.notify() }
         // another thread is still dictating (or its last words are still coming): it stops, and this one starts when it has
         if let Some(o) = other_on(&self.screens.voice.views, &thread, self.screens.voice.always) {
-            self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": o})); self.screens.voice.after = Some((thread, std::time::Instant::now())); return cx.notify()
+            self.voice_mic_end(json!({"op": "stop", "thread": o})); self.screens.voice.after = Some((thread, std::time::Instant::now())); return cx.notify()
         }
+        self.screens.voice.lost.remove(&thread);
         let i = self.input.read(cx); let text = i.content.to_string(); let head = i.editor().head(); let caret = text[..head.min(text.len())].chars().count();
         self.screens.voice.marks.insert(thread.clone(), caret); self.screens.voice.cuts.remove(&thread); self.screens.voice.seqs.remove(&thread); self.screens.voice.held.remove(&thread);
-        let src = if self.voice_mic_begin() { "client" } else { "hub" };
+        let src = if self.voice_mic_begin(&thread, false, cx) { "client" } else { "hub" };
         rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src})); cx.notify();
     }
+    /// Stopped, with sound of this machine's microphone still on its way: the strip says Finishing until the hub has it.
+    pub fn voice_finishing(&mut self, thread: &str) {
+        if !self.voice_upload().as_ref().is_some_and(|u| u.ended) { return }
+        /* i18n-ok: drawn through trs in view */ if let Some(v) = self.screens.voice.views.get_mut(thread).filter(|v| v["on"] == true) { v["status"] = json!("Finishing…"); }
+    }
+    /// Some of what was said did not reach the hub: the strip says so, and a message held to talk stays in the draft instead of going out with words missing.
+    /// `last`: no newer dictation runs (its held message is not touched).
+    pub fn voice_lost(&mut self, thread: &str, last: bool, cx: &mut Context<Self>) {
+        self.screens.voice.lost.insert(thread.to_string()); if last { self.screens.voice.send_on_end.remove(thread); } self.voice_lost_note(thread); cx.notify();
+    }
+    fn voice_lost_note(&mut self, thread: &str) {
+        let v = self.screens.voice.views.entry(thread.to_string()).or_insert_with(|| json!({}));
+        if v["bad"] != true { v["note"] = json!(crate::i18n::tf("voice.error", &[("error", crate::i18n::trs("the upload did not arrive whole").into())])); v["bad"] = json!(true); }
+    }
     pub fn voice_act(&mut self, action: &str, value: &str, cx: &mut Context<Self>) {
+        if action == "voice-err" { let t = self.selected.clone(); if self.screens.voice.lost.remove(&t) { if let Some(v) = self.screens.voice.views.get_mut(&t) { v["note"] = json!(""); v["bad"] = json!(false); } cx.notify(); } }
         let t = self.selected.clone(); let draft = self.input.read(cx).content.to_string();
         rpc(self, json!({"op": "act", "thread": t, "action": action, "value": value, "draft": draft}));
     }
