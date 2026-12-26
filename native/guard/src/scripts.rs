@@ -221,6 +221,25 @@ fn walk_rs(d: &Path, out: &mut Vec<PathBuf>) {
     assert!(bad.is_empty(), "tests must use plat::tmp / crate::tmp drop guards and never write directly to /tmp:\n{}", bad.join("\n"));
 }
 
+/// A step's command for the test below. When it is one to end, it ends every process between itself and the gate, as a kill of the step from outside does.
+/// It ends them only when the climb from its parent came to the gate, whose parent is the test (`TEST_PID`), within 10 steps. Otherwise (the gate is
+/// gone, say, and the climb would go on to the person's session) it ends nothing and fails with words.
+#[cfg(target_os = "linux")] const STEP: &str = r#"#!/bin/bash
+case " $KILLED " in *" @N@ "*) ;; *) exit 0;; esac
+no() { echo "@N@: ended nothing: $*" >&2; exit 3; }
+case "$TEST_PID" in ''|*[!0-9]*|0|1) no "no test process given";; esac
+p=$PPID; own=(); gate=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  case "$p" in ''|*[!0-9]*|0|1) break;; esac
+  up=$(ps -o ppid= -p "$p" | tr -d ' ')
+  if [ "$up" = "$TEST_PID" ]; then gate=$p; break; fi
+  own+=("$p"); p=$up
+done
+[ -n "$gate" ] || no "the climb from $PPID did not come to the gate"
+[ "${#own[@]}" -gt 0 ] || no "nothing between this step and the gate"
+kill -9 "${own[@]}"
+"#;
+
 /// A gate whose steps are ended from outside (killed, out of memory) says FAILED and which steps gave no result. It exited 1 but printed "nothing to
 /// compile … passed" when none of them reported (found 2026-12-26). Those words are for a PR that starts no step.
 #[cfg(target_os = "linux")] #[test] fn land_gate_names_the_steps_that_were_ended_and_never_calls_that_passed() {
@@ -230,8 +249,7 @@ fn walk_rs(d: &Path, out: &mut Vec<PathBuf>) {
     let git = |a: &[&str]| { let o = Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(a).output().unwrap(); assert!(o.status.success(), "git {a:?}: {o:?}"); String::from_utf8_lossy(&o.stdout).trim().to_string() };
     let commit = |f: &str| { fs::write(repo.join(f), f).unwrap(); git(&["add", "-A"]); git(&["commit", "-q", "-m", f]); git(&["rev-parse", "HEAD"]) };
     git(&["init", "-q"]); let (first, docs, guard) = (commit("a"), commit("README.md"), commit("native/guard/b"));
-    // a step's command: when it is one to end, it ends every process between itself and the gate, as a kill of the step from outside does
-    let step = |n: &str| { let p = d.join(n); fs::write(&p, format!("#!/bin/bash\ncase \" $KILLED \" in *\" {n} \"*) ;; *) exit 0;; esac\nup() {{ ps -o ppid= -p \"$1\" | tr -d ' '; }}\np=$PPID; own=()\nwhile [ \"$p\" -gt 1 ] && [ \"$(up \"$p\")\" != \"$TEST_PID\" ]; do own+=(\"$p\"); p=$(up \"$p\"); done\nkill -9 \"${{own[@]}}\"\n")).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); p };
+    let step = |n: &str| { let p = d.join(n); fs::write(&p, STEP.replace("@N@", n)).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); p };
     let (cargo, win) = (step("cargo"), step("win"));
     let gate = |base: &str, head: &str, killed: &str| {
         git(&["checkout", "-q", head]);
