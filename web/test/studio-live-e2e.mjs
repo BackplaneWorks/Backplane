@@ -126,6 +126,7 @@ try {
       BP_WEB_NATIVE_PORT: String(nativePort),
       BP_WEB_TLS_PORT: String(tls.port),
       XDG_RUNTIME_DIR: temp,
+      ...(process.env.BACKPLANE_KICAD_CLI ? { BACKPLANE_KICAD_CLI: process.env.BACKPLANE_KICAD_CLI } : {}),
       ...(process.env.BACKPLANE_KICAD_BLOOD ? { BACKPLANE_KICAD_BLOOD: process.env.BACKPLANE_KICAD_BLOOD } : {}),
       ...(process.env.VK_ICD_FILENAMES ? { VK_ICD_FILENAMES: process.env.VK_ICD_FILENAMES } : {}),
       ...(process.env.VK_DRIVER_FILES ? { VK_DRIVER_FILES: process.env.VK_DRIVER_FILES } : {}),
@@ -140,7 +141,7 @@ try {
     };
     const child = spawn(
       binary,
-      ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'],
+      ['--ignored', '--nocapture', '--exact', 'net::listener::webingress::isolated_browser_hub'],
       { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true }
     );
     const logs = [];
@@ -235,8 +236,29 @@ try {
           const software = Boolean(process.env.STUDIO_LIVE_SOFTWARE);
           const targetSamples = software ? 4 : 32;
           const settleTimeout = software ? 180000 : 90000;
-          const settled = () => page.waitForFunction(
-            (min) => Number(document.querySelector('.bp-studio-live canvas')?.dataset.samples) >= min, targetSamples, { timeout: settleTimeout });
+          const settled = async () => {
+            const handle = await page.waitForFunction(
+              (min) => {
+                const none = document.querySelector('.bp-studio-none');
+                if (none) return { failed: none.textContent?.trim() || 'studio unavailable' };
+                const live = document.querySelector('.bp-studio-live');
+                if (!live) {
+                  const st = document.querySelector('.bp-studio [role="status"]');
+                  return st ? { failed: 'fell back to stills: ' + (st.textContent?.trim() || 'unknown') } : false;
+                }
+                const st = live.querySelector('[role="status"]')?.textContent?.trim() || '';
+                if (/Render failed/i.test(st)) return { failed: st };
+                const samples = Number(live.querySelector('canvas')?.dataset.samples);
+                return samples >= min ? { ok: true, samples } : false;
+              },
+              targetSamples,
+              { timeout: settleTimeout }
+            );
+            const state = await handle.jsonValue();
+            if (state && state.failed) {
+              throw new Error(`live studio failed before settling: ${state.failed}`);
+            }
+          };
           // Forget the picture on show, act, and wait for the one that settles after it.
           const after = async (act) => {
             await canvas.evaluate((c) => { c.dataset.samples = ''; });
@@ -283,6 +305,9 @@ try {
           await shot(page, 'live-4-bottom-ortho');
           step('presets and projection');
 
+          // Clear samples before Save PNG so the post-still settle waits for the fresh
+          // accumulation that `op == "png"` triggers after resizing back to the live viewport.
+          await canvas.evaluate((c) => { c.dataset.samples = ''; });
           const [saved] = await Promise.all([page.waitForEvent('download', { timeout: software ? 180000 : 60000 }), studio.getByRole('button', { name: 'Save PNG' }).click()]);
           const png = await fs.readFile(await saved.path());
           assert.equal(png.subarray(1, 4).toString(), 'PNG');
@@ -292,7 +317,6 @@ try {
 
           // A save of the board repaints it and keeps the camera.
           const pcb = path.join(b.dir, (await fs.readdir(b.dir)).find((f) => f.endsWith('.kicad_pcb')));
-          await Bun.sleep(1500); // the still left a fresh accumulation behind
           await settled();
           const same = await pixels();
           await Bun.sleep(1500);
@@ -322,6 +346,10 @@ try {
           assert.deepEqual(errors, [], 'no browser page/CSP errors');
           step('zero page/CSP errors');
         });
+      } catch (err) {
+        const tail = Buffer.concat(logs).toString().slice(-4000).trim();
+        if (tail) console.error('--- hub output ---\n' + tail + '\n--- end hub output ---');
+        throw err;
       } finally {
         ws.close();
       }

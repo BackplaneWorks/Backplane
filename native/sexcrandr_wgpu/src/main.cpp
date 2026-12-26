@@ -239,7 +239,10 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     using Clock = std::chrono::steady_clock;
-    constexpr uint32_t kSamples = 32;
+    const char* swEnv = std::getenv("SEXCRANDR_SOFTWARE");
+    const bool software = swEnv && swEnv[0] != '\0' && std::string_view(swEnv) != "0";
+    const uint32_t kSamples = software ? 4 : 32;
+    const int kPngSamples = software ? 4 : 64;
     uint32_t w = static_cast<uint32_t>(cli.width), h = static_cast<uint32_t>(cli.height);
     auto aspect = [&] { return static_cast<float>(w) / static_cast<float>(std::max(1u, h)); };
     CameraState cam;
@@ -303,7 +306,7 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
             rs.realtime = false;
             const float scale = std::max(1.0f, 2560.0f / static_cast<float>(std::max(w, h)));
             const bool ok = renderer.renderStillToPng(ctx, cam, rs, static_cast<uint32_t>(w * scale),
-                                                      static_cast<uint32_t>(h * scale), 64, line.substr(4));
+                                                      static_cast<uint32_t>(h * scale), kPngSamples, line.substr(4));
             std::cout << "png " << (ok ? "ok" : "failed") << std::endl;
             renderer.resize(ctx, w, h);
         } else {

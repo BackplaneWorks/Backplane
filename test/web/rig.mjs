@@ -19,8 +19,7 @@ export async function withBrowser({ certificate, port }, run) {
   if (kind === 'chromium') {
     const publicKey = new X509Certificate(certificate).publicKey;
     const pin = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
-    const browser = await pw.chromium.launch({
-      channel: 'chrome',
+    const launchOpts = {
       headless: true,
       env,
       args: [
@@ -29,7 +28,13 @@ export async function withBrowser({ certificate, port }, run) {
         '--host-resolver-rules=MAP *.example.test 127.0.0.1, MAP * ~NOTFOUND',
         '--ignore-certificate-errors-spki-list=' + pin,
       ],
-    });
+    };
+    const browser = await (process.env.BP_E2E_CHROME
+      ? pw.chromium.launch({ ...launchOpts, executablePath: process.env.BP_E2E_CHROME })
+      : pw.chromium.launch({ ...launchOpts, channel: 'chrome' }).catch((err) => {
+          console.warn('withBrowser: channel chrome launch failed, falling back to bundled chromium:', err?.message || err);
+          return pw.chromium.launch(launchOpts);
+        }));
     try {
       const context = await browser.newContext({ serviceWorkers: 'block' });
       return await run(context, 'https://' + hostname + ':' + port);
