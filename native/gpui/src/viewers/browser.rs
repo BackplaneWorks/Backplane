@@ -704,6 +704,68 @@ mod tests {
             crate::quit_later(cx);   // a quit before the loop runs is forgotten, and the test never ends
         });
     }
+    #[cfg(target_os = "linux")]
+    #[test] fn an_announced_picture_draws_only_its_own_pane_and_only_once_it_is_here() {
+        let tmp = crate::tmp::dir("browser-quiet-home");
+        let o = crate::screens::size_matrix::child("viewers::browser::tests::announcements_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: an_announced_picture_draws_only_its_own_pane_and_only_once_it_is_here runs it in a home of its own"]
+    fn announcements_in_a_window() {
+        use gpui::AppContext as _;
+        use std::{cell::Cell, io::{Read, Write}, rc::Rc, sync::{atomic::{AtomicU32, Ordering::SeqCst}, Arc}, time::Duration};
+        std::thread::spawn(|| { std::thread::sleep(Duration::from_secs(60)); eprintln!("still running after 60 s"); std::process::exit(1) });
+        // the hub's newest picture, told apart by its width
+        let wide = Arc::new(AtomicU32::new(40)); let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = l.local_addr().unwrap().to_string();
+        let w = wide.clone(); std::thread::spawn(move || for s in l.incoming() {
+            let mut s = s.unwrap(); let mut b = [0u8; 2048]; let _ = s.read(&mut b); let n = w.load(SeqCst); let mut jpg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode(&vec![90u8; n as usize * 30 * 3], n, 30, image::ExtendedColorType::Rgb8).unwrap();
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", jpg.len()); let _ = s.write_all(&jpg);
+        });
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            let token = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("token"); std::fs::write(&token, "tok").unwrap();
+            // a thread of a linked machine: the hub's pictures, never the engine
+            let show = |a: &mut crate::Backplane, open: &str, cx: &mut gpui::Context<crate::Backplane>| a.receive(crate::hub::Event::Picture(serde_json::json!({"shown": {"thread": {"id": "m~t1", "viewer": {"open": open}}}}), Default::default()), cx);
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                let mut a = crate::screens::text_bounds::test_app(w, cx, token); (a.pair, a.usable) = (None, true);
+                a.screens.attacher.target = Some(crate::screens::attach::Target { addr: at, token: "tok".into(), tls: false });
+                show(&mut a, "", cx); a
+            })).unwrap();
+            cx.spawn(async move |cx| {
+                let any: gpui::AnyWindowHandle = window.into();
+                let draw = |cx: &mut gpui::AsyncApp| any.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+                let rest = async |cx: &mut gpui::AsyncApp, n: usize| for _ in 0..n { cx.background_executor().timer(Duration::from_millis(20)).await; draw(cx); };
+                let (root, pane) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+                let r = root.clone(); window.update(cx, |_, _, cx| cx.observe_self(move |_, _| r.set(r.get() + 1)).detach()).unwrap();
+                // how often the window and the pane ask to be drawn for `n` announcements of `owner`'s page; nothing else runs in between
+                let told = |cx: &mut gpui::AsyncApp, owner: &str, n: u64| { let was = (root.get(), pane.get());
+                    for i in 0..n { window.update(cx, |a, _, cx| a.receive(crate::hub::Event::BrowserShot(owner.into(), i), cx)).unwrap(); } (root.get() - was.0, pane.get() - was.1) };
+                rest(cx, 10).await;
+                assert!(window.update(cx, |a, _, _| a.screens.browser.is_none()).unwrap());
+                assert_eq!((told(cx, "m~t1", 30), told(cx, "m~t2", 30)), ((0, 0), (0, 0)), "no browser pane: an announcement draws nothing");
+                window.update(cx, |a, _, cx| show(a, "browser", cx)).unwrap(); draw(cx);
+                let page = window.update(cx, |a, _, _| a.screens.browser.clone()).unwrap().expect("the pane is open").1;
+                let p = pane.clone(); cx.update(|cx| cx.observe(&page, move |_, _| p.set(p.get() + 1)).detach()).unwrap();
+                let shown = |cx: &mut gpui::AsyncApp| page.read_with(cx, |p, _| p.image.as_ref().map_or(0, |i| i.size(0).width.0)).unwrap();
+                for _ in 0..250 { if shown(cx) == 40 { break } rest(cx, 1).await; } assert_eq!(shown(cx), 40, "the first picture comes");
+                rest(cx, 40).await;
+                assert_eq!(told(cx, "m~t2", 30), (0, 0), "another thread's page draws nothing here");
+                // this thread's: the announcement draws nothing, each picture draws its pane once, and the last one stays
+                for n in 41..46u32 {
+                    wide.store(n, SeqCst); let before = pane.get();
+                    assert_eq!(told(cx, "m~t1", 1), (0, 0), "the announcement itself");
+                    for _ in 0..250 { if shown(cx) == n as i32 { break } rest(cx, 1).await; } assert_eq!(shown(cx), n as i32, "the announced picture comes");
+                    assert_eq!(pane.get() - before, 1, "and draws its pane once");
+                }
+                rest(cx, 50).await; assert_eq!(shown(cx), 45);
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
     /// A person's download fetched from the hub lands in the folder under its name, then under a name not taken; a refusal is said.
     #[test] fn a_download_from_the_hub_lands_under_a_name_not_taken() {
         use std::io::{Read, Write};
