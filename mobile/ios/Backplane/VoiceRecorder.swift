@@ -97,11 +97,13 @@ final class VoiceRecorder {
     /// Where each upload goes (one may still send its last words while the next records).
     private var targets: [ObjectIdentifier: (url: URL, token: String?)] = [:]
 
-    // the hub's start reply: where the audio goes
-    func address(path: String) {
-        guard let up, targets[ObjectIdentifier(up)] == nil, let target = Self.target(link, path) else { return }
+    /// The hub's start reply: where the audio goes. False: there is no recording for it (none, or one that has gone to another session).
+    @discardableResult func address(path: String) -> Bool {
+        guard let up, let target = Self.target(link, path) else { return false }
+        if let has = targets[ObjectIdentifier(up)] { return has.url == target.url }
         targets[ObjectIdentifier(up)] = target
         up.address()
+        return true
     }
 
     /// The microphone goes off; what it heard still goes. `knows`: the hub stopped it. False: nothing was recorded.
