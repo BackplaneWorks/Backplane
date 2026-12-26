@@ -1,7 +1,7 @@
 #!/bin/sh
 # cef-runtime-files.sh FROM TO OS: copy the embedded Chromium's runtime (what viewers/cef.rs needs at run time) from a build dir FROM (the cef crate copies
 # CEF's distribution beside the client) into TO, an install or dev cut beside the client. OS: linux, windows or macos. Fails naming any file missing.
-#   linux:   libcef.so (stripped), the paks, icudtl.dat, v8_context_snapshot.bin, locales/, SwiftShader (libvk_swiftshader.so, libvulkan.so.1, vk_swiftshader_icd.json)
+#   linux:   libcef.so (all Linux libraries stripped), the paks, icudtl.dat, v8_context_snapshot.bin, locales/, SwiftShader (libvk_swiftshader.so, libvulkan.so.1, vk_swiftshader_icd.json)
 #   windows: libcef.dll, chrome_elf.dll, d3dcompiler_47.dll, libEGL.dll, libGLESv2.dll, the paks, icudtl.dat, v8_context_snapshot.bin, locales/, SwiftShader (vk_swiftshader.dll, vulkan-1.dll, vk_swiftshader_icd.json)
 #   macos:   Chromium Embedded Framework.framework (FROM is the distribution's Release folder); scripts/mac-cef-bundle.sh makes the helper app
 set -eu
@@ -18,4 +18,4 @@ for f in $need; do [ -f "$F/$f" ] || { echo "cef-runtime-files: $f missing from 
 for f in $need; do case $f in locales/*) ;; *) cp "$F/$f" "$T/";; esac; done
 rm -rf "$T/locales"; cp -r "$F/locales" "$T/locales"
 for f in $opt; do [ ! -f "$F/$f" ] || cp "$F/$f" "$T/"; done
-[ "$OS" != linux ] || strip --strip-unneeded "$T/libcef.so" 2>/dev/null || true
+[ "$OS" != linux ] || "$(dirname "$0")/strip-cef-linux.sh" "$T"

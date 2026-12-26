@@ -22,9 +22,7 @@ for f in backplane-hub:host backplane-gpui:gpui backplane:guard backplane-voice:
 done
 R=$(dirname "$(find "$T/gpui/$PROFILE/build" -path '*cef-dll-sys*' -name libcef.so | head -1)")
 [ -f "$R/libcef.so" ] || { echo "no CEF runtime in the build" >&2; exit 1; }
-rm -rf "$d/locales"; for f in libcef.so resources.pak chrome_100_percent.pak chrome_200_percent.pak icudtl.dat v8_context_snapshot.bin; do cp "$R/$f" "$d/"; done
-for f in libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json; do [ ! -f "$R/$f" ] || cp "$R/$f" "$d/"; done
-cp -r "$R/locales" "$d/locales"; strip --strip-unneeded "$d/libcef.so"
+"$SRC/scripts/cef-runtime-files.sh" "$R" "$d" linux
 # the client's generated assets: this commit's source assets over the release's (icons.json and the cat rigs are generated, the release has them)
 cp -r "$SRC/assets/." "$d/assets/"
 cat "$SRC/COMMIT" > "$d/COMMIT" 2>/dev/null || true
