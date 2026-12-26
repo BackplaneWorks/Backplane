@@ -15,6 +15,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+/** What asks for a picture. A hub with `blobs` serves the file at its own address: without `metaOnly` it also sends the whole file as text, ahead of everything else on the socket. */
+internal fun pictureAsk(p: JSONObject, features: Set<String>): JSONObject = if ("blobs" in features) p.put("metaOnly", true) else p
+
 // The phone's whole link to a hub, docs/PHONE-DATA.md (data/1): one WebSocket of plain JSON, typed values, a disk cache that paints at launch,
 // deltas for the lists and the open thread only. No engine, no bridge, no server-drawn views. (Same protocol as iOS's DataClient.swift.)
 object DataClient {
@@ -2392,7 +2395,7 @@ object DataClient {
         if (path.startsWith("/blob/")) httpGet(path, "", owner) else null
     suspend fun picture(id: String): ByteArray? {
         pictures.get(id)?.let { return it }
-        val params = JSONObject().put("id", id).apply { if (has("blobs")) put("metaOnly", true) }
+        val params = pictureAsk(JSONObject().put("id", id), features)
         val r = runCatching { call("attachment.get", params) }.getOrNull() ?: return null
         val blob = r.optString("blob")
         val b = (if (blob.startsWith("/blob/")) withContext(Dispatchers.IO) { httpGetBlob(blob) } else null)
@@ -2419,7 +2422,7 @@ object DataClient {
         val owner = link ?: return null
         val key = "mi:${hubKey()}\n$entry\n$path"
         pictures.get(key)?.let { return ReplyPicture(it) }
-        val params = JSONObject().put("entry", entry).put("path", path).apply { if (has("blobs")) put("metaOnly", true) }
+        val params = pictureAsk(JSONObject().put("entry", entry).put("path", path), features)
         val r = try {
             call("message.image", params)
         } catch (e: Refused) {
