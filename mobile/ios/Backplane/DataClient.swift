@@ -620,7 +620,7 @@ final class DataClient {
         olderRequests.removeAll()
         gen += 1
         watchdog?.cancel(); reconnectTask?.cancel()
-        task?.cancel(with: .goingAway, reason: nil); task = nil
+        task?.cancel(with: .goingAway, reason: nil); task = nil; voice.down()
         connectStartedAt = nil
         openingThread = nil
         inflater = nil
