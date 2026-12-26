@@ -4235,7 +4235,7 @@ mod tests {
     /// A signal net on a pin gets its label without KiCad being asked for `power:<net>`: the first name it lacks makes it load every
     /// library. A power symbol, a name written almost like one, and any name while the library cannot be read are asked for as before.
     #[test] fn a_net_that_is_no_power_symbol_is_not_asked_for() {
-        let d = std::env::temp_dir().join(format!("bp-kedit-power-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let lib = d.join("mine.kicad_sym");
+        let tmp = crate::plat::tmp::dir("kedit-power"); let d = tmp.path(); let lib = d.join("mine.kicad_sym");
         std::fs::write(&lib, "(kicad_symbol_lib (version 20241209)\n(symbol \"GND\" (power))\n)\n").unwrap();
         let row = |uri: &std::path::Path, kind: &str| json!([{"nickname": "Device", "uri": "/x", "plugin_type": "KiCad"}, {"nickname": "power", "uri": uri.to_string_lossy(), "plugin_type": kind}]);
         let tried = |rows: Value, a: &str, b: &str| { let k = Tabled { kicad: fake(None), rows };
@@ -4250,7 +4250,6 @@ mod tests {
             let (asked, loads, same) = tried(rows, "SDA", "GND"); assert_eq!((asked, loads), (vec!["SDA".to_string(), "GND".to_string()], 1)); assert_eq!(same, items);
         }
         assert_eq!(tried(row(&lib, "KiCad"), "gnd", "~{GND}").0, ["gnd", "~{GND}"], "KiCad says whether that is its GND");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// ch.kicad_sch is used by /A/ and /B/: its one symbol is U201 in A and U301 in B.

@@ -84,14 +84,13 @@ impl Power {
 mod tests {
     use super::*;
     fn lib(names: &[&str]) -> String { format!("(kicad_symbol_lib (version 20241209)\n{})\n", names.iter().map(|n| format!("(symbol \"{n}\" (power))\n")).collect::<String>()) }
-    fn dir(tag: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("bp-power-{tag}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d }
     fn old(p: &Path, secs: u64) { std::fs::File::options().write(true).open(p).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap() }
     #[test] fn names_that_kicad_may_take_for_one_symbol_are_one() {
         for (a, b) in [("+3V3", "+3v3"), ("A/B", "A{slash}B"), ("GND ", "GND"), ("~{GND}", "GND")] { assert_eq!(plain(a), plain(b)) }
         assert_ne!(plain("GND"), plain("GNDA")); assert_eq!(plain("+"), "");
     }
     #[test] fn a_library_is_read_again_only_when_a_file_changed() {
-        let d = dir("change"); let one = d.join("mine.kicad_sym");
+        let tmp = crate::plat::tmp::dir("power-change"); let d = tmp.path(); let one = d.join("mine.kicad_sym");
         std::fs::write(&one, lib(&["VCC", "power:VOLD"])).unwrap(); old(&one, 100);
         let a = names(&one).unwrap(); assert!(a.contains("vcc") && a.contains("vold") && !a.contains("vnew"));
         assert!(Arc::ptr_eq(&a, &names(&one).unwrap()), "kept while the file is the same");
@@ -102,11 +101,9 @@ mod tests {
         let f = d.join("power.kicad_symdir"); std::fs::create_dir(&f).unwrap(); std::fs::write(f.join("GND.kicad_sym"), lib(&["GND"])).unwrap(); old(&f.join("GND.kicad_sym"), 100);
         assert_eq!(names(&f).unwrap().len(), 1); std::fs::write(f.join("X.kicad_sym"), lib(&["VX"])).unwrap(); old(&f.join("X.kicad_sym"), 100); assert!(names(&f).unwrap().contains("vx"));
         std::fs::write(f.join("X.kicad_sym"), lib(&["VX", "VY"])).unwrap(); assert!(names(&f).unwrap().contains("vy"));
-        let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn a_library_that_cannot_be_read_in_full_has_no_answer() {
-        let d = dir("bad"); let p = d.join("p.kicad_sym"); assert!(names(&p).is_none(), "no file");
+        let tmp = crate::plat::tmp::dir("power-bad"); let d = tmp.path(); let p = d.join("p.kicad_sym"); assert!(names(&p).is_none(), "no file");
         for bad in ["", "(kicad_symbol_lib (symbol \"VCC\"", "EESchema-LIBRARY Version 2.4"] { std::fs::write(&p, bad).unwrap(); assert!(names(&p).is_none(), "{bad}") }
-        let _ = std::fs::remove_dir_all(&d);
     }
 }
