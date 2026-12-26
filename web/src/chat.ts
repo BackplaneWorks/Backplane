@@ -1,6 +1,7 @@
 import { ChatFeed } from "./chat-feed";
 import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
+import { originalPicture, showSmallPicture } from "./small-picture";
 import { editorButton } from "./editor";
 // Thread timeline matching GPUI native-chat.png:
 // Bottom-anchored conversation, right-aligned user bubble with Copy · Reply · time,
@@ -650,7 +651,7 @@ export class ChatView {
   private unanswered: UnansweredNotice | null = null;
   private noProvider: NoProviderNotice | null = null;
   private btwNote: { q: string; a: string } | null = null;
-  private pictures = new Pictures(new ImageUrlCache());
+  private pictures = new Pictures(new ImageUrlCache(), showSmallPicture);
 
   private openFolds = new Set<string>();
   private planExpanded = new Set<string>();
@@ -2587,7 +2588,7 @@ export class ChatView {
           const badge = document.createElement("span");
           badge.className = "bp-image-number";
           badge.textContent = String(++number);
-          frame.append(img, badge, mediaCopyButton("bp-tool-pill", () => img.src, img.alt, true));
+          frame.append(img, badge, mediaCopyButton("bp-tool-pill", () => originalPicture(img), img.alt, true));
           atts.appendChild(frame);
         } else if (a.path || a.name) {
           const pill = document.createElement("span");
@@ -2642,7 +2643,7 @@ export class ChatView {
         });
         const frame = document.createElement("div");
         frame.className = "bp-entry-picture";
-        frame.append(img, mediaCopyButton("bp-tool-pill", () => img.src, p, true));
+        frame.append(img, mediaCopyButton("bp-tool-pill", () => originalPicture(img), p, true));
         imgs.appendChild(frame);
       }
       row.appendChild(imgs);

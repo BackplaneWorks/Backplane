@@ -6,7 +6,13 @@ interface Waiting {
   /** The connection this picture was last asked for on; -1 = not asked yet. */
   asked: number;
   failed: boolean;
+  url: string;
+  /** The connection `url` was answered on: a hub that was started anew knows no address from before. */
+  answered: number;
 }
+
+/** Puts an address into the element. `address` answers one that the hub on this connection knows. */
+type Draw = (img: HTMLImageElement, url: string, address: () => Promise<string>) => void;
 
 /** The pictures of one view that are not there yet. A picture whose ask or download failed is asked for again,
  *  once a connection, until it has loaded; elements that show the same picture share one ask. */
@@ -15,16 +21,15 @@ export class Pictures {
   private readonly flying = new Map<string, Promise<string>>();
   private connection = 0;
 
-  constructor(private readonly urls: ImageUrlCache) {}
+  constructor(private readonly urls: ImageUrlCache, private readonly draw: Draw = (img, url) => { img.src = url; }) {}
 
   /** `ask` answers the picture's address, or "" when there is none. */
   show(img: HTMLImageElement, key: string, ask: () => Promise<string>): void {
-    const w: Waiting = { key, ask, asked: -1, failed: false };
+    const w: Waiting = { key, ask, asked: -1, failed: false, url: this.urls.get(key) ?? "", answered: -1 };
     this.waiting.set(img, w);
     img.addEventListener("load", () => { this.waiting.delete(img); });
     img.addEventListener("error", () => { this.failed(img, w); });
-    const url = this.urls.get(key);
-    if (url) img.src = url;
+    if (w.url) this.draw(img, w.url, () => this.address(w));
     else void this.load(img, w);
   }
 
@@ -53,15 +58,29 @@ export class Pictures {
   private async load(img: HTMLImageElement, w: Waiting): Promise<void> {
     w.failed = false;
     w.asked = this.connection;
+    const url = await this.ask(w);
+    if (this.waiting.get(img) !== w) return;
+    if (!url) { this.failed(img, w); return; }
+    this.draw(img, url, () => this.address(w));
+  }
+
+  private async ask(w: Waiting): Promise<string> {
+    const connection = this.connection;
     let flying = this.flying.get(w.key);
     if (!flying) {
       flying = w.ask().catch(() => "").finally(() => { this.flying.delete(w.key); });
       this.flying.set(w.key, flying);
     }
     const url = await flying;
-    if (this.waiting.get(img) !== w) return;
-    if (!url) { this.failed(img, w); return; }
-    this.urls.set(w.key, url);
-    img.src = url;
+    if (url) {
+      this.urls.set(w.key, url);
+      w.url = url;
+      w.answered = connection;
+    }
+    return url;
+  }
+
+  private async address(w: Waiting): Promise<string> {
+    return (w.answered !== this.connection && await this.ask(w)) || w.url;
   }
 }
