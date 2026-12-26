@@ -102,7 +102,7 @@ written to stdout; diagnostics go to stderr.
 | `type` | `text`, a target?, `clear?`, `timeoutMs?` | `{}`. Focuses the target (or clears it with `clear`), then inserts `text` literally. Without a target it types into the focused element. |
 | `press` | `key` (Playwright key name: `Enter`, `Escape`, `Tab`, `ArrowDown`, `Backspace`, `a`), `modifiers?` (`["Alt","Control","Meta","Shift"]`) | `{}` |
 | `scroll` | `dx?`, `dy?` (aliases `deltaX`, `deltaY`; positive is right/down), `x?`, `y?`, or a target | `{}`. A wheel event at (x, y) (default: viewport centre); with a target, `element.scrollBy(dx, dy)`. |
-| `snapshot` | `screenshot?` (bool), `timeoutMs?` | Snapshot |
+| `snapshot` | `screenshot?` (bool), `outlineFrom?` (line), `timeoutMs?` | Snapshot |
 | `evaluate` | `expression`, `awaitPromise?` (default true) | the value, JSON-serialised by Playwright. Over 64 KB: `{"truncated": true, "json": "<first 64000 chars>"}` |
 | `wait_for` | any of: a target (visible), `text` (substring of `document.body.innerText`), `url` (alias `urlIncludes`; substring of `location.href`); `timeoutMs?` | `{}` once all hold, else an error |
 | `text` | a target?, `max?` (default 20000, up to 200000), `timeoutMs?` | `{url, title, text, length, truncated}`. The page's readable text: its `main`/`article` when that holds most of it, else the body (or the target's text); blank runs squeezed, cut to `max`. |
@@ -156,6 +156,9 @@ Snapshot:
 
 `outline` is Playwright's AI aria snapshot (YAML-like, one node per line,
 with `[ref=eN]` on each). Refs stay valid until the next snapshot.
+Over 60,000 characters it is cut at a line: `outlineCut` says where and
+gives the `outlineFrom` for the next part, and `outlineControls` lists the
+buttons, fields and links further down.
 `interactiveElements` (up to 200) are visible `a[href]`, `button`, `input`,
 `textarea`, `select`, `[role]`, `[tabindex]` with viewport boxes. `console`
 is the last 50 console messages and page errors. `screenshot` is present
