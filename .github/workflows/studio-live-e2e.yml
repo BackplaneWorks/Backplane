@@ -10,7 +10,7 @@ on:
       - 'native/sexcrandr_wgpu/**'
       - 'native/sexcrandr/**'
       - 'deploy/sexcrandr/**'
-      - 'native/host/src/agents/sexcrandr.rs'
+      - 'native/host/src/agents/sexcrandr/**'
       - 'scripts/build-sexcrandr.sh'
       - 'web/src/viewers/**'
       - 'web/test/studio-live-e2e.mjs'
@@ -22,7 +22,7 @@ on:
       - 'native/sexcrandr_wgpu/**'
       - 'native/sexcrandr/**'
       - 'deploy/sexcrandr/**'
-      - 'native/host/src/agents/sexcrandr.rs'
+      - 'native/host/src/agents/sexcrandr/**'
       - 'scripts/build-sexcrandr.sh'
       - 'web/src/viewers/**'
       - 'web/test/studio-live-e2e.mjs'
@@ -72,12 +72,42 @@ jobs:
           sh scripts/build-sexcrandr.sh dist/sexcrandr/backplane-sexcrandr
           python3 -m venv dist/sexcrandr/sexcrandr-venv
           dist/sexcrandr/sexcrandr-venv/bin/pip install --quiet --no-cache-dir numpy pillow pymupdf
+          dist/sexcrandr/sexcrandr-venv/bin/python -I test/sexcrandr/integration_test.py
+      - name: download Backplane KiCad runtime
+        run: |
+          set -euo pipefail
+          eval "$(python3 - <<'PY'
+          import pathlib, re, shlex
+          src = pathlib.Path("native/host/src/kicad/install.rs").read_text()
+          m_from = re.search(r'pub const FROM:\s*&str\s*=\s*"([^"]+)"', src)
+          m_pkg = re.search(r'pub const LINUX:\s*Package\s*=\s*Package\s*\{([^}]+)\}', src)
+          assert m_from and m_pkg, "LINUX KiCad package not found in install.rs"
+          fields = dict(re.findall(r'(\w+):\s*"([^"]*)"', m_pkg.group(1)))
+          for k in ("version", "release", "asset", "sha256"):
+              assert fields.get(k), f"missing {k} in LINUX package"
+          url = f"https://{m_from.group(1)}/releases/download/{fields['release']}/{fields['asset']}"
+          print(f"KICAD_VER={shlex.quote(fields['version'])}")
+          print(f"KICAD_URL={shlex.quote(url)}")
+          print(f"KICAD_SHA={shlex.quote(fields['sha256'])}")
+          PY
+          )"
+          mkdir -p "$RUNNER_TEMP/kicad-dl" "$RUNNER_TEMP/kicad"
+          arc="$RUNNER_TEMP/kicad-dl/kicad.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$arc" "$KICAD_URL"
+          echo "$KICAD_SHA  $arc" | sha256sum -c -
+          tar -xzf "$arc" -C "$RUNNER_TEMP/kicad"
+          rm -f "$arc"
+          cli=$(find "$RUNNER_TEMP/kicad" -maxdepth 3 -type f -path '*/bin/kicad-cli' | head -n 1)
+          test -x "$cli"
+          rt=$(dirname "$(dirname "$cli")")
+          "$cli" --version
+          echo "BP_E2E_KICAD=$rt" >> "$GITHUB_ENV"
       - name: build web bundle and Playwright browser
         run: |
+          (cd tools/browser && bun install --frozen-lockfile && ./node_modules/.bin/playwright-core install chromium)
           cd web
           bun install --frozen-lockfile
           bun run build
-          bunx playwright install chromium
       - name: build hub test binary
         working-directory: native/host
         run: cargo test --locked --bin backplane-hub --no-run
