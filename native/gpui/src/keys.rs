@@ -625,7 +625,7 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
         if let Some(id) = id { this.go("bot", id, cx); }
     });
     let el = on!(el, FocusComposer, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| {
-        // the Browser page (and its address bar, whose context the viewer's overrides) types its own "/"
+        // the Browser page types its own "/"
         if w.context_stack().iter().any(|k| k.contains("Viewer")) && crate::screens::viewer::active_kind(&this.data["thread"]["viewer"], None) == "browser" { cx.propagate(); return }
         this.want_focus = true; cx.notify();
     });

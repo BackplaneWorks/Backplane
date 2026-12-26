@@ -125,6 +125,10 @@ type Owner = {
   shot: Shot;
   opening: Promise<Page> | null;
   homeOpening: Promise<void> | null;
+  // the page exists only because a client said its size (resize), nobody has asked for anything on it: it still gets the start page
+  sizedOnly?: boolean;
+  // a resize that is running, settled either way
+  sizing?: Promise<void>;
   // the in-page recorder is on for this owner (record op)
   recording: boolean;
   lastNav: string;
@@ -1243,6 +1247,7 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     if (a.phone) o.beforePhone ??= { ...o.viewport, dpr: o.dpr };
     else delete o.beforePhone;
     o.viewport = { width, height };
+    if (!o.tabs.length && !o.opening) o.sizedOnly = true;
     if (typeof a.dpr === "number" && Number.isFinite(a.dpr)) {
       o.dpr = Math.max(1, Math.min(2, a.dpr));
     }
@@ -1617,10 +1622,13 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
   async cast(a, name) {
     const o = ownerFor(name);
     const ms = Math.max(0, Math.min(10_000, Number(a.ms ?? 2500) || 0));
-    if (ms > 0 && a.homeUrl && !homeStarted.has(name) && !o.tabs.length && !o.opening) {
+    if (ms > 0 && a.homeUrl && !homeStarted.has(name) && (o.sizedOnly || (!o.tabs.length && !o.opening))) {
       homeStarted.add(name);
       const opening = (async () => {
         const p = await ensurePage(name);
+        // Chrome never answers a picture asked for (resize ends with one) while
+        // the page leaves about:blank, and that resize would never be answered.
+        if (o.sizing) await Promise.race([o.sizing, new Promise((done) => setTimeout(done, 3000))]);
         await p.goto(normalizeUrl(a.homeUrl), { waitUntil: "load", timeout: timeoutOf(a) });
       })();
       o.homeOpening = opening;
@@ -1654,6 +1662,9 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
 // Loop
 // ----
 
+// Ops a client sends just by showing the page. After any other one the page is
+// somebody's as it is, a blank one too, and is not sent to the start page.
+const SHOWING = new Set(["resize", "cast", "status"]);
 // Focus is needed for native hidden-page input, not for idle pages,
 // snapshots or background evaluations. The scope is released even on error.
 const CEF_INPUT = new Set(["click", "mouse", "type", "press", "scroll", "select"]);
@@ -1663,6 +1674,13 @@ async function dispatch(op: string, h: (a: Json, name: string) => Promise<any>, 
   // a failed load. They must never race it and lose the requested address.
   const home = owners.get(name)?.homeOpening;
   if (op !== "cast" && home) await home.catch(() => {});
+  if (!SHOWING.has(op)) { const o = owners.get(name); if (o) o.sizedOnly = false; }
+  if (op === "resize") {
+    const run = h(args, name), o = ownerFor(name);
+    const sizing = run.then(() => {}, () => {}).then(() => { if (o.sizing === sizing) o.sizing = undefined; });
+    o.sizing = sizing;
+    return run;
+  }
   if (engine !== "cef" || !CEF_INPUT.has(op)) return h(args, name);
   const p = await ensurePage(name);
   return cef!.input(p, () => h(args, name));
