@@ -48,6 +48,7 @@ pub mod altium_hook {
     pub fn sheet_boxes(b: &[u8]) -> Vec<(f32, f32, f32, f32)> { sch::sheet_boxes(b) }
     pub fn refdes(b: &[u8]) -> Vec<String> { sch::parts(b).into_iter().map(|p| p.refdes).collect() }
 }
+mod svgpic;
 pub mod vrender;
 pub mod solidread;
 pub mod project;
