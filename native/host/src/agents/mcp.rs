@@ -5,7 +5,7 @@
 mod gate;
 pub(crate) mod page;
 mod human;
-pub(crate) use human::{dismissed, publishing, waiting_for_person, PendingResult, Prompt};
+pub(crate) use human::{answer_unread, dismissed, publishing, waiting_for_person, PendingResult, Prompt};
 #[cfg(test)]
 pub(crate) mod registry;
 #[cfg(test)]
@@ -666,13 +666,12 @@ impl Mcp {
         }
         if name == super::ask::TOOL {
             let (agent, th, request) = (ag.clone(), thread.to_owned(), id.clone());
-            let call = async move { Self::ask_user(&agent, &th, &request, &a).await };
             let (ok, body) = if gen.is_empty() {
                 tokio::select! {
-                    r = call => r,
+                    r = Self::ask_user(&agent, &th, &request, &a) => r,
                     _ = disconnected(sock) => return None,
                 }
-            } else { human::interactive(ag, thread, gen, name, call).await };
+            } else { Self::ask_card(ag, thread, &a).await };
             let mut res = result(id, shaped(ok, &body));
             if let Some(block) = ag.ride_take_gen(thread, gen).await {
                 if let Some(arr) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) {
@@ -908,14 +907,19 @@ impl Mcp {
         Permission::Ask(ev)
     }
 
-    async fn ask_user(ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value) -> (bool, Value) {
-        let (detail, spec) = match super::ask::parse_input(a) {
-            Ok(x) => x,
-            Err(why) => return fail(&why),
-        };
+    fn ask_opened(ag: &Arc<Agents>, thread: &str, a: &Value) -> Result<(super::ask::QuestionSpec, Value), String> {
+        let (detail, spec) = super::ask::parse_input(a)?;
         let now = now_s();
-        let ask = hub_id("q", now, ag.seq_n());
-        let ev = json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"input","tool":super::ask::TOOL,"detail":detail,"options":spec.encode(),"at":now});
+        let ev = json!({"$":"AskOpened","id":hub_id("q", now, ag.seq_n()),"thread":thread,"kind":"input","tool":super::ask::TOOL,"detail":detail,"options":spec.encode(),"at":now});
+        Ok((spec, ev))
+    }
+    /// An agent's `ask_user`: the card is opened and the call answered at once; the person's answer wakes the thread (human.rs `open_card`).
+    async fn ask_card(ag: &Arc<Agents>, thread: &str, a: &Value) -> (bool, Value) {
+        match Self::ask_opened(ag, thread, a) { Ok((_, ev)) => ag.open_card(ev).await, Err(why) => fail(&why) }
+    }
+    /// A caller that is no agent of a thread: it cannot be woken, so it waits on its connection.
+    async fn ask_user(ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value) -> (bool, Value) {
+        let (spec, ev) = match Self::ask_opened(ag, thread, a) { Ok(x) => x, Err(why) => return fail(&why) };
         match ag.wait_for_answer(ev, a.clone(), id.clone()).await {
             Ok(answer) => (true, super::ask::tool_result(&spec, &answer)),
             Err(e) => fail(&e),

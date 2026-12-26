@@ -73,6 +73,7 @@ impl PendingResult {
             text,
             mode: RideMode::Defer,
             epoch: Some(self.0.epoch),
+            closes: None,
             reply,
         };
         if ag.actor(thread).send(cmd).await.is_ok() {
@@ -133,8 +134,7 @@ pub(super) async fn interactive(
     }
     let pending = prompt.hold();
     let (ag, thread, tool) = (ag.clone(), thread.to_owned(), tool.to_owned());
-    let receipt = json!({"status":"awaiting person","request":id,
-        "note":"End your turn now. The card stays open and the result will wake this thread. Do not retry or assume approval."});
+    let receipt = receipt(&id);
     tokio::spawn(async move {
         let (ok, body) = tokio::select! {
             biased;
@@ -157,6 +157,17 @@ pub(super) async fn interactive(
     (true, receipt)
 }
 
+fn receipt(id: &str) -> Value {
+    json!({"status":"awaiting person","request":id,
+        "note":"End your turn now. The card stays open and the result will wake this thread. Do not retry or assume approval."})
+}
+
+/// The person's last answer to this thread's `ask_user` (`ask.last.<thread>`), unless it still waits in the ride: a turn that a restart cut may not have read it.
+pub(crate) fn answer_unread(w: &super::super::world::World, th: &str) -> String {
+    let last = w.setting(&format!("ask.last.{th}")).to_string();
+    if super::super::codex::ride_read(&w.setting(&format!("ride.{th}"))).iter().any(|(_, t)| *t == last) { String::new() } else { last }
+}
+
 struct Registration<'a>(&'a Agents, &'a str);
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
@@ -172,6 +183,30 @@ impl Agents {
             .get(thread)
             .is_some_and(|s| s.pending_results.load(Ordering::SeqCst) > 0)
     }
+    /// An `ask_user` card of an agent. All of it is in the log (`wake`), nothing in memory: a restart keeps it (`recover`), and its answer closes it
+    /// and wakes the thread in one commit (`Cmd::WakeRide`). A card of the thread that asks the very same is closed: the agent asked again.
+    pub(super) async fn open_card(self: &Arc<Self>, mut event: Value) -> (bool, Value) {
+        let (thread, ask, now) = (super::sv(&event, "thread").to_owned(), super::sv(&event, "id").to_owned(), now_s());
+        let _publishing = match Prompt::new(self, &thread).publishing().await { Ok(g) => g, Err(e) => return fail(&e) };
+        event["wake"] = json!(true);
+        let mut events = vec![];
+        let open = {
+            let w = self.world().await;
+            let mut open = 0;
+            for (id, a) in w.asks.iter().filter(|(_, a)| a.thread == thread) {
+                if a.wake && a.detail == super::sv(&event, "detail") && a.options == super::sv(&event, "options") {
+                    events.push(json!({"$":"AskClosed","id":id,"answer":"","at":now}));
+                    let sel = super::super::ask::sel_key(id);
+                    if !w.setting(&sel).is_empty() { events.push(json!({"$":"SettingSet","key":sel,"value":"","at":now})) }
+                } else { open += 1 }
+            }
+            open
+        };
+        if open >= MAX_PARKED_PER_THREAD { return fail("too many questions are waiting for the person") }
+        events.extend([event, json!({"$":"PendingChanged","thread":thread,"count":open + 1,"at":now})]);
+        match self.hub.commit_many(&events).await { Ok(_) => (true, receipt(&ask)), Err(e) => fail(&e.to_string()) }
+    }
+
     /// Register before publishing so even an immediate answer finds its sender.
     /// No mutex or log guard is held across the human wait.
     pub(crate) async fn wait_for_answer(
