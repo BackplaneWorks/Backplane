@@ -368,6 +368,7 @@ pub fn slice_load() -> Option<u64> {
 }
 /// The slice now, not cached: (`full avg10` of its memory pressure, percent of its cap held). It holds nothing when its folder is not there (no agent
 /// or job since the machine's start, or all are gone). None without scopes, a cap, or a user systemd to look under.
+#[cfg_attr(test, allow(dead_code))] // tests say it themselves (`Agents::room`)
 pub fn slice_now() -> Option<(f64, u64)> {
     if !on() { return None }
     let dir = SLICE_DIR.get().cloned().or_else(slice_path)?; if !dir.is_dir() { return Some((0.0, 0)) }
