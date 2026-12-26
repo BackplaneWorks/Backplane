@@ -100,8 +100,10 @@ without a provider generation receive their answer on the original connection.
 HTTP keep-alive limits apply between requests. No socket heartbeat is needed
 to keep a pending provider card alive.
 
-Stop and Delete cancel waiting operations. A hub restart interrupts in-memory
-calls and records the unanswered requests. Order cards with a saved file list
+Stop and Delete cancel waiting operations. An agent's `ask_user` card is kept
+whole in the log (`wake` on its `AskOpened`), so it stays open over a hub restart,
+and its answer closes it and wakes the thread in one commit. A hub restart
+interrupts all other waiting calls and records the unanswered requests. Order cards with a saved file list
 retain their normal recovery behavior.
 
 ## Status, check and tools
