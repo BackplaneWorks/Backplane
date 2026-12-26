@@ -206,6 +206,8 @@ impl Backplane {
         }
     }
     fn receive(&mut self,event:Event,cx:&mut Context<Self>) {
+        // told to every window up to 30 times a second while any page moves: it only wakes the fetcher, and the picture that comes draws its own pane
+        let quiet=matches!(event,Event::BrowserShot(..));
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
         if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);} // i18n-ok: protocol status
         if let Some(s)=hub::status_for(&event){
@@ -460,7 +462,7 @@ impl Backplane {
             Event::Compose(th,text)=>{if th==self.selected {self.input.update(cx,|input,cx|input.set(text.clone(),cx));}if text.is_empty(){self.drafts.remove(&th);}else{self.drafts.insert(th.clone(),text.clone());}self.screens.drafts.set(&th,&text);},
         }
         if let Some((name,t0))=timed {if name=="picture" {if let Some(t)=&self.timing {perf::picture(t,self.apply_ms);}prof_only!{devprof::set_scale(&self.data);}}perf::event(name,t0);}
-        cx.notify();
+        if !quiet {cx.notify();}
     }
     /// The header's search: show the sidebar and give its search box the keys.
     /// The sidebar folded or unfolded (a click, a key or a script step): this device remembers it.
