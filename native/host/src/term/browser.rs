@@ -438,16 +438,21 @@ impl Browser {
     /// last request. Without a request nothing is cast and no JPEG is encoded (the native window draws its own page and never asks). At most one `cast` a second per page.
     /// The start page a new or empty page opens (Settings › Browser › Start page), None for a blank one.
     pub async fn home_url(&self) -> Option<String> { crate::settings::browser_start::home(&self.hub.setting(crate::settings::browser_start::KEY).await.unwrap_or_default()) }
-    pub async fn watch(self: &Arc<Self>, owner: &str) {
-        { let mut st = self.st.lock().await; let now = std::time::Instant::now();
+    /// Lease `owner`'s page so that its pictures come. False when nobody did in the last LEASE_MS: its newest picture may then be long out of date.
+    pub async fn watch(self: &Arc<Self>, owner: &str) -> bool {
+        const LEASE_MS: u64 = 2500;
+        let watched = { let mut st = self.st.lock().await; let now = std::time::Instant::now();
           st.last_active = Some(now);
-          if st.cast.get(owner).map_or(false, |t| now.duration_since(*t) < Duration::from_secs(1)) { return }
-          if st.cast.len() >= MAX_OWNERS { st.cast.clear() } st.cast.insert(owner.to_string(), now); }
+          let since = st.cast.get(owner).map(|t| now.duration_since(*t));
+          if since.is_some_and(|d| d < Duration::from_secs(1)) { return true }
+          if st.cast.len() >= MAX_OWNERS { st.cast.clear() } st.cast.insert(owner.to_string(), now); since.is_some_and(|d| d < Duration::from_millis(LEASE_MS)) };
         let (me, o) = (self.clone(), owner.to_string());
         // a phone's first look at a page that has none yet opens the start page (the helper does it once, on a page with no tabs)
         let home = self.home_url().await;
-        tokio::spawn(async move { let _ = me.ask(&o, "cast", &with_home_url(&json!({"ms": 2500}), home.as_deref())).await; });
+        tokio::spawn(async move { let _ = me.ask(&o, "cast", &with_home_url(&json!({"ms": LEASE_MS}), home.as_deref())).await; });
+        watched
     }
+    #[cfg(test)] pub(crate) async fn leased_ago(&self, owner: &str, ago: Duration) { self.st.lock().await.cast.insert(owner.to_string(), std::time::Instant::now().checked_sub(ago).unwrap()); }
     /// Who drives an owner's page: "" (the agent), "teach" or "takeover" (docs/teach.md `drive.<bot>`).
     /// Past MAX_OWNERS owners a new mode is refused (false) and the caller must not hand the page over; an existing owner's can always change.
     pub async fn set_drive(&self, owner: &str, mode: &str) -> bool {

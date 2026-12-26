@@ -64,6 +64,34 @@ impl Line {
     first.newer(&d, "t1", "w", n).await; first.silent().await;
     drop(a); drop(b); d.seats(0).await;
 }
+/// The asker has picture one; the page drew two while nobody watched it.
+async fn come_back(d: &Door, l: &mut Line, page: &str, c: &str) -> u64 {
+    d.picture(page, "one").await; l.newer(d, page, c, 0).await; let n = l.answer().await.n.unwrap(); d.picture(page, "two").await;
+    d.b.leased_ago(page, Duration::from_millis(2600)).await; n
+}
+const CAP: u64 = FRESH.as_millis() as u64;
+#[tokio::test] async fn who_comes_back_to_a_page_nobody_watched_gets_the_new_picture_and_not_the_leftover_first() {
+    let d = door("shots-fresh").await; let (mut a, mut b) = (d.line().await, d.line().await);
+    let n = come_back(&d, &mut a, "t1", "w").await;
+    // two askers at once: both wait, and one picture answers both
+    a.newer(&d, "t1", "w", n).await; b.newer(&d, "t1", "v", n).await; d.seats(2).await; a.silent().await; b.silent().await;
+    d.picture("t1", "three").await; let (x, y) = (a.answer().await, b.answer().await); assert_eq!((x.body.as_str(), y.body.as_str()), ("three", "three"));
+    // the page is watched now: what is there is given at once
+    d.picture("t1", "four").await; a.newer(&d, "t1", "w", x.n.unwrap()).await; let r = a.answer().await; assert!(r.body == "four" && r.held < CAP, "{r:?}");
+    d.picture("t1", "five").await; d.b.leased_ago("t1", Duration::from_millis(1500)).await; b.newer(&d, "t1", "v", y.n.unwrap()).await; let r = b.answer().await; assert!(r.body == "five" && r.held < CAP, "leased 1.5 s ago: {r:?}");
+}
+#[tokio::test] async fn a_page_that_draws_nothing_new_costs_the_cap_once_and_an_asker_without_a_picture_nothing() {
+    let d = door("shots-leftover").await; let (mut a, mut b) = (d.line().await, d.line().await);
+    let n = come_back(&d, &mut a, "t1", "w").await;
+    a.newer(&d, "t1", "w", n).await; d.seats(1).await; a.silent().await;
+    b.newer(&d, "t1", "v", 0).await; let r = b.answer().await; assert!(r.body == "two" && r.held < CAP, "no picture yet: {r:?}");
+    let r = a.answer().await; assert!(r.body == "two" && r.held >= CAP, "{r:?}");
+    let mut c = d.line().await; c.newer(&d, "t1", "u", n).await; let r = c.answer().await; assert!(r.body == "two" && r.held < CAP, "the time runs once for all: {r:?}");
+}
+#[tokio::test] async fn a_page_closed_while_a_new_picture_is_waited_for_is_said_to_be_gone() {
+    let d = door("shots-fresh-gone").await; let mut a = d.line().await; let n = come_back(&d, &mut a, "t1", "w").await;
+    a.newer(&d, "t1", "w", n).await; d.seats(1).await; a.silent().await; d.b.shots.gone("t1"); assert_eq!(a.answer().await.code, 404); a.ended().await; d.seats(0).await;
+}
 #[tokio::test] async fn a_picture_lost_with_its_line_is_given_again_to_a_new_asker() {
     let d = door("shots-lost").await; d.picture("t1", "one").await;
     let mut a = d.line().await; a.newer(&d, "t1", "w-0", 0).await; let n = a.answer().await.n.unwrap();
