@@ -4,6 +4,7 @@ import SwiftUI
 #if DATA_APP
 @main
 struct DataApp: App {
+    private let webCache: Void = WebCache.memoryOnly() // the first: nothing has asked a hub yet
     @UIApplicationDelegateAdaptor private var push: PushDelegate
     @State private var client = DataClient.shared
     private let monoFonts: Void = Mono.register()

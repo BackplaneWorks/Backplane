@@ -87,6 +87,7 @@ run term-stream TermStreamTests.swift "" TermStream.swift
 run vt VtTests.swift "" Vt.swift
 run copyable CopyableTests.swift "" Copyable.swift TermPrefill.swift Vt.swift
 S=$ROOT/mobile/ios/Shared; run tr TrTests.swift "" Tr.swift TrCatalog.swift; S=$ROOT/mobile/ios/Backplane
+S=$ROOT/mobile/ios/Shared; run web-cache WebCacheTests.swift "" WebCache.swift; S=$ROOT/mobile/ios/Backplane
 run browser-input BrowserInputTests.swift "$ROOT/test/mobile/browser_input_cases.json" BrowserInput.swift
 run google-loop GoogleLoopTests.swift "" GoogleLoopLogic.swift
 run swarm-model SwarmModelTests.swift "" SwarmModel.swift Copyable.swift

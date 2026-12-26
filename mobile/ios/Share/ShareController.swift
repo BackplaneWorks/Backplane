@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 final class ShareController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
+        WebCache.memoryOnly()
         Tr.lang = Tr.resolve(SurfaceVault.share.lang)
         let m = ShareModel(close: { [weak self] sent in
             ShareInbox.clear()

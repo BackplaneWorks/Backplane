@@ -6,7 +6,7 @@ import WidgetKit
 @main
 struct IslandBundle: WidgetBundle {
     // the widget runs apart from the app: the language chosen there comes over in the vault, else the system's
-    init() { Tr.lang = Tr.resolve(SurfaceVault.share.lang) }
+    init() { WebCache.memoryOnly(); Tr.lang = Tr.resolve(SurfaceVault.share.lang) }
     var body: some Widget {
         IslandWidget()
         VoiceWidget()
