@@ -15,7 +15,7 @@ import kotlin.math.sqrt
 // is decided here: which chunks, their order, colour and opacity come from
 // the hub, which piece a tap picks from , the fade and zoom range from
 // the screen. A plot lists each chunk as the index of one this app holds
-// (the last plot applied) or the chunk itself; applying it is Plot.apply
+// (of the plot it names, `base`) or the chunk itself; applying it is Plot.apply
 // (law plot_delta_exact), so `held` always mirrors what the hub thinks
 // this connection holds, index for index (a tap names a chunk by it).
 
@@ -617,12 +617,25 @@ class ViewGate<T>(private val same: (T, T) -> Boolean = { _, _ -> true }) {
     fun shown(keys: Collection<String>, of: Int = serial): List<T> { if (of != serial) return emptyList(); val a = keys.toSet(); accept = a; val out = parked.filter { it.first in a }.map { it.second }; parked.clear(); return out }
 }
 
+/** The pieces the hub counts on this connection holding, per picture: a change lists a piece by its place in the picture the frame names
+ *  (`base`; none named is the last one applied). Split shows two pictures at once, so the last one received is not always that one. */
+internal class HeldPieces<T>(private val most: Int = 4) {
+    private val pictures = LinkedHashMap<String, List<T>>()
+    private var last = ""
+    fun of(base: String): List<T> = pictures[base.ifEmpty { last }].orEmpty()
+    fun keep(key: String, all: List<T>) {
+        pictures.remove(key); pictures[key] = all; last = key
+        while (pictures.size > most) pictures.remove(pictures.keys.first())
+    }
+    fun clear() { pictures.clear(); last = "" }
+}
+
 class PlotStore {
     var frame by mutableStateOf<PlotFrame?>(null)
         private set
     var mesh by mutableStateOf<MeshFrame?>(null)
         private set
-    private var held: List<PlotChunk> = emptyList()
+    private val held = HeldPieces<PlotChunk>()
     // Content-addressed 2D chunk cache (keptChunks) surviving board/tab switches.
     private val chunkCache = LinkedHashMap<String, PlotChunk>(64, 0.75f, true)
     fun keptChunkHashes(): List<String> = chunkCache.keys.toList()
@@ -704,7 +717,7 @@ class PlotStore {
     fun reset() {
         generation += 1
         assets.reset()
-        held = emptyList()
+        held.clear()
         parts.reset()
         splitFrames.clear()
         frame = null
@@ -728,6 +741,7 @@ class PlotStore {
                 main.post { if (gen == generation) route(o) }
                 return@execute
             }
+            val base = o["base"] as? String ?: ""
             val refs = o["cs"] as? List<Any?> ?: emptyList()
             val hashes = refs.mapIndexedNotNull { i, r ->
                 ((r as? Map<String, Any?>)?.get("h") as? String)?.takeIf { it.isNotEmpty() }?.let { i to it }
@@ -748,14 +762,15 @@ class PlotStore {
                         while (chunkCache.size > 1024) chunkCache.remove(chunkCache.keys.first())
                     }
                 }
+                val from = held.of(base)
                 val all = ArrayList<PlotChunk>(refs.size)
                 for (i in refs.indices) {
                     val c = decoded[i]
-                        ?: (refs[i] as? Long)?.let { k -> held.getOrNull(k.toInt()) }
+                        ?: (refs[i] as? Long)?.let { k -> from.getOrNull(k.toInt()) }
                         ?: (refs[i] as? String)?.let { h -> chunkCache[h] }
                     if (c != null) all.add(c)
                 }
-                held = all // the hub's deltas count on what it sent, shown or not
+                held.keep(key, all) // the hub's deltas count on what it sent, shown or not
                 val f = PlotFrame(key, box, edge, thick, all, decoded.keys, "", System.currentTimeMillis(), fam)
                 when (wanted(key)) { true -> { frame = f; keepFrame() }; null -> park(key, null, f); false -> {} }
             }
@@ -775,7 +790,7 @@ class PlotStore {
         val why = o["none"] as? String
         if (why != null) {
             if (solid) { mesh = MeshFrame(key, previous, if (previous == null) why else Msg.android_mesh_previous(why), System.currentTimeMillis()); return }
-            held = emptyList()
+            held.keep(key, emptyList())
             frame = PlotFrame(key, FloatArray(0), FloatArray(0), 0f, emptyList(), emptySet(), why, System.currentTimeMillis(), fam)
             keepFrame(); return
         }
