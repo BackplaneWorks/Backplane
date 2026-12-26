@@ -1099,14 +1099,17 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         let mut r = far_entries(&f, th, p, far_bot(hub, th))?; let join = with_far(hub, "", |_, un, _| un.far.clone());
         if let Some(es) = r["entries"].as_array_mut() { push_projects(hub, es); }
         if let Some(t) = thread_row_from_snap(hub, None, th, &HashMap::new(), &join) { r["thread"] = t } // (the mirror knows its title, project and machine)
+        if live::asked(p) && s(p, "before").is_empty() { r["paras"] = json!([]) }
         return Ok(r) } }
     let before: u64 = s(p, "before").parse().unwrap_or(0);
     let bot = bot_chat(th);
-    let (snap, ents_snap) = {
+    let (snap, ents_snap, paras) = {
         let m = hub.model().await;
         let snap = ThreadSnap::capture(hub.store.path(), &m, th).ok_or_else(|| err("unknown thread"))?;
         let ents_snap = m.data_snap(th, before);
-        (snap, ents_snap)
+        // with the model held, as `Paras::committed` runs: the page holds a reply's paragraphs or its message, never both and never neither
+        let paras = (before == 0 && live::asked(p)).then(|| (hub.paras.shown(th), m.threads.get(th).map(|t| t.turn.clone()).unwrap_or_default()));
+        (snap, ents_snap, paras)
     };
     let resolved = ents_snap.resolve();
     let picks = resolved.page_picks(before, limit_of(p, 32, 32));
@@ -1144,6 +1147,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     }
     push_projects(hub, &mut out);
     let mut resp = entries_response(thread, out, next);
+    if let Some((rows, turn)) = paras { resp["paras"] = live::wire(&live::said_in(hub, th, bot, rows).await); resp["turn"] = json!(turn) }
     if before == 0 {
         let now_s = now_ms() / 1000;
         let read_meta = |st: &crate::state::State| {

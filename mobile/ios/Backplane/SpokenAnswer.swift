@@ -19,7 +19,9 @@ struct SpokenAnswer {
     /// The answer as far as it is written, always from its start and in whole lines.
     mutating func grew(_ t: String) { if !over { take(t) } }
     /// The turn is over and this is its answer. Without a `grew` before it (a hub that sends no paragraphs) it is said in one piece.
-    mutating func done(_ t: String) { if !over { take(t); over = true } }
+    mutating func done(_ t: String) { take(t); over = true }
+    /// Whether `t` is this answer, further written or with a word masked since: nothing that was said of it is missing there.
+    func fits(_ t: String) -> Bool { zip(Briefing.lines(text), Briefing.lines(t)).allSatisfy(Self.same) }
     /// The piece `next` gave was said to its end.
     mutating func finished() { speaking = false }
     /// The person pressed, left, or was called: nothing more is said and nothing is listened to, whatever still arrives.

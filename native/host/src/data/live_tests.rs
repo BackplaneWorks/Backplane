@@ -62,6 +62,37 @@ fn turn(state: &str) -> Value { json!({"$":"TurnChanged","thread":"t1","state":s
     assert_eq!(a.said, ["One.\n\nTwo.\n\nThree", "Later.\n\nxyz"]);
 }
 
+/// `thread.entries` with `paras: 1` (the phone's voice asks it): the paragraphs or their message, never both and never neither, and how the turn stands.
+/// Nothing else of the thread changes: it stays unread, and the page is what one that does not ask gets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_page_that_asks_holds_the_paragraphs_or_their_message() {
+    let (hub, port) = up("live-page").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let lines = hub.store.len();
+    let p = ask(&mut ws, 1, "thread.entries", json!({"thread":"t1","paras":1})).await["result"].clone(); assert_eq!(p["paras"], json!([])); assert_eq!(hub.store.len(), lines, "a look writes nothing, so the thread stays unread");
+    hub.commit(&turn("running")).await.unwrap(); hub.live_delta("t1", "One.\n\nTwo.\n\nThree").await.unwrap();
+    let p = ask(&mut ws, 2, "thread.entries", json!({"thread":"t1","paras":1})).await["result"].clone();
+    assert_eq!((p["paras"][0]["text"].as_str(), p["paras"].as_array().unwrap().len(), p["turn"].as_str()), (Some("One.\n\nTwo."), 1, Some("running")), "{p}");
+    let mut same = p.clone(); let o = same.as_object_mut().unwrap(); o.shift_remove("paras"); o.shift_remove("turn");
+    assert_eq!(ask(&mut ws, 3, "thread.entries", json!({"thread":"t1"})).await["result"], same, "one that does not ask");
+    let old = ask(&mut ws, 4, "thread.entries", json!({"thread":"t1","paras":1,"before":"2"})).await["result"].clone(); assert!(old.get("paras").is_none(), "an older page has none: {old}");
+    // looks while the messages are posted
+    let h = hub.clone();
+    let write = tokio::spawn(async move { for i in 0..60 { h.live_end("t1").await.unwrap(); h.commit(&said(&format!("p{i}"), if i == 0 { "One.\n\nTwo.\n\nThree".into() } else { format!("Text {i}.\n\nend") }.as_str())).await.unwrap(); h.live_delta("t1", &format!("Text {}.\n\nend", i + 1)).await.unwrap(); } });
+    let (mut n, mut most, mut stood) = (10, -1, -1);
+    while !write.is_finished() || n < 40 {
+        n += 1; let p = ask(&mut ws, n, "thread.entries", json!({"thread":"t1","paras":1,"limit":3})).await["result"].clone();
+        let (es, rows) = (p["entries"].as_array().unwrap(), p["paras"].as_array().unwrap());
+        let last = es.iter().rev().find(|e| e["kind"] == "assistant").and_then(|e| s(e, "id").strip_prefix('p')?.parse::<i64>().ok()).unwrap_or(-1);
+        let row = rows.iter().map(|r| s(r, "text")).filter_map(|t| if t.starts_with("One.") { Some(0) } else { t.strip_prefix("Text ")?.strip_suffix('.')?.parse::<i64>().ok() }).collect::<Vec<_>>();
+        // between the message and the next reply's first word there is no row
+        assert!(row.is_empty() || row == [last + 1], "row {row:?} beside message {last}"); assert!(last >= most, "{last} after {most}"); most = last;
+        // what stood as a row is there still, as a row or as its message
+        assert!(last >= stood || row == [stood], "row {stood} is gone and message {last} is the last"); stood = stood.max(row.first().copied().unwrap_or(-1));
+    }
+    write.await.unwrap();
+    hub.commit(&turn("interrupted")).await.unwrap();
+    let p = ask(&mut ws, n + 1, "thread.entries", json!({"thread":"t1","paras":1})).await["result"].clone(); assert_eq!((&p["paras"], p["turn"].as_str()), (&json!([]), Some("interrupted")));
+}
+
 /// A client that does not ask gets byte for byte what it gets from a hub where no word of a reply is known before its message, also while another client asks.
 /// And what the one that asks gets more is `paras` alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_client_that_does_not_ask_gets_the_same_bytes_as_ever() {

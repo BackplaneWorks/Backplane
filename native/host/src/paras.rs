@@ -1,6 +1,6 @@
 //! The finished paragraphs of a reply an agent is still writing. A desktop view that asks (`paragraphs: 1` in its requests) and a web
 //! or phone subscription that asks (`paras: 1`, data/live.rs) show them above "Working"; the message takes their place when it is posted. Memory
-//! only: the log, notifications, read marks, search, speech and bots know the posted message alone. `BACKPLANE_PARAGRAPHS=0` turns it off: a reply shows once it is whole.
+//! only: the log, notifications, read marks, search and bots know the posted message alone. A phone's voice asks for them with a page (`thread.entries`). `BACKPLANE_PARAGRAPHS=0` turns it off: a reply shows once it is whole.
 //!
 //! A paragraph is finished when a line that is not indented has begun after a blank line, or after a closing code fence. The chat's Markdown
 //! (bp-md block.rs) holds no open block there, so what is shown draws exactly as the start of the whole message will. A code block (however

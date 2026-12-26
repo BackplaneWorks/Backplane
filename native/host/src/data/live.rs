@@ -81,12 +81,14 @@ impl Live {
         out
     }
 }
+pub(super) fn wire(rows: &[(String, String)]) -> Value { rows.iter().map(|(id, text)| json!({"id":id,"text":text})).collect() }
 fn ids(rows: &[(String, String)]) -> Value { rows.iter().map(|(id, _)| json!(id)).collect() }
 
 /// What `th` shows now, as its message will read. Nothing of a turn a bot has with itself: its reply is `agentOnly`.
 async fn shown(hub: &Hub, th: &str) -> Vec<(String, String)> { shown_in(hub, th, bot_chat(th)).await }
-pub(super) async fn shown_in(hub: &Hub, th: &str, bot: bool) -> Vec<(String, String)> {
-    let mut rows = hub.paras.shown(th);
+pub(super) async fn shown_in(hub: &Hub, th: &str, bot: bool) -> Vec<(String, String)> { said_in(hub, th, bot, hub.paras.shown(th)).await }
+/// `rows` of `Paras::shown`, as they may leave the hub. Not to be called with the model locked.
+pub(super) async fn said_in(hub: &Hub, th: &str, bot: bool, mut rows: Vec<(String, String)>) -> Vec<(String, String)> {
     if rows.is_empty() || (bot && bot_turn_before(hub, th, usize::MAX).await.backend) { return vec![] }
     for (_, text) in &mut rows { *text = crate::settings::order::pay_shown(text); }
     rows
@@ -100,6 +102,6 @@ pub(super) async fn caught_up(hub: &Hub, seen: usize) {
 /// `sub` of thread `th` asked: what it is answered, and holds from now on. Read after the page: a row gone meanwhile is a message this socket pushes next.
 pub(super) async fn begin(hub: &Hub, live: &mut Live, sub: u64, th: &str) -> Value {
     let rows = shown(hub, th).await;
-    let out = rows.iter().map(|(id, text)| json!({"id":id,"text":text})).collect();
+    let out = wire(&rows);
     live.held.insert(sub, (th.to_string(), rows)); out
 }

@@ -179,11 +179,11 @@ struct TalkScreen: View {
                     ZStack {
                         Circle().fill(tint.opacity(0.18)).frame(width: 112, height: 112).scaleEffect(v.phase == .listening ? 1 + CGFloat(v.level) * 0.35 : 1).animation(.easeOut(duration: 0.12), value: v.level)
                         Circle().fill(tint).frame(width: 84, height: 84)
-                        Image(systemName: v.phase == .listening ? "arrow.up" : v.phase == .thinking ? "ellipsis" : v.phase == .speaking ? "hand.tap.fill" : "mic.fill").font(.system(size: 32, weight: .semibold)).foregroundStyle(.white)
+                        Image(systemName: v.phase == .listening ? "arrow.up" : v.phase == .thinking && !v.begun ? "ellipsis" : v.phase == .speaking || v.phase == .thinking ? "hand.tap.fill" : "mic.fill").font(.system(size: 32, weight: .semibold)).foregroundStyle(.white)
                     }
-                }.buttonStyle(.plain).disabled(v.phase == .thinking)
-                    .accessibilityLabel(v.phase == .listening ? Tr.t("Send") : v.phase == .speaking ? Tr.k("surface.voice.interrupt") : Tr.k("surface.talk")).accessibilityIdentifier("surface.talk.press")
-                Text(v.phase == .listening ? Tr.k("surface.voice.hint.send") : v.phase == .speaking ? Tr.k("surface.voice.hint.interrupt") : " ").dui(13).foregroundStyle(BackplaneDesign.faint).multilineTextAlignment(.center)
+                }.buttonStyle(.plain).disabled(v.phase == .thinking && !v.begun)
+                    .accessibilityLabel(v.phase == .listening ? Tr.t("Send") : v.phase == .speaking || v.begun ? Tr.k("surface.voice.interrupt") : Tr.k("surface.talk")).accessibilityIdentifier("surface.talk.press")
+                Text(v.phase == .listening ? Tr.k("surface.voice.hint.send") : v.phase == .speaking || v.begun ? Tr.k("surface.voice.hint.interrupt") : " ").dui(13).foregroundStyle(BackplaneDesign.faint).multilineTextAlignment(.center)
             }.padding(.vertical, 20).frame(maxWidth: .infinity)
         }.background(BackplaneDesign.background).interactiveDismissDisabled(v.active)
     }
