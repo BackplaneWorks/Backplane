@@ -43,6 +43,8 @@ pub fn account_err(e: &str) -> bool {
 #[cfg(test)] pub fn account_fail_next(hub: &Hub, thread: &str, n: u32) { FAIL_NEXT.lock().unwrap().get_or_insert_with(HashMap::new).insert((hub.cfg.home.clone(), thread.to_string()), n); }
 #[cfg(test)] fn account_failing(hub: &Hub, thread: &str) -> bool { let mut g = FAIL_NEXT.lock().unwrap(); match g.as_mut().and_then(|m| m.get_mut(&(hub.cfg.home.clone(), thread.to_string()))) { Some(n) if *n > 0 => { *n -= 1; true } _ => false } }
 #[cfg(not(test))] fn account_failing(_: &Hub, _: &str) -> bool { false }
+/// The id a restart's note on lost requests begins with, in a thread's ride.
+const LOST: &str = "lost:";
 pub const RECENT: usize = 256;        // message ids remembered per thread against a resend
 
 #[derive(Default)]
@@ -703,6 +705,21 @@ impl Agents {
                 if w.threads.contains_key(&a.thread) { told.insert(a.thread.clone());
                     ev.push(json!({"$":"ActivityLogged","thread":a.thread,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":format!("{}{}", rules::restart_cut(&zone, now), rules::unanswered(&a.kind, &a.tool, &a.detail)),"at":now})) }
             }
+            // An agent at rest that waits for one of them (its call was answered with "awaiting person") is told once, of all of them: the note is saved in
+            // its ride with the closing (`LOST`), and `lost_wake` starts its turn. Not a card the hub asked by itself (Git, a restore, checks), nor a plan
+            let mut lost: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+            for (_, a) in w.asks.iter().filter(|(_, a)| !stays(a) && (a.kind == "approval" || ask::is_question_tool(&a.tool) || a.tool.starts_with("mcp_oauth:"))) {
+                if w.threads.get(&a.thread).is_some_and(|t| t.turn == "completed" && !t.archived && !t.deleted) && !w.delegate_waiting(&a.thread) {
+                    lost.entry(&a.thread).or_default().push(format!("- {}: {}", a.tool.split(':').next().unwrap_or(""), a.detail.lines().next().unwrap_or("").chars().take(300).collect::<String>()))
+                }
+            }
+            for (th, mut what) in lost {
+                what.sort(); let k = format!("ride.{th}");
+                let text = rules::requests_lost(&what);
+                ev.push(set(k.clone(), codex::ride_add_room(&w.setting(&k), &format!("{LOST}{}", hub_id("r", now, self.seq())), &text), now));
+                // kept until the turn that got it is over, as an answer is: one cut before its agent read it says it again (`carry_on`)
+                let k = format!("ask.last.{th}"); if w.setting(&k).is_empty() { ev.push(set(k, text, now)) }
+            }
             // A delegated child may already have ended the provider turn with a
             // receipt. Its lost in-memory approval must not strand the parent.
             for child in &told {
@@ -750,6 +767,7 @@ impl Agents {
         for th in &cut_threads { if !carry.contains(th) { self.task_end(th, "interrupted").await; self.launch_tell(th, &[json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now_s()})], "").await } } // Rec.turn.k: a cut turn that will not carry on ends its task (a carried one is still its business)
         // the guard's last start of this hub failed: live a while before any agent starts again, so a build that dies at once does not start them every time
         let hold = crate::guard::carry_wait();
+        self.lost_wake(hold, &carry).await;
         self.halt_start(hold).await;
         if hold > 0 && !carry.is_empty() {
             eprintln!("agents: {} cut turn(s) carry on in {hold} s, if this start holds", carry.len());
@@ -760,6 +778,22 @@ impl Agents {
         // in the background: a carried turn's start may wait (its account's status check, a retry), and the hub's start must never wait on it. Nov 7 it did: each carry
         // waited a minute for an account manager that only came once this start returned
         let me = self.clone(); tokio::spawn(async move { me.carry_all(carry).await });
+    }
+    /// The turns of the agents that `recover` left a note for, also one an earlier start saved and did not get to. A thread that carries on takes its note along.
+    async fn lost_wake(self: &Arc<Self>, hold: u64, carry: &[String]) {
+        if crate::copy::on() || crate::guard::safe() { return }
+        let notes: Vec<(String, String, String)> = { let w = self.world().await; let on = w.setting("restart.continue");
+            w.threads.iter().filter(|(th, t)| t.turn != "running" && !carry.contains(th) && world::carry_may(t, &on))
+                .filter_map(|(th, _)| codex::ride_read(&w.setting(&format!("ride.{th}"))).into_iter().find(|(id, _)| id.starts_with(LOST)).map(|(id, text)| (th.clone(), id, text))).collect() };
+        if notes.is_empty() { return }
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(hold)).await;
+            for (th, id, text) in notes {
+                let Some(ag) = me.upgrade() else { return }; if ag.carry_gone.load(Relaxed) { return }
+                if let Err(e) = ag.ride_defer(&th, &id, &text).await { eprintln!("agents: telling {th} of its lost request: {e}") }
+            }
+        });
     }
     /// The hub ended while a new thread's worktree was being made: it is made now. Only a thread no agent ever answered, of the last day: an older one stays as it is.
     async fn worktrees_again(&self) {
@@ -818,7 +852,7 @@ impl Agents {
         let mut text = if lost.is_empty() { format!("{} {}", world::CARRY_TEXT, rules::CARRY_CUT) } else { world::bg_lost_text(&lost) };
         { // what the cut may have kept from the agent: an answer it was being given, and that its open question needs no second one
             let w = self.world().await; let last = mcp::answer_unread(&w, th);
-            if !last.is_empty() { text += &format!("\n\nThe person's last answer, in case you had not read it yet:\n{last}") }
+            if !last.is_empty() { text += &format!("\n\n{}, in case you had not read it yet:\n{last}", if last.starts_with("[Backplane]") { "What Backplane told you last" } else { "The person's last answer" }) }
             for (id, a) in w.asks.iter().filter(|(_, a)| a.wake && a.thread == th) { text += &format!("\n\nYour question (request {id}) is still open for the person, and the answer will wake this thread. Do not ask it again: {}", a.detail) }
         }
         // cut before its agent ever got the message (it waited for its worktree, or for the snapshot): "continue" alone would say nothing to it
@@ -1692,6 +1726,7 @@ impl Actor {
                     Some((ask, _)) if !self.ag.world().await.asks.contains_key(&ask) => { let _ = reply.send(Ok(())); return }
                     Some((ask, mut ev)) => { ev.push(self.ag.pending_ev(&self.th, 0, &ask, now_s()).await); ev }
                 };
+                if id.starts_with(LOST) && !codex::ride_read(&self.ag.world().await.setting(&format!("ride.{}", self.th))).iter().any(|(i, _)| *i == id) { let _ = reply.send(Ok(())); return } // a turn that began meanwhile took it
                 self.early = Some(reply);
                 let r = self.wake_ride(id, text, mode, with).await;
                 if let Some(re) = self.early.take() { let _ = re.send(r); }
