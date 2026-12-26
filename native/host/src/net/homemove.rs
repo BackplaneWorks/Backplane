@@ -2276,11 +2276,11 @@ pub async fn tries<F, Fu>(waits: &[u64], unit: std::time::Duration, mut call: F)
         tokio::time::sleep(unit * waits[n - 1] as u32).await;
     }
 }
+/// How an error of `far_move` begins when the machine gave no answer at all.
+const AWAY: &str = "that machine is away";
 /// One of the move's own calls (each idempotent on the receiver: a chunk taken again is taken once): sent to the paired machine whatever another
 /// caller's last answer marked it (away), tried again on no answer or a 5xx, and logged with its size and time so a failure says which.
 /// While a move is active, transient away-flaps surface a visible `retrying` state (attempt N/5) distinct from normal progress and failure.
-/// How an error of `far_move` begins when the machine gave no answer at all.
-const AWAY: &str = "that machine is away";
 async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Value, String> {
     let size = p.to_string().len();
     let t0 = std::time::Instant::now();
