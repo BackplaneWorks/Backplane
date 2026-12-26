@@ -1108,7 +1108,7 @@ private fun SolidCraftWebModal(title: String, launch: Triple<String, String, Str
 @Composable
 private fun MechSolid(thread: DThread, path: String) {
     var error by remember { mutableStateOf("") }
-    LaunchedEffect(thread.id, path) { error = ""; runCatching { DataClient.watch(thread.id, "3d", path) }.onFailure { error = it.message ?: "" } }
+    LaunchedEffect(thread.id, path, DataClient.conn == DataClient.Conn.ONLINE) { error = ""; runCatching { DataClient.watch(thread.id, "3d", path) }.onFailure { error = it.message ?: "" } }
     val mesh = DataClient.plots.mesh?.takeIf { it.key.endsWith("/" + path) }   // the part asked for, not the board's model of the 3D tab
     val bgArgb = dcs.background.toArgb()
     val vbg = viewerBackdrop()   // the 3D background: the setting, or the theme's (redraws when either changes)
@@ -1931,7 +1931,8 @@ private fun SplitTab(thread: DThread, files: DataClient.ProjectFiles?, board: Da
     val root = files?.root.orEmpty()
     // a board picked in the viewer: its file and the schematic beside it are the panes' sources, keyed by their paths ("" the project's own)
     val bp = board?.pcb.orEmpty(); val sp = board?.sch.orEmpty()
-    LaunchedEffect(thread.id, root, bp) { if (root.isNotEmpty()) runCatching { DataClient.watch(thread.id, "split", board = bp) } }
+    // asked again once the line is back: the hub forgets what a connection watched when it closes
+    LaunchedEffect(thread.id, root, bp, DataClient.conn == DataClient.Conn.ONLINE) { if (root.isNotEmpty()) runCatching { DataClient.watch(thread.id, "split", board = bp) } }
     val plots = DataClient.plots
     val seen = plots.frame to plots.mesh   // the store changes on each frame: read it so the panes follow
     val sch = plots.cachedFrame("1|$root|$sp"); val brd = plots.cachedFrame("0|$root|$bp"); val mdl = plots.cachedMesh("2|$root|$bp")
