@@ -77,8 +77,8 @@ pub async fn thread_wt_say(cwd: &str, carry: bool, branch: &str, onto: &str, lat
         let r = git::run_ro(&top, &["rev-parse", "--verify", "-q", &format!("refs/heads/{onto}^{{commit}}")]).await;
         if r.code != 0 { return format!("error: base branch {onto} does not exist") }
     }
-    // Git.upstream: origin's default branch, fetched first (waited for 2 s at most when there is an earlier fetch); "" (HEAD) when there is no origin or uncommitted work is carried
-    let from = if onto.is_empty() { fetch::base(&top, &gitdir, &common, carry, fetch::WAIT, fetch::END).await } else { fetch::Base { name: onto.into(), at: onto.into(), late: None } };
+    // Git.upstream: origin's default branch, fetched first (waited for 5 s at most when there is an earlier fetch); "" (HEAD) when there is no origin or uncommitted work is carried
+    let from = if onto.is_empty() { fetch::base(&top, &gitdir, &common, carry, fetch::LIMITS).await } else { fetch::Base { name: onto.into(), at: onto.into(), late: None } };
     let mut base = from.at;
     // a subdirectory project may only exist on the checked-out branch
     if onto.is_empty() && !base.is_empty() && !prefix.is_empty() {

@@ -89,8 +89,21 @@ fn warns(ev: &[Value]) -> Vec<&str> { ev.iter().filter(|e| e["tone"] == "warn").
     let (ev, open) = start(&r, "fw-1s", &["t9111"], "").await;
     assert_eq!((head(&ev[0]), warns(&ev[0]).len(), open), (r.new.clone(), 0, 0));
 }
+#[tokio::test] async fn a_slow_link_is_waited_for_until_it_was_too_slow_once() {
+    use super::super::fetch::{base, running, Limits};
+    // limits far from what the origin takes, whatever the machine is doing
+    let r = repos("fw-slow", Answer::After(1000)); let c = r.c(); let git = c.join(".git"); let (top, git) = (c.to_str().unwrap(), git.to_str().unwrap());
+    let go = |ms, hold| { *r.org.how.lock().unwrap() = Answer::After(ms); base(top, git, git, false, Limits { wait: Duration::from_millis(100), hold: Duration::from_millis(hold), end: Duration::from_secs(120) }) };
+    let ended = || until("the fetch has ended", || !running(git, "origin/main"));
+    let (a, b) = tokio::join!(go(1000, 60_000), go(1000, 60_000)); for x in [a, b] { assert_eq!((x.at.as_str(), x.late), ("origin/main", None)) }
+    assert_eq!((r.main(), r.org.asked.load(SeqCst)), (r.new.clone(), 1), "both waited for one fetch"); ended().await;
+    // one that was not waited for to its end: the next is given only the short wait, and as that one did answer in time the long one is back
+    assert!(go(2000, 300).await.late.is_some()); ended().await;
+    assert!(go(2000, 60_000).await.late.is_some()); ended().await;
+    assert_eq!(go(1000, 60_000).await.late, None);
+}
 #[tokio::test] async fn a_fetch_that_ends_later_leaves_the_started_thread_where_it_is_and_the_next_one_fresh() {
-    let r = repos("fw-5s", Answer::After(5000));
+    let r = repos("fw-5s", Answer::After(8000));
     let (ev, open) = start(&r, "fw-5s", &["t9121"], "").await;
     assert_eq!((head(&ev[0]), warns(&ev[0]).len(), open, r.main()), (r.old.clone(), 1, 1, r.old.clone()));
     let w = wt(&ev[0]); std::fs::write(w.join("mine"), "x").unwrap(); g(&w, &["add", "."]); g(&w, &["commit", "-qm", "mine"]); let mine = head(&ev[0]);
@@ -103,6 +116,8 @@ fn warns(ev: &[Value]) -> Vec<&str> { ev.iter().filter(|e| e["tone"] == "warn").
     assert_eq!(super::super::merge::landed(root.to_str().unwrap(), &branch, w.to_str().unwrap()).await, None);
     g(&r.d.join("o"), &["fetch", "-q", "../c", &format!("{branch}:theirs")]); g(&r.d.join("o"), &["merge", "-q", "--no-edit", "theirs"]);
     *r.org.how.lock().unwrap() = Answer::After(0);
+    // an origin that is quick again gets the long wait back
+    { use super::super::fetch::{base, Limits}; let git = r.c().join(".git"); let git = git.to_str().unwrap(); let s = Duration::from_secs; assert!(base(r.c().to_str().unwrap(), git, git, false, Limits { wait: s(60), hold: s(60), end: s(120) }).await.late.is_none()); }
     let (ev2, _) = start(&r, "fw-5s-b", &["t9122"], "").await;
     assert_eq!((head(&ev2[0]), warns(&ev2[0]).len()), (g(&r.d.join("o"), &["rev-parse", "main"]), 0));
     assert_eq!(super::super::merge::landed(root.to_str().unwrap(), &branch, w.to_str().unwrap()).await, Some("ancestor"));
@@ -128,9 +143,9 @@ fn warns(ev: &[Value]) -> Vec<&str> { ev.iter().filter(|e| e["tone"] == "warn").
     assert_eq!(r.org.asked.load(SeqCst), 0);
 }
 #[tokio::test] async fn a_fetch_past_its_limit_is_ended_with_all_it_started_and_the_next_thread_fetches_again() {
-    use super::super::fetch::base;
+    use super::super::fetch::{base, Limits};
     let r = repos("fw-cut", Answer::Never); let c = r.c(); let git = c.join(".git"); let (top, git) = (c.to_str().unwrap(), git.to_str().unwrap());
-    let go = |end| base(top, git, git, false, Duration::from_millis(100), Duration::from_millis(end));
+    let go = |end| base(top, git, git, false, Limits { wait: Duration::from_millis(100), hold: Duration::from_millis(100), end: Duration::from_millis(end) });
     let b = go(1500).await; assert_eq!((b.at, b.name.as_str()), (r.old.clone(), "origin/main"));
     until("git is connected", || r.org.asked.load(SeqCst) == 1).await;
     until("git let go of the connection", || r.org.open.load(SeqCst) == 0).await;
