@@ -145,6 +145,8 @@ fn main() {
     }
     tune_allocator();
     let inherited = plat::hub::reset_inherited_signals();
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "memory-bench")))]
+    alloc::begin();
     // before the runtime: what it restricts itself to must hold for every thread it makes
     if std::env::args().nth(1).as_deref() == Some(prefold::FLAG) { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(prefold::main(&a)) }
     // Cap Tokio worker threads: the hub is I/O-bound, and spawning 32+ worker threads on high-core boxes
