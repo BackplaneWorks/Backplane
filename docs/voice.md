@@ -54,7 +54,8 @@ try.
 While an audio feature runs on the local model (dictation from every client, the
 Pebble ring and webhook recordings), the hub starts **one** recognizer on demand:
 `backplane-voice serve` (`voice/resident.rs`), listening on
-`<home>/voice/engine.sock` (0600). At startup and whenever idle past 3 min
+`<home>/voice/engine.sock` (0600), or on Windows on a named pipe that only this
+user may open, with a new random name for every server. At startup and whenever idle past 3 min
 (`IDLE_TTL_SECS`, overridable via `BACKPLANE_VOICE_IDLE_SECS`), no server
 process runs (**0 MB** idle RSS). On the first dictation or recording, `serve`
 binds its socket immediately before loading the model so `live` starts recording
