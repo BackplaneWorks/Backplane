@@ -111,4 +111,58 @@ mod tests {
         println!("{err}");
         assert!(o.status.success() && err.contains("frames compared"), "{err}");
     }
+
+    /// One 100 ms GIF in a window: `ticks` screen frames, and the pictures they showed.
+    async fn play(cx: &mut AsyncApp, screen: &HeadlessScreen, frames: &Rc<RefCell<Vec<usize>>>, ticks: usize) -> Vec<usize> {
+        let mut seen = Vec::new();
+        for _ in 0..ticks {
+            cx.background_executor().timer(Duration::from_micros(16_667)).await;
+            screen.refresh(1, false);
+            seen.push(frames.borrow()[0]);
+        }
+        seen
+    }
+
+    #[test]
+    #[ignore = "run by a_gif_goes_on_at_its_own_speed_after_a_long_stall_and_survives_another_picture, in a process of its own"]
+    fn stall_and_swap() {
+        gpui::enable_headless_windows();
+        Application::headless().run(|cx| {
+            cx.spawn(async move |cx| {
+                let mut bad = Vec::new();
+                let frames = Rc::new(RefCell::new(vec![0]));
+                let view = Pictures { all: vec![animation(&[100; 9])], shown: true, draws: 0, frames: frames.clone() };
+                let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view)).unwrap()).unwrap();
+                let screen = HeadlessScreen::last().unwrap();
+                let before = *play(cx, &screen, &frames, 30).await.last().unwrap();
+                std::thread::sleep(Duration::from_millis(2500));
+                let began = Instant::now();
+                let seen = play(cx, &screen, &frames, 60).await;
+                let (new, most) = (changes(&[vec![before], seen].concat()[..]).into_iter().filter(|c| c.0 > 0).collect::<Vec<_>>(), began.elapsed().as_millis() as usize / 100 + 2);
+                eprintln!("after 2.5 s: {} new pictures in {} ms", new.len(), began.elapsed().as_millis());
+                if new.len() > most || new.len() < 4 { bad.push(format!("after a long stall: {new:?}, at most {most} wanted")) }
+                if new.first().map(|c| c.1) != Some((before + 1) % 9) { bad.push(format!("not on from picture {before}: {new:?}")) }
+                // the same element gets a picture with fewer frames than the one it is at, then one that stands still
+                for (what, delays) in [("two frames", &[100; 2][..]), ("one frame", &[100])] {
+                    window.update(cx, |v, _, cx| { v.all = vec![animation(&[100; 9])]; cx.notify() }).unwrap();
+                    for _ in 0..200 { if play(cx, &screen, &frames, 1).await[0] >= 3 { break } }
+                    window.update(cx, |v, _, cx| { v.all = vec![animation(delays)]; cx.notify() }).unwrap();
+                    let seen = play(cx, &screen, &frames, 30).await;
+                    eprintln!("{what} instead: {:?}", changes(&seen));
+                    if seen[0] != 0 || seen.iter().any(|f| *f >= delays.len()) || (delays.len() > 1) != seen.contains(&1) { bad.push(format!("{what} instead: {seen:?}")) }
+                }
+                if !bad.is_empty() { eprintln!("{}", bad.join("\n")); std::process::exit(1) }
+                eprintln!("stall and swap done");
+                cx.update(|cx| cx.quit()).unwrap();
+            }).detach();
+        });
+    }
+
+    #[test]
+    fn a_gif_goes_on_at_its_own_speed_after_a_long_stall_and_survives_another_picture() {
+        let o = crate::screens::size_matrix::child("screens::gif_frames::tests::stall_and_swap", &crate::tmp::dir("gif-stall")).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        println!("{err}");
+        assert!(o.status.success() && err.contains("stall and swap done"), "{err}");
+    }
 }
