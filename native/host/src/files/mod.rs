@@ -20,6 +20,7 @@ pub mod tools;
 pub mod git;
 mod idxmemo;
 mod oldindex;
+mod swap;
 
 pub mod stepcap;
 pub mod hunks;
