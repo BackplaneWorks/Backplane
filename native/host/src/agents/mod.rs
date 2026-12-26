@@ -1909,7 +1909,7 @@ impl Actor {
         let mail = if takes_ride { codex::ride_read(&ride) } else { vec![] }; let auto = self.auto;
         if !self.guard_turn_start(&mut t, &mut cwd, Some(&text), stop_gen).await || { self.jobs_start(&cwd, &msg); !self.settle_ends(stop_gen).await } {
             if takes_ride { self.restore_stopped_ride(&ride).await }
-            if auto && self.ag.world().await.running(&self.th) { let ev = Actor::ride_keep(&self.ag, &self.th, &[(String::new(), msg, text)], now_s()).await; self.commit(vec![ev]).await }
+            if auto && self.ag.world().await.running(&self.th) { if let Some(ev) = Actor::ride_keep(&self.ag, &self.th, &[(String::new(), msg, text)], now_s()).await { self.commit(vec![ev]).await } }
             return Ok(())
         } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn and keeps any drained ride
         if !taken.is_empty() { self.commit(taken).await } // only now: a turn that ended in the wait still owes it to the next one
@@ -2270,8 +2270,17 @@ impl Actor {
         let (now, th) = (now_s(), self.th.clone());
         let v = if quiet { codex::ride_add_k(&ride, &id, &text, true) } else if mode == RideMode::Defer { codex::ride_add_room(&ride, &id, &text) } else { codex::ride_add_k(&ride, &id, &text, false) };
         let running = self.cx.running || t.turn == "running";
-        let keep = |mut ev: Vec<Value>| { ev.push(set(format!("ride.{th}"), v.clone(), now)); ev };
-        if crate::copy::person_only() { self.commit(keep(with)).await; return Ok(()) } // Copy.turns: on a copy the note waits in the ride for the person's next message
+        let keep = |mut ev: Vec<Value>| {
+            if v != ride {
+                ev.push(set(format!("ride.{th}"), v.clone(), now));
+            }
+            ev
+        };
+        if crate::copy::person_only() {
+            let ev = keep(with);
+            if !ev.is_empty() { self.commit(ev).await; }
+            return Ok(())
+        } // Copy.turns: on a copy the note waits in the ride for the person's next message
         if running && t.provider == "claude" && self.live_proc.is_some() { // Ride.note.k True: into the running turn at once, with whatever waited (a "running" turn with no process, after a restart, keeps the ride)
             let mut ev = codex::ride_done_events(&th, &v, "into the running turn", now, !ride.is_empty()); ev.extend(with); ev.push(set(format!("ridden.{th}"), now.to_string(), now)); self.commit(ev).await;
             if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
@@ -2286,7 +2295,8 @@ impl Actor {
             return self.steer(codex::ride_input(&v)).await // (the ride is handed over here: what steer reads back may not have it yet)
         }
         if running || quiet || self.budget_pause_if_reached(now).await || self.quota_pause_if_reached(now).await {
-            self.commit(keep(with)).await;
+            let ev = keep(with);
+            if !ev.is_empty() { self.commit(ev).await; }
             return Ok(())
         } // a running turn without steer, quiet note on idle thread, or budget/quota pause keeps the ride saved
         // Ride.start: an idle thread starts a turn with the waiting rides (single commit; clear `ride.<th/>` only if previously non-empty)
@@ -2308,9 +2318,15 @@ impl Actor {
     /// Stop cancelled a turn during pre-turn setup (`guard_turn_start`/`settle_ends`) after `ride.<thread>` was drained
     /// and before the agent received any input: put the entries back with room posts made quiet.
     async fn restore_stopped_ride(&mut self, ride: &str) {
-        if !ride.is_empty() && self.ag.world().await.running(&self.th) {
-            let held = codex::ride_stop_rooms(ride).unwrap_or_else(|| ride.to_string());
-            self.commit(vec![set(format!("ride.{}", self.th), held, now_s())]).await;
+        if !ride.is_empty() {
+            let k = format!("ride.{}", self.th);
+            let (running, cur) = { let w = self.ag.world().await; (w.running(&self.th), w.setting(&k).to_string()) };
+            if running {
+                let held = codex::ride_stop_rooms(ride).unwrap_or_else(|| ride.to_string());
+                if held != cur {
+                    self.commit(vec![set(k, held, now_s())]).await;
+                }
+            }
         }
     }
 
@@ -2858,7 +2874,7 @@ impl Actor {
         if !self.arrive.old {
             if let Some(p) = &self.live_proc { for u in &waiting { let _ = p.input.try_send(rules::withdraw_line(u)); } }
             kept = std::mem::take(&mut self.arrive.first); kept.append(&mut self.arrive.held); kept.retain(|(u, _, _)| waiting.contains(u));
-            if !kept.is_empty() { ev.push(Actor::ride_keep(&self.ag, &self.th, &kept, now).await) }
+            if !kept.is_empty() { if let Some(rk) = Actor::ride_keep(&self.ag, &self.th, &kept, now).await { ev.push(rk); } }
         }
         if let Some(p) = &self.live_proc { let _ = p.input.try_send(rules::interrupt_line(&format!("int-{now}-{}", self.rid))); }
         self.cmds = self.cmds.stop(&[]); self.arrive.held.clear(); self.arrive.first.clear(); self.arrive.stopped(); self.mail_mark();
@@ -3251,12 +3267,16 @@ impl Actor {
     /// The process ended with automatic messages it had not read: they go with the thread's next turn.
     async fn unread_ride(&mut self) {
         let mut held = std::mem::take(&mut self.arrive.held); held.retain(|(u, _, _)| self.cmds.state(u) <= 1); if held.is_empty() || self.codex || self.ag.world().await.threads.get(&self.th).is_none_or(|t| t.deleted) { return }
-        let ev = Actor::ride_keep(&self.ag, &self.th, &held, now_s()).await; self.commit(vec![ev]).await;
+        if let Some(ev) = Actor::ride_keep(&self.ag, &self.th, &held, now_s()).await { self.commit(vec![ev]).await; }
     }
     /// The ride with these unread messages in it. Quiet: they start no turn by themselves, and hold back no report of how this one ended (tasks.rs `finish_plan`).
-    async fn ride_keep(ag: &Agents, th: &str, held: &[(String, String, String)], now: u64) -> Value {
-        let k = format!("ride.{th}"); let ride = { let w = ag.world().await; w.setting(&k).to_string() }; let ride = codex::ride_stop_rooms(&ride).unwrap_or(ride);
-        set(k, held.iter().fold(ride, |r, (_, id, text)| codex::ride_add_k(&r, id, text, true)), now)
+    /// Returns `None` when the resulting ride is identical to the current setting (avoiding redundant fsync commits).
+    async fn ride_keep(ag: &Agents, th: &str, held: &[(String, String, String)], now: u64) -> Option<Value> {
+        let k = format!("ride.{th}");
+        let orig = { let w = ag.world().await; w.setting(&k).to_string() };
+        let ride = codex::ride_stop_rooms(&orig).unwrap_or_else(|| orig.clone());
+        let next = held.iter().fold(ride, |r, (_, id, text)| codex::ride_add_k(&r, id, text, true));
+        (next != orig).then(|| set(k, next, now))
     }
 
     /// Bg.lost: the process that owned the thread's background work is gone; the agent is told once (a message), or with restart.continue off the timeline is.

@@ -357,11 +357,17 @@ impl Agents {
         let post = json!({"$":"MessagePosted","thread":th,"msg":msg,"role":"system","text":say,"at":now_s()});
         if stopped { self.commit_events(vec![post]).await } else if self.inbound("system", th, &msg, say, (from, "system".into(), "lock".into()), vec![]).await.is_err() { self.commit_events(vec![post]).await }
     }
+    /// Locks.live (sync helper on an already-acquired `World` guard so `locks_tick` batches all party checks in one lock).
+    fn party_live_with(&self, w: &super::world::World, name: &str, p: &Party, now: u64) -> bool {
+        if leased(&p.kind) { return p.lease > now || self.renewed.lock().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|(h, until)| *h == p.id && *until > now) }
+        if !w.threads.get(&p.thread).is_some_and(|t| !t.archived && !t.deleted) { return false }
+        p.kind != "work" || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| bg::field(r, 0) == bg::clean(&p.id) && !bg::ended(r))
+    }
     /// Locks.live: a thread's party while its thread is live, a job's while its row is open, a client's while its lease runs.
     async fn party_live(&self, name: &str, p: &Party, now: u64) -> bool {
         if leased(&p.kind) { return p.lease > now || self.renewed.lock().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|(h, until)| *h == p.id && *until > now) }
-        let w = self.world().await; if !w.threads.get(&p.thread).is_some_and(|t| !t.archived && !t.deleted) { return false }
-        p.kind != "work" || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| bg::field(r, 0) == bg::clean(&p.id) && !bg::ended(r))
+        let w = self.world().await;
+        self.party_live_with(&w, name, p, now)
     }
     /// Locks.lease.busy: a running turn, or work of its own at work.
     pub(super) async fn party_busy(&self, p: &Party) -> bool { let w = self.world().await; w.running(&p.thread) || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| !bg::ended(r)) || bg::running(&bg::lines(&w.setting(&format!("bg.{}", p.thread)))) > 0 }
@@ -372,22 +378,23 @@ impl Agents {
         let mut tells = vec![];
         {
             let _g = self.work_lock.lock().await; let now = now_s();
-            // Snapshot all non-idle locks in O(active_locks) using `World::active_lock_names()`.
-            let active: Vec<(String, Lock)> = {
+            // Snapshot all non-idle locks and evaluate `party_live` for every holder/waiter in ONE `agents.world` lock.
+            let active: Vec<(String, Lock, Lock)> = {
                 let w = self.world().await;
                 let mut out = Vec::new();
                 for name in w.active_lock_names() {
                     let l = Lock::read(&w.setting(&format!("lock.{name}")));
-                    if !l.idle() { out.push((name.to_string(), l)); }
+                    if l.idle() { continue }
+                    let mut n = l.clone();
+                    n.waiters.retain(|p| self.party_live_with(&w, name, p, now));
+                    let gone = match &n.holder { Some(h) if !self.party_live_with(&w, name, h, now) => Some(h.id.clone()), _ => None };
+                    if let Some(id) = &gone { n.release(id); self.guard_drop(name, id); }
+                    out.push((name.to_string(), l, n));
                 }
                 out
             };
             let mut free = vec![]; // locks nobody holds any more, written at once: a mirror that went away leaves one for each of its documents
-            for (name, l) in active {
-                let mut n = l.clone(); let mut keep = vec![];
-                for p in std::mem::take(&mut n.waiters) { if self.party_live(&name, &p, now).await { keep.push(p) } } n.waiters = keep;
-                let gone = match &n.holder { Some(h) if !self.party_live(&name, h, now).await => Some(h.id.clone()), _ => None };
-                if let Some(id) = &gone { n.release(id); self.guard_drop(&name, id); }
+            for (name, l, mut n) in active {
                 if n.holder.is_none() { if n != l { free.push(change(&name, &n, now)) } continue }
                 if n != l { self.commit_events(vec![change(&name, &n, now)]).await }
                 if n.holder.is_some() && !n.ready { self.lock_grant(&name, &mut tells).await; continue }

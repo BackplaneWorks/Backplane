@@ -250,7 +250,8 @@ impl Bots {
     }
     /// The names kept before a restart, for the machines not listed yet
     pub(super) async fn x_names_load(&self) {
-        let kept = self.world_read().await.settings.entries_with_prefix(NAME_KEY);
+        let settings = { self.world_read().await.settings.clone() };
+        let kept = settings.entries_with_prefix(NAME_KEY);
         let mut m = self.xs.names.lock().unwrap();
         for (k, v) in kept { if !v.is_empty() { m.entry(k[NAME_KEY.len()..].to_string()).or_insert(v.to_string()); } }
     }
