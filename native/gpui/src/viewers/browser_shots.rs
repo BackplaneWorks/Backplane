@@ -248,13 +248,13 @@ fn first(a: Arc<Asker>, hub_open: tokio::sync::mpsc::Sender<crate::hub::Command>
 #[cfg(test)]
 mod tests {
     //! Against a stand-in hub on a real socket. A picture's number is its width, so what arrives says which one it is.
-    use super::{lock, spawn_poller, Asks, Msg};
+    use super::{super::browser_sight::Sight, lock, spawn_poller, Asks, Msg};
     use std::{collections::HashMap, io::{Read, Write}, net::{TcpListener, TcpStream}, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst}, Arc, Mutex}, time::{Duration, Instant}};
 
     #[derive(Default)]
     struct Hub { n: AtomicU64, open: AtomicUsize, /// connections that have had a second question
         kept: AtomicUsize, asking: AtomicUsize, most: AtomicUsize, sent: Mutex<HashMap<String, u64>>, asked: Mutex<Vec<String>>, knows: AtomicBool, trip: AtomicU64, slow: AtomicU64, /// answers that are written half and then broken off
-        broken: AtomicUsize }
+        broken: AtomicUsize, base: std::sync::OnceLock<String> }
     fn jpeg(n: u64) -> Vec<u8> { let mut b = Vec::new(); image::codecs::jpeg::JpegEncoder::new(&mut b).encode(&vec![200u8; n as usize * 8 * 3], n as u32, 8, image::ExtendedColorType::Rgb8).unwrap(); b }
     fn ms(n: u64) -> Duration { Duration::from_millis(n) }
     fn serve(h: &Hub, s: &mut TcpStream, asked: &mut usize) -> std::io::Result<()> {
@@ -292,9 +292,14 @@ mod tests {
         hidden: bool }
     fn rig(knows: bool, trip: u64, slow: u64) -> Rig {
         let hub = Arc::new(Hub { n: 9.into(), knows: knows.into(), trip: trip.into(), slow: slow.into(), ..Default::default() });
-        let l = TcpListener::bind("127.0.0.1:0").unwrap(); let base = format!("http://{}", l.local_addr().unwrap()); let h = hub.clone();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap(); hub.base.set(format!("http://{}", l.local_addr().unwrap())).unwrap(); let h = hub.clone();
         std::thread::spawn(move || for s in l.incoming() { let (h, mut s) = (h.clone(), s.unwrap()); std::thread::spawn(move || {
             h.open.fetch_add(1, SeqCst); let mut asked = 0; let _ = serve(&h, &mut s, &mut asked); if asked > 1 { h.kept.fetch_sub(1, SeqCst); } h.open.fetch_sub(1, SeqCst); }); });
+        reader(hub)
+    }
+    /// one window's pane on that hub's page
+    fn reader(hub: Arc<Hub>) -> Rig {
+        let base = hub.base.get().unwrap().clone();
         let (asks, stop, vis) = (Arc::<Asks>::default(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
         let ((wake, wrx), (tx, rx)) = (std::sync::mpsc::sync_channel(1), async_channel::bounded(2));
         spawn_poller(base, "t1".into(), "tok".into(), tokio::sync::mpsc::channel(4).0, stop.clone(), vis.clone(), wrx, asks.clone(), tx);
@@ -306,6 +311,8 @@ mod tests {
         fn until(&mut self, what: &str, f: impl Fn(&Rig) -> bool) { let t = Instant::now(); loop { self.drain(); if f(self) { return } assert!(t.elapsed() < ms(8000), "{what}: seen {:?}, errors {:?}, open {}", self.seen, self.errors, self.hub.open.load(SeqCst)); std::thread::sleep(ms(2)); } }
         fn shows(&mut self, n: u64) { self.until(&format!("picture {n}"), |r| r.seen.last() == Some(&n)); }
         fn pass(&mut self, d: u64) { let t = Instant::now(); while t.elapsed() < ms(d) { self.drain(); std::thread::sleep(ms(2)); } }
+        /// this pane in a window, its tab shown
+        fn sight(&self) -> Sight { let mut s = Sight::new(self.vis.clone(), self.asks.clone(), self.wake.clone()); s.tab(true); s }
         fn forward(&self) { assert!(self.seen.windows(2).all(|w| w[0] < w[1]), "pictures never go back: {:?}", self.seen); }
         /// two questions are open, both on connections that have answered before (a new one that breaks is an error to show): the person acts on a line where a picture downloads faster than the round trip
         fn two(&mut self) { self.shows(9); self.asks.act(); let mut n = 9; while self.hub.kept.load(SeqCst) < 2 || self.asks.open() < 2 { n += 1; assert!(n < 80, "no second question"); self.draw(n); self.shows(n); } }
@@ -342,6 +349,36 @@ mod tests {
         r.vis.store(true, SeqCst); let _ = r.wake.try_send(()); r.shows(last + 5); r.forward(); assert!(r.errors.is_empty(), "{:?}", r.errors);
         r.stop.store(true, SeqCst); r.asks.end(); let _ = r.wake.try_send(()); r.until("no line left", |r| r.hub.open.load(SeqCst) == 0);
         r.until("the threads end", |r| r.rx.is_closed());
+    }
+    #[test] fn a_window_hidden_for_ten_seconds_ends_its_question_and_a_shorter_look_away_changes_nothing() {
+        let mut r = rig(true, 0, 0); let mut s = r.sight(); let t = Instant::now(); r.shows(9); r.until("a held question", |r| r.hub.asking.load(SeqCst) == 1);
+        assert!(s.told(true, t), "ask again after ten seconds"); assert!(!s.told(true, t + ms(5000)), "said twice: one clock, from the first");
+        s.due(t + ms(9000)); assert!(r.vis.load(SeqCst)); r.draw(10); r.shows(10); // hidden for 9 s: as if seen
+        // seen again in the middle of a held question: it stays the same question
+        r.until("a held question", |r| r.hub.asking.load(SeqCst) == 1); let asked = lock(&r.hub.asked).len();
+        assert!(!s.told(false, t + ms(9500))); s.due(t + ms(11000)); assert!(r.vis.load(SeqCst), "seen in between: the old clock does not count");
+        r.pass(300); assert_eq!(lock(&r.hub.asked).len(), asked, "nothing ended, nothing asked again");
+        assert!(s.told(true, t + ms(12000))); s.due(t + ms(21000)); assert!(r.vis.load(SeqCst), "9 s without a break");
+        s.due(t + ms(23000)); assert!(!r.vis.load(SeqCst), "11 s"); r.until("no line left", |r| r.hub.open.load(SeqCst) == 0);
+        let asked = lock(&r.hub.asked).len(); r.draw(11); r.pass(900); assert_eq!((lock(&r.hub.asked).len(), *r.seen.last().unwrap()), (asked, 10), "hidden: nothing is asked");
+        s.told(false, t + ms(24000)); r.shows(11); r.forward(); assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
+    #[test] fn a_wrong_hidden_ends_with_the_first_key_and_the_tab_still_counts() {
+        let mut r = rig(true, 0, 0); let mut s = r.sight(); let t = Instant::now(); r.shows(9);
+        s.told(true, t); s.due(t + ms(11000)); r.until("no line left", |r| r.hub.open.load(SeqCst) == 0); r.draw(10);
+        s.seen(); r.shows(10); s.due(t + ms(30000)); assert!(r.vis.load(SeqCst), "it takes a new word of the system");
+        s.told(true, t + ms(31000)); s.due(t + ms(42000)); s.tab(false); s.seen(); assert!(!r.vis.load(SeqCst), "another tab is shown");
+        s.tab(true); r.draw(11); r.shows(11); r.forward();
+    }
+    #[test] fn a_page_closed_while_its_window_is_hidden_leaves_no_line_and_no_thread() {
+        let mut r = rig(true, 0, 0); let mut s = r.sight(); let t = Instant::now(); r.shows(9); s.told(true, t); s.due(t + ms(11000));
+        r.stop.store(true, SeqCst); r.asks.end(); let _ = r.wake.try_send(()); r.until("the threads end", |r| r.rx.is_closed()); r.until("no line left", |r| r.hub.open.load(SeqCst) == 0);
+    }
+    #[test] fn a_hidden_window_takes_no_picture_from_another_reader_of_the_page() {
+        let mut a = rig(true, 0, 0); let mut b = reader(a.hub.clone()); let mut s = a.sight(); let t = Instant::now(); a.shows(9); b.shows(9);
+        s.told(true, t); s.due(t + ms(11000)); a.until("only the other one's line", |r| r.hub.open.load(SeqCst) == 1 && r.asks.open() == 0);
+        for n in 10..20 { b.draw(n); b.shows(n); } a.drain(); assert_eq!(a.seen, [9]);
+        s.seen(); a.shows(19); b.draw(20); b.shows(20); a.shows(20); a.forward(); b.forward();
     }
     #[test] fn a_line_that_breaks_with_two_questions_open_loses_no_picture_and_leaves_no_line() {
         let mut r = rig(true, 40, 0); r.two(); let last = *r.seen.last().unwrap();

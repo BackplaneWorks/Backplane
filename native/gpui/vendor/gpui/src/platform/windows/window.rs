@@ -39,6 +39,8 @@ pub struct WindowsWindowState {
     pub appearance: WindowAppearance,
     pub scale_factor: f32,
     pub restore_from_minimized: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    /// Backplane patch (PATCH.md)
+    pub(crate) minimized: bool,
 
     pub callbacks: Callbacks,
     pub input_handler: Option<PlatformInputHandler>,
@@ -127,6 +129,7 @@ impl WindowsWindowState {
             appearance,
             scale_factor,
             restore_from_minimized,
+            minimized: false,
             min_size,
             callbacks,
             input_handler,
@@ -331,6 +334,7 @@ pub(crate) struct Callbacks {
     pub(crate) input: Option<Box<dyn FnMut(crate::PlatformInput) -> DispatchEventResult>>,
     pub(crate) active_status_change: Option<Box<dyn FnMut(bool)>>,
     pub(crate) hovered_status_change: Option<Box<dyn FnMut(bool)>>,
+    pub(crate) hidden_status_change: Option<Box<dyn FnMut()>>,
     pub(crate) resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
     pub(crate) moved: Option<Box<dyn FnMut()>>,
     pub(crate) should_close: Option<Box<dyn FnMut() -> bool>>,
@@ -819,6 +823,14 @@ impl PlatformWindow for WindowsWindow {
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.0.state.borrow_mut().callbacks.active_status_change = Some(callback);
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.0.state.borrow().minimized
+    }
+
+    fn on_hidden_status_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.state.borrow_mut().callbacks.hidden_status_change = Some(callback);
     }
 
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {

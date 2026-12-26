@@ -1,9 +1,9 @@
 //! Browser tab: the hub's newest browser frame for a bot (GET /bots/<id>/screen.jpg, the JPEG the helper wrote), fetched by browser_shots.rs only while the
 //! page exists and is shown. A picture is decoded only when its bytes changed, and the page redraws only then, so an idle page costs no repaint.
 use gpui::{prelude::*, *};
-use super::{browser_shots::{spawn_poller, Asks}, chrome};
+use super::{browser_shots::{spawn_poller, Asks}, browser_sight::{Sight, HIDDEN}, chrome};
 use crate::{i18n::trs, theme};
-use std::{sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
+use std::{cell::Cell, rc::Rc, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
 
 pub const POLL_MS: u64 = 700;
 pub const MIN_SHOT_GAP_MS: u64 = 66;
@@ -64,7 +64,9 @@ pub(super) fn should_request_open(disconnected: bool, opened: Option<Instant>, n
     disconnected || opened.map_or(true, |t| now.saturating_duration_since(t) > Duration::from_secs(5))
 }
 
-pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<super::browser_shots::Msg>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, asks: Arc<Asks>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String) }
+pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<super::browser_shots::Msg>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, asks: Arc<Asks>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String), sight: Sight, /// the window is said to be hidden (for the mouse, without a look at the page)
+    hidden: Rc<Cell<bool>>, /// the window that the page listens to
+    seen_in: Option<(WindowId, [Subscription; 3])> }
 /// (status, body) of a whole HTTP/1.1 response, de-chunked when it says so.
 pub fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     /* i18n-ok: a protocol diagnostic */ let at = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("no answer")?;
@@ -123,7 +125,7 @@ impl BrowserPage {
                                 let header_owner = this.header_owner.clone();
                                 let light = this.light;
                                 let start = this.cef_start_url.clone();
-                                let vis_now = this.visible.load(Ordering::Relaxed);
+                                let vis_now = this.sight.tab_shown();
                                 page.update(cx, |p, cx| {
                                     p.header_owner = header_owner;
                                     if p.light != light { p.light = light; }
@@ -198,7 +200,7 @@ impl BrowserPage {
         #[cfg(not(feature = "cef"))]
         let banner = String::new();
         /* i18n-ok: the status is drawn through trs */ let status = if !cef_note2.is_empty() { cef_note2 } else { "Waiting for the first frame".to_string() };
-        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone(), asks.clone()), banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, asks, wake, hub_at }
+        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone(), asks.clone()), sight: Sight::new(visible.clone(), asks.clone(), wake.clone()), hidden: Rc::default(), seen_in: None, banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, asks, wake, hub_at }
     }
     pub fn take_download(&mut self, event: &serde_json::Value, cx: &mut Context<Self>) {
         self.tools.update(cx, |t,cx|t.receive(&self.hub_at.0,&self.hub_at.1,event,cx));
@@ -266,9 +268,38 @@ impl BrowserPage {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "cef")]
         if let Some(c) = &self.cef { let v = visible; c.update(cx, |p, _| p.set_visible(v)); }
-        let was = self.visible.swap(visible, Ordering::SeqCst);
-        if visible && !was { let _ = self.wake.try_send(()); }
-        if !visible && was { self.asks.end(); }
+        self.sight.tab(visible);
+    }
+    /// Listen to the window the page is drawn in (it may be popped out into another): whether it is hidden, and all that shows that it is seen or used.
+    fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id();
+        if self.seen_in.as_ref().is_some_and(|s| s.0 == id) { return }
+        self.seen(); // the one before says nothing about this one
+        let hidden = cx.observe_window_hidden(window, |this, window, cx| this.told(window.is_hidden(), cx));
+        let active = cx.observe_window_activation(window, |this, window, _| if window.is_window_active() { this.seen() });
+        let key = cx.observe_keystrokes(move |this, _, window, _| if window.window_handle().window_id() == id { this.seen() });
+        self.seen_in = Some((id, [hidden, active, key]));
+        if window.is_hidden() { self.told(true, cx); }
+    }
+    fn told(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.hidden.set(hidden);
+        if self.sight.told(hidden, Instant::now()) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HIDDEN).await;
+                this.update(cx, |this, _| this.sight.due(Instant::now())).ok();
+            }).detach();
+        }
+    }
+    fn seen(&mut self) { if self.hidden.replace(false) { self.sight.seen(); } }
+    /// The mouse anywhere in the window: moved, pressed or its wheel turned.
+    fn mouse_seen(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (hidden, page) = (self.hidden.clone(), cx.entity().downgrade());
+        canvas(|_, _, _| (), move |_, _, window, _| {
+            fn on<E: MouseEvent>(window: &mut Window, hidden: Rc<Cell<bool>>, page: WeakEntity<BrowserPage>) {
+                window.on_mouse_event(move |_: &E, phase, _, cx| if hidden.get() && phase == DispatchPhase::Capture { page.update(cx, |p, _| p.seen()).ok(); });
+            }
+            on::<MouseMoveEvent>(window, hidden.clone(), page.clone()); on::<MouseDownEvent>(window, hidden.clone(), page.clone()); on::<ScrollWheelEvent>(window, hidden, page);
+        }).absolute().size_0()
     }
     /// Scripted input for the e2e (`{"browser":{"op":...}}` steps), the same for both pages: what the toolbar, the page's mouse, wheel and keys send.
     /// ops: report, goto {url}, back, forward, reload, type {text}, press {key}, scroll {dy}, click {x,y} (thousandths of the page), new_tab, close_tab {index}.
@@ -340,6 +371,7 @@ impl Render for BrowserPage {
         for old in self.retired.drain(..) { let _ = window.drop_image(old); } // a painted RenderImage stays in the atlas until it is dropped
         #[cfg(feature = "cef")]
         if let Some(c) = &self.cef { return page_nav(div().id("browser-page").size_full(), cx).child(c.clone()).into_any_element(); }
+        self.watch_window(window, cx);
         let c = |n: &str| theme::color(self.light, n);
         let status = self.status.clone();
         if self.cef_starting {
@@ -380,7 +412,7 @@ impl Render for BrowserPage {
                     .child(crate::art::icon("x", 13., c("text")))
                     .on_click(cx.listener(|this, _, _, cx| { this.banner.clear(); cx.notify(); })))
         });
-        page_nav(div().id("browser-page").relative().size_full(), cx).child(bar).children(banner)
+        page_nav(div().id("browser-page").relative().size_full(), cx).child(self.mouse_seen(cx)).child(bar).children(banner)
             .when(opening, |d| d.child(div().absolute().top(crate::scale::tpx(30.)).left_0().w_full().h(px(2.)).bg(c("accent"))))
             .into_any_element()
     }

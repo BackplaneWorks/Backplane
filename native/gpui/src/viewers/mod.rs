@@ -5,6 +5,7 @@ pub mod ae_theme;
 pub mod boards;
 pub mod browser;
 mod browser_shots;
+mod browser_sight;
 pub mod browser_tools;
 pub mod browser_menu;
 mod frame_menu;
