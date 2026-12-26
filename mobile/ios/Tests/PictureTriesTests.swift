@@ -38,6 +38,12 @@ b.draw(nil, 2, answer: true); b.draw("p", 2, answer: false); check(b.asked == 3,
 var c = Row()
 c.draw("p", 1, answer: true); c.draw("q", 1, answer: false); c.draw("q", 2, answer: true); check(c.asked == 3, "another picture in the same place")
 
+var e = DPictureTries()
+e.ended("p", on: 1, ok: true); e.ended(nil, on: 1, ok: true, cancelled: true)
+check(e.due("p", 1), "away and back at once: the cancelled run let go of the picture, so it is asked for again")
+e.ended("p", on: 1, ok: true, cancelled: true); check(e.due("p", 1), "a picture whose run was cancelled is not there")
+e.ended("p", on: 1, ok: true); check(!e.due("p", 1), "and there once a run ended")
+
 var d = DPictureTries()
 let first = d.key("p", 1)
 check(d.key("p", 2) == first, "a download under way is left alone when the connection changes")
