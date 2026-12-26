@@ -6,6 +6,7 @@ mod cloud; mod http; mod keep; mod pair; mod plan; mod run; mod store; mod sys;
 // The hub's updater, compiled in by path (as scopeprobe is), for `backplane builds keep`: the same trust rules, not a copy of them. run.rs reaches
 // rel.rs as `super::rel`, so both sit at the top here.
 #[allow(dead_code)] #[path = "../../host/src/update/rel.rs"] mod rel;
+use appkeep::pid_alive as alive; // for the updater's part.rs
 #[allow(dead_code)] #[path = "../../host/src/update/run.rs"] mod upd_run;
 /// What the hub's updater asks of its `plat` (run.rs: file modes and links; its tests: temp folders).
 #[allow(unused_imports)] mod plat {

@@ -79,6 +79,9 @@ pub fn put(path: &Path, text: &str) -> std::io::Result<()> {
     if r.is_err() { let _ = fs::remove_file(&tmp); }
     r
 }
+/// What this device's app wants of its updater now: a channel, or `off`. The last one who asked counts; a download for anything else ends (`keep.rs`).
+pub fn want(prefix: &Path, what: &str) { let _ = put(&dir(prefix).join("want"), what); }
+pub fn wanted(prefix: &Path) -> String { first(&dir(prefix).join("want")) }
 pub fn lines(p: &Path) -> Vec<String> { fs::read_to_string(p).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect() }
 fn first(p: &Path) -> String { lines(p).into_iter().next().unwrap_or_default() }
 
