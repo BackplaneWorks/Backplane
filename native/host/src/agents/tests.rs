@@ -1060,14 +1060,7 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(st.code(), Some(128 + 15), "hub exits cleanly with 128+SIGTERM: {st:?}");
-    let gone = |pid: u32| -> bool {
-        if !proc::alive(pid) { return true }
-        #[cfg(target_os = "linux")]
-        if let Ok(s) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            if let Some((_, rest)) = s.rsplit_once(')') { if rest.trim_start().starts_with('Z') { return true } }
-        }
-        false
-    };
+    use proc::gone;
     let end = Instant::now() + Duration::from_secs(5);
     while (!gone(cp) || !gone(ck) || !gone(bp) || !gone(bk)) && Instant::now() < end {
         tokio::time::sleep(Duration::from_millis(50)).await;
