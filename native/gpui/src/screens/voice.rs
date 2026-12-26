@@ -20,6 +20,8 @@ pub struct Voice { pub views: HashMap<String, Value>, marks: HashMap<String, usi
     pub always: bool, always_target: String, always_focus: Option<bool>, pub always_paused: String, pub always_live: bool,
     /// always on is turned on in Settings (the hub's `always` frame): the pill shows even while it is muted, to listen again
     pub always_wanted: bool,
+    /// always-on with this window's own recorder: what pauses it, whether the recorder is to start when nothing does, what this machine cannot show, and which watcher looks (0: none)
+    pub pause: super::voice_pause::Rules, always_due: bool, pub always_blind: &'static str, always_watch: u64, /** what is known of this machine */ always_seen: super::voice_pause::Seen,
     /// what the hub knows of each thread's dictated draft (its `meta` frame), and whether the person typed in it since; the message just sent by voice
     /// (its thread, id, words and when), whose bubble offers Undo for a moment
     meta: HashMap<String, Value>, typed: std::collections::HashSet<String>, pub recent: Option<(String, String, String, std::time::Instant)>,
@@ -123,7 +125,9 @@ impl Win {
             "audio" => self.voice_mic_send(s(&f, "path")),
             "meta" => { self.screens.voice.meta.insert(thread.clone(), f["voice"].clone()); }
             // the hub: always-on is wanted (start it here, in the open thread), or not
-            "always" => { self.screens.voice.always_wanted = f["want"] == true; if f["want"] == true && f["running"] != true && !self.screens.voice.always { self.voice_always_start(cx) } else if f["want"] == false { let v = &mut self.screens.voice; v.always = false; v.always_live = false; v.always_paused.clear(); if self.voice_upload().as_ref().is_some_and(|u| u.always) { self.voice_mic_end(Value::Null) } } }
+            "always" => { self.screens.voice.always_wanted = f["want"] == true;
+                if let Some(p) = f["pause"].as_object() { self.screens.voice.pause = super::voice_pause::Rules { lock: p["lock"] == true, call: p["call"] == true, away: p["away"] == true, ignore: p["ignore"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() } }
+                 if f["want"] == true && f["running"] != true && !self.screens.voice.always { self.voice_always_start(cx) } else if f["want"] == false { let v = &mut self.screens.voice; v.always = false; v.always_live = false; v.always_paused.clear(); if self.voice_upload().as_ref().is_some_and(|u| u.always) { self.voice_mic_end(Value::Null) } } }
             // stopped, but not here (another window, a phone, Settings): this machine's microphone goes off now, and what it heard still goes
             "stop" => { let v = &mut self.screens.voice; if v.always { (v.always, v.always_live) = (false, false) } if self.voice_upload().as_ref().is_some_and(|u| u.always || u.thread == thread) { self.voice_mic_end(Value::Null); self.voice_finishing(&thread) } }
             "command" => { self.screens.voice.countdown = None; self.voice_command(&thread, &f, cx) }
@@ -270,11 +274,40 @@ impl Win {
     }
     /// Always on: listening starts in the open thread (the hub picks Bub's chat when none is), after what is typed there.
     pub fn voice_always_start(&mut self, cx: &mut Context<Self>) {
+        // this window records: first a look whether the microphone may be on (a reconnect behind a locked screen)
+        if self.voice_mic_here() { let t = self.selected.clone(); let v = &mut self.screens.voice; v.always = true; v.always_due = true; v.always_target = t; v.always_paused.clear(); return self.voice_pause_watch(cx) }
+        self.voice_always_go(cx)
+    }
+    fn voice_always_go(&mut self, cx: &mut Context<Self>) {
         let thread = self.selected.clone(); let text = self.input.read(cx).content.to_string(); let caret = text.chars().count();
         self.screens.voice.marks.insert(thread.clone(), caret);
         let src = if self.voice_mic_begin(&thread, true, cx) { "client" } else { "hub" };
-        let v = &mut self.screens.voice; v.always = true; v.always_target = thread.clone(); v.always_focus = None;
-        rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src, "always": true})); cx.notify();
+        let v = &mut self.screens.voice; v.always = true; v.always_due = false; v.always_target = thread.clone(); if src == "hub" { v.always_focus = None } let blind = v.always_blind;
+        rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src, "always": true, "blind": blind})); cx.notify();
+    }
+    /// Looks at this machine every 2 s for as long as always-on is on (voice_pause.rs): the hub's own pauses are about its machine, not this one.
+    fn voice_pause_watch(&mut self, cx: &mut Context<Self>) {
+        let v = &mut self.screens.voice; v.always_watch += 1; v.always_seen = Default::default(); let n = v.always_watch;
+        cx.spawn(async move |w, cx| { let mut m = super::voice_pause::Machine::default(); loop {
+            let seen; (m, seen) = cx.background_executor().spawn(async move { let s = super::voice_pause::look(&mut m); (m, s) }).await;
+            if !w.update(cx, |w, cx| w.voice_pause_seen(n, seen, cx)).unwrap_or(false) { return }
+            cx.background_executor().timer(super::voice_pause::EVERY).await;
+        } }).detach(); cx.notify();
+    }
+    /// One look now, by the watcher there is or was: with always-on off, none comes by itself any more.
+    #[cfg(test)] pub fn voice_look(&mut self, cx: &mut Context<Self>) { let n = self.screens.voice.always_watch; self.voice_pause_seen(n, super::voice_pause::look(&mut Default::default()), cx); }
+    /// False: this watcher is done.
+    fn voice_pause_seen(&mut self, n: u64, seen: super::voice_pause::Seen, cx: &mut Context<Self>) -> bool {
+        let connected = self.status == "Connected"; let v = &mut self.screens.voice; if !v.always || v.always_watch != n { return false }
+        let seen = seen.after(std::mem::take(&mut v.always_seen)); v.always_seen = seen.clone();
+        v.always_blind = seen.blind(); let why = super::voice_pause::reason(&v.pause, &seen, v.always_focus != Some(false)); // i18n-ok: protocol status above
+        if why != v.always_paused { v.always_paused = why.clone(); cx.notify(); }
+        let on = v.upload.as_ref().is_some_and(|u| u.always && !u.ended);
+        // as the person's own stop: the recorder ends now, what was said before still goes. On again only from here
+        if !why.is_empty() { if on { v.always_due = true; self.voice_mic_end(json!({"op": "stop"})); } }
+        else if v.always_due && v.upload.is_none() && connected { self.voice_always_go(cx) }
+        #[cfg(test)] super::voice_pause::LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
     }
     /// Always on: mute (the hub stops listening until it is turned on again), or listen.
     pub fn voice_always_toggle(&mut self, cx: &mut Context<Self>) {

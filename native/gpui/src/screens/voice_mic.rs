@@ -17,6 +17,8 @@ impl Mic {
         drop(c.stdin.take()); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(2)); let _ = c.kill(); let _ = c.wait(); });
     }
 }
+/// Uploads that have ended, and what they lost is known.
+#[cfg(test)] static OVER: AtomicU64 = AtomicU64::new(0);
 enum Said { /** nothing got through for a while: the microphone is off */ Deaf, /** the upload is over, and so much of it never arrived */ Over(usize) }
 /// `ended`: the microphone was stopped; the hub is told (`stop`) by the upload, once the sound before it has arrived.
 pub struct Upload { n: u64, mic: Mic, path: mpsc::Sender<String>, stop: mpsc::Sender<Stop>, pub ended: bool, pub thread: String, pub always: bool }
@@ -26,6 +28,8 @@ impl Drop for Upload { fn drop(&mut self) { self.mic.off() } }
 pub fn hub_here(url: &str) -> bool { let h = url.split("//").nth(1).unwrap_or(url); let h = h.rsplit_once(':').map_or(h, |(a, _)| a); matches!(h, "127.0.0.1" | "localhost" | "[::1]") }
 fn helper() -> Option<std::path::PathBuf> { std::env::var_os("BACKPLANE_VOICE_BIN").map(Into::into).or_else(|| { let b = std::env::current_exe().ok()?.parent()?.join(format!("backplane-voice{}", std::env::consts::EXE_SUFFIX)); b.exists().then_some(b) }) }
 impl Win {
+    /// This window records with its own machine's microphone: the hub is on another one.
+    pub fn voice_mic_here(&self) -> bool { self.screens.attacher.target.as_ref().is_some_and(|t| !hub_here(&format!("ws://{}", t.addr))) && helper().is_some() }
     /// Starts this machine's recorder when the hub is elsewhere: what is heard before the address comes waits for it. False: the hub records.
     pub fn voice_mic_begin(&mut self, thread: &str, always: bool, cx: &mut Context<Self>) -> bool {
         let Some(t) = self.screens.attacher.target.clone() else { return false };
@@ -53,6 +57,7 @@ impl Win {
     fn voice_mic_said(&mut self, n: u64, thread: &str, s: Said, cx: &mut Context<Self>) {
         let (mine, other) = self.voice_upload().as_ref().map_or((false, false), |u| (u.n == n && !u.ended, u.n != n));
         if let Said::Over(1..) = s { self.voice_lost(thread, !other, cx) }
+        #[cfg(test)] if let Said::Over(_) = s { OVER.fetch_add(1, Relaxed); }
         if mine && !matches!(s, Said::Over(0)) { self.voice_mic_end(json!({"op": "stop", "thread": thread})); self.voice_finishing(thread); cx.notify() }
     }
     /// The hub's start reply: where the audio goes.
@@ -70,8 +75,9 @@ impl Win {
     pub fn voice_mic_stop(&mut self) { *self.voice_upload() = None }
     /// The connection to the hub is gone, and the session with it (the hub ends it when its client goes): the microphone is off, and what was still on its way is said to be lost.
     pub fn voice_mic_down(&mut self, cx: &mut Context<Self>) {
-        let Some(u) = self.voice_upload().take() else { return }; let thread = u.thread.clone(); drop(u);
-        let v = &mut self.screens.voice; if v.always { (v.always, v.always_live) = (false, false) } // connected again, the hub says whether it is wanted
+        let here = self.voice_mic_here(); let u = self.voice_upload().take();
+        let v = &mut self.screens.voice; if v.always && (here || u.is_some()) { (v.always, v.always_live) = (false, false) } // connected again, the hub says whether it is wanted
+        let Some(u) = u else { return }; let thread = u.thread.clone(); drop(u); let v = &mut self.screens.voice;
         if let Some(v) = v.views.get_mut(&thread) { v["on"] = json!(false) }
         self.voice_lost(&thread, true, cx);
     }
@@ -81,7 +87,8 @@ impl Win {
 #[cfg(test)]
 mod tests {
     //! Every way dictation ends or is stopped, in a real window that draws nowhere: this machine's recorder is a script (no microphone), the hub a socket that answers as told.
-    use crate::{hub, screens::{attach::Target, size_matrix::child}, Backplane};
+    use super::OVER;
+    use crate::{hub, screens::{attach::Target, size_matrix::child, voice_pause::LOOKS}, Backplane};
     use core::prelude::v1::test;
     use gpui::*;
     use serde_json::json;
@@ -99,6 +106,11 @@ cat > /dev/null; kill $b
 
     /// Only a fault waits this long, however slow the machine: a microphone that stays on stays on for good.
     const STUCK: Duration = Duration::from_secs(120);
+
+    fn recorder(home: &Path) -> std::path::PathBuf {
+        let bin = home.join("bin"); std::fs::create_dir_all(&bin).unwrap(); let f = bin.join("rec");
+        std::fs::write(&f, RECORDER).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap(); f
+    }
 
     const CASES: &[&str] = &["always off in Settings", "stopped in another window", "always on stopped in another window", "the mic pressed again", "always on muted", "another thread opened",
         "the hub ended the session", "the hub takes no more", "the hub does not answer", "the connection is lost", "the hub restarts", "the window is closed", "a recorder that does not listen",
@@ -121,10 +133,9 @@ cat > /dev/null; kill $b
     #[test] fn the_microphone_goes_off_however_dictation_ends() {
         let tmp = crate::tmp::dir("mic-off");
         let kids: Vec<_> = CASES.iter().enumerate().map(|(i, case)| {
-            let home = tmp.join(format!("h{i}")); let bin = home.join("bin"); std::fs::create_dir_all(&bin).unwrap(); let f = bin.join("rec");
-            std::fs::write(&f, RECORDER).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let home = tmp.join(format!("h{i}")); let f = recorder(&home); let bin = home.join("bin");
             if case.contains("does not listen") { std::fs::write(bin.join("deaf"), "").unwrap() }
-            (case, child("screens::voice_mic::tests::one_ending", &home).env("BP_MIC_CASE", case).env("BACKPLANE_VOICE_BIN", &f).spawn().unwrap())
+            (case, child("screens::voice_mic::tests::one_ending", &home).env("BP_MIC_CASE", case).env("BACKPLANE_VOICE_BIN", &f).env("BACKPLANE_PAUSE_SEEN", home.join("seen")).spawn().unwrap())
         }).collect();
         let bad: Vec<String> = kids.into_iter().filter_map(|(case, k)| { let o = k.wait_with_output().unwrap(); let e = String::from_utf8_lossy(&o.stderr).lines().filter(|l| !l.starts_with("GPUI_")).collect::<Vec<_>>().join("\n");
             let bin = tmp.join(format!("h{}", CASES.iter().position(|c| c == case).unwrap())).join("bin");
@@ -137,15 +148,7 @@ cat > /dev/null; kill $b
     #[test] #[ignore = "one case of the_microphone_goes_off_however_dictation_ends, which runs it"]
     fn one_ending() {
         let case = std::env::var("BP_MIC_CASE").unwrap(); let bin = Path::new(&std::env::var("BACKPLANE_VOICE_BIN").unwrap()).parent().unwrap().to_path_buf();
-        gpui::enable_headless_windows();
-        Application::headless().with_assets(crate::art::Assets).run(move |cx| {
-            crate::art::load_fonts(cx);
-            let window = cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| {
-                let config = hub::Config { hub: String::new(), token_file: Path::new(&std::env::var("HOME").unwrap()).join("token"), unpaired: true, paired: false, pending: false,
-                    launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
-                let mut a = Backplane::new(window, cx, config, Instant::now()); (a.pair, a.usable) = (None, true); a.selected = "t1".into(); a
-            })).unwrap();
-            cx.spawn(async move |cx| {
+        in_a_window(async move |window, cx| {
                 let timers = cx.background_executor().clone(); let wait = |ms| timers.timer(Duration::from_millis(ms));
                 let addr = stand_in(match case.as_str() { "the hub takes no more" => "409 Conflict", "the hub does not answer" => "", "the session ends while a request hangs" => "hang", _ => "200 OK" });
                 let always = case.contains("lways on") || case.starts_with("always off");
@@ -155,10 +158,10 @@ cat > /dev/null; kill $b
                     if always { a.voice_always_start(cx) } else if case.starts_with("hold") { a.voice_down(cx) } else { a.voice_press(cx) }
                 }).unwrap();
                 window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": true, "always": {"on": always}}}))).unwrap();
-                if case != "the hub refuses the start" { window.update(cx, frame(json!({"ev": "audio", "thread": "t1", "path": "/voice/in?s=k"}))).unwrap(); }
                 let ran = || std::fs::read_to_string(bin.join("pid")).is_ok_and(|p| p.ends_with('\n')); // refused at once it may be over already
                 let t0 = Instant::now(); while !ran() { assert!(t0.elapsed() < STUCK, "the recorder runs"); wait(50).await }
                 let t0 = Instant::now();
+                if case != "the hub refuses the start" { window.update(cx, frame(json!({"ev": "audio", "thread": "t1", "path": "/voice/in?s=k"}))).unwrap(); }
                 if !case.starts_with("the hub takes") && !case.starts_with("the hub does") { wait(700).await; assert!(on(&bin), "it goes on until it is stopped") }
                 if case.ends_with("hangs") { while !HANGS.load(std::sync::atomic::Ordering::SeqCst) { assert!(t0.elapsed() < STUCK, "a request comes"); wait(50).await } }
                 match case.as_str() {
@@ -182,7 +185,101 @@ cat > /dev/null; kill $b
                     window.update(cx, |a, _, _| { let v = &a.screens.voice.views["t1"]; assert!(v["on"] == false && v["bad"] == true && v["note"].as_str().unwrap().contains("did not arrive whole"), "{v}") }).unwrap();
                 }
                 println!("MIC OFF {:?}", t0.elapsed()); std::process::exit(0);
-            }).detach();
+        });
+    }
+    /// Runs `f` with the app's real window, that draws nowhere.
+    fn in_a_window(f: impl AsyncFnOnce(WindowHandle<Backplane>, &mut AsyncApp) + 'static) {
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            let window = cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| {
+                let config = hub::Config { hub: String::new(), token_file: Path::new(&std::env::var("HOME").unwrap()).join("token"), unpaired: true, paired: false, pending: false,
+                    launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
+                let mut a = Backplane::new(window, cx, config, Instant::now()); (a.pair, a.usable) = (None, true); a.selected = "t1".into(); a.status = "Connected".into(); a
+            })).unwrap();
+            cx.spawn(async move |cx| f(window, cx).await).detach();
+        });
+    }
+
+    /// Always-on with this window's recorder, step by step. `see`: what this machine shows from here on (`|`: a new line); `off`: the first look after that ends the recorder; `stays`:
+    /// the looks after that change nothing; `over`: the hub says the session has ended, and nothing was lost.
+    const PAUSES: &[(&str, &str)] = &[
+        ("the screen is locked", "see; start; on; see locked; off; over; stays off; see; on"),
+        ("another app uses the microphone", "see; start; on; see app Zoom; off; over; stays off; see; on"),
+        ("in the background, when that is set", "see; away; start; focus 1; on; focus 0; off; over; stays off; focus 1; on"),
+        ("in the background, when it is not set", "see; start; focus 1; on; focus 0; stays on"),
+        ("an app that may", "see; may zoom; start; on; see app Zoom; stays on"),
+        ("on again only when all are over", "see; start; on; see locked|app Zoom; off; over; see app Zoom; stays off; see locked; stays off; see; on"),
+        ("the hub is slow to end it", "see; start; on; see locked; off; see; stays off; over; on"),
+        ("locked before it starts", "see locked; start; stays off; see; on"),
+        ("switched off in Settings meanwhile", "see; start; on; see locked; off; over; unwanted; see; stays off"),
+        ("muted meanwhile", "see; start; on; see locked; off; over; mute; see; stays off"),
+        ("the connection is lost meanwhile", "see; start; on; see locked; off; over; lost; back; stays off; see; on"),
+        ("back at once, and it is locked", "see; start; on; see locked; lost; off; back; stays off; see; on"),
+        ("not wanted any more after a lost connection", "see; start; on; see locked; off; over; lost; see; stays off; unwanted; back unwanted; stays off"),
+        ("asked for without a connection", "see; lost; start; stays off; back; on"),
+        ("text typed before it starts", "typed see; see; start; on; said see"),
+        ("text typed while it waits for the screen", "typed see; see locked; start; stays off; typed see this; see; on; said see this"),
+        ("the lock cannot be seen", "see unseen lock; start; on; stays on; blind lock"),
+        ("locked, then the look hangs", "see; start; on; see locked; off; over; see hangs lock; stays off; blind ; see hangs lock|hangs call; stays off; see; on"),
+        ("another app, then the look hangs", "see; start; on; see app Zoom; off; over; see hangs call; stays off; blind ; see; on"),
+        ("free, then the look hangs", "see; start; on; see hangs lock|hangs call; stays on; blind ; see locked|hangs call; off"),
+        ("the look hangs from the start", "see hangs lock|hangs call; start; stays off; blind ; see hangs call; stays off; see hangs lock; on"),
+        ("only the lock hangs from the start", "see hangs lock; start; stays off; see; on"),
+    ];
+    #[test] fn always_on_pauses_for_what_happens_on_this_machine() {
+        let tmp = crate::tmp::dir("mic-pause");
+        let kids: Vec<_> = PAUSES.iter().enumerate().map(|(i, (name, _))| { let home = tmp.join(format!("h{i}")); let f = recorder(&home);
+            (name, child("screens::voice_mic::tests::one_pause", &home).env("BP_MIC_CASE", i.to_string()).env("BACKPLANE_VOICE_BIN", &f).env("BACKPLANE_PAUSE_SEEN", home.join("seen")).spawn().unwrap()) }).collect();
+        let bad: Vec<String> = kids.into_iter().filter_map(|(name, k)| { let o = k.wait_with_output().unwrap(); let e = String::from_utf8_lossy(&o.stderr).lines().filter(|l| !l.starts_with("GPUI_")).collect::<Vec<_>>().join("\n");
+            (!o.status.success() || !String::from_utf8_lossy(&o.stdout).contains("ALL STEPS")).then(|| format!("{name}: {} {e}", o.status)) }).collect();
+        assert!(bad.is_empty(), "{} of {}:\n{}", bad.len(), PAUSES.len(), bad.join("\n"));
+    }
+    #[test] #[ignore = "one case of always_on_pauses_for_what_happens_on_this_machine, which runs it"]
+    fn one_pause() {
+        let (_, steps) = PAUSES[std::env::var("BP_MIC_CASE").unwrap().parse::<usize>().unwrap()]; let seen = std::env::var("BACKPLANE_PAUSE_SEEN").unwrap(); let bin = Path::new(&std::env::var("BACKPLANE_VOICE_BIN").unwrap()).parent().unwrap().to_path_buf();
+        in_a_window(async move |window, cx| {
+            let timers = cx.background_executor().clone(); let wait = |ms| timers.timer(Duration::from_millis(ms)); let addr = stand_in("200 OK");
+            window.update(cx, |a, _, _| a.screens.attacher.target = Some(Target { addr, token: "t".into(), tls: false })).unwrap();
+            let frame = |f: serde_json::Value| move |a: &mut Backplane, _: &mut Window, cx: &mut Context<Backplane>| a.voice_frame(f, cx);
+            let always = |want: bool, running: bool, away: bool, ignore: &str| frame(json!({"ev": "always", "want": want, "running": running, "pause": {"lock": true, "call": true, "away": away, "ignore": [ignore]}}));
+            use std::sync::atomic::Ordering::SeqCst; let mut ons = 0; let (tx, mut asked) = tokio::sync::mpsc::channel(256); window.update(cx, |a, _, _| a.tx = tx).unwrap();
+            // a look that was under way may have seen what was before: the second one from here on has seen what is now. Always-on that is off looks no more
+            let looked = async |cx: &mut AsyncApp, step: &str| { let (n, t0) = (LOOKS.load(SeqCst), Instant::now());
+                while LOOKS.load(SeqCst) < n + 2 && window.update(cx, |a, _, _| a.screens.voice.always).unwrap() { assert!(t0.elapsed() < STUCK, "`{step}` in `{steps}`: nobody looks"); wait(20).await }
+                window.update(cx, |a, _, cx| { if !a.screens.voice.always { a.voice_look(cx) } a.voice_upload().as_ref().is_some_and(|u| !u.ended) }).unwrap() };
+            for step in steps.split("; ") {
+                let t0 = Instant::now(); let (what, of) = step.split_once(' ').unwrap_or((step, ""));
+                match (what, of) {
+                    ("see", _) => { let f = format!("{seen}.new"); std::fs::write(&f, of.replace('|', "\n") + "\n").unwrap(); std::fs::rename(&f, &seen).unwrap() }
+                    ("start", _) => window.update(cx, |a, _, cx| a.voice_always_start(cx)).unwrap(),
+                    ("away", _) => window.update(cx, always(true, true, true, "")).unwrap(), ("may", _) => window.update(cx, always(true, true, false, of)).unwrap(),
+                    ("focus", _) => window.update(cx, |a, _, _| a.voice_watch(of == "1")).unwrap(),
+                    ("mute", _) => window.update(cx, |a, _, cx| a.voice_always_toggle(cx)).unwrap(),
+                    ("unwanted", _) => window.update(cx, always(false, false, false, "")).unwrap(),
+                    ("lost", _) => window.update(cx, |a, _, cx| a.receive(hub::Event::Error("gone".into()), cx)).unwrap(),
+                    ("back", _) => { window.update(cx, |a, _, cx| a.receive(hub::Event::Status("Connected".into()), cx)).unwrap(); window.update(cx, always(of.is_empty(), false, false, "")).unwrap() }
+                    ("over", _) => {
+                        window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": false, "always": {"on": false}}}))).unwrap();
+                        while OVER.load(SeqCst) < ons { assert!(t0.elapsed() < STUCK, "`{step}` in `{steps}`: the upload does not end"); wait(20).await }
+                        window.update(cx, |a, _, _| { let v = &a.screens.voice.views["t1"]; assert!(v["bad"] != true && v["note"].is_null(), "a pause is no loss: {v}") }).unwrap()
+                    }
+                    ("on", _) => {
+                        while !on(&bin) { assert!(t0.elapsed() < STUCK, "`{step}` in `{steps}`: the microphone did not go on"); wait(20).await } ons += 1;
+                        window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": true, "always": {"on": true, "paused": ""}}}))).unwrap();
+                        window.update(cx, frame(json!({"ev": "audio", "thread": "t1", "path": "/voice/in?s=k"}))).unwrap(); wait(500).await
+                    }
+                    ("off", _) => { assert!(!looked(cx, step).await, "`{step}` in `{steps}`: looked, and it goes on"); while on(&bin) { assert!(t0.elapsed() < STUCK, "`{step}` in `{steps}`: the microphone is still on"); wait(20).await } }
+                    ("stays", _) => for _ in 0..3 { assert_eq!((looked(cx, step).await, on(&bin)), (of == "on", of == "on"), "`{step}` in `{steps}`") },
+                    ("typed", _) => window.update(cx, |a, _, cx| a.input.update(cx, |i, cx| i.set(of.into(), cx))).unwrap(),
+                    // what the hub is told is in the draft, and where the caret is
+                    ("said", _) => { let mut starts = vec![]; while let Ok(c) = asked.try_recv() { if let hub::Command::Rpc(m, p, _) = c { if m == "bots.voice" && p.0["op"] == "start" { starts.push((p.0["draft"].clone(), p.0["caret"].clone())) } } }
+                        assert_eq!(starts, [(json!(of), json!(of.chars().count()))], "`{step}` in `{steps}`") }
+                    ("blind", _) => window.update(cx, |a, _, _| assert_eq!(a.screens.voice.always_blind, of)).unwrap(),
+                    _ => panic!("no such step: {step}"),
+                }
+            }
+            println!("ALL STEPS"); std::process::exit(0);
         });
     }
 }
