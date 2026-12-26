@@ -375,6 +375,17 @@ mod tests {
         }
         assert!(got_v2_json && got_v2_raw, "live file-edit reload frames pushed over /far/ws");
 
+        // A picture larger than the relay's 1 MiB goes in parts: whole, before what was pushed after it, over the same socket.
+        let mut x = 1u64;
+        let big: Vec<u8> = (0..3 << 20).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+        a.hub.push_raw(owner_client, big.clone());
+        a.hub.push_raw(owner_client, vec![0xCA, 0xFE, 0x03]);
+        let mut got = vec![];
+        while got.len() < 2 {
+            if let Out::Raw(r) = tokio::time::timeout(Duration::from_secs(20), ob.recv()).await.expect("the picture comes").unwrap() { got.push(r) }
+        }
+        assert!(got[0] == big && got[1] == [0xCA, 0xFE, 0x03]);
+
         // 3. Tab switch from remote -> local drops remote sub and blocks any late stale frames
         let _ = b.hub.request(&mut c, &json!({"id": 2, "m": "kicad.watch", "p": {"kind":"board","root":"/local-proj","path":""}})).await;
         assert!(!b.hub.far_watching(client, &link), "client is no longer watching remote link");
