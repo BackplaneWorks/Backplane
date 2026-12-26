@@ -1303,4 +1303,28 @@ mod rpc_tests {
         for bad in ["","3797","x 3797 flock","0 3797 flock","2147483647 3797 flock"] {lock(bad.into());assert!(!beside("ws://127.0.0.1:3797",&token),"{bad:?}");}
         let _=std::fs::remove_dir_all(&home);
     }
+    /// The question is asked at every connect, not once: a hub started again on its port gets plain frames; a tunnel that took the port after the hub ended
+    /// (its lock file stays, naming a process that is gone) gets compressed ones, and the hub plain ones again when it is back.
+    #[test] fn whether_the_hub_is_beside_is_asked_at_every_connect() {
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let home=crate::tmp::uncreated("hub-beside-again");std::fs::create_dir_all(&home).unwrap();
+            let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let port=listener.local_addr().unwrap().port();
+            std::fs::write(home.join("token"),"test-token").unwrap();
+            let me=std::process::id();let gone=i32::MAX;
+            let config=Config{hub:format!("ws://127.0.0.1:{port}"),token_file:home.join("token"),exit_after:None,script:Some(PathBuf::new())/* a scripted window keeps no place on disk */,swatches:false,gallery:false,fonts:false,solid_demo:None,theme:None,paired:false,unpaired:false,pair_link:None,pending:false,launched:false};
+            let mut client=None;
+            for (what,lock,packed) in [("the hub",format!("{me} {port} flock\n"),false),("started again as another version",format!("{me} {port} flock 9.9.9\n"),false),
+                ("a tunnel on the port it had",format!("{gone} {port} flock\n"),true),("the hub on another port, a tunnel here",format!("{me} {} flock\n",port.wrapping_add(1)),true),("the hub is back",format!("{me} {port} flock\n"),false)] {
+                std::fs::write(home.join("hub.lock"),lock).unwrap();
+                if client.is_none() {client=Some(connect(config.clone()));}
+                let (tcp,_)=tokio::time::timeout(Duration::from_secs(20),listener.accept()).await.expect(what).unwrap();
+                let mut asked=None;
+                // refused before any greeting: the window tries again after its usual wait
+                let _=tokio_tungstenite::accept_hdr_async(tcp,|r:&tokio_tungstenite::tungstenite::handshake::server::Request,a|{asked=Some(r.uri().query().unwrap_or("").split('&').any(|p|p=="z=deflate"));Ok(a)}).await;
+                assert_eq!(asked,Some(packed),"{what}");
+            }
+            drop(client);let _=std::fs::remove_dir_all(&home);
+        });
+    }
 }
