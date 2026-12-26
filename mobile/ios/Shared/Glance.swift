@@ -153,7 +153,17 @@ enum Briefing {
     }
 
     /// Text as it should be said: no markdown, no code, no addresses or long ids, and no longer than a person will listen to.
-    static func spoken(_ text: String, max: Int = 600) -> String {
+    static func spoken(_ text: String, max: Int = Briefing.limit) -> String {
+        let all = lines(text).joined(separator: " ")
+        if all.count <= max { return all.hasSuffix(".") && !text.contains("\n") && !text.trimmingCharacters(in: .whitespaces).hasSuffix(".") ? String(all.dropLast()) : all }
+        let cut = String(all.prefix(max))
+        let end = cut.lastIndex { ends.contains($0) } ?? cut.lastIndex(of: " ") ?? cut.endIndex
+        return String(cut[..<end]) + ". " + Tr.k("surface.say.more")
+    }
+    /// The most that is said of one answer, in characters, and the marks a longer one may be cut at.
+    static let limit = 600, ends = ".!?。！？"
+    /// What is said of each line that says anything, uncut. The lines of a text's start are the first lines of the whole text's.
+    static func lines(_ text: String) -> [String] {
         var out: [String] = [], code = false
         for raw in text.components(separatedBy: .newlines) {
             var l = raw.trimmingCharacters(in: .whitespaces)
@@ -169,11 +179,7 @@ enum Briefing {
             if let e = l.last, !".!?:;。！？".contains(e) { l += "." }
             out.append(l)
         }
-        let all = out.joined(separator: " ")
-        if all.count <= max { return all.hasSuffix(".") && !text.contains("\n") && !text.trimmingCharacters(in: .whitespaces).hasSuffix(".") ? String(all.dropLast()) : all }
-        let cut = String(all.prefix(max))
-        let end = cut.lastIndex { ".!?。！？".contains($0) } ?? cut.lastIndex(of: " ") ?? cut.endIndex
-        return String(cut[..<end]) + ". " + Tr.k("surface.say.more")
+        return out
     }
 }
 
