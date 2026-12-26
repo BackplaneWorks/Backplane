@@ -114,7 +114,7 @@ fn take(b: &mut Vec<u8>) -> Result<Option<Message>> {
 }
 
 /// A shown notification, and the connection that hears of it.
-pub struct Shown { sock: UnixStream, buf: Vec<u8>, serial: u32, id: u32, server: String }
+pub struct Shown { sock: UnixStream, /** Read and not yet looked at. */ buf: Vec<u8>, /** Signals that came before an answer. */ early: Vec<Message>, serial: u32, id: u32, server: String }
 /// What a read brought: a click, and whether there is more to hear of this notification.
 #[derive(Debug, Default, PartialEq)]
 pub struct Heard { pub clicked: bool, pub closed: bool, pub lost: bool }
@@ -151,7 +151,7 @@ impl Shown {
         let mut run = Run { child: child?, talk: Some(talk) };
         let mut b = [0u8; 1];
         while b[0] != CONNECTED { let talk = run.talk.as_mut().unwrap(); left(talk, by)?; if talk.read(&mut b)? == 0 { return Err(bad("not connected")) } } // i18n-ok: not shown
-        let mut s = Self { sock: sock.into(), buf: vec![], serial: 0, id: 0, server: String::new() };
+        let mut s = Self { sock: sock.into(), buf: vec![], early: vec![], serial: 0, id: 0, server: String::new() };
         s.greet(by)?;
         let me = text(&s.ask(BUS, "Hello", "", &[], by)?.body, 0).ok_or_else(|| bad("name"))?.0; // i18n-ok: a D-Bus method
         let mut a = Out(vec![]); a.str(&me);
@@ -187,25 +187,39 @@ impl Shown {
         left(&self.sock, by)?;
         let n = self.call(to, method, sig, body)?; let mut b = [0u8; 4096];
         loop {
-            while let Some(m) = take(&mut self.buf)? { if m.reply_to == n { return if m.kind == 2 { Ok(m) } else { Err(bad(method)) } } }
+            while let Some(m) = take(&mut self.buf)? {
+                if m.reply_to == n { return if m.kind == 2 { Ok(m) } else { Err(bad(method)) } }
+                // D-Bus does not say which of the two a server sends first, and before its answer the id is not known: `heard` sorts them out
+                if m.kind == 4 { self.early.push(m); }
+            }
             left(&self.sock, by)?;
             match self.sock.read(&mut b)? { 0 => return Err(ErrorKind::UnexpectedEof.into()), k => self.buf.extend(&b[..k]) }
         }
     }
-    #[cfg(test)] pub fn stand_in() -> Self { Self { sock: UnixStream::pair().unwrap().0, buf: vec![], serial: 0, id: 0, server: String::new() } }
+    /// Notification 7 of a server that said `with` right behind its answer, and the server's end.
+    #[cfg(test)] pub fn stand_in(with: Vec<u8>) -> (Self, UnixStream) {
+        let (sock, server) = UnixStream::pair().unwrap(); sock.set_nonblocking(true).unwrap();
+        (Self { sock, buf: with, early: vec![], serial: 0, id: 7, server: ":1.2".into() }, server)
+    }
     pub fn id(&self) -> String { self.id.to_string() }
     pub fn fd(&self) -> RawFd { self.sock.as_raw_fd() }
-    /// Reads what is there (it is called when there is something).
+    /// What was read already, else what is there. To be called once after `show`, and then when there is something to read: `poll` does not know of
+    /// what came with the answer.
     pub fn read(&mut self) -> Heard {
+        let heard = self.heard(); if heard != Heard::default() { return heard }
         let mut b = [0u8; 4096];
         match self.sock.read(&mut b) {
             Ok(n) if n > 0 => self.buf.extend(&b[..n]),
             Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => return Heard::default(),
             _ => return Heard { lost: true, ..Default::default() },
         }
-        let mut heard = Heard::default();
+        self.heard()
+    }
+    /// The whole messages that were read; a part of one stays.
+    fn heard(&mut self) -> Heard {
+        let mut heard = Heard::default(); let mut early = std::mem::take(&mut self.early).into_iter();
         loop {
-            let m = match take(&mut self.buf) { Ok(Some(m)) => m, Ok(None) => return heard, Err(_) => return Heard { lost: true, ..heard } };
+            let m = match early.next().map_or_else(|| take(&mut self.buf), |m| Ok(Some(m))) { Ok(Some(m)) => m, Ok(None) => return heard, Err(_) => return Heard { lost: true, ..heard } };
             if m.kind != 4 || m.sender != self.server || word(&m.body, 0) != Some(self.id) { continue }
             match m.member.as_str() {
                 "ActionInvoked" if text(&m.body, 4).is_some_and(|(a, _)| a == "default") => heard.clicked = true, // i18n-ok: D-Bus names
@@ -222,6 +236,9 @@ fn left(s: &UnixStream, by: Instant) -> Result<()> {
     let t = by.saturating_duration_since(Instant::now()); if t.is_zero() { return Err(ErrorKind::TimedOut.into()) }
     s.set_read_timeout(Some(t))?; s.set_write_timeout(Some(t))
 }
+
+#[cfg(test)]
+pub fn signal(member: &str, from: &str, id: u32, action: Option<&str>) -> Vec<u8> { let mut o = Out(vec![]); o.u32(id); match action { Some(a) => o.str(a), None => o.u32(2) }; message(4, 50, &[(1, "o", SERVER.1), (2, "s", SERVER.0), (3, "s", member), (7, "s", from)], None, &o.0) }
 
 #[cfg(test)]
 mod tests {
@@ -248,7 +265,9 @@ mod tests {
         for i in 0..m.len() { for v in [0, 1, 0x7f, 0xff] { let mut x = m.clone(); x[i] = v; let _ = take(&mut x); } }
     }
     /// A bus and a notification server in one, for one connection. It names the process the kernel does, or `lie`; what it was asked is told.
-    fn bus(lie: Option<u32>, after: impl FnOnce(&mut UnixStream) + Send + 'static) -> (Command, mpsc::Receiver<String>) {
+    fn bus(lie: Option<u32>, after: impl FnOnce(&mut UnixStream) + Send + 'static) -> (Command, mpsc::Receiver<String>) { bus_saying(lie, vec![], vec![], after) }
+    /// The same, with `before` and `behind` in one write with the answer to Notify.
+    fn bus_saying(lie: Option<u32>, before: Vec<u8>, behind: Vec<u8>, after: impl FnOnce(&mut UnixStream) + Send + 'static) -> (Command, mpsc::Receiver<String>) {
         let d = crate::tmp::dir("notify-bus"); let l = UnixListener::bind(d.join("b")).unwrap(); let (tx, rx) = mpsc::channel(); let run = run("connects", &d.join("b"));
         std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap(); let _d = d; let mut b = vec![]; let mut c = [0u8; 1];
@@ -268,13 +287,13 @@ mod tests {
                     "Notify" => { let _ = tx.send(text(&m.body, m.body.windows(5).position(|w| w == b"title").unwrap() - 4).unwrap().0); o.u32(7); from = ":1.2"; }
                     _ => {}
                 }
-                s.write_all(&message(2, n, &[(7, "s", from)], Some(m.serial), &o.0)).unwrap();
+                let answer = message(2, n, &[(7, "s", from)], Some(m.serial), &o.0);
+                s.write_all(&if m.member == "Notify" { [&before[..], &answer, &behind].concat() } else { answer }).unwrap();
                 if m.member == "Notify" { after.take().unwrap()(&mut s); }
             }
         });
         (run, rx)
     }
-    fn signal(member: &str, from: &str, id: u32, action: Option<&str>) -> Vec<u8> { let mut o = Out(vec![]); o.u32(id); match action { Some(a) => o.str(a), None => o.u32(2) }; message(4, 50, &[(1, "o", SERVER.1), (2, "s", SERVER.0), (3, "s", member), (7, "s", from)], None, &o.0) }
     /// The short-lived run, as this test program: what libtest prints before it is passed over.
     fn run(test: &str, to: &std::path::Path) -> Command {
         let mut c = Command::new(std::env::current_exe().unwrap());
@@ -308,6 +327,18 @@ mod tests {
         assert_eq!(hear(&mut Shown::show_by(run, "title", "", LONG).unwrap()), Heard { clicked: true, closed: true, lost: false });
         let (run, _asked) = bus(None, |s| { s.shutdown(std::net::Shutdown::Both).unwrap(); });
         assert!(hear(&mut Shown::show_by(run, "title", "", LONG).unwrap()).lost);
+    }
+    #[test] fn what_comes_in_one_piece_with_the_answer_is_heard() {
+        let click = || signal("ActionInvoked", ":1.2", 7, Some("default")); let closed = || signal("NotificationClosed", ":1.2", 7, None);
+        let heard = |before, behind: Vec<u8>, after: Vec<u8>| {
+            let (run, _asked) = bus_saying(None, before, behind, move |s| { std::thread::sleep(Duration::from_millis(100)); s.write_all(&after).unwrap(); });
+            let mut s = Shown::show_by(run, "title", "", LONG).unwrap(); hear(&mut s)
+        };
+        assert_eq!(heard(vec![], [click(), closed()].concat(), vec![]), Heard { clicked: true, closed: true, lost: false }, "behind it");
+        // the end of the read in the middle of a message
+        let both = [closed(), click()].concat(); let cut = closed().len() / 2;
+        assert_eq!(heard(vec![], both[..cut].to_vec(), both[cut..].to_vec()), Heard { clicked: true, closed: true, lost: false }, "half behind it");
+        assert_eq!(heard([signal("NotificationClosed", ":1.2", 8, None), closed()].concat(), vec![], vec![]), Heard { closed: true, ..Default::default() }, "before it");
     }
     #[test] fn nothing_is_sent_when_the_bus_names_another_process() {
         let (run, asked) = bus(Some(std::process::id()), |_| {});
