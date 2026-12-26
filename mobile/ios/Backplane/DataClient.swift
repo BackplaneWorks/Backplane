@@ -292,6 +292,8 @@ final class DataClient {
     @ObservationIgnored private var subEntriesById: [String: DEntry] = [:]
     @ObservationIgnored private var subEntryIds: [String] = []
     @ObservationIgnored private var gen = 0
+    /// Counts the connections: a picture that failed is asked for again when it grows (DPictureTries)
+    private(set) var connection = 0
     @ObservationIgnored private var nextId = 1
     @ObservationIgnored private var calls: [Int: CheckedContinuation<Data, Error>] = [:]
     @ObservationIgnored private var backoff = 0.25
@@ -583,7 +585,7 @@ final class DataClient {
         olderRequests.removeAll()
         gen += 1
         let g = gen
-        conn = .connecting
+        conn = .connecting; connection += 1
         let t = wsSession.webSocketTask(with: url)
         t.maximumMessageSize = 16 << 20
         task = t

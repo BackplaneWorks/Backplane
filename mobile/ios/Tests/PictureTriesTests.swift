@@ -1,0 +1,46 @@
+import Foundation
+
+// swiftc PictureTries.swift main.swift (scripts/mobile/ios-unit-tests.sh): how often a row asks for a picture
+var wrong = 0
+func check(_ ok: Bool, _ what: String) { if !ok { wrong += 1; print("FAIL", what) } }
+
+/// The row as SwiftUI runs it: `task(id:)` starts again when the key changed, and only then.
+struct Row {
+    var tries = DPictureTries(); var ran: DPictureTries.Key?; var asked = 0
+    mutating func draw(_ id: String?, _ connection: Int, answer: Bool, connectionAtEnd: Int? = nil) {
+        var now = connection
+        for _ in 0..<20 {
+            let key = tries.key(id, now)
+            if key == ran { return }
+            ran = key
+            guard tries.due(id, now) else { continue }
+            if id != nil { asked += 1 }
+            tries.ended(id, on: now, ok: id == nil || answer)
+            now = connectionAtEnd ?? now
+        }
+        check(false, "the row never comes to rest")
+    }
+}
+
+var a = Row()
+a.draw("p", 1, answer: false); check(a.asked == 1, "asked when drawn")
+a.draw("p", 1, answer: false); check(a.asked == 1, "a lasting refusal is not asked again on the same connection")
+a.draw("p", 2, answer: false); check(a.asked == 2, "asked once on the next connection")
+a.draw("p", 2, answer: true); check(a.asked == 2, "and not again there")
+a.draw("p", 3, answer: true); check(a.asked == 3, "until it is there")
+a.draw("p", 3, answer: true); a.draw("p", 4, answer: true); check(a.asked == 3, "what is there is not asked for again")
+a.draw(nil, 4, answer: true); a.draw("p", 4, answer: true); check(a.asked == 4, "a row that went away asks when it is drawn again")
+
+var b = Row()
+b.draw("p", 1, answer: false, connectionAtEnd: 2); check(b.asked == 2, "failed after the connection had changed: asked on the new one")
+b.draw(nil, 2, answer: true); b.draw("p", 2, answer: false); check(b.asked == 3, "refused, away and back: once more")
+
+var c = Row()
+c.draw("p", 1, answer: true); c.draw("q", 1, answer: false); c.draw("q", 2, answer: true); check(c.asked == 3, "another picture in the same place")
+
+var d = DPictureTries()
+let first = d.key("p", 1)
+check(d.key("p", 2) == first, "a download under way is left alone when the connection changes")
+d.ended("p", on: 1, ok: false); check(d.key("p", 2) != first && d.due("p", 2) && !d.due("p", 1), "after a failure it follows the connection")
+
+print(wrong == 0 ? "ok" : "\(wrong) failed"); exit(wrong == 0 ? 0 : 1)

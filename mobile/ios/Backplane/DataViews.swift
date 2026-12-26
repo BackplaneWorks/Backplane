@@ -4638,11 +4638,12 @@ struct DataAttachmentImage: View {
             else if failed { Label(streamed(attachment.name), systemImage: "photo").font(.footnote).foregroundStyle(.secondary) }
             else { ProgressView().frame(width: 80, height: 80) }
         }
-        .task(id: attachment.id) {
-            if let d = await client.attachmentData(attachment.id),
-               let dec = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(d, maxPixelSize: 1400) }).value {
-                decoded = dec; data = d
-            } else { failed = true }
+        .dPictureTask(attachment.id) {
+            guard let d = await client.attachmentData(attachment.id),
+                  let dec = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(d, maxPixelSize: 1400) }).value
+            else { failed = true; return false }
+            decoded = dec; data = d
+            return true
         }
         .fullScreenCover(isPresented: $full) { if let decoded { DImageFull(image: decoded.image, data: data, animated: decoded.animated) { full = false } } }
         .accessibilityIdentifier("data.entry.image")
