@@ -523,7 +523,10 @@ impl Bar {
                     .child(crate::i18n::t("gpui.streamer.cover"))).into_any_element();
         }
         let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus)
-            .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, move |_, _, _, _| asks.drawn(ticket)).absolute().size_full())
+            .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, move |_, _, _, cx| {
+                // told when this draw is over and on the screen, not in the middle of it
+                if asks.undrawn(ticket) { cx.spawn(async move |_| asks.drawn(ticket)).detach(); }
+            }).absolute().size_full())
             .child(content)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, w, cx| {
                 w.focus(&this.bar.focus); this.bar.edit = false;

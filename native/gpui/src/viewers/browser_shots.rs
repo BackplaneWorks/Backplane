@@ -1,7 +1,7 @@
 //! How the Browser page gets the hub's pictures. The window asks "the picture after number N" (`screen.jpg?newer=N&c=<asker>`, native/host/src/term/shots.rs)
 //! and the hub answers when there is one. Left alone, the page has one question open at a time, each on a new connection and at the pace it always had; a page
 //! at rest costs an empty answer every few seconds. While the person acts on the page, and for ACTING after, questions follow at once on kept connections,
-//! and a second one is open whenever a picture downloads faster than the line's round trip: a far line then always has a picture under way, and a thin one,
+//! and on a far line a second one is open whenever a picture downloads faster than the round trip: it then always has a picture under way, and a thin one,
 //! where a second picture would only delay the first, never has two. A question follows when the pane has drawn the picture before it, so a slow window
 //! fetches only what it shows. A hub that does not know the question answers as ever (no `X-Shot`), and the page
 //! falls back to fetching when a `shot` is announced or after POLL_MS.
@@ -17,6 +17,8 @@ const ACTING: Duration = Duration::from_secs(10);
 /// A silent hub is an error after this; longer than the hub holds a question (4 s).
 const PATIENCE: Duration = Duration::from_secs(6);
 const SAMPLES: usize = 5;
+/// A round trip shorter than this (pictures come 33 ms apart) needs no second question: it would bring a picture on top of the one being drawn.
+const FAR: Duration = Duration::from_millis(15);
 
 /// What the page and its fetching threads share.
 #[derive(Default)]
@@ -37,10 +39,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.in
 fn fnv(bytes: &[u8]) -> u64 { bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
 
 impl St {
-    /// A picture downloads faster than the line's round trip: there is room for a second one on its way.
+    /// A picture downloads faster than the round trip of a far line: there is room for a second one on its way.
     fn quick(&self) -> bool {
         let mut d: Vec<Duration> = self.downs.iter().copied().collect(); d.sort();
-        matches!((d.get(d.len() / 2), self.trips.iter().min()), (Some(d), Some(t)) if d < t)
+        matches!((d.get(d.len() / 2), self.trips.iter().min()), (Some(d), Some(t)) if d < t && *t >= FAR)
     }
     fn sample(&mut self, down: Option<Duration>, trip: Duration) {
         if let Some(d) = down { self.downs.push_back(d); if self.downs.len() > SAMPLES { self.downs.pop_front(); } }
@@ -58,6 +60,8 @@ impl Asks {
         self.more.notify_all();
         drop(lock(&self.pace)); self.painted.notify_all(); // the lock: a thread between its look and its wait hears it too
     }
+    /// Whether the pane still has to say that this ticket is drawn.
+    pub(super) fn undrawn(&self, ticket: u64) -> bool { lock(&self.pace).1 < ticket }
     /// The pane drew the picture with this ticket; every one before it was drawn or replaced.
     pub(super) fn drawn(&self, ticket: u64) { let mut p = lock(&self.pace); if ticket > p.1 { p.1 = ticket; drop(p); self.painted.notify_all(); } }
     #[cfg(test)] fn open(&self) -> usize { lock(&self.lines).iter().flatten().count() }
@@ -113,13 +117,17 @@ impl Asker {
         let (msg, ticket) = match msg { Some(Ok(Some((i, _)))) => { let mut p = lock(&self.asks.pace); p.0 += 1; (Some(Ok(Some((i, p.0)))), p.0) } m => (m, 0) };
         match msg { Some(m) => self.tx.send_blocking(m).map(|_| ticket).map_err(|_| ()), None => Ok(ticket) }
     }
-    /// While the person acts: wait until the pane has drawn the picture. A window that draws nothing (hidden, stuck) gives up the wait
+    /// While the person acts: wait until the pane has drawn the picture. Replaced by a newer one before it was drawn: the other question's picture came
+    /// too close, and both wait for the same draw. This one then waits as long again, or their pictures would come in pairs from now on and half
+    /// of them would never be seen. A window that draws nothing (hidden, stuck) gives up the wait
     /// after POLL_MS, so each question goes out about once in that time and none hangs.
     fn until_drawn(&self, ticket: u64, cut: u64) {
-        let end = Instant::now() + Duration::from_millis(POLL_MS); let mut p = lock(&self.asks.pace);
-        while p.1 < ticket && self.wanted() && self.asks.cut.load(SeqCst) == cut {
+        if ticket == 0 { return }
+        let from = Instant::now(); let mut end = from + Duration::from_millis(POLL_MS); let mut p = lock(&self.asks.pace); let mut apart = false;
+        while (apart || p.1 < ticket) && self.wanted() && self.asks.cut.load(SeqCst) == cut {
             let Some(left) = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { return };
             p = self.asks.painted.wait_timeout(p, left).unwrap_or_else(|e| e.into_inner()).0;
+            if !apart && p.1 > ticket { apart = true; end = end.min(Instant::now() + from.elapsed()); }
         }
     }
     fn sample(&self, a: &Answer) { if let Some((_, trip)) = a.shot { lock(&self.asks.st).sample((a.code == 200).then_some(a.down), trip); self.asks.more.notify_all(); } }
@@ -348,18 +356,22 @@ mod tests {
         assert_eq!(super::read_answer(&mut s, Instant::now()).err().as_deref(), Some("no answer"), "half a picture is none");
     }
     #[test] fn a_window_that_draws_slowly_fetches_only_what_it_shows() {
-        // near (one question) and far (two): the page moves every 10 ms, and each draw takes the window 60 ms and shows the newest picture it has by then
+        // near (one question) and far (two): the page moves every 10 ms, and the window draws the newest picture it has, 60 ms each time
         for (trip, line) in [(0, "near"), (40, "far")] {
             let mut r = rig(true, trip, 0); if trip > 0 { r.two() } else { r.shows(9); r.asks.act(); }
             let (from, on) = (lock(&r.hub.asked).len(), Arc::new(AtomicBool::new(true))); let (hub, moves) = (r.hub.clone(), on.clone());
-            let page = std::thread::spawn(move || while moves.load(SeqCst) { hub.n.fetch_add(1, SeqCst); std::thread::sleep(ms(10)); });
+            // it rests twice: both questions are open then, and are answered one right after the other when it moves again
+            let page = std::thread::spawn(move || for i in 1.. { if !moves.load(SeqCst) { break } hub.n.fetch_add(1, SeqCst); std::thread::sleep(ms(if i == 40 || i == 150 { 250 } else { 10 })); });
             let (t, mut came, mut shown) = (Instant::now(), 0, 0);
-            while t.elapsed() < ms(2500) {
-                let mut newest = None; while let Ok(m) = r.rx.try_recv() { if let Some((_, t)) = m.unwrap() { came += 1; newest = Some(t); } }
-                if let Some(t) = newest { std::thread::sleep(ms(60)); shown += 1; r.asks.drawn(t); } else { std::thread::sleep(ms(1)); }
+            while t.elapsed() < ms(4000) {
+                let mut newest = None;
+                // a draw begins at the screen's next refresh: what comes until then is drawn with it
+                for wait in [0, 16] { if wait > 0 && newest.is_some() { std::thread::sleep(ms(wait)); } while let Ok(m) = r.rx.try_recv() { if let Some((_, t)) = m.unwrap() { came += 1; newest = Some(t); } } }
+                if let Some(d) = newest { std::thread::sleep(ms(60)); shown += 1; r.asks.drawn(d); } else { std::thread::sleep(ms(1)); }
             }
             on.store(false, SeqCst); page.join().unwrap(); let asked = lock(&r.hub.asked).len() - from;
-            assert!(shown >= 15, "{line}: {shown} shown"); assert!((came - shown) * 20 <= came, "{line}: {came} came, {shown} shown"); assert!(asked <= came + 2, "{line}: {asked} asked, {came} came");
+            assert!(shown >= 15, "{line}: {shown} shown"); assert!((came - shown) * 20 <= came + 40, /* one lost to each rest is right */ "{line}: {came} came, {shown} shown"); assert!(asked <= came + 2, "{line}: {asked} asked, {came} came");
+            assert_eq!(r.hub.most.load(SeqCst), if trip == 0 { 1 } else { 2 }, "{line}: questions at once");
         }
     }
     #[test] fn a_window_that_draws_nothing_asks_at_most_twice_in_700_ms_and_ends_at_once() {
