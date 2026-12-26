@@ -100,8 +100,10 @@ dependencies = [
  "hex",
  "httparse",
  "i_triangle",
+ "image-webp",
  "libc",
  "memchr",
+ "png",
  "prost",
  "prost-reflect",
  "pulldown-cmark",
@@ -123,6 +125,8 @@ dependencies = [
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
  "zip",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
