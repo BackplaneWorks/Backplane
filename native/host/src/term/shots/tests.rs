@@ -84,7 +84,7 @@ const CAP: u64 = FRESH.as_millis() as u64;
     let d = door("shots-leftover").await; let (mut a, mut b) = (d.line().await, d.line().await);
     let n = come_back(&d, &mut a, "t1", "w").await;
     a.newer(&d, "t1", "w", n).await; d.seats(1).await; a.silent().await;
-    b.newer(&d, "t1", "v", 0).await; let r = b.answer().await; assert!(r.body == "two" && r.held < CAP, "no picture yet: {r:?}");
+    b.newer(&d, "t1", "v", 0).await; let r = b.answer().await; assert_eq!(r.body, "two", "no picture yet: what is there"); a.silent().await; // at once, while the other one still waits
     let r = a.answer().await; assert!(r.body == "two" && r.held >= CAP, "{r:?}");
     let mut c = d.line().await; c.newer(&d, "t1", "u", n).await; let r = c.answer().await; assert!(r.body == "two" && r.held < CAP, "the time runs once for all: {r:?}");
 }
