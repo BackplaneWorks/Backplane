@@ -135,6 +135,9 @@ mod shape;
 use self::shape_plan_cache::*;
 mod shape_plan_cache;
 
+use self::shaped_words::*;
+mod shaped_words;
+
 pub use self::shape_run_cache::*;
 mod shape_run_cache;
 

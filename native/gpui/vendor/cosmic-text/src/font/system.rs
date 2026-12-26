@@ -237,6 +237,16 @@ impl FontSystem {
         self.shape_buffer.shape_plan_cache.set_limit(limit);
     }
 
+    /// How many words were shaped so far, those found again not counted (Backplane's patch, PATCH.md).
+    pub fn words_shaped(&self) -> usize {
+        self.shape_buffer.shaped_words.shaped
+    }
+
+    /// How many bytes one of the two generations of kept words may take; 0 shapes every word, as upstream does (Backplane's patch, PATCH.md).
+    pub fn set_shaped_words_limit(&mut self, bytes: usize) {
+        self.shape_buffer.shaped_words.set_limit(bytes);
+    }
+
     /// Get the locale.
     pub fn locale(&self) -> &str {
         &self.locale
@@ -250,6 +260,7 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.shape_buffer.shaped_words.clear();
         &mut self.db
     }
 
