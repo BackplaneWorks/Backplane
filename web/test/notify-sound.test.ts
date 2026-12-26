@@ -59,6 +59,13 @@ afterEach(() => { Object.assign(globalThis, saved); });
 
 const opened = () => { const p = new NotifySoundPlayer(); p.installUnlockListeners(); press(); return { p, ctx: FakeContext.all[0] }; };
 
+/** Chrome and Firefox have requestIdleCallback, WebKit has not. */
+const idleBrowser = (): Fn[] => {
+  const idle: Fn[] = [];
+  ((globalThis as Record<string, unknown>).window as Record<string, unknown>).requestIdleCallback = (fn: Fn) => { idle.push(fn); };
+  return idle;
+};
+
 describe("the notification sound's audio context", () => {
   test("sleeps while nothing plays: after the first gesture and after a sound", async () => {
     const { p, ctx } = opened();
@@ -125,23 +132,45 @@ describe("the notification sound's audio context", () => {
     expect(ctx.state).toBe("suspended");
   });
 
-  test("opened when the page is idle, not inside the first gesture; refused there, inside the next one", async () => {
-    let idle: Fn | null = null;
-    ((globalThis as Record<string, unknown>).window as Record<string, unknown>).requestIdleCallback = (fn: Fn) => { idle = fn; };
+  test("Chrome and Firefox open no context, not at the first gesture and not for a sound", async () => {
+    idleBrowser();
     const { p } = opened();
-    expect(FakeContext.all.length).toBe(0);
-    idle!(); // this browser takes no resume outside a gesture
+    p.playTest();
+    await sleep(20);
+    p.playTest();
+    await sleep(20);
+    expect([FakeContext.all.length, plain]).toEqual([0, 2]);
+  });
+
+  test("a context that a sound from before the first gesture opened there is woken when the page is idle", async () => {
+    const idle = idleBrowser();
+    const p = new NotifySoundPlayer();
+    p.installUnlockListeners();
+    p.playTest();
+    press();
+    const ctx = FakeContext.all[0];
+    expect([idle.length, ctx.state]).toEqual([1, "suspended"]);
+    FakeContext.gesture = true; // Chrome and Firefox remember that there was one
+    idle[0]();
+    await sleep(40);
+    expect([ctx.heard, plain, FakeContext.all.length]).toEqual([1, 0, 1]);
+  });
+
+  test("a browser there that refuses the element gets the context, and when it refuses that too, one inside the next gesture", async () => {
+    idleBrowser();
+    const { p } = opened();
+    (globalThis as Record<string, unknown>).Audio = class { load() {} async play() { throw new Error("NotAllowedError"); } };
+    (p as unknown as { spare: unknown }).spare = null;
     p.playTest();
     await sleep(NOTIFY_SOUND_WAKE_MS + 40);
     const ctx = FakeContext.all[0];
-    expect([ctx.heard, plain]).toEqual([0, 1]);
-    idle = null;
+    expect([ctx.state, ctx.heard]).toEqual(["suspended", 0]);
     press();
     await sleep(20);
-    expect([idle, ctx.state]).toEqual([null, "running"]);
+    expect(ctx.state).toBe("running");
     p.playTest();
     await sleep(40);
-    expect([ctx.heard, plain]).toEqual([1, 1]);
+    expect(ctx.heard).toBe(1);
   });
 
   test("a sound that cannot be loaded still lets it sleep", async () => {

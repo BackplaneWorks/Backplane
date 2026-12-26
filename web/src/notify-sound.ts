@@ -81,7 +81,9 @@ export class NeedsSoundTracker {
   }
 }
 
-/** Browser audio player backed by Web Audio API with HTMLAudioElement fallback.
+/** Browser audio player. Once the person has clicked or typed, Chrome and Firefox play the plain audio element: opening an audio context
+ * makes the page wait for the computer's audio system, on Linux measured up to 2.4 s with nothing answering. WebKit plays through a context,
+ * which it wants opened in a gesture; so does any browser that refuses the element.
  * An awake context renders silence some 290 times a second, in a hidden tab too, so it sleeps whenever nothing plays. */
 export class NotifySoundPlayer {
   private readonly tracker = new NeedsSoundTracker();
@@ -95,7 +97,7 @@ export class NotifySoundPlayer {
   private asleep = false;
   /** The browser did not wake the context without a gesture: it is never put to sleep again on this page. */
   private stayAwake = false;
-  /** The way out when the context will not play. Loaded once in a gesture: WebKit lets no other element play later without one. */
+  /** Plays instead of the context, or when that will not. Loaded once in a gesture: WebKit lets no other element play later without one. */
   private spare: HTMLAudioElement | null = null;
   private restTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -139,10 +141,10 @@ export class NotifySoundPlayer {
         const ctx = this.ensureContext();
         if (ctx) ctx.resume().then(() => { this.asleep = false; this.restSoon(); }, () => {});
       };
-      // Opening it holds the page up (some 40 ms in Chrome): not in the way of the first click or key. WebKit, which opens it at once and
-      // wants it inside the gesture, has no requestIdleCallback; a browser that refused once gets it inside the gesture too.
-      if (window.requestIdleCallback && !this.stayAwake) window.requestIdleCallback(open, { timeout: 900 });
-      else open();
+      // WebKit, which wants it inside the gesture, has no requestIdleCallback; a browser that refused once gets it inside the gesture too.
+      // The others need none, unless a sound from before this gesture opened one and waits in it.
+      if (!window.requestIdleCallback || this.stayAwake) open();
+      else if (this.ctx) window.requestIdleCallback(open, { timeout: 900 });
       window.removeEventListener("pointerdown", unlock, true);
       window.removeEventListener("keydown", unlock, true);
     };
@@ -226,7 +228,20 @@ export class NotifySoundPlayer {
     return this.loading;
   }
 
+  private async playPlain(): Promise<boolean> {
+    try {
+      const el = this.spareElement();
+      if (!el) return false;
+      if (el.currentTime > 0) el.currentTime = 0;
+      await el.play();
+      return true;
+    } catch {
+      return false; // Browser autoplay blocked before user gesture — ignore silently.
+    }
+  }
+
   private async playNow(): Promise<void> {
+    if (this.unlocked && !this.stayAwake && typeof window !== "undefined" && "requestIdleCallback" in window && await this.playPlain()) return;
     const ctx = this.ensureContext();
     if (ctx) {
       this.busy++;
@@ -250,14 +265,6 @@ export class NotifySoundPlayer {
         if (!started) this.soundDone();
       }
     }
-    try {
-      const el = this.spareElement();
-      if (el) {
-        if (el.currentTime > 0) el.currentTime = 0;
-        await el.play();
-      }
-    } catch {
-      // Browser autoplay blocked before user gesture — ignore silently.
-    }
+    await this.playPlain();
   }
 }
