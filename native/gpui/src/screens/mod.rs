@@ -6,7 +6,7 @@ pub mod asks;
 pub mod review;
 pub mod popover;
 pub mod dropdown;
-pub mod sections; pub mod sidetabs; pub mod crewbar;
+pub mod sections; pub mod rows_in_view; pub mod sidetabs; pub mod crewbar;
 pub mod find;
 pub mod navhist;
 pub mod focus;
