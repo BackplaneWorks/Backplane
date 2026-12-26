@@ -998,18 +998,29 @@ impl Backplane {
             .into_any_element()
     }
     /// The Focus pane body, cached independently from Crew animations and Projects.
-    pub(crate) fn sidebar_focus_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn sidebar_focus_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         prof!("ui.focus");
         let light = self.light();
         let searching = !crate::screens::projects::query(&self.data).is_empty();
         let sectioned = crate::screens::sections::on(&self.data);
         let mut ctl: Vec<CtlEntry> = Vec::new();
-        let mut focus_rows: Vec<AnyElement> = Vec::new();
-        if sectioned { self.section_rows(cx, light, "focus", searching, &mut focus_rows, &mut ctl); }
-        self.screens.parts.focus_ctl = ctl;
         let scroll = self.pane_scroll("focus");
+        // only the rows in view and a few more are built (screens/rows_in_view.rs): first how high all are together, then the ones for this place
+        use crate::screens::rows_in_view::{self, Rows};
+        let mut all = Rows::height_only();
+        if sectioned { self.section_rows(cx, light, "focus", searching, &mut all, &mut ctl); }
+        let total = all.height();
+        // the control inventory names every row, also those out of view; it is read only by a script run and the check runs (`all_controls`)
+        if sectioned && (self.script_total > 0 || crate::art::rects_on()) { ctl.clear(); self.section_rows(cx, light, "focus", searching, &mut Rows::all(), &mut ctl); }
+        self.screens.parts.focus_ctl = std::mem::take(&mut ctl);
+        // (not laid out yet: as high as the window)
+        let pane = match f32::from(scroll.bounds().size.height) { h if h > 0. => h, _ => f32::from(window.viewport_size().height) };
+        let mut focus_rows = Rows::in_view(-f32::from(scroll.offset().y), pane, total);
+        if sectioned { self.section_rows(cx, light, "focus", searching, &mut focus_rows, &mut ctl); }
+        let (built, focus_rows) = (focus_rows.built(), focus_rows.done());
         div().size_full().relative().flex().flex_col()
             .child(div().id("sidebar-list-focus").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pb_2().children(focus_rows))
+            .children(built.map(|b| rows_in_view::check(scroll.clone(), b, total)))
             .child(crate::screens::scrollbar::bar("sidebar-focus", crate::screens::scrollbar::Src::Handle(scroll), light))
             .into_any_element()
     }
@@ -1022,8 +1033,9 @@ impl Backplane {
         let new_here = crate::keys::new_target(&self.data, &self.selected, self.project_page.as_deref());
         let sectioned = crate::screens::sections::on(&self.data);
         let mut ctl: Vec<CtlEntry> = Vec::new();
-        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut rows = crate::screens::rows_in_view::Rows::all();
         if sectioned { self.section_rows(cx, light, "projects", searching, &mut rows, &mut ctl); }
+        let mut rows = rows.done();
         // the Search field's words match no name: one dim line in place of the list
         rows.extend(crate::screens::projects::nomatch(light, &self.data));
         // what follows is the Projects pane's too (an older hub's lists, the chats with no project)
