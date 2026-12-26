@@ -2124,7 +2124,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             for _ in 0..40 {
                 let found = {
                     let g = hub.model().await;
-                    g.projects.iter().find(|(_, x)| !x.removed && (x.root == want || x.root == path)).map(|(id, _)| (id.clone(), capture_projects(&g)))
+                    crate::files::threadpath::root_at(g.projects.iter().filter(|(_, x)| !x.removed).map(|(id, x)| (id, x.root.as_str())), &[&want, path], cfg!(windows)).map(|id| (id.clone(), capture_projects(&g)))
                 };
                 if let Some((id, projs)) = found {
                     if let Some(v) = project_json_from_snap(&projs, &id, &HashMap::new()) { return Ok(json!({"project":v})) }

@@ -3,6 +3,7 @@
 //! with the person's own git and gh credentials and SSH agent (no token ever passes through a client or a chat). When it is done the folder
 //! is added as a project (`project.add`), a KiCad or Altium project inside is found (`.backplane.json` set when there are several), and,
 //! when asked, the first thread is made. Every change of a job reaches the views (`bump_views`) and the data/1 clients (`{"t":"clone"}`).
+use crate::files::threadpath::{path_eq, root_at};
 use crate::hub::Hub;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -140,22 +141,6 @@ fn tilde_in(p: &str, home: &str, win: bool) -> String {
         _ => p_s,
     }
 }
-fn norm_path(p: &str, win: bool) -> String {
-    let s = if win { p.replace('\\', "/") } else { p.to_string() };
-    if s.is_empty() { return String::new() }
-    let prefix = if win && s.starts_with("//") { "//" } else if s.starts_with('/') { "/" } else { "" };
-    let parts: Vec<&str> = s[prefix.len()..].split('/').filter(|seg| !seg.is_empty() && *seg != ".").collect();
-    if parts.is_empty() { return prefix.to_string() }
-    if win && prefix.is_empty() && parts.len() == 1 && parts[0].len() == 2 && parts[0].as_bytes()[0].is_ascii_alphabetic() && parts[0].as_bytes()[1] == b':' && s.contains(":/") {
-        return format!("{}/", parts[0]);
-    }
-    format!("{prefix}{}", parts.join("/"))
-}
-fn path_eq_in(a: &str, b: &str, win: bool) -> bool {
-    let (a, b) = (norm_path(a, win), norm_path(b, win));
-    if win { a.eq_ignore_ascii_case(&b) } else { a == b }
-}
-fn path_eq(a: &str, b: &str) -> bool { path_eq_in(a, b, cfg!(windows)) }
 /// Canonicalize the deepest existing ancestor of `p` and append any non-existent tail (handles 8.3 short paths, symlinks/junctions, and `.` segments before a clone creates its target folder).
 fn canon_dest(p: &Path) -> String {
     let mut tail: Vec<std::ffi::OsString> = vec![];
@@ -574,13 +559,11 @@ async fn add(hub: &Arc<Hub>, dest: &Path, thread: bool, text: &str) -> Result<(S
     let r = hub.request_here(&mut c, &json!({"id": 0, "m": "project.add", "p": {"path": path, "starter": thread}})).await.into_iter().find(|v| v["t"] == "reply").unwrap_or(Value::Null);
     let want = crate::plat::fs::canonicalize(&path).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| path.clone());
     let th = r["thread"].as_str().unwrap_or("").to_string();
-    let exact_eq = |a: &str, b: &str| norm_path(a, cfg!(windows)) == norm_path(b, cfg!(windows));
     let find_in = |g: &crate::model::Model, th: &str| -> Option<String> {
         if !th.is_empty() {
             if let Some(t) = g.threads.get(th).filter(|t| !t.project.is_empty()) { return Some(t.project.clone()) }
         }
-        g.projects.iter().find(|(_, x)| !x.removed && (exact_eq(&x.root, &want) || exact_eq(&x.root, &path))).map(|(id, _)| id.clone())
-            .or_else(|| g.projects.iter().find(|(_, x)| !x.removed && (path_eq(&x.root, &want) || path_eq(&x.root, &path))).map(|(id, _)| id.clone()))
+        root_at(g.projects.iter().filter(|(_, x)| !x.removed).map(|(id, x)| (id, x.root.as_str())), &[&want, &path], cfg!(windows)).cloned()
     };
     let find_canon = |roots: Vec<(String, String)>, want: String| -> Option<String> {
         roots.into_iter().find_map(|(id, root)| {

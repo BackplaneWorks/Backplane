@@ -2669,11 +2669,9 @@ pub fn show_want(kind: &str, shown: &str, root: &str, d: &ShowDefaults) -> ShowW
 /// the one `want` names: the page, and its source compared whole (a key with no path is the project's own file, resolved to its name first). Already
 /// showing counts. A report with no page, no key or an empty one never matches a page that has a source; only Browser and Review, and Files with no
 /// folder named, match by page alone.
-/// A path in one shape for comparing: `/` for `\`, no trailing `/`.
-fn norm_path(p: &str) -> String { p.replace('\\', "/").trim_end_matches('/').to_string() }
 /// Two paths name the same file as the hub compares them: the same text in one separator shape, and on Windows without regard to case (the project's own file
 /// comes from the platform's `Path::join`, a path an agent names or the viewer draws may come with `/`). (From #1473, the agent-show lane's.)
-fn path_eq(a: &str, b: &str) -> bool { let (a, b) = (norm_path(a), norm_path(b)); if cfg!(windows) { a.eq_ignore_ascii_case(&b) } else { a == b } }
+fn path_eq(a: &str, b: &str) -> bool { crate::files::threadpath::path_eq(&a.replace('\\', "/"), &b.replace('\\', "/")) }
 pub fn show_settled(want: &ShowWant, report: &Value, d: &ShowDefaults) -> bool { show_settled_with(want, report, d, None) }
 /// `show_settled`, with the board and schematic the session resolved a Split show to (else the board asked and its sibling).
 pub fn show_settled_with(want: &ShowWant, report: &Value, d: &ShowDefaults, resolved: Option<&(String, String)>) -> bool {

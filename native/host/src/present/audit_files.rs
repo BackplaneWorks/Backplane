@@ -3,6 +3,7 @@
 #[path="../files/dir.rs"] pub mod dir;
 #[path="../files/ops.rs"] pub mod ops;
 #[path="../files/mimg.rs"] pub mod mimg;
+#[path="../files/threadpath.rs"] #[allow(dead_code)] pub mod threadpath;
 /// The audit serves no files: no message names a file it links.
 pub mod share {
     pub struct NonblockingLinkableGuard;
