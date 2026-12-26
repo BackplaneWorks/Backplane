@@ -49,6 +49,7 @@ pub async fn changed(hub: &Arc<Hub>) { let o = offer_now(hub).await; hub.push_al
 async fn push_project(hub: &Arc<Hub>, project: &str) -> Result<Value, String> {
     let root = { let m = hub.model().await; m.projects.get(project).filter(|p| !p.removed).map(|p| p.root.clone()) }.ok_or("unknown project")?;
     let (top, branch) = crate::files::kicad::canonical::main_branch(&root).await.ok_or("the project's folder is not a git checkout on a branch")?;
+    crate::wire::beside::network().await;
     let to = crate::files::kicad::canonical::push_upstream(&top, &branch).await;
     if to.is_empty() { return Err(format!("{branch} has no upstream to push to")) }
     if let Some(why) = to.strip_prefix("not pushed: ") { return Err(format!("not pushed: {why}")) }

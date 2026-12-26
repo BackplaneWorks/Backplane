@@ -26,7 +26,7 @@ enum Kind {
 }
 use Kind::*;
 const LIST: &[(&str, Kind)] = &[
-    ("git.act", Write), ("git.hunk", Write), ("git.revert", Write),
+    ("git.act", Write), ("git.hunk", Write), ("git.revert", Write), ("project.push", Write),
     ("review.checks", Side), // runs the project's own checks in its folder, and may ask the person
     ("onboard.connect", Side), // the account it makes and signs in
     ("git.status", Repo), ("git.diff", Repo), ("git.review", Repo), ("history.refs", Repo), ("history.resolve", Repo), ("history.steps", Repo), ("files.git", Repo), ("files.list", Repo),
@@ -120,8 +120,9 @@ impl Beside {
             tokio::select! { p = self.places.clone().acquire_owned() => match p { Ok(p) => break p, Err(_) => return all }, Some((f, _)) = self.late.recv() => all.extend(f) }
         };
         if self.places.available_permits() == MOST - 1 { self.left = HERE } // nothing else is unfinished
-        let push = m == "git.act" && matches!(p["action"].as_str(), Some("push" | "create_pr" | "commit_push" | "commit_push_pr"));
-        let pushes = self.open.iter().filter(|o| push && o.push && !o.apart(thread, project)).map(|o| o.net.clone()).collect();
+        let push = m == "project.push" || m == "git.act" && matches!(p["action"].as_str(), Some("push" | "create_pr" | "commit_push" | "commit_push_pr"));
+        // of one thread: a pull request right behind a push finds the branch. All others go by `git::push_lock`, which a hanging push of another repository does not hold
+        let pushes = self.open.iter().filter(|o| push && o.push && o.thread == thread && o.project == project).map(|o| o.net.clone()).collect();
         let ((end_tx, end), (net_tx, net)) = (watch::channel(()), watch::channel(()));
         self.open.push(Open { m, kind, thread: thread.into(), project: project.into(), push, end, net });
         let (answer, mut here) = oneshot::channel();

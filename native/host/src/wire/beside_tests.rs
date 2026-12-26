@@ -22,7 +22,7 @@ impl crate::api::RpcHandler for Rpc {
             let lock = p["index"].as_str(); if let Some(l) = lock { std::fs::write(l, "").unwrap() } // as git does while it refreshes the index
             if p["gate"] == true { f.gate(n).await }
             if let Some(l) = lock { std::fs::remove_file(l).unwrap() }
-            if let Some(d) = p["commit"].as_str() { let said = crate::files::git::act(d, "commit", "m", "", "").await; f.note(format!("{n}:{said}")) }
+            if let Some(d) = p["commit"].as_str() { let said = crate::files::git::act(d, p["action"].as_str().unwrap_or("commit"), "m", "", "").await; f.note(format!("{n}:{said}")) }
             if let Some(ms) = p["ms"].as_u64() { tokio::time::sleep(Duration::from_millis(ms)).await }
             f.note(format!("{n}-")); vec![json!({"t":"reply","id":id,"ok":true,"big":"x".repeat(p["big"].as_u64().unwrap_or(0) as usize)})]
         })
@@ -54,7 +54,7 @@ impl T {
 /// A request is added here only after it was read what it writes: everything not named runs in the loop, in the order asked.
 #[test] fn the_requests_that_run_beside_the_loop() {
     let of = |k: Kind| LIST.iter().filter(|l| l.1 == k).map(|l| l.0).collect::<Vec<_>>().join(" ");
-    assert_eq!(of(Write), "git.act git.hunk git.revert");
+    assert_eq!(of(Write), "git.act git.hunk git.revert project.push");
     assert_eq!(of(Side), "review.checks onboard.connect");
     assert_eq!(of(Repo), "git.status git.diff git.review history.refs history.resolve history.steps files.git files.list");
     assert_eq!(of(Read), "files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck thread.btw");
@@ -222,4 +222,55 @@ impl T {
         while got.len() < 2 { let Message::Binary(b) = tokio::time::timeout(Duration::from_secs(30), rx.next()).await.expect("no answer").unwrap().unwrap() else { continue }; let v = cbor::decode(&b).unwrap(); if v["t"] == "reply" { got.push(v["id"].as_u64().unwrap()); t.f.open(1) } }
         assert_eq!(got, [first, 3 - first], "late: {late:?}");
     }
+}
+/// A repository with a server beside it. While `hold` is there the server keeps every push; it writes a `+` when one comes and a `-` when it lets it go.
+struct Served { d: crate::plat::tmp::TempStr, up: crate::plat::tmp::TempStr }
+async fn git(d: &str, a: &[&str]) -> String { let r = crate::files::git::proc("git", a, d, &[]).await; assert_eq!(r.code, 0, "{a:?}: {}", r.out); r.out.trim().to_string() }
+async fn served(name: &str) -> Served {
+    let (d, up) = (crate::plat::tmp::dir_str(name), crate::plat::tmp::dir_str(&format!("{name}-up"))); let u = up.replace('\\', "/");
+    git(&up, &["init", "-q", "--bare", "-b", "main"]).await;
+    for a in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"], &["commit", "-q", "--allow-empty", "-m", "0"], &["remote", "add", "origin", &u], &["push", "-q", "-u", "origin", "main"], &["commit", "-q", "--allow-empty", "-m", "1"]] { git(&d, a).await; }
+    let hook = format!("{u}/hooks/pre-receive"); std::fs::create_dir_all(format!("{u}/hooks")).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\nprintf + >> '{u}/log'\nwhile [ -f '{u}/hold' ]; do sleep 0.05; done\nprintf - >> '{u}/log'\n")).unwrap();
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    std::fs::write(format!("{u}/hold"), "").unwrap();
+    Served { d, up }
+}
+impl Served {
+    fn log(&self) -> String { std::fs::read_to_string(format!("{}/log", &*self.up)).unwrap_or_default() }
+    async fn came(&self) { for _ in 0..3000 { if self.log().contains('+') { return } tokio::time::sleep(Duration::from_millis(10)).await } panic!("no push came") }
+    fn let_go(&self) { std::fs::remove_file(format!("{}/hold", &*self.up)).unwrap() }
+    /// Everything is on the server, and no push came while another was there.
+    async fn sound(&self) { assert!(!self.log().contains("++"), "two pushes at once: {}", self.log()); assert_eq!(git(&self.d, &["rev-parse", "main"]).await, git(&self.up, &["rev-parse", "main"]).await); }
+}
+/// Two threads of one folder, one in a worktree and the push after a turn, all while the server keeps the first: the server would refuse the others. Another repository's push and
+/// what only commits do not wait for it.
+#[tokio::test] async fn pushes_of_one_repository_go_one_after_the_other() {
+    let soon = Duration::from_secs(20);
+    let mut t = t("beside-pushes").await; let (r, other) = (served("beside-pushes-a").await, served("beside-pushes-b").await); other.let_go();
+    let act = |th: &str, a: &str, d: &str| json!({"thread":th,"action":a,"commit":d});
+    t.ask(1, "git.act", act("t1", "push", &r.d)).await; r.came().await;
+    std::fs::create_dir_all(format!("{}/boards/main", &*r.d)).unwrap(); std::fs::write(format!("{}/boards/main/main.kicad_pcb", &*r.d), "(pcb)").unwrap();
+    let d = r.d.to_string(); let auto = tokio::spawn(async move { crate::files::kicad::canonical::commit_design(&d, "", &[], true, false).await });
+    for _ in 0..1000 { if git(&r.d, &["rev-list", "--count", "main"]).await == "3" { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    std::fs::write(format!("{}/b", &*r.d), "b").unwrap(); t.ask(2, "git.act", act("t2", "commit_push", &r.d)).await;
+    t.ask(3, "git.act", act("t3", "push", &other.d)).await;
+    std::fs::write(format!("{}/c", &*r.d), "c").unwrap(); t.ask(4, "git.act", act("t4", "commit", &r.d)).await;
+    let mut done = tokio::time::timeout(soon, t.answers(2)).await.expect("they wait for the push"); done.sort(); assert_eq!(done, [3, 4], "{}", t.f.log()); other.sound().await;
+    let wt = crate::plat::tmp::dir_str("beside-pushes-w"); let w = format!("{}/w", &*wt); git(&r.d, &["worktree", "add", "-q", "-b", "w", &w]).await; t.ask(5, "git.act", act("t5", "push", &w)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await; assert_eq!(r.log(), "+", "two pushes at the server at once");
+    drop(tokio::time::timeout(soon, crate::files::snapshot::repo_lock(&r.d)).await.expect("the push after a turn holds the snapshots"));
+    r.let_go(); t.answers(5).await; let rec = auto.await.unwrap().unwrap();
+    assert!(!t.f.log().contains("error"), "{}", t.f.log()); assert_eq!(rec.pushed, "origin/main"); r.sound().await;
+}
+/// The project page's Push goes behind a thread's push of the same repository, and the window goes on.
+#[tokio::test] async fn a_projects_push_goes_behind_a_threads_push() {
+    let mut t = t("beside-project-push").await; let r = served("beside-project-push-a").await;
+    t.hub.register_rpc(Arc::new(crate::settings::autopush::AutoPushRpc));
+    t.hub.commit_many(&[json!({"$":"ProjectCreated","id":"p1","title":"p","root":&*r.d,"at":1700000000})]).await.unwrap();
+    t.ask(1, "git.act", json!({"thread":"t1","action":"push","commit":&*r.d})).await; r.came().await; git(&r.d, &["commit", "-q", "--allow-empty", "-m", "2"]).await;
+    tokio::time::timeout(Duration::from_secs(20), async { t.ask(2, "project.push", json!({"project":"p1"})).await; t.ask(3, "files.save", json!({"project":"p1"})).await }).await.expect("the window stands still");
+    assert_eq!(t.answers(1).await, [3]);
+    tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!(r.log(), "+", "two pushes at the server at once");
+    r.let_go(); let mut got = { t.answers(3).await; t.got.clone() }; got.sort(); assert_eq!(got, [(1, true), (2, true), (3, true)]); assert!(!t.f.log().contains("error"), "{}", t.f.log()); r.sound().await;
 }
