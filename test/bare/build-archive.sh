@@ -24,7 +24,7 @@ R=$(dirname "$(find "$T/gpui/$PROFILE/build" -path '*cef-dll-sys*' -name libcef.
 [ -f "$R/libcef.so" ] || { echo "no CEF runtime in the build" >&2; exit 1; }
 "$SRC/scripts/cef-runtime-files.sh" "$R" "$d" linux
 # the client's generated assets: this commit's source assets over the release's (icons.json and the cat rigs are generated, the release has them)
-cp -r "$SRC/assets/." "$d/assets/"
+"$SRC/scripts/stage-assets.sh" "$SRC/assets" "$d"
 cat "$SRC/COMMIT" > "$d/COMMIT" 2>/dev/null || true
 printf 'Rust programs, assets and CEF from %s (profile %s); backplane-browser, backplane-step2glb, kistack, licenses from %s\n' "$(cat "$d/COMMIT")" "$PROFILE" "$(basename "$BASE")" > "$d/OVERLAY"
 name=backplane-$TAG-linux-x64-native.tar.gz
