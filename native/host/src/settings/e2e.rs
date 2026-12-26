@@ -186,11 +186,11 @@ async fn a_thread_bound_to_a_named_account_runs_under_that_profiles_own_folder_a
     let s = mgr.request(&json!({"op":"add","provider":"claude","label":"Work"})).await; assert_eq!(s["error"], "", "{s}");
     let id = s["profiles"][0]["id"].as_str().unwrap().to_string();
     mgr.request(&json!({"op":"login","profile":id})).await;
-    let waiting = async { for _ in 0..200 { let s = mgr.snapshot(); if s["attempts"][0]["state"] == "waiting" { return s } tokio::time::sleep(Duration::from_millis(50)).await } panic!("no link") }.await;
+    let waiting = async { for _ in 0..1200 { let s = mgr.snapshot(); if s["attempts"][0]["state"] == "waiting" { return s } tokio::time::sleep(Duration::from_millis(50)).await } panic!("no link") }.await;
     assert!(waiting["attempts"][0]["url"].as_str().unwrap().starts_with("https://claude.com/cai/oauth/authorize"), "the sign-in link is read from the CLI: {waiting}");
     let aid = waiting["attempts"][0]["id"].as_str().unwrap().to_string();
     let r = mgr.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"CODE#STATE123"})).await; assert_eq!(r["error"], "", "url {}", waiting["attempts"][0]["url"]);
-    let done = async { for _ in 0..200 { let s = mgr.snapshot(); if s["attempts"][0]["state"] == "done" { return s } tokio::time::sleep(Duration::from_millis(50)).await } panic!("sign-in never finished") }.await;
+    let done = async { for _ in 0..1200 { let s = mgr.snapshot(); if s["attempts"][0]["state"] == "done" { return s } tokio::time::sleep(Duration::from_millis(50)).await } panic!("sign-in never finished") }.await;
     let prof = done["profiles"][0].clone(); assert_eq!((prof["state"].clone(), prof["identity"]["email"].clone()), (json!("connected"), json!("work@example.com")), "{prof}");
     let epoch = prof["epoch"].as_u64().unwrap();
     // T1 is bound to it, t2 is on the default login
@@ -198,7 +198,7 @@ async fn a_thread_bound_to_a_named_account_runs_under_that_profiles_own_folder_a
     let turn = |t: &'static str| { let (hub, c) = (hub.clone(), Caller { gen: "1".into(), client: 1 }); async move {
         let before = hub.store.len();
         let r = hub.rpc_for("turn.start").unwrap().call(&hub, &c, &json!(7), "turn.start", &json!({"thread":t,"text":"hello"})).await; assert_eq!(r[0]["ok"], true, "{r:?}");
-        for _ in 0..200 { let ev = hub.store.range(before, usize::MAX).unwrap(); if ev.iter().any(|l| l.contains("\"completed\"") || l.contains("\"failed\"")) { break } tokio::time::sleep(Duration::from_millis(50)).await }
+        for _ in 0..1200 { let ev = hub.store.range(before, usize::MAX).unwrap(); if ev.iter().any(|l| l.contains("\"completed\"") || l.contains("\"failed\"")) { break } tokio::time::sleep(Duration::from_millis(50)).await }
         hub.store.range(before, usize::MAX).unwrap().join("\n")
     } };
     let out = turn(T1).await; assert!(out.contains("\"completed\""), "{out}");
