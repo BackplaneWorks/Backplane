@@ -4,7 +4,8 @@
 //! by RPC (the list):
 //! - `kicad.checks.watch {project}`: the project's checks are kept live while some client asks at least every WATCH_MS; answers the summary.
 //! - `kicad.checks.run {project, source?: "drc"|"erc", full?}`: run now (the Run button); `full` with the library checks too, which
-//!   the background runs leave out (findings::library_rule), under the same memory guard with its own measured peak.
+//!   the background runs leave out (findings::library_rule), under the same memory guard with its own measured peak. A run asked for
+//!   does not wait for a kicad-cli this hub did not start; a background run does (findings::machine_guard).
 //! - `kicad.checks.list {project, source?, severity?, rule?, q?, offset?, limit?, rows?}`: {summary, total, findings: [...]}, errors first
 //!   (`rows`: the panel's small rows, findings::row_json).
 //! - The management panel "Checks" (kicad/mgmt.rs): info `mgmt.checks.<digest>`, the summary with `badge`, `total` and `groups`.
@@ -521,7 +522,7 @@ fn src_json(p: &Proj, s: &str, now: u64) -> Value {
     json!({"state": st, "reason": reason, "running": running, "asked": x.sched.demand, "fraction": fraction, "in_editor": x.in_editor, "unsaved": x.in_editor && x.unsaved, "behind": x.behind,
         "counts": counts.to_json(), "untrusted": s == "drc" && untrusted(p) > 0, "at": x.at, "took_ms": x.took, "rev": x.sched.ran_rev, "has_result": x.had, "peak_mb": x.peak_mb, "full": x.full, "full_next": x.full_next, "ran_on": x.ran_on, "note": if x.in_editor { super::edchecks::NOTE } else if x.full { "" } else { fd::LIBRARY_NOTE }})
 }
-/// none (no result yet), running, deferred (a run waits for memory or another heavy KiCad job), fresh (the result is of the design on
+/// none (no result yet), running, deferred (a run waits for memory, a heavy job in KiCad or, when nobody asked for it, another kicad-cli), fresh (the result is of the design on
 /// disk), stale (the design changed since), failed.
 fn state_word(x: &Src) -> &'static str {
     if x.sched.running_since > 0 { "running" } else if !x.deferred.is_empty() { "deferred" } else if x.state == "failed" { "failed" } else if !x.had { "none" } else if x.editor_stale || (x.sched.ran_rev != x.sched.disk_rev && !x.sched.disk_rev.is_empty()) { "stale" } else { "fresh" }
@@ -653,7 +654,7 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
         fs.extend(gerber_findings(&set, &places, older));
         let _ = set_findings(hub, &board, "gerbers", fs, json!({"label": "Gerbers vs board"})).await;
     }
-    let (free, heavy, busy) = tokio::task::spawn_blocking(|| (free_mb(), heavy_job(), busy_now())).await.unwrap_or_default();
+    let (free, heavy, other_cli, busy) = tokio::task::spawn_blocking(|| (free_mb(), heavy_job(), other_cli(), busy_now())).await.unwrap_or_default();
     let remote = remote_ready(hub).await;
     for (pro, files) in pros {
         let f2 = files.clone();
@@ -675,7 +676,7 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
                 let rev = if s == "drc" { &drc_rev } else { &erc_rev };
                 let x = p.src(s);
                 if x.saw(rev, now) { changed = true }
-                x.sched.agent_since = agent; x.sched.person_at = person; x.sched.free_mb = free; x.sched.heavy = heavy.clone();
+                x.sched.agent_since = agent; x.sched.person_at = person; x.sched.free_mb = free; x.sched.heavy = heavy.clone(); x.sched.other_cli = other_cli;
                 if x.sched.demand && !requested { continue }
                 let next = fd::next_ignoring_machine(now, &x.sched, ready && !x.saved_next);
                 let in_editor = next == Do::RunEditor;
@@ -1276,18 +1277,20 @@ fn rss_peak_mb(pid: u32) -> u64 {
     if pid == 0 { return 0 }
     std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|t| t.lines().find(|l| l.starts_with("VmHWM:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()).map_or(0, |kb| kb / 1024)
 }
-/// Another heavy KiCad job on this machine, in words ("" none): a long job in an open KiCad (a DRC, a zone fill, a load), or a
-/// kicad-cli this hub did not start (an agent's export, a release's checks). Linux reads /proc; elsewhere only the open KiCad's jobs.
+/// A long job in an open KiCad (a DRC, a zone fill, a load), in words ("" none).
 fn heavy_job() -> String {
-    if let Some(t) = super::progress::running().into_iter().next() { return if t.is_empty() { "a job in KiCad".into() } else { format!("{t} in KiCad") } }
+    super::progress::running().into_iter().next().map_or(String::new(), |t| if t.is_empty() { "a job in KiCad".into() } else { format!("{t} in KiCad") })
+}
+/// A test says whether one runs (1 yes, 2 no), whatever else is on the computer; 0: looked for.
+#[cfg(test)] pub static PRETEND_OTHER_CLI: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Whether a kicad-cli runs on this machine that is not one of these checks (an agent's export, a release's checks, anybody's). Linux
+/// reads /proc; elsewhere it is not known.
+fn other_cli() -> bool {
+    #[cfg(test)] match PRETEND_OTHER_CLI.load(std::sync::atomic::Ordering::SeqCst) { 0 => {} n => return n == 1 }
     let mine: Vec<u32> = OURS.get_or_init(Default::default).lock().unwrap().clone();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return String::new() };
-    for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        if mine.contains(&pid) { continue }
-        if std::fs::read_to_string(format!("/proc/{pid}/comm")).map_or(false, |c| c.trim() == "kicad-cli") { return "another kicad-cli".into() }
-    }
-    String::new()
+    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
+    rd.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .any(|pid| !mine.contains(&pid) && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "kicad-cli"))
 }
 /// systemd would not make a scope here once: every run after goes without one.
 static NO_SCOPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

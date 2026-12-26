@@ -360,9 +360,10 @@ pub struct Sched {
     /// memory available now (MB; 0 unknown: this platform cannot say), what a run is expected to take at its peak (MB)
     pub free_mb: u64,
     pub need_mb: u64,
-    /// another heavy KiCad job running on this machine now, in words ("" none): a DRC or zone fill in the open KiCad, a kicad-cli
-    /// that is not ours
+    /// a heavy job in the open KiCad now, in words ("" none): a DRC, a zone fill, a load
     pub heavy: String,
+    /// a kicad-cli that is not one of our checks runs on this machine
+    pub other_cli: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do { Nothing, Wait(u64), Run, RunEditor, Cancel, /** not now, for this reason; look again in ms */ Defer(String, u64) }
@@ -399,9 +400,11 @@ pub const MAX_AT_ONCE: usize = 2;
 pub fn admit(free_mb: u64, running: &[u64], need: u64) -> bool {
     running.len() < MAX_AT_ONCE && (free_mb == 0 || free_mb >= running.iter().sum::<u64>() + need + MEM_MARGIN_MB)
 }
-/// Why a run must wait for the machine ("" when it may go): too little memory free for its expected peak, or another heavy KiCad job.
+/// Why a run must wait for the machine ("" when it may go): too little memory free for its expected peak, a heavy job in the open KiCad,
+/// or, for a run nobody asked for, another kicad-cli. One asked for (`demand`) goes beside that: it could be anybody's, and never end.
 pub fn machine_guard(s: &Sched) -> String {
     if !s.heavy.is_empty() { return format!("deferred: {} is running", s.heavy) }
+    if s.other_cli && !s.demand { return "deferred: another kicad-cli is running".into() }
     if s.free_mb > 0 && s.free_mb < s.need_mb + MEM_MARGIN_MB { return format!("deferred: low memory ({} MB free, needs about {} MB)", s.free_mb, s.need_mb) }
     String::new()
 }
@@ -410,7 +413,7 @@ pub fn machine_guard(s: &Sched) -> String {
 /// for DEBOUNCE_MS, the person has not touched KiCad for QUIET_MS and no agent turn holds the document (or it has held it for
 /// AGENT_MAX_MS); Run at once on demand. A run of a revision that is no longer the one on disk is cancelled (a newer save arrived);
 /// never two runs of one check at once. Wait(ms) is when to look again. A run that may go is still Deferred while the machine cannot
-/// take it (machine_guard), on demand too.
+/// take it (machine_guard), on demand too (only another kicad-cli does not hold back a run asked for).
 pub fn next(now: u64, s: &Sched) -> Do {
     match next_ignoring_machine(now, s, false) {
         Do::Run => { let why = machine_guard(s); if why.is_empty() { Do::Run } else { Do::Defer(why, DEFER_MS) } }
@@ -460,6 +463,20 @@ pub fn chip(drc: Option<(&str, Counts, bool)>, erc: Option<(&str, Counts, bool)>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn another_kicad_cli_holds_back_only_a_run_nobody_asked_for() {
+        let s = |demand, other_cli, heavy: &str, free_mb| Sched { demand, other_cli, heavy: heavy.into(), free_mb, need_mb: 500, disk_rev: "b".into(), ran_rev: "a".into(), ..Default::default() };
+        let now = 100 * AGENT_MAX_MS; let put_off = |x: &Sched| match next(now, x) { Do::Defer(why, _) => why, Do::Run => String::new(), d => panic!("{d:?}") };
+        assert_eq!(put_off(&s(false, true, "", 0)), "deferred: another kicad-cli is running");
+        assert_eq!(put_off(&s(true, true, "", 0)), "", "asked for: it runs beside it");
+        // what holds back both: a heavy job in the open KiCad, and too little memory
+        for demand in [false, true] {
+            assert_eq!(put_off(&s(demand, false, "", 0)), "");
+            assert_eq!(put_off(&s(demand, true, "a job in KiCad", 0)), "deferred: a job in KiCad is running");
+            assert!(put_off(&s(demand, false, "", 500 + MEM_MARGIN_MB - 1)).starts_with("deferred: low memory"));
+        }
+        assert!(put_off(&s(true, true, "", 500 + MEM_MARGIN_MB - 1)).starts_with("deferred: low memory"));
+        assert!(!admit(0, &[500; MAX_AT_ONCE], 500), "and no more at once than the hub's own limit");
+    }
     const DRC: &str = r#"{"coordinate_units":"mm","violations":[
       {"description":"Clearance violation (netclass 'Ground' clearance 0.1000 mm; actual 0.0250 mm)","items":[{"description":"Micro via [GND] on F.Cu - In1.Cu","pos":{"x":103.5,"y":131.5},"uuid":"25be"},{"description":"Pad 1 [/SHPHLD] of SW3 on F.Cu","pos":{"x":103.725,"y":132.175},"uuid":"b3a2"}],"severity":"error","type":"clearance"},
       {"description":"Courtyards overlap","items":[{"description":"Footprint C76","uuid":"c76"},{"description":"Footprint U3","uuid":"u3"}],"severity":"error","type":"courtyards_overlap"},

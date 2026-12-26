@@ -93,7 +93,7 @@ summary (`kicad.checks.<digest>`: `drc`, `erc`, `sources`, `order`, `chip`) plus
 and `groups` (by source and rule, worst first, each with its count `n` and its first rows within the info's size; `kicad.checks.list` has
 the rest). A row: `{id, source, severity, rule, title, names, doc}`.
 
-- Each check's `state`: `none`, `running`, `deferred` (waiting for memory or another heavy KiCad job: `reason`), `fresh`, `stale` (the design
+- Each check's `state`: `none`, `running`, `deferred` (waiting for memory, a heavy job in KiCad or, for a run nobody asked for, another `kicad-cli`: `reason`), `fresh`, `stale` (the design
   changed since), `failed` (`reason`). Background runs leave KiCad's library checks out (`note`); `kicad.checks.run {full: true}` runs them too.
 - Background checks use `kicad-cli` on saved files, including after an agent releases the document. Unsaved edits can mark a prior
   editor result stale. Only an explicit Run or agent request can run checks in the editor and place markers on its canvas.
