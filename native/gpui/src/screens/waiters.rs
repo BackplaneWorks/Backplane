@@ -25,8 +25,12 @@ struct Waiter { child: Child, out: ChildStdout, line: Vec<u8>, id: Option<String
 
 impl Waiter {
     fn start(mut cmd: Command, hear: Hear) -> Option<Self> {
-        // the system ends it with the thread that started it, which is the one that reads it
-        unsafe { cmd.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }); }
+        // the system ends it with the thread that started it, which is the one that reads it; and SIGINT, which asks it to close, is heard also when the
+        // window was started with it ignored (a background job of a shell without job control), which a program run by it would inherit
+        unsafe {
+            cmd.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 && libc::signal(libc::SIGINT, libc::SIG_DFL) != libc::SIG_ERR { Ok(()) }
+                else { Err(std::io::Error::last_os_error()) });
+        }
         let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let out = child.stdout.take()?;
         Some(Self { child, out, line: vec![], id: None, hear, closing: None })
@@ -167,16 +171,28 @@ mod tests {
         w.show(sh("echo 7; echo default"), move |s| { let _ = tx.send(match s { Said::Shown(id) => id, Said::Clicked => "click".into() }); });
         assert_eq!((rx.recv_timeout(Duration::from_secs(20)).unwrap(), rx.recv_timeout(Duration::from_secs(20)).unwrap()), ("7".into(), "click".into()));
     }
+    /// What the closing command finds of a waiter that does `does`.
+    fn closed(does: &str) -> String {
+        let mut w = Waiters::start().unwrap(); let (tx, rx) = mpsc::channel();
+        w.show(sh(&format!("echo $$; {does}")), move |s| if let Said::Shown(id) = s { let _ = tx.send(id); });
+        let id = rx.recv_timeout(Duration::from_secs(20)).unwrap(); let d = crate::tmp::dir("waiters-close"); let f = d.join("ran");
+        std::thread::sleep(Duration::from_millis(200)); // the shell sets its trap after it said the id
+        w.close(id.clone(), sh(&format!("if [ -e /proc/{id} ]; then echo alive; else echo gone; fi > {0}.new; mv {0}.new {0}", f.display())));
+        until("the closing command ran", || f.exists());
+        std::fs::read_to_string(&f).unwrap().trim().to_string()
+    }
     /// The closing command runs once the waiter has ended; beside a waiter that does not end, after a while (as before there was an owner).
     #[test] fn a_close_asks_the_waiter_first() {
-        for (does, want) in [("exec sleep 600", "gone"), ("trap '' INT; while :; do sleep 1; done", "alive")] {
-            let mut w = Waiters::start().unwrap(); let (tx, rx) = mpsc::channel();
-            w.show(sh(&format!("echo $$; {does}")), move |s| if let Said::Shown(id) = s { let _ = tx.send(id); });
-            let id = rx.recv_timeout(Duration::from_secs(20)).unwrap(); let d = crate::tmp::dir("waiters-close"); let f = d.join("ran");
-            std::thread::sleep(Duration::from_millis(200)); // the shell sets its trap after it said the id
-            w.close(id.clone(), sh(&format!("if [ -e /proc/{id} ]; then echo alive; else echo gone; fi > {0}.new; mv {0}.new {0}", f.display())));
-            until("the closing command ran", || f.exists());
-            assert_eq!(std::fs::read_to_string(&f).unwrap().trim(), want);
-        }
+        assert_eq!(closed("exec sleep 600"), "gone");
+        assert_eq!(closed("trap '' INT; while :; do sleep 1; done"), "alive");
+    }
+    #[test] fn a_close_is_heard_though_the_window_was_started_with_sigint_ignored() {
+        let o = crate::screens::size_matrix::child("screens::waiters::tests::closed_with_sigint_ignored", &crate::tmp::dir("waiters-ignored")).output().unwrap();
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    #[test] #[ignore = "ignores SIGINT: a_close_is_heard_though_the_window_was_started_with_sigint_ignored runs it in a process of its own"]
+    fn closed_with_sigint_ignored() {
+        assert_ne!(unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) }, libc::SIG_ERR);
+        assert_eq!(closed("exec sleep 600"), "gone");
     }
 }
