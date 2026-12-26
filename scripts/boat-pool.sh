@@ -48,7 +48,10 @@ d=json.load(sys.stdin); sys.stdout.write((d.get("stderr") or "") + "exit %s" % d
             # on by a job (bo_keep), whose lease may be in another folder or on another machine.
             l=$(cat "$d/boat.$n.last" 8>&- 9>&- 2>/dev/null)
             case "$l" in ''|*[!0-9]*) l=$now; echo "$l" > "$d/boat.$n.last";; esac
-            if [ "$left" -gt $(( ${BP_BOAT_IDLE:-300} + 600 )) ]; then act=1
+            # Unless nobody renews that time any more: a running job sets BP_BOAT_TTL again every sixth of it, so at three quarters it has been left alone.
+            # With its lease free here and a job of this folder on it before (boat.N.job), the end of that job did not shorten it (bo_short, or the
+            # machine went down): idle like any other.
+            if [ "$left" -gt $(( ${BP_BOAT_IDLE:-300} + 600 )) ] && { [ ! -e "$d/boat.$n.job" ] || [ "$left" -gt $(( ${BP_BOAT_TTL:-3600} * 3 / 4 )) ]; }; then act=1
             elif [ $(( now - l )) -ge "${BP_BOAT_IDLE:-300}" ]; then
               bo_b stop "$id" 8>&- 9>&- > /dev/null 2>&1 &&
                 echo "$(date +%T 8>&- 9>&-) stopped bp-build-$n ($id) after $(( now - l ))s idle" >> "$d/boat.log"

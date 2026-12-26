@@ -215,12 +215,30 @@ bo_keeper() { local d every=$(( ${BP_BOAT_TTL:-3600} / 6 )) next; d=$(bo_dir); n
     if bo_renew "$1" "$2" "$3"; then next=$(( $(date +%s) + every )); else next=$(( $(date +%s) + (every < 30 ? every : 30) )); fi
   done; }
 
+# bo_short IDX ID TTL: bo_finish's last step: the box has TTL seconds left, unless a next job has it. That job says so in boat.N.job (bo_keep); a lease
+# that is only held says nothing yet: a reaper or a waiting job looks at it for a moment, or a job has it that will end before it has begun. (Dec 26: one
+# held lease was taken for the next job, and an idle box stayed on for an hour.) So it is tried again for BP_BOAT_SHORT_TRY (300) seconds. The time is
+# set under the lease, so no job can begin meanwhile.
+bo_short() { local d end rc why; d=$(bo_dir); end=$(( $(date +%s) + ${BP_BOAT_SHORT_TRY:-300} ))
+  flock "$d/boat.$1.job" true   # a renewal under way ends first
+  while [ ! -s "$d/boat.$1.job" ]; do
+    rc=0; ( flock -n 9 || exit 3; [ ! -s "$d/boat.$1.job" ] || exit 0; timeout 60 boat --no-update extend "$2" --ttl "$3" > /dev/null 2>&1 9>&- || exit 4 ) 9> "$d/boat.$1" || rc=$?
+    case "$rc" in
+      0) return 0;;
+      3) why="its lease was held";;
+      *) why="Boat did not take it"
+         case "$(timeout 30 boat --no-update info "$2" --json 2> /dev/null | tr -d ' ')" in *'"state":"stopped"'*|*'"state":"archived"'*|*'"code":"not_found"'*) return 0;; esac;;   # off already
+    esac
+    [ "$(date +%s)" -lt "$end" ] || { echo "$(date +%T) bp-build-$1 ($2): could not set its short time ($why): left to the reaper" >> "$d/boat.log"; return 1; }
+    sleep 5
+  done; }
+
 # bo_finish IDX ID JOB: after a job, however it ended (async cleanup/report/extend/reap so the caller returns immediately; fd 9 closed so the lease is never held)
 # The short time is set under the box's lease: when the next job has it already, the time is that job's (bo_keep) and stays.
 bo_finish() { local i=$1 id=$2 job=$3 d ttl=$(( ${BP_BOAT_IDLE:-300} + 600 )); d=$(bo_dir)
   date +%s > "$d/boat.$i.last"; ! bo_kept "$i" "$job" || : > "$d/boat.$i.job"
   ( setsid bash -c '
-      d=$1 i=$2 id=$3 job=$4 ttl=$5 here=$6
+      d=$1 i=$2 id=$3 job=$4 ttl=$5 here=$6; . "$here/lib-boat.sh"
       if [ -n "$id" ]; then
         tmp="$d/boat.$i.disk.tmp.$$"
         timeout 330 boat --no-update exec "$id" --json --timeout 300 "rm -rf ~/.bpjobs/$job; python3 -I ~/ws/src/scripts/boat-disk.py report" 2>/dev/null \
@@ -232,8 +250,7 @@ for l in sys.stdin:
     elif \"stdout\" in j and \"type\" not in j: sys.stdout.write(j[\"stdout\"] or \"\")" \
           | tail -1 > "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$d/boat.$i.disk"
         rm -f "$tmp"
-        flock "$d/boat.$i.job" true   # a renewal under way ends first
-        for k in 1 2 3; do ( flock -n 9 || exit 0; timeout 60 boat --no-update extend "$id" --ttl "$ttl" > /dev/null 2>&1 9>&- ) 9> "$d/boat.$i" && break; sleep 10; done
+        bo_short "$i" "$id" "$ttl"
       fi
       "$here/boat-pool.sh" reap > /dev/null 2>&1
     ' _ "$d" "$i" "$id" "$job" "$ttl" "$BO_HERE" > /dev/null 2>&1 < /dev/null 9>&- & ) 2> /dev/null; }
