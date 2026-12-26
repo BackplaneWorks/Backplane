@@ -282,8 +282,10 @@ impl NextFrame {
             window.on_next_frame(show);
             None
         } else {
+            // It runs from here: the task itself starts only when the main thread is free.
+            let timer = cx.background_executor().timer(wait);
             Some(window.spawn(cx, async move |cx| {
-                cx.background_executor().timer(wait).await;
+                timer.await;
                 cx.update(|window, _| {
                     window.on_next_frame(|window, _| window.on_next_frame(show));
                 })
