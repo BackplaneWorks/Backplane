@@ -7,15 +7,21 @@
 //! curl writes to a pipe and this program writes the file, so a download never goes on behind a hub that was killed, and two never write one file.
 use super::{Found, Get};
 use serde_json::json;
-use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, Instant}};
+use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, Mutex}, time::{Duration, Instant}};
 
 /// Under this many bytes a second, over `SLOW_S` seconds, the line counts as dead.
 const SLOW: u64 = 1000;
 const SLOW_S: u64 = if cfg!(test) { 1 } else { 60 };
-/// The longest one pass fetches. It loses nothing (the next goes on from there); it is there so a very slow line still looks for a newer build now and then.
-const LIMIT: Duration = Duration::from_secs(6 * 3600);
+/// The longest one pass fetches. It loses nothing: the next one, soon after, looks at the feed, the channel and the settings again and goes on from there.
+const LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long after a pass that brought something the next one goes on.
+pub const SOON: u64 = 300;
+/// The error of a download nobody wants any more (`stop`).
+pub const STOPPED: &str = "the download was stopped";
+/// How often a download asks whether it is still wanted.
+const ASK: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(1) };
 /// A download that stopped after at least this much goes on in the same pass; one that brought less waits for the next check.
-const GAIN: u64 = if cfg!(test) { 1 << 10 } else { 1 << 20 };
+pub const GAIN: u64 = if cfg!(test) { 1 << 10 } else { 1 << 20 };
 const PAUSE: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(2) };
 
 fn dir_of(builds: &Path) -> PathBuf { builds.join("builds/.part") }
@@ -32,8 +38,11 @@ impl Part {
         let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(au.join("part.lock")).map_err(|e| e.to_string())?;
         l.try_lock().map_err(|_| "this update is being fetched already".to_string())?;
         let p = Part { dir: dir_of(builds), lock: l };
-        // what a killed program was unpacking: nobody else unpacks while this is held
-        for e in fs::read_dir(builds.join("builds")).into_iter().flatten().flatten() { if e.file_name().to_string_lossy().starts_with(".stage-") { let _ = fs::remove_dir_all(e.path()); } }
+        // what a killed program was unpacking (`.stage-<tag>-<pid>`). One that lives may be a version from before this lock, just about to rename it
+        for e in fs::read_dir(builds.join("builds")).into_iter().flatten().flatten() {
+            let n = e.file_name(); let n = n.to_string_lossy();
+            if n.starts_with(".stage-") && n.rsplit('-').next().and_then(|p| p.parse().ok()).is_some_and(|p: u32| p != std::process::id() && !super::super::alive(p)) { let _ = fs::remove_dir_all(e.path()); }
+        }
         Ok(p)
     }
     /// The archive of `f`, whole and with the manifest's size and sum, going on from what is there of it. An error keeps what was fetched so far, unless it is wrong.
@@ -60,14 +69,17 @@ impl Part {
 }
 /// Marks an archive put together from more than one download.
 fn joined(a: &Path) -> PathBuf { a.with_file_name("joined") }
-/// There is no newer build: a part of one is of no use. Left alone while another program has it.
+/// How many bytes of an archive are here.
+pub fn held(builds: &Path) -> u64 { ["archive.zip", "archive.tar.gz"].iter().map(|n| len(&dir_of(builds).join(n))).sum() }
+/// There is no newer build, or updates are off: a part of one is of no use. Left alone while another program has it.
 pub fn forget(builds: &Path) { if dir_of(builds).exists() { if let Ok(p) = Part::take(builds) { p.drop_files() } } }
 
 /// Fetch the rest of `url` into `out` (`size` bytes in all), going on from what it holds. `curl` makes the program with these arguments; `free`: the bytes
-/// free on that disk. A server that will not go on from there is asked once for the whole file.
-pub fn fetch(curl: &dyn Fn(Vec<String>) -> Command, https: bool, agent: &str, url: &str, out: &Path, size: u64, free: &dyn Fn() -> Option<u64>) -> Result<(), String> {
+/// free on that disk; `stop`: asked now and then, true ends it (`STOPPED`) and keeps what is there. A server that will not go on from there is asked once for the whole file.
+pub fn fetch(curl: &dyn Fn(Vec<String>) -> Command, https: bool, agent: &str, url: &str, out: &Path, size: u64, free: &dyn Fn() -> Option<u64>, stop: &(dyn Fn() -> bool + Sync)) -> Result<(), String> {
     let end = Instant::now() + LIMIT; let head = out.with_file_name("head"); let mut whole = false;
     loop {
+        if stop() { return Err(STOPPED.into()) }
         let have = len(out);
         // the archive and what it unpacks to (about 2.3 times as much): said before anything is fetched, not found out at the end every hour
         let need = size.saturating_sub(have) + size / 2 * 5;
@@ -78,13 +90,14 @@ pub fn fetch(curl: &dyn Fn(Vec<String>) -> Command, https: bool, agent: &str, ur
         if have > 0 { a.extend(["-C".into(), have.to_string()]); }
         let _ = fs::remove_file(&head);
         let mut c = curl(a); c.arg("-D").arg(&head).arg("--").arg(url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let code = pump(c, out, have, size)?;
+        let code = pump(c, out, have, size, stop)?;
         let (now, status) = (len(out), last_status(&fs::read_to_string(&head).unwrap_or_default())); let _ = fs::remove_file(&head);
         // 33, 36: the server or curl cannot go on from there; 416: there is nothing from there on (curl calls that done)
         if have > 0 && now == have && (matches!(code, 33 | 36) || status == 416) {
             if whole { return Err("the release's server sends no whole file".into()) }
             whole = true; fs::remove_file(out).map_err(|e| e.to_string())?; continue
         }
+        if stop() { return Err(STOPPED.into()) }
         if code == 0 { return Ok(()) } // whether it is all of it, and right, is the caller's check
         if now >= have + GAIN && Instant::now() < end { std::thread::sleep(PAUSE); continue }
         return Err(if now == 0 { format!("could not reach the release feed (curl {code})") } else { format!("the download stopped at {} of {} MB and goes on from there at the next check (curl {code})", now / 1_000_000, size / 1_000_000) })
@@ -92,19 +105,21 @@ pub fn fetch(curl: &dyn Fn(Vec<String>) -> Command, https: bool, agent: &str, ur
 }
 /// The status of the last answer in curl's dumped headers (there is one for each redirect).
 fn last_status(h: &str) -> u16 { h.lines().rev().find(|l| l.starts_with("HTTP/")).and_then(|l| l.split(' ').nth(1)?.parse().ok()).unwrap_or(0) }
-/// Run `c` and append what it prints to `out`, never past `size`. curl's exit code.
-fn pump(mut c: Command, out: &Path, have: u64, size: u64) -> Result<i32, String> {
+/// Run `c` and append what it prints to `out`, never past `size`, until `stop`. curl's exit code.
+fn pump(mut c: Command, out: &Path, have: u64, size: u64, stop: &(dyn Fn() -> bool + Sync)) -> Result<i32, String> {
     let mut f = fs::OpenOptions::new().create(true).append(true).open(out).map_err(|e| e.to_string())?;
     let mut child = c.spawn().map_err(|e| format!("curl: {e}"))?;
     let (mut o, mut b, mut at) = (child.stdout.take().ok_or("curl: no output")?, vec![0u8; 1 << 16], have);
-    let r = loop {
+    let (child, over) = (Mutex::new(child), AtomicBool::new(false));
+    // (a read waits as long as the line is silent, so another thread asks)
+    let r = std::thread::scope(|s| { let t = s.spawn(|| while !over.load(SeqCst) { if stop() { let _ = child.lock().unwrap().kill(); break } std::thread::park_timeout(ASK) }); let r = loop {
         let n = match o.read(&mut b) { Ok(0) => break Ok(()), Ok(n) => n, Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue, Err(e) => break Err(e.to_string()) };
         if at == have && have > 0 { if let Err(e) = fs::write(joined(out), b"") { break Err(e.to_string()) } }
         at += n as u64;
         if at > size { break Err("the download is larger than its manifest says".into()) }
         if let Err(e) = f.write_all(&b[..n]) { break Err(if e.kind() == std::io::ErrorKind::StorageFull { "the disk is full: free some space for the update".into() } else { e.to_string() }) }
-    };
-    if r.is_err() { let _ = child.kill(); }
+    }; over.store(true, SeqCst); t.thread().unpark(); r });
+    let mut child = child.into_inner().unwrap(); if r.is_err() { let _ = child.kill(); }
     let code = child.wait().map_err(|e| e.to_string())?.code().unwrap_or(-1); drop(f);
     // too large: wrong from the start. No room: it must not be what fills the disk (the next try is refused before it fetches anything)
     if r.is_err() { let _ = fs::remove_file(out); }
@@ -116,7 +131,7 @@ mod tests {
     use super::*;
     use super::super::Asset;
     use sha2::{Digest, Sha256};
-    use std::{net::TcpListener, sync::{Arc, Mutex}};
+    use std::{net::TcpListener, sync::Arc};
 
     /// How the server answers, request by request (the last one from there on): the bytes it has, whether it knows ranges, a status instead, and where it
     /// stops: `cut` closes there, `hang` says nothing more.
@@ -141,7 +156,7 @@ mod tests {
     }
     fn data(k: u8) -> Vec<u8> { (0..300_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8 ^ k).collect() }
     fn found(url: &str, b: &[u8]) -> Found { Found { tag: "v9.0.0".into(), asset: Asset { name: "a.tar.gz".into(), sha256: hex::encode(Sha256::digest(b)), size: b.len() as u64 }, url: url.into(), version: "9.0.0".into(), commit: "c".into() } }
-    fn get(url: &str, out: &Path, size: u64) -> Result<(), String> { fetch(&|a| { let mut c = Command::new("curl"); c.args(a).env("no_proxy", "127.0.0.1"); c }, false, "t", url, out, size, &|| None) }
+    fn get(url: &str, out: &Path, size: u64) -> Result<(), String> { fetch(&|a| { let mut c = Command::new("curl"); c.args(a).env("no_proxy", "127.0.0.1"); c }, false, "t", url, out, size, &|| None, &|| false) }
     struct Rig { d: crate::plat::tmp::TempDir }
     impl Rig {
         fn new(t: &str) -> Rig { let d = crate::plat::tmp::dir(&format!("part-{t}")); fs::create_dir_all(d.join("builds")).unwrap(); Rig { d } }
@@ -160,6 +175,13 @@ mod tests {
         let e = r.pass(&f).unwrap_err(); assert!(e.contains("goes on from there"), "{e}"); assert_eq!(r.part(), 200_000, "what was fetched stays");
         let e = r.pass(&f).unwrap_err(); assert!(e.contains("curl 22"), "{e}"); assert_eq!(r.part(), 200_000, "a server in trouble costs nothing of it");
         assert_eq!(r.pass(&f).unwrap(), b); assert_eq!(*asked.lock().unwrap(), [0, 100_000, 200_000, 200_000, 200_000], "no byte is asked for twice");
+    }
+    #[test] fn a_download_nobody_wants_ends_at_once_and_keeps_its_part() {
+        let b = data(0); let r = Rig::new("stop"); let mut silent = way(&b); silent.cut = Some(100_000); silent.hang = true; let (u, asked) = serve(vec![silent, way(&b)]); let f = found(&u, &b);
+        let off = AtomicBool::new(false); let get2 = |url: &str, out: &Path, size: u64| fetch(&|a| { let mut c = Command::new("curl"); c.args(a).env("no_proxy", "127.0.0.1"); c }, false, "t", url, out, size, &|| None, &|| { if len(out) >= 100_000 { off.store(true, SeqCst) } off.load(SeqCst) });
+        let p = Part::take(&r.d).unwrap(); assert_eq!(p.archive(&f, &get2).unwrap_err(), STOPPED); assert_eq!((held(&r.d), asked.lock().unwrap().len()), (100_000, 1), "no second request");
+        assert_eq!(p.archive(&f, &get2).unwrap_err(), STOPPED); assert_eq!(asked.lock().unwrap().len(), 1, "nor one that begins unwanted"); drop(p);
+        assert_eq!(r.pass(&f).unwrap(), b); assert_eq!(*asked.lock().unwrap(), [0, 100_000]);
     }
     #[test] fn a_server_that_does_not_go_on_from_there_is_asked_once_for_the_whole() {
         let b = data(0); let mut plain = way(&b); plain.ranges = false; let mut no = way(&b); no.status = 416;
@@ -188,14 +210,18 @@ mod tests {
         forget(&r.d); assert_eq!(fs::read_dir(r.d.join("builds")).unwrap().count(), 0, "no newer build: gone");
     }
     #[test] fn one_program_at_a_time_and_a_killed_ones_scratch_goes() {
-        let r = Rig::new("lock"); fs::create_dir_all(r.d.join("builds/.stage-v1-7/build")).unwrap(); fs::create_dir_all(r.d.join("builds/v1")).unwrap();
-        let p = Part::take(&r.d).unwrap(); assert!(!r.d.join("builds/.stage-v1-7").exists() && r.d.join("builds/v1").exists());
+        let r = Rig::new("lock"); let prog = || Command::new(std::env::current_exe().unwrap()).arg("--list").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut gone = prog(); let _ = gone.stdout.take().unwrap().read_to_end(&mut vec![]); gone.wait().unwrap();
+        let mut lives = prog(); // (not waited for yet, so its pid is taken whether it has ended or not)
+        let at = |pid: u32| r.d.join(format!("builds/.stage-v1-beta.2-{pid}")); for p in [gone.id(), lives.id()] { fs::create_dir_all(at(p).join("build")).unwrap(); } fs::create_dir_all(r.d.join("builds/v1")).unwrap();
+        let p = Part::take(&r.d).unwrap(); assert!(!at(gone.id()).exists() && r.d.join("builds/v1").exists());
+        assert!(cfg!(windows) || at(lives.id()).exists(), "a program from before the lock may be about to rename it"); let _ = lives.kill(); let _ = lives.wait();
         fs::create_dir_all(dir_of(&r.d)).unwrap(); assert!(Part::take(&r.d).err().unwrap().contains("already")); forget(&r.d); assert!(dir_of(&r.d).exists(), "not while it is used");
         drop(p); forget(&r.d); assert!(!dir_of(&r.d).exists());
     }
     #[test] fn a_full_disk_is_said_before_anything_is_fetched() {
         let r = Rig::new("full"); let out = r.d.join("a");
-        let e = fetch(&|_| panic!("nothing is fetched"), false, "t", "http://127.0.0.1:1/a", &out, 100_000_000, &|| Some(340_000_000)).unwrap_err();
+        let e = fetch(&|_| panic!("nothing is fetched"), false, "t", "http://127.0.0.1:1/a", &out, 100_000_000, &|| Some(340_000_000), &|| false).unwrap_err();
         assert_eq!(e, "not enough free space for the update: it needs about 351 MB, and 340 MB is free"); assert!(!out.exists());
     }
 }
