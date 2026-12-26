@@ -7288,3 +7288,5 @@ hub.halt.next.itself = goes on by itself once there is room
 hub.halt.resumed.itself = Resumed by itself
 settings.memory.resume = Resume after a memory stop
 settings.memory.resume.note = When the memory all agents share was full, a stopped thread goes on by itself once there is room. This uses your agent allowance.
+gpui.c.solid.large.lettering = This board is very large: its lettering is left out in 3D
+gpui.c.solid.large.silkscreen = This board is very large: its silkscreen is left out in 3D

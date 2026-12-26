@@ -1747,7 +1747,7 @@ mod tests {
         use crate::hub::Out;
         let (hub, plots, _home, _proj) = a_hub("slow-model").await; hub.set_outbox_max(10_000);
         let ky = key(2, "/p", "");
-        let model = |v: u8, n: usize| Arc::new(Plot { cs: vec![], b: plot::Rect::default(), thick: 1600, solid: Some(plot::Solid { n: 1, b: [0; 6], d: vec![v; n], faces: vec![] }), edge: plot::Rect::default(), note: String::new(), warn: false });
+        let model = |v: u8, n: usize| Arc::new(Plot { cs: vec![], b: plot::Rect::default(), thick: 1600, solid: Some(plot::Solid { n: 1, b: [0; 6], d: vec![v; n], faces: vec![], without: "" }), edge: plot::Rect::default(), note: String::new(), warn: false });
         let watch = |c: u64| { let mut st = plots.st.lock().unwrap();
             st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false }]); };
         plots.st.lock().unwrap().srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/b.kicad_pcb".into(), stamp: Some(Stamp { rev: "r1".into(), ok: true }), busy: true, read_gen: 1, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
@@ -1802,7 +1802,7 @@ mod tests {
                     if had && c.old.over { if hub.is_attached(c.id) { kept[0] += 1 } else { both += 1 } }
                 } else { // a save: the model, its revision, its parts, in the order `run` sends them
                     let (k, no) = (r.below(keys), step + 1); let parts: Vec<Arc<Vec<u8>>> = (0..r.below(4)).map(|_| Arc::new(bytes(k, 'p', no, r.size(max, max)))).collect(); newest[k] = (no, parts.len());
-                    let p = Arc::new(Plot { cs: vec![], b: plot::Rect::default(), thick: 1600, solid: Some(plot::Solid { n: 1, b: [0; 6], d: bytes(k, 'm', no, r.size(max, 3 * max)), faces: vec![] }), edge: plot::Rect::default(), note: String::new(), warn: false });
+                    let p = Arc::new(Plot { cs: vec![], b: plot::Rect::default(), thick: 1600, solid: Some(plot::Solid { n: 1, b: [0; 6], d: bytes(k, 'm', no, r.size(max, 3 * max)), faces: vec![], without: "" }), edge: plot::Rect::default(), note: String::new(), warn: false });
                     let rev = format!("r{no}");
                     { let mut st = plots.st.lock().unwrap(); let s = st.srcs.get_mut(KEYS[k]).unwrap(); s.plot = Some(p.clone()); s.stamp = Some(Stamp { rev: rev.clone(), ok: true }); s.parts = parts.clone(); for s in st.subs.values_mut().flatten().filter(|s| s.key == KEYS[k]) { s.parts_at = 0 } }
                     plots.send_to(&hub, KEYS[k], &p, None); plots.revision(&hub, KEYS[k], None); plots.sync_parts(&hub, KEYS[k], None);

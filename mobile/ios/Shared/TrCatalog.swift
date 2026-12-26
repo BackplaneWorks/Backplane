@@ -7109,6 +7109,8 @@ hub.halt.next.itself	goes on by itself once there is room	空きができると�
 hub.halt.resumed.itself	Resumed by itself	自動で再開しました	Reanudado por sí solo
 settings.memory.resume	Resume after a memory stop	メモリ不足で停止したら再開	Reanudar tras una parada por memoria
 settings.memory.resume.note	When the memory all agents share was full, a stopped thread goes on by itself once there is room. This uses your agent allowance.	すべてのエージェントで共有するメモリがいっぱいで停止したスレッドは、空きができると自動で続行します。エージェントの利用枠を消費します。	Si la memoria que comparten todos los agentes estaba llena, el hilo detenido sigue por sí solo cuando haya espacio. Esto consume tu cuota de agentes.
+gpui.c.solid.large.lettering	This board is very large: its lettering is left out in 3D	この基板は非常に大きいため、3Dでは文字を省いています	Esta placa es muy grande: en 3D se omiten sus textos
+gpui.c.solid.large.silkscreen	This board is very large: its silkscreen is left out in 3D	この基板は非常に大きいため、3Dではシルクスクリーンを省いています	Esta placa es muy grande: en 3D se omite su serigrafía
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

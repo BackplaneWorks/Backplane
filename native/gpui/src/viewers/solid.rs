@@ -31,11 +31,20 @@ pub fn samples(w: usize, h: usize, draft: bool) -> usize {
 }
 pub(super) const FOV: f32 = 35.0 * std::f32::consts::PI / 180.0;
 
+/// What a very large board is drawn without: the hub says it on the model, the page tells the person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftOut { Nothing, Lettering, Silkscreen }
+impl LeftOut {
+    fn of(word: &str) -> LeftOut { match word { "lettering" => LeftOut::Lettering, "silkscreen" => LeftOut::Silkscreen, _ => LeftOut::Nothing } }
+    /// The line under the board; None when it is drawn whole.
+    pub fn words(self) -> Option<String> { match self { LeftOut::Nothing => None, LeftOut::Lettering => Some(t("gpui.c.solid.large.lettering")), LeftOut::Silkscreen => Some(t("gpui.c.solid.large.silkscreen")) } }
+}
 #[derive(Clone, Debug, PartialEq)]
 /// `groups`: each triangle's fade group, 0 the board (always shown), k the k-th part frame (it fades in); empty for a model with no parts.
 /// `refs`: a part frame's mesh only: the reference designator of each instance (the frame's `refs`; "" none), its triangles `tris.len() / refs.len()`
 /// an instance in the instances' order. What a click on the model picks (`pick`).
-pub struct Mesh { pub tris: Vec<[f32; 9]>, pub normals: Vec<[f32; 9]>, pub colors: Vec<u32>, pub center: [f32; 3], pub radius: f32, pub groups: Vec<u32>, pub refs: Vec<String> }
+/// `without`: a board's mesh only: what the hub left out of it because the board is so large (the frame's `without`).
+pub struct Mesh { pub tris: Vec<[f32; 9]>, pub normals: Vec<[f32; 9]>, pub colors: Vec<u32>, pub center: [f32; 3], pub radius: f32, pub groups: Vec<u32>, pub refs: Vec<String>, pub without: LeftOut }
 
 struct Varints<'a> { b: &'a [u8], at: usize, valid: bool }
 impl<'a> Varints<'a> {
@@ -91,7 +100,7 @@ pub fn decode_mesh_faces(n: usize, bytes: &[u8], runs: &[u8]) -> Result<Mesh, St
     let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
     let radius = (0..3).map(|a| (hi[a] - lo[a]) * (hi[a] - lo[a])).sum::<f32>().sqrt() / 2.0;
     let normals = raster::smooth_normals_in(&tris, &keys, face_ids(runs, n).as_deref());
-    Ok(Mesh { tris, normals, colors, center, radius: radius.max(1e-3), groups: Vec::new(), refs: Vec::new() })
+    Ok(Mesh { tris, normals, colors, center, radius: radius.max(1e-3), groups: Vec::new(), refs: Vec::new(), without: LeftOut::Nothing })
 }
 
 /// A part frame's model placed at each of its instances, in the page's axes (mm, the wire's y turned up, as `decode_mesh`). `at` is 12
@@ -211,7 +220,7 @@ pub fn decode_part_faces(n: usize, bytes: &[u8], at: &[u8], runs: &[u8]) -> Resu
         });
         raster::smooth_normals_in(&tris, &keys, faces.as_deref())
     };
-    Ok(Mesh { tris, normals, colors, center, radius: radius.max(1e-3), groups: Vec::new(), refs: Vec::new() })
+    Ok(Mesh { tris, normals, colors, center, radius: radius.max(1e-3), groups: Vec::new(), refs: Vec::new(), without: LeftOut::Nothing })
 }
 
 /// The board and the parts that have come, as one model: the board's triangles (group 0) then each part frame's (group 1, 2...). Its
@@ -221,7 +230,7 @@ pub fn append(m: &mut Mesh, l: &Mesh, g: u32) { m.tris.extend_from_slice(&l.tris
 pub fn combine(board: Option<&Mesh>, parts: &[Arc<Mesh>]) -> Option<Mesh> {
     let first = board.or(parts.first().map(|p| &**p))?;
     let n = board.map_or(0, |b| b.tris.len()) + parts.iter().map(|p| p.tris.len()).sum::<usize>();
-    let mut m = Mesh { tris: Vec::with_capacity(n), normals: Vec::with_capacity(n), colors: Vec::with_capacity(n), center: first.center, radius: first.radius, groups: Vec::with_capacity(n), refs: Vec::new() };
+    let mut m = Mesh { tris: Vec::with_capacity(n), normals: Vec::with_capacity(n), colors: Vec::with_capacity(n), center: first.center, radius: first.radius, groups: Vec::with_capacity(n), refs: Vec::new(), without: LeftOut::Nothing };
     if let Some(b) = board { m.tris.extend_from_slice(&b.tris); m.normals.extend_from_slice(&b.normals); m.colors.extend_from_slice(&b.colors); m.groups.resize(b.tris.len(), 0); }
     for (g, p) in parts.iter().enumerate() { m.tris.extend_from_slice(&p.tris); m.normals.extend_from_slice(&p.normals); m.colors.extend_from_slice(&p.colors); m.groups.resize(m.tris.len(), g as u32 + 1); }
     Some(m)
@@ -422,7 +431,8 @@ pub fn parse_frame(b: &[u8]) -> Option<SolidFrame> {
     let Some(ItemRef::Bytes(mesh)) = get("mesh") else { return None }; // a note about the parts is not a model
     /* i18n-ok: the note is drawn through note_words */ let n = match get("n") { Some(ItemRef::Int(n)) if *n > 0 => *n as usize, _ => return Some(SolidFrame::Bad("missing triangle count".into())) };
     let runs = match get("faces") { Some(ItemRef::Bytes(b)) => *b, _ => &[] };
-    Some(match decode_mesh_faces(n, mesh, runs) { Ok(m) => SolidFrame::Model(key, m), Err(e) => SolidFrame::Bad(e) })
+    let without = match get("without") { Some(ItemRef::Text(w)) => LeftOut::of(w), _ => LeftOut::Nothing };
+    Some(match decode_mesh_faces(n, mesh, runs) { Ok(mut m) => { m.without = without; SolidFrame::Model(key, m) } Err(e) => SolidFrame::Bad(e) })
 }
 
 // ---- the camera: free orbit ------------------------------------------------------------------------------------
@@ -1458,6 +1468,7 @@ impl Render for SolidPage {
                 crate::screens::panestate::view_on_backdrop(self.core.back, &st, action)
             }
         };
+        let left_out = self.core.mesh.as_ref().and_then(|m| m.board.as_ref()).and_then(|b| b.without.words());
         let tools = (self.inline_controls && self.core.mesh.is_some() && !making_other).then(|| {
             self.view_controls(cx).absolute().top(px(TOOL_TOP)).left_2().right_2()
         });
@@ -1465,6 +1476,8 @@ impl Render for SolidPage {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| if this.on_key(e, cx) { cx.stop_propagation() }))
             .when(self.core.image.is_some() && !making_other && !self.note.is_empty(), |d| d.child(div().absolute().bottom_2().left_2().px_2().flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).text_color(rgb(0x8a93a3)).child(note_words(&self.note))
                 .children(self.failed_action(self.retryable.unwrap_or_else(|| crate::screens::panestate::is_retryable_none(&self.note)), cx))))
+            // (a line above the note's own)
+            .when_some(left_out.filter(|_| self.core.image.is_some() && !making_other), |d, w| d.child(div().id("solid-left-out").absolute().left_2().right_2().map(|d| if self.note.is_empty() { d.bottom_2() } else { d.bottom_8() }).px_2().text_size(crate::scale::tpx(12.)).text_color(rgb(0x8a93a3)).child(w)))
             .when(self.core.image.is_some() && !making_other && (!stage.is_empty() || !self.parts_progress().is_empty()), |d| d.child(div().id("solid-parts").absolute().bottom_2().right_2().px_2().text_size(crate::scale::tpx(12.)).text_color(rgb(0x8a93a3)).child(if stage.is_empty() { trs(&self.parts_progress()) } else { stage.clone() })))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| this.mouse_down(e, window, cx)))
             .on_mouse_down(crate::mousecfg::BUTTONS[1], cx.listener(|this, e: &MouseDownEvent, window, cx| this.mouse_down(e, window, cx)))
@@ -1523,7 +1536,7 @@ mod tests {
         assert!(!super::note_keeps_model("", "2|/b|"));
     }
     // not `use super::*`: that glob brings gpui's own `test` attribute macro into scope and #[test] then expands into itself
-    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, Mesh, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part};
+    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, LeftOut, Mesh, Scene, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part};
     use std::sync::Arc;
     
     fn put(out: &mut Vec<u8>, mut v: u32) { loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { out.push(b); return } out.push(b | 0x80); } }
@@ -1609,6 +1622,17 @@ mod tests {
         assert!(Arc::ptr_eq(&now, &d.cpu_mesh(&grown).unwrap()), "the same layers: the same mesh");
         let other = Layers::of(None, vec![b.clone(), a.clone()]).unwrap();
         assert_eq!(*d.cpu_mesh(&other).unwrap(), other.combined().unwrap(), "other layers: made again");
+    }
+    /// What the hub left out of a very large board comes on the model, stays with it when parts are added, and is said in words; a word this window does not
+    /// know, or none, says nothing.
+    #[test] fn a_very_large_boards_model_says_what_it_is_drawn_without() {
+        let model = |word: Option<&str>| { let t = cube(); let mut f = vec![0xa3 + word.is_some() as u8]; cbor_text(&mut f, "key"); cbor_text(&mut f, "2|b|"); cbor_text(&mut f, "n"); f.push(t.len() as u8); cbor_text(&mut f, "mesh"); cbor_bytes(&mut f, &encode(&t));
+            if let Some(w) = word { cbor_text(&mut f, "without"); cbor_text(&mut f, w); }
+            let mut s = Scene::default(); let (mut b, mut r) = (false, false); assert!(matches!(s.take(parse_frame(&f).unwrap(), &mut b, &mut r), Ok(true)));
+            assert!(matches!(s.take(parse_frame(&part_frame("2|b|", &cube(), &[ID], 1)).unwrap(), &mut b, &mut r), Ok(true)));
+            Layers::of(s.board, s.parts).unwrap().board.unwrap().without };
+        assert_eq!([model(Some("lettering")), model(Some("silkscreen")), model(Some("sth")), model(None)], [LeftOut::Lettering, LeftOut::Silkscreen, LeftOut::Nothing, LeftOut::Nothing]);
+        assert!(LeftOut::Lettering.words().unwrap().contains("lettering") && LeftOut::Silkscreen.words().unwrap().contains("silkscreen") && LeftOut::Nothing.words().is_none());
     }
     #[test] fn a_click_picks_the_part_under_it_by_the_frames_references_and_the_probed_part_is_lit() {
         // one model (a 10 mm cube) at two instances 30 mm apart, named by the frame's `refs`
