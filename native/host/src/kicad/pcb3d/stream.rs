@@ -19,6 +19,36 @@ pub struct Made {
     pub layers: Vec<super::Layer>,
     /// parse and mesh, ms
     pub ms: (f64, f64),
+    /// what `plot` is without, because the board is so large
+    pub without: Without,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Without { Nothing, Lettering, Silkscreen }
+/// The most triangles the apps take for one model (their own constant, in each of them): one over it is refused there.
+pub const APPS_TRIS: usize = (64 << 20) / 84;
+/// A board over APPS_TRIS even at the coarsest detail: its silkscreen lettering is left out, or all of the silkscreen when which strokes are letters is not known.
+fn lighter(b: &Board) -> (Board, Without) {
+    let mut o = b.clone();
+    if b.lettering.is_empty() { o.silk.clear(); return (o, Without::Silkscreen) }
+    for r in b.lettering.iter().rev() { o.silk.drain(r.clone()); }
+    o.lettering.clear();
+    (o, Without::Lettering)
+}
+/// What the apps draw of a board meshed as `layers`: all of it, or, when that is over `most`, the board made lighter.
+fn plot_for(b: &Board, layers: &[super::Layer], budget: usize, most: usize) -> (Plot, Without) {
+    let plot = |ls: &[super::Layer]| solid::plot(solid::of(&super::glbw::tris(ls)));
+    let whole = plot(layers);
+    if b.silk.is_empty() || whole.solid.as_ref().is_none_or(|s| s.n as usize <= most) { return (whole, Without::Nothing) }
+    let (light, without) = lighter(b);
+    (plot(&mesh::layers_within(&light, budget)), without)
+}
+/// What the 3D view says of a board drawn without something ("" for one drawn whole).
+pub fn without_note(w: Without) -> &'static str {
+    match w { Without::Nothing => "", Without::Lettering => "This board is very large: its lettering is left out in 3D", Without::Silkscreen => "This board is very large: its silkscreen is left out in 3D" }
+}
+/// Why a board of `n` triangles is not sent: None when the apps take it.
+pub fn too_large(n: u64) -> Option<String> {
+    (n > APPS_TRIS as u64).then(|| format!("This board is too large to show in 3D: it needs {n} triangles, and the apps take at most {APPS_TRIS}"))
 }
 
 /// A board file's model: a .kicad_pcb's (parse.rs), or an Altium .PcbDoc's (altium/board3d.rs, no KiCad needed; the part models it
@@ -57,10 +87,10 @@ pub fn board_model_with_meta_in(bytes: &[u8], meta: Option<&[u8]>, models: &Path
     let parse_ms = t.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
     let layers = mesh::layers_within(&board, board_budget(&board));
+    let (plot, without) = plot_for(&board, &layers, board_budget(&board), APPS_TRIS); // (the board's GLB is made from `layers`: it stays whole)
     let mesh_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let tris = super::glbw::tris(&layers);
     let seat = seat_of(&layers, &board);
-    Ok(Made { plot: solid::plot(solid::of(&tris)), board, seat, layers, ms: (parse_ms, mesh_ms) })
+    Ok(Made { plot, board, seat, layers, ms: (parse_ms, mesh_ms), without })
 }
 
 /// The most triangles the board's own model may take: all a board needs, unless it has so many parts with models that they need the room
@@ -101,35 +131,37 @@ pub fn board_model_kept_in(bytes: &[u8], dir: &Path, want_layers: bool, models: 
 pub fn board_model_kept_with_meta_in(bytes: &[u8], meta: Option<&[u8]>, dir: &Path, want_layers: bool, models: &Path) -> Result<Made, String> {
     let file = dir.join(format!("board-solid-v6-{}.bin", content_key(bytes, meta)));
     if !want_layers {
-        if let Some((so, seat)) = std::fs::read(&file).ok().and_then(|b| read_kept(&b)) {
+        if let Some((so, seat, without)) = std::fs::read(&file).ok().and_then(|b| read_kept(&b)) {
             let t = Instant::now();
             let mut board = read_board_footprints(bytes, models)?;
             if let Some(m) = meta { board.flex_regions = parse::parse_board_structure(m); }
-            return Ok(Made { plot: solid::plot(Some(so)), board, seat, layers: vec![], ms: (t.elapsed().as_secs_f64() * 1000.0, 0.0) });
+            return Ok(Made { plot: solid::plot(Some(so)), board, seat, layers: vec![], ms: (t.elapsed().as_secs_f64() * 1000.0, 0.0), without });
         }
     }
     let made = board_model_with_meta_in(bytes, meta, models)?;
     if let Some(so) = &made.plot.solid {
         let _ = std::fs::create_dir_all(dir);
         let tmp = file.with_extension(format!("bin.{}.part", std::process::id()));
-        if std::fs::write(&tmp, write_kept(so, made.seat)).is_err() || crate::plat::fs::rename(&tmp, &file).is_err() { let _ = std::fs::remove_file(&tmp); }
+        if std::fs::write(&tmp, write_kept(so, made.seat, made.without)).is_err() || crate::plat::fs::rename(&tmp, &file).is_err() { let _ = std::fs::remove_file(&tmp); }
         prune_kept(dir, 24);
     }
     Ok(made)
 }
-fn write_kept(so: &super::super::plot::Solid, seat: (f64, f64)) -> Vec<u8> {
+fn write_kept(so: &super::super::plot::Solid, seat: (f64, f64), without: Without) -> Vec<u8> {
     let mut o = Vec::with_capacity(48 + so.d.len());
-    o.extend(b"BPS1"); o.extend(so.n.to_le_bytes()); for v in so.b { o.extend(v.to_le_bytes()) }
+    o.extend(match without { Without::Nothing => b"BPS1", Without::Lettering => b"BPS2", Without::Silkscreen => b"BPS3" }); o.extend(so.n.to_le_bytes()); for v in so.b { o.extend(v.to_le_bytes()) }
     o.extend(seat.0.to_le_bytes()); o.extend(seat.1.to_le_bytes()); o.extend(&so.d);
     o
 }
-fn read_kept(b: &[u8]) -> Option<(super::super::plot::Solid, (f64, f64))> {
-    if b.len() < 48 || &b[..4] != b"BPS1" { return None }
+fn read_kept(b: &[u8]) -> Option<(super::super::plot::Solid, (f64, f64), Without)> {
+    if b.len() < 48 { return None }
+    let without = match &b[..4] { b"BPS1" => Without::Nothing, b"BPS2" => Without::Lettering, b"BPS3" => Without::Silkscreen, _ => return None };
     let u = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
     let f = |i: usize| f64::from_le_bytes(b[i..i + 8].try_into().unwrap());
     let (n, bx) = (u(4), std::array::from_fn(|k| u(8 + 4 * k)));
-    if n == 0 { return None }
-    Some((super::super::plot::Solid { n, b: bx, d: b[48..].to_vec(), faces: vec![] }, (f(32), f(40))))
+    // (one kept whole by an older hub that no app takes is made again)
+    if n == 0 || (without == Without::Nothing && n as usize > APPS_TRIS) { return None }
+    Some((super::super::plot::Solid { n, b: bx, d: b[48..].to_vec(), faces: vec![] }, (f(32), f(40)), without))
 }
 /// The newest `keep` kept boards stay.
 fn prune_kept(dir: &Path, keep: usize) {
@@ -380,7 +412,7 @@ pub fn note(b: &Board, p: &Plan) -> String {
 
 /// The most triangles a model's parts may add (the phones refuse a model of over (64 << 20) / 84 triangles, board and parts together):
 /// past it a part is drawn as its box.
-pub const MOST_TRIS: u64 = (64 << 20) / 84 - 40_000;
+pub const MOST_TRIS: u64 = APPS_TRIS as u64 - 40_000;
 /// A part model this big is thinned (solid::thin) before it goes out.
 const THIN_OVER: usize = 8000;
 
@@ -549,6 +581,30 @@ mod tests {
             let want = std::fs::read_to_string(&gold).unwrap_or_default().replace("\r\n", "\n"); // a Windows checkout has the goldens with CRLF
             assert_eq!(got, want, "{name}: the model differs from {} (BACKPLANE_GOLDEN_UPDATE=1 writes it)", gold.display());
         }
+    }
+
+    /// A board over what the apps take is drawn without its lettering (the outlines stay), or without its silkscreen when the letters are not known; one
+    /// within it is drawn whole. Kept models say which, and one an older hub kept that no app takes is made again.
+    #[test] fn a_board_too_large_for_the_apps_loses_its_lettering_and_nothing_else() {
+        let b = super::super::parse::board(br#"(kicad_pcb (version 20240108) (general (thickness 1.6)) (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))
+            (gr_line (start 1 1) (end 9 1) (stroke (width 0.12)) (layer "F.SilkS"))
+            (gr_text "MAINBOARD" (at 20 10) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+            (gr_line (start 1 2) (end 9 2) (stroke (width 0.12)) (layer "B.SilkS"))
+            (gr_text "REV A" (at 20 14) (layer "B.SilkS") (effects (font (size 1 1) (thickness 0.15)))))"#).unwrap();
+        assert_eq!(b.lettering.len(), 2);
+        let (light, w) = lighter(&b); assert_eq!((light.silk.len(), w), (2, Without::Lettering));
+        assert!(light.silk.iter().all(|(_, s)| matches!(s, super::super::Shape::Seg { w, .. } if *w == 0.12)), "{:?}", light.silk);
+        let (none, w) = lighter(&Board { lettering: vec![], ..b.clone() }); assert_eq!((none.silk.len(), w), (0, Without::Silkscreen));
+        let layers = mesh::layers_within(&b, mesh::MOST_TRIS); let bytes = |p: &Plot| { let s = p.solid.as_ref().unwrap(); (s.n, s.d.clone()) };
+        let whole = solid::plot(solid::of(&super::super::glbw::tris(&layers))); let n = bytes(&whole).0 as usize;
+        let (same, w) = plot_for(&b, &layers, mesh::MOST_TRIS, n); assert_eq!((bytes(&same), w), (bytes(&whole), Without::Nothing));
+        let (less, w) = plot_for(&b, &layers, mesh::MOST_TRIS, n - 1); assert_eq!(w, Without::Lettering); assert!(bytes(&less).0 < bytes(&whole).0);
+        assert_eq!(bytes(&less), bytes(&solid::plot(solid::of(&super::super::glbw::tris(&mesh::layers(&light))))));
+        for w in [Without::Nothing, Without::Lettering, Without::Silkscreen] { assert_eq!(read_kept(&write_kept(less.solid.as_ref().unwrap(), (1.0, 2.0), w)).unwrap().2, w); }
+        let mut big = less.solid.clone().unwrap(); big.n = APPS_TRIS as u32 + 1;
+        assert!(read_kept(&write_kept(&big, (1.0, 2.0), Without::Nothing)).is_none()); assert!(read_kept(&write_kept(&big, (1.0, 2.0), Without::Lettering)).is_some());
+        assert_eq!(too_large(APPS_TRIS as u64), None);
+        assert_eq!(too_large(1_000_000).unwrap(), "This board is too large to show in 3D: it needs 1000000 triangles, and the apps take at most 798915");
     }
 
     /// For test/pcb3d/compare.py: the board's GLB as made here and where every part stands (each instance's extent in board axes, mm), from

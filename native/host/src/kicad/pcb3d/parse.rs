@@ -55,6 +55,7 @@ struct Acc {
     outline: Vec<Shape>,
     copper: Vec<(Side, Shape)>,
     silk: Vec<(Side, Shape)>,
+    lettering: Vec<std::ops::Range<usize>>,
     mask: Vec<(Side, Shape)>,
     crtyd: Vec<Shape>,
     fab: Vec<Shape>,
@@ -73,6 +74,7 @@ impl Acc {
     }
     fn wants(layer: &str) -> bool { matches!(layer, "Edge.Cuts" | "F.Cu" | "B.Cu" | "F.SilkS" | "B.SilkS" | "F.Mask" | "B.Mask" | "F.CrtYd" | "B.CrtYd" | "F.Fab" | "B.Fab") }
     fn append(&mut self, o: Acc) {
+        let n = self.silk.len(); self.lettering.extend(o.lettering.into_iter().map(|r| r.start + n..r.end + n));
         self.outline.extend(o.outline); self.copper.extend(o.copper); self.silk.extend(o.silk); self.mask.extend(o.mask);
         self.crtyd.extend(o.crtyd); self.fab.extend(o.fab);
     }
@@ -168,6 +170,7 @@ fn draw(acc: &mut Acc, s: &str, p: P2, a: f64, x: &Sx, up: bool) {
     let ps = strokefont::text_full(s, p.x as f32, p.y as f32, h as f32, w as f32, pen as f32, ang as f32,
         if turn { 2u32.wrapping_sub(hj) } else { hj }, if turn { 2u32.wrapping_sub(vj) } else { vj }, flag(j, "mirror"), flag(font, "italic"));
     let q = |p: &b2::Pt| P2::new(p.x as f64, p.y as f64);
+    let first = acc.silk.len();
     for prim in ps {
         match prim {
             b2::Prim::Seg { a, b, w } => acc.put(ly, Shape::Seg { a: q(&a), b: q(&b), w: w as f64 }),
@@ -180,6 +183,7 @@ fn draw(acc: &mut Acc, s: &str, p: P2, a: f64, x: &Sx, up: bool) {
             b2::Prim::Tint { .. } => {}
         }
     }
+    if acc.silk.len() > first { acc.lettering.push(first..acc.silk.len()) }
 }
 /// A text box's text, drawn at the middle of its box (borders are not drawn).
 fn text_box(acc: &mut Acc, x: &Sx, tf: &Tf, up: bool) {
@@ -510,7 +514,7 @@ pub fn board(bytes: &[u8]) -> Result<Board, String> {
             pads.push(Pad { shapes: vec![Shape::Circle { c: v.c, r: v.d / 2.0, w: 0.0, fill: true }], layers: l, drill: None, mask_margin: stack.mask_margin, reference: String::new() });
         }
     }
-    Ok(Board { outline: all.acc.outline, stack, copper: all.acc.copper, zones: all.zones, pads, vias, holes: vec![], silk: all.acc.silk, mask: all.acc.mask, footprints: all.fps, flex_regions: vec![] })
+    Ok(Board { outline: all.acc.outline, stack, copper: all.acc.copper, zones: all.zones, pads, vias, holes: vec![], silk: all.acc.silk, lettering: all.acc.lettering, mask: all.acc.mask, footprints: all.fps, flex_regions: vec![] })
 }
 
 /// Extract rigid-flex `FlexRegion` polygons and thicknesses from a companion `<board>.kicad_pcb.backplane.json`

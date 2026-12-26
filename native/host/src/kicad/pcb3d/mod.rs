@@ -159,6 +159,8 @@ pub struct Board {
     pub holes: Vec<Drill>,
     /// F.SilkS / B.SilkS: graphics and text strokes
     pub silk: Vec<(Side, Shape)>,
+    /// which of `silk` are lettering: ranges of it, in order (none known for an Altium board)
+    pub lettering: Vec<std::ops::Range<usize>>,
     /// shapes drawn on F.Mask / B.Mask: extra openings in the mask
     pub mask: Vec<(Side, Shape)>,
     pub footprints: Vec<Footprint>,
