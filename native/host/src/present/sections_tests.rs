@@ -745,4 +745,247 @@ fn jump_rev_skip_parity_turn_pending_and_room_posted() {
     assert_jump_parity(&mut s, &json!({"$":"RoomPosted","room":"rsw","id":"rp2","from":"person","text":"old","at":NOW - 250}), false, "room post older than last");
 }
 
+#[test]
+fn proj_facts_cache_and_lazy_hydrate_parity_all_modes() {
+    let _guard = proj_row_cache_test_lock();
+    clear_proj_row_cache();
+    set_proj_row_cache_disabled(false);
+
+    let mut s = State::new();
+    s.lean = true;
+    let mut far_s = State::new();
+    far_s.lean = true;
+    for e in [
+        pc("p_run", "Alpha", "/w/acme/alpha", NOW - 5000),
+        pc("p_old1", "Beta", "/w/acme/beta", NOW - 30 * 86400),
+        pc("p_old2", "Gamma", "/w/acme/gamma", NOW - 40 * 86400),
+        pc("p_sw", "SwarmProj", "/w/acme/sw", NOW - 4000),
+        // Active/needs/unread/pinned threads in p_run
+        tc("t_run", "p_run", NOW - 300),
+        turn("t_run", "running", NOW - 200),
+        tc("t_ask", "p_run", NOW - 400),
+        json!({"$":"PendingChanged","thread":"t_ask","count":1,"at":NOW - 350}),
+        tc("t_unr", "p_run", NOW - 600),
+        turn("t_unr", "completed", NOW - 550),
+        json!({"$":"SettingSet","key":"autosettle.output.t_unr","value":"done","at":NOW - 550}),
+        // Old settled + 1 pinned thread in p_old1
+        tc("t_pin", "p_old1", NOW - 25 * 86400),
+        json!({"$":"ThreadPinned","id":"t_pin","pinned":true,"at":NOW - 24 * 86400}),
+        tc("t_old1_a", "p_old1", NOW - 28 * 86400),
+        turn("t_old1_a", "completed", NOW - 28 * 86400),
+        json!({"$":"ThreadSettled","id":"t_old1_a","manual":true,"at":NOW - 28 * 86400}),
+        // Plain old settled threads in p_old2 (20 threads to exercise ProjRowCache + ProjFactsCache)
+        // Swarm in p_sw
+        tc("t_sw1", "p_sw", NOW - 1000),
+        json!({"$":"RoomSet","id":"r_sw1","name":"Swarm1","kind":"swarm","state":"active","project":"p_sw","members":"thread:t_sw1","at":NOW - 900}),
+        turn("t_sw1", "running", NOW - 800),
+        // Order wait on p_old1
+        json!({"$":"SettingSet","key":"order.state.t_old1_a","value":format!("placed|{}", NOW - 2 * 86400),"at":NOW - 2 * 86400}),
+    ] {
+        assert!(s.apply(&e), "{e}");
+    }
+    for i in 0..20u64 {
+        let tid = format!("t_old2_{i}");
+        let at = NOW - 35 * 86400 - i * 100;
+        assert!(s.apply(&tc(&tid, "p_old2", at)));
+        assert!(s.apply(&turn(&tid, "completed", at + 10)));
+        assert!(s.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 20})));
+    }
+    // Remote project in far_s
+    assert!(far_s.apply(&pc("fp1", "RemoteOnly", "/w/remote/r1", NOW - 2000)));
+    assert!(far_s.apply(&tc("ft1", "fp1", NOW - 1000)));
+    assert!(far_s.apply(&turn("ft1", "running", NOW - 900)));
+
+    let assert_full_parity = |st: &State, far: &[(String, &State)], cm: &crate::present::merged::CachedMerged, open: &HashSet<String>, query: &str, selected: &str, page_req: Option<(&str, bool)>, label: &str| {
+        let c = Ctx { hub: "h", now: NOW, query, open, selected };
+        // Reference: uncached + fresh merged_projects
+        set_proj_row_cache_disabled(true);
+        let fresh_rows = merged_projects(st, far, &|_| false, &|_| String::new(), "desk", &[]);
+        let (sec_ref, jmp_ref, grp_ref, ch_ref, pg_ref) = build_and_jump_cached_with_page(st, &fresh_rows, &Value::Null, &c, None, None, None, page_req);
+        set_proj_row_cache_disabled(false);
+
+        // Cached + eager hydrate (2 passes so ProjRowCache + ProjFactsCache are both warm)
+        let eager_rows = cm.hydrate(st, far);
+        let _ = build_and_jump_cached_with_page(st, &eager_rows, &Value::Null, &c, None, None, None, page_req);
+        let (sec_eager, jmp_eager, grp_eager, ch_eager, pg_eager) = build_and_jump_cached_with_page(st, &eager_rows, &Value::Null, &c, None, None, None, page_req);
+        assert_eq!(sec_eager, sec_ref, "{label}: sections mismatch (cached eager vs uncached fresh)");
+        assert_eq!(jmp_eager, jmp_ref, "{label}: jump mismatch (cached eager vs uncached fresh)");
+        assert_eq!(grp_eager, grp_ref, "{label}: groups mismatch");
+        assert_eq!(ch_eager, ch_ref, "{label}: chats mismatch");
+        assert_eq!(pg_eager, pg_ref, "{label}: page mismatch");
+
+        // Cached + lazy hydrate
+        let (mut lazy_rows, def) = cm.hydrate_lazy(st, far);
+        let (sec_lazy, jmp_lazy, grp_lazy, ch_lazy, pg_lazy) = build_and_jump_cached_with_page_lazy(
+            st,
+            &mut lazy_rows,
+            LazySource { cm, deferred: &def },
+            &Value::Null,
+            &c,
+            None,
+            None,
+            None,
+            page_req,
+        );
+        assert_eq!(sec_lazy, sec_ref, "{label}: sections mismatch (cached lazy vs uncached fresh)");
+        assert_eq!(jmp_lazy, jmp_ref, "{label}: jump mismatch (cached lazy vs uncached fresh)");
+        assert_eq!(grp_lazy, grp_ref, "{label}: groups mismatch (lazy)");
+        assert_eq!(ch_lazy, ch_ref, "{label}: chats mismatch (lazy)");
+        assert_eq!(pg_lazy, pg_ref, "{label}: page mismatch (lazy)");
+    };
+
+    let far_list = vec![("far1".to_string(), &far_s)];
+    let init_merged = merged_projects(&s, &far_list, &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &s, &far_list);
+    let p_old2_key = init_merged.iter().find(|p| p.here.as_deref() == Some("p_old2")).unwrap().key.to_string();
+
+    let empty_open = HashSet::new();
+    let all_open = HashSet::from([
+        "sec:all".to_string(),
+        "sec:quiet".to_string(),
+        "sec:recent".to_string(),
+        format!("proj-done:{p_old2_key}"),
+    ]);
+
+    // 1. Attention ON (default), collapsed & expanded, with selected, query, and page_req
+    assert_full_parity(&s, &far_list, &cm, &empty_open, "", "", None, "att_on_collapsed");
+    assert_full_parity(&s, &far_list, &cm, &all_open, "", "t_run", None, "att_on_expanded_sel");
+    assert_full_parity(&s, &far_list, &cm, &empty_open, "Gamma", "", None, "att_on_query");
+    assert_full_parity(&s, &far_list, &cm, &empty_open, "", "", Some((&p_old2_key, true)), "att_on_page");
+
+    // 2. Single-project non-swarm churn in p_run (other 3 projects untouched!)
+    assert!(s.apply(&json!({"$":"MessagePosted","thread":"t_run","role":"user","text":"next","at":NOW - 10})));
+    assert_full_parity(&s, &far_list, &cm, &all_open, "", "t_run", None, "att_on_after_churn");
+
+    // 3. Attention OFF (every_mode = true)
+    assert!(s.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":NOW - 5})));
+    let init_merged2 = merged_projects(&s, &far_list, &|_| false, &|_| String::new(), "desk", &[]);
+    let cm2 = crate::present::merged::CachedMerged::from_merged(&init_merged2, &s, &far_list);
+    assert_full_parity(&s, &far_list, &cm2, &all_open, "", "", None, "att_off_expanded");
+    assert!(s.apply(&json!({"$":"MessagePosted","thread":"t_run","role":"user","text":"again","at":NOW - 4})));
+    assert_full_parity(&s, &far_list, &cm2, &all_open, "", "t_pin", None, "att_off_after_churn");
+
+    // 4. Snoozed thread active
+    assert!(s.apply(&json!({"$":"ThreadSnoozed","id":"t_ask","until":NOW + 3600,"at":NOW - 3})));
+    assert_full_parity(&s, &far_list, &cm2, &empty_open, "", "", None, "snoozed_active");
+    clear_proj_row_cache();
+}
+
+#[test]
+#[ignore]
+fn perf_bench_sections_hydrate_14k() {
+    let _guard = proj_row_cache_test_lock();
+    clear_proj_row_cache();
+
+    let mut st = State::new();
+    st.lean = true;
+    let n_projs = 111usize;
+    let now = NOW;
+    for pi in 0..n_projs {
+        let pid = format!("p{pi:03}");
+        let created = now - (pi as u64 + 1) * 86400 * 2;
+        assert!(st.apply(&pc(&pid, &format!("Proj {pi:03}"), &format!("/w/org/p{pi:03}"), created)));
+        // Realistic distribution: p000 has 3,000 threads, p001..p007 have 500 each, rest have ~80 each (~14,500 total)
+        let n_th = if pi == 0 { 3000 } else if pi < 8 { 500 } else { 78 };
+        for ti in 0..n_th {
+            let tid = format!("t_{pi:03}_{ti:04}");
+            let age = if pi == 0 && ti < 5 {
+                (ti as u64 + 1) * 60
+            } else if pi < 8 && ti < 2 {
+                (ti as u64 + 1) * 3600
+            } else {
+                20 * 86400 + (pi as u64) * 3600 + (ti as u64) * 30
+            };
+            let at = now.saturating_sub(age);
+            assert!(st.apply(&tc(&tid, &pid, at)));
+            if pi == 0 && ti == 0 {
+                assert!(st.apply(&turn(&tid, "running", at + 5)));
+            } else if pi == 0 && ti == 1 {
+                assert!(st.apply(&json!({"$":"PendingChanged","thread":tid,"count":1,"at":at + 5})));
+            } else {
+                assert!(st.apply(&turn(&tid, "completed", at + 5)));
+                assert!(st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 10})));
+            }
+        }
+    }
+    st.rebuild_pebble_index();
+    let total_threads = st.threads.len();
+    let init_merged = merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &st, &[]);
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "t_000_0000" };
+
+    // Mutate 1 thread in p000 (single-project non-swarm churn)
+    assert!(st.apply(&json!({"$":"MessagePosted","thread":"t_000_0000","role":"user","text":"bump","at":now - 5})));
+
+    let iters = 20u32;
+
+    // BEFORE: eager hydrate + ProjRow/ProjFacts caches disabled
+    set_proj_row_cache_disabled(true);
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        let rows = std::hint::black_box(cm.hydrate(&st, &[]));
+        std::hint::black_box(rows);
+    }
+    let before_hydrate_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let eager_rows = cm.hydrate(&st, &[]);
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        let res = build_and_jump_cached_with_page(&st, &eager_rows, &Value::Null, &c, Some(Value::Null), Some(Value::Null), Some(Value::Null), None);
+        std::hint::black_box(res);
+    }
+    let before_sections_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t2 = std::time::Instant::now();
+    for _ in 0..iters {
+        let res = build_and_jump_cached_with_page(&st, &eager_rows, &Value::Null, &c, None, Some(Value::Null), Some(Value::Null), None);
+        std::hint::black_box(res);
+    }
+    let before_sec_jump_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // AFTER: lazy hydrate + warm ProjFactsCache + ProjRowCache under single-project churn
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    // 2 warm-up passes (arms ProjRowCache 2-hit scope + populates ProjFactsCache & ProjRowCache)
+    for _ in 0..2 {
+        let (mut r, d) = cm.hydrate_lazy(&st, &[]);
+        let _ = build_and_jump_cached_with_page_lazy(&st, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, None, Some(Value::Null), Some(Value::Null), None);
+    }
+
+    let t3 = std::time::Instant::now();
+    for _ in 0..iters {
+        let (r, d) = cm.hydrate_lazy(&st, &[]);
+        std::hint::black_box((r, d));
+    }
+    let after_hydrate_lazy_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t4 = std::time::Instant::now();
+    for i in 0..iters {
+        assert!(st.apply(&json!({"$":"MessagePosted","thread":"t_000_0000","role":"user","text":"tick","at":now - 4 + i as u64})));
+        let (mut r, d) = cm.hydrate_lazy(&st, &[]);
+        let res = build_and_jump_cached_with_page_lazy(&st, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, Some(Value::Null), Some(Value::Null), Some(Value::Null), None);
+        std::hint::black_box(res);
+    }
+    let after_hydrate_plus_sections_ms = t4.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t5 = std::time::Instant::now();
+    for i in 0..iters {
+        assert!(st.apply(&json!({"$":"MessagePosted","thread":"t_000_0000","role":"user","text":"tick2","at":now + 20 + i as u64})));
+        let (mut r, d) = cm.hydrate_lazy(&st, &[]);
+        let res = build_and_jump_cached_with_page_lazy(&st, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, None, Some(Value::Null), Some(Value::Null), None);
+        std::hint::black_box(res);
+    }
+    let after_hydrate_plus_sec_jump_ms = t5.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    eprintln!(
+        "BENCH_SECTIONS_14K projects={n_projs} threads={total_threads}\n\
+         BEFORE hydrate_eager={before_hydrate_ms:.3}ms sections_only={before_sections_ms:.3}ms sections+jump={before_sec_jump_ms:.3}ms total_no_jump={:.3}ms total_with_jump={:.3}ms\n\
+         AFTER  hydrate_lazy={after_hydrate_lazy_ms:.3}ms hydrate+sections={after_hydrate_plus_sections_ms:.3}ms hydrate+sections+jump={after_hydrate_plus_sec_jump_ms:.3}ms",
+        before_hydrate_ms + before_sections_ms,
+        before_hydrate_ms + before_sec_jump_ms,
+    );
+    clear_proj_row_cache();
+}
+
 
