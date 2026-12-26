@@ -172,8 +172,7 @@ cat > /dev/null; kill $b
                     "the window is closed" => window.update(cx, |_, w, _| w.remove_window()).unwrap(),
                     _ => {}
                 }
-                let limit = if case == "the hub does not answer" { 9000 } else { 3500 };
-                while on(&bin) { if t0.elapsed() > Duration::from_millis(limit) { eprintln!("the microphone is still on after {:?}", t0.elapsed()); std::process::exit(3) } wait(50).await }
+                while on(&bin) { if t0.elapsed() > STUCK { eprintln!("the microphone is still on after {:?}", t0.elapsed()); std::process::exit(3) } wait(50).await }
                 // what was lost is said, and a new press starts (it does not stop what is not there)
                 if matches!(case.as_str(), "the connection is lost" | "the hub restarts") {
                     window.update(cx, |a, _, _| { let v = &a.screens.voice.views["t1"]; assert!(v["on"] == false && v["bad"] == true && v["note"].as_str().unwrap().contains("did not arrive whole"), "{v}") }).unwrap();
