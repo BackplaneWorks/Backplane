@@ -62,6 +62,13 @@ pub const TAG_OPS: u8 = 0x05;
 pub const TAG_EXEC_STREAM: u8 = 0x06;
 pub const TAG_FAR_DELTA: u8 = super::farprefetch::TAG_FAR_DELTA;
 pub const TAG_BLOB_RPC: u8 = 0x08;
+/// A part of one message too large for the relay (0x09 is `peerpack::TAG`): `[tag][1 when it is the last][bytes]`, in order, nothing in between.
+pub const TAG_PART: u8 = 0x0a;
+/// The largest message that is sent whole to a peer that joins parts: the relay bridge ends the socket above 1 MiB
+/// (guard/src/cloud/bridge.rs `MAX_WS_BRIDGE_BYTES`), and a drawing that is sent again on the next socket ends that one too.
+const PART: usize = 960 << 10;
+/// How long a message above `PART` waits for the peer's hello, which says whether it joins parts.
+const HELLO_WAIT: Duration = Duration::from_secs(5);
 
 pub const BLOB_RPC_REQ: u8 = 0x01;
 pub const BLOB_RPC_REP: u8 = 0x02;
@@ -283,6 +290,20 @@ pub enum Frame {
         payload: Vec<u8>,
     },
     FarDelta(super::farprefetch::DeltaFrame),
+}
+
+/// One message as the messages that carry it.
+fn parts(b: Vec<u8>) -> Vec<Vec<u8>> {
+    if b.len() <= PART { return vec![b] }
+    let n = b.len().div_ceil(PART - 2);
+    b.chunks(PART - 2).enumerate().map(|(i, c)| [&[TAG_PART, u8::from(i + 1 == n)], c].concat()).collect()
+}
+/// Add a received part. `Ok(Some)`: the whole message; `Err`: larger than a message may be.
+fn join(held: &mut Vec<u8>, part: &[u8]) -> Result<Option<Vec<u8>>, ()> {
+    let [_, last, bytes @ ..] = part else { return Err(()) };
+    if held.len() + bytes.len() > MAX_DECODED + MAX_BLOB_META + 64 { return Err(()) }
+    held.extend_from_slice(bytes);
+    Ok((*last == 1).then(|| std::mem::take(held)))
 }
 
 /// Decode one binary frame from `/far/ws`.
@@ -1114,6 +1135,8 @@ where
     let outgoing = negotiated.clone();
     let mut decoder = peerpack::History::default();
     let mut received_hello = false;
+    let (joins_tx, mut joins) = watch::channel(None::<bool>);
+    let mut held = Vec::new();
     let writer = tokio::spawn(async move {
         let mut encoder = peerpack::History::default();
         let mut ready = Vec::with_capacity(peerpack::BATCH);
@@ -1130,9 +1153,12 @@ where
                         } else {
                             (std::mem::take(&mut ready[sent]), 1)
                         };
-                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(b))).await, Ok(Ok(()))) {
-                            let _ = writer_shutdown.send(true);
-                            return
+                        let split = b.len() > PART && matches!(tokio::time::timeout(HELLO_WAIT, joins.wait_for(Option::is_some)).await, Ok(Ok(j)) if *j == Some(true));
+                        for b in if split { parts(b) } else { vec![b] } {
+                            if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(b))).await, Ok(Ok(()))) {
+                                let _ = writer_shutdown.send(true);
+                                return
+                            }
                         }
                         sent += n;
                     }
@@ -1177,7 +1203,10 @@ where
             }
         };
         match msg {
-            Message::Binary(data) => {
+            Message::Binary(mut data) => {
+                if data.first() == Some(&TAG_PART) {
+                    match join(&mut held, &data) { Ok(Some(whole)) => data = whole, Ok(None) => continue, Err(()) => break }
+                }
                 let frames = if data.first() == Some(&peerpack::TAG) {
                     #[cfg(test)]
                     peerpack::observe(&data,&handle.memo);
@@ -1202,6 +1231,7 @@ where
                                 // cannot change while there are in-flight frames.
                                 if !received_hello {
                                     received_hello = true;
+                                    let _ = joins_tx.send(Some(v["features"].as_array().is_some_and(|f| f.iter().any(|f| f == super::peerver::PARTS))));
                                     if peerpack::offered(&v) {
                                         if let Some(version) = v["version"].as_str().and_then(super::quiet::version) {
                                             let _ = handle.memo.version.set(version);
@@ -1503,6 +1533,21 @@ async fn dispatch_req(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_message_goes_in_parts_the_relay_takes_and_comes_back_whole() {
+        for n in [1, PART - 1, PART, PART + 1, 2 * (PART - 2), 2 * (PART - 2) + 1, 7_388_000] {
+            let b: Vec<u8> = (0..n).map(|i| (i * 7 + i / 251) as u8 & 7).collect();
+            let sent = parts(b.clone());
+            assert!(sent.iter().all(|p| p.len() <= PART), "{n}");
+            if n <= PART { assert_eq!(sent, [b]); continue }
+            let mut held = vec![];
+            let got: Vec<_> = sent.iter().filter_map(|p| join(&mut held, p).unwrap()).collect();
+            assert!(got == [b] && held.is_empty(), "{n}");
+        }
+        assert!(join(&mut vec![0; MAX_DECODED + MAX_BLOB_META + 64], &[TAG_PART, 0, 1]).is_err(), "no end to it");
+        assert!(join(&mut vec![], &[TAG_PART]).is_err());
+    }
 
     #[test]
     fn binary_frames_round_trip_small_compressed_and_viewer_raw() {

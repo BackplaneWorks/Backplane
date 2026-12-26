@@ -96,7 +96,7 @@ impl Trace {
         peerver::PEER_FEATURES
             .iter()
             .copied()
-            .filter(|f| self.optimized || *f != peerpack::FEATURE)
+            .filter(|f| self.optimized || (*f != peerpack::FEATURE && *f != peerver::PARTS))
             .collect()
     }
     fn connect(&mut self) {
