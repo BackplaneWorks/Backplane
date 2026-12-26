@@ -22,10 +22,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SWITCH: &str = "BACKPLANE_CHECKPOINT_INDEX";
 /// The systems that test has run on for long as the code is now, without a different tree.
-/// Not macOS yet: its long run (144 seeds) was before `Dir::own`.
 /// Not Windows: git's index has a file's creation time there where others have the time of its last change, so one written again with the same
 /// size and its old time put back looks untouched, and its old content would be kept.
-pub const TESTED: bool = cfg!(target_os = "linux");
+pub const TESTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 pub fn on() -> bool { !wrong() && wanted(std::env::var(SWITCH).ok().as_deref(), TESTED || cfg!(test)) }
 pub fn wanted(switch: Option<&str>, tested: bool) -> bool { match switch { Some("on" | "1" | "true") => true, Some("off" | "0" | "false") => false, _ => tested } }
 
