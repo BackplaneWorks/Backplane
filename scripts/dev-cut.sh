@@ -52,9 +52,14 @@ for f in libcef.so resources.pak chrome_100_percent.pak chrome_200_percent.pak i
 renderer=${SEXCRANDR_BUNDLE:-$src}
 if [ -z "${SEXCRANDR_BUNDLE:-}" ] && [ ! -x "$src/backplane-sexcrandr" ] && [ -x "$DEV/sexcrandr/backplane-sexcrandr" ]; then
   renderer=$DEV/sexcrandr
+  echo "dev-cut: warning: no photo renderer in $src: this build gets the one of $(date -r "$renderer/backplane-sexcrandr" '+%F %H:%M') in $renderer, whatever its age" >&2
 fi
 if [ -n "${SEXCRANDR_BUNDLE:-}" ] || [ -x "$renderer/backplane-sexcrandr" ]; then
   [ -x "$renderer/backplane-sexcrandr" ] && [ -f "$renderer/sexcrandr-py/cli.py" ] || die "incomplete SexyRendr bundle in $renderer"
+  # what the hub (agents/sexcrandr/live.rs) and the window (viewers/studio.rs) start it with; a program that knows neither opens a window of its own instead
+  lacks() { echo "dev-cut: WARNING: the photo renderer in $renderer is older than this build's hub and window: it does not know $1, so $2. scripts/build-sexcrandr.sh --dev-cache builds this checkout's" >&2; }
+  grep -aqe --serve "$renderer/backplane-sexcrandr" || lacks --serve "the web page shows still pictures in place of the live 3D studio"
+  grep -aqe BACKPLANE_SEXCRANDR_EMBED "$renderer/backplane-sexcrandr" || lacks BACKPLANE_SEXCRANDR_EMBED "the window's buttons do nothing in the 3D studio of the board pane"
   cp -a "$renderer"/{backplane-sexcrandr,sexcrandr-assets,sexcrandr-lib,sexcrandr-py} "$tmp/"
   [ ! -d "$renderer/sexcrandr-venv" ] || cp -a "$renderer/sexcrandr-venv" "$tmp/"
 fi
