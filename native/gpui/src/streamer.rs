@@ -654,6 +654,40 @@ pub mod detect {
         })
     }
 
+    /// One `pw-dump --monitor` kept open: it says each change of PipeWire's as it happens, so a whole `pw-dump` is read when a video source
+    /// changed, not every few seconds (900 programs started an hour). It ends with this value.
+    pub struct Monitor { child: std::process::Child, woke: async_channel::Receiver<()> }
+    impl Monitor {
+        /// None where there is no `pw-dump` (or not on Linux): the caller looks every time, as it would without a monitor.
+        pub fn start() -> Option<Monitor> { if cfg!(target_os = "linux") { Self::of("pw-dump") } else { None } }
+        fn of(program: &str) -> Option<Monitor> {
+            use std::process::{Command, Stdio};
+            let mut cmd = Command::new(program); cmd.arg("--monitor").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            // it must not outlive a window that was killed: the system ends it with the thread that started it, which is the one that reads it
+            #[cfg(target_os = "linux")] unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 { return Err(std::io::Error::last_os_error()) } Ok(()) }); }
+            let (tx, woke) = async_channel::bounded(1); let (give, got) = std::sync::mpsc::channel();
+            // ends, and with it the channel, when the program does
+            let read = move || { let Ok(mut child) = cmd.spawn() else { return }; let Some(out) = child.stdout.take() else { return }; if give.send(child).is_err() { return }
+                let mut lines = std::io::BufReader::new(out); let mut l = vec![];
+                while { l.clear(); std::io::BufRead::read_until(&mut lines, b'\n', &mut l).is_ok_and(|n| n > 0) } { if names_video(&l) && tx.try_send(()).is_err_and(|e| e.is_closed()) { break } } };
+            std::thread::Builder::new().name("pw-monitor".into()).spawn(read).ok()?;
+            Some(Monitor { child: got.recv().ok()?, woke })
+        }
+        #[cfg(test)] pub fn of_test(program: &str) -> Option<Monitor> { Self::of(program) }
+        pub fn woke(&self) -> async_channel::Receiver<()> { self.woke.clone() }
+        pub fn live(&self) -> bool { !self.woke.is_closed() }
+    }
+    impl Drop for Monitor { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
+    /// A line of an object `screencast_in` may count: its class comes with every change of it.
+    fn names_video(line: &[u8]) -> bool { line.windows(12).any(|w| w == b"Video/Source") } // i18n-ok: PipeWire's class name
+    /// Whether to look for a screen cast now: the monitor named a video source, there is no monitor, a cast is on (its end is looked for), or none
+    /// was looked for in `AT_LEAST`.
+    pub fn due(woke: bool, live: bool, shared: bool, last: Option<std::time::Duration>) -> bool { woke || !live || shared || last.is_none_or(|t| t >= AT_LEAST) }
+    /// How long a look can wait on the monitor's word alone; and how long after one ended another is started.
+    pub const AT_LEAST: std::time::Duration = std::time::Duration::from_secs(60);
+    /// The least time between two looks the monitor asked for.
+    pub const APART: std::time::Duration = std::time::Duration::from_secs(1);
+
     /// What can be seen now. `share`: look for screen casts; `apps`: look for capture apps. Blocking (reads /proc, runs `pw-dump`): call it off the UI thread.
     pub fn look(share: bool, apps: bool) -> Seen {
         let mut seen = Seen::default();
@@ -714,7 +748,7 @@ pub mod detect {
 #[derive(Default)]
 pub struct Ui { pub revealed: Option<(String, String)>, pub hub: Ids, pub seen: Seen, /** turned off by hand while auto-detect saw this: off until it sees something else */ pub dismissed: Option<Seen>, pub why: Option<String>, pub asked: Option<std::time::Instant>, pub watching: bool, pub applied: Option<Ids> }
 pub const TAG: &str = "privacy";
-/// How often the detector looks (it notifies only on a change), and how often the hub's identifiers are asked again while on.
+/// How often the detector looks (it notifies only on a change; for a screen cast, see `detect::due`), and how often the hub's identifiers are asked again while on.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(4);
 const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -764,12 +798,31 @@ impl crate::Backplane {
     /// Look every few seconds while an automatic turn-on is chosen; the loop ends when neither is.
     fn streamer_watch(&mut self, cx: &mut gpui::Context<Self>) {
         self.screens.streamer.watching = true;
-        cx.spawn(async move |weak, cx| loop {
+        cx.spawn(async move |weak, cx| {
+            let (mut monitor, mut tried, mut looked): (Option<detect::Monitor>, Option<std::time::Instant>, Option<std::time::Instant>) = (None, None, None); let mut woke = false;
+            loop {
             let Ok((share, apps)) = weak.update(cx, |this, _| (this.local.streamer_share, this.local.streamer_apps)) else { return };
             if !share && !apps { let _ = weak.update(cx, |this, cx| { this.screens.streamer.watching = false; this.screens.streamer.seen = Seen::default(); this.streamer_apply(cx) }); return }
-            let seen = cx.background_executor().spawn(async move { detect::look(share, apps) }).await;
+            if !share { monitor = None; looked = None; tried = None; }
+            else if !monitor.as_ref().is_some_and(detect::Monitor::live) && tried.is_none_or(|t| t.elapsed() >= detect::AT_LEAST) { // before the look: what changes after it is said
+                tried = Some(std::time::Instant::now()); monitor = None; monitor = cx.background_executor().spawn(async { detect::Monitor::start() }).await;
+            }
+            let Ok(was) = weak.update(cx, |this, _| this.screens.streamer.seen.share) else { return };
+            let casts = share && detect::due(woke, monitor.as_ref().is_some_and(detect::Monitor::live), was, looked.map(|t| t.elapsed()));
+            if casts { looked = Some(std::time::Instant::now()); }
+            let mut seen = cx.background_executor().spawn(async move { detect::look(casts, apps) }).await;
+            if share && !casts { seen.share = was; }
             if weak.update(cx, |this, cx| if this.screens.streamer.seen != seen { this.screens.streamer.seen = seen; this.streamer_apply(cx) }).is_err() { return }
-            cx.background_executor().timer(LOOK_EVERY).await;
+            let next = cx.background_executor().timer(LOOK_EVERY);
+            woke = match monitor.as_ref().map(detect::Monitor::woke) {
+                Some(rx) => { let said = std::pin::pin!(rx.recv()); match futures_util::future::select(said, next).await {
+                    futures_util::future::Either::Left((Ok(()), _)) => { // a source that changes all the time is looked at once a second, not without a pause
+                        if let Some(left) = looked.and_then(|t| detect::APART.checked_sub(t.elapsed())) { cx.background_executor().timer(left).await } true }
+                    futures_util::future::Either::Left((Err(_), next)) => { next.await; false } // it ended: looked for every time until another runs
+                    futures_util::future::Either::Right(_) => false } }
+                None => { next.await; false }
+            };
+            }
         }).detach();
     }
     /// The palette's and the indicator's switch: on by hand, or off. Off while auto-detect sees a capture holds until it sees something
@@ -790,6 +843,27 @@ mod tests {
             users: vec!["h".into(), "i2cjak".into()], homes: vec!["/home/h".into()], labels: vec![], ..Default::default() })
     }
     fn none_left(out: &str) { for bad in ["person@", "example.com", "example.net", "boat-hub", "deskbox", "/home/h", "i2cjak", "tail9f3a", "100.64.84.41", "sk-ant-", "K7QP2MXA", "555", "4155550123"] { assert!(!out.to_lowercase().contains(&bad.to_lowercase()), "{bad} left in {out:?}"); } }
+
+    #[test] fn a_quiet_hour_starts_few_programs() {
+        use std::time::Duration; use detect::{due, AT_LEAST};
+        // an hour of LOOK_EVERY with a monitor that says nothing: a look a minute, where each tick was one
+        let (mut n, mut last) = (0, None::<Duration>); let mut t = Duration::ZERO;
+        while t < Duration::from_secs(3600) { if due(false, true, false, last.map(|l| t - l)) { n += 1; last = Some(t) } t += LOOK_EVERY }
+        assert_eq!(n, 60); assert!(AT_LEAST <= Duration::from_secs(60));
+        let now = Some(Duration::ZERO);
+        assert!(due(true, true, false, now), "a video source changed"); assert!(due(false, false, false, now), "no monitor: every time"); assert!(due(false, true, true, now), "the end of a cast"); assert!(!due(false, true, false, now));
+    }
+    #[cfg(unix)] #[test] fn the_monitor_wakes_for_video_and_says_when_it_ended() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::tmp::dir("pwmon"); let f = d.join("pw");
+        let run = |body: &str| { std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // a file just written may still be open in a child another test is starting
+            (0..50).find_map(|_| detect::Monitor::of_test(f.to_str().unwrap()).or_else(|| { std::thread::sleep(std::time::Duration::from_millis(20)); None })).unwrap() };
+        let m = run(r#"echo '    "media.class": "Audio/Sink",'; echo '  "info": null'; exec sleep 0.3"#); assert!(m.woke().recv_blocking().is_err(), "sound wakes nothing; then it ended"); assert!(!m.live());
+        let m = run(r#"for i in 1 2 3; do echo '    "media.class": "Video/Source",'; done; exec sleep 60"#); assert!(m.woke().recv_blocking().is_ok()); assert!(m.live());
+        let t = std::time::Instant::now(); drop(m); assert!(t.elapsed().as_secs() < 30, "it is ended with the watch");
+        assert!(detect::Monitor::of_test("/nonexistent/pw-dump").is_none());
+    }
 
     #[test] fn shared_streamer_examples() {
         let cases: Vec<[String; 2]> = serde_json::from_str(include_str!("../../../test/streamer-parity.json")).unwrap();
