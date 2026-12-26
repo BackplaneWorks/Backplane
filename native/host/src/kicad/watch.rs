@@ -1768,6 +1768,74 @@ mod tests {
         assert!(plots.st.lock().unwrap().catching.is_empty(), "nobody is waited for any more");
     }
 
+    /// 24,000 random sequences of saves of one or two 3D views, among messages that must arrive, to clients that read fast, slowly, in bursts or
+    /// never. While the outbox of before would still have the client it gets the same frames in the same order; none is ended that that would have
+    /// kept; messages arrive whole and in order; what lies unread is the budget and one frame at most; nobody is waited for once all is read, and
+    /// a client that was late ends with the newest model, its parts and its revision after it.
+    #[tokio::test] async fn random_saves_reach_every_reader_and_end_with_the_newest() {
+        use crate::hub::{frame_bytes, queue_model::*, Out, Outbox};
+        let (hub, plots, _home, _proj) = a_hub("random-views").await;
+        const KEYS: [&str; 2] = ["2|/p|", "2|/q|"];
+        struct C { id: u64, o: Outbox, how: Reads, old: Old, same: std::collections::VecDeque<usize>, sent: std::collections::VecDeque<u32>, seen: [(u8, usize, bool); 2] }
+        // what a frame is: (its view, "m"odel / "p"art / "r"evision / "." a message, its number, its bytes)
+        fn of(x: Out) -> (usize, char, u32, usize) { match x {
+            Out::Raw(b) => { let e = &b[b.len() - 8..]; (e[0] as usize, e[1] as char, u32::from_le_bytes(e[4..].try_into().unwrap()), b.len()) }
+            Out::Value(v) => (KEYS.iter().position(|k| v["key"] == **k).unwrap(), 'r', v["revision"].as_str().unwrap()[1..].parse().unwrap(), frame_bytes(&v)), Out::Close => panic!("close") } }
+        let bytes = |key: usize, kind: char, no: u32, n: usize| { let mut b = vec![0u8; n.max(8)]; let l = b.len(); b[l - 8] = key as u8; b[l - 7] = kind as u8; b[l - 4..].copy_from_slice(&no.to_le_bytes()); b };
+        let (mut id, mut kept, mut both, mut lates) = (1000u64, [0usize; 2], 0, 0);
+        for seed in 0..24_000u64 {
+            let mut r = Rng(seed ^ 0xb0a2d); let max = 1600 + r.below(3200); hub.set_outbox_max(max);
+            let keys = 1 + r.below(2);
+            { let mut st = plots.st.lock().unwrap(); st.srcs.clear(); st.subs.clear();
+              for k in &KEYS[..keys] { st.srcs.insert(k.to_string(), Src { kind: 2, busy: true, ..Default::default() }); } }
+            let mut cs: Vec<C> = (0..1 + r.below(3)).map(|_| { id += 1; C { id, o: hub.attach(id), how: Reads::any(&mut r), old: Old::default(), same: Default::default(), sent: Default::default(), seen: [(0, 0, false); 2] } }).collect();
+            for c in &cs { plots.st.lock().unwrap().subs.insert(c.id, KEYS[..keys].iter().map(|k| Sub { key: k.to_string(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false }).collect()); }
+            let mut newest = [(0u32, 0usize); 2]; // a view's last save and its number of parts
+            for step in 0..24 {
+                if r.below(10) < 4 { // a message that must arrive
+                    let (n, to) = (r.size(max, max / 2), r.below(cs.len())); let c = &mut cs[to]; let had = !c.old.over;
+                    let took = hub.push_raw(c.id, bytes(0, '.', step, n)); c.old.must(n, max);
+                    if took { c.sent.push_back(step) } if had && !c.old.over { assert!(took, "seed {seed}"); c.same.push_back(n) }
+                    if had && c.old.over { if hub.is_attached(c.id) { kept[0] += 1 } else { both += 1 } }
+                } else { // a save: the model, its revision, its parts, in the order `run` sends them
+                    let (k, no) = (r.below(keys), step + 1); let parts: Vec<Arc<Vec<u8>>> = (0..r.below(4)).map(|_| Arc::new(bytes(k, 'p', no, r.size(max, max)))).collect(); newest[k] = (no, parts.len());
+                    let p = Arc::new(Plot { cs: vec![], b: plot::Rect::default(), thick: 1600, solid: Some(plot::Solid { n: 1, b: [0; 6], d: bytes(k, 'm', no, r.size(max, 3 * max)), faces: vec![] }), edge: plot::Rect::default(), note: String::new(), warn: false });
+                    let rev = format!("r{no}");
+                    { let mut st = plots.st.lock().unwrap(); let s = st.srcs.get_mut(KEYS[k]).unwrap(); s.plot = Some(p.clone()); s.stamp = Some(Stamp { rev: rev.clone(), ok: true }); s.parts = parts.clone(); for s in st.subs.values_mut().flatten().filter(|s| s.key == KEYS[k]) { s.parts_at = 0 } }
+                    plots.send_to(&hub, KEYS[k], &p, None); plots.revision(&hub, KEYS[k], None); plots.sync_parts(&hub, KEYS[k], None);
+                    let sizes: Vec<usize> = [plot::solid_frame(KEYS[k], p.solid.as_ref().unwrap()).len(), frame_bytes(&json!({"t":"plotrevision","key":KEYS[k],"revision":rev}))].into_iter().chain(parts.iter().map(|p| p.len())).collect();
+                    for c in &mut cs { if c.old.over { continue } for &n in &sizes { if c.old.must(n, max) { c.same.push_back(n) } else { if hub.is_attached(c.id) { kept[1] += 1 } else { both += 1 } break } } }
+                }
+                for c in &mut cs {
+                    assert!(hub.is_attached(c.id) || c.old.over, "seed {seed} step {step}: ended, and was not before");
+                    let (n, mut lay, mut most) = (c.how.at(step as usize), 0, 0);
+                    for _ in 0..n { let Ok(x) = c.o.try_recv() else { break }; let x = of(x); lay += x.3; most = most.max(x.3); take(c, x, seed) }
+                    if n > 1 { assert!(lay <= max + most, "seed {seed}: {lay} bytes lay unread, the budget is {max}") }
+                }
+                for _ in 0..2 { tokio::task::yield_now().await } // who waits for room
+            }
+            fn take(c: &mut C, x: (usize, char, u32, usize), seed: u64) {
+                if let Some(n) = c.same.pop_front() { assert_eq!(n, x.3, "seed {seed}: the frames of before, in their order"); if !c.old.over { c.old.held -= n } }
+                match x.1 { '.' => assert_eq!(c.sent.pop_front(), Some(x.2), "seed {seed}: messages whole and in order"),
+                    'm' => { assert!(x.2 as u8 >= c.seen[x.0].0, "seed {seed}: never an older one"); c.seen[x.0] = (x.2 as u8, 0, false) }
+                    'p' => { assert_eq!(x.2 as u8, c.seen[x.0].0, "seed {seed}: parts of the model before them"); c.seen[x.0].1 += 1 }
+                    _ => { assert_eq!(x.2 as u8, c.seen[x.0].0, "seed {seed}: the revision of the model before it"); c.seen[x.0].2 = true } }
+            }
+            for c in &mut cs {
+                if c.how == Reads::Never && r.below(2) == 0 { hub.detach(c.id); plots.stop(c.id); for _ in 0..3 { tokio::task::yield_now().await } } // it goes without having read
+                else {
+                    if plots.st.lock().unwrap().catching.contains(&c.id) { lates += 1 }
+                    let mut quiet = 0; while quiet < 4 { quiet += 1; while let Ok(x) = c.o.try_recv() { quiet = 0; take(c, of(x), seed) } tokio::task::yield_now().await }
+                    assert!(c.sent.is_empty(), "seed {seed}: a message taken did not arrive");
+                    if hub.is_attached(c.id) { for k in 0..keys { let (no, parts) = newest[k]; assert_eq!(c.seen[k], (no as u8, parts, no > 0), "seed {seed}: the newest model, all its parts, its revision") } hub.detach(c.id); plots.stop(c.id); }
+                }
+                assert!(!plots.st.lock().unwrap().catching.contains(&c.id), "seed {seed}: nobody is waited for");
+            }
+        }
+        assert!(kept[0] > 500 && kept[1] > 1000 && both > 500 && lates > 1000, "all of it was tried");
+        println!("QUEUE views: ended before and kept now: {} at a message, {} at a view's frame; ended by both {both}; late at the end {lates}", kept[0], kept[1]);
+    }
+
     const BOARD: &str = "(kicad_pcb (version 20240108) (generator \"pcbnew\") (layers (0 \"F.Cu\" signal) (37 \"F.SilkS\" user) (44 \"Edge.Cuts\" user)) (net 0 \"\") (net 1 \"GND\") (gr_rect (start 0 0) (end 20 20) (stroke (width 0.15) (type solid)) (fill none) (layer \"Edge.Cuts\")) (segment (start 2 2) (end 9 9) (width 0.25) (layer \"F.Cu\") (net 1)))";
     async fn a_hub(name: &str) -> (Arc<Hub>, Arc<Plots>, crate::plat::tmp::TempDir, crate::plat::tmp::TempDir) {
         use crate::{hub::Cfg, presenter::Canned};
