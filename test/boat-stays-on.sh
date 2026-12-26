@@ -114,7 +114,7 @@ stopped) # the box is stopped half way: the job goes to the other box, and the r
   boxes 900; echo 4 > "$T/secs"; { started; : > "$T/bx_0/off"; } & run
   [ "$rc:$out" = "7:built on bx_1" ] || fail "rc $rc, '$out'"
   ! grep -q 'bx_0 end' "$T/calls" || fail "the job on the stopped box ended"
-  [ -e "$T/locks/boat.0.down" ] && [ ! -e "$T/locks/boat.down" ] || fail "the stopped box, and it alone, is to be left out"
+  [ -e "$T/locks/boat.0.down" ] && [ ! -e "$T/locks/boat.pause" ] || fail "the stopped box, and it alone, is to be left out"
   short bx_1 ;;
 silent|mute) # a silent job on a living box is left alone (40 times as long as the first question), also when Boat gives no answer about the box
   boxes 900; [ "$case" = silent ] || : > "$T/mute"; echo 8 > "$T/secs"; BP_BOAT_QUIET=0.2 run
