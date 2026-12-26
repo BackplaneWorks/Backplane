@@ -370,6 +370,33 @@ fn entries_response_preserves_wire_bytes_and_reuses_buffers() {
     let ((ta, pa), (tb, pb)) = (inputs::driver_input(a.into()), inputs::driver_input(b.into())); // the agents that take text and files
     assert_eq!((ta, pa.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>()), (tb.replace(&ok, k), pb.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>())); assert_eq!(pa.len(), 1);
 }
+/// `turn.start` that answers with an error: before anything is written ("no"), or with the message in the log ("late", or still on its way there: "queued").
+struct Refuses(Arc<Hub>);
+impl RpcHandler for Refuses {
+    fn methods(&self) -> &'static [&'static str] { &["turn.start"] }
+    fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let e = json!({"$":"MessagePosted","thread":p["thread"],"msg":p["msg"],"role":"user","text":p["text"],"at":now_ms() / 1000}); let hub = self.0.clone();
+            match s(p, "text") { "no" => {} "queued" => tokio::select! { biased; _ = hub.commit_many(std::slice::from_ref(&e)) => {} _ = std::future::ready(()) => {} }, _ => { hub.commit(&e).await.unwrap(); } }
+            vec![json!({"t":"reply","id":id,"ok":false,"error":"the thread's agent stopped"})]
+        })
+    }
+}
+/// A refused message gives its picture back to the draft; one that stands in the log keeps it, whatever the answer was, and so does an earlier message with the same picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_refused_message_gives_back_only_its_own_picture() {
+    let (hub, port) = up("refused").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let put = |k: &'static str| { let home = hub.cfg.home.clone(); async move {
+        let q = move |n: &str| match n { "thread" => "t2", "key" => k, "name" => "p.png", "mime" => "image/png", "of" => "4", "at" => "0", _ => "" }.to_string();
+        assert_eq!(crate::files::waiting::receive(&home, q, 4, &mut &b"\x89PNG"[..]).await.1["have"], 4); } };
+    let send = |id: &str, text: &str, k: &str| json!({"thread":"t2","text":text,"clientId":id,"attachments":[{"key":k,"name":"p.png","mime":"image/png","bytes":4}]});
+    let at = |k: &str| { let f = format!("{k}-p.png"); (hub.cfg.home.join("attachments/t2").join(&f).exists(), hub.cfg.home.join("attachments/.waiting/t2").join(&f).exists()) };
+    let [a, b, c, d] = ["000000000000000a", "000000000000000b", "000000000000000c", "000000000000000d"]; for k in [a, b, c, d] { put(k).await }
+    assert_eq!(ask(&mut ws, 1, "message.send", send("sent", "sent", d)).await["ok"], true); assert_eq!(at(d), (true, false));
+    hub.register_rpc(Arc::new(Refuses(hub.hub.clone())));
+    for (n, (text, k, want)) in [("no", a, (false, true)), ("late", b, (true, false)), ("queued", c, (true, false)), ("no", d, (true, false))].into_iter().enumerate() {
+        let r = ask(&mut ws, 10 + n as u64, "message.send", send(&format!("r{n}"), text, k)).await; assert_eq!(r["ok"], false, "{r}"); assert_eq!(at(k), want, "{text} {k}");
+    }
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_images_are_stored_told_to_the_agent_and_read_back() {
     use base64::Engine; let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     let (hub, port) = up("images").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;

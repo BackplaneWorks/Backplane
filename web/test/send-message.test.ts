@@ -3,7 +3,7 @@ import type { EntryItem } from "../src/chat";
 import type { PendingAttachment } from "../src/composer";
 import { discard, Outgoing, sendAgain, sendMessage, takeBack, type ReplyTarget, type SendMessageContext, type WirePicture } from "../src/send-message";
 import { HubRpcError } from "../src/ws";
-import { SentOnce } from "../src/sent-once";
+import { claimLeft, SentOnce, withoutLeft } from "../src/sent-once";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
@@ -530,16 +530,10 @@ describe("a message is never posted twice", () => {
     const m = { thread: "thread-1", text: "Look", reply: "", parts: ["AAAA"] };
     const a = new SentOnce(storage);
     a.start(m, () => "cid-1");
-    // reloaded while it was on its way: the words are the draft's again, once
-    const during = new Map(box);
-    const b = new SentOnce({ getItem: (k) => during.get(k) ?? null, setItem: (k, v) => void during.set(k, v) });
-    expect(b.unfinished.map((s) => s.text)).toEqual(["Look"]);
-    expect(new SentOnce({ getItem: (k) => during.get(k) ?? null, setItem: () => {} }).unfinished).toEqual([]);
     a.failed("cid-1");
-    expect(new SentOnce(storage).unfinished).toEqual([]); // its draft has the words already
     expect(box.get("bp.sentonce.v1")).not.toContain("AAAA");
     expect(new SentOnce(storage).start({ ...m, parts: [] }, () => "cid-2")).toBe("cid-2");
-    expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toEqual([{ ...m, clientId: "cid-1", parts: null, failed: true, arrived: true }]);
+    expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toMatchObject([{ ...m, clientId: "cid-1", parts: null }]);
     expect(new SentOnce(storage).arrived("thread-1", [{ id: "cid-1" }])).toEqual([]);
   });
 });
@@ -662,5 +656,115 @@ describe("pictures that go up before their message", () => {
     await Promise.all(h.pendingSends);
     void sendAgain(h.ctx, h.outgoing.get("cid-1")!);
     expect(h.rpcCalls.map((c) => c.params.clientId)).toEqual(["cid-1", "cid-1"]);
+  });
+});
+
+describe("a picture that travels inside the message", () => {
+  test("is sent once, as ever: no answer gives the draft back, and nothing goes again by itself", async () => {
+    const h = createHarness();
+    h.line.again = true; // the hub has the feature and the line is back
+    h.composer.setAttachments([h.mockImage]); // but the upload was refused, so the bytes are in the message
+    h.composer.setDraft("Look at [Image 1]");
+    h.submit();
+    h.rpcCalls[0].defer.reject(new Error("RPC timeout: message.send"));
+    await Promise.all(h.pendingSends);
+    expect(h.rpcCalls).toHaveLength(1);
+    expect(h.composer.getDraft()).toBe("Look at [Image 1]");
+    expect(h.composer.getAttachments()).toEqual([h.mockImage]);
+    expect(h.errors).toHaveLength(1);
+  });
+
+  test("one of two inside is enough", async () => {
+    const h = createHarness();
+    h.line.again = true;
+    h.line.pictures = () => [{ key: "0011223344556677", name: "a.png", mime: "image/png", bytes: 8 }, { name: "b.png", mime: "image/png", data: "AAAA" }];
+    h.composer.setAttachments([h.mockImage, h.mockImage]);
+    h.composer.setDraft("two");
+    h.submit();
+    h.rpcCalls[0].defer.reject(new Error("RPC timeout: message.send"));
+    await Promise.all(h.pendingSends);
+    expect(h.rpcCalls).toHaveLength(1);
+  });
+});
+
+describe("two tabs, one storage", () => {
+  /** The browser's locks: held until the page that asked is closed. */
+  function browser() {
+    const box = new Map<string, string>(), held = new Map<string, Array<() => void>>();
+    const storage = { getItem: (k: string) => box.get(k) ?? null, setItem: (k: string, v: string) => void box.set(k, v) };
+    const locks = {
+      async request(name: string, o: { signal?: AbortSignal } | (() => unknown), run?: () => unknown) {
+        const fn = typeof o === "function" ? o : run!;
+        if (held.has(name)) {
+          await new Promise<void>((ok, no) => {
+            held.get(name)!.push(ok);
+            if (typeof o !== "function") o.signal?.addEventListener("abort", () => no(new Error("abort")));
+          });
+        }
+        held.set(name, []);
+        const r = await fn();
+        held.delete(name);
+        return r;
+      },
+      query: async () => ({ held: [...held.keys()].map((name) => ({ name })) }),
+    } as unknown as LockManager;
+    let n = 0;
+    return {
+      box, locks,
+      tab() { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) }; },
+      async page(tab: { getItem(k: string): string | null; setItem(k: string, v: string): void }) {
+        const id = `page${++n}`, sent = new SentOnce(storage, id);
+        const left = await claimLeft(sent, id, locks, tab);
+        return { sent, words: left.map((s) => s.text), close() { const w = held.get(`bp.page.${id}`); held.delete(`bp.page.${id}`); w?.forEach((ok) => ok()); } };
+      },
+    };
+  }
+  const m = { thread: "thread-1", text: "Look [Image 1]", reply: "", parts: ["key"] };
+
+  test("a tab opened during the upload leaves the message to the first one, and both can write", async () => {
+    const b = browser(), one = await b.page(b.tab());
+    one.sent.start(m, () => "cid-1");
+    const two = await b.page(b.tab());
+    expect(two.words).toEqual([]);
+    two.sent.start({ ...m, text: "other" }, () => "cid-2");
+    two.sent.done("cid-2");
+    one.close(); // closed in the middle: only now are the words a draft again, and of one tab
+    const three = await b.page(b.tab());
+    expect(three.words).toEqual(["Look [Image 1]"]);
+    expect((await b.page(b.tab())).words).toEqual([]);
+    expect(three.sent.arrived("thread-1", [{ id: "cid-1" }])).toHaveLength(1);
+  });
+
+  test("a reload brings its own words back, and waits a moment for the old page to end", async () => {
+    const b = browser(), tab = b.tab(), one = await b.page(tab);
+    one.sent.start(m, () => "cid-1");
+    setTimeout(() => one.close(), 20);
+    expect((await b.page(tab)).words).toEqual(["Look [Image 1]"]);
+  });
+
+  test("sent: nothing is left for anyone", async () => {
+    const b = browser(), one = await b.page(b.tab());
+    one.sent.start(m, () => "cid-1");
+    one.sent.done("cid-1");
+    one.close();
+    expect((await b.page(b.tab())).words).toEqual([]);
+  });
+
+  test("without locks only the page this tab showed before is gone", async () => {
+    const b = browser();
+    const s = new SentOnce({ getItem: (k) => b.box.get(k) ?? null, setItem: (k, v) => void b.box.set(k, v) }, "pageA");
+    const mine = b.tab();
+    await claimLeft(s, "pageA", undefined, mine);
+    s.start(m, () => "cid-1");
+    const again = new SentOnce({ getItem: (k) => b.box.get(k) ?? null, setItem: (k, v) => void b.box.set(k, v) }, "pageB");
+    expect(await claimLeft(again, "pageB", undefined, b.tab())).toEqual([]);
+    expect((await claimLeft(again, "pageB", undefined, mine)).map((x) => x.text)).toEqual(["Look [Image 1]"]);
+  });
+
+  test("words put under a newer draft go again when their message arrives; a draft changed there stays", () => {
+    const s = { ...m, clientId: "cid-1", parts: null };
+    expect(withoutLeft(`newer\n\n${m.text}`, s)).toBe("newer");
+    expect(withoutLeft(`newer\n\n${m.text} more`, s)).toBeNull();
+    expect(withoutLeft(`newer\n\n${m.text}`, { ...s, parts: ["key"] })).toBeNull();
   });
 });
