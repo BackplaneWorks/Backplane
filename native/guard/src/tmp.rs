@@ -87,7 +87,7 @@ pub fn exe(p: impl AsRef<Path>, body: impl AsRef<[u8]>) {
         fs::write(p, body).unwrap();
         fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
         let f = fs::File::open(p).unwrap();
-        for _ in 0..2000 {
+        for _ in 0..12_000 {
             let set = |how: i32| unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, how) };
             if set(libc::F_RDLCK as i32) == 0 { set(libc::F_UNLCK as i32); return }
             if std::io::Error::last_os_error().raw_os_error() != Some(libc::EAGAIN) { return }

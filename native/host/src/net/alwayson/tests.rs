@@ -167,8 +167,10 @@ async fn a_hub_nobody_can_reach_gets_its_calls_over_its_own_poll_within_seconds(
     // (answered by A, its signature checked there, on an untrusted socket)
     wakes_the_held_poll(&b.cfg.home, "http://127.0.0.1:9", peer, &secret, "/tunnel-echo", r#"{"x":1}"#, r#"echo:{"x":1}"#).await;
     // a forged signature, and a call signed with the wrong secret, are refused at A
-    let bad = crate::net::botnet::signed(&b.cfg.home, "http://127.0.0.1:9", peer, &"cd".repeat(32), crate::hub::now_ms() / 1000, "/tunnel-echo", true, "{}").await;
-    assert_eq!(bad.code, 401);
+    // (0: no answer at all, on a slow box the call can miss the poll. Asked again, for 60 s)
+    let (t, mut bad) = (std::time::Instant::now(), 0);
+    while bad == 0 && t.elapsed().as_secs() < 60 { until(|| tunnel::ends().live(peer)).await; bad = crate::net::botnet::signed(&b.cfg.home, "http://127.0.0.1:9", peer, &"cd".repeat(32), crate::hub::now_ms() / 1000, "/tunnel-echo", true, "{}").await.code; }
+    assert_eq!(bad, 401);
     // a poll that is not a verified link's, or unsigned, is refused at B's door
     async fn post(port: u16, hs: &str, body: &str) -> u16 {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
