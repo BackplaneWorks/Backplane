@@ -517,15 +517,16 @@ pub async fn snapshot(cwd: &str, thread: &str) -> Result<String, String> {
 /// A lock on a thread's private index this old belongs to nobody: git holds it for one `add`.
 const LOCK_LEFT: std::time::Duration = std::time::Duration::from_secs(600);
 /// The private index one snapshot or revert of a thread writes: `idx` is the thread's own, or one beside it while its lock is held. One job
-/// of this hub at a time has it (a turn's end, the Diff page and a revert use the same).
-struct OwnIndex { idx: String, beside: bool, _one: tokio::sync::OwnedMutexGuard<()> }
+/// of this hub at a time has it (a turn's end, the Diff page and a revert use the same). The snapshot before a turn has its own (snapshot.rs).
+pub(super) struct OwnIndex { pub idx: String, pub beside: bool, _one: tokio::sync::OwnedMutexGuard<()> }
 impl Drop for OwnIndex { fn drop(&mut self) { if self.beside { for f in [self.idx.clone(), format!("{}.lock", self.idx)] { let _ = std::fs::remove_file(f); } } } }
 /// `OwnIndex` of `thread`. A hub killed in the middle of an `add` leaves the index's lock, and every later `add` of the thread failed on it, for
 /// good and without a word: a lock older than `LOCK_LEFT` goes, a younger one (the killed hub's git may still be at work) is stepped round.
-async fn own_index(gd: &str, thread: &str) -> OwnIndex {
+async fn own_index(gd: &str, thread: &str) -> OwnIndex { free_index(format!("{gd}/backplane-{}.index", b64url(thread))).await }
+pub(super) async fn free_index(idx: String) -> OwnIndex {
     static BUSY: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let idx = format!("{gd}/backplane-{}.index", b64url(thread)); let lock = format!("{idx}.lock");
+    let lock = format!("{idx}.lock");
     let m = { let mut g = BUSY.lock().unwrap_or_else(|e| e.into_inner()); let g = g.get_or_insert_with(Default::default); g.retain(|_, m| std::sync::Arc::strong_count(m) > 1); g.entry(idx.clone()).or_default().clone() };
     let one = m.lock_owned().await;
     if std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > LOCK_LEFT)) { let _ = std::fs::remove_file(&lock); drop_beside(&idx); }
