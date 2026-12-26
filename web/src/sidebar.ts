@@ -67,10 +67,11 @@ export function loadSidebarCache(storage: Pick<Storage, "getItem"> | null | unde
 export function saveSidebarCache(
   storage: Pick<Storage, "setItem"> | null | undefined,
   cache: Omit<SidebarCache, "v">,
-): void {
+): boolean {
   try {
     storage?.setItem(SIDEBAR_CACHE_KEY, JSON.stringify({ v: 1, ...cache }));
-  } catch { /* ignore quota / private mode */ }
+    return true;
+  } catch { return false; /* quota / private mode */ }
 }
 
 export function clearSidebarCache(storage: Pick<Storage, "removeItem"> | null | undefined): void {
@@ -1172,9 +1173,10 @@ export class SidebarView {
   private onOpenExecFocus?: () => void;
 
   public setExecutiveFocus(enabled: boolean, pending: number, onOpen?: () => void): void {
+    if (onOpen) this.onOpenExecFocus = onOpen;
+    if (this.execFocusEnabled === enabled && this.execFocusPending === pending) return;
     this.execFocusEnabled = enabled;
     this.execFocusPending = pending;
-    if (onOpen) this.onOpenExecFocus = onOpen;
     this.render();
   }
 
@@ -1348,12 +1350,13 @@ export class SidebarView {
     this.connEl.className = `bp-conn-status ${toneClass}`.trim();
   }
 
-  public setData(projects: ProjectItem[], threads: ThreadItem[], bots: BotItem[], rooms: RoomItem[]): void {
+  /** `draw` false: the caller hands over the sections next, and they draw both. */
+  public setData(projects: ProjectItem[], threads: ThreadItem[], bots: BotItem[], rooms: RoomItem[], draw = true): void {
     this.projects = projects;
     this.threads = threads;
     this.bots = bots;
     this.rooms = rooms;
-    this.render();
+    if (draw) this.render();
   }
 
   public setSections(sections: SidebarSection[] | null, bots: BotItem[], rooms: RoomItem[], tabs?: SideTab[] | null, query = ""): void {
