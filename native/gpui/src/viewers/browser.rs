@@ -568,7 +568,7 @@ impl Bar {
                 .child(div().flex_1().flex().items_center().justify_center().text_color(c("dim"))
                     .child(crate::i18n::t("gpui.streamer.cover"))).into_any_element();
         }
-        let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus).key_context("BrowserView")
+        let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus)
             .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, |_, _, _, _| {}).absolute().size_full())
             .child(content)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, w, cx| {
@@ -609,13 +609,71 @@ impl Bar {
                 this.bar.input(serde_json::json!({"op": "mouse", "type": "up", "x": x, "y": y}));
             }))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| { let dy = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(l) => -l.y * 40.0 }; let dx = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.x), ScrollDelta::Lines(l) => -l.x * 40.0 }; this.bar.input(serde_json::json!({"op": "scroll", "dx": dx, "dy": dy})); }))
-            .key_context("Viewer").on_key_down(cx.listener(|this, e, w, cx| this.bar.key(e, w, cx)));
+            .key_context("BrowserView Viewer").on_key_down(cx.listener(|this, e, w, cx| this.bar.key(e, w, cx)));
         div().size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(tools.clone()).child(crate::screens::viewer::main_body(view)).children(self.context.render(light,window,cx)).into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// A page between the window's own keys and a message box: what the box gets is what a person's typing lost.
+    #[cfg(target_os = "linux")]
+    struct Desk { page: gpui::Entity<super::BrowserPage>, focus: gpui::FocusHandle, typed: String }
+    #[cfg(target_os = "linux")]
+    impl gpui::Render for Desk {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+            gpui::div().size_full().flex().flex_col().key_context("Backplane").child(self.page.clone())
+                .on_action(cx.listener(|this, _: &crate::keys::FocusComposer, w, cx| if w.context_stack().iter().any(|k| k.contains("Viewer")) { cx.propagate() } else { w.focus(&this.focus) }))
+                .on_action(cx.listener(|this, _: &crate::SelectAllKey, w, _| w.focus(&this.focus)))
+                .child(gpui::div().h(gpui::px(40.)).track_focus(&self.focus).key_context("Composer").on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, _| this.typed.push_str(&e.keystroke.key))))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn the_address_field_and_the_page_keep_what_is_typed() {
+        let tmp = crate::tmp::dir("browser-keys-home");
+        let o = crate::screens::size_matrix::child("viewers::browser::tests::typing_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: the_address_field_and_the_page_keep_what_is_typed runs it in a home of its own"]
+    fn typing_in_a_window() {
+        use gpui::AppContext as _;
+        // a hang fails, it does not hold the machine that runs the tests
+        std::thread::spawn(|| { std::thread::sleep(std::time::Duration::from_secs(60)); eprintln!("still running after 60 s"); std::process::exit(1) });
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            crate::art::load_fonts(cx);
+            crate::keys::bind_all(cx, &Default::default());
+            let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+            let window = cx.open_window(Default::default(), |_, cx| cx.new(|cx| {
+                // a hub on another machine: its pictures, never the engine
+                let page = cx.new(|cx| super::BrowserPage::new(cx, "http://192.0.2.1:9".into(), "t1".into(), "tok".into(), tx));
+                Desk { page, focus: cx.focus_handle(), typed: String::new() }
+            })).unwrap();
+            let any: gpui::AnyWindowHandle = window.into();
+            let page = window.update(cx, |d, _, _| d.page.clone()).unwrap();
+            let mut sent = |cx: &mut gpui::App, bar: bool, keys: &[&str]| -> Vec<serde_json::Value> {
+                any.update(cx, |_, w, cx| {
+                    w.draw(cx).clear();
+                    let at = { let b = &page.read(cx).bar; if bar { b.bar_focus.clone() } else { b.focus.clone() } };
+                    w.focus(&at);
+                    for k in keys { w.draw(cx).clear(); w.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx); }
+                }).unwrap();
+                let mut out = vec![];
+                while let Ok(c) = rx.try_recv() { if let crate::hub::Command::Rpc(m, p, _) = c { if m == "bots.browser" && p.0["op"] != "viewport" { out.push(p.0); } } }
+                out
+            };
+            let got = sent(cx, true, &["ctrl-a", "a", "b", "/", "c", "d", "enter"]);
+            assert_eq!(got.last().map(|p| p["url"].clone()), Some("https://www.google.com/search?q=ab/cd".into()), "{got:?}");
+            let got = sent(cx, false, &["ctrl-a", "/", "home", "pagedown"]);
+            let got: Vec<_> = got.iter().filter(|p| p["op"] != "takeover").map(|p| p["key"].as_str().or(p["text"].as_str()).unwrap_or("").to_string()).collect();
+            assert_eq!(got, ["ControlOrMeta+a", "/", "Home", "PageDown"], "the page's own keys");
+            assert_eq!(window.read(cx).unwrap().typed, "", "nothing reaches the message box");
+            crate::quit_later(cx);   // a quit before the loop runs is forgotten, and the test never ends
+        });
+    }
     /// A person's download fetched from the hub lands in the folder under its name, then under a name not taken; a refusal is said.
     #[test] fn a_download_from_the_hub_lands_under_a_name_not_taken() {
         use std::io::{Read, Write};
