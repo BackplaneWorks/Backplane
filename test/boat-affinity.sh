@@ -109,12 +109,12 @@ eq cargo95-rc "$rc" 0; eq cargo95-last "$(tail -1 "$d/ran")" 3
 eq cargo95-once "$(sort "$d/ran" | uniq -d | wc -l)" 0
 eq cargo95-unfit "$(ls "$d"/boat.*.unfit/native-gpui.build | wc -l)" "$(( $(wc -l < "$d/ran") - 1 ))"
 eq cargo95-warm "$(ls "$d"/boat.*.warm/native-gpui.build)" "$d/boat.3.warm/native-gpui.build"
-[ ! -e "$d/boat.down" ] || fail "a 95 marked Boat down"
+[ ! -e "$d/boat.pause" ] || fail "a 95 marked Boat down"
 eq cargo95-order "$(bo_order "$d" 4 native-gpui.build | head -1)" 3
 : > "$d/ran"; rc=0; (cd "$T/r/native/guard" && FIT_GB=64 BP_BOAT_POOL=4 bo_try "$T/cq" test --locked) 2> "$T/err" || rc=$?
 eq all95-rc "$rc" 95; eq all95-each-once "$(sort "$d/ran" | tr '\n' ' ')" "0 1 2 3 "
 grep -q 'no other box of the pool (4) can take it: failed without a result' "$T/err" || fail "the last 95 did not say why: $(cat "$T/err")"
-[ ! -e "$d/boat.down" ] || fail "a 95 marked Boat down"
+[ ! -e "$d/boat.pause" ] || fail "a 95 marked Boat down"
 # (affinity off: 95 is the job's exit code, as any failure; no marker)
 rm -rf "$d"; mkdir -p "$d"; echo 16 > "$d/boat.0.mem"
 rc=0; (cd "$T/r/native/guard" && BP_BOAT_AFFINITY=0 FIT_GB=64 BP_BOAT_POOL=2 bo_try "$T/cq" test) 2> /dev/null || rc=$?
@@ -132,12 +132,12 @@ EOF
 chmod +x "$T/cf"; f() { (cd "$T/r/native/guard" && env BP_BOAT_POOL=4 "$@" bash -c '. "$0/scripts/lib-boat.sh"; bo_try "$1" test --locked' "$root" "$T/cf") 2>> "$T/err"; }
 rm -rf "$d"; mkdir -p "$d"; h=$(bo_order "$d" 4 native-guard.build | tr '\n' ' '); read -r b0 b1 b2 b3 <<< "$h"
 rc=0; f NOBOX="$b0" NOCOPY="$b1" LOST="$b2" || rc=$?; eq fault-rc "$rc" 0; eq fault-ran "$(cat "$d/ran")" "$b3"
-[ ! -e "$d/boat.down" ] || fail "one bad box marked Boat down"
+[ ! -e "$d/boat.pause" ] || fail "one bad box marked Boat down"
 for i in "$b0" "$b1" "$b2"; do [ -e "$d/boat.$i.down" ] || fail "box $i is not left out"; done; [ ! -e "$d/boat.$b3.down" ] || fail "the good box is left out"
 bo_warm "$d" "$b0" native-guard.build; f || fail "after a fault"; eq fault-skipped "$(tail -1 "$d/ran")" "$b3"    # well again, and warm, but still left out
 touch -d '10 minutes ago' "$d/boat.$b0.down"; touch -d '1 minute' "$d/boat.$b0.warm/native-guard.build"; f || fail "after the cooldown"; eq fault-back "$(tail -1 "$d/ran")" "$b0"
-rm -rf "$d"; mkdir -p "$d"; rc=0; f NOBOX="0 1 2 3" || rc=$?; eq all-bad "$rc" 200; rc=0; f || rc=$?; eq all-bad-next "$rc" 98; [ -e "$d/boat.down" ] || fail "every box bad: Boat is not marked down"
-rm -rf "$d"; mkdir -p "$d"; rc=0; f NOLIST=1 || rc=$?; eq nolist "$rc" 98; [ -e "$d/boat.down" ] || fail "no list: Boat is not marked down"; [ -z "$(ls "$d" | grep 'boat\..*\.down')" ] || fail "no list: a box was blamed"
+rm -rf "$d"; mkdir -p "$d"; rc=0; f NOBOX="0 1 2 3" || rc=$?; eq all-bad "$rc" 200; rc=0; f || rc=$?; eq all-bad-next "$rc" 98; [ -e "$d/boat.pause" ] || fail "every box bad: Boat is not marked down"
+rm -rf "$d"; mkdir -p "$d"; rc=0; f NOLIST=1 || rc=$?; eq nolist "$rc" 98; [ -e "$d/boat.pause" ] || fail "no list: Boat is not marked down"; [ -z "$(ls "$d" | grep 'boat\..*\.down')" ] || fail "no list: a box was blamed"
 # bo_box itself with a stand-in boat: a box in error is resumed once, and refused when that does not help
 bo_b() { case "$1" in list) echo "{\"sandboxes\":[{\"id\":\"bx_e\",\"name\":\"bp-build-1\",\"state\":\"$(cat "$T/st")\",\"memoryGB\":16}]}";; resume) echo r >> "$T/res"; cp "$T/after" "$T/st";; esac; }
 echo error > "$T/st"; echo ready > "$T/after"; eq error-resumed "$(bo_box 1 2> /dev/null)" bx_e; eq error-once "$(wc -l < "$T/res")" 1

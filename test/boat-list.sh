@@ -4,7 +4,7 @@
 #   BOAT_SCRIPTS=DIR             the scripts to test (default: this checkout's)
 # No Boat, no network: every call names the stand-in below by its full path, and in the real one's place on PATH is a trap that only writes down that it was called.
 set -eu
-CASES="once always hangs hangs-once junk json-error new mark"
+CASES="once always hangs hangs-once junk json-error new mark old-mark"
 if [ $# = 0 ]; then
   pids=(); bad=0; for c in $CASES; do bash "$0" "$c" & pids+=($!); done
   for p in "${pids[@]}"; do wait "$p" || bad=1; done; [ "$bad" = 0 ] || exit 1
@@ -46,23 +46,26 @@ chmod +x "$T/bin/boat" "$T/bin/job"
 plan() { printf '%s\n' "$@" > "$T/plan"; }
 job() { rc=0; t=$(date +%s%N); (cd "$T/r" && bash -c '. "$S/lib-boat.sh"; bo_try "$1" test' _ "$T/bin/job") 2>> "$T/err" || rc=$?; ms=$(( ($(date +%s%N) - t) / 1000000 )); }
 lists() { wc -l < "$T/lists"; }
-ran() { [ "$rc" = 0 ] && [ "$(cat "$T/ran" 2> /dev/null)" = bx_0 ] && [ ! -e "$d/boat.down" ] || fail "the job is to run, and nothing to be marked (exit $rc)"; }
-down() { [ "$rc" = 98 ] && [ ! -e "$T/ran" ] && [ -e "$d/boat.down" ] && [ ! -e "$d/boat.0.down" ] || fail "Boat, and not the box, is to be marked down (exit $rc)"
-  grep -qF "$1" "$d/boat.down" && grep "building locally" "$T/err" | grep -qF "$1" || fail "the reason '$1' is to be in the mark and in what is said: $(cat "$d/boat.down")"; }
+ran() { [ "$rc" = 0 ] && [ "$(cat "$T/ran" 2> /dev/null)" = bx_0 ] && [ ! -e "$d/boat.pause" ] || fail "the job is to run, and nothing to be marked (exit $rc)"; }
+down() { [ "$rc" = 98 ] && [ ! -e "$T/ran" ] && [ -e "$d/boat.pause" ] && [ ! -e "$d/boat.0.down" ] || fail "Boat, and not the box, is to be marked down (exit $rc)"
+  grep -qF "$1" "$d/boat.pause" && grep "building locally" "$T/err" | grep -qF "$1" || fail "the reason '$1' is to be in the mark and in what is said: $(cat "$d/boat.pause")"; }
 
 case $case in
   once) plan bad good; job; ran; [ "$(lists)" = 2 ] || fail "asked $(lists) times"; grep -q 'ECONNRESET.*asking again' "$T/err" || fail "the first failure is not said";;
   junk) plan junk good; job; ran; [ "$(lists)" = 2 ] || fail "asked $(lists) times"; grep -q 'not a list.*asking again' "$T/err" || fail "why it was asked again is not said";;
-  json-error) plan junk; job; down "not a list"; ! grep -q bx_0 "$d/boat.down" || fail "the answer itself is not to be in the mark";;
+  json-error) plan junk; job; down "not a list"; ! grep -q bx_0 "$d/boat.pause" || fail "the answer itself is not to be in the mark";;
   hangs-once) plan hang good; job; ran;;
   always) unset BP_BOAT_LIST_WAITS; plan bad; job; down ECONNRESET; [ "$(lists)" = 4 ] || fail "asked $(lists) times"
     [ "$ms" -ge 14000 ] && [ "$ms" -lt 25000 ] || fail "took $ms ms, not about 14 s"
-    ! grep -qE 'jane|abc123|line two' "$d/boat.down" "$T/err" || fail "an address, a key or a second line came along"
-    [ "$(wc -l < "$d/boat.down")" = 1 ] && [ "$(wc -c < "$d/boat.down")" -lt 270 ] || fail "the mark is long: $(wc -c < "$d/boat.down")";;
+    ! grep -qE 'jane|abc123|line two' "$d/boat.pause" "$T/err" || fail "an address, a key or a second line came along"
+    [ "$(wc -l < "$d/boat.pause")" = 1 ] && [ "$(wc -c < "$d/boat.pause")" -lt 270 ] || fail "the mark is long: $(wc -c < "$d/boat.pause")";;
   hangs) plan hang; job; down "no answer in 1 s"; [ "$(lists)" = 4 ] && [ "$ms" -lt 15000 ] || fail "asked $(lists) times, $ms ms";;
   new) plan none; job; down "no machine of this size is free"; [ "$(wc -l < "$T/news")" = 1 ] || fail "a box was asked for $(wc -l < "$T/news") times";;
-  mark) plan good; echo "no box: some reason" > "$d/boat.down"; ready() { bash -c '. "$S/lib-boat.sh"; bo_ready'; }   # only the mark's age counts
-    ! ready || fail "a new mark is to pause"; touch -d '10 minutes ago' "$d/boat.down"; ready || fail "an old mark is not to pause";;
+  mark) plan good; echo "no box: some reason" > "$d/boat.pause"; ready() { bash -c '. "$S/lib-boat.sh"; bo_ready'; }   # only the mark's age counts
+    ! ready || fail "a new mark is to pause"; touch -d '10 minutes ago' "$d/boat.pause"; ready || fail "an old mark is not to pause";;
+  old-mark) plan good; echo "no box" > "$d/boat.down"; touch -d '1 minute ago' "$d/boat.down"; was=$(stat -c %y "$d/boat.down")   # by an old copy of the scripts, in a worktree from before bo_fault
+    bash -c '. "$S/lib-boat.sh"; bo_ready' || fail "an old copy's mark is not to pause"; job; ran
+    plan bad; rm "$T/ran"; job; down ECONNRESET; [ "$(stat -c %y "$d/boat.down"; cat "$d/boat.down")" = "$was"$'\n'"no box" ] || fail "the old copy's mark was written to";;
   *) echo "boat-list: no case $case" >&2; exit 2;;
 esac
 [ ! -e "$T/real/called" ] || fail "the real boat's place was called: $(cat "$T/real/called")"

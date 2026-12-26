@@ -8,7 +8,7 @@ same command on a Boat sandbox and the caller cannot tell, except for a line on 
 1. `bq_run` finds every slot taken and `BQ_OFFLOAD=1` → `bo_try` runs the script again under a Boat lease (`BUILD_LOCK_DIR/boat.N`, N < `BP_BOAT_POOL`).
 2. `bo_box`: pool box `bp-build-N`, running (resumed if stopped, created from the snapshot `bp-build-base` if missing; `boat list --all`, stopped boxes are not in the plain list).
    A list that fails, hangs (`BP_BOAT_LIST_SECS`, 15 s) or makes no sense is asked again after 2, 4 and 8 s (`BP_BOAT_LIST_WAITS`). Only four in a row, 14 to 82 s, are an outage: offloading pauses,
-   and `BUILD_LOCK_DIR/boat.down` holds the reason. `boat new` is never repeated: that could make a second paid box (`bash test/boat-list.sh`, a stand-in only).
+   and `BUILD_LOCK_DIR/boat.pause` holds the reason. (`boat.down` is the mark of older scripts, which old worktrees still run: it is neither read nor written.) `boat new` is never repeated: that could make a second paid box (`bash test/boat-list.sh`, a stand-in only).
    `bo_keep` then sets the box's switch-off time to `BP_BOAT_TTL` (3600 s) from now, before the copy, and a background process sets it again every sixth of that until the job is over, however long it takes.
    When the job goes without `bo_finish` (^C, killed), that process runs it.
 3. `bo_sync`: `git ls-files --cached --others --exclude-standard` → rsync over `boat ssh` (`scripts/boat-ssh.sh`) into `~/ws/src`, by checksum, mtimes not kept (cargo sees a changed file as new);

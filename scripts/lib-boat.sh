@@ -42,13 +42,14 @@ for l in sys.stdin:
 bo_ready() {
   [ -z "${BP_NO_BOAT:-}" ] && [ -z "${BP_ON_BOAT:-}" ] || return 1
   local c f; for c in boat python3 rsync git flock base64 gzip sha256sum; do command -v "$c" > /dev/null 2>&1 || return 1; done
-  f=$(bo_dir)/boat.down
+  f=$(bo_dir)/boat.pause
   [ -f "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt "${BP_BOAT_COOLDOWN:-300}" ] && return 1
   return 0
 }
 # bo_down WHY: Boat itself failed (no list, no new box): nobody offloads for a while. One box that failed is bo_fault's.
-# WHY is kept in the mark, for whoever looks later; what counts is the mark's age (bo_ready).
-bo_down() { mkdir -p "$(bo_dir)"; echo "$*" > "$(bo_dir)/boat.down"; bo_say "$*; building locally (no offload for ${BP_BOAT_COOLDOWN:-300}s)"; }
+# WHY is kept in the mark, for whoever looks later; what counts is the mark's age (bo_ready). The mark is boat.pause; boat.down is that of
+# older scripts, which old worktrees still run and where one bad box may pause everybody: it is neither read nor written, so they pause only each other.
+bo_down() { mkdir -p "$(bo_dir)"; echo "$*" > "$(bo_dir)/boat.pause"; bo_say "$*; building locally (no offload for ${BP_BOAT_COOLDOWN:-300}s)"; }
 # bo_fault IDX WHY: this box failed the job (it did not start, its copy failed, the connection was lost). It alone is left out for BP_BOAT_COOLDOWN
 # seconds, and 200 tells bo_try "not this box": the job goes to the next one. (Dec 25: one dead box paused the pool for 5 minutes, 7 boxes idle and
 # 43 jobs waiting.)
@@ -72,9 +73,8 @@ s=re.sub(r"[^\x20-\x7e]+", " ", re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", s))
 s=re.sub(r"(?i)\b(bearer|token|key|secret|password|authorization|cookie)\b([\s:=\"]+)(?!(?:is|was|has|not|expired|invalid|missing)\b)\S+", r"\1\2...", re.sub(r"\S+@\S+", "...", s))
 print(re.sub(r"[A-Za-z0-9_+/=.-]{24,}|\b(?=\w*\d)\w{12,}", "...", s)[:200])'; }
 
-# bo_list NAME: "ID STATE" of box NAME (" none": there is no such box), then "mem N GB" of every pool box. One failed list says little (Dec 26: one
-# paused the pool for 5 minutes, twice, and failed a merge gate), so it is asked again after 2, 4 and 8 s, each time for at most 15 s. 1: four did not
-# answer, 14 to 74 s in all (82 when each ignores the signal), and the reason is what is printed.
+# bo_list NAME: "ID STATE" of box NAME (" none": there is no such box), then "mem N GB" of every pool box. One failed list was
+# enough to pause the pool for 5 minutes, so it is asked again after 2, 4 and 8 s, each time for at most 15 s. 1: four did not answer, 14 to 74 s in all (82 when each ignores the signal), and the reason is what is printed.
 bo_list() { local ef out rec why rc p secs=${BP_BOAT_LIST_SECS:-15}
   ef=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-err.XXXXXX") || ef=/dev/null
   for p in ${BP_BOAT_LIST_WAITS-2 4 8} last; do
