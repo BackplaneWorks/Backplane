@@ -14,8 +14,7 @@ struct Row {
             if key == ran { return }
             ran = key
             guard tries.due(id, now) else { continue }
-            if id != nil { asked += 1 }
-            tries.ended(id, on: now, ok: id == nil || answer)
+            if let id { asked += 1; tries.ended(id, on: now, ok: answer) } else { tries.away() }
             now = connectionAtEnd ?? now
         }
         check(false, "the row never comes to rest")
@@ -39,8 +38,8 @@ var c = Row()
 c.draw("p", 1, answer: true); c.draw("q", 1, answer: false); c.draw("q", 2, answer: true); check(c.asked == 3, "another picture in the same place")
 
 var e = DPictureTries()
-e.ended("p", on: 1, ok: true); e.ended(nil, on: 1, ok: true, cancelled: true)
-check(e.due("p", 1), "away and back at once: the cancelled run let go of the picture, so it is asked for again")
+e.ended("p", on: 1, ok: true); e.away()
+check(e.due("p", 1), "away and back at once: the picture was let go of, so it is asked for again")
 e.ended("p", on: 1, ok: true, cancelled: true); check(e.due("p", 1), "a picture whose run was cancelled is not there")
 e.ended("p", on: 1, ok: true); check(!e.due("p", 1), "and there once a run ended")
 
@@ -48,5 +47,9 @@ var d = DPictureTries()
 let first = d.key("p", 1)
 check(d.key("p", 2) == first, "a download under way is left alone when the connection changes")
 d.ended("p", on: 1, ok: false); check(d.key("p", 2) != first && d.due("p", 2) && !d.due("p", 1), "after a failure it follows the connection")
+
+// a thread opened without a network: the row is away, comes near, fails; whatever the run of the row away does after that is not heard
+var f = DPictureTries(); f.away(); let near = f.key("p", 1)
+f.ended("p", on: 1, ok: false); check(f.key("p", 1) != near && f.due("p", 2), "it failed, so it follows the connection")
 
 print(wrong == 0 ? "ok" : "\(wrong) failed"); exit(wrong == 0 ? 0 : 1)
