@@ -15,7 +15,7 @@ final class KeyboardGapUITests: XCTestCase {
         guard env["HISTORY_LINK"] != nil, env["HISTORY_CTL"] != nil else { throw XCTSkip("Requires HISTORY_LINK and HISTORY_CTL") }
         continueAfterFailure = true
     }
-    override func tearDown() async throws { if thread == "keys3" { try? await ctl("mode/") } }
+    override func tearDown() async throws { if ["keys3", "keys7"].contains(thread) { try? await ctl("mode/") } }
 
     @discardableResult private func ctl(_ path: String) async throws -> String {
         String(decoding: try await URLSession.shared.data(from: URL(string: env["HISTORY_CTL"]! + path)!).0, as: UTF8.self)
@@ -169,6 +169,18 @@ final class KeyboardGapUITests: XCTestCase {
         for _ in 0..<30 where try gapIfThere("Ending bar.") == nil { sleep(1) }
         sleep(1); XCTAssertTrue(jump.exists, "taken back at the end"); XCTAssertLessThan(try gap("Ending bar."), 0)
         jump.tap(); sleep(1); try atRest("Ending bar.", "bar")
+    }
+
+    /// The same tap in a thread opened from what the phone kept, its page still on the way: neither the opening, nor a reply, nor the page takes the reader back.
+    @MainActor func testTheStatusBarWhileThePageIsOnItsWay() async throws {
+        open("keys7"); try settled(); XCUIDevice.shared.press(.home); sleep(2)
+        try await ctl("mode/open:keys7"); open("keys7")
+        for _ in 0..<6 where !jump.exists { screen.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.025)).tap(); usleep(700_000) }
+        func atTop(_ what: String) throws { XCTAssertTrue(jump.exists, "taken back: \(what)"); XCTAssertFalse(try steps().contains(60), what) }
+        sleep(1); try atTop("the opening")
+        try await play(turn("held", lines: 5)); usleep(1_800_000)
+        XCTAssertLessThan(try gap("Ending held."), 0); try atTop("a reply")
+        try await ctl("mode/"); sleep(3); try atTop("the page")
     }
 
     /// Opened part-way up, where it was left: a reply and the keyboard leave the reader there; back down at the end, it is followed again.

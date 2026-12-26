@@ -1554,12 +1554,18 @@ struct DataNewThreadSheet: View {
     /// end below, so do they, before a reply's next words.
     private(set) var touchedAt: TimeInterval = 0
     func touched() { touchedAt = ProcessInfo.processInfo.systemUptime; opening = false }
-    /// A thread is being opened at its end, and nobody has touched it yet. The list goes to its end before the title bar and the home bar are known;
-    /// when they come it is moved off it by their height, and would show so until the rest of the page is in.
-    var opening = false
+    /// A thread is being opened at its end. The list goes to its end before the title bar and the home bar are known; when they come it is moved off it
+    /// by their height, and would show so until the rest of what the phone has of the thread is in the list, a frame or a few later (the hub and the
+    /// line have no part in it). That ends this, and so does any scroll that is not ours to the end, and a second in any case.
+    var opening = false { didSet { if opening { openedAt = ProcessInfo.processInfo.systemUptime } } }
+    private var openedAt: TimeInterval = 0
+    /// The list goes elsewhere than to its end, by its reader's doing or ours.
+    func leaveEnd() { endWanted = false; opening = false }
     /// In the layout pass that brings the bars, before anything is drawn.
     func holdEnd() {
-        guard opening, let s = probe?.scroller, s.window != nil, !s.isTracking, !s.isDragging, !s.isDecelerating else { return }
+        guard opening else { return }
+        guard ProcessInfo.processInfo.systemUptime - openedAt < 1, !scrolledForThem else { opening = false; return }
+        guard let s = probe?.scroller, s.window != nil, !s.isTracking, !s.isDragging, !s.isDecelerating else { return }
         if let y = ThreadScrollLogic.settled(offset: s.contentOffset.y, contentHeight: s.contentSize.height, viewportHeight: s.bounds.height,
                                              topInset: s.adjustedContentInset.top, bottomInset: s.adjustedContentInset.bottom, atEnd: true, wanted: true).offset { s.bounds.origin.y = y }
     }
@@ -1776,7 +1782,7 @@ struct DStick: ViewModifier {
             movedAt = now
             // at once, as with a finger: the next words of a reply would take them back
             if let position, ThreadScrollLogic.leftEnd(place, from: geom.last, roomFor: position.scrolledForThem ? .infinity : now - (geom.room?.since ?? now), below: geom.contentHeight - geom.visibleMaxY) {
-                position.endWanted = false
+                position.leaveEnd()
                 if atEnd { atEnd = false }
             }
         }
@@ -1798,7 +1804,7 @@ struct DStick: ViewModifier {
         }
     }
     /// A finger took the list: where it goes is the reader's.
-    private func taken() { geom.last = nil; geom.settling?.cancel(); position?.endWanted = false }
+    private func taken() { geom.last = nil; geom.settling?.cancel(); position?.leaveEnd() }
     /// What the list's place says of the end while it moves. A finger leaves it at once. Without one a conversation's list waits until it settles
     /// (`atRest`); arriving there counts however it happened.
     private func moved(end: Bool) {
@@ -2266,7 +2272,7 @@ struct DataThreadView: View {
                     ) { toEnd(proxy) }
                     toAsk(proxy)
                 }
-                // the whole page is in the list, whether or not that is more rows (one may wait in the queue strip)
+                // all the phone has of the thread is in the list, whether or not that is more rows (one may wait in the queue strip)
                 .onChange(of: fullWindowReady) { _, _ in DispatchQueue.main.async { expandingInitialWindow = false; prependPosition.opening = false } }
                 .onAppear {
                     if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
@@ -2295,7 +2301,7 @@ struct DataThreadView: View {
                 .task(id: findGo) {
                     guard let m = findGo else { return }
                     for n in 0..<30 {
-                        if list.contains(where: { $0.id == m }) { atEnd = false; prependPosition.endWanted = false; mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
+                        if list.contains(where: { $0.id == m }) { atEnd = false; prependPosition.leaveEnd(); mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
                         if client.older[id] == nil { notice = "That message is no longer in this thread."; break }
                         // looking for it is asking: once past an earlier failure, and no further than the next (its Retry shows)
                         if n > 0, client.olderFailed.contains(id) { break }
