@@ -2987,8 +2987,8 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     if (full) ZoomPicDialog({ full = false }, { PictureCopy(bytes) }) { m, close -> ZoomPic(bytes, m, close) }
 }
 @Composable private fun PicById(id: String, size: Int, zoom: Boolean = false) {
-    var b by remember(id) { mutableStateOf<ByteArray?>(null) }
-    LaunchedEffect(id) { b = DataClient.picture(id) }
+    var b by remember(id) { mutableStateOf(DataClient.pictureKept(id)) }
+    LaunchedEffect(id) { if (b == null) untilThere(snapshotFlow { DataClient.conn == DataClient.Conn.ONLINE }) { DataClient.picture(id) }.collect { b = it } }
     val bytes = b
     if (bytes == null) { Box(Modifier.size(size.dp, (size / 2).dp).background(dcs.surfaceVariant)); return }
     PicZoomable(bytes, size, zoom)

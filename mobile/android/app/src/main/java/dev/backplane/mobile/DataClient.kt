@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
 import okhttp3.*
 import okio.source
 import org.json.JSONArray
@@ -14,9 +15,24 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /** What asks for a picture. A hub with `blobs` serves the file at its own address: without `metaOnly` it also sends the whole file as text, ahead of everything else on the socket. */
 internal fun pictureAsk(p: JSONObject, features: Set<String>): JSONObject = if ("blobs" in features) p.put("metaOnly", true) else p
+
+/** A picture for a row: asked for once on each connection until it is there. When the connection goes, the ask under way is given up, so two never run at once. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun <T : Any> untilThere(online: Flow<Boolean>, ask: suspend () -> T?): Flow<T?> =
+    online.distinctUntilChanged().transformLatest { if (it) emit(ask()) }.transformWhile { emit(it); it == null }
+
+/** The answer's bytes, null when it is not a good one. Cancelling (the row is gone, the connection changed) ends the download. */
+internal suspend fun Call.goodBytes(): ByteArray? = suspendCancellableCoroutine { k ->
+    k.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: java.io.IOException) = k.resume(null)
+        override fun onResponse(call: Call, response: Response) = k.resume(runCatching { response.use { if (it.isSuccessful) it.body?.bytes() else null } }.getOrNull())
+    })
+}
 
 // The phone's whole link to a hub, docs/PHONE-DATA.md (data/1): one WebSocket of plain JSON, typed values, a disk cache that paints at launch,
 // deltas for the lists and the open thread only. No engine, no bridge, no server-drawn views. (Same protocol as iOS's DataClient.swift.)
@@ -2276,12 +2292,15 @@ object DataClient {
         return Triple(url, origin, tok)
     }
     suspend fun browser(tid: String, op: String, extra: JSONObject.() -> Unit = {}) { call("browser", JSONObject().put("thread", tid).put("op", op).apply(extra)) }
-    private fun httpGet(path: String, query: String, owner: String? = link, expectedSize: Long? = null): ByteArray? = runCatching {
+    private fun httpCall(path: String, query: String, owner: String?): Call? {
         val l = owner ?: return null
         val u = Pairing.http(l, path, query, token = false) ?: return null
         val rb = Request.Builder().url(u)
         Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
-        http.newCall(rb.build()).execute().use { r ->
+        return http.newCall(rb.build())
+    }
+    private fun httpGet(path: String, query: String, owner: String? = link, expectedSize: Long? = null): ByteArray? = runCatching {
+        (httpCall(path, query, owner) ?: return null).execute().use { r ->
             if (!r.isSuccessful) return@use null
             val body = r.body ?: return@use null
             if (expectedSize == null) return@use body.bytes()
@@ -2393,12 +2412,16 @@ object DataClient {
     private val pictures = object : android.util.LruCache<String, ByteArray>(16 shl 20) { override fun sizeOf(k: String, v: ByteArray) = v.size }
     internal fun httpGetBlob(path: String, owner: String? = link): ByteArray? =
         if (path.startsWith("/blob/")) httpGet(path, "", owner) else null
+    private suspend fun blob(path: String, owner: String? = link): ByteArray? =
+        if (path.startsWith("/blob/")) runCatching { httpCall(path, "", owner) }.getOrNull()?.goodBytes() else null
+    /** A picture the person sent, when it is still in memory (also without a connection). */
+    fun pictureKept(id: String): ByteArray? = pictures.get(id)
     suspend fun picture(id: String): ByteArray? {
         pictures.get(id)?.let { return it }
         val params = pictureAsk(JSONObject().put("id", id), features)
         val r = runCatching { call("attachment.get", params) }.getOrNull() ?: return null
         val blob = r.optString("blob")
-        val b = (if (blob.startsWith("/blob/")) withContext(Dispatchers.IO) { httpGetBlob(blob) } else null)
+        val b = blob(blob)
             ?: r.optString("data").takeIf { it.isNotEmpty() }?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
             ?: return null
         pictures.put(id, b); return b
@@ -2436,7 +2459,7 @@ object DataClient {
         }
         if (link != owner) return null
         val blob = r.optString("blob")
-        val b = (if (blob.startsWith("/blob/")) withContext(Dispatchers.IO) { httpGetBlob(blob, owner) } else null)
+        val b = blob(blob, owner)
             ?: r.optString("data").takeIf { it.isNotEmpty() }?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
             ?: return null
         if (link != owner) return null
