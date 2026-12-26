@@ -259,6 +259,19 @@ do {
     held.clear(); check(held.of("").isEmpty, "a new connection holds nothing")
 }
 
+// ---- 2D pieces a watch names: the hub sends their names alone ----
+do {
+    var kept = KeptPieces<String>(most: 3)
+    check(kept.take([("a", "A"), ("b", "B"), ("c", "C")], named: []).isEmpty && kept.names == ["a", "b", "c"], "new pieces are kept")
+    let got = kept.take([("d", "D"), ("e", "E")], named: ["a", "b", "x"])
+    check(got == ["a": "A", "b": "B"], "named pieces are there though the new ones push them out; one never held is not made up", got)
+    check(kept.names == ["c", "d", "e"], "the oldest go", kept.names)
+    _ = kept.take([("c", "C")], named: []); _ = kept.take([("f", "F")], named: [])
+    check(kept.names == ["e", "c", "f"], "a piece that came again is new", kept.names)
+    check(["board", "schematic", "gerbers", "split", "3d"].allSatisfy { PlotStore.shows2D(kind: $0, path: "") }, "views with a 2D plot")
+    check(PlotStore.shows2D(kind: "3d", path: "/p/a.kicad_pcb") && !PlotStore.shows2D(kind: "3d", path: "mech/a.step") && !PlotStore.shows2D(kind: "", path: ""), "a part's model has no board beside it")
+}
+
 // ---- PlotStore.keys preserves Unix and Windows absolute paths without prepending root ----
 MainActor.assumeIsolated {
     let winRoot = "C:\\work\\proj"

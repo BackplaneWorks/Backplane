@@ -600,6 +600,26 @@ struct HeldPieces<T> {
     mutating func clear() { pictures = [:]; order = [] }
 }
 
+/// 2D pieces by the hash of what is in them (`keptChunks`): a watch names them, and the hub sends a piece it was named as its hash alone.
+struct KeptPieces<T> {
+    private var all: [String: T] = [:], order: [String] = []
+    private let most: Int
+    init(most: Int = 1024) { self.most = most }
+    var names: [String] { order }
+    /// One picture: its new pieces are kept, and the ones it only names are answered. Those are looked up first: a big board's new pieces
+    /// may push out the very ones it names.
+    mutating func take(_ fresh: [(String, T)], named: [String]) -> [String: T] {
+        var found: [String: T] = [:]
+        for h in named { found[h] = all[h] }
+        for (h, piece) in fresh {
+            if all[h] != nil { order.removeAll { $0 == h } }
+            all[h] = piece; order.append(h)
+            while order.count > most { all[order.removeFirst()] = nil }
+        }
+        return found
+    }
+}
+
 @MainActor
 @Observable
 final class PlotStore {
@@ -628,9 +648,10 @@ final class PlotStore {
     @ObservationIgnored private var accept: Set<String>? = []
     @ObservationIgnored private var parked: [(key: String, o: [String: Any]?, f: PlotFrame?)] = []
     /// Content-addressed 2D chunk cache (`keptChunks`) surviving board/tab switches.
-    @ObservationIgnored private var chunkCache: [String: PlotChunk] = [:]
-    @ObservationIgnored private var chunkOrder: [String] = []
-    func keptChunkHashes() -> [String] { chunkOrder }
+    @ObservationIgnored private var kept2D = KeptPieces<PlotChunk>()
+    func keptChunkHashes() -> [String] { kept2D.names }
+    /// Watches the view on show again without naming pieces: set by a watch that named some, used once when one of them is not here after all
+    @ObservationIgnored var watchWhole: (() -> Void)?
     /// This view's cached model (MeshDisk), drawn once the hub names its key among the view's
     @ObservationIgnored private var disk: [String: Any]?
     /// The latest watch (`begin`): only its answer opens the gate
@@ -675,6 +696,14 @@ final class PlotStore {
         if p.hasPrefix("/") || p.hasPrefix("\\\\") { return true }
         let u = Array(p.utf8)
         return u.count >= 3 && ((u[0] >= 65 && u[0] <= 90) || (u[0] >= 97 && u[0] <= 122)) && u[1] == 58 && (u[2] == 47 || u[2] == 92)
+    }
+    /// Whether a view has a 2D plot: a board's 3D model comes with the board beside it, a part's (a STEP) with none.
+    nonisolated static func shows2D(kind: String, path: String) -> Bool {
+        switch kind {
+        case "board", "schematic", "gerbers", "split": return true
+        case "3d", "3d-bare", "3d-full": return path.isEmpty || path.hasSuffix(".kicad_pcb")
+        default: return false
+        }
     }
     /// The keys a view shows by the hub's rule (kicad/watch.rs `key`), for a hub that does not answer them.
     static func keys(kind: String, root: String, path: String) -> [String] {
@@ -794,28 +823,19 @@ final class PlotStore {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard gen == self.generation else { return }
-                    for (i, h) in hashes {
-                        if let ch = cs[i] {
-                            if self.chunkCache[h] != nil { self.chunkOrder.removeAll { $0 == h } }
-                            self.chunkCache[h] = ch
-                            self.chunkOrder.append(h)
-                            while self.chunkOrder.count > 1024 {
-                                let oldest = self.chunkOrder.removeFirst()
-                                self.chunkCache.removeValue(forKey: oldest)
-                            }
-                        }
-                    }
+                    let named = self.kept2D.take(hashes.compactMap { i, h in cs[i].map { (h, $0) } }, named: refs.compactMap { $0 as? String })
                     let from = self.held.of(base)
                     for (i, r) in refs.enumerated() {
                         if let k = r as? Int, k >= 0, k < from.count {
                             cs[i] = from[k]
-                        } else if let h = r as? String, let cached = self.chunkCache[h] {
+                        } else if let h = r as? String, let cached = named[h] {
                             cs[i] = cached
                         }
                     }
                     guard cs.allSatisfy({ $0 != nil }) else {
                         self.held.keep(key, [])
                         guard self.wanted(key) != false else { return }
+                        if let whole = self.watchWhole { self.watchWhole = nil; whole(); return }
                         self.frame = PlotFrame(key: key, fam: fam, box: [], edge: [], thick: 0, chunks: [], fresh: [], none: "Invalid geometry reference. Retry to reload this view.", at: Date())
                         self.keepFrame()
                         return
