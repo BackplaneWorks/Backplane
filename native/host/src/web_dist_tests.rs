@@ -197,8 +197,8 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
         "unexpected unrecorded files in web/dist: {actual_outputs:?}"
     );
 
-    // 4. Size budget: JS + CSS <= 500 KB gzipped. It was 300 KB (P1); Plan Mode and Enterprise brought the
-    //    bundle to 36 bytes under that even after the strips, so any further web change failed here.
+    // 4. Size budget: JS + CSS <= 450 KB gzipped: what a page loads at its start is about 431 KB since the viewer pane is a chunk of its
+    //    own, and the limit stays near it, so that the next large part becomes a chunk too instead of filling the room.
     //    The Files editor (assets/editor.js: CodeMirror 6 and its merge view, imported only when a file is opened),
     //    the usage charts (assets/usage-chart.js, imported only when Settings, Accounts is opened),
     //    the viewer pane (assets/viewer-pane.js, imported only when a pane is opened beside the thread)
@@ -215,8 +215,8 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
     let charts = manifest["outputs"]["assets/usage-chart.js"]["gzipBytes"].as_u64().unwrap_or(0);
     let viewer = manifest["outputs"]["assets/viewer-pane.js"]["gzipBytes"].as_u64().expect("the lazy viewer pane chunk");
     assert!(
-        gz - editor - kicad_editor - solid3d - wasm - charts - viewer <= 500 * 1024,
-        "web bundle exceeds the 500 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, viewer {viewer})",
+        gz - editor - kicad_editor - solid3d - wasm - charts - viewer <= 450 * 1024,
+        "web bundle exceeds the 450 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, viewer {viewer})",
         gz - editor - kicad_editor - solid3d - wasm - charts - viewer
     );
     assert!(viewer <= 84 * 1024, "the lazy viewer pane chunk exceeds its 84 KB gz budget: {viewer} bytes");
