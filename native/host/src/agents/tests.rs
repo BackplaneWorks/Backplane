@@ -2115,6 +2115,29 @@ static HOME_MOVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     ag.shutdown();
 }
 
+/// The agent goes away while its picture is drawn: the program that draws it ends too, instead of working on for nobody.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn a_render_whose_caller_has_gone_ends_its_program() {
+    use std::os::unix::fs::PermissionsExt; use tokio::io::AsyncWriteExt;
+    let sd = dir("vr-gone-bin"); perf_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("vr-gone", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let (cli, pid) = (sd.join("kicad-cli"), sd.join("pid"));
+    std::fs::write(&cli, format!("#!/bin/sh\n[ \"$2\" = export ] || exit 1\necho $$ > '{0}.new' && mv '{0}.new' '{0}'\nexec sleep 600\n", pid.display())).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":2})).await.unwrap();
+    let sch = std::path::PathBuf::from(ag.world().await.cwd(T1)).join("a.kicad_sch");
+    std::fs::write(&sch, include_bytes!("../../../../test/files/fixtures/plot/ecc83-pp.kicad_sch")).unwrap();
+    let m = ag.mcp.get().unwrap(); let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"viewer_render","arguments":{"path":sch}}}).to_string();
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
+    s.write_all(format!("POST {} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", path_of(&m.url(T1, "")), body.len()).as_bytes()).await.unwrap();
+    let by = std::time::Instant::now() + Duration::from_secs(60);
+    while !pid.exists() { assert!(std::time::Instant::now() < by, "the drawing never started"); tokio::time::sleep(Duration::from_millis(20)).await }
+    let pid: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap(); let runs = || unsafe { libc::kill(pid, 0) } == 0;
+    assert!(runs(), "it draws while the agent waits");
+    drop(s);
+    while runs() { assert!(std::time::Instant::now() < by, "it still draws"); tokio::time::sleep(Duration::from_millis(20)).await }
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn viewer_render_renders_kicad_sch_pcb_and_3d_when_kicad_cli_present() {
     let sd = dir("vr-kicad-bin"); perf_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("vr-kicad", |w| base_log(w, 2, ""), |_| Cli::standin(&sd)).await;

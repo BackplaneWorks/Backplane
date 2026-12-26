@@ -815,7 +815,8 @@ impl Mcp {
                     Err(error) => (false, json!({"error":error})),
                 }
             }
-            "viewer_render" => ag.viewer_render(thread, &a).await,
+            // (a large model's pictures take minutes and gigabytes: when the agent hangs up, the programs that draw them end with the call)
+            "viewer_render" => tokio::select! { r = ag.viewer_render(thread, &a) => r, _ = disconnected(sock) => return None },
             n if ag.tool_sets().iter().any(|s| s.owns(n)) => {
                 // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits
                 let gate = if matches!(n, "files_write" | "files_rename" | "files_delete") {
