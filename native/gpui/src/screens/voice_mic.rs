@@ -96,6 +96,9 @@ cat > /dev/null; kill $b
 "#;
     fn on(d: &Path) -> bool { let Ok(p) = std::fs::read_to_string(d.join("pid")) else { return false }; std::fs::read_to_string(format!("/proc/{}/stat", p.trim())).is_ok_and(|s| !s.contains(") Z ")) }
 
+    /// Only a fault waits this long, however slow the machine: a microphone that stays on stays on for good.
+    const STUCK: Duration = Duration::from_secs(120);
+
     const CASES: &[&str] = &["always off in Settings", "stopped in another window", "always on stopped in another window", "the mic pressed again", "always on muted", "another thread opened",
         "the hub ended the session", "the hub takes no more", "the hub does not answer", "the connection is lost", "the hub restarts", "the window is closed", "a recorder that does not listen",
         "hold to talk let go", "the helper stopped with an error", "the hub refuses the start", "the app quits"];
@@ -121,7 +124,7 @@ cat > /dev/null; kill $b
         }).collect();
         let bad: Vec<String> = kids.into_iter().filter_map(|(case, k)| { let o = k.wait_with_output().unwrap(); let e = String::from_utf8_lossy(&o.stderr).lines().filter(|l| !l.starts_with("GPUI_")).collect::<Vec<_>>().join("\n");
             let bin = tmp.join(format!("h{}", CASES.iter().position(|c| c == case).unwrap())).join("bin");
-            let t0 = Instant::now(); while on(&bin) && t0.elapsed() < Duration::from_secs(3) { std::thread::sleep(Duration::from_millis(50)) } // the app is gone: the recorder must be too
+            let t0 = Instant::now(); while on(&bin) && t0.elapsed() < STUCK { std::thread::sleep(Duration::from_millis(50)) } // the app is gone: the recorder must be too
             (on(&bin) || !o.status.success() || !String::from_utf8_lossy(&o.stdout).contains("MIC OFF")).then(|| format!("{case}: {} {e}", o.status)) }).collect();
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
@@ -149,8 +152,8 @@ cat > /dev/null; kill $b
                 window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": true, "always": {"on": always}}}))).unwrap();
                 if case != "the hub refuses the start" { window.update(cx, frame(json!({"ev": "audio", "thread": "t1", "path": "/voice/in?s=k"}))).unwrap(); }
                 let ran = || std::fs::read_to_string(bin.join("pid")).is_ok_and(|p| p.ends_with('\n')); // refused at once it may be over already
-                for _ in 0..100 { if ran() { break } wait(50).await }
-                assert!(ran(), "the recorder runs"); let t0 = Instant::now();
+                let t0 = Instant::now(); while !ran() { assert!(t0.elapsed() < STUCK, "the recorder runs"); wait(50).await }
+                let t0 = Instant::now();
                 if !case.starts_with("the hub takes") && !case.starts_with("the hub does") { wait(700).await; assert!(on(&bin), "it goes on until it is stopped") }
                 match case.as_str() {
                     "always off in Settings" => window.update(cx, frame(json!({"ev": "always", "want": false}))).unwrap(),

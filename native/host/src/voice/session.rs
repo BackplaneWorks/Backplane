@@ -16,7 +16,7 @@ const SET_UP: &str = "set up dictation in Settings, Voice: download the local mo
 const UPLOAD_GRACE: Duration = Duration::from_secs(3);
 /// ... and this long after the stop whatever still comes: a client that goes on recording is not listened to. A client with `at` has at most 1 s of sound left when it says stop.
 /// One without sends all that waits after it, 200 ms a request: 15 s of speech over an encrypted line with a 120 ms round trip are in 12.7 s after the end.
-const STOP_HARD: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 15 });
+const STOP_HARD: Duration = Duration::from_secs(15);
 /// A helper told to stop has this long to finish its last words.
 const STOP_LIMIT: Duration = Duration::from_secs(20);
 const PIECE_MAX: u64 = 4 << 20;
@@ -86,8 +86,15 @@ enum Ctl { Cut(u64, u64), Hold, Jev(u64, Option<f64>), /** always on: the open t
 struct Always { client: u64, params: Value, paused: String, off: bool, focused: bool, watching: bool }
 #[derive(Default)]
 struct St { always: Option<Always>, live: Option<Live>, /** the last upload's key and count, once its session is over */ past: Option<(String, Arc<Mutex<Got>>)>, dicts: HashMap<String, Dictation>, job: bool, next: u64, /** when each thread's last end-of-turn send went */ auto: HashMap<String, Instant> }
+/// The time that stops and uploads go by. A test may hold it (`tests::Hand`) and move it itself, so that what it finds does not depend on how fast the machine is.
 #[derive(Default)]
-pub struct Voice { st: Mutex<St> }
+struct Clock { #[cfg(test)] hand: std::sync::OnceLock<tests::Hand> }
+impl Clock {
+    fn now(&self) -> Instant { #[cfg(test)] if let Some(h) = self.hand.get() { return h.now() } Instant::now() }
+    async fn until(&self, t: Instant) { #[cfg(test)] if let Some(h) = self.hand.get() { return h.until(t).await } tokio::time::sleep_until(t.into()).await }
+}
+#[derive(Default)]
+pub struct Voice { st: Mutex<St>, clock: Clock }
 
 impl Voice {
     fn with<T>(&self, thread: &str, f: impl FnOnce(&mut Dictation) -> T) -> T { let mut g = self.st.lock().unwrap(); if g.dicts.len() > 64 { let keep = g.live.as_ref().map(|l| l.thread.clone()); g.dicts.retain(|k, _| Some(k) == keep.as_ref()); } f(g.dicts.entry(thread.to_string()).or_default()) }
@@ -95,7 +102,7 @@ impl Voice {
     fn tell(&self, hub: &Hub, client: u64, thread: &str) { hub.push(client, frame(thread, "view", json!({"view": self.view(thread)}))); }
     fn fail(&self, hub: &Hub, client: u64, thread: &str, why: &str) -> Value { self.with(thread, |d| { d.idle(); d.err = why.to_string(); }); self.tell(hub, client, thread); json!({"path": ""}) }
     /// Closes the helper's stdin: for a microphone session that is the stop, for an upload the end of the audio.
-    fn close_audio(&self, id: u64) { let mut g = self.st.lock().unwrap(); if let Some(l) = g.live.as_mut().filter(|l| l.id == id) { l.audio = None; l.stopped.get_or_insert_with(Instant::now); } }
+    fn close_audio(&self, id: u64) { let mut g = self.st.lock().unwrap(); if let Some(l) = g.live.as_mut().filter(|l| l.id == id) { l.audio = None; l.stopped.get_or_insert_with(|| self.clock.now()); } }
 
     async fn start(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, p: &Value) -> Value {
         let (home, mut thread, upload) = (hub.cfg.home.clone(), s(p, "thread").to_string(), s(p, "src") == "client");
@@ -135,7 +142,7 @@ impl Voice {
         let browser_owner = crate::net::start::registry(&hub.cfg.home).and_then(|r| r.browser_owner(client));
         let upload_info = if browser_owner.is_some() { json!({"session":key}) }
             else if upload { json!({"path":format!("/voice/in?s={key}")}) } else { json!({"path":""}) };
-        let id = { let mut g = self.st.lock().unwrap(); g.next += 1; let id = g.next; g.live = Some(Live { browser_owner, chunk_window: Instant::now(), chunks: 0, accepted_bytes: 0, always, id, client, thread: thread.clone(), key: key.clone(), upload, audio: Some(tx), got: Arc::new(Mutex::new(Got { bytes: 0, at: Instant::now(), resumes: false })), asked: None, stopped: None, ctl: ctl_tx.clone() }); id };
+        let id = { let mut g = self.st.lock().unwrap(); g.next += 1; let id = g.next; g.live = Some(Live { browser_owner, chunk_window: Instant::now(), chunks: 0, accepted_bytes: 0, always, id, client, thread: thread.clone(), key: key.clone(), upload, audio: Some(tx), got: Arc::new(Mutex::new(Got { bytes: 0, at: self.clock.now(), resumes: false })), asked: None, stopped: None, ctl: ctl_tx.clone() }); id };
         self.with(&thread, |x| { x.begin(); x.engine = engine.to_string(); x.always = always; });
         self.tell(hub, client, &thread);
         if upload { hub.push(client, frame(&thread, "audio", upload_info.clone())); }
@@ -178,7 +185,7 @@ impl Voice {
                 _ = tick.tick() => {
                     let outs = self.with(&thread, |_| r.idle(Instant::now())); self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
                     if !hub.is_attached(client) { self.close_audio(id) } // the client went away: nobody is listening to this microphone
-                    let late = self.st.lock().unwrap().live.as_ref().filter(|l| l.id == id).and_then(|l| l.stopped).map_or(false, |t| t.elapsed() > STOP_LIMIT);
+                    let late = self.st.lock().unwrap().live.as_ref().filter(|l| l.id == id).and_then(|l| l.stopped).map_or(false, |t| self.clock.now() > t + STOP_LIMIT);
                     if late { let _ = child.start_kill(); }
                 }
             }
@@ -268,16 +275,15 @@ impl Voice {
         // always-on is muted (it starts again only when turned on)
         let was = { let mut g = self.st.lock().unwrap(); g.always.as_mut().map(|a| { a.off = true; a.paused.clear(); s(&a.params, "thread").to_string() }) };
         if let Some(t) = was { self.with(&t, |d| { d.always = false; d.paused.clear(); }) }
-        let (id, upload, client, thread, t0, first) = { let mut g = self.st.lock().unwrap(); let Some(l) = g.live.as_mut() else { return }; let first = l.asked.is_none(); (l.id, l.upload, l.client, l.thread.clone(), *l.asked.get_or_insert_with(Instant::now), first) };
+        let (id, upload, client, thread, t0, first) = { let mut g = self.st.lock().unwrap(); let Some(l) = g.live.as_mut() else { return }; let first = l.asked.is_none(); (l.id, l.upload, l.client, l.thread.clone(), *l.asked.get_or_insert_with(|| self.clock.now()), first) };
         if by != Some(client) { hub.push(client, frame(&thread, "stop", json!({}))); }
         if !upload { return self.close_audio(id) }
         if !first { return }
         let v = self.clone();
         tokio::spawn(async move { loop {
-            let left = { let g = v.st.lock().unwrap(); let Some(l) = g.live.as_ref().filter(|l| l.id == id && l.audio.is_some()) else { return };
-                let (got, hard) = (l.got.lock().unwrap(), STOP_HARD.saturating_sub(t0.elapsed()));
-                if got.resumes { hard } else { hard.min(UPLOAD_GRACE.saturating_sub(got.at.max(t0).elapsed())) } };
-            if left.is_zero() { return v.close_audio(id) } tokio::time::sleep(left).await;
+            let closes = { let g = v.st.lock().unwrap(); let Some(l) = g.live.as_ref().filter(|l| l.id == id && l.audio.is_some()) else { return };
+                let (got, hard) = (l.got.lock().unwrap(), t0 + STOP_HARD); if got.resumes { hard } else { hard.min(got.at.max(t0) + UPLOAD_GRACE) } };
+            if v.clock.now() >= closes { return v.close_audio(id) } v.clock.until(closes).await;
         } });
     }
     /// A piece of a client's audio into the helper's stdin; None when no session has this key.
@@ -295,7 +301,7 @@ impl Voice {
         let total = browser_audio_total(live.accepted_bytes, body.len())?;
         if !body.is_empty() { tx.try_send(body).map_err(|_| "429 Too Many Requests")?; }
         live.accepted_bytes = total;
-        if end { live.audio = None; live.stopped.get_or_insert_with(Instant::now); }
+        if end { live.audio = None; live.stopped.get_or_insert_with(|| self.clock.now()); }
         Ok(live.client)
     }
 
@@ -495,7 +501,7 @@ impl HttpHandler for VoiceIn {
                 let up = tx.as_ref().and_then(|t| t.upgrade()); let room = match &up { Some(t) => t.reserve().await.ok(), None => None };
                 // two requests with the same sound (the first one's line broke, the hub is still reading it): whichever comes first is taken, under the lock
                 let mut g = got.lock().unwrap(); let at = pos.unwrap_or(g.bytes); let skip = g.bytes.saturating_sub(at).min(n as u64) as usize;
-                if skip < n { match room { Some(r) if at <= g.bytes => { r.send(buf[skip..n].to_vec()); g.bytes += (n - skip) as u64; g.at = Instant::now() } _ => missed = true } }
+                if skip < n { match room { Some(r) if at <= g.bytes => { r.send(buf[skip..n].to_vec()); g.bytes += (n - skip) as u64; g.at = self.0.clock.now() } _ => missed = true } }
                 pos = pos.map(|p| p.saturating_add(n as u64));
             }
             let has = got.lock().unwrap().bytes;

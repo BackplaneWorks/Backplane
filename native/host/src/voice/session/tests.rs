@@ -54,13 +54,23 @@ fn setup_bin(home: &Path) -> PathBuf {
     let f = d.join("backplane-voice"); std::fs::write(&f, HELPER).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
     // Another test's fork while the script was open for writing keeps it open in that child until its exec, and an exec meanwhile fails
     // "Text file busy". Wait until one exec works: no writer is left after that, so no later exec can fail so.
-    for _ in 0..1000 {
+    let t0 = Instant::now();
+    loop {
         match crate::proc::std_cmd(crate::proc::Kind::Local, &f).arg("probe").output() {
-            Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && t0.elapsed() < STUCK => std::thread::sleep(std::time::Duration::from_millis(5)),
             r => { r.expect("the stand-in helper runs"); break }
         }
     }
     std::env::set_var("BACKPLANE_VOICE_BIN", &f); d
+}
+/// For what comes by itself when the code is right, however slow the machine: only a fault waits this long. Nothing here is measured against real time.
+const STUCK: Duration = Duration::from_secs(120);
+async fn comes(mut it: impl FnMut() -> bool) -> bool { let t0 = Instant::now(); loop { if it() { return true } if t0.elapsed() > STUCK { return false } tokio::time::sleep(Duration::from_millis(20)).await } }
+/// A clock that stands still until the test moves it (`Rig::pass`).
+pub(super) struct Hand { now: tokio::sync::watch::Sender<Instant>, /** what a stop waits for */ next: Mutex<Option<Instant>> }
+impl Hand {
+    pub(super) fn now(&self) -> Instant { *self.now.borrow() }
+    pub(super) async fn until(&self, t: Instant) { let mut now = self.now.subscribe(); *self.next.lock().unwrap() = Some(t); let _ = now.wait_for(|n| *n >= t).await; }
 }
 /// The tests share `BACKPLANE_VOICE_BIN`: one at a time.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -69,17 +79,25 @@ async fn rig(tag: &str) -> Rig {
     let home = crate::plat::tmp::short_dir(&format!("v-{tag}"));
     let bin = setup_bin(&home);
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-    let out = hub.attach(1); let v = start(&hub);
+    let out = hub.attach(1); let v = start(&hub); let _ = v.clock.hand.set(Hand { now: tokio::sync::watch::Sender::new(Instant::now()), next: Mutex::new(None) });
     Rig { hub, v, out, bin, home }
 }
 impl Rig {
     async fn rpc(&self, p: Value) -> Value { let h = self.hub.rpc_for("bots.voice").unwrap(); h.call(&self.hub, &Caller { gen: "1".into(), client: 1 }, &json!(7), "bots.voice", &p).await.remove(0) }
     fn key(&self) { std::fs::create_dir_all(self.home.join("secrets")).unwrap(); std::fs::write(key_path(&self.home), "sk-abcdefghijklmnopqrstuvwxyz\n").unwrap(); }
-    /// Frames until `done` says so, at most 10 s.
+    fn over(&self) -> bool { self.v.st.lock().unwrap().live.is_none() }
+    /// The session still takes sound.
+    fn hears(&self) -> bool { self.v.st.lock().unwrap().live.as_ref().is_some_and(|l| l.audio.is_some()) }
+    /// After a stop, `secs` go by: returns once the stop has done all it does until then (it waits for a later moment, or it closed the sound).
+    async fn pass(&self, secs: u64) {
+        let h = self.v.clock.hand.get().unwrap(); h.now.send_modify(|n| *n += Duration::from_secs(secs));
+        assert!(comes(|| !self.hears() || h.next.lock().unwrap().is_some_and(|t| t > h.now())).await, "the stop does nothing");
+    }
+    /// Frames until `done` says so.
     async fn until(&mut self, mut done: impl FnMut(&Value) -> bool) -> Vec<Value> {
         let mut all = vec![];
         loop {
-            let o = tokio::time::timeout(Duration::from_secs(10), self.out.recv()).await.unwrap_or_else(|_| panic!("no end: {all:?}"));
+            let o = tokio::time::timeout(STUCK, self.out.recv()).await.unwrap_or_else(|_| panic!("no end: {all:?}"));
             if let Some(Out::Value(v)) = o { if v["t"] == "voice" { let stop = done(&v); all.push(v); if stop { return all } } }
         }
     }
@@ -134,36 +152,35 @@ async fn upload(r: &Rig, target: &str, body: &[u8]) -> (String, String) {
     assert_eq!(upload(&r, &format!("{p}&at=6"), b"").await, ok(6), "asked how much it has");
     for at in ["9", "18446744073709551615"] { assert_eq!(upload(&r, &format!("{p}&at={at}"), b"x").await.0, "409 Conflict", "a hole is not filled with what comes after it") }
     assert_eq!(upload(&r, &p, b"gh").await, ("200 OK".into(), "ok".into()), "a client that does not say where its sound begins: as ever");
-    // the person stopped: sound still on its way is waited for as long as it keeps coming, past the 3 s
+    // the person stopped: sound still on its way is waited for, also when none came for longer than 3 s
     r.rpc(json!({"op":"stop"})).await;
-    for (i, b) in [b"ij", b"kl"].iter().enumerate() { tokio::time::sleep(Duration::from_secs(2)).await; assert_eq!(upload(&r, &format!("{p}&at={}", 8 + 2 * i), *b).await.0, "200 OK"); }
+    for (i, b) in [b"ij", b"kl"].iter().enumerate() { r.pass(7).await; assert_eq!(upload(&r, &format!("{p}&at={}", 8 + 2 * i), *b).await.0, "200 OK"); }
     assert_eq!(upload(&r, &format!("{p}&at=12&end=1"), b"m").await, ok(13));
     let late = upload(&r, &format!("{p}&at=13"), b"never heard").await.0; assert!(late.starts_with("409") || late.starts_with("404"), "{late}");
     r.until(off).await; assert_eq!(std::fs::read(r.bin.join("audio")).unwrap(), b"abcdefghijklm");
-    for _ in 0..50 { if r.v.st.lock().unwrap().live.is_none() { break } tokio::time::sleep(Duration::from_millis(20)).await }
+    assert!(comes(|| r.over()).await);
     assert_eq!(upload(&r, &format!("{p}&at=12&end=1"), b"m").await, ok(13), "the answer to the last request was lost: all of it did arrive");
     assert_eq!(upload(&r, &format!("{p}&at=13"), b"n").await, ("404 Not Found".into(), "no such session 13".into()));
     assert_eq!(upload(&r, &p, b"n").await, ("404 Not Found".into(), "no such session".into()));
 }
 /// Every way a session ends or is stopped. `sends`: a client records, and its sound goes on coming whatever happens, as from one that does not hear the stop; else the hub records.
-struct Way { name: &'static str, sends: Sends, always: bool, end: End, /** seconds until the helper is gone and with it the microphone */ within: u64 }
-#[derive(Clone, Copy, PartialEq)] enum Sends { At, Plain, /** one request without an end */ Endless, Hub }
+struct Way { name: &'static str, sends: Sends, always: bool, end: End, /** seconds after the stop when the sound is closed, and heard until then (0: at once, or as soon as the hub sees it) */ closes: u64 }
+#[derive(Clone, Copy, PartialEq)] enum Sends { At, Plain, /** without `at`, for 4 s after the stop */ Brief, /** one request without an end */ Endless, Hub }
 #[derive(Clone, Copy, PartialEq)] enum End { /** at the client that records */ Stop, /** at another client */ Other, /** always-on switched off there, in Settings */ Settings, /** its last request */ Last, Gone, HelperDies, /** always-on, Backplane in the background */ Paused }
 #[tokio::test(flavor = "multi_thread")] async fn every_way_a_session_ends_ends_it_while_sound_still_comes() {
     use {End::*, Sends::*};
-    // `STOP_HARD` is 6 s in tests; a client without `at` is closed by it too, for its sound keeps coming
-    let ways = [("stop", At, false, Stop, 8), ("stop, without at", Plain, false, Stop, 8), ("stop in the middle of a request", Endless, false, Stop, 8), ("stopped at another client", At, false, Other, 8),
-        ("always-on muted", At, true, Stop, 8), ("always-on stopped at another client", At, true, Other, 8), ("always-on off in Settings", At, true, Settings, 8), ("always-on off in Settings, without at", Plain, true, Settings, 8),
-        ("the last request", At, false, Last, 3), ("the client is gone", At, false, Gone, 4), ("the client is gone in the middle of a request", Endless, false, Gone, 4), ("the helper dies", At, false, HelperDies, 8),
-        ("the hub records: stop", Hub, false, Stop, 3), ("the hub records: stopped at another client", Hub, false, Other, 3), ("the hub records: off in Settings", Hub, true, Settings, 3), ("the hub records: the client is gone", Hub, false, Gone, 4),
-        ("the hub records: the helper dies", Hub, false, HelperDies, 8), ("the hub records: paused", Hub, true, Paused, 6)].map(|(name, sends, always, end, within)| Way { name, sends, always, end, within });
+    let ways = [("stop", At, false, Stop, 15), ("stop, without at", Plain, false, Stop, 15), ("stop, without at, and the sound ends", Brief, false, Stop, 7), ("stop in the middle of a request", Endless, false, Stop, 15),
+        ("stopped at another client", At, false, Other, 15), ("always-on muted", At, true, Stop, 15), ("always-on stopped at another client", At, true, Other, 15), ("always-on off in Settings", At, true, Settings, 15),
+        ("always-on off in Settings, without at", Plain, true, Settings, 15), ("the last request", At, false, Last, 0), ("the client is gone", At, false, Gone, 0), ("the client is gone in the middle of a request", Endless, false, Gone, 0),
+        ("the helper dies", At, false, HelperDies, 0), ("the hub records: stop", Hub, false, Stop, 0), ("the hub records: stopped at another client", Hub, false, Other, 0), ("the hub records: off in Settings", Hub, true, Settings, 0),
+        ("the hub records: the client is gone", Hub, false, Gone, 0), ("the hub records: the helper dies", Hub, false, HelperDies, 0), ("the hub records: paused", Hub, true, Paused, 0)].map(|(name, sends, always, end, closes)| Way { name, sends, always, end, closes });
     let _g = ONE.lock().await; let mut rigs = vec![];
     for (i, w) in ways.iter().enumerate() {
         let mut r = rig(&format!("e{i}")).await; r.key(); let other = r.hub.attach(2);
         // the pause this test makes itself, and none for the screen or the microphone of the machine it runs on
         commit(&r.hub, &[("away", "on"), ("lock", "off"), ("call", "off")].map(|(k, v)| (format!("voice.always.pause.{k}"), v.to_string()))).await.unwrap();
         let a = r.rpc(json!({"op":"start","thread":"t1","draft":"","src":if w.sends == Hub { "hub" } else { "client" },"always":w.always})).await; let p = a["path"].as_str().unwrap().to_string(); assert_eq!(p.is_empty(), w.sends == Hub, "{}: {a}", w.name);
-        let f = r.bin.join("live-pid"); for _ in 0..200 { if std::fs::read_to_string(&f).is_ok_and(|p| p.ends_with('\n')) { break } tokio::time::sleep(Duration::from_millis(20)).await }
+        let f = r.bin.join("live-pid"); comes(|| std::fs::read_to_string(&f).is_ok_and(|p| p.ends_with('\n'))).await;
         let pid = std::fs::read_to_string(&f).expect(w.name).trim().to_string(); r.until(|v| v["ev"] == "view" && v["view"]["state"] == "live").await; rigs.push((w, r, other, p, pid));
     }
     let bad: Vec<String> = futures_util::future::join_all(rigs.into_iter().map(|(w, r, other, p, pid)| async move { let e = ends(w, r, &p, &pid).await; drop(other); e.map(|e| format!("{}: {e}", w.name)) })).await.into_iter().flatten().collect();
@@ -177,11 +194,12 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
         let (mut s, _) = l.accept().await.unwrap(); let req = Req { method: "POST".into(), target: q, headers: vec![], body: vec![], peer: None, trusted: false };
         VoiceIn(v).call_body(&hub, &req, Body::new(&mut s, PIECE_MAX, false)).await
     }); }
+    let bytes = |r: &Rig| r.v.st.lock().unwrap().live.as_ref().map(|l| l.got.lock().unwrap().bytes);
     let mut at = 0; let mut send = async |r: &Rig, end: &str| {
-        if matches!(w.sends, Sends::At | Sends::Plain) { let t = if w.sends == Sends::At { format!("{p}&at={at}{end}") } else { p.to_string() }; upload(r, &t, &[0; 6400]).await; at += 6400; } tokio::time::sleep(Duration::from_millis(100)).await };
+        if matches!(w.sends, Sends::At | Sends::Plain | Sends::Brief) { let t = if w.sends == Sends::At { format!("{p}&at={at}{end}") } else { p.to_string() }; upload(r, &t, &[0; 6400]).await; at += 6400; }
+        if w.sends == Sends::Endless { let b = bytes(r); comes(|| bytes(r) != b || !r.hears()).await; } tokio::time::sleep(Duration::from_millis(20)).await };
     for _ in 0..3 { send(&r, "").await } if !runs() { return Some(format!("it ended before it was stopped: {}", r.v.view("t1"))) }
     let h = r.hub.rpc_for("bots.voice").unwrap(); let call = async |r: &Rig, client: u64, p: Value| { let a = h.call(&r.hub, &Caller { gen: "2".into(), client }, &json!(8), "bots.voice", &p).await.remove(0); assert_eq!(a["ok"], true, "{a}") };
-    let t0 = Instant::now();
     match w.end {
         End::Stop => call(&r, 1, json!({"op":"stop"})).await, End::Other => call(&r, 2, json!({"op":"stop"})).await,
         End::Settings => call(&r, 2, json!({"op":"page-act","action":"setting","value":format!("{}=off", super::super::always::ON)})).await,
@@ -189,20 +207,25 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
         End::HelperDies => assert!(crate::proc::std_cmd(crate::proc::Kind::Local, "kill").arg(pid).status().unwrap().success()),
         End::Paused => call(&r, 1, json!({"op":"act","thread":"","action":"voice-focus","value":"0","draft":""})).await,
     }
-    // the client that records is told, so that its microphone goes off now
+    // the client that records is told, so that its microphone goes off now: no time has passed, and the session is still there
     if matches!(w.end, End::Other | End::Settings) { let mut want = vec!["stop"]; if w.end == End::Settings { want.push("always") }
-        while !want.is_empty() { match tokio::time::timeout(Duration::from_secs(2), r.out.recv()).await { Ok(Some(Out::Value(v))) if v["t"] == "voice" => want.retain(|k| v["ev"] != **k), Ok(Some(_)) => {} _ => return Some(format!("the client that records is not told: {want:?}")) } } }
-    let over = |r: &Rig| r.v.st.lock().unwrap().live.is_none();
-    while !over(&r) || runs() { if t0.elapsed() > Duration::from_secs(w.within) { return Some(format!("after {:?} the session is {}, its helper {}", t0.elapsed(), if over(&r) { "over" } else { "live" }, if runs() { "listens" } else { "is gone" })) } send(&r, "").await }
+        while !want.is_empty() { match tokio::time::timeout(STUCK, r.out.recv()).await { Ok(Some(Out::Value(v))) if v["t"] == "voice" => want.retain(|k| v["ev"] != **k), Ok(Some(_)) => {} _ => return Some(format!("the client that records is not told: {want:?}")) } } }
+    // the sound that comes is heard until `closes`, and then no more
+    for t in 1..=w.closes {
+        r.pass(1).await; if r.hears() != (t < w.closes) { return Some(format!("{t} s after the stop it {}", if r.hears() { "still listens" } else { "listens no more" })) }
+        if w.sends != Sends::Brief || t <= 4 { send(&r, "").await }
+    }
+    let t0 = Instant::now();
+    while !r.over() || runs() { if t0.elapsed() > STUCK { return Some(format!("the session is {}, its helper {}", if r.over() { "over" } else { "live" }, if runs() { "listens" } else { "is gone" })) } send(&r, "").await }
     // and it stays over
-    for _ in 0..15 { send(&r, "").await } (!over(&r)).then(|| "it started again".into())
+    if w.end != End::HelperDies && r.v.st.lock().unwrap().always.as_ref().is_some_and(|a| !a.off && a.paused.is_empty()) { return Some("it is about to start again".into()) }
+    for _ in 0..15 { send(&r, "").await; tokio::time::sleep(Duration::from_millis(80)).await } (!r.over()).then(|| "it started again".into())
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_client_that_goes_away_stops_the_microphone() {
     let _g = ONE.lock().await; let mut r = rig("gone").await; r.key();
     r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await; r.until(|v| v["ev"] == "edit").await;
     r.hub.detach(1);
-    for _ in 0..100 { if r.v.st.lock().unwrap().live.is_none() { return } tokio::time::sleep(Duration::from_millis(100)).await }
-    panic!("the session outlived its client");
+    assert!(comes(|| r.over()).await, "the session outlived its client");
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_key_is_checked_kept_masked_and_never_answered() {
     let _g = ONE.lock().await; let r = rig("key").await;
@@ -242,8 +265,7 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
         holds.push(got.unwrap());
     }
     let up = |r: &Rig| r.hub.info_now()["voice.resident"].as_str().map_or(false, |s| s.contains("\"loaded\""));
-    for _ in 0..100 { if up(&r) { break } tokio::time::sleep(Duration::from_millis(50)).await }
-    assert!(up(&r), "{}", r.hub.info_now());
+    assert!(comes(|| up(&r)).await, "{}", r.hub.info_now());
     let spawns = std::fs::read_to_string(r.bin.join("serve-spawns")).unwrap_or_default();
     assert_eq!(spawns.lines().count(), 1, "concurrent cold wakes must spawn exactly one serve process, got: {spawns:?}");
     drop(holds);
@@ -254,10 +276,7 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
     let switched = res.server(&r.home, "parakeet-v3");
     assert!(switched.is_some());
     assert!(!sock.exists(), "stale socket from old model must be unlinked on model switch");
-    for _ in 0..100 {
-        if std::fs::read_to_string(r.bin.join("serve-spawns")).unwrap_or_default().lines().count() >= 2 { break }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    comes(|| std::fs::read_to_string(r.bin.join("serve-spawns")).unwrap_or_default().lines().count() >= 2).await;
     let spawns = std::fs::read_to_string(r.bin.join("serve-spawns")).unwrap_or_default();
     assert_eq!(spawns.lines().count(), 2, "model switch spawns the new model server");
     assert!(std::fs::read_to_string(r.bin.join("serve-args")).unwrap().contains("--model parakeet-v3"));
