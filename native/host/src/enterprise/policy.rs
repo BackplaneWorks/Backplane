@@ -2314,6 +2314,7 @@ impl PolicyState {
                     | "push.seen"
                     | "push.clear"
                     | "desk.look"
+                    | "tray.quit"
                     | "star.offer"
                     | "star.nudge"
                     | "telemetry.notice"

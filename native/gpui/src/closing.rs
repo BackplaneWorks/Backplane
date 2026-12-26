@@ -15,11 +15,14 @@ thread_local! {
     static ASKING: Cell<bool> = const { Cell::new(false) };
     /// what the person let go of, while the way out they took runs
     static LET_GO: RefCell<Option<Vec<PathBuf>>> = const { RefCell::new(None) };
+    static STAYED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 /// The main window: where the question is asked.
 pub fn asks_in(window: &Window) { WINDOW.set(Some(window.window_handle())); }
 pub fn asking() -> bool { ASKING.get() }
+/// Runs `f` if the question that is up now ends with the Desktop still here. One at a time: the tray's Quit.
+pub fn if_they_stay(f: impl FnOnce() + 'static) { STAYED.set(Some(Box::new(f))); }
 /// Files with changes that end with this process.
 pub fn unsaved(cx: &mut App) -> Vec<PathBuf> { unsaved_files(cx) }
 
@@ -38,6 +41,7 @@ pub fn free(cx: &mut App, again: impl FnOnce(&mut App) + 'static) -> bool {
             LET_GO.set(None); // still here: the way out failed, and the next one asks again
         }
         ASKING.set(false);
+        if let Some(f) = STAYED.take() { f() }
     }).detach();
     false
 }

@@ -167,7 +167,7 @@ pub fn frame_target(
 pub fn clear_frame(thread: &str, key: &str) -> Value { json!({"t":"notify.clear","thread":thread,"key":key}) }
 
 #[derive(Default)]
-pub struct Desks { looks: Mutex<HashMap<u64, Look>>, needs: Mutex<Needs>, secrets: Mutex<HashMap<String, (u64, String)>>,
+pub struct Desks { /** the tray's Quit, and the Desktops it waits for */ pub quitting: crate::tray::Quitting, looks: Mutex<HashMap<u64, Look>>, needs: Mutex<Needs>, secrets: Mutex<HashMap<String, (u64, String)>>,
     /// test only: the alert tasks in flight (`idle`)
     #[cfg(test)] busy: Arc<std::sync::atomic::AtomicUsize> }
 /// Test only: an alert task in flight, counted from before it is spawned until it ends
@@ -238,9 +238,10 @@ pub fn start(hub: &Arc<Hub>) -> Arc<Desks> {
 
 struct DeskRpc(Arc<Desks>);
 impl RpcHandler for DeskRpc {
-    fn methods(&self) -> &'static [&'static str] { &["desk.look"] }
-    fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+    fn methods(&self) -> &'static [&'static str] { &["desk.look", "tray.quit"] }
+    fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
+            if m == "tray.quit" { self.0.quitting.said(who.client, p["asking"] == true); return vec![json!({"t":"reply","id":id,"ok":true})] }
             let raw = p.get("thread").and_then(Value::as_str).unwrap_or("");
             let thread = raw.rsplit('|').next().unwrap_or(raw);
             let focused = p.get("focused").and_then(Value::as_bool).unwrap_or(false);
