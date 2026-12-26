@@ -966,8 +966,8 @@ impl RpcHandler for Rpc {
                 let answer = async move { let a = ag.side_answer(&th, &q).await; json!({"t":"reply","id":id2,"ok":true,"result":{"thread":th,"q":q,"btw":a}}) };
                 // nothing is logged and no turn sees it. The model may take a minute: a connection answers everything else meanwhile, and its reply comes when it comes. A caller with no socket of its own (a linked machine's) waits.
                 if !hub.is_attached(who.client) { return vec![answer.await] }
-                let (hub, client) = (hub.clone(), who.client);
-                tokio::spawn(async move { let r = answer.await; crate::session::record_answer(client, "thread.btw", &r); hub.push(client, r); });
+                let (hub, client, id) = (hub.clone(), who.client, id.clone());
+                tokio::spawn(async move { for r in crate::wire::beside::answered(id, async { vec![answer.await] }).await { crate::session::record_answer(client, "thread.btw", &r); hub.push(client, r); } });
                 return vec![]
             }
             if method == "thread.retitle" { // the thread menu's Regenerate title: the person asked, so it replaces even a title they typed

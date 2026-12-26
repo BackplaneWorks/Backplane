@@ -40,11 +40,13 @@ pub(crate) fn scene_later(hub: &Arc<Hub>, client: u64, id: &Value, p: &Value) {
     let turn = client_turn(client);
     tokio::spawn(async move {
         let _turn = turn.lock().await;
-        let reply = match request(&hub, client, &p).await {
-            Ok(result) => json!({"t":"reply","id":id,"ok":true,"result":result}),
-            Err(e) => json!({"t":"reply","id":id,"ok":false,"error":e.to_string()}),
-        };
-        hub.push(client, reply);
+        let made = crate::wire::beside::answered(id.clone(), async {
+            vec![match request(&hub, client, &p).await {
+                Ok(result) => json!({"t":"reply","id":id,"ok":true,"result":result}),
+                Err(e) => json!({"t":"reply","id":id,"ok":false,"error":e.to_string()}),
+            }]
+        });
+        for reply in made.await { hub.push(client, reply); }
     });
 }
 
