@@ -56,10 +56,21 @@ impl Agents {
     /// At the hub's start: those a restart left waiting go on waiting, from `hold` seconds on (the guard's wait, as for the restart's own line).
     pub(super) async fn halt_start(self: &Arc<Self>, hold: u64) {
         if crate::copy::on() || crate::guard::safe() { return }
-        { let w = self.world().await; for th in w.threads.keys() {
-            let raw = w.setting(&halt::wait_key(th)); if halt::waits_for(&raw).is_empty() { continue }
-            self.halt_wait.add(th, serde_json::from_str::<Value>(&raw).ok().and_then(|x| x["until"].as_u64()).unwrap_or(0));
-        } }
+        let st = { self.world().await.st.clone() };
+        let cands: Vec<(String, u64)> = st.entries_with_prefix("halt.wait.").into_iter().filter_map(|(k, raw)| {
+            let th = k.strip_prefix("halt.wait.")?;
+            if halt::waits_for(&raw).is_empty() { return None }
+            let until = serde_json::from_str::<Value>(&raw).ok().and_then(|x| x["until"].as_u64()).unwrap_or(0);
+            Some((th.to_string(), until))
+        }).collect();
+        if !cands.is_empty() {
+            let w = self.world().await;
+            for (th, until) in cands {
+                if w.threads.contains_key(&th) {
+                    self.halt_wait.add(&th, until);
+                }
+            }
+        }
         let (me, ws) = (Arc::downgrade(self), self.halt_wait.clone());
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(hold)).await;
