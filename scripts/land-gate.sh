@@ -14,7 +14,7 @@
 # Not here (the release-candidate pass, docs/release-playbook.md): Windows and macOS runs, the e2e suites, the screenshot suites and the size matrix over the real client and hub,
 # the KiCad embed suites. A PR touching no crate (docs, scripts, mobile, web sources) compiles nothing and passes. A PR touching i18n/*.msg, a
 # catalog generator or a generated catalog: the catalogs made again and compared (below).
-# Says what ran and how long each step took. Exit 0 passed, 1 a step failed.
+# Says what ran and how long each step took. Exit 0 passed, 1 a step failed or ended without a result.
 # Env: LAND_GATE_CARGO (the cargo command; default scripts/cargo-q), LAND_GATE_WINCHECK (default bash scripts/windows-check.sh), LAND_GATE_BASE
 # (origin/main), LAND_GATE_LOCAL=1 (no Boat).
 set -u
@@ -119,10 +119,13 @@ for i in "${!pids[@]}"; do
   id=${tasks[$i]}
   cat "$GTMP/$id.log" >&2
   tok=$(cat "$GTMP/$id.ran" 2>/dev/null || true)
+  got=$(cat "$GTMP/$id.rc" 2>/dev/null || true)
+  # ended from outside (killed, out of memory): it wrote no result, and a time it may have written says nothing
+  if [ -z "$got" ]; then say "${labels[$i]}: FAILED: ended before it reported a result"; tok="${labels[$i]} FAILED (no result)"; fi
   # keep compact Windows check label in the summary line
   tok=${tok//Windows cross-compile check/Windows check}
   [ -n "$tok" ] && ran="${ran:+$ran, }$tok"
-  [ "$(cat "$GTMP/$id.rc" 2>/dev/null || echo 1)" = 0 ] || rc=1
+  [ "$got" = 0 ] || rc=1
 done
 if [ "$rc" = 0 ] && [ "$cache" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ]; then
   for c in host gpui guard voice; do
@@ -136,7 +139,7 @@ if [ "$rc" = 0 ] && [ "$cache" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ];
   done
 fi
 dt=$(( $(date +%s) - t0 ))
-if [ -z "$ran" ]; then say "nothing to compile: the PR touches no crate (docs, scripts, mobile, web sources) ($(git diff --name-only "$base" HEAD | wc -l) files); passed in ${dt}s"
+if [ "${#pids[@]}" = 0 ] && [ -z "$ran" ]; then say "nothing to compile: the PR touches no crate (docs, scripts, mobile, web sources) ($(git diff --name-only "$base" HEAD | wc -l) files); passed in ${dt}s"
 elif [ "$rc" = 0 ]; then say "passed in $((dt / 60))m$((dt % 60))s: $ran"
 else say "FAILED after $((dt / 60))m$((dt % 60))s: $ran"; fi
 exit "$rc"
