@@ -1,6 +1,6 @@
 //! Hub-side MCP tool `viewer_render`: render KiCad schematics, 2D PCBs, 3D PCBs, and STEP/GLB/STL
 //! mechanical models to cached PNGs with optional hierarchical sheet selection and refdes/bbox zoom crops.
-use super::{board, render, schematic, sexpr};
+use super::{board, render, schematic, sexpr, svgpic};
 use crate::hub::Hub;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -1060,6 +1060,30 @@ fn cairosvg_python_code() -> &'static str {
     "import os, sys; d = os.environ.get('BACKPLANE_CAIRO_DLL_DIR'); (os.add_dll_directory(d) if d and hasattr(os, 'add_dll_directory') and os.path.isdir(d) else None); import cairosvg; cairosvg.svg2png(url=sys.argv[1], write_to=sys.argv[2], output_width=int(sys.argv[3]))"
 }
 
+/// `svgpic::png` on a blocking thread, then written to `part_path`: a drawing given up on writes nothing later. A panic in it is an error
+/// like any other. Two at a time: a dense page takes some 50 MB while it is drawn, all of it given back after.
+async fn draw_builtin(svg_path: &Path, part_path: &Path, px_w: u32) -> Result<(u32, u32), String> {
+    static SEATS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let svg = svg_path.to_path_buf();
+    let drawing = async {
+        let seat = SEATS.acquire().await.map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || {
+            let _seat = seat;
+            let drawn = std::fs::read_to_string(&svg).map_err(|e| e.to_string()).and_then(|text| svgpic::png(&text, px_w));
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            unsafe { libc::malloc_trim(0); }
+            drawn
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+    let (png, w, h) = tokio::time::timeout(CLI_TIMEOUT, drawing)
+        .await
+        .map_err(|_| format!("timed out after {}s", CLI_TIMEOUT.as_secs()))??;
+    std::fs::write(part_path, png).map_err(|e| e.to_string())?;
+    Ok((w, h))
+}
+
 async fn rasterize_svg_to_png(
     svg_path: &Path,
     png_path: &Path,
@@ -1074,6 +1098,18 @@ async fn rasterize_svg_to_png(
 
     let mut tried = Vec::new();
     let mut last_err = String::new();
+
+    if svgpic::on() {
+        match draw_builtin(svg_path, &part_path, px_w).await {
+            Ok(dims) if crate::plat::fs::rename(&part_path, png_path).is_ok() => return Ok(dims),
+            Ok(_) => last_err = "the picture could not be put in place".into(),
+            Err(e) => last_err = clip_raster_output(&e, RASTER_ERR_MAX_CHARS, false).to_string(),
+        }
+        let _ = std::fs::remove_file(&part_path);
+        eprintln!("viewer_render: the built-in SVG drawing failed, asking the converters on the PATH: {last_err}");
+        tried.push("built-in".into());
+        last_err = format!("built-in: {last_err}");
+    }
 
     let mut attempt = |label: &str, out: Result<std::process::Output, String>| -> Option<(u32, u32)> {
         tried.push(label.to_string());
@@ -1198,7 +1234,7 @@ fn format_raster_exit_error(label: &str, code: Option<i32>, stderr: &[u8], stdou
 }
 
 /// Why no PNG came out, and what to install. Python is on most Linux systems without CairoSVG,
-/// so a failed attempt can also mean that no converter is there.
+/// so a failed attempt can also mean that no converter is there. Said only after the built-in drawing failed, or when it is off.
 fn raster_error(tried: &[String], last_err: &str) -> String {
     let what = if tried.is_empty() {
         "no SVG-to-PNG converter found".to_string()
@@ -1208,8 +1244,13 @@ fn raster_error(tried: &[String], last_err: &str) -> String {
             tried.join(", ")
         )
     };
+    let need = if tried.iter().any(|t| t == "built-in") {
+        "The hub draws schematics and 2D boards itself; what it cannot draw needs"
+    } else {
+        "Schematic and 2D board renders need"
+    };
     format!(
-        "{what}\nSchematic and 2D board renders need one working converter on the hub's PATH: rsvg-convert (librsvg), resvg, CairoSVG for Python 3, Inkscape or ImageMagick."
+        "{what}\n{need} one working converter on the hub's PATH: rsvg-convert (librsvg), resvg, CairoSVG for Python 3, Inkscape or ImageMagick."
     )
 }
 
@@ -1998,7 +2039,11 @@ pub async fn render_inner(hub: &Arc<Hub>, path: &str, a: &Value) -> Result<(Valu
     };
     let chash = content_hash_for(&hash_src, params.kind)?;
     let cli_ver = cli_env.as_ref().map(|r| r.version.as_str()).unwrap_or("");
-    let key = cache_key(&chash, cli_ver, &params);
+    let mut key = cache_key(&chash, cli_ver, &params);
+    // which way drew it; with the built-in one off, the name the kept picture always had
+    if matches!(params.kind, Kind::Schematic | Kind::Pcb) && svgpic::on() {
+        key.push_str("-b1");
+    }
 
     let cache_root = hub.cfg.home.join("cache").join("viewer-render");
     let out_dir = cache_root.join(&key);
@@ -2106,6 +2151,24 @@ mod tests {
 
         let multi = raster_error(&["python3(cairosvg)".into(), "convert".into()], "convert exited with 1: err");
         assert!(multi.contains("(tried python3(cairosvg), convert)"), "{multi}");
+    }
+
+    #[tokio::test]
+    async fn schematics_and_boards_are_drawn_in_the_hub_before_any_converter() {
+        let dir = crate::plat::tmp::dir("vrender-builtin");
+        let (svg, png) = (dir.join("a.svg"), dir.join("a.png"));
+        let vb = Bbox { x_mm: 0.0, y_mm: 0.0, w_mm: 20.0, h_mm: 10.0 };
+        let page = |inner: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20mm\" height=\"10mm\" viewBox=\"0 0 20 10\"><rect width=\"20\" height=\"10\" fill=\"#eeeeee\"/><path d=\"M1 1 L19 9\" stroke=\"#008800\" stroke-width=\"0.15\"/>{inner}</svg>");
+        std::fs::write(&svg, page("")).unwrap();
+        assert_eq!(rasterize_svg_to_png(&svg, &png, 800, vb, None).await, Ok((800, 400)));
+        // byte for byte the hub's own picture: no converter on the PATH made it
+        assert_eq!(std::fs::read(&png).unwrap(), svgpic::png(&page(""), 800).unwrap().0);
+        // what it leaves to the converters: drawn by one of them, or an error that names what was tried
+        std::fs::write(&svg, page("<text x=\"2\" y=\"5\">R1</text>")).unwrap();
+        if let Err(e) = rasterize_svg_to_png(&svg, &png, 800, vb, None).await {
+            assert!(e.contains("(tried built-in") && e.contains("draws schematics and 2D boards itself") && e.contains("rsvg-convert"), "{e}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "a part file was left");
     }
 
     #[test]

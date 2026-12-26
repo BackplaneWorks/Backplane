@@ -48,6 +48,9 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 httparse = "1"
 serde = { version = "1", features = ["derive"] }
 tiny-skia = "0.11.4"
+# KiCad's SVG drawn to the PNG an agent sees (kicad/svgpic.rs; Apache-2.0/MIT, the version the window app has). No "text": KiCad draws its
+# text as paths. "raster-images" for the pictures placed in a schematic.
+resvg = { version = "0.45.0", default-features = false, features = ["raster-images"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 sha2 = "0.10"
 ed25519-compact = { path = "vendor/ed25519-compact", default-features = false }
