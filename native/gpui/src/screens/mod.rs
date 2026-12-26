@@ -25,6 +25,7 @@ pub mod voice_mic;
 pub mod attach;
 mod image_tokens;
 pub mod desk;
+#[cfg(target_os = "linux")] pub(crate) mod waiters;
 pub mod notify_diag;
 pub mod sound;
 pub mod devbar;
