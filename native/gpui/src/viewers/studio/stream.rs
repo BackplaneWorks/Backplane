@@ -5,7 +5,6 @@ use crate::{
     mouse::{Action, Scroll},
     mousecfg,
 };
-use std::io::Read;
 
 pub(super) const SAVE: u8 = 1;
 pub(super) const COPY: u8 = 2;
@@ -23,16 +22,6 @@ pub(super) struct Stream {
     pub realtime: bool,
     pub exposure: i32,
     pub aperture: i32,
-}
-
-pub(super) fn read_frame(header: &str, reader: &mut impl Read) -> Option<Vec<u8>> {
-    let len = header.split_whitespace().nth(1)?.parse::<usize>().ok()?;
-    if !(1..=16 * 1024 * 1024).contains(&len) {
-        return None;
-    }
-    let mut bytes = vec![0; len];
-    reader.read_exact(&mut bytes).ok()?;
-    Some(bytes)
 }
 
 impl ChildPane {
