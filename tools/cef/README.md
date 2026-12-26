@@ -19,9 +19,9 @@ the executable and libcef.so. Chromium is never built from source. Inside an alr
 inside that scope. Otherwise use the coordinator’s admission control.
 
 `--package OUT.tar.zst` packs a runtime rooted directly at `backplane-cef`,
-with stripped libcef.so, all root paks, icudtl.dat, v8_context_snapshot.bin,
-locales/en-US.pak, libvk_swiftshader.so, vk_swiftshader_icd.json,
-libvulkan.so.1 and the CEF license. A sibling `OUT.tar.zst.sha256` contains
+with stripped libcef.so, libvk_swiftshader.so and libvulkan.so.1, all root
+paks, icudtl.dat, v8_context_snapshot.bin, locales/en-US.pak,
+vk_swiftshader_icd.json and the CEF license. A sibling `OUT.tar.zst.sha256` contains
 the SHA-256. The host uses `no_sandbox`, so chrome-sandbox is omitted.
 The archive needs `tar` and `zstd`; compression uses two threads.
 

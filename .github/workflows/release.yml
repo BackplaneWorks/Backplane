@@ -365,9 +365,7 @@ jobs:
             R=$(dirname "$(find native/gpui/target/release/build -path '*cef-dll-sys*' -name libcef.so | head -1)")
             [ -f "$R/libcef.so" ] || R=native/gpui/target/release
             echo "CEF runtime from $R"
-            for f in libcef.so resources.pak chrome_100_percent.pak chrome_200_percent.pak icudtl.dat v8_context_snapshot.bin; do [ -f $R/$f ] || { echo "::error::CEF runtime file $f missing from the build"; exit 1; }; cp $R/$f $d/; done
-            for f in libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json; do [ ! -f $R/$f ] || cp $R/$f $d/; done
-            cp -r $R/locales $d/locales; strip --strip-unneeded $d/libcef.so ;;
+            scripts/cef-runtime-files.sh "$R" "$d" linux ;;
           # macOS: the framework from the cef crate's distribution (its OUT_DIR), and the helper apps around backplane-cef-helper (viewers/cef_mac.rs)
           darwin-*)
             fw=$(find native/gpui/target/release/build -path '*cef-dll-sys*' -type d -name 'Chromium Embedded Framework.framework' -prune | head -1)
@@ -403,7 +401,7 @@ jobs:
               done
             fi ;;
           esac
-          cp -r assets $d/assets
+          scripts/stage-assets.sh assets "$d"
           scripts/build-kistack.sh $d/kistack   # KiStack's skills beside the hub (deploy/kistack.lock; agents/host.rs looks in <exe dir>/kistack)
           # the client's generated assets (assets/GENERATED.md): without them it draws no icons and no cats
           [ -s $d/assets/icons.json ] && [ "$(ls $d/assets/cat-rigs | wc -l)" -ge 576 ] || { echo "::error::assets/icons.json or assets/cat-rigs missing from the archive"; exit 1; }
@@ -498,7 +496,7 @@ jobs:
           echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  $d/silero_vad.onnx" | sha256sum -c - || { echo "::error::silero_vad.onnx is not the pinned file (native/voice/src/local.rs)"; exit 1; }
           (cd tools/browser && bun install --frozen-lockfile && bun build.ts "$PWD/../../$d/backplane-browser.exe")
           cp dist/backplane-step2glb.exe $d/   # the STEP mesher, native (built above)
-          cp -r assets $d/assets
+          scripts/stage-assets.sh assets "$d"
           scripts/build-kistack.sh $d/kistack
           [ -s $d/assets/icons.json ] && [ "$(ls $d/assets/cat-rigs | wc -l)" -ge 576 ] || { echo "::error::assets/icons.json or assets/cat-rigs missing from the archive"; exit 1; }
           git rev-parse HEAD > $d/COMMIT

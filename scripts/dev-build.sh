@@ -313,7 +313,8 @@ else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/kicad-blood; rm -rf 
   if [ -s "$prev/REVISION" ] && [ "$(cat "$prev/REVISION")" = "$(. "$ROOT/scripts/lib-blood.sh"; blood_rev)" ]; then cp -r "$prev" "$D/kicad-blood"
   else echo "warning: no KiCad Blood runtime built (see $DEV/.kicad-blood-build.log) and none of this commit to reuse: the native KiCad editor will not start" >&2; fi; fi
 mark "assets"
-A=${ASSETS:-$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/assets}; [ -d "$A" ] && cp -r "$A" "$D/assets"
+A=${ASSETS:-$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/assets}
+if [ -d "$A" ]; then "$HERE/stage-assets.sh" "$A" "$D" || exit 1; fi
 # the generated assets the client draws come from this checkout (assets/GENERATED.md: kept in the repo), never only from the build before: a build that carried the
 # old icons.json forward drew nothing for the icons added since (usb, plug, presentation: four blank project marks on Nov 11)
 mkdir -p "$D/assets"; cp "$ROOT/assets/icons.json" "$D/assets/icons.json" || { echo "dev-build: assets/icons.json missing from the checkout" >&2; exit 1; }

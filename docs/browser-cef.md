@@ -38,7 +38,8 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
 - **Archive**: `scripts/check-linux-archive.sh` (release.yml, every Linux build) unpacks the archive and fails unless libcef.so, icudtl.dat, resources.pak,
   chrome_100/200_percent.pak, v8_context_snapshot.bin and locales/ are beside backplane-gpui, `backplane-gpui` embeds the CEF lazy-loader (or links libcef.so)
   with RUNPATH `$ORIGIN`, `libcef.so` exports CEF's entrypoints for the matching architecture, and on a matching-arch runner `backplane-gpui` resolves and loads
-  the archive's own `libcef.so` with `LD_LIBRARY_PATH` unset.
+  the archive's own `libcef.so` with `LD_LIBRARY_PATH` unset. It also rejects unstripped CEF, SwiftShader and Vulkan libraries and loose copies of
+  the JetBrains Mono and Noto Sans CJK JP fonts embedded in the Linux client.
 
 Not done / known limits: remote JPEG frames for attached pages (`--jpeg-dir` screencast skips them, so web/phone viewers do not mirror the embedded page);
 the first click is not swallowed (it both takes over and reaches the page); no downloads/file dialogs/drag-and-drop; only `window.open` popups that CEF reports to

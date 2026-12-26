@@ -42,7 +42,8 @@ keyid() { openssl pkey -in "$1" -pubout -outform DER | tail -c 32 | sha256sum | 
 # --- a release: the guard, a stand-in hub (no hub runs here) and the app, or for `broken` an app that dies before its window; a signed manifest naming it
 release() { # release TAG [broken]
   local tag=$1 w=$T/w/$1 d=$F/$1; mkdir -p "$w" "$d"
-  cp "$GUARD" "$w/backplane"; printf '#!/bin/sh\nexit 0\n' > "$w/backplane-hub"; mkdir -p "$w/assets"; cp -R "$ROOT/assets/." "$w/assets/"
+  cp "$GUARD" "$w/backplane"; printf '#!/bin/sh\nexit 0\n' > "$w/backplane-hub"
+  "$ROOT/scripts/stage-assets.sh" "$ROOT/assets" "$w" || exit 1
   if [ "${2:-}" = broken ]; then printf '#!/bin/sh\necho "backplane-gpui: broken on purpose" >&2\nexit 1\n' > "$w/backplane-gpui"; else cp "$GPUI" "$w/backplane-gpui"; fi
   chmod +x "$w/backplane" "$w/backplane-hub" "$w/backplane-gpui"
   local a=backplane-$tag-$TGT-native.tar.gz; tar -czf "$d/$a" -C "$w" .

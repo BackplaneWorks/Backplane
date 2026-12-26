@@ -6,6 +6,7 @@
 # release's archive), which says so in OUT_DIR/OVERLAY. Writes OUT_DIR/backplane-TAG-linux-x64-native.tar.gz and OUT_DIR/install.sh
 # (deploy/install.sh.in filled in for it, as release.yml does). PROFILE: fast (default) or release.
 set -euo pipefail
+helpers=$(cd "$(dirname "$0")/../../scripts" && pwd)
 SRC=$(realpath "$1"); BASE=$(realpath "$2"); OUT=$(realpath -m "$3"); TAG=$4; PROFILE=${PROFILE:-fast}
 [ "$(id -un)" = user ] || { echo "build-archive.sh: runs on a Boat build box only; refusing" >&2; exit 3; }
 case $TAG in v[0-9]*) ;; *) echo "TAG must look like v0.16.0-dev.abc1234 (install.sh refuses others)" >&2; exit 2;; esac
@@ -22,11 +23,9 @@ for f in backplane-hub:host backplane-gpui:gpui backplane:guard backplane-voice:
 done
 R=$(dirname "$(find "$T/gpui/$PROFILE/build" -path '*cef-dll-sys*' -name libcef.so | head -1)")
 [ -f "$R/libcef.so" ] || { echo "no CEF runtime in the build" >&2; exit 1; }
-rm -rf "$d/locales"; for f in libcef.so resources.pak chrome_100_percent.pak chrome_200_percent.pak icudtl.dat v8_context_snapshot.bin; do cp "$R/$f" "$d/"; done
-for f in libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json; do [ ! -f "$R/$f" ] || cp "$R/$f" "$d/"; done
-cp -r "$R/locales" "$d/locales"; strip --strip-unneeded "$d/libcef.so"
+"$helpers/cef-runtime-files.sh" "$R" "$d" linux
 # the client's generated assets: this commit's source assets over the release's (icons.json and the cat rigs are generated, the release has them)
-cp -r "$SRC/assets/." "$d/assets/"
+"$helpers/stage-assets.sh" "$SRC/assets" "$d"
 cat "$SRC/COMMIT" > "$d/COMMIT" 2>/dev/null || true
 printf 'Rust programs, assets and CEF from %s (profile %s); backplane-browser, backplane-step2glb, kistack, licenses from %s\n' "$(cat "$d/COMMIT")" "$PROFILE" "$(basename "$BASE")" > "$d/OVERLAY"
 name=backplane-$TAG-linux-x64-native.tar.gz
