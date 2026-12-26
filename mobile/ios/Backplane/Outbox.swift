@@ -84,6 +84,8 @@ struct Outbox: Codable, Equatable {
     mutating func sent(_ clientId: String) { remove(clientId) }
     /// What to send next: the oldest of all threads.
     var next: Item? { items.first }
+    /// The same, but not of these threads: a message with pictures still goes first there.
+    func next(behind: Set<String>) -> Item? { items.first { !behind.contains($0.thread) } }
     var isEmpty: Bool { items.isEmpty }
     func has(_ thread: String) -> Bool { items.contains { $0.thread == thread } }
 

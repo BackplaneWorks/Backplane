@@ -21,8 +21,8 @@ class Outbox(val items: List<OItem> = emptyList()) {
     fun sent(clientId: String): Outbox = remove(clientId)
     fun item(clientId: String): OItem? = items.firstOrNull { it.clientId == clientId }
     fun has(hub: String, thread: String): Boolean = items.any { it.hub == hub && it.thread == thread }
-    /** the oldest message waiting for this hub: the next to send */
-    fun next(hub: String): OItem? = items.firstOrNull { it.hub == hub }
+    /** the oldest message waiting for this hub: the next to send. `behind`: threads where a message with pictures still goes first */
+    fun next(hub: String, behind: Set<String> = emptySet()): OItem? = items.firstOrNull { it.hub == hub && it.thread !in behind }
     /** the strip's rows for a thread, oldest first */
     fun rows(hub: String, thread: String): List<QRow> = items.filter { it.hub == hub && it.thread == thread }.map {
         QRow(it.clientId, "Unsent", it.text.lineSequence().firstOrNull { l -> l.isNotBlank() }?.trim() ?: "", listOf(QButton("Edit", EDIT, it.clientId), QButton("Remove", REMOVE, it.clientId)))
