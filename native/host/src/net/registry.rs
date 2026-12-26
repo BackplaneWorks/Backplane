@@ -800,9 +800,11 @@ async fn clone_here(hub: &Arc<Hub>, origin: &str, path: &str) -> Result<Value, S
     if dir.exists() && crate::mirror::origin_of_root(&dir.to_string_lossy()) != origin { return Err(format!("{} is there and holds something else", dir.display())) }
     if !dir.exists() {
         let (host, path) = origin.split_once('/').unwrap_or((origin, ""));
+        const SSH: &str = "ssh -o BatchMode=yes";
+        let idle = crate::files::git::idle_env(&home.to_string_lossy(), Some(SSH)).await; // it ends when nothing moves any more
         let mut done = false; let mut why = String::new();
         for url in [format!("git@{host}:{path}.git"), format!("https://{origin}.git")] {
-            let o = crate::proc::tokio_cmd(crate::proc::Kind::Net, "git").args(["clone", "--", &url]).arg(&dir).env("GIT_TERMINAL_PROMPT", "0").env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes").output().await.map_err(|e| e.to_string())?;
+            let o = crate::proc::tokio_cmd(crate::proc::Kind::Net, "git").args(["clone", "--", &url]).arg(&dir).env("GIT_TERMINAL_PROMPT", "0").env("GIT_SSH_COMMAND", SSH).envs(idle.iter().map(|(k, v)| (*k, v.as_str()))).output().await.map_err(|e| e.to_string())?;
             if o.status.success() { done = true; break }
             why = String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("").to_string(); let _ = std::fs::remove_dir_all(&dir);
         }
