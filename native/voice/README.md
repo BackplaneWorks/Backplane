@@ -112,7 +112,8 @@ one. 90 s limit.
 
 `serve` loads the model once (`malloc_trim` after, then a decode of silence so
 the first real one is not the slow one), listens on the Unix socket SOCK
-(0600) and prints `{"event":"loaded","ms":…,"rss_kb":…,"model":…,"quiet":3}`; it ends,
+(0600; on Windows a named pipe, below) and prints
+`{"event":"loaded","ms":…,"rss_kb":…,"model":…,"quiet":3}`; it ends,
 removing the socket, when its stdin ends or a line `stop` comes. `live` and
 `file` with `--engine local --server SOCK` decode through it instead of
 building a recognizer (their `loaded` says `"resident":true`); when nothing
@@ -121,7 +122,11 @@ without the flag, and a server lost mid-session is replaced the same way. One
 server serves many clients, one decode at a time. On the socket: `bpv1
 <model>\n`, answered `ok\n` (or `no …\n`); then frames of a u32 LE sample
 count and f32 LE samples, each answered by a u32 LE length and sherpa-onnx's
-JSON. Unix only.
+JSON.
+
+On Windows SOCK is a named pipe (`\\.\pipe\NAME`, `src/wire.rs`): only this user may open it, not from another machine, `serve` ends when
+the name is taken already, and a client goes only to a pipe whose server runs as the same user. The hub gives every
+server a new random name.
 
 The recognizer's threads spin for 50 µs between pieces of work and then sleep, instead of spinning on (`src/spin.rs`): the same
 words for less processor time. sherpa-onnx has no setting for it, so the helper meets its calls that make a session in

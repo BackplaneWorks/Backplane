@@ -22,3 +22,4 @@ pub mod turn;
 pub mod util;
 pub mod vad;
 pub mod wasapi;
+pub mod wire;

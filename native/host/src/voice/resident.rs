@@ -57,11 +57,15 @@ pub fn decide(want: Option<&str>, running: Option<&str>, avail_mb: Option<u64>, 
 fn avail_mb() -> Option<u64> { bp_kicad_core::mem::avail_mb() }
 /// The server's resident memory, in MB (0: it is gone).
 fn rss_mb(pid: u32) -> u64 { bp_kicad_core::mem::proc_mb(pid).map_or(0, |m| m.0) }
-/// The socket, `<home>/voice/engine.sock`; None where a Unix socket cannot be (Windows) or the path is too long for one.
-pub fn sock_path(home: &Path) -> Option<PathBuf> { let p = home.join("voice/engine.sock"); (cfg!(unix) && p.as_os_str().len() < 100).then_some(p) }
+/// Where a server answers: the socket `<home>/voice/engine.sock` (None when the path is too long for one); on Windows a named pipe, by a new name for
+/// every server that nobody can guess and take first. Who may open it is the helper's to say (native/voice/src/wire.rs): this user alone.
+#[cfg(unix)]
+pub fn sock_path(home: &Path) -> Option<PathBuf> { let p = home.join("voice/engine.sock"); (p.as_os_str().len() < 100).then_some(p) }
+#[cfg(windows)]
+pub fn sock_path(_: &Path) -> Option<PathBuf> { let mut b = [0u8; 16]; crate::plat::fs::random(&mut b).ok()?; Some(format!(r"\\.\pipe\backplane-voice-{}", hex::encode(b)).into()) }
 
 #[derive(Default)]
-struct St { turn_tried: bool, model: Option<String>, up: bool, gen: u64, stdin: Option<tokio::process::ChildStdin>, pid: u32, held: bool, fails: u32, retry: Option<Instant>, ms: u64, rss_mb: u64, said: String, last_used: Option<Instant> }
+struct St { turn_tried: bool, model: Option<String>, sock: PathBuf, up: bool, gen: u64, stdin: Option<tokio::process::ChildStdin>, pid: u32, held: bool, fails: u32, retry: Option<Instant>, ms: u64, rss_mb: u64, said: String, last_used: Option<Instant> }
 #[derive(Default)]
 pub struct Resident { st: Mutex<St>, hub: Mutex<Weak<Hub>>, busy: AtomicUsize, kick: Notify }
 /// A session or recording decoding through the server: while one is held, neither idle timeout nor memory pressure takes the server away.
@@ -81,14 +85,14 @@ impl Resident {
     /// The socket to hand a helper for MODEL, spawning the resident server on demand if it is currently idle-unloaded; and the hold that keeps it alive.
     pub fn server(self: &Arc<Self>, home: &Path, model: &str) -> Option<(String, Hold)> {
         if crate::copy::on() || session::exe().is_none() { return None }
-        let p = sock_path(home)?;
+        sock_path(home)?;
         let want = vdict::model_id(model);
         {
             let mut st = self.st.lock().unwrap();
             st.last_used = Some(Instant::now());
             if st.model.as_deref() == Some(want) {
                 self.busy.fetch_add(1, Ordering::SeqCst);
-                return Some((p.to_string_lossy().into_owned(), Hold(self.clone())));
+                return Some((st.sock.to_string_lossy().into_owned(), Hold(self.clone())));
             }
         }
         let hub = self.hub.lock().unwrap().upgrade()?;
@@ -97,7 +101,8 @@ impl Resident {
             self.busy.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        Some((p.to_string_lossy().into_owned(), Hold(self.clone())))
+        let sock = self.st.lock().unwrap().sock.to_string_lossy().into_owned();
+        Some((sock, Hold(self.clone())))
     }
     /// The speaker check was turned on: its model may be fetched now (the one try a run allows is given back).
     pub fn may_fetch(&self) { self.st.lock().unwrap().turn_tried = false; self.kick() }
@@ -184,6 +189,7 @@ impl Resident {
             }
             s.gen += 1;
             s.model = Some(model.to_string());
+            s.sock = sock.clone();
             s.up = false;
             s.stdin = None;
             s.pid = 0;
@@ -205,12 +211,14 @@ impl Resident {
             }
             return false;
         };
+        let pid = child.id().unwrap_or(0);
+        crate::plat::proc::adopt(pid, true); // Windows: it ends with the hub, however that ends
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         {
             let mut s = self.st.lock().unwrap();
             if s.gen == gen {
                 s.stdin = stdin;
-                s.pid = child.id().unwrap_or(0);
+                s.pid = pid;
             } else {
                 // Superseded while spawning: drop stdin so this child exits cleanly.
                 drop(stdin);
@@ -226,8 +234,9 @@ impl Resident {
                 while let Ok(Some(l)) = lines.next_line().await {
                     let Ok(o) = serde_json::from_str::<Value>(&l) else { continue };
                     if o["event"] == "loaded" {
-                        { let mut s = me.st.lock().unwrap(); if s.gen == gen { s.up = true; s.fails = 0; s.retry = None; s.ms = o["ms"].as_u64().unwrap_or(0); s.rss_mb = o["rss_kb"].as_u64().unwrap_or(0) / 1024; } }
-                        eprintln!("voice: the resident recognizer is loaded ({} ms, {} MB)", o["ms"], o["rss_kb"].as_u64().unwrap_or(0) / 1024);
+                        let mb = match o["rss_kb"].as_u64().unwrap_or(0) / 1024 { 0 => rss_mb(pid), n => n }; // the helper knows its own on Linux only
+                        { let mut s = me.st.lock().unwrap(); if s.gen == gen { s.up = true; s.fails = 0; s.retry = None; s.ms = o["ms"].as_u64().unwrap_or(0); s.rss_mb = mb; } }
+                        eprintln!("voice: the resident recognizer is loaded ({} ms, {mb} MB)", o["ms"]);
                         me.publish(&hub).await;
                     } else if o["event"] == "idle_exit" {
                         idle_exited = true;
@@ -235,6 +244,7 @@ impl Resident {
                 }
             }
             if tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_err() { let _ = child.start_kill(); let _ = child.wait().await; }
+            #[cfg(windows)] crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); // gone already: this gives its job back
             {
                 let mut s = me.st.lock().unwrap();
                 if s.gen == gen {
