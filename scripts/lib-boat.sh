@@ -10,10 +10,12 @@
 #               streaming its output, with the same exit code;
 #   4. bo_pull  copies the artifacts back to the paths a local run would have written, after a sha256 check;
 #   5. bo_finish stops the job's leftovers and arms the idle stop.
+# From before 2 until 5, bo_keep keeps the box's switch-off time ahead of the job.
 # Anything that goes wrong BEFORE the command starts is exit code 98: the caller then waits for a local slot as it always did. BP_NO_BOAT=1 never offloads.
 # Secrets: nothing of the person's goes to a box. The box is made from a snapshot taken on a sandbox with no environment (`--no-env`, env bp-build injects nothing),
 # the job gets only the variables bo_env allows (build knobs, never a name that looks like a credential), and only `git ls-files` sources are copied (no .git, no home).
 # Env: BP_NO_BOAT, BP_BOAT_POOL (boxes, default 11: bp-build-0..10, which exist and keep their disks; a lease past those makes a new box), BP_BOAT_TYPE (small|default|large|xlarge; default large), BP_BOAT_IDLE (seconds idle before the box is stopped, default 300),
+#      BP_BOAT_TTL (seconds a box with a job on it has left, renewed all the time, default 3600),
 #      BP_BOAT_COOLDOWN (seconds without offloading after boat itself failed, default 300), BP_BOAT_PASS (extra variable names to forward), BP_BOAT_BASE (snapshot name),
 #      BP_BOAT_DISK_HIGH / BP_BOAT_DISK_LOW (the disk guard's marks, default 70 / 55 %, scripts/boat-disk.py).
 BO_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -186,14 +188,33 @@ open(sys.argv[2], "wb").write(hashes)' "$lf" "$sf"; then
   [ "$rc" = 0 ] && { (cd "$lb" && sha256sum -c --quiet "$sf" > /dev/null) || { bo_say "an artifact does not match the hash computed on the box"; rc=99; }; }
   rm -f "$lf" "$sf"; return "$rc"; }
 
+# bo_keep IDX ID JOB: before the copy: the box stays on while this job has it. Its time is set now and again every sixth of it, for as long as the
+# job runs, so no length is assumed. (Dec 26: only bo_finish set a time, 15 minutes, and the next job on the box was cut off by it.)
+# BUILD_LOCK_DIR/boat.N.job names the job the box is kept for; its lock is held while a time is being set, so no late renewal follows bo_finish's.
+bo_keep() { local d; d=$(bo_dir); mkdir -p "$d"
+  ( flock 8; echo "$3" > "$d/boat.$1.job" ) 8>> "$d/boat.$1.job"
+  bo_renew "$1" "$2" "$3" || bo_say "could not set the switch-off time of $2; trying again while the job runs"
+  ( setsid bash -c '. "$0/lib-boat.sh"; bo_keeper "$@"' "$BO_HERE" "$1" "$2" "$3" "$$" > /dev/null 2>&1 < /dev/null 9>&- & ) 2> /dev/null; }
+bo_kept() { [ "$(cat "$(bo_dir)/boat.$1.job" 2> /dev/null)" = "$2" ]; }   # IDX JOB: the box is still kept for this job
+bo_renew() { ( flock 8; ! bo_kept "$1" "$3" || timeout 60 boat --no-update extend "$2" --ttl "${BP_BOAT_TTL:-3600}" > /dev/null 2>&1 8>&- ) 8>> "$(bo_dir)/boat.$1.job"; }
+# bo_keeper IDX ID JOB PID: bo_keep's background half. It ends when bo_finish has run, and runs it itself when the job went without (^C, killed).
+bo_keeper() { local d every=$(( ${BP_BOAT_TTL:-3600} / 6 )) next; d=$(bo_dir); next=$(( $(date +%s) + every ))
+  while sleep $(( every < 5 ? 1 : 5 )); do
+    bo_kept "$1" "$3" || return 0
+    if ! kill -0 "$4" 2> /dev/null || flock -n "$d/boat.$1" true; then bo_finish "$1" "$2" "$3"; return 0; fi
+    [ "$(date +%s)" -ge "$next" ] || continue
+    if bo_renew "$1" "$2" "$3"; then next=$(( $(date +%s) + every )); else next=$(( $(date +%s) + (every < 30 ? every : 30) )); fi
+  done; }
+
 # bo_finish IDX ID JOB: after a job, however it ended (async cleanup/report/extend/reap so the caller returns immediately; fd 9 closed so the lease is never held)
+# The short time is set under the box's lease: when the next job has it already, the time is that job's (bo_keep) and stays.
 bo_finish() { local i=$1 id=$2 job=$3 d ttl=$(( ${BP_BOAT_IDLE:-300} + 600 )); d=$(bo_dir)
-  date +%s > "$d/boat.$i.last"
+  date +%s > "$d/boat.$i.last"; ! bo_kept "$i" "$job" || : > "$d/boat.$i.job"
   ( setsid bash -c '
       d=$1 i=$2 id=$3 job=$4 ttl=$5 here=$6
       if [ -n "$id" ]; then
         tmp="$d/boat.$i.disk.tmp.$$"
-        boat --no-update exec "$id" --json --timeout 300 "rm -rf ~/.bpjobs/$job; python3 -I ~/ws/src/scripts/boat-disk.py report" 2>/dev/null \
+        timeout 330 boat --no-update exec "$id" --json --timeout 300 "rm -rf ~/.bpjobs/$job; python3 -I ~/ws/src/scripts/boat-disk.py report" 2>/dev/null \
           | python3 -I -c "import sys,json
 for l in sys.stdin:
     try: j=json.loads(l)
@@ -202,7 +223,8 @@ for l in sys.stdin:
     elif \"stdout\" in j and \"type\" not in j: sys.stdout.write(j[\"stdout\"] or \"\")" \
           | tail -1 > "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$d/boat.$i.disk"
         rm -f "$tmp"
-        boat --no-update extend "$id" --ttl "$ttl" > /dev/null 2>&1
+        flock "$d/boat.$i.job" true   # a renewal under way ends first
+        for k in 1 2 3; do ( flock -n 9 || exit 0; timeout 60 boat --no-update extend "$id" --ttl "$ttl" > /dev/null 2>&1 9>&- ) 9> "$d/boat.$i" && break; sleep 10; done
       fi
       "$here/boat-pool.sh" reap > /dev/null 2>&1
     ' _ "$d" "$i" "$id" "$job" "$ttl" "$BO_HERE" > /dev/null 2>&1 < /dev/null 9>&- & ) 2> /dev/null; }
@@ -223,6 +245,7 @@ bo_cargo() { local i=${BP_BOAT_IDX} id job root rel slug body rc lt tdir args=()
   id=$(bo_box "$i"); rc=$?
   case "$rc" in 0) ;; 2) bo_down "no box"; return 98;; *) bo_fault "$i" "bp-build-$i cannot be used"; return 200;; esac
   bo_say "all build slots are busy: cargo $1 runs on Boat bp-build-$i ($id) in $rel"
+  bo_keep "$i" "$id" "$job"
   bo_sync "$id" "$root" "$job" || { bo_fault "$i" "could not copy the worktree to $id"; bo_finish "$i" "$id" "$job"; return 200; }
   for a in "$@"; do [ "$a" = --offline ] || args+=("$a"); done          # the box has the network and no registry mirror
   [ "$1" = build ] || [ "$1" = b ] && build=1

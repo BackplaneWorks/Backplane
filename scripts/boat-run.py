@@ -4,13 +4,16 @@
 Its stdout and stderr go to ours (separately, as they were written), its exit code is ours. The command runs detached on the sandbox and this process
 attaches to it, so a dropped connection re-attaches and carries on from the byte it had printed instead of losing the run. A signal here (^C, a stopped
 build) kills the remote command and everything it started. A transport that stays down is exit code 97 (an infrastructure failure, never a test result).
+So is a box that was switched off: Boat then leaves the attach open and silent for good, so after a minute without a word (BP_BOAT_QUIET) Boat is asked
+for the box's state. Only its plain word, twice, that the box is off or gone ends the run; a silent build on a running box is left alone.
 Used by scripts/lib-boat.sh; the sandbox is already prepared there.
 """
-import json, os, signal, subprocess, sys, time
+import json, os, select, signal, subprocess, sys, time
 
 box, cmd = sys.argv[1], sys.argv[2:]
 pid = None
 done = False
+QUIET = float(os.environ.get("BP_BOAT_QUIET") or 60)
 
 def boat(*a):
     return subprocess.run(["boat", "--no-update", "exec", box, *a], capture_output=True, text=True)
@@ -19,6 +22,36 @@ def stop(sig, _frame):
     if pid is not None and not done:
         boat("--kill", str(pid))
     sys.exit(128 + sig)
+
+def box_off():
+    """The state that says nothing runs on the box any more, or None: it is on, or Boat gave no answer (which says nothing about the box)."""
+    try:
+        r = subprocess.run(["boat", "--no-update", "info", box, "--json"], capture_output=True, text=True, timeout=30)
+        j = json.loads(r.stdout.strip() or r.stderr)
+        state = "gone" if j.get("code") == "not_found" else j["sandbox"]["state"]
+    except Exception:
+        return None
+    return state if state in ("stopped", "archived", "error", "deleting", "deleted", "gone") else None
+
+def lines(p):
+    """The attach's output line by line; exit code 97 when it is silent because the box is off."""
+    fd, buf, off, wait = p.stdout.fileno(), b"", False, QUIET
+    while True:
+        if not select.select([fd], [], [], wait)[0]:
+            state = box_off()
+            if state and off:
+                p.kill()
+                sys.stderr.write("boat-run: %s is %s: the command on it is lost\n" % (box, state))
+                sys.exit(97)
+            off, wait = bool(state), QUIET / 6 if state else QUIET
+            continue
+        off, wait = False, QUIET
+        data = os.read(fd, 65536)
+        *whole, buf = (buf + data).split(b"\n")
+        yield from whole
+        if not data:
+            yield buf
+            return
 
 for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(s, stop)
@@ -40,9 +73,9 @@ out = {"stdout": 0, "stderr": 0}  # bytes already written, per stream
 delays = (0.2, 0.4, 0.8, 1.6) + (3,) * 39
 fails = 0
 while True:
-    p = subprocess.Popen(["boat", "--no-update", "exec", box, "--json", "--attach", str(pid)], stdout=subprocess.PIPE, text=True, bufsize=1)
+    p = subprocess.Popen(["boat", "--no-update", "exec", box, "--json", "--attach", str(pid)], stdout=subprocess.PIPE)
     seen = {"stdout": 0, "stderr": 0}
-    for line in p.stdout:
+    for line in lines(p):
         try:
             j = json.loads(line)
         except ValueError:
