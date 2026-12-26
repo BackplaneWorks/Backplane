@@ -77,6 +77,8 @@ try {
     HTMLCanvasElement.prototype.toBlob = () => { throw Error("unexpected re-encode"); };
     window.boardPresent = true;
     const hub = { rpc: async (_, { action }) => {
+      // A renderer without the live camera: the pane shows stills.
+      if (action === "live") return { phase: "unavailable" };
       if (action === "status") return { phase: "ready" };
       if (action === "revision") return { phase: window.boardPresent ? "same" : "board" };
       return { phase: "done", job: "preview", revision: "one", blob: "/blob/render" };
