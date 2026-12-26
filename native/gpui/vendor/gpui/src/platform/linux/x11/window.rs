@@ -1555,8 +1555,21 @@ impl PlatformWindow for X11Window {
         if inner.unseen {
             inner.renderer.draw_unseen();
         } else {
+            // Backplane: a swapchain that lost a picture loses every later one too. The window's size may be as it was.
+            if inner.renderer.is_out_of_date()
+                && let Some(extent) = query_render_extent(&self.0.xcb, self.0.x_window).log_err()
+            {
+                inner.renderer.update_drawable_size_even_if_unchanged(size(
+                    DevicePixels(extent.width as i32),
+                    DevicePixels(extent.height as i32),
+                ));
+            }
             inner.renderer.draw(scene);
         }
+    }
+
+    fn take_lost_picture(&self) -> bool {
+        self.0.state.borrow_mut().renderer.take_lost_picture()
     }
 
     fn flush_present(&self) {
