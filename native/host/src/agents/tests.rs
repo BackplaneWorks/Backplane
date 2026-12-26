@@ -90,12 +90,12 @@ fn norm(v: &Value) -> String {
     }
     Value::Object(o).to_string()
 }
-/// The agent-core events of a thread: not the time-driven policies (liveness, autosettle, alert, told, summary), which are M4's, and not `turn.live.` (the running turn's tokens after each model call: the JS hub never had it, so its recorded streams do not).
+/// The agent-core events of a thread: not the time-driven policies (liveness, autosettle, alert, told, summary), which are M4's, and not `turn.live.` (the running turn's tokens after each model call: the JS hub never had it, so its recorded streams do not), nor `ride.given.` (given.rs, the same).
 fn core(ev: &[Value], th: &str) -> Vec<Value> {
     ev.iter().filter(|e| {
         let s = e.to_string();
         let key = e["key"].as_str().unwrap_or("");
-        let policy = ["liveness.", "autosettle.", "alert.", "told.", "summary.at.", "star.nudge", "turn.live."].iter().any(|p| key.starts_with(p));
+        let policy = ["liveness.", "autosettle.", "alert.", "told.", "summary.at.", "star.nudge", "turn.live.", "ride.given."].iter().any(|p| key.starts_with(p));
         let empty_retry_clear = e["$"] == "SettingSet" && e["value"].as_str() == Some("") && (key.starts_with("restart.retry.") || key.starts_with("provider.resume."));
         !policy && !empty_retry_clear && !super::snapguard::is_guard_event(e) && (s.contains(th) || key.starts_with("stopped.") || key.starts_with("failed.") || key == "tok.epoch" || key == "tok.recount")
     }).cloned().collect()
@@ -2637,6 +2637,7 @@ async fn ride_duplicate_id_commits_no_redundant_setting_set() {
 mod halt_wait;
 mod human_waits;
 mod work_over;
+mod given_over;
 mod parts;
 mod retry;
 

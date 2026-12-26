@@ -86,30 +86,12 @@ fn end_said(home: &std::path::Path, id: &str) -> (String, String) {
 }
 /// The message that tells a job's end: one id a job, so it is posted once whoever tells it.
 fn end_msg(id: &str) -> String { format!("{END_MSG}{id}") }
+/// Where a hub before given.rs kept the ends told in the running turn (the ride's shape): read once more, then cleared.
+pub(super) fn last_key(th: &str) -> String { format!("work.last.{th}") }
 const END_MSG: &str = "t:backplane:l-"; // hub_id has no dash after its letter: no other message begins so
 
-/// `work.last.<thread>`: the ends told in the running turn (the ride's shape), kept until that turn is over. A restart that cuts the turn may have cut it before the agent read them.
-pub(super) fn last_key(th: &str) -> String { format!("work.last.{th}") }
-const LAST_MAX: usize = 8;
 /// How long an end waits for the cut turn of its thread to go on.
 const CARRY_MAX: Duration = Duration::from_secs(600);
-/// Whether a commit can change it: most cannot, and do not ask the world.
-pub(super) fn last_moves(ev: &[Value]) -> bool { ev.iter().any(|e| e["$"] == "MessagePosted" && s(e, "msg").starts_with(END_MSG) || e["$"] == "TurnChanged" && matches!(s(e, "state"), "completed" | "interrupted")) }
-/// What a commit of the thread's actor changes in it, if anything: a posted end is added, a turn's end empties it.
-pub(super) fn last_after(was: &str, ev: &[Value]) -> Option<String> {
-    let mut v = super::codex::ride_read(was); let had = v.len(); let mut moved = false;
-    for e in ev {
-        if e["$"] == "MessagePosted" && s(e, "msg").starts_with(END_MSG) { v.retain(|(id, _)| id != s(e, "msg")); v.push((s(e, "msg").into(), s(e, "text").into())); moved = true }
-        if e["$"] == "TurnChanged" && matches!(s(e, "state"), "completed" | "interrupted") { v.clear(); moved = moved || had > 0 }
-    }
-    if v.len() > LAST_MAX { v.drain(..v.len() - LAST_MAX); }
-    moved.then(|| super::codex::ride_show(&v)).filter(|n| n != was)
-}
-/// Those of them that a turn cut by a restart may not have read; one still in the ride comes with it.
-pub(super) fn ends_unread(w: &super::world::World, th: &str) -> String {
-    let ride = super::codex::ride_read(&w.setting(&format!("ride.{th}")));
-    super::codex::ride_read(&w.setting(&last_key(th))).into_iter().filter(|(id, _)| !ride.iter().any(|(r, _)| r == id)).map(|(_, t)| t).collect::<Vec<_>>().join("\n\n")
-}
 
 pub struct Ctl { pub stop: watch::Sender<bool> }
 /// What a copy of a log says to every work tool (SIDE-BY-SIDE.md): nothing is launched, watched or re-armed there.
@@ -294,8 +276,8 @@ impl Agents {
             tokio::time::sleep(Duration::from_millis(200)).await
         }
         if self.hub.has_recent_message(th, msg).await {
-            // a hub before posted it. Its turn over, `last_key` is empty; else, at rest, that turn never began (a commit torn by a power cut): it does now
-            let owed = { let w = self.world().await; w.threads.get(th).is_some_and(|t| matches!(t.turn.as_str(), "idle" | "completed") && !t.settled) && super::codex::ride_read(&w.setting(&last_key(th))).iter().any(|(id, _)| id == msg) };
+            // a hub before posted it. Its turn over, given.rs has let it go; else, at rest, that turn never began (a commit torn by a power cut): it does now
+            let owed = { let w = self.world().await; w.threads.get(th).is_some_and(|t| matches!(t.turn.as_str(), "idle" | "completed") && !t.settled) && super::given::read(&w.setting(&super::given::key(th))).iter().any(|o| o.id == msg) };
             if owed { let _ = self.ride_defer(th, msg, &say).await; }
             return true
         }

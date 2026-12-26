@@ -5,7 +5,7 @@ use super::*;
 /// Later lines are queued; one with `zq-go` ends the step: the calls answer and everything queued is read, in order. `zq-die`: the process dies.
 /// A Stop ends the turn, and what is still queued then starts a new one, unless it was withdrawn before (a `zq-late` one cannot be: it was just read).
 /// `zq-slowend`: the Stop is answered at once, and the stopped turn's result comes later. `zq-stuck`: queued and about to begin when the Stop comes. The withdrawal is refused, the interrupt's answer calls it still queued, and then it is cancelled unread.
-fn holding(v: &str) -> String { r#"#!/bin/sh
+pub(super) fn holding(v: &str) -> String { r#"#!/bin/sh
 D=$(dirname "$0"); q=; n=0
 say() { printf '%s\n' "$1"; }
 lc() { say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$1\",\"state\":\"$2\"}"; }
@@ -52,7 +52,7 @@ fn line(ls: &[Value], w: &str) -> (String, String) {
 }
 async fn mail(ag: &Arc<Agents>, on: bool) { for _ in 0..200 { if ag.mail_waits(T1) == on { return } tokio::time::sleep(Duration::from_millis(50)).await } panic!("mail_waits never became {on}") }
 /// the turn runs and the hub has seen its init and its `n` calls (the act rows of the calls are in the log)
-async fn at_work(hub: &Arc<Hub>, sd: &Path, text: &str, n: usize) {
+pub(super) async fn at_work(hub: &Arc<Hub>, sd: &Path, text: &str, n: usize) {
     let from = len(hub).await; rpc(hub, "turn.start", json!({"thread":T1,"text":text})).await; lines_at_least(sd, 1).await;
     let ev = until(hub, from, 20, |ev| ev.iter().filter(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.contains("make "))).count() >= n).await;
     assert!(ev.iter().filter(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.contains("make "))).count() >= n, "{ev:?}");
