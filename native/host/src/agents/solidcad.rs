@@ -151,10 +151,11 @@ impl Cad {
 
     /// Closes this session's headless program once nobody uses it (`Session::close_idle`). One watcher while there is a program, none after.
     fn watch(&self, s: &Arc<Session>) {
+        let Some(limit) = session::idle_limit() else { return };
         if !s.watch() { return }
         let (s, ag) = (Arc::downgrade(s), self.ag.clone());
         tokio::spawn(async move {
-            let limit = session::idle_limit(); let mut wait = limit;
+            let mut wait = limit;
             loop {
                 tokio::time::sleep(wait).await;
                 let Some(s) = s.upgrade() else { return };

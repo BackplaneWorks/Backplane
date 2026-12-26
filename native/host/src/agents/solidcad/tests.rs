@@ -416,6 +416,12 @@ async fn untouched_step_import_allows_bridged_open_and_edited_import_blocks_it()
 /// `close_idle` as the watcher calls it, with nothing left of the wait; `turn`: a turn that used the program still runs.
 async fn idle(s: &Session, turn: bool) -> session::Idle { s.close_idle(Duration::ZERO, |_| async move { turn }).await }
 
+#[test]
+fn an_idle_time_of_zero_means_never() {
+    assert_eq!(session::idle_from(None), Some(Duration::from_secs(1800))); assert_eq!(session::idle_from(Some("x")), Some(Duration::from_secs(1800)));
+    assert_eq!(session::idle_from(Some("8")), Some(Duration::from_secs(8))); assert_eq!(session::idle_from(Some("0")), None);
+}
+
 #[tokio::test]
 async fn an_unused_program_ends_and_the_next_call_goes_on_with_the_same_design() {
     let r = rig(); let f = r.opened().await; let (ok, _) = r.call("execute", json!({"command":"solid.box"})).await; assert!(ok);
