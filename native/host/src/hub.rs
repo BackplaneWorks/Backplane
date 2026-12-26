@@ -140,14 +140,25 @@ pub enum Out { Value(Value), Raw(Vec<u8>), /// end the connection (its device wa
 /// The most bytes a client's outbox may hold unread. A client that stops reading is dropped (it reconnects and resumes
 /// from its cursor) rather than growing the hub without limit; droppable frames (terminal output, plots) are skipped once
 /// the outbox is half full, so frames that must arrive keep their room.
+/// One big frame at a time (over an eighth of it: a board's model, up to some 12 MB) has a place of its own beside these bytes, so what comes
+/// after it still fits. A client's outbox holds at most OUTBOX_MAX and one such frame.
 pub const OUTBOX_MAX: usize = 8 << 20;
-struct Slot { tx: tokio::sync::mpsc::UnboundedSender<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize>, term: crate::term::frame::Form }
+struct Slot { tx: tokio::sync::mpsc::UnboundedSender<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize>, read: Arc<Reading>, term: crate::term::frame::Form }
+impl Drop for Slot { fn drop(&mut self) { self.read.room.notify_waiters() } }
+/// Whether an outbox's place for one big frame is taken, and the word to who waits for room in it (`room_for_view`).
+#[derive(Default)] struct Reading { big: std::sync::atomic::AtomicBool, room: tokio::sync::Notify }
+/// The size a frame is queued with when it lies in the big one's place: none of the budget's bytes are its.
+const BIG: usize = usize::MAX;
+/// What became of a view's frame (`push_view`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Pushed { Sent, /// not queued: no room until the client has read (`room_for_view`)
+    Later, Gone }
 /// What a connection loop reads: the frames pushed to it. Reading one gives its bytes back to the budget.
-pub struct Outbox { rx: tokio::sync::mpsc::UnboundedReceiver<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize> }
+pub struct Outbox { rx: tokio::sync::mpsc::UnboundedReceiver<(Out, usize)>, pending: Arc<std::sync::atomic::AtomicUsize>, read: Arc<Reading> }
 impl Outbox {
-    pub async fn recv(&mut self) -> Option<Out> { let (o, n) = self.rx.recv().await?; self.pending.fetch_sub(n, Relaxed); Some(o) }
+    fn took(&self, n: usize) { if n == BIG { self.read.big.store(false, Relaxed) } else { self.pending.fetch_sub(n, Relaxed); } self.read.room.notify_waiters() }
+    pub async fn recv(&mut self) -> Option<Out> { let (o, n) = self.rx.recv().await?; self.took(n); Some(o) }
     /// Without waiting (tests, drains): Err(Empty) when nothing is queued, Err(Disconnected) when the client was dropped and the queue is empty.
-    pub fn try_recv(&mut self) -> Result<Out, tokio::sync::mpsc::error::TryRecvError> { let (o, n) = self.rx.try_recv()?; self.pending.fetch_sub(n, Relaxed); Ok(o) }
+    pub fn try_recv(&mut self) -> Result<Out, tokio::sync::mpsc::error::TryRecvError> { let (o, n) = self.rx.try_recv()?; self.took(n); Ok(o) }
 }
 /// SignalRevision.affects: only activity lines and assistant/system messages leave the signal inputs alone; every other event,
 /// including one this hub does not know, counts.
@@ -742,15 +753,39 @@ impl Hub {
         let max = self.outbox_max.load(Relaxed); let cap = if droppable { max / 2 } else { max };
         let mut m = lock_or_recover(&self.outboxes);
         let Some(s) = m.get(&client) else { return false };
-        // one frame larger than the cap still goes to an empty outbox (a whole model on open): memory stays at the cap plus one frame
         let held = s.pending.load(Relaxed);
-        if held > 0 && held + bytes > cap {
-            // a frame that must arrive cannot: the client is too slow. Drop it; it reconnects and resumes from its cursor.
-            if !droppable { m.remove(&client); }
-            return false
+        if held + bytes <= cap || (droppable && held == 0) {
+            s.pending.fetch_add(bytes, Relaxed);
+            return s.tx.send((out, bytes)).is_ok()
         }
-        s.pending.fetch_add(bytes, Relaxed);
-        s.tx.send((out, bytes)).is_ok()
+        if droppable { return false }
+        if bytes > max / 8 && !s.read.big.swap(true, Relaxed) { return s.tx.send((out, BIG)).is_ok() }
+        // a frame that must arrive cannot: the client is too slow. Drop it; it reconnects and resumes from its cursor.
+        m.remove(&client);
+        false
+    }
+    /// A view's frame (a board's picture, a 3D model, its parts): `Later` instead of dropping a client that has not read the last ones yet. Views
+    /// fill half the budget at most, so the frames that must arrive keep their room; a big one goes to the big frame's place when that is free.
+    pub fn push_view(&self, client: u64, bytes: Vec<u8>) -> Pushed {
+        let (n, max) = (bytes.len(), self.outbox_max.load(Relaxed));
+        let m = lock_or_recover(&self.outboxes);
+        let Some(s) = m.get(&client) else { return Pushed::Gone };
+        let held = s.pending.load(Relaxed);
+        let size = if n <= max && (held == 0 || held + n <= max / 2) { s.pending.fetch_add(n, Relaxed); n }
+            else if n > max / 8 && !s.read.big.swap(true, Relaxed) { BIG }
+            else { return Pushed::Later };
+        if s.tx.send((Out::Raw(bytes), size)).is_ok() { Pushed::Sent } else { Pushed::Gone }
+    }
+    /// Until the client has read its big frame and most of the rest, so that a view's next frame fits. False: it has gone.
+    pub async fn room_for_view(&self, client: u64) -> bool {
+        loop {
+            let Some(read) = lock_or_recover(&self.outboxes).get(&client).map(|s| s.read.clone()) else { return false };
+            let word = read.room.notified();
+            tokio::pin!(word);
+            word.as_mut().enable(); // heard from here on: a read between the look and the wait is not missed
+            let room = lock_or_recover(&self.outboxes).get(&client).map(|s| !s.read.big.load(Relaxed) && s.pending.load(Relaxed) <= self.outbox_max.load(Relaxed) / 4);
+            match room { None => return false, Some(true) => return true, Some(false) => word.await }
+        }
     }
     /// Bytes as one binary WebSocket frame, not re-encoded (plot frames). False when the connection has gone.
     pub fn push_raw(&self, client: u64, bytes: Vec<u8>) -> bool { let n = bytes.len(); self.enqueue(client, Out::Raw(bytes), n, false) }
@@ -762,7 +797,10 @@ impl Hub {
         let n = frame_bytes(frame);
         m.retain(|_, s| {
             let held = s.pending.load(Relaxed);
-            if held > 0 && held + n > cap { return false }
+            if held + n > cap {
+                if n > cap / 8 && !s.read.big.swap(true, Relaxed) { let _ = s.tx.send((Out::Value(frame.clone()), BIG)); return true }
+                return false
+            }
             s.pending.fetch_add(n, Relaxed);
             let _ = s.tx.send((Out::Value(frame.clone()), n));
             true
@@ -770,7 +808,7 @@ impl Hub {
     }
     pub fn attach(&self, client: u64) -> Outbox { self.attach_as(client, Default::default()) }
     /// `attach`, for a connection that said how it takes terminal output.
-    pub fn attach_as(&self, client: u64, term: crate::term::frame::Form) -> Outbox { let (tx, rx) = tokio::sync::mpsc::unbounded_channel(); let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0)); lock_or_recover(&self.outboxes).insert(client, Slot { tx, pending: pending.clone(), term }); Outbox { rx, pending } }
+    pub fn attach_as(&self, client: u64, term: crate::term::frame::Form) -> Outbox { let (tx, rx) = tokio::sync::mpsc::unbounded_channel(); let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let read = Arc::<Reading>::default(); lock_or_recover(&self.outboxes).insert(client, Slot { tx, pending: pending.clone(), read: read.clone(), term }); Outbox { rx, pending, read } }
     /// True while the connection's outbox exists (it has not gone away).
     pub fn is_attached(&self, client: u64) -> bool { lock_or_recover(&self.outboxes).contains_key(&client) }
     /// Threads currently shown on any attached, focused client within `alerts::WINDOW_S`.
@@ -1384,16 +1422,48 @@ mod write_tests {
         o.recv().await.unwrap(); assert_eq!(hub.outbox_pending(4), 0);
     }
 
-    // one frame over the cap goes through an empty outbox (a whole model on open), and still bounds memory at cap + one frame
-    #[tokio::test] async fn a_frame_larger_than_the_cap_goes_to_an_empty_outbox_and_only_then() {
-        let dir = crate::plat::tmp::dir("outbox-big");
+    // a view's frame waits for a slow reader instead of ending its connection; small frames go on meanwhile
+    #[tokio::test] async fn a_views_frame_waits_until_the_last_ones_are_read() {
+        let dir = crate::plat::tmp::dir("outbox-view");
         let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
         hub.set_outbox_max(10_000);
         let mut o = hub.attach(1);
-        assert!(hub.push_raw(1, vec![0u8; 50_000]), "a frame bigger than the cap reaches an empty outbox");
-        assert!(hub.is_attached(1) && hub.outbox_pending(1) == 50_000);
-        assert!(!hub.push_raw(1, vec![0u8; 10]) && !hub.is_attached(1), "with the big one still unread, any further frame drops the client: memory is cap + one frame");
-        assert!(matches!(o.recv().await, Some(Out::Raw(b)) if b.len() == 50_000), "the frame that was queued is still delivered");
+        assert_eq!(hub.push_view(1, vec![0; 3000]), Pushed::Sent); assert_eq!(hub.push_view(1, vec![0; 50_000]), Pushed::Sent);
+        for _ in 0..50 { assert_eq!(hub.push_view(1, vec![0; 60_000]), Pushed::Later); } // nothing is kept for them
+        for _ in 0..4 { assert!(hub.push_raw(1, vec![0; 1000]), "small ones go on"); }
+        assert_eq!(hub.push_view(1, vec![0; 1000]), Pushed::Later, "views leave half the budget to the frames that must arrive");
+        assert!(hub.is_attached(1) && hub.outbox_pending(1) == 7000);
+        let soon = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(soon, hub.room_for_view(1)).await.is_err(), "nothing was read");
+        o.recv().await; assert!(tokio::time::timeout(soon, hub.room_for_view(1)).await.is_err(), "the big one is still there");
+        let h = hub.arc(); let room = tokio::spawn(async move { h.room_for_view(1).await });
+        // small frames that keep coming do not put it off for ever: it needs the big one read and a gap of three quarters, both are the reader's
+        for _ in 0..5 { o.recv().await; hub.push_raw(1, vec![0; 10]); }
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(5), room).await.unwrap().unwrap());
+        assert_eq!(hub.push_view(1, vec![0; 60_000]), Pushed::Sent);
+        let h = hub.arc(); let gone = tokio::spawn(async move { h.room_for_view(1).await }); tokio::time::sleep(soon).await; hub.detach(1);
+        assert!(!tokio::time::timeout(std::time::Duration::from_secs(5), gone).await.unwrap().unwrap(), "who waits hears that the client went");
+        assert_eq!(hub.push_view(1, vec![0; 1]), Pushed::Gone);
+    }
+
+    // one big frame (a whole model) has a place beside the budget: what comes after it fits, in order; memory is the cap and that one frame
+    #[tokio::test] async fn one_big_frame_leaves_the_budget_to_what_comes_after_it() {
+        let dir = crate::plat::tmp::dir("outbox-big");
+        let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        hub.set_outbox_max(10_000);
+        let raw = |o: Option<Out>| match o { Some(Out::Raw(b)) => b.len(), _ => 0 };
+        let mut o = hub.attach(1);
+        // a picture still unread, then the model, then small ones: what closed the connection
+        for n in [3000, 50_000, 10, 20] { assert!(hub.push_raw(1, vec![0u8; n]), "{n}"); }
+        assert_eq!(hub.outbox_pending(1), 3030, "the big one takes nothing of the budget");
+        for n in [3000, 50_000, 10, 20] { assert_eq!(raw(o.recv().await), n, "in the order they were sent"); }
+        assert!(hub.push_raw(1, vec![0u8; 50_000]), "read: the place is free again");
+        assert!(!hub.push_raw(1, vec![0u8; 50_000]) && !hub.is_attached(1), "two unread ones that must arrive are too much, as ever");
+        assert_eq!(raw(o.recv().await), 50_000, "the frame that was queued is still delivered");
+        // a client that reads nothing at all: a big frame does not save it
+        let _silent = hub.attach(4); assert!(hub.push_raw(4, vec![0u8; 50_000]));
+        let mut n = 0; while hub.push_raw(4, vec![0u8; 1000]) { n += 1; assert!(n <= 10) }
+        assert!(n == 10 && !hub.is_attached(4), "dropped at the cap: {n}");
         // droppable frames: skipped for the slow one, taken by the healthy one
         let _slow = hub.attach(2); let mut ok = hub.attach(3);
         let f = json!({"t":"term"}); assert!(hub.push_budgeted(2, f.clone(), 4000));
