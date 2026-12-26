@@ -264,6 +264,8 @@ async fn run(a: Args) -> Result<()> {
     plat::set_hub_home(&a.home);
     guard::begin(&a.home);
     eprintln!("backplane-hub: {}", handoff_line(handoff_wanted()));
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "memory-bench")))]
+    eprintln!("backplane-hub: heap {}", alloc::name());
     if guard::safe() { eprintln!("backplane-hub: SAFE MODE: agents, routines, bots and the policies do nothing by themselves"); }
     let _lock = take_lock(&a.home, a.port)?;
     copy::mark(&a.home);
@@ -780,6 +782,9 @@ mod wire_private_tests {
     }
 }
 
+// the memory benches count through a global allocator of their own
+#[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "memory-bench")))]
+mod alloc;
 #[cfg(all(feature = "memory-bench", target_os = "linux"))]
 #[path = "../../memory_meter.rs"]
 mod memory_meter;
