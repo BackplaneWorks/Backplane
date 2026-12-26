@@ -180,6 +180,30 @@ mod tests {
     const BITS: &[&str] = &["\n", "\n", "\n\n", "x", " ", "\t", "fn a(b: &str) -> bool { b != \"x\" } // www ==> 0xFF", "/* ", " */", "office fi ffl AVATo e\u{301}", "שלום (12) <34> עולם", "السلام \"78\" عليكم",
         "日本語 (12) 「括弧」", "👩\u{200d}👩\u{200d}👧 🇩🇪 👍🏽 ❤\u{fe0f}", "person@example.com", "ssh h@deskbox", "@bot", "a_very_long_word_that_has_no_space_in_it_and_is_wider_than_the_narrow_box_is", "    }", "\r\n", "many short words that wrap over more than one row of a box, however wide the box may be made here"];
 
+    #[test] fn a_caret_at_the_end_of_a_very_long_line_stands_after_its_last_letter() {
+        let o = crate::screens::size_matrix::child("screens::rows::tests::long_line_ends", &crate::tmp::dir("rows-end-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    #[test]
+    #[ignore = "opens a window: a_caret_at_the_end_of_a_very_long_line_stands_after_its_last_letter runs it in a home of its own"]
+    fn long_line_ends() {
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            crate::art::load_fonts(cx);
+            let window = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap();
+            gpui::AnyWindowHandle::from(window).update(cx, |_, w, _| {
+                for (part, n) in [("The regulator output rail stays inside its limit. ", 60), ("The regulator output rail stays inside its limit. ", 50_000), ("0123456789abcdef", 50_000), ("net_12 (R3) ", 200_000)] {
+                    let mut text = part.repeat(n / part.len() + 1); text.truncate(n - 1); text.push('x');
+                    let look = Look { base: TextRun { len: n, font: gpui::font("JetBrains Mono"), color: gpui::white(), background_color: None, underline: None, strikethrough: None }, text: text.into(), marked: None, font_size: px(13.), width: Some(px(700.)), lh: px(20.), chips: Chips::default(), masker: None };
+                    let rows = Rows::shape(&Rc::default(), None, look, w.text_system()); let r = rows.last().unwrap();
+                    let (end, last, letter) = (r.pos(n, px(20.)), r.pos(n - 1, px(20.)), r.pos(1, px(20.)).x);
+                    // (a place in a line a million pixels long is right to an eighth of one)
+                    assert!(end.y == last.y && (end.x - last.x - letter).abs() < px(0.3), "{n} letters: the last at {last:?}, {letter:?} wide, the caret at {end:?}");
+                }
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
     #[test] fn kept_rows_are_what_shaping_it_all_again_gives() {
         let o = crate::screens::size_matrix::child("screens::rows::tests::random_edits", &crate::tmp::dir("rows-home")).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
