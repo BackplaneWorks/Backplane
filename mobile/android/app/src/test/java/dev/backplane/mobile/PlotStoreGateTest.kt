@@ -54,6 +54,20 @@ class PlotStoreGateTest {
         held.clear(); assertEquals(emptyList<String>(), held.of(""))
     }
 
+    @Test fun aNamedPieceIsFoundThoughNewOnesPushItOut() {
+        val kept = KeptPieces<String>(3)
+        assertEquals(emptyMap<String, String>(), kept.take(listOf("a" to "A", "b" to "B", "c" to "C"), emptyList()))
+        assertEquals("one never held is not made up", mapOf("a" to "A", "b" to "B"), kept.take(listOf("d" to "D", "e" to "E"), listOf("a", "b", "x")))
+        assertEquals("the least used go", listOf("b", "d", "e"), kept.names())
+    }
+
+    @Test fun onlyAViewWithA2dPlotNamesPieces() {
+        for (k in listOf("board", "schematic", "gerbers", "split", "3d")) assertEquals(k, true, PlotStore.shows2D(k, ""))
+        assertEquals(true, PlotStore.shows2D("3d", "/p/a.kicad_pcb"))
+        assertEquals("a part has no board beside it", false, PlotStore.shows2D("3d", "mech/a.step"))
+        assertEquals(false, PlotStore.shows2D("", ""))
+    }
+
     @Test fun keysAndInlineImagesAcceptWindowsDriveAndUncPaths() {
         val winRoot = "C:\\work\\proj"
         assertEquals(listOf("0|$winRoot|C:\\work\\proj\\a.kicad_pcb"), PlotStore.keys("board", winRoot, "C:\\work\\proj\\a.kicad_pcb"))
