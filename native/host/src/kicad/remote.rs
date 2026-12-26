@@ -107,6 +107,9 @@ pub struct SyncMeta {
     pub bases: BTreeMap<String, String>,
     #[serde(default)]
     pub conflicts: Vec<ConflictEntry>,
+    /// What a pull is bringing (`syncsafe::Incoming`); empty when the last one ended whole.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub incoming: syncsafe::Incoming,
 }
 
 /// Safe relative path check: no leading `/`, no `..`, no null bytes, no backslashes.
@@ -467,7 +470,7 @@ fn load_meta(dir: &Path, link: &str, project_id: &str) -> SyncMeta {
             link: link.to_string(),
             project: project_id.to_string(),
             bases: BTreeMap::new(),
-            conflicts: Vec::new(),
+            ..Default::default()
         })
 }
 
@@ -623,6 +626,10 @@ pub async fn sync_pull_with_unsaved(
     let d2 = dir.clone();
     let local: BTreeMap<String, String> = tokio::task::spawn_blocking(move || build_manifest(&d2)).await.unwrap_or_default().into_iter().map(|e| (e.rel, e.sha256)).collect();
     let remote: BTreeMap<String, String> = manifest.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect();
+    syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &local).await?;
+    let plan = plan_pull(&meta.bases, &local, &remote, mode);
+    meta.incoming = plan.iter().filter(|(_, d)| *d == Decision::TakeRemote).map(|(rel, _)| (rel.clone(), remote.get(rel).cloned())).collect();
+    if !meta.incoming.is_empty() { if let Err(e) = save_meta(&dir, &meta) { eprintln!("kicad: a pull goes on without a note of what it brings: {e}") } }
     let (mut pulled, mut removed, mut unchanged, mut pending) = (0usize, 0usize, 0usize, 0usize);
     let mut conflicts = Vec::new();
     let mut folders = syncsafe::Folders::default();
@@ -633,7 +640,7 @@ pub async fn sync_pull_with_unsaved(
     let open = { let dir = dir.clone(); move |rel: &str| mode == Pull::Merge && rel_matches_unsaved(&dir, rel, &unsaved()) };
     let touched = { let (dir, open) = (dir.clone(), open.clone()); move |rel: &str, base: Option<&String>| open(rel)
         || mode == Pull::Merge && std::fs::read(dir.join(rel)).is_ok_and(|b| Some(&sha256_bytes(&b)) != base) };
-    for (rel, d) in plan_pull(&meta.bases, &local, &remote, mode) {
+    for (rel, d) in plan {
         match d {
             Decision::InSync => {
                 match remote.get(&rel) { Some(sha) => { if meta.bases.get(&rel) != Some(sha) { folders.found(&dir, &rel) } meta.bases.insert(rel, sha.clone()); } None => { meta.bases.remove(&rel); } }
@@ -683,6 +690,7 @@ pub async fn sync_pull_with_unsaved(
             }
         }
         if let Some(e) = first_err {
+            meta.incoming.retain(|rel, sha| meta.bases.get(rel) != sha.as_ref());
             // what was fetched before the failure is recorded, or the next pull would take those files for local edits
             match folders.flush().await { Ok(()) => { let _ = save_meta(&dir, &meta); } Err(why) => eprintln!("kicad: the record of a pull was not saved: {why}") }
             if pulled > 0 { super::watch::notify_dir(hub, &dir); }
@@ -690,11 +698,13 @@ pub async fn sync_pull_with_unsaved(
         }
     }
     meta.conflicts = conflicts.clone();
-    folders.flush().await?;
-    save_meta(&dir, &meta).map_err(|e| e.to_string())?;
+    meta.incoming.clear();
+    let saved = match folders.flush().await { Ok(()) => save_meta(&dir, &meta).map_err(|e| e.to_string()), Err(why) => Err(why) };
+    // told also when the record could not be saved: the files are replaced, and the next pull finds them in place and has nothing to tell
     if pulled > 0 || removed > 0 {
         super::watch::notify_dir(hub, &dir);
     }
+    saved?;
     Ok(json!({
         "dir": dir.to_string_lossy(),
         "pulled": pulled,
@@ -724,6 +734,8 @@ pub async fn sync_push(
     let mut meta = load_meta(&dir, link, project_id);
     let d2 = dir.clone();
     let current = tokio::task::spawn_blocking(move || build_manifest(&d2)).await.unwrap_or_default();
+    // what a killed pull brought is the owner's own, not an edit to send
+    if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &current.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect()).await? }
     let held: HashSet<&str> = if copy_label.is_empty() { meta.conflicts.iter().map(|c| c.rel.as_str()).collect() } else { HashSet::new() };
     let mut payload = Vec::new();
     for entry in &current {

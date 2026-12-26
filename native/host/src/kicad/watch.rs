@@ -179,8 +179,13 @@ pub fn notify_changed(hub: &Arc<Hub>, path: &str) {
     if let Some(p) = plots { p.notify_path(hub, path); }
 }
 
+/// The folders `notify_dir` was called for.
+#[cfg(test)]
+pub static TOLD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// Immediately notify the hub's `Plots` watcher that files under `dir` were updated (e.g. after a remote `/far/ws` mirror pull).
 pub fn notify_dir(hub: &Arc<Hub>, dir: &std::path::Path) {
+    #[cfg(test)] TOLD.lock().unwrap().push(dir.to_path_buf());
     let plots = plots_registry().lock().unwrap().get(&hub.cfg.home).and_then(|w| w.upgrade());
     if let Some(p) = plots { p.notify_under(hub, dir); }
 }
