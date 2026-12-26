@@ -1,7 +1,7 @@
 //! core/plot's solids in Rust: a 3D model's triangles for the phones' 3D view, in board axes (x, y as on the board, z up) and 10
 //! micrometre units: each triangle is the XOR of its colour with the one before, then its 9 coordinates as zigzag deltas, varints.
 //! Grid.thin is the vertex clustering the phones and the web get a model through. The same bytes as `Line.solid`'s `m` line.
-use super::{fl, glb::Tri3, plot::{Plot, Rect, Solid}, plotgen::zig, schematic::um};
+use super::{fl, glb::{Same, Tri3}, plot::{mesh_box, unfold, Plot, Rect, Short, Solid}, plotgen::zig, schematic::um};
 
 /// Solid.most: the biggest GLB the hub reads into a solid. reader took about 300 bytes of memory per byte; this reader does
 /// not, but the limit is the product's rule and its words, so the same models show.
@@ -114,7 +114,35 @@ pub fn of(ts: &[Tri3]) -> Option<Solid> {
             b = Some(match b { None => [i, j, k, i, j, k], Some([x0, y0, z0, x1, y1, z1]) => [x0.min(i), y0.min(j), z0.min(k), x1.max(i), y1.max(j), z1.max(k)] });
         }
     }
-    Some(Solid { n: ts.len() as u32, b: b.unwrap().map(|v| v as u32), d, faces: vec![] })
+    Some(Solid { n: ts.len() as u32, b: b.unwrap().map(|v| v as u32), d, faces: vec![], short: None })
+}
+/// A glTF place (millimetres, z up: backplane-step2glb's) as a part frame's, from integers of a `per`th of the wire's 10 micrometres.
+pub fn place(m: &[f32; 12], per: f32) -> [f32; 12] {
+    let up = [1.0, -1.0, 1.0]; // the wire's y points the other way
+    std::array::from_fn(|i| { let (r, c) = (i / 4, i % 4); up[r] * m[i] * if c == 3 { 100.0 } else { up[c] / per } })
+}
+/// A STEP's model with its equal solids written once (`plot::Short`), when it has some and that is under three quarters of the bytes. Its triangles
+/// are the ones `unfold` makes of it, so a client that takes the short form and one that does not hold the same model, byte for byte. A
+/// copied solid's own corners go in micrometres: its copies round as the triangles written one by one do.
+pub fn short(ts: &[Tri3], faces: &[u32], same: &[Same]) -> Option<Solid> {
+    if same.is_empty() || faces.len() != ts.len() { return None }
+    let (mut lone, mut own, mut at) = (vec![], vec![], 0);
+    for s in same { lone.extend_from_slice(ts.get(at..s.first)?); own.extend_from_slice(&faces[at..s.first]); at = s.first + s.tris.len() * s.at.len(); }
+    lone.extend_from_slice(ts.get(at..)?); own.extend_from_slice(&faces[at..]);
+    metres(&mut lone); upright(&mut lone);
+    let (n, d) = part_mesh(&lone);
+    let mut sh = Short { n, d, faces: face_runs(&own, lone.len()), same: vec![] };
+    for s in same {
+        let mut t = s.tris.clone(); metres(&mut t); upright(&mut t);
+        for t in &mut t { for v in [&mut t.a, &mut t.b, &mut t.c] { *v = v.map(|x| x * 10.0) } }
+        let ((n, d), runs) = (part_mesh(&t), face_runs(&s.faces, s.tris.len()));
+        for w in [n, s.at.len() as u32, d.len() as u32, runs.len() as u32] { sh.same.extend_from_slice(&w.to_le_bytes()) }
+        for m in &s.at { for x in place(m, 10.0) { sh.same.extend_from_slice(&x.to_le_bytes()) } }
+        sh.same.extend_from_slice(&d); sh.same.extend_from_slice(&runs);
+    }
+    let (n, d, faces) = unfold(&sh, ts.len())?;
+    if (sh.d.len() + sh.faces.len() + sh.same.len()) * 4 > d.len() * 3 { return None }
+    Some(Solid { n, b: mesh_box(n, &d)?, d, faces, short: Some(Box::new(sh)) })
 }
 /// Plot.of.solid: the plot of a model: no chunks, Box.empty, thickness 0 (None: Line.solid prints nothing and no mesh goes out)
 pub fn plot(so: Option<Solid>) -> Plot {

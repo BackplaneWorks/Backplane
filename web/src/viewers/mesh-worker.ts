@@ -211,6 +211,86 @@ export function computeSmoothNormals(
   return out;
 }
 
+/**
+ * The whole model of a frame whose equal parts are written once (`same`): the mesh and faces the hub sends a client that does not ask
+ * for `places`, byte for byte (native/host/crates/bp-kicad-core/src/unfold.rs says the layout and the sum).
+ */
+export function unfold(n: number, lone: Uint8Array, runs: Uint8Array, same: Uint8Array): { n: number; mesh: Uint8Array; faces: Uint8Array } {
+  const bad = () => new Error("Invalid or oversized model");
+  const out = { b: new Uint8Array(lone.length + same.length * 4 + 64), at: lone.length };
+  out.b.set(lone);
+  const room = (k: number) => {
+    if (out.at + k <= out.b.length) return;
+    const b = new Uint8Array(Math.max(out.b.length * 2, out.at + k));
+    b.set(out.b.subarray(0, out.at));
+    out.b = b;
+  };
+  const put = (z: number) => {
+    while (z >= 128) {
+      out.b[out.at++] = (z & 127) | 128;
+      z >>>= 7;
+    }
+    out.b[out.at++] = z;
+  };
+  const ints = (count: number, bytes: Uint8Array) => {
+    if (count > MAX_TRIANGLES || bytes.length < count * 10) throw bad();
+    const v = new Varints(bytes);
+    const cols = new Uint32Array(count);
+    const at = new Int32Array(count * 9);
+    let c = 0;
+    const p = [0, 0, 0];
+    for (let t = 0; t < count; t++) {
+      cols[t] = c = (c ^ v.next()) >>> 0;
+      for (let k = 0; k < 9; k++) at[t * 9 + k] = p[k % 3] = (p[k % 3] + v.signed()) | 0;
+    }
+    if (!v.valid || v.more()) throw bad();
+    return { cols, at, c, p };
+  };
+  let { c, p } = ints(n, lone);
+  const faces: Uint8Array[] = [runs];
+  let said = n === 0 || runs.length > 0;
+  const dv = new DataView(same.buffer, same.byteOffset, same.byteLength);
+  let at = 0;
+  while (at < same.length) {
+    if (at + 16 > same.length) throw bad();
+    const [tn, places, meshLen, faceLen] = [0, 4, 8, 12].map((o) => dv.getUint32(at + o, true));
+    at += 16;
+    n += tn * places;
+    if (tn === 0 || places === 0 || n > MAX_TRIANGLES || at + places * 48 + meshLen + faceLen > same.length) throw bad();
+    const mats = at;
+    at += places * 48;
+    const m = ints(tn, same.subarray(at, at + meshLen));
+    at += meshLen;
+    const own = same.subarray(at, at + faceLen);
+    at += faceLen;
+    said &&= faceLen > 0;
+    const a = new Float64Array(12);
+    for (let k = 0; k < places; k++) {
+      for (let i = 0; i < 12; i++) {
+        a[i] = dv.getFloat32(mats + k * 48 + i * 4, true);
+        if (!Number.isFinite(a[i])) throw bad();
+      }
+      room(tn * 50);
+      for (let t = 0; t < tn; t++) {
+        put((m.cols[t] ^ c) >>> 0);
+        c = m.cols[t];
+        for (let v = t * 9; v < t * 9 + 9; v += 3) {
+          for (let r = 0; r < 3; r++) {
+            const w = Math.floor(a[4 * r] * m.at[v] + a[4 * r + 1] * m.at[v + 1] + a[4 * r + 2] * m.at[v + 2] + a[4 * r + 3] + 0.5) | 0;
+            const step = (w - p[r]) | 0;
+            p[r] = w;
+            put(((step << 1) ^ (step >> 31)) >>> 0);
+          }
+        }
+      }
+      faces.push(own);
+    }
+  }
+  const all = new Uint8Array(said ? faces.reduce((s, f) => s + f.length, 0) : 0);
+  if (said) faces.reduce((o, f) => (all.set(f, o), o + f.length), 0);
+  return { n, mesh: out.b.subarray(0, out.at), faces: all };
+}
+
 export function decodeSolid(n: number, bytes: Uint8Array, runs?: Uint8Array) {
   if (n === 0 || n > MAX_TRIANGLES || bytes.length < n * 10) {
     throw new Error("Invalid or oversized model");
@@ -450,7 +530,8 @@ if (typeof self !== "undefined") {
     const msg = ev.data;
     try {
       if (msg.kind === "solid") {
-        const res = decodeSolid(msg.n, msg.mesh, msg.faces);
+        const whole = msg.same ? unfold(msg.n, msg.mesh, msg.faces ?? new Uint8Array(0), msg.same) : msg;
+        const res = decodeSolid(whole.n, whole.mesh, whole.faces);
         (self as unknown as Worker).postMessage(
           { id: msg.id, kind: "solid", key: msg.key, ...res },
           [res.positions.buffer, res.normals.buffer, res.colors.buffer]

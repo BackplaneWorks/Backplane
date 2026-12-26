@@ -372,12 +372,17 @@ pub fn is_circuit_json_glb(bs: &[u8]) -> bool {
 }
 pub fn tris(bs: &[u8]) -> Result<Vec<Tri3>, TooBig> { tris_faces(bs).map(|t| t.0) }
 /// `tris`, and each triangle's B-rep face where the file says them (backplane-step2glb's GLB: `extras.faces`); else none (empty).
-pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> {
+pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> { tris_same(bs).map(|t| (t.0, t.1)) }
+/// A mesh that several nodes in a row show (backplane-step2glb's equal solids): its triangles as written, and each node's row-major
+/// 3 x 4 place. `first`: where in `tris_faces`' triangles its first copy starts; the others follow it, `tris.len()` each.
+pub struct Same { pub first: usize, pub tris: Vec<Tri3>, pub faces: Vec<u32>, pub at: Vec<[f32; 12]> }
+/// `tris_faces`, and which of its triangles are copies of one another.
+pub fn tris_same(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>, Vec<Same>), TooBig> {
     let u32_at = |at: u64| word_at(bs, at);
-    if u32_at(0) != 1179937895 { return Ok((vec![], vec![])) }
+    if u32_at(0) != 1179937895 { return Ok((vec![], vec![], vec![])) }
     let jl = u32_at(12) as usize;
     let json = bs.get(20..).map(|r| &r[..jl.min(r.len())]).unwrap_or(&[]);
-    let Some(j) = parse(&String::from_utf8_lossy(json))? else { return Ok((vec![], vec![])) };
+    let Some(j) = parse(&String::from_utf8_lossy(json))? else { return Ok((vec![], vec![], vec![])) };
     let rest = 20u64 + jl as u64;
     let n = (u32_at(rest) / 4) as usize; // BIN's words, as many as the file holds
     let body = usize::try_from(rest + 8).ok().and_then(|at| bs.get(at..)).unwrap_or(&[]);
@@ -403,17 +408,30 @@ pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> {
     let mut work: Vec<(u32, M4)> = roots.iter().rev().map(|r| (*r, ID)).collect();
     let (mut fuel, mut out) = (nodes.xs.len().saturating_mul(2).saturating_add(16), vec![]);
     let (mut faces, mut next) = (vec![], 0u32);
+    let mut runs: Vec<(u32, usize, Vec<[f32; 12]>)> = vec![]; // a mesh, where its first copy starts, its places in a row
     while let Some((idx, m)) = work.pop() {
         if fuel == 0 { break }
         fuel -= 1;
         let n = nodes.at(idx); let w = m.mul(&M4::of_node(n));
         work.extend(n.u32s("children").iter().rev().map(|k| (*k, w)));
         if work.len() > MOST_WALK { return Err(TooBig) }
-        if n.get("mesh").is_some() { let mesh = meshes.at(n.get_u32("mesh", 0)); for p in mesh.get_obj("primitives").elems() { prim(p, mesh.get_str("name", ""), &g, &w, &mut out, &mut faces, &mut next)? } }
+        if n.get("mesh").is_some() {
+            let ix = n.get_u32("mesh", 0);
+            match runs.last_mut() { Some(r) if r.0 == ix => r.2.push(w.0), _ => runs.push((ix, out.len(), vec![w.0])) }
+            let mesh = meshes.at(ix); for p in mesh.get_obj("primitives").elems() { prim(p, mesh.get_str("name", ""), &g, &w, &mut out, &mut faces, &mut next)? }
+        }
     }
     // faces only when every triangle has one (a file that says them for some primitives only is read as one that says none)
     if faces.len() != out.len() || faces.contains(&u32::MAX) { faces.clear() }
-    Ok((out, faces))
+    let mut same = vec![];
+    let ours = asset.get_str("generator", "").starts_with("backplane-step2glb"); // nobody asks it of another program's
+    for (ix, first, at) in runs.into_iter().filter(|r| ours && r.2.len() > 1) {
+        let (mesh, mut tris, mut own, mut next) = (meshes.at(ix), vec![], vec![], 0u32);
+        for p in mesh.get_obj("primitives").elems() { prim(p, mesh.get_str("name", ""), &g, &ID, &mut tris, &mut own, &mut next)? }
+        if faces.is_empty() { own.clear() }
+        if !tris.is_empty() { same.push(Same { first, tris, faces: own, at }) }
+    }
+    Ok((out, faces, same))
 }
 
 #[allow(dead_code)]

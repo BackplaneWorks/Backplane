@@ -57,6 +57,7 @@
 #include <cstdarg>
 #include <mutex>
 #include <string>
+#include <map>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -100,12 +101,19 @@ struct Model {
   size_t tris() const { size_t n = 0; for (auto& g : groups) n += g.i.size() / 3; return n; }
   size_t lines() const { size_t n = 0; for (auto& g : line_groups) n += g.i.size() / 2; return n; }
 };
+// A solid that stands in several places with one colour: its triangles once, about its own origin, and the places.
+struct Placed { Model m; std::vector<gp_Trsf> at; size_t tris() const { return m.tris() * at.size(); } };
+// The most triangles the hub sends as meshed (STEP_TRIS, native/host/src/kicad/solid.rs): it thins more, for which it needs them flat.
+static const size_t MOST_PLACED = 600000;
 
 // The GLB the hub reads (kicad/glb.rs): one buffer, POSITION (float) and indices (uint32) a primitive, one material a colour.
-static bool write_glb(const Model& m, const std::string& path, const std::string& name) {
+// A placed solid is a mesh of its own, and a node a place.
+static bool write_glb(const Model& all, const std::vector<Placed>& placed, const std::string& path, const std::string& name) {
   std::string bin, js; char tmp[512];
   std::string views, accs, mats, prims; int nv = 0, na = 0, nm = 0;
   auto num = [&](double v) { snprintf(tmp, sizeof tmp, "%.9g", std::isfinite(v) ? v : 0.0); return std::string(tmp); };
+  auto mesh = [&](const Model& m) {
+  prims.clear();
   for (auto& g : m.groups) {
     if (g.i.empty()) continue;
     float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
@@ -141,9 +149,23 @@ static bool write_glb(const Model& m, const std::string& path, const std::string
     if (!prims.empty()) { prims += ","; }
     prims += "{\"mode\":1,\"attributes\":{\"POSITION\":" + std::to_string(na - 2) + "},\"indices\":" + std::to_string(na - 1) + ",\"material\":" + std::to_string(nm - 1) + "}";
   }
-  if (prims.empty()) return false;
+  };
+  std::string meshes, nodes, roots; int nmesh = 0, nnode = 0;
   std::string nm_esc; for (char c : name) { if (c == '"' || c == '\\') nm_esc += '\\'; if ((unsigned char)c >= 0x20) nm_esc += c; }
-  js = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"backplane-step2glb (OpenCascade)\",\"extras\":{\"unit\":\"mm\",\"up\":\"Z\"}},\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}],\"bufferViews\":[" + views + "],\"accessors\":[" + accs + "],\"materials\":[" + mats + "],\"meshes\":[{\"primitives\":[" + prims + "]}],\"nodes\":[{\"name\":\"" + nm_esc + "\",\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+  auto shown = [&](const Model& m, const std::vector<gp_Trsf>* at) {
+    mesh(m); if (prims.empty()) return;
+    meshes += std::string(nmesh ? "," : "") + "{\"primitives\":[" + prims + "]}";
+    for (size_t k = 0; k < (at ? at->size() : 1); k++) {
+      nodes += std::string(nnode ? "," : "") + "{" + (at ? "" : "\"name\":\"" + nm_esc + "\",") + "\"mesh\":" + std::to_string(nmesh);
+      if (at) { nodes += ",\"matrix\":["; for (int c = 1; c <= 4; c++) for (int r = 1; r <= 4; r++) { if (c + r > 2) nodes += ","; nodes += num(r == 4 ? (c == 4) : (*at)[k].Value(r, c)); } nodes += "]"; }
+      nodes += "}"; roots += (nnode ? "," : "") + std::to_string(nnode); nnode++;
+    }
+    nmesh++;
+  };
+  shown(all, nullptr);
+  for (auto& p : placed) shown(p.m, &p.at);
+  if (!nmesh) return false;
+  js = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"backplane-step2glb (OpenCascade)\",\"extras\":{\"unit\":\"mm\",\"up\":\"Z\"}},\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}],\"bufferViews\":[" + views + "],\"accessors\":[" + accs + "],\"materials\":[" + mats + "],\"meshes\":[" + meshes + "],\"nodes\":[" + nodes + "],\"scenes\":[{\"nodes\":[" + roots + "]}],\"scene\":0}";
   while (js.size() % 4) js += ' ';
   while (bin.size() % 4) bin += '\0';
   std::string part = path + ".part";
@@ -353,33 +375,49 @@ int main(int argc, char** argv) {
 
   // the stream: each leaf whose solid is meshed, in batches; the whole model at the end
   Model all; size_t sent = 0, batch_no = 0;
+  std::vector<Placed> placed, batch_placed; std::vector<size_t> placed_leaves;  // `placed_leaves`: the leaves `placed` stands for
   std::vector<bool> out_yet(leaves.size(), false);
   auto t_first = Clock::now(); bool first = true;
   Model batch; size_t batch_leaves = 0; auto batch_t = Clock::now();
   auto flush = [&](bool force) {
     if (batch_leaves == 0) return;
-    size_t bt = batch.tris();
+    size_t bt = batch.tris(); for (auto& p : batch_placed) bt += p.tris();
     if (!force && bt < 20000 && since(batch_t) < 60) return;
     char name[32]; snprintf(name, sizeof name, "%04zu.glb", batch_no++);
     std::string path = parts + "/" + name;
-    if (write_glb(batch, path, name)) { say("PART %zu %zu %s", bt, batch_leaves, path.c_str()); if (first) { say("TIME first %.0f", since(t_first)); first = false; } }
-    batch = Model(); batch_leaves = 0; batch_t = Clock::now();
+    if (write_glb(batch, batch_placed, path, name)) { say("PART %zu %zu %s", bt, batch_leaves, path.c_str()); if (first) { say("TIME first %.0f", since(t_first)); first = false; } }
+    batch = Model(); batch_placed.clear(); batch_leaves = 0; batch_t = Clock::now();
   };
   while (sent < leaves.size()) {
     std::vector<size_t> ready;
     { std::unique_lock<std::mutex> g(mu);
       cv.wait_for(g, std::chrono::milliseconds(40), [&] { for (size_t i = 0; i < leaves.size(); i++) if (!out_yet[i] && meshed[leaves[i].solid]) return true; return false; });
       for (size_t i = 0; i < leaves.size(); i++) if (!out_yet[i] && meshed[leaves[i].solid]) { out_yet[i] = true; ready.push_back(i); } }
-    for (size_t i : ready) { const Solid& so = solids[leaves[i].solid]; add_leaf(all, leaves[i], so, free_edges, linear, angular); if (!parts.empty()) { add_leaf(batch, leaves[i], so, free_edges, linear, angular); batch_leaves++; } sent++; }
+    // a solid's leaves are ready together: the ones of one colour are its triangles once and their places (for the hub, which asks
+    // for `--parts`; any other caller gets one flat mesh)
+    std::map<std::pair<size_t, uint32_t>, std::vector<size_t>> same;
+    for (size_t i : ready) same[{leaves[i].solid, key_of(leaves[i].tint)}].push_back(i);
+    for (size_t i : ready) {
+      const Solid& so = solids[leaves[i].solid]; const auto& of = same[{leaves[i].solid, key_of(leaves[i].tint)}];
+      sent++; if (!parts.empty()) batch_leaves++;
+      if (parts.empty() || of.size() == 1) { add_leaf(all, leaves[i], so, free_edges, linear, angular); if (!parts.empty()) add_leaf(batch, leaves[i], so, free_edges, linear, angular); continue; }
+      placed_leaves.push_back(i);
+      if (i != of[0]) continue;
+      Placed p; add_leaf(p.m, Leaf{TopLoc_Location(), leaves[i].solid, leaves[i].tint}, so, free_edges, linear, angular);
+      for (size_t k : of) p.at.push_back(leaves[k].at.Transformation());
+      if (!parts.empty()) batch_placed.push_back(p);
+      placed.push_back(std::move(p));
+    }
     if (!parts.empty()) flush(sent == leaves.size());
   }
   for (auto& w : workers) w.join();
   say("TIME heal+mesh %.0f", since(t)); t = Clock::now();
   std::string base = in.substr(in.find_last_of("/\\") + 1);
-  size_t tris = all.tris();
-  size_t lines = all.lines();
+  size_t tris = all.tris(); for (auto& p : placed) tris += p.tris();
+  if (tris > MOST_PLACED) { placed.clear(); for (size_t i : placed_leaves) add_leaf(all, leaves[i], solids[leaves[i].solid], free_edges, linear, angular); }
+  size_t lines = all.lines(); for (auto& p : placed) lines += p.m.lines() * p.at.size();
   if (tris == 0 && (!free_edges || lines == 0)) { say("could not mesh %s (no triangles)", in.c_str()); return 1; }
-  if (!write_glb(all, out, base)) { say("could not write %s", out.c_str()); return 1; }
+  if (!write_glb(all, placed, out, base)) { say("could not write %s", out.c_str()); return 1; }
   say("TIME write %.0f", since(t));
   say("TRIS %zu", tris);
   if (free_edges) say("LINES %zu", lines);
