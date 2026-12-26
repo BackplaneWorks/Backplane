@@ -78,14 +78,27 @@ fn lines(ev: &[Value], s: &str) -> usize { ev.iter().filter(|e| is(e, "ActivityL
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_worktree_that_could_not_be_made_starts_nothing_until_the_person_sends_again() {
     // the job failed and said so, and a job that ended with no word at all
-    for said in [true, false] {
-        let w = w(&format!("fwt-fail-{said}"), "claude", false, "").await; let from = len(&w.hub).await;
-        let job = Making::new(&w.hub, T1); w.say("one").await; waits(&w, from).await; // until it does wait: a job gone before that is a failure the message came after
+    for (said, waited) in [(true, true), (false, true), (true, false), (false, false), (true, false), (false, false)] {
+        let w = w(&format!("fwt-fail-{said}-{waited}"), "claude", false, "").await; let from = len(&w.hub).await;
+        let job = Making::new(&w.hub, T1); w.say("one").await; if waited { waits(&w, from).await } // else it ends at once, maybe before the turn has looked for it
         if said { job.failed("disk full"); w.hub.commit(&json!({"$":"WorktreeSkipped","id":T1,"at":now_s()})).await.unwrap(); }
         drop(job);
         let ev = w.wait(from, "failed").await; assert_eq!(lines(&ev, if said { "not started: this thread's worktree could not be made (disk full)" } else { "not started: this thread's worktree could not be made (the job ended" }), 1, "{ev:?}");
         assert_eq!((w.ran().len(), ev.iter().filter(|e| is(e, "MessagePosted") && e["text"] == "one").count()), (0, 1), "nothing ran, and the message is in the thread");
         let from = len(&w.hub).await; w.say("two").await; w.wait(from, "completed").await; assert_eq!(w.ran(), [w.root()]);
+        w.ag.shutdown();
+    }
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_message_sent_before_the_job_failed_never_starts_in_the_project_folder() {
+    // the second message is behind the first, so its turn comes when the job is long gone; the one sent after the failure was shown does start there
+    for said in [true, false] {
+        let w = w(&format!("fwt-late-{said}"), "claude", false, "").await; let from = len(&w.hub).await;
+        let job = Making::new(&w.hub, T1); w.say("one").await; waits(&w, from).await;
+        let end = async { behind(&w, "m-two").await; if said { job.failed("disk full"); w.hub.commit(&json!({"$":"WorktreeSkipped","id":T1,"at":now_s()})).await.unwrap(); } drop(job); };
+        tokio::join!(w.say("two"), end);
+        let ev = until(&w.hub, from, 60, |ev| ev.iter().filter(|e| turn_is(e, "failed")).count() == 2).await;
+        assert_eq!((lines(&ev, "not started: this thread's worktree could not be made"), w.ran().len()), (2, 0), "{ev:?}");
+        let from = len(&w.hub).await; w.say("three").await; w.wait(from, "completed").await; assert_eq!(w.ran(), [w.root()]);
         w.ag.shutdown();
     }
 }
