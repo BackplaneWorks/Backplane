@@ -1140,6 +1140,7 @@ export class SidebarView {
   private crewEl: HTMLElement;
   private filterInput: HTMLInputElement;
   private listEl: HTMLElement;
+  private cards: HTMLElement | null = null;
   private connEl: HTMLElement;
   private filterText = "";
   private activeTab: SidebarTabId = loadSideTab();
@@ -1340,6 +1341,24 @@ export class SidebarView {
 
   /** The hub's machine chips (`sidebar.sections` `machines`). */
   public setMachines(chips: unknown): void { this.machines.setMachines(chips); }
+
+  /** Cards that wait for the person (app.ts refreshM7Live), or null. They stand over the list, in place of "Nothing needs you", and come back
+   * with every draw. */
+  public setCards(cards: HTMLElement | null): void {
+    if (cards !== this.cards) this.cards?.remove();
+    this.cards = cards;
+    this.mountCards();
+  }
+
+  private mountCards(): void {
+    if (this.workspaceStatus) return;
+    const cards = this.filterText ? null : this.cards;
+    const clear = this.listEl.querySelector<HTMLElement>(".bp-focus-clear");
+    if (clear) clear.style.display = cards ? "none" : "";
+    if (!cards) return;
+    if (clear?.parentElement) clear.parentElement.insertBefore(cards, clear);
+    else this.listEl.prepend(cards);
+  }
 
   public setHostName(name: string): void {
     this.machines.setHostName(name);
@@ -3868,5 +3887,6 @@ export class SidebarView {
     }
 
     this.listEl.replaceChildren(frag);
+    this.mountCards();
   }
 }

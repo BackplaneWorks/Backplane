@@ -1165,23 +1165,16 @@ function mountApp(): void {
   const m7LiveEl = document.createElement("div");
   m7LiveEl.className = "bp-m7-live";
   m7LiveEl.setAttribute("data-testid", "m7-live-cards");
-  m7LiveEl.style.display = "none";
+  m7LiveEl.style.display = "flex";
   m7LiveEl.style.flexDirection = "column";
   m7LiveEl.style.gap = "8px";
   m7LiveEl.style.padding = "6px 8px";
 
-  function mountM7IntoFocus(hasCards: boolean): void {
-    const emptyEl = sidebarEl.querySelector(".bp-focus-clear") as HTMLElement | null;
-    const focusHost = emptyEl?.parentElement ?? (sidebarEl.querySelector('[data-testid="sidebar-list"]') as HTMLElement | null);
-    if (focusHost && m7LiveEl.parentElement !== focusHost) {
-      if (emptyEl) focusHost.insertBefore(m7LiveEl, emptyEl);
-      else focusHost.prepend(m7LiveEl);
-    }
-    if (emptyEl) emptyEl.style.display = hasCards ? "none" : "";
-    m7LiveEl.style.display = hasCards ? "flex" : "none";
-  }
-
+  /** The cards are read again with a list push while one shows (it may be answered on another device), this often at most. */
+  const M7_AGAIN_MS = 10_000;
+  let m7AskedAt = 0;
   async function refreshM7Live(): Promise<void> {
+    m7AskedAt = Date.now();
     try {
       const [smRes, mcRes] = await Promise.all([
         hub.rpc("prompt.second_machine.get", {}).catch(() => null) as Promise<{ prompt?: SecondMachinePromptView | null } | null>,
@@ -1196,7 +1189,7 @@ function mountApp(): void {
         const el = renderMemoryConflicts(mcRes.conflicts, { readOnly: true });
         if (el) m7LiveEl.appendChild(el);
       }
-      mountM7IntoFocus(m7LiveEl.childElementCount > 0);
+      sidebar.setCards(m7LiveEl.childElementCount > 0 ? m7LiveEl : null);
     } catch { /* keep current cards */ }
   }
 
@@ -2707,6 +2700,7 @@ function mountApp(): void {
       sectionsRefreshTimer = null;
       void refreshSections();
       focusView.refreshSoon();
+      if (m7LiveEl.childElementCount > 0 && Date.now() - m7AskedAt >= M7_AGAIN_MS) void refreshM7Live();
     }, 150);
   }
 
@@ -3757,6 +3751,10 @@ function mountApp(): void {
       case "fleet": {
         fleetInfo = (p.fleet as FleetInfo | null | undefined) ?? null;
         if (settings.isOpen()) void settings.refresh();
+        void refreshM7Live();
+        break;
+      }
+      case "secondMachinePrompt": {
         void refreshM7Live();
         break;
       }

@@ -39,6 +39,18 @@ class StubEl {
     this.children.push(c);
     return c;
   }
+  get parentElement(): StubEl | null { return this.parentNode; }
+  insertBefore(c: StubEl, at: StubEl): StubEl {
+    c.remove();
+    c.parentNode = this;
+    this.children.splice(this.children.indexOf(at), 0, c);
+    return c;
+  }
+  prepend(c: StubEl): void {
+    c.remove();
+    c.parentNode = this;
+    this.children.unshift(c);
+  }
   append(...nodes: (StubEl | string)[]): void {
     for (const n of nodes) if (typeof n !== "string") this.appendChild(n);
   }
@@ -185,6 +197,32 @@ describe("the sidebar draws once for a push", () => {
     sb.setExecutiveFocus(true, 3, () => {});
     sb.setExecutiveFocus(false, 3, () => {});
     expect(draws()).toBe(n + 3);
+  });
+});
+
+describe("cards that wait for the person", () => {
+  test("they stay through every draw, in place of \"Nothing needs you\", and go when there is none", () => {
+    const { sb, host } = sidebar();
+    const card = new StubEl("div");
+    card.setAttribute("data-testid", "m7-live-cards");
+    const clear = () => host.querySelector(".bp-focus-clear");
+    const quiet = secs([], [], [proj("p1", "Amp")]) as unknown as Secs;
+    sb.setSections(quiet, [], [], null, "");
+    expect(clear()?.style.display).toBe("");
+    sb.setCards(card as unknown as HTMLElement);
+    for (const [name, s] of PUSHES) {
+      sb.setData(s.projects, s.threads, s.bots, []);
+      sb.setSections(s.secs, s.bots, [], null, "");
+      expect([name, host.find("m7-live-cards") === card]).toEqual([name, true]);
+    }
+    sb.setSections(quiet, [], [], null, "");
+    expect(clear()?.style.display).toBe("none");
+    expect(card.parentNode).toBe(clear()!.parentNode);
+    sb.setCards(null);
+    expect(host.find("m7-live-cards")).toBeNull();
+    expect(clear()?.style.display).toBe("");
+    sb.setSections(quiet, [], [], null, "");
+    expect(host.find("m7-live-cards")).toBeNull();
   });
 });
 
