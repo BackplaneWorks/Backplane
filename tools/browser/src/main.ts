@@ -92,7 +92,7 @@ function shotPath(name: string): string | null {
   return JPEG_DIR ? join(JPEG_DIR, safeOwner(name) + ".jpg") : null;
 }
 
-const shotFiles = new ShotFiles();
+const shotFiles = new ShotFiles(undefined, log);
 
 type Shot = {
   cdp: CDPSession | null;

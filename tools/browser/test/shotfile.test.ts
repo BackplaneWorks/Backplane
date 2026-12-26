@@ -74,11 +74,22 @@ test("without a worker the frame is written the plain way; a disk that refuses i
   expect([told, d.files.get("a")]).toEqual([["Error: disk full", "Error: disk full"], "1"]);
 });
 
+test("a told that throws is logged, and the next frame is still written", async () => {
+  const d = slow(), logged: string[] = [], w = new ShotFiles(d.disk, (m) => logged.push(m)); let told = 0;
+  w.put("a", pic("1"), () => { throw new Error("nobody listens"); }); w.put("b", pic("1"), () => told++); await d.all();
+  w.put("a", pic("2"), () => told++); await d.all();
+  expect([logged, told, ...[...d.files].sort()]).toEqual([["shot: Error: nobody listens"], 2, ["a", "2"], ["b", "1"]]);
+});
+
 test("on a real disk", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "bp-shotfile-")), w = new ShotFiles(); let told = 0;
-  for (let i = 0; i < 200; i++) { w.put(join(dir, `p${i % 3}.jpg`), pic(String(i)), (e) => { expect(e).toBe(null); told++; }); if (i % 7 === 0) await Bun.sleep(1); }
-  while (told < 3 || readdirSync(dir).some((f) => f.endsWith(".tmp"))) await Bun.sleep(1);
-  await Bun.sleep(20); expect([0, 1, 2].map((i) => String(readFileSync(join(dir, `p${i}.jpg`))))).toEqual(["198", "199", "197"]);
+  const dir = mkdtempSync(join(tmpdir(), "bp-shotfile-")), w = new ShotFiles(), last: Promise<void>[] = [], errors: unknown[] = [];
+  for (let i = 0; i < 200; i++) {
+    const told = Promise.withResolvers<void>(); if (i >= 197) last.push(told.promise);
+    w.put(join(dir, `p${i % 3}.jpg`), pic(String(i)), (e) => { if (e) errors.push(e); told.resolve(); }); if (i % 7 === 0) await Bun.sleep(1);
+  }
+  await Promise.all(last); // the last frame of each page, however long the disk takes
+  expect(errors).toEqual([]); expect(readdirSync(dir).sort()).toEqual(["p0.jpg", "p1.jpg", "p2.jpg"]);
+  expect([0, 1, 2].map((i) => String(readFileSync(join(dir, `p${i}.jpg`))))).toEqual(["198", "199", "197"]);
   await w.remove(join(dir, "p0.jpg")); await w.end(); expect(readdirSync(dir).sort()).toEqual(["p1.jpg", "p2.jpg"]);
   rmSync(dir, { recursive: true });
-});
+}, 60_000);
