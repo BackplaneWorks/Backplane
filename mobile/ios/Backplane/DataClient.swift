@@ -533,7 +533,7 @@ final class DataClient {
     /// Forget one hub; when it was the one in use, the next paired hub is used (none left: the pairing screen).
     func forgetHub(_ key: String) {
         let current = Pairing.key(link ?? "") == key
-        uploads.forget(key)
+        uploads.forget(key); sentPhotos.forget(key)
         try? FileManager.default.removeItem(at: Self.outboxURL(key))
         try? FileManager.default.removeItem(at: Self.cacheURL(for: key))
         if shellOwed == key { shellOwed = nil } // or leaving it, below, would write it back
@@ -1876,24 +1876,23 @@ final class DataClient {
         queueError[tid] = nil; replying[tid] = nil
         // (behind a message whose pictures still go up too: that may take minutes, and on disk it outlives the app)
         if images.isEmpty && (conn != .online || !outbox.isEmpty || lanes.busy.contains(tid)) {
-            outbox.push(thread: tid, text: text, clientId: cid, replyTo: rp); saveOutbox()
+            outbox.push(thread: tid, text: text, clientId: cid, replyTo: rp, voice: Self.voiceText(voice)); saveOutbox()
             setDraft(tid, "")
             if conn == .online { let g = gen; Task { await flushOutbox(g) } }
             return cid
         }
+        let hub = hubKey, up = takeUploads(tid, images), older = outbox.items.filter { $0.thread == tid }.map(\.clientId)
+        if !images.isEmpty { keepSent(hub, tid, cid, words, text, images, up, rp, Self.voiceText(voice), files, older) }
         var local = DEntry(id: "local:" + cid, kind: "user", text: words, at: Int(Date().timeIntervalSince1970 * 1000), clientId: cid)
         local.sending = true; local.localImages = images; local.attached = files; local.voice = voice.map(DVoiceMark.init); local.replyParam = rp; local.refs = refs
         if let r = reply, rp != nil { let c = ReplyDraft.chip(r); local.replyTo = DReplyTo(id: c.id, quote: c.quote) }
         entries[tid, default: []].append(local)
         setDraft(tid, "")
-        let hub = hubKey
         if images.isEmpty { Task { await deliver(tid, text, cid, images, voice: voice, reply: rp, hub: hub) } }
         else {
-            let older = outbox.items.filter { $0.thread == tid }.map(\.clientId)
-            lanes.add(tid, take: { takeUploads(tid, images) }) { [unowned self] up in
+            photoLane(tid, cid) { [unowned self] in
                 await sendOlder(hub, older, wait: up != nil); await deliver(tid, text, cid, images, voice: voice, reply: rp, up: up, hub: hub)
             }
-            awake.want(true)
         }
         return cid
     }
@@ -1941,7 +1940,12 @@ final class DataClient {
         l[i].failed = false; l[i].sending = true; entries[tid] = l
         let hub = hubKey
         if entry.localImages.isEmpty { Task { await deliver(tid, entry.text, cid, [], reply: entry.replyParam, hub: hub) } }
-        else { lanes.add(tid, take: { takeUploads(tid, entry.localImages) }) { [unowned self] up in await deliver(tid, entry.text, cid, entry.localImages, reply: entry.replyParam, up: up, hub: hub) }; awake.want(true) }
+        else if let m = sentPhotos.one(cid) { resume(m) }
+        else {
+            let text = DAttachedFile.join(entry.text, entry.attached), up = takeUploads(tid, entry.localImages)
+            keepSent(hub, tid, cid, entry.text, text, entry.localImages, up, entry.replyParam, nil, entry.attached, [])
+            photoLane(tid, cid) { [unowned self] in await deliver(tid, text, cid, entry.localImages, reply: entry.replyParam, up: up, hub: hub) }
+        }
     }
     /// Pictures as `message.send` and `thread.create` take them: name, mime and the bytes in base64.
     static func attachmentsParam(_ images: [Data]) -> [[String: String]] {
@@ -1979,6 +1983,48 @@ final class DataClient {
         let id = UIApplication.shared.beginBackgroundTask(withName: "photo.send", expirationHandler: gone)
         return { if id != .invalid { UIApplication.shared.endBackgroundTask(id) } }
     }
+    // MARK: messages with pictures on disk until they are posted (SentPhotos.swift)
+    @ObservationIgnored private let sentPhotos = SentPhotos(dir: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("sent-photos"))
+    /// The client ids whose lane is there in this run of the app.
+    @ObservationIgnored private var inLane: Set<String> = []
+    private func photoLane(_ tid: String, _ cid: String, _ send: @escaping @MainActor () async -> Void) {
+        inLane.insert(cid)
+        lanes.add(tid, take: {}) { [unowned self] _ in await send(); inLane.remove(cid) }
+        awake.want(true)
+    }
+    private func keepSent(_ hub: String, _ tid: String, _ cid: String, _ words: String, _ text: String, _ images: [Data], _ up: [PictureUpload]?, _ reply: [String: String]?, _ voice: String?, _ files: [DAttachedFile], _ older: [String]) {
+        let pics = images.enumerated().map { i, d in
+            let k = PictureUploads.kind(d), u = up?[i]
+            return SentPhotos.Picture(key: u?.key, name: u?.name ?? PictureUploads.name(i, k.ext), mime: u?.mime ?? k.mime, data: d)
+        }
+        sentPhotos.keep(.init(hub: hub, thread: tid, clientId: cid, words: words, text: text, at: Int(Date().timeIntervalSince1970 * 1000), pictures: pics, replyTo: reply, voice: voice, files: files.map { .init(name: $0.name, path: $0.path) }, older: older))
+    }
+    /// After a start, or back on a hub: what was sent and not posted stands in its thread again and goes on. The hub posts each once (same client id).
+    private func resumeSent() {
+        guard link != nil else { return }
+        for m in sentPhotos.of(hubKey) {
+            ensureThreadLoadedFromDisk(m.thread)
+            if !(entries[m.thread] ?? []).contains(where: { $0.id == m.clientId || $0.clientId == m.clientId }) {
+                var e = DEntry(id: "local:" + m.clientId, kind: "user", text: m.words, at: m.at, clientId: m.clientId)
+                e.sending = true; e.localImages = m.pictures.map(\.data); e.attached = m.files.map { DAttachedFile(name: $0.name, path: $0.path) }
+                e.voice = Self.voiceJson(m.voice).map(DVoiceMark.init); e.replyParam = m.replyTo
+                if let r = m.replyTo { let c = ReplyDraft.chip(DReplyRef(id: r["id"] ?? "", text: r["text"] ?? "", role: "assistant")); e.replyTo = DReplyTo(id: c.id, quote: c.quote) }
+                entries[m.thread, default: []].append(e)
+            }
+            if !inLane.contains(m.clientId) { resume(m) }
+        }
+    }
+    private func resume(_ m: SentPhotos.Message) {
+        photoLane(m.thread, m.clientId) { [unowned self] in
+            while !at(m.hub) { guard links.contains(where: { Pairing.key($0) == m.hub }) else { return }; try? await Task.sleep(for: .milliseconds(250)) }
+            let pics = m.pictures.compactMap { p in p.key.map { (key: $0, name: p.name, mime: p.mime, bytes: p.data) } }
+            let up = has("attachPictures") && pics.count == m.pictures.count ? uploads.restore(hub: m.hub, thread: m.thread, pics) : nil
+            await sendOlder(m.hub, m.older, wait: up != nil)
+            await deliver(m.thread, m.text, m.clientId, m.pictures.map(\.data), voice: Self.voiceJson(m.voice), reply: m.replyTo, up: up, hub: m.hub)
+        }
+    }
+    private static func voiceText(_ v: [String: Any]?) -> String? { v.flatMap { JSONSerialization.isValidJSONObject($0) ? try? JSONSerialization.data(withJSONObject: $0) : nil }.map { String(decoding: $0, as: UTF8.self) } }
+    private static func voiceJson(_ s: String?) -> [String: Any]? { s.flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] } }
     private func at(_ hub: String) -> Bool { conn == .online && hubKey == hub }
     /// Texts written before a message with pictures, still in the outbox: they go first. `wait`: false when the pictures travel inside the message, which
     /// does not wait for a line either.
@@ -2002,13 +2048,13 @@ final class DataClient {
             if keys?.contains(where: { $0.state == .gone }) == true { return } // its hub is forgotten
             if keys?.contains(where: { $0.state != .there }) == true { keys = nil }
             // never to another hub
-            if keys == nil, hubKey != hub { return notDelivered(tid, text, cid, images, reply, DError(code: "OFFLINE", message: "Offline")) }
+            if keys == nil, hubKey != hub { return notDelivered(tid, text, cid, images, voice, reply, DError(code: "OFFLINE", message: "Offline")) }
             guard let error = await deliverOnce(tid, text, cid, images, voice: voice, reply: reply, keys: keys) else { return }
-            guard let ks = keys else { return notDelivered(tid, text, cid, images, reply, error) }
+            guard let ks = keys else { return notDelivered(tid, text, cid, images, voice, reply, error) }
             if Self.socketGone(error) {
-                if at(hub) { guard let s = again.next() else { return notDelivered(tid, text, cid, images, reply, error) }; try? await Task.sleep(for: .seconds(s)) }
+                if at(hub) { guard let s = again.next() else { return notDelivered(tid, text, cid, images, voice, reply, error) }; try? await Task.sleep(for: .seconds(s)) }
                 while !at(hub), !ks.contains(where: { $0.state == .gone }) { try? await Task.sleep(for: .seconds(1)) }
-            } else if !gone, (error as? DError)?.code == "attachment.gone" { gone = true; ks.forEach(uploads.again) } else { return notDelivered(tid, text, cid, images, reply, error) }
+            } else if !gone, (error as? DError)?.code == "attachment.gone" { gone = true; ks.forEach(uploads.again) } else { return notDelivered(tid, text, cid, images, voice, reply, error) }
         }
     }
     private func deliverOnce(_ tid: String, _ text: String, _ cid: String, _ images: [Data], voice: [String: Any]?, reply: [String: String]?, keys: [PictureUpload]?) async -> Error? {
@@ -2019,6 +2065,7 @@ final class DataClient {
             if let keys { p["attachments"] = keys.map { ["key": $0.key, "name": $0.name, "mime": $0.mime, "bytes": $0.bytes.count] as [String: Any] } }
             else if !images.isEmpty { p["attachments"] = Self.attachmentsParam(images) }
             let r: DEntryReply = try await call("message.send", p)
+            if !images.isEmpty { sentPhotos.drop(cid) }
             // the pictures sent stay on this phone under the hub's ids: no fetch for what we just sent
             for (i, a) in r.entry.attachments.enumerated() where i < images.count { Self.attachmentCache.setObject(images[i] as NSData, forKey: a.id as NSString) }
             put(r.entry, in: tid)
@@ -2026,11 +2073,12 @@ final class DataClient {
             return nil
         } catch { return error }
     }
-    private func notDelivered(_ tid: String, _ text: String, _ cid: String, _ images: [Data], _ reply: [String: String]?, _ error: Error) {
+    private func notDelivered(_ tid: String, _ text: String, _ cid: String, _ images: [Data], _ voice: [String: Any]?, _ reply: [String: String]?, _ error: Error) {
+        if !images.isEmpty, !Self.socketGone(error) { sentPhotos.drop(cid) } // the hub said no
         if images.isEmpty, var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) {
             l.remove(at: i); entries[tid] = l
             // the socket went: into the outbox, sent again (same clientId, posted once) when connected
-            if Self.socketGone(error) { outbox.push(thread: tid, text: text, clientId: cid, replyTo: reply); saveOutbox() }
+            if Self.socketGone(error) { outbox.push(thread: tid, text: text, clientId: cid, replyTo: reply, voice: Self.voiceText(voice)); saveOutbox() }
             // the hub said no: its words, and the text back into the draft (and what it answered back over it)
             else { refused(tid, text, error, reply: reply) }
             return
@@ -2087,6 +2135,7 @@ final class DataClient {
         do {
             var p: [String: Any] = ["thread": it.thread, "text": it.text, "clientId": it.clientId]
             if let r = it.replyTo { p["replyTo"] = r }
+            if let v = Self.voiceJson(it.voice) { p["voice"] = v }
             let r: DEntryReply = try await call("message.send", p)
             guard hubKey == hub else { return false } // another hub's outbox is open now: sent again there, it posts once
             outbox.sent(it.clientId); saveOutbox()
@@ -2743,7 +2792,8 @@ final class DataClient {
         let safe = String(hubKey.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") ? $0 : "_" })
         return d.appendingPathComponent("data-cache-v1-\(safe).json")
     }
-    private func loadCache() {
+    private func loadCache() { readCache(); resumeSent() }
+    private func readCache() {
         #if DEBUG || BP_MEASURE
         let t0 = DispatchTime.now().uptimeNanoseconds
         #endif

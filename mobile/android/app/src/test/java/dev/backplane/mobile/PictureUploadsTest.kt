@@ -96,6 +96,14 @@ class PictureUploadsTest {
         val (u) = ups.take("t", listOf(picture(3_000_000))); yield(); h.name = "other"; ups.forget("hub"); u.settled(); assertEquals(PictureUpload.State.GONE, u.state)
         val posts = h.posts; repeat(20) { yield() }; assertTrue(h.posts <= posts + 1)
     } }
+    /** After a start: nothing goes up before the hub has said that a picture is missing; then it goes on from what is there. */
+    @Test fun aKeptMessageGoesOn() { val h = Hub(); run(h) { ups ->
+        val a = picture(3_000_000, 1); val b = picture(600_000, 2); h.held["x1"] = ByteArrayOutputStream().also { it.write(a, 0, 2_000_000) }; h.held["x2"] = ByteArrayOutputStream().also { it.write(b) }
+        val us = ups.restore(SentPhotos.Message("hub", "t", "c", "", "", 1, listOf(SentPhotos.Picture("x1", "photo-1.jpg", "image/jpeg", a), SentPhotos.Picture("x2", "photo-2.jpg", "image/jpeg", b))))
+        us.forEach { it.settled() }; repeat(20) { yield() }; assertEquals(0, h.posts); assertTrue(us.all { it.state == PictureUpload.State.THERE })
+        us.forEach(ups::again); us.forEach { it.settled() }
+        assertEquals("only what was missing", 1_000_000, h.sent); assertArrayEquals(a, h.held["x1"]!!.toByteArray()); assertTrue(us.all { it.state == PictureUpload.State.THERE })
+    } }
     /** Two photo messages one behind the other: the second's upload, begun in the draft, goes on while the first is still being sent. */
     @Test fun aSecondPhotoMessageKeepsWhatIsUp() { val h = Hub(); run(h) { ups ->
         val a = picture(2_000_000, 1); val b = picture(2_000_000, 2); val first = kotlinx.coroutines.CompletableDeferred<Unit>(); val out = mutableListOf<String>(); var ended = 0

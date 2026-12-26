@@ -83,6 +83,7 @@ run badge-symbols BadgeSymbolsTests.swift "$ROOT/native/host/src/present/badge.r
 run voice-edit VoiceEditTests.swift "$ROOT/test/fixtures/voice-edits.json" VoiceEdit.swift
 run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
 run picture-uploads PictureUploadsTests.swift "" PictureUploads.swift
+run sent-photos SentPhotosTests.swift "" SentPhotos.swift
 run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift
 run plan-floorplanner-paths PlanFloorplannerPathTests.swift "" PlanFloorplannerModel.swift
 run term-stream TermStreamTests.swift "" TermStream.swift

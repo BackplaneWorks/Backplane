@@ -56,6 +56,10 @@ class PictureUploads(private val scope: CoroutineScope, private val line: Line, 
     }
     /** The pictures of a message being sent, in its order; [release] when it is posted or given up. */
     fun take(thread: String, pictures: List<ByteArray>): List<PictureUpload> = find(thread, pictures).onEach { it.taken = true }.also { wake() }
+    /** A message kept on disk ([SentPhotos]), after the app was closed: taken to be up under their old keys. If one is not, the hub says so, and [again] goes on from what is there. */
+    fun restore(m: SentPhotos.Message): List<PictureUpload> = m.pictures.map { p ->
+        PictureUpload(m.hub, m.thread, p.key.orEmpty(), p.name, p.mime, p.bytes).also { it.taken = true; settle(it, PictureUpload.State.THERE); all.add(it) }
+    }
     fun release(us: List<PictureUpload>) { all.removeAll(us) }
     /** Back in the draft: shown again, and dropped when it is taken out. */
     fun giveBack(us: List<PictureUpload>) = us.forEach { it.taken = false }
