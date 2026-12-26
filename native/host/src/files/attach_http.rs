@@ -45,6 +45,13 @@ impl HttpHandler for Attach {
             // PR #960: an unknown, empty or deleted thread gets no attachment folder
             let known = !thread.is_empty() && hub.model().await.threads.get(&thread).map_or(false, |t| !t.deleted);
             if !known { drain(&mut body).await; return json("404 Not Found", attach::failed_plain(&thread, "No folder for this thread or project: unknown, deleted, removed or unavailable")) }
+            let param = |k: &str| super::fm::percent_decode(&req.param(k));
+            if super::waiting::asked(param) {
+                if body.len > super::waiting::PIECE { drain(&mut body).await; return json("413 Payload Too Large", attach::failure(&thread, "upload.cap", &(super::waiting::PIECE >> 20).to_string())) }
+                let _ = body.proceed().await; let len = body.len;
+                let (status, v) = super::waiting::receive(&hub.cfg.home, param, len, &mut body).await;
+                return json(status, v)
+            }
             let lim = hub.setting(attach::KEY).await.unwrap_or_default();
             let len = body.len;
             // refuse a body that cannot fit before telling the client to send it (Upload.into.k: 413 before 100 Continue)

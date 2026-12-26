@@ -16,7 +16,7 @@ import { parseIds, parseParas } from "./live-paras";
 import { FocusView } from "./focus";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
-import { ComposerView, holdsParts, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
+import { ComposerView, holdsParts, tooMuch, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
 import { DraftStore } from "./drafts";
 import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
@@ -26,7 +26,12 @@ import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
 import { SentOnce } from "./sent-once";
-import { sendMessage as dispatchSendMessage, type SendImageAttachment, type SendVideoAttachment } from "./send-message";
+import {
+  discard, Outgoing, sendAgain, sendMessage as dispatchSendMessage, takeBack,
+  type OutgoingMessage, type SendMessageContext, type SendVideoAttachment, type WirePicture,
+} from "./send-message";
+import { base64Of } from "./image-upload";
+import { browserLine, PictureUpload, PictureUploads } from "./picture-uploads";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { SubViewPane } from "./sub-view";
 import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueStrip } from "./queue-strip";
@@ -1090,12 +1095,20 @@ function mountApp(): void {
       startReply({ id: entry.id, text: entry.text, role: entry.kind === "user" ? "user" : "assistant" });
     },
     onRetryLocal: (cid) => {
+      const m = outgoing.get(cid);
+      if (m) { void sendAgain(sending, m).then(() => flushOutbox()); return; }
       if (outbox.retry(cid)) {
         syncOutboxBubbles(selectedThreadId);
         void flushOutbox();
       }
     },
     onEditLocal: (cid) => {
+      const m = outgoing.get(cid);
+      if (m) {
+        if (takeBack(sending, m)) void flushOutbox();
+        else composer.showError("Send or clear what is in the box first, then press Edit again.");
+        return;
+      }
       const removed = outbox.remove(cid);
       if (removed && removed.thread === selectedThreadId) {
         composer.setDraft(draftWithEdit(composer.getDraft(), removed.text));
@@ -1106,6 +1119,13 @@ function mountApp(): void {
       syncOutboxBubbles(selectedThreadId);
     },
     onDismissLocal: (cid) => {
+      const m = outgoing.get(cid);
+      if (m) {
+        discard(sending, m);
+        for (const a of m.attachments) dropPicture(a);
+        void flushOutbox();
+        return;
+      }
       outbox.remove(cid);
       syncOutboxBubbles(selectedThreadId);
     },
@@ -1223,6 +1243,11 @@ function mountApp(): void {
     onSend: (text, attachments, videos) => {
       if (selectedThreadId) draftStore.clear(selectedThreadId);
       void sendMessage(text, attachments, videos);
+    },
+    onPicture: (a, here) => {
+      if (!here) { dropPicture(a); return; }
+      const thread = selectedThreadId;
+      if (thread) void a.ready?.then(() => { if (!takenOut.has(a)) sendUp(thread, a); });
     },
     onRunCommand: (text) => {
       if (selectedThreadId) draftStore.clear(selectedThreadId);
@@ -2995,7 +3020,7 @@ function mountApp(): void {
     void refreshQueue(threadId);
     if (cached) {
       seenByHub(threadId, cached.entries);
-      const merged = [...cached.entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), cached.entries)];
+      const merged = [...cached.entries, ...localBubbles(threadId, cached.entries)];
       chat.setThread(th, merged, Boolean(cached.olderCursor), cached.review, cached.unanswered);
       railItems = cached.rail;
       rail.setItems(cached.rail);
@@ -3090,7 +3115,7 @@ function mountApp(): void {
       const work = "work" in res ? parseWork(res.work) : (cached?.work ?? null);
       seenByHub(threadId, entries);
       threadCache.set(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
-      chat.setThread(th, [...entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), entries)], Boolean(olderCursor), review, unanswered);
+      chat.setThread(th, [...entries, ...localBubbles(threadId, entries)], Boolean(olderCursor), review, unanswered);
       chat.setParas(parseParas(res.paras));
       workStrip.set(threadId, work);
 
@@ -3156,7 +3181,7 @@ function mountApp(): void {
       rail: cached?.rail ?? [],
       hashes: cached?.hashes ?? {},
     });
-    chat.setThread(th, [...entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), entries)], Boolean(olderCursor), review, unanswered);
+    chat.setThread(th, [...entries, ...localBubbles(threadId, entries)], Boolean(olderCursor), review, unanswered);
 
     if (hub.hasFeature("reviewmode")) {
       void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
@@ -3288,7 +3313,7 @@ function mountApp(): void {
     );
   }
 
-  async function uploadAttachedFile(threadId: string, file: File, shown?: string): Promise<{ name: string; path: string }> {
+  async function uploadAttachedFile(threadId: string, file: File, shown?: string, signal?: AbortSignal): Promise<{ name: string; path: string }> {
     const key = Math.random().toString(16).slice(2, 10);
     // the composer's chip name (an unnamed pasted file has one of its own, e.g. document-1.pdf): the hub's chip and its kind come from it
     const name = shown || file.name || "video.mp4";
@@ -3297,6 +3322,7 @@ function mountApp(): void {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: file,
+      signal,
     });
     const j = await resp.json().catch(() => ({})) as { attached?: string; text?: string };
     if (!resp.ok || !j.attached) {
@@ -3307,13 +3333,110 @@ function mountApp(): void {
 
   const outbox = new WebOutbox(typeof window !== "undefined" ? window.localStorage : null);
   const sentOnce = new SentOnce(typeof window !== "undefined" ? window.localStorage : null);
+  for (const u of sentOnce.unfinished) draftStore.set(u.thread, draftStore.get(u.thread) ? draftWithEdit(draftStore.get(u.thread), u.text) : u.text);
+  const outgoing = new Outgoing();
+  const pictureOf = new WeakMap<PictureUpload, PendingAttachment>();
+  const takenOut = new WeakSet<PendingAttachment>();
+  const uploads = new PictureUploads(browserLine((fn) => hub.onState((state) => { if (state === "connected") fn(); })), (u) => {
+    const a = pictureOf.get(u);
+    if (!a) return;
+    composer.showProgress(a);
+    for (const m of outgoing.with(a)) noteOutgoing(m);
+  });
+  hub.onState((state) => { if (state === "connected") uploads.lineIsNew(); });
+
+  /** On its way to the hub, once; null for a hub that takes pictures inside the message only. */
+  function sendUp(thread: string, a: PendingAttachment): PictureUpload | null {
+    if (!a.up && a.blob && a.key && hub.hasFeature("attachPictures")) {
+      a.up = new PictureUpload(thread, a.key, a.name, a.mime, a.blob);
+      pictureOf.set(a.up, a);
+      uploads.add(a.up);
+      composer.showProgress(a);
+    }
+    return a.up ?? null;
+  }
+
+  /** Neither in a draft nor in a message any more. */
+  function dropPicture(a: PendingAttachment): void {
+    takenOut.add(a);
+    if (a.up) uploads.drop(a.up);
+    if (a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
+  }
+
+  async function picturesFor(m: OutgoingMessage, gone: boolean): Promise<WirePicture[]> {
+    const { signal } = m.stop;
+    const stopped = new Promise<void>((ok) => signal.addEventListener("abort", () => ok()));
+    await Promise.race([stopped, Promise.all(m.attachments.map((a) => a.ready))]);
+    if (signal.aborted) return [];
+    if (m.attachments.some((a) => !a.blob)) throw new Error("Could not read this picture. Try pasting a PNG.");
+    if (tooMuch(m.attachments)) throw new Error("Send these images in smaller groups.");
+    const ups = m.attachments.map((a) => sendUp(m.thread, a));
+    if (gone) for (const u of ups) if (u) uploads.again(u);
+    noteOutgoing(m);
+    await Promise.race([stopped, Promise.all(ups.map((u) => u?.settled()))]);
+    if (signal.aborted) return [];
+    const byKey = hub.hasFeature("attachPictures");
+    return Promise.all(m.attachments.map(async (a) => byKey && a.up?.state === "there" ? a.up.named
+      : { name: a.name, mime: a.mime, data: await base64Of(a.blob!) }));
+  }
+
+  function noteOutgoing(m: OutgoingMessage): void {
+    if (m.entry.localState !== "uploading") return;
+    const ups = m.attachments.flatMap((a) => a.up ?? []);
+    const size = ups.reduce((n, u) => n + u.blob.size, 0), sent = ups.reduce((n, u) => n + u.sent, 0);
+    m.entry.localNote = !isOutboxOnline() ? t("send.waiting.line", "Waiting for the connection…")
+      : sent < size ? t("send.uploading", "Uploading… {pct}%", { pct: Math.floor(100 * sent / size) })
+      : t("native.thread.sending", "Sending…");
+    if (m.thread === selectedThreadId) chat.setLocalNote(m.entry.id, m.entry.localNote);
+  }
+
+  /** Until there is a connection to ask the hub again on. A hub without `attachPictures` is not asked twice. */
+  async function tryAgain(signal: AbortSignal): Promise<boolean> {
+    if (!hub.hasFeature("attachPictures")) return false;
+    await new Promise((ok) => window.setTimeout(ok, 1_000));
+    if (!isOutboxOnline() && !signal.aborted) {
+      await new Promise<void>((ok) => {
+        const done = () => { off(); signal.removeEventListener("abort", done); ok(); };
+        const off = hub.onState(() => { if (isOutboxOnline()) window.setTimeout(done, 0); });
+        signal.addEventListener("abort", done);
+      });
+    }
+    return !signal.aborted;
+  }
+
+  /** The last pictures this page sent are shown from here and not brought back from the hub. */
+  const ownPictures = new Map<string, string>();
+  function keepPictures(m: OutgoingMessage, entry: EntryItem): void {
+    const pictures = (entry.attachments ?? []).filter((x) => x.id && x.mime?.startsWith("image/"));
+    if (pictures.length !== m.attachments.length) return;
+    m.attachments.forEach((a, i) => {
+      const id = pictures[i].id!;
+      if (!a.blob || ownPictures.has(id)) return;
+      const url = URL.createObjectURL(a.blob);
+      ownPictures.set(id, url);
+      chat.ownPicture(id, url);
+    });
+    for (const [id, url] of ownPictures) {
+      if (ownPictures.size <= 16) break;
+      URL.revokeObjectURL(url);
+      ownPictures.delete(id);
+    }
+  }
+
+  function localBubbles(threadId: string, entries: readonly EntryItem[]): EntryItem[] {
+    const words = outbox.bubbleEntries(threadId, isOutboxOnline(), entries);
+    if (outgoing.last(threadId)) for (const e of words) if (e.localState === "queued") e.localWhy = t("send.after.pictures", "Goes after the pictures");
+    return [...outgoing.bubbles(threadId, entries), ...words];
+  }
   let outboxFlushing = false;
 
   /** Entries the hub has: what waited for a sign of them is over. A message that came after its error takes the error and its unchanged draft along. */
   function seenByHub(threadId: string, entries: readonly EntryItem[]): void {
     outbox.ackSeen(threadId, entries);
+    for (const { m, entry } of outgoing.among(threadId, entries)) keepPictures(m, entry);
     for (const s of sentOnce.arrived(threadId, entries)) {
       const here = threadId === selectedThreadId;
+      if (outgoing.remove(s.clientId) && here) chat.removeEntry(`local-${s.clientId}`);
       if (here) composer.clearError();
       if (here ? composer.holds(s.text, s.parts) : draftStore.get(threadId).trim() === s.text && holdsParts(draftStore.getAttachments(threadId), s.parts)) {
         draftStore.clear(threadId);
@@ -3332,7 +3455,7 @@ function mountApp(): void {
   function syncOutboxBubbles(threadId: string | null, scrollToBottom = false): void {
     if (!threadId || threadId !== selectedThreadId) return;
     const cached = threadCache.get(threadId)?.entries ?? [];
-    chat.syncLocalEntries(outbox.bubbleEntries(threadId, isOutboxOnline(), cached), scrollToBottom);
+    chat.syncLocalEntries(localBubbles(threadId, cached), scrollToBottom);
   }
 
   async function flushOutbox(): Promise<void> {
@@ -3340,7 +3463,7 @@ function mountApp(): void {
     outboxFlushing = true;
     try {
       while (isOutboxOnline()) {
-        const it = outbox.next();
+        const it = outbox.next((thread) => outgoing.last(thread) !== undefined);
         if (!it) break;
         outbox.markInFlight(it.clientId);
         syncOutboxBubbles(it.thread);
@@ -3374,38 +3497,50 @@ function mountApp(): void {
     }
   }
 
-  async function sendMessage(
-    text: string,
-    attachments: SendImageAttachment[] = [],
-    videos: SendVideoAttachment[] = [],
-  ): Promise<void> {
-    await dispatchSendMessage(
-      {
-        getSelectedThreadId: () => selectedThreadId,
-        getThreadGen: () => threadGen,
-        getReplying: () => replying,
-        setReplying: (r) => startReply(r),
-        hasReplyFeature: () => hub.hasFeature("reply"),
-        makeClientId,
-        sent: sentOnce,
-        replyLine,
-        queuePlainText: (item) => {
-          outbox.push(item);
-          syncOutboxBubbles(item.thread, true);
-          void flushOutbox();
-        },
-        upsertEntry: (entry) => chat.upsertEntry(entry),
-        removeEntry: (id) => chat.removeEntry(id),
-        uploadAttachedFile,
-        rpc: (method, params) => hub.rpc(method, params),
-        refreshQueue: (threadId) => { void refreshQueue(threadId); },
-        composer,
-        showSendError,
-      },
-      text,
-      attachments,
-      videos,
-    );
+  const sending: SendMessageContext = {
+    getSelectedThreadId: () => selectedThreadId,
+    getThreadGen: () => threadGen,
+    getReplying: () => replying,
+    setReplying: (r) => startReply(r),
+    hasReplyFeature: () => hub.hasFeature("reply"),
+    makeClientId,
+    sent: sentOnce,
+    outgoing,
+    replyLine,
+    queuePlainText: (item) => {
+      outbox.push(item);
+      syncOutboxBubbles(item.thread, true);
+      void flushOutbox();
+    },
+    upsertEntry: (entry) => {
+      const m = entry.localState === "uploading" && entry.clientId ? outgoing.get(entry.clientId) : undefined;
+      if (m) { noteOutgoing(m); entry = { ...m.entry }; }
+      chat.upsertEntry(entry);
+    },
+    removeEntry: (id) => chat.removeEntry(id),
+    uploadAttachedFile,
+    pictures: picturesFor,
+    tryAgain,
+    delivered: (m, entry) => {
+      if (entry) keepPictures(m, entry);
+      for (const a of m.attachments) if (a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
+    },
+    rpc: (method, params) => hub.rpc(method, params),
+    refreshQueue: (threadId) => { void refreshQueue(threadId); },
+    composer,
+    restoreElsewhere: (thread, text, attachments) => {
+      if (draftStore.get(thread) || draftStore.getAttachments(thread).length) return false;
+      draftStore.set(thread, text);
+      if (draftStore.get(thread) !== (text.trim() ? text : "")) return false; // too long to keep
+      draftStore.setAttachments(thread, attachments);
+      return true;
+    },
+    showSendError,
+  };
+
+  async function sendMessage(text: string, attachments: PendingAttachment[] = [], videos: SendVideoAttachment[] = []): Promise<void> {
+    await dispatchSendMessage(sending, text, attachments, videos);
+    void flushOutbox(); // words written after the pictures waited for them
   }
 
   async function runSlashCommand(text: string): Promise<void> {

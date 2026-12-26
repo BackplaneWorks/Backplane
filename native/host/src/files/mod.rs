@@ -5,6 +5,7 @@ pub mod explore;
 pub mod export10;
 pub mod attach;
 pub mod attach_http;
+pub mod waiting;
 pub(crate) mod room_images;
 pub mod blob;
 pub mod blobsmall;

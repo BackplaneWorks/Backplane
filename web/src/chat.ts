@@ -161,8 +161,10 @@ export interface EntryItem {
   folds?: boolean;
   at: number;
   clientId?: string;
-  localState?: "sending" | "queued" | "failed";
+  localState?: "uploading" | "sending" | "queued" | "failed";
   localWhy?: string;
+  /** "uploading": how far it is. */
+  localNote?: string;
   live?: boolean;
   queued?: boolean;
   agentOnly?: boolean;
@@ -1328,11 +1330,25 @@ export class ChatView {
   /** Replace all local outbox entries (`local-*`) while preserving real hub entries and scroll position. */
   public syncLocalEntries(locals: EntryItem[], scrollToBottom = false): void {
     const atBottom = scrollToBottom || this.isNearBottom();
-    const real = this.entries.filter((e) => !e.id.startsWith("local-") || e.attachments?.length);
+    const real = this.entries.filter((e) => !e.id.startsWith("local-"));
     const localIds = new Set(locals.map((l) => l.id));
     const kept = real.filter((e) => !localIds.has(e.id));
     this.entries = [...kept, ...locals];
     this.renderEntries(atBottom);
+  }
+
+  /** A message still on its way: how far it is, without drawing its pictures again. */
+  public setLocalNote(entryId: string, note: string): void {
+    const entry = this.entries.find((e) => e.id === entryId);
+    if (!entry || entry.localState !== "uploading") return;
+    entry.localNote = note;
+    const el = this.rowCache.get(entryId)?.el.querySelector<HTMLElement>(".bp-entry-time");
+    if (el) el.textContent = note;
+  }
+
+  /** The address of a picture this page sent itself, so it is not brought back from the hub. */
+  public ownPicture(id: string, url: string): void {
+    this.pictures.own("attachment:" + id, url);
   }
 
   /** Scroll to a message (a reply's quote) and flash it; false when it is not loaded. */
@@ -1593,7 +1609,7 @@ export class ChatView {
         retryBtn.addEventListener("click", () => this.cb.onRetryLocal?.(cid));
         localActs.push(retryBtn);
       }
-      if ((localState === "failed" || localState === "queued") && cid) {
+      if (localState !== "sending" && cid) {
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "bp-entry-act";
@@ -1615,9 +1631,9 @@ export class ChatView {
           : t("send.failed", "Not sent");
       } else if (localState === "queued") {
         timeEl.classList.add("is-queued");
-        timeEl.textContent = t("send.queued.retrying", "Queued — retrying");
+        timeEl.textContent = entry.localWhy || t("send.queued.retrying", "Queued — retrying");
       } else {
-        timeEl.textContent = t("native.thread.sending", "Sending…");
+        timeEl.textContent = entry.localNote || t("native.thread.sending", "Sending…");
       }
       foot.append(...localActs, timeEl);
     } else if (isUser) {
