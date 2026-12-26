@@ -1123,7 +1123,55 @@ const QUIET: [(&str, &str); 3] = [("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NO
 pub async fn plain(cwd: &str, cmd: &str, args: &[&str]) -> Ran { if copy_refused() { return Ran { code: 126, out: format!("refused: {cmd} on a copy of a log") } } proc(cmd, args, cwd, &QUIET).await }
 
 /// GhRun.push (git push and ls-remote): as the user's git has it set up, refused on a copied log. (Its several-accounts retry is GhRun.try, not ported.)
-pub async fn push(cwd: &str, args: &[&str]) -> Ran { plain(cwd, "git", args).await }
+/// It ends when nothing moves any more (`idle_env`), and says that in plain words.
+pub async fn push(cwd: &str, args: &[&str]) -> Ran {
+    if copy_refused() { return plain(cwd, "git", args).await }
+    let idle = idle_env(cwd, None).await;
+    let env: Vec<(&str, &str)> = QUIET.iter().copied().chain(idle.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+    let mut r = proc("git", args, cwd, &env).await;
+    if r.code != 0 { if let Some(plain) = no_answer(&r.out) { r.out = plain.into() } }
+    r
+}
+/// How long an ssh connection may stand still, in seconds: ssh asks the server three times in that time (its own ServerAliveCountMax), and one
+/// that is busy answers.
+const IDLE_S: u32 = if cfg!(test) { 3 } else { 60 };
+/// The same for http, where a server that checks a big push for long says nothing git counts: 60 s would cut off a push that works.
+const SILENT_S: u32 = if cfg!(test) { 3 } else { 300 };
+/// What makes git give up on a server where nothing moves any more: never a limit on the whole, a big push over a slow line goes through.
+/// Only added to what the person set (their environment, their git's configuration, their ssh's), never in place of it.
+/// `ssh`: the caller's own ssh command, which takes the place of theirs.
+pub async fn idle_env(cwd: &str, ssh: Option<&str>) -> Vec<(&'static str, String)> { idle_env_in(cwd, ssh, |k| std::env::var(k).ok()).await }
+async fn idle_env_in(cwd: &str, ssh: Option<&str>, var: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let set = |k: &str| var(k).filter(|v| !v.is_empty());
+    let conf = proc_ro("git", &["config", "-z", "--get-regexp", r"^(http\.(.*\.)?lowspeed(limit|time)|core\.sshcommand|ssh\.variant)$"], cwd, &[]).await;
+    if conf.code > 1 { return vec![] } // not read: what they set is not known
+    let conf: Vec<(&str, &str)> = conf.out.split('\0').filter_map(|e| e.split_once('\n')).collect();
+    let mut env = vec![];
+    if set("GIT_HTTP_LOW_SPEED_LIMIT").is_none() && set("GIT_HTTP_LOW_SPEED_TIME").is_none() && !conf.iter().any(|(k, _)| k.starts_with("http.")) {
+        env.extend([("GIT_HTTP_LOW_SPEED_LIMIT", "1".to_string()), ("GIT_HTTP_LOW_SPEED_TIME", SILENT_S.to_string())]);
+    }
+    let theirs = ssh.map(str::to_string).or_else(|| set("GIT_SSH_COMMAND")).or_else(|| conf.iter().rev().find(|(k, _)| *k == "core.sshcommand").map(|(_, v)| v.to_string()));
+    let variant = set("GIT_SSH_VARIANT").is_some() || conf.iter().any(|(k, _)| *k == "ssh.variant");
+    let ssh = match theirs { Some(c) => c, None if set("GIT_SSH").is_some() => return env, None => "ssh".into() };
+    if !variant { if let Some(c) = idle_ssh(&ssh) { env.extend([("GIT_SSH_COMMAND", c), ("GIT_SSH_VARIANT", "ssh".to_string())]); } }
+    env
+}
+/// The ssh command `ssh` with the options its owner has not set, None when it is not plainly OpenSSH's. ssh itself says what is set, for the
+/// host git asks for (`-G`, which connects to nothing): an option given here would win over their ~/.ssh/config.
+fn idle_ssh(ssh: &str) -> Option<String> {
+    let name = ssh.split_whitespace().next()?.trim_matches(['"', '\'']).rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    if !matches!(name.as_str(), "ssh" | "ssh.exe") { return None }
+    Some(format!("bp_ssh() {{ c=$({ssh} -G \"$@\" 2>/dev/null </dev/null); o=; case \"$c\" in *'connecttimeout none'*) o='-o ConnectTimeout={}';; esac; \
+case \"$c\" in *'serveraliveinterval 0'*) o=\"$o -o ServerAliveInterval={}\";; esac; {ssh} $o \"$@\"; }}; bp_ssh", IDLE_S / 2, IDLE_S / 3))
+}
+/// A push that ended because the server did not answer: curl's words and ssh's, neither is translated. Any other failure stays as git said it.
+fn no_answer(out: &str) -> Option<&'static str> {
+    if out.contains("Operation too slow") || (out.contains("Timeout, server") && out.contains("not responding")) {
+        Some("The server stopped answering, so git stopped waiting. Nothing is lost: your commits are still in this project. Try again when the connection works.")
+    } else if out.contains("ssh: connect to host") && out.contains("timed out") || out.contains("Connection timed out during banner exchange") {
+        Some("The server could not be reached. Nothing is lost: your commits are still in this project. Try again when the connection works.")
+    } else { None }
+}
 
 /// Ask Git for both identities before changing the real index; discards the resolved values on success.
 pub(crate) async fn check_commit_identity(cwd: &str) -> Result<(), String> {
@@ -1156,8 +1204,8 @@ async fn step_push(cwd: &str) -> Result<String, String> {
     label("push", async {
         let b = branch(cwd).await?;
         let up = run(cwd, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).await;
-        if up.code == 0 { seq(plain(cwd, "git", &["push"]).await, false)?; Ok(format!("push: {b}")) }
-        else { seq(plain(cwd, "git", &["push", "-u", "origin", &b]).await, false)?; Ok(format!("push: {b} -> origin/{b}")) }
+        if up.code == 0 { seq(push(cwd, &["push"]).await, false)?; Ok(format!("push: {b}")) }
+        else { seq(push(cwd, &["push", "-u", "origin", &b]).await, false)?; Ok(format!("push: {b} -> origin/{b}")) }
     }.await)
 }
 async fn step_pr(cwd: &str, title: &str, body: &str) -> Result<String, String> {
@@ -1665,6 +1713,92 @@ mod tests {
             .output()
             .unwrap();
         assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("stacked_actions_pr_probe ... ok"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    /// A server on this machine: `f` gets each request's first line and its connection.
+    fn server(f: impl Fn(&str, &mut std::net::TcpStream) + Send + Sync + 'static) -> String {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://127.0.0.1:{}/r", l.local_addr().unwrap().port()); let f = std::sync::Arc::new(f);
+        std::thread::spawn(move || for c in l.incoming().flatten() {
+            let f = f.clone();
+            std::thread::spawn(move || { let mut c = c; let mut r = BufReader::new(c.try_clone().unwrap()); let mut first = String::new(); let _ = r.read_line(&mut first);
+                let mut l = String::new(); while r.read_line(&mut l).is_ok_and(|n| n > 2) { l.clear() } f(&first, &mut c) });
+        });
+        at
+    }
+    async fn repo_at(name: &str, origin: &str) -> crate::plat::tmp::TempStr {
+        let d = tmp(name); g(&d, &["init", "-q", "-b", "main"]).await; std::fs::write(format!("{d}/a"), "a").unwrap();
+        g(&d, &["add", "-A"]).await; g(&d, &["commit", "-qm", "i"]).await; g(&d, &["remote", "add", "origin", origin]).await; d
+    }
+    /// A push to a server that takes the connection and says nothing ends, and the person reads that nothing is lost.
+    #[tokio::test] async fn a_push_ends_when_the_server_says_nothing() {
+        let at = server(|_, _| std::thread::sleep(std::time::Duration::from_secs(60)));
+        let d = repo_at("idlehang", &at).await; let t = std::time::Instant::now();
+        let r = act(&d, "push", "", "", "").await;
+        assert_eq!(r, "error: push: The server stopped answering, so git stopped waiting. Nothing is lost: your commits are still in this project. Try again when the connection works.");
+        assert!(t.elapsed().as_secs() < 40, "{:?}", t.elapsed());
+    }
+    /// One that is slow but sends a byte now and then is waited for, longer than a connection may stand still.
+    #[tokio::test] async fn a_slow_server_that_moves_is_waited_for() {
+        use std::io::Write;
+        let at = server(|first, c| {
+            let body = format!("{}\trefs/heads/main\n", "a".repeat(40));
+            if !first.contains("/info/refs") { let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); return }
+            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+            for b in body.bytes() { std::thread::sleep(std::time::Duration::from_millis(130)); if c.write_all(&[b]).is_err() { return } }
+        });
+        let d = repo_at("idleslow", &at).await; let t = std::time::Instant::now();
+        let r = push(&d, &["ls-remote", "origin"]).await;
+        assert!(r.code == 0 && r.out.contains("refs/heads/main"), "{} {}", r.code, r.out);
+        assert!(t.elapsed().as_secs() >= 2 * SILENT_S as u64, "{:?}", t.elapsed());
+    }
+    /// One that asks for a password is refused at once in git's own words, as before.
+    #[tokio::test] async fn a_password_is_not_waited_for() {
+        use std::io::Write;
+        let at = server(|_, c| { let _ = c.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); });
+        let d = repo_at("idlepass", &at).await; g(&d, &["config", "credential.helper", ""]).await;
+        let r = act(&d, "push", "", "", "").await;
+        assert!(r.starts_with("error: push: ") && r.contains("Username") && !r.contains("Nothing is lost"), "{r}");
+    }
+    #[tokio::test] async fn what_the_person_set_for_a_slow_server_stays() {
+        let d = repo_at("idleown", "http://127.0.0.1:1/r").await;
+        let http = |e: Vec<(&str, String)>| e.iter().any(|(k, _)| k.starts_with("GIT_HTTP"));
+        assert!(http(idle_env(&d, None).await));
+        for key in ["http.lowSpeedLimit", "http.lowSpeedTime", "http.https://example.invalid/.lowSpeedTime"] {
+            g(&d, &["config", key, "900"]).await; assert!(!http(idle_env(&d, None).await), "{key}"); g(&d, &["config", "--unset", key]).await;
+        }
+        let ssh = |e: Vec<(&str, String)>| e.into_iter().find(|(k, _)| *k == "GIT_SSH_COMMAND").map(|(_, v)| v);
+        g(&d, &["config", "core.sshCommand", "ssh -i '/k/my key'"]).await;
+        assert!(ssh(idle_env(&d, None).await).unwrap().contains("ssh -i '/k/my key' $o \"$@\""));
+        // a program that is not plainly OpenSSH may not know its options
+        for c in ["plink -batch", "/opt/bin/my-ssh-wrapper"] { g(&d, &["config", "core.sshCommand", c]).await; assert_eq!(ssh(idle_env(&d, None).await), None, "{c}"); }
+        g(&d, &["config", "core.sshCommand", "ssh"]).await; g(&d, &["config", "ssh.variant", "simple"]).await; assert_eq!(ssh(idle_env(&d, None).await), None);
+        // their environment, which git puts before the configuration
+        g(&d, &["config", "--unset", "ssh.variant"]).await; g(&d, &["config", "core.sshCommand", "ssh -i conf"]).await;
+        let with = |k: &'static str, v: &'static str| idle_env_in(&d, None, move |x| (x == k).then(|| v.to_string()));
+        for k in ["GIT_HTTP_LOW_SPEED_LIMIT", "GIT_HTTP_LOW_SPEED_TIME"] { assert!(!http(with(k, "9").await), "{k}"); }
+        let own = ssh(with("GIT_SSH_COMMAND", "ssh -i env").await).unwrap(); assert!(own.contains("ssh -i env $o") && !own.contains("conf"), "{own}");
+        assert_eq!(ssh(with("GIT_SSH_COMMAND", "my-wrapper").await), None); assert_eq!(ssh(with("GIT_SSH_VARIANT", "plink").await), None);
+        g(&d, &["config", "--unset", "core.sshCommand"]).await; assert_eq!(ssh(with("GIT_SSH", "/opt/bin/x").await), None);
+    }
+    /// ssh is given only what its owner has not set for that host, after their own options, and a push through it works.
+    #[cfg(unix)] #[tokio::test] async fn ssh_gets_only_what_is_not_set() {
+        use crate::plat::fs::PermissionsExt;
+        let up = tmp("idlebare"); g(&up, &["init", "-q", "--bare", "-b", "main"]).await;
+        let d = repo_at("idlessh", &format!("ssh://host.invalid{up}")).await; let bin = tmp("idlebin"); let ssh = format!("{bin}/ssh");
+        g(&d, &["config", "core.sshCommand", &format!("'{ssh}' -i mine")]).await;
+        for (said, added) in [("connecttimeout none\nserveraliveinterval 0", "-o ConnectTimeout=1 -o ServerAliveInterval=1 "), ("connecttimeout none\nserveraliveinterval 7", "-o ConnectTimeout=1 "), ("connecttimeout 9\nserveraliveinterval 0", "-o ServerAliveInterval=1 "), ("connecttimeout 9\nserveraliveinterval 7", "")] {
+            std::fs::write(&ssh, format!("#!/bin/sh\ncase \" $* \" in *' -G '*) printf '{said}\\n'; exit 0;; esac\necho \"$*\" > '{bin}/args'\nfor a in \"$@\"; do c=$a; done\nexec sh -c \"$c\"\n")).unwrap();
+            std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let r = push(&d, &["push", "origin", "main"]).await; assert_eq!(r.code, 0, "{}", r.out);
+            let args = std::fs::read_to_string(format!("{bin}/args")).unwrap(); let want = format!("-i mine {added}");
+            assert!(args.starts_with(&want) && !args[want.len()..].contains("ConnectTimeout") && !args[want.len()..].contains("ServerAlive"), "{said:?}: {args}");
+        }
+    }
+    #[test] fn only_a_server_that_did_not_answer_is_put_in_plain_words() {
+        for (out, plain) in [("error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds\nfatal: the remote end hung up unexpectedly", "stopped answering"),
+            ("Timeout, server example.com not responding.\r\nfatal: Could not read from remote repository.", "stopped answering"),
+            ("ssh: connect to host example.com port 22: Connection timed out\nfatal: Could not read from remote repository.", "could not be reached")] { assert!(no_answer(out).is_some_and(|s| s.contains(plain)), "{out}") }
+        for out in ["! [rejected] main -> main (fetch first)", "remote: error: hook timed out", "git@example.com: Permission denied (publickey).", ""] { assert_eq!(no_answer(out), None, "{out}") }
     }
     #[tokio::test] async fn stacked_actions_pr_probe() {
         let Ok(d) = std::env::var("BP_STACKED_PR_DIR") else { return };
