@@ -17,7 +17,7 @@ use crate::fab;
 use crate::files::kicad::findings::{self as fd, Finding};
 use crate::hub::Hub;
 use serde_json::{json, Value};
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
 pub const FILE: &str = ".backplane/design-review.json";
 /// The sources a deterministic run fills, in the order they are listed.
@@ -215,18 +215,45 @@ fn against_board(cli: &str, pcb: &str, tmp: &Path, kept: &Path) -> Result<fresh:
     r
 }
 
+/// The longest a review waits for the parts service, counted from the review's start and for all parts together. The checks run meanwhile.
+const PARTS_WAIT: Duration = Duration::from_secs(20);
+/// How long to wait for the stock lookups: up to `PARTS_WAIT` after `from`, and as long as the checks beside it run (`done` turns true).
+pub struct PartsWait { from: Instant, done: tokio::sync::watch::Receiver<bool> }
+/// The BOM's lines looked up that have no answer: still being checked, or their lookup failed (a part the fab does not have is an answer, and
+/// a parts search the person turned off is not a failure).
+fn unanswered(bom: &Value) -> usize {
+    bom["lines"].as_array().into_iter().flatten().filter(|l| match l["stock"]["status"].as_str() {
+        Some("checking") => true,
+        Some("unknown") => !matches!(l["stock"]["why"].as_str(), None | Some("not in the fab's stock" | "the parts search is turned off")),
+        _ => false,
+    }).count()
+}
 /// The project's BOM lines as lane D's BOM publishes them (`mgmt.bom.<digest>`): asked for here whether or not a panel shows it (its
-/// watch), waited for up to `secs` while its stock lookups are still being checked; without a published BOM, the lines read from the saved
-/// schematic (MPNs need no lookup). Never the parts service from here.
-pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, secs: u64) -> Vec<Value> {
-    use crate::files::kicad::{bompanel, mgmt::{self, Panel}};
+/// watch), and with `wait` waited for while its stock lookups are still being checked, less long when the service gives no sign
+/// (`parts::no_answer`); without a published BOM, the lines read from the saved schematic (MPNs need no lookup). Never the parts service
+/// from here: its lookups go on by themselves, and what they bring later is kept for the next review.
+pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, wait: Option<PartsWait>) -> Vec<Value> {
+    use crate::files::kicad::{bompanel, mgmt::{self, Panel}, parts};
     let key = mgmt::data_key("bom", pro);
     let read = |hub: &Arc<Hub>| hub.info_now()[key.as_str()].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok());
     bompanel::BomPanel.watch(hub, pro);
     bompanel::refresh(hub, pro).await; // the lines of the files on disk now: its own look comes twice a second
-    for _ in 0..(secs * 2) {
-        if let Some(v) = read(hub) { if v["checking"].as_u64().unwrap_or(0) == 0 { break } }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    if let Some(PartsWait { from, mut done }) = wait {
+        let asked = Instant::now();
+        loop {
+            let bom = read(hub);
+            let why = if bom.as_ref().is_some_and(|v| v["checking"].as_u64().unwrap_or(0) == 0) { Some("the calls failed") }
+                else if from.elapsed() >= PARTS_WAIT { Some("the time was up") }
+                else { bom.as_ref().and_then(|_| parts::no_answer(asked)) };
+            let ended = *done.borrow_and_update();
+            let checking = bom.as_ref().map_or(true, |v| v["checking"].as_u64().unwrap_or(0) > 0);
+            if let (Some(why), true) = (why, ended || !checking) {
+                let n = bom.as_ref().map_or(0, unanswered);
+                if n > 0 { eprintln!("review: the parts service left {n} of {} BOM lines without an answer after {:.1} s: {why}", bom.as_ref().map_or(0, |v| v["lookups"].as_u64().unwrap_or(0)), from.elapsed().as_secs_f32()) }
+                break
+            }
+            tokio::select! { _ = tokio::time::sleep(Duration::from_millis(500)) => {} _ = done.changed(), if !ended => {} }
+        }
     }
     if let Some(v) = read(hub) { if let Some(ls) = v["lines"].as_array() { return ls.clone() } }
     let (p, sch) = (pro.to_string(), bompanel::sch_of(pro));
@@ -451,13 +478,13 @@ struct Gathered { findings: Vec<Finding>, skipped: Vec<String>, not_run: Option<
 /// Its fingerprint, findings and DRC and ERC revisions are of the same files: when they changed meanwhile it runs once more, and when they
 /// changed again it is kept with no fingerprint, so nothing takes it for the design's review (`current`, order_review).
 pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, String> {
-    let t0 = crate::hub::now_ms();
+    let (t0, from) = (crate::hub::now_ms(), Instant::now());
     let pro = crate::files::kicad::project::read(&root.to_string_lossy()).pro;
     let failed = |_| "the review failed".to_string();
     let r = root.to_path_buf(); let mut before = tokio::task::spawn_blocking(move || on_disk(&r)).await.map_err(failed)?;
     let mut again = true;
     let (g, fp, same) = loop {
-        let g = gather(hub, root, &pro, scope).await?;
+        let g = gather(hub, root, &pro, scope, from).await?;
         let r = root.to_path_buf(); let (fp, after) = tokio::task::spawn_blocking(move || (crate::settings::order::fingerprint(&r), on_disk(&r))).await.map_err(failed)?;
         let same = before == after && rev_is(&g.rev, &after.revs);
         if same || !std::mem::take(&mut again) { break (g, fp, same) }
@@ -485,36 +512,54 @@ pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, Stri
     }
     Ok(v)
 }
-/// One pass over the design's sources, for `run`.
-async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str) -> Result<Gathered, String> {
-    let bom_lines: Vec<Value> = if pro.is_empty() { vec![] } else { bom_lines(hub, pro, if scope == "save" { 0 } else { 20 }).await };
-    let (home, r) = (hub.cfg.home.clone(), root.to_path_buf());
-    let for_order = scope == "order";
-    let (mut fs, mut skipped): (Vec<Finding>, Vec<String>) = tokio::task::spawn_blocking(move || run_files(&home, &r, &bom_lines, for_order)).await.map_err(|_| "the review failed".to_string())?;
-    let mut rev = Value::Null; let mut not_run = (scope != "save").then(Vec::new);
-    if !pro.is_empty() {
-        if scope == "save" {
+/// One pass over the design's sources, for `run`, which began at `from`. The parts are asked for at once and the checks run meanwhile, so a
+/// slow parts service costs only what is left after them; the checks that read files follow once the parts' lines are there.
+async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str, from: Instant) -> Result<Gathered, String> {
+    let for_order = scope == "order"; let save = scope == "save";
+    let (ended, done) = tokio::sync::watch::channel(false);
+    let files = async {
+        let lines: Vec<Value> = if pro.is_empty() { vec![] } else { bom_lines(hub, pro, (!save).then_some(PartsWait { from, done })).await };
+        let (home, r) = (hub.cfg.home.clone(), root.to_path_buf());
+        tokio::task::spawn_blocking(move || run_files(&home, &r, &lines, for_order)).await.map_err(|_| "the review failed".to_string())
+    };
+    if save {
+        let (mut fs, mut skipped) = files.await?;
+        if !pro.is_empty() {
             skipped.push("DRC and ERC: run beside the design (the Checks panel); a full review waits for them fresh".into());
             let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
             let (g, gs) = stockdrc::check(hub, pro, &pcb, None, false).await; fs.extend(g); skipped.extend(gs);
         }
-        else {
-            let Checked { findings: d, skipped: s, not_run: n, rev: r } = drc_erc(hub, pro).await; not_run = Some(n);
-            // the runtime's DRC is compared only when it ran fresh (a DRC skipped is said in `s`)
-            let drc_fresh = !s.iter().any(|x| x.starts_with("DRC")) && !r["drc"].is_null();
-            let own: Vec<Finding> = d.iter().filter(|f| f.source == "drc").cloned().collect();
-            let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
-            let (g, gs) = stockdrc::check(hub, pro, &pcb, drc_fresh.then_some(&own[..]), true).await;
-            let mut d = d; d.extend(g); d.extend(fs); fs = d; skipped.extend(s); skipped.extend(gs); rev = r;
-            let (o, s) = outputs_fresh(hub, root, for_order).await; fs.extend(o); skipped.extend(s);
-            skipped.retain(|x| !x.starts_with("Outputs against the board: a fresh export"));
-        }
+        let (iso_fs, iso_skip, iso) = outputs_iso(hub, root, false).await;
+        fs.extend(iso_fs); skipped.extend(iso_skip);
+        skipped.push("Agent-judged checks (datasheets against footprints): on demand and before an order".into());
+        return Ok(Gathered { findings: fs, skipped, not_run: None, rev: Value::Null, iso })
     }
-    let (iso_fs, iso_skip, iso_json) = outputs_iso(hub, root, scope != "save").await;
-    fs.extend(iso_fs);
-    skipped.extend(iso_skip);
-    if scope == "save" { skipped.push("Agent-judged checks (datasheets against footprints): on demand and before an order".into()) }
-    Ok(Gathered { findings: fs, skipped, not_run, rev, iso: iso_json })
+    let checks = async {
+        let run = if pro.is_empty() { None } else {
+            let c = drc_erc(hub, pro).await;
+            // the runtime's DRC is compared only when it ran fresh (a DRC skipped is said in its `skipped`)
+            let drc_fresh = !c.skipped.iter().any(|x| x.starts_with("DRC")) && !c.rev["drc"].is_null();
+            let own: Vec<Finding> = c.findings.iter().filter(|f| f.source == "drc").cloned().collect();
+            let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
+            let stock = stockdrc::check(hub, pro, &pcb, drc_fresh.then_some(&own[..]), true).await;
+            Some((c, stock, outputs_fresh(hub, root, for_order).await))
+        };
+        let iso = outputs_iso(hub, root, true).await;
+        ended.send_replace(true);
+        (run, iso)
+    };
+    // listed in one order whichever ended first: DRC and ERC, the second DRC, the files' checks, the outputs
+    let (files, (run, (iso_fs, iso_skip, iso))) = tokio::join!(files, checks);
+    let (mut fs, mut skipped) = files?;
+    let (mut rev, mut not_run) = (Value::Null, vec![]);
+    if let Some((c, (g, gs), (o, os))) = run {
+        let mut d = c.findings; d.extend(g); d.extend(fs); d.extend(o); fs = d;
+        skipped.extend(c.skipped); skipped.extend(gs); skipped.extend(os);
+        skipped.retain(|x| !x.starts_with("Outputs against the board: a fresh export"));
+        rev = c.rev; not_run = c.not_run;
+    }
+    fs.extend(iso_fs); skipped.extend(iso_skip);
+    Ok(Gathered { findings: fs, skipped, not_run: Some(not_run), rev, iso })
 }
 /// The run's sources in the one Checks list (lane E's, kicad/checkrun.rs): each source's findings, labelled, with the run's when, scope
 /// and what that source could not check. DRC and ERC are E's own and are not set from here.
