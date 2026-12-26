@@ -256,6 +256,14 @@ pub struct State {
     /// (`RoomPosted`, live `RoomSet` metadata updates, and live-swarm-member turns/messages/asks/work).
     #[serde(skip)]
     pub non_swarm_sidebar_rev: u64,
+    /// Per-project sidebar revision bumped on single-project non-swarm thread/setting mutations
+    /// so `present::sections` can keep unchanged projects cached across single-project updates.
+    #[serde(skip)]
+    pub proj_sidebar_rev: FastMap<std::sync::Arc<str>, u64>,
+    /// Global sidebar revision bumped on any cross-project mutation (project add/remove/rename,
+    /// groups, folders, fold/pin/visit/wait/swept/attention, rooms, bots, runs, or unknown targets).
+    #[serde(skip)]
+    pub proj_sidebar_global_rev: u64,
     /// Monotonic counter bumped on events that can affect non-swarm fields of `present.unified.projects`
     /// (immune to live-swarm churn, assistant messages, and `sections`-only settings).
     #[serde(skip)]
@@ -922,6 +930,7 @@ impl State {
         self.plan_rev = self.plan_rev.wrapping_add(1);
         self.tree_rev = self.tree_rev.wrapping_add(1);
         self.non_swarm_sidebar_rev = self.non_swarm_sidebar_rev.wrapping_add(1);
+        self.proj_sidebar_global_rev = self.proj_sidebar_global_rev.wrapping_add(1);
         self.projects_non_swarm_rev = self.projects_non_swarm_rev.wrapping_add(1);
         self.ref_rev = self.ref_rev.wrapping_add(1);
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
@@ -1036,6 +1045,34 @@ impl State {
     #[inline]
     pub fn usage_proj_rev(&self, pid: &str) -> u64 {
         self.usage_proj_revs.get(pid).copied().unwrap_or(0)
+    }
+    #[inline]
+    pub fn proj_sidebar_rev(&self, pid: &str) -> u64 {
+        self.proj_sidebar_rev.get(pid).copied().unwrap_or(0)
+    }
+    #[inline]
+    fn bump_proj_sidebar(&mut self, pid: &str) {
+        if pid.is_empty() {
+            self.proj_sidebar_global_rev = self.proj_sidebar_global_rev.wrapping_add(1);
+            return;
+        }
+        if let Some(v) = self.proj_sidebar_rev.get_mut(pid) {
+            *v = v.wrapping_add(1);
+        } else {
+            self.proj_sidebar_rev.insert(std::sync::Arc::from(pid), 1);
+        }
+    }
+    #[inline]
+    fn bump_proj_sidebar_global(&mut self) {
+        self.proj_sidebar_global_rev = self.proj_sidebar_global_rev.wrapping_add(1);
+    }
+    #[inline]
+    fn bump_proj_sidebar_for_thread(&mut self, tid: &str) {
+        if let Some(pid) = self.threads.get(tid).map(|t| t.project.clone()).filter(|p| !p.is_empty()) {
+            self.bump_proj_sidebar(&pid);
+        } else {
+            self.bump_proj_sidebar_global();
+        }
     }
     fn bump_usage_proj(&mut self, pid: &str) {
         if pid.is_empty() { return; }
@@ -1307,22 +1344,24 @@ impl State {
             let member_running = self.threads.get(tid).is_some_and(|t| t.turn == Turn::Running);
             Some((room, live, mon, jsig, member_owns, member_running))
         });
-        match self.pebble.on_setting(k, v) {
-            pebble::BitSync::None => {}
+        let secret_sync_threads: Option<(Option<String>, Option<String>)> = match self.pebble.on_setting(k, v) {
+            pebble::BitSync::None => None,
             pebble::BitSync::One(tid, bit, on) => {
                 self.set_thread_bit(tid, bit, on);
+                None
             }
             pebble::BitSync::Secret { old, new } => {
-                if let Some(old_th) = old {
-                    let on = self.pebble.has_secret_ask(&old_th);
-                    self.set_thread_bit(&old_th, PB_SECRET_ASK, on);
+                if let Some(ref old_th) = old {
+                    let on = self.pebble.has_secret_ask(old_th);
+                    self.set_thread_bit(old_th, PB_SECRET_ASK, on);
                 }
-                if let Some(new_th) = new {
-                    let on = self.pebble.has_secret_ask(&new_th);
-                    self.set_thread_bit(&new_th, PB_SECRET_ASK, on);
+                if let Some(ref new_th) = new {
+                    let on = self.pebble.has_secret_ask(new_th);
+                    self.set_thread_bit(new_th, PB_SECRET_ASK, on);
                 }
+                Some((old, new))
             }
-        }
+        };
         let mail_private_th = k.strip_prefix("mail.private.owner.");
         let mut mail_private_already_hidden = false;
         let autosettle_tid = k.strip_prefix("autosettle.output.").or_else(|| k.strip_prefix("autosettle.read."));
@@ -1394,6 +1433,11 @@ impl State {
         } else if mail_private_th.is_some() && !mail_private_already_hidden {
             self.plan_rev = self.plan_rev.wrapping_add(1);
         }
+        if let Some(tid) = k.strip_prefix("todos.").filter(|r| !r.starts_with("base.") && !r.starts_with("visible.")) {
+            if !self.swarm_of.contains_key(tid) {
+                self.bump_proj_sidebar_for_thread(tid);
+            }
+        }
         if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
             let swarm_only_setting = k.starts_with("room.")
@@ -1404,6 +1448,50 @@ impl State {
                 || pb_bool_change.is_some_and(|(tid, _)| self.swarm_of.contains_key(tid));
             if !swarm_only_setting {
                 self.non_swarm_sidebar_rev = self.non_swarm_sidebar_rev.wrapping_add(1);
+                if let Some(tid) = liveness_tid
+                    .or_else(|| pb_bool_change.map(|(t, _)| t))
+                    .or(work_tid)
+                    .or(summary_tid)
+                    .or(autosettle_tid)
+                    .or_else(|| k.strip_prefix("todos."))
+                    .or_else(|| k.strip_prefix("order.state."))
+                {
+                    self.bump_proj_sidebar_for_thread(tid);
+                } else if let Some((old_th, new_th)) = secret_sync_threads {
+                    let mut bumped = false;
+                    if let Some(ref th) = old_th {
+                        self.bump_proj_sidebar_for_thread(th);
+                        bumped = true;
+                    }
+                    if let Some(ref th) = new_th {
+                        self.bump_proj_sidebar_for_thread(th);
+                        bumped = true;
+                    }
+                    if !bumped {
+                        self.bump_proj_sidebar_global();
+                    }
+                } else if let Some(child) = thread_parent_tid {
+                    self.bump_proj_sidebar_for_thread(child);
+                    if let Some(ref old_p) = old_thread_parent {
+                        if !old_p.is_empty() && old_p != v {
+                            self.bump_proj_sidebar_for_thread(old_p);
+                        }
+                    }
+                    if !v.is_empty() {
+                        self.bump_proj_sidebar_for_thread(v);
+                    }
+                } else if let Some(pid) = k.strip_prefix("project.pick.")
+                    .or_else(|| k.strip_prefix("project.icon."))
+                    .or_else(|| k.strip_prefix("project.color."))
+                {
+                    if self.projects.contains_key(pid) {
+                        self.bump_proj_sidebar(pid);
+                    } else {
+                        self.bump_proj_sidebar_global();
+                    }
+                } else {
+                    self.bump_proj_sidebar_global();
+                }
             }
             let projects_ignored_setting = swarm_only_setting
                 || k.starts_with("sidebar.visit.")
@@ -1671,6 +1759,21 @@ impl State {
         } else {
             None
         };
+        let pre_ask_thread = if kind == "AskClosed" {
+            s(e, "id").and_then(|aid| self.asks.get(aid).map(|(tid, _)| tid.clone()))
+        } else {
+            None
+        };
+        let pre_thread_project = if kind == "ThreadProjectSet" {
+            s(e, "id").or_else(|| s(e, "thread")).and_then(|tid| self.threads.get(tid).map(|t| t.project.clone()))
+        } else {
+            None
+        };
+        let pre_task_threads = if kind == "TaskStateSet" {
+            s(e, "task").and_then(|tk| self.tasks.get(tk).map(|(p, c, _, _)| (p.clone(), c.clone())))
+        } else {
+            None
+        };
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
         match self.fold(kind, e) {
             Some(sidebar_skip) => {
@@ -1713,6 +1816,70 @@ impl State {
                     };
                     if !swarm_only_event {
                         self.non_swarm_sidebar_rev = self.non_swarm_sidebar_rev.wrapping_add(1);
+                        match kind {
+                            "ThreadCreated" | "ThreadRenamed" | "ThreadArchived" | "ThreadDeleted"
+                            | "ThreadSettled" | "ThreadUnsettled" | "ThreadPinned"
+                            | "ThreadSnoozed" | "ThreadUnsnoozed" | "ThreadOrdered" | "ThreadParentSet"
+                            | "TurnChanged" | "MessagePosted" | "PendingChanged" | "AskOpened"
+                            | "TurnQueued" | "QueueTaken" | "QueueRemoved" | "QueueTakenOne"
+                            | "ProviderSet" | "ModesSet" => {
+                                let tid = e.get("thread").and_then(Value::as_str)
+                                    .filter(|t| !t.is_empty())
+                                    .or_else(|| e.get("id").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                self.bump_proj_sidebar_for_thread(tid);
+                            }
+                            "AskClosed" => {
+                                if let Some(ref tid) = pre_ask_thread {
+                                    self.bump_proj_sidebar_for_thread(tid);
+                                } else if let Some(tid) = e.get("thread").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                                    self.bump_proj_sidebar_for_thread(tid);
+                                } else {
+                                    self.bump_proj_sidebar_global();
+                                }
+                            }
+                            "ThreadProjectSet" => {
+                                let tid = e.get("id").and_then(Value::as_str)
+                                    .filter(|t| !t.is_empty())
+                                    .or_else(|| e.get("thread").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                if let Some(ref old_p) = pre_thread_project {
+                                    if !old_p.is_empty() {
+                                        self.bump_proj_sidebar(old_p);
+                                    } else {
+                                        self.bump_proj_sidebar_global();
+                                    }
+                                } else {
+                                    self.bump_proj_sidebar_global();
+                                }
+                                self.bump_proj_sidebar_for_thread(tid);
+                            }
+                            "TaskDelegated" => {
+                                let parent = e.get("parent").and_then(Value::as_str).unwrap_or("");
+                                let child = e.get("child").and_then(Value::as_str).unwrap_or("");
+                                if parent.is_empty() && child.is_empty() {
+                                    self.bump_proj_sidebar_global();
+                                } else {
+                                    if !parent.is_empty() { self.bump_proj_sidebar_for_thread(parent); }
+                                    if !child.is_empty() { self.bump_proj_sidebar_for_thread(child); }
+                                }
+                            }
+                            "TaskStateSet" => {
+                                if let Some((ref parent, ref child)) = pre_task_threads {
+                                    if parent.is_empty() && child.is_empty() {
+                                        self.bump_proj_sidebar_global();
+                                    } else {
+                                        if !parent.is_empty() { self.bump_proj_sidebar_for_thread(parent); }
+                                        if !child.is_empty() { self.bump_proj_sidebar_for_thread(child); }
+                                    }
+                                } else {
+                                    self.bump_proj_sidebar_global();
+                                }
+                            }
+                            _ => {
+                                self.bump_proj_sidebar_global();
+                            }
+                        }
                         let is_non_user_msg = kind == "MessagePosted"
                             && e.get("role").and_then(Value::as_str) != Some("user");
                         if !is_non_user_msg {
