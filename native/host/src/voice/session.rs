@@ -21,6 +21,7 @@ const UPLOAD_GRACE: Duration = Duration::from_secs(3);
 const STOP_HARD: Duration = Duration::from_secs(15);
 /// A helper told to stop has this long to finish its last words.
 const STOP_LIMIT: Duration = Duration::from_secs(20);
+const BUSY: &str = "already listening: stop the other dictation first";
 const PIECE_MAX: u64 = 4 << 20;
 /// Always-on was turned on with this hub's microphone: it opens after the first look, not before.
 const NOT_LOOKED: &str = "it is not known yet what to pause for";
@@ -109,6 +110,13 @@ impl Voice {
     fn view(&self, thread: &str) -> Value { self.with(thread, |d| d.view()) }
     fn tell(&self, hub: &Hub, client: u64, thread: &str) { hub.push(client, frame(thread, "view", json!({"view": self.view(thread)}))); }
     fn fail(&self, hub: &Hub, client: u64, thread: &str, why: &str) -> Value { self.with(thread, |d| { d.idle(); d.err = why.to_string(); }); self.tell(hub, client, thread); json!({"path": ""}) }
+    /// A start refused because another one listens: the client that asked is told, and the session that runs keeps its state, also in the same thread.
+    fn busy(&self, hub: &Hub, client: u64, thread: &str) -> Value {
+        let live = self.st.lock().unwrap().live.as_ref().map(|l| (l.client, l.thread == thread));
+        if let Some((_, false)) = live { return self.fail(hub, client, thread, BUSY) }
+        let mut d = self.with(thread, |d| d.clone()); if live.is_none_or(|l| l.0 != client) { d.idle() } d.err = BUSY.into();
+        hub.push(client, frame(thread, "view", json!({"view": d.view()}))); json!({"path": ""})
+    }
     /// Closes the helper's stdin: for a microphone session that is the stop, for an upload the end of the audio.
     fn close_audio(&self, id: u64) { let mut g = self.st.lock().unwrap(); if let Some(l) = g.live.as_mut().filter(|l| l.id == id) { l.audio = None; l.stopped.get_or_insert_with(|| self.clock.now()); } }
 
@@ -119,17 +127,24 @@ impl Voice {
             // no thread open: Bub's chat
             if thread.is_empty() { thread = bub_thread(hub).await.unwrap_or_default() }
             if thread.is_empty() { return json!({"path": "", "error": "no thread to dictate into: open one, or set up Bub"}) }
+        }
+        let live = self.st.lock().unwrap().live.as_ref().map(|l| l.client == client && !l.always); let taken = live.is_some();
+        // the hub's own start of always-on (`again`) found that a session runs already: nobody asked, so nobody is told, and a client does not take that for the end of its new session
+        if taken && p["looked"] == true { return json!({"path": ""}) }
+        // refused, nothing changes: always-on stays whose it is. Only for the client's own dictation it is noted, and starts after that
+        if taken && !(always && live == Some(true)) { return self.busy(hub, client, &thread) }
+        if always {
             let first = !upload && p["looked"] != true;
             let watch = { let mut g = self.st.lock().unwrap(); let a = g.always.get_or_insert_with(|| Always { client, params: Value::Null, typed: None, paused: String::new(), off: false, focused: true, watching: false });
                 a.client = client; a.params = json!({"thread": thread, "always": true, "src": s(p, "src"), "looked": true}); a.off = false; a.typed = first.then(|| (p["draft"].clone(), p["caret"].clone())); if first { a.paused = NOT_LOOKED.into() } !std::mem::replace(&mut a.watching, true) };
             if watch { let (v, h) = (self.clone(), hub.clone()); let w: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move { v.watch(h).await }); tokio::spawn(w); }
             if upload { blind(hub, s(p, "blind")).await }
-            if first { self.wake.notify_one(); return json!({"path": ""}) }
+            if first { self.wake.notify_one(); return if taken { self.busy(hub, client, &thread) } else { json!({"path": ""}) } }
             if !self.st.lock().unwrap().always.as_ref().map_or(true, |a| a.paused.is_empty()) { self.tell(hub, client, &thread); return json!({"path": ""}) }
         }
         let draft = s(p, "draft"); let caret = p["caret"].as_u64().map_or(words::len(draft), |c| c as usize);
+        if taken { return self.busy(hub, client, &thread) }
         self.with(&thread, |d| d.err.clear());
-        if self.st.lock().unwrap().live.is_some() { return self.fail(hub, client, &thread, "already listening: stop the other dictation first") }
         if crate::copy::on() { return self.fail(hub, client, &thread, COPY_NO) }
         let pr = prefs(hub).await; let model = pr.get("voice.model").cloned().unwrap_or_default();
         let engine = engine_of(pr.get("voice.engine").map_or("auto", String::as_str), ready(&home, &model));
