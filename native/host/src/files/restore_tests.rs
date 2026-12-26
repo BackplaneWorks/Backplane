@@ -170,3 +170,49 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
     for (p, mark) in [("grows.bin", "grown"), ("held.bin", "then"), ("untracked.bin", "mine"), ("a.enc", "filtered"), ("later.bin", "later"), ("way/in.bin", "in"), ("deep", "deep")] { assert!(is(&d.join(p), mark), "{p}") }
     assert_eq!((fs::read_to_string(d.join("a.txt")).unwrap(), d.join("gone.txt").exists(), d.join("new/new.txt").exists()), ("one\n".into(), true, false), "the rest is restored"); assert!(!left(&d));
 }
+
+/// "Revert to turn" (git.rs `checkpoint_revert`) stops as cleanly: the person committed a new text of the filtered file, or removed it, since.
+#[tokio::test] async fn a_revert_to_a_turn_is_whole_or_changes_nothing() {
+    for required in [true, false] {
+        let (d, top) = filtered("revert-same", required).await; git::checkpoint_capture(&top, "t", 0).await.unwrap(); let was = disk(&d); a_turn(&d);
+        assert_eq!(git::checkpoint_revert(&top, "t", 0).await, ""); assert_eq!(disk(&d), was); assert!(!left(&d));
+        for gone in [false, true] {
+            a_turn(&d); if gone { git(&d, &["rm", "-qf", "a.enc"]); } else {
+                put(&d, "a.enc", "a longer secret\n"); fs::OpenOptions::new().write(true).open(d.join("a.enc")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap(); git(&d, &["add", "a.enc"]);
+            }
+            git(&d, &["commit", "-qm", "mine"]); let was = disk(&d); let e = git::checkpoint_revert(&top, "t", 0).await;
+            assert!(e.starts_with("error: a.enc (filter \"enc\") changed since") && e.ends_with("No file was changed."), "required {required}, gone {gone}: {e}"); assert_eq!(disk(&d), was);
+            put(&d, "a.txt", "one\n"); put(&d, "gone.txt", "back\n"); let _ = fs::remove_dir_all(d.join("new"));
+        }
+    }
+}
+/// A turn's checkpoint says which filtered files it holds as they were on disk, as a snapshot does: those are reverted, others never.
+#[tokio::test] async fn a_revert_writes_a_filtered_file_only_when_the_checkpoint_lists_it() {
+    let (d, top) = filtered("revert-exact", false).await; put(&d, "sub/b.enc", "exact\r\n"); let was = disk(&d); let r = git::checkpoint_ref("t", 0);
+    git::checkpoint_capture(&d.join("sub").to_string_lossy(), "t", 0).await.unwrap(); assert_eq!(listed(&d, &r).into_iter().map(|x| x.0).collect::<Vec<_>>(), ["sub/b.enc"], "also when taken in a folder of the project");
+    assert_eq!(message(&d, &r).lines().next(), Some("backplane checkpoint t turn 0")); a_turn(&d); put(&d, "sub/b.enc", "the turn's\n"); assert_eq!(git::checkpoint_revert(&top, "t", 0).await, ""); assert_eq!(disk(&d), was); assert!(!left(&d));
+    // both kinds changed: refused as a whole
+    a_turn(&d); put(&d, "sub/b.enc", "y\n"); put(&d, "a.enc", "x\n"); let now = disk(&d); let e = git::checkpoint_revert(&top, "t", 0).await;
+    assert!(e.starts_with("error: a.enc (filter \"enc\") changed since") && e.ends_with("No file was changed."), "{e}"); assert_eq!(disk(&d), now);
+    // a checkpoint from before the list
+    let o = Command::new("git").arg("-C").arg(&*d).args(["commit-tree", "-m", "backplane checkpoint t turn 0", &format!("{r}^{{tree}}")]).envs(AUTHOR).output().unwrap(); git(&d, &["update-ref", &r, String::from_utf8_lossy(&o.stdout).trim()]);
+    let e = git::checkpoint_revert(&top, "t", 0).await; assert!(e.contains("from before the update") && e.ends_with("No file was changed."), "{e}"); assert_eq!(disk(&d), now);
+    // without the filter: as before
+    git(&d, &["config", "--unset", "filter.enc.clean"]); git(&d, &["config", "--unset", "filter.enc.smudge"]); git::checkpoint_capture(&top, "t", 1).await.unwrap(); assert_eq!(message(&d, &git::checkpoint_ref("t", 1)), "backplane checkpoint t turn 1");
+}
+/// The same project and turn twice: one reverted, one with the git command a revert ran before.
+#[tokio::test] async fn a_revert_of_an_ordinary_repository_gives_the_same_bytes_as_before() {
+    let d = crate::plat::tmp::dir("revert-plain"); let mut got = vec![];
+    for n in ["now", "before"] {
+        let d = d.join(n); fs::create_dir(&d).unwrap(); git(&d, &["init", "-q", "-b", "main"]);
+        for (p, t) in [(".gitattributes", "*.crlf text eol=crlf\n"), (".gitignore", "*.log\n"), ("a.txt", "one\n"), ("same.txt", "s\n"), ("t.crlf", "a\r\nb\r\n"), ("dir/deep/x", "x\n"), ("to-dir", "file\n"), ("to-file/x", "x\n"), ("ünï/f g", "n\n")] { put(&d, p, t) }
+        git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]); let top = top_of(&d.to_string_lossy()).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap();
+        put(&d, "a.txt", "two\n"); fs::remove_dir_all(d.join("dir")).unwrap(); fs::remove_file(d.join("to-dir")).unwrap(); put(&d, "to-dir/y", "y\n"); fs::remove_dir_all(d.join("to-file")).unwrap(); put(&d, "to-file", "f\n"); put(&d, "new/one", "1\n"); put(&d, "new/kept.log", "ignored\n"); put(&d, "t.crlf", "c\r\n"); fs::remove_file(d.join("ünï/f g")).unwrap();
+        if n == "now" { assert_eq!(git::checkpoint_revert(&top, "t", 0).await, "") } else {
+            let idx = d.join(".git/old").to_string_lossy().into_owned(); fs::copy(d.join(".git/index"), &idx).unwrap(); ok(g(&top, Some(&idx), &["add", "-A"]).await, "add").unwrap();
+            ok(g(&top, Some(&idx), &["read-tree", "-u", "--reset", &format!("{}^{{tree}}", git::checkpoint_ref("t", 0))]).await, "read-tree").unwrap();
+        }
+        got.push(disk(&d));
+    }
+    assert_eq!(got[0], got[1]);
+}

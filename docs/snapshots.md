@@ -110,6 +110,9 @@ it with this line and the same tree; the branch never gets the line. A changed f
 blob and the file as it is now is held the same way. Otherwise nothing is restored, and the message names the file and says why. A snapshot from
 before this line existed is refused in the same way when such a file changed.
 
+"Revert to turn" puts a turn's checkpoint back by the same steps and the same rule; the checkpoint's own message has the line. It writes only what
+differs, has no limit of 50 MB, and never writes a file the checkout leaves out (skip-worktree).
+
 A file over 50 MB is in no snapshot as it is on disk, so a restore never replaces or removes one. It is named: `Left as they are, over 50 MB
 each: ...`. The rest is restored.
 
