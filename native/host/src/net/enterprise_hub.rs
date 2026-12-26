@@ -2719,6 +2719,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// For what comes by itself when the code is right: only a fault waits this long, however slow the box.
+    const STUCK: Duration = Duration::from_secs(60);
     #[cfg(unix)]
     use crate::plat::fs::PermissionsExt;
     use tokio::io::AsyncReadExt;
@@ -3035,7 +3037,7 @@ mod tests {
             .unwrap();
         assert_eq!(cb_st, 200);
 
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(STUCK, async {
             loop {
                 if sh.st.lock().unwrap().signed_in {
                     break;
@@ -3129,7 +3131,7 @@ mod tests {
         assert_eq!(out["vmId"], vm_id);
         std::env::remove_var("BP_ENT_RELAY_BIN");
 
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(STUCK, async {
             loop {
                 if args_log.exists() && std::fs::metadata(&args_log).unwrap().len() > 0 {
                     break;
