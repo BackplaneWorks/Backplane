@@ -237,7 +237,7 @@ impl View {
         let m=request["m"].as_str().unwrap_or("").to_string();
         *announce=tiles.is_some();*dock=tiles.map(|t|(request["id"].as_u64().unwrap_or(0),t));
         if follows(&m,&request["p"]) {self.follow.asked=Some(std::time::Instant::now());}
-        with_kept(&m,request);
+        with_kept(&m,request);with_places(request);
     }
     /// the session key the composer's text goes under: the thread on show (a bot's target shows its chat thread), else the target
     fn draft_key(&self)->String {self.session["sel"].as_str().filter(|s|!s.is_empty()).or(self.target["id"].as_str()).unwrap_or("").to_string()}
@@ -695,6 +695,58 @@ impl View {
             server.await.unwrap();
         });
     }
+    /// The page's own watch (a Mech part's), one in a view's reply, and one in a reply whose picture cannot be read: all ask for places.
+    #[test] fn every_watch_asks_for_equal_parts_once() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let tok = TempToken::new("watch-places");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let ws_url = format!("ws://127.0.0.1:{port}");
+            let srv_hub = format!("http://127.0.0.1:{port}");
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.send(Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into())).await.unwrap();
+                let cmd = |id: u64, m: &str| json!([{"type":"send","hub":srv_hub,"text":json!({"id":id,"m":m,"p":{"kind":"3d","path":"a.step"}}).to_string()}]);
+                let mut asked = vec![];
+                while asked.len() < 3 {
+                    let Some(req) = next_req(&mut ws).await else { break };
+                    match req["m"].as_str().unwrap_or("") {
+                        "view.open" => ws.send(view_reply(&req, &srv_hub, json!({"phase":"open"}))).await.unwrap(),
+                        "view.action" => {
+                            let p = &req["p"];
+                            let msg = json!({"t":"reply","id":req["id"],"ok":true,"result":{"version":1,"hub":srv_hub,"generation":"1","epoch":"e1","requestRevision":p["requestRevision"],"target":p["target"],"viewId":"v1",
+                                "cmds":cmd(42, "kicad.watch"),"viewDelta":{"version":1,"token":p["requestRevision"].to_string(),"base":"evicted-base","ops":[]}}});
+                            ws.send(Message::Text(msg.to_string().into())).await.unwrap();
+                        }
+                        "view.update" => {
+                            let Message::Text(t) = view_reply(&req, &srv_hub, json!({"phase":"after"})) else { panic!() };
+                            let mut r: Value = serde_json::from_str(&t).unwrap(); r["result"]["cmds"] = cmd(43, "kicad.watch.set");
+                            ws.send(Message::Text(r.to_string().into())).await.unwrap();
+                        }
+                        m if m.starts_with("kicad.watch") => asked.push((m.to_string(), req["p"]["places"].clone())),
+                        _ => assert!(req["p"].get("places").is_none(), "{req}"),
+                    }
+                }
+                asked
+            });
+            let mut cfg = test_config();
+            cfg.hub = ws_url;
+            cfg.token_file = tok.0.clone();
+            let mut v = View::fresh(&cfg);
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(32);
+            let (ev_tx, ev_rx) = async_channel::unbounded();
+            let mut queued = VecDeque::new();
+            let sess = tokio::spawn(async move { session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await });
+            assert_eq!(next_picture(&ev_rx).await["shown"]["phase"], "open");
+            cmd_tx.send(Command::Rpc("kicad.watch".into(), crate::screens::settings::Secret(json!({"kind":"3d","path":"a.step"})), "watch")).await.unwrap();
+            cmd_tx.send(Command::Send("go".into())).await.unwrap(); // i18n-ok: test
+            let asked = tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
+            assert_eq!(asked, [("kicad.watch".to_string(), json!(true)), ("kicad.watch".to_string(), json!(true)), ("kicad.watch.set".to_string(), json!(true))]);
+            drop(cmd_tx); let _ = sess.await.unwrap();
+        });
+    }
     /// The page on show is followed again on every new connection: the session goes out without the marks of the one that ended (@view.at is what the hub goes by).
     #[test] fn a_new_connection_does_not_say_it_follows_what_the_last_one_did() {
         let mut v = View::fresh(&test_config());
@@ -731,6 +783,7 @@ impl View {
         assert!(!v.follow(&mut set(), true, Some(&thread), &mut dock, &mut announce));
         assert!(dock.is_none() && !announce && v.follow.asked.is_none(), "nothing is said to be on its way"); // i18n-ok: test
         let Held { mut request, tiles, .. } = v.follow.due(Some(old), now(), &here).unwrap(); v.followed(&mut request, tiles, &mut dock, &mut announce);
+        assert_eq!(request["p"]["places"], true, "one that waited asks for equal parts once too"); // i18n-ok: test
         assert!(announce && v.follow.asked.is_some()); let (id, told) = dock.clone().unwrap(); assert_eq!((id, &told["thread"], &told["tiles"]), (7, &json!("t1"), &json!({"a":["0|/p|"]})));
         for page in ["", "0|/q|"] { v.follow(&mut set(), true, Some(&thread), &mut dock, &mut announce); assert_eq!(v.follow.due(Some(now()), now(), &at(page)), None); assert!(v.follow.held.is_none(), "another page or none: for good"); } // i18n-ok: test
         // the list or a thread without a page over it: nobody looks, nothing is asked; back on it, or on a thread that shows the same drawing, it is
@@ -1023,6 +1076,11 @@ async fn failover(config:&Config,cfg:&Config,on_home:Option<&str>,down:Duration,
     let o=crate::pairing::http_of(&ws);let up=tokio::task::spawn_blocking(move||crate::pairing::answers(&o)).await.unwrap_or(false);
     crate::hubs::on_home(&main,&key,false,down,up,false).then(||Some((key,ws,cred)))
 }
+/// Every watch this window sends, its own or the hub's to pass on, says that the window puts a 3D model's equal parts at their places
+/// itself (viewers/solid.rs unfolds them): each watch says it anew.
+fn with_places(request: &mut Value) {
+    if matches!(request["m"].as_str(), Some("kicad.watch" | "kicad.watch.set")) && let Some(p) = request["p"].as_object_mut() { p.insert("places".into(), json!(true)); }
+}
 /// A watch set can stream its initial frames before its RPC reply. Announce the
 /// requested source keys after the picture and replace them with the hub's table
 /// on acknowledgment. Only the latest watch on this connection owns that reply.
@@ -1099,7 +1157,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
             if let Command::Sleep(s)=&command {anyhow::bail!("net_sleep:{s}");}
             if let Command::SwitchHub(ws,token_file,paired)=command {wait_view.clear();return Ok(SessionEnd::Switch(ws,token_file,paired));}
             prof_only!{if let Some((name,awaits))=crate::devprof::interaction_of(&command){crate::devprof::sent(name,awaits);}}
-            let request=match command {
+            let mut request=match command {
                 Command::Sleep(_)|Command::SwitchHub(..)=>unreachable!(),
                 Command::PdfPage { id, generation, hub, params } => {
                     if generation != pdf_generation || hub != v.hub { continue }
@@ -1131,6 +1189,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 Command::Page(value)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Page(value));}continue;}v.request("view.action",json!({"action":"native-sidebar-page","value":value}))},
                 Command::Action(action,value)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Action(action,value));}continue;}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}v.request("view.action",json!({"action":action,"value":value}))},
             };
+            with_places(&mut request);
             sink.send(Message::Binary(wire::encode(&request).into())).await?;
         },
         frame=source.next()=>{

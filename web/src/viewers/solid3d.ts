@@ -510,15 +510,17 @@ export class Solid3DViewer {
     // 1. Bare/full solid mesh frame
     if (map.mesh instanceof Uint8Array && typeof map.n === "number" && !map.part) {
       this.activeKey = key;
-      this.lastMeshId = fnv1a64Hex(map.mesh);
+      const same = map.same instanceof Uint8Array ? new Uint8Array(map.same) : undefined; // its equal parts, written once
+      this.lastMeshId = same && typeof map.id === "string" ? map.id : fnv1a64Hex(map.mesh);
       this.clearParts();
       this.cbs.onStatus?.("Building 3D model…");
       const meshCopy = new Uint8Array(map.mesh);
       const facesCopy = map.faces instanceof Uint8Array ? new Uint8Array(map.faces) : undefined;
       const transfers: Transferable[] = [meshCopy.buffer];
       if (facesCopy) transfers.push(facesCopy.buffer);
+      if (same) transfers.push(same.buffer);
       this.worker?.postMessage(
-        { id: this.nextJobId++, kind: "solid", key, n: map.n, mesh: meshCopy, faces: facesCopy },
+        { id: this.nextJobId++, kind: "solid", key, n: map.n, mesh: meshCopy, faces: facesCopy, same },
         transfers
       );
       return;

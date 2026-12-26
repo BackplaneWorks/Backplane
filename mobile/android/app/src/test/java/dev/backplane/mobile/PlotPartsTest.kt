@@ -65,4 +65,27 @@ class PlotPartsTest {
         val m = PlotMesh.decodePart((o["n"] as Long).toInt(), o["mesh"] as ByteArray, o["at"] as ByteArray)
         assertEquals(3, m.colors.size)
     }
+
+    // A STEP's streamed frame as the hub sends it: three equal boxes once with their three places, and the same three written out.
+    private val placed = "qQFkcGxvdBgfZTJ8L2J8ZHBhcnRlc3RlcDFhbgxkbWVzaFivg5DoBAAAoAYA1wSfBgDYBAAAAACgBgDXBAAAAJ8GAJAD2ASgBgAAnwYA1wQAAADYBKAGANcEnwYAAKAGAADYBACPAwCfBpADAAAAAACgBo8DAAAAAJ8GAJAD1wSgBgAAnwaP" +
+        "AwAAAJADAKAGjwMAnwYAAKAGAJADAJ8GjwPYBAAA1wQAAJADAAAA2AQAjwMAAACQA9cEoAaPAwAAANgEAACQA9cEAI8D2AQAkAMAAGJhdFiQAACAPwAAAIAAAAAAAAAAAAAAAIAAAIA/AAAAgAAAAIAAAAAAAAAAgAAAgD8AAAAAZjp+P2bv" +
+        "xT2Krog9AAB6RPVLyr0To34/36bwPAAAAICzI4K9zX4SvYpRfz8AAAAAWvB4P2xHQj4l7wo+AAD6RDj4Sr6AkXo/TLBUPQAAAIDly/u98nyevcBIfT8AAAAAZHJlZnOAZGRvbmUDZWZhY2VzRgICAgICAg=="
+    private val flat = "qQFkcGxvdBgfZTJ8L2J8ZHBhcnRlc3RlcDFhbhgkZG1lc2hZAgqDkOgEAACgBgDXBJ8GANgEAAAAAKAGANcEAAAAnwYAkAPYBKAGAACfBgDXBAAAANgEoAYA1wSfBgAAoAYAANgEAI8DAJ8GkAMAAAAAAKAGjwMAAAAAnwYAkAPXBKAGAACf" +
+        "Bo8DAAAAkAMAoAaPAwCfBgAAoAYAkAMAnwaPA9gEAADXBAAAkAMAAADYBACPAwAAAJAD1wSgBo8DAAAA2AQAAJAD1wQAjwPYBACQAwAAAPYMGAFv6wSHBjrUBBUANhieBjnVBBY1FZ0GAPwDxATuBTMXnQY50wQWAG7sBIgGbesEhwY0GJ4G" +
+        "ADrUBBXBAxCDBo4DJxkANBieBosDKBo1F50GAIgD4wSaBjMXnQaNAygaAMIDD4QGwQMQgwY2Fp4GANgCPbcG0wL8BAQ50wQWAI4DJxk61AQVjQMoGgCIA+MEmgaLAyYaOtYEFQDSAvsEA9EC/AQEjAMnGQD6DDoU3QH1BOkFcswELQBsKpgG" +
+        "ccsELmsplwYA5ASmBLgFbSmXBm/JBDAA3gH0BOgF3QHzBOcFbCiWBgByzAQt8QMm5QWEA08xAG4qmAaFA1AyaymXBgCAA/EElAZrJ5UGhQNOMADyAyXmBfEDJuUFbCqYBgCaAnfHBpMCmgUCccsELgCGA00vcMoEL4MDUDIAgAPxBJQGhQNQ" +
+        "MnLMBC0AlAKbBQOTApwFBIYDTzFiYXRYMAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAGRyZWZzgGRkb25lA2VmYWNlc1ICAgICAgICAgICAgICAgICAgI="
+
+    @Test fun aStepsEqualSolidsStandWhereTheFlatFrameHasThem() {
+        @Suppress("UNCHECKED_CAST") fun read(s: String) = Cbor.decode(java.util.Base64.getDecoder().decode(s)) as Map<String, Any?>
+        fun mesh(o: Map<String, Any?>) = PlotMesh.decodePart((o["n"] as Long).toInt(), o["mesh"] as ByteArray, o["at"] as ByteArray)
+        val (a, b) = read(placed) to read(flat)
+        assertEquals("12 triangles, 144 bytes", "${a["n"]} triangles, ${(a["at"] as ByteArray).size} bytes")
+        assertEquals("36 triangles, 48 bytes", "${b["n"]} triangles, ${(b["at"] as ByteArray).size} bytes")
+        val (m, w) = mesh(a) to mesh(b)
+        assertEquals(108, m.colors.size)
+        assertEquals(w.colors.toList(), m.colors.toList())
+        // the flat frame's corners are rounded to 10 µm, so a placed one is within half of that
+        for (i in w.verts.indices) assertEquals("float $i", w.verts[i], m.verts[i], if (i % 6 < 3) 5.1f else 0.01f)
+    }
 }

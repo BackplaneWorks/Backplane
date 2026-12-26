@@ -31,30 +31,33 @@ pub struct TooBig;
 // JSON ----------------------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum J { Null, Flag(bool), Num(String), Str(String), Arr(Vec<J>), Obj(Vec<(String, J)>) }
+pub enum J { Null, Flag(bool), Num(String), Str(String), Arr(Vec<J>), Obj(Vec<(String, J)>),
+    /// a node's `matrix` as numbers at once: a model has one for every place of a repeated solid, and as texts they were most of the memory
+    Matrix(Vec<f32>) }
 static NULL: J = J::Null;
 
 enum Tok { Open(bool), Close, Colon, Comma, Str(String), Num(String), Word(String), Bad }
 
-fn lex(s: &str) -> Vec<Tok> {
+/// A JSON text's tokens, each given to `out` as it is read (all of them at once are many times the text), until `out` ends it.
+fn lex<E>(s: &str, mut out: impl FnMut(Tok) -> Result<(), E>) -> Result<(), E> {
     #[derive(PartialEq)]
     enum St { Idle, Str, Esc, Uni(u32, u32), Atom(bool), Bad }
-    let mut out = vec![]; let mut st = St::Idle; let mut acc = String::new();
-    fn atom(acc: &mut String, num: bool, out: &mut Vec<Tok>) { let t = std::mem::take(acc); out.push(if num { Tok::Num(t) } else { Tok::Word(t) }) }
+    let mut st = St::Idle; let mut acc = String::new();
+    fn atom(acc: &mut String, num: bool) -> Tok { let t = std::mem::take(acc); if num { Tok::Num(t) } else { Tok::Word(t) } }
     for c in s.chars() {
         // a finished atom's character is lexed from idle (Lex.atom.step)
         if let St::Atom(num) = st {
-            if matches!(c, '[' | '{' | ']' | '}' | '"' | ':' | ',') || (c as u32) <= 32 { atom(&mut acc, num, &mut out); st = St::Idle } else { acc.push(c); continue }
+            if matches!(c, '[' | '{' | ']' | '}' | '"' | ':' | ',') || (c as u32) <= 32 { out(atom(&mut acc, num))?; st = St::Idle } else { acc.push(c); continue }
         }
         match st {
             St::Bad => break,
             St::Idle => match c {
-                '[' => out.push(Tok::Open(false)), '{' => out.push(Tok::Open(true)), ']' | '}' => out.push(Tok::Close),
-                '"' => { acc.clear(); st = St::Str } ':' => out.push(Tok::Colon), ',' => out.push(Tok::Comma),
+                '[' => out(Tok::Open(false))?, '{' => out(Tok::Open(true))?, ']' | '}' => out(Tok::Close)?,
+                '"' => { acc.clear(); st = St::Str } ':' => out(Tok::Colon)?, ',' => out(Tok::Comma)?,
                 c if (c as u32) <= 32 => {}
                 c => { acc.clear(); acc.push(c); st = St::Atom(c == '-' || c.is_ascii_digit()) }
             },
-            St::Str => match c { '"' => { out.push(Tok::Str(std::mem::take(&mut acc))); st = St::Idle } '\\' => st = St::Esc, c => acc.push(c) },
+            St::Str => match c { '"' => { out(Tok::Str(std::mem::take(&mut acc)))?; st = St::Idle } '\\' => st = St::Esc, c => acc.push(c) },
             St::Esc => { st = St::Str; match c { 'u' => st = St::Uni(4, 0), 'n' => acc.push('\n'), 't' => acc.push('\t'), 'r' => acc.push('\r'), 'b' => acc.push('\u{8}'), 'f' => acc.push('\u{c}'), c => acc.push(c) } }
             St::Uni(left, code) => match c.to_digit(16) {
                 None => st = St::Bad,
@@ -63,8 +66,8 @@ fn lex(s: &str) -> Vec<Tok> {
             St::Atom(_) => unreachable!(),
         }
     }
-    match st { St::Idle => {} St::Atom(num) => atom(&mut acc, num, &mut out), _ => out.push(Tok::Bad) }
-    out
+    match st { St::Idle => {} St::Atom(num) => out(atom(&mut acc, num))?, _ => out(Tok::Bad)? }
+    Ok(())
 }
 
 /// Json.parse: the value of a JSON text, None when malformed (Parse.fin), Err past `MOST_DEPTH`.
@@ -79,12 +82,14 @@ pub fn parse(s: &str) -> Result<Option<J>, TooBig> {
         true
     }
     let (mut stack, mut top): (Vec<Frame>, Option<J>) = (vec![], None);
-    for t in lex(s) {
+    // Err(None): malformed
+    let read = lex(s, |t| {
         top = None; // a token after a finished value leaves none (Parse.tok)
         let ok = match t {
-            Tok::Open(o) => { stack.push(if o { Frame::Obj(vec![], None) } else { Frame::Arr(vec![]) }); if stack.len() > MOST_DEPTH { return Err(TooBig) } true }
+            Tok::Open(o) => { stack.push(if o { Frame::Obj(vec![], None) } else { Frame::Arr(vec![]) }); if stack.len() > MOST_DEPTH { return Err(Some(TooBig)) } true }
             Tok::Close => match stack.pop() {
                 None => false,
+                Some(Frame::Arr(a)) if matches!(stack.last(), Some(Frame::Obj(_, Some(k))) if k == "matrix") => put(&mut stack, &mut top, J::Matrix(a.iter().map(J::f32).collect())),
                 Some(Frame::Arr(a)) => put(&mut stack, &mut top, J::Arr(a)),
                 Some(Frame::Obj(a, _)) => put(&mut stack, &mut top, J::Obj(a)),
             },
@@ -94,8 +99,9 @@ pub fn parse(s: &str) -> Result<Option<J>, TooBig> {
             Tok::Word(w) => put(&mut stack, &mut top, match w.as_str() { "true" => J::Flag(true), "false" => J::Flag(false), _ => J::Null }),
             Tok::Bad => false,
         };
-        if !ok { return Ok(None) }
-    }
+        if ok { Ok(()) } else { Err(None) }
+    });
+    match read { Err(Some(big)) => return Err(big), Err(None) => return Ok(None), Ok(()) => {} }
     Ok(if stack.is_empty() { top } else { None })
 }
 
@@ -114,7 +120,8 @@ impl J {
     fn get_str<'a>(&'a self, key: &str, d: &'a str) -> &'a str { if let Some(J::Str(s)) = self.get(key) { s } else { d } }
     fn elems(&self) -> &[J] { if let J::Arr(a) = self { a } else { &[] } }
     /// Glb.nums: the numbers of an array field (0 for what is no number)
-    fn nums(&self, key: &str) -> Vec<f32> { self.get_obj(key).elems().iter().map(|j| if let J::Num(r) = j { fl::read(r).unwrap_or(0.0) } else { 0.0 }).collect() }
+    fn nums(&self, key: &str) -> Vec<f32> { if let Some(J::Matrix(m)) = self.get(key) { return m.clone() } self.get_obj(key).elems().iter().map(J::f32).collect() }
+    fn f32(&self) -> f32 { if let J::Num(r) = self { fl::read(r).unwrap_or(0.0) } else { 0.0 } }
     /// Glb.u32s: an array field's numbers as U32 (0 for one that does not read), what is no number left out
     fn u32s(&self, key: &str) -> Vec<u32> { self.get_obj(key).elems().iter().filter_map(|j| if let J::Num(r) = j { Some(u32_read(r).unwrap_or(0)) } else { None }).collect() }
 }
@@ -372,12 +379,17 @@ pub fn is_circuit_json_glb(bs: &[u8]) -> bool {
 }
 pub fn tris(bs: &[u8]) -> Result<Vec<Tri3>, TooBig> { tris_faces(bs).map(|t| t.0) }
 /// `tris`, and each triangle's B-rep face where the file says them (backplane-step2glb's GLB: `extras.faces`); else none (empty).
-pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> {
+pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> { tris_same(bs).map(|t| (t.0, t.1)) }
+/// A mesh that several nodes in a row show (backplane-step2glb's equal solids): its triangles as written, and each node's row-major
+/// 3 x 4 place. `first`: where in `tris_faces`' triangles its first copy starts; the others follow it, `tris.len()` each.
+pub struct Same { pub first: usize, pub tris: Vec<Tri3>, pub faces: Vec<u32>, pub at: Vec<[f32; 12]> }
+/// `tris_faces`, and which of its triangles are copies of one another.
+pub fn tris_same(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>, Vec<Same>), TooBig> {
     let u32_at = |at: u64| word_at(bs, at);
-    if u32_at(0) != 1179937895 { return Ok((vec![], vec![])) }
+    if u32_at(0) != 1179937895 { return Ok((vec![], vec![], vec![])) }
     let jl = u32_at(12) as usize;
     let json = bs.get(20..).map(|r| &r[..jl.min(r.len())]).unwrap_or(&[]);
-    let Some(j) = parse(&String::from_utf8_lossy(json))? else { return Ok((vec![], vec![])) };
+    let Some(j) = parse(&String::from_utf8_lossy(json))? else { return Ok((vec![], vec![], vec![])) };
     let rest = 20u64 + jl as u64;
     let n = (u32_at(rest) / 4) as usize; // BIN's words, as many as the file holds
     let body = usize::try_from(rest + 8).ok().and_then(|at| bs.get(at..)).unwrap_or(&[]);
@@ -403,17 +415,30 @@ pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> {
     let mut work: Vec<(u32, M4)> = roots.iter().rev().map(|r| (*r, ID)).collect();
     let (mut fuel, mut out) = (nodes.xs.len().saturating_mul(2).saturating_add(16), vec![]);
     let (mut faces, mut next) = (vec![], 0u32);
+    let mut runs: Vec<(u32, usize, Vec<[f32; 12]>)> = vec![]; // a mesh, where its first copy starts, its places in a row
     while let Some((idx, m)) = work.pop() {
         if fuel == 0 { break }
         fuel -= 1;
         let n = nodes.at(idx); let w = m.mul(&M4::of_node(n));
         work.extend(n.u32s("children").iter().rev().map(|k| (*k, w)));
         if work.len() > MOST_WALK { return Err(TooBig) }
-        if n.get("mesh").is_some() { let mesh = meshes.at(n.get_u32("mesh", 0)); for p in mesh.get_obj("primitives").elems() { prim(p, mesh.get_str("name", ""), &g, &w, &mut out, &mut faces, &mut next)? } }
+        if n.get("mesh").is_some() {
+            let ix = n.get_u32("mesh", 0);
+            match runs.last_mut() { Some(r) if r.0 == ix => r.2.push(w.0), _ => runs.push((ix, out.len(), vec![w.0])) }
+            let mesh = meshes.at(ix); for p in mesh.get_obj("primitives").elems() { prim(p, mesh.get_str("name", ""), &g, &w, &mut out, &mut faces, &mut next)? }
+        }
     }
     // faces only when every triangle has one (a file that says them for some primitives only is read as one that says none)
     if faces.len() != out.len() || faces.contains(&u32::MAX) { faces.clear() }
-    Ok((out, faces))
+    let mut same = vec![];
+    let ours = asset.get_str("generator", "").starts_with("backplane-step2glb"); // nobody asks it of another program's
+    for (ix, first, at) in runs.into_iter().filter(|r| ours && r.2.len() > 1) {
+        let (mesh, mut tris, mut own, mut next) = (meshes.at(ix), vec![], vec![], 0u32);
+        for p in mesh.get_obj("primitives").elems() { prim(p, mesh.get_str("name", ""), &g, &ID, &mut tris, &mut own, &mut next)? }
+        if faces.is_empty() { own.clear() }
+        if !tris.is_empty() { same.push(Same { first, tris, faces: own, at }) }
+    }
+    Ok((out, faces, same))
 }
 
 #[allow(dead_code)]

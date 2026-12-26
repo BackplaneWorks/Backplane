@@ -165,7 +165,7 @@ fn read_kept(b: &[u8]) -> Option<(super::super::plot::Solid, (f64, f64), Without
     let (n, bx) = (u(4), std::array::from_fn(|k| u(8 + 4 * k)));
     // (one kept whole by an older hub that no app takes is made again)
     if n == 0 || (without == Without::Nothing && n as usize > APPS_TRIS) { return None }
-    Some((super::super::plot::Solid { n, b: bx, d: b[48..].to_vec(), faces: vec![], without: word(without) }, (f(32), f(40)), without))
+    Some((super::super::plot::Solid { n, b: bx, d: b[48..].to_vec(), faces: vec![], without: word(without), short: None }, (f(32), f(40)), without))
 }
 /// The newest `keep` kept boards stay.
 fn prune_kept(dir: &Path, keep: usize) {
