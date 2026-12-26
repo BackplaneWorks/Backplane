@@ -262,14 +262,36 @@ do {
 // ---- 2D pieces a watch names: the hub sends their names alone ----
 do {
     var kept = KeptPieces<String>(most: 3)
-    check(kept.take([("a", "A"), ("b", "B"), ("c", "C")], named: []).isEmpty && kept.names == ["a", "b", "c"], "new pieces are kept")
+    let page = ["0|p|a"]
+    func names(_ all: String) -> [String] { kept.opened(page, ["0|/p|a"]); kept.picture("0|/p|a", all.map(String.init)); return kept.names(page) }
+    check(kept.take([("a", "A"), ("b", "B"), ("c", "C")], named: []).isEmpty && names("abc") == ["a", "b", "c"], "new pieces are kept")
     let got = kept.take([("d", "D"), ("e", "E")], named: ["a", "b", "x"])
     check(got == ["a": "A", "b": "B"], "named pieces are there though the new ones push them out; one never held is not made up", got)
-    check(kept.names == ["c", "d", "e"], "the oldest go", kept.names)
+    check(names("abcde") == ["c", "d", "e"], "the oldest go, and what is gone is not named", names("abcde"))
     _ = kept.take([("c", "C")], named: []); _ = kept.take([("f", "F")], named: [])
-    check(kept.names == ["e", "c", "f"], "a piece that came again is new", kept.names)
+    check(names("abcdef") == ["c", "e", "f"], "a piece that came again is new", names("abcdef"))
     check(["board", "schematic", "gerbers", "split", "3d"].allSatisfy { PlotStore.shows2D(kind: $0, path: "") }, "views with a 2D plot")
     check(PlotStore.shows2D(kind: "3d", path: "/p/a.kicad_pcb") && !PlotStore.shows2D(kind: "3d", path: "mech/a.step") && !PlotStore.shows2D(kind: "", path: ""), "a part's model has no board beside it")
+}
+
+// ---- a watch names only its own page's pieces: names go up the line ----
+do {
+    var kept = KeptPieces<String>()
+    let big = (0..<900).map { "big\($0)" }, small = ["small", big[3]], sch = ["sheet"]
+    _ = kept.take((big + ["small"] + sch).map { ($0, "x") }, named: [])
+    func page(_ kind: String, _ path: String = "", board: String = "", project: String = "p") -> [String] { PlotStore.pages(kind: kind, project: project, path: path, board: board) }
+    check(kept.names(page("board")).isEmpty, "nothing was seen yet")
+    kept.opened(page("board"), ["0|/p|"]); kept.picture("0|/p|", big)
+    kept.opened(page("board", "small.kicad_pcb"), ["0|/p|/p/small.kicad_pcb"]); kept.picture("0|/p|/p/small.kicad_pcb", small)
+    kept.opened(page("schematic"), ["1|/p|"]); kept.picture("1|/p|", sch)
+    check(kept.names(page("3d", "small.kicad_pcb")) == small, "a small board after a big one")
+    check(kept.names(page("3d")) == big, "the board's page and its 3D are one")
+    check(kept.names(page("board", "new.kicad_pcb")).isEmpty && kept.names(page("board", project: "q")).isEmpty, "a board not seen yet, another project")
+    check(Set(kept.names(page("split", board: "small.kicad_pcb"))) == Set(sch + small), "schematic and board side by side")
+    kept.opened(page("gerbers"), ["0|/p|/p/mfg"]); kept.picture("0|/p|/p/mfg", sch)
+    check(kept.names(page("gerbers")) == sch && kept.names(page("board")) == big, "Gerbers have a board's key and their own page")
+    kept.opened(page("3d"), ["2|/p|", "0|/p|"]); kept.picture("0|/p|", small)
+    check(kept.names(page("board")) == small, "after a save the new picture counts")
 }
 
 // ---- PlotStore.keys preserves Unix and Windows absolute paths without prepending root ----
