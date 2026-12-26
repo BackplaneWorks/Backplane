@@ -309,7 +309,7 @@ esac
 /// One case in a process of its own: the check loop and what it knows are the process's, and so is the environment.
 fn review_case(case: &str) {
     let d = dir(&format!("or-files-{case}")); let cli = d.join("review-cli"); // not "kicad-cli": the check loop puts a check off while it sees one that is not its own, of the tests beside this too
-    std::fs::write(&cli, REVIEW_CLI).unwrap(); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::plat::tmp::exe(&cli, REVIEW_CLI);
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, std::env::current_exe().unwrap());
     c.args(["agents::tests::order::review_probe", "--exact", "--nocapture", "--test-threads=1"]).env("BP_REVIEW_PROBE", case).env("BP_REVIEW_DIR", &*d)
         .env("BACKPLANE_KICAD_CLI", &cli).env("BACKPLANE_STOCK_KICAD_CLI", d.join("none")).env("BACKPLANE_PCBPARTS_URL", "http://127.0.0.1:9/mcp")

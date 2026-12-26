@@ -6,11 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 fn make_exec(p: &Path, body: &str) {
-    std::fs::write(p, body).unwrap();
-    #[cfg(unix)] {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    crate::plat::tmp::exe(p, body);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -147,7 +147,7 @@ mod e2e {
     const OMP: &str = include_str!("../../../../../test/agents/prov-pi/standin-omp.sh");
 
     fn dir(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("pi-{name}")) }
-    fn script(d: &Path, name: &str, body: &str) { use crate::plat::fs::PermissionsExt; let p = d.join(name); std::fs::write(&p, body).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    fn script(d: &Path, name: &str, body: &str) { let p = d.join(name); crate::plat::tmp::exe(&p, body); }
     /// Ids and clocks: a run of 3+ digits is N, and a hub's own counter after a dash (`m17N-150`, `c9-171`) is S.
     fn digits(s: &str) -> String {
         let b: Vec<char> = s.chars().collect(); let mut o = String::new(); let mut i = 0;

@@ -203,13 +203,11 @@ fn clone_from(h: &Arc<Hub>, urls: [String; 2], dest: &Path) -> String {
 /// clone of everything: it still does, without one.
 #[cfg(unix)] #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_private_submodule_beside_its_repository_comes_by_ssh_as_before() {
-    use crate::plat::fs::PermissionsExt;
     struct Ssh; impl Drop for Ssh { fn drop(&mut self) { *TEST_SSH.lock().unwrap_or_else(|e| e.into_inner()) = None; } }
     let _turn = parent_turn(); let h = hub("subs-ssh").await; let fx = crate::plat::tmp::dir("clone-subs-ssh"); let (port, asked) = web(&fx).await;
     // the stand-in runs git's server in the folder of the repositories; it refuses, or never answers, what a file names
     let ssh = fx.join("ssh"); let d = fx.display();
-    std::fs::write(&ssh, format!("#!/bin/sh\nfor c; do :; done; echo \"$c\" >> '{d}/log'\ncase \"$c\" in *\"$(cat '{d}/refuse')\"*) echo 'git@x: Permission denied (publickey).' >&2; exit 255;; esac\ncase \"$c\" in *\"$(cat '{d}/hang')\"*) exec sleep 60;; esac\ncd '{d}' && eval \"$(echo \"$c\" | sed \"s,'o/,',\")\"\n")).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::plat::tmp::exe(&ssh, format!("#!/bin/sh\nfor c; do :; done; echo \"$c\" >> '{d}/log'\ncase \"$c\" in *\"$(cat '{d}/refuse')\"*) echo 'git@x: Permission denied (publickey).' >&2; exit 255;; esac\ncase \"$c\" in *\"$(cat '{d}/hang')\"*) exec sleep 60;; esac\ncd '{d}' && eval \"$(echo \"$c\" | sed \"s,'o/,',\")\"\n"));
     let _off = Ssh; *TEST_SSH.lock().unwrap() = Some(format!("'{}'", ssh.display()));
     let (https, by_ssh) = (format!("http://127.0.0.1:{port}/o/"), "git@127.0.0.1:o/".to_string());
     let (open, private) = (repo(&fx, "open", &[]), repo(&fx, "priv", &[]));

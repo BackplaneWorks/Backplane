@@ -52,16 +52,7 @@ esac
 /// Writes the stand-in helper inside `home/helper` and points `BACKPLANE_VOICE_BIN` at it (serialized by `ONE`).
 fn setup_bin(home: &Path) -> PathBuf {
     let d = home.join("helper"); std::fs::create_dir_all(&d).unwrap();
-    let f = d.join("backplane-voice"); std::fs::write(&f, HELPER).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // Another test's fork while the script was open for writing keeps it open in that child until its exec, and an exec meanwhile fails
-    // "Text file busy". Wait until one exec works: no writer is left after that, so no later exec can fail so.
-    let t0 = Instant::now();
-    loop {
-        match crate::proc::std_cmd(crate::proc::Kind::Local, &f).arg("probe").output() {
-            Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && t0.elapsed() < STUCK => std::thread::sleep(std::time::Duration::from_millis(5)),
-            r => { r.expect("the stand-in helper runs"); break }
-        }
-    }
+    let f = d.join("backplane-voice"); crate::plat::tmp::exe(&f, HELPER);
     std::env::set_var("BACKPLANE_VOICE_BIN", &f); d
 }
 /// For what comes by itself when the code is right, however slow the machine: only a fault waits this long. Nothing here is measured against real time.

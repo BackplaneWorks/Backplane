@@ -953,12 +953,7 @@ mod tests {
         let kc_bin = kc_root.join("bin");
         std::fs::create_dir_all(&kc_bin).unwrap();
         let kc_cli = kc_bin.join(if cfg!(windows) { "kicad-cli.exe" } else { "kicad-cli" });
-        std::fs::write(&kc_cli, "#!/bin/sh\necho 10.99.0-bp.13.5\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&kc_cli, std::fs::Permissions::from_mode(0o755));
-        }
+        crate::plat::tmp::exe(&kc_cli, "#!/bin/sh\necho 10.99.0-bp.13.5\n");
         std::fs::write(
             kc_root.join("manifest.json"),
             r#"{"version":"10.99.0-bp.13.5","apiVersion":2,"sourceCommit":"abc1234"}"#,

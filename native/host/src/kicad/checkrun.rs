@@ -1628,7 +1628,6 @@ mod tests {
 
     /// Six edits in a row: each starts from the check the one before ended with, until any file that check read is another one.
     #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn an_edits_check_is_the_next_edits_before_until_a_file_it_read_changes() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::plat::tmp::dir("checkrun-kept"); let (p, home) = (d.join("p"), d.join("hub"));
         for f in ["sheets", "own.pretty"] { std::fs::create_dir_all(p.join(f)).unwrap() } std::fs::create_dir_all(&home).unwrap();
         let table = |n: &str| format!("({n} (version 7) (lib (name \"own\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/own.{}\")(options \"\")(descr \"\")))", if n == "fp_lib_table" { "pretty" } else { "kicad_sym" });
@@ -1638,7 +1637,7 @@ mod tests {
         // A synthetic version so rev_of never reads the host user's live ~/.config/kicad/10.99 tables against this stub runtime.
         std::fs::write(d.join("kicad/manifest.json"), "{\"version\":\"99.99.0-test\"}").unwrap();
         let script = |mark: &str| format!("#!/bin/sh\n# {mark}\n[ \"$1\" = --version ] && {{ echo 10.0.9; exit 0; }}\nn=$(($(wc -l < '{log}') + 1)); echo \"$2\" >> '{log}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo \"{{\\\"n\\\": $n}}\" > \"$2\"; shift; done\n", log = log.display());
-        std::fs::write(&log, "").unwrap(); std::fs::write(&cli, script("a")).unwrap(); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&log, "").unwrap(); crate::plat::tmp::exe(&cli, script("a"));
         let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
         hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":1})).await.unwrap();

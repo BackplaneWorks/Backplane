@@ -178,10 +178,17 @@ pub fn dir(tag: &str) -> TempDir {
 }
 
 /// Write the program `p` for a test to run: executable, and open for writing in no process when this returns. A child another test forked meanwhile
-/// holds the file open until its exec, and running the program then fails ("Text file busy"). Linux gives a read lease only on a file nobody writes.
-pub fn exe(p: &Path, body: impl AsRef<[u8]>) {
-    fs::write(p, body).unwrap();
-    fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+/// holds the file open until its exec, and running the program then fails ("Text file busy"). Linux gives a read lease only on a file nobody writes;
+/// elsewhere another process writes it, so no child of this one can hold it. Every test that runs a program it wrote uses this.
+pub fn exe(p: impl AsRef<Path>, body: impl AsRef<[u8]>) {
+    let p = p.as_ref();
+    #[cfg(all(unix, not(target_os = "linux")))]
+    exe_by_child(p, body.as_ref());
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        fs::write(p, body).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
@@ -193,6 +200,14 @@ pub fn exe(p: &Path, body: impl AsRef<[u8]>) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+}
+/// The program `p` written by a process of its own: this one never has it open for writing.
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+fn exe_by_child(p: &Path, body: &[u8]) {
+    use std::{io::Write, process::Stdio};
+    let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "/bin/sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(p).stdin(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(body).unwrap();
+    assert!(c.wait().unwrap().success(), "{} was not written", p.display());
 }
 
 /// Fresh non-existent path `<base>/bp-<tag>-<pid>-<seq>`, removed on drop if created by the test.
@@ -268,6 +283,22 @@ pub fn short_dir_str(tag: &str) -> TempStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program a test has just written starts at once, while other tests start programs all the time.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_just_written_runs_while_other_threads_start_programs() {
+        use std::{process::Command, sync::atomic::AtomicBool};
+        let (d, over) = (dir("exe"), AtomicBool::new(false));
+        let bad: Vec<String> = std::thread::scope(|s| {
+            for _ in 0..4 { s.spawn(|| while !over.load(Relaxed) { let _ = Command::new("true").status(); }); }
+            let run = |how: &str, i: usize| { let p = d.join(format!("{how}{i}")); let body = "#!/bin/sh\nexit 7\n";
+                if how == "exe" { exe(&p, body) } else { exe_by_child(&p, body.as_bytes()) }
+                match Command::new(&p).status() { Ok(c) if c.code() == Some(7) => None, r => Some(format!("{how} {i}: {r:?}")) } };
+            let v = (0..200).flat_map(|i| [run("exe", i), run("child", i)]).flatten().collect(); over.store(true, Relaxed); v
+        });
+        assert!(bad.is_empty(), "{bad:?}");
+    }
 
     #[test]
     fn drop_guards_remove_readonly_and_unreadable_trees_on_return_and_on_panic() {

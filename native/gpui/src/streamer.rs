@@ -854,11 +854,8 @@ mod tests {
         assert!(due(true, true, false, now), "a video source changed"); assert!(due(false, false, false, now), "no monitor: every time"); assert!(due(false, true, true, now), "the end of a cast"); assert!(!due(false, true, false, now));
     }
     #[cfg(unix)] #[test] fn the_monitor_wakes_for_video_and_says_when_it_ended() {
-        use std::os::unix::fs::PermissionsExt;
         let d = crate::tmp::dir("pwmon"); let f = d.join("pw");
-        let run = |body: &str| { std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-            // a file just written may still be open in a child another test is starting
-            (0..50).find_map(|_| detect::Monitor::of_test(f.to_str().unwrap()).or_else(|| { std::thread::sleep(std::time::Duration::from_millis(20)); None })).unwrap() };
+        let run = |body: &str| { crate::tmp::exe(&f, format!("#!/bin/sh\n{body}\n")); detect::Monitor::of_test(f.to_str().unwrap()).unwrap() };
         let m = run(r#"echo '    "media.class": "Audio/Sink",'; echo '  "info": null'; exec sleep 0.3"#); assert!(m.woke().recv_blocking().is_err(), "sound wakes nothing; then it ended"); assert!(!m.live());
         let m = run(r#"for i in 1 2 3; do echo '    "media.class": "Video/Source",'; done; exec sleep 60"#); assert!(m.woke().recv_blocking().is_ok()); assert!(m.live());
         let t = std::time::Instant::now(); drop(m); assert!(t.elapsed().as_secs() < 30, "it is ended with the watch");

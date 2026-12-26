@@ -2135,7 +2135,7 @@ for l in sys.stdin:
     fn dirs(tag: &str) -> (crate::plat::tmp::TempDir, PathBuf) {
         let h = crate::plat::tmp::dir(&format!("acc-{tag}"));
         let sd = h.join("bin"); std::fs::create_dir_all(&sd).unwrap();
-        for (n, t) in [("claude", CLAUDE), ("codex", CODEX)] { let p = sd.join(n); std::fs::write(&p, t).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        for (n, t) in [("claude", CLAUDE), ("codex", CODEX)] { let p = sd.join(n); crate::plat::tmp::exe(&p, t); }
         std::fs::write(sd.join("setup_token.json"), SETUP_TOKEN_REC).unwrap();
         (h, sd)
     }
@@ -2282,8 +2282,7 @@ for l in sys.stdin:
             )
             .replace(r#""a@example.com""#, r#""second@example.com""#);
         assert_ne!(split_claude, CLAUDE);
-        std::fs::write(sd.join("claude"), split_claude).unwrap();
-        std::fs::set_permissions(sd.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&sd.join("claude"), split_claude);
 
         let a = mgr(&h, &sd);
         let mem = Arc::new(MemTokens::default());
@@ -2611,8 +2610,7 @@ for l in sys.stdin:
     /// #1108: a CLI that answered and closed its output but never exits (or whose exit the hub misses) held `cli`, and so the account's job, for ever.
     #[tokio::test(flavor = "multi_thread")] async fn a_cli_that_answers_but_never_exits_is_killed_at_the_limit() {
         let (h, _sd) = dirs("hang"); let (prog, pidf) = (h.join("hang.sh"), h.join("hang.pid"));
-        std::fs::write(&prog, format!("#!/bin/sh\np=; {{ read -r p < /proc/$$/winpid; }} 2>/dev/null || true\n[ -n \"$p\" ] || p=$$\necho \"$p\" > '{}'\necho '{{\"loggedIn\":true}}'\nexec >&-\nexec sleep 30\n", pidf.display())).unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&prog, format!("#!/bin/sh\np=; {{ read -r p < /proc/$$/winpid; }} 2>/dev/null || true\n[ -n \"$p\" ] || p=$$\necho \"$p\" > '{}'\necho '{{\"loggedIn\":true}}'\nexec >&-\nexec sleep 30\n", pidf.display()));
         let p2 = prog.clone(); let a = Accounts::open(&h, Arc::new(move |_: &str| Ok(p2.clone())));
         let t0 = std::time::Instant::now();
         assert!(a.cli_within(Duration::from_millis(800), None, "claude", &["auth", "status"]).await.is_err(), "no exit within the limit is an error");
@@ -2622,7 +2620,7 @@ for l in sys.stdin:
         while crate::plat::proc::alive(pid) && std::time::Instant::now() < gone { tokio::time::sleep(Duration::from_millis(50)).await }
         assert!(!crate::plat::proc::alive(pid), "the child was killed (and reaped)");
         // one that exits in time still answers
-        std::fs::write(&prog, "#!/bin/sh\necho '{\"loggedIn\":true}'\n").unwrap();
+        crate::plat::tmp::exe(&prog, "#!/bin/sh\necho '{\"loggedIn\":true}'\n");
         let (code, data) = a.cli_within(Duration::from_secs(10), None, "claude", &["auth", "status"]).await.unwrap(); assert_eq!((code, data["loggedIn"].clone()), (0, json!(true)));
         let _ = std::fs::remove_dir_all(&h);
     }
@@ -2638,8 +2636,7 @@ for l in sys.stdin:
             pidf.to_string_lossy().as_ref(),
             marker.to_string_lossy().as_ref(),
         );
-        std::fs::write(sd.join("claude"), script).unwrap();
-        std::fs::set_permissions(sd.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&sd.join("claude"), script);
         let a = mgr(&h, &sd);
         std::env::remove_var("STANDIN_MODE");
         let res = a.claude_read_with(None, "models", Duration::from_secs(10), Duration::from_secs(5)).await.unwrap();
@@ -2686,8 +2683,7 @@ for l in sys.stdin:
             calls.display()
         );
         let prog = sd.join("claude");
-        std::fs::write(&prog, script).unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&prog, script);
         let p2 = prog.clone();
         let a = Arc::new(Accounts::open(&h, Arc::new(move |_: &str| Ok(p2.clone()))));
         let id = add(&a, "claude", "Work").await;

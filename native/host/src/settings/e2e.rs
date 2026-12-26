@@ -14,7 +14,6 @@ fn dir(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!
 /// A `claude` that records every line it is sent and says the secret in every way an agent can: streamed text, a message, a tool call,
 /// its own stderr.
 fn standin(sd: &Path, got: &Path) {
-    use crate::plat::fs::PermissionsExt;
     let body = format!(r#"#!/bin/sh
 while IFS= read -r line; do
   printf '%s\n' "$line" >> '{got}'
@@ -31,7 +30,7 @@ while IFS= read -r line; do
   esac
 done
 "#, got = got.display(), s = SECRET, a = API_SECRET);
-    let p = sd.join("claude"); std::fs::write(&p, body).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let p = sd.join("claude"); crate::plat::tmp::exe(&p, body);
 }
 
 async fn post(port: u16, path: &str, body: &str) -> Value {
@@ -172,9 +171,8 @@ elif "-p" in a:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_bound_to_a_named_account_runs_under_that_profiles_own_folder_and_the_default_one_does_not() {
-    use crate::plat::fs::PermissionsExt;
     let home = dir("acct-home"); let work = dir("acct-work"); let sd = dir("acct-bin"); let log = sd.join("turns.jsonl");
-    let p = sd.join("claude"); std::fs::write(&p, ACCOUNT_CLAUDE).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let p = sd.join("claude"); crate::plat::tmp::exe(&p, ACCOUNT_CLAUDE);
     std::env::set_var("STANDIN_LOG", &log);
     // the hub runs from a shell whose own Claude ran under a profile (as an agent's Bash does after failover): the default-login thread must not inherit it
     std::env::set_var("CLAUDE_CONFIG_DIR", "/nonexistent/providers/accounts-v1/inherited/store");
@@ -233,11 +231,9 @@ async fn a_thread_bound_to_a_named_account_runs_under_that_profiles_own_folder_a
 /// have it from their first moment, settings::start takes the same one, and a start in the gap runs under the account at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_agents_have_the_hubs_account_manager_before_settings_start_and_share_it() {
-    use crate::plat::fs::PermissionsExt;
     let home = dir("acct-late-home"); let work = dir("acct-late-work"); let sd = dir("acct-late-bin");
     // the same stand-in, minus its turn log (the other account test owns STANDIN_LOG): the session id it reports names the folder it ran under
-    let p = sd.join("claude"); std::fs::write(&p, ACCOUNT_CLAUDE.replace(r#"open(os.environ["STANDIN_LOG"], "a").write(json.dumps({"dir": d, "args": a}) + "\n")"#, "pass")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let p = sd.join("claude"); crate::plat::tmp::exe(&p, ACCOUNT_CLAUDE.replace(r#"open(os.environ["STANDIN_LOG"], "a").write(json.dumps({"dir": d, "args": a}) + "\n")"#, "pass"));
     std::fs::write(home.join("events.jsonl"), format!("{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"fixture\",\"root\":{},\"at\":1700000000}}\n{{\"$\":\"ThreadCreated\",\"id\":\"{T1}\",\"project\":\"p1\",\"title\":\"x\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000001}}\n", serde_json::to_string(&work.to_string_lossy()).unwrap())).unwrap();
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     let ag = Agents::start_with(hub.clone(), Cli::standin(&sd)).await.unwrap();

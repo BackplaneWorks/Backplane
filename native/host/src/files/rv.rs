@@ -615,8 +615,7 @@ mod tests {
     /// a stand-in kicad-cli: every export writes what -o names, ERC and DRC write empty reports
     fn fake_cli(dir: &str) -> String {
         let p = format!("{dir}/kicad-cli");
-        std::fs::write(&p, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac; echo \"warning: font 'Lato' is not installed\" >&2;;\nesac\n").unwrap();
-        use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); p
+        crate::plat::tmp::exe(&p, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac; echo \"warning: font 'Lato' is not installed\" >&2;;\nesac\n"); p
     }
     fn sym(r: &str, v: &str) -> String { format!("(symbol (lib_id \"Device:R\") (property \"Reference\" \"{r}\") (property \"Value\" \"{v}\") (property \"Footprint\" \"R_0603\"))\n") }
     #[tokio::test] async fn a_release_tags_exports_and_publishes_only_when_asked() {
@@ -654,8 +653,7 @@ mod tests {
         let r = release_job(&cli, "t", &d, "v1", false, false, &home).await; assert!(r["report"]["err"].as_str().unwrap().contains("already exist"), "{r}");
         // the second release: notes carry the BOM change, the tag goes out by its object, gh is the stand-in
         std::fs::write(format!("{d}/b.kicad_sch"), format!("(kicad_sch {}{})", sym("R1", "2k"), sym("R2", "2k"))).unwrap(); g(&["add", "."]); g(&["commit", "-qm", "two"]);
-        std::fs::write(format!("{bin}/gh"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\necho https://example.invalid/releases/v2\n").unwrap();
-        use crate::plat::fs::PermissionsExt; std::fs::set_permissions(format!("{bin}/gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&format!("{bin}/gh"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\necho https://example.invalid/releases/v2\n");
         struct PathGuard(Option<std::ffi::OsString>);
         impl Drop for PathGuard { fn drop(&mut self) { match self.0.take() { Some(p) => std::env::set_var("PATH", p), None => std::env::remove_var("PATH") } } }
         let old_path = std::env::var_os("PATH");
@@ -673,7 +671,7 @@ mod tests {
     #[tokio::test] async fn a_failed_gate_stops_a_release_unless_forced_and_an_execution_failure_always() {
         for (k, v) in [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")] { std::env::set_var(k, v) }
         let (d, home, bin) = (tmp("gate"), tmp("gate-home"), tmp("gate-bin")); let cli = fake_cli(&bin);
-        std::fs::write(&cli, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[{\"path\":\"/\",\"violations\":[{\"type\":\"t\",\"severity\":\"error\",\"description\":\"d\",\"items\":[]}]}]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac;;\nesac\n").unwrap();
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nout=; prev=; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncase \"$1 $2\" in\n'sch erc') echo '{\"sheets\":[{\"path\":\"/\",\"violations\":[{\"type\":\"t\",\"severity\":\"error\",\"description\":\"d\",\"items\":[]}]}]}' > \"$out\";;\n'pcb drc') echo '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\";;\n*) case \"$out\" in */) mkdir -p \"$out\"; echo x >> \"$out/$3.gbr\";; *) echo x > \"$out\";; esac;;\nesac\n");
         for a in [&["init", "-q"][..]] { proc("git", a, &d, &[]).await; }
         std::fs::write(format!("{d}/.gitignore"), ".backplane/releases\n").unwrap(); std::fs::write(format!("{d}/b.kicad_pro"), "{}").unwrap(); std::fs::write(format!("{d}/b.kicad_pcb"), "(kicad_pcb)").unwrap(); std::fs::write(format!("{d}/b.kicad_sch"), "(kicad_sch)").unwrap();
         proc("git", &["add", "."], &d, &[]).await; proc("git", &["commit", "-qm", "i"], &d, &[]).await;

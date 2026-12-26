@@ -869,14 +869,7 @@ mod tests {
 
         fn write_shim(dir: &Path, name: &str, script_body: &str) -> PathBuf {
             let p = dir.join(name);
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o755)
-                .open(&p)
-                .unwrap();
-            f.write_all(b"#!/bin/sh\nset -eu\n").unwrap();
-            f.write_all(script_body.as_bytes()).unwrap();
+            crate::plat::tmp::exe(&p, format!("#!/bin/sh\nset -eu\n{script_body}"));
             p
         }
 

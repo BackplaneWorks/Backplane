@@ -2803,12 +2803,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn board_views_are_drawn_side_by_side_kept_one_by_one_and_stopped_with_the_call() {
-        use crate::plat::fs::PermissionsExt;
         let tmp = crate::plat::tmp::dir("views");
         let d = tmp.path();
         let cli = d.join("kicad-cli");
-        std::fs::write(&cli, r#"#!/bin/sh
-[ $# = 0 ] && exit 0
+        crate::plat::tmp::exe(&cli, r#"#!/bin/sh
 D=$(dirname "$0"); v=
 while [ $# -gt 1 ]; do case $1 in --side) [ -n "$v" ] || v=$2;; --perspective) v=iso;; -o) out=$2;; esac; shift; done
 echo "+ $v $$" >> "$D/log"
@@ -2818,13 +2816,7 @@ if [ -e "$D/fail-$v" ]; then echo "$v broke" >&2; exit 3; fi
 if [ -e "$D/once-$v" ]; then rm "$D/once-$v"; echo "killed" >&2; exit 3; fi
 { cat "$D/head.png"; printf %s "$v"; } > "$out"
 echo "- $v" >> "$D/log"
-"#).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // "Text file busy" while another test's fork still holds the script open
-        for _ in 0..400 {
-            if std::process::Command::new(&cli).status().is_ok() { break }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+"#);
         std::fs::write(d.join("head.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x04\xb0\0\0\x03\x84").unwrap();
         let board = d.join("b.kicad_pcb");
         std::fs::write(&board, "(kicad_pcb)").unwrap();

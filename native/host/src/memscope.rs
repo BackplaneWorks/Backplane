@@ -504,8 +504,7 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 pub mod probe_tests {
     use crate::scopeprobe::*;
-    use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::process::Command;
     /// A stand-in systemd-run: `version` for --version, rejecting every property in `rejects` the way systemd does ("Unknown assignment"),
     /// else running what follows `--`; `no_manager`: one that cannot make any scope (no user manager). Each call's arguments are appended
     /// to `<its path>.calls` (`scopes_made`).
@@ -516,10 +515,7 @@ pub mod probe_tests {
         let rej: String = rejects.iter().map(|r| format!("{r}=*) echo \"Unknown assignment: $a\" >&2; exit 1;; ")).collect();
         let body = format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\ncase \"$1\" in --version) echo \"systemd {version} (test)\"; echo +PAM; exit 0;; esac\n{}for a; do case \"$a\" in {rej}esac; done\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n",
             if no_manager { "echo 'Failed to create bus connection: No such file or directory' >&2; exit 1\n" } else { "" });
-        std::fs::write(&p, body).unwrap();
-        use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // a fork elsewhere in this test process may still hold the file open for writing a moment (ETXTBSY): run it until it runs
-        for _ in 0..200 { match Command::new(&p).arg("--version").stdout(Stdio::null()).status() { Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)), _ => break } }
+        crate::plat::tmp::exe(&p, body);
         (d, p)
     }
     fn w(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
@@ -567,9 +563,7 @@ pub mod probe_tests {
             let d = crate::plat::tmp::dir(&format!("scopeprobe-{name}"));
             let p = d.join("systemd-run");
             let body = format!("#!/bin/sh\ncase \"$1\" in --version) echo \"{ver_line}\"; exit 0;; esac\nfor a; do case \"$a\" in --expand-environment=*) echo \"systemd-run: unrecognized option '$a'\" >&2; exit 1;; esac; done\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n");
-            std::fs::write(&p, body).unwrap();
-            use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            for _ in 0..200 { match Command::new(&p).arg("--version").stdout(Stdio::null()).status() { Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)), _ => break } }
+            crate::plat::tmp::exe(&p, body);
             let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
             assert!(s.ok, "{name}: {s:?}");
             assert!(!s.no_expand, "{name}: should fall back to no_expand=false");
@@ -584,9 +578,7 @@ pub mod probe_tests {
             let p = d.join("systemd-run");
             let ctr = d.join("cnt");
             let body = format!("#!/bin/sh\ncase \"$1\" in --version) echo \"systemd 259 (test)\"; exit 0;; esac\nn=$(cat \"{}\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"{}\"\nif [ \"$n\" -le 2 ]; then echo \"Connection timed out\" >&2; exit 1; fi\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n", ctr.display(), ctr.display());
-            std::fs::write(&p, body).unwrap();
-            use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            for _ in 0..200 { match Command::new(&p).arg("--version").stdout(Stdio::null()).status() { Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)), _ => break } }
+            crate::plat::tmp::exe(&p, body);
             let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
             assert!(!s.ok, "v259 transient timeout must NOT fail open to no_expand=false: {s:?}");
         }
@@ -594,9 +586,7 @@ pub mod probe_tests {
             let d = crate::plat::tmp::dir("scopeprobe-v258-refused");
             let p = d.join("systemd-run");
             let body = "#!/bin/sh\ncase \"$1\" in --version) echo \"systemd 258 (test)\"; exit 0;; esac\nfor a; do case \"$a\" in --expand-environment=*) echo \"systemd-run: unrecognized option '$a'\" >&2; exit 1;; esac; done\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n";
-            std::fs::write(&p, body).unwrap();
-            use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            for _ in 0..200 { match Command::new(&p).arg("--version").stdout(Stdio::null()).status() { Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(10)), _ => break } }
+            crate::plat::tmp::exe(&p, body);
             let s = probe_in(&|prog| Command::new(prog), p.to_str().unwrap(), true, &[], &want);
             assert!(!s.ok, "v258 refusing --expand-environment=no must disable scopes rather than run unsafely: {s:?}");
         }

@@ -893,15 +893,13 @@ mod tests {
     /// A stand-in renderer that notes each start and "draws" a view as a PNG with the view's name in it. `shots`: what it does with `--shots`.
     #[cfg(unix)]
     fn stand_in(dir: &Path, shots: &str) -> runtime::Installation {
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("renderer");
-        fs::write(&bin, format!(r#"#!/bin/sh
+        crate::plat::tmp::exe(&bin, format!(r#"#!/bin/sh
 echo start >> "{0}/starts"
 draw() {{ printf '\211PNG\r\n\032\n%s' "$1" > "$2"; [ -n "$3" ] || printf 'IEND\256B`\202' >> "$2"; }}
 while [ $# -gt 0 ]; do case "$1" in --shots) shots=$2; shift;; --out-dir) into=$2; shift;; esac; shift; done
 {shots}
-"#, dir.display())).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+"#, dir.display()));
         runtime::Installation { bin, assets: dir.to_owned(), prep_cli: None, is_wgpu: true }
     }
 

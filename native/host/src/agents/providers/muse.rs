@@ -121,7 +121,7 @@ mod tests {
     use std::{path::Path, time::Duration};
 
     pub fn dir(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("prov-{name}")) }
-    pub fn script(p: &Path, body: &str) { use crate::plat::fs::PermissionsExt; std::fs::write(p, body).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    pub fn script(p: &Path, body: &str) { crate::plat::tmp::exe(p, body); }
     /// The events a driver decides, in the JS hub's fields (ids and clocks left out).
     pub fn project(e: &Value) -> Option<String> {
         let t = e["$"].as_str().unwrap_or("");

@@ -501,15 +501,13 @@ mod tests {
             let o = std::process::Command::new("sh").args(["-c", &mcp_run_sh("qrpedia")]).env_remove("BACKPLANE_MCP_URL").output().unwrap();
             assert!(o.status.success() && o.stdout.is_empty());
             let exe = d.join("hub");
-            std::fs::write(&exe, "#!/bin/sh\necho \"run $* $BACKPLANE_MCP_URL\"\n").unwrap();
-            { use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+            crate::plat::tmp::exe(&exe, "#!/bin/sh\necho \"run $* $BACKPLANE_MCP_URL\"\n");
             let o = std::process::Command::new("sh").args(["-c", &mcp_run_sh("qrpedia")]).env("BACKPLANE_MCP_URL", "http://u").env("BACKPLANE_HUB_EXE", &exe).output().unwrap();
             assert_eq!(String::from_utf8_lossy(&o.stdout), "run --mcp-run qrpedia http://u\n");
         }
     }
     #[test] fn the_runner_takes_the_named_variables_out() {
-        let d = super::super::muse::e2e::dir("agy-cli-unset"); let exe = d.join("agy"); std::fs::write(&exe, "#!/bin/sh\necho \"[$SSH_CONNECTION][$SSH_TTY][$BACKPLANE_AGY_UNSET][$KEEP] $*\"\n").unwrap();
-        { use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        let d = super::super::muse::e2e::dir("agy-cli-unset"); let exe = d.join("agy"); crate::plat::tmp::exe(&exe, "#!/bin/sh\necho \"[$SSH_CONNECTION][$SSH_TTY][$BACKPLANE_AGY_UNSET][$KEEP] $*\"\n");
         let run = |unset: &str| { let o = std::process::Command::new("sh").args(["-c", RUN]).arg(&exe).args(["--print=", "a b"]).env("SSH_CONNECTION", "c").env("SSH_TTY", "t").env("KEEP", "k").env(UNSET_VAR, unset).output().unwrap(); String::from_utf8_lossy(&o.stdout).into_owned() };
         assert_eq!(run(&SSH_VARS.join(" ")), "[][][][k] --print= a b\n");
         assert_eq!(run(""), "[c][t][][k] --print= a b\n", "nothing named: the environment is the hub's");

@@ -2046,26 +2046,10 @@ mod tests {
     /// A stand-in kicad-cli that, like KiCad, writes its settings: to $KICAD_CONFIG_HOME when set, else to `person` (the person's
     /// kicad_common.json); it logs the folder it was given and answers --version and api-server --describe.
     #[cfg(unix)] fn writing_cli(dir: &std::path::Path, person: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let (cli, log) = (dir.join("kicad-cli"), dir.join("probe.log"));
-        std::fs::write(&cli, format!("#!/bin/sh\n[ \"$1\" = {NOOP} ] && exit 0\necho \"$KICAD_CONFIG_HOME\" >> '{log}'\nif [ -n \"$KICAD_CONFIG_HOME\" ]; then mkdir -p \"$KICAD_CONFIG_HOME/10.0\"; echo rewritten > \"$KICAD_CONFIG_HOME/10.0/kicad_common.json\"; else echo rewritten > '{person}'; fi\nif [ \"$1\" = api-server ]; then echo '{{\"version\":\"10.99.0-bp.13\"}}'; else echo 10.0.8; fi\n", log = log.display(), person = person.display())).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        started(&cli);
+        crate::plat::tmp::exe(&cli, format!("#!/bin/sh\necho \"$KICAD_CONFIG_HOME\" >> '{log}'\nif [ -n \"$KICAD_CONFIG_HOME\" ]; then mkdir -p \"$KICAD_CONFIG_HOME/10.0\"; echo rewritten > \"$KICAD_CONFIG_HOME/10.0/kicad_common.json\"; else echo rewritten > '{person}'; fi\nif [ \"$1\" = api-server ]; then echo '{{\"version\":\"10.99.0-bp.13\"}}'; else echo 10.0.8; fi\n", log = log.display(), person = person.display()));
         (cli, log)
     }
-    /// The stand-ins' argument that makes them exit at once, doing nothing (logged nowhere): `started` runs it.
-    const NOOP: &str = "--bp-test-noop";
-    /// "Text file busy": a script written a moment ago can still be open for writing in a child another test thread just forked, until that
-    /// child's exec (longer on a loaded box), and the probe's spawn then fails as if KiCad did not run. Run the stand-in with NOOP until it
-    /// starts: the same approach as `wait_execs` in agents/proc.rs's tests (4cfb8c3356) and the reaper tests' group() (799609fe53), with
-    /// the NOOP argument because these stand-ins act when run (the hung one records its pid and hangs).
-    #[cfg(unix)] fn started(cli: &std::path::Path) {
-        let t = std::time::Instant::now();
-        loop { match std::process::Command::new(cli).arg(NOOP).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
-            Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && t.elapsed() < std::time::Duration::from_secs(120) => std::thread::sleep(std::time::Duration::from_millis(25)),
-            _ => break } }
-    }
-
     /// Every probe of a KiCad (start-up and Settings > CAD, an agent's KiCad selection, a check run's match) runs with its settings in a
     /// throwaway folder: the person's kicad_common.json is byte-identical after it, and the folder is gone.
     #[cfg(unix)] #[test] fn a_probe_never_writes_the_persons_kicad_settings() {
@@ -2088,13 +2072,10 @@ mod tests {
     /// up under the hub. A stand-in that hangs the same way on its first run: that run is killed and reaped at the limit, the probe asks once
     /// more and gets the version; one that always hangs gives None in bounded time and leaves no process behind.
     #[cfg(unix)] #[test] fn a_probe_that_hangs_is_killed_reaped_and_asked_again() {
-        use std::os::unix::fs::PermissionsExt;
         let t = crate::plat::tmp::dir("kprobe-hang");
         let (cli, pids, once) = (t.path().join("kicad-cli"), t.path().join("pids"), t.path().join("hung-once"));
         // the first run (or every run with ALWAYS) records its pid and hangs as the stuck probes did: SIGTERM ignored, the same pid (exec)
-        std::fs::write(&cli, format!("#!/bin/sh\n[ \"$1\" = {NOOP} ] && exit 0\necho $$ >> '{p}'\nif [ ! -e '{o}' ] || [ -e '{o}.always' ]; then touch '{o}'; trap '' TERM; exec sleep 60; fi\necho 10.99.0\n", p = pids.display(), o = once.display())).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        started(&cli);
+        crate::plat::tmp::exe(&cli, format!("#!/bin/sh\necho $$ >> '{p}'\nif [ ! -e '{o}' ] || [ -e '{o}.always' ]; then touch '{o}'; trap '' TERM; exec sleep 60; fi\necho 10.99.0\n", p = pids.display(), o = once.display()));
         let gone = |pid: &str| { let r = std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap(); !r.success() };
         let ran = || -> Vec<String> { std::fs::read_to_string(&pids).unwrap_or_default().lines().map(String::from).collect() };
         // the limit the test gives the probe (the hub's own, PROBE_LIMIT, is not the test's): the hung run is killed at it, and the run that
@@ -2262,14 +2243,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test] async fn actor_over_the_rust_transport() {
         use super::super::nng::tests as stand_in;
-        use crate::plat::fs::PermissionsExt;
         // the real server's answer to GetVersion (bp.4), and one with no message for what is not asked about
         let version: Vec<u8> = { let h = "0a040a02746b120208011a5c0a3c747970652e676f6f676c65617069732e636f6d2f6b696170692e636f6d6d6f6e2e636f6d6d616e64732e47657456657273696f6e526573706f6e7365121c0a1a080a1063221431302e39392e302d756e6b6e6f776e2d62702e34"; (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect() };
         let root = crate::plat::tmp::short_dir("ia"); // short: a unix socket path must fit SUN_LEN (104 on macOS)
         let (rt, project) = (root.to_string_lossy().to_string(), "/p/a.kicad_pro".to_string());
         let dir = ks::dir(&rt, "", &project); std::fs::create_dir_all(&dir).unwrap();
         let sock = format!("{dir}/api.sock"); let l = crate::plat::ipc::bind(&sock).unwrap();
-        let cli = format!("{rt}/kicad-cli"); std::fs::write(&cli, "#!/bin/sh\necho \"KiCad API server listening at ipc://$4\"\nsleep 1\n").unwrap(); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = format!("{rt}/kicad-cli"); crate::plat::tmp::exe(&cli, "#!/bin/sh\necho \"KiCad API server listening at ipc://$4\"\nsleep 1\n");
         let answered = version.clone();
         let srv = tokio::spawn(async move { // Ping, GetVersion, then the request itself
             let (mut s, _) = stand_in::accept(&l).await; let mut asked = vec![];
@@ -2528,7 +2508,6 @@ mod tests {
     #[tokio::test]
     async fn begin_commit_timeout_while_reads_work_and_when_server_hangs() {
         use super::super::nng::tests as stand_in;
-        use crate::plat::fs::PermissionsExt;
 
         let version: Vec<u8> = {
             let h = "0a040a02746b120208011a5c0a3c747970652e676f6f676c65617069732e636f6d2f6b696170692e636f6d6d6f6e2e636f6d6d616e64732e47657456657273696f6e526573706f6e7365121c0a1a080a1063221431302e39392e302d756e6b6e6f776e2d62702e34";
@@ -2557,8 +2536,7 @@ mod tests {
         let sock = format!("{dir}/api.sock");
         let l = crate::plat::ipc::bind(&sock).unwrap();
         let cli = format!("{rt}/kicad-cli");
-        std::fs::write(&cli, "#!/bin/sh\necho \"KiCad API server listening at ipc://$4\"\nsleep 15\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\necho \"KiCad API server listening at ipc://$4\"\nsleep 15\n");
 
         let ver_b = version.clone();
         let ping_b = ping_ok.clone();
@@ -2807,13 +2785,11 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")] async fn publish_cad_retries_transient_timeout_then_recovers_without_marking_broken() {
-        use std::os::unix::fs::PermissionsExt;
         use std::os::unix::process::ExitStatusExt;
         let root = crate::plat::tmp::dir("cad-retry-ok");
         let home = root.join("hub"); std::fs::create_dir_all(&home).unwrap();
         let cli = root.join("kicad-cli");
-        std::fs::write(&cli, "#!/bin/sh\necho 10.0.9\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\necho 10.0.9\n");
         let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
         hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":1})).await.unwrap();

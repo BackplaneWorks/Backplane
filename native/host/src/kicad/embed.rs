@@ -5736,7 +5736,6 @@ mod tests {
     /// the pane is told it failed; a start that succeeds clears the retry (covered by the stand-in test above: one start, ready).
     #[cfg(unix)]
     #[tokio::test] async fn a_kicad_that_misses_the_start_window_is_started_once_more_then_failed() {
-        use crate::plat::fs::PermissionsExt;
         let base = crate::plat::tmp::short_dir("ke-r");
         let (home_dir, proj_dir, bin_dir) = (base.join("home"), base.join("proj"), base.join("bin"));
         for d in [&home_dir, &proj_dir, &bin_dir] { std::fs::create_dir_all(d).unwrap(); }
@@ -5747,12 +5746,11 @@ mod tests {
         ipc::start(&hub); start(&hub);
         let _ = hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"slow","root":proj_dir.to_string_lossy(),"at":1})).await;
         let (cli, gui, starts) = (bin_dir.join("kicad-cli"), bin_dir.join("kicad"), base.join("starts"));
-        std::fs::write(&cli, "#!/bin/sh\nif [ \"$2\" = \"--describe\" ]; then echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'; exit 0; fi\necho 10.99.0\n").unwrap();
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nif [ \"$2\" = \"--describe\" ]; then echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'; exit 0; fi\necho 10.99.0\n");
         // the stand-in KiCad counts its starts and never opens its socket (held by real-time scanning, as on bp-win); it ignores the ask to
         // close (so the retry has to kill it) and notes an overlap when the one before it is still there as it starts
         let pidf = base.join("pid");
-        std::fs::write(&gui, format!("#!/bin/sh\ntrap '' TERM\np=$(cat '{pf}' 2>/dev/null)\nif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then echo overlap >> '{st}'; fi\necho $$ > '{pf}'\necho x >> '{st}'\nwhile :; do sleep 0.2; done\n", pf = pidf.display(), st = starts.display())).unwrap();
-        for f in [&cli, &gui] { std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        crate::plat::tmp::exe(&gui, format!("#!/bin/sh\ntrap '' TERM\np=$(cat '{pf}' 2>/dev/null)\nif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then echo overlap >> '{st}'; fi\necho $$ > '{pf}'\necho x >> '{st}'\nwhile :; do sleep 0.2; done\n", pf = pidf.display(), st = starts.display()));
         let _ = hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":2})).await;
         let (mut conn, _) = hub.connect(true);
         let t0 = std::time::Instant::now();
@@ -5770,7 +5768,6 @@ mod tests {
     /// ask to close (so it is killed) and notes an overlap when the one before it is still there as it starts.
     #[cfg(unix)]
     #[tokio::test] async fn a_restart_starts_the_next_kicad_only_once_the_running_one_is_gone() {
-        use crate::plat::fs::PermissionsExt;
         let base = crate::plat::tmp::short_dir("ke-rs");
         let (home_dir, proj_dir, bin_dir) = (base.join("home"), base.join("proj"), base.join("bin"));
         for d in [&home_dir, &proj_dir, &bin_dir] { std::fs::create_dir_all(d).unwrap(); }
@@ -5781,9 +5778,8 @@ mod tests {
         ipc::start(&hub); start(&hub);
         let _ = hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"re","root":proj_dir.to_string_lossy(),"at":1})).await;
         let (cli, gui, starts, pidf) = (bin_dir.join("kicad-cli"), bin_dir.join("kicad"), base.join("starts"), base.join("pid"));
-        std::fs::write(&cli, "#!/bin/sh\nif [ \"$2\" = \"--describe\" ]; then echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'; exit 0; fi\necho 10.99.0\n").unwrap();
-        std::fs::write(&gui, format!("#!/bin/sh\ntrap '' TERM\np=$(cat '{pf}' 2>/dev/null)\nif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then echo overlap >> '{st}'; fi\necho $$ > '{pf}'\necho x >> '{st}'\nwhile :; do sleep 0.2; done\n", pf = pidf.display(), st = starts.display())).unwrap();
-        for f in [&cli, &gui] { std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nif [ \"$2\" = \"--describe\" ]; then echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'; exit 0; fi\necho 10.99.0\n");
+        crate::plat::tmp::exe(&gui, format!("#!/bin/sh\ntrap '' TERM\np=$(cat '{pf}' 2>/dev/null)\nif [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then echo overlap >> '{st}'; fi\necho $$ > '{pf}'\necho x >> '{st}'\nwhile :; do sleep 0.2; done\n", pf = pidf.display(), st = starts.display()));
         let _ = hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":2})).await;
         let p = json!({"project": pcb.to_string_lossy(), "container": 9001, "toplevel": 8001, "display": ":99", "frame": "PCB"});
         // the first KiCad starting (it waits for its window), then a restart while it runs
@@ -5996,7 +5992,7 @@ mod tests {
         // the next Edit: not answered closing, not held for a previous KiCad: the start path, a new generation starting
         let bin = h.join("bin"); std::fs::create_dir_all(&bin).unwrap();
         for (n, body) in [("kicad-cli", "#!/bin/sh\necho 10.99.0\n"), ("kicad", "#!/bin/sh\nsleep 5\n")] {
-            let f = bin.join(n); std::fs::write(&f, body).unwrap(); use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let f = bin.join(n); crate::plat::tmp::exe(&f, body);
         }
         // Select fork mode via `caps` so Windows does not take the stock no-spawn early return (`state = "ready"`),
         // and use a non-version placeholder so `start_mode` skips `describe_cli` without `wheel_zoom_once`/`geomguard` touching user KiCad config.
@@ -6122,7 +6118,6 @@ mod tests {
     #[tokio::test]
     async fn stock_and_fork_standins_and_live_ipc_routing() {
         use super::super::nng::tests as stand_in;
-        use crate::plat::fs::PermissionsExt;
 
         let base = crate::plat::tmp::short_dir("ke-t");
 
@@ -6178,16 +6173,14 @@ mod tests {
         // --- 1. Fork mode stand-in ---
         let cli_path = bin_dir.join("kicad-cli");
         let gui_path = bin_dir.join("kicad");
-        std::fs::write(&cli_path, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ] && [ \"$2\" = \"--describe\" ]; then\n  echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'\n  exit 0\nfi\necho '10.99.0'\n").unwrap();
-        std::fs::set_permissions(&cli_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&cli_path, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ] && [ \"$2\" = \"--describe\" ]; then\n  echo '{\"version\":\"10.99.0-bp.8\",\"capabilities\":[\"api-server\"]}'\n  exit 0\nfi\necho '10.99.0'\n");
 
         // Stand-in `kicad` records the `--api-socket` path in `sock_file` and sleeps until closed.
         let sock_notice = base.join("fork_sock_path");
-        std::fs::write(&gui_path, format!(
+        crate::plat::tmp::exe(&gui_path, format!(
             "#!/bin/sh\nsock=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--api-socket\" ]; then sock=\"$2\"; shift 2; continue; fi\n  shift\ndone\nprintf '%s' \"$sock\" > '{}'\nwhile [ ! -S \"$sock\" ]; do sleep 0.02; done\necho \"KiCad embed events at ipc://$sock.events\"\necho \"KiCad API server listening at ipc://$sock\"\ni=0; while [ ! -e \"$sock.closed\" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
             sock_notice.display()
-        )).unwrap();
-        std::fs::set_permissions(&gui_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
         let _ = hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli_path.to_string_lossy(),"at":2})).await;
 
         let dialog_open = Arc::new(AtomicBool::new(false));
@@ -6347,15 +6340,13 @@ mod tests {
         std::fs::create_dir_all(&stock_dir).unwrap();
         let stock_cli = stock_dir.join("kicad-cli");
         let stock_gui = stock_dir.join("kicad");
-        std::fs::write(&stock_cli, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ]; then exit 2; fi\necho '10.0.7'\n").unwrap();
-        std::fs::set_permissions(&stock_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::plat::tmp::exe(&stock_cli, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ]; then exit 2; fi\necho '10.0.7'\n");
 
         let stock_tmp_notice = base.join("stock_tmp_path");
-        std::fs::write(&stock_gui, format!(
+        crate::plat::tmp::exe(&stock_gui, format!(
             "#!/bin/sh\nprintf '%s' \"$TMPDIR\" > '{}'\nsleep 30\n",
             stock_tmp_notice.display()
-        )).unwrap();
-        std::fs::set_permissions(&stock_gui, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
         let _ = hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":stock_cli.to_string_lossy(),"at":3})).await;
 
         let stock_actions = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -6477,7 +6468,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stock_kicad_hub_exit_probe_child() {
-        use std::os::unix::fs::PermissionsExt;
         let Ok(raw) = std::env::var("BP_KICAD_EXIT_PROBE") else { return };
         let base = PathBuf::from(raw);
         crate::plat::hub::exit_on_signals(super::shutdown_all);
@@ -6495,13 +6485,11 @@ mod tests {
         let cli = bin_dir.join("kicad-cli");
         let gui = bin_dir.join("kicad");
         let sub_pid_file = base.join("sub_pid");
-        std::fs::write(&cli, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ]; then exit 2; fi\necho '10.0.7'\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(&gui, format!(
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nif [ \"$1\" = \"api-server\" ]; then exit 2; fi\necho '10.0.7'\n");
+        crate::plat::tmp::exe(&gui, format!(
             "#!/bin/sh\nsleep 120 &\nprintf '%s' \"$!\" > '{}'\nexec sleep 120\n",
             sub_pid_file.display()
-        )).unwrap();
-        std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
 
         let cfg = crate::hub::Cfg {
             home: home_dir, version: "0.15.0".into(), commit: "test".into(),

@@ -145,10 +145,9 @@ mod tests {
     /// A shim and a git that count their starts, as macOS has them.
     /// `-u _`: macOS's sh loses the shell's `_` on the way through two scripts and keeps it through one; the real shim and git are no scripts.
     #[cfg(unix)] #[test] fn the_shim_is_started_once_and_again_only_when_the_git_changes() {
-        use std::os::unix::fs::PermissionsExt;
         static KEPT: Kept = Mutex::new(None);
         let d = crate::plat::tmp::dir("realgit"); let (bin, dev, log) = (d.join("bin"), d.join("dev"), d.join("log"));
-        let write = |f: &Path, body: String| { std::fs::create_dir_all(f.parent().unwrap()).unwrap(); let t = f.with_extension("new"); std::fs::write(&t, body).unwrap(); std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o755)).unwrap(); std::fs::rename(&t, f).unwrap(); };
+        let write = |f: &Path, body: String| { std::fs::create_dir_all(f.parent().unwrap()).unwrap(); let t = f.with_extension("new"); crate::plat::tmp::exe(&t, body); std::fs::rename(&t, f).unwrap(); };
         let (shim, real) = (bin.join("git"), dev.join("usr/bin/git"));
         write(&shim, format!("#!/bin/sh\necho shim >> '{}'\nSDKROOT=/sdk exec '{}' \"$@\"\n", log.display(), real.display()));
         let find = |dev: &Path| find_mac(&KEPT, &shim, dev, bin.as_os_str());

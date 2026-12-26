@@ -21,9 +21,8 @@ fn cfg(home: &Path) -> Cfg { Cfg { home: home.to_path_buf(), version: "0.1.0-dev
 /// The stand-ins, their record folder and a work folder.
 struct Bins { rec: crate::plat::tmp::TempDir, bin: crate::plat::tmp::TempDir, work: crate::plat::tmp::TempDir }
 fn bins(name: &str) -> Bins {
-    use crate::plat::fs::PermissionsExt;
     let (rec, bin, work) = (fresh(&format!("{name}-rec")), fresh(&format!("{name}-bin")), fresh(&format!("{name}-work")));
-    for cli in ["claude", "codex"] { let p = bin.join(cli); std::fs::write(&p, STANDIN.replace("@DIR@", &crate::plat::fs::script_path(&rec))).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    for cli in ["claude", "codex"] { let p = bin.join(cli); crate::plat::tmp::exe(&p, STANDIN.replace("@DIR@", &crate::plat::fs::script_path(&rec))); }
     Bins { rec, bin, work }
 }
 impl Bins {

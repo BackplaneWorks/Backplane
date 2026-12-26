@@ -185,8 +185,7 @@ mod tests {
         let root = parent.join(version); std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::write(root.join("manifest.json"), format!(r#"{{"version":"{version}","apiVersion":2,"sourceCommit":"c0ffee-{version}","capabilities":["api-server"]}}"#)).unwrap();
         let cli = root.join("bin/kicad-cli");
-        std::fs::write(&cli, format!("#!/bin/sh\necho \"{version} $*\"\n")).unwrap();
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        crate::plat::tmp::exe(&cli, format!("#!/bin/sh\necho \"{version} $*\"\n"));
         std::fs::write(root.join("bin/pcbnew"), "#!/bin/sh\n").unwrap();
         cli
     }
@@ -247,11 +246,9 @@ mod tests {
     #[cfg(unix)]
     #[test] fn every_kicad_gui_shim_refuses_and_starts_nothing() {
         let d = crate::plat::tmp::dir("gui-shims"); let bin = d.join("bin"); std::fs::create_dir_all(&bin).unwrap();
-        let cli = bin.join("kicad-cli"); std::fs::write(&cli, "#!/bin/sh\necho cli\n").unwrap();
-        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        let cli = bin.join("kicad-cli"); crate::plat::tmp::exe(&cli, "#!/bin/sh\necho cli\n");
         // a real GUI program beside it, which must never run
-        let marker = d.join("ran"); let gui = bin.join("pcbnew"); std::fs::write(&gui, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&gui, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        let marker = d.join("ran"); let gui = bin.join("pcbnew"); crate::plat::tmp::exe(&gui, format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
         let shims = d.join("shims"); write_shims(&shims, &cli).unwrap();
         for p in GUI_PROGRAMS {
             let o = crate::proc::std_cmd(crate::proc::Kind::Local, shims.join(p)).arg("/x/a.kicad_pro").output().unwrap();
@@ -269,7 +266,7 @@ mod tests {
     // #1167: on Windows each `.cmd` gets an extensionless POSIX sh shim beside it for Git Bash / MSYS2. Its text is built the same on every
     // platform (write_shims_for(.., windows: true)), so these run under Linux's /bin/sh; bp-win's live check runs them in Git Bash.
     #[cfg(unix)]
-    fn exe(at: &Path, body: &str) { std::fs::write(at, body).unwrap(); use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    fn exe(at: &Path, body: &str) { crate::plat::tmp::exe(at, body); }
     #[cfg(unix)]
     fn sh(shim: &Path, args: &[&str], stdin: &str) -> std::process::Output {
         use std::io::Write;

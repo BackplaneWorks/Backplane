@@ -10,10 +10,9 @@ fn rig(name: &str) -> (crate::plat::tmp::TempDir, PathBuf) {
     let acc = d.join("home/providers/accounts-v1"); std::fs::create_dir_all(acc.join("a1/s1")).unwrap(); std::fs::create_dir_all(acc.join("sy")).unwrap();
     std::fs::write(acc.join("profiles.json"), r#"{"version":1,"profiles":[{"id":"a1","provider":"claude","label":"work","epoch":2,"store":"s1"},{"id":"sy","provider":"claude","label":"sync","epoch":1,"store":"","kind":"sync"},{"id":"cx","provider":"codex","label":"c","epoch":1,"store":""}]}"#).unwrap();
     let fake = d.join("claude");
-    std::fs::write(&fake, format!("#!/bin/sh\ncat > /dev/null\necho \"${{CLAUDE_CONFIG_DIR:-default}} $*\" >> {}\n\
+    crate::plat::tmp::exe(&fake, format!("#!/bin/sh\ncat > /dev/null\necho \"${{CLAUDE_CONFIG_DIR:-default}} $*\" >> {}\n\
 if [ -z \"${{CLAUDE_CONFIG_DIR:-}}\" ]; then echo '{{\"type\":\"result\",\"is_error\":true,\"result\":\"You'\"'\"'ve hit your weekly limit\",\"api_error_status\":429}}'; exit 1; fi\n\
-echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"Pins hold the threads\\\\nicons wake on every board\\\\nHaiku finds its voice\"}}'\n", d.join("calls").display())).unwrap();
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"Pins hold the threads\\\\nicons wake on every board\\\\nHaiku finds its voice\"}}'\n", d.join("calls").display()));
     (d, fake)
 }
 fn calls(d: &Path) -> Vec<String> { std::fs::read_to_string(d.join("calls")).unwrap_or_default().lines().map(String::from).collect() }
