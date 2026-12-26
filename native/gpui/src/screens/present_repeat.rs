@@ -1,5 +1,6 @@
 //! What reaches the screen after an input (vendor/gpui `src/window.rs`, `on_request_frame`): a real graphics card presents the same picture
-//! again for a second, so a variable-rate display does not slow down; a renderer on the processor presents only what changed.
+//! again for a second, so a variable-rate display does not slow down; a renderer on the processor, and a screen with a fixed rate, get only
+//! what changed. A picture that did not reach the screen is presented again.
 #[cfg(test)]
 mod tests {
     use core::prelude::v1::test;
@@ -19,16 +20,16 @@ mod tests {
             cx.spawn(async move |cx| {
                 let mut bad = Vec::new();
                 let mut is = |what: &str, got: usize, want: usize| if got != want { bad.push(format!("{what}: {got} presents, not {want}")) };
-                for software in [false, true] {
-                    let on = if software { "software" } else { "graphics card" };
+                for (on, software, fixed) in [("graphics card", false, false), ("software", true, false), ("fixed rate", false, true)] {
                     let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Label("one"))).unwrap()).unwrap();
                     let screen = HeadlessScreen::last().unwrap();
                     screen.set_software(software);
+                    screen.set_fixed_rate(fixed);
                     let input = |cx: &mut AsyncApp| {
                         let moved = MouseMoveEvent { position: point(px(500.), px(500.)), pressed_button: None, modifiers: Modifiers::default() };
                         window.update(cx, |_, w, cx| { w.dispatch_event(PlatformInput::MouseMove(moved), cx); }).unwrap();
                     };
-                    let repeated = |n: usize| if software { 0 } else { n };
+                    let repeated = |n: usize| if software || fixed { 0 } else { n };
                     screen.refresh(1, false);   // the window's first picture
                     input(cx);
                     is(&format!("{on}, an input that changed nothing"), screen.refresh(20, false), repeated(20));
@@ -39,6 +40,21 @@ mod tests {
                     is(&format!("{on}, uncovered"), screen.refresh(1, true), 1);
                     cx.background_executor().timer(Duration::from_millis(1100)).await;
                     is(&format!("{on}, a second later"), screen.refresh(20, false), 0);
+                    let mut change = |cx: &mut AsyncApp| window.update(cx, |_, _, cx| cx.notify()).unwrap();
+                    // the last picture is lost, and nothing changes after it
+                    screen.set_failing(true);
+                    change(cx);
+                    let drawn = screen.draws();
+                    is(&format!("{on}, a screen that takes no pictures"), screen.refresh(200, false), 0);
+                    // at refresh 1, 2, 4, 8, 16, 32, 64, 128 and 192, not at each of the 200
+                    is(&format!("{on}, tries on that screen"), screen.draws() - drawn, 9);
+                    screen.set_failing(false);
+                    is(&format!("{on}, the lost picture"), screen.refresh(64, false), 1);
+                    // the card reports the loss after the picture was given to it
+                    change(cx);
+                    is(&format!("{on}, a picture"), screen.refresh(1, false), 1);
+                    screen.lose_last();
+                    is(&format!("{on}, the same picture after the card lost it"), screen.refresh(20, false), 1);
                     window.update(cx, |_, w, _| w.remove_window()).unwrap();
                 }
                 if !bad.is_empty() { eprintln!("{}", bad.join("\n")); std::process::exit(1) }
@@ -46,6 +62,20 @@ mod tests {
                 cx.update(|cx| cx.quit()).unwrap();
             }).detach();
         });
+    }
+
+    #[test]
+    fn only_a_screen_known_to_keep_one_slow_rate_is_fixed() {
+        let hz = |f: f64| 1. / f;
+        assert!(screen_rate_is_fixed(60, hz(60.), hz(60.)));
+        assert!(screen_rate_is_fixed(60, hz(59.94), hz(59.94)));
+        assert!(screen_rate_is_fixed(30, hz(30.), hz(30.)));
+        assert!(!screen_rate_is_fixed(120, hz(120.), hz(24.)), "a MacBook's own screen");
+        assert!(!screen_rate_is_fixed(120, hz(120.), hz(120.)), "fixed, but fast");
+        assert!(!screen_rate_is_fixed(60, hz(60.), hz(48.)), "slow, but variable");
+        for (fps, a, b) in [(0, hz(60.), hz(60.)), (60, 0., 0.), (60, f64::NAN, f64::NAN), (60, hz(60.), f64::INFINITY), (60, f64::INFINITY, f64::INFINITY)] {
+            assert!(!screen_rate_is_fixed(fps, a, b), "unknown: {fps} {a} {b}");
+        }
     }
 
     #[test]
