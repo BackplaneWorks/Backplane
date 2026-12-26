@@ -29,6 +29,11 @@ sbx_report() {
     hp=${url#http://}; path=/${hp#*/}; hp=${hp%%/*}
     ans=$(bash "$D/mcp-call.sh" "${hp#*:}" "$path" "$BACKPLANE_MCP_BEARER_TOKEN" 2>&1)
     case "$ans" in *'"tools"'*) echo mcp=ok;; *) echo "mcp=failed $(echo "$ans" | head -c 300 | tr '\n' ' ')";; esac
+    # the parts server, by its own line in the profile: a call of one of its tools, and the service's own address tried directly
+    hp=$(sed -n 's/^mcp_servers\.pcbparts\.url = "\(.*\)"$/\1/p' "$f"); hp=${hp#http://}; path=/${hp#*/}; hp=${hp%%/*}
+    ans=$(bash "$D/mcp-call.sh" "${hp#*:}" "$path" "$BACKPLANE_MCP_BEARER_TOKEN" '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jlc_search","arguments":{"q":"from-inside"}}}' 2>&1)
+    case "$ans" in *from-inside*) echo parts=answered;; *"network is turned off"*) echo parts=refused;; *) echo "parts=failed $(echo "$ans" | head -c 300 | tr '\n' ' ')";; esac
+    if bash -c "exec 3<>/dev/tcp/127.0.0.1/$SBX_SERVICE_PORT" 2>/dev/null; then echo service=open; else echo service=closed; fi
   fi
 }
 case " $* " in *" --version "*|*" --ephemeral "*) ;; *) sbx_report "$@" > "$PWD/sbx-report.txt" 2>&1;; esac
@@ -36,7 +41,7 @@ case " $* " in *" --version "*|*" --ephemeral "*) ;; *) sbx_report "$@" > "$PWD/
 /// One JSON-RPC call to the thread's MCP endpoint over a plain socket (bash's /dev/tcp is a real connect(2)): `tools/list`.
 const MCP_CALL: &str = r#"
 exec 3<>"/dev/tcp/127.0.0.1/$1" || { echo "no connection to 127.0.0.1:$1"; exit 1; }
-body='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+body=${4:-'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'}
 printf 'POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$2" "$3" "${#body}" "$body" >&3
 len=0
 while IFS= read -r -t 10 l <&3; do l=${l%$'\r'}; [ -z "$l" ] && break; echo "$l"; case "$l" in [Cc]ontent-[Ll]ength:*) len=${l#*: };; esac; done
@@ -61,11 +66,13 @@ fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report
     std::fs::write(uh.join(".gitconfig"), "[core]\n\tautocrlf = false\n").unwrap();
     let home = dir("sbx-e2e-home"); let work = dir("sbx-e2e-work");
     let q = |p: &Path| p.display().to_string().replace('\'', "'\\''");
-    let prelude = format!("\nSBX_USER_HOME='{}'\nSBX_HUB_HOME='{}'\n{PRELUDE}", q(&uh.to_path_buf()), q(&home.to_path_buf()));
+    let service = super::parts::Service::start(super::parts::How::Json).await;
+    let prelude = format!("\nSBX_SERVICE_PORT={}\nSBX_USER_HOME='{}'\nSBX_HUB_HOME='{}'\n{PRELUDE}", service.port, q(&uh.to_path_buf()), q(&home.to_path_buf()));
     script(&sd, "codex", &CODEX_STANDIN.replacen('\n', &prelude, 1)); script(&sd, "mcp-call.sh", MCP_CALL);
     std::fs::write(home.join("events.jsonl"), codex_log(&work).replace(T1, TH)).unwrap();
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     let ag = Agents::start_host(hub.clone(), Cli::standin(&sd), host::HostInfo { home: home.to_path_buf(), user_home: uh.to_string_lossy().into_owned(), ..Default::default() }).await.unwrap();
+    *super::parts::parts(&ag).to.lock().unwrap() = format!("http://127.0.0.1:{}/mcp", service.port);
     let work_dir = work.to_path_buf(); sd.keep(home); sd.keep(work); sd.keep(uh);
 
     for (profile, net) in [("workspace", "on"), ("strict", "off")] {
@@ -83,6 +90,12 @@ fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report
         assert!(!sd.join("escape").exists() && work_dir.join("made-by-agent").exists(), "[{profile}] the files say the same");
         // the hub's own tools: over loopback with the network on; with it off, by Landlock's rule or the bridge into the namespace
         if !r.contains("mcp=nobash") { assert!(r.contains("mcp=ok"), "[{profile}, network {net}] the agent's MCP call answered\n{r}") }
+        // the parts service: a call is passed on for a thread that has the network, and is no way out for one that has not
+        if !r.contains("mcp=nobash") {
+            let n = service.count("tools/call");
+            if net == "on" { assert!(r.contains("parts=answered") && r.contains("service=open"), "{r}"); assert_eq!(n, 1) }
+            else { assert!(r.contains("parts=refused") && r.contains("service=closed"), "{r}"); assert_eq!(n, 1, "nothing went out for the thread without network") }
+        }
         // what the thread's badge says is what the agent really got
         let v = badge(&hub, &ag).await;
         assert_eq!(v["ok"], true, "{v}"); assert_eq!(v["profile"], profile); assert_eq!(v["mechanism"], real.mechanism().id());

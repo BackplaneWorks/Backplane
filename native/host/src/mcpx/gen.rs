@@ -13,7 +13,7 @@ pub const PCBPARTS: &str = "https://pcbparts.dev/mcp";
 
 /// How the hub is reached by what it starts: its own program and this agent process's Backplane MCP URL.
 #[derive(Clone, Debug, Default)]
-pub struct Ctx { pub exe: String, pub url: String, pub pcbparts: bool }
+pub struct Ctx { pub exe: String, pub url: String, /** the parts server's address for this process; empty: it is off */ pub parts: String }
 
 pub type Vault<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// A header's value with its secret put in; None when the vault does not hold it.
@@ -41,7 +41,7 @@ fn uses_oauth_wrapper(s: &Server) -> bool {
 pub fn claude(servers: &[&Server], c: &Ctx, vault: Vault) -> Value {
     let mut m = Map::new();
     m.insert("backplane".into(), json!({"type":"http","url":c.url}));
-    if c.pcbparts { m.insert("pcbparts".into(), json!({"type":"http","url":PCBPARTS})); }
+    if !c.parts.is_empty() { m.insert("pcbparts".into(), json!({"type":"http","url":c.parts})); }
     for s in servers {
         let v = if s.remote() && !uses_oauth_wrapper(s) {
             let mut o = json!({"type": s.transport, "url": s.url});
@@ -104,7 +104,7 @@ pub fn codex_approve(ids: &[String], runtime: &str) -> Vec<String> {
 pub fn acp(servers: &[&Server], c: &Ctx, vault: Vault) -> Value {
     let nv = |kv: &[(String, String)]| Value::Array(kv.iter().map(|(k, v)| json!({"name":k,"value":v})).collect());
     let mut out = vec![json!({"type":"http","name":"backplane","url":c.url,"headers":[]})];
-    if c.pcbparts { out.push(json!({"type":"http","name":"pcbparts","url":PCBPARTS,"headers":[]})) }
+    if !c.parts.is_empty() { out.push(json!({"type":"http","name":"pcbparts","url":c.parts,"headers":[]})) }
     for s in servers {
         out.push(if s.remote() && !uses_oauth_wrapper(s) {
             let hs: Vec<(String, String)> = s.headers.iter().filter_map(|h| value(h, vault).map(|v| (h.k.clone(), v))).collect();
@@ -132,7 +132,7 @@ pub fn fingerprint(servers: &[&Server], pcbparts: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn c() -> Ctx { Ctx { exe: "/opt/bp/backplane-hub".into(), url: "http://127.0.0.1:9/mcp/t.1?k=K".into(), pcbparts: true } }
+    fn c() -> Ctx { Ctx { exe: "/opt/bp/backplane-hub".into(), url: "http://127.0.0.1:9/mcp/t.1?k=K".into(), parts: "http://127.0.0.1:9/mcp/t.1/parts?k=K".into() } }
     fn st() -> Server { Server { id: "fetch".into(), transport: "stdio".into(), command: "uvx".into(), args: vec!["mcp-server-fetch".into()], env: vec![Kv::sec("API_KEY", "mcp-fetch-api_key", "")], enabled: true, disabled_tools: vec!["x".into()], ..Default::default() } }
     fn rem() -> Server { Server { id: "gh".into(), transport: "http".into(), url: "https://api.githubcopilot.com/mcp/".into(), headers: vec![Kv::lit("X-Mode", "ro"), Kv::sec("Authorization", "mcp-gh-pat", "Bearer ")], enabled: true, disabled_tools: vec!["delete_repo".into()], ..Default::default() } }
     fn vault(n: &str) -> Option<String> { (n == "mcp-gh-pat").then(|| "ghp_SECRET".to_string()) }
@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(v["mcpServers"]["gh"]["headersHelper"], "'/opt/bp/backplane-hub' --mcp-headers 'gh' 'http://127.0.0.1:9/mcp/t.1?k=K' 'https://api.githubcopilot.com/mcp/'");
         assert!(!v.to_string().contains("ghp_SECRET") && !v.to_string().contains("mcp-fetch-api_key"), "no secret and no vault name in Claude's config");
         assert_eq!(claude_disallowed(&[&a, &b]), ["mcp__gh__delete_repo"]);
-        let off = claude(&[], &Ctx { pcbparts: false, ..c() }, &vault); assert_eq!(off["mcpServers"].as_object().unwrap().len(), 1);
+        let off = claude(&[], &Ctx { parts: String::new(), ..c() }, &vault); assert_eq!(off["mcpServers"].as_object().unwrap().len(), 1);
     }
     #[test] fn codex_gets_toml_overrides_and_its_secret_in_its_own_env() {
         let (a, b) = (st(), rem()); let (args, env) = codex(&[&a, &b], &c(), &vault);

@@ -70,6 +70,13 @@ Muse, Pi and Oh My Pi still get Backplane's own server and none of the list.
 
 **The built-in parts search (pcbparts) reaches every provider** while it is on (`mcp.pcbparts`): Claude's `--mcp-config`, Codex's `-c mcp_servers.pcbparts.url`, the ACP agents' `mcpServers` (`gen::acp`), Muse's session `config` (`msp.rs`), Pi's and Oh My Pi's extensions (`BACKPLANE_PI_PCBPARTS`, `BACKPLANE_OMP_PCBPARTS`), and the agy CLI's `~/.gemini/config/mcp_config.json` (`"pcbparts": {"serverUrl": …}`, kept while it is on and taken out when it is turned off; a `pcbparts` of the person's own is left as it is). agy answers a call to a server it was never given with "tool X is not enabled for server pcbparts".
 
+**Agents reach it at the hub's own address** (`mcpx/parts.rs`): `/mcp/<thread>.<gen>/parts` on the hub's MCP port, with the thread's own key. What a program asks at its start (`initialize`, `tools/list`, ...) is answered from a saved copy of the service's list, word for word, so a slow or silent service holds no agent up. Only `tools/call` goes to `https://pcbparts.dev/mcp`, through one shared client (`mcpx/remote.rs`): the tool's name and arguments, nothing about the thread or the machine. The off switch, the company policy (`parts.read`) and the thread's sandbox network setting are checked at every call.
+
+- The list ships with the app (`mcpx/pcbparts.json`), is kept in `<home>/mcp/pcbparts.json`, and is asked again in the background at an agent's start when it is 6 hours old, or after a call that says a tool is unknown. A bad answer never replaces a good list. A new list is given to processes that start after it.
+- `setting.set` `mcp.pcbparts.direct` = `on` gives agents the service's own address again, each from its next start. The hub does the same by itself when it runs with `HTTPS_PROXY`, `ALL_PROXY` or `NODE_EXTRA_CA_CERTS` set: programs know how to use those, its own client does not.
+- The agy CLI always has the service's own address: its config file is shared by all threads and cannot hold a thread's key.
+- The card in Settings > MCP says when the service itself last answered the hub, or how it failed.
+
 **Changes apply from each thread's next turn, without a hub restart.** Codex and the ACP agents start a session per turn. A Claude process lives across turns, so the list's fingerprint is part of its agent key: when its servers change, it is started again at its next turn on the same session.
 
 **Machines.** A server runs where the agent runs, which is the hub's machine. Each hub has its own list, and each machine's Settings shows that machine's list. A stdio card whose command is not found on that machine says "Not on <machine>".

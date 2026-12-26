@@ -48,6 +48,10 @@ pub fn now_s() -> u64 { crate::hub::now_ms() / 1000 }
 /// The setting that lets a project's agents add and turn on servers without asking.
 pub fn allow_key(project: &str) -> String { format!("mcp.agents.{project}") }
 pub const PCBPARTS_KEY: &str = "mcp.pcbparts";
+/// Whether agents may use the built-in parts search: the company policy, then the person's setting.
+pub async fn parts_on(hub: &Hub, home: &std::path::Path) -> bool {
+    crate::enterprise::policy::check_capability(home, crate::enterprise::policy::Capability::PartsRead).is_ok() && hub.setting(PCBPARTS_KEY).await.as_deref() != Some("off")
+}
 
 /// Where a command is found for an agent of this hub (the PATH agents run with): its path, or None.
 pub fn which(cmd: &str) -> Option<PathBuf> {
@@ -176,12 +180,7 @@ impl Mcpx {
         }
         Ok(())
     }
-    pub async fn pcbparts(&self) -> bool {
-        if crate::enterprise::policy::check_capability(&self.home, crate::enterprise::policy::Capability::PartsRead).is_err() {
-            return false;
-        }
-        self.hub.setting(PCBPARTS_KEY).await.as_deref() != Some("off")
-    }
+    pub async fn pcbparts(&self) -> bool { parts_on(&self.hub, &self.home).await }
 
     /// A server ready to start, the vault's values put in; Err lists the secrets the vault does not hold.
     pub fn resolve(&self, s: &Server) -> Result<Resolved, String> {
@@ -552,7 +551,7 @@ impl Mcpx {
         let mut projects = projects; projects.sort_by(|a, b| a[1].as_str().cmp(&b[1].as_str()));
         let mut bots = bots; bots.sort_by(|a, b| a[1].as_str().cmp(&b[1].as_str()));
         let code_run = self.hub.setting(crate::agents::mcp::pilot::SETTING).await.as_deref() == Some("on");
-        json!({"code_run":code_run, "code_run_supported":crate::agents::mcp::pilot::SUPPORTED, "servers": servers, "projects": projects, "bots": bots, "allow": allow, "pcbparts": self.pcbparts().await, "scan": self.last_scan(), "notice": self.notice.lock().unwrap().clone(),
+        json!({"code_run":code_run, "code_run_supported":crate::agents::mcp::pilot::SUPPORTED, "servers": servers, "projects": projects, "bots": bots, "allow": allow, "pcbparts": self.pcbparts().await, "pcbparts_seen": self.agents().and_then(|a| a.mcp.get().map(|m| m.parts.seen())), "scan": self.last_scan(), "notice": self.notice.lock().unwrap().clone(),
             "gallery_added": list.servers.iter().filter_map(|s| s.source.strip_prefix("gallery:").map(str::to_string)).collect::<Vec<_>>(), "machine": machine(), "home": self.user_home.to_string_lossy()})
     }
     pub async fn publish(&self) { let v = self.info().await; self.hub.set_info("mcp", &v.to_string()).await; }
@@ -591,17 +590,20 @@ impl Mcpx {
 
 /// What an agent process is started with: each provider's form of the thread's servers.
 #[derive(Clone, Debug, Default)]
-pub struct Launch { /** the list's server ids (Codex approves their tools in full access) */ pub ids: Vec<String>, pub claude: String, pub disallowed: Vec<String>, pub acp: Value, pub codex_args: Vec<String>, pub codex_env: Vec<(String, String)>, pub fingerprint: String, pub pcbparts: bool }
+pub struct Launch { /** the list's server ids (Codex approves their tools in full access) */ pub ids: Vec<String>, pub claude: String, pub disallowed: Vec<String>, pub acp: Value, pub codex_args: Vec<String>, pub codex_env: Vec<(String, String)>, pub fingerprint: String, /** the parts server's address for this process; empty: it is off */ pub parts: String }
 /// The hub's own program, for the wrapper (a replaced binary's " (deleted)" is dropped: the new one is at the same path).
 pub fn hub_exe() -> String { std::env::current_exe().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string()).unwrap_or_default() }
 /// The servers of `thread` (a `provider` agent) as its launch needs them. No hub MCP list (tests, a hub without it): Backplane's own and pcbparts only.
 pub async fn launch(thread: &str, provider: &str, url: &str, cwd: &str) -> Launch {
     let (servers, pcb) = match get() { Some(m) => { (m.launch_servers(thread, provider, cwd).await, m.pcbparts().await) } None => (vec![], true) };
     let refs: Vec<&Server> = servers.iter().collect();
-    let c = gen::Ctx { exe: hub_exe(), url: url.to_string(), pcbparts: pcb };
+    // a hub on a copy asks no one outside itself: its agents (a person's own turns) go there as they always did
+    let direct = crate::copy::on() || super::parts::own_way(&|k| std::env::var(k).ok()) || match get() { Some(m) => m.hub.setting(super::parts::DIRECT_KEY).await.as_deref() == Some("on"), None => false };
+    let parts = super::parts::address(pcb, direct, url);
+    let c = gen::Ctx { exe: hub_exe(), url: url.to_string(), parts: parts.clone() };
     let vault_get = |n: &str| vault::person_get(n);
     let (codex_args, codex_env) = gen::codex(&refs, &c, &vault_get);
-    Launch { ids: refs.iter().map(|s| s.id.clone()).collect(), claude: gen::claude(&refs, &c, &vault_get).to_string(), disallowed: gen::claude_disallowed(&refs), acp: gen::acp(&refs, &c, &vault_get), codex_args, codex_env, fingerprint: gen::fingerprint(&refs, pcb), pcbparts: pcb }
+    Launch { ids: refs.iter().map(|s| s.id.clone()).collect(), claude: gen::claude(&refs, &c, &vault_get).to_string(), disallowed: gen::claude_disallowed(&refs), acp: gen::acp(&refs, &c, &vault_get), codex_args, codex_env, fingerprint: gen::fingerprint(&refs, pcb), parts }
 }
 /// The launch's fingerprint alone (what decides whether a live Claude is started again).
 pub async fn fingerprint(thread: &str, provider: &str, cwd: &str) -> String {

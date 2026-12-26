@@ -20,6 +20,24 @@ export default function (pi) {
       : { url: server.url, headers: entries(server.headers || []) };
     pi.registerMcpServer(server.name, { ...transport, exposure: 'direct' });
   }
+  // Pi lists MCP tools in the order the servers answered, which differs from start to start (a process per turn). One order in
+  // every request instead, so that its front, and with it the model's prompt cache, stays the same.
+  const rank = tool => { const name = String(tool?.name || tool?.function?.name || '');
+    return name.startsWith('mcp__backplane__') ? 1 : name.startsWith('mcp__pcbparts__') ? 2 : /^mcp__|_mcp_resource/.test(name) ? 3 : 0; };
+  const inOrder = tools => {
+    const mark = tools.at(-1)?.cache_control; // the cache's mark belongs to the place, not to the tool
+    const out = tools.map((tool, i) => [rank(tool), i, tool]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+    if (!mark || out.at(-1) === tools.at(-1)) return out;
+    return out.map((tool, i) => {
+      if (i === out.length - 1) return { ...tool, cache_control: mark };
+      if (tool !== tools.at(-1)) return tool;
+      const { cache_control, ...rest } = tool; return rest;
+    });
+  };
+  pi.on('before_provider_request', ({ payload }) => {
+    if (!Array.isArray(payload?.tools)) return;
+    return { ...payload, tools: inOrder(payload.tools.map(t => Array.isArray(t?.functionDeclarations) ? { ...t, functionDeclarations: inOrder(t.functionDeclarations) } : t)) };
+  });
   const reads = new Set(['read', 'grep', 'find', 'ls']);
   const edits = new Set(['edit', 'write']);
   pi.on('tool_call', async (event, ctx) => {

@@ -31,9 +31,10 @@ A hub on a copy of a real log acts on nothing outside its home. One switch (`cop
    `the_same_home_without_the_copy_switch_resumes` (the same home without the switch: the carry runs and the routine fires),
    `net::rpc::tests::a_held_far_send_never_leaves_a_copy`, `copy::tests::on_a_copy_only_the_persons_press_starts_a_turn`.
 
-Raw sockets are not child processes, so gate 2 does not see them. There is no HTTP client crate; the non-test `connect` calls are
-`presenter.rs` (loopback to our own policy child), `kicad/nng.rs` (the KiCad unix socket) and `net/tailnet.rs` `hello_with` (a raw
-`TcpStream::connect` to other machines, which returns at once on a copy: `if copy { return }`). The test
+Raw sockets are not child processes, so gate 2 does not see them. There is no HTTP client crate; among the non-test `connect` calls are
+`presenter.rs` (loopback to our own policy child), `kicad/nng.rs` (the KiCad unix socket), `net/tailnet.rs` `hello_with` (a raw
+`TcpStream::connect` to other machines, which returns at once on a copy: `if copy { return }`), and
+`mcpx/remote.rs` `dial` (the parts service, one fixed address; an error at once on a copy, whose agents are given the service's own address). The test
 `every_outbound_socket_is_on_the_allowlist` (proc.rs) fails the build on any other non-test `TcpStream::connect`, `UdpSocket`,
 `TcpSocket`, `connect_async` or `UnixStream::connect`; a new one is added to its list by a reviewer, with its own copy check.
 

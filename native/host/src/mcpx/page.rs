@@ -31,6 +31,13 @@ fn row(label: &str, note: &str, buttons: Vec<Value>) -> Value { json!({"label": 
 fn field(name: &str, hint: &str, value: &str, lines: u32) -> Value { let mut f = json!({"name": name, "hint": hint, "secret": false, "value": value}); if lines > 1 { f["lines"] = json!(lines) } f }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn plural(n: usize, one: &str) -> String { format!("{n} {one}{}", if n == 1 { "" } else { "s" }) }
+/// The parts card's line: how the service itself last answered the hub (never the saved list agents start with).
+fn parts_meta(on: bool, seen: &Value, now: u64) -> String {
+    let at = |k: &str| seen[k].as_u64().unwrap_or(0);
+    if on && at("bad") > at("ok") { format!("HTTP · built in · Did not answer {}: {}", ago(at("bad"), now), s(seen, "why")) }
+    else if on && at("ok") > 0 { format!("HTTP · built in · Answered {}", ago(at("ok"), now)) }
+    else { "HTTP · built in".into() }
+}
 pub fn ago(at: u64, now: u64) -> String {
     let d = now.saturating_sub(at);
     if d < 60 { "just now".into() } else if d < 3600 { format!("{} min ago", d / 60) } else if d < 86400 { format!("{} h ago", d / 3600) } else { format!("{} d ago", d / 86400) }
@@ -111,7 +118,7 @@ pub fn rows(info: &Value, ui: &Ui, now: u64) -> Vec<Value> {
         "pill": {"text": "Always on", "tone": "ok"}, "meta": "", "buttons": []}));
     let pcb = info["pcbparts"] != false;
     v.push(json!({"kind": "card", "label": "pcbparts", "note": "Parts search: the fab's stock, Mouser, DigiKey.", "title": "pcbparts", "sub": "https://pcbparts.dev/mcp", "icon": {"text": "P", "bg": "#5a6b2f"}, "compact": true,
-        "pill": if pcb { json!({"text": "On", "tone": "ok"}) } else { json!({"text": "Off", "tone": "dim"}) }, "meta": "HTTP · built in",
+        "pill": if pcb { json!({"text": "On", "tone": "ok"}) } else { json!({"text": "Off", "tone": "dim"}) }, "meta": parts_meta(pcb, &info["pcbparts_seen"], now),
         "toggle": {"on": pcb, "action": "mcp-pcbparts", "value": if pcb { "off" } else { "on" }}, "buttons": [btn(if pcb { "on" } else { "off" }, "mcp-pcbparts", if pcb { "off" } else { "on" }, pcb)]}));
 
     if let Some(supported) = info["code_run_supported"].as_bool() {
@@ -480,6 +487,13 @@ pub fn step(ui: &Ui, action: &str, value: &str) -> Option<Map<String, Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn the_parts_card_tells_of_the_service_and_not_of_the_saved_list() {
+        let m = |on, v: Value| parts_meta(on, &v, 10_000);
+        assert_eq!(m(true, Value::Null), "HTTP · built in"); // not asked yet: nothing is claimed
+        assert_eq!(m(true, json!({"ok": 9_990, "bad": 0, "why": ""})), format!("HTTP · built in · Answered {}", ago(9_990, 10_000)));
+        assert_eq!(m(true, json!({"ok": 5_000, "bad": 9_990, "why": "no connection in 10 s"})), format!("HTTP · built in · Did not answer {}: no connection in 10 s", ago(9_990, 10_000)));
+        assert_eq!(m(false, json!({"ok": 5_000, "bad": 9_990, "why": "x"})), "HTTP · built in");
+    }
     use std::collections::HashMap;
     fn ui<'a>(m: &'a HashMap<&'a str, &'a str>) -> impl Fn(&str) -> Option<String> + Sync + 'a { move |k| m.get(k).map(|x| x.to_string()) }
     #[test] fn edit_keeps_vault_references_and_moves_new_secrets_to_the_vault() {
