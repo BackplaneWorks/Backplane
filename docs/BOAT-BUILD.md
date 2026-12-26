@@ -11,6 +11,7 @@ same command on a Boat sandbox and the caller cannot tell, except for a line on 
    When the job goes without `bo_finish` (^C, killed), that process runs it.
 3. `bo_sync`: `git ls-files --cached --others --exclude-standard` → rsync over `boat ssh` (`scripts/boat-ssh.sh`) into `~/ws/src`, by checksum, mtimes not kept (cargo sees a changed file as new);
    `scripts/boat-prune.py` removes what the worktree does not have. Targets live in `~/target/*`, outside the copy, so they stay warm. sccache: `~/.cache/sccache` on the box.
+   A copy that stands still for `BP_BOAT_COPY_QUIET` (300 s without a byte either way) has failed: another box is tried (`bash test/boat-shim.sh`, stand-ins only).
    Then `bo_guard` runs `scripts/boat-disk.py guard` there: stale cargo `incremental/` state older than a day always goes, and over `BP_BOAT_DISK_HIGH` % (70) it removes, oldest first, until under `BP_BOAT_DISK_LOW` % (55):
    the rest of `incremental/` outside target dirs used in the last hour, then dependency artifacts unused for 3 days, then whole cold target dirs; sccache is trimmed to
    `SCCACHE_CACHE_SIZE`. What it removed goes to `BUILD_LOCK_DIR/boat.log`. The box's home is a lazy FUSE mount whose `df` shows only what was hydrated: the guard measures with du.

@@ -106,6 +106,7 @@ bo_env() { local v; for v in $(compgen -e); do
   done; }
 
 # bo_sync ID ROOT JOB: the worktree at ROOT, exactly, in ~/ws/src on the box (prune + throttled disk guard in one exec round-trip)
+# BP_BOAT_COPY_QUIET (default 300): the seconds the copy may stand still before the box counts as failed.
 bo_sync() { local id=$1 root=$2 job=$3 lf rc=0 out every=${BP_BOAT_GUARD_EVERY:-300}
   lf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-list.XXXXXX") || return 1
   # --cached includes unstaged deletions. Subtract the R records before
@@ -117,7 +118,8 @@ rows = sys.stdin.buffer.read().split(b"\0")
 deleted = {r[2:] for r in rows if r.startswith(b"R ")}
 sys.stdout.buffer.writelines(r[2:]+b"\0" for r in rows if r and r[2:] not in deleted)' > "$lf"
   ) || { rm -f "$lf"; return 1; }
-  rsync -dlp --checksum --no-times --from0 --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$root/" "$id:/home/user/ws/src/" > /dev/null || rc=$?
+  # --timeout: seconds without a byte either way, not the length of the copy. rsync's own keep-alives go out at half of it, between files.
+  rsync -dlp --checksum --no-times --timeout="${BP_BOAT_COPY_QUIET:-300}" --from0 --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$root/" "$id:/home/user/ws/src/" > /dev/null || rc=$?
   if [ "$rc" = 0 ]; then
     local cmd="mkdir -p ~/.bpjobs/$job && echo $(gzip -c "$lf" | base64 -w0) | base64 -d | gunzip > ~/.bpjobs/$job/list && python3 -IS ~/ws/src/scripts/boat-prune.py ~/ws/src ~/.bpjobs/$job/list"
     cmd="$cmd && { now=\$(date +%s); last=\$(cat ~/.bpjobs/.guard-ts 2>/dev/null || echo 0); if [ \$((now - last)) -ge $every ]; then echo \$now > ~/.bpjobs/.guard-ts; python3 -I ~/ws/src/scripts/boat-disk.py guard --high ${BP_BOAT_DISK_HIGH:-70} --low ${BP_BOAT_DISK_LOW:-55} || true; fi; }"
