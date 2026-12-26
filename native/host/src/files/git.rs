@@ -508,11 +508,38 @@ pub async fn snapshot(cwd: &str, thread: &str) -> Result<String, String> {
     if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
     with_safe_if_needed(cwd, async {
         let gd = own_git_dir(cwd).await?;
-        let idx = format!("{gd}/backplane-{}.index", b64url(thread));
-        seed_in(cwd, &gd, &idx).await?;
-        seq(run_idx(cwd, &idx, &["add", "-A"]).await, false)?;
-        seq(run_idx(cwd, &idx, &["write-tree"]).await, false)
+        let own = own_index(&gd, thread).await;
+        seed_in(cwd, &gd, &own.idx).await?;
+        seq(run_idx(cwd, &own.idx, &["add", "-A"]).await, false)?;
+        seq(run_idx(cwd, &own.idx, &["write-tree"]).await, false)
     }).await
+}
+/// A lock on a thread's private index this old belongs to nobody: git holds it for one `add`.
+const LOCK_LEFT: std::time::Duration = std::time::Duration::from_secs(600);
+/// The private index one snapshot or revert of a thread writes: `idx` is the thread's own, or one beside it while its lock is held. One job
+/// of this hub at a time has it (a turn's end, the Diff page and a revert use the same).
+struct OwnIndex { idx: String, beside: bool, _one: tokio::sync::OwnedMutexGuard<()> }
+impl Drop for OwnIndex { fn drop(&mut self) { if self.beside { for f in [self.idx.clone(), format!("{}.lock", self.idx)] { let _ = std::fs::remove_file(f); } } } }
+/// `OwnIndex` of `thread`. A hub killed in the middle of an `add` leaves the index's lock, and every later `add` of the thread failed on it, for
+/// good and without a word: a lock older than `LOCK_LEFT` goes, a younger one (the killed hub's git may still be at work) is stepped round.
+async fn own_index(gd: &str, thread: &str) -> OwnIndex {
+    static BUSY: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let idx = format!("{gd}/backplane-{}.index", b64url(thread)); let lock = format!("{idx}.lock");
+    let m = { let mut g = BUSY.lock().unwrap_or_else(|e| e.into_inner()); let g = g.get_or_insert_with(Default::default); g.retain(|_, m| std::sync::Arc::strong_count(m) > 1); g.entry(idx.clone()).or_default().clone() };
+    let one = m.lock_owned().await;
+    if std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > LOCK_LEFT)) { let _ = std::fs::remove_file(&lock); drop_beside(&idx); }
+    if !Path::new(&lock).exists() { return OwnIndex { idx, beside: false, _one: one } }
+    OwnIndex { idx: format!("{idx}.{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), beside: true, _one: one }
+}
+/// The indexes made beside a held lock (`<idx>.<pid>-<n>` and their locks) that a killed hub left.
+fn drop_beside(idx: &str) {
+    let p = Path::new(idx); let (Some(dir), Some(name)) = (p.parent(), p.file_name().map(|n| format!("{}.", n.to_string_lossy()))) else { return };
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name(); let Some(rest) = n.to_str().and_then(|n| n.strip_prefix(&name)) else { continue };
+        let ours = rest.strip_suffix(".lock").unwrap_or(rest).split_once('-').is_some_and(|(a, b)| [a, b].iter().all(|x| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit())));
+        if ours { let _ = std::fs::remove_file(e.path()); }
+    }
 }
 /// This checkout's own git dir (`dirs_of`, no git once known), else `git rev-parse --absolute-git-dir`.
 async fn own_git_dir(cwd: &str) -> Result<String, String> {
@@ -738,11 +765,11 @@ pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
 pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
     let go = with_safe_if_needed(cwd, async {
         let gd = seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)?;
-        let idx = format!("{gd}/backplane-{}.index", b64url(thread));
         let tree = seq(run(cwd, &["rev-parse", "--verify", &format!("{}^{{tree}}", checkpoint_ref(thread, n))]).await, false)?;
-        seed_in(cwd, &gd, &idx).await?;
-        seq(run_idx(cwd, &idx, &["add", "-A"]).await, false)?;
-        seq(run_idx(cwd, &idx, &["read-tree", "-u", "--reset", &tree]).await, false)?;
+        let own = own_index(&gd, thread).await; let idx = &own.idx;
+        seed_in(cwd, &gd, idx).await?;
+        seq(run_idx(cwd, idx, &["add", "-A"]).await, false)?;
+        seq(run_idx(cwd, idx, &["read-tree", "-u", "--reset", &tree]).await, false)?;
         Ok::<String, String>(String::new())
     });
     flat(go.await)
@@ -1112,6 +1139,28 @@ mod tests {
     /// The native index seed (index_seed, was scripts/index_seed.sh through sh): the thread's private
     /// index holds exactly what the repository's own does — its write-tree gives the same tree id —
     /// and the real index is never touched (a.txt stays unstaged, new.txt untracked).
+    #[tokio::test] async fn a_lock_a_killed_hub_left_costs_no_checkpoint_and_no_revert() {
+        let d = tmp("left-lock"); let d: &str = &d; g(d, &["init", "-q"]).await; g(d, &["config", "core.autocrlf", "false"]).await;
+        std::fs::write(format!("{d}/a.txt"), "one\n").unwrap(); g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        let gd = own_git_dir(d).await.unwrap(); let idx = format!("{gd}/backplane-{}.index", b64url("th")); let lock = format!("{idx}.lock");
+        checkpoint_capture(d, "th", 0).await.unwrap();
+        let ours = || { let mut v: Vec<String> = std::fs::read_dir(&gd).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("backplane-")).collect(); v.sort(); v };
+        let plain = |n: &'static str| async move { let i = format!("{d}/.git/{n}"); std::fs::copy(format!("{d}/.git/index"), &i).unwrap(); run_idx(d, &i, &["add", "-A"]).await; run_idx(d, &i, &["write-tree"]).await.out.trim().to_string() };
+        // held: its owner may still be at work, so it stays, and the snapshot and the revert are made beside it
+        std::fs::write(&lock, "half").unwrap(); std::fs::write(format!("{d}/a.txt"), "two!\n").unwrap(); std::fs::write(format!("{d}/new"), "n").unwrap();
+        assert_eq!(snapshot(d, "th").await.unwrap(), plain("p1").await);
+        assert_eq!(checkpoint_revert(d, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&format!("{d}/new")).exists());
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "half", "left to its owner"); assert_eq!(ours().len(), 2, "nothing stays beside it: {:?}", ours());
+        // old: it goes, with what killed hubs left beside it; another thread's and a name that is not ours stay
+        let old = || std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - LOCK_LEFT - std::time::Duration::from_secs(5)).unwrap();
+        let other = format!("{gd}/backplane-{}.index.77-1", b64url("th2")); let odd = format!("{idx}.77-x");
+        for f in [format!("{idx}.77-1"), format!("{idx}.77-1.lock"), other.clone(), odd.clone()] { std::fs::write(f, "x").unwrap() } old();
+        std::fs::write(format!("{d}/a.txt"), "three\n").unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), plain("p2").await);
+        for f in [&other, &odd] { std::fs::remove_file(f).expect("not ours to remove") } assert_eq!(ours(), vec![format!("backplane-{}.index", b64url("th"))]);
+        std::fs::write(&lock, "half").unwrap(); old(); assert_eq!(checkpoint_revert(d, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&lock).exists());
+        // many at once of one thread: each gets its tree, none fails on another's lock
+        let want = plain("p3").await; for r in futures_util::future::join_all((0..8).map(|_| snapshot(d, "th"))).await { assert_eq!(r.unwrap(), want) }
+    }
     #[tokio::test] async fn the_private_index_is_seeded_from_the_real_one_without_touching_it() {
         let d = tmp("seed"); g(&d, &["init", "-q"]).await; g(&d, &["config", "core.autocrlf", "false"]).await;
         std::fs::write(format!("{d}/a.txt"), "one\n").unwrap(); std::fs::write(format!("{d}/b.txt"), "two\n").unwrap();
