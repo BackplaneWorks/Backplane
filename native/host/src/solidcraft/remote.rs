@@ -547,8 +547,45 @@ pub async fn sync_pull(
     sync_pull_with_unsaved(hub, link, project_id, mode, &[]).await
 }
 
+/// Put what a pull has ready on disk: removals (`None`) first, then the fetched files. In `PullMode::Merge` a file SolidCraft has unsaved now, or whose
+/// bytes are no longer those of the last pull, stays as it is and becomes a conflict. If SolidCraft cannot answer nothing is touched, and the error
+/// makes the caller pull again. The disk is looked at only when a file's turn comes: after a rename in upper/lower case only, a disk that ignores case
+/// answers for the new name with the old file until that one is removed.
+async fn put(dir: &Path, mode: PullMode, ready: Vec<(String, Option<Vec<u8>>)>, remote: &BTreeMap<String, ManifestEntry>, meta: &mut SyncMeta, conflicts: &mut Vec<ConflictEntry>, done: &mut Vec<String>) -> Result<(), String> {
+    if ready.is_empty() { return Ok(()) }
+    let merge = mode == PullMode::Merge;
+    let unsaved = if merge { super::embed::unsaved_docs_checked(&dir.to_string_lossy()).await? } else { Vec::new() };
+    let unsaved: HashSet<String> = unsaved.iter().map(|p| canonical::same_file(p)).collect();
+    let (gone, mut new): (Vec<_>, Vec<_>) = ready.into_iter().partition(|(_, bytes)| bytes.is_none());
+    let mut first_err = None;
+    let mut turns: Vec<Vec<_>> = vec![gone];
+    while !new.is_empty() { turns.push(new.drain(..new.len().min(MAX_CONCURRENT_BLOBS)).collect()) }
+    for turn in turns {
+        let writes: Vec<_> = turn.into_iter().map(|(rel, bytes)| {
+            let (path, base) = (dir.join(&rel), meta.bases.get(&rel).cloned());
+            let open = unsaved.contains(&canonical::same_file(&path.to_string_lossy()));
+            (rel, tokio::task::spawn_blocking(move || {
+                if open { return Ok(Some("unsaved local edit")) }
+                if merge && std::fs::read(&path).is_ok_and(|b| Some(farblob::sha256_hex(&b)) != base) { return Ok(Some("")) }
+                match bytes { Some(b) => syncsafe::write_atomic(&path, &b)?, None => { let _ = std::fs::remove_file(&path); } }
+                Ok::<_, std::io::Error>(None)
+            }))
+        }).collect();
+        for (rel, write) in writes {
+            let sha = remote.get(&rel).map(|e| e.sha256.clone());
+            match write.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
+                Ok(None) => { match sha { Some(sha) => meta.bases.insert(rel.clone(), sha), None => meta.bases.remove(&rel) }; done.push(rel) }
+                Ok(Some(why)) => conflicts.push(ConflictEntry { base_sha256: meta.bases.get(&rel).cloned().unwrap_or_default(), remote_sha256: sha.unwrap_or_default(), rel, reason: why.into() }),
+                Err(e) => { first_err.get_or_insert(e); }
+            }
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
 /// Like `sync_pull`, but treats any path in `unsaved` as having unsaved local in-memory edits:
 /// in `PullMode::Merge`, a remote update to such a file records a Conflict instead of rewriting disk underneath SolidCraft.
+/// SolidCraft and the disk are asked again right before files are replaced or removed (`put`): an edit can begin, or be saved, while the pull runs.
 pub async fn sync_pull_with_unsaved(
     hub: &Arc<Hub>,
     link: &str,
@@ -583,10 +620,9 @@ pub async fn sync_pull_with_unsaved(
     all_rels.extend(local_map.keys().cloned());
     all_rels.extend(remote_map.keys().cloned());
 
-    let mut pulled = 0usize;
     let mut unchanged = 0usize;
-    let mut updated = Vec::<String>::new();
-    let mut removed = Vec::<String>::new();
+    let mut done = Vec::<String>::new();
+    let mut ready = Vec::<(String, Option<Vec<u8>>)>::new();
     let mut conflicts = Vec::<ConflictEntry>::new();
     let mut to_download = Vec::<ManifestEntry>::new();
 
@@ -632,9 +668,7 @@ pub async fn sync_pull_with_unsaved(
                 if let Some(entry) = remote_ent {
                     to_download.push(entry.clone());
                 } else {
-                    let _ = std::fs::remove_file(dir.join(&rel));
-                    meta.bases.remove(&rel);
-                    removed.push(rel);
+                    ready.push((rel, None));
                 }
             }
             syncsafe::Decision::PushLocal => {
@@ -651,6 +685,7 @@ pub async fn sync_pull_with_unsaved(
         }
     }
 
+    let mut failed = None;
     if !to_download.is_empty() {
         let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOBS));
         let mut set = tokio::task::JoinSet::new();
@@ -659,9 +694,8 @@ pub async fn sync_pull_with_unsaved(
             let hub_c = hub.clone();
             let link_c = link.to_string();
             let proj_c = project_id.to_string();
-            let dir_c = dir.clone();
             set.spawn(async move {
-                let _p = permit.acquire_owned().await.map_err(|_| "download semaphore closed".to_string())?;
+                let p = permit.acquire_owned().await.map_err(|_| "download semaphore closed".to_string())?;
                 let bytes = farblob::download(
                     &hub_c,
                     &link_c,
@@ -672,41 +706,42 @@ pub async fn sync_pull_with_unsaved(
                 )
                 .await
                 .map_err(|e| format!("fetch {} failed: {e}", entry.rel))?;
-                let dest = dir_c.join(&entry.rel);
-                tokio::task::spawn_blocking(move || syncsafe::write_atomic(&dest, &bytes))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                Ok::<(String, String), String>((entry.rel, entry.sha256))
+                // the permit goes along until the bytes are taken, so no more than these few wait during a `put`
+                Ok::<_, String>((entry.rel, bytes, p))
             });
         }
+        // one question to SolidCraft for all of them, or for each 64 MB of a large project
+        let mut held = 0;
         while let Some(res) = set.join_next().await {
             match res {
-                Ok(Ok((rel, sha))) => {
-                    meta.bases.insert(rel.clone(), sha);
-                    pulled += 1;
-                    updated.push(rel);
+                Ok(Ok((rel, bytes, _p))) => {
+                    held += bytes.len() as u64;
+                    ready.push((rel, Some(bytes)));
                 }
-                Ok(Err(e)) => {
-                    set.abort_all();
-                    let _ = save_meta(&dir, &meta);
-                    return Err(e);
-                }
-                Err(e) => {
-                    set.abort_all();
-                    let _ = save_meta(&dir, &meta);
-                    return Err(format!("download task failed: {e}"));
-                }
+                Ok(Err(e)) => failed = Some(e),
+                Err(e) => failed = Some(format!("download task failed: {e}")),
             }
+            if failed.is_none() && held >= MAX_CAD_FILE {
+                held = 0;
+                failed = put(&dir, mode, std::mem::take(&mut ready), &remote_map, &mut meta, &mut conflicts, &mut done).await.err();
+            }
+            if failed.is_some() { set.abort_all(); break }
         }
-        updated.sort();
     }
+    // what arrived before a failure is kept too
+    let last = put(&dir, mode, ready, &remote_map, &mut meta, &mut conflicts, &mut done).await;
+    if let Some(e) = failed.or(last.err()) {
+        let _ = save_meta(&dir, &meta);
+        return Err(e);
+    }
+    done.sort();
+    let (updated, removed): (Vec<String>, Vec<String>) = done.into_iter().partition(|rel| remote_map.contains_key(rel));
 
     meta.conflicts = conflicts.clone();
     save_meta(&dir, &meta).map_err(|e| e.to_string())?;
     Ok(json!({
         "dir": dir.to_string_lossy(),
-        "pulled": pulled,
+        "pulled": updated.len(),
         "unchanged": unchanged,
         "updated": updated,
         "removed": removed,
@@ -1333,6 +1368,97 @@ mod tests {
 
         conn.abort();
         srv.abort();
+    }
+
+    /// Two linked hubs, project p1 (`files` in mech/) on the first, pulled once: (keep, the viewer's hub, link, the owner's mech/, the mirror's).
+    async fn pulled(tag: &str, files: &[&str]) -> (impl Sized, Arc<Hub>, String, PathBuf, PathBuf) {
+        use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws, rpc::Router};
+        let (owner, viewer) = (node_extra(&format!("{tag}-o"), false, false, None).await, node_extra(&format!("{tag}-v"), false, false, None).await);
+        know(&owner, &viewer); know(&viewer, &owner);
+        let link = link_by_code(&owner, &viewer).await;
+        let mech = owner.home.join("proj/mech"); std::fs::create_dir_all(&mech).unwrap();
+        for f in files { std::fs::write(mech.join(f), b"v1").unwrap() }
+        owner.hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"Case","root":owner.home.join("proj").to_string_lossy(),"at":1})).await.unwrap();
+        let so = FarSync::new(FarStore::open(&owner.home).unwrap(), owner.p.clone()); let sv = FarSync::new(FarStore::open(&viewer.home).unwrap(), viewer.p.clone());
+        viewer.hub.set_far_router(Arc::new(Router::with_copy(sv.clone(), false)));
+        peerws::start(&owner.hub, so.clone()); peerws::start(&viewer.hub, sv.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let ho = owner.hub.clone();
+        tokio::spawn(async move { while let Ok((s, _)) = l.accept().await { let h = ho.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+        let (hv, sv2, l2) = (viewer.hub.clone(), sv.clone(), link.clone());
+        tokio::spawn(async move { let _ = peerws::connect_outbound(hv, sv2, l2, url).await; });
+        for _ in 0..250 { if peerws::connected(&owner.home, &link) && peerws::connected(&viewer.home, &link) { break } tokio::time::sleep(Duration::from_millis(40)).await }
+        let first = sync_pull(&viewer.hub, &link, "p1", PullMode::Merge).await.unwrap(); assert_eq!(first["pulled"], files.len(), "{first}");
+        let (hub, mirror) = (viewer.hub.clone(), cache_dir(&viewer.home, &link, "p1").join("mech"));
+        ((owner, viewer, so, sv), hub, link, mech, mirror)
+    }
+    /// A SolidCraft window on the mirror whose `document.list` is what `answer` says (its documents, or None for an error); counts the questions.
+    async fn window(root: &Path, answer: impl Fn(usize) -> Option<Value> + Send + Sync + 'static) -> Arc<std::sync::atomic::AtomicUsize> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = l.local_addr().unwrap().port();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let n = asked.clone();
+        tokio::spawn(async move { while let Ok((mut s, _)) = l.accept().await {
+            let mut line = String::new(); if BufReader::new(&mut s).read_line(&mut line).await.unwrap_or(0) == 0 { continue }
+            let id = serde_json::from_str::<Value>(line.trim()).unwrap_or_default()["id"].clone();
+            let res = match answer(n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) {
+                Some(docs) => json!({"ok": true, "id": id, "result": {"documents": docs}}), None => json!({"ok": false, "id": id, "error": "busy"}) };
+            let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+        } });
+        super::super::embed::set_control_for_test(&root.to_string_lossy(), port, "tok", &root.join("mech/a.sc").to_string_lossy());
+        asked
+    }
+
+    /// The owner changed three designs and removed a fourth; when the bytes are here the person has begun an edit in one, saved another, and opened the
+    /// removed one. Theirs stay, each a conflict on its old base. One question is asked for all, and a SolidCraft that cannot answer keeps every file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_begun_or_saved_while_the_pull_runs_is_not_replaced() {
+        let (_keep, hub, link, own, here) = pulled("sc-mid", &["a.sc", "b.sc", "c.sc", "gone.sc"]).await;
+        let root = here.parent().unwrap().to_path_buf(); let all = |d: &Path| ["a.sc", "b.sc", "c.sc", "gone.sc"].map(|f| std::fs::read_to_string(d.join(f)).unwrap_or_default());
+        for f in ["a.sc", "b.sc", "c.sc"] { std::fs::write(own.join(f), b"owner v2").unwrap() }
+        std::fs::remove_file(own.join("gone.sc")).unwrap();
+        let bases = load_meta(&root, &link, "p1").bases;
+        let h = here.clone();
+        let asked = window(&root, move |n| (n > 0).then(|| {
+            std::fs::write(h.join("b.sc"), b"saved in the pull").unwrap();
+            json!([{"document_id": "1", "path": h.join("a.sc"), "active": true, "dirty": true}, {"document_id": "2", "path": h.join("gone.sc"), "active": false, "dirty": true}])
+        })).await;
+        let why = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap_err();
+        assert!(why.contains("could not verify unsaved edits"), "{why}");
+        assert_eq!((all(&here), load_meta(&root, &link, "p1").bases), (["v1"; 4].map(String::from), bases.clone()), "no answer: every file stays");
+        let v = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert_eq!(all(&here), ["v1", "saved in the pull", "owner v2", "v1"].map(String::from), "{v}");
+        let mut c: Vec<(String, String)> = v["conflicts"].as_array().unwrap().iter().map(|c| (c["rel"].as_str().unwrap().into(), c["reason"].as_str().unwrap_or("").into())).collect(); c.sort();
+        assert_eq!(c, [("mech/a.sc", "unsaved local edit"), ("mech/b.sc", ""), ("mech/gone.sc", "unsaved local edit")].map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!((v["updated"].clone(), v["removed"].clone()), (json!(["mech/c.sc"]), json!([])));
+        let after = load_meta(&root, &link, "p1"); for f in ["mech/a.sc", "mech/b.sc", "mech/gone.sc"] { assert_eq!(after.bases.get(f), bases.get(f), "{f}: its base stays") }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "one question a pull");
+        let v = sync_pull(&hub, &link, "p1", PullMode::Discard).await.unwrap();
+        assert_eq!((all(&here), v["conflicts"].clone()), (["owner v2", "owner v2", "owner v2", ""].map(String::from), json!([])), "Reload still takes the owner's");
+        super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
+    }
+
+    /// A rename on the owner in upper/lower case only, both ways, leaves one file with the owner's bytes; with the old name open and unsaved the old file
+    /// stays as it is. It says something only on a disk that ignores case (macOS, Windows): there the new name finds the old file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rename_in_case_only_leaves_one_file() {
+        let (_keep, hub, link, own, here) = pulled("sc-case", &["case.sc"]).await;
+        let files = || { let mut v: Vec<(String, String)> = std::fs::read_dir(&here).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())).collect(); v.sort(); v };
+        let (low, up) = ("case.sc", "Case.sc");
+        for (from, to, bytes) in [(low, up, None), (up, low, None), (low, up, Some("owner v2")), (up, low, Some("owner v3"))] {
+            std::fs::rename(own.join(from), own.join(to)).unwrap();
+            if let Some(b) = bytes { std::fs::write(own.join(to), b).unwrap() }
+            let v = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap();
+            assert_eq!((v["conflicts"].clone(), files()), (json!([]), vec![(to.to_string(), std::fs::read_to_string(own.join(to)).unwrap())]), "{from} to {to}: {v}");
+        }
+        std::fs::rename(own.join(low), own.join(up)).unwrap(); std::fs::write(own.join(up), b"owner v4").unwrap();
+        let root = here.parent().unwrap().to_path_buf(); let doc = here.join(low);
+        window(&root, move |_| Some(json!([{"document_id": "1", "path": doc, "active": true, "dirty": true}]))).await;
+        let v = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert!(files().contains(&(low.to_string(), "owner v3".to_string())), "open with unsaved edits, its file stays: {v}");
+        assert!(v["conflicts"].as_array().unwrap().iter().any(|c| c["rel"] == "mech/case.sc"), "{v}");
+        super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
+        let v = sync_pull(&hub, &link, "p1", PullMode::Merge).await.unwrap();
+        assert_eq!((v["conflicts"].clone(), files()), (json!([]), vec![(up.to_string(), "owner v4".to_string())]), "closed without saving: {v}");
     }
 
     #[cfg(unix)]
