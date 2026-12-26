@@ -833,18 +833,21 @@ impl Plots {
                 let (made, rev) = pcb3d::stream::board_model_saved(&bytes, meta.as_deref(), &abs, !is_version(&f))?;
                 let tris = made.plot.solid.as_ref().map_or(0, |s| s.n as u64);
                 eprintln!("pcb3d: {abs} board {:.0} ms (parse {:.0}, mesh {:.0}), {tris} triangles", t.elapsed().as_secs_f64() * 1000.0, made.ms.0, made.ms.1);
-                let plan = if kind == 3 { None } else {
+                let light = pcb3d::stream::without_note(made.without);
+                let plan = if kind == 3 { if !light.is_empty() { plotgen::write_infos(&infos.to_string_lossy(), light) } None } else {
                     let env = pcb3d::models::Env::system((!cli.is_empty()).then(|| std::path::Path::new(&cli)));
                     let dir = pcb3d::stream::board_dir(&abs);
                     let emb = pcb3d::models::embedded(&bytes, &pcb3d::models::Cache::standard().embedded_dir()); // KiCad 9's models inside the board
                     let p = pcb3d::stream::plan(&made.board, made.seat, &|raw: &str| pcb3d::models::resolve_in(raw, &dir, &env, &emb));
-                    plotgen::write_infos(&infos.to_string_lossy(), &pcb3d::stream::note(&made.board, &p));
+                    let words = [light.to_string(), pcb3d::stream::note(&made.board, &p)].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("; ");
+                    plotgen::write_infos(&infos.to_string_lossy(), &words);
                     Some(Arc::new((p, tris)))
                 };
                 if !is_version(&f) && !made.layers.is_empty() { // the GLB, kept by revision: one per board
                     let (layers, name) = (made.layers, std::path::Path::new(&abs).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
                     std::thread::spawn(move || pcb3d::stream::keep_glb(&layers, &name, &abs, &rev));
                 }
+                if let Some(why) = pcb3d::stream::too_large(tris) { return Err(why) }
                 Ok((made.plot, plan))
             });
             #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); }
