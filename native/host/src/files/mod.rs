@@ -24,6 +24,7 @@ pub mod stepcap;
 pub mod hunks;
 pub mod codeview;
 pub mod snapshot;
+pub mod mirrorlist;
 pub mod syncsafe;
 pub mod reviewask;
 mod mech_list;

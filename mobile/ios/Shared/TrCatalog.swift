@@ -5688,6 +5688,9 @@ web.clone.no.folders	No folders here	フォルダがありません	No hay carpe
 gpui.c.kicad.opening	Opening the {editor}: {job}… {secs} s	{editor}を開いています: {job}… {secs} 秒	Abriendo el {editor}: {job}… {secs} s
 gpui.c.kicad.openingbare	Opening the {editor}… {secs} s	{editor}を開いています… {secs} 秒	Abriendo el {editor}… {secs} s
 gpui.c.kicad.openfailed	The {editor} did not open	{editor}が開きませんでした	El {editor} no se abrió
+mirror.short	{here} of {of} files here	{of}個中{here}個のファイルがここにあります	{here} de {of} archivos aquí
+mirror.short.unknown	The first {here} files are here	最初の{here}個のファイルがここにあります	Aquí están los primeros {here} archivos
+mirror.short.tip	This project has more files than are copied to this computer. Boards, schematics and parts come first. The other files are not gone: they are on the other machine.	このプロジェクトには、このコンピューターにコピーされる数より多くのファイルがあります。基板、回路図、部品を優先します。残りのファイルは失われておらず、もう一方のマシンにあります。	Este proyecto tiene más archivos de los que se copian a este equipo. Las placas, los esquemas y las piezas van primero. Los demás archivos no se han perdido: están en la otra máquina.
 viewer.tile.rail.add	Shift-click or middle-click to add beside the focused tile.	Shift＋クリックまたは中央クリックで、選択中のタイルの隣に追加します。	Mayús+clic o clic central para añadir junto al panel activo.
 viewer.tile.add	Add beside	隣に追加	Añadir al lado
 viewer.tile.maximize	Maximize tile	タイルを最大化	Maximizar panel
@@ -10719,6 +10722,12 @@ gpui.c.solid.large.silkscreen	This board is very large: its silkscreen is left o
 
     /// gpui.c.kicad.openfailed = The {editor} did not open
     static func gpui_c_kicad_openfailed(editor: String) -> String { f("gpui.c.kicad.openfailed", ["editor": editor]) }
+
+    /// mirror.short = {here} of {of} files here
+    static func mirror_short(here: String, of: String) -> String { f("mirror.short", ["here": here, "of": of]) }
+
+    /// mirror.short.unknown = The first {here} files are here
+    static func mirror_short_unknown(here: String) -> String { f("mirror.short.unknown", ["here": here]) }
 
     /// web.pair.approve.in = Approve on desktop or paired phone · expires in {time}
     static func web_pair_approve_in(time: String) -> String { f("web.pair.approve.in", ["time": time]) }

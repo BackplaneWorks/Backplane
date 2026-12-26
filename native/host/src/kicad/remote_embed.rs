@@ -6,7 +6,7 @@
 use super::{embed, kserve as ks, open, project, remote};
 use crate::{
     api::{Caller, Fut, RpcHandler},
-    files::syncsafe,
+    files::{mirrorlist, syncsafe},
     hub::Hub,
     net::{botnet, farwatch},
 };
@@ -114,7 +114,10 @@ pub struct RemoteStatus {
 
 impl RemoteStatus {
     pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        let dir = Path::new(&self.dir);
+        mirrorlist::Short::tell(mirrorlist::short_of(dir, || load_sync_meta(dir).and_then(|m| m.short)), &mut v);
+        v
     }
 }
 
@@ -778,7 +781,7 @@ fn spawn_sync_loop(
                                 serde_json::from_value(v["conflicts"].clone()).unwrap_or_default();
                             let was_err = had_error;
                             had_error = false;
-                            if pulled > 0 || removed > 0 || !conflicts.is_empty() || was_err {
+                            if pulled > 0 || removed > 0 || !conflicts.is_empty() || was_err || v["told"] == true {
                                 let now = super::ipc::now_s();
                                 let reload_at = if pulled > 0 || removed > 0 { now } else { last_reload_at };
                                 let state_str = if !conflicts.is_empty() {
@@ -1629,6 +1632,21 @@ mod tests {
         let after = load_sync_meta(here).unwrap(); for f in &files[..3] { assert_eq!(after.bases.get(*f), bases.get(*f), "{f}: its base stays") }
         assert_eq!(after.conflicts.len(), 3, "and they are remembered");
     }
+
+    async fn over_the_limit(old: bool) {
+        let rig = TwoHubRig::new(if old { "rembed-long-old" } else { "rembed-long" }, "p-long").await;
+        mirrorlist::tests::more_files_than_a_list_holds(&rig.proj, &rig.mirror_dir, &remote::LIST, "kicad_sch", "kicad_mod", old,
+            |discard| remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, if discard { remote::Pull::Discard } else { remote::Pull::Merge }),
+            |label| remote::sync_push(&rig.b_hub, &rig.link, &rig.project_id, label, "test")).await;
+        // and where the state is shown
+        let st = RemoteStatus { dir: rig.mirror_dir.to_string_lossy().into_owned(), ..Default::default() }.to_json();
+        assert_eq!((st["cut"].clone(), st["here"].clone(), st["found"].is_null()), (json!(true), json!(2048), old), "{st}");
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn more_files_than_a_list_holds() { over_the_limit(false).await }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn more_files_than_a_list_holds_at_an_owner_of_before() { over_the_limit(true).await }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {

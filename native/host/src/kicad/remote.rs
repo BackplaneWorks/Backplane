@@ -8,7 +8,7 @@
 //! - Conflicts are never silently clobbered: the user chooses Reload remote copy (`kicad.remote.reload`) or
 //!   Save as labelled copy (`kicad.remote.push {copyLabel}`).
 use super::{canonical, open, project};
-use crate::files::syncsafe::{self, Decision};
+use crate::files::{mirrorlist, syncsafe::{self, Decision}};
 use crate::{
     api::{Caller, Fut, RpcHandler},
     hub::Hub,
@@ -29,7 +29,7 @@ const PULL_CONCURRENCY: usize = 6;
 /// Max file size fetched in a single `/far/ws` `kicad.blob` reply (~5.3 MiB base64, well under the 16 MiB reply cap).
 /// Larger files automatically use chunked `farblob::download`.
 const SINGLE_SHOT_PULL_MAX: u64 = 4 << 20;
-const SHA_CACHE_MAX: usize = 8192;
+const SHA_CACHE_MAX: usize = 32768;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
@@ -80,16 +80,10 @@ fn sha256_file_with_meta(path: &Path, meta: &std::fs::Metadata) -> Option<String
 const MAX_DESIGN_FILE: u64 = 64 << 20; // 64 MiB per design file (moved in pieces: net/farblob.rs)
 /// The most a pushed file may carry inline (base64 under the 256 KB /far/rpc request cap, with room for the rest of the request).
 const INLINE_MAX: usize = 180 << 10;
-const MAX_MANIFEST_FILES: usize = 2048;
 const META_FILE: &str = ".bp-sync.json";
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ManifestEntry {
-    pub rel: String,
-    pub sha256: String,
-    pub bytes: u64,
-    pub mtime: u64,
-}
+pub use crate::files::mirrorlist::Entry as ManifestEntry;
+pub const LIST: mirrorlist::Kind = mirrorlist::Kind { name: "kicad", max: 2048, max_file: MAX_DESIGN_FILE, takes: is_syncable, hash: sha256_file_with_meta };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConflictEntry {
@@ -110,6 +104,9 @@ pub struct SyncMeta {
     /// What a pull is bringing (`syncsafe::Incoming`); empty when the last one ended whole.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub incoming: syncsafe::Incoming,
+    /// Set while the mirror does not have every file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<mirrorlist::Short>,
 }
 
 /// Safe relative path check: no leading `/`, no `..`, no null bytes, no backslashes.
@@ -149,93 +146,14 @@ fn sha256_file(path: &Path) -> Option<String> {
     sha256_file_with_meta(path, &meta)
 }
 
-/// Walk `root` and build a deterministic manifest of all syncable design files (using stat-keyed SHA-256 memoization).
-pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
-    let mut out = Vec::new();
-    let Ok(canon_root) = crate::plat::fs::canonicalize(root) else {
-        return out;
-    };
-    let mut stack = vec![(canon_root.clone(), String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            if out.len() >= MAX_MANIFEST_FILES {
-                break;
-            }
-            let name = ent.file_name().to_string_lossy().into_owned();
-            if name == ".git" || name == "target" || name == "node_modules" || name.ends_with("-backups") || name == "copies" {
-                continue;
-            }
-            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-            let path = ent.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) {
-                    stack.push((path, rel));
-                }
-            } else if meta.is_file() && meta.len() <= MAX_DESIGN_FILE && is_syncable(&rel) {
-                if let Some(sha256) = sha256_file_with_meta(&path, &meta) {
-                    let mtime = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_secs());
-                    out.push(ManifestEntry {
-                        rel,
-                        sha256,
-                        bytes: meta.len(),
-                        mtime,
-                    });
-                }
-            }
-        }
-    }
-    out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    out
-}
+/// The mirror's own files, all of them (stat-keyed SHA-256 memoization).
+pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> { mirrorlist::all(root, &LIST) }
 
-/// Fast filename-only walk for document locks (zero file reads, zero SHA-256 hashing).
-fn list_doc_lock_names(root: &Path) -> Vec<String> {
-    let mut v = Vec::new();
-    let Ok(canon_root) = crate::plat::fs::canonicalize(root) else {
-        return v;
-    };
-    let mut stack = vec![(canon_root, String::new())];
-    let mut seen = 0usize;
-    while let Some((dir, prefix)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for ent in rd.flatten() {
-            if seen >= MAX_MANIFEST_FILES {
-                break;
-            }
-            let name = ent.file_name().to_string_lossy().into_owned();
-            if name == ".git" || name == "target" || name == "node_modules" || name.ends_with("-backups") || name == "copies" {
-                continue;
-            }
-            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-            let path = ent.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) {
-                    stack.push((path, rel));
-                }
-            } else if meta.is_file() && meta.len() <= MAX_DESIGN_FILE && is_syncable(&rel) {
-                seen += 1;
-                let full = root.join(&rel).to_string_lossy().into_owned();
-                if canonical::is_document(&full) {
-                    v.push(canonical::doc_lock(&full));
-                }
-            }
-        }
-    }
+/// The lock of every document a mirror's list holds, and of each in `written`, listed or not (no file is opened). A lock is a record on the disk, so
+/// a folder of ten thousand boards does not take ten thousand of them at every save.
+fn list_doc_lock_names(root: &Path, written: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = mirrorlist::listed(root, &LIST).0.into_iter().map(|f| f.0).chain(written.iter().cloned())
+        .map(|rel| root.join(rel).to_string_lossy().into_owned()).filter(|f| canonical::is_document(f)).map(|f| canonical::doc_lock(&f)).collect();
     v.sort();
     v.dedup();
     v
@@ -263,9 +181,9 @@ fn push_bytes(home: &Path, link: &str, item: &Value) -> Option<Vec<u8>> {
 }
 
 /// The document-lock names (`canonical::doc_lock`, what agents' kicad_edit gates on) of every board and schematic in `root`.
-async fn doc_locks(root: &Path) -> Vec<String> {
+async fn doc_locks(root: &Path, written: Vec<String>) -> Vec<String> {
     let r = root.to_path_buf();
-    tokio::task::spawn_blocking(move || list_doc_lock_names(&r)).await.unwrap_or_default()
+    tokio::task::spawn_blocking(move || list_doc_lock_names(&r, &written)).await.unwrap_or_default()
 }
 
 /// Take (or renew) every lock in `names` for `holder`: `{held: true}` only when all are held. When one is someone else's, the ones taken
@@ -319,7 +237,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
         // the lock of every board and schematic in the project, by the names agents' kicad_edit gates on (`canonical::doc_lock`),
         // held in the asking machine's own name: no machine can take over or let go of a lock of this one's agents or helpers
         let holder = syncsafe::remote_holder(link, p["holder"].as_str().unwrap_or(project_id));
-        let names = doc_locks(&root).await;
+        let names = doc_locks(&root, vec![]).await;
         let r = if m == "kicad.lock" { lock_docs(hub, link, &holder, &names, p["note"].as_str().unwrap_or("Remote KiCad edit")).await } else { unlock_docs(hub, link, &holder, &names).await; json!({"held": false}) };
         let mut r = r; r["holder"] = json!(holder); r["names"] = json!(names);
         return json!({"t":"reply","ok":true,"result":r});
@@ -327,10 +245,9 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     match m {
         "kicad.manifest" => {
             let r = root.clone();
-            let files = tokio::task::spawn_blocking(move || build_manifest(&r))
-                .await
-                .unwrap_or_default();
-            json!({"t":"reply","ok":true,"result":{"root":root.to_string_lossy(),"files":files}})
+            let p = p.clone();
+            let list = tokio::task::spawn_blocking(move || mirrorlist::answer(&r, &LIST, &p)).await;
+            match list { Ok(v) => json!({"t":"reply","ok":true,"result":v}), Err(_) => json!({"t":"reply","ok":false,"error":"the files could not be listed"}) }
         }
         "kicad.blob" => {
             let rel = p["rel"].as_str().unwrap_or("").to_string();
@@ -405,7 +322,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let _guard = syncsafe::folder_guard(&root).await;
             if copy_label.is_empty() {
                 let holder = syncsafe::remote_holder(link, p["holder"].as_str().unwrap_or(project_id));
-                let names = doc_locks(&root).await;
+                let names = doc_locks(&root, decoded.iter().map(|d| d.0.clone()).collect()).await;
                 let l = lock_docs(hub, link, &holder, &names, "Remote KiCad save").await;
                 if l["held"] != true {
                     return json!({"t":"reply","ok":false,"error":"locked","lockedBy":l["blockedBy"],"holder":holder});
@@ -616,8 +533,6 @@ pub async fn sync_pull_with_unsaved(
     if reply["ok"] != true {
         return Err(reply["error"].as_str().unwrap_or("manifest error").into());
     }
-    let manifest: Vec<ManifestEntry> =
-        serde_json::from_value(reply["result"]["files"].clone()).map_err(|e| e.to_string())?;
     let dir = cache_dir(&hub.cfg.home, link, project_id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // the mirror's own writers (this pull, the save-back) one at a time
@@ -625,15 +540,17 @@ pub async fn sync_pull_with_unsaved(
     let mut meta = load_meta(&dir, link, project_id);
     let d2 = dir.clone();
     let local: BTreeMap<String, String> = tokio::task::spawn_blocking(move || build_manifest(&d2)).await.unwrap_or_default().into_iter().map(|e| (e.rel, e.sha256)).collect();
-    let remote: BTreeMap<String, String> = manifest.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect();
     syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &local).await?;
-    let plan = plan_pull(&meta.bases, &local, &remote, mode);
+    let asked = meta.conflicts.iter().map(|c| c.rel.clone()).collect();
+    let own = mirrorlist::complete(hub, link, project_id, &LIST, &reply["result"], &meta.bases, &local, &asked, mode == Pull::Discard).await?;
+    let remote: BTreeMap<String, String> = own.files.iter().map(|(rel, e)| (rel.clone(), e.sha256.clone())).collect();
+    let mut plan = plan_pull(&meta.bases, &local, &remote, mode);
+    plan.retain(|(rel, _)| !own.unsure.contains(rel));
     meta.incoming = plan.iter().filter(|(_, d)| *d == Decision::TakeRemote).map(|(rel, _)| (rel.clone(), remote.get(rel).cloned())).collect();
     if !meta.incoming.is_empty() { if let Err(e) = save_meta(&dir, &meta) { eprintln!("kicad: a pull goes on without a note of what it brings: {e}") } }
-    let (mut pulled, mut removed, mut unchanged, mut pending) = (0usize, 0usize, 0usize, 0usize);
+    let (mut pulled, mut removed, mut unchanged, mut pending) = (0usize, 0usize, own.unsure.len(), 0usize);
     let mut conflicts = Vec::new();
     let mut folders = syncsafe::Folders::default();
-    let manifest_by_rel: HashMap<&str, &ManifestEntry> = manifest.iter().map(|e| (e.rel.as_str(), e)).collect();
     let mut to_fetch: Vec<ManifestEntry> = Vec::new();
     let conflict = |rel: &str, meta: &SyncMeta| ConflictEntry { rel: rel.into(), base_sha256: meta.bases.get(rel).cloned().unwrap_or_default(), remote_sha256: remote.get(rel).cloned().unwrap_or_default() };
     // whether the person is at work on `rel`: open with unsaved edits, or (`touched`) on disk with other bytes than the last pull left
@@ -649,8 +566,8 @@ pub async fn sync_pull_with_unsaved(
             // a file to fetch is looked at on disk right before its write, not here: after a rename in upper/lower case only, a disk that ignores
             // case still answers for the new name with the old file, which goes further down this list
             Decision::TakeRemote if open(&rel) || !remote.contains_key(&rel) && touched(&rel, meta.bases.get(&rel)) => conflicts.push(conflict(&rel, &meta)),
-            Decision::TakeRemote => match manifest_by_rel.get(rel.as_str()) {
-                Some(entry) => { folders.writes(&dir, &rel); to_fetch.push((*entry).clone()) }
+            Decision::TakeRemote => match own.files.get(&rel) {
+                Some(entry) => { folders.writes(&dir, &rel); to_fetch.push(entry.clone()) }
                 None => { let _ = std::fs::remove_file(dir.join(&rel)); meta.bases.remove(&rel); removed += 1; }
             },
             Decision::PushLocal => pending += 1,
@@ -699,21 +616,26 @@ pub async fn sync_pull_with_unsaved(
     }
     meta.conflicts = conflicts.clone();
     meta.incoming.clear();
+    let before = meta.short;
+    meta.short = own.short(&dir, meta.bases.len(), before);
     let saved = match folders.flush().await { Ok(()) => save_meta(&dir, &meta).map_err(|e| e.to_string()), Err(why) => Err(why) };
     // told also when the record could not be saved: the files are replaced, and the next pull finds them in place and has nothing to tell
     if pulled > 0 || removed > 0 {
         super::watch::notify_dir(hub, &dir);
     }
     saved?;
-    Ok(json!({
+    let mut done = json!({
         "dir": dir.to_string_lossy(),
         "pulled": pulled,
         "removed": removed,
         "unchanged": unchanged,
         "pending": pending,
-        "total": manifest.len(),
+        "total": remote.len(),
         "conflicts": conflicts,
-    }))
+        "told": before != meta.short,
+    });
+    mirrorlist::Short::tell(meta.short, &mut done);
+    Ok(done)
 }
 
 /// Push locally modified design files back to the remote owning hub with `baseSha256` conflict checking. `holder` is the lock holder
@@ -969,12 +891,14 @@ impl RpcHandler for RemoteKicadRpc {
                 "kicad.remote.status" => {
                     let dir = cache_dir(&hub.cfg.home, &link, &project_id);
                     let meta = load_meta(&dir, &link, &project_id);
-                    vec![json!({"t":"reply","id":id,"ok":true,"result":{
+                    let mut r = json!({
                         "dir": dir.to_string_lossy(),
                         "synced": dir.is_dir(),
                         "tracked": meta.bases.len(),
                         "conflicts": meta.conflicts,
-                    }})]
+                    });
+                    mirrorlist::Short::tell(meta.short, &mut r);
+                    vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
                 }
                 "kicad.remote.open" => {
                     let synced = match sync_pull(hub, &link, &project_id, Pull::Merge).await {
@@ -1204,6 +1128,25 @@ mod tests {
         let r = serve(&hub, "link1", "kicad.push", &push).await;
         assert_eq!(r["ok"], true, "{r}"); assert_eq!(std::fs::read(&pcb).unwrap(), v);
         assert!(held.0.lock().unwrap().values().all(|h| h == "pid:remote-link1-p1-7"), "{:?}", held.0.lock().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_locked_board_is_not_replaced_however_many_files_there_are() {
+        let (_d, hub, proj) = hub_with_project("manylocks").await;
+        // more files beside the folder of the board than a list holds
+        for i in 0..2100 { std::fs::write(proj.join(format!("f{i}.kicad_mod")), "x").unwrap() }
+        std::fs::create_dir_all(proj.join("boards")).unwrap(); let pcb = proj.join("boards/main.kicad_pcb"); std::fs::write(&pcb, "agent's").unwrap();
+        let held = Arc::new(Held(Default::default())); hub.set_far_mcp(held.clone());
+        // and more boards than a list holds, all named before one more
+        std::fs::create_dir_all(proj.join("a")).unwrap(); for i in 0..2100 { std::fs::write(proj.join(format!("a/{i}.kicad_sch")), "x").unwrap() }
+        assert_eq!(doc_locks(&proj, vec![]).await.len(), 2047, "with .backplane.json one list");
+        // the board, and a sheet that agent is about to make
+        for (rel, base) in [("boards/main.kicad_pcb", sha256_bytes(b"agent's")), ("boards/new.kicad_sch", String::new())] {
+            let doc = proj.join(rel); *held.0.lock().unwrap() = [(canonical::doc_lock(&doc.to_string_lossy()), "agent-t1".to_string())].into();
+            let before = std::fs::read(&doc).ok();
+            let r = serve(&hub, "link1", "kicad.push", &json!({"project":"p1","holder":"p1-7","files":[{"rel":rel,"baseSha256":base,"sha256":sha256_bytes(b"remote"),"data":base64::engine::general_purpose::STANDARD.encode("remote")}]})).await;
+            assert_eq!((r["error"].as_str(), r["lockedBy"].as_str(), std::fs::read(&doc).ok()), (Some("locked"), Some("agent-t1"), before), "{rel}: {r}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

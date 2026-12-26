@@ -16,7 +16,7 @@
 //!   `farblob::unstage` -> `ExternalGuard::reload_written`.
 use crate::{
     api::{Caller, Fut, RpcHandler},
-    files::{kicad::canonical, syncsafe},
+    files::{kicad::canonical, mirrorlist, syncsafe},
     hub::Hub,
     net::{botnet, farblob, farwatch},
 };
@@ -31,9 +31,8 @@ use std::{
 };
 
 pub const MAX_CAD_FILE: u64 = 64 << 20;
-const MAX_MANIFEST_FILES: usize = 1024;
 const MAX_CONCURRENT_BLOBS: usize = 6;
-const SHA_CACHE_CAP: usize = 8192;
+const SHA_CACHE_CAP: usize = 32768;
 const META_FILE: &str = ".bp-sync.json";
 const INLINE_FALLBACK_MAX: usize = 180 << 10;
 
@@ -89,13 +88,8 @@ pub enum PullMode {
     Discard,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ManifestEntry {
-    pub rel: String,
-    pub sha256: String,
-    pub bytes: u64,
-    pub mtime: u64,
-}
+pub use crate::files::mirrorlist::Entry as ManifestEntry;
+pub const LIST: mirrorlist::Kind = mirrorlist::Kind { name: "solidcraft", max: 1024, max_file: MAX_CAD_FILE, takes: is_syncable, hash: sha256_cached };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConflictEntry {
@@ -118,6 +112,9 @@ pub struct SyncMeta {
     /// What a pull is bringing (`syncsafe::Incoming`); empty when the last one ended whole.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub incoming: syncsafe::Incoming,
+    /// Set while the mirror does not have every file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<mirrorlist::Short>,
 }
 
 /// Safe relative path check: no leading `/`, no `..`, no null bytes, no backslashes.
@@ -153,61 +150,8 @@ fn sha256_file(path: &Path) -> Option<String> {
     sha256_cached(path, &meta)
 }
 
-/// Walk `root` and build a deterministic manifest of all syncable SolidCraft design & sidecar files.
-pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> {
-    let mut out = Vec::new();
-    let Ok(canon_root) = crate::plat::fs::canonicalize(root) else {
-        return out;
-    };
-    let mut stack = vec![(canon_root, String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            if out.len() >= MAX_MANIFEST_FILES {
-                break;
-            }
-            let name = ent.file_name().to_string_lossy().into_owned();
-            if name == ".git"
-                || name == "target"
-                || name == "node_modules"
-                || name == "copies"
-                || name.ends_with("-backups")
-                || syncsafe::is_temp(&name)
-            {
-                continue;
-            }
-            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-            let path = ent.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) {
-                    stack.push((path, rel));
-                }
-            } else if meta.is_file() && meta.len() <= MAX_CAD_FILE && is_syncable(&rel) {
-                if let Some(sha256) = sha256_cached(&path, &meta) {
-                    let mtime = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_secs());
-                    out.push(ManifestEntry {
-                        rel,
-                        sha256,
-                        bytes: meta.len(),
-                        mtime,
-                    });
-                }
-            }
-        }
-    }
-    out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    out
-}
+/// The mirror's own files, all of them.
+pub fn build_manifest(root: &Path) -> Vec<ManifestEntry> { mirrorlist::all(root, &LIST) }
 
 async fn resolve_project_root(hub: &Arc<Hub>, project_id: &str) -> Option<PathBuf> {
     let root = {
@@ -282,10 +226,9 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     match m {
         "solidcraft.manifest" => {
             let r = root.clone();
-            let files = tokio::task::spawn_blocking(move || build_manifest(&r))
-                .await
-                .unwrap_or_default();
-            json!({"t":"reply","ok":true,"result":{"root":root.to_string_lossy(),"files":files}})
+            let p = p.clone();
+            let list = tokio::task::spawn_blocking(move || mirrorlist::answer(&r, &LIST, &p)).await;
+            match list { Ok(v) => json!({"t":"reply","ok":true,"result":v}), Err(_) => json!({"t":"reply","ok":false,"error":"the files could not be listed"}) }
         }
         "solidcraft.blob" => {
             let rel = p["rel"].as_str().unwrap_or("").to_string();
@@ -534,6 +477,9 @@ fn load_meta(dir: &Path, link: &str, project_id: &str) -> SyncMeta {
         })
 }
 
+/// What the mirror at `root` does not have.
+pub fn short(root: &str) -> Option<mirrorlist::Short> { let dir = Path::new(root); mirrorlist::short_of(dir, || load_meta(dir, "", "").short) }
+
 fn save_meta(dir: &Path, meta: &SyncMeta) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(meta).unwrap_or_default();
     syncsafe::write_atomic(&dir.join(META_FILE), &bytes)
@@ -613,8 +559,6 @@ pub async fn sync_pull_with_unsaved(
         return Err("invalid link or project id".into());
     }
     let res = farblob::ask(hub, link, "solidcraft.manifest", &json!({"project": project_id})).await?;
-    let remote_entries: Vec<ManifestEntry> =
-        serde_json::from_value(res["files"].clone()).map_err(|e| e.to_string())?;
     let dir = cache_dir(&hub.cfg.home, link, project_id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
@@ -625,12 +569,12 @@ pub async fn sync_pull_with_unsaved(
         .await
         .unwrap_or_default();
 
-    let remote_map: BTreeMap<String, ManifestEntry> =
-        remote_entries.into_iter().map(|e| (e.rel.clone(), e)).collect();
-    let local_map: BTreeMap<String, ManifestEntry> =
-        local_entries.into_iter().map(|e| (e.rel.clone(), e)).collect();
+    let local_map: BTreeMap<String, String> = local_entries.into_iter().map(|e| (e.rel, e.sha256)).collect();
     let unsaved_norm: HashSet<String> = unsaved.iter().map(|p| canonical::same_file(p)).collect();
-    if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &local_map.values().map(|e| (e.rel.clone(), e.sha256.clone())).collect()).await? }
+    if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &local_map).await? }
+    let asked = meta.conflicts.iter().map(|c| c.rel.clone()).collect();
+    let own = mirrorlist::complete(hub, link, project_id, &LIST, &res, &meta.bases, &local_map, &asked, mode == PullMode::Discard).await?;
+    let remote_map = &own.files;
     // the record as it is now: what the plan below adds to it is not flushed yet
     let mut note = meta.clone();
 
@@ -638,8 +582,9 @@ pub async fn sync_pull_with_unsaved(
     all_rels.extend(meta.bases.keys().cloned());
     all_rels.extend(local_map.keys().cloned());
     all_rels.extend(remote_map.keys().cloned());
+    all_rels.retain(|rel| !own.unsure.contains(rel));
 
-    let mut unchanged = 0usize;
+    let mut unchanged = own.unsure.len();
     let mut done = Vec::<String>::new();
     let mut ready = Vec::<(String, Option<Vec<u8>>)>::new();
     let mut conflicts = Vec::<ConflictEntry>::new();
@@ -648,7 +593,7 @@ pub async fn sync_pull_with_unsaved(
 
     for rel in all_rels {
         let base = meta.bases.get(&rel).map(String::as_str);
-        let local_sha = local_map.get(&rel).map(|e| e.sha256.as_str());
+        let local_sha = local_map.get(&rel).map(String::as_str);
         let remote_ent = remote_map.get(&rel);
         let remote_sha = remote_ent.map(|e| e.sha256.as_str());
 
@@ -749,13 +694,13 @@ pub async fn sync_pull_with_unsaved(
             }
             if failed.is_none() && held >= MAX_CAD_FILE {
                 held = 0;
-                failed = put(&dir, mode, std::mem::take(&mut ready), &remote_map, &mut meta, &mut conflicts, &mut done).await.err();
+                failed = put(&dir, mode, std::mem::take(&mut ready), remote_map, &mut meta, &mut conflicts, &mut done).await.err();
             }
             if failed.is_some() { set.abort_all(); break }
         }
     }
     // what arrived before a failure is kept too
-    let last = put(&dir, mode, ready, &remote_map, &mut meta, &mut conflicts, &mut done).await;
+    let last = put(&dir, mode, ready, remote_map, &mut meta, &mut conflicts, &mut done).await;
     if let Some(e) = failed.or(last.err()) {
         meta.incoming.retain(|rel, sha| meta.bases.get(rel) != sha.as_ref());
         match folders.flush().await { Ok(()) => { let _ = save_meta(&dir, &meta); } Err(why) => eprintln!("solidcraft: the record of a pull was not saved: {why}") }
@@ -767,9 +712,10 @@ pub async fn sync_pull_with_unsaved(
 
     meta.conflicts = conflicts.clone();
     meta.incoming.clear();
+    meta.short = own.short(&dir, meta.bases.len(), meta.short);
     let saved = match folders.flush().await { Ok(()) => save_meta(&dir, &meta).map_err(|e| e.to_string()), Err(why) => Err(why) };
     if let Err(why) = saved { reread_open(hub, &dir, &updated); return Err(why) }
-    Ok(json!({
+    let mut all = json!({
         "dir": dir.to_string_lossy(),
         "pulled": updated.len(),
         "unchanged": unchanged,
@@ -777,7 +723,9 @@ pub async fn sync_pull_with_unsaved(
         "removed": removed,
         "total": remote_map.len(),
         "conflicts": conflicts,
-    }))
+    });
+    mirrorlist::Short::tell(meta.short, &mut all);
+    Ok(all)
 }
 
 /// Push locally modified CAD files back to the remote owning hub using chunked `farblob::upload`
@@ -1247,12 +1195,14 @@ impl RpcHandler for RemoteSolidCraftRpc {
                 }
                 "solidcraft.remote.status" => {
                     let meta = load_meta(&dir, &link, &project_id);
-                    vec![json!({"t":"reply","id":id,"ok":true,"result":{
+                    let mut r = json!({
                         "dir": root,
                         "synced": dir.is_dir(),
                         "tracked": meta.bases.len(),
                         "conflicts": meta.conflicts,
-                    }})]
+                    });
+                    mirrorlist::Short::tell(meta.short, &mut r);
+                    vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
                 }
                 _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
             }
@@ -1468,6 +1418,19 @@ mod tests {
         assert_eq!((all(&here), v["conflicts"].clone()), (["owner v2", "owner v2", "owner v2", ""].map(String::from), json!([])), "Reload still takes the owner's");
         super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
     }
+
+    async fn over_the_limit(old: bool) {
+        let (_keep, hub, link, own, here) = pulled(if old { "sc-long-old" } else { "sc-long" }, &["x.sc"]).await;
+        let here = here.parent().unwrap();
+        mirrorlist::tests::more_files_than_a_list_holds(own.parent().unwrap(), here, &LIST, "sc", "step", old,
+            |discard| sync_pull(&hub, &link, "p1", if discard { PullMode::Discard } else { PullMode::Merge }), |label| sync_push(&hub, &link, "p1", label)).await;
+        assert_eq!(short(&here.to_string_lossy()).map(|s| (s.here, s.of)), Some((1024, if old { 0 } else { 1076 })));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn more_files_than_a_list_holds() { over_the_limit(false).await }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn more_files_than_a_list_holds_at_an_owner_of_before() { over_the_limit(true).await }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {
