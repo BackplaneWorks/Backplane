@@ -79,7 +79,12 @@ struct Bus<F> { show: F, not_before: Option<Instant>, ending: Arc<AtomicBool> }
 fn start(cmd: Command, words: Option<Words>, hear: Hear, bus: &mut Bus<impl FnMut(&str, &str) -> std::io::Result<Shown>>) -> Option<Waiter> {
     if let Some((title, body)) = words.filter(|_| !bus.ending.load(SeqCst) && bus.not_before.is_none_or(|t| t <= Instant::now())) {
         match (bus.show)(&title, &body) {
-            Ok(s) => return Some(Waiter::on_the_bus(s, hear)),
+            Ok(s) => {
+                let mut w = Waiter::on_the_bus(s, hear);
+                // what the server said along with its answer has been read, and no `poll` tells of it
+                if w.read() { return Some(w) }
+                w.end(); return None
+            }
             Err(e) => { eprintln!("GPUI_LOG {}", serde_json::json!({"notify_bus": e.to_string()})); bus.not_before = Some(Instant::now() + BUS_AGAIN); }
         }
     }
@@ -158,7 +163,7 @@ pub fn stop() { let w = ALL.lock().unwrap_or_else(|e| e.into_inner()).take(); if
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::notify_bus::signal, *};
     fn sh(s: &str) -> Command { let mut c = Command::new("sh"); c.args(["-c", s]); c }
     fn pid_of(w: &Waiter) -> u32 { match &w.by { By::Program { child, .. } => child.id(), By::Bus(_) => 0 } }
     fn alive(pid: &str) -> bool { std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")) }
@@ -225,7 +230,7 @@ mod tests {
     }
     #[test] fn the_end_waits_for_one_answer_of_a_slow_bus_not_for_each_in_line() {
         let (asked, was_asked) = mpsc::channel(); let (go, wait) = mpsc::channel::<()>();
-        let mut w = Waiters::start_with(move |title, _| { let _ = asked.send(title.to_string()); let _ = wait.recv(); Ok(Shown::stand_in()) }).unwrap();
+        let mut w = Waiters::start_with(move |title, _| { let _ = asked.send(title.to_string()); let _ = wait.recv(); Ok(Shown::stand_in(vec![]).0) }).unwrap();
         let (tx, rx) = mpsc::channel();
         for i in 0..4 { let tx = tx.clone(); w.show(sh(&format!("echo 1{i}")), Some((i.to_string(), String::new())), move |s| if let Said::Shown(id) = s { let _ = tx.send(id); }); }
         assert_eq!(was_asked.recv_timeout(Duration::from_secs(20)).as_deref(), Ok("0"));
@@ -234,7 +239,23 @@ mod tests {
         drop(go); end.join().unwrap(); // the bus answers now, and would answer each other one at once
         assert_eq!(was_asked.try_iter().count(), 0, "the bus was asked once");
         let mut ids: Vec<String> = rx.try_iter().collect(); ids.sort();
-        assert_eq!(ids, ["0", "11", "12", "13"], "one by the bus, the rest by the command");
+        assert_eq!(ids, ["11", "12", "13", "7"], "one by the bus, the rest by the command");
+    }
+    #[test] fn what_the_bus_said_with_its_answer_is_heard_at_once() {
+        let click = signal("ActionInvoked", ":1.2", 7, Some("default")); let closed = signal("NotificationClosed", ":1.2", 7, None);
+        for (said, want, ends) in [(closed.clone(), "7", true), ([click.clone(), closed].concat(), "7 click", true), (click, "7 click", false)] {
+            let (server, its) = mpsc::channel(); let mut said = Some(said);
+            let mut w = Waiters::start_with(move |_, _| { let (s, end) = Shown::stand_in(said.take().unwrap()); let _ = server.send(end); Ok(s) }).unwrap();
+            let heard = Arc::new(Mutex::new(vec![])); let h = heard.clone();
+            w.show(sh("exit 1"), Some(Default::default()), move |s| h.lock().unwrap().push(match s { Said::Shown(id) => id, Said::Clicked => "click".into() }));
+            let mut end = its.recv_timeout(Duration::from_secs(20)).unwrap();
+            until("all is heard", || heard.lock().unwrap().join(" ") == want);
+            shown(&mut w, 1); // another turn: nothing is heard twice
+            assert_eq!(heard.lock().unwrap().join(" "), want);
+            end.set_read_timeout(Some(Duration::from_millis(if ends { 20_000 } else { 100 }))).unwrap();
+            assert_eq!(matches!(end.read(&mut [0; 1]), Ok(0)), ends, "a closed one is let go, an open one is kept");
+            w.stop();
+        }
     }
     /// What the closing command finds of a waiter that does `does`.
     fn closed(does: &str) -> String {
