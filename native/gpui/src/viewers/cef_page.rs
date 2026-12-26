@@ -305,7 +305,8 @@ impl CefPage {
         if k.key=="escape" && self.popup.take().is_some() { cx.stop_propagation(); cx.notify(); return }
         if self.bar_focus.is_focused(window) {
             // the address is selected when the field is entered: the first thing typed replaces it
-            if self.fresh && !matches!(k.key.as_str(), "enter" | "escape" | "left" | "right" | "tab") && !(m.control && k.key != "v" && k.key != "a") { self.bar_text.clear(); self.fresh = false; }
+            if (m.control || m.platform) && k.key == "l" { self.act(super::chrome::Act::FocusBar, window, cx); cx.stop_propagation(); return }
+            if self.fresh && !matches!(k.key.as_str(), "enter" | "escape" | "left" | "right" | "tab" | "home" | "end" | "pageup" | "pagedown") && !(m.control && k.key != "v" && k.key != "a") { self.bar_text.clear(); self.fresh = false; }
             match k.key.as_str() {
                 "enter" => self.go(cx),
                 "escape" => { self.bar_edit = false; window.focus(&self.focus); }
