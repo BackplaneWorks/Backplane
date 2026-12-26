@@ -778,12 +778,36 @@ int main(int argc, char** argv) {
 
         std::string control, lastState, lastStatus;
         bool visible = !embedded;
-        bool converged = false;
+        bool converged = false, resting = false;
+        const bool timing = std::getenv("BACKPLANE_STUDIO_TIMING") != nullptr;
+        uint64_t frames = 0;
+        // Menus, tooltips and queued clicks take the panel a few frames after an input.
+        constexpr auto kSettle = std::chrono::milliseconds(300);
+        std::chrono::steady_clock::time_point awake{};
         while (running) {
             // Detached windows keep their own event loop and survive hub EOF.
-            if (live && !readControls(visible, control, handleAction)) {
-                live = false;
-                visible = true;
+            if (!embedded) {
+                const bool shown = visible;
+                bool told = false;
+                if (live && !readControls(visible, control, [&](const auto& cmd) {
+                    handleAction(cmd);
+                    told = true;
+                })) {
+                    live = false;
+                    visible = true;
+                }
+                if (told || shown != visible) awake = std::chrono::steady_clock::now() + kSettle;
+                // Rest once the last sample and its messages are drawn. The timeout only
+                // looks at the control pipe and at whether a message begins to fade.
+                else if (converged && !(visible && ui.fading())) {
+                    const auto slept = std::chrono::steady_clock::now();
+                    if (!resting && timing) std::cout << "rest " << frames << std::endl;
+                    resting = true;
+                    const bool event = SDL_WaitEventTimeout(nullptr, 24);
+                    prevFrameTime += std::chrono::steady_clock::now() - slept;
+                    if (!event) continue;
+                }
+                resting = converged = false;
             }
             if (embedded) {
                 bool shown = visible;
@@ -810,6 +834,7 @@ int main(int argc, char** argv) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
                 ImGui_ImplSDL2_ProcessEvent(&ev);
+                if (!embedded) awake = std::chrono::steady_clock::now() + kSettle;
                 if (ev.type == SDL_QUIT) running = false;
                 else if (ev.type == SDL_WINDOWEVENT &&
                          (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
@@ -1052,8 +1077,9 @@ int main(int argc, char** argv) {
             wgpuCommandEncoderRelease(enc);
 
             converged = !edited && ready && !(firstFrame && flagRtIndirect) && !activeMove && (rtMode || renderer.sampleCount() >= targetSamples)
-                && !ImGui::IsAnyItemActive();
+                && !ImGui::IsAnyItemActive() && std::chrono::steady_clock::now() >= awake;
             wgpuSurfacePresent(ctx.surface);
+            ++frames;
             if (embedded) {
                 if (!rs.pathtrace || renderer.sampleCount() % 4 == 0 || renderer.sampleCount() >= targetSamples) {
                     std::string info = !rs.pathtrace ? "rt" : std::to_string(renderer.sampleCount()) +
