@@ -220,3 +220,27 @@ fn walk_rs(d: &Path, out: &mut Vec<PathBuf>) {
     }
     assert!(bad.is_empty(), "tests must use plat::tmp / crate::tmp drop guards and never write directly to /tmp:\n{}", bad.join("\n"));
 }
+
+/// A gate whose steps are ended from outside (killed, out of memory) says FAILED and which steps gave no result. It exited 1 but printed "nothing to
+/// compile … passed" when none of them reported (found 2026-12-26). Those words are for a PR that starts no step.
+#[cfg(target_os = "linux")] #[test] fn land_gate_names_the_steps_that_were_ended_and_never_calls_that_passed() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("land-gate"); let repo = d.join("repo"); fs::create_dir_all(repo.join("native/guard")).unwrap(); fs::create_dir_all(repo.join("scripts")).unwrap();
+    fs::copy(root().join("scripts/hub-outside-files.py"), repo.join("scripts/hub-outside-files.py")).unwrap();
+    let git = |a: &[&str]| { let o = Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(a).output().unwrap(); assert!(o.status.success(), "git {a:?}: {o:?}"); String::from_utf8_lossy(&o.stdout).trim().to_string() };
+    let commit = |f: &str| { fs::write(repo.join(f), f).unwrap(); git(&["add", "-A"]); git(&["commit", "-q", "-m", f]); git(&["rev-parse", "HEAD"]) };
+    git(&["init", "-q"]); let (first, docs, guard) = (commit("a"), commit("README.md"), commit("native/guard/b"));
+    // a step's command: when it is one to end, it ends every process between itself and the gate, as a kill of the step from outside does
+    let step = |n: &str| { let p = d.join(n); fs::write(&p, format!("#!/bin/bash\ncase \" $KILLED \" in *\" {n} \"*) ;; *) exit 0;; esac\nup() {{ ps -o ppid= -p \"$1\" | tr -d ' '; }}\np=$PPID; own=()\nwhile [ \"$p\" -gt 1 ] && [ \"$(up \"$p\")\" != \"$TEST_PID\" ]; do own+=(\"$p\"); p=$(up \"$p\"); done\nkill -9 \"${{own[@]}}\"\n")).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); p };
+    let (cargo, win) = (step("cargo"), step("win"));
+    let gate = |base: &str, head: &str, killed: &str| {
+        git(&["checkout", "-q", head]);
+        let o = Command::new("bash").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/land-gate.sh")).current_dir(&repo).env("LAND_GATE_CARGO", &cargo).env("LAND_GATE_WINCHECK", &win).env("LAND_GATE_BASE", base).env("LAND_GATE_LOCAL", "1").env("BP_TMP", &*d).env("KILLED", killed).env("TEST_PID", std::process::id().to_string()).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr).to_string(); (o.status.code(), said.lines().last().unwrap_or_default().to_string(), said)
+    };
+    let (test, check) = ("guard: unit tests", "guard: Windows check");
+    let (code, last, all) = gate(&docs, &guard, ""); assert!(code == Some(0) && last.contains("gate: passed in") && last.contains(test) && last.contains(check), "both steps ran: {all}");
+    let (code, last, all) = gate(&docs, &guard, "win"); assert!(code == Some(1) && last.contains("gate: FAILED after") && last.contains("guard: Windows check FAILED (no result)") && !last.contains(&format!("{test} FAILED")), "one ended: {all}");
+    let (code, last, all) = gate(&docs, &guard, "cargo win"); assert!(code == Some(1) && last.contains("gate: FAILED after") && last.contains(&format!("{test} FAILED (no result)")) && last.contains("guard: Windows check FAILED (no result)") && !all.contains("passed"), "all ended: {all}");
+    let (code, last, all) = gate(&first, &docs, "cargo win"); assert!(code == Some(0) && last.contains("nothing to compile") && last.contains("passed"), "no step to start: {all}");
+}
