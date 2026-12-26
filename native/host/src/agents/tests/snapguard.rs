@@ -270,15 +270,17 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     let from = len(&hub).await;
     let h2 = hub.clone();
     let send = tokio::spawn(async move { rpc(&h2, "turn.start", json!({"thread":T1,"text":"please edit the notes"})).await });
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let says = |ev: &[Value]| ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Taking a snapshot of the project")));
+    until(&hub, from, 60, says).await; // on a slow disk the message alone takes a while to reach the log, and the snapshot starts after it
+    tokio::time::sleep(Duration::from_millis(1500)).await; // time for an agent that is not held back to write
     assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n", "the agent has not run");
     assert!(!work.join("new.txt").exists());
     let ev = log_from(&hub, from).await;
-    assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Taking a snapshot of the project"))), "said: {ev:?}");
+    assert!(says(&ev), "said: {ev:?}");
     assert!(!ev.iter().any(|e| turn_is(e, "completed")), "the turn waits for its snapshot");
     drop(lock);
     assert_eq!(send.await.unwrap()["ok"], true);
-    until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    until(&hub, from, 60, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
     assert_eq!(git_out(&work, &["show", &format!("{}:a.txt", sn::snap_ref(T1, 1))]), "one\n", "the snapshot is of the state before the agent wrote");
     assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "agent\n");
     tokio::time::sleep(Duration::from_millis(300)).await;
