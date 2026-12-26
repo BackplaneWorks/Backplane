@@ -115,6 +115,9 @@ pub struct SyncMeta {
     pub bases: BTreeMap<String, String>,
     #[serde(default)]
     pub conflicts: Vec<ConflictEntry>,
+    /// What a pull is bringing (`syncsafe::Incoming`); empty when the last one ended whole.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub incoming: syncsafe::Incoming,
 }
 
 /// Safe relative path check: no leading `/`, no `..`, no null bytes, no backslashes.
@@ -527,7 +530,7 @@ fn load_meta(dir: &Path, link: &str, project_id: &str) -> SyncMeta {
             link: link.to_string(),
             project: project_id.to_string(),
             bases: BTreeMap::new(),
-            conflicts: Vec::new(),
+            ..Default::default()
         })
 }
 
@@ -583,6 +586,19 @@ async fn put(dir: &Path, mode: PullMode, ready: Vec<(String, Option<Vec<u8>>)>, 
     first_err.map_or(Ok(()), Err)
 }
 
+/// A pull that failed had replaced `files` already: when the open design is one of them its window reads it again. The next pull finds it in place and says
+/// nothing of it, so the window would go on showing, and saving, the old one. In a task of its own: an open that pulls holds the window's lock.
+fn reread_open(hub: &Arc<Hub>, dir: &Path, files: &[String]) {
+    let root = dir.to_string_lossy().into_owned(); let open = super::embed::open_file_of(&root); let same = canonical::same_file(&open);
+    if open.is_empty() || !Path::new(&open).is_file() || !files.iter().any(|rel| canonical::same_file(&dir.join(rel).to_string_lossy()) == same) { return }
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        if let Err(why) = super::embed::reload_file(&hub, &root, &open).await {
+            super::embed::set_sync_state(&hub, &root, json!({"state": "conflict", "reason": why, "conflicts": [{"rel": open}]})).await;
+        }
+    });
+}
+
 /// Like `sync_pull`, but treats any path in `unsaved` as having unsaved local in-memory edits:
 /// in `PullMode::Merge`, a remote update to such a file records a Conflict instead of rewriting disk underneath SolidCraft.
 /// SolidCraft and the disk are asked again right before files are replaced or removed (`put`): an edit can begin, or be saved, while the pull runs.
@@ -614,6 +630,9 @@ pub async fn sync_pull_with_unsaved(
     let local_map: BTreeMap<String, ManifestEntry> =
         local_entries.into_iter().map(|e| (e.rel.clone(), e)).collect();
     let unsaved_norm: HashSet<String> = unsaved.iter().map(|p| canonical::same_file(p)).collect();
+    if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &local_map.values().map(|e| (e.rel.clone(), e.sha256.clone())).collect()).await? }
+    // the record as it is now: what the plan below adds to it is not flushed yet
+    let mut note = meta.clone();
 
     let mut all_rels: BTreeSet<String> = BTreeSet::new();
     all_rels.extend(meta.bases.keys().cloned());
@@ -688,6 +707,10 @@ pub async fn sync_pull_with_unsaved(
         }
     }
 
+    note.incoming = to_download.iter().map(|e| (e.rel.clone(), Some(e.sha256.clone()))).chain(ready.iter().map(|(rel, _)| (rel.clone(), None))).collect();
+    if !note.incoming.is_empty() { if let Err(e) = save_meta(&dir, &note) { eprintln!("solidcraft: a pull goes on without a note of what it brings: {e}") } }
+    meta.incoming = note.incoming;
+
     let mut failed = None;
     if !to_download.is_empty() {
         let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOBS));
@@ -734,15 +757,18 @@ pub async fn sync_pull_with_unsaved(
     // what arrived before a failure is kept too
     let last = put(&dir, mode, ready, &remote_map, &mut meta, &mut conflicts, &mut done).await;
     if let Some(e) = failed.or(last.err()) {
+        meta.incoming.retain(|rel, sha| meta.bases.get(rel) != sha.as_ref());
         match folders.flush().await { Ok(()) => { let _ = save_meta(&dir, &meta); } Err(why) => eprintln!("solidcraft: the record of a pull was not saved: {why}") }
+        reread_open(hub, &dir, &done);
         return Err(e);
     }
     done.sort();
     let (updated, removed): (Vec<String>, Vec<String>) = done.into_iter().partition(|rel| remote_map.contains_key(rel));
 
     meta.conflicts = conflicts.clone();
-    folders.flush().await?;
-    save_meta(&dir, &meta).map_err(|e| e.to_string())?;
+    meta.incoming.clear();
+    let saved = match folders.flush().await { Ok(()) => save_meta(&dir, &meta).map_err(|e| e.to_string()), Err(why) => Err(why) };
+    if let Err(why) = saved { reread_open(hub, &dir, &updated); return Err(why) }
     Ok(json!({
         "dir": dir.to_string_lossy(),
         "pulled": updated.len(),
@@ -775,6 +801,8 @@ pub async fn sync_push(
     let current = tokio::task::spawn_blocking(move || build_manifest(&dir_scan))
         .await
         .unwrap_or_default();
+    // what a killed pull brought is the owner's own, not an edit to send
+    if !meta.incoming.is_empty() { syncsafe::take_arrived(&dir, &mut meta.bases, &mut meta.incoming, &current.iter().map(|e| (e.rel.clone(), e.sha256.clone())).collect()).await? }
     let mut changed = Vec::new();
     for entry in current {
         let base = meta.bases.get(&entry.rel).cloned().unwrap_or_default();
@@ -1441,6 +1469,12 @@ mod tests {
         super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {
+        let (_keep, hub, link, own, here) = pulled("sc-kill", &["x.sc"]).await;
+        crate::files::syncsafe::tests::a_killed_pull(own.parent().unwrap(), here.parent().unwrap(), "sc", || sync_pull(&hub, &link, "p1", PullMode::Merge), || sync_push(&hub, &link, "p1", "")).await;
+    }
+
     /// The folder flushes of a pull are counted by folder, not by file, and come before its record; a pull whose flush fails leaves the record as it was, says
     /// so, and the next one ends without a conflict.
     #[tokio::test(flavor = "multi_thread")]
@@ -1448,14 +1482,17 @@ mod tests {
         use crate::files::syncsafe::tests::{flushed, BAD};
         let (_keep, hub, link, own, here) = pulled("sc-flush", &["a.sc"]).await; let root = here.parent().unwrap();
         let pull = || sync_pull(&hub, &link, "p1", PullMode::Merge);
-        assert_eq!(flushed(root), ["", "", "mech"], "the first pull made the folder");
+        assert_eq!(flushed(root), ["", "", "", "mech"], "the first pull made the folder");
         for i in 0..20 { std::fs::write(own.join(format!("f{i}.sc")), format!("{i}")).unwrap() }
-        let v = pull().await.unwrap(); assert_eq!((v["pulled"].as_u64(), flushed(root)), (Some(20), ["", "mech"].map(String::from).to_vec()), "{v}");
+        let v = pull().await.unwrap(); assert_eq!((v["pulled"].as_u64(), flushed(root)), (Some(20), ["", "", "mech"].map(String::from).to_vec()), "{v}");
         // what a killed pull left: the files are here, the record knows nothing of them
         std::fs::remove_file(root.join(META_FILE)).unwrap(); let v = pull().await.unwrap();
         assert_eq!((v["pulled"].as_u64(), v["conflicts"].clone(), flushed(root)), (Some(0), json!([]), ["", "", "mech"].map(String::from).to_vec()), "{v}");
         let before = load_meta(root, &link, "p1").bases; BAD.lock().unwrap().push(here.clone()); std::fs::write(own.join("a.sc"), b"v2").unwrap();
+        let asked = window(root, |_| Some(json!([]))).await; let n = || asked.load(std::sync::atomic::Ordering::SeqCst); // (its open design is mech/a.sc)
         let why = pull().await.unwrap_err(); assert!(why.contains("could not flush"), "{why}");
+        for _ in 0..200 { if n() > 1 { break } tokio::time::sleep(Duration::from_millis(20)).await }
+        assert!(n() > 1, "one question before the files are replaced, and then the open design is read again"); super::super::embed::set_live_for_test(&root.to_string_lossy(), false);
         assert_eq!(load_meta(root, &link, "p1").bases, before, "the record stays");
         BAD.lock().unwrap().retain(|d| *d != here); let v = pull().await.unwrap();
         assert_eq!((v["conflicts"].clone(), std::fs::read(here.join("a.sc")).unwrap()), (json!([]), b"v2".to_vec()), "{v}");

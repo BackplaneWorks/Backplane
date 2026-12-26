@@ -10,7 +10,7 @@
 //! A side that still equals base did not change, so the other side's version wins without loss; when both moved to different contents
 //! neither is overwritten: that is a conflict, kept for the person to resolve (Reload the remote copy, or save theirs as a labelled copy).
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{atomic::{AtomicU64, Ordering}, Arc, LazyLock, Mutex},
 };
@@ -51,12 +51,14 @@ fn folder(path: &Path) -> &Path { path.parent().filter(|d| !d.as_os_str().is_emp
 /// `write_atomic` without the flush of the folder: for a pull of many files, which flushes each folder once (`Folders`).
 pub fn write_unflushed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    #[cfg(test)] tests::before_write(path)?;
     let dir = folder(path);
     std::fs::create_dir_all(dir)?;
     let name = path.file_name().map_or_else(|| "f".into(), |n| n.to_string_lossy().into_owned());
     let tmp = dir.join(format!(".{name}.bp-tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     let r = (|| { let mut f = std::fs::File::create(&tmp)?; f.write_all(bytes)?; f.sync_all()?; drop(f); crate::plat::fs::rename(&tmp, path) })();
     if r.is_err() { let _ = std::fs::remove_file(&tmp); }
+    #[cfg(test)] tests::snap(path);
     r
 }
 
@@ -91,6 +93,23 @@ impl Folders {
             Ok(())
         }).await.map_err(|e| e.to_string())?
     }
+}
+
+/// What a pull is bringing: a file and the owner's hash of it, None for one the owner removed. The record holds it from before the first file is touched
+/// until the pull is whole.
+pub type Incoming = BTreeMap<String, Option<String>>;
+
+/// After a pull that was killed: a file here with exactly the hash that pull was bringing (or gone, as it was to be) came from the owner, so that hash is its
+/// base. Without this it looks like the person's own edit. A file anybody edited has another hash, keeps its old base and stays theirs.
+pub async fn take_arrived(root: &Path, bases: &mut BTreeMap<String, String>, incoming: &mut Incoming, local: &BTreeMap<String, String>) -> Result<(), String> {
+    let mut folders = Folders::default();
+    incoming.retain(|rel, sha| {
+        if local.get(rel) != sha.as_ref() { return true }
+        folders.found(root, rel);
+        match sha { Some(sha) => { bases.insert(rel.clone(), sha.clone()); } None => { bases.remove(rel); } }
+        false
+    });
+    folders.flush().await
 }
 
 /// Whether `name` is one of `write_atomic`'s temporary files (a manifest never lists one, a watcher never sends one).
@@ -158,6 +177,90 @@ pub(crate) mod tests {
     /// Every flush of a folder in this process, and the folders whose flush fails.
     pub static FLUSHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     pub static BAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    /// Writes to refuse: a path, and how many times.
+    pub static REFUSE: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+    /// Mirrors of which a copy is kept before and after each write: exactly what a kill at that moment leaves on the disk.
+    static SNAPS: Mutex<Vec<(PathBuf, PathBuf, usize)>> = Mutex::new(Vec::new());
+    pub fn before_write(path: &Path) -> std::io::Result<()> {
+        snap(path);
+        match REFUSE.lock().unwrap().iter_mut().find(|(p, n)| p == path && *n > 0) { Some((_, n)) => { *n -= 1; Err(std::io::Error::other("refused")) } None => Ok(()) }
+    }
+    pub fn snap(path: &Path) {
+        if let Some((root, to, n)) = SNAPS.lock().unwrap().iter_mut().find(|(root, ..)| path.starts_with(root)) { copy(root, &to.join(n.to_string())); *n += 1 }
+    }
+    fn copy(from: &Path, to: &Path) {
+        let _ = std::fs::create_dir_all(to);
+        for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
+            let (p, q) = (e.path(), to.join(e.file_name())); if p.is_dir() { copy(&p, &q) } else { let _ = std::fs::copy(p, q); }
+        }
+    }
+    fn put_back(from: &Path, to: &Path) { for e in std::fs::read_dir(to).unwrap().flatten() { let p = e.path(); if p.is_dir() { std::fs::remove_dir_all(p).unwrap() } else { std::fs::remove_file(p).unwrap() } } copy(from, to) }
+    async fn killed_at_each_step<F: std::future::Future<Output = Result<serde_json::Value, String>>>(here: &Path, to: &Path, pull: &impl Fn() -> F) -> Vec<PathBuf> {
+        SNAPS.lock().unwrap().push((here.to_path_buf(), to.to_path_buf(), 0));
+        let r = pull().await; let mut g = SNAPS.lock().unwrap(); let i = g.iter().position(|s| s.0 == here).unwrap(); let n = g.remove(i).2; r.unwrap();
+        (0..n).map(|i| to.join(i.to_string())).collect()
+    }
+
+    /// A pull killed at every step, for both editors: the owner changes the same files again, goes back to the old ones, or does nothing; the person edits one
+    /// file or none; then the next pull, or a push and then the pull. Nothing but the person's file is ever a conflict or sent, and theirs always stays.
+    pub async fn a_killed_pull<P, S>(own: &Path, here: &Path, ext: &str, pull: impl Fn() -> P, push: impl Fn() -> S)
+    where P: std::future::Future<Output = Result<serde_json::Value, String>>, S: std::future::Future<Output = Result<serde_json::Value, String>> {
+        let d = crate::plat::tmp::dir("syncsafe-killed"); let f = |n: &str| format!("mech/{n}.{ext}");
+        // what the owner has in each version: a, b and c change, `same` never does, `new` comes and `gone` goes with v2
+        let version = |v: usize| {
+            std::fs::write(own.join(f("same")), "same").unwrap();
+            for n in ["a", "b", "c"] { std::fs::write(own.join(f(n)), format!("{n} v{v}{}", "+".repeat(v))).unwrap() }
+            for (n, there) in [("new", v >= 2), ("gone", v != 2)] { let p = own.join(f(n)); if there { std::fs::write(p, format!("{n} v{v}{}", "+".repeat(v))).unwrap() } else { let _ = std::fs::remove_file(p); } }
+        };
+        let owned = || ["a", "b", "c", "new", "gone", "same"].map(|n| (n, std::fs::read_to_string(own.join(f(n))).ok()));
+        std::fs::create_dir_all(own.join("mech")).unwrap(); version(1); pull().await.unwrap();
+        version(2); let steps = killed_at_each_step(here, &d.join("first"), &pull).await;
+        assert!(steps.len() >= 12, "the note, four files and the record, before and after each: {}", steps.len());
+        for (i, step) in steps.iter().enumerate() { for v in [2, 3, 1] { for edited in [None, Some("a"), Some("same")] { for sent in [false, true] {
+            put_back(step, here); version(v); let what = format!("killed at {i}, owner at {v}, edited {edited:?}, push first {sent}");
+            if let Some(n) = edited { std::fs::write(here.join(f(n)), "the person's own").unwrap() }
+            let before = owned();
+            if sent {
+                let r = push().await.unwrap_or_else(|e| panic!("{what}: {e}")); assert!(r["pushed"].as_u64().unwrap_or(0) <= edited.iter().count() as u64, "{what}: {r}");
+                for ((n, was), (_, is)) in before.iter().zip(owned()) { if is != *was { assert_eq!((Some(*n), is.as_deref()), (edited, Some("the person's own")), "{what}: sent to the owner") } }
+            }
+            let r = pull().await.unwrap_or_else(|e| panic!("{what}: {e}"));
+            for (n, theirs) in owned() {
+                let is = std::fs::read_to_string(here.join(f(n))).ok();
+                if edited == Some(n) { assert_eq!(is.as_deref(), Some("the person's own"), "{what}: {r}") } else { assert_eq!(is, theirs, "{what}, {n}: {r}") }
+            }
+            let c: Vec<&str> = r["conflicts"].as_array().unwrap().iter().map(|c| c["rel"].as_str().unwrap()).collect();
+            // (with the owner back at v1 the edit is one the owner never touched, unless the record says v2 already: it waits to be sent)
+            if edited == Some("a") && (v == 3 || v == 1 && i + 1 == steps.len()) { assert_eq!(c, [f("a")], "{what}: a real edit of a file both changed") } else if edited == Some("a") && v == 2 { assert!(c.iter().all(|c| *c == f("a")), "{what}: {c:?}") } else { assert_eq!(c, [""; 0], "{what}") }
+        } } } }
+        // a power cut with the note on the disk and none of the files, and one with the files there but an older note: what is fetched again is no conflict, and
+        // what the note does not explain is asked about, never replaced or sent
+        let record = here.join(".bp-sync.json"); let old = |p: &Path| std::fs::read_to_string(p.join(f("a"))).is_ok_and(|t| t.starts_with("a v1"));
+        let note = steps.iter().find(|s| old(s) && std::fs::read_to_string(s.join(".bp-sync.json")).unwrap().contains("incoming")).expect("the note is there before the files");
+        put_back(note, here); version(3); let r = pull().await.unwrap(); assert_eq!((r["pulled"].as_u64(), r["conflicts"].clone()), (Some(5), serde_json::json!([])), "{r}");
+        for v in [3, 4] {
+            put_back(note, here); version(3); for n in ["a", "b", "c", "new", "gone"] { std::fs::copy(own.join(f(n)), here.join(f(n))).unwrap(); }
+            version(v); let before = owned(); let r = push().await; assert_eq!(owned(), before, "{r:?}"); let r = pull().await.unwrap();
+            assert_eq!(r["conflicts"].as_array().unwrap().len(), if v == 3 { 0 } else { 5 }, "{r}");
+            assert!(std::fs::read_to_string(here.join(f("a"))).unwrap().starts_with("a v3"), "{r}");
+        }
+        // killed twice in a row
+        for i in [steps.len() / 3, steps.len() / 2, steps.len() - 2] {
+            put_back(&steps[i], here); version(3); let again = killed_at_each_step(here, &d.join(format!("again{i}")), &pull).await;
+            for (j, step) in again.iter().enumerate() { put_back(step, here); version(4); let r = pull().await.unwrap(); assert_eq!(r["conflicts"], serde_json::json!([]), "killed at {i}, then at {j}"); }
+        }
+        // the note cannot be saved: the pull goes on
+        version(5); REFUSE.lock().unwrap().push((record.clone(), 1)); let r = pull().await.unwrap();
+        assert_eq!((r["pulled"].as_u64(), r["conflicts"].clone()), (Some(5), serde_json::json!([])), "{r}"); assert!(REFUSE.lock().unwrap().iter().any(|r| r.0 == record && r.1 == 0), "it was refused");
+        // one file fails without a kill: only that one stays noted, and a later edit of one that arrived is an edit
+        version(6); REFUSE.lock().unwrap().push((here.join(f("b")), 1)); assert!(pull().await.is_err());
+        let noted = |k: &str| serde_json::from_slice::<serde_json::Value>(&std::fs::read(&record).unwrap()).unwrap()[k].clone();
+        assert!(noted("incoming").as_object().is_some_and(|o| o.contains_key(&f("b"))), "{}", noted("incoming"));
+        for n in ["a", "c", "new", "gone"] { assert_eq!(noted("incoming").get(f(n)).is_none(), std::fs::read(here.join(f(n))).unwrap() == std::fs::read(own.join(f(n))).unwrap(), "{n}: noted only while it is not here") }
+        pull().await.unwrap(); std::fs::write(here.join(f("a")), "the person's own").unwrap(); version(7); let r = pull().await.unwrap();
+        assert_eq!((std::fs::read_to_string(here.join(f("a"))).unwrap(), r["conflicts"][0]["rel"].as_str()), ("the person's own".into(), Some(f("a").as_str())), "{r}");
+        assert!(noted("incoming").is_null(), "nothing left once a pull is whole");
+    }
     /// The folder flushes under `root` since the last question, as paths from there, sorted.
     pub fn flushed(root: &Path) -> Vec<String> {
         let mut out = vec![];
