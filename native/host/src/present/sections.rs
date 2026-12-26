@@ -2567,14 +2567,14 @@ struct CachedProjFacts {
     unarchived_count: usize,
     every_active_count: usize,
     every_done_count: usize,
-    /// Indices into `p.threads` (or `CachedMergedProject::threads`) of special threads (`f.needs || f.show`).
-    special_thread_indices: Vec<u32>,
-    /// Indices into `p.threads` (or `CachedMergedProject::threads`) of threads with `PB_LIVE_SWARM_MEMBER`.
-    live_swarm_thread_indices: Vec<u32>,
-    /// Indices into `p.threads` for `every` mode (`sidebar.attention = off`): pinned active, top-`PAGE` unpinned active, top-`PAGE` done.
-    every_pinned_thread_indices: Vec<u32>,
-    every_unpinned_thread_indices: Vec<u32>,
-    every_done_thread_indices: Vec<u32>,
+    /// Thread IDs of special threads (`f.needs || f.show`), invariant to `p.threads` sort order.
+    special_thread_ids: Vec<String>,
+    /// Thread IDs of threads with `PB_LIVE_SWARM_MEMBER`, invariant to `p.threads` sort order.
+    live_swarm_thread_ids: Vec<String>,
+    /// Thread IDs for `every` mode (`sidebar.attention = off`): pinned active, top-`PAGE` unpinned active, top-`PAGE` done.
+    every_pinned_thread_ids: Vec<String>,
+    every_unpinned_thread_ids: Vec<String>,
+    every_done_thread_ids: Vec<String>,
     /// Cached `order_of(p)` result for this local-only project (pure, time-independent).
     order_wait: Option<Wait>,
 }
@@ -2621,8 +2621,8 @@ struct DeferredFacts<'a> {
     special_ths: Vec<Vec<ThOwned<'a>>>,
     /// Per-project: total listed thread count for deferred projects.
     listed_counts: Vec<usize>,
-    /// Per-project: cached `every` mode thread indices `(pinned, unpinned, done)` for deferred projects.
-    every_indices: Vec<Option<(Vec<u32>, Vec<u32>, Vec<u32>)>>,
+    /// Per-project: cached `every` mode thread IDs `(pinned, unpinned, done)` for deferred projects.
+    every_ids: Vec<Option<(Vec<String>, Vec<String>, Vec<String>)>>,
     /// Materialized selected thread `(pi, ThOwned)` when `c.selected` landed in a deferred project.
     selected_th: Option<(usize, ThOwned<'a>)>,
     /// Per-project: cached `order_of(p)` for deferred projects (`Some(w)` if deferred).
@@ -2631,6 +2631,33 @@ struct DeferredFacts<'a> {
     lazy: Option<LazySource<'a>>,
     uber_local: Option<&'a str>,
     pre_local: StateFactsPre,
+}
+
+#[inline]
+fn hydrate_local_th_by_id<'a>(
+    st: &'a State,
+    tid: &str,
+    uber_local: Option<&str>,
+    pre_local: &StateFactsPre,
+    kbuf: &mut String,
+) -> Option<ThOwned<'a>> {
+    let (k, t) = st.threads.get_key_value(tid)?;
+    let mt = MergedThread {
+        machine: Cow::Borrowed(""),
+        id: Cow::Borrowed(k.as_str()),
+        title: Cow::Borrowed(t.title.as_str()),
+        activity: t.activity.max(t.created),
+        pinned: t.pinned,
+        archived: t.archived,
+        src: Some(st),
+        thread: Some(t),
+        status: Cow::Borrowed(""),
+    };
+    let (word, show, needs, kid, settled) = {
+        let f = facts_here_fast_pre(&mt, uber_local, Some(pre_local), kbuf);
+        (f.word, f.show, f.needs, f.kid, f.settled)
+    };
+    Some(ThOwned { t: mt, word, show, needs, kid, settled })
 }
 
 fn build_local_project_facts<'a>(
@@ -2889,7 +2916,7 @@ pub fn build_and_jump_cached_with_page_lazy<'a>(
                     let prev_rev = st.proj_sidebar_rev(pid);
                     let tcount = lazy.cm.projects[cm_idx].threads.len();
                     if let Some(entry) = sc.rows.get(pid) {
-                        let act_ok = if entry.live_swarm_thread_indices.is_empty() {
+                        let act_ok = if entry.live_swarm_thread_ids.is_empty() {
                             entry.last_activity == p.last_activity
                         } else {
                             p.last_activity >= entry.last_activity
@@ -2981,7 +3008,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
                             p.threads.len()
                         };
                         if let Some(entry) = sc.rows.get(pid) {
-                            let act_ok = if entry.live_swarm_thread_indices.is_empty() {
+                            let act_ok = if entry.live_swarm_thread_ids.is_empty() {
                                 entry.last_activity == p.last_activity
                             } else {
                                 p.last_activity >= entry.last_activity
@@ -3007,7 +3034,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
         let mut deferred_vec: Vec<bool> = vec![false; rows.len()];
         let mut special_ths: Vec<Vec<ThOwned<'a>>> = (0..rows.len()).map(|_| Vec::new()).collect();
         let mut listed_counts: Vec<usize> = vec![0; rows.len()];
-        let mut every_indices: Vec<Option<(Vec<u32>, Vec<u32>, Vec<u32>)>> = vec![None; rows.len()];
+        let mut every_ids: Vec<Option<(Vec<String>, Vec<String>, Vec<String>)>> = vec![None; rows.len()];
         let mut selected_th: Option<(usize, ThOwned<'a>)> = None;
         let mut order_waits: Vec<Option<Option<Wait>>> = vec![None; rows.len()];
         let mut facts_to_store: Vec<(String, CachedProjFacts)> = Vec::new();
@@ -3017,82 +3044,46 @@ fn build_and_jump_cached_with_page_inner<'a>(
             if let Some(hit) = cached_hits[pi].take() {
                 deferred_vec[pi] = true;
                 order_waits[pi] = Some(hit.order_wait);
-                let cm_idx_opt = if p.threads.is_empty() { lazy.and_then(|ls| ls.deferred[pi]) } else { None };
-                if !hit.special_thread_indices.is_empty() {
-                    let mut sths = Vec::with_capacity(hit.special_thread_indices.len());
-                    for &tidx in &hit.special_thread_indices {
-                        let mt = if let Some(cm_idx) = cm_idx_opt {
-                            let ls = lazy.unwrap();
-                            ls.cm.hydrate_local_thread(&ls.cm.projects[cm_idx].threads[tidx as usize], st)
-                        } else {
-                            let t = &p.threads[tidx as usize];
-                            MergedThread {
-                                machine: Cow::Borrowed(t.machine.as_ref()),
-                                id: Cow::Borrowed(t.id.as_ref()),
-                                title: Cow::Borrowed(t.title.as_ref()),
-                                activity: t.activity,
-                                pinned: t.pinned,
-                                archived: t.archived,
-                                src: t.src,
-                                thread: t.thread,
-                                status: Cow::Borrowed(t.status.as_ref()),
-                            }
-                        };
-                        let (word, show, needs, kid, settled) = {
-                            let f = facts_here_fast_pre(&mt, uber_local, Some(&pre_local), &mut kbuf);
-                            (f.word, f.show, f.needs, f.kid, f.settled)
-                        };
-                        sths.push(ThOwned { t: mt, word, show, needs, kid, settled });
+                if !hit.special_thread_ids.is_empty() {
+                    let mut sths = Vec::with_capacity(hit.special_thread_ids.len());
+                    for tid in &hit.special_thread_ids {
+                        if let Some(to) = hydrate_local_th_by_id(st, tid, uber_local, &pre_local, &mut kbuf) {
+                            sths.push(to);
+                        }
                     }
                     special_ths[pi] = sths;
                 }
-                // Overlay live swarm members in O(|live_swarm_thread_indices|).
+                // Overlay live swarm members in O(|live_swarm_thread_ids|).
                 let mut running_count_unsnoozed = hit.base_running_count_unsnoozed;
                 let mut has_shows_unsnoozed = hit.base_has_shows_unsnoozed;
                 let mut max_activity = hit.base_max_activity;
                 let mut listed_count = hit.base_listed_count;
                 let has_pagehost = pre_local.has_pagehost;
-                for &lidx in &hit.live_swarm_thread_indices {
-                    let mt = if let Some(cm_idx) = cm_idx_opt {
-                        let ls = lazy.unwrap();
-                        ls.cm.hydrate_local_thread_live(&ls.cm.projects[cm_idx].threads[lidx as usize], st)
-                    } else {
-                        let t = &p.threads[lidx as usize];
-                        let act = t.thread.or_else(|| st.threads.get(t.id.as_ref())).map_or(t.activity, |th| th.activity.max(th.created));
-                        MergedThread {
-                            machine: Cow::Borrowed(t.machine.as_ref()),
-                            id: Cow::Borrowed(t.id.as_ref()),
-                            title: Cow::Borrowed(t.title.as_ref()),
-                            activity: act,
-                            pinned: t.pinned,
-                            archived: t.archived,
-                            src: t.src,
-                            thread: t.thread,
-                            status: Cow::Borrowed(t.status.as_ref()),
-                        }
-                    };
-                    let f = facts_here_fast_pre(&mt, uber_local, Some(&pre_local), &mut kbuf);
-                    if listed_pre(&f, has_pagehost) {
-                        listed_count += 1;
-                        if matches!(f.word, "running" | "monitoring" | "limit")
-                            || (f.word == "needs" && mt.thread.or_else(|| st.threads.get(mt.id.as_ref())).map_or(false, |x| x.turn == Turn::Running))
-                        {
-                            running_count_unsnoozed += 1;
-                        }
-                        if matches!(f.word, "running" | "monitoring" | "limit") {
-                            has_shows_unsnoozed = true;
-                        }
-                        if mt.activity > max_activity {
-                            max_activity = mt.activity;
+                for tid in &hit.live_swarm_thread_ids {
+                    if let Some(to) = hydrate_local_th_by_id(st, tid, uber_local, &pre_local, &mut kbuf) {
+                        let f = to.as_th();
+                        if listed_pre(&f, has_pagehost) {
+                            listed_count += 1;
+                            if matches!(f.word, "running" | "monitoring" | "limit")
+                                || (f.word == "needs" && to.t.thread.map_or(false, |x| x.turn == Turn::Running))
+                            {
+                                running_count_unsnoozed += 1;
+                            }
+                            if matches!(f.word, "running" | "monitoring" | "limit") {
+                                has_shows_unsnoozed = true;
+                            }
+                            if to.t.activity > max_activity {
+                                max_activity = to.t.activity;
+                            }
                         }
                     }
                 }
                 listed_counts[pi] = listed_count;
                 if every_mode {
-                    every_indices[pi] = Some((
-                        hit.every_pinned_thread_indices,
-                        hit.every_unpinned_thread_indices,
-                        hit.every_done_thread_indices,
+                    every_ids[pi] = Some((
+                        hit.every_pinned_thread_ids,
+                        hit.every_unpinned_thread_ids,
+                        hit.every_done_thread_ids,
                     ));
                 }
                 // Resolve `c.selected` in O(1) when this deferred project holds it.
@@ -3105,24 +3096,11 @@ fn build_and_jump_cached_with_page_inner<'a>(
                             && (t.pebble_bits & crate::state::PB_RUN) == 0
                             && !crate::state::is_mail_run_id(k)
                         {
-                            let mt = MergedThread {
-                                machine: Cow::Borrowed(""),
-                                id: Cow::Borrowed(k.as_str()),
-                                title: Cow::Borrowed(t.title.as_str()),
-                                activity: t.activity.max(t.created),
-                                pinned: t.pinned,
-                                archived: t.archived,
-                                src: Some(st),
-                                thread: Some(t),
-                                status: Cow::Borrowed(""),
-                            };
-                            let (listed, word, show, needs, kid, settled) = {
-                                let f = facts_here_fast_pre(&mt, uber_local, Some(&pre_local), &mut kbuf);
-                                (listed_pre(&f, has_pagehost), f.word, f.show, f.needs, f.kid, f.settled)
-                            };
-                            if listed {
-                                selected_idx = Some(u32::MAX);
-                                selected_th = Some((pi, ThOwned { t: mt, word, show, needs, kid, settled }));
+                            if let Some(to) = hydrate_local_th_by_id(st, k, uber_local, &pre_local, &mut kbuf) {
+                                if listed_pre(&to.as_th(), has_pagehost) {
+                                    selected_idx = Some(u32::MAX);
+                                    selected_th = Some((pi, to));
+                                }
                             }
                         }
                     }
@@ -3156,21 +3134,21 @@ fn build_and_jump_cached_with_page_inner<'a>(
                 let has_pagehost = pre_local.has_pagehost;
                 let check_sel = has_sel && sel_proj_local.is_some() && p.here.as_deref() == sel_proj_local;
                 let can_store = facts_cache_eligible && p.here.is_some();
-                let mut live_swarm_thread_indices: Vec<u32> = Vec::new();
-                let mut special_thread_indices: Vec<u32> = Vec::new();
-                let mut every_pinned_thread_indices: Vec<u32> = Vec::new();
-                let mut every_unpinned_thread_indices: Vec<u32> = Vec::new();
-                let mut every_done_thread_indices: Vec<u32> = Vec::new();
+                let mut live_swarm_thread_ids: Vec<String> = Vec::new();
+                let mut special_thread_ids: Vec<String> = Vec::new();
+                let mut every_pinned_thread_ids: Vec<String> = Vec::new();
+                let mut every_unpinned_thread_ids: Vec<String> = Vec::new();
+                let mut every_done_thread_ids: Vec<String> = Vec::new();
                 let mut base_running_count_unsnoozed = 0usize;
                 let mut base_has_shows_unsnoozed = false;
                 let mut base_max_activity = 0u64;
                 let mut base_listed_count = 0usize;
-                for (tidx, t) in p.threads.iter().enumerate() {
+                for t in &p.threads {
                     if !t.archived { pf.unarchived_count += 1; }
                     let is_live_sw = can_store
                         && t.thread.or_else(|| st.threads.get(t.id.as_ref())).is_some_and(|th| (th.pebble_bits & crate::state::PB_LIVE_SWARM_MEMBER) != 0);
                     if is_live_sw {
-                        live_swarm_thread_indices.push(tidx as u32);
+                        live_swarm_thread_ids.push(t.id.as_ref().to_string());
                     }
                     let unhid = facts_here_fast_pre(t, uber_local, Some(&pre_local), &mut kbuf);
                     if listed_pre(&unhid, has_pagehost) {
@@ -3198,7 +3176,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
                                 pf.special_count += 1;
                                 pf.special_indices.push(idx);
                                 if can_store {
-                                    special_thread_indices.push(tidx as u32);
+                                    special_thread_ids.push(t.id.as_ref().to_string());
                                 }
                             }
                         }
@@ -3207,16 +3185,16 @@ fn build_and_jump_cached_with_page_inner<'a>(
                                 pf.every_done_count += 1;
                                 if pf.every_done_indices.len() < PAGE {
                                     pf.every_done_indices.push(idx);
-                                    if can_store { every_done_thread_indices.push(tidx as u32); }
+                                    if can_store { every_done_thread_ids.push(t.id.as_ref().to_string()); }
                                 }
                             } else {
                                 pf.every_active_count += 1;
                                 if unhid.t.pinned {
                                     pf.every_pinned_active.push(idx);
-                                    if can_store { every_pinned_thread_indices.push(tidx as u32); }
+                                    if can_store { every_pinned_thread_ids.push(t.id.as_ref().to_string()); }
                                 } else if pf.every_unpinned_active.len() < PAGE {
                                     pf.every_unpinned_active.push(idx);
-                                    if can_store { every_unpinned_thread_indices.push(tidx as u32); }
+                                    if can_store { every_unpinned_thread_ids.push(t.id.as_ref().to_string()); }
                                 }
                             }
                         }
@@ -3234,7 +3212,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
                     if let Some(pid) = p.here.as_deref() {
                         let ow = if has_any_order_local { order_of(p) } else { None };
                         order_waits[pi] = Some(ow.clone());
-                        let cached_last_activity = if live_swarm_thread_indices.is_empty() {
+                        let cached_last_activity = if live_swarm_thread_ids.is_empty() {
                             p.last_activity
                         } else {
                             base_max_activity
@@ -3255,11 +3233,11 @@ fn build_and_jump_cached_with_page_inner<'a>(
                             unarchived_count: pf.unarchived_count,
                             every_active_count: pf.every_active_count,
                             every_done_count: pf.every_done_count,
-                            special_thread_indices,
-                            live_swarm_thread_indices,
-                            every_pinned_thread_indices,
-                            every_unpinned_thread_indices,
-                            every_done_thread_indices,
+                            special_thread_ids,
+                            live_swarm_thread_ids,
+                            every_pinned_thread_ids,
+                            every_unpinned_thread_ids,
+                            every_done_thread_ids,
                             order_wait: ow,
                         }));
                     }
@@ -3418,7 +3396,7 @@ fn build_and_jump_cached_with_page_inner<'a>(
             deferred: deferred_vec,
             special_ths,
             listed_counts,
-            every_indices,
+            every_ids,
             selected_th,
             order_waits,
             lazy,
@@ -4005,7 +3983,6 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
             });
             if c.query.is_empty() && !any_active_snooze && no_folders && !every_sel_special {
                 if let Some(base_pf) = it.pflags {
-                    let cm_idx_opt = if it.p.threads.is_empty() { df.lazy.and_then(|ls| ls.deferred[it.pi]) } else { None };
                     let mut fkbuf = String::with_capacity(48);
                     let mut mini_owned: Vec<ThOwned<'_>> = Vec::with_capacity(df.special_ths[it.pi].len() + if every_mode { PAGE * 2 + 4 } else { 4 });
                     let mut id_to_idx: crate::state::FastMap<String, u32> = Default::default();
@@ -4018,30 +3995,6 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
                         mini_owned.push(to);
                         idx
                     }
-                    let mut hydrate_at = |tidx: u32| -> ThOwned<'_> {
-                        let mt = if let Some(cm_idx) = cm_idx_opt {
-                            let ls = df.lazy.unwrap();
-                            ls.cm.hydrate_local_thread(&ls.cm.projects[cm_idx].threads[tidx as usize], st)
-                        } else {
-                            let t = &it.p.threads[tidx as usize];
-                            MergedThread {
-                                machine: Cow::Borrowed(t.machine.as_ref()),
-                                id: Cow::Borrowed(t.id.as_ref()),
-                                title: Cow::Borrowed(t.title.as_ref()),
-                                activity: t.activity,
-                                pinned: t.pinned,
-                                archived: t.archived,
-                                src: t.src,
-                                thread: t.thread,
-                                status: Cow::Borrowed(t.status.as_ref()),
-                            }
-                        };
-                        let (word, show, needs, kid, settled) = {
-                            let f = facts_here_fast_pre(&mt, df.uber_local, Some(&df.pre_local), &mut fkbuf);
-                            (f.word, f.show, f.needs, f.kid, f.settled)
-                        };
-                        ThOwned { t: mt, word, show, needs, kid, settled }
-                    };
                     let mut pf_mini = ProjFlags {
                         has_needs: base_pf.has_needs,
                         has_running: base_pf.has_running,
@@ -4083,23 +4036,29 @@ fn build_with_deferred<'a>(st: &'a State, rows: &'a [MergedProject<'a>], bub: &V
                         pf_mini.special_indices.push(idx);
                     }
                     if every_mode {
-                        if let Some((ep, eu, ed)) = df.every_indices[it.pi].as_ref() {
+                        if let Some((ep, eu, ed)) = df.every_ids[it.pi].as_ref() {
                             pf_mini.every_pinned_active.reserve(ep.len());
-                            for &tidx in ep {
-                                let idx = push_th(&mut mini_owned, &mut id_to_idx, hydrate_at(tidx));
-                                pf_mini.every_pinned_active.push(idx);
+                            for tid in ep {
+                                if let Some(to) = hydrate_local_th_by_id(st, tid, df.uber_local, &df.pre_local, &mut fkbuf) {
+                                    let idx = push_th(&mut mini_owned, &mut id_to_idx, to);
+                                    pf_mini.every_pinned_active.push(idx);
+                                }
                             }
                             pf_mini.every_unpinned_active.reserve(eu.len());
-                            for &tidx in eu {
-                                let idx = push_th(&mut mini_owned, &mut id_to_idx, hydrate_at(tidx));
-                                pf_mini.every_unpinned_active.push(idx);
+                            for tid in eu {
+                                if let Some(to) = hydrate_local_th_by_id(st, tid, df.uber_local, &df.pre_local, &mut fkbuf) {
+                                    let idx = push_th(&mut mini_owned, &mut id_to_idx, to);
+                                    pf_mini.every_unpinned_active.push(idx);
+                                }
                             }
                             let done_open_req = !c.open.is_empty() && c.open.contains(&format!("proj-done:{}", it.p.key));
                             if done_open_req {
                                 pf_mini.every_done_indices.reserve(ed.len());
-                                for &tidx in ed {
-                                    let idx = push_th(&mut mini_owned, &mut id_to_idx, hydrate_at(tidx));
-                                    pf_mini.every_done_indices.push(idx);
+                                for tid in ed {
+                                    if let Some(to) = hydrate_local_th_by_id(st, tid, df.uber_local, &df.pre_local, &mut fkbuf) {
+                                        let idx = push_th(&mut mini_owned, &mut id_to_idx, to);
+                                        pf_mini.every_done_indices.push(idx);
+                                    }
                                 }
                             }
                         }
