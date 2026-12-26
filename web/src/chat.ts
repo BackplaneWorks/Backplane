@@ -1,6 +1,7 @@
 import { ChatFeed } from "./chat-feed";
 import { pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
+import { originalPictureUrl, showSmallPicture } from "./small-picture";
 import { editorButton } from "./editor";
 // Thread timeline matching GPUI native-chat.png:
 // Bottom-anchored conversation, right-aligned user bubble with Copy · Reply · time,
@@ -2569,12 +2570,12 @@ export class ChatView {
           else if (a.id && this.cb.hub) {
             const key = "attachment:" + a.id;
             const cached = this.imageCache.get(key);
-            if (cached) img.src = cached;
+            if (cached) showSmallPicture(img, cached);
             else void this.cb.hub.rpc<{ blob?: string; mime?: string; data?: string }>("attachment.get", {
               id: a.id, metaOnly: this.cb.hub.hasFeature("blobs"),
             }).then(({ blob, mime, data }) => {
               const url = blob?.startsWith("/blob/") ? blob : mime && data ? `data:${mime};base64,${data}` : "";
-              if (url) { this.imageCache.set(key, url); img.src = url; }
+              if (url) { this.imageCache.set(key, url); showSmallPicture(img, url); }
             }).catch(() => { /* keep the file name */ });
           }
           img.alt = a.name || "attachment";
@@ -2584,7 +2585,7 @@ export class ChatView {
           const badge = document.createElement("span");
           badge.className = "bp-image-number";
           badge.textContent = String(++number);
-          frame.append(img, badge, mediaCopyButton("bp-tool-pill", () => img.src, img.alt, true));
+          frame.append(img, badge, mediaCopyButton("bp-tool-pill", () => originalPictureUrl(img), img.alt, true));
           atts.appendChild(frame);
         } else if (a.path || a.name) {
           const pill = document.createElement("span");
@@ -2635,19 +2636,19 @@ export class ChatView {
         if (openPath) this.makeImageOpenable(img, p, openPath);
         const cacheKey = `${entry.id}|${p}`;
         const cached = this.imageCache.get(cacheKey);
-        if (cached) img.src = cached;
+        if (cached) showSmallPicture(img, cached);
         else {
           void this.cb.onLoadImage(entry.id, p).then((res) => {
             if (!res) return;
             const url = res.url ?? (res.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
             if (!url) return;
             this.imageCache.set(cacheKey, url);
-            img.src = url;
+            showSmallPicture(img, url);
           });
         }
         const frame = document.createElement("div");
         frame.className = "bp-entry-picture";
-        frame.append(img, mediaCopyButton("bp-tool-pill", () => img.src, p, true));
+        frame.append(img, mediaCopyButton("bp-tool-pill", () => originalPictureUrl(img), p, true));
         imgs.appendChild(frame);
       }
       row.appendChild(imgs);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, jest, setSystemTime, test } from "bun:test";
-import { HubClient } from "../src/ws";
+import { HubClient, quickestAnswer } from "../src/ws";
 
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;
@@ -86,4 +86,23 @@ test("a big scene on its way is not taken for silence", async () => {
   hub.rpc("kicad.blood.scene", {}, 120_000).catch(() => {});
   await wait(90_000);
   expect(FakeSocket.all).toHaveLength(1);
+});
+
+test("the quickest answer is kept for as long as the connection", async () => {
+  const now = performance.now.bind(performance);
+  let at = 0;
+  performance.now = () => at;
+  try {
+    for (const [id, ms] of [[0, 40], [1, 6], [2, 90]]) {
+      const answer = hub.rpc("focus.get");
+      at += ms;
+      FakeSocket.all[0].hear({ t: "reply", id: JSON.parse(FakeSocket.all[0].sent[id]).id, ok: true, result: {} });
+      await answer;
+      expect(quickestAnswer).toBe(id ? 6 : 40);
+    }
+  } finally { performance.now = now; }
+  hub.disconnect();
+  hub = new HubClient();
+  hub.connect();
+  expect(quickestAnswer).toBe(Infinity);
 });

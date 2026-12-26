@@ -1,3 +1,4 @@
+import { showSmallPicture } from "./small-picture";
 import { ChatFeed } from "./chat-feed";
 // Swarm board view: full parity with GPUI desktop and mobile swarm rooms.
 // Uses the shared DOM-only markdown renderer (`md.ts`), incremental post DOM
@@ -983,14 +984,14 @@ export class SwarmView {
         img.alt = path;
         const key = `${p.id}|${path}`;
         const cached = this.imageCache.get(key);
-        if (cached) img.src = cached;
+        if (cached) showSmallPicture(img, cached);
         else {
           void this.cb.onLoadImage(p.id, path).then((res) => {
             if (!res) return;
             const url = res.url ?? (res.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
             if (!url) return;
             this.imageCache.set(key, url);
-            img.src = url;
+            showSmallPicture(img, url);
           });
         }
         imgsEl.appendChild(img);
