@@ -273,7 +273,7 @@ pub fn expand(a: &Value, libs: &Libs, existing: Option<&[u8]>, sheet: &str) -> R
 pub async fn offline(hub: &Arc<Hub>, path: &str, ops: &[Value]) -> (bool, Value) {
     let rt = super::ipc::runtime(hub).await;
     let (root, _) = super::vrender::resolve_root_schematic(Path::new(path)); let root = root.to_string_lossy().into_owned();
-    let mut results = vec![]; let mut ok = true; let mut pictures: Vec<String> = vec![];
+    let mut results = vec![]; let mut ok = true; let mut pictures: Vec<String> = vec![]; let export = super::vrender::SheetExport::default();
     for op in ops {
         let verb = offline_verb(op).unwrap_or("");
         if verb == "plan_check" && op.as_object().is_some_and(|o| o.len() > 1) {
@@ -293,7 +293,7 @@ pub async fn offline(hub: &Arc<Hub>, path: &str, ops: &[Value]) -> (bool, Value)
             "nets" => match load_expect(&v["expect"]) { Err(e) => Err(e), Ok(expect) => match super::checkrun::export_netlist(hub, path).await {
                 Err(e) => Err(e), Ok(tmp) => { let b = std::fs::read(&tmp).unwrap_or_default(); let _ = std::fs::remove_file(&tmp);
                     let (comps, nets) = au::read_netlist(&b); Ok(au::nets_answer(&comps, &nets, expect.as_deref())) } } },
-            "render" => render(hub, &root, &v).await.map(|(r, p)| { pictures.extend(p); r }),
+            "render" => render(hub, &root, &v, &export).await.map(|(r, p)| { pictures.extend(p); r }),
             _ => Err("not an offline op".into()),
         };
         match r { Ok(x) => results.push(x), Err(e) => { ok = false; results.push(json!({"error": e})) } }
@@ -309,7 +309,8 @@ pub async fn offline(hub: &Arc<Hub>, path: &str, ops: &[Value]) -> (bool, Value)
 }
 
 /// The `render` op: the whole sheet, and each block rectangle (and each `boxes` [x, y, w, h] mm) zoomed, as PNGs from kicad-cli.
-async fn render(hub: &Arc<Hub>, root: &str, v: &Value) -> Result<(Value, Vec<String>), String> {
+/// They share one export of the sheet (`export`) for as long as its files stay the same.
+async fn render(hub: &Arc<Hub>, root: &str, v: &Value, export: &super::vrender::SheetExport) -> Result<(Value, Vec<String>), String> {
     if !Path::new(root).is_file() { return Err(format!("{root} is not there: render reads the saved schematic")) }
     let mut asks: Vec<(String, Value)> = vec![("sheet".into(), json!({"kind": "schematic", "inline": false}))];
     if let Some(d) = v["dpi"].as_f64() { asks[0].1["dpi"] = json!(d) }
@@ -324,7 +325,7 @@ async fn render(hub: &Arc<Hub>, root: &str, v: &Value) -> Result<(Value, Vec<Str
     }
     let (mut rows, mut all) = (vec![], vec![]);
     for (name, a) in asks {
-        match super::vrender::render_inner(hub, root, &a).await {
+        match super::vrender::render_with(hub, root, &a, Some(export)).await {
             Ok((meta, _)) => { let paths: Vec<String> = meta["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect(); all.extend(paths.clone()); rows.push(json!({"name": name, "paths": paths})) }
             Err(e) => rows.push(json!({"name": name, "error": e})),
         }
