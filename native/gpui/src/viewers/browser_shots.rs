@@ -358,8 +358,8 @@ mod tests {
         r.until("a held question", |r| r.hub.asking.load(SeqCst) == 1); let asked = lock(&r.hub.asked).len();
         assert!(!s.told(false, t + ms(9500))); s.due(t + ms(11000)); assert!(r.vis.load(SeqCst), "seen in between: the old clock does not count");
         r.pass(300); assert_eq!(lock(&r.hub.asked).len(), asked, "nothing ended, nothing asked again");
-        assert!(s.told(true, t + ms(12000))); s.due(t + ms(21000)); assert!(r.vis.load(SeqCst), "9 s without a break");
-        s.due(t + ms(23000)); assert!(!r.vis.load(SeqCst), "11 s"); r.until("no line left", |r| r.hub.open.load(SeqCst) == 0);
+        r.until("a held question", |r| r.hub.asking.load(SeqCst) == 1); assert!(s.told(true, t + ms(12000))); s.due(t + ms(21000)); assert!(r.vis.load(SeqCst), "9 s without a break");
+        s.due(t + ms(23000)); assert!(!r.vis.load(SeqCst), "11 s"); assert_eq!(r.asks.open(), 0, "the held question ends now, not when the hub's hold does"); r.until("no line left", |r| r.hub.open.load(SeqCst) == 0);
         let asked = lock(&r.hub.asked).len(); r.draw(11); r.pass(900); assert_eq!((lock(&r.hub.asked).len(), *r.seen.last().unwrap()), (asked, 10), "hidden: nothing is asked");
         s.told(false, t + ms(24000)); r.shows(11); r.forward(); assert!(r.errors.is_empty(), "{:?}", r.errors);
     }
@@ -370,13 +370,19 @@ mod tests {
         s.told(true, t + ms(31000)); s.due(t + ms(42000)); s.tab(false); s.seen(); assert!(!r.vis.load(SeqCst), "another tab is shown");
         s.tab(true); r.draw(11); r.shows(11); r.forward();
     }
+    #[test] fn coming_back_asks_at_once_and_not_at_the_next_look() {
+        let (vis, (wake, woken), t) = (Arc::new(AtomicBool::new(false)), std::sync::mpsc::sync_channel(1), Instant::now()); let mut s = Sight::new(vis.clone(), Default::default(), wake);
+        s.tab(true); assert!(woken.try_recv().is_ok()); s.told(true, t); s.due(t + ms(9000)); s.seen(); assert!(woken.try_recv().is_err(), "a short look away: nothing to wake");
+        s.told(true, t + ms(10000)); s.due(t + ms(21000)); assert!(!vis.load(SeqCst) && woken.try_recv().is_err()); s.seen(); assert!(vis.load(SeqCst) && woken.try_recv().is_ok(), "the fetching thread is woken");
+    }
     #[test] fn a_page_closed_while_its_window_is_hidden_leaves_no_line_and_no_thread() {
         let mut r = rig(true, 0, 0); let mut s = r.sight(); let t = Instant::now(); r.shows(9); s.told(true, t); s.due(t + ms(11000));
+        r.until("no line left", |r| r.hub.open.load(SeqCst) == 0); r.pass(100); // the thread rests, as while hidden
         r.stop.store(true, SeqCst); r.asks.end(); let _ = r.wake.try_send(()); r.until("the threads end", |r| r.rx.is_closed()); r.until("no line left", |r| r.hub.open.load(SeqCst) == 0);
     }
     #[test] fn a_hidden_window_takes_no_picture_from_another_reader_of_the_page() {
-        let mut a = rig(true, 0, 0); let mut b = reader(a.hub.clone()); let mut s = a.sight(); let t = Instant::now(); a.shows(9); b.shows(9);
-        s.told(true, t); s.due(t + ms(11000)); a.until("only the other one's line", |r| r.hub.open.load(SeqCst) == 1 && r.asks.open() == 0);
+        let mut a = rig(true, 0, 0); let mut b = reader(a.hub.clone()); let mut s = a.sight(); let t = Instant::now(); a.shows(9); b.shows(9); a.until("two held questions", |r| r.hub.asking.load(SeqCst) == 2);
+        s.told(true, t); s.due(t + ms(11000)); assert_eq!((a.asks.open(), b.asks.open()), (0, 1), "its own question ends, the other one's stays"); a.until("only the other one's line", |r| r.hub.open.load(SeqCst) == 1);
         for n in 10..20 { b.draw(n); b.shows(n); } a.drain(); assert_eq!(a.seen, [9]);
         s.seen(); a.shows(19); b.draw(20); b.shows(20); a.shows(20); a.forward(); b.forward();
     }
