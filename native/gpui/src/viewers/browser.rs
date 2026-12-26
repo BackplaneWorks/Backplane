@@ -509,7 +509,8 @@ impl Bar {
         if k.key=="escape" && self.context.close() { cx.notify();cx.stop_propagation();return }
         if self.bar_focus.is_focused(window) {
             // the address is selected when the field is entered: the first thing typed replaces it
-            if self.fresh && !matches!(k.key.as_str(), "enter" | "escape" | "left" | "right" | "tab") && !(m.control && k.key != "v" && k.key != "a") { self.text.clear(); self.fresh = false; }
+            if (m.control || m.platform) && k.key == "l" { self.act(chrome::Act::FocusBar, window); cx.notify(); cx.stop_propagation(); return }
+            if self.fresh && !matches!(k.key.as_str(), "enter" | "escape" | "left" | "right" | "tab" | "home" | "end" | "pageup" | "pagedown") && !(m.control && k.key != "v" && k.key != "a") { self.text.clear(); self.fresh = false; }
             match k.key.as_str() {
                 "enter" => self.go(), "escape" => { self.edit = false; self.text = self.url.clone(); window.focus(&self.focus); }
                 "backspace" => { self.text.pop(); self.edit = true; }
@@ -519,7 +520,10 @@ impl Bar {
             }
             cx.stop_propagation(); return;
         }
-        if (m.control || m.platform) && k.key == "l" { window.focus(&self.bar_focus); self.edit = true; cx.stop_propagation(); return }
+        if (m.control || m.platform) && k.key == "l" { self.act(chrome::Act::FocusBar, window); cx.notify(); cx.stop_propagation(); return }
+        if m.alt && !m.control && !m.platform && !m.shift && matches!(k.key.as_str(), "left" | "right") {   // the page's own Back and Forward, as in any browser
+            self.act(if k.key == "left" { chrome::Act::Back } else { chrome::Act::Forward }, window); cx.stop_propagation(); return
+        }
         if (m.control || m.platform) && !m.alt {
             if k.key == "v" {
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) {
@@ -618,14 +622,18 @@ impl Bar {
 mod tests {
     /// A page between the window's own keys and a message box: what the box gets is what a person's typing lost.
     #[cfg(target_os = "linux")]
-    struct Desk { page: gpui::Entity<super::BrowserPage>, focus: gpui::FocusHandle, typed: String }
+    struct Desk { page: gpui::Entity<super::BrowserPage>, focus: gpui::FocusHandle, typed: String, did: Vec<&'static str> }
     #[cfg(target_os = "linux")]
     impl gpui::Render for Desk {
         fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
-            gpui::div().size_full().flex().flex_col().key_context("Backplane").child(self.page.clone())
-                .on_action(cx.listener(|this, _: &crate::keys::FocusComposer, w, cx| if w.context_stack().iter().any(|k| k.contains("Viewer")) { cx.propagate() } else { w.focus(&this.focus) }))
-                .on_action(cx.listener(|this, _: &crate::SelectAllKey, w, _| w.focus(&this.focus)))
+            use {crate::keys::*, crate::{FindInThreadKey, SelectAllKey}};
+            let mut el = gpui::div().size_full().flex().flex_col().key_context("Backplane").child(self.page.clone());
+            macro_rules! did { ($($a:ident),*) => { $( el = el.on_action(cx.listener(|this, _: &$a, _, _| this.did.push(stringify!($a)))); )* } }
+            did!(FindInThreadKey, TextBigger, TextSmaller, TextReset, CycleLayers, RenameThread, GoBack, GoForward, TimelinePageUp, TimelinePageDown);
+            el
+                .on_action(cx.listener(|this, _: &FocusComposer, w, cx| if w.context_stack().iter().any(|k| k.contains("Viewer")) { cx.propagate() } else { w.focus(&this.focus) }))
+                .on_action(cx.listener(|this, _: &SelectAllKey, w, _| w.focus(&this.focus)))
                 .child(gpui::div().h(gpui::px(40.)).track_focus(&self.focus).key_context("Composer").on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, _| this.typed.push_str(&e.keystroke.key))))
         }
     }
@@ -650,7 +658,7 @@ mod tests {
             let window = cx.open_window(Default::default(), |_, cx| cx.new(|cx| {
                 // a hub on another machine: its pictures, never the engine
                 let page = cx.new(|cx| super::BrowserPage::new(cx, "http://192.0.2.1:9".into(), "t1".into(), "tok".into(), tx));
-                Desk { page, focus: cx.focus_handle(), typed: String::new() }
+                Desk { page, focus: cx.focus_handle(), typed: String::new(), did: vec![] }
             })).unwrap();
             let any: gpui::AnyWindowHandle = window.into();
             let page = window.update(cx, |d, _, _| d.page.clone()).unwrap();
@@ -671,6 +679,25 @@ mod tests {
             let got: Vec<_> = got.iter().filter(|p| p["op"] != "takeover").map(|p| p["key"].as_str().or(p["text"].as_str()).unwrap_or("").to_string()).collect();
             assert_eq!(got, ["ControlOrMeta+a", "/", "Home", "PageDown"], "the page's own keys");
             assert_eq!(window.read(cx).unwrap().typed, "", "nothing reaches the message box");
+            // every key that a browser or the app could want, with the keyboard on the page and in the address field: who gets it (none is dead that did something before)
+            let mut who = |cx: &mut gpui::App, bar: bool, key: &str| -> String {
+                window.update(cx, |d, _, cx| { d.did.clear(); d.page.update(cx, |p, _| { p.bar.url = "http://u/".into(); p.bar.text = "old".into(); p.bar.edit = true; p.bar.fresh = false; }); }).unwrap();
+                let got = sent(cx, bar, &[key]);
+                window.update(cx, |d, w, cx| {
+                    assert_eq!(d.typed, "", "{key} in the message box");
+                    if let [a] = d.did[..] { assert!(got.is_empty(), "{key} twice: {got:?}"); return format!("app {a}") }
+                    let b = &d.page.read(cx).bar;
+                    if let Some(p) = got.last() { return format!("page {}", ["command", "key", "text"].iter().find_map(|k| p[*k].as_str()).unwrap_or("?")) }
+                    if b.bar_focus.is_focused(w) { format!("field {}{}", b.text, if b.fresh { " selected" } else { "" }) } else if bar && b.focus.is_focused(w) { "to the page".into() } else { "nothing".into() }
+                }).unwrap()
+            };
+            for (key, page, field) in [
+                ("/", "page /", "field old/"), ("ctrl-a", "page ControlOrMeta+a", "field "), ("ctrl-l", "field http://u/ selected", "field http://u/ selected"), ("escape", "page Escape", "to the page"),
+                ("home", "page Home", "field old"), ("end", "page End", "field old"), ("pageup", "page PageUp", "field old"), ("pagedown", "page PageDown", "field old"),
+                ("alt-left", "page back", "app GoBack"), ("alt-right", "page forward", "app GoForward"),
+                ("ctrl-=", "app TextBigger", "app TextBigger"), ("ctrl-+", "app TextBigger", "app TextBigger"), ("ctrl--", "app TextSmaller", "app TextSmaller"), ("ctrl-0", "app TextReset", "app TextReset"),
+                ("ctrl-f", "app FindInThreadKey", "app FindInThreadKey"), ("ctrl-h", "app CycleLayers", "app CycleLayers"), ("f2", "app RenameThread", "app RenameThread"),
+            ] { assert_eq!((who(cx, false, key).as_str(), who(cx, true, key).as_str()), (page, field), "{key}"); }
             crate::quit_later(cx);   // a quit before the loop runs is forgotten, and the test never ends
         });
     }
