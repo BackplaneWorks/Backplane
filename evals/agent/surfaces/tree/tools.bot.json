@@ -932,6 +932,10 @@
     "screenshot": {
      "type": "boolean",
      "description": "Also return a PNG screenshot."
+    },
+    "outlineFrom": {
+     "type": "integer",
+     "description": "A long outline is cut and says so: the line to go on from. Answers only that part of the outline."
     }
    },
    "required": []

@@ -16,6 +16,7 @@ import { CefEngine, findCef, type CefOptions } from "./cef.ts";
 import { defaultEngine, saveTab, restoreTab } from "./session.ts";
 
 import { findChromium, installChrome, INSTALL_HINT } from "./chromium.ts";
+import { cutOutline } from "./outline";
 import { decodePng } from "./png.ts";
 import { RECORDER_SCRIPT } from "./recorder.ts";
 import { resumePaused } from "./resume.ts";
@@ -1405,14 +1406,19 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
   async snapshot(a, name) {
     const p = await ensurePage(name);
     const o = ownerFor(name);
-    const page = await p.evaluate(SNAPSHOT_SCRIPT) as Json;
-    const outline = await p.ariaSnapshot({ mode: "ai", timeout: timeoutOf(a) }).catch((e) => `(no outline: ${e.message})`);
+    const from = Number(a.outlineFrom) || 1;
+    // the next part of an outline: the rest of the snapshot was in the first answer
+    const page = from > 1 ? {} : await p.evaluate(SNAPSHOT_SCRIPT) as Json;
+    const full = await p.ariaSnapshot({ mode: "ai", timeout: timeoutOf(a) }).catch((e) => `(no outline: ${e.message})`);
+    const { outline, outlineCut, outlineControls } = cutOutline(full, from);
     const out: Json = {
       url: p.url(),
       title: await p.title(),
+      ...(outlineCut ? { outlineCut } : {}),
       ...page,
       outline,
-      console: o.console.slice(-50),
+      ...(outlineControls ? { outlineControls } : {}),
+      ...(from > 1 ? {} : { console: o.console.slice(-50) }),
     };
     if (a.screenshot) {
       const png = await p.screenshot({ type: "png" });
