@@ -147,7 +147,7 @@ bo_run() { local id=$1 job=$2 cwd=$3 body=$4 s
   s=$({ echo '#!/bin/bash'; echo 'export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:$HOME/.bun/bin:/usr/local/bin:$PATH" BP_NO_BOAT=1 BP_ON_BOAT=1 BP_JOB=$HOME/.bpjobs/'"$job"
              bo_env
              # agent CLIs a job installed in the home go (scripts/boat-agents-clean.sh; Boat's own stay, warned about): one that cannot go makes the box unusable (98)
-             echo '[ ! -f ~/ws/src/scripts/boat-agents-clean.sh ] || bash ~/ws/src/scripts/boat-agents-clean.sh || exit 98'
+             echo '[ ! -f ~/ws/src/scripts/boat-agents-clean.sh ] || BP_BOX_CLEAN=1 bash ~/ws/src/scripts/boat-agents-clean.sh || exit 98'
              printf 'cd ~/ws/src/%q || exit 96\n' "$cwd"; printf '%s\n' "$body"; })
   # Stage the script in the detached command itself. Keep run.sh for diagnostics
   # and exec bash so cancellation and the command exit status still reach boat-run.
