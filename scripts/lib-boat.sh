@@ -157,6 +157,13 @@ bo_run() { local id=$1 job=$2 cwd=$3 body=$4 s
   trap 'kill -TERM "$BO_PID" 2>/dev/null; wait "$BO_PID" 2>/dev/null; exit 143' TERM HUP; trap 'kill -INT "$BO_PID" 2>/dev/null; wait "$BO_PID" 2>/dev/null; exit 130' INT
   wait "$BO_PID"; local rc=$?; trap - TERM HUP INT; [ "$rc" = 97 ] && { bo_say "lost the connection to $id"; return 98; }; return "$rc"; }
 
+# bo_back ARGS...: rsync ARGS, from a box to here. BP_BOAT_COPY_QUIET (default 300) seconds without a byte, however long the copy takes, end it: it is
+# tried once more, then it has failed (30). rsync gives a file its name only when it is whole, so what a broken copy leaves is never half a file.
+bo_back() { local n=${BP_BOAT_COPY_QUIET:-300} k rc mark; mark=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-line.XXXXXX") || return 99
+  for k in 1 2; do rc=0; : > "$mark"; BP_BOAT_LINE_MARK=$mark rsync --timeout="$n" -e "$BO_HERE/boat-ssh.sh" "$@" || rc=$?
+    [ "$rc" = 30 ] || { [ "$rc" != 0 ] && [ -s "$mark" ]; } || { rm -f "$mark"; return "$rc"; }
+    if [ "$k" = 1 ]; then bo_say "the copy back stood still for $n s: trying it once more"; else bo_say "the copy back stood still for $n s again: it failed"; fi 2>&"${BO_SAY_FD:-2}"
+  done; rm -f "$mark"; return 30; }
 # bo_pull ID JOB REMOTEBASE LOCALBASE [BASIS]: the files listed in the job's `artifacts` (paths relative to REMOTEBASE), verified against the job's `sha256`, into LOCALBASE
 bo_pull() { local id=$1 job=$2 rb=$3 lb=$4 lf sf rc=0
   lf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-art.XXXXXX") || return 99
@@ -185,7 +192,7 @@ open(sys.argv[2], "wb").write(hashes)' "$lf" "$sf"; then
   if [ -n "${5:-}" ] && [ -d "$5" ]; then
     delta=(--checksum --copy-dest="$(cd "$5" && pwd -P)")
   fi
-  rsync -rlp "${delta[@]}" --no-times --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$id:$rb/" "$lb/" > /dev/null || rc=$?
+  bo_back -rlp "${delta[@]}" --no-times --files-from="$lf" "$id:$rb/" "$lb/" > /dev/null || rc=$?
   # the artifact is hashed again here: what was built on the box is what is on this disk
   [ "$rc" = 0 ] && { (cd "$lb" && sha256sum -c --quiet "$sf" > /dev/null) || { bo_say "an artifact does not match the hash computed on the box"; rc=99; }; }
   rm -f "$lf" "$sf"; return "$rc"; }
