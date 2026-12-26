@@ -170,8 +170,16 @@ fn sub_of(
     Some((client, out, pushing))
 }
 
-/// `viewer.call {sub, m, p}`: the viewer method `m` for the window `sub` of `link`; the reply frame is the answer.
+/// `viewer.call {sub, m, p}`: the viewer method `m` for the window `sub` of `link`; the reply frame is the answer. With `run` and `no` it is done
+/// once, in its turn (net/fartype.rs), and typed bytes are base64.
 pub async fn call(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
+    let (Some(run), Some(no)) = (p["run"].as_str().map(String::from), p["no"].as_u64()) else { return act(hub, link, p).await };
+    let (hub, link, mut p) = (hub.clone(), link.to_string(), p.clone());
+    if p["m"] == "term.input" { p["p"]["b"] = json!(super::fartype::typed("machine.term.write", &p["p"])) }
+    // (on a task: a connection that ends in the middle must not leave it done and not counted)
+    tokio::spawn(async move { super::fartype::once(&link, &run, no, act(&hub, &link, &p)).await }).await.unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"no answer"}))
+}
+async fn act(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     let (sub, m) = (p["sub"].as_u64().unwrap_or(0), p["m"].as_str().unwrap_or(""));
     if !is_viewer(m) { return json!({"t":"reply","ok":false,"error":"not something this machine shows"}) }
     // a terminal only of a thread of this machine (a shell in its folder), never one named by another machine's id

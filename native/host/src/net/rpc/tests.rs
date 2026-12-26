@@ -412,3 +412,103 @@ async fn two_hub_bot_tools_consent_grandfathering_and_structured_refusal_code() 
     assert_eq!(rows[0]["delivery"]["reason_code"], "delivery.failed.not_allowed");
 }
 
+/// A terminal that keeps what was typed. Every other request takes it 40 ms; it refuses one that has the byte `!` in it, and one with `~` it answers late.
+struct Shell(Mutex<Vec<Vec<u8>>>, std::sync::atomic::AtomicU64);
+impl RpcHandler for Shell {
+    fn methods(&self) -> &'static [&'static str] { &["term.input"] }
+    fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let b: Vec<u8> = p["b"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u8).collect();
+            if self.1.fetch_add(1, Relaxed) % 2 == 0 { tokio::time::sleep(std::time::Duration::from_millis(40)).await }
+            let late = b.contains(&b'~');
+            if b.contains(&b'!') { return vec![json!({"t":"reply","id":id,"ok":false,"error":"gone"})] }
+            self.0.lock().unwrap().push(b);
+            if late { tokio::time::sleep(std::time::Duration::from_millis(600)).await }
+            vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
+}
+/// What the asker knows of the owner: numbers or not, and the road. `cut`: the socket is cut that long after the last key.
+#[derive(Clone, Copy)]
+struct How { socket: bool, numbered: bool, cut: Option<u64> }
+/// Types each of `keys` as a request of its own, without waiting, and gives what the terminal got and the replies by request.
+async fn type_all(tag: &str, keys: &[Vec<u8>], how: How) -> (Vec<Vec<u8>>, Vec<Value>) {
+    use super::super::{peerver, peerws};
+    let (a, fa) = side(&format!("{tag}a"), true, false).await; let (b, fb) = side(&format!("{tag}b"), false, false).await;
+    let shell = Arc::new(Shell(Default::default(), Default::default())); a.hub.register_rpc(shell.clone());
+    let l = link(&a, &b, true).await;
+    if how.socket {
+        peerws::start(&a.hub, fa.clone()); peerws::start(&b.hub, fb.clone());
+        let li = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let u = format!("http://{}", li.local_addr().unwrap());
+        let h = a.hub.clone(); tokio::spawn(async move { while let Ok((s, _)) = li.accept().await { let h = h.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } });
+        let (h, to) = (b.hub.clone(), l.clone()); tokio::spawn(async move { let _ = peerws::connect_outbound(h, fb, to, u).await; });
+        for _ in 0..400 { if peerver::has_feature(&b.home, &l, peerver::TYPED) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+        assert!(peerws::connected(&b.home, &l) && peerver::has_feature(&b.home, &l, peerver::TYPED), "the owner says it on the socket");
+    }
+    peerver::record(&b.home, &l, "1.0.0", "x", peerver::PEER_FEATURES.iter().filter(|f| how.numbered || **f != peerver::TYPED).map(|f| f.to_string()).collect());
+    let client = b.hub.fresh_client(); let mut ob = b.hub.attach(client);
+    let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
+    let mut got = vec![Value::Null; keys.len()]; let mut left = keys.len();
+    for (i, k) in keys.iter().enumerate() {
+        for v in b.hub.request(&mut c, &json!({"id": i, "m": "term.input", "p": {"thread": format!("{l}~t"), "b": k}})).await { got[i] = v; left -= 1 }
+    }
+    if let Some(ms) = how.cut { tokio::time::sleep(std::time::Duration::from_millis(ms)).await; peerws::disconnect(&b.home, &l); }
+    while left > 0 {
+        let Ok(Some(o)) = tokio::time::timeout(std::time::Duration::from_secs(40), ob.recv()).await else { panic!("{left} without a reply") };
+        if let crate::hub::Out::Value(v) = o { if v["t"] == "reply" { let i = v["id"].as_u64().unwrap() as usize; assert!(got[i].is_null(), "one reply each"); got[i] = v; left -= 1 } }
+    }
+    let seen = shell.0.lock().unwrap().clone(); (seen, got)
+}
+fn text(keys: &[&str]) -> Vec<Vec<u8>> { keys.iter().map(|s| s.as_bytes().to_vec()).collect() }
+/// On main 8 requests of a window could wait; the ninth key typed meanwhile was refused and lost.
+#[tokio::test] async fn far_text_typed_faster_than_the_road_arrives_whole_and_in_order() {
+    let mut keys: Vec<Vec<u8>> = (0..200).map(|i| format!("{i};").into_bytes()).collect();
+    keys.extend((0..100u32 << 10).map(|i| (i % 251) as u8 | 0x40).collect::<Vec<u8>>().chunks(64 << 10).map(<[u8]>::to_vec)); // a paste as the window sends it
+    keys.extend((0..20).map(|i| format!("after {i};").into_bytes()));
+    keys.push(vec![3]);
+    for (tag, socket, numbered) in [("ra9", false, false), ("rs9", true, false), ("rt9", false, true), ("ru9", true, true)] {
+        let (seen, got) = type_all(tag, &keys, How { socket, numbered, cut: None }).await;
+        assert!(got.iter().all(|r| r["ok"] == true), "{tag} {:?}", got.iter().find(|r| r["ok"] != true));
+        // (an owner without numbers runs the requests of a socket side by side, as before: there only the bytes are held to)
+        let (mut a, mut b) = (seen.concat(), keys.concat());
+        if socket && !numbered { a.sort(); b.sort() }
+        assert!(a == b, "{tag}: every byte once and in order, Ctrl-C last");
+        assert!(seen.len() <= 40, "{tag}: {} requests for {} keys", seen.len(), keys.len());
+    }
+}
+#[tokio::test] async fn far_text_behind_a_request_that_failed_is_refused_not_sent_with_a_hole() {
+    for (tag, socket, numbered) in [("rb9", false, false), ("rd9", true, true)] {
+        let (seen, got) = type_all(tag, &text(&["r", "!", "m", " ", "x", "\n"]), How { socket, numbered, cut: None }).await;
+        assert_eq!(got[0]["ok"], true);
+        assert!(got[1..].iter().all(|r| r["ok"] == false && r["error"] == "gone"), "{got:?}");
+        assert_eq!(seen.concat(), b"r", "{tag}: nothing of what came after");
+    }
+}
+/// The socket closed before the answer came: the same request went again over HTTP, and the text was typed twice.
+#[tokio::test] async fn far_text_whose_answer_was_lost_with_the_socket_is_typed_once() {
+    let keys = text(&["l", "s~", " ", "-", "a", "\n"]);
+    let (seen, got) = type_all("rc9", &keys, How { socket: true, numbered: true, cut: Some(200) }).await;
+    assert!(got.iter().all(|r| r["ok"] == true), "{got:?}");
+    assert_eq!(seen.concat(), keys.concat(), "all of it, once");
+}
+#[tokio::test] async fn an_owner_without_numbers_is_sent_nothing_twice_and_the_person_is_told() {
+    let (seen, got) = type_all("re9", &text(&["l", "s~"]), How { socket: true, numbered: false, cut: Some(200) }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    assert_eq!(seen.concat().iter().filter(|b| **b == b'~').count(), 1);
+    assert!(got[1]["error"].as_str().is_some_and(|e| e.contains("may not have arrived")), "{got:?}");
+}
+#[tokio::test] async fn numbered_text_is_done_once_and_in_order_whatever_comes_first() {
+    use super::super::fartype::once;
+    let done = Arc::new(Mutex::new(vec![]));
+    let act = |n: u64, ok: bool| { let d = done.clone(); async move { d.lock().unwrap().push(n); json!({"t":"reply","ok":ok,"error":"gone"}) } };
+    let r = tokio::join!(once("l", "r", 2, act(2, true)), once("l", "r", 0, act(0, true)), once("l", "r", 1, act(1, true)), once("l", "r", 1, act(1, true)));
+    assert!([&r.0, &r.1, &r.2, &r.3].iter().all(|r| r["ok"] == true), "{r:?}");
+    assert_eq!(*done.lock().unwrap(), [0, 1, 2]);
+    let r = tokio::join!(once("l", "r", 4, act(4, true)), once("l", "r", 3, act(3, false)));
+    assert_eq!((&r.0["error"], &r.1["error"]), (&json!("gone"), &json!("gone")), "what is behind a failure is not done");
+    assert_eq!(*done.lock().unwrap(), [0, 1, 2, 3]);
+}
+#[tokio::test(start_paused = true)] async fn text_whose_predecessor_never_comes_is_asked_for_again() {
+    use super::super::fartype::once;
+    assert_eq!(once("l", "s", 1, async { panic!("not its turn") }).await["want"], 0);
+}

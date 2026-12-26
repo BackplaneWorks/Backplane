@@ -647,6 +647,10 @@ pub fn disconnect_for_test(home: &Path, link: &str) {
 /// Send a signed-authenticated RPC (`/far/rpc`, `/far/push`, `/far/log`) over the persistent `/far/ws` socket if open.
 /// Returns `None` when no socket is open so the caller falls back cleanly to HTTP `botnet::signed`.
 pub async fn call(home: &Path, link: &str, path: &str, body: &str) -> Option<(u16, String)> {
+    call_once(home, link, path, body).await?
+}
+/// `call`, for what must not be done twice. None: nothing was sent; `Some(None)`: no answer came, and it may have been done all the same.
+pub async fn call_once(home: &Path, link: &str, path: &str, body: &str) -> Option<Option<(u16, String)>> {
     let handle = reg()
         .lock()
         .unwrap()
@@ -662,10 +666,10 @@ pub async fn call(home: &Path, link: &str, path: &str, body: &str) -> Option<(u1
         return None;
     }
     match tokio::time::timeout(REQ_TIMEOUT, rx).await {
-        Ok(Ok(resp)) => Some(resp),
+        Ok(Ok(resp)) => Some(Some(resp)),
         _ => {
             handle.pending.lock().unwrap().remove(&id);
-            None
+            Some(None)
         }
     }
 }
