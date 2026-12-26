@@ -3,7 +3,7 @@
 //! C code in this process stays on glibc's malloc, and so does everything in the helper runs of this program (`--sandbox-exec`, `--prefold`, `--mcp-stdio`, ...):
 //! they are short, and one that restricts itself must have no thread it did not make.
 //! Which of the two it is gets decided once, before main, and holds for the life of the process: a block goes back to the allocator it came from.
-//! `BACKPLANE_ALLOCATOR=system` is the way back without a new build.
+//! `BACKPLANE_ALLOCATOR=system` is the way back without a new build; `=jemalloc` gives it to any run of the program, the test runs too.
 //! Not on arm64: not measured there, and jemalloc is built for one page size, while arm64 kernels have pages of 4, 16 or 64 KB.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -32,17 +32,20 @@ static CONF: Option<&'static c_char> = Some(unsafe { &*SETTINGS.as_ptr() });
 static DECIDE: extern "C" fn(c_int, *const *const c_char) = {
     extern "C" fn decide(n: c_int, v: *const *const c_char) {
         let arg = |i: usize| unsafe { CStr::from_ptr(*v.add(i)) };
-        let off = unsafe { let p = libc::getenv(c"BACKPLANE_ALLOCATOR".as_ptr()); !p.is_null() && CStr::from_ptr(p) == c"system" };
-        settle(choose((1..n.max(1) as usize).map(arg), off));
+        let said = unsafe { let p = libc::getenv(c"BACKPLANE_ALLOCATOR".as_ptr()); (!p.is_null()).then(|| CStr::from_ptr(p)) };
+        settle(choose((1..n.max(1) as usize).map(arg), said));
     }
     decide
 };
 
 /// jemalloc for the hub itself (`--home DIR --port N`, which no helper run has both of).
-fn choose<'a>(args: impl Iterator<Item = &'a CStr>, off: bool) -> u8 {
+/// `said`: BACKPLANE_ALLOCATOR, which goes first.
+fn choose<'a>(args: impl Iterator<Item = &'a CStr>, said: Option<&CStr>) -> u8 {
+    if said == Some(c"system") { return SYSTEM }
+    if said == Some(c"jemalloc") { return JEMALLOC }
     let (mut home, mut port) = (false, false);
     for a in args { home |= a == c"--home"; port |= a == c"--port"; }
-    if home && port && !off { JEMALLOC } else { SYSTEM }
+    if home && port { JEMALLOC } else { SYSTEM }
 }
 
 /// The first decision stays, whoever made it.
@@ -55,7 +58,7 @@ fn je() -> bool { match WHICH.load(Relaxed) { UNDECIDED => settle(SYSTEM) == JEM
 extern "C" { #[link_name = "_rjem_mallctl"] fn mallctl(name: *const c_char, old: *mut c_void, len: *mut usize, new: *mut c_void, n: usize) -> c_int; }
 
 /// Starts the thread that gives free pages back: jemalloc does it on its own only while the program keeps allocating, so a hub that goes quiet would
-/// keep them. The hub's main calls this once; in a helper run it does nothing.
+/// keep them. Only the hub itself comes to call this (`run`), never a helper run.
 pub fn begin() {
     if !je() { return }
     let mut on = true;
@@ -77,15 +80,17 @@ unsafe impl GlobalAlloc for Heap {
 mod tests {
     use super::*;
 
-    fn picks(args: &[&CStr], off: bool) -> u8 { choose(args.iter().copied(), off) }
+    fn picks(args: &[&CStr], said: Option<&CStr>) -> u8 { choose(args.iter().copied(), said) }
 
     #[test]
     fn only_the_hub_itself_gets_jemalloc() {
         let hub = [c"--home", c"/h", c"--port", c"3799", c"--no-tailscale", c"--foreground"];
-        assert_eq!(picks(&hub, false), JEMALLOC);
-        assert_eq!(picks(&hub, true), SYSTEM, "BACKPLANE_ALLOCATOR=system");
+        assert_eq!(picks(&hub, None), JEMALLOC);
+        assert_eq!(picks(&hub, Some(c"anything else")), JEMALLOC);
+        assert_eq!(picks(&hub, Some(c"system")), SYSTEM);
+        assert_eq!(picks(&[], Some(c"jemalloc")), JEMALLOC);
         for helper in [&[c"--prefold", c"--home", c"/h", c"--check"][..], &[c"--sandbox-exec", c"job", c"--", c"claude"], &[c"--mcp-stdio"], &[c"--agent-reaper"], &[c"--render", c"a.step"], &[]] {
-            assert_eq!(picks(helper, false), SYSTEM, "{helper:?}");
+            assert_eq!(picks(helper, None), SYSTEM, "{helper:?}");
         }
     }
 
@@ -97,8 +102,8 @@ mod tests {
             assert_eq!(unsafe { mallctl(name.as_ptr(), (&mut v as *mut T).cast(), &mut n, std::ptr::null_mut(), 0) }, 0, "{name:?}");
             v
         }
-        assert_eq!(WHICH.load(Relaxed), SYSTEM, "a test run is not a hub");
-        if std::env::var_os("_RJEM_MALLOC_CONF").is_some() { return }
+        let forced = std::env::var_os("BACKPLANE_ALLOCATOR").is_some_and(|v| v == "jemalloc");
+        assert_eq!(WHICH.load(Relaxed), if forced { JEMALLOC } else { SYSTEM }, "a test run is not a hub");
         assert_eq!(read::<libc::c_uint>(c"opt.narenas"), 2);
         assert_eq!(read::<isize>(c"opt.dirty_decay_ms"), 1000);
         assert_eq!(read::<isize>(c"opt.muzzy_decay_ms"), 0);
