@@ -65,22 +65,42 @@ compiler_killed() { local log=$1 was=($2) now why total
 # processes for main.rs at once can exhaust a 16 GiB worker or the shared
 # desktop slice. For a plain suite, build the harness first, as dev-build
 # does. Cargo reuses it in the full invocation, which runs every test once.
+# On a small Boat box every run that builds the harness does so, also one with a
+# filter or `--bin backplane-hub`: 22 of 113 such runs there were killed and
+# ended with 101 (Dec 24-26), 2 of 154 plain ones.
 rc=0
 if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
-  plain=1; flags=()
+  small=; [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ] && small=1
+  # plain: nothing but the lock flags. hub: this run builds the harness, and flags holds all that decides how; an argument not known here leaves the run as it is.
+  plain=1; hub=1; picked=; others=; flags=(); want=
   for a in "${@:2}"; do
+    case "$want" in
+      flag) flags+=("$a"); want=; continue;;
+      bin) if [ "$a" = backplane-hub ]; then picked=1; else others=1; fi; want=; continue;;
+      other) want=; continue;;
+    esac
     case "$a" in
       --) break;;
-      --locked|--offline|--frozen) flags+=("$a");;
-      *) plain=0; break;;
+      --locked|--offline|--frozen) flags+=("$a"); continue;;
+    esac
+    plain=0
+    case "$a" in
+      --release|--all-features|--no-default-features|--features=*|--profile=*|--target=*) flags+=("$a");;
+      --features|-F|--profile|--target) flags+=("$a"); want=flag;;
+      --bin) want=bin;;
+      --bin=backplane-hub|--bins|--tests|--all-targets) picked=1;;
+      --test|--example|--bench) others=1; want=other;;
+      --bin=*|--lib|--doc|--test=*|--example=*|--examples|--bench=*|--benches) others=1;;
+      --no-fail-fast|-q|--quiet|-v|-vv|--verbose) ;;
+      -*) hub=0; break;;
     esac
   done
-  if [ "$plain" = 1 ]; then
+  [ -n "$picked" ] || [ -z "$others" ] || hub=0
+  if [ "$plain" = 1 ] || { [ -n "$small" ] && [ "$hub" = 1 ]; }; then
     # Rustc also uses the jobserver for parallel code generation. A single
     # hub harness at -j3 still exhausted a 16 GiB worker. Serialize its
     # codegen there. Keep the normal job budget for the rest of the suite.
-    harness_jobs=${j[1]}
-    if [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ]; then harness_jobs=1; fi
+    harness_jobs=${j[1]}; [ -z "$small" ] || harness_jobs=1
     echo "cargo-q: compiling the hub harness before the integration executable (-j $harness_jobs)" >&2
     oom0=$(oom_counts)
     run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || {

@@ -1,7 +1,8 @@
 #!/bin/bash
 # scripts/cargo-q's killed-compiler result, against a stand-in cargo (no build, no Boat): a hub harness compile whose rustc ended by SIGKILL is
 # exit 95 on a Boat box (BP_ON_BOAT) with one line saying so, and stays 101 with the same line elsewhere; a compile error, a failing test and a
-# pass are what they were (101, 101, 0), and the full suite runs once after a harness that compiled.
+# pass are what they were (101, 101, 0), and the full suite runs once after a harness that compiled. A run with a filter or --bin is treated the same on a
+# small box, and only there.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 . "$ROOT/scripts/lib-bptmp.sh"
@@ -19,12 +20,19 @@ case "$mode" in
   ok) exit 0;;
 esac
 EOS
-chmod +x "$T/bin/cargo"
+# the memory cargo-q reads (MemAvailable), in GB: MEM, 12 when not given
+cat > "$T/bin/awk" <<'EOS'
+#!/bin/bash
+case "$1" in *MemAvailable*) echo "${MEM:-12}"; exit;; esac
+exec "$REAL_AWK" "$@"
+EOS
+chmod +x "$T/bin/cargo" "$T/bin/awk"; REAL_AWK=$(command -v awk); export REAL_AWK
 fails=0; ok() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; fails=$((fails + 1)); fi; }
-run() { # run HARNESS SUITE [ENV=VAL...]: cargo-q test --locked --offline in a stand-in native/host; its stderr in $T/err, its exit code returned
+args=(--locked --offline)
+run() { # run HARNESS SUITE [ENV=VAL...]: cargo-q test "${args[@]}" in a stand-in native/host; its stderr in $T/err, its exit code returned
   local h=$1 s=$2; shift 2; : > "$T/calls"
   (cd "$T/w/native/host" && env -u BP_ON_BOAT -u BP_BOAT_IDX -u BP_TEST_REPORT_COMPILER PATH="$T/bin:$PATH" CALLS="$T/calls" HARNESS=$h SUITE=$s BQ_HELD=1 NO_SCCACHE=1 \
-    CARGO_TARGET_DIR="$T/target" BPT_BASE="$T/bpt" BPT_KEEP=0 "$@" bash "$ROOT/scripts/cargo-q" test --locked --offline > "$T/out" 2> "$T/err"); }
+    CARGO_TARGET_DIR="$T/target" BPT_BASE="$T/bpt" BPT_KEEP=0 "$@" bash "$ROOT/scripts/cargo-q" test "${args[@]}" > "$T/out" 2> "$T/err"); }
 line='cargo-q: the compiler was killed (SIGKILL), .*out of memory.*: this is not a result for the change'
 run killed ok BP_ON_BOAT=1; rc=$?
 [ $rc = 95 ] && grep -q "$line" "$T/err" && grep -q 'on a Boat box with [0-9]* GiB' "$T/err" && [ "$(wc -l < "$T/calls")" = 1 ]; ok $? "on a Boat box, a killed harness compile is exit 95, said in one line, and the suite does not run (rc $rc)"
@@ -37,4 +45,27 @@ run ok testfail BP_ON_BOAT=1; rc=$?
 [ $rc = 101 ] && ! grep -q 'compiler was killed' "$T/err" && [ "$(wc -l < "$T/calls")" = 2 ]; ok $? "a failing test on a Boat box stays 101 (rc $rc)"
 run ok ok BP_ON_BOAT=1; rc=$?
 [ $rc = 0 ] && [ "$(wc -l < "$T/calls")" = 2 ] && sed -n 1p "$T/calls" | grep -q -- '--no-run --bin backplane-hub' && ! sed -n 2p "$T/calls" | grep -q -- '--no-run'; ok $? "a pass: the harness, then the whole suite once (rc $rc)"
+# focused runs. first ARGS...: the first cargo call of `cargo-q test ARGS` when all goes well, and how many calls there were
+first() { args=("$@"); run ok ok BP_ON_BOAT=1 MEM=${MEM:-12}; echo "$(wc -l < "$T/calls" | tr -d ' ') $(head -n 1 "$T/calls")"; }
+h='--no-run --bin backplane-hub'
+is() { [ "$2" = "$3" ]; ok $? "$1${4:+ }${4:-} ($2)"; }
+is "a filter: the harness first, alone" "$(first --locked kicad::kedit)" "2 test -j 1 --locked $h"
+[ "$(sed 's/ -j [0-9]*//' "$T/calls" | sed -n 2p)" = 'test --locked kicad::kedit' ]; ok $? "then the run as it was asked for"
+is "--bin backplane-hub with a filter" "$(first --locked --bin backplane-hub kicad::kedit -- --nocapture)" "2 test -j 1 --locked $h"
+is "--bins" "$(first --bins)" "2 test -j 1 $h"
+is "what decides the build goes along" "$(first --release --features a,b --target=t x)" "2 test -j 1 --release --features a,b --target=t $h"
+is "a name after an option is no choice of a target" "$(first --test one --bin backplane-hub)" "2 test -j 1 $h"
+for a in '--lib x' '--test one' '--bin other' '--bin=other' '--doc' '-p bp-plat' '--package=bp-plat x' '--workspace'; do
+  r=$(first $a); case "$r" in "1 test "*"$a") r=0;; *) r=1;; esac; ok $r "no hub harness in it, or not known: as it was: $a"; done
+r=$(first -j 3 --bin backplane-hub x); is "an explicit -j is kept" "$r" "1 test -j 3 --bin backplane-hub x"
+r=$(MEM=28 first --bin backplane-hub x); case "$r" in "1 test "*) r=0;; *) r=1;; esac; ok $r "a large box: as it was"
+args=(--locked --bin backplane-hub x)
+run killed ok BP_ON_BOAT=1; rc=$?
+[ $rc = 95 ] && grep -q "$line" "$T/err" && [ "$(wc -l < "$T/calls")" = 1 ]; ok $? "a focused run whose compiler was killed is exit 95, and no test runs (rc $rc)"
+run error ok BP_ON_BOAT=1; rc=$?
+[ $rc = 101 ] && ! grep -q 'compiler was killed' "$T/err"; ok $? "its compile error stays 101 (rc $rc)"
+run ok testfail BP_ON_BOAT=1; rc=$?
+[ $rc = 101 ] && ! grep -q 'compiler was killed' "$T/err"; ok $? "its failing test stays 101 (rc $rc)"
+run ok ok; rc=$?
+[ $rc = 0 ] && [ "$(wc -l < "$T/calls")" = 1 ] && ! grep -q 'hub harness' "$T/err"; ok $? "off Boat a focused run is one call, as before, also with little memory (rc $rc)"
 [ "$fails" = 0 ] && echo "cargo-q-oom: all passed" || { echo "cargo-q-oom: $fails failed"; exit 1; }
