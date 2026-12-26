@@ -66,8 +66,11 @@ pub(crate) async fn link_by_code(a: &Node, b: &Node) -> String {
     let before = live_ids(a);
     let code = a.p.make_code().await.unwrap()["code"].as_str().unwrap().to_string();
     let (attempt, _) = b.p.pair_with(&b.hub, &url(a), &code).await.unwrap();
-    for _ in 0..100 { if let Some(r) = a.p.page_data()["requests"].as_array().and_then(|r| r.first().cloned()) { a.p.approve(&a.hub, r["id"].as_str().unwrap()).await.unwrap(); break } tokio::time::sleep(std::time::Duration::from_millis(30)).await }
-    for _ in 0..100 { if b.p.attempt(&attempt)["state"] == "linked" { break } tokio::time::sleep(std::time::Duration::from_millis(30)).await }
+    // (60 s for each: only a fault takes that long. `b` writes the link last, after `a` has it: a test that went on before that found `b` treating `a` as a stranger)
+    let mut asked = None; for _ in 0..2000 { asked = a.p.page_data()["requests"].as_array().and_then(|r| r.first().cloned()); if asked.is_some() { break } tokio::time::sleep(std::time::Duration::from_millis(30)).await }
+    a.p.approve(&a.hub, asked.expect("the request to pair arrived")["id"].as_str().unwrap()).await.unwrap();
+    for _ in 0..2000 { if b.p.attempt(&attempt)["state"] == "linked" { break } tokio::time::sleep(std::time::Duration::from_millis(30)).await }
+    assert_eq!(b.p.attempt(&attempt)["state"], "linked", "{}", b.p.attempt(&attempt));
     settle().await;
     live_ids(a).into_iter().find(|i| !before.contains(i)).expect("linked")
 }
