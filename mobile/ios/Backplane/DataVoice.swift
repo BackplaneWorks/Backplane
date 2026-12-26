@@ -156,7 +156,6 @@ final class VoiceModel {
         guard finishing != thread, sendsOnEnd.remove(thread) != nil else { return }
         var v = meta[thread] ?? [:]; v["via"] = "hold"; command(thread, cmd: "send", cut: 0, o: ["voice": v])
     }
-    /// The hub hears of a stop (nil: always on).
     /// Always-on's stop: the last request goes when the hub has it (a second at most). A session that ends before the hub knows of the stop is started
     /// again by the hub, beside the phone's next one.
     private func tellAlwaysStop() async {
@@ -165,9 +164,12 @@ final class VoiceModel {
         for _ in 0..<100 where !told.on { try? await Task.sleep(for: .milliseconds(10)) }
     }
     @MainActor private final class Flag { var on = false }
+    /// The hub hears of a stop (nil: always on).
     private func tellStop(_ thread: String?) { guard let client else { return }; Task { _ = try? await client.call("voice.stop", thread.map { ["thread": $0] } ?? [:], as: DEmpty.self) } }
     /// The microphone off, the hub knowing it; what was heard still goes.
     private func micStopped() { recorder.stop(knows: true); micWentOff() }
+    /// A recording runs, or its last words are still on their way.
+    var dictating: Bool { recorder.active || recorder.sending }
     /// The connection to the hub is gone, and the session with it (the hub ends it when its client goes).
     func down() {
         session.gone(); noWait(); always = false
