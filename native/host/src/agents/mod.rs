@@ -1830,6 +1830,9 @@ impl Actor {
             if !tail.is_empty() { self.live = tail.clone(); let _ = self.ag.hub.live_delta(&th, &tail).await; }
         }
         let mut posted = json!({"$":"MessagePosted","thread":th,"msg":msg,"role":role,"text":text,"at":now});
+        // A silent restart check may have ended without an assistant row.
+        // Recall sees MessagePosted but not TurnChanged in the thread index.
+        if !was_running && !person { posted["turnStart"] = json!(true); }
         if !refs.is_empty() { posted["refs"] = Value::Array(refs.iter().map(|r| r.json()).collect()); }
         ev.push(posted);
         if let Some((from, kind, r)) = &origin { ev.push(json!({"$":"MessageFrom","thread":th,"msg":msg,"from":from,"kind":kind,"ref":r,"at":now})) }

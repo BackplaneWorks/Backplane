@@ -437,3 +437,90 @@ async fn audit_archived_facts_remain_searchable_on_request() {
         }
     }
 }
+
+#[test]
+fn audit_silent_restart_never_swallows_a_later_turn() {
+    for (role, msg, input) in [
+        ("user", "t:worker:1", "[Backplane] worker report"),
+        ("system", "m2", "[mailroom escalation] decision"),
+        ("user", "t:room:r:pause:idle:3", "[Backplane] Swarm idle"),
+    ] {
+        for new_turn in [false, true] {
+            let mut check = Check::default();
+            let mut out = vec![];
+            let wake = crate::bots::uber::restarted_text("upgrade");
+            let answer = if new_turn {
+                "Restart check complete. Merged #123."
+            } else {
+                "Merged #123, blocked on X"
+            };
+            for (i, row) in [
+                json!({"role":"system","msg":"wake","text":wake}),
+                json!({"role":role,"msg":msg,"text":input,"turnStart":new_turn}),
+                json!({"role":"assistant","msg":"tell:2","text":"A separate report"}),
+                json!({"role":"assistant","msg":"a","text":answer}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut event = row;
+                event["$"] = json!("MessagePosted");
+                leaf_of(i as u32 + 1, &event.to_string(), &mut check, &mut out, false);
+            }
+            let expected = if msg.starts_with("t:room:") {
+                vec![3, 4]
+            } else {
+                vec![2, 3, 4]
+            };
+            assert_eq!(
+                out.iter().map(|l| l.seq).collect::<Vec<_>>(),
+                expected,
+                "{msg} {new_turn}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn audit_search_keeps_language_suffixes() {
+    let r = rig("search-language", 0, StandIn::default()).await;
+    for (i, text) in ["C++", "C#", "C"].into_iter().enumerate() {
+        r.hub.commit_many(&[json!({"$":"MessagePosted","thread":TH,"msg":format!("m{i}"),"role":"user","text":text,"at":1700000000})]).await.unwrap();
+    }
+    for (id, query) in ["C++?", "\"C#\""].into_iter().enumerate() {
+        let hits = r.rc.search(TH, &json!({"query":query}), 0).await.unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["id"], id);
+    }
+}
+
+#[tokio::test]
+async fn audit_invalid_upgrade_is_bounded_without_blocking_other_extracts() {
+    let r = rig(
+        "upgrade-retries",
+        8,
+        StandIn {
+            drop_first: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let leaves = r.rc.leaves(TH).await;
+    let events = Reader::new(&r.hub.store, &Kept::default(), &leaves).historical(TH);
+    r.hub.commit_many(&events).await.unwrap();
+    r.hub
+        .commit_many(&[json!({"$":"RecallViewV2","thread":TH,"indexed":true,"parts":[[2,0],[2,1]],"at":now_s()})])
+        .await
+        .unwrap();
+    let key = (TH.to_owned(), (2, 0));
+    r.rc.deferred.lock().unwrap().insert(key.clone(), now_s() + 300);
+    for _ in 0..TRIES {
+        let batch = r.rc.batch(TH).await.unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].0, (2, 1));
+        r.rc.write(TH, batch).await;
+    }
+    *r.rc.deferred.lock().unwrap().get_mut(&(TH.to_owned(), (2, 1))).unwrap() = 0;
+    assert!(r.rc.batch(TH).await.is_none());
+    assert!(r.kept().await.at((2, 1)).is_some());
+}

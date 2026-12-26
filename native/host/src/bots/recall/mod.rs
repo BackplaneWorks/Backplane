@@ -75,6 +75,17 @@ fn message(v: &Value) -> Option<(u8, String, u64)> {
 #[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Check { wake: Option<Leaf>, interrupted: bool }
 
+// For an ambiguous backend interruption only. Legacy rows have no start
+// marker, and a steer can solicit a substantive reply in the current turn.
+fn clean_restart_reply(text: &str) -> bool {
+    let first = text.lines().next().unwrap_or_default().to_ascii_lowercase();
+    let Some((prefix, rest)) = first.split_once("restart check") else { return false };
+    let prefix = prefix.trim_end().strip_suffix("post-").unwrap_or(prefix);
+    if prefix.chars().any(|c| c.is_alphabetic()) { return false }
+    matches!(rest.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()),
+        Some("clean" | "complete" | "completed"))
+}
+
 fn leaf_of(seq: u32, line: &str, pending: &mut Check, out: &mut Vec<Leaf>, legacy: bool) {
     let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(line)) else { return };
     if v["$"] == "ActivityLogged" && v["tone"] == "tool" {
@@ -112,20 +123,27 @@ fn leaf_of(seq: u32, line: &str, pending: &mut Check, out: &mut Vec<Leaf>, legac
         // A push card isn't a reply. Only the check's own answer ends it.
         if !crate::present::thread::told_row(msg) {
             let check = std::mem::take(pending);
-            if check.wake.is_some() || check.interrupted { return }
+            if check.interrupted {
+                if clean_restart_reply(&t) { return }
+            } else if check.wake.is_some() { return }
         }
-    } else if who == 0 {
+    } else {
+        if who == 0 && !crate::present::thread::input_backend(msg, "user", &t) {
+            out.extend(pending.wake.take());
+            pending.interrupted = false;
+        } else if v["turnStart"] == true {
+            // A new backend turn supersedes a silent private check.
+            *pending = Check::default();
+        } else if pending.wake.is_some() {
+            pending.interrupted = true;
+        }
         // Filter only the guard's routine delivery, after the starter was
         // woken. Budget and other escalations remain in the conversation.
-        if msg.starts_with("t:room:") && (msg.contains(":pause:idle:")
+        if who == 0 && msg.starts_with("t:room:") && (msg.contains(":pause:idle:")
             || (msg.contains(":pause:") && t.starts_with("[Backplane] Swarm ")
                 && t.contains(") paused itself: Paused: every member has been idle for ")
                 && t.ends_with(" minutes. swarm_control resumes it, raises its budget or stops it."))) {
             return
-        }
-        if !crate::present::thread::input_backend(msg, "user", &t) {
-            out.extend(pending.wake.take());
-            pending.interrupted = false;
         }
     }
     out.push(leaf);
@@ -951,11 +969,16 @@ impl Recall {
         // Snapshot busy nodes first. A concurrent write may release them while
         // validation is awaiting archive IO, after our snapshot of the tree.
         let mut busy: HashSet<Part> = self.busy.lock().unwrap().iter().filter(|(t, _)| t == th).map(|(_, p)| *p).collect();
+        let writing = !busy.is_empty();
         let leaves = self.leaves(th).await; let kept = self.kept(th, &leaves).await;
         {
             let mut deferred = self.deferred.lock().unwrap();
             let now = now_s();
-            deferred.retain(|_,until| *until > now);
+            // An optional upgrade that failed TRIES times keeps its usable
+            // extract for this process. A missing or invalidated line still
+            // returns to ordinary compaction after the normal delay.
+            deferred.retain(|(thread, p), until| thread != th || *until > now
+                || (kept.extractive.contains(p) && kept.at(*p).is_some()));
             busy.extend(deferred.keys().filter(|(t,_)| t == th).map(|(_,p)| *p));
         }
         let (store, noted_lens, noted_texts, leaf_texts) = (self.hub.store.clone(), self.noted_lens.clone(), self.noted_texts.clone(), self.leaf_texts.clone());
@@ -964,9 +987,9 @@ impl Recall {
             let mut todo: Vec<Part> = tree::todo(leaves.len() as u64, &|p| r.built(p)).into_iter().filter(|p| !busy.contains(p)).collect();
             // Upgrade only the displayed frontier when ordinary compaction
             // is idle. Never schedule a parent alongside a changing child.
-            if todo.is_empty() && busy.is_empty() && !kept.extractive.is_empty() {
+            if todo.is_empty() && !writing && !kept.extractive.is_empty() {
                 for &p in &kept.parts {
-                    if kept.extractive.contains(&p) && tree::halves(p).iter().all(|&h| r.built(h)) {
+                    if !busy.contains(&p) && kept.extractive.contains(&p) && tree::halves(p).iter().all(|&h| r.built(h)) {
                         todo.push(p);
                     }
                 }

@@ -81,21 +81,19 @@ impl Filter {
             Some(v) => v.as_str().ok_or("query must be text")?,
         };
         let mut words = Vec::new();
-        let punct = |c: char| !c.is_alphanumeric() && c != '_';
+        let term = |s: &str| {
+            let word = s.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            // Keep language suffixes such as C++ and C#.
+            word.trim_end_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '+' | '#')).to_lowercase()
+        };
         for (i, chunk) in query.split('"').enumerate() {
             if i % 2 == 1 {
-                let phrase = chunk.trim_matches(punct);
+                let phrase = term(chunk);
                 if !phrase.is_empty() {
-                    words.push(phrase.to_lowercase());
+                    words.push(phrase);
                 }
             } else {
-                words.extend(
-                    chunk
-                        .split_whitespace()
-                        .map(|s| s.trim_matches(punct))
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_lowercase),
-                );
+                words.extend(chunk.split_whitespace().map(term).filter(|s| !s.is_empty()));
             }
         }
         if words.is_empty() && !query.trim().is_empty() {
