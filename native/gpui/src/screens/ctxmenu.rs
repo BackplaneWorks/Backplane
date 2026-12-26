@@ -298,9 +298,10 @@ impl Backplane {
         self.copy_saved_image(save, cx)
     }
     pub(crate) fn copy_saved_image(&self, save: super::images::Save, cx: &mut Context<Self>) {
+        let images = self.screens.images.clone();
         cx.spawn(async move |weak, cx| {
             let fallback = save.img.clone();
-            let img = cx.background_executor().spawn(async move { super::images::original(&save) }).await
+            let img = cx.background_executor().spawn(async move { images.original(&save) }).await
                 .unwrap_or_else(|e| { eprintln!("copy image: {e}; copying the picture as drawn"); fallback });
             let _ = weak.update(cx, |this, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_image(&img));

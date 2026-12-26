@@ -104,6 +104,54 @@ mod tests {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     }
 
+    #[core::prelude::v1::test]
+    fn a_picture_let_go_leaves_between_frames_and_every_part_is_drawn_again() {
+        let tmp = crate::tmp::dir("let-go-home");
+        let o = child("part::tests::a_picture_let_go_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[core::prelude::v1::test]
+    #[ignore = "opens a window: a_picture_let_go_leaves_between_frames_and_every_part_is_drawn_again runs it in a home of its own"]
+    fn a_picture_let_go_in_a_window() {
+        gpui::enable_headless_windows();
+        let token_file = crate::tmp::dir("let-go").join("unused");
+        Application::headless().with_assets(art::Assets).run(move |cx| {
+            art::load_fonts(cx);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.)));
+            let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, move |w, cx| cx.new(|cx| {
+                let mut a = test_app(w, cx, token_file);
+                (a.pair, a.usable, a.sidebar_open) = (None, true, true);
+                show(&mut a, "idle", cx);
+                a
+            })).unwrap();
+            cx.spawn(async move |cx| {
+                let any: AnyWindowHandle = window.into();
+                let frame = |cx: &mut AsyncApp| any.update(cx, |_, w, cx| w.draw(cx).clear()).unwrap();
+                for _ in 0..8 { cx.background_executor().timer(art::CAT_STEP).await; frame(cx); }
+                let n: Rc<RefCell<HashMap<usize, usize>>> = Default::default();
+                let parts = window.update(cx, |a, _, cx| {
+                    for (i, (_, p)) in a.screens.parts.views.iter().enumerate() { let n = n.clone(); cx.observe(p, move |_, _, _| *n.borrow_mut().entry(i).or_default() += 1).detach(); }
+                    let pic = RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]);
+                    a.screens.images.retire(std::sync::Arc::new(pic));
+                    // only one part asks for the frame: the others are reused in it
+                    let (draw, all) = (a.screens.parts.views[0].0, a.screens.parts.views.len());
+                    a.screens.parts.notify(draw, cx); all
+                }).unwrap();
+                assert!(parts >= 3, "the sidebar's panes are drawn: {parts}");
+                n.borrow_mut().clear();
+                frame(cx);
+                assert_eq!(window.update(cx, |a, _, _| (a.screens.images.retired(), a.screens.img_poll)).unwrap(), (1, true), "not in the frame: the poll is asked");
+                assert!(n.borrow().is_empty(), "the frame asks for no other: {:?}", n.borrow());
+                // no picture is on its way, and yet it goes
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                assert_eq!(window.update(cx, |a, _, _| (a.screens.images.retired(), a.screens.img_poll)).unwrap(), (0, false), "gone, and the poll over");
+                assert!((0..parts).all(|i| n.borrow().get(&i).is_some()), "every part is drawn again: {:?} of {parts}", n.borrow());
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
+
     /// The hub's picture: ten bots, all in `mood`.
     fn show(a: &mut Backplane, mood: &str, cx: &mut Context<Backplane>) {
         let shown = json!({"bots": (0..10).map(|i| json!({"id": format!("b{i}"), "name": format!("Bot {i}"), "mood": mood, "look": i, "uber": i == 0})).collect::<Vec<_>>()});

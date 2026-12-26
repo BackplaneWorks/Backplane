@@ -1,5 +1,6 @@
 //! The files of a thread's pictures as the hub sent them, kept on this device's disk while the window runs, so a picture that scrolls back
-//! into view is not downloaded again (images.rs lets go of pictures out of view after a few MB). One file of at most `DISK_BYTES`, written
+//! into view is not downloaded again (images.rs lets go of pictures out of view after a few MB), and beside each the smaller copy the thread
+//! shows, so it is not decoded whole again either. One file of at most `DISK_BYTES`, written
 //! round and round: the oldest pictures are written over. It has no name in any folder (`tempfile`), so nobody else opens it and it is gone when
 //! the window ends, also after a crash. Any error here is a miss: the picture is fetched, as without this file.
 use std::{collections::VecDeque, fs::File, io::{Read, Seek, SeekFrom, Write}, path::PathBuf};

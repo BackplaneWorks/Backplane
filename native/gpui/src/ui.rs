@@ -1399,8 +1399,7 @@ impl Backplane {
             .child(canvas({ let (me, reg) = (cx.entity().downgrade(), self.screens.reg.clone()); move |_, window, cx| {
                 let Some(this) = me.upgrade() else { return };
                 { let rows = &this.read(cx).data["thread"]["entries"]; reg.borrow_mut().resolve_by(|id| rows.as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(id)))); }
-                let needs_poll = { let r = this.read(cx); !r.screens.img_poll && r.screens.images.loading() };
-                if needs_poll { window.refresh(); }
+                crate::screens::timeline::poll_after_frame(&this, window, cx);
                 cx.defer(move |cx| this.update(cx, |this, cx| this.history_want(cx)));
             } }, |_, _, _, _| {}).absolute().size_0())
             .when(!no_rows && self.screens.paging_error.is_some(), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
@@ -1539,9 +1538,8 @@ impl Render for Backplane {
         if !crate::screens::viewer::is_open(&self.data["thread"]) { self.screens.reg.borrow_mut().begin_outside(); }
         // the asks' cards are the window's own: they draw again below (or are gone)
         self.screens.reg.borrow_mut().begin_asks();
-        if self.screens.images.frame() {
-            self.screens.images.release(window, cx);
-        }
+        self.screens.images.set_scale(window.scale_factor());
+        self.screens.images.frame();
         if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } if let Some(i) = self.screens.order_notes.input.clone() { i.update(cx, |i, _| i.light = light); } }
         // the page's Terminal press chose its thread (Backplane::page_act): the terminal opens on it now that the window is here
         if std::mem::take(&mut self.screens.projects.term_want) && !self.screens.term.open { self.term_toggle(window, cx); }

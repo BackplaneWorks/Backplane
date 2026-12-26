@@ -587,8 +587,7 @@ impl Backplane {
                     let Some(this) = me.upgrade() else { return };
                     let rows = this.read(cx).active_rows();
                     reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id)));
-                    let needs_poll = { let r = this.read(cx); !r.screens.img_poll && r.screens.images.loading() };
-                    if needs_poll { window.refresh(); }
+                    super::timeline::poll_after_frame(&this, window, cx);
                 }
             }, |_, _, _, _| {}).absolute().size_0())
             .child(self.screens.swarm_feed.footer(cx, light, "swarm-to-latest", room_id.clone(),
