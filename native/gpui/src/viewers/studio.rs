@@ -21,6 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(windows, target_os = "macos", test))]
+mod picture;
 #[cfg(any(windows, target_os = "macos"))]
 mod stream;
 
@@ -246,6 +248,10 @@ impl ChildPane {
         #[cfg(any(windows, target_os = "macos"))]
         let stream = {
             cmd.arg("--serve");
+            // pictures without JPEG: faster over a Windows pipe; over a Mac's pipe a full-size one takes longer than the JPEG work it saves
+            if cfg!(windows) {
+                cmd.arg("--raw");
+            }
             stream::Stream {
                 png: clipboard.as_ref().map(|d| d.0.join("copy.png")),
                 dof: true,
@@ -275,8 +281,8 @@ impl ChildPane {
             let mut reader = BufReader::new(output);
             while let Some(mut line) = (&mut reader).lines().next().and_then(Result::ok) {
                 #[cfg(any(windows, target_os = "macos"))]
-                if line.starts_with("frame ") {
-                    let Some(data) = stream::read_frame(&line, &mut reader) else {
+                if picture::header(&line) {
+                    let Some(data) = picture::read(&line, &mut reader) else {
                         break;
                     };
                     if sender.send_blocking((line, Some(data))).is_err() {
@@ -321,11 +327,12 @@ impl ChildPane {
             let mut last_frame = None;
             while let Ok((event, bytes)) = events.recv().await {
                 #[cfg(any(windows, target_os = "macos"))]
-                let (event, bytes, picture) = if event.starts_with("frame ") {
-                    let Some(jpeg) = bytes else { continue };
+                let (event, bytes, picture) = if picture::header(&event) {
+                    let Some(bytes) = bytes else { continue };
+                    let line = event.clone();
                     let picture = cx
                         .background_executor()
-                        .spawn(async move { super::browser::decode_jpeg(&jpeg) })
+                        .spawn(async move { picture::decode(&line, bytes) })
                         .await;
                     (event, None, picture)
                 } else {
@@ -1568,6 +1575,38 @@ impl Backplane {
 mod tests {
     use super::{Command, Studio, board_key, unchanged};
     use serde_json::json;
+    #[test]
+    fn a_raw_picture_is_drawn_byte_for_byte_and_a_jpeg_still_decodes() {
+        use super::picture;
+        use std::io::{Cursor, Read};
+        let pixels: Vec<u8> = (0..3 * 2 * 4).map(|i| i as u8 * 9).collect();
+        let head = "raw 24 3 2 0 1 custom";
+        assert!(picture::header(head) && picture::header("frame 9 3 2 0 0 hero") && !picture::header("loaded"));
+        // the next line is left where it is
+        let mut pipe = Cursor::new([pixels.clone(), b"loaded\n".to_vec()].concat());
+        let bytes = picture::read(head, &mut pipe).unwrap();
+        let at = bytes.as_ptr();
+        let image = picture::decode(head, bytes).unwrap();
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (3, 2));
+        assert_eq!(image.as_bytes(0), Some(&pixels[..]));
+        assert_eq!(image.as_bytes(0).unwrap().as_ptr(), at, "copied");
+        let mut rest = String::new();
+        pipe.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "loaded\n");
+        // cut short, of another size than it says, none, too many
+        assert!(picture::read(head, &mut Cursor::new(vec![0; 23])).is_none());
+        for bad in ["raw 24 3 3 0 1 custom", "raw 0 0 0 0 0 hero", "raw 16777220 2 2097152 0 0 hero", "raw 24", "raw x 3 2 0 0 hero"] {
+            assert!(picture::read(bad, &mut Cursor::new(vec![0; 64])).is_none(), "{bad}");
+        }
+        // an older renderer answers with JPEG
+        let mut jpeg = Vec::new();
+        ::image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode(&[200; 27], 3, 3, ::image::ExtendedColorType::Rgb8).unwrap();
+        let head = format!("frame {} 3 3 0 0 hero", jpeg.len());
+        let bytes = picture::read(&head, &mut Cursor::new(jpeg)).unwrap();
+        let image = picture::decode(&head, bytes).unwrap();
+        assert_eq!(image.size(0).width.0, 3);
+        assert!(image.as_bytes(0).unwrap().chunks(4).all(|p| p[3] == 255 && p[0].abs_diff(200) < 3));
+    }
     #[test]
     fn parts_without_a_model_are_counted_and_named() {
         assert_eq!(super::standins(&json!(null)), "");
