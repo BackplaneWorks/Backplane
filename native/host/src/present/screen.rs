@@ -794,13 +794,21 @@ struct ProjectsCacheEntry {
     view_id: String,
 }
 
+enum ProjectsPendingData {
+    Built(Value),
+    Patch {
+        base: crate::retained::Packed,
+        patches: Vec<(usize, Value)>,
+    },
+}
+
 struct ProjectsCachePending {
     key: ProjectsCacheKey,
     verified_sidebar_rev: u64,
     valid_from: u64,
     base_valid_until: u64,
     valid_until: u64,
-    projects_val: Value,
+    data: ProjectsPendingData,
     projects_page: Value,
 }
 
@@ -962,7 +970,24 @@ fn finish_deferred_pack(
     let mut prepacked = Vec::new();
     let mut projects_store: Option<ProjectsCacheEntry> = None;
     if let Some(pp) = projects_pending {
-        let packed = crate::retained::Packed::from_hot(pp.projects_val);
+        let projects_val = match pp.data {
+            ProjectsPendingData::Built(v) => v,
+            ProjectsPendingData::Patch { base, patches } => {
+                let hot = base.get_hot();
+                if let Some(arr) = hot.as_array() {
+                    let mut cloned = arr.clone();
+                    for (idx, new_sw) in patches {
+                        if let Some(obj) = cloned.get_mut(idx).and_then(Value::as_object_mut) {
+                            obj.insert("swarms".into(), new_sw);
+                        }
+                    }
+                    Value::Array(cloned)
+                } else {
+                    hot.into_owned()
+                }
+            }
+        };
+        let packed = crate::retained::Packed::from_hot(projects_val);
         prepacked.push(("projects".to_string(), packed.clone()));
         projects_store = Some(ProjectsCacheEntry {
             key: pp.key,
@@ -3118,12 +3143,6 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                         let loc = patch_local_view_id(&entry.ns_local, &entry.view_id, cur_view_id);
                         return Some(ProjCacheHit::Packed(entry.projects_packed.clone(), entry.projects_page.clone(), loc, new_vu));
                     }
-                    let mut cloned = arr.clone();
-                    for (idx, new_sw) in patches {
-                        if let Some(obj) = cloned[idx].as_object_mut() {
-                            obj.insert("swarms".into(), new_sw);
-                        }
-                    }
                     let loc = patch_local_view_id(&entry.ns_local, &entry.view_id, cur_view_id);
                     let pp = entry.projects_page.clone();
                     if defer_projects_pack {
@@ -3133,10 +3152,19 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                             valid_from: entry.valid_from,
                             base_valid_until: entry.base_valid_until,
                             valid_until: new_vu,
-                            projects_val: Value::Array(cloned),
+                            data: ProjectsPendingData::Patch {
+                                base: entry.projects_packed.clone(),
+                                patches,
+                            },
                             projects_page: pp.clone(),
                         };
                         return Some(ProjCacheHit::DeferredPatch(pending, pp, loc));
+                    }
+                    let mut cloned = arr.clone();
+                    for (idx, new_sw) in patches {
+                        if let Some(obj) = cloned[idx].as_object_mut() {
+                            obj.insert("swarms".into(), new_sw);
+                        }
                     }
                     let new_packed = crate::retained::Packed::from_hot(Value::Array(cloned));
                     entry.projects_packed = new_packed.clone();
@@ -3309,7 +3337,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     valid_from: now_s,
                     base_valid_until: proj_base_vu,
                     valid_until: vu,
-                    projects_val: Value::Array(projects),
+                    data: ProjectsPendingData::Built(Value::Array(projects)),
                     projects_page: projects_page.clone(),
                 });
                 (Value::Null, projects_page)

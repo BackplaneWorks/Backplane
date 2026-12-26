@@ -313,6 +313,8 @@ pub struct Recall {
     kick: tokio::sync::Notify,
     /// what a thread's progress was last measured from (messages, lines written, the kept view's lines, held until): a round measures it again only when one moved
     measured: StdMutex<HashMap<String, (usize, usize, usize, Option<u64>)>>,
+    /// Cached `Recall::stats` result per thread keyed by `(leaves.len(), kept.written(), kept.parts.len())`.
+    stats_cache: StdMutex<HashMap<String, ((usize, usize, usize), (usize, usize, usize))>>,
     /// True when `msgs`, `audit`, or `noted_lens` advanced since the last `ckpt/recall.json` write.
     ckpt_dirty: std::sync::atomic::AtomicBool,
 }
@@ -643,6 +645,7 @@ impl Recall {
             hold: Default::default(),
             kick: Default::default(),
             measured: Default::default(),
+            stats_cache: Default::default(),
             ckpt_dirty: std::sync::atomic::AtomicBool::new(false),
         });
         let _ = bots.recall.set(r.clone()); r
@@ -789,11 +792,37 @@ impl Recall {
     }
 
     /// What the bot's Settings show: (messages, lines the compactor wrote, nodes it has still to write).
+    /// Runs off Tokio workers using shared `noted_lens`/`noted_texts`/`leaf_texts` caches and caches the
+    /// result by `(leaves.len(), kept.written(), kept.parts.len())` so warm calls perform 0 disk reads.
     pub async fn stats(&self, th: &str) -> (usize, usize, usize) {
-        let leaves = self.leaves(th).await; let kept = self.kept(th, &leaves).await;
-        let r = Reader::new(&self.hub.store, &kept, &leaves);
-        let left = tree::todo(leaves.len() as u64, &|p| r.built(p)).len();
-        (leaves.len(), kept.written(), left)
+        let leaves = self.leaves(th).await;
+        let kept = self.kept(th, &leaves).await;
+        let sig = (leaves.len(), kept.written(), kept.parts.len());
+        if let Some(&(cached_sig, res)) = self.stats_cache.lock().unwrap().get(th) {
+            if cached_sig == sig {
+                return res;
+            }
+        }
+        let n_leaves = leaves.len();
+        let written = kept.written();
+        let (store, noted_lens, noted_texts, leaf_texts) = (
+            self.hub.store.clone(),
+            self.noted_lens.clone(),
+            self.noted_texts.clone(),
+            self.leaf_texts.clone(),
+        );
+        let (left, lens_added) = tokio::task::spawn_blocking(move || {
+            let r = Reader::with_caches(&store, &kept, &leaves, &noted_lens, Some(&noted_texts), Some(&leaf_texts));
+            let lens_added = r.preload_noted_lens(&kept.all_lines());
+            let left = tree::todo(leaves.len() as u64, &|p| r.built(p)).len();
+            (left, lens_added)
+        }).await.unwrap_or((0, false));
+        if lens_added {
+            self.mark_ckpt_dirty();
+        }
+        let res = (n_leaves, written, left);
+        self.stats_cache.lock().unwrap().insert(th.to_string(), (sig, res));
+        res
     }
 
     /// How far the thread's tree is written (progress.rs), read from the log off the runtime's workers.
@@ -834,6 +863,7 @@ impl Recall {
     fn unpublish(&self, on: &HashSet<String>) {
         let gone = progress::retain(&self.hub.cfg.home, &|t| on.contains(t));
         { let mut m = self.measured.lock().unwrap(); m.retain(|t, _| on.contains(t)); }
+        { let mut s = self.stats_cache.lock().unwrap(); s.retain(|t, _| on.contains(t)); }
         for t in &gone { let _ = self.hub.frames.send(json!({"t":"memory","thread":t})); }
         if !gone.is_empty() { self.hub.bump_views(); }
     }

@@ -67,7 +67,7 @@ impl NewsWindow {
     }
 }
 
-pub(super) type NewsCache = crate::retained::Cache<(String, usize), Arc<NewsWindow>, 512, { 512 << 10 }>;
+pub(super) type NewsCache = crate::retained::Cache<(String, usize), Arc<NewsWindow>, 1024, { 2 << 20 }>;
 
 /// World.rooms: the listed rooms (live, permanent, not a direct room), by id: what room_list, bot_whoami and plane_read show. An ephemeral room is no bot's context.
 fn rooms(w: &World) -> Vec<&super::world::Room> { let mut v: Vec<_> = w.rooms.values().filter(|r| r.listed() && !r.id.starts_with("dm:")).collect(); v.sort_by(|a, b| a.id.cmp(&b.id)); v }
