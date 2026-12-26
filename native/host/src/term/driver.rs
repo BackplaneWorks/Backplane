@@ -696,13 +696,21 @@ pub async fn tasks_http(hub: &Arc<Hub>, req: &Req) -> Option<HttpReply> {
 /// Decode `%7E`/`%7e` in a browser owner path segment so far owners (`<link>~<id>`) work whether raw or percent-encoded.
 pub(crate) fn decode_owner(raw: &str) -> String { raw.replace("%7E", "~").replace("%7e", "~") }
 
-async fn screen_bytes(hub: &Arc<Hub>, owner: &str) -> Option<Vec<u8>> {
+fn shot_path(hub: &Hub, owner: &str) -> PathBuf {
     let file: String = owner.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    let path = hub.cfg.home.join("shots").join(format!("{file}.jpg"));
+    hub.cfg.home.join("shots").join(format!("{file}.jpg"))
+}
+/// The page's newest picture as it is on disk now.
+pub(crate) async fn shot_file(hub: &Hub, owner: &str) -> Option<Vec<u8>> {
+    let path = shot_path(hub, owner);
+    tokio::task::spawn_blocking(move || { let m = std::fs::metadata(&path).ok()?; if m.len() > 8 << 20 { return None } std::fs::read(&path).ok() }).await.ok().flatten()
+}
+pub(crate) async fn screen_bytes(hub: &Arc<Hub>, owner: &str) -> Option<Vec<u8>> {
+    let path = shot_path(hub, owner);
     // this request is the viewer's lease (no request, no frames); the first one waits briefly for the frame the lease makes
     if let Some(b) = super::browser::get(hub) { b.watch(owner).await; }
     for _ in 0..20 { if path.exists() { break } tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
-    tokio::task::spawn_blocking(move || { let m = std::fs::metadata(&path).ok()?; if m.len() > 8 << 20 { return None } std::fs::read(&path).ok() }).await.ok().flatten()
+    shot_file(hub, owner).await
 }
 
 /// `/far/rpc` `browser.screen {bot}` on the owning hub: leases the screencast, records the remote watcher for 0-RTT `browser_shot` pushes,
@@ -756,6 +764,7 @@ pub fn far_download_event(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
 /// GET /bots/<id>/screen.jpg: the page's newest browser frame as the helper wrote it (`<home>/shots/<owner>.jpg`; an owner's file name keeps [A-Za-z0-9_-], the
 /// rest becomes '_'), never cached. For a far owner (`<link>~<id>`), proxies `browser.screen` from the owning machine.
 /// The Browser tab of every client shows it, a new one announced by `{"t":"shot","bot":<owner>,"n":N}`. 404 "no screen yet".
+/// With `?newer=N&c=<asker>` it is a question held until there is a newer picture (shots.rs, answered before this).
 async fn screen(hub: &Arc<Hub>, owner: &str) -> HttpReply {
     use base64::Engine;
     let owner = decode_owner(owner);

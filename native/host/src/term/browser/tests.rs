@@ -28,6 +28,7 @@ pub(crate) async fn hub_with_helper(name: &str) -> (Arc<Hub>, crate::plat::tmp::
     let mut log = String::from("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"f\",\"root\":\"/tmp\",\"at\":1700000000}\n");
     for t in ["t1", "t2", "b1", "b2", "b9"] { log += &format!("{{\"$\":\"ThreadCreated\",\"id\":\"{t}\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000001}}\n"); }
     std::fs::write(d.join("events.jsonl"), log).unwrap();
+    std::fs::write(d.join("token"), "roottoken").unwrap(); // a hub without one refuses every request
     let hub = Hub::start(Cfg { home: d.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     // the helper is found when the driver starts: the variable and the start are one step, or a parallel test would give this hub its own helper
     { let _g = BROWSER_ENV_LOCK.lock().unwrap(); std::env::set_var("BACKPLANE_BROWSER", &exe); super::super::start(hub.clone()); }

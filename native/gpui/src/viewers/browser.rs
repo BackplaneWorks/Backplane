@@ -1,9 +1,8 @@
-//! Browser tab: the hub's newest browser frame for a bot (GET /bots/<id>/screen.jpg, the JPEG the helper wrote). A poller thread exists only while the
-//! page does (dropped with it); it fetches every 700 ms, decodes only when the bytes changed, and the page redraws only then, so an idle page
-//! (an unchanged frame) costs no repaint.
+//! Browser tab: the hub's newest browser frame for a bot (GET /bots/<id>/screen.jpg, the JPEG the helper wrote), fetched by browser_shots.rs only while the
+//! page exists and is shown. A picture is decoded only when its bytes changed, and the page redraws only then, so an idle page costs no repaint.
 use gpui::{prelude::*, *};
-use super::chrome;
-use crate::{art, i18n::trs, theme};
+use super::{browser_shots::{spawn_poller, Asks}, chrome};
+use crate::{i18n::trs, theme};
 use std::{sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
 
 pub const POLL_MS: u64 = 700;
@@ -37,7 +36,6 @@ pub fn decode_jpeg(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     for p in rgba.pixels_mut() { p.0.swap(0, 2); } // gpui's image container holds BGRA
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }
-fn fnv(bytes: &[u8]) -> u64 { bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
 
 #[cfg_attr(not(feature = "cef"), allow(dead_code))]
 pub(crate) fn async_engine_init(windows: bool, external_pump: bool, engine_ready: bool) -> bool { windows && !external_pump && !engine_ready }
@@ -62,62 +60,11 @@ fn starting_script_reply(op: &str, status: &str, banner: &str) -> serde_json::Va
 
 /// Whether a `404` on `/bots/<owner>/screen.jpg` should ask the hub to open the browser page:
 /// immediately on the first poll or right after a hub disconnect/error, otherwise at most once every 5 s.
-fn should_request_open(disconnected: bool, opened: Option<Instant>, now: Instant) -> bool {
+pub(super) fn should_request_open(disconnected: bool, opened: Option<Instant>, now: Instant) -> bool {
     disconnected || opened.map_or(true, |t| now.saturating_duration_since(t) > Duration::from_secs(5))
 }
 
-fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::sync::mpsc::Sender<crate::hub::Command>, flag: Arc<AtomicBool>, vis: Arc<AtomicBool>, wake_rx: std::sync::mpsc::Receiver<()>, tx: async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>) {
-    std::thread::Builder::new().name("browser-frames".into()).spawn(move || {
-        let url = format!("{}/bots/{}/screen.jpg", base.trim_end_matches('/'), crate::screens::attach::enc(&owner));
-        let (mut last, mut failing, mut disconnected) = (0u64, false, false); let mut opened: Option<std::time::Instant> = None;
-        let min_gap = Duration::from_millis(MIN_SHOT_GAP_MS);
-        while !flag.load(Ordering::Relaxed) {
-            if !vis.load(Ordering::Relaxed) { let _ = wake_rx.recv_timeout(Duration::from_millis(POLL_MS)); continue } // another tab is shown: no requests
-            let fetch_at = Instant::now();
-            let out = match get_bytes(&url, &token, Duration::from_secs(6), MAX_JPEG) {
-                Ok((200, body)) => {
-                    disconnected = false;
-                    if fnv(&body) == last { if failing { failing = false; Some(Ok(None)) } else { None } } // the same frame: nothing to draw (but a recovery clears the status)
-                    /* i18n-ok: the status is kept in English (the e2e report reads it) and drawn through trs */ else { last = fnv(&body); failing = false; Some(decode_jpeg(&body).map(Some).ok_or_else(|| "frame is not a JPEG".to_string())) }
-                }
-                Ok((404, _)) => {
-                    // no page exists for this owner yet: ask the hub to open one (at most every 5 s, or immediately after a hub reconnect), its first frame follows
-                    let now = std::time::Instant::now();
-                    if should_request_open(disconnected, opened, now) {
-                        disconnected = false;
-                        opened = Some(now);
-                        let _ = hub_open.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(serde_json::json!({"bot": owner, "op": "open"})), "browser"));
-                    }
-                    /* i18n-ok: compared below, drawn through trs */ Some(Err("Opening the browser…".into()))
-                }
-                /* i18n-ok: drawn through trs */ Ok((502 | 503 | 504, _)) => { disconnected = true; Some(Err("Remote hub offline — reconnecting… Controls paused.".into())) }
-                /* i18n-ok: drawn through trs */ Ok((c, _)) => { disconnected = true; Some(Err(format!("hub answered {c}"))) }
-                /* i18n-ok: drawn through trs */ Err(e) => { disconnected = true; Some(Err(format!("hub unreachable: {e}"))) }
-            };
-            if matches!(out, Some(Err(_))) { failing = true; }
-            if let Some(msg) = out { if tx.try_send(msg).is_err() && tx.is_closed() { return } }
-            if wake_rx.recv_timeout(Duration::from_millis(POLL_MS)).is_ok() {
-                while wake_rx.try_recv().is_ok() {}
-                if flag.load(Ordering::Relaxed) { break }
-                if let Some(rem) = min_gap.checked_sub(fetch_at.elapsed()) { std::thread::sleep(rem); }
-            }
-        }
-    }).ok();
-}
-
-pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String) }
-/// One GET with a bearer token over the client's own stream (plain or TLS, as the hub's address says): (status, body), the body at most `max` bytes.
-pub fn get_bytes(url: &str, token: &str, timeout: Duration, max: u64) -> Result<(u16, Vec<u8>), String> {
-    // the address is the scheme and authority only: with the path in, `host_port` sees no port and dials "host:port/bots/x/screen.jpg:80" ("failed to lookup address information")
-    let authority = url.split_once("://").map_or(("", url), |(sc, r)| (sc, r.split('/').next().unwrap_or(r)));
-    let (addr, tls) = crate::pairing::host_port(&format!("{}://{}", authority.0, authority.1));
-    let path = url.split_once("://").map_or(url, |(_, r)| r).split_once('/').map_or("/".to_string(), |(_, p)| format!("/{p}"));
-    let mut s = crate::pairing::open(&addr, tls).map_err(|e| e.to_string())?; s.set_timeouts(timeout).map_err(|e| e.to_string())?;
-    /* i18n-ok: an HTTP request */ std::io::Write::write_all(&mut s, format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").as_bytes()).map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut s, max + 8192), &mut raw); // (a TLS close without notice after the body is still a body)
-    parse_response(&raw)
-}
+pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, asks: Arc<Asks>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String) }
 /// (status, body) of a whole HTTP/1.1 response, de-chunked when it says so.
 pub fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     /* i18n-ok: a protocol diagnostic */ let at = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("no answer")?;
@@ -141,7 +88,7 @@ impl BrowserPage {
         cx.observe(&tools, |_,_,cx| cx.notify()).detach();
         let hub_tx = hub.clone(); let owner_bar = owner.clone(); let hub_at = (base.clone(), token.clone());
         let remote = is_remote_browser(&base, &owner);
-        let stop = Arc::new(AtomicBool::new(false)); let visible = Arc::new(AtomicBool::new(false)); let vis = visible.clone(); // fetches only after set_visible(true)
+        let stop = Arc::new(AtomicBool::new(false)); let visible = Arc::new(AtomicBool::new(false)); let vis = visible.clone(); let asks: Arc<Asks> = Arc::default(); // fetches only after set_visible(true)
         let (wake, wake_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let (tx, rx) = async_channel::bounded::<Result<Option<Arc<RenderImage>>, String>>(2); // Ok(None): a good fetch of the frame already shown
         // with the `cef` feature and a usable runtime on a local hub, the page is embedded Chromium (cef_page.rs);
@@ -195,7 +142,7 @@ impl BrowserPage {
                                 this.status = note;
                                 this.opening_since = Instant::now();
                                 if let (Some(tx), Some(wrx)) = (this.cef_tx.take(), this.poller_rx.take()) {
-                                    spawn_poller(this.hub_at.0.clone(), this.cef_owner.clone(), this.hub_at.1.clone(), this.cef_hub.clone(), this.stop.clone(), this.visible.clone(), wrx, tx);
+                                    spawn_poller(this.hub_at.0.clone(), this.cef_owner.clone(), this.hub_at.1.clone(), this.cef_hub.clone(), this.stop.clone(), this.visible.clone(), wrx, this.asks.clone(), tx);
                                 }
                             }
                         }
@@ -221,13 +168,13 @@ impl BrowserPage {
         let _ = remote;
         #[cfg(feature = "cef")]
         let (cef_tx, poller_rx) = if use_poller {
-            spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, tx);
+            spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, asks.clone(), tx);
             (None, None)
         } else {
             (Some(tx), Some(wake_rx))
         };
         #[cfg(not(feature = "cef"))]
-        if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, tx); }
+        if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, asks.clone(), tx); }
         cx.spawn(async move |weak, cx| {
             while let Ok(msg) = rx.recv().await {
                 if weak.update(cx, |this, cx| {
@@ -251,7 +198,7 @@ impl BrowserPage {
         #[cfg(not(feature = "cef"))]
         let banner = String::new();
         /* i18n-ok: the status is drawn through trs */ let status = if !cef_note2.is_empty() { cef_note2 } else { "Waiting for the first frame".to_string() };
-        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone()), banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, wake, hub_at }
+        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone(), asks.clone()), banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, asks, wake, hub_at }
     }
     pub fn take_download(&mut self, event: &serde_json::Value, cx: &mut Context<Self>) {
         self.tools.update(cx, |t,cx|t.receive(&self.hub_at.0,&self.hub_at.1,event,cx));
@@ -292,7 +239,7 @@ impl BrowserPage {
             self.opening_since = Instant::now();
             /* i18n-ok: drawn through trs */ self.status = "Waiting for the first frame".to_string();
             if let (Some(tx), Some(wrx)) = (self.cef_tx.take(), self.poller_rx.take()) {
-                spawn_poller(self.hub_at.0.clone(), self.cef_owner.clone(), self.hub_at.1.clone(), self.cef_hub.clone(), self.stop.clone(), self.visible.clone(), wrx, tx);
+                spawn_poller(self.hub_at.0.clone(), self.cef_owner.clone(), self.hub_at.1.clone(), self.cef_hub.clone(), self.stop.clone(), self.visible.clone(), wrx, self.asks.clone(), tx);
                 let _ = self.wake.try_send(());
             }
             cx.notify();
@@ -319,8 +266,9 @@ impl BrowserPage {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "cef")]
         if let Some(c) = &self.cef { let v = visible; c.update(cx, |p, _| p.set_visible(v)); }
-        let was = self.visible.swap(visible, Ordering::Relaxed);
+        let was = self.visible.swap(visible, Ordering::SeqCst);
         if visible && !was { let _ = self.wake.try_send(()); }
+        if !visible && was { self.asks.end(); }
     }
     /// Scripted input for the e2e (`{"browser":{"op":...}}` steps), the same for both pages: what the toolbar, the page's mouse, wheel and keys send.
     /// ops: report, goto {url}, back, forward, reload, type {text}, press {key}, scroll {dy}, click {x,y} (thousandths of the page), new_tab, close_tab {index}.
@@ -362,7 +310,7 @@ impl BrowserPage {
     }
     pub fn release(&mut self, window: &mut Window) { for i in self.retired.drain(..).chain(self.image.take()) { let _ = window.drop_image(i); } }
 }
-impl Drop for BrowserPage { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); let _ = self.wake.try_send(()); } }
+impl Drop for BrowserPage { fn drop(&mut self) { self.stop.store(true, Ordering::SeqCst); self.asks.end(); let _ = self.wake.try_send(()); } }
 /// What the empty tab says: what is wrong and what to do about it, never an endless "Opening…".
 fn open_message(error: &Option<String>, waited: Duration) -> Option<(String, String)> {
     if let Some(e) = error {
@@ -458,21 +406,22 @@ pub fn page_shortcut(key: &str, shift: bool) -> Option<serde_json::Value> {
 /// The normal browser chrome over the hub's frames: back, forward, reload, an address field, tabs (select, close, new) and the person's mouse, wheel and keys on the page.
 /// Everything goes to the hub as `bots.browser` (the toolbar commands and the person's input; the first one takes the page over from the agent, and "Hand back"
 /// returns it), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
-pub struct Bar { pub(super) hub: tokio::sync::mpsc::Sender<crate::hub::Command>, pub(super) owner: String, wake: std::sync::mpsc::SyncSender<()>, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
+pub struct Bar { pub(super) hub: tokio::sync::mpsc::Sender<crate::hub::Command>, pub(super) owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
     pub(super) context:super::frame_menu::ContextState, dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
     focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32, u16), sent_at: Option<Instant> }
 impl Bar {
-    fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>) -> Self {
-        Bar { context:Default::default(), hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
+    fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, asks: Arc<Asks>) -> Self {
+        Bar { context:Default::default(), hub, owner, wake, asks, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
     }
     fn rpc(&self, p: serde_json::Value) { self.rpc_tag(p, "browser"); }
     fn rpc_tag(&self, p: serde_json::Value, tag: &'static str) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), tag)); let _ = self.wake.try_send(()); }
     pub(super) fn toolbar(&mut self, command: &str, extra: serde_json::Value) {
         if self.offline { return }
+        self.asks.act();
         let mut p = serde_json::json!({"bot": self.owner, "op": "toolbar", "command": command}); if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in e { o.insert(k.clone(), v.clone()); } }
         self.taken = true; self.rpc(p);
     }
-    pub(super) fn input(&mut self, p: serde_json::Value) { if self.offline { return } if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
+    pub(super) fn input(&mut self, p: serde_json::Value) { if self.offline { return } self.asks.act(); if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
     pub fn set_tabs(&mut self, text: &str) {
         eprintln!("GPUI_LOG {{\"browser_tabs\":{}}}", serde_json::Value::String(text.chars().take(600).collect()));
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { self.tabs.clear(); return };

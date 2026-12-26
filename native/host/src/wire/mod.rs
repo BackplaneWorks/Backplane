@@ -55,13 +55,15 @@ pub fn decode(m: &Message) -> Option<std::result::Result<Value, Value>> {
 
 /// A handler's reply: a header it names in `extra` (Cache-Control, Content-Type...) replaces the default of
 /// the same name; Content-Length is always the body's.
-pub fn response_for(status: &str, ctype: &str, extra: &str, body: &[u8]) -> Vec<u8> {
+pub fn response_for(status: &str, ctype: &str, extra: &str, body: &[u8]) -> Vec<u8> { reply(status, ctype, extra, body, false) }
+/// `response_for`, saying whether the connection stays (`keep`) for another request.
+pub fn reply(status: &str, ctype: &str, extra: &str, body: &[u8], keep: bool) -> Vec<u8> {
     let names: Vec<String> = extra.lines().filter_map(|l| l.split_once(':').map(|(k, _)| k.trim().to_ascii_lowercase())).collect();
     let mut head = format!("HTTP/1.1 {status}\r\n");
     if !names.contains(&"content-type".to_string()) { head.push_str(&format!("Content-Type: {ctype}\r\n")); }
     if !status.starts_with("304 ") && status != "304" { head.push_str(&format!("Content-Length: {}\r\n", body.len())); }
     if !names.contains(&"cache-control".to_string()) { head.push_str("Cache-Control: no-cache\r\n"); }
-    head.push_str("Connection: close\r\n");
+    head.push_str(if keep { "Connection: keep-alive\r\n" } else { "Connection: close\r\n" });
     for l in extra.split("\r\n").filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("content-length")) { head.push_str(l); head.push_str("\r\n"); }
     head.push_str("\r\n");
     let mut v = head.into_bytes(); v.extend_from_slice(body); v
@@ -152,6 +154,9 @@ fn require_http_auth(hub: &Hub, req: &Req, mode: HttpAuth, style: AuthReject) ->
         ),
     })
 }
+
+/// The door of a registered media route for a request answered outside `http` (term/shots.rs): the same check, the same refusal.
+pub(crate) fn media_auth(hub: &Hub, req: &Req) -> std::result::Result<(), Vec<u8>> { require_http_auth(hub, req, HttpAuth::Standard, AuthReject::Media).map(|_| ()) }
 
 pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
     // health first: it asks nothing of the views, the presenter, the log or the credentials
@@ -496,20 +501,25 @@ pub async fn serve(hub: Arc<Hub>, s: TcpStream) -> Result<()> { serve_with(hub, 
 /// `trusted`: the listener decided this socket's peer is the owner's own device (the tailnet listener, after whois) or loopback
 /// (Accept.local). It reaches handlers as `Req.trusted`; it is never a credential.
 pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()> {
+    let mut s = s;
+    // a connection kept after a picture (term/shots.rs) comes back here: its next request is any request, through the same door
+    let mut seat: Option<crate::term::shots::Seat> = None;
+    let mut kept = false;
+    loop {
     let mut buf = vec![0u8; 16384];
     let mut tries = 0;
     let (head_len, req) = loop {
-        let n = s.peek(&mut buf).await?; if n == 0 { return Ok(()) }
+        let n = if kept && tries == 0 { match tokio::time::timeout(crate::term::shots::KEPT_IDLE, s.peek(&mut buf)).await { Ok(n) => n?, Err(_) => { s.shutdown().await.ok(); return Ok(()) } } } else { s.peek(&mut buf).await? };
+        if n == 0 { return Ok(()) }
         let mut hs = [httparse::EMPTY_HEADER; 64];
         let mut r = httparse::Request::new(&mut hs);
         match r.parse(&buf[..n]) {
             Ok(httparse::Status::Complete(len)) => break (len, { let mut q = Req::new(r.method.unwrap_or(""), r.path.unwrap_or("/"),
                 r.headers.iter().map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned())).collect()); q.peer = s.peer_addr().ok(); q.trusted = trusted; q }),
             Ok(httparse::Status::Partial) if n < buf.len() && tries < 200 => { tries += 1; tokio::time::sleep(Duration::from_millis(10)).await }
-            _ => { let mut s = s; s.write_all(&response("400 Bad Request", "text/plain; charset=utf-8", "", b"bad request")).await.ok(); return Ok(()) }
+            _ => { s.write_all(&response("400 Bad Request", "text/plain; charset=utf-8", "", b"bad request")).await.ok(); return Ok(()) }
         }
     };
-    let mut s = s;
     if req.route() == "/far/ws" && req.header("upgrade").eq_ignore_ascii_case("websocket") {
         return crate::net::peerws::accept(hub, s, req, head_len).await;
     }
@@ -536,7 +546,12 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
         return socket_inner(hub, s, req.param("enc") == "cbor", grant.token, local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version(), req.param("tb") == "1").await;
     }
     let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
-    http(&hub, s, req).await
+    match crate::term::shots::answer(&hub, &mut s, &req, &mut seat).await? {
+        crate::term::shots::Answered::Kept => { kept = true; continue }
+        crate::term::shots::Answered::Closed => { s.shutdown().await.ok(); return Ok(()) }
+        crate::term::shots::Answered::No => { drop(seat); return http(&hub, s, req).await }
+    }
+    }
 }
 
 

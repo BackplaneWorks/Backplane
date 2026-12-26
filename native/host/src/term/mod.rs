@@ -10,6 +10,7 @@ pub mod browser;
 pub mod driver;
 pub mod emb;
 pub mod frame;
+pub mod shots;
 #[cfg(unix)] pub mod pty;
 #[cfg(windows)] #[path = "pty_windows.rs"] pub mod pty;
 pub mod task;

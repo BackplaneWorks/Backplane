@@ -26,7 +26,7 @@ const NO_HELPER: &str = "the Backplane browser could not start: no backplane-bro
 
 #[derive(Default)]
 struct St { input: Option<mpsc::Sender<String>>, pid: Option<u32>, exited: Option<watch::Receiver<bool>>, last_active: Option<std::time::Instant>, pending: HashMap<u64, oneshot::Sender<String>>, next: u64, gen: u64, drive: HashMap<String, String>, tabs: HashMap<String, String>, cast: HashMap<String, std::time::Instant>, far_watchers: HashMap<(String, String), (std::time::Instant, Option<std::time::Instant>)>, downloads: Vec<(String, PathBuf, String)> }
-pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value>, idle_ms: AtomicU64 }
+pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value>, idle_ms: AtomicU64, pub(crate) shots: Arc<super::shots::Shots> }
 
 static BROWSERS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Browser>>>> = OnceLock::new();
 static STOPPED: AtomicBool = AtomicBool::new(false);
@@ -110,7 +110,7 @@ impl crate::api::HttpHandler for Downloads {
 }
 pub fn start(hub: &Arc<Hub>) {
     hub.register_http(Arc::new(Downloads));
-    let b = Arc::new(Browser { hub: hub.clone(), st: Mutex::new(St::default()), exe: helper_path(), events: tokio::sync::broadcast::channel(256).0, idle_ms: AtomicU64::new(default_idle_ms()) });
+    let b = Arc::new(Browser { hub: hub.clone(), st: Mutex::new(St::default()), exe: helper_path(), events: tokio::sync::broadcast::channel(256).0, idle_ms: AtomicU64::new(default_idle_ms()), shots: Arc::default() });
     BROWSERS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), b.clone());
     hub.register_rpc(Arc::new(Close(b.clone())));
     super::driver::start(hub, b);
@@ -327,6 +327,7 @@ impl Browser {
             match ev {
                 "frame" => if o.get("page").is_some() {
                     let n = o.get("n").cloned().unwrap_or(json!(0));
+                    self.shots.arrived(page);
                     self.hub.push_all(&json!({"t":"shot","bot":page,"n":n}));
                     let links: Vec<String> = {
                         let mut st = self.st.lock().await;
@@ -519,6 +520,7 @@ impl crate::api::RpcHandler for Close {
         Box::pin(async move {
             let t = p.get("thread").and_then(Value::as_str).unwrap_or("");
             if !t.is_empty() && self.0.st.lock().await.input.is_some() { let _ = self.0.ask(t, "close", &json!({})).await; }
+            self.0.shots.gone(t);
             self.0.set_drive(t, "").await; self.0.st.lock().await.tabs.remove(t); self.0.hub.set_info(&format!("browser.tabs.{t}"), "").await;
             if !t.is_empty() && !crate::net::far::is(t) {
                 let (hub, ann_tabs, ann_drive) = (self.0.hub.clone(), json!({"bot": t, "tabs": ""}), json!({"bot": t, "drive": ""}));
