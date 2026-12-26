@@ -7276,3 +7276,5 @@ thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread s
 android.hub.err.agents.late = The agents are still starting: try again in a moment.
 android.hub.err.agents.down = The agents are not running: restart the hub.
 android.hub.guard.late = The agents are still starting.
+# ---- web: the viewer pane's own file did not load ----
+viewer.reload.page = This part of the page did not load. Reload the page to use it.
