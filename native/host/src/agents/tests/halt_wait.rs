@@ -3,12 +3,13 @@
 use super::*;
 use crate::agents::{halt, halt_wait::{EVERY_S, HOLD_S, KEY}};
 
-/// A claude that answers, or ends with signal 9 in its turn while `claude.die` is there. Every start is a line in `claude.log`.
+/// A claude that answers, or ends with signal 9 in its turn while `claude.die` is there, but not before `claude.hold` is gone. Every start is a line in
+/// `claude.log`. The hub looks by itself too, every few seconds (`halt_start`), so nothing here may count on a look, or a kill, coming at one moment only.
 const MORTAL: &str = r#"#!/bin/sh
 echo START >> "$0.log"
 while read -r l; do case "$l" in *'"type":"user"'*)
   echo '{"type":"system","subtype":"init","session_id":"mortal-1"}'
-  if [ -f "$0.die" ]; then sleep 0.2; kill -9 $$; fi
+  if [ -f "$0.die" ]; then sleep 0.2; while [ -f "$0.hold" ]; do sleep 0.05; done; kill -9 $$; fi
   echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"ok"}]},"session_id":"mortal-1"}'
   echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"mortal-1","modelUsage":{"fake":{"contextWindow":200000}}}' ;;
 esac; done
@@ -68,8 +69,12 @@ fn waiting(t: &str, until: u64) -> String {
     // no room: nothing starts, whether the memory is held or only the pressure lasts
     for r in [FULL, Some((1.0, 70)), Some((30.0, 40)), None] { room(&ag, r); ag.halt_tick().await; }
     assert_eq!((starts(&sd), waits(&ag, T1).await), (1, act.clone()));
-    // room: it goes on, and is killed again at once: the card, no second try
-    room(&ag, FREE); let from = len(&hub).await; ag.halt_tick().await; room(&ag, FULL);
+    // room: it goes on, and is killed again once the memory is full again: the card, no second try. `from` is taken before there is room, as the hub's own
+    // look may resume it first; the thread waits only from a moment after its turn failed (`Waits::add`), so one look may be too early
+    std::fs::write(sd.join("claude.hold"), "").unwrap(); let from = len(&hub).await; room(&ag, FREE);
+    let end = Instant::now() + Duration::from_secs(60);
+    while resumes(&log_from(&hub, from).await, T1) == 0 && Instant::now() < end { ag.halt_tick().await; tokio::time::sleep(Duration::from_millis(50)).await }
+    room(&ag, FULL); std::fs::remove_file(sd.join("claude.hold")).unwrap();
     let ev = until(&hub, from, 60, |ev| ev.iter().any(|e| turn_is(e, "failed"))).await;
     assert_eq!(resumes(&ev, T1), 1);
     let card: Value = serde_json::from_str(&hub.setting(&halt::key(T1, &act)).await.unwrap()).unwrap(); assert_eq!(card["took"], "auto");
@@ -84,12 +89,13 @@ fn waiting(t: &str, until: u64) -> String {
 
 #[tokio::test(flavor = "multi_thread")] async fn a_kill_that_does_not_fit_or_may_not_go_on_leaves_the_card_alone() {
     let task = json!({"$":"TaskDelegated","task":"k1","parent":"tp","child":T1,"depth":1,"provider":"claude","model":"","at":1700000050});
-    let done = |s: u64| json!({"$":"SettingSet","key":halt::wait_key(T1),"value":json!({"done": now_s() - s}).to_string(),"at":1700000050});
+    let done = |s: u64| json!({"ago": s}); // resumed that long before its own case starts, however long those before it took
     let set_to = |k: &str, v: &str| json!({"$":"SettingSet","key":k,"value":v,"at":1700000050});
     for (name, r, line, why, goes) in [
         ("hn-calm", Some((3.0, 40)), json!({}), "unknown", false), ("hn-noscope", None, json!({}), "unknown", false), // no pressure: some other signal 9
         ("hn-off", FULL, set_to(KEY, "off"), "full", false), ("hn-gone", FULL, set_to(KEY, ""), "full", false), ("hn-cont", FULL, set_to("restart.continue", "off"), "full", false), ("hn-task", FULL, task, "full", false),
         ("hn-soon", FULL, done(EVERY_S - 60), "full", false), ("hn-later", FULL, done(EVERY_S + 1), "full", true)] {
+        let line = match line["ago"].as_u64() { Some(s) => set_to(&halt::wait_key(T1), &json!({"done": now_s() - s}).to_string()), None => line };
         let sd = dir(&format!("{name}-bin")); script(&sd, "claude", MORTAL); std::fs::write(sd.join("claude.die"), "").unwrap();
         let (hub, ag, _h, _w) = start(name, |w| base_log(w, 1, &(on() + &format!("{line}\n"))), |_| Cli::standin(&sd)).await; room(&ag, r); let from = len(&hub).await;
         rpc(&hub, "turn.start", json!({"thread":T1,"text":"go"})).await;
@@ -124,7 +130,7 @@ fn waiting(t: &str, until: u64) -> String {
 #[tokio::test(flavor = "multi_thread")] async fn one_thread_at_a_time_and_a_restart_in_the_wait_resumes_each_once() {
     let sd = dir("hr-bin"); script(&sd, "claude", MORTAL); let end = now_s() + HOLD_S;
     let (hub, ag, h, _w) = start("hr", |w| base_log(w, 2, &(on() + &waiting(&th(0), end) + &waiting(&th(1), end - 60))), |_| Cli::standin(&sd)).await;
-    room(&ag, FREE); for _ in 0..3 { ag.halt_tick().await }
+    room(&ag, FREE); for _ in 0..3 { ag.halt_tick().await } room(&ag, FULL); // no room for the hub's own look: the other one's turn comes after a while (GAP_S)
     let ev = until(&hub, 0, 60, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
     assert_eq!((resumes(&ev, &th(0)), resumes(&ev, &th(1))), (0, 1), "the one that waits longest, alone"); assert_eq!(waits(&ag, &th(0)).await, "oom1-1");
     ag.shutdown(); drop(ag);

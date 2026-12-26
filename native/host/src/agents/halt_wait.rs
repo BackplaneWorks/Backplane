@@ -50,8 +50,9 @@ fn stands(w: &World, th: &str, now: u64) -> bool {
 impl Agents {
     /// The shared memory now: (`full avg10`, percent of the cap held). None without scopes, and then nothing waits or resumes.
     pub(super) fn room(&self) -> Option<(f64, u64)> {
-        #[cfg(test)] if let Some(r) = *self.halt_wait.room.lock().unwrap() { return Some(r) }
-        crate::memscope::slice_now()
+        #[cfg(test)] let now = || *self.halt_wait.room.lock().unwrap(); // a test says it, None (no scopes) too: never this machine's own slice
+        #[cfg(not(test))] let now = crate::memscope::slice_now;
+        now()
     }
     /// At the hub's start: those a restart left waiting go on waiting, from `hold` seconds on (the guard's wait, as for the restart's own line).
     pub(super) async fn halt_start(self: &Arc<Self>, hold: u64) {
