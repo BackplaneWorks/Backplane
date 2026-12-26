@@ -492,3 +492,46 @@ async fn a_studio_scene_holds_up_nothing_else_on_its_connection() {
     assert!(ids(&one)[4..].iter().all(|r| r.1)); assert_eq!(begun(), 3, "the scene of the window that left was used");
     one.task.abort();
 }
+
+/// A request that waits for something, as the first fetch of a project of another machine does.
+struct Waits { go: tokio::sync::Notify, ended: std::sync::atomic::AtomicBool }
+impl crate::api::RpcHandler for Waits {
+    fn methods(&self) -> &'static [&'static str] { &["test.waits", "test.quick"] }
+    fn call<'a>(&'a self, hub: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, m: &'a str, _: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            hub.set_info(m, "said on the way").await;
+            if m == "test.waits" { self.go.notified().await; self.ended.store(true, std::sync::atomic::Ordering::SeqCst); }
+            vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
+}
+/// The window's connection was silent for as long as one request took: no word of how far it is, no heartbeat (the window gives a hub up after
+/// 35 s of silence). What is said during a long request now comes during it; a quick one's reply still comes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_request_does_not_silence_its_connection() {
+    let (hub, port) = test_hub("long-request", FIXTURE).await;
+    let w = Arc::new(Waits { go: Default::default(), ended: Default::default() }); hub.register_rpc(w.clone());
+    let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap();
+    // the next frame that is one of the two methods' word or an answer
+    async fn next(ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin)) -> String {
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(20), ws.next()).await.expect("silent").unwrap().unwrap();
+            let Message::Binary(b) = m else { continue }; let v = cbor::decode(&b).unwrap();
+            if v["t"] == "reply" { return format!("answer {}", v["id"]) }
+            for k in ["test.waits", "test.quick"] { if v["t"] == "info" && v["info"][k].is_string() { return k.into() } }
+        }
+    }
+    let ask = |id: u64, m: &str| Message::Binary(cbor::encode(&json!({"id":id,"m":m,"p":{}})).into());
+    ws.send(ask(1, "test.quick")).await.unwrap();
+    assert_eq!((next(&mut ws).await, next(&mut ws).await), ("answer 1".into(), "test.quick".into()), "a quick request is answered first");
+    ws.send(ask(2, "test.waits")).await.unwrap();
+    assert_eq!(next(&mut ws).await, "test.waits", "said while the request still runs");
+    w.go.notify_one(); assert_eq!(next(&mut ws).await, "answer 2");
+    // a client that leaves meanwhile: the request runs to its end (an editor's lock on the other machine is given back there)
+    ws.send(ask(3, "test.waits")).await.unwrap(); tokio::time::sleep(SLOW + Duration::from_millis(300)).await;
+    w.ended.store(false, std::sync::atomic::Ordering::SeqCst); drop(ws);
+    for i in 0..20 { hub.set_info("test.more", &i.to_string()).await; tokio::time::sleep(Duration::from_millis(20)).await }
+    w.go.notify_one();
+    for _ in 0..500 { if w.ended.load(std::sync::atomic::Ordering::SeqCst) { return } tokio::time::sleep(Duration::from_millis(20)).await }
+    panic!("the request was dropped with its connection");
+}
