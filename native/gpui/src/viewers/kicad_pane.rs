@@ -1375,7 +1375,7 @@ impl KicadPane {
     }
     fn rpc(&self, name: &str, mut params: Value) {
         // KiCad Blood is no program of the hub's to place or show: only what the person presses in the strip goes to it through the hub
-        const PRESSED: [&str; 1] = ["editor.kicad.save_continue"];
+        const PRESSED: [&str; 4] = ["editor.kicad.cancel", "editor.kicad.save_continue", "editor.kicad.coedit_keep", "editor.kicad.resolve"];
         if self.native && name.starts_with("editor.kicad.") && !PRESSED.contains(&name) { return }
         if !self.bound.is_empty() && params.get("project").and_then(|v| v.as_str()) == Some(self.project.as_str()) {
             params["project"] = json!(self.bound);
@@ -1695,7 +1695,8 @@ impl KicadPane {
     pub fn cancel_job(&mut self, id: u64) { self.rpc("editor.kicad.cancel", json!({"project": self.project, "id": id})); }
     /// The person's answer to a file changed on disk (Keep yours / Reload), for every waiting file.
     pub fn resolve(&mut self, choice: &str, cx: &mut Context<Self>) {
-        for f in std::mem::take(&mut self.conflicts) { self.rpc("editor.kicad.resolve", json!({"project": self.project, "file": f, "choice": choice})); }
+        // the row stays until the hub says that the file is settled (`set_reload`)
+        for f in self.conflicts.clone() { self.rpc("editor.kicad.resolve", json!({"project": self.project, "file": f, "choice": choice})); }
         cx.notify();
     }
     /// The main window's native handle (the pane's first home).
