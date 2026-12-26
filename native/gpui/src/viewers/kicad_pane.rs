@@ -3441,7 +3441,11 @@ mod tests {
         assert_eq!(rs.state, "conflict");
         assert!(rs.locked);
         assert_eq!(rs.conflicts, vec!["board.kicad_pcb"]);
+        assert_eq!(rs.short, None);
         assert_eq!(super::remote_strip_state(&Value::Null), None);
+        let short = |v: Value| super::remote_strip_state(&v).unwrap().short;
+        assert_eq!(short(json!({"link": "desk", "cut": true, "here": 2048, "found": 2100})).unwrap(), "2048 of 2100 files here");
+        assert_eq!(short(json!({"link": "desk", "cut": true, "here": 2048, "found": null})).unwrap(), "The first 2048 files are here");
     }
     #[test] fn theme_sync_fires_on_initial_dark_attach_ready_restart_and_live_toggle() {
         use super::{should_sync_theme_on_info, theme_mode_str, theme_sync_needed};
@@ -3524,6 +3528,16 @@ pub struct RemoteStripState {
     pub lock_holder: String,
     pub conflicts: Vec<String>,
     pub last_error: String,
+    /// What it says when the mirror does not have every file.
+    pub short: Option<String>,
+}
+
+/// "2048 of 2100 files here" for a mirror that does not have every file (`cut`, `here`, `found` of the hub's state), else None.
+pub fn files_here(sync: &Value) -> Option<String> {
+    let n = |k: &str| sync[k].as_u64().map(|n| n.to_string());
+    if sync["cut"] != true { return None }
+    let here = n("here")?;
+    Some(match n("found") { Some(of) => crate::i18n::tf("mirror.short", &[("here", here.into()), ("of", of.into())]), None => crate::i18n::tf("mirror.short.unknown", &[("here", here.into())]) })
 }
 
 /// Extract `RemoteStripState` from `kicad.remote.<digest>` (or `attach["remote"]`).
@@ -3542,6 +3556,7 @@ pub fn remote_strip_state(remote_info: &Value) -> Option<RemoteStripState> {
         lock_holder: remote_info["lockHolder"].as_str().unwrap_or("").to_string(),
         conflicts,
         last_error: remote_info["lastError"].as_str().unwrap_or("").to_string(),
+        short: files_here(remote_info),
     })
 }
 
@@ -4072,6 +4087,10 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
                 .child(format!("{} · {} {}", crate::i18n::trs("Read-only"), crate::i18n::trs("Locked by"), rs.lock_holder))
                 .child(div().id("kicad-remote-readonly-save-copy").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Save as copy"))
                     .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.remote_save_copy(cx)))));
+        } else if let Some(short) = rs.short {
+            mid = mid.child(div().id("kicad-remote-short").ml_2().px_1().text_size(crate::scale::tpx(11.)).text_color(c("warn"))
+                .tooltip(crate::keys::tip(&crate::i18n::t("mirror.short.tip"), "", light))
+                .child(format!("{short} · {}", rs.link)));
         } else {
             mid = mid.child(div().id("kicad-remote-synced").ml_2().px_1().text_size(crate::scale::tpx(11.)).text_color(c("dim"))
                 .child(format!("{} · {}", crate::i18n::trs("Synced"), rs.link)));

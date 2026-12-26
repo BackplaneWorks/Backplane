@@ -1742,7 +1742,8 @@ pub async fn unsaved_docs(root: &str) -> Vec<String> {
     unsaved_docs_checked(root).await.unwrap_or_default()
 }
 /// Update the sync status on a remote session and publish it to clients.
-pub async fn set_sync_state(hub: &Arc<Hub>, root: &str, sync: Value) {
+pub async fn set_sync_state(hub: &Arc<Hub>, root: &str, mut sync: Value) {
+    if sync["state"] == "synced" { crate::files::mirrorlist::Short::tell(super::remote::short(root), &mut sync) }
     let changed = with(root, |s| {
         if s.sync == sync { false } else { s.sync = sync; true }
     });

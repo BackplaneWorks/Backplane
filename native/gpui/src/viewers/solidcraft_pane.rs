@@ -2278,10 +2278,11 @@ impl Render for SolidCraftPane {
             }
         });
 
-        let idle_label = if self.remote.is_some() {
-            "Remote sync · Ready" // i18n-ok: solidcraft status strip
-        } else {
-            "Co-edit · Ready" // i18n-ok: solidcraft status strip
+        let short = self.remote.as_ref().and_then(|_| super::kicad_pane::files_here(&self.info["sync"]));
+        let idle_label: SharedString = match &short {
+            Some(short) => format!("Remote sync · {short}").into(), // i18n-ok: solidcraft status strip
+            None if self.remote.is_some() => "Remote sync · Ready".into(), // i18n-ok: solidcraft status strip
+            None => "Co-edit · Ready".into(), // i18n-ok: solidcraft status strip
         };
         // a file asked for that the window does not show yet (a switch, a big assembly loading): which file, while it opens
         let opening = if self.remote.is_none() { opening_file(&self.info, &self.file) } else { None };
@@ -2295,7 +2296,7 @@ impl Render for SolidCraftPane {
             .border_color(if opening.is_some() { c("accent") } else { c("rule") })
             .child(match &opening {
                 Some(name) => crate::ui::icon_label().text_color(c("accent")).child(tf("gpui.mech.opening", &[("name", name.clone().into())])),
-                None => crate::ui::icon_label().text_color(c("dim")).child(idle_label),
+                None => crate::ui::icon_label().text_color(c(if short.is_some() { "warn" } else { "dim" })).child(idle_label),
             })
             .when(can_code, |bar| bar.child(self.code_button(cx)))
             .into_any_element()

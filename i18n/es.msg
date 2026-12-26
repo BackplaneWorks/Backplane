@@ -5826,6 +5826,9 @@ web.clone.no.folders = No hay carpetas aquí
 gpui.c.kicad.opening = Abriendo el {editor}: {job}… {secs} s
 gpui.c.kicad.openingbare = Abriendo el {editor}… {secs} s
 gpui.c.kicad.openfailed = El {editor} no se abrió
+mirror.short = {here} de {of} archivos aquí
+mirror.short.unknown = Aquí están los primeros {here} archivos
+mirror.short.tip = Este proyecto tiene más archivos de los que se copian a este equipo. Las placas, los esquemas y las piezas van primero. Los demás archivos no se han perdido: están en la otra máquina.
 
 viewer.tile.rail.add = Mayús+clic o clic central para añadir junto al panel activo.
 viewer.tile.add = Añadir al lado
