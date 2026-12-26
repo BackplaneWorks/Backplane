@@ -22,6 +22,7 @@ pub mod google;
 pub mod migrate;
 pub mod voice;
 pub mod voice_mic;
+pub mod voice_up;
 pub mod attach;
 mod image_tokens;
 pub mod desk;
