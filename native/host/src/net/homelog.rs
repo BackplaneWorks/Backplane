@@ -275,7 +275,7 @@ pub async fn send(hub: &Arc<Hub>, link: &str, src: Arc<Lines>, fresh: bool, prog
 mod tests {
     use super::*;
     use crate::api::{FarRouter, Fut};
-    use std::sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Mutex};
+    use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, Mutex};
 
     async fn hub_at(home: &std::path::Path) -> Arc<Hub> {
         Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap()
@@ -307,8 +307,12 @@ mod tests {
     }
 
     /// Another hub in this process behind a bad connection: calls that never arrive, answers that never come back, any order, and restarts of the hub.
-    struct Bad { to: Mutex<Arc<Hub>>, calls: AtomicUsize, at_once: AtomicUsize, most: AtomicUsize, biggest: AtomicUsize, lost: AtomicUsize, every: usize, restart_at: Vec<usize>, spoil: bool }
-    impl Bad { fn to(h: &Arc<Hub>, every: usize, restart_at: Vec<usize>) -> Arc<Bad> { Arc::new(Bad { to: Mutex::new(h.clone()), calls: 0.into(), at_once: 0.into(), most: 0.into(), biggest: 0.into(), lost: 0.into(), every, restart_at, spoil: false }) } }
+    struct Bad { to: Mutex<Arc<Hub>>, calls: AtomicUsize, at_once: AtomicUsize, most: AtomicUsize, biggest: AtomicUsize, lost: AtomicUsize, every: usize, restart_at: Vec<usize>, spoil: bool,
+        /// Nobody is answered until `WINDOW` calls of the log are on the way at once: a sender that waits for an answer first never gets there. `late`: given up after `STUCK`.
+        hold: bool, held: Mutex<Option<Instant>>, late: AtomicBool }
+    /// Only a fault waits this long, however slow the box.
+    const STUCK: Duration = Duration::from_secs(60);
+    impl Bad { fn to(h: &Arc<Hub>, every: usize, restart_at: Vec<usize>) -> Arc<Bad> { Arc::new(Bad { to: Mutex::new(h.clone()), calls: 0.into(), at_once: 0.into(), most: 0.into(), biggest: 0.into(), lost: 0.into(), every, restart_at, spoil: false, hold: false, held: Mutex::new(None), late: false.into() }) } }
     struct Route(Arc<Bad>);
     /// One call on the way, until it is answered or its sender drops it (`send` drops those left when the other hub was restarted).
     struct OnWay<'a>(&'a AtomicUsize);
@@ -320,6 +324,10 @@ mod tests {
             Box::pin(async move {
                 let b = &self.0; let k = b.calls.fetch_add(1, SeqCst) + 1; b.biggest.fetch_max(json!({"id":0,"m":m,"p":p}).to_string().len(), SeqCst);
                 b.most.fetch_max(b.at_once.fetch_add(1, SeqCst) + 1, SeqCst); let _way = OnWay(&b.at_once);
+                if b.hold && p["n"].is_u64() {
+                    let from = *b.held.lock().unwrap().get_or_insert_with(Instant::now);
+                    while b.most.load(SeqCst) < WINDOW && !b.late.load(SeqCst) { if from.elapsed() > STUCK { b.late.store(true, SeqCst) } tokio::time::sleep(Duration::from_millis(5)).await }
+                }
                 tokio::time::sleep(Duration::from_millis((k as u64 * 7) % 23)).await; // any order
                 // restarted: what it held in memory is gone, its files are as they were
                 if b.restart_at.contains(&k) { let h = b.to.lock().unwrap().clone(); *h.home_move.intake.lock().await = None; *h.home_move.seen.lock().unwrap() = None; }
@@ -335,9 +343,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")] async fn a_log_arrives_whole_over_a_bad_connection_and_both_sides_agree() {
         let ls: Vec<String> = (0..6000).map(|i| ev(i, 40)).collect(); let (_a, a, src) = sender("hl-bad-a", &ls).await; let bh = crate::plat::tmp::dir("hl-bad-b"); let b = hub_at(&bh).await;
-        let bad = Bad::to(&b, 5, vec![6, 14, 21]); a.set_far_router(Arc::new(Route(bad.clone())));
+        let mut bad = Arc::try_unwrap(Bad::to(&b, 5, vec![6, 14, 21])).ok().unwrap(); bad.hold = true; let bad = Arc::new(bad); a.set_far_router(Arc::new(Route(bad.clone())));
         assert_eq!(send(&a, "B", src, false, None).await, Ok(ls.len()));
         assert_eq!(mine(&b), ls, "every line, in order, once, byte for byte"); assert!(bad.lost.load(SeqCst) >= 5, "calls and answers were lost");
+        assert!(!bad.late.load(SeqCst), "it waits for an answer before it sends the next ones: {} on the way", bad.most.load(SeqCst));
         assert!(bad.most.load(SeqCst) > 4 && bad.most.load(SeqCst) <= WINDOW, "several on the way, {}", bad.most.load(SeqCst)); assert!(bad.biggest.load(SeqCst) <= 256 << 10, "a far request's size: {}", bad.biggest.load(SeqCst));
     }
     #[tokio::test(flavor = "multi_thread")] async fn full_calls_carry_far_fewer_requests_than_lines_one_call_at_a_time() {
