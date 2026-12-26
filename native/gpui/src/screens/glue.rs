@@ -166,6 +166,17 @@ impl Backplane {
             self.input.update(cx, |i, cx| i.set_with_caret(d, caret, cx));
         }
     }
+    /// The hub holds the box's newer text and nothing else changed (`Event::DraftSeen`): kept in the picture, where the popup, the pills and a picked
+    /// row's completion compare it with the box. True when one of those is on screen and has to be drawn again.
+    pub(crate) fn draft_seen(&mut self, seen: crate::delta::DraftSeen, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = self.data.get_mut("thread").and_then(Value::as_object_mut).filter(|t| t.get("id") == Some(&seen.thread)) else { return false };
+        thread.insert("draft".into(), seen.draft);
+        if seen.caret.is_null() { thread.remove("draftCaret"); } else { thread.insert("draftCaret".into(), seen.caret); }
+        let rows = |k: &str| thread.get(k).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+        let drawn = rows("skills") || rows("draftRefs") || !self.screens.draft_skills.1.is_empty();
+        self.draft_from_hub(cx);
+        drawn
+    }
     /// Flush any coalesced pending draft immediately before sending a popup pick (`skill`) so the hub sees the latest text and caret.
     pub(crate) fn flush_pending_draft(&mut self) {
         if let Some((t, c)) = self.screens.pending_draft.take() {

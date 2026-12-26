@@ -243,6 +243,15 @@ impl Backplane {
                 // A shown view also acknowledges the connection. Handle both with one notification.
                 self.connection_status("Connected".into()); // i18n-ok: protocol status translated by trs when drawn
             },
+            // A typed letter the hub now holds. The key itself was drawn when it was pressed; the sidebar, the messages and the viewer are as they were.
+            Event::DraftSeen(seen,timing)=>{
+                let drawn=self.draft_seen(seen,cx);
+                if let Some((label,t0))=self.confirm.take(){self.m("input",serde_json::json!({"step":label,"ok":true,"latency_ms":(t0.elapsed().as_secs_f64()*1e6).round()/1e3,"source":"hub"}));}
+                self.timing=Some(timing);self.applied_at=Some(Instant::now());
+                if let Some((name,t0))=timed {perf::event(name,t0);}
+                if drawn {cx.notify();}
+                return;
+            },
             Event::Plot(b)=>self.plot_received(b,cx),
             Event::Answer(id,reply) if id>>48==0x6272=>{
                 if let Some((_,page))=&self.screens.browser { page.update(cx,|p,cx|p.context_answer(id,&reply,cx)); }
@@ -1370,6 +1379,8 @@ fn main()->anyhow::Result<()> {
 fn coalesce_events(events: Vec<Event>) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::with_capacity(events.len());
     for ev in events {
+        // a newer picture holds the newer draft too; a draft seen after a picture still has to be told
+        while matches!(ev, Event::Picture(..) | Event::DraftSeen(..)) && matches!(out.last(), Some(Event::DraftSeen(..))) { out.pop(); }
         if matches!(ev, Event::Picture(..)) && matches!(out.last(), Some(Event::Picture(..))) {
             *out.last_mut().unwrap() = ev;
         } else {
@@ -1748,6 +1759,11 @@ mod tests {
         assert!(matches!(&out[2], Event::Picture(v, _) if v["n"] == 5));
         assert!(matches!(&out[3], Event::Note(s) if s == "hi"));
         assert!(matches!(&out[4], Event::Picture(v, _) if v["n"] == 6));
+        let seen = |d: &str| Event::DraftSeen(crate::delta::DraftSeen { draft: serde_json::json!(d), ..Default::default() }, Timing::default());
+        let out = crate::coalesce_events(vec![pic(1), seen("a"), seen("ab"), pic(2), seen("abc"), seen("abcd")]);
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[0], Event::Picture(v, _) if v["n"] == 2));
+        assert!(matches!(&out[1], Event::DraftSeen(s, _) if s.draft == "abcd"));
     }
 }
 
