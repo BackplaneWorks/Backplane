@@ -312,6 +312,11 @@ impl Backplane {
         let Some((action, key, folded)) = fold_target(&self.data, self.screens.side_hover.as_deref(), self.project_page.as_deref(), &self.selected) else { return };
         if folded != fold { self.go(&action, key, cx); }
     }
+    /// The box a thread's title is typed in, while its row is being renamed.
+    fn title_box(&self, light: bool, t: &Value) -> Option<AnyElement> {
+        let id = string(t, "id");
+        crate::screens::siderow::renaming(&self.data, &id, "thread").then(|| crate::screens::siderow::field(light, &self.screens.fields, &id, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()))
+    }
     /// The sections' rows, in the hub's order (Bub is drawn above them by the window).
     pub(crate) fn section_rows(&self, cx: &mut Context<Self>, light: bool, tab: &str, searching: bool, rows: &mut Rows, ctl: &mut Vec<CtlEntry>) {
         let c = |n: &str| theme::color(light, n);
@@ -335,14 +340,15 @@ impl Backplane {
                         let running = s["id"] == "running";
                         // (a title being typed is kept: its box has the keys)
                         let h = if running || !t["label"].is_string() { line } else { crate::scale::tpx(crate::screens::siderow::inbox_height(t)) };
-                        if !(if crate::screens::siderow::renaming(&self.data, &string(t, "id"), "thread") { rows.keeps(h) } else { rows.wants(h) }) { continue }
+                        let title_box = self.title_box(light, t);
+                        if !(if title_box.is_some() { rows.keeps(h) } else { rows.wants(h) }) { continue }
                         let on_show = { let id = string(t, "id"); id.rsplit('|').next() == Some(self.selected.as_str()) && self.project_page.is_none() };
                         let t = &if running { running_row(t, on_show) } else { t.clone() };
                         if running {
                             let sub = if t["chat"] == true { String::new() } else { let s = string(t, "project"); if s.is_empty() { s } else { crate::streamer::project_shown(&s) } };
                             // (one dot colour in Running: every row there is at work, whether it works itself or watches what it started)
                             let mut r = running_row(t, false); r["status"] = serde_json::json!("active"); r["sideWidth"] = serde_json::json!(self.local.sidebar_px);
-                            rows.put(crate::screens::siderow::compact_row(cx, light, &r, &sub, on_show, ctl)); continue
+                            rows.put(crate::screens::siderow::compact_row(cx, light, &r, &sub, on_show, title_box, ctl)); continue
                         }
                         // no project name after the title: the sidebar is narrow and the title is what the person reads (sub " ": an Active-view row, so no tree chevron and no drag)
                         // a stop says so by its dot alone (the right column is the title's); an ask keeps its red word (approval, question)
@@ -371,12 +377,13 @@ impl Backplane {
                             for t in r["threads"].as_array().into_iter().flatten() { rows.add(line, || { let mut t = t.clone(); t["under"] = serde_json::json!(true); self.side_thread(cx, light, &t, &pid, "", false, ctl) }); }
                             continue
                         }
-                        if !rows.wants(line) { continue }
+                        let title_box = self.title_box(light, r);
+                        if !(if title_box.is_some() { rows.keeps(line) } else { rows.wants(line) }) { continue }
                         let sub = if r["chat"] == true { String::new() } else { let p = string(r, "project"); if p.is_empty() { p } else { crate::streamer::project_shown(&p) } };
                         // a snoozed thread: one line, its clock, and when it wakes ("in 1d")
                         let mut t = running_row(r, false); t["ago"] = serde_json::json!(wakes_in(&string(r, "ago"))); t["sideWidth"] = serde_json::json!(self.local.sidebar_px);
                         let on_show = { let id = string(r, "id"); id.rsplit('|').next() == Some(self.selected.as_str()) && self.project_page.is_none() };
-                        rows.put(crate::screens::siderow::compact_row(cx, light, &t, &sub, on_show, ctl));
+                        rows.put(crate::screens::siderow::compact_row(cx, light, &t, &sub, on_show, title_box, ctl));
                     }
                 }
                 // Reminders & tasks: what is coming up, each row drawn by screens/siderow.rs

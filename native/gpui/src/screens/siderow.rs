@@ -237,7 +237,8 @@ pub fn project_fits(title: &str, sub: &str, side: f32) -> bool {
     let (t, s) = (title.chars().count() as f32 * 7.8, sub.chars().count().min(9) as f32 * 6.6);
     t + s <= room
 }
-pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &str, selected: bool, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
+/// `title_box`: the row's thread is being renamed; its box (`field`) takes the whole text width, as in a two-line row, and the rest steps aside.
+pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &str, selected: bool, title_box: Option<AnyElement>, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
     let title = t["title"].as_str().unwrap_or("");
     let sub = if project_fits(title, sub, t["sideWidth"].as_f64().unwrap_or(264.) as f32) { sub.trim() } else { "" };
     let c = |n: &str| theme::color(light, n);
@@ -246,16 +247,17 @@ pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &st
     if !off { ctl.push(crate::script::CtlEntry { id: format!("thread:{raw}"), label: title.to_string(), ctl: crate::script::Ctl::Select(id.clone()) }); }
     let group = SharedString::from(format!("row-in-{id}"));
     let raise = c("raise");
-    crate::ui::with_rect(div().id(SharedString::from(format!("thread-in-{id}"))), move || format!("thread:{raw}"))
+    let row = crate::ui::with_rect(div().id(SharedString::from(format!("thread-in-{id}"))), move || format!("thread:{raw}"))
         .group(group.clone()).relative().flex().items_center().gap(px(8.)).pl(px(super::sidetabs::GUTTER - 2.)).pr(px(super::sidetabs::GUTTER)).h(crate::scale::tpx(super::sidetabs::ROW)).when(off, |d| d.opacity(0.55))
         .border_l_2().border_color(if selected { c("accent") } else { transparent_black().into() }).when(selected, |d| d.bg(raise)).cursor_pointer().hover(move |s| s.bg(raise))
         .when(!off, |d| d.on_mouse_down(MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
         .on_mouse_down(MouseButton::Right, { let row = t.clone(); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::thread_items(&row, ""); this.ctx_open(e.position, items, cx); }) })
-        .child(dot(light, t))
-        // the title has the row; its project is a short column at its end (whole or cut at the column, never mid-row), then its age
-        // the title has the row: its project takes only the room the title leaves (a column of 64 at most, cut at its end, gone before the
-        // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
-        .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.to_string()))
+        .child(dot(light, t));
+    if let Some(title_box) = title_box { return row.child(title_box).into_any_element() }
+    // the title has the row; its project is a short column at its end (whole or cut at the column, never mid-row), then its age
+    // the title has the row: its project takes only the room the title leaves (a column of 64 at most, cut at its end, gone before the
+    // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
+    row.child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.to_string()))
         .child(div().flex_1().min_w_0().flex().justify_end().group_hover(group.clone(), |s| s.min_w(px(40.)))
             .children((!sub.is_empty()).then(|| {
                 let proj_id = string(t, "projectId");
