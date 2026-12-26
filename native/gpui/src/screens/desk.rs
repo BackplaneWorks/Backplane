@@ -687,6 +687,9 @@ pub fn show(f: &Value) {
     let spec = spec_for(f, os);
     #[cfg(target_os = "linux")]
     let linux_wait = !over && spec.args.iter().any(|a| a == "--wait"); // i18n-ok: CLI flag
+    // `notify-send` cannot tell of a click: shown over the bus, or with it as before
+    #[cfg(target_os = "linux")]
+    let words = (!over && !linux_wait && !url.is_empty()).then(|| spec.args[spec.args.len() - 2..].to_vec()).map(|mut v| { let body = v.pop().unwrap_or_default(); (v.pop().unwrap_or_default(), body) });
     if os == "windows" && !over && !key.is_empty() {
         remember_shown(key.clone(), win_tag(&key));
     }
@@ -697,9 +700,9 @@ pub fn show(f: &Value) {
     }
     cmd.args(spec.args);
     #[cfg(target_os = "linux")]
-    if linux_wait {
+    if linux_wait || words.is_some() {
         use super::waiters::{show, Said};
-        show(cmd, move |said| match said {
+        show(cmd, words, move |said| match said {
             Said::Shown(id) => remember_shown(key.clone(), id),
             Said::Clicked if !url.is_empty() => crate::push_opened(url.clone()),
             Said::Clicked => {}
