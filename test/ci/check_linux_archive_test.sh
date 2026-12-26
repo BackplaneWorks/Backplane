@@ -16,14 +16,14 @@ const char *cef_api_hash(int version, int entry) { (void)version; (void)entry; r
 int cef_initialize(void *a, void *s, void *app, void *w) { (void)a; (void)s; (void)app; (void)w; return 1; }
 int cef_execute_process(void *a, void *app, void *w) { (void)a; (void)app; (void)w; return -1; }
 EOF
-cc -shared -fPIC -Wl,-soname,libcef.so "$T/libcef.c" -o "$T/libcef.so"
+cc -shared -fPIC -s -Wl,-soname,libcef.so "$T/libcef.c" -o "$T/libcef.so"
 
 # Shared library missing cef_initialize.
 cat > "$T/libcef_nosym.c" <<'EOF'
 const char *cef_api_hash(int version, int entry) { (void)version; (void)entry; return "test"; }
 int cef_execute_process(void *a, void *app, void *w) { (void)a; (void)app; (void)w; return -1; }
 EOF
-cc -shared -fPIC -Wl,-soname,libcef.so "$T/libcef_nosym.c" -o "$T/libcef_nosym.so"
+cc -shared -fPIC -s -Wl,-soname,libcef.so "$T/libcef_nosym.c" -o "$T/libcef_nosym.so"
 
 # Shared library with a missing transitive system dependency (simulates a minimal build container).
 cat > "$T/dep.c" <<'EOF'
@@ -36,7 +36,7 @@ int cef_initialize(void *a, void *s, void *app, void *w) { (void)a; (void)s; (vo
 int cef_execute_process(void *a, void *app, void *w) { (void)a; (void)app; (void)w; return -1; }
 EOF
 cc -shared -fPIC -Wl,-soname,libbp_missing_host_dep.so.99 "$T/dep.c" -o "$T/libbp_missing_host_dep.so.99"
-cc -shared -fPIC -Wl,-soname,libcef.so "$T/libcef_missdep.c" -L"$T" -l:libbp_missing_host_dep.so.99 -o "$T/libcef_missdep.so"
+cc -shared -fPIC -s -Wl,-soname,libcef.so "$T/libcef_missdep.c" -L"$T" -l:libbp_missing_host_dep.so.99 -o "$T/libcef_missdep.so"
 rm -f "$T/libbp_missing_host_dep.so.99"
 
 # Lazy-loaded client mimicking native/gpui/build.rs (cef_delayload) + viewers/cef.rs subprocess().
@@ -216,5 +216,30 @@ echo "$out" | grep -q "not the archive's own" || fail "missing external-libcef e
 make_archive "$T/badsym.tar.gz" "$T/gpui_badsym" "$T/libcef.so"
 if out=$(sh "$check" "$T/badsym.tar.gz" 2>&1); then fail "accepted lazy loader failing dlsym"; fi
 echo "$out" | grep -q 'failed' || fail "missing lazy-load failure error ($out)"
+
+# 10. Reject loose fonts and unstripped libraries, then stage the same files as a release.
+make_archive "$T/base.tar.gz" "$T/gpui_lazy" "$T/libcef.so"
+mkdir -p "$d/assets/fonts/noto-sans-cjk-jp" "$d/assets/fonts/jetbrains-mono"
+touch "$d/assets/fonts/noto-sans-cjk-jp/test.otf" "$d/assets/fonts/jetbrains-mono/test.ttf"
+echo notice > "$d/assets/fonts/noto-sans-cjk-jp/OFL.txt"
+cc -shared -fPIC -g "$T/libcef.c" -o "$d/libvk_swiftshader.so"
+cp "$d/libvk_swiftshader.so" "$d/libvulkan.so.1"
+tar -C "$d" -czf "$T/untrimmed.tar.gz" .
+if out=$(sh "$check" "$T/untrimmed.tar.gz" 2>&1); then fail "accepted untrimmed archive"; fi
+for reason in 'libvk_swiftshader.so is unstripped' 'libvulkan.so.1 is unstripped' test.otf test.ttf; do
+  echo "$out" | grep -Fq "$reason" || fail "missing $reason ($out)"
+done
+stage="$T/stage"
+"$here/scripts/cef-runtime-files.sh" "$d" "$stage" linux
+"$here/scripts/stage-assets.sh" "$d/assets" "$stage"
+[ -s "$stage/assets/fonts/noto-sans-cjk-jp/OFL.txt" ] || fail "dropped the font notice"
+[ -f "$d/assets/fonts/noto-sans-cjk-jp/test.otf" ] || fail "removed a source font"
+cp "$d/backplane-gpui" "$stage/"
+for lib in libvk_swiftshader.so libvulkan.so.1; do
+  [ -s "$stage/$lib" ] || fail "dropped $lib"
+  readelf -SW "$d/$lib" | grep -q '\.debug_info' || fail "stripped the source $lib"
+done
+tar -C "$stage" -czf "$T/trimmed.tar.gz" .
+out=$(sh "$check" "$T/trimmed.tar.gz" 2>&1) || fail "staged archive rejected: $out"
 
 echo "check_linux_archive_test: ok"
