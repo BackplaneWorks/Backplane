@@ -7308,3 +7308,4 @@ signin.checking = El inicio de sesión se completó. Ahora se está comprobando 
 signin.noanswer = La última comprobación no obtuvo respuesta. El inicio de sesión se conserva como estaba.
 # ---- accounts: the saved default for new threads names a sign-in before the last one (GPUI, iOS, Android) ----
 accounts.default.outdated = Los hilos nuevos no empiezan en esta cuenta: se ha vuelto a iniciar sesión en ella desde entonces.
+gpui.attach.going = Subiendo…

@@ -7308,3 +7308,4 @@ signin.checking = The sign-in went through. The account is being checked now; on
 signin.noanswer = The last check got no answer. The sign-in is kept as it was.
 # ---- accounts: the saved default for new threads names a sign-in before the last one (GPUI, iOS, Android) ----
 accounts.default.outdated = New threads do not start on this account: it was signed in again since.
+gpui.attach.going = Uploading…

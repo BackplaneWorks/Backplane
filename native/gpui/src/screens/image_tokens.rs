@@ -7,16 +7,27 @@ mod image_refs;
 pub use image_refs::references;
 
 pub type Receipts = Arc<Mutex<Vec<String>>>;
+/// A picture on its way to the hub: drawn above the composer until the hub lists it. `id`: its name in attach.rs `Previews` until it is
+/// uploaded, `path` after.
+pub struct Going { pub id: String, pub name: String, pub path: Option<String> }
 pub struct Batch {
     pub thread: String,
     pub at: usize,
     pub draft: String,
     pub paths: Receipts,
+    pub going: Arc<Mutex<Vec<Going>>>,
 }
 
 impl Batch {
     pub fn active(&self) -> bool {
         Arc::strong_count(&self.paths) > 1 || !self.paths.lock().unwrap().is_empty()
+    }
+
+    /// Its pictures the hub does not list yet: (the preview's name, the file's name). One removed again, once listed, does not come back.
+    pub fn going(&self) -> Vec<(String, String)> {
+        let paths = self.paths.lock().unwrap();
+        self.going.lock().unwrap().iter().filter(|g| g.path.as_ref().is_none_or(|p| paths.contains(p)))
+            .map(|g| (g.path.clone().unwrap_or_else(|| g.id.clone()), g.name.clone())).collect()
     }
 
     /// Keep an upload before text typed at its caret while waiting for the hub.
@@ -104,7 +115,7 @@ mod tests {
         let mut batches = vec![];
         for (at, path) in [(4, "first"), (draft.len(), "second")] {
             batches.push(Batch { thread: "t".into(), at, draft: draft.into(),
-                paths: Arc::new(Mutex::new(vec![path.to_owned()])) });
+                going: Default::default(), paths: Arc::new(Mutex::new(vec![path.to_owned()])) });
         }
         let thread = serde_json::json!({"attaching":[{"path":"note.pdf","image":false},
             {"path":"second","image":true},{"path":"first","image":true}]});

@@ -7331,3 +7331,4 @@ signin.checking = サインインは完了しました。いまアカウント�
 signin.noanswer = 前回の確認では応答がありませんでした。サインインはそのまま保持されています。
 # ---- accounts: the saved default for new threads names a sign-in before the last one (GPUI, iOS, Android) ----
 accounts.default.outdated = このアカウントは後からサインインし直されたため、新しいスレッドはこのアカウントでは開始されません。
+gpui.attach.going = アップロード中…
