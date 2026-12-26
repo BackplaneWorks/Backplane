@@ -7,6 +7,7 @@ pub mod attach;
 pub mod attach_http;
 pub(crate) mod room_images;
 pub mod blob;
+pub mod blobsmall;
 pub mod fm;
 mod editor;
 pub mod imgroutes;
