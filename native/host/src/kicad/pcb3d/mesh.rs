@@ -655,6 +655,12 @@ mod tests {
         Pad { shapes: vec![Shape::Circle { c: P2::new(x, y), r: d / 2.0, w: 0.0, fill: true }], layers: PadLayers { cu_top: true, cu_bottom: true, mask_top: true, mask_bottom: true },
             drill: drill.map(|w| Drill { c: P2::new(x, y), w, h: w, rot: 0.0, plated: true }), mask_margin: 0.0, reference: String::new() }
     }
+    /// The process's detail for this test alone, at its finest until the test sets another, and again at the end (a panic too). Every test that
+    /// comes to `geom::detail` other than by `layers` holds one: another test, or `layers` with a big board, may have it coarse at that moment.
+    /// Not held round `layers`, which takes the same lock and would wait for ever.
+    struct Turn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    impl Drop for Turn { fn drop(&mut self) { geom::set_detail(geom::TOL, 8) } }
+    fn turn() -> Turn { let t = Turn(DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner())); geom::set_detail(geom::TOL, 8); t }
     fn poly_area(n: usize, r: f64) -> f64 { n as f64 * r * r * (2.0 * std::f64::consts::PI / n as f64).sin() / 2.0 }
 
     /// Every detail meshed to its end and counted, the first that fits kept, else the last: what `ladder` must answer.
@@ -690,7 +696,7 @@ mod tests {
 
     #[test]
     fn the_detail_kept_is_the_first_that_fits_whatever_was_counted_before() {
-        let _turn = DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = turn();
         let (small, big) = (busy_board(4), busy_board(10));
         let mut plated = big.clone(); plated.stack.finish = Finish::Enig;
         let mut moved = big.clone(); moved.copper[0].1 = Shape::Seg { a: P2::new(2.0, 2.0), b: P2::new(3.5, 4.1), w: 0.25 };
@@ -712,13 +718,12 @@ mod tests {
                 steps.insert(want.iter().map(Layer::tris).sum::<usize>());
             }
         }
-        geom::set_detail(geom::TOL, 8);
         assert!(steps.len() > 9, "every detail and mask was kept once: {steps:?}");
     }
 
     #[test]
     fn a_detail_known_to_be_too_fine_is_not_meshed_again() {
-        let _turn = DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = turn();
         let mut b = busy_board(24);
         let c = all_counted(&b, usize::MAX).1;
         let most = c[2].min(c[1] - 1);
@@ -733,7 +738,6 @@ mod tests {
             b.copper[0].1 = Shape::Seg { a: P2::new(2.0, 2.0), b: P2::new(3.5, 4.1 + k as f64 * 0.01), w: 0.25 };
             meshed += ladder(&b, most, &mut known).1;
         }
-        geom::set_detail(geom::TOL, 8);
         let kept = c.iter().position(|&n| n <= most).unwrap();
         assert!(kept >= 2 && meshed <= saves * (6 + kept) + 5 * kept, "{meshed} pieces in {saves} saves, detail {kept} kept");
     }
@@ -746,7 +750,7 @@ mod tests {
         let ls = layers(&b);
         let t = heights(1.6, 0.035).0;
         let lam = layer(&ls, "laminate");
-        let hole = poly_area(geom::full_steps(1.0), 1.0);
+        let hole = { let _turn = turn(); poly_area(geom::full_steps(1.0), 1.0) };
         let slot = 3.0 * 1.0 + std::f64::consts::PI * 0.25; // chords of the caps: a little under
         let top = flat_area(lam, t as f32, true);
         assert!((200.0 - top - hole - slot).abs() < 0.05, "top {top}");
@@ -774,6 +778,7 @@ mod tests {
     fn track_minus_via_drill() {
         let mut b = board(20.0, 10.0);
         b.copper.push((Side::Top, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(12.0, 5.0), w: 0.4 }));
+        let alone = turn();
         let no_via = copper_shapes(&b, Side::Top, &[]);
         let full = geom::area(&no_via);
         assert!((full - (10.0 * 0.4 + poly_area(geom::full_steps(0.2), 0.2))).abs() < 0.01, "{full}");
@@ -782,6 +787,7 @@ mod tests {
         let ds = vec![geom::norm(geom::circle([7.0, 5.0], 0.05))];
         let cut = geom::area(&copper_shapes(&b, Side::Top, &ds));
         assert!((full - cut - poly_area(geom::full_steps(0.05), 0.05)).abs() < 1e-4, "{full} {cut}");
+        drop(alone); // `layers` takes the lock itself
         let ls = layers(&b);
         let cu = layer(&ls, "copper_top");
         let (t, c) = heights(1.6, 0.035);
@@ -790,6 +796,7 @@ mod tests {
 
     #[test]
     fn mask_openings_grow_and_shrink() {
+        let _turn = turn();
         let mut b = board(20.0, 10.0);
         let rect = Shape::Rect { c: P2::new(10.0, 5.0), w: 1.0, h: 1.0, rot: 0.0, r: 0.0, chamfer: 0.0, chamfer_corners: 0 };
         let mk = |m: f64| Pad { shapes: vec![rect.clone()], layers: PadLayers { cu_top: true, cu_bottom: false, mask_top: true, mask_bottom: false }, drill: None, mask_margin: m, reference: String::new() };
@@ -813,7 +820,7 @@ mod tests {
 
     #[test]
     fn outline_joins_out_of_order_with_an_arc() {
-        let _turn = DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = turn();
         // 10 x 10 with the top-right corner a quarter circle of radius 3, strokes shuffled, one reversed
         let r = 3.0;
         let c = (7.0, 3.0);
@@ -837,6 +844,7 @@ mod tests {
 
     #[test]
     fn outline_nests_cutouts_and_falls_back() {
+        let _turn = turn();
         let mut o = square(20.0, 20.0);
         o.push(Shape::Circle { c: P2::new(10.0, 10.0), r: 3.0, w: 0.05, fill: false });
         let (s, from) = outline(&Board { outline: o, ..Default::default() });
