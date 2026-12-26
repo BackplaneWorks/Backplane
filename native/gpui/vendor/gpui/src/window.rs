@@ -55,7 +55,7 @@ use uuid::Uuid;
 
 mod prompts;
 
-use crate::present::PresentRetry;
+use crate::present::{InputRate, PresentRetry};
 use crate::util::atomic_incr_if_not_zero;
 pub use prompts::*;
 
@@ -868,6 +868,7 @@ pub struct Window {
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
     present_retry: Rc<RefCell<PresentRetry>>,
+    input_rate: Rc<RefCell<InputRate>>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
@@ -998,6 +999,7 @@ impl Window {
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
         let present_retry = Rc::new(RefCell::new(PresentRetry::default()));
+        let input_rate = Rc::new(RefCell::new(InputRate::default()));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let last_input_timestamp = Rc::new(Cell::new(Instant::now()));
 
@@ -1068,7 +1070,8 @@ impl Window {
                 } else if must_present || keep_refresh_rate {
                     handle
                         .update(&mut cx, |_, window, cx| {
-                            if must_present || window.platform_window.repeats_presents() {
+                            let fast = || window.input_rate.borrow().is_fast(Instant::now());
+                            if must_present || window.platform_window.repeats_presents().now(fast) {
                                 // The initial draw during open_window may already be
                                 // current, with callbacks waiting for its first present.
                                 window.present();
@@ -1273,6 +1276,7 @@ impl Window {
             hovered,
             needs_present,
             present_retry,
+            input_rate,
             last_input_timestamp,
             refreshing: false,
             activation_observers: SubscriberSet::new(),
@@ -3859,6 +3863,11 @@ impl Window {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
             self.dispatch_key_event(any_key_event, cx);
+        }
+
+        // Backplane: only an input that changed the window counts towards a fast input
+        if self.invalidator.is_dirty() {
+            self.input_rate.borrow_mut().input(Instant::now());
         }
 
         DispatchEventResult {

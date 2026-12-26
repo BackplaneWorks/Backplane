@@ -3,7 +3,7 @@ use crate::{
     AnyWindowHandle, Bounds, Capslock, DisplayLink, ExternalPaths, FileDropEvent,
     ForegroundExecutor, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
+    PlatformInput, PlatformWindow, Point, PromptButton, PromptLevel, Repeats, RequestFrameOptions,
     SharedString, Size, SystemWindowTab, Timer, WindowAppearance, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowKind, WindowParams, dispatch_get_main_queue,
     dispatch_sys::dispatch_async_f, platform::PlatformInputHandler, point, px, size,
@@ -408,8 +408,8 @@ struct MacWindowState {
     native_view: NonNull<Object>,
     blurred_view: Option<id>,
     display_link: Option<DisplayLink>,
-    // Backplane: whether this window's screen has one fixed rate of 60 Hz or less, read by `read_screen_rate`
-    fixed_rate: bool,
+    // Backplane: what this window's screen needs, read by `read_screen_rate`
+    repeats: Repeats,
     // Backplane: the next refresh presents the picture even when nothing changed
     present_next: bool,
     renderer: renderer::Renderer,
@@ -493,19 +493,19 @@ impl MacWindowState {
         }
     }
 
-    /// Backplane: ask the screen the window is on now for its refresh rate. No screen, or a system that cannot say: not fixed.
+    /// Backplane: ask the screen the window is on now for its refresh rate. No screen, or a system that cannot say: upstream's repeats.
     fn read_screen_rate(&mut self) {
-        self.fixed_rate = unsafe {
+        self.repeats = unsafe {
             let screen = self.native_window.screen();
             let known: BOOL =
                 msg_send![screen, respondsToSelector: sel!(maximumRefreshInterval)];
             if screen == nil || known != YES {
-                false
+                Repeats::AfterEveryInput
             } else {
                 let max_fps: NSInteger = msg_send![screen, maximumFramesPerSecond];
                 let shortest: f64 = msg_send![screen, minimumRefreshInterval];
                 let longest: f64 = msg_send![screen, maximumRefreshInterval];
-                crate::screen_rate_is_fixed(max_fps as i64, shortest, longest)
+                crate::screen_repeats(max_fps as i64, shortest, longest, repeat_switch() == "2")
             }
         };
     }
@@ -727,7 +727,7 @@ impl MacWindow {
                 native_view: NonNull::new_unchecked(native_view),
                 blurred_view: None,
                 display_link: None,
-                fixed_rate: false,
+                repeats: Repeats::AfterEveryInput,
                 present_next: false,
                 renderer: renderer::new_renderer(
                     renderer_context,
@@ -1560,8 +1560,12 @@ impl PlatformWindow for MacWindow {
         this.renderer.draw(scene);
     }
 
-    fn repeats_presents(&self) -> bool {
-        !skip_repeats() || !self.0.lock().fixed_rate
+    fn repeats_presents(&self) -> Repeats {
+        if skip_repeats() {
+            self.0.lock().repeats
+        } else {
+            Repeats::AfterEveryInput
+        }
     }
 
     #[cfg(not(feature = "macos-blade"))]
@@ -2087,11 +2091,15 @@ extern "C" fn screens_changed(this: &Object, _: Sel, _: id) {
     lock.present_next = true;
 }
 
-/// Backplane: `BACKPLANE_GPUI_SKIP_REPEATS=0` presents as upstream does: the same picture again for a second after every input on every
-/// screen, a lost one not again.
+/// Backplane: `BACKPLANE_GPUI_SKIP_REPEATS`. `0`: present as upstream does, the same picture again for a second after every input on every
+/// screen, a lost one not again. `2`: a screen whose rate varies gets the repeats only after fast input too. Anything else: as shipped.
+fn repeat_switch() -> &'static str {
+    static SWITCH: OnceLock<String> = OnceLock::new();
+    SWITCH.get_or_init(|| std::env::var("BACKPLANE_GPUI_SKIP_REPEATS").unwrap_or_default())
+}
+
 fn skip_repeats() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BACKPLANE_GPUI_SKIP_REPEATS").as_deref() != Ok("0"))
+    repeat_switch() != "0"
 }
 
 /// Backplane: what a refresh asks for. `now`: present in any case.

@@ -601,9 +601,13 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draws_in_software(&self) -> bool {
         false
     }
-    /// Backplane: whether the same picture is presented again for a second after an input, so that this window's screen does not slow down.
-    fn repeats_presents(&self) -> bool {
-        !self.draws_in_software()
+    /// Backplane: when the same picture is presented again, so that this window's screen does not slow down.
+    fn repeats_presents(&self) -> crate::Repeats {
+        if self.draws_in_software() {
+            crate::Repeats::Never
+        } else {
+            crate::Repeats::AfterEveryInput
+        }
     }
     /// Backplane: whether a picture given to `draw` did not reach the screen, asked after each refresh. It is then presented again.
     /// It may be known only later (the graphics card reports it), so it is not `draw`'s answer. False where the platform cannot say.
