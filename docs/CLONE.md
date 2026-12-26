@@ -47,7 +47,9 @@ The clone is `git clone --progress` with `GIT_LFS_SKIP_SMUDGE=1`, then `git subm
 (`clone/subs.rs`). When a submodule cannot be fetched the others are taken one by one, also those inside another; the project is added, and a
 note names each one that is missing, why, and the command that gets it later. A server that sends nothing for 30 seconds is given up (http and
 https). Cancel in this step leaves nothing, as at any time before the project is added. A submodule's failure never asks for a sign-in and
-never starts the clone again over ssh; only the main repository's does.
+never starts the clone again; only the main repository's does. When the main repository came over https and has an ssh address too (`owner/repo`),
+submodules with a relative address (`../lib.git`) that were refused are asked for there: the clone and what follows its address are moved to ssh
+(`git submodule sync`), and back when none of them comes that way.
 
 A repository that uses LFS (`filter=lfs` in its
 `.gitattributes`, or a `.lfsconfig`) then gets `git lfs pull`, with its own progress, when git-lfs is installed; when it is not, the project

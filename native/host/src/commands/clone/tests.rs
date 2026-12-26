@@ -92,7 +92,7 @@ async fn a_hung_clone_is_cancelled_and_leaves_no_folder() {
 // ---- submodules ----
 
 type Asked = Arc<Mutex<Vec<String>>>;
-/// Bare repositories in `dir` as `/o/<name>.git` over plain http, as files (git fetches from any web server). `/deny/` answers 401, `/hang/` never answers, what is
+/// Bare repositories in `dir` as `/o/<name>.git` over plain http, as files (git fetches from any web server). `/deny/` and `/o/priv...` answer 401, `/hang/` never answers, what is
 /// not there 404. Every path asked for is kept.
 async fn web(dir: &Path) -> (u16, Asked) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = l.local_addr().unwrap().port();
@@ -104,7 +104,7 @@ async fn web(dir: &Path) -> (u16, Asked) {
         let q = String::from_utf8_lossy(&q).into_owned(); let p = q.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").trim_start_matches('/').to_string();
         a.lock().unwrap().push(p.clone());
         if p.starts_with("hang/") { tokio::time::sleep(std::time::Duration::from_secs(120)).await; return }
-        let (code, body) = if p.starts_with("deny/") { ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"", vec![]) } else { match std::fs::read(d.join(p.strip_prefix("o/").unwrap_or(&p))) { Ok(b) => ("200 OK", b), Err(_) => ("404 Not Found", vec![]) } };
+        let (code, body) = if p.starts_with("deny/") || p.starts_with("o/priv") { ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"", vec![]) } else { match std::fs::read(d.join(p.strip_prefix("o/").unwrap_or(&p))) { Ok(b) => ("200 OK", b), Err(_) => ("404 Not Found", vec![]) } };
         let _ = s.write_all(format!("HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await; let _ = s.write_all(&body).await;
     }); } });
     (port, asked)
@@ -190,6 +190,57 @@ async fn a_main_repository_that_is_refused_fails_as_before() {
     let _turn = parent_turn(); let h = hub("subs-main").await; let fx = crate::plat::tmp::dir("clone-subs-main"); let (port, _) = web(&fx).await;
     let dest = fx.join("x"); let j = clone_of(&h, format!("http://127.0.0.1:{port}/deny/x.git"), &dest).await;
     assert_eq!((j["state"].as_str(), j["auth"].as_bool()), (Some("failed"), Some(true)), "{j}"); assert!(!dest.exists() && no_stage(&dest));
+}
+
+/// A clone of a repository with more than one address, as `owner/repo` has.
+fn clone_from(h: &Arc<Hub>, urls: [String; 2], dest: &Path) -> String {
+    let id = new_id(); let r = Repo { urls: urls.to_vec(), origin: "127.0.0.1/o/main".into(), name: "main".into(), github: String::new() };
+    push(&mut JOBS.lock().unwrap(), Job { id: id.clone(), repo: shown(&r), origin: r.origin.clone(), dest: dest.to_string_lossy().into_owned(), dest_key: String::new(), name: "main".into(), state: State::Running, phase: String::new(), pct: None,
+        detail: String::new(), error: String::new(), auth: false, github: false, hold: false, notes: vec![], project: String::new(), thread: String::new(), started: 0, ended: 0, spec: json!({}), cancel: Default::default(), cancelled: Default::default() });
+    let (h, i, d) = (h.clone(), id.clone(), dest.to_path_buf()); tokio::spawn(async move { run(h, i, r, d, false, Start::default()).await }); id
+}
+/// `owner/repo` is tried over https, then ssh. A private submodule beside a public main repository (`../priv.git`) used to come that way, by a second
+/// clone of everything: it still does, without one.
+#[cfg(unix)] #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_submodule_beside_its_repository_comes_by_ssh_as_before() {
+    use crate::plat::fs::PermissionsExt;
+    struct Ssh; impl Drop for Ssh { fn drop(&mut self) { *TEST_SSH.lock().unwrap_or_else(|e| e.into_inner()) = None; } }
+    let _turn = parent_turn(); let h = hub("subs-ssh").await; let fx = crate::plat::tmp::dir("clone-subs-ssh"); let (port, asked) = web(&fx).await;
+    // the stand-in runs git's server in the folder of the repositories; it refuses, or never answers, what a file names
+    let ssh = fx.join("ssh"); let d = fx.display();
+    std::fs::write(&ssh, format!("#!/bin/sh\nfor c; do :; done; echo \"$c\" >> '{d}/log'\ncase \"$c\" in *\"$(cat '{d}/refuse')\"*) echo 'git@x: Permission denied (publickey).' >&2; exit 255;; esac\ncase \"$c\" in *\"$(cat '{d}/hang')\"*) exec sleep 60;; esac\ncd '{d}' && eval \"$(echo \"$c\" | sed \"s,'o/,',\")\"\n")).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _off = Ssh; *TEST_SSH.lock().unwrap() = Some(format!("'{}'", ssh.display()));
+    let (https, by_ssh) = (format!("http://127.0.0.1:{port}/o/"), "git@127.0.0.1:o/".to_string());
+    let (open, private) = (repo(&fx, "open", &[]), repo(&fx, "priv", &[]));
+    let rel = |p: &'static str, n: &str, c: &str| (p, format!("../{n}.git"), c.to_string());
+    let nest = repo(&fx, "nest", &[rel("in", "priv", &private)]);
+    repo(&fx, "main", &[rel("a", "priv", &private), rel("b", "open", &open), rel("n", "nest", &nest)]);
+    repo(&fx, "abs", &[("a", format!("{https}priv.git"), private.clone()), rel("b", "open", &open)]);
+    let set = |refuse: &str, hang: &str| { std::fs::write(fx.join("refuse"), refuse).unwrap(); std::fs::write(fx.join("hang"), hang).unwrap(); std::fs::write(fx.join("log"), "").unwrap(); asked.lock().unwrap().clear(); };
+    let log = || std::fs::read_to_string(fx.join("log")).unwrap(); let from = |n: &str| [format!("{https}{n}.git"), format!("{by_ssh}{n}.git")];
+    let there = |d: &Path| ["a", "b", "n/in"].map(|p| d.join(p).join("part.txt").is_file());
+    let urls = |d: &Path, a: &str| { assert_eq!(git(d, &["config", "remote.origin.url"]), format!("{a}main.git")); assert_eq!(git(d, &["config", "submodule.b.url"]), format!("{a}open.git")); assert_eq!(git(&d.join("b"), &["config", "remote.origin.url"]), format!("{a}open.git")); };
+    let once = || assert_eq!(asked.lock().unwrap().iter().filter(|p| p.ends_with("main.git/info/refs")).count(), 1, "the main repository is cloned once");
+
+    set("nothing", "nothing"); let dest = fx.join("came"); let j = until_over(&clone_from(&h, from("main"), &dest)).await;
+    assert_eq!((j["state"].as_str(), j["notes"].to_string().contains("submodule")), (Some("done"), false), "{j}"); assert_eq!(there(&dest), [true; 3]);
+    urls(&dest, &by_ssh); assert_eq!(git(&dest.join("a"), &["config", "remote.origin.url"]), format!("{by_ssh}priv.git")); assert_eq!(git(&dest.join("n/in"), &["config", "remote.origin.url"]), format!("{by_ssh}priv.git"));
+    once(); assert!(!log().contains("open"), "what is there is not fetched again: {}", log()); assert!(git(&dest, &["status", "--porcelain"]).is_empty());
+
+    // ssh lets this machine in nowhere: asked once. It lets it into the main repository only: asked, and everything is as it was
+    for (refuse, asks) in [("o/", 1), ("priv", 5)] {
+        set(refuse, "nothing"); let dest = fx.join(format!("no-{asks}")); let j = until_over(&clone_from(&h, from("main"), &dest)).await; let n = j["notes"].to_string();
+        assert_eq!(j["state"], "done", "{j}"); assert_eq!(there(&dest), [false, true, false]); assert!(n.contains("a (127.0.0.1 needs you to sign in") && n.contains("n/in (127.0.0.1 needs you to sign in"), "{n}");
+        urls(&dest, &https); once(); assert_eq!(log().lines().count(), asks, "{}", log()); assert!(git(&dest, &["status", "--porcelain"]).is_empty());
+    }
+    // an address of its own is never changed into another
+    set("nothing", "nothing"); let dest = fx.join("abs-out"); let j = until_over(&clone_from(&h, from("abs"), &dest)).await;
+    assert_eq!(j["state"], "done"); assert!(j["notes"].to_string().contains("a (127.0.0.1 needs"), "{j}"); assert!(log().is_empty(), "{}", log()); assert_eq!(git(&dest, &["config", "remote.origin.url"]), format!("{https}abs.git"));
+    // Cancel while ssh is asked
+    set("nothing", "priv"); let dest = fx.join("stopped"); let id = clone_from(&h, from("main"), &dest);
+    for _ in 0..1500 { if log().contains("priv") { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+    assert!(cancel(&id)); let j = until_over(&id).await; assert_eq!(j["state"], "cancelled", "{j}"); assert!(!dest.exists() && no_stage(&dest));
 }
 
 #[test] fn a_submodules_failure_is_said_without_its_address() {
