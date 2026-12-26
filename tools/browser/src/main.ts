@@ -20,6 +20,7 @@ import { cutOutline } from "./outline";
 import { decodePng } from "./png.ts";
 import { RECORDER_SCRIPT } from "./recorder.ts";
 import { resumePaused } from "./resume.ts";
+import { ShotFiles } from "./shotfile.ts";
 
 type Json = Record<string, any>;
 
@@ -90,6 +91,8 @@ export function safeOwner(name: string): string {
 function shotPath(name: string): string | null {
   return JPEG_DIR ? join(JPEG_DIR, safeOwner(name) + ".jpg") : null;
 }
+
+const shotFiles = new ShotFiles();
 
 type Shot = {
   cdp: CDPSession | null;
@@ -895,6 +898,10 @@ function clearShot(o: Owner): void {
   if (release) void release();
   if (o.shot.timer) clearTimeout(o.shot.timer);
   o.shot.timer = null;
+  // the frame on its way is not written any more, so the same one is new again; the file may be that of a page opened anew under this name
+  const path = shotPath(o.name);
+  if (path && (owners.get(o.name) ?? o) === o) shotFiles.drop(path);
+  o.shot.lastHash = 0n;
 }
 
 // a page that painted before its screencast began sends nothing until it
@@ -932,16 +939,20 @@ function writeShot(o: Owner): void {
   if (!jpg || !path) return;
   const hash = Bun.hash(jpg) as bigint;
   if (hash === o.shot.lastHash) return;
-  try {
-    const tmp = path + ".tmp";
-    writeFileSync(tmp, jpg);
-    renameSync(tmp, path);
-  } catch (e) {
-    log(`shot: ${e}`);
-    return;
-  }
   o.shot.lastHash = hash;
   o.shot.last = performance.now();
+  shotFiles.put(path, jpg, (error) => {
+    if (error) {
+      log(`shot: ${error}`);
+      if (o.shot.lastHash === hash) o.shot.lastHash = 0n;
+      return;
+    }
+    shotWritten(o, path);
+  });
+}
+
+// the frame is in its place: only now is it announced
+function shotWritten(o: Owner, path: string): void {
   o.shot.seq += 1;
   // every client gets a frame at most JPEG_FPS a second ("all"); the rest
   // only the clients showing the page
@@ -1011,10 +1022,11 @@ async function closeOwner(name: string): Promise<void> {
   o.recording = false;
   await stopShots(o);
   clearShot(o);
+  const path = shotPath(name);
+  const removed = path ? shotFiles.remove(path) : null;
   if (name === "") await stopScreencast();
   for (const t of [...o.tabs]) await closeTab(t).catch(() => {});
-  const path = shotPath(name);
-  if (path) rmSync(path, { force: true });
+  await removed;
 }
 
 const SNAPSHOT_SCRIPT = `(() => {
@@ -1726,6 +1738,7 @@ async function shutdown(exit: boolean): Promise<void> {
   frames.on = false;
   for (const o of owners.values()) clearShot(o);
   try { await stopEngine(); } catch {}
+  await shotFiles.end();
   if (!FRAMES_ARG) rmSync(FRAMES_PATH, { force: true });
   rmSync(FRAMES_PATH + ".tmp", { force: true });
   if (exit) process.exit(0);
