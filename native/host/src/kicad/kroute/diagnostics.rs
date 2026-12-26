@@ -26,7 +26,7 @@ pub(super) fn failure(
     net: &str,
     opts: &Opts,
     gr: &Grid,
-    cost: &Costs,
+    reached: impl Fn(usize) -> bool,
     own: &[usize],
     roots: &[usize],
     estimate: impl Fn(P) -> f32,
@@ -58,7 +58,7 @@ pub(super) fn failure(
             }
             frontier[lc] = true;
         } else {
-            if !cost.reached(lc) {
+            if !reached(lc) {
                 continue;
             }
             escaped |= !source;
