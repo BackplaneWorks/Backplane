@@ -21,7 +21,7 @@ export class ShotFiles {
   private at: Job | null = null;
   private work: Promise<void> | null = null;
   private ended = false;
-  constructor(private files: Files = DISK) {}
+  constructor(private files: Files = DISK, private log: (msg: string) => void = console.error) {}
 
   put(path: string, jpg: Uint8Array, told: Told): void {
     if (!this.ended) this.add({ path, jpg, told });
@@ -63,7 +63,8 @@ export class ShotFiles {
       if (job.jpg) error = await this.write(job, job.jpg);
       else await this.files.rm(job.path).catch(() => {});
       this.at = null;
-      if (!job.jpg || !job.dropped) job.told(error);
+      // one that throws must not end the line: no page would get a frame again
+      if (!job.jpg || !job.dropped) try { job.told(error); } catch (e) { this.log(`shot: ${e}`); }
     }
     this.work = null;
   }
