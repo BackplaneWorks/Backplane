@@ -65,7 +65,8 @@ makers have), and every part of a call that failed, gets the lookup above, alone
 stock, one part a call. `BACKPLANE_PARTS_BATCH=0` asks every part alone, its history right after it. Answers are cached 6 h (a failure 15 min), outlive a restart through the history's last sample, and are
 refreshed on that schedule while a BOM shows them. A 429 pauses every lookup for the `retry_after` it names (at least a minute, doubled
 for each limit in a row, at most 30 minutes; the key goes back to the head of the queue, never retried in a loop), and the BOM says
-"Stock check paused" (`paused`). A typed MPN is looked up once it is on the line, never per keystroke. `mgmt.bom.alts {project, fab, need}` → `{alternatives: [{fab, model, mfr, stock, class, price,
+"Stock check paused" (`paused`). A call is one `curl`: the MCP session is opened once per URL and kept for 30 minutes (`mcpx/health.rs`); a server
+that no longer knows it is asked once more on a new one, and nothing else is sent twice. A typed MPN is looked up once it is on the line, never per keystroke. `mgmt.bom.alts {project, fab, need}` → `{alternatives: [{fab, model, mfr, stock, class, price,
 package}]}` asks `jlc_find_alternatives` on demand.
 
 ## Lifecycle (`mgmt.life.<digest>`)

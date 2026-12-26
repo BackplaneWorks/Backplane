@@ -185,20 +185,64 @@ async fn http(s: &Resolved) -> Report {
     let e = r.error.clone(); digest(&mut r, &answers); if r.http_status == Some(401) { r.ok = false } if !e.is_empty() && !r.ok { r.error = e } r
 }
 
-/// One tool call on a streamable-HTTP server, as a client of its own (the hub's parts lookups, kicad/parts.rs): initialize, initialized,
-/// tools/call. The tool's result: its `structuredContent`, else its first text content parsed as JSON (or as a string). Err on a JSON-RPC
-/// error, an `isError` result, or the transport's.
+/// The MCP sessions `call_tool` goes on with: (URL, session id, when it was opened), oldest first. The id is empty for a server that gives
+/// none; what is kept is then only that initialize was done. One is kept once a call on it was answered.
+struct Sessions(Vec<(String, String, Instant)>);
+const SESSION_FOR: Duration = Duration::from_secs(30 * 60);
+const SESSION_URLS: usize = 8;
+impl Sessions {
+    fn get(&mut self, url: &str) -> Option<String> { self.0.retain(|x| x.2.elapsed() < SESSION_FOR); self.0.iter().find(|x| x.0 == url).map(|x| x.1.clone()) }
+    /// One already kept stays as old as it is.
+    fn keep(&mut self, url: &str, sid: &str) {
+        if self.get(url).as_deref() == Some(sid) { return }
+        self.0.retain(|x| x.0 != url); self.0.push((url.into(), sid.into(), Instant::now()));
+        if self.0.len() > SESSION_URLS { self.0.remove(0); }
+    }
+    /// This session is not used again; one another call opened meanwhile stays.
+    fn forget(&mut self, url: &str, sid: &str) { self.0.retain(|x| x.0 != url || x.1 != sid) }
+}
+static SESSIONS: std::sync::Mutex<Sessions> = std::sync::Mutex::new(Sessions(Vec::new()));
+fn sessions() -> std::sync::MutexGuard<'static, Sessions> { SESSIONS.lock().unwrap_or_else(|e| e.into_inner()) }
+/// The server refused the call because it does not know the session: 404, or a 400 that says so.
+fn session_unknown(code: u16, m: &[Value]) -> bool {
+    code == 404 || (code == 400 && m.iter().filter_map(|a| a["error"]["message"].as_str().or(a["error"].as_str())).any(|t| { let t = t.to_ascii_lowercase(); t.contains("session") || t.contains("not initialized") }))
+}
+/// initialize and initialized: the session id, "" when the server gives none.
+async fn open_session(s: &Resolved) -> Result<String, String> {
+    let (code, sid, _, m) = post(s, "", &init()).await?; if code == 429 { return Err(rate_limited(&m)) } if !(200..300).contains(&code) { return Err(call_http_err(code)) }
+    if let Some(e) = m.iter().find(|a| a["id"] == 1).and_then(|a| a.get("error")) { return Err(format!("initialize failed: {}", e["message"].as_str().unwrap_or(""))) }
+    let _ = post(s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+    Ok(sid)
+}
+
+/// One tool call on a streamable-HTTP server, as a client of its own (the hub's parts lookups, kicad/parts.rs): tools/call on the URL's kept
+/// session, after initialize and initialized when there is none. A server that no longer knows the kept session is asked once more on a new
+/// one; no other failure is sent again. The tool's result: its `structuredContent`, else its first text content parsed as JSON (or as a
+/// string). Err on a JSON-RPC error, an `isError` result, or the transport's.
 pub async fn call_tool(url: &str, tool: &str, args: &Value) -> Result<Value, String> {
     let s = Resolved { transport: "http".into(), url: url.into(), ..Default::default() };
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}});
     let go = async {
-        let (code, sid, _, m) = post(&s, "", &init()).await?; if code == 429 { return Err(rate_limited(&m)) } if !(200..300).contains(&code) { return Err(call_http_err(code)) }
-        if let Some(e) = m.iter().find(|a| a["id"] == 1).and_then(|a| a.get("error")) { return Err(format!("initialize failed: {}", e["message"].as_str().unwrap_or(""))) }
-        let _ = post(&s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
-        let (code, _, _, m) = post(&s, &sid, &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}})).await?;
-        if code == 429 { return Err(rate_limited(&m)) }
-        if !(200..300).contains(&code) { return Err(call_http_err(code)) }
-        let a = m.into_iter().find(|a| a["id"] == 2).ok_or("no answer to tools/call")?;
-        tool_result(&a)
+        let kept = sessions().get(url); let reused = kept.is_some();
+        let mut sid = match kept { Some(k) => k, None => open_session(&s).await? };
+        let mut got = post(&s, &sid, &call).await;
+        if reused && matches!(&got, Ok((code, _, _, m)) if session_unknown(*code, m)) {
+            sessions().forget(url, &sid);
+            sid = open_session(&s).await?;
+            got = post(&s, &sid, &call).await;
+        }
+        let r = match got {
+            Err(e) => Err(e),
+            Ok((429, _, _, m)) => return Err(rate_limited(&m)), // the session is as good as before
+            Ok((code, _, _, _)) if !(200..300).contains(&code) => Err(call_http_err(code)),
+            Ok((_, _, _, m)) => match m.into_iter().find(|a| a["id"] == 2) {
+                Some(a) if a.get("error").is_none() => { sessions().keep(url, &sid); return tool_result(&a) }
+                Some(a) => tool_result(&a),
+                None => Err("no answer to tools/call".into()),
+            },
+        };
+        sessions().forget(url, &sid); // whatever went wrong, the next call starts anew
+        r
     };
     match tokio::time::timeout(std::time::Duration::from_secs(45), go).await { Ok(r) => r, Err(_) => Err("no answer in 45 s".into()) }
 }
@@ -313,6 +357,82 @@ mod tests {
         let bad = check(&Resolved { transport: "stdio".into(), command: "sh".into(), args: vec!["-c".into(), "echo boom >&2; exit 3".into()], ..Default::default() }, 0).await;
         assert!(!bad.ok); assert!(bad.error.contains("code 3"), "{}", bad.error); assert_eq!(bad.stderr, "boom");
         let none = check(&Resolved { transport: "stdio".into(), command: "/nonexistent/x".into(), ..Default::default() }, 0).await; assert!(none.error.starts_with("could not start"));
+    }
+    /// A stand-in MCP server: what it was asked, the sessions it knows, and how it answers a call.
+    #[cfg(unix)] #[derive(Default)]
+    struct Mock { asked: Vec<(String, String)>, known: std::collections::HashSet<String>, given: usize, no_ids: bool, refuse: u16, call: Option<(u16, Value)>, slow: bool, drop_calls: bool }
+    #[cfg(unix)]
+    async fn mock(m: std::sync::Arc<std::sync::Mutex<Mock>>) -> String {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let url = format!("http://{}/mcp", l.local_addr().unwrap());
+        tokio::spawn(async move { while let Ok((c, _)) = l.accept().await { let m = m.clone(); tokio::spawn(async move {
+            let mut c = BufReader::new(c); let (mut n, mut sid) = (0, String::new());
+            loop { let mut h = String::new(); if c.read_line(&mut h).await.unwrap_or(0) == 0 { return } let h = h.trim_end();
+                if h.is_empty() { break }
+                if let Some((k, v)) = h.split_once(':') { if k.eq_ignore_ascii_case("content-length") { n = v.trim().parse().unwrap() } if k.eq_ignore_ascii_case("mcp-session-id") { sid = v.trim().into() } } }
+            let mut b = vec![0; n]; if c.read_exact(&mut b).await.is_err() { return }
+            let q: Value = serde_json::from_slice(&b).unwrap(); let what = q["method"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
+            let (code, give, body) = { let mut m = m.lock().unwrap(); m.asked.push((what.clone(), sid.clone()));
+                match what.as_str() {
+                    "initialize" => { m.given += 1; let id = if m.no_ids { String::new() } else { format!("s{}", m.given) }; m.known.insert(id.clone()); (200, id, json!({"jsonrpc":"2.0","id":1,"result":{}})) }
+                    "initialized" => (202, String::new(), Value::Null),
+                    _ if m.drop_calls => return,
+                    _ if m.refuse != 0 && !m.known.contains(&sid) => (m.refuse, String::new(), json!({"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: No valid session ID provided"}})),
+                    _ => { let (c, v) = m.call.clone().unwrap_or((200, json!({"result":{"structuredContent":{"on":sid}}}))); let mut v = v; v["jsonrpc"] = json!("2.0"); v["id"] = json!(2); (c, String::new(), v) }
+                } };
+            if m.lock().unwrap().slow { tokio::time::sleep(Duration::from_millis(150)).await }
+            let (give, body) = (if give.is_empty() { give } else { format!("Mcp-Session-Id: {give}\r\n") }, if body.is_null() { String::new() } else { body.to_string() });
+            let _ = c.get_mut().write_all(format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{give}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+        }); } });
+        url
+    }
+    #[cfg(unix)] fn asked(m: &std::sync::Mutex<Mock>) -> Vec<String> { std::mem::take(&mut m.lock().unwrap().asked).into_iter().map(|(w, s)| if s.is_empty() { w } else { format!("{w} {s}") }).collect() }
+    #[cfg(unix)] #[tokio::test] async fn a_second_tool_call_is_one_request_on_the_kept_session() {
+        let m = std::sync::Arc::new(std::sync::Mutex::new(Mock { refuse: 404, ..Default::default() })); let url = mock(m.clone()).await;
+        let go = || async { call_tool(&url, "t", &json!({})).await };
+        assert_eq!(go().await.unwrap()["on"], "s1"); assert_eq!(asked(&m), ["initialize", "initialized s1", "call s1"]);
+        assert_eq!(go().await.unwrap()["on"], "s1"); assert_eq!(asked(&m), ["call s1"]);
+        // the session forgotten (a server restarted, or its own time limit), told as 404 and as 400: a new one, the call once more
+        for (code, on) in [(404, "s2"), (400, "s3")] {
+            { let mut m = m.lock().unwrap(); m.known.clear(); m.refuse = code; }
+            let old = format!("call s{}", on[1..].parse::<usize>().unwrap() - 1);
+            assert_eq!(go().await.unwrap()["on"], on); assert_eq!(asked(&m), [old, "initialize".into(), format!("initialized {on}"), format!("call {on}")]);
+        }
+        // a 429 keeps its seconds and the session; an isError result keeps its words and the session
+        m.lock().unwrap().call = Some((429, json!({"error":{"message":"slow down","data":{"retry_after":17}}})));
+        assert_eq!(go().await.unwrap_err(), "429 retry_after=17"); assert_eq!(asked(&m), ["call s3"]);
+        m.lock().unwrap().call = Some((200, json!({"result":{"isError":true,"content":[{"type":"text","text":"no such part"}]}})));
+        assert_eq!(go().await.unwrap_err(), "no such part"); assert_eq!(asked(&m), ["call s3"]);
+        // any other refusal is not sent again, and the next call starts anew
+        for (code, body, why) in [(500, json!({}), "it answered HTTP 500"), (400, json!({"error":{"message":"bad arguments"}}), "it answered HTTP 400"), (200, json!({"error":{"message":"boom"}}), "boom")] {
+            m.lock().unwrap().call = None; go().await.unwrap(); asked(&m);
+            m.lock().unwrap().call = Some((code, body)); assert_eq!(go().await.unwrap_err(), why);
+            let a = asked(&m); assert_eq!(a.len(), 1, "{a:?}"); assert!(sessions().get(&url).is_none());
+        }
+        // nor is a call the server took and never answered
+        m.lock().unwrap().call = None; go().await.unwrap(); asked(&m);
+        m.lock().unwrap().drop_calls = true; assert!(go().await.is_err()); assert_eq!(asked(&m).len(), 1);
+        m.lock().unwrap().drop_calls = false; go().await.unwrap(); assert_eq!(asked(&m).len(), 3);
+    }
+    #[cfg(unix)] #[tokio::test] async fn a_server_without_session_ids_is_initialized_once() {
+        let m = std::sync::Arc::new(std::sync::Mutex::new(Mock { no_ids: true, ..Default::default() })); let url = mock(m.clone()).await;
+        for _ in 0..3 { assert_eq!(call_tool(&url, "t", &json!({})).await.unwrap()["on"], ""); }
+        assert_eq!(asked(&m), ["initialize", "initialized", "call", "call", "call"]);
+    }
+    #[cfg(unix)] #[tokio::test] async fn calls_at_the_same_moment_do_not_break_each_others_session() {
+        let m = std::sync::Arc::new(std::sync::Mutex::new(Mock { refuse: 404, slow: true, ..Default::default() })); let url = mock(m.clone()).await;
+        let six = || async { let v: Vec<_> = (0..6).map(|_| { let u = url.clone(); tokio::spawn(async move { call_tool(&u, "t", &json!({})).await }) }).collect(); for h in v { h.await.unwrap().unwrap(); } };
+        six().await; asked(&m); // none kept: each opens its own
+        six().await; let a = asked(&m); assert_eq!(a.len(), 6, "{a:?}"); // one kept: all on it
+        m.lock().unwrap().known.clear(); six().await; let a = asked(&m); // forgotten under all six
+        assert!((7..=12).contains(&a.iter().filter(|x| x.starts_with("call")).count()), "each sent once more at most: {a:?}");
+        six().await; assert_eq!(asked(&m).len(), 6);
+    }
+    #[test] fn kept_sessions_are_bounded() {
+        let mut k = Sessions(vec![]);
+        for i in 0..20 { k.keep(&format!("http://h/{i}"), "x"); assert!(k.0.len() <= SESSION_URLS); }
+        k.keep("http://h/19", "y"); k.forget("http://h/19", "x"); assert_eq!(k.get("http://h/19").as_deref(), Some("y"), "another call's newer session stays");
+        k.forget("http://h/19", "y"); assert!(k.get("http://h/19").is_none());
+        if let Some(old) = Instant::now().checked_sub(SESSION_FOR) { k.0.push(("http://h/old".into(), "x".into(), old)); k.keep("http://h/old", "x"); assert!(k.0.last().unwrap().2 > old); k.0.last_mut().unwrap().2 = old; assert!(k.get("http://h/old").is_none()); }
     }
     /// Drives `curl` against a local TCP mock for HTTP 401, SSE GET 401, SSE POST 401, and `call_tool` 401.
     #[cfg(unix)] #[tokio::test] async fn http_and_sse_401_report_accurate_hub_test_message() {
