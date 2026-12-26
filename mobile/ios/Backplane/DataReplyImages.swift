@@ -59,8 +59,7 @@ struct DPictureTask: ViewModifier {
         content.task(id: tries.key(id, connection)) {
             guard tries.due(id, connection) else { return }
             let ok = await ask()
-            guard !Task.isCancelled else { return }
-            tries.ended(id, on: connection, ok: ok)
+            tries.ended(id, on: connection, ok: ok, cancelled: Task.isCancelled)
         }
     }
 }
