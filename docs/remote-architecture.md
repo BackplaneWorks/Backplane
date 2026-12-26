@@ -403,6 +403,7 @@ flowchart LR
 2. **Pull / manifest sync (`kicad.manifest` + `kicad.blob`):**
    - Before opening a remote project in local KiCad, the local hub asks the remote owning hub for `kicad.manifest {project}` → `[{rel, sha256, bytes, mtime}]`.
    - Only files whose `sha256` is missing or different in `<home>/far-kicad/<link>/<project>/` are fetched (by hash over `/far/ws` or `/blob/<sha256>`), then written atomically and recorded as each file's `baseSha256`.
+   - Files up to 64 KB come many in one answer (`kicad.blobs`, `solidcraft.blobs`; up to 256 KB each). Larger ones, and all files of an owner that does not know that request, come alone. While it takes longer than 2 s the pane says how many files are here.
 3. **Locking (`lock_acquire` / `lock_release`):**
    - Opening for edit acquires the remote project's board/schematic lock on the owning hub (preventing concurrent agent `kicad_edit` writes while the person edits).
    - If another writer already holds the lock, the local copy opens read-only with a clear notice naming the lock holder (matching local Backplane behavior).

@@ -1982,7 +1982,20 @@ impl RpcHandler for EmbedRpc {
                             x.reason.clear();
                         });
                         publish(hub, &root).await;
-                        match super::remote::sync_pull(hub, link, proj_id, super::remote::PullMode::Merge).await {
+                        let telling = {
+                            let (hub, root) = (hub.clone(), root.clone());
+                            crate::files::mirrorfetch::tell(super::remote::cache_dir(&hub.cfg.home, link, proj_id), move |far| {
+                                let (hub, root) = (hub.clone(), root.clone());
+                                async move {
+                                    let Some((done, total)) = far else { return };
+                                    let still = with(&root, |x| { let still = x.state == "starting" && x.sync["state"] == "syncing"; if still { x.sync = json!({"state": "syncing", "done": done, "total": total}); } still });
+                                    if still { publish(&hub, &root).await; }
+                                }
+                            })
+                        };
+                        let pulled = super::remote::sync_pull(hub, link, proj_id, super::remote::PullMode::Merge).await;
+                        drop(telling);
+                        match pulled {
                             Ok(sync_res) => {
                                 let conflicts = sync_res["conflicts"].as_array().map_or(0, Vec::len);
                                 let sync_val = if conflicts > 0 {

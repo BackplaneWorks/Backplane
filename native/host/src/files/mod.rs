@@ -25,6 +25,7 @@ pub mod stepcap;
 pub mod hunks;
 pub mod codeview;
 pub mod snapshot;
+pub mod mirrorfetch;
 pub mod mirrorlist;
 pub mod syncsafe;
 pub mod reviewask;

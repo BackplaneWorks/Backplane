@@ -5826,6 +5826,7 @@ web.clone.no.folders = No folders here
 gpui.c.kicad.opening = Opening the {editor}: {job}… {secs} s
 gpui.c.kicad.openingbare = Opening the {editor}… {secs} s
 gpui.c.kicad.openfailed = The {editor} did not open
+mirror.fetch = Getting the files from the other machine: {done} of {of}
 mirror.short = {here} of {of} files here
 mirror.short.unknown = The first {here} files are here
 mirror.short.tip = This project has more files than are copied to this computer. Boards, schematics and parts come first. The other files are not gone: they are on the other machine.

@@ -5688,6 +5688,7 @@ web.clone.no.folders	No folders here	フォルダがありません	No hay carpe
 gpui.c.kicad.opening	Opening the {editor}: {job}… {secs} s	{editor}を開いています: {job}… {secs} 秒	Abriendo el {editor}: {job}… {secs} s
 gpui.c.kicad.openingbare	Opening the {editor}… {secs} s	{editor}を開いています… {secs} 秒	Abriendo el {editor}… {secs} s
 gpui.c.kicad.openfailed	The {editor} did not open	{editor}が開きませんでした	El {editor} no se abrió
+mirror.fetch	Getting the files from the other machine: {done} of {of}	もう一方のマシンからファイルを取得しています: {done} / {of}	Trayendo los archivos de la otra máquina: {done} de {of}
 mirror.short	{here} of {of} files here	{of}個中{here}個のファイルがここにあります	{here} de {of} archivos aquí
 mirror.short.unknown	The first {here} files are here	最初の{here}個のファイルがここにあります	Aquí están los primeros {here} archivos
 mirror.short.tip	This project has more files than are copied to this computer. Boards, schematics and parts come first. The other files are not gone: they are on the other machine.	このプロジェクトには、このコンピューターにコピーされる数より多くのファイルがあります。基板、回路図、部品を優先します。残りのファイルは失われておらず、もう一方のマシンにあります。	Este proyecto tiene más archivos de los que se copian a este equipo. Las placas, los esquemas y las piezas van primero. Los demás archivos no se han perdido: están en la otra máquina.
@@ -10727,6 +10728,9 @@ accounts.default.outdated	New threads do not start on this account: it was signe
 
     /// gpui.c.kicad.openfailed = The {editor} did not open
     static func gpui_c_kicad_openfailed(editor: String) -> String { f("gpui.c.kicad.openfailed", ["editor": editor]) }
+
+    /// mirror.fetch = Getting the files from the other machine: {done} of {of}
+    static func mirror_fetch(done: String, of: String) -> String { f("mirror.fetch", ["done": done, "of": of]) }
 
     /// mirror.short = {here} of {of} files here
     static func mirror_short(here: String, of: String) -> String { f("mirror.short", ["here": here, "of": of]) }

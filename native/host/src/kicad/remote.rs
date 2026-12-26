@@ -1,14 +1,14 @@
 //! Remote KiCad Access (docs/remote-architecture.md §10): local native KiCad wired to a remote project's design files.
 //!
 //! Architecture:
-//! - Owning remote hub serves `kicad.manifest`, `kicad.blob`, and `kicad.push` over the signed owner link (`/far/ws` / `/far/rpc`).
+//! - Owning remote hub serves `kicad.manifest`, `kicad.blobs`, `kicad.blob`, and `kicad.push` over the signed owner link (`/far/ws` / `/far/rpc`).
 //! - Local hub pulls only changed design files (`canonical::is_design`) into `<home>/far-kicad/<link>/<project>/`,
 //!   tracks each file's `baseSha256` in `.bp-sync.json`, opens local native KiCad on the synced folder at full native speed,
 //!   watches for local saves, and pushes changed files back with optimistic concurrency (`baseSha256` conflict detection).
 //! - Conflicts are never silently clobbered: the user chooses Reload remote copy (`kicad.remote.reload`) or
 //!   Save as labelled copy (`kicad.remote.push {copyLabel}`).
 use super::{canonical, open, project};
-use crate::files::{mirrorlist, syncsafe::{self, Decision}};
+use crate::files::{mirrorfetch, mirrorlist, syncsafe::{self, Decision}};
 use crate::{
     api::{Caller, Fut, RpcHandler},
     hub::Hub,
@@ -25,7 +25,6 @@ use std::{
     time::Duration,
 };
 
-const PULL_CONCURRENCY: usize = 6;
 /// Max file size fetched in a single `/far/ws` `kicad.blob` reply (~5.3 MiB base64, well under the 16 MiB reply cap).
 /// Larger files automatically use chunked `farblob::download`.
 const SINGLE_SHOT_PULL_MAX: u64 = 4 << 20;
@@ -83,7 +82,7 @@ const INLINE_MAX: usize = 180 << 10;
 const META_FILE: &str = ".bp-sync.json";
 
 pub use crate::files::mirrorlist::Entry as ManifestEntry;
-pub const LIST: mirrorlist::Kind = mirrorlist::Kind { name: "kicad", max: 2048, max_file: MAX_DESIGN_FILE, takes: is_syncable, hash: sha256_file_with_meta };
+pub const LIST: mirrorlist::Kind = mirrorlist::Kind { name: "kicad", max: 2048, max_file: MAX_DESIGN_FILE, whole: SINGLE_SHOT_PULL_MAX, takes: is_syncable, hash: sha256_file_with_meta };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConflictEntry {
@@ -245,6 +244,10 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let list = tokio::task::spawn_blocking(move || mirrorlist::answer(&r, &LIST, &p)).await;
             mirrorlist::reply(list)
         }
+        "kicad.blobs" => {
+            let p = p.clone();
+            mirrorlist::reply(tokio::task::spawn_blocking(move || mirrorfetch::answer(&root, &LIST, &p)).await)
+        }
         "kicad.blob" => {
             let rel = p["rel"].as_str().unwrap_or("").to_string();
             if !is_syncable(&rel) {
@@ -401,38 +404,6 @@ pub enum Pull {
     Discard,
 }
 
-/// One remote file into the mirror (by hash, checked). Files up to [`SINGLE_SHOT_PULL_MAX`] are fetched in a
-/// single `/far/ws` round-trip (eliminating 12+ serial 128 KiB piece hops for typical PCBs/schematics), falling
-/// back transparently to chunked `farblob::download` for larger files or errors.
-/// The folder is not flushed here: the caller does that once for all files, before it saves the record.
-/// `held` is asked when the bytes are here, right before the file is replaced: true leaves the file as it is, and the answer is Ok(false).
-async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &ManifestEntry, local_path: &Path, held: impl Fn() -> bool) -> Result<bool, String> {
-    let p = json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256});
-    let bytes = if entry.bytes <= SINGLE_SHOT_PULL_MAX {
-        match crate::net::farblob::ask(hub, link, "kicad.blob", &p).await {
-            Ok(r) => {
-                let raw = base64::engine::general_purpose::STANDARD
-                    .decode(r["data"].as_str().unwrap_or(""))
-                    .map_err(|e| format!("fetch {}: {e}", entry.rel))?;
-                if sha256_bytes(&raw) != entry.sha256 {
-                    return Err(format!("fetch {}: file changed during sync", entry.rel));
-                }
-                raw
-            }
-            Err(_) => crate::net::farblob::download(hub, link, "kicad.blob", &p, &entry.sha256, entry.bytes)
-                .await
-                .map_err(|e| format!("fetch {}: {e}", entry.rel))?,
-        }
-    } else {
-        crate::net::farblob::download(hub, link, "kicad.blob", &p, &entry.sha256, entry.bytes)
-            .await
-            .map_err(|e| format!("fetch {}: {e}", entry.rel))?
-    };
-    if held() { return Ok(false) }
-    syncsafe::write_unflushed(local_path, &bytes).map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
 /// The documents with unsaved edits in an attached KiCad, asked for each time they matter: a pull can take seconds, and an edit can begin in it.
 pub type Unsaved = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
@@ -572,38 +543,46 @@ pub async fn sync_pull_with_unsaved(
         }
     }
     if !to_fetch.is_empty() {
-        let sem = Arc::new(tokio::sync::Semaphore::new(PULL_CONCURRENCY));
+        let count = mirrorfetch::Count::new(&dir, to_fetch.len());
+        let mut come = mirrorfetch::bring(hub, &LIST, link, project_id, to_fetch);
+        let turns = Arc::new(tokio::sync::Semaphore::new(mirrorfetch::WRITES));
         let mut js = tokio::task::JoinSet::new();
-        for entry in to_fetch {
-            let sem = sem.clone();
-            let hub = hub.clone();
-            let link = link.to_string();
-            let project_id = project_id.to_string();
-            let dst = dir.join(&entry.rel);
-            let (touched, base) = (touched.clone(), meta.bases.get(&entry.rel).cloned());
-            js.spawn(async move {
-                let _p = sem.acquire_owned().await.map_err(|e| e.to_string())?;
-                let replaced = fetch_into(&hub, &link, &project_id, &entry, &dst, || touched(&entry.rel, base.as_ref())).await?;
-                Ok::<(String, String, bool), String>((entry.rel, entry.sha256, replaced))
-            });
-        }
         let mut first_err: Option<String> = None;
-        while let Some(res) = js.join_next().await {
-            match res {
-                Ok(Ok((rel, _, false))) => conflicts.push(conflict(&rel, &meta)),
-                Ok(Ok((rel, sha, true))) => {
-                    meta.bases.insert(rel, sha);
-                    pulled += 1;
-                }
-                Ok(Err(e)) => {
-                    if first_err.is_none() { first_err = Some(e); }
-                }
-                Err(e) => {
-                    if first_err.is_none() { first_err = Some(e.to_string()); }
-                }
+        loop {
+            // what is written is recorded while the next files come
+            let written = tokio::select! {
+                got = come.recv() => match got {
+                    Some(Ok(got)) => {
+                        let taken = Arc::new(got.taken);
+                        for (entry, bytes) in got.files {
+                            let (turns, taken, dst) = (turns.clone(), taken.clone(), dir.join(&entry.rel));
+                            let (touched, base) = (touched.clone(), meta.bases.get(&entry.rel).cloned());
+                            js.spawn(async move {
+                                let _turn = turns.acquire_owned().await.map_err(|e| e.to_string())?;
+                                tokio::task::spawn_blocking(move || {
+                                    let _taken = taken;
+                                    // asked when the bytes are here, right before the file is replaced
+                                    if touched(&entry.rel, base.as_ref()) { return Ok((entry.rel, None)) }
+                                    // (the folder is flushed once for all files, before the record is saved)
+                                    syncsafe::write_unflushed(&dst, &bytes).map_err(|e| e.to_string())?;
+                                    Ok((entry.rel, Some(entry.sha256)))
+                                }).await.map_err(|e| e.to_string())?
+                            });
+                        }
+                        continue
+                    }
+                    Some(Err(e)) => { first_err.get_or_insert(e); continue }
+                    None => match js.join_next().await { Some(w) => w, None => break },
+                },
+                Some(w) = js.join_next() => w,
+            };
+            match written.map_err(|e| e.to_string()).and_then(|w: Result<(String, Option<String>), String>| w) {
+                Ok((rel, None)) => { count.add(1); conflicts.push(conflict(&rel, &meta)) }
+                Ok((rel, Some(sha))) => { count.add(1); meta.bases.insert(rel, sha); pulled += 1; }
+                Err(e) => { first_err.get_or_insert(e); }
             }
         }
-        if let Some(e) = first_err {
+        if let Some(e) = first_err.or(count.whole().err()) {
             meta.incoming.retain(|rel, sha| meta.bases.get(rel) != sha.as_ref());
             // what was fetched before the failure is recorded, or the next pull would take those files for local edits
             match folders.flush().await { Ok(()) => { let _ = save_meta(&dir, &meta); } Err(why) => eprintln!("kicad: the record of a pull was not saved: {why}") }

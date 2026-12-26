@@ -6,7 +6,7 @@
 use super::{embed, kserve as ks, open, project, remote};
 use crate::{
     api::{Caller, Fut, RpcHandler},
-    files::{mirrorlist, syncsafe},
+    files::{mirrorfetch, mirrorlist, syncsafe},
     hub::Hub,
     net::{botnet, farwatch},
 };
@@ -493,6 +493,19 @@ pub async fn prepare_attach(
             .active
             .get(&norm_key(p))
             .is_some_and(|a| a.locked && !a.holder.is_empty())
+    });
+    // no KiCad here yet: the pane, which knows the project only by this name, says how far a long pull is
+    let far = format!("{}~{}", target.link, target.project_id);
+    let shown = cached_pro.as_deref().is_some_and(|p| state_lock().active.contains_key(&norm_key(p)));
+    let _telling = (!shown).then(|| {
+        let hub = hub.clone();
+        mirrorfetch::tell(dir.clone(), move |n| {
+            let (hub, far) = (hub.clone(), far.clone());
+            async move {
+                let v = n.map_or(String::new(), |(done, total)| json!({"project": far, "state": "starting", "sync": {"state": "syncing", "done": done, "total": total}}).to_string());
+                hub.set_info(&embed::info_key(&far), &v).await;
+            }
+        })
     });
     let (sync_res, pre_lock) = if already_locked {
         let r = remote::sync_pull_with_unsaved(
@@ -1631,6 +1644,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn more_files_than_a_list_holds_at_an_owner_of_before() { over_the_limit(true).await }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn small_files_come_together() {
+        let rig = TwoHubRig::new("rembed-many", "p-many").await;
+        mirrorfetch::tests::small_files_come_together(&rig.b_hub.cfg.home, &rig.proj, &rig.mirror_dir, &remote::LIST, "kicad_mod", || remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge)).await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pull_killed_at_any_step_makes_no_conflict_and_sends_nothing_back() {
