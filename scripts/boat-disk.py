@@ -275,6 +275,9 @@ def main(argv):
     if lanes and (not os.path.isdir(lanes) or lanes in ("/", home)):
         print("boat-disk: no lanes dir %r" % opts["--lanes"], file=sys.stderr)
         return 2
+    if argv[0] == "guard" and not lanes and "--home" not in argv and not os.path.isdir(os.path.join(home, "ws", "src")):
+        print("boat-disk: refused, nothing touched: guard deletes build output and compiler cache in the home, and this is no Boat build box (no ~/ws/src); --home or --lanes names another place", file=sys.stderr)
+        return 2
     if argv[0] == "report":
         report(home, opts["--cap-gb"], lanes)
     else:
