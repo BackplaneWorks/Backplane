@@ -152,13 +152,17 @@ pub fn background_qos(kind: Kind) -> bool {
 }
 /// Kinds whose process trees get conservative default build parallelism (`CMAKE_BUILD_PARALLEL_LEVEL`,
 /// `CARGO_BUILD_JOBS`) when not already set in the environment, so concurrent agent C++/Rust builds
-/// never spawn `nproc` compiler processes simultaneously and exhaust RAM.
+/// don't each start `nproc` compilers and exhaust RAM. Only `cargo` and `cmake --build` read these:
+/// `ninja` called directly still uses every CPU.
 /// `Kind::Terminal` (the user's own interactive shell) and `Kind::Local`/`Kind::Browser`/`Kind::Net` are untouched.
 pub fn cap_build_parallelism(kind: Kind) -> bool {
     matches!(kind, Kind::Agent | Kind::PersonTurn | Kind::Shell)
 }
-/// Default build parallelism for an agent/shell child, scaled to machine RAM (~6 GiB budget per job so
-/// 2-3 concurrent C++/Rust builds stay under the cgroup memory cap) and half of logical CPUs, clamped to `1..=12`.
+/// Default build parallelism for an agent/shell child: one job per 6 GiB of machine RAM and at most half of
+/// the logical CPUs, clamped to `1..=12`. This lowers the risk of hitting the cgroup memory cap; it does not
+/// rule it out. Measured under the caps of a 16 GiB machine (2 jobs): three heavy Rust builds at once lost
+/// nothing, three heavy C++ builds (0.9-1.5 GB a compiler) lost 1-3 compilers in every round, and 3 jobs
+/// lost more. Measure like that before raising it.
 pub fn default_build_jobs_for(total_ram: Option<u64>, cpus: usize) -> usize {
     const GIB: u64 = 1 << 30;
     let by_cpu = (cpus / 2).max(1);
