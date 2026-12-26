@@ -626,7 +626,7 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, NextThread, |this: &mut Backplane, _, cx: &mut Context<Backplane>| { let n = neighbour(&this.data, &this.selected, true); this.key_go(n, cx) });
     let el = on!(el, GoBack, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.nav_step(false, cx) });
     let el = on!(el, GoForward, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.nav_step(true, cx) });
-    let el = on!(el, CloseWindow, |this: &mut Backplane, _: &mut Window, _: &mut Context<Backplane>| this.close_window()); // Cmd+W (#1198): the red button's path
+    let el = on!(el, CloseWindow, |this: &mut Backplane, _: &mut Window, cx: &mut Context<Backplane>| this.close_window(cx)); // Cmd+W (#1198): the red button's path
     let el = on!(el, AlwaysOn, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.voice_always_toggle(cx));
     let el = on!(el, UberChat, |this: &mut Backplane, _, cx: &mut Context<Backplane>| {
         let id = this.data["bots"].as_array().into_iter().flatten().find(|b| b["uber"].as_bool().unwrap_or(false)).map(|b| crate::string(b, "id"));

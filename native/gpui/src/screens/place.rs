@@ -144,15 +144,22 @@ pub fn note_view(target: &Value, session: &Value) { if let Some(w) = WRITER.get(
 }
 #[cfg(not(unix))] fn on_term() {}
 
-/// The window's half: look at the scroll and sidebar now and then, save on quit, and quit on SIGTERM.
+/// The window's half: look at the scroll and sidebar now and then, save on quit, and quit on SIGTERM (after the question about unsaved
+/// KiCad work, when there is some: a second TERM then ends it at once).
 pub fn watch(cx: &mut Context<Backplane>) {
     if WRITER.get().is_none() { return; }
     on_term();
     cx.on_app_quit(|this, _| { this.place_note(); if let Some(w) = WRITER.get() { w.flush(); } async {} }).detach();
-    cx.spawn(async move |weak, cx| loop {
-        cx.background_executor().timer(LOOK).await;
-        if weak.update(cx, |this, _| this.place_note()).is_err() { break; }
-        if TERM.load(Ordering::SeqCst) { let _ = cx.update(|cx| cx.quit()); break; }
+    cx.spawn(async move |weak, cx| {
+        let mut asked = false;
+        loop {
+            cx.background_executor().timer(LOOK).await;
+            if weak.update(cx, |this, _| this.place_note()).is_err() { break; }
+            if TERM.swap(false, Ordering::SeqCst) {
+                if cx.update(|cx| { let free = crate::closing::free(cx, |cx| cx.quit()); if free { cx.quit() } free }).unwrap_or(true) { break; }
+                asked = true;
+            } else if asked && !crate::closing::asking() { on_term(); asked = false; } // they stayed: the next one asks again
+        }
     }).detach();
 }
 

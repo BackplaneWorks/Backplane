@@ -153,9 +153,9 @@ class Hub:
         self.stop()
         sys.exit(f"the hub did not start: {(out / 'hub.log').read_text(encoding='utf-8', errors='replace')[-1500:]}")
 
-    def edit(self, i, path, *ops):
+    def edit(self, i, path, *ops, **more):
         """The answer's text as JSON, or {"error": why}."""
-        r = subprocess.run([self.bun, self.out / "call.mjs", str(self.port), self.home, f"t{i}", self.out / "said.log", json.dumps({"path": str(path), "check": False, "ops": ops})],
+        r = subprocess.run([self.bun, self.out / "call.mjs", str(self.port), self.home, f"t{i}", self.out / "said.log", json.dumps({"path": str(path), "check": False, "ops": ops, **more})],
                            capture_output=True, encoding="utf-8", timeout=110)
         if not r.stdout.strip():
             return {"error": r.stderr[-300:]}
