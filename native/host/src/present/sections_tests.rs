@@ -872,6 +872,159 @@ fn proj_facts_cache_and_lazy_hydrate_parity_all_modes() {
 }
 
 #[test]
+fn proj_row_cache_multi_hub_no_thrash_and_parity() {
+    let _guard = proj_row_cache_test_lock();
+    clear_proj_row_cache();
+    set_proj_row_cache_disabled(false);
+
+    let mut s = State::new();
+    s.lean = true;
+    for pi in 0..12 {
+        let pid = format!("p{pi:02}");
+        assert!(s.apply(&pc(&pid, &format!("Proj {pi:02}"), &format!("/w/p{pi:02}"), NOW - 10_000 - pi as u64 * 100)));
+        for ti in 0..20 {
+            let tid = format!("t_{pi:02}_{ti:02}");
+            let at = NOW - 500 - (pi as u64) * 10 - ti as u64;
+            assert!(s.apply(&tc(&tid, &pid, at)));
+            if ti == 0 && pi < 6 {
+                assert!(s.apply(&turn(&tid, "running", at + 1)));
+            } else {
+                assert!(s.apply(&turn(&tid, "completed", at + 1)));
+                assert!(s.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 2})));
+            }
+        }
+    }
+    s.rebuild_pebble_index();
+    let init_merged = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &s, &[]);
+    let open = HashSet::from(["sec:all".to_string(), "sec:quiet".to_string()]);
+    let c_data = Ctx { hub: "", now: NOW, query: "", open: &open, selected: "" };
+    let c_rpc = Ctx { hub: "local", now: NOW, query: "", open: &open, selected: "t_00_00" };
+
+    // Interleave data.sidebar.sections (hub="") and rpc.view.update (hub="local") 3 times each
+    // (1st arms scope, 2nd populates, 3rd hits). Neither must evict the other.
+    for _ in 0..3 {
+        let (mut r1, d1) = cm.hydrate_lazy(&s, &[]);
+        let (sec1, _, _, _, _) = build_and_jump_cached_with_page_lazy(&s, &mut r1, LazySource { cm: &cm, deferred: &d1 }, &Value::Null, &c_data, Some(Value::Null), Some(Value::Null), None, None);
+        let (mut r2, d2) = cm.hydrate_lazy(&s, &[]);
+        let (sec2, _, _, _, _) = build_and_jump_cached_with_page_lazy(&s, &mut r2, LazySource { cm: &cm, deferred: &d2 }, &Value::Null, &c_rpc, Some(Value::Null), Some(Value::Null), None, None);
+
+        // Exact parity against uncached fresh path
+        set_proj_row_cache_disabled(true);
+        let fresh_rows = cm.hydrate(&s, &[]);
+        let (ref1, _, _, _, _) = build_and_jump_cached_with_page(&s, &fresh_rows, &Value::Null, &c_data, Some(Value::Null), Some(Value::Null), None, None);
+        let (ref2, _, _, _, _) = build_and_jump_cached_with_page(&s, &fresh_rows, &Value::Null, &c_rpc, Some(Value::Null), Some(Value::Null), None, None);
+        set_proj_row_cache_disabled(false);
+        assert_eq!(sec1, ref1, "hub=\"\" cached lazy output must match uncached reference");
+        assert_eq!(sec2, ref2, "hub=\"local\" cached lazy output must match uncached reference");
+    }
+
+    // Both scopes for this State must be resident and populated simultaneously in proj_row_cache()
+    {
+        let g = proj_row_cache().lock().unwrap();
+        let mine: Vec<_> = g.iter().filter(|sc| sc.key.state_id == s.state_id.0).collect();
+        assert_eq!(mine.len(), 2, "both hub=\"\" and hub=\"local\" scopes must stay resident");
+        assert!(mine.iter().any(|sc| sc.key.hub.is_empty() && !sc.rows.is_empty()), "hub=\"\" scope must be populated");
+        assert!(mine.iter().any(|sc| sc.key.hub == "local" && !sc.rows.is_empty()), "hub=\"local\" scope must be populated");
+    }
+
+    // release_hot_proj_row_cache() clears all scopes for idle RSS
+    release_hot_proj_row_cache();
+    assert!(proj_row_cache().lock().unwrap().is_empty(), "release_hot_proj_row_cache must empty all scopes");
+    clear_proj_row_cache();
+}
+
+#[test]
+#[ignore]
+fn perf_bench_hub_interleave_and_nonproj_churn() {
+    let _guard = proj_row_cache_test_lock();
+    clear_proj_row_cache();
+    set_proj_row_cache_disabled(false);
+
+    let mut st = State::new();
+    st.lean = true;
+    let now = NOW;
+    for pi in 0..111usize {
+        let pid = format!("p{pi:03}");
+        let created = now - (pi as u64 + 1) * 86400 * 2;
+        assert!(st.apply(&pc(&pid, &format!("Proj {pi:03}"), &format!("/w/org/p{pi:03}"), created)));
+        let n_th = if pi == 0 { 800 } else if pi < 8 { 200 } else { 15 };
+        for ti in 0..n_th {
+            let tid = format!("t_{pi:03}_{ti:04}");
+            let at = now.saturating_sub(if pi < 8 && ti < 3 { (ti as u64 + 1) * 60 } else { 20 * 86400 + ti as u64 * 30 });
+            assert!(st.apply(&tc(&tid, &pid, at)));
+            if pi == 0 && ti == 0 {
+                assert!(st.apply(&turn(&tid, "running", at + 5)));
+            } else {
+                assert!(st.apply(&turn(&tid, "completed", at + 5)));
+                assert!(st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 10})));
+            }
+        }
+    }
+    // Add bot + scratch + mail-run threads with project == ""
+    assert!(st.apply(&json!({"$":"ThreadCreated","id":"tb_bot","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 100})));
+    assert!(st.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb_bot","look":0,"persona":"","at":now - 100})));
+    assert!(st.apply(&json!({"$":"ThreadCreated","id":"mailcoord-b1-1","project":"","title":"Mail","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now - 90})));
+    st.rebuild_pebble_index();
+
+    let init_merged = merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &st, &[]);
+    let open = HashSet::from(["sec:all".to_string()]);
+    let c_data = Ctx { hub: "", now, query: "", open: &open, selected: "" };
+    let c_rpc = Ctx { hub: "local", now, query: "", open: &open, selected: "t_000_0000" };
+
+    // 1. Interleaved data.sidebar.sections (hub="") + rpc.view.update (hub="local"):
+    //    Old behavior: eager hydrate + single-slot ProjRowCache thrash (cleared every switch)
+    let iters = 30usize;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        clear_proj_row_cache();
+        let rows_d = cm.hydrate(&st, &[]);
+        let _ = build_and_jump_cached_with_page(&st, &rows_d, &Value::Null, &c_data, Some(Value::Null), Some(Value::Null), None, None);
+        clear_proj_row_cache();
+        let rows_r = cm.hydrate(&st, &[]);
+        let _ = build_and_jump_cached_with_page(&st, &rows_r, &Value::Null, &c_rpc, Some(Value::Null), Some(Value::Null), None, None);
+    }
+    let old_interleave_ms = t0.elapsed().as_secs_f64() * 1000.0 / (iters as f64 * 2.0);
+
+    //    New behavior: hydrate_lazy + multi-slot ProjRowCache (warm after 2 hits)
+    clear_proj_row_cache();
+    for _ in 0..2 {
+        let (mut r1, d1) = cm.hydrate_lazy(&st, &[]);
+        let _ = build_and_jump_cached_with_page_lazy(&st, &mut r1, LazySource { cm: &cm, deferred: &d1 }, &Value::Null, &c_data, Some(Value::Null), Some(Value::Null), None, None);
+        let (mut r2, d2) = cm.hydrate_lazy(&st, &[]);
+        let _ = build_and_jump_cached_with_page_lazy(&st, &mut r2, LazySource { cm: &cm, deferred: &d2 }, &Value::Null, &c_rpc, Some(Value::Null), Some(Value::Null), None, None);
+    }
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        let (mut r1, d1) = cm.hydrate_lazy(&st, &[]);
+        let _ = build_and_jump_cached_with_page_lazy(&st, &mut r1, LazySource { cm: &cm, deferred: &d1 }, &Value::Null, &c_data, Some(Value::Null), Some(Value::Null), None, None);
+        let (mut r2, d2) = cm.hydrate_lazy(&st, &[]);
+        let _ = build_and_jump_cached_with_page_lazy(&st, &mut r2, LazySource { cm: &cm, deferred: &d2 }, &Value::Null, &c_rpc, Some(Value::Null), Some(Value::Null), None, None);
+    }
+    let new_interleave_ms = t1.elapsed().as_secs_f64() * 1000.0 / (iters as f64 * 2.0);
+
+    // 2. Non-project (bot/mail-run) churn:
+    let g0 = st.proj_sidebar_global_rev;
+    let t2 = std::time::Instant::now();
+    for i in 0..iters {
+        st.apply(&json!({"$":"MessagePosted","thread":"tb_bot","msg":format!("bm{i}"),"role":"user","text":"ping","at":now - 50 + i as u64}));
+        st.apply(&json!({"$":"MessagePosted","thread":"mailcoord-b1-1","msg":format!("mm{i}"),"role":"assistant","text":"done","at":now - 50 + i as u64}));
+        let (mut r2, d2) = cm.hydrate_lazy(&st, &[]);
+        let _ = build_and_jump_cached_with_page_lazy(&st, &mut r2, LazySource { cm: &cm, deferred: &d2 }, &Value::Null, &c_rpc, Some(Value::Null), Some(Value::Null), None, None);
+    }
+    let new_churn_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    assert_eq!(st.proj_sidebar_global_rev, g0, "bot/mail-run churn must not bump proj_sidebar_global_rev");
+
+    eprintln!(
+        "BENCH sections interleave: old={old_interleave_ms:.3}ms/call new={new_interleave_ms:.3}ms/call ({:.1}x) | non-proj churn: new={new_churn_ms:.3}ms/call (vs old global-wipe ~{old_interleave_ms:.3}ms/call, {:.1}x)",
+        old_interleave_ms / new_interleave_ms.max(0.001),
+        old_interleave_ms / new_churn_ms.max(0.001),
+    );
+    clear_proj_row_cache();
+}
+
+#[test]
 #[ignore]
 fn perf_bench_sections_hydrate_14k() {
     let _guard = proj_row_cache_test_lock();

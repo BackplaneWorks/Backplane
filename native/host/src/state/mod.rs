@@ -1051,11 +1051,7 @@ impl State {
         self.proj_sidebar_rev.get(pid).copied().unwrap_or(0)
     }
     #[inline]
-    fn bump_proj_sidebar(&mut self, pid: &str) {
-        if pid.is_empty() {
-            self.proj_sidebar_global_rev = self.proj_sidebar_global_rev.wrapping_add(1);
-            return;
-        }
+    fn bump_proj_sidebar_key(&mut self, pid: &str) {
         if let Some(v) = self.proj_sidebar_rev.get_mut(pid) {
             *v = v.wrapping_add(1);
         } else {
@@ -1063,13 +1059,32 @@ impl State {
         }
     }
     #[inline]
+    fn bump_proj_sidebar(&mut self, pid: &str) {
+        if pid.is_empty() {
+            self.proj_sidebar_global_rev = self.proj_sidebar_global_rev.wrapping_add(1);
+            return;
+        }
+        self.bump_proj_sidebar_key(pid);
+    }
+    #[inline]
     fn bump_proj_sidebar_global(&mut self) {
         self.proj_sidebar_global_rev = self.proj_sidebar_global_rev.wrapping_add(1);
     }
     #[inline]
     fn bump_proj_sidebar_for_thread(&mut self, tid: &str) {
-        if let Some(pid) = self.threads.get(tid).map(|t| t.project.clone()).filter(|p| !p.is_empty()) {
-            self.bump_proj_sidebar(&pid);
+        if let Some(t) = self.threads.get(tid) {
+            if !t.project.is_empty() {
+                let pid = t.project.clone();
+                self.bump_proj_sidebar_key(&pid);
+            } else if (t.pebble_bits & PB_RUN) != 0 || is_mail_run_id(tid) {
+                // Hidden run (mail/routine run) with no project: never shown in project sidebars.
+            } else {
+                // Non-project thread (bot conversation / scratch): bump the `""` key instead of
+                // `proj_sidebar_global_rev` so all real projects' caches stay warm.
+                self.bump_proj_sidebar_key("");
+            }
+        } else if is_mail_run_id(tid) {
+            // Known hidden run id not in `threads`: never shown in project sidebars.
         } else {
             self.bump_proj_sidebar_global();
         }
@@ -1483,6 +1498,7 @@ impl State {
                 } else if let Some(pid) = k.strip_prefix("project.pick.")
                     .or_else(|| k.strip_prefix("project.icon."))
                     .or_else(|| k.strip_prefix("project.color."))
+                    .or_else(|| k.strip_prefix("sidebar.visit."))
                 {
                     if self.projects.contains_key(pid) {
                         self.bump_proj_sidebar(pid);
@@ -1847,7 +1863,7 @@ impl State {
                                     if !old_p.is_empty() {
                                         self.bump_proj_sidebar(old_p);
                                     } else {
-                                        self.bump_proj_sidebar_global();
+                                        self.bump_proj_sidebar_key("");
                                     }
                                 } else {
                                     self.bump_proj_sidebar_global();
@@ -2932,5 +2948,84 @@ mod tests {
         s.apply(&json!({"$":"MessagePosted","thread":"t2","msg":"md1","role":"assistant","text":"late","at":20}));
         s.apply(&json!({"$":"TurnChanged","thread":"t2","state":"completed","at":21}));
         assert_eq!(s.sidebar_rev, sr, "events on deleted thread must not bump sidebar_rev");
+    }
+
+    #[test]
+    fn non_project_thread_events_keep_proj_sidebar_global_rev_warm() {
+        use serde_json::json;
+        let mut s = State::new();
+        s.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/r1","at":1}));
+        s.apply(&json!({"$":"ProjectCreated","id":"p2","title":"P2","root":"/r2","at":2}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Work 1","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":3}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p2","title":"Work 2","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":4}));
+        // Non-project threads: bot thread, scratch thread, mail-run thread, PB_RUN thread
+        s.apply(&json!({"$":"ThreadCreated","id":"tb","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":5}));
+        s.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":5}));
+        s.apply(&json!({"$":"ThreadCreated","id":"ts","project":"","title":"Scratch note","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":6}));
+        s.apply(&json!({"$":"ThreadCreated","id":"mailcoord-b1-1","project":"","title":"Mail run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":7}));
+        s.apply(&json!({"$":"ThreadCreated","id":"run_1","project":"","title":"Routine run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":8}));
+        assert!(s.apply(&json!({"$":"RunSet","thread":"run_1","bot":"b1","conv":"routine:r1","mail":"","at":8})));
+
+        let g0 = s.proj_sidebar_global_rev;
+        let p1_0 = s.proj_sidebar_rev("p1");
+        let p2_0 = s.proj_sidebar_rev("p2");
+        let empty_0 = s.proj_sidebar_rev("");
+
+        // 1. Events on bot thread (`tb`, project == "") must NOT bump global rev or real projects,
+        //    and MUST bump the `""` key.
+        s.apply(&json!({"$":"TurnChanged","thread":"tb","state":"running","at":10}));
+        s.apply(&json!({"$":"MessagePosted","thread":"tb","msg":"bm1","role":"user","text":"hey bub","at":11}));
+        s.apply(&json!({"$":"PendingChanged","thread":"tb","count":1,"at":12}));
+        s.apply(&json!({"$":"AskOpened","id":"ask_b","thread":"tb","prompt":"ok?","at":13}));
+        s.apply(&json!({"$":"TurnQueued","thread":"tb","msg":"q1","text":"queued","at":14}));
+        s.apply(&json!({"$":"QueueTaken","thread":"tb","at":15}));
+        s.apply(&json!({"$":"SettingSet","key":"todos.tb","value":"[{\"text\":\"do\",\"status\":\"in_progress\"}]","at":16}));
+        s.apply(&json!({"$":"SettingSet","key":"bg.tb","value":"b1\trunning","at":17}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "bot thread events must not bump proj_sidebar_global_rev");
+        assert_eq!(s.proj_sidebar_rev("p1"), p1_0, "bot thread events must not bump p1");
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0, "bot thread events must not bump p2");
+        assert!(s.proj_sidebar_rev("") > empty_0, "bot thread events must bump '' key");
+
+        // 2. Events on scratch thread (`ts`, project == "") must NOT bump global rev or real projects.
+        let empty_1 = s.proj_sidebar_rev("");
+        s.apply(&json!({"$":"MessagePosted","thread":"ts","msg":"sm1","role":"user","text":"note","at":20}));
+        s.apply(&json!({"$":"TurnChanged","thread":"ts","state":"running","at":21}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "scratch thread events must not bump proj_sidebar_global_rev");
+        assert_eq!(s.proj_sidebar_rev("p1"), p1_0);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+        assert!(s.proj_sidebar_rev("") > empty_1, "scratch thread events must bump '' key");
+
+        // 3. Events on hidden mail-run (`mailcoord-b1-1`) and PB_RUN (`run_1`) must NOT bump global rev OR `""`.
+        let empty_2 = s.proj_sidebar_rev("");
+        s.apply(&json!({"$":"MessagePosted","thread":"mailcoord-b1-1","msg":"mm1","role":"user","text":"mail","at":22}));
+        s.apply(&json!({"$":"TurnChanged","thread":"mailcoord-b1-1","state":"running","at":23}));
+        s.apply(&json!({"$":"MessagePosted","thread":"run_1","msg":"rm1","role":"user","text":"run","at":24}));
+        s.apply(&json!({"$":"TurnChanged","thread":"run_1","state":"running","at":25}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "hidden run events must not bump proj_sidebar_global_rev");
+        assert_eq!(s.proj_sidebar_rev(""), empty_2, "hidden run events must not bump '' key");
+        assert_eq!(s.proj_sidebar_rev("p1"), p1_0);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+
+        // 4. ThreadProjectSet moving `ts` from `""` -> `"p1"` must NOT bump global rev,
+        //    must bump `""` and `"p1"`, and must leave `"p2"` untouched.
+        s.apply(&json!({"$":"ThreadProjectSet","id":"ts","project":"p1","at":30}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "ThreadProjectSet from '' to p1 must not bump global rev");
+        assert!(s.proj_sidebar_rev("") > empty_2);
+        assert!(s.proj_sidebar_rev("p1") > p1_0);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+
+        // 5. Per-project `sidebar.visit.<pid>` bumps only that project, not global rev.
+        let p1_1 = s.proj_sidebar_rev("p1");
+        s.apply(&json!({"$":"SettingSet","key":"sidebar.visit.p1","value":"100","at":35}));
+        assert_eq!(s.proj_sidebar_global_rev, g0, "sidebar.visit.p1 must not bump global rev");
+        assert!(s.proj_sidebar_rev("p1") > p1_1);
+        assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
+
+        // 6. Global settings (`sidebar.attention`, `sidebar.fold.*`) MUST still bump global rev.
+        s.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":40}));
+        assert!(s.proj_sidebar_global_rev > g0, "sidebar.attention must bump proj_sidebar_global_rev");
+        let g1 = s.proj_sidebar_global_rev;
+        s.apply(&json!({"$":"SettingSet","key":"sidebar.fold.p1","value":"1","at":41}));
+        assert!(s.proj_sidebar_global_rev > g1, "sidebar.fold.* must bump proj_sidebar_global_rev");
     }
 }
