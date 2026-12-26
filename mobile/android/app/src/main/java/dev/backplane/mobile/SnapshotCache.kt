@@ -293,16 +293,19 @@ class SnapshotCache(private val rootDir: File) {
                 emptyList()
             }
 
-            val serverClientIds = HashSet<String>()
-            for (e in olderPrefix) e.clientId?.let { serverClientIds.add(it) }
-            for (e in freshWindow) e.clientId?.let { serverClientIds.add(it) }
-
-            val pending = existing.filter {
-                (it.sending || it.failed) && (it.clientId == null || it.clientId !in serverClientIds)
-            }
-
-            val merged = olderPrefix + freshWindow + pending
+            val committed = olderPrefix + freshWindow
+            val merged = committed + unsent(existing, committed)
             return if (merged == existing) existing else merged
+        }
+
+        /**
+         * The rows of [held] still to be sent (or given up as "Not sent"), without those whose message stands in [page]: the hub's entry carries the
+         * sender's clientId only while the hub remembers the send, but its id is that clientId always.
+         */
+        fun unsent(held: List<DEntry>, page: List<DEntry>): List<DEntry> {
+            val there = HashSet<String>(page.size * 2)
+            for (e in page) { there.add(e.id); e.clientId?.let { there.add(it) } }
+            return held.filter { (it.sending || it.failed) && (it.clientId == null || it.clientId !in there) }
         }
 
         /**
@@ -310,8 +313,9 @@ class SnapshotCache(private val rootDir: File) {
          * replacement, `replaces`, and outbox `clientId` dedup).
          */
         fun reconcilePushedEntry(existing: List<DEntry>, incoming: DEntry): List<DEntry> {
+            // my own message, also one already given up as "Not sent": the hub had it all the same
             val mine = existing.indexOfFirst {
-                it.sending && ((it.clientId == incoming.clientId && incoming.clientId != null) || it.clientId == incoming.id)
+                (it.sending || it.failed) && ((it.clientId == incoming.clientId && incoming.clientId != null) || it.clientId == incoming.id)
             }
             val rep = incoming.replaces?.let { r -> existing.indexOfFirst { it.id == r } } ?: -1
             val same = existing.indexOfFirst { it.id == incoming.id }
@@ -323,6 +327,7 @@ class SnapshotCache(private val rootDir: File) {
             }
 
             val out = when {
+                mine >= 0 && same >= 0 && same != mine -> existing.toMutableList().also { it[same] = incoming; it.removeAt(mine) }
                 mine >= 0 -> existing.toMutableList().also { it[mine] = incoming }
                 rep >= 0 -> existing.toMutableList().also { it[rep] = incoming }.let { m ->
                     var seen = false

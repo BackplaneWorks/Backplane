@@ -368,9 +368,7 @@ enum SnapshotReconcile {
         }
 
         let committed = olderPrefix + fresh
-        let committedClientIds = Set(committed.compactMap(\.clientId))
-        let committedIds = Set(committed.map(\.id))
-        let pending = existing.filter { ($0.sending || $0.failed) && !($0.clientId.map(committedClientIds.contains) ?? false) && !committedIds.contains($0.id) }
+        let pending = unsent(existing, in: committed)
 
         let nextOlder: String?
         if preservedOlderCursor {
@@ -383,6 +381,37 @@ enum SnapshotReconcile {
 
         return ThreadMergeResult(entries: committed + pending, older: nextOlder, ids: targetIds)
     }
+
+    /// The rows of `held` still to be sent (or given up as "Not sent"), without those whose message stands in `page`: the hub's entry carries the
+    /// sender's clientId only while the hub remembers the send, but its id is that clientId always.
+    static func unsent(_ held: [DEntry], in page: [DEntry]) -> [DEntry] {
+        let there = Set(page.map(\.id)).union(page.compactMap(\.clientId))
+        return held.filter { ($0.sending || $0.failed) && !there.contains($0.id) && !($0.clientId.map(there.contains) ?? false) }
+    }
+
+    /// One pushed `entry` put into a thread's rows; nil when it changes nothing (an old partial of a finished entry).
+    static func pushed(_ held: [DEntry], _ e: DEntry) -> [DEntry]? {
+        var l = held
+        // my own message, also one already given up as "Not sent": the hub had it all the same
+        let mine = l.firstIndex { ($0.sending || $0.failed) && ($0.clientId == e.clientId && e.clientId != nil || $0.clientId == e.id) }
+        let same = l.firstIndex { $0.id == e.id }
+        if let i = mine {
+            if let s = same, s != i { l[s] = e; l.remove(at: i) } else { l[i] = e }
+        } else if let r = e.replaces, let i = l.firstIndex(where: { $0.id == r }) {
+            // the stream ended: the final message takes the live entry's place (and drops any other copy of itself)
+            l[i] = e
+            var seen = false
+            l = l.filter { x in if x.id == e.id { if seen { return false }; seen = true }; return true }
+        } else if let i = same {
+            // Guard against stale live partial overwriting a committed non-live entry.
+            if !l[i].live && e.live { return nil }
+            l[i] = e
+        } else { l.append(e) }
+        return l
+    }
+
+    /// Where the message of `clientId` still waits for its answer; nil when the hub's own entry took its place meanwhile (then no error is shown).
+    static func waiting(_ held: [DEntry], _ clientId: String) -> Int? { held.firstIndex { $0.sending && $0.clientId == clientId } }
 
     /// Advances the hub-scoped `(epoch, seq)` cursor monotonically.
     /// If `epoch` changes (hub restart), resets `seq` to the new epoch's value.

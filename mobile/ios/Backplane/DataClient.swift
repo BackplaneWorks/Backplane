@@ -1564,8 +1564,7 @@ final class DataClient {
         Task {
             defer { prefetchBusy -= 1 }
             guard let r: DEntriesPage = try? await call("thread.entries", ["thread": id, "limit": 40]), g == gen, id != open, !deletedThreadsThisSync.contains(id) else { return }
-            let pending = (entries[id] ?? []).filter { $0.sending || $0.failed }
-            entries[id] = r.entries + pending
+            entries[id] = r.entries + SnapshotReconcile.unsent(entries[id] ?? [], in: r.entries)
             older[id] = r.next
             olderUnknown.remove(id)
             recordPageBoundary(id, firstEntryId: r.entries.first?.id, cursorBefore: r.next)
@@ -1623,8 +1622,7 @@ final class DataClient {
         let g = gen
         guard let r: DEntriesPage = try? await call("thread.entries", ["thread": id, "limit": 40]), g == gen, !deletedThreadsThisSync.contains(id) else { return }
         // keep what is still being sent
-        let pending = (entries[id] ?? []).filter { $0.sending || $0.failed }
-        entries[id] = r.entries + pending.filter { p in !r.entries.contains { $0.clientId != nil && $0.clientId == p.clientId } }
+        entries[id] = r.entries + SnapshotReconcile.unsent(entries[id] ?? [], in: r.entries)
         older[id] = r.next
         olderUnknown.remove(id)
         recordPageBoundary(id, firstEntryId: r.entries.first?.id, cursorBefore: r.next)
@@ -1853,22 +1851,7 @@ final class DataClient {
         scheduleSave()
     }
     private func put(_ e: DEntry, in tid: String) {
-        var l = entries[tid] ?? []
-        // my own message: the hub's entry carries my clientId, or an id equal to it
-        let mine = l.firstIndex(where: { $0.sending && ($0.clientId == e.clientId && e.clientId != nil || $0.clientId == e.id) })
-        if let i = mine { l[i] = e }
-        else if let r = e.replaces, let i = l.firstIndex(where: { $0.id == r }) {
-            // the stream ended: the final message takes the live entry's place (and drops any other copy of itself)
-            l[i] = e
-            var seen = false
-            l = l.filter { x in if x.id == e.id { if seen { return false }; seen = true }; return true }
-        }
-        else if let i = l.firstIndex(where: { $0.id == e.id }) {
-            // Guard against stale live partial overwriting a committed non-live entry.
-            if !l[i].live && e.live { return }
-            l[i] = e
-        }
-        else { l.append(e) }
+        guard let l = SnapshotReconcile.pushed(entries[tid] ?? [], e) else { return }
         entries[tid] = l
         dirtyThreads.insert(tid)
         scheduleSave()
@@ -1967,7 +1950,7 @@ final class DataClient {
             put(r.entry, in: tid)
             await loadQueue(tid)
         } catch {
-            if images.isEmpty, var l = entries[tid], let i = l.firstIndex(where: { $0.clientId == cid }) {
+            if images.isEmpty, var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) {
                 l.remove(at: i); entries[tid] = l
                 // the socket went: into the outbox, sent again (same clientId, posted once) when connected
                 if Self.socketGone(error) { outbox.push(thread: tid, text: text, clientId: cid, replyTo: reply); saveOutbox() }
@@ -1975,7 +1958,7 @@ final class DataClient {
                 else { refused(tid, text, error, reply: reply) }
                 return
             }
-            if var l = entries[tid], let i = l.firstIndex(where: { $0.clientId == cid }) { l[i].sending = false; l[i].failed = true; entries[tid] = l }
+            if var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) { l[i].sending = false; l[i].failed = true; entries[tid] = l }
         }
     }
     /// The call never got the hub's answer (no socket, cut, or no reply): not a refusal, so the message is kept and sent again.
