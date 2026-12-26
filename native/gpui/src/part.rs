@@ -41,7 +41,7 @@ impl Parts {
             Some((_, v)) => v.clone(),
             None => {
                 let root = cx.entity();
-                let v = cx.new(|cx: &mut Context<Part>| { cx.observe(&root, |_, _, cx| cx.notify()).detach(); Part { root: root.downgrade(), draw } });
+                let v = cx.new(|cx: &mut Context<Part>| { cx.observe(&root, |_, root, cx| { root.read(cx).screens.images.every_part(); cx.notify() }).detach(); Part { root: root.downgrade(), draw } });
                 self.views.push((draw, v.clone())); v
             }
         };
@@ -138,15 +138,20 @@ mod tests {
                     let (draw, all) = (a.screens.parts.views[0].0, a.screens.parts.views.len());
                     a.screens.parts.notify(draw, cx); all
                 }).unwrap();
+                let whole = |cx: &mut AsyncApp| window.update(cx, |a, _, _| a.screens.images.whole_frames()).unwrap();
+                let before = whole(cx);
                 assert!(parts >= 3, "the sidebar's panes are drawn: {parts}");
                 n.borrow_mut().clear();
                 frame(cx);
                 assert_eq!(window.update(cx, |a, _, _| (a.screens.images.retired(), a.screens.img_poll)).unwrap(), (1, true), "not in the frame: the poll is asked");
                 assert!(n.borrow().is_empty(), "the frame asks for no other: {:?}", n.borrow());
+                assert_eq!(whole(cx), before, "a frame that reuses parts does not count for the pictures");
                 // no picture is on its way, and yet it goes
                 cx.background_executor().timer(Duration::from_millis(600)).await;
                 assert_eq!(window.update(cx, |a, _, _| (a.screens.images.retired(), a.screens.img_poll)).unwrap(), (0, false), "gone, and the poll over");
                 assert!((0..parts).all(|i| n.borrow().get(&i).is_some()), "every part is drawn again: {:?} of {parts}", n.borrow());
+                frame(cx);
+                assert_eq!(whole(cx), before + 1, "and that frame does");
                 let _ = cx.update(|cx| cx.quit());
             }).detach();
         });
