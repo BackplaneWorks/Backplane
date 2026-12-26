@@ -176,7 +176,7 @@ fn silk_rings(b: &Board, side: Side) -> Vec<Ring> {
 }
 
 /// The copper of a side as shapes, drills taken out.
-pub fn copper_shapes(b: &Board, side: Side, drills: &[Ring]) -> Shapes {
+#[cfg(test)] pub fn copper_shapes(b: &Board, side: Side, drills: &[Ring]) -> Shapes {
     let rs = copper_rings(b, side);
     geom::difference(&rs, drills)
 }
@@ -212,15 +212,61 @@ pub fn layers_within(b: &Board, most: usize) -> Vec<Layer> {
     struct ResetDetail;
     impl Drop for ResetDetail { fn drop(&mut self) { geom::set_detail(geom::TOL, 8); } }
     let _reset = ResetDetail;
-    let mut best = vec![];
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(Known::new());
+    ladder(b, most, &mut KNOWN.lock().unwrap_or_else(|e| e.into_inner())).0
+}
+
+/// The first detail that fits `most`, else the last one, and how many of a board's pieces were meshed to find it. A detail is given up as
+/// soon as the triangles it is sure to have are over `most`: the same detail is kept as when each is meshed to its end and counted.
+fn ladder(b: &Board, most: usize, known: &mut Known) -> (Vec<Layer>, usize) {
+    let mut pieces = 0;
     for (step, &(tol, min)) in DETAILS.iter().enumerate() {
         geom::set_detail(tol, min);
-        let Some(ls) = layers_at(b, most, step == 0) else { continue };
-        let n: usize = ls.iter().map(Layer::tris).sum();
-        best = ls;
-        if n <= most { break }
+        let last = step + 1 == DETAILS.len();
+        let got = layers_at(b, most, step, !last, known, &mut pieces).filter(|ls| last || ls.iter().map(Layer::tris).sum::<usize>() <= most);
+        known.over[step] = got.is_none();
+        if let Some(ls) = got { return (ls, pieces) }
     }
-    best
+    (vec![], pieces)
+}
+
+/// Triangles counted before, by all that a piece of the board is meshed from (and its detail): a save changes one piece, and what the others
+/// are sure to have often says alone that a detail is too fine. `over`: the details given up last time, which only says what to mesh first.
+struct Known { tris: std::collections::BTreeMap<[u8; 16], usize>, over: [bool; DETAILS.len()] }
+impl Known {
+    const fn new() -> Self { Known { tris: std::collections::BTreeMap::new(), over: [false; DETAILS.len()] } }
+    fn keep(&mut self, k: [u8; 16], n: usize) {
+        if self.tris.len() >= 4096 { self.tris.clear() }
+        let v = self.tris.entry(k).or_default();
+        *v = n.max(*v);
+    }
+}
+
+/// What a piece is meshed from, as a key.
+fn key_of(rings: &[&[Ring]], also: &[f64]) -> [u8; 16] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(1 << 14);
+    let mut put = |v: u64| { buf.extend(v.to_le_bytes()); if buf.len() >= 1 << 14 { h.update(&buf); buf.clear() } };
+    put(also.len() as u64);
+    for v in also { put(v.to_bits()) }
+    for rs in rings {
+        put(rs.len() as u64);
+        for r in *rs { put(r.len() as u64); for p in r { put(p[0].to_bits()); put(p[1].to_bits()) } }
+    }
+    h.update(&buf);
+    h.finalize()[..16].try_into().unwrap()
+}
+
+/// One piece's triangles that are in the model whatever the mask's relief, added to the whole pass's as they are known.
+struct Sure<'a> { most: usize, all: &'a std::sync::atomic::AtomicUsize, before: usize, mine: std::sync::atomic::AtomicUsize }
+impl Sure<'_> {
+    fn add(&self, n: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let was = self.mine.fetch_add(n, Relaxed);
+        self.all.fetch_add((was + n).max(self.before) - was.max(self.before), Relaxed);
+    }
+    fn over(&self) -> bool { self.all.load(std::sync::atomic::Ordering::Relaxed) > self.most }
 }
 
 /// The wire's unit (mm): positions reach the clients in 10 um (solid.rs `unit`).
@@ -256,7 +302,9 @@ struct SideOut {
     mask: SideMask,
 }
 
-fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
+/// The board at the detail set. `stop`: None as soon as it is sure to be over `most`.
+fn layers_at(b: &Board, most: usize, step: usize, stop: bool, known: &mut Known, pieces: &mut usize) -> Option<Vec<Layer>> {
+    let try_relief = step == 0;
     let st = &b.stack;
     let (t, cu) = heights(st.thickness, st.copper);
     let (outline, _) = outline(b);
@@ -315,7 +363,24 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
     enum K { Laminate, Holes, Outer(Side), Silk(Side) }
     enum TaskOut { Layers(Vec<Layer>), Side(SideOut) }
     let tasks = [K::Outer(Side::Top), K::Outer(Side::Bottom), K::Laminate, K::Silk(Side::Top), K::Silk(Side::Bottom), K::Holes];
-    let parts: Vec<TaskOut> = tasks.par_iter().map(|k| match *k {
+    // each piece's rings, and the key of all it is meshed from
+    let base = {
+        let mut also = vec![step as f64, t, cu, fin.is_some() as u8 as f64];
+        let (mut a, mut c): (&[Ring], &[Ring]) = (&[], &[]);
+        if let Some((_, ref rigid_r, _, ref flex_r, fz0, fz1)) = flex_ctx { a = rigid_r; c = flex_r; also.extend([fz0, fz1]) }
+        key_of(&[&board_rings, &drill_rings, a, c], &also).map(f64::from)
+    };
+    let from: Vec<(Vec<Ring>, Vec<Ring>, [u8; 16])> = tasks.par_iter().enumerate().map(|(i, k)| {
+        let (r, op) = match *k { K::Outer(side) => (copper_rings(b, side), openings(b, side)), K::Silk(side) => (silk_rings(b, side), vec![]), _ => (vec![], vec![]) };
+        // a piece's count is the same on either side: a side is no part of the key, only what kind of piece it is
+        let kind = match k { K::Outer(_) => 0.0, K::Silk(_) => 1.0, _ => i as f64 };
+        let key = key_of(&[&r, &op], &[&base[..], &[kind]].concat());
+        (r, op, key)
+    }).collect();
+    let before: Vec<usize> = from.iter().map(|f| known.tris.get(&f.2).copied().unwrap_or(0)).collect();
+    let all = std::sync::atomic::AtomicUsize::new(before.iter().sum());
+    let sure: Vec<Sure> = before.iter().map(|&n| Sure { most: if stop { most } else { usize::MAX }, all: &all, before: n, mine: Default::default() }).collect();
+    let mesh = |i: usize| -> Option<TaskOut> { let (ref rings, ref op, _) = from[i]; let sure = &sure[i]; if sure.over() { return None } Some(match tasks[i] {
         K::Laminate => {
             let sub = Rgba { a: 1.0, ..st.substrate.unwrap_or(KICAD_FR4) };
             if let Some((ref rigid_s, _, ref flex_s, _, fz0, fz1)) = flex_ctx {
@@ -327,6 +392,7 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
                 mf.face(flex_s, fz1, true);
                 mf.face(flex_s, fz0, false);
                 mf.walls(flex_s, fz0, fz1);
+                sure.add((mr.idx.len() + mf.idx.len()) / 3);
                 TaskOut::Layers(vec![
                     mr.into_layer("laminate", wire(sub, false)),
                     mf.into_layer("flex_laminate", wire(POLYIMIDE_FLEX, false)),
@@ -336,6 +402,7 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
                 m.face(&board, t, true);
                 m.face(&board, 0.0, false);
                 m.walls(&board, 0.0, t);
+                sure.add(m.idx.len() / 3);
                 TaskOut::Layers(vec![m.into_layer("laminate", wire(sub, false))])
             }
         }
@@ -345,12 +412,13 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
                 let r = geom::drill_ring(d, 0.001);
                 m.wall(&r, false, -cu, t + cu);
             }
+            sure.add(m.idx.len() / 3);
             TaskOut::Layers(vec![m.into_layer("hole_walls", wire(barrel_rgba, false))])
         }
         K::Outer(side) => {
             let top = side == Side::Top;
-            let cu_all = geom::flat(&copper_shapes(b, side, &drill_rings));
-            let op = openings(b, side);
+            let cu_all = geom::flat(&geom::difference(rings, &drill_rings));
+            if sure.over() { return None }
             // Shallow conformal solder mask relief (~20-30 um step over copper) so clearance gaps never read as harsh dark trenches
             let mask_base = (cu - WIRE).max(WIRE);
             let (z_lam, z_mask_lo, z_cu, z_fin, z_mask_hi) = if top {
@@ -373,14 +441,17 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
                 let ms = mask_shapes(b, side, &board_rings);
                 (cu_s, None, cu_rings, ms, None)
             };
-            let ((cu_layer, cu_face_cut, fin_layer), mask) = rayon::join(
+            if sure.over() { return None }
+            let (metal, mask) = rayon::join(
                 || {
-                    let fs = if try_relief || fin.is_some() { geom::intersect(&cu_rings, &op) } else { vec![] };
-                    let ff = cu_flex.as_ref().map(|cf| if try_relief || fin.is_some() { geom::intersect(&geom::flat(cf), &op) } else { vec![] });
+                    let fs = if try_relief || fin.is_some() { geom::intersect(&cu_rings, op) } else { vec![] };
+                    let ff = cu_flex.as_ref().map(|cf| if try_relief || fin.is_some() { geom::intersect(&geom::flat(cf), op) } else { vec![] });
                     let mut mc = M::default();
                     mc.face(&cu_s, z_cu, top);
                     if let (Some(cf), Some((_, fzc, _))) = (&cu_flex, flex_z) { mc.face(cf, fzc, top); }
                     let cu_face_cut = (mc.pos.len(), mc.idx.len());
+                    sure.add(cu_face_cut.1 / 3);
+                    if sure.over() { return None }
                     if try_relief && fin.is_none() {
                         mc.walls(&fs, z_lam.min(z_cu), z_lam.max(z_cu));
                         if let (Some(ff), Some((fz_lam, fzc, _))) = (&ff, flex_z) { mc.walls(ff, fz_lam.min(fzc), fz_lam.max(fzc)); }
@@ -391,20 +462,22 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
                         mf.face(&fs, z_fin, top);
                         if let (Some(ff), Some((_, _, fzf))) = (&ff, flex_z) { mf.face(ff, fzf, top); }
                         let fin_face_cut = (mf.pos.len(), mf.idx.len());
+                        sure.add(fin_face_cut.1 / 3);
                         if try_relief {
                             mf.walls(&fs, z_lam.min(z_fin), z_lam.max(z_fin));
                             if let (Some(ff), Some((fz_lam, _, fzf))) = (&ff, flex_z) { mf.walls(ff, fz_lam.min(fzf), fz_lam.max(fzf)); }
                         }
                         (mf.into_layer(if top { "finish_top" } else { "finish_bottom" }, wire(fc, false)), fin_face_cut)
                     });
-                    (cu_layer, cu_face_cut, fin_layer)
+                    Some((cu_layer, cu_face_cut, fin_layer))
                 },
                 || {
                     let c_fr4 = wire(c_mask, true);
                     if !try_relief {
                         let mut m = M::default();
                         m.face(&ms, z_mask_hi, top);
-                        return SideMask::Flat(m.into_layer(if top { "mask_top" } else { "mask_bottom" }, c_fr4));
+                        sure.add(m.idx.len() / 3);
+                        return Some(SideMask::Flat(m.into_layer(if top { "mask_top" } else { "mask_bottom" }, c_fr4)));
                     }
                     // Conformal solder mask relief: mask over copper sits higher than mask over bare FR4,
                     // with Beer-Lambert copper-reflection tinting and outward-facing relief step walls along
@@ -414,12 +487,13 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
                         || geom::intersect(&ms_rings, &cu_rings),
                         || geom::difference(&ms_rings, &cu_rings),
                     );
+                    if sure.over() { return None }
                     let (fr4_tri, cu_tri) = rayon::join(
                         || if mask_fr4.is_empty() { (vec![], vec![]) } else { geom::triangulate(&mask_fr4) },
                         || if mask_cu.is_empty() { (vec![], vec![]) } else { geom::triangulate(&mask_cu) },
                     );
                     let wall_tris = walls_tris(&mask_cu);
-                    SideMask::Split {
+                    Some(SideMask::Split {
                         z_lo: z_mask_lo,
                         z_hi: z_mask_hi,
                         c_fr4,
@@ -429,31 +503,44 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
                         fr4_tri,
                         cu_tri,
                         wall_tris,
-                    }
+                    })
                 },
             );
+            let ((cu_layer, cu_face_cut, fin_layer), mask) = (metal?, mask?);
             TaskOut::Side(SideOut { side, cu: cu_layer, cu_face_cut, fin: fin_layer, mask })
         }
         K::Silk(side) => {
             let top = side == Side::Top;
-            let silk_r = silk_rings(b, side);
             let z = if top { t + cu + 3.0 * WIRE } else { -cu - 3.0 * WIRE };
             let mut m = M::default();
             if let Some((_, ref rigid_r, _, ref flex_r, fz0, fz1)) = flex_ctx {
-                let sr = geom::intersect(&silk_r, rigid_r);
-                let sf = geom::intersect(&silk_r, flex_r);
+                let sr = geom::intersect(rings, rigid_r);
+                let sf = geom::intersect(rings, flex_r);
                 let fz = if top { fz1 + cu + 2.0 * WIRE } else { fz0 - cu - 2.0 * WIRE };
                 m.face(&sr, z, top);
                 m.face(&sf, fz, top);
             } else {
                 // the board's shape, not the mask's openings: kicad-cli draws silk over a pad as the file has it (it has no option to subtract the mask)
-                let s = geom::intersect(&silk_r, &board_rings);
+                let s = geom::intersect(rings, &board_rings);
                 m.face(&s, z, top);
             }
+            sure.add(m.idx.len() / 3);
             let c = if top { st.silk_top } else { st.silk_bottom }.unwrap_or(KICAD_SILK);
             TaskOut::Layers(vec![m.into_layer(if top { "silk_top" } else { "silk_bottom" }, wire(c, false))])
         }
-    }).collect();
+    }) };
+    // where this detail was given up last time, the pieces not counted yet go first: they often settle it
+    let (mut first, mut then): (Vec<usize>, Vec<usize>) = (0..tasks.len()).partition(|&i| before[i] == 0);
+    if !(stop && known.over[step]) { first = (0..tasks.len()).collect(); then.clear() }
+    let mut parts = vec![];
+    for turn in [first, then] {
+        let got: Vec<(usize, Option<TaskOut>)> = turn.par_iter().map(|&i| (i, mesh(i))).collect();
+        *pieces += got.iter().filter(|g| g.1.is_some()).count();
+        parts.extend(got);
+    }
+    for (s, f) in sure.iter().zip(&from) { known.keep(f.2, s.mine.load(std::sync::atomic::Ordering::Relaxed)) }
+    if sure[0].over() { return None }
+    let parts: Vec<TaskOut> = parts.into_iter().filter_map(|p| p.1).collect();
 
     let mut out = vec![];
     let mut sides = vec![];
@@ -547,7 +634,6 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
 mod tests {
     use super::super::{glbw, parse, Pad, PadLayers, Shape, Via, P2};
     use super::*;
-    
 
     fn seg(a: (f64, f64), b: (f64, f64)) -> Shape { Shape::Seg { a: P2::new(a.0, a.1), b: P2::new(b.0, b.1), w: 0.1 } }
     fn square(w: f64, h: f64) -> Vec<Shape> { vec![seg((0.0, 0.0), (w, 0.0)), seg((w, 0.0), (w, h)), seg((w, h), (0.0, h)), seg((0.0, h), (0.0, 0.0))] }
@@ -570,6 +656,87 @@ mod tests {
             drill: drill.map(|w| Drill { c: P2::new(x, y), w, h: w, rot: 0.0, plated: true }), mask_margin: 0.0, reference: String::new() }
     }
     fn poly_area(n: usize, r: f64) -> f64 { n as f64 * r * r * (2.0 * std::f64::consts::PI / n as f64).sin() / 2.0 }
+
+    /// Every detail meshed to its end and counted, the first that fits kept, else the last: what `ladder` must answer.
+    fn all_counted(b: &Board, most: usize) -> (Vec<Layer>, [usize; DETAILS.len()]) {
+        let (mut best, mut counts): (Option<Vec<Layer>>, _) = (None, [0; DETAILS.len()]);
+        for (step, &(tol, min)) in DETAILS.iter().enumerate() {
+            geom::set_detail(tol, min);
+            let ls = layers_at(b, most, step, false, &mut Known::new(), &mut 0);
+            counts[step] = ls.as_ref().map_or(usize::MAX, |ls| ls.iter().map(Layer::tris).sum());
+            if !best.as_ref().is_some_and(|l| l.iter().map(Layer::tris).sum::<usize>() <= most) { best = ls.or(best) }
+        }
+        geom::set_detail(geom::TOL, 8);
+        (best.unwrap(), counts)
+    }
+    fn same(a: &[Layer], b: &[Layer]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.name == b.name && a.color == b.color && a.idx == b.idx
+            && a.pos.iter().flatten().map(|v| v.to_bits()).eq(b.pos.iter().flatten().map(|v| v.to_bits())))
+    }
+    /// Pads, vias, curved tracks and writing on both sides; `n` of each.
+    fn busy_board(n: usize) -> Board {
+        let mut b = board(40.0, 30.0);
+        for i in 0..n {
+            let (x, y) = (2.0 + (i % 12) as f64 * 3.0, 2.0 + (i / 12) as f64 * 3.0);
+            b.pads.push(round_pad(x, y, 1.6, (i % 2 == 0).then_some(0.8)));
+            b.vias.push(Via { c: P2::new(x + 1.5, y + 1.5), d: 0.6, drill: 0.3, tented_top: i % 3 == 0, tented_bottom: true });
+            for side in [Side::Top, Side::Bottom] {
+                b.copper.push((side, Shape::Seg { a: P2::new(x, y), b: P2::new(x + 1.5, y + 1.5), w: 0.25 }));
+                b.silk.push((side, Shape::Circle { c: P2::new(x, y), r: 1.1, w: 0.12, fill: false }));
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn the_detail_kept_is_the_first_that_fits_whatever_was_counted_before() {
+        let _turn = DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (small, big) = (busy_board(4), busy_board(10));
+        let mut plated = big.clone(); plated.stack.finish = Finish::Enig;
+        let mut moved = big.clone(); moved.copper[0].1 = Shape::Seg { a: P2::new(2.0, 2.0), b: P2::new(3.5, 4.1), w: 0.25 };
+        let boards = [&big, &small, &plated, &moved, &small];
+        let counts: Vec<usize> = boards.iter().flat_map(|b| all_counted(b, usize::MAX).1).collect();
+        assert!(counts.chunks(4).all(|c| c[0] > c[1] && c[1] > c[3]), "{counts:?}");
+        let mut limits: Vec<usize> = counts.iter().take(8).flat_map(|&n| [n - 1, n]).chain([0, usize::MAX - 1]).collect();
+        limits.sort(); limits.dedup();
+        let mut known = Known::new();
+        let mut steps = std::collections::BTreeSet::new();
+        // up and down over the limits, the boards in turn: a board that grew, shrank, or is as it was, with all the counts from before
+        for &most in limits.iter().chain(limits.iter().rev().step_by(4)) {
+            for b in boards {
+                let (want, _) = all_counted(b, most);
+                let (cold, _) = ladder(b, most, &mut Known::new());
+                let (warm, _) = ladder(b, most, &mut known);
+                assert!(same(&cold, &want), "first open, {most}");
+                assert!(same(&warm, &want), "after other boards, {most}");
+                steps.insert(want.iter().map(Layer::tris).sum::<usize>());
+            }
+        }
+        geom::set_detail(geom::TOL, 8);
+        assert!(steps.len() > 9, "every detail and mask was kept once: {steps:?}");
+    }
+
+    #[test]
+    fn a_detail_known_to_be_too_fine_is_not_meshed_again() {
+        let _turn = DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut b = busy_board(24);
+        let c = all_counted(&b, usize::MAX).1;
+        let most = c[2].min(c[1] - 1);
+        assert!(most < c[0] / 2, "{c:?}");
+        let mut known = Known::new();
+        ladder(&b, most, &mut known);
+        // Saves of one track on one side: what the rest is sure to have settles the finer details, so of those only the changed piece is meshed.
+        // A piece the first open gave up before its end is counted once more, at most (five a detail).
+        let saves = 10;
+        let mut meshed = 0;
+        for k in 0..saves {
+            b.copper[0].1 = Shape::Seg { a: P2::new(2.0, 2.0), b: P2::new(3.5, 4.1 + k as f64 * 0.01), w: 0.25 };
+            meshed += ladder(&b, most, &mut known).1;
+        }
+        geom::set_detail(geom::TOL, 8);
+        let kept = c.iter().position(|&n| n <= most).unwrap();
+        assert!(kept >= 2 && meshed <= saves * (6 + kept) + 5 * kept, "{meshed} pieces in {saves} saves, detail {kept} kept");
+    }
 
     #[test]
     fn square_with_hole_and_slot() {
