@@ -53,14 +53,10 @@ pub fn decide(want: Option<&str>, running: Option<&str>, avail_mb: Option<u64>, 
     }
 }
 
-/// MemAvailable, in MB (Linux; None elsewhere).
-fn avail_mb() -> Option<u64> {
-    let m = std::fs::read_to_string("/proc/meminfo").ok()?;
-    m.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb / 1024)
-}
-fn rss_kb(pid: u32) -> u64 {
-    std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse().ok())).unwrap_or(0)
-}
+/// What the rule reads: Linux MemAvailable, macOS the pages that can be had without paging, Windows the available physical memory. None: the call failed.
+fn avail_mb() -> Option<u64> { bp_kicad_core::mem::free_mb() }
+/// The server's resident memory, in MB (0: it is gone).
+fn rss_mb(pid: u32) -> u64 { bp_kicad_core::mem::proc_mb(pid).map_or(0, |m| m.0) }
 /// The socket, `<home>/voice/engine.sock`; None where a Unix socket cannot be (Windows) or the path is too long for one.
 pub fn sock_path(home: &Path) -> Option<PathBuf> { let p = home.join("voice/engine.sock"); (cfg!(unix) && p.as_os_str().len() < 100).then_some(p) }
 
@@ -154,7 +150,7 @@ impl Resident {
         let ttl = idle_ttl();
         let idle_expired = ttl.is_some_and(|d| last_used.map_or(true, |t| t.elapsed() >= d));
         let (d, held) = decide(want.as_deref(), running.as_deref(), avail_mb(), busy, busy, idle_expired);
-        { let mut s = self.st.lock().unwrap(); s.held = held; if up { s.rss_mb = rss_kb(pid) / 1024 } }
+        { let mut s = self.st.lock().unwrap(); s.held = held; if up { s.rss_mb = rss_mb(pid) } }
         match d {
             Do::Nothing => {}
             Do::Stop => {
@@ -290,5 +286,22 @@ mod tests {
         assert_eq!(decide(m, m, Some(LOW_MB - 1), true, true, false), (Do::Nothing, false), "but not under a session");
         assert_eq!(decide(m, None, Some(LOW_MB + 1), true, true, false), (Do::Nothing, true), "held back until there is room");
         assert_eq!(decide(m, None, Some(ROOM_MB), true, true, false), (Do::Start, false), "and loaded again once there is");
+    }
+    /// Fails where the hub cannot read the memory: unknown counts as room, so neither limit did anything on macOS and Windows.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test] fn the_machine_and_a_process_are_read_on_every_system() {
+        assert!(avail_mb().unwrap() > 0);
+        assert!(rss_mb(std::process::id()) > 0, "what Settings shows for a loaded recognizer");
+        assert_eq!(rss_mb(0), 0, "no server");
+    }
+    /// A Mac's page counts (16 KB pages), through both limits.
+    #[test] fn a_macs_page_counts_reach_the_limits() {
+        let m = Some("parakeet-v2"); let mb = |free, inactive, purgeable, speculative| Some(bp_kicad_core::mem::mac_free_mb(free, inactive, purgeable, speculative, 16384));
+        let short = mb(20_000, 30_000, 1_000, 8_000); assert_eq!(short, Some(671));
+        assert_eq!(decide(m, m, short, false, false, false), (Do::Stop, true), "let go");
+        assert_eq!(decide(m, m, short, true, true, false), (Do::Nothing, false), "not under a session");
+        assert_eq!(decide(m, None, short, true, true, false), (Do::Nothing, true), "not loaded");
+        let room = mb(100_000, 100_000, 5_000, 20_000); assert_eq!(room, Some(2890));
+        assert_eq!(decide(m, None, room, true, true, false), (Do::Start, false));
     }
 }
