@@ -124,5 +124,22 @@ check(ConnectLifecycle.shouldCloseActiveThread(closingId: "t1", currentOpenId: "
 check(ConnectLifecycle.shouldCloseActiveThread(closingId: "t1", currentOpenId: "t2") == false, "closing older thread does not kill t2")
 check(ConnectLifecycle.shouldCloseActiveThread(closingId: "t1", currentOpenId: nil) == false, "closing when none open is no-op")
 
+// 11. Coming back: how long the hub may be silent before the socket is replaced. `at`: when it answers (nil: never); the dictation goes on until `until`.
+func back(_ at: Double?, _ until: Double) async -> (ok: Bool, after: Double) {
+    var now = 0.0
+    let ok = await ConnectLifecycle.answers(wait: { now += $0 }, answered: { at.map { now >= $0 } ?? false }, dictating: { now < until })
+    return (ok, now)
+}
+for (at, until, ok, after) in [(1.0, 0, true, 1.2), (1.3, 0, false, 1.2), (nil, 0, false, 1.2)] as [(Double?, Double, Bool, Double)] {
+    let r = await back(at, until); check(r.ok == ok && abs(r.after - after) < 0.01, "without a dictation the wait is what it was, answer \(String(describing: at))", r)
+}
+for at in [1.3, 2.5, 4.0, 4.9] { let r = await back(at, 60); check(r.ok && r.after < at + 0.21, "a hub silent for \(at) s keeps the dictation", r) }
+let gone = await back(nil, 60); check(!gone.ok && gone.after >= 4.99 && gone.after < 5.21, "a hub that is gone is noticed while dictating", gone)
+let ended = await back(nil, 3); check(!ended.ok && ended.after >= 2.99 && ended.after < 3.21, "the short wait counts again once the last words are gone", ended)
+check(ConnectLifecycle.foregroundAction(
+    hasLink: true, explicitlyUnpaired: false, conn: "online", needsRepair: false,
+    hasTask: true, hasSyncedLists: true, secondsSinceConnectStart: 30.0, secondsSinceHeard: 25.0, dictating: true
+) == .ping, "a dictation's silent socket is asked first")
+
 print("ConnectLifecycleTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

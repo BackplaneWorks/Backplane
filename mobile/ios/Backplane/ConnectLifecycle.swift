@@ -17,6 +17,11 @@ enum ConnectLifecycle {
     static let networkChangeConnectGraceSeconds: TimeInterval = 2
     /// Silence threshold on foreground resume beyond which we replace the socket immediately instead of pinging.
     static let foregroundStaleSeconds: TimeInterval = 20
+    /// How long a ping on coming back may stay unanswered before the socket is replaced.
+    static let pingSeconds: TimeInterval = 1.2
+    /// The same while a dictation records or still sends its last words: the hub ends it with the socket, and a line that only stood still goes on and
+    /// loses nothing. As long as the upload itself goes on with no way through (`VoiceUpload.Patience.deaf`).
+    static let pingDictatingSeconds: TimeInterval = 5
 
     enum ForegroundAction: Equatable {
         /// Keychain returned no links yet (e.g. prewarm before unlock); retry reading `PairingStore`.
@@ -29,7 +34,7 @@ enum ConnectLifecycle {
         case reconnect
         /// Socket is online and healthy, but initial `shell.sync` / `lists` subscription never completed.
         case resync
-        /// Socket looks online and synced; send a fast 1.2s ping to detect half-open TCP.
+        /// Socket looks online and synced; send a ping (`answers`) to detect half-open TCP.
         case ping
     }
 
@@ -53,7 +58,8 @@ enum ConnectLifecycle {
         hasTask: Bool,
         hasSyncedLists: Bool,
         secondsSinceConnectStart: TimeInterval?,
-        secondsSinceHeard: TimeInterval
+        secondsSinceHeard: TimeInterval,
+        dictating: Bool = false
     ) -> ForegroundAction {
         if !hasLink {
             return explicitlyUnpaired ? .none : .reloadPairing
@@ -69,12 +75,23 @@ enum ConnectLifecycle {
             return .reconnect
         case "online":
             guard hasTask else { return .reconnect }
-            if secondsSinceHeard > foregroundStaleSeconds { return .reconnect }
+            if secondsSinceHeard > foregroundStaleSeconds { return dictating ? .ping : .reconnect }
             if !hasSyncedLists { return .resync }
             return .ping
         default:
             return .reconnect
         }
+    }
+
+    /// Waits for the ping's answer; false: none came in time. `dictating` is asked again and again: once the dictation is over the short wait counts.
+    @MainActor static func answers(wait: (TimeInterval) async -> Void, answered: () -> Bool, dictating: () -> Bool) async -> Bool {
+        var waited: TimeInterval = 0
+        while !answered() {
+            if waited >= (dictating() ? pingDictatingSeconds : pingSeconds) { return false }
+            let step = waited < pingSeconds ? pingSeconds : 0.2
+            await wait(step); waited += step
+        }
+        return true
     }
 
     static func watchdogAction(

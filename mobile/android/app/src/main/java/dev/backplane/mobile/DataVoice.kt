@@ -102,13 +102,15 @@ object DataVoice {
         val here = recorder.active && (tid.isEmpty() || recorder.thread == tid)
         scope.launch { if (!here || !withContext(Dispatchers.IO) { recorder.stop() }) tellStop(tid) else redraw(recorder.thread) }
     }
-    /** The hub hears of a stop ("" always on). */
     /** Always-on's stop, on the upload's own thread: the last request goes when the hub has it (a second at most). A session that ends before the hub knows
      *  of the stop is started again by the hub, beside the phone's next one. */
     private fun tellAlwaysStop() { runBlocking { withTimeoutOrNull(1000) { withContext(Dispatchers.Main) { runCatching { DataClient.call("voice.stop") } } } } }
+    /** The hub hears of a stop ("" always on). */
     private fun tellStop(tid: String) { scope.launch { runCatching { DataClient.call("voice.stop", if (tid.isEmpty()) JSONObject() else JSONObject().put("thread", tid)) } } }
     /** The microphone off, the hub knowing it or gone; what was heard still goes. */
     private fun micOff() { scope.launch { val tid = recorder.thread; if (withContext(Dispatchers.IO) { recorder.stop(knows = true) }) redraw(tid) } }
+    /** A recording runs, or its last words are still on their way. */
+    val dictating: Boolean get() = recorder.active || recorder.busy
     /** The connection to the hub is gone, and the session with it (the hub ends it when its client goes). */
     fun down() {
         session.gone(); noWait(); always = false

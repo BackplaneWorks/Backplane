@@ -459,23 +459,24 @@ object DataClient {
         // Do not tear down a WebSocket that init() just opened, or start a second connect before frame-0 post-frame finishes.
         if (!postFrameDone && listsLoaded) return
         if (conn == Conn.CONNECTING && silentMs < 5_000L) return
-        if (link != null && (conn != Conn.ONLINE || silentMs > 15_000L)) {
+        if (link != null && (conn != Conn.ONLINE || silentMs > 15_000L && !DataVoice.dictating)) {
             connect()
         } else if (link != null) {
             sendDeskLook(force = false); startLookBeat()
             val g = gen
             scope.launch {
                 // Fast liveness probe: detect silently suspended NAT/Tailscale sockets within 2.5s instead of waiting 40s for watchdog.
-                val alive = runCatching {
-                    withTimeout(2_500L) {
+                val asked = async {
+                    runCatching {
                         when {
                             has("look") -> call("desk.look", JSONObject().put("thread", open ?: "").put("focused", true))
                             has("push") -> call("push.state")
                             else -> null
                         }
-                    }
-                    true
-                }.getOrDefault(false)
+                    }.isSuccess
+                }
+                val alive = ComeBack.answers({ ms -> withTimeoutOrNull(ms) { asked.join() } }, { asked.isCompleted }, { DataVoice.dictating }) && asked.await()
+                asked.cancel()
                 if (!alive && g == gen && conn == Conn.ONLINE) {
                     wakeLog("foreground_probe_timeout", "reconnecting")
                     connect()

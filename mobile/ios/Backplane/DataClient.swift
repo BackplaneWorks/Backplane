@@ -678,7 +678,8 @@ final class DataClient {
             hasTask: task != nil,
             hasSyncedLists: listSub != 0 && listsLoaded,
             secondsSinceConnectStart: connectStartedAt.map { now.timeIntervalSince($0) },
-            secondsSinceHeard: now.timeIntervalSince(heard)
+            secondsSinceHeard: now.timeIntervalSince(heard),
+            dictating: voice.dictating
         )
         switch action {
         case .reloadPairing:
@@ -692,11 +693,11 @@ final class DataClient {
             let g = gen
             Task { await self.synchronise(g) }
         case .ping:
-            verifyOnlineSocket()
+            verifyOnlineSocket(comingBack: true)
         }
     }
 
-    private func verifyOnlineSocket() {
+    private func verifyOnlineSocket(comingBack: Bool = false) {
         guard let t = task else { backoff = 0.25; connect(); return }
         let g = gen
         var settled = false
@@ -720,8 +721,9 @@ final class DataClient {
             }
         }
         Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1200))
-            guard let self, !settled, g == self.gen else { return }
+            let ok = await ConnectLifecycle.answers(wait: { try? await Task.sleep(for: .seconds($0)) }, answered: { settled || self?.gen != g },
+                                                    dictating: { comingBack && self?.voice.dictating == true })
+            guard !ok, let self, !settled, g == self.gen else { return }
             settled = true
             self.backoff = 0.25
             self.connect()
