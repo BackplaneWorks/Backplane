@@ -4,7 +4,7 @@
 //! Hub.agent_gone, Hub.recover, Carry.*) and the Claude paths in src/server/server.
 mod availability;
 pub(crate) mod discovery;
-pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod halt_wait; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod arrive; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
+pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod halt_wait; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod arrive; pub mod given; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
 pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod blender; pub mod sexcrandr; pub mod tier;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
@@ -522,14 +522,6 @@ impl Agents {
         self.actor(thread).try_send(Cmd::TakeRide { gen: gen.into(), reply }).ok()?;
         rx.await.ok().flatten()
     }
-    async fn take_waiting_ride(&self, thread: &str, gen: &str) -> Option<String> {
-        if !gen.is_empty() && self.gen_of(thread).as_deref() != Some(gen) { return None }
-        let (ride, running) = { let w = self.world().await; (w.setting(&format!("ride.{thread}")).to_string(), w.running(thread)) };
-        if ride.is_empty() || !running { return None }
-        let ev = codex::ride_done(thread, &ride, "into the running turn", now_s());
-        if self.hub.commit_many(&ev).await.is_err() { return None }
-        Some(codex::ride_block(&ride))
-    }
     /// AgentStop: end the thread's agent process in ANY state (an idle Claude process too); no events. For hub-side callers (archive, delete, a provider switch); not a client method.
     pub async fn deliver_as(self: &Arc<Self>, role: &str, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> { self.deliver_k(false, role, thread, msg, text, origin, extra, Value::Null).await }
     /// A system message for `thread` that must not cut into a turn: delivered (Ok(true)) only when the thread is idle, else Ok(false) and nothing is posted. The
@@ -734,7 +726,7 @@ impl Agents {
                 ev.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now})); cut_threads.push(th.clone());
                 if !t.last_user.is_empty() { ev.push(set(format!("stopped.{}", t.last_user), "1".into(), now)) }
                 ev.push(set(format!("sidebar.cut.{th}"), now.to_string(), now)); // the sidebar says "Cut by a restart" until a turn starts (present/sections.rs)
-                let will = world::carry_will(t, &w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-"); // Ephemeral.is: nothing carries a mail run on
+                let will = Agents::may_go_on(&w, th, t) && !th.starts_with("run") && !th.starts_with("mailcoord-"); // Ephemeral.is: nothing carries a mail run on
                 if will && !crate::copy::on() && !crate::guard::safe() { carry.push((t.running_at, th.clone())) } // a hub on a copy of a log resumes no turn, whatever restart.continue says
             }
             // a thread at rest that waited on background work of its agent (a shell, a subagent): the restart stopped it, and the agent, which ended its turn to
@@ -743,15 +735,15 @@ impl Agents {
                 let t = &w.threads[&th];
                 if w.setting(&wait_key(&th)) == "1" { continue } // in line already: the loop below keeps it
                 ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":rules::restart_bg(&zone, now, &world::bg_live(&w.setting(&format!("bg.{th}")))),"at":now}));
-                if !crate::copy::on() && !crate::guard::safe() && world::carry_may(t, &w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
+                if !crate::copy::on() && !crate::guard::safe() && Agents::may_go_on(&w, &th, t) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
             }
             // those the last restart left waiting: stopped already, nothing to mark, still owed their turn
             for (th, t) in w.threads.iter().filter(|(th, t)| t.turn != "running" && w.setting(&wait_key(th)) == "1") {
                 let bg = !world::bg_live(&w.setting(&format!("bg.{th}"))).is_empty();
-                if bg { if !crate::guard::safe() && !crate::copy::on() && world::carry_may(t, &w.setting("restart.continue")) { carry.push((t.running_at, th.clone())) } continue } // background work lost: still owed
+                if bg { if !crate::guard::safe() && !crate::copy::on() && Agents::may_go_on(&w, th, t) { carry.push((t.running_at, th.clone())) } continue } // background work lost: still owed
                 if t.turn != "interrupted" { ev.push(set(wait_key(th), String::new(), now)); continue } // the person's own turn came and went: nothing is owed
                 if crate::guard::safe() { continue } // safe mode starts nothing, and keeps the place in line for the normal start that follows
-                if !crate::copy::on() && world::carry_may(t, &w.setting("restart.continue")) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
+                if !crate::copy::on() && Agents::may_go_on(&w, th, t) && !th.starts_with("run") && !th.starts_with("mailcoord-") { carry.push((t.running_at, th.clone())) }
                 else { ev.push(set(wait_key(th), String::new(), now)); cut_threads.push(th.clone()) }
             }
             // the uberbot and its mailroom lanes first, so the person can always reach it; then the longest running
@@ -833,10 +825,16 @@ impl Agents {
     /// One thread's turn of the queue, judged as it is now, not as it was at the restart. The person may have written to it (their turn stands), or archived it or turned restart.continue off
     /// meanwhile (it ends as a cut turn that does not carry on does).
     async fn carry_next(self: &Arc<Self>, th: &str) {
-        let (waits, may) = { let w = self.world().await; let t = w.threads.get(th); (t.map_or(false, |t| t.turn == "interrupted" || (t.turn != "running" && !world::bg_live(&w.setting(&format!("bg.{th}"))).is_empty())), t.map_or(false, |t| world::carry_may(t, &w.setting("restart.continue")))) };
+        let (waits, may) = { let w = self.world().await; let t = w.threads.get(th); (t.map_or(false, |t| t.turn == "interrupted" || (t.turn != "running" && !world::bg_live(&w.setting(&format!("bg.{th}"))).is_empty())), t.map_or(false, |t| Agents::may_go_on(&w, th, t))) };
         if waits && may { return self.carry_on(th).await }
         let _ = self.hub.commit_many(&[set(wait_key(th), String::new(), now_s())]).await;
         if waits { self.task_end(th, "interrupted").await; self.launch_tell(th, &[json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now_s()})], "").await }
+    }
+    /// `world::carry_may`, and what the agent may not have read counts too: with it a turn goes on that had no session yet, or that was cut before its agent did anything
+    /// since the last carry (at most `given::TRIES` times, so a hub that dies of it does not go on for ever).
+    fn may_go_on(w: &world::World, th: &str, t: &world::T) -> bool {
+        let on = w.setting("restart.continue"); if world::carry_may(t, &on) { return true } if !given::owed(&w.setting(&given::key(th))) { return false }
+        let mut t = t.clone(); t.carry_text_last = false; if t.session.is_empty() { t.session = "-".into() } world::carry_may(&t, &on)
     }
     async fn carry_on(self: &Arc<Self>, th: &str) {
         // counted before the hold is looked at (both SeqCst): a hold set after this count sees it, one set before is seen here
@@ -852,14 +850,13 @@ impl Agents {
         // a turn the restart cut goes on where it was; a thread at rest is told which background work it was waiting for is gone
         let mut text = if lost.is_empty() { format!("{} {}", world::CARRY_TEXT, rules::CARRY_CUT) } else { world::bg_lost_text(&lost) };
         { // what the cut may have kept from the agent: an answer it was being given, and that its open question needs no second one
-            let w = self.world().await; let last = mcp::answer_unread(&w, th);
-            if !last.is_empty() { text += &format!("\n\n{}, in case you had not read it yet:\n{last}", if last.starts_with("[Backplane]") { "What Backplane told you last" } else { "The person's last answer" }) }
-            let ends = work::ends_unread(&w, th); if !ends.is_empty() { text += &format!("\n\nThis came in during that turn, in case you had not read it yet:\n{ends}") }
+            let w = self.world().await; let last = mcp::answer_unread(&w, th); let owed = given::read(&w.setting(&given::key(th)));
+            if !last.is_empty() && !owed.iter().any(|o| o.text.contains(&last)) { text += &format!("\n\n{}, in case you had not read it yet:\n{last}", if last.starts_with("[Backplane]") { "What Backplane told you last" } else { "The person's last answer" }) }
             for (id, a) in w.asks.iter().filter(|(_, a)| a.wake && a.thread == th) { text += &format!("\n\nYour question (request {id}) is still open for the person, and the answer will wake this thread. Do not ask it again: {}", a.detail) }
         }
         // cut before its agent ever got the message (it waited for its worktree, or for the snapshot): "continue" alone would say nothing to it
         let unread = { let w = self.world().await; let owed = w.handoffs.get(th).map_or(&[][..], Vec::as_slice);
-            lost.is_empty() && w.threads.get(th).is_some_and(|t| t.session.is_empty() && !t.has_assistant && if t.fork_of.is_empty() { owed.is_empty() } else { !owed.iter().any(|x| x.0.starts_with("handoff:restart:")) }) }; // a fork is still owed its source's conversation, which does not have this message
+            lost.is_empty() && given::read(&w.setting(&given::key(th))).is_empty() && w.threads.get(th).is_some_and(|t| t.session.is_empty() && !t.has_assistant && if t.fork_of.is_empty() { owed.is_empty() } else { !owed.iter().any(|x| x.0.starts_with("handoff:restart:")) }) }; // a fork is still owed its source's conversation, which does not have this message
         if unread { let said = crate::commands::unread_context(&self.hub, th).await; if !said.is_empty() { let _ = self.hub.commit(&json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:restart:{now}"),"text":said,"at":now})).await; } }
         if let Err(e) = self.deliver(th, &id, &text, Some(("backplane".into(), "carry".into(), String::new())), extra).await { eprintln!("agents: carrying on {th}: {e}") }
     }
@@ -1245,7 +1242,7 @@ struct Actor {
     /// Stopped non-Claude process still exiting on SIGTERM (awaited before `codex_run` spawns a resume so `~/.codex/thread-writer-locks` is released, #2382).
     pending_stop: Option<StopWait>,
     live: String, live_gen: u64, ahead: String, last_user: String, recent: VecDeque<String>, pacing: Option<Instant>, rid: u64,
-    cwd: String, cmds: cmds::Cmds, sent: VecDeque<(String, String, String)>, wait: String, prog: bg::Prog, heard: Instant,
+    cwd: String, cmds: cmds::Cmds, sent: VecDeque<(String, String, String)>, wait: String, /** what the agent may not have read yet (given.rs) */ given: given::Given, work_last: bool, prog: bg::Prog, heard: Instant,
     /// Codex-shaped threads: one process per turn; the thread's provider, model and runtime; a ride waiting when the turn ended
     codex: bool, prov: String, model: String, runtime: String, next_ride: bool, driver: Option<Box<dyn providers::Driver>>, asked: HashMap<String, Value>,
     /// Claude: the session id the process was started with (`--resume`, "" for a new one; cleared once it says init), the message that started it (msg, text, what the agent gets), and a count of starts
@@ -1454,7 +1451,7 @@ impl ThinkingRun {
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1613,8 +1610,33 @@ impl Actor {
         if self.ag.world().await.setting(&k) != mode { self.commit(vec![set(k, mode.to_string(), now)]).await }
     }
 
+    /// The waiting ride, for the tool result that carries it into the running turn.
+    async fn take_waiting_ride(&mut self, gen: &str) -> Option<String> {
+        if !gen.is_empty() && self.ag.gen_of(&self.th).as_deref() != Some(gen) { return None }
+        let (ride, running) = { let w = self.ag.world().await; (w.setting(&format!("ride.{}", self.th)).to_string(), w.running(&self.th)) };
+        if ride.is_empty() || !running { return None }
+        self.give_ride(&ride).await; self.given.sent("ride", false); self.commit(codex::ride_done(&self.th, &ride, "into the running turn", now_s())).await;
+        Some(codex::ride_block(&ride))
+    }
+    /// What goes into the input about to be made, noted before that input is written: called ahead of the commit that puts it in the thread, and saved in it (given.rs).
+    async fn give(&mut self, id: &str, by: &str, text: &str, posted: bool) { self.given_load().await; self.given.add(given::One { id: id.into(), by: by.into(), text: text.into(), posted, ..Default::default() }, text.starts_with(world::CARRY_TEXT)) }
+    async fn give_ride(&mut self, ride: &str) { for (id, text) in codex::ride_read(ride) { let posted = self.ag.hub.has_recent_message(&self.th, &id).await; self.give(&id, "Backplane", &text, posted).await } }
+    async fn given_load(&mut self) {
+        if self.given.loaded() { return }
+        let (v, last, over) = { let w = self.ag.world().await; (w.setting(&given::key(&self.th)).to_string(), w.setting(&work::last_key(&self.th)).to_string(), w.threads.get(&self.th).is_some_and(|t| matches!(t.turn.as_str(), "idle" | "completed"))) };
+        let mut xs = given::fill(&self.ag.hub, &self.th, given::read(&v), over).await;
+        // the ends of watched work a hub before this list kept by themselves
+        for (id, text) in codex::ride_read(&last) { if !over && !xs.iter().any(|o| o.id == id) { xs.push(given::One { id, by: "Backplane".into(), text, posted: true, ..Default::default() }) } }
+        self.given.load(&v, xs); if !last.is_empty() { self.work_last = true }
+    }
+
     async fn commit(&mut self, mut ev: Vec<Value>) {
         if ev.is_empty() { return }
+        let turn = ev.iter().rev().find(|e| e["$"] == "TurnChanged" && e["thread"] == self.th.as_str() && !(e["state"] == "interrupted" && e["failover"] == true)).and_then(|e| e["state"].as_str()).unwrap_or("").to_string();
+        match turn.as_str() { "" => {} "running" => { self.given_load().await; self.given.begins() } st => self.given.over(st) }
+        // a batch torn by a power cut: a message is listed before it stands in the thread, and let go only after its turn is over
+        if let Some(v) = self.given.save() { let at = if matches!(turn.as_str(), "" | "running") { 0 } else { ev.len() }; ev.insert(at, set(given::key(&self.th), v, now_s())) }
+        if std::mem::take(&mut self.work_last) { ev.push(set(work::last_key(&self.th), String::new(), now_s())) }
         // Deduplicate `limit.claude.*` against shared `world.claude_limits` so concurrent actors
         // (e.g. swarm members) do not emit identical plan-window snapshots into the event log.
         if ev.iter().any(|e| e["$"] == "SettingSet" && e["key"].as_str().is_some_and(|k| k.starts_with("limit.claude."))) {
@@ -1637,10 +1659,6 @@ impl Actor {
         if ev.is_empty() { return }
         if ev.iter().any(|e| e["$"] == "TurnChanged" && matches!(e["state"].as_str(), Some("completed" | "interrupted"))) && !mcp::answer_unread(&*self.ag.world().await, &self.th).is_empty() {
             ev.push(set(format!("ask.last.{}", self.th), String::new(), now_s())); // the turn that read the answer is over
-        }
-        if let Some(v) = if work::last_moves(&ev) { let was = self.ag.world().await.setting(&work::last_key(&self.th)).to_string(); work::last_after(&was, &ev) } else { None } {
-            // a batch torn by a power cut: an end is kept before its message is there, and let go only after its turn is over
-            let at = if v.is_empty() { ev.len() } else { 0 }; ev.insert(at, set(work::last_key(&self.th), v, now_s()))
         }
         // halt.rs: a turn that ends on a full context says so in plain words, with its card
         if ev.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed") && ev.iter().any(|e| e["$"] == "ActivityLogged" && e["tone"] == "error") {
@@ -1717,10 +1735,10 @@ impl Actor {
                 if r.is_ok() { let id = bg::clean(&id); if !self.task_stops.iter().any(|(x, _)| *x == id) { self.task_stops.push((id, Instant::now() + interrupt_grace())) } }
                 let _ = reply.send(r);
             }
-            Cmd::Stop { cancel_questions, reply } => { if cancel_questions { self.ag.cancel_questions(&self.th).await; } self.cx.running = false; self.writer_lock_tries = 0; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } if self.codex { self.queue_stop() } else { self.unread_ride().await; self.stop().await } self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
+            Cmd::Stop { cancel_questions, reply } => { if cancel_questions { self.ag.cancel_questions(&self.th).await; } self.cx.running = false; self.writer_lock_tries = 0; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } if self.codex { self.queue_stop() } else { self.unread_ride().await; self.stop().await } self.given.over("stopped"); self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
             Cmd::StartQueued { text, taken, reply } => { self.early = Some(reply); let r = self.start_queued(text, taken).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
             Cmd::TakeRide { gen, reply } => {
-                if !reply.is_closed() { let _ = reply.send(self.ag.take_waiting_ride(&self.th, &gen).await); }
+                if !reply.is_closed() { let got = self.take_waiting_ride(&gen).await; let _ = reply.send(got); }
             }
             Cmd::WakeRide { id, text, mode, epoch, closes, reply } => {
                 if epoch.is_some_and(|e| e != self.hist_ends.stop_gen()) {
@@ -1855,7 +1873,7 @@ impl Actor {
             let now = now_s(); let mut ev = self.cut_in(&msg, now).await;
             ev.push(json!({"$":"MessagePosted","thread":self.th,"msg":msg,"role":role,"text":text,"at":now}));
             if let Some((from, kind, r)) = &origin { ev.push(json!({"$":"MessageFrom","thread":self.th,"msg":msg,"from":from,"kind":kind,"ref":r,"at":now})) }
-            ev.extend(extra);
+            ev.extend(extra); self.give(&msg, &given::by(&role, origin.as_ref()), &text, true).await;
             self.commit(ev).await; self.recent.push_back(msg.clone()); if self.recent.len() > RECENT { self.recent.pop_front(); }
             if !routes.is_empty() {
                 let (body, paths) = inputs::split_attachments(&text);
@@ -1874,9 +1892,9 @@ impl Actor {
         let was_running = self.cx.running || t.turn == "running"; // Ride.post: a turn that starts on an idle thread takes the mail waiting for it
         self.cx = cx; self.last_user = msg.clone(); self.cwd = cwd.clone();
         let (now, th) = (now_s(), self.th.clone());
-        let mut ev: Vec<Value> = vec![];
+        let mut ev: Vec<Value> = vec![]; let by = given::by(&role, origin.as_ref());
         let takes_ride = !ride.is_empty() && (codex || sbs || !was_running);
-        if takes_ride { ev.extend(codex::ride_done(&th, &ride, "with a new turn", now)) } // Ride.post: an idle thread starts with the mail still waiting
+        if takes_ride { self.give_ride(&ride).await; ev.extend(codex::ride_done(&th, &ride, "with a new turn", now)) } // Ride.post: an idle thread starts with the mail still waiting
         let first_title = if matches!(t.title.as_str(), "New thread" | "New chat") && person && role == "user" && origin.is_none() { Some(rules::title_of(&text)).filter(|x| !x.is_empty()) } else { None }; // Title.out: the first line now, a model's title after
         if matches!(t.title.as_str(), "New thread" | "New chat") { ev.push(json!({"$":"ThreadRenamed","id":th,"title":rules::title_of(&text),"at":now})) }
         // Steer.change: a message into a streaming reply posts what streamed, up to its last line break, ahead of it
@@ -1902,6 +1920,7 @@ impl Actor {
             ev.push(set(format!("fallback.input.{th}"), text.clone(), now));         // Fallback.attempt
         }
         ev.extend(self.new_request(now).await);
+        self.give(&msg, &by, &text, true).await;
         let mut taken = vec![]; let handed = self.handed(&mut taken, now).await; // what a switch or a fork owes the agent goes with this message
         self.commit(ev).await;
         if let Some(ph) = first_title { let (ag, th2) = (self.ag.clone(), th.clone()); tokio::spawn(async move { if let Err(e) = ag.retitle(&th2, Some(&ph), false).await { eprintln!("titles: {th2}: kept the first line: {e}") } }); }
@@ -2015,10 +2034,10 @@ impl Actor {
             if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
             let msg = hub_id("s", now, self.ag.seq()); self.auto = false; self.claude_send(&t, &cwd, &msg, &text, &agent, now).await; return Ok(()) }
         if providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
-        self.queue_stop();
+        self.queue_stop(); self.given.again();
         self.next_ride = false; self.asked.clear(); self.writer_lock_tries = 0;
         let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("s", now, self.ag.seq()),"tone":"info","kind":"steer","summary":rules::steer_summary(&text),"at":now})];
-        let run = if ride.is_empty() { agent.clone() } else { ev.extend(codex::ride_done(&th, &ride, "with the steer", now)); if text.trim().is_empty() { codex::ride_input(&ride) } else { format!("{}\n\n{}", codex::ride_input(&ride), agent) } };
+        let run = if ride.is_empty() { agent.clone() } else { self.give_ride(&ride).await; ev.extend(codex::ride_done(&th, &ride, "with the steer", now)); if text.trim().is_empty() { codex::ride_input(&ride) } else { format!("{}\n\n{}", codex::ride_input(&ride), agent) } };
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.live_close().await; self.commit(ev).await; self.cwd = cwd.clone(); self.cx.running = true; self.codex = true; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         // MessagePosted, steer activity, and TurnChanged are durable: answer the caller before waiting for the stopped process to exit and starting codex_run.
@@ -2044,6 +2063,7 @@ impl Actor {
         let (now, th) = (now_s(), self.th.clone());
         if crate::copy::turn_gated(self.pressed) || self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return } // Copy.turns: only a person's turn starts an agent on a copy
         self.next_ride = false;
+        self.given_load().await; let text = &self.given.with(&th, text.to_string())[..]; // what a cut turn left unread goes ahead
         self.codex = t.provider != "claude"; self.prov = t.provider.clone();
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed);
         let (root, effort, think, session_w, project2, bot2, want_speed) = {
@@ -2119,7 +2139,7 @@ impl Actor {
                 } else { sent_ok = false; }
                 if sent_ok {
                     self.heard = Instant::now();
-                    self.cmds = cmds::Cmds::new();
+                    self.cmds = cmds::Cmds::new(); self.given.sent("", true);
                     self.wait.clear();
                     self.resumed = session_w;
                     self.spawn_in = Some((String::new(), orig_text.clone(), orig_text));
@@ -2205,7 +2225,7 @@ impl Actor {
                 // a fresh ledger, as a Claude spawn starts with: one a Claude process left (lifecycle mode) would let beat's Stuck end this provider's turns after 120 s of quiet thinking
                 self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed = resumed_session; self.spawn_in = Some((String::new(), orig_text.clone(), orig_text)); self.spawn_n += 1;
-                for l in start { let _ = p.input.try_send(l); }
+                self.given.sent("", true); for l in start { let _ = p.input.try_send(l); }
                 let live_key = if driver.persistent() { reuse_key } else { String::new() };
                 if driver.closes_stdin() { p.input = mpsc::channel(1).0 } /* the writer ends once what was queued is written, and the process reads EOF */ self.driver = Some(driver); self.live_proc = Some(Live { input: p.input, pid: p.pid, key: live_key, speed: "", person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
                 if turn_timing_on() { eprintln!("turn-timing: {th} {} cold_spawn total={:.2}ms ctx+mcp={ctx_ms:.2}ms prepare={prep_ms:.2}ms skip_prompt={skip_prompt}", t.provider, t_start.elapsed().as_secs_f64() * 1000.0); } }
@@ -2288,16 +2308,17 @@ impl Actor {
             return Ok(())
         } // Copy.turns: on a copy the note waits in the ride for the person's next message
         if running && t.provider == "claude" && self.live_proc.is_some() { // Ride.note.k True: into the running turn at once, with whatever waited (a "running" turn with no process, after a restart, keeps the ride)
+            let msg = hub_id("w", now, self.ag.seq()); let block = codex::ride_input(&v); self.give(&msg, "Backplane", &block, false).await;
             let mut ev = codex::ride_done_events(&th, &v, "into the running turn", now, !ride.is_empty()); ev.extend(with); ev.push(set(format!("ridden.{th}"), now.to_string(), now)); self.commit(ev).await;
             if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
-            self.cwd = cwd.clone(); let msg = hub_id("w", now, self.ag.seq()); let block = codex::ride_input(&v);
+            self.cwd = cwd.clone();
             self.auto = true; // after the running step, in this turn (arrive.rs)
             self.claude_send(&t, &cwd, &msg, &block, &block, now).await; return Ok(())
         }
         if running && t.provider != "claude" && mode == RideMode::Steer && !quiet { // an active wake into a non-Claude running turn: it starts again at once with the note (and whatever waited), what it had streamed kept
             let key = format!("ride:{id}"); if self.recent.contains(&key) { return Ok(()) } // once per id, as the ride had it
             self.recent.push_back(key); if self.recent.len() > RECENT { self.recent.pop_front(); }
-            let mut ev = self.cut_in(&hub_id("w", now, self.ag.seq()), now).await; ev.extend(codex::ride_done_events(&th, &v, "with the steer", now, !ride.is_empty())); self.commit(ev).await;
+            self.give_ride(&v).await; let mut ev = self.cut_in(&hub_id("w", now, self.ag.seq()), now).await; ev.extend(codex::ride_done_events(&th, &v, "with the steer", now, !ride.is_empty())); self.commit(ev).await;
             return self.steer(codex::ride_input(&v)).await // (the ride is handed over here: what steer reads back may not have it yet)
         }
         if running || quiet || self.budget_pause_if_reached(now).await || self.quota_pause_if_reached(now).await {
@@ -2307,6 +2328,7 @@ impl Actor {
         } // a running turn without steer, quiet note on idle thread, or budget/quota pause keeps the ride saved
         // Ride.start: an idle thread starts a turn with the waiting rides (single commit; clear `ride.<th/>` only if previously non-empty)
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model); self.writer_lock_tries = 0;
+        let msg = hub_id("w", now, self.ag.seq()); let input = codex::ride_input(&v); self.give(&msg, "Backplane", &input, false).await;
         let mut ev = codex::ride_done_events(&th, &v, "with a new turn", now, !ride.is_empty()); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         let answered = !with.is_empty(); ev.extend(with);
         self.commit(ev).await; if answered { if let Some(re) = self.early.take() { let _ = re.send(Ok(())); } } // the person's tap does not wait for the agent's start
@@ -2316,8 +2338,7 @@ impl Actor {
             self.restore_stopped_ride(&v).await;
             return Ok(())
         }
-        let input = codex::ride_input(&v);
-        if self.codex { self.codex_run(&t, &cwd, &input).await } else { let msg = hub_id("w", now, self.ag.seq()); self.auto = true; self.claude_send(&t, &cwd, &msg, &input, &input, now).await }
+        if self.codex { self.codex_run(&t, &cwd, &input).await } else { self.auto = true; self.claude_send(&t, &cwd, &msg, &input, &input, now).await }
         Ok(())
     }
 
@@ -2344,7 +2365,7 @@ impl Actor {
         let (t, mut cwd, ride) = { let w = self.ag.world().await; (w.threads.get(&th).cloned(), w.cwd(&th), w.setting(&format!("ride.{th}")).to_string()) };
         let Some(mut t) = t else { return }; if !codex::ride_wakes(&ride) || t.archived || t.deleted || providers::driver(&t.provider).is_none() { return }
         if self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await { return } // optional per-task budget / unattended quota stop: pause autonomous continuation
-        let now = now_s(); let mut ev = codex::ride_done(&th, &ride, "with a new turn", now);
+        self.give_ride(&ride).await; let now = now_s(); let mut ev = codex::ride_done(&th, &ride, "with a new turn", now);
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cwd = cwd.clone(); self.writer_lock_tries = 0; // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         let stop_gen = self.hist_ends.stop_gen();
@@ -2390,6 +2411,8 @@ impl Actor {
                 _ => false,
             };
             if is_lost { lost = true; break } // the CLI never had the session: not a failed turn yet (session_lost)
+            // it is at work on its input, or says itself how that ended
+            if matches!(v["type"].as_str(), Some("item.delta" | "item.completed" | "turn.completed" | "turn.failed" | "error")) { self.given.heard(None) }
             let mut fx = self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at);
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await;
@@ -2477,7 +2500,7 @@ impl Actor {
         // If an earlier Stop is still waiting on a wedged Claude process, kill that process tree immediately so the new message never queues into a blocked stdin.
         let wedged = self.interrupt_deadline.take().is_some();
         let mcp_dead = self.mcp_disconnected && !self.cx.running && !self.cmds.open("");
-        let fresh = !self.person && !self.cmds.open("") && self.ag.recall_on(&th);
+        let fresh = !self.person && !self.cmds.open("") && self.ag.recall_on(&th); let mut began = false;
         if wedged || mcp_dead || fresh || self.live_proc.as_ref().map_or(true, |p| p.person != self.person || (p.key != key && !self.cmds.open(""))) {
             if wedged || mcp_dead { self.cmds = cmds::Cmds::new(); self.wait.clear(); }
             self.stop().await; self.lines = None; self.exit = None;
@@ -2491,8 +2514,10 @@ impl Actor {
             self.acct_tries = 0;
             if fresh { self.handover = false; agent_text = self.ag.recall_turn(&th, &agent_text).await; }
             else if std::mem::take(&mut self.handover) { let ctx = crate::commands::lost_session_context(&self.ag.hub, &th, &text).await; if !ctx.is_empty() { agent_text = format!("{ctx}\n\n{agent_text}") } }
-            self.spawn_in = Some((msg.to_string(), text.to_string(), agent_text.to_string()));
+            began = true;
         }
+        self.given_load().await; agent_text = self.given.with(&th, agent_text); // what a cut turn left unread goes ahead
+        if began { self.spawn_in = Some((msg.to_string(), text.to_string(), agent_text.to_string())); }
         // Preserve the running process's actual launched tier (including when reusing a busy process while a turn is in flight).
         let running_tier = self.live_proc.as_ref().map_or(tier, |p| p.speed);
         self.tier_set(&th, running_tier, now).await; self.cx.tier_want = running_tier.to_string(); self.cx.tier = running_tier.to_string();
@@ -2509,7 +2534,7 @@ impl Actor {
             tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model, &project2, &bot2), "claude", isolated) } else { text2.clone() }; inputs::claude_line_blocks(&body, &uuid2, pri) }).await.unwrap_or_default() };
         let sent = self.live_proc.as_ref().map(|p| p.input.try_send(line));
         if matches!(sent, Some(Ok(()))) {
-            self.cmds = self.cmds.sent(&uuid);
+            self.cmds = self.cmds.sent(&uuid); self.given.sent(&uuid, !busy);
             if auto { let x = (uuid.clone(), msg.clone(), text.clone()); if busy { self.arrive.held.push(x) } else { self.arrive.first.push(x) } }
             self.mail_mark();
         } else { self.fail("the agent is not taking input".into(), "input", &hub_id("in", now, 0)).await }
@@ -3006,6 +3031,7 @@ impl Actor {
             let late = !self.cx.running && self.interrupt_deadline.is_some() && self.cmds.stopped_start(&v); // the stopped turn's own start, read after the Stop
             let verdict = if late { 1 } else { self.cmds.verdict(self.cx.running, &v) }; let text = self.cmds.text(&v); if !late { self.cmds = self.cmds.see(&v) }
             self.sched.see(&v); self.arrive.see(&v, &self.cmds);
+            if (v["type"] == "assistant" || v["type"] == "result") && v["parent_tool_use_id"].as_str().unwrap_or("").is_empty() && !self.cmds.ending() { self.given.heard(Some(&self.cmds)) }
             let read = self.arrive.read_after_all(&v); if !read.is_empty() { // read just before the Stop: not a second time
                 let k = format!("ride.{}", self.th); let ride = { let w = self.ag.world().await; w.setting(&k).to_string() };
                 events.push(set(k, read.iter().fold(ride, |r, id| codex::ride_drop(&r, id)), at));

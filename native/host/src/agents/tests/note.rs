@@ -57,10 +57,13 @@ async fn room_post(ag: &Arc<Agents>, from: &str, id: &str, body: &str) {
     }
 }
 
+/// The stand-in's first words are out: a steer before that gives its message again (given.rs), and it hangs on "hang".
+async fn has_spoken(hub: &Arc<Hub>) { until(hub, 0, 20, |ev| ev.iter().any(|e| is(e, "SessionSet"))).await; tokio::time::sleep(Duration::from_millis(300)).await }
+
 #[tokio::test(flavor = "multi_thread")] async fn room_person_can_still_redirect_a_busy_codex_turn() {
     let (hub, ag, sd) = codex_start("room-person").await;
     room_post(&ag, "bot:peer", "initial", "hang").await;
-    wait_file(&sd.join("pid")).await;
+    has_spoken(&hub).await;
     let from = len(&hub).await;
     room_post(&ag, "person", "redirect", "new direction").await;
     let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
@@ -274,7 +277,7 @@ async fn agy_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Temp
 #[tokio::test(flavor = "multi_thread")] async fn remote_person_room_post_still_steers_busy_codex_turn() {
     let (hub, ag, sd) = codex_start("room-far-person").await;
     room_post(&ag, "bot:peer", "initial", "hang").await;
-    wait_file(&sd.join("pid")).await;
+    wait_file(&sd.join("pid")).await; has_spoken(&hub).await;
     // Matches `bots/far.rs` (`far_room_post`) -> `bots/post.rs` (`mail::classify`): person posts from a paired machine arrive as `you@<machine>`.
     let text = "[message from you@winbox in #lab]\nremote redirect";
     let origin = crate::bots::mail::classify("", "m-far-1", false, text);
