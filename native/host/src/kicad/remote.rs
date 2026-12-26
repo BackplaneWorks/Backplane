@@ -488,7 +488,8 @@ pub enum Pull {
 /// One remote file into the mirror (by hash, checked). Files up to [`SINGLE_SHOT_PULL_MAX`] are fetched in a
 /// single `/far/ws` round-trip (eliminating 12+ serial 128 KiB piece hops for typical PCBs/schematics), falling
 /// back transparently to chunked `farblob::download` for larger files or errors.
-async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &ManifestEntry, local_path: &Path) -> Result<(), String> {
+/// `held` is asked when the bytes are here, right before the file is replaced: true leaves the file as it is, and the answer is Ok(false).
+async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &ManifestEntry, local_path: &Path, held: impl Fn() -> bool) -> Result<bool, String> {
     let p = json!({"project": project_id, "rel": entry.rel, "sha256": entry.sha256});
     let bytes = if entry.bytes <= SINGLE_SHOT_PULL_MAX {
         match crate::net::farblob::ask(hub, link, "kicad.blob", &p).await {
@@ -510,8 +511,13 @@ async fn fetch_into(hub: &Arc<Hub>, link: &str, project_id: &str, entry: &Manife
             .await
             .map_err(|e| format!("fetch {}: {e}", entry.rel))?
     };
-    syncsafe::write_atomic(local_path, &bytes).map_err(|e| e.to_string())
+    if held() { return Ok(false) }
+    syncsafe::write_atomic(local_path, &bytes).map_err(|e| e.to_string())?;
+    Ok(true)
 }
+
+/// The documents with unsaved edits in an attached KiCad, asked for each time they matter: a pull can take seconds, and an edit can begin in it.
+pub type Unsaved = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 /// What a pull does with each file: `(rel, decision)` from the record, the mirror's files and the owner's (`Pull::Merge`). A file
 /// removed in the mirror is not removed on the owner (a mirror never deletes canonical files): it is fetched again.
@@ -580,17 +586,18 @@ pub fn rel_matches_unsaved(dir: &Path, rel: &str, unsaved: &[String]) -> bool {
 /// person made here and has not sent yet is never overwritten: it is left for the save-back, or marked a conflict when the owner changed
 /// the same file too.
 pub async fn sync_pull(hub: &Arc<Hub>, link: &str, project_id: &str, mode: Pull) -> Result<Value, String> {
-    sync_pull_with_unsaved(hub, link, project_id, mode, &[]).await
+    sync_pull_with_unsaved(hub, link, project_id, mode, Arc::new(Vec::new)).await
 }
 
 /// Same as [`sync_pull`], also protecting any files with unsaved in-memory edits in an attached KiCad (`unsaved`) from being overwritten
-/// on disk by `Pull::Merge`: those are recorded as conflicts so the person can reload or save a copy.
+/// on disk by `Pull::Merge`: those are recorded as conflicts so the person can reload or save a copy. Both that list and the file on disk are looked
+/// at again right before a file is replaced or removed, so an edit begun, or saved, while the pull runs is kept too.
 pub async fn sync_pull_with_unsaved(
     hub: &Arc<Hub>,
     link: &str,
     project_id: &str,
     mode: Pull,
-    unsaved: &[String],
+    unsaved: Unsaved,
 ) -> Result<Value, String> {
     if !botnet::safe(link) || !botnet::safe(project_id) {
         return Err("invalid link or project id".into());
@@ -619,29 +626,26 @@ pub async fn sync_pull_with_unsaved(
     let mut conflicts = Vec::new();
     let manifest_by_rel: HashMap<&str, &ManifestEntry> = manifest.iter().map(|e| (e.rel.as_str(), e)).collect();
     let mut to_fetch: Vec<ManifestEntry> = Vec::new();
+    let conflict = |rel: &str, meta: &SyncMeta| ConflictEntry { rel: rel.into(), base_sha256: meta.bases.get(rel).cloned().unwrap_or_default(), remote_sha256: remote.get(rel).cloned().unwrap_or_default() };
+    // whether the person is at work on `rel`: open with unsaved edits, or (`touched`) on disk with other bytes than the last pull left
+    let open = { let dir = dir.clone(); move |rel: &str| mode == Pull::Merge && rel_matches_unsaved(&dir, rel, &unsaved()) };
+    let touched = { let (dir, open) = (dir.clone(), open.clone()); move |rel: &str, base: Option<&String>| open(rel)
+        || mode == Pull::Merge && std::fs::read(dir.join(rel)).is_ok_and(|b| Some(&sha256_bytes(&b)) != base) };
     for (rel, d) in plan_pull(&meta.bases, &local, &remote, mode) {
         match d {
             Decision::InSync => {
                 match remote.get(&rel) { Some(sha) => { meta.bases.insert(rel, sha.clone()); } None => { meta.bases.remove(&rel); } }
                 unchanged += 1;
             }
-            Decision::TakeRemote if mode == Pull::Merge && rel_matches_unsaved(&dir, &rel, unsaved) => {
-                conflicts.push(ConflictEntry {
-                    rel: rel.clone(),
-                    base_sha256: meta.bases.get(&rel).cloned().unwrap_or_default(),
-                    remote_sha256: remote.get(&rel).cloned().unwrap_or_default(),
-                });
-            }
+            // a file to fetch is looked at on disk right before its write, not here: after a rename in upper/lower case only, a disk that ignores
+            // case still answers for the new name with the old file, which goes further down this list
+            Decision::TakeRemote if open(&rel) || !remote.contains_key(&rel) && touched(&rel, meta.bases.get(&rel)) => conflicts.push(conflict(&rel, &meta)),
             Decision::TakeRemote => match manifest_by_rel.get(rel.as_str()) {
                 Some(entry) => to_fetch.push((*entry).clone()),
                 None => { let _ = std::fs::remove_file(dir.join(&rel)); meta.bases.remove(&rel); removed += 1; }
             },
             Decision::PushLocal => pending += 1,
-            Decision::Conflict => conflicts.push(ConflictEntry {
-                rel: rel.clone(),
-                base_sha256: meta.bases.get(&rel).cloned().unwrap_or_default(),
-                remote_sha256: remote.get(&rel).cloned().unwrap_or_default(),
-            }),
+            Decision::Conflict => conflicts.push(conflict(&rel, &meta)),
         }
     }
     if !to_fetch.is_empty() {
@@ -653,16 +657,18 @@ pub async fn sync_pull_with_unsaved(
             let link = link.to_string();
             let project_id = project_id.to_string();
             let dst = dir.join(&entry.rel);
+            let (touched, base) = (touched.clone(), meta.bases.get(&entry.rel).cloned());
             js.spawn(async move {
                 let _p = sem.acquire_owned().await.map_err(|e| e.to_string())?;
-                fetch_into(&hub, &link, &project_id, &entry, &dst).await?;
-                Ok::<(String, String), String>((entry.rel, entry.sha256))
+                let replaced = fetch_into(&hub, &link, &project_id, &entry, &dst, || touched(&entry.rel, base.as_ref())).await?;
+                Ok::<(String, String, bool), String>((entry.rel, entry.sha256, replaced))
             });
         }
         let mut first_err: Option<String> = None;
         while let Some(res) = js.join_next().await {
             match res {
-                Ok(Ok((rel, sha))) => {
+                Ok(Ok((rel, _, false))) => conflicts.push(conflict(&rel, &meta)),
+                Ok(Ok((rel, sha, true))) => {
                     meta.bases.insert(rel, sha);
                     pulled += 1;
                 }

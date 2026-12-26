@@ -483,10 +483,7 @@ pub async fn prepare_attach(
     if let Some(ref p) = cached_pro {
         wait_release_if_inflight(&norm_key(p)).await;
     }
-    let unsaved = cached_pro
-        .as_deref()
-        .map(super::embed::unsaved_docs_for)
-        .unwrap_or_default();
+    let unsaved = unsaved_in(cached_pro.clone().unwrap_or_default());
     let pre_holder = remote::session_holder(&target.project_id);
     let already_locked = cached_pro.as_deref().is_some_and(|p| {
         state_lock()
@@ -500,7 +497,7 @@ pub async fn prepare_attach(
             &target.link,
             &target.project_id,
             remote::Pull::Merge,
-            &unsaved,
+            unsaved,
         )
         .await;
         (r, None)
@@ -511,7 +508,7 @@ pub async fn prepare_attach(
                 &target.link,
                 &target.project_id,
                 remote::Pull::Merge,
-                &unsaved,
+                unsaved,
             ),
             acquire_remote_lock(hub, &target.link, &target.project_id, &pre_holder),
         );
@@ -706,7 +703,7 @@ async fn pull_for_watch(
     hub: &Arc<Hub>,
     link: &str,
     project_id: &str,
-    unsaved: &[String],
+    unsaved: remote::Unsaved,
 ) -> Result<Value, String> {
     #[cfg(test)]
     {
@@ -721,7 +718,18 @@ async fn pull_for_watch(
             }
         }
     }
-    remote::sync_pull_with_unsaved(hub, link, project_id, remote::Pull::Merge, unsaved).await
+    let r = remote::sync_pull_with_unsaved(hub, link, project_id, remote::Pull::Merge, unsaved).await;
+    #[cfg(test)]
+    { *watch_pulls().lock().unwrap().entry(project_id.to_string()).or_default() += 1; }
+    r
+}
+/// What KiCad has open and unsaved in `pro` ("" for none), read anew at each ask.
+fn unsaved_in(pro: String) -> remote::Unsaved { Arc::new(move || if pro.is_empty() { vec![] } else { super::embed::unsaved_docs_for(&pro) }) }
+/// How many pulls the watch of a project has finished.
+#[cfg(test)]
+fn watch_pulls() -> &'static Mutex<HashMap<String, usize>> {
+    static N: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    N.get_or_init(Default::default)
 }
 
 fn spawn_sync_loop(
@@ -759,8 +767,7 @@ fn spawn_sync_loop(
             };
             match res {
                 Ok(new_sig) => {
-                    let unsaved = super::embed::unsaved_docs_for(&pro);
-                    match pull_for_watch(&hub_pull, &link, &project_id, &unsaved).await {
+                    match pull_for_watch(&hub_pull, &link, &project_id, unsaved_in(pro.clone())).await {
                         Ok(v) => {
                             have_sig = new_sig;
                             backoff.reset();
@@ -1594,6 +1601,62 @@ mod tests {
         on_session_stopped(&pro);
     }
 
+    /// The owner changed two files and removed a third; between the pull's first look and the writes the person begins an edit in one, saves another, and
+    /// opens the third. None of theirs is replaced or removed, each is a conflict on its old base, and the next pull says so again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_begun_or_saved_while_the_pull_runs_is_not_replaced() {
+        let rig = TwoHubRig::new("rembed-mid", "p-mid").await; let (own, here) = (&rig.proj, &rig.mirror_dir);
+        let files = ["board.kicad_pcb", "a.kicad_sch", "gone.kicad_sch", "free.kicad_sch"];
+        for f in &files[1..] { std::fs::write(own.join(f), b"(kicad_sch v1)").unwrap() }
+        remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge).await.unwrap();
+        let bases = load_sync_meta(here).unwrap().bases; let board = std::fs::read(here.join(files[0])).unwrap();
+        for f in [files[0], files[1], files[3]] { std::fs::write(own.join(f), b"(owner v2)").unwrap() }
+        std::fs::remove_file(own.join(files[2])).unwrap();
+        // the plan's looks at the first three find nothing open; at its last look, at the removed file, the person is at work
+        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked: remote::Unsaved = { let (looks, here) = (looks.clone(), here.clone()); Arc::new(move || {
+            if looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 3 { return vec![] }
+            std::fs::write(here.join("a.kicad_sch"), b"(kicad_sch saved in the pull)").unwrap();
+            vec!["board.kicad_pcb".into(), "gone.kicad_sch".into()]
+        }) };
+        let v = remote::sync_pull_with_unsaved(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge, asked).await.unwrap();
+        assert_eq!(std::fs::read(here.join(files[0])).unwrap(), board, "an edit begun in the pull");
+        assert_eq!(std::fs::read(here.join(files[1])).unwrap(), b"(kicad_sch saved in the pull)", "a save made in the pull");
+        assert_eq!(std::fs::read(here.join(files[2])).unwrap(), b"(kicad_sch v1)", "a file the owner removed, open here since");
+        assert_eq!(std::fs::read(here.join(files[3])).unwrap(), b"(owner v2)", "what nobody touched is pulled");
+        let mut rels: Vec<&str> = v["conflicts"].as_array().unwrap().iter().map(|c| c["rel"].as_str().unwrap()).collect(); rels.sort();
+        assert_eq!((rels, v["pulled"].as_u64(), v["removed"].as_u64()), (vec![files[1], files[0], files[2]], Some(1), Some(0)));
+        let after = load_sync_meta(here).unwrap(); for f in &files[..3] { assert_eq!(after.bases.get(*f), bases.get(*f), "{f}: its base stays") }
+        assert_eq!(after.conflicts.len(), 3, "and they are remembered");
+    }
+
+    /// A rename on the owner in upper/lower case only, both ways, leaves one file with the owner's bytes; with the old name open and unsaved the old file
+    /// stays as it is. It says something only on a disk that ignores case (macOS, Windows): there the new name finds the old file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rename_in_case_only_leaves_one_file() {
+        let rig = TwoHubRig::new("rembed-case", "p-case").await; let (own, here) = (&rig.proj, &rig.mirror_dir);
+        let boards = || { let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(here).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "kicad_pcb"))
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect(); v.sort(); v };
+        let pull = |open: &'static [&'static str]| remote::sync_pull_with_unsaved(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge,
+            Arc::new(move || open.iter().map(|s| s.to_string()).collect()));
+        pull(&[]).await.unwrap();
+        let (low, up) = ("board.kicad_pcb", "Board.kicad_pcb");
+        for (from, to, bytes) in [(low, up, None), (up, low, None), (low, up, Some("(owner v2)")), (up, low, Some("(owner v3)"))] {
+            std::fs::rename(own.join(from), own.join(to)).unwrap();
+            if let Some(b) = bytes { std::fs::write(own.join(to), b).unwrap() }
+            let v = pull(&[]).await.unwrap();
+            assert_eq!(v["conflicts"], json!([]), "{from} to {to}: {v}");
+            assert_eq!(boards(), vec![(to.to_string(), std::fs::read(own.join(to)).unwrap())], "{from} to {to}");
+        }
+        let kept = boards()[0].clone();
+        std::fs::rename(own.join(low), own.join(up)).unwrap(); std::fs::write(own.join(up), b"(owner v4)").unwrap();
+        let v = pull(&["board.kicad_pcb"]).await.unwrap();
+        assert!(boards().contains(&kept), "open with unsaved edits, its file stays: {v}");
+        assert!(v["conflicts"].as_array().unwrap().iter().any(|c| c["rel"] == low), "{v}");
+        let v = pull(&[]).await.unwrap();
+        assert_eq!((v["conflicts"].clone(), boards()), (json!([]), vec![(up.to_string(), b"(owner v4)".to_vec())]), "closed without saving: {v}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn unsaved_in_memory_frame_plus_remote_change_creates_conflict_without_touching_disk() {
         let rig = TwoHubRig::new("rembed-unsaved", "p-unsaved").await;
@@ -1606,6 +1669,10 @@ mod tests {
         mark_test_session_live(&pro_guess, true);
         let (pro, _) = prepare_attach(&rig.b_hub, &target).await.unwrap();
         rig.wait_farwatch().await;
+
+        // the watch's own first pull is over, so the change below comes with a later one
+        for _ in 0..200 { if watch_pulls().lock().unwrap().contains_key(&rig.project_id) { break } tokio::time::sleep(Duration::from_millis(50)).await }
+        assert!(watch_pulls().lock().unwrap().contains_key(&rig.project_id), "the watch pulled once");
 
         let mirror_pcb = rig.mirror_dir.join("board.kicad_pcb");
         let disk_before = std::fs::read(&mirror_pcb).unwrap();
