@@ -7278,3 +7278,11 @@ android.hub.err.agents.down = Los agentes no están en marcha: reinicia el hub.
 android.hub.guard.late = Los agentes todavía se están iniciando.
 # ---- web: the viewer pane's own file did not load ----
 viewer.reload.page = Esta parte de la página no se cargó. Vuelve a cargar la página para usarla.
+
+# ---- resume after a memory stop: the card while a thread waits for room, and the setting ----
+hub.halt.cause.full = la memoria que comparten todos los agentes estaba llena
+hub.halt.next = Siguiente
+hub.halt.next.itself = sigue por sí solo cuando haya espacio
+hub.halt.resumed.itself = Reanudado por sí solo
+settings.memory.resume = Reanudar tras una parada por memoria
+settings.memory.resume.note = Si la memoria que comparten todos los agentes estaba llena, el hilo detenido sigue por sí solo cuando haya espacio. Esto consume tu cuota de agentes.

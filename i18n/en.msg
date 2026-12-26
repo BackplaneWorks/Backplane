@@ -7278,3 +7278,11 @@ android.hub.err.agents.down = The agents are not running: restart the hub.
 android.hub.guard.late = The agents are still starting.
 # ---- web: the viewer pane's own file did not load ----
 viewer.reload.page = This part of the page did not load. Reload the page to use it.
+
+# ---- resume after a memory stop: the card while a thread waits for room, and the setting ----
+hub.halt.cause.full = the memory all agents share was full
+hub.halt.next = Next
+hub.halt.next.itself = goes on by itself once there is room
+hub.halt.resumed.itself = Resumed by itself
+settings.memory.resume = Resume after a memory stop
+settings.memory.resume.note = When the memory all agents share was full, a stopped thread goes on by itself once there is room. This uses your agent allowance.

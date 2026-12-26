@@ -7301,3 +7301,11 @@ android.hub.err.agents.down = エージェントが動作していません。�
 android.hub.guard.late = エージェントはまだ起動中です。
 # ---- web: the viewer pane's own file did not load ----
 viewer.reload.page = ページのこの部分を読み込めませんでした。使うにはページを再読み込みしてください。
+
+# ---- resume after a memory stop: the card while a thread waits for room, and the setting ----
+hub.halt.cause.full = すべてのエージェントで共有するメモリがいっぱいでした
+hub.halt.next = 次
+hub.halt.next.itself = 空きができると自動で続行します
+hub.halt.resumed.itself = 自動で再開しました
+settings.memory.resume = メモリ不足で停止したら再開
+settings.memory.resume.note = すべてのエージェントで共有するメモリがいっぱいで停止したスレッドは、空きができると自動で続行します。エージェントの利用枠を消費します。

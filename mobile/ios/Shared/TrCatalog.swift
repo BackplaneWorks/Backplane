@@ -7101,6 +7101,12 @@ android.hub.err.agents.late	The agents are still starting: try again in a moment
 android.hub.err.agents.down	The agents are not running: restart the hub.	エージェントが動作していません。ハブを再起動してください。	Los agentes no están en marcha: reinicia el hub.
 android.hub.guard.late	The agents are still starting.	エージェントはまだ起動中です。	Los agentes todavía se están iniciando.
 viewer.reload.page	This part of the page did not load. Reload the page to use it.	ページのこの部分を読み込めませんでした。使うにはページを再読み込みしてください。	Esta parte de la página no se cargó. Vuelve a cargar la página para usarla.
+hub.halt.cause.full	the memory all agents share was full	すべてのエージェントで共有するメモリがいっぱいでした	la memoria que comparten todos los agentes estaba llena
+hub.halt.next	Next	次	Siguiente
+hub.halt.next.itself	goes on by itself once there is room	空きができると自動で続行します	sigue por sí solo cuando haya espacio
+hub.halt.resumed.itself	Resumed by itself	自動で再開しました	Reanudado por sí solo
+settings.memory.resume	Resume after a memory stop	メモリ不足で停止したら再開	Reanudar tras una parada por memoria
+settings.memory.resume.note	When the memory all agents share was full, a stopped thread goes on by itself once there is room. This uses your agent allowance.	すべてのエージェントで共有するメモリがいっぱいで停止したスレッドは、空きができると自動で続行します。エージェントの利用枠を消費します。	Si la memoria que comparten todos los agentes estaba llena, el hilo detenido sigue por sí solo cuando haya espacio. Esto consume tu cuota de agentes.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

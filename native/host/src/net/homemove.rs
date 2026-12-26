@@ -1399,6 +1399,13 @@ pub async fn hold_delivery(hub: &Arc<Hub>, thread: &str, d: &Value) -> Option<Re
     let to = moved_thread(&at_s, thread, project.as_deref(), &there)?;
     Some(deliver_there(&to, &link, d))
 }
+/// Whether a home move carries this thread now or took it: `hold_delivery` would keep its message from the copy here.
+pub async fn holds(hub: &Arc<Hub>, thread: &str) -> bool {
+    if hub.home_move.moving.lock().unwrap().as_ref().is_some_and(|m| m.threads.contains(thread)) { return true }
+    let at = hub.setting("home.at").await.unwrap_or_default(); if at.is_empty() { return false }
+    let project = hub.model().await.threads.get(thread).map(|t| t.project.clone());
+    let far = hub.far(); moved_thread(&at, thread, project.as_deref(), &|id| far.as_ref().map_or(false, |f| f.has(id))).is_some()
+}
 fn deliver_there(to: &str, link: &str, d: &Value) -> Result<(), String> {
     let Some(out) = crate::net::farsend::global() else { return Err("this hub cannot reach another machine".into()) };
     let mut q = d.clone();

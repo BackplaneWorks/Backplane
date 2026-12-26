@@ -28,6 +28,13 @@ pub fn memory_say(provider: &str, kill: Option<&crate::memscope::Kill>) -> Strin
     format!("{who} was stopped for memory: {what} {why}. Only this thread's agent was stopped; the session is kept, so it can resume.")
 }
 
+/// The plain sentence for an agent systemd-oomd ended: the memory every agent shares was full. `waits`: the hub resumes it (halt_wait.rs).
+pub fn full_say(provider: &str, waits: bool) -> String {
+    let who = crate::settings::fallback::provider_name(provider);
+    let next = if waits { "it goes on by itself once there is room, or stays stopped if there is none within 30 minutes." } else { "press Resume or send a message to go on." };
+    format!("{who} was stopped because the memory all agents share was full. The session is kept: {next}")
+}
+
 /// The card's facts for a memory kill (the setting `halt.<act>`): `raise` is the next cap when the cap was the cause and one is left.
 pub fn memory_card(provider: &str, kill: Option<&crate::memscope::Kill>, raise: Option<(String, u64)>, detail: &str) -> Value {
     let mut c = json!({"cause": "memory", "provider": provider, "why": kill.map_or("unknown", |k| k.why.key()), "detail": detail});
@@ -68,12 +75,14 @@ impl super::Agents {
     /// `thread.halt {thread, act, do}`: a halt card's action. resume: the session goes on with a note of what happened; raise: the cap of this
     /// thread's agent and commands goes up a step (`memory.agent.max`, for every thread from its next process), then resume; compact: Claude's
     /// `/compact`; fresh: a new session with the recent conversation handed over, and the person's last message run again. The card then says
-    /// what was done in place of its buttons.
+    /// what was done in place of its buttons. stop: it does not go on by itself (halt_wait.rs).
     pub async fn halt_act(self: &std::sync::Arc<Self>, th: &str, act: &str, what: &str) -> Result<(), String> {
+        if what == "stop" { return self.interrupt(th).await } // Stop while it waits to go on by itself; had it just begun, its turn is stopped
         let (card, running) = { let w = self.world().await; (w.setting(&key(th, act)).to_string(), w.running(th)) };
         if card.is_empty() { return Err("no such card".into()) }
         if running { return Err("the thread is working now; stop it first".into()) }
-        let now = super::now_s(); let id = format!("t:backplane:{}", super::hub_id("hl", now, self.seq()));
+        // Resume and Raise limit go on once per card, however often they are pressed: one id for its message (a message is taken once, `Actor::user`)
+        let now = super::now_s(); let id = if matches!(what, "resume" | "raise") { resume_id(act) } else { format!("t:backplane:{}", super::hub_id("hl", now, self.seq())) };
         let origin = Some(("backplane".to_string(), "halt".to_string(), String::new()));
         let set = |k: String, v: String| json!({"$":"SettingSet","key":k,"value":v,"at":now});
         // the message whose turn the kill ended is not "Failed" any more: its turn goes on
