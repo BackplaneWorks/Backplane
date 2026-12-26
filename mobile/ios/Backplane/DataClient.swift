@@ -212,7 +212,7 @@ final class DataClient {
     private(set) var replying: [String: DReplyRef] = [:]
     struct ReplyFocus: Equatable { var thread = ""; var rev = 0 }
     private(set) var replyFocus = ReplyFocus()
-    var pendingImages: [String: [Data]] = [:]
+    var pendingImages: [String: [Data]] = [:] { didSet { for t in Set(oldValue.keys).union(pendingImages.keys) where oldValue[t] != pendingImages[t] { picturesOfDraft(t) } } }
     var pendingFiles: [String: [DAttachedFile]] = [:]
     @ObservationIgnored private var uploadTasks: [String: [(UUID, Task<Void, Never>)]] = [:]
     // Project management panels (BOM, Checks, Lifecycle, Plan, Fab) watched via mgmt.watch & info pushes
@@ -904,7 +904,7 @@ final class DataClient {
             commands = ((o["commands"] as? [[String: Any]]) ?? []).map { Word(word: $0["word"] as? String ?? "", label: $0["label"] as? String ?? "", desc: $0["desc"] as? String ?? "") }
             restarting = nil
             if let b = HubRestart.back(o["hubBack"]), b.at != backShown { backShown = b.at; hubBack = HubRestart.Note(text: b.text, heard: Date()) } else { hubBack = nil }
-            needsRepair = false; conn = .online; failure = ""; backoff = 0.25; plots.reset(); voice.connected()
+            needsRepair = false; conn = .online; pieceTask?.cancel(); failure = ""; backoff = 0.25; plots.reset(); voice.connected()
             heardStreamer(o["streamer"] as? Bool)
             if !onHome { downSince = nil }
             Task { await self.synchronise(g) }
@@ -918,7 +918,7 @@ final class DataClient {
                 k.resume(returning: o["result"].flatMap { $0 is NSNull ? nil : WireJSON.data($0) } ?? Data("{}".utf8))
             } else if let e = o["error"] as? [String: Any] {
                 k.resume(throwing: DError(code: e["code"] as? String ?? "ERROR", message: e["message"] as? String ?? ""))
-            } else { k.resume(throwing: DError(code: "ERROR", message: o["error"] as? String ?? "The hub refused")) }
+            } else { k.resume(throwing: DError(code: o["errorCode"] as? String ?? "ERROR", message: o["error"] as? String ?? "The hub refused")) }
         case "streamer": heardStreamer(o["on"] as? Bool)
         case "d": push(o)
         case "voice": voice.frame(o)
@@ -1883,7 +1883,8 @@ final class DataClient {
         if let r = reply, rp != nil { let c = ReplyDraft.chip(r); local.replyTo = DReplyTo(id: c.id, quote: c.quote) }
         entries[tid, default: []].append(local)
         setDraft(tid, "")
-        Task { await deliver(tid, text, cid, images, voice: voice, reply: rp) }
+        let up = takeUploads(tid, images)
+        inLane(tid, pictures: !images.isEmpty) { await self.deliver(tid, text, cid, images, voice: voice, reply: rp, up: up) }
         return cid
     }
     /// Reply on a message (feature `reply`): the composer's strip shows it until the send or its ×.
@@ -1910,7 +1911,8 @@ final class DataClient {
         }
     }
     func takePendingAttachments(_ tid: String) -> ([Data], [DAttachedFile]) {
-        let imgs = pendingImages.removeValue(forKey: tid) ?? []
+        let imgs = pendingImages[tid] ?? [], up = takeUploads(tid, imgs) // emptying the draft does not end them: the message is about to take them
+        pendingImages[tid] = nil; uploads.giveBack(up ?? [])
         let files = pendingFiles.removeValue(forKey: tid) ?? []
         return (imgs, files)
     }
@@ -1927,39 +1929,84 @@ final class DataClient {
     func retry(_ tid: String, _ entry: DEntry) {
         guard let cid = entry.clientId, var l = entries[tid], let i = l.firstIndex(where: { $0.id == entry.id }) else { return }
         l[i].failed = false; l[i].sending = true; entries[tid] = l
-        Task { await deliver(tid, entry.text, cid, entry.localImages, reply: entry.replyParam) }
+        let up = takeUploads(tid, entry.localImages)
+        inLane(tid, pictures: !entry.localImages.isEmpty) { await self.deliver(tid, entry.text, cid, entry.localImages, reply: entry.replyParam, up: up) }
     }
     /// Pictures as `message.send` and `thread.create` take them: name, mime and the bytes in base64.
     static func attachmentsParam(_ images: [Data]) -> [[String: String]] {
         images.enumerated().map {
-            let data = $0.element
-            let ext = Self.imageExtension(data)
-            let name = ext == "gif" ? "image-\($0.offset + 1).gif" : "photo-\($0.offset + 1).\(ext)"
-            return ["name": name, "mime": ext == "jpg" ? "image/jpeg" : "image/\(ext)", "data": data.base64EncodedString()]
+            let (ext, mime) = PictureUploads.kind($0.element)
+            return ["name": PictureUploads.name($0.offset, ext), "mime": mime, "data": $0.element.base64EncodedString()]
         }
     }
-    private func deliver(_ tid: String, _ text: String, _ cid: String, _ images: [Data], voice: [String: Any]? = nil, reply: [String: String]? = nil) async {
+    // MARK: pictures of a draft go up while it is written (feature `attachPictures`, PictureUploads.swift); an older hub gets them inside the message
+    /// The piece on its way: a new socket ends it, on the old line it may hang there for long, and it is asked for anew.
+    @ObservationIgnored private var pieceTask: Task<(Data, URLResponse), Error>?
+    @ObservationIgnored private lazy var uploads = PictureUploads(line: .init(
+        post: { [unowned self] u, at, piece, drop in
+            guard let link, hubKey == u.hub, let url = Pairing.http(link, path: "/attach", query: [("thread", u.thread), ("key", u.key), ("name", u.name), ("mime", u.mime)].map { URLQueryItem(name: $0.0, value: $0.1) }
+                + (drop ? [URLQueryItem(name: "drop", value: "1")] : [URLQueryItem(name: "of", value: String(u.bytes.count)), URLQueryItem(name: "at", value: String(at))])) else { throw DError(code: "OFFLINE", message: "Offline") }
+            var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 60; req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            let t = Task { [req] in try await URLSession.shared.upload(for: req, from: piece) }
+            if !drop { pieceTask = t }
+            let (d, r) = try await withTaskCancellationHandler { try await t.value } onCancel: { t.cancel() }
+            return .init(status: (r as? HTTPURLResponse)?.statusCode ?? 0, have: ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["have"] as? Int)
+        },
+        pause: { [unowned self] seconds in
+            let g = gen, end = Date().addingTimeInterval(seconds)
+            while Date() < end, !(g != gen && conn == .online) { try? await Task.sleep(for: .milliseconds(250)); if Task.isCancelled { return } }
+        },
+        now: { ProcessInfo.processInfo.systemUptime }), hub: { [unowned self] in hubKey })
+    private var hubKey: String { link.flatMap { Pairing.key($0) } ?? "" }
+    /// The composer's pictures changed (or its thread came up): new ones start, those taken out end.
+    func picturesOfDraft(_ tid: String) { if has("attachPictures") { uploads.draft(tid, pendingImages[tid] ?? []) } }
+    private func takeUploads(_ tid: String, _ images: [Data]) -> [PictureUpload]? { images.isEmpty || !has("attachPictures") ? nil : uploads.take(tid, images) }
+    /// Messages of a thread behind one whose pictures still go up wait for it: they keep their order.
+    @ObservationIgnored private var lanes: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    private func inLane(_ tid: String, pictures: Bool, _ send: @escaping @MainActor () async -> Void) {
+        let before = lanes[tid]?.task, id = UUID()
+        let t = Task { await before?.value; await send(); if lanes[tid]?.id == id { lanes[tid] = nil } }
+        if pictures || before != nil { lanes[tid] = (id, t) }
+    }
+    /// `up`: the pictures by their keys; nil: inside the message. Only a message without picture bytes is sent again by itself.
+    private func deliver(_ tid: String, _ text: String, _ cid: String, _ images: [Data], voice: [String: Any]? = nil, reply: [String: String]? = nil, up: [PictureUpload]? = nil) async {
+        var keys = up, gone = false
+        defer { if let up { uploads.release(up) } }
+        while true {
+            for u in keys ?? [] { await u.settled() }
+            if keys?.contains(where: { $0.state != .there }) == true { keys = nil }
+            guard let error = await deliverOnce(tid, text, cid, images, voice: voice, reply: reply, keys: keys) else { return }
+            guard let ks = keys, let hub = ks.first?.hub else { return notDelivered(tid, text, cid, images, reply, error) }
+            if Self.socketGone(error) {
+                repeat { try? await Task.sleep(for: .seconds(1)) } while conn != .online || hubKey != hub
+            } else if !gone, (error as? DError)?.code == "attachment.gone" { gone = true; ks.forEach(uploads.again) } else { return notDelivered(tid, text, cid, images, reply, error) }
+        }
+    }
+    private func deliverOnce(_ tid: String, _ text: String, _ cid: String, _ images: [Data], voice: [String: Any]?, reply: [String: String]?, keys: [PictureUpload]?) async -> Error? {
         do {
             var p: [String: Any] = ["thread": tid, "text": text, "clientId": cid]
             if let voice { p["voice"] = voice }
             if let reply { p["replyTo"] = reply }
-            if !images.isEmpty { p["attachments"] = Self.attachmentsParam(images) }
+            if let keys { p["attachments"] = keys.map { ["key": $0.key, "name": $0.name, "mime": $0.mime, "bytes": $0.bytes.count] as [String: Any] } }
+            else if !images.isEmpty { p["attachments"] = Self.attachmentsParam(images) }
             let r: DEntryReply = try await call("message.send", p)
             // the pictures sent stay on this phone under the hub's ids: no fetch for what we just sent
             for (i, a) in r.entry.attachments.enumerated() where i < images.count { Self.attachmentCache.setObject(images[i] as NSData, forKey: a.id as NSString) }
             put(r.entry, in: tid)
             await loadQueue(tid)
-        } catch {
-            if images.isEmpty, var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) {
-                l.remove(at: i); entries[tid] = l
-                // the socket went: into the outbox, sent again (same clientId, posted once) when connected
-                if Self.socketGone(error) { outbox.push(thread: tid, text: text, clientId: cid, replyTo: reply); saveOutbox() }
-                // the hub said no: its words, and the text back into the draft (and what it answered back over it)
-                else { refused(tid, text, error, reply: reply) }
-                return
-            }
-            if var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) { l[i].sending = false; l[i].failed = true; entries[tid] = l }
+            return nil
+        } catch { return error }
+    }
+    private func notDelivered(_ tid: String, _ text: String, _ cid: String, _ images: [Data], _ reply: [String: String]?, _ error: Error) {
+        if images.isEmpty, var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) {
+            l.remove(at: i); entries[tid] = l
+            // the socket went: into the outbox, sent again (same clientId, posted once) when connected
+            if Self.socketGone(error) { outbox.push(thread: tid, text: text, clientId: cid, replyTo: reply); saveOutbox() }
+            // the hub said no: its words, and the text back into the draft (and what it answered back over it)
+            else { refused(tid, text, error, reply: reply) }
+            return
         }
+        if var l = entries[tid], let i = SnapshotReconcile.waiting(l, cid) { l[i].sending = false; l[i].failed = true; entries[tid] = l }
     }
     /// The call never got the hub's answer (no socket, cut, or no reply): not a refusal, so the message is kept and sent again.
     nonisolated static func socketGone(_ e: Error) -> Bool { guard let d = e as? DError else { return true }; return d.code == "OFFLINE" || d.code == "TIMEOUT" }
@@ -2005,6 +2052,7 @@ final class DataClient {
         guard !flushing else { return }
         flushing = true; defer { flushing = false }
         while g == gen, conn == .online, let it = outbox.next {
+            if let lane = lanes[it.thread] { await lane.task.value; continue }
             do {
                 var p: [String: Any] = ["thread": it.thread, "text": it.text, "clientId": it.clientId]
                 if let r = it.replyTo { p["replyTo"] = r }
