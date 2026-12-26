@@ -123,7 +123,9 @@ impl Win {
             "audio" => self.voice_mic_send(s(&f, "path")),
             "meta" => { self.screens.voice.meta.insert(thread.clone(), f["voice"].clone()); }
             // the hub: always-on is wanted (start it here, in the open thread), or not
-            "always" => { self.screens.voice.always_wanted = f["want"] == true; if f["want"] == true && f["running"] != true && !self.screens.voice.always { self.voice_always_start(cx) } else if f["want"] == false { let v = &mut self.screens.voice; v.always = false; v.always_live = false; v.always_paused.clear(); } }
+            "always" => { self.screens.voice.always_wanted = f["want"] == true; if f["want"] == true && f["running"] != true && !self.screens.voice.always { self.voice_always_start(cx) } else if f["want"] == false { let v = &mut self.screens.voice; v.always = false; v.always_live = false; v.always_paused.clear(); if self.voice_upload().as_ref().is_some_and(|u| u.always) { self.voice_mic_end(Value::Null) } } }
+            // stopped, but not here (another window, a phone, Settings): this machine's microphone goes off now, and what it heard still goes
+            "stop" => { let v = &mut self.screens.voice; if v.always { (v.always, v.always_live) = (false, false) } if self.voice_upload().as_ref().is_some_and(|u| u.always || u.thread == thread) { self.voice_mic_end(Value::Null); self.voice_finishing(&thread) } }
             "command" => { self.screens.voice.countdown = None; self.voice_command(&thread, &f, cx) }
             // end of turn: the hub will send when this runs out unless more is said (or Keep talking is pressed)
             "countdown" => {
@@ -270,7 +272,7 @@ impl Win {
     pub fn voice_always_start(&mut self, cx: &mut Context<Self>) {
         let thread = self.selected.clone(); let text = self.input.read(cx).content.to_string(); let caret = text.chars().count();
         self.screens.voice.marks.insert(thread.clone(), caret);
-        let src = if self.voice_mic_begin(&thread, cx) { "client" } else { "hub" };
+        let src = if self.voice_mic_begin(&thread, true, cx) { "client" } else { "hub" };
         let v = &mut self.screens.voice; v.always = true; v.always_target = thread.clone(); v.always_focus = None;
         rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src, "always": true})); cx.notify();
     }
@@ -339,19 +341,18 @@ impl Win {
         self.screens.voice.lost.remove(&thread);
         let i = self.input.read(cx); let text = i.content.to_string(); let head = i.editor().head(); let caret = text[..head.min(text.len())].chars().count();
         self.screens.voice.marks.insert(thread.clone(), caret); self.screens.voice.cuts.remove(&thread); self.screens.voice.seqs.remove(&thread); self.screens.voice.held.remove(&thread);
-        let src = if self.voice_mic_begin(&thread, cx) { "client" } else { "hub" };
+        let src = if self.voice_mic_begin(&thread, false, cx) { "client" } else { "hub" };
         rpc(self, json!({"op": "start", "thread": thread, "draft": text, "caret": caret, "src": src})); cx.notify();
     }
     /// Stopped, with sound of this machine's microphone still on its way: the strip says Finishing until the hub has it.
-    fn voice_finishing(&mut self, thread: &str) {
+    pub fn voice_finishing(&mut self, thread: &str) {
         if !self.voice_upload().as_ref().is_some_and(|u| u.ended) { return }
         /* i18n-ok: drawn through trs in view */ if let Some(v) = self.screens.voice.views.get_mut(thread).filter(|v| v["on"] == true) { v["status"] = json!("Finishing…"); }
     }
     /// Some of what was said did not reach the hub: the strip says so, and a message held to talk stays in the draft instead of going out with words missing.
-    pub fn voice_lost(&mut self, thread: &str, cx: &mut Context<Self>) {
-        self.screens.voice.lost.insert(thread.to_string()); self.screens.voice.send_on_end.remove(thread); self.voice_lost_note(thread);
-        if self.voice_upload().as_ref().is_some_and(|u| !u.ended) { self.voice_mic_end(json!({"op": "stop", "thread": thread})) } // nobody hears what is said from here on
-        cx.notify();
+    /// `last`: no newer dictation runs (its held message is not touched).
+    pub fn voice_lost(&mut self, thread: &str, last: bool, cx: &mut Context<Self>) {
+        self.screens.voice.lost.insert(thread.to_string()); if last { self.screens.voice.send_on_end.remove(thread); } self.voice_lost_note(thread); cx.notify();
     }
     fn voice_lost_note(&mut self, thread: &str) {
         let v = self.screens.voice.views.entry(thread.to_string()).or_insert_with(|| json!({}));

@@ -12,9 +12,11 @@ use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, sync:
 const COPY_NO: &str = "a hub on a copied log (BACKPLANE_COPY=1) starts no dictation";
 const NO_HELPER: &str = "backplane-voice did not start (is it installed next to Backplane?)";
 const SET_UP: &str = "set up dictation in Settings, Voice: download the local model or add an OpenAI API key";
-/// After its stop a client's sound may still be on its way: stdin closes once none has come for this long. A client that sends again what broke (`at`) gets longer.
+/// After its stop a client's sound may still be on its way: stdin closes once none has come for this long (a client that sends again what broke, `at`, may be silent longer) ...
 const UPLOAD_GRACE: Duration = Duration::from_secs(3);
-const RESUME_GRACE: Duration = Duration::from_secs(15);
+/// ... and this long after the stop whatever still comes: a client that goes on recording is not listened to. A client with `at` has at most 1 s of sound left when it says stop.
+/// One without sends all that waits after it, 200 ms a request: 15 s of speech over an encrypted line with a 120 ms round trip are in 12.7 s after the end.
+const STOP_HARD: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 15 });
 /// A helper told to stop has this long to finish its last words.
 const STOP_LIMIT: Duration = Duration::from_secs(20);
 const PIECE_MAX: u64 = 4 << 20;
@@ -75,7 +77,7 @@ fn browser_audio_session_ceiling() {
 }
 
 /// Active dictation and its client audio channel.
-struct Live { browser_owner: Option<String>, chunk_window: Instant, chunks: u32, accepted_bytes: usize, always: bool, id: u64, client: u64, thread: String, key: String, upload: bool, audio: Option<mpsc::Sender<Vec<u8>>>, got: Arc<Mutex<Got>>, stopped: Option<Instant>, ctl: mpsc::UnboundedSender<Ctl> }
+struct Live { browser_owner: Option<String>, chunk_window: Instant, chunks: u32, accepted_bytes: usize, always: bool, id: u64, client: u64, thread: String, key: String, upload: bool, audio: Option<mpsc::Sender<Vec<u8>>>, got: Arc<Mutex<Got>>, /** when the first stop came */ asked: Option<Instant>, stopped: Option<Instant>, ctl: mpsc::UnboundedSender<Ctl> }
 /// How much of an upload the helper was given, when the last of it came, and whether the client says where each request's sound begins.
 struct Got { bytes: u64, at: Instant, resumes: bool }
 /// To a live session's reader: a client's send while dictating (cut, seq), Keep talking in an end-of-turn countdown, Jev's answer about a pause.
@@ -133,7 +135,7 @@ impl Voice {
         let browser_owner = crate::net::start::registry(&hub.cfg.home).and_then(|r| r.browser_owner(client));
         let upload_info = if browser_owner.is_some() { json!({"session":key}) }
             else if upload { json!({"path":format!("/voice/in?s={key}")}) } else { json!({"path":""}) };
-        let id = { let mut g = self.st.lock().unwrap(); g.next += 1; let id = g.next; g.live = Some(Live { browser_owner, chunk_window: Instant::now(), chunks: 0, accepted_bytes: 0, always, id, client, thread: thread.clone(), key: key.clone(), upload, audio: Some(tx), got: Arc::new(Mutex::new(Got { bytes: 0, at: Instant::now(), resumes: false })), stopped: None, ctl: ctl_tx.clone() }); id };
+        let id = { let mut g = self.st.lock().unwrap(); g.next += 1; let id = g.next; g.live = Some(Live { browser_owner, chunk_window: Instant::now(), chunks: 0, accepted_bytes: 0, always, id, client, thread: thread.clone(), key: key.clone(), upload, audio: Some(tx), got: Arc::new(Mutex::new(Got { bytes: 0, at: Instant::now(), resumes: false })), asked: None, stopped: None, ctl: ctl_tx.clone() }); id };
         self.with(&thread, |x| { x.begin(); x.engine = engine.to_string(); x.always = always; });
         self.tell(hub, client, &thread);
         if upload { hub.push(client, frame(&thread, "audio", upload_info.clone())); }
@@ -260,16 +262,21 @@ impl Voice {
             Out::Level(v) => { hub.push(client, frame(thread, "level", json!({"v": v}))); }
         } }
     }
-    fn stop(self: &Arc<Self>) {
-        // the person stopped it: always-on is muted (it starts again only when turned on)
+    /// The person stopped it, at the client `by` (None: not at the one that records, as far as is known). A client that records and did not say so itself is told
+    /// (`stop`), so its microphone goes off now and not when the session has ended.
+    fn stop(self: &Arc<Self>, hub: &Hub, by: Option<u64>) {
+        // always-on is muted (it starts again only when turned on)
         let was = { let mut g = self.st.lock().unwrap(); g.always.as_mut().map(|a| { a.off = true; a.paused.clear(); s(&a.params, "thread").to_string() }) };
         if let Some(t) = was { self.with(&t, |d| { d.always = false; d.paused.clear(); }) }
-        let (id, upload) = { let g = self.st.lock().unwrap(); let Some(l) = g.live.as_ref() else { return }; (l.id, l.upload) };
+        let (id, upload, client, thread, t0, first) = { let mut g = self.st.lock().unwrap(); let Some(l) = g.live.as_mut() else { return }; let first = l.asked.is_none(); (l.id, l.upload, l.client, l.thread.clone(), *l.asked.get_or_insert_with(Instant::now), first) };
+        if by != Some(client) { hub.push(client, frame(&thread, "stop", json!({}))); }
         if !upload { return self.close_audio(id) }
-        let (v, t0) = (self.clone(), Instant::now());
+        if !first { return }
+        let v = self.clone();
         tokio::spawn(async move { loop {
             let left = { let g = v.st.lock().unwrap(); let Some(l) = g.live.as_ref().filter(|l| l.id == id && l.audio.is_some()) else { return };
-                let got = l.got.lock().unwrap(); (if got.resumes { RESUME_GRACE } else { UPLOAD_GRACE }).saturating_sub(got.at.max(t0).elapsed()) };
+                let (got, hard) = (l.got.lock().unwrap(), STOP_HARD.saturating_sub(t0.elapsed()));
+                if got.resumes { hard } else { hard.min(UPLOAD_GRACE.saturating_sub(got.at.max(t0).elapsed())) } };
             if left.is_zero() { return v.close_audio(id) } tokio::time::sleep(left).await;
         } });
     }
@@ -382,7 +389,10 @@ impl Voice {
                 let (k, v) = value.split_once('=').unwrap_or((value, "")); if !k.starts_with("voice.") { return Err("not a voice setting".into()) } commit(hub, &[(k.to_string(), v.to_string())]).await?; if let Some(r) = resident::of(&hub.cfg.home) { r.kick() }
                 if k == super::always::SPEAKER && v == "on" { if let Some(r) = resident::of(&hub.cfg.home) { r.may_fetch() } }
                 // always on turned on: this client starts it in its open thread; off: it stops
-                if k == super::always::ON { if v == "on" { hub.push(client, frame("", "always", json!({"want": true}))); } else { self.stop(); self.st.lock().unwrap().always = None; hub.push(client, frame("", "always", json!({"want": false}))); } }
+                if k == super::always::ON { if v == "on" { hub.push(client, frame("", "always", json!({"want": true}))); } else {
+                    self.stop(hub, None); let had = self.st.lock().unwrap().always.take().map(|a| a.client);
+                    for c in std::iter::once(client).chain(had.filter(|c| *c != client)) { hub.push(c, frame("", "always", json!({"want": false}))); }
+                } }
             }
             "voice-term" => commit(hub, &page::term_settings(value)).await?,
             "voice-phrases" => commit(hub, &[page::phrases_setting(value)]).await?,
@@ -440,7 +450,7 @@ impl RpcHandler for VoiceRpc {
                 "unkey" => done(v.op(hub, who.client, "unkey").await),
                 "add" => done(add_term(hub, s(p, "term")).await),
                 "start" => { let b = v.start(hub, who.client, p).await; ok(b) }
-                "stop" => { v.stop(); ok(json!({})) }
+                "stop" => { v.stop(hub, Some(who.client)); ok(json!({})) }
                 "view" => ok(json!({"view": v.view(s(p, "thread"))})),
                 // a client starting up: whether always-on is wanted (then it starts it), and whether it is already running
                 "always" => { let want = super::always::Cfg::of(&prefs(hub).await).on; let running = v.st.lock().unwrap().always.as_ref().map_or(false, |a| !a.off);
@@ -476,17 +486,19 @@ impl HttpHandler for VoiceIn {
                 return match (self.0.past(&key), pos) { (Some(n), Some(at)) if at.saturating_add(len) <= n => HttpReply::text("200 OK", &format!("ok {n}")), (Some(n), Some(_)) => HttpReply::text("404 Not Found", &format!("no such session {n}")), _ => HttpReply::text("404 Not Found", "no such session") }
             };
             if body.proceed().await.is_err() { return HttpReply::text("400 Bad Request", "gone") }
+            // held only while a piece goes in: once the sound is closed, a request that is still being read does not keep the helper listening
+            let tx = tx.map(|t| t.downgrade());
             let known = pos.is_some(); if known { got.lock().unwrap().resumes = true }
             let mut buf = vec![0u8; 16 << 10]; let mut missed = false;
             loop {
                 let n = match body.read(&mut buf).await { Ok(0) => break, Ok(n) => n, Err(_) => return HttpReply::text("400 Bad Request", "upload stopped") };
-                let room = match &tx { Some(t) => t.reserve().await.ok(), None => None };
+                let up = tx.as_ref().and_then(|t| t.upgrade()); let room = match &up { Some(t) => t.reserve().await.ok(), None => None };
                 // two requests with the same sound (the first one's line broke, the hub is still reading it): whichever comes first is taken, under the lock
                 let mut g = got.lock().unwrap(); let at = pos.unwrap_or(g.bytes); let skip = g.bytes.saturating_sub(at).min(n as u64) as usize;
                 if skip < n { match room { Some(r) if at <= g.bytes => { r.send(buf[skip..n].to_vec()); g.bytes += (n - skip) as u64; g.at = Instant::now() } _ => missed = true } }
                 pos = pos.map(|p| p.saturating_add(n as u64));
             }
-            drop(tx); let has = got.lock().unwrap().bytes;
+            let has = got.lock().unwrap().bytes;
             // never an OK for sound nobody heard
             if missed { return HttpReply::text("409 Conflict", &format!("the session takes no more sound {has}")) }
             if req.param("end") == "1" { self.0.close_audio(id) }
