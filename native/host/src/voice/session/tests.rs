@@ -354,7 +354,7 @@ async fn two(tag: &str) -> Two {
     let outs = (1..=5).map(|c| (c, r.hub.attach(c))).collect(); Two { r, _reg: reg, outs }
 }
 impl Two {
-    fn call(&self, client: u64, p: Value) -> tokio::task::JoinHandle<Value> { let hub = self.r.hub.clone(); tokio::spawn(async move { let h = hub.rpc_for("bots.voice").unwrap(); h.call(&hub, &Caller { gen: "1".into(), client }, &json!(7), "bots.voice", &p).await.remove(0) }) }
+    fn call(&self, client: u64, p: Value) -> tokio::task::JoinHandle<Value> { let hub = self.r.hub.clone(); tokio::spawn(async move { let h = hub.rpc_for("bots.voice").unwrap(); tokio::time::timeout(STUCK, h.call(&hub, &Caller { gen: "1".into(), client }, &json!(7), "bots.voice", &p)).await.expect("never answered").remove(0) }) }
     fn start(&self, client: u64, thread: &str, always: bool) -> tokio::task::JoinHandle<Value> { self.call(client, json!({"op":"start","thread":thread,"draft":"","src":"client","always":always})) }
     /// A session of `client`, its helper listening: its address and the helper's process.
     async fn runs(&self, client: u64, thread: &str, always: bool) -> (String, String) {
@@ -369,8 +369,8 @@ impl Two {
     /// What `client` was told since the last time.
     fn told(&mut self, client: u64) -> Vec<Value> { let o = self.outs.get_mut(&client).unwrap(); let mut all = vec![]; while let Ok(f) = o.try_recv() { if let Out::Value(v) = f { if v["t"] == "voice" { all.push(v) } } } all }
 }
-/// What a start is answered, held or not: never nothing.
-async fn answer(s: tokio::task::JoinHandle<Value>) -> Value { tokio::time::timeout(STUCK, s).await.expect("the start is never answered").unwrap() }
+/// What a start is answered, held or not: never nothing (`Two::call`).
+async fn answer(s: tokio::task::JoinHandle<Value>) -> Value { s.await.unwrap() }
 fn alive(pid: &str) -> bool { crate::proc::std_cmd(crate::proc::Kind::Local, "kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success() }
 fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["view"]["note"] == format!("Dictation: {BUSY}")) }
 
@@ -505,5 +505,18 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
         if stopped { t.call(1, json!({"op":"stop"})).await.unwrap(); } else { t.r.v.st.lock().unwrap().starting = Some((3, false)) }
         tokio::time::sleep(Duration::from_millis(1800)).await; assert_eq!(t.live(), None, "stopped {stopped}");
         if !stopped { t.r.v.st.lock().unwrap().starting = None; assert!(comes(|| t.live() == Some((1, "t1".into()))).await, "always-on is off for good"); }
+    }
+}
+/// The stop that a client sends by itself after its session was cut off does nothing. One that a person presses there ends the session that runs, as at any client.
+#[tokio::test(flavor = "multi_thread")] async fn a_person_can_stop_at_the_client_that_was_cut_off() {
+    let _g = ONE.lock().await;
+    // (seconds after the cut, whether that stop counts)
+    for (i, stops) in [&[(0, false), (0, true)][..], &[(9, false), (1, true)], &[(11, true)]].into_iter().enumerate() {
+        let mut t = two(&format!("press{i}")).await; t.runs(1, "t1", false).await; t.go(2000); t.runs(2, "t1", false).await; t.told(2);
+        for (secs, counts) in stops {
+            t.go(secs * 1000); t.call(1, json!({"op":"stop"})).await.unwrap(); let asked = t.r.v.st.lock().unwrap().live.as_ref().is_some_and(|l| l.client == 2 && l.asked.is_some());
+            assert_eq!((asked, t.told(2).iter().any(|f| f["ev"] == "stop")), (*counts, *counts), "case {i}, {secs} s later");
+        }
+        t.go(4000); assert!(comes(|| t.live().is_none()).await, "case {i}: it ends");
     }
 }

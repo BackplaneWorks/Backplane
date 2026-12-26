@@ -29,6 +29,8 @@ const SILENT_OTHER: Duration = Duration::from_secs(65);
 /// How long a start waits for `SILENT_SAME` at most (a client that begins new requests until then keeps its place), and then for the old helper to be gone: 4 s together. The phones give up on a start after 8 s.
 const HOLD: Duration = Duration::from_secs(3);
 const CUT: Duration = Duration::from_secs(1);
+/// A client whose session was cut off ends its recorder and may say stop by itself: its first stop within this time is that one, any other is a person's.
+const OWN_STOP: Duration = Duration::from_secs(10);
 const BUSY: &str = "already listening: stop the other dictation first";
 const PIECE_MAX: u64 = 4 << 20;
 /// Always-on was turned on with this hub's microphone: it opens after the first look, not before.
@@ -100,7 +102,7 @@ enum Ctl { Cut(u64, u64), Hold, Jev(u64, Option<f64>), /** always on: the open t
 /// Always-on (always.rs): who turned it on and how to start it again; why it is paused ("" listening); muted by the person; the window's focus.
 struct Always { client: u64, params: Value, /** the draft and the caret of the start that waits for the first look: that one start only */ typed: Option<(Value, Value)>, paused: String, off: bool, focused: bool, watching: bool }
 #[derive(Default)]
-struct St { /** the client whose start is on its way (one at a time), and whether it said stop meanwhile */ starting: Option<(u64, bool)>, /** clients whose session was cut off, until they start one again */ cut: std::collections::HashSet<u64>, always: Option<Always>, live: Option<Live>, /** the last upload's key and count, once its session is over */ past: Option<(String, Arc<Mutex<Got>>)>, dicts: HashMap<String, Dictation>, job: bool, next: u64, /** when each thread's last end-of-turn send went */ auto: HashMap<String, Instant> }
+struct St { /** the client whose start is on its way (one at a time), and whether it said stop meanwhile */ starting: Option<(u64, bool)>, /** clients whose session was cut off, and when: the stop they send by themselves is still to come (`OWN_STOP`) */ cut: HashMap<u64, Instant>, always: Option<Always>, live: Option<Live>, /** the last upload's key and count, once its session is over */ past: Option<(String, Arc<Mutex<Got>>)>, dicts: HashMap<String, Dictation>, job: bool, next: u64, /** when each thread's last end-of-turn send went */ auto: HashMap<String, Instant> }
 /// The time that stops and uploads go by. A test may hold it (`tests::Hand`) and move it itself, so that what it finds does not depend on how fast the machine is.
 #[derive(Default)]
 struct Clock { #[cfg(test)] hand: std::sync::OnceLock<tests::Hand> }
@@ -131,7 +133,7 @@ impl Voice {
                 // bytes still come, but of no request begun since the start: the rest of what a client sent before it was gone holds the place no longer than `HOLD`
                 let due = at + if same { SILENT_SAME } else { SILENT_OTHER }; let due = if same && began < asked { due.min(last) } else { due };
                 if self.clock.now() < due { if !same || due > last { return Err(true) } (due, None) } else {
-                    let l = g.live.take().unwrap(); g.past = Some((l.key.clone(), l.got.clone())); g.cut.retain(|c| hub.is_attached(*c)); g.cut.insert(l.client);
+                    let l = g.live.take().unwrap(); g.past = Some((l.key.clone(), l.got.clone())); g.cut.retain(|c, _| hub.is_attached(*c)); g.cut.insert(l.client, self.clock.now());
                     // always-on was that client's: it does not start again there
                     if let Some(a) = g.always.as_mut().filter(|_| l.always) { a.off = true; a.paused.clear() } (due, Some(l)) }
             };
@@ -363,7 +365,7 @@ impl Voice {
     /// (`stop`), so its microphone goes off now and not when the session has ended.
     fn stop(self: &Arc<Self>, hub: &Hub, by: Option<u64>) {
         // cut off, a client ends its recorder and says so (the web page, a window): that is not a stop of the session that took its place
-        if by.is_some_and(|c| self.st.lock().unwrap().cut.contains(&c)) { return }
+        if let Some(at) = by.and_then(|c| self.st.lock().unwrap().cut.remove(&c)) { if self.clock.now() < at + OWN_STOP { return } }
         // its own start still waits for its turn: it is not wanted any more
         if let Some(s) = self.st.lock().unwrap().starting.as_mut().filter(|s| Some(s.0) == by) { s.1 = true }
         // always-on is muted (it starts again only when turned on)
